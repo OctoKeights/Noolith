@@ -1,0 +1,43 @@
+# Unreal generated folders
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Build/
+.vs/
+.idea/
+
+# IDE / project files (regenerate with "Generate Visual Studio project files")
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+
+# ---------------------------------------------------------------------------
+# Game data. Everything derived from S.T.A.L.K.E.R. is produced on the player's
+# machine from their own install and must never be committed.
+# ---------------------------------------------------------------------------
+
+# Converter output, and the Content folder converted assets are imported into
+ConvertedData/
+Content/Converted/
+
+# Safety net: original X-Ray formats, in case anything is extracted into the repo
+*.db
+*.db[0-9a-z]
+*.db[0-9][0-9]
+*.xdb*
+*.ogf
+*.omf
+*.dds
+*.thm
+*.ogm
+*.xr
+*.spawn
+*.cform
+*.geom
+*.geomx
+*.details
+level.*

@@ -1,0 +1,153 @@
+// Self-tests for NoolithData. No test framework needed: returns non-zero on failure.
+// Set the environment variable NOOLITH_TEST_GAME to a game folder to also read and CRC-check
+// every file in that install.
+
+#include "NoolithData/Compression.h"
+#include "NoolithData/GameInstall.h"
+#include "NoolithData/Text.h"
+#include "NoolithData/Texture.h"
+#include "NoolithData/VirtualFileSystem.h"
+
+#include <cstdlib>
+#include <cstring>
+#include <iostream>
+#include <string>
+
+using namespace noolith;
+
+namespace
+{
+int g_failures = 0;
+
+void Check(bool condition, const char* what)
+{
+    std::cout << (condition ? "  ok    " : "  FAIL  ") << what << "\n";
+    if (!condition)
+        ++g_failures;
+}
+
+void TestCrc()
+{
+    const char* s = "123456789";
+    Check(Crc32(reinterpret_cast<const std::uint8_t*>(s), std::strlen(s)) == 0xCBF43926u, "CRC-32 check value");
+}
+
+void TestLzo()
+{
+    // "abc" x7 in LZO1X: 0x14 = 3 literals; 0x30 = M3 match of length 18 with distance 3 (0x08 0x00);
+    // 0x11 0x00 0x00 = end-of-stream marker.
+    const std::uint8_t stream[] = {0x14, 'a', 'b', 'c', 0x30, 0x08, 0x00, 0x11, 0x00, 0x00};
+    auto out = Lzo1xDecompress(stream, sizeof stream, 21);
+    Check(out && std::string(out->begin(), out->end()) == "abcabcabcabcabcabcabc", "LZO1X literal run + overlapping match");
+
+    const std::uint8_t truncated[] = {0x14, 'a', 'b'};
+    Check(!Lzo1xDecompress(truncated, sizeof truncated, 21), "LZO1X rejects truncated input");
+}
+
+void TestWildcards()
+{
+    Check(WildcardMatch("levels\\zaton\\*", "levels\\zaton\\level.geom"), "wildcard: folder");
+    Check(WildcardMatch("*.OGF", "meshes\\dynamics\\a.ogf"), "wildcard: extension, case-insensitive");
+    Check(WildcardMatch("configs/alife.ltx", "configs\\alife.ltx"), "wildcard: forward slashes");
+    Check(!WildcardMatch("*.dds", "textures\\a.thm"), "wildcard: non-match");
+}
+
+Bytes MakeDds(std::uint32_t w, std::uint32_t h, std::uint32_t mips, const char* fourCC, std::uint32_t caps2, std::size_t payload)
+{
+    Bytes f(128 + payload, 0);
+    auto put = [&](std::size_t o, std::uint32_t v) { std::memcpy(&f[o], &v, 4); };
+    std::memcpy(&f[0], "DDS ", 4);
+    put(4, 124);
+    put(8, 0x1007 | (mips > 1 ? 0x20000 : 0));
+    put(12, h);
+    put(16, w);
+    put(28, mips);
+    put(76, 32);
+    put(80, 0x4);
+    std::memcpy(&f[84], fourCC, 4);
+    put(112, caps2);
+    for (std::size_t i = 0; i < payload; ++i)
+        f[128 + i] = static_cast<std::uint8_t>(i);
+    return f;
+}
+
+void TestDds()
+{
+    // 8x8 DXT1 with 4 mips: 32 + 8 + 8 + 8 bytes
+    const TextureImage a = ReadDds(MakeDds(8, 8, 4, "DXT1", 0, 56));
+    Check(a.format == PixelFormat::BC1 && a.mips.size() == 4 && a.mips[1].width == 4 && a.mips[3].width == 1 &&
+              a.data.size() == 56, "DDS: DXT1 mip chain");
+
+    // Truncated chain keeps complete mips only
+    const TextureImage b = ReadDds(MakeDds(8, 8, 4, "DXT1", 0, 45));
+    Check(b.mips.size() == 2, "DDS: truncated mip chain is cut");
+
+    // Cube map is reordered from face-major to mip-major: 4x4 DXT5, 2 mips (16 + 16 bytes per face)
+    const TextureImage c = ReadDds(MakeDds(4, 4, 2, "DXT5", 0x200 | 0xFC00, 6 * 32));
+    // Mip 1 of face 0 starts at source offset 16; in the output it follows the six mip-0 faces.
+    Check(c.kind == TextureKind::Cube && c.faces == 6 && c.data.size() == 192 && c.data[96] == 16 && c.data[16] == 32,
+        "DDS: cube map mip-major layout");
+
+    const Bytes ntex = WriteNtex(a, TextureRole::Diffuse);
+    NtexHeader h;
+    std::memcpy(&h, ntex.data(), sizeof h);
+    Check(h.magic == kNtexMagic && h.mipCount == 4 && (h.flags & NtexFlagSrgb) &&
+              ntex.size() == sizeof(NtexHeader) + 4 * sizeof(NtexMip) + 56, "NTEX: header and size");
+
+    Check(GuessTextureRole("textures\\wood\\wood_board1_bump.dds", nullptr, TextureKind::Texture2D) == TextureRole::Bump &&
+              GuessTextureRole("textures\\wood\\wood_board1_bump#.dds", nullptr, TextureKind::Texture2D) == TextureRole::BumpError &&
+              GuessTextureRole("levels\\zaton\\lmap#1_1.dds", nullptr, TextureKind::Texture2D) == TextureRole::Lightmap,
+        "texture roles from names");
+}
+
+void TestText()
+{
+    Check(Cp1251ToUtf8("\xCF\xF0\xE8\xEF\xFF\xF2\xFC") == "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xBF\xD1\x8F\xD1\x82\xD1\x8C",
+        "Windows-1251 -> UTF-8 (Pripyat in Cyrillic)");
+    Check(ToUtf8("plain ascii") == "plain ascii", "ASCII stays as is");
+    const Ltx ltx("[specification]\nwood\\wood_board1 = bump_mode[use:wood\\wood_board1_bump], material[2.00] ; comment\n");
+    const auto* spec = ltx.Find("specification");
+    Check(spec && spec->size() == 1 && (*spec)[0].first == "wood\\wood_board1", "LTX parsing");
+}
+
+void TestGame(const char* folder)
+{
+    auto install = IdentifyInstall(std::filesystem::u8path(folder));
+    Check(install.has_value(), "identify NOOLITH_TEST_GAME");
+    if (!install)
+        return;
+    std::cout << "  " << ToString(install->game) << " - " << ToString(install->edition) << "\n";
+
+    const VirtualFileSystem vfs(*install);
+    std::size_t ok = 0, failed = 0;
+    for (const auto& [path, file] : vfs.Files())
+    {
+        try
+        {
+            vfs.Read(file);
+            ++ok;
+        }
+        catch (const std::exception& e)
+        {
+            if (failed++ < 10)
+                std::cout << "    " << e.what() << "\n";
+        }
+    }
+    std::cout << "  " << ok << " files read, " << failed << " failed\n";
+    Check(failed == 0 && ok > 0, "every file decompresses with a matching CRC");
+}
+} // namespace
+
+int main()
+{
+    std::cout << "NoolithData tests\n";
+    TestCrc();
+    TestLzo();
+    TestWildcards();
+    TestDds();
+    TestText();
+    if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
+        TestGame(game);
+    std::cout << (g_failures ? "FAILED\n" : "PASSED\n");
+    return g_failures ? 1 : 0;
+}

@@ -1,0 +1,28 @@
+add_library(NoolithData STATIC
+    include/NoolithData/Archive.h
+    include/NoolithData/Compression.h
+    include/NoolithData/GameInstall.h
+    include/NoolithData/Text.h
+    include/NoolithData/Texture.h
+    include/NoolithData/TextureConversion.h
+    include/NoolithData/VirtualFileSystem.h
+    src/Archive.cpp
+    src/Crc32.cpp
+    src/GameInstall.cpp
+    src/LzHuf.cpp
+    src/Lzo1x.cpp
+    src/Text.cpp
+    src/Texture.cpp
+    src/TextureConversion.cpp
+    src/TrivialEncryptor.cpp
+    src/VirtualFileSystem.cpp
+)
+
+target_include_directories(NoolithData PUBLIC include)
+
+find_package(Threads REQUIRED)
+target_link_libraries(NoolithData PUBLIC Threads::Threads)
+
+if(WIN32)
+    target_link_libraries(NoolithData PRIVATE advapi32)
+endif()
