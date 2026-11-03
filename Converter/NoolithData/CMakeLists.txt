@@ -2,12 +2,14 @@ add_library(NoolithData STATIC
     include/NoolithData/Archive.h
     include/NoolithData/Compression.h
     include/NoolithData/GameInstall.h
+    include/NoolithData/Text.h
     include/NoolithData/VirtualFileSystem.h
     src/Archive.cpp
     src/Crc32.cpp
     src/GameInstall.cpp
     src/LzHuf.cpp
     src/Lzo1x.cpp
+    src/Text.cpp
     src/TrivialEncryptor.cpp
     src/VirtualFileSystem.cpp
 )

@@ -4,6 +4,7 @@
 
 #include "NoolithData/Compression.h"
 #include "NoolithData/GameInstall.h"
+#include "NoolithData/Text.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cstdlib>
@@ -50,6 +51,16 @@ void TestWildcards()
     Check(!WildcardMatch("*.dds", "textures\\a.thm"), "wildcard: non-match");
 }
 
+void TestText()
+{
+    Check(Cp1251ToUtf8("\xCF\xF0\xE8\xEF\xFF\xF2\xFC") == "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xBF\xD1\x8F\xD1\x82\xD1\x8C",
+        "Windows-1251 -> UTF-8 (Pripyat in Cyrillic)");
+    Check(ToUtf8("plain ascii") == "plain ascii", "ASCII stays as is");
+    const Ltx ltx("[specification]\nwood\\wood_board1 = bump_mode[use:wood\\wood_board1_bump], material[2.00] ; comment\n");
+    const auto* spec = ltx.Find("specification");
+    Check(spec && spec->size() == 1 && (*spec)[0].first == "wood\\wood_board1", "LTX parsing");
+}
+
 void TestGame(const char* folder)
 {
     auto install = IdentifyInstall(std::filesystem::u8path(folder));
@@ -84,6 +95,7 @@ int main()
     TestCrc();
     TestLzo();
     TestWildcards();
+    TestText();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");
