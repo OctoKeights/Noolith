@@ -5,6 +5,7 @@
 #include "NoolithData/Compression.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Text.h"
+#include "NoolithData/Texture.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cstdlib>
@@ -51,6 +52,54 @@ void TestWildcards()
     Check(!WildcardMatch("*.dds", "textures\\a.thm"), "wildcard: non-match");
 }
 
+Bytes MakeDds(std::uint32_t w, std::uint32_t h, std::uint32_t mips, const char* fourCC, std::uint32_t caps2, std::size_t payload)
+{
+    Bytes f(128 + payload, 0);
+    auto put = [&](std::size_t o, std::uint32_t v) { std::memcpy(&f[o], &v, 4); };
+    std::memcpy(&f[0], "DDS ", 4);
+    put(4, 124);
+    put(8, 0x1007 | (mips > 1 ? 0x20000 : 0));
+    put(12, h);
+    put(16, w);
+    put(28, mips);
+    put(76, 32);
+    put(80, 0x4);
+    std::memcpy(&f[84], fourCC, 4);
+    put(112, caps2);
+    for (std::size_t i = 0; i < payload; ++i)
+        f[128 + i] = static_cast<std::uint8_t>(i);
+    return f;
+}
+
+void TestDds()
+{
+    // 8x8 DXT1 with 4 mips: 32 + 8 + 8 + 8 bytes
+    const TextureImage a = ReadDds(MakeDds(8, 8, 4, "DXT1", 0, 56));
+    Check(a.format == PixelFormat::BC1 && a.mips.size() == 4 && a.mips[1].width == 4 && a.mips[3].width == 1 &&
+              a.data.size() == 56, "DDS: DXT1 mip chain");
+
+    // Truncated chain keeps complete mips only
+    const TextureImage b = ReadDds(MakeDds(8, 8, 4, "DXT1", 0, 45));
+    Check(b.mips.size() == 2, "DDS: truncated mip chain is cut");
+
+    // Cube map is reordered from face-major to mip-major: 4x4 DXT5, 2 mips (16 + 16 bytes per face)
+    const TextureImage c = ReadDds(MakeDds(4, 4, 2, "DXT5", 0x200 | 0xFC00, 6 * 32));
+    // Mip 1 of face 0 starts at source offset 16; in the output it follows the six mip-0 faces.
+    Check(c.kind == TextureKind::Cube && c.faces == 6 && c.data.size() == 192 && c.data[96] == 16 && c.data[16] == 32,
+        "DDS: cube map mip-major layout");
+
+    const Bytes ntex = WriteNtex(a, TextureRole::Diffuse);
+    NtexHeader h;
+    std::memcpy(&h, ntex.data(), sizeof h);
+    Check(h.magic == kNtexMagic && h.mipCount == 4 && (h.flags & NtexFlagSrgb) &&
+              ntex.size() == sizeof(NtexHeader) + 4 * sizeof(NtexMip) + 56, "NTEX: header and size");
+
+    Check(GuessTextureRole("textures\\wood\\wood_board1_bump.dds", nullptr, TextureKind::Texture2D) == TextureRole::Bump &&
+              GuessTextureRole("textures\\wood\\wood_board1_bump#.dds", nullptr, TextureKind::Texture2D) == TextureRole::BumpError &&
+              GuessTextureRole("levels\\zaton\\lmap#1_1.dds", nullptr, TextureKind::Texture2D) == TextureRole::Lightmap,
+        "texture roles from names");
+}
+
 void TestText()
 {
     Check(Cp1251ToUtf8("\xCF\xF0\xE8\xEF\xFF\xF2\xFC") == "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xBF\xD1\x8F\xD1\x82\xD1\x8C",
@@ -95,6 +144,7 @@ int main()
     TestCrc();
     TestLzo();
     TestWildcards();
+    TestDds();
     TestText();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);

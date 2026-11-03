@@ -3,6 +3,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Compression.h
     include/NoolithData/GameInstall.h
     include/NoolithData/Text.h
+    include/NoolithData/Texture.h
     include/NoolithData/VirtualFileSystem.h
     src/Archive.cpp
     src/Crc32.cpp
@@ -10,6 +11,7 @@ add_library(NoolithData STATIC
     src/LzHuf.cpp
     src/Lzo1x.cpp
     src/Text.cpp
+    src/Texture.cpp
     src/TrivialEncryptor.cpp
     src/VirtualFileSystem.cpp
 )
