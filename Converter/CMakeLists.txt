@@ -16,5 +16,12 @@ else()
     add_compile_options(-Wall -Wextra)
 endif()
 
+option(NOOLITH_BUILD_TESTS "Build the NoolithData self-tests" ON)
+
 add_subdirectory(NoolithData)
 add_subdirectory(NoolithConverter)
+
+if(NOOLITH_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(Tests)
+endif()

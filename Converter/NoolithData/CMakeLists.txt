@@ -1,6 +1,11 @@
 add_library(NoolithData STATIC
+    include/NoolithData/Compression.h
     include/NoolithData/GameInstall.h
+    src/Crc32.cpp
     src/GameInstall.cpp
+    src/LzHuf.cpp
+    src/Lzo1x.cpp
+    src/TrivialEncryptor.cpp
 )
 
 target_include_directories(NoolithData PUBLIC include)
