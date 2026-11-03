@@ -1,6 +1,8 @@
 add_library(NoolithData STATIC
+    include/NoolithData/Archive.h
     include/NoolithData/Compression.h
     include/NoolithData/GameInstall.h
+    src/Archive.cpp
     src/Crc32.cpp
     src/GameInstall.cpp
     src/LzHuf.cpp
