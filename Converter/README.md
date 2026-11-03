@@ -1,0 +1,71 @@
+# Noolith Converter
+
+A standalone C++17 program that reads the player's own S.T.A.L.K.E.R. install and, over time, converts it into the formats Noolith loads. It's separate from the Unreal project so it can run during install, from a launcher, or on its own.
+
+| Part | What it is |
+|---|---|
+| `NoolithData/` | Static library: install detection, archive reading, codecs, and the game's virtual file system. |
+| `NoolithConverter/` | Command-line front end. |
+| `Tests/` | Self-tests (`ctest`). |
+
+## Supported installs
+
+Every game in both editions: Shadow of Chernobyl, Clear Sky and Call of Pripyat, original (final patches) and the 2025 Enhanced Editions. Installs are found through GOG Galaxy, Steam and the Epic Games Launcher, or by passing a folder.
+
+## Build (Windows, Visual Studio 2022)
+
+Either open the `Converter` folder in Visual Studio (**File → Open → Folder**; Visual Studio picks up `CMakeLists.txt` automatically), or from a Developer PowerShell:
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022"
+cmake --build build --config Release
+ctest --test-dir build -C Release
+```
+
+The program ends up at `build\NoolithConverter\Release\NoolithConverter.exe`.
+
+## Commands
+
+```text
+NoolithConverter detect                                   find installs (GOG, Steam, Epic)
+NoolithConverter identify <game-folder>                   show the game and edition
+NoolithConverter archives <game-folder>                   list archives and how each is stored
+NoolithConverter list     <game-folder> [pattern]         list files after patches are applied
+NoolithConverter index    <out-dir> [game-folder...]      write a .tsv file index per install
+NoolithConverter extract  <game-folder> <pattern> <out-dir>
+NoolithConverter verify   <game-folder> [pattern]         decompress files and check CRCs
+NoolithConverter textures <game-folder> <out-dir> [pattern]   convert textures to .ntex + textures.json
+```
+
+Patterns use `*` and `?` and ignore case, e.g. `"levels\zaton\*"` or `"*.ogf"`.
+
+Example: index every detected install:
+
+```powershell
+.\build\NoolithConverter\Release\NoolithConverter.exe index out
+```
+
+## Converting textures
+
+```powershell
+.\build\NoolithConverter\Release\NoolithConverter.exe textures "C:\Program Files (x86)\GOG Galaxy\Games\S.T.A.L.K.E.R. Call of Pripyat" ..\ConvertedData\cop_original
+```
+
+Writes one `.ntex` per texture (same folders as in the game, e.g. `textures/wood/wood_board1.ntex`, `levels/zaton/lmap#1_1.ntex`) and a `textures.json` index with each texture's format, role (diffuse, bump, lightmap, ...), sRGB flag and its bump/detail/material parameters. `.ntex` keeps the original GPU-compressed data, so there's no quality loss. The format is documented in `NoolithData/include/NoolithData/Texture.h`, and the Unreal loader in `Source/Noolith/NoolithTextureLoader.cpp` reads it.
+
+Folder names under `ConvertedData` follow `<soc|cs|cop>_<original|ee>`, which is what the game's `noolith.Game` setting expects.
+
+## How game data is resolved
+
+Archives are mounted in X-Ray's order: archives in the game root, then `mp\`, `levels\`, `resources\`, `localization\`, `patches\`, then `mods\`. A later archive replaces files from an earlier one, so patches win. Loose files in `gamedata\` override everything. Archives whose header says `auto_load = false` (multiplayer map packs) aren't mounted. `languages\` (Clear Sky's alternative localisations) isn't mounted either.
+
+Shadow of Chernobyl's original archives have encrypted file tables. The reader tries the worldwide key, then the Russian one.
+
+## Status
+
+- [x] Find and identify installs
+- [x] Read every archive format; decompress and CRC-check files
+- [x] Texture conversion: DDS + THM/textures.ltx → `.ntex` + `textures.json` (2D, cube, volume)
+- [ ] Models and animations (OGF/OMF → glTF)
+- [ ] Levels
+- [ ] Configs and text (Windows-1251 → UTF-8, LTX → JSON)

@@ -8,9 +8,11 @@
 //   index    <out-dir> [game-folder...]    write a .tsv file index per install (default: all detected installs)
 //   extract  <game-folder> <pattern> <out-dir>
 //   verify   <game-folder> [pattern]       read every matching file and check its CRC
+//   textures <game-folder> <out-dir> [pattern]   convert textures to .ntex + textures.json
 
 #include "NoolithData/Archive.h"
 #include "NoolithData/GameInstall.h"
+#include "NoolithData/TextureConversion.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <algorithm>
@@ -44,6 +46,7 @@ int Usage()
         "  NoolithConverter index    <out-dir> [game-folder...]\n"
         "  NoolithConverter extract  <game-folder> <pattern> <out-dir>\n"
         "  NoolithConverter verify   <game-folder> [pattern]\n"
+        "  NoolithConverter textures <game-folder> <out-dir> [pattern]\n"
         "\n"
         "Patterns use * and ?, e.g. \"levels\\zaton\\*\" or \"*.ogf\". Matching ignores case.\n";
     return 2;
@@ -222,6 +225,47 @@ int CmdVerify(const std::string& folder, const std::string& pattern)
     return failed ? 1 : 0;
 }
 
+int CmdTextures(const std::string& folder, const std::string& outDir, const std::string& pattern)
+{
+    const VirtualFileSystem vfs(RequireInstall(folder));
+    PrintWarnings(vfs);
+    std::cout << Describe(vfs.Install()) << "\n";
+
+    TextureConversionOptions options;
+    if (!pattern.empty())
+        options.pattern = pattern;
+    int lastPercent = -1;
+    options.progress = [&](std::size_t done, std::size_t total) {
+        const int percent = static_cast<int>(done * 100 / std::max<std::size_t>(1, total));
+        if (percent != lastPercent)
+        {
+            lastPercent = percent;
+            std::cout << "\r  converting textures: " << percent << "% (" << done << "/" << total << ")" << std::flush;
+        }
+    };
+
+    const auto start = std::chrono::steady_clock::now();
+    const TextureConversionReport r = ConvertTextures(vfs, fs::u8path(outDir), options);
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+    std::cout << "\n";
+    std::printf("  %zu converted, %zu failed, %.1f MB -> %.1f MB in %.1f s\n", r.converted, r.failed,
+        r.bytesIn / 1048576.0, r.bytesOut / 1048576.0, secs);
+    std::printf("  texture parameters: %zu from textures.ltx, %zu from .thm files\n", r.paramsFromLtx, r.paramsFromThm);
+    std::cout << "  source formats:";
+    for (const auto& [name, n] : r.sourceFormats)
+        std::cout << " " << name << "=" << n;
+    std::cout << "\n  roles:";
+    for (const auto& [name, n] : r.roles)
+        std::cout << " " << name << "=" << n;
+    std::cout << "\n";
+    for (std::size_t i = 0; i < r.errors.size() && i < 20; ++i)
+        std::cerr << "  FAILED " << r.errors[i] << "\n";
+    if (r.errors.size() > 20)
+        std::cerr << "  ... and " << r.errors.size() - 20 << " more\n";
+    return r.failed ? 1 : 0;
+}
+
 int Run(const std::vector<std::string>& args)
 {
     if (args.empty())
@@ -243,6 +287,8 @@ int Run(const std::vector<std::string>& args)
         return CmdExtract(args[1], args[2], args[3]);
     if (cmd == "verify" && (args.size() == 2 || args.size() == 3))
         return CmdVerify(args[1], arg(2));
+    if (cmd == "textures" && (args.size() == 3 || args.size() == 4))
+        return CmdTextures(args[1], args[2], arg(3));
     return Usage();
 }
 } // namespace
