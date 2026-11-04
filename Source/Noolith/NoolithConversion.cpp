@@ -159,7 +159,7 @@ namespace NoolithConversion
 				}
 				Failed += Step.failed;
 			}
-			FNoolithProgress::End(Task, FString::Printf(TEXT("done in %.0f s%s. Use it with: noolith.Game %s"), Result.seconds,
+			FNoolithProgress::End(Task, FString::Printf(TEXT("done in %.0fs%s. Use it with: noolith.Game %s"), Result.seconds,
 				Failed ? *FString::Printf(TEXT(" (%d items failed, see Output Log)"), static_cast<int32>(Failed)) : TEXT(""), *Name),
 				Failed == 0);
 			return Failed == 0;
