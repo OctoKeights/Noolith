@@ -28,7 +28,6 @@
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionNormalize.h"
-#include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
@@ -164,23 +163,49 @@ namespace NoolithMaterialBuilder
 		NormalLerp->B.Connect(0, Normalize);
 		NormalLerp->Alpha.Connect(0, UseBump);
 
-		// Roughness: X-Ray gloss is Bump.r squared; map to a plausible PBR roughness.
-		auto* GlossScale = Add<UMaterialExpressionMultiply>(Material, -700, 450);
-		GlossScale->A.Connect(OutR, Bump);
-		GlossScale->ConstB = 0.8f;
-		auto* Rough = Add<UMaterialExpressionOneMinus>(Material, -550, 450);
-		Rough->Input.Connect(0, GlossScale);
-		auto* RoughDefault = Add<UMaterialExpressionConstant>(Material, -550, 550);
-		RoughDefault->R = 0.85f;
+		// Gloss = Bump.r squared, as in X-Ray's sload.h. In X-Ray gloss is the strength of a fixed
+		// Phong highlight (roughly exponent 32, i.e. GGX roughness ~0.5), not a roughness map. So it
+		// drives both: glossier = stronger, slightly tighter highlight. The ranges are parameters,
+		// so they can be tuned on the base material (or per instance) without rebuilding it.
+		auto* Gloss = Add<UMaterialExpressionMultiply>(Material, -1000, 450);
+		Gloss->A.Connect(OutR, Bump);
+		Gloss->B.Connect(OutR, Bump);
+		auto Scalar = [&](const TCHAR* Name, float Value, int32 X, int32 Y)
+		{
+			auto* P = Add<UMaterialExpressionScalarParameter>(Material, X, Y);
+			P->ParameterName = Name;
+			P->DefaultValue = Value;
+			return P;
+		};
+		auto* RoughMatte = Scalar(TEXT("RoughnessMatte"), 0.6f, -850, 500);   // gloss 0, and no bump map
+		auto* RoughGlossy = Scalar(TEXT("RoughnessGlossy"), 0.3f, -850, 560); // gloss 1
+		auto* SpecMatte = Scalar(TEXT("SpecularMatte"), 0.25f, -850, 760);
+		auto* SpecGlossy = Scalar(TEXT("SpecularGlossy"), 0.75f, -850, 820);
+		auto* SpecNoBump = Scalar(TEXT("SpecularNoBump"), 0.5f, -550, 880);
+
+		auto* RoughFromGloss = Add<UMaterialExpressionLinearInterpolate>(Material, -550, 450);
+		RoughFromGloss->A.Connect(0, RoughMatte);
+		RoughFromGloss->B.Connect(0, RoughGlossy);
+		RoughFromGloss->Alpha.Connect(0, Gloss);
 		auto* RoughLerp = Add<UMaterialExpressionLinearInterpolate>(Material, -200, 450);
-		RoughLerp->A.Connect(0, RoughDefault);
-		RoughLerp->B.Connect(0, Rough);
+		RoughLerp->A.Connect(0, RoughMatte);
+		RoughLerp->B.Connect(0, RoughFromGloss);
 		RoughLerp->Alpha.Connect(0, UseBump);
+
+		auto* SpecFromGloss = Add<UMaterialExpressionLinearInterpolate>(Material, -550, 750);
+		SpecFromGloss->A.Connect(0, SpecMatte);
+		SpecFromGloss->B.Connect(0, SpecGlossy);
+		SpecFromGloss->Alpha.Connect(0, Gloss);
+		auto* SpecLerp = Add<UMaterialExpressionLinearInterpolate>(Material, -200, 750);
+		SpecLerp->A.Connect(0, SpecNoBump);
+		SpecLerp->B.Connect(0, SpecFromGloss);
+		SpecLerp->Alpha.Connect(0, UseBump);
 
 		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
 		Data->BaseColor.Connect(OutRGB, Base);
 		Data->Normal.Connect(0, NormalLerp);
 		Data->Roughness.Connect(0, RoughLerp);
+		Data->Specular.Connect(0, SpecLerp);
 		if (Blend == BLEND_Masked)
 		{
 			Data->OpacityMask.Connect(OutA, Base);

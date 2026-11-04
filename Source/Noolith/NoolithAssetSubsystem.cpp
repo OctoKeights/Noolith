@@ -8,6 +8,7 @@
 
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -33,6 +34,83 @@ static TAutoConsoleVariable<FString> CVarNoolithGame(
 	TEXT("noolith.Game"),
 	TEXT("cop_original"),
 	TEXT("Converted game to use: soc|cs|cop followed by _original or _ee."));
+
+static TAutoConsoleVariable<float> CVarNoolithShininess(
+	TEXT("noolith.Shininess"),
+	0.5f,
+	TEXT("Strength of reflections/highlights on converted materials (1 = the base materials' values). Applies immediately."));
+
+static TAutoConsoleVariable<float> CVarNoolithGroundShininess(
+	TEXT("noolith.GroundShininess"),
+	0.0f,
+	TEXT("Strength of highlights on the ground (terrain, grnd_* textures): 0 = fully matte. Applies immediately."));
+
+namespace
+{
+	/** Terrain and ground surfaces: the level's terrain shader/textures and the grnd_* textures. */
+	bool IsGround(const FNoolithMeshMaterial& Material)
+	{
+		const FString Shader = Material.Shader.ToLower();
+		const FString Textures = Material.Textures.ToLower().Replace(TEXT("\\"), TEXT("/"));
+		return Shader.Contains(TEXT("terrain")) || Shader.Contains(TEXT("earth")) ||
+			Textures.Contains(TEXT("terrain")) || Textures.StartsWith(TEXT("textures/grnd/")) || Textures.StartsWith(TEXT("grnd/"));
+	}
+
+	void RefreshAllShininess(IConsoleVariable*)
+	{
+		if (!GEngine)
+		{
+			return;
+		}
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		{
+			if (UGameInstance* GameInstance = Context.OwningGameInstance)
+			{
+				if (UNoolithAssetSubsystem* Assets = GameInstance->GetSubsystem<UNoolithAssetSubsystem>())
+				{
+					Assets->RefreshShininess();
+				}
+			}
+		}
+	}
+
+	struct FRegisterShininessCallbacks
+	{
+		FRegisterShininessCallbacks()
+		{
+			CVarNoolithShininess.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
+			CVarNoolithGroundShininess.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
+		}
+	} GRegisterShininessCallbacks;
+}
+
+void UNoolithAssetSubsystem::ApplyShininess(UMaterialInstanceDynamic* Instance, bool bGround) const
+{
+	// The base materials' defaults (NoolithMaterialBuilder): specular 0.25 / 0.75 (matte / glossy),
+	// 0.5 without a bump map; roughness 0.6 / 0.3. Shininess scales the specular; the ground also
+	// gets rougher as its shininess goes to 0.
+	const float Scale = FMath::Max(0.0f, bGround ? CVarNoolithGroundShininess.GetValueOnGameThread() : CVarNoolithShininess.GetValueOnGameThread());
+	Instance->SetScalarParameterValue(TEXT("SpecularMatte"), 0.25f * Scale);
+	Instance->SetScalarParameterValue(TEXT("SpecularGlossy"), 0.75f * Scale);
+	Instance->SetScalarParameterValue(TEXT("SpecularNoBump"), 0.5f * Scale);
+	if (bGround)
+	{
+		const float Shine = FMath::Clamp(Scale, 0.0f, 1.0f);
+		Instance->SetScalarParameterValue(TEXT("RoughnessMatte"), FMath::Lerp(1.0f, 0.6f, Shine));
+		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), FMath::Lerp(1.0f, 0.3f, Shine));
+	}
+}
+
+void UNoolithAssetSubsystem::RefreshShininess()
+{
+	for (const TPair<FString, TObjectPtr<UMaterialInterface>>& Pair : MaterialCache)
+	{
+		if (UMaterialInstanceDynamic* Instance = Cast<UMaterialInstanceDynamic>(Pair.Value))
+		{
+			ApplyShininess(Instance, GroundMaterials.Contains(Instance));
+		}
+	}
+}
 
 UNoolithAssetSubsystem* UNoolithAssetSubsystem::Get(const UObject* WorldContextObject)
 {
@@ -209,6 +287,13 @@ UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMateri
 		}
 	}
 
+	const bool bGround = IsGround(Material);
+	if (bGround)
+	{
+		GroundMaterials.Add(Instance);
+	}
+	ApplyShininess(Instance, bGround);
+
 	MaterialCache.Add(Key, Instance);
 	return Instance;
 }
@@ -274,6 +359,7 @@ void UNoolithAssetSubsystem::ClearCache()
 	TextureCache.Empty();
 	MeshCache.Empty();
 	MaterialCache.Empty();
+	GroundMaterials.Empty();
 	BaseMaterials.Empty();
 	BumpOfTexture.Empty();
 	TextureIndexDir.Reset();
