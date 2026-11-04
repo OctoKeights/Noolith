@@ -11,13 +11,17 @@ struct FNoolithWorkItem
 };
 
 /**
- * Progress for long tasks, shown in the Output Log and on screen.
+ * Progress for long tasks.
  *
- * Every running task gets a line on screen (in the editor viewport and in Play), refreshed each
- * frame, e.g.
- *     Loading zaton  [##########..........] 52%  collision 41/80  about 9 s left
- * and a line in the Output Log when its stage changes and every couple of seconds:
- *     Noolith: Loading zaton - collision 41/80 (52%), 12 s so far, about 9 s left
+ * Live numbers update in place, every frame:
+ *  - a line on screen (editor viewport and Play):
+ *        Converting cop_original  [##########..........]  52%  textures 1830/3510  about 9 s left
+ *  - the editor's progress indicator in the status bar (bottom right), with a bar.
+ * The Output Log can't change lines it has printed, so it gets one line when a task starts, one
+ * per finished stage and one at the end:
+ *        Noolith: Converting cop_original - STARTED
+ *        Noolith: Converting cop_original - textures 3510/3510 in 12 s
+ *        Noolith: Converting cop_original - FINISHED: done in 43 s ...
  *
  * Begin/Update/End are thread-safe, so background work (conversion) reports directly. Work that
  * has to run on the game thread (building meshes and components) should use RunOnGameThread,

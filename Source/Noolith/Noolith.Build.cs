@@ -26,7 +26,9 @@ public class Noolith : ModuleRules
 			"Json",                    // converted data manifests
 			"MeshDescription",         // building static meshes at runtime
 			"StaticMeshDescription",
-			"ProceduralMeshComponent"  // level collision cooked at runtime
+			"ProceduralMeshComponent", // level collision cooked at runtime
+			"Slate",                   // editor progress indicator for long tasks
+			"SlateCore"
 		});
 
 		// Editor-only tools (noolith.CreateBaseMaterials)
