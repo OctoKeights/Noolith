@@ -24,6 +24,26 @@ A non-commercial Unreal Engine 5.6 remake of the S.T.A.L.K.E.R. trilogy
 | `Config` | Project settings |
 | `ConvertedData/` | Output of the asset converter (git-ignored, never committed) |
 
+## Playing
+
+The editor opens Noolith's main menu (`/Game/Noolith/Maps/L_NoolithMenu`; created by `noolith.Test`, or
+`noolith.CreateMenuLevel`, which also makes it the startup and default map). Press Play:
+
+- **Play** lists every converted level of every game.
+- **Install games** finds your S.T.A.L.K.E.R. installs and converts them.
+- **Settings**: graphics quality, field of view, mouse sensitivity, sound and ambient volume, fog, shininess, lamps,
+  terrain detail, game time speed, original skies, Nanite levels. Saved automatically.
+
+In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint. `noolith.Fly` toggles flying
+(Space/E up, Ctrl/Q down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches
+level or goes back to the main menu (Shift+F1 frees the mouse in the editor).
+
+Sound: the games' sounds play through Unreal's audio engine: the level's own sounds (frogs, wind in houses, ...)
+and the weather's ambient sounds, which change with the time of day. `noolith.SoundVolume`, `noolith.AmbientVolume`,
+`noolith.PlaySound <path>`.
+
+Video memory: `noolith.TextureMaxSize 2048` loads large textures from a smaller mip.
+
 ## Trying converted data
 
 Everything happens inside the Unreal editor; no external tool is needed.

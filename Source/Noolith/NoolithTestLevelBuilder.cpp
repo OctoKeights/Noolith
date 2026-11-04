@@ -1,7 +1,7 @@
 // Editor-only: creates Noolith's test map (Noolith's own content, not game data).
 //
 // Run once in the editor console:  noolith.CreateTestLevel
-// It creates /Game/Noolith/Maps/L_NoolithTest with a sun, sky, fog, a player start and a
+// It creates /Game/Noolith/Maps/L_NoolithTest (levels are played in it; the main menu opens it) with a sun, sky, fog, a player start and a
 // Noolith Test Bootstrap, which converts/loads the game data when Play is pressed. The world
 // settings use ANoolithGameMode. Creates the base materials first if they don't exist yet.
 
@@ -10,6 +10,7 @@
 #include "Noolith.h"
 #include "NoolithGameMode.h"
 #include "NoolithTestBootstrap.h"
+#include "NoolithMenuGameMode.h"
 
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
@@ -21,6 +22,7 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerStart.h"
 #include "GameFramework/WorldSettings.h"
+#include "GameMapsSettings.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
 #include "UObject/UnrealType.h"
@@ -64,7 +66,7 @@ namespace NoolithTestLevelBuilder
 
 		World->SpawnActor<AExponentialHeightFog>(FVector::ZeroVector, FRotator::ZeroRotator)->SetActorLabel(TEXT("HeightFog"));
 
-		// The default pawn flies, so nothing is needed underfoot while the level loads.
+		// The player hovers until the level has loaded under it (ANoolithCharacter).
 		World->SpawnActor<APlayerStart>(FVector(0, 0, 200), FRotator::ZeroRotator)->SetActorLabel(TEXT("PlayerStart"));
 
 		World->SpawnActor<ANoolithTestBootstrap>(FVector(0, 0, 100), FRotator::ZeroRotator)->SetActorLabel(TEXT("NoolithTestBootstrap"));
@@ -79,6 +81,58 @@ namespace NoolithTestLevelBuilder
 		}
 	}
 }
+
+namespace NoolithMenuLevelBuilder
+{
+	static const TCHAR* MenuMap = TEXT("/Game/Noolith/Maps/L_NoolithMenu");
+
+	/** Sets a FSoftObjectPath property of the maps settings by name (they aren't all public). */
+	static void SetMapSetting(UGameMapsSettings* Settings, const TCHAR* Property, const FString& Map)
+	{
+		if (FStructProperty* Prop = FindFProperty<FStructProperty>(UGameMapsSettings::StaticClass(), Property))
+		{
+			if (FSoftObjectPath* Path = Prop->ContainerPtrToValuePtr<FSoftObjectPath>(Settings))
+			{
+				*Path = FSoftObjectPath(Map);
+			}
+		}
+	}
+
+	/** Makes the main menu the map the editor opens and the game starts with (Project Settings > Maps & Modes). */
+	static void MakeDefault()
+	{
+		UGameMapsSettings* Settings = GetMutableDefault<UGameMapsSettings>();
+		const FString Map = FString(MenuMap) + TEXT(".") + FPackageName::GetShortName(MenuMap);
+		SetMapSetting(Settings, TEXT("EditorStartupMap"), Map);
+		SetMapSetting(Settings, TEXT("GameDefaultMap"), Map);
+		Settings->TryUpdateDefaultConfigFile();
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: the main menu is now the editor startup map and the game default map."));
+	}
+
+	static void Create()
+	{
+		UWorld* World = UEditorLoadingAndSavingUtils::NewBlankMap(true);
+		if (!World)
+		{
+			UE_LOG(LogNoolith, Error, TEXT("noolith.CreateMenuLevel: couldn't create a new map."));
+			return;
+		}
+		World->GetWorldSettings()->DefaultGameMode = ANoolithMenuGameMode::StaticClass();
+		World->SpawnActor<APlayerStart>(FVector::ZeroVector, FRotator::ZeroRotator)->SetActorLabel(TEXT("PlayerStart"));
+		if (!UEditorLoadingAndSavingUtils::SaveMap(World, MenuMap))
+		{
+			UE_LOG(LogNoolith, Error, TEXT("noolith.CreateMenuLevel: couldn't save %s."), MenuMap);
+			return;
+		}
+		UE_LOG(LogNoolith, Display, TEXT("Noolith main menu map saved as %s."), MenuMap);
+		MakeDefault();
+	}
+}
+
+static FAutoConsoleCommand GNoolithCreateMenuLevel(
+	TEXT("noolith.CreateMenuLevel"),
+	TEXT("Editor only: create (or overwrite) the main menu map /Game/Noolith/Maps/L_NoolithMenu and make it the startup and default map."),
+	FConsoleCommandDelegate::CreateStatic(&NoolithMenuLevelBuilder::Create));
 
 static FAutoConsoleCommand GNoolithCreateTestLevel(
 	TEXT("noolith.CreateTestLevel"),

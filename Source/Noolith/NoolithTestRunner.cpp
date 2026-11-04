@@ -12,7 +12,7 @@
 //   1. convert each game (noolith.Convert)             - if not converted yet, or with 'reconvert'
 //   2. base materials (noolith.CreateBaseMaterials)    - if missing or out of date
 //   3. Nanite import of each level (noolith.ImportNanite) - with nanite=1, if not imported (by this version), or 'reimport'
-//   4. test map (noolith.CreateTestLevel)              - if missing; then opens it
+//   4. main menu map (noolith.CreateMenuLevel) and test map (noolith.CreateTestLevel) - if missing; then opens the test map
 //   5. selects the game and level on the map's NoolithTestBootstrap and presses Play
 // While playing, noolith.LoadLevel <game> <level> switches to another prepared level.
 
@@ -337,6 +337,11 @@ namespace NoolithTestRunner
 			return Imports;
 		};
 		Run->Steps.Add(MoveTemp(Levels));
+
+		Run->Steps.Add({TEXT("main menu map"),
+			[]() { return !FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Maps/L_NoolithMenu")); },
+			[]() { Exec(TEXT("noolith.CreateMenuLevel")); },
+			Always, Always});
 
 		Run->Steps.Add({TEXT("test map"),
 			[]() { return !FPackageName::DoesPackageExist(TestMap); },

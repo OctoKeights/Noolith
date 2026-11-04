@@ -4,6 +4,8 @@
 #include "NoolithLevelActor.h"
 
 #include "Engine/Engine.h"
+#include "GameFramework/GameModeBase.h"
+#include "Kismet/GameplayStatics.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "HAL/FileManager.h"
@@ -39,6 +41,22 @@ FString ANoolithTestBootstrap::ManifestPath() const
 
 void ANoolithTestBootstrap::Start()
 {
+	// Opened from the main menu: "?NoolithGame=cop_original?NoolithLevel=zaton" overrides the defaults.
+	if (const AGameModeBase* GameMode = GetWorld()->GetAuthGameMode())
+	{
+		const FString OptionGame = UGameplayStatics::ParseOption(GameMode->OptionsString, TEXT("NoolithGame"));
+		const FString OptionLevel = UGameplayStatics::ParseOption(GameMode->OptionsString, TEXT("NoolithLevel"));
+		if (!OptionGame.IsEmpty())
+		{
+			Game = OptionGame;
+		}
+		if (!OptionLevel.IsEmpty())
+		{
+			Level = OptionLevel;
+			Models.Reset(); // a chosen level, not a test scene
+		}
+	}
+
 	if (!Game.IsEmpty())
 	{
 		Run(TEXT("noolith.Game ") + Game);
