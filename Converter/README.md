@@ -1,6 +1,10 @@
 # Noolith Converter
 
-A standalone C++17 program that reads the player's own S.T.A.L.K.E.R. install and, over time, converts it into the formats Noolith loads. It's separate from the Unreal project so it can run during install, from a launcher, or on its own.
+A C++17/20 library that reads the player's own S.T.A.L.K.E.R. install and, over time, converts it into the formats Noolith loads. It's separate from the Unreal project so it can run during install, from a launcher, or on its own.
+
+## Inside Unreal (normal use)
+
+The library is compiled into the game as the `NoolithData` module (`Source/NoolithData` includes these sources), so the editor and the game convert installs themselves: `noolith.DetectGames`, then `noolith.Convert <name>` in the console. See the project README. The command-line tool below is optional, for batch use and debugging.
 
 | Part | What it is |
 |---|---|
