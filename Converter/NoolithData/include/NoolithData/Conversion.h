@@ -1,5 +1,7 @@
 #pragma once
 
+#include "NoolithData/Export.h"
+
 // The install-time pipeline: converts everything Noolith needs from one game install.
 //
 // Output layout under <out> (normally <Noolith>/ConvertedData/<soc|cs|cop>_<original|ee>/):
@@ -61,13 +63,13 @@ struct ConversionReport
     double seconds = 0;
 };
 
-ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot,
+NOOLITH_DATA_API ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot,
     const ConversionOptions& options = {});
 
 // Individual steps (also used by the CLI).
-StepReport ConvertModels(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
-StepReport ConvertAnimations(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
-StepReport ConvertLevels(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
-StepReport ConvertText(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
-StepReport CopyRaw(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
+NOOLITH_DATA_API StepReport ConvertModels(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
+NOOLITH_DATA_API StepReport ConvertAnimations(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
+NOOLITH_DATA_API StepReport ConvertLevels(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
+NOOLITH_DATA_API StepReport ConvertText(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
+NOOLITH_DATA_API StepReport CopyRaw(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
 } // namespace noolith

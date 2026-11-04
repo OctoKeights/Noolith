@@ -1,4 +1,5 @@
 #include "NoolithData/Level.h"
+#include "NoolithData/Paths.h"
 
 #include "NoolithData/Chunks.h"
 #include "NoolithData/Ogf.h"
@@ -621,15 +622,15 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
             float diffuse[4];
             e.Read(diffuse, 16);
             e.Skip(32); // specular, ambient
-            float pos[3], dir[3];
+            float pos[3], direction[3];
             e.Read(pos, 12);
-            e.Read(dir, 12);
+            e.Read(direction, 12);
             l.range = e.F32() * 100.0f;
             l.color[0] = diffuse[0];
             l.color[1] = diffuse[1];
             l.color[2] = diffuse[2];
             const Vec3 P = ToUnreal(pos[0], pos[1], pos[2]);
-            const Vec3 D = ToUnrealDir(dir[0], dir[1], dir[2]);
+            const Vec3 D = ToUnrealDir(direction[0], direction[1], direction[2]);
             l.position[0] = P.x; l.position[1] = P.y; l.position[2] = P.z;
             l.direction[0] = D.x; l.direction[1] = D.y; l.direction[2] = D.z;
             level.lights.push_back(l);
@@ -641,7 +642,7 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
 LevelWriteReport WriteLevel(const LevelData& level, const fs::path& outRoot, bool writeGlb)
 {
     LevelWriteReport report;
-    const fs::path dir = outRoot / "levels" / fs::u8path(level.name);
+    const fs::path dir = outRoot / "levels" / PathFromUtf8(level.name);
     fs::create_directories(dir);
 
     std::ostringstream json;

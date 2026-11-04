@@ -12,6 +12,7 @@
 //   convert  <game-folder> <out-dir> [options]   the full install-time conversion (see Usage)
 
 #include "NoolithData/Archive.h"
+#include "NoolithData/Paths.h"
 #include "NoolithData/Conversion.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Level.h"
@@ -76,7 +77,7 @@ std::string Describe(const GameInstall& g)
 
 GameInstall RequireInstall(const std::string& folder)
 {
-    auto install = IdentifyInstall(fs::u8path(folder));
+    auto install = IdentifyInstall(PathFromUtf8(folder));
     if (!install)
         throw std::runtime_error("not a recognised S.T.A.L.K.E.R. install: " + folder);
     return *install;
@@ -86,7 +87,7 @@ std::string SourceOf(const VirtualFileSystem& vfs, const VfsFile& f)
 {
     std::error_code ec;
     const fs::path p = f.archive ? f.archive->Path() : f.loosePath;
-    return fs::relative(p, vfs.Install().root, ec).u8string();
+    return PathToUtf8(fs::relative(p, vfs.Install().root, ec));
 }
 
 void PrintWarnings(const VirtualFileSystem& vfs)
@@ -104,7 +105,7 @@ int CmdDetect()
         return 1;
     }
     for (const auto& g : installs)
-        std::cout << Describe(g) << "\n    " << g.root.u8string() << "\n";
+        std::cout << Describe(g) << "\n    " << PathToUtf8(g.root) << "\n";
     return 0;
 }
 
@@ -122,7 +123,7 @@ int CmdArchives(const std::string& folder)
     for (const fs::path& p : VirtualFileSystem::ArchivesInMountOrder(g))
     {
         std::error_code ec;
-        const std::string rel = fs::relative(p, g.root, ec).u8string();
+        const std::string rel = PathToUtf8(fs::relative(p, g.root, ec));
         try
         {
             const Archive a(p);
@@ -164,19 +165,19 @@ int CmdIndex(const std::string& outDir, const std::vector<std::string>& folders)
         return 1;
     }
 
-    fs::create_directories(fs::u8path(outDir));
+    fs::create_directories(PathFromUtf8(outDir));
     for (const auto& g : installs)
     {
         const VirtualFileSystem vfs(g);
         PrintWarnings(vfs);
         const std::string name = std::string(ToShortString(g.game)) + (g.edition == Edition::Enhanced ? "_ee" : "_original");
-        const fs::path out = fs::u8path(outDir) / (name + ".tsv");
+        const fs::path out = PathFromUtf8(outDir) / (name + ".tsv");
         std::ofstream tsv(out, std::ios::binary);
         tsv << "path\tsize\tcrc32\tsource\n";
         for (const auto& [path, f] : vfs.Files())
             tsv << path << "\t" << f.size << "\t" << (f.entry ? Hex8(f.entry->crc) : "-") << "\t" << SourceOf(vfs, f) << "\n";
         std::cout << Describe(g) << ": " << vfs.Files().size() << " files from " << vfs.Archives().size()
-                  << " archives -> " << out.u8string() << "\n";
+                  << " archives -> " << PathToUtf8(out) << "\n";
     }
     return 0;
 }
@@ -194,7 +195,7 @@ int CmdExtract(const std::string& folder, const std::string& pattern, const std:
         for (char& c : rel)
             if (c == '\\')
                 c = '/';
-        const fs::path out = fs::u8path(outDir) / fs::u8path(rel);
+        const fs::path out = PathFromUtf8(outDir) / PathFromUtf8(rel);
         fs::create_directories(out.parent_path());
         const Bytes data = vfs.Read(f);
         std::ofstream(out, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
@@ -251,7 +252,7 @@ int CmdTextures(const std::string& folder, const std::string& outDir, const std:
     };
 
     const auto start = std::chrono::steady_clock::now();
-    const TextureConversionReport r = ConvertTextures(vfs, fs::u8path(outDir), options);
+    const TextureConversionReport r = ConvertTextures(vfs, PathFromUtf8(outDir), options);
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 
     std::cout << "\n";
@@ -344,7 +345,7 @@ int CmdConvert(const std::vector<std::string>& args)
         }
     };
 
-    const ConversionReport report = ConvertInstall(vfs, fs::u8path(args[2]), options);
+    const ConversionReport report = ConvertInstall(vfs, PathFromUtf8(args[2]), options);
     std::cout << "\n";
     std::size_t failed = 0;
     for (const auto& [name, s] : report.steps)
@@ -397,7 +398,7 @@ int wmain(int argc, wchar_t** argv)
     SetConsoleOutputCP(CP_UTF8);
     std::vector<std::string> args;
     for (int i = 1; i < argc; ++i)
-        args.push_back(fs::path(argv[i]).u8string());
+        args.push_back(PathToUtf8(fs::path(argv[i])));
 #else
 int main(int argc, char** argv)
 {

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "NoolithData/Export.h"
+
 // The game's view of its data: every auto-loaded archive in an install, mounted in X-Ray's
 // order so that later archives (patches) override earlier ones, plus loose files in gamedata\.
 
@@ -28,7 +30,7 @@ class VirtualFileSystem
 public:
     // Mounts every archive of the install. Archives that fail to open are skipped and reported
     // in Warnings(). Throws only if nothing at all can be mounted.
-    explicit VirtualFileSystem(const GameInstall& install);
+    NOOLITH_DATA_API explicit VirtualFileSystem(const GameInstall& install);
 
     const GameInstall& Install() const { return m_install; }
     const std::vector<std::unique_ptr<Archive>>& Archives() const { return m_archives; }
@@ -37,11 +39,11 @@ public:
     // Resolved files, sorted by path. Directories are not included.
     const std::map<std::string, VfsFile>& Files() const { return m_files; }
 
-    const VfsFile* Find(std::string path) const;
-    Bytes Read(const VfsFile& file) const;
+    NOOLITH_DATA_API const VfsFile* Find(std::string path) const;
+    NOOLITH_DATA_API Bytes Read(const VfsFile& file) const;
 
     // Archives in mount order, for an install. Public so tools can list archives the same way.
-    static std::vector<std::filesystem::path> ArchivesInMountOrder(const GameInstall& install);
+    NOOLITH_DATA_API static std::vector<std::filesystem::path> ArchivesInMountOrder(const GameInstall& install);
 
 private:
     GameInstall m_install;
@@ -51,8 +53,8 @@ private:
 };
 
 // Lower-cases and converts '/' to '\'.
-std::string NormalizeGamePath(std::string path);
+NOOLITH_DATA_API std::string NormalizeGamePath(std::string path);
 
 // Case-insensitive wildcard match supporting '*' and '?'. '*' also matches '\'.
-bool WildcardMatch(const std::string& pattern, const std::string& text);
+NOOLITH_DATA_API bool WildcardMatch(const std::string& pattern, const std::string& text);
 } // namespace noolith

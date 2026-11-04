@@ -11,7 +11,7 @@
 //   NmeshHeader                                64 bytes
 //   NmeshVertex[vertexCount]                   60 bytes each
 //   NmeshSkin[vertexCount]                     12 bytes each, only if NmeshFlagSkinned
-//   u32 indices[indexCount]                    triangle list
+//   u32 indices[indexCount]                    triangle list in X-Ray (Direct3D) winding; the Unreal loader reverses it
 //   NmeshSection[sectionCount]                 12 bytes each
 //   materials[materialCount]                   str shader, str textures, u32 blend, u32 flags
 //   bones[boneCount]                           str name, i32 parent, f32 pos[3], f32 rot[4] (x,y,z,w)

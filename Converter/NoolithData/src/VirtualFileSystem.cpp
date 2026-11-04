@@ -1,4 +1,5 @@
 #include "NoolithData/VirtualFileSystem.h"
+#include "NoolithData/Paths.h"
 
 #include <algorithm>
 #include <cctype>
@@ -20,7 +21,7 @@ std::string ToLower(std::string s)
 // Sort key for archive suffixes: db0 < db9 < dba (SoC, hex-style) and db9 < db10 (Enhanced Editions).
 std::pair<std::string, long> ArchiveSortKey(const fs::path& p)
 {
-    const std::string name = ToLower(p.filename().u8string());
+    const std::string name = ToLower(PathToUtf8(p.filename()));
     const auto dot = name.rfind('.');
     const std::string stem = name.substr(0, dot);
     std::string ext = name.substr(dot + 1);
@@ -173,7 +174,7 @@ VirtualFileSystem::VirtualFileSystem(const GameInstall& install) : m_install(ins
             if (!e.is_regular_file(ec))
                 continue;
             VfsFile f;
-            f.path = NormalizeGamePath(fs::relative(e.path(), gamedata, ec).u8string());
+            f.path = NormalizeGamePath(PathToUtf8(fs::relative(e.path(), gamedata, ec)));
             f.loosePath = e.path();
             f.size = e.file_size(ec);
             m_files[f.path] = f;
@@ -181,7 +182,7 @@ VirtualFileSystem::VirtualFileSystem(const GameInstall& install) : m_install(ins
     }
 
     if (m_archives.empty() && m_files.empty())
-        throw std::runtime_error("no game data found in " + install.root.u8string());
+        throw std::runtime_error("no game data found in " + PathToUtf8(install.root));
 }
 
 const VfsFile* VirtualFileSystem::Find(std::string path) const
@@ -197,7 +198,7 @@ Bytes VirtualFileSystem::Read(const VfsFile& file) const
 
     std::ifstream in(file.loosePath, std::ios::binary);
     if (!in)
-        throw std::runtime_error("cannot open " + file.loosePath.u8string());
+        throw std::runtime_error("cannot open " + PathToUtf8(file.loosePath));
     Bytes data(static_cast<std::size_t>(file.size));
     in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
     return data;

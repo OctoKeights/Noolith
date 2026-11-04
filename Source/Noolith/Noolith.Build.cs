@@ -6,6 +6,9 @@ public class Noolith : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
+		// The converter library reports errors with C++ exceptions.
+		bEnableExceptions = true;
+
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
@@ -19,6 +22,7 @@ public class Noolith : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
+			"NoolithData",             // the converter library (converts game installs in-engine)
 			"Json",                    // converted data manifests
 			"MeshDescription",         // building static meshes at runtime
 			"StaticMeshDescription",
