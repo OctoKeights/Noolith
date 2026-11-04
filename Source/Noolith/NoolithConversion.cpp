@@ -8,6 +8,7 @@
 // Conversion runs on a background thread; progress shows on screen and in the Output Log.
 
 #include "Noolith.h"
+#include "NoolithProgress.h"
 
 #include "NoolithData/Conversion.h"
 #include "NoolithData/GameInstall.h"
@@ -29,7 +30,7 @@
 namespace NoolithConversion
 {
 	static std::atomic<bool> GIsConverting{false};
-	static constexpr int32 MessageKey = 0x4E4F4F4C; // keeps one on-screen line for progress
+	static constexpr int32 MessageKey = 0x4E4F4F4C; // one on-screen line for status messages
 
 	FString ToFString(const std::string& Utf8)
 	{
@@ -126,28 +127,12 @@ namespace NoolithConversion
 		Report(FString::Printf(TEXT("Noolith: converting %s from %s into %s"), *Describe(Install), *ToFString(noolith::PathToUtf8(Install.root)), *OutDir));
 
 		noolith::ConversionOptions Options = BaseOptions;
-		double LastReport = 0.0;
-		std::string LastStep;
-		Options.progress = [&](const std::string& Step, std::size_t Done, std::size_t Total)
+		const int32 Task = FNoolithProgress::Begin(TEXT("Converting ") + Name);
+		Options.progress = [Task](const std::string& Step, std::size_t Done, std::size_t Total)
 		{
-			// Called from worker threads, serialised by the library.
-			const double Now = FPlatformTime::Seconds();
-			if (Step == LastStep && Done < Total && Now - LastReport < 1.0)
-			{
-				return;
-			}
-			LastStep = Step;
-			LastReport = Now;
-			const int32 Percent = Total ? static_cast<int32>(Done * 100 / Total) : 100;
-			const FString Message = FString::Printf(TEXT("Noolith: %s - %s %d%% (%d/%d)"), *Name, *ToFString(Step), Percent,
-				static_cast<int32>(Done), static_cast<int32>(Total));
-			AsyncTask(ENamedThreads::GameThread, [Message]()
-			{
-				if (GEngine)
-				{
-					GEngine->AddOnScreenDebugMessage(MessageKey, 30.0f, FColor::Cyan, Message);
-				}
-			});
+			// Called from worker threads, serialised by the library. FNoolithProgress is thread-safe
+			// and limits how often it logs.
+			FNoolithProgress::Update(Task, ToFString(Step), static_cast<int64>(Done), static_cast<int64>(Total));
 		};
 
 		try
@@ -174,14 +159,14 @@ namespace NoolithConversion
 				}
 				Failed += Step.failed;
 			}
-			Report(FString::Printf(TEXT("Noolith: %s converted in %.0f s%s. Use it with: noolith.Game %s"), *Name, Result.seconds,
+			FNoolithProgress::End(Task, FString::Printf(TEXT("done in %.0f s%s. Use it with: noolith.Game %s"), Result.seconds,
 				Failed ? *FString::Printf(TEXT(" (%d items failed, see Output Log)"), static_cast<int32>(Failed)) : TEXT(""), *Name),
-				Failed != 0, 20.0f);
+				Failed == 0);
 			return Failed == 0;
 		}
 		catch (const std::exception& E)
 		{
-			Report(FString::Printf(TEXT("Noolith: converting %s failed: %s"), *Name, *ToFString(E.what())), true, 20.0f);
+			FNoolithProgress::End(Task, TEXT("failed: ") + ToFString(E.what()), false);
 			return false;
 		}
 	}
