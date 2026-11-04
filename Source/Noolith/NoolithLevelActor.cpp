@@ -3,13 +3,13 @@
 #include "NoolithAssetSubsystem.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithProgress.h"
+#include "NoolithLamp.h"
 
-#include "Components/DirectionalLightComponent.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
-#include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/CollisionProfile.h"
+#include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
@@ -21,7 +21,8 @@
 static TAutoConsoleVariable<int32> CVarNoolithLevelLights(
 	TEXT("noolith.LevelLights"),
 	1,
-	TEXT("Spawn the converted level's static lights (0 = off, 1 = on). Applies to levels loaded afterwards."));
+	TEXT("Place the level's lamps as Unreal lights (ANoolithLamp) with the game's colour, range and falloff (0 = no lamps). ")
+	TEXT("The game's sun is never used: Unreal's sun and sky light the level. Applies to levels loaded afterwards."));
 
 static TAutoConsoleVariable<int32> CVarNoolithLevelCollision(
 	TEXT("noolith.LevelCollision"),
@@ -222,37 +223,56 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 
 void ANoolithLevelActor::AddLights(const TArray<TSharedPtr<FJsonValue>>& LightValues)
 {
-	for (const TSharedPtr<FJsonValue>& LightValue : LightValues)
+	UWorld* World = GetWorld();
+	if (!World)
 	{
-		const TSharedPtr<FJsonObject> Light = LightValue->AsObject();
-		const int32 Type = static_cast<int32>(Light->GetNumberField(TEXT("type")));
-		const FVector Color = ReadVector(Light->GetArrayField(TEXT("color")));
-		const FLinearColor LinearColor(static_cast<float>(FMath::Max(0.0, Color.X)), static_cast<float>(FMath::Max(0.0, Color.Y)), static_cast<float>(FMath::Max(0.0, Color.Z)));
-		const float Brightness = FMath::Max3(LinearColor.R, LinearColor.G, LinearColor.B);
-		if (Brightness <= KINDA_SMALL_NUMBER)
+		return;
+	}
+	for (int32 Index = 0; Index < LightValues.Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Light = LightValues[Index]->AsObject();
+		if (static_cast<int32>(Light->GetNumberField(TEXT("type"))) == 3)
 		{
+			continue; // the game's sun: Unreal's sun and sky light the level instead
+		}
+
+		// X-Ray loads every other static level light as a point light (spots included).
+		FNoolithLampData Data;
+		Data.Index = Index;
+		const FVector Color = ReadVector(Light->GetArrayField(TEXT("color")));
+		Data.Color = FLinearColor(static_cast<float>(Color.X), static_cast<float>(Color.Y), static_cast<float>(Color.Z));
+		Data.Position = ReadVector(Light->GetArrayField(TEXT("position")));
+		Data.Range = static_cast<float>(Light->GetNumberField(TEXT("range")));
+		int32 Controller = INDEX_NONE;
+		if (Light->TryGetNumberField(TEXT("controller"), Controller))
+		{
+			Data.Controller = Controller;
+		}
+
+		FActorSpawnParameters Params;
+		Params.Owner = this;
+		ANoolithLamp* Lamp = World->SpawnActor<ANoolithLamp>(Data.Position, FRotator::ZeroRotator, Params);
+		if (!Lamp)
+		{
+			++Failed;
 			continue;
 		}
-		if (Type == 3)
-		{
-			// X-Ray's sun direction; outdoor levels get their sun from the weather system later.
-			UDirectionalLightComponent* Sun = NewObject<UDirectionalLightComponent>(this);
-			Sun->SetupAttachment(Root);
-			Sun->SetWorldRotation(ReadVector(Light->GetArrayField(TEXT("direction"))).Rotation());
-			Sun->SetLightColor(LinearColor / Brightness);
-			Sun->RegisterComponent();
-		}
-		else
-		{
-			UPointLightComponent* Point = NewObject<UPointLightComponent>(this);
-			Point->SetupAttachment(Root);
-			Point->SetWorldLocation(ReadVector(Light->GetArrayField(TEXT("position"))));
-			Point->SetAttenuationRadius(static_cast<float>(FMath::Max(100.0, Light->GetNumberField(TEXT("range")))));
-			Point->SetLightColor(LinearColor / Brightness);
-			Point->SetIntensity(Brightness * 2000.0f);
-			Point->SetCastShadows(false);
-			Point->RegisterComponent();
-		}
+		Lamp->Setup(Data);
+		Lamp->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
+		Lamps.Add(Lamp);
 		++Lights;
 	}
+}
+
+void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	for (ANoolithLamp* Lamp : Lamps)
+	{
+		if (IsValid(Lamp))
+		{
+			Lamp->Destroy();
+		}
+	}
+	Lamps.Reset();
+	Super::EndPlay(EndPlayReason);
 }

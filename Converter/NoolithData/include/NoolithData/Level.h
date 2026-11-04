@@ -30,6 +30,7 @@ struct LevelLight
     float position[3] = {};         // Unreal space, cm
     float direction[3] = {};        // Unreal space
     float range = 0;                // cm
+    std::uint32_t controller = 0;   // X-Ray light controller (light group) id
 };
 
 struct LevelTreeGroup

@@ -7,6 +7,7 @@
 class UHierarchicalInstancedStaticMeshComponent;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
+class ANoolithLamp;
 class FJsonObject;
 class FJsonValue;
 
@@ -22,6 +23,8 @@ class NOOLITH_API ANoolithLevelActor : public AActor
 public:
 	ANoolithLevelActor();
 
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	/**
 	 * Starts building the level, spread over frames with progress on screen and in the Output Log.
 	 * Returns false and fills OutError if the level can't be read. OnBuilt runs when it's finished
@@ -35,6 +38,18 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Noolith")
 	FString GetLevelName() const { return LevelName; }
+
+	/** The level's lamps (Unreal lights made from the game's static lights). */
+	UFUNCTION(BlueprintPure, Category = "Noolith")
+	TArray<ANoolithLamp*> GetLamps() const
+	{
+		TArray<ANoolithLamp*> Out;
+		for (ANoolithLamp* Lamp : Lamps)
+		{
+			Out.Add(Lamp);
+		}
+		return Out;
+	}
 
 	/** Bounds of the level geometry (world space). */
 	UFUNCTION(BlueprintPure, Category = "Noolith")
@@ -52,6 +67,9 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UProceduralMeshComponent>> CollisionComponents;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ANoolithLamp>> Lamps;
 
 	void AddCell(const TSharedPtr<FJsonObject>& Cell);
 	void AddTree(const TSharedPtr<FJsonObject>& Tree);
