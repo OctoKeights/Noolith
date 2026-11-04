@@ -1,0 +1,67 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Character.h"
+#include "NoolithCharacter.generated.h"
+
+class UCameraComponent;
+
+/**
+ * First-person player: walk (W A S D), look (mouse), jump (Space), crouch (Ctrl), sprint (Shift).
+ *
+ * Flying is kept for development: noolith.Fly toggles it (Space or E up, Ctrl or Q down, Shift faster),
+ * noolith.Noclip flies through walls. Until a level has been placed under it, the player hovers so
+ * it doesn't fall while the level loads; PlaceInLevel puts it on the ground.
+ * Console: noolith.FOV, noolith.MouseSensitivity, noolith.WalkSpeed.
+ */
+UCLASS()
+class NOOLITH_API ANoolithCharacter : public ACharacter
+{
+	GENERATED_BODY()
+
+public:
+	ANoolithCharacter();
+
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+
+	UFUNCTION(BlueprintCallable, Category = "Noolith")
+	void SetFlying(bool bFly);
+
+	UFUNCTION(BlueprintCallable, Category = "Noolith")
+	void SetNoclip(bool bNoclip);
+
+	UFUNCTION(BlueprintPure, Category = "Noolith")
+	bool IsFlying() const { return bFlying; }
+
+	/** Moves the player onto the ground near the middle of a loaded level and lets it walk. */
+	void PlaceInLevel(const FBox& LevelBounds);
+
+	static ANoolithCharacter* GetLocal(const UWorld* World);
+
+private:
+	void MoveForward(float Value);
+	void MoveBack(float Value);
+	void MoveRight(float Value);
+	void MoveLeft(float Value);
+	void MoveUp(float Value);
+	void MoveDown(float Value);
+	void Turn(float Value);
+	void LookUp(float Value);
+	void StartJump();
+	void StopJump();
+	void StartCrouch();
+	void StopCrouch();
+	void StartSprint();
+	void StopSprint();
+	void ApplyMovementMode();
+
+	UPROPERTY(VisibleAnywhere, Category = "Noolith")
+	TObjectPtr<UCameraComponent> Camera;
+
+	bool bFlying = false;
+	bool bNoclip = false;
+	bool bSprinting = false;
+	bool bWaitingForLevel = true;
+};

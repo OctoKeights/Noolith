@@ -11,8 +11,11 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "Styling/CoreStyle.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SComboBox.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/SBoxPanel.h"
@@ -97,6 +100,24 @@ void FNoolithLevelMenu::Show(APlayerController* InOwner)
 			.AutoHeight()
 			.Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
 			[
+				SNew(SButton)
+				.Text(FText::FromString(TEXT("Main menu")))
+				.OnClicked_Lambda([Weak]()
+				{
+					if (TSharedPtr<FNoolithLevelMenu> Menu = Weak.Pin())
+					{
+						if (APlayerController* PC = Menu->Owner.Get())
+						{
+							OpenMainMenu(PC);
+						}
+					}
+					return FReply::Handled();
+				})
+			]
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			.Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
+			[
 				SNew(STextBlock)
 				.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
 				.ColorAndOpacity(FLinearColor(0.7f, 0.7f, 0.7f))
@@ -117,20 +138,22 @@ void FNoolithLevelMenu::Hide()
 	Combo.Reset();
 }
 
-void FNoolithLevelMenu::Refresh()
+const TCHAR* FNoolithLevelMenu::MenuMap = TEXT("/Game/Noolith/Maps/L_NoolithMenu");
+const TCHAR* FNoolithLevelMenu::LevelMap = TEXT("/Game/Noolith/Maps/L_NoolithTest");
+
+TArray<TPair<FString, FString>> FNoolithLevelMenu::ListLevels(const UObject* WorldContext, TArray<FString>* OutUnconverted)
 {
-	// Every game folder in the converted data root, every level with a level.json.
-	UNoolithAssetSubsystem* Assets = Owner.IsValid() ? UNoolithAssetSubsystem::Get(Owner.Get()) : nullptr;
+	TArray<TPair<FString, FString>> Result;
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(WorldContext);
 	if (!Assets)
 	{
-		return;
+		return Result;
 	}
+	// Every game folder in the converted data root, every level with a level.json.
 	const FString DataRoot = FPaths::GetPath(Assets->GetGameDataDir());
 	TArray<FString> Games;
 	IFileManager::Get().FindFiles(Games, *(DataRoot / TEXT("*")), false, true);
 	Games.Sort();
-
-	Options.Reset();
 	for (const FString& Game : Games)
 	{
 		TArray<FString> Levels;
@@ -141,17 +164,61 @@ void FNoolithLevelMenu::Refresh()
 		{
 			if (IFileManager::Get().FileExists(*FPaths::Combine(LevelsDir, Level, TEXT("level.json"))))
 			{
-				Options.Add(MakeShared<FString>(Game.ToLower() + Separator + Level.ToLower()));
+				Result.Emplace(Game.ToLower(), Level.ToLower());
 			}
 		}
 	}
-	// Installed games that haven't been converted yet: picking one converts it.
-	for (const FString& Installed : NoolithDetectGameNames())
+	if (OutUnconverted)
 	{
-		if (!Games.ContainsByPredicate([&Installed](const FString& G) { return G.Equals(Installed, ESearchCase::IgnoreCase); }))
+		for (const FString& Installed : NoolithDetectGameNames())
 		{
-			Options.Add(MakeShared<FString>(Installed + Separator + ConvertEntry));
+			if (!Games.ContainsByPredicate([&Installed](const FString& G) { return G.Equals(Installed, ESearchCase::IgnoreCase); }))
+			{
+				OutUnconverted->Add(Installed);
+			}
 		}
+	}
+	return Result;
+}
+
+void FNoolithLevelMenu::OpenMainMenu(const UObject* WorldContext)
+{
+	if (FPackageName::DoesPackageExist(MenuMap))
+	{
+		UGameplayStatics::OpenLevel(WorldContext, FName(MenuMap));
+	}
+	else
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: no main menu map yet (noolith.CreateMenuLevel in the editor)."));
+	}
+}
+
+void FNoolithLevelMenu::OpenLevel(const UObject* WorldContext, const FString& Game, const FString& Level)
+{
+	if (!FPackageName::DoesPackageExist(LevelMap))
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: no level map yet (noolith.CreateTestLevel in the editor)."));
+		return;
+	}
+	UGameplayStatics::OpenLevel(WorldContext, FName(LevelMap), true, FString::Printf(TEXT("NoolithGame=%s?NoolithLevel=%s"), *Game, *Level));
+}
+
+void FNoolithLevelMenu::Refresh()
+{
+	if (!Owner.IsValid())
+	{
+		return;
+	}
+	TArray<FString> Unconverted;
+	Options.Reset();
+	for (const TPair<FString, FString>& Entry : ListLevels(Owner.Get(), &Unconverted))
+	{
+		Options.Add(MakeShared<FString>(Entry.Key + Separator + Entry.Value));
+	}
+	// Installed games that haven't been converted yet: picking one converts it.
+	for (const FString& Game : Unconverted)
+	{
+		Options.Add(MakeShared<FString>(Game + Separator + ConvertEntry));
 	}
 	if (Combo.IsValid())
 	{

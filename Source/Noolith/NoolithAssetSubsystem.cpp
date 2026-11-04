@@ -1,4 +1,5 @@
 #include "NoolithAssetSubsystem.h"
+#include "NoolithCharacter.h"
 #include "Noolith.h"
 #include "NoolithDebugHUD.h"
 #include "NoolithLevelActor.h"
@@ -717,7 +718,11 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		// Builds over several frames with progress; the player is moved in once it's done.
 		const bool bStarted = Level && Level->BuildLevel(LevelName, Error, [](ANoolithLevelActor& Built)
 		{
-			if (APawn* Pawn = GetPlayerPawn(Built.GetWorld()))
+			if (ANoolithCharacter* Player = ANoolithCharacter::GetLocal(Built.GetWorld()))
+			{
+				Player->PlaceInLevel(Built.GetLevelBounds()); // onto the ground
+			}
+			else if (APawn* Pawn = GetPlayerPawn(Built.GetWorld()))
 			{
 				const FBox Bounds = Built.GetLevelBounds();
 				if (Bounds.IsValid)

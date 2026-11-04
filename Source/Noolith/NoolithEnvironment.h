@@ -24,11 +24,20 @@ struct FNoolithWeatherKey
 	bool bHasSunDir = false;     // fixed sun direction (Shadow of Chernobyl / Clear Sky "sun_dir")
 	FVector SunDir = FVector::DownVector; // Unreal space
 	FString SkyTexture;          // cube map, e.g. "sky\sky_14_cube"
+	FString Ambient;             // ambient sound set: "ambient" (Call of Pripyat) / "env_ambient" (older games)
 	float SkyRotation = 0.0f;    // radians
 
 	// Filled by Evaluate: X-Ray blends the sky cube maps of the two keys around the time.
 	FString SkyTextureB;
 	float SkyBlend = 0.0f;
+};
+
+/** One of X-Ray's ambient sound channels (CEnvAmbient::SSndChannel): random sounds around the listener. */
+struct FNoolithAmbientChannel
+{
+	TArray<FString> Sounds;
+	FVector2D Distance = FVector2D(10.0, 50.0); // metres
+	FIntVector4 Period = FIntVector4(0, 0, 0, 0); // ms: first sound after X..Y, then every Z..W
 };
 
 /**
@@ -84,6 +93,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Noolith")
 	bool SetWeather(const FString& Name);
 
+	/** The current hour's ambient sound set ("" if none). */
+	FString GetCurrentAmbient() const { return CurrentAmbient; }
+
+	/** The sound channels of an ambient set, from the game's configs (all three games' layouts). */
+	TArray<FNoolithAmbientChannel> GetAmbientChannels(const FString& Ambient) const;
+
 	/** Names of the selected game's weathers (both formats). */
 	TArray<FString> WeatherNames() const;
 	TArray<FString> GetWeatherNamesForConsole() const { return WeatherNames(); }
@@ -117,5 +132,6 @@ private:
 	TObjectPtr<UMaterialInstanceDynamic> SkyMaterial;
 
 	TSet<FString> MissingSkies;
+	FString CurrentAmbient;
 	bool bBegun = false;
 };

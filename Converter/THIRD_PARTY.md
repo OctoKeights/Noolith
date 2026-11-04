@@ -44,3 +44,9 @@ Use of X-Ray-derived code follows GSC Game World's [EULA](https://www.gsc-game.c
 `src/TextureEnhance.cpp` to decode and re-encode BC1-BC5 and BC7 textures. Available under the MIT License or
 public domain (Unlicense), at your choice; see `NoolithData/third_party/bc7enc_rdo/LICENSE`. Only these files
 are included (not `bc7e.ispc`, which is Apache 2.0, or LodePNG).
+
+## stb_vorbis
+
+`NoolithData/third_party/stb/stb_vorbis.c` is [stb_vorbis](https://github.com/nothings/stb) (commit d14d46f6) by Sean
+Barrett, used by `src/Sound.cpp` to decode the games' Ogg Vorbis sounds. Available under the MIT License or public
+domain (Unlicense), at your choice; the licence text is at the end of the file.

@@ -1,0 +1,95 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "NoolithEnvironment.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "NoolithSound.generated.h"
+
+class UAudioComponent;
+class USoundAttenuation;
+class USoundWaveProcedural;
+
+/** A decoded game sound (16-bit PCM) with X-Ray's 3D parameters from the .ogg file. */
+struct FNoolithSoundData
+{
+	TArray<int16> Samples; // interleaved
+	int32 Channels = 0;
+	int32 SampleRate = 0;
+	float MinDistance = 1.0f;   // metres
+	float MaxDistance = 300.0f; // metres
+	float BaseVolume = 1.0f;
+
+	float Seconds() const { return Channels && SampleRate ? float(Samples.Num()) / Channels / SampleRate : 0.0f; }
+};
+
+/**
+ * Game sounds through Unreal's audio engine.
+ *
+ * The converter copies the games' .ogg files unchanged (sounds/...); they're decoded here when first
+ * used (stb_vorbis, in NoolithData) and played as procedural sound waves, 3D with an attenuation
+ * built from the distance range X-Ray stores in each file.
+ *
+ * Also plays, like X-Ray:
+ *  - the level's static sounds (level.snd_static: position, volume, pitch, active hours, play and
+ *    pause times; CLevelSoundManager), loaded with the level;
+ *  - the weather's ambient sound channels (random sounds around the listener, CEnvAmbient), which
+ *    change with the hour's "ambient" set.
+ * Console: noolith.SoundVolume, noolith.AmbientVolume, noolith.PlaySound <path>.
+ */
+UCLASS()
+class NOOLITH_API UNoolithSoundSubsystem : public UTickableWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	static UNoolithSoundSubsystem* Get(const UWorld* World);
+
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
+	virtual void Deinitialize() override;
+
+	/** Plays a game sound ("ambient\\night\\..." or "sounds/ambient/..."): at Location if given, else 2D. */
+	UAudioComponent* Play(const FString& GamePath, const FVector* Location, float Volume = 1.0f, float Pitch = 1.0f,
+		bool bLoop = false, bool bAmbient = false);
+
+	/** The level's static sounds: from <LevelDir>/level.snd_static. */
+	void LoadLevelSounds(const FString& LevelDir);
+	void ClearLevelSounds();
+
+	/** Decoded sound, cached; nullptr if it can't be read. */
+	TSharedPtr<const FNoolithSoundData> LoadSound(const FString& GamePath);
+
+private:
+	struct FStaticSound
+	{
+		FString Sound;
+		FVector Position;
+		float Volume = 1.0f;
+		float Pitch = 1.0f;
+		FIntPoint ActiveTime; // ms of the game day, 0,0 = always
+		FIntPoint PlayTime;   // ms
+		FIntPoint PauseTime;  // ms; 0,0 = loop forever
+		double NextTime = 0.0;
+		double StopTime = 0.0;
+		TWeakObjectPtr<UAudioComponent> Playing;
+	};
+
+	struct FAmbientState
+	{
+		double NextTime = 0.0;
+	};
+
+	USoundAttenuation* GetAttenuation(float MinDistance, float MaxDistance);
+	void UpdateStaticSounds(double Now, float GameTimeMs);
+	void UpdateAmbient(double Now);
+
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<USoundAttenuation>> Attenuations;
+
+	TArray<FStaticSound> StaticSounds;
+	FString AmbientName;
+	TArray<FNoolithAmbientChannel> AmbientChannels;
+	TArray<FAmbientState> AmbientStates;
+	TSet<FString> Missing;
+};

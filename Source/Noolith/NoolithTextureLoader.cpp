@@ -4,8 +4,15 @@
 #include "Engine/Texture2D.h"
 #include "Engine/TextureCube.h"
 #include "Misc/FileHelper.h"
+#include "HAL/IConsoleManager.h"
 #include "Misc/Paths.h"
 #include "TextureResource.h"
+
+static TAutoConsoleVariable<int32> CVarNoolithTextureMaxSize(
+	TEXT("noolith.TextureMaxSize"),
+	0,
+	TEXT("Largest texture size to load (e.g. 2048); bigger textures load from a smaller mip to save video memory. 0 = no limit. ")
+	TEXT("Applies to textures loaded afterwards (noolith.ClearCache, then load the level again)."));
 
 namespace NoolithNtex
 {
@@ -186,8 +193,23 @@ UTexture* FNoolithTextureLoader::LoadFromMemory(const uint8* Data, int64 Size, c
 	PlatformData->SetNumSlices(bCube ? 6 : 1);
 	PlatformData->SetIsCubemap(bCube);
 
+	// Optional memory cap (noolith.TextureMaxSize): drop the largest mips, which the full-resolution
+	// (and 2x upscaled) textures need most of the memory for.
 	const uint8* Source = Data + sizeof(FHeader) + MipTableSize;
-	for (uint32 MipIndex = 0; MipIndex < Header.MipCount; ++MipIndex)
+	uint32 FirstMip = 0;
+	const int32 MaxSize = CVarNoolithTextureMaxSize.GetValueOnAnyThread();
+	if (MaxSize > 0)
+	{
+		while (FirstMip + 1 < Header.MipCount && FMath::Max(Mips[FirstMip].Width, Mips[FirstMip].Height) > static_cast<uint32>(MaxSize) &&
+			(!IsBlockCompressed(PixelFormat) || (Mips[FirstMip + 1].Width % 4 == 0 && Mips[FirstMip + 1].Height % 4 == 0)))
+		{
+			Source += Mips[FirstMip].DataSize;
+			++FirstMip;
+		}
+	}
+	PlatformData->SizeX = Mips[FirstMip].Width;
+	PlatformData->SizeY = Mips[FirstMip].Height;
+	for (uint32 MipIndex = FirstMip; MipIndex < Header.MipCount; ++MipIndex)
 	{
 		const FMip& Mip = Mips[MipIndex];
 		FTexture2DMipMap* Dest = new FTexture2DMipMap(Mip.Width, Mip.Height, 1);
