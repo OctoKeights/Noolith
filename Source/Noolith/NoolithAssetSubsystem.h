@@ -96,6 +96,17 @@ private:
 	TArray<TObjectPtr<UMaterialInterface>> BaseMaterials;
 
 	TMap<FString, FString> BumpOfTexture;
+	TMap<FString, float> DetailScaleOf;
+
+	/** X-Ray terrain shaders (blender BmmD in shaders.xr): the four detail textures of the mask's R, G, B, A. */
+	struct FTerrainShader
+	{
+		FString Detail[4];
+	};
+	TMap<FString, FTerrainShader> TerrainShaders;
+	FString ShaderIndexDir;
+	void LoadShaderIndex();
+	UMaterialInterface* MakeTerrainMaterial(const FNoolithMeshMaterial& Material, const FTerrainShader& Shader, const FString& BaseKey);
 	FString TextureIndexDir;
 	bool bWarnedMissingBaseMaterials = false;
 };

@@ -25,12 +25,16 @@
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionNormalize.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureSampleParameterCube.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -220,6 +224,117 @@ namespace NoolithMaterialBuilder
 		SaveAsset(Material, bCreated);
 	}
 
+	/**
+	 * M_NoolithTerrain: X-Ray's terrain (Blender_BmmD + its "impl" shaders): the base colour map
+	 * times four detail textures blended by the terrain mask's R, G, B, A channels, doubled
+	 * (colour = 2 x base x detail, in gamma space as the game computes it), with the details' bump
+	 * maps blended the same way. Details repeat DetailScale times across the base texture.
+	 * Parameters: Base, Mask, DetailR/G/B/A, DetailBumpR/G/B/A, DetailScale, UseDetailBump,
+	 * RoughnessMatte, SpecularNoBump (set by the shininess settings).
+	 */
+	static void CreateTerrainMaterial(UTexture2D* DefaultColor, UTexture2D* DefaultMask)
+	{
+		const FString Name = TEXT("M_NoolithTerrain");
+		bool bCreated = false;
+		UMaterial* Material = FindOrCreateAsset<UMaterial>(TEXT("/Game/Noolith/Materials/") + Name, Name, bCreated);
+		Material->PreEditChange(nullptr);
+		if (!bCreated)
+		{
+			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+		}
+		Material->BlendMode = BLEND_Opaque;
+		Material->bUsedWithStaticLighting = true;
+		Material->bUsedWithInstancedStaticMeshes = true;
+		Material->bUsedWithNanite = true;
+
+		auto* UV = Add<UMaterialExpressionTextureCoordinate>(Material, -2000, 0);
+		auto* Scale = Add<UMaterialExpressionScalarParameter>(Material, -2000, 150);
+		Scale->ParameterName = TEXT("DetailScale");
+		Scale->DefaultValue = 64.0f;
+		auto* DetailUV = Add<UMaterialExpressionMultiply>(Material, -1800, 100);
+		DetailUV->A.Connect(0, UV);
+		DetailUV->B.Connect(0, Scale);
+
+		auto Sample = [&](const TCHAR* ParameterName, UTexture2D* Default, EMaterialSamplerType Sampler, UMaterialExpression* Coordinates, int32 Y)
+		{
+			auto* E = AddTexture(Material, ParameterName, Default, Sampler, -1500, Y);
+			E->Coordinates.Connect(0, Coordinates);
+			E->SamplerSource = SSM_Wrap_WorldGroupSettings; // shared samplers: 10 textures
+			return E;
+		};
+		auto* Base = Sample(TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, UV, -600);
+		auto* Mask = Sample(TEXT("Mask"), DefaultMask, SAMPLERTYPE_Masks, UV, -350);
+		UMaterialExpressionTextureSampleParameter2D* Detail[4];
+		UMaterialExpressionTextureSampleParameter2D* DetailBump[4];
+		static const TCHAR* Channels[4] = {TEXT("R"), TEXT("G"), TEXT("B"), TEXT("A")};
+		for (int32 c = 0; c < 4; ++c)
+		{
+			Detail[c] = Sample(*FString::Printf(TEXT("Detail%s"), Channels[c]), DefaultColor, SAMPLERTYPE_Color, DetailUV, -100 + c * 250);
+			DetailBump[c] = Sample(*FString::Printf(TEXT("DetailBump%s"), Channels[c]), DefaultMask, SAMPLERTYPE_Masks, DetailUV, 900 + c * 250);
+		}
+
+		auto AddInput = [](UMaterialExpressionCustom* Custom, const TCHAR* InputName, UMaterialExpression* From, int32 Output)
+		{
+			FCustomInput& Input = Custom->Inputs.AddDefaulted_GetRef();
+			Input.InputName = InputName;
+			Input.Input.Connect(Output, From);
+		};
+		constexpr int32 OutRGBA = 5;
+
+		auto* Colour = Add<UMaterialExpressionCustom>(Material, -900, 0);
+		Colour->OutputType = CMOT_Float3;
+		Colour->Description = TEXT("XrayTerrainColour");
+		Colour->Code = TEXT(
+			"float4 m = Mask / max(dot(Mask, 1), 0.0001);\n"
+			"float3 g = 1.0 / 2.2;\n"
+			"float3 d = pow(max(R, 0), g) * m.r + pow(max(G, 0), g) * m.g + pow(max(B, 0), g) * m.b + pow(max(A, 0), g) * m.a;\n"
+			"float3 c = 2.0 * pow(max(Base, 0), g) * d;\n"
+			"return pow(saturate(c), 2.2);");
+		Colour->Inputs.Reset();
+		AddInput(Colour, TEXT("Base"), Base, OutRGB);
+		AddInput(Colour, TEXT("Mask"), Mask, OutRGBA);
+		for (int32 c = 0; c < 4; ++c)
+		{
+			AddInput(Colour, Channels[c], Detail[c], OutRGB);
+		}
+
+		auto* UseBump = Add<UMaterialExpressionScalarParameter>(Material, -1200, 1900);
+		UseBump->ParameterName = TEXT("UseDetailBump");
+		UseBump->DefaultValue = 1.0f;
+		auto* Normal = Add<UMaterialExpressionCustom>(Material, -900, 900);
+		Normal->OutputType = CMOT_Float3;
+		Normal->Description = TEXT("XrayTerrainNormal");
+		Normal->Code = TEXT(
+			"float4 m = Mask / max(dot(Mask, 1), 0.0001);\n"
+			"float3 n = (NR.agb * 2 - 1) * m.r + (NG.agb * 2 - 1) * m.g + (NB.agb * 2 - 1) * m.b + (NA.agb * 2 - 1) * m.a;\n"
+			"n = normalize(n + float3(0, 0, 0.0001));\n"
+			"return normalize(lerp(float3(0, 0, 1), n, UseBump));");
+		Normal->Inputs.Reset();
+		AddInput(Normal, TEXT("Mask"), Mask, OutRGBA);
+		AddInput(Normal, TEXT("NR"), DetailBump[0], OutRGBA);
+		AddInput(Normal, TEXT("NG"), DetailBump[1], OutRGBA);
+		AddInput(Normal, TEXT("NB"), DetailBump[2], OutRGBA);
+		AddInput(Normal, TEXT("NA"), DetailBump[3], OutRGBA);
+		AddInput(Normal, TEXT("UseBump"), UseBump, 0);
+
+		auto* Rough = Add<UMaterialExpressionScalarParameter>(Material, -400, 400);
+		Rough->ParameterName = TEXT("RoughnessMatte");
+		Rough->DefaultValue = 1.0f;
+		auto* Spec = Add<UMaterialExpressionScalarParameter>(Material, -400, 500);
+		Spec->ParameterName = TEXT("SpecularNoBump");
+		Spec->DefaultValue = 0.0f;
+
+		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
+		Data->BaseColor.Connect(0, Colour);
+		Data->Normal.Connect(0, Normal);
+		Data->Roughness.Connect(0, Rough);
+		Data->Specular.Connect(0, Spec);
+
+		UMaterialEditingLibrary::RecompileMaterial(Material);
+		Material->PostEditChange();
+		SaveAsset(Material, bCreated);
+	}
+
 	static void CreateAll()
 	{
 		UTexture2D* DefaultColor = CreateDefaultTexture(TEXT("T_NoolithDefaultColor"), FColor(128, 128, 128, 255), true);
@@ -227,6 +342,7 @@ namespace NoolithMaterialBuilder
 		CreateBaseMaterial(TEXT("M_NoolithOpaque"), BLEND_Opaque, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithMasked"), BLEND_Masked, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithTranslucent"), BLEND_Translucent, DefaultColor, DefaultMask);
+		CreateTerrainMaterial(DefaultColor, DefaultMask);
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}
 }
