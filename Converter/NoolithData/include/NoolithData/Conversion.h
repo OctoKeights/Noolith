@@ -25,7 +25,7 @@
 
 namespace noolith
 {
-constexpr const char* kConverterVersion = "0.2.0";
+constexpr const char* kConverterVersion = "0.3.0";
 
 enum ConversionSteps : std::uint32_t
 {
@@ -44,6 +44,7 @@ struct ConversionOptions
     std::string pattern = "*";      // limits models/animations/text/copy to matching game paths
     std::vector<std::string> levels; // empty = every level
     bool writeGlb = false;          // also write .glb copies of models and level cells
+    bool enhanceTextures = true;    // 2x upscale + subtle sharpen/contrast on textures (TextureEnhance.h)
     unsigned threads = 0;
     // Progress: step name, items done, items total.
     std::function<void(const std::string&, std::size_t, std::size_t)> progress;

@@ -156,6 +156,7 @@ TextureConversionReport ConvertTextures(const VirtualFileSystem& vfs, const fs::
     std::vector<std::string> errors(work.size());
     std::atomic<std::size_t> next{0}, done{0};
     std::atomic<std::uint64_t> bytesIn{0}, bytesOut{0};
+    std::atomic<std::size_t> enhanced{0};
     std::mutex progressMutex;
 
     auto worker = [&]() {
@@ -172,6 +173,8 @@ TextureConversionReport ConvertTextures(const VirtualFileSystem& vfs, const fs::
                 c.params = pit == params.end() ? nullptr : &pit->second;
                 c.role = GuessTextureRole(file.path, c.params, image.kind);
                 c.file = c.key + ".ntex";
+                if (EnhanceTexture(image, c.role, options.enhance))
+                    ++enhanced;
 
                 const Bytes ntex = WriteNtex(image, c.role);
                 const fs::path out = outRoot / PathFromUtf8(c.file);
@@ -224,6 +227,7 @@ TextureConversionReport ConvertTextures(const VirtualFileSystem& vfs, const fs::
     }
     report.bytesIn = bytesIn;
     report.bytesOut = bytesOut;
+    report.enhanced = enhanced;
 
     std::ostringstream json;
     const GameInstall& g = vfs.Install();

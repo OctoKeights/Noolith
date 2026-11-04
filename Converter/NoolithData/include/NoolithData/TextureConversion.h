@@ -9,6 +9,7 @@
 //                              (e.g. "textures/wood/wood_board1"), with format, role and the
 //                              bump/detail/material parameters from .thm files and textures.ltx.
 
+#include "NoolithData/TextureEnhance.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cstdint>
@@ -23,6 +24,7 @@ namespace noolith
 struct TextureConversionOptions
 {
     std::string pattern = "*.dds";  // which game files to convert (wildcards)
+    TextureEnhanceOptions enhance;  // 2x upscale + subtle sharpen/contrast (see TextureEnhance.h)
     unsigned threads = 0;           // 0 = hardware concurrency
     std::function<void(std::size_t done, std::size_t total)> progress;
 };
@@ -37,6 +39,7 @@ struct TextureConversionReport
     std::size_t paramsFromLtx = 0;
     std::map<std::string, std::size_t> sourceFormats;   // "DXT5" -> count
     std::map<std::string, std::size_t> roles;           // "diffuse" -> count
+    std::size_t enhanced = 0;                            // textures upscaled/sharpened
     std::vector<std::string> errors;                    // "path: reason"
 };
 
