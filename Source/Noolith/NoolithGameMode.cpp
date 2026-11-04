@@ -1,10 +1,12 @@
 #include "NoolithGameMode.h"
 #include "Noolith.h"
+#include "NoolithCharacter.h"
 #include "NoolithDebugHUD.h"
 
 ANoolithGameMode::ANoolithGameMode()
 {
 	HUDClass = ANoolithDebugHUD::StaticClass();
+	DefaultPawnClass = ANoolithCharacter::StaticClass();
 }
 
 void ANoolithGameMode::StartPlay()
