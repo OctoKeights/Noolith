@@ -3,9 +3,18 @@
 
 #include "Containers/Ticker.h"
 #include "Engine/Engine.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Framework/Notifications/NotificationManager.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/ScopeLock.h"
 #include "UObject/WeakObjectPtrTemplates.h"
+
+// Where progress shows:
+//  - Output Log: one line when a task starts, one per finished stage ("textures 3510/3510 in 12 s")
+//    and one when it ends. The Output Log can't change lines it has already printed, so the live
+//    numbers go to the two places below.
+//  - The editor's progress indicator (status bar, bottom right, with a bar): updated in place.
+//  - On-screen line (editor viewport and Play): updated in place every frame.
 
 namespace
 {
@@ -16,22 +25,23 @@ namespace
 		FString Summary;
 		int64 Done = 0;
 		int64 Total = 0;
-		int64 StageStartDone = 0; // Done when the stage started, for the time estimate
 		double StageStart = 0.0;
-		double LastLog = -1.0e9;
 		double EndTime = 0.0;
 		bool bEnded = false;
 		bool bSuccess = true;
 	};
 
 	constexpr uint64 ScreenKeyBase = 0x4E4F500000000000ull; // one on-screen line per task
-	constexpr double LogInterval = 2.0;
 	constexpr double SummarySeconds = 10.0;
+	constexpr int32 NotificationSteps = 1000;                 // notification bar resolution
 
 	FCriticalSection GLock;
 	TMap<int32, FTask> GTasks;
 	int32 GNextTask = 1;
 	bool bGTickerAdded = false;
+
+	// Game thread only (TickDisplay)
+	TMap<int32, FProgressNotificationHandle> GNotifications;
 
 	FString Duration(double Seconds)
 	{
@@ -51,12 +61,11 @@ namespace
 	FString TimeLeft(const FTask& Task, double Now)
 	{
 		const double Elapsed = Now - Task.StageStart;
-		const int64 DoneInStage = Task.Done - Task.StageStartDone;
-		if (DoneInStage <= 0 || Task.Total <= 0 || Task.Done >= Task.Total || Elapsed < 2.0)
+		if (Task.Done <= 0 || Task.Total <= 0 || Task.Done >= Task.Total || Elapsed < 2.0)
 		{
 			return FString();
 		}
-		return TEXT("about ") + Duration(Elapsed * static_cast<double>(Task.Total - Task.Done) / static_cast<double>(DoneInStage)) + TEXT(" left");
+		return TEXT("about ") + Duration(Elapsed * static_cast<double>(Task.Total - Task.Done) / static_cast<double>(Task.Done)) + TEXT(" left");
 	}
 
 	double Fraction(const FTask& Task)
@@ -76,16 +85,13 @@ namespace
 		return Text + TEXT("]");
 	}
 
-	FString ScreenLine(const FTask& Task, double Now)
+	/** "textures 1830/3510  about 9 s left" */
+	FString StageText(const FTask& Task, double Now)
 	{
-		if (Task.bEnded)
-		{
-			return Task.Name + TEXT(" - ") + Task.Summary;
-		}
-		FString Text = FString::Printf(TEXT("%s  %s %3d%%"), *Task.Name, *Bar(Fraction(Task)), FMath::FloorToInt(Fraction(Task) * 100.0));
+		FString Text;
 		if (!Task.Stage.IsEmpty())
 		{
-			Text += FString::Printf(TEXT("  %s %lld/%lld"), *Task.Stage, Task.Done, Task.Total);
+			Text = FString::Printf(TEXT("%s %lld/%lld"), *Task.Stage, Task.Done, Task.Total);
 		}
 		const FString Left = TimeLeft(Task, Now);
 		if (!Left.IsEmpty())
@@ -95,7 +101,57 @@ namespace
 		return Text;
 	}
 
-	/** Game thread, every frame while tasks exist: refreshes the on-screen lines. */
+	FString ScreenLine(const FTask& Task, double Now)
+	{
+		if (Task.bEnded)
+		{
+			return Task.Name + (Task.bSuccess ? TEXT(" - FINISHED: ") : TEXT(" - FAILED: ")) + Task.Summary;
+		}
+		return FString::Printf(TEXT("%s  %s %3d%%  %s"), *Task.Name, *Bar(Fraction(Task)), FMath::FloorToInt(Fraction(Task) * 100.0), *StageText(Task, Now));
+	}
+
+	/** "Noolith: Converting cop_original - textures 3510/3510 in 12 s" (called with the lock held). */
+	FString StageFinishedLine(const FTask& Task, double Now)
+	{
+		return FString::Printf(TEXT("Noolith: %s - %s %lld/%lld in %s"), *Task.Name, *Task.Stage, Task.Done, Task.Total, *Duration(Now - Task.StageStart));
+	}
+
+	void UpdateNotification(int32 Id, const FTask& Task, double Now)
+	{
+		if (!FSlateApplication::IsInitialized())
+		{
+			return;
+		}
+		FSlateNotificationManager& Manager = FSlateNotificationManager::Get();
+		FProgressNotificationHandle* Handle = GNotifications.Find(Id);
+		if (Task.bEnded)
+		{
+			if (Handle)
+			{
+				if (Task.bSuccess)
+				{
+					Manager.UpdateProgressNotification(*Handle, NotificationSteps, NotificationSteps, FText::FromString(Task.Name + TEXT(" - FINISHED")));
+				}
+				else
+				{
+					Manager.CancelProgressNotification(*Handle);
+				}
+				GNotifications.Remove(Id);
+			}
+			return;
+		}
+		// Kept below 100% until the task ends: a full bar closes the notification.
+		const int32 Steps = FMath::Clamp(FMath::FloorToInt(Fraction(Task) * NotificationSteps), 0, NotificationSteps - 1);
+		const FText Text = FText::FromString(Task.Name + TEXT(" - ") + StageText(Task, Now));
+		if (!Handle)
+		{
+			GNotifications.Add(Id, Manager.StartProgressNotification(Text, NotificationSteps));
+			Handle = GNotifications.Find(Id);
+		}
+		Manager.UpdateProgressNotification(*Handle, Steps, NotificationSteps, Text);
+	}
+
+	/** Game thread, every frame: refreshes the on-screen lines and notifications in place. */
 	bool TickDisplay(float)
 	{
 		const double Now = FPlatformTime::Seconds();
@@ -111,14 +167,15 @@ namespace
 				}
 			}
 		}
-		if (!GEngine)
-		{
-			return true;
-		}
 		for (const TPair<int32, FTask>& Entry : Snapshot)
 		{
-			const uint64 Key = ScreenKeyBase + static_cast<uint64>(Entry.Key);
 			const FTask& Task = Entry.Value;
+			UpdateNotification(Entry.Key, Task, Now);
+			if (!GEngine)
+			{
+				continue;
+			}
+			const uint64 Key = ScreenKeyBase + static_cast<uint64>(Entry.Key);
 			if (Task.bEnded && Now - Task.EndTime > SummarySeconds)
 			{
 				GEngine->RemoveOnScreenDebugMessage(Key);
@@ -146,14 +203,14 @@ int32 FNoolithProgress::Begin(const FString& Name)
 			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&TickDisplay));
 		}
 	}
-	UE_LOG(LogNoolith, Display, TEXT("Noolith: %s..."), *Name);
+	UE_LOG(LogNoolith, Display, TEXT("Noolith: %s - STARTED"), *Name);
 	return Id;
 }
 
 void FNoolithProgress::Update(int32 TaskId, const FString& Stage, int64 Done, int64 Total)
 {
 	const double Now = FPlatformTime::Seconds();
-	FString LogLine;
+	FString FinishedStage;
 	{
 		FScopeLock Lock(&GLock);
 		FTask* Task = GTasks.Find(TaskId);
@@ -161,36 +218,29 @@ void FNoolithProgress::Update(int32 TaskId, const FString& Stage, int64 Done, in
 		{
 			return;
 		}
-		const bool bNewStage = Task->Stage != Stage;
-		if (bNewStage)
+		if (Task->Stage != Stage)
 		{
+			if (!Task->Stage.IsEmpty())
+			{
+				FinishedStage = StageFinishedLine(*Task, Now);
+			}
 			Task->Stage = Stage;
 			Task->StageStart = Now;
-			Task->StageStartDone = Done;
 		}
 		Task->Done = Done;
 		Task->Total = Total;
-		if (bNewStage || Now - Task->LastLog >= LogInterval)
-		{
-			Task->LastLog = Now;
-			LogLine = FString::Printf(TEXT("Noolith: %s - %s %lld/%lld (%d%%), %s so far"), *Task->Name, *Stage, Done, Total,
-				FMath::FloorToInt(Fraction(*Task) * 100.0), *Duration(Now - Task->StageStart));
-			const FString Left = TimeLeft(*Task, Now);
-			if (!Left.IsEmpty())
-			{
-				LogLine += TEXT(", ") + Left;
-			}
-		}
 	}
-	if (!LogLine.IsEmpty())
+	if (!FinishedStage.IsEmpty())
 	{
-		UE_LOG(LogNoolith, Display, TEXT("%s"), *LogLine);
+		UE_LOG(LogNoolith, Display, TEXT("%s"), *FinishedStage);
 	}
 }
 
 void FNoolithProgress::End(int32 TaskId, const FString& Summary, bool bSuccess)
 {
+	const double Now = FPlatformTime::Seconds();
 	FString Name;
+	FString FinishedStage;
 	{
 		FScopeLock Lock(&GLock);
 		FTask* Task = GTasks.Find(TaskId);
@@ -198,19 +248,27 @@ void FNoolithProgress::End(int32 TaskId, const FString& Summary, bool bSuccess)
 		{
 			return;
 		}
+		if (bSuccess && !Task->Stage.IsEmpty())
+		{
+			FinishedStage = StageFinishedLine(*Task, Now);
+		}
 		Task->bEnded = true;
 		Task->bSuccess = bSuccess;
 		Task->Summary = Summary;
-		Task->EndTime = FPlatformTime::Seconds();
+		Task->EndTime = Now;
 		Name = Task->Name;
+	}
+	if (!FinishedStage.IsEmpty())
+	{
+		UE_LOG(LogNoolith, Display, TEXT("%s"), *FinishedStage);
 	}
 	if (bSuccess)
 	{
-		UE_LOG(LogNoolith, Display, TEXT("Noolith: %s - %s"), *Name, *Summary);
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: %s - FINISHED: %s"), *Name, *Summary);
 	}
 	else
 	{
-		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s - %s"), *Name, *Summary);
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s - FAILED: %s"), *Name, *Summary);
 	}
 }
 
@@ -221,12 +279,32 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 	{
 		int32 Task = 0;
 		TArray<FNoolithWorkItem> Items;
+		TArray<int32> StageFirst; // per item: index of the first item of its stage
+		TArray<int32> StageCount; // per item: number of items in its stage
 		TFunction<FString()> OnFinished;
 		TWeakObjectPtr<const UObject> Owner;
 		bool bHasOwner = false;
 		double Budget = 0.0;
 		int32 Next = 0;
 		double Start = 0.0;
+
+		/** Reports item Index (0..Num) as progress within its stage. */
+		void Report(int32 Index) const
+		{
+			if (Items.Num() == 0)
+			{
+				return;
+			}
+			const int32 Item = FMath::Min(Index, Items.Num() - 1);
+			if (Index < Items.Num() && Index > 0 && StageFirst[Index] == Index)
+			{
+				// First item of a new stage: report the previous stage as complete first, so its
+				// Output Log line shows the full count.
+				FNoolithProgress::Update(Task, Items[Index - 1].Stage, StageCount[Index - 1], StageCount[Index - 1]);
+			}
+			const int32 Done = Index >= Items.Num() ? StageCount[Item] : Index - StageFirst[Item];
+			FNoolithProgress::Update(Task, Items[Item].Stage, Done, StageCount[Item]);
+		}
 	};
 
 	TSharedRef<FRun> Run = MakeShared<FRun>();
@@ -238,19 +316,38 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 	Run->Budget = BudgetMs / 1000.0;
 	Run->Start = FPlatformTime::Seconds();
 
+	// Stages are runs of items with the same Stage name.
+	const int32 Num = Run->Items.Num();
+	Run->StageFirst.SetNum(Num);
+	Run->StageCount.SetNum(Num);
+	for (int32 First = 0; First < Num;)
+	{
+		int32 Last = First;
+		while (Last + 1 < Num && Run->Items[Last + 1].Stage == Run->Items[First].Stage)
+		{
+			++Last;
+		}
+		for (int32 i = First; i <= Last; ++i)
+		{
+			Run->StageFirst[i] = First;
+			Run->StageCount[i] = Last - First + 1;
+		}
+		First = Last + 1;
+	}
+
 	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Run](float) -> bool
 	{
-		const int32 Num = Run->Items.Num();
+		const int32 Count = Run->Items.Num();
 		const double Stop = FPlatformTime::Seconds() + Run->Budget;
-		while (Run->Next < Num)
+		while (Run->Next < Count)
 		{
 			if (Run->bHasOwner && !Run->Owner.IsValid())
 			{
 				End(Run->Task, TEXT("cancelled"), false);
 				return false;
 			}
+			Run->Report(Run->Next);
 			FNoolithWorkItem& Item = Run->Items[Run->Next];
-			Update(Run->Task, Item.Stage, Run->Next, Num);
 			if (Item.Run)
 			{
 				Item.Run();
@@ -262,9 +359,9 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 				break;
 			}
 		}
-		if (Run->Next < Num)
+		Run->Report(Run->Next);
+		if (Run->Next < Count)
 		{
-			Update(Run->Task, Run->Items[Run->Next].Stage, Run->Next, Num);
 			return true; // more next frame
 		}
 		if (Run->bHasOwner && !Run->Owner.IsValid())
@@ -272,7 +369,6 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 			End(Run->Task, TEXT("cancelled"), false);
 			return false;
 		}
-		Update(Run->Task, Num > 0 ? Run->Items.Last().Stage : FString(), Num, Num);
 		const FString Summary = Run->OnFinished ? Run->OnFinished() : FString(TEXT("done"));
 		End(Run->Task, FString::Printf(TEXT("%s (%s)"), *Summary, *Duration(FPlatformTime::Seconds() - Run->Start)));
 		return false;

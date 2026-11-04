@@ -34,7 +34,7 @@ Everything happens inside the Unreal editor; no external tool is needed.
 2. Open that map and press **Play**. Its **NoolithTestBootstrap** actor selects the game, converts it first if it hasn't been converted yet, loads the level and places the models. Change the game, level, models and extra console commands in its Details panel.
 3. Optional: make it the default under **Project Settings → Maps & Modes** (*Editor Startup Map* and *Game Default Map*).
 
-Long tasks (conversion, loading a level, `noolith.TestTextures`) show a progress bar with a time estimate on screen, in the editor viewport and in Play, and log their progress to the Output Log every couple of seconds.
+Long tasks (conversion, loading a level, `noolith.TestTextures`) show a progress bar with a time estimate that updates in place, on screen (editor viewport and Play) and in the editor's status-bar progress indicator. The Output Log gets one line when a task starts, one per finished stage and FINISHED (or FAILED) at the end.
 
 ### By hand
 

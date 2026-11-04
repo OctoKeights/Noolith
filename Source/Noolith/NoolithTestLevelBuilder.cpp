@@ -11,10 +11,9 @@
 #include "NoolithGameMode.h"
 #include "NoolithTestBootstrap.h"
 
-#include "Components/DirectionalLightComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
-#include "EditorLoadingAndSavingUtils.h"
+#include "FileHelpers.h" // UEditorLoadingAndSavingUtils
 #include "Engine/DirectionalLight.h"
 #include "Engine/Engine.h"
 #include "Engine/ExponentialHeightFog.h"
@@ -24,6 +23,7 @@
 #include "GameFramework/WorldSettings.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
+#include "UObject/UnrealType.h"
 
 namespace NoolithTestLevelBuilder
 {
@@ -48,17 +48,18 @@ namespace NoolithTestLevelBuilder
 
 		ADirectionalLight* Sun = World->SpawnActor<ADirectionalLight>(FVector(0, 0, 1000), FRotator(-40.0f, 30.0f, 0.0f));
 		Sun->GetRootComponent()->SetMobility(EComponentMobility::Movable);
-		if (UDirectionalLightComponent* SunLight = Cast<UDirectionalLightComponent>(Sun->GetLightComponent()))
-		{
-			SunLight->SetAtmosphereSunLight(true);
-		}
 		Sun->SetActorLabel(TEXT("Sun"));
 
 		World->SpawnActor<ASkyAtmosphere>(FVector::ZeroVector, FRotator::ZeroRotator)->SetActorLabel(TEXT("SkyAtmosphere"));
 
 		ASkyLight* Sky = World->SpawnActor<ASkyLight>(FVector(0, 0, 500), FRotator::ZeroRotator);
 		Sky->GetRootComponent()->SetMobility(EComponentMobility::Movable);
-		Sky->GetLightComponent()->bRealTimeCapture = true;
+		// Real-time capture so the sky light follows the sky atmosphere (set by name: the property
+		// isn't public in every engine version).
+		if (FBoolProperty* RealTime = FindFProperty<FBoolProperty>(USkyLightComponent::StaticClass(), TEXT("bRealTimeCapture")))
+		{
+			RealTime->SetPropertyValue_InContainer(Sky->GetLightComponent(), true);
+		}
 		Sky->SetActorLabel(TEXT("SkyLight"));
 
 		World->SpawnActor<AExponentialHeightFog>(FVector::ZeroVector, FRotator::ZeroRotator)->SetActorLabel(TEXT("HeightFog"));
