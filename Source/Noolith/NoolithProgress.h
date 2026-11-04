@@ -37,6 +37,9 @@ public:
 	/** Done of Total for the current stage. A new stage restarts the time estimate. */
 	static void Update(int32 Task, const FString& Stage, int64 Done, int64 Total);
 
+	/** True while any task is running (not yet ended). */
+	static bool IsAnyRunning();
+
 	/** Ends a task: logs the summary and shows it on screen for a few seconds. */
 	static void End(int32 Task, const FString& Summary, bool bSuccess = true);
 

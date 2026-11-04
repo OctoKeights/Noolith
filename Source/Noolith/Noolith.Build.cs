@@ -31,18 +31,19 @@ public class Noolith : ModuleRules
 			"SlateCore"
 		});
 
-		// Editor-only tools (noolith.CreateBaseMaterials)
+		// Editor-only tools (noolith.CreateBaseMaterials, noolith.ImportNanite, noolith.Test, ...)
 		if (Target.bBuildEditor)
 		{
 			PrivateDependencyModuleNames.AddRange(new string[]
 			{
 				"UnrealEd",
 				"MaterialEditor",
-				"AssetRegistry"
+				"AssetRegistry",
+				"LevelEditor"   // noolith.Test starts Play in the level viewport
 			});
 		}
 
 		// Added later as the remake grows:
-		//   "UMG", "Slate", "SlateCore" - rebuilt UI
+		//   "UMG" - rebuilt UI
 	}
 }

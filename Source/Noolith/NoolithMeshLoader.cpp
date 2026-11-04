@@ -221,16 +221,14 @@ bool FNoolithMeshData::Parse(const uint8* Data, int64 Size, FString& OutError)
 	return true;
 }
 
-UStaticMesh* FNoolithMeshLoader::BuildStaticMesh(const FNoolithMeshData& Mesh, const TArray<UMaterialInterface*>& Materials,
-	const FString& DebugName, UObject* Outer, FString& OutError)
+bool FNoolithMeshLoader::FillMeshDescription(const FNoolithMeshData& Mesh, FMeshDescription& Description, FString& OutError)
 {
 	if (Mesh.Positions.Num() == 0 || Mesh.Indices.Num() < 3)
 	{
 		OutError = TEXT("empty mesh");
-		return nullptr;
+		return false;
 	}
 
-	FMeshDescription Description;
 	FStaticMeshAttributes Attributes(Description);
 	Attributes.Register();
 
@@ -265,6 +263,42 @@ UStaticMesh* FNoolithMeshLoader::BuildStaticMesh(const FNoolithMeshData& Mesh, c
 		InstanceIds[i] = VI;
 	}
 
+	for (int32 SectionIndex = 0; SectionIndex < Mesh.Sections.Num(); ++SectionIndex)
+	{
+		const FNoolithMeshSection& Section = Mesh.Sections[SectionIndex];
+		const FPolygonGroupID Group = Description.CreatePolygonGroup();
+		SlotNames[Group] = SlotName(SectionIndex);
+
+		for (uint32 i = 0; i + 2 < Section.IndexCount; i += 3)
+		{
+			const uint32 A = Mesh.Indices[Section.FirstIndex + i];
+			const uint32 B = Mesh.Indices[Section.FirstIndex + i + 1];
+			const uint32 C = Mesh.Indices[Section.FirstIndex + i + 2];
+			if (A == B || B == C || A == C)
+			{
+				continue; // degenerate
+			}
+			const FVertexInstanceID Triangle[3] = {InstanceIds[A], InstanceIds[B], InstanceIds[C]};
+			Description.CreateTriangle(Group, MakeArrayView(Triangle, 3));
+		}
+	}
+	return true;
+}
+
+FName FNoolithMeshLoader::SlotName(int32 SectionIndex)
+{
+	return FName(*FString::Printf(TEXT("Material%d"), SectionIndex));
+}
+
+UStaticMesh* FNoolithMeshLoader::BuildStaticMesh(const FNoolithMeshData& Mesh, const TArray<UMaterialInterface*>& Materials,
+	const FString& DebugName, UObject* Outer, FString& OutError)
+{
+	FMeshDescription Description;
+	if (!FillMeshDescription(Mesh, Description, OutError))
+	{
+		return nullptr;
+	}
+
 	UObject* const OuterObject = Outer ? Outer : GetTransientPackage();
 	FString ObjectName = TEXT("NoolithMesh_") + DebugName;
 	for (TCHAR& Ch : ObjectName)
@@ -279,26 +313,9 @@ UStaticMesh* FNoolithMeshLoader::BuildStaticMesh(const FNoolithMeshData& Mesh, c
 
 	for (int32 SectionIndex = 0; SectionIndex < Mesh.Sections.Num(); ++SectionIndex)
 	{
-		const FNoolithMeshSection& Section = Mesh.Sections[SectionIndex];
-		const FName SlotName(*FString::Printf(TEXT("Material%d"), SectionIndex));
-		const FPolygonGroupID Group = Description.CreatePolygonGroup();
-		SlotNames[Group] = SlotName;
-
-		UMaterialInterface* Material = Materials.IsValidIndex(static_cast<int32>(Section.MaterialIndex)) ? Materials[Section.MaterialIndex] : nullptr;
-		StaticMesh->GetStaticMaterials().Add(FStaticMaterial(Material, SlotName, SlotName));
-
-		for (uint32 i = 0; i + 2 < Section.IndexCount; i += 3)
-		{
-			const uint32 A = Mesh.Indices[Section.FirstIndex + i];
-			const uint32 B = Mesh.Indices[Section.FirstIndex + i + 1];
-			const uint32 C = Mesh.Indices[Section.FirstIndex + i + 2];
-			if (A == B || B == C || A == C)
-			{
-				continue; // degenerate
-			}
-			const FVertexInstanceID Triangle[3] = {InstanceIds[A], InstanceIds[B], InstanceIds[C]};
-			Description.CreateTriangle(Group, MakeArrayView(Triangle, 3));
-		}
+		const uint32 MaterialIndex = Mesh.Sections[SectionIndex].MaterialIndex;
+		UMaterialInterface* Material = Materials.IsValidIndex(static_cast<int32>(MaterialIndex)) ? Materials[MaterialIndex] : nullptr;
+		StaticMesh->GetStaticMaterials().Add(FStaticMaterial(Material, SlotName(SectionIndex), SlotName(SectionIndex)));
 	}
 
 	UStaticMesh::FBuildMeshDescriptionsParams Params;

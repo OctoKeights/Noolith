@@ -8,6 +8,7 @@
 // Conversion runs on a background thread; progress shows on screen and in the Output Log.
 
 #include "Noolith.h"
+#include "NoolithConversion.h"
 #include "NoolithProgress.h"
 
 #include "NoolithData/Conversion.h"
@@ -283,6 +284,11 @@ namespace NoolithConversion
 			GIsConverting = false;
 		});
 	}
+}
+
+bool NoolithIsConverting()
+{
+	return NoolithConversion::GIsConverting.load();
 }
 
 static FAutoConsoleCommand GNoolithDetectGames(

@@ -7,6 +7,9 @@
 class UHierarchicalInstancedStaticMeshComponent;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
+class ANoolithLamp;
+class UStaticMesh;
+class UMaterialInterface;
 class FJsonObject;
 class FJsonValue;
 
@@ -22,6 +25,8 @@ class NOOLITH_API ANoolithLevelActor : public AActor
 public:
 	ANoolithLevelActor();
 
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	/**
 	 * Starts building the level, spread over frames with progress on screen and in the Output Log.
 	 * Returns false and fills OutError if the level can't be read. OnBuilt runs when it's finished
@@ -35,6 +40,18 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "Noolith")
 	FString GetLevelName() const { return LevelName; }
+
+	/** The level's lamps (Unreal lights made from the game's static lights). */
+	UFUNCTION(BlueprintPure, Category = "Noolith")
+	TArray<ANoolithLamp*> GetLamps() const
+	{
+		TArray<ANoolithLamp*> Out;
+		for (ANoolithLamp* Lamp : Lamps)
+		{
+			Out.Add(Lamp);
+		}
+		return Out;
+	}
 
 	/** Bounds of the level geometry (world space). */
 	UFUNCTION(BlueprintPure, Category = "Noolith")
@@ -53,6 +70,14 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UProceduralMeshComponent>> CollisionComponents;
 
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ANoolithLamp>> Lamps;
+
+	/** A level mesh: the editor-imported (Nanite) asset if there is one, else built at runtime. */
+	UStaticMesh* LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError);
+	UStaticMesh* LoadImportedMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials);
+	UStaticMesh* LoadImportedCollision(const FString& File);
+
 	void AddCell(const TSharedPtr<FJsonObject>& Cell);
 	void AddTree(const TSharedPtr<FJsonObject>& Tree);
 	void AddCollision(const FString& File);
@@ -69,4 +94,5 @@ private:
 	int32 CollisionTriangles = 0;
 	int32 Lights = 0;
 	int32 Failed = 0;
+	int32 ImportedMeshes = 0;
 };

@@ -3,16 +3,19 @@
 #include "NoolithAssetSubsystem.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithProgress.h"
+#include "NoolithImportedAssets.h"
+#include "NoolithMeshInfo.h"
+#include "NoolithLamp.h"
 
-#include "Components/DirectionalLightComponent.h"
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
-#include "Components/PointLightComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/CollisionProfile.h"
+#include "Engine/World.h"
 #include "Engine/StaticMesh.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ProceduralMeshComponent.h"
 #include "Serialization/JsonReader.h"
@@ -21,12 +24,19 @@
 static TAutoConsoleVariable<int32> CVarNoolithLevelLights(
 	TEXT("noolith.LevelLights"),
 	1,
-	TEXT("Spawn the converted level's static lights (0 = off, 1 = on). Applies to levels loaded afterwards."));
+	TEXT("Place the level's lamps as Unreal lights (ANoolithLamp) with the game's colour, range and falloff (0 = no lamps). ")
+	TEXT("The game's sun is never used: Unreal's sun and sky light the level. Applies to levels loaded afterwards."));
 
 static TAutoConsoleVariable<int32> CVarNoolithLevelCollision(
 	TEXT("noolith.LevelCollision"),
 	1,
 	TEXT("Build collision from level.cform (0 = off, 1 = on). Applies to levels loaded afterwards."));
+
+static TAutoConsoleVariable<int32> CVarNoolithLevelNanite(
+	TEXT("noolith.LevelNanite"),
+	1,
+	TEXT("Use level meshes imported in the editor with noolith.ImportNanite when they exist (0 = always build meshes at runtime). ")
+	TEXT("Applies to levels loaded afterwards."));
 
 ANoolithLevelActor::ANoolithLevelActor()
 {
@@ -105,8 +115,8 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	{
 		bBuilding = false;
 		const FString Summary = FString::Printf(
-			TEXT("%d cells (%d triangles), %d tree types (%d instances), %d collision triangles, %d lights, %d failed"),
-			CellComponents.Num(), Triangles, TreeComponents.Num(), TreeInstances, CollisionTriangles, Lights, Failed);
+			TEXT("%d cells (%d triangles), %d tree types (%d instances), %d collision triangles, %d lights, %d failed, %d meshes from noolith.ImportNanite"),
+			CellComponents.Num(), Triangles, TreeComponents.Num(), TreeInstances, CollisionTriangles, Lights, Failed, ImportedMeshes);
 		if (CellComponents.Num() == 0)
 		{
 			UE_LOG(LogNoolith, Warning, TEXT("Level %s has no geometry."), *LevelName);
@@ -120,12 +130,95 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	return true;
 }
 
+UStaticMesh* ANoolithLevelActor::LoadImportedMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials)
+{
+	OutSectionMaterials.Reset();
+	if (CVarNoolithLevelNanite.GetValueOnGameThread() == 0)
+	{
+		return nullptr;
+	}
+	FString Game;
+	if (IConsoleVariable* GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game")))
+	{
+		Game = GameVar->GetString();
+	}
+	const FString Package = NoolithImportedAssets::LevelMeshPackage(Game, LevelName, File);
+	if (!FPackageName::DoesPackageExist(Package))
+	{
+		return nullptr;
+	}
+	UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(Package));
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	if (!Mesh || !Assets)
+	{
+		return nullptr;
+	}
+
+	// Materials are made at runtime, as for runtime-built meshes, from the X-Ray materials the
+	// import stored on the asset.
+	if (const UNoolithMeshInfo* Info = Mesh->GetAssetUserData<UNoolithMeshInfo>())
+	{
+		for (const FNoolithSectionMaterial& Section : Info->Sections)
+		{
+			FNoolithMeshMaterial Material;
+			Material.Shader = Section.Shader;
+			Material.Textures = Section.Textures;
+			Material.Blend = static_cast<uint32>(Section.Blend);
+			Material.Flags = static_cast<uint32>(Section.Flags);
+			OutSectionMaterials.Add(Assets->GetMaterial(Material));
+		}
+		++ImportedMeshes;
+		return Mesh;
+	}
+
+	// Imported before the materials were stored on the asset: read them from the .nmesh.
+	FNoolithMeshData Data;
+	FString Error;
+	if (!Data.LoadFromFile(FPaths::Combine(LevelDir, File), Error))
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
+		return nullptr;
+	}
+	for (const FNoolithMeshSection& Section : Data.Sections)
+	{
+		OutSectionMaterials.Add(Data.Materials.IsValidIndex(static_cast<int32>(Section.MaterialIndex))
+			? Assets->GetMaterial(Data.Materials[Section.MaterialIndex]) : nullptr);
+	}
+	++ImportedMeshes;
+	return Mesh;
+}
+
+UStaticMesh* ANoolithLevelActor::LoadImportedCollision(const FString& File)
+{
+	if (CVarNoolithLevelNanite.GetValueOnGameThread() == 0)
+	{
+		return nullptr;
+	}
+	FString Game;
+	if (IConsoleVariable* GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game")))
+	{
+		Game = GameVar->GetString();
+	}
+	const FString Package = NoolithImportedAssets::LevelMeshPackage(Game, LevelName, File);
+	return FPackageName::DoesPackageExist(Package) ? LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(Package)) : nullptr;
+}
+
+UStaticMesh* ANoolithLevelActor::LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError)
+{
+	if (UStaticMesh* Imported = LoadImportedMesh(File, OutSectionMaterials))
+	{
+		return Imported;
+	}
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	return Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), OutError) : nullptr;
+}
+
 void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
 {
-	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
 	const FString File = Cell->GetStringField(TEXT("mesh"));
 	FString Error;
-	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), Error) : nullptr;
+	TArray<UMaterialInterface*> SectionMaterials;
+	UStaticMesh* Mesh = LoadLevelMesh(File, SectionMaterials, Error);
 	if (!Mesh)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
@@ -134,6 +227,10 @@ void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
 	}
 	UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
 	Component->SetStaticMesh(Mesh);
+	for (int32 i = 0; i < SectionMaterials.Num(); ++i)
+	{
+		Component->SetMaterial(i, SectionMaterials[i]);
+	}
 	Component->SetMobility(EComponentMobility::Static);
 	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Component->SetupAttachment(Root);
@@ -145,10 +242,10 @@ void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
 
 void ANoolithLevelActor::AddTree(const TSharedPtr<FJsonObject>& Tree)
 {
-	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
 	const FString File = Tree->GetStringField(TEXT("mesh"));
 	FString Error;
-	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), Error) : nullptr;
+	TArray<UMaterialInterface*> SectionMaterials;
+	UStaticMesh* Mesh = LoadLevelMesh(File, SectionMaterials, Error);
 	if (!Mesh)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
@@ -157,6 +254,10 @@ void ANoolithLevelActor::AddTree(const TSharedPtr<FJsonObject>& Tree)
 	}
 	UHierarchicalInstancedStaticMeshComponent* Component = NewObject<UHierarchicalInstancedStaticMeshComponent>(this);
 	Component->SetStaticMesh(Mesh);
+	for (int32 i = 0; i < SectionMaterials.Num(); ++i)
+	{
+		Component->SetMaterial(i, SectionMaterials[i]);
+	}
 	Component->SetMobility(EComponentMobility::Static);
 	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Component->SetupAttachment(Root);
@@ -186,6 +287,27 @@ void ANoolithLevelActor::AddTree(const TSharedPtr<FJsonObject>& Tree)
 
 void ANoolithLevelActor::AddCollision(const FString& File)
 {
+	// Imported with noolith.ImportNanite: collision already cooked, just add a hidden component.
+	if (UStaticMesh* Imported = LoadImportedCollision(File))
+	{
+		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+		Component->SetStaticMesh(Imported);
+		Component->SetMobility(EComponentMobility::Static);
+		Component->SetVisibility(false);
+		Component->SetHiddenInGame(true);
+		Component->SetCastShadow(false);
+		Component->bVisibleInRayTracing = false;
+		Component->bAffectDistanceFieldLighting = false;
+		Component->bAffectDynamicIndirectLighting = false;
+		Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		Component->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		Component->SetupAttachment(Root);
+		Component->RegisterComponent();
+		CollisionTriangles += Imported->GetNumTriangles(0);
+		++ImportedMeshes;
+		return;
+	}
+
 	// Hidden procedural mesh with complex collision, cooked at runtime.
 	FNoolithMeshData Data;
 	FString Error;
@@ -222,37 +344,56 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 
 void ANoolithLevelActor::AddLights(const TArray<TSharedPtr<FJsonValue>>& LightValues)
 {
-	for (const TSharedPtr<FJsonValue>& LightValue : LightValues)
+	UWorld* World = GetWorld();
+	if (!World)
 	{
-		const TSharedPtr<FJsonObject> Light = LightValue->AsObject();
-		const int32 Type = static_cast<int32>(Light->GetNumberField(TEXT("type")));
-		const FVector Color = ReadVector(Light->GetArrayField(TEXT("color")));
-		const FLinearColor LinearColor(static_cast<float>(FMath::Max(0.0, Color.X)), static_cast<float>(FMath::Max(0.0, Color.Y)), static_cast<float>(FMath::Max(0.0, Color.Z)));
-		const float Brightness = FMath::Max3(LinearColor.R, LinearColor.G, LinearColor.B);
-		if (Brightness <= KINDA_SMALL_NUMBER)
+		return;
+	}
+	for (int32 Index = 0; Index < LightValues.Num(); ++Index)
+	{
+		const TSharedPtr<FJsonObject> Light = LightValues[Index]->AsObject();
+		if (static_cast<int32>(Light->GetNumberField(TEXT("type"))) == 3)
 		{
+			continue; // the game's sun: Unreal's sun and sky light the level instead
+		}
+
+		// X-Ray loads every other static level light as a point light (spots included).
+		FNoolithLampData Data;
+		Data.Index = Index;
+		const FVector Color = ReadVector(Light->GetArrayField(TEXT("color")));
+		Data.Color = FLinearColor(static_cast<float>(Color.X), static_cast<float>(Color.Y), static_cast<float>(Color.Z));
+		Data.Position = ReadVector(Light->GetArrayField(TEXT("position")));
+		Data.Range = static_cast<float>(Light->GetNumberField(TEXT("range")));
+		int32 Controller = INDEX_NONE;
+		if (Light->TryGetNumberField(TEXT("controller"), Controller))
+		{
+			Data.Controller = Controller;
+		}
+
+		FActorSpawnParameters Params;
+		Params.Owner = this;
+		ANoolithLamp* Lamp = World->SpawnActor<ANoolithLamp>(Data.Position, FRotator::ZeroRotator, Params);
+		if (!Lamp)
+		{
+			++Failed;
 			continue;
 		}
-		if (Type == 3)
-		{
-			// X-Ray's sun direction; outdoor levels get their sun from the weather system later.
-			UDirectionalLightComponent* Sun = NewObject<UDirectionalLightComponent>(this);
-			Sun->SetupAttachment(Root);
-			Sun->SetWorldRotation(ReadVector(Light->GetArrayField(TEXT("direction"))).Rotation());
-			Sun->SetLightColor(LinearColor / Brightness);
-			Sun->RegisterComponent();
-		}
-		else
-		{
-			UPointLightComponent* Point = NewObject<UPointLightComponent>(this);
-			Point->SetupAttachment(Root);
-			Point->SetWorldLocation(ReadVector(Light->GetArrayField(TEXT("position"))));
-			Point->SetAttenuationRadius(static_cast<float>(FMath::Max(100.0, Light->GetNumberField(TEXT("range")))));
-			Point->SetLightColor(LinearColor / Brightness);
-			Point->SetIntensity(Brightness * 2000.0f);
-			Point->SetCastShadows(false);
-			Point->RegisterComponent();
-		}
+		Lamp->Setup(Data);
+		Lamp->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
+		Lamps.Add(Lamp);
 		++Lights;
 	}
+}
+
+void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	for (ANoolithLamp* Lamp : Lamps)
+	{
+		if (IsValid(Lamp))
+		{
+			Lamp->Destroy();
+		}
+	}
+	Lamps.Reset();
+	Super::EndPlay(EndPlayReason);
 }
