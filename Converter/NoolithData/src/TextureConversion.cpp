@@ -169,7 +169,16 @@ TextureConversionReport ConvertTextures(const VirtualFileSystem& vfs, const fs::
                 TextureImage image = ReadDds(dds);
                 Converted& c = results[i];
                 c.key = TextureKey(file.path);
-                const auto pit = params.find(c.key);
+                auto pit = params.find(c.key);
+                if (pit == params.end() && c.key.rfind("levels/", 0) == 0)
+                {
+                    // Level textures are found by their name relative to textures\ too (X-Ray looks
+                    // in $level$ first): "levels/zaton/terrain/terrain_zaton" has its textures.ltx
+                    // entry as "terrain\terrain_zaton".
+                    const auto slash = c.key.find('/', 7);
+                    if (slash != std::string::npos)
+                        pit = params.find("textures/" + c.key.substr(slash + 1));
+                }
                 c.params = pit == params.end() ? nullptr : &pit->second;
                 c.role = GuessTextureRole(file.path, c.params, image.kind);
                 c.file = c.key + ".ntex";
