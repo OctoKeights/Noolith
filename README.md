@@ -28,7 +28,17 @@ A non-commercial Unreal Engine 5.6 remake of the S.T.A.L.K.E.R. trilogy
 
 Everything happens inside the Unreal editor; no external tool is needed.
 
-### Quick start: the test map
+### Quick start: one command
+
+In the editor console, run `noolith.Test`. It does whatever is still missing, then presses Play:
+converts the game, creates the base materials, imports the level with Nanite, creates and opens the
+test map, and loads the level with the test models. Steps that are already done are skipped, so
+afterwards it just starts Play.
+
+Options: `noolith.Test [game] [level] [nanite=0|1] [reconvert] [reimport] [noplay]`, e.g. `noolith.Test cop_original zaton nanite=0`
+to compare with runtime-built meshes. Default: `cop_original zaton nanite=1`.
+
+### The test map
 
 1. Once: in the editor console run `noolith.CreateTestLevel`. It creates `/Game/Noolith/Maps/L_NoolithTest` (and the base materials if they're missing). Commit `Content/Noolith`.
 2. Open that map and press **Play**. Its **NoolithTestBootstrap** actor selects the game, converts it first if it hasn't been converted yet, loads the level and places the models. Change the game, level, models and extra console commands in its Details panel.

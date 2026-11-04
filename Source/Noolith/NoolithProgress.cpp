@@ -224,6 +224,19 @@ void FNoolithProgress::Update(int32 TaskId, const FString& Stage, int64 Done, in
 	}
 }
 
+bool FNoolithProgress::IsAnyRunning()
+{
+	FScopeLock Lock(&GLock);
+	for (const TPair<int32, FTask>& Entry : GTasks)
+	{
+		if (!Entry.Value.bEnded)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void FNoolithProgress::End(int32 TaskId, const FString& Summary, bool bSuccess)
 {
 	const double Now = FPlatformTime::Seconds();
