@@ -9,9 +9,12 @@
 //   extract  <game-folder> <pattern> <out-dir>
 //   verify   <game-folder> [pattern]       read every matching file and check its CRC
 //   textures <game-folder> <out-dir> [pattern]   convert textures to .ntex + textures.json
+//   convert  <game-folder> <out-dir> [options]   the full install-time conversion (see Usage)
 
 #include "NoolithData/Archive.h"
+#include "NoolithData/Conversion.h"
 #include "NoolithData/GameInstall.h"
+#include "NoolithData/Level.h"
 #include "NoolithData/TextureConversion.h"
 #include "NoolithData/VirtualFileSystem.h"
 
@@ -47,6 +50,9 @@ int Usage()
         "  NoolithConverter extract  <game-folder> <pattern> <out-dir>\n"
         "  NoolithConverter verify   <game-folder> [pattern]\n"
         "  NoolithConverter textures <game-folder> <out-dir> [pattern]\n"
+        "  NoolithConverter convert  <game-folder> <out-dir> [--steps textures,models,animations,levels,text,copy]\n"
+        "                            [--level <name>]... [--pattern <pattern>] [--glb] [--threads N]\n"
+        "  NoolithConverter levels   <game-folder>\n"
         "\n"
         "Patterns use * and ?, e.g. \"levels\\zaton\\*\" or \"*.ogf\". Matching ignores case.\n";
     return 2;
@@ -266,6 +272,94 @@ int CmdTextures(const std::string& folder, const std::string& outDir, const std:
     return r.failed ? 1 : 0;
 }
 
+int CmdLevels(const std::string& folder)
+{
+    const VirtualFileSystem vfs(RequireInstall(folder));
+    for (const std::string& name : ListLevels(vfs))
+        std::cout << name << "\n";
+    return 0;
+}
+
+int CmdConvert(const std::vector<std::string>& args)
+{
+    if (args.size() < 3)
+        return Usage();
+    ConversionOptions options;
+    for (std::size_t i = 3; i < args.size(); ++i)
+    {
+        const std::string& a = args[i];
+        const auto next = [&]() -> std::string {
+            if (i + 1 >= args.size())
+                throw std::runtime_error(a + " needs a value");
+            return args[++i];
+        };
+        if (a == "--glb")
+            options.writeGlb = true;
+        else if (a == "--pattern")
+            options.pattern = next();
+        else if (a == "--level")
+            options.levels.push_back(next());
+        else if (a == "--threads")
+            options.threads = static_cast<unsigned>(std::stoul(next()));
+        else if (a == "--steps")
+        {
+            options.steps = 0;
+            std::string list = next() + ",";
+            for (std::size_t start = 0, comma; (comma = list.find(',', start)) != std::string::npos; start = comma + 1)
+            {
+                const std::string step = list.substr(start, comma - start);
+                if (step == "textures") options.steps |= StepTextures;
+                else if (step == "models") options.steps |= StepModels;
+                else if (step == "animations") options.steps |= StepAnimations;
+                else if (step == "levels") options.steps |= StepLevels;
+                else if (step == "text") options.steps |= StepText;
+                else if (step == "copy") options.steps |= StepCopy;
+                else if (!step.empty())
+                    throw std::runtime_error("unknown step: " + step);
+            }
+        }
+        else
+            throw std::runtime_error("unknown option: " + a);
+    }
+
+    const VirtualFileSystem vfs(RequireInstall(args[1]));
+    PrintWarnings(vfs);
+    std::cout << Describe(vfs.Install()) << " -> " << args[2] << "\n";
+
+    std::string currentStep;
+    int lastPercent = -1;
+    options.progress = [&](const std::string& step, std::size_t done, std::size_t total) {
+        const int percent = static_cast<int>(done * 100 / std::max<std::size_t>(1, total));
+        if (step != currentStep)
+        {
+            if (!currentStep.empty())
+                std::cout << "\n";
+            currentStep = step;
+            lastPercent = -1;
+        }
+        if (percent != lastPercent)
+        {
+            lastPercent = percent;
+            std::cout << "\r  " << step << ": " << percent << "% (" << done << "/" << total << ")" << std::flush;
+        }
+    };
+
+    const ConversionReport report = ConvertInstall(vfs, fs::u8path(args[2]), options);
+    std::cout << "\n";
+    std::size_t failed = 0;
+    for (const auto& [name, s] : report.steps)
+    {
+        std::printf("  %-11s %6zu converted, %4zu failed, %8.1f MB\n", name.c_str(), s.converted, s.failed, s.bytesOut / 1048576.0);
+        for (std::size_t i = 0; i < s.errors.size() && i < 10; ++i)
+            std::cerr << "    " << s.errors[i] << "\n";
+        if (s.errors.size() > 10)
+            std::cerr << "    ... and " << s.errors.size() - 10 << " more\n";
+        failed += s.failed;
+    }
+    std::printf("  done in %.1f s\n", report.seconds);
+    return failed ? 1 : 0;
+}
+
 int Run(const std::vector<std::string>& args)
 {
     if (args.empty())
@@ -289,6 +383,10 @@ int Run(const std::vector<std::string>& args)
         return CmdVerify(args[1], arg(2));
     if (cmd == "textures" && (args.size() == 3 || args.size() == 4))
         return CmdTextures(args[1], args[2], arg(3));
+    if (cmd == "convert")
+        return CmdConvert(args);
+    if (cmd == "levels" && args.size() == 2)
+        return CmdLevels(args[1]);
     return Usage();
 }
 } // namespace

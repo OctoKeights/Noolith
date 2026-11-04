@@ -40,4 +40,5 @@ Content/Converted/
 *.geom
 *.geomx
 *.details
-level.*
+**/levels/*/level
+**/levels/*/level.*

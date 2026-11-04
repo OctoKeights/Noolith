@@ -1,15 +1,27 @@
 #include "NoolithAssetSubsystem.h"
 #include "Noolith.h"
 #include "NoolithDebugHUD.h"
+#include "NoolithLevelActor.h"
+#include "NoolithMeshLoader.h"
 #include "NoolithTextureLoader.h"
 
+#include "Components/StaticMeshComponent.h"
+#include "Dom/JsonObject.h"
 #include "Engine/GameInstance.h"
+#include "Engine/StaticMesh.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/Texture.h"
 #include "Engine/World.h"
+#include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 static TAutoConsoleVariable<FString> CVarNoolithDataRoot(
 	TEXT("noolith.DataRoot"),
@@ -58,6 +70,8 @@ FString UNoolithAssetSubsystem::NormalizeTexturePath(const FString& GamePath)
 	return Path;
 }
 
+// ---- Textures ---------------------------------------------------------------------------------
+
 UTexture* UNoolithAssetSubsystem::LoadTexture(const FString& GamePath)
 {
 	FString Error;
@@ -86,12 +100,194 @@ UTexture* UNoolithAssetSubsystem::TryLoadTexture(const FString& GamePath, FStrin
 	return Texture;
 }
 
+void UNoolithAssetSubsystem::LoadTextureIndex()
+{
+	const FString Dir = GetGameDataDir();
+	if (TextureIndexDir == Dir)
+	{
+		return;
+	}
+	TextureIndexDir = Dir;
+	BumpOfTexture.Reset();
+
+	FString Text;
+	if (!FFileHelper::LoadFileToString(Text, *FPaths::Combine(Dir, TEXT("textures.json"))))
+	{
+		return;
+	}
+	TSharedPtr<FJsonObject> Json;
+	if (!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) || !Json.IsValid())
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("textures.json is not valid JSON"));
+		return;
+	}
+	const TSharedPtr<FJsonObject>* Textures = nullptr;
+	if (Json->TryGetObjectField(TEXT("textures"), Textures))
+	{
+		for (const auto& Pair : (*Textures)->Values)
+		{
+			const TSharedPtr<FJsonObject> Entry = Pair.Value->AsObject();
+			FString Bump;
+			if (Entry.IsValid() && Entry->TryGetStringField(TEXT("bump"), Bump))
+			{
+				BumpOfTexture.Add(Pair.Key, Bump);
+			}
+		}
+	}
+}
+
+FString UNoolithAssetSubsystem::FindBumpTexture(const FString& TextureKey)
+{
+	LoadTextureIndex();
+	const FString* Bump = BumpOfTexture.Find(TextureKey);
+	return Bump ? *Bump : FString();
+}
+
+// ---- Materials --------------------------------------------------------------------------------
+
+UMaterialInterface* UNoolithAssetSubsystem::GetBaseMaterial(uint32 Blend)
+{
+	if (BaseMaterials.Num() == 0)
+	{
+		static const TCHAR* Paths[] = {
+			TEXT("/Game/Noolith/Materials/M_NoolithOpaque.M_NoolithOpaque"),
+			TEXT("/Game/Noolith/Materials/M_NoolithMasked.M_NoolithMasked"),
+			TEXT("/Game/Noolith/Materials/M_NoolithTranslucent.M_NoolithTranslucent"),
+		};
+		for (const TCHAR* Path : Paths)
+		{
+			UMaterialInterface* Material = LoadObject<UMaterialInterface>(nullptr, Path);
+			if (!Material)
+			{
+				if (!bWarnedMissingBaseMaterials)
+				{
+					UE_LOG(LogNoolith, Warning, TEXT("Base material %s is missing. Run noolith.CreateBaseMaterials in the editor once."), Path);
+					bWarnedMissingBaseMaterials = true;
+				}
+				Material = UMaterial::GetDefaultMaterial(MD_Surface);
+			}
+			BaseMaterials.Add(Material);
+		}
+	}
+	return BaseMaterials[FMath::Min<uint32>(Blend, 2)];
+}
+
+UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMaterial& Material)
+{
+	const FString Key = FString::Printf(TEXT("%s|%s|%u|%u"), *Material.Shader, *Material.Textures, Material.Blend, Material.Flags);
+	if (const TObjectPtr<UMaterialInterface>* Cached = MaterialCache.Find(Key))
+	{
+		return *Cached;
+	}
+
+	UMaterialInterface* Base = GetBaseMaterial(Material.Blend);
+	UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(Base, this);
+
+	TArray<FString> Textures;
+	Material.Textures.ParseIntoArray(Textures, TEXT(","), true);
+	if (Textures.Num() > 0)
+	{
+		const FString BaseKey = NormalizeTexturePath(Textures[0]);
+		if (UTexture* BaseTexture = LoadTexture(BaseKey))
+		{
+			Instance->SetTextureParameterValue(TEXT("Base"), BaseTexture);
+		}
+
+		const FString BumpKey = FindBumpTexture(BaseKey);
+		if (!BumpKey.IsEmpty())
+		{
+			FString Error;
+			UTexture* Bump = TryLoadTexture(BumpKey, Error);
+			UTexture* BumpX = TryLoadTexture(BumpKey + TEXT("#"), Error);
+			if (Bump && BumpX)
+			{
+				Instance->SetTextureParameterValue(TEXT("Bump"), Bump);
+				Instance->SetTextureParameterValue(TEXT("BumpX"), BumpX);
+				Instance->SetScalarParameterValue(TEXT("UseBump"), 1.0f);
+			}
+		}
+	}
+
+	MaterialCache.Add(Key, Instance);
+	return Instance;
+}
+
+// ---- Meshes -----------------------------------------------------------------------------------
+
+UStaticMesh* UNoolithAssetSubsystem::LoadModel(const FString& GamePath)
+{
+	FString Path = GamePath.ToLower();
+	Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+	if (Path.EndsWith(TEXT(".ogf")))
+	{
+		Path = FPaths::GetBaseFilename(Path, false);
+	}
+	if (!Path.StartsWith(TEXT("meshes/")) && !Path.StartsWith(TEXT("levels/")))
+	{
+		Path = TEXT("meshes/") + Path;
+	}
+	FString Error;
+	UStaticMesh* Mesh = LoadMesh(Path, Error);
+	if (!Mesh)
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("Model %s: %s"), *GamePath, *Error);
+	}
+	return Mesh;
+}
+
+UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FString& OutError)
+{
+	FString Key = RelativePath.ToLower();
+	Key.ReplaceInline(TEXT("\\"), TEXT("/"));
+	if (!Key.EndsWith(TEXT(".nmesh")))
+	{
+		Key += TEXT(".nmesh");
+	}
+	if (const TObjectPtr<UStaticMesh>* Cached = MeshCache.Find(Key))
+	{
+		return *Cached;
+	}
+
+	FNoolithMeshData Data;
+	if (!Data.LoadFromFile(FPaths::Combine(GetGameDataDir(), Key), OutError))
+	{
+		return nullptr;
+	}
+
+	TArray<UMaterialInterface*> Materials;
+	for (const FNoolithMeshMaterial& Material : Data.Materials)
+	{
+		Materials.Add(GetMaterial(Material));
+	}
+
+	UStaticMesh* Mesh = FNoolithMeshLoader::BuildStaticMesh(Data, Materials, FPaths::GetBaseFilename(Key), this, OutError);
+	if (Mesh)
+	{
+		MeshCache.Add(Key, Mesh);
+	}
+	return Mesh;
+}
+
 void UNoolithAssetSubsystem::ClearCache()
 {
 	TextureCache.Empty();
+	MeshCache.Empty();
+	MaterialCache.Empty();
+	BaseMaterials.Empty();
+	BumpOfTexture.Empty();
+	TextureIndexDir.Reset();
 }
 
 // ---- Console commands ---------------------------------------------------------------------------
+
+namespace
+{
+	APawn* GetPlayerPawn(UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		return PC ? PC->GetPawn() : nullptr;
+	}
+}
 
 static FAutoConsoleCommandWithWorldAndArgs GNoolithShowTexture(
 	TEXT("noolith.ShowTexture"),
@@ -169,7 +365,81 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithTestTextures(
 			Loaded, Failed, Skipped, FPlatformTime::Seconds() - Start, *Dir);
 		if (Files.Num() == 0)
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("No .ntex files found. Run NoolithConverter textures <game-folder> \"%s\" first."), *Dir);
+			UE_LOG(LogNoolith, Warning, TEXT("No .ntex files found. Run NoolithConverter convert <game-folder> \"%s\" first."), *Dir);
+		}
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GNoolithSpawnModel(
+	TEXT("noolith.SpawnModel"),
+	TEXT("noolith.SpawnModel <path> - place a converted model 3 m in front of the player, e.g. \"dynamics/weapons/wpn_lr300/wpn_lr300\"."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
+		APawn* Pawn = GetPlayerPawn(World);
+		if (!Assets || !Pawn || Args.Num() == 0)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Usage (in a running game): noolith.SpawnModel <path>"));
+			return;
+		}
+		UStaticMesh* Mesh = Assets->LoadModel(Args[0]);
+		if (!Mesh)
+		{
+			return;
+		}
+		const FVector Location = Pawn->GetActorLocation() + Pawn->GetControlRotation().Vector() * 300.0f;
+		AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(Location, FRotator(0.0f, Pawn->GetControlRotation().Yaw + 180.0f, 0.0f));
+		if (Actor)
+		{
+			Actor->SetMobility(EComponentMobility::Movable);
+			Actor->GetStaticMeshComponent()->SetStaticMesh(Mesh);
+			UE_LOG(LogNoolith, Display, TEXT("Spawned %s (%d triangles)"), *Args[0], Mesh->GetNumTriangles(0));
+		}
+	}));
+
+static FAutoConsoleCommandWithWorld GNoolithListLevels(
+	TEXT("noolith.ListLevels"),
+	TEXT("List the converted levels for the selected game."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
+		if (!Assets)
+		{
+			return;
+		}
+		TArray<FString> Dirs;
+		IFileManager::Get().FindFiles(Dirs, *(FPaths::Combine(Assets->GetGameDataDir(), TEXT("levels")) / TEXT("*")), false, true);
+		for (const FString& Dir : Dirs)
+		{
+			UE_LOG(LogNoolith, Display, TEXT("  %s"), *Dir);
+		}
+		UE_LOG(LogNoolith, Display, TEXT("%d levels in %s"), Dirs.Num(), *Assets->GetGameDataDir());
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
+	TEXT("noolith.LoadLevel"),
+	TEXT("noolith.LoadLevel <name> - build a converted level (e.g. zaton) at the world origin and move the player into it."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.Num() == 0)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Usage (in a running game): noolith.LoadLevel <name>"));
+			return;
+		}
+		ANoolithLevelActor* Level = World->SpawnActor<ANoolithLevelActor>();
+		FString Error;
+		if (!Level || !Level->BuildLevel(Args[0], Error))
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Level %s: %s"), *Args[0], *Error);
+			if (Level)
+			{
+				Level->Destroy();
+			}
+			return;
+		}
+		if (APawn* Pawn = GetPlayerPawn(World))
+		{
+			const FBox Bounds = Level->GetLevelBounds();
+			Pawn->SetActorLocation(Bounds.GetCenter() + FVector(0.0f, 0.0f, Bounds.GetExtent().Z * 0.5f), false, nullptr, ETeleportType::TeleportPhysics);
 		}
 	}));
 
