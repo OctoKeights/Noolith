@@ -3,6 +3,7 @@
 // every file in that install.
 
 #include "NoolithData/Compression.h"
+#include "NoolithData/Paths.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Text.h"
 #include "NoolithData/Texture.h"
@@ -154,7 +155,7 @@ void TestCoordinates()
 
 void TestGame(const char* folder)
 {
-    auto install = IdentifyInstall(std::filesystem::u8path(folder));
+    auto install = IdentifyInstall(PathFromUtf8(folder));
     Check(install.has_value(), "identify NOOLITH_TEST_GAME");
     if (!install)
         return;

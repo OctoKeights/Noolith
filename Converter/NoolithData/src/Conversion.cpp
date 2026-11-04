@@ -1,4 +1,5 @@
 #include "NoolithData/Conversion.h"
+#include "NoolithData/Paths.h"
 
 #include "NoolithData/Animation.h"
 #include "NoolithData/Level.h"
@@ -49,7 +50,7 @@ void WriteBytes(const fs::path& path, const void* data, std::size_t size)
     std::ofstream f(path, std::ios::binary);
     f.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
     if (!f)
-        throw std::runtime_error("cannot write " + path.u8string());
+        throw std::runtime_error("cannot write " + PathToUtf8(path));
 }
 
 std::vector<const VfsFile*> Matching(const VirtualFileSystem& vfs, std::initializer_list<const char*> patterns,
@@ -134,12 +135,12 @@ StepReport ConvertModels(const VirtualFileSystem& vfs, const fs::path& outRoot, 
             const Mesh mesh = ReadOgf(vfs.Read(f), &info);
             const std::string rel = Slashes(ReplaceExtension(f.path, ""));
             const Bytes nmesh = WriteNmesh(mesh);
-            WriteBytes(outRoot / fs::u8path(rel + ".nmesh"), nmesh.data(), nmesh.size());
+            WriteBytes(outRoot / PathFromUtf8(rel + ".nmesh"), nmesh.data(), nmesh.size());
             std::uint64_t bytes = nmesh.size();
             if (options.writeGlb)
             {
                 const Bytes glb = WriteGlb(mesh);
-                WriteBytes(outRoot / fs::u8path(rel + ".glb"), glb.data(), glb.size());
+                WriteBytes(outRoot / PathFromUtf8(rel + ".glb"), glb.data(), glb.size());
                 bytes += glb.size();
             }
 
@@ -196,7 +197,7 @@ StepReport ConvertAnimations(const VirtualFileSystem& vfs, const fs::path& outRo
             const AnimationSet set = ReadMotions(vfs.Read(f));
             const std::string rel = Slashes(ReplaceExtension(f.path, ""));
             const Bytes data = WriteNanim(set);
-            WriteBytes(outRoot / fs::u8path(rel + ".nanim"), data.data(), data.size());
+            WriteBytes(outRoot / PathFromUtf8(rel + ".nanim"), data.data(), data.size());
             std::ostringstream j;
             j << "    \"" << JsonEscape(ToUtf8(rel)) << "\": {\"file\": \"" << JsonEscape(ToUtf8(rel)) << ".nanim\", \"tracks\": "
               << set.tracks.size() << ", \"motions\": [";
@@ -262,11 +263,11 @@ StepReport ConvertText(const VirtualFileSystem& vfs, const fs::path& outRoot, co
     Parallel(files.size(), options.threads, "text", options, report, [&](std::size_t i) -> std::uint64_t {
         const VfsFile& f = *files[i];
         const Bytes raw = vfs.Read(f);
-        const std::string ext = Lower(fs::u8path(f.path).extension().u8string());
+        const std::string ext = Lower(PathToUtf8(PathFromUtf8(f.path).extension()));
         const bool isText = ext == ".ltx" || ext == ".xml" || ext == ".script" || ext == ".txt" || ext == ".lua";
         if (!isText)
         {
-            WriteBytes(outRoot / fs::u8path(Slashes(f.path)), raw.data(), raw.size());
+            WriteBytes(outRoot / PathFromUtf8(Slashes(f.path)), raw.data(), raw.size());
             return raw.size();
         }
         std::string text = ToUtf8(std::string(raw.begin(), raw.end()));
@@ -278,7 +279,7 @@ StepReport ConvertText(const VirtualFileSystem& vfs, const fs::path& outRoot, co
             if (pos != std::string::npos)
                 text.replace(pos, std::string("encoding=\"windows-1251\"").size(), "encoding=\"utf-8\"");
         }
-        WriteBytes(outRoot / fs::u8path(Slashes(f.path)), text.data(), text.size());
+        WriteBytes(outRoot / PathFromUtf8(Slashes(f.path)), text.data(), text.size());
         return text.size();
     });
     return report;
@@ -296,7 +297,7 @@ StepReport CopyRaw(const VirtualFileSystem& vfs, const fs::path& outRoot, const 
     Parallel(files.size(), options.threads, "copy", options, report, [&](std::size_t i) -> std::uint64_t {
         const VfsFile& f = *files[i];
         const Bytes raw = vfs.Read(f);
-        WriteBytes(outRoot / fs::u8path(Slashes(f.path)), raw.data(), raw.size());
+        WriteBytes(outRoot / PathFromUtf8(Slashes(f.path)), raw.data(), raw.size());
         return raw.size();
     });
     return report;
@@ -342,7 +343,7 @@ ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const fs::path& ou
     json << "{\n  \"format\": \"noolith-converted-data\",\n  \"converter\": \"" << kConverterVersion << "\",\n  \"game\": \""
          << ToShortString(g.game) << "\",\n  \"edition\": \"" << (g.edition == Edition::Enhanced ? "enhanced" : "original")
          << "\",\n  \"patch\": \"" << g.patch << "\",\n  \"store\": \"" << ToString(g.store) << "\",\n  \"source\": \""
-         << JsonEscape(g.root.u8string()) << "\",\n  \"seconds\": " << report.seconds << ",\n  \"steps\": {";
+         << JsonEscape(PathToUtf8(g.root)) << "\",\n  \"seconds\": " << report.seconds << ",\n  \"steps\": {";
     bool first = true;
     for (const auto& [name, s] : report.steps)
     {

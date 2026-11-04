@@ -158,6 +158,15 @@ bool FNoolithMeshData::Parse(const uint8* Data, int64 Size, FString& OutError)
 	Indices.SetNumUninitialized(static_cast<int32>(Header.IndexCount));
 	R.Read(Indices.GetData(), static_cast<int64>(Header.IndexCount) * sizeof(uint32));
 
+	// .nmesh keeps X-Ray's triangle order: Direct3D front faces, clockwise as seen from the
+	// front. Unreal treats the opposite order as front-facing, so reverse every triangle here.
+	// Every user of FNoolithMeshData (static meshes, level cells, trees, collision) gets
+	// Unreal's winding from this one place.
+	for (int32 i = 0; i + 2 < Indices.Num(); i += 3)
+	{
+		Swap(Indices[i + 1], Indices[i + 2]);
+	}
+
 	Sections.SetNum(static_cast<int32>(Header.SectionCount));
 	for (FNoolithMeshSection& S : Sections)
 	{

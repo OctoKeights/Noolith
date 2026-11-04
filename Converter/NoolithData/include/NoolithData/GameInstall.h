@@ -1,5 +1,7 @@
 #pragma once
 
+#include "NoolithData/Export.h"
+
 // Finding and identifying S.T.A.L.K.E.R. installs (any store, any edition).
 
 #include <filesystem>
@@ -41,14 +43,14 @@ struct GameInstall
 
 // Identifies the game and edition from the files in a folder. Returns nothing if it isn't a
 // recognised S.T.A.L.K.E.R. install. Store is set from store-specific files when present.
-std::optional<GameInstall> IdentifyInstall(const std::filesystem::path& root);
+NOOLITH_DATA_API std::optional<GameInstall> IdentifyInstall(const std::filesystem::path& root);
 
 // Finds installs through GOG Galaxy, Steam and the Epic Games Launcher. Windows only;
 // returns an empty list elsewhere. Duplicate folders are removed.
-std::vector<GameInstall> FindInstalls();
+NOOLITH_DATA_API std::vector<GameInstall> FindInstalls();
 
-const char* ToString(Game game);
-const char* ToShortString(Game game); // "soc", "cs", "cop"
-const char* ToString(Edition edition);
-const char* ToString(Store store);
+NOOLITH_DATA_API const char* ToString(Game game);
+NOOLITH_DATA_API const char* ToShortString(Game game); // "soc", "cs", "cop"
+NOOLITH_DATA_API const char* ToString(Edition edition);
+NOOLITH_DATA_API const char* ToString(Store store);
 } // namespace noolith

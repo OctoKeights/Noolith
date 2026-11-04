@@ -1,4 +1,5 @@
 #include "NoolithData/TextureConversion.h"
+#include "NoolithData/Paths.h"
 
 #include "NoolithData/Text.h"
 #include "NoolithData/Texture.h"
@@ -173,12 +174,12 @@ TextureConversionReport ConvertTextures(const VirtualFileSystem& vfs, const fs::
                 c.file = c.key + ".ntex";
 
                 const Bytes ntex = WriteNtex(image, c.role);
-                const fs::path out = outRoot / fs::u8path(c.file);
+                const fs::path out = outRoot / PathFromUtf8(c.file);
                 fs::create_directories(out.parent_path());
                 std::ofstream f(out, std::ios::binary);
                 f.write(reinterpret_cast<const char*>(ntex.data()), static_cast<std::streamsize>(ntex.size()));
                 if (!f)
-                    throw std::runtime_error("cannot write " + out.u8string());
+                    throw std::runtime_error("cannot write " + PathToUtf8(out));
 
                 bytesIn += dds.size();
                 bytesOut += ntex.size();
