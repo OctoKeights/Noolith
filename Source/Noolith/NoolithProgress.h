@@ -15,13 +15,13 @@ struct FNoolithWorkItem
  *
  * Live numbers update in place, every frame:
  *  - a line on screen (editor viewport and Play):
- *        Converting cop_original  [##########..........]  52%  textures 1830/3510  about 9 s left
+ *        Converting cop_original  52%  textures 1830/3510  about 9s left
  *  - the editor's progress indicator in the status bar (bottom right), with a bar.
  * The Output Log can't change lines it has printed, so it gets one line when a task starts, one
  * per finished stage and one at the end:
  *        Noolith: Converting cop_original - STARTED
- *        Noolith: Converting cop_original - textures 3510/3510 in 12 s
- *        Noolith: Converting cop_original - FINISHED: done in 43 s ...
+ *        Noolith: Converting cop_original - textures 3510/3510 in 12s
+ *        Noolith: Converting cop_original - FINISHED: done in 43s ...
  *
  * Begin/Update/End are thread-safe, so background work (conversion) reports directly. Work that
  * has to run on the game thread (building meshes and components) should use RunOnGameThread,
