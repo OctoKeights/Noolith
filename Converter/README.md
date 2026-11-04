@@ -35,7 +35,34 @@ NoolithConverter index    <out-dir> [game-folder...]      write a .tsv file inde
 NoolithConverter extract  <game-folder> <pattern> <out-dir>
 NoolithConverter verify   <game-folder> [pattern]         decompress files and check CRCs
 NoolithConverter textures <game-folder> <out-dir> [pattern]   convert textures to .ntex + textures.json
+NoolithConverter levels   <game-folder>                    list the levels in an install
+NoolithConverter convert  <game-folder> <out-dir> [options] the full install-time conversion
+    --steps textures,models,animations,levels,text,copy     (default: all)
+    --level <name>      only this level (repeatable)
+    --pattern <pattern> only matching game paths (models, animations, text, copy)
+    --glb               also write .glb copies of models and level cells (view in Blender)
+    --threads N
 ```
+
+The normal way to run it, for each install:
+
+```powershell
+.\build\NoolithConverter\Release\NoolithConverter.exe convert "C:\Program Files (x86)\GOG Galaxy\Games\S.T.A.L.K.E.R. Call of Pripyat" ..\ConvertedData\cop_original
+```
+
+## What `convert` produces
+
+| Output | From | Notes |
+|---|---|---|
+| `*.ntex`, `textures.json` | `*.dds`, `*.thm`, `textures.ltx` | GPU-compressed data kept as is |
+| `meshes/**.nmesh`, `models.json` | `meshes\*.ogf` | static, hierarchical, progressive and skinned models; highest LOD; bones + weights kept |
+| `meshes/**.nanim`, `animations.json` | `meshes\*.omf` | every motion, bone-local keys at 30 fps, motion flags and blend parameters |
+| `levels/<name>/` | `level`, `level.geom`, `level.cform` | geometry merged per 100 m cell, instanced trees, collision per cell, static lights, `level.json` |
+| `config(s)/**`, `scripts/**` | configs, UI, text, Lua | re-encoded to UTF-8 (XML declarations updated) |
+| `sounds/**`, `spawns/**`, `ai/**`, per-level game files | | copied unchanged for later steps |
+| `manifest.json` | | game, edition, converter version, counts |
+
+All geometry is converted to Unreal space: centimetres, X forward, Y right, Z up. File layouts are documented in the headers (`Texture.h`, `Mesh.h`, `Animation.h`, `Level.h`); the Unreal loaders in `Source/Noolith` read the same layouts.
 
 Patterns use `*` and `?` and ignore case, e.g. `"levels\zaton\*"` or `"*.ogf"`.
 
@@ -66,6 +93,10 @@ Shadow of Chernobyl's original archives have encrypted file tables. The reader t
 - [x] Find and identify installs
 - [x] Read every archive format; decompress and CRC-check files
 - [x] Texture conversion: DDS + THM/textures.ltx → `.ntex` + `textures.json` (2D, cube, volume)
-- [ ] Models and animations (OGF/OMF → glTF)
-- [ ] Levels
-- [ ] Configs and text (Windows-1251 → UTF-8, LTX → JSON)
+- [x] Models (OGF → `.nmesh`, optional `.glb`)
+- [x] Animations (OMF → `.nanim`)
+- [x] Levels (geometry, trees, collision, lights)
+- [x] Configs, scripts and text re-encoded to UTF-8
+- [ ] Cube and volume textures in Unreal; sky and weather
+- [ ] Skeletal meshes and animation playback in Unreal
+- [ ] Sounds, particles, details (grass), level spawn data

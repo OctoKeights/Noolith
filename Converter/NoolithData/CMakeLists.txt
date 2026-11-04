@@ -3,6 +3,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Archive.h
     include/NoolithData/Chunks.h
     include/NoolithData/Compression.h
+    include/NoolithData/Conversion.h
     include/NoolithData/GameInstall.h
     include/NoolithData/Level.h
     include/NoolithData/Mesh.h
@@ -13,6 +14,7 @@ add_library(NoolithData STATIC
     include/NoolithData/VirtualFileSystem.h
     src/Animation.cpp
     src/Archive.cpp
+    src/Conversion.cpp
     src/Crc32.cpp
     src/GameInstall.cpp
     src/Level.cpp
