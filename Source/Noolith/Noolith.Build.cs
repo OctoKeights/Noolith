@@ -17,10 +17,26 @@ public class Noolith : ModuleRules
 			"RHI"
 		});
 
+		PrivateDependencyModuleNames.AddRange(new string[]
+		{
+			"Json",                    // converted data manifests
+			"MeshDescription",         // building static meshes at runtime
+			"StaticMeshDescription",
+			"ProceduralMeshComponent"  // level collision cooked at runtime
+		});
+
+		// Editor-only tools (noolith.CreateBaseMaterials)
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.AddRange(new string[]
+			{
+				"UnrealEd",
+				"MaterialEditor",
+				"AssetRegistry"
+			});
+		}
+
 		// Added later as the remake grows:
-		//   "ProceduralMeshComponent" / "GeometryFramework" - building meshes from converted X-Ray data at runtime
-		//   "UMG", "Slate", "SlateCore"                     - rebuilt UI
-		//   "Json", "JsonUtilities"                         - configs converted from .ltx
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		//   "UMG", "Slate", "SlateCore" - rebuilt UI
 	}
 }
