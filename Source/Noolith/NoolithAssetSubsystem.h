@@ -5,6 +5,7 @@
 #include "NoolithAssetSubsystem.generated.h"
 
 class UMaterialInterface;
+class UMaterialInstanceDynamic;
 class UStaticMesh;
 class UTexture;
 struct FNoolithMeshMaterial;
@@ -66,6 +67,9 @@ public:
 	static FString NormalizeTexturePath(const FString& GamePath);
 
 	void ClearCache();
+
+	/** Re-applies noolith.Shininess / noolith.GroundShininess to every material made so far. */
+	void RefreshShininess();
 	int32 NumCachedTextures() const { return TextureCache.Num(); }
 
 private:
@@ -84,9 +88,25 @@ private:
 	TMap<FString, TObjectPtr<UMaterialInterface>> MaterialCache;
 
 	UPROPERTY(Transient)
+	TSet<TObjectPtr<UMaterialInstanceDynamic>> GroundMaterials;
+
+	void ApplyShininess(UMaterialInstanceDynamic* Instance, bool bGround) const;
+
+	UPROPERTY(Transient)
 	TArray<TObjectPtr<UMaterialInterface>> BaseMaterials;
 
 	TMap<FString, FString> BumpOfTexture;
+	TMap<FString, float> DetailScaleOf;
+
+	/** X-Ray terrain shaders (blender BmmD in shaders.xr): the four detail textures of the mask's R, G, B, A. */
+	struct FTerrainShader
+	{
+		FString Detail[4];
+	};
+	TMap<FString, FTerrainShader> TerrainShaders;
+	FString ShaderIndexDir;
+	void LoadShaderIndex();
+	UMaterialInterface* MakeTerrainMaterial(const FNoolithMeshMaterial& Material, const FTerrainShader& Shader, const FString& BaseKey);
 	FString TextureIndexDir;
 	bool bWarnedMissingBaseMaterials = false;
 };

@@ -313,6 +313,7 @@ ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const fs::path& ou
     {
         TextureConversionOptions t;
         t.threads = options.threads;
+        t.enhance.enabled = options.enhanceTextures;
         if (options.pattern != "*")
             t.pattern = options.pattern;
         if (options.progress)

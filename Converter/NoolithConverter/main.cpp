@@ -52,7 +52,7 @@ int Usage()
         "  NoolithConverter verify   <game-folder> [pattern]\n"
         "  NoolithConverter textures <game-folder> <out-dir> [pattern]\n"
         "  NoolithConverter convert  <game-folder> <out-dir> [--steps textures,models,animations,levels,text,copy]\n"
-        "                            [--level <name>]... [--pattern <pattern>] [--glb] [--threads N]\n"
+        "                            [--level <name>]... [--pattern <pattern>] [--glb] [--no-enhance] [--threads N]\n"
         "  NoolithConverter levels   <game-folder>\n"
         "\n"
         "Patterns use * and ?, e.g. \"levels\\zaton\\*\" or \"*.ogf\". Matching ignores case.\n";
@@ -296,6 +296,8 @@ int CmdConvert(const std::vector<std::string>& args)
         };
         if (a == "--glb")
             options.writeGlb = true;
+        else if (a == "--no-enhance")
+            options.enhanceTextures = false;
         else if (a == "--pattern")
             options.pattern = next();
         else if (a == "--level")

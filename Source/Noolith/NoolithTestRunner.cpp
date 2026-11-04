@@ -1,17 +1,20 @@
 // Editor-only: one command that prepares everything for a test and presses Play.
 //
 // Editor console:
-//   noolith.Test [game] [level] [nanite=0|1] [reconvert] [reimport] [noplay]
-//   e.g. noolith.Test                      cop_original, zaton, with Nanite
+//   noolith.Test [game|all] [level|all] [nanite=0|1] [reconvert] [reimport] [noplay]
+//   e.g. noolith.Test                          cop_original, zaton, with Nanite
 //        noolith.Test cop_original zaton nanite=0
+//        noolith.Test soc_original l01_escape
+//        noolith.Test all all                  every game (one per game, originals first), every level
+//   noolith.Levels                             converted games and levels, and which are imported
 //
 // Each step is skipped when its result already exists, so running it again just starts Play:
-//   1. convert the game (noolith.Convert)             - if not converted yet, or with 'reconvert'
-//   2. base materials (noolith.CreateBaseMaterials)   - if missing or older than the Nanite flag
-//   3. Nanite import (noolith.ImportNanite <level>)   - with nanite=1, if not imported (by this version) yet, or with 'reimport'
-//   4. test map (noolith.CreateTestLevel)             - if missing; then opens it
+//   1. convert each game (noolith.Convert)             - if not converted yet, or with 'reconvert'
+//   2. base materials (noolith.CreateBaseMaterials)    - if missing or out of date
+//   3. Nanite import of each level (noolith.ImportNanite) - with nanite=1, if not imported (by this version), or 'reimport'
+//   4. test map (noolith.CreateTestLevel)              - if missing; then opens it
 //   5. selects the game and level on the map's NoolithTestBootstrap and presses Play
-//      (the bootstrap loads the level and places the test models)
+// While playing, noolith.LoadLevel <game> <level> switches to another prepared level.
 
 #if WITH_EDITOR
 
@@ -33,6 +36,7 @@
 #include "IAssetViewport.h"
 #include "LevelEditor.h"
 #include "Materials/Material.h"
+#include "Materials/MaterialExpressionScalarParameter.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
@@ -53,17 +57,22 @@ namespace NoolithTestRunner
 		TFunction<void()> Start;
 		TFunction<bool()> IsFinished; // polled every frame after Start
 		TFunction<bool()> Succeeded;  // checked once finished; false stops the run
+		TFunction<TArray<FStep>()> Expand; // set instead of the above: replaced by the steps it returns
 	};
 
 	struct FRun
 	{
-		FString Game;
-		FString Level;
+		TArray<FString> Games;
+		FString Level;           // a level name, or "all"
 		bool bNanite = true;
 		bool bReconvert = false;
 		bool bReimport = false;
 		bool bPlay = true;
-		bool bConverted = false; // converted during this run, so the Nanite import is out of date
+		TSet<FString> Converted; // converted during this run, so their Nanite imports are out of date
+
+		FString PlayGame;        // what Play starts with
+		FString PlayLevel;
+		int32 Imports = 0;
 
 		TArray<FStep> Steps;
 		int32 Current = 0;
@@ -105,6 +114,43 @@ namespace NoolithTestRunner
 		return IFileManager::Get().FileExists(*FPaths::Combine(GameDataDir(Game), TEXT("manifest.json")));
 	}
 
+	/** Converted levels of a game (folders with a level.json), sorted. */
+	static TArray<FString> ConvertedLevels(const FString& Game)
+	{
+		TArray<FString> Dirs, Levels;
+		const FString LevelsDir = FPaths::Combine(GameDataDir(Game), TEXT("levels"));
+		IFileManager::Get().FindFiles(Dirs, *(LevelsDir / TEXT("*")), false, true);
+		for (const FString& Dir : Dirs)
+		{
+			if (IFileManager::Get().FileExists(*FPaths::Combine(LevelsDir, Dir, TEXT("level.json"))))
+			{
+				Levels.Add(Dir.ToLower());
+			}
+		}
+		Levels.Sort();
+		return Levels;
+	}
+
+	/** "all": one install per game, the original if there is one, else the Enhanced Edition. */
+	static TArray<FString> AllGames()
+	{
+		const TArray<FString> Installed = NoolithDetectGameNames();
+		TArray<FString> Games;
+		for (const TCHAR* Game : {TEXT("soc"), TEXT("cs"), TEXT("cop")})
+		{
+			const FString Original = FString(Game) + TEXT("_original"), Enhanced = FString(Game) + TEXT("_ee");
+			if (Installed.Contains(Original))
+			{
+				Games.Add(Original);
+			}
+			else if (Installed.Contains(Enhanced))
+			{
+				Games.Add(Enhanced);
+			}
+		}
+		return Games;
+	}
+
 	/**
 	 * The level was imported by the current importer: the first cell has its materials stored on
 	 * the asset and the first collision cell exists (the import writes everything in one go).
@@ -140,12 +186,27 @@ namespace NoolithTestRunner
 
 	static bool BaseMaterialsUpToDate()
 	{
-		if (!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithOpaque")))
+		if (!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithOpaque")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithSky")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithTerrain")))
 		{
 			return false;
 		}
-		const UMaterial* Material = LoadObject<UMaterial>(nullptr, BaseMaterial);
-		return Material && Material->bUsedWithNanite;
+		// Up to date = allows Nanite and has the gloss parameters (RoughnessMatte, ...).
+		UMaterial* Material = LoadObject<UMaterial>(nullptr, BaseMaterial);
+		if (!Material || !Material->bUsedWithNanite)
+		{
+			return false;
+		}
+		for (const UMaterialExpression* Expression : Material->GetExpressions())
+		{
+			const UMaterialExpressionScalarParameter* Parameter = Cast<UMaterialExpressionScalarParameter>(Expression);
+			if (Parameter && Parameter->ParameterName == TEXT("RoughnessMatte"))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 
 	static UWorld* EditorWorld()
@@ -171,8 +232,8 @@ namespace NoolithTestRunner
 		int32 Bootstraps = 0;
 		for (TActorIterator<ANoolithTestBootstrap> It(EditorWorld()); It; ++It)
 		{
-			It->Game = Run.Game;
-			It->Level = Run.Level;
+			It->Game = Run.PlayGame;
+			It->Level = Run.PlayLevel;
 			++Bootstraps;
 		}
 		if (Bootstraps == 0)
@@ -189,7 +250,8 @@ namespace NoolithTestRunner
 		FLevelEditorModule& LevelEditor = FModuleManager::LoadModuleChecked<FLevelEditorModule>(TEXT("LevelEditor"));
 		Params.DestinationSlateViewport = LevelEditor.GetFirstActiveViewport();
 		GEditor->RequestPlaySession(Params);
-		UE_LOG(LogNoolith, Display, TEXT("Noolith: Test - starting Play (%s, %s, Nanite %s)"), *Run.Game, *Run.Level, Run.bNanite ? TEXT("on") : TEXT("off"));
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: Test - starting Play (%s, %s, Nanite %s). Switch level with noolith.LoadLevel <game> <level>; noolith.Levels lists them."),
+			*Run.PlayGame, *Run.PlayLevel, Run.bNanite ? TEXT("on") : TEXT("off"));
 	}
 
 	static TSharedRef<FRun> MakeRun(const FRun& Settings)
@@ -198,30 +260,83 @@ namespace NoolithTestRunner
 		FRun* R = &Run.Get(); // the steps live inside the run, so a raw pointer is safe
 		const auto Always = []() { return true; };
 
-		Run->Steps.Add({TEXT("convert"),
-			[R]() { return R->bReconvert || !IsConverted(R->Game); },
-			[R]() { R->bConverted = true; Exec(TEXT("noolith.Convert ") + R->Game); },
-			[]() { return !NoolithIsConverting(); },
-			[R]()
-			{
-				const bool bOk = IsConverted(R->Game);
-				if (!bOk)
+		for (const FString& Game : Run->Games)
+		{
+			Run->Steps.Add({TEXT("convert ") + Game,
+				[R, Game]() { return R->bReconvert || !IsConverted(Game); },
+				[R, Game]() { R->Converted.Add(Game); Exec(TEXT("noolith.Convert ") + Game); },
+				[]() { return !NoolithIsConverting(); },
+				[Game]()
 				{
-					UE_LOG(LogNoolith, Warning, TEXT("Noolith: Test - STOPPED: %s didn't convert (see above; noolith.DetectGames lists the names)."), *R->Game);
-				}
-				return bOk;
-			}});
+					const bool bOk = IsConverted(Game);
+					if (!bOk)
+					{
+						UE_LOG(LogNoolith, Warning, TEXT("Noolith: Test - STOPPED: %s didn't convert (see above; noolith.DetectGames lists the names)."), *Game);
+					}
+					return bOk;
+				}});
+		}
 
 		Run->Steps.Add({TEXT("base materials"),
 			[]() { return !BaseMaterialsUpToDate(); },
 			[]() { Exec(TEXT("noolith.CreateBaseMaterials")); },
 			Always, Always});
 
-		Run->Steps.Add({TEXT("Nanite import"),
-			[R]() { return R->bNanite && (R->bConverted || R->bReimport || !IsImported(R->Game, R->Level)); },
-			[R]() { Exec(FString::Printf(TEXT("noolith.ImportNanite %s %s"), *R->Level, *R->Game)); },
-			[]() { return !FNoolithProgress::IsAnyRunning(); },
-			Always});
+		// The levels are only known once the games are converted: expand into one import per level.
+		FStep Levels;
+		Levels.Name = TEXT("levels");
+		Levels.Expand = [R, Always]()
+		{
+			TArray<FStep> Imports;
+			for (const FString& Game : R->Games)
+			{
+				const TArray<FString> Available = ConvertedLevels(Game);
+				TArray<FString> Wanted;
+				if (R->Level == TEXT("all"))
+				{
+					Wanted = Available;
+				}
+				else if (Available.Contains(R->Level))
+				{
+					Wanted.Add(R->Level);
+				}
+				else
+				{
+					UE_LOG(LogNoolith, Warning, TEXT("Noolith: Test - %s has no level %s (it has: %s)"), *Game, *R->Level, *FString::Join(Available, TEXT(", ")));
+				}
+
+				for (const FString& Level : Wanted)
+				{
+					if (R->PlayGame.IsEmpty())
+					{
+						R->PlayGame = Game;
+						R->PlayLevel = Level;
+					}
+					// Prefer Call of Pripyat's Zaton, then each game's first level.
+					if (Level == TEXT("zaton"))
+					{
+						R->PlayGame = Game;
+						R->PlayLevel = Level;
+					}
+					if (!R->bNanite)
+					{
+						continue;
+					}
+					++R->Imports;
+					Imports.Add({FString::Printf(TEXT("Nanite import %s %s"), *Game, *Level),
+						[R, Game, Level]() { return R->Converted.Contains(Game) || R->bReimport || !IsImported(Game, Level); },
+						[Game, Level]() { Exec(FString::Printf(TEXT("noolith.ImportNanite %s %s"), *Level, *Game)); },
+						[]() { return !FNoolithProgress::IsAnyRunning(); },
+						Always});
+				}
+			}
+			if (R->Imports > 1)
+			{
+				UE_LOG(LogNoolith, Display, TEXT("Noolith: Test - %d levels to prepare; levels already imported are skipped."), R->Imports);
+			}
+			return Imports;
+		};
+		Run->Steps.Add(MoveTemp(Levels));
 
 		Run->Steps.Add({TEXT("test map"),
 			[]() { return !FPackageName::DoesPackageExist(TestMap); },
@@ -232,7 +347,12 @@ namespace NoolithTestRunner
 			Always,
 			[R]()
 			{
-				SetConsoleVariable(TEXT("noolith.Game"), R->Game);
+				if (R->PlayGame.IsEmpty())
+				{
+					UE_LOG(LogNoolith, Warning, TEXT("Noolith: Test - STOPPED: no level to play."));
+					return;
+				}
+				SetConsoleVariable(TEXT("noolith.Game"), R->PlayGame);
 				SetConsoleVariable(TEXT("noolith.LevelNanite"), R->bNanite ? TEXT("1") : TEXT("0"));
 				OpenTestMap();
 				StartPlay(*R);
@@ -255,7 +375,7 @@ namespace NoolithTestRunner
 		}
 
 		FRun Settings;
-		Settings.Game = TEXT("cop_original");
+		FString Game = TEXT("cop_original");
 		Settings.Level = TEXT("zaton");
 		int32 Positional = 0;
 		for (const FString& Arg : Args)
@@ -279,7 +399,7 @@ namespace NoolithTestRunner
 			}
 			else if (Positional == 0)
 			{
-				Settings.Game = A;
+				Game = A;
 				++Positional;
 			}
 			else if (Positional == 1)
@@ -289,7 +409,14 @@ namespace NoolithTestRunner
 			}
 		}
 
-		UE_LOG(LogNoolith, Display, TEXT("Noolith: Test - STARTED (%s, %s, Nanite %s)"), *Settings.Game, *Settings.Level, Settings.bNanite ? TEXT("on") : TEXT("off"));
+		Settings.Games = Game == TEXT("all") ? AllGames() : TArray<FString>{Game};
+		if (Settings.Games.Num() == 0)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Noolith: Test - no S.T.A.L.K.E.R. games found (noolith.DetectGames)."));
+			return;
+		}
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: Test - STARTED (%s, %s, Nanite %s)"), *FString::Join(Settings.Games, TEXT(", ")), *Settings.Level,
+			Settings.bNanite ? TEXT("on") : TEXT("off"));
 		bGRunning = true;
 		TSharedRef<FRun> Run = MakeRun(Settings);
 
@@ -297,6 +424,14 @@ namespace NoolithTestRunner
 		{
 			while (Run->Current < Run->Steps.Num())
 			{
+				if (Run->Steps[Run->Current].Expand)
+				{
+					const TFunction<TArray<FStep>()> Expand = Run->Steps[Run->Current].Expand; // copy: the array changes below
+					TArray<FStep> Expanded = Expand();
+					Run->Steps.RemoveAt(Run->Current);
+					Run->Steps.Insert(MoveTemp(Expanded), Run->Current);
+					continue;
+				}
 				FStep& Step = Run->Steps[Run->Current];
 				if (!Run->bStarted)
 				{
@@ -328,9 +463,32 @@ namespace NoolithTestRunner
 	}
 }
 
+static FAutoConsoleCommand GNoolithLevels(
+	TEXT("noolith.Levels"),
+	TEXT("List the converted games and their levels; * = imported with Nanite. Switch while playing with noolith.LoadLevel <game> <level>."),
+	FConsoleCommandDelegate::CreateLambda([]()
+	{
+		TArray<FString> Games;
+		IFileManager::Get().FindFiles(Games, *(FPaths::GetPath(NoolithTestRunner::GameDataDir(TEXT("x"))) / TEXT("*")), false, true);
+		Games.Sort();
+		for (const FString& Game : Games)
+		{
+			TArray<FString> Levels = NoolithTestRunner::ConvertedLevels(Game);
+			for (FString& Level : Levels)
+			{
+				if (NoolithTestRunner::IsImported(Game, Level))
+				{
+					Level += TEXT("*");
+				}
+			}
+			UE_LOG(LogNoolith, Display, TEXT("  %-14s %s"), *Game, *FString::Join(Levels, TEXT(", ")));
+		}
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: %d converted games (* = imported with Nanite). Prepare more with noolith.Test <game|all> <level|all> noplay."), Games.Num());
+	}));
+
 static FAutoConsoleCommand GNoolithTest(
 	TEXT("noolith.Test"),
-	TEXT("Editor only: noolith.Test [game] [level] [nanite=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=1."),
+	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=1."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&NoolithTestRunner::Test));
 
 #endif // WITH_EDITOR

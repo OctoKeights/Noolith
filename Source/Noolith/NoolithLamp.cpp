@@ -9,9 +9,9 @@
 
 static TAutoConsoleVariable<float> CVarNoolithLampIntensity(
 	TEXT("noolith.LampIntensity"),
-	10.0f,
+	5.0f,
 	TEXT("Unreal intensity of a lamp whose game colour is 1.0 (lamps use unitless intensity, like the game). ")
-	TEXT("10 matches the test map's 10 lux sun, the way the game's lamps relate to its sun. Changes apply to lamps immediately."));
+	TEXT("Changes apply to lamps immediately."));
 
 static TAutoConsoleVariable<int32> CVarNoolithLampShadows(
 	TEXT("noolith.LampShadows"),
@@ -43,8 +43,8 @@ namespace
 	{
 		FRegisterLampCallbacks()
 		{
-			CVarNoolithLampIntensity->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllLamps));
-			CVarNoolithLampShadows->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllLamps));
+			CVarNoolithLampIntensity.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllLamps));
+			CVarNoolithLampShadows.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllLamps));
 		}
 	} GRegisterLampCallbacks;
 }
