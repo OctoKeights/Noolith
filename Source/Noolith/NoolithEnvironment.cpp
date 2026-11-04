@@ -421,6 +421,10 @@ namespace
 		{
 			Key.SkyTexture = *Sky;
 		}
+		if (const FString* Ambient = S.Find(bOldStyle ? TEXT("env_ambient") : TEXT("ambient")))
+		{
+			Key.Ambient = Ambient->ToLower();
+		}
 		const TArray<float> SunDir = Numbers(S.Find(TEXT("sun_dir")));
 		if (SunDir.Num() >= 2)
 		{
@@ -562,6 +566,7 @@ FNoolithWeatherKey UNoolithEnvironmentSubsystem::Evaluate(float Time) const
 	R.SkyTexture = A.SkyTexture;
 	R.SkyTextureB = B.SkyTexture;
 	R.SkyBlend = F;
+	R.Ambient = F < 0.5f ? A.Ambient : B.Ambient;
 	R.bHasSunDir = A.bHasSunDir && B.bHasSunDir;
 	if (R.bHasSunDir)
 	{
@@ -656,6 +661,7 @@ void UNoolithEnvironmentSubsystem::Apply()
 		}
 	}
 
+	CurrentAmbient = K.Ambient;
 	ApplySky(K);
 
 	// Fog: X-Ray fades linearly from fog_near = (1 - fog_density) * 0.85 * fog_distance to
@@ -807,6 +813,109 @@ void UNoolithEnvironmentSubsystem::Tick(float DeltaTime)
 	}
 	TimeOfDay = FMath::Fmod(TimeOfDay + DeltaTime * GetTimeFactor(), DayLength);
 	Apply();
+}
+
+// ---- Ambient sounds ------------------------------------------------------------------------------
+
+TArray<FNoolithAmbientChannel> UNoolithEnvironmentSubsystem::GetAmbientChannels(const FString& Ambient) const
+{
+	TArray<FNoolithAmbientChannel> Channels;
+	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
+	if (!Assets || Ambient.IsEmpty())
+	{
+		return Channels;
+	}
+	const FString Config = ConfigDir(Assets->GetGameDataDir());
+
+	// Call of Pripyat / Clear Sky: environment/ambients.ltx + environment/sound_channels.ltx.
+	// Shadow of Chernobyl / Clear Sky's old style: the weathers' LTX set (env_ambient.ltx etc.).
+	FLtx New, Old;
+	New.Load(FPaths::Combine(Config, TEXT("environment"), TEXT("ambients.ltx")));
+	New.Load(FPaths::Combine(Config, TEXT("environment"), TEXT("sound_channels.ltx")));
+	Old.Load(FPaths::Combine(Config, TEXT("weathers"), TEXT("environment.ltx")));
+	auto Resolve = [&](const FString& Name, TMap<FString, FString>& Out)
+	{
+		return New.Resolve(Name, Out) || Old.Resolve(Name, Out);
+	};
+
+	auto ReadChannel = [](const TMap<FString, FString>& S, FNoolithAmbientChannel& C) -> bool
+	{
+		const FString* SoundList = S.Find(TEXT("sounds"));
+		if (!SoundList)
+		{
+			return false;
+		}
+		TArray<FString> Names;
+		SoundList->ParseIntoArray(Names, TEXT(","), true);
+		for (FString& Name : Names)
+		{
+			Name.TrimStartAndEndInline();
+			if (!Name.IsEmpty())
+			{
+				C.Sounds.Add(Name);
+			}
+		}
+		const TArray<float> Dist = Numbers(S.Find(TEXT("sound_dist")));
+		if (Dist.Num() >= 2)
+		{
+			C.Distance = FVector2D(FMath::Min(Dist[0], Dist[1]), FMath::Max(Dist[0], Dist[1]));
+		}
+		C.Distance.X = Number(S, TEXT("min_distance"), static_cast<float>(C.Distance.X));
+		C.Distance.Y = Number(S, TEXT("max_distance"), static_cast<float>(C.Distance.Y));
+
+		// Periods: Call of Pripyat period0..3 (ms); older sound_period in seconds, 4 or 2 values.
+		const TArray<float> P = Numbers(S.Find(TEXT("sound_period")));
+		if (P.Num() >= 4)
+		{
+			C.Period = FIntVector4(int32(P[0] * 1000), int32(P[1] * 1000), int32(P[2] * 1000), int32(P[3] * 1000));
+		}
+		else if (P.Num() >= 2)
+		{
+			C.Period = FIntVector4(int32(P[0] * 1000), int32(P[1] * 1000), int32(P[0] * 1000), int32(P[1] * 1000));
+		}
+		if (S.Contains(TEXT("period0")))
+		{
+			C.Period = FIntVector4(int32(Number(S, TEXT("period0"), 0)), int32(Number(S, TEXT("period1"), 0)),
+				int32(Number(S, TEXT("period2"), 0)), int32(Number(S, TEXT("period3"), 0)));
+		}
+		return C.Sounds.Num() > 0;
+	};
+
+	TMap<FString, FString> Section;
+	if (!Resolve(Ambient, Section))
+	{
+		return Channels;
+	}
+	const FString* List = Section.Find(TEXT("sound_channels"));
+	if (!List)
+	{
+		List = Section.Find(TEXT("snd_channels"));
+	}
+	if (List)
+	{
+		TArray<FString> Names;
+		List->ParseIntoArray(Names, TEXT(","), true);
+		for (FString Name : Names)
+		{
+			Name.TrimStartAndEndInline();
+			TMap<FString, FString> ChannelSection;
+			FNoolithAmbientChannel Channel;
+			if (Resolve(Name, ChannelSection) && ReadChannel(ChannelSection, Channel))
+			{
+				Channels.Add(MoveTemp(Channel));
+			}
+		}
+	}
+	else
+	{
+		// Shadow of Chernobyl: the ambient section is itself the channel.
+		FNoolithAmbientChannel Channel;
+		if (ReadChannel(Section, Channel))
+		{
+			Channels.Add(MoveTemp(Channel));
+		}
+	}
+	return Channels;
 }
 
 // ---- Console ------------------------------------------------------------------------------------

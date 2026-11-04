@@ -6,6 +6,7 @@
 #include "NoolithImportedAssets.h"
 #include "NoolithMeshInfo.h"
 #include "NoolithLamp.h"
+#include "NoolithSound.h"
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -120,6 +121,10 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 		if (CellComponents.Num() == 0)
 		{
 			UE_LOG(LogNoolith, Warning, TEXT("Level %s has no geometry."), *LevelName);
+		}
+		if (UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(GetWorld()))
+		{
+			Sound->LoadLevelSounds(LevelDir); // level.snd_static
 		}
 		if (OnBuilt)
 		{
@@ -387,6 +392,10 @@ void ANoolithLevelActor::AddLights(const TArray<TSharedPtr<FJsonValue>>& LightVa
 
 void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(GetWorld()))
+	{
+		Sound->ClearLevelSounds();
+	}
 	for (ANoolithLamp* Lamp : Lamps)
 	{
 		if (IsValid(Lamp))
