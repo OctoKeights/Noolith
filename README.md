@@ -36,6 +36,14 @@ Everything happens inside the Unreal editor; no external tool is needed.
 
 Long tasks (conversion, loading a level, `noolith.TestTextures`) show a progress bar with a time estimate that updates in place, on screen (editor viewport and Play) and in the editor's status-bar progress indicator. The Output Log gets one line when a task starts, one per finished stage and FINISHED (or FAILED) at the end.
 
+### Comparing with Nanite (editor only)
+
+Runtime-built level meshes can't use Nanite (only the editor can build Nanite data). To compare:
+
+1. Without Play, run `noolith.ImportNanite zaton`. It imports Zaton's meshes as Nanite assets in `Content/Converted` (git-ignored, never shipped). Run `noolith.CreateBaseMaterials` again first so the base materials allow Nanite.
+2. Play and load Zaton as usual: the level uses the imported meshes (the summary line says how many).
+3. To compare, set `noolith.LevelNanite 0` and load again (Play again, or `noolith.LoadLevel zaton` in a fresh Play). Useful: `stat fps`, `stat unit`, `stat gpu`.
+
 ### By hand
 
 1. Open the project and open the console (**Window → Output Log**, then the `Cmd` box at the bottom).

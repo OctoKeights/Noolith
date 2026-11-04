@@ -129,6 +129,7 @@ namespace NoolithMaterialBuilder
 		Material->bUsedWithStaticLighting = true;
 		Material->bUsedWithInstancedStaticMeshes = true;
 		Material->bUsedWithSkeletalMesh = true;
+		Material->bUsedWithNanite = true; // level meshes imported with noolith.ImportNanite
 		if (Blend == BLEND_Translucent)
 		{
 			Material->TranslucencyLightingMode = TLM_Surface;

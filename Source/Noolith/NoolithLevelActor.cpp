@@ -3,6 +3,8 @@
 #include "NoolithAssetSubsystem.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithProgress.h"
+#include "NoolithImportedAssets.h"
+#include "NoolithMeshInfo.h"
 #include "NoolithLamp.h"
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
@@ -13,6 +15,7 @@
 #include "Engine/StaticMesh.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "ProceduralMeshComponent.h"
 #include "Serialization/JsonReader.h"
@@ -28,6 +31,12 @@ static TAutoConsoleVariable<int32> CVarNoolithLevelCollision(
 	TEXT("noolith.LevelCollision"),
 	1,
 	TEXT("Build collision from level.cform (0 = off, 1 = on). Applies to levels loaded afterwards."));
+
+static TAutoConsoleVariable<int32> CVarNoolithLevelNanite(
+	TEXT("noolith.LevelNanite"),
+	1,
+	TEXT("Use level meshes imported in the editor with noolith.ImportNanite when they exist (0 = always build meshes at runtime). ")
+	TEXT("Applies to levels loaded afterwards."));
 
 ANoolithLevelActor::ANoolithLevelActor()
 {
@@ -106,8 +115,8 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	{
 		bBuilding = false;
 		const FString Summary = FString::Printf(
-			TEXT("%d cells (%d triangles), %d tree types (%d instances), %d collision triangles, %d lights, %d failed"),
-			CellComponents.Num(), Triangles, TreeComponents.Num(), TreeInstances, CollisionTriangles, Lights, Failed);
+			TEXT("%d cells (%d triangles), %d tree types (%d instances), %d collision triangles, %d lights, %d failed, %d meshes from noolith.ImportNanite"),
+			CellComponents.Num(), Triangles, TreeComponents.Num(), TreeInstances, CollisionTriangles, Lights, Failed, ImportedMeshes);
 		if (CellComponents.Num() == 0)
 		{
 			UE_LOG(LogNoolith, Warning, TEXT("Level %s has no geometry."), *LevelName);
@@ -121,12 +130,95 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	return true;
 }
 
+UStaticMesh* ANoolithLevelActor::LoadImportedMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials)
+{
+	OutSectionMaterials.Reset();
+	if (CVarNoolithLevelNanite.GetValueOnGameThread() == 0)
+	{
+		return nullptr;
+	}
+	FString Game;
+	if (IConsoleVariable* GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game")))
+	{
+		Game = GameVar->GetString();
+	}
+	const FString Package = NoolithImportedAssets::LevelMeshPackage(Game, LevelName, File);
+	if (!FPackageName::DoesPackageExist(Package))
+	{
+		return nullptr;
+	}
+	UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(Package));
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	if (!Mesh || !Assets)
+	{
+		return nullptr;
+	}
+
+	// Materials are made at runtime, as for runtime-built meshes, from the X-Ray materials the
+	// import stored on the asset.
+	if (const UNoolithMeshInfo* Info = Mesh->GetAssetUserData<UNoolithMeshInfo>())
+	{
+		for (const FNoolithSectionMaterial& Section : Info->Sections)
+		{
+			FNoolithMeshMaterial Material;
+			Material.Shader = Section.Shader;
+			Material.Textures = Section.Textures;
+			Material.Blend = static_cast<uint32>(Section.Blend);
+			Material.Flags = static_cast<uint32>(Section.Flags);
+			OutSectionMaterials.Add(Assets->GetMaterial(Material));
+		}
+		++ImportedMeshes;
+		return Mesh;
+	}
+
+	// Imported before the materials were stored on the asset: read them from the .nmesh.
+	FNoolithMeshData Data;
+	FString Error;
+	if (!Data.LoadFromFile(FPaths::Combine(LevelDir, File), Error))
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
+		return nullptr;
+	}
+	for (const FNoolithMeshSection& Section : Data.Sections)
+	{
+		OutSectionMaterials.Add(Data.Materials.IsValidIndex(static_cast<int32>(Section.MaterialIndex))
+			? Assets->GetMaterial(Data.Materials[Section.MaterialIndex]) : nullptr);
+	}
+	++ImportedMeshes;
+	return Mesh;
+}
+
+UStaticMesh* ANoolithLevelActor::LoadImportedCollision(const FString& File)
+{
+	if (CVarNoolithLevelNanite.GetValueOnGameThread() == 0)
+	{
+		return nullptr;
+	}
+	FString Game;
+	if (IConsoleVariable* GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game")))
+	{
+		Game = GameVar->GetString();
+	}
+	const FString Package = NoolithImportedAssets::LevelMeshPackage(Game, LevelName, File);
+	return FPackageName::DoesPackageExist(Package) ? LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(Package)) : nullptr;
+}
+
+UStaticMesh* ANoolithLevelActor::LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError)
+{
+	if (UStaticMesh* Imported = LoadImportedMesh(File, OutSectionMaterials))
+	{
+		return Imported;
+	}
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	return Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), OutError) : nullptr;
+}
+
 void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
 {
-	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
 	const FString File = Cell->GetStringField(TEXT("mesh"));
 	FString Error;
-	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), Error) : nullptr;
+	TArray<UMaterialInterface*> SectionMaterials;
+	UStaticMesh* Mesh = LoadLevelMesh(File, SectionMaterials, Error);
 	if (!Mesh)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
@@ -135,6 +227,10 @@ void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
 	}
 	UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
 	Component->SetStaticMesh(Mesh);
+	for (int32 i = 0; i < SectionMaterials.Num(); ++i)
+	{
+		Component->SetMaterial(i, SectionMaterials[i]);
+	}
 	Component->SetMobility(EComponentMobility::Static);
 	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Component->SetupAttachment(Root);
@@ -146,10 +242,10 @@ void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
 
 void ANoolithLevelActor::AddTree(const TSharedPtr<FJsonObject>& Tree)
 {
-	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
 	const FString File = Tree->GetStringField(TEXT("mesh"));
 	FString Error;
-	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), Error) : nullptr;
+	TArray<UMaterialInterface*> SectionMaterials;
+	UStaticMesh* Mesh = LoadLevelMesh(File, SectionMaterials, Error);
 	if (!Mesh)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
@@ -158,6 +254,10 @@ void ANoolithLevelActor::AddTree(const TSharedPtr<FJsonObject>& Tree)
 	}
 	UHierarchicalInstancedStaticMeshComponent* Component = NewObject<UHierarchicalInstancedStaticMeshComponent>(this);
 	Component->SetStaticMesh(Mesh);
+	for (int32 i = 0; i < SectionMaterials.Num(); ++i)
+	{
+		Component->SetMaterial(i, SectionMaterials[i]);
+	}
 	Component->SetMobility(EComponentMobility::Static);
 	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Component->SetupAttachment(Root);
@@ -187,6 +287,27 @@ void ANoolithLevelActor::AddTree(const TSharedPtr<FJsonObject>& Tree)
 
 void ANoolithLevelActor::AddCollision(const FString& File)
 {
+	// Imported with noolith.ImportNanite: collision already cooked, just add a hidden component.
+	if (UStaticMesh* Imported = LoadImportedCollision(File))
+	{
+		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
+		Component->SetStaticMesh(Imported);
+		Component->SetMobility(EComponentMobility::Static);
+		Component->SetVisibility(false);
+		Component->SetHiddenInGame(true);
+		Component->SetCastShadow(false);
+		Component->bVisibleInRayTracing = false;
+		Component->bAffectDistanceFieldLighting = false;
+		Component->bAffectDynamicIndirectLighting = false;
+		Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
+		Component->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+		Component->SetupAttachment(Root);
+		Component->RegisterComponent();
+		CollisionTriangles += Imported->GetNumTriangles(0);
+		++ImportedMeshes;
+		return;
+	}
+
 	// Hidden procedural mesh with complex collision, cooked at runtime.
 	FNoolithMeshData Data;
 	FString Error;

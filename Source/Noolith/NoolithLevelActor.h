@@ -8,6 +8,8 @@ class UHierarchicalInstancedStaticMeshComponent;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 class ANoolithLamp;
+class UStaticMesh;
+class UMaterialInterface;
 class FJsonObject;
 class FJsonValue;
 
@@ -71,6 +73,11 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ANoolithLamp>> Lamps;
 
+	/** A level mesh: the editor-imported (Nanite) asset if there is one, else built at runtime. */
+	UStaticMesh* LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError);
+	UStaticMesh* LoadImportedMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials);
+	UStaticMesh* LoadImportedCollision(const FString& File);
+
 	void AddCell(const TSharedPtr<FJsonObject>& Cell);
 	void AddTree(const TSharedPtr<FJsonObject>& Tree);
 	void AddCollision(const FString& File);
@@ -87,4 +94,5 @@ private:
 	int32 CollisionTriangles = 0;
 	int32 Lights = 0;
 	int32 Failed = 0;
+	int32 ImportedMeshes = 0;
 };
