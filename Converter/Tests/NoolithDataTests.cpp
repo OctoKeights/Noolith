@@ -6,6 +6,11 @@
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Text.h"
 #include "NoolithData/Texture.h"
+#include "NoolithData/Animation.h"
+#include "NoolithData/Mesh.h"
+#include "NoolithData/Ogf.h"
+
+#include <cmath>
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cstdlib>
@@ -110,6 +115,43 @@ void TestText()
     Check(spec && spec->size() == 1 && (*spec)[0].first == "wood\\wood_board1", "LTX parsing");
 }
 
+bool Near(float a, float b) { return std::fabs(a - b) < 1e-4f; }
+
+void TestCoordinates()
+{
+    // X-Ray (x right, y up, z forward, metres) -> Unreal (X forward, Y right, Z up, cm)
+    const Vec3 p = ToUnreal(1, 2, 3);
+    Check(Near(p.x, 300) && Near(p.y, 100) && Near(p.z, 200), "position X-Ray -> Unreal");
+
+    const float identity[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    const auto qi = XrayRotationToUnrealQuat(identity);
+    Check(Near(qi[0], 0) && Near(qi[1], 0) && Near(qi[2], 0) && Near(qi[3], 1), "identity rotation");
+
+    // X-Ray yaw of +90 degrees (setHPB(h)): x axis -> +z (forward). In Unreal: Y (right) -> X (forward),
+    // a rotation about Z by -90 degrees: quaternion (0, 0, -sin 45, cos 45).
+    const float yaw[3][3] = {{0, 0, 1}, {0, 1, 0}, {-1, 0, 0}};
+    const auto qy = XrayRotationToUnrealQuat(yaw);
+    Check(Near(qy[0], 0) && Near(qy[1], 0) && Near(qy[2], -0.70710678f) && Near(qy[3], 0.70710678f), "yaw rotation X-Ray -> Unreal");
+
+    // The same rotation as an X-Ray quaternion (rotation about +Y by 90 degrees in X-Ray's matrix convention)
+    const float xq[4] = {0, -0.70710678f, 0, 0.70710678f};
+    const auto uq = XrayQuatToUnreal(xq);
+    Check(Near(std::fabs(uq[2]), 0.70710678f) && Near(std::fabs(uq[3]), 0.70710678f), "quaternion X-Ray -> Unreal");
+
+    Check(BlendModeFromShader("def_shaders\\def_aref") == BlendMode::Masked &&
+              BlendModeFromShader("models\\window") == BlendMode::Translucent &&
+              BlendModeFromShader("models\\model") == BlendMode::Opaque,
+        "blend modes from shader names");
+
+    Mesh m;
+    m.vertices.resize(3);
+    m.indices = {0, 1, 2};
+    m.sections.push_back({0, 3, 0});
+    m.materials.push_back({});
+    const Bytes data = WriteNmesh(m);
+    Check(data.size() == sizeof(NmeshHeader) + 3 * sizeof(NmeshVertex) + 12 + 12 + 2 + 2 + 4 + 4, "NMESH size");
+}
+
 void TestGame(const char* folder)
 {
     auto install = IdentifyInstall(std::filesystem::u8path(folder));
@@ -146,6 +188,7 @@ int main()
     TestWildcards();
     TestDds();
     TestText();
+    TestCoordinates();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");

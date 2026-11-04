@@ -1,4 +1,5 @@
 add_library(NoolithData STATIC
+    include/NoolithData/Animation.h
     include/NoolithData/Archive.h
     include/NoolithData/Chunks.h
     include/NoolithData/Compression.h
@@ -9,6 +10,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Texture.h
     include/NoolithData/TextureConversion.h
     include/NoolithData/VirtualFileSystem.h
+    src/Animation.cpp
     src/Archive.cpp
     src/Crc32.cpp
     src/GameInstall.cpp
