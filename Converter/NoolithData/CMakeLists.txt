@@ -2,6 +2,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Archive.h
     include/NoolithData/Compression.h
     include/NoolithData/GameInstall.h
+    include/NoolithData/Mesh.h
     include/NoolithData/Text.h
     include/NoolithData/Texture.h
     include/NoolithData/TextureConversion.h
@@ -11,6 +12,7 @@ add_library(NoolithData STATIC
     src/GameInstall.cpp
     src/LzHuf.cpp
     src/Lzo1x.cpp
+    src/Mesh.cpp
     src/Text.cpp
     src/Texture.cpp
     src/TextureConversion.cpp
