@@ -2,6 +2,7 @@
 #include "Noolith.h"
 
 #include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "TextureResource.h"
@@ -122,10 +123,16 @@ UTexture* FNoolithTextureLoader::LoadFromMemory(const uint8* Data, int64 Size, c
 		return nullptr;
 	}
 
-	if (static_cast<EKind>(Header.Kind) != EKind::Texture2D)
+	const bool bCube = static_cast<EKind>(Header.Kind) == EKind::Cube;
+	if (!bCube && static_cast<EKind>(Header.Kind) != EKind::Texture2D)
 	{
-		// Cube maps (sky) and volume textures (water) come in a later step.
-		OutError = FString::Printf(TEXT("texture kind %u (cube/volume) is not supported yet"), Header.Kind);
+		// Volume textures (water) come in a later step.
+		OutError = FString::Printf(TEXT("texture kind %u (volume) is not supported yet"), Header.Kind);
+		return nullptr;
+	}
+	if (bCube && Header.Faces != 6)
+	{
+		OutError = FString::Printf(TEXT("cube map with %u faces"), Header.Faces);
 		return nullptr;
 	}
 
@@ -169,14 +176,15 @@ UTexture* FNoolithTextureLoader::LoadFromMemory(const uint8* Data, int64 Size, c
 		}
 	}
 	UObject* const OuterObject = Outer ? Outer : GetTransientPackage();
-	UTexture2D* Texture = NewObject<UTexture2D>(OuterObject,
-		MakeUniqueObjectName(OuterObject, UTexture2D::StaticClass(), FName(*ObjectName)), RF_Transient);
 
 	FTexturePlatformData* PlatformData = new FTexturePlatformData();
 	PlatformData->SizeX = Header.Width;
 	PlatformData->SizeY = Header.Height;
 	PlatformData->PixelFormat = PixelFormat;
-	PlatformData->SetNumSlices(1);
+	// Cube maps: 6 slices, each mip holding the six faces back to back (+X, -X, +Y, -Y, +Z, -Z, as
+	// in DDS and in Unreal), which is how the converter writes them.
+	PlatformData->SetNumSlices(bCube ? 6 : 1);
+	PlatformData->SetIsCubemap(bCube);
 
 	const uint8* Source = Data + sizeof(FHeader) + MipTableSize;
 	for (uint32 MipIndex = 0; MipIndex < Header.MipCount; ++MipIndex)
@@ -194,6 +202,21 @@ UTexture* FNoolithTextureLoader::LoadFromMemory(const uint8* Data, int64 Size, c
 	}
 
 	const bool bSrgb = (Header.Flags & FlagSrgb) != 0;
+	if (bCube)
+	{
+		UTextureCube* Cube = NewObject<UTextureCube>(OuterObject,
+			MakeUniqueObjectName(OuterObject, UTextureCube::StaticClass(), FName(*ObjectName)), RF_Transient);
+		Cube->SetPlatformData(PlatformData);
+		Cube->SRGB = bSrgb;
+		Cube->CompressionSettings = TC_Default;
+		Cube->LODGroup = TEXTUREGROUP_Skybox;
+		Cube->NeverStream = true;
+		Cube->UpdateResource();
+		return Cube;
+	}
+
+	UTexture2D* Texture = NewObject<UTexture2D>(OuterObject,
+		MakeUniqueObjectName(OuterObject, UTexture2D::StaticClass(), FName(*ObjectName)), RF_Transient);
 	Texture->SetPlatformData(PlatformData);
 	Texture->SRGB = bSrgb;
 	Texture->CompressionSettings = bSrgb ? TC_Default : TC_Masks;
