@@ -1,16 +1,27 @@
 add_library(NoolithData STATIC
+    include/NoolithData/Animation.h
     include/NoolithData/Archive.h
+    include/NoolithData/Chunks.h
     include/NoolithData/Compression.h
+    include/NoolithData/Conversion.h
     include/NoolithData/GameInstall.h
+    include/NoolithData/Level.h
+    include/NoolithData/Mesh.h
+    include/NoolithData/Ogf.h
     include/NoolithData/Text.h
     include/NoolithData/Texture.h
     include/NoolithData/TextureConversion.h
     include/NoolithData/VirtualFileSystem.h
+    src/Animation.cpp
     src/Archive.cpp
+    src/Conversion.cpp
     src/Crc32.cpp
     src/GameInstall.cpp
+    src/Level.cpp
     src/LzHuf.cpp
     src/Lzo1x.cpp
+    src/Mesh.cpp
+    src/Ogf.cpp
     src/Text.cpp
     src/Texture.cpp
     src/TextureConversion.cpp

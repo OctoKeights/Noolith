@@ -4,21 +4,28 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "NoolithAssetSubsystem.generated.h"
 
+class UMaterialInterface;
+class UStaticMesh;
 class UTexture;
+struct FNoolithMeshMaterial;
 
 /**
  * Loads converted game data (written by NoolithConverter at install time) and caches the
- * Unreal objects built from it.
+ * Unreal objects built from it: textures, materials and meshes.
  *
  * Data location: <noolith.DataRoot>/<noolith.Game>/, e.g.
  *   <Project>/ConvertedData/cop_original/textures/wood/wood_board1.ntex
  *
  * Console:
- *   noolith.DataRoot <folder>       where converted data lives (default <Project>/ConvertedData)
- *   noolith.Game <name>             soc|cs|cop + _original|_ee (default cop_original)
- *   noolith.ShowTexture <path> [alpha]   show a texture on screen, e.g. "wood/wood_board1"
- *   noolith.TestTextures [filter]   load every converted texture and report failures
+ *   noolith.DataRoot <folder>              where converted data lives (default <Project>/ConvertedData)
+ *   noolith.Game <name>                    soc|cs|cop + _original|_ee (default cop_original)
+ *   noolith.ShowTexture <path> [alpha]     show a texture on screen, e.g. "wood/wood_board1"
+ *   noolith.TestTextures [filter]          load every converted texture and report failures
+ *   noolith.SpawnModel <path>              place a converted model in front of the player
+ *   noolith.ListLevels                     list converted levels
+ *   noolith.LoadLevel <name>               build a converted level and move the player into it
  *   noolith.ClearCache
+ *   noolith.CreateBaseMaterials            (editor only) create the base materials, run once
  */
 UCLASS()
 class NOOLITH_API UNoolithAssetSubsystem : public UGameInstanceSubsystem
@@ -42,6 +49,19 @@ public:
 	/** Same as LoadTexture, with the reason on failure. */
 	UTexture* TryLoadTexture(const FString& GamePath, FString& OutError);
 
+	/**
+	 * Loads a converted mesh as a UStaticMesh with materials: "meshes/dynamics/weapons/wpn_lr300/wpn_lr300"
+	 * or a path relative to the game data folder ending in .nmesh. Cached.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "Noolith")
+	UStaticMesh* LoadModel(const FString& GamePath);
+
+	/** Loads a mesh file (path relative to the game data folder, with or without .nmesh). */
+	UStaticMesh* LoadMesh(const FString& RelativePath, FString& OutError);
+
+	/** Material instance for an X-Ray shader + textures. Cached. Never null. */
+	UMaterialInterface* GetMaterial(const FNoolithMeshMaterial& Material);
+
 	/** "wood\\wood_board1.dds" -> "textures/wood/wood_board1" */
 	static FString NormalizeTexturePath(const FString& GamePath);
 
@@ -49,6 +69,24 @@ public:
 	int32 NumCachedTextures() const { return TextureCache.Num(); }
 
 private:
+	/** Bump texture key for a base texture key, from textures.json. */
+	FString FindBumpTexture(const FString& TextureKey);
+	void LoadTextureIndex();
+	UMaterialInterface* GetBaseMaterial(uint32 Blend);
+
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UTexture>> TextureCache;
+
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UStaticMesh>> MeshCache;
+
+	UPROPERTY(Transient)
+	TMap<FString, TObjectPtr<UMaterialInterface>> MaterialCache;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UMaterialInterface>> BaseMaterials;
+
+	TMap<FString, FString> BumpOfTexture;
+	FString TextureIndexDir;
+	bool bWarnedMissingBaseMaterials = false;
 };
