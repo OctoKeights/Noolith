@@ -36,3 +36,11 @@ Use of X-Ray-derived code follows GSC Game World's [EULA](https://www.gsc-game.c
 ## LZO1X
 
 `src/Lzo1x.cpp` is an independent implementation of the LZO1X stream format. It contains no code from the LZO library.
+
+## bc7enc_rdo (rgbcx, bc7enc, bc7decomp)
+
+`NoolithData/third_party/bc7enc_rdo/` holds `rgbcx.*`, `rgbcx_table4*.h`, `bc7enc.*` and `bc7decomp.*` from
+[bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) (commit b9438627), by Richard Geldreich, Jr., used by
+`src/TextureEnhance.cpp` to decode and re-encode BC1-BC5 and BC7 textures. Available under the MIT License or
+public domain (Unlicense), at your choice; see `NoolithData/third_party/bc7enc_rdo/LICENSE`. Only these files
+are included (not `bc7e.ispc`, which is Apache 2.0, or LodePNG).

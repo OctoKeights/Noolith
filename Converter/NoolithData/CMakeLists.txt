@@ -25,6 +25,9 @@ add_library(NoolithData STATIC
     src/Text.cpp
     src/Texture.cpp
     src/TextureConversion.cpp
+    third_party/bc7enc_rdo/bc7decomp.cpp
+    third_party/bc7enc_rdo/bc7enc.cpp
+    third_party/bc7enc_rdo/rgbcx.cpp
     src/TrivialEncryptor.cpp
     src/VirtualFileSystem.cpp
 )
