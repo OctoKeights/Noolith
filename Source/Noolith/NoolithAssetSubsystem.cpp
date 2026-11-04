@@ -1,6 +1,7 @@
 #include "NoolithAssetSubsystem.h"
 #include "Noolith.h"
 #include "NoolithDebugHUD.h"
+#include "NoolithLevelActor.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithTextureLoader.h"
 
@@ -395,6 +396,50 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithSpawnModel(
 		}
 	}));
 
+static FAutoConsoleCommandWithWorld GNoolithListLevels(
+	TEXT("noolith.ListLevels"),
+	TEXT("List the converted levels for the selected game."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
+		if (!Assets)
+		{
+			return;
+		}
+		TArray<FString> Dirs;
+		IFileManager::Get().FindFiles(Dirs, *(FPaths::Combine(Assets->GetGameDataDir(), TEXT("levels")) / TEXT("*")), false, true);
+		for (const FString& Dir : Dirs)
+		{
+			UE_LOG(LogNoolith, Display, TEXT("  %s"), *Dir);
+		}
+		UE_LOG(LogNoolith, Display, TEXT("%d levels in %s"), Dirs.Num(), *Assets->GetGameDataDir());
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
+	TEXT("noolith.LoadLevel"),
+	TEXT("noolith.LoadLevel <name> - build a converted level (e.g. zaton) at the world origin and move the player into it."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.Num() == 0)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Usage (in a running game): noolith.LoadLevel <name>"));
+			return;
+		}
+		ANoolithLevelActor* Level = World->SpawnActor<ANoolithLevelActor>();
+		FString Error;
+		if (!Level || !Level->BuildLevel(Args[0], Error))
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Level %s: %s"), *Args[0], *Error);
+			if (Level)
+			{
+				Level->Destroy();
+			}
+			return;
+		}
+		if (APawn* Pawn = GetPlayerPawn(World))
+		{
+			const FBox Bounds = Level->GetLevelBounds();
+			Pawn->SetActorLocation(Bounds.GetCenter() + FVector(0.0f, 0.0f, Bounds.GetExtent().Z * 0.5f), false, nullptr, ETeleportType::TeleportPhysics);
 		}
 	}));
 
