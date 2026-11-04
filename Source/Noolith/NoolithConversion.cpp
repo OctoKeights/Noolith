@@ -290,6 +290,16 @@ namespace NoolithConversion
 	}
 }
 
+TArray<FString> NoolithDetectGameNames()
+{
+	TArray<FString> Names;
+	for (const noolith::GameInstall& Install : NoolithConversion::Detect())
+	{
+		Names.AddUnique(NoolithConversion::InstallName(Install));
+	}
+	return Names;
+}
+
 bool NoolithIsConverting()
 {
 	return NoolithConversion::GIsConverting.load();

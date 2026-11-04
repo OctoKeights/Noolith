@@ -14,6 +14,7 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/Texture.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
@@ -678,18 +679,43 @@ static FAutoConsoleCommandWithWorld GNoolithListLevels(
 
 static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 	TEXT("noolith.LoadLevel"),
-	TEXT("noolith.LoadLevel <name> - build a converted level (e.g. zaton) at the world origin and move the player into it."),
+	TEXT("noolith.LoadLevel [game] <level> - load a converted level and move the player into it, replacing the current one, ")
+	TEXT("e.g. noolith.LoadLevel zaton or noolith.LoadLevel soc_original l01_escape. Outside Play it runs noolith.Test <game> <level>. noolith.Levels lists them."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
-		if (!World || Args.Num() == 0)
+		if (Args.Num() == 0)
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("Usage (in a running game): noolith.LoadLevel <name>"));
+			UE_LOG(LogNoolith, Warning, TEXT("Usage: noolith.LoadLevel [game] <level>, e.g. noolith.LoadLevel zaton or noolith.LoadLevel soc_original l01_escape. noolith.Levels lists them."));
 			return;
 		}
+		IConsoleVariable* GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
+		const FString CurrentGame = GameVar ? GameVar->GetString().ToLower() : FString();
+		const FString Game = (Args.Num() > 1 ? Args[0] : CurrentGame).ToLower();
+		const FString LevelName = Args.Last().ToLower();
+
+		UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
+		if (!World || !World->IsGameWorld() || !Assets)
+		{
+			// Not playing: prepare and start it like noolith.Test (editor only).
+			GEngine->Exec(nullptr, *FString::Printf(TEXT("noolith.Test %s %s"), *Game, *LevelName));
+			return;
+		}
+
+		// Replace the current level (its lamps go with it); switch game if asked.
+		for (TActorIterator<ANoolithLevelActor> It(World); It; ++It)
+		{
+			It->Destroy();
+		}
+		if (Game != CurrentGame && GameVar)
+		{
+			GameVar->Set(*Game, ECVF_SetByConsole);
+			Assets->ClearCache(); // textures and materials of the previous game
+		}
+
 		ANoolithLevelActor* Level = World->SpawnActor<ANoolithLevelActor>();
 		FString Error;
 		// Builds over several frames with progress; the player is moved in once it's done.
-		const bool bStarted = Level && Level->BuildLevel(Args[0], Error, [](ANoolithLevelActor& Built)
+		const bool bStarted = Level && Level->BuildLevel(LevelName, Error, [](ANoolithLevelActor& Built)
 		{
 			if (APawn* Pawn = GetPlayerPawn(Built.GetWorld()))
 			{
@@ -702,7 +728,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		});
 		if (!bStarted)
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("Level %s: %s"), *Args[0], *Error);
+			UE_LOG(LogNoolith, Warning, TEXT("Level %s (%s): %s"), *LevelName, *Game, *Error);
 			if (Level)
 			{
 				Level->Destroy();

@@ -5,8 +5,9 @@
 #include "NoolithDebugHUD.generated.h"
 
 class UTexture;
+class FNoolithLevelMenu;
 
-/** Development HUD: shows a converted texture on screen (see noolith.ShowTexture). */
+/** Development HUD: the level picker (FNoolithLevelMenu) and converted textures on screen (noolith.ShowTexture). */
 UCLASS()
 class NOOLITH_API ANoolithDebugHUD : public AHUD
 {
@@ -16,6 +17,8 @@ public:
 	/** Pass nullptr to hide. */
 	void ShowTexture(UTexture* Texture, const FString& Label, bool bUseAlpha);
 
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void DrawHUD() override;
 
 private:
@@ -24,4 +27,6 @@ private:
 
 	FString ShownLabel;
 	bool bShowAlpha = false;
+
+	TSharedPtr<FNoolithLevelMenu> LevelMenu;
 };
