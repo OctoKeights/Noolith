@@ -1,8 +1,8 @@
 // Editor-only: creates Noolith's base materials (Noolith's own content, not game data).
 //
 // Run once in the editor console:  noolith.CreateBaseMaterials
-// It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent and two
-// small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
+// It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent, M_NoolithSky
+// and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
 // these at runtime through material instances (see UNoolithAssetSubsystem::GetMaterial).
 //
 // Parameters, all set at runtime:
@@ -18,11 +18,13 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "HAL/IConsoleManager.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
+#include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustom.h"
@@ -224,6 +226,102 @@ namespace NoolithMaterialBuilder
 		SaveAsset(Material, bCreated);
 	}
 
+	static UTextureCube* CreateDefaultCube(const FString& Name, FColor Color)
+	{
+		bool bCreated = false;
+		UTextureCube* Texture = FindOrCreateAsset<UTextureCube>(TEXT("/Game/Noolith/Textures/") + Name, Name, bCreated);
+		Texture->PreEditChange(nullptr);
+
+		TArray<FColor> Pixels;
+		Pixels.Init(Color, 4 * 4 * 6);
+		Texture->Source.Init(4, 4, 6, 1, TSF_BGRA8, reinterpret_cast<const uint8*>(Pixels.GetData()));
+		Texture->SRGB = true;
+		Texture->MipGenSettings = TMGS_NoMipmaps;
+		Texture->PostEditChange();
+		SaveAsset(Texture, bCreated);
+		return Texture;
+	}
+
+	/**
+	 * M_NoolithSky: the game's sky, as X-Ray draws it (sky2.ps): two cube maps blended by the
+	 * weather's weight between its hours, times the weather's sky colour. Unlit and marked as sky,
+	 * so Unreal's real-time sky light capture picks it up. Parameters (set by the environment):
+	 *   SkyA, SkyB (cube), SkyBlend, SkyColor (vector), SkyRotation (radians), SkyIntensity.
+	 */
+	static void CreateSkyMaterial(UTextureCube* DefaultCube)
+	{
+		const FString Name = TEXT("M_NoolithSky");
+		bool bCreated = false;
+		UMaterial* Material = FindOrCreateAsset<UMaterial>(TEXT("/Game/Noolith/Materials/") + Name, Name, bCreated);
+		Material->PreEditChange(nullptr);
+		if (!bCreated)
+		{
+			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+		}
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true; // seen from inside the dome
+		Material->bIsSky = true;
+
+		// View direction (Unreal: X forward, Y right, Z up) -> X-Ray cube space (x right, y up,
+		// z forward), turned by the weather's sky_rotation about the up axis.
+		auto* Camera = Add<UMaterialExpressionCameraVectorWS>(Material, -1500, 0);
+		auto* Rotation = Add<UMaterialExpressionScalarParameter>(Material, -1500, 100);
+		Rotation->ParameterName = TEXT("SkyRotation");
+		Rotation->DefaultValue = 0.0f;
+		auto* Direction = Add<UMaterialExpressionCustom>(Material, -1250, 50);
+		Direction->OutputType = CMOT_Float3;
+		Direction->Description = TEXT("XrayCubeDirection");
+		Direction->Code = TEXT(
+			"float3 d = -V;\n"
+			"float3 x = float3(d.y, d.z, d.x);\n"
+			"float c = cos(Rot), s = sin(Rot);\n"
+			"return float3(c * x.x - s * x.z, x.y, s * x.x + c * x.z);");
+		Direction->Inputs.Reset();
+		FCustomInput& InputV = Direction->Inputs.AddDefaulted_GetRef();
+		InputV.InputName = TEXT("V");
+		InputV.Input.Connect(0, Camera);
+		FCustomInput& InputRot = Direction->Inputs.AddDefaulted_GetRef();
+		InputRot.InputName = TEXT("Rot");
+		InputRot.Input.Connect(0, Rotation);
+
+		auto Cube = [&](const TCHAR* ParameterName, int32 Y)
+		{
+			auto* E = Add<UMaterialExpressionTextureSampleParameterCube>(Material, -900, Y);
+			E->ParameterName = ParameterName;
+			E->Texture = DefaultCube;
+			E->SamplerType = SAMPLERTYPE_Color;
+			E->Coordinates.Connect(0, Direction);
+			return E;
+		};
+		auto* SkyA = Cube(TEXT("SkyA"), -100);
+		auto* SkyB = Cube(TEXT("SkyB"), 150);
+		auto* Blend = Add<UMaterialExpressionScalarParameter>(Material, -900, 400);
+		Blend->ParameterName = TEXT("SkyBlend");
+		Blend->DefaultValue = 0.0f;
+		auto* Mix = Add<UMaterialExpressionLinearInterpolate>(Material, -600, 50);
+		Mix->A.Connect(OutRGB, SkyA);
+		Mix->B.Connect(OutRGB, SkyB);
+		Mix->Alpha.Connect(0, Blend);
+
+		auto* Color = Add<UMaterialExpressionVectorParameter>(Material, -600, 250);
+		Color->ParameterName = TEXT("SkyColor");
+		Color->DefaultValue = FLinearColor::White;
+		auto* Tinted = Add<UMaterialExpressionMultiply>(Material, -400, 100);
+		Tinted->A.Connect(0, Mix);
+		Tinted->B.Connect(0, Color);
+		auto* Intensity = Add<UMaterialExpressionScalarParameter>(Material, -400, 300);
+		Intensity->ParameterName = TEXT("SkyIntensity");
+		Intensity->DefaultValue = 1.0f;
+		auto* Final = Add<UMaterialExpressionMultiply>(Material, -200, 150);
+		Final->A.Connect(0, Tinted);
+		Final->B.Connect(0, Intensity);
+
+		Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Final);
+		UMaterialEditingLibrary::RecompileMaterial(Material);
+		Material->PostEditChange();
+		SaveAsset(Material, bCreated);
+	}
+
 	/**
 	 * M_NoolithTerrain: X-Ray's terrain (Blender_BmmD + its "impl" shaders): the base colour map
 	 * times four detail textures blended by the terrain mask's R, G, B, A channels, doubled
@@ -342,6 +440,7 @@ namespace NoolithMaterialBuilder
 		CreateBaseMaterial(TEXT("M_NoolithOpaque"), BLEND_Opaque, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithMasked"), BLEND_Masked, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithTranslucent"), BLEND_Translucent, DefaultColor, DefaultMask);
+		CreateSkyMaterial(CreateDefaultCube(TEXT("T_NoolithDefaultSky"), FColor(128, 128, 128, 255)));
 		CreateTerrainMaterial(DefaultColor, DefaultMask);
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}

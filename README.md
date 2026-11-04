@@ -38,6 +38,31 @@ afterwards it just starts Play.
 Options: `noolith.Test [game] [level] [nanite=0|1] [reconvert] [reimport] [noplay]`, e.g. `noolith.Test cop_original zaton nanite=0`
 to compare with runtime-built meshes. Default: `cop_original zaton nanite=1`.
 
+### Day/night cycle and weather
+
+While playing, the game's own day/night cycle drives Unreal's sun, sky light and fog: game time runs at the
+game's speed (`alife.ltx` time_factor, 10 in Call of Pripyat) from its start time, the weather's hourly
+settings are blended as in X-Ray, and the sun follows the weather's own sun direction (Shadow of Chernobyl,
+Clear Sky) or X-Ray's dynamic sun path (Call of Pripyat). All three games' weather formats are read.
+
+- `noolith.Time` shows the time, `noolith.Time 21:30` sets it
+- `noolith.TimeFactor 600` speeds the clock up (`-1` = the game's speed, `0` = stopped)
+- `noolith.Weather` lists the game's weathers; `noolith.Weather rain` (Shadow of Chernobyl, Clear Sky) or `noolith.Weather default_cloudy` (Call of Pripyat) switches
+- The sky is the game's own: its cube maps on a sky dome, blended between the hours as in X-Ray (`noolith.GameSky 0` for Unreal's sky atmosphere, `noolith.SkyDomeIntensity` for brightness)
+- Mixing in Unreal's look: `noolith.SkyAtmosphere 1` keeps Unreal's atmosphere (distance haze, sky light) with the game's sky, `noolith.SkyFog 1` lets the fog cover the sky, `noolith.WeatherFog 0` leaves the fog at the map's own Unreal settings
+- Tuning: `noolith.SunIntensity`, `noolith.SkyIntensity`, `noolith.FogScale`, `noolith.LampIntensity`; `noolith.Environment 0` turns it off
+- Terrain: drawn like X-Ray's terrain shader (base colour x four detail textures blended by the terrain mask); `noolith.TerrainDetailScale` sets how finely the details repeat
+- Materials: `noolith.Shininess` (default 0.5) scales highlights on everything, `noolith.GroundShininess` (default 0, fully matte) the terrain and ground
+
+### Testing other levels and games
+
+- `noolith.Test soc_original l01_escape` (or any game and level) prepares and plays that level.
+- `noolith.Test all all noplay` prepares every level of all three games (one install per game, originals
+  first): converts each game and imports each level with Nanite. Slow the first time; later runs skip what's done.
+- `noolith.Levels` lists the converted games and levels (`*` = imported with Nanite).
+- While playing, the level picker in the top-right corner lists every level of every converted game as `game / level` (Shift+F1 frees the mouse in the editor). Installed games that aren't converted yet are listed too; picking one converts it.
+- While playing, `noolith.LoadLevel <game> <level>` (or `noolith.LoadLevel <level>` within the same game) switches level.
+
 ### The test map
 
 1. Once: in the editor console run `noolith.CreateTestLevel`. It creates `/Game/Noolith/Maps/L_NoolithTest` (and the base materials if they're missing). Commit `Content/Noolith`.
