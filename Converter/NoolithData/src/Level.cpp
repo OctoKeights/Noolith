@@ -616,8 +616,8 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
         for (std::size_t i = 0; i < count; ++i)
         {
             ByteReader e = lights->Sub(kElement);
-            e.Skip(4);
             LevelLight l;
+            l.controller = e.U32();
             l.type = e.U32();
             float diffuse[4];
             e.Read(diffuse, 16);
@@ -695,7 +695,7 @@ LevelWriteReport WriteLevel(const LevelData& level, const fs::path& outRoot, boo
     {
         json << (first ? "\n" : ",\n") << "    {\"type\": " << l.type << ", \"color\": [" << FloatList(l.color, 3)
              << "], \"position\": [" << FloatList(l.position, 3) << "], \"direction\": [" << FloatList(l.direction, 3)
-             << "], \"range\": " << l.range << "}";
+             << "], \"range\": " << l.range << ", \"controller\": " << l.controller << "}";
         first = false;
     }
     json << "\n  ]\n}\n";

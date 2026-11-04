@@ -4,6 +4,7 @@
 
 class UStaticMesh;
 class UMaterialInterface;
+struct FMeshDescription;
 
 /** One material slot of a Noolith mesh, as written by the converter. */
 struct FNoolithMeshMaterial
@@ -65,4 +66,13 @@ public:
 	 */
 	static UStaticMesh* BuildStaticMesh(const FNoolithMeshData& Mesh, const TArray<UMaterialInterface*>& Materials,
 		const FString& DebugName, UObject* Outer, FString& OutError);
+
+	/**
+	 * Fills a mesh description (static mesh attributes) with the mesh: one polygon group per
+	 * section, named SlotName(section). Used by BuildStaticMesh and the editor's Nanite import.
+	 */
+	static bool FillMeshDescription(const FNoolithMeshData& Mesh, FMeshDescription& Description, FString& OutError);
+
+	/** Material slot name of section i: "Material<i>". */
+	static FName SlotName(int32 SectionIndex);
 };
