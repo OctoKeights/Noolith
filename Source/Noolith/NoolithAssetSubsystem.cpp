@@ -441,19 +441,25 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		}
 		ANoolithLevelActor* Level = World->SpawnActor<ANoolithLevelActor>();
 		FString Error;
-		if (!Level || !Level->BuildLevel(Args[0], Error))
+		// Builds over several frames with progress; the player is moved in once it's done.
+		const bool bStarted = Level && Level->BuildLevel(Args[0], Error, [](ANoolithLevelActor& Built)
+		{
+			if (APawn* Pawn = GetPlayerPawn(Built.GetWorld()))
+			{
+				const FBox Bounds = Built.GetLevelBounds();
+				if (Bounds.IsValid)
+				{
+					Pawn->SetActorLocation(Bounds.GetCenter() + FVector(0.0f, 0.0f, Bounds.GetExtent().Z * 0.5f), false, nullptr, ETeleportType::TeleportPhysics);
+				}
+			}
+		});
+		if (!bStarted)
 		{
 			UE_LOG(LogNoolith, Warning, TEXT("Level %s: %s"), *Args[0], *Error);
 			if (Level)
 			{
 				Level->Destroy();
 			}
-			return;
-		}
-		if (APawn* Pawn = GetPlayerPawn(World))
-		{
-			const FBox Bounds = Level->GetLevelBounds();
-			Pawn->SetActorLocation(Bounds.GetCenter() + FVector(0.0f, 0.0f, Bounds.GetExtent().Z * 0.5f), false, nullptr, ETeleportType::TeleportPhysics);
 		}
 	}));
 

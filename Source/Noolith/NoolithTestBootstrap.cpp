@@ -1,9 +1,11 @@
 #include "NoolithTestBootstrap.h"
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
+#include "NoolithLevelActor.h"
 
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "TimerManager.h"
@@ -78,7 +80,28 @@ void ANoolithTestBootstrap::BuildScene()
 	if (!Level.IsEmpty())
 	{
 		Run(TEXT("noolith.LoadLevel ") + Level);
+		// The level builds over several frames; place the models once the player has been moved in.
+		GetWorldTimerManager().SetTimer(Timer, this, &ANoolithTestBootstrap::WaitForLevel, 0.25f, true);
+		return;
 	}
+	FinishScene();
+}
+
+void ANoolithTestBootstrap::WaitForLevel()
+{
+	for (TActorIterator<ANoolithLevelActor> It(GetWorld()); It; ++It)
+	{
+		if (It->IsBuilding())
+		{
+			return;
+		}
+	}
+	GetWorldTimerManager().ClearTimer(Timer);
+	FinishScene();
+}
+
+void ANoolithTestBootstrap::FinishScene()
+{
 	for (const FString& Model : Models)
 	{
 		if (!Model.IsEmpty())

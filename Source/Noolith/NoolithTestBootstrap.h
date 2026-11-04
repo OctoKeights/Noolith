@@ -49,6 +49,8 @@ private:
 	void Start();
 	void WaitForConversion();
 	void BuildScene();
+	void WaitForLevel();
+	void FinishScene();
 	void Run(const FString& Command);
 	FString ManifestPath() const;
 
