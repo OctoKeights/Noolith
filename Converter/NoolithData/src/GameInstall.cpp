@@ -1,4 +1,5 @@
 #include "NoolithData/GameInstall.h"
+#include "NoolithData/Paths.h"
 
 #include <algorithm>
 #include <cctype>
@@ -9,6 +10,12 @@
 #include <system_error>
 
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #endif
 
@@ -43,7 +50,7 @@ Store DetectStore(const fs::path& root)
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(root, ec))
     {
-        const std::string name = ToLower(entry.path().filename().u8string());
+        const std::string name = ToLower(PathToUtf8(entry.path().filename()));
         if (name.rfind("goggame-", 0) == 0 || name == "galaxyconfig.json")
             return Store::Gog;
         if (name == "steam_api.dll" || name == "steam_api64.dll" || name == "steam_appid.txt")
@@ -54,8 +61,8 @@ Store DetectStore(const fs::path& root)
     if (Exists(root / "bin" / "steam_api.dll"))
         return Store::Steam;
     // Steam installs live under ...\steamapps\common\<game>
-    if (ToLower(root.parent_path().filename().u8string()) == "common" &&
-        ToLower(root.parent_path().parent_path().filename().u8string()) == "steamapps")
+    if (ToLower(PathToUtf8(root.parent_path().filename())) == "common" &&
+        ToLower(PathToUtf8(root.parent_path().parent_path().filename())) == "steamapps")
         return Store::Steam;
     return Store::Unknown;
 }
@@ -182,7 +189,7 @@ void FindSteam(std::vector<fs::path>& out)
         // VDF escapes backslashes
         for (std::size_t pos = 0; (pos = p.find("\\\\", pos)) != std::string::npos; ++pos)
             p.erase(pos, 1);
-        libraries.push_back(fs::u8path(p));
+        libraries.push_back(PathFromUtf8(p));
     }
 
     std::error_code ec;
@@ -203,7 +210,7 @@ void FindEpic(std::vector<fs::path>& out)
     std::error_code ec;
     for (const auto& entry : fs::directory_iterator(manifests, ec))
     {
-        if (ToLower(entry.path().extension().u8string()) != ".item")
+        if (ToLower(PathToUtf8(entry.path().extension())) != ".item")
             continue;
         const std::string json = ReadText(entry.path());
         std::smatch m;
@@ -212,7 +219,7 @@ void FindEpic(std::vector<fs::path>& out)
             std::string p = m[1].str();
             for (std::size_t pos = 0; (pos = p.find("\\\\", pos)) != std::string::npos; ++pos)
                 p.erase(pos, 1);
-            AddCandidate(out, fs::u8path(p));
+            AddCandidate(out, PathFromUtf8(p));
         }
     }
 }
@@ -240,7 +247,7 @@ std::vector<GameInstall> FindInstalls()
             auto install = IdentifyInstall(candidate);
             if (!install)
                 continue;
-            const std::string key = ToLower(install->root.u8string());
+            const std::string key = ToLower(PathToUtf8(install->root));
             if (!seen.insert(key).second)
                 continue;
             install->store = source.store;

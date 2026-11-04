@@ -1,4 +1,5 @@
 #include "NoolithData/Archive.h"
+#include "NoolithData/Paths.h"
 
 #include <algorithm>
 #include <cctype>
@@ -76,7 +77,7 @@ Archive::Archive(const std::filesystem::path& path) : m_path(path)
 {
     m_file.open(path, std::ios::binary);
     if (!m_file)
-        throw std::runtime_error("cannot open " + path.u8string());
+        throw std::runtime_error("cannot open " + PathToUtf8(path));
     m_size = std::filesystem::file_size(path);
 
     std::uint64_t pos = 0;
@@ -134,12 +135,12 @@ Archive::Archive(const std::filesystem::path& path) : m_path(path)
                         return;
                     }
                 }
-                throw std::runtime_error("cannot read the file table of " + path.u8string());
+                throw std::runtime_error("cannot read the file table of " + PathToUtf8(path));
             }
         }
         pos += size;
     }
-    throw std::runtime_error("no file table found in " + path.u8string());
+    throw std::runtime_error("no file table found in " + PathToUtf8(path));
 }
 
 std::string Archive::HeaderValue(const std::string& key) const
@@ -202,7 +203,7 @@ Bytes Archive::Read(const ArchiveEntry& entry) const
 
 bool IsArchiveFileName(const std::filesystem::path& path)
 {
-    const std::string name = ToLower(path.filename().u8string());
+    const std::string name = ToLower(PathToUtf8(path.filename()));
     if (name == "thumbs.db" || name.size() < 3)
         return false;
     const auto dot = name.rfind('.');
