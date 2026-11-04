@@ -1,0 +1,382 @@
+#include "NoolithSound.h"
+#include "Noolith.h"
+#include "NoolithAssetSubsystem.h"
+#include "NoolithEnvironment.h"
+
+#include "NoolithData/Sound.h"
+
+#include "Camera/PlayerCameraManager.h"
+#include "Components/AudioComponent.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundWaveProcedural.h"
+
+#include <string>
+
+static TAutoConsoleVariable<float> CVarNoolithSoundVolume(
+	TEXT("noolith.SoundVolume"), 1.0f, TEXT("Volume of the game's sounds (0..1)."));
+
+static TAutoConsoleVariable<float> CVarNoolithAmbientVolume(
+	TEXT("noolith.AmbientVolume"), 1.0f, TEXT("Volume of ambient sounds (weather ambience and the level's static sounds), on top of noolith.SoundVolume."));
+
+namespace
+{
+	// Decoded sounds are shared by every world (PIE, levels): keyed by full file path.
+	TMap<FString, TSharedPtr<const FNoolithSoundData>> GSoundCache;
+
+	/** "ambient\\night\\owl" or "sounds/ambient/night/owl.ogg" -> "sounds/ambient/night/owl.ogg" */
+	FString SoundFile(FString Path)
+	{
+		Path = Path.TrimStartAndEnd().ToLower();
+		Path.ReplaceInline(TEXT("\\"), TEXT("/"));
+		if (Path.EndsWith(TEXT(".ogg")) || Path.EndsWith(TEXT(".wav")))
+		{
+			Path.LeftChopInline(4);
+		}
+		if (!Path.StartsWith(TEXT("sounds/")))
+		{
+			Path = TEXT("sounds/") + Path;
+		}
+		return Path + TEXT(".ogg");
+	}
+
+	FVector XrayPosition(const float P[3])
+	{
+		return FVector(P[2], P[0], P[1]) * 100.0f; // X-Ray (x right, y up, z forward, m) -> Unreal (cm)
+	}
+
+	double RandomRange(int32 Low, int32 High)
+	{
+		return (Low >= High ? Low : FMath::RandRange(Low, High)) / 1000.0;
+	}
+}
+
+UNoolithSoundSubsystem* UNoolithSoundSubsystem::Get(const UWorld* World)
+{
+	return World ? World->GetSubsystem<UNoolithSoundSubsystem>() : nullptr;
+}
+
+bool UNoolithSoundSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
+{
+	return WorldType == EWorldType::Game || WorldType == EWorldType::PIE;
+}
+
+TStatId UNoolithSoundSubsystem::GetStatId() const
+{
+	RETURN_QUICK_DECLARE_CYCLE_STAT(UNoolithSoundSubsystem, STATGROUP_Tickables);
+}
+
+void UNoolithSoundSubsystem::Deinitialize()
+{
+	ClearLevelSounds();
+	Super::Deinitialize();
+}
+
+TSharedPtr<const FNoolithSoundData> UNoolithSoundSubsystem::LoadSound(const FString& GamePath)
+{
+	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
+	if (!Assets)
+	{
+		return nullptr;
+	}
+	const FString File = FPaths::Combine(Assets->GetGameDataDir(), SoundFile(GamePath));
+	if (const TSharedPtr<const FNoolithSoundData>* Cached = GSoundCache.Find(File))
+	{
+		return *Cached;
+	}
+	if (Missing.Contains(File))
+	{
+		return nullptr;
+	}
+
+	TArray<uint8> Bytes;
+	noolith::DecodedSound Decoded;
+	std::string Error;
+	if (!FFileHelper::LoadFileToArray(Bytes, *File) ||
+		!noolith::DecodeOgg(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()), Decoded, &Error))
+	{
+		Missing.Add(File);
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: sound %s: %s"), *File, Error.empty() ? TEXT("not found") : UTF8_TO_TCHAR(Error.c_str()));
+		return nullptr;
+	}
+	TSharedPtr<FNoolithSoundData> Data = MakeShared<FNoolithSoundData>();
+	Data->Samples.Append(Decoded.samples.data(), static_cast<int32>(Decoded.samples.size()));
+	Data->Channels = Decoded.channels;
+	Data->SampleRate = Decoded.sampleRate;
+	Data->MinDistance = Decoded.params.minDist;
+	Data->MaxDistance = Decoded.params.maxDist;
+	Data->BaseVolume = Decoded.params.baseVolume;
+	GSoundCache.Add(File, Data);
+	return Data;
+}
+
+USoundAttenuation* UNoolithSoundSubsystem::GetAttenuation(float MinDistance, float MaxDistance)
+{
+	const FString Key = FString::Printf(TEXT("%.1f|%.1f"), MinDistance, MaxDistance);
+	if (const TObjectPtr<USoundAttenuation>* Found = Attenuations.Find(Key))
+	{
+		return *Found;
+	}
+	// X-Ray (OpenAL): full volume within the minimum distance, fading out to the maximum.
+	USoundAttenuation* Attenuation = NewObject<USoundAttenuation>(this);
+	FSoundAttenuationSettings& A = Attenuation->Attenuation;
+	A.bAttenuate = true;
+	A.bSpatialize = true;
+	A.AttenuationShape = EAttenuationShape::Sphere;
+	A.AttenuationShapeExtents = FVector(MinDistance * 100.0f, 0.0f, 0.0f);
+	A.FalloffDistance = FMath::Max((MaxDistance - MinDistance) * 100.0f, 100.0f);
+	A.DistanceAlgorithm = EAttenuationDistanceModel::NaturalSound;
+	Attenuations.Add(Key, Attenuation);
+	return Attenuation;
+}
+
+UAudioComponent* UNoolithSoundSubsystem::Play(const FString& GamePath, const FVector* Location, float Volume, float Pitch, bool bLoop, bool bAmbient)
+{
+	UWorld* World = GetWorld();
+	TSharedPtr<const FNoolithSoundData> Data = LoadSound(GamePath);
+	if (!World || !Data.IsValid() || Data->Samples.Num() == 0)
+	{
+		return nullptr;
+	}
+
+	USoundWaveProcedural* Wave = NewObject<USoundWaveProcedural>(this);
+	Wave->SetSampleRate(Data->SampleRate);
+	Wave->NumChannels = Data->Channels;
+	Wave->Duration = bLoop ? INDEFINITELY_LOOPING_DURATION : Data->Seconds();
+	Wave->SoundGroup = SOUNDGROUP_Default;
+	Wave->bLooping = false;
+	const int32 Bytes = Data->Samples.Num() * sizeof(int16);
+	Wave->QueueAudio(reinterpret_cast<const uint8*>(Data->Samples.GetData()), Bytes);
+	if (bLoop)
+	{
+		// Procedural waves don't loop by themselves: queue the sound again when it runs out.
+		Wave->OnSoundWaveProceduralUnderflow.BindLambda([Data, Bytes](USoundWaveProcedural* InWave, int32)
+		{
+			InWave->QueueAudio(reinterpret_cast<const uint8*>(Data->Samples.GetData()), Bytes);
+		});
+	}
+
+	const float FinalVolume = Volume * Data->BaseVolume * CVarNoolithSoundVolume.GetValueOnGameThread() *
+		(bAmbient ? CVarNoolithAmbientVolume.GetValueOnGameThread() : 1.0f);
+	if (Location)
+	{
+		return UGameplayStatics::SpawnSoundAtLocation(World, Wave, *Location, FRotator::ZeroRotator, FinalVolume, Pitch, 0.0f,
+			GetAttenuation(Data->MinDistance, Data->MaxDistance), nullptr, true);
+	}
+	return UGameplayStatics::SpawnSound2D(World, Wave, FinalVolume, Pitch, 0.0f, nullptr, false, true);
+}
+
+void UNoolithSoundSubsystem::LoadLevelSounds(const FString& LevelDir)
+{
+	ClearLevelSounds();
+
+	// level.snd_static: one chunk per sound, each holding chunk 0 with
+	// stringZ name, vec3 position, float volume, float frequency, u32 active/play/pause times (x, y).
+	TArray<uint8> Bytes;
+	if (!FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(LevelDir, TEXT("level.snd_static"))))
+	{
+		return;
+	}
+	int64 Pos = 0;
+	while (Pos + 8 <= Bytes.Num())
+	{
+		uint32 Id, Size;
+		FMemory::Memcpy(&Id, &Bytes[Pos], 4);
+		FMemory::Memcpy(&Size, &Bytes[Pos + 4], 4);
+		const int64 Start = Pos + 8;
+		Pos = Start + Size;
+		if (Pos > Bytes.Num() || (Id & 0x80000000u) || Size < 8)
+		{
+			continue; // truncated or compressed
+		}
+		// Sub-chunk 0
+		uint32 SubId, SubSize;
+		FMemory::Memcpy(&SubId, &Bytes[Start], 4);
+		FMemory::Memcpy(&SubSize, &Bytes[Start + 4], 4);
+		int64 At = Start + 8;
+		const int64 End = FMath::Min<int64>(At + SubSize, Pos);
+		if (SubId != 0)
+		{
+			continue;
+		}
+		FString Name;
+		while (At < End && Bytes[At] != 0)
+		{
+			Name.AppendChar(static_cast<TCHAR>(Bytes[At++]));
+		}
+		++At;
+		if (At + 12 + 8 + 24 > End)
+		{
+			continue;
+		}
+		float P[3], Volume, Freq;
+		uint32 T[6];
+		FMemory::Memcpy(P, &Bytes[At], 12);
+		FMemory::Memcpy(&Volume, &Bytes[At + 12], 4);
+		FMemory::Memcpy(&Freq, &Bytes[At + 16], 4);
+		FMemory::Memcpy(T, &Bytes[At + 20], 24);
+
+		FStaticSound& Sound = StaticSounds.AddDefaulted_GetRef();
+		Sound.Sound = Name;
+		Sound.Position = XrayPosition(P);
+		Sound.Volume = Volume;
+		Sound.Pitch = Freq > 0.0f ? Freq : 1.0f;
+		Sound.ActiveTime = FIntPoint(int32(T[0]), int32(T[1]));
+		Sound.PlayTime = FIntPoint(int32(T[2]), int32(T[3]));
+		Sound.PauseTime = FIntPoint(int32(T[4]), int32(T[5]));
+	}
+	UE_LOG(LogNoolith, Log, TEXT("Noolith: %d static level sounds"), StaticSounds.Num());
+}
+
+void UNoolithSoundSubsystem::ClearLevelSounds()
+{
+	for (FStaticSound& Sound : StaticSounds)
+	{
+		if (Sound.Playing.IsValid())
+		{
+			Sound.Playing->Stop();
+		}
+	}
+	StaticSounds.Reset();
+}
+
+void UNoolithSoundSubsystem::UpdateStaticSounds(double Now, float GameTimeMs)
+{
+	// CLevelSoundManager / SStaticSound::Update
+	for (FStaticSound& S : StaticSounds)
+	{
+		const bool bPlaying = S.Playing.IsValid() && S.Playing->IsPlaying();
+		const bool bActive = (S.ActiveTime.X == 0 && S.ActiveTime.Y == 0) || (GameTimeMs >= S.ActiveTime.X && GameTimeMs < S.ActiveTime.Y);
+		if (!bActive)
+		{
+			if (bPlaying)
+			{
+				S.Playing->Stop();
+			}
+			continue;
+		}
+		if (bPlaying)
+		{
+			if (Now >= S.StopTime)
+			{
+				S.Playing->Stop();
+			}
+			continue;
+		}
+		if (S.PauseTime.X == 0 && S.PauseTime.Y == 0)
+		{
+			S.Playing = Play(S.Sound, &S.Position, S.Volume, S.Pitch, true, true);
+			S.StopTime = TNumericLimits<double>::Max();
+			S.NextTime = TNumericLimits<double>::Max();
+			if (!S.Playing.IsValid())
+			{
+				S.NextTime = S.StopTime = Now + 1.0e9; // missing sound: don't retry every frame
+			}
+			continue;
+		}
+		if (Now < S.NextTime)
+		{
+			continue;
+		}
+		const bool bFullPlay = S.PlayTime.X == 0 && S.PlayTime.Y == 0;
+		S.Playing = Play(S.Sound, &S.Position, S.Volume, S.Pitch, !bFullPlay, true);
+		if (bFullPlay)
+		{
+			TSharedPtr<const FNoolithSoundData> Data = LoadSound(S.Sound);
+			S.StopTime = TNumericLimits<double>::Max();
+			S.NextTime = Now + (Data.IsValid() ? Data->Seconds() : 1.0) + RandomRange(S.PauseTime.X, S.PauseTime.Y);
+		}
+		else
+		{
+			S.StopTime = Now + RandomRange(S.PlayTime.X, S.PlayTime.Y);
+			S.NextTime = S.StopTime + RandomRange(S.PauseTime.X, S.PauseTime.Y);
+		}
+	}
+}
+
+void UNoolithSoundSubsystem::UpdateAmbient(double Now)
+{
+	// CEnvAmbient: each channel plays a random one of its sounds at a random spot around the
+	// listener, then waits a random period.
+	UWorld* World = GetWorld();
+	const UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(World);
+	if (!Environment)
+	{
+		return;
+	}
+	const FString Ambient = Environment->GetCurrentAmbient();
+	if (Ambient != AmbientName)
+	{
+		AmbientName = Ambient;
+		AmbientChannels = Environment->GetAmbientChannels(Ambient);
+		AmbientStates.SetNum(AmbientChannels.Num());
+		for (int32 i = 0; i < AmbientChannels.Num(); ++i)
+		{
+			const FIntVector4& P = AmbientChannels[i].Period;
+			AmbientStates[i].NextTime = Now + RandomRange(P.X, P.Y);
+		}
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: ambient %s, %d sound channels"), *Ambient, AmbientChannels.Num());
+	}
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!PC || !PC->PlayerCameraManager || AmbientChannels.Num() == 0)
+	{
+		return;
+	}
+	const FVector Listener = PC->PlayerCameraManager->GetCameraLocation();
+	for (int32 i = 0; i < AmbientChannels.Num(); ++i)
+	{
+		const FNoolithAmbientChannel& Channel = AmbientChannels[i];
+		FAmbientState& State = AmbientStates[i];
+		if (Now < State.NextTime || Channel.Sounds.Num() == 0)
+		{
+			continue;
+		}
+		const float Angle = FMath::FRandRange(0.0f, 2.0f * UE_PI);
+		const float Distance = FMath::FRandRange(static_cast<float>(Channel.Distance.X), static_cast<float>(Channel.Distance.Y)) * 100.0f;
+		const FVector Where = Listener + FVector(FMath::Cos(Angle) * Distance, FMath::Sin(Angle) * Distance, 0.0f);
+		Play(Channel.Sounds[FMath::RandRange(0, Channel.Sounds.Num() - 1)], &Where, 1.0f, 1.0f, false, true);
+		const FIntVector4& P = Channel.Period;
+		State.NextTime = Now + FMath::Max(1.0, P.Z < P.W ? RandomRange(P.Z, P.W) : RandomRange(P.X, P.Y));
+	}
+}
+
+void UNoolithSoundSubsystem::Tick(float DeltaTime)
+{
+	Super::Tick(DeltaTime);
+	UWorld* World = GetWorld();
+	if (!World || !World->HasBegunPlay())
+	{
+		return;
+	}
+	const double Now = World->GetTimeSeconds();
+	const UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(World);
+	UpdateStaticSounds(Now, Environment ? Environment->GetTimeOfDay() * 1000.0f : 0.0f);
+	UpdateAmbient(Now);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GNoolithPlaySound(
+	TEXT("noolith.PlaySound"),
+	TEXT("noolith.PlaySound <path> - play a game sound in front of the player, e.g. noolith.PlaySound ambient\\\\random\\\\new_drone1"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(World);
+		const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (!Sound || Args.Num() == 0)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Usage (while playing): noolith.PlaySound <path>"));
+			return;
+		}
+		if (PC && PC->PlayerCameraManager)
+		{
+			const FVector Where = PC->PlayerCameraManager->GetCameraLocation() + PC->PlayerCameraManager->GetCameraRotation().Vector() * 200.0f;
+			if (!Sound->Play(Args[0], &Where))
+			{
+				UE_LOG(LogNoolith, Warning, TEXT("Noolith: can't play %s"), *Args[0]);
+			}
+		}
+	}));

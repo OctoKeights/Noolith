@@ -8,6 +8,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Level.h
     include/NoolithData/Mesh.h
     include/NoolithData/Ogf.h
+    include/NoolithData/Sound.h
     include/NoolithData/Text.h
     include/NoolithData/Texture.h
     include/NoolithData/TextureConversion.h
@@ -23,6 +24,7 @@ add_library(NoolithData STATIC
     src/Lzo1x.cpp
     src/Mesh.cpp
     src/Ogf.cpp
+    src/Sound.cpp
     src/Text.cpp
     src/Texture.cpp
     src/TextureConversion.cpp

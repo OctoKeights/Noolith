@@ -17,6 +17,16 @@ template <typename OptionType> class SComboBox;
 class NOOLITH_API FNoolithLevelMenu : public TSharedFromThis<FNoolithLevelMenu>
 {
 public:
+	/** Every converted game's levels as (game, level), sorted; installed games not converted yet in OutUnconverted. */
+	static TArray<TPair<FString, FString>> ListLevels(const UObject* WorldContext, TArray<FString>* OutUnconverted = nullptr);
+
+	/** Opens the main menu map, or a level through the test map (main menu "Play"). */
+	static void OpenMainMenu(const UObject* WorldContext);
+	static void OpenLevel(const UObject* WorldContext, const FString& Game, const FString& Level);
+
+	static const TCHAR* MenuMap;
+	static const TCHAR* LevelMap;
+
 	void Show(APlayerController* Owner);
 	void Hide();
 
