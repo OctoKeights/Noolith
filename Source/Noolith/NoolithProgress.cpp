@@ -10,7 +10,7 @@
 #include "UObject/WeakObjectPtrTemplates.h"
 
 // Where progress shows:
-//  - Output Log: one line when a task starts, one per finished stage ("textures 3510/3510 in 12 s")
+//  - Output Log: one line when a task starts, one per finished stage ("textures 3510/3510 in 12s")
 //    and one when it ends. The Output Log can't change lines it has already printed, so the live
 //    numbers go to the two places below.
 //  - The editor's progress indicator (status bar, bottom right, with a bar): updated in place.
@@ -48,7 +48,7 @@ namespace
 		const int32 S = FMath::Max(0, FMath::RoundToInt(Seconds));
 		if (S < 60)
 		{
-			return FString::Printf(TEXT("%d s"), S);
+			return FString::Printf(TEXT("%ds"), S);
 		}
 		if (S < 3600)
 		{
@@ -73,19 +73,7 @@ namespace
 		return Task.Total > 0 ? FMath::Clamp(static_cast<double>(Task.Done) / static_cast<double>(Task.Total), 0.0, 1.0) : 0.0;
 	}
 
-	FString Bar(double Value)
-	{
-		constexpr int32 Width = 20;
-		const int32 Filled = FMath::Clamp(FMath::RoundToInt(Value * Width), 0, Width);
-		FString Text = TEXT("[");
-		for (int32 i = 0; i < Width; ++i)
-		{
-			Text += i < Filled ? TEXT("#") : TEXT(".");
-		}
-		return Text + TEXT("]");
-	}
-
-	/** "textures 1830/3510  about 9 s left" */
+	/** "textures 1830/3510  about 9s left" */
 	FString StageText(const FTask& Task, double Now)
 	{
 		FString Text;
@@ -107,10 +95,10 @@ namespace
 		{
 			return Task.Name + (Task.bSuccess ? TEXT(" - FINISHED: ") : TEXT(" - FAILED: ")) + Task.Summary;
 		}
-		return FString::Printf(TEXT("%s  %s %3d%%  %s"), *Task.Name, *Bar(Fraction(Task)), FMath::FloorToInt(Fraction(Task) * 100.0), *StageText(Task, Now));
+		return FString::Printf(TEXT("%s  %d%%  %s"), *Task.Name, FMath::FloorToInt(Fraction(Task) * 100.0), *StageText(Task, Now));
 	}
 
-	/** "Noolith: Converting cop_original - textures 3510/3510 in 12 s" (called with the lock held). */
+	/** "Noolith: Converting cop_original - textures 3510/3510 in 12s" (called with the lock held). */
 	FString StageFinishedLine(const FTask& Task, double Now)
 	{
 		return FString::Printf(TEXT("Noolith: %s - %s %lld/%lld in %s"), *Task.Name, *Task.Stage, Task.Done, Task.Total, *Duration(Now - Task.StageStart));
