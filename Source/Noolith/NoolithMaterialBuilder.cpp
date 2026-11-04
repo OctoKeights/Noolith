@@ -41,10 +41,36 @@ namespace NoolithMaterialBuilder
 	// Output indices of texture samples: 0 RGB, 1 R, 2 G, 3 B, 4 A, 5 RGBA
 	constexpr int32 OutRGB = 0, OutR = 1, OutG = 2, OutB = 3, OutA = 4;
 
-	static bool SaveAsset(UObject* Asset)
+	/**
+	 * Returns the asset at PackageName.Name, loading it if it's already on disk, or a new one.
+	 * Running the command again then updates the existing assets in place (saving a package that
+	 * is only partially loaded is a fatal error, and replacing a loaded asset with a new object
+	 * would break whatever references it).
+	 */
+	template <typename T>
+	static T* FindOrCreateAsset(const FString& PackageName, const FString& Name, bool& bOutCreated)
+	{
+		UPackage* Package = CreatePackage(*PackageName);
+		if (FPackageName::DoesPackageExist(PackageName))
+		{
+			Package->FullyLoad();
+		}
+		T* Asset = FindObject<T>(Package, *Name);
+		bOutCreated = Asset == nullptr;
+		if (!Asset)
+		{
+			Asset = NewObject<T>(Package, *Name, RF_Public | RF_Standalone | RF_Transactional);
+		}
+		return Asset;
+	}
+
+	static bool SaveAsset(UObject* Asset, bool bCreated)
 	{
 		UPackage* Package = Asset->GetOutermost();
-		FAssetRegistryModule::AssetCreated(Asset);
+		if (bCreated)
+		{
+			FAssetRegistryModule::AssetCreated(Asset);
+		}
 		Package->MarkPackageDirty();
 		const FString FileName = FPackageName::LongPackageNameToFilename(Package->GetName(), FPackageName::GetAssetPackageExtension());
 		FSavePackageArgs Args;
@@ -56,9 +82,9 @@ namespace NoolithMaterialBuilder
 
 	static UTexture2D* CreateDefaultTexture(const FString& Name, FColor Color, bool bSrgb)
 	{
-		const FString PackageName = TEXT("/Game/Noolith/Textures/") + Name;
-		UPackage* Package = CreatePackage(*PackageName);
-		UTexture2D* Texture = NewObject<UTexture2D>(Package, *Name, RF_Public | RF_Standalone);
+		bool bCreated = false;
+		UTexture2D* Texture = FindOrCreateAsset<UTexture2D>(TEXT("/Game/Noolith/Textures/") + Name, Name, bCreated);
+		Texture->PreEditChange(nullptr);
 
 		TArray<FColor> Pixels;
 		Pixels.Init(Color, 16);
@@ -67,7 +93,7 @@ namespace NoolithMaterialBuilder
 		Texture->CompressionSettings = bSrgb ? TC_Default : TC_Masks;
 		Texture->MipGenSettings = TMGS_NoMipmaps;
 		Texture->PostEditChange();
-		SaveAsset(Texture);
+		SaveAsset(Texture, bCreated);
 		return Texture;
 	}
 
@@ -89,9 +115,14 @@ namespace NoolithMaterialBuilder
 
 	static void CreateBaseMaterial(const FString& Name, EBlendMode Blend, UTexture2D* DefaultColor, UTexture2D* DefaultMask)
 	{
-		const FString PackageName = TEXT("/Game/Noolith/Materials/") + Name;
-		UPackage* Package = CreatePackage(*PackageName);
-		UMaterial* Material = NewObject<UMaterial>(Package, *Name, RF_Public | RF_Standalone);
+		bool bCreated = false;
+		UMaterial* Material = FindOrCreateAsset<UMaterial>(TEXT("/Game/Noolith/Materials/") + Name, Name, bCreated);
+		Material->PreEditChange(nullptr);
+		if (!bCreated)
+		{
+			// Rebuild the graph from scratch.
+			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+		}
 
 		Material->BlendMode = Blend;
 		Material->TwoSided = Blend != BLEND_Opaque;
@@ -160,7 +191,7 @@ namespace NoolithMaterialBuilder
 
 		UMaterialEditingLibrary::RecompileMaterial(Material);
 		Material->PostEditChange();
-		SaveAsset(Material);
+		SaveAsset(Material, bCreated);
 	}
 
 	static void CreateAll()
