@@ -1,4 +1,7 @@
 #include "NoolithDebugHUD.h"
+#include "NoolithLevelMenu.h"
+
+#include "GameFramework/PlayerController.h"
 
 #include "Engine/Canvas.h"
 #include "Engine/Texture.h"
@@ -8,6 +11,26 @@ void ANoolithDebugHUD::ShowTexture(UTexture* Texture, const FString& Label, bool
 	ShownTexture = Texture;
 	ShownLabel = Label;
 	bShowAlpha = bUseAlpha;
+}
+
+void ANoolithDebugHUD::BeginPlay()
+{
+	Super::BeginPlay();
+	if (PlayerOwner && PlayerOwner->IsLocalController())
+	{
+		LevelMenu = MakeShared<FNoolithLevelMenu>();
+		LevelMenu->Show(PlayerOwner);
+	}
+}
+
+void ANoolithDebugHUD::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (LevelMenu)
+	{
+		LevelMenu->Hide();
+		LevelMenu.Reset();
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void ANoolithDebugHUD::DrawHUD()

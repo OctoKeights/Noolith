@@ -1,8 +1,8 @@
 // Editor-only: creates Noolith's base materials (Noolith's own content, not game data).
 //
 // Run once in the editor console:  noolith.CreateBaseMaterials
-// It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent and two
-// small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
+// It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent, M_NoolithSky
+// and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
 // these at runtime through material instances (see UNoolithAssetSubsystem::GetMaterial).
 //
 // Parameters, all set at runtime:
@@ -18,20 +18,25 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Texture2D.h"
+#include "Engine/TextureCube.h"
 #include "HAL/IConsoleManager.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
+#include "Materials/MaterialExpressionCameraVectorWS.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
+#include "Materials/MaterialExpressionCustom.h"
 #include "Materials/MaterialExpressionLinearInterpolate.h"
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionNormalize.h"
-#include "Materials/MaterialExpressionOneMinus.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
+#include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureSampleParameterCube.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -164,23 +169,49 @@ namespace NoolithMaterialBuilder
 		NormalLerp->B.Connect(0, Normalize);
 		NormalLerp->Alpha.Connect(0, UseBump);
 
-		// Roughness: X-Ray gloss is Bump.r squared; map to a plausible PBR roughness.
-		auto* GlossScale = Add<UMaterialExpressionMultiply>(Material, -700, 450);
-		GlossScale->A.Connect(OutR, Bump);
-		GlossScale->ConstB = 0.8f;
-		auto* Rough = Add<UMaterialExpressionOneMinus>(Material, -550, 450);
-		Rough->Input.Connect(0, GlossScale);
-		auto* RoughDefault = Add<UMaterialExpressionConstant>(Material, -550, 550);
-		RoughDefault->R = 0.85f;
+		// Gloss = Bump.r squared, as in X-Ray's sload.h. In X-Ray gloss is the strength of a fixed
+		// Phong highlight (roughly exponent 32, i.e. GGX roughness ~0.5), not a roughness map. So it
+		// drives both: glossier = stronger, slightly tighter highlight. The ranges are parameters,
+		// so they can be tuned on the base material (or per instance) without rebuilding it.
+		auto* Gloss = Add<UMaterialExpressionMultiply>(Material, -1000, 450);
+		Gloss->A.Connect(OutR, Bump);
+		Gloss->B.Connect(OutR, Bump);
+		auto Scalar = [&](const TCHAR* Name, float Value, int32 X, int32 Y)
+		{
+			auto* P = Add<UMaterialExpressionScalarParameter>(Material, X, Y);
+			P->ParameterName = Name;
+			P->DefaultValue = Value;
+			return P;
+		};
+		auto* RoughMatte = Scalar(TEXT("RoughnessMatte"), 0.6f, -850, 500);   // gloss 0, and no bump map
+		auto* RoughGlossy = Scalar(TEXT("RoughnessGlossy"), 0.3f, -850, 560); // gloss 1
+		auto* SpecMatte = Scalar(TEXT("SpecularMatte"), 0.25f, -850, 760);
+		auto* SpecGlossy = Scalar(TEXT("SpecularGlossy"), 0.75f, -850, 820);
+		auto* SpecNoBump = Scalar(TEXT("SpecularNoBump"), 0.5f, -550, 880);
+
+		auto* RoughFromGloss = Add<UMaterialExpressionLinearInterpolate>(Material, -550, 450);
+		RoughFromGloss->A.Connect(0, RoughMatte);
+		RoughFromGloss->B.Connect(0, RoughGlossy);
+		RoughFromGloss->Alpha.Connect(0, Gloss);
 		auto* RoughLerp = Add<UMaterialExpressionLinearInterpolate>(Material, -200, 450);
-		RoughLerp->A.Connect(0, RoughDefault);
-		RoughLerp->B.Connect(0, Rough);
+		RoughLerp->A.Connect(0, RoughMatte);
+		RoughLerp->B.Connect(0, RoughFromGloss);
 		RoughLerp->Alpha.Connect(0, UseBump);
+
+		auto* SpecFromGloss = Add<UMaterialExpressionLinearInterpolate>(Material, -550, 750);
+		SpecFromGloss->A.Connect(0, SpecMatte);
+		SpecFromGloss->B.Connect(0, SpecGlossy);
+		SpecFromGloss->Alpha.Connect(0, Gloss);
+		auto* SpecLerp = Add<UMaterialExpressionLinearInterpolate>(Material, -200, 750);
+		SpecLerp->A.Connect(0, SpecNoBump);
+		SpecLerp->B.Connect(0, SpecFromGloss);
+		SpecLerp->Alpha.Connect(0, UseBump);
 
 		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
 		Data->BaseColor.Connect(OutRGB, Base);
 		Data->Normal.Connect(0, NormalLerp);
 		Data->Roughness.Connect(0, RoughLerp);
+		Data->Specular.Connect(0, SpecLerp);
 		if (Blend == BLEND_Masked)
 		{
 			Data->OpacityMask.Connect(OutA, Base);
@@ -195,6 +226,213 @@ namespace NoolithMaterialBuilder
 		SaveAsset(Material, bCreated);
 	}
 
+	static UTextureCube* CreateDefaultCube(const FString& Name, FColor Color)
+	{
+		bool bCreated = false;
+		UTextureCube* Texture = FindOrCreateAsset<UTextureCube>(TEXT("/Game/Noolith/Textures/") + Name, Name, bCreated);
+		Texture->PreEditChange(nullptr);
+
+		TArray<FColor> Pixels;
+		Pixels.Init(Color, 4 * 4 * 6);
+		Texture->Source.Init(4, 4, 6, 1, TSF_BGRA8, reinterpret_cast<const uint8*>(Pixels.GetData()));
+		Texture->SRGB = true;
+		Texture->MipGenSettings = TMGS_NoMipmaps;
+		Texture->PostEditChange();
+		SaveAsset(Texture, bCreated);
+		return Texture;
+	}
+
+	/**
+	 * M_NoolithSky: the game's sky, as X-Ray draws it (sky2.ps): two cube maps blended by the
+	 * weather's weight between its hours, times the weather's sky colour. Unlit and marked as sky,
+	 * so Unreal's real-time sky light capture picks it up. Parameters (set by the environment):
+	 *   SkyA, SkyB (cube), SkyBlend, SkyColor (vector), SkyRotation (radians), SkyIntensity.
+	 */
+	static void CreateSkyMaterial(UTextureCube* DefaultCube)
+	{
+		const FString Name = TEXT("M_NoolithSky");
+		bool bCreated = false;
+		UMaterial* Material = FindOrCreateAsset<UMaterial>(TEXT("/Game/Noolith/Materials/") + Name, Name, bCreated);
+		Material->PreEditChange(nullptr);
+		if (!bCreated)
+		{
+			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+		}
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true; // seen from inside the dome
+		Material->bIsSky = true;
+
+		// View direction (Unreal: X forward, Y right, Z up) -> X-Ray cube space (x right, y up,
+		// z forward), turned by the weather's sky_rotation about the up axis.
+		auto* Camera = Add<UMaterialExpressionCameraVectorWS>(Material, -1500, 0);
+		auto* Rotation = Add<UMaterialExpressionScalarParameter>(Material, -1500, 100);
+		Rotation->ParameterName = TEXT("SkyRotation");
+		Rotation->DefaultValue = 0.0f;
+		auto* Direction = Add<UMaterialExpressionCustom>(Material, -1250, 50);
+		Direction->OutputType = CMOT_Float3;
+		Direction->Description = TEXT("XrayCubeDirection");
+		Direction->Code = TEXT(
+			"float3 d = -V;\n"
+			"float3 x = float3(d.y, d.z, d.x);\n"
+			"float c = cos(Rot), s = sin(Rot);\n"
+			"return float3(c * x.x - s * x.z, x.y, s * x.x + c * x.z);");
+		Direction->Inputs.Reset();
+		FCustomInput& InputV = Direction->Inputs.AddDefaulted_GetRef();
+		InputV.InputName = TEXT("V");
+		InputV.Input.Connect(0, Camera);
+		FCustomInput& InputRot = Direction->Inputs.AddDefaulted_GetRef();
+		InputRot.InputName = TEXT("Rot");
+		InputRot.Input.Connect(0, Rotation);
+
+		auto Cube = [&](const TCHAR* ParameterName, int32 Y)
+		{
+			auto* E = Add<UMaterialExpressionTextureSampleParameterCube>(Material, -900, Y);
+			E->ParameterName = ParameterName;
+			E->Texture = DefaultCube;
+			E->SamplerType = SAMPLERTYPE_Color;
+			E->Coordinates.Connect(0, Direction);
+			return E;
+		};
+		auto* SkyA = Cube(TEXT("SkyA"), -100);
+		auto* SkyB = Cube(TEXT("SkyB"), 150);
+		auto* Blend = Add<UMaterialExpressionScalarParameter>(Material, -900, 400);
+		Blend->ParameterName = TEXT("SkyBlend");
+		Blend->DefaultValue = 0.0f;
+		auto* Mix = Add<UMaterialExpressionLinearInterpolate>(Material, -600, 50);
+		Mix->A.Connect(OutRGB, SkyA);
+		Mix->B.Connect(OutRGB, SkyB);
+		Mix->Alpha.Connect(0, Blend);
+
+		auto* Color = Add<UMaterialExpressionVectorParameter>(Material, -600, 250);
+		Color->ParameterName = TEXT("SkyColor");
+		Color->DefaultValue = FLinearColor::White;
+		auto* Tinted = Add<UMaterialExpressionMultiply>(Material, -400, 100);
+		Tinted->A.Connect(0, Mix);
+		Tinted->B.Connect(0, Color);
+		auto* Intensity = Add<UMaterialExpressionScalarParameter>(Material, -400, 300);
+		Intensity->ParameterName = TEXT("SkyIntensity");
+		Intensity->DefaultValue = 1.0f;
+		auto* Final = Add<UMaterialExpressionMultiply>(Material, -200, 150);
+		Final->A.Connect(0, Tinted);
+		Final->B.Connect(0, Intensity);
+
+		Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Final);
+		UMaterialEditingLibrary::RecompileMaterial(Material);
+		Material->PostEditChange();
+		SaveAsset(Material, bCreated);
+	}
+
+	/**
+	 * M_NoolithTerrain: X-Ray's terrain (Blender_BmmD + its "impl" shaders): the base colour map
+	 * times four detail textures blended by the terrain mask's R, G, B, A channels, doubled
+	 * (colour = 2 x base x detail, in gamma space as the game computes it), with the details' bump
+	 * maps blended the same way. Details repeat DetailScale times across the base texture.
+	 * Parameters: Base, Mask, DetailR/G/B/A, DetailBumpR/G/B/A, DetailScale, UseDetailBump,
+	 * RoughnessMatte, SpecularNoBump (set by the shininess settings).
+	 */
+	static void CreateTerrainMaterial(UTexture2D* DefaultColor, UTexture2D* DefaultMask)
+	{
+		const FString Name = TEXT("M_NoolithTerrain");
+		bool bCreated = false;
+		UMaterial* Material = FindOrCreateAsset<UMaterial>(TEXT("/Game/Noolith/Materials/") + Name, Name, bCreated);
+		Material->PreEditChange(nullptr);
+		if (!bCreated)
+		{
+			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+		}
+		Material->BlendMode = BLEND_Opaque;
+		Material->bUsedWithStaticLighting = true;
+		Material->bUsedWithInstancedStaticMeshes = true;
+		Material->bUsedWithNanite = true;
+
+		auto* UV = Add<UMaterialExpressionTextureCoordinate>(Material, -2000, 0);
+		auto* Scale = Add<UMaterialExpressionScalarParameter>(Material, -2000, 150);
+		Scale->ParameterName = TEXT("DetailScale");
+		Scale->DefaultValue = 64.0f;
+		auto* DetailUV = Add<UMaterialExpressionMultiply>(Material, -1800, 100);
+		DetailUV->A.Connect(0, UV);
+		DetailUV->B.Connect(0, Scale);
+
+		auto Sample = [&](const TCHAR* ParameterName, UTexture2D* Default, EMaterialSamplerType Sampler, UMaterialExpression* Coordinates, int32 Y)
+		{
+			auto* E = AddTexture(Material, ParameterName, Default, Sampler, -1500, Y);
+			E->Coordinates.Connect(0, Coordinates);
+			E->SamplerSource = SSM_Wrap_WorldGroupSettings; // shared samplers: 10 textures
+			return E;
+		};
+		auto* Base = Sample(TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, UV, -600);
+		auto* Mask = Sample(TEXT("Mask"), DefaultMask, SAMPLERTYPE_Masks, UV, -350);
+		UMaterialExpressionTextureSampleParameter2D* Detail[4];
+		UMaterialExpressionTextureSampleParameter2D* DetailBump[4];
+		static const TCHAR* Channels[4] = {TEXT("R"), TEXT("G"), TEXT("B"), TEXT("A")};
+		for (int32 c = 0; c < 4; ++c)
+		{
+			Detail[c] = Sample(*FString::Printf(TEXT("Detail%s"), Channels[c]), DefaultColor, SAMPLERTYPE_Color, DetailUV, -100 + c * 250);
+			DetailBump[c] = Sample(*FString::Printf(TEXT("DetailBump%s"), Channels[c]), DefaultMask, SAMPLERTYPE_Masks, DetailUV, 900 + c * 250);
+		}
+
+		auto AddInput = [](UMaterialExpressionCustom* Custom, const TCHAR* InputName, UMaterialExpression* From, int32 Output)
+		{
+			FCustomInput& Input = Custom->Inputs.AddDefaulted_GetRef();
+			Input.InputName = InputName;
+			Input.Input.Connect(Output, From);
+		};
+		constexpr int32 OutRGBA = 5;
+
+		auto* Colour = Add<UMaterialExpressionCustom>(Material, -900, 0);
+		Colour->OutputType = CMOT_Float3;
+		Colour->Description = TEXT("XrayTerrainColour");
+		Colour->Code = TEXT(
+			"float4 m = Mask / max(dot(Mask, 1), 0.0001);\n"
+			"float3 g = 1.0 / 2.2;\n"
+			"float3 d = pow(max(R, 0), g) * m.r + pow(max(G, 0), g) * m.g + pow(max(B, 0), g) * m.b + pow(max(A, 0), g) * m.a;\n"
+			"float3 c = 2.0 * pow(max(Base, 0), g) * d;\n"
+			"return pow(saturate(c), 2.2);");
+		Colour->Inputs.Reset();
+		AddInput(Colour, TEXT("Base"), Base, OutRGB);
+		AddInput(Colour, TEXT("Mask"), Mask, OutRGBA);
+		for (int32 c = 0; c < 4; ++c)
+		{
+			AddInput(Colour, Channels[c], Detail[c], OutRGB);
+		}
+
+		auto* UseBump = Add<UMaterialExpressionScalarParameter>(Material, -1200, 1900);
+		UseBump->ParameterName = TEXT("UseDetailBump");
+		UseBump->DefaultValue = 1.0f;
+		auto* Normal = Add<UMaterialExpressionCustom>(Material, -900, 900);
+		Normal->OutputType = CMOT_Float3;
+		Normal->Description = TEXT("XrayTerrainNormal");
+		Normal->Code = TEXT(
+			"float4 m = Mask / max(dot(Mask, 1), 0.0001);\n"
+			"float3 n = (NR.agb * 2 - 1) * m.r + (NG.agb * 2 - 1) * m.g + (NB.agb * 2 - 1) * m.b + (NA.agb * 2 - 1) * m.a;\n"
+			"n = normalize(n + float3(0, 0, 0.0001));\n"
+			"return normalize(lerp(float3(0, 0, 1), n, UseBump));");
+		Normal->Inputs.Reset();
+		AddInput(Normal, TEXT("Mask"), Mask, OutRGBA);
+		AddInput(Normal, TEXT("NR"), DetailBump[0], OutRGBA);
+		AddInput(Normal, TEXT("NG"), DetailBump[1], OutRGBA);
+		AddInput(Normal, TEXT("NB"), DetailBump[2], OutRGBA);
+		AddInput(Normal, TEXT("NA"), DetailBump[3], OutRGBA);
+		AddInput(Normal, TEXT("UseBump"), UseBump, 0);
+
+		auto* Rough = Add<UMaterialExpressionScalarParameter>(Material, -400, 400);
+		Rough->ParameterName = TEXT("RoughnessMatte");
+		Rough->DefaultValue = 1.0f;
+		auto* Spec = Add<UMaterialExpressionScalarParameter>(Material, -400, 500);
+		Spec->ParameterName = TEXT("SpecularNoBump");
+		Spec->DefaultValue = 0.0f;
+
+		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
+		Data->BaseColor.Connect(0, Colour);
+		Data->Normal.Connect(0, Normal);
+		Data->Roughness.Connect(0, Rough);
+		Data->Specular.Connect(0, Spec);
+
+		UMaterialEditingLibrary::RecompileMaterial(Material);
+		Material->PostEditChange();
+		SaveAsset(Material, bCreated);
+	}
+
 	static void CreateAll()
 	{
 		UTexture2D* DefaultColor = CreateDefaultTexture(TEXT("T_NoolithDefaultColor"), FColor(128, 128, 128, 255), true);
@@ -202,6 +440,8 @@ namespace NoolithMaterialBuilder
 		CreateBaseMaterial(TEXT("M_NoolithOpaque"), BLEND_Opaque, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithMasked"), BLEND_Masked, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithTranslucent"), BLEND_Translucent, DefaultColor, DefaultMask);
+		CreateSkyMaterial(CreateDefaultCube(TEXT("T_NoolithDefaultSky"), FColor(128, 128, 128, 255)));
+		CreateTerrainMaterial(DefaultColor, DefaultMask);
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}
 }

@@ -8,11 +8,13 @@
 
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
+#include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/Texture.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
@@ -33,6 +35,88 @@ static TAutoConsoleVariable<FString> CVarNoolithGame(
 	TEXT("noolith.Game"),
 	TEXT("cop_original"),
 	TEXT("Converted game to use: soc|cs|cop followed by _original or _ee."));
+
+static TAutoConsoleVariable<float> CVarNoolithTerrainDetailScale(
+	TEXT("noolith.TerrainDetailScale"),
+	1.0f,
+	TEXT("Multiplier on how often the terrain's detail textures repeat (higher = smaller, finer detail). Applies to levels loaded afterwards."));
+
+static TAutoConsoleVariable<float> CVarNoolithShininess(
+	TEXT("noolith.Shininess"),
+	0.5f,
+	TEXT("Strength of reflections/highlights on converted materials (1 = the base materials' values). Applies immediately."));
+
+static TAutoConsoleVariable<float> CVarNoolithGroundShininess(
+	TEXT("noolith.GroundShininess"),
+	0.0f,
+	TEXT("Strength of highlights on the ground (terrain, grnd_* textures): 0 = fully matte. Applies immediately."));
+
+namespace
+{
+	/** Terrain and ground surfaces: the level's terrain shader/textures and the grnd_* textures. */
+	bool IsGround(const FNoolithMeshMaterial& Material)
+	{
+		const FString Shader = Material.Shader.ToLower();
+		const FString Textures = Material.Textures.ToLower().Replace(TEXT("\\"), TEXT("/"));
+		return Shader.Contains(TEXT("terrain")) || Shader.Contains(TEXT("earth")) ||
+			Textures.Contains(TEXT("terrain")) || Textures.StartsWith(TEXT("textures/grnd/")) || Textures.StartsWith(TEXT("grnd/"));
+	}
+
+	void RefreshAllShininess(IConsoleVariable*)
+	{
+		if (!GEngine)
+		{
+			return;
+		}
+		for (const FWorldContext& Context : GEngine->GetWorldContexts())
+		{
+			if (UGameInstance* GameInstance = Context.OwningGameInstance)
+			{
+				if (UNoolithAssetSubsystem* Assets = GameInstance->GetSubsystem<UNoolithAssetSubsystem>())
+				{
+					Assets->RefreshShininess();
+				}
+			}
+		}
+	}
+
+	struct FRegisterShininessCallbacks
+	{
+		FRegisterShininessCallbacks()
+		{
+			CVarNoolithShininess.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
+			CVarNoolithGroundShininess.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
+		}
+	} GRegisterShininessCallbacks;
+}
+
+void UNoolithAssetSubsystem::ApplyShininess(UMaterialInstanceDynamic* Instance, bool bGround) const
+{
+	// The base materials' defaults (NoolithMaterialBuilder): specular 0.25 / 0.75 (matte / glossy),
+	// 0.5 without a bump map; roughness 0.6 / 0.3. Shininess scales the specular; the ground also
+	// gets rougher as its shininess goes to 0.
+	const float Scale = FMath::Max(0.0f, bGround ? CVarNoolithGroundShininess.GetValueOnGameThread() : CVarNoolithShininess.GetValueOnGameThread());
+	Instance->SetScalarParameterValue(TEXT("SpecularMatte"), 0.25f * Scale);
+	Instance->SetScalarParameterValue(TEXT("SpecularGlossy"), 0.75f * Scale);
+	Instance->SetScalarParameterValue(TEXT("SpecularNoBump"), 0.5f * Scale);
+	if (bGround)
+	{
+		const float Shine = FMath::Clamp(Scale, 0.0f, 1.0f);
+		Instance->SetScalarParameterValue(TEXT("RoughnessMatte"), FMath::Lerp(1.0f, 0.6f, Shine));
+		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), FMath::Lerp(1.0f, 0.3f, Shine));
+	}
+}
+
+void UNoolithAssetSubsystem::RefreshShininess()
+{
+	for (const TPair<FString, TObjectPtr<UMaterialInterface>>& Pair : MaterialCache)
+	{
+		if (UMaterialInstanceDynamic* Instance = Cast<UMaterialInstanceDynamic>(Pair.Value))
+		{
+			ApplyShininess(Instance, GroundMaterials.Contains(Instance));
+		}
+	}
+}
 
 UNoolithAssetSubsystem* UNoolithAssetSubsystem::Get(const UObject* WorldContextObject)
 {
@@ -110,6 +194,7 @@ void UNoolithAssetSubsystem::LoadTextureIndex()
 	}
 	TextureIndexDir = Dir;
 	BumpOfTexture.Reset();
+	DetailScaleOf.Reset();
 
 	FString Text;
 	if (!FFileHelper::LoadFileToString(Text, *FPaths::Combine(Dir, TEXT("textures.json"))))
@@ -132,6 +217,11 @@ void UNoolithAssetSubsystem::LoadTextureIndex()
 			if (Entry.IsValid() && Entry->TryGetStringField(TEXT("bump"), Bump))
 			{
 				BumpOfTexture.Add(Pair.Key, Bump);
+			}
+			double DetailScale = 0.0;
+			if (Entry.IsValid() && Entry->TryGetNumberField(TEXT("detailScale"), DetailScale) && DetailScale > 0.0)
+			{
+				DetailScaleOf.Add(Pair.Key, static_cast<float>(DetailScale));
 			}
 		}
 	}
@@ -173,12 +263,160 @@ UMaterialInterface* UNoolithAssetSubsystem::GetBaseMaterial(uint32 Blend)
 	return BaseMaterials[FMath::Min<uint32>(Blend, 2)];
 }
 
+void UNoolithAssetSubsystem::LoadShaderIndex()
+{
+	const FString Dir = GetGameDataDir();
+	if (ShaderIndexDir == Dir)
+	{
+		return;
+	}
+	ShaderIndexDir = Dir;
+	TerrainShaders.Reset();
+
+	// shaders.xr (copied as is by the converter) holds the engine shaders' blender settings. X-Ray's
+	// terrain blender, BmmD (CLSID "BmmDold " stored reversed), keeps the detail textures of the
+	// terrain mask's channels as texture properties "R2-R", "R2-G", "R2-B", "R2-A" (Blender_BmmD.cpp).
+	TArray<uint8> Bytes;
+	if (!FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(Dir, TEXT("shaders.xr"))))
+	{
+		return;
+	}
+	static const uint8 Clsid[8] = {' ', 'd', 'l', 'o', 'D', 'm', 'm', 'B'};
+	auto Find = [&Bytes](const uint8* Pattern, int32 Length, int32 From, int32 To) -> int32
+	{
+		for (int32 i = FMath::Max(0, From); i + Length <= To; ++i)
+		{
+			if (FMemory::Memcmp(&Bytes[i], Pattern, Length) == 0)
+			{
+				return i;
+			}
+		}
+		return INDEX_NONE;
+	};
+	auto ReadString = [&Bytes](int32 At, int32 MaxLength) -> FString
+	{
+		FString Out;
+		for (int32 i = At; i < Bytes.Num() && i < At + MaxLength && Bytes[i] != 0; ++i)
+		{
+			Out.AppendChar(static_cast<TCHAR>(Bytes[i]));
+		}
+		return Out;
+	};
+	// Defaults of CBlender_BmmD (Shadow of Chernobyl's shaders.xr predates the R2 properties).
+	static const TCHAR* Defaults[4] = {TEXT("detail\\detail_grnd_grass"), TEXT("detail\\detail_grnd_asphalt"), TEXT("detail\\detail_grnd_earth"), TEXT("detail\\detail_grnd_yantar")};
+	static const char* Props[4] = {"R2-R", "R2-G", "R2-B", "R2-A"};
+
+	int32 At = Find(Clsid, 8, 0, Bytes.Num());
+	while (At != INDEX_NONE)
+	{
+		const int32 Next = Find(Clsid, 8, At + 8, Bytes.Num());
+		const int32 End = FMath::Min(Next == INDEX_NONE ? Bytes.Num() : Next, At + 4096);
+		const FString Name = ReadString(At + 8, 128).ToLower();
+		FTerrainShader Shader;
+		for (int32 c = 0; c < 4; ++c)
+		{
+			const int32 Prop = Find(reinterpret_cast<const uint8*>(Props[c]), 5, At, End); // includes the terminating zero
+			const FString Value = Prop != INDEX_NONE ? ReadString(Prop + 5, 64) : FString();
+			Shader.Detail[c] = Value.IsEmpty() || Value == TEXT("$null") ? FString(Defaults[c]) : Value;
+		}
+		if (!Name.IsEmpty())
+		{
+			TerrainShaders.Add(Name, Shader);
+		}
+		At = Next;
+	}
+	UE_LOG(LogNoolith, Log, TEXT("Noolith: %d terrain shaders in shaders.xr"), TerrainShaders.Num());
+}
+
+UMaterialInterface* UNoolithAssetSubsystem::MakeTerrainMaterial(const FNoolithMeshMaterial& Material, const FTerrainShader& Shader, const FString& BaseKey)
+{
+	UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Noolith/Materials/M_NoolithTerrain.M_NoolithTerrain"));
+	if (!Base)
+	{
+		return nullptr;
+	}
+	UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(Base, this);
+	FString Error;
+	if (UTexture* Texture = TryLoadTexture(BaseKey, Error))
+	{
+		Instance->SetTextureParameterValue(TEXT("Base"), Texture);
+	}
+
+	// Mask: the base texture's name + "_mask", looked up like X-Ray does: in the level, then in textures\.
+	FString Relative = BaseKey;
+	if (BaseKey.StartsWith(TEXT("levels/")))
+	{
+		const int32 Slash = BaseKey.Find(TEXT("/"), ESearchCase::CaseSensitive, ESearchDir::FromStart, 7);
+		Relative = Slash != INDEX_NONE ? BaseKey.Mid(Slash + 1) : BaseKey;
+	}
+	else if (BaseKey.StartsWith(TEXT("textures/")))
+	{
+		Relative = BaseKey.Mid(9);
+	}
+	UTexture* Mask = TryLoadTexture(BaseKey + TEXT("_mask"), Error);
+	if (!Mask)
+	{
+		Mask = TryLoadTexture(TEXT("textures/") + Relative + TEXT("_mask"), Error);
+	}
+	if (Mask)
+	{
+		Instance->SetTextureParameterValue(TEXT("Mask"), Mask);
+	}
+
+	// The four detail textures and their bump maps, tiled by the base texture's detail scale.
+	static const TCHAR* Channels[4] = {TEXT("R"), TEXT("G"), TEXT("B"), TEXT("A")};
+	bool bAllBumps = true;
+	for (int32 c = 0; c < 4; ++c)
+	{
+		const FString DetailKey = NormalizeTexturePath(Shader.Detail[c]);
+		if (UTexture* Detail = TryLoadTexture(DetailKey, Error))
+		{
+			Instance->SetTextureParameterValue(*FString::Printf(TEXT("Detail%s"), Channels[c]), Detail);
+		}
+		UTexture* Bump = TryLoadTexture(DetailKey + TEXT("_bump"), Error);
+		if (Bump)
+		{
+			Instance->SetTextureParameterValue(*FString::Printf(TEXT("DetailBump%s"), Channels[c]), Bump);
+		}
+		bAllBumps &= Bump != nullptr;
+	}
+	Instance->SetScalarParameterValue(TEXT("UseDetailBump"), bAllBumps ? 1.0f : 0.0f);
+
+	LoadTextureIndex();
+	const float* Scale = DetailScaleOf.Find(BaseKey);
+	if (!Scale)
+	{
+		Scale = DetailScaleOf.Find(TEXT("textures/") + Relative);
+	}
+	Instance->SetScalarParameterValue(TEXT("DetailScale"), (Scale ? *Scale : 64.0f) * CVarNoolithTerrainDetailScale.GetValueOnGameThread());
+
+	GroundMaterials.Add(Instance);
+	ApplyShininess(Instance, true);
+	return Instance;
+}
+
 UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMaterial& Material)
 {
 	const FString Key = FString::Printf(TEXT("%s|%s|%u|%u"), *Material.Shader, *Material.Textures, Material.Blend, Material.Flags);
 	if (const TObjectPtr<UMaterialInterface>* Cached = MaterialCache.Find(Key))
 	{
 		return *Cached;
+	}
+
+	// Terrain: X-Ray blends four detail textures by the terrain mask (Blender_BmmD).
+	LoadShaderIndex();
+	if (const FTerrainShader* Terrain = TerrainShaders.Find(Material.Shader.ToLower()))
+	{
+		TArray<FString> TerrainTextures;
+		Material.Textures.ParseIntoArray(TerrainTextures, TEXT(","), true);
+		if (TerrainTextures.Num() > 0)
+		{
+			if (UMaterialInterface* TerrainMaterial = MakeTerrainMaterial(Material, *Terrain, NormalizeTexturePath(TerrainTextures[0])))
+			{
+				MaterialCache.Add(Key, TerrainMaterial);
+				return TerrainMaterial;
+			}
+		}
 	}
 
 	UMaterialInterface* Base = GetBaseMaterial(Material.Blend);
@@ -208,6 +446,13 @@ UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMateri
 			}
 		}
 	}
+
+	const bool bGround = IsGround(Material);
+	if (bGround)
+	{
+		GroundMaterials.Add(Instance);
+	}
+	ApplyShininess(Instance, bGround);
 
 	MaterialCache.Add(Key, Instance);
 	return Instance;
@@ -274,6 +519,9 @@ void UNoolithAssetSubsystem::ClearCache()
 	TextureCache.Empty();
 	MeshCache.Empty();
 	MaterialCache.Empty();
+	GroundMaterials.Empty();
+	TerrainShaders.Reset();
+	ShaderIndexDir.Reset();
 	BaseMaterials.Empty();
 	BumpOfTexture.Empty();
 	TextureIndexDir.Reset();
@@ -431,18 +679,43 @@ static FAutoConsoleCommandWithWorld GNoolithListLevels(
 
 static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 	TEXT("noolith.LoadLevel"),
-	TEXT("noolith.LoadLevel <name> - build a converted level (e.g. zaton) at the world origin and move the player into it."),
+	TEXT("noolith.LoadLevel [game] <level> - load a converted level and move the player into it, replacing the current one, ")
+	TEXT("e.g. noolith.LoadLevel zaton or noolith.LoadLevel soc_original l01_escape. Outside Play it runs noolith.Test <game> <level>. noolith.Levels lists them."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
-		if (!World || Args.Num() == 0)
+		if (Args.Num() == 0)
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("Usage (in a running game): noolith.LoadLevel <name>"));
+			UE_LOG(LogNoolith, Warning, TEXT("Usage: noolith.LoadLevel [game] <level>, e.g. noolith.LoadLevel zaton or noolith.LoadLevel soc_original l01_escape. noolith.Levels lists them."));
 			return;
 		}
+		IConsoleVariable* GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
+		const FString CurrentGame = GameVar ? GameVar->GetString().ToLower() : FString();
+		const FString Game = (Args.Num() > 1 ? Args[0] : CurrentGame).ToLower();
+		const FString LevelName = Args.Last().ToLower();
+
+		UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
+		if (!World || !World->IsGameWorld() || !Assets)
+		{
+			// Not playing: prepare and start it like noolith.Test (editor only).
+			GEngine->Exec(nullptr, *FString::Printf(TEXT("noolith.Test %s %s"), *Game, *LevelName));
+			return;
+		}
+
+		// Replace the current level (its lamps go with it); switch game if asked.
+		for (TActorIterator<ANoolithLevelActor> It(World); It; ++It)
+		{
+			It->Destroy();
+		}
+		if (Game != CurrentGame && GameVar)
+		{
+			GameVar->Set(*Game, ECVF_SetByConsole);
+			Assets->ClearCache(); // textures and materials of the previous game
+		}
+
 		ANoolithLevelActor* Level = World->SpawnActor<ANoolithLevelActor>();
 		FString Error;
 		// Builds over several frames with progress; the player is moved in once it's done.
-		const bool bStarted = Level && Level->BuildLevel(Args[0], Error, [](ANoolithLevelActor& Built)
+		const bool bStarted = Level && Level->BuildLevel(LevelName, Error, [](ANoolithLevelActor& Built)
 		{
 			if (APawn* Pawn = GetPlayerPawn(Built.GetWorld()))
 			{
@@ -455,7 +728,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		});
 		if (!bStarted)
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("Level %s: %s"), *Args[0], *Error);
+			UE_LOG(LogNoolith, Warning, TEXT("Level %s (%s): %s"), *LevelName, *Game, *Error);
 			if (Level)
 			{
 				Level->Destroy();

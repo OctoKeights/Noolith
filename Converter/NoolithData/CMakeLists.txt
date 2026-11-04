@@ -11,6 +11,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Text.h
     include/NoolithData/Texture.h
     include/NoolithData/TextureConversion.h
+    include/NoolithData/TextureEnhance.h
     include/NoolithData/VirtualFileSystem.h
     src/Animation.cpp
     src/Archive.cpp
@@ -25,6 +26,10 @@ add_library(NoolithData STATIC
     src/Text.cpp
     src/Texture.cpp
     src/TextureConversion.cpp
+    src/TextureEnhance.cpp
+    third_party/bc7enc_rdo/bc7decomp.cpp
+    third_party/bc7enc_rdo/bc7enc.cpp
+    third_party/bc7enc_rdo/rgbcx.cpp
     src/TrivialEncryptor.cpp
     src/VirtualFileSystem.cpp
 )

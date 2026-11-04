@@ -2,7 +2,7 @@
 //
 // Console (works in the editor's Output Log console, no Play needed):
 //   noolith.DetectGames                        list S.T.A.L.K.E.R. installs found through GOG, Steam and Epic
-//   noolith.Convert <name|folder|all> [glb] [level=<name>] [steps=textures,models,animations,levels,text,copy]
+//   noolith.Convert <name|folder|all> [glb] [enhance=0] [level=<name>] [steps=textures,models,animations,levels,text,copy]
 //                                              convert into <noolith.DataRoot>/<name>, e.g. noolith.Convert cop_original
 //
 // Conversion runs on a background thread; progress shows on screen and in the Output Log.
@@ -214,6 +214,10 @@ namespace NoolithConversion
 			{
 				Options.writeGlb = true;
 			}
+			else if (Arg.Equals(TEXT("enhance=0"), ESearchCase::IgnoreCase))
+			{
+				Options.enhanceTextures = false; // keep textures at their original size
+			}
 			else if (Arg.StartsWith(TEXT("level="), ESearchCase::IgnoreCase))
 			{
 				Options.levels.push_back(ToUtf8(Arg.Mid(6)));
@@ -286,6 +290,16 @@ namespace NoolithConversion
 	}
 }
 
+TArray<FString> NoolithDetectGameNames()
+{
+	TArray<FString> Names;
+	for (const noolith::GameInstall& Install : NoolithConversion::Detect())
+	{
+		Names.AddUnique(NoolithConversion::InstallName(Install));
+	}
+	return Names;
+}
+
 bool NoolithIsConverting()
 {
 	return NoolithConversion::GIsConverting.load();
@@ -298,5 +312,5 @@ static FAutoConsoleCommand GNoolithDetectGames(
 
 static FAutoConsoleCommand GNoolithConvert(
 	TEXT("noolith.Convert"),
-	TEXT("noolith.Convert <name|folder|all> [glb] [level=<name>] [steps=...] - convert a game install into ConvertedData/<name> in the background."),
+	TEXT("noolith.Convert <name|folder|all> [glb] [enhance=0] [level=<name>] [steps=...] - convert a game install into ConvertedData/<name> in the background."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&NoolithConversion::Convert));
