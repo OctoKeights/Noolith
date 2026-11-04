@@ -3,6 +3,7 @@
 #include "NoolithDebugHUD.h"
 #include "NoolithLevelActor.h"
 #include "NoolithMeshLoader.h"
+#include "NoolithProgress.h"
 #include "NoolithTextureLoader.h"
 
 #include "Components/StaticMeshComponent.h"
@@ -334,10 +335,21 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithTestTextures(
 		const FString Dir = Assets->GetGameDataDir();
 		TArray<FString> Files;
 		IFileManager::Get().FindFilesRecursive(Files, *Dir, TEXT("*.ntex"), true, false);
+		if (Files.Num() == 0)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("No .ntex files found in %s. Convert the game first (noolith.Convert)."), *Dir);
+			return;
+		}
 		const FString Filter = Args.Num() > 0 ? Args[0].ToLower() : FString();
 
-		int32 Loaded = 0, Failed = 0, Skipped = 0;
-		const double Start = FPlatformTime::Seconds();
+		struct FCounts
+		{
+			int32 Loaded = 0, Failed = 0, Skipped = 0;
+		};
+		TSharedRef<FCounts> Counts = MakeShared<FCounts>();
+		TWeakObjectPtr<UNoolithAssetSubsystem> WeakAssets(Assets);
+
+		TArray<FNoolithWorkItem> Work;
 		for (const FString& File : Files)
 		{
 			FString Relative = File;
@@ -346,27 +358,29 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithTestTextures(
 			{
 				continue;
 			}
-			FString Error;
-			if (Assets->TryLoadTexture(Relative, Error))
+			Work.Add({TEXT("textures"), [WeakAssets, Counts, Relative]()
 			{
-				++Loaded;
-			}
-			else if (Error.Contains(TEXT("not supported yet")))
-			{
-				++Skipped;
-			}
-			else
-			{
-				++Failed;
-				UE_LOG(LogNoolith, Warning, TEXT("  FAILED %s: %s"), *Relative, *Error);
-			}
+				UNoolithAssetSubsystem* A = WeakAssets.Get();
+				FString Error;
+				if (A && A->TryLoadTexture(Relative, Error))
+				{
+					++Counts->Loaded;
+				}
+				else if (Error.Contains(TEXT("not supported yet")))
+				{
+					++Counts->Skipped;
+				}
+				else
+				{
+					++Counts->Failed;
+					UE_LOG(LogNoolith, Warning, TEXT("  FAILED %s: %s"), *Relative, *Error);
+				}
+			}});
 		}
-		UE_LOG(LogNoolith, Display, TEXT("noolith.TestTextures: %d loaded, %d failed, %d skipped (cube/volume) in %.2f s from %s"),
-			Loaded, Failed, Skipped, FPlatformTime::Seconds() - Start, *Dir);
-		if (Files.Num() == 0)
+		FNoolithProgress::RunOnGameThread(TEXT("Testing textures"), MoveTemp(Work), [Counts]()
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("No .ntex files found. Run NoolithConverter convert <game-folder> \"%s\" first."), *Dir);
-		}
+			return FString::Printf(TEXT("%d loaded, %d failed, %d skipped (cube/volume)"), Counts->Loaded, Counts->Failed, Counts->Skipped);
+		}, Assets);
 	}));
 
 static FAutoConsoleCommandWithWorldAndArgs GNoolithSpawnModel(
@@ -427,19 +441,25 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		}
 		ANoolithLevelActor* Level = World->SpawnActor<ANoolithLevelActor>();
 		FString Error;
-		if (!Level || !Level->BuildLevel(Args[0], Error))
+		// Builds over several frames with progress; the player is moved in once it's done.
+		const bool bStarted = Level && Level->BuildLevel(Args[0], Error, [](ANoolithLevelActor& Built)
+		{
+			if (APawn* Pawn = GetPlayerPawn(Built.GetWorld()))
+			{
+				const FBox Bounds = Built.GetLevelBounds();
+				if (Bounds.IsValid)
+				{
+					Pawn->SetActorLocation(Bounds.GetCenter() + FVector(0.0f, 0.0f, Bounds.GetExtent().Z * 0.5f), false, nullptr, ETeleportType::TeleportPhysics);
+				}
+			}
+		});
+		if (!bStarted)
 		{
 			UE_LOG(LogNoolith, Warning, TEXT("Level %s: %s"), *Args[0], *Error);
 			if (Level)
 			{
 				Level->Destroy();
 			}
-			return;
-		}
-		if (APawn* Pawn = GetPlayerPawn(World))
-		{
-			const FBox Bounds = Level->GetLevelBounds();
-			Pawn->SetActorLocation(Bounds.GetCenter() + FVector(0.0f, 0.0f, Bounds.GetExtent().Z * 0.5f), false, nullptr, ETeleportType::TeleportPhysics);
 		}
 	}));
 
