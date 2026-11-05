@@ -62,6 +62,12 @@ static TAutoConsoleVariable<float> CVarNoolithGroundShininess(
 	0.0f,
 	TEXT("Strength of highlights on the ground (terrain, grnd_* textures): 0 = fully matte. Applies immediately."));
 
+static TAutoConsoleVariable<int32> CVarNoolithMatte(
+	TEXT("noolith.Matte"),
+	1,
+	TEXT("Test: no highlights or reflections on any converted surface (specular 0, fully rough), whatever the shininess settings. ")
+	TEXT("Water and glass keep theirs. 0 = use noolith.Shininess / noolith.GroundShininess. Applies immediately."));
+
 namespace
 {
 	/** Terrain and ground surfaces: the level's terrain shader/textures and the grnd_* textures. */
@@ -97,24 +103,39 @@ namespace
 		{
 			CVarNoolithShininess.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
 			CVarNoolithGroundShininess.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
+			CVarNoolithMatte.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
 		}
 	} GRegisterShininessCallbacks;
 }
 
 void UNoolithAssetSubsystem::ApplyShininess(UMaterialInstanceDynamic* Instance, bool bGround) const
 {
-	// The base materials' defaults (NoolithMaterialBuilder): specular 0.25 / 0.75 (matte / glossy),
-	// 0.5 without a bump map; roughness 0.6 / 0.3. Shininess scales the specular; the ground also
-	// gets rougher as its shininess goes to 0.
-	const float Scale = FMath::Max(0.0f, bGround ? CVarNoolithGroundShininess.GetValueOnGameThread() : CVarNoolithShininess.GetValueOnGameThread());
-	Instance->SetScalarParameterValue(TEXT("SpecularMatte"), 0.25f * Scale);
-	Instance->SetScalarParameterValue(TEXT("SpecularGlossy"), 0.75f * Scale);
-	Instance->SetScalarParameterValue(TEXT("SpecularNoBump"), 0.5f * Scale);
-	if (bGround)
+	// The base materials' defaults (NoolithMaterialBuilder): specular 0.2 / 0.5 (matte / glossy),
+	// without a bump map 0.35 (0.1 for leaves and other alpha-tested surfaces, whose normals don't
+	// follow their shape); roughness 0.6 / 0.4. Shininess scales the specular; the ground also gets
+	// rougher as its shininess goes to 0.
+	const bool bMatte = CVarNoolithMatte.GetValueOnGameThread() != 0;
+	const float Scale = bMatte ? 0.0f : FMath::Max(0.0f, bGround ? CVarNoolithGroundShininess.GetValueOnGameThread() : CVarNoolithShininess.GetValueOnGameThread());
+	const UMaterialInterface* Parent = Instance->Parent;
+	const bool bMasked = Parent && Parent->GetBlendMode() == BLEND_Masked;
+	Instance->SetScalarParameterValue(TEXT("SpecularMatte"), 0.2f * Scale);
+	Instance->SetScalarParameterValue(TEXT("SpecularGlossy"), 0.5f * Scale);
+	Instance->SetScalarParameterValue(TEXT("SpecularNoBump"), (bMasked ? 0.1f : 0.35f) * Scale);
+	if (bMatte)
+	{
+		Instance->SetScalarParameterValue(TEXT("RoughnessMatte"), 1.0f);
+		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), 1.0f);
+	}
+	else if (bGround)
 	{
 		const float Shine = FMath::Clamp(Scale, 0.0f, 1.0f);
 		Instance->SetScalarParameterValue(TEXT("RoughnessMatte"), FMath::Lerp(1.0f, 0.6f, Shine));
-		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), FMath::Lerp(1.0f, 0.3f, Shine));
+		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), FMath::Lerp(1.0f, 0.4f, Shine));
+	}
+	else
+	{
+		Instance->SetScalarParameterValue(TEXT("RoughnessMatte"), 0.6f); // the base materials' defaults
+		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), 0.4f);
 	}
 }
 
