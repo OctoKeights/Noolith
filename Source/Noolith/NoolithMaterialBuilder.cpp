@@ -26,6 +26,7 @@
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
+#include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustom.h"
@@ -33,16 +34,24 @@
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionNormalize.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionSceneDepth.h"
+#include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
+#include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
+#include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionTime.h"
+#include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionFresnel.h"
+#include "Materials/MaterialExpressionLightVector.h"
+#include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -670,6 +679,129 @@ namespace NoolithMaterialBuilder
 		FinishMaterial(Material, bCreated);
 	}
 
+	/**
+	 * M_NoolithGpuParticle (alpha blended) and M_NoolithGpuParticleAdd (additive): the sprites of the
+	 * particles simulated on the graphics card (Shaders/NoolithParticles.usf). The mesh is one quad
+	 * per particle slot (UNoolithParticleSubsystem::GetQuadMesh: corner in UV0.x, slot in UV0.y +
+	 * 1024 * UV1.x); the vertex shader reads the slot's render data (Data, 6 texels per slot: position
+	 * and alignment, colour, half sizes and rotation, axis T, frame UVs, axis R) and places the corner
+	 * as CParticleEffect::ParticleRenderStream / FillSprite does. Unlit, two-sided.
+	 * Parameters: Base, Data (the render target), SlotBase; on the additive one UseAlpha.
+	 */
+	static void CreateGpuParticleMaterial(UTexture2D* DefaultColor, UTexture2D* DefaultMask, bool bAdditive)
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(bAdditive ? TEXT("M_NoolithGpuParticleAdd") : TEXT("M_NoolithGpuParticle"), bCreated);
+		Material->BlendMode = bAdditive ? BLEND_Additive : BLEND_Translucent;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		Material->NumCustomizedUVs = 3;
+
+		auto* Data = Add<UMaterialExpressionTextureObjectParameter>(Material, -1800, -400);
+		Data->ParameterName = TEXT("Data");
+		Data->Texture = DefaultMask;
+		Data->SamplerType = SAMPLERTYPE_Masks;
+		auto* SlotBase = AddScalar(Material, TEXT("SlotBase"), 0.0f, -1800, -250);
+		auto* MeshUV0 = Add<UMaterialExpressionTextureCoordinate>(Material, -1800, -150);
+		MeshUV0->CoordinateIndex = 0;
+		auto* MeshUV1 = Add<UMaterialExpressionTextureCoordinate>(Material, -1800, -50);
+		MeshUV1->CoordinateIndex = 1;
+		auto* WorldPos = Add<UMaterialExpressionWorldPosition>(Material, -1800, 50);
+		WorldPos->WorldPositionShaderOffset = WPT_ExcludeAllShaderOffsets;
+		// The camera's axes in the world: view space x right, y up, z forward.
+		auto CameraAxis = [&](float X, float Y, float Z, int32 PosY) {
+			auto* V = Add<UMaterialExpressionConstant3Vector>(Material, -2100, PosY);
+			V->Constant = FLinearColor(X, Y, Z);
+			auto* T = Add<UMaterialExpressionTransform>(Material, -1800, PosY);
+			T->TransformSourceType = TRANSFORMSOURCE_View;
+			T->TransformType = TRANSFORM_World;
+			T->Input.Connect(0, V);
+			return T;
+		};
+		auto* CamRight = CameraAxis(1, 0, 0, 150);
+		auto* CamUp = CameraAxis(0, 1, 0, 250);
+		auto* CamFwd = CameraAxis(0, 0, 1, 350);
+
+		// The slot (Idx: its first texel) and the corner of this vertex.
+		static const TCHAR* Slot =
+			TEXT("uint Quad = (uint)(UV1.x + 0.5) * 1024u + (uint)(UV0.y + 0.5);\n")
+			TEXT("uint Corner = (uint)(UV0.x + 0.5);\n")
+			TEXT("uint Idx = ((uint)(SlotBase + 0.5) + Quad) * 6u;\n");
+		const FString SpriteCode = FString(Slot) + TEXT(
+			"float4 P = Data.Load(int3(Idx % 4096u, Idx / 4096u, 0));\n"
+			"if (P.w < -0.5) return float3(0, 0, 0); // no particle: every corner to one point\n"
+			"float4 S = Data.Load(int3((Idx + 2u) % 4096u, (Idx + 2u) / 4096u, 0)); // half sizes (cm), sin, cos\n"
+			"float3 Tv = CamUp, Rv = CamRight; // facing the camera\n"
+			"if (P.w > 0.5)\n"
+			"{\n"
+			"    Tv = Data.Load(int3((Idx + 3u) % 4096u, (Idx + 3u) / 4096u, 0)).xyz;\n"
+			"    if (P.w < 1.5) { Rv = cross(Tv, CamFwd); float L = dot(Rv, Rv); if (L > 1.175494351e-38) Rv *= rsqrt(L); } // along its path\n"
+			"    else Rv = Data.Load(int3((Idx + 5u) % 4096u, (Idx + 5u) / 4096u, 0)).xyz; // fixed axes\n"
+			"}\n"
+			"float3 Vr = (Tv * S.z + Rv * S.w) * S.x;\n"
+			"float3 Vt = (Tv * S.w - Rv * S.z) * S.y;\n"
+			"float3 A = Vt - Vr, B = Vt + Vr;\n"
+			"float3 O = Corner == 0u ? -B : Corner == 1u ? A : Corner == 2u ? -A : B;\n"
+			"return P.xyz + O; // where the corner goes (world, cm)\n");
+		const FString UVCode = FString(Slot) + TEXT(
+			"float4 R = Data.Load(int3((Idx + 4u) % 4096u, (Idx + 4u) / 4096u, 0)); // lt, rb\n"
+			"return Corner == 0u ? float2(R.x, R.w) : Corner == 1u ? float2(R.x, R.y) : Corner == 2u ? float2(R.z, R.w) : float2(R.z, R.y);\n");
+		// The game's colours are in gamma space: into linear for Unreal.
+		const FString RGCode = FString(Slot) + TEXT(
+			"float4 C = Data.Load(int3((Idx + 1u) % 4096u, (Idx + 1u) / 4096u, 0));\n"
+			"return pow(saturate(C.xy), 2.2);\n");
+		const FString BACode = FString(Slot) + TEXT(
+			"float4 C = Data.Load(int3((Idx + 1u) % 4096u, (Idx + 1u) / 4096u, 0));\n"
+			"return float2(pow(saturate(C.z), 2.2), saturate(C.w));\n");
+		auto* Sprite = AddCustom(Material, TEXT("XraySprite"), CMOT_Float3, *SpriteCode,
+			{{TEXT("Data"), Data, 0}, {TEXT("SlotBase"), SlotBase, 0}, {TEXT("UV0"), MeshUV0, 0}, {TEXT("UV1"), MeshUV1, 0},
+				{TEXT("CamRight"), CamRight, 0}, {TEXT("CamUp"), CamUp, 0}, {TEXT("CamFwd"), CamFwd, 0}},
+			-1400, -200);
+		// the offset from where the vertex is (the large world position stays out of the custom code)
+		auto* Offset = Add<UMaterialExpressionSubtract>(Material, -1100, -300);
+		Offset->A.Connect(0, Sprite);
+		Offset->B.Connect(0, WorldPos);
+		auto* SpriteUV = AddCustom(Material, TEXT("XraySpriteUV"), CMOT_Float2, *UVCode,
+			{{TEXT("Data"), Data, 0}, {TEXT("SlotBase"), SlotBase, 0}, {TEXT("UV0"), MeshUV0, 0}, {TEXT("UV1"), MeshUV1, 0}}, -1400, 50);
+		auto* SpriteRG = AddCustom(Material, TEXT("XraySpriteColourRG"), CMOT_Float2, *RGCode,
+			{{TEXT("Data"), Data, 0}, {TEXT("SlotBase"), SlotBase, 0}, {TEXT("UV0"), MeshUV0, 0}, {TEXT("UV1"), MeshUV1, 0}}, -1400, 200);
+		auto* SpriteBA = AddCustom(Material, TEXT("XraySpriteColourBA"), CMOT_Float2, *BACode,
+			{{TEXT("Data"), Data, 0}, {TEXT("SlotBase"), SlotBase, 0}, {TEXT("UV0"), MeshUV0, 0}, {TEXT("UV1"), MeshUV1, 0}}, -1400, 350);
+
+		// Pixels: the texture at the sprite's UVs times its colour.
+		auto* TexUV = Add<UMaterialExpressionTextureCoordinate>(Material, -1000, -200);
+		TexUV->CoordinateIndex = 0;
+		auto* ColourRG = Add<UMaterialExpressionTextureCoordinate>(Material, -1000, 0);
+		ColourRG->CoordinateIndex = 1;
+		auto* ColourBA = Add<UMaterialExpressionTextureCoordinate>(Material, -1000, 100);
+		ColourBA->CoordinateIndex = 2;
+		auto* Base = AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -800, -250);
+		Base->Coordinates.Connect(0, TexUV);
+		UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData();
+		if (bAdditive)
+		{
+			auto* UseAlpha = AddScalar(Material, TEXT("UseAlpha"), 0.0f, -800, 250);
+			auto* Colour = AddCustom(Material, TEXT("GpuParticleAdd"), CMOT_Float3,
+				TEXT("return T.rgb * float3(RG.x, RG.y, BA.x) * lerp(1.0, T.a * BA.y, UseAlpha);"),
+				{{TEXT("T"), Base, 5}, {TEXT("RG"), ColourRG, 0}, {TEXT("BA"), ColourBA, 0}, {TEXT("UseAlpha"), UseAlpha, 0}}, -450, 0);
+			EditorData->EmissiveColor.Connect(0, Colour);
+		}
+		else
+		{
+			auto* Colour = AddCustom(Material, TEXT("GpuParticleColour"), CMOT_Float3, TEXT("return T.rgb * float3(RG.x, RG.y, BA.x);"),
+				{{TEXT("T"), Base, 5}, {TEXT("RG"), ColourRG, 0}, {TEXT("BA"), ColourBA, 0}}, -450, -50);
+			auto* Alpha = AddCustom(Material, TEXT("GpuParticleAlpha"), CMOT_Float1, TEXT("return saturate(T.a * BA.y);"),
+				{{TEXT("T"), Base, 5}, {TEXT("BA"), ColourBA, 0}}, -450, 100);
+			EditorData->EmissiveColor.Connect(0, Colour);
+			EditorData->Opacity.Connect(0, Alpha);
+		}
+		EditorData->WorldPositionOffset.Connect(0, Offset);
+		EditorData->CustomizedUVs[0].Connect(0, SpriteUV);
+		EditorData->CustomizedUVs[1].Connect(0, SpriteRG);
+		EditorData->CustomizedUVs[2].Connect(0, SpriteBA);
+		FinishMaterial(Material, bCreated);
+	}
+
 	static void CreateAll()
 	{
 		UTexture2D* DefaultColor = CreateDefaultTexture(TEXT("T_NoolithDefaultColor"), FColor(128, 128, 128, 255), true);
@@ -684,6 +816,8 @@ namespace NoolithMaterialBuilder
 		CreateGlassMaterial(DefaultColor);
 		CreateParticleMaterial(DefaultColor, false);
 		CreateParticleMaterial(DefaultColor, true);
+		CreateGpuParticleMaterial(DefaultColor, DefaultMask, false);
+		CreateGpuParticleMaterial(DefaultColor, DefaultMask, true);
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}
 }

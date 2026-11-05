@@ -577,7 +577,11 @@ void ANoolithLevelActor::AddParticles()
 		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
 		FActorSpawnParameters Params;
 		Params.Owner = this;
-		ANoolithParticles* Effect = World->SpawnActor<ANoolithParticles>(Origin, FTransform(Matrix).Rotator(), Params);
+		// Level_load.cpp: transform.c.y += 0.01f; the whole matrix (scale too) goes to UpdateParent.
+		FTransform Where(Matrix);
+		Where.AddToTranslation(FVector(0.0, 0.0, 1.0));
+		ANoolithParticles* Effect = World->SpawnActor<ANoolithParticles>(ANoolithParticles::StaticClass(), Where, Params);
+		// (X-Ray keeps static effects once they have finished: they're never played again)
 		if (Effect && Effect->Play(UTF8_TO_TCHAR(P.effect.c_str()), true))
 		{
 			Effect->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
