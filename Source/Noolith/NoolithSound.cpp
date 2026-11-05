@@ -2,7 +2,9 @@
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithEnvironment.h"
+#include "NoolithSurfaces.h"
 
+#include "NoolithData/GameMaterials.h"
 #include "NoolithData/Sound.h"
 
 #include "Camera/PlayerCameraManager.h"
@@ -20,6 +22,9 @@
 
 static TAutoConsoleVariable<float> CVarNoolithSoundVolume(
 	TEXT("noolith.SoundVolume"), 1.0f, TEXT("Volume of the game's sounds (0..1)."));
+
+static TAutoConsoleVariable<float> CVarNoolithFootstepVolume(
+	TEXT("noolith.FootstepVolume"), 1.0f, TEXT("Volume of the player's footsteps, on top of noolith.SoundVolume."));
 
 static TAutoConsoleVariable<float> CVarNoolithAmbientVolume(
 	TEXT("noolith.AmbientVolume"), 1.0f, TEXT("Volume of ambient sounds (weather ambience and the level's static sounds), on top of noolith.SoundVolume."));
@@ -343,6 +348,51 @@ void UNoolithSoundSubsystem::UpdateAmbient(double Now)
 		const FIntVector4& P = Channel.Period;
 		State.NextTime = Now + FMath::Max(1.0, P.Z < P.W ? RandomRange(P.Z, P.W) : RandomRange(P.X, P.Y));
 	}
+}
+
+FString UNoolithSoundSubsystem::PlayFootstep(const FVector& Foot, ENoolithStep Kind, float Volume)
+{
+	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld());
+	const noolith::GameMaterialLibrary* Library = Surfaces ? Surfaces->GetMaterials() : nullptr;
+	FNoolithSurfaceHit Surface;
+	if (!Surfaces || !Surfaces->FindSurface(Foot, 60.0f, 120.0f, Surface))
+	{
+		return FString();
+	}
+	// CMaterialManager::update: the pair of the actor's own material and the one underfoot.
+	const noolith::GameMaterialPair* Pair = nullptr;
+	if (Library)
+	{
+		const int32 Actor = Library->IndexOf("creatures\\actor");
+		Pair = Library->Pair(Actor, Surface.MaterialIndex);
+		if (!Pair || Pair->stepSounds.empty())
+		{
+			Pair = Library->Pair(Actor, Library->IndexOf("default"));
+		}
+	}
+	if (!Pair)
+	{
+		return Surface.MaterialName;
+	}
+	const std::vector<std::string>& Sounds = Kind == ENoolithStep::Run && !Pair->breakingSounds.empty()
+		? Pair->breakingSounds : Pair->stepSounds;
+	if (Sounds.empty())
+	{
+		return Surface.MaterialName;
+	}
+	// A different sound from last time (step_manager.cpp does the same).
+	int32 Index = FMath::RandRange(0, static_cast<int32>(Sounds.size()) - 1);
+	if (Sounds.size() > 1 && Surface.MaterialIndex == LastStepMaterial && Index == LastStepSound)
+	{
+		Index = (Index + 1 + FMath::RandRange(0, static_cast<int32>(Sounds.size()) - 2)) % static_cast<int32>(Sounds.size());
+	}
+	LastStepSound = Index;
+	LastStepMaterial = Surface.MaterialIndex;
+
+	const float KindVolume = Kind == ENoolithStep::Crouch ? 0.5f : Kind == ENoolithStep::Land ? 1.3f : Kind == ENoolithStep::Run ? 1.15f : 1.0f;
+	const FVector Where(Foot.X, Foot.Y, Surface.GroundZ + 10.0f);
+	Play(UTF8_TO_TCHAR(Sounds[Index].c_str()), &Where, Volume * KindVolume * CVarNoolithFootstepVolume.GetValueOnGameThread());
+	return Surface.MaterialName;
 }
 
 void UNoolithSoundSubsystem::Tick(float DeltaTime)

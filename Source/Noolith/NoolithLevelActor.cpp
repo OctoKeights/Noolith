@@ -7,6 +7,7 @@
 #include "NoolithMeshInfo.h"
 #include "NoolithLamp.h"
 #include "NoolithSound.h"
+#include "NoolithSurfaces.h"
 
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -111,6 +112,11 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 		Work.Add({TEXT("lights"), [this, LightValues]() { AddLights(LightValues); }});
 	}
 
+	// Surface materials (footsteps, grass placement) come from the collision cells, read on demand.
+	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
+	{
+		Surfaces->SetLevel(LevelDir);
+	}
 	bBuilding = true;
 	FNoolithProgress::RunOnGameThread(TEXT("Loading ") + LevelName, MoveTemp(Work), [this, OnBuilt]() -> FString
 	{
@@ -392,6 +398,10 @@ void ANoolithLevelActor::AddLights(const TArray<TSharedPtr<FJsonValue>>& LightVa
 
 void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
+	{
+		Surfaces->ClearLevel();
+	}
 	if (UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(GetWorld()))
 	{
 		Sound->ClearLevelSounds();

@@ -12,6 +12,7 @@ class UCameraComponent;
  * Flying is kept for development: noolith.Fly toggles it (Space or E up, Ctrl or Q down, Shift faster),
  * noolith.Noclip flies through walls. Until a level has been placed under it, the player hovers so
  * it doesn't fall while the level loads; PlaceInLevel puts it on the ground.
+ * Footsteps sound like the surface underfoot (UNoolithSoundSubsystem::PlayFootstep).
  * Console: noolith.FOV, noolith.MouseSensitivity, noolith.WalkSpeed.
  */
 UCLASS()
@@ -25,6 +26,7 @@ public:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
+	virtual void Landed(const FHitResult& Hit) override;
 
 	UFUNCTION(BlueprintCallable, Category = "Noolith")
 	void SetFlying(bool bFly);
@@ -56,6 +58,8 @@ private:
 	void StartSprint();
 	void StopSprint();
 	void ApplyMovementMode();
+	void UpdateFootsteps(float DeltaSeconds);
+	FVector FootLocation() const;
 
 	UPROPERTY(VisibleAnywhere, Category = "Noolith")
 	TObjectPtr<UCameraComponent> Camera;
@@ -64,4 +68,6 @@ private:
 	bool bNoclip = false;
 	bool bSprinting = false;
 	bool bWaitingForLevel = true;
+	float StepDistance = 0.0f; // cm walked since the last footstep
+	float FallStartZ = 0.0f;
 };

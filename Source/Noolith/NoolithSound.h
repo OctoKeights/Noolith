@@ -9,6 +9,16 @@ class UAudioComponent;
 class USoundAttenuation;
 class USoundWaveProcedural;
 
+
+/** Kinds of footstep, as the X-Ray actor makes them. */
+enum class ENoolithStep : uint8
+{
+	Walk,
+	Run,    // X-Ray plays the material pair's "breaking" sounds for running, when it has them
+	Crouch,
+	Land,   // after a jump or fall
+};
+
 /** A decoded game sound (16-bit PCM) with X-Ray's 3D parameters from the .ogg file. */
 struct FNoolithSoundData
 {
@@ -60,6 +70,15 @@ public:
 	/** Decoded sound, cached; nullptr if it can't be read. */
 	TSharedPtr<const FNoolithSoundData> LoadSound(const FString& GamePath);
 
+	/**
+	 * Plays a footstep for a foot at Foot (cm) on whatever surface is under it. Returns the surface's
+	 * game material name ("materials\\earth"), empty if there's no level surface below.
+	 */
+	FString PlayFootstep(const FVector& Foot, ENoolithStep Kind, float Volume = 1.0f);
+
+	/** Name of the sound environment applied now ("room", "yard", ...; empty = none). */
+	FString GetCurrentEnvironment() const { return CurrentEnvName; }
+
 private:
 	struct FStaticSound
 	{
@@ -83,6 +102,9 @@ private:
 	USoundAttenuation* GetAttenuation(float MinDistance, float MaxDistance);
 	void UpdateStaticSounds(double Now, float GameTimeMs);
 	void UpdateAmbient(double Now);
+
+	int32 LastStepSound = INDEX_NONE;
+	int32 LastStepMaterial = INDEX_NONE;
 
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USoundAttenuation>> Attenuations;
