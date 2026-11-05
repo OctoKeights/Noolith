@@ -7,6 +7,7 @@
 class UHierarchicalInstancedStaticMeshComponent;
 class UInstancedStaticMeshComponent;
 class UBoxComponent;
+class UNoolithGrassComponent;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 class ANoolithLamp;
@@ -88,6 +89,9 @@ private:
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UBoxComponent>> PropColliders;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNoolithGrassComponent> Grass;
 
 	/** A level mesh: the editor-imported (Nanite) asset if there is one, else built at runtime. */
 	UStaticMesh* LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError);

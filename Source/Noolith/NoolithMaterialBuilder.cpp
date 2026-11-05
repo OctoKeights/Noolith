@@ -37,6 +37,11 @@
 #include "Materials/MaterialExpressionTextureCoordinate.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialExpressionVertexColor.h"
+#include "Materials/MaterialExpressionWorldPosition.h"
+#include "Materials/MaterialExpressionObjectPositionWS.h"
+#include "Materials/MaterialExpressionTime.h"
+#include "Materials/MaterialExpressionFresnel.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -224,6 +229,56 @@ namespace NoolithMaterialBuilder
 		UMaterialEditingLibrary::RecompileMaterial(Material);
 		Material->PostEditChange();
 		SaveAsset(Material, bCreated);
+	}
+
+	static UMaterial* BeginMaterial(const FString& Name, bool& bOutCreated)
+	{
+		UMaterial* Material = FindOrCreateAsset<UMaterial>(TEXT("/Game/Noolith/Materials/") + Name, Name, bOutCreated);
+		Material->PreEditChange(nullptr);
+		if (!bOutCreated)
+		{
+			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+		}
+		return Material;
+	}
+
+	static void FinishMaterial(UMaterial* Material, bool bCreated)
+	{
+		UMaterialEditingLibrary::RecompileMaterial(Material);
+		Material->PostEditChange();
+		SaveAsset(Material, bCreated);
+	}
+
+	struct FCustomIn
+	{
+		const TCHAR* Name;
+		UMaterialExpression* From;
+		int32 Output;
+	};
+
+	static UMaterialExpressionCustom* AddCustom(UMaterial* Material, const TCHAR* Description, ECustomMaterialOutputType Type,
+		const TCHAR* Code, std::initializer_list<FCustomIn> Inputs, int32 X, int32 Y)
+	{
+		auto* C = Add<UMaterialExpressionCustom>(Material, X, Y);
+		C->OutputType = Type;
+		C->Description = Description;
+		C->Code = Code;
+		C->Inputs.Reset();
+		for (const FCustomIn& In : Inputs)
+		{
+			FCustomInput& Input = C->Inputs.AddDefaulted_GetRef();
+			Input.InputName = In.Name;
+			Input.Input.Connect(In.Output, In.From);
+		}
+		return C;
+	}
+
+	static UMaterialExpressionScalarParameter* AddScalar(UMaterial* Material, const TCHAR* Name, float Value, int32 X, int32 Y)
+	{
+		auto* P = Add<UMaterialExpressionScalarParameter>(Material, X, Y);
+		P->ParameterName = Name;
+		P->DefaultValue = Value;
+		return P;
 	}
 
 	static UTextureCube* CreateDefaultCube(const FString& Name, FColor Color)
@@ -433,6 +488,40 @@ namespace NoolithMaterialBuilder
 		SaveAsset(Material, bCreated);
 	}
 
+	/**
+	 * M_NoolithGrass: detail objects (level.details). Masked, two-sided, swaying in the wind like the
+	 * game's detail shader: the higher above the instance's base, the more it moves.
+	 * Parameters: Base (texture), Sway (0 = still, for objects flagged not to wave).
+	 */
+	static void CreateGrassMaterial(UTexture2D* DefaultColor)
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(TEXT("M_NoolithGrass"), bCreated);
+		Material->BlendMode = BLEND_Masked;
+		Material->TwoSided = true;
+		Material->bUsedWithInstancedStaticMeshes = true;
+		auto* Base = AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -700, -200);
+		auto* World = Add<UMaterialExpressionWorldPosition>(Material, -900, 300);
+		auto* Object = Add<UMaterialExpressionObjectPositionWS>(Material, -900, 400);
+		auto* Time = Add<UMaterialExpressionTime>(Material, -900, 500);
+		auto* Sway = AddScalar(Material, TEXT("Sway"), 1.0f, -900, 600);
+		auto* Wind = AddCustom(Material, TEXT("GrassSway"), CMOT_Float3,
+			TEXT("float h = max(WP.z - OP.z, 0.0);\n"
+				 "float ph = dot(OP.xy, float2(0.013, 0.017));\n"
+				 "float2 s = float2(sin(T * 1.9 + ph), sin(T * 1.3 + ph * 1.7)) * (0.035 * h * Sway);\n"
+				 "return float3(s, 0);"),
+			{{TEXT("WP"), World, 0}, {TEXT("OP"), Object, 0}, {TEXT("T"), Time, 0}, {TEXT("Sway"), Sway, 0}}, -600, 400);
+		auto* Rough = AddScalar(Material, TEXT("Roughness"), 0.85f, -400, 100);
+		auto* Spec = AddScalar(Material, TEXT("Specular"), 0.2f, -400, 200);
+		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
+		Data->BaseColor.Connect(OutRGB, Base);
+		Data->OpacityMask.Connect(OutA, Base);
+		Data->Roughness.Connect(0, Rough);
+		Data->Specular.Connect(0, Spec);
+		Data->WorldPositionOffset.Connect(0, Wind);
+		FinishMaterial(Material, bCreated);
+	}
+
 	static void CreateAll()
 	{
 		UTexture2D* DefaultColor = CreateDefaultTexture(TEXT("T_NoolithDefaultColor"), FColor(128, 128, 128, 255), true);
@@ -442,6 +531,7 @@ namespace NoolithMaterialBuilder
 		CreateBaseMaterial(TEXT("M_NoolithTranslucent"), BLEND_Translucent, DefaultColor, DefaultMask);
 		CreateSkyMaterial(CreateDefaultCube(TEXT("T_NoolithDefaultSky"), FColor(128, 128, 128, 255)));
 		CreateTerrainMaterial(DefaultColor, DefaultMask);
+		CreateGrassMaterial(DefaultColor);
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}
 }

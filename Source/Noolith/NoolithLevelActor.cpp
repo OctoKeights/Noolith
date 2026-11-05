@@ -8,6 +8,7 @@
 #include "NoolithLamp.h"
 #include "NoolithSound.h"
 #include "NoolithSurfaces.h"
+#include "NoolithGrass.h"
 
 #include "NoolithData/LevelSpawn.h"
 
@@ -137,6 +138,7 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 			Work.Add({TEXT("props"), [this, Group = MoveTemp(Group)]() { AddProps(Group); }});
 		}
 	}
+	Work.Add({TEXT("grass"), [this]() { AddGrass(); }});
 	bBuilding = true;
 	FNoolithProgress::RunOnGameThread(TEXT("Loading ") + LevelName, MoveTemp(Work), [this, OnBuilt]() -> FString
 	{
@@ -539,6 +541,20 @@ void ANoolithLevelActor::AddProps(const FPropGroup& Group)
 			PropColliders.Add(Collider);
 		}
 	}
+}
+
+void ANoolithLevelActor::AddGrass()
+{
+	Grass = NewObject<UNoolithGrassComponent>(this);
+	Grass->SetupAttachment(Root);
+	Grass->RegisterComponent();
+	if (!Grass->Setup(LevelDir, LevelName))
+	{
+		Grass->DestroyComponent();
+		Grass = nullptr;
+		return;
+	}
+	Grass->SetComponentTickEnabled(true);
 }
 
 void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
