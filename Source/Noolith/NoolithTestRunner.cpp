@@ -271,9 +271,10 @@ namespace NoolithTestRunner
 				[R, Game]()
 				{
 					R->Converted.Add(Game);
-					// Data from the previous converter (0.3) only lacks level data (collision materials,
-					// copied level files): redo those steps rather than everything.
-					const bool bUpdateOnly = !R->bReconvert && NoolithGetDataState(GameDataDir(Game)) == ENoolithDataState::Outdated;
+					// Data from converter 0.3 only lacks level data (collision materials, copied level
+					// files): redo those steps. Anything older is converted again in full (textures
+					// changed too: upscaling, terrain detail scales).
+					const bool bUpdateOnly = !R->bReconvert && NoolithGetDataVersion(GameDataDir(Game)) == TEXT("0.3.0");
 					Exec(TEXT("noolith.Convert ") + Game + (bUpdateOnly ? TEXT(" steps=levels,copy") : TEXT("")));
 				},
 				[]() { return !NoolithIsConverting(); },

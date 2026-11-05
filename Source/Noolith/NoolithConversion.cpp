@@ -334,6 +334,18 @@ FString NoolithConverterVersion()
 	return FString(UTF8_TO_TCHAR(noolith::kConverterVersion));
 }
 
+FString NoolithGetDataVersion(const FString& GameDataDir)
+{
+	FString Text, Version;
+	TSharedPtr<FJsonObject> Json;
+	if (FFileHelper::LoadFileToString(Text, *FPaths::Combine(GameDataDir, TEXT("manifest.json"))) &&
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) && Json.IsValid())
+	{
+		Json->TryGetStringField(TEXT("converter"), Version);
+	}
+	return Version;
+}
+
 ENoolithDataState NoolithGetDataState(const FString& GameDataDir)
 {
 	FString Text;
