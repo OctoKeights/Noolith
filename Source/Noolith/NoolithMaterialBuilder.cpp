@@ -3,7 +3,7 @@
 // Run once in the editor console:  noolith.CreateBaseMaterials
 // It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent, M_NoolithSky,
 // M_NoolithTerrain, M_NoolithGrass, M_NoolithWater, M_NoolithGlass, M_NoolithParticle,
-// M_NoolithParticleAdd and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
+// M_NoolithParticleAdd, M_NoolithGpuParticle, M_NoolithGpuParticleAdd, M_NoolithTorchLight, M_NoolithHidden and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
 // these at runtime through material instances (see UNoolithAssetSubsystem::GetMaterial).
 //
 // Parameters, all set at runtime:
@@ -16,6 +16,9 @@
 #if WITH_EDITOR
 
 #include "Noolith.h"
+#include "NoolithBaseMaterials.h"
+
+#include "Misc/FileHelper.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Texture2D.h"
@@ -1029,6 +1032,7 @@ namespace NoolithMaterialBuilder
 		CreateGpuParticleMaterial(DefaultColor, DefaultMask, false);
 		CreateGpuParticleMaterial(DefaultColor, DefaultMask, true);
 		CreateTorchLightFunction(DefaultColor);
+		FFileHelper::SaveStringToFile(FString::FromInt(NoolithBaseMaterials::Version), *NoolithBaseMaterials::VersionFile());
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}
 }
