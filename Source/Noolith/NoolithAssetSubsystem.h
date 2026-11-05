@@ -36,6 +36,11 @@ class NOOLITH_API UNoolithAssetSubsystem : public UGameInstanceSubsystem
 public:
 	static UNoolithAssetSubsystem* Get(const UObject* WorldContextObject);
 
+	virtual void Deinitialize() override;
+
+	/** Writes the textures used so far to <game data>/textures_used.txt (for noolith.ImportTextures). */
+	void SaveUsedTextures();
+
 	/** Folder holding the converted data for the selected game. */
 	UFUNCTION(BlueprintPure, Category = "Noolith")
 	FString GetGameDataDir() const;
@@ -109,4 +114,7 @@ private:
 	UMaterialInterface* MakeTerrainMaterial(const FNoolithMeshMaterial& Material, const FTerrainShader& Shader, const FString& BaseKey);
 	FString TextureIndexDir;
 	bool bWarnedMissingBaseMaterials = false;
+
+	/** 2D textures loaded this session, by game data folder. */
+	TMap<FString, TSet<FString>> UsedTextures;
 };

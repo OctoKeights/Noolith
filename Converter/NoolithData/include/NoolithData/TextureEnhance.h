@@ -7,7 +7,10 @@
 // Normal/bump maps are only upscaled (sharpening or contrast would bend the normals). Cube maps,
 // volumes, lightmaps, UI and mask textures are left as they are.
 
+#include "NoolithData/Export.h"
 #include "NoolithData/Texture.h"
+
+#include <string>
 
 namespace noolith
 {
@@ -22,4 +25,17 @@ struct TextureEnhanceOptions
 
 // Returns true if the image was changed. Throws std::runtime_error on undecodable data.
 bool EnhanceTexture(TextureImage& image, TextureRole role, const TextureEnhanceOptions& options);
+
+// The top mip of a 2D .ntex texture as 8-bit BGRA (for importing it into the editor as an asset).
+struct DecodedTexture
+{
+    std::uint32_t width = 0, height = 0;
+    std::vector<std::uint8_t> bgra; // width * height * 4
+    TextureRole role = TextureRole::Diffuse;
+    bool srgb = true;
+    bool hasAlpha = false;
+};
+
+// Returns false (and the reason) for cube maps, volumes and undecodable data.
+NOOLITH_DATA_API bool DecodeNtex(const Bytes& ntex, DecodedTexture& out, std::string* error = nullptr);
 } // namespace noolith

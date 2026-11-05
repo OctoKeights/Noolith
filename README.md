@@ -55,7 +55,7 @@ converts the game, creates the base materials, imports the level with Nanite, cr
 test map, and loads the level with the test models. Steps that are already done are skipped, so
 afterwards it just starts Play.
 
-Options: `noolith.Test [game] [level] [nanite=0|1] [reconvert] [reimport] [noplay]`, e.g. `noolith.Test cop_original zaton nanite=0`
+Options: `noolith.Test [game] [level] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay]`, e.g. `noolith.Test cop_original zaton nanite=0`
 to compare with runtime-built meshes. Default: `cop_original zaton nanite=1`.
 
 ### Day/night cycle and weather

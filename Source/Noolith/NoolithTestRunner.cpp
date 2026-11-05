@@ -1,7 +1,7 @@
 // Editor-only: one command that prepares everything for a test and presses Play.
 //
 // Editor console:
-//   noolith.Test [game|all] [level|all] [nanite=0|1] [reconvert] [reimport] [noplay]
+//   noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay]
 //   e.g. noolith.Test                          cop_original, zaton, with Nanite
 //        noolith.Test cop_original zaton nanite=0
 //        noolith.Test soc_original l01_escape
@@ -12,6 +12,7 @@
 //   1. convert each game (noolith.Convert)             - if not converted yet, or with 'reconvert'
 //   2. base materials (noolith.CreateBaseMaterials)    - if missing or out of date
 //   3. Nanite import of each level (noolith.ImportNanite) - with nanite=1, if not imported (by this version), or 'reimport'
+//   3b. texture import (noolith.ImportTextures)        - textures used in earlier Plays that aren't imported yet (textures=0 skips)
 //   4. main menu map (noolith.CreateMenuLevel) and test map (noolith.CreateTestLevel) - if missing; then opens the test map
 //   5. selects the game and level on the map's NoolithTestBootstrap and presses Play
 // While playing, noolith.LoadLevel <game> <level> switches to another prepared level.
@@ -68,6 +69,7 @@ namespace NoolithTestRunner
 		bool bReconvert = false;
 		bool bReimport = false;
 		bool bPlay = true;
+		bool bTextures = true;
 		TSet<FString> Converted; // converted during this run, so their Nanite imports are out of date
 
 		FString PlayGame;        // what Play starts with
@@ -338,6 +340,21 @@ namespace NoolithTestRunner
 		};
 		Run->Steps.Add(MoveTemp(Levels));
 
+		// Textures the game has used so far, as streaming texture assets.
+		for (const FString& Game : Run->Games)
+		{
+			Run->Steps.Add({TEXT("import textures ") + Game,
+				[R, Game]() { return R->bTextures && TexturesToImport(Game) > 0; },
+				[Game]() { Exec(TEXT("noolith.ImportTextures ") + Game); },
+				[]() { return !FNoolithProgress::IsAnyRunning(); },
+				Always});
+		}
+
+		Run->Steps.Add({TEXT("packaging settings"),
+			[]() { return !NoolithPackagingSetup::IsSetUp(); },
+			[]() { Exec(TEXT("noolith.SetupPackaging")); },
+			Always, Always});
+
 		Run->Steps.Add({TEXT("main menu map"),
 			[]() { return !FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Maps/L_NoolithMenu")); },
 			[]() { Exec(TEXT("noolith.CreateMenuLevel")); },
@@ -389,6 +406,10 @@ namespace NoolithTestRunner
 			if (A == TEXT("nanite=0") || A == TEXT("nanite=1"))
 			{
 				Settings.bNanite = A.EndsWith(TEXT("1"));
+			}
+			else if (A == TEXT("textures=0") || A == TEXT("textures=1"))
+			{
+				Settings.bTextures = A.EndsWith(TEXT("1"));
 			}
 			else if (A == TEXT("reconvert"))
 			{
@@ -493,7 +514,7 @@ static FAutoConsoleCommand GNoolithLevels(
 
 static FAutoConsoleCommand GNoolithTest(
 	TEXT("noolith.Test"),
-	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=1."),
+	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=1."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&NoolithTestRunner::Test));
 
 #endif // WITH_EDITOR

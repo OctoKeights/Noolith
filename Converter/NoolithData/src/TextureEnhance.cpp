@@ -399,4 +399,52 @@ bool EnhanceTexture(TextureImage& image, TextureRole role, const TextureEnhanceO
     image = std::move(result);
     return true;
 }
+bool DecodeNtex(const Bytes& ntex, DecodedTexture& out, std::string* error)
+{
+    try
+    {
+        if (ntex.size() < sizeof(NtexHeader))
+            throw std::runtime_error("not an .ntex file");
+        NtexHeader h;
+        std::memcpy(&h, ntex.data(), sizeof h);
+        if (h.magic != kNtexMagic || h.version != kNtexVersion)
+            throw std::runtime_error("not an .ntex file (or another version)");
+        if (h.kind != TextureKind::Texture2D || h.mipCount == 0)
+            throw std::runtime_error("only 2D textures can be decoded");
+        const std::size_t mipTable = sizeof(NtexHeader) + std::size_t(h.mipCount) * sizeof(NtexMip);
+        if (ntex.size() < mipTable)
+            throw std::runtime_error("truncated .ntex");
+        TextureImage image;
+        image.format = h.format;
+        image.kind = h.kind;
+        image.width = h.width;
+        image.height = h.height;
+        image.mips.resize(h.mipCount);
+        std::memcpy(image.mips.data(), ntex.data() + sizeof(NtexHeader), std::size_t(h.mipCount) * sizeof(NtexMip));
+        image.data.assign(ntex.begin() + static_cast<std::ptrdiff_t>(mipTable), ntex.end());
+        const Rgba rgba = Decode(image);
+        out.width = rgba.width;
+        out.height = rgba.height;
+        out.role = h.role;
+        out.srgb = (h.flags & NtexFlagSrgb) != 0;
+        out.hasAlpha = (h.flags & NtexFlagHasAlpha) != 0;
+        out.bgra.resize(std::size_t(out.width) * out.height * 4);
+        for (std::size_t i = 0; i < std::size_t(out.width) * out.height; ++i)
+        {
+            const float* p = &rgba.px[i * 4];
+            auto q = [](float v) { return static_cast<std::uint8_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+            out.bgra[i * 4 + 0] = q(p[2]);
+            out.bgra[i * 4 + 1] = q(p[1]);
+            out.bgra[i * 4 + 2] = q(p[0]);
+            out.bgra[i * 4 + 3] = q(p[3]);
+        }
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        if (error)
+            *error = e.what();
+        return false;
+    }
+}
 } // namespace noolith

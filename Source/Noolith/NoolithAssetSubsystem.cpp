@@ -1,4 +1,6 @@
 #include "NoolithAssetSubsystem.h"
+#include "Engine/Texture2D.h"
+#include "NoolithImportedAssets.h"
 #include "NoolithCharacter.h"
 #include "Noolith.h"
 #include "NoolithDebugHUD.h"
@@ -26,6 +28,11 @@
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+
+static TAutoConsoleVariable<int32> CVarNoolithImportedTextures(
+	TEXT("noolith.ImportedTextures"),
+	1,
+	TEXT("Use textures imported in the editor with noolith.ImportTextures when they exist (they stream; 0 = always load .ntex files)."));
 
 static TAutoConsoleVariable<FString> CVarNoolithDataRoot(
 	TEXT("noolith.DataRoot"),
@@ -177,13 +184,63 @@ UTexture* UNoolithAssetSubsystem::TryLoadTexture(const FString& GamePath, FStrin
 		return *Cached;
 	}
 
+	// Imported in the editor (noolith.ImportTextures): a real texture asset, streamed by Unreal.
+	if (CVarNoolithImportedTextures.GetValueOnGameThread() != 0)
+	{
+		FString Game;
+		if (IConsoleVariable* GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game")))
+		{
+			Game = GameVar->GetString();
+		}
+		const FString Package = NoolithImportedAssets::TexturePackage(Game, Key);
+		if (FPackageName::DoesPackageExist(Package))
+		{
+			if (UTexture* Imported = LoadObject<UTexture>(nullptr, *NoolithImportedAssets::ObjectPath(Package)))
+			{
+				TextureCache.Add(Key, Imported);
+				UsedTextures.FindOrAdd(GetGameDataDir()).Add(Key);
+				return Imported;
+			}
+		}
+	}
+
 	const FString File = FPaths::Combine(GetGameDataDir(), Key + TEXT(".ntex"));
 	UTexture* Texture = FNoolithTextureLoader::LoadFromFile(File, OutError, this);
 	if (Texture)
 	{
 		TextureCache.Add(Key, Texture);
+		if (Texture->IsA<UTexture2D>())
+		{
+			UsedTextures.FindOrAdd(GetGameDataDir()).Add(Key);
+		}
 	}
 	return Texture;
+}
+
+void UNoolithAssetSubsystem::SaveUsedTextures()
+{
+	for (const TPair<FString, TSet<FString>>& Pair : UsedTextures)
+	{
+		// Merge with what earlier sessions recorded.
+		const FString File = FPaths::Combine(Pair.Key, TEXT("textures_used.txt"));
+		TArray<FString> Lines;
+		FFileHelper::LoadFileToStringArray(Lines, *File);
+		TSet<FString> All(Lines);
+		const int32 Before = All.Num();
+		All.Append(Pair.Value);
+		if (All.Num() != Before)
+		{
+			TArray<FString> Sorted = All.Array();
+			Sorted.Sort();
+			FFileHelper::SaveStringArrayToFile(Sorted, *File);
+		}
+	}
+}
+
+void UNoolithAssetSubsystem::Deinitialize()
+{
+	SaveUsedTextures();
+	Super::Deinitialize();
 }
 
 void UNoolithAssetSubsystem::LoadTextureIndex()
