@@ -8,6 +8,8 @@
 #include "Misc/Paths.h"
 #include "TextureResource.h"
 
+#include "NoolithData/TextureEnhance.h"
+
 static TAutoConsoleVariable<int32> CVarNoolithTextureMaxSize(
 	TEXT("noolith.TextureMaxSize"),
 	0,
@@ -184,10 +186,65 @@ UTexture* FNoolithTextureLoader::LoadFromMemory(const uint8* Data, int64 Size, c
 	}
 	UObject* const OuterObject = Outer ? Outer : GetTransientPackage();
 
+	// Textures the game ships without mips (the terrain's base colour and mask, level LODs, ...)
+	// shimmer and alias badly at a distance without them: decode and build the mip chain here.
+	TArray<TArray<uint8>> Generated;
+	if (!bCube && Header.MipCount == 1 && FMath::Min(Header.Width, Header.Height) >= 64)
+	{
+		noolith::DecodedTexture Decoded;
+		if (noolith::DecodeNtex(noolith::Bytes(Data, Data + Size), Decoded, nullptr))
+		{
+			uint32 W = Decoded.width, H = Decoded.height;
+			Generated.Emplace(Decoded.bgra.data(), static_cast<int32>(Decoded.bgra.size()));
+			const bool bLinearAverage = (Header.Flags & FlagSrgb) != 0;
+			float ToLinear[256];
+			for (int32 I = 0; I < 256; ++I)
+			{
+				ToLinear[I] = bLinearAverage ? FMath::Pow(I / 255.0f, 2.2f) : I / 255.0f;
+			}
+			while (W > 1 || H > 1)
+			{
+				const uint32 NW = FMath::Max(1u, W / 2), NH = FMath::Max(1u, H / 2);
+				const TArray<uint8>& Prev = Generated.Last();
+				TArray<uint8> Next;
+				Next.SetNumUninitialized(NW * NH * 4);
+				for (uint32 Y = 0; Y < NH; ++Y)
+				{
+					for (uint32 X = 0; X < NW; ++X)
+					{
+						for (int32 C = 0; C < 4; ++C)
+						{
+							float Sum = 0.0f;
+							for (uint32 DY = 0; DY < 2; ++DY)
+							{
+								for (uint32 DX = 0; DX < 2; ++DX)
+								{
+									const uint32 SX = FMath::Min(X * 2 + DX, W - 1), SY = FMath::Min(Y * 2 + DY, H - 1);
+									const uint8 V = Prev[(SY * W + SX) * 4 + C];
+									// colour averaged in linear light (alpha and data textures as they are)
+									Sum += C < 3 ? ToLinear[V] : V / 255.0f;
+								}
+							}
+							float Avg = Sum * 0.25f;
+							if (bLinearAverage && C < 3)
+							{
+								Avg = FMath::Pow(Avg, 1.0f / 2.2f);
+							}
+							Next[(Y * NW + X) * 4 + C] = static_cast<uint8>(FMath::Clamp(Avg, 0.0f, 1.0f) * 255.0f + 0.5f);
+						}
+					}
+				}
+				Generated.Add(MoveTemp(Next));
+				W = NW;
+				H = NH;
+			}
+		}
+	}
+
 	FTexturePlatformData* PlatformData = new FTexturePlatformData();
 	PlatformData->SizeX = Header.Width;
 	PlatformData->SizeY = Header.Height;
-	PlatformData->PixelFormat = PixelFormat;
+	PlatformData->PixelFormat = Generated.Num() > 0 ? PF_B8G8R8A8 : PixelFormat;
 	// Cube maps: 6 slices, each mip holding the six faces back to back (+X, -X, +Y, -Y, +Z, -Z, as
 	// in DDS and in Unreal), which is how the converter writes them.
 	PlatformData->SetNumSlices(bCube ? 6 : 1);
@@ -209,7 +266,30 @@ UTexture* FNoolithTextureLoader::LoadFromMemory(const uint8* Data, int64 Size, c
 	}
 	PlatformData->SizeX = Mips[FirstMip].Width;
 	PlatformData->SizeY = Mips[FirstMip].Height;
-	for (uint32 MipIndex = FirstMip; MipIndex < Header.MipCount; ++MipIndex)
+	if (Generated.Num() > 0)
+	{
+		uint32 W = Header.Width, H = Header.Height;
+		int32 Skip = 0;
+		while (MaxSize > 0 && Skip + 1 < Generated.Num() && FMath::Max(W, H) > static_cast<uint32>(MaxSize))
+		{
+			W = FMath::Max(1u, W / 2);
+			H = FMath::Max(1u, H / 2);
+			++Skip;
+		}
+		PlatformData->SizeX = W;
+		PlatformData->SizeY = H;
+		for (int32 MipIndex = Skip; MipIndex < Generated.Num(); ++MipIndex)
+		{
+			FTexture2DMipMap* Dest = new FTexture2DMipMap(W, H, 1);
+			PlatformData->Mips.Add(Dest);
+			Dest->BulkData.Lock(LOCK_READ_WRITE);
+			FMemory::Memcpy(Dest->BulkData.Realloc(Generated[MipIndex].Num()), Generated[MipIndex].GetData(), Generated[MipIndex].Num());
+			Dest->BulkData.Unlock();
+			W = FMath::Max(1u, W / 2);
+			H = FMath::Max(1u, H / 2);
+		}
+	}
+	for (uint32 MipIndex = FirstMip; Generated.Num() == 0 && MipIndex < Header.MipCount; ++MipIndex)
 	{
 		const FMip& Mip = Mips[MipIndex];
 		FTexture2DMipMap* Dest = new FTexture2DMipMap(Mip.Width, Mip.Height, 1);
