@@ -523,6 +523,80 @@ namespace NoolithMaterialBuilder
 	}
 
 	/**
+	 * M_NoolithWater: X-Ray's "effects\water" surfaces. Translucent with per-pixel lighting so the sky and
+	 * sun reflect off it, a slowly drifting texture and small moving ripples.
+	 * Parameters: Base, Opacity (0.6), Flow (0.01), Ripples (1).
+	 */
+	static void CreateWaterMaterial(UTexture2D* DefaultColor)
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(TEXT("M_NoolithWater"), bCreated);
+		Material->BlendMode = BLEND_Translucent;
+		Material->TranslucencyLightingMode = TLM_SurfacePerPixelLighting;
+		Material->bUsedWithStaticLighting = true;
+		Material->bUsedWithInstancedStaticMeshes = true;
+		auto* UV = Add<UMaterialExpressionTextureCoordinate>(Material, -1300, -200);
+		auto* Time = Add<UMaterialExpressionTime>(Material, -1300, -50);
+		auto* Flow = AddScalar(Material, TEXT("Flow"), 0.01f, -1300, 50);
+		auto* Drift = AddCustom(Material, TEXT("WaterDrift"), CMOT_Float2, TEXT("return UV + T * float2(Flow, Flow * 0.7);"),
+			{{TEXT("UV"), UV, 0}, {TEXT("T"), Time, 0}, {TEXT("Flow"), Flow, 0}}, -1050, -100);
+		auto* Base = AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -800, -200);
+		Base->Coordinates.Connect(0, Drift);
+		auto* World = Add<UMaterialExpressionWorldPosition>(Material, -1300, 300);
+		auto* Ripples = AddScalar(Material, TEXT("Ripples"), 1.0f, -1300, 400);
+		auto* Normal = AddCustom(Material, TEXT("WaterRipples"), CMOT_Float3,
+			TEXT("float2 p = WP.xy * 0.02;\n"
+				 "float a = 0.06 * Ripples;\n"
+				 "float3 n = float3(sin(p.x * 1.3 + T * 1.1) * a + sin(p.y * 2.1 + T * 1.7) * a * 0.6,\n"
+				 "                  cos(p.y * 1.1 + T * 0.9) * a + cos(p.x * 1.9 + T * 1.3) * a * 0.6, 1);\n"
+				 "return normalize(n);"),
+			{{TEXT("WP"), World, 0}, {TEXT("T"), Time, 0}, {TEXT("Ripples"), Ripples, 0}}, -800, 300);
+		auto* Opacity = AddScalar(Material, TEXT("Opacity"), 0.6f, -800, 550);
+		auto* Fresnel = Add<UMaterialExpressionFresnel>(Material, -800, 650);
+		auto* Alpha = AddCustom(Material, TEXT("WaterOpacity"), CMOT_Float1, TEXT("return saturate(Opacity * lerp(0.6, 1.0, A) + F * 0.35);"),
+			{{TEXT("Opacity"), Opacity, 0}, {TEXT("A"), Base, OutA}, {TEXT("F"), Fresnel, 0}}, -500, 600);
+		auto* Tint = AddCustom(Material, TEXT("WaterColour"), CMOT_Float3, TEXT("return C * 0.55;"), {{TEXT("C"), Base, OutRGB}}, -500, -200);
+		auto* Rough = AddScalar(Material, TEXT("Roughness"), 0.04f, -500, 100);
+		auto* Spec = AddScalar(Material, TEXT("Specular"), 1.0f, -500, 200);
+		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
+		Data->BaseColor.Connect(0, Tint);
+		Data->Normal.Connect(0, Normal);
+		Data->Roughness.Connect(0, Rough);
+		Data->Specular.Connect(0, Spec);
+		Data->Opacity.Connect(0, Alpha);
+		FinishMaterial(Material, bCreated);
+	}
+
+	/**
+	 * M_NoolithGlass: windows, bottles, lenses. Translucent with per-pixel lighting (sharp reflections),
+	 * the texture's alpha as coverage. Parameters: Base, GlassOpacity (1 = as the texture).
+	 */
+	static void CreateGlassMaterial(UTexture2D* DefaultColor)
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(TEXT("M_NoolithGlass"), bCreated);
+		Material->BlendMode = BLEND_Translucent;
+		Material->TwoSided = true;
+		Material->TranslucencyLightingMode = TLM_SurfacePerPixelLighting;
+		Material->bUsedWithStaticLighting = true;
+		Material->bUsedWithInstancedStaticMeshes = true;
+		Material->bUsedWithSkeletalMesh = true;
+		auto* Base = AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -800, -200);
+		auto* Scale = AddScalar(Material, TEXT("GlassOpacity"), 1.0f, -800, 200);
+		auto* Fresnel = Add<UMaterialExpressionFresnel>(Material, -800, 300);
+		auto* Alpha = AddCustom(Material, TEXT("GlassOpacity"), CMOT_Float1, TEXT("return saturate(clamp(A, 0.08, 0.92) * S + F * 0.25);"),
+			{{TEXT("A"), Base, OutA}, {TEXT("S"), Scale, 0}, {TEXT("F"), Fresnel, 0}}, -500, 250);
+		auto* Rough = AddScalar(Material, TEXT("Roughness"), 0.05f, -500, 50);
+		auto* Spec = AddScalar(Material, TEXT("Specular"), 1.0f, -500, 120);
+		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
+		Data->BaseColor.Connect(OutRGB, Base);
+		Data->Roughness.Connect(0, Rough);
+		Data->Specular.Connect(0, Spec);
+		Data->Opacity.Connect(0, Alpha);
+		FinishMaterial(Material, bCreated);
+	}
+
+	/**
 	 * M_NoolithParticle (alpha blended) and M_NoolithParticleAdd (additive): X-Ray particle sprites.
 	 * Unlit, two-sided; colour = texture x vertex colour (the particle's colour and alpha).
 	 * Parameters: Base; on the additive one UseAlpha (0 = "particles\add", 1 = "particles\alpha_add").
@@ -567,6 +641,8 @@ namespace NoolithMaterialBuilder
 		CreateSkyMaterial(CreateDefaultCube(TEXT("T_NoolithDefaultSky"), FColor(128, 128, 128, 255)));
 		CreateTerrainMaterial(DefaultColor, DefaultMask);
 		CreateGrassMaterial(DefaultColor);
+		CreateWaterMaterial(DefaultColor);
+		CreateGlassMaterial(DefaultColor);
 		CreateParticleMaterial(DefaultColor, false);
 		CreateParticleMaterial(DefaultColor, true);
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));

@@ -421,6 +421,22 @@ UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMateri
 	}
 
 	UMaterialInterface* Base = GetBaseMaterial(Material.Blend);
+	// Water and glass get their own materials (reflective, see-through), when they've been created.
+	if (Material.Blend == 2)
+	{
+		const FString Shader = Material.Shader.ToLower();
+		const FString Texture = Material.Textures.ToLower();
+		const bool bWater = Shader.Contains(TEXT("water")) || Texture.StartsWith(TEXT("textures/water/"));
+		const bool bGlass = !bWater && (Shader.Contains(TEXT("glass")) || Shader.Contains(TEXT("window")) || Texture.Contains(TEXT("glass")) || Shader.Contains(TEXT("lens")));
+		if (bWater || bGlass)
+		{
+			const TCHAR* Path = bWater ? TEXT("/Game/Noolith/Materials/M_NoolithWater.M_NoolithWater") : TEXT("/Game/Noolith/Materials/M_NoolithGlass.M_NoolithGlass");
+			if (UMaterialInterface* Special = LoadObject<UMaterialInterface>(nullptr, Path, nullptr, LOAD_NoWarn | LOAD_Quiet))
+			{
+				Base = Special;
+			}
+		}
+	}
 	UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(Base, this);
 
 	TArray<FString> Textures;
