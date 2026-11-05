@@ -5,6 +5,10 @@
 #include "NoolithLevelActor.generated.h"
 
 class UHierarchicalInstancedStaticMeshComponent;
+class UInstancedStaticMeshComponent;
+class UBoxComponent;
+class UNoolithGrassComponent;
+class ANoolithParticles;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 class ANoolithLamp;
@@ -15,7 +19,10 @@ class FJsonValue;
 
 /**
  * A converted X-Ray level built at runtime from ConvertedData/<game>/levels/<name>/level.json:
- * static geometry per grid cell, instanced trees, invisible collision and the level's static lights.
+ * static geometry per grid cell, instanced trees, invisible collision and the level's static lights,
+ * plus, from the level's own files: props and the player start (level.spawn), grass
+ * (level.details, UNoolithGrassComponent), static particle effects (level.ps_static) and the
+ * surface materials and sounds (UNoolithSurfaceSubsystem, UNoolithSoundSubsystem).
  */
 UCLASS()
 class NOOLITH_API ANoolithLevelActor : public AActor
@@ -57,6 +64,14 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Noolith")
 	FBox GetLevelBounds() const { return LevelBounds; }
 
+	/** Where the game starts the player on this level (the "actor" in level.spawn). */
+	bool GetPlayerStart(FVector& OutLocation, float& OutYaw) const
+	{
+		OutLocation = PlayerStart;
+		OutYaw = PlayerStartYaw;
+		return bHasPlayerStart;
+	}
+
 private:
 	UPROPERTY(VisibleAnywhere, Category = "Noolith")
 	TObjectPtr<USceneComponent> Root;
@@ -73,6 +88,18 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ANoolithLamp>> Lamps;
 
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UInstancedStaticMeshComponent>> PropComponents;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UBoxComponent>> PropColliders;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UNoolithGrassComponent> Grass;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ANoolithParticles>> Particles;
+
 	/** A level mesh: the editor-imported (Nanite) asset if there is one, else built at runtime. */
 	UStaticMesh* LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError);
 	UStaticMesh* LoadImportedMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials);
@@ -83,16 +110,32 @@ private:
 	void AddCollision(const FString& File);
 	void AddLights(const TArray<TSharedPtr<FJsonValue>>& LightValues);
 
+	/** A placed prop type: one model, all its instances. */
+	struct FPropGroup
+	{
+		FString Mesh; // relative to the game data folder, without .nmesh
+		TArray<FTransform> Instances;
+	};
+	/** Reads level.spawn: the player start and the props, grouped by model. */
+	TArray<FPropGroup> ReadSpawn();
+	void AddProps(const FPropGroup& Group);
+	void AddGrass();
+	void AddParticles();
+
 	FString LevelName;
 	FString LevelDir;
 	FBox LevelBounds = FBox(ForceInit);
 	bool bBuilding = false;
+	FVector PlayerStart = FVector::ZeroVector;
+	float PlayerStartYaw = 0.0f;
+	bool bHasPlayerStart = false;
 
 	// Totals for the summary
 	int32 Triangles = 0;
 	int32 TreeInstances = 0;
 	int32 CollisionTriangles = 0;
 	int32 Lights = 0;
+	int32 Props = 0;
 	int32 Failed = 0;
 	int32 ImportedMeshes = 0;
 };

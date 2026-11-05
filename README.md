@@ -38,11 +38,35 @@ In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint. `no
 (Space/E up, Ctrl/Q down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches
 level or goes back to the main menu (Shift+F1 frees the mouse in the editor).
 
-Sound: the games' sounds play through Unreal's audio engine: the level's own sounds (frogs, wind in houses, ...)
-and the weather's ambient sounds, which change with the time of day. `noolith.SoundVolume`, `noolith.AmbientVolume`,
-`noolith.PlaySound <path>`.
+You start where the game starts you on that level (its `level.spawn`), among the level's props: boxes, barrels,
+furniture, stash items, lamps and doors (`noolith.LevelProps 0` leaves them out). People and monsters aren't placed
+yet (they need skeletal animation).
 
-Video memory: `noolith.TextureMaxSize 2048` loads large textures from a smaller mip.
+Sound: the games' sounds play through Unreal's audio engine:
+
+- the level's own sounds (frogs, wind in houses, ...) and the weather's ambient sounds, which change with the time of day;
+- footsteps that sound like the ground underfoot (the game's material pairs from `gamemtl.xr`: earth, gravel, wood,
+  metal, water, ...), louder when running, softer crouched, and a landing sound after a jump;
+- reverb from the games' sound environments (`senvironment.xr`): from the level's `level.snd_env` where it has one,
+  else judged from the space around you (room, house, hall, corridor, yard). `noolith.SoundEnv` shows the current
+  one and the surface underfoot.
+
+`noolith.SoundVolume`, `noolith.AmbientVolume`, `noolith.FootstepVolume`, `noolith.Reverb` (0 off, 1 as the game, up to 2),
+`noolith.ReverbOutdoor <preset>` (empty = no reverb on open ground, as X-Ray), `noolith.PlaySound <path>`.
+
+Grass and detail objects come from `level.details`, placed as the game places them, around you out to
+`noolith.GrassDistance` (60 m); `noolith.GrassDensity` (0.3, the game's spacing), `noolith.Grass 0`, `noolith.GrassShadows 1`.
+
+Particle effects: the level's static effects (`level.ps_static`: fires, anomaly glows, ...) run the game's own
+particle actions from `particles.xr`. `noolith.PlayParticles <name>` plays any effect or group in front of you,
+e.g. `noolith.PlayParticles explosions\gas_light`; `noolith.Particles 0`, `noolith.ParticleDistance`. Heat-haze
+(distortion) effects aren't drawn yet.
+
+Water and glass use their own materials (reflective, see-through; water ripples and drifts).
+
+Textures: `noolith.ImportTextures` (editor) imports the textures you've seen in play as Unreal texture assets, which
+stream (only the detail the camera needs is in memory); `noolith.Test` does this for you on the next run. Until
+then textures load whole; `noolith.TextureMaxSize 2048` loads large ones from a smaller mip.
 
 ## Trying converted data
 
@@ -55,7 +79,7 @@ converts the game, creates the base materials, imports the level with Nanite, cr
 test map, and loads the level with the test models. Steps that are already done are skipped, so
 afterwards it just starts Play.
 
-Options: `noolith.Test [game] [level] [nanite=0|1] [reconvert] [reimport] [noplay]`, e.g. `noolith.Test cop_original zaton nanite=0`
+Options: `noolith.Test [game] [level] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay]`, e.g. `noolith.Test cop_original zaton nanite=0`
 to compare with runtime-built meshes. Default: `cop_original zaton nanite=1`.
 
 ### Day/night cycle and weather
@@ -68,7 +92,8 @@ Clear Sky) or X-Ray's dynamic sun path (Call of Pripyat). All three games' weath
 - `noolith.Time` shows the time, `noolith.Time 21:30` sets it
 - `noolith.TimeFactor 600` speeds the clock up (`-1` = the game's speed, `0` = stopped)
 - `noolith.Weather` lists the game's weathers; `noolith.Weather rain` (Shadow of Chernobyl, Clear Sky) or `noolith.Weather default_cloudy` (Call of Pripyat) switches
-- The sky is the game's own: its cube maps on a sky dome, blended between the hours as in X-Ray (`noolith.GameSky 0` for Unreal's sky atmosphere, `noolith.SkyDomeIntensity` for brightness)
+- The sky is the game's own: its cube maps on a sky dome, blended between the hours as in X-Ray (`noolith.GameSky 0` for Unreal's sky atmosphere, `noolith.SkyDomeIntensity` for brightness), with the game's moving cloud layer (`noolith.Clouds 0` hides it)
+- Weather changes blend over gradually; in Call of Pripyat the weather also changes by itself every game hour (clear, cloudy, rain, thunder, by the game's own chances); `noolith.DynamicWeather 0` keeps the current one
 - Mixing in Unreal's look: `noolith.SkyAtmosphere 1` keeps Unreal's atmosphere (distance haze, sky light) with the game's sky, `noolith.SkyFog 1` lets the fog cover the sky, `noolith.WeatherFog 0` leaves the fog at the map's own Unreal settings
 - Tuning: `noolith.SunIntensity`, `noolith.SkyIntensity`, `noolith.FogScale`, `noolith.LampIntensity`; `noolith.Environment 0` turns it off
 - Terrain: drawn like X-Ray's terrain shader (base colour x four detail textures blended by the terrain mask); `noolith.TerrainDetailScale` sets how finely the details repeat
@@ -112,3 +137,15 @@ Runtime-built level meshes can't use Nanite (only the editor can build Nanite da
    - `noolith.ShowTexture wood/wood_board1`
 
 The converter library lives in `Converter/NoolithData` and is compiled into the game as the `NoolithData` module (`Source/NoolithData`). The same code can also be built as a command-line tool (see `Converter/README.md`), but that's optional.
+
+## Packaging a game build
+
+`noolith.Test` (or `noolith.SetupPackaging`) sets Project Settings > Packaging: always cook `/Game/Noolith` (the
+base materials and maps are loaded by name) and the menu and level maps, never cook `/Game/Converted` (assets made
+from your game data must not ship). Then use Platforms > Windows > Package Project in the editor.
+
+A packaged game converts the player's games from its own main menu (Install games) into its own folder's
+`ConvertedData` if that exists, else `%LOCALAPPDATA%\Noolith\ConvertedData`, and builds levels at runtime from it
+(no Nanite: Nanite meshes are made by the editor import). To try it with data you've already converted, copy your
+`ConvertedData` folder into the packaged game's `Noolith` folder (`Windows\Noolith\ConvertedData`).
+

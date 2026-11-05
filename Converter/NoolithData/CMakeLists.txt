@@ -4,11 +4,16 @@ add_library(NoolithData STATIC
     include/NoolithData/Chunks.h
     include/NoolithData/Compression.h
     include/NoolithData/Conversion.h
+    include/NoolithData/Details.h
+    include/NoolithData/GameMaterials.h
     include/NoolithData/GameInstall.h
     include/NoolithData/Level.h
+    include/NoolithData/LevelSpawn.h
     include/NoolithData/Mesh.h
     include/NoolithData/Ogf.h
+    include/NoolithData/Particles.h
     include/NoolithData/Sound.h
+    include/NoolithData/SoundEnvironment.h
     include/NoolithData/Text.h
     include/NoolithData/Texture.h
     include/NoolithData/TextureConversion.h
@@ -18,13 +23,18 @@ add_library(NoolithData STATIC
     src/Archive.cpp
     src/Conversion.cpp
     src/Crc32.cpp
+    src/Details.cpp
+    src/GameMaterials.cpp
     src/GameInstall.cpp
     src/Level.cpp
+    src/LevelSpawn.cpp
     src/LzHuf.cpp
     src/Lzo1x.cpp
     src/Mesh.cpp
     src/Ogf.cpp
+    src/Particles.cpp
     src/Sound.cpp
+    src/SoundEnvironment.cpp
     src/Text.cpp
     src/Texture.cpp
     src/TextureConversion.cpp

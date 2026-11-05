@@ -3,11 +3,30 @@
 #include "CoreMinimal.h"
 #include "NoolithEnvironment.h"
 #include "Subsystems/WorldSubsystem.h"
+
+#include <memory>
+
 #include "NoolithSound.generated.h"
 
 class UAudioComponent;
+class UReverbEffect;
 class USoundAttenuation;
 class USoundWaveProcedural;
+
+namespace noolith
+{
+class SoundEnvironmentLibrary;
+class SoundEnvironmentGeometry;
+}
+
+/** Kinds of footstep, as the X-Ray actor makes them. */
+enum class ENoolithStep : uint8
+{
+	Walk,
+	Run,    // X-Ray plays the material pair's "breaking" sounds for running, when it has them
+	Crouch,
+	Land,   // after a jump or fall
+};
 
 /** A decoded game sound (16-bit PCM) with X-Ray's 3D parameters from the .ogg file. */
 struct FNoolithSoundData
@@ -34,7 +53,13 @@ struct FNoolithSoundData
  *    pause times; CLevelSoundManager), loaded with the level;
  *  - the weather's ambient sound channels (random sounds around the listener, CEnvAmbient), which
  *    change with the hour's "ambient" set.
- * Console: noolith.SoundVolume, noolith.AmbientVolume, noolith.PlaySound <path>.
+ *  - footsteps: the sounds of the material pair (creatures\\actor, the surface's game material)
+ *    from gamemtl.xr, the surface found by UNoolithSurfaceSubsystem;
+ *  - reverb: the listener's sound environment (senvironment.xr EAX presets) as an Unreal reverb
+ *    effect, chosen like X-Ray from level.snd_env where the level has one, else from the space
+ *    around the listener (traces: a small room, a house, a hall, a corridor, a yard, open ground).
+ * Console: noolith.SoundVolume, noolith.AmbientVolume, noolith.FootstepVolume, noolith.Reverb,
+ * noolith.PlaySound <path>, noolith.SoundEnv (shows the current environment).
  */
 UCLASS()
 class NOOLITH_API UNoolithSoundSubsystem : public UTickableWorldSubsystem
@@ -60,6 +85,15 @@ public:
 	/** Decoded sound, cached; nullptr if it can't be read. */
 	TSharedPtr<const FNoolithSoundData> LoadSound(const FString& GamePath);
 
+	/**
+	 * Plays a footstep for a foot at Foot (cm) on whatever surface is under it. Returns the surface's
+	 * game material name ("materials\\earth"), empty if there's no level surface below.
+	 */
+	FString PlayFootstep(const FVector& Foot, ENoolithStep Kind, float Volume = 1.0f);
+
+	/** Name of the sound environment applied now ("room", "yard", ...; empty = none). */
+	FString GetCurrentEnvironment() const { return CurrentEnvName; }
+
 private:
 	struct FStaticSound
 	{
@@ -83,6 +117,26 @@ private:
 	USoundAttenuation* GetAttenuation(float MinDistance, float MaxDistance);
 	void UpdateStaticSounds(double Now, float GameTimeMs);
 	void UpdateAmbient(double Now);
+	void UpdateReverb(double Now);
+	void LoadEnvironments();
+	/** Environment by looking at the space around the listener (no level.snd_env). */
+	FString GuessEnvironment(const FVector& Listener) const;
+	UReverbEffect* GetReverb(int32 Preset);
+
+	UPROPERTY(Transient)
+	TMap<int32, TObjectPtr<UReverbEffect>> ReverbEffects;
+
+	std::shared_ptr<noolith::SoundEnvironmentLibrary> Environments;
+	std::shared_ptr<noolith::SoundEnvironmentGeometry> EnvironmentGeometry;
+	FString EnvironmentsFile;
+	FString CurrentEnvName;
+	int32 CurrentEnv = INDEX_NONE;
+	double NextReverbTime = 0.0;
+	float AppliedReverbStrength = -1.0f;
+	FVector LastReverbListener = FVector(1e30);
+
+	int32 LastStepSound = INDEX_NONE;
+	int32 LastStepMaterial = INDEX_NONE;
 
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USoundAttenuation>> Attenuations;

@@ -26,6 +26,23 @@ namespace NoolithImportedAssets
 		return FString::Printf(TEXT("/Game/Converted/%s/levels/%s/%s"), *Game.ToLower(), *Level.ToLower(), *Name);
 	}
 
+	/**
+	 * "/Game/Converted/cop_original/textures/wood/wood_board1" for texture key "textures/wood/wood_board1"
+	 * (noolith.ImportTextures: imported textures stream like any Unreal texture asset).
+	 */
+	inline FString TexturePackage(const FString& Game, const FString& TextureKey)
+	{
+		FString Path = TextureKey.ToLower();
+		for (TCHAR& Ch : Path)
+		{
+			if (!FChar::IsAlnum(Ch) && Ch != TEXT('_') && Ch != TEXT('/'))
+			{
+				Ch = TEXT('_');
+			}
+		}
+		return FString::Printf(TEXT("/Game/Converted/%s/%s"), *Game.ToLower(), *Path);
+	}
+
 	/** Object path for LoadObject: "<package>.<name>". */
 	inline FString ObjectPath(const FString& PackageName)
 	{

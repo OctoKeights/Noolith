@@ -1,5 +1,6 @@
 #include "NoolithCharacter.h"
 #include "Noolith.h"
+#include "NoolithSound.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -74,6 +75,61 @@ void ANoolithCharacter::Tick(float DeltaSeconds)
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->MaxWalkSpeed = (bSprinting ? SprintSpeed : WalkSpeed) * Speed;
 	Move->MaxFlySpeed = (bSprinting ? FlySprintSpeed : FlySpeed) * Speed;
+	UpdateFootsteps(DeltaSeconds);
+}
+
+FVector ANoolithCharacter::FootLocation() const
+{
+	return GetActorLocation() - FVector(0.0f, 0.0f, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+}
+
+void ANoolithCharacter::UpdateFootsteps(float DeltaSeconds)
+{
+	const UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (bFlying || bWaitingForLevel || !Move->IsMovingOnGround())
+	{
+		StepDistance = 0.0f;
+		if (Move->IsFalling())
+		{
+			FallStartZ = FMath::Max(FallStartZ, static_cast<float>(GetActorLocation().Z));
+		}
+		return;
+	}
+	FallStartZ = static_cast<float>(GetActorLocation().Z);
+	const float Speed = static_cast<float>(GetVelocity().Size2D());
+	if (Speed < 30.0f)
+	{
+		StepDistance = 0.0f;
+		return;
+	}
+	// One footstep per stride length: about two steps a second walking, three running.
+	const bool bRun = bSprinting && Speed > WalkSpeed * 1.2f;
+	const bool bCrouched = bIsCrouched;
+	const float Stride = bCrouched ? 90.0f : bRun ? 170.0f : 150.0f;
+	StepDistance += Speed * DeltaSeconds;
+	if (StepDistance < Stride)
+	{
+		return;
+	}
+	StepDistance -= Stride;
+	if (UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(GetWorld()))
+	{
+		Sound->PlayFootstep(FootLocation(), bCrouched ? ENoolithStep::Crouch : bRun ? ENoolithStep::Run : ENoolithStep::Walk);
+	}
+}
+
+void ANoolithCharacter::Landed(const FHitResult& Hit)
+{
+	Super::Landed(Hit);
+	const float Drop = FallStartZ - static_cast<float>(GetActorLocation().Z);
+	if (!bFlying && Drop > 40.0f)
+	{
+		if (UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(GetWorld()))
+		{
+			Sound->PlayFootstep(FootLocation(), ENoolithStep::Land, FMath::Clamp(Drop / 150.0f, 0.5f, 1.5f));
+		}
+	}
+	StepDistance = 0.0f;
 }
 
 void ANoolithCharacter::SetupPlayerInputComponent(UInputComponent* Input)
@@ -251,6 +307,32 @@ void ANoolithCharacter::PlaceInLevel(const FBox& Bounds)
 	if (!bFound)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("Noolith: no ground found to stand on; flying (noolith.Fly 0 to walk)."));
+	}
+}
+
+void ANoolithCharacter::PlaceAt(const FVector& Location, float Yaw)
+{
+	UWorld* World = GetWorld();
+	// The spawn point is on the ground; find the floor just under it so the capsule stands on it.
+	FVector Spot = Location + FVector(0.0f, 0.0f, CapsuleHalfHeight + 10.0f);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(NoolithPlaceAt), false, this);
+	FHitResult Hit;
+	bool bFound = false;
+	if (World && World->LineTraceSingleByChannel(Hit, Location + FVector(0.0f, 0.0f, 150.0f), Location - FVector(0.0f, 0.0f, 500.0f), ECC_Visibility, Params))
+	{
+		Spot = Hit.ImpactPoint + FVector(0.0f, 0.0f, CapsuleHalfHeight + 5.0f);
+		bFound = true;
+	}
+	SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
+	if (AController* C = GetController())
+	{
+		C->SetControlRotation(FRotator(0.0f, Yaw, 0.0f));
+	}
+	bWaitingForLevel = !bFound;
+	ApplyMovementMode();
+	if (!bFound)
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: no ground under the level's start point; flying (noolith.Fly 0 to walk)."));
 	}
 }
 

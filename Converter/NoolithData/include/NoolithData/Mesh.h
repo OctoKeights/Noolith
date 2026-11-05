@@ -18,6 +18,7 @@
 //   strings: u16 byte length + UTF-8 bytes
 
 #include "NoolithData/Compression.h"
+#include "NoolithData/Export.h"
 
 #include <array>
 #include <cstdint>
@@ -142,12 +143,12 @@ struct Mesh
 };
 
 // Computes per-vertex tangents from positions, normals and uv0 (for data without tangents).
-void ComputeTangents(Mesh& mesh);
+NOOLITH_DATA_API void ComputeTangents(Mesh& mesh);
 
 // Bounding box of all vertices.
-void ComputeBounds(const Mesh& mesh, float outMin[3], float outMax[3]);
+NOOLITH_DATA_API void ComputeBounds(const Mesh& mesh, float outMin[3], float outMax[3]);
 
-Bytes WriteNmesh(const Mesh& mesh);
+NOOLITH_DATA_API Bytes WriteNmesh(const Mesh& mesh);
 
 // Binary glTF 2.0 (.glb) for inspection in Blender or an image viewer. Geometry, uv0 and
 // one material per texture name; no textures embedded, no skinning. Converts Unreal space back

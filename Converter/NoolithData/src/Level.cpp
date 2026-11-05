@@ -570,6 +570,7 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
         {
             Mesh mesh;
             std::unordered_map<std::uint32_t, std::uint32_t> remap;
+            std::map<std::uint32_t, std::vector<std::uint32_t>> byMaterial; // game material index -> indices
         };
         std::map<std::pair<int, int>, CellBuild> collisionCells;
         for (std::uint32_t f = 0; f < fcount; ++f)
@@ -594,16 +595,25 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
                     vx.tangent[0] = vx.tangent[3] = 1.0f;
                     cell.mesh.vertices.push_back(vx);
                 }
-                cell.mesh.indices.push_back(it->second);
+                // CDB::TRI: material:14 (index into gamemtl.xr), suppress_shadows:1, suppress_wm:1, sector:16
+                cell.byMaterial[tri[3] & 0x3FFFu].push_back(it->second);
             }
         }
+        // One section per game material ("gamemtl:<index>"), so footsteps and detail placement can
+        // tell what a triangle is made of.
         for (auto& [xy, cell] : collisionCells)
         {
             cell.mesh.flags = NmeshFlagCollisionOnly;
-            cell.mesh.sections.push_back({0, static_cast<std::uint32_t>(cell.mesh.indices.size()), 0});
-            MeshMaterial m;
-            m.shader = "collision";
-            cell.mesh.materials.push_back(m);
+            for (auto& [mtl, indices] : cell.byMaterial)
+            {
+                MeshMaterial m;
+                m.shader = "gamemtl:" + std::to_string(mtl);
+                const std::uint32_t first = static_cast<std::uint32_t>(cell.mesh.indices.size());
+                cell.mesh.indices.insert(cell.mesh.indices.end(), indices.begin(), indices.end());
+                cell.mesh.sections.push_back({first, static_cast<std::uint32_t>(indices.size()),
+                    static_cast<std::uint32_t>(cell.mesh.materials.size())});
+                cell.mesh.materials.push_back(m);
+            }
             level.collision.push_back({xy.first, xy.second, std::move(cell.mesh)});
         }
     }

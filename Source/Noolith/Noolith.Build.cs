@@ -40,7 +40,8 @@ public class Noolith : ModuleRules
 				"MaterialEditor",
 				"AssetRegistry",
 				"LevelEditor",  // noolith.Test starts Play in the level viewport
-				"EngineSettings" // noolith.CreateMenuLevel sets the startup/default map
+				"EngineSettings", // noolith.CreateMenuLevel sets the startup/default map
+				"DeveloperToolSettings" // noolith.SetupPackaging (Project Settings > Packaging)
 			});
 		}
 

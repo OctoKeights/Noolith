@@ -70,6 +70,16 @@ static TAutoConsoleVariable<float> CVarNoolithSkyDomeIntensity(
 	1.0f,
 	TEXT("Brightness of the game's sky (multiplies the weather's sky_color)."));
 
+static TAutoConsoleVariable<int32> CVarNoolithDynamicWeather(
+	TEXT("noolith.DynamicWeather"),
+	1,
+	TEXT("Let the weather change by itself every game hour, by the game's dynamic weather chances (Call of Pripyat). 0 = keep the current weather."));
+
+static TAutoConsoleVariable<int32> CVarNoolithClouds(
+	TEXT("noolith.Clouds"),
+	1,
+	TEXT("Draw the game's moving cloud layer over its sky (0 = off)."));
+
 static TAutoConsoleVariable<float> CVarNoolithFogScale(
 	TEXT("noolith.FogScale"),
 	0.25f,
@@ -381,6 +391,26 @@ void UNoolithEnvironmentSubsystem::LoadGameSettings()
 		}
 	}
 
+	// Call of Pripyat's dynamic weather: [dynamic_default] state = chance; state "clear" is the
+	// weather file default_clear.ltx, and so on.
+	WeatherGraph.Reset();
+	{
+		const TMap<FString, TMap<FString, FString>> Graphs =
+			ReadLtx(FPaths::Combine(ConfigDir(DataDir), TEXT("environment"), TEXT("dynamic_weather_graphs.ltx")));
+		if (const TMap<FString, FString>* Graph = Graphs.Find(TEXT("dynamic_default")))
+		{
+			for (const TPair<FString, FString>& State : *Graph)
+			{
+				const FString Weather = IFileManager::Get().FileExists(*NewStyleWeatherFile(DataDir, TEXT("default_") + State.Key))
+					? TEXT("default_") + State.Key : State.Key;
+				if (IFileManager::Get().FileExists(*NewStyleWeatherFile(DataDir, Weather)))
+				{
+					WeatherGraph.Add({Weather, FCString::Atof(*State.Value)});
+				}
+			}
+		}
+	}
+
 	// The game's default weather: "default" in Shadow of Chernobyl and Clear Sky, "default_clear"
 	// in Call of Pripyat.
 	for (const TCHAR* Name : {TEXT("default"), TEXT("default_clear"), TEXT("[default]")})
@@ -420,6 +450,17 @@ namespace
 		if (const FString* Sky = S.Find(TEXT("sky_texture")))
 		{
 			Key.SkyTexture = *Sky;
+		}
+		// CEnvDescriptor::load: clouds_color = r, g, b, a[, multiplier]; rgb x 0.5 x multiplier.
+		const TArray<float> Clouds = Numbers(S.Find(TEXT("clouds_color")));
+		if (Clouds.Num() >= 4)
+		{
+			const float Multiplier = Clouds.Num() >= 5 ? Clouds[4] : 1.0f;
+			Key.CloudsColor = FLinearColor(Clouds[0] * 0.5f * Multiplier, Clouds[1] * 0.5f * Multiplier, Clouds[2] * 0.5f * Multiplier, Clouds[3]);
+		}
+		if (const FString* CloudsTexture = S.Find(TEXT("clouds_texture")))
+		{
+			Key.CloudsTexture = *CloudsTexture;
 		}
 		if (const FString* Ambient = S.Find(bOldStyle ? TEXT("env_ambient") : TEXT("ambient")))
 		{
@@ -482,6 +523,16 @@ TArray<FString> UNoolithEnvironmentSubsystem::WeatherNames() const
 
 bool UNoolithEnvironmentSubsystem::SetWeather(const FString& InName)
 {
+	return ChangeWeather(InName, false);
+}
+
+bool UNoolithEnvironmentSubsystem::BlendToWeather(const FString& InName)
+{
+	return ChangeWeather(InName, true);
+}
+
+bool UNoolithEnvironmentSubsystem::ChangeWeather(const FString& InName, bool bSmooth)
+{
 	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
 	if (!Assets)
 	{
@@ -529,6 +580,16 @@ bool UNoolithEnvironmentSubsystem::SetWeather(const FString& InName)
 		return false;
 	}
 	NewKeys.Sort([](const FNoolithWeatherKey& A, const FNoolithWeatherKey& B) { return A.Time < B.Time; });
+	// Blending: X-Ray keeps the current state and mixes towards the new weather's next hour.
+	TransitionLeft = 0.0f;
+	if (bSmooth && bHasLastApplied && Keys.Num() > 0 && Name != WeatherName)
+	{
+		TransitionFrom = LastApplied;
+		const int32 Next = NewKeys.IndexOfByPredicate([this](const FNoolithWeatherKey& K) { return K.Time > TimeOfDay; });
+		const float NextTime = Next == INDEX_NONE ? NewKeys[0].Time + DayLength : NewKeys[Next].Time;
+		TransitionTotal = FMath::Clamp(NextTime - TimeOfDay, 600.0f, 3600.0f);
+		TransitionLeft = TransitionTotal;
+	}
 	Keys = MoveTemp(NewKeys);
 	WeatherName = Name;
 	UE_LOG(LogNoolith, Display, TEXT("Noolith: weather %s (%d keys), %s"), *WeatherName, Keys.Num(), *Describe());
@@ -566,6 +627,9 @@ FNoolithWeatherKey UNoolithEnvironmentSubsystem::Evaluate(float Time) const
 	R.SkyTexture = A.SkyTexture;
 	R.SkyTextureB = B.SkyTexture;
 	R.SkyBlend = F;
+	R.CloudsColor = FMath::Lerp(A.CloudsColor, B.CloudsColor, F);
+	R.CloudsTexture = A.CloudsTexture;
+	R.CloudsTextureB = B.CloudsTexture;
 	R.Ambient = F < 0.5f ? A.Ambient : B.Ambient;
 	R.bHasSunDir = A.bHasSunDir && B.bHasSunDir;
 	if (R.bHasSunDir)
@@ -626,7 +690,38 @@ void UNoolithEnvironmentSubsystem::Apply()
 		return;
 	}
 	FindOrSpawnActors();
-	const FNoolithWeatherKey K = Evaluate(TimeOfDay);
+	FNoolithWeatherKey K = Evaluate(TimeOfDay);
+	if (TransitionLeft > 0.0f && TransitionTotal > 0.0f)
+	{
+		// Mid-change: the weather we came from, mixed into the new one.
+		const float F = FMath::Clamp(1.0f - TransitionLeft / TransitionTotal, 0.0f, 1.0f);
+		const FNoolithWeatherKey& A = TransitionFrom;
+		K.SunColor = FMath::Lerp(A.SunColor, K.SunColor, F);
+		K.HemiColor = FMath::Lerp(A.HemiColor, K.HemiColor, F);
+		K.SkyColor = FMath::Lerp(A.SkyColor, K.SkyColor, F);
+		K.FogColor = FMath::Lerp(A.FogColor, K.FogColor, F);
+		K.FogDensity = FMath::Lerp(A.FogDensity, K.FogDensity, F);
+		K.FogDistance = FMath::Lerp(A.FogDistance, K.FogDistance, F);
+		K.RainDensity = FMath::Lerp(A.RainDensity, K.RainDensity, F);
+		K.CloudsColor = FMath::Lerp(A.CloudsColor, K.CloudsColor, F);
+		// Two textures at a time: the old weather's main sky (and clouds) into the new one's.
+		const bool bOldFirst = A.SkyBlend < 0.5f, bNewFirst = K.SkyBlend < 0.5f;
+		const FString OldSky = bOldFirst ? A.SkyTexture : A.SkyTextureB;
+		const FString NewSky = bNewFirst ? K.SkyTexture : K.SkyTextureB;
+		const FString OldClouds = bOldFirst ? A.CloudsTexture : A.CloudsTextureB;
+		const FString NewClouds = bNewFirst ? K.CloudsTexture : K.CloudsTextureB;
+		K.SkyTexture = OldSky;
+		K.SkyTextureB = NewSky;
+		K.CloudsTexture = OldClouds;
+		K.CloudsTextureB = NewClouds;
+		K.SkyBlend = F;
+		if (F < 0.5f)
+		{
+			K.Ambient = A.Ambient;
+		}
+	}
+	LastApplied = K;
+	bHasLastApplied = true;
 
 	// Sun: X-Ray's dynamic sun (or the weather's fixed sun_dir), colour faded near the horizon.
 	FLinearColor SunColor = K.SunColor;
@@ -798,6 +893,36 @@ void UNoolithEnvironmentSubsystem::ApplySky(const FNoolithWeatherKey& K)
 	SkyMaterial->SetScalarParameterValue(TEXT("SkyRotation"), K.SkyRotation);
 	SkyMaterial->SetVectorParameterValue(TEXT("SkyColor"), K.SkyColor);
 	SkyMaterial->SetScalarParameterValue(TEXT("SkyIntensity"), CVarNoolithSkyDomeIntensity.GetValueOnGameThread());
+
+	// Clouds (the two hours' cloud textures, blended like the sky).
+	auto LoadClouds = [&](const FString& Name) -> UTexture*
+	{
+		if (Name.IsEmpty() || MissingSkies.Contains(Name))
+		{
+			return nullptr;
+		}
+		FString Error;
+		UTexture* Texture = Assets->TryLoadTexture(Name, Error);
+		if (!Texture)
+		{
+			MissingSkies.Add(Name);
+			UE_LOG(LogNoolith, Warning, TEXT("Noolith: clouds %s: %s"), *Name, *Error);
+		}
+		return Texture;
+	};
+	UTexture* CloudsA = CVarNoolithClouds.GetValueOnGameThread() != 0 ? LoadClouds(K.CloudsTexture) : nullptr;
+	UTexture* CloudsB = CloudsA ? LoadClouds(K.CloudsTextureB) : nullptr;
+	if (!CloudsB)
+	{
+		CloudsB = CloudsA;
+	}
+	if (CloudsA)
+	{
+		SkyMaterial->SetTextureParameterValue(TEXT("CloudsA"), CloudsA);
+		SkyMaterial->SetTextureParameterValue(TEXT("CloudsB"), CloudsB);
+	}
+	SkyMaterial->SetScalarParameterValue(TEXT("CloudsBlend"), K.SkyBlend);
+	SkyMaterial->SetVectorParameterValue(TEXT("CloudsColor"), CloudsA ? K.CloudsColor : FLinearColor(0, 0, 0, 0));
 }
 
 void UNoolithEnvironmentSubsystem::Tick(float DeltaTime)
@@ -811,8 +936,46 @@ void UNoolithEnvironmentSubsystem::Tick(float DeltaTime)
 	{
 		LoadGameSettings(); // first tick, or noolith.Game changed
 	}
-	TimeOfDay = FMath::Fmod(TimeOfDay + DeltaTime * GetTimeFactor(), DayLength);
+	const float Previous = TimeOfDay;
+	const float GameSeconds = DeltaTime * GetTimeFactor();
+	TimeOfDay = FMath::Fmod(TimeOfDay + GameSeconds, DayLength);
+	TransitionLeft = FMath::Max(0.0f, TransitionLeft - GameSeconds);
+	UpdateDynamicWeather(Previous);
 	Apply();
+}
+
+void UNoolithEnvironmentSubsystem::UpdateDynamicWeather(float PreviousTime)
+{
+	// Call of Pripyat's weather manager picks the next weather on the hour, by the graph's chances.
+	if (WeatherGraph.Num() == 0 || CVarNoolithDynamicWeather.GetValueOnGameThread() == 0 || TransitionLeft > 0.0f)
+	{
+		return;
+	}
+	const int32 HourBefore = FMath::FloorToInt(PreviousTime / 3600.0f);
+	const int32 HourNow = FMath::FloorToInt(TimeOfDay / 3600.0f);
+	if (HourBefore == HourNow)
+	{
+		return;
+	}
+	float Total = 0.0f;
+	for (const TPair<FString, float>& State : WeatherGraph)
+	{
+		Total += FMath::Max(0.0f, State.Value);
+	}
+	float Pick = FMath::FRandRange(0.0f, Total);
+	for (const TPair<FString, float>& State : WeatherGraph)
+	{
+		Pick -= FMath::Max(0.0f, State.Value);
+		if (Pick <= 0.0f)
+		{
+			if (State.Key != WeatherName)
+			{
+				UE_LOG(LogNoolith, Display, TEXT("Noolith: the weather turns %s"), *State.Key);
+				ChangeWeather(State.Key, true);
+			}
+			break;
+		}
+	}
 }
 
 // ---- Ambient sounds ------------------------------------------------------------------------------
