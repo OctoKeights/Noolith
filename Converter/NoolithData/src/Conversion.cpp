@@ -291,7 +291,7 @@ StepReport CopyRaw(const VirtualFileSystem& vfs, const fs::path& outRoot, const 
     const auto files = Matching(vfs,
         {"sounds\\*", "spawns\\*", "ai\\*", "anims\\*", "*.ogm", "*.mp4", "*.xr", "levels\\*\\level.ai", "levels\\*\\level.game",
             "levels\\*\\level.spawn", "levels\\*\\level.gct", "levels\\*\\level.graph", "levels\\*\\level.ltx",
-            "levels\\*\\level.ps_static", "levels\\*\\level.snd_static", "levels\\*\\level.env_mod", "levels\\*\\level.fog_vol",
+            "levels\\*\\level.ps_static", "levels\\*\\level.snd_static", "levels\\*\\level.env_mod", "levels\\*\\level.snd_env", "levels\\*\\level.fog_vol",
             "levels\\*\\level.details", "levels\\*\\level.hom", "levels\\*\\level.som", "levels\\*\\level_rs.spawn"},
         options.pattern);
     Parallel(files.size(), options.threads, "copy", options, report, [&](std::size_t i) -> std::uint64_t {
