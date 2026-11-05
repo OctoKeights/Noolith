@@ -25,7 +25,7 @@
 
 namespace noolith
 {
-constexpr const char* kConverterVersion = "0.3.0";
+constexpr const char* kConverterVersion = "0.4.0";
 
 enum ConversionSteps : std::uint32_t
 {
