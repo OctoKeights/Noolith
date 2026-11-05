@@ -1,7 +1,7 @@
 // Editor-only: one command that prepares everything for a test and presses Play.
 //
 // Editor console:
-//   noolith.Test [game|all] [level|all] [nanite=0|1] [reconvert] [reimport] [noplay]
+//   noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay]
 //   e.g. noolith.Test                          cop_original, zaton, with Nanite
 //        noolith.Test cop_original zaton nanite=0
 //        noolith.Test soc_original l01_escape
@@ -12,6 +12,7 @@
 //   1. convert each game (noolith.Convert)             - if not converted yet, or with 'reconvert'
 //   2. base materials (noolith.CreateBaseMaterials)    - if missing or out of date
 //   3. Nanite import of each level (noolith.ImportNanite) - with nanite=1, if not imported (by this version), or 'reimport'
+//   3b. texture import (noolith.ImportTextures)        - textures used in earlier Plays that aren't imported yet (textures=0 skips)
 //   4. main menu map (noolith.CreateMenuLevel) and test map (noolith.CreateTestLevel) - if missing; then opens the test map
 //   5. selects the game and level on the map's NoolithTestBootstrap and presses Play
 // While playing, noolith.LoadLevel <game> <level> switches to another prepared level.
@@ -45,6 +46,12 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
+// NoolithTestLevelBuilder.cpp
+namespace NoolithPackagingSetup
+{
+	bool IsSetUp();
+}
+
 namespace NoolithTestRunner
 {
 	static const TCHAR* TestMap = TEXT("/Game/Noolith/Maps/L_NoolithTest"); // made by noolith.CreateTestLevel
@@ -68,6 +75,7 @@ namespace NoolithTestRunner
 		bool bReconvert = false;
 		bool bReimport = false;
 		bool bPlay = true;
+		bool bTextures = true;
 		TSet<FString> Converted; // converted during this run, so their Nanite imports are out of date
 
 		FString PlayGame;        // what Play starts with
@@ -109,9 +117,29 @@ namespace NoolithTestRunner
 		return FPaths::ConvertRelativePathToFull(FPaths::Combine(Root, Game));
 	}
 
+	/** Converted by this converter version (older data is converted again: it lacks newer data). */
 	static bool IsConverted(const FString& Game)
 	{
-		return IFileManager::Get().FileExists(*FPaths::Combine(GameDataDir(Game), TEXT("manifest.json")));
+		const ENoolithDataState State = NoolithGetDataState(GameDataDir(Game));
+		if (State == ENoolithDataState::Outdated)
+		{
+			UE_LOG(LogNoolith, Display, TEXT("Noolith: %s was converted by an older converter; converting again (converter %s)."),
+				*Game, *NoolithConverterVersion());
+		}
+		return State == ENoolithDataState::Current;
+	}
+
+	/** Textures recorded by earlier Plays (textures_used.txt) that haven't been imported as assets. */
+	static int32 TexturesToImport(const FString& Game)
+	{
+		TArray<FString> Keys;
+		FFileHelper::LoadFileToStringArray(Keys, *FPaths::Combine(GameDataDir(Game), TEXT("textures_used.txt")));
+		int32 Count = 0;
+		for (const FString& Key : Keys)
+		{
+			Count += !Key.TrimStartAndEnd().IsEmpty() && !FPackageName::DoesPackageExist(NoolithImportedAssets::TexturePackage(Game, Key.TrimStartAndEnd()));
+		}
+		return Count;
 	}
 
 	/** Converted levels of a game (folders with a level.json), sorted. */
@@ -188,7 +216,26 @@ namespace NoolithTestRunner
 	{
 		if (!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithOpaque")) ||
 			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithSky")) ||
-			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithTerrain")))
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithTerrain")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithGrass")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithWater")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithGlass")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithParticle")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithParticleAdd")))
+		{
+			return false;
+		}
+		// The sky material has the cloud layer (CloudsBlend).
+		bool bSkyHasClouds = false;
+		if (UMaterial* SkyMaterial = LoadObject<UMaterial>(nullptr, TEXT("/Game/Noolith/Materials/M_NoolithSky.M_NoolithSky")))
+		{
+			for (const UMaterialExpression* Expression : SkyMaterial->GetExpressions())
+			{
+				const UMaterialExpressionScalarParameter* Parameter = Cast<UMaterialExpressionScalarParameter>(Expression);
+				bSkyHasClouds |= Parameter && Parameter->ParameterName == TEXT("CloudsBlend");
+			}
+		}
+		if (!bSkyHasClouds)
 		{
 			return false;
 		}
@@ -264,7 +311,14 @@ namespace NoolithTestRunner
 		{
 			Run->Steps.Add({TEXT("convert ") + Game,
 				[R, Game]() { return R->bReconvert || !IsConverted(Game); },
-				[R, Game]() { R->Converted.Add(Game); Exec(TEXT("noolith.Convert ") + Game); },
+				[R, Game]()
+				{
+					R->Converted.Add(Game);
+					// Data from the previous converter (0.3) only lacks level data (collision materials,
+					// copied level files): redo those steps rather than everything.
+					const bool bUpdateOnly = !R->bReconvert && NoolithGetDataState(GameDataDir(Game)) == ENoolithDataState::Outdated;
+					Exec(TEXT("noolith.Convert ") + Game + (bUpdateOnly ? TEXT(" steps=levels,copy") : TEXT("")));
+				},
 				[]() { return !NoolithIsConverting(); },
 				[Game]()
 				{
@@ -338,6 +392,21 @@ namespace NoolithTestRunner
 		};
 		Run->Steps.Add(MoveTemp(Levels));
 
+		// Textures the game has used so far, as streaming texture assets.
+		for (const FString& Game : Run->Games)
+		{
+			Run->Steps.Add({TEXT("import textures ") + Game,
+				[R, Game]() { return R->bTextures && TexturesToImport(Game) > 0; },
+				[Game]() { Exec(TEXT("noolith.ImportTextures ") + Game); },
+				[]() { return !FNoolithProgress::IsAnyRunning(); },
+				Always});
+		}
+
+		Run->Steps.Add({TEXT("packaging settings"),
+			[]() { return !NoolithPackagingSetup::IsSetUp(); },
+			[]() { Exec(TEXT("noolith.SetupPackaging")); },
+			Always, Always});
+
 		Run->Steps.Add({TEXT("main menu map"),
 			[]() { return !FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Maps/L_NoolithMenu")); },
 			[]() { Exec(TEXT("noolith.CreateMenuLevel")); },
@@ -389,6 +458,10 @@ namespace NoolithTestRunner
 			if (A == TEXT("nanite=0") || A == TEXT("nanite=1"))
 			{
 				Settings.bNanite = A.EndsWith(TEXT("1"));
+			}
+			else if (A == TEXT("textures=0") || A == TEXT("textures=1"))
+			{
+				Settings.bTextures = A.EndsWith(TEXT("1"));
 			}
 			else if (A == TEXT("reconvert"))
 			{
@@ -493,7 +566,7 @@ static FAutoConsoleCommand GNoolithLevels(
 
 static FAutoConsoleCommand GNoolithTest(
 	TEXT("noolith.Test"),
-	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=1."),
+	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=1."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&NoolithTestRunner::Test));
 
 #endif // WITH_EDITOR

@@ -20,6 +20,10 @@ const TArray<FNoolithSetting>& FNoolithSettings::All()
 		{TEXT("Mouse sensitivity"), TEXT("noolith.MouseSensitivity"), 0.1f, 3.0f},
 		{TEXT("Sound volume"), TEXT("noolith.SoundVolume"), 0.0f, 1.0f},
 		{TEXT("Ambient volume"), TEXT("noolith.AmbientVolume"), 0.0f, 1.0f},
+		{TEXT("Footstep volume"), TEXT("noolith.FootstepVolume"), 0.0f, 2.0f},
+		{TEXT("Reverb"), TEXT("noolith.Reverb"), 0.0f, 2.0f},
+		{TEXT("Grass distance (m)"), TEXT("noolith.GrassDistance"), 20.0f, 200.0f},
+		{TEXT("Grass spacing (m)"), TEXT("noolith.GrassDensity"), 0.2f, 0.6f},
 		{TEXT("Fog"), TEXT("noolith.FogScale"), 0.0f, 1.0f},
 		{TEXT("Shininess"), TEXT("noolith.Shininess"), 0.0f, 1.0f},
 		{TEXT("Lamp brightness"), TEXT("noolith.LampIntensity"), 0.0f, 20.0f},
@@ -29,6 +33,11 @@ const TArray<FNoolithSetting>& FNoolithSettings::All()
 		{TEXT("Level lamps"), TEXT("noolith.LevelLights"), 0.0f, 1.0f, true},
 		{TEXT("Lamp shadows"), TEXT("noolith.LampShadows"), 0.0f, 1.0f, true},
 		{TEXT("Nanite levels"), TEXT("noolith.LevelNanite"), 0.0f, 1.0f, true},
+		{TEXT("Grass"), TEXT("noolith.Grass"), 0.0f, 1.0f, true},
+		{TEXT("Particle effects"), TEXT("noolith.Particles"), 0.0f, 1.0f, true},
+		{TEXT("Clouds"), TEXT("noolith.Clouds"), 0.0f, 1.0f, true},
+		{TEXT("Changing weather"), TEXT("noolith.DynamicWeather"), 0.0f, 1.0f, true},
+		{TEXT("Level props"), TEXT("noolith.LevelProps"), 0.0f, 1.0f, true},
 	};
 	return Settings;
 }

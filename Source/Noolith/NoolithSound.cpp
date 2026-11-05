@@ -2,8 +2,11 @@
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithEnvironment.h"
+#include "NoolithSurfaces.h"
 
+#include "NoolithData/GameMaterials.h"
 #include "NoolithData/Sound.h"
+#include "NoolithData/SoundEnvironment.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/AudioComponent.h"
@@ -13,6 +16,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Sound/ReverbEffect.h"
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWaveProcedural.h"
 
@@ -20,6 +24,17 @@
 
 static TAutoConsoleVariable<float> CVarNoolithSoundVolume(
 	TEXT("noolith.SoundVolume"), 1.0f, TEXT("Volume of the game's sounds (0..1)."));
+
+static TAutoConsoleVariable<float> CVarNoolithFootstepVolume(
+	TEXT("noolith.FootstepVolume"), 1.0f, TEXT("Volume of the player's footsteps, on top of noolith.SoundVolume."));
+
+static TAutoConsoleVariable<float> CVarNoolithReverb(
+	TEXT("noolith.Reverb"), 1.0f,
+	TEXT("Strength of the reverb from the games' sound environments (0 = off, 1 = as the game, up to 2)."));
+
+static TAutoConsoleVariable<FString> CVarNoolithReverbOutdoor(
+	TEXT("noolith.ReverbOutdoor"), TEXT(""),
+	TEXT("Sound environment for open ground on levels without level.snd_env (empty = none, as X-Ray; e.g. open_space or forest)."));
 
 static TAutoConsoleVariable<float> CVarNoolithAmbientVolume(
 	TEXT("noolith.AmbientVolume"), 1.0f, TEXT("Volume of ambient sounds (weather ambience and the level's static sounds), on top of noolith.SoundVolume."));
@@ -174,6 +189,29 @@ UAudioComponent* UNoolithSoundSubsystem::Play(const FString& GamePath, const FVe
 void UNoolithSoundSubsystem::LoadLevelSounds(const FString& LevelDir)
 {
 	ClearLevelSounds();
+
+	// Sound environments: the presets (senvironment.xr) and, if the level has it, the geometry
+	// that says which applies where (level.snd_env).
+	LoadEnvironments();
+	EnvironmentGeometry.reset();
+	TArray<uint8> EnvBytes;
+	if (Environments && FFileHelper::LoadFileToArray(EnvBytes, *FPaths::Combine(LevelDir, TEXT("level.snd_env"))))
+	{
+		try
+		{
+			auto Geometry = std::make_shared<noolith::SoundEnvironmentGeometry>();
+			Geometry->Load(noolith::Bytes(EnvBytes.GetData(), EnvBytes.GetData() + EnvBytes.Num()), *Environments);
+			EnvironmentGeometry = Geometry;
+			UE_LOG(LogNoolith, Log, TEXT("Noolith: level.snd_env, %d triangles"), static_cast<int32>(Geometry->TriangleCount()));
+		}
+		catch (const std::exception& E)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Noolith: level.snd_env: %s"), UTF8_TO_TCHAR(E.what()));
+		}
+	}
+	CurrentEnv = INDEX_NONE;
+	CurrentEnvName.Reset();
+	LastReverbListener = FVector(1e30);
 
 	// level.snd_static: one chunk per sound, each holding chunk 0 with
 	// stringZ name, vec3 position, float volume, float frequency, u32 active/play/pause times (x, y).
@@ -345,6 +383,228 @@ void UNoolithSoundSubsystem::UpdateAmbient(double Now)
 	}
 }
 
+void UNoolithSoundSubsystem::LoadEnvironments()
+{
+	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
+	if (!Assets)
+	{
+		return;
+	}
+	const FString File = FPaths::Combine(Assets->GetGameDataDir(), TEXT("senvironment.xr"));
+	if (File == EnvironmentsFile)
+	{
+		return;
+	}
+	EnvironmentsFile = File;
+	Environments.reset();
+	ReverbEffects.Reset();
+	TArray<uint8> Bytes;
+	if (!FFileHelper::LoadFileToArray(Bytes, *File))
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s not found; no reverb."), *File);
+		return;
+	}
+	auto Library = std::make_shared<noolith::SoundEnvironmentLibrary>();
+	Library->Load(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
+	Environments = Library;
+	UE_LOG(LogNoolith, Log, TEXT("Noolith: %d sound environments"), static_cast<int32>(Library->Environments().size()));
+}
+
+UReverbEffect* UNoolithSoundSubsystem::GetReverb(int32 Preset)
+{
+	if (!Environments || Preset < 0 || Preset >= static_cast<int32>(Environments->Environments().size()))
+	{
+		return nullptr;
+	}
+	if (const TObjectPtr<UReverbEffect>* Found = ReverbEffects.Find(Preset))
+	{
+		return *Found;
+	}
+	const noolith::ReverbSettings R = noolith::ToReverb(Environments->Environments()[Preset]);
+	UReverbEffect* Effect = nullptr;
+	if (!R.silent)
+	{
+		Effect = NewObject<UReverbEffect>(this);
+		Effect->Density = R.density;
+		Effect->Diffusion = R.diffusion;
+		Effect->Gain = R.gain;
+		Effect->GainHF = R.gainHF;
+		Effect->DecayTime = R.decayTime;
+		Effect->DecayHFRatio = R.decayHFRatio;
+		Effect->ReflectionsGain = R.reflectionsGain;
+		Effect->ReflectionsDelay = R.reflectionsDelay;
+		Effect->LateGain = R.lateGain;
+		Effect->LateDelay = R.lateDelay;
+		Effect->AirAbsorptionGainHF = R.airAbsorptionGainHF;
+	}
+	ReverbEffects.Add(Preset, Effect);
+	return Effect;
+}
+
+FString UNoolithSoundSubsystem::GuessEnvironment(const FVector& Listener) const
+{
+	// No level.snd_env (most shipped levels): judge the space from traces against the level
+	// collision. A roof close above and walls all round is inside; then size and shape pick the
+	// preset. Open ground gets noolith.ReverbOutdoor, or a yard's echo when buildings are close.
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return FString();
+	}
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(NoolithReverb), false);
+	if (const APlayerController* PC = World->GetFirstPlayerController())
+	{
+		Params.AddIgnoredActor(PC->GetPawn());
+	}
+	auto Trace = [&](const FVector& Direction, float Range) -> float
+	{
+		FHitResult Hit;
+		return World->LineTraceSingleByChannel(Hit, Listener, Listener + Direction * Range, ECC_Visibility, Params)
+			? static_cast<float>(Hit.Distance) : TNumericLimits<float>::Max();
+	};
+	const float Ceiling = Trace(FVector::UpVector, 3000.0f);
+	float Dist[8];
+	int32 Walls = 0;
+	float Sum = 0.0f;
+	for (int32 i = 0; i < 8; ++i)
+	{
+		const float A = 2.0f * UE_PI * i / 8.0f;
+		Dist[i] = Trace(FVector(FMath::Cos(A), FMath::Sin(A), 0.0f), 4000.0f);
+		if (Dist[i] < 2500.0f)
+		{
+			++Walls;
+			Sum += Dist[i];
+		}
+	}
+	const bool bRoof = Ceiling < 1200.0f;
+	if (bRoof && Walls >= 6)
+	{
+		const float Average = Sum / Walls;
+		float MinPair = TNumericLimits<float>::Max(), MaxPair = 0.0f;
+		for (int32 i = 0; i < 4; ++i)
+		{
+			const float Pair = FMath::Min(Dist[i], 4000.0f) + FMath::Min(Dist[i + 4], 4000.0f);
+			MinPair = FMath::Min(MinPair, Pair);
+			MaxPair = FMath::Max(MaxPair, Pair);
+		}
+		if (MinPair < 500.0f && MaxPair > 2000.0f)
+		{
+			return TEXT("long_corridor");
+		}
+		if (Average < 300.0f)
+		{
+			return TEXT("room");
+		}
+		if (Ceiling > 600.0f || Average > 1000.0f)
+		{
+			return TEXT("plant");
+		}
+		return TEXT("house");
+	}
+	if (Walls >= 3)
+	{
+		return TEXT("yard");
+	}
+	return CVarNoolithReverbOutdoor.GetValueOnGameThread();
+}
+
+void UNoolithSoundSubsystem::UpdateReverb(double Now)
+{
+	UWorld* World = GetWorld();
+	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!PC || !PC->PlayerCameraManager || Now < NextReverbTime)
+	{
+		return;
+	}
+	NextReverbTime = Now + 0.25;
+	LoadEnvironments();
+	const float Strength = FMath::Clamp(CVarNoolithReverb.GetValueOnGameThread(), 0.0f, 2.0f);
+	const FVector Listener = PC->PlayerCameraManager->GetCameraLocation();
+
+	int32 Preset = INDEX_NONE;
+	if (Environments && Strength > 0.0f)
+	{
+		if (EnvironmentGeometry && !EnvironmentGeometry->Empty())
+		{
+			const float P[3] = {static_cast<float>(Listener.X), static_cast<float>(Listener.Y), static_cast<float>(Listener.Z)};
+			Preset = EnvironmentGeometry->Query(P);
+		}
+		else if (FVector::DistSquared(Listener, LastReverbListener) > 100.0f * 100.0f || CurrentEnv == INDEX_NONE)
+		{
+			// The traces only need redoing once the listener has moved a metre.
+			LastReverbListener = Listener;
+			const FString Name = GuessEnvironment(Listener);
+			Preset = Name.IsEmpty() ? INDEX_NONE : Environments->IndexOf(TCHAR_TO_UTF8(*Name));
+		}
+		else
+		{
+			Preset = CurrentEnv;
+		}
+	}
+	static const FName Tag(TEXT("NoolithEnvironment"));
+	if (Preset == CurrentEnv && FMath::IsNearlyEqual(AppliedReverbStrength, Strength))
+	{
+		return;
+	}
+	CurrentEnv = Preset;
+	AppliedReverbStrength = Strength;
+	CurrentEnvName = Environments && Preset >= 0 ? FString(UTF8_TO_TCHAR(Environments->Environments()[Preset].name.c_str())) : FString();
+	if (UReverbEffect* Effect = Strength > 0.0f ? GetReverb(Preset) : nullptr)
+	{
+		UGameplayStatics::ActivateReverbEffect(World, Effect, Tag, 1.0f, FMath::Clamp(0.5f * Strength, 0.0f, 1.0f), 1.0f);
+	}
+	else
+	{
+		UGameplayStatics::DeactivateReverbEffect(World, Tag);
+	}
+	UE_LOG(LogNoolith, Verbose, TEXT("Noolith: sound environment %s"), CurrentEnvName.IsEmpty() ? TEXT("(none)") : *CurrentEnvName);
+}
+
+FString UNoolithSoundSubsystem::PlayFootstep(const FVector& Foot, ENoolithStep Kind, float Volume)
+{
+	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld());
+	const noolith::GameMaterialLibrary* Library = Surfaces ? Surfaces->GetMaterials() : nullptr;
+	FNoolithSurfaceHit Surface;
+	if (!Surfaces || !Surfaces->FindSurface(Foot, 60.0f, 120.0f, Surface))
+	{
+		return FString();
+	}
+	// CMaterialManager::update: the pair of the actor's own material and the one underfoot.
+	const noolith::GameMaterialPair* Pair = nullptr;
+	if (Library)
+	{
+		const int32 Actor = Library->IndexOf("creatures\\actor");
+		Pair = Library->Pair(Actor, Surface.MaterialIndex);
+		if (!Pair || Pair->stepSounds.empty())
+		{
+			Pair = Library->Pair(Actor, Library->IndexOf("default"));
+		}
+	}
+	if (!Pair)
+	{
+		return Surface.MaterialName;
+	}
+	const std::vector<std::string>& Sounds = Kind == ENoolithStep::Run && !Pair->breakingSounds.empty()
+		? Pair->breakingSounds : Pair->stepSounds;
+	if (Sounds.empty())
+	{
+		return Surface.MaterialName;
+	}
+	// A different sound from last time (step_manager.cpp does the same).
+	int32 Index = FMath::RandRange(0, static_cast<int32>(Sounds.size()) - 1);
+	if (Sounds.size() > 1 && Surface.MaterialIndex == LastStepMaterial && Index == LastStepSound)
+	{
+		Index = (Index + 1 + FMath::RandRange(0, static_cast<int32>(Sounds.size()) - 2)) % static_cast<int32>(Sounds.size());
+	}
+	LastStepSound = Index;
+	LastStepMaterial = Surface.MaterialIndex;
+
+	const float KindVolume = Kind == ENoolithStep::Crouch ? 0.5f : Kind == ENoolithStep::Land ? 1.3f : Kind == ENoolithStep::Run ? 1.15f : 1.0f;
+	const FVector Where(Foot.X, Foot.Y, Surface.GroundZ + 10.0f);
+	Play(UTF8_TO_TCHAR(Sounds[Index].c_str()), &Where, Volume * KindVolume * CVarNoolithFootstepVolume.GetValueOnGameThread());
+	return Surface.MaterialName;
+}
+
 void UNoolithSoundSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
@@ -357,6 +617,7 @@ void UNoolithSoundSubsystem::Tick(float DeltaTime)
 	const UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(World);
 	UpdateStaticSounds(Now, Environment ? Environment->GetTimeOfDay() * 1000.0f : 0.0f);
 	UpdateAmbient(Now);
+	UpdateReverb(Now);
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GNoolithPlaySound(
@@ -379,4 +640,25 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithPlaySound(
 				UE_LOG(LogNoolith, Warning, TEXT("Noolith: can't play %s"), *Args[0]);
 			}
 		}
+	}));
+
+static FAutoConsoleCommandWithWorld GNoolithSoundEnv(
+	TEXT("noolith.SoundEnv"),
+	TEXT("Show the sound environment (reverb preset) at the player and the surface underfoot."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(World);
+		UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(World);
+		const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		const APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (!Sound || !Pawn)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("noolith.SoundEnv works while playing."));
+			return;
+		}
+		FNoolithSurfaceHit Hit;
+		const bool bSurface = Surfaces && Surfaces->FindSurface(Pawn->GetActorLocation(), 50.0f, 300.0f, Hit);
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: sound environment '%s', surface %s%s"),
+			*Sound->GetCurrentEnvironment(), bSurface ? *Hit.MaterialName : TEXT("(none)"),
+			Surfaces && !Surfaces->HasMaterials() ? TEXT(" (level converted before surface materials: convert it again)") : TEXT(""));
 	}));
