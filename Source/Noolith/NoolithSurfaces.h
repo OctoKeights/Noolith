@@ -12,6 +12,26 @@ namespace noolith
 class GameMaterialLibrary;
 }
 
+struct FNoolithMeshData;
+
+/**
+ * Removes the triangles of walk-through game materials (bushes, grass: "passable" in gamemtl.xr)
+ * from a collision cell, as X-Ray lets the player and NPCs walk through them. Sections name their
+ * material "gamemtl:<id>". Returns the number of triangles removed.
+ */
+NOOLITH_API int32 NoolithRemovePassableTriangles(FNoolithMeshData& Collision, const noolith::GameMaterialLibrary& Materials);
+
+/** Loads <game data>/gamemtl.xr; nullptr if missing. */
+NOOLITH_API TSharedPtr<noolith::GameMaterialLibrary> NoolithLoadGameMaterials(const FString& GameDataDir);
+
+/** Which surfaces FindSurface looks through. */
+enum class ENoolithSurfaceSkip : uint8
+{
+	None,
+	Passable,      // bushes, water...: what you walk through (grass placement)
+	ActorObstacle, // invisible walls only, as the actor's material pick (footsteps: water and bushes count)
+};
+
 /** What's under a point: the level's collision triangle and its X-Ray game material. */
 struct FNoolithSurfaceHit
 {
@@ -27,7 +47,7 @@ struct FNoolithSurfaceHit
  * lookup of the material under any point of the current level.
  *
  * The converter writes each collision cell (levels/<name>/collision_<x>_<y>.nmesh) with one
- * section per game material ("gamemtl:<index>"). The cells are read again here on first use and
+ * section per game material ("gamemtl:<id>"). The cells are read again here on first use and
  * kept in a 2 m grid, so finding the surface under a foot or a blade of grass is a few triangle
  * tests and needs no physics. Used for footsteps and for placing grass.
  */
@@ -48,9 +68,19 @@ public:
 
 	/**
 	 * The highest level surface at (Point.X, Point.Y) between Point.Z + Up and Point.Z - Down (cm).
-	 * bSkipPassable ignores bushes and the like. Returns false if there's none.
+	 * Skip: surfaces to look through. Returns false if there's none.
 	 */
-	bool FindSurface(const FVector& Point, float Up, float Down, FNoolithSurfaceHit& Out, bool bSkipPassable = false);
+	bool FindSurface(const FVector& Point, float Up, float Down, FNoolithSurfaceHit& Out, ENoolithSurfaceSkip Skip = ENoolithSurfaceSkip::None);
+
+	/**
+	 * Every level triangle over the rectangle [MinX, MaxX] x [MinY, MaxY] that reaches into
+	 * [Bottom, Top] (cm), but passable ones (bushes) only if !bSkipPassable, appended to Out as 3
+	 * corners in X-Ray metres (x = Unreal Y, y = Unreal Z, z = Unreal X) in the level's winding; w of
+	 * the first corner is 1 for liquids. Used to place grass and for the particles that collide.
+	 * Returns the number of triangles added.
+	 */
+	int32 GatherTriangles(float MinX, float MinY, float MaxX, float MaxY, float Bottom, float Top, TArray<FVector4f>& Out,
+		bool bSkipPassable = true);
 
 	/** The game's materials (loaded with the first level); nullptr if gamemtl.xr is missing. */
 	const noolith::GameMaterialLibrary* GetMaterials();
@@ -70,7 +100,7 @@ private:
 		bool bLoaded = false;
 	};
 	FCell* GetCell(int32 X, int32 Y);
-	bool QueryCell(FCell& Cell, const FVector& Point, float Top, float Bottom, bool bSkipPassable, FNoolithSurfaceHit& Out);
+	bool QueryCell(FCell& Cell, const FVector& Point, float Top, float Bottom, ENoolithSurfaceSkip Skip, FNoolithSurfaceHit& Out);
 
 	FString LevelDir;
 	TMap<FIntPoint, TUniquePtr<FCell>> Cells;

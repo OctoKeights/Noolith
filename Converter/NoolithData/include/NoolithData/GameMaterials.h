@@ -5,8 +5,8 @@
 // (footsteps, impacts, breaking). Based on OpenXRay xrMaterialSystem/GameMtlLib.cpp (MIT,
 // OpenXRay contributors).
 //
-// Level collision (level.cform) stores each triangle's material as an index into Materials()
-// (file order, "idx"), while material pairs refer to materials by their "id".
+// Level collision (level.cform) stores each triangle's material id (IndexOfId gives its index,
+// as CLevel::Load_GameSpecific_CFORM does); material pairs refer to materials by id too.
 
 #include "NoolithData/Export.h"
 #include "NoolithData/Chunks.h"

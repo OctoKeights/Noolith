@@ -145,7 +145,7 @@ void UNoolithGrassComponent::BuildBlock(const FIntPoint& Block)
 	{
 		// X-Ray drops each instance on the highest static surface in the slot that isn't passable.
 		FNoolithSurfaceHit Hit;
-		if (!Surfaces->FindSurface(FVector(X, Y, Top), 0.0f, Top - Bottom, Hit, true) || Hit.bLiquid)
+		if (!Surfaces->FindSurface(FVector(X, Y, Top), 0.0f, Top - Bottom, Hit, ENoolithSurfaceSkip::Passable) || Hit.bLiquid)
 		{
 			return false;
 		}

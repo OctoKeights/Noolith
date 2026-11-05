@@ -12,8 +12,24 @@
 #include "NoolithParticles.h"
 
 #include "NoolithData/LevelSpawn.h"
+#include "NoolithData/GameMaterials.h"
 
 #include "Components/BoxComponent.h"
+#include "Components/ModelComponent.h"
+#include "Engine/Level.h"
+#include "GameFramework/Volume.h"
+#include "Components/BrushComponent.h"
+#include "Engine/Brush.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Engine/Light.h"
+#include "Camera/PlayerCameraManager.h"
+#include "GameFramework/PlayerStart.h"
+#include "GameFramework/HUD.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/Controller.h"
+#include "GameFramework/Info.h"
+#include "EngineUtils.h"
+#include "Engine/StaticMeshActor.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "HAL/FileManager.h"
 
@@ -237,7 +253,10 @@ UStaticMesh* ANoolithLevelActor::LoadImportedCollision(const FString& File)
 		Game = GameVar->GetString();
 	}
 	const FString Package = NoolithImportedAssets::LevelMeshPackage(Game, LevelName, File);
-	return FPackageName::DoesPackageExist(Package) ? LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(Package)) : nullptr;
+	UStaticMesh* Mesh = FPackageName::DoesPackageExist(Package) ? LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(Package)) : nullptr;
+	// Imported by an older version (bushes still solid): build it at runtime instead.
+	const UNoolithMeshInfo* Info = Mesh ? Mesh->GetAssetUserData<UNoolithMeshInfo>() : nullptr;
+	return Info && Info->ImportVersion >= UNoolithMeshInfo::CurrentVersion ? Mesh : nullptr;
 }
 
 UStaticMesh* ANoolithLevelActor::LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError)
@@ -354,6 +373,19 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 		++Failed;
 		return;
 	}
+	// Bushes and grass are walk-through in the game: no collision for them.
+	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
+	{
+		if (const noolith::GameMaterialLibrary* Materials = Surfaces->GetMaterials())
+		{
+			NoolithRemovePassableTriangles(Data, *Materials);
+		}
+	}
+	if (Data.Indices.Num() == 0)
+	{
+		return;
+	}
+
 	TArray<FVector> Vertices;
 	Vertices.Reserve(Data.Positions.Num());
 	for (const FVector3f& P : Data.Positions)

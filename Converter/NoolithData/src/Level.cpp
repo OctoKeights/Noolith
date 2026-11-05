@@ -613,11 +613,12 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
                     vx.tangent[0] = vx.tangent[3] = 1.0f;
                     cell.mesh.vertices.push_back(vx);
                 }
-                // CDB::TRI: material:14 (index into gamemtl.xr), suppress_shadows:1, suppress_wm:1, sector:16
+                // CDB::TRI: material:14 (the game material id; the game turns it into an index on load,
+                // CLevel::Load_GameSpecific_CFORM), suppress_shadows:1, suppress_wm:1, sector:16
                 cell.byMaterial[tri[3] & 0x3FFFu].push_back(it->second);
             }
         }
-        // One section per game material ("gamemtl:<index>"), so footsteps and detail placement can
+        // One section per game material ("gamemtl:<id>"), so footsteps and detail placement can
         // tell what a triangle is made of.
         for (auto& [xy, cell] : collisionCells)
         {

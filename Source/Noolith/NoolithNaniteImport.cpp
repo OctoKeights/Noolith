@@ -19,6 +19,8 @@
 #include "NoolithMeshInfo.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithProgress.h"
+#include "NoolithSurfaces.h"
+#include "NoolithData/GameMaterials.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonObject.h"
@@ -74,6 +76,25 @@ namespace NoolithNaniteImport
 		if (!Data.LoadFromFile(FPaths::Combine(LevelDir, File), OutError))
 		{
 			return false;
+		}
+		if (bCollision)
+		{
+			// Bushes and grass are walk-through in the game: leave them out of the collision.
+			static FString LoadedFor;
+			static TSharedPtr<noolith::GameMaterialLibrary> Materials;
+			if (LoadedFor != Game)
+			{
+				LoadedFor = Game;
+				Materials = NoolithLoadGameMaterials(GameDataDir(Game));
+			}
+			if (Materials)
+			{
+				NoolithRemovePassableTriangles(Data, *Materials);
+			}
+			if (Data.Indices.Num() == 0)
+			{
+				return true; // nothing solid in this cell
+			}
 		}
 		FMeshDescription Description;
 		if (!FNoolithMeshLoader::FillMeshDescription(Data, Description, OutError))
@@ -139,6 +160,7 @@ namespace NoolithNaniteImport
 		// The sections' X-Ray materials, for the runtime material instances.
 		Mesh->RemoveUserDataOfClass(UNoolithMeshInfo::StaticClass());
 		UNoolithMeshInfo* Info = NewObject<UNoolithMeshInfo>(Mesh, NAME_None, RF_Public | RF_Transactional);
+		Info->ImportVersion = UNoolithMeshInfo::CurrentVersion;
 		for (const FNoolithMeshSection& Section : Data.Sections)
 		{
 			FNoolithSectionMaterial& Material = Info->Sections.AddDefaulted_GetRef();
