@@ -216,7 +216,26 @@ namespace NoolithTestRunner
 	{
 		if (!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithOpaque")) ||
 			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithSky")) ||
-			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithTerrain")))
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithTerrain")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithGrass")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithWater")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithGlass")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithParticle")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithParticleAdd")))
+		{
+			return false;
+		}
+		// The sky material has the cloud layer (CloudsBlend).
+		bool bSkyHasClouds = false;
+		if (UMaterial* SkyMaterial = LoadObject<UMaterial>(nullptr, TEXT("/Game/Noolith/Materials/M_NoolithSky.M_NoolithSky")))
+		{
+			for (const UMaterialExpression* Expression : SkyMaterial->GetExpressions())
+			{
+				const UMaterialExpressionScalarParameter* Parameter = Cast<UMaterialExpressionScalarParameter>(Expression);
+				bSkyHasClouds |= Parameter && Parameter->ParameterName == TEXT("CloudsBlend");
+			}
+		}
+		if (!bSkyHasClouds)
 		{
 			return false;
 		}

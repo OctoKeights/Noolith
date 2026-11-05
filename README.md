@@ -38,11 +38,35 @@ In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint. `no
 (Space/E up, Ctrl/Q down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches
 level or goes back to the main menu (Shift+F1 frees the mouse in the editor).
 
-Sound: the games' sounds play through Unreal's audio engine: the level's own sounds (frogs, wind in houses, ...)
-and the weather's ambient sounds, which change with the time of day. `noolith.SoundVolume`, `noolith.AmbientVolume`,
-`noolith.PlaySound <path>`.
+You start where the game starts you on that level (its `level.spawn`), among the level's props: boxes, barrels,
+furniture, stash items, lamps and doors (`noolith.LevelProps 0` leaves them out). People and monsters aren't placed
+yet (they need skeletal animation).
 
-Video memory: `noolith.TextureMaxSize 2048` loads large textures from a smaller mip.
+Sound: the games' sounds play through Unreal's audio engine:
+
+- the level's own sounds (frogs, wind in houses, ...) and the weather's ambient sounds, which change with the time of day;
+- footsteps that sound like the ground underfoot (the game's material pairs from `gamemtl.xr`: earth, gravel, wood,
+  metal, water, ...), louder when running, softer crouched, and a landing sound after a jump;
+- reverb from the games' sound environments (`senvironment.xr`): from the level's `level.snd_env` where it has one,
+  else judged from the space around you (room, house, hall, corridor, yard). `noolith.SoundEnv` shows the current
+  one and the surface underfoot.
+
+`noolith.SoundVolume`, `noolith.AmbientVolume`, `noolith.FootstepVolume`, `noolith.Reverb` (0 off, 1 as the game, up to 2),
+`noolith.ReverbOutdoor <preset>` (empty = no reverb on open ground, as X-Ray), `noolith.PlaySound <path>`.
+
+Grass and detail objects come from `level.details`, placed as the game places them, around you out to
+`noolith.GrassDistance` (60 m); `noolith.GrassDensity` (0.3, the game's spacing), `noolith.Grass 0`, `noolith.GrassShadows 1`.
+
+Particle effects: the level's static effects (`level.ps_static`: fires, anomaly glows, ...) run the game's own
+particle actions from `particles.xr`. `noolith.PlayParticles <name>` plays any effect or group in front of you,
+e.g. `noolith.PlayParticles explosions\gas_light`; `noolith.Particles 0`, `noolith.ParticleDistance`. Heat-haze
+(distortion) effects aren't drawn yet.
+
+Water and glass use their own materials (reflective, see-through; water ripples and drifts).
+
+Textures: `noolith.ImportTextures` (editor) imports the textures you've seen in play as Unreal texture assets, which
+stream (only the detail the camera needs is in memory); `noolith.Test` does this for you on the next run. Until
+then textures load whole; `noolith.TextureMaxSize 2048` loads large ones from a smaller mip.
 
 ## Trying converted data
 

@@ -1,8 +1,9 @@
 // Editor-only: creates Noolith's base materials (Noolith's own content, not game data).
 //
 // Run once in the editor console:  noolith.CreateBaseMaterials
-// It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent, M_NoolithSky
-// and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
+// It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent, M_NoolithSky,
+// M_NoolithTerrain, M_NoolithGrass, M_NoolithWater, M_NoolithGlass, M_NoolithParticle,
+// M_NoolithParticleAdd and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
 // these at runtime through material instances (see UNoolithAssetSubsystem::GetMaterial).
 //
 // Parameters, all set at runtime:
