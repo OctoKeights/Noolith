@@ -7,6 +7,7 @@
 class ADirectionalLight;
 class ASkyLight;
 class AExponentialHeightFog;
+class APostProcessVolume;
 class UMaterialInstanceDynamic;
 
 /** One hour of an X-Ray weather (a "[hh:mm:ss]" section of configs/environment/weathers/<name>.ltx). */
@@ -153,6 +154,7 @@ private:
 	TWeakObjectPtr<ADirectionalLight> Sun;
 	TWeakObjectPtr<ASkyLight> Sky;
 	TWeakObjectPtr<AExponentialHeightFog> Fog;
+	TWeakObjectPtr<APostProcessVolume> PostProcess; // exposure (noolith.Exposure)
 	TWeakObjectPtr<AActor> SkyDome;
 
 	UPROPERTY(Transient)

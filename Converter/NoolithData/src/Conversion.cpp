@@ -232,27 +232,29 @@ StepReport ConvertAnimations(const VirtualFileSystem& vfs, const fs::path& outRo
 StepReport ConvertLevels(const VirtualFileSystem& vfs, const fs::path& outRoot, const ConversionOptions& options)
 {
     StepReport report;
-    std::vector<std::string> names = options.levels.empty() ? ListLevels(vfs) : options.levels;
-    std::size_t done = 0;
-    for (const std::string& name : names)
-    {
+    const std::vector<std::string> names = options.levels.empty() ? ListLevels(vfs) : options.levels;
+    // Levels are independent: convert several at once, one per thread (each holds its geometry
+    // in memory while it's built, a few GB for the biggest levels).
+    std::mutex warningsMutex;
+    std::vector<std::string> warnings;
+    Parallel(names.size(), options.threads, "levels", options, report, [&](std::size_t i) -> std::uint64_t {
+        const std::string& name = names[i];
         try
         {
             const LevelData level = ReadLevel(vfs, name);
             const LevelWriteReport w = WriteLevel(level, outRoot, options.writeGlb);
-            ++report.converted;
-            report.bytesOut += w.bytes;
+            std::lock_guard<std::mutex> lock(warningsMutex);
             for (const std::string& warning : level.warnings)
-                report.errors.push_back(name + ": " + warning);
+                warnings.push_back(name + ": " + warning);
+            return w.bytes;
         }
         catch (const std::exception& e)
         {
-            ++report.failed;
-            report.errors.push_back(name + ": " + e.what());
+            throw std::runtime_error(name + ": " + e.what());
         }
-        if (options.progress)
-            options.progress("levels", ++done, names.size());
-    }
+    });
+    std::sort(warnings.begin(), warnings.end());
+    report.errors.insert(report.errors.end(), warnings.begin(), warnings.end());
     return report;
 }
 
@@ -314,6 +316,7 @@ ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const fs::path& ou
         TextureConversionOptions t;
         t.threads = options.threads;
         t.enhance.enabled = options.enhanceTextures;
+        t.enhance.gpu = options.gpuTextures;
         if (options.pattern != "*")
             t.pattern = options.pattern;
         if (options.progress)

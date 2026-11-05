@@ -157,6 +157,26 @@ const DetailData::Slot* DetailData::At(int sx, int sy) const
     return &m_slots[static_cast<std::size_t>(dbZ) * m_sizeX + dbX];
 }
 
+bool DetailData::GetSlot(int sx, int sy, SlotData& out) const
+{
+    const Slot* s = At(sx, sy);
+    if (!s)
+        return false;
+    out.xrX = sy;
+    out.xrZ = sx;
+    out.yBase = s->yBase;
+    out.yHeight = s->yHeight;
+    for (int p = 0; p < 4; ++p)
+    {
+        out.id[p] = s->id[p];
+        for (int k = 0; k < 4; ++k)
+            out.alpha[p][k] = s->alpha[p][k];
+    }
+    out.sun = s->sun;
+    out.hemi = s->hemi;
+    return true;
+}
+
 bool DetailData::SlotRange(int& minX, int& minY, int& maxX, int& maxY) const
 {
     if (m_slots.empty())

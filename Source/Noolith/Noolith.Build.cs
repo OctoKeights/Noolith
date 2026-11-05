@@ -23,6 +23,7 @@ public class Noolith : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"NoolithData",             // the converter library (converts game installs in-engine)
+			"NoolithGpu",              // texture enhance pass on the graphics card while converting
 			"Json",                    // converted data manifests
 			"MeshDescription",         // building static meshes at runtime
 			"StaticMeshDescription",

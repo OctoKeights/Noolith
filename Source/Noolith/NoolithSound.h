@@ -137,6 +137,8 @@ private:
 
 	int32 LastStepSound = INDEX_NONE;
 	int32 LastStepMaterial = INDEX_NONE;
+	int32 LastPickedMaterial = INDEX_NONE; // underfoot, kept while nothing is found
+	FString LastPickedName;
 
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<USoundAttenuation>> Attenuations;

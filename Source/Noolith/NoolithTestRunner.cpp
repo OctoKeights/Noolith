@@ -20,12 +20,15 @@
 #if WITH_EDITOR
 
 #include "Noolith.h"
+#include "NoolithBaseMaterials.h"
 #include "NoolithConversion.h"
 #include "NoolithImportedAssets.h"
 #include "NoolithMeshInfo.h"
+#include "NoolithNaniteImport.h"
 #include "NoolithProgress.h"
 #include "NoolithTestBootstrap.h"
 
+#include "AssetRegistry/AssetRegistryModule.h"
 #include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Editor.h"
@@ -38,9 +41,12 @@
 #include "LevelEditor.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionVectorParameter.h"
+#include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "Misc/DelayedAutoRegister.h"
 #include "Modules/ModuleManager.h"
 #include "PlayInEditorDataTypes.h"
 #include "Serialization/JsonReader.h"
@@ -55,7 +61,6 @@ namespace NoolithPackagingSetup
 namespace NoolithTestRunner
 {
 	static const TCHAR* TestMap = TEXT("/Game/Noolith/Maps/L_NoolithTest"); // made by noolith.CreateTestLevel
-	static const TCHAR* BaseMaterial = TEXT("/Game/Noolith/Materials/M_NoolithOpaque.M_NoolithOpaque");
 
 	struct FStep
 	{
@@ -179,37 +184,10 @@ namespace NoolithTestRunner
 		return Games;
 	}
 
-	/**
-	 * The level was imported by the current importer: the first cell has its materials stored on
-	 * the asset and the first collision cell exists (the import writes everything in one go).
-	 */
+	/** Every mesh of the level imported by a current importer (NoolithNaniteImport). */
 	static bool IsImported(const FString& Game, const FString& Level)
 	{
-		FString JsonText;
-		TSharedPtr<FJsonObject> Json;
-		const FString File = FPaths::Combine(GameDataDir(Game), TEXT("levels"), Level, TEXT("level.json"));
-		if (!FFileHelper::LoadFileToString(JsonText, *File) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(JsonText), Json) || !Json.IsValid())
-		{
-			return false;
-		}
-		const TArray<TSharedPtr<FJsonValue>>& Cells = Json->GetArrayField(TEXT("cells"));
-		if (Cells.Num() == 0)
-		{
-			return false;
-		}
-		const FString CellPackage = NoolithImportedAssets::LevelMeshPackage(Game, Level, Cells[0]->AsObject()->GetStringField(TEXT("mesh")));
-		if (!FPackageName::DoesPackageExist(CellPackage))
-		{
-			return false;
-		}
-		UStaticMesh* Cell = LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(CellPackage));
-		if (!Cell || !Cell->GetAssetUserData<UNoolithMeshInfo>())
-		{
-			return false;
-		}
-		const TArray<TSharedPtr<FJsonValue>>& Collision = Json->GetArrayField(TEXT("collision"));
-		return Collision.Num() == 0 ||
-			FPackageName::DoesPackageExist(NoolithImportedAssets::LevelMeshPackage(Game, Level, Collision[0]->AsString()));
+		return NoolithNaniteImport::IsUpToDate(Game, Level);
 	}
 
 	static bool BaseMaterialsUpToDate()
@@ -221,39 +199,18 @@ namespace NoolithTestRunner
 			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithWater")) ||
 			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithGlass")) ||
 			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithParticle")) ||
-			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithParticleAdd")))
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithParticleAdd")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithGpuParticle")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithGpuParticleAdd")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithTorchLight")) ||
+			!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Materials/M_NoolithHidden")))
 		{
 			return false;
 		}
-		// The sky material has the cloud layer (CloudsBlend).
-		bool bSkyHasClouds = false;
-		if (UMaterial* SkyMaterial = LoadObject<UMaterial>(nullptr, TEXT("/Game/Noolith/Materials/M_NoolithSky.M_NoolithSky")))
-		{
-			for (const UMaterialExpression* Expression : SkyMaterial->GetExpressions())
-			{
-				const UMaterialExpressionScalarParameter* Parameter = Cast<UMaterialExpressionScalarParameter>(Expression);
-				bSkyHasClouds |= Parameter && Parameter->ParameterName == TEXT("CloudsBlend");
-			}
-		}
-		if (!bSkyHasClouds)
-		{
-			return false;
-		}
-		// Up to date = allows Nanite and has the gloss parameters (RoughnessMatte, ...).
-		UMaterial* Material = LoadObject<UMaterial>(nullptr, BaseMaterial);
-		if (!Material || !Material->bUsedWithNanite)
-		{
-			return false;
-		}
-		for (const UMaterialExpression* Expression : Material->GetExpressions())
-		{
-			const UMaterialExpressionScalarParameter* Parameter = Cast<UMaterialExpressionScalarParameter>(Expression);
-			if (Parameter && Parameter->ParameterName == TEXT("RoughnessMatte"))
-			{
-				return true;
-			}
-		}
-		return false;
+		// Made by this version of the material builder (BaseMaterials.version): checking a file
+		// instead of loading the materials keeps editor startup quick and changes nothing.
+		FString Text;
+		return FFileHelper::LoadFileToString(Text, *NoolithBaseMaterials::VersionFile()) && FCString::Atoi(*Text.TrimStartAndEnd()) >= NoolithBaseMaterials::Version;
 	}
 
 	static UWorld* EditorWorld()
@@ -314,9 +271,10 @@ namespace NoolithTestRunner
 				[R, Game]()
 				{
 					R->Converted.Add(Game);
-					// Data from the previous converter (0.3) only lacks level data (collision materials,
-					// copied level files): redo those steps rather than everything.
-					const bool bUpdateOnly = !R->bReconvert && NoolithGetDataState(GameDataDir(Game)) == ENoolithDataState::Outdated;
+					// Data from converter 0.3 only lacks level data (collision materials, copied level
+					// files): redo those steps. Anything older is converted again in full (textures
+					// changed too: upscaling, terrain detail scales).
+					const bool bUpdateOnly = !R->bReconvert && NoolithGetDataVersion(GameDataDir(Game)) == TEXT("0.3.0");
 					Exec(TEXT("noolith.Convert ") + Game + (bUpdateOnly ? TEXT(" steps=levels,copy") : TEXT("")));
 				},
 				[]() { return !NoolithIsConverting(); },
@@ -379,7 +337,7 @@ namespace NoolithTestRunner
 					++R->Imports;
 					Imports.Add({FString::Printf(TEXT("Nanite import %s %s"), *Game, *Level),
 						[R, Game, Level]() { return R->Converted.Contains(Game) || R->bReimport || !IsImported(Game, Level); },
-						[Game, Level]() { Exec(FString::Printf(TEXT("noolith.ImportNanite %s %s"), *Level, *Game)); },
+						[R, Game, Level]() { NoolithNaniteImport::StartImport(Game, Level, R->Converted.Contains(Game) || R->bReimport); },
 						[]() { return !FNoolithProgress::IsAnyRunning(); },
 						Always});
 				}
@@ -563,6 +521,40 @@ static FAutoConsoleCommand GNoolithLevels(
 		}
 		UE_LOG(LogNoolith, Display, TEXT("Noolith: %d converted games (* = imported with Nanite). Prepare more with noolith.Test <game|all> <level|all> noplay."), Games.Num());
 	}));
+
+// When the editor starts: make or update the base materials if they're missing or older than this
+// code (playing from the main menu doesn't run noolith.Test, which would otherwise do it).
+// Out-of-date converted data is converted again by noolith.LoadLevel when a level is loaded.
+static FDelayedAutoRegisterHelper GNoolithEditorStartup(EDelayedRegisterRunPhase::EndOfEngineInit, []()
+{
+	if (!GIsEditor || IsRunningCommandlet())
+	{
+		return;
+	}
+	// Saved assets get validated, and the Data Validation plugin's validators only register once the
+	// asset registry has finished its first scan: wait for that (and one more frame), or every saved
+	// asset logs "UpdateValidators request made before RegisterBlueprintValidators".
+	auto CreateLater = []()
+	{
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float) -> bool
+		{
+			if (!NoolithTestRunner::BaseMaterialsUpToDate())
+			{
+				GEngine->Exec(nullptr, TEXT("noolith.CreateBaseMaterials"));
+			}
+			return false;
+		}));
+	};
+	IAssetRegistry& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+	if (Registry.IsLoadingAssets())
+	{
+		Registry.OnFilesLoaded().AddLambda(CreateLater);
+	}
+	else
+	{
+		CreateLater();
+	}
+});
 
 static FAutoConsoleCommand GNoolithTest(
 	TEXT("noolith.Test"),

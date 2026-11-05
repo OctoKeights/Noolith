@@ -65,6 +65,20 @@ public:
     NOOLITH_DATA_API void GenerateSlot(int sx, int sy, float density, float heightScale, const GroundFn& ground,
         std::vector<DetailInstance>& out) const;
 
+    // A slot's raw data, for placing its instances elsewhere (on the graphics card) the same way
+    // GenerateSlot does. xrX/xrZ: the X-Ray slot coordinates (our sy, sx).
+    struct SlotData
+    {
+        int xrX = 0, xrZ = 0;
+        float yBase = 0, yHeight = 0; // X-Ray metres
+        std::uint8_t id[4] = {0x3F, 0x3F, 0x3F, 0x3F}; // object per part, 0x3F = empty
+        float alpha[4][4] = {};       // per part: four corner densities, 0..255
+        float sun = 1, hemi = 1;
+    };
+    NOOLITH_DATA_API bool GetSlot(int sx, int sy, SlotData& out) const;
+    // The 16 x 16 dither matrix GenerateSlot compares densities against ([column][row]).
+    const int* DitherMatrix() const { return &m_dither[0][0]; }
+
     // An object as an .nmesh (two-sided masked material with its texture), for the Unreal loader.
     NOOLITH_DATA_API Bytes ObjectNmesh(std::size_t object, const std::string& textureKey) const;
 

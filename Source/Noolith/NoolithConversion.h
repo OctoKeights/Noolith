@@ -20,6 +20,9 @@ enum class ENoolithDataState : uint8
 };
 NOOLITH_API ENoolithDataState NoolithGetDataState(const FString& GameDataDir);
 
+/** The converter version that made a game's data ("0.3.0"; empty if not converted). */
+NOOLITH_API FString NoolithGetDataVersion(const FString& GameDataDir);
+
 /** The converter version this build writes ("0.4.0"). */
 NOOLITH_API FString NoolithConverterVersion();
 

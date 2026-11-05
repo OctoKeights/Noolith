@@ -34,7 +34,7 @@ The editor opens Noolith's main menu (`/Game/Noolith/Maps/L_NoolithMenu`; create
 - **Settings**: graphics quality, field of view, mouse sensitivity, sound and ambient volume, fog, shininess, lamps,
   terrain detail, game time speed, original skies, Nanite levels. Saved automatically.
 
-In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint. `noolith.Fly` toggles flying
+In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint, L torch. `noolith.Fly` toggles flying
 (Space/E up, Ctrl/Q down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches
 level or goes back to the main menu (Shift+F1 frees the mouse in the editor).
 
@@ -54,13 +54,19 @@ Sound: the games' sounds play through Unreal's audio engine:
 `noolith.SoundVolume`, `noolith.AmbientVolume`, `noolith.FootstepVolume`, `noolith.Reverb` (0 off, 1 as the game, up to 2),
 `noolith.ReverbOutdoor <preset>` (empty = no reverb on open ground, as X-Ray), `noolith.PlaySound <path>`.
 
-Grass and detail objects come from `level.details`, placed as the game places them, around you out to
-`noolith.GrassDistance` (60 m); `noolith.GrassDensity` (0.3, the game's spacing), `noolith.Grass 0`, `noolith.GrassShadows 1`.
+Grass and detail objects come from `level.details`, placed as the game places them (on the graphics card;
+`noolith.GpuGrass 0` for the CPU), around you out to `noolith.GrassDistance` (60 m); `noolith.GrassDensity` (0.3,
+the game's spacing), `noolith.Grass 0`, `noolith.GrassShadows 1`.
 
-Particle effects: the level's static effects (`level.ps_static`: fires, anomaly glows, ...) run the game's own
-particle actions from `particles.xr`. `noolith.PlayParticles <name>` plays any effect or group in front of you,
-e.g. `noolith.PlayParticles explosions\gas_light`; `noolith.Particles 0`, `noolith.ParticleDistance`. Heat-haze
-(distortion) effects aren't drawn yet.
+Particle effects: the level's static effects (`level.ps_static`: fires, anomaly glows, ...) and any effect or group
+from `particles.xr` run the game's own particle simulation, ported line by line from OpenXRay and checked against
+it (every effect of Shadow of Chernobyl and Call of Pripyat gives the same particles, bit for bit), with groups,
+child effects, collision with the level and the game's sprite alignment. It runs on the graphics card
+(`Shaders/NoolithParticles.usf`, Shader Model 6; `noolith.GpuParticles 0` or an older card: on the CPU, the same
+simulation). `noolith.PlayParticles <name>` plays one in front of you, e.g. `noolith.PlayParticles explosions\gas_light`;
+`noolith.Particles 0`, `noolith.ParticleDistance`. Heat-haze (distortion) effects aren't drawn yet.
+`Converter/Tests/NoolithParticlesGpuTests <particles.xr>` runs the graphics card code on the CPU against the CPU
+simulation.
 
 Water and glass use their own materials (reflective, see-through; water ripples and drifts).
 
@@ -95,7 +101,7 @@ Clear Sky) or X-Ray's dynamic sun path (Call of Pripyat). All three games' weath
 - The sky is the game's own: its cube maps on a sky dome, blended between the hours as in X-Ray (`noolith.GameSky 0` for Unreal's sky atmosphere, `noolith.SkyDomeIntensity` for brightness), with the game's moving cloud layer (`noolith.Clouds 0` hides it)
 - Weather changes blend over gradually; in Call of Pripyat the weather also changes by itself every game hour (clear, cloudy, rain, thunder, by the game's own chances); `noolith.DynamicWeather 0` keeps the current one
 - Mixing in Unreal's look: `noolith.SkyAtmosphere 1` keeps Unreal's atmosphere (distance haze, sky light) with the game's sky, `noolith.SkyFog 1` lets the fog cover the sky, `noolith.WeatherFog 0` leaves the fog at the map's own Unreal settings
-- Tuning: `noolith.SunIntensity`, `noolith.SkyIntensity`, `noolith.FogScale`, `noolith.LampIntensity`; `noolith.Environment 0` turns it off
+- Tuning: `noolith.SunIntensity`, `noolith.SkyIntensity`, `noolith.FogScale`, `noolith.LampIntensity`, `noolith.Exposure` (stops, default -0.5); `noolith.Environment 0` turns it off
 - Terrain: drawn like X-Ray's terrain shader (base colour x four detail textures blended by the terrain mask); `noolith.TerrainDetailScale` sets how finely the details repeat
 - Materials: `noolith.Shininess` (default 0.5) scales highlights on everything, `noolith.GroundShininess` (default 0, fully matte) the terrain and ground
 
@@ -120,8 +126,8 @@ Long tasks (conversion, loading a level, `noolith.TestTextures`) show a progress
 
 Runtime-built level meshes can't use Nanite (only the editor can build Nanite data). To compare:
 
-1. Without Play, run `noolith.ImportNanite zaton`. It imports Zaton's meshes as Nanite assets in `Content/Converted` (git-ignored, never shipped). Run `noolith.CreateBaseMaterials` again first so the base materials allow Nanite.
-2. Play and load Zaton as usual: the level uses the imported meshes (the summary line says how many).
+1. Play and load a level as usual. In the editor, loading a level imports its meshes as Nanite assets in `Content/Converted` (git-ignored, never shipped) when they're missing or were imported by an older version, with progress on screen, then loads it. This happens once per level (and again only for the meshes an update changes). `noolith.ImportNanite <level> [game] [all]` does the same by hand.
+2. The level uses the imported meshes (the summary line says how many).
 3. To compare, set `noolith.LevelNanite 0` and load again (Play again, or `noolith.LoadLevel zaton` in a fresh Play). Useful: `stat fps`, `stat unit`, `stat gpu`.
 
 ### By hand

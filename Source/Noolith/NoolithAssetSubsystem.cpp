@@ -7,10 +7,12 @@
 #include "NoolithDebugHUD.h"
 #include "NoolithLevelActor.h"
 #include "NoolithMeshLoader.h"
+#include "NoolithNaniteImport.h"
 #include "NoolithProgress.h"
 #include "NoolithTextureLoader.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -60,6 +62,12 @@ static TAutoConsoleVariable<float> CVarNoolithGroundShininess(
 	0.0f,
 	TEXT("Strength of highlights on the ground (terrain, grnd_* textures): 0 = fully matte. Applies immediately."));
 
+static TAutoConsoleVariable<int32> CVarNoolithMatte(
+	TEXT("noolith.Matte"),
+	1,
+	TEXT("Test: no highlights or reflections on any converted surface (specular 0, fully rough), whatever the shininess settings. ")
+	TEXT("Water and glass keep theirs. 0 = use noolith.Shininess / noolith.GroundShininess. Applies immediately."));
+
 namespace
 {
 	/** Terrain and ground surfaces: the level's terrain shader/textures and the grnd_* textures. */
@@ -95,24 +103,39 @@ namespace
 		{
 			CVarNoolithShininess.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
 			CVarNoolithGroundShininess.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
+			CVarNoolithMatte.AsVariable()->SetOnChangedCallback(FConsoleVariableDelegate::CreateStatic(&RefreshAllShininess));
 		}
 	} GRegisterShininessCallbacks;
 }
 
 void UNoolithAssetSubsystem::ApplyShininess(UMaterialInstanceDynamic* Instance, bool bGround) const
 {
-	// The base materials' defaults (NoolithMaterialBuilder): specular 0.25 / 0.75 (matte / glossy),
-	// 0.5 without a bump map; roughness 0.6 / 0.3. Shininess scales the specular; the ground also
-	// gets rougher as its shininess goes to 0.
-	const float Scale = FMath::Max(0.0f, bGround ? CVarNoolithGroundShininess.GetValueOnGameThread() : CVarNoolithShininess.GetValueOnGameThread());
-	Instance->SetScalarParameterValue(TEXT("SpecularMatte"), 0.25f * Scale);
-	Instance->SetScalarParameterValue(TEXT("SpecularGlossy"), 0.75f * Scale);
-	Instance->SetScalarParameterValue(TEXT("SpecularNoBump"), 0.5f * Scale);
-	if (bGround)
+	// The base materials' defaults (NoolithMaterialBuilder): specular 0.2 / 0.5 (matte / glossy),
+	// without a bump map 0.35 (0.1 for leaves and other alpha-tested surfaces, whose normals don't
+	// follow their shape); roughness 0.6 / 0.4. Shininess scales the specular; the ground also gets
+	// rougher as its shininess goes to 0.
+	const bool bMatte = CVarNoolithMatte.GetValueOnGameThread() != 0;
+	const float Scale = bMatte ? 0.0f : FMath::Max(0.0f, bGround ? CVarNoolithGroundShininess.GetValueOnGameThread() : CVarNoolithShininess.GetValueOnGameThread());
+	const UMaterialInterface* Parent = Instance->Parent;
+	const bool bMasked = Parent && Parent->GetBlendMode() == BLEND_Masked;
+	Instance->SetScalarParameterValue(TEXT("SpecularMatte"), 0.2f * Scale);
+	Instance->SetScalarParameterValue(TEXT("SpecularGlossy"), 0.5f * Scale);
+	Instance->SetScalarParameterValue(TEXT("SpecularNoBump"), (bMasked ? 0.1f : 0.35f) * Scale);
+	if (bMatte)
+	{
+		Instance->SetScalarParameterValue(TEXT("RoughnessMatte"), 1.0f);
+		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), 1.0f);
+	}
+	else if (bGround)
 	{
 		const float Shine = FMath::Clamp(Scale, 0.0f, 1.0f);
 		Instance->SetScalarParameterValue(TEXT("RoughnessMatte"), FMath::Lerp(1.0f, 0.6f, Shine));
-		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), FMath::Lerp(1.0f, 0.3f, Shine));
+		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), FMath::Lerp(1.0f, 0.4f, Shine));
+	}
+	else
+	{
+		Instance->SetScalarParameterValue(TEXT("RoughnessMatte"), 0.6f); // the base materials' defaults
+		Instance->SetScalarParameterValue(TEXT("RoughnessGlossy"), 0.4f);
 	}
 }
 
@@ -727,6 +750,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithSpawnModel(
 		AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(Location, FRotator(0.0f, Pawn->GetControlRotation().Yaw + 180.0f, 0.0f));
 		if (Actor)
 		{
+			Actor->Tags.Add(TEXT("Noolith"));
 			Actor->SetMobility(EComponentMobility::Movable);
 			Actor->GetStaticMeshComponent()->SetStaticMesh(Mesh);
 			UE_LOG(LogNoolith, Display, TEXT("Spawned %s (%d triangles)"), *Args[0], Mesh->GetNumTriangles(0));
@@ -776,7 +800,87 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 			return;
 		}
 
-		// Replace the current level (its lamps go with it); switch game if asked.
+		// Converted data missing or made by an older converter: convert the game again first (in the
+		// background, progress on screen), then load the level.
+		const FString GameDir = FPaths::Combine(FPaths::GetPath(Assets->GetGameDataDir()), Game);
+		if (NoolithGetDataState(GameDir) != ENoolithDataState::Current)
+		{
+			if (!NoolithIsConverting())
+			{
+				GEngine->Exec(World, *(TEXT("noolith.Convert ") + Game));
+			}
+			if (!NoolithIsConverting())
+			{
+				UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s couldn't be converted (noolith.DetectGames lists the installed games)."), *Game);
+				return;
+			}
+			const TWeakObjectPtr<UWorld> WeakWorld(World);
+			const FString Command = FString::Printf(TEXT("noolith.LoadLevel %s %s"), *Game, *LevelName);
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Command, GameDir](float) -> bool
+			{
+				if (NoolithIsConverting())
+				{
+					return true; // keep waiting
+				}
+				UWorld* Played = WeakWorld.Get();
+				if (Played && NoolithGetDataState(GameDir) == ENoolithDataState::Current)
+				{
+					if (UNoolithAssetSubsystem* Subsystem = UNoolithAssetSubsystem::Get(Played))
+					{
+						Subsystem->ClearCache(); // textures and meshes changed
+					}
+					GEngine->Exec(Played, *Command);
+				}
+				return false;
+			}), 0.5f);
+			return;
+		}
+
+#if WITH_EDITOR
+		// In the editor, levels are drawn from Nanite assets (noolith.LevelNanite): import what's
+		// missing or out of date first (in the background, progress on screen), then load. Tried
+		// once per level and session, so a failing import still lets the level load (runtime meshes).
+		IConsoleVariable* NaniteVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LevelNanite"));
+		static TSet<FString> ImportTried;
+		const FString ImportKey = Game + TEXT("/") + LevelName;
+		if (GIsEditor && (!NaniteVar || NaniteVar->GetInt() != 0) && !ImportTried.Contains(ImportKey))
+		{
+			if (FNoolithProgress::IsAnyRunning() || !NoolithNaniteImport::IsUpToDate(Game, LevelName))
+			{
+				const bool bWaitOnly = FNoolithProgress::IsAnyRunning(); // something else first (another import)
+				if (!bWaitOnly)
+				{
+					ImportTried.Add(ImportKey);
+					UE_LOG(LogNoolith, Display, TEXT("Noolith: preparing %s (%s) with Nanite before loading it; this happens once."), *LevelName, *Game);
+				}
+				if (bWaitOnly || NoolithNaniteImport::StartImport(Game, LevelName, false))
+				{
+					const TWeakObjectPtr<UWorld> WeakWorld(World);
+					const FString Command = FString::Printf(TEXT("noolith.LoadLevel %s %s"), *Game, *LevelName);
+					FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Command](float) -> bool
+					{
+						if (FNoolithProgress::IsAnyRunning())
+						{
+							return true; // keep waiting
+						}
+						if (UWorld* Played = WeakWorld.Get())
+						{
+							GEngine->Exec(Played, *Command);
+						}
+						return false;
+					}), 0.5f);
+					return;
+				}
+			}
+		}
+#endif
+
+		// Replace the current level (its lamps go with it); switch game if asked. The player is held
+		// out of the world until the new one is built under it.
+		if (ANoolithCharacter* Player = ANoolithCharacter::GetLocal(World))
+		{
+			Player->WaitForLevel();
+		}
 		for (TActorIterator<ANoolithLevelActor> It(World); It; ++It)
 		{
 			It->Destroy();
