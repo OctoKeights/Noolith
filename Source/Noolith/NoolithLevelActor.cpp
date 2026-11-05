@@ -9,6 +9,12 @@
 #include "NoolithSound.h"
 #include "NoolithSurfaces.h"
 
+#include "NoolithData/LevelSpawn.h"
+
+#include "Components/BoxComponent.h"
+#include "Components/InstancedStaticMeshComponent.h"
+#include "HAL/FileManager.h"
+
 #include "Components/HierarchicalInstancedStaticMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
@@ -33,6 +39,11 @@ static TAutoConsoleVariable<int32> CVarNoolithLevelCollision(
 	TEXT("noolith.LevelCollision"),
 	1,
 	TEXT("Build collision from level.cform (0 = off, 1 = on). Applies to levels loaded afterwards."));
+
+static TAutoConsoleVariable<int32> CVarNoolithLevelProps(
+	TEXT("noolith.LevelProps"),
+	1,
+	TEXT("Place the level's props from level.spawn: boxes, barrels, furniture, items, doors, lamps (0 = off). Applies to levels loaded afterwards."));
 
 static TAutoConsoleVariable<int32> CVarNoolithLevelNanite(
 	TEXT("noolith.LevelNanite"),
@@ -116,6 +127,15 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
 	{
 		Surfaces->SetLevel(LevelDir);
+	}
+	// level.spawn: the player start, and the props (one work item per model).
+	TArray<FPropGroup> PropGroups = ReadSpawn();
+	if (CVarNoolithLevelProps.GetValueOnGameThread() != 0)
+	{
+		for (FPropGroup& Group : PropGroups)
+		{
+			Work.Add({TEXT("props"), [this, Group = MoveTemp(Group)]() { AddProps(Group); }});
+		}
 	}
 	bBuilding = true;
 	FNoolithProgress::RunOnGameThread(TEXT("Loading ") + LevelName, MoveTemp(Work), [this, OnBuilt]() -> FString
@@ -393,6 +413,131 @@ void ANoolithLevelActor::AddLights(const TArray<TSharedPtr<FJsonValue>>& LightVa
 		Lamp->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
 		Lamps.Add(Lamp);
 		++Lights;
+	}
+}
+
+TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
+{
+	TArray<FPropGroup> Groups;
+	TArray<uint8> Bytes;
+	if (!FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(LevelDir, TEXT("level.spawn"))))
+	{
+		return Groups;
+	}
+	const std::vector<noolith::SpawnObject> Objects = noolith::ReadLevelSpawn(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	const FString DataDir = Assets ? Assets->GetGameDataDir() : FString();
+
+	// The entity's model is one of the strings in its state: the first that names a converted model.
+	// Level-embedded models ("meshes\\brkbl#0.ogf") live under levels/<name>/meshes.
+	TMap<FString, bool> Exists;
+	auto FindModel = [&](const std::vector<std::string>& Strings) -> FString
+	{
+		for (const std::string& Raw : Strings)
+		{
+			FString S = FString(UTF8_TO_TCHAR(Raw.c_str())).ToLower().Replace(TEXT("\\"), TEXT("/"));
+			if (S.EndsWith(TEXT(".ogf")))
+			{
+				S.LeftChopInline(4);
+			}
+			if (S.Len() < 3 || S.Contains(TEXT(" ")) || S.Contains(TEXT("..")))
+			{
+				continue;
+			}
+			const FString Candidates[2] = {
+				S.StartsWith(TEXT("meshes/")) ? FString::Printf(TEXT("levels/%s/%s"), *LevelName, *S) : TEXT("meshes/") + S,
+				S,
+			};
+			for (const FString& C : Candidates)
+			{
+				bool* Known = Exists.Find(C);
+				const bool bFile = Known ? *Known : Exists.Add(C, IFileManager::Get().FileExists(*FPaths::Combine(DataDir, C + TEXT(".nmesh"))));
+				if (bFile)
+				{
+					return C;
+				}
+			}
+		}
+		return FString();
+	};
+
+	TMap<FString, int32> GroupOf;
+	for (const noolith::SpawnObject& O : Objects)
+	{
+		const FString Section = FString(UTF8_TO_TCHAR(O.section.c_str())).ToLower();
+		const FVector Location(O.position[0], O.position[1], O.position[2]);
+		const auto& M = O.transform;
+		if (Section == TEXT("actor"))
+		{
+			PlayerStart = Location;
+			PlayerStartYaw = static_cast<float>(FMath::RadiansToDegrees(FMath::Atan2(M[1], M[0]))); // the model's forward axis
+			bHasPlayerStart = true;
+			continue;
+		}
+		if (O.parent != 0xFFFF)
+		{
+			continue; // inside an inventory
+		}
+		const FString Model = FindModel(O.strings);
+		// People and monsters need skeletal animation, which isn't in yet: leave them out rather than
+		// stand them in their bind pose.
+		if (Model.IsEmpty() || Model.StartsWith(TEXT("meshes/actors/")) || Model.StartsWith(TEXT("meshes/monsters/")))
+		{
+			continue;
+		}
+		const FVector AxisX(M[0], M[1], M[2]), AxisY(M[3], M[4], M[5]), AxisZ(M[6], M[7], M[8]), Origin(M[9], M[10], M[11]);
+		FMatrix Matrix = FMatrix::Identity;
+		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
+		int32& Index = GroupOf.FindOrAdd(Model, INDEX_NONE);
+		if (Index == INDEX_NONE)
+		{
+			Index = Groups.Num();
+			Groups.AddDefaulted_GetRef().Mesh = Model;
+		}
+		Groups[Index].Instances.Add(FTransform(Matrix));
+	}
+	return Groups;
+}
+
+void ANoolithLevelActor::AddProps(const FPropGroup& Group)
+{
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	FString Error;
+	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(Group.Mesh, Error) : nullptr;
+	if (!Mesh)
+	{
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: prop %s: %s"), *Group.Mesh, *Error);
+		++Failed;
+		return;
+	}
+	UInstancedStaticMeshComponent* Component = NewObject<UInstancedStaticMeshComponent>(this);
+	Component->SetStaticMesh(Mesh);
+	Component->SetMobility(EComponentMobility::Static);
+	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Component->SetupAttachment(Root);
+	Component->RegisterComponent();
+	Component->AddInstances(Group.Instances, false, true);
+	PropComponents.Add(Component);
+	Props += Group.Instances.Num();
+
+	// Something to bump into for anything bigger than a bottle (the runtime meshes have no
+	// collision of their own): a box around the model.
+	const FBox Box = Mesh->GetBoundingBox();
+	const FVector Size = Box.GetSize();
+	// Doors get none: they can't be opened yet, and a closed one would block the way.
+	if (Size.Z > 30.0f && FMath::Max(Size.X, Size.Y) > 40.0f && !Group.Mesh.Contains(TEXT("/door")))
+	{
+		for (const FTransform& T : Group.Instances)
+		{
+			UBoxComponent* Collider = NewObject<UBoxComponent>(this);
+			Collider->SetBoxExtent(Box.GetExtent());
+			Collider->SetWorldTransform(FTransform(T.GetRotation(), T.TransformPosition(Box.GetCenter()), T.GetScale3D()));
+			Collider->SetMobility(EComponentMobility::Static);
+			Collider->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
+			Collider->SetupAttachment(Root);
+			Collider->RegisterComponent();
+			PropColliders.Add(Collider);
+		}
 	}
 }
 

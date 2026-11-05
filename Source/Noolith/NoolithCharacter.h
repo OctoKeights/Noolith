@@ -40,6 +40,9 @@ public:
 	/** Moves the player onto the ground near the middle of a loaded level and lets it walk. */
 	void PlaceInLevel(const FBox& LevelBounds);
 
+	/** Moves the player to a start point (the level's actor spawn), facing Yaw, and lets it walk. */
+	void PlaceAt(const FVector& Location, float Yaw);
+
 	static ANoolithCharacter* GetLocal(const UWorld* World);
 
 private:

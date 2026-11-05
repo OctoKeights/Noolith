@@ -310,6 +310,32 @@ void ANoolithCharacter::PlaceInLevel(const FBox& Bounds)
 	}
 }
 
+void ANoolithCharacter::PlaceAt(const FVector& Location, float Yaw)
+{
+	UWorld* World = GetWorld();
+	// The spawn point is on the ground; find the floor just under it so the capsule stands on it.
+	FVector Spot = Location + FVector(0.0f, 0.0f, CapsuleHalfHeight + 10.0f);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(NoolithPlaceAt), false, this);
+	FHitResult Hit;
+	bool bFound = false;
+	if (World && World->LineTraceSingleByChannel(Hit, Location + FVector(0.0f, 0.0f, 150.0f), Location - FVector(0.0f, 0.0f, 500.0f), ECC_Visibility, Params))
+	{
+		Spot = Hit.ImpactPoint + FVector(0.0f, 0.0f, CapsuleHalfHeight + 5.0f);
+		bFound = true;
+	}
+	SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
+	if (AController* C = GetController())
+	{
+		C->SetControlRotation(FRotator(0.0f, Yaw, 0.0f));
+	}
+	bWaitingForLevel = !bFound;
+	ApplyMovementMode();
+	if (!bFound)
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: no ground under the level's start point; flying (noolith.Fly 0 to walk)."));
+	}
+}
+
 static FAutoConsoleCommandWithWorldAndArgs GNoolithFly(
 	TEXT("noolith.Fly"),
 	TEXT("noolith.Fly [0|1] - toggle flying (Space/E up, Ctrl/Q down, Shift faster)."),

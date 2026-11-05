@@ -718,9 +718,18 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		// Builds over several frames with progress; the player is moved in once it's done.
 		const bool bStarted = Level && Level->BuildLevel(LevelName, Error, [](ANoolithLevelActor& Built)
 		{
+			FVector Start;
+			float Yaw = 0.0f;
 			if (ANoolithCharacter* Player = ANoolithCharacter::GetLocal(Built.GetWorld()))
 			{
-				Player->PlaceInLevel(Built.GetLevelBounds()); // onto the ground
+				if (Built.GetPlayerStart(Start, Yaw))
+				{
+					Player->PlaceAt(Start, Yaw); // where the game starts the player
+				}
+				else
+				{
+					Player->PlaceInLevel(Built.GetLevelBounds()); // onto the ground near the middle
+				}
 			}
 			else if (APawn* Pawn = GetPlayerPawn(Built.GetWorld()))
 			{
