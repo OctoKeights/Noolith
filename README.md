@@ -68,7 +68,8 @@ Clear Sky) or X-Ray's dynamic sun path (Call of Pripyat). All three games' weath
 - `noolith.Time` shows the time, `noolith.Time 21:30` sets it
 - `noolith.TimeFactor 600` speeds the clock up (`-1` = the game's speed, `0` = stopped)
 - `noolith.Weather` lists the game's weathers; `noolith.Weather rain` (Shadow of Chernobyl, Clear Sky) or `noolith.Weather default_cloudy` (Call of Pripyat) switches
-- The sky is the game's own: its cube maps on a sky dome, blended between the hours as in X-Ray (`noolith.GameSky 0` for Unreal's sky atmosphere, `noolith.SkyDomeIntensity` for brightness)
+- The sky is the game's own: its cube maps on a sky dome, blended between the hours as in X-Ray (`noolith.GameSky 0` for Unreal's sky atmosphere, `noolith.SkyDomeIntensity` for brightness), with the game's moving cloud layer (`noolith.Clouds 0` hides it)
+- Weather changes blend over gradually; in Call of Pripyat the weather also changes by itself every game hour (clear, cloudy, rain, thunder, by the game's own chances); `noolith.DynamicWeather 0` keeps the current one
 - Mixing in Unreal's look: `noolith.SkyAtmosphere 1` keeps Unreal's atmosphere (distance haze, sky light) with the game's sky, `noolith.SkyFog 1` lets the fog cover the sky, `noolith.WeatherFog 0` leaves the fog at the map's own Unreal settings
 - Tuning: `noolith.SunIntensity`, `noolith.SkyIntensity`, `noolith.FogScale`, `noolith.LampIntensity`; `noolith.Environment 0` turns it off
 - Terrain: drawn like X-Ray's terrain shader (base colour x four detail textures blended by the terrain mask); `noolith.TerrainDetailScale` sets how finely the details repeat

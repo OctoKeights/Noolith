@@ -303,7 +303,7 @@ namespace NoolithMaterialBuilder
 	 * so Unreal's real-time sky light capture picks it up. Parameters (set by the environment):
 	 *   SkyA, SkyB (cube), SkyBlend, SkyColor (vector), SkyRotation (radians), SkyIntensity.
 	 */
-	static void CreateSkyMaterial(UTextureCube* DefaultCube)
+	static void CreateSkyMaterial(UTextureCube* DefaultCube, UTexture2D* DefaultColor)
 	{
 		const FString Name = TEXT("M_NoolithSky");
 		bool bCreated = false;
@@ -371,7 +371,45 @@ namespace NoolithMaterialBuilder
 		Final->A.Connect(0, Tinted);
 		Final->B.Connect(0, Intensity);
 
-		Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Final);
+		// Clouds (clouds.vs / clouds.ps): the clouds texture of the two hours, each sampled at two scales
+		// scrolling with the wind, times clouds_color, blended over the sky; cover fades towards the
+		// horizon as on X-Ray's flattened cloud dome (scaled 10 x 0.4 x 10, alpha x dome height^25).
+		auto* Time = Add<UMaterialExpressionTime>(Material, -1500, 700);
+		const TCHAR* DomePoint =
+			TEXT("float3 d = -V;\n")
+			TEXT("float3 x = float3(d.y, d.z, d.x);\n")
+			TEXT("float3 p = normalize(float3(x.x / 10.0, max(x.y, 0.0) / 0.4, x.z / 10.0));\n");
+		auto* UV0 = AddCustom(Material, TEXT("XrayCloudsUV0"), CMOT_Float2,
+			*(FString(DomePoint) + TEXT("return p.xz * 0.7 + float2(-0.7071068, 0.7071068) * (T * 0.1) * 0.1;")),
+			{{TEXT("V"), Camera, 0}, {TEXT("T"), Time, 0}}, -1250, 600);
+		auto* UV1 = AddCustom(Material, TEXT("XrayCloudsUV1"), CMOT_Float2,
+			*(FString(DomePoint) + TEXT("return p.xz * 2.8 + float2(-0.9238795, 0.3826834) * (T * 0.1) * 0.05;")),
+			{{TEXT("V"), Camera, 0}, {TEXT("T"), Time, 0}}, -1250, 800);
+		auto Clouds = [&](const TCHAR* ParameterName, UMaterialExpression* Coordinates, int32 Y)
+		{
+			auto* E = AddTexture(Material, ParameterName, DefaultColor, SAMPLERTYPE_Color, -950, Y);
+			E->Coordinates.Connect(0, Coordinates);
+			return E;
+		};
+		auto* A0 = Clouds(TEXT("CloudsA"), UV0, 550);
+		auto* A1 = Clouds(TEXT("CloudsA"), UV1, 750);
+		auto* B0 = Clouds(TEXT("CloudsB"), UV0, 950);
+		auto* B1 = Clouds(TEXT("CloudsB"), UV1, 1150);
+		auto* CloudsBlend = AddScalar(Material, TEXT("CloudsBlend"), 0.0f, -950, 1350);
+		auto* CloudsColor = Add<UMaterialExpressionVectorParameter>(Material, -950, 1450);
+		CloudsColor->ParameterName = TEXT("CloudsColor");
+		CloudsColor->DefaultValue = FLinearColor(0, 0, 0, 0);
+		constexpr int32 OutRGBA = 5;
+		auto* WithClouds = AddCustom(Material, TEXT("XrayClouds"), CMOT_Float3,
+			*(FString(DomePoint) + TEXT(
+				"float4 m = float4(C, CA) * lerp(A0 + A1, B0 + B1, Blend);\n"
+				"float a = saturate(m.a * pow(p.y, 25.0) * step(0.0, x.y));\n"
+				"return lerp(Sky, pow(saturate(m.rgb), 2.2) * I, a);")),
+			{{TEXT("V"), Camera, 0}, {TEXT("Sky"), Final, 0}, {TEXT("A0"), A0, OutRGBA}, {TEXT("A1"), A1, OutRGBA},
+				{TEXT("B0"), B0, OutRGBA}, {TEXT("B1"), B1, OutRGBA}, {TEXT("Blend"), CloudsBlend, 0},
+				{TEXT("C"), CloudsColor, 0}, {TEXT("CA"), CloudsColor, 4}, {TEXT("I"), Intensity, 0}}, -400, 600);
+
+		Material->GetEditorOnlyData()->EmissiveColor.Connect(0, WithClouds);
 		UMaterialEditingLibrary::RecompileMaterial(Material);
 		Material->PostEditChange();
 		SaveAsset(Material, bCreated);
@@ -638,7 +676,7 @@ namespace NoolithMaterialBuilder
 		CreateBaseMaterial(TEXT("M_NoolithOpaque"), BLEND_Opaque, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithMasked"), BLEND_Masked, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithTranslucent"), BLEND_Translucent, DefaultColor, DefaultMask);
-		CreateSkyMaterial(CreateDefaultCube(TEXT("T_NoolithDefaultSky"), FColor(128, 128, 128, 255)));
+		CreateSkyMaterial(CreateDefaultCube(TEXT("T_NoolithDefaultSky"), FColor(128, 128, 128, 255)), DefaultColor);
 		CreateTerrainMaterial(DefaultColor, DefaultMask);
 		CreateGrassMaterial(DefaultColor);
 		CreateWaterMaterial(DefaultColor);
