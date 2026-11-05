@@ -34,7 +34,7 @@ The editor opens Noolith's main menu (`/Game/Noolith/Maps/L_NoolithMenu`; create
 - **Settings**: graphics quality, field of view, mouse sensitivity, sound and ambient volume, fog, shininess, lamps,
   terrain detail, game time speed, original skies, Nanite levels. Saved automatically.
 
-In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint. `noolith.Fly` toggles flying
+In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint, L torch. `noolith.Fly` toggles flying
 (Space/E up, Ctrl/Q down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches
 level or goes back to the main menu (Shift+F1 frees the mouse in the editor).
 

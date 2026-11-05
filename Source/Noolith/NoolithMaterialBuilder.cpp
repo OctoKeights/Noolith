@@ -802,6 +802,33 @@ namespace NoolithMaterialBuilder
 		FinishMaterial(Material, bCreated);
 	}
 
+	/**
+	 * M_NoolithTorchLight: the light function of the player's torch. X-Ray R2 projects the torch's
+	 * spot_texture across the cone (tan(cone / 2) at the texture's edge) and multiplies the light by
+	 * its colour as stored (no sRGB decoding). The light function's space has X along the beam.
+	 * Parameters: Spot (texture), TanHalfAngle.
+	 */
+	static void CreateTorchLightFunction(UTexture2D* DefaultColor)
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(TEXT("M_NoolithTorchLight"), bCreated);
+		Material->MaterialDomain = MD_LightFunction;
+		auto* Light = Add<UMaterialExpressionLightVector>(Material, -900, 0);
+		auto* TanHalf = AddScalar(Material, TEXT("TanHalfAngle"), 0.767f, -900, 100);
+		auto* UV = AddCustom(Material, TEXT("TorchProjection"), CMOT_Float2,
+			TEXT("float x = max(L.x, 1e-4);\n"
+				 "return 0.5 + 0.5 * float2(L.y, -L.z) / (x * max(T, 1e-3));"),
+			{{TEXT("L"), Light, 0}, {TEXT("T"), TanHalf, 0}}, -650, 0);
+		auto* Spot = AddTexture(Material, TEXT("Spot"), DefaultColor, SAMPLERTYPE_Color, -400, 0);
+		Spot->Coordinates.Connect(0, UV);
+		auto* Colour = AddCustom(Material, TEXT("TorchColour"), CMOT_Float3,
+			TEXT("if (any(UV < 0.0) || any(UV > 1.0)) return 0;\n"
+				 "return pow(saturate(C), 1.0 / 2.2); // the texture's stored values, as X-Ray uses them"),
+			{{TEXT("C"), Spot, OutRGB}, {TEXT("UV"), UV, 0}}, -150, 0);
+		Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Colour);
+		FinishMaterial(Material, bCreated);
+	}
+
 	static void CreateAll()
 	{
 		UTexture2D* DefaultColor = CreateDefaultTexture(TEXT("T_NoolithDefaultColor"), FColor(128, 128, 128, 255), true);
@@ -818,6 +845,7 @@ namespace NoolithMaterialBuilder
 		CreateParticleMaterial(DefaultColor, true);
 		CreateGpuParticleMaterial(DefaultColor, DefaultMask, false);
 		CreateGpuParticleMaterial(DefaultColor, DefaultMask, true);
+		CreateTorchLightFunction(DefaultColor);
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}
 }

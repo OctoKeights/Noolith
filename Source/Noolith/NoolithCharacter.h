@@ -5,13 +5,18 @@
 #include "NoolithCharacter.generated.h"
 
 class UCameraComponent;
+class UPointLightComponent;
+class USpotLightComponent;
 
 /**
  * First-person player: walk (W A S D), look (mouse), jump (Space), crouch (Ctrl), sprint (Shift).
  *
  * Flying is kept for development: noolith.Fly toggles it (Space or E up, Ctrl or Q down, Shift faster),
- * noolith.Noclip flies through walls. Until a level has been placed under it, the player hovers so
- * it doesn't fall while the level loads; PlaceInLevel puts it on the ground.
+ * noolith.Noclip flies through walls. Until a level has been built under it, the player is held out of
+ * the world (no gravity, no collision, no movement), so it doesn't fall while the level loads;
+ * PlaceAt / PlaceInLevel put it on the ground.
+ * L switches the torch (X-Ray's CTorch: the game's own beam, range and colour, lagging the view a
+ * little as the head-mounted torch does).
  * Footsteps sound like the surface underfoot (UNoolithSoundSubsystem::PlayFootstep).
  * Console: noolith.FOV, noolith.MouseSensitivity, noolith.WalkSpeed.
  */
@@ -27,6 +32,7 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 	virtual void Landed(const FHitResult& Hit) override;
+	virtual void Restart() override;
 
 	UFUNCTION(BlueprintCallable, Category = "Noolith")
 	void SetFlying(bool bFly);
@@ -42,6 +48,15 @@ public:
 
 	/** Moves the player to a start point (the level's actor spawn), facing Yaw, and lets it walk. */
 	void PlaceAt(const FVector& Location, float Yaw);
+
+	/** Holds the player out of the world until the next PlaceAt / PlaceInLevel (a level is loading). */
+	void WaitForLevel();
+
+	UFUNCTION(BlueprintCallable, Category = "Noolith")
+	void SetTorchOn(bool bOn);
+
+	UFUNCTION(BlueprintPure, Category = "Noolith")
+	bool IsTorchOn() const { return bTorchOn; }
 
 	static ANoolithCharacter* GetLocal(const UWorld* World);
 
@@ -61,11 +76,22 @@ private:
 	void StartSprint();
 	void StopSprint();
 	void ApplyMovementMode();
+	void UpdateWaiting(float DeltaSeconds);
+	void ToggleTorch();
+	void LoadTorch();
+	void UpdateTorch(float DeltaSeconds);
 	void UpdateFootsteps(float DeltaSeconds);
+	void UpdateWading(float DeltaSeconds);
 	FVector FootLocation() const;
 
 	UPROPERTY(VisibleAnywhere, Category = "Noolith")
 	TObjectPtr<UCameraComponent> Camera;
+
+	UPROPERTY(VisibleAnywhere, Category = "Noolith")
+	TObjectPtr<USpotLightComponent> Torch;
+
+	UPROPERTY(VisibleAnywhere, Category = "Noolith")
+	TObjectPtr<UPointLightComponent> TorchOmni;
 
 	bool bFlying = false;
 	bool bNoclip = false;
@@ -73,4 +99,11 @@ private:
 	bool bWaitingForLevel = true;
 	float StepDistance = 0.0f; // cm walked since the last footstep
 	float FallStartZ = 0.0f;
+	float IdleWait = 0.0f;     // s waiting with no level loading or game converting
+
+	bool bTorchOn = false;
+	bool bTorchLoaded = false;
+	FVector2D TorchView = FVector2D::ZeroVector; // the beam's yaw, pitch (radians), lagging the view
+	float TorchConverge = 0.0f;                  // radians the beam turns in to meet the view at half its range
+	FString TorchSoundOn, TorchSoundOff;
 };
