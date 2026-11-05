@@ -113,3 +113,15 @@ Runtime-built level meshes can't use Nanite (only the editor can build Nanite da
    - `noolith.ShowTexture wood/wood_board1`
 
 The converter library lives in `Converter/NoolithData` and is compiled into the game as the `NoolithData` module (`Source/NoolithData`). The same code can also be built as a command-line tool (see `Converter/README.md`), but that's optional.
+
+## Packaging a game build
+
+`noolith.Test` (or `noolith.SetupPackaging`) sets Project Settings > Packaging: always cook `/Game/Noolith` (the
+base materials and maps are loaded by name) and the menu and level maps, never cook `/Game/Converted` (assets made
+from your game data must not ship). Then use Platforms > Windows > Package Project in the editor.
+
+A packaged game converts the player's games from its own main menu (Install games) into its own folder's
+`ConvertedData` if that exists, else `%LOCALAPPDATA%\Noolith\ConvertedData`, and builds levels at runtime from it
+(no Nanite: Nanite meshes are made by the editor import). To try it with data you've already converted, copy your
+`ConvertedData` folder into the packaged game's `Noolith` folder (`Windows\Noolith\ConvertedData`).
+

@@ -46,6 +46,12 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
+// NoolithTestLevelBuilder.cpp
+namespace NoolithPackagingSetup
+{
+	bool IsSetUp();
+}
+
 namespace NoolithTestRunner
 {
 	static const TCHAR* TestMap = TEXT("/Game/Noolith/Maps/L_NoolithTest"); // made by noolith.CreateTestLevel

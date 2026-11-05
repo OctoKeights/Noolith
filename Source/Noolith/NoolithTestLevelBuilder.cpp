@@ -25,6 +25,7 @@
 #include "GameMapsSettings.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/PackageName.h"
+#include "Settings/ProjectPackagingSettings.h"
 #include "UObject/UnrealType.h"
 
 namespace NoolithTestLevelBuilder
@@ -128,6 +129,66 @@ namespace NoolithMenuLevelBuilder
 		MakeDefault();
 	}
 }
+
+namespace NoolithPackagingSetup
+{
+	/** True if Project Settings > Packaging already cooks Noolith's content and maps and leaves game data out. */
+	bool IsSetUp()
+	{
+		const UProjectPackagingSettings* Settings = GetDefault<UProjectPackagingSettings>();
+		auto HasDir = [](const TArray<FDirectoryPath>& Dirs, const TCHAR* Path)
+		{
+			return Dirs.ContainsByPredicate([Path](const FDirectoryPath& D) { return D.Path == Path; });
+		};
+		auto HasMap = [Settings](const TCHAR* Map)
+		{
+			return Settings->MapsToCook.ContainsByPredicate([Map](const FFilePath& F) { return F.FilePath == Map; });
+		};
+		return HasDir(Settings->DirectoriesToAlwaysCook, TEXT("/Game/Noolith")) && HasDir(Settings->DirectoriesToNeverCook, TEXT("/Game/Converted")) &&
+			HasMap(TEXT("/Game/Noolith/Maps/L_NoolithMenu")) && HasMap(TEXT("/Game/Noolith/Maps/L_NoolithTest"));
+	}
+
+	/**
+	 * Packaging settings for a game build:
+	 *  - always cook /Game/Noolith (base materials and maps are loaded by path at runtime);
+	 *  - never cook /Game/Converted (assets made from the player's game data must not ship;
+	 *    a packaged game builds its levels from the converted data at runtime instead);
+	 *  - cook the main menu and the level map (the menu opens it by name).
+	 */
+	void Setup()
+	{
+		UProjectPackagingSettings* Settings = GetMutableDefault<UProjectPackagingSettings>();
+		auto AddDir = [](TArray<FDirectoryPath>& Dirs, const TCHAR* Path)
+		{
+			if (!Dirs.ContainsByPredicate([Path](const FDirectoryPath& D) { return D.Path == Path; }))
+			{
+				FDirectoryPath D;
+				D.Path = Path;
+				Dirs.Add(D);
+			}
+		};
+		auto AddMap = [Settings](const TCHAR* Map)
+		{
+			if (!Settings->MapsToCook.ContainsByPredicate([Map](const FFilePath& F) { return F.FilePath == Map; }))
+			{
+				FFilePath F;
+				F.FilePath = Map;
+				Settings->MapsToCook.Add(F);
+			}
+		};
+		AddDir(Settings->DirectoriesToAlwaysCook, TEXT("/Game/Noolith"));
+		AddDir(Settings->DirectoriesToNeverCook, TEXT("/Game/Converted"));
+		AddMap(TEXT("/Game/Noolith/Maps/L_NoolithMenu"));
+		AddMap(TEXT("/Game/Noolith/Maps/L_NoolithTest"));
+		Settings->TryUpdateDefaultConfigFile();
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: packaging settings set (cook /Game/Noolith and its maps, never /Game/Converted). Package with Platforms > Windows > Package Project."));
+	}
+}
+
+static FAutoConsoleCommand GNoolithSetupPackaging(
+	TEXT("noolith.SetupPackaging"),
+	TEXT("Editor only: set Project Settings > Packaging for a game build (cook Noolith's content and maps, never the converted game data)."),
+	FConsoleCommandDelegate::CreateStatic(&NoolithPackagingSetup::Setup));
 
 static FAutoConsoleCommand GNoolithCreateMenuLevel(
 	TEXT("noolith.CreateMenuLevel"),
