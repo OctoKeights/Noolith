@@ -10,6 +10,7 @@
 class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
+class FNoolithGrassRequest;
 
 namespace noolith
 {
@@ -22,6 +23,10 @@ class DetailData;
  * within noolith.GrassDistance and dropped again when it leaves. Each slot is filled the way the
  * game does it (same random sequences, density maps and scale range), on the level's collision
  * surface found by UNoolithSurfaceSubsystem (so no physics traces are needed).
+ *
+ * The placement runs on the graphics card (Shaders/NoolithGrass.usf, one thread per slot, a batch
+ * of blocks at a time) when it can, and on the CPU otherwise (noolith.GpuGrass 0, or no SM5 card);
+ * both give the same instances.
  *
  * Console: noolith.Grass 0|1, noolith.GrassDistance <m> (60), noolith.GrassDensity <m> (0.3, the
  * game's r__detail_density: spacing; bigger = sparser), noolith.GrassShadows 0|1.
@@ -48,7 +53,11 @@ private:
 		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
 		int32 Instances = 0;
 	};
-	void BuildBlock(const FIntPoint& Block);
+	void BuildBlock(const FIntPoint& Block); // on the CPU
+	void AddBlock(const FIntPoint& Block, const TArray<TArray<FTransform>>& PerObject);
+	/** Sends the nearest wanted blocks to the graphics card; false if it couldn't. */
+	bool StartGpuBatch(const TArray<TPair<float, FIntPoint>>& Wanted);
+	void FinishGpuBatch();
 	void DropBlock(const FIntPoint& Block);
 	void ClearBlocks();
 	UMaterialInterface* MakeMaterial(const FString& TextureKey, bool bSway);
@@ -62,6 +71,18 @@ private:
 	TArray<TObjectPtr<UInstancedStaticMeshComponent>> AllComponents; // keeps the blocks' components alive
 
 	TMap<FIntPoint, FBlock> Blocks;
+
+	// Graphics card placement in flight: its blocks and where their slots start in the batch.
+	struct FGpuBlock
+	{
+		FIntPoint Block;
+		int32 FirstSlot = 0;
+		int32 NumSlots = 0;
+	};
+	TSharedPtr<FNoolithGrassRequest, ESPMode::ThreadSafe> GpuRequest;
+	TArray<FGpuBlock> GpuBlocks;
+	TSet<FIntPoint> Pending;
+	bool bGpuFailed = false; // stay on the CPU for this level
 	FIntPoint MinSlot = FIntPoint::ZeroValue, MaxSlot = FIntPoint::ZeroValue;
 	float AppliedDensity = 0.0f;
 	bool bAppliedShadows = false;

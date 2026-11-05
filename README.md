@@ -54,13 +54,19 @@ Sound: the games' sounds play through Unreal's audio engine:
 `noolith.SoundVolume`, `noolith.AmbientVolume`, `noolith.FootstepVolume`, `noolith.Reverb` (0 off, 1 as the game, up to 2),
 `noolith.ReverbOutdoor <preset>` (empty = no reverb on open ground, as X-Ray), `noolith.PlaySound <path>`.
 
-Grass and detail objects come from `level.details`, placed as the game places them, around you out to
-`noolith.GrassDistance` (60 m); `noolith.GrassDensity` (0.3, the game's spacing), `noolith.Grass 0`, `noolith.GrassShadows 1`.
+Grass and detail objects come from `level.details`, placed as the game places them (on the graphics card;
+`noolith.GpuGrass 0` for the CPU), around you out to `noolith.GrassDistance` (60 m); `noolith.GrassDensity` (0.3,
+the game's spacing), `noolith.Grass 0`, `noolith.GrassShadows 1`.
 
-Particle effects: the level's static effects (`level.ps_static`: fires, anomaly glows, ...) run the game's own
-particle actions from `particles.xr`. `noolith.PlayParticles <name>` plays any effect or group in front of you,
-e.g. `noolith.PlayParticles explosions\gas_light`; `noolith.Particles 0`, `noolith.ParticleDistance`. Heat-haze
-(distortion) effects aren't drawn yet.
+Particle effects: the level's static effects (`level.ps_static`: fires, anomaly glows, ...) and any effect or group
+from `particles.xr` run the game's own particle simulation, ported line by line from OpenXRay and checked against
+it (every effect of Shadow of Chernobyl and Call of Pripyat gives the same particles, bit for bit), with groups,
+child effects, collision with the level and the game's sprite alignment. It runs on the graphics card
+(`Shaders/NoolithParticles.usf`, Shader Model 6; `noolith.GpuParticles 0` or an older card: on the CPU, the same
+simulation). `noolith.PlayParticles <name>` plays one in front of you, e.g. `noolith.PlayParticles explosions\gas_light`;
+`noolith.Particles 0`, `noolith.ParticleDistance`. Heat-haze (distortion) effects aren't drawn yet.
+`Converter/Tests/NoolithParticlesGpuTests <particles.xr>` runs the graphics card code on the CPU against the CPU
+simulation.
 
 Water and glass use their own materials (reflective, see-through; water ripples and drifts).
 

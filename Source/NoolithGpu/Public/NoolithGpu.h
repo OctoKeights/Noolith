@@ -15,6 +15,58 @@ NOOLITHGPU_API bool NoolithGpuTexturesAvailable();
  */
 NOOLITHGPU_API bool NoolithGpuEnhanceTexture(const noolith::GpuTextureJob& Job, noolith::GpuTextureResult& Result);
 
+/** One grass or detail instance placed on the graphics card. */
+struct FNoolithGrassInstance
+{
+	FVector3f Position; // Unreal cm, on the ground
+	float Yaw;          // radians
+	float Scale;
+	uint32 Object;      // detail object index
+};
+
+/** A batch of detail slots to place (built by UNoolithGrassComponent). */
+struct FNoolithGrassJob
+{
+	TArray<FUintVector4> Slots;    // 6 per slot (layout in Shaders/NoolithGrass.usf)
+	TArray<FVector2f> Scales;      // per detail object: min, max scale
+	TArray<FVector4f> Triangles;   // 3 per triangle, X-Ray metres (solid ground only)
+	TArray<int32> Dither;          // 256
+	uint32 DSize = 7;              // ceil(2 m / density)
+	float Jitter = 0.3f / 1.7f;    // density / 1.7
+	float HeightScale = 1.0f;
+};
+
+/** A placement running on the graphics card. Poll from the game thread until done. */
+class FNoolithGrassRequest
+{
+public:
+	FNoolithGrassRequest() = default;
+	NOOLITHGPU_API ~FNoolithGrassRequest(); // out of line: the readbacks are only complete in the .cpp
+	bool IsDone() const { return bDone.load(); }
+	bool Succeeded() const { return bOk; }
+	/** Per slot of the job, in order: its instances. */
+	TArray<TArray<FNoolithGrassInstance>> Instances;
+
+	// Internal
+	FNoolithGrassJob Job;
+	std::atomic<bool> bDone{false};
+	bool bOk = false;
+	bool bReadbackQueued = false;
+	TUniquePtr<class FRHIGPUBufferReadback> CountsReadback;
+	TUniquePtr<class FRHIGPUBufferReadback> InstancesReadback;
+	uint32 Capacity = 0;
+	double StartTime = 0.0;
+};
+
+/** Starts placing a batch of slots on the graphics card (game thread). nullptr if not available. */
+NOOLITHGPU_API TSharedPtr<FNoolithGrassRequest, ESPMode::ThreadSafe> NoolithGpuPlaceGrass(FNoolithGrassJob&& Job);
+
+/** Checks a running placement (game thread, every frame); IsDone() turns true when the results are in. */
+NOOLITHGPU_API void NoolithGpuPollGrass(const TSharedPtr<FNoolithGrassRequest, ESPMode::ThreadSafe>& Request);
+
+/** True when grass can be placed on the graphics card (and noolith.GpuGrass is on). */
+NOOLITHGPU_API bool NoolithGpuGrassAvailable();
+
 // ---- Particles ----------------------------------------------------------------------------------
 
 #include <memory>
