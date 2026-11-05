@@ -14,6 +14,7 @@
 //   sounds/**, spawns/**, ai/**   copied unchanged (sound .ogg, spawn and AI graphs)
 //   levels/<name>/level.(ai|game|spawn|...)   per-level gameplay data, copied unchanged
 
+#include "NoolithData/TextureEnhance.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cstdint>
@@ -45,6 +46,7 @@ struct ConversionOptions
     std::vector<std::string> levels; // empty = every level
     bool writeGlb = false;          // also write .glb copies of models and level cells
     bool enhanceTextures = true;    // 2x upscale + subtle sharpen/contrast on textures (TextureEnhance.h)
+    GpuTextureFn gpuTextures;       // optional: do that on the graphics card
     unsigned threads = 0;
     // Progress: step name, items done, items total.
     std::function<void(const std::string&, std::size_t, std::size_t)> progress;
