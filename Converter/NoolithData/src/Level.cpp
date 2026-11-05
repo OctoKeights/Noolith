@@ -7,6 +7,8 @@
 #include "NoolithData/TextureConversion.h"
 
 #include <algorithm>
+#include <atomic>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -367,6 +369,24 @@ std::string FloatList(const float* v, int n)
     return s;
 }
 
+// Runs fn(i) for i in [0, count) on all cores.
+template <typename Fn>
+void ParallelFor(std::size_t count, Fn fn)
+{
+    std::atomic<std::size_t> next{0};
+    auto worker = [&]() {
+        for (std::size_t i = next++; i < count; i = next++)
+            fn(i);
+    };
+    const unsigned n = std::max(1u, std::min<unsigned>(std::thread::hardware_concurrency(), static_cast<unsigned>(count)));
+    std::vector<std::thread> pool;
+    for (unsigned t = 1; t < n; ++t)
+        pool.emplace_back(worker);
+    worker();
+    for (auto& t : pool)
+        t.join();
+}
+
 bool WriteFile(const fs::path& path, const Bytes& data, LevelWriteReport& report)
 {
     fs::create_directories(path.parent_path());
@@ -545,10 +565,8 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
         }
     }
     for (auto& [xy, mesh] : cells)
-    {
-        mesh.MergeSections();
         level.cells.push_back({xy.first, xy.second, std::move(mesh)});
-    }
+    ParallelFor(level.cells.size(), [&](std::size_t i) { level.cells[i].mesh.MergeSections(); });
 
     // Collision (level.cform): header {version, vertcount, facecount, aabb}, Fvector[], TRI{u32 v[3], u32 data}[]
     if (const VfsFile* cformFile = vfs.Find(dir + "level.cform"))
@@ -655,16 +673,39 @@ LevelWriteReport WriteLevel(const LevelData& level, const fs::path& outRoot, boo
     const fs::path dir = outRoot / "levels" / PathFromUtf8(level.name);
     fs::create_directories(dir);
 
+    // Encode every file on all cores; the writing below stays in order.
+    std::vector<Bytes> cellFiles(level.cells.size()), cellGlbs(writeGlb ? level.cells.size() : 0);
+    std::vector<Bytes> treeFiles(level.trees.size()), treeGlbs(writeGlb ? level.trees.size() : 0);
+    std::vector<Bytes> collisionFiles(level.collision.size());
+    const std::size_t nCells = level.cells.size(), nTrees = level.trees.size();
+    ParallelFor(nCells + nTrees + level.collision.size(), [&](std::size_t i) {
+        if (i < nCells)
+        {
+            cellFiles[i] = WriteNmesh(level.cells[i].mesh);
+            if (writeGlb)
+                cellGlbs[i] = WriteGlb(level.cells[i].mesh);
+        }
+        else if (i < nCells + nTrees)
+        {
+            treeFiles[i - nCells] = WriteNmesh(level.trees[i - nCells].mesh);
+            if (writeGlb)
+                treeGlbs[i - nCells] = WriteGlb(level.trees[i - nCells].mesh);
+        }
+        else
+            collisionFiles[i - nCells - nTrees] = WriteNmesh(level.collision[i - nCells - nTrees].mesh);
+    });
+
     std::ostringstream json;
     json << "{\n  \"format\": \"noolith-level\",\n  \"version\": 1,\n  \"name\": \"" << JsonEscape(level.name)
          << "\",\n  \"xrlcVersion\": " << level.xrlcVersion << ",\n  \"cells\": [";
     bool first = true;
-    for (const LevelCell& c : level.cells)
+    for (std::size_t ci = 0; ci < level.cells.size(); ++ci)
     {
+        const LevelCell& c = level.cells[ci];
         const std::string name = "cell_" + std::to_string(c.x) + "_" + std::to_string(c.y);
-        WriteFile(dir / (name + ".nmesh"), WriteNmesh(c.mesh), report);
+        WriteFile(dir / (name + ".nmesh"), cellFiles[ci], report);
         if (writeGlb)
-            WriteFile(dir / (name + ".glb"), WriteGlb(c.mesh), report);
+            WriteFile(dir / (name + ".glb"), cellGlbs[ci], report);
         float mn[3], mx[3];
         ComputeBounds(c.mesh, mn, mx);
         json << (first ? "\n" : ",\n") << "    {\"mesh\": \"" << name << ".nmesh\", \"triangles\": " << c.mesh.TriangleCount()
@@ -678,9 +719,9 @@ LevelWriteReport WriteLevel(const LevelData& level, const fs::path& outRoot, boo
     {
         const LevelTreeGroup& t = level.trees[i];
         const std::string name = "tree_" + std::to_string(i);
-        WriteFile(dir / (name + ".nmesh"), WriteNmesh(t.mesh), report);
+        WriteFile(dir / (name + ".nmesh"), treeFiles[i], report);
         if (writeGlb)
-            WriteFile(dir / (name + ".glb"), WriteGlb(t.mesh), report);
+            WriteFile(dir / (name + ".glb"), treeGlbs[i], report);
         json << (first ? "\n" : ",\n") << "    {\"mesh\": \"" << name << ".nmesh\", \"instances\": [";
         for (std::size_t k = 0; k < t.instances.size(); ++k)
             json << (k ? "," : "") << "[" << FloatList(t.instances[k].data(), 12) << "]";
@@ -691,10 +732,11 @@ LevelWriteReport WriteLevel(const LevelData& level, const fs::path& outRoot, boo
     }
     json << "\n  ],\n  \"collision\": [";
     first = true;
-    for (const LevelCell& c : level.collision)
+    for (std::size_t ci = 0; ci < level.collision.size(); ++ci)
     {
+        const LevelCell& c = level.collision[ci];
         const std::string name = "collision_" + std::to_string(c.x) + "_" + std::to_string(c.y);
-        WriteFile(dir / (name + ".nmesh"), WriteNmesh(c.mesh), report);
+        WriteFile(dir / (name + ".nmesh"), collisionFiles[ci], report);
         json << (first ? "" : ",") << "\n    \"" << name << ".nmesh\"";
         report.collisionTriangles += c.mesh.TriangleCount();
         first = false;
