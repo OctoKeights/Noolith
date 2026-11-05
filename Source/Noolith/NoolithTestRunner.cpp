@@ -111,9 +111,29 @@ namespace NoolithTestRunner
 		return FPaths::ConvertRelativePathToFull(FPaths::Combine(Root, Game));
 	}
 
+	/** Converted by this converter version (older data is converted again: it lacks newer data). */
 	static bool IsConverted(const FString& Game)
 	{
-		return IFileManager::Get().FileExists(*FPaths::Combine(GameDataDir(Game), TEXT("manifest.json")));
+		const ENoolithDataState State = NoolithGetDataState(GameDataDir(Game));
+		if (State == ENoolithDataState::Outdated)
+		{
+			UE_LOG(LogNoolith, Display, TEXT("Noolith: %s was converted by an older converter; converting again (converter %s)."),
+				*Game, *NoolithConverterVersion());
+		}
+		return State == ENoolithDataState::Current;
+	}
+
+	/** Textures recorded by earlier Plays (textures_used.txt) that haven't been imported as assets. */
+	static int32 TexturesToImport(const FString& Game)
+	{
+		TArray<FString> Keys;
+		FFileHelper::LoadFileToStringArray(Keys, *FPaths::Combine(GameDataDir(Game), TEXT("textures_used.txt")));
+		int32 Count = 0;
+		for (const FString& Key : Keys)
+		{
+			Count += !Key.TrimStartAndEnd().IsEmpty() && !FPackageName::DoesPackageExist(NoolithImportedAssets::TexturePackage(Game, Key.TrimStartAndEnd()));
+		}
+		return Count;
 	}
 
 	/** Converted levels of a game (folders with a level.json), sorted. */
@@ -266,7 +286,14 @@ namespace NoolithTestRunner
 		{
 			Run->Steps.Add({TEXT("convert ") + Game,
 				[R, Game]() { return R->bReconvert || !IsConverted(Game); },
-				[R, Game]() { R->Converted.Add(Game); Exec(TEXT("noolith.Convert ") + Game); },
+				[R, Game]()
+				{
+					R->Converted.Add(Game);
+					// Data from the previous converter (0.3) only lacks level data (collision materials,
+					// copied level files): redo those steps rather than everything.
+					const bool bUpdateOnly = !R->bReconvert && NoolithGetDataState(GameDataDir(Game)) == ENoolithDataState::Outdated;
+					Exec(TEXT("noolith.Convert ") + Game + (bUpdateOnly ? TEXT(" steps=levels,copy") : TEXT("")));
+				},
 				[]() { return !NoolithIsConverting(); },
 				[Game]()
 				{

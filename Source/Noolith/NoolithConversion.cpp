@@ -17,10 +17,16 @@
 #include "NoolithData/VirtualFileSystem.h"
 
 #include "Async/Async.h"
+#include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
+#include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
+#include "Serialization/JsonReader.h"
+#include "Serialization/JsonSerializer.h"
 
 #include <algorithm>
 #include <atomic>
@@ -68,7 +74,7 @@ namespace NoolithConversion
 		}
 		if (Root.IsEmpty())
 		{
-			Root = FPaths::Combine(FPaths::ProjectDir(), TEXT("ConvertedData"));
+			Root = NoolithDefaultDataRoot();
 		}
 		return FPaths::ConvertRelativePathToFull(Root);
 	}
@@ -298,6 +304,41 @@ TArray<FString> NoolithDetectGameNames()
 		Names.AddUnique(NoolithConversion::InstallName(Install));
 	}
 	return Names;
+}
+
+FString NoolithDefaultDataRoot()
+{
+	const FString Local = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectDir(), TEXT("ConvertedData")));
+#if WITH_EDITOR
+	return Local;
+#else
+	if (IFileManager::Get().DirectoryExists(*Local))
+	{
+		return Local;
+	}
+	return FPaths::Combine(FPlatformProcess::UserSettingsDir(), TEXT("Noolith"), TEXT("ConvertedData"));
+#endif
+}
+
+FString NoolithConverterVersion()
+{
+	return FString(UTF8_TO_TCHAR(noolith::kConverterVersion));
+}
+
+ENoolithDataState NoolithGetDataState(const FString& GameDataDir)
+{
+	FString Text;
+	if (!FFileHelper::LoadFileToString(Text, *FPaths::Combine(GameDataDir, TEXT("manifest.json"))))
+	{
+		return ENoolithDataState::Missing;
+	}
+	TSharedPtr<FJsonObject> Json;
+	FString Version;
+	if (FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) && Json.IsValid())
+	{
+		Json->TryGetStringField(TEXT("converter"), Version);
+	}
+	return Version == NoolithConverterVersion() ? ENoolithDataState::Current : ENoolithDataState::Outdated;
 }
 
 bool NoolithIsConverting()

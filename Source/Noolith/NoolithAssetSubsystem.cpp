@@ -2,6 +2,7 @@
 #include "Engine/Texture2D.h"
 #include "NoolithImportedAssets.h"
 #include "NoolithCharacter.h"
+#include "NoolithConversion.h"
 #include "Noolith.h"
 #include "NoolithDebugHUD.h"
 #include "NoolithLevelActor.h"
@@ -37,7 +38,7 @@ static TAutoConsoleVariable<int32> CVarNoolithImportedTextures(
 static TAutoConsoleVariable<FString> CVarNoolithDataRoot(
 	TEXT("noolith.DataRoot"),
 	TEXT(""),
-	TEXT("Folder holding converted game data. Empty = <Project>/ConvertedData."));
+	TEXT("Folder holding converted game data. Empty = <Project>/ConvertedData (a packaged game: next to the game if there, else %LOCALAPPDATA%/Noolith/ConvertedData)."));
 
 static TAutoConsoleVariable<FString> CVarNoolithGame(
 	TEXT("noolith.Game"),
@@ -138,7 +139,7 @@ FString UNoolithAssetSubsystem::GetGameDataDir() const
 	FString Root = CVarNoolithDataRoot.GetValueOnGameThread();
 	if (Root.IsEmpty())
 	{
-		Root = FPaths::Combine(FPaths::ProjectDir(), TEXT("ConvertedData"));
+		Root = NoolithDefaultDataRoot();
 	}
 	return FPaths::ConvertRelativePathToFull(FPaths::Combine(Root, CVarNoolithGame.GetValueOnGameThread()));
 }

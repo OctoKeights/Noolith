@@ -204,7 +204,7 @@ namespace
 			}
 			for (const FString& Game : Installed)
 			{
-				const FString Manifest = FPaths::Combine(DataRoot, Game, TEXT("manifest.json"));
+				const FString GameDir = FPaths::Combine(DataRoot, Game);
 				InstallPage->AddSlot().Padding(FMargin(0.0f, 4.0f))
 				[
 					SNew(SHorizontalBox)
@@ -215,13 +215,18 @@ namespace
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(12.0f, 0.0f))
 					[
 						SNew(STextBlock).Font(Font(12)).ColorAndOpacity(Dim)
-						.Text_Lambda([Manifest]()
+						.Text_Lambda([GameDir]()
 						{
 							if (NoolithIsConverting())
 							{
 								return FText::FromString(TEXT("converting..."));
 							}
-							return FText::FromString(IFileManager::Get().FileExists(*Manifest) ? TEXT("converted") : TEXT("not converted"));
+							switch (NoolithGetDataState(GameDir))
+							{
+							case ENoolithDataState::Current: return FText::FromString(TEXT("converted"));
+							case ENoolithDataState::Outdated: return FText::FromString(TEXT("converted by an older version - convert again"));
+							default: return FText::FromString(TEXT("not converted"));
+							}
 						})
 					]
 					+ SHorizontalBox::Slot().AutoWidth()
