@@ -7,6 +7,7 @@ add_library(NoolithData STATIC
     include/NoolithData/GameMaterials.h
     include/NoolithData/GameInstall.h
     include/NoolithData/Level.h
+    include/NoolithData/LevelSpawn.h
     include/NoolithData/Mesh.h
     include/NoolithData/Ogf.h
     include/NoolithData/Sound.h
@@ -23,6 +24,7 @@ add_library(NoolithData STATIC
     src/GameMaterials.cpp
     src/GameInstall.cpp
     src/Level.cpp
+    src/LevelSpawn.cpp
     src/LzHuf.cpp
     src/Lzo1x.cpp
     src/Mesh.cpp
