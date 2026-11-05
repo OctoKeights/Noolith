@@ -8,6 +8,7 @@
 #include "Components/SkyLightComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/ExponentialHeightFog.h"
+#include "Engine/PostProcessVolume.h"
 #include "Engine/SkyLight.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
@@ -38,6 +39,11 @@ static TAutoConsoleVariable<float> CVarNoolithSunIntensity(
 	TEXT("noolith.SunIntensity"),
 	10.0f,
 	TEXT("Sun illuminance (lux) for a weather sun_color of 1.0."));
+
+static TAutoConsoleVariable<float> CVarNoolithExposure(
+	TEXT("noolith.Exposure"),
+	-0.5f,
+	TEXT("Exposure compensation in stops (EV) on top of Unreal's eye adaptation: below 0 darker, above 0 brighter."));
 
 static TAutoConsoleVariable<float> CVarNoolithSkyIntensity(
 	TEXT("noolith.SkyIntensity"),
@@ -230,7 +236,7 @@ namespace
 		return Out;
 	}
 
-	FLinearColor Color(const TMap<FString, FString>& Section, const TCHAR* Key)
+	FLinearColor LtxColor(const TMap<FString, FString>& Section, const TCHAR* Key)
 	{
 		const TArray<float> N = Numbers(Section.Find(Key));
 		return N.Num() >= 3 ? FLinearColor(N[0], N[1], N[2]) : FLinearColor::Black;
@@ -363,6 +369,11 @@ FString UNoolithEnvironmentSubsystem::Describe() const
 		WeatherName.IsEmpty() ? TEXT("no weather") : *WeatherName, GetTimeFactor());
 }
 
+namespace
+{
+	FString NewStyleWeatherFile(const FString& DataDir, const FString& Name); // below
+}
+
 void UNoolithEnvironmentSubsystem::LoadGameSettings()
 {
 	LoadedGame = GameName();
@@ -434,14 +445,14 @@ namespace
 	{
 		FNoolithWeatherKey Key;
 		Key.Time = Time;
-		Key.SunColor = Color(S, TEXT("sun_color"));
-		Key.HemiColor = S.Contains(TEXT("hemisphere_color")) ? Color(S, TEXT("hemisphere_color")) : Color(S, TEXT("hemi_color"));
-		Key.SkyColor = Color(S, TEXT("sky_color"));
+		Key.SunColor = LtxColor(S, TEXT("sun_color"));
+		Key.HemiColor = S.Contains(TEXT("hemisphere_color")) ? LtxColor(S, TEXT("hemisphere_color")) : LtxColor(S, TEXT("hemi_color"));
+		Key.SkyColor = LtxColor(S, TEXT("sky_color"));
 		if (bOldStyle)
 		{
 			Key.SkyColor *= 0.5f; // CEnvDescriptor::load: old-style sky_color is halved
 		}
-		Key.FogColor = Color(S, TEXT("fog_color"));
+		Key.FogColor = LtxColor(S, TEXT("fog_color"));
 		Key.FogDensity = Number(S, TEXT("fog_density"), 0.0f);
 		Key.FogDistance = Number(S, TEXT("fog_distance"), 1000.0f);
 		Key.RainDensity = FMath::Clamp(Number(S, TEXT("rain_density"), 0.0f), 0.0f, 1.0f);
@@ -681,6 +692,18 @@ void UNoolithEnvironmentSubsystem::FindOrSpawnActors()
 		TActorIterator<AExponentialHeightFog> It(World);
 		Fog = It ? *It : World->SpawnActor<AExponentialHeightFog>();
 	}
+	if (!PostProcess.IsValid())
+	{
+		// Our own, everywhere, below any the map has (whose settings win where they overlap).
+		FActorSpawnParameters Params;
+		Params.ObjectFlags |= RF_Transient;
+		PostProcess = World->SpawnActor<APostProcessVolume>(Params);
+		if (PostProcess.IsValid())
+		{
+			PostProcess->bUnbound = true;
+			PostProcess->Priority = -100.0f;
+		}
+	}
 }
 
 void UNoolithEnvironmentSubsystem::Apply()
@@ -754,6 +777,12 @@ void UNoolithEnvironmentSubsystem::Apply()
 			Light->SetLightColor(Tint);
 			Light->SetIntensity(2.0f * Brightness * CVarNoolithSkyIntensity.GetValueOnGameThread());
 		}
+	}
+
+	if (PostProcess.IsValid())
+	{
+		PostProcess->Settings.bOverride_AutoExposureBias = true;
+		PostProcess->Settings.AutoExposureBias = CVarNoolithExposure.GetValueOnGameThread();
 	}
 
 	CurrentAmbient = K.Ambient;
