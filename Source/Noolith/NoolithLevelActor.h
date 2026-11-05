@@ -8,6 +8,7 @@ class UHierarchicalInstancedStaticMeshComponent;
 class UInstancedStaticMeshComponent;
 class UBoxComponent;
 class UNoolithGrassComponent;
+class ANoolithParticles;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 class ANoolithLamp;
@@ -18,7 +19,10 @@ class FJsonValue;
 
 /**
  * A converted X-Ray level built at runtime from ConvertedData/<game>/levels/<name>/level.json:
- * static geometry per grid cell, instanced trees, invisible collision and the level's static lights.
+ * static geometry per grid cell, instanced trees, invisible collision and the level's static lights,
+ * plus, from the level's own files: props and the player start (level.spawn), grass
+ * (level.details, UNoolithGrassComponent), static particle effects (level.ps_static) and the
+ * surface materials and sounds (UNoolithSurfaceSubsystem, UNoolithSoundSubsystem).
  */
 UCLASS()
 class NOOLITH_API ANoolithLevelActor : public AActor
@@ -92,6 +96,9 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<UNoolithGrassComponent> Grass;
+
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ANoolithParticles>> Particles;
 
 	/** A level mesh: the editor-imported (Nanite) asset if there is one, else built at runtime. */
 	UStaticMesh* LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError);

@@ -9,6 +9,7 @@
 #include "NoolithSound.h"
 #include "NoolithSurfaces.h"
 #include "NoolithGrass.h"
+#include "NoolithParticles.h"
 
 #include "NoolithData/LevelSpawn.h"
 
@@ -139,13 +140,16 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 		}
 	}
 	Work.Add({TEXT("grass"), [this]() { AddGrass(); }});
+	Work.Add({TEXT("particles"), [this]() { AddParticles(); }});
+
 	bBuilding = true;
 	FNoolithProgress::RunOnGameThread(TEXT("Loading ") + LevelName, MoveTemp(Work), [this, OnBuilt]() -> FString
 	{
 		bBuilding = false;
 		const FString Summary = FString::Printf(
-			TEXT("%d cells (%d triangles), %d tree types (%d instances), %d collision triangles, %d lights, %d failed, %d meshes from noolith.ImportNanite"),
-			CellComponents.Num(), Triangles, TreeComponents.Num(), TreeInstances, CollisionTriangles, Lights, Failed, ImportedMeshes);
+			TEXT("%d cells (%d triangles), %d tree types (%d instances), %d collision triangles, %d lights, %d props, %d particle effects, %d failed, %d meshes from noolith.ImportNanite%s"),
+			CellComponents.Num(), Triangles, TreeComponents.Num(), TreeInstances, CollisionTriangles, Lights, Props, Particles.Num(), Failed, ImportedMeshes,
+			bHasPlayerStart ? TEXT(", player start from level.spawn") : TEXT(""));
 		if (CellComponents.Num() == 0)
 		{
 			UE_LOG(LogNoolith, Warning, TEXT("Level %s has no geometry."), *LevelName);
@@ -557,12 +561,49 @@ void ANoolithLevelActor::AddGrass()
 	Grass->SetComponentTickEnabled(true);
 }
 
+void ANoolithLevelActor::AddParticles()
+{
+	TArray<uint8> Bytes;
+	UWorld* World = GetWorld();
+	if (!World || !FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(LevelDir, TEXT("level.ps_static"))))
+	{
+		return;
+	}
+	for (const noolith::StaticParticle& P : noolith::ReadStaticParticles(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num())))
+	{
+		const auto& M = P.transform;
+		const FVector AxisX(M[0], M[1], M[2]), AxisY(M[3], M[4], M[5]), AxisZ(M[6], M[7], M[8]), Origin(M[9], M[10], M[11]);
+		FMatrix Matrix = FMatrix::Identity;
+		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
+		FActorSpawnParameters Params;
+		Params.Owner = this;
+		ANoolithParticles* Effect = World->SpawnActor<ANoolithParticles>(Origin, FTransform(Matrix).Rotator(), Params);
+		if (Effect && Effect->Play(UTF8_TO_TCHAR(P.effect.c_str()), true))
+		{
+			Effect->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
+			Particles.Add(Effect);
+		}
+		else if (Effect)
+		{
+			Effect->Destroy();
+		}
+	}
+}
+
 void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
 	{
 		Surfaces->ClearLevel();
 	}
+	for (ANoolithParticles* Effect : Particles)
+	{
+		if (IsValid(Effect))
+		{
+			Effect->Destroy();
+		}
+	}
+	Particles.Reset();
 	if (UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(GetWorld()))
 	{
 		Sound->ClearLevelSounds();

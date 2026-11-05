@@ -522,6 +522,41 @@ namespace NoolithMaterialBuilder
 		FinishMaterial(Material, bCreated);
 	}
 
+	/**
+	 * M_NoolithParticle (alpha blended) and M_NoolithParticleAdd (additive): X-Ray particle sprites.
+	 * Unlit, two-sided; colour = texture x vertex colour (the particle's colour and alpha).
+	 * Parameters: Base; on the additive one UseAlpha (0 = "particles\add", 1 = "particles\alpha_add").
+	 */
+	static void CreateParticleMaterial(UTexture2D* DefaultColor, bool bAdditive)
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(bAdditive ? TEXT("M_NoolithParticleAdd") : TEXT("M_NoolithParticle"), bCreated);
+		Material->BlendMode = bAdditive ? BLEND_Additive : BLEND_Translucent;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		auto* Base = AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -800, -200);
+		auto* Vertex = Add<UMaterialExpressionVertexColor>(Material, -800, 200);
+		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
+		if (bAdditive)
+		{
+			auto* UseAlpha = AddScalar(Material, TEXT("UseAlpha"), 0.0f, -800, 400);
+			auto* Colour = AddCustom(Material, TEXT("ParticleAdd"), CMOT_Float3,
+				TEXT("return T.rgb * V * lerp(1.0, T.a * VA, UseAlpha);"),
+				{{TEXT("T"), Base, 5}, {TEXT("V"), Vertex, 0}, {TEXT("VA"), Vertex, 4}, {TEXT("UseAlpha"), UseAlpha, 0}}, -500, 0);
+			Data->EmissiveColor.Connect(0, Colour);
+		}
+		else
+		{
+			auto* Colour = AddCustom(Material, TEXT("ParticleColour"), CMOT_Float3, TEXT("return T.rgb * V;"),
+				{{TEXT("T"), Base, 5}, {TEXT("V"), Vertex, 0}}, -500, -50);
+			auto* Alpha = AddCustom(Material, TEXT("ParticleAlpha"), CMOT_Float1, TEXT("return saturate(T.a * VA);"),
+				{{TEXT("T"), Base, 5}, {TEXT("VA"), Vertex, 4}}, -500, 100);
+			Data->EmissiveColor.Connect(0, Colour);
+			Data->Opacity.Connect(0, Alpha);
+		}
+		FinishMaterial(Material, bCreated);
+	}
+
 	static void CreateAll()
 	{
 		UTexture2D* DefaultColor = CreateDefaultTexture(TEXT("T_NoolithDefaultColor"), FColor(128, 128, 128, 255), true);
@@ -532,6 +567,8 @@ namespace NoolithMaterialBuilder
 		CreateSkyMaterial(CreateDefaultCube(TEXT("T_NoolithDefaultSky"), FColor(128, 128, 128, 255)));
 		CreateTerrainMaterial(DefaultColor, DefaultMask);
 		CreateGrassMaterial(DefaultColor);
+		CreateParticleMaterial(DefaultColor, false);
+		CreateParticleMaterial(DefaultColor, true);
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}
 }
