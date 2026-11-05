@@ -727,6 +727,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithSpawnModel(
 		AStaticMeshActor* Actor = World->SpawnActor<AStaticMeshActor>(Location, FRotator(0.0f, Pawn->GetControlRotation().Yaw + 180.0f, 0.0f));
 		if (Actor)
 		{
+			Actor->Tags.Add(TEXT("Noolith"));
 			Actor->SetMobility(EComponentMobility::Movable);
 			Actor->GetStaticMeshComponent()->SetStaticMesh(Mesh);
 			UE_LOG(LogNoolith, Display, TEXT("Spawned %s (%d triangles)"), *Args[0], Mesh->GetNumTriangles(0));

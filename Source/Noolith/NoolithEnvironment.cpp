@@ -854,6 +854,7 @@ void UNoolithEnvironmentSubsystem::ApplySky(const FNoolithWeatherKey& K)
 			Mesh->bAffectDistanceFieldLighting = false;
 			Mesh->bAffectDynamicIndirectLighting = false;
 			Dome->SetActorScale3D(FVector(100000.0f)); // 50 km radius
+			Dome->Tags.Add(TEXT("Noolith")); // kept when a level clears the map
 			SkyDome = Dome;
 		}
 	}

@@ -165,6 +165,7 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	Work.Add({TEXT("grass"), [this]() { AddGrass(); }});
 	Work.Add({TEXT("particles"), [this]() { AddParticles(); }});
 
+	RemoveMapGround();
 	bBuilding = true;
 	FNoolithProgress::RunOnGameThread(TEXT("Loading ") + LevelName, MoveTemp(Work), [this, OnBuilt]() -> FString
 	{
@@ -678,6 +679,64 @@ void ANoolithLevelActor::AddLights(const TArray<TSharedPtr<FJsonValue>>& LightVa
 		Lamp->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
 		Lamps.Add(Lamp);
 		++Lights;
+	}
+}
+
+void ANoolithLevelActor::RemoveMapGround()
+{
+	// Clear the map the level loads into of Unreal's own content (template floors, cubes, planes,
+	// landscapes, blocking volumes, ...), whose meshes and collision would get in the way of the
+	// game's level. Kept: Noolith's own actors, the player and game framework, and the sun, sky and
+	// fog (no collision; the day/night cycle drives them).
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* Actor = *It;
+		if (Actor == this || Actor->GetOwner() == this || Actor->Tags.Contains(TEXT("Noolith")) ||
+			Actor->GetClass()->GetName().StartsWith(TEXT("Noolith")) ||
+			Actor->IsA<AInfo>() ||            // world settings, game mode/state, sky light, height fog, ...
+			Actor->IsA<AController>() || Actor->IsA<APawn>() || Actor->IsA<AHUD>() ||
+			Actor->IsA<APlayerCameraManager>() || Actor->IsA<APlayerStart>() ||
+			Actor->IsA<ALight>() || Actor->IsA<ASkyAtmosphere>() || Actor->IsA<ABrush>())
+		{
+			continue;
+		}
+		// Only things that can be seen or collided with.
+		bool bHasPrimitive = false;
+		Actor->ForEachComponent<UPrimitiveComponent>(false, [&bHasPrimitive](const UPrimitiveComponent*) { bHasPrimitive = true; });
+		if (!bHasPrimitive)
+		{
+			continue;
+		}
+		Actor->SetActorHiddenInGame(true);
+		Actor->SetActorEnableCollision(false);
+		Actor->Destroy(); // some (landscapes) can't be destroyed while playing: hidden and without collision either way
+	}
+	// Brushes (BSP) are baked into the level: switch their collision off.
+	for (TActorIterator<ABrush> It(World); It; ++It)
+	{
+		const UBrushComponent* Brush = It->GetBrushComponent();
+		if (Brush && (!It->IsA<AVolume>() || Brush->IsCollisionEnabled()))
+		{
+			It->SetActorEnableCollision(false);
+			It->SetActorHiddenInGame(true);
+		}
+	}
+	if (World->PersistentLevel && World->PersistentLevel->Model)
+	{
+		// The level's BSP geometry itself (template floors made of brushes).
+		for (UModelComponent* ModelComponent : World->PersistentLevel->ModelComponents)
+		{
+			if (ModelComponent && ModelComponent->IsCollisionEnabled())
+			{
+				ModelComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				ModelComponent->SetVisibility(false);
+			}
+		}
 	}
 }
 

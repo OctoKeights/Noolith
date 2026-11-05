@@ -122,6 +122,8 @@ private:
 	TArray<FPropGroup> ReadSpawn();
 	void AddProps(const FPropGroup& Group);
 	void AddGrass();
+	/** Removes Unreal's own ground (template floor, plane, landscape) from the map the level loads into. */
+	void RemoveMapGround();
 	void AddParticles();
 
 	FString LevelName;
