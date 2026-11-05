@@ -11,6 +11,7 @@ add_library(NoolithData STATIC
     include/NoolithData/LevelSpawn.h
     include/NoolithData/Mesh.h
     include/NoolithData/Ogf.h
+    include/NoolithData/Particles.h
     include/NoolithData/Sound.h
     include/NoolithData/SoundEnvironment.h
     include/NoolithData/Text.h
@@ -31,6 +32,7 @@ add_library(NoolithData STATIC
     src/Lzo1x.cpp
     src/Mesh.cpp
     src/Ogf.cpp
+    src/Particles.cpp
     src/Sound.cpp
     src/SoundEnvironment.cpp
     src/Text.cpp
