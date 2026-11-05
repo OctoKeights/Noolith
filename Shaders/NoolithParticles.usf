@@ -1,0 +1,2090 @@
+// X-Ray particle effects on the graphics card (Source/NoolithGpu/Private/NoolithGpuParticles.cpp).
+//
+// This is Converter/NoolithData/src/Particles.cpp (itself an exact port of OpenXRay's particle code,
+// checked against the original) arranged to run in parallel: one thread group per running effect,
+// one thread per particle (looping when there are more than THREADS). Everything that the game does
+// in an order that matters stays in that order on the group's first thread: removing particles
+// (the last one takes the removed one's place, which the child effects depend on), adding them, and
+// starting and stopping child effects. The random numbers come from the same keyed sequences as on
+// the CPU (ParticleRandom), so both give the same particles, up to floating point rounding.
+//
+// Space: X-Ray (metres, y up). The render data written at the end of each frame is in Unreal space
+// (cm, X = X-Ray z, Y = X-Ray x, Z = X-Ray y) for the sprite material (M_NoolithGpuParticle).
+//
+// The file also compiles as C++ (NOOLITH_CPP, with Converter/Tests/NoolithParticlesShim.h and
+// THREADS 1) for the tests that compare it with the CPU version.
+
+#ifndef NOOLITH_CPP
+#include "/Engine/Public/Platform.ush"
+#define INOUT(T) inout T
+#define OUT(T) out T
+#define BARRIER() AllMemoryBarrierWithGroupSync()
+#define GROUPSHARED groupshared
+#define LOOP [loop]
+#ifndef THREADS
+#define THREADS 64
+#endif
+#endif
+
+#define MAX_ACTIONS 16
+#define ACTION_VECS 31
+#define DEF_DWORDS 32
+#define EMITTER_DWORDS 32
+#define PLAYER_DWORDS 16
+#define ITEM_DWORDS 16
+#define POOL_DWORDS 8
+#define PARTICLE_VECS 5
+#define RENDER_TEXELS 6
+#define RENDER_WIDTH 4096
+#define KILL_WORDS 512 // up to 16384 particles per effect
+#define NO_INDEX 0xFFFFFFFFu
+
+// Emitter flags
+#define EF_PLAYING 1u
+#define EF_DEFERRED 2u
+#define EF_INUSE 4u
+#define EF_RELATED 8u
+#define EF_REWIND 16u
+#define EF_CLEARED 32u
+#define EF_DIRTY 64u
+#define EF_CHILD 128u    // in a group item's pool of child effects
+
+// Player flags
+#define PF_PLAYING 1u
+#define PF_DEFERRED 2u
+
+// Player commands
+#define CMD_UPDATE_PARENT 1u
+#define CMD_STOP 2u
+#define CMD_STOP_DEFERRED 4u
+#define CMD_PLAY 8u
+#define CMD_ON_FRAME 16u
+
+// Definition flags (ParticleEffectDef)
+#define DF_FRAMED (1u << 10)
+#define DF_ANIMATED (1u << 11)
+#define DF_RANDOM_FRAME (1u << 12)
+#define DF_RANDOM_PLAYBACK (1u << 13)
+#define DF_TIME_LIMIT (1u << 14)
+#define DF_ALIGN_TO_PATH (1u << 15)
+#define DF_COLLISION (1u << 16)
+#define DF_COLLISION_DEL (1u << 17)
+#define DF_VELOCITY_SCALE (1u << 18)
+#define DF_WORLD_ALIGN (1u << 20)
+#define DF_FACE_ALIGN (1u << 21)
+
+// Group item flags
+#define IF_DEFERRED_STOP (1u << 0)
+#define IF_ON_PLAY_CHILD (1u << 1)
+#define IF_ENABLED (1u << 2)
+#define IF_ON_PLAY_REWIND (1u << 4)
+#define IF_ON_BIRTH_CHILD (1u << 5)
+#define IF_ON_DEAD_CHILD (1u << 6)
+
+// Action flags
+#define AF_ALLOW_ROTATE (1u << 1)
+#define AF_SINGLE_SIZE (1u << 29)
+#define AF_VERTEXB_TRACKS (1u << 31)
+
+// Domains and actions (psystem.h)
+#define PDPoint 0u
+#define PDLine 1u
+#define PDTriangle 2u
+#define PDPlane 3u
+#define PDBox 4u
+#define PDSphere 5u
+#define PDCylinder 6u
+#define PDCone 7u
+#define PDBlob 8u
+#define PDDisc 9u
+#define PDRectangle 10u
+
+#define PAAvoid 0u
+#define PABounce 1u
+#define PACopyVertexB 3u
+#define PADamping 4u
+#define PAExplosion 5u
+#define PAFollow 6u
+#define PAGravitate 7u
+#define PAGravity 8u
+#define PAJet 9u
+#define PAKillOld 10u
+#define PAMatchVelocity 11u
+#define PAMove 12u
+#define PAOrbitLine 13u
+#define PAOrbitPoint 14u
+#define PARandomAccel 15u
+#define PARandomDisplace 16u
+#define PARandomVelocity 17u
+#define PARestore 18u
+#define PASink 19u
+#define PASinkVelocity 20u
+#define PASource 21u
+#define PASpeedLimit 22u
+#define PATargetColor 23u
+#define PATargetSize 24u
+#define PATargetRotate 25u
+#define PATargetRotateD 26u
+#define PATargetVelocity 27u
+#define PATargetVelocityD 28u
+#define PAVortex 29u
+#define PATurbulence 30u
+#define PAScatter 31u
+
+#define P_MAXFLOAT 1.0e16f
+#define P_EPS_S 0.0000001f
+#define P_EPS 0.0000100f
+#define ONEOVERSQRT2PI 0.398942280401f
+#define FDT_STEP 0.033f
+#define UDT_STEP 33u
+#define FLT_MIN_NORMAL 1.175494351e-38f
+
+#ifndef NOOLITH_CPP
+// ---- Buffers ------------------------------------------------------------------------------------
+StructuredBuffer<uint> Defs;            // DEF_DWORDS per effect definition
+StructuredBuffer<uint4> Actions;        // ACTION_VECS per action, as stored (local space; floats as bits)
+StructuredBuffer<int> NoisePerm;        // 514
+StructuredBuffer<float4> NoiseGrad;     // 514
+RWStructuredBuffer<uint> Emitters;      // EMITTER_DWORDS per emitter
+RWStructuredBuffer<uint> ActionStates;  // 2 per action of each emitter: state (float bits), silent
+RWStructuredBuffer<uint4> Particles;    // PARTICLE_VECS per slot
+RWStructuredBuffer<uint> Players;       // PLAYER_DWORDS per player
+RWStructuredBuffer<uint> Items;         // ITEM_DWORDS per group item
+RWStructuredBuffer<uint> Pools;         // POOL_DWORDS per child pool
+StructuredBuffer<uint> Regions;         // 8 per collision region
+StructuredBuffer<uint2> Cells;          // first, count into CellTris
+StructuredBuffer<uint> CellTris;
+StructuredBuffer<float4> Tris;          // 3 per triangle, X-Ray metres
+RWTexture2D<float4> RenderData;
+StructuredBuffer<uint> List;            // emitters (EffectCS) or players (PlayerFinishCS) to run
+uint ListCount;
+uint ForceRender;                       // 1: write every sprite (the render data texture is new)
+StructuredBuffer<uint4> Commands;       // 6 per command: (player, ops, ms, 0), M rows i j k c, velocity
+uint CommandCount;
+StructuredBuffer<uint4> Writes;         // (buffer, dword, value, 0)
+uint WriteCount;
+RWStructuredBuffer<uint> Status;        // per player: 1 while playing
+#endif
+
+// ---- Small helpers ------------------------------------------------------------------------------
+
+float3 Div(float3 a, float s) { return float3(a.x / s, a.y / s, a.z / s); }                // Fvector::div
+float3 DivR(float3 a, float s) { float invs = 1.0f / s; return float3(a.x * invs, a.y * invs, a.z * invs); } // pVector::operator/
+float Length2(float3 a) { return a.x * a.x + a.y * a.y + a.z * a.z; }
+float Len(float3 a) { return sqrt(Length2(a)); }
+float3 NormalizeSafe(float3 a)
+{
+	float m = Length2(a);
+	if (m > FLT_MIN_NORMAL)
+	{
+		float s = sqrt(1.0f / m);
+		return float3(a.x * s, a.y * s, a.z * s);
+	}
+	return a;
+}
+float3 Cross(float3 a, float3 b) { return float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+float Dot3(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+
+uint ParticleHash(uint x)
+{
+	x ^= x >> 16;
+	x *= 0x7feb352du;
+	x ^= x >> 15;
+	x *= 0x846ca68bu;
+	x ^= x >> 16;
+	return x;
+}
+
+struct FRandom
+{
+	uint Hold;
+};
+FRandom MakeRandom(uint Seed, uint Step, uint Action, uint Index)
+{
+	FRandom R;
+	R.Hold = ParticleHash(Seed ^ ParticleHash(Step ^ ParticleHash(Action ^ ParticleHash(Index))));
+	return R;
+}
+int RandI(INOUT(FRandom) R)
+{
+	R.Hold = R.Hold * 214013u + 2531011u;
+	return int((R.Hold >> 16) & 0x7fffu);
+}
+float RandF(INOUT(FRandom) R) { return float(RandI(R)) / 32767.0f; }
+
+uint ChildSeed(uint ParentSeed, uint Step, uint Kind, uint Index)
+{
+	return ParticleHash(ParentSeed ^ ParticleHash((0xC41D0000u + Kind) ^ ParticleHash(Step ^ ParticleHash(Index + 0x51ED27u))));
+}
+
+uint ParticleColor(float a, float r, float g, float b)
+{
+	uint A = uint(clamp(int(floor(a * 255.f)), 0, 255));
+	uint R = uint(clamp(int(floor(r * 255.f)), 0, 255));
+	uint G = uint(clamp(int(floor(g * 255.f)), 0, 255));
+	uint B = uint(clamp(int(floor(b * 255.f)), 0, 255));
+	return (A << 24) | (R << 16) | (G << 8) | B;
+}
+
+// ---- Particles ----------------------------------------------------------------------------------
+
+struct FParticle
+{
+	float Rot;
+	float3 Pos;
+	float3 PosB;
+	float3 Vel;
+	float3 Size;
+	uint Color;
+	float Age;
+	uint Frame;
+	uint Flags;
+	uint Child;
+};
+
+FParticle LoadParticle(uint Slot)
+{
+	uint4 A = Particles[Slot * PARTICLE_VECS + 0];
+	uint4 B = Particles[Slot * PARTICLE_VECS + 1];
+	uint4 C = Particles[Slot * PARTICLE_VECS + 2];
+	uint4 D = Particles[Slot * PARTICLE_VECS + 3];
+	uint4 E = Particles[Slot * PARTICLE_VECS + 4];
+	FParticle P;
+	P.Pos = float3(asfloat(A.x), asfloat(A.y), asfloat(A.z));
+	P.Rot = asfloat(A.w);
+	P.PosB = float3(asfloat(B.x), asfloat(B.y), asfloat(B.z));
+	P.Age = asfloat(B.w);
+	P.Vel = float3(asfloat(C.x), asfloat(C.y), asfloat(C.z));
+	P.Color = C.w;
+	P.Size = float3(asfloat(D.x), asfloat(D.y), asfloat(D.z));
+	P.Frame = D.w & 0xFFFFu;
+	P.Flags = D.w >> 16;
+	P.Child = E.x;
+	return P;
+}
+
+void StoreParticle(uint Slot, FParticle P)
+{
+	Particles[Slot * PARTICLE_VECS + 0] = uint4(asuint(P.Pos.x), asuint(P.Pos.y), asuint(P.Pos.z), asuint(P.Rot));
+	Particles[Slot * PARTICLE_VECS + 1] = uint4(asuint(P.PosB.x), asuint(P.PosB.y), asuint(P.PosB.z), asuint(P.Age));
+	Particles[Slot * PARTICLE_VECS + 2] = uint4(asuint(P.Vel.x), asuint(P.Vel.y), asuint(P.Vel.z), P.Color);
+	Particles[Slot * PARTICLE_VECS + 3] = uint4(asuint(P.Size.x), asuint(P.Size.y), asuint(P.Size.z), (P.Frame & 0xFFFFu) | (P.Flags << 16));
+	Particles[Slot * PARTICLE_VECS + 4] = uint4(P.Child, 0u, 0u, 0u);
+}
+
+void CopyParticle(uint To, uint From)
+{
+	for (uint k = 0; k < PARTICLE_VECS; ++k)
+	{
+		Particles[To * PARTICLE_VECS + k] = Particles[From * PARTICLE_VECS + k];
+	}
+}
+
+// ---- Records ------------------------------------------------------------------------------------
+
+float EmitterF(uint E, uint Field) { return asfloat(Emitters[E * EMITTER_DWORDS + Field]); }
+uint EmitterU(uint E, uint Field) { return Emitters[E * EMITTER_DWORDS + Field]; }
+void SetEmitterU(uint E, uint Field, uint V) { Emitters[E * EMITTER_DWORDS + Field] = V; }
+void SetEmitterF(uint E, uint Field, float V) { Emitters[E * EMITTER_DWORDS + Field] = asuint(V); }
+// Emitter fields
+#define E_DEF 0u
+#define E_FLAGS 1u
+#define E_COUNT 2u
+#define E_MEMDT 3u
+#define E_ELAPSED 4u
+#define E_SEED 5u
+#define E_STEP 6u
+#define E_SLOT 7u
+#define E_ACTIONSTATE 8u
+#define E_FRAMEMS 9u
+#define E_PLAYER 10u
+#define E_ITEM 11u    // main emitter of a group item: the item (else NO_INDEX)
+#define E_M 12u       // 16: rows i, j, k, c (xyz + 0)
+#define E_VEL 28u     // 3
+#define E_REGION 31u  // collision region (NO_INDEX: none)
+
+#define P_KIND 0u     // 0 effect, 1 group
+#define P_FLAGS 1u
+#define P_FIRSTITEM 2u
+#define P_ITEMCOUNT 3u
+#define P_TIME 4u
+#define P_TIMELIMIT 5u
+#define P_EMITTER 6u  // the effect's emitter (kind 0)
+#define P_REGION 7u
+
+#define I_EMITTER 0u
+#define I_FLAGS 1u
+#define I_TIME0 2u
+#define I_TIME1 3u
+#define I_POOLPLAY 4u
+#define I_POOLBIRTH 5u
+#define I_POOLDEAD 6u
+#define I_PLAYER 7u
+
+#define PO_FIRST 0u
+#define PO_COUNT 1u
+
+#define D_FLAGS 0u
+#define D_MAX 1u
+#define D_ACTIONFIRST 2u
+#define D_ACTIONCOUNT 3u
+#define D_FRAMESIZE 4u
+#define D_FRAMEDIMX 6u
+#define D_FRAMECOUNT 7u
+#define D_FRAMESPEED 8u
+#define D_TIMELIMIT 9u
+#define D_FRICTION 10u
+#define D_RESILIENCE 11u
+#define D_CUTOFF 12u
+#define D_VELSCALE 13u
+#define D_APROT 16u
+float DefF(uint D, uint Field) { return asfloat(Defs[D * DEF_DWORDS + Field]); }
+uint DefU(uint D, uint Field) { return Defs[D * DEF_DWORDS + Field]; }
+
+// ---- Domains ------------------------------------------------------------------------------------
+
+struct FDomain
+{
+	uint Type;
+	float3 P1;
+	float3 P2;
+	float3 U;
+	float3 V;
+	float R1;
+	float R2;
+	float R1Sqr;
+	float R2Sqr;
+};
+
+// The actions of the running effect, transformed (world space), for the whole frame.
+GROUPSHARED uint4 GAction[MAX_ACTIONS * ACTION_VECS];
+
+FDomain LoadDomain(uint A, uint K)
+{
+	uint B = A * ACTION_VECS + 6u + K * 5u;
+	FDomain D;
+	uint4 V0 = GAction[B], V1 = GAction[B + 1], V2 = GAction[B + 2], V3 = GAction[B + 3], V4 = GAction[B + 4];
+	D.Type = V0.w;
+	D.P1 = float3(asfloat(V0.x), asfloat(V0.y), asfloat(V0.z));
+	D.P2 = float3(asfloat(V1.x), asfloat(V1.y), asfloat(V1.z));
+	D.R1 = asfloat(V1.w);
+	D.U = float3(asfloat(V2.x), asfloat(V2.y), asfloat(V2.z));
+	D.R2 = asfloat(V2.w);
+	D.V = float3(asfloat(V3.x), asfloat(V3.y), asfloat(V3.z));
+	D.R1Sqr = asfloat(V3.w);
+	D.R2Sqr = asfloat(V4.x);
+	return D;
+}
+void StoreDomain(uint A, uint K, FDomain D)
+{
+	uint B = A * ACTION_VECS + 6u + K * 5u;
+	GAction[B] = uint4(asuint(D.P1.x), asuint(D.P1.y), asuint(D.P1.z), D.Type);
+	GAction[B + 1] = uint4(asuint(D.P2.x), asuint(D.P2.y), asuint(D.P2.z), asuint(D.R1));
+	GAction[B + 2] = uint4(asuint(D.U.x), asuint(D.U.y), asuint(D.U.z), asuint(D.R2));
+	GAction[B + 3] = uint4(asuint(D.V.x), asuint(D.V.y), asuint(D.V.z), asuint(D.R1Sqr));
+	GAction[B + 4] = uint4(asuint(D.R2Sqr), 0u, 0u, 0u);
+}
+uint ActionType(uint A) { return GAction[A * ACTION_VECS].x; }
+uint ActionFlags(uint A) { return GAction[A * ACTION_VECS].y; }
+uint ActionU(uint A) { return GAction[A * ACTION_VECS].z; }
+float ActionF(uint A, uint I) { uint4 V = GAction[A * ACTION_VECS + 1u + I / 4u]; return asfloat(I % 4u == 0u ? V.x : I % 4u == 1u ? V.y : I % 4u == 2u ? V.z : V.w); }
+float3 ActionVec(uint A, uint I) { uint4 V = GAction[A * ACTION_VECS + 3u + I]; return float3(asfloat(V.x), asfloat(V.y), asfloat(V.z)); }
+void SetActionVec(uint A, uint I, float3 V) { GAction[A * ACTION_VECS + 3u + I] = uint4(asuint(V.x), asuint(V.y), asuint(V.z), 0u); }
+
+// Fmatrix rows
+struct FMatrix
+{
+	float3 I;
+	float3 J;
+	float3 K;
+	float3 C;
+};
+float3 TransformTiny(FMatrix M, float3 P)
+{
+	return float3(P.x * M.I.x + P.y * M.J.x + P.z * M.K.x + M.C.x, P.x * M.I.y + P.y * M.J.y + P.z * M.K.y + M.C.y,
+		P.x * M.I.z + P.y * M.J.z + P.z * M.K.z + M.C.z);
+}
+float3 TransformDir(FMatrix M, float3 P)
+{
+	return float3(P.x * M.I.x + P.y * M.J.x + P.z * M.K.x, P.x * M.I.y + P.y * M.J.y + P.z * M.K.y, P.x * M.I.z + P.y * M.J.z + P.z * M.K.z);
+}
+
+FDomain TransformDomain(FDomain In, FMatrix M)
+{
+	FDomain Out = In;
+	if (In.Type == PDBox)
+	{
+		// Fbox::xform: the transformed min corner, grown by the three transformed edges
+		float3 E0 = M.I * (In.P2.x - In.P1.x);
+		float3 E1 = M.J * (In.P2.y - In.P1.y);
+		float3 E2 = M.K * (In.P2.z - In.P1.z);
+		float3 Mn = TransformTiny(M, In.P1);
+		float3 Mx = Mn;
+		if (asuint(E0.x) >> 31) Mn.x += E0.x; else Mx.x += E0.x;
+		if (asuint(E0.y) >> 31) Mn.y += E0.y; else Mx.y += E0.y;
+		if (asuint(E0.z) >> 31) Mn.z += E0.z; else Mx.z += E0.z;
+		if (asuint(E1.x) >> 31) Mn.x += E1.x; else Mx.x += E1.x;
+		if (asuint(E1.y) >> 31) Mn.y += E1.y; else Mx.y += E1.y;
+		if (asuint(E1.z) >> 31) Mn.z += E1.z; else Mx.z += E1.z;
+		if (asuint(E2.x) >> 31) Mn.x += E2.x; else Mx.x += E2.x;
+		if (asuint(E2.y) >> 31) Mn.y += E2.y; else Mx.y += E2.y;
+		if (asuint(E2.z) >> 31) Mn.z += E2.z; else Mx.z += E2.z;
+		Out.P1 = Mn;
+		Out.P2 = Mx;
+	}
+	else if (In.Type == PDPlane)
+	{
+		Out.P1 = TransformTiny(M, In.P1);
+		Out.P2 = TransformDir(M, In.P2);
+		Out.R1 = -Dot3(Out.P1, Out.P2);
+	}
+	else if (In.Type == PDSphere || In.Type == PDBlob || In.Type == PDPoint)
+	{
+		Out.P1 = TransformTiny(M, In.P1);
+	}
+	else if (In.Type == PDLine)
+	{
+		Out.P1 = TransformTiny(M, In.P1);
+		Out.P2 = TransformDir(M, In.P2);
+	}
+	else if (In.Type == PDCylinder || In.Type == PDCone || In.Type == PDRectangle || In.Type == PDTriangle || In.Type == PDDisc)
+	{
+		Out.P1 = TransformTiny(M, In.P1);
+		Out.P2 = TransformDir(M, In.P2);
+		Out.U = TransformDir(M, In.U);
+		Out.V = TransformDir(M, In.V);
+	}
+	return Out;
+}
+FDomain TransformDomainDir(FDomain In, FMatrix M)
+{
+	FMatrix R = M;
+	R.C = float3(0.0f, 0.0f, 0.0f);
+	return TransformDomain(In, R);
+}
+
+float NRand(float Sigma, INOUT(FRandom) R)
+{
+	if (Sigma == 0.0f)
+	{
+		return 0.0f;
+	}
+	float Y;
+	int Guard = 0;
+	LOOP do
+	{
+		Y = -log(RandF(R));
+	} while (RandF(R) > exp(-((Y - 1.0f) * (Y - 1.0f)) * 0.5f) && ++Guard < 64);
+	if (RandI(R) & 0x1)
+	{
+		return Y * Sigma * (1.0f / 0.7975f);
+	}
+	return -Y * Sigma * (1.0f / 0.7975f);
+}
+
+float3 Generate(FDomain D, INOUT(FRandom) R)
+{
+	float3 Pos = float3(0.0f, 0.0f, 0.0f);
+	if (D.Type == PDPoint || D.Type == PDPlane)
+	{
+		Pos = D.P1;
+	}
+	else if (D.Type == PDLine)
+	{
+		Pos = D.P1 + D.P2 * RandF(R);
+	}
+	else if (D.Type == PDBox)
+	{
+		Pos.x = D.P1.x + (D.P2.x - D.P1.x) * RandF(R);
+		Pos.y = D.P1.y + (D.P2.y - D.P1.y) * RandF(R);
+		Pos.z = D.P1.z + (D.P2.z - D.P1.z) * RandF(R);
+	}
+	else if (D.Type == PDTriangle)
+	{
+		float R1 = RandF(R);
+		float R2 = RandF(R);
+		if (R1 + R2 < 1.0f)
+			Pos = D.P1 + D.U * R1 + D.V * R2;
+		else
+			Pos = D.P1 + D.U * (1.0f - R1) + D.V * (1.0f - R2);
+	}
+	else if (D.Type == PDRectangle)
+	{
+		float A = RandF(R);
+		float B = RandF(R);
+		Pos = D.P1 + D.U * A + D.V * B;
+	}
+	else if (D.Type == PDSphere)
+	{
+		float C = RandF(R);
+		float B = RandF(R);
+		float A = RandF(R);
+		Pos = NormalizeSafe(float3(A - 0.5f, B - 0.5f, C - 0.5f));
+		if (D.R1 == D.R2)
+			Pos = D.P1 + Pos * D.R1;
+		else
+			Pos = D.P1 + Pos * (D.R2 + RandF(R) * (D.R1 - D.R2));
+	}
+	else if (D.Type == PDCylinder || D.Type == PDCone)
+	{
+		float Dist = RandF(R);
+		float Theta = RandF(R) * 2.0f * 3.14159265358979323846f;
+		float Rad = D.R2 + RandF(R) * (D.R1 - D.R2);
+		float X = Rad * cos(Theta);
+		float Y = Rad * sin(Theta);
+		if (D.Type == PDCone)
+		{
+			X *= Dist;
+			Y *= Dist;
+		}
+		Pos = D.P1 + D.P2 * Dist + D.U * X + D.V * Y;
+	}
+	else if (D.Type == PDBlob)
+	{
+		Pos.x = D.P1.x + NRand(D.R1, R);
+		Pos.y = D.P1.y + NRand(D.R1, R);
+		Pos.z = D.P1.z + NRand(D.R1, R);
+	}
+	else if (D.Type == PDDisc)
+	{
+		float Theta = RandF(R) * 2.0f * 3.14159265358979323846f;
+		float Rad = D.R2 + RandF(R) * (D.R1 - D.R2);
+		float X = Rad * cos(Theta);
+		float Y = Rad * sin(Theta);
+		Pos = D.P1 + D.U * X + D.V * Y;
+	}
+	return Pos;
+}
+
+bool Within(FDomain D, float3 Pos, INOUT(FRandom) R)
+{
+	if (D.Type == PDBox)
+	{
+		return !(Pos.x < D.P1.x || Pos.x > D.P2.x || Pos.y < D.P1.y || Pos.y > D.P2.y || Pos.z < D.P1.z || Pos.z > D.P2.z);
+	}
+	if (D.Type == PDPlane)
+	{
+		return Dot3(Pos, D.P2) >= -D.R1;
+	}
+	if (D.Type == PDSphere)
+	{
+		float RSqr = Length2(Pos - D.P1);
+		return RSqr <= D.R1Sqr && RSqr >= D.R2Sqr;
+	}
+	if (D.Type == PDCylinder || D.Type == PDCone)
+	{
+		float3 X = Pos - D.P1;
+		float Dist = Dot3(D.P2, X) * D.R2Sqr;
+		if (Dist < 0.0f || Dist > 1.0f)
+			return false;
+		float3 XRad = X - D.P2 * Dist;
+		float RSqr = Length2(XRad);
+		if (D.Type == PDCone)
+			return RSqr <= (Dist * D.R1) * (Dist * D.R1) && RSqr >= (Dist * D.R2) * (Dist * D.R2);
+		return RSqr <= D.R1Sqr && RSqr >= D.R2 * D.R2;
+	}
+	if (D.Type == PDBlob)
+	{
+		float3 X = Pos - D.P1;
+		float Gx = exp(Length2(X) * D.R2Sqr) * D.R2;
+		return RandF(R) < Gx;
+	}
+	return false;
+}
+
+// ---- noise.cpp ----------------------------------------------------------------------------------
+
+float Noise3(float3 Vec)
+{
+	float T;
+	int TT;
+	T = Vec.x + 10000.f; TT = int(T); int Bx0 = TT & 255; int Bx1 = (Bx0 + 1) & 255; float Rx0 = T - float(TT); float Rx1 = Rx0 - 1.f;
+	T = Vec.y + 10000.f; TT = int(T); int By0 = TT & 255; int By1 = (By0 + 1) & 255; float Ry0 = T - float(TT); float Ry1 = Ry0 - 1.f;
+	T = Vec.z + 10000.f; TT = int(T); int Bz0 = TT & 255; int Bz1 = (Bz0 + 1) & 255; float Rz0 = T - float(TT); float Rz1 = Rz0 - 1.f;
+	int I = NoisePerm[Bx0];
+	int J = NoisePerm[Bx1];
+	int B00 = NoisePerm[I + By0];
+	int B10 = NoisePerm[J + By0];
+	int B01 = NoisePerm[I + By1];
+	int B11 = NoisePerm[J + By1];
+	float Sx = Rx0 * Rx0 * (3.f - 2.f * Rx0);
+	float Sy = Ry0 * Ry0 * (3.f - 2.f * Ry0);
+	float Sz = Rz0 * Rz0 * (3.f - 2.f * Rz0);
+	float4 Q;
+	float U, V, A, B, C, D;
+	Q = NoiseGrad[B00 + Bz0]; U = Rx0 * Q.x + Ry0 * Q.y + Rz0 * Q.z;
+	Q = NoiseGrad[B10 + Bz0]; V = Rx1 * Q.x + Ry0 * Q.y + Rz0 * Q.z;
+	A = U + Sx * (V - U);
+	Q = NoiseGrad[B01 + Bz0]; U = Rx0 * Q.x + Ry1 * Q.y + Rz0 * Q.z;
+	Q = NoiseGrad[B11 + Bz0]; V = Rx1 * Q.x + Ry1 * Q.y + Rz0 * Q.z;
+	B = U + Sx * (V - U);
+	C = A + Sy * (B - A);
+	Q = NoiseGrad[B00 + Bz1]; U = Rx0 * Q.x + Ry0 * Q.y + Rz1 * Q.z;
+	Q = NoiseGrad[B10 + Bz1]; V = Rx1 * Q.x + Ry0 * Q.y + Rz1 * Q.z;
+	A = U + Sx * (V - U);
+	Q = NoiseGrad[B01 + Bz1]; U = Rx0 * Q.x + Ry1 * Q.y + Rz1 * Q.z;
+	Q = NoiseGrad[B11 + Bz1]; V = Rx1 * Q.x + Ry1 * Q.y + Rz1 * Q.z;
+	B = U + Sx * (V - U);
+	D = A + Sy * (B - A);
+	return 1.5f * (C + Sz * (D - C));
+}
+
+float FractalSum3(float3 V, float Freq, int Octaves)
+{
+	float Sum = 0.0f;
+	float Boost = Freq;
+	float3 W = V * Freq;
+	for (int i = 0; i < Octaves; i++)
+	{
+		Sum += Noise3(W) / Freq;
+		Freq *= 2.059f;
+		W = V * Freq;
+	}
+	return Sum * Boost;
+}
+
+// ---- The running effect (group shared) ----------------------------------------------------------
+
+GROUPSHARED uint GEmitter;
+GROUPSHARED uint GDef;
+GROUPSHARED uint GFlags;
+GROUPSHARED uint GCount;
+GROUPSHARED uint GMemDT;
+GROUPSHARED float GElapsed;
+GROUPSHARED uint GSeed;
+GROUPSHARED uint GStep;
+GROUPSHARED uint GSlot;
+GROUPSHARED uint GActionState;
+GROUPSHARED uint GActionCount;
+GROUPSHARED uint GItem;
+GROUPSHARED uint GRegion;
+GROUPSHARED uint GSteps;
+GROUPSHARED uint GBreak;
+GROUPSHARED uint GRate;
+GROUPSHARED float GTmMax;
+GROUPSHARED float GState[MAX_ACTIONS];  // Explosion / Turbulence age, Restore time left
+GROUPSHARED uint GSilent[MAX_ACTIONS];  // Source: silent
+GROUPSHARED uint GKill[KILL_WORDS];
+
+uint DefFlags() { return DefU(GDef, D_FLAGS); }
+
+// ---- Child effects (groups) ---------------------------------------------------------------------
+
+// CParticleEffect::Stop on another emitter (a child, from its parent's group).
+void StopEmitter(uint E, bool Deferred)
+{
+	uint D = EmitterU(E, E_DEF);
+	uint First = DefU(D, D_ACTIONFIRST), N = DefU(D, D_ACTIONCOUNT);
+	uint AS = EmitterU(E, E_ACTIONSTATE);
+	for (uint A = 0; A < N; ++A)
+	{
+		if (Actions[(First + A) * ACTION_VECS].x == PASource)
+		{
+			ActionStates[AS + A * 2u + 1u] = 1u;
+		}
+	}
+	uint Flags = EmitterU(E, E_FLAGS) | EF_DIRTY;
+	if (!Deferred)
+	{
+		SetEmitterU(E, E_COUNT, 0u);
+	}
+	if (Deferred)
+		Flags |= EF_DEFERRED;
+	else
+		Flags &= ~EF_PLAYING;
+	SetEmitterU(E, E_FLAGS, Flags);
+}
+
+// CParticleManager::PlayEffect + CParticleEffect::Play on another emitter.
+void PlayEmitter(uint E)
+{
+	uint D = EmitterU(E, E_DEF);
+	uint First = DefU(D, D_ACTIONFIRST), N = DefU(D, D_ACTIONCOUNT);
+	uint AS = EmitterU(E, E_ACTIONSTATE);
+	for (uint A = 0; A < N; ++A)
+	{
+		uint T = Actions[(First + A) * ACTION_VECS].x;
+		if (T == PASource)
+			ActionStates[AS + A * 2u + 1u] = 0u;
+		if (T == PAExplosion || T == PATurbulence)
+			ActionStates[AS + A * 2u] = asuint(0.0f);
+	}
+	SetEmitterU(E, E_FLAGS, (EmitterU(E, E_FLAGS) & ~EF_DEFERRED) | EF_PLAYING | EF_DIRTY);
+}
+
+// SItem::StartFreeChild / StartRelatedChild: a fresh effect from the item's pool, played and
+// placed at the particle (moving with it). Returns the emitter, NO_INDEX if the pool is full.
+uint StartChild(uint Pool, FParticle M, uint Kind, uint Index, bool Related, bool Rewind)
+{
+	if (Pool == NO_INDEX)
+		return NO_INDEX;
+	uint First = Pools[Pool * POOL_DWORDS + PO_FIRST], N = Pools[Pool * POOL_DWORDS + PO_COUNT];
+	uint E = NO_INDEX;
+	for (uint C = 0; C < N; ++C)
+	{
+		if ((EmitterU(First + C, E_FLAGS) & EF_INUSE) == 0u)
+		{
+			E = First + C;
+			break;
+		}
+	}
+	if (E == NO_INDEX)
+		return NO_INDEX;
+	uint D = EmitterU(E, E_DEF);
+	// a new CParticleEffect (Compile): its actions as loaded, its time limit
+	uint AFirst = DefU(D, D_ACTIONFIRST), AN = DefU(D, D_ACTIONCOUNT);
+	uint AS = EmitterU(E, E_ACTIONSTATE);
+	for (uint A = 0; A < AN; ++A)
+	{
+		uint4 H = Actions[(AFirst + A) * ACTION_VECS];
+		uint4 F0 = Actions[(AFirst + A) * ACTION_VECS + 1u];
+		uint T = H.x;
+		ActionStates[AS + A * 2u] = T == PARestore ? F0.x : T == PAExplosion ? F0.w : 0u;
+		ActionStates[AS + A * 2u + 1u] = (H.y >> 30) & 1u;
+	}
+	SetEmitterU(E, E_COUNT, 0u);
+	SetEmitterU(E, E_MEMDT, 0u);
+	SetEmitterF(E, E_ELAPSED, (DefU(D, D_FLAGS) & DF_TIME_LIMIT) != 0u ? DefF(D, D_TIMELIMIT) : 0.0f);
+	SetEmitterU(E, E_SEED, ChildSeed(GSeed, GStep, Kind, Index));
+	SetEmitterU(E, E_STEP, 0u);
+	SetEmitterU(E, E_FLAGS, EF_CHILD | EF_INUSE | (Related ? EF_RELATED : 0u) | (Rewind ? EF_REWIND : 0u));
+	SetEmitterU(E, E_REGION, GRegion);
+	PlayEmitter(E);
+	// UpdateParent(M.translate(pos), (pos - posB) / fDT_STEP)
+	float3 Vel = Div(M.Pos - M.PosB, FDT_STEP);
+	SetEmitterF(E, E_M + 0u, 1.0f); SetEmitterF(E, E_M + 1u, 0.0f); SetEmitterF(E, E_M + 2u, 0.0f);
+	SetEmitterF(E, E_M + 4u, 0.0f); SetEmitterF(E, E_M + 5u, 1.0f); SetEmitterF(E, E_M + 6u, 0.0f);
+	SetEmitterF(E, E_M + 8u, 0.0f); SetEmitterF(E, E_M + 9u, 0.0f); SetEmitterF(E, E_M + 10u, 1.0f);
+	SetEmitterF(E, E_M + 12u, M.Pos.x); SetEmitterF(E, E_M + 13u, M.Pos.y); SetEmitterF(E, E_M + 14u, M.Pos.z);
+	SetEmitterF(E, E_VEL + 0u, Vel.x); SetEmitterF(E, E_VEL + 1u, Vel.y); SetEmitterF(E, E_VEL + 2u, Vel.z);
+	return E;
+}
+
+// OnGroupParticleBirth (children part) for particle Index of this effect.
+void OnBirth(uint Index)
+{
+	if (GItem == NO_INDEX)
+		return;
+	uint IFlags = Items[GItem * ITEM_DWORDS + I_FLAGS];
+	FParticle M = LoadParticle(GSlot + Index);
+	if ((IFlags & IF_ON_BIRTH_CHILD) != 0u)
+		StartChild(Items[GItem * ITEM_DWORDS + I_POOLBIRTH], M, 0u, Index, false, false);
+	if ((IFlags & IF_ON_PLAY_CHILD) != 0u)
+	{
+		M.Child = StartChild(Items[GItem * ITEM_DWORDS + I_POOLPLAY], M, 1u, Index, true, (IFlags & IF_ON_PLAY_REWIND) != 0u);
+		StoreParticle(GSlot + Index, M);
+	}
+}
+
+// OnGroupParticleDead (children part).
+void OnDead(uint Index)
+{
+	if (GItem == NO_INDEX)
+		return;
+	uint IFlags = Items[GItem * ITEM_DWORDS + I_FLAGS];
+	FParticle M = LoadParticle(GSlot + Index);
+	if ((IFlags & IF_ON_PLAY_CHILD) != 0u && M.Child != NO_INDEX)
+	{
+		// StopRelatedChild: stopped (deferred) and left to finish as a free child
+		SetEmitterU(M.Child, E_FLAGS, EmitterU(M.Child, E_FLAGS) & ~(EF_RELATED | EF_REWIND));
+		StopEmitter(M.Child, true);
+	}
+	if ((IFlags & IF_ON_DEAD_CHILD) != 0u)
+		StartChild(Items[GItem * ITEM_DWORDS + I_POOLDEAD], M, 2u, Index, false, false);
+}
+
+// ParticleEffect::Remove: the last particle takes the removed one's place.
+void RemoveParticle(uint Index)
+{
+	if (GCount == 0u)
+		return;
+	OnDead(Index);
+	GCount -= 1u;
+	if (Index != GCount)
+		CopyParticle(GSlot + Index, GSlot + GCount);
+}
+
+void MarkKill(uint i)
+{
+#ifdef NOOLITH_CPP
+	__atomic_fetch_or(&GKill[i >> 5], 1u << (i & 31u), __ATOMIC_RELAXED);
+#else
+	InterlockedOr(GKill[i >> 5], 1u << (i & 31u));
+#endif
+}
+
+// ---- Collision (CPEDef::ExecuteCollision against the level's static triangles) ------------------
+
+bool RayPick(uint Region, float3 Start, float3 Dir, float Range, OUT(float) HitRange, OUT(float3) Normal)
+{
+	HitRange = Range;
+	Normal = float3(0.0f, 1.0f, 0.0f);
+	if (Region == NO_INDEX)
+		return false;
+	float MinX = asfloat(Regions[Region * 8u + 0u]), MinZ = asfloat(Regions[Region * 8u + 1u]);
+	float CellSize = asfloat(Regions[Region * 8u + 2u]);
+	int DimX = int(Regions[Region * 8u + 3u]), DimZ = int(Regions[Region * 8u + 4u]);
+	uint CellFirst = Regions[Region * 8u + 5u];
+	float3 End = Start + Dir * Range;
+	int X0 = max(0, int(floor((min(Start.x, End.x) - MinX) / CellSize)));
+	int X1 = min(DimX - 1, int(floor((max(Start.x, End.x) - MinX) / CellSize)));
+	int Z0 = max(0, int(floor((min(Start.z, End.z) - MinZ) / CellSize)));
+	int Z1 = min(DimZ - 1, int(floor((max(Start.z, End.z) - MinZ) / CellSize)));
+	bool Found = false;
+	float3 H0 = float3(0.0f, 0.0f, 0.0f), H1 = H0, H2 = H0;
+	for (int Z = Z0; Z <= Z1; ++Z)
+	{
+		for (int X = X0; X <= X1; ++X)
+		{
+			uint2 Cell = Cells[CellFirst + uint(Z * DimX + X)];
+			for (uint k = 0; k < Cell.y; ++k)
+			{
+				uint Tri = CellTris[Cell.x + k];
+				float4 A4 = Tris[Tri * 3u], B4 = Tris[Tri * 3u + 1u], C4 = Tris[Tri * 3u + 2u];
+				float3 P0 = float3(A4.x, A4.y, A4.z), P1 = float3(B4.x, B4.y, B4.z), P2 = float3(C4.x, C4.y, C4.z);
+				// CDB ray_collider::_tri with OPT_CULL
+				float3 Edge1 = P1 - P0, Edge2 = P2 - P0;
+				float3 PVec = Cross(Dir, Edge2);
+				float Det = Dot3(Edge1, PVec);
+				if (Det < P_EPS)
+					continue;
+				float3 TVec = Start - P0;
+				float U = Dot3(TVec, PVec);
+				if (U < 0.f || U > Det)
+					continue;
+				float3 QVec = Cross(TVec, Edge1);
+				float V = Dot3(Dir, QVec);
+				if (V < 0.f || U + V > Det)
+					continue;
+				float R = Dot3(Edge2, QVec) * (1.0f / Det);
+				if (R <= 0.0f || R > HitRange || (Found && !(R < HitRange)))
+					continue;
+				HitRange = R;
+				H0 = P0; H1 = P1; H2 = P2;
+				Found = true;
+			}
+		}
+	}
+	if (Found)
+		Normal = NormalizeSafe(Cross(H1 - H0, H2 - H1)); // mknormal
+	return Found;
+}
+
+void Collide(uint T, float Dt)
+{
+	uint DF = DefFlags();
+	bool Collides = (DF & DF_COLLISION) != 0u;
+	float Friction = DefF(GDef, D_FRICTION), Resilience = DefF(GDef, D_RESILIENCE), Cutoff = DefF(GDef, D_CUTOFF);
+	bool Delete = (DF & DF_COLLISION_DEL) != 0u;
+	uint Count = GCount;
+	for (uint W = T; W < KILL_WORDS; W += THREADS)
+		GKill[W] = 0u;
+	BARRIER();
+	for (uint i = T; Collides && i < Count; i += THREADS)
+	{
+		FParticle M = LoadParticle(GSlot + i);
+		bool PickNeeded;
+		int PickCount = 0;
+		bool Kill = false;
+		LOOP do
+		{
+			PickNeeded = false;
+			float3 Dir = M.Pos - M.PosB;
+			float Dist = Len(Dir);
+			if (Dist >= P_EPS)
+			{
+				Dir = Div(Dir, Dist);
+				float Range;
+				float3 N;
+				if (RayPick(GRegion, M.PosB, Dir, Dist, Range, N))
+				{
+					PickCount++;
+					if (Delete)
+						Kill = true;
+					else
+					{
+						float NMag = Dot3(M.Vel, N);
+						float3 VN = N * NMag;
+						float3 VT = M.Vel - VN;
+						if (Length2(VT) <= Cutoff)
+							M.Vel = VT - VN * Resilience;
+						else
+							M.Vel = VT * Friction - VN * Resilience;
+						M.Pos = M.PosB + M.Vel * Dt;
+						PickNeeded = true;
+					}
+				}
+			}
+			else
+				M.Pos = M.PosB;
+		} while (PickNeeded && PickCount < 2);
+		if (Kill)
+			MarkKill(i);
+		else
+			StoreParticle(GSlot + i, M);
+	}
+	BARRIER();
+	if (T == 0u && Collides && Delete)
+	{
+		for (int i = int(Count) - 1; i >= 0; i--)
+			if ((GKill[uint(i) >> 5] >> (uint(i) & 31u)) & 1u)
+				RemoveParticle(uint(i));
+	}
+	BARRIER();
+}
+
+// ---- Actions ------------------------------------------------------------------------------------
+
+void Avoid(uint A, float Dt, FParticle M, INOUT(FParticle) Out)
+{
+	FDomain Position = LoadDomain(A, 0u);
+	float LookAhead = ActionF(A, 0u), Magnitude = ActionF(A, 1u), Epsilon = ActionF(A, 2u);
+	float MagDt = Magnitude * Dt;
+	Out = M;
+	if (Position.Type == PDPlane)
+	{
+		float Dist = Dot3(M.Pos, Position.P2) + Position.R1;
+		if (LookAhead < P_MAXFLOAT && !(Dist < LookAhead))
+			return;
+		float VM = Len(M.Vel);
+		float3 Vn = DivR(M.Vel, VM);
+		float3 Tmp = (Position.P2 * (MagDt / (Dist * Dist + Epsilon))) + Vn;
+		Out.Vel = Tmp * (VM / Len(Tmp));
+	}
+	else if (Position.Type == PDRectangle || Position.Type == PDTriangle)
+	{
+		float3 u = Position.U, v = Position.V;
+		float3 un = DivR(u, Position.R1Sqr);
+		float3 vn = DivR(v, Position.R2Sqr);
+		float3 fn = NormalizeSafe(v - u);
+		float wx = u.y * v.z - u.z * v.y;
+		float wy = u.z * v.x - u.x * v.z;
+		float wz = u.x * v.y - u.y * v.x;
+		float det = 1.0f / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy + v.z * wx * u.y + u.z * v.x * wy);
+		float3 s1 = float3((v.y * wz - v.z * wy), (v.z * wx - v.x * wz), (v.x * wy - v.y * wx)) * det;
+		float3 s2 = float3((u.y * wz - u.z * wy), (u.z * wx - u.x * wz), (u.x * wy - u.y * wx)) * -det;
+		float3 pnext = M.Pos + M.Vel * Dt * LookAhead;
+		float distold = Dot3(M.Pos, Position.P2) + Position.R1;
+		float distnew = Dot3(pnext, Position.P2) + Position.R1;
+		if (distold * distnew >= 0.0f)
+			return;
+		float nv = Dot3(Position.P2, M.Vel);
+		float t = -distold / nv;
+		float3 phit = M.Pos + M.Vel * t;
+		float3 offset = phit - Position.P1;
+		float upos = Dot3(offset, s1);
+		float vpos = Dot3(offset, s2);
+		float3 S;
+		if (Position.Type == PDRectangle)
+		{
+			if (upos < 0.0f || vpos < 0.0f || upos > 1.0f || vpos > 1.0f)
+				return;
+			float3 uofs = (un * Dot3(un, offset)) - offset;
+			float udistSqr = Length2(uofs);
+			float3 vofs = (vn * Dot3(vn, offset)) - offset;
+			float vdistSqr = Length2(vofs);
+			float3 foffset = (u + v) - offset;
+			float3 fofs = (un * Dot3(un, foffset)) - foffset;
+			float fdistSqr = Length2(fofs);
+			float3 gofs = (un * Dot3(un, foffset)) - foffset;
+			float gdistSqr = Length2(gofs);
+			if (udistSqr <= vdistSqr && udistSqr <= fdistSqr && udistSqr <= gdistSqr)
+				S = uofs;
+			else if (vdistSqr <= fdistSqr && vdistSqr <= gdistSqr)
+				S = vofs;
+			else if (fdistSqr <= gdistSqr)
+				S = fofs;
+			else
+				S = gofs;
+		}
+		else
+		{
+			if (upos < 0.0f || vpos < 0.0f || (upos + vpos) > 1.0f)
+				return;
+			float3 uofs = (un * Dot3(un, offset)) - offset;
+			float udistSqr = Length2(uofs);
+			float3 vofs = (vn * Dot3(vn, offset)) - offset;
+			float vdistSqr = Length2(vofs);
+			float3 foffset = offset - u;
+			float3 fofs = (fn * Dot3(fn, foffset)) - foffset;
+			float fdistSqr = Length2(fofs);
+			if (udistSqr <= vdistSqr && udistSqr <= fdistSqr)
+				S = uofs;
+			else if (vdistSqr <= fdistSqr)
+				S = vofs;
+			else
+				S = fofs;
+		}
+		S = NormalizeSafe(S);
+		float VM = Len(M.Vel);
+		float3 Vn = DivR(M.Vel, VM);
+		float3 Tmp = (S * (MagDt / (t * t + Epsilon))) + Vn;
+		Out.Vel = Tmp * (VM / Len(Tmp));
+	}
+	else if (Position.Type == PDDisc)
+	{
+		float r1Sqr = Position.R1 * Position.R1;
+		float r2Sqr = Position.R2 * Position.R2;
+		float3 pnext = M.Pos + M.Vel * Dt * LookAhead;
+		float distold = Dot3(M.Pos, Position.P2) + Position.R1Sqr;
+		float distnew = Dot3(pnext, Position.P2) + Position.R1Sqr;
+		if (distold * distnew >= 0.0f)
+			return;
+		float nv = Dot3(Position.P2, M.Vel);
+		float t = -distold / nv;
+		float3 phit = M.Pos + M.Vel * t;
+		float3 offset = phit - Position.P1;
+		float rad = Length2(offset);
+		if (rad > r1Sqr || rad < r2Sqr)
+			return;
+		float3 S = NormalizeSafe(offset);
+		float VM = Len(M.Vel);
+		float3 Vn = DivR(M.Vel, VM);
+		float3 Tmp = (S * (MagDt / (t * t + Epsilon))) + Vn;
+		Out.Vel = Tmp * (VM / Len(Tmp));
+	}
+	else if (Position.Type == PDSphere)
+	{
+		float rSqr = Position.R1 * Position.R1;
+		float VM = Len(M.Vel);
+		float3 Vn = DivR(M.Vel, VM);
+		float3 L = Position.P1 - M.Pos;
+		float v = Dot3(L, Vn);
+		float disc = rSqr - Dot3(L, L) + v * v;
+		if (disc < 0.0f)
+			return;
+		float t = v - sqrt(disc);
+		if (t < 0.0f || t > (VM * LookAhead))
+			return;
+		float3 C = NormalizeSafe(Cross(Vn, L));
+		float3 S = Cross(Vn, C);
+		float3 Tmp = (S * (MagDt / (t * t + Epsilon))) + Vn;
+		Out.Vel = Tmp * (VM / Len(Tmp));
+	}
+}
+
+float3 BounceRespond(float3 Vel, float3 VN, float OneMinusFriction, float Resilience, float CutoffSqr)
+{
+	float3 VT = Vel - VN;
+	if (Length2(VT) <= CutoffSqr)
+		return VT - VN * Resilience;
+	return VT * OneMinusFriction - VN * Resilience;
+}
+
+void Bounce(uint A, float Dt, INOUT(FParticle) M, uint i)
+{
+	FDomain Position = LoadDomain(A, 0u);
+	float OneMinusFriction = ActionF(A, 0u), Resilience = ActionF(A, 1u), CutoffSqr = ActionF(A, 2u);
+	if (Position.Type == PDTriangle || Position.Type == PDRectangle)
+	{
+		float3 u = Position.U, v = Position.V;
+		float wx = u.y * v.z - u.z * v.y;
+		float wy = u.z * v.x - u.x * v.z;
+		float wz = u.x * v.y - u.y * v.x;
+		float det = 1.0f / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy + v.z * wx * u.y + u.z * v.x * wy);
+		float3 s1 = float3((v.y * wz - v.z * wy), (v.z * wx - v.x * wz), (v.x * wy - v.y * wx)) * det;
+		float3 s2 = float3((u.y * wz - u.z * wy), (u.z * wx - u.x * wz), (u.x * wy - u.y * wx)) * -det;
+		float3 pnext = M.Pos + M.Vel * Dt;
+		float distold = Dot3(M.Pos, Position.P2) + Position.R1;
+		float distnew = Dot3(pnext, Position.P2) + Position.R1;
+		if (distold * distnew >= 0.0f)
+			return;
+		float nv = Dot3(Position.P2, M.Vel);
+		float t = -distold / nv;
+		float3 phit = M.Pos + M.Vel * t;
+		float3 offset = phit - Position.P1;
+		float upos = Dot3(offset, s1);
+		float vpos = Dot3(offset, s2);
+		if (Position.Type == PDTriangle ? (upos < 0.0f || vpos < 0.0f || (upos + vpos) > 1.0f)
+										: (upos < 0.0f || upos > 1.0f || vpos < 0.0f || vpos > 1.0f))
+			return;
+		float NMag = Position.Type == PDTriangle ? nv : Dot3(M.Vel, Position.P2);
+		M.Vel = BounceRespond(M.Vel, Position.P2 * NMag, OneMinusFriction, Resilience, CutoffSqr);
+	}
+	else if (Position.Type == PDDisc)
+	{
+		float r1Sqr = Position.R1 * Position.R1;
+		float r2Sqr = Position.R2 * Position.R2;
+		float3 pnext = M.Pos + M.Vel * Dt;
+		float distold = Dot3(M.Pos, Position.P2) + Position.R1Sqr;
+		float distnew = Dot3(pnext, Position.P2) + Position.R1Sqr;
+		if (distold * distnew >= 0.0f)
+			return;
+		float nv = Dot3(Position.P2, M.Vel);
+		float t = -distold / nv;
+		float3 phit = M.Pos + M.Vel * t;
+		float3 offset = phit - Position.P1;
+		float rad = Length2(offset);
+		if (rad > r1Sqr || rad < r2Sqr)
+			return;
+		M.Vel = BounceRespond(M.Vel, Position.P2 * nv, OneMinusFriction, Resilience, CutoffSqr);
+	}
+	else if (Position.Type == PDPlane)
+	{
+		float3 pnext = M.Pos + M.Vel * Dt;
+		float distold = Dot3(M.Pos, Position.P2) + Position.R1;
+		float distnew = Dot3(pnext, Position.P2) + Position.R1;
+		if (distold * distnew >= 0.0f)
+			return;
+		float NMag = Dot3(M.Vel, Position.P2);
+		M.Vel = BounceRespond(M.Vel, Position.P2 * NMag, OneMinusFriction, Resilience, CutoffSqr);
+	}
+	else if (Position.Type == PDSphere)
+	{
+		FRandom R = MakeRandom(GSeed, GStep, A, i);
+		float3 pnext = M.Pos + M.Vel * Dt;
+		if (Within(Position, pnext, R))
+		{
+			bool PInside = Within(Position, M.Pos, R);
+			float3 N = NormalizeSafe(M.Pos - Position.P1);
+			float NMag = Dot3(M.Vel, N);
+			float3 VN = N * NMag;
+			float3 VT = M.Vel - VN;
+			if (PInside)
+			{
+				if (NMag < 0.0f)
+					M.Vel = VT - VN;
+			}
+			else if (Length2(VT) <= CutoffSqr)
+				M.Vel = VT - VN * Resilience;
+			else
+				M.Vel = VT * OneMinusFriction - VN * Resilience;
+		}
+	}
+}
+
+// One action for one particle; Kill: the particle goes (KillOld, Sink, SinkVelocity).
+void ExecuteParticle(uint A, uint Type, float Dt, uint i, INOUT(FParticle) M, INOUT(bool) Kill)
+{
+	float MagDt = ActionF(A, 0u) * Dt;
+	float Epsilon = ActionF(A, 1u);
+	float MaxRadiusSqr = ActionF(A, 2u) * ActionF(A, 2u);
+	if (Type == PAAvoid)
+	{
+		FParticle Out = M;
+		Avoid(A, Dt, M, Out);
+		M = Out;
+	}
+	else if (Type == PABounce)
+	{
+		Bounce(A, Dt, M, i);
+	}
+	else if (Type == PACopyVertexB)
+	{
+		if (ActionU(A) != 0u)
+			M.PosB = M.Pos;
+	}
+	else if (Type == PADamping)
+	{
+		float3 Damp = ActionVec(A, 0u);
+		float3 Scale = float3(1.0f - (1.0f - Damp.x) * Dt, 1.0f - (1.0f - Damp.y) * Dt, 1.0f - (1.0f - Damp.z) * Dt);
+		float VSqr = Length2(M.Vel);
+		if (VSqr >= ActionF(A, 0u) && VSqr <= ActionF(A, 1u))
+		{
+			M.Vel.x *= Scale.x;
+			M.Vel.y *= Scale.y;
+			M.Vel.z *= Scale.z;
+		}
+	}
+	else if (Type == PAExplosion)
+	{
+		float Radius = ActionF(A, 0u) * GState[A];
+		float MagnitudeDt = ActionF(A, 1u) * Dt;
+		float OneOverSigma = 1.0f / ActionF(A, 2u);
+		float InExp = -0.5f * (OneOverSigma * OneOverSigma);
+		float OutExp = ONEOVERSQRT2PI * OneOverSigma;
+		float3 Dir = M.Pos - ActionVec(A, 0u);
+		float DistSqr = Length2(Dir);
+		float Dist = sqrt(DistSqr);
+		float DistFromWaveSqr = (Radius - Dist) * (Radius - Dist);
+		float Gd = exp(DistFromWaveSqr * InExp) * OutExp;
+		M.Vel = M.Vel + Dir * (Gd * MagnitudeDt / ((Dist + P_EPS) * (DistSqr + ActionF(A, 4u))));
+	}
+	else if (Type == PAFollow)
+	{
+		if (i + 1u < GCount)
+		{
+			FParticle Next = LoadParticle(GSlot + i + 1u);
+			float3 ToHim = Next.Pos - M.Pos;
+			float L = Length2(ToHim);
+			if (!(MaxRadiusSqr < P_MAXFLOAT && !(L < MaxRadiusSqr)))
+				M.Vel = M.Vel + ToHim * (MagDt / (sqrt(L) * (L + Epsilon)));
+		}
+	}
+	else if (Type == PAGravity)
+	{
+		M.Vel = M.Vel + ActionVec(A, 0u) * Dt;
+	}
+	else if (Type == PAJet)
+	{
+		float3 Dir = M.Pos - ActionVec(A, 0u);
+		float RSqr = Length2(Dir);
+		if (!(MaxRadiusSqr < P_MAXFLOAT && !(RSqr < MaxRadiusSqr)))
+		{
+			FRandom R = MakeRandom(GSeed, GStep, A, i);
+			float3 Accel = Generate(LoadDomain(A, 0u), R);
+			M.Vel = M.Vel + Accel * (MagDt / (RSqr + Epsilon));
+		}
+	}
+	else if (Type == PAKillOld)
+	{
+		Kill = !((M.Age < ActionF(A, 0u)) != (ActionU(A) != 0u));
+	}
+	else if (Type == PAMove)
+	{
+		M.Age += Dt;
+		M.PosB = M.Pos;
+		M.Pos = M.Pos + M.Vel * Dt;
+	}
+	else if (Type == PAOrbitLine)
+	{
+		float3 Axis = ActionVec(A, 1u);
+		float3 F = M.Pos - ActionVec(A, 0u);
+		float3 W = Axis * Dot3(F, Axis);
+		float3 Into = W - F;
+		float RSqr = Length2(Into);
+		if (!(MaxRadiusSqr < P_MAXFLOAT && !(RSqr < MaxRadiusSqr)))
+			M.Vel = M.Vel + Into * (MagDt / (sqrt(RSqr) + (RSqr + Epsilon)));
+	}
+	else if (Type == PAOrbitPoint)
+	{
+		float3 Dir = ActionVec(A, 0u) - M.Pos;
+		float RSqr = Length2(Dir);
+		if (!(MaxRadiusSqr < P_MAXFLOAT && !(RSqr < MaxRadiusSqr)))
+			M.Vel = M.Vel + Dir * (MagDt / (sqrt(RSqr) + (RSqr + Epsilon)));
+	}
+	else if (Type == PAScatter)
+	{
+		float3 Dir = M.Pos - ActionVec(A, 0u);
+		float RSqr = Length2(Dir);
+		if (!(MaxRadiusSqr < P_MAXFLOAT && !(RSqr < MaxRadiusSqr)))
+		{
+			float3 Accel = DivR(Dir, sqrt(RSqr));
+			M.Vel = M.Vel + Accel * (MagDt / (RSqr + Epsilon));
+		}
+	}
+	else if (Type == PARandomAccel)
+	{
+		FRandom R = MakeRandom(GSeed, GStep, A, i);
+		M.Vel = M.Vel + Generate(LoadDomain(A, 0u), R) * Dt;
+	}
+	else if (Type == PARandomDisplace)
+	{
+		FRandom R = MakeRandom(GSeed, GStep, A, i);
+		M.Pos = M.Pos + Generate(LoadDomain(A, 0u), R) * Dt;
+	}
+	else if (Type == PARandomVelocity)
+	{
+		FRandom R = MakeRandom(GSeed, GStep, A, i);
+		M.Vel = Generate(LoadDomain(A, 0u), R);
+	}
+	else if (Type == PARestore)
+	{
+		float TimeLeft = GState[A];
+		if (TimeLeft <= 0.0f)
+		{
+			M.Pos = M.PosB;
+			M.Vel = float3(0.0f, 0.0f, 0.0f);
+		}
+		else
+		{
+			float t = TimeLeft;
+			float DtSqr = Dt * Dt;
+			float TSqrInv2Dt = Dt * 2.0f / (t * t);
+			float TCubInv3DtSqr = DtSqr * 3.0f / (t * t * t);
+			float b = (-2.0f * t * M.Vel.x + 3.0f * M.PosB.x - 3.0f * M.Pos.x) * TSqrInv2Dt;
+			float c = (t * M.Vel.x - M.PosB.x - M.PosB.x + M.Pos.x + M.Pos.x) * TCubInv3DtSqr;
+			M.Vel.x += c + b;
+			b = (-2.0f * t * M.Vel.y + 3.0f * M.PosB.y - 3.0f * M.Pos.y) * TSqrInv2Dt;
+			c = (t * M.Vel.y - M.PosB.y - M.PosB.y + M.Pos.y + M.Pos.y) * TCubInv3DtSqr;
+			M.Vel.y += c + b;
+			b = (-2.0f * t * M.Vel.z + 3.0f * M.PosB.z - 3.0f * M.Pos.z) * TSqrInv2Dt;
+			c = (t * M.Vel.z - M.PosB.z - M.PosB.z + M.Pos.z + M.Pos.z) * TCubInv3DtSqr;
+			M.Vel.z += c + b;
+		}
+	}
+	else if (Type == PASink || Type == PASinkVelocity)
+	{
+		FRandom R = MakeRandom(GSeed, GStep, A, i);
+		Kill = !(Within(LoadDomain(A, 0u), Type == PASink ? M.Pos : M.Vel, R) != (ActionU(A) != 0u));
+	}
+	else if (Type == PASpeedLimit)
+	{
+		float MinSqr = ActionF(A, 0u) * ActionF(A, 0u);
+		float MaxSqr = ActionF(A, 1u) * ActionF(A, 1u);
+		float SSqr = Length2(M.Vel);
+		if (SSqr < MinSqr && SSqr != 0.0f)
+			M.Vel = M.Vel * (ActionF(A, 0u) / sqrt(SSqr));
+		else if (SSqr > MaxSqr)
+			M.Vel = M.Vel * (ActionF(A, 1u) / sqrt(SSqr));
+	}
+	else if (Type == PATargetColor)
+	{
+		float ScaleFac = ActionF(A, 1u) * Dt;
+		if (!(M.Age < ActionF(A, 2u) * GTmMax || M.Age > ActionF(A, 3u) * GTmMax))
+		{
+			float F = 1.0f / 255.0f;
+			float Al = F * float(M.Color >> 24), Rr = F * float((M.Color >> 16) & 0xFFu);
+			float Gg = F * float((M.Color >> 8) & 0xFFu), Bb = F * float(M.Color & 0xFFu);
+			float3 C = ActionVec(A, 0u);
+			M.Color = ParticleColor(Al + (ActionF(A, 0u) - Al) * ScaleFac, Rr + (C.x - Rr) * ScaleFac, Gg + (C.y - Gg) * ScaleFac,
+				Bb + (C.z - Bb) * ScaleFac);
+		}
+	}
+	else if (Type == PATargetSize)
+	{
+		float3 Target = ActionVec(A, 0u), Scale = ActionVec(A, 1u);
+		float3 Dif = Target - M.Size;
+		Dif.x *= Scale.x * Dt;
+		Dif.y *= Scale.y * Dt;
+		Dif.z *= Scale.z * Dt;
+		M.Size = M.Size + Dif;
+	}
+	else if (Type == PATargetRotate || Type == PATargetRotateD)
+	{
+		float ScaleFac = ActionF(A, 0u) * Dt;
+		float R = abs(ActionVec(A, 0u).x);
+		float Sign = M.Rot >= 0.0f ? ScaleFac : -ScaleFac;
+		M.Rot += (R - abs(M.Rot)) * Sign;
+	}
+	else if (Type == PATargetVelocity || Type == PATargetVelocityD)
+	{
+		M.Vel = M.Vel + (ActionVec(A, 0u) - M.Vel) * (ActionF(A, 0u) * Dt);
+	}
+	else if (Type == PAVortex)
+	{
+		float3 Center = ActionVec(A, 0u), Axis = ActionVec(A, 1u);
+		float3 Offset = M.Pos - Center;
+		float RSqr = Length2(Offset);
+		if (!(MaxRadiusSqr < P_MAXFLOAT && RSqr > MaxRadiusSqr))
+		{
+			float R = sqrt(RSqr);
+			float3 OffNorm = DivR(Offset, R);
+			float AxisProj = Dot3(OffNorm, Axis);
+			float3 W = Axis * AxisProj;
+			float3 U = OffNorm - W;
+			float3 V = Cross(Axis, U);
+			float Theta = MagDt / (RSqr + Epsilon);
+			float S = sin(Theta);
+			float C = cos(Theta);
+			Offset = (U * C + V * S + W) * R;
+			M.Pos = Offset + Center;
+		}
+	}
+	else if (Type == PATurbulence)
+	{
+		float Frequency = ActionF(A, 0u), Magnitude = ActionF(A, 1u), Eps = ActionF(A, 2u);
+		int Octaves = int(ActionU(A));
+		float3 PV = M.Pos + ActionVec(A, 0u) * GState[A];
+		float D = FractalSum3(PV, Frequency, Octaves);
+		float3 DV = float3(FractalSum3(float3(PV.x + Eps, PV.y, PV.z), Frequency, Octaves),
+			FractalSum3(float3(PV.x, PV.y + Eps, PV.z), Frequency, Octaves),
+			FractalSum3(float3(PV.x, PV.y, PV.z + Eps), Frequency, Octaves));
+		DV = (DV - float3(D, D, D)) * Magnitude;
+		float VMO = sqrt((M.Vel.x * M.Vel.x + M.Vel.z * M.Vel.z) + M.Vel.y * M.Vel.y);
+		M.Vel = M.Vel + DV;
+		float VMN = sqrt((M.Vel.x * M.Vel.x + M.Vel.z * M.Vel.z) + M.Vel.y * M.Vel.y);
+		M.Vel = M.Vel * (VMO / VMN);
+	}
+}
+
+// PASource, first part (first thread): how many particles this step.
+uint SourceRate(uint A, float Dt)
+{
+	if (GSilent[A] != 0u)
+		return 0u;
+	float ParticleRate = ActionF(A, 1u);
+	int R = int(floor(ParticleRate * Dt));
+	FRandom Dither = MakeRandom(GSeed, GStep, A, NO_INDEX);
+	if (RandF(Dither) < ParticleRate * Dt - float(R))
+		R++;
+	uint Max = DefU(GDef, D_MAX);
+	if (GCount + uint(R) > Max)
+		R = int(Max) - int(GCount);
+	return uint(max(R, 0));
+}
+
+// PASource, second part: new particle k at the end (all threads).
+void SourceParticle(uint A, uint k)
+{
+	uint DF = DefFlags();
+	FRandom R = MakeRandom(GSeed, GStep, A, k);
+	FParticle P;
+	P.Pos = Generate(LoadDomain(A, 0u), R);
+	float3 Siz = Generate(LoadDomain(A, 3u), R);
+	if ((ActionFlags(A) & AF_SINGLE_SIZE) != 0u)
+		Siz = float3(Siz.x, Siz.x, Siz.x);
+	float3 Rt = Generate(LoadDomain(A, 2u), R);
+	float3 Vel = Generate(LoadDomain(A, 1u), R) + ActionVec(A, 0u);
+	float3 Col = Generate(LoadDomain(A, 4u), R);
+	float Ag = ActionF(A, 2u) + NRand(ActionF(A, 3u), R);
+	P.PosB = (ActionFlags(A) & AF_VERTEXB_TRACKS) != 0u ? P.Pos : float3(0.0f, 0.0f, 0.0f);
+	P.Size = Siz;
+	P.Rot = Rt.x;
+	P.Vel = Vel;
+	P.Color = ParticleColor(ActionF(A, 0u), Col.x, Col.y, Col.z);
+	P.Age = Ag;
+	P.Frame = 0u;
+	P.Flags = 0u;
+	P.Child = NO_INDEX;
+	// OnEffectParticleBirth
+	if ((DF & DF_RANDOM_FRAME) != 0u)
+		P.Frame = uint(int(floor(float(RandI(R) % int(DefU(GDef, D_FRAMECOUNT))) * 255.f))) & 0xFFFFu;
+	if ((DF & DF_ANIMATED) != 0u && (DF & DF_RANDOM_PLAYBACK) != 0u && (RandI(R) % 2) != 0)
+		P.Flags |= 1u;
+	StoreParticle(GSlot + GCount + k, P);
+}
+
+// Gravitate, MatchVelocity: every pair, in the game's order (first thread).
+void Pairs(uint A, uint Type, float Dt)
+{
+	float MagDt = ActionF(A, 0u) * Dt, Epsilon = ActionF(A, 1u), MaxRadiusSqr = ActionF(A, 2u) * ActionF(A, 2u);
+	for (uint i = 0; i < GCount; i++)
+	{
+		FParticle M = LoadParticle(GSlot + i);
+		for (uint j = i + 1u; j < GCount; j++)
+		{
+			FParticle MJ = LoadParticle(GSlot + j);
+			float3 ToHim = MJ.Pos - M.Pos;
+			float L = Length2(ToHim);
+			if (Type == PAGravitate)
+				L += P_EPS_S;
+			if (MaxRadiusSqr < P_MAXFLOAT && !(L < MaxRadiusSqr))
+				continue;
+			float3 Acc = Type == PAGravitate ? ToHim * (MagDt / (sqrt(L) * (L + Epsilon))) : MJ.Vel * (MagDt / (L + Epsilon));
+			M.Vel = M.Vel + Acc;
+			MJ.Vel = MJ.Vel - Acc;
+			StoreParticle(GSlot + j, MJ);
+		}
+		StoreParticle(GSlot + i, M);
+	}
+}
+
+// One action. Every action goes through the same three phases with a barrier after each (so no
+// barrier depends on the action): the first thread's preparations, the particles in parallel,
+// then the first thread's work that must follow the game's order (removals, births).
+void Execute(uint A, float Dt, uint T)
+{
+	uint Type = ActionType(A);
+	bool Kills = Type == PAKillOld || Type == PASink || Type == PASinkVelocity;
+	if (T == 0u)
+	{
+		if (Type == PAKillOld)
+			GTmMax = ActionF(A, 0u);
+		if (Type == PATurbulence)
+			GState[A] += Dt; // age
+		GRate = 0u;
+		if (Type == PASource)
+			GRate = SourceRate(A, Dt);
+	}
+	for (uint W = T; W < KILL_WORDS; W += THREADS)
+		GKill[W] = 0u;
+	BARRIER();
+	uint Count = GCount;
+	if (Type == PASource)
+	{
+		for (uint k = T; k < GRate; k += THREADS)
+			SourceParticle(A, k);
+	}
+	else if (Type == PAGravitate || Type == PAMatchVelocity)
+	{
+		if (T == 0u)
+			Pairs(A, Type, Dt);
+	}
+	else
+	{
+		for (uint i = T; i < Count; i += THREADS)
+		{
+			FParticle M = LoadParticle(GSlot + i);
+			bool Kill = false;
+			ExecuteParticle(A, Type, Dt, i, M, Kill);
+			if (Kill)
+				MarkKill(i);
+			else if (!Kills)
+				StoreParticle(GSlot + i, M);
+		}
+	}
+	BARRIER();
+	if (T == 0u)
+	{
+		if (Kills)
+		{
+			// the game's reverse loop: the last particle takes a removed one's place
+			for (int i = int(Count) - 1; i >= 0; i--)
+				if ((GKill[uint(i) >> 5] >> (uint(i) & 31u)) & 1u)
+					RemoveParticle(uint(i));
+		}
+		if (Type == PASource)
+		{
+			uint Rate = GRate;
+			for (uint k = 0; k < Rate; ++k)
+				OnBirth(Count + k);
+			GCount = Count + Rate;
+		}
+		if (Type == PAExplosion)
+			GState[A] += Dt;
+		if (Type == PARestore)
+			GState[A] -= Dt;
+	}
+	BARRIER();
+}
+
+// CPEDef::ExecuteAnimate
+void Animate(uint T, float Dt)
+{
+	bool Animated = (DefFlags() & (DF_FRAMED | DF_ANIMATED)) != 0u;
+	float SpeedFac = DefF(GDef, D_FRAMESPEED) * Dt;
+	float FrameCount = float(int(DefU(GDef, D_FRAMECOUNT)));
+	for (uint i = T; Animated && i < GCount; i += THREADS)
+	{
+		FParticle M = LoadParticle(GSlot + i);
+		float F = (float(M.Frame) / 255.f + ((M.Flags & 1u) != 0u ? -1.f : 1.f) * SpeedFac);
+		if (F > FrameCount)
+			F -= FrameCount;
+		if (F < 0.f)
+			F += FrameCount;
+		M.Frame = uint(int(floor(F * 255.f))) & 0xFFFFu;
+		StoreParticle(GSlot + i, M);
+	}
+	BARRIER();
+}
+
+// ---- Sprites (CParticleEffect::ParticleRenderStream) --------------------------------------------
+
+float3 ToUnreal(float3 P) { return float3(P.z, P.x, P.y) * 100.0f; }
+float3 ToUnrealDir(float3 P) { return float3(P.z, P.x, P.y); }
+
+void WriteSprite(uint Slot, FParticle M)
+{
+	uint DF = DefFlags();
+	float2 Lt = float2(0.0f, 0.0f), Rb = float2(1.0f, 1.0f);
+	if ((DF & DF_FRAMED) != 0u)
+	{
+		int Frame = int(floor(float(M.Frame) / 255.f));
+		int DimX = int(DefU(GDef, D_FRAMEDIMX));
+		float2 Size = float2(DefF(GDef, D_FRAMESIZE), DefF(GDef, D_FRAMESIZE + 1u));
+		Lt = float2(float(Frame % DimX) * Size.x, float(Frame / DimX) * Size.y);
+		Rb = Lt + Size;
+	}
+	float Rx = M.Size.x * 0.5f, Ry = M.Size.y * 0.5f;
+	float Speed = 0.0f;
+	if ((DF & DF_VELOCITY_SCALE) != 0u)
+	{
+		Speed = Len(M.Vel);
+		Rx += Speed * DefF(GDef, D_VELSCALE);
+		Ry += Speed * DefF(GDef, D_VELSCALE + 1u);
+	}
+	float Mode = 0.0f;
+	float3 TAxis = float3(0.0f, 0.0f, 0.0f), RAxis = TAxis;
+	if ((DF & DF_ALIGN_TO_PATH) != 0u)
+	{
+		Speed = Len(M.Vel);
+		float3 AP = float3(DefF(GDef, D_APROT), DefF(GDef, D_APROT + 1u), DefF(GDef, D_APROT + 2u));
+		if (Speed < P_EPS_S && (DF & DF_WORLD_ALIGN) != 0u)
+		{
+			// M.setXYZ(ap) = setHPB(ap.y, ap.x, ap.z): T = M.k, R = M.i
+			float H = AP.y, P = AP.x, B = AP.z;
+			float Sh = sin(H), Ch = cos(H), Sp = sin(P), Cp = cos(P), Sb = sin(B), Cb = cos(B);
+			float CC = Ch * Cb, CS = Ch * Sb, SC = Sh * Cb, SS = Sh * Sb;
+			Mode = 2.0f;
+			RAxis = float3(CC - Sp * SS, -Cp * Sb, Sp * CS + SC);
+			TAxis = float3(-Cp * Sh, Sp, Cp * Ch);
+		}
+		else if (Speed >= P_EPS_S && (DF & DF_FACE_ALIGN) != 0u)
+		{
+			float3 K = Div(M.Vel, Speed);
+			float3 J = float3(0.0f, 1.0f, 0.0f);
+			if (abs(Dot3(J, K)) > .99f)
+				J = float3(0.0f, 0.0f, 1.0f);
+			float3 I = Cross(J, K);
+			I = I * sqrt(1.0f / Length2(I));
+			J = Cross(K, I);
+			J = J * sqrt(1.0f / Length2(J));
+			Mode = 2.0f;
+			TAxis = J;
+			RAxis = I;
+		}
+		else
+		{
+			Mode = 1.0f;
+			if (Speed >= P_EPS_S)
+				TAxis = Div(M.Vel, Speed);
+			else
+			{
+				float H = -AP.y, P = -AP.x; // setHP
+				TAxis = float3(-cos(P) * sin(H), sin(P), cos(P) * cos(H));
+			}
+		}
+	}
+	float F = 1.0f / 255.0f;
+	uint Base = Slot * RENDER_TEXELS;
+	float3 Pos = ToUnreal(M.Pos);
+	float3 TU = ToUnrealDir(TAxis), RU = ToUnrealDir(RAxis);
+	RenderData[uint2((Base + 0u) % RENDER_WIDTH, (Base + 0u) / RENDER_WIDTH)] = float4(Pos.x, Pos.y, Pos.z, Mode);
+	RenderData[uint2((Base + 1u) % RENDER_WIDTH, (Base + 1u) / RENDER_WIDTH)] =
+		float4(F * float((M.Color >> 16) & 0xFFu), F * float((M.Color >> 8) & 0xFFu), F * float(M.Color & 0xFFu), F * float(M.Color >> 24));
+	RenderData[uint2((Base + 2u) % RENDER_WIDTH, (Base + 2u) / RENDER_WIDTH)] = float4(Rx * 100.0f, Ry * 100.0f, sin(M.Rot), cos(M.Rot));
+	RenderData[uint2((Base + 3u) % RENDER_WIDTH, (Base + 3u) / RENDER_WIDTH)] = float4(TU.x, TU.y, TU.z, 0.0f);
+	RenderData[uint2((Base + 4u) % RENDER_WIDTH, (Base + 4u) / RENDER_WIDTH)] = float4(Lt.x, Lt.y, Rb.x, Rb.y);
+	RenderData[uint2((Base + 5u) % RENDER_WIDTH, (Base + 5u) / RENDER_WIDTH)] = float4(RU.x, RU.y, RU.z, 0.0f);
+}
+
+void WriteDead(uint Slot)
+{
+	uint Base = Slot * RENDER_TEXELS;
+	RenderData[uint2(Base % RENDER_WIDTH, Base / RENDER_WIDTH)] = float4(0.0f, 0.0f, 0.0f, -1.0f);
+}
+
+// ---- The effect's frame (CParticleEffect::OnFrame and its part of SItem::OnFrame) ----------------
+
+void EffectMain(uint E, uint T)
+{
+	if (T == 0u)
+	{
+		GEmitter = E;
+		GDef = EmitterU(E, E_DEF);
+		GFlags = EmitterU(E, E_FLAGS);
+		GCount = EmitterU(E, E_COUNT);
+		GMemDT = EmitterU(E, E_MEMDT);
+		GElapsed = EmitterF(E, E_ELAPSED);
+		GSeed = EmitterU(E, E_SEED);
+		GStep = EmitterU(E, E_STEP);
+		GSlot = EmitterU(E, E_SLOT);
+		GActionState = EmitterU(E, E_ACTIONSTATE);
+		GItem = EmitterU(E, E_ITEM);
+		GRegion = EmitterU(E, E_REGION);
+		GActionCount = min(DefU(GDef, D_ACTIONCOUNT), uint(MAX_ACTIONS));
+		GSteps = 0u;
+		GBreak = 0u;
+	}
+	BARRIER();
+	uint Max = DefU(GDef, D_MAX);
+	uint FrameMS = EmitterU(E, E_FRAMEMS);
+	if ((GFlags & EF_INUSE) == 0u)
+	{
+		// not in use (a free pool slot): its sprites hidden once
+		if ((GFlags & EF_CLEARED) == 0u || ForceRender != 0u)
+		{
+			for (uint i = T; i < Max; i += THREADS)
+				WriteDead(GSlot + i);
+			if (T == 0u)
+				SetEmitterU(E, E_FLAGS, GFlags | EF_CLEARED);
+		}
+		return;
+	}
+	bool Changed = ForceRender != 0u || FrameMS > 0u || (GFlags & (EF_DIRTY | EF_CLEARED)) != 0u;
+	if (!Changed)
+		return;
+
+	// The actions in world space (CParticleManager::Transform), and their state.
+	FMatrix M;
+	M.I = float3(EmitterF(E, E_M + 0u), EmitterF(E, E_M + 1u), EmitterF(E, E_M + 2u));
+	M.J = float3(EmitterF(E, E_M + 4u), EmitterF(E, E_M + 5u), EmitterF(E, E_M + 6u));
+	M.K = float3(EmitterF(E, E_M + 8u), EmitterF(E, E_M + 9u), EmitterF(E, E_M + 10u));
+	M.C = float3(EmitterF(E, E_M + 12u), EmitterF(E, E_M + 13u), EmitterF(E, E_M + 14u));
+	float3 Vel = float3(EmitterF(E, E_VEL + 0u), EmitterF(E, E_VEL + 1u), EmitterF(E, E_VEL + 2u));
+	FMatrix MT;
+	MT.I = float3(1.0f, 0.0f, 0.0f);
+	MT.J = float3(0.0f, 1.0f, 0.0f);
+	MT.K = float3(0.0f, 0.0f, 1.0f);
+	MT.C = M.C;
+	uint First = DefU(GDef, D_ACTIONFIRST);
+	for (uint A = T; A < GActionCount; A += THREADS)
+	{
+		for (uint k = 0; k < ACTION_VECS; ++k)
+			GAction[A * ACTION_VECS + k] = Actions[(First + A) * ACTION_VECS + k];
+		GState[A] = asfloat(ActionStates[GActionState + A * 2u]);
+		GSilent[A] = ActionStates[GActionState + A * 2u + 1u];
+		uint Type = ActionType(A);
+		FMatrix X = MT; // (no ?: on structs in HLSL)
+		if ((ActionFlags(A) & AF_ALLOW_ROTATE) != 0u)
+			X = M;
+		if (Type == PAAvoid || Type == PABounce || Type == PASink)
+			StoreDomain(A, 0u, TransformDomain(LoadDomain(A, 0u), X));
+		else if (Type == PAExplosion || Type == PAOrbitPoint || Type == PAScatter)
+		{
+			SetActionVec(A, 0u, TransformTiny(X, ActionVec(A, 0u)));
+		}
+		else if (Type == PAJet)
+		{
+			SetActionVec(A, 0u, TransformTiny(X, ActionVec(A, 0u)));
+			StoreDomain(A, 0u, TransformDomainDir(LoadDomain(A, 0u), X));
+		}
+		else if (Type == PAOrbitLine || Type == PAVortex)
+		{
+			float3 C = TransformTiny(X, ActionVec(A, 0u));
+			float3 Ax = TransformDir(X, ActionVec(A, 1u));
+			SetActionVec(A, 0u, C);
+			SetActionVec(A, 1u, Ax);
+		}
+		else if (Type == PARandomAccel || Type == PARandomDisplace || Type == PARandomVelocity || Type == PASinkVelocity)
+			StoreDomain(A, 0u, TransformDomainDir(LoadDomain(A, 0u), X));
+		else if (Type == PASource)
+		{
+			StoreDomain(A, 0u, TransformDomain(LoadDomain(A, 0u), X));
+			StoreDomain(A, 1u, TransformDomainDir(LoadDomain(A, 1u), X));
+			SetActionVec(A, 0u, Vel * ActionF(A, 4u)); // parent_vel = vel * parent_motion
+		}
+		else if (Type == PATargetVelocity || Type == PATargetVelocityD)
+		{
+			SetActionVec(A, 0u, TransformDir(X, ActionVec(A, 0u)));
+		}
+	}
+	BARRIER();
+
+	// CParticleEffect::OnFrame
+	if (T == 0u && (GFlags & EF_PLAYING) != 0u && FrameMS > 0u)
+	{
+		GMemDT += FrameMS;
+		uint Steps = 0u;
+		if (GMemDT >= UDT_STEP)
+		{
+			Steps = GMemDT / UDT_STEP;
+			GMemDT = GMemDT % UDT_STEP;
+			Steps = min(Steps, 3u);
+		}
+		GSteps = Steps;
+	}
+	BARRIER();
+	uint DF = DefFlags();
+	for (uint Step = 0u; Step < GSteps; ++Step)
+	{
+		BARRIER(); // everyone has read the last step's GBreak before it's written again
+		if (T == 0u)
+		{
+			if ((DF & DF_TIME_LIMIT) != 0u && (GFlags & EF_DEFERRED) == 0u)
+			{
+				GElapsed -= FDT_STEP;
+				if (GElapsed < 0.f)
+				{
+					GElapsed = DefF(GDef, D_TIMELIMIT);
+					// Stop(true)
+					for (uint A = 0; A < GActionCount; ++A)
+						if (ActionType(A) == PASource)
+							GSilent[A] = 1u;
+					GFlags |= EF_DEFERRED;
+					GBreak = 1u;
+				}
+			}
+			GTmMax = 1.0f;
+		}
+		BARRIER();
+		if (GBreak != 0u)
+			break;
+		for (uint A = 0; A < GActionCount; ++A)
+			Execute(A, FDT_STEP, T);
+		Animate(T, FDT_STEP);
+		Collide(T, FDT_STEP);
+		if (T == 0u)
+		{
+			GStep += 1u;
+			if ((GFlags & EF_DEFERRED) != 0u && GCount == 0u)
+			{
+				GFlags &= ~(EF_PLAYING | EF_DEFERRED);
+				GBreak = 1u;
+			}
+		}
+		BARRIER();
+		if (GBreak != 0u)
+			break;
+	}
+
+	// SItem::OnFrame: on-play children follow their particles while the parent plays.
+	if (GItem != NO_INDEX && (GFlags & EF_PLAYING) != 0u && (Items[GItem * ITEM_DWORDS + I_FLAGS] & IF_ON_PLAY_CHILD) != 0u)
+	{
+		for (uint i = T; i < GCount; i += THREADS)
+		{
+			FParticle P = LoadParticle(GSlot + i);
+			if (P.Child != NO_INDEX)
+			{
+				float3 V = Div(P.Pos - P.PosB, FDT_STEP);
+				SetEmitterF(P.Child, E_M + 12u, P.Pos.x);
+				SetEmitterF(P.Child, E_M + 13u, P.Pos.y);
+				SetEmitterF(P.Child, E_M + 14u, P.Pos.z);
+				SetEmitterF(P.Child, E_VEL + 0u, V.x);
+				SetEmitterF(P.Child, E_VEL + 1u, V.y);
+				SetEmitterF(P.Child, E_VEL + 2u, V.z);
+			}
+		}
+	}
+
+	// Sprites
+	for (uint i = T; i < Max; i += THREADS)
+	{
+		if (i < GCount)
+			WriteSprite(GSlot + i, LoadParticle(GSlot + i));
+		else
+			WriteDead(GSlot + i);
+	}
+
+	if (T == 0u)
+	{
+		uint Flags = GFlags & ~(EF_DIRTY | EF_CLEARED);
+		// children: related ones rewind; finished free ones give their pool slot back
+		if ((Flags & (EF_PLAYING | EF_CHILD | EF_INUSE)) == (EF_CHILD | EF_INUSE))
+		{
+			if ((Flags & EF_RELATED) != 0u)
+			{
+				if ((Flags & EF_REWIND) != 0u)
+				{
+					for (uint A = 0; A < GActionCount; ++A)
+					{
+						if (ActionType(A) == PASource)
+							GSilent[A] = 0u;
+						if (ActionType(A) == PAExplosion || ActionType(A) == PATurbulence)
+							GState[A] = 0.0f;
+					}
+					Flags = (Flags & ~EF_DEFERRED) | EF_PLAYING;
+				}
+			}
+			else
+				Flags &= ~EF_INUSE;
+		}
+		for (uint A = 0; A < GActionCount; ++A)
+		{
+			ActionStates[GActionState + A * 2u] = asuint(GState[A]);
+			ActionStates[GActionState + A * 2u + 1u] = GSilent[A];
+		}
+		SetEmitterU(E, E_FLAGS, Flags);
+		SetEmitterU(E, E_COUNT, GCount);
+		SetEmitterU(E, E_MEMDT, GMemDT);
+		SetEmitterF(E, E_ELAPSED, GElapsed);
+		SetEmitterU(E, E_STEP, GStep);
+		SetEmitterU(E, E_FRAMEMS, 0u);
+	}
+}
+
+// ---- Players (CParticlesObject + CParticleGroup) ------------------------------------------------
+
+void SetFrameMS(uint E, uint MS)
+{
+	if (E != NO_INDEX)
+		SetEmitterU(E, E_FRAMEMS, MS);
+}
+
+void ItemStop(uint Item, bool Deferred)
+{
+	uint E = Items[Item * ITEM_DWORDS + I_EMITTER];
+	if (E != NO_INDEX)
+		StopEmitter(E, Deferred);
+	for (uint K = 0; K < 3u; ++K)
+	{
+		uint Pool = Items[Item * ITEM_DWORDS + I_POOLPLAY + K];
+		if (Pool == NO_INDEX)
+			continue;
+		uint First = Pools[Pool * POOL_DWORDS + PO_FIRST], N = Pools[Pool * POOL_DWORDS + PO_COUNT];
+		for (uint C = 0; C < N; ++C)
+		{
+			if ((EmitterU(First + C, E_FLAGS) & EF_INUSE) == 0u)
+				continue;
+			StopEmitter(First + C, Deferred);
+			if (!Deferred) // deleted
+				SetEmitterU(First + C, E_FLAGS, (EmitterU(First + C, E_FLAGS) & ~(EF_INUSE | EF_RELATED | EF_REWIND)) | EF_DIRTY);
+		}
+	}
+}
+
+void ItemFrameMS(uint Item, uint MS)
+{
+	SetFrameMS(Items[Item * ITEM_DWORDS + I_EMITTER], MS);
+	for (uint K = 0; K < 3u; ++K)
+	{
+		uint Pool = Items[Item * ITEM_DWORDS + I_POOLPLAY + K];
+		if (Pool == NO_INDEX)
+			continue;
+		uint First = Pools[Pool * POOL_DWORDS + PO_FIRST], N = Pools[Pool * POOL_DWORDS + PO_COUNT];
+		for (uint C = 0; C < N; ++C)
+			SetFrameMS(First + C, MS);
+	}
+}
+
+void PlayerCommand(uint Player, uint Ops, uint MS, FMatrix M, float3 Vel)
+{
+	uint PB = Player * PLAYER_DWORDS;
+	bool Group = Players[PB + P_KIND] == 1u;
+	uint FirstItem = Players[PB + P_FIRSTITEM], ItemCount = Players[PB + P_ITEMCOUNT];
+	if ((Ops & CMD_UPDATE_PARENT) != 0u)
+	{
+		for (uint k = 0; k < (Group ? ItemCount : 1u); ++k)
+		{
+			uint E = Players[PB + P_EMITTER];
+			if (Group)
+				E = Items[(FirstItem + k) * ITEM_DWORDS + I_EMITTER];
+			if (E == NO_INDEX)
+				continue;
+			SetEmitterF(E, E_M + 0u, M.I.x); SetEmitterF(E, E_M + 1u, M.I.y); SetEmitterF(E, E_M + 2u, M.I.z);
+			SetEmitterF(E, E_M + 4u, M.J.x); SetEmitterF(E, E_M + 5u, M.J.y); SetEmitterF(E, E_M + 6u, M.J.z);
+			SetEmitterF(E, E_M + 8u, M.K.x); SetEmitterF(E, E_M + 9u, M.K.y); SetEmitterF(E, E_M + 10u, M.K.z);
+			SetEmitterF(E, E_M + 12u, M.C.x); SetEmitterF(E, E_M + 13u, M.C.y); SetEmitterF(E, E_M + 14u, M.C.z);
+			SetEmitterF(E, E_VEL + 0u, Vel.x); SetEmitterF(E, E_VEL + 1u, Vel.y); SetEmitterF(E, E_VEL + 2u, Vel.z);
+		}
+	}
+	if ((Ops & CMD_STOP) != 0u)
+	{
+		bool Deferred = (Ops & CMD_STOP_DEFERRED) != 0u;
+		if (Group)
+		{
+			uint F = Players[PB + P_FLAGS];
+			Players[PB + P_FLAGS] = Deferred ? (F | PF_DEFERRED) : (F & ~PF_PLAYING);
+			for (uint k = 0; k < ItemCount; ++k)
+				ItemStop(FirstItem + k, Deferred);
+		}
+		else
+			StopEmitter(Players[PB + P_EMITTER], Deferred);
+	}
+	if ((Ops & CMD_PLAY) != 0u)
+	{
+		if (Group)
+		{
+			Players[PB + P_TIME] = asuint(0.0f);
+			Players[PB + P_FLAGS] = (Players[PB + P_FLAGS] & ~PF_DEFERRED) | PF_PLAYING;
+		}
+		else
+			PlayEmitter(Players[PB + P_EMITTER]);
+	}
+	if ((Ops & CMD_ON_FRAME) != 0u)
+	{
+		if (!Group)
+		{
+			SetFrameMS(Players[PB + P_EMITTER], MS);
+			return;
+		}
+		// CParticleGroup::OnFrame (its timeline; the items run in EffectCS)
+		uint F = Players[PB + P_FLAGS];
+		if ((F & PF_PLAYING) == 0u)
+			return;
+		float Ct = asfloat(Players[PB + P_TIME]);
+		float FDt = float(MS) / 1000.f;
+		for (uint k = 0; k < ItemCount; ++k)
+		{
+			uint Item = FirstItem + k;
+			uint IFlags = Items[Item * ITEM_DWORDS + I_FLAGS];
+			if ((IFlags & IF_ENABLED) == 0u)
+				continue;
+			uint E = Items[Item * ITEM_DWORDS + I_EMITTER];
+			float T0 = asfloat(Items[Item * ITEM_DWORDS + I_TIME0]), T1 = asfloat(Items[Item * ITEM_DWORDS + I_TIME1]);
+			if (E != NO_INDEX && (EmitterU(E, E_FLAGS) & EF_PLAYING) != 0u)
+			{
+				if (Ct <= T1 && Ct + FDt >= T1)
+					ItemStop(Item, (IFlags & IF_DEFERRED_STOP) != 0u);
+			}
+			else if ((F & PF_DEFERRED) == 0u)
+			{
+				if (Ct <= T0 && Ct + FDt >= T0 && E != NO_INDEX)
+					PlayEmitter(E);
+			}
+		}
+		Ct += FDt;
+		Players[PB + P_TIME] = asuint(Ct);
+		float Limit = asfloat(Players[PB + P_TIMELIMIT]);
+		if (Ct > Limit && Limit > 0.f && (F & PF_DEFERRED) == 0u)
+		{
+			Players[PB + P_FLAGS] = F | PF_DEFERRED;
+			for (uint k2 = 0; k2 < ItemCount; ++k2)
+				ItemStop(FirstItem + k2, true);
+		}
+		for (uint k3 = 0; k3 < ItemCount; ++k3)
+			ItemFrameMS(FirstItem + k3, MS);
+	}
+}
+
+// After the effects ran: a stopping group ends once nothing in it plays.
+void PlayerFinish(uint Player)
+{
+	uint PB = Player * PLAYER_DWORDS;
+	if (Players[PB + P_KIND] != 1u)
+	{
+		uint E = Players[PB + P_EMITTER];
+		Status[Player] = (E != NO_INDEX && (EmitterU(E, E_FLAGS) & EF_PLAYING) != 0u) ? 1u : 0u;
+		return;
+	}
+	uint F = Players[PB + P_FLAGS];
+	if ((F & PF_PLAYING) != 0u)
+	{
+		bool Playing = false;
+		uint FirstItem = Players[PB + P_FIRSTITEM], ItemCount = Players[PB + P_ITEMCOUNT];
+		for (uint k = 0; k < ItemCount; ++k)
+		{
+			uint Item = FirstItem + k;
+			uint E = Items[Item * ITEM_DWORDS + I_EMITTER];
+			if (E != NO_INDEX && (EmitterU(E, E_FLAGS) & EF_PLAYING) != 0u)
+				Playing = true;
+			for (uint K = 0; K < 3u; ++K)
+			{
+				uint Pool = Items[Item * ITEM_DWORDS + I_POOLPLAY + K];
+				if (Pool == NO_INDEX)
+					continue;
+				uint First = Pools[Pool * POOL_DWORDS + PO_FIRST], N = Pools[Pool * POOL_DWORDS + PO_COUNT];
+				for (uint C = 0; C < N; ++C)
+				{
+					uint CF = EmitterU(First + C, E_FLAGS);
+					if ((CF & EF_INUSE) != 0u && (CF & EF_PLAYING) != 0u)
+						Playing = true;
+				}
+			}
+		}
+		if ((F & PF_DEFERRED) != 0u && !Playing)
+			Players[PB + P_FLAGS] = F & ~(PF_PLAYING | PF_DEFERRED);
+	}
+	Status[Player] = (Players[PB + P_FLAGS] & PF_PLAYING) != 0u ? 1u : 0u;
+}
+
+#ifndef NOOLITH_CPP
+// ---- Entry points -------------------------------------------------------------------------------
+
+// Initial records of new players, emitters, items and pools.
+[numthreads(64, 1, 1)]
+void WriteCS(uint3 Id : SV_DispatchThreadID)
+{
+	if (Id.x >= WriteCount)
+		return;
+	uint4 W = Writes[Id.x];
+	if (W.x == 0u)
+		Emitters[W.y] = W.z;
+	else if (W.x == 1u)
+		ActionStates[W.y] = W.z;
+	else if (W.x == 2u)
+		Players[W.y] = W.z;
+	else if (W.x == 3u)
+		Items[W.y] = W.z;
+	else if (W.x == 4u)
+		Pools[W.y] = W.z;
+}
+
+// One thread per command, in the order the game made them (players don't share anything).
+[numthreads(64, 1, 1)]
+void PlayerCS(uint3 Id : SV_DispatchThreadID)
+{
+	if (Id.x >= CommandCount)
+		return;
+	uint4 H = Commands[Id.x * 6u];
+	FMatrix M;
+	float4 R0 = asfloat(Commands[Id.x * 6u + 1u]), R1 = asfloat(Commands[Id.x * 6u + 2u]);
+	float4 R2 = asfloat(Commands[Id.x * 6u + 3u]), R3 = asfloat(Commands[Id.x * 6u + 4u]);
+	float4 V = asfloat(Commands[Id.x * 6u + 5u]);
+	M.I = R0.xyz;
+	M.J = R1.xyz;
+	M.K = R2.xyz;
+	M.C = R3.xyz;
+	PlayerCommand(H.x, H.y, H.z, M, V.xyz);
+}
+
+// One group per emitter in List (the items' effects first, then, in a second dispatch, the children).
+// Groups are laid out 65535 wide.
+[numthreads(THREADS, 1, 1)]
+void EffectCS(uint3 G : SV_GroupID, uint3 GT : SV_GroupThreadID)
+{
+	uint Index = G.y * 65535u + G.x;
+	if (Index >= ListCount)
+		return;
+	EffectMain(List[Index], GT.x);
+}
+
+[numthreads(64, 1, 1)]
+void PlayerFinishCS(uint3 Id : SV_DispatchThreadID)
+{
+	if (Id.x >= ListCount)
+		return;
+	PlayerFinish(List[Id.x]);
+}
+#endif

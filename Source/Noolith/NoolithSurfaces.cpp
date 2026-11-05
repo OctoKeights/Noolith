@@ -16,6 +16,65 @@ namespace
 	constexpr float Bucket = 200.0f;     // 2 m lookup grid inside a cell
 }
 
+int32 NoolithRemovePassableTriangles(FNoolithMeshData& Collision, const noolith::GameMaterialLibrary& Materials)
+{
+	const auto& List = Materials.Materials();
+	TArray<uint32> Kept;
+	Kept.Reserve(Collision.Indices.Num());
+	TArray<FNoolithMeshSection> Sections;
+	int32 Removed = 0;
+	for (const FNoolithMeshSection& Section : Collision.Sections)
+	{
+		bool bPassable = false;
+		if (Collision.Materials.IsValidIndex(static_cast<int32>(Section.MaterialIndex)))
+		{
+			const FString& Shader = Collision.Materials[Section.MaterialIndex].Shader;
+			if (Shader.StartsWith(TEXT("gamemtl:")))
+			{
+				// level.cform stores the material's id (CLevel::Load_GameSpecific_CFORM turns it into an index).
+				const int32 Index = Materials.IndexOfId(static_cast<std::uint32_t>(FCString::Atoi(*Shader.Mid(8))));
+				bPassable = Index >= 0 && Index < static_cast<int32>(List.size()) && (List[Index].flags & noolith::GameMaterial::Passable) != 0;
+			}
+		}
+		const uint32 End = FMath::Min<uint32>(Section.FirstIndex + Section.IndexCount, static_cast<uint32>(Collision.Indices.Num()));
+		if (bPassable)
+		{
+			Removed += static_cast<int32>((End - Section.FirstIndex) / 3);
+			continue;
+		}
+		FNoolithMeshSection Out = Section;
+		Out.FirstIndex = static_cast<uint32>(Kept.Num());
+		for (uint32 I = Section.FirstIndex; I < End; ++I)
+		{
+			Kept.Add(Collision.Indices[I]);
+		}
+		Out.IndexCount = static_cast<uint32>(Kept.Num()) - Out.FirstIndex;
+		Sections.Add(Out);
+	}
+	Collision.Indices = MoveTemp(Kept);
+	Collision.Sections = MoveTemp(Sections);
+	return Removed;
+}
+
+TSharedPtr<noolith::GameMaterialLibrary> NoolithLoadGameMaterials(const FString& GameDataDir)
+{
+	TArray<uint8> Bytes;
+	if (!FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(GameDataDir, TEXT("gamemtl.xr"))))
+	{
+		return nullptr;
+	}
+	try
+	{
+		TSharedPtr<noolith::GameMaterialLibrary> Library = MakeShared<noolith::GameMaterialLibrary>();
+		Library->Load(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
+		return Library;
+	}
+	catch (const std::exception&)
+	{
+		return nullptr;
+	}
+}
+
 UNoolithSurfaceSubsystem* UNoolithSurfaceSubsystem::Get(const UWorld* World)
 {
 	return World ? World->GetSubsystem<UNoolithSurfaceSubsystem>() : nullptr;
@@ -115,7 +174,9 @@ UNoolithSurfaceSubsystem::FCell* UNoolithSurfaceSubsystem::GetCell(int32 X, int3
 			const FString& Shader = Data.Materials[Section.MaterialIndex].Shader;
 			if (Shader.StartsWith(TEXT("gamemtl:")))
 			{
-				Material = FCString::Atoi(*Shader.Mid(8));
+				// The material's id (CLevel::Load_GameSpecific_CFORM: ids are translated to indices on load).
+				const int32 Index = Materials ? Materials->IndexOfId(static_cast<std::uint32_t>(FCString::Atoi(*Shader.Mid(8)))) : INDEX_NONE;
+				Material = Index >= 0 ? Index : DefaultMaterial;
 				bHasMaterials = true;
 			}
 		}
@@ -162,7 +223,7 @@ UNoolithSurfaceSubsystem::FCell* UNoolithSurfaceSubsystem::GetCell(int32 X, int3
 	return &Cell;
 }
 
-bool UNoolithSurfaceSubsystem::QueryCell(FCell& Cell, const FVector& Point, float Top, float Bottom, bool bSkipPassable, FNoolithSurfaceHit& Out)
+bool UNoolithSurfaceSubsystem::QueryCell(FCell& Cell, const FVector& Point, float Top, float Bottom, ENoolithSurfaceSkip Skip, FNoolithSurfaceHit& Out)
 {
 	if (Cell.Grid.Num() == 0)
 	{
@@ -203,7 +264,8 @@ bool UNoolithSurfaceSubsystem::QueryCell(FCell& Cell, const FVector& Point, floa
 		const noolith::GameMaterial* M = Library && Material >= 0 && Material < static_cast<int32>(Library->Materials().size())
 			? &Library->Materials()[Material] : nullptr;
 		const bool bPassable = M && (M->flags & noolith::GameMaterial::Passable) != 0;
-		if (bSkipPassable && bPassable)
+		if ((Skip == ENoolithSurfaceSkip::Passable && bPassable) ||
+			(Skip == ENoolithSurfaceSkip::ActorObstacle && M && (M->flags & noolith::GameMaterial::ActorObstacle) != 0))
 		{
 			continue;
 		}
@@ -217,7 +279,7 @@ bool UNoolithSurfaceSubsystem::QueryCell(FCell& Cell, const FVector& Point, floa
 	return bFound;
 }
 
-bool UNoolithSurfaceSubsystem::FindSurface(const FVector& Point, float Up, float Down, FNoolithSurfaceHit& Out, bool bSkipPassable)
+bool UNoolithSurfaceSubsystem::FindSurface(const FVector& Point, float Up, float Down, FNoolithSurfaceHit& Out, ENoolithSurfaceSkip Skip)
 {
 	const int32 CX = FMath::FloorToInt(static_cast<float>(Point.X) / CellSize);
 	const int32 CY = FMath::FloorToInt(static_cast<float>(Point.Y) / CellSize);
@@ -241,7 +303,7 @@ bool UNoolithSurfaceSubsystem::FindSurface(const FVector& Point, float Up, float
 			}
 			FCell* Cell = GetCell(CX + DX, CY + DY);
 			FNoolithSurfaceHit Hit;
-			if (Cell && QueryCell(*Cell, Point, Top, Bottom, bSkipPassable, Hit) && (!bFound || Hit.GroundZ > Best.GroundZ))
+			if (Cell && QueryCell(*Cell, Point, Top, Bottom, Skip, Hit) && (!bFound || Hit.GroundZ > Best.GroundZ))
 			{
 				Best = Hit;
 				bFound = true;
@@ -253,4 +315,68 @@ bool UNoolithSurfaceSubsystem::FindSurface(const FVector& Point, float Up, float
 		Out = Best;
 	}
 	return bFound;
+}
+
+int32 UNoolithSurfaceSubsystem::GatherTriangles(float MinX, float MinY, float MaxX, float MaxY, float Bottom, float Top, TArray<FVector4f>& Out,
+	bool bSkipPassable)
+{
+	const noolith::GameMaterialLibrary* Library = Materials.get();
+	const int32 MaterialCount = Library ? static_cast<int32>(Library->Materials().size()) : 0;
+	// As FindSurface: triangles sit in the cell holding their centre, so look up to 30 m into the neighbours.
+	const int32 CX0 = FMath::FloorToInt((MinX - 3000.0f) / CellSize), CX1 = FMath::FloorToInt((MaxX + 3000.0f) / CellSize);
+	const int32 CY0 = FMath::FloorToInt((MinY - 3000.0f) / CellSize), CY1 = FMath::FloorToInt((MaxY + 3000.0f) / CellSize);
+	int32 Added = 0;
+	TSet<int32> Seen;
+	for (int32 CY = CY0; CY <= CY1; ++CY)
+	{
+		for (int32 CX = CX0; CX <= CX1; ++CX)
+		{
+			FCell* Cell = GetCell(CX, CY);
+			if (!Cell || Cell->Grid.Num() == 0)
+			{
+				continue;
+			}
+			const int32 GX0 = FMath::Max(0, FMath::FloorToInt((MinX - Cell->Min.X) / Bucket));
+			const int32 GX1 = FMath::Min(Cell->SizeX - 1, FMath::FloorToInt((MaxX - Cell->Min.X) / Bucket));
+			const int32 GY0 = FMath::Max(0, FMath::FloorToInt((MinY - Cell->Min.Y) / Bucket));
+			const int32 GY1 = FMath::Min(Cell->SizeY - 1, FMath::FloorToInt((MaxY - Cell->Min.Y) / Bucket));
+			Seen.Reset();
+			for (int32 GY = GY0; GY <= GY1; ++GY)
+			{
+				for (int32 GX = GX0; GX <= GX1; ++GX)
+				{
+					for (const int32 T : Cell->Grid[GY * Cell->SizeX + GX])
+					{
+						bool bAlready = false;
+						Seen.Add(T, &bAlready);
+						if (bAlready)
+						{
+							continue;
+						}
+						const FVector3f& A = Cell->Positions[Cell->Indices[T * 3]];
+						const FVector3f& B = Cell->Positions[Cell->Indices[T * 3 + 1]];
+						const FVector3f& C = Cell->Positions[Cell->Indices[T * 3 + 2]];
+						if (FMath::Max3(A.Z, B.Z, C.Z) < Bottom || FMath::Min3(A.Z, B.Z, C.Z) > Top ||
+							FMath::Max3(A.X, B.X, C.X) < MinX || FMath::Min3(A.X, B.X, C.X) > MaxX ||
+							FMath::Max3(A.Y, B.Y, C.Y) < MinY || FMath::Min3(A.Y, B.Y, C.Y) > MaxY)
+						{
+							continue;
+						}
+						const int32 Material = Cell->Materials.IsValidIndex(T) ? Cell->Materials[T] : DefaultMaterial;
+						const noolith::GameMaterial* M = Material >= 0 && Material < MaterialCount ? &Library->Materials()[Material] : nullptr;
+						if (bSkipPassable && M && (M->flags & noolith::GameMaterial::Passable) != 0)
+						{
+							continue;
+						}
+						const float Liquid = M && (M->flags & noolith::GameMaterial::Liquid) != 0 ? 1.0f : 0.0f;
+						Out.Add(FVector4f(A.Y * 0.01f, A.Z * 0.01f, A.X * 0.01f, Liquid));
+						Out.Add(FVector4f(B.Y * 0.01f, B.Z * 0.01f, B.X * 0.01f, 0.0f));
+						Out.Add(FVector4f(C.Y * 0.01f, C.Z * 0.01f, C.X * 0.01f, 0.0f));
+						++Added;
+					}
+				}
+			}
+		}
+	}
+	return Added;
 }

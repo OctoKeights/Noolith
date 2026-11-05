@@ -4,6 +4,8 @@
 #include "NoolithMeshLoader.h"
 #include "NoolithSurfaces.h"
 
+#include "NoolithGpu.h"
+
 #include "NoolithData/Details.h"
 
 #include "Camera/PlayerCameraManager.h"
@@ -37,6 +39,14 @@ namespace
 	constexpr float SlotSize = 200.0f;   // cm
 	constexpr float BlockSize = BlockSlots * SlotSize;
 	constexpr double BuildBudgetSeconds = 0.004; // per frame
+	constexpr int32 MaxGpuBlocks = 16;   // blocks per graphics card batch
+
+	uint32 GrassFloatBits(float F)
+	{
+		uint32 U;
+		FMemory::Memcpy(&U, &F, sizeof(U));
+		return U;
+	}
 }
 
 UNoolithGrassComponent::UNoolithGrassComponent()
@@ -79,6 +89,7 @@ bool UNoolithGrassComponent::Setup(const FString& LevelDir, const FString& Level
 	ClearBlocks();
 	Meshes.Reset();
 	Details.reset();
+	bGpuFailed = false;
 
 	TArray<uint8> Bytes;
 	if (!FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(LevelDir, TEXT("level.details"))))
@@ -134,10 +145,12 @@ bool UNoolithGrassComponent::Setup(const FString& LevelDir, const FString& Level
 
 void UNoolithGrassComponent::BuildBlock(const FIntPoint& Block)
 {
-	FBlock& Out = Blocks.Add(Block);
+	TArray<TArray<FTransform>> PerObject;
+	PerObject.SetNum(Meshes.Num());
 	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld());
 	if (!Details || !Surfaces)
 	{
+		AddBlock(Block, PerObject);
 		return;
 	}
 	const float Density = FMath::Clamp(CVarNoolithGrassDensity.GetValueOnGameThread(), 0.1f, 2.0f);
@@ -145,7 +158,7 @@ void UNoolithGrassComponent::BuildBlock(const FIntPoint& Block)
 	{
 		// X-Ray drops each instance on the highest static surface in the slot that isn't passable.
 		FNoolithSurfaceHit Hit;
-		if (!Surfaces->FindSurface(FVector(X, Y, Top), 0.0f, Top - Bottom, Hit, true) || Hit.bLiquid)
+		if (!Surfaces->FindSurface(FVector(X, Y, Top), 0.0f, Top - Bottom, Hit, ENoolithSurfaceSkip::Passable) || Hit.bLiquid)
 		{
 			return false;
 		}
@@ -153,8 +166,6 @@ void UNoolithGrassComponent::BuildBlock(const FIntPoint& Block)
 		return true;
 	};
 
-	TArray<TArray<FTransform>> PerObject;
-	PerObject.SetNum(Meshes.Num());
 	std::vector<noolith::DetailInstance> Instances;
 	for (int32 SY = 0; SY < BlockSlots; ++SY)
 	{
@@ -177,10 +188,136 @@ void UNoolithGrassComponent::BuildBlock(const FIntPoint& Block)
 			}
 		}
 	}
+	AddBlock(Block, PerObject);
+}
 
+bool UNoolithGrassComponent::StartGpuBatch(const TArray<TPair<float, FIntPoint>>& Wanted)
+{
+	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld());
+	if (!Details || !Surfaces)
+	{
+		return false;
+	}
+	const float Density = FMath::Clamp(CVarNoolithGrassDensity.GetValueOnGameThread(), 0.1f, 2.0f);
+	FNoolithGrassJob Job;
+	Job.DSize = static_cast<uint32>(FMath::CeilToInt(2.0f / Density));
+	Job.Jitter = Density / 1.7f;
+	Job.HeightScale = 1.0f;
+	Job.Dither.Append(Details->DitherMatrix(), 256);
+	for (const noolith::DetailObject& Object : Details->Objects())
+	{
+		Job.Scales.Add(FVector2f(Object.minScale, Object.maxScale));
+	}
+	const float Margin = Job.Jitter * 100.0f + 1.0f; // instances can be jittered out of their slot
+
+	TArray<FGpuBlock> Batch;
+	const double Start = FPlatformTime::Seconds();
+	for (const TPair<float, FIntPoint>& W : Wanted)
+	{
+		if (Batch.Num() >= MaxGpuBlocks || FPlatformTime::Seconds() - Start > BuildBudgetSeconds)
+		{
+			break;
+		}
+		FGpuBlock& Entry = Batch.AddDefaulted_GetRef();
+		Entry.Block = W.Value;
+		Entry.FirstSlot = Job.Slots.Num() / 6;
+		for (int32 SY = 0; SY < BlockSlots; ++SY)
+		{
+			for (int32 SX = 0; SX < BlockSlots; ++SX)
+			{
+				const int32 X = W.Value.X * BlockSlots + SX, Y = W.Value.Y * BlockSlots + SY;
+				noolith::DetailData::SlotData S;
+				if (Details->SlotEmpty(X, Y) || !Details->GetSlot(X, Y, S))
+				{
+					continue;
+				}
+				// The slot's ground, in Unreal cm: X along X-Ray z, Y along X-Ray x.
+				const float MinX = S.xrZ * SlotSize - Margin, MaxX = (S.xrZ + 1) * SlotSize + Margin;
+				const float MinY = S.xrX * SlotSize - Margin, MaxY = (S.xrX + 1) * SlotSize + Margin;
+				const float Bottom = (S.yBase - 0.05f) * 100.0f, Top = (S.yBase + S.yHeight) * 100.0f;
+				const uint32 FirstTriangle = static_cast<uint32>(Job.Triangles.Num() / 3);
+				const int32 Count = Surfaces->GatherTriangles(MinX, MinY, MaxX, MaxY, Bottom, Top, Job.Triangles);
+				const uint32 Ids = uint32(S.id[0]) | (uint32(S.id[1]) << 8) | (uint32(S.id[2]) << 16) | (uint32(S.id[3]) << 24);
+				const uint32 Seed = static_cast<uint32>(0x12071980 ^ (S.xrX * S.xrZ));
+				Job.Slots.Add(FUintVector4(GrassFloatBits(S.xrX * 2.0f), GrassFloatBits(S.xrZ * 2.0f), GrassFloatBits(S.yBase), GrassFloatBits(S.yHeight)));
+				Job.Slots.Add(FUintVector4(Ids, FirstTriangle, static_cast<uint32>(Count), Seed));
+				for (int32 P = 0; P < 4; ++P)
+				{
+					Job.Slots.Add(FUintVector4(GrassFloatBits(S.alpha[P][0]), GrassFloatBits(S.alpha[P][1]), GrassFloatBits(S.alpha[P][2]), GrassFloatBits(S.alpha[P][3])));
+				}
+				++Entry.NumSlots;
+			}
+		}
+	}
+
+	// Blocks with no grass at all are done already.
+	TArray<TArray<FTransform>> Nothing;
+	Nothing.SetNum(Meshes.Num());
+	for (int32 i = Batch.Num() - 1; i >= 0; --i)
+	{
+		if (Batch[i].NumSlots == 0)
+		{
+			AddBlock(Batch[i].Block, Nothing);
+			Batch.RemoveAt(i);
+		}
+	}
+	if (Batch.Num() == 0)
+	{
+		return true;
+	}
+	GpuRequest = NoolithGpuPlaceGrass(MoveTemp(Job));
+	if (!GpuRequest)
+	{
+		return false;
+	}
+	GpuBlocks = MoveTemp(Batch);
+	for (const FGpuBlock& Entry : GpuBlocks)
+	{
+		Pending.Add(Entry.Block);
+	}
+	return true;
+}
+
+void UNoolithGrassComponent::FinishGpuBatch()
+{
+	TSharedPtr<FNoolithGrassRequest, ESPMode::ThreadSafe> Request = MoveTemp(GpuRequest);
+	TArray<FGpuBlock> Batch = MoveTemp(GpuBlocks);
+	GpuRequest.Reset();
+	GpuBlocks.Reset();
+	for (const FGpuBlock& Entry : Batch)
+	{
+		Pending.Remove(Entry.Block);
+	}
+	if (!Request || !Request->Succeeded())
+	{
+		bGpuFailed = true; // the blocks are built on the CPU from the next frame
+		return;
+	}
+	for (const FGpuBlock& Entry : Batch)
+	{
+		TArray<TArray<FTransform>> PerObject;
+		PerObject.SetNum(Meshes.Num());
+		for (int32 S = Entry.FirstSlot; S < Entry.FirstSlot + Entry.NumSlots && S < Request->Instances.Num(); ++S)
+		{
+			for (const FNoolithGrassInstance& I : Request->Instances[S])
+			{
+				if (PerObject.IsValidIndex(static_cast<int32>(I.Object)))
+				{
+					PerObject[static_cast<int32>(I.Object)].Add(FTransform(FRotator(0.0f, FMath::RadiansToDegrees(I.Yaw), 0.0f),
+						FVector(I.Position), FVector(I.Scale)));
+				}
+			}
+		}
+		AddBlock(Entry.Block, PerObject);
+	}
+}
+
+void UNoolithGrassComponent::AddBlock(const FIntPoint& Block, const TArray<TArray<FTransform>>& PerObject)
+{
+	FBlock& Out = Blocks.Add(Block);
 	const bool bShadows = CVarNoolithGrassShadows.GetValueOnGameThread() != 0;
 	const float Distance = CVarNoolithGrassDistance.GetValueOnGameThread() * 100.0f;
-	for (int32 i = 0; i < PerObject.Num(); ++i)
+	for (int32 i = 0; i < PerObject.Num() && i < Meshes.Num(); ++i)
 	{
 		if (PerObject[i].Num() == 0 || !Meshes[i])
 		{
@@ -220,6 +357,9 @@ void UNoolithGrassComponent::DropBlock(const FIntPoint& Block)
 
 void UNoolithGrassComponent::ClearBlocks()
 {
+	GpuRequest.Reset(); // results for the old settings are thrown away
+	GpuBlocks.Reset();
+	Pending.Reset();
 	TArray<FIntPoint> Keys;
 	Blocks.GetKeys(Keys);
 	for (const FIntPoint& Key : Keys)
@@ -286,7 +426,7 @@ void UNoolithGrassComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		for (int32 X = FMath::Max(CX - Reach, MinBlock.X); X <= FMath::Min(CX + Reach, MaxBlock.X); ++X)
 		{
 			const FIntPoint Key(X, Y);
-			if (Blocks.Contains(Key))
+			if (Blocks.Contains(Key) || Pending.Contains(Key))
 			{
 				continue;
 			}
@@ -299,6 +439,33 @@ void UNoolithGrassComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		}
 	}
 	Wanted.Sort([](const TPair<float, FIntPoint>& A, const TPair<float, FIntPoint>& B) { return A.Key < B.Key; });
+
+	// On the graphics card: one batch at a time; the results take a frame or two to come back.
+	if (!bGpuFailed && NoolithGpuGrassAvailable())
+	{
+		if (GpuRequest)
+		{
+			NoolithGpuPollGrass(GpuRequest);
+			if (GpuRequest->IsDone())
+			{
+				FinishGpuBatch();
+			}
+			return;
+		}
+		if (Wanted.Num() == 0 || StartGpuBatch(Wanted))
+		{
+			return;
+		}
+		bGpuFailed = true;
+	}
+	else if (GpuRequest)
+	{
+		// Switched to the CPU mid-batch: those blocks are built here instead.
+		GpuRequest.Reset();
+		GpuBlocks.Reset();
+		Pending.Reset();
+	}
+
 	const double Start = FPlatformTime::Seconds();
 	for (const TPair<float, FIntPoint>& W : Wanted)
 	{

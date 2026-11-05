@@ -361,10 +361,6 @@ bool EnhanceTexture(TextureImage& image, TextureRole role, const TextureEnhanceO
 
     Rgba top = Decode(image);
     const bool bTransparent = image.hasAlpha || HasTransparentTexels(top);
-    if (scale > 1)
-        top = Upscale(top, scale);
-    if (IsColourRole(role))
-        SharpenAndContrast(top, options.sharpen, options.contrast);
 
     // BC1 can't keep punch-through alpha through this encoder; BC2 has no encoder: use BC3.
     PixelFormat format = image.format;
@@ -373,6 +369,41 @@ bool EnhanceTexture(TextureImage& image, TextureRole role, const TextureEnhanceO
 
     // One more mip than before (the new top level), down to the same smallest size.
     const std::size_t mipCount = image.mips.size() + (scale > 1 ? 1 : 0);
+
+    // On the graphics card when there is one: upscale, sharpen, mips and block compression.
+    if (options.gpu && (format == PixelFormat::BC1 || format == PixelFormat::BC3 || format == PixelFormat::BC4 || format == PixelFormat::BC5))
+    {
+        GpuTextureJob job;
+        job.width = image.width;
+        job.height = image.height;
+        job.scale = scale;
+        job.colour = IsColourRole(role);
+        job.sharpen = options.sharpen;
+        job.contrast = options.contrast;
+        job.format = format;
+        job.mipCount = static_cast<std::uint32_t>(mipCount);
+        job.rgba.resize(static_cast<std::size_t>(image.width) * image.height * 4);
+        for (std::size_t i = 0; i < job.rgba.size(); ++i)
+            job.rgba[i] = ToByte(top.px[i]);
+        GpuTextureResult gpu;
+        if (options.gpu(job, gpu) && !gpu.mips.empty())
+        {
+            TextureImage result = image;
+            result.format = format;
+            result.width = gpu.width;
+            result.height = gpu.height;
+            result.mips = std::move(gpu.mips);
+            result.data = std::move(gpu.data);
+            result.hasAlpha = image.hasAlpha || (format == PixelFormat::BC3 && bTransparent);
+            image = std::move(result);
+            return true;
+        }
+        // GPU unavailable or failed: carry on on the CPU.
+    }
+    if (scale > 1)
+        top = Upscale(top, scale);
+    if (IsColourRole(role))
+        SharpenAndContrast(top, options.sharpen, options.contrast);
     TextureImage result = image;
     result.format = format;
     result.width = top.width;

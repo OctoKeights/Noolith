@@ -12,8 +12,24 @@
 #include "NoolithParticles.h"
 
 #include "NoolithData/LevelSpawn.h"
+#include "NoolithData/GameMaterials.h"
 
 #include "Components/BoxComponent.h"
+#include "Components/ModelComponent.h"
+#include "Engine/Level.h"
+#include "GameFramework/Volume.h"
+#include "Components/BrushComponent.h"
+#include "Engine/Brush.h"
+#include "Components/SkyAtmosphereComponent.h"
+#include "Engine/Light.h"
+#include "Camera/PlayerCameraManager.h"
+#include "GameFramework/PlayerStart.h"
+#include "GameFramework/HUD.h"
+#include "GameFramework/Pawn.h"
+#include "GameFramework/Controller.h"
+#include "GameFramework/Info.h"
+#include "EngineUtils.h"
+#include "Engine/StaticMeshActor.h"
 #include "Components/InstancedStaticMeshComponent.h"
 #include "HAL/FileManager.h"
 
@@ -23,6 +39,7 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/World.h"
 #include "Engine/StaticMesh.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
@@ -46,6 +63,12 @@ static TAutoConsoleVariable<int32> CVarNoolithLevelProps(
 	TEXT("noolith.LevelProps"),
 	1,
 	TEXT("Place the level's props from level.spawn: boxes, barrels, furniture, items, doors, lamps (0 = off). Applies to levels loaded afterwards."));
+
+static TAutoConsoleVariable<float> CVarNoolithWaterDetail(
+	TEXT("noolith.WaterDetail"),
+	100.0f,
+	TEXT("Spacing (cm) of the grid the level's water is rebuilt as, so it can move with the waves (smaller = smoother waves, more triangles). ")
+	TEXT("Applies to levels loaded afterwards."));
 
 static TAutoConsoleVariable<int32> CVarNoolithLevelNanite(
 	TEXT("noolith.LevelNanite"),
@@ -142,6 +165,7 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	Work.Add({TEXT("grass"), [this]() { AddGrass(); }});
 	Work.Add({TEXT("particles"), [this]() { AddParticles(); }});
 
+	RemoveMapGround();
 	bBuilding = true;
 	FNoolithProgress::RunOnGameThread(TEXT("Loading ") + LevelName, MoveTemp(Work), [this, OnBuilt]() -> FString
 	{
@@ -237,7 +261,10 @@ UStaticMesh* ANoolithLevelActor::LoadImportedCollision(const FString& File)
 		Game = GameVar->GetString();
 	}
 	const FString Package = NoolithImportedAssets::LevelMeshPackage(Game, LevelName, File);
-	return FPackageName::DoesPackageExist(Package) ? LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(Package)) : nullptr;
+	UStaticMesh* Mesh = FPackageName::DoesPackageExist(Package) ? LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(Package)) : nullptr;
+	// Imported by an older version (bushes still solid): build it at runtime instead.
+	const UNoolithMeshInfo* Info = Mesh ? Mesh->GetAssetUserData<UNoolithMeshInfo>() : nullptr;
+	return Info && Info->ImportVersion >= UNoolithMeshInfo::CurrentVersion ? Mesh : nullptr;
 }
 
 UStaticMesh* ANoolithLevelActor::LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError)
@@ -275,6 +302,226 @@ void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
 	CellComponents.Add(Component);
 	LevelBounds += Mesh->GetBoundingBox();
 	Triangles += static_cast<int32>(Cell->GetNumberField(TEXT("triangles")));
+	FinishCellMaterials(File, Component, SectionMaterials);
+}
+
+void ANoolithLevelActor::FinishCellMaterials(const FString& File, UStaticMeshComponent* Component, const TArray<UMaterialInterface*>& SectionMaterials)
+{
+	auto IsBase = [](const UMaterialInterface* M, const TCHAR* Name)
+	{
+		const UMaterialInstance* Instance = Cast<UMaterialInstance>(M);
+		return Instance && Instance->Parent && Instance->Parent->GetName() == Name;
+	};
+	TArray<int32> TerrainSlots, WaterSlots;
+	for (int32 i = 0; i < SectionMaterials.Num(); ++i)
+	{
+		if (IsBase(SectionMaterials[i], TEXT("M_NoolithTerrain")) && !TerrainScaled.Contains(SectionMaterials[i]))
+		{
+			TerrainSlots.Add(i);
+		}
+		else if (IsBase(SectionMaterials[i], TEXT("M_NoolithWater")))
+		{
+			WaterSlots.Add(i);
+		}
+	}
+	if (TerrainSlots.Num() == 0 && WaterSlots.Num() == 0)
+	{
+		return;
+	}
+	FNoolithMeshData Data;
+	FString Error;
+	if (!Data.LoadFromFile(FPaths::Combine(LevelDir, File), Error) || Data.Sections.Num() != SectionMaterials.Num())
+	{
+		return;
+	}
+
+	// Terrain: the detail textures are also projected from the sides on steep ground (triplanar).
+	// The terrain's texture is mapped straight down onto it, so its scale (texture per cm) comes
+	// from any three of its vertices.
+	for (const int32 Slot : TerrainSlots)
+	{
+		const FNoolithMeshSection& Section = Data.Sections[Slot];
+		const uint32 End = FMath::Min<uint32>(Section.FirstIndex + Section.IndexCount, static_cast<uint32>(Data.Indices.Num()));
+		if (End < Section.FirstIndex + 3)
+		{
+			continue;
+		}
+		const uint32 A = Data.Indices[Section.FirstIndex];
+		uint32 B = A, C = A;
+		float Far = 0.0f;
+		for (uint32 I = Section.FirstIndex; I < End; ++I)
+		{
+			const float D = FVector2f::DistSquared(FVector2f(Data.Positions[Data.Indices[I]]), FVector2f(Data.Positions[A]));
+			if (D > Far)
+			{
+				Far = D;
+				B = Data.Indices[I];
+			}
+		}
+		const FVector2f PA(Data.Positions[A]), AB = FVector2f(Data.Positions[B]) - PA;
+		float Area = 0.0f;
+		for (uint32 I = Section.FirstIndex; I < End; ++I)
+		{
+			const float Cross = FMath::Abs(FVector2f::CrossProduct(AB, FVector2f(Data.Positions[Data.Indices[I]]) - PA));
+			if (Cross > Area)
+			{
+				Area = Cross;
+				C = Data.Indices[I];
+			}
+		}
+		if (Area < 1.0f)
+		{
+			continue;
+		}
+		// uv = M (x, y) + offset: M from the edges A->B and A->C.
+		const FVector2f E1 = AB, E2 = FVector2f(Data.Positions[C]) - PA;
+		const FVector2f T1 = Data.UV0[B] - Data.UV0[A], T2 = Data.UV0[C] - Data.UV0[A];
+		const float WorldDet = E1.X * E2.Y - E1.Y * E2.X;
+		const float UVDet = T1.X * T2.Y - T1.Y * T2.X;
+		const float UVPerCm = FMath::Sqrt(FMath::Abs(UVDet / WorldDet));
+		if (UMaterialInstanceDynamic* Instance = Cast<UMaterialInstanceDynamic>(SectionMaterials[Slot]))
+		{
+			Instance->SetScalarParameterValue(TEXT("TerrainUVPerCm"), UVPerCm);
+			TerrainScaled.Add(Instance);
+		}
+	}
+
+	// Water: drawn by its own component, which casts no shadow (an opaque single layer water
+	// surface would otherwise shade everything under it), and hidden in the cell's.
+	if (WaterSlots.Num() == 0)
+	{
+		return;
+	}
+	// The game's water is a few big flat triangles. Rebuilt as an even grid (noolith.WaterDetail
+	// apart), so the material can move it with the waves (shadows and reflections then fall on a
+	// real moving surface). The grid's points are on one lattice for the whole level, so
+	// neighbouring triangles and cells share them and the surface has no cracks; a grid square
+	// belongs to the water if its middle is on one of the water's triangles.
+	const float Spacing = FMath::Clamp(CVarNoolithWaterDetail.GetValueOnGameThread(), 25.0f, 1000.0f);
+	FNoolithMeshData Water;
+	Water.Flags = 0;
+	TArray<UMaterialInterface*> WaterMaterials;
+	for (const int32 Slot : WaterSlots)
+	{
+		const FNoolithMeshSection& Section = Data.Sections[Slot];
+		FNoolithMeshSection& Out = Water.Sections.AddDefaulted_GetRef();
+		Out.FirstIndex = static_cast<uint32>(Water.Indices.Num());
+		Out.MaterialIndex = static_cast<uint32>(Water.Materials.Num());
+		Water.Materials.Add(Data.Materials.IsValidIndex(static_cast<int32>(Section.MaterialIndex)) ? Data.Materials[Section.MaterialIndex] : FNoolithMeshMaterial());
+		WaterMaterials.Add(SectionMaterials[Slot]);
+
+		TMap<FIntVector, uint32> Points; // (x, y, height in 10 cm) -> vertex
+		TSet<FIntVector> Squares;
+		auto Point = [&](int32 X, int32 Y, float Z, int32 Level) -> uint32
+		{
+			const FIntVector Key(X, Y, Level);
+			if (const uint32* Found = Points.Find(Key))
+			{
+				return *Found;
+			}
+			const uint32 Index = static_cast<uint32>(Water.Positions.Num());
+			const FVector3f P(X * Spacing, Y * Spacing, Z);
+			Water.Positions.Add(P);
+			Water.Normals.Add(FVector3f::UpVector);
+			Water.Tangents.Add(FVector4f(1, 0, 0, 1));
+			Water.UV0.Add(FVector2f(P.X, P.Y) * 0.001f);
+			Water.UV1.Add(FVector2f::ZeroVector);
+			Water.Colors.Add(FColor::White);
+			Water.Bounds += P;
+			Points.Add(Key, Index);
+			return Index;
+		};
+		const uint32 End = FMath::Min<uint32>(Section.FirstIndex + Section.IndexCount, static_cast<uint32>(Data.Indices.Num()));
+		for (uint32 I = Section.FirstIndex; I + 2 < End; I += 3)
+		{
+			const FVector3f& A = Data.Positions[Data.Indices[I]];
+			const FVector3f& B = Data.Positions[Data.Indices[I + 1]];
+			const FVector3f& C = Data.Positions[Data.Indices[I + 2]];
+			const float D = (B.Y - C.Y) * (A.X - C.X) + (C.X - B.X) * (A.Y - C.Y);
+			if (FMath::Abs(D) < 1.0f)
+			{
+				continue; // seen edge-on from above: not a water surface
+			}
+			// The triangle's plane: z = A.z + (x - A.x) Gx + (y - A.y) Gy
+			const FVector3f N = FVector3f::CrossProduct(B - A, C - A);
+			const float Gx = -N.X / N.Z, Gy = -N.Y / N.Z;
+			const int32 Level = FMath::RoundToInt((A.Z + B.Z + C.Z) / 30.0f); // 10 cm
+			const int32 X0 = FMath::FloorToInt(FMath::Min3(A.X, B.X, C.X) / Spacing), X1 = FMath::CeilToInt(FMath::Max3(A.X, B.X, C.X) / Spacing);
+			const int32 Y0 = FMath::FloorToInt(FMath::Min3(A.Y, B.Y, C.Y) / Spacing), Y1 = FMath::CeilToInt(FMath::Max3(A.Y, B.Y, C.Y) / Spacing);
+			int32 Made = 0;
+			for (int32 GY = Y0; GY < Y1; ++GY)
+			{
+				for (int32 GX = X0; GX < X1; ++GX)
+				{
+					const float PX = (GX + 0.5f) * Spacing, PY = (GY + 0.5f) * Spacing;
+					const float U = ((B.Y - C.Y) * (PX - C.X) + (C.X - B.X) * (PY - C.Y)) / D;
+					const float V = ((C.Y - A.Y) * (PX - C.X) + (A.X - C.X) * (PY - C.Y)) / D;
+					if (U < 0.0f || V < 0.0f || U + V > 1.0f)
+					{
+						continue;
+					}
+					bool bNew = false;
+					Squares.Add(FIntVector(GX, GY, Level), &bNew);
+					if (!bNew)
+					{
+						continue; // another of this water's triangles already covers it
+					}
+					auto Z = [&](int32 X, int32 Y) { return A.Z + (X * Spacing - A.X) * Gx + (Y * Spacing - A.Y) * Gy; };
+					const uint32 P00 = Point(GX, GY, Z(GX, GY), Level), P10 = Point(GX + 1, GY, Z(GX + 1, GY), Level);
+					const uint32 P01 = Point(GX, GY + 1, Z(GX, GY + 1), Level), P11 = Point(GX + 1, GY + 1, Z(GX + 1, GY + 1), Level);
+					// The winding the converter writes for the level's water (anticlockwise from above).
+					Water.Indices.Append({P00, P10, P11, P00, P11, P01});
+					++Made;
+				}
+			}
+			if (Made == 0)
+			{
+				// Smaller than a grid square (a puddle): keep the game's triangle.
+				const uint32 First = static_cast<uint32>(Water.Positions.Num());
+				for (const FVector3f& P : {A, B, C})
+				{
+					Water.Positions.Add(P);
+					Water.Normals.Add(FVector3f::UpVector);
+					Water.Tangents.Add(FVector4f(1, 0, 0, 1));
+					Water.UV0.Add(FVector2f(P.X, P.Y) * 0.001f);
+					Water.UV1.Add(FVector2f::ZeroVector);
+					Water.Colors.Add(FColor::White);
+					Water.Bounds += P;
+				}
+				Water.Indices.Append({First, First + 1, First + 2});
+			}
+		}
+		Out.IndexCount = static_cast<uint32>(Water.Indices.Num()) - Out.FirstIndex;
+	}
+	if (Water.Indices.Num() == 0)
+	{
+		return;
+	}
+	UStaticMesh* WaterMesh = FNoolithMeshLoader::BuildStaticMesh(Water, WaterMaterials, FPaths::GetBaseFilename(File) + TEXT("_water"), this, Error);
+	if (!WaterMesh)
+	{
+		return;
+	}
+	UStaticMeshComponent* WaterComponent = NewObject<UStaticMeshComponent>(this);
+	WaterComponent->SetStaticMesh(WaterMesh);
+	for (int32 i = 0; i < WaterMaterials.Num(); ++i)
+	{
+		WaterComponent->SetMaterial(i, WaterMaterials[i]);
+	}
+	WaterComponent->SetMobility(EComponentMobility::Static);
+	WaterComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	WaterComponent->SetCastShadow(false);
+	WaterComponent->bAffectDistanceFieldLighting = false;
+	WaterComponent->SetupAttachment(Root);
+	WaterComponent->RegisterComponent();
+	CellComponents.Add(WaterComponent);
+	if (UMaterialInterface* Hidden = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Noolith/Materials/M_NoolithHidden.M_NoolithHidden"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+	{
+		for (const int32 Slot : WaterSlots)
+		{
+			Component->SetMaterial(Slot, Hidden);
+		}
+	}
 }
 
 void ANoolithLevelActor::AddTree(const TSharedPtr<FJsonObject>& Tree)
@@ -354,6 +601,19 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 		++Failed;
 		return;
 	}
+	// Bushes and grass are walk-through in the game: no collision for them.
+	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
+	{
+		if (const noolith::GameMaterialLibrary* Materials = Surfaces->GetMaterials())
+		{
+			NoolithRemovePassableTriangles(Data, *Materials);
+		}
+	}
+	if (Data.Indices.Num() == 0)
+	{
+		return;
+	}
+
 	TArray<FVector> Vertices;
 	Vertices.Reserve(Data.Positions.Num());
 	for (const FVector3f& P : Data.Positions)
@@ -419,6 +679,64 @@ void ANoolithLevelActor::AddLights(const TArray<TSharedPtr<FJsonValue>>& LightVa
 		Lamp->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
 		Lamps.Add(Lamp);
 		++Lights;
+	}
+}
+
+void ANoolithLevelActor::RemoveMapGround()
+{
+	// Clear the map the level loads into of Unreal's own content (template floors, cubes, planes,
+	// landscapes, blocking volumes, ...), whose meshes and collision would get in the way of the
+	// game's level. Kept: Noolith's own actors, the player and game framework, and the sun, sky and
+	// fog (no collision; the day/night cycle drives them).
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* Actor = *It;
+		if (Actor == this || Actor->GetOwner() == this || Actor->Tags.Contains(TEXT("Noolith")) ||
+			Actor->GetClass()->GetName().StartsWith(TEXT("Noolith")) ||
+			Actor->IsA<AInfo>() ||            // world settings, game mode/state, sky light, height fog, ...
+			Actor->IsA<AController>() || Actor->IsA<APawn>() || Actor->IsA<AHUD>() ||
+			Actor->IsA<APlayerCameraManager>() || Actor->IsA<APlayerStart>() ||
+			Actor->IsA<ALight>() || Actor->IsA<ASkyAtmosphere>() || Actor->IsA<ABrush>())
+		{
+			continue;
+		}
+		// Only things that can be seen or collided with.
+		bool bHasPrimitive = false;
+		Actor->ForEachComponent<UPrimitiveComponent>(false, [&bHasPrimitive](const UPrimitiveComponent*) { bHasPrimitive = true; });
+		if (!bHasPrimitive)
+		{
+			continue;
+		}
+		Actor->SetActorHiddenInGame(true);
+		Actor->SetActorEnableCollision(false);
+		Actor->Destroy(); // some (landscapes) can't be destroyed while playing: hidden and without collision either way
+	}
+	// Brushes (BSP) are baked into the level: switch their collision off.
+	for (TActorIterator<ABrush> It(World); It; ++It)
+	{
+		const UBrushComponent* Brush = It->GetBrushComponent();
+		if (Brush && (!It->IsA<AVolume>() || Brush->IsCollisionEnabled()))
+		{
+			It->SetActorEnableCollision(false);
+			It->SetActorHiddenInGame(true);
+		}
+	}
+	if (World->PersistentLevel && World->PersistentLevel->Model)
+	{
+		// The level's BSP geometry itself (template floors made of brushes).
+		for (UModelComponent* ModelComponent : World->PersistentLevel->ModelComponents)
+		{
+			if (ModelComponent && ModelComponent->IsCollisionEnabled())
+			{
+				ModelComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+				ModelComponent->SetVisibility(false);
+			}
+		}
 	}
 }
 
@@ -577,7 +895,11 @@ void ANoolithLevelActor::AddParticles()
 		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
 		FActorSpawnParameters Params;
 		Params.Owner = this;
-		ANoolithParticles* Effect = World->SpawnActor<ANoolithParticles>(Origin, FTransform(Matrix).Rotator(), Params);
+		// Level_load.cpp: transform.c.y += 0.01f; the whole matrix (scale too) goes to UpdateParent.
+		FTransform Where(Matrix);
+		Where.AddToTranslation(FVector(0.0, 0.0, 1.0));
+		ANoolithParticles* Effect = World->SpawnActor<ANoolithParticles>(ANoolithParticles::StaticClass(), Where, Params);
+		// (X-Ray keeps static effects once they have finished: they're never played again)
 		if (Effect && Effect->Play(UTF8_TO_TCHAR(P.effect.c_str()), true))
 		{
 			Effect->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);

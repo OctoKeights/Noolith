@@ -564,8 +564,26 @@ FString UNoolithSoundSubsystem::PlayFootstep(const FVector& Foot, ENoolithStep K
 {
 	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld());
 	const noolith::GameMaterialLibrary* Library = Surfaces ? Surfaces->GetMaterials() : nullptr;
+	// CPHSimpleCharacter::update_last_material: a ray from half a metre above the feet down to half a
+	// metre below; the first surface that isn't an invisible wall, so wading gives water steps and
+	// walking through bushes bush steps. Nothing there: the last material picked stays.
 	FNoolithSurfaceHit Surface;
-	if (!Surfaces || !Surfaces->FindSurface(Foot, 60.0f, 120.0f, Surface))
+	if (!Surfaces)
+	{
+		return FString();
+	}
+	if (Surfaces->FindSurface(Foot, 50.0f, 50.0f, Surface, ENoolithSurfaceSkip::ActorObstacle))
+	{
+		LastPickedMaterial = Surface.MaterialIndex;
+		LastPickedName = Surface.MaterialName;
+	}
+	else if (LastPickedMaterial != INDEX_NONE)
+	{
+		Surface.MaterialIndex = LastPickedMaterial;
+		Surface.MaterialName = LastPickedName;
+		Surface.GroundZ = static_cast<float>(Foot.Z);
+	}
+	else
 	{
 		return FString();
 	}

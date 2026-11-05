@@ -10,6 +10,7 @@
 #include "Noolith.h"
 #include "NoolithConversion.h"
 #include "NoolithProgress.h"
+#include "NoolithGpu.h"
 
 #include "NoolithData/Conversion.h"
 #include "NoolithData/GameInstall.h"
@@ -135,6 +136,14 @@ namespace NoolithConversion
 
 		noolith::ConversionOptions Options = BaseOptions;
 		const int32 Task = FNoolithProgress::Begin(TEXT("Converting ") + Name);
+		// Texture upscaling and compression on the graphics card (falls back to the CPU per texture).
+		if (NoolithGpuTexturesAvailable())
+		{
+			Options.gpuTextures = [](const noolith::GpuTextureJob& Job, noolith::GpuTextureResult& Result)
+			{
+				return NoolithGpuEnhanceTexture(Job, Result);
+			};
+		}
 		Options.progress = [Task](const std::string& Step, std::size_t Done, std::size_t Total)
 		{
 			// Called from worker threads, serialised by the library. FNoolithProgress is thread-safe
@@ -323,6 +332,18 @@ FString NoolithDefaultDataRoot()
 FString NoolithConverterVersion()
 {
 	return FString(UTF8_TO_TCHAR(noolith::kConverterVersion));
+}
+
+FString NoolithGetDataVersion(const FString& GameDataDir)
+{
+	FString Text, Version;
+	TSharedPtr<FJsonObject> Json;
+	if (FFileHelper::LoadFileToString(Text, *FPaths::Combine(GameDataDir, TEXT("manifest.json"))) &&
+		FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Json) && Json.IsValid())
+	{
+		Json->TryGetStringField(TEXT("converter"), Version);
+	}
+	return Version;
 }
 
 ENoolithDataState NoolithGetDataState(const FString& GameDataDir)

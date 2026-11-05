@@ -1,16 +1,28 @@
 #include "NoolithCharacter.h"
 #include "Noolith.h"
+#include "NoolithAssetSubsystem.h"
+#include "NoolithConversion.h"
+#include "NoolithLevelActor.h"
+#include "NoolithProgress.h"
 #include "NoolithSound.h"
+#include "NoolithSurfaces.h"
+#include "NoolithTorch.h"
+
+#include "NoolithData/GameMaterials.h"
 
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/InputComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Components/SpotLightComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "InputCoreTypes.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Materials/MaterialInterface.h"
 
 static TAutoConsoleVariable<float> CVarNoolithFOV(
 	TEXT("noolith.FOV"), 75.0f, TEXT("Field of view in degrees."));
@@ -31,6 +43,79 @@ namespace
 	constexpr float SprintSpeed = 550.0f;
 	constexpr float FlySpeed = 1500.0f;
 	constexpr float FlySprintSpeed = 5000.0f;
+
+	// CTorch (Torch.cpp): the beam follows the view with a lag, faster the further behind it is,
+	// never more than 30 degrees behind; it starts beside the head (TORCH_OFFSET, OMNI_OFFSET in the
+	// head's right, up, forward) and turns in to cross the view at half its range.
+	constexpr float TorchInertiaClamp = UE_PI / 6.0f;
+	constexpr float TorchInertiaSpeedMax = 7.5f;
+	constexpr float TorchInertiaSpeedMin = 0.5f;
+	const FVector TorchOffset(-0.3f, 0.2f, 0.1f);  // m: forward, right, up (Unreal order)
+	const FVector TorchOmniOffset(-0.1f, 0.2f, 0.1f);
+
+	float AngleNormalizeSigned(float A)
+	{
+		return FMath::UnwindRadians(A);
+	}
+
+	float AngleDifferenceSigned(float A, float B)
+	{
+		return FMath::UnwindRadians(AngleNormalizeSigned(A) - AngleNormalizeSigned(B));
+	}
+
+	/** X-Ray's angle_lerp: move C towards T by at most S * Dt, the short way round. */
+	void AngleLerp(float& C, float T, float S, float Dt)
+	{
+		const float Diff = FMath::UnwindRadians(T - C);
+		const float DiffA = FMath::Abs(Diff);
+		if (DiffA < 1e-6f)
+		{
+			return;
+		}
+		C += Diff / DiffA * FMath::Min(S * Dt, DiffA);
+	}
+
+	/** X-Ray's angle_inertion_var. */
+	float AngleInertiaVar(float Src, float Tgt, float MinSpeed, float MaxSpeed, float Clamp, float Dt)
+	{
+		Tgt = AngleNormalizeSigned(Tgt);
+		Src = AngleNormalizeSigned(Src);
+		const float Speed = FMath::Abs((MaxSpeed - MinSpeed) * AngleDifferenceSigned(Tgt, Src) / Clamp) + MinSpeed;
+		AngleLerp(Src, Tgt, Speed, Dt);
+		Src = AngleNormalizeSigned(Src);
+		const float D = AngleDifferenceSigned(Src, Tgt);
+		Src -= D - FMath::Clamp(D, -Clamp, Clamp);
+		return Src;
+	}
+
+	/** Same scale as the level's lamps (noolith.LampIntensity: Unreal intensity of game colour 1). */
+	float LampIntensityScale()
+	{
+		const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LampIntensity"));
+		return Var ? Var->GetFloat() : 5.0f;
+	}
+
+	void SetupLocalLight(ULocalLightComponent* Light)
+	{
+		Light->SetMobility(EComponentMobility::Movable);
+		Light->SetVisibility(false);
+		Light->SetCastShadows(false);
+		Light->SpecularScale = 0.2f; // as the level's lamps
+		if (UPointLightComponent* Point = Cast<UPointLightComponent>(Light))
+		{
+			Point->bUseInverseSquaredFalloff = false; // X-Ray: saturate(1 - d^2 / range^2)
+			Point->LightFalloffExponent = 1.0f;
+			Point->SourceRadius = 0.0f;
+		}
+	}
+
+	void SetLightColour(ULocalLightComponent* Light, const FLinearColor& Colour, float Range)
+	{
+		const float Brightness = FMath::Max3(Colour.R, Colour.G, Colour.B);
+		Light->SetLightColor(Brightness > KINDA_SMALL_NUMBER ? Colour / Brightness : FLinearColor::Black);
+		Light->SetIntensity(Brightness * LampIntensityScale());
+		Light->SetAttenuationRadius(FMath::Max(1.0f, Range));
+	}
 }
 
 ANoolithCharacter::ANoolithCharacter()
@@ -42,6 +127,16 @@ ANoolithCharacter::ANoolithCharacter()
 	Camera->SetupAttachment(GetCapsuleComponent());
 	Camera->SetRelativeLocation(FVector(0.0f, 0.0f, EyeHeight));
 	Camera->bUsePawnControlRotation = true;
+
+	Torch = CreateDefaultSubobject<USpotLightComponent>(TEXT("Torch"));
+	Torch->SetupAttachment(GetCapsuleComponent());
+	Torch->SetUsingAbsoluteLocation(true); // placed and aimed every frame (UpdateTorch)
+	Torch->SetUsingAbsoluteRotation(true);
+	SetupLocalLight(Torch);
+	TorchOmni = CreateDefaultSubobject<UPointLightComponent>(TEXT("TorchOmni"));
+	TorchOmni->SetupAttachment(GetCapsuleComponent());
+	TorchOmni->SetUsingAbsoluteLocation(true);
+	SetupLocalLight(TorchOmni);
 
 	bUseControllerRotationYaw = true;
 	UCharacterMovementComponent* Move = GetCharacterMovement();
@@ -64,18 +159,95 @@ ANoolithCharacter* ANoolithCharacter::GetLocal(const UWorld* World)
 void ANoolithCharacter::BeginPlay()
 {
 	Super::BeginPlay();
-	ApplyMovementMode(); // hover until a level is placed under us
+	ApplyMovementMode(); // out of the world until a level is placed under us
+}
+
+void ANoolithCharacter::Restart()
+{
+	Super::Restart(); // (resets the movement mode to walking, which would make us fall)
+	ApplyMovementMode();
+}
+
+void ANoolithCharacter::WaitForLevel()
+{
+	bWaitingForLevel = true;
+	IdleWait = 0.0f;
+	bTorchLoaded = false; // the next level may be another game's
+	ApplyMovementMode();
+}
+
+void ANoolithCharacter::UpdateWaiting(float DeltaSeconds)
+{
+	if (!bWaitingForLevel)
+	{
+		return;
+	}
+	// Nothing is loading (no level asked for, or it failed): let the player go after a while.
+	// (Converting a game, or preparing a level's meshes, comes before the level is built.)
+	bool bLoading = NoolithIsConverting() || FNoolithProgress::IsAnyRunning();
+	for (TActorIterator<ANoolithLevelActor> It(GetWorld()); It && !bLoading; ++It)
+	{
+		bLoading = It->IsBuilding();
+	}
+	IdleWait = bLoading ? 0.0f : IdleWait + DeltaSeconds;
+	if (IdleWait > 3.0f)
+	{
+		bWaitingForLevel = false;
+		ApplyMovementMode();
+	}
 }
 
 void ANoolithCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	UpdateWaiting(DeltaSeconds);
 	Camera->SetFieldOfView(FMath::Clamp(CVarNoolithFOV.GetValueOnGameThread(), 30.0f, 140.0f));
 	const float Speed = FMath::Max(0.1f, CVarNoolithWalkSpeed.GetValueOnGameThread());
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->MaxWalkSpeed = (bSprinting ? SprintSpeed : WalkSpeed) * Speed;
 	Move->MaxFlySpeed = (bSprinting ? FlySprintSpeed : FlySpeed) * Speed;
+	UpdateWading(DeltaSeconds);
 	UpdateFootsteps(DeltaSeconds);
+	UpdateTorch(DeltaSeconds);
+}
+
+void ANoolithCharacter::UpdateWading(float DeltaSeconds)
+{
+	// X-Ray (CPHContactBodyEffector): a body touching a "slow down" material (water) is held back by a
+	// drag of 10000 (1 - flotation)^2 |v| v, limited to stopping it in one physics step (20 ms). The
+	// surface is the highest one across the capsule's height, as the body touches the water's surface.
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld());
+	const noolith::GameMaterialLibrary* Library = Surfaces ? Surfaces->GetMaterials() : nullptr;
+	if (bFlying || !Library || DeltaSeconds <= 0.0f || !Move->IsMovingOnGround())
+	{
+		return;
+	}
+	const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+	FNoolithSurfaceHit Hit;
+	if (!Surfaces->FindSurface(GetActorLocation(), HalfHeight, HalfHeight, Hit) || Hit.MaterialIndex < 0 ||
+		Hit.MaterialIndex >= static_cast<int32>(Library->Materials().size()))
+	{
+		return;
+	}
+	const noolith::GameMaterial& Material = Library->Materials()[Hit.MaterialIndex];
+	if ((Material.flags & noolith::GameMaterial::SlowDown) == 0)
+	{
+		return;
+	}
+	constexpr float Mass = 80.0f;      // kg, the actor's ph_mass
+	constexpr float PhysicsStep = 0.02f; // s, X-Ray's fixed physics step
+	const float Effect = 10000.0f * (1.0f - Material.flotation) * (1.0f - Material.flotation);
+	FVector Velocity = Move->Velocity;
+	for (float T = 0.0f; T < DeltaSeconds; T += PhysicsStep)
+	{
+		const float Step = FMath::Min(PhysicsStep, DeltaSeconds - T);
+		const float Speed = static_cast<float>(FVector2D(Velocity).Size()) * 0.01f; // m/s
+		const float Removed = FMath::Min(Speed * Effect * Step / Mass, 1.0f);
+		Velocity.X -= Velocity.X * Removed;
+		Velocity.Y -= Velocity.Y * Removed;
+	}
+	Move->Velocity = Velocity;
 }
 
 FVector ANoolithCharacter::FootLocation() const
@@ -152,6 +324,7 @@ void ANoolithCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 	Input->BindKey(EKeys::LeftControl, IE_Released, this, &ANoolithCharacter::StopCrouch);
 	Input->BindKey(EKeys::LeftShift, IE_Pressed, this, &ANoolithCharacter::StartSprint);
 	Input->BindKey(EKeys::LeftShift, IE_Released, this, &ANoolithCharacter::StopSprint);
+	Input->BindKey(EKeys::L, IE_Pressed, this, &ANoolithCharacter::ToggleTorch);
 }
 
 void ANoolithCharacter::MoveForward(float Value)
@@ -264,8 +437,16 @@ void ANoolithCharacter::SetNoclip(bool bInNoclip)
 
 void ANoolithCharacter::ApplyMovementMode()
 {
-	const bool bHover = bFlying || bWaitingForLevel;
-	GetCharacterMovement()->SetMovementMode(bHover ? MOVE_Flying : MOVE_Walking);
+	UCharacterMovementComponent* Move = GetCharacterMovement();
+	if (bWaitingForLevel)
+	{
+		// Not in the world yet: no gravity, no collision, no movement.
+		Move->StopMovementImmediately();
+		Move->SetMovementMode(MOVE_None);
+		SetActorEnableCollision(false);
+		return;
+	}
+	Move->SetMovementMode(bFlying ? MOVE_Flying : MOVE_Walking);
 	SetActorEnableCollision(!bNoclip);
 }
 
@@ -302,7 +483,8 @@ void ANoolithCharacter::PlaceInLevel(const FBox& Bounds)
 		}
 	}
 	SetActorLocation(Spot, false, nullptr, ETeleportType::TeleportPhysics);
-	bWaitingForLevel = !bFound; // keep hovering if there's no ground to stand on
+	bWaitingForLevel = false;
+	bFlying |= !bFound; // fly if there's no ground to stand on
 	ApplyMovementMode();
 	if (!bFound)
 	{
@@ -328,12 +510,103 @@ void ANoolithCharacter::PlaceAt(const FVector& Location, float Yaw)
 	{
 		C->SetControlRotation(FRotator(0.0f, Yaw, 0.0f));
 	}
-	bWaitingForLevel = !bFound;
+	bWaitingForLevel = false;
+	bFlying |= !bFound; // fly if there's no ground to stand on
 	ApplyMovementMode();
 	if (!bFound)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("Noolith: no ground under the level's start point; flying (noolith.Fly 0 to walk)."));
 	}
+}
+
+void ANoolithCharacter::ToggleTorch()
+{
+	SetTorchOn(!bTorchOn);
+}
+
+void ANoolithCharacter::LoadTorch()
+{
+	bTorchLoaded = true;
+	FNoolithTorchDef Def;
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	if (Assets)
+	{
+		NoolithLoadTorchDef(Assets->GetGameDataDir(), Def);
+	}
+	SetLightColour(Torch, Def.Color, Def.Range);
+	SetLightColour(TorchOmni, Def.OmniColor, Def.OmniRange);
+	// X-Ray's spot_angle is the whole cone; the beam's shape is its spot texture (light function).
+	Torch->SetOuterConeAngle(Def.SpotAngle * 0.5f);
+	Torch->SetInnerConeAngle(Def.SpotAngle * 0.5f * 0.95f);
+	Torch->SetCastShadows(true); // the game's torch casts shadows
+	TorchConverge = UE_HALF_PI - FMath::Atan(Def.Range * 0.01f * 0.5f / FMath::Abs(TorchOffset.Y));
+	TorchSoundOn = Def.SoundOn;
+	TorchSoundOff = Def.SoundOff;
+
+	UMaterialInterface* Function = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Noolith/Materials/M_NoolithTorchLight.M_NoolithTorchLight"));
+	FString Error;
+	UTexture* Spot = Assets && !Def.SpotTexture.IsEmpty() ? Assets->TryLoadTexture(Def.SpotTexture, Error) : nullptr;
+	if (Function && Spot)
+	{
+		UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(Function, this);
+		Instance->SetTextureParameterValue(TEXT("Spot"), Spot);
+		Instance->SetScalarParameterValue(TEXT("TanHalfAngle"), FMath::Tan(FMath::DegreesToRadians(Def.SpotAngle * 0.5f)));
+		Torch->SetLightFunctionMaterial(Instance);
+	}
+	else
+	{
+		Torch->SetLightFunctionMaterial(nullptr);
+	}
+}
+
+void ANoolithCharacter::SetTorchOn(bool bOn)
+{
+	if (bOn == bTorchOn)
+	{
+		return;
+	}
+	if (bOn && !bTorchLoaded)
+	{
+		LoadTorch();
+	}
+	bTorchOn = bOn;
+	if (bOn && Controller)
+	{
+		const FRotator View = Controller->GetControlRotation();
+		TorchView = FVector2D(FMath::DegreesToRadians(View.Yaw), FMath::DegreesToRadians(FRotator::NormalizeAxis(View.Pitch)));
+	}
+	UpdateTorch(0.0f);
+	Torch->SetVisibility(bOn);
+	TorchOmni->SetVisibility(bOn);
+	const FString& Sound = bOn ? TorchSoundOn : TorchSoundOff;
+	UNoolithSoundSubsystem* Sounds = UNoolithSoundSubsystem::Get(GetWorld());
+	if (Sounds && !Sound.IsEmpty())
+	{
+		const FVector Where = Camera->GetComponentLocation();
+		Sounds->Play(Sound, &Where);
+	}
+}
+
+void ANoolithCharacter::UpdateTorch(float DeltaSeconds)
+{
+	if (!bTorchOn || !Controller)
+	{
+		return;
+	}
+	const FRotator View = Controller->GetControlRotation();
+	TorchView.X = AngleInertiaVar(TorchView.X, FMath::DegreesToRadians(View.Yaw), TorchInertiaSpeedMin, TorchInertiaSpeedMax, TorchInertiaClamp, DeltaSeconds);
+	TorchView.Y = AngleInertiaVar(TorchView.Y, FMath::DegreesToRadians(FRotator::NormalizeAxis(View.Pitch)), TorchInertiaSpeedMin, TorchInertiaSpeedMax,
+		TorchInertiaClamp, DeltaSeconds);
+	// Beside the head, as the head turns (the view), the beam lagging behind it.
+	const FVector Eye = Camera->GetComponentLocation();
+	const FRotationMatrix Head(FRotator(View.Pitch, View.Yaw, 0.0f));
+	const auto At = [&](const FVector& Offset)
+	{
+		return Eye + (Head.GetUnitAxis(EAxis::X) * Offset.X + Head.GetUnitAxis(EAxis::Y) * Offset.Y + Head.GetUnitAxis(EAxis::Z) * Offset.Z) * 100.0f;
+	};
+	Torch->SetWorldLocationAndRotation(At(TorchOffset),
+		FRotator(FMath::RadiansToDegrees(TorchView.Y), FMath::RadiansToDegrees(TorchView.X - TorchConverge), 0.0f));
+	TorchOmni->SetWorldLocation(At(TorchOmniOffset));
 }
 
 static FAutoConsoleCommandWithWorldAndArgs GNoolithFly(

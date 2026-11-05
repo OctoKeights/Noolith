@@ -106,6 +106,8 @@ private:
 	UStaticMesh* LoadImportedCollision(const FString& File);
 
 	void AddCell(const TSharedPtr<FJsonObject>& Cell);
+	/** Terrain triplanar scale and the cell's water as its own component (no shadow): see AddCell. */
+	void FinishCellMaterials(const FString& File, UStaticMeshComponent* Component, const TArray<UMaterialInterface*>& SectionMaterials);
 	void AddTree(const TSharedPtr<FJsonObject>& Tree);
 	void AddCollision(const FString& File);
 	void AddLights(const TArray<TSharedPtr<FJsonValue>>& LightValues);
@@ -120,10 +122,13 @@ private:
 	TArray<FPropGroup> ReadSpawn();
 	void AddProps(const FPropGroup& Group);
 	void AddGrass();
+	/** Removes Unreal's own ground (template floor, plane, landscape) from the map the level loads into. */
+	void RemoveMapGround();
 	void AddParticles();
 
 	FString LevelName;
 	FString LevelDir;
+	TSet<TObjectPtr<UMaterialInterface>> TerrainScaled; // terrain materials whose UV scale is set
 	FBox LevelBounds = FBox(ForceInit);
 	bool bBuilding = false;
 	FVector PlayerStart = FVector::ZeroVector;

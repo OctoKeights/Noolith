@@ -3,7 +3,7 @@
 // Run once in the editor console:  noolith.CreateBaseMaterials
 // It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent, M_NoolithSky,
 // M_NoolithTerrain, M_NoolithGrass, M_NoolithWater, M_NoolithGlass, M_NoolithParticle,
-// M_NoolithParticleAdd and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
+// M_NoolithParticleAdd, M_NoolithGpuParticle, M_NoolithGpuParticleAdd, M_NoolithTorchLight, M_NoolithHidden and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
 // these at runtime through material instances (see UNoolithAssetSubsystem::GetMaterial).
 //
 // Parameters, all set at runtime:
@@ -16,6 +16,9 @@
 #if WITH_EDITOR
 
 #include "Noolith.h"
+#include "NoolithBaseMaterials.h"
+
+#include "Misc/FileHelper.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Engine/Texture2D.h"
@@ -26,6 +29,7 @@
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
+#include "Materials/MaterialExpressionCameraPositionWS.h"
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Materials/MaterialExpressionCustom.h"
@@ -33,16 +37,24 @@
 #include "Materials/MaterialExpressionMultiply.h"
 #include "Materials/MaterialExpressionNormalize.h"
 #include "Materials/MaterialExpressionScalarParameter.h"
+#include "Materials/MaterialExpressionSceneDepth.h"
+#include "Materials/MaterialExpressionPixelDepth.h"
 #include "Materials/MaterialExpressionSubtract.h"
 #include "Materials/MaterialExpressionTextureSampleParameter2D.h"
 #include "Materials/MaterialExpressionTextureCoordinate.h"
+#include "Materials/MaterialExpressionTextureObjectParameter.h"
+#include "Materials/MaterialExpressionTransform.h"
 #include "Materials/MaterialExpressionTextureSampleParameterCube.h"
 #include "Materials/MaterialExpressionVectorParameter.h"
 #include "Materials/MaterialExpressionVertexColor.h"
 #include "Materials/MaterialExpressionWorldPosition.h"
+#include "Materials/MaterialExpressionVertexNormalWS.h"
 #include "Materials/MaterialExpressionObjectPositionWS.h"
 #include "Materials/MaterialExpressionTime.h"
+#include "Materials/MaterialExpressionTwoSidedSign.h"
 #include "Materials/MaterialExpressionFresnel.h"
+#include "Materials/MaterialExpressionLightVector.h"
+#include "Materials/MaterialExpressionSingleLayerWaterMaterialOutput.h"
 #include "Misc/PackageName.h"
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
@@ -136,7 +148,10 @@ namespace NoolithMaterialBuilder
 		}
 
 		Material->BlendMode = Blend;
-		Material->TwoSided = Blend != BLEND_Opaque;
+		// X-Ray draws every surface one-sided: double-sided ones (leaves, fences, girders) were given a
+		// mirrored copy of each face when the level or model was built. Drawing those two-sided too
+		// puts two faces with opposite normals in the same place, which flicker between lit and dark.
+		Material->TwoSided = Blend == BLEND_Translucent;
 		Material->bUsedWithStaticLighting = true;
 		Material->bUsedWithInstancedStaticMeshes = true;
 		Material->bUsedWithSkeletalMesh = true;
@@ -190,10 +205,12 @@ namespace NoolithMaterialBuilder
 			return P;
 		};
 		auto* RoughMatte = Scalar(TEXT("RoughnessMatte"), 0.6f, -850, 500);   // gloss 0, and no bump map
-		auto* RoughGlossy = Scalar(TEXT("RoughnessGlossy"), 0.3f, -850, 560); // gloss 1
-		auto* SpecMatte = Scalar(TEXT("SpecularMatte"), 0.25f, -850, 760);
-		auto* SpecGlossy = Scalar(TEXT("SpecularGlossy"), 0.75f, -850, 820);
-		auto* SpecNoBump = Scalar(TEXT("SpecularNoBump"), 0.5f, -550, 880);
+		auto* RoughGlossy = Scalar(TEXT("RoughnessGlossy"), 0.4f, -850, 560); // gloss 1
+		auto* SpecMatte = Scalar(TEXT("SpecularMatte"), 0.2f, -850, 760);
+		auto* SpecGlossy = Scalar(TEXT("SpecularGlossy"), 0.5f, -850, 820);
+		// (masked = leaves and grass: their normals don't follow the blades, so a highlight there is a
+		// sheet of glare against the sun)
+		auto* SpecNoBump = Scalar(TEXT("SpecularNoBump"), Blend == BLEND_Masked ? 0.1f : 0.35f, -550, 880);
 
 		auto* RoughFromGloss = Add<UMaterialExpressionLinearInterpolate>(Material, -550, 450);
 		RoughFromGloss->A.Connect(0, RoughMatte);
@@ -213,9 +230,29 @@ namespace NoolithMaterialBuilder
 		SpecLerp->B.Connect(0, SpecFromGloss);
 		SpecLerp->Alpha.Connect(0, UseBump);
 
+		// Two-sided (leaves, grass, fences): Unreal turns the normal round on back faces, which leaves
+		// the back of a leaf facing away from the sun and black. Undo that, so both sides are lit alike.
+		UMaterialExpression* FinalNormal = NormalLerp;
+		if (Material->TwoSided)
+		{
+			auto* Sign = Add<UMaterialExpressionTwoSidedSign>(Material, -200, 330);
+			auto* Unflip = Add<UMaterialExpressionCustom>(Material, -100, 250);
+			Unflip->OutputType = CMOT_Float3;
+			Unflip->Description = TEXT("BothSidesLit");
+			Unflip->Code = TEXT("return float3(N.xy, N.z * S);");
+			Unflip->Inputs.Reset();
+			FCustomInput& InN = Unflip->Inputs.AddDefaulted_GetRef();
+			InN.InputName = TEXT("N");
+			InN.Input.Connect(0, NormalLerp);
+			FCustomInput& InS = Unflip->Inputs.AddDefaulted_GetRef();
+			InS.InputName = TEXT("S");
+			InS.Input.Connect(0, Sign);
+			FinalNormal = Unflip;
+		}
+
 		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
 		Data->BaseColor.Connect(OutRGB, Base);
-		Data->Normal.Connect(0, NormalLerp);
+		Data->Normal.Connect(0, FinalNormal);
 		Data->Roughness.Connect(0, RoughLerp);
 		Data->Specular.Connect(0, SpecLerp);
 		if (Blend == BLEND_Masked)
@@ -420,8 +457,10 @@ namespace NoolithMaterialBuilder
 	 * M_NoolithTerrain: X-Ray's terrain (Blender_BmmD + its "impl" shaders): the base colour map
 	 * times four detail textures blended by the terrain mask's R, G, B, A channels, doubled
 	 * (colour = 2 x base x detail, in gamma space as the game computes it), with the details' bump
-	 * maps blended the same way. Details repeat DetailScale times across the base texture.
+	 * maps blended the same way. Details repeat DetailScale times across the base texture. On steep
+	 * ground the details are projected from the sides as well (triplanar), so they don't stretch.
 	 * Parameters: Base, Mask, DetailR/G/B/A, DetailBumpR/G/B/A, DetailScale, UseDetailBump,
+	 * TerrainUVPerCm (the base texture's scale, set by the level; 0 = top projection only),
 	 * RoughnessMatte, SpecularNoBump (set by the shininess settings).
 	 */
 	static void CreateTerrainMaterial(UTexture2D* DefaultColor, UTexture2D* DefaultMask)
@@ -439,36 +478,61 @@ namespace NoolithMaterialBuilder
 		Material->bUsedWithInstancedStaticMeshes = true;
 		Material->bUsedWithNanite = true;
 
-		auto* UV = Add<UMaterialExpressionTextureCoordinate>(Material, -2000, 0);
-		auto* Scale = Add<UMaterialExpressionScalarParameter>(Material, -2000, 150);
+		auto* UV = Add<UMaterialExpressionTextureCoordinate>(Material, -2600, 0);
+		auto* Scale = Add<UMaterialExpressionScalarParameter>(Material, -2600, 150);
 		Scale->ParameterName = TEXT("DetailScale");
 		Scale->DefaultValue = 64.0f;
-		auto* DetailUV = Add<UMaterialExpressionMultiply>(Material, -1800, 100);
+		auto* DetailUV = Add<UMaterialExpressionMultiply>(Material, -2400, 100);
 		DetailUV->A.Connect(0, UV);
 		DetailUV->B.Connect(0, Scale);
 
-		auto Sample = [&](const TCHAR* ParameterName, UTexture2D* Default, EMaterialSamplerType Sampler, UMaterialExpression* Coordinates, int32 Y)
+		// Triplanar: on steep ground the details are also projected from the sides (X and Y), so a
+		// slope doesn't stretch them. The top projection is the game's own mapping; TerrainUVPerCm
+		// (set at runtime from the terrain's vertices, 0 = top only) gives the sides the same scale.
+		auto* UVPerCm = Add<UMaterialExpressionScalarParameter>(Material, -2600, 300);
+		UVPerCm->ParameterName = TEXT("TerrainUVPerCm");
+		UVPerCm->DefaultValue = 0.0f;
+		auto* World = Add<UMaterialExpressionWorldPosition>(Material, -2600, 400);
+		auto* VertexNormal = Add<UMaterialExpressionVertexNormalWS>(Material, -2600, 500);
+		auto* SideX = AddCustom(Material, TEXT("TerrainUVSideX"), CMOT_Float2,
+			TEXT("float s = N.x >= 0 ? 1 : -1; return float2(WP.y * s, -WP.z) * K * D;"),
+			{{TEXT("WP"), World, 0}, {TEXT("N"), VertexNormal, 0}, {TEXT("K"), UVPerCm, 0}, {TEXT("D"), Scale, 0}}, -2300, 300);
+		auto* SideY = AddCustom(Material, TEXT("TerrainUVSideY"), CMOT_Float2,
+			TEXT("float s = N.y >= 0 ? 1 : -1; return float2(-WP.x * s, -WP.z) * K * D;"),
+			{{TEXT("WP"), World, 0}, {TEXT("N"), VertexNormal, 0}, {TEXT("K"), UVPerCm, 0}, {TEXT("D"), Scale, 0}}, -2300, 400);
+		auto* Weights = AddCustom(Material, TEXT("TerrainTriplanarWeights"), CMOT_Float3,
+			TEXT("if (K <= 0) return float3(0, 0, 1);\n"
+				 "float3 w = pow(abs(N), 6.0); // x, y: the sides; z: the game's top-down mapping\n"
+				 "return w / max(w.x + w.y + w.z, 1e-4);"),
+			{{TEXT("N"), VertexNormal, 0}, {TEXT("K"), UVPerCm, 0}}, -2300, 500);
+
+		auto Sample = [&](const TCHAR* ParameterName, UTexture2D* Default, EMaterialSamplerType Sampler, UMaterialExpression* Coordinates, int32 X, int32 Y)
 		{
-			auto* E = AddTexture(Material, ParameterName, Default, Sampler, -1500, Y);
+			auto* E = AddTexture(Material, ParameterName, Default, Sampler, X, Y);
 			E->Coordinates.Connect(0, Coordinates);
-			E->SamplerSource = SSM_Wrap_WorldGroupSettings; // shared samplers: 10 textures
+			E->SamplerSource = SSM_Wrap_WorldGroupSettings; // shared samplers: 26 samples of 10 textures
 			return E;
 		};
-		auto* Base = Sample(TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, UV, -600);
-		auto* Mask = Sample(TEXT("Mask"), DefaultMask, SAMPLERTYPE_Masks, UV, -350);
-		UMaterialExpressionTextureSampleParameter2D* Detail[4];
-		UMaterialExpressionTextureSampleParameter2D* DetailBump[4];
+		auto* Base = Sample(TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, UV, -1500, -600);
+		auto* Mask = Sample(TEXT("Mask"), DefaultMask, SAMPLERTYPE_Masks, UV, -1500, -350);
 		static const TCHAR* Channels[4] = {TEXT("R"), TEXT("G"), TEXT("B"), TEXT("A")};
-		for (int32 c = 0; c < 4; ++c)
+		static const TCHAR* Planes[3] = {TEXT("T"), TEXT("X"), TEXT("Y")};
+		UMaterialExpression* PlaneUV[3] = {DetailUV, SideX, SideY};
+		UMaterialExpressionTextureSampleParameter2D* Detail[3][4];
+		UMaterialExpressionTextureSampleParameter2D* DetailBump[3][4];
+		for (int32 p = 0; p < 3; ++p)
 		{
-			Detail[c] = Sample(*FString::Printf(TEXT("Detail%s"), Channels[c]), DefaultColor, SAMPLERTYPE_Color, DetailUV, -100 + c * 250);
-			DetailBump[c] = Sample(*FString::Printf(TEXT("DetailBump%s"), Channels[c]), DefaultMask, SAMPLERTYPE_Masks, DetailUV, 900 + c * 250);
+			for (int32 c = 0; c < 4; ++c)
+			{
+				Detail[p][c] = Sample(*FString::Printf(TEXT("Detail%s"), Channels[c]), DefaultColor, SAMPLERTYPE_Color, PlaneUV[p], -1800 + p * 150, -100 + c * 250);
+				DetailBump[p][c] = Sample(*FString::Printf(TEXT("DetailBump%s"), Channels[c]), DefaultMask, SAMPLERTYPE_Masks, PlaneUV[p], -1800 + p * 150, 900 + c * 250);
+			}
 		}
 
-		auto AddInput = [](UMaterialExpressionCustom* Custom, const TCHAR* InputName, UMaterialExpression* From, int32 Output)
+		auto AddInput = [](UMaterialExpressionCustom* Custom, const FString& InputName, UMaterialExpression* From, int32 Output)
 		{
 			FCustomInput& Input = Custom->Inputs.AddDefaulted_GetRef();
-			Input.InputName = InputName;
+			Input.InputName = FName(*InputName);
 			Input.Input.Connect(Output, From);
 		};
 		constexpr int32 OutRGBA = 5;
@@ -479,35 +543,65 @@ namespace NoolithMaterialBuilder
 		Colour->Code = TEXT(
 			"float4 m = Mask / max(dot(Mask, 1), 0.0001);\n"
 			"float3 g = 1.0 / 2.2;\n"
-			"float3 d = pow(max(R, 0), g) * m.r + pow(max(G, 0), g) * m.g + pow(max(B, 0), g) * m.b + pow(max(A, 0), g) * m.a;\n"
+			"float3 R = pow(max(RT, 0), g) * W.z + pow(max(RX, 0), g) * W.x + pow(max(RY, 0), g) * W.y;\n"
+			"float3 G = pow(max(GT, 0), g) * W.z + pow(max(GX, 0), g) * W.x + pow(max(GY, 0), g) * W.y;\n"
+			"float3 B = pow(max(BT, 0), g) * W.z + pow(max(BX, 0), g) * W.x + pow(max(BY, 0), g) * W.y;\n"
+			"float3 A = pow(max(AT, 0), g) * W.z + pow(max(AX, 0), g) * W.x + pow(max(AY, 0), g) * W.y;\n"
+			"float3 d = R * m.r + G * m.g + B * m.b + A * m.a;\n"
 			"float3 c = 2.0 * pow(max(Base, 0), g) * d;\n"
 			"return pow(saturate(c), 2.2);");
 		Colour->Inputs.Reset();
 		AddInput(Colour, TEXT("Base"), Base, OutRGB);
 		AddInput(Colour, TEXT("Mask"), Mask, OutRGBA);
-		for (int32 c = 0; c < 4; ++c)
+		AddInput(Colour, TEXT("W"), Weights, 0);
+		for (int32 p = 0; p < 3; ++p)
 		{
-			AddInput(Colour, Channels[c], Detail[c], OutRGB);
+			for (int32 c = 0; c < 4; ++c)
+			{
+				AddInput(Colour, FString(Channels[c]) + Planes[p], Detail[p][c], OutRGB);
+			}
 		}
 
+		// Normals: the top projection's bump is in the mesh's tangent space, as before; the sides'
+		// are built on the plane they're projected onto; all blended in world space.
 		auto* UseBump = Add<UMaterialExpressionScalarParameter>(Material, -1200, 1900);
 		UseBump->ParameterName = TEXT("UseDetailBump");
 		UseBump->DefaultValue = 1.0f;
-		auto* Normal = Add<UMaterialExpressionCustom>(Material, -900, 900);
-		Normal->OutputType = CMOT_Float3;
-		Normal->Description = TEXT("XrayTerrainNormal");
-		Normal->Code = TEXT(
-			"float4 m = Mask / max(dot(Mask, 1), 0.0001);\n"
-			"float3 n = (NR.agb * 2 - 1) * m.r + (NG.agb * 2 - 1) * m.g + (NB.agb * 2 - 1) * m.b + (NA.agb * 2 - 1) * m.a;\n"
-			"n = normalize(n + float3(0, 0, 0.0001));\n"
-			"return normalize(lerp(float3(0, 0, 1), n, UseBump));");
-		Normal->Inputs.Reset();
-		AddInput(Normal, TEXT("Mask"), Mask, OutRGBA);
-		AddInput(Normal, TEXT("NR"), DetailBump[0], OutRGBA);
-		AddInput(Normal, TEXT("NG"), DetailBump[1], OutRGBA);
-		AddInput(Normal, TEXT("NB"), DetailBump[2], OutRGBA);
-		AddInput(Normal, TEXT("NA"), DetailBump[3], OutRGBA);
-		AddInput(Normal, TEXT("UseBump"), UseBump, 0);
+		auto MaskedBump = [&](int32 p, int32 Y)
+		{
+			auto* N = Add<UMaterialExpressionCustom>(Material, -1100, Y);
+			N->OutputType = CMOT_Float3;
+			N->Description = *FString::Printf(TEXT("XrayTerrainBump%s"), Planes[p]);
+			N->Code = TEXT(
+				"float4 m = Mask / max(dot(Mask, 1), 0.0001);\n"
+				"float3 n = (NR.agb * 2 - 1) * m.r + (NG.agb * 2 - 1) * m.g + (NB.agb * 2 - 1) * m.b + (NA.agb * 2 - 1) * m.a;\n"
+				"n = normalize(n + float3(0, 0, 0.0001));\n"
+				"return normalize(lerp(float3(0, 0, 1), n, UseBump));");
+			N->Inputs.Reset();
+			AddInput(N, TEXT("Mask"), Mask, OutRGBA);
+			AddInput(N, TEXT("NR"), DetailBump[p][0], OutRGBA);
+			AddInput(N, TEXT("NG"), DetailBump[p][1], OutRGBA);
+			AddInput(N, TEXT("NB"), DetailBump[p][2], OutRGBA);
+			AddInput(N, TEXT("NA"), DetailBump[p][3], OutRGBA);
+			AddInput(N, TEXT("UseBump"), UseBump, 0);
+			return N;
+		};
+		auto* BumpTop = MaskedBump(0, 900);
+		auto* BumpX = MaskedBump(1, 1100);
+		auto* BumpY = MaskedBump(2, 1300);
+		auto* TopWorld = Add<UMaterialExpressionTransform>(Material, -800, 900);
+		TopWorld->TransformSourceType = TRANSFORMSOURCE_Tangent;
+		TopWorld->TransformType = TRANSFORM_World;
+		TopWorld->Input.Connect(0, BumpTop);
+		auto* Normal = AddCustom(Material, TEXT("XrayTerrainNormal"), CMOT_Float3,
+			TEXT("float3 n = normalize(N);\n"
+				 "float sx = n.x >= 0 ? 1 : -1, sy = n.y >= 0 ? 1 : -1;\n"
+				 "// side planes: u along the plane's tangent, v down (as their texture coordinates)\n"
+				 "float3 nx = n + float3(0, sx, 0) * X.x + float3(0, 0, -1) * X.y;\n"
+				 "float3 ny = n + float3(-sy, 0, 0) * Y.x + float3(0, 0, -1) * Y.y;\n"
+				 "return normalize(normalize(T) * W.z + normalize(nx) * W.x + normalize(ny) * W.y);"),
+			{{TEXT("N"), VertexNormal, 0}, {TEXT("T"), TopWorld, 0}, {TEXT("X"), BumpX, 0}, {TEXT("Y"), BumpY, 0}, {TEXT("W"), Weights, 0}}, -550, 1000);
+		Material->bTangentSpaceNormal = false;
 
 		auto* Rough = Add<UMaterialExpressionScalarParameter>(Material, -400, 400);
 		Rough->ParameterName = TEXT("RoughnessMatte");
@@ -550,10 +644,16 @@ namespace NoolithMaterialBuilder
 				 "float2 s = float2(sin(T * 1.9 + ph), sin(T * 1.3 + ph * 1.7)) * (0.035 * h * Sway);\n"
 				 "return float3(s, 0);"),
 			{{TEXT("WP"), World, 0}, {TEXT("OP"), Object, 0}, {TEXT("T"), Time, 0}, {TEXT("Sway"), Sway, 0}}, -600, 400);
-		auto* Rough = AddScalar(Material, TEXT("Roughness"), 0.85f, -400, 100);
-		auto* Spec = AddScalar(Material, TEXT("Specular"), 0.2f, -400, 200);
+		// X-Ray lights detail objects without any highlight (their normal points up, not along the
+		// blade, so a highlight turns whole fields white when looking towards the sun).
+		auto* Rough = AddScalar(Material, TEXT("Roughness"), 1.0f, -400, 100);
+		auto* Spec = AddScalar(Material, TEXT("Specular"), 0.0f, -400, 200);
+		// Lit like the ground it grows from on both sides (Unreal would flip the back face's normal).
+		auto* Sign = Add<UMaterialExpressionTwoSidedSign>(Material, -600, 0);
+		auto* Up = AddCustom(Material, TEXT("GrassNormal"), CMOT_Float3, TEXT("return float3(0, 0, S);"), {{TEXT("S"), Sign, 0}}, -400, 0);
 		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
 		Data->BaseColor.Connect(OutRGB, Base);
+		Data->Normal.Connect(0, Up);
 		Data->OpacityMask.Connect(OutA, Base);
 		Data->Roughness.Connect(0, Rough);
 		Data->Specular.Connect(0, Spec);
@@ -562,47 +662,141 @@ namespace NoolithMaterialBuilder
 	}
 
 	/**
-	 * M_NoolithWater: X-Ray's "effects\water" surfaces. Translucent with per-pixel lighting so the sky and
-	 * sun reflect off it, a slowly drifting texture and small moving ripples.
-	 * Parameters: Base, Opacity (0.6), Flow (0.01), Ripples (1).
+	 * M_NoolithWater: X-Ray's "effects\water" surfaces, as Unreal's single layer water: an opaque
+	 * surface that receives shadows (and so shows the shadows on the bottom through it), reflects the
+	 * sky and sun, and colours what's behind it by how much water the light passes through
+	 * (absorption and scattering per metre), so the shallows are clear and the deep water murky.
+	 * The surface is a sum of 8 wind waves of different lengths (12 m down to about 1.2 m) and
+	 * directions, each moving at the speed real water waves of that length move times WaveSpeed,
+ * broken into calmer and rougher patches that drift; nothing repeats.
+	 * The waves longer than GeometryWaves (m) really move the surface (world position offset; the
+	 * level rebuilds its water as a fine grid for this, noolith.WaterDetail), so shadows, reflections
+	 * and the shoreline follow them; the shorter ones only bend the light (normals). The bottom is
+	 * seen through it, bent by the waves (refraction), with its own shadows.
+	 * Like real water: reflects about 2% looking straight down and nearly everything at a grazing
+	 * angle (specular 0.255 = 0.02 at normal incidence, Fresnel), smooth (roughness 0.04).
+	 * Parameters: Base, WaterColour, Absorption, Scattering (1/m), Ripples (1), WaveSpeed (0.5),
+	 * SurfaceDisplacement (1: how much of the waves' height moves the surface), GeometryWaves (2 m),
+	 * Refraction (1.33), Roughness (0.04), Specular (0.255), Flow (unused, kept for older instances).
+	 * Level water is drawn by its own component that casts no shadow (ANoolithLevelActor).
 	 */
 	static void CreateWaterMaterial(UTexture2D* DefaultColor)
 	{
 		bool bCreated = false;
 		UMaterial* Material = BeginMaterial(TEXT("M_NoolithWater"), bCreated);
-		Material->BlendMode = BLEND_Translucent;
-		Material->TranslucencyLightingMode = TLM_SurfacePerPixelLighting;
+		Material->BlendMode = BLEND_Opaque;
+		Material->SetShadingModel(MSM_SingleLayerWater);
 		Material->bUsedWithStaticLighting = true;
 		Material->bUsedWithInstancedStaticMeshes = true;
-		auto* UV = Add<UMaterialExpressionTextureCoordinate>(Material, -1300, -200);
-		auto* Time = Add<UMaterialExpressionTime>(Material, -1300, -50);
-		auto* Flow = AddScalar(Material, TEXT("Flow"), 0.01f, -1300, 50);
-		auto* Drift = AddCustom(Material, TEXT("WaterDrift"), CMOT_Float2, TEXT("return UV + T * float2(Flow, Flow * 0.7);"),
-			{{TEXT("UV"), UV, 0}, {TEXT("T"), Time, 0}, {TEXT("Flow"), Flow, 0}}, -1050, -100);
-		auto* Base = AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -800, -200);
-		Base->Coordinates.Connect(0, Drift);
-		auto* World = Add<UMaterialExpressionWorldPosition>(Material, -1300, 300);
-		auto* Ripples = AddScalar(Material, TEXT("Ripples"), 1.0f, -1300, 400);
-		auto* Normal = AddCustom(Material, TEXT("WaterRipples"), CMOT_Float3,
-			TEXT("float2 p = WP.xy * 0.02;\n"
-				 "float a = 0.06 * Ripples;\n"
-				 "float3 n = float3(sin(p.x * 1.3 + T * 1.1) * a + sin(p.y * 2.1 + T * 1.7) * a * 0.6,\n"
-				 "                  cos(p.y * 1.1 + T * 0.9) * a + cos(p.x * 1.9 + T * 1.3) * a * 0.6, 1);\n"
-				 "return normalize(n);"),
-			{{TEXT("WP"), World, 0}, {TEXT("T"), Time, 0}, {TEXT("Ripples"), Ripples, 0}}, -800, 300);
-		auto* Opacity = AddScalar(Material, TEXT("Opacity"), 0.6f, -800, 550);
-		auto* Fresnel = Add<UMaterialExpressionFresnel>(Material, -800, 650);
-		auto* Alpha = AddCustom(Material, TEXT("WaterOpacity"), CMOT_Float1, TEXT("return saturate(Opacity * lerp(0.6, 1.0, A) + F * 0.35);"),
-			{{TEXT("Opacity"), Opacity, 0}, {TEXT("A"), Base, OutA}, {TEXT("F"), Fresnel, 0}}, -500, 600);
-		auto* Tint = AddCustom(Material, TEXT("WaterColour"), CMOT_Float3, TEXT("return C * 0.55;"), {{TEXT("C"), Base, OutRGB}}, -500, -200);
-		auto* Rough = AddScalar(Material, TEXT("Roughness"), 0.04f, -500, 100);
-		auto* Spec = AddScalar(Material, TEXT("Specular"), 1.0f, -500, 200);
+		Material->bTangentSpaceNormal = false; // the waves are computed in world space
+		AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -1000, -300); // set at runtime; unused
+		AddScalar(Material, TEXT("Flow"), 0.01f, -1500, -50);
+		auto* Time = Add<UMaterialExpressionTime>(Material, -1500, -150);
+		auto* World = Add<UMaterialExpressionWorldPosition>(Material, -1500, 150);
+		auto* Ripples = AddScalar(Material, TEXT("Ripples"), 1.0f, -1500, 250);
+		auto* Speed = AddScalar(Material, TEXT("WaveSpeed"), 0.5f, -1500, 300);
+		auto* PixelDepth = Add<UMaterialExpressionPixelDepth>(Material, -1500, 350);
+
+		auto* Normal = AddCustom(Material, TEXT("WaterWaves"), CMOT_Float3,
+			TEXT("float2 p = WP.xy * 0.01; // metres\n"
+				 "float t = T * S;\n"
+				 "// calmer and rougher patches drifting with the wind\n"
+				 "float patch = 0.6 + 0.4 * sin(dot(p, float2(0.031, 0.017)) * 6.2832 + t * 0.05) * sin(dot(p, float2(-0.013, 0.023)) * 6.2832 - t * 0.04);\n"
+				 "float2 g = 0;\n"
+				 "float len = 12.0;\n"
+				 "for (int i = 0; i < 8; i++)\n"
+				 "{\n"
+				 "    float ang = 0.35 + i * 2.39996; // golden angle: directions never line up\n"
+				 "    float2 d = normalize(float2(cos(ang), sin(ang)) + float2(0.9, 0.35)); // mostly along the wind\n"
+				 "    float k = 6.2832 / len;\n"
+				 "    float w = sqrt(9.81 * k);          // deep water: longer waves are faster\n"
+				 "    float a = 0.02 * len;              // height in proportion to length\n"
+				 "    g += d * (a * k * cos(dot(d, p) * k - w * t + i * 1.618));\n"
+				 "    len *= 0.72;\n"
+				 "}\n"
+				 "// far away the waves blur together into a calmer surface\n"
+				 "float fade = lerp(0.35, 1.0, saturate(1.0 - PD / 10000.0));\n"
+				 "g *= 0.35 * R * patch * fade;\n"
+				 "return normalize(float3(-g.x, -g.y, 1.0));"),
+			{{TEXT("WP"), World, 0}, {TEXT("T"), Time, 0}, {TEXT("S"), Speed, 0}, {TEXT("R"), Ripples, 0}, {TEXT("PD"), PixelDepth, 0}}, -1000, 150);
+
+		// The longer waves' height moves the surface itself (cm, up), fading out in the distance.
+		auto* CameraPos = Add<UMaterialExpressionCameraPositionWS>(Material, -1500, 450);
+		auto* Displacement = AddScalar(Material, TEXT("SurfaceDisplacement"), 1.0f, -1500, 550);
+		auto* GeometryWaves = AddScalar(Material, TEXT("GeometryWaves"), 2.0f, -1500, 600);
+		auto* Offset = AddCustom(Material, TEXT("WaterWaveOffset"), CMOT_Float3,
+			TEXT("float2 p = WP.xy * 0.01;\n"
+				 "float t = T * S;\n"
+				 "float patch = 0.6 + 0.4 * sin(dot(p, float2(0.031, 0.017)) * 6.2832 + t * 0.05) * sin(dot(p, float2(-0.013, 0.023)) * 6.2832 - t * 0.04);\n"
+				 "float h = 0;\n"
+				 "float len = 12.0;\n"
+				 "for (int i = 0; i < 8; i++)\n"
+				 "{\n"
+				 "    float ang = 0.35 + i * 2.39996;\n"
+				 "    float2 d = normalize(float2(cos(ang), sin(ang)) + float2(0.9, 0.35));\n"
+				 "    float k = 6.2832 / len;\n"
+				 "    float w = sqrt(9.81 * k);\n"
+				 "    float a = 0.02 * len;\n"
+				 "    if (len >= M) h += a * sin(dot(d, p) * k - w * t + i * 1.618);\n"
+				 "    len *= 0.72;\n"
+				 "}\n"
+				 "float fade = saturate(1.0 - length(WP - C) / 15000.0);\n"
+				 "return float3(0, 0, h * 0.35 * R * patch * fade * D * 100.0);"),
+			{{TEXT("WP"), World, 0}, {TEXT("T"), Time, 0}, {TEXT("S"), Speed, 0}, {TEXT("R"), Ripples, 0}, {TEXT("C"), CameraPos, 0},
+				{TEXT("D"), Displacement, 0}, {TEXT("M"), GeometryWaves, 0}}, -1000, 400);
+		Material->MaxWorldPositionOffsetDisplacement = 100.0f; // cm: the waves' bounds
+		auto* Refraction = AddScalar(Material, TEXT("Refraction"), 1.33f, -450, 400);
+
+		auto Vector = [&](const TCHAR* Name, const FLinearColor& Value, int32 Y)
+		{
+			auto* V = Add<UMaterialExpressionVectorParameter>(Material, -700, Y);
+			V->ParameterName = Name;
+			V->DefaultValue = Value;
+			return V;
+		};
+		auto* Colour = Vector(TEXT("WaterColour"), FLinearColor(0.015f, 0.035f, 0.03f), -200);
+		// Zaton's swampy rivers: red goes first, then blue; a greenish-brown murk.
+		// (clear enough to see the bottom a few metres down)
+		auto* Absorption = Vector(TEXT("Absorption"), FLinearColor(0.45f, 0.16f, 0.3f), 500);
+		auto* Scattering = Vector(TEXT("Scattering"), FLinearColor(0.02f, 0.03f, 0.025f), 600);
+		auto* PhaseG = AddScalar(Material, TEXT("PhaseG"), 0.2f, -700, 700);
+		auto* Behind = AddScalar(Material, TEXT("ColourScaleBehindWater"), 1.0f, -700, 800);
+		auto* SurfaceOpacity = AddScalar(Material, TEXT("SurfaceOpacity"), 0.0f, -450, 300);
+		auto* Rough = AddScalar(Material, TEXT("Roughness"), 0.04f, -450, 100);
+		auto* Spec = AddScalar(Material, TEXT("Specular"), 0.255f, -450, 200);
+		auto* Out = Add<UMaterialExpressionSingleLayerWaterMaterialOutput>(Material, -200, 600);
+		Out->ScatteringCoefficients.Connect(0, Scattering);
+		Out->AbsorptionCoefficients.Connect(0, Absorption);
+		Out->PhaseG.Connect(0, PhaseG);
+		Out->ColorScaleBehindWater.Connect(0, Behind);
+
 		UMaterialEditorOnlyData* Data = Material->GetEditorOnlyData();
-		Data->BaseColor.Connect(0, Tint);
+		Data->BaseColor.Connect(0, Colour);
 		Data->Normal.Connect(0, Normal);
 		Data->Roughness.Connect(0, Rough);
 		Data->Specular.Connect(0, Spec);
-		Data->Opacity.Connect(0, Alpha);
+		Data->Opacity.Connect(0, SurfaceOpacity);
+		Data->WorldPositionOffset.Connect(0, Offset);
+		Data->Refraction.Connect(0, Refraction);
+		FinishMaterial(Material, bCreated);
+	}
+
+	/**
+	 * M_NoolithHidden: draws nothing and casts no shadow (masked, nothing kept). Put on the water
+	 * sections of level cells, whose water is drawn by a separate component.
+	 */
+	static void CreateHiddenMaterial()
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(TEXT("M_NoolithHidden"), bCreated);
+		Material->BlendMode = BLEND_Masked;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->bUsedWithStaticLighting = true;
+		Material->bUsedWithInstancedStaticMeshes = true;
+		Material->bUsedWithNanite = true;
+		auto* Zero = Add<UMaterialExpressionConstant>(Material, -300, 0);
+		Zero->R = 0.0f;
+		Material->GetEditorOnlyData()->OpacityMask.Connect(0, Zero);
 		FinishMaterial(Material, bCreated);
 	}
 
@@ -670,6 +864,156 @@ namespace NoolithMaterialBuilder
 		FinishMaterial(Material, bCreated);
 	}
 
+	/**
+	 * M_NoolithGpuParticle (alpha blended) and M_NoolithGpuParticleAdd (additive): the sprites of the
+	 * particles simulated on the graphics card (Shaders/NoolithParticles.usf). The mesh is one quad
+	 * per particle slot (UNoolithParticleSubsystem::GetQuadMesh: corner in UV0.x, slot in UV0.y +
+	 * 1024 * UV1.x); the vertex shader reads the slot's render data (Data, 6 texels per slot: position
+	 * and alignment, colour, half sizes and rotation, axis T, frame UVs, axis R) and places the corner
+	 * as CParticleEffect::ParticleRenderStream / FillSprite does. Unlit, two-sided.
+	 * Parameters: Base, Data (the render target), SlotBase; on the additive one UseAlpha.
+	 */
+	static void CreateGpuParticleMaterial(UTexture2D* DefaultColor, UTexture2D* DefaultMask, bool bAdditive)
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(bAdditive ? TEXT("M_NoolithGpuParticleAdd") : TEXT("M_NoolithGpuParticle"), bCreated);
+		Material->BlendMode = bAdditive ? BLEND_Additive : BLEND_Translucent;
+		Material->SetShadingModel(MSM_Unlit);
+		Material->TwoSided = true;
+		Material->NumCustomizedUVs = 3;
+
+		auto* Data = Add<UMaterialExpressionTextureObjectParameter>(Material, -1800, -400);
+		Data->ParameterName = TEXT("Data");
+		Data->Texture = DefaultMask;
+		Data->SamplerType = SAMPLERTYPE_Masks;
+		auto* SlotBase = AddScalar(Material, TEXT("SlotBase"), 0.0f, -1800, -250);
+		auto* MeshUV0 = Add<UMaterialExpressionTextureCoordinate>(Material, -1800, -150);
+		MeshUV0->CoordinateIndex = 0;
+		auto* MeshUV1 = Add<UMaterialExpressionTextureCoordinate>(Material, -1800, -50);
+		MeshUV1->CoordinateIndex = 1;
+		auto* WorldPos = Add<UMaterialExpressionWorldPosition>(Material, -1800, 50);
+		WorldPos->WorldPositionShaderOffset = WPT_ExcludeAllShaderOffsets;
+		// The camera's axes in the world: view space x right, y up, z forward.
+		auto CameraAxis = [&](float X, float Y, float Z, int32 PosY) {
+			auto* V = Add<UMaterialExpressionConstant3Vector>(Material, -2100, PosY);
+			V->Constant = FLinearColor(X, Y, Z);
+			auto* T = Add<UMaterialExpressionTransform>(Material, -1800, PosY);
+			T->TransformSourceType = TRANSFORMSOURCE_View;
+			T->TransformType = TRANSFORM_World;
+			T->Input.Connect(0, V);
+			return T;
+		};
+		auto* CamRight = CameraAxis(1, 0, 0, 150);
+		auto* CamUp = CameraAxis(0, 1, 0, 250);
+		auto* CamFwd = CameraAxis(0, 0, 1, 350);
+
+		// The slot (Idx: its first texel) and the corner of this vertex.
+		static const TCHAR* Slot =
+			TEXT("uint Quad = (uint)(UV1.x + 0.5) * 1024u + (uint)(UV0.y + 0.5);\n")
+			TEXT("uint Corner = (uint)(UV0.x + 0.5);\n")
+			TEXT("uint Idx = ((uint)(SlotBase + 0.5) + Quad) * 6u;\n");
+		const FString SpriteCode = FString(Slot) + TEXT(
+			"float4 P = Data.Load(int3(Idx % 4096u, Idx / 4096u, 0));\n"
+			"if (P.w < -0.5) return float3(0, 0, 0); // no particle: every corner to one point\n"
+			"float4 S = Data.Load(int3((Idx + 2u) % 4096u, (Idx + 2u) / 4096u, 0)); // half sizes (cm), sin, cos\n"
+			"float3 Tv = CamUp, Rv = CamRight; // facing the camera\n"
+			"if (P.w > 0.5)\n"
+			"{\n"
+			"    Tv = Data.Load(int3((Idx + 3u) % 4096u, (Idx + 3u) / 4096u, 0)).xyz;\n"
+			"    if (P.w < 1.5) { Rv = cross(Tv, CamFwd); float L = dot(Rv, Rv); if (L > 1.175494351e-38) Rv *= rsqrt(L); } // along its path\n"
+			"    else Rv = Data.Load(int3((Idx + 5u) % 4096u, (Idx + 5u) / 4096u, 0)).xyz; // fixed axes\n"
+			"}\n"
+			"float3 Vr = (Tv * S.z + Rv * S.w) * S.x;\n"
+			"float3 Vt = (Tv * S.w - Rv * S.z) * S.y;\n"
+			"float3 A = Vt - Vr, B = Vt + Vr;\n"
+			"float3 O = Corner == 0u ? -B : Corner == 1u ? A : Corner == 2u ? -A : B;\n"
+			"return P.xyz + O; // where the corner goes (world, cm)\n");
+		const FString UVCode = FString(Slot) + TEXT(
+			"float4 R = Data.Load(int3((Idx + 4u) % 4096u, (Idx + 4u) / 4096u, 0)); // lt, rb\n"
+			"return Corner == 0u ? float2(R.x, R.w) : Corner == 1u ? float2(R.x, R.y) : Corner == 2u ? float2(R.z, R.w) : float2(R.z, R.y);\n");
+		// The game's colours are in gamma space: into linear for Unreal.
+		const FString RGCode = FString(Slot) + TEXT(
+			"float4 C = Data.Load(int3((Idx + 1u) % 4096u, (Idx + 1u) / 4096u, 0));\n"
+			"return pow(saturate(C.xy), 2.2);\n");
+		const FString BACode = FString(Slot) + TEXT(
+			"float4 C = Data.Load(int3((Idx + 1u) % 4096u, (Idx + 1u) / 4096u, 0));\n"
+			"return float2(pow(saturate(C.z), 2.2), saturate(C.w));\n");
+		auto* Sprite = AddCustom(Material, TEXT("XraySprite"), CMOT_Float3, *SpriteCode,
+			{{TEXT("Data"), Data, 0}, {TEXT("SlotBase"), SlotBase, 0}, {TEXT("UV0"), MeshUV0, 0}, {TEXT("UV1"), MeshUV1, 0},
+				{TEXT("CamRight"), CamRight, 0}, {TEXT("CamUp"), CamUp, 0}, {TEXT("CamFwd"), CamFwd, 0}},
+			-1400, -200);
+		// the offset from where the vertex is (the large world position stays out of the custom code)
+		auto* Offset = Add<UMaterialExpressionSubtract>(Material, -1100, -300);
+		Offset->A.Connect(0, Sprite);
+		Offset->B.Connect(0, WorldPos);
+		auto* SpriteUV = AddCustom(Material, TEXT("XraySpriteUV"), CMOT_Float2, *UVCode,
+			{{TEXT("Data"), Data, 0}, {TEXT("SlotBase"), SlotBase, 0}, {TEXT("UV0"), MeshUV0, 0}, {TEXT("UV1"), MeshUV1, 0}}, -1400, 50);
+		auto* SpriteRG = AddCustom(Material, TEXT("XraySpriteColourRG"), CMOT_Float2, *RGCode,
+			{{TEXT("Data"), Data, 0}, {TEXT("SlotBase"), SlotBase, 0}, {TEXT("UV0"), MeshUV0, 0}, {TEXT("UV1"), MeshUV1, 0}}, -1400, 200);
+		auto* SpriteBA = AddCustom(Material, TEXT("XraySpriteColourBA"), CMOT_Float2, *BACode,
+			{{TEXT("Data"), Data, 0}, {TEXT("SlotBase"), SlotBase, 0}, {TEXT("UV0"), MeshUV0, 0}, {TEXT("UV1"), MeshUV1, 0}}, -1400, 350);
+
+		// Pixels: the texture at the sprite's UVs times its colour.
+		auto* TexUV = Add<UMaterialExpressionTextureCoordinate>(Material, -1000, -200);
+		TexUV->CoordinateIndex = 0;
+		auto* ColourRG = Add<UMaterialExpressionTextureCoordinate>(Material, -1000, 0);
+		ColourRG->CoordinateIndex = 1;
+		auto* ColourBA = Add<UMaterialExpressionTextureCoordinate>(Material, -1000, 100);
+		ColourBA->CoordinateIndex = 2;
+		auto* Base = AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -800, -250);
+		Base->Coordinates.Connect(0, TexUV);
+		UMaterialEditorOnlyData* EditorData = Material->GetEditorOnlyData();
+		if (bAdditive)
+		{
+			auto* UseAlpha = AddScalar(Material, TEXT("UseAlpha"), 0.0f, -800, 250);
+			auto* Colour = AddCustom(Material, TEXT("GpuParticleAdd"), CMOT_Float3,
+				TEXT("return T.rgb * float3(RG.x, RG.y, BA.x) * lerp(1.0, T.a * BA.y, UseAlpha);"),
+				{{TEXT("T"), Base, 5}, {TEXT("RG"), ColourRG, 0}, {TEXT("BA"), ColourBA, 0}, {TEXT("UseAlpha"), UseAlpha, 0}}, -450, 0);
+			EditorData->EmissiveColor.Connect(0, Colour);
+		}
+		else
+		{
+			auto* Colour = AddCustom(Material, TEXT("GpuParticleColour"), CMOT_Float3, TEXT("return T.rgb * float3(RG.x, RG.y, BA.x);"),
+				{{TEXT("T"), Base, 5}, {TEXT("RG"), ColourRG, 0}, {TEXT("BA"), ColourBA, 0}}, -450, -50);
+			auto* Alpha = AddCustom(Material, TEXT("GpuParticleAlpha"), CMOT_Float1, TEXT("return saturate(T.a * BA.y);"),
+				{{TEXT("T"), Base, 5}, {TEXT("BA"), ColourBA, 0}}, -450, 100);
+			EditorData->EmissiveColor.Connect(0, Colour);
+			EditorData->Opacity.Connect(0, Alpha);
+		}
+		EditorData->WorldPositionOffset.Connect(0, Offset);
+		EditorData->CustomizedUVs[0].Connect(0, SpriteUV);
+		EditorData->CustomizedUVs[1].Connect(0, SpriteRG);
+		EditorData->CustomizedUVs[2].Connect(0, SpriteBA);
+		FinishMaterial(Material, bCreated);
+	}
+
+	/**
+	 * M_NoolithTorchLight: the light function of the player's torch. X-Ray R2 projects the torch's
+	 * spot_texture across the cone (tan(cone / 2) at the texture's edge) and multiplies the light by
+	 * its colour as stored (no sRGB decoding). The light function's space has X along the beam.
+	 * Parameters: Spot (texture), TanHalfAngle.
+	 */
+	static void CreateTorchLightFunction(UTexture2D* DefaultColor)
+	{
+		bool bCreated = false;
+		UMaterial* Material = BeginMaterial(TEXT("M_NoolithTorchLight"), bCreated);
+		Material->MaterialDomain = MD_LightFunction;
+		auto* Light = Add<UMaterialExpressionLightVector>(Material, -900, 0);
+		auto* TanHalf = AddScalar(Material, TEXT("TanHalfAngle"), 0.767f, -900, 100);
+		auto* UV = AddCustom(Material, TEXT("TorchProjection"), CMOT_Float2,
+			TEXT("float x = max(L.x, 1e-4);\n"
+				 "return 0.5 + 0.5 * float2(L.y, -L.z) / (x * max(T, 1e-3));"),
+			{{TEXT("L"), Light, 0}, {TEXT("T"), TanHalf, 0}}, -650, 0);
+		auto* Spot = AddTexture(Material, TEXT("Spot"), DefaultColor, SAMPLERTYPE_Color, -400, 0);
+		Spot->Coordinates.Connect(0, UV);
+		auto* Colour = AddCustom(Material, TEXT("TorchColour"), CMOT_Float3,
+			TEXT("if (any(UV < 0.0) || any(UV > 1.0)) return 0;\n"
+				 "return pow(saturate(C), 1.0 / 2.2); // the texture's stored values, as X-Ray uses them"),
+			{{TEXT("C"), Spot, OutRGB}, {TEXT("UV"), UV, 0}}, -150, 0);
+		Material->GetEditorOnlyData()->EmissiveColor.Connect(0, Colour);
+		FinishMaterial(Material, bCreated);
+	}
+
 	static void CreateAll()
 	{
 		UTexture2D* DefaultColor = CreateDefaultTexture(TEXT("T_NoolithDefaultColor"), FColor(128, 128, 128, 255), true);
@@ -681,9 +1025,14 @@ namespace NoolithMaterialBuilder
 		CreateTerrainMaterial(DefaultColor, DefaultMask);
 		CreateGrassMaterial(DefaultColor);
 		CreateWaterMaterial(DefaultColor);
+		CreateHiddenMaterial();
 		CreateGlassMaterial(DefaultColor);
 		CreateParticleMaterial(DefaultColor, false);
 		CreateParticleMaterial(DefaultColor, true);
+		CreateGpuParticleMaterial(DefaultColor, DefaultMask, false);
+		CreateGpuParticleMaterial(DefaultColor, DefaultMask, true);
+		CreateTorchLightFunction(DefaultColor);
+		FFileHelper::SaveStringToFile(FString::FromInt(NoolithBaseMaterials::Version), *NoolithBaseMaterials::VersionFile());
 		UE_LOG(LogNoolith, Display, TEXT("Noolith base materials created in /Game/Noolith. Commit Content/Noolith."));
 	}
 }

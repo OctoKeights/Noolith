@@ -8,8 +8,8 @@
 
 namespace
 {
-	const TCHAR* Section = TEXT("Noolith");
-	bool bLoaded = false;
+	const TCHAR* SettingsSection = TEXT("Noolith");
+	bool bSettingsLoaded = false;
 }
 
 const TArray<FNoolithSetting>& FNoolithSettings::All()
@@ -77,11 +77,11 @@ void FNoolithSettings::Set(const FNoolithSetting& Setting, float Value)
 
 void FNoolithSettings::Load(bool bForce)
 {
-	if ((bLoaded && !bForce) || !GConfig)
+	if ((bSettingsLoaded && !bForce) || !GConfig)
 	{
 		return;
 	}
-	bLoaded = true;
+	bSettingsLoaded = true;
 	for (const FNoolithSetting& Setting : All())
 	{
 		if (Setting.ConsoleVariable.IsEmpty())
@@ -89,7 +89,7 @@ void FNoolithSettings::Load(bool bForce)
 			continue; // Unreal loads its own quality settings
 		}
 		FString Value;
-		if (GConfig->GetString(Section, *Setting.ConsoleVariable, Value, GGameUserSettingsIni) && !Value.IsEmpty())
+		if (GConfig->GetString(SettingsSection, *Setting.ConsoleVariable, Value, GGameUserSettingsIni) && !Value.IsEmpty())
 		{
 			Set(Setting, FCString::Atof(*Value));
 		}
@@ -106,7 +106,7 @@ void FNoolithSettings::Save()
 	{
 		if (!Setting.ConsoleVariable.IsEmpty())
 		{
-			GConfig->SetString(Section, *Setting.ConsoleVariable, *FString::SanitizeFloat(Get(Setting)), GGameUserSettingsIni);
+			GConfig->SetString(SettingsSection, *Setting.ConsoleVariable, *FString::SanitizeFloat(Get(Setting)), GGameUserSettingsIni);
 		}
 	}
 	GConfig->Flush(false, GGameUserSettingsIni);

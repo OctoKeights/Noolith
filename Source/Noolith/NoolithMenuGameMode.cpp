@@ -243,9 +243,9 @@ namespace
 							return FReply::Handled();
 						})
 						[
-							SNew(STextBlock).Font(Font(12)).Text_Lambda([Manifest]()
+							SNew(STextBlock).Font(Font(12)).Text_Lambda([GameDir]()
 							{
-								return FText::FromString(IFileManager::Get().FileExists(*Manifest) ? TEXT("Convert again") : TEXT("Convert"));
+								return FText::FromString(NoolithGetDataState(GameDir) != ENoolithDataState::Missing ? TEXT("Convert again") : TEXT("Convert"));
 							})
 						]
 					]
