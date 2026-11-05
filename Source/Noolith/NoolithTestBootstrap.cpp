@@ -62,8 +62,9 @@ void ANoolithTestBootstrap::Start()
 		Run(TEXT("noolith.Game ") + Game);
 	}
 
+	// A level: noolith.LoadLevel converts the game first if its data is missing or out of date.
 	// manifest.json is written last by the converter, so it marks a finished conversion.
-	if (IFileManager::Get().FileExists(*ManifestPath()))
+	if (!Level.IsEmpty() || IFileManager::Get().FileExists(*ManifestPath()))
 	{
 		BuildScene();
 		return;

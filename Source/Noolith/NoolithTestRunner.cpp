@@ -23,6 +23,7 @@
 #include "NoolithConversion.h"
 #include "NoolithImportedAssets.h"
 #include "NoolithMeshInfo.h"
+#include "NoolithNaniteImport.h"
 #include "NoolithProgress.h"
 #include "NoolithTestBootstrap.h"
 
@@ -179,37 +180,10 @@ namespace NoolithTestRunner
 		return Games;
 	}
 
-	/**
-	 * The level was imported by the current importer: the first cell has its materials stored on
-	 * the asset and the first collision cell exists (the import writes everything in one go).
-	 */
+	/** Every mesh of the level imported by a current importer (NoolithNaniteImport). */
 	static bool IsImported(const FString& Game, const FString& Level)
 	{
-		FString JsonText;
-		TSharedPtr<FJsonObject> Json;
-		const FString File = FPaths::Combine(GameDataDir(Game), TEXT("levels"), Level, TEXT("level.json"));
-		if (!FFileHelper::LoadFileToString(JsonText, *File) || !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(JsonText), Json) || !Json.IsValid())
-		{
-			return false;
-		}
-		const TArray<TSharedPtr<FJsonValue>>& Cells = Json->GetArrayField(TEXT("cells"));
-		if (Cells.Num() == 0)
-		{
-			return false;
-		}
-		const FString CellPackage = NoolithImportedAssets::LevelMeshPackage(Game, Level, Cells[0]->AsObject()->GetStringField(TEXT("mesh")));
-		if (!FPackageName::DoesPackageExist(CellPackage))
-		{
-			return false;
-		}
-		UStaticMesh* Cell = LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(CellPackage));
-		if (!Cell || !Cell->GetAssetUserData<UNoolithMeshInfo>())
-		{
-			return false;
-		}
-		const TArray<TSharedPtr<FJsonValue>>& Collision = Json->GetArrayField(TEXT("collision"));
-		return Collision.Num() == 0 ||
-			FPackageName::DoesPackageExist(NoolithImportedAssets::LevelMeshPackage(Game, Level, Collision[0]->AsString()));
+		return NoolithNaniteImport::IsUpToDate(Game, Level);
 	}
 
 	static bool BaseMaterialsUpToDate()
@@ -379,7 +353,7 @@ namespace NoolithTestRunner
 					++R->Imports;
 					Imports.Add({FString::Printf(TEXT("Nanite import %s %s"), *Game, *Level),
 						[R, Game, Level]() { return R->Converted.Contains(Game) || R->bReimport || !IsImported(Game, Level); },
-						[Game, Level]() { Exec(FString::Printf(TEXT("noolith.ImportNanite %s %s"), *Level, *Game)); },
+						[R, Game, Level]() { NoolithNaniteImport::StartImport(Game, Level, R->Converted.Contains(Game) || R->bReimport); },
 						[]() { return !FNoolithProgress::IsAnyRunning(); },
 						Always});
 				}

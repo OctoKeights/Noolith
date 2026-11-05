@@ -126,8 +126,8 @@ Long tasks (conversion, loading a level, `noolith.TestTextures`) show a progress
 
 Runtime-built level meshes can't use Nanite (only the editor can build Nanite data). To compare:
 
-1. Without Play, run `noolith.ImportNanite zaton`. It imports Zaton's meshes as Nanite assets in `Content/Converted` (git-ignored, never shipped). Run `noolith.CreateBaseMaterials` again first so the base materials allow Nanite.
-2. Play and load Zaton as usual: the level uses the imported meshes (the summary line says how many).
+1. Play and load a level as usual. In the editor, loading a level imports its meshes as Nanite assets in `Content/Converted` (git-ignored, never shipped) when they're missing or were imported by an older version, with progress on screen, then loads it. This happens once per level (and again only for the meshes an update changes). `noolith.ImportNanite <level> [game] [all]` does the same by hand.
+2. The level uses the imported meshes (the summary line says how many).
 3. To compare, set `noolith.LevelNanite 0` and load again (Play again, or `noolith.LoadLevel zaton` in a fresh Play). Useful: `stat fps`, `stat unit`, `stat gpu`.
 
 ### By hand

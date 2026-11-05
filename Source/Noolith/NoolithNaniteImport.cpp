@@ -2,7 +2,9 @@
 // compare against the runtime-built level (frame rate, shadows, Lumen).
 //
 // Editor console (no Play needed):
-//   noolith.ImportNanite <level> [game]     e.g. noolith.ImportNanite zaton
+//   noolith.ImportNanite <level> [game] [all]     e.g. noolith.ImportNanite zaton
+// noolith.LoadLevel runs it by itself when a level isn't imported or was imported by an older
+// version; only the meshes that are missing or out of date are imported again ('all': every mesh).
 //
 // Writes /Game/Converted/<game>/levels/<level>/*.uasset (Content/Converted, git-ignored: made from
 // the player's game data, never committed or shipped). noolith.LoadLevel then uses these meshes
@@ -14,6 +16,7 @@
 
 #if WITH_EDITOR
 
+#include "NoolithNaniteImport.h"
 #include "Noolith.h"
 #include "NoolithImportedAssets.h"
 #include "NoolithMeshInfo.h"
@@ -200,71 +203,136 @@ namespace NoolithNaniteImport
 		return true;
 	}
 
-	static void Import(const TArray<FString>& Args)
+	/** The level's mesh files: (file, is a collision cell). False if there's no converted level. */
+	static bool LevelFiles(const FString& Game, const FString& Level, TArray<TPair<FString, bool>>& Out)
 	{
-		if (Args.Num() == 0)
-		{
-			UE_LOG(LogNoolith, Warning, TEXT("Usage: noolith.ImportNanite <level> [game], e.g. noolith.ImportNanite zaton"));
-			return;
-		}
-		if (GEditor && GEditor->PlayWorld)
-		{
-			UE_LOG(LogNoolith, Warning, TEXT("noolith.ImportNanite: stop Play first."));
-			return;
-		}
-
-		const FString Level = Args[0].ToLower();
-		const FString Game = Args.Num() > 1 ? Args[1].ToLower() : ConsoleString(TEXT("noolith.Game")).ToLower();
 		const FString LevelDir = FPaths::Combine(GameDataDir(Game), TEXT("levels"), Level);
-
 		FString JsonText;
 		TSharedPtr<FJsonObject> Json;
 		if (!FFileHelper::LoadFileToString(JsonText, *FPaths::Combine(LevelDir, TEXT("level.json"))) ||
 			!FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(JsonText), Json) || !Json.IsValid())
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("noolith.ImportNanite: %s/level.json not found or invalid. Convert %s first (noolith.Convert %s)."), *LevelDir, *Game, *Game);
-			return;
+			return false;
+		}
+		const TArray<TSharedPtr<FJsonValue>>* Cells = nullptr;
+		const TArray<TSharedPtr<FJsonValue>>* Trees = nullptr;
+		const TArray<TSharedPtr<FJsonValue>>* Collision = nullptr;
+		for (const TArray<TSharedPtr<FJsonValue>>* List : {Json->TryGetArrayField(TEXT("cells"), Cells) ? Cells : nullptr,
+			Json->TryGetArrayField(TEXT("trees"), Trees) ? Trees : nullptr})
+		{
+			for (int32 i = 0; List && i < List->Num(); ++i)
+			{
+				const TSharedPtr<FJsonObject>* Object = nullptr;
+				FString Mesh;
+				if ((*List)[i]->TryGetObject(Object) && (*Object)->TryGetStringField(TEXT("mesh"), Mesh))
+				{
+					Out.Emplace(Mesh, false);
+				}
+			}
+		}
+		if (Json->TryGetArrayField(TEXT("collision"), Collision))
+		{
+			for (const TSharedPtr<FJsonValue>& Value : *Collision)
+			{
+				Out.Emplace(Value->AsString(), true);
+			}
+		}
+		return true;
+	}
+
+	/** The mesh's asset exists and was imported by an importer still current for its kind. */
+	static bool IsMeshCurrent(const FString& Game, const FString& Level, const FString& File, bool bCollision)
+	{
+		const FString PackageName = NoolithImportedAssets::LevelMeshPackage(Game, Level, File);
+		if (!FPackageName::DoesPackageExist(PackageName))
+		{
+			return false;
+		}
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *NoolithImportedAssets::ObjectPath(PackageName), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		const UNoolithMeshInfo* Info = Mesh ? Mesh->GetAssetUserData<UNoolithMeshInfo>() : nullptr;
+		return Info && Info->ImportVersion >= UNoolithMeshInfo::RequiredVersion(bCollision);
+	}
+
+	bool IsUpToDate(const FString& Game, const FString& Level)
+	{
+		TArray<TPair<FString, bool>> Files;
+		if (!LevelFiles(Game, Level, Files) || Files.Num() == 0)
+		{
+			return false;
+		}
+		for (const TPair<FString, bool>& File : Files)
+		{
+			if (!IsMeshCurrent(Game, Level, File.Key, File.Value))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool StartImport(const FString& Game, const FString& Level, bool bAll)
+	{
+		const FString LevelDir = FPaths::Combine(GameDataDir(Game), TEXT("levels"), Level);
+		TArray<TPair<FString, bool>> Files;
+		if (!LevelFiles(Game, Level, Files))
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s/level.json not found or invalid. Convert %s first (noolith.Convert %s)."), *LevelDir, *Game, *Game);
+			return false;
 		}
 
 		TSharedRef<FCounts> Counts = MakeShared<FCounts>();
 		TArray<FNoolithWorkItem> Work;
-		auto AddWork = [&](const TCHAR* Stage, const FString& File, bool bCollision)
+		for (const TPair<FString, bool>& File : Files)
 		{
-			Work.Add({Stage, [Game, Level, LevelDir, File, bCollision, Counts]()
+			if (!bAll && IsMeshCurrent(Game, Level, File.Key, File.Value))
+			{
+				continue;
+			}
+			const FString Name = File.Key;
+			const bool bCollision = File.Value;
+			Work.Add({bCollision ? TEXT("collision") : TEXT("geometry"), [Game, Level, LevelDir, Name, bCollision, Counts]()
 			{
 				FString Error;
-				if (!ImportMesh(Game, Level, LevelDir, File, bCollision, *Counts, Error))
+				if (!ImportMesh(Game, Level, LevelDir, Name, bCollision, *Counts, Error))
 				{
 					++Counts->Failed;
-					UE_LOG(LogNoolith, Warning, TEXT("  %s: %s"), *File, *Error);
+					UE_LOG(LogNoolith, Warning, TEXT("  %s: %s"), *Name, *Error);
 				}
 			}});
-		};
-		for (const TSharedPtr<FJsonValue>& Value : Json->GetArrayField(TEXT("cells")))
-		{
-			AddWork(TEXT("geometry"), Value->AsObject()->GetStringField(TEXT("mesh")), false);
 		}
-		for (const TSharedPtr<FJsonValue>& Value : Json->GetArrayField(TEXT("trees")))
+		if (Work.Num() == 0)
 		{
-			AddWork(TEXT("trees"), Value->AsObject()->GetStringField(TEXT("mesh")), false);
-		}
-		for (const TSharedPtr<FJsonValue>& Value : Json->GetArrayField(TEXT("collision")))
-		{
-			AddWork(TEXT("collision"), Value->AsString(), true);
+			return true;
 		}
 
 		// One mesh per frame: Nanite and distance field builds take a while each.
-		FNoolithProgress::RunOnGameThread(FString::Printf(TEXT("Importing %s (%s) with Nanite"), *Level, *Game), MoveTemp(Work), [Counts, Level]()
+		const bool bWhole = Work.Num() == Files.Num();
+		FNoolithProgress::RunOnGameThread(FString::Printf(TEXT("%s %s (%s) with Nanite"), bWhole ? TEXT("Importing") : TEXT("Updating"), *Level, *Game), MoveTemp(Work),
+			[Counts]()
 		{
-			return FString::Printf(TEXT("%d meshes with Nanite, %d without (translucent), %d collision cells, %d failed, %lld triangles. Play and noolith.LoadLevel %s to use them; noolith.LevelNanite 0 to compare."),
-				Counts->Nanite, Counts->NoNanite, Counts->Collision, Counts->Failed, Counts->Triangles, *Level);
+			return FString::Printf(TEXT("%d meshes with Nanite, %d without (translucent), %d collision cells, %d failed, %lld triangles."),
+				Counts->Nanite, Counts->NoNanite, Counts->Collision, Counts->Failed, Counts->Triangles);
 		}, nullptr, 0.0);
+		return true;
+	}
+
+	static void Import(const TArray<FString>& Args)
+	{
+		if (Args.Num() == 0)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("Usage: noolith.ImportNanite <level> [game] [all], e.g. noolith.ImportNanite zaton"));
+			return;
+		}
+		const FString Level = Args[0].ToLower();
+		const FString Game = Args.Num() > 1 && !Args[1].Equals(TEXT("all"), ESearchCase::IgnoreCase) ? Args[1].ToLower() : ConsoleString(TEXT("noolith.Game")).ToLower();
+		const bool bAll = Args.Num() > 1 && Args.Last().Equals(TEXT("all"), ESearchCase::IgnoreCase);
+		StartImport(Game, Level, bAll);
 	}
 }
 
 static FAutoConsoleCommand GNoolithImportNanite(
 	TEXT("noolith.ImportNanite"),
-	TEXT("Editor only: noolith.ImportNanite <level> [game] - import a converted level's meshes as Nanite assets in /Game/Converted, used by noolith.LoadLevel."),
+	TEXT("Editor only: noolith.ImportNanite <level> [game] [all] - import a converted level's missing or out-of-date meshes (all: every one) as Nanite assets in /Game/Converted. noolith.LoadLevel does this by itself."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&NoolithNaniteImport::Import));
 
 #endif // WITH_EDITOR

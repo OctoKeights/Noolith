@@ -7,10 +7,12 @@
 #include "NoolithDebugHUD.h"
 #include "NoolithLevelActor.h"
 #include "NoolithMeshLoader.h"
+#include "NoolithNaniteImport.h"
 #include "NoolithProgress.h"
 #include "NoolithTextureLoader.h"
 
 #include "Components/StaticMeshComponent.h"
+#include "Containers/Ticker.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
@@ -777,7 +779,87 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 			return;
 		}
 
-		// Replace the current level (its lamps go with it); switch game if asked.
+		// Converted data missing or made by an older converter: convert the game again first (in the
+		// background, progress on screen), then load the level.
+		const FString GameDir = FPaths::Combine(FPaths::GetPath(Assets->GetGameDataDir()), Game);
+		if (NoolithGetDataState(GameDir) != ENoolithDataState::Current)
+		{
+			if (!NoolithIsConverting())
+			{
+				GEngine->Exec(World, *(TEXT("noolith.Convert ") + Game));
+			}
+			if (!NoolithIsConverting())
+			{
+				UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s couldn't be converted (noolith.DetectGames lists the installed games)."), *Game);
+				return;
+			}
+			const TWeakObjectPtr<UWorld> WeakWorld(World);
+			const FString Command = FString::Printf(TEXT("noolith.LoadLevel %s %s"), *Game, *LevelName);
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Command, GameDir](float) -> bool
+			{
+				if (NoolithIsConverting())
+				{
+					return true; // keep waiting
+				}
+				UWorld* Played = WeakWorld.Get();
+				if (Played && NoolithGetDataState(GameDir) == ENoolithDataState::Current)
+				{
+					if (UNoolithAssetSubsystem* Subsystem = UNoolithAssetSubsystem::Get(Played))
+					{
+						Subsystem->ClearCache(); // textures and meshes changed
+					}
+					GEngine->Exec(Played, *Command);
+				}
+				return false;
+			}), 0.5f);
+			return;
+		}
+
+#if WITH_EDITOR
+		// In the editor, levels are drawn from Nanite assets (noolith.LevelNanite): import what's
+		// missing or out of date first (in the background, progress on screen), then load. Tried
+		// once per level and session, so a failing import still lets the level load (runtime meshes).
+		IConsoleVariable* NaniteVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LevelNanite"));
+		static TSet<FString> ImportTried;
+		const FString ImportKey = Game + TEXT("/") + LevelName;
+		if (GIsEditor && (!NaniteVar || NaniteVar->GetInt() != 0) && !ImportTried.Contains(ImportKey))
+		{
+			if (FNoolithProgress::IsAnyRunning() || !NoolithNaniteImport::IsUpToDate(Game, LevelName))
+			{
+				const bool bWaitOnly = FNoolithProgress::IsAnyRunning(); // something else first (another import)
+				if (!bWaitOnly)
+				{
+					ImportTried.Add(ImportKey);
+					UE_LOG(LogNoolith, Display, TEXT("Noolith: preparing %s (%s) with Nanite before loading it; this happens once."), *LevelName, *Game);
+				}
+				if (bWaitOnly || NoolithNaniteImport::StartImport(Game, LevelName, false))
+				{
+					const TWeakObjectPtr<UWorld> WeakWorld(World);
+					const FString Command = FString::Printf(TEXT("noolith.LoadLevel %s %s"), *Game, *LevelName);
+					FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Command](float) -> bool
+					{
+						if (FNoolithProgress::IsAnyRunning())
+						{
+							return true; // keep waiting
+						}
+						if (UWorld* Played = WeakWorld.Get())
+						{
+							GEngine->Exec(Played, *Command);
+						}
+						return false;
+					}), 0.5f);
+					return;
+				}
+			}
+		}
+#endif
+
+		// Replace the current level (its lamps go with it); switch game if asked. The player is held
+		// out of the world until the new one is built under it.
+		if (ANoolithCharacter* Player = ANoolithCharacter::GetLocal(World))
+		{
+			Player->WaitForLevel();
+		}
 		for (TActorIterator<ANoolithLevelActor> It(World); It; ++It)
 		{
 			It->Destroy();
