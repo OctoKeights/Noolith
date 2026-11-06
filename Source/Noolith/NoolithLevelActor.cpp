@@ -10,6 +10,10 @@
 #include "NoolithSurfaces.h"
 #include "NoolithGrass.h"
 #include "NoolithParticles.h"
+#include "NoolithSkeletal.h"
+#include "NoolithPopulation.h"
+#include "NoolithPhysics.h"
+#include "NoolithServerEntities.h"
 
 #include "NoolithData/LevelSpawn.h"
 #include "NoolithData/GameMaterials.h"
@@ -58,6 +62,12 @@ static TAutoConsoleVariable<int32> CVarNoolithLevelCollision(
 	TEXT("noolith.LevelCollision"),
 	1,
 	TEXT("Build collision from level.cform (0 = off, 1 = on). Applies to levels loaded afterwards."));
+
+static TAutoConsoleVariable<int32> CVarNoolithLevelPeople(
+	TEXT("noolith.LevelPeople"),
+	1,
+	TEXT("Place the level's people and monsters where the game starts them (Call of Pripyat's simulation start positions, ")
+	TEXT("the creatures in Shadow of Chernobyl's and Clear Sky's all.spawn), standing in their idle. Applies to levels loaded afterwards."));
 
 static TAutoConsoleVariable<int32> CVarNoolithLevelProps(
 	TEXT("noolith.LevelProps"),
@@ -161,9 +171,22 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 		{
 			Work.Add({TEXT("props"), [this, Group = MoveTemp(Group)]() { AddProps(Group); }});
 		}
+		for (FPhysicSpawn& Spawn : PhysicSpawns)
+		{
+			Work.Add({TEXT("props"), [this, Spawn = MoveTemp(Spawn)]() { AddPhysicObject(Spawn); }});
+		}
 	}
+	PhysicSpawns.Reset();
 	Work.Add({TEXT("grass"), [this]() { AddGrass(); }});
 	Work.Add({TEXT("particles"), [this]() { AddParticles(); }});
+	// People and monsters, last: they stand on the level's surfaces.
+	if (CVarNoolithLevelPeople.GetValueOnGameThread() != 0)
+	{
+		for (FNoolithPlacement& Placement : NoolithLevelPopulation(Assets->GetGameDataDir(), LevelName))
+		{
+			Work.Add({TEXT("people"), [this, Placement = MoveTemp(Placement)]() { AddPerson(Placement); }});
+		}
+	}
 
 	RemoveMapGround();
 	bBuilding = true;
@@ -171,8 +194,8 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	{
 		bBuilding = false;
 		const FString Summary = FString::Printf(
-			TEXT("%d cells (%d triangles), %d tree types (%d instances), %d collision triangles, %d lights, %d props, %d particle effects, %d failed, %d meshes from noolith.ImportNanite%s"),
-			CellComponents.Num(), Triangles, TreeComponents.Num(), TreeInstances, CollisionTriangles, Lights, Props, Particles.Num(), Failed, ImportedMeshes,
+			TEXT("%d cells (%d triangles), %d tree types (%d instances), %d collision triangles, %d lights, %d props, %d people, %d particle effects, %d failed, %d meshes from noolith.ImportNanite%s"),
+			CellComponents.Num(), Triangles, TreeComponents.Num(), TreeInstances, CollisionTriangles, Lights, Props, People, Particles.Num(), Failed, ImportedMeshes,
 			bHasPlayerStart ? TEXT(", player start from level.spawn") : TEXT(""));
 		if (CellComponents.Num() == 0)
 		{
@@ -786,6 +809,25 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 		return FString();
 	};
 
+	// Physic objects and hanging lamps (by their section's class) move with physics.
+	PhysicSpawns.Reset();
+	const TSharedPtr<const FNoolithGameConfig> Config = NoolithPhysicsEnabled() ? FNoolithGameConfig::Get(DataDir) : TSharedPtr<const FNoolithGameConfig>();
+	auto ParseFixedBones = [](const FString& List)
+	{
+		TArray<FString> Names;
+		List.ParseIntoArray(Names, TEXT(","), true);
+		TArray<FName> Bones;
+		for (const FString& Name : Names)
+		{
+			const FString Trimmed = Name.TrimStartAndEnd().ToLower();
+			if (!Trimmed.IsEmpty())
+			{
+				Bones.Add(FName(*Trimmed));
+			}
+		}
+		return Bones;
+	};
+
 	TMap<FString, int32> GroupOf;
 	for (const noolith::SpawnObject& O : Objects)
 	{
@@ -804,8 +846,8 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 			continue; // inside an inventory
 		}
 		const FString Model = FindModel(O.strings);
-		// People and monsters need skeletal animation, which isn't in yet: leave them out rather than
-		// stand them in their bind pose.
+		// People and monsters come from all.spawn and the simulation (NoolithLevelPopulation), which
+		// hold the same ones: not twice.
 		if (Model.IsEmpty() || Model.StartsWith(TEXT("meshes/actors/")) || Model.StartsWith(TEXT("meshes/monsters/")))
 		{
 			continue;
@@ -813,6 +855,41 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 		const FVector AxisX(M[0], M[1], M[2]), AxisY(M[3], M[4], M[5]), AxisZ(M[6], M[7], M[8]), Origin(M[9], M[10], M[11]);
 		FMatrix Matrix = FMatrix::Identity;
 		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
+
+		FString ClassName;
+		const ENoolithEntityKind Kind = Config && !O.state.empty() && Config->Value(Section, TEXT("class"), ClassName)
+			? NoolithEntityKind(ClassName) : ENoolithEntityKind::Other;
+		if (Kind == ENoolithEntityKind::PhysicObject)
+		{
+			FNoolithPhysicObjectState State;
+			if (NoolithReadPhysicObjectState(O.state.data(), O.state.size(), O.version, State))
+			{
+				FPhysicSpawn& Spawn = PhysicSpawns.AddDefaulted_GetRef();
+				Spawn.Model = Model;
+				Spawn.Transform = FTransform(Matrix);
+				Spawn.Settings.Type = State.Type;
+				Spawn.Settings.Mass = State.Mass;
+				Spawn.Settings.FixedBones = ParseFixedBones(State.FixedBones);
+				Spawn.bAwake = (State.SkeletonFlags & FNoolithPhysicObjectState::Active) != 0;
+				continue;
+			}
+		}
+		else if (Kind == ENoolithEntityKind::HangingLamp)
+		{
+			TSharedPtr<FNoolithHangingLampState> Lamp = MakeShared<FNoolithHangingLampState>();
+			if (NoolithReadHangingLampState(O.state.data(), O.state.size(), O.version, *Lamp))
+			{
+				FPhysicSpawn& Spawn = PhysicSpawns.AddDefaulted_GetRef();
+				Spawn.Model = Model;
+				Spawn.Transform = FTransform(Matrix);
+				Spawn.Settings.Type = 3;
+				Spawn.Settings.FixedBones = ParseFixedBones(Lamp->FixedBones);
+				Spawn.bSimulate = (Lamp->Flags & FNoolithHangingLampState::Physic) != 0;
+				Spawn.Lamp = Lamp;
+				continue;
+			}
+		}
+
 		int32& Index = GroupOf.FindOrAdd(Model, INDEX_NONE);
 		if (Index == INDEX_NONE)
 		{
@@ -824,8 +901,58 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 	return Groups;
 }
 
+void ANoolithLevelActor::AddPhysicObject(const FPhysicSpawn& Spawn)
+{
+	UWorld* World = GetWorld();
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	ANoolithPhysicObject* Object = World ? World->SpawnActor<ANoolithPhysicObject>(ANoolithPhysicObject::StaticClass(), Spawn.Transform, Params) : nullptr;
+	if (!Object)
+	{
+		++Failed;
+		return;
+	}
+	if (!Object->Setup(Spawn.Model, Spawn.Settings, Spawn.bAwake, Spawn.bSimulate))
+	{
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: physic object %s could not be built"), *Spawn.Model);
+		Object->Destroy();
+		++Failed;
+		return;
+	}
+	if (Spawn.Lamp.IsValid())
+	{
+		Object->AddLamp(*Spawn.Lamp);
+	}
+	PhysicObjects.Add(Object);
+	++Props;
+}
+
 void ANoolithLevelActor::AddProps(const FPropGroup& Group)
 {
+	// Skinned models with motions (people, monsters, animated props) are animated skeletal meshes.
+	UNoolithSkeletalSubsystem* Skeletal = UNoolithSkeletalSubsystem::Get(this);
+	if (Skeletal && Skeletal->IsAnimated(Group.Mesh))
+	{
+		UWorld* World = GetWorld();
+		for (const FTransform& T : Group.Instances)
+		{
+			FActorSpawnParameters Params;
+			Params.Owner = this;
+			ANoolithAnimatedModel* Model = World ? World->SpawnActor<ANoolithAnimatedModel>(ANoolithAnimatedModel::StaticClass(), T, Params) : nullptr;
+			if (Model && Model->Setup(Group.Mesh))
+			{
+				Model->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
+				AnimatedModels.Add(Model);
+				++Props;
+			}
+			else if (Model)
+			{
+				Model->Destroy();
+				++Failed;
+			}
+		}
+		return;
+	}
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
 	FString Error;
 	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(Group.Mesh, Error) : nullptr;
@@ -849,7 +976,7 @@ void ANoolithLevelActor::AddProps(const FPropGroup& Group)
 	// collision of their own): a box around the model.
 	const FBox Box = Mesh->GetBoundingBox();
 	const FVector Size = Box.GetSize();
-	// Doors get none: they can't be opened yet, and a closed one would block the way.
+	// Doors that aren't physic objects get none: they can't swing open, and a closed one would block the way.
 	if (Size.Z > 30.0f && FMath::Max(Size.X, Size.Y) > 40.0f && !Group.Mesh.Contains(TEXT("/door")))
 	{
 		for (const FTransform& T : Group.Instances)
@@ -878,6 +1005,45 @@ void ANoolithLevelActor::AddGrass()
 		return;
 	}
 	Grass->SetComponentTickEnabled(true);
+}
+
+void ANoolithLevelActor::AddPerson(const FNoolithPlacement& Placement)
+{
+	UNoolithSkeletalSubsystem* Skeletal = UNoolithSkeletalSubsystem::Get(this);
+	UWorld* World = GetWorld();
+	if (!Skeletal || !World || !Skeletal->IsAnimated(Placement.Model))
+	{
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: %s: no animated model %s"), *Placement.Name, *Placement.Model);
+		return;
+	}
+	// On the floor under the spot the game gives (an AI node, on the ground already, so look a
+	// metre up at most: not onto the deck above someone below it).
+	FTransform Where = Placement.Where;
+	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(World))
+	{
+		FNoolithSurfaceHit Hit;
+		if (Surfaces->FindSurface(Where.GetLocation(), 100.0f, 500.0f, Hit, ENoolithSurfaceSkip::Passable))
+		{
+			Where.SetLocation(FVector(Where.GetLocation().X, Where.GetLocation().Y, Hit.GroundZ));
+		}
+	}
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	ANoolithAnimatedModel* Model = World->SpawnActor<ANoolithAnimatedModel>(ANoolithAnimatedModel::StaticClass(), Where, Params);
+	if (Model && Model->Setup(Placement.Model))
+	{
+#if WITH_EDITOR
+		Model->SetActorLabel(Placement.Name);
+#endif
+		Model->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
+		AnimatedModels.Add(Model);
+		++People;
+	}
+	else if (Model)
+	{
+		Model->Destroy();
+		++Failed;
+	}
 }
 
 void ANoolithLevelActor::AddParticles()
@@ -927,6 +1093,22 @@ void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		}
 	}
 	Particles.Reset();
+	for (ANoolithAnimatedModel* Model : AnimatedModels)
+	{
+		if (IsValid(Model))
+		{
+			Model->Destroy();
+		}
+	}
+	AnimatedModels.Reset();
+	for (ANoolithPhysicObject* Object : PhysicObjects)
+	{
+		if (IsValid(Object))
+		{
+			Object->Destroy();
+		}
+	}
+	PhysicObjects.Reset();
 	if (UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(GetWorld()))
 	{
 		Sound->ClearLevelSounds();

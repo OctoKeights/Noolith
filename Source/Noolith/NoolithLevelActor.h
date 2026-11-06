@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "NoolithPhysics.h"
 #include "NoolithLevelActor.generated.h"
 
 class UHierarchicalInstancedStaticMeshComponent;
@@ -9,6 +10,8 @@ class UInstancedStaticMeshComponent;
 class UBoxComponent;
 class UNoolithGrassComponent;
 class ANoolithParticles;
+class ANoolithAnimatedModel;
+struct FNoolithPlacement;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 class ANoolithLamp;
@@ -100,6 +103,14 @@ private:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<ANoolithParticles>> Particles;
 
+	/** Skinned spawn objects with motions (stalkers, monsters, animated props), playing their idle. */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ANoolithAnimatedModel>> AnimatedModels;
+
+	/** Loose objects the physics moves: boxes, barrels, doors, hanging lamps (noolith.Physics). */
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<ANoolithPhysicObject>> PhysicObjects;
+
 	/** A level mesh: the editor-imported (Nanite) asset if there is one, else built at runtime. */
 	UStaticMesh* LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError);
 	UStaticMesh* LoadImportedMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials);
@@ -118,13 +129,26 @@ private:
 		FString Mesh; // relative to the game data folder, without .nmesh
 		TArray<FTransform> Instances;
 	};
-	/** Reads level.spawn: the player start and the props, grouped by model. */
+	/** A physic object or hanging lamp of level.spawn (X-Ray's CSE_ALifeObjectPhysic, CSE_ALifeObjectHangingLamp). */
+	struct FPhysicSpawn
+	{
+		FString Model;
+		FTransform Transform;
+		FNoolithShellSettings Settings;
+		bool bAwake = false;    // CSE_PHSkeleton::flActive: moving from the start
+		bool bSimulate = true;  // a lamp without its physics flag hangs still
+		TSharedPtr<FNoolithHangingLampState> Lamp;
+	};
+	/** Reads level.spawn: the player start, the props grouped by model, and the physic objects (PhysicSpawns). */
 	TArray<FPropGroup> ReadSpawn();
 	void AddProps(const FPropGroup& Group);
+	void AddPhysicObject(const FPhysicSpawn& Spawn);
+	TArray<FPhysicSpawn> PhysicSpawns;
 	void AddGrass();
 	/** Removes Unreal's own ground (template floor, plane, landscape) from the map the level loads into. */
 	void RemoveMapGround();
 	void AddParticles();
+	void AddPerson(const FNoolithPlacement& Placement);
 
 	FString LevelName;
 	FString LevelDir;
@@ -141,6 +165,7 @@ private:
 	int32 CollisionTriangles = 0;
 	int32 Lights = 0;
 	int32 Props = 0;
+	int32 People = 0;
 	int32 Failed = 0;
 	int32 ImportedMeshes = 0;
 };
