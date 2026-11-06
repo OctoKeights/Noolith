@@ -1,4 +1,5 @@
 #include "NoolithData/VirtualFileSystem.h"
+#include "NoolithData/FileIo.h"
 #include "NoolithData/Paths.h"
 
 #include <algorithm>
@@ -45,16 +46,12 @@ std::vector<fs::path> ArchivesIn(const fs::path& dir, bool recursive)
     std::error_code ec;
     if (!fs::is_directory(dir, ec))
         return found;
-    auto consider = [&](const fs::directory_entry& e) {
-        if (e.is_regular_file(ec) && IsArchiveFileName(e.path()))
+    // A folder that can't be listed (fully) only loses its own archives.
+    ForEachDirectoryEntry(dir, recursive, [&](const fs::directory_entry& e) {
+        std::error_code fileEc;
+        if (e.is_regular_file(fileEc) && IsArchiveFileName(e.path()))
             found.push_back(e.path());
-    };
-    if (recursive)
-        for (const auto& e : fs::recursive_directory_iterator(dir, ec))
-            consider(e);
-    else
-        for (const auto& e : fs::directory_iterator(dir, ec))
-            consider(e);
+    }, ec);
     std::sort(found.begin(), found.end(), [](const fs::path& a, const fs::path& b) {
         if (a.parent_path() != b.parent_path())
             return a.parent_path() < b.parent_path();
@@ -67,6 +64,9 @@ std::vector<fs::path> ArchivesIn(const fs::path& dir, bool recursive)
 std::string EntryPointPrefix(std::string entryPoint)
 {
     entryPoint = NormalizeGamePath(entryPoint);
+    // CLocatorAPI::LoadArchive: a bare "gamedata" means $fs_root$\gamedata\.
+    if (entryPoint == "gamedata" || entryPoint == "gamedata\\")
+        return {};
     const char* gamedataAliases[] = {"$fs_root$\\gamedata\\", "$game_data$\\", "$fs_root$\\"};
     for (const char* alias : gamedataAliases)
         if (entryPoint.rfind(alias, 0) == 0)
@@ -117,19 +117,118 @@ bool WildcardMatch(const std::string& patternIn, const std::string& textIn)
     return p == pattern.size();
 }
 
+namespace
+{
+struct FsgamePath
+{
+    std::string alias; // "$arch_dir_levels$"
+    fs::path path;
+    bool recurse = false;
+};
+
+std::string TrimFsgame(const std::string& s)
+{
+    const auto a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos)
+        return {};
+    const auto b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+// CLocatorAPI::_initialize: fsgame.ltx's lines "$alias$ = recurse | notify | root | add | ...", in
+// file order. root is $fs_root$ (the folder fsgame.ltx is in) or an alias defined above it; add
+// is appended to it. Lines starting with ';' are comments; lines with fewer than three fields
+// are skipped (X-Ray asserts on them).
+std::vector<FsgamePath> ReadFsgame(const GameInstall& install)
+{
+    std::vector<FsgamePath> paths;
+    std::error_code ec;
+    if (install.fsgame.empty() || !fs::is_regular_file(install.fsgame, ec))
+        return paths;
+    std::ifstream in(install.fsgame, std::ios::binary);
+    std::map<std::string, fs::path> resolved{{"$fs_root$", install.fsgame.parent_path()}};
+    std::string line;
+    while (std::getline(in, line))
+    {
+        if (line.empty() || line[0] == ';')
+            continue;
+        const auto eq = line.find('=');
+        if (eq == std::string::npos)
+            continue;
+        const std::string alias = ToLower(TrimFsgame(line.substr(0, eq)));
+        std::vector<std::string> fields;
+        std::string rest = line.substr(eq + 1);
+        const auto comment = rest.find(';');
+        if (comment != std::string::npos)
+            rest = rest.substr(0, comment);
+        std::size_t start = 0;
+        while (true)
+        {
+            const auto bar = rest.find('|', start);
+            fields.push_back(TrimFsgame(rest.substr(start, bar == std::string::npos ? std::string::npos : bar - start)));
+            if (bar == std::string::npos)
+                break;
+            start = bar + 1;
+        }
+        if (alias.empty() || fields.size() < 3)
+            continue;
+        const std::string rootAlias = ToLower(fields[2]);
+        const auto root = resolved.find(rootAlias);
+        if (root == resolved.end())
+            continue; // a root X-Ray would treat as a literal folder: not something an install has
+        std::string add = fields.size() >= 4 ? fields[3] : std::string();
+        std::replace(add.begin(), add.end(), '\\', '/');
+        while (!add.empty() && add.back() == '/')
+            add.pop_back(); // "gamedata\" names the folder itself
+        FsgamePath p;
+        p.alias = alias;
+        p.path = add.empty() ? root->second : root->second / PathFromUtf8(add);
+        const std::string recurse = ToLower(fields[0]);
+        p.recurse = recurse == "true" || recurse == "yes" || recurse == "on" || recurse == "1";
+        resolved.emplace(alias, p.path);
+        paths.push_back(std::move(p));
+    }
+    return paths;
+}
+} // namespace
+
 std::vector<fs::path> VirtualFileSystem::ArchivesInMountOrder(const GameInstall& install)
 {
-    // X-Ray registers archives folder by folder in fsgame.ltx order; a later registration of
-    // the same file replaces the earlier one, so patches\ (last) overrides everything.
-    // languages\ (CS) holds alternative localisations and isn't mounted by the game.
     std::vector<fs::path> order;
-    auto append = [&](const std::vector<fs::path>& v) { order.insert(order.end(), v.begin(), v.end()); };
+    std::set<std::string> seen; // an archive is registered once (CLocatorAPI::ProcessArchive)
+    auto append = [&](const std::vector<fs::path>& v) {
+        for (const fs::path& p : v)
+            if (seen.insert(ToLower(PathToUtf8(p.lexically_normal()))).second)
+                order.push_back(p);
+    };
     const fs::path& root = install.root;
+    // The root's own archives first: Shadow of Chernobyl's engine scans it whatever fsgame.ltx says.
     append(ArchivesIn(root, false));
-    for (const char* dir : {"mp", "levels", "resources", "localization", "patches"})
-        append(ArchivesIn(root / dir, false));
+
+    const std::vector<FsgamePath> paths = ReadFsgame(install);
+    if (!paths.empty())
+    {
+        for (const FsgamePath& p : paths)
+            append(ArchivesIn(p.path, p.recurse));
+    }
+    else
+    {
+        // No fsgame.ltx to follow: the three games' folders in their fsgame.ltx order. languages
+        // (CS) holds alternative localisations and isn't mounted by the game.
+        for (const char* dir : {"mp", "levels", "resources", "localization", "patches"})
+            append(ArchivesIn(root / dir, false));
+    }
+    // Noolith's own place for extra archives, last so they override the game's.
     append(ArchivesIn(root / "mods", true));
     return order;
+}
+
+fs::path VirtualFileSystem::GameDataFolder(const GameInstall& install)
+{
+    for (const FsgamePath& p : ReadFsgame(install))
+        if (p.alias == "$game_data$")
+            return p.path;
+    return install.root / "gamedata";
 }
 
 VirtualFileSystem::VirtualFileSystem(const GameInstall& install) : m_install(install)
@@ -165,20 +264,25 @@ VirtualFileSystem::VirtualFileSystem(const GameInstall& install) : m_install(ins
     }
 
     // Loose files in gamedata\ override archives (this is how mods and the EE videos are shipped).
-    const fs::path gamedata = install.root / "gamedata";
+    const fs::path gamedata = GameDataFolder(install);
     std::error_code ec;
     if (fs::is_directory(gamedata, ec))
     {
-        for (const auto& e : fs::recursive_directory_iterator(gamedata, ec))
-        {
-            if (!e.is_regular_file(ec))
-                continue;
+        const bool listed = ForEachDirectoryEntry(gamedata, true, [&](const fs::directory_entry& e) {
+            std::error_code fileEc;
+            if (!e.is_regular_file(fileEc))
+                return;
+            const fs::path rel = fs::relative(e.path(), gamedata, fileEc);
+            if (fileEc || rel.empty())
+                return;
             VfsFile f;
-            f.path = NormalizeGamePath(PathToUtf8(fs::relative(e.path(), gamedata, ec)));
+            f.path = NormalizeGamePath(PathToUtf8(rel));
             f.loosePath = e.path();
-            f.size = e.file_size(ec);
+            f.size = e.file_size(fileEc);
             m_files[f.path] = f;
-        }
+        }, ec);
+        if (!listed)
+            m_warnings.push_back("cannot list all of " + PathToUtf8(gamedata) + ": " + ec.message());
     }
 
     if (m_archives.empty() && m_files.empty())
@@ -191,16 +295,37 @@ const VfsFile* VirtualFileSystem::Find(std::string path) const
     return it == m_files.end() ? nullptr : &it->second;
 }
 
-Bytes VirtualFileSystem::Read(const VfsFile& file) const
+Bytes VirtualFileSystem::Read(const VfsFile& file, bool* crcMatches) const
 {
+    if (crcMatches)
+        *crcMatches = true;
     if (file.archive)
-        return file.archive->Read(*file.entry);
+    {
+        bool matches = true;
+        Bytes data = file.archive->Read(*file.entry, &matches);
+        if (crcMatches)
+            *crcMatches = matches;
+        else if (!matches)
+        {
+            std::lock_guard<std::mutex> lock(m_crcMutex);
+            m_crcMismatches.insert(file.path);
+        }
+        return data;
+    }
 
     std::ifstream in(file.loosePath, std::ios::binary);
     if (!in)
         throw std::runtime_error("cannot open " + PathToUtf8(file.loosePath));
     Bytes data(static_cast<std::size_t>(file.size));
     in.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    if (static_cast<std::uint64_t>(in.gcount()) != data.size())
+        throw std::runtime_error("cannot read " + PathToUtf8(file.loosePath));
     return data;
+}
+
+std::vector<std::string> VirtualFileSystem::CrcMismatches() const
+{
+    std::lock_guard<std::mutex> lock(m_crcMutex);
+    return {m_crcMismatches.begin(), m_crcMismatches.end()};
 }
 } // namespace noolith

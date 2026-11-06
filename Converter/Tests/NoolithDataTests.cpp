@@ -170,6 +170,117 @@ void TestCoordinates()
     Check(data.size() == sizeof(NmeshHeader) + 3 * sizeof(NmeshVertex) + 12 + 12 + 2 + 2 + 4 + 4, "NMESH size");
 }
 
+void TestArchive()
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "noolith_archive_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    Bytes db;
+    auto u16 = [&](std::uint16_t v) { db.push_back(static_cast<std::uint8_t>(v)); db.push_back(static_cast<std::uint8_t>(v >> 8)); };
+    auto u32 = [&](std::uint32_t v) { u16(static_cast<std::uint16_t>(v)); u16(static_cast<std::uint16_t>(v >> 16)); };
+    auto bytes = [&](const std::string& t) { db.insert(db.end(), t.begin(), t.end()); };
+    const std::string content = "[a]\nb = c\n", name = "configs\\x.ltx";
+    u32(0); // chunk 0: file data
+    u32(static_cast<std::uint32_t>(content.size()));
+    const std::uint32_t offset = static_cast<std::uint32_t>(db.size());
+    bytes(content);
+    u32(1); // chunk 1: plain file table
+    u32(static_cast<std::uint32_t>(2 + 16 + name.size()));
+    u16(static_cast<std::uint16_t>(16 + name.size()));
+    u32(static_cast<std::uint32_t>(content.size()));
+    u32(static_cast<std::uint32_t>(content.size()));
+    u32(Crc32(reinterpret_cast<const std::uint8_t*>(content.data()), content.size()) ^ 1u); // wrong CRC
+    bytes(name);
+    u32(offset);
+    const std::string header = "[header]\nauto_load = true\nentry_point = gamedata\n";
+    u32(666);
+    u32(static_cast<std::uint32_t>(header.size()));
+    bytes(header);
+    WriteFileAtomic(root / "gamedata.db0", db.data(), db.size());
+
+    GameInstall install;
+    install.root = root;
+    const VirtualFileSystem vfs(install);
+    const VfsFile* f = vfs.Find("configs\\x.ltx");
+    const Bytes data = f ? vfs.Read(*f) : Bytes{};
+    Check(f && !vfs.Archives().empty() && vfs.Archives()[0]->EntryPoint() == "gamedata" &&
+              std::string(data.begin(), data.end()) == content && vfs.CrcMismatches().size() == 1,
+        "archive: header after the table, bare gamedata entry point, wrong CRC read anyway");
+    fs::remove_all(root, ec);
+}
+
+// An archive holding one file, auto-loaded into gamedata\ (CLocatorAPI's layout: data, file table, header).
+void WriteTestArchive(const std::filesystem::path& file, const std::string& name, const std::string& content)
+{
+    Bytes db;
+    auto u16 = [&](std::uint16_t v) { db.push_back(static_cast<std::uint8_t>(v)); db.push_back(static_cast<std::uint8_t>(v >> 8)); };
+    auto u32 = [&](std::uint32_t v) { u16(static_cast<std::uint16_t>(v)); u16(static_cast<std::uint16_t>(v >> 16)); };
+    auto bytes = [&](const std::string& t) { db.insert(db.end(), t.begin(), t.end()); };
+    const std::string header = "[header]\nauto_load = true\nentry_point = $fs_root$\\gamedata\\\n";
+    u32(666);
+    u32(static_cast<std::uint32_t>(header.size()));
+    bytes(header);
+    u32(0);
+    u32(static_cast<std::uint32_t>(content.size()));
+    const std::uint32_t offset = static_cast<std::uint32_t>(db.size());
+    bytes(content);
+    u32(1);
+    u32(static_cast<std::uint32_t>(2 + 16 + name.size()));
+    u16(static_cast<std::uint16_t>(16 + name.size()));
+    u32(static_cast<std::uint32_t>(content.size()));
+    u32(static_cast<std::uint32_t>(content.size()));
+    u32(Crc32(reinterpret_cast<const std::uint8_t*>(content.data()), content.size()));
+    bytes(name);
+    u32(offset);
+    std::filesystem::create_directories(file.parent_path());
+    WriteFileAtomic(file, db.data(), db.size());
+}
+
+// Anomaly: recognised by its launcher, its version from the update notes, and its archives
+// mounted in fsgame.ltx's order (db\ and its subfolders), so db\patches\ overrides db\configs\.
+void TestAnomalyInstall()
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "noolith_anomaly_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "bin");
+    const std::string fsgame =
+        "; comment\n"
+        "$app_data_root$   = true  | false | $fs_root$  | appdata\\\n"
+        "$arch_dir$        = false | false | $fs_root$  | db\\\n"
+        "$arch_dir_configs$ = false | false | $arch_dir$ | configs\\\n"
+        "$arch_dir_patches$ = false | true  | $arch_dir$ | patches\\\n"
+        "$game_data$       = true  | true  | $fs_root$  | gamedata\\\n";
+    WriteFileAtomic(root / "fsgame.ltx", fsgame.data(), fsgame.size());
+    WriteFileAtomic(root / "AnomalyLauncher.exe", "", 0);
+    WriteFileAtomic(root / "changes151to152.txt", "", 0);
+    WriteFileAtomic(root / "changes152to153.txt", "", 0);
+    WriteTestArchive(root / "db" / "configs" / "configs.db0", "configs\\x.ltx", "base");
+    WriteTestArchive(root / "db" / "patches" / "fix.db0", "configs\\x.ltx", "patched");
+    WriteTestArchive(root / "db" / "files.db0", "files\\y.txt", "y");
+    WriteTestArchive(root / "db" / "unlisted" / "skip.db0", "configs\\z.ltx", "z"); // no fsgame.ltx line
+
+    const auto install = IdentifyInstall(root);
+    Check(install && install->game == Game::Anomaly && install->patch == "1.5.3" && InstallName(*install) == "anomaly",
+        "anomaly: recognised, version 1.5.3 from the update notes, data folder 'anomaly'");
+    if (!install)
+        return;
+    const auto order = VirtualFileSystem::ArchivesInMountOrder(*install);
+    auto name = [](const fs::path& p) { return PathToUtf8(p.filename()); };
+    Check(order.size() == 3 && name(order[0]) == "files.db0" && name(order[1]) == "configs.db0" && name(order[2]) == "fix.db0",
+        "anomaly: archives mounted in fsgame.ltx order, folders it doesn't name left out");
+    const VirtualFileSystem vfs(*install);
+    const VfsFile* f = vfs.Find("configs\\x.ltx");
+    const Bytes data = f ? vfs.Read(*f) : Bytes{};
+    Check(std::string(data.begin(), data.end()) == "patched" && vfs.Find("files\\y.txt") && !vfs.Find("configs\\z.ltx"),
+        "anomaly: a later archive (patches) overrides an earlier one");
+    Check(VirtualFileSystem::GameDataFolder(*install) == root / "gamedata", "anomaly: gamedata folder from $game_data$");
+    fs::remove_all(root, ec);
+}
+
+// manifest.json: data is current only when every step ran completely at this version.
 void TestIni()
 {
     // #includes come from these files instead of the disk; wildcards list them.
@@ -408,7 +519,10 @@ void TestGame(const char* folder)
     {
         try
         {
-            vfs.Read(file);
+            bool crcMatches = true;
+            vfs.Read(file, &crcMatches);
+            if (!crcMatches)
+                throw std::runtime_error(path + ": CRC mismatch");
             ++ok;
         }
         catch (const std::exception& e)
@@ -431,6 +545,8 @@ int main()
     TestDds();
     TestText();
     TestCoordinates();
+    TestArchive();
+    TestAnomalyInstall();
     TestIni();
     TestWeatherBlending();
     TestSunDirection();
