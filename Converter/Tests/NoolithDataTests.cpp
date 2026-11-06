@@ -15,6 +15,7 @@
 #include <cmath>
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Ini.h"
+#include "NoolithData/Weather.h"
 
 #include <algorithm>
 #include <atomic>
@@ -228,6 +229,171 @@ void TestIni()
     Check(ItemCount("a, b,c") == 3 && GetItem("a, b,c", 1) == "b", "ini: _GetItemCount / _GetItem");
 }
 
+bool NearVec(const WeatherVec3& v, float x, float y, float z, float tolerance = 1e-3f)
+{
+    return std::fabs(v.x - x) < tolerance && std::fabs(v.y - y) < tolerance && std::fabs(v.z - z) < tolerance;
+}
+
+WeatherKey MakeTestKey(float hours, float fog, const char* sky, const char* ambient)
+{
+    WeatherKey k;
+    k.time = hours * 3600.0f;
+    k.fogDistance = fog;
+    k.sunColor = {fog / 1000.0f, 0, 0};
+    k.skyTexture = sky;
+    k.ambient = ambient;
+    k.ownSunDir = true;
+    k.sunDir = DirectionFromHP(0, -1.0f);
+    return k;
+}
+
+void TestWeatherBlending()
+{
+    float seconds = 0;
+    Check(ParseGameTime("9:00:00", seconds) && seconds == 32400.0f && ParseGameTime("21:30", seconds) && seconds == 77400.0f &&
+              !ParseGameTime("sky", seconds) && !ParseGameTime("1:2:3:4", seconds),
+        "weather: hh:mm:ss times");
+    Check(Near(WeatherTimeWeight(23.5f * 3600, 23 * 3600, 0), 0.5f) && Near(WeatherTimeWeight(6 * 3600, 9 * 3600, 10 * 3600), 0.0f),
+        "weather: TimeWeight across midnight, 0 outside");
+
+    WeatherCycle cycle;
+    cycle.SetWeather("test", {MakeTestKey(0, 100, "sky0", "night"), MakeTestKey(12, 300, "sky12", "day"), MakeTestKey(23, 500, "", "late")}, true);
+    WeatherMix m = cycle.Evaluate(3 * 3600);
+    Check(Near(m.fogDistance, 150) && Near(m.blend, 0.25f) && m.skyTexture[0] == "sky0" && m.skyTexture[1] == "sky12" && m.ambient == "night",
+        "weather: hours blended linearly, both skies");
+    Check(Near(m.fogNear, 0.85f * 150) && Near(m.fogFar, 0.99f * 150) && Near(m.sunColor.x, 0.15f),
+        "weather: fog_near / fog_far, own sun keeps its colour");
+    Check(NearVec(m.sunDir, 0, std::sin(-1.0f), std::cos(-1.0f)), "weather: both hours' own sun_dir");
+    m = cycle.Evaluate(9 * 3600);
+    Check(m.ambient == "day", "weather: the nearer hour's ambient");
+
+    cycle.Invalidate();
+    m = cycle.Evaluate(23.5f * 3600);
+    Check(Near(m.fogDistance, 300) && Near(m.blend, 0.5f) && m.skyTexture[0] == "sky0" && m.skyTexture[1] == "sky0",
+        "weather: across midnight; one sky missing gives the nearer hour's in both");
+
+    // A gradual change keeps the hour being blended to; the new weather's follow from there.
+    cycle.Invalidate();
+    cycle.Evaluate(6 * 3600); // blending 00:00 -> 12:00
+    cycle.SetWeather("other", {MakeTestKey(0, 2000, "o0", "o"), MakeTestKey(18, 4000, "o18", "o")}, false);
+    m = cycle.Evaluate(9 * 3600);
+    Check(Near(m.fogDistance, 100 + 200 * 0.75f) && m.skyTexture[1] == "sky12", "weather: gradual change: the old hours until the next");
+    m = cycle.Evaluate(15 * 3600);
+    Check(Near(m.fogDistance, 300 + (4000 - 300) * 0.5f) && m.skyTexture[0] == "sky12" && m.skyTexture[1] == "o18",
+        "weather: gradual change: from the old hour into the new weather's next");
+    cycle.SetWeather("other", cycle.Keys(), true);
+    m = cycle.Evaluate(15 * 3600);
+    Check(Near(m.fogDistance, 2000 + 2000 * (15.0f / 18.0f)), "weather: forced change at once");
+
+    const std::vector<std::pair<std::string, float>> graph = {{"a", 0.4f}, {"b", 0.4f}, {"c", 0.2f}};
+    Check(*PickDynamicWeather(graph, 0.0f) == "a" && *PickDynamicWeather(graph, 0.5f) == "b" && *PickDynamicWeather(graph, 0.99f) == "c" &&
+              !PickDynamicWeather({}, 0.5f),
+        "weather: get_next_state by chance");
+    Check(WeatherHourChanged(3599, 3601) && !WeatherHourChanged(3601, 7199) && WeatherHourChanged(86399, 1), "weather: new hour");
+}
+
+void TestSunDirection()
+{
+    // Fvector::setHP: heading 90 degrees turns forward (+z) to -x.
+    Check(NearVec(DirectionFromHP(1.5707963f, 0), -1, 0, 0) && NearVec(DirectionFromHP(0, -1.5707963f), 0, -1, 0), "sun: setHP");
+
+    // Worked out from calculate_dynamic_sun_dir in double precision (latitude 50.27, longitude -30.4).
+    float blend = 0;
+    WeatherVec3 d = DynamicSunDirection(12 * 3600, 0, blend);
+    Check(NearVec(d, 0.476552f, -0.805422f, -0.352410f) && Near(blend, 1), "sun: dynamic sun at 12:00");
+    d = DynamicSunDirection(18.5f * 3600, 0, blend);
+    Check(NearVec(d, -0.841319f, -0.539538f, -0.032888f) && Near(blend, 1), "sun: dynamic sun at 18:30");
+    d = DynamicSunDirection(3 * 3600, 0, blend);
+    Check(NearVec(d, 0.227169f, -0.017452f, 0.973699f) && Near(blend, 0), "sun: below the horizon held at 1 degree, faded out");
+    d = DynamicSunDirection(12 * 3600, 1.5707963f, blend);
+    Check(NearVec(d, -0.352410f, -0.805422f, -0.476552f), "sun: sun_azimuth turns it");
+
+    // Without their own sun_dir (Call of Pripyat), the hours use the dynamic sun, its colour faded.
+    WeatherKey night = MakeTestKey(0, 1000, "", ""), day = MakeTestKey(12, 1000, "", "");
+    night.ownSunDir = day.ownSunDir = false;
+    WeatherCycle cycle;
+    cycle.SetWeather("cop", {night, day}, true);
+    const WeatherMix m = cycle.Evaluate(3 * 3600);
+    Check(NearVec(m.sunDir, 0.227169f, -0.017452f, 0.973699f) && Near(m.sunColor.x, 0), "sun: dynamic sun in the blend");
+}
+
+void TestWeatherConfigs()
+{
+    namespace fs = std::filesystem;
+    // Shadow of Chernobyl style, written here.
+    const fs::path root = fs::temp_directory_path() / "noolith_weather_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "config" / "weathers");
+    auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
+    write(root / "config" / "weathers" / "environment.ltx",
+        "#include \"weather_default.ltx\"\n"
+        "[weathers]\nDefault = sect_default\n"
+        "[amb_day]\nsounds = ambient\\a1, ambient\\a2\nsound_dist = 50, 20\nsound_period = 3, 6\n");
+    write(root / "config" / "weathers" / "weather_default.ltx",
+        "[sect_default]\n12:00:00 = w12\n00:00:00 = w0\n"
+        "[w_base]\nsky_texture = sky\\sky_1\nsky_color = 1, 0.8, 0.6\nfog_distance = 400\nfog_density = 0.5\n"
+        "hemi_color = 0.2, 0.3, 0.4\nclouds_color = 1, 1, 1, 0.5, 2\nsun_dir = -30, 45\n"
+        "[w0]:w_base\nenv_ambient = Amb_Day\nsun_color = 0, 0, 0\n"
+        "[w12]:w_base\nenv_ambient = amb_day\nsun_color = 1, 1, 1\nsky_rotation = 90\n");
+    write(root / "config" / "alife.ltx", "[alife]\ntime_factor = 12 ; faster\nstart_time = 06:30:00\n");
+    const WeatherConfigs soc(PathToUtf8(root / "config"));
+    const std::vector<WeatherKey> keys = soc.Load("DEFAULT");
+    Check(soc.Names() == std::vector<std::string>{"default"} && keys.size() == 2 && keys[0].time == 0 && keys[1].time == 43200,
+        "weathers (ShoC style): [weathers] cycle, hours sorted");
+    if (keys.size() == 2)
+    {
+        const WeatherKey& k = keys[1];
+        Check(Near(k.skyColor.x, 0.5f) && Near(k.skyColor.z, 0.3f) && k.skyTexture == "sky\\sky_1" && Near(k.hemiColor.y, 0.3f) &&
+                  Near(k.skyRotation, 1.5707963f) && Near(k.fogDistance, 400) && k.ambient == "amb_day" && keys[0].ambient == "amb_day",
+            "weathers (ShoC style): hour values, inherited, sky_color halved");
+        Check(Near(k.cloudsColor.x, 1.0f) && Near(k.cloudsColor.w, 0.5f), "weathers: clouds_color x 0.5 x multiplier");
+        const float p = -30 * 3.14159265f / 180, h = 45 * 3.14159265f / 180;
+        Check(k.ownSunDir && NearVec(k.sunDir, -std::cos(p) * std::sin(h), std::sin(p), std::cos(p) * std::cos(h)), "weathers: sun_dir = pitch, heading");
+    }
+    const std::vector<WeatherSoundChannel> channels = soc.AmbientChannels("amb_day");
+    Check(channels.size() == 1 && channels[0].sounds.size() == 2 && channels[0].sounds[1] == "ambient\\a2" && Near(channels[0].minDistance, 20) &&
+              Near(channels[0].maxDistance, 50) && channels[0].period[0] == 3000 && channels[0].period[3] == 6000,
+        "ambient (ShoC style): the set is its channel, two-value period in seconds");
+    const GameClock clock = soc.Clock();
+    Check(Near(clock.timeFactor, 12) && Near(clock.startTime, 6.5f * 3600), "alife.ltx: time_factor, start_time");
+    Check(soc.DynamicWeatherGraph().empty(), "weathers (ShoC style): no dynamic weather");
+    fs::remove_all(root, ec);
+
+    // Call of Pripyat: the converted sample configs, if they're here.
+    const char* sample = std::getenv("NOOLITH_TEST_COP_CONFIGS");
+    const std::string cop = sample ? sample : "/mnt/user-data/uploads/S.T.A.L.K.E.R ATOMIC mod development/Noolith/ConvertedData/cop_original/configs";
+    if (!fs::exists(PathFromUtf8(cop + "/environment/weathers/default_clear.ltx"), ec))
+    {
+        std::cout << "  skip  Call of Pripyat sample configs (set NOOLITH_TEST_COP_CONFIGS)\n";
+        return;
+    }
+    const WeatherConfigs configs(cop);
+    const std::vector<std::string> names = configs.Names();
+    Check(std::find(names.begin(), names.end(), "default_clear") != names.end(), "weathers (CoP): default_clear listed");
+    const std::vector<WeatherKey> clear = configs.Load("default_clear");
+    Check(clear.size() == 24 && std::is_sorted(clear.begin(), clear.end(), [](const WeatherKey& a, const WeatherKey& b) { return a.time < b.time; }),
+        "weathers (CoP): 24 hours, sorted");
+    if (clear.size() == 24)
+    {
+        const WeatherKey& k = clear[0];
+        Check(k.time == 0 && k.ambient == "night" && Near(k.fogDistance, 350) && Near(k.fogDensity, 0.9f) && Near(k.hemiColor.x, 0.05f) &&
+                  Near(k.skyColor.x, 0.175f) && k.skyTexture == "sky\\sky_13_cube_night" && k.cloudsTexture == "sky\\sky_oblaka" && !k.ownSunDir,
+            "weathers (CoP): 00:00:00 values");
+        Check(Near(clear[1].cloudsColor.w, 1.0f) && Near(clear[1].cloudsColor.x, 0.0f), "weathers (CoP): clouds_color without a multiplier");
+    }
+    const GameClock copClock = configs.Clock();
+    Check(Near(copClock.timeFactor, 10) && Near(copClock.startTime, 9 * 3600), "alife.ltx (CoP): time_factor 10, start 9:00");
+    const auto graph = configs.DynamicWeatherGraph();
+    Check(!graph.empty() && std::find_if(graph.begin(), graph.end(), [](const auto& s) { return s.first == "default_clear" && Near(s.second, 0.4f); }) != graph.end(),
+        "dynamic_weather_graphs (CoP): clear -> default_clear, 0.4");
+
+    WeatherCycle cycle;
+    cycle.SetWeather("default_clear", clear, true);
+    const WeatherMix noon = cycle.Evaluate(12 * 3600);
+    Check(noon.sunDir.y < 0 && noon.sunColor.x > 0 && !noon.skyTexture[0].empty(), "weathers (CoP): noon has a sun and a sky");
+}
+
 void TestGame(const char* folder)
 {
     auto install = IdentifyInstall(PathFromUtf8(folder));
@@ -266,6 +432,9 @@ int main()
     TestText();
     TestCoordinates();
     TestIni();
+    TestWeatherBlending();
+    TestSunDirection();
+    TestWeatherConfigs();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");
