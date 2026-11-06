@@ -41,9 +41,9 @@ NoolithConverter verify   <game-folder> [pattern]         decompress files and c
 NoolithConverter textures <game-folder> <out-dir> [pattern]   convert textures to .ntex + textures.json
 NoolithConverter levels   <game-folder>                    list the levels in an install
 NoolithConverter convert  <game-folder> <out-dir> [options] the full install-time conversion
-    --steps textures,models,animations,levels,text,copy     (default: all)
+    --steps textures,models,animations,physics,levels,text,copy     (default: all)
     --level <name>      only this level (repeatable)
-    --pattern <pattern> only matching game paths (models, animations, text, copy)
+    --pattern <pattern> only matching game paths (models, animations, physics, text, copy)
     --glb               also write .glb copies of models and level cells (view in Blender)
     --threads N
 ```
@@ -61,6 +61,7 @@ The normal way to run it, for each install:
 | `*.ntex`, `textures.json` | `*.dds`, `*.thm`, `textures.ltx` | GPU-compressed data kept as is |
 | `meshes/**.nmesh`, `models.json` | `meshes\*.ogf` | static, hierarchical, progressive and skinned models; highest LOD; bones + weights kept |
 | `meshes/**.nanim`, `animations.json` | `meshes\*.omf` | every motion, bone-local keys at 30 fps, motion flags and blend parameters |
+| `physics.json` | `meshes\*.ogf` (skeletons) | every bone's collision shape (box, sphere, cylinder), joint type and limits, friction, break force, mass, in Unreal space |
 | `levels/<name>/` | `level`, `level.geom`, `level.cform` | geometry merged per 100 m cell, instanced trees, collision per cell, static lights, `level.json` |
 | `config(s)/**`, `scripts/**` | configs, UI, text, Lua | re-encoded to UTF-8 (XML declarations updated) |
 | `sounds/**`, `spawns/**`, `ai/**`, per-level game files | | copied unchanged for later steps |

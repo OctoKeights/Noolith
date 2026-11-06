@@ -425,4 +425,80 @@ Mesh ReadOgf(const Bytes& file, OgfModelInfo* infoOut)
         *infoOut = info;
     return mesh;
 }
+
+std::vector<BonePhysics> ReadOgfPhysics(const Bytes& file)
+{
+    std::vector<BonePhysics> out;
+    const ByteReader r(file);
+    const Header hdr = ReadHeader(r);
+    if (hdr.type != OgfType::SkeletonAnim && hdr.type != OgfType::SkeletonRigid)
+        return out;
+    auto names = r.Chunk(OGF_S_BONE_NAMES);
+    auto ik = r.Chunk(OGF_S_IKDATA);
+    if (!names || !ik)
+        return out;
+    auto lower = [](std::string s) {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    };
+    const std::uint32_t count = names->U32();
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        BonePhysics b;
+        b.name = lower(names->StringZ());
+        b.parent = lower(names->StringZ());
+        names->Skip(60); // Fobb
+        out.push_back(std::move(b));
+    }
+    auto f3 = [](ByteReader& in, float v[3]) { in.Read(v, 12); };
+    auto put = [](const Vec3& p, float v[3]) { v[0] = p.x; v[1] = p.y; v[2] = p.z; };
+    for (BonePhysics& b : out)
+    {
+        // CBoneData::Load_1 (OpenXRay Layers/xrRender/SkeletonCustom.cpp)
+        const std::uint32_t version = ik->U32();
+        b.material = ik->StringZ();
+
+        // SBoneShape (xrCore/Animation/Bone.hpp): type, flags, Fobb box, Fsphere, Fcylinder; bone space.
+        b.shapeType = ik->U16();
+        b.shapeFlags = ik->U16();
+        float rotate[3][3], translate[3], half[3];
+        ik->Read(rotate, 36);
+        f3(*ik, translate);
+        f3(*ik, half);
+        const auto q = XrayRotationToUnrealQuat(rotate);
+        std::copy(q.begin(), q.end(), b.boxRotation);
+        put(ToUnreal(translate[0], translate[1], translate[2]), b.boxCenter);
+        put(ToUnreal(half[0], half[1], half[2]), b.boxHalf); // the box's own axes, permuted the same way
+        float sphere[3];
+        f3(*ik, sphere);
+        put(ToUnreal(sphere[0], sphere[1], sphere[2]), b.sphereCenter);
+        b.sphereRadius = ik->F32() * 100.0f;
+        float center[3], direction[3];
+        f3(*ik, center);
+        f3(*ik, direction);
+        put(ToUnreal(center[0], center[1], center[2]), b.cylinderCenter);
+        put(ToUnrealDir(direction[0], direction[1], direction[2]), b.cylinderDirection);
+        b.cylinderHeight = ik->F32() * 100.0f;
+        b.cylinderRadius = ik->F32() * 100.0f;
+
+        // SJointIKData::Import
+        b.jointType = ik->U32();
+        for (auto& limit : b.limits)
+            ik->Read(limit, 16); // Fvector2 limit, spring factor, damping factor
+        b.spring = ik->F32();
+        b.damping = ik->F32();
+        b.ikFlags = ik->U32();
+        b.breakForce = ik->F32();
+        b.breakTorque = ik->F32();
+        if (version > 0)
+            b.friction = ik->F32();
+
+        ik->Skip(24); // bind rotation and position (read with the skeleton)
+        b.mass = ik->F32();
+        float com[3];
+        f3(*ik, com);
+        put(ToUnreal(com[0], com[1], com[2]), b.centerOfMass);
+    }
+    return out;
+}
 } // namespace noolith

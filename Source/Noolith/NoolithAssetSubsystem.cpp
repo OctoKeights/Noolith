@@ -8,8 +8,12 @@
 #include "NoolithLevelActor.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithNaniteImport.h"
+#include "NoolithSkeletal.h"
+#include "NoolithPhysics.h"
 #include "NoolithProgress.h"
+#include "NoolithScripting.h"
 #include "NoolithTextureLoader.h"
+#include "NoolithData/Conversion.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Containers/Ticker.h"
@@ -836,6 +840,70 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 			return;
 		}
 
+		// Converted data from before a step existed or changed: animation sets without their
+		// partitions (animations.json version 1), no bone physics (physics.json missing or older).
+		// Convert those parts again (a minute or so, in the background), then load. Once per game
+		// and session.
+		{
+			static TSet<FString> RefreshTried;
+			auto JsonVersion = [&GameDir](const TCHAR* File) -> double
+			{
+				// The version is near the top of the file: only its start is read (physics.json is large).
+				const TUniquePtr<FArchive> Reader(IFileManager::Get().CreateFileReader(*FPaths::Combine(GameDir, File), FILEREAD_Silent));
+				if (!Reader)
+				{
+					return -1.0; // missing
+				}
+				TArray<ANSICHAR> Bytes;
+				Bytes.SetNumZeroed(static_cast<int32>(FMath::Min<int64>(Reader->TotalSize(), 256)) + 1);
+				Reader->Serialize(Bytes.GetData(), Bytes.Num() - 1);
+				const FString Head(Bytes.GetData());
+				const int32 At = Head.Find(TEXT("\"version\":"));
+				return At == INDEX_NONE ? 0.0 : FCString::Atod(*Head.Mid(At + 10).TrimStart());
+			};
+			TArray<FString> Steps;
+			const double AnimVersion = JsonVersion(TEXT("animations.json"));
+			if (AnimVersion >= 0.0 && AnimVersion < 2.0)
+			{
+				Steps.Add(TEXT("animations"));
+			}
+			if (JsonVersion(TEXT("models.json")) >= 0.0 && JsonVersion(TEXT("physics.json")) < noolith::kPhysicsVersion)
+			{
+				Steps.Add(TEXT("physics"));
+			}
+			if (Steps.Num() > 0 && !RefreshTried.Contains(Game) && !NoolithIsConverting())
+			{
+				RefreshTried.Add(Game);
+				GEngine->Exec(World, *(TEXT("noolith.Convert ") + Game + TEXT(" steps=") + FString::Join(Steps, TEXT(","))));
+				if (NoolithIsConverting())
+				{
+					const TWeakObjectPtr<UWorld> WeakWorld(World);
+					const FString Command = FString::Printf(TEXT("noolith.LoadLevel %s %s"), *Game, *LevelName);
+					FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Command](float) -> bool
+					{
+						if (NoolithIsConverting())
+						{
+							return true;
+						}
+						if (UWorld* Played = WeakWorld.Get())
+						{
+							if (UNoolithSkeletalSubsystem* Skeletal = UNoolithSkeletalSubsystem::Get(Played))
+							{
+								Skeletal->ClearCache();
+							}
+							if (UNoolithPhysicsSubsystem* Physics = UNoolithPhysicsSubsystem::Get(Played))
+							{
+								Physics->ClearCache();
+							}
+							GEngine->Exec(Played, *Command);
+						}
+						return false;
+					}), 0.5f);
+					return;
+				}
+			}
+		}
+
 #if WITH_EDITOR
 		// In the editor, levels are drawn from Nanite assets (noolith.LevelNanite): import what's
 		// missing or out of date first (in the background, progress on screen), then load. Tried
@@ -916,6 +984,11 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 				{
 					Pawn->SetActorLocation(Bounds.GetCenter() + FVector(0.0f, 0.0f, Bounds.GetExtent().Z * 0.5f), false, nullptr, ETeleportType::TeleportPhysics);
 				}
+			}
+			// The game's scripts start a game on the level, with the actor bound to its script.
+			if (UNoolithScriptSubsystem* Scripts = UNoolithScriptSubsystem::Get(Built.GetWorld()))
+			{
+				Scripts->LevelStarted(Built.GetLevelName());
 			}
 		});
 		if (!bStarted)

@@ -24,10 +24,12 @@ public class Noolith : ModuleRules
 		{
 			"NoolithData",             // the converter library (converts game installs in-engine)
 			"NoolithGpu",              // texture enhance pass on the graphics card while converting
+			"NoolithScript",           // the game's Lua scripts (LuaJIT, X-Ray's script engine)
 			"Json",                    // converted data manifests
 			"MeshDescription",         // building static meshes at runtime
 			"StaticMeshDescription",
 			"ProceduralMeshComponent", // level collision cooked at runtime
+			"PhysicsCore",             // physics assets built at runtime (loose objects, doors, lamps)
 			"Slate",                   // editor progress indicator for long tasks
 			"SlateCore"
 		});

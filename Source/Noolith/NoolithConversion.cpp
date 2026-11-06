@@ -2,7 +2,7 @@
 //
 // Console (works in the editor's Output Log console, no Play needed):
 //   noolith.DetectGames                        list S.T.A.L.K.E.R. installs found through GOG, Steam and Epic
-//   noolith.Convert <name|folder|all> [glb] [enhance=0] [level=<name>] [steps=textures,models,animations,levels,text,copy]
+//   noolith.Convert <name|folder|all> [glb] [enhance=0] [level=<name>] [steps=textures,models,animations,physics,levels,text,copy]
 //                                              convert into <noolith.DataRoot>/<name>, e.g. noolith.Convert cop_original
 //
 // Conversion runs on a background thread; progress shows on screen and in the Output Log.
@@ -191,7 +191,7 @@ namespace NoolithConversion
 	{
 		if (Args.Num() == 0)
 		{
-			Report(TEXT("Usage: noolith.Convert <name|folder|all> [glb] [level=<name>] [steps=textures,models,animations,levels,text,copy]. "
+			Report(TEXT("Usage: noolith.Convert <name|folder|all> [glb] [level=<name>] [steps=textures,models,animations,physics,levels,text,copy]. "
 				"Run noolith.DetectGames to see names."), true);
 			return;
 		}
@@ -247,6 +247,7 @@ namespace NoolithConversion
 					if (Step == TEXT("textures")) Options.steps |= noolith::StepTextures;
 					else if (Step == TEXT("models")) Options.steps |= noolith::StepModels;
 					else if (Step == TEXT("animations")) Options.steps |= noolith::StepAnimations;
+					else if (Step == TEXT("physics")) Options.steps |= noolith::StepPhysics;
 					else if (Step == TEXT("levels")) Options.steps |= noolith::StepLevels;
 					else if (Step == TEXT("text")) Options.steps |= noolith::StepText;
 					else if (Step == TEXT("copy")) Options.steps |= noolith::StepCopy;

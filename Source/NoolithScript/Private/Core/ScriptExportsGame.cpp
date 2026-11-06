@@ -1,0 +1,352 @@
+// Game time (xrGame/xr_time.cpp, date_time.cpp: game.CTime, game.time, game.get_game_time), the
+// console (xrEngine/XR_IOConsole: get_console) and the file system (xrCore/LocatorAPI: getFS) as
+// the scripts see them.
+
+#include "Compiler.h"
+
+#include "LuaInclude.h"
+#include "ScriptCore.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <map>
+
+namespace noolith::script
+{
+namespace
+{
+// date_time.cpp: milliseconds since 1 January of year 1.
+uint64_t GenerateTime(uint32_t years, uint32_t months, uint32_t days, uint32_t hours, uint32_t minutes, uint32_t seconds, uint32_t ms = 0)
+{
+    const uint64_t extra = ((years % 400 == 0) || ((years % 4 == 0) && (years % 100 != 0))) ? 1 : 0;
+    const uint64_t y1 = uint64_t(years) - 1;
+    uint64_t r = y1 * 365 + y1 / 4 - y1 / 100 + y1 / 400;
+    const uint32_t monthDays[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30};
+    for (uint32_t m = 1; m < months && m <= 11; ++m)
+        r += monthDays[m - 1] + (m == 2 ? extra : 0);
+    r += uint64_t(days) - 1;
+    r = r * 24 + hours;
+    r = r * 60 + minutes;
+    r = r * 60 + seconds;
+    return r * 1000 + ms;
+}
+
+void SplitTime(uint64_t time, uint32_t& years, uint32_t& months, uint32_t& days, uint32_t& hours, uint32_t& minutes, uint32_t& seconds, uint32_t& ms)
+{
+    ms = uint32_t(time % 1000);
+    time /= 1000;
+    seconds = uint32_t(time % 60);
+    time /= 60;
+    minutes = uint32_t(time % 60);
+    time /= 60;
+    hours = uint32_t(time % 24);
+    time /= 24;
+    const uint64_t p0 = time / (400 * 365 + 100 - 4 + 1);
+    time -= p0 * (400 * 365 + 100 - 4 + 1);
+    const uint64_t p1 = time / (100 * 365 + 25 - 1);
+    time -= p1 * (100 * 365 + 25 - 1);
+    const uint64_t p2 = time / (4 * 365 + 1);
+    time -= p2 * (4 * 365 + 1);
+    const uint64_t p3 = std::min<uint64_t>(time / 365, 3);
+    time -= p3 * 365;
+    years = uint32_t(400 * p0 + 100 * p1 + 4 * p2 + p3 + 1);
+    ++time;
+    const uint64_t extra = ((years % 400 == 0) || ((years % 4 == 0) && (years % 100 != 0))) ? 1 : 0;
+    const uint64_t monthDays[] = {31, 28 + extra, 31, 30, 31, 30, 31, 31, 30, 31, 30};
+    months = 1;
+    for (uint64_t d : monthDays)
+    {
+        if (time <= d)
+            break;
+        time -= d;
+        ++months;
+    }
+    days = uint32_t(time);
+}
+
+// xrTime (game.CTime)
+struct xrTime
+{
+    uint64_t m_time = 0;
+    xrTime() = default;
+    explicit xrTime(uint64_t t) : m_time(t) {}
+
+    bool operator<(const xrTime& o) const { return m_time < o.m_time; }
+    bool operator>(const xrTime& o) const { return m_time > o.m_time; }
+    bool operator>=(const xrTime& o) const { return m_time >= o.m_time; }
+    bool operator<=(const xrTime& o) const { return m_time <= o.m_time; }
+    bool operator==(const xrTime& o) const { return m_time == o.m_time; }
+    xrTime operator+(const xrTime& o) const { return xrTime(m_time + o.m_time); }
+    xrTime operator-(const xrTime& o) const { return xrTime(m_time > o.m_time ? m_time - o.m_time : 0); }
+
+    void add(const xrTime& o) { m_time += o.m_time; }
+    void sub(const xrTime& o) { m_time = *this > o ? m_time - o.m_time : 0; }
+    void setHMS(int h, int m, int s) { m_time = GenerateTime(1, 1, 1, h, m, s); }
+    void setHMSms(int h, int m, int s, int ms) { m_time = GenerateTime(1, 1, 1, h, m, s, ms); }
+    void set(int y, int mo, int d, int h, int mi, int s, int ms) { m_time = GenerateTime(y, mo, d, h, mi, s, ms); }
+    void get(uint32_t& y, uint32_t& mo, uint32_t& d, uint32_t& h, uint32_t& mi, uint32_t& s, uint32_t& ms) const
+    {
+        SplitTime(m_time, y, mo, d, h, mi, s, ms);
+    }
+    float diffSec(const xrTime& o) const
+    {
+        if (*this > o)
+            return float(m_time - o.m_time) / 1000.0f;
+        return -float(o.m_time - m_time) / 1000.0f;
+    }
+    // InventoryUtilities::GetTimeAsString / GetDateAsString (the formats the PDA shows)
+    luabind::string timeToString(int mode) const
+    {
+        uint32_t y, mo, d, h, mi, s, ms;
+        get(y, mo, d, h, mi, s, ms);
+        char text[64];
+        switch (mode)
+        {
+        case 0: std::snprintf(text, sizeof text, "%02u", h); break;
+        case 1: std::snprintf(text, sizeof text, "%02u:%02u", h, mi); break;
+        case 2: std::snprintf(text, sizeof text, "%02u:%02u:%02u", h, mi, s); break;
+        default: std::snprintf(text, sizeof text, "%02u:%02u:%02u %03u", h, mi, s, ms); break;
+        }
+        return text;
+    }
+    luabind::string dateToString(int mode) const
+    {
+        uint32_t y, mo, d, h, mi, s, ms;
+        get(y, mo, d, h, mi, s, ms);
+        char text[64];
+        switch (mode)
+        {
+        case 2: std::snprintf(text, sizeof text, "%04u", y); break;
+        case 1: std::snprintf(text, sizeof text, "%02u.%04u", mo, y); break;
+        default: std::snprintf(text, sizeof text, "%02u.%02u.%04u", d, mo, y); break;
+        }
+        return text;
+    }
+};
+
+void GetTime(const xrTime* self, uint32_t& y, uint32_t& mo, uint32_t& d, uint32_t& h, uint32_t& mi, uint32_t& s, uint32_t& ms)
+{
+    self->get(y, mo, d, h, mi, s, ms);
+}
+
+// The console (CConsole): variables with the game's defaults; commands are logged.
+class Console
+{
+public:
+    explicit Console(Engine& inEngine) : engine(inEngine)
+    {
+        floats = {{"snd_volume_music", 1.0f}, {"snd_volume_eff", 1.0f}, {"mouse_sens", 0.12f}, {"cam_inert", 0.0f}};
+        bools = {{"hud_crosshair", true}, {"g_always_run", true}, {"hud_weapon", true}};
+    }
+    void execute(const char* command)
+    {
+        const std::string text = command ? command : "";
+        // The variables the scripts set that the port keeps.
+        static const char* const difficulties[] = {"gd_novice", "gd_stalker", "gd_veteran", "gd_master"};
+        if (text.rfind("g_game_difficulty ", 0) == 0)
+        {
+            for (int i = 0; i < 4; ++i)
+                if (text.substr(18) == difficulties[i])
+                    engine.SetGameDifficulty(i);
+            return;
+        }
+        engine.Log(LogLevel::Detail, "console: " + text);
+    }
+    void execute_script(const char* file) { execute(file); }
+    void execute_deferred(const char* command) { execute(command); }
+    void show() {}
+    void hide() {}
+    float get_float(const char* name) const
+    {
+        auto it = floats.find(name ? name : "");
+        if (it == floats.end())
+        {
+            engine.ReportMissing(std::string("console variable ") + (name ? name : "?"));
+            return 0.0f;
+        }
+        return it->second;
+    }
+    int get_integer(const char* name) const { return static_cast<int>(get_float(name)); }
+    bool get_bool(const char* name) const
+    {
+        auto it = bools.find(name ? name : "");
+        if (it == bools.end())
+        {
+            engine.ReportMissing(std::string("console variable ") + (name ? name : "?"));
+            return false;
+        }
+        return it->second;
+    }
+    const char* get_string(const char* name) const
+    {
+        engine.ReportMissing(std::string("console variable ") + (name ? name : "?"));
+        return "";
+    }
+    const char* get_token(const char* name) const { return get_string(name); }
+
+private:
+    Engine& engine;
+    std::map<std::string, float> floats;
+    std::map<std::string, bool> bools;
+};
+
+// The file system (CLocatorAPI): the game's path aliases over the converted data folder.
+struct FsFile
+{
+    luabind::string name;
+    uint32_t size_real = 0, size_compressed = 0, modif = 0;
+};
+
+class FileSystem
+{
+public:
+    explicit FileSystem(Engine& inEngine) : engine(inEngine) {}
+
+    std::string Root(const char* alias) const
+    {
+        const std::string a = alias ? alias : "";
+        const std::string& d = engine.DataDir();
+        if (a == "$game_sounds$")
+            return d + "/sounds/";
+        if (a == "$game_config$")
+            return engine.ConfigDir() + "/";
+        if (a == "$game_scripts$")
+            return d + "/scripts/";
+        if (a == "$game_textures$")
+            return d + "/textures/";
+        if (a == "$game_meshes$")
+            return d + "/meshes/";
+        if (a == "$game_levels$")
+            return d + "/levels/";
+        if (a == "$game_spawn$")
+            return d + "/spawns/";
+        if (a == "$game_anims$")
+            return d + "/anims/";
+        if (a == "$game_saves$")
+            return d + "/saves/";
+        if (a == "$game_data$" || a == "$fs_root$" || a == "$app_data_root$")
+            return d + "/";
+        return std::string();
+    }
+    static std::string Join(const std::string& root, const char* file)
+    {
+        std::string f = file ? file : "";
+        std::replace(f.begin(), f.end(), '\\', '/');
+        return root + f;
+    }
+
+    // exist(alias, file): the file's description, or nil
+    FsFile* exist(const char* alias, const char* file)
+    {
+        const std::string root = Root(alias);
+        if (root.empty())
+        {
+            engine.ReportMissing(std::string("FS path alias ") + (alias ? alias : "?"));
+            return nullptr;
+        }
+        if (!engine.GetHost().FileExists(Join(root, file)))
+            return nullptr;
+        files.push_back(std::make_unique<FsFile>());
+        files.back()->name = file ? file : "";
+        return files.back().get();
+    }
+    FsFile* exist(const char* path)
+    {
+        std::string p = path ? path : "";
+        std::replace(p.begin(), p.end(), '\\', '/');
+        if (!engine.GetHost().FileExists(p))
+            return nullptr;
+        files.push_back(std::make_unique<FsFile>());
+        files.back()->name = path;
+        return files.back().get();
+    }
+    luabind::string update_path(const char* alias, const char* file) const { return Join(Root(alias), file).c_str(); }
+
+private:
+    Engine& engine;
+    std::vector<std::unique_ptr<FsFile>> files;
+};
+
+xrTime GameTime(lua_State* L)
+{
+    Engine* engine = Engine::Get(L);
+    return xrTime(engine ? engine->GetHost().GameTime() : 0);
+}
+} // namespace
+
+uint64_t XrayGenerateTime(uint32_t y, uint32_t mo, uint32_t d, uint32_t h, uint32_t mi, uint32_t s, uint32_t ms)
+{
+    return GenerateTime(y, mo, d, h, mi, s, ms);
+}
+
+void ExportGame(Engine& engine)
+{
+    using namespace luabind;
+    using namespace luabind::policy;
+    lua_State* L = engine.State();
+    module(L, "game")
+    [
+        class_<xrTime>("CTime")
+            .enum_("date_format")[value("DateToDay", 0), value("DateToMonth", 1), value("DateToYear", 2)]
+            .enum_("time_format")[value("TimeToHours", 0), value("TimeToMinutes", 1), value("TimeToSeconds", 2), value("TimeToMilisecs", 3)]
+            .def(constructor<>())
+            .def(constructor<const xrTime&>())
+            .def(const_self < xrTime())
+            .def(const_self <= xrTime())
+            .def(const_self == xrTime())
+            .def(self + xrTime())
+            .def(self - xrTime())
+            .def("diffSec", &xrTime::diffSec)
+            .def("add", &xrTime::add)
+            .def("sub", &xrTime::sub)
+            .def("setHMS", &xrTime::setHMS)
+            .def("setHMSms", &xrTime::setHMSms)
+            .def("set", &xrTime::set)
+            .def("get", &GetTime, policy_list<out_value<2>, out_value<3>, out_value<4>, out_value<5>, out_value<6>, out_value<7>, out_value<8>>())
+            .def("dateToString", &xrTime::dateToString)
+            .def("timeToString", &xrTime::timeToString),
+        def("time", +[](lua_State* state) -> uint32_t { return static_cast<uint32_t>(GameTime(state).m_time & 0xFFFFFFFFu); }),
+        def("get_game_time", &GameTime)
+    ];
+    module(L)
+    [
+        class_<Console>("CConsole")
+            .def("execute", &Console::execute)
+            .def("execute_script", &Console::execute_script)
+            .def("execute_deferred", &Console::execute_deferred)
+            .def("show", &Console::show)
+            .def("hide", &Console::hide)
+            .def("get_float", &Console::get_float)
+            .def("get_integer", &Console::get_integer)
+            .def("get_bool", &Console::get_bool)
+            .def("get_string", &Console::get_string)
+            .def("get_token", &Console::get_token),
+        def("get_console", +[](lua_State* state) -> Console* {
+            Engine* e = Engine::Get(state);
+            std::shared_ptr<void>& kept = e->Singleton("console");
+            if (!kept)
+                kept = std::make_shared<Console>(*e);
+            return static_cast<Console*>(kept.get());
+        }),
+        class_<FsFile>("fs_file")
+            .def_readonly("name", &FsFile::name)
+            .def_readonly("size_real", &FsFile::size_real)
+            .def_readonly("size_compressed", &FsFile::size_compressed)
+            .def_readonly("modif", &FsFile::modif),
+        class_<FileSystem>("FS")
+            .enum_("FS_sort_mode")[value("FS_sort_by_name_up", 0), value("FS_sort_by_name_down", 1), value("FS_sort_by_size_up", 2),
+                value("FS_sort_by_size_down", 3), value("FS_sort_by_modif_up", 4), value("FS_sort_by_modif_down", 5)]
+            .enum_("FS_List")[value("FS_ListFiles", 1), value("FS_ListFolders", 2), value("FS_ClampExt", 4), value("FS_RootOnly", 8)]
+            .def("exist", (FsFile * (FileSystem::*)(const char*, const char*))(&FileSystem::exist))
+            .def("exist", (FsFile * (FileSystem::*)(const char*))(&FileSystem::exist))
+            .def("update_path", &FileSystem::update_path),
+        def("getFS", +[](lua_State* state) -> FileSystem* {
+            Engine* e = Engine::Get(state);
+            std::shared_ptr<void>& kept = e->Singleton("fs");
+            if (!kept)
+                kept = std::make_shared<FileSystem>(*e);
+            return static_cast<FileSystem*>(kept.get());
+        })
+    ];
+}
+} // namespace noolith::script

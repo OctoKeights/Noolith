@@ -7,9 +7,10 @@
 // .nanim layout (little-endian); keep in sync with the Unreal loader and bump kNanimVersion:
 //   u32 magic "NANM", u32 version, f32 framesPerSecond, u32 trackCount, u32 motionCount
 //   track names[trackCount]                       str (bone names, lower case)
+//   u32 partCount, parts[partCount]:              str name, u32 count, u32 track[count]  (version 2)
 //   motions[motionCount]:
 //     str name, u32 frameCount, u32 flags, f32 speed, f32 power, f32 accrue, f32 falloff,
-//     u16 partOrBone, u16 reserved
+//     u16 partOrBone (the partition a motion plays on, 0xFFFF = all; an FX motion: its bone), u16 reserved
 //     per track: u32 rotationKeys (1 = constant), f32 quat[4] * rotationKeys (x, y, z, w; Unreal space),
 //                u32 translationKeys (1 = constant), f32 pos[3] * translationKeys (cm; Unreal space)
 //   strings: u16 byte length + UTF-8 bytes
@@ -27,7 +28,7 @@ namespace noolith
 class ByteReader;
 
 constexpr std::uint32_t kNanimMagic = 0x4D4E414E; // "NANM"
-constexpr std::uint32_t kNanimVersion = 1;
+constexpr std::uint32_t kNanimVersion = 2;
 constexpr float kXrayAnimationFps = 30.0f;
 
 // CMotionDef flags (esm*)

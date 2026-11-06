@@ -51,7 +51,7 @@ int Usage()
         "  NoolithConverter extract  <game-folder> <pattern> <out-dir>\n"
         "  NoolithConverter verify   <game-folder> [pattern]\n"
         "  NoolithConverter textures <game-folder> <out-dir> [pattern]\n"
-        "  NoolithConverter convert  <game-folder> <out-dir> [--steps textures,models,animations,levels,text,copy]\n"
+        "  NoolithConverter convert  <game-folder> <out-dir> [--steps textures,models,animations,physics,levels,text,copy]\n"
         "                            [--level <name>]... [--pattern <pattern>] [--glb] [--no-enhance] [--threads N]\n"
         "  NoolithConverter levels   <game-folder>\n"
         "\n"
@@ -314,6 +314,7 @@ int CmdConvert(const std::vector<std::string>& args)
                 if (step == "textures") options.steps |= StepTextures;
                 else if (step == "models") options.steps |= StepModels;
                 else if (step == "animations") options.steps |= StepAnimations;
+                else if (step == "physics") options.steps |= StepPhysics;
                 else if (step == "levels") options.steps |= StepLevels;
                 else if (step == "text") options.steps |= StepText;
                 else if (step == "copy") options.steps |= StepCopy;
