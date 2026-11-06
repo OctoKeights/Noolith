@@ -9,10 +9,12 @@ add_library(NoolithData STATIC
     include/NoolithData/GameMaterials.h
     include/NoolithData/GameInstall.h
     include/NoolithData/Ini.h
+    include/NoolithData/Json.h
     include/NoolithData/Level.h
     include/NoolithData/LevelSpawn.h
     include/NoolithData/Mesh.h
     include/NoolithData/Ogf.h
+    include/NoolithData/Parallel.h
     include/NoolithData/Particles.h
     include/NoolithData/ParticlesGpu.h
     include/NoolithData/Sound.h

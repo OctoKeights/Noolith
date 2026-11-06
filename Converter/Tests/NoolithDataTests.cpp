@@ -2,8 +2,12 @@
 // Set the environment variable NOOLITH_TEST_GAME to a game folder to also read and CRC-check
 // every file in that install.
 
+#include "NoolithData/Chunks.h"
 #include "NoolithData/Compression.h"
+#include "NoolithData/Conversion.h"
 #include "NoolithData/FileIo.h"
+#include "NoolithData/Json.h"
+#include "NoolithData/Parallel.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Text.h"
@@ -170,6 +174,48 @@ void TestCoordinates()
     Check(data.size() == sizeof(NmeshHeader) + 3 * sizeof(NmeshVertex) + 12 + 12 + 2 + 2 + 4 + 4, "NMESH size");
 }
 
+void TestRobustness()
+{
+    // Counts are checked against the data before anything is allocated.
+    const std::uint8_t bytes[8] = {1, 0, 2, 0, 3, 0, 4, 0};
+    ByteReader r(bytes, sizeof bytes);
+    const auto four = r.Array<std::uint16_t>(4);
+    bool threw = false;
+    try
+    {
+        ByteReader big(bytes, sizeof bytes);
+        big.Array<std::uint32_t>(0xFFFFFFFFu);
+    }
+    catch (const std::runtime_error&)
+    {
+        threw = true;
+    }
+    Check(four.size() == 4 && four[3] == 4 && threw, "checked array reads");
+
+    // A worker's exception reaches the caller instead of ending the process.
+    std::atomic<int> ran{0};
+    bool caught = false;
+    try
+    {
+        ParallelFor(1000, 4, [&](std::size_t i) {
+            ++ran;
+            if (i == 10)
+                throw std::runtime_error("worker failure");
+        });
+    }
+    catch (const std::runtime_error& e)
+    {
+        caught = std::string(e.what()) == "worker failure";
+    }
+    Check(caught && ran > 0, "ParallelFor rethrows a worker's exception");
+
+    const auto json = ParseJson("{\"a\": [1, 2.5, \"x\\u00e9\"], \"b\": {\"c\": true}, \"d\": null}");
+    Check(json && json->Find("a") && json->Find("a")->array.size() == 3 && json->Find("a")->array[2].string == "x\xC3\xA9" &&
+              json->Find("b")->BoolOr("c") && !ParseJson("{\"a\": }"),
+        "JSON reader");
+}
+
+// An archive with its header after the file table, "entry_point = gamedata" and a file whose CRC is wrong.
 void TestArchive()
 {
     namespace fs = std::filesystem;
@@ -281,6 +327,71 @@ void TestAnomalyInstall()
 }
 
 // manifest.json: data is current only when every step ran completely at this version.
+void TestManifest()
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "noolith_manifest_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "game" / "gamedata" / "configs");
+    const std::string ltx = "[section]\nkey = value\n";
+    WriteFileAtomic(root / "game" / "gamedata" / "configs" / "test.ltx", ltx.data(), ltx.size());
+    GameInstall install;
+    install.root = root / "game";
+    const VirtualFileSystem vfs(install);
+    const fs::path out = root / "out";
+
+    Check(ReadDataStatus(out).state == DataState::Missing, "manifest: missing");
+
+    ConversionOptions options;
+    options.enhanceTextures = false;
+    options.steps = StepText;
+    ConvertInstall(vfs, out, options);
+    DataStatus status = ReadDataStatus(out);
+    Check(status.state == DataState::Outdated && status.outdatedSteps == (StepRequired & ~StepText) &&
+              fs::exists(out / "configs" / "test.ltx"),
+        "manifest: one step run is not current");
+
+    options.steps = StepAll;
+    ConvertInstall(vfs, out, options);
+    status = ReadDataStatus(out);
+    Check(status.state == DataState::Current && status.converter == kConverterVersion, "manifest: full run is current");
+
+    options.steps = StepModels;
+    options.pattern = "meshes\\dynamics\\*";
+    ConvertInstall(vfs, out, options);
+    Check(ReadDataStatus(out).state == DataState::Current, "manifest: pattern run over current data stays current");
+
+    // An interrupted run: the steps it was redoing are out until they finish.
+    const std::string inProgress = "{\"format\": \"noolith-converted-data\", \"manifestVersion\": 2, \"inProgress\": true, \"steps\": {"
+        "\"text\": {\"converter\": \"" + std::string(kConverterVersion) + "\", \"complete\": true}}}";
+    WriteFileAtomic(out / "manifest.json", inProgress.data(), inProgress.size());
+    Check(ReadDataStatus(out).state == DataState::Outdated, "manifest: interrupted run is not current");
+
+    // Manifests from before per-step versions.
+    auto oldManifest = [&](const std::string& version, bool allSteps) {
+        std::string text = "{\"format\": \"noolith-converted-data\", \"converter\": \"" + version + "\", \"steps\": {";
+        const char* names[] = {"animations", "copy", "levels", "models", "physics", "text", "textures"};
+        bool first = true;
+        for (const char* name : names)
+        {
+            if (!allSteps && std::string(name) != "text")
+                continue;
+            text += std::string(first ? "" : ", ") + "\"" + name + "\": {\"converted\": 1, \"failed\": 0, \"bytes\": 1}";
+            first = false;
+        }
+        text += "}}";
+        WriteFileAtomic(out / "manifest.json", text.data(), text.size());
+        return ReadDataStatus(out);
+    };
+    status = oldManifest("0.4.0", true);
+    Check(status.state == DataState::Outdated && status.outdatedSteps == (StepModels | StepLevels),
+        "manifest: old 0.4.0 data redoes only the steps whose output changed");
+    Check(oldManifest(kConverterVersion, true).state == DataState::Current && oldManifest(kConverterVersion, false).state == DataState::Outdated,
+        "manifest: old layout at this version");
+    fs::remove_all(root, ec);
+}
+
 void TestIni()
 {
     // #includes come from these files instead of the disk; wildcards list them.
@@ -545,8 +656,10 @@ int main()
     TestDds();
     TestText();
     TestCoordinates();
+    TestRobustness();
     TestArchive();
     TestAnomalyInstall();
+    TestManifest();
     TestIni();
     TestWeatherBlending();
     TestSunDirection();

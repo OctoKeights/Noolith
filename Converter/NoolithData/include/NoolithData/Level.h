@@ -61,8 +61,9 @@ struct LevelData
 // Level names in an install (folders under levels\ that have a compiled "level" file).
 std::vector<std::string> ListLevels(const VirtualFileSystem& vfs);
 
-// Reads a level. cellSize in cm (default 100 m). Throws std::runtime_error.
-LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelName, float cellSize = 10000.0f);
+// Reads a level. cellSize in cm (default 100 m); threads: how many to use (0 = one per core).
+// Throws std::runtime_error.
+LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelName, float cellSize = 10000.0f, unsigned threads = 0);
 
 struct LevelWriteReport
 {
@@ -73,6 +74,8 @@ struct LevelWriteReport
     std::size_t treeInstances = 0;
 };
 
-// Writes level.json and the .nmesh files to <outRoot>/levels/<name>/ (plus .glb copies if asked).
-LevelWriteReport WriteLevel(const LevelData& level, const std::filesystem::path& outRoot, bool writeGlb = false);
+// Writes level.json and the .nmesh files to <outRoot>/levels/<name>/ (plus .glb copies if asked),
+// encoding them on `threads` threads (0 = one per core). level.json is written last. Throws
+// std::runtime_error if a file can't be written.
+LevelWriteReport WriteLevel(const LevelData& level, const std::filesystem::path& outRoot, bool writeGlb = false, unsigned threads = 0);
 } // namespace noolith
