@@ -6,7 +6,7 @@
 
 #include "Compiler.h"
 
-#include "Ini.h"
+#include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ObjectFactory.h"
 #include "ScriptCore.h"

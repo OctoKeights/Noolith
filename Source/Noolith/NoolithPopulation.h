@@ -2,11 +2,13 @@
 
 #include "CoreMinimal.h"
 
+#include "NoolithData/Ini.h"
+
 /**
- * A game's configuration (config\system.ltx and everything it #includes, wildcards too), with
- * section inheritance ([name]:parent1,parent2) as X-Ray's CInifile reads it, plus the character
- * descriptions (gameplay\character_desc_*.xml, npc_profile.xml) that give stalkers their models.
- * Loaded once per converted game (Get).
+ * A game's configuration (config\system.ltx and everything it #includes, wildcards too): X-Ray's
+ * pSettings, read by noolith::Ini (CInifile: sorted lines, [name]:parent1,parent2 inheritance),
+ * plus the character descriptions (gameplay\character_desc_*.xml, npc_profile.xml) that give
+ * stalkers their models. Loaded once per converted game (Get).
  */
 class NOOLITH_API FNoolithGameConfig
 {
@@ -15,10 +17,13 @@ public:
 	static TSharedPtr<const FNoolithGameConfig> Get(const FString& DataDir);
 
 	bool HasSection(const FString& Section) const;
-	/** A value, inherited from parents if the section doesn't have it. */
+	/** CInifile::r_string: a value (its own or inherited, quotes left in place); false if the line is missing or has no value. */
 	bool Value(const FString& Section, const FString& Key, FString& Out) const;
-	/** The section's own lines in order, duplicates kept (simulation.ltx lists keys more than once). */
-	const TArray<TPair<FString, FString>>* Lines(const FString& Section) const;
+	/**
+	 * The section's lines as CInifile::r_line gives them: sorted by name, one per name (a name listed
+	 * twice keeps its last value), inherited ones included. False if there is no such section.
+	 */
+	bool Lines(const FString& Section, TArray<TPair<FString, FString>>& Out) const;
 
 	/** The model of a character profile (character_profile = ... in a stalker's section). */
 	FString ProfileVisual(const FString& Profile, uint32 Pick) const;
@@ -26,16 +31,9 @@ public:
 	FString ConfigDir;
 
 private:
-	struct FSection
-	{
-		TArray<TPair<FString, FString>> Lines;
-		TMap<FString, FString> Own;
-		TArray<FString> Parents;
-	};
-	void LoadLtx(const FString& File, int32 Depth);
 	void LoadCharacters();
 
-	TMap<FString, FSection> Sections;
+	TSharedPtr<const noolith::Ini> Settings;
 	TMap<FString, FString> SpecificVisual;          // specific_character id -> visual
 	TMap<FString, TArray<FString>> SpecificByClass; // class -> specific_character ids
 	TMap<FString, FString> ProfileClass;            // npc_profile character id -> class

@@ -303,6 +303,11 @@ namespace NoolithPopulationDetail
 				R.Get<uint32>(); // spawn flags
 				R.StringZ();     // spawn control
 				R.Get<uint32>(); // max spawn count
+				R.Get<uint32>(); // spawn count
+				R.Get<uint64>(); // last spawn time
+			}
+			if (Version > 84)
+			{
 				R.Get<uint64>(); // min spawn interval
 				R.Get<uint64>(); // max spawn interval
 			}
@@ -398,97 +403,11 @@ TSharedPtr<const FNoolithGameConfig> FNoolithGameConfig::Get(const FString& Data
 	}
 	else
 	{
-		Config->LoadLtx(FPaths::Combine(Config->ConfigDir, TEXT("system.ltx")), 0);
+		Config->Settings = MakeShared<noolith::Ini>(noolith::LoadIniFile(TCHAR_TO_UTF8(*FPaths::Combine(Config->ConfigDir, TEXT("system.ltx")))));
 		Config->LoadCharacters();
 	}
 	Configs.Add(DataDir, Config);
 	return Config;
-}
-
-void FNoolithGameConfig::LoadLtx(const FString& File, int32 Depth)
-{
-	FString Text;
-	if (Depth > 24 || !FFileHelper::LoadFileToString(Text, *File))
-	{
-		return;
-	}
-	TArray<FString> TextLines;
-	Text.ParseIntoArrayLines(TextLines);
-	FSection* Current = nullptr;
-	for (FString Line : TextLines)
-	{
-		Line.TrimStartAndEndInline();
-		if (Line.StartsWith(TEXT("#include")))
-		{
-			int32 Open, Close;
-			if (Line.FindChar(TEXT('"'), Open) && Line.FindLastChar(TEXT('"'), Close) && Close > Open)
-			{
-				const FString Path = FPaths::Combine(FPaths::GetPath(File), Line.Mid(Open + 1, Close - Open - 1).Replace(TEXT("\\"), TEXT("/")));
-				if (Path.Contains(TEXT("*")))
-				{
-					TArray<FString> Found;
-					IFileManager::Get().FindFiles(Found, *Path, true, false);
-					Found.Sort();
-					for (const FString& Name : Found)
-					{
-						LoadLtx(FPaths::Combine(FPaths::GetPath(Path), Name), Depth + 1);
-					}
-				}
-				else
-				{
-					LoadLtx(Path, Depth + 1);
-				}
-			}
-			continue;
-		}
-		int32 Comment;
-		if (Line.FindChar(TEXT(';'), Comment))
-		{
-			Line.LeftInline(Comment);
-			Line.TrimEndInline();
-		}
-		if (Line.IsEmpty())
-		{
-			continue;
-		}
-		if (Line.StartsWith(TEXT("[")))
-		{
-			int32 Close;
-			if (!Line.FindChar(TEXT(']'), Close))
-			{
-				continue;
-			}
-			const FString Name = Line.Mid(1, Close - 1).TrimStartAndEnd().ToLower();
-			Current = &Sections.FindOrAdd(Name);
-			const FString Rest = Line.Mid(Close + 1).TrimStartAndEnd();
-			if (Rest.StartsWith(TEXT(":")))
-			{
-				TArray<FString> Parents;
-				Rest.Mid(1).ParseIntoArray(Parents, TEXT(","), true);
-				for (const FString& Parent : Parents)
-				{
-					Current->Parents.Add(Parent.TrimStartAndEnd().ToLower());
-				}
-			}
-			continue;
-		}
-		if (!Current)
-		{
-			continue;
-		}
-		FString Key = Line, Value;
-		if (Line.Split(TEXT("="), &Key, &Value))
-		{
-			Value.TrimStartAndEndInline();
-			if (Value.Len() >= 2 && Value.StartsWith(TEXT("\"")) && Value.EndsWith(TEXT("\"")))
-			{
-				Value = Value.Mid(1, Value.Len() - 2);
-			}
-		}
-		Key = Key.TrimStartAndEnd().ToLower();
-		Current->Lines.Emplace(Key, Value);
-		Current->Own.Add(Key, Value);
-	}
 }
 
 void FNoolithGameConfig::LoadCharacters()
@@ -558,44 +477,33 @@ void FNoolithGameConfig::LoadCharacters()
 
 bool FNoolithGameConfig::HasSection(const FString& Section) const
 {
-	return Sections.Contains(Section.ToLower());
+	return Settings && Settings->SectionExist(TCHAR_TO_UTF8(*Section));
 }
 
 bool FNoolithGameConfig::Value(const FString& Section, const FString& Key, FString& Out) const
 {
-	// Own keys first, then the parents in order (CInifile: a section's parents are merged in first,
-	// its own lines override them).
-	TArray<FString> Stack{Section.ToLower()};
-	TSet<FString> Seen;
-	const FString K = Key.ToLower();
-	while (Stack.Num() > 0)
+	const std::string* Found = Settings ? Settings->ReadString(TCHAR_TO_UTF8(*Section), TCHAR_TO_UTF8(*Key)) : nullptr;
+	if (!Found)
 	{
-		const FString Name = Stack[0];
-		Stack.RemoveAt(0);
-		if (Seen.Contains(Name))
-		{
-			continue;
-		}
-		Seen.Add(Name);
-		const FSection* S = Sections.Find(Name);
-		if (!S)
-		{
-			continue;
-		}
-		if (const FString* V = S->Own.Find(K))
-		{
-			Out = *V;
-			return true;
-		}
-		Stack.Append(S->Parents);
+		return false;
 	}
-	return false;
+	Out = UTF8_TO_TCHAR(Found->c_str());
+	return true;
 }
 
-const TArray<TPair<FString, FString>>* FNoolithGameConfig::Lines(const FString& Section) const
+bool FNoolithGameConfig::Lines(const FString& Section, TArray<TPair<FString, FString>>& Out) const
 {
-	const FSection* S = Sections.Find(Section.ToLower());
-	return S ? &S->Lines : nullptr;
+	const noolith::Ini::Section* Found = Settings ? Settings->FindSection(TCHAR_TO_UTF8(*Section)) : nullptr;
+	if (!Found)
+	{
+		return false;
+	}
+	Out.Reset(static_cast<int32>(Found->data.size()));
+	for (const noolith::Ini::Item& Item : Found->data)
+	{
+		Out.Emplace(FString(UTF8_TO_TCHAR(Item.name.c_str())), FString(UTF8_TO_TCHAR(Item.value.c_str())));
+	}
+	return true;
 }
 
 FString FNoolithGameConfig::ProfileVisual(const FString& Profile, uint32 Pick) const
@@ -764,8 +672,8 @@ TArray<FNoolithPlacement> NoolithLevelPopulation(const FString& DataDir, const F
 	}
 
 	// Call of Pripyat: the simulation's start positions for the level.
-	const TArray<TPair<FString, FString>>* Start = Config ? Config->Lines(TEXT("start_position_") + Level) : nullptr;
-	if (!Start)
+	TArray<TPair<FString, FString>> Start;
+	if (!Config || !Config->Lines(TEXT("start_position_") + Level, Start))
 	{
 		return Out;
 	}
@@ -795,80 +703,85 @@ TArray<FNoolithPlacement> NoolithLevelPopulation(const FString& DataDir, const F
 		return Visual.TrimStartAndEnd();
 	};
 
-	TMap<FString, int32> Repeats; // the same squad listed again starts again (another copy)
-	for (const TPair<FString, FString>& Line : *Start)
+	TMap<FString, int32> Repeats; // the same squad started again (at another smart terrain) is another copy
+	for (const TPair<FString, FString>& Line : Start)
 	{
-		const FString Squad = Line.Key;
-		const FString Smart = Line.Value.TrimStartAndEnd().ToLower();
-		const int32 Copy = Repeats.FindOrAdd(Squad)++;
-		const uint32 Seed = FCrc::StrCrc32(*FString::Printf(TEXT("%s#%d"), *Squad, Copy));
+		// sim_board:fill_start_position: "squad = smart[, smart...]" starts the squad at each smart
+		// terrain named (utils.parse_names). CInifile keeps one line per name: a squad listed twice
+		// in the section starts once, as in the game.
+		const FString Squad = Line.Key.ToLower();
+		for (const FString& Smart : List(Line.Value))
+		{
+			const int32 Copy = Repeats.FindOrAdd(Squad)++;
+			const uint32 Seed = FCrc::StrCrc32(*FString::Printf(TEXT("%s#%d"), *Squad, Copy));
 
-		// Members: npc = a, b, ... or npc_random with npc_in_squad = min, max (the smallest).
-		FString Value;
-		TArray<FString> Members;
-		if (Config->Value(Squad, TEXT("npc"), Value))
-		{
-			Members = List(Value);
-		}
-		if (Members.Num() == 0 && Config->Value(Squad, TEXT("npc_random"), Value))
-		{
-			const TArray<FString> Random = List(Value);
-			FString Count;
-			int32 N = 1;
-			if (Config->Value(Squad, TEXT("npc_in_squad"), Count))
+			// Members: npc = a, b, ... or npc_random with npc_in_squad = min, max (the smallest).
+			FString Value;
+			TArray<FString> Members;
+			if (Config->Value(Squad, TEXT("npc"), Value))
 			{
-				N = FMath::Max(1, FCString::Atoi(*Count));
+				Members = List(Value);
 			}
-			for (int32 I = 0; I < N && Random.Num() > 0; ++I)
+			if (Members.Num() == 0 && Config->Value(Squad, TEXT("npc_random"), Value))
 			{
-				Members.Add(Random[(Seed + I * 7) % Random.Num()]);
-			}
-		}
-		if (Members.Num() == 0)
-		{
-			continue;
-		}
-
-		// Where: the squad's spawn point (a patrol path: its first point, facing the next), or the
-		// middle of its smart terrain.
-		FVector Position;
-		FRotator Facing(0.0f, static_cast<float>(Seed % 360), 0.0f);
-		bool bPlaced = false;
-		if (Config->Value(Squad, TEXT("spawn_point"), Value))
-		{
-			if (const TArray<FNoolithAllSpawn::FPatrolPoint>* Path = Spawn->Patrols.Find(Default(Value).ToLower()))
-			{
-				if (Path->Num() > 0)
+				const TArray<FString> Random = List(Value);
+				FString Count;
+				int32 N = 1;
+				if (Config->Value(Squad, TEXT("npc_in_squad"), Count))
 				{
-					Position = (*Path)[0].Position;
-					if (Path->Num() > 1 && !((*Path)[1].Position - Position).IsNearlyZero())
-					{
-						Facing = ((*Path)[1].Position - Position).GetSafeNormal2D().Rotation();
-					}
-					bPlaced = true;
+					N = FMath::Max(1, FCString::Atoi(*Count));
+				}
+				for (int32 I = 0; I < N && Random.Num() > 0; ++I)
+				{
+					Members.Add(Random[(Seed + I * 7) % Random.Num()]);
 				}
 			}
-		}
-		if (!bPlaced && !SmartPosition(Smart, Position))
-		{
-			continue;
-		}
-
-		for (int32 I = 0; I < Members.Num(); ++I)
-		{
-			const FString Model = MemberModel(Members[I], Seed + I);
-			if (Model.IsEmpty())
+			if (Members.Num() == 0)
 			{
 				continue;
 			}
-			// The others around the first, a metre and a bit apart.
-			FVector At = Position;
-			if (I > 0)
+
+			// Where: the squad's spawn point (a patrol path: its first point, facing the next), or the
+			// middle of its smart terrain.
+			FVector Position = FVector::ZeroVector;
+			FRotator Facing(0.0f, static_cast<float>(Seed % 360), 0.0f);
+			bool bPlaced = false;
+			if (Config->Value(Squad, TEXT("spawn_point"), Value))
 			{
-				const float Angle = static_cast<float>(I) * 2.39996f + static_cast<float>(Seed % 100) * 0.0628f;
-				At += FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0f) * (120.0f + 40.0f * static_cast<float>(I / 6));
+				if (const TArray<FNoolithAllSpawn::FPatrolPoint>* Path = Spawn->Patrols.Find(Default(Value).ToLower()))
+				{
+					if (Path->Num() > 0)
+					{
+						Position = (*Path)[0].Position;
+						if (Path->Num() > 1 && !((*Path)[1].Position - Position).IsNearlyZero())
+						{
+							Facing = ((*Path)[1].Position - Position).GetSafeNormal2D().Rotation();
+						}
+						bPlaced = true;
+					}
+				}
 			}
-			Out.Add({FString::Printf(TEXT("%s_%d"), *Squad, I), Model, FTransform(Facing, At)});
+			if (!bPlaced && !SmartPosition(Smart, Position))
+			{
+				continue;
+			}
+
+			for (int32 I = 0; I < Members.Num(); ++I)
+			{
+				const FString Model = MemberModel(Members[I], Seed + I);
+				if (Model.IsEmpty())
+				{
+					continue;
+				}
+				// The others around the first, a metre and a bit apart.
+				FVector At = Position;
+				if (I > 0)
+				{
+					const float Angle = static_cast<float>(I) * 2.39996f + static_cast<float>(Seed % 100) * 0.0628f;
+					At += FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0f) * (120.0f + 40.0f * static_cast<float>(I / 6));
+				}
+				Out.Add({FString::Printf(TEXT("%s_%d"), *Squad, I), Model, FTransform(Facing, At)});
+			}
 		}
 	}
 	return Out;

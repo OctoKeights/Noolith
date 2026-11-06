@@ -13,10 +13,16 @@
 
 #include <cmath>
 #include "NoolithData/VirtualFileSystem.h"
+#include "NoolithData/Ini.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
+#include <map>
+#include <stdexcept>
 #include <string>
 
 using namespace noolith;
@@ -153,6 +159,65 @@ void TestCoordinates()
     Check(data.size() == sizeof(NmeshHeader) + 3 * sizeof(NmeshVertex) + 12 + 12 + 2 + 2 + 4 + 4, "NMESH size");
 }
 
+void TestIni()
+{
+    // #includes come from these files instead of the disk; wildcards list them.
+    const std::map<std::string, std::string> files = {
+        {"cfg/base.ltx", "[base]\nhealth = 100\nname = base\n"},
+        {"cfg/items/b.ltx", "[item_b]:base\nname = b\n"},
+        {"cfg/items/a.ltx", "[item_a]:base\nname = a\n"},
+    };
+    const Ini::ReadFileFn read = [&files](const std::string& path, std::string& text) {
+        auto it = files.find(path);
+        if (it == files.end())
+            return false;
+        text = it->second;
+        return true;
+    };
+    const Ini::ListFilesFn list = [&files](const std::string& folder, const std::string& mask) {
+        std::vector<std::string> names;
+        for (const auto& [path, text] : files)
+            if (path.rfind(folder, 0) == 0 && path.find('/', folder.size()) == std::string::npos &&
+                WildcardMatch(mask, path.substr(folder.size())))
+                names.push_back(path.substr(folder.size()));
+        return names;
+    };
+    const std::string text =
+        "#include \"base.ltx\"\n"
+        "#include \"items\\*.ltx\"\n"
+        "[Main] ; comment\n"
+        "zeta = 1 // another comment\n"
+        "alpha = 2, 3 , 4\n"
+        "alpha = 5\n"
+        "flag\n"
+        "name = main\n"
+        "empty =\n"
+        "text = \"two\n"
+        "lines\"\n"
+        "[child]:main, base\n"
+        "zeta = 9\n";
+    const Ini ini(text, "cfg", read, list);
+
+    Check(ini.SectionExist("MAIN") && ini.FindSection("main")->name == "main", "ini: section names in lower case");
+    const Ini::Item* first = nullptr;
+    const Ini::Item* last = nullptr;
+    Check(ini.LineCount("main") == 6 && ini.ReadLine("main", 0, first) && first->name == "alpha" &&
+              ini.ReadLine("main", 5, last) && last->name == "zeta",
+        "ini: lines sorted by name, a repeated name once");
+    Check(ini.ReadString("main", "alpha") && *ini.ReadString("main", "alpha") == "5", "ini: a repeated name keeps its last value");
+    Check(ini.ReadString("main", "zeta") && *ini.ReadString("main", "zeta") == "1", "ini: ';' and '//' comments");
+    Check(ini.LineExist("main", "flag") && !ini.ReadString("main", "flag") && !ini.ReadString("main", "empty"),
+        "ini: lines without a value");
+    Check(ini.ReadString("main", "text") && *ini.ReadString("main", "text") == "\"two\r\nlines\"", "ini: quoted value over two lines");
+    Check(ini.ReadString("child", "zeta") && *ini.ReadString("child", "zeta") == "9" && ini.ReadString("child", "health") &&
+              *ini.ReadString("child", "name") == "base",
+        "ini: [s]:parents inheritance, the later parent wins");
+    Check(ini.ReadString("item_a", "health") && *ini.ReadString("item_a", "name") == "a" && ini.SectionExist("item_b"),
+        "ini: #include with a wildcard");
+    Check(!ini.ReadString("main", "ALPHA"), "ini: line names are case-sensitive");
+    Check(ItemCount("a, b,c") == 3 && GetItem("a, b,c", 1) == "b", "ini: _GetItemCount / _GetItem");
+}
+
 void TestGame(const char* folder)
 {
     auto install = IdentifyInstall(PathFromUtf8(folder));
@@ -190,6 +255,7 @@ int main()
     TestDds();
     TestText();
     TestCoordinates();
+    TestIni();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");
