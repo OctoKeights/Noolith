@@ -11,6 +11,7 @@
 #include "NoolithSkeletal.h"
 #include "NoolithPhysics.h"
 #include "NoolithProgress.h"
+#include "NoolithScripting.h"
 #include "NoolithTextureLoader.h"
 #include "NoolithData/Conversion.h"
 
@@ -983,6 +984,11 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 				{
 					Pawn->SetActorLocation(Bounds.GetCenter() + FVector(0.0f, 0.0f, Bounds.GetExtent().Z * 0.5f), false, nullptr, ETeleportType::TeleportPhysics);
 				}
+			}
+			// The game's scripts start a game on the level, with the actor bound to its script.
+			if (UNoolithScriptSubsystem* Scripts = UNoolithScriptSubsystem::Get(Built.GetWorld()))
+			{
+				Scripts->LevelStarted(Built.GetLevelName());
 			}
 		});
 		if (!bStarted)

@@ -108,6 +108,13 @@ Clear Sky) or X-Ray's dynamic sun path (Call of Pripyat). All three games' weath
 - Terrain: drawn like X-Ray's terrain shader (base colour x four detail textures blended by the terrain mask); `noolith.TerrainDetailScale` sets how finely the details repeat
 - Materials: `noolith.Shininess` (default 0.5) scales highlights on everything, `noolith.GroundShininess` (default 0, fully matte) the terrain and ground
 
+### Physics, characters and scripts
+
+- Loose objects move with the physics as in the game: boxes and barrels fall and roll, doors swing on their hinges, hanging lamps sway on their chains with their light (the shapes, joints and masses are the game's own, `physics.json`; a game converted before it existed has that part converted again by itself when a level loads). `noolith.Physics 0` keeps them still.
+- People and monsters stand at the game's start positions playing their idles (`noolith.LevelPeople 0` turns them off); `noolith.SpawnCharacter <model> [motion]` and `noolith.PlayMotion <motion>` try models and motions, effect (FX) motions and the ones that move the character (root motion) included.
+- The game's own scripts run: when a level is built they start a game on it as X-Ray does (`_g.script`, the class registrators, `alife()`, the actor's server object `se_actor`, `start_game_callback`), and the actor comes in bound to its script (`bind_stalker`'s `actor_binder`), which runs every frame (weather manager, game stats, sound manager, info portions, ...). The engine functions the scripts use that aren't ported yet answer nil and are listed by name: `noolith.ScriptReport` shows what runs and that list. `noolith.Scripts 0` keeps the scripts from running; `noolith.ScriptLog 1` shows what they print.
+- `noolith.Lua <code>` runs Lua in the game's script engine (`noolith.Lua _VERSION`, `noolith.Lua db.actor:id()`); `noolith.CheckScripts` compiles every script of the game and lists the ones with errors (`noolith.CheckScripts run` runs each one's top level too); `noolith.ResetScripts` starts the script engine again. What's ported and what's next: `docs/ALIFE_SCRIPT_PORT.md`.
+
 ### Testing other levels and games
 
 - `noolith.Test soc_original l01_escape` (or any game and level) prepares and plays that level.
