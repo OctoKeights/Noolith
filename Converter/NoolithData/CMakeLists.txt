@@ -5,6 +5,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Compression.h
     include/NoolithData/Conversion.h
     include/NoolithData/Details.h
+    include/NoolithData/FileIo.h
     include/NoolithData/GameMaterials.h
     include/NoolithData/GameInstall.h
     include/NoolithData/Ini.h

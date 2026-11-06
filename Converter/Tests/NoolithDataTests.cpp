@@ -3,6 +3,7 @@
 // every file in that install.
 
 #include "NoolithData/Compression.h"
+#include "NoolithData/FileIo.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Text.h"
