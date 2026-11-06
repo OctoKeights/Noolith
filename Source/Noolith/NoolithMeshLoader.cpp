@@ -145,14 +145,14 @@ bool FNoolithMeshData::Parse(const uint8* Data, int64 Size, FString& OutError)
 		Colors[i] = FColor(V.Color[0], V.Color[1], V.Color[2], V.Color[3]);
 	}
 
+	Skin.Reset();
 	if (Flags & 1u)
 	{
-		// Skin weights (not used yet: skinned meshes are built in bind pose).
-		R.Pos += static_cast<int64>(VertexCount) * 12;
-		if (R.Pos > Size)
-		{
-			R.bOk = false;
-		}
+		// Skin weights: static meshes are built in bind pose and ignore them; skeletal meshes
+		// (FNoolithSkeletalMeshBuilder) use them.
+		Skin.SetNumUninitialized(VertexCount);
+		static_assert(sizeof(FNoolithSkinWeight) == 12, "nmesh skin layout");
+		R.Read(Skin.GetData(), static_cast<int64>(VertexCount) * 12);
 	}
 
 	Indices.SetNumUninitialized(static_cast<int32>(Header.IndexCount));

@@ -1,0 +1,57 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "NoolithScriptEngine.h"
+#include "Subsystems/WorldSubsystem.h"
+#include "NoolithScripting.generated.h"
+
+/**
+ * The game's scripts (gamedata\scripts, run by NoolithScript the way X-Ray runs them), for the
+ * selected game: made and started on first use (X-Ray's script start: _g.script, the class
+ * registrators, the clsid table, the common scripts); made again when the game changes.
+ *
+ * When a level is built the scripts start a game on it (alife.ltx start_game_callback) and the
+ * actor comes in bound to its script (bind_stalker's actor_binder), which then runs every frame.
+ *
+ * Console:
+ *   noolith.Scripts 0/1         run the game's scripts at level load (1)
+ *   noolith.ScriptLog 0/1       show what the scripts print (0)
+ *   noolith.ScriptReport        the scripts' state and the engine functions they used that aren't ported yet
+ *   noolith.Lua <code>          run Lua in the game's script engine ("noolith.Lua utils.to_str(1)")
+ *   noolith.CheckScripts [run]  compile every script of the game (run: also run each one's top level)
+ *   noolith.ResetScripts        start the script engine again (reloads every script)
+ */
+NOOLITH_API FNoolithScriptEngine* NoolithGetScripts(const FString& GameDataDir);
+
+NOOLITH_API void NoolithResetScripts();
+
+/** The level objects of a game world as the scripts see them (so far: the actor), run each frame. */
+UCLASS()
+class NOOLITH_API UNoolithScriptSubsystem : public UTickableWorldSubsystem
+{
+	GENERATED_BODY()
+
+public:
+	static UNoolithScriptSubsystem* Get(const UWorld* World);
+
+	/** A level is built and the player placed: a game starts on it and the actor's script runs. */
+	void LevelStarted(const FString& LevelName);
+
+	/** "zaton: the actor's script is running" */
+	FString Describe() const;
+
+	virtual void Tick(float DeltaTime) override;
+	virtual TStatId GetStatId() const override;
+	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
+	virtual void Deinitialize() override;
+
+private:
+	/** The script engine the objects belong to, if it's still the one running. */
+	FNoolithScriptEngine* GetEngine() const;
+	bool GetPlayer(FVector& Position, FVector& Direction) const;
+	void Stop();
+
+	FNoolithScriptObject* Actor = nullptr;
+	uint32 EngineGeneration = 0;
+	FString Level;
+};

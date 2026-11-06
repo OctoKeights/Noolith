@@ -27,6 +27,8 @@
 namespace noolith
 {
 constexpr const char* kConverterVersion = "0.4.0";
+// physics.json layout version (the Unreal side reconverts the physics step when it is older).
+constexpr int kPhysicsVersion = 1;
 
 enum ConversionSteps : std::uint32_t
 {
@@ -36,6 +38,7 @@ enum ConversionSteps : std::uint32_t
     StepLevels = 1u << 3,
     StepText = 1u << 4,
     StepCopy = 1u << 5,
+    StepPhysics = 1u << 6, // the skeletons' bone shapes, joints and masses (physics.json)
     StepAll = 0xFFFFFFFFu,
 };
 
@@ -72,6 +75,7 @@ NOOLITH_DATA_API ConversionReport ConvertInstall(const VirtualFileSystem& vfs, c
 // Individual steps (also used by the CLI).
 NOOLITH_DATA_API StepReport ConvertModels(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
 NOOLITH_DATA_API StepReport ConvertAnimations(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
+NOOLITH_DATA_API StepReport ConvertPhysics(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
 NOOLITH_DATA_API StepReport ConvertLevels(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
 NOOLITH_DATA_API StepReport ConvertText(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);
 NOOLITH_DATA_API StepReport CopyRaw(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const ConversionOptions& options);

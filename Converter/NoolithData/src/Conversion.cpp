@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <chrono>
 #include <cctype>
 #include <fstream>
@@ -215,7 +216,7 @@ StepReport ConvertAnimations(const VirtualFileSystem& vfs, const fs::path& outRo
 
     std::sort(entries.begin(), entries.end());
     std::ostringstream json;
-    json << "{\n  \"format\": \"noolith-animations\",\n  \"version\": 1,\n  \"fps\": " << kXrayAnimationFps << ",\n  \"sets\": {";
+    json << "{\n  \"format\": \"noolith-animations\",\n  \"version\": 2,\n  \"fps\": " << kXrayAnimationFps << ",\n  \"sets\": {";
     bool first = true;
     for (const std::string& e : entries)
         if (!e.empty())
@@ -226,6 +227,98 @@ StepReport ConvertAnimations(const VirtualFileSystem& vfs, const fs::path& outRo
     json << "\n  }\n}\n";
     const std::string text = json.str();
     WriteBytes(outRoot / "animations.json", text.data(), text.size());
+    return report;
+}
+
+StepReport ConvertPhysics(const VirtualFileSystem& vfs, const fs::path& outRoot, const ConversionOptions& options)
+{
+    // physics.json: for every skeleton model, its bones' shapes, joints and masses (X-Ray builds a
+    // model's physics shell from these: loose props, doors, hanging lamps, bodies).
+    StepReport report;
+    const auto files = Matching(vfs, {"meshes\\*.ogf", "levels\\*\\meshes\\*.ogf"}, options.pattern);
+    std::vector<std::string> entries(files.size());
+    auto fin = [](float v) { return std::isfinite(v) ? v : 0.0f; }; // no nan/inf in the JSON
+    auto vec = [&](std::ostringstream& j, const float* v, int n) {
+        j << "[";
+        for (int i = 0; i < n; ++i)
+            j << (i ? ", " : "") << fin(v[i]);
+        j << "]";
+    };
+    Parallel(files.size(), options.threads, "physics", options, report, [&](std::size_t i) -> std::uint64_t {
+        const VfsFile& f = *files[i];
+        try
+        {
+            const Bytes data = vfs.Read(f);
+            const std::vector<BonePhysics> bones = ReadOgfPhysics(data);
+            if (bones.empty())
+                return data.size();
+            std::ostringstream j;
+            j << "    \"" << JsonEscape(ToUtf8(Slashes(ReplaceExtension(f.path, "")))) << "\": [";
+            for (std::size_t b = 0; b < bones.size(); ++b)
+            {
+                const BonePhysics& p = bones[b];
+                j << (b ? ",\n      " : "\n      ") << "{\"name\": \"" << JsonEscape(ToUtf8(p.name)) << "\", \"parent\": \""
+                  << JsonEscape(ToUtf8(p.parent)) << "\", \"material\": \"" << JsonEscape(ToUtf8(Slashes(p.material)))
+                  << "\", \"shape\": " << p.shapeType << ", \"shapeFlags\": " << p.shapeFlags;
+                if (p.shapeType == 1)
+                {
+                    j << ", \"box\": {\"rotation\": ";
+                    vec(j, p.boxRotation, 4);
+                    j << ", \"center\": ";
+                    vec(j, p.boxCenter, 3);
+                    j << ", \"half\": ";
+                    vec(j, p.boxHalf, 3);
+                    j << "}";
+                }
+                else if (p.shapeType == 2)
+                {
+                    j << ", \"sphere\": {\"center\": ";
+                    vec(j, p.sphereCenter, 3);
+                    j << ", \"radius\": " << fin(p.sphereRadius) << "}";
+                }
+                else if (p.shapeType == 3)
+                {
+                    j << ", \"cylinder\": {\"center\": ";
+                    vec(j, p.cylinderCenter, 3);
+                    j << ", \"direction\": ";
+                    vec(j, p.cylinderDirection, 3);
+                    j << ", \"height\": " << fin(p.cylinderHeight) << ", \"radius\": " << fin(p.cylinderRadius) << "}";
+                }
+                j << ", \"joint\": " << p.jointType << ", \"limits\": [";
+                for (int a = 0; a < 3; ++a)
+                {
+                    j << (a ? ", " : "");
+                    vec(j, p.limits[a], 4);
+                }
+                j << "], \"spring\": " << fin(p.spring) << ", \"damping\": " << fin(p.damping) << ", \"ikFlags\": " << p.ikFlags
+                  << ", \"breakForce\": " << fin(p.breakForce) << ", \"breakTorque\": " << fin(p.breakTorque) << ", \"friction\": " << fin(p.friction)
+                  << ", \"mass\": " << fin(p.mass) << ", \"centerOfMass\": ";
+                vec(j, p.centerOfMass, 3);
+                j << "}";
+            }
+            j << "]";
+            entries[i] = j.str();
+            return data.size();
+        }
+        catch (const std::exception& e)
+        {
+            throw std::runtime_error(f.path + ": " + e.what());
+        }
+    });
+
+    std::sort(entries.begin(), entries.end());
+    std::ostringstream json;
+    json << "{\n  \"format\": \"noolith-physics\",\n  \"version\": " << kPhysicsVersion << ",\n  \"models\": {";
+    bool first = true;
+    for (const std::string& e : entries)
+        if (!e.empty())
+        {
+            json << (first ? "\n" : ",\n") << e;
+            first = false;
+        }
+    json << "\n  }\n}\n";
+    const std::string text = json.str();
+    WriteBytes(outRoot / "physics.json", text.data(), text.size());
     return report;
 }
 
@@ -333,6 +426,8 @@ ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const fs::path& ou
         report.steps["models"] = ConvertModels(vfs, outRoot, options);
     if (options.steps & StepAnimations)
         report.steps["animations"] = ConvertAnimations(vfs, outRoot, options);
+    if (options.steps & StepPhysics)
+        report.steps["physics"] = ConvertPhysics(vfs, outRoot, options);
     if (options.steps & StepLevels)
         report.steps["levels"] = ConvertLevels(vfs, outRoot, options);
     if (options.steps & StepText)

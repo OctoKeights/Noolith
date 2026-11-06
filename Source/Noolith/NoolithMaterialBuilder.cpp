@@ -26,6 +26,8 @@
 #include "HAL/IConsoleManager.h"
 #include "MaterialEditingLibrary.h"
 #include "Materials/Material.h"
+#include "MaterialShared.h"
+#include "RHI.h"
 #include "Materials/MaterialExpressionAdd.h"
 #include "Materials/MaterialExpressionAppendVector.h"
 #include "Materials/MaterialExpressionCameraVectorWS.h"
@@ -284,6 +286,15 @@ namespace NoolithMaterialBuilder
 	{
 		UMaterialEditingLibrary::RecompileMaterial(Material);
 		Material->PostEditChange();
+		// A material that doesn't compile draws as Unreal's default grid: say why, in the log.
+		if (FMaterialResource* Resource = Material->GetMaterialResource(GMaxRHIFeatureLevel))
+		{
+			Resource->FinishCompilation();
+			for (const FString& Error : Resource->GetCompileErrors())
+			{
+				UE_LOG(LogNoolith, Error, TEXT("%s: %s"), *Material->GetName(), *Error);
+			}
+		}
 		SaveAsset(Material, bCreated);
 	}
 
@@ -672,12 +683,13 @@ namespace NoolithMaterialBuilder
 	 * The waves longer than GeometryWaves (m) really move the surface (world position offset; the
 	 * level rebuilds its water as a fine grid for this, noolith.WaterDetail), so shadows, reflections
 	 * and the shoreline follow them; the shorter ones only bend the light (normals). The bottom is
-	 * seen through it, bent by the waves (refraction), with its own shadows.
+	 * seen through it, bent by the waves, with its own shadows.
 	 * Like real water: reflects about 2% looking straight down and nearly everything at a grazing
 	 * angle (specular 0.255 = 0.02 at normal incidence, Fresnel), smooth (roughness 0.04).
 	 * Parameters: Base, WaterColour, Absorption, Scattering (1/m), Ripples (1), WaveSpeed (0.5),
 	 * SurfaceDisplacement (1: how much of the waves' height moves the surface), GeometryWaves (2 m),
-	 * Refraction (1.33), Roughness (0.04), Specular (0.255), Flow (unused, kept for older instances).
+	 * Roughness (0.04), Specular (0.255), Flow (unused, kept for older instances). (Single layer
+	 * water refracts by itself, from the normal: it has no refraction input.)
 	 * Level water is drawn by its own component that casts no shadow (ANoolithLevelActor).
 	 */
 	static void CreateWaterMaterial(UTexture2D* DefaultColor)
@@ -745,7 +757,6 @@ namespace NoolithMaterialBuilder
 			{{TEXT("WP"), World, 0}, {TEXT("T"), Time, 0}, {TEXT("S"), Speed, 0}, {TEXT("R"), Ripples, 0}, {TEXT("C"), CameraPos, 0},
 				{TEXT("D"), Displacement, 0}, {TEXT("M"), GeometryWaves, 0}}, -1000, 400);
 		Material->MaxWorldPositionOffsetDisplacement = 100.0f; // cm: the waves' bounds
-		auto* Refraction = AddScalar(Material, TEXT("Refraction"), 1.33f, -450, 400);
 
 		auto Vector = [&](const TCHAR* Name, const FLinearColor& Value, int32 Y)
 		{
@@ -777,7 +788,6 @@ namespace NoolithMaterialBuilder
 		Data->Specular.Connect(0, Spec);
 		Data->Opacity.Connect(0, SurfaceOpacity);
 		Data->WorldPositionOffset.Connect(0, Offset);
-		Data->Refraction.Connect(0, Refraction);
 		FinishMaterial(Material, bCreated);
 	}
 
