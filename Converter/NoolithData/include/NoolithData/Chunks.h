@@ -10,6 +10,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace noolith
 {
@@ -80,6 +81,26 @@ public:
         while (m_pos < m_size && (m_data[m_pos] == 13 || m_data[m_pos] == 10))
             ++m_pos;
         return s;
+    }
+
+    // Throws unless `count` items of `itemSize` bytes each are left. Call it with a count read from
+    // the file before allocating for that many items, so a broken count fails instead of asking
+    // for gigabytes.
+    void NeedItems(std::size_t count, std::size_t itemSize) const
+    {
+        if (itemSize != 0 && count > Remaining() / itemSize)
+            throw std::runtime_error("count larger than the data");
+    }
+
+    // Reads `count` values of T (a plain-data type), checking the size before allocating.
+    template <typename T>
+    std::vector<T> Array(std::size_t count)
+    {
+        NeedItems(count, sizeof(T));
+        std::vector<T> v(count);
+        if (count)
+            Read(v.data(), count * sizeof(T));
+        return v;
     }
 
     // Sub-reader over the next n bytes; advances past them.

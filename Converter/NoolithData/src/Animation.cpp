@@ -86,7 +86,7 @@ AnimationSet ReadMotions(const Bytes& file)
         for (std::uint16_t b = 0; b < boneCount; ++b)
         {
             const std::string bone = Lower(params->StringZ());
-            const std::uint32_t track = params->U32();
+            const std::uint16_t track = static_cast<std::uint16_t>(params->U32()); // u16(MP->r_u32()) in motions_value::load
             trackNames[track] = bone;
             part.bones.push_back(bone);
         }
@@ -156,6 +156,7 @@ AnimationSet ReadMotions(const Bytes& file)
             const std::uint32_t rotKeys = (flags & flRKeyAbsent) ? 1 : motion.frames;
             if (!(flags & flRKeyAbsent))
                 r.U32(); // crc
+            r.NeedItems(rotKeys, 8); // CKeyQR
             track.rotations.reserve(rotKeys);
             for (std::uint32_t k = 0; k < rotKeys; ++k)
             {
@@ -165,6 +166,7 @@ AnimationSet ReadMotions(const Bytes& file)
             if (flags & flTKeyPresent)
             {
                 r.U32(); // crc
+                r.NeedItems(motion.frames, (flags & flTKey16IsBit) ? 6 : 3); // CKeyQT16 / CKeyQT8
                 std::vector<std::array<float, 3>> raw(motion.frames);
                 for (auto& t : raw)
                     if (flags & flTKey16IsBit)
