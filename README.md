@@ -20,6 +20,9 @@ A non-commercial Unreal Engine 5.6 remake of the S.T.A.L.K.E.R. trilogy
 | Path | Purpose |
 |---|---|
 | `Source/Noolith` | Main game module |
+| `Source/NoolithScript` | Script engine: LuaJIT and luabind running the game's own scripts the way X-Ray does (`Private/Core`: the port of X-Ray's script engine and its script functions) |
+| `Source/ThirdParty/LuaJIT` | OpenXRay's LuaJIT (sources, and its interpreter built for Windows x64) |
+| `Source/ThirdParty/luabind` | OpenXRay's luabind (sources), the C++/Lua binding the engine's script functions are written with |
 | `Converter` | Standalone C++ converter that reads the original game data (see `Converter/README.md`) |
 | `Config` | Project settings |
 | `ConvertedData/` | Output of the asset converter (git-ignored, never committed) |
