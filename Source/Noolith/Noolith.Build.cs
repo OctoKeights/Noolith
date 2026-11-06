@@ -28,6 +28,7 @@ public class Noolith : ModuleRules
 			"MeshDescription",         // building static meshes at runtime
 			"StaticMeshDescription",
 			"ProceduralMeshComponent", // level collision cooked at runtime
+			"PhysicsCore",             // physics assets built at runtime (loose objects, doors, lamps)
 			"Slate",                   // editor progress indicator for long tasks
 			"SlateCore"
 		});
