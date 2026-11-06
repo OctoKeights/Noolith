@@ -216,7 +216,7 @@ StepReport ConvertAnimations(const VirtualFileSystem& vfs, const fs::path& outRo
 
     std::sort(entries.begin(), entries.end());
     std::ostringstream json;
-    json << "{\n  \"format\": \"noolith-animations\",\n  \"version\": 1,\n  \"fps\": " << kXrayAnimationFps << ",\n  \"sets\": {";
+    json << "{\n  \"format\": \"noolith-animations\",\n  \"version\": 2,\n  \"fps\": " << kXrayAnimationFps << ",\n  \"sets\": {";
     bool first = true;
     for (const std::string& e : entries)
         if (!e.empty())

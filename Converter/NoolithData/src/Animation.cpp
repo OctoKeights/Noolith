@@ -205,6 +205,22 @@ Bytes WriteNanim(const AnimationSet& set)
     Put(out, static_cast<std::uint32_t>(set.motions.size()));
     for (const std::string& t : set.tracks)
         PutString(out, t);
+    // Partitions (version 2): name and the tracks of their bones.
+    Put(out, static_cast<std::uint32_t>(set.parts.size()));
+    for (const AnimationPart& part : set.parts)
+    {
+        PutString(out, part.name);
+        std::vector<std::uint32_t> tracks;
+        for (const std::string& bone : part.bones)
+            for (std::size_t t = 0; t < set.tracks.size(); ++t)
+                if (set.tracks[t] == bone)
+                {
+                    tracks.push_back(static_cast<std::uint32_t>(t));
+                    break;
+                }
+        Put(out, static_cast<std::uint32_t>(tracks.size()));
+        PutBytes(out, tracks.data(), tracks.size() * sizeof(std::uint32_t));
+    }
     for (const AnimationMotion& m : set.motions)
     {
         PutString(out, m.name);
