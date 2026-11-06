@@ -92,16 +92,28 @@ static_assert(sizeof(NmeshVertex) == 60, "NmeshVertex layout");
 static_assert(sizeof(NmeshSkin) == 12, "NmeshSkin layout");
 static_assert(sizeof(NmeshSection) == 12, "NmeshSection layout");
 
+// The blend modes the Unreal side has base materials for (it treats every value above 2 as 2 and
+// keeps only Opaque/Masked meshes in Nanite). Additive and multiplying shaders are Translucent,
+// with MaterialAdditive / MaterialModulate saying how X-Ray really blends them.
 enum class BlendMode : std::uint32_t
 {
     Opaque = 0,
     Masked = 1,      // alpha test
-    Translucent = 2, // alpha blend (glass, water)
+    Translucent = 2, // alpha blend (glass, water), and the additive / multiplying shaders
 };
 
 enum MaterialFlags : std::uint32_t
 {
     MaterialTwoSided = 1u << 0,
+    MaterialAdditive = 1u << 1, // X-Ray adds it to the frame (D3DBLEND_ONE / SRCALPHA, ONE): glows, light shafts
+    MaterialModulate = 1u << 2, // X-Ray multiplies the frame by it (D3DBLEND_DESTCOLOR, ...): wallmarks, shadows
+};
+
+// How an X-Ray shader blends: a blend mode plus MaterialAdditive / MaterialModulate.
+struct ShaderBlend
+{
+    BlendMode blend = BlendMode::Opaque;
+    std::uint32_t flags = 0;
 };
 
 struct MeshMaterial
@@ -155,6 +167,8 @@ NOOLITH_DATA_API Bytes WriteNmesh(const Mesh& mesh);
 // to glTF conventions (metres, Y up, right-handed).
 Bytes WriteGlb(const Mesh& mesh);
 
-// Blend mode from an X-Ray shader name.
+// How an X-Ray shader ("effects\wallmarkblend") blends: from a table of the games' shaders
+// (shaders.xr and the R2 .s scripts), and for other names (mods) a guess from the name.
+ShaderBlend ShaderBlendFromShader(const std::string& shader);
 BlendMode BlendModeFromShader(const std::string& shader);
 } // namespace noolith

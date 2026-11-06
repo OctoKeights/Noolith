@@ -149,6 +149,15 @@ void TestCoordinates()
               BlendModeFromShader("models\\window") == BlendMode::Translucent &&
               BlendModeFromShader("models\\model") == BlendMode::Opaque,
         "blend modes from shader names");
+    const ShaderBlend wallmark = ShaderBlendFromShader("effects\\wallmarkmult");
+    const ShaderBlend lightplanes = ShaderBlendFromShader("effects\\lightplanes");
+    Check(wallmark.blend == BlendMode::Translucent && (wallmark.flags & MaterialModulate) &&
+              lightplanes.blend == BlendMode::Translucent && (lightplanes.flags & MaterialAdditive) &&
+              BlendModeFromShader("effects\\wallmarkblend") == BlendMode::Translucent &&
+              BlendModeFromShader("def_shaders\\def_refl_alpha") == BlendMode::Opaque &&
+              BlendModeFromShader("flora\\leaf_wave") == BlendMode::Masked &&
+              (ShaderBlendFromShader("mods\\my_wallmark").flags & MaterialModulate),
+        "blend modes: wallmarks, light planes, table before name guesses");
 
     Mesh m;
     m.vertices.resize(3);

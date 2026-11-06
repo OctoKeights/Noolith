@@ -117,17 +117,20 @@ void ReadLeaf(const ByteReader& r, const Header& hdr, Mesh& out, const MeshMater
     const std::uint32_t count = vr.U32();
 
     Mesh part;
-    part.vertices.resize(count);
     const bool skinned = IsSkinnedFormat(format) || (format >= 1 && format <= 4 &&
         (hdr.type == OgfType::SkeletonGeomPm || hdr.type == OgfType::SkeletonGeomSt));
 
     if (skinned)
     {
-        part.skin.resize(count);
         int links = 1;
         if (format == kFvf2L || format == 2) links = 2;
         else if (format == kFvf3L || format == 3) links = 3;
         else if (format == kFvf4L || format == 4) links = 4;
+        // vertBoned1W..4W (SkeletonX.cpp): bone indices, P, N, T, B, weights, uv
+        const std::size_t stride = links == 1 ? 60u : 2u * links + 48u + 4u * (links - 1) + 8u;
+        vr.NeedItems(count, stride);
+        part.vertices.resize(count);
+        part.skin.resize(count);
 
         for (std::uint32_t i = 0; i < count; ++i)
         {
@@ -172,6 +175,10 @@ void ReadLeaf(const ByteReader& r, const Header& hdr, Mesh& out, const MeshMater
         if (!(format & D3DFVF_XYZ))
             throw std::runtime_error("unsupported OGF vertex format " + std::to_string(format));
         const std::uint32_t texCount = (format >> 8) & 0xF;
+        const std::size_t stride = 12u + ((format & D3DFVF_NORMAL) ? 12u : 0u) + ((format & D3DFVF_PSIZE) ? 4u : 0u) +
+            ((format & D3DFVF_DIFFUSE) ? 4u : 0u) + ((format & D3DFVF_SPECULAR) ? 4u : 0u) + 8u * texCount;
+        vr.NeedItems(count, stride);
+        part.vertices.resize(count);
         for (std::uint32_t i = 0; i < count; ++i)
         {
             float p[3], n[3] = {0, 1, 0}, uv[2] = {0, 0};
@@ -192,8 +199,7 @@ void ReadLeaf(const ByteReader& r, const Header& hdr, Mesh& out, const MeshMater
 
     ByteReader ir = r.RequireChunk(OGF_INDICES, "OGF_INDICES");
     const std::uint32_t indexCount = ir.U32();
-    std::vector<std::uint16_t> idx(indexCount);
-    ir.Read(idx.data(), indexCount * 2u);
+    const std::vector<std::uint16_t> idx = ir.Array<std::uint16_t>(indexCount);
 
     std::uint32_t first = 0, used = indexCount;
     if (auto swi = r.Chunk(OGF_SWIDATA))
@@ -206,7 +212,7 @@ void ReadLeaf(const ByteReader& r, const Header& hdr, Mesh& out, const MeshMater
             used = static_cast<std::uint32_t>(swi->U16()) * 3u;
         }
     }
-    if (first + used > indexCount)
+    if (static_cast<std::uint64_t>(first) + used > indexCount)
         throw std::runtime_error("OGF sliding window outside the index buffer");
     for (std::uint32_t i = first; i < first + used; ++i)
     {
@@ -365,7 +371,9 @@ MeshMaterial MakeMaterial(const std::string& shader, const std::string& textureL
         start = comma + 1;
     }
     m.textures = keys;
-    m.blend = BlendModeFromShader(m.shader);
+    const ShaderBlend blend = ShaderBlendFromShader(m.shader);
+    m.blend = blend.blend;
+    m.flags |= blend.flags;
     if (m.blend == BlendMode::Masked)
         m.flags |= MaterialTwoSided;
     return m;
@@ -418,8 +426,6 @@ Mesh ReadOgf(const Bytes& file, OgfModelInfo* infoOut)
     OgfModelInfo info;
     Mesh mesh;
     ReadVisual(ByteReader(file), mesh, info, 0);
-    if (mesh.skin.empty())
-        mesh.skin.clear();
     mesh.MergeSections();
     if (infoOut)
         *infoOut = info;
