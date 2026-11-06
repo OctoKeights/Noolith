@@ -29,6 +29,13 @@ struct FNoolithMeshSection
 	uint32 MaterialIndex = 0;
 };
 
+/** Up to four bones moving a vertex of a skinned mesh (indices into FNoolithMeshData::Bones). */
+struct FNoolithSkinWeight
+{
+	uint16 Bones[4] = {0, 0, 0, 0};
+	uint8 Weights[4] = {255, 0, 0, 0}; // sum 255
+};
+
 /** A parsed .nmesh file (layout in Converter/NoolithData/include/NoolithData/Mesh.h). */
 struct NOOLITH_API FNoolithMeshData
 {
@@ -39,6 +46,7 @@ struct NOOLITH_API FNoolithMeshData
 	TArray<FVector2f> UV0;
 	TArray<FVector2f> UV1;
 	TArray<FColor> Colors;
+	TArray<FNoolithSkinWeight> Skin; // per vertex, skinned meshes only
 	TArray<uint32> Indices;
 	TArray<FNoolithMeshSection> Sections;
 	TArray<FNoolithMeshMaterial> Materials;
