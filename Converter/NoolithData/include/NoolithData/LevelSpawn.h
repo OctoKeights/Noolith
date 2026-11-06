@@ -31,6 +31,7 @@ struct SpawnObject
     std::uint16_t id = 0xFFFF;
     std::uint16_t parent = 0xFFFF; // set for items inside an inventory (not placed in the world)
     std::vector<std::string> strings; // zero-terminated strings in the entity state, in order
+    std::vector<std::uint8_t> state;  // the entity's own data (CSE_Abstract::STATE_Read), for its class to read
 };
 
 // Parses level.spawn. Packets that don't decode are skipped.

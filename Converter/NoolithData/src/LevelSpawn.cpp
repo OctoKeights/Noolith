@@ -103,12 +103,43 @@ std::vector<SpawnObject> ReadLevelSpawn(const Bytes& data)
             o.position[1] = P.y;
             o.position[2] = P.z;
             o.transform = XrayAnglesToUnreal(o.angles, pos);
-            // The rest (game type, script version, client data, spawn id, state) varies by
-            // version; the strings in it are enough to find the model.
+            // The strings in the rest are enough to find the model.
             if (!o.name.empty())
                 o.strings.push_back(o.name);
             const auto rest = Strings(r.Pointer(), r.Remaining());
             o.strings.insert(o.strings.end(), rest.begin(), rest.end());
+
+            // CSE_Abstract::Spawn_Read: game type, script version, client data, spawn id, then the
+            // entity's state with its size (which counts the size itself).
+            try
+            {
+                if (o.version > 120)
+                    r.U16();
+                if (o.version > 69)
+                    r.U16();
+                if (o.version > 70)
+                    r.Skip(o.version > 93 ? r.U16() : r.U8());
+                if (o.version > 79)
+                    r.U16();
+                if (o.version < 112)
+                {
+                    if (o.version > 82)
+                        r.Skip(4); // spawn probability
+                    if (o.version > 83)
+                    {
+                        r.Skip(4);      // spawn flags
+                        r.StringZ();    // spawn control
+                        r.Skip(4 + 16); // max spawn count, min and max spawn interval
+                    }
+                }
+                const std::uint16_t size = r.U16();
+                if (size >= 2 && size - 2u <= r.Remaining())
+                    o.state.assign(r.Pointer(), r.Pointer() + (size - 2u));
+            }
+            catch (const std::exception&)
+            {
+                o.state.clear(); // an older layout: the strings still place it
+            }
             out.push_back(std::move(o));
         }
         catch (const std::exception&)
