@@ -41,13 +41,13 @@ void ANoolithMenuGameMode::InitGame(const FString& MapName, const FString& Optio
 
 namespace
 {
-	FSlateFontInfo Font(int32 Size, const char* Style = "Regular")
+	FSlateFontInfo MenuFont(int32 Size, const char* Style = "Regular")
 	{
 		return FCoreStyle::GetDefaultFontStyle(Style, Size);
 	}
 
-	const FLinearColor Accent(0.85f, 0.65f, 0.25f);
-	const FLinearColor Dim(0.65f, 0.65f, 0.65f);
+	const FLinearColor MenuAccent(0.85f, 0.65f, 0.25f);
+	const FLinearColor MenuDim(0.65f, 0.65f, 0.65f);
 
 	class SNoolithMainMenu : public SCompoundWidget
 	{
@@ -75,11 +75,11 @@ namespace
 						SNew(SVerticalBox)
 						+ SVerticalBox::Slot().AutoHeight()
 						[
-							SNew(STextBlock).Font(Font(48, "Bold")).ColorAndOpacity(Accent).Text(FText::FromString(TEXT("NOOLITH")))
+							SNew(STextBlock).Font(MenuFont(48, "Bold")).ColorAndOpacity(MenuAccent).Text(FText::FromString(TEXT("NOOLITH")))
 						]
 						+ SVerticalBox::Slot().AutoHeight().Padding(FMargin(0.0f, 0.0f, 0.0f, 40.0f))
 						[
-							SNew(STextBlock).Font(Font(11)).ColorAndOpacity(Dim)
+							SNew(STextBlock).Font(MenuFont(11)).ColorAndOpacity(MenuDim)
 							.Text(FText::FromString(TEXT("S.T.A.L.K.E.R. on Unreal Engine - a non-commercial fan project")))
 						]
 						+ SVerticalBox::Slot().AutoHeight()[PageButton(TEXT("Play"), 0)]
@@ -116,7 +116,7 @@ namespace
 					.OnClicked(OnClicked)
 					.ContentPadding(FMargin(14.0f, 8.0f))
 					[
-						SNew(STextBlock).Font(Font(16)).Text(FText::FromString(Label))
+						SNew(STextBlock).Font(MenuFont(16)).Text(FText::FromString(Label))
 					]
 				];
 		}
@@ -140,7 +140,7 @@ namespace
 
 		TSharedRef<SWidget> Heading(const FString& Text)
 		{
-			return SNew(STextBlock).Font(Font(20, "Bold")).ColorAndOpacity(Accent).Text(FText::FromString(Text));
+			return SNew(STextBlock).Font(MenuFont(20, "Bold")).ColorAndOpacity(MenuAccent).Text(FText::FromString(Text));
 		}
 
 		void RebuildPlayPage()
@@ -151,7 +151,7 @@ namespace
 			const TArray<TPair<FString, FString>> Levels = FNoolithLevelMenu::ListLevels(Owner.Get(), &Unconverted);
 			if (Levels.Num() == 0)
 			{
-				PlayPage->AddSlot()[SNew(STextBlock).Font(Font(12)).ColorAndOpacity(Dim)
+				PlayPage->AddSlot()[SNew(STextBlock).Font(MenuFont(12)).ColorAndOpacity(MenuDim)
 					.Text(FText::FromString(TEXT("No converted games yet. Convert one under Install games.")))];
 			}
 			FString CurrentGame;
@@ -163,7 +163,7 @@ namespace
 					CurrentGame = Entry.Key;
 					PlayPage->AddSlot().Padding(FMargin(0.0f, 14.0f, 0.0f, 4.0f))
 					[
-						SNew(STextBlock).Font(Font(14, "Bold")).Text(FText::FromString(CurrentGame))
+						SNew(STextBlock).Font(MenuFont(14, "Bold")).Text(FText::FromString(CurrentGame))
 					];
 					PlayPage->AddSlot()[SAssignNew(Row, SWrapBox).UseAllottedSize(true)];
 				}
@@ -179,7 +179,7 @@ namespace
 						return FReply::Handled();
 					})
 					[
-						SNew(STextBlock).Font(Font(12)).Text(FText::FromString(Level))
+						SNew(STextBlock).Font(MenuFont(12)).Text(FText::FromString(Level))
 					]
 				];
 			}
@@ -191,7 +191,7 @@ namespace
 			InstallPage->AddSlot().Padding(FMargin(0.0f, 0.0f, 0.0f, 12.0f))[Heading(TEXT("Install games"))];
 			InstallPage->AddSlot().Padding(FMargin(0.0f, 0.0f, 0.0f, 12.0f))
 			[
-				SNew(STextBlock).Font(Font(11)).ColorAndOpacity(Dim).AutoWrapText(true)
+				SNew(STextBlock).Font(MenuFont(11)).ColorAndOpacity(MenuDim).AutoWrapText(true)
 				.Text(FText::FromString(TEXT("Your S.T.A.L.K.E.R. games found through GOG, Steam and Epic. Converting reads the game's own files "
 					"and builds Noolith's data from them; nothing of the games is shipped with Noolith. Progress shows on screen.")))
 			];
@@ -200,7 +200,7 @@ namespace
 			const TArray<FString> Installed = NoolithDetectGameNames();
 			if (Installed.Num() == 0)
 			{
-				InstallPage->AddSlot()[SNew(STextBlock).Font(Font(12)).Text(FText::FromString(TEXT("No S.T.A.L.K.E.R. games found.")))];
+				InstallPage->AddSlot()[SNew(STextBlock).Font(MenuFont(12)).Text(FText::FromString(TEXT("No S.T.A.L.K.E.R. games found.")))];
 			}
 			for (const FString& Game : Installed)
 			{
@@ -210,11 +210,11 @@ namespace
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
 					[
-						SNew(STextBlock).Font(Font(14)).Text(FText::FromString(Game))
+						SNew(STextBlock).Font(MenuFont(14)).Text(FText::FromString(Game))
 					]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(12.0f, 0.0f))
 					[
-						SNew(STextBlock).Font(Font(12)).ColorAndOpacity(Dim)
+						SNew(STextBlock).Font(MenuFont(12)).ColorAndOpacity(MenuDim)
 						.Text_Lambda([GameDir]()
 						{
 							if (NoolithIsConverting())
@@ -243,7 +243,7 @@ namespace
 							return FReply::Handled();
 						})
 						[
-							SNew(STextBlock).Font(Font(12)).Text_Lambda([GameDir]()
+							SNew(STextBlock).Font(MenuFont(12)).Text_Lambda([GameDir]()
 							{
 								return FText::FromString(NoolithGetDataState(GameDir) != ENoolithDataState::Missing ? TEXT("Convert again") : TEXT("Convert"));
 							})
@@ -280,12 +280,12 @@ namespace
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 					[
-						SNew(SBox).WidthOverride(240.0f)[SNew(STextBlock).Font(Font(13)).Text(FText::FromString(S->Label))]
+						SNew(SBox).WidthOverride(240.0f)[SNew(STextBlock).Font(MenuFont(13)).Text(FText::FromString(S->Label))]
 					]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[Control]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(12.0f, 0.0f))
 					[
-						SNew(STextBlock).Font(Font(12)).ColorAndOpacity(Dim).Visibility(S->bToggle ? EVisibility::Collapsed : EVisibility::Visible)
+						SNew(STextBlock).Font(MenuFont(12)).ColorAndOpacity(MenuDim).Visibility(S->bToggle ? EVisibility::Collapsed : EVisibility::Visible)
 						.Text_Lambda([S]()
 						{
 							const float V = FNoolithSettings::Get(*S);
@@ -305,7 +305,7 @@ namespace
 			}
 			Page->AddSlot().Padding(FMargin(0.0f, 12.0f, 0.0f, 0.0f))
 			[
-				SNew(STextBlock).Font(Font(11)).ColorAndOpacity(Dim)
+				SNew(STextBlock).Font(MenuFont(11)).ColorAndOpacity(MenuDim)
 				.Text(FText::FromString(TEXT("Settings are saved automatically. Some apply to levels loaded afterwards.")))
 			];
 			return Page;

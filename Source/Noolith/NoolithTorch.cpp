@@ -7,7 +7,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
-namespace
+namespace NoolithTorchConfig
 {
 	using FSection = TMap<FString, FString>;
 
@@ -69,14 +69,14 @@ namespace
 bool NoolithLoadTorchDef(const FString& DataDir, FNoolithTorchDef& Out)
 {
 	// [device_torch] is in misc/items.ltx (or another file of the item configs).
-	const FString Config = ConfigDir(DataDir);
+	const FString Config = NoolithTorchConfig::ConfigDir(DataDir);
 	TArray<FString> Files;
 	IFileManager::Get().FindFilesRecursive(Files, *FPaths::Combine(Config, TEXT("misc")), TEXT("*.ltx"), true, false);
-	FSection Item;
+	NoolithTorchConfig::FSection Item;
 	for (const FString& File : Files)
 	{
 		FString Text;
-		if (FFileHelper::LoadFileToString(Text, *File) && Text.Contains(TEXT("[device_torch]")) && FindSection(Text, TEXT("device_torch"), Item))
+		if (FFileHelper::LoadFileToString(Text, *File) && Text.Contains(TEXT("[device_torch]")) && NoolithTorchConfig::FindSection(Text, TEXT("device_torch"), Item))
 		{
 			break;
 		}
@@ -116,12 +116,12 @@ bool NoolithLoadTorchDef(const FString& DataDir, FNoolithTorchDef& Out)
 	{
 		return false;
 	}
-	FSection Def;
-	if (!FindSection(UserData, TEXT("torch_definition"), Def))
+	NoolithTorchConfig::FSection Def;
+	if (!NoolithTorchConfig::FindSection(UserData, TEXT("torch_definition"), Def))
 	{
 		// #include "models\objects\light_night.ltx": relative to the config folder.
 		int32 Include = UserData.Find(TEXT("#include"));
-		int32 Open, Close;
+		int32 Open = INDEX_NONE, Close = INDEX_NONE;
 		if (Include == INDEX_NONE || !UserData.Mid(Include).FindChar(TEXT('"'), Open))
 		{
 			return false;
@@ -130,19 +130,19 @@ bool NoolithLoadTorchDef(const FString& DataDir, FNoolithTorchDef& Out)
 		FString Text;
 		if (!Rest.FindChar(TEXT('"'), Close) ||
 			!FFileHelper::LoadFileToString(Text, *FPaths::Combine(Config, Rest.Left(Close).Replace(TEXT("\\"), TEXT("/")))) ||
-			!FindSection(Text, TEXT("torch_definition"), Def))
+			!NoolithTorchConfig::FindSection(Text, TEXT("torch_definition"), Def))
 		{
 			return false;
 		}
 	}
 
-	Colour(R2(Def, TEXT("color")), Out.Color);
-	Colour(R2(Def, TEXT("omni_color")), Out.OmniColor);
-	if (const FString* Range = R2(Def, TEXT("range")))
+	NoolithTorchConfig::Colour(NoolithTorchConfig::R2(Def, TEXT("color")), Out.Color);
+	NoolithTorchConfig::Colour(NoolithTorchConfig::R2(Def, TEXT("omni_color")), Out.OmniColor);
+	if (const FString* Range = NoolithTorchConfig::R2(Def, TEXT("range")))
 	{
 		Out.Range = FCString::Atof(**Range) * 100.0f;
 	}
-	if (const FString* Range = R2(Def, TEXT("omni_range")))
+	if (const FString* Range = NoolithTorchConfig::R2(Def, TEXT("omni_range")))
 	{
 		Out.OmniRange = FCString::Atof(**Range) * 100.0f;
 	}
