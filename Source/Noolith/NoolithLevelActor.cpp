@@ -469,8 +469,9 @@ void ANoolithLevelActor::FinishCellMaterials(const FString& File, UStaticMeshCom
 					auto Z = [&](int32 X, int32 Y) { return A.Z + (X * Spacing - A.X) * Gx + (Y * Spacing - A.Y) * Gy; };
 					const uint32 P00 = Point(GX, GY, Z(GX, GY), Level), P10 = Point(GX + 1, GY, Z(GX + 1, GY), Level);
 					const uint32 P01 = Point(GX, GY + 1, Z(GX, GY + 1), Level), P11 = Point(GX + 1, GY + 1, Z(GX + 1, GY + 1), Level);
-					// The winding the converter writes for the level's water (anticlockwise from above).
-					Water.Indices.Append({P00, P10, P11, P00, P11, P01});
+					// Unreal's winding (FNoolithMeshData holds triangles as the loader turned them round:
+					// clockwise seen from above).
+					Water.Indices.Append({P00, P11, P10, P00, P01, P11});
 					++Made;
 				}
 			}

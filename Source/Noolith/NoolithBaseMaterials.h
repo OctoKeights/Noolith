@@ -11,7 +11,7 @@
  */
 namespace NoolithBaseMaterials
 {
-	constexpr int32 Version = 15;
+	constexpr int32 Version = 16;
 
 	inline FString VersionFile()
 	{
