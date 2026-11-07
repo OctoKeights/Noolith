@@ -28,9 +28,23 @@ struct FNoolithWorkItem
  * which spreads the items over frames so the editor and the game keep drawing (a long loop on
  * the game thread freezes the screen and the Output Log until it ends).
  */
+/** A running task as the loading screen shows it. */
+struct FNoolithProgressState
+{
+	FString Name;     // "Loading jupiter"
+	FString Stage;    // "geometry"
+	int64 Done = 0;
+	int64 Total = 0;
+	float Fraction = 0.0f;
+	FString TimeLeft; // "about 9s left", or empty
+};
+
 class NOOLITH_API FNoolithProgress
 {
 public:
+	/** The tasks still running, oldest first. */
+	static TArray<FNoolithProgressState> Running();
+
 	/** Starts a task and returns its id. */
 	static int32 Begin(const FString& Name);
 

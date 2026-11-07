@@ -5,7 +5,8 @@
 // The install-time pipeline: converts everything Noolith needs from one game install.
 //
 // Output layout under <out> (normally <Noolith>/ConvertedData/<soc|cs|cop>_<original|ee>/):
-//   manifest.json                 game, edition, converter version, per-step counts
+//   manifest.json                 game, edition, and per step: converter version, complete or not, counts
+//                                 (written first as "inProgress", last when the run is over)
 //   textures.json, *.ntex         textures (see TextureConversion.h)
 //   models.json, meshes/**.nmesh  models (see Ogf.h / Mesh.h)
 //   animations.json, **.nanim     skeletal animations (see Animation.h)
@@ -26,7 +27,7 @@
 
 namespace noolith
 {
-constexpr const char* kConverterVersion = "0.4.0";
+constexpr const char* kConverterVersion = "0.4.1";
 // physics.json layout version (the Unreal side reconverts the physics step when it is older).
 constexpr int kPhysicsVersion = 1;
 
@@ -40,7 +41,17 @@ enum ConversionSteps : std::uint32_t
     StepCopy = 1u << 5,
     StepPhysics = 1u << 6, // the skeletons' bone shapes, joints and masses (physics.json)
     StepAll = 0xFFFFFFFFu,
+    // The steps a game's data needs before it is usable.
+    StepRequired = StepTextures | StepModels | StepAnimations | StepPhysics | StepLevels | StepText | StepCopy,
 };
+
+// The step's name in manifest.json and on the command line ("textures", ...), or nullptr.
+NOOLITH_DATA_API const char* StepName(std::uint32_t step);
+// The step for a name, or 0.
+NOOLITH_DATA_API std::uint32_t StepFromName(const std::string& name);
+// The oldest converter version whose output of a step this version still uses as it is. A step's
+// entry is raised when the step's output changes, so only that step is out of date afterwards.
+NOOLITH_DATA_API const char* StepMinimumVersion(std::uint32_t step);
 
 struct ConversionOptions
 {
@@ -66,9 +77,32 @@ struct StepReport
 struct ConversionReport
 {
     std::map<std::string, StepReport> steps; // "textures", "models", ...
+    std::vector<std::string> warnings;       // e.g. archive files whose CRC doesn't match (read anyway, as the game does)
     double seconds = 0;
 };
 
+// State of converted data (<out>/manifest.json).
+enum class DataState
+{
+    Missing,  // never converted (or no step finished)
+    Outdated, // a required step is missing, was limited to some files or levels, was interrupted,
+              // or was made by a converter older than StepMinimumVersion
+    Current,
+};
+struct DataStatus
+{
+    DataState state = DataState::Missing;
+    std::uint32_t outdatedSteps = StepRequired; // the required steps that need converting again
+    std::string converter;                      // version that made the data, when it is complete
+};
+// Reads <outRoot>/manifest.json. Manifests from before per-step versions (no "manifestVersion")
+// count each step they list as made by their "converter", completely. Never throws.
+NOOLITH_DATA_API DataStatus ReadDataStatus(const std::filesystem::path& outRoot);
+
+// Runs the chosen steps. manifest.json keeps the other steps' entries from earlier runs, so data
+// only counts as current once every required step has run completely at this version. Runs limited
+// to a pattern or to some levels merge their entries into the existing models.json, textures.json,
+// animations.json and physics.json.
 NOOLITH_DATA_API ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const std::filesystem::path& outRoot,
     const ConversionOptions& options = {});
 

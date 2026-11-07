@@ -11,6 +11,8 @@
 #include <filesystem>
 #include <map>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -40,16 +42,29 @@ public:
     const std::map<std::string, VfsFile>& Files() const { return m_files; }
 
     NOOLITH_DATA_API const VfsFile* Find(std::string path) const;
-    NOOLITH_DATA_API Bytes Read(const VfsFile& file) const;
+    // Reads a file (thread-safe). An archived file whose CRC doesn't match is still returned, as
+    // the game uses it too: crcMatches (if given) says whether it matched; without it the file is
+    // remembered in CrcMismatches().
+    NOOLITH_DATA_API Bytes Read(const VfsFile& file, bool* crcMatches = nullptr) const;
+    // Game paths of the archived files read so far whose CRC didn't match, sorted.
+    NOOLITH_DATA_API std::vector<std::string> CrcMismatches() const;
 
     // Archives in mount order, for an install. Public so tools can list archives the same way.
+    // The order is fsgame.ltx's, as CLocatorAPI registers them: each path alias in file order,
+    // its folder searched (with its subfolders if the line says so) for .db*/.xdb* archives, a
+    // later registration of a file replacing an earlier one. Installs without a readable
+    // fsgame.ltx use the three games' usual folders.
     NOOLITH_DATA_API static std::vector<std::filesystem::path> ArchivesInMountOrder(const GameInstall& install);
+    // The install's gamedata folder ($game_data$ in fsgame.ltx), whose loose files override archives.
+    NOOLITH_DATA_API static std::filesystem::path GameDataFolder(const GameInstall& install);
 
 private:
     GameInstall m_install;
     std::vector<std::unique_ptr<Archive>> m_archives;
     std::map<std::string, VfsFile> m_files;
     std::vector<std::string> m_warnings;
+    mutable std::mutex m_crcMutex;
+    mutable std::set<std::string> m_crcMismatches;
 };
 
 // Lower-cases and converts '/' to '\'.

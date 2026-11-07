@@ -56,8 +56,10 @@ public:
     // False when the header says auto_load = false (multiplayer map archives).
     bool AutoLoad() const;
 
-    // Reads and decompresses one file, verifying its CRC. Thread-safe. Throws std::runtime_error on failure.
-    Bytes Read(const ArchiveEntry& entry) const;
+    // Reads and decompresses one file. Thread-safe. Throws std::runtime_error if it can't be read
+    // or decompressed. The game never checks the CRC (CLocatorAPI::r_open), so a mismatch doesn't
+    // fail: crcMatches (if given) says whether it matched.
+    Bytes Read(const ArchiveEntry& entry, bool* crcMatches = nullptr) const;
 
 private:
     std::string HeaderValue(const std::string& key) const;

@@ -65,7 +65,7 @@ The normal way to run it, for each install:
 | `levels/<name>/` | `level`, `level.geom`, `level.cform` | geometry merged per 100 m cell, instanced trees, collision per cell, static lights, `level.json` |
 | `config(s)/**`, `scripts/**` | configs, UI, text, Lua | re-encoded to UTF-8 (XML declarations updated) |
 | `sounds/**`, `spawns/**`, `ai/**`, per-level game files | | copied unchanged for later steps |
-| `manifest.json` | | game, edition, converter version, counts |
+| `manifest.json` | | game, edition, and per step the converter version, whether it covered every file, counts; data is current once every step has run completely |
 
 All geometry is converted to Unreal space: centimetres, X forward, Y right, Z up. File layouts are documented in the headers (`Texture.h`, `Mesh.h`, `Animation.h`, `Level.h`); the Unreal loaders in `Source/Noolith` read the same layouts.
 
@@ -89,7 +89,7 @@ Folder names under `ConvertedData` follow `<soc|cs|cop>_<original|ee>`, which is
 
 ## How game data is resolved
 
-Archives are mounted in X-Ray's order: archives in the game root, then `mp\`, `levels\`, `resources\`, `localization\`, `patches\`, then `mods\`. A later archive replaces files from an earlier one, so patches win. Loose files in `gamedata\` override everything. Archives whose header says `auto_load = false` (multiplayer map packs) aren't mounted. `languages\` (Clear Sky's alternative localisations) isn't mounted either.
+Archives are mounted in X-Ray's order: archives in the game root, then those in the folders the game's `fsgame.ltx` names, in its order (recursing where it says so: Anomaly's `db\` and its subfolders), then `mods\`. Without an `fsgame.ltx` the folders are `mp\`, `levels\`, `resources\`, `localization\`, `patches\`. Loose files come from the folder `fsgame.ltx` gives as `$game_data$` (`gamedata\`). A later archive replaces files from an earlier one, so patches win. Loose files in `gamedata\` override everything. Archives whose header says `auto_load = false` (multiplayer map packs) aren't mounted. `languages\` (Clear Sky's alternative localisations) isn't mounted either.
 
 Shadow of Chernobyl's original archives have encrypted file tables. The reader tries the worldwide key, then the Russian one.
 

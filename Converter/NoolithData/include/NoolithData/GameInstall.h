@@ -2,7 +2,8 @@
 
 #include "NoolithData/Export.h"
 
-// Finding and identifying S.T.A.L.K.E.R. installs (any store, any edition).
+// Finding and identifying S.T.A.L.K.E.R. installs (any store, any edition), and S.T.A.L.K.E.R.
+// Anomaly, the standalone game built on Call of Pripyat's engine and data formats.
 
 #include <filesystem>
 #include <optional>
@@ -15,7 +16,8 @@ enum class Game
 {
     ShadowOfChernobyl,
     ClearSky,
-    CallOfPripyat
+    CallOfPripyat,
+    Anomaly // S.T.A.L.K.E.R. Anomaly (X-Ray Monolith engine): Call of Pripyat's formats, all three games' levels
 };
 
 enum class Edition
@@ -38,7 +40,8 @@ struct GameInstall
     Game game = Game::CallOfPripyat;
     Edition edition = Edition::Original;
     Store store = Store::Unknown;
-    std::string patch; // e.g. "1.6.02" when it can be determined from the files, else empty
+    std::string patch; // e.g. "1.6.02" (Anomaly: "1.5.3") when it can be determined from the files, else empty
+    std::filesystem::path fsgame; // the install's fsgame.ltx (fsgame_<game>.ltx in the Enhanced Editions)
 };
 
 // Identifies the game and edition from the files in a folder. Returns nothing if it isn't a
@@ -50,7 +53,9 @@ NOOLITH_DATA_API std::optional<GameInstall> IdentifyInstall(const std::filesyste
 NOOLITH_DATA_API std::vector<GameInstall> FindInstalls();
 
 NOOLITH_DATA_API const char* ToString(Game game);
-NOOLITH_DATA_API const char* ToShortString(Game game); // "soc", "cs", "cop"
+NOOLITH_DATA_API const char* ToShortString(Game game); // "soc", "cs", "cop", "anomaly"
+// The install's converted data folder name: "soc_original", "cop_ee", ..., "anomaly".
+NOOLITH_DATA_API std::string InstallName(const GameInstall& install);
 NOOLITH_DATA_API const char* ToString(Edition edition);
 NOOLITH_DATA_API const char* ToString(Store store);
 } // namespace noolith

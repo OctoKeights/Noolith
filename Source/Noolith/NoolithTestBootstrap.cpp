@@ -2,6 +2,7 @@
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithLevelActor.h"
+#include "NoolithLevelMenu.h"
 
 #include "Engine/Engine.h"
 #include "GameFramework/GameModeBase.h"
@@ -33,12 +34,6 @@ void ANoolithTestBootstrap::Run(const FString& Command)
 	}
 }
 
-FString ANoolithTestBootstrap::ManifestPath() const
-{
-	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
-	return Assets ? FPaths::Combine(Assets->GetGameDataDir(), TEXT("manifest.json")) : FString();
-}
-
 void ANoolithTestBootstrap::Start()
 {
 	// Opened from the main menu: "?NoolithGame=cop_original?NoolithLevel=zaton" overrides the defaults.
@@ -57,41 +52,20 @@ void ANoolithTestBootstrap::Start()
 		}
 	}
 
+	// Played without a level chosen (not from the main menu, not by noolith.Test): nothing loads,
+	// the main menu picks one.
+	if (Level.IsEmpty())
+	{
+		FNoolithLevelMenu::OpenMainMenu(this);
+		return;
+	}
+
 	if (!Game.IsEmpty())
 	{
 		Run(TEXT("noolith.Game ") + Game);
 	}
-
-	// A level: noolith.LoadLevel converts the game first if its data is missing or out of date.
-	// manifest.json is written last by the converter, so it marks a finished conversion.
-	if (!Level.IsEmpty() || IFileManager::Get().FileExists(*ManifestPath()))
-	{
-		BuildScene();
-		return;
-	}
-
-	if (!bConvertIfMissing)
-	{
-		const FString Message = FString::Printf(TEXT("Noolith: %s hasn't been converted. Run noolith.Convert %s, or tick Convert If Missing on the Noolith Test Bootstrap."), *Game, *Game);
-		UE_LOG(LogNoolith, Warning, TEXT("%s"), *Message);
-		if (GEngine)
-		{
-			GEngine->AddOnScreenDebugMessage(-1, 30.0f, FColor::Yellow, Message);
-		}
-		return;
-	}
-
-	Run(TEXT("noolith.Convert ") + Game);
-	GetWorldTimerManager().SetTimer(Timer, this, &ANoolithTestBootstrap::WaitForConversion, 2.0f, true);
-}
-
-void ANoolithTestBootstrap::WaitForConversion()
-{
-	if (IFileManager::Get().FileExists(*ManifestPath()))
-	{
-		GetWorldTimerManager().ClearTimer(Timer);
-		BuildScene();
-	}
+	// noolith.LoadLevel converts the game first if its data is missing or out of date.
+	BuildScene();
 }
 
 void ANoolithTestBootstrap::BuildScene()

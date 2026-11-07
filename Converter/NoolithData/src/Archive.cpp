@@ -80,67 +80,80 @@ Archive::Archive(const std::filesystem::path& path) : m_path(path)
         throw std::runtime_error("cannot open " + PathToUtf8(path));
     m_size = std::filesystem::file_size(path);
 
-    std::uint64_t pos = 0;
-    while (pos + 8 <= m_size)
+    // Like open_chunk (xrCore/LocatorAPI.cpp), find each chunk from the start of the file, so the
+    // header counts wherever it is.
+    struct Found
+    {
+        bool found = false;
+        bool compressed = false;
+        std::uint64_t offset = 0;
+        std::uint32_t size = 0;
+    } header, table;
+    for (std::uint64_t pos = 0; pos + 8 <= m_size && !(header.found && table.found);)
     {
         std::uint8_t head[8];
         m_file.seekg(static_cast<std::streamoff>(pos));
-        m_file.read(reinterpret_cast<char*>(head), 8);
+        if (!m_file.read(reinterpret_cast<char*>(head), 8))
+            break;
         const std::uint32_t type = ReadU32(head);
         const std::uint32_t size = ReadU32(head + 4);
         const std::uint32_t id = type & ~kCompressedFlag;
-        const bool compressed = (type & kCompressedFlag) != 0;
         pos += 8;
         if (pos + size > m_size)
             break;
-
-        if (id == kHeaderChunk || id == kTableChunk)
-        {
-            Bytes raw(size);
-            m_file.read(reinterpret_cast<char*>(raw.data()), size);
-
-            if (id == kHeaderChunk)
-            {
-                m_header.assign(raw.begin(), raw.end());
-            }
-            else
-            {
-                // SoC original archives have no header and an encrypted table.
-                const bool mayBeEncrypted = m_header.empty();
-                const TableEncoding attempts[] = {
-                    TableEncoding::Plain, TableEncoding::EncryptedWorldwide, TableEncoding::EncryptedRussian};
-                for (TableEncoding attempt : attempts)
-                {
-                    if (attempt != TableEncoding::Plain && !mayBeEncrypted)
-                        break;
-                    Bytes data = raw;
-                    if (attempt == TableEncoding::EncryptedWorldwide)
-                        TrivialDecrypt(data.data(), data.size(), XrKey::Worldwide);
-                    else if (attempt == TableEncoding::EncryptedRussian)
-                        TrivialDecrypt(data.data(), data.size(), XrKey::Russian);
-
-                    if (compressed)
-                    {
-                        const std::size_t cap = static_cast<std::size_t>(
-                            std::min<std::uint64_t>(m_size, static_cast<std::uint64_t>(size) * kMaxTableExpansion));
-                        auto decoded = LzHufDecompress(data.data(), data.size(), cap);
-                        if (!decoded)
-                            continue;
-                        data = std::move(*decoded);
-                    }
-                    if (auto entries = ParseTable(data, m_size))
-                    {
-                        m_entries = std::move(*entries);
-                        m_encoding = attempt;
-                        return;
-                    }
-                }
-                throw std::runtime_error("cannot read the file table of " + PathToUtf8(path));
-            }
-        }
+        Found* chunk = id == kHeaderChunk ? &header : id == kTableChunk ? &table : nullptr;
+        if (chunk && !chunk->found)
+            *chunk = {true, (type & kCompressedFlag) != 0, pos, size};
         pos += size;
     }
-    throw std::runtime_error("no file table found in " + PathToUtf8(path));
+    if (!table.found)
+        throw std::runtime_error("no file table found in " + PathToUtf8(path));
+
+    auto readChunk = [&](const Found& chunk) {
+        Bytes raw(chunk.size);
+        m_file.clear();
+        m_file.seekg(static_cast<std::streamoff>(chunk.offset));
+        if (!m_file.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(raw.size())))
+            throw std::runtime_error("read error in " + PathToUtf8(path));
+        return raw;
+    };
+    if (header.found)
+    {
+        const Bytes raw = readChunk(header);
+        m_header.assign(raw.begin(), raw.end());
+    }
+
+    const Bytes raw = readChunk(table);
+    // SoC original archives have no header and an encrypted table.
+    const bool mayBeEncrypted = m_header.empty();
+    const TableEncoding attempts[] = {TableEncoding::Plain, TableEncoding::EncryptedWorldwide, TableEncoding::EncryptedRussian};
+    for (TableEncoding attempt : attempts)
+    {
+        if (attempt != TableEncoding::Plain && !mayBeEncrypted)
+            break;
+        Bytes data = raw;
+        if (attempt == TableEncoding::EncryptedWorldwide)
+            TrivialDecrypt(data.data(), data.size(), XrKey::Worldwide);
+        else if (attempt == TableEncoding::EncryptedRussian)
+            TrivialDecrypt(data.data(), data.size(), XrKey::Russian);
+
+        if (table.compressed)
+        {
+            const std::size_t cap = static_cast<std::size_t>(
+                std::min<std::uint64_t>(m_size, static_cast<std::uint64_t>(table.size) * kMaxTableExpansion));
+            auto decoded = LzHufDecompress(data.data(), data.size(), cap);
+            if (!decoded)
+                continue;
+            data = std::move(*decoded);
+        }
+        if (auto entries = ParseTable(data, m_size))
+        {
+            m_entries = std::move(*entries);
+            m_encoding = attempt;
+            return;
+        }
+    }
+    throw std::runtime_error("cannot read the file table of " + PathToUtf8(path));
 }
 
 std::string Archive::HeaderValue(const std::string& key) const
@@ -168,8 +181,10 @@ bool Archive::AutoLoad() const
     return v.empty() || v == "true" || v == "on" || v == "1";
 }
 
-Bytes Archive::Read(const ArchiveEntry& entry) const
+Bytes Archive::Read(const ArchiveEntry& entry, bool* crcMatches) const
 {
+    if (crcMatches)
+        *crcMatches = true;
     if (entry.IsDirectory())
         return {};
 
@@ -196,8 +211,8 @@ Bytes Archive::Read(const ArchiveEntry& entry) const
         data = std::move(*decoded);
     }
 
-    if (Crc32(data.data(), data.size()) != entry.crc)
-        throw std::runtime_error("CRC mismatch: " + entry.name);
+    if (crcMatches)
+        *crcMatches = Crc32(data.data(), data.size()) == entry.crc;
     return data;
 }
 

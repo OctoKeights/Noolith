@@ -82,11 +82,16 @@ FNoolithGpuParticles* UNoolithParticleSubsystem::GetGpu(bool bForNewEffect)
 	{
 		return nullptr;
 	}
-	if (!Gpu)
+	const bool bNew = !Gpu;
+	if (bNew)
 	{
 		Gpu = MakeShared<FNoolithGpuParticles>();
 	}
-	Gpu->SetLibrary(GetLibrary());
+	if (bNew || bForNewEffect)
+	{
+		// Only a new effect can need another game's library: the running ones don't look it up each frame.
+		Gpu->SetLibrary(GetLibrary());
+	}
 	return Gpu.Get();
 }
 
@@ -99,7 +104,9 @@ void UNoolithParticleSubsystem::EnsureDataTexture()
 		return;
 	}
 	bForceRender = DataTexture != nullptr; // a bigger one: every sprite again
-	UTextureRenderTarget2D* Texture = NewObject<UTextureRenderTarget2D>(this, TEXT("NoolithParticleData"));
+	// A unique name: the old target is still in use until every sprite material has the new one.
+	UTextureRenderTarget2D* Texture = NewObject<UTextureRenderTarget2D>(this,
+		MakeUniqueObjectName(this, UTextureRenderTarget2D::StaticClass(), FName(TEXT("NoolithParticleData"))));
 	Texture->RenderTargetFormat = RTF_RGBA32f;
 	Texture->bCanCreateUAV = true;
 	Texture->bAutoGenerateMips = false;
@@ -682,7 +689,6 @@ void ANoolithParticles::DrawCpu()
 			const FVector Vt = (TAxis * Sp.cosa - RAxis * Sp.sina) * R2;
 			const FVector A = Vt - Vr, B = Vt + Vr;
 			const FVector Pos = ParticleFromXray(Sp.pos, 100.0f);
-			const int32 Base = Out.Vertices.Num();
 			Out.Vertices.Add(Pos - B); Out.UVs.Add(FVector2D(Sp.uv[0], Sp.uv[3]));
 			Out.Vertices.Add(Pos + A); Out.UVs.Add(FVector2D(Sp.uv[0], Sp.uv[1]));
 			Out.Vertices.Add(Pos - A); Out.UVs.Add(FVector2D(Sp.uv[2], Sp.uv[3]));
@@ -693,8 +699,7 @@ void ANoolithParticles::DrawCpu()
 				static_cast<uint8>(FMath::Clamp(FMath::Pow(P.G(), 2.2f), 0.0f, 1.0f) * 255.0f),
 				static_cast<uint8>(FMath::Clamp(FMath::Pow(P.B(), 2.2f), 0.0f, 1.0f) * 255.0f),
 				static_cast<uint8>(P.A() * 255.0f));
-			Out.Colors.Append({C, C, C, C});
-			Out.Triangles.Append({Base, Base + 1, Base + 2, Base + 3, Base + 2, Base + 1});
+			Out.Colors.Append({C, C, C, C}); // (the quads' triangles are made with the section: X-Ray's QuadIB)
 		}
 	});
 	for (int32 S = 0; S < Sections.Num(); ++S)
@@ -709,17 +714,38 @@ void ANoolithParticles::DrawCpu()
 			}
 			continue;
 		}
+		// The section holds room for a power of two of sprites, so a changing particle count only
+		// updates it; the unused sprites are collapsed onto the first one's corner (no area, no bounds).
+		const int32 Used = Section.Vertices.Num();
+		const int32 Capacity = static_cast<int32>(FMath::RoundUpToPowerOfTwo(static_cast<uint32>(FMath::Max(Used / 4, 16)))) * 4;
+		const bool bRecreate = SectionVertexCounts[S] < Used || SectionVertexCounts[S] > Capacity * 2;
+		const int32 Size = bRecreate ? Capacity : SectionVertexCounts[S];
+		const FVector Collapsed = Section.Vertices[0];
+		Section.Vertices.Reserve(Size);
+		Section.UVs.Reserve(Size);
+		Section.Colors.Reserve(Size);
+		while (Section.Vertices.Num() < Size)
+		{
+			Section.Vertices.Add(Collapsed);
+			Section.UVs.Add(FVector2D::ZeroVector);
+			Section.Colors.Add(FColor(0, 0, 0, 0));
+		}
 		TArray<FVector> Normals;
-		Normals.Init(Facing, Section.Vertices.Num());
-		if (SectionVertexCounts[S] == Section.Vertices.Num())
+		Normals.Init(Facing, Size);
+		if (!bRecreate)
 		{
 			Mesh->UpdateMeshSection(S, Section.Vertices, Normals, Section.UVs, Section.Colors, {});
 		}
 		else
 		{
+			Section.Triangles.Reset(Size / 4 * 6);
+			for (int32 Base = 0; Base < Size; Base += 4)
+			{
+				Section.Triangles.Append({Base, Base + 1, Base + 2, Base + 3, Base + 2, Base + 1});
+			}
 			Mesh->CreateMeshSection(S, Section.Vertices, Section.Triangles, Normals, Section.UVs, Section.Colors, {}, false);
 			Mesh->SetMaterial(S, SectionMaterials[S]);
-			SectionVertexCounts[S] = Section.Vertices.Num();
+			SectionVertexCounts[S] = Size;
 		}
 	}
 }

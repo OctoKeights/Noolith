@@ -1,6 +1,7 @@
 #include "NoolithEnvironment.h"
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
+#include "NoolithSettings.h"
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -21,7 +22,6 @@
 #include "EngineUtils.h"
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
-#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "UObject/UnrealType.h"
 
@@ -93,118 +93,12 @@ static TAutoConsoleVariable<float> CVarNoolithFogScale(
 
 namespace
 {
-	constexpr float DayLength = 24.0f * 3600.0f;
+	constexpr float DayLength = noolith::kWeatherDayLength;
 
 	FString GameName()
 	{
 		IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
 		return Var ? Var->GetString() : FString();
-	}
-
-	/**
-	 * X-Ray LTX files: [section] or [section]:parent1,parent2, key = value, ';' comments and
-	 * #include "file" (relative to the including file). Sections inherit their parents' keys.
-	 */
-	struct FLtx
-	{
-		TMap<FString, TMap<FString, FString>> Own;
-		TMap<FString, TArray<FString>> Parents;
-
-		void Load(const FString& File, int32 Depth = 0)
-		{
-			FString Text;
-			if (Depth > 16 || !FFileHelper::LoadFileToString(Text, *File))
-			{
-				return;
-			}
-			TArray<FString> Lines;
-			Text.ParseIntoArrayLines(Lines);
-			TMap<FString, FString>* Current = nullptr;
-			for (FString Line : Lines)
-			{
-				Line.TrimStartAndEndInline();
-				if (Line.StartsWith(TEXT("#include")))
-				{
-					int32 Open, Close;
-					if (Line.FindChar(TEXT('"'), Open) && Line.FindLastChar(TEXT('"'), Close) && Close > Open)
-					{
-						Load(FPaths::Combine(FPaths::GetPath(File), Line.Mid(Open + 1, Close - Open - 1)), Depth + 1);
-					}
-					continue;
-				}
-				int32 Comment;
-				if (Line.FindChar(TEXT(';'), Comment))
-				{
-					Line.LeftInline(Comment);
-					Line.TrimEndInline();
-				}
-				if (Line.IsEmpty())
-				{
-					continue;
-				}
-				if (Line.StartsWith(TEXT("[")))
-				{
-					int32 Close;
-					if (!Line.FindChar(TEXT(']'), Close))
-					{
-						continue;
-					}
-					const FString Name = Line.Mid(1, Close - 1).TrimStartAndEnd().ToLower();
-					Current = &Own.FindOrAdd(Name);
-					const FString Rest = Line.Mid(Close + 1).TrimStartAndEnd();
-					if (Rest.StartsWith(TEXT(":")))
-					{
-						TArray<FString> Names;
-						Rest.Mid(1).ParseIntoArray(Names, TEXT(","), true);
-						TArray<FString>& List = Parents.FindOrAdd(Name);
-						for (const FString& Parent : Names)
-						{
-							List.Add(Parent.TrimStartAndEnd().ToLower());
-						}
-					}
-					continue;
-				}
-				FString Key, Value;
-				if (Current && Line.Split(TEXT("="), &Key, &Value))
-				{
-					Current->Add(Key.TrimStartAndEnd().ToLower(), Value.TrimStartAndEnd());
-				}
-			}
-		}
-
-		/** The section with inherited keys; nullptr if it doesn't exist. */
-		bool Resolve(const FString& Name, TMap<FString, FString>& Out, int32 Depth = 0) const
-		{
-			const TMap<FString, FString>* Section = Own.Find(Name.ToLower());
-			if (!Section || Depth > 16)
-			{
-				return false;
-			}
-			if (const TArray<FString>* List = Parents.Find(Name.ToLower()))
-			{
-				for (const FString& Parent : *List)
-				{
-					Resolve(Parent, Out, Depth + 1);
-				}
-			}
-			for (const TPair<FString, FString>& Pair : *Section)
-			{
-				Out.Add(Pair.Key, Pair.Value);
-			}
-			return true;
-		}
-	};
-
-	TMap<FString, TMap<FString, FString>> ReadLtx(const FString& File)
-	{
-		FLtx Ltx;
-		Ltx.Load(File);
-		TMap<FString, TMap<FString, FString>> Sections;
-		for (const TPair<FString, TMap<FString, FString>>& Pair : Ltx.Own)
-		{
-			Ltx.Resolve(Pair.Key, Sections.Add(Pair.Key));
-		}
-		return Sections;
 	}
 
 	/** The game's config folder ("configs" in Clear Sky and Call of Pripyat, "config" in Shadow of Chernobyl). */
@@ -221,104 +115,20 @@ namespace
 		return FPaths::Combine(DataDir, TEXT("configs"));
 	}
 
-	TArray<float> Numbers(const FString* Value)
+	std::string Utf8(const FString& Text)
 	{
-		TArray<float> Out;
-		if (Value)
-		{
-			TArray<FString> Parts;
-			Value->ParseIntoArray(Parts, TEXT(","), true);
-			for (const FString& Part : Parts)
-			{
-				Out.Add(FCString::Atof(*Part.TrimStartAndEnd()));
-			}
-		}
-		return Out;
+		return std::string(TCHAR_TO_UTF8(*Text));
 	}
 
-	FLinearColor LtxColor(const TMap<FString, FString>& Section, const TCHAR* Key)
+	FString FromUtf8(const std::string& Text)
 	{
-		const TArray<float> N = Numbers(Section.Find(Key));
-		return N.Num() >= 3 ? FLinearColor(N[0], N[1], N[2]) : FLinearColor::Black;
+		return FString(UTF8_TO_TCHAR(Text.c_str()));
 	}
 
-	float Number(const TMap<FString, FString>& Section, const TCHAR* Key, float Default)
+	/** A light's brightness has moved by more than a quarter percent from what was sent (or nothing was). */
+	bool IntensityChanged(float Sent, float Wanted)
 	{
-		const TArray<float> N = Numbers(Section.Find(Key));
-		return N.Num() >= 1 ? N[0] : Default;
-	}
-
-	/** "9:00:00" or "21:30" -> seconds; -1 if not a time. */
-	float ParseTime(const FString& Text)
-	{
-		TArray<FString> Parts;
-		Text.ParseIntoArray(Parts, TEXT(":"), true);
-		if (Parts.Num() < 2 || !Parts[0].IsNumeric() || !Parts[1].IsNumeric())
-		{
-			return -1.0f;
-		}
-		const float Seconds = Parts.Num() > 2 ? FCString::Atof(*Parts[2]) : 0.0f;
-		return FCString::Atof(*Parts[0]) * 3600.0f + FCString::Atof(*Parts[1]) * 60.0f + Seconds;
-	}
-
-	/** X-Ray Fvector::setHP (heading, pitch in radians), then X-Ray (x right, y up, z forward) -> Unreal (z, x, y). */
-	FVector XrayDirectionFromHP(float H, float P)
-	{
-		const float X = -FMath::Cos(P) * FMath::Sin(H);
-		const float Y = FMath::Sin(P);
-		const float Z = FMath::Cos(P) * FMath::Cos(H);
-		return FVector(Z, X, Y).GetSafeNormal();
-	}
-
-	/**
-	 * CEnvDescriptorMixer::calculate_dynamic_sun_dir: the sun's real position for the game time at
-	 * the Zone (latitude 50.27, longitude -30.4 as in the game), plus a fade for sunrise/sunset.
-	 */
-	FVector DynamicSunDirection(float GameTime, float AzimuthRadians, float& OutBlend)
-	{
-		float G = (360.0f / 365.25f) * (180.0f + GameTime / DayLength);
-		G = FMath::DegreesToRadians(G);
-
-		const float D = 0.396372f - 22.91327f * FMath::Cos(G) + 4.02543f * FMath::Sin(G) - 0.387205f * FMath::Cos(2 * G) +
-			0.051967f * FMath::Sin(2 * G) - 0.154527f * FMath::Cos(3 * G) + 0.084798f * FMath::Sin(3 * G);
-		const float TC = 0.004297f + 0.107029f * FMath::Cos(G) - 1.837877f * FMath::Sin(G) - 0.837378f * FMath::Cos(2 * G) -
-			2.340475f * FMath::Sin(2 * G);
-
-		const float Longitude = -30.4f;
-		float SHA = (GameTime / (DayLength / 24.0f) - 12.0f) * 15.0f + Longitude + TC;
-		if (SHA > 180.0f)
-		{
-			SHA -= 360.0f;
-		}
-		if (SHA < -180.0f)
-		{
-			SHA += 360.0f;
-		}
-
-		const float LatitudeR = FMath::DegreesToRadians(50.27f);
-		const float DR = FMath::DegreesToRadians(D);
-		const float CosSZA = FMath::Clamp(FMath::Sin(LatitudeR) * FMath::Sin(DR) + FMath::Cos(LatitudeR) * FMath::Cos(DR) * FMath::Cos(FMath::DegreesToRadians(SHA)), -1.0f, 1.0f);
-		const float SZA = FMath::Acos(CosSZA);
-		float SEA = UE_PI / 2.0f - SZA;
-
-		float CosAZ = 0.0f;
-		const float SinSZAxCosLat = FMath::Sin(SZA) * FMath::Cos(LatitudeR);
-		if (!FMath::IsNearlyZero(SinSZAxCosLat))
-		{
-			CosAZ = (FMath::Sin(DR) - FMath::Sin(LatitudeR) * FMath::Cos(SZA)) / SinSZAxCosLat;
-		}
-		CosAZ = FMath::Clamp(CosAZ, -1.0f, 1.0f);
-		float AZ = FMath::Acos(CosAZ) + AzimuthRadians;
-
-		const float MinElevation = FMath::DegreesToRadians(1.0f), FullElevation = FMath::DegreesToRadians(3.0f);
-		SEA = FMath::Max(SEA, MinElevation);
-		OutBlend = FMath::Clamp((SEA - MinElevation) / (FullElevation - MinElevation), 0.0f, 1.0f);
-		SEA = -SEA;
-		if (SHA < 0.0f)
-		{
-			AZ = 2.0f * UE_PI - AZ;
-		}
-		return XrayDirectionFromHP(AZ, SEA);
+		return Sent < 0.0f || FMath::Abs(Wanted - Sent) > 0.0025f * FMath::Max(FMath::Abs(Sent), 1e-3f);
 	}
 
 	FLinearColor Normalised(const FLinearColor& C, float& OutBrightness)
@@ -359,6 +169,9 @@ float UNoolithEnvironmentSubsystem::GetTimeFactor() const
 void UNoolithEnvironmentSubsystem::SetTimeOfDay(float Seconds)
 {
 	TimeOfDay = FMath::Fmod(FMath::Fmod(Seconds, DayLength) + DayLength, DayLength);
+	// The clock jumped: the hours to blend are chosen again (as the game's forced weather change
+	// on a time change does).
+	Cycle.Invalidate();
 	Apply();
 }
 
@@ -369,58 +182,44 @@ FString UNoolithEnvironmentSubsystem::Describe() const
 		WeatherName.IsEmpty() ? TEXT("no weather") : *WeatherName, GetTimeFactor());
 }
 
-namespace
+const noolith::WeatherConfigs* UNoolithEnvironmentSubsystem::GetConfigs() const
 {
-	FString NewStyleWeatherFile(const FString& DataDir, const FString& Name); // below
+	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
+	if (!Assets)
+	{
+		return nullptr;
+	}
+	const FString Dir = ConfigDir(Assets->GetGameDataDir());
+	if (!Configs.IsValid() || ConfigsDir != Dir)
+	{
+		ConfigsDir = Dir;
+		Configs = MakeShared<noolith::WeatherConfigs>(Utf8(Dir));
+	}
+	return Configs.Get();
 }
 
 void UNoolithEnvironmentSubsystem::LoadGameSettings()
 {
 	LoadedGame = GameName();
-	Keys.Reset();
+	Cycle = noolith::WeatherCycle();
 	WeatherName.Reset();
+	WeatherGraph.clear();
+	Configs.Reset(); // read again: the game, or its converted data, may have changed
 
-	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
-	if (!Assets)
+	const noolith::WeatherConfigs* Weathers = GetConfigs();
+	if (!Weathers)
 	{
 		return;
 	}
-	const FString DataDir = Assets->GetGameDataDir();
 
 	// Game clock (alife.ltx): time_factor and start_time.
-	const TMap<FString, TMap<FString, FString>> Alife = ReadLtx(FPaths::Combine(ConfigDir(DataDir), TEXT("alife.ltx")));
-	if (const TMap<FString, FString>* Section = Alife.Find(TEXT("alife")))
-	{
-		GameTimeFactor = Number(*Section, TEXT("time_factor"), GameTimeFactor);
-		if (const FString* Start = Section->Find(TEXT("start_time")))
-		{
-			const float Seconds = ParseTime(*Start);
-			if (Seconds >= 0.0f)
-			{
-				TimeOfDay = Seconds;
-			}
-		}
-	}
+	const noolith::GameClock Clock = Weathers->Clock();
+	GameTimeFactor = Clock.timeFactor;
+	TimeOfDay = Clock.startTime;
 
 	// Call of Pripyat's dynamic weather: [dynamic_default] state = chance; state "clear" is the
 	// weather file default_clear.ltx, and so on.
-	WeatherGraph.Reset();
-	{
-		const TMap<FString, TMap<FString, FString>> Graphs =
-			ReadLtx(FPaths::Combine(ConfigDir(DataDir), TEXT("environment"), TEXT("dynamic_weather_graphs.ltx")));
-		if (const TMap<FString, FString>* Graph = Graphs.Find(TEXT("dynamic_default")))
-		{
-			for (const TPair<FString, FString>& State : *Graph)
-			{
-				const FString Weather = IFileManager::Get().FileExists(*NewStyleWeatherFile(DataDir, TEXT("default_") + State.Key))
-					? TEXT("default_") + State.Key : State.Key;
-				if (IFileManager::Get().FileExists(*NewStyleWeatherFile(DataDir, Weather)))
-				{
-					WeatherGraph.Add({Weather, FCString::Atof(*State.Value)});
-				}
-			}
-		}
-	}
+	WeatherGraph = Weathers->DynamicWeatherGraph();
 
 	// The game's default weather: "default" in Shadow of Chernobyl and Clear Sky, "default_clear"
 	// in Call of Pripyat.
@@ -438,96 +237,15 @@ void UNoolithEnvironmentSubsystem::LoadGameSettings()
 	}
 }
 
-namespace
-{
-	/** One hour of a weather from its section. bOldStyle: Shadow of Chernobyl / Clear Sky keys. */
-	FNoolithWeatherKey MakeKey(float Time, const TMap<FString, FString>& S, bool bOldStyle)
-	{
-		FNoolithWeatherKey Key;
-		Key.Time = Time;
-		Key.SunColor = LtxColor(S, TEXT("sun_color"));
-		Key.HemiColor = S.Contains(TEXT("hemisphere_color")) ? LtxColor(S, TEXT("hemisphere_color")) : LtxColor(S, TEXT("hemi_color"));
-		Key.SkyColor = LtxColor(S, TEXT("sky_color"));
-		if (bOldStyle)
-		{
-			Key.SkyColor *= 0.5f; // CEnvDescriptor::load: old-style sky_color is halved
-		}
-		Key.FogColor = LtxColor(S, TEXT("fog_color"));
-		Key.FogDensity = Number(S, TEXT("fog_density"), 0.0f);
-		Key.FogDistance = Number(S, TEXT("fog_distance"), 1000.0f);
-		Key.RainDensity = FMath::Clamp(Number(S, TEXT("rain_density"), 0.0f), 0.0f, 1.0f);
-		Key.SunAzimuth = Number(S, TEXT("sun_azimuth"), 0.0f);
-		Key.SkyRotation = FMath::DegreesToRadians(Number(S, TEXT("sky_rotation"), 0.0f));
-		if (const FString* Sky = S.Find(TEXT("sky_texture")))
-		{
-			Key.SkyTexture = *Sky;
-		}
-		// CEnvDescriptor::load: clouds_color = r, g, b, a[, multiplier]; rgb x 0.5 x multiplier.
-		const TArray<float> Clouds = Numbers(S.Find(TEXT("clouds_color")));
-		if (Clouds.Num() >= 4)
-		{
-			const float Multiplier = Clouds.Num() >= 5 ? Clouds[4] : 1.0f;
-			Key.CloudsColor = FLinearColor(Clouds[0] * 0.5f * Multiplier, Clouds[1] * 0.5f * Multiplier, Clouds[2] * 0.5f * Multiplier, Clouds[3]);
-		}
-		if (const FString* CloudsTexture = S.Find(TEXT("clouds_texture")))
-		{
-			Key.CloudsTexture = *CloudsTexture;
-		}
-		if (const FString* Ambient = S.Find(bOldStyle ? TEXT("env_ambient") : TEXT("ambient")))
-		{
-			Key.Ambient = Ambient->ToLower();
-		}
-		const TArray<float> SunDir = Numbers(S.Find(TEXT("sun_dir")));
-		if (SunDir.Num() >= 2)
-		{
-			// X-Ray: sun_dir.setHP(deg2rad(y), deg2rad(x)); the weather's own fixed sun.
-			Key.bHasSunDir = true;
-			Key.SunDir = XrayDirectionFromHP(FMath::DegreesToRadians(SunDir[1]), FMath::DegreesToRadians(SunDir[0]));
-		}
-		return Key;
-	}
-
-	/** Shadow of Chernobyl / Clear Sky: [weathers] in config(s)/weathers/environment.ltx. */
-	bool LoadOldStyleWeathers(const FString& DataDir, FLtx& OutLtx)
-	{
-		const FString File = FPaths::Combine(ConfigDir(DataDir), TEXT("weathers"), TEXT("environment.ltx"));
-		if (!IFileManager::Get().FileExists(*File))
-		{
-			return false;
-		}
-		OutLtx.Load(File);
-		return OutLtx.Own.Contains(TEXT("weathers"));
-	}
-
-	/** Call of Pripyat: configs/environment/weathers/<name>.ltx. */
-	FString NewStyleWeatherFile(const FString& DataDir, const FString& Name)
-	{
-		return FPaths::Combine(ConfigDir(DataDir), TEXT("environment"), TEXT("weathers"), Name + TEXT(".ltx"));
-	}
-}
-
 TArray<FString> UNoolithEnvironmentSubsystem::WeatherNames() const
 {
 	TArray<FString> Names;
-	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
-	if (!Assets)
+	if (const noolith::WeatherConfigs* Weathers = GetConfigs())
 	{
-		return Names;
-	}
-	const FString DataDir = Assets->GetGameDataDir();
-	FLtx Ltx;
-	if (LoadOldStyleWeathers(DataDir, Ltx))
-	{
-		for (const TPair<FString, FString>& Pair : Ltx.Own[TEXT("weathers")])
+		for (const std::string& Name : Weathers->Names())
 		{
-			Names.Add(Pair.Key);
+			Names.Add(FromUtf8(Name));
 		}
-	}
-	TArray<FString> Files;
-	IFileManager::Get().FindFiles(Files, *(FPaths::GetPath(NewStyleWeatherFile(DataDir, TEXT("x"))) / TEXT("*.ltx")), true, false);
-	for (const FString& File : Files)
-	{
-		Names.AddUnique(FPaths::GetBaseFilename(File).ToLower());
 	}
 	return Names;
 }
@@ -544,110 +262,51 @@ bool UNoolithEnvironmentSubsystem::BlendToWeather(const FString& InName)
 
 bool UNoolithEnvironmentSubsystem::ChangeWeather(const FString& InName, bool bSmooth)
 {
-	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
-	if (!Assets)
+	const noolith::WeatherConfigs* Weathers = GetConfigs();
+	if (!Weathers)
 	{
 		return false;
 	}
-	const FString DataDir = Assets->GetGameDataDir();
 	const FString Name = InName.ToLower();
-	TArray<FNoolithWeatherKey> NewKeys;
-
-	// Shadow of Chernobyl / Clear Sky: the weather names a section listing "hh:mm:ss = section".
-	FLtx Ltx;
-	if (LoadOldStyleWeathers(DataDir, Ltx))
-	{
-		if (const FString* CycleSection = Ltx.Own[TEXT("weathers")].Find(Name))
-		{
-			TMap<FString, FString> Cycle;
-			Ltx.Resolve(*CycleSection, Cycle);
-			for (const TPair<FString, FString>& Hour : Cycle)
-			{
-				const float Time = ParseTime(Hour.Key);
-				TMap<FString, FString> Section;
-				if (Time >= 0.0f && Ltx.Resolve(Hour.Value, Section))
-				{
-					NewKeys.Add(MakeKey(Time, Section, true));
-				}
-			}
-		}
-	}
-
-	// Call of Pripyat: one file per weather, one [hh:mm:ss] section per hour.
-	if (NewKeys.Num() == 0)
-	{
-		for (const TPair<FString, TMap<FString, FString>>& Section : ReadLtx(NewStyleWeatherFile(DataDir, Name)))
-		{
-			const float Time = ParseTime(Section.Key);
-			if (Time >= 0.0f)
-			{
-				NewKeys.Add(MakeKey(Time, Section.Value, false));
-			}
-		}
-	}
-
-	if (NewKeys.Num() == 0)
+	std::vector<noolith::WeatherKey> NewKeys = Weathers->Load(Utf8(Name));
+	if (NewKeys.empty())
 	{
 		return false;
 	}
-	NewKeys.Sort([](const FNoolithWeatherKey& A, const FNoolithWeatherKey& B) { return A.Time < B.Time; });
-	// Blending: X-Ray keeps the current state and mixes towards the new weather's next hour.
-	TransitionLeft = 0.0f;
-	if (bSmooth && bHasLastApplied && Keys.Num() > 0 && Name != WeatherName)
-	{
-		TransitionFrom = LastApplied;
-		const int32 Next = NewKeys.IndexOfByPredicate([this](const FNoolithWeatherKey& K) { return K.Time > TimeOfDay; });
-		const float NextTime = Next == INDEX_NONE ? NewKeys[0].Time + DayLength : NewKeys[Next].Time;
-		TransitionTotal = FMath::Clamp(NextTime - TimeOfDay, 600.0f, 3600.0f);
-		TransitionLeft = TransitionTotal;
-	}
-	Keys = MoveTemp(NewKeys);
+	const int32 KeyCount = static_cast<int32>(NewKeys.size());
+	// CEnvironment::SetWeather: forced (at once), or blending on from the hour being blended to
+	// into the new weather's next one.
+	Cycle.SetWeather(Utf8(Name), MoveTemp(NewKeys), !bSmooth || Name == WeatherName);
 	WeatherName = Name;
-	UE_LOG(LogNoolith, Display, TEXT("Noolith: weather %s (%d keys), %s"), *WeatherName, Keys.Num(), *Describe());
+	UE_LOG(LogNoolith, Display, TEXT("Noolith: weather %s (%d keys), %s"), *WeatherName, KeyCount, *Describe());
 	Apply();
 	return true;
 }
 
-FNoolithWeatherKey UNoolithEnvironmentSubsystem::Evaluate(float Time) const
+UNoolithEnvironmentSubsystem::FUnrealWeather UNoolithEnvironmentSubsystem::ToUnreal(const noolith::WeatherMix& Mix)
 {
-	// CEnvironment::SelectEnvs + TimeWeight: the keys before and after the time, wrapping at midnight.
-	int32 Next = Keys.IndexOfByPredicate([Time](const FNoolithWeatherKey& K) { return K.Time >= Time; });
-	if (Next == INDEX_NONE)
-	{
-		Next = 0;
-	}
-	const int32 Prev = (Next + Keys.Num() - 1) % Keys.Num();
-	const FNoolithWeatherKey& A = Keys[Prev];
-	const FNoolithWeatherKey& B = Keys[Next];
+	// X-Ray space (x right, y up, z forward) -> Unreal (X forward, Y right, Z up); metres -> cm.
+	auto XrayDirection = [](const noolith::WeatherVec3& D) { return FVector(D.z, D.x, D.y).GetSafeNormal(); };
+	auto XrayColour = [](const noolith::WeatherVec3& C) { return FLinearColor(C.x, C.y, C.z); };
+	constexpr float CmPerMetre = 100.0f;
 
-	const float Length = FMath::Fmod(B.Time - A.Time + DayLength, DayLength);
-	const float Into = FMath::Fmod(Time - A.Time + DayLength, DayLength);
-	const float F = Length > KINDA_SMALL_NUMBER ? FMath::Clamp(Into / Length, 0.0f, 1.0f) : 0.0f;
-
-	FNoolithWeatherKey R;
-	R.Time = Time;
-	R.SunColor = FMath::Lerp(A.SunColor, B.SunColor, F);
-	R.HemiColor = FMath::Lerp(A.HemiColor, B.HemiColor, F);
-	R.SkyColor = FMath::Lerp(A.SkyColor, B.SkyColor, F);
-	R.FogColor = FMath::Lerp(A.FogColor, B.FogColor, F);
-	R.FogDensity = FMath::Lerp(A.FogDensity, B.FogDensity, F);
-	R.FogDistance = FMath::Lerp(A.FogDistance, B.FogDistance, F);
-	R.RainDensity = FMath::Lerp(A.RainDensity, B.RainDensity, F);
-	R.SunAzimuth = FMath::Lerp(A.SunAzimuth, B.SunAzimuth, F);
-	R.SkyRotation = FMath::Lerp(A.SkyRotation, B.SkyRotation, F);
-	R.SkyTexture = A.SkyTexture;
-	R.SkyTextureB = B.SkyTexture;
-	R.SkyBlend = F;
-	R.CloudsColor = FMath::Lerp(A.CloudsColor, B.CloudsColor, F);
-	R.CloudsTexture = A.CloudsTexture;
-	R.CloudsTextureB = B.CloudsTexture;
-	R.Ambient = F < 0.5f ? A.Ambient : B.Ambient;
-	R.bHasSunDir = A.bHasSunDir && B.bHasSunDir;
-	if (R.bHasSunDir)
-	{
-		R.SunDir = FMath::Lerp(A.SunDir, B.SunDir, F).GetSafeNormal();
-	}
-	return R;
+	FUnrealWeather W;
+	W.SunColor = XrayColour(Mix.sunColor);
+	W.SunDirection = XrayDirection(Mix.sunDir);
+	W.HemiColor = XrayColour(Mix.hemiColor);
+	W.SkyColor = XrayColour(Mix.skyColor);
+	W.FogColor = XrayColour(Mix.fogColor);
+	W.FogNear = Mix.fogNear * CmPerMetre;
+	W.FogFar = Mix.fogFar * CmPerMetre;
+	W.SkyRotation = Mix.skyRotation;
+	W.CloudsColor = FLinearColor(Mix.cloudsColor.x, Mix.cloudsColor.y, Mix.cloudsColor.z, Mix.cloudsColor.w);
+	W.SkyTexture = FromUtf8(Mix.skyTexture[0]);
+	W.SkyTextureB = FromUtf8(Mix.skyTexture[1]);
+	W.CloudsTexture = FromUtf8(Mix.cloudsTexture[0]);
+	W.CloudsTextureB = FromUtf8(Mix.cloudsTexture[1]);
+	W.SkyBlend = Mix.blend;
+	W.Ambient = FromUtf8(Mix.ambient);
+	return W;
 }
 
 void UNoolithEnvironmentSubsystem::FindOrSpawnActors()
@@ -659,6 +318,7 @@ void UNoolithEnvironmentSubsystem::FindOrSpawnActors()
 	}
 	if (!Sun.IsValid())
 	{
+		Pushed.SunIntensity = -1.0f; // another light: send everything again
 		TActorIterator<ADirectionalLight> It(World);
 		Sun = It ? *It : World->SpawnActor<ADirectionalLight>();
 		if (Sun.IsValid())
@@ -676,6 +336,7 @@ void UNoolithEnvironmentSubsystem::FindOrSpawnActors()
 	}
 	if (!Sky.IsValid())
 	{
+		Pushed.SkyIntensity = -1.0f;
 		TActorIterator<ASkyLight> It(World);
 		Sky = It ? *It : World->SpawnActor<ASkyLight>();
 		if (Sky.IsValid() && !It)
@@ -708,62 +369,34 @@ void UNoolithEnvironmentSubsystem::FindOrSpawnActors()
 
 void UNoolithEnvironmentSubsystem::Apply()
 {
-	if (Keys.Num() == 0 || CVarNoolithEnvironment.GetValueOnGameThread() == 0)
+	if (!Cycle.HasWeather() || CVarNoolithEnvironment.GetValueOnGameThread() == 0)
 	{
 		return;
 	}
 	FindOrSpawnActors();
-	FNoolithWeatherKey K = Evaluate(TimeOfDay);
-	if (TransitionLeft > 0.0f && TransitionTotal > 0.0f)
-	{
-		// Mid-change: the weather we came from, mixed into the new one.
-		const float F = FMath::Clamp(1.0f - TransitionLeft / TransitionTotal, 0.0f, 1.0f);
-		const FNoolithWeatherKey& A = TransitionFrom;
-		K.SunColor = FMath::Lerp(A.SunColor, K.SunColor, F);
-		K.HemiColor = FMath::Lerp(A.HemiColor, K.HemiColor, F);
-		K.SkyColor = FMath::Lerp(A.SkyColor, K.SkyColor, F);
-		K.FogColor = FMath::Lerp(A.FogColor, K.FogColor, F);
-		K.FogDensity = FMath::Lerp(A.FogDensity, K.FogDensity, F);
-		K.FogDistance = FMath::Lerp(A.FogDistance, K.FogDistance, F);
-		K.RainDensity = FMath::Lerp(A.RainDensity, K.RainDensity, F);
-		K.CloudsColor = FMath::Lerp(A.CloudsColor, K.CloudsColor, F);
-		// Two textures at a time: the old weather's main sky (and clouds) into the new one's.
-		const bool bOldFirst = A.SkyBlend < 0.5f, bNewFirst = K.SkyBlend < 0.5f;
-		const FString OldSky = bOldFirst ? A.SkyTexture : A.SkyTextureB;
-		const FString NewSky = bNewFirst ? K.SkyTexture : K.SkyTextureB;
-		const FString OldClouds = bOldFirst ? A.CloudsTexture : A.CloudsTextureB;
-		const FString NewClouds = bNewFirst ? K.CloudsTexture : K.CloudsTextureB;
-		K.SkyTexture = OldSky;
-		K.SkyTextureB = NewSky;
-		K.CloudsTexture = OldClouds;
-		K.CloudsTextureB = NewClouds;
-		K.SkyBlend = F;
-		if (F < 0.5f)
-		{
-			K.Ambient = A.Ambient;
-		}
-	}
-	LastApplied = K;
-	bHasLastApplied = true;
+	// The weather now, as X-Ray blends it (CEnvironment::lerp), in Unreal's units and space.
+	const FUnrealWeather K = ToUnreal(Cycle.Evaluate(TimeOfDay));
 
 	// Sun: X-Ray's dynamic sun (or the weather's fixed sun_dir), colour faded near the horizon.
-	FLinearColor SunColor = K.SunColor;
-	FVector SunDirection = K.SunDir;
-	if (!K.bHasSunDir)
-	{
-		float Blend = 1.0f;
-		SunDirection = DynamicSunDirection(TimeOfDay, FMath::DegreesToRadians(K.SunAzimuth), Blend);
-		SunColor *= Blend;
-	}
 	if (Sun.IsValid())
 	{
 		float Brightness = 0.0f;
-		const FLinearColor Tint = Normalised(SunColor, Brightness);
-		Sun->SetActorRotation(SunDirection.Rotation()); // the light shines along its forward axis
+		const FLinearColor Tint = Normalised(K.SunColor, Brightness);
+		// The light shines along its forward axis. Turned only once it's off by 0.05 degrees: every
+		// turn throws away the sun's cached shadow pages, and the clock turns it a little every frame.
+		if (FVector::DotProduct(Sun->GetActorForwardVector(), K.SunDirection) < FMath::Cos(FMath::DegreesToRadians(0.05)))
+		{
+			Sun->SetActorRotation(K.SunDirection.Rotation());
+		}
 		if (ULightComponent* Light = Sun->GetLightComponent())
 		{
-			Light->SetLightColor(Tint);
-			Light->SetIntensity(Brightness * CVarNoolithSunIntensity.GetValueOnGameThread());
+			Light->SetLightColor(Tint); // (only sent when the 8-bit colour changes)
+			const float Intensity = Brightness * CVarNoolithSunIntensity.GetValueOnGameThread();
+			if (IntensityChanged(Pushed.SunIntensity, Intensity))
+			{
+				Light->SetIntensity(Intensity);
+				Pushed.SunIntensity = Intensity;
+			}
 		}
 	}
 
@@ -775,7 +408,12 @@ void UNoolithEnvironmentSubsystem::Apply()
 		if (USkyLightComponent* Light = Sky->GetLightComponent())
 		{
 			Light->SetLightColor(Tint);
-			Light->SetIntensity(2.0f * Brightness * CVarNoolithSkyIntensity.GetValueOnGameThread());
+			const float Intensity = 2.0f * Brightness * CVarNoolithSkyIntensity.GetValueOnGameThread();
+			if (IntensityChanged(Pushed.SkyIntensity, Intensity))
+			{
+				Light->SetIntensity(Intensity);
+				Pushed.SkyIntensity = Intensity;
+			}
 		}
 	}
 
@@ -795,13 +433,32 @@ void UNoolithEnvironmentSubsystem::Apply()
 	{
 		if (UExponentialHeightFogComponent* Component = Fog->GetComponent())
 		{
-			const float NearM = (1.0f - K.FogDensity) * 0.85f * K.FogDistance;
-			const float FarM = 0.99f * K.FogDistance;
-			const float SpanCm = FMath::Max((FarM - NearM) * 100.0f, 100.0f);
-			Component->SetStartDistance(NearM * 100.0f);
-			Component->SetFogHeightFalloff(0.001f); // X-Ray fog doesn't thin with height
-			Component->SetFogDensity(CVarNoolithFogScale.GetValueOnGameThread() * 4.32f * 1000.0f / SpanCm);
-			Component->SetFogInscatteringColor(K.FogColor);
+			const float SpanCm = FMath::Max(K.FogFar - K.FogNear, 100.0f);
+			const float StartCm = K.FogNear;
+			const float Density = CVarNoolithFogScale.GetValueOnGameThread() * 4.32f * 1000.0f / SpanCm;
+			// Each change rebuilds the fog's render state: sent once it has moved by half a percent
+			// (start, density) or a little in colour.
+			const bool bNewFog = Pushed.FogComponent.Get() != Component;
+			if (bNewFog)
+			{
+				Pushed.FogComponent = Component;
+				Component->SetFogHeightFalloff(0.001f); // X-Ray fog doesn't thin with height
+			}
+			if (bNewFog || FMath::Abs(StartCm - Pushed.FogStart) > 0.005f * FMath::Max(Pushed.FogStart, 100.0f))
+			{
+				Component->SetStartDistance(StartCm);
+				Pushed.FogStart = StartCm;
+			}
+			if (bNewFog || FMath::Abs(Density - Pushed.FogDensity) > 0.005f * FMath::Max(Pushed.FogDensity, 1e-6f))
+			{
+				Component->SetFogDensity(Density);
+				Pushed.FogDensity = Density;
+			}
+			if (bNewFog || !K.FogColor.Equals(Pushed.FogColor, 0.002f))
+			{
+				Component->SetFogInscatteringColor(K.FogColor);
+				Pushed.FogColor = K.FogColor;
+			}
 			// X-Ray doesn't fog its sky; keep the fog off the sky dome (50 km away).
 			if (FFloatProperty* Cutoff = FindFProperty<FFloatProperty>(UExponentialHeightFogComponent::StaticClass(), TEXT("FogCutoffDistance")))
 			{
@@ -815,9 +472,13 @@ void UNoolithEnvironmentSubsystem::Apply()
 			}
 		}
 	}
+	else
+	{
+		Pushed.FogComponent.Reset(); // the map's own fog settings meanwhile: all sent again when back on
+	}
 }
 
-void UNoolithEnvironmentSubsystem::ApplySky(const FNoolithWeatherKey& K)
+void UNoolithEnvironmentSubsystem::ApplySky(const FUnrealWeather& K)
 {
 	UWorld* World = GetWorld();
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
@@ -857,11 +518,15 @@ void UNoolithEnvironmentSubsystem::ApplySky(const FNoolithWeatherKey& K)
 		if (Base)
 		{
 			SkyMaterial = UMaterialInstanceDynamic::Create(Base, this);
+			// A new material: every parameter goes to it again.
+			Pushed.Scalars.Reset();
+			Pushed.Vectors.Reset();
+			Pushed.Textures.Reset();
 		}
 		else
 		{
 			UE_LOG(LogNoolith, Warning, TEXT("Noolith: /Game/Noolith/Materials/M_NoolithSky is missing; run noolith.CreateBaseMaterials. Using Unreal's sky."));
-			CVarNoolithGameSky.AsVariable()->Set(0, ECVF_SetByCode);
+			CVarNoolithGameSky.AsVariable()->Set(0, FNoolithSettings::SetBy);
 			return;
 		}
 	}
@@ -917,12 +582,40 @@ void UNoolithEnvironmentSubsystem::ApplySky(const FNoolithWeatherKey& K)
 			SkyDome->SetActorLocation(PC->PlayerCameraManager->GetCameraLocation());
 		}
 	}
-	SkyMaterial->SetTextureParameterValue(TEXT("SkyA"), SkyA);
-	SkyMaterial->SetTextureParameterValue(TEXT("SkyB"), SkyB);
-	SkyMaterial->SetScalarParameterValue(TEXT("SkyBlend"), K.SkyBlend);
-	SkyMaterial->SetScalarParameterValue(TEXT("SkyRotation"), K.SkyRotation);
-	SkyMaterial->SetVectorParameterValue(TEXT("SkyColor"), K.SkyColor);
-	SkyMaterial->SetScalarParameterValue(TEXT("SkyIntensity"), CVarNoolithSkyDomeIntensity.GetValueOnGameThread());
+	// Only what has changed (the blend and colours creep every frame; a step of 1/1000 doesn't show).
+	auto PushTexture = [this](const FName Name, UTexture* Value)
+	{
+		const TWeakObjectPtr<UObject>* Sent = Pushed.Textures.Find(Name);
+		if (!Sent || Sent->Get() != Value)
+		{
+			SkyMaterial->SetTextureParameterValue(Name, Value);
+			Pushed.Textures.Add(Name, Value);
+		}
+	};
+	auto PushScalar = [this](const FName Name, float Value, float Tolerance)
+	{
+		const float* Sent = Pushed.Scalars.Find(Name);
+		if (!Sent || FMath::Abs(*Sent - Value) > Tolerance)
+		{
+			SkyMaterial->SetScalarParameterValue(Name, Value);
+			Pushed.Scalars.Add(Name, Value);
+		}
+	};
+	auto PushVector = [this](const FName Name, const FLinearColor& Value, float Tolerance)
+	{
+		const FLinearColor* Sent = Pushed.Vectors.Find(Name);
+		if (!Sent || !Sent->Equals(Value, Tolerance))
+		{
+			SkyMaterial->SetVectorParameterValue(Name, Value);
+			Pushed.Vectors.Add(Name, Value);
+		}
+	};
+	PushTexture(TEXT("SkyA"), SkyA);
+	PushTexture(TEXT("SkyB"), SkyB);
+	PushScalar(TEXT("SkyBlend"), K.SkyBlend, 0.001f);
+	PushScalar(TEXT("SkyRotation"), K.SkyRotation, 0.0005f);
+	PushVector(TEXT("SkyColor"), K.SkyColor, 0.001f);
+	PushScalar(TEXT("SkyIntensity"), CVarNoolithSkyDomeIntensity.GetValueOnGameThread(), 0.0f);
 
 	// Clouds (the two hours' cloud textures, blended like the sky).
 	auto LoadClouds = [&](const FString& Name) -> UTexture*
@@ -948,11 +641,11 @@ void UNoolithEnvironmentSubsystem::ApplySky(const FNoolithWeatherKey& K)
 	}
 	if (CloudsA)
 	{
-		SkyMaterial->SetTextureParameterValue(TEXT("CloudsA"), CloudsA);
-		SkyMaterial->SetTextureParameterValue(TEXT("CloudsB"), CloudsB);
+		PushTexture(TEXT("CloudsA"), CloudsA);
+		PushTexture(TEXT("CloudsB"), CloudsB);
 	}
-	SkyMaterial->SetScalarParameterValue(TEXT("CloudsBlend"), K.SkyBlend);
-	SkyMaterial->SetVectorParameterValue(TEXT("CloudsColor"), CloudsA ? K.CloudsColor : FLinearColor(0, 0, 0, 0));
+	PushScalar(TEXT("CloudsBlend"), K.SkyBlend, 0.001f);
+	PushVector(TEXT("CloudsColor"), CloudsA ? K.CloudsColor : FLinearColor(0, 0, 0, 0), 0.001f);
 }
 
 void UNoolithEnvironmentSubsystem::Tick(float DeltaTime)
@@ -969,7 +662,6 @@ void UNoolithEnvironmentSubsystem::Tick(float DeltaTime)
 	const float Previous = TimeOfDay;
 	const float GameSeconds = DeltaTime * GetTimeFactor();
 	TimeOfDay = FMath::Fmod(TimeOfDay + GameSeconds, DayLength);
-	TransitionLeft = FMath::Max(0.0f, TransitionLeft - GameSeconds);
 	UpdateDynamicWeather(Previous);
 	Apply();
 }
@@ -977,33 +669,17 @@ void UNoolithEnvironmentSubsystem::Tick(float DeltaTime)
 void UNoolithEnvironmentSubsystem::UpdateDynamicWeather(float PreviousTime)
 {
 	// Call of Pripyat's weather manager picks the next weather on the hour, by the graph's chances.
-	if (WeatherGraph.Num() == 0 || CVarNoolithDynamicWeather.GetValueOnGameThread() == 0 || TransitionLeft > 0.0f)
+	if (WeatherGraph.empty() || CVarNoolithDynamicWeather.GetValueOnGameThread() == 0 || !noolith::WeatherHourChanged(PreviousTime, TimeOfDay))
 	{
 		return;
 	}
-	const int32 HourBefore = FMath::FloorToInt(PreviousTime / 3600.0f);
-	const int32 HourNow = FMath::FloorToInt(TimeOfDay / 3600.0f);
-	if (HourBefore == HourNow)
+	if (const std::string* Next = noolith::PickDynamicWeather(WeatherGraph, FMath::FRand()))
 	{
-		return;
-	}
-	float Total = 0.0f;
-	for (const TPair<FString, float>& State : WeatherGraph)
-	{
-		Total += FMath::Max(0.0f, State.Value);
-	}
-	float Pick = FMath::FRandRange(0.0f, Total);
-	for (const TPair<FString, float>& State : WeatherGraph)
-	{
-		Pick -= FMath::Max(0.0f, State.Value);
-		if (Pick <= 0.0f)
+		const FString Weather = FromUtf8(*Next);
+		if (Weather != WeatherName)
 		{
-			if (State.Key != WeatherName)
-			{
-				UE_LOG(LogNoolith, Display, TEXT("Noolith: the weather turns %s"), *State.Key);
-				ChangeWeather(State.Key, true);
-			}
-			break;
+			UE_LOG(LogNoolith, Display, TEXT("Noolith: the weather turns %s"), *Weather);
+			ChangeWeather(Weather, true);
 		}
 	}
 }
@@ -1013,100 +689,20 @@ void UNoolithEnvironmentSubsystem::UpdateDynamicWeather(float PreviousTime)
 TArray<FNoolithAmbientChannel> UNoolithEnvironmentSubsystem::GetAmbientChannels(const FString& Ambient) const
 {
 	TArray<FNoolithAmbientChannel> Channels;
-	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
-	if (!Assets || Ambient.IsEmpty())
+	const noolith::WeatherConfigs* Weathers = GetConfigs();
+	if (!Weathers || Ambient.IsEmpty())
 	{
 		return Channels;
 	}
-	const FString Config = ConfigDir(Assets->GetGameDataDir());
-
-	// Call of Pripyat / Clear Sky: environment/ambients.ltx + environment/sound_channels.ltx.
-	// Shadow of Chernobyl / Clear Sky's old style: the weathers' LTX set (env_ambient.ltx etc.).
-	FLtx New, Old;
-	New.Load(FPaths::Combine(Config, TEXT("environment"), TEXT("ambients.ltx")));
-	New.Load(FPaths::Combine(Config, TEXT("environment"), TEXT("sound_channels.ltx")));
-	Old.Load(FPaths::Combine(Config, TEXT("weathers"), TEXT("environment.ltx")));
-	auto Resolve = [&](const FString& Name, TMap<FString, FString>& Out)
+	for (const noolith::WeatherSoundChannel& Source : Weathers->AmbientChannels(Utf8(Ambient.ToLower())))
 	{
-		return New.Resolve(Name, Out) || Old.Resolve(Name, Out);
-	};
-
-	auto ReadChannel = [](const TMap<FString, FString>& S, FNoolithAmbientChannel& C) -> bool
-	{
-		const FString* SoundList = S.Find(TEXT("sounds"));
-		if (!SoundList)
+		FNoolithAmbientChannel& Channel = Channels.AddDefaulted_GetRef();
+		for (const std::string& Sound : Source.sounds)
 		{
-			return false;
+			Channel.Sounds.Add(FromUtf8(Sound));
 		}
-		TArray<FString> Names;
-		SoundList->ParseIntoArray(Names, TEXT(","), true);
-		for (FString& Name : Names)
-		{
-			Name.TrimStartAndEndInline();
-			if (!Name.IsEmpty())
-			{
-				C.Sounds.Add(Name);
-			}
-		}
-		const TArray<float> Dist = Numbers(S.Find(TEXT("sound_dist")));
-		if (Dist.Num() >= 2)
-		{
-			C.Distance = FVector2D(FMath::Min(Dist[0], Dist[1]), FMath::Max(Dist[0], Dist[1]));
-		}
-		C.Distance.X = Number(S, TEXT("min_distance"), static_cast<float>(C.Distance.X));
-		C.Distance.Y = Number(S, TEXT("max_distance"), static_cast<float>(C.Distance.Y));
-
-		// Periods: Call of Pripyat period0..3 (ms); older sound_period in seconds, 4 or 2 values.
-		const TArray<float> P = Numbers(S.Find(TEXT("sound_period")));
-		if (P.Num() >= 4)
-		{
-			C.Period = FIntVector4(int32(P[0] * 1000), int32(P[1] * 1000), int32(P[2] * 1000), int32(P[3] * 1000));
-		}
-		else if (P.Num() >= 2)
-		{
-			C.Period = FIntVector4(int32(P[0] * 1000), int32(P[1] * 1000), int32(P[0] * 1000), int32(P[1] * 1000));
-		}
-		if (S.Contains(TEXT("period0")))
-		{
-			C.Period = FIntVector4(int32(Number(S, TEXT("period0"), 0)), int32(Number(S, TEXT("period1"), 0)),
-				int32(Number(S, TEXT("period2"), 0)), int32(Number(S, TEXT("period3"), 0)));
-		}
-		return C.Sounds.Num() > 0;
-	};
-
-	TMap<FString, FString> Section;
-	if (!Resolve(Ambient, Section))
-	{
-		return Channels;
-	}
-	const FString* List = Section.Find(TEXT("sound_channels"));
-	if (!List)
-	{
-		List = Section.Find(TEXT("snd_channels"));
-	}
-	if (List)
-	{
-		TArray<FString> Names;
-		List->ParseIntoArray(Names, TEXT(","), true);
-		for (FString Name : Names)
-		{
-			Name.TrimStartAndEndInline();
-			TMap<FString, FString> ChannelSection;
-			FNoolithAmbientChannel Channel;
-			if (Resolve(Name, ChannelSection) && ReadChannel(ChannelSection, Channel))
-			{
-				Channels.Add(MoveTemp(Channel));
-			}
-		}
-	}
-	else
-	{
-		// Shadow of Chernobyl: the ambient section is itself the channel.
-		FNoolithAmbientChannel Channel;
-		if (ReadChannel(Section, Channel))
-		{
-			Channels.Add(MoveTemp(Channel));
-		}
+		Channel.Distance = FVector2D(Source.minDistance, Source.maxDistance);
+		Channel.Period = FIntVector4(Source.period[0], Source.period[1], Source.period[2], Source.period[3]);
 	}
 	return Channels;
 }
@@ -1126,8 +722,8 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithTime(
 		}
 		if (Args.Num() > 0)
 		{
-			const float Seconds = ParseTime(Args[0].Contains(TEXT(":")) ? Args[0] : Args[0] + TEXT(":00"));
-			if (Seconds < 0.0f)
+			float Seconds = 0.0f;
+			if (!noolith::ParseGameTime(Utf8(Args[0].Contains(TEXT(":")) ? Args[0] : Args[0] + TEXT(":00")), Seconds))
 			{
 				UE_LOG(LogNoolith, Warning, TEXT("Usage: noolith.Time hh:mm"));
 				return;

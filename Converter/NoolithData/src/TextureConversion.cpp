@@ -1,16 +1,17 @@
 #include "NoolithData/TextureConversion.h"
 #include "NoolithData/Paths.h"
 
+#include "NoolithData/FileIo.h"
+#include "NoolithData/Json.h"
+#include "NoolithData/Parallel.h"
 #include "NoolithData/Text.h"
 #include "NoolithData/Texture.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
-#include <fstream>
 #include <mutex>
 #include <sstream>
-#include <thread>
 
 namespace fs = std::filesystem;
 
@@ -154,70 +155,55 @@ TextureConversionReport ConvertTextures(const VirtualFileSystem& vfs, const fs::
 
     std::vector<Converted> results(work.size());
     std::vector<std::string> errors(work.size());
-    std::atomic<std::size_t> next{0}, done{0};
+    std::atomic<std::size_t> done{0};
     std::atomic<std::uint64_t> bytesIn{0}, bytesOut{0};
     std::atomic<std::size_t> enhanced{0};
     std::mutex progressMutex;
 
-    auto worker = [&]() {
-        for (std::size_t i = next++; i < work.size(); i = next++)
+    ParallelFor(work.size(), options.threads, [&](std::size_t i) {
+        const VfsFile& file = *work[i];
+        try
         {
-            const VfsFile& file = *work[i];
-            try
+            const Bytes dds = vfs.Read(file);
+            TextureImage image = ReadDds(dds);
+            Converted& c = results[i];
+            c.key = TextureKey(file.path);
+            auto pit = params.find(c.key);
+            if (pit == params.end() && c.key.rfind("levels/", 0) == 0)
             {
-                const Bytes dds = vfs.Read(file);
-                TextureImage image = ReadDds(dds);
-                Converted& c = results[i];
-                c.key = TextureKey(file.path);
-                auto pit = params.find(c.key);
-                if (pit == params.end() && c.key.rfind("levels/", 0) == 0)
-                {
-                    // Level textures are found by their name relative to textures\ too (X-Ray looks
-                    // in $level$ first): "levels/zaton/terrain/terrain_zaton" has its textures.ltx
-                    // entry as "terrain\terrain_zaton".
-                    const auto slash = c.key.find('/', 7);
-                    if (slash != std::string::npos)
-                        pit = params.find("textures/" + c.key.substr(slash + 1));
-                }
-                c.params = pit == params.end() ? nullptr : &pit->second;
-                c.role = GuessTextureRole(file.path, c.params, image.kind);
-                c.file = c.key + ".ntex";
-                if (EnhanceTexture(image, c.role, options.enhance))
-                    ++enhanced;
+                // Level textures are found by their name relative to textures\ too (X-Ray looks
+                // in $level$ first): "levels/zaton/terrain/terrain_zaton" has its textures.ltx
+                // entry as "terrain\terrain_zaton".
+                const auto slash = c.key.find('/', 7);
+                if (slash != std::string::npos)
+                    pit = params.find("textures/" + c.key.substr(slash + 1));
+            }
+            c.params = pit == params.end() ? nullptr : &pit->second;
+            c.role = GuessTextureRole(file.path, c.params, image.kind);
+            c.file = c.key + ".ntex";
+            if (EnhanceTexture(image, c.role, options.enhance))
+                ++enhanced;
 
-                const Bytes ntex = WriteNtex(image, c.role);
-                const fs::path out = outRoot / PathFromUtf8(c.file);
-                fs::create_directories(out.parent_path());
-                std::ofstream f(out, std::ios::binary);
-                f.write(reinterpret_cast<const char*>(ntex.data()), static_cast<std::streamsize>(ntex.size()));
-                if (!f)
-                    throw std::runtime_error("cannot write " + PathToUtf8(out));
+            const Bytes ntex = WriteNtex(image, c.role);
+            WriteFileAtomic(outRoot / PathFromUtf8(c.file), ntex.data(), ntex.size());
 
-                bytesIn += dds.size();
-                bytesOut += ntex.size();
-                image.data.clear();
-                image.data.shrink_to_fit();
-                c.info = std::move(image);
-            }
-            catch (const std::exception& e)
-            {
-                errors[i] = file.path + ": " + e.what();
-            }
-            const std::size_t n = ++done;
-            if (options.progress)
-            {
-                std::lock_guard<std::mutex> lock(progressMutex);
-                options.progress(n, work.size());
-            }
+            bytesIn += dds.size();
+            bytesOut += ntex.size();
+            image.data.clear();
+            image.data.shrink_to_fit();
+            c.info = std::move(image);
         }
-    };
-
-    const unsigned threadCount = std::max(1u, options.threads ? options.threads : std::thread::hardware_concurrency());
-    std::vector<std::thread> threads;
-    for (unsigned t = 0; t < threadCount; ++t)
-        threads.emplace_back(worker);
-    for (auto& t : threads)
-        t.join();
+        catch (const std::exception& e)
+        {
+            errors[i] = file.path + ": " + e.what();
+        }
+        const std::size_t n = ++done;
+        if (options.progress)
+        {
+            std::lock_guard<std::mutex> lock(progressMutex);
+            options.progress(n, work.size());
+        }
+    });
 
     // 3. Index.
     std::map<std::string, const Converted*> index;
@@ -238,22 +224,16 @@ TextureConversionReport ConvertTextures(const VirtualFileSystem& vfs, const fs::
     report.bytesOut = bytesOut;
     report.enhanced = enhanced;
 
-    std::ostringstream json;
-    const GameInstall& g = vfs.Install();
-    json << "{\n  \"format\": \"noolith-textures\",\n  \"version\": " << kNtexVersion << ",\n  \"game\": \""
-         << ToShortString(g.game) << "\",\n  \"edition\": \"" << (g.edition == Edition::Enhanced ? "enhanced" : "original")
-         << "\",\n  \"textures\": {";
-    bool first = true;
+    std::map<std::string, std::string> entries;
     for (const auto& [key, c] : index)
     {
         const TextureImage& im = c->info;
-        json << (first ? "\n" : ",\n") << "    \"" << JsonEscape(ToUtf8(key)) << "\": {\"file\": \"" << JsonEscape(ToUtf8(c->file))
-             << "\", \"format\": \"" << ToString(im.format) << "\", \"source\": \"" << im.sourceFormat << "\", \"kind\": \""
-             << ToString(im.kind) << "\", \"width\": " << im.width << ", \"height\": " << im.height;
+        std::ostringstream json;
+        json << "{\"file\": \"" << JsonEscape(ToUtf8(c->file)) << "\", \"format\": \"" << ToString(im.format) << "\", \"source\": \""
+             << im.sourceFormat << "\", \"kind\": \"" << ToString(im.kind) << "\", \"width\": " << im.width << ", \"height\": " << im.height;
         if (im.kind == TextureKind::Volume)
             json << ", \"depth\": " << im.depth;
-        json
-             << ", \"mips\": " << im.mips.size() << ", \"role\": \"" << ToString(c->role) << "\", \"srgb\": "
+        json << ", \"mips\": " << im.mips.size() << ", \"role\": \"" << ToString(c->role) << "\", \"srgb\": "
              << (IsSrgbRole(c->role) ? "true" : "false") << ", \"alpha\": " << (im.hasAlpha ? "true" : "false");
         if (c->params)
         {
@@ -268,12 +248,27 @@ TextureConversionReport ConvertTextures(const VirtualFileSystem& vfs, const fs::
                 json << ", \"material\": " << FormatFloat(*p.material);
         }
         json << "}";
+        entries[ToUtf8(key)] = json.str();
+    }
+    // A run limited to a pattern keeps the other textures of the existing index.
+    const fs::path indexPath = outRoot / "textures.json";
+    if (options.pattern != "*" && options.pattern != "*.dds")
+        MergeIndexEntries(indexPath, "noolith-textures", kNtexVersion, "textures", entries);
+
+    const GameInstall& g = vfs.Install();
+    std::ostringstream json;
+    json << "{\n  \"format\": \"noolith-textures\",\n  \"version\": " << kNtexVersion << ",\n  \"game\": \""
+         << ToShortString(g.game) << "\",\n  \"edition\": \"" << (g.edition == Edition::Enhanced ? "enhanced" : "original")
+         << "\",\n  \"textures\": {";
+    bool first = true;
+    for (const auto& [key, entry] : entries)
+    {
+        json << (first ? "\n" : ",\n") << "    \"" << JsonEscape(key) << "\": " << entry;
         first = false;
     }
     json << "\n  }\n}\n";
-
-    fs::create_directories(outRoot);
-    std::ofstream(outRoot / "textures.json", std::ios::binary) << json.str();
+    const std::string text = json.str();
+    WriteFileAtomic(indexPath, text.data(), text.size());
     return report;
 }
 } // namespace noolith

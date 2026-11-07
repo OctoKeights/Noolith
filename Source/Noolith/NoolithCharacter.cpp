@@ -201,6 +201,7 @@ void ANoolithCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateWaiting(DeltaSeconds);
+	UpdateMovementKeys();
 	Camera->SetFieldOfView(FMath::Clamp(CVarNoolithFOV.GetValueOnGameThread(), 30.0f, 140.0f));
 	const float Speed = FMath::Max(0.1f, CVarNoolithWalkSpeed.GetValueOnGameThread());
 	UCharacterMovementComponent* Move = GetCharacterMovement();
@@ -308,14 +309,7 @@ void ANoolithCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 {
 	Super::SetupPlayerInputComponent(Input);
 	// Plain key bindings: no input assets needed while the project is early on.
-	Input->BindAxisKey(EKeys::W, this, &ANoolithCharacter::MoveForward);
-	Input->BindAxisKey(EKeys::S, this, &ANoolithCharacter::MoveBack);
-	Input->BindAxisKey(EKeys::D, this, &ANoolithCharacter::MoveRight);
-	Input->BindAxisKey(EKeys::A, this, &ANoolithCharacter::MoveLeft);
-	Input->BindAxisKey(EKeys::E, this, &ANoolithCharacter::MoveUp);
-	Input->BindAxisKey(EKeys::SpaceBar, this, &ANoolithCharacter::MoveUp);
-	Input->BindAxisKey(EKeys::Q, this, &ANoolithCharacter::MoveDown);
-	Input->BindAxisKey(EKeys::LeftControl, this, &ANoolithCharacter::MoveDown);
+	// (Movement keys are read in UpdateMovementKeys: Unreal 5.6 only binds real axes, like the mouse's, as axes.)
 	Input->BindAxisKey(EKeys::MouseX, this, &ANoolithCharacter::Turn);
 	Input->BindAxisKey(EKeys::MouseY, this, &ANoolithCharacter::LookUp);
 	Input->BindKey(EKeys::SpaceBar, IE_Pressed, this, &ANoolithCharacter::StartJump);
@@ -325,6 +319,24 @@ void ANoolithCharacter::SetupPlayerInputComponent(UInputComponent* Input)
 	Input->BindKey(EKeys::LeftShift, IE_Pressed, this, &ANoolithCharacter::StartSprint);
 	Input->BindKey(EKeys::LeftShift, IE_Released, this, &ANoolithCharacter::StopSprint);
 	Input->BindKey(EKeys::L, IE_Pressed, this, &ANoolithCharacter::ToggleTorch);
+}
+
+void ANoolithCharacter::UpdateMovementKeys()
+{
+	const APlayerController* PC = Cast<APlayerController>(Controller);
+	if (!PC)
+	{
+		return;
+	}
+	auto Axis = [PC](const FKey& Plus, const FKey& Minus)
+	{
+		return (PC->IsInputKeyDown(Plus) ? 1.0f : 0.0f) - (PC->IsInputKeyDown(Minus) ? 1.0f : 0.0f);
+	};
+	MoveForward(Axis(EKeys::W, EKeys::S));
+	MoveRight(Axis(EKeys::D, EKeys::A));
+	const bool bUp = PC->IsInputKeyDown(EKeys::E) || PC->IsInputKeyDown(EKeys::SpaceBar);
+	const bool bDown = PC->IsInputKeyDown(EKeys::Q) || PC->IsInputKeyDown(EKeys::LeftControl);
+	MoveUp((bUp ? 1.0f : 0.0f) - (bDown ? 1.0f : 0.0f));
 }
 
 void ANoolithCharacter::MoveForward(float Value)

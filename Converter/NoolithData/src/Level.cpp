@@ -2,16 +2,15 @@
 #include "NoolithData/Paths.h"
 
 #include "NoolithData/Chunks.h"
+#include "NoolithData/FileIo.h"
 #include "NoolithData/Ogf.h"
+#include "NoolithData/Parallel.h"
 #include "NoolithData/Text.h"
 #include "NoolithData/TextureConversion.h"
 
 #include <algorithm>
-#include <atomic>
-#include <thread>
 #include <cmath>
 #include <cstdio>
-#include <fstream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -264,6 +263,7 @@ void LoadGeometry(Geometry& g)
     {
         ByteReader r = root.RequireChunk(fsL_VB, "level.geom VB");
         const std::uint32_t count = r.U32();
+        r.NeedItems(count, 8 + 4); // at least D3DDECL_END and the vertex count each
         g.vbs.resize(count);
         for (VertexBuffer& vb : g.vbs)
         {
@@ -289,6 +289,7 @@ void LoadGeometry(Geometry& g)
     {
         ByteReader r = root.RequireChunk(fsL_IB, "level.geom IB");
         const std::uint32_t count = r.U32();
+        r.NeedItems(count, 4);
         g.ibs.resize(count);
         for (IndexBuffer& ib : g.ibs)
         {
@@ -300,11 +301,13 @@ void LoadGeometry(Geometry& g)
     if (auto r = root.Chunk(fsL_SWIS))
     {
         const std::uint32_t count = r->U32();
+        r->NeedItems(count, 16 + 4);
         g.swis.resize(count);
         for (auto& swi : g.swis)
         {
             r->Skip(16);
             const std::uint32_t n = r->U32();
+            r->NeedItems(n, 8); // FSlideWindow
             swi.resize(n);
             for (SlideWindow& w : swi)
             {
@@ -369,32 +372,11 @@ std::string FloatList(const float* v, int n)
     return s;
 }
 
-// Runs fn(i) for i in [0, count) on all cores.
-template <typename Fn>
-void ParallelFor(std::size_t count, Fn fn)
+void WriteFile(const fs::path& path, const Bytes& data, LevelWriteReport& report)
 {
-    std::atomic<std::size_t> next{0};
-    auto worker = [&]() {
-        for (std::size_t i = next++; i < count; i = next++)
-            fn(i);
-    };
-    const unsigned n = std::max(1u, std::min<unsigned>(std::thread::hardware_concurrency(), static_cast<unsigned>(count)));
-    std::vector<std::thread> pool;
-    for (unsigned t = 1; t < n; ++t)
-        pool.emplace_back(worker);
-    worker();
-    for (auto& t : pool)
-        t.join();
-}
-
-bool WriteFile(const fs::path& path, const Bytes& data, LevelWriteReport& report)
-{
-    fs::create_directories(path.parent_path());
-    std::ofstream f(path, std::ios::binary);
-    f.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    WriteFileAtomic(path, data.data(), data.size());
     report.files++;
     report.bytes += data.size();
-    return static_cast<bool>(f);
 }
 } // namespace
 
@@ -411,7 +393,7 @@ std::vector<std::string> ListLevels(const VirtualFileSystem& vfs)
     return {names.begin(), names.end()};
 }
 
-LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn, float cellSize)
+LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn, float cellSize, unsigned threads)
 {
     LevelData level;
     level.name = NormalizeGamePath(levelNameIn);
@@ -566,7 +548,7 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
     }
     for (auto& [xy, mesh] : cells)
         level.cells.push_back({xy.first, xy.second, std::move(mesh)});
-    ParallelFor(level.cells.size(), [&](std::size_t i) { level.cells[i].mesh.MergeSections(); });
+    ParallelFor(level.cells.size(), threads, [&](std::size_t i) { level.cells[i].mesh.MergeSections(); });
 
     // Collision (level.cform): header {version, vertcount, facecount, aabb}, Fvector[], TRI{u32 v[3], u32 data}[]
     if (const VfsFile* cformFile = vfs.Find(dir + "level.cform"))
@@ -577,6 +559,7 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
         const std::uint32_t vcount = r.U32();
         const std::uint32_t fcount = r.U32();
         r.Skip(24);
+        r.NeedItems(vcount, 12);
         std::vector<Vec3> verts(vcount);
         for (Vec3& v : verts)
         {
@@ -668,7 +651,7 @@ LevelData ReadLevel(const VirtualFileSystem& vfs, const std::string& levelNameIn
     return level;
 }
 
-LevelWriteReport WriteLevel(const LevelData& level, const fs::path& outRoot, bool writeGlb)
+LevelWriteReport WriteLevel(const LevelData& level, const fs::path& outRoot, bool writeGlb, unsigned threads)
 {
     LevelWriteReport report;
     const fs::path dir = outRoot / "levels" / PathFromUtf8(level.name);
@@ -679,7 +662,7 @@ LevelWriteReport WriteLevel(const LevelData& level, const fs::path& outRoot, boo
     std::vector<Bytes> treeFiles(level.trees.size()), treeGlbs(writeGlb ? level.trees.size() : 0);
     std::vector<Bytes> collisionFiles(level.collision.size());
     const std::size_t nCells = level.cells.size(), nTrees = level.trees.size();
-    ParallelFor(nCells + nTrees + level.collision.size(), [&](std::size_t i) {
+    ParallelFor(nCells + nTrees + level.collision.size(), threads, [&](std::size_t i) {
         if (i < nCells)
         {
             cellFiles[i] = WriteNmesh(level.cells[i].mesh);

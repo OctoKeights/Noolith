@@ -82,8 +82,9 @@ static TAutoConsoleVariable<float> CVarNoolithWaterDetail(
 
 static TAutoConsoleVariable<int32> CVarNoolithLevelNanite(
 	TEXT("noolith.LevelNanite"),
-	1,
-	TEXT("Use level meshes imported in the editor with noolith.ImportNanite when they exist (0 = always build meshes at runtime). ")
+	0,
+	TEXT("1: use level meshes imported in the editor with noolith.ImportNanite when they exist. 0 (default): build the level's meshes at runtime, ")
+	TEXT("as packaged builds do (the games' levels don't need Nanite). ")
 	TEXT("Applies to levels loaded afterwards."));
 
 ANoolithLevelActor::ANoolithLevelActor()
@@ -186,6 +187,25 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 		{
 			Work.Add({TEXT("people"), [this, Placement = MoveTemp(Placement)]() { AddPerson(Placement); }});
 		}
+	}
+
+	// What the level's steps cache (its cell meshes, lightmaps, terrain textures, materials, props)
+	// is the level's: released from the caches again when it goes (EndPlay).
+	for (FNoolithWorkItem& Item : Work)
+	{
+		Item.Run = [this, Step = MoveTemp(Item.Run)]()
+		{
+			UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+			if (Assets)
+			{
+				Assets->BeginLevelLoads(LevelName);
+			}
+			Step();
+			if (Assets)
+			{
+				Assets->EndLevelLoads();
+			}
+		};
 	}
 
 	RemoveMapGround();
@@ -297,7 +317,17 @@ UStaticMesh* ANoolithLevelActor::LoadLevelMesh(const FString& File, TArray<UMate
 		return Imported;
 	}
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
-	return Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), OutError) : nullptr;
+	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), OutError) : nullptr;
+	if (Mesh)
+	{
+		// Built at runtime with one material slot per section (FNoolithMeshLoader::BuildStaticMesh),
+		// already holding its material: the same per-section list the imported meshes give.
+		for (int32 Slot = 0; Slot < Mesh->GetStaticMaterials().Num(); ++Slot)
+		{
+			OutSectionMaterials.Add(Mesh->GetMaterial(Slot));
+		}
+	}
+	return Mesh;
 }
 
 void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
@@ -652,7 +682,14 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 	}
 
 	UProceduralMeshComponent* Component = NewObject<UProceduralMeshComponent>(this);
-	Component->bUseAsyncCooking = true;
+	// Cooked now, not in the background: the player is placed and loose objects start falling as soon
+	// as the level is finished, and with the ground cooked later they fell into it and were thrown out.
+	Component->bUseAsyncCooking = false;
+	// Never drawn: an invisible component isn't added to the scene at all, so its triangles aren't
+	// sent to the graphics card (collision doesn't depend on visibility).
+	Component->SetVisibility(false);
+	Component->SetHiddenInGame(true);
+	Component->SetCastShadow(false);
 	Component->SetupAttachment(Root);
 	Component->RegisterComponent();
 	Component->CreateMeshSection(0, Vertices, Triangles32, {}, {}, {}, {}, true);
@@ -1121,5 +1158,10 @@ void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		}
 	}
 	Lamps.Reset();
+	// The caches let go of what this level loaded; the garbage collector frees it with the level.
+	if (UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this))
+	{
+		Assets->ReleaseLevel(LevelName);
+	}
 	Super::EndPlay(EndPlayReason);
 }

@@ -206,17 +206,129 @@ Bytes WriteNmesh(const Mesh& mesh)
     return out;
 }
 
-BlendMode BlendModeFromShader(const std::string& shaderIn)
+namespace
 {
-    const std::string s = ToLower(shaderIn);
-    for (const char* key : {"glass", "window", "transparent", "water", "_trans", "translucent", "lens", "flare"})
-        if (s.find(key) != std::string::npos && s.find("aref") == std::string::npos)
-            return BlendMode::Translucent;
-    for (const char* key : {"aref", "alpha", "branch", "leaf", "leaves", "grass", "tree", "fence", "detail_grass", "wmark"})
-        if (s.find(key) != std::string::npos)
-            return BlendMode::Masked;
-    return BlendMode::Opaque;
+constexpr BlendMode kOpaque = BlendMode::Opaque, kMasked = BlendMode::Masked, kTranslucent = BlendMode::Translucent;
+
+struct KnownShader
+{
+    const char* name;
+    BlendMode blend;
+    std::uint32_t flags;
+};
+
+// The games' shaders (shaders.xr), by blender class and its blend setting:
+//  - CBlender_default_aref / CBlender_Vertex_aref ("Alpha-blend": off = alpha test, on = blend);
+//  - CBlender_Tree, CBlender_Detail_Still (R2 draws them alpha-tested: uber_deffer with aref);
+//  - CBlender_LmEbB / CBlender_Model_EbB ("Alpha-Blend": on = blend, off = alpha masks the reflection);
+//  - CBlender_Model ("Use alpha-channel" = alpha blend; model_aref's alpha ref 128 is a cut-out);
+//  - CBlender_Screen_SET / CBlender_Particle ("Blending": SET, BLEND, ADD, MUL, MUL_2X, ALPHA-ADD, ...);
+//  - R2 scripts (gamedata\shaders\r2\*.s) that replace a blender: the light planes are added
+//    (blend.srcalpha, blend.one), water is the reflective water shader.
+constexpr KnownShader kKnownShaders[] = {
+    {"default", kOpaque, 0},
+    {"default_hm", kOpaque, 0},
+    {"default_pn", kOpaque, 0},
+    {"default_pn_hm", kOpaque, 0},
+    {"selflight", kOpaque, 0},
+    {"def_shaders\\def_vertex", kOpaque, 0},
+    {"def_shaders\\def_vertex_hm", kOpaque, 0},
+    {"def_shaders\\def_vertex_pn", kOpaque, 0},
+    {"def_shaders\\def_vertex_pn_hm", kOpaque, 0},
+    {"def_shaders\\def_aref", kMasked, 0},
+    {"def_shaders\\def_aref_v", kMasked, 0},
+    {"def_shaders\\def_trans", kTranslucent, 0},
+    {"def_shaders\\def_trans_v", kTranslucent, 0},
+    {"def_shaders\\def_trans_v_tuchi", kTranslucent, 0},
+    {"def_shaders\\lod_old", kTranslucent, 0},
+    {"def_shaders\\def_objects_lod_trans", kMasked, 0},
+    {"def_shaders\\def_refl_alpha", kOpaque, 0},
+    {"def_shaders\\def_refl_alpha_heli", kOpaque, 0},
+    {"def_shaders\\def_refl_trans", kTranslucent, 0},
+    {"def_shaders\\def_add", kTranslucent, MaterialAdditive},
+    {"flora\\leaf_wave", kMasked, 0},
+    {"flora\\trunk_wave", kOpaque, 0},
+    {"details\\blend", kMasked, 0},
+    {"details\\set", kMasked, 0},
+    {"models\\model", kOpaque, 0},
+    {"models\\model_hm", kOpaque, 0},
+    {"models\\model_pn", kOpaque, 0},
+    {"models\\model_pn_hm", kOpaque, 0},
+    {"models\\selflight", kOpaque, 0},
+    {"models\\selflight_det", kOpaque, 0},
+    {"models\\selflightl", kOpaque, 0},
+    {"models\\artefact", kOpaque, 0},
+    {"models\\artefact2", kOpaque, 0},
+    {"models\\mirror", kOpaque, 0},
+    {"models\\weapons", kOpaque, 0},
+    {"models\\window", kTranslucent, 0},
+    {"models\\model_aref", kMasked, 0},
+    {"models\\model_fur", kTranslucent, 0},
+    {"models\\pautina", kTranslucent, 0},
+    {"models\\transparent", kTranslucent, 0},
+    {"models\\xanomaly", kTranslucent, 0},
+    {"models\\xdistort", kTranslucent, 0},
+    {"models\\xdistortcolor", kTranslucent, 0},
+    {"models\\xdistortcolorl", kTranslucent, 0},
+    {"models\\xdistortinv", kTranslucent, 0},
+    {"models\\xmonolith", kTranslucent, 0},
+    {"models\\xwindows", kTranslucent, 0},
+    {"models\\lightplanes", kTranslucent, MaterialAdditive},
+    {"effects\\lightplanes", kTranslucent, MaterialAdditive},
+    {"effects\\glow", kTranslucent, MaterialAdditive},
+    {"effects\\flare", kTranslucent, MaterialAdditive},
+    {"effects\\sun", kTranslucent, MaterialAdditive},
+    {"effects\\flame", kTranslucent, MaterialAdditive},
+    {"effects\\lightning", kTranslucent, MaterialAdditive},
+    {"effects\\bullet_tracer", kTranslucent, MaterialAdditive},
+    {"effects\\wallmark", kTranslucent, MaterialModulate},
+    {"effects\\wallmarkmult", kTranslucent, MaterialModulate},
+    {"effects\\wallmarkblend", kTranslucent, 0},
+    {"effects\\shadow", kTranslucent, MaterialModulate},
+    {"effects\\moon", kTranslucent, 0},
+    {"effects\\rain", kTranslucent, 0},
+    {"effects\\water", kTranslucent, 0},
+    {"effects\\waterryaska", kTranslucent, 0},
+    {"effects\\waterstuden", kTranslucent, 0},
+    {"effects\\fx_refl_pod", kOpaque, 0},
+    {"glass", kTranslucent, 0},
+    {"particles\\set", kMasked, 0},
+    {"particles\\blend", kTranslucent, 0},
+    {"particles\\add", kTranslucent, MaterialAdditive},
+    {"particles\\alpha_add", kTranslucent, MaterialAdditive},
+    {"particles\\dark", kTranslucent, MaterialModulate},
+    {"particles\\xadd", kTranslucent, MaterialAdditive},
+    {"particles\\xblend", kTranslucent, 0},
+    {"particles\\xdistort", kTranslucent, 0},
+};
+
+bool Contains(const std::string& s, const char* key) { return s.find(key) != std::string::npos; }
+} // namespace
+
+ShaderBlend ShaderBlendFromShader(const std::string& shaderIn)
+{
+    std::string s = ToLower(shaderIn);
+    std::replace(s.begin(), s.end(), '/', '\\');
+    for (const KnownShader& k : kKnownShaders)
+        if (s == k.name)
+            return {k.blend, k.flags};
+
+    // A shader the games don't have (mods): guess from the name.
+    if (Contains(s, "wallmark") || Contains(s, "wmark"))
+        return Contains(s, "blend") ? ShaderBlend{kTranslucent, 0} : ShaderBlend{kTranslucent, MaterialModulate};
+    for (const char* key : {"lightplane", "_add", "\\add", "xadd", "glow", "flare"})
+        if (Contains(s, key))
+            return {kTranslucent, MaterialAdditive};
+    for (const char* key : {"glass", "window", "transparent", "water", "_trans", "translucent", "lens", "distort"})
+        if (Contains(s, key) && !Contains(s, "aref"))
+            return {kTranslucent, 0};
+    for (const char* key : {"aref", "alpha", "branch", "leaf", "leaves", "grass", "tree", "fence", "detail"})
+        if (Contains(s, key))
+            return {kMasked, 0};
+    return {kOpaque, 0};
 }
+
+BlendMode BlendModeFromShader(const std::string& shader) { return ShaderBlendFromShader(shader).blend; }
 
 // ---- glTF -------------------------------------------------------------------------------------
 

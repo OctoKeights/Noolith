@@ -14,6 +14,7 @@
 #include "NoolithData/Archive.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/Conversion.h"
+#include "NoolithData/FileIo.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Level.h"
 #include "NoolithData/TextureConversion.h"
@@ -23,8 +24,8 @@
 #include <chrono>
 #include <cstdio>
 #include <exception>
-#include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -68,10 +69,11 @@ std::string Hex8(std::uint32_t v)
 
 std::string Describe(const GameInstall& g)
 {
-    std::string s = std::string(ToString(g.game)) + " - " + ToString(g.edition);
+    std::string s = g.game == Game::Anomaly ? std::string(ToString(g.game)) : std::string(ToString(g.game)) + " - " + ToString(g.edition);
     if (!g.patch.empty())
         s += " " + g.patch;
-    s += " (" + std::string(ToString(g.store)) + ")";
+    if (g.store != Store::Unknown) // a folder passed in by hand: no store to name
+        s += " (" + std::string(ToString(g.store)) + ")";
     return s;
 }
 
@@ -170,12 +172,14 @@ int CmdIndex(const std::string& outDir, const std::vector<std::string>& folders)
     {
         const VirtualFileSystem vfs(g);
         PrintWarnings(vfs);
-        const std::string name = std::string(ToShortString(g.game)) + (g.edition == Edition::Enhanced ? "_ee" : "_original");
+        const std::string name = InstallName(g);
         const fs::path out = PathFromUtf8(outDir) / (name + ".tsv");
-        std::ofstream tsv(out, std::ios::binary);
+        std::ostringstream tsv;
         tsv << "path\tsize\tcrc32\tsource\n";
         for (const auto& [path, f] : vfs.Files())
             tsv << path << "\t" << f.size << "\t" << (f.entry ? Hex8(f.entry->crc) : "-") << "\t" << SourceOf(vfs, f) << "\n";
+        const std::string text = tsv.str();
+        WriteFileAtomic(out, text.data(), text.size());
         std::cout << Describe(g) << ": " << vfs.Files().size() << " files from " << vfs.Archives().size()
                   << " archives -> " << PathToUtf8(out) << "\n";
     }
@@ -196,9 +200,8 @@ int CmdExtract(const std::string& folder, const std::string& pattern, const std:
             if (c == '\\')
                 c = '/';
         const fs::path out = PathFromUtf8(outDir) / PathFromUtf8(rel);
-        fs::create_directories(out.parent_path());
         const Bytes data = vfs.Read(f);
-        std::ofstream(out, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+        WriteFileAtomic(out, data.data(), data.size());
         ++count;
     }
     std::cout << "Extracted " << count << " files to " << outDir << "\n";
@@ -218,7 +221,10 @@ int CmdVerify(const std::string& folder, const std::string& pattern)
             continue;
         try
         {
-            bytes += vfs.Read(f).size();
+            bool crcMatches = true;
+            bytes += vfs.Read(f, &crcMatches).size();
+            if (!crcMatches)
+                throw std::runtime_error("CRC mismatch (the game reads it anyway)");
             ++ok;
         }
         catch (const std::exception& e)
@@ -360,6 +366,8 @@ int CmdConvert(const std::vector<std::string>& args)
             std::cerr << "    ... and " << s.errors.size() - 10 << " more\n";
         failed += s.failed;
     }
+    for (const std::string& file : report.warnings)
+        std::cerr << "  warning: CRC mismatch (used anyway, as the game does): " << file << "\n";
     std::printf("  done in %.1f s\n", report.seconds);
     return failed ? 1 : 0;
 }

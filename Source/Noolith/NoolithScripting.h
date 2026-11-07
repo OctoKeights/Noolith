@@ -12,6 +12,8 @@
  *
  * When a level is built the scripts start a game on it (alife.ltx start_game_callback) and the
  * actor comes in bound to its script (bind_stalker's actor_binder), which then runs every frame.
+ * One game world at a time runs them, and the engine goes with that world (the end of Play): the
+ * next Play starts the scripts again.
  *
  * Console:
  *   noolith.Scripts 0/1         run the game's scripts at level load (1)
@@ -36,6 +38,9 @@ public:
 
 	/** A level is built and the player placed: a game starts on it and the actor's script runs. */
 	void LevelStarted(const FString& LevelName);
+
+	/** The level is about to go (another is loaded): the game on it stops, its actor goes. */
+	void LevelUnloading();
 
 	/** "zaton: the actor's script is running" */
 	FString Describe() const;
