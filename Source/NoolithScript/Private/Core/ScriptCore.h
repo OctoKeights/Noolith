@@ -15,9 +15,13 @@
 
 struct lua_State;
 
+namespace noolith
+{
+class Ini; // NoolithData/Ini.h (X-Ray's CInifile), found here as noolith::Ini
+}
+
 namespace noolith::script
 {
-class Ini;
 class ObjectFactory;
 class GameObject;
 class ALifeSimulator;
@@ -45,12 +49,15 @@ struct ObjectSpawn
 struct FrameInfo
 {
     uint32_t frame = 0;
+    // The game's time this frame moved on by (CRenderDevice fTimeDelta, dwTimeDelta): the same
+    // delta time_global() adds up and the binders' update gets.
     float deltaSeconds = 0.0f;
+    uint32_t deltaMs = 0;
     float cameraPosition[3] = {};
     float cameraDirection[3] = {0, 0, 1};
     float cameraTop[3] = {0, 1, 0};
     float cameraRight[3] = {1, 0, 0};
-    float fov = 67.5f;
+    float fov = 67.5f; // vertical, in degrees (X-Ray's fFOV)
     uint32_t width = 1920, height = 1080;
 };
 
@@ -76,7 +83,8 @@ struct Host
         std::string text;
         return ReadFile(path, text);
     }
-    // time_global(): milliseconds since the game started.
+    // time_global(): milliseconds of game time since the game started, the frames' deltaMs added up
+    // (it stops while the game is paused, as X-Ray's dwTimeGlobal).
     virtual uint32_t TimeGlobal() { return 0; }
     // Game time, X-Ray's _TIME_ID: milliseconds since 1 January of year 1 (XrayGenerateTime).
     virtual uint64_t GameTime() { return 0; }
@@ -160,9 +168,13 @@ public:
 
     // An object comes into the level: CScriptBinder binds it to its section's script_binding
     // (the actor: bind_stalker.actor_init), then its binder's reload, reinit and net_spawn run.
+    // nullptr if its id is taken (the object there stays) or its script refused to spawn it (it's
+    // destroyed then, as X-Ray does).
     GameObject* SpawnObject(const ObjectSpawn& spawn);
-    // A frame of the object (its binder's update, X-Ray's shedule_Update).
+    // A frame of the object (its binder's update, X-Ray's shedule_Update); deltaMs: the frame's
+    // (FrameInfo::deltaMs), so the scripts' timers and time_global() agree.
     void UpdateObject(GameObject* object, uint32_t deltaMs, const float position[3], const float direction[3]);
+    // The object goes: its binder's net_destroy (where the scripts forget it), then the object.
     void DestroyObject(GameObject* object);
     void DestroyAllObjects();
     GameObject* FindObject(uint16_t id) const;
@@ -223,6 +235,7 @@ void ExportGame(Engine& engine);    // game.CTime, game.time, game.get_game_time
 void ExportALife(Engine& engine);   // alife(), cse_abstract, cse_alife_object, cse_alife_dynamic_object
 void ExportObjects(Engine& engine); // game_object, object_binder, device(), level basics
 
-// date_time.cpp's generate_time: X-Ray's game time for a date.
+// date_time.cpp's generate_time and split_time: X-Ray's game time for a date, and back.
 uint64_t XrayGenerateTime(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms = 0);
+void XraySplitTime(uint64_t time, uint32_t& year, uint32_t& month, uint32_t& day, uint32_t& hour, uint32_t& minute, uint32_t& second, uint32_t& ms);
 } // namespace noolith::script

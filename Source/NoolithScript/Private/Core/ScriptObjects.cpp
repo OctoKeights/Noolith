@@ -6,7 +6,7 @@
 #include "Compiler.h"
 
 #include "ALife.h"
-#include "Ini.h"
+#include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ScriptCore.h"
 #include "ScriptMath.h"
@@ -103,13 +103,18 @@ struct RenderDevice
     Engine* engine = nullptr;
     FrameInfo Info() const { return engine ? engine->GetHost().Frame() : FrameInfo(); }
     static uint32_t frame(const RenderDevice* d) { return d->Info().frame; }
-    static uint32_t time_delta(const RenderDevice* d) { return static_cast<uint32_t>(d->Info().deltaSeconds * 1000.0f); }
+    static uint32_t time_delta(const RenderDevice* d) { return d->Info().deltaMs; }
     static float f_time_delta(const RenderDevice* d) { return d->Info().deltaSeconds; }
     static uint32_t precache_frame(const RenderDevice*) { return 0; }
     static uint32_t width(const RenderDevice* d) { return d->Info().width; }
     static uint32_t height(const RenderDevice* d) { return d->Info().height; }
     static float fov(const RenderDevice* d) { return d->Info().fov; }
-    static float aspect_ratio(const RenderDevice* d) { return d->Info().height ? float(d->Info().width) / float(d->Info().height) : 1.0f; }
+    // fASPECT: height over width (CCameraManager::Update)
+    static float aspect_ratio(const RenderDevice* d)
+    {
+        const FrameInfo info = d->Info();
+        return info.width ? float(info.height) / float(info.width) : 1.0f;
+    }
     static Fvector V(const float v[3]) { return Fvector().set(v[0], v[1], v[2]); }
     static Fvector cam_pos(const RenderDevice* d) { return V(d->Info().cameraPosition); }
     static Fvector cam_dir(const RenderDevice* d) { return V(d->Info().cameraDirection); }
@@ -229,7 +234,12 @@ void ExportObjects(Engine& engine)
             Engine* e = Engine::Get(state);
             return e ? e->FindObject(id) : nullptr;
         }),
-        def("get_time_days", +[](lua_State* state) -> uint32_t { return static_cast<uint32_t>((GameTimeMs(state) / 86400000ull) % 31) + 1; }),
+        def("get_time_days", +[](lua_State* state) -> uint32_t {
+            // the day of the month (level_script.cpp: split_time)
+            uint32_t year, month, day, hours, minutes, seconds, ms;
+            XraySplitTime(GameTimeMs(state), year, month, day, hours, minutes, seconds, ms);
+            return day;
+        }),
         def("get_time_hours", +[](lua_State* state) -> uint32_t { return static_cast<uint32_t>((GameTimeMs(state) / 3600000ull) % 24); }),
         def("get_time_minutes", +[](lua_State* state) -> uint32_t { return static_cast<uint32_t>((GameTimeMs(state) / 60000ull) % 60); }),
         def("get_game_difficulty", +[](lua_State* state) -> int {
@@ -241,6 +251,12 @@ void ExportObjects(Engine& engine)
 
 GameObject* Engine::SpawnObject(const ObjectSpawn& spawn)
 {
+    // An id that's taken stops X-Ray; here the object that has it stays and this one doesn't come in.
+    if (const GameObject* existing = FindObject(spawn.id))
+    {
+        host.Log(LogLevel::Error, "Object " + spawn.name + " can't come in: its id " + std::to_string(spawn.id) + " is " + existing->desc.name + "'s");
+        return nullptr;
+    }
     GameObject* raw = new GameObject(*this, spawn);
     objects[spawn.id] = std::unique_ptr<GameObject, GameObjectDeleter>(raw);
 
@@ -271,19 +287,26 @@ GameObject* Engine::SpawnObject(const ObjectSpawn& spawn)
     BinderObject* binder = raw->Binder();
     if (!binder)
         return raw;
+    bool spawned = true;
     try
     {
         binder->reload(spawn.section.c_str());
         binder->reinit();
         // net_spawn gets the object's server object (the actor's se_actor), as from the simulator.
         const luabind::object serverObject = alife ? alife->ScriptObject(spawn.id) : luabind::object();
-        if (!binder->net_Spawn(serverObject))
-            host.Log(LogLevel::Warning, "The script of " + spawn.name + " refused to spawn it.");
+        spawned = binder->net_Spawn(serverObject);
     }
     catch (const std::exception& e)
     {
         host.Log(LogLevel::Error, std::string("The script of ") + spawn.name + ": " + e.what());
         raw->binderFailed = true;
+    }
+    if (!spawned)
+    {
+        // CLevel::g_sv_Spawn: an object that refuses to spawn is destroyed (its net_destroy first).
+        host.Log(LogLevel::Warning, "The script of " + spawn.name + " refused to spawn it.");
+        DestroyObject(raw);
+        return nullptr;
     }
     return raw;
 }
@@ -321,14 +344,16 @@ void Engine::DestroyObject(GameObject* object)
         return;
     if (BinderObject* binder = object->Binder())
     {
+        // Even after an error stopped the script: net_destroy is where the scripts let go of the
+        // object (db.actor, db.storage), which is about to be gone.
         try
         {
-            if (!object->binderFailed)
-                binder->net_Destroy();
+            binder->net_Destroy();
         }
         catch (const std::exception& e)
         {
-            host.Log(LogLevel::Error, std::string("The script of ") + object->desc.name + ": " + e.what());
+            // A script stopped already may well fail here too; its first error is in the log.
+            host.Log(object->binderFailed ? LogLevel::Detail : LogLevel::Error, std::string("The script of ") + object->desc.name + ": " + e.what());
         }
     }
     objects.erase(object->desc.id);

@@ -3,12 +3,13 @@
 #include "ScriptCore.h"
 
 #include "ALife.h"
-#include "Ini.h"
+#include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ObjectFactory.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 
 namespace noolith::script
@@ -39,15 +40,21 @@ std::string Describe(lua_State* L, int index)
     index = index < 0 ? lua_gettop(L) + index + 1 : index;
     lua_getfield(L, LUA_GLOBALSINDEX, "tostring");
     lua_pushvalue(L, index);
-    std::string result = "?";
     if (lua_pcall(L, 1, 1, 0) == 0)
     {
         size_t length = 0;
         if (const char* text = lua_tolstring(L, -1, &length))
-            result.assign(text, length);
+        {
+            std::string result(text, length);
+            lua_pop(L, 1);
+            return result;
+        }
     }
     lua_pop(L, 1);
-    return result;
+    // tostring failed (luabind's objects without __tostring): the type and the address, as Lua's own.
+    char text[64];
+    std::snprintf(text, sizeof text, "%s: %p", luaL_typename(L, index), lua_topointer(L, index));
+    return text;
 }
 
 std::vector<std::string> Split(const std::string& s, char c)
@@ -78,6 +85,17 @@ void* __cdecl LuabindAllocator(void*, const void* pointer, size_t size)
 
 // X-Ray's luabind callbacks (CScriptEngine::setup_callbacks): errors raised inside luabind calls.
 void LuabindPcall(lua_State* L) { lua_pushcfunction(L, &Engine::Traceback); }
+
+// CScriptEngine::lua_panic: an error outside any protected call, after which Lua ends the program.
+int Panic(lua_State* L)
+{
+    if (Engine* engine = Engine::Get(L))
+    {
+        const char* message = lua_tostring(L, -1);
+        engine->Log(LogLevel::Error, std::string("Lua error outside a protected call: ") + (message ? message : "(error object is not a string)"));
+    }
+    return 0;
+}
 } // namespace
 
 Engine* Engine::Current() { return CurrentEngine; }
@@ -110,6 +128,7 @@ Engine::Engine(Host& inHost, const std::string& inDataDir) : host(inHost), dataD
     }
     lua_pushlightuserdata(L, this);
     lua_setfield(L, LUA_REGISTRYINDEX, EngineKey);
+    lua_atpanic(L, &Panic);
 
     // CScriptEngine::init's order: luabind, its callbacks, the engine's exports, then the libraries.
     lj_allow_escape_sequences(0); // openxray.ltx [lua_scripting] allow_escape_sequences = false
@@ -574,6 +593,8 @@ bool Engine::FunctionObject(const std::string& name, int luaType, int& stackInde
         if (nameSpace != GlobalNamespace)
             ProcessFile(first == std::string::npos ? nameSpace : nameSpace.substr(0, first), false);
     }
+    // CScriptEngine::object: the namespace's own fields only (raw), so neither a global of the same
+    // name (the namespace's __index is _G) nor the auto-load of a script by that name answers.
     lua_pushstring(L, GlobalNamespace);
     lua_rawget(L, LUA_GLOBALSINDEX);
     if (nameSpace != GlobalNamespace)
@@ -581,7 +602,8 @@ bool Engine::FunctionObject(const std::string& name, int luaType, int& stackInde
         {
             if (!lua_istable(L, -1))
                 break;
-            lua_getfield(L, -1, part.c_str());
+            lua_pushstring(L, part.c_str());
+            lua_rawget(L, -2);
             lua_remove(L, -2);
         }
     if (!lua_istable(L, -1))
@@ -589,7 +611,8 @@ bool Engine::FunctionObject(const std::string& name, int luaType, int& stackInde
         lua_pop(L, 1);
         return false;
     }
-    lua_getfield(L, -1, member.c_str());
+    lua_pushstring(L, member.c_str());
+    lua_rawget(L, -2);
     lua_remove(L, -2);
     if (lua_type(L, -1) != luaType)
     {

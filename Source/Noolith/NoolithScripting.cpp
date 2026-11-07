@@ -18,6 +18,8 @@ namespace NoolithScriptingDetail
 	TUniquePtr<FNoolithScriptEngine> Engine;
 	/** Counts the engines made, so objects of one that's gone are never touched. */
 	uint32 Generation = 0;
+	/** The world running a game on the engine (one at a time). */
+	TWeakObjectPtr<UNoolithScriptSubsystem> GameOwner;
 
 	TAutoConsoleVariable<int32> CVarScripts(
 		TEXT("noolith.Scripts"), 1,
@@ -130,6 +132,13 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 	{
 		return;
 	}
+	// One game world at a time (a second PIE client doesn't take the scripts from the first).
+	if (GameOwner.IsValid() && GameOwner.Get() != this && GameOwner->GetEngine())
+	{
+		UE_LOG(LogNoolithScript, Warning, TEXT("The game's scripts already run in %s; %s goes without them."),
+			*GetNameSafe(GameOwner->GetWorld()), *GetNameSafe(GetWorld()));
+		return;
+	}
 	UWorld* World = GetWorld();
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
 	if (!Assets)
@@ -153,6 +162,7 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 		return;
 	}
 	EngineGeneration = Generation;
+	GameOwner = this;
 	Level = LevelName;
 
 	const TWeakObjectPtr<UWorld> WeakWorld(World);
@@ -161,7 +171,7 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 		const UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(WeakWorld.Get());
 		return Environment ? Environment->GetTimeOfDay() : 9.0f * 3600.0f;
 	};
-	Scripts->Camera = [WeakWorld](FVector& Position, FVector& Direction, float& Fov)
+	Scripts->Camera = [WeakWorld](FNoolithScriptView& View)
 	{
 		const UWorld* CameraWorld = WeakWorld.Get();
 		const APlayerController* PC = CameraWorld ? CameraWorld->GetFirstPlayerController() : nullptr;
@@ -170,9 +180,12 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 		{
 			return false;
 		}
-		Position = CameraManager->GetCameraLocation();
-		Direction = CameraManager->GetCameraRotation().Vector();
-		Fov = CameraManager->GetFOVAngle();
+		View.Position = CameraManager->GetCameraLocation();
+		View.Rotation = CameraManager->GetCameraRotation();
+		View.Fov = CameraManager->GetFOVAngle();
+		int32 Width = 0, Height = 0;
+		PC->GetViewportSize(Width, Height);
+		View.ViewportSize = FIntPoint(Width, Height);
 		return true;
 	};
 	Scripts->SetLevelName(LevelName);
@@ -220,17 +233,28 @@ FString UNoolithScriptSubsystem::Describe() const
 void UNoolithScriptSubsystem::Tick(float DeltaTime)
 {
 	FNoolithScriptEngine* Scripts = GetEngine();
-	if (!Scripts || !Actor)
+	if (!Scripts)
 	{
 		return;
 	}
-	FVector Position, Direction;
-	GetPlayer(Position, Direction);
-	Scripts->UpdateObject(Actor, DeltaTime, Position, Direction);
+	// The game's clock: this world's DeltaTime (dilated; no ticks while paused).
+	Scripts->Advance(DeltaTime);
+	if (Actor)
+	{
+		FVector Position, Direction;
+		GetPlayer(Position, Direction);
+		Scripts->UpdateObject(Actor, Position, Direction);
+	}
+}
+
+void UNoolithScriptSubsystem::LevelUnloading()
+{
+	Stop();
 }
 
 void UNoolithScriptSubsystem::Stop()
 {
+	using namespace NoolithScriptingDetail;
 	if (FNoolithScriptEngine* Scripts = GetEngine())
 	{
 		if (Actor)
@@ -242,14 +266,20 @@ void UNoolithScriptSubsystem::Stop()
 	}
 	Actor = nullptr;
 	EngineGeneration = 0;
+	if (GameOwner.Get() == this)
+	{
+		GameOwner.Reset();
+	}
 }
 
 void UNoolithScriptSubsystem::Deinitialize()
 {
-	// The game this world started goes with it; the next Play starts the scripts again.
-	const bool bHadGame = GetEngine() != nullptr;
+	using namespace NoolithScriptingDetail;
+	// The engine goes with the world, whoever made it (a game here, the console's noolith.Lua): the
+	// next Play starts the scripts again. Only a game another world still runs keeps it.
 	Stop();
-	if (bHadGame)
+	const bool bOtherWorldRuns = GameOwner.IsValid() && GameOwner.Get() != this && GameOwner->GetEngine();
+	if (!bOtherWorldRuns)
 	{
 		NoolithResetScripts();
 	}
