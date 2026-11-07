@@ -40,7 +40,8 @@ struct FNoolithLampData
  *  - X-Ray's falloff, saturate(1 - d^2 / range^2), which is Unreal's non-inverse-squared falloff
  *    with exponent 1 and the attenuation radius set to the range;
  *  - specular at 0.2 of the diffuse, as the game sets it;
- *  - shadows on (the game's DX9+ renderers shadow static lights).
+ *  - shadows on (the game's DX9+ renderers shadow static lights);
+ *  - drawn only as far away as X-Ray draws it (its screen-size light LOD, noolith.LampFade).
  * Movable, so it can be switched, dimmed or animated at runtime (scripts, A-Life, blowouts).
  * The game's own values stay on the actor (Data) for whatever drives it later.
  */
