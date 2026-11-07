@@ -5,14 +5,15 @@
 #include "NoolithTestBootstrap.generated.h"
 
 /**
- * Sets up a test scene when Play is pressed, so the console commands don't have to be typed.
+ * Loads the level chosen in the main menu (or by noolith.Test) when the level map starts.
  *
- * On BeginPlay it selects the game (noolith.Game), converts it first if no converted data is
- * found (noolith.Convert, then waits for it to finish), loads the level (noolith.LoadLevel),
- * spawns the models (noolith.SpawnModel) and finally runs any extra console commands.
+ * On BeginPlay it selects the game (noolith.Game), loads the level (noolith.LoadLevel, which
+ * converts the game first if needed), spawns the models (noolith.SpawnModel) and finally runs
+ * any extra console commands. With no level chosen it opens the main menu instead, so playing
+ * the level map directly doesn't load anything by itself.
  *
- * Placed in the test map made by the editor command noolith.CreateTestLevel. Change what it
- * loads in its Details panel.
+ * Placed in the level map made by the editor command noolith.CreateTestLevel. Setting Level in
+ * its Details panel makes Play load that level directly.
  */
 UCLASS(meta = (DisplayName = "Noolith Test Bootstrap"))
 class NOOLITH_API ANoolithTestBootstrap : public AInfo
@@ -22,21 +23,17 @@ class NOOLITH_API ANoolithTestBootstrap : public AInfo
 public:
 	ANoolithTestBootstrap();
 
-	/** Converted game to use: soc_original, cs_original, cop_original, soc_ee, cs_ee or cop_ee. */
+	/** Converted game to use: soc_original, cs_original, cop_original, soc_ee, cs_ee, cop_ee or anomaly. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noolith")
 	FString Game = TEXT("cop_original");
 
-	/** Level to load, e.g. zaton, jupiter, pripyat. Empty = no level. */
+	/** Level to load, e.g. zaton, jupiter, pripyat. Empty = open the main menu to choose one. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noolith")
-	FString Level = TEXT("zaton");
+	FString Level;
 
 	/** Models to place in front of the player after the level loads. */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noolith")
 	TArray<FString> Models;
-
-	/** If the game hasn't been converted yet, convert it first (can take a while), then load. */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noolith")
-	bool bConvertIfMissing = true;
 
 	/** Console commands run last, e.g. "noolith.LevelLights 0" or "stat fps". */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noolith")
@@ -47,12 +44,10 @@ protected:
 
 private:
 	void Start();
-	void WaitForConversion();
 	void BuildScene();
 	void WaitForLevel();
 	void FinishScene();
 	void Run(const FString& Command);
-	FString ManifestPath() const;
 
 	FTimerHandle Timer;
 };
