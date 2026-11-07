@@ -407,6 +407,14 @@ UPhysicsAsset* NoolithBuildPhysicsAsset(USkeletalMesh* Mesh, const TArray<FNooli
 	}
 
 	// Bodies; elements without a shape (a root bone with none) get no body and pass their joints on.
+	// A fixed one still holds what hangs from it: X-Ray makes the element anyway (AddElementRecursive
+	// always creates the root's) and fixes it to the world, so here it gets a tiny kinematic body
+	// for the joints to hold on to.
+	bool bAnyShape = false;
+	for (const FElement& E : Elements)
+	{
+		bAnyShape |= E.Body->AggGeom.GetElementCount() > 0;
+	}
 	TArray<bool> HasBody;
 	HasBody.Init(false, Elements.Num());
 	for (int32 e = 0; e < Elements.Num(); ++e)
@@ -414,7 +422,11 @@ UPhysicsAsset* NoolithBuildPhysicsAsset(USkeletalMesh* Mesh, const TArray<FNooli
 		FElement& E = Elements[e];
 		if (E.Body->AggGeom.GetElementCount() == 0)
 		{
-			continue;
+			if (!E.bFixed || !bAnyShape)
+			{
+				continue;
+			}
+			E.Body->AggGeom.SphereElems.Add(FKSphereElem(0.5f)); // 1 cm across, at the bone
 		}
 		HasBody[e] = true;
 		E.Body->PhysicsType = E.bFixed ? PhysType_Kinematic : PhysType_Default;
@@ -552,7 +564,6 @@ UPhysicsAsset* NoolithBuildPhysicsAsset(USkeletalMesh* Mesh, const TArray<FNooli
 			CI.SetAngularDriveMode(EAngularDriveMode::SLERP);
 			CI.SetAngularVelocityDriveSLERP(true);
 			CI.SetAngularVelocityTarget(FVector::ZeroVector);
-			CI.ProfileInstance.AngularDrive.SlerpDrive.bAccelerationMode = false;
 			CI.SetAngularDriveParams(0.0f, J.Friction * 1.0e5f, J.Friction * 1.0e4f);
 		}
 
