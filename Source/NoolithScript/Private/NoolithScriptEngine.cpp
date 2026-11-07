@@ -2,12 +2,11 @@
 
 #include "CoreGlobals.h"
 #include "HAL/FileManager.h"
-#include "HAL/PlatformTime.h"
-#include "Misc/App.h"
+#include "Math/RotationMatrix.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 
-#include "Core/Ini.h"
+#include "NoolithData/Ini.h"
 #include "Core/ScriptCore.h"
 
 DEFINE_LOG_CATEGORY(LogNoolithScript);
@@ -70,7 +69,16 @@ namespace NoolithScriptEngineDetail
 class FNoolithScriptHost : public noolith::script::Host
 {
 public:
-	explicit FNoolithScriptHost(FNoolithScriptEngine& InOwner) : Owner(InOwner), StartSeconds(FPlatformTime::Seconds()) {}
+	explicit FNoolithScriptHost(FNoolithScriptEngine& InOwner) : Owner(InOwner) {}
+
+	/** CRenderDevice's frame timing: the delta in whole milliseconds, time_global() their sum. */
+	void Advance(float DeltaSeconds)
+	{
+		DeltaSecondsNow = FMath::Max(0.0f, DeltaSeconds);
+		DeltaMs = static_cast<uint32>(FMath::RoundToInt(DeltaSecondsNow * 1000.0f));
+		TimeMs += DeltaMs;
+	}
+	uint32 GetDeltaMs() const { return DeltaMs; }
 
 	virtual void Log(noolith::script::LogLevel Level, const std::string& Text) override
 	{
@@ -126,7 +134,7 @@ public:
 
 	virtual uint32_t TimeGlobal() override
 	{
-		return static_cast<uint32_t>((FPlatformTime::Seconds() - StartSeconds) * 1000.0);
+		return TimeMs;
 	}
 
 	virtual uint64_t GameTime() override
@@ -135,7 +143,7 @@ public:
 		if (StartDate == 0 && Owner.Engine)
 		{
 			int32 Day = 1, Month = 1, Year = 2012;
-			std::unique_ptr<noolith::script::Ini> Alife = Owner.Engine->OpenConfig("alife.ltx");
+			std::unique_ptr<noolith::Ini> Alife = Owner.Engine->OpenConfig("alife.ltx");
 			if (const std::string* Date = Alife->ReadString("alife", "start_date"))
 			{
 				TArray<FString> Parts;
@@ -162,21 +170,33 @@ public:
 	{
 		noolith::script::FrameInfo Info;
 		Info.frame = static_cast<uint32_t>(GFrameCounter);
-		Info.deltaSeconds = static_cast<float>(FApp::GetDeltaTime());
-		FVector Position, Direction;
-		float Fov = 67.5f;
-		if (Owner.Camera && Owner.Camera(Position, Direction, Fov))
+		Info.deltaSeconds = DeltaSecondsNow;
+		Info.deltaMs = DeltaMs;
+		FNoolithScriptView View;
+		if (Owner.Camera && Owner.Camera(View))
 		{
-			FNoolithScriptEngine::ToXray(Position, Info.cameraPosition);
-			FNoolithScriptEngine::ToXray(Direction, Info.cameraDirection, 1.0f);
-			Info.fov = Fov;
+			const FRotationMatrix Axes(View.Rotation);
+			FNoolithScriptEngine::ToXray(View.Position, Info.cameraPosition);
+			FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::X), Info.cameraDirection, 1.0f);
+			FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::Z), Info.cameraTop, 1.0f);
+			FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::Y), Info.cameraRight, 1.0f);
+			if (View.ViewportSize.X > 0 && View.ViewportSize.Y > 0)
+			{
+				Info.width = static_cast<uint32_t>(View.ViewportSize.X);
+				Info.height = static_cast<uint32_t>(View.ViewportSize.Y);
+			}
+			// X-Ray's fFOV is the vertical angle (its projection's height scale is cot(fFOV / 2)).
+			const float HalfHorizontal = FMath::DegreesToRadians(FMath::Clamp(View.Fov, 1.0f, 179.0f) * 0.5f);
+			Info.fov = FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(HalfHorizontal) * static_cast<float>(Info.height) / static_cast<float>(Info.width)));
 		}
 		return Info;
 	}
 
 private:
 	FNoolithScriptEngine& Owner;
-	double StartSeconds = 0.0;
+	uint32 TimeMs = 0;
+	uint32 DeltaMs = 0;
+	float DeltaSecondsNow = 0.0f;
 	uint64_t StartDate = 0;
 	uint32 Days = 0;
 	float LastSeconds = 0.0f;
@@ -330,7 +350,12 @@ FNoolithScriptObject* FNoolithScriptEngine::SpawnObject(uint16 Id, const FString
 	return Engine->SpawnObject(Spawn);
 }
 
-void FNoolithScriptEngine::UpdateObject(FNoolithScriptObject* Object, float DeltaSeconds, const FVector& Position, const FVector& Direction)
+void FNoolithScriptEngine::Advance(float DeltaSeconds)
+{
+	Host->Advance(DeltaSeconds);
+}
+
+void FNoolithScriptEngine::UpdateObject(FNoolithScriptObject* Object, const FVector& Position, const FVector& Direction)
 {
 	if (!Engine || !Object)
 	{
@@ -339,7 +364,7 @@ void FNoolithScriptEngine::UpdateObject(FNoolithScriptObject* Object, float Delt
 	float P[3], D[3];
 	ToXray(Position, P);
 	ToXray(Direction, D, 1.0f);
-	Engine->UpdateObject(Object, static_cast<uint32_t>(FMath::Max(0.0f, DeltaSeconds) * 1000.0f), P, D);
+	Engine->UpdateObject(Object, Host->GetDeltaMs(), P, D);
 }
 
 void FNoolithScriptEngine::DestroyObject(FNoolithScriptObject* Object)

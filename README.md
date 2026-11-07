@@ -1,12 +1,44 @@
 # Noolith
 
 A non-commercial Unreal Engine 5.6 remake of the S.T.A.L.K.E.R. trilogy
-(Shadow of Chernobyl, Clear Sky, Call of Pripyat).
+(Shadow of Chernobyl, Clear Sky, Call of Pripyat), and of S.T.A.L.K.E.R. Anomaly.
 
 - Game assets are **not** included. An install step converts them from the player's own copy of the games.
 - Builds on code from [OpenXRay](https://github.com/OpenXRay/xray-16), used under GSC Game World's
   [EULA](https://www.gsc-game.com/eula/) and [Fan Content Guidelines](https://www.gsc-game.com/guidelines/).
 - Not affiliated with GSC Game World. Not for sale.
+
+## Progress
+
+How much of the three games Noolith covers so far (November 2026), weighted by how much each part
+of the games involves. The world looks and sounds like the games; the gameplay is mostly still to
+come. A lot of it, Call of Pripyat's especially, is in the games' own scripts, which already run:
+each engine function they get brings their behaviour with it.
+
+| Area | Done | What's there, and what's missing |
+|---|---|---|
+| Converting the games | ~80% | Levels, models, animations, textures, particles, sounds, physics, spawns. Missing: UI files, textures and fonts; HUD and hand models; videos; AI graphs; translated text |
+| The world | ~70% | Levels (Nanite or built at runtime), terrain, water, the games' skies, day cycle and weather, grass, lamps, particles, ambient sound, footsteps, reverb. Missing: heat haze, rain, decals, light animations |
+| The player | ~10% | Walking, jumping, crouching, the torch, fly mode. Missing: health, damage, radiation, stamina, the HUD |
+| Objects | ~25% | Props, doors and hanging lamps with the games' physics. Missing: picking up items, breakable objects, anomalies, artefacts |
+| People and monsters | ~10% | Models at their start positions with X-Ray's animation blending. Missing: all AI (sight, movement, path finding, combat) |
+| Scripts | ~5% | The script engine runs the games' scripts as X-Ray does; the actor's script runs every frame. Missing: most of the engine's script functions (`noolith.ScriptReport` lists the ones the scripts asked for) |
+| A-Life | ~3% | The simulator's object registry and the actor's server object. Missing: the game graph, squads, smart terrains, online and offline |
+| Weapons, inventory, trading, upgrades | 0% | |
+| Game UI (HUD, PDA, dialogs, inventory) | 0% | |
+| Quests, story, saving | 0% | |
+
+Anomaly is converted like the three games (its data is in Call of Pripyat's formats); its scripts
+need more of the engine than Call of Pripyat's (Anomaly's own script functions and `lua_extensions`),
+so they don't start yet.
+
+Overall, roughly 15-20% of the whole. The latest parts (animation blending, people in the level,
+physics, the script engine, and the fixes from the code review) are written but not built and tested
+in Unreal yet. More detail:
+
+- [ROADMAP.md](ROADMAP.md): what's done, in what order the rest comes.
+- [docs/ALIFE_SCRIPT_PORT.md](docs/ALIFE_SCRIPT_PORT.md): the plan for the game logic and scripts.
+- [docs/CODE_REVIEW.md](docs/CODE_REVIEW.md): the latest code review, with what's fixed and what's open.
 
 ## Getting started
 
@@ -17,20 +49,30 @@ A non-commercial Unreal Engine 5.6 remake of the S.T.A.L.K.E.R. trilogy
 
 ## Layout
 
+How the code is split: X-Ray's behaviour (reading the games' data and configs, and the games' own
+logic and maths: weather, particles, scripts, and later A-Life and AI) lives in plain C++ libraries
+with no Unreal types, which build and are tested outside Unreal too: `Converter/NoolithData` and the
+script engine's `Source/NoolithScript/Private/Core`. Unreal is the front end: it draws, simulates
+physics, plays sound and handles input and UI, and the Unreal code only turns what the libraries
+work out into Unreal objects (lights, fog, materials, actors).
+
 | Path | Purpose |
 |---|---|
-| `Source/Noolith` | Main game module |
+| `Source/Noolith` | Main game module: the Unreal side (levels, materials, lights, sound, the player, menus, tools) |
+| `Source/NoolithData` | Builds `Converter/NoolithData` as an Unreal module |
+| `Source/NoolithGpu` | Graphics-card passes: texture enhancing, grass placement, the particle simulation |
 | `Source/NoolithScript` | Script engine: LuaJIT and luabind running the game's own scripts the way X-Ray does (`Private/Core`: the port of X-Ray's script engine and its script functions) |
 | `Source/ThirdParty/LuaJIT` | OpenXRay's LuaJIT (sources, and its interpreter built for Windows x64) |
 | `Source/ThirdParty/luabind` | OpenXRay's luabind (sources), the C++/Lua binding the engine's script functions are written with |
-| `Converter` | Standalone C++ converter that reads the original game data (see `Converter/README.md`) |
+| `Converter` | `NoolithData`, the plain C++ library: the games' formats and configs (X-Ray's ini reader), conversion, weather, particles; also a command-line converter and tests (see `Converter/README.md`) |
 | `Config` | Project settings |
 | `ConvertedData/` | Output of the asset converter (git-ignored, never committed) |
 
 ## Playing
 
-The editor opens Noolith's main menu (`/Game/Noolith/Maps/L_NoolithMenu`; created by `noolith.Test`, or
-`noolith.CreateMenuLevel`, which also makes it the startup and default map). Press Play:
+The editor opens Noolith's main menu (`/Game/Noolith/Maps/L_NoolithMenu`, made by the editor when it's missing,
+or by `noolith.CreateMenuLevel`, together with the level map `L_NoolithTest`; the menu is the startup and default
+map). Press Play, and nothing loads until you pick a level:
 
 - **Play** lists every converted level of every game.
 - **Install games** finds your S.T.A.L.K.E.R. installs and converts them.
@@ -42,8 +84,8 @@ In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint, L t
 level or goes back to the main menu (Shift+F1 frees the mouse in the editor).
 
 You start where the game starts you on that level (its `level.spawn`), among the level's props: boxes, barrels,
-furniture, stash items, lamps and doors (`noolith.LevelProps 0` leaves them out). People and monsters aren't placed
-yet (they need skeletal animation).
+furniture, stash items, lamps and doors (`noolith.LevelProps 0` leaves them out), and the people and monsters at the
+game's start positions (see below).
 
 Sound: the games' sounds play through Unreal's audio engine:
 
@@ -84,12 +126,12 @@ Everything happens inside the Unreal editor; no external tool is needed.
 ### Quick start: one command
 
 In the editor console, run `noolith.Test`. It does whatever is still missing, then presses Play:
-converts the game, creates the base materials, imports the level with Nanite, creates and opens the
-test map, and loads the level with the test models. Steps that are already done are skipped, so
+converts the game, creates the base materials, creates and opens the test map, and loads the level
+with the test models (its meshes built at runtime, as in a packaged build). Steps that are already done are skipped, so
 afterwards it just starts Play.
 
-Options: `noolith.Test [game] [level] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay]`, e.g. `noolith.Test cop_original zaton nanite=0`
-to compare with runtime-built meshes. Default: `cop_original zaton nanite=1`.
+Options: `noolith.Test [game] [level] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay]`, e.g. `noolith.Test cop_original zaton nanite=1`
+to import the level with Nanite and use it. Default: `cop_original zaton nanite=0`.
 
 ### Day/night cycle and weather
 
@@ -104,7 +146,7 @@ Clear Sky) or X-Ray's dynamic sun path (Call of Pripyat). All three games' weath
 - The sky is the game's own: its cube maps on a sky dome, blended between the hours as in X-Ray (`noolith.GameSky 0` for Unreal's sky atmosphere, `noolith.SkyDomeIntensity` for brightness), with the game's moving cloud layer (`noolith.Clouds 0` hides it)
 - Weather changes blend over gradually; in Call of Pripyat the weather also changes by itself every game hour (clear, cloudy, rain, thunder, by the game's own chances); `noolith.DynamicWeather 0` keeps the current one
 - Mixing in Unreal's look: `noolith.SkyAtmosphere 1` keeps Unreal's atmosphere (distance haze, sky light) with the game's sky, `noolith.SkyFog 1` lets the fog cover the sky, `noolith.WeatherFog 0` leaves the fog at the map's own Unreal settings
-- Tuning: `noolith.SunIntensity`, `noolith.SkyIntensity`, `noolith.FogScale`, `noolith.LampIntensity`, `noolith.Exposure` (stops, default -0.5); `noolith.Environment 0` turns it off
+- Tuning: `noolith.SunIntensity`, `noolith.SkyIntensity`, `noolith.FogScale`, `noolith.LampIntensity`, `noolith.LampFade` (how far lamps still light, as the game's r2_slight_fade), `noolith.Exposure` (stops, default -0.5); `noolith.Environment 0` turns it off
 - Terrain: drawn like X-Ray's terrain shader (base colour x four detail textures blended by the terrain mask); `noolith.TerrainDetailScale` sets how finely the details repeat
 - Materials: `noolith.Shininess` (default 0.5) scales highlights on everything, `noolith.GroundShininess` (default 0, fully matte) the terrain and ground
 
@@ -118,32 +160,35 @@ Clear Sky) or X-Ray's dynamic sun path (Call of Pripyat). All three games' weath
 ### Testing other levels and games
 
 - `noolith.Test soc_original l01_escape` (or any game and level) prepares and plays that level.
-- `noolith.Test all all noplay` prepares every level of all three games (one install per game, originals
-  first): converts each game and imports each level with Nanite. Slow the first time; later runs skip what's done.
+- `noolith.Test all all noplay` prepares every level of every installed game (one install per game, originals
+  first): converts each game (add `nanite=1` to import each level with Nanite too). Slow the first time; later runs skip what's done.
 - `noolith.Levels` lists the converted games and levels (`*` = imported with Nanite).
 - While playing, the level picker in the top-right corner lists every level of every converted game as `game / level` (Shift+F1 frees the mouse in the editor). Installed games that aren't converted yet are listed too; picking one converts it.
 - While playing, `noolith.LoadLevel <game> <level>` (or `noolith.LoadLevel <level>` within the same game) switches level.
 
-### The test map
+### The level map
 
-1. Once: in the editor console run `noolith.CreateTestLevel`. It creates `/Game/Noolith/Maps/L_NoolithTest` (and the base materials if they're missing). Commit `Content/Noolith`.
-2. Open that map and press **Play**. Its **NoolithTestBootstrap** actor selects the game, converts it first if it hasn't been converted yet, loads the level and places the models. Change the game, level, models and extra console commands in its Details panel.
-3. Optional: make it the default under **Project Settings → Maps & Modes** (*Editor Startup Map* and *Game Default Map*).
+`/Game/Noolith/Maps/L_NoolithTest` is the map levels are played in (made by the editor when it's missing, or by
+`noolith.CreateTestLevel`). The main menu opens it with the level you picked; its **NoolithTestBootstrap** actor
+selects the game, loads the level (converting the game first if needed) and runs any extra console commands. Played
+on its own it opens the main menu, unless you set a level on the bootstrap in its Details panel (then Play loads that
+level directly), or `noolith.Test` set one. Commit `Content/Noolith`.
 
-Long tasks (conversion, loading a level, `noolith.TestTextures`) show a progress bar with a time estimate that updates in place, on screen (editor viewport and Play) and in the editor's status-bar progress indicator. The Output Log gets one line when a task starts, one per finished stage and FINISHED (or FAILED) at the end.
+While a level loads (and while its game is converted first, if needed), a loading screen covers the view: the level's name, the stage and a progress bar with a time estimate; it fades out once you're placed in the level (`noolith.LoadingScreen 0` shows the level being built instead). Long tasks (conversion, loading a level, `noolith.TestTextures`) also show a progress line with a time estimate that updates in place, on screen (editor viewport and Play) and in the editor's status-bar progress indicator. The Output Log gets one line when a task starts, one per finished stage and FINISHED (or FAILED) at the end.
 
 ### Comparing with Nanite (editor only)
 
-Runtime-built level meshes can't use Nanite (only the editor can build Nanite data). To compare:
+Levels are built at runtime by default: the games' levels are light enough not to need Nanite, and
+packaged builds can't make Nanite data (only the editor can). To try Nanite:
 
-1. Play and load a level as usual. In the editor, loading a level imports its meshes as Nanite assets in `Content/Converted` (git-ignored, never shipped) when they're missing or were imported by an older version, with progress on screen, then loads it. This happens once per level (and again only for the meshes an update changes). `noolith.ImportNanite <level> [game] [all]` does the same by hand.
+1. Set `noolith.LevelNanite 1` (or the Settings page's "Nanite levels", or `noolith.Test nanite=1`), then Play and load a level. In the editor, loading a level imports its meshes as Nanite assets in `Content/Converted` (git-ignored, never shipped) when they're missing or were imported by an older version, with progress on screen, then loads it. This happens once per level (and again only for the meshes an update changes). `noolith.ImportNanite <level> [game] [all]` does the same by hand.
 2. The level uses the imported meshes (the summary line says how many).
-3. To compare, set `noolith.LevelNanite 0` and load again (Play again, or `noolith.LoadLevel zaton` in a fresh Play). Useful: `stat fps`, `stat unit`, `stat gpu`.
+3. To compare, set `noolith.LevelNanite 0` (the default) and load again (Play again, or `noolith.LoadLevel zaton` in a fresh Play). Useful: `stat fps`, `stat unit`, `stat gpu`.
 
 ### By hand
 
 1. Open the project and open the console (**Window → Output Log**, then the `Cmd` box at the bottom).
-2. `noolith.DetectGames` lists the S.T.A.L.K.E.R. installs found through GOG, Steam and Epic, with their names (`soc_original`, `cop_ee`, ...).
+2. `noolith.DetectGames` lists the S.T.A.L.K.E.R. installs found through GOG, Steam and Epic, with their names (`soc_original`, `cop_ee`, ...). A game the stores don't know about (Anomaly, or a copy installed by hand) is added once with `noolith.AddGame C:\- Anomaly` or the folder box on the menu's Install page, and is listed from then on as `anomaly` (or `cop_original`, ...); `noolith.RemoveGame <folder>` forgets it.
 3. `noolith.Convert cop_original` converts that install into `ConvertedData/cop_original` in the background. Progress shows on screen and in the Output Log. Other forms: `noolith.Convert all`, `noolith.Convert <game folder>`, and options `glb`, `level=zaton`, `steps=textures,models,levels`.
 4. Once, ever: `noolith.CreateBaseMaterials` creates Noolith's base materials in `Content/Noolith` (commit them).
 5. Press **Play**, open the console (`` ` ``) and try:

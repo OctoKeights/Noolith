@@ -12,6 +12,7 @@
 #include "NoolithPhysics.h"
 #include "NoolithProgress.h"
 #include "NoolithScripting.h"
+#include "NoolithSettings.h"
 #include "NoolithTextureLoader.h"
 #include "NoolithData/Conversion.h"
 
@@ -49,7 +50,7 @@ static TAutoConsoleVariable<FString> CVarNoolithDataRoot(
 static TAutoConsoleVariable<FString> CVarNoolithGame(
 	TEXT("noolith.Game"),
 	TEXT("cop_original"),
-	TEXT("Converted game to use: soc|cs|cop followed by _original or _ee."));
+	TEXT("Converted game to use: soc|cs|cop followed by _original or _ee, or anomaly."));
 
 static TAutoConsoleVariable<float> CVarNoolithTerrainDetailScale(
 	TEXT("noolith.TerrainDetailScale"),
@@ -204,8 +205,21 @@ UTexture* UNoolithAssetSubsystem::LoadTexture(const FString& GamePath)
 	return Texture;
 }
 
+void UNoolithAssetSubsystem::SyncCacheWithGame()
+{
+	// Cache keys are game paths ("textures/wood/wood_board1"), the same in every game: the caches
+	// belong to the game folder they were filled from.
+	const FString Dir = GetGameDataDir();
+	if (Dir != CacheDir)
+	{
+		ClearCache();
+		CacheDir = Dir;
+	}
+}
+
 UTexture* UNoolithAssetSubsystem::TryLoadTexture(const FString& GamePath, FString& OutError)
 {
+	SyncCacheWithGame();
 	const FString Key = NormalizeTexturePath(GamePath);
 	if (const TObjectPtr<UTexture>* Cached = TextureCache.Find(Key))
 	{
@@ -226,6 +240,10 @@ UTexture* UNoolithAssetSubsystem::TryLoadTexture(const FString& GamePath, FStrin
 			if (UTexture* Imported = LoadObject<UTexture>(nullptr, *NoolithImportedAssets::ObjectPath(Package)))
 			{
 				TextureCache.Add(Key, Imported);
+				if (FLevelKeys* Level = LoadingLevelKeys())
+				{
+					Level->Textures.Add(Key);
+				}
 				UsedTextures.FindOrAdd(GetGameDataDir()).Add(Key);
 				return Imported;
 			}
@@ -237,6 +255,10 @@ UTexture* UNoolithAssetSubsystem::TryLoadTexture(const FString& GamePath, FStrin
 	if (Texture)
 	{
 		TextureCache.Add(Key, Texture);
+		if (FLevelKeys* Level = LoadingLevelKeys())
+		{
+			Level->Textures.Add(Key);
+		}
 		if (Texture->IsA<UTexture2D>())
 		{
 			UsedTextures.FindOrAdd(GetGameDataDir()).Add(Key);
@@ -483,6 +505,7 @@ UMaterialInterface* UNoolithAssetSubsystem::MakeTerrainMaterial(const FNoolithMe
 
 UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMaterial& Material)
 {
+	SyncCacheWithGame();
 	const FString Key = FString::Printf(TEXT("%s|%s|%u|%u"), *Material.Shader, *Material.Textures, Material.Blend, Material.Flags);
 	if (const TObjectPtr<UMaterialInterface>* Cached = MaterialCache.Find(Key))
 	{
@@ -500,6 +523,10 @@ UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMateri
 			if (UMaterialInterface* TerrainMaterial = MakeTerrainMaterial(Material, *Terrain, NormalizeTexturePath(TerrainTextures[0])))
 			{
 				MaterialCache.Add(Key, TerrainMaterial);
+				if (FLevelKeys* Level = LoadingLevelKeys())
+				{
+					Level->Materials.Add(Key);
+				}
 				return TerrainMaterial;
 			}
 		}
@@ -557,6 +584,10 @@ UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMateri
 	ApplyShininess(Instance, bGround);
 
 	MaterialCache.Add(Key, Instance);
+	if (FLevelKeys* Level = LoadingLevelKeys())
+	{
+		Level->Materials.Add(Key);
+	}
 	return Instance;
 }
 
@@ -585,6 +616,7 @@ UStaticMesh* UNoolithAssetSubsystem::LoadModel(const FString& GamePath)
 
 UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FString& OutError)
 {
+	SyncCacheWithGame();
 	FString Key = RelativePath.ToLower();
 	Key.ReplaceInline(TEXT("\\"), TEXT("/"));
 	if (!Key.EndsWith(TEXT(".nmesh")))
@@ -612,6 +644,10 @@ UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FStri
 	if (Mesh)
 	{
 		MeshCache.Add(Key, Mesh);
+		if (FLevelKeys* Level = LoadingLevelKeys())
+		{
+			Level->Meshes.Add(Key);
+		}
 	}
 	return Mesh;
 }
@@ -627,6 +663,48 @@ void UNoolithAssetSubsystem::ClearCache()
 	BaseMaterials.Empty();
 	BumpOfTexture.Empty();
 	TextureIndexDir.Reset();
+	LevelKeys.Reset();
+	CacheDir.Reset();
+}
+
+void UNoolithAssetSubsystem::BeginLevelLoads(const FString& LevelName)
+{
+	LoadingLevel = LevelName.ToLower();
+}
+
+void UNoolithAssetSubsystem::EndLevelLoads()
+{
+	LoadingLevel.Reset();
+}
+
+void UNoolithAssetSubsystem::ReleaseLevel(const FString& LevelName)
+{
+	FLevelKeys Keys;
+	if (!LevelKeys.RemoveAndCopyValue(LevelName.ToLower(), Keys))
+	{
+		return;
+	}
+	// Only the caches let go: whatever still uses one of these objects keeps it alive, and the
+	// garbage collector frees the rest.
+	for (const FString& Key : Keys.Textures)
+	{
+		TextureCache.Remove(Key);
+	}
+	for (const FString& Key : Keys.Meshes)
+	{
+		MeshCache.Remove(Key);
+	}
+	for (const FString& Key : Keys.Materials)
+	{
+		TObjectPtr<UMaterialInterface> Material;
+		if (MaterialCache.RemoveAndCopyValue(Key, Material))
+		{
+			if (UMaterialInstanceDynamic* Instance = Cast<UMaterialInstanceDynamic>(Material))
+			{
+				GroundMaterials.Remove(Instance);
+			}
+		}
+	}
 }
 
 // ---- Console commands ---------------------------------------------------------------------------
@@ -805,39 +883,46 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		}
 
 		// Converted data missing or made by an older converter: convert the game again first (in the
-		// background, progress on screen), then load the level.
+		// background, progress on screen), then load the level. Tried once per game and session: if
+		// the conversion fails or finds no install, the level loads from the data there is.
 		const FString GameDir = FPaths::Combine(FPaths::GetPath(Assets->GetGameDataDir()), Game);
-		if (NoolithGetDataState(GameDir) != ENoolithDataState::Current)
+		const ENoolithDataState DataState = NoolithGetDataState(GameDir);
+		static TSet<FString> ConvertTried;
+		if (DataState != ENoolithDataState::Current && !ConvertTried.Contains(Game))
 		{
 			if (!NoolithIsConverting())
 			{
-				GEngine->Exec(World, *(TEXT("noolith.Convert ") + Game));
+				ConvertTried.Add(Game);
+				// Outdated data: only the steps whose output changed since (or that didn't finish).
+				const FString OutdatedSteps = DataState == ENoolithDataState::Outdated ? NoolithGetOutdatedSteps(GameDir) : FString();
+				GEngine->Exec(World, *(TEXT("noolith.Convert ") + Game + (OutdatedSteps.IsEmpty() ? FString() : TEXT(" steps=") + OutdatedSteps)));
 			}
-			if (!NoolithIsConverting())
+			if (NoolithIsConverting()) // ours, or another one to wait for first
 			{
-				UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s couldn't be converted (noolith.DetectGames lists the installed games)."), *Game);
+				const TWeakObjectPtr<UWorld> WeakWorld(World);
+				const FString Command = FString::Printf(TEXT("noolith.LoadLevel %s %s"), *Game, *LevelName);
+				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Command, GameDir, Game](float) -> bool
+				{
+					if (NoolithIsConverting())
+					{
+						return true; // keep waiting
+					}
+					if (UWorld* Played = WeakWorld.Get())
+					{
+						if (UNoolithAssetSubsystem* Subsystem = UNoolithAssetSubsystem::Get(Played))
+						{
+							Subsystem->ClearCache(); // textures and meshes may have changed
+						}
+						if (ConvertTried.Contains(Game) && NoolithGetDataState(GameDir) == ENoolithDataState::Outdated)
+						{
+							UE_LOG(LogNoolith, Display, TEXT("Noolith: %s couldn't be converted again; loading the data an older version converted."), *Game);
+						}
+						GEngine->Exec(Played, *Command);
+					}
+					return false;
+				}), 0.5f);
 				return;
 			}
-			const TWeakObjectPtr<UWorld> WeakWorld(World);
-			const FString Command = FString::Printf(TEXT("noolith.LoadLevel %s %s"), *Game, *LevelName);
-			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Command, GameDir](float) -> bool
-			{
-				if (NoolithIsConverting())
-				{
-					return true; // keep waiting
-				}
-				UWorld* Played = WeakWorld.Get();
-				if (Played && NoolithGetDataState(GameDir) == ENoolithDataState::Current)
-				{
-					if (UNoolithAssetSubsystem* Subsystem = UNoolithAssetSubsystem::Get(Played))
-					{
-						Subsystem->ClearCache(); // textures and meshes changed
-					}
-					GEngine->Exec(Played, *Command);
-				}
-				return false;
-			}), 0.5f);
-			return;
 		}
 
 		// Converted data from before a step existed or changed: animation sets without their
@@ -871,7 +956,8 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 			{
 				Steps.Add(TEXT("physics"));
 			}
-			if (Steps.Num() > 0 && !RefreshTried.Contains(Game) && !NoolithIsConverting())
+			// (Not for data that couldn't be converted again above: that conversion would fail the same way.)
+			if (Steps.Num() > 0 && DataState == ENoolithDataState::Current && !RefreshTried.Contains(Game) && !NoolithIsConverting())
 			{
 				RefreshTried.Add(Game);
 				GEngine->Exec(World, *(TEXT("noolith.Convert ") + Game + TEXT(" steps=") + FString::Join(Steps, TEXT(","))));
@@ -905,7 +991,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		}
 
 #if WITH_EDITOR
-		// In the editor, levels are drawn from Nanite assets (noolith.LevelNanite): import what's
+		// In the editor with noolith.LevelNanite 1, levels are drawn from Nanite assets: import what's
 		// missing or out of date first (in the background, progress on screen), then load. Tried
 		// once per level and session, so a failing import still lets the level load (runtime meshes).
 		IConsoleVariable* NaniteVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LevelNanite"));
@@ -949,14 +1035,18 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		{
 			Player->WaitForLevel();
 		}
+		if (UNoolithScriptSubsystem* Scripts = UNoolithScriptSubsystem::Get(World))
+		{
+			Scripts->LevelUnloading();
+		}
 		for (TActorIterator<ANoolithLevelActor> It(World); It; ++It)
 		{
 			It->Destroy();
 		}
 		if (Game != CurrentGame && GameVar)
 		{
-			GameVar->Set(*Game, ECVF_SetByConsole);
-			Assets->ClearCache(); // textures and materials of the previous game
+			// (The caches follow the game by themselves: see SyncCacheWithGame.)
+			GameVar->Set(*Game, FNoolithSettings::SetBy);
 		}
 
 		ANoolithLevelActor* Level = World->SpawnActor<ANoolithLevelActor>();

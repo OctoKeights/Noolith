@@ -2,6 +2,9 @@
 
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
+
+#include "NoolithData/Weather.h"
+
 #include "NoolithEnvironment.generated.h"
 
 class ADirectionalLight;
@@ -9,32 +12,6 @@ class ASkyLight;
 class AExponentialHeightFog;
 class APostProcessVolume;
 class UMaterialInstanceDynamic;
-
-/** One hour of an X-Ray weather (a "[hh:mm:ss]" section of configs/environment/weathers/<name>.ltx). */
-struct FNoolithWeatherKey
-{
-	float Time = 0.0f;          // seconds since midnight
-	FLinearColor SunColor = FLinearColor::Black;
-	FLinearColor HemiColor = FLinearColor::Black;
-	FLinearColor SkyColor = FLinearColor::Black;
-	FLinearColor FogColor = FLinearColor::Black;
-	float FogDensity = 0.0f;
-	float FogDistance = 1000.0f; // metres
-	float RainDensity = 0.0f;
-	float SunAzimuth = 0.0f;     // degrees, added to the dynamic sun's azimuth
-	bool bHasSunDir = false;     // fixed sun direction (Shadow of Chernobyl / Clear Sky "sun_dir")
-	FVector SunDir = FVector::DownVector; // Unreal space
-	FString SkyTexture;          // cube map, e.g. "sky\sky_14_cube"
-	FString Ambient;             // ambient sound set: "ambient" (Call of Pripyat) / "env_ambient" (older games)
-	float SkyRotation = 0.0f;    // radians
-	FLinearColor CloudsColor = FLinearColor(0, 0, 0, 0); // rgb (x0.5 x multiplier, as X-Ray loads it), a = cover
-	FString CloudsTexture;       // e.g. "sky\sky_oblaka"
-
-	// Filled by Evaluate: X-Ray blends the sky cube maps of the two keys around the time.
-	FString SkyTextureB;
-	float SkyBlend = 0.0f;
-	FString CloudsTextureB;
-};
 
 /** One of X-Ray's ambient sound channels (CEnvAmbient::SSndChannel): random sounds around the listener. */
 struct FNoolithAmbientChannel
@@ -47,7 +24,9 @@ struct FNoolithAmbientChannel
 /**
  * The games' day/night cycle, driving Unreal's sun, sky light and fog.
  *
- * Ported from X-Ray's CEnvironment (xrEngine/Environment*.cpp):
+ * X-Ray's CEnvironment (xrEngine/Environment*.cpp), whose reading and maths are in the NoolithData
+ * library (NoolithData/Weather.h: noolith::WeatherConfigs, noolith::WeatherCycle); this subsystem
+ * runs the clock, converts X-Ray's values to Unreal's units and space and sends them to Unreal:
  *  - game time runs at alife.ltx time_factor (10 in Call of Pripyat: a day lasts 2.4 hours),
  *    starting at alife.ltx start_time;
  *  - the weather's hourly keys are blended linearly between the two around the current time;
@@ -70,7 +49,7 @@ struct FNoolithAmbientChannel
  * tinted with clouds_color, fading towards the horizon) is drawn by the sky material too.
  *
  * Weather changes blend over to the new weather instead of switching at once (as X-Ray does: the
- * current state is mixed into the new weather's next hour). In Call of Pripyat the weather also
+ * hour being blended to is kept, and from there the new weather's next hour is blended to). In Call of Pripyat the weather also
  * changes by itself, every game hour, by the chances in environment/dynamic_weather_graphs.ltx
  * (clear, cloudy, rain, thunder), like its weather manager; noolith.DynamicWeather 0 keeps it.
  *
@@ -126,26 +105,46 @@ public:
 	FString Describe() const;
 
 private:
+	/** The weather at a moment (noolith::WeatherMix) in Unreal's units and space. */
+	struct FUnrealWeather
+	{
+		FLinearColor SunColor = FLinearColor::Black;
+		FVector SunDirection = FVector::DownVector; // the way the sunlight goes
+		FLinearColor HemiColor = FLinearColor::Black;
+		FLinearColor SkyColor = FLinearColor::Black;
+		FLinearColor FogColor = FLinearColor::Black;
+		float FogNear = 0.0f; // cm: X-Ray's fog starts here
+		float FogFar = 0.0f;  // and is full here
+		float SkyRotation = 0.0f; // radians
+		FLinearColor CloudsColor = FLinearColor(0, 0, 0, 0); // rgb, a = cover
+		// The two hours' sky cube maps and cloud textures, blended by SkyBlend.
+		FString SkyTexture;
+		FString SkyTextureB;
+		FString CloudsTexture;
+		FString CloudsTextureB;
+		float SkyBlend = 0.0f;
+		FString Ambient; // ambient sound set
+	};
+	/** The one X-Ray -> Unreal conversion of the weather. */
+	static FUnrealWeather ToUnreal(const noolith::WeatherMix& Mix);
+
 	void LoadGameSettings();
 	void FindOrSpawnActors();
 	void Apply();
-	void ApplySky(const FNoolithWeatherKey& Key);
-	FNoolithWeatherKey Evaluate(float Time) const;
+	void ApplySky(const FUnrealWeather& K);
 	bool ChangeWeather(const FString& Name, bool bSmooth);
 	void UpdateDynamicWeather(float PreviousTime);
+	/** The selected game's weather configs, read once per game (nullptr without a converted game). */
+	const noolith::WeatherConfigs* GetConfigs() const;
 
-	/** Mixing the weather we came from into the new one (game seconds). */
-	FNoolithWeatherKey TransitionFrom;
-	float TransitionTotal = 0.0f;
-	float TransitionLeft = 0.0f;
-	FNoolithWeatherKey LastApplied;
-	bool bHasLastApplied = false;
+	/** X-Ray's weather state (noolith::WeatherCycle): the weather and the two hours being blended. */
+	noolith::WeatherCycle Cycle;
+	mutable TSharedPtr<const noolith::WeatherConfigs> Configs;
+	mutable FString ConfigsDir;
 
 	/** Call of Pripyat dynamic weather: weather name -> chance. */
-	TArray<TPair<FString, float>> WeatherGraph;
+	noolith::WeatherChances WeatherGraph;
 
-
-	TArray<FNoolithWeatherKey> Keys;
 	FString LoadedGame;
 	FString WeatherName;
 	float TimeOfDay = 9.0f * 3600.0f;
@@ -163,4 +162,23 @@ private:
 	TSet<FString> MissingSkies;
 	FString CurrentAmbient;
 	bool bBegun = false;
+
+	/**
+	 * What was last sent to the lights, fog and sky material: the clock moves them a little every
+	 * frame, and a frame only sends what has changed noticeably (a moved sun throws away its cached
+	 * shadows; a changed fog rebuilds its render state).
+	 */
+	struct FPushed
+	{
+		float SunIntensity = -1.0f;
+		float SkyIntensity = -1.0f;
+		TWeakObjectPtr<UObject> FogComponent; // the fog the values below went to
+		float FogStart = -1.0f;
+		float FogDensity = -1.0f;
+		FLinearColor FogColor = FLinearColor(-1.0f, -1.0f, -1.0f, -1.0f);
+		TMap<FName, float> Scalars;
+		TMap<FName, FLinearColor> Vectors;
+		TMap<FName, TWeakObjectPtr<UObject>> Textures;
+	};
+	FPushed Pushed;
 };

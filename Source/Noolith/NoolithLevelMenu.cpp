@@ -170,7 +170,7 @@ TArray<TPair<FString, FString>> FNoolithLevelMenu::ListLevels(const UObject* Wor
 	}
 	if (OutUnconverted)
 	{
-		for (const FString& Installed : NoolithDetectGameNames())
+		for (const FString& Installed : InstalledGames())
 		{
 			if (!Games.ContainsByPredicate([&Installed](const FString& G) { return G.Equals(Installed, ESearchCase::IgnoreCase); }))
 			{
@@ -179,6 +179,23 @@ TArray<TPair<FString, FString>> FNoolithLevelMenu::ListLevels(const UObject* Wor
 		}
 	}
 	return Result;
+}
+
+TArray<FString> FNoolithLevelMenu::InstalledGames(bool bRescan)
+{
+	// Game thread only (menus).
+	static TArray<FString> Names;
+	static bool bScanned = false;
+	static bool bConversionSeen = false; // a conversion was running at an earlier call
+	const bool bConverting = NoolithIsConverting();
+	if (bRescan || !bScanned || (bConversionSeen && !bConverting))
+	{
+		Names = NoolithDetectGameNames();
+		bScanned = true;
+		bConversionSeen = false;
+	}
+	bConversionSeen |= bConverting;
+	return Names;
 }
 
 void FNoolithLevelMenu::OpenMainMenu(const UObject* WorldContext)

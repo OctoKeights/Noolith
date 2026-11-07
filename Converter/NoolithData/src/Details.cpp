@@ -83,7 +83,8 @@ void DetailData::Load(const Bytes& data)
     m_sizeZ = header.U32();
 
     ByteReader objects = root.RequireChunk(1, "details objects");
-    for (std::uint32_t i = 0; i < objectCount; ++i)
+    // Slots name objects with 6 bits, 0x3F meaning none, so only the first 63 can be used.
+    for (std::uint32_t i = 0; i < std::min<std::uint32_t>(objectCount, kEmpty); ++i)
     {
         auto c = objects.Chunk(i);
         if (!c)
@@ -99,6 +100,7 @@ void DetailData::Load(const Bytes& data)
         o.maxScale = c->F32();
         const std::uint32_t nv = c->U32();
         const std::uint32_t ni = c->U32();
+        c->NeedItems(nv, 20); // fvfVertexIn
         o.vertices.resize(nv);
         for (auto& v : o.vertices)
         {
@@ -107,8 +109,7 @@ void DetailData::Load(const Bytes& data)
             const Vec3 u = ToUnreal(p[0], p[1], p[2]);
             v = {u.x, u.y, u.z, p[3], p[4]};
         }
-        o.indices.resize(ni);
-        c->Read(o.indices.data(), ni * 2);
+        o.indices = c->Array<std::uint16_t>(ni);
         for (std::uint16_t& idx : o.indices)
             if (idx >= nv)
                 idx = 0;
@@ -117,8 +118,9 @@ void DetailData::Load(const Bytes& data)
 
     ByteReader slots = root.RequireChunk(2, "details slots");
     const std::size_t count = static_cast<std::size_t>(m_sizeX) * m_sizeZ;
-    if (slots.Size() < count * 16)
-        throw std::runtime_error("level.details: slot data too short");
+    if (m_sizeX != 0 && count / m_sizeX != m_sizeZ)
+        throw std::runtime_error("level.details: bad slot grid");
+    slots.NeedItems(count, 16); // DetailSlot
     m_slots.resize(count);
     for (Slot& s : m_slots)
     {

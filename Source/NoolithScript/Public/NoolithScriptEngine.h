@@ -15,6 +15,16 @@ class GameObject;
 /** A level object as the scripts see it (game_object); made by FNoolithScriptEngine::SpawnObject. */
 using FNoolithScriptObject = noolith::script::GameObject;
 
+/** The player's view, for device() (Unreal space). */
+struct FNoolithScriptView
+{
+	FVector Position = FVector::ZeroVector;
+	FRotator Rotation = FRotator::ZeroRotator;
+	/** Horizontal, in degrees, as Unreal's cameras have it (device().fov is X-Ray's vertical one). */
+	float Fov = 90.0f;
+	FIntPoint ViewportSize = FIntPoint(1920, 1080);
+};
+
 /**
  * The game's scripts running as in X-Ray (Private/Core: the port of OpenXRay's xrScriptEngine and
  * of the engine's script exports, on LuaJIT and luabind):
@@ -74,12 +84,20 @@ public:
 	void SetLevelName(const FString& Level);
 
 	/**
+	 * A frame of the game: its clock (time_global(), device().time_delta and the binders' update)
+	 * moves on by DeltaSeconds, the world's DeltaTime (dilated; no frames while it's paused).
+	 */
+	void Advance(float DeltaSeconds);
+
+	/**
 	 * A level object comes in: bound to its section's script_binding (CScriptBinder), its binder's
-	 * reload, reinit and net_spawn run. Position and direction in Unreal space (cm).
+	 * reload, reinit and net_spawn run. Position and direction in Unreal space (cm). Null if the id
+	 * is taken, or if the script refused to spawn it (it's destroyed then, as in X-Ray).
 	 */
 	FNoolithScriptObject* SpawnObject(uint16 Id, const FString& Name, const FString& Section, const FVector& Position, const FVector& Direction);
-	/** A frame of the object: its binder's update. */
-	void UpdateObject(FNoolithScriptObject* Object, float DeltaSeconds, const FVector& Position, const FVector& Direction);
+	/** A frame of the object: its binder's update, by the time of the last Advance. */
+	void UpdateObject(FNoolithScriptObject* Object, const FVector& Position, const FVector& Direction);
+	/** The object goes (its binder's net_destroy first); the pointer is gone after this. */
 	void DestroyObject(FNoolithScriptObject* Object);
 	/** The object's script is running (it has one, and no error stopped it). */
 	bool IsObjectRunning(const FNoolithScriptObject* Object) const;
@@ -88,8 +106,8 @@ public:
 	TFunction<void(const FString&)> PrintHandler;
 	/** The game's time of day (seconds since midnight) for game.get_game_time(); 9:00 when unset. */
 	TFunction<float()> TimeOfDay;
-	/** The camera for device() (Unreal space); none when unset. */
-	TFunction<bool(FVector& Position, FVector& Direction, float& Fov)> Camera;
+	/** The player's view for device(); none when unset. */
+	TFunction<bool(FNoolithScriptView& View)> Camera;
 
 	/** Unreal space (cm) <-> X-Ray space (metres: x right, y up, z forward). */
 	static void ToXray(const FVector& V, float Out[3], float Scale = 0.01f);

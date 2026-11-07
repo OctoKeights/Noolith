@@ -8,6 +8,7 @@
 #include "ScriptCore.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <map>
 
@@ -190,7 +191,10 @@ private:
     std::map<std::string, bool> bools;
 };
 
-// The file system (CLocatorAPI): the game's path aliases over the converted data folder.
+// The file system (CLocatorAPI): the game's path aliases over the converted data folder. The
+// converter keeps the game's folders: sounds (.ogg) and anims (.anm, .ppe) are copied as they are,
+// textures (.dds) become .ntex files and models (.ogf) .nmesh, their motions (.omf) .nanim, next
+// to where they were. A file asked for by its game name is found by the name it has now.
 struct FsFile
 {
     luabind::string name;
@@ -234,6 +238,20 @@ public:
         std::replace(f.begin(), f.end(), '\\', '/');
         return root + f;
     }
+    // The name the converter gave a file of the game (".../textures/act/act_body.dds" -> ".../textures/act/act_body.ntex").
+    static std::string Converted(const std::string& path)
+    {
+        static const char* const renamed[][2] = {{".dds", ".ntex"}, {".ogf", ".nmesh"}, {".omf", ".nanim"}};
+        const size_t dot = path.find_last_of('.');
+        if (dot == std::string::npos || path.find('/', dot) != std::string::npos)
+            return path;
+        std::string extension = path.substr(dot);
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        for (const auto& r : renamed)
+            if (extension == r[0])
+                return path.substr(0, dot) + r[1];
+        return path;
+    }
 
     // exist(alias, file): the file's description, or nil
     FsFile* exist(const char* alias, const char* file)
@@ -244,27 +262,34 @@ public:
             engine.ReportMissing(std::string("FS path alias ") + (alias ? alias : "?"));
             return nullptr;
         }
-        if (!engine.GetHost().FileExists(Join(root, file)))
-            return nullptr;
-        files.push_back(std::make_unique<FsFile>());
-        files.back()->name = file ? file : "";
-        return files.back().get();
+        return Find(Join(root, file), file);
     }
     FsFile* exist(const char* path)
     {
         std::string p = path ? path : "";
         std::replace(p.begin(), p.end(), '\\', '/');
-        if (!engine.GetHost().FileExists(p))
-            return nullptr;
-        files.push_back(std::make_unique<FsFile>());
-        files.back()->name = path;
-        return files.back().get();
+        return Find(p, path);
     }
     luabind::string update_path(const char* alias, const char* file) const { return Join(Root(alias), file).c_str(); }
 
 private:
+    // A file found is described once (CLocatorAPI keeps one description per file); one that isn't
+    // there is looked for again next time.
+    FsFile* Find(const std::string& path, const char* name)
+    {
+        const std::string converted = Converted(path);
+        auto it = files.find(converted);
+        if (it != files.end())
+            return &it->second;
+        if (!engine.GetHost().FileExists(converted))
+            return nullptr;
+        FsFile& file = files[converted];
+        file.name = name ? name : "";
+        return &file;
+    }
+
     Engine& engine;
-    std::vector<std::unique_ptr<FsFile>> files;
+    std::map<std::string, FsFile> files; // by path (the converted name)
 };
 
 xrTime GameTime(lua_State* L)
@@ -277,6 +302,11 @@ xrTime GameTime(lua_State* L)
 uint64_t XrayGenerateTime(uint32_t y, uint32_t mo, uint32_t d, uint32_t h, uint32_t mi, uint32_t s, uint32_t ms)
 {
     return GenerateTime(y, mo, d, h, mi, s, ms);
+}
+
+void XraySplitTime(uint64_t time, uint32_t& y, uint32_t& mo, uint32_t& d, uint32_t& h, uint32_t& mi, uint32_t& s, uint32_t& ms)
+{
+    SplitTime(time, y, mo, d, h, mi, s, ms);
 }
 
 void ExportGame(Engine& engine)

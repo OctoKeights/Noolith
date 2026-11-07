@@ -138,6 +138,23 @@ namespace NoolithMaterialBuilder
 		return E;
 	}
 
+	/**
+	 * Empties an existing material's graph so it can be rebuilt from scratch: its nodes, and what
+	 * its outputs (Normal, Pixel Depth Offset, ...) are connected to. Deleting the nodes alone leaves
+	 * an output that the new graph doesn't use still holding its old node, which then fails to compile.
+	 */
+	static void ClearGraph(UMaterial* Material)
+	{
+		UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+		for (int32 Property = 0; Property < MP_MAX; ++Property)
+		{
+			if (FExpressionInput* Input = Material->GetExpressionInputForProperty(static_cast<EMaterialProperty>(Property)))
+			{
+				Input->Expression = nullptr;
+			}
+		}
+	}
+
 	static void CreateBaseMaterial(const FString& Name, EBlendMode Blend, UTexture2D* DefaultColor, UTexture2D* DefaultMask)
 	{
 		bool bCreated = false;
@@ -145,8 +162,7 @@ namespace NoolithMaterialBuilder
 		Material->PreEditChange(nullptr);
 		if (!bCreated)
 		{
-			// Rebuild the graph from scratch.
-			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+			ClearGraph(Material);
 		}
 
 		Material->BlendMode = Blend;
@@ -277,7 +293,7 @@ namespace NoolithMaterialBuilder
 		Material->PreEditChange(nullptr);
 		if (!bOutCreated)
 		{
-			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+			ClearGraph(Material);
 		}
 		return Material;
 	}
@@ -360,7 +376,7 @@ namespace NoolithMaterialBuilder
 		Material->PreEditChange(nullptr);
 		if (!bCreated)
 		{
-			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+			ClearGraph(Material);
 		}
 		Material->SetShadingModel(MSM_Unlit);
 		Material->TwoSided = true; // seen from inside the dome
@@ -482,7 +498,7 @@ namespace NoolithMaterialBuilder
 		Material->PreEditChange(nullptr);
 		if (!bCreated)
 		{
-			UMaterialEditingLibrary::DeleteAllMaterialExpressions(Material);
+			ClearGraph(Material);
 		}
 		Material->BlendMode = BLEND_Opaque;
 		Material->bUsedWithStaticLighting = true;

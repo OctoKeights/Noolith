@@ -61,11 +61,13 @@ Rgba Decode(const TextureImage& image)
     Rgba img;
     img.width = image.width;
     img.height = image.height;
+    // Checked before allocating: the size comes from the file for a decoded .ntex.
+    const std::uint64_t available = image.mips.empty() ? 0 : image.mips[0].dataSize;
+    if (image.width == 0 || image.height == 0 || available > image.data.size() ||
+        available < MipDataSize(image.format, image.width, image.height))
+        throw std::runtime_error("enhance: truncated mip 0");
     img.px.assign(static_cast<std::size_t>(img.width) * img.height * 4, 1.0f);
     const std::uint8_t* src = image.data.data();
-    const std::size_t available = image.mips.empty() ? 0 : static_cast<std::size_t>(image.mips[0].dataSize);
-    if (available > image.data.size() || available < MipDataSize(image.format, image.width, image.height))
-        throw std::runtime_error("enhance: truncated mip 0");
 
     if (IsBlock(image.format))
     {

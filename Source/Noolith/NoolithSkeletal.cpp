@@ -64,8 +64,12 @@ USkeletalMesh* FNoolithSkeletalMeshBuilder::Build(const FNoolithMeshData& Mesh, 
 		return nullptr;
 	}
 
-	USkeletalMesh* Skeletal = NewObject<USkeletalMesh>(Outer, FName(*(TEXT("SK_") + DebugName)), RF_Transient);
-	USkeleton* Skeleton = NewObject<USkeleton>(Outer, FName(*(TEXT("SKEL_") + DebugName)), RF_Transient);
+	// Unique names: two models can share a base name (or the same one comes back after the cache was
+	// cleared), and NewObject with a taken name would rebuild the old object in place while it's in use.
+	USkeletalMesh* Skeletal = NewObject<USkeletalMesh>(Outer,
+		MakeUniqueObjectName(Outer, USkeletalMesh::StaticClass(), FName(*(TEXT("SK_") + DebugName))), RF_Transient);
+	USkeleton* Skeleton = NewObject<USkeleton>(Outer,
+		MakeUniqueObjectName(Outer, USkeleton::StaticClass(), FName(*(TEXT("SKEL_") + DebugName))), RF_Transient);
 	{
 		FReferenceSkeletonModifier Modifier(Skeletal->GetRefSkeleton(), Skeleton);
 		TSet<FName> Used;
@@ -394,17 +398,6 @@ FTransform FNoolithAnimSet::Sample(int32 MotionIndexIn, int32 Track, float Time)
 
 // ---- Anim instance ------------------------------------------------------------------------------
 
-void FNoolithAnimInstanceProxy::PreUpdate(UAnimInstance* InAnimInstance, float DeltaSeconds)
-{
-	FAnimInstanceProxy::PreUpdate(InAnimInstance, DeltaSeconds);
-	if (const UNoolithAnimInstance* Instance = Cast<UNoolithAnimInstance>(InAnimInstance))
-	{
-		Blends = Instance->Blends;
-		BoneParts = Instance->BoneParts;
-		bRootIdentity = Instance->RootBlendId != 0;
-	}
-}
-
 bool FNoolithAnimInstanceProxy::Evaluate(FPoseContext& Output)
 {
 	Output.ResetToRefPose();
@@ -548,14 +541,16 @@ void UNoolithAnimInstance::SetAnimSets(const TArray<TSharedPtr<const FNoolithAni
 int32 UNoolithAnimInstance::PlayOnPart(const TSharedPtr<const FNoolithAnimSet>& Set, int32 Motion, int32 Part)
 {
 	const FNoolithMotion& Def = Set->Motions[Motion];
-	// Already the newest on this partition: carry on (asked for again, a cycle keeps playing).
+	// Already the newest on this partition and looping: carry on (asked for again, a cycle keeps
+	// playing). A stop-at-end motion starts again, as LL_PlayCycle always makes a new blend.
 	for (int32 I = Blends.Num() - 1; I >= 0; --I)
 	{
 		if (!Blends[I].IsFx() && Blends[I].Part == Part)
 		{
-			if (Blends[I].Set == Set && Blends[I].Motion == Motion && Blends[I].State != FNoolithBlend::Falloff)
+			const FNoolithBlend& Newest = Blends[I];
+			if (Newest.Set == Set && Newest.Motion == Motion && Newest.State != FNoolithBlend::Falloff && !Newest.bStopAtEnd && !Newest.bAtEnd)
 			{
-				return Blends[I].Id;
+				return Newest.Id;
 			}
 			break;
 		}
@@ -661,8 +656,10 @@ void UNoolithAnimInstance::PlayFx(const TSharedPtr<const FNoolithAnimSet>& Set, 
 
 bool UNoolithAnimInstance::Play(const FString& MotionName)
 {
-	for (const TSharedPtr<const FNoolithAnimSet>& Set : Sets)
+	// ID_Cycle_Safe / ID_FX_Safe: the last set that has the name wins (later references override).
+	for (int32 S = Sets.Num() - 1; S >= 0; --S)
 	{
+		const TSharedPtr<const FNoolithAnimSet>& Set = Sets[S];
 		const int32 Motion = Set.IsValid() ? Set->Find(MotionName) : INDEX_NONE;
 		if (Motion == INDEX_NONE)
 		{
@@ -694,11 +691,42 @@ bool UNoolithAnimInstance::Play(const FString& MotionName)
 			{
 				RootBlendId = Id;
 				RootStart = Owner->GetActorTransform();
+				// The object keeps moving while nobody looks at it: the pose ticks off screen too.
+				if (USkeletalMeshComponent* Component = GetSkelMeshComponent(); Component && !bTickOptionSaved)
+				{
+					SavedTickOption = static_cast<uint8>(Component->VisibilityBasedAnimTickOption);
+					bTickOptionSaved = true;
+					Component->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPose;
+				}
 			}
 		}
 		return true;
 	}
 	return false;
+}
+
+void UNoolithAnimInstance::EndRootMotion()
+{
+	RootBlendId = 0;
+	if (bTickOptionSaved)
+	{
+		if (USkeletalMeshComponent* Component = GetSkelMeshComponent())
+		{
+			Component->VisibilityBasedAnimTickOption = static_cast<EVisibilityBasedAnimTickOption>(SavedTickOption);
+		}
+		bTickOptionSaved = false;
+	}
+}
+
+void UNoolithAnimInstance::SyncProxy()
+{
+	// The pose reads the blends as they are after this frame's update (the proxy's own PreUpdate
+	// runs before NativeUpdateAnimation, which would leave it a frame behind). Game thread, outside
+	// the worker's evaluation, as UAnimSingleNodeInstance writes its proxy.
+	FNoolithAnimInstanceProxy& Proxy = GetProxyOnGameThread<FNoolithAnimInstanceProxy>();
+	Proxy.Blends = Blends;
+	Proxy.BoneParts = BoneParts;
+	Proxy.bRootIdentity = RootBlendId != 0;
 }
 
 FString UNoolithAnimInstance::GetMotionName(int32 Part) const
@@ -762,6 +790,7 @@ void UNoolithAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		}
 	}
 	UpdateRootMotion();
+	SyncProxy();
 }
 
 void UNoolithAnimInstance::UpdateRootMotion()
@@ -775,7 +804,7 @@ void UNoolithAnimInstance::UpdateRootMotion()
 	const int32 Track = Control && Control->Tracks.IsValid() && Control->Tracks->IsValidIndex(0) ? (*Control->Tracks)[0] : INDEX_NONE;
 	if (!Control || !Owner || Track == INDEX_NONE)
 	{
-		RootBlendId = 0; // the motion is gone (BlendDestroy): the object stays where it got to
+		EndRootMotion(); // the motion is gone (BlendDestroy): the object stays where it got to
 		return;
 	}
 	// animation_movement_controller::OnFrame: object = where it started x the root bone's pose.
@@ -884,15 +913,43 @@ TArray<TSharedPtr<const FNoolithAnimSet>> UNoolithSkeletalSubsystem::LoadAnimSet
 	{
 		return Sets;
 	}
-	if (TSharedPtr<const FNoolithAnimSet> Own = LoadSet(ModelKey(Model)))
-	{
-		Sets.Add(Own);
-	}
+	// CKinematicsAnimated::Load: the referenced sets (OGF_S_MOTION_REFS) if there are any, else the
+	// model's own motions; never both.
 	TArray<FString> Refs;
 	Info->MotionRefs.ParseIntoArray(Refs, TEXT(","), true);
+	if (Refs.Num() == 0)
+	{
+		if (TSharedPtr<const FNoolithAnimSet> Own = LoadSet(ModelKey(Model)))
+		{
+			Sets.Add(Own);
+		}
+		return Sets;
+	}
 	for (const FString& Ref : Refs)
 	{
-		if (TSharedPtr<const FNoolithAnimSet> Set = LoadSet(ModelKey(Ref)))
+		const FString Key = ModelKey(Ref);
+		if (Key.Contains(TEXT("*")))
+		{
+			// "actors\\stalker_hero\\*.omf": every set the folder has, in name order (FS_FileSet).
+			TArray<FString> Matches;
+			for (const FString& SetKey : AnimSetKeys)
+			{
+				if (SetKey.MatchesWildcard(Key))
+				{
+					Matches.Add(SetKey);
+				}
+			}
+			Matches.Sort();
+			for (const FString& Match : Matches)
+			{
+				if (TSharedPtr<const FNoolithAnimSet> Set = LoadSet(Match))
+				{
+					Sets.Add(Set);
+				}
+			}
+			continue;
+		}
+		if (TSharedPtr<const FNoolithAnimSet> Set = LoadSet(Key))
 		{
 			Sets.Add(Set);
 		}
@@ -970,45 +1027,37 @@ FString ANoolithAnimatedModel::PickIdle(const TArray<TSharedPtr<const FNoolithAn
 	{
 		return (M.Flags & FNoolithMotion::Fx) == 0 && (M.PartOrBone == Part || M.PartOrBone == 0xFFFF);
 	};
+	// The sets last first, as Play finds motions (later references override earlier ones).
 	for (const TCHAR* Name : Idles)
 	{
-		for (const TSharedPtr<const FNoolithAnimSet>& Set : Sets)
+		for (int32 S = Sets.Num() - 1; S >= 0; --S)
 		{
-			const int32 M = Set.IsValid() ? Set->Find(Name) : INDEX_NONE;
-			if (M != INDEX_NONE && OnPart(Set->Motions[M]))
+			const int32 M = Sets[S].IsValid() ? Sets[S]->Find(Name) : INDEX_NONE;
+			if (M != INDEX_NONE)
 			{
-				return Set->Motions[M].Name;
+				if (OnPart(Sets[S]->Motions[M]))
+				{
+					return Sets[S]->Motions[M].Name;
+				}
+				break; // the one Play would pick is on another partition
 			}
 		}
 	}
-	for (const bool bMarked : {true, false})
+	for (const int32 Pass : {0, 1, 2}) // marked idle, named idle, anything on the partition
 	{
-		for (const TSharedPtr<const FNoolithAnimSet>& Set : Sets)
+		for (int32 S = Sets.Num() - 1; S >= 0; --S)
 		{
-			if (!Set.IsValid())
+			if (!Sets[S].IsValid())
 			{
 				continue;
 			}
-			for (const FNoolithMotion& M : Set->Motions)
+			for (const FNoolithMotion& M : Sets[S]->Motions)
 			{
-				if (OnPart(M) && (bMarked ? (M.Flags & FNoolithMotion::Idle) != 0 : M.Name.Contains(TEXT("idle"))))
+				const bool bMatch = Pass == 0 ? (M.Flags & FNoolithMotion::Idle) != 0 : Pass == 1 ? M.Name.Contains(TEXT("idle")) : true;
+				if (bMatch && OnPart(M))
 				{
 					return M.Name;
 				}
-			}
-		}
-	}
-	for (const TSharedPtr<const FNoolithAnimSet>& Set : Sets)
-	{
-		if (!Set.IsValid())
-		{
-			continue;
-		}
-		for (const FNoolithMotion& M : Set->Motions)
-		{
-			if (OnPart(M))
-			{
-				return M.Name;
 			}
 		}
 	}
@@ -1022,11 +1071,13 @@ void ANoolithAnimatedModel::PlayIdle()
 	{
 		return;
 	}
+	TArray<FString> Started; // an idle on every partition is started once, not once per partition
 	for (int32 Part = 0; Part < Instance->NumParts(); ++Part)
 	{
 		const FString Idle = PickIdle(Instance->GetAnimSets(), Part);
-		if (!Idle.IsEmpty())
+		if (!Idle.IsEmpty() && !Started.Contains(Idle))
 		{
+			Started.Add(Idle);
 			Instance->Play(Idle);
 		}
 	}

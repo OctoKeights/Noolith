@@ -2,7 +2,12 @@
 // Set the environment variable NOOLITH_TEST_GAME to a game folder to also read and CRC-check
 // every file in that install.
 
+#include "NoolithData/Chunks.h"
 #include "NoolithData/Compression.h"
+#include "NoolithData/Conversion.h"
+#include "NoolithData/FileIo.h"
+#include "NoolithData/Json.h"
+#include "NoolithData/Parallel.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Text.h"
@@ -13,10 +18,17 @@
 
 #include <cmath>
 #include "NoolithData/VirtualFileSystem.h"
+#include "NoolithData/Ini.h"
+#include "NoolithData/Weather.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
+#include <map>
+#include <stdexcept>
 #include <string>
 
 using namespace noolith;
@@ -143,6 +155,15 @@ void TestCoordinates()
               BlendModeFromShader("models\\window") == BlendMode::Translucent &&
               BlendModeFromShader("models\\model") == BlendMode::Opaque,
         "blend modes from shader names");
+    const ShaderBlend wallmark = ShaderBlendFromShader("effects\\wallmarkmult");
+    const ShaderBlend lightplanes = ShaderBlendFromShader("effects\\lightplanes");
+    Check(wallmark.blend == BlendMode::Translucent && (wallmark.flags & MaterialModulate) &&
+              lightplanes.blend == BlendMode::Translucent && (lightplanes.flags & MaterialAdditive) &&
+              BlendModeFromShader("effects\\wallmarkblend") == BlendMode::Translucent &&
+              BlendModeFromShader("def_shaders\\def_refl_alpha") == BlendMode::Opaque &&
+              BlendModeFromShader("flora\\leaf_wave") == BlendMode::Masked &&
+              (ShaderBlendFromShader("mods\\my_wallmark").flags & MaterialModulate),
+        "blend modes: wallmarks, light planes, table before name guesses");
 
     Mesh m;
     m.vertices.resize(3);
@@ -151,6 +172,448 @@ void TestCoordinates()
     m.materials.push_back({});
     const Bytes data = WriteNmesh(m);
     Check(data.size() == sizeof(NmeshHeader) + 3 * sizeof(NmeshVertex) + 12 + 12 + 2 + 2 + 4 + 4, "NMESH size");
+}
+
+void TestRobustness()
+{
+    // Counts are checked against the data before anything is allocated.
+    const std::uint8_t bytes[8] = {1, 0, 2, 0, 3, 0, 4, 0};
+    ByteReader r(bytes, sizeof bytes);
+    const auto four = r.Array<std::uint16_t>(4);
+    bool threw = false;
+    try
+    {
+        ByteReader big(bytes, sizeof bytes);
+        big.Array<std::uint32_t>(0xFFFFFFFFu);
+    }
+    catch (const std::runtime_error&)
+    {
+        threw = true;
+    }
+    Check(four.size() == 4 && four[3] == 4 && threw, "checked array reads");
+
+    // A worker's exception reaches the caller instead of ending the process.
+    std::atomic<int> ran{0};
+    bool caught = false;
+    try
+    {
+        ParallelFor(1000, 4, [&](std::size_t i) {
+            ++ran;
+            if (i == 10)
+                throw std::runtime_error("worker failure");
+        });
+    }
+    catch (const std::runtime_error& e)
+    {
+        caught = std::string(e.what()) == "worker failure";
+    }
+    Check(caught && ran > 0, "ParallelFor rethrows a worker's exception");
+
+    const auto json = ParseJson("{\"a\": [1, 2.5, \"x\\u00e9\"], \"b\": {\"c\": true}, \"d\": null}");
+    Check(json && json->Find("a") && json->Find("a")->array.size() == 3 && json->Find("a")->array[2].string == "x\xC3\xA9" &&
+              json->Find("b")->BoolOr("c") && !ParseJson("{\"a\": }"),
+        "JSON reader");
+}
+
+// An archive with its header after the file table, "entry_point = gamedata" and a file whose CRC is wrong.
+void TestArchive()
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "noolith_archive_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    Bytes db;
+    auto u16 = [&](std::uint16_t v) { db.push_back(static_cast<std::uint8_t>(v)); db.push_back(static_cast<std::uint8_t>(v >> 8)); };
+    auto u32 = [&](std::uint32_t v) { u16(static_cast<std::uint16_t>(v)); u16(static_cast<std::uint16_t>(v >> 16)); };
+    auto bytes = [&](const std::string& t) { db.insert(db.end(), t.begin(), t.end()); };
+    const std::string content = "[a]\nb = c\n", name = "configs\\x.ltx";
+    u32(0); // chunk 0: file data
+    u32(static_cast<std::uint32_t>(content.size()));
+    const std::uint32_t offset = static_cast<std::uint32_t>(db.size());
+    bytes(content);
+    u32(1); // chunk 1: plain file table
+    u32(static_cast<std::uint32_t>(2 + 16 + name.size()));
+    u16(static_cast<std::uint16_t>(16 + name.size()));
+    u32(static_cast<std::uint32_t>(content.size()));
+    u32(static_cast<std::uint32_t>(content.size()));
+    u32(Crc32(reinterpret_cast<const std::uint8_t*>(content.data()), content.size()) ^ 1u); // wrong CRC
+    bytes(name);
+    u32(offset);
+    const std::string header = "[header]\nauto_load = true\nentry_point = gamedata\n";
+    u32(666);
+    u32(static_cast<std::uint32_t>(header.size()));
+    bytes(header);
+    WriteFileAtomic(root / "gamedata.db0", db.data(), db.size());
+
+    GameInstall install;
+    install.root = root;
+    const VirtualFileSystem vfs(install);
+    const VfsFile* f = vfs.Find("configs\\x.ltx");
+    const Bytes data = f ? vfs.Read(*f) : Bytes{};
+    Check(f && !vfs.Archives().empty() && vfs.Archives()[0]->EntryPoint() == "gamedata" &&
+              std::string(data.begin(), data.end()) == content && vfs.CrcMismatches().size() == 1,
+        "archive: header after the table, bare gamedata entry point, wrong CRC read anyway");
+    fs::remove_all(root, ec);
+}
+
+// An archive holding one file, auto-loaded into gamedata\ (CLocatorAPI's layout: data, file table, header).
+void WriteTestArchive(const std::filesystem::path& file, const std::string& name, const std::string& content)
+{
+    Bytes db;
+    auto u16 = [&](std::uint16_t v) { db.push_back(static_cast<std::uint8_t>(v)); db.push_back(static_cast<std::uint8_t>(v >> 8)); };
+    auto u32 = [&](std::uint32_t v) { u16(static_cast<std::uint16_t>(v)); u16(static_cast<std::uint16_t>(v >> 16)); };
+    auto bytes = [&](const std::string& t) { db.insert(db.end(), t.begin(), t.end()); };
+    const std::string header = "[header]\nauto_load = true\nentry_point = $fs_root$\\gamedata\\\n";
+    u32(666);
+    u32(static_cast<std::uint32_t>(header.size()));
+    bytes(header);
+    u32(0);
+    u32(static_cast<std::uint32_t>(content.size()));
+    const std::uint32_t offset = static_cast<std::uint32_t>(db.size());
+    bytes(content);
+    u32(1);
+    u32(static_cast<std::uint32_t>(2 + 16 + name.size()));
+    u16(static_cast<std::uint16_t>(16 + name.size()));
+    u32(static_cast<std::uint32_t>(content.size()));
+    u32(static_cast<std::uint32_t>(content.size()));
+    u32(Crc32(reinterpret_cast<const std::uint8_t*>(content.data()), content.size()));
+    bytes(name);
+    u32(offset);
+    std::filesystem::create_directories(file.parent_path());
+    WriteFileAtomic(file, db.data(), db.size());
+}
+
+// Anomaly: recognised by its launcher, its version from the update notes, and its archives
+// mounted in fsgame.ltx's order (db\ and its subfolders), so db\patches\ overrides db\configs\.
+void TestAnomalyInstall()
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "noolith_anomaly_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "bin");
+    const std::string fsgame =
+        "; comment\n"
+        "$app_data_root$   = true  | false | $fs_root$  | appdata\\\n"
+        "$arch_dir$        = false | false | $fs_root$  | db\\\n"
+        "$arch_dir_configs$ = false | false | $arch_dir$ | configs\\\n"
+        "$arch_dir_patches$ = false | true  | $arch_dir$ | patches\\\n"
+        "$game_data$       = true  | true  | $fs_root$  | gamedata\\\n";
+    WriteFileAtomic(root / "fsgame.ltx", fsgame.data(), fsgame.size());
+    WriteFileAtomic(root / "AnomalyLauncher.exe", "", 0);
+    WriteFileAtomic(root / "changes151to152.txt", "", 0);
+    WriteFileAtomic(root / "changes152to153.txt", "", 0);
+    WriteTestArchive(root / "db" / "configs" / "configs.db0", "configs\\x.ltx", "base");
+    WriteTestArchive(root / "db" / "patches" / "fix.db0", "configs\\x.ltx", "patched");
+    WriteTestArchive(root / "db" / "files.db0", "files\\y.txt", "y");
+    WriteTestArchive(root / "db" / "unlisted" / "skip.db0", "configs\\z.ltx", "z"); // no fsgame.ltx line
+
+    const auto install = IdentifyInstall(root);
+    Check(install && install->game == Game::Anomaly && install->patch == "1.5.3" && InstallName(*install) == "anomaly",
+        "anomaly: recognised, version 1.5.3 from the update notes, data folder 'anomaly'");
+    if (!install)
+        return;
+    const auto order = VirtualFileSystem::ArchivesInMountOrder(*install);
+    auto name = [](const fs::path& p) { return PathToUtf8(p.filename()); };
+    Check(order.size() == 3 && name(order[0]) == "files.db0" && name(order[1]) == "configs.db0" && name(order[2]) == "fix.db0",
+        "anomaly: archives mounted in fsgame.ltx order, folders it doesn't name left out");
+    const VirtualFileSystem vfs(*install);
+    const VfsFile* f = vfs.Find("configs\\x.ltx");
+    const Bytes data = f ? vfs.Read(*f) : Bytes{};
+    Check(std::string(data.begin(), data.end()) == "patched" && vfs.Find("files\\y.txt") && !vfs.Find("configs\\z.ltx"),
+        "anomaly: a later archive (patches) overrides an earlier one");
+    Check(VirtualFileSystem::GameDataFolder(*install) == root / "gamedata", "anomaly: gamedata folder from $game_data$");
+    fs::remove_all(root, ec);
+}
+
+// manifest.json: data is current only when every step ran completely at this version.
+void TestManifest()
+{
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "noolith_manifest_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "game" / "gamedata" / "configs");
+    const std::string ltx = "[section]\nkey = value\n";
+    WriteFileAtomic(root / "game" / "gamedata" / "configs" / "test.ltx", ltx.data(), ltx.size());
+    GameInstall install;
+    install.root = root / "game";
+    const VirtualFileSystem vfs(install);
+    const fs::path out = root / "out";
+
+    Check(ReadDataStatus(out).state == DataState::Missing, "manifest: missing");
+
+    ConversionOptions options;
+    options.enhanceTextures = false;
+    options.steps = StepText;
+    ConvertInstall(vfs, out, options);
+    DataStatus status = ReadDataStatus(out);
+    Check(status.state == DataState::Outdated && status.outdatedSteps == (StepRequired & ~StepText) &&
+              fs::exists(out / "configs" / "test.ltx"),
+        "manifest: one step run is not current");
+
+    options.steps = StepAll;
+    ConvertInstall(vfs, out, options);
+    status = ReadDataStatus(out);
+    Check(status.state == DataState::Current && status.converter == kConverterVersion, "manifest: full run is current");
+
+    options.steps = StepModels;
+    options.pattern = "meshes\\dynamics\\*";
+    ConvertInstall(vfs, out, options);
+    Check(ReadDataStatus(out).state == DataState::Current, "manifest: pattern run over current data stays current");
+
+    // An interrupted run: the steps it was redoing are out until they finish.
+    const std::string inProgress = "{\"format\": \"noolith-converted-data\", \"manifestVersion\": 2, \"inProgress\": true, \"steps\": {"
+        "\"text\": {\"converter\": \"" + std::string(kConverterVersion) + "\", \"complete\": true}}}";
+    WriteFileAtomic(out / "manifest.json", inProgress.data(), inProgress.size());
+    Check(ReadDataStatus(out).state == DataState::Outdated, "manifest: interrupted run is not current");
+
+    // Manifests from before per-step versions.
+    auto oldManifest = [&](const std::string& version, bool allSteps) {
+        std::string text = "{\"format\": \"noolith-converted-data\", \"converter\": \"" + version + "\", \"steps\": {";
+        const char* names[] = {"animations", "copy", "levels", "models", "physics", "text", "textures"};
+        bool first = true;
+        for (const char* name : names)
+        {
+            if (!allSteps && std::string(name) != "text")
+                continue;
+            text += std::string(first ? "" : ", ") + "\"" + name + "\": {\"converted\": 1, \"failed\": 0, \"bytes\": 1}";
+            first = false;
+        }
+        text += "}}";
+        WriteFileAtomic(out / "manifest.json", text.data(), text.size());
+        return ReadDataStatus(out);
+    };
+    status = oldManifest("0.4.0", true);
+    Check(status.state == DataState::Outdated && status.outdatedSteps == (StepModels | StepLevels),
+        "manifest: old 0.4.0 data redoes only the steps whose output changed");
+    Check(oldManifest(kConverterVersion, true).state == DataState::Current && oldManifest(kConverterVersion, false).state == DataState::Outdated,
+        "manifest: old layout at this version");
+    fs::remove_all(root, ec);
+}
+
+void TestIni()
+{
+    // #includes come from these files instead of the disk; wildcards list them.
+    const std::map<std::string, std::string> files = {
+        {"cfg/base.ltx", "[base]\nhealth = 100\nname = base\n"},
+        {"cfg/items/b.ltx", "[item_b]:base\nname = b\n"},
+        {"cfg/items/a.ltx", "[item_a]:base\nname = a\n"},
+    };
+    const Ini::ReadFileFn read = [&files](const std::string& path, std::string& text) {
+        auto it = files.find(path);
+        if (it == files.end())
+            return false;
+        text = it->second;
+        return true;
+    };
+    const Ini::ListFilesFn list = [&files](const std::string& folder, const std::string& mask) {
+        std::vector<std::string> names;
+        for (const auto& [path, text] : files)
+            if (path.rfind(folder, 0) == 0 && path.find('/', folder.size()) == std::string::npos &&
+                WildcardMatch(mask, path.substr(folder.size())))
+                names.push_back(path.substr(folder.size()));
+        return names;
+    };
+    const std::string text =
+        "#include \"base.ltx\"\n"
+        "#include \"items\\*.ltx\"\n"
+        "[Main] ; comment\n"
+        "zeta = 1 // another comment\n"
+        "alpha = 2, 3 , 4\n"
+        "alpha = 5\n"
+        "flag\n"
+        "name = main\n"
+        "empty =\n"
+        "text = \"two\n"
+        "lines\"\n"
+        "[child]:main, base\n"
+        "zeta = 9\n";
+    const Ini ini(text, "cfg", read, list);
+
+    Check(ini.SectionExist("MAIN") && ini.FindSection("main")->name == "main", "ini: section names in lower case");
+    const Ini::Item* first = nullptr;
+    const Ini::Item* last = nullptr;
+    Check(ini.LineCount("main") == 6 && ini.ReadLine("main", 0, first) && first->name == "alpha" &&
+              ini.ReadLine("main", 5, last) && last->name == "zeta",
+        "ini: lines sorted by name, a repeated name once");
+    Check(ini.ReadString("main", "alpha") && *ini.ReadString("main", "alpha") == "5", "ini: a repeated name keeps its last value");
+    Check(ini.ReadString("main", "zeta") && *ini.ReadString("main", "zeta") == "1", "ini: ';' and '//' comments");
+    Check(ini.LineExist("main", "flag") && !ini.ReadString("main", "flag") && !ini.ReadString("main", "empty"),
+        "ini: lines without a value");
+    Check(ini.ReadString("main", "text") && *ini.ReadString("main", "text") == "\"two\r\nlines\"", "ini: quoted value over two lines");
+    Check(ini.ReadString("child", "zeta") && *ini.ReadString("child", "zeta") == "9" && ini.ReadString("child", "health") &&
+              *ini.ReadString("child", "name") == "base",
+        "ini: [s]:parents inheritance, the later parent wins");
+    Check(ini.ReadString("item_a", "health") && *ini.ReadString("item_a", "name") == "a" && ini.SectionExist("item_b"),
+        "ini: #include with a wildcard");
+    Check(!ini.ReadString("main", "ALPHA"), "ini: line names are case-sensitive");
+    Check(ItemCount("a, b,c") == 3 && GetItem("a, b,c", 1) == "b", "ini: _GetItemCount / _GetItem");
+}
+
+bool NearVec(const WeatherVec3& v, float x, float y, float z, float tolerance = 1e-3f)
+{
+    return std::fabs(v.x - x) < tolerance && std::fabs(v.y - y) < tolerance && std::fabs(v.z - z) < tolerance;
+}
+
+WeatherKey MakeTestKey(float hours, float fog, const char* sky, const char* ambient)
+{
+    WeatherKey k;
+    k.time = hours * 3600.0f;
+    k.fogDistance = fog;
+    k.sunColor = {fog / 1000.0f, 0, 0};
+    k.skyTexture = sky;
+    k.ambient = ambient;
+    k.ownSunDir = true;
+    k.sunDir = DirectionFromHP(0, -1.0f);
+    return k;
+}
+
+void TestWeatherBlending()
+{
+    float seconds = 0;
+    Check(ParseGameTime("9:00:00", seconds) && seconds == 32400.0f && ParseGameTime("21:30", seconds) && seconds == 77400.0f &&
+              !ParseGameTime("sky", seconds) && !ParseGameTime("1:2:3:4", seconds),
+        "weather: hh:mm:ss times");
+    Check(Near(WeatherTimeWeight(23.5f * 3600, 23 * 3600, 0), 0.5f) && Near(WeatherTimeWeight(6 * 3600, 9 * 3600, 10 * 3600), 0.0f),
+        "weather: TimeWeight across midnight, 0 outside");
+
+    WeatherCycle cycle;
+    cycle.SetWeather("test", {MakeTestKey(0, 100, "sky0", "night"), MakeTestKey(12, 300, "sky12", "day"), MakeTestKey(23, 500, "", "late")}, true);
+    WeatherMix m = cycle.Evaluate(3 * 3600);
+    Check(Near(m.fogDistance, 150) && Near(m.blend, 0.25f) && m.skyTexture[0] == "sky0" && m.skyTexture[1] == "sky12" && m.ambient == "night",
+        "weather: hours blended linearly, both skies");
+    Check(Near(m.fogNear, 0.85f * 150) && Near(m.fogFar, 0.99f * 150) && Near(m.sunColor.x, 0.15f),
+        "weather: fog_near / fog_far, own sun keeps its colour");
+    Check(NearVec(m.sunDir, 0, std::sin(-1.0f), std::cos(-1.0f)), "weather: both hours' own sun_dir");
+    m = cycle.Evaluate(9 * 3600);
+    Check(m.ambient == "day", "weather: the nearer hour's ambient");
+
+    cycle.Invalidate();
+    m = cycle.Evaluate(23.5f * 3600);
+    Check(Near(m.fogDistance, 300) && Near(m.blend, 0.5f) && m.skyTexture[0] == "sky0" && m.skyTexture[1] == "sky0",
+        "weather: across midnight; one sky missing gives the nearer hour's in both");
+
+    // A gradual change keeps the hour being blended to; the new weather's follow from there.
+    cycle.Invalidate();
+    cycle.Evaluate(6 * 3600); // blending 00:00 -> 12:00
+    cycle.SetWeather("other", {MakeTestKey(0, 2000, "o0", "o"), MakeTestKey(18, 4000, "o18", "o")}, false);
+    m = cycle.Evaluate(9 * 3600);
+    Check(Near(m.fogDistance, 100 + 200 * 0.75f) && m.skyTexture[1] == "sky12", "weather: gradual change: the old hours until the next");
+    m = cycle.Evaluate(15 * 3600);
+    Check(Near(m.fogDistance, 300 + (4000 - 300) * 0.5f) && m.skyTexture[0] == "sky12" && m.skyTexture[1] == "o18",
+        "weather: gradual change: from the old hour into the new weather's next");
+    cycle.SetWeather("other", cycle.Keys(), true);
+    m = cycle.Evaluate(15 * 3600);
+    Check(Near(m.fogDistance, 2000 + 2000 * (15.0f / 18.0f)), "weather: forced change at once");
+
+    const std::vector<std::pair<std::string, float>> graph = {{"a", 0.4f}, {"b", 0.4f}, {"c", 0.2f}};
+    Check(*PickDynamicWeather(graph, 0.0f) == "a" && *PickDynamicWeather(graph, 0.5f) == "b" && *PickDynamicWeather(graph, 0.99f) == "c" &&
+              !PickDynamicWeather({}, 0.5f),
+        "weather: get_next_state by chance");
+    Check(WeatherHourChanged(3599, 3601) && !WeatherHourChanged(3601, 7199) && WeatherHourChanged(86399, 1), "weather: new hour");
+}
+
+void TestSunDirection()
+{
+    // Fvector::setHP: heading 90 degrees turns forward (+z) to -x.
+    Check(NearVec(DirectionFromHP(1.5707963f, 0), -1, 0, 0) && NearVec(DirectionFromHP(0, -1.5707963f), 0, -1, 0), "sun: setHP");
+
+    // Worked out from calculate_dynamic_sun_dir in double precision (latitude 50.27, longitude -30.4).
+    float blend = 0;
+    WeatherVec3 d = DynamicSunDirection(12 * 3600, 0, blend);
+    Check(NearVec(d, 0.476552f, -0.805422f, -0.352410f) && Near(blend, 1), "sun: dynamic sun at 12:00");
+    d = DynamicSunDirection(18.5f * 3600, 0, blend);
+    Check(NearVec(d, -0.841319f, -0.539538f, -0.032888f) && Near(blend, 1), "sun: dynamic sun at 18:30");
+    d = DynamicSunDirection(3 * 3600, 0, blend);
+    Check(NearVec(d, 0.227169f, -0.017452f, 0.973699f) && Near(blend, 0), "sun: below the horizon held at 1 degree, faded out");
+    d = DynamicSunDirection(12 * 3600, 1.5707963f, blend);
+    Check(NearVec(d, -0.352410f, -0.805422f, -0.476552f), "sun: sun_azimuth turns it");
+
+    // Without their own sun_dir (Call of Pripyat), the hours use the dynamic sun, its colour faded.
+    WeatherKey night = MakeTestKey(0, 1000, "", ""), day = MakeTestKey(12, 1000, "", "");
+    night.ownSunDir = day.ownSunDir = false;
+    WeatherCycle cycle;
+    cycle.SetWeather("cop", {night, day}, true);
+    const WeatherMix m = cycle.Evaluate(3 * 3600);
+    Check(NearVec(m.sunDir, 0.227169f, -0.017452f, 0.973699f) && Near(m.sunColor.x, 0), "sun: dynamic sun in the blend");
+}
+
+void TestWeatherConfigs()
+{
+    namespace fs = std::filesystem;
+    // Shadow of Chernobyl style, written here.
+    const fs::path root = fs::temp_directory_path() / "noolith_weather_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "config" / "weathers");
+    auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
+    write(root / "config" / "weathers" / "environment.ltx",
+        "#include \"weather_default.ltx\"\n"
+        "[weathers]\nDefault = sect_default\n"
+        "[amb_day]\nsounds = ambient\\a1, ambient\\a2\nsound_dist = 50, 20\nsound_period = 3, 6\n");
+    write(root / "config" / "weathers" / "weather_default.ltx",
+        "[sect_default]\n12:00:00 = w12\n00:00:00 = w0\n"
+        "[w_base]\nsky_texture = sky\\sky_1\nsky_color = 1, 0.8, 0.6\nfog_distance = 400\nfog_density = 0.5\n"
+        "hemi_color = 0.2, 0.3, 0.4\nclouds_color = 1, 1, 1, 0.5, 2\nsun_dir = -30, 45\n"
+        "[w0]:w_base\nenv_ambient = Amb_Day\nsun_color = 0, 0, 0\n"
+        "[w12]:w_base\nenv_ambient = amb_day\nsun_color = 1, 1, 1\nsky_rotation = 90\n");
+    write(root / "config" / "alife.ltx", "[alife]\ntime_factor = 12 ; faster\nstart_time = 06:30:00\n");
+    const WeatherConfigs soc(PathToUtf8(root / "config"));
+    const std::vector<WeatherKey> keys = soc.Load("DEFAULT");
+    Check(soc.Names() == std::vector<std::string>{"default"} && keys.size() == 2 && keys[0].time == 0 && keys[1].time == 43200,
+        "weathers (ShoC style): [weathers] cycle, hours sorted");
+    if (keys.size() == 2)
+    {
+        const WeatherKey& k = keys[1];
+        Check(Near(k.skyColor.x, 0.5f) && Near(k.skyColor.z, 0.3f) && k.skyTexture == "sky\\sky_1" && Near(k.hemiColor.y, 0.3f) &&
+                  Near(k.skyRotation, 1.5707963f) && Near(k.fogDistance, 400) && k.ambient == "amb_day" && keys[0].ambient == "amb_day",
+            "weathers (ShoC style): hour values, inherited, sky_color halved");
+        Check(Near(k.cloudsColor.x, 1.0f) && Near(k.cloudsColor.w, 0.5f), "weathers: clouds_color x 0.5 x multiplier");
+        const float p = -30 * 3.14159265f / 180, h = 45 * 3.14159265f / 180;
+        Check(k.ownSunDir && NearVec(k.sunDir, -std::cos(p) * std::sin(h), std::sin(p), std::cos(p) * std::cos(h)), "weathers: sun_dir = pitch, heading");
+    }
+    const std::vector<WeatherSoundChannel> channels = soc.AmbientChannels("amb_day");
+    Check(channels.size() == 1 && channels[0].sounds.size() == 2 && channels[0].sounds[1] == "ambient\\a2" && Near(channels[0].minDistance, 20) &&
+              Near(channels[0].maxDistance, 50) && channels[0].period[0] == 3000 && channels[0].period[3] == 6000,
+        "ambient (ShoC style): the set is its channel, two-value period in seconds");
+    const GameClock clock = soc.Clock();
+    Check(Near(clock.timeFactor, 12) && Near(clock.startTime, 6.5f * 3600), "alife.ltx: time_factor, start_time");
+    Check(soc.DynamicWeatherGraph().empty(), "weathers (ShoC style): no dynamic weather");
+    fs::remove_all(root, ec);
+
+    // Call of Pripyat: the converted sample configs, if they're here.
+    const char* sample = std::getenv("NOOLITH_TEST_COP_CONFIGS");
+    const std::string cop = sample ? sample : "/mnt/user-data/uploads/S.T.A.L.K.E.R ATOMIC mod development/Noolith/ConvertedData/cop_original/configs";
+    if (!fs::exists(PathFromUtf8(cop + "/environment/weathers/default_clear.ltx"), ec))
+    {
+        std::cout << "  skip  Call of Pripyat sample configs (set NOOLITH_TEST_COP_CONFIGS)\n";
+        return;
+    }
+    const WeatherConfigs configs(cop);
+    const std::vector<std::string> names = configs.Names();
+    Check(std::find(names.begin(), names.end(), "default_clear") != names.end(), "weathers (CoP): default_clear listed");
+    const std::vector<WeatherKey> clear = configs.Load("default_clear");
+    Check(clear.size() == 24 && std::is_sorted(clear.begin(), clear.end(), [](const WeatherKey& a, const WeatherKey& b) { return a.time < b.time; }),
+        "weathers (CoP): 24 hours, sorted");
+    if (clear.size() == 24)
+    {
+        const WeatherKey& k = clear[0];
+        Check(k.time == 0 && k.ambient == "night" && Near(k.fogDistance, 350) && Near(k.fogDensity, 0.9f) && Near(k.hemiColor.x, 0.05f) &&
+                  Near(k.skyColor.x, 0.175f) && k.skyTexture == "sky\\sky_13_cube_night" && k.cloudsTexture == "sky\\sky_oblaka" && !k.ownSunDir,
+            "weathers (CoP): 00:00:00 values");
+        Check(Near(clear[1].cloudsColor.w, 1.0f) && Near(clear[1].cloudsColor.x, 0.0f), "weathers (CoP): clouds_color without a multiplier");
+    }
+    const GameClock copClock = configs.Clock();
+    Check(Near(copClock.timeFactor, 10) && Near(copClock.startTime, 9 * 3600), "alife.ltx (CoP): time_factor 10, start 9:00");
+    const auto graph = configs.DynamicWeatherGraph();
+    Check(!graph.empty() && std::find_if(graph.begin(), graph.end(), [](const auto& s) { return s.first == "default_clear" && Near(s.second, 0.4f); }) != graph.end(),
+        "dynamic_weather_graphs (CoP): clear -> default_clear, 0.4");
+
+    WeatherCycle cycle;
+    cycle.SetWeather("default_clear", clear, true);
+    const WeatherMix noon = cycle.Evaluate(12 * 3600);
+    Check(noon.sunDir.y < 0 && noon.sunColor.x > 0 && !noon.skyTexture[0].empty(), "weathers (CoP): noon has a sun and a sky");
 }
 
 void TestGame(const char* folder)
@@ -167,7 +630,10 @@ void TestGame(const char* folder)
     {
         try
         {
-            vfs.Read(file);
+            bool crcMatches = true;
+            vfs.Read(file, &crcMatches);
+            if (!crcMatches)
+                throw std::runtime_error(path + ": CRC mismatch");
             ++ok;
         }
         catch (const std::exception& e)
@@ -190,6 +656,14 @@ int main()
     TestDds();
     TestText();
     TestCoordinates();
+    TestRobustness();
+    TestArchive();
+    TestAnomalyInstall();
+    TestManifest();
+    TestIni();
+    TestWeatherBlending();
+    TestSunDirection();
+    TestWeatherConfigs();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");

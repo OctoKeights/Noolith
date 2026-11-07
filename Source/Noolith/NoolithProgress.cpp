@@ -224,6 +224,38 @@ void FNoolithProgress::Update(int32 TaskId, const FString& Stage, int64 Done, in
 	}
 }
 
+TArray<FNoolithProgressState> FNoolithProgress::Running()
+{
+	const double Now = FPlatformTime::Seconds();
+	TArray<TPair<int32, FNoolithProgressState>> Found;
+	{
+		FScopeLock Lock(&GLock);
+		for (const TPair<int32, FTask>& Entry : GTasks)
+		{
+			const FTask& Task = Entry.Value;
+			if (Task.bEnded)
+			{
+				continue;
+			}
+			FNoolithProgressState State;
+			State.Name = Task.Name;
+			State.Stage = Task.Stage;
+			State.Done = Task.Done;
+			State.Total = Task.Total;
+			State.Fraction = static_cast<float>(Fraction(Task));
+			State.TimeLeft = TimeLeft(Task, Now);
+			Found.Emplace(Entry.Key, MoveTemp(State));
+		}
+	}
+	Found.Sort([](const TPair<int32, FNoolithProgressState>& A, const TPair<int32, FNoolithProgressState>& B) { return A.Key < B.Key; });
+	TArray<FNoolithProgressState> States;
+	for (TPair<int32, FNoolithProgressState>& Entry : Found)
+	{
+		States.Add(MoveTemp(Entry.Value));
+	}
+	return States;
+}
+
 bool FNoolithProgress::IsAnyRunning()
 {
 	FScopeLock Lock(&GLock);

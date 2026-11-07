@@ -105,6 +105,7 @@ void SoundEnvironmentGeometry::Load(const Bytes& data, const SoundEnvironmentLib
     const std::uint32_t vcount = geom.U32();
     const std::uint32_t fcount = geom.U32();
     geom.Skip(24); // bounding box
+    geom.NeedItems(vcount, 12);
     std::vector<Vec3> verts(vcount);
     for (Vec3& v : verts)
     {
@@ -112,6 +113,7 @@ void SoundEnvironmentGeometry::Load(const Bytes& data, const SoundEnvironmentLib
         geom.Read(p, 12);
         v = ToUnreal(p[0], p[1], p[2]);
     }
+    geom.NeedItems(fcount, 16); // CDB::TRI
     m_tris.reserve(fcount);
     for (std::uint32_t f = 0; f < fcount; ++f)
     {

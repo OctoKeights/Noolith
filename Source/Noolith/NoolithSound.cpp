@@ -41,8 +41,51 @@ static TAutoConsoleVariable<float> CVarNoolithAmbientVolume(
 
 namespace
 {
-	// Decoded sounds are shared by every world (PIE, levels): keyed by full file path.
-	TMap<FString, TSharedPtr<const FNoolithSoundData>> GSoundCache;
+	// Decoded sounds are shared by every world (PIE, levels): keyed by full file path. Kept within a
+	// budget: past it, the longest unused sounds that nothing is playing are let go.
+	struct FCachedSound
+	{
+		TSharedPtr<const FNoolithSoundData> Data;
+		uint64 LastUse = 0;
+	};
+	TMap<FString, FCachedSound> GSoundCache;
+	int64 GSoundCacheBytes = 0;
+	uint64 GSoundCacheClock = 0;
+	constexpr int64 SoundCacheBudget = 256ll * 1024 * 1024;
+
+	int64 SoundBytes(const FNoolithSoundData& Data)
+	{
+		return static_cast<int64>(Data.Samples.Num()) * static_cast<int64>(sizeof(int16));
+	}
+
+	void TrimSoundCache()
+	{
+		if (GSoundCacheBytes <= SoundCacheBudget)
+		{
+			return;
+		}
+		TArray<TPair<uint64, FString>> Idle; // (only the cache holds them: not playing, not held by anyone)
+		for (const TPair<FString, FCachedSound>& Pair : GSoundCache)
+		{
+			if (Pair.Value.Data.GetSharedReferenceCount() == 1)
+			{
+				Idle.Emplace(Pair.Value.LastUse, Pair.Key);
+			}
+		}
+		Idle.Sort([](const TPair<uint64, FString>& A, const TPair<uint64, FString>& B) { return A.Key < B.Key; });
+		for (const TPair<uint64, FString>& Entry : Idle)
+		{
+			if (GSoundCacheBytes <= SoundCacheBudget)
+			{
+				break;
+			}
+			if (const FCachedSound* Cached = GSoundCache.Find(Entry.Value))
+			{
+				GSoundCacheBytes -= SoundBytes(*Cached->Data);
+				GSoundCache.Remove(Entry.Value);
+			}
+		}
+	}
 
 	/** "ambient\\night\\owl" or "sounds/ambient/night/owl.ogg" -> "sounds/ambient/night/owl.ogg" */
 	FString SoundFile(FString Path)
@@ -100,9 +143,10 @@ TSharedPtr<const FNoolithSoundData> UNoolithSoundSubsystem::LoadSound(const FStr
 		return nullptr;
 	}
 	const FString File = FPaths::Combine(Assets->GetGameDataDir(), SoundFile(GamePath));
-	if (const TSharedPtr<const FNoolithSoundData>* Cached = GSoundCache.Find(File))
+	if (FCachedSound* Cached = GSoundCache.Find(File))
 	{
-		return *Cached;
+		Cached->LastUse = ++GSoundCacheClock;
+		return Cached->Data;
 	}
 	if (Missing.Contains(File))
 	{
@@ -126,7 +170,9 @@ TSharedPtr<const FNoolithSoundData> UNoolithSoundSubsystem::LoadSound(const FStr
 	Data->MinDistance = Decoded.params.minDist;
 	Data->MaxDistance = Decoded.params.maxDist;
 	Data->BaseVolume = Decoded.params.baseVolume;
-	GSoundCache.Add(File, Data);
+	TrimSoundCache();
+	GSoundCache.Add(File, FCachedSound{Data, ++GSoundCacheClock});
+	GSoundCacheBytes += SoundBytes(*Data);
 	return Data;
 }
 
@@ -165,16 +211,42 @@ UAudioComponent* UNoolithSoundSubsystem::Play(const FString& GamePath, const FVe
 	Wave->Duration = bLoop ? INDEFINITELY_LOOPING_DURATION : Data->Seconds();
 	Wave->SoundGroup = SOUNDGROUP_Default;
 	Wave->bLooping = false;
-	const int32 Bytes = Data->Samples.Num() * sizeof(int16);
-	Wave->QueueAudio(reinterpret_cast<const uint8*>(Data->Samples.GetData()), Bytes);
-	if (bLoop)
+
+	// Fed from the shared samples a quarter second at a time as it plays (on the audio thread, when
+	// the wave runs short), instead of a copy of the whole sound per play. A loop starts over at the
+	// end, as procedural waves don't loop by themselves. The samples never change once decoded.
+	struct FCursor
 	{
-		// Procedural waves don't loop by themselves: queue the sound again when it runs out.
-		Wave->OnSoundWaveProceduralUnderflow.BindLambda([Data, Bytes](USoundWaveProcedural* InWave, int32)
+		int64 Next = 0;
+	};
+	const TSharedRef<FCursor, ESPMode::ThreadSafe> Cursor = MakeShared<FCursor, ESPMode::ThreadSafe>();
+	const int64 Channels = FMath::Max(1, Data->Channels);
+	const int64 Chunk = FMath::Max<int64>(static_cast<int64>(Data->SampleRate) * Channels / 4, 1024) / Channels * Channels;
+	auto Feed = [Data, Cursor, bLoop, Chunk](USoundWaveProcedural* InWave, int64 Wanted)
+	{
+		const int64 Total = Data->Samples.Num();
+		int64 Left = FMath::Max(Wanted, Chunk);
+		while (Left > 0)
 		{
-			InWave->QueueAudio(reinterpret_cast<const uint8*>(Data->Samples.GetData()), Bytes);
-		});
-	}
+			if (Cursor->Next >= Total)
+			{
+				if (!bLoop)
+				{
+					return;
+				}
+				Cursor->Next = 0;
+			}
+			const int64 Count = FMath::Min(Left, Total - Cursor->Next);
+			InWave->QueueAudio(reinterpret_cast<const uint8*>(Data->Samples.GetData() + Cursor->Next), static_cast<int32>(Count * static_cast<int64>(sizeof(int16))));
+			Cursor->Next += Count;
+			Left -= Count;
+		}
+	};
+	Feed(Wave, Chunk * 2);
+	Wave->OnSoundWaveProceduralUnderflow.BindLambda([Feed](USoundWaveProcedural* InWave, int32 SamplesRequired)
+	{
+		Feed(InWave, SamplesRequired);
+	});
 
 	const float FinalVolume = Volume * Data->BaseVolume * CVarNoolithSoundVolume.GetValueOnGameThread() *
 		(bAmbient ? CVarNoolithAmbientVolume.GetValueOnGameThread() : 1.0f);
@@ -308,9 +380,15 @@ void UNoolithSoundSubsystem::UpdateStaticSounds(double Now, float GameTimeMs)
 		}
 		if (S.PauseTime.X == 0 && S.PauseTime.Y == 0)
 		{
+			// Looped for good: started again if it stops (culled, or its voice taken by a louder
+			// sound), but no more than once a second.
+			if (Now < S.NextTime)
+			{
+				continue;
+			}
 			S.Playing = Play(S.Sound, &S.Position, S.Volume, S.Pitch, true, true);
 			S.StopTime = TNumericLimits<double>::Max();
-			S.NextTime = TNumericLimits<double>::Max();
+			S.NextTime = Now + 1.0;
 			if (!S.Playing.IsValid())
 			{
 				S.NextTime = S.StopTime = Now + 1.0e9; // missing sound: don't retry every frame

@@ -20,6 +20,13 @@ public:
 	/** Every converted game's levels as (game, level), sorted; installed games not converted yet in OutUnconverted. */
 	static TArray<TPair<FString, FString>> ListLevels(const UObject* WorldContext, TArray<FString>* OutUnconverted = nullptr);
 
+	/**
+	 * Names of the installed games (NoolithDetectGameNames), from the last scan: looking through GOG,
+	 * Steam and Epic takes a while, so it's done once, again when bRescan (the Install page), and
+	 * again after a conversion.
+	 */
+	static TArray<FString> InstalledGames(bool bRescan = false);
+
 	/** Opens the main menu map, or a level through the test map (main menu "Play"). */
 	static void OpenMainMenu(const UObject* WorldContext);
 	static void OpenLevel(const UObject* WorldContext, const FString& Game, const FString& Level);

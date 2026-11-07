@@ -2,8 +2,8 @@
 //
 // Editor console:
 //   noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay]
-//   e.g. noolith.Test                          cop_original, zaton, with Nanite
-//        noolith.Test cop_original zaton nanite=0
+//   e.g. noolith.Test                          cop_original, zaton, level meshes built at runtime
+//        noolith.Test cop_original zaton nanite=1   (imports the level with Nanite and uses it)
 //        noolith.Test soc_original l01_escape
 //        noolith.Test all all                  every game (one per game, originals first), every level
 //   noolith.Levels                             converted games and levels, and which are imported
@@ -26,6 +26,7 @@
 #include "NoolithMeshInfo.h"
 #include "NoolithNaniteImport.h"
 #include "NoolithProgress.h"
+#include "NoolithSettings.h"
 #include "NoolithTestBootstrap.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -76,7 +77,7 @@ namespace NoolithTestRunner
 	{
 		TArray<FString> Games;
 		FString Level;           // a level name, or "all"
-		bool bNanite = true;
+		bool bNanite = false; // runtime-built level meshes, as in packaged builds (nanite=1 imports them)
 		bool bReconvert = false;
 		bool bReimport = false;
 		bool bPlay = true;
@@ -104,7 +105,7 @@ namespace NoolithTestRunner
 	{
 		if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(Name))
 		{
-			Var->Set(*Value, ECVF_SetByConsole);
+			Var->Set(*Value, FNoolithSettings::SetBy); // the Settings page's priority: whichever writes last wins
 		}
 	}
 
@@ -164,7 +165,7 @@ namespace NoolithTestRunner
 		return Levels;
 	}
 
-	/** "all": one install per game, the original if there is one, else the Enhanced Edition. */
+	/** "all": one install per game, the original if there is one, else the Enhanced Edition; then Anomaly. */
 	static TArray<FString> AllGames()
 	{
 		const TArray<FString> Installed = NoolithDetectGameNames();
@@ -180,6 +181,10 @@ namespace NoolithTestRunner
 			{
 				Games.Add(Enhanced);
 			}
+		}
+		if (Installed.Contains(TEXT("anomaly")))
+		{
+			Games.Add(TEXT("anomaly"));
 		}
 		return Games;
 	}
@@ -523,7 +528,8 @@ static FAutoConsoleCommand GNoolithLevels(
 	}));
 
 // When the editor starts: make or update the base materials if they're missing or older than this
-// code (playing from the main menu doesn't run noolith.Test, which would otherwise do it).
+// code (playing from the main menu doesn't run noolith.Test, which would otherwise do it), and make
+// the level map and the main menu if they're missing (the menu then opens: it is where Play starts).
 // Out-of-date converted data is converted again by noolith.LoadLevel when a level is loaded.
 static FDelayedAutoRegisterHelper GNoolithEditorStartup(EDelayedRegisterRunPhase::EndOfEngineInit, []()
 {
@@ -542,6 +548,14 @@ static FDelayedAutoRegisterHelper GNoolithEditorStartup(EDelayedRegisterRunPhase
 			{
 				GEngine->Exec(nullptr, TEXT("noolith.CreateBaseMaterials"));
 			}
+			if (!FPackageName::DoesPackageExist(NoolithTestRunner::TestMap))
+			{
+				GEngine->Exec(nullptr, TEXT("noolith.CreateTestLevel"));
+			}
+			if (!FPackageName::DoesPackageExist(TEXT("/Game/Noolith/Maps/L_NoolithMenu")))
+			{
+				GEngine->Exec(nullptr, TEXT("noolith.CreateMenuLevel")); // also the startup and default map
+			}
 			return false;
 		}));
 	};
@@ -558,7 +572,7 @@ static FDelayedAutoRegisterHelper GNoolithEditorStartup(EDelayedRegisterRunPhase
 
 static FAutoConsoleCommand GNoolithTest(
 	TEXT("noolith.Test"),
-	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=1."),
+	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=0 (runtime-built levels; nanite=1 imports and uses Nanite)."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&NoolithTestRunner::Test));
 
 #endif // WITH_EDITOR

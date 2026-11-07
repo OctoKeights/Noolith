@@ -5,12 +5,16 @@ add_library(NoolithData STATIC
     include/NoolithData/Compression.h
     include/NoolithData/Conversion.h
     include/NoolithData/Details.h
+    include/NoolithData/FileIo.h
     include/NoolithData/GameMaterials.h
     include/NoolithData/GameInstall.h
+    include/NoolithData/Ini.h
+    include/NoolithData/Json.h
     include/NoolithData/Level.h
     include/NoolithData/LevelSpawn.h
     include/NoolithData/Mesh.h
     include/NoolithData/Ogf.h
+    include/NoolithData/Parallel.h
     include/NoolithData/Particles.h
     include/NoolithData/ParticlesGpu.h
     include/NoolithData/Sound.h
@@ -20,6 +24,7 @@ add_library(NoolithData STATIC
     include/NoolithData/TextureConversion.h
     include/NoolithData/TextureEnhance.h
     include/NoolithData/VirtualFileSystem.h
+    include/NoolithData/Weather.h
     src/Animation.cpp
     src/Archive.cpp
     src/Conversion.cpp
@@ -27,6 +32,7 @@ add_library(NoolithData STATIC
     src/Details.cpp
     src/GameMaterials.cpp
     src/GameInstall.cpp
+    src/Ini.cpp
     src/Level.cpp
     src/LevelSpawn.cpp
     src/LzHuf.cpp
@@ -46,6 +52,7 @@ add_library(NoolithData STATIC
     third_party/bc7enc_rdo/rgbcx.cpp
     src/TrivialEncryptor.cpp
     src/VirtualFileSystem.cpp
+    src/Weather.cpp
 )
 
 target_include_directories(NoolithData PUBLIC include)

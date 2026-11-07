@@ -39,6 +39,8 @@ they run the simulation board (`sim_board`, `smart_terrain`, squads), every NPC'
 Rules kept throughout:
 
 - Behaviour as in OpenXRay's source, file by file, so the scripts see what they expect.
+- The ported logic is plain C++ without Unreal types (`Converter/NoolithData`, `NoolithScript/Private/Core`),
+  tested outside Unreal; Unreal code only turns its results into Unreal objects.
 - Lua runs on the game thread only (as in X-Ray).
 - Each step ends with a console command that shows it working on the player's own converted game.
 

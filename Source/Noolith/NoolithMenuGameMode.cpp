@@ -5,6 +5,7 @@
 #include "NoolithLevelMenu.h"
 #include "NoolithSettings.h"
 
+#include "Containers/Ticker.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "Engine/World.h"
@@ -16,6 +17,7 @@
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Input/SSlider.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
@@ -131,7 +133,7 @@ namespace
 				}
 				else if (Page == 1)
 				{
-					RebuildInstallPage();
+					RebuildInstallPage(true); // games installed since the last look
 				}
 				Pages->SetActiveWidgetIndex(Page);
 				return FReply::Handled();
@@ -185,19 +187,56 @@ namespace
 			}
 		}
 
-		void RebuildInstallPage()
+		/** bRescan: look for installed games again (opening the page), not just at the last scan. */
+		void RebuildInstallPage(bool bRescan = false)
 		{
 			InstallPage->ClearChildren();
 			InstallPage->AddSlot().Padding(FMargin(0.0f, 0.0f, 0.0f, 12.0f))[Heading(TEXT("Install games"))];
 			InstallPage->AddSlot().Padding(FMargin(0.0f, 0.0f, 0.0f, 12.0f))
 			[
 				SNew(STextBlock).Font(MenuFont(11)).ColorAndOpacity(MenuDim).AutoWrapText(true)
-				.Text(FText::FromString(TEXT("Your S.T.A.L.K.E.R. games found through GOG, Steam and Epic. Converting reads the game's own files "
-					"and builds Noolith's data from them; nothing of the games is shipped with Noolith. Progress shows on screen.")))
+				.Text(FText::FromString(TEXT("Your S.T.A.L.K.E.R. games found through GOG, Steam and Epic, and the game folders you added. Converting "
+					"reads the game's own files and builds Noolith's data from them; nothing of the games is shipped with Noolith. Progress shows on screen.")))
 			];
+			// A folder the stores don't know about (S.T.A.L.K.E.R. Anomaly, a copy elsewhere): typed or pasted in.
+			InstallPage->AddSlot().Padding(FMargin(0.0f, 0.0f, 0.0f, 12.0f))
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)
+				[
+					SAssignNew(FolderBox, SEditableTextBox)
+					.Font(MenuFont(12))
+					.HintText(FText::FromString(TEXT("Add a game folder, e.g. C:\\- Anomaly")))
+					.Text(FText::FromString(FolderText))
+					.OnTextChanged_Lambda([this](const FText& Text) { FolderText = Text.ToString(); })
+					.OnTextCommitted_Lambda([this](const FText&, ETextCommit::Type Commit)
+					{
+						if (Commit == ETextCommit::OnEnter)
+						{
+							AddFolder();
+						}
+					})
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(8.0f, 0.0f, 0.0f, 0.0f))
+				[
+					SNew(SButton)
+					.ContentPadding(FMargin(10.0f, 4.0f))
+					.OnClicked_Lambda([this]() { AddFolder(); return FReply::Handled(); })
+					[
+						SNew(STextBlock).Font(MenuFont(12)).Text(FText::FromString(TEXT("Add folder")))
+					]
+				]
+			];
+			if (!FolderMessage.IsEmpty())
+			{
+				InstallPage->AddSlot().Padding(FMargin(0.0f, 0.0f, 0.0f, 12.0f))
+				[
+					SNew(STextBlock).Font(MenuFont(11)).ColorAndOpacity(MenuDim).AutoWrapText(true).Text(FText::FromString(FolderMessage))
+				];
+			}
 			const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(Owner.Get());
 			const FString DataRoot = Assets ? FPaths::GetPath(Assets->GetGameDataDir()) : FString();
-			const TArray<FString> Installed = NoolithDetectGameNames();
+			const TArray<FString> Installed = FNoolithLevelMenu::InstalledGames(bRescan);
 			if (Installed.Num() == 0)
 			{
 				InstallPage->AddSlot()[SNew(STextBlock).Font(MenuFont(12)).Text(FText::FromString(TEXT("No S.T.A.L.K.E.R. games found.")))];
@@ -251,6 +290,32 @@ namespace
 					]
 				];
 			}
+		}
+
+		/** The Install page's folder box: adds the folder if it holds a game, then lists it. */
+		void AddFolder()
+		{
+			FString Name, Error;
+			if (NoolithAddGameFolder(FolderText, Name, Error))
+			{
+				FolderMessage = FString::Printf(TEXT("Added %s."), *Name);
+				FolderText.Reset();
+			}
+			else
+			{
+				FolderMessage = Error.Left(1).ToUpper() + Error.Mid(1) + TEXT(".");
+			}
+			// Rebuilt on the next frame: this runs inside the folder box's own event, and rebuilding the
+			// page now would destroy the box while it's still handling it.
+			const TWeakPtr<SNoolithMainMenu> Weak = StaticCastSharedRef<SNoolithMainMenu>(AsShared());
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak](float)
+			{
+				if (const TSharedPtr<SNoolithMainMenu> Menu = Weak.Pin())
+				{
+					Menu->RebuildInstallPage(true);
+				}
+				return false;
+			}));
 		}
 
 		TSharedRef<SWidget> MakeSettingsPage()
@@ -325,6 +390,9 @@ namespace
 		TSharedPtr<SWidgetSwitcher> Pages;
 		TSharedPtr<SScrollBox> PlayPage;
 		TSharedPtr<SScrollBox> InstallPage;
+		TSharedPtr<SEditableTextBox> FolderBox;
+		FString FolderText;    // what's typed in the Install page's folder box
+		FString FolderMessage; // the result of the last "Add folder"
 	};
 }
 

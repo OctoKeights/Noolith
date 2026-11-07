@@ -52,6 +52,9 @@ public:
 	/** Holds the player out of the world until the next PlaceAt / PlaceInLevel (a level is loading). */
 	void WaitForLevel();
 
+	/** True while held out of the world (from the level map's start until a level is built under it). */
+	bool IsWaitingForLevel() const { return bWaitingForLevel; }
+
 	UFUNCTION(BlueprintCallable, Category = "Noolith")
 	void SetTorchOn(bool bOn);
 
@@ -61,6 +64,7 @@ public:
 	static ANoolithCharacter* GetLocal(const UWorld* World);
 
 private:
+	void UpdateMovementKeys(); // W/S, A/D, and up and down while flying (E/Space, Q/Ctrl)
 	void MoveForward(float Value);
 	void MoveBack(float Value);
 	void MoveRight(float Value);

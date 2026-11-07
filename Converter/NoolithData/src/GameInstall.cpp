@@ -1,4 +1,5 @@
 #include "NoolithData/GameInstall.h"
+#include "NoolithData/FileIo.h"
 #include "NoolithData/Paths.h"
 
 #include <algorithm>
@@ -48,16 +49,20 @@ std::string ToLower(std::string s)
 Store DetectStore(const fs::path& root)
 {
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(root, ec))
-    {
+    Store found = Store::Unknown;
+    ForEachDirectoryEntry(root, false, [&](const fs::directory_entry& entry) {
         const std::string name = ToLower(PathToUtf8(entry.path().filename()));
+        if (found != Store::Unknown)
+            return;
         if (name.rfind("goggame-", 0) == 0 || name == "galaxyconfig.json")
-            return Store::Gog;
-        if (name == "steam_api.dll" || name == "steam_api64.dll" || name == "steam_appid.txt")
-            return Store::Steam;
-        if (name == ".egstore")
-            return Store::Epic;
-    }
+            found = Store::Gog;
+        else if (name == "steam_api.dll" || name == "steam_api64.dll" || name == "steam_appid.txt")
+            found = Store::Steam;
+        else if (name == ".egstore")
+            found = Store::Epic;
+    }, ec);
+    if (found != Store::Unknown)
+        return found;
     if (Exists(root / "bin" / "steam_api.dll"))
         return Store::Steam;
     // Steam installs live under ...\steamapps\common\<game>
@@ -65,6 +70,34 @@ Store DetectStore(const fs::path& root)
         ToLower(PathToUtf8(root.parent_path().parent_path().filename())) == "steamapps")
         return Store::Steam;
     return Store::Unknown;
+}
+} // namespace
+
+namespace
+{
+// "changes152to153.txt" -> "1.5.3": the newest version Anomaly's update notes reach.
+std::string AnomalyVersion(const fs::path& root)
+{
+    std::string best;
+    int bestNumber = -1;
+    std::error_code ec;
+    for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+    {
+        const std::string name = PathToUtf8(it->path().filename());
+        const auto to = name.find("to");
+        if (name.rfind("changes", 0) != 0 || to == std::string::npos || name.size() < to + 2 + 3 + 4)
+            continue;
+        const std::string digits = name.substr(to + 2, 3);
+        if (!std::all_of(digits.begin(), digits.end(), [](unsigned char c) { return std::isdigit(c); }))
+            continue;
+        const int number = std::stoi(digits);
+        if (number > bestNumber)
+        {
+            bestNumber = number;
+            best = std::string(1, digits[0]) + "." + digits[1] + "." + digits[2];
+        }
+    }
+    return best;
 }
 } // namespace
 
@@ -91,6 +124,7 @@ std::optional<GameInstall> IdentifyInstall(const fs::path& rootIn)
             install.game = Game::CallOfPripyat;
         else
             return std::nullopt;
+        install.fsgame = root / ("fsgame_" + std::string(ToShortString(install.game)) + ".ltx");
         install.store = DetectStore(root);
         return install;
     }
@@ -98,6 +132,18 @@ std::optional<GameInstall> IdentifyInstall(const fs::path& rootIn)
     if (!Exists(root / "fsgame.ltx"))
         return std::nullopt;
     install.edition = Edition::Original;
+    install.fsgame = root / "fsgame.ltx";
+
+    // Anomaly: its launcher, or its engine builds in bin\ (AnomalyDX11.exe and the others). Its
+    // version is the newest of the changes<from>to<to>.txt notes shipped in the root ("1.5.3").
+    if (Exists(root / "AnomalyLauncher.exe") || Exists(root / "bin" / "AnomalyDX11.exe") ||
+        Exists(root / "bin" / "AnomalyDX11AVX.exe") || Exists(root / "bin" / "AnomalyDX9.exe"))
+    {
+        install.game = Game::Anomaly;
+        install.patch = AnomalyVersion(root);
+        install.store = DetectStore(root);
+        return install;
+    }
 
     // SoC original: archives gamedata.db* in the root, XR_3DA.exe launcher.
     if (Exists(root / "bin" / "XR_3DA.exe") || Exists(root / "gamedata.db0"))
@@ -194,9 +240,11 @@ void FindSteam(std::vector<fs::path>& out)
 
     std::error_code ec;
     for (const auto& lib : libraries)
-        for (const auto& entry : fs::directory_iterator(lib / "steamapps" / "common", ec))
-            if (entry.is_directory(ec))
+        ForEachDirectoryEntry(lib / "steamapps" / "common", false, [&](const fs::directory_entry& entry) {
+            std::error_code dirEc;
+            if (entry.is_directory(dirEc))
                 AddCandidate(out, entry.path());
+        }, ec);
 }
 
 // Epic: %ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item (JSON with InstallLocation).
@@ -208,10 +256,9 @@ void FindEpic(std::vector<fs::path>& out)
     const fs::path manifests = fs::path(programData) / "Epic" / "EpicGamesLauncher" / "Data" / "Manifests";
     const std::regex locRe("\"InstallLocation\"\\s*:\\s*\"([^\"]+)\"");
     std::error_code ec;
-    for (const auto& entry : fs::directory_iterator(manifests, ec))
-    {
+    ForEachDirectoryEntry(manifests, false, [&](const fs::directory_entry& entry) {
         if (ToLower(PathToUtf8(entry.path().extension())) != ".item")
-            continue;
+            return;
         const std::string json = ReadText(entry.path());
         std::smatch m;
         if (std::regex_search(json, m, locRe))
@@ -221,7 +268,7 @@ void FindEpic(std::vector<fs::path>& out)
                 p.erase(pos, 1);
             AddCandidate(out, PathFromUtf8(p));
         }
-    }
+    }, ec);
 }
 } // namespace
 #endif
@@ -265,6 +312,7 @@ const char* ToString(Game game)
     case Game::ShadowOfChernobyl: return "Shadow of Chernobyl";
     case Game::ClearSky: return "Clear Sky";
     case Game::CallOfPripyat: return "Call of Pripyat";
+    case Game::Anomaly: return "Anomaly";
     }
     return "?";
 }
@@ -276,8 +324,17 @@ const char* ToShortString(Game game)
     case Game::ShadowOfChernobyl: return "soc";
     case Game::ClearSky: return "cs";
     case Game::CallOfPripyat: return "cop";
+    case Game::Anomaly: return "anomaly";
     }
     return "?";
+}
+
+std::string InstallName(const GameInstall& install)
+{
+    // Anomaly has one edition; the games have their 2007-2010 originals and the 2025 Enhanced Editions.
+    if (install.game == Game::Anomaly)
+        return ToShortString(install.game);
+    return std::string(ToShortString(install.game)) + (install.edition == Edition::Enhanced ? "_ee" : "_original");
 }
 
 const char* ToString(Edition edition) { return edition == Edition::Enhanced ? "Enhanced Edition" : "Original"; }

@@ -19,7 +19,7 @@ struct FNoolithMeshMaterial;
  *
  * Console:
  *   noolith.DataRoot <folder>              where converted data lives (default <Project>/ConvertedData)
- *   noolith.Game <name>                    soc|cs|cop + _original|_ee (default cop_original)
+ *   noolith.Game <name>                    soc|cs|cop + _original|_ee, or anomaly (default cop_original)
  *   noolith.ShowTexture <path> [alpha]     show a texture on screen, e.g. "wood/wood_board1"
  *   noolith.TestTextures [filter]          load every converted texture and report failures
  *   noolith.SpawnModel <path>              place a converted model in front of the player
@@ -73,11 +73,36 @@ public:
 
 	void ClearCache();
 
+	/**
+	 * What gets cached between BeginLevelLoads and EndLevelLoads (a level's own build steps: cell
+	 * meshes, lightmaps, terrain textures, material instances, props) belongs to that level, and
+	 * ReleaseLevel drops it from the caches again when the level goes. Loading the level again
+	 * simply loads it again.
+	 */
+	void BeginLevelLoads(const FString& LevelName);
+	void EndLevelLoads();
+	void ReleaseLevel(const FString& LevelName);
+
 	/** Re-applies noolith.Shininess / noolith.GroundShininess to every material made so far. */
 	void RefreshShininess();
 	int32 NumCachedTextures() const { return TextureCache.Num(); }
 
 private:
+	/** The caches hold one game's assets: switching game (noolith.Game, noolith.DataRoot) clears them. */
+	void SyncCacheWithGame();
+	FString CacheDir;
+
+	/** Cache keys added while a level was loading, by level (see BeginLevelLoads). */
+	struct FLevelKeys
+	{
+		TArray<FString> Textures;
+		TArray<FString> Meshes;
+		TArray<FString> Materials;
+	};
+	TMap<FString, FLevelKeys> LevelKeys;
+	FString LoadingLevel;
+	FLevelKeys* LoadingLevelKeys() { return LoadingLevel.IsEmpty() ? nullptr : &LevelKeys.FindOrAdd(LoadingLevel); }
+
 	/** Bump texture key for a base texture key, from textures.json. */
 	FString FindBumpTexture(const FString& TextureKey);
 	void LoadTextureIndex();
