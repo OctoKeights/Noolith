@@ -71,7 +71,7 @@ void FNoolithSettings::Set(const FNoolithSetting& Setting, float Value)
 	if (IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(*Setting.ConsoleVariable))
 	{
 		// Integer console variables take whole numbers.
-		Var->Set(*FString::SanitizeFloat(Value), ECVF_SetByGameSetting);
+		Var->Set(*FString::SanitizeFloat(Value), SetBy);
 	}
 }
 
@@ -87,6 +87,13 @@ void FNoolithSettings::Load(bool bForce)
 		if (Setting.ConsoleVariable.IsEmpty())
 		{
 			continue; // Unreal loads its own quality settings
+		}
+		// Set from somewhere with a say over the player's settings already (the command line, the
+		// console, noolith.Test, an ini file): that value stays.
+		IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(*Setting.ConsoleVariable);
+		if (!Var || (static_cast<uint32>(Var->GetFlags()) & static_cast<uint32>(ECVF_SetByMask)) > static_cast<uint32>(ECVF_SetByGameSetting))
+		{
+			continue;
 		}
 		FString Value;
 		if (GConfig->GetString(SettingsSection, *Setting.ConsoleVariable, Value, GGameUserSettingsIni) && !Value.IsEmpty())
