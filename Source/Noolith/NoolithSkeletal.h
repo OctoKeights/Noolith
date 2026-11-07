@@ -99,7 +99,10 @@ struct FNoolithBlend
 	bool UpdateTime(float Dt);
 };
 
-/** Mixes the blends on each bone's partition as X-Ray does (MixInterlerp). */
+/**
+ * Mixes the blends on each bone's partition as X-Ray does (MixInterlerp). The anim instance copies
+ * its blends in at the end of each update (UNoolithAnimInstance::SyncProxy).
+ */
 USTRUCT()
 struct FNoolithAnimInstanceProxy : public FAnimInstanceProxy
 {
@@ -108,7 +111,6 @@ struct FNoolithAnimInstanceProxy : public FAnimInstanceProxy
 	FNoolithAnimInstanceProxy() = default;
 	explicit FNoolithAnimInstanceProxy(UAnimInstance* InInstance) : FAnimInstanceProxy(InInstance) {}
 
-	virtual void PreUpdate(UAnimInstance* InAnimInstance, float DeltaSeconds) override;
 	virtual bool Evaluate(FPoseContext& Output) override;
 
 	TArray<FNoolithBlend> Blends;
@@ -130,7 +132,7 @@ public:
 	/** Plays a motion (by name, case-insensitive) on its partition (or all). False if no set has it. */
 	bool Play(const FString& MotionName);
 
-	/** The sets the model can play, in X-Ray's order (its own motions, then its references). */
+	/** The sets the model can play, in X-Ray's order (its references, or its own motions); the last set with a name wins. */
 	void SetAnimSets(const TArray<TSharedPtr<const FNoolithAnimSet>>& InSets);
 
 	const TArray<TSharedPtr<const FNoolithAnimSet>>& GetAnimSets() const { return Sets; }
@@ -152,6 +154,9 @@ private:
 	int32 PlayOnPart(const TSharedPtr<const FNoolithAnimSet>& Set, int32 Motion, int32 Part);
 	void PlayFx(const TSharedPtr<const FNoolithAnimSet>& Set, int32 Motion);
 	void UpdateRootMotion();
+	void EndRootMotion();
+	/** Hands this frame's blends to the proxy that evaluates the pose. */
+	void SyncProxy();
 
 	TArray<TSharedPtr<const FNoolithAnimSet>> Sets;
 	TMap<const FNoolithAnimSet*, TSharedPtr<const TArray<int32>>> TrackMaps;
@@ -163,6 +168,9 @@ private:
 	// Root motion: the blend carrying the object, and where the object was when it started.
 	int32 RootBlendId = 0;
 	FTransform RootStart;
+	// The mesh's visibility tick option while a root mover forces it to tick off screen.
+	uint8 SavedTickOption = 0;
+	bool bTickOptionSaved = false;
 };
 
 /**
