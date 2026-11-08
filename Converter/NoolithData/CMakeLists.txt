@@ -3,6 +3,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Archive.h
     include/NoolithData/Chunks.h
     include/NoolithData/Compression.h
+    include/NoolithData/Console.h
     include/NoolithData/Conversion.h
     include/NoolithData/Details.h
     include/NoolithData/FileIo.h
@@ -27,6 +28,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Weather.h
     src/Animation.cpp
     src/Archive.cpp
+    src/Console.cpp
     src/Conversion.cpp
     src/Crc32.cpp
     src/Details.cpp
