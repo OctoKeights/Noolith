@@ -46,12 +46,27 @@ public:
     void ClearBinder();
     Engine& GetEngine() const { return engine; }
 
+    // set_callback (CScriptGameObject::SetCallback): the script function for one of callback's
+    // events (callback.on_item_take ...), with the object it's called on when given; a nil function
+    // takes it off. The engine fires them with Callback() as the events come (none do yet: the
+    // level's items, trading and the tasks aren't ported).
+    void SetCallback(int type, luabind::object function, luabind::object self);
+    bool HasCallback(int type) const { return callbacks.count(type) != 0; }
+    template <class... Args>
+    void Callback(int type, Args&&... args) const;
+
     ObjectSpawn desc;
     bool binderFailed = false;
 
 private:
+    struct ScriptCallback
+    {
+        luabind::object function;
+        luabind::object self;
+    };
     Engine& engine;
     luabind::unique_ptr<BinderObject> binder;
+    std::map<int, ScriptCallback> callbacks;
 };
 
 // object_binder
@@ -110,7 +125,42 @@ void GameObjectDeleter::operator()(GameObject* object) const { delete object; }
 
 void GameObject::bind_object(BinderObject* inBinder) { binder.reset(inBinder); }
 
-void GameObject::ClearBinder() { binder.reset(); }
+void GameObject::ClearBinder()
+{
+    binder.reset();
+    callbacks.clear();
+}
+
+void GameObject::SetCallback(int type, luabind::object function, luabind::object self)
+{
+    if (!function.is_valid() || luabind::type(function) != LUA_TFUNCTION)
+    {
+        callbacks.erase(type);
+        return;
+    }
+    if (self.is_valid() && luabind::type(self) == LUA_TNIL)
+        self = luabind::object();
+    callbacks[type] = ScriptCallback{function, self};
+}
+
+template <class... Args>
+void GameObject::Callback(int type, Args&&... args) const
+{
+    auto it = callbacks.find(type);
+    if (it == callbacks.end())
+        return;
+    try
+    {
+        if (it->second.self.is_valid())
+            it->second.function(it->second.self, std::forward<Args>(args)...);
+        else
+            it->second.function(std::forward<Args>(args)...);
+    }
+    catch (const std::exception& e)
+    {
+        engine.Log(LogLevel::Error, "The callback " + std::to_string(type) + " of " + desc.name + ": " + e.what());
+    }
+}
 
 namespace
 {
@@ -173,6 +223,28 @@ bool ObjectHasInfo(GameObject* self, const char* info)
     return alife && alife->HasInfo(self->id(), info);
 }
 bool ObjectDontHasInfo(GameObject* self, const char* info) { return !ObjectHasInfo(self, info); }
+
+// set_callback's three forms: (type) takes the callback off, (type, function[, object]) sets it.
+void SetCallbackOff(GameObject* self, int type) { self->SetCallback(type, luabind::object(), luabind::object()); }
+void SetCallbackFn(GameObject* self, int type, luabind::object function) { self->SetCallback(type, function, luabind::object()); }
+void SetCallbackMethod(GameObject* self, int type, luabind::object function, luabind::object object)
+{
+    self->SetCallback(type, function, object);
+}
+
+// level.add_pp_effector / remove_pp_effector: the post-process effectors the scripts have on, by
+// their ids (CActorCameraManager's pp effectors). The host is told of each; it draws none yet.
+struct PostEffectors
+{
+    std::map<int, std::string> files;
+};
+PostEffectors& Effectors(Engine* e)
+{
+    std::shared_ptr<void>& kept = e->Singleton("pp_effectors");
+    if (!kept)
+        kept = std::make_shared<PostEffectors>();
+    return *static_cast<PostEffectors*>(kept.get());
+}
 } // namespace
 
 void ExportObjects(Engine& engine)
@@ -194,6 +266,9 @@ void ExportObjects(Engine& engine)
             .def("level_vertex_id", &GameObject::level_vertex_id)
             .def("game_vertex_id", &GameObject::game_vertex_id)
             .def("bind_object", &GameObject::bind_object, adopt<2>())
+            .def("set_callback", &SetCallbackOff)
+            .def("set_callback", &SetCallbackFn)
+            .def("set_callback", &SetCallbackMethod)
             .def("give_info_portion", &GiveInfo)
             .def("disable_info_portion", &DisableInfo)
             .def("has_info", &ObjectHasInfo)
@@ -265,6 +340,52 @@ void ExportObjects(Engine& engine)
         def("get_game_difficulty", +[](lua_State* state) -> int {
             Engine* e = Engine::Get(state);
             return e ? e->GameDifficulty() : 1;
+        }),
+        // The HUD's indicators (CUIGameCustom::ShowGameIndicators / HideGameIndicators).
+        def("show_indicators", +[](lua_State* state) {
+            if (Engine* e = Engine::Get(state))
+                e->SetHudVisible(true);
+        }),
+        def("hide_indicators", +[](lua_State* state) {
+            if (Engine* e = Engine::Get(state))
+                e->SetHudVisible(false);
+        }),
+        def("hide_indicators_safe", +[](lua_State* state) {
+            if (Engine* e = Engine::Get(state))
+                e->SetHudVisible(false);
+        }),
+        // The player's controls (level_script's enable_input / disable_input: g_bDisableAllInput).
+        def("enable_input", +[](lua_State* state) {
+            if (Engine* e = Engine::Get(state))
+                e->GetHost().SetInputEnabled(true);
+        }),
+        def("disable_input", +[](lua_State* state) {
+            if (Engine* e = Engine::Get(state))
+                e->GetHost().SetInputEnabled(false);
+        }),
+        // The weather (CEnvironment::SetWeather: by name, at once when forced, else blended on).
+        def("set_weather", +[](lua_State* state, const char* name, bool forced) {
+            Engine* e = Engine::Get(state);
+            if (e && !e->GetHost().SetWeather(name ? name : "", forced))
+                e->Log(LogLevel::Warning, std::string("level.set_weather: no weather ") + (name ? name : "") + " in this game");
+        }),
+        def("get_weather", +[](lua_State* state) -> luabind::string {
+            Engine* e = Engine::Get(state);
+            return e ? e->GetHost().WeatherName().c_str() : "";
+        }),
+        // Weather effects (level.start_weather_fx, the blowout's sky) aren't ported: none plays.
+        def("is_wfx_playing", +[]() -> bool { return false; }),
+        def("add_pp_effector", +[](lua_State* state, const char* file, int id, bool loop) {
+            Engine* e = Engine::Get(state);
+            if (!e)
+                return;
+            Effectors(e).files[id] = file ? file : "";
+            e->GetHost().PostProcessEffector(id, file ? file : "", loop);
+        }),
+        def("remove_pp_effector", +[](lua_State* state, int id) {
+            Engine* e = Engine::Get(state);
+            if (e && Effectors(e).files.erase(id) > 0)
+                e->GetHost().PostProcessEffector(id, std::string(), false);
         })
     ];
 }

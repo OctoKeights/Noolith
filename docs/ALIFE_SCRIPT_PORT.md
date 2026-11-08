@@ -68,8 +68,16 @@ Done:
   `game.time`, `game.get_game_time` (the day cycle's clock from `alife.ltx`'s start date),
   `get_console`, `getFS`, `device()`, `level.name`, `level.object_by_id`, `level.get_time_*`,
   `level.get_game_difficulty`, `game_object` (id, name, section, position, direction, info
-  portions, `bind_object`), `object_binder`, `cse_abstract`, `cse_alife_object`,
-  `cse_alife_dynamic_object`, `alife_simulator` (`actor`, `object`, `has_info`, `switch_distance`).
+  portions, `bind_object`, `set_callback`: kept per object, fired by nothing yet), `object_binder`,
+  `level.show_indicators` / `hide_indicators` (the HUD), `level.enable_input` / `disable_input`
+  (the player's movement and look), `level.set_weather` / `get_weather` (onto the environment
+  subsystem, which then leaves the hourly weather to the scripts' weather manager),
+  `level.add_pp_effector` / `remove_pp_effector` (kept by id and logged; no effector is drawn),
+  `cse_abstract`, `cse_alife_object`, `cse_alife_dynamic_object`, `cse_visual`,
+  `cse_alife_dynamic_object_visual`, `cse_alife_creature_abstract` (team, squad, group, health,
+  `alive`, `on_death`), `cse_alife_trader_abstract` (profile, community, rank, reputation),
+  `cse_ph_skeleton`, `cse_alife_creature_actor`, `alife_simulator` (`actor`, `object`, `has_info`,
+  `switch_distance`).
 - Everything else the engine exports comes from the game's own `lua_help.script` as placeholders:
   classes the scripts can derive from (their constructors run the base's), constants with the
   game's values, functions that answer nil and report their name once (`noolith.ScriptReport`).
@@ -78,8 +86,8 @@ Next:
 
 - `game_graph()` from the game's `game.graph`: Call of Pripyat's `sim_board` fills its start
   positions from it when the actor registers (until then that part of `se_actor:on_register` stops).
-- `game_object:set_callback` and the engine calling them, `level.set_weather` onto the day cycle,
-  the HUD and input switches, `sound_object`, `particles_object`, `CScriptXmlInit` and the UI.
+- The engine firing the `set_callback` callbacks (items taken and dropped, tasks, trade),
+  `sound_object`, `particles_object`, the post-process and camera effectors drawn.
 - Script processes and threads (`CScriptProcess`, `CScriptThread`) for the level's scripts.
 
 ### 2. Server entities

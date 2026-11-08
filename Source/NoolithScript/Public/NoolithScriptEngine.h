@@ -218,6 +218,14 @@ public:
 	TFunction<float()> TimeOfDay;
 	/** The player's view for device(); none when unset. */
 	TFunction<bool(FNoolithScriptView& View)> Camera;
+	/** level.set_weather(name, now): the weather by name, at once (bNow) or blended on. False if there's none by that name. */
+	TFunction<bool(const FString& Name, bool bNow)> WeatherHandler;
+	/** level.get_weather(): the current weather's name. */
+	TFunction<FString()> WeatherNameGetter;
+	/** level.enable_input() / disable_input(): the player's controls. */
+	TFunction<void(bool bEnabled)> InputHandler;
+	/** level.add_pp_effector(file, id, loop) / remove_pp_effector(id): a post-process effector; File empty when removed. */
+	TFunction<void(int32 Id, const FString& File, bool bLoop)> PostEffectHandler;
 
 	/** Unreal space (cm) <-> X-Ray space (metres: x right, y up, z forward). */
 	static void ToXray(const FVector& V, float Out[3], float Scale = 0.01f);

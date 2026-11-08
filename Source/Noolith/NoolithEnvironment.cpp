@@ -260,6 +260,16 @@ bool UNoolithEnvironmentSubsystem::BlendToWeather(const FString& InName)
 	return ChangeWeather(InName, true);
 }
 
+bool UNoolithEnvironmentSubsystem::SetScriptWeather(const FString& InName, bool bNow)
+{
+	if (!bScriptedWeather)
+	{
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: the game's scripts set the weather from here on (%s)"), *InName);
+		bScriptedWeather = true;
+	}
+	return ChangeWeather(InName, !bNow);
+}
+
 bool UNoolithEnvironmentSubsystem::ChangeWeather(const FString& InName, bool bSmooth)
 {
 	const noolith::WeatherConfigs* Weathers = GetConfigs();
@@ -669,7 +679,7 @@ void UNoolithEnvironmentSubsystem::Tick(float DeltaTime)
 void UNoolithEnvironmentSubsystem::UpdateDynamicWeather(float PreviousTime)
 {
 	// Call of Pripyat's weather manager picks the next weather on the hour, by the graph's chances.
-	if (WeatherGraph.empty() || CVarNoolithDynamicWeather.GetValueOnGameThread() == 0 || !noolith::WeatherHourChanged(PreviousTime, TimeOfDay))
+	if (WeatherGraph.empty() || bScriptedWeather || CVarNoolithDynamicWeather.GetValueOnGameThread() == 0 || !noolith::WeatherHourChanged(PreviousTime, TimeOfDay))
 	{
 		return;
 	}
