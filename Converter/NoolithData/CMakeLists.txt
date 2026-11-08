@@ -37,6 +37,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Ui/UiWindow.h
     include/NoolithData/Ui/UiXml.h
     include/NoolithData/Ui/UiXmlInit.h
+    src/AiGraph.cpp
     src/Animation.cpp
     src/Archive.cpp
     src/Console.cpp

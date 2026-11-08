@@ -20,6 +20,7 @@
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Weather.h"
+#include "NoolithData/AiGraph.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/PlayerHud.h"
 #include "NoolithData/SavedGame.h"
@@ -846,6 +847,136 @@ void TestVideo()
     Check(!video.Update(1000) && video.Width() == 0 && video.DurationMs() == 0, "video: nothing open");
 }
 
+void TestAiGraphs()
+{
+    using namespace noolith::ai;
+    // Byte writers for the X-Ray layouts.
+    std::vector<std::uint8_t> b;
+    auto u8 = [&](std::uint8_t v) { b.push_back(v); };
+    auto u16 = [&](std::uint16_t v) { u8(static_cast<std::uint8_t>(v)); u8(static_cast<std::uint8_t>(v >> 8)); };
+    auto u32 = [&](std::uint32_t v) { u16(static_cast<std::uint16_t>(v)); u16(static_cast<std::uint16_t>(v >> 16)); };
+    auto f32 = [&](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); u32(u); };
+    auto str = [&](const char* t) { for (; *t; ++t) u8(static_cast<std::uint8_t>(*t)); u8(0); };
+
+    // A level graph (version 10): 3 x 3 cells of a metre on flat ground, the middle one not linked
+    // (a hole to walk round), the others linked to their neighbours.
+    const std::uint32_t none = 0x7FFFFFu;
+    u32(10); u32(9); f32(1.0f); f32(1.0f);
+    f32(0.0f); f32(0.0f); f32(0.0f); f32(2.0f); f32(1.0f); f32(2.0f);
+    for (int i = 0; i < 16; ++i) u8(0);
+    for (std::uint32_t xz = 0; xz < 9; ++xz)
+    {
+        const std::uint32_t x = xz / 3, z = xz % 3;
+        std::uint32_t links[4] = {none, none, none, none};
+        auto link = [&](int slot, int lx, int lz) {
+            if (xz == 4 || lx < 0 || lz < 0 || lx > 2 || lz > 2 || (lx == 1 && lz == 1))
+                return;
+            links[slot] = static_cast<std::uint32_t>(lx * 3 + lz);
+        };
+        link(0, static_cast<int>(x) - 1, static_cast<int>(z));
+        link(1, static_cast<int>(x) + 1, static_cast<int>(z));
+        link(2, static_cast<int>(x), static_cast<int>(z) - 1);
+        link(3, static_cast<int>(x), static_cast<int>(z) + 1);
+        // Four 23-bit links packed into 12 bytes.
+        std::uint8_t packed[12] = {};
+        for (int l = 0; l < 4; ++l)
+            for (int bit = 0; bit < 23; ++bit)
+                if (links[l] & (1u << bit))
+                {
+                    const int at = l * 23 + bit;
+                    packed[at / 8] |= static_cast<std::uint8_t>(1 << (at % 8));
+                }
+        for (std::uint8_t c : packed) u8(c);
+        u16(0); u16(0);  // covers
+        u16(126);        // the plane's normal, straight up (pvCompress of (0, 1, 0))
+        u8(static_cast<std::uint8_t>(xz)); u8(0); u8(0); // xz in three bytes
+        u16(0);          // y: the box's bottom
+    }
+    LevelGraph level;
+    std::string error;
+    Check(level.Read(b, &error), ("level graph: reads (" + error + ")").c_str());
+    Check(level.VertexCount() == 9 && level.CellSize() == 1.0f, "level graph: 9 vertices of a metre");
+    float p[3];
+    level.Position(4, p);
+    Check(std::fabs(p[0] - 1.0f) < 1e-4f && std::fabs(p[1]) < 1e-4f && std::fabs(p[2] - 1.0f) < 1e-4f, "level graph: the middle cell's position");
+    level.Normal(4, p);
+    Check(std::fabs(p[1] - 1.0f) < 1e-4f, "level graph: the ground's normal points up");
+    const float inMiddle[3] = {1.2f, 0.1f, 0.9f}, farOff[3] = {10.0f, 0.0f, -5.0f};
+    Check(level.VertexId(inMiddle) == 4, "level graph: vertex_id of a position in the middle cell");
+    Check(level.VertexId(farOff) == kInvalidVertex && level.VertexNear(farOff) == 6, "level graph: outside the box, the nearest corner");
+    Check(level.Vertices()[3].links[0] == 0 && level.Vertices()[3].links[1] == 6 && level.Vertices()[3].links[2] == kInvalidVertex && level.Vertices()[3].links[3] == kInvalidVertex,
+          "level graph: links unpacked (the middle cell isn't linked)");
+    const std::vector<std::uint32_t> path = level.FindPath(3, 5);
+    Check(path.size() == 5 && path.front() == 3 && path.back() == 5 && std::find(path.begin(), path.end(), 4) == path.end(), "level graph: A* walks round the hole");
+    Check(level.FindPath(4, 0).empty() && level.FindPath(2, 2).size() == 1, "level graph: no path from the hole, a path to oneself");
+    Check(std::fabs(level.Distance(0, 8) - std::sqrt(8.0f)) < 1e-4f, "level graph: distance across the diagonal");
+
+    // Its cross table (bare, as a game graph holds it): the left two columns on game vertex 0, the right on 1.
+    std::vector<std::uint8_t> cross;
+    std::swap(b, cross);
+    u32(10); u32(9); u32(2);
+    for (int i = 0; i < 32; ++i) u8(0);
+    for (std::uint32_t xz = 0; xz < 9; ++xz) { u16(xz < 6 ? 0 : 1); f32(static_cast<float>(xz)); }
+    std::swap(b, cross);
+    CrossTable table;
+    Check(table.Read(cross.data(), cross.size(), false, &error) && table.LevelVertexCount() == 9 && table.GameVertexCount() == 2, "cross table: reads bare");
+    Check(table.Vertex(7).gameVertex == 1 && table.Vertex(2).gameVertex == 0 && table.Vertex(99).gameVertex == kInvalidGameVertex, "cross table: cells");
+
+    // A game graph (version 10) of one level with two vertices joined both ways, the cross table after it.
+    auto gameGraph = [&](bool shadowOfChernobyl) {
+        b.clear();
+        if (shadowOfChernobyl) { u32(8); u32(1); u32(2); u32(2); u32(0); for (int i = 0; i < 16; ++i) u8(0); }
+        else { u8(10); u16(2); u32(2); u32(0); for (int i = 0; i < 16; ++i) u8(0); u8(1); }
+        str("Test_Level"); f32(100.0f); f32(0.0f); f32(0.0f); u8(7); str("level7"); for (int i = 0; i < 16; ++i) u8(0);
+        const std::uint32_t edgesAt = 2 * 42;
+        for (std::uint32_t v = 0; v < 2; ++v)
+        {
+            const float lp[3] = {v == 0 ? 0.5f : 2.0f, 0.0f, 1.0f};
+            for (float c : lp) f32(c);
+            f32(lp[0] + 100.0f); f32(lp[1]); f32(lp[2]);
+            u32(7u | ((v == 0 ? 1u : 8u) << 8)); // level 7, level vertex 1 or 8
+            u32(0);                               // vertex types
+            u32(edgesAt + v * 6); u32(edgesAt + 12);
+            u8(1); u8(0);
+        }
+        u16(1); f32(2.5f);
+        u16(0); f32(2.5f);
+        if (!shadowOfChernobyl) { u32(static_cast<std::uint32_t>(4 + cross.size())); for (std::uint8_t c : cross) u8(c); }
+    };
+    for (int variant = 0; variant < 2; ++variant)
+    {
+        const bool soc = variant == 1;
+        gameGraph(soc);
+        GameGraph graph;
+        Check(graph.Read(b.data(), b.size(), &error), (std::string("game graph: reads ") + (soc ? "Shadow of Chernobyl's header" : "Call of Pripyat's header") + " (" + error + ")").c_str());
+        Check(graph.Version() == (soc ? 8u : 10u) && graph.VertexCount() == 2 && graph.Levels().size() == 1, "game graph: header");
+        const GameGraph::Level* found = graph.FindLevel("test_level");
+        Check(found && found->id == 7 && found->section == "level7" && found->offset[0] == 100.0f && graph.LevelById(7) == found, "game graph: the level by name, lower case");
+        Check(graph.Vertices()[1].levelId == 7 && graph.Vertices()[1].levelVertexId == 8 && graph.Vertices()[1].gamePoint[0] == 102.0f, "game graph: a vertex's level, node and points");
+        std::uint32_t count = 0;
+        const GameGraph::Edge* edges = graph.Edges(0, count);
+        Check(count == 1 && edges && edges->vertex == 1 && edges->distance == 2.5f, "game graph: edges by their byte offsets");
+        Check(graph.EdgeDistance(1, 0) == 2.5f && graph.EdgeDistance(0, 0) < 0.0f, "game graph: edge distance, none to oneself");
+        const std::vector<std::uint32_t> way = graph.FindPath(0, 1);
+        Check(way.size() == 2 && way[0] == 0 && way[1] == 1, "game graph: Dijkstra between neighbours");
+        Check(graph.SomeVertexOfLevel(7) == 0 && graph.SomeVertexOfLevel(3) == kInvalidVertex, "game graph: a level's first vertex");
+        const float near1[3] = {1.9f, 0.0f, 1.0f};
+        Check(graph.NearestVertexOnLevel(7, near1) == 1, "game graph: the level's nearest vertex to a point");
+        if (soc)
+            Check(graph.CrossTableOf(7) == nullptr, "game graph: Shadow of Chernobyl keeps the cross tables in level.gct");
+        else
+        {
+            const CrossTable* embedded = graph.CrossTableOf(7);
+            Check(embedded && embedded->LevelVertexCount() == 9 && embedded->Vertex(8).gameVertex == 1, "game graph: the embedded cross table");
+        }
+    }
+    b.assign(40, 0x11);
+    GameGraph bad;
+    Check(!bad.Read(b.data(), b.size(), &error) && !error.empty(), "game graph: junk is refused");
+    LevelGraph badLevel;
+    Check(!badLevel.Read(b, &error) && !error.empty(), "level graph: junk is refused");
+}
+
 void TestActor()
 {
     using namespace noolith::game;
@@ -1018,6 +1149,7 @@ int main()
     TestSavedGames();
     TestVideo();
     TestActor();
+    TestAiGraphs();
     TestPlayerHud();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
