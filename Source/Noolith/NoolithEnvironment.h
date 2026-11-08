@@ -51,7 +51,8 @@ struct FNoolithAmbientChannel
  * Weather changes blend over to the new weather instead of switching at once (as X-Ray does: the
  * hour being blended to is kept, and from there the new weather's next hour is blended to). In Call of Pripyat the weather also
  * changes by itself, every game hour, by the chances in environment/dynamic_weather_graphs.ltx
- * (clear, cloudy, rain, thunder), like its weather manager; noolith.DynamicWeather 0 keeps it.
+ * (clear, cloudy, rain, thunder), like its weather manager; noolith.DynamicWeather 0 keeps it, and
+ * so does the game's own weather manager once its scripts run (level.set_weather).
  *
  * Uses the first directional light, sky light and height fog in the world, adding them if missing.
  * Console: noolith.Time [hh:mm], noolith.TimeFactor, noolith.Weather <name>, noolith.Environment 0/1,
@@ -87,6 +88,13 @@ public:
 	/** Changes to a weather gradually (over to the new weather's next hour), as the game does. */
 	UFUNCTION(BlueprintCallable, Category = "Noolith")
 	bool BlendToWeather(const FString& Name);
+
+	/**
+	 * The scripts' level.set_weather(name, now): the weather by name, at once or blended on. From
+	 * the first call the game's own weather manager (level_weathers.script) drives the weather,
+	 * and this subsystem's hourly changes stop (they'd pick a second weather each hour).
+	 */
+	bool SetScriptWeather(const FString& Name, bool bNow);
 
 	/** The current hour's ambient sound set ("" if none). */
 	FString GetCurrentAmbient() const { return CurrentAmbient; }
@@ -162,6 +170,7 @@ private:
 	TSet<FString> MissingSkies;
 	FString CurrentAmbient;
 	bool bBegun = false;
+	bool bScriptedWeather = false; // the game's scripts set the weather (SetScriptWeather)
 
 	/**
 	 * What was last sent to the lights, fog and sky material: the clock moves them a little every

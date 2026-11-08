@@ -63,8 +63,11 @@ public:
 private:
 	bool GetPlayer(FVector& Position, FVector& Direction) const;
 	void Stop();
+	/** level.enable_input / disable_input: the player's movement and look (the game's keys and the dialogs stay). */
+	void SetPlayerInput(bool bEnabled);
 
 	FNoolithScriptObject* Actor = nullptr;
 	uint32 EngineGeneration = 0;
 	FString Level;
+	bool bInputDisabled = false;
 };

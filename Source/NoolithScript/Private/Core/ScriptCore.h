@@ -142,6 +142,27 @@ struct Host
         width = height = 0.0f;
         return false;
     }
+    // level.set_weather(name, now): the game's weather by its name ("default_clear"), at once or
+    // blended on from the current hour as CEnvironment::SetWeather does; false if there's none.
+    virtual bool SetWeather(const std::string& name, bool now)
+    {
+        (void)name;
+        (void)now;
+        return false;
+    }
+    // level.get_weather(): the current weather's name.
+    virtual std::string WeatherName() { return std::string(); }
+    // level.enable_input() / disable_input(): the player's controls (movement, look and the game's
+    // keys; X-Ray's g_bDisableAllInput). The dialogs' and menu's own input stays.
+    virtual void SetInputEnabled(bool enabled) { (void)enabled; }
+    // level.add_pp_effector(file, id, loop) / remove_pp_effector(id): a post-process effector
+    // (anims\<file>.ppe) by the scripts' id; file is empty when it's removed.
+    virtual void PostProcessEffector(int id, const std::string& file, bool loop)
+    {
+        (void)id;
+        (void)file;
+        (void)loop;
+    }
 };
 
 class Engine
@@ -262,6 +283,9 @@ public:
     game::Actor* GameActor() const { return gameActor; }
     void SetGameUiActive(bool active) { gameUiActive = active; }
     bool IsGameUiActive() const { return gameUiActive; }
+    // level.show_indicators() / hide_indicators(): the HUD's indicators (CUIGameCustom::ShowGameIndicators).
+    void SetHudVisible(bool visible);
+    bool HudVisible() const { return hudVisible; }
     // A frame of the UI: the clock, the main menu's (or the game's) update and its draw list (UiContext().draw).
     void UiFrame(uint32_t timeMs);
     // The console as the scripts see it: the commands the engine answers itself, then the host's.
@@ -320,6 +344,7 @@ private:
     std::unique_ptr<ui::GameUi, UiDeleter> gameUi;
     game::Actor* gameActor = nullptr;
     bool gameUiActive = false;
+    bool hudVisible = true;
     std::shared_ptr<void> startDialogObject; // the scripts' main_menu instance while the menu is shown
 };
 

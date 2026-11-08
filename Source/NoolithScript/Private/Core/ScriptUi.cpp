@@ -43,10 +43,18 @@ ui::GameUi& Engine::GameUi()
         gameUi->SetBindings(&Bindings());
         gameUi->Init();
         gameUi->SetActor(gameActor);
+        gameUi->hudVisible = hudVisible;
         for (const std::string& w : uiContext->Warnings())
             host.Log(LogLevel::Detail, "UI: " + w);
     }
     return *gameUi;
+}
+
+void Engine::SetHudVisible(bool visible)
+{
+    hudVisible = visible;
+    if (gameUi)
+        gameUi->hudVisible = visible;
 }
 
 void Engine::SetGameActor(game::Actor* actor)

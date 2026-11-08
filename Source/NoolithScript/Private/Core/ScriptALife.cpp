@@ -3,7 +3,10 @@
 // portions, and the server objects' base classes (xrServerEntities: CSE_Abstract, CSE_ALifeObject,
 // CSE_ALifeDynamicObject with the script wrapper of xrServer_script_macroses.h), so the scripts'
 // server classes (se_actor, se_stalker, se_smart_terrain, ...) are made, registered and called as
-// X-Ray does. The classes between them and these bases come from lua_help.script (Catalogue.cpp).
+// X-Ray does; then the actor's line (xrServer_Objects_ALife_Monsters: cse_alife_dynamic_object_visual,
+// cse_alife_creature_abstract, cse_alife_trader_abstract, cse_alife_creature_actor) with the
+// members the scripts read. The classes between them and these come from lua_help.script
+// (Catalogue.cpp), as do the members not ported yet (STATE_Read and the rest of the saves).
 
 #include "Compiler.h"
 
@@ -21,29 +24,79 @@ namespace noolith::script
 {
 ServerAbstract::ServerAbstract(const char* section) : sectionName(section ? section : "") {}
 
-class DynamicObjectWrapper : public ServerDynamicObject, public luabind::wrap_base
+namespace
+{
+// A string of the section in system.ltx, or the default (READ_IF_EXISTS).
+std::string SectionString(const char* section, const char* key, const char* fallback)
+{
+    Engine* engine = Engine::Current();
+    Ini* ini = engine ? engine->SystemIni() : nullptr;
+    const std::string* value = ini && section ? ini->ReadString(section, key) : nullptr;
+    return value ? *value : fallback;
+}
+} // namespace
+
+ServerDynamicObjectVisual::ServerDynamicObjectVisual(const char* section) : ServerDynamicObject(section)
+{
+    visualName = SectionString(section, "visual", "");
+}
+
+ServerCreatureActor::ServerCreatureActor(const char* section) : ServerCreatureAbstract(section)
+{
+    characterProfile = SectionString(section, "character_profile", "default");
+    community = "actor";
+}
+
+// The script wrappers (xrServer_script_macroses.h): a script class deriving from a server class
+// has its on_spawn, on_register ... called; the *_static forms are the C++ bases' own, for the
+// scripts' cse_alife_creature_actor.on_register(self) calls.
+template <class Base>
+class DynamicWrapper : public Base, public luabind::wrap_base
 {
 public:
-    explicit DynamicObjectWrapper(const char* section) : ServerDynamicObject(section) {}
+    explicit DynamicWrapper(const char* section) : Base(section) {}
 
     void on_spawn() override { luabind::call_member<void>(this, "on_spawn"); }
-    static void on_spawn_static(ServerDynamicObject* self) { self->ServerDynamicObject::on_spawn(); }
+    static void on_spawn_static(Base* self) { self->Base::on_spawn(); }
     void on_before_register() override { luabind::call_member<void>(this, "on_before_register"); }
-    static void on_before_register_static(ServerDynamicObject* self) { self->ServerDynamicObject::on_before_register(); }
+    static void on_before_register_static(Base* self) { self->Base::on_before_register(); }
     void on_register() override { luabind::call_member<void>(this, "on_register"); }
-    static void on_register_static(ServerDynamicObject* self) { self->ServerDynamicObject::on_register(); }
+    static void on_register_static(Base* self) { self->Base::on_register(); }
     void on_unregister() override { luabind::call_member<void>(this, "on_unregister"); }
-    static void on_unregister_static(ServerDynamicObject* self) { self->ServerDynamicObject::on_unregister(); }
+    static void on_unregister_static(Base* self) { self->Base::on_unregister(); }
     void switch_online() override { luabind::call_member<void>(this, "switch_online"); }
-    static void switch_online_static(ServerDynamicObject* self) { self->ServerDynamicObject::switch_online(); }
+    static void switch_online_static(Base* self) { self->Base::switch_online(); }
     void switch_offline() override { luabind::call_member<void>(this, "switch_offline"); }
-    static void switch_offline_static(ServerDynamicObject* self) { self->ServerDynamicObject::switch_offline(); }
+    static void switch_offline_static(Base* self) { self->Base::switch_offline(); }
     bool keep_saved_data_anyway() const override
     {
-        return luabind::call_member<bool>(const_cast<DynamicObjectWrapper*>(this), "keep_saved_data_anyway");
+        return luabind::call_member<bool>(const_cast<DynamicWrapper*>(this), "keep_saved_data_anyway");
     }
-    static bool keep_saved_data_anyway_static(const ServerDynamicObject* self) { return self->ServerDynamicObject::keep_saved_data_anyway(); }
+    static bool keep_saved_data_anyway_static(const Base* self) { return self->Base::keep_saved_data_anyway(); }
 };
+
+template <class Base>
+class CreatureWrapper : public DynamicWrapper<Base>
+{
+public:
+    explicit CreatureWrapper(const char* section) : DynamicWrapper<Base>(section) {}
+
+    void on_death(ServerAbstract* killer) override { luabind::call_member<void>(this, "on_death", killer); }
+    static void on_death_static(Base* self, ServerAbstract* killer) { self->Base::on_death(killer); }
+};
+
+using DynamicObjectWrapper = DynamicWrapper<ServerDynamicObject>;
+
+// The virtuals of cse_alife_dynamic_object, defined on each class with its own wrapper.
+#define NOOLITH_DYNAMIC_OBJECT_DEFS(T, W)                                                                  \
+    .def("on_spawn", &T::on_spawn, &W::on_spawn_static)                                                    \
+        .def("on_before_register", &T::on_before_register, &W::on_before_register_static)                  \
+        .def("on_register", &T::on_register, &W::on_register_static)                                       \
+        .def("on_unregister", &T::on_unregister, &W::on_unregister_static)                                 \
+        .def("switch_online", &T::switch_online, &W::switch_online_static)                                 \
+        .def("switch_offline", &T::switch_offline, &W::switch_offline_static)                              \
+        .def("keep_saved_data_anyway", &T::keep_saved_data_anyway, &W::keep_saved_data_anyway_static)
+#define NOOLITH_CREATURE_DEFS(T, W) .def("on_death", &T::on_death, &W::on_death_static)
 
 ALifeSimulator::ALifeSimulator(Engine& inEngine) : engine(inEngine)
 {
@@ -216,6 +269,11 @@ ServerDynamicObject* AlifeObjectByName(const ALifeSimulator* self, const char* n
 bool ValidObjectId(const ALifeSimulator*, uint16_t id) { return id != 0xFFFF; }
 bool HasInfo(const ALifeSimulator* self, uint16_t id, const char* info) { return self->HasInfo(id, info); }
 bool DontHasInfo(const ALifeSimulator* self, uint16_t id, const char* info) { return !self->HasInfo(id, info); }
+
+const char* TraderProfile(const ServerTraderAbstract* self) { return self->characterProfile.c_str(); }
+const char* TraderCommunity(const ServerTraderAbstract* self) { return self->community.c_str(); }
+int TraderRank(const ServerTraderAbstract* self) { return self->rank; }
+int TraderReputation(const ServerTraderAbstract* self) { return self->reputation; }
 } // namespace
 
 void ExportALife(Engine& engine)
@@ -249,17 +307,48 @@ void ExportALife(Engine& engine)
             .def("use_ai_locations", &ServerALifeObject::use_ai_locations)
             .def("visible_for_map", (bool (ServerALifeObject::*)() const)(&ServerALifeObject::visible_for_map))
             .def("visible_for_map", (void (ServerALifeObject::*)(bool))(&ServerALifeObject::visible_for_map))
-            .def("can_save", &ServerALifeObject::can_save),
+            .def("can_save", &ServerALifeObject::can_save)
+            .def("move_offline", (bool (ServerALifeObject::*)() const)(&ServerALifeObject::move_offline))
+            .def("move_offline", (void (ServerALifeObject::*)(bool))(&ServerALifeObject::move_offline)),
 
         class_<ServerDynamicObject, bases<ServerALifeObject>, default_holder, DynamicObjectWrapper>("cse_alife_dynamic_object")
             .def(constructor<const char*>())
-            .def("on_spawn", &ServerDynamicObject::on_spawn, &DynamicObjectWrapper::on_spawn_static)
-            .def("on_before_register", &ServerDynamicObject::on_before_register, &DynamicObjectWrapper::on_before_register_static)
-            .def("on_register", &ServerDynamicObject::on_register, &DynamicObjectWrapper::on_register_static)
-            .def("on_unregister", &ServerDynamicObject::on_unregister, &DynamicObjectWrapper::on_unregister_static)
-            .def("switch_online", &ServerDynamicObject::switch_online, &DynamicObjectWrapper::switch_online_static)
-            .def("switch_offline", &ServerDynamicObject::switch_offline, &DynamicObjectWrapper::switch_offline_static)
-            .def("keep_saved_data_anyway", &ServerDynamicObject::keep_saved_data_anyway, &DynamicObjectWrapper::keep_saved_data_anyway_static),
+            NOOLITH_DYNAMIC_OBJECT_DEFS(ServerDynamicObject, DynamicObjectWrapper),
+
+        class_<ServerVisual>("cse_visual"),
+
+        class_<ServerDynamicObjectVisual, bases<ServerDynamicObject, ServerVisual>, default_holder, DynamicWrapper<ServerDynamicObjectVisual>>(
+            "cse_alife_dynamic_object_visual")
+            .def(constructor<const char*>())
+            NOOLITH_DYNAMIC_OBJECT_DEFS(ServerDynamicObjectVisual, DynamicWrapper<ServerDynamicObjectVisual>),
+
+        class_<ServerCreatureAbstract, bases<ServerDynamicObjectVisual>, default_holder, CreatureWrapper<ServerCreatureAbstract>>(
+            "cse_alife_creature_abstract")
+            .def(constructor<const char*>())
+            .def_readwrite("team", &ServerCreatureAbstract::team)
+            .def_readwrite("squad", &ServerCreatureAbstract::squad)
+            .def_readwrite("group", &ServerCreatureAbstract::group)
+            .def("g_team", &ServerCreatureAbstract::g_team)
+            .def("g_squad", &ServerCreatureAbstract::g_squad)
+            .def("g_group", &ServerCreatureAbstract::g_group)
+            .def("alive", &ServerCreatureAbstract::alive)
+            .def("health", &ServerCreatureAbstract::get_health)
+            NOOLITH_DYNAMIC_OBJECT_DEFS(ServerCreatureAbstract, CreatureWrapper<ServerCreatureAbstract>)
+            NOOLITH_CREATURE_DEFS(ServerCreatureAbstract, CreatureWrapper<ServerCreatureAbstract>),
+
+        class_<ServerTraderAbstract>("cse_alife_trader_abstract")
+            .def("profile_name", &TraderProfile)
+            .def("community", &TraderCommunity)
+            .def("rank", &TraderRank)
+            .def("reputation", &TraderReputation),
+
+        class_<ServerPhSkeleton>("cse_ph_skeleton"),
+
+        class_<ServerCreatureActor, bases<ServerCreatureAbstract, ServerTraderAbstract, ServerPhSkeleton>, default_holder,
+            CreatureWrapper<ServerCreatureActor>>("cse_alife_creature_actor")
+            .def(constructor<const char*>())
+            NOOLITH_DYNAMIC_OBJECT_DEFS(ServerCreatureActor, CreatureWrapper<ServerCreatureActor>)
+            NOOLITH_CREATURE_DEFS(ServerCreatureActor, CreatureWrapper<ServerCreatureActor>),
 
         class_<ALifeSimulator>("alife_simulator")
             .def("actor", &ALifeSimulator::Actor)
