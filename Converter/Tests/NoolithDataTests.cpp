@@ -26,6 +26,10 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include "NoolithData/Ui/UiDialog.h"
+#include "NoolithData/Ui/UiInput.h"
+#include "NoolithData/Ui/UiMainMenu.h"
+#include "NoolithData/Ui/UiXmlInit.h"
 
 #include <algorithm>
 #include <atomic>
@@ -653,6 +657,183 @@ void TestGame(const char* folder)
 }
 } // namespace
 
+void TestUi()
+{
+    namespace fs = std::filesystem;
+    using namespace noolith::ui;
+    const fs::path root = fs::temp_directory_path() / "noolith_ui_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "configs" / "ui" / "textures_descr");
+    fs::create_directories(root / "configs" / "text" / "eng");
+    fs::create_directories(root / "textures" / "ui");
+    auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
+    write(root / "configs" / "localization.ltx", "[string_table]\nlanguage = eng\nfont_prefix =\n");
+    write(root / "configs" / "fonts.ltx", "[ui_font_graffiti22_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n[ui_font_letterica18_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n");
+    // A 16-pixel font: every glyph 8 wide, in a row.
+    std::string ini = "[symbol_coords]\nheight = 16\n";
+    for (int c = 32; c < 128; ++c)
+        ini += (c < 100 ? "0" : "") + std::to_string(c) + " = " + std::to_string((c - 32) * 8) + ", 0, " + std::to_string((c - 32) * 8 + 8) + ", 16\n";
+    write(root / "textures" / "ui" / "ui_font_test.ini", ini);
+    write(root / "configs" / "ui" / "textures_descr" / "ui_test.xml",
+        "<w><file name=\"ui\\ui_test_atlas\"><texture id=\"ui_slider\" x=\"10\" y=\"20\" width=\"100\" height=\"30\"/>"
+        "<texture id=\"ui_btn_e\" x=\"0\" y=\"0\" width=\"40\" height=\"20\"/><texture id=\"ui_btn_h\" x=\"40\" y=\"0\" width=\"40\" height=\"20\"/>"
+        "<texture id=\"ui_box\" x=\"0\" y=\"100\" width=\"200\" height=\"100\"/></file></w>\n");
+    write(root / "configs" / "text" / "eng" / "ui_st_mm.xml",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><string_table><string id=\"ui_mm_newgame\"><text>New game</text></string>"
+        "<string id=\"ui_mm_quit\"><text>Quit</text></string><string id=\"ask_quit\"><text>Really quit?</text></string></string_table>\n");
+    write(root / "configs" / "ui" / "color_defs.xml", "<colors><color name=\"ui_red\" r=\"255\" g=\"0\" b=\"0\"/></colors>\n");
+    write(root / "configs" / "ui" / "ui_mm_main.xml",
+        "<w>\n<!-- a comment -->\n<background width=\"1024\" height=\"768\"><auto_static x=\"10\" y=\"20\" width=\"100\" height=\"50\" stretch=\"1\"><texture>ui\\back</texture></auto_static></background>\n"
+        "<shniaga_wnd x=\"40\" y=\"320\" width=\"270\" height=\"380\"><buttons_region x=\"4\" y=\"0\" width=\"275\" height=\"380\" always_show_scroll=\"false\" vert_interval=\"12\"/>"
+        "<shniaga x=\"8\" y=\"-20\" width=\"274\" height=\"61\"><texture>ui_slider</texture><magnifire x=\"32\" y=\"15\" width=\"207\" height=\"32\" stretch=\"1\"><texture>ui_slider</texture><y_offset>-5</y_offset></magnifire></shniaga></shniaga_wnd>\n"
+        "<button h=\"25\"/>\n<menu_main btn_height=\"34\" font=\"graffiti22\"><btn name=\"btn_new_game\" caption=\"ui_mm_newgame\"/><btn name=\"btn_quit\" caption=\"ui_mm_quit\"/></menu_main>\n"
+        "<menu_new_game btn_height=\"34\" font=\"graffiti22\"><btn name=\"btn_novice\" caption=\"ui_mm_newgame\"/><btn name=\"btn_new_back\" caption=\"ui_mm_quit\"/></menu_new_game>\n"
+        "<static_version x=\"15\" y=\"740\" width=\"100\" height=\"30\"><text align=\"l\" font=\"graffiti22\" color=\"ui_red\"/></static_version>\n</w>\n");
+    write(root / "configs" / "ui" / "ui_mm_main_16.xml", "<w><background width=\"1024\" height=\"768\"/></w>\n");
+    write(root / "configs" / "ui" / "message_box.xml",
+        "<w><message_box_quit type=\"quit_windows\" x=\"173\" y=\"256\" width=\"677\" height=\"255\" stretch=\"1\"><texture>ui_box</texture>"
+        "<message_text x=\"62\" y=\"28\" width=\"577\" height=\"150\" complex_mode=\"1\"><text align=\"c\" vert_align=\"c\" font=\"letterica18\">ask_quit</text></message_text>"
+        "<button_yes x=\"209\" y=\"212\" width=\"127\" height=\"28\"><text font=\"letterica18\">Btn_Yes</text><texture>ui_btn</texture></button_yes>"
+        "<button_no x=\"341\" y=\"212\" width=\"127\" height=\"28\"><text font=\"letterica18\">Btn_No</text><texture>ui_btn</texture></button_no></message_box_quit></w>\n");
+    write(root / "configs" / "default_controls.ltx", "bind quit kESCAPE\nbind forward kW\n");
+
+    // XML reader
+    XmlReader xml;
+    Check(xml.LoadText("<a x=\"1\"><b>t1</b><b y=\"2.5\">t2</b><c><d>deep</d></c></a>"), "ui xml: parses");
+    Check(xml.ReadAttribInt("", 0, "x") == 1, "ui xml: root attribute");
+    Check(xml.Read("b", 1, "") == "t2" && xml.ReadAttribFlt("b", 1, "y") == 2.5f, "ui xml: indexed node and float attribute");
+    Check(xml.Read("c:d", 0, "") == "deep" && xml.GetNodesNum("", 0, "b") == 2, "ui xml: path and node count");
+    Check(xml.ReadAttrib("missing", 0, "x", "def") == "def", "ui xml: missing node gives the default");
+
+    Context ctx;
+    ctx.Load(DiskFileSystem(PathToUtf8(root)), 1024.0f, 768.0f);
+    Check(!ctx.widescreen, "ui: 1024x768 isn't widescreen");
+    Check(ctx.textures.Count() == 4 && ctx.textures.Find("ui_slider")->rect.x2 == 110.0f, "ui: texture descriptions read");
+    const Font* font = ctx.fonts.Get("graffiti22");
+    Check(font && font->height == 16.0f && font->Width("ab") == 16.0f, "ui: font table read, widths add up");
+    Check(ctx.strings.Translate("ui_mm_newgame") == "New game" && ctx.strings.Translate("nope") == "nope", "ui: string table");
+    Color red;
+    Check(ctx.colors.Find("ui_red", red) && red == 0xFFFF0000, "ui: colour names");
+    KeyBindings keys;
+    keys.Load(ctx.fs);
+    Check(keys.IsBinded("kQUIT", KeyCodeFromName("DIK_ESCAPE")) && keys.ActionOfKey(KeyCodeFromName("kW")) == "kFWD", "ui: key bindings");
+
+    // The main menu from the XML, as the scripts build it.
+    XmlReader menuXml;
+    Check(ctx.LoadXml(menuXml, "ui_mm_main.xml") && menuXml.FileName() == "ui_mm_main.xml", "ui: menu xml loads (not the _16 one)");
+    ScriptWnd menu;
+    menu.SetWndRect(Rect(0, 0, 1024, 768));
+    Static* background = new Static("background");
+    background->SetAutoDelete(true);
+    menu.AttachChild(background);
+    XmlInit::InitStatic(menuXml, "background", 0, background);
+    Check(background->GetChildWndList().size() == 1 && background->GetChildWndList()[0]->GetWndPos().x == 10.0f, "ui: auto statics of the background");
+    MMShniaga* shniaga = new MMShniaga();
+    shniaga->SetAutoDelete(true);
+    menu.AttachChild(shniaga);
+    MenuGameState state;
+    shniaga->InitShniaga(menuXml, "shniaga_wnd", state);
+    menu.Register(shniaga, "shniaga");
+    Static* version = new Static("static_version");
+    version->SetAutoDelete(true);
+    menu.AttachChild(version);
+    XmlInit::InitStatic(menuXml, "static_version", 0, version);
+    Check(version->GetTextColor() == 0xFFFF0000, "ui: text colour by name");
+    // Same-named nodes read by index keep their own children (a tab's buttons, each with its text).
+    XmlReader tabXml;
+    tabXml.LoadText("<w><tab x=\"1\" y=\"1\" width=\"100\" height=\"20\">"
+                    "<button x=\"0\" y=\"0\" width=\"50\" height=\"20\" id=\"a\"><text>first</text></button>"
+                    "<button x=\"50\" y=\"0\" width=\"50\" height=\"20\" id=\"b\"><text>second</text></button></tab></w>");
+    TabControl tabs;
+    XmlInit::InitTabControl(tabXml, "tab", 0, &tabs);
+    Check(tabs.GetButtonById("b") && tabs.GetButtonById("b")->TextItemControl()->GetText() == "second" &&
+            tabs.GetButtonById("b")->GetWndPos().x == 50.0f,
+        "ui: a tab's second button has its own text and place");
+    std::string clicked;
+    menu.AddCallback("btn_quit", BUTTON_CLICKED, [&] { clicked = "quit"; });
+    menu.AddCallback("btn_novice", BUTTON_CLICKED, [&] { clicked = "novice"; });
+
+    MainMenu mm;
+    mm.createStartDialog = [&] { return &menu; };
+    mm.destroyStartDialog = [](DialogWnd*) {};
+    mm.Activate(true);
+    Check(mm.IsActive() && menu.IsShown() && mm.TopInputReceiver() == &menu, "ui: the start dialog is shown on the holder");
+    Check(shniaga->SelectedButton() && shniaga->SelectedButton()->WindowName() == "btn_new_game", "ui: the first entry is selected");
+    // Entries are stacked in the scroll view at the region's width.
+    Window* first = shniaga->SelectedButton();
+    Check(first->GetWidth() > 200.0f && first->GetHeight() == 25.0f, "ui: entries sized from the region and <button h>");
+    for (int frame = 0; frame < 30; ++frame)
+    {
+        ctx.timeMs = 1000 + frame * 20;
+        mm.OnFrame();
+    }
+    // Down moves the selection; Enter clicks it.
+    mm.OnKey(KeyCodeFromName("kDOWN"), true);
+    Check(shniaga->SelectedButton()->WindowName() == "btn_quit", "ui: down selects the next entry");
+    for (int frame = 0; frame < 30; ++frame)
+    {
+        ctx.timeMs = 2000 + frame * 20;
+        mm.OnFrame();
+    }
+    mm.OnKey(KeyCodeFromName("kRETURN"), true);
+    Check(clicked == "quit", "ui: enter clicks the selected entry through the script callback");
+    // btn_new_game shows the new game page inside the shniaga; back returns.
+    clicked.clear();
+    mm.OnKey(KeyCodeFromName("kUP"), true);
+    mm.OnKey(KeyCodeFromName("kRETURN"), true);
+    Check(shniaga->GetPage() == MMShniaga::epi_new_game && shniaga->SelectedButton()->WindowName() == "btn_novice", "ui: new game page");
+    mm.OnKey(KeyCodeFromName("kESCAPE"), true);
+    Check(shniaga->GetPage() == MMShniaga::epi_main, "ui: escape goes back to the main page");
+    // The mouse: hovering an entry selects it, a click on the magnifier clicks it.
+    const Rect quitRect = shniaga->FindChild("btn_quit")->GetAbsoluteRect();
+    mm.OnMouseMove((quitRect.x1 + quitRect.x2) / 2.0f, (quitRect.y1 + quitRect.y2) / 2.0f);
+    ctx.timeMs = 3000;
+    mm.OnFrame();
+    Check(shniaga->SelectedButton()->WindowName() == "btn_quit", "ui: hovering selects");
+    for (int frame = 0; frame < 30; ++frame)
+    {
+        ctx.timeMs = 3000 + frame * 20;
+        mm.OnFrame();
+    }
+    const Rect mag = shniaga->FindChild("magnifire")->GetAbsoluteRect();
+    mm.OnMouseMove((mag.x1 + mag.x2) / 2.0f, (mag.y1 + mag.y2) / 2.0f);
+    mm.OnMouseButton(MOUSE_1, true);
+    mm.OnMouseButton(MOUSE_1, false);
+    Check(clicked == "quit", "ui: a click on the magnifier clicks the entry");
+
+    // A message box as a dialog: its Yes reaches the script callback and closes it.
+    MessageBoxEx* box = new MessageBoxEx();
+    box->SetAutoDelete(true);
+    menu.AttachChild(box);
+    box->InitMessageBox("message_box_quit");
+    menu.Register(box, "msg_box");
+    Check(box->Box()->GetStyle() == MessageBox::MESSAGEBOX_QUIT_WINDOWS && box->GetText() == "Really quit?", "ui: message box template and text");
+    bool quitWin = false;
+    menu.AddCallback("msg_box", MESSAGE_BOX_QUIT_WIN_CLICKED, [&] { quitWin = true; });
+    box->ShowDialog(true);
+    Check(mm.TopInputReceiver() == box && box->IsShown(), "ui: the message box is the top dialog");
+    ctx.timeMs = 4000;
+    mm.OnFrame();
+    ctx.draw.Clear();
+    mm.OnRender();
+    Check(ctx.draw.quads.size() > 10, "ui: the frame draws quads");
+    bool textQuad = false;
+    for (const DrawQuad& q : ctx.draw.quads)
+        textQuad |= q.texture == "ui\\ui_font_test";
+    Check(textQuad, "ui: text draws from the font texture");
+    const Rect yes = box->FindChild("button_yes")->GetAbsoluteRect();
+    mm.OnMouseMove((yes.x1 + yes.x2) / 2.0f, (yes.y1 + yes.y2) / 2.0f);
+    ctx.timeMs = 4100;
+    mm.OnFrame();
+    mm.OnMouseButton(MOUSE_1, true);
+    mm.OnMouseButton(MOUSE_1, false);
+    Check(quitWin && !box->IsShown() && mm.TopInputReceiver() == &menu, "ui: yes closes the box and reaches the callback");
+    mm.Activate(false);
+    Check(!menu.IsShown() && mm.TopInputReceiver() == nullptr, "ui: deactivating hides the menu");
+    fs::remove_all(root, ec);
+}
+
 void TestActor()
 {
     using namespace noolith::game;
@@ -787,6 +968,7 @@ int main()
     TestWeatherBlending();
     TestSunDirection();
     TestWeatherConfigs();
+    TestUi();
     TestActor();
     TestPlayerHud();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))

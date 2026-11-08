@@ -67,14 +67,18 @@ add_library(NoolithData STATIC
     src/TrivialEncryptor.cpp
     src/VirtualFileSystem.cpp
     src/Weather.cpp
+    src/Ui/UiActorMenu.cpp
     src/Ui/UiControls.cpp
     src/Ui/UiCore.cpp
     src/Ui/UiDialog.cpp
     src/Ui/UiDragDrop.cpp
+    src/Ui/UiGame.cpp
     src/Ui/UiHelper.cpp
+    src/Ui/UiHud.cpp
     src/Ui/UiInput.cpp
     src/Ui/UiKeyBinding.cpp
     src/Ui/UiMainMenu.cpp
+    src/Ui/UiPda.cpp
     src/Ui/UiWindow.cpp
     src/Ui/UiXml.cpp
     src/Ui/UiXmlInit.cpp
