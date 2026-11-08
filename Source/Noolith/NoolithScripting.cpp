@@ -199,6 +199,37 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 		View.ViewportSize = FIntPoint(Width, Height);
 		return true;
 	};
+	// level.set_weather: the scripts' weather manager drives the environment from here on.
+	Scripts->WeatherHandler = [WeakWorld](const FString& Name, bool bNow)
+	{
+		UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(WeakWorld.Get());
+		return Environment && Environment->SetScriptWeather(Name, bNow);
+	};
+	Scripts->WeatherNameGetter = [WeakWorld]()
+	{
+		const UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(WeakWorld.Get());
+		return Environment ? Environment->GetWeatherName() : FString();
+	};
+	const TWeakObjectPtr<UNoolithScriptSubsystem> WeakThis(this);
+	Scripts->InputHandler = [WeakThis](bool bEnabled)
+	{
+		if (UNoolithScriptSubsystem* Self = WeakThis.Get())
+		{
+			Self->SetPlayerInput(bEnabled);
+		}
+	};
+	// Post-process effectors (anims\*.ppe) aren't played yet: what the scripts ask for is logged.
+	Scripts->PostEffectHandler = [](int32 Id, const FString& File, bool bLoop)
+	{
+		if (File.IsEmpty())
+		{
+			UE_LOG(LogNoolith, Log, TEXT("Scripts: post-process effector %d off"), Id);
+		}
+		else
+		{
+			UE_LOG(LogNoolith, Log, TEXT("Scripts: post-process effector %d %s%s (not drawn yet)"), Id, *File, bLoop ? TEXT(" looped") : TEXT(""));
+		}
+	};
 	Scripts->SetLevelName(LevelName);
 
 	FString Error;
@@ -274,13 +305,37 @@ void UNoolithScriptSubsystem::Stop()
 		}
 		Scripts->TimeOfDay = nullptr;
 		Scripts->Camera = nullptr;
+		Scripts->WeatherHandler = nullptr;
+		Scripts->WeatherNameGetter = nullptr;
+		Scripts->InputHandler = nullptr;
+		Scripts->PostEffectHandler = nullptr;
 	}
+	SetPlayerInput(true);
 	Actor = nullptr;
 	EngineGeneration = 0;
 	if (GameOwner.Get() == this)
 	{
 		GameOwner.Reset();
 	}
+}
+
+void UNoolithScriptSubsystem::SetPlayerInput(bool bEnabled)
+{
+	if (bInputDisabled == !bEnabled)
+	{
+		return;
+	}
+	bInputDisabled = !bEnabled;
+	const UWorld* World = GetWorld();
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!PC)
+	{
+		return;
+	}
+	// Counted flags: one step each way, so this never fights the controller's other users.
+	PC->SetIgnoreMoveInput(bInputDisabled);
+	PC->SetIgnoreLookInput(bInputDisabled);
+	UE_LOG(LogNoolith, Log, TEXT("Scripts: the player's input %s"), bInputDisabled ? TEXT("off (level.disable_input)") : TEXT("on"));
 }
 
 void UNoolithScriptSubsystem::Deinitialize()

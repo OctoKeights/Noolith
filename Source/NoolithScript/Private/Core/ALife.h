@@ -49,12 +49,17 @@ public:
     bool visible_for_map() const { return visibleForMap; }
     void visible_for_map(bool value) { visibleForMap = value; }
     bool can_save() const { return true; }
+    // move_offline: the simulator moves the object along the game graph while it's offline
+    // (X-Ray's flOfflineNoMove, the other way round).
+    bool move_offline() const { return movesOffline; }
+    void move_offline(bool value) { movesOffline = value; }
 
     bool online = false;
     uint32_t levelVertexId = 0xFFFFFFFFu;
     uint16_t gameVertexId = 0xFFFF;
     uint32_t storyId = 0xFFFFFFFFu;
     bool switchOnline = true, switchOffline = true, isInteractive = true, usedAiLocations = true, visibleForMap = true;
+    bool movesOffline = true;
 };
 
 // cse_alife_dynamic_object (CSE_ALifeDynamicObject): what the simulator calls the scripts' server classes on.
@@ -70,6 +75,70 @@ public:
     virtual void switch_online() {}
     virtual void switch_offline() {}
     virtual bool keep_saved_data_anyway() const { return false; }
+};
+
+// cse_visual (CSE_Visual): the object's model. Exported with no members, as X-Ray exports it.
+class ServerVisual
+{
+public:
+    virtual ~ServerVisual() = default;
+    std::string visualName; // "actors\\hero\\stalker_hero_1"
+    uint8_t visualFlags = 0;
+};
+
+// cse_alife_dynamic_object_visual (CSE_ALifeDynamicObjectVisual)
+class ServerDynamicObjectVisual : public ServerDynamicObject, public ServerVisual
+{
+public:
+    explicit ServerDynamicObjectVisual(const char* section);
+};
+
+// cse_alife_creature_abstract (CSE_ALifeCreatureAbstract): a living thing's team, squad and group
+// (s_team, s_squad, s_group) and its health (fHealth, 0..1; alive while above 0).
+class ServerCreatureAbstract : public ServerDynamicObjectVisual
+{
+public:
+    explicit ServerCreatureAbstract(const char* section) : ServerDynamicObjectVisual(section) {}
+
+    uint8_t g_team() const { return team; }
+    uint8_t g_squad() const { return squad; }
+    uint8_t g_group() const { return group; }
+    bool alive() const { return health > 0.0f; }
+    float get_health() const { return health; }
+    // on_death(killer): the scripts' server classes override it (se_stalker's tells its smart terrain).
+    virtual void on_death(ServerAbstract* killer) { (void)killer; }
+
+    uint8_t team = 0, squad = 0, group = 0;
+    float health = 1.0f;
+};
+
+// cse_alife_trader_abstract (CSE_ALifeTraderAbstract): a character's profile (its
+// specific_character), community, rank, reputation and money.
+class ServerTraderAbstract
+{
+public:
+    virtual ~ServerTraderAbstract() = default;
+
+    std::string characterProfile = "default"; // m_sCharacterProfile: the section's character_profile when it has one
+    std::string characterName;
+    std::string community = "stalker";
+    int rank = 0;
+    int reputation = 0;
+    uint32_t money = 0;
+};
+
+// cse_ph_skeleton (CSE_PHSkeleton): the saved physics of a skeleton; nothing of it reaches the scripts.
+class ServerPhSkeleton
+{
+public:
+    virtual ~ServerPhSkeleton() = default;
+};
+
+// cse_alife_creature_actor (CSE_ALifeCreatureActor): the player's server object, se_actor's base.
+class ServerCreatureActor : public ServerCreatureAbstract, public ServerTraderAbstract, public ServerPhSkeleton
+{
+public:
+    explicit ServerCreatureActor(const char* section);
 };
 
 // alife_simulator (CALifeSimulator)

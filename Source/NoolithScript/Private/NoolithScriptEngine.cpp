@@ -4,6 +4,7 @@
 #include "HAL/FileManager.h"
 #include "Math/RotationMatrix.h"
 #include "Misc/FileHelper.h"
+#include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Paths.h"
 
 #include "NoolithData/AiGraph.h"
@@ -103,7 +104,11 @@ public:
 		const FString Line = ToF(Text);
 		switch (Level)
 		{
-		case noolith::script::LogLevel::Error: UE_LOG(LogNoolithScript, Error, TEXT("%s"), *Line); break;
+		case noolith::script::LogLevel::Error:
+			UE_LOG(LogNoolithScript, Error, TEXT("%s"), *Line);
+			// A Lua panic ends the process right after its log line: make sure the line is written.
+			GLog->Flush();
+			break;
 		case noolith::script::LogLevel::Warning: UE_LOG(LogNoolithScript, Warning, TEXT("%s"), *Line); break;
 		case noolith::script::LogLevel::Detail: UE_LOG(LogNoolithScript, Verbose, TEXT("%s"), *Line); break;
 		default:
@@ -212,6 +217,32 @@ public:
 		return Owner.UiTextureSize && Owner.UiTextureSize(NoolithScriptEngineDetail::ToF(Texture), Width, Height);
 	}
 
+	virtual bool SetWeather(const std::string& Name, bool bNow) override
+	{
+		return Owner.WeatherHandler && Owner.WeatherHandler(NoolithScriptEngineDetail::ToF(Name), bNow);
+	}
+
+	virtual std::string WeatherName() override
+	{
+		return Owner.WeatherNameGetter ? NoolithScriptEngineDetail::ToStd(Owner.WeatherNameGetter()) : std::string();
+	}
+
+	virtual void SetInputEnabled(bool bEnabled) override
+	{
+		if (Owner.InputHandler)
+		{
+			Owner.InputHandler(bEnabled);
+		}
+	}
+
+	virtual void PostProcessEffector(int Id, const std::string& File, bool bLoop) override
+	{
+		if (Owner.PostEffectHandler)
+		{
+			Owner.PostEffectHandler(Id, NoolithScriptEngineDetail::ToF(File), bLoop);
+		}
+	}
+
 	virtual noolith::script::FrameInfo Frame() override
 	{
 		noolith::script::FrameInfo Info;
@@ -257,6 +288,8 @@ FNoolithScriptEngine::FNoolithScriptEngine(const FString& GameDataDir)
 
 FNoolithScriptEngine::~FNoolithScriptEngine()
 {
+	// The scripts' net_destroy runs while the engine goes: the hooks must still be callable, so
+	// they're taken off only after it.
 	Engine.Reset();
 	Host.Reset();
 }
