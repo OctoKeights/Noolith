@@ -17,16 +17,16 @@ each engine function they get brings their behaviour with it.
 
 | Area | Done | What's there, and what's missing |
 |---|---|---|
-| Converting the games | ~80% | Levels, models, animations, textures, particles, sounds, physics, spawns. Missing: UI files, textures and fonts; HUD and hand models; videos; AI graphs; translated text |
+| Converting the games | ~90% | Levels, models, animations (the hands' and weapons' first-person models included), textures, particles, sounds, physics, spawns, the UI files, fonts and text; the AI graphs (`level.ai`, `game.graph`, the cross tables) are read as they are. Missing: `level.hom`/`level.som`, light animations |
 | The world | ~70% | Levels (Nanite or built at runtime), terrain, water, the games' skies, day cycle and weather, grass, lamps, particles, ambient sound, footsteps, reverb. Missing: heat haze, rain, decals, light animations |
-| The player | ~10% | Walking, jumping, crouching, the torch, fly mode. Missing: health, damage, radiation, stamina, the HUD |
+| The player | ~25% | Walking, jumping, crouching, the torch, fly mode; X-Ray's condition (health, stamina, hunger, radiation, bleeding, the boosters of food and medicine) worked out every frame, stamina spent by running and jumping, no sprinting when out of breath or overweight; the hands and the weapon in them in front of the camera, drawn, idling, reloading and holstered with the games' own first-person animations. Missing: damage, firing |
 | Objects | ~25% | Props, doors and hanging lamps with the games' physics. Missing: picking up items, breakable objects, anomalies, artefacts |
 | People and monsters | ~10% | Models at their start positions with X-Ray's animation blending. Missing: all AI (sight, movement, path finding, combat) |
-| Scripts | ~5% | The script engine runs the games' scripts as X-Ray does; the actor's script runs every frame. Missing: most of the engine's script functions (`noolith.ScriptReport` lists the ones the scripts asked for) |
-| A-Life | ~3% | The simulator's object registry and the actor's server object. Missing: the game graph, squads, smart terrains, online and offline |
-| Weapons, inventory, trading, upgrades | 0% | |
-| Game UI (HUD, PDA, dialogs, inventory) | 0% | |
-| Quests, story, saving | 0% | |
+| Scripts | ~8% | The script engine runs the games' scripts as X-Ray does; the actor's script runs every frame; the AI graphs answer `game_graph()`, `level.vertex_position`, `level.vertex_id`, `level.vertex_in_direction`, objects' `level_vertex_id()` and `game_vertex_id()`, `alife():level_name()`. Missing: most of the engine's script functions (`noolith.ScriptReport` lists the ones the scripts asked for) |
+| A-Life | ~5% | The simulator's object registry and the actor's server object, placed on the level and game graphs (`m_level_vertex_id`, `m_game_vertex_id`). Missing: squads, smart terrains, online and offline |
+| Weapons, inventory, trading, upgrades | ~10% | The inventory: a new game's supplies, slots, belt, ruck, weight, money, quick slots; eating and medicine, reloading and unloading from the ammo carried; kept in saved games. Missing: weapons firing, items in the world to pick up, trading, upgrades |
+| Game UI (HUD, PDA, dialogs, inventory) | ~35% | X-Ray's UI core (its windows laid out from the games' own `ui\*.xml`, textures and fonts) and the games' main menu with its option dialogs (key bindings and drop-down lists included), load and save dialogs, menu music and videos, run by the games' scripts; the HUD (health, stamina, ammo, warning icons, boosters, quick slots), the inventory (drag and drop, double click, the right click's menu, item descriptions, the actor's state) and the PDA (the map with the player on it, stats, logs). Missing: the minimap, tasks and news, dialogs with people, trading |
+| Quests, story, saving | ~5% | Saved games keep the level, where the player stands, the game's clock and weather, and the player's inventory, money and condition. Missing: the A-Life objects and the scripts' own data in them |
 
 Anomaly is converted like the three games (its data is in Call of Pripyat's formats); its scripts
 need more of the engine than Call of Pripyat's (Anomaly's own script functions and `lua_extensions`),
@@ -60,10 +60,14 @@ work out into Unreal objects (lights, fog, materials, actors).
 |---|---|
 | `Source/Noolith` | Main game module: the Unreal side (levels, materials, lights, sound, the player, menus, tools) |
 | `Source/NoolithData` | Builds `Converter/NoolithData` as an Unreal module |
+| `Converter/NoolithData/AiGraph.h` | X-Ray's AI graphs (xrAICore): the level graph (`level.ai`: the walkable cells with their links, covers and ground planes; a position's vertex, the nearest vertex, A*), the game graph (`game.graph` or `all.spawn`'s: the levels, the A-Life vertices with their edges, Dijkstra) and the cross tables between them |
+| `Converter/NoolithData/.../Game` | The player as X-Ray's game keeps them: items, inventory, condition, the actor; the first-person hands and the item in them (`PlayerHud.h`: which models, where they sit, which motion plays when) |
+| `Converter/NoolithData/.../Ui` | X-Ray's UI (xrUICore): the window classes laid out from the games' `ui\*.xml`, their texture descriptions, fonts, string table and the main menu, producing a draw list; `Source/Noolith/NoolithGameUi` draws it with Slate |
 | `Source/NoolithGpu` | Graphics-card passes: texture enhancing, grass placement, the particle simulation |
 | `Source/NoolithScript` | Script engine: LuaJIT and luabind running the game's own scripts the way X-Ray does (`Private/Core`: the port of X-Ray's script engine and its script functions) |
 | `Source/ThirdParty/LuaJIT` | OpenXRay's LuaJIT (sources, and its interpreter built for Windows x64) |
 | `Source/ThirdParty/luabind` | OpenXRay's luabind (sources), the C++/Lua binding the engine's script functions are written with |
+| `Source/ThirdParty/Theora` | libtheora and libogg (headers, and static libraries for Windows x64 from OpenXRay), playing the games' `.ogm` videos |
 | `Converter` | `NoolithData`, the plain C++ library: the games' formats and configs (X-Ray's ini reader), conversion, weather, particles; also a command-line converter and tests (see `Converter/README.md`) |
 | `Config` | Project settings |
 | `ConvertedData/` | Output of the asset converter (git-ignored, never committed) |
@@ -74,14 +78,19 @@ The editor opens Noolith's main menu (`/Game/Noolith/Maps/L_NoolithMenu`, made b
 or by `noolith.CreateMenuLevel`, together with the level map `L_NoolithTest`; the menu is the startup and default
 map). Press Play, and nothing loads until you pick a level:
 
-- **Play** lists every converted level of every game.
+- **Play** lists every converted game: **Main menu** opens the game's own main menu (its scripts, `ui_mm_main.xml`,
+  textures and fonts, as X-Ray draws them: New game loads its first level, Options opens its option dialogs, Exit
+  comes back here); the level buttons load a level straight away.
 - **Install games** finds your S.T.A.L.K.E.R. installs and converts them.
 - **Settings**: graphics quality, field of view, mouse sensitivity, sound and ambient volume, fog, shininess, lamps,
   terrain detail, game time speed, original skies, Nanite levels. Saved automatically.
 
-In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint, L torch. `noolith.Fly` toggles flying
-(Space/E up, Ctrl/Q down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches
-level or goes back to the main menu (Shift+F1 frees the mouse in the editor).
+In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint, L torch, Escape the game's menu over
+the paused game (`noolith.MainMenu [on|off]` from the console). The game's HUD is drawn over the level, and its own
+keys (the ones in the Options' Controls tab) work: I the inventory, P the PDA, F1 to F4 the quick slots, 1 to 6 the
+slot in hand, R reloads it. `noolith.Fly` toggles flying (Space/E up, Ctrl/Q
+down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches level or goes back to the
+launcher (Shift+F1 frees the mouse in the editor).
 
 You start where the game starts you on that level (its `level.spawn`), among the level's props: boxes, barrels,
 furniture, stash items, lamps and doors (`noolith.LevelProps 0` leaves them out), and the people and monsters at the
