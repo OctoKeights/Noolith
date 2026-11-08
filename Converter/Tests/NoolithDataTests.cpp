@@ -20,6 +20,19 @@
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Weather.h"
+#include "NoolithData/AiGraph.h"
+#include "NoolithData/Game/Actor.h"
+#include "NoolithData/Game/PlayerHud.h"
+#include "NoolithData/SavedGame.h"
+#include "NoolithData/Video.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include "NoolithData/Ui/UiDialog.h"
+#include "NoolithData/Ui/UiInput.h"
+#include "NoolithData/Ui/UiMainMenu.h"
+#include "NoolithData/Ui/UiXmlInit.h"
 
 #include <algorithm>
 #include <atomic>
@@ -385,7 +398,7 @@ void TestManifest()
         return ReadDataStatus(out);
     };
     status = oldManifest("0.4.0", true);
-    Check(status.state == DataState::Outdated && status.outdatedSteps == (StepModels | StepLevels),
+    Check(status.state == DataState::Outdated && status.outdatedSteps == (StepModels | StepLevels | StepCopy),
         "manifest: old 0.4.0 data redoes only the steps whose output changed");
     Check(oldManifest(kConverterVersion, true).state == DataState::Current && oldManifest(kConverterVersion, false).state == DataState::Outdated,
         "manifest: old layout at this version");
@@ -647,6 +660,474 @@ void TestGame(const char* folder)
 }
 } // namespace
 
+void TestUi()
+{
+    namespace fs = std::filesystem;
+    using namespace noolith::ui;
+    const fs::path root = fs::temp_directory_path() / "noolith_ui_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "configs" / "ui" / "textures_descr");
+    fs::create_directories(root / "configs" / "text" / "eng");
+    fs::create_directories(root / "textures" / "ui");
+    auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
+    write(root / "configs" / "localization.ltx", "[string_table]\nlanguage = eng\nfont_prefix =\n");
+    write(root / "configs" / "fonts.ltx", "[ui_font_graffiti22_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n[ui_font_letterica18_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n");
+    // A 16-pixel font: every glyph 8 wide, in a row.
+    std::string ini = "[symbol_coords]\nheight = 16\n";
+    for (int c = 32; c < 128; ++c)
+        ini += (c < 100 ? "0" : "") + std::to_string(c) + " = " + std::to_string((c - 32) * 8) + ", 0, " + std::to_string((c - 32) * 8 + 8) + ", 16\n";
+    write(root / "textures" / "ui" / "ui_font_test.ini", ini);
+    write(root / "configs" / "ui" / "textures_descr" / "ui_test.xml",
+        "<w><file name=\"ui\\ui_test_atlas\"><texture id=\"ui_slider\" x=\"10\" y=\"20\" width=\"100\" height=\"30\"/>"
+        "<texture id=\"ui_btn_e\" x=\"0\" y=\"0\" width=\"40\" height=\"20\"/><texture id=\"ui_btn_h\" x=\"40\" y=\"0\" width=\"40\" height=\"20\"/>"
+        "<texture id=\"ui_box\" x=\"0\" y=\"100\" width=\"200\" height=\"100\"/></file></w>\n");
+    write(root / "configs" / "text" / "eng" / "ui_st_mm.xml",
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?><string_table><string id=\"ui_mm_newgame\"><text>New game</text></string>"
+        "<string id=\"ui_mm_quit\"><text>Quit</text></string><string id=\"ask_quit\"><text>Really quit?</text></string></string_table>\n");
+    write(root / "configs" / "ui" / "color_defs.xml", "<colors><color name=\"ui_red\" r=\"255\" g=\"0\" b=\"0\"/></colors>\n");
+    write(root / "configs" / "ui" / "ui_mm_main.xml",
+        "<w>\n<!-- a comment -->\n<background width=\"1024\" height=\"768\"><auto_static x=\"10\" y=\"20\" width=\"100\" height=\"50\" stretch=\"1\"><texture>ui\\back</texture></auto_static></background>\n"
+        "<shniaga_wnd x=\"40\" y=\"320\" width=\"270\" height=\"380\"><buttons_region x=\"4\" y=\"0\" width=\"275\" height=\"380\" always_show_scroll=\"false\" vert_interval=\"12\"/>"
+        "<shniaga x=\"8\" y=\"-20\" width=\"274\" height=\"61\"><texture>ui_slider</texture><magnifire x=\"32\" y=\"15\" width=\"207\" height=\"32\" stretch=\"1\"><texture>ui_slider</texture><y_offset>-5</y_offset></magnifire></shniaga></shniaga_wnd>\n"
+        "<button h=\"25\"/>\n<menu_main btn_height=\"34\" font=\"graffiti22\"><btn name=\"btn_new_game\" caption=\"ui_mm_newgame\"/><btn name=\"btn_quit\" caption=\"ui_mm_quit\"/></menu_main>\n"
+        "<menu_new_game btn_height=\"34\" font=\"graffiti22\"><btn name=\"btn_novice\" caption=\"ui_mm_newgame\"/><btn name=\"btn_new_back\" caption=\"ui_mm_quit\"/></menu_new_game>\n"
+        "<static_version x=\"15\" y=\"740\" width=\"100\" height=\"30\"><text align=\"l\" font=\"graffiti22\" color=\"ui_red\"/></static_version>\n</w>\n");
+    write(root / "configs" / "ui" / "ui_mm_main_16.xml", "<w><background width=\"1024\" height=\"768\"/></w>\n");
+    write(root / "configs" / "ui" / "message_box.xml",
+        "<w><message_box_quit type=\"quit_windows\" x=\"173\" y=\"256\" width=\"677\" height=\"255\" stretch=\"1\"><texture>ui_box</texture>"
+        "<message_text x=\"62\" y=\"28\" width=\"577\" height=\"150\" complex_mode=\"1\"><text align=\"c\" vert_align=\"c\" font=\"letterica18\">ask_quit</text></message_text>"
+        "<button_yes x=\"209\" y=\"212\" width=\"127\" height=\"28\"><text font=\"letterica18\">Btn_Yes</text><texture>ui_btn</texture></button_yes>"
+        "<button_no x=\"341\" y=\"212\" width=\"127\" height=\"28\"><text font=\"letterica18\">Btn_No</text><texture>ui_btn</texture></button_no></message_box_quit></w>\n");
+    write(root / "configs" / "default_controls.ltx", "bind quit kESCAPE\nbind forward kW\n");
+
+    // XML reader
+    XmlReader xml;
+    Check(xml.LoadText("<a x=\"1\"><b>t1</b><b y=\"2.5\">t2</b><c><d>deep</d></c></a>"), "ui xml: parses");
+    Check(xml.ReadAttribInt("", 0, "x") == 1, "ui xml: root attribute");
+    Check(xml.Read("b", 1, "") == "t2" && xml.ReadAttribFlt("b", 1, "y") == 2.5f, "ui xml: indexed node and float attribute");
+    Check(xml.Read("c:d", 0, "") == "deep" && xml.GetNodesNum("", 0, "b") == 2, "ui xml: path and node count");
+    Check(xml.ReadAttrib("missing", 0, "x", "def") == "def", "ui xml: missing node gives the default");
+
+    Context ctx;
+    ctx.Load(DiskFileSystem(PathToUtf8(root)), 1024.0f, 768.0f);
+    Check(!ctx.widescreen, "ui: 1024x768 isn't widescreen");
+    Check(ctx.textures.Count() == 4 && ctx.textures.Find("ui_slider")->rect.x2 == 110.0f, "ui: texture descriptions read");
+    const Font* font = ctx.fonts.Get("graffiti22");
+    Check(font && font->height == 16.0f && font->Width("ab") == 16.0f, "ui: font table read, widths add up");
+    Check(ctx.strings.Translate("ui_mm_newgame") == "New game" && ctx.strings.Translate("nope") == "nope", "ui: string table");
+    Color red;
+    Check(ctx.colors.Find("ui_red", red) && red == 0xFFFF0000, "ui: colour names");
+    KeyBindings keys;
+    keys.Load(ctx.fs);
+    Check(keys.IsBinded("kQUIT", KeyCodeFromName("DIK_ESCAPE")) && keys.ActionOfKey(KeyCodeFromName("kW")) == "kFWD", "ui: key bindings");
+
+    // The main menu from the XML, as the scripts build it.
+    XmlReader menuXml;
+    Check(ctx.LoadXml(menuXml, "ui_mm_main.xml") && menuXml.FileName() == "ui_mm_main.xml", "ui: menu xml loads (not the _16 one)");
+    ScriptWnd menu;
+    menu.SetWndRect(Rect(0, 0, 1024, 768));
+    Static* background = new Static("background");
+    background->SetAutoDelete(true);
+    menu.AttachChild(background);
+    XmlInit::InitStatic(menuXml, "background", 0, background);
+    Check(background->GetChildWndList().size() == 1 && background->GetChildWndList()[0]->GetWndPos().x == 10.0f, "ui: auto statics of the background");
+    MMShniaga* shniaga = new MMShniaga();
+    shniaga->SetAutoDelete(true);
+    menu.AttachChild(shniaga);
+    MenuGameState state;
+    shniaga->InitShniaga(menuXml, "shniaga_wnd", state);
+    menu.Register(shniaga, "shniaga");
+    Static* version = new Static("static_version");
+    version->SetAutoDelete(true);
+    menu.AttachChild(version);
+    XmlInit::InitStatic(menuXml, "static_version", 0, version);
+    Check(version->GetTextColor() == 0xFFFF0000, "ui: text colour by name");
+    // Same-named nodes read by index keep their own children (a tab's buttons, each with its text).
+    XmlReader tabXml;
+    tabXml.LoadText("<w><tab x=\"1\" y=\"1\" width=\"100\" height=\"20\">"
+                    "<button x=\"0\" y=\"0\" width=\"50\" height=\"20\" id=\"a\"><text>first</text></button>"
+                    "<button x=\"50\" y=\"0\" width=\"50\" height=\"20\" id=\"b\"><text>second</text></button></tab></w>");
+    TabControl tabs;
+    XmlInit::InitTabControl(tabXml, "tab", 0, &tabs);
+    Check(tabs.GetButtonById("b") && tabs.GetButtonById("b")->TextItemControl()->GetText() == "second" &&
+            tabs.GetButtonById("b")->GetWndPos().x == 50.0f,
+        "ui: a tab's second button has its own text and place");
+    std::string clicked;
+    menu.AddCallback("btn_quit", BUTTON_CLICKED, [&] { clicked = "quit"; });
+    menu.AddCallback("btn_novice", BUTTON_CLICKED, [&] { clicked = "novice"; });
+
+    MainMenu mm;
+    mm.createStartDialog = [&] { return &menu; };
+    mm.destroyStartDialog = [](DialogWnd*) {};
+    mm.Activate(true);
+    Check(mm.IsActive() && menu.IsShown() && mm.TopInputReceiver() == &menu, "ui: the start dialog is shown on the holder");
+    Check(shniaga->SelectedButton() && shniaga->SelectedButton()->WindowName() == "btn_new_game", "ui: the first entry is selected");
+    // Entries are stacked in the scroll view at the region's width.
+    Window* first = shniaga->SelectedButton();
+    Check(first->GetWidth() > 200.0f && first->GetHeight() == 25.0f, "ui: entries sized from the region and <button h>");
+    for (int frame = 0; frame < 30; ++frame)
+    {
+        ctx.timeMs = 1000 + frame * 20;
+        mm.OnFrame();
+    }
+    // Down moves the selection; Enter clicks it.
+    mm.OnKey(KeyCodeFromName("kDOWN"), true);
+    Check(shniaga->SelectedButton()->WindowName() == "btn_quit", "ui: down selects the next entry");
+    for (int frame = 0; frame < 30; ++frame)
+    {
+        ctx.timeMs = 2000 + frame * 20;
+        mm.OnFrame();
+    }
+    mm.OnKey(KeyCodeFromName("kRETURN"), true);
+    Check(clicked == "quit", "ui: enter clicks the selected entry through the script callback");
+    // btn_new_game shows the new game page inside the shniaga; back returns.
+    clicked.clear();
+    mm.OnKey(KeyCodeFromName("kUP"), true);
+    mm.OnKey(KeyCodeFromName("kRETURN"), true);
+    Check(shniaga->GetPage() == MMShniaga::epi_new_game && shniaga->SelectedButton()->WindowName() == "btn_novice", "ui: new game page");
+    mm.OnKey(KeyCodeFromName("kESCAPE"), true);
+    Check(shniaga->GetPage() == MMShniaga::epi_main, "ui: escape goes back to the main page");
+    // The mouse: hovering an entry selects it, a click on the magnifier clicks it.
+    const Rect quitRect = shniaga->FindChild("btn_quit")->GetAbsoluteRect();
+    mm.OnMouseMove((quitRect.x1 + quitRect.x2) / 2.0f, (quitRect.y1 + quitRect.y2) / 2.0f);
+    ctx.timeMs = 3000;
+    mm.OnFrame();
+    Check(shniaga->SelectedButton()->WindowName() == "btn_quit", "ui: hovering selects");
+    for (int frame = 0; frame < 30; ++frame)
+    {
+        ctx.timeMs = 3000 + frame * 20;
+        mm.OnFrame();
+    }
+    const Rect mag = shniaga->FindChild("magnifire")->GetAbsoluteRect();
+    mm.OnMouseMove((mag.x1 + mag.x2) / 2.0f, (mag.y1 + mag.y2) / 2.0f);
+    mm.OnMouseButton(MOUSE_1, true);
+    mm.OnMouseButton(MOUSE_1, false);
+    Check(clicked == "quit", "ui: a click on the magnifier clicks the entry");
+
+    // A message box as a dialog: its Yes reaches the script callback and closes it.
+    MessageBoxEx* box = new MessageBoxEx();
+    box->SetAutoDelete(true);
+    menu.AttachChild(box);
+    box->InitMessageBox("message_box_quit");
+    menu.Register(box, "msg_box");
+    Check(box->Box()->GetStyle() == MessageBox::MESSAGEBOX_QUIT_WINDOWS && box->GetText() == "Really quit?", "ui: message box template and text");
+    bool quitWin = false;
+    menu.AddCallback("msg_box", MESSAGE_BOX_QUIT_WIN_CLICKED, [&] { quitWin = true; });
+    box->ShowDialog(true);
+    Check(mm.TopInputReceiver() == box && box->IsShown(), "ui: the message box is the top dialog");
+    ctx.timeMs = 4000;
+    mm.OnFrame();
+    ctx.draw.Clear();
+    mm.OnRender();
+    Check(ctx.draw.quads.size() > 10, "ui: the frame draws quads");
+    bool textQuad = false;
+    for (const DrawQuad& q : ctx.draw.quads)
+        textQuad |= q.texture == "ui\\ui_font_test";
+    Check(textQuad, "ui: text draws from the font texture");
+    const Rect yes = box->FindChild("button_yes")->GetAbsoluteRect();
+    mm.OnMouseMove((yes.x1 + yes.x2) / 2.0f, (yes.y1 + yes.y2) / 2.0f);
+    ctx.timeMs = 4100;
+    mm.OnFrame();
+    mm.OnMouseButton(MOUSE_1, true);
+    mm.OnMouseButton(MOUSE_1, false);
+    Check(quitWin && !box->IsShown() && mm.TopInputReceiver() == &menu, "ui: yes closes the box and reaches the callback");
+    mm.Activate(false);
+    Check(!menu.IsShown() && mm.TopInputReceiver() == nullptr, "ui: deactivating hides the menu");
+    fs::remove_all(root, ec);
+}
+
+void TestVideo()
+{
+    // No game data here: what a file that isn't a video does (with or without Theora).
+    TheoraVideo video;
+    std::string error;
+    const std::vector<std::uint8_t> junk(4096, 0x5a);
+    Check(!video.Open(junk, &error) && !error.empty(), "video: not an Ogg file");
+    Check(!video.Update(1000) && video.Width() == 0 && video.DurationMs() == 0, "video: nothing open");
+}
+
+void TestAiGraphs()
+{
+    using namespace noolith::ai;
+    // Byte writers for the X-Ray layouts.
+    std::vector<std::uint8_t> b;
+    auto u8 = [&](std::uint8_t v) { b.push_back(v); };
+    auto u16 = [&](std::uint16_t v) { u8(static_cast<std::uint8_t>(v)); u8(static_cast<std::uint8_t>(v >> 8)); };
+    auto u32 = [&](std::uint32_t v) { u16(static_cast<std::uint16_t>(v)); u16(static_cast<std::uint16_t>(v >> 16)); };
+    auto f32 = [&](float v) { std::uint32_t u; std::memcpy(&u, &v, 4); u32(u); };
+    auto str = [&](const char* t) { for (; *t; ++t) u8(static_cast<std::uint8_t>(*t)); u8(0); };
+
+    // A level graph (version 10): 3 x 3 cells of a metre on flat ground, the middle one not linked
+    // (a hole to walk round), the others linked to their neighbours.
+    const std::uint32_t none = 0x7FFFFFu;
+    u32(10); u32(9); f32(1.0f); f32(1.0f);
+    f32(0.0f); f32(0.0f); f32(0.0f); f32(2.0f); f32(1.0f); f32(2.0f);
+    for (int i = 0; i < 16; ++i) u8(0);
+    for (std::uint32_t xz = 0; xz < 9; ++xz)
+    {
+        const std::uint32_t x = xz / 3, z = xz % 3;
+        std::uint32_t links[4] = {none, none, none, none};
+        auto link = [&](int slot, int lx, int lz) {
+            if (xz == 4 || lx < 0 || lz < 0 || lx > 2 || lz > 2 || (lx == 1 && lz == 1))
+                return;
+            links[slot] = static_cast<std::uint32_t>(lx * 3 + lz);
+        };
+        link(0, static_cast<int>(x) - 1, static_cast<int>(z));
+        link(1, static_cast<int>(x) + 1, static_cast<int>(z));
+        link(2, static_cast<int>(x), static_cast<int>(z) - 1);
+        link(3, static_cast<int>(x), static_cast<int>(z) + 1);
+        // Four 23-bit links packed into 12 bytes.
+        std::uint8_t packed[12] = {};
+        for (int l = 0; l < 4; ++l)
+            for (int bit = 0; bit < 23; ++bit)
+                if (links[l] & (1u << bit))
+                {
+                    const int at = l * 23 + bit;
+                    packed[at / 8] |= static_cast<std::uint8_t>(1 << (at % 8));
+                }
+        for (std::uint8_t c : packed) u8(c);
+        u16(0); u16(0);  // covers
+        u16(126);        // the plane's normal, straight up (pvCompress of (0, 1, 0))
+        u8(static_cast<std::uint8_t>(xz)); u8(0); u8(0); // xz in three bytes
+        u16(0);          // y: the box's bottom
+    }
+    LevelGraph level;
+    std::string error;
+    Check(level.Read(b, &error), ("level graph: reads (" + error + ")").c_str());
+    Check(level.VertexCount() == 9 && level.CellSize() == 1.0f, "level graph: 9 vertices of a metre");
+    float p[3];
+    level.Position(4, p);
+    Check(std::fabs(p[0] - 1.0f) < 1e-4f && std::fabs(p[1]) < 1e-4f && std::fabs(p[2] - 1.0f) < 1e-4f, "level graph: the middle cell's position");
+    level.Normal(4, p);
+    Check(std::fabs(p[1] - 1.0f) < 1e-4f, "level graph: the ground's normal points up");
+    const float inMiddle[3] = {1.2f, 0.1f, 0.9f}, farOff[3] = {10.0f, 0.0f, -5.0f};
+    Check(level.VertexId(inMiddle) == 4, "level graph: vertex_id of a position in the middle cell");
+    Check(level.VertexId(farOff) == kInvalidVertex && level.VertexNear(farOff) == 6, "level graph: outside the box, the nearest corner");
+    Check(level.Vertices()[3].links[0] == 0 && level.Vertices()[3].links[1] == 6 && level.Vertices()[3].links[2] == kInvalidVertex && level.Vertices()[3].links[3] == kInvalidVertex,
+          "level graph: links unpacked (the middle cell isn't linked)");
+    const std::vector<std::uint32_t> path = level.FindPath(3, 5);
+    Check(path.size() == 5 && path.front() == 3 && path.back() == 5 && std::find(path.begin(), path.end(), 4) == path.end(), "level graph: A* walks round the hole");
+    Check(level.FindPath(4, 0).empty() && level.FindPath(2, 2).size() == 1, "level graph: no path from the hole, a path to oneself");
+    Check(std::fabs(level.Distance(0, 8) - std::sqrt(8.0f)) < 1e-4f, "level graph: distance across the diagonal");
+
+    // Its cross table (bare, as a game graph holds it): the left two columns on game vertex 0, the right on 1.
+    std::vector<std::uint8_t> cross;
+    std::swap(b, cross);
+    u32(10); u32(9); u32(2);
+    for (int i = 0; i < 32; ++i) u8(0);
+    for (std::uint32_t xz = 0; xz < 9; ++xz) { u16(xz < 6 ? 0 : 1); f32(static_cast<float>(xz)); }
+    std::swap(b, cross);
+    CrossTable table;
+    Check(table.Read(cross.data(), cross.size(), false, &error) && table.LevelVertexCount() == 9 && table.GameVertexCount() == 2, "cross table: reads bare");
+    Check(table.Vertex(7).gameVertex == 1 && table.Vertex(2).gameVertex == 0 && table.Vertex(99).gameVertex == kInvalidGameVertex, "cross table: cells");
+
+    // A game graph (version 10) of one level with two vertices joined both ways, the cross table after it.
+    auto gameGraph = [&](bool shadowOfChernobyl) {
+        b.clear();
+        if (shadowOfChernobyl) { u32(8); u32(1); u32(2); u32(2); u32(0); for (int i = 0; i < 16; ++i) u8(0); }
+        else { u8(10); u16(2); u32(2); u32(0); for (int i = 0; i < 16; ++i) u8(0); u8(1); }
+        str("Test_Level"); f32(100.0f); f32(0.0f); f32(0.0f); u8(7); str("level7"); for (int i = 0; i < 16; ++i) u8(0);
+        const std::uint32_t edgesAt = 2 * 42;
+        for (std::uint32_t v = 0; v < 2; ++v)
+        {
+            const float lp[3] = {v == 0 ? 0.5f : 2.0f, 0.0f, 1.0f};
+            for (float c : lp) f32(c);
+            f32(lp[0] + 100.0f); f32(lp[1]); f32(lp[2]);
+            u32(7u | ((v == 0 ? 1u : 8u) << 8)); // level 7, level vertex 1 or 8
+            u32(0);                               // vertex types
+            u32(edgesAt + v * 6); u32(edgesAt + 12);
+            u8(1); u8(0);
+        }
+        u16(1); f32(2.5f);
+        u16(0); f32(2.5f);
+        if (!shadowOfChernobyl) { u32(static_cast<std::uint32_t>(4 + cross.size())); for (std::uint8_t c : cross) u8(c); }
+    };
+    for (int variant = 0; variant < 2; ++variant)
+    {
+        const bool soc = variant == 1;
+        gameGraph(soc);
+        GameGraph graph;
+        Check(graph.Read(b.data(), b.size(), &error), (std::string("game graph: reads ") + (soc ? "Shadow of Chernobyl's header" : "Call of Pripyat's header") + " (" + error + ")").c_str());
+        Check(graph.Version() == (soc ? 8u : 10u) && graph.VertexCount() == 2 && graph.Levels().size() == 1, "game graph: header");
+        const GameGraph::Level* found = graph.FindLevel("test_level");
+        Check(found && found->id == 7 && found->section == "level7" && found->offset[0] == 100.0f && graph.LevelById(7) == found, "game graph: the level by name, lower case");
+        Check(graph.Vertices()[1].levelId == 7 && graph.Vertices()[1].levelVertexId == 8 && graph.Vertices()[1].gamePoint[0] == 102.0f, "game graph: a vertex's level, node and points");
+        std::uint32_t count = 0;
+        const GameGraph::Edge* edges = graph.Edges(0, count);
+        Check(count == 1 && edges && edges->vertex == 1 && edges->distance == 2.5f, "game graph: edges by their byte offsets");
+        Check(graph.EdgeDistance(1, 0) == 2.5f && graph.EdgeDistance(0, 0) < 0.0f, "game graph: edge distance, none to oneself");
+        const std::vector<std::uint32_t> way = graph.FindPath(0, 1);
+        Check(way.size() == 2 && way[0] == 0 && way[1] == 1, "game graph: Dijkstra between neighbours");
+        Check(graph.SomeVertexOfLevel(7) == 0 && graph.SomeVertexOfLevel(3) == kInvalidVertex, "game graph: a level's first vertex");
+        const float near1[3] = {1.9f, 0.0f, 1.0f};
+        Check(graph.NearestVertexOnLevel(7, near1) == 1, "game graph: the level's nearest vertex to a point");
+        if (soc)
+            Check(graph.CrossTableOf(7) == nullptr, "game graph: Shadow of Chernobyl keeps the cross tables in level.gct");
+        else
+        {
+            const CrossTable* embedded = graph.CrossTableOf(7);
+            Check(embedded && embedded->LevelVertexCount() == 9 && embedded->Vertex(8).gameVertex == 1, "game graph: the embedded cross table");
+        }
+    }
+    b.assign(40, 0x11);
+    GameGraph bad;
+    Check(!bad.Read(b.data(), b.size(), &error) && !error.empty(), "game graph: junk is refused");
+    LevelGraph badLevel;
+    Check(!badLevel.Read(b, &error) && !error.empty(), "level graph: junk is refused");
+}
+
+void TestActor()
+{
+    using namespace noolith::game;
+    const std::string ltx =
+        "[inventory]\nmax_belt = 5\n[actor]\nmoney = 100\n[actor_condition]\nsatiety_v = 0.01\nmax_walk_weight = 60\n"
+        "[medkit]\nclass = S_FOOD\ninv_grid_x = 6\ninv_grid_y = 14\ninv_weight = 0.1\ncost = 250\nboost_time = 10\nboost_health_restore = 0.01\n"
+        "[wpn_pm]\nclass = WP_PM\ninv_grid_x = 4\ninv_grid_y = 26\nslot = 1\nammo_mag_size = 8\nammo_elapsed = 8\nammo_class = ammo_9x18\ninv_weight = 0.5\n"
+        "[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 11\ninv_grid_y = 12\nbox_size = 50\ninv_weight = 0.2\n"
+        "[outfit]\nclass = E_STLK\ninv_grid_x = 6\ninv_grid_y = 15\ninv_grid_width = 2\ninv_grid_height = 3\nslot = 6\nartefact_count = 2\n"
+        "default_to_ruck = false\n[af]\nclass = ARTEFACT\ninv_grid_x = 1\ninv_grid_y = 1\nhealth_restore_speed = 0.001\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    ItemCatalogue catalogue(&ini);
+    Actor actor;
+    actor.NewGame(catalogue, nullptr);
+    Item* pm = actor.inventory.Add("wpn_pm");
+    actor.inventory.AddAmmo("ammo_9x18", 60);
+    Item* outfit = actor.inventory.Add("outfit");
+    Item* af = actor.inventory.Add("af");
+    Check(pm && pm->place == Place::Slot && pm->slot == INV_SLOT_2 && pm->ammo == 8, "actor: a pistol goes in its slot, loaded");
+    Check(outfit && outfit->slot == OUTFIT_SLOT && actor.inventory.BeltWidth() == 2, "actor: the outfit goes on, its belt has room for two");
+    Check(actor.inventory.ToBelt(af) && af->place == Place::Belt, "actor: an artefact on the belt");
+    Check(actor.inventory.AmmoCount("ammo_9x18") == 60 && actor.inventory.Ruck().size() == 2, "actor: 60 rounds in two boxes");
+    Check(actor.Unload(pm) && pm->ammo == 0 && actor.inventory.AmmoCount("ammo_9x18") == 68, "actor: unloading puts the rounds in boxes");
+    Check(actor.Reload(pm) && pm->ammo == 8 && actor.inventory.AmmoCount("ammo_9x18") == 60, "actor: reloading from the boxes");
+    actor.inventory.ToRuck(outfit);
+    Check(af->place == Place::Ruck, "actor: no outfit, no belt");
+    actor.condition.health = 0.5f;
+    Item* med = actor.inventory.Add("medkit");
+    actor.quickSlots[0] = "medkit";
+    Check(actor.UseQuickSlot(0) && !actor.inventory.FindSection("medkit"), "actor: a quick slot's medkit is used up");
+    Motion still;
+    for (int i = 0; i < 100; ++i)
+        actor.Update(1.0f, 0.1f, still); // 10 s of real time at a time factor of 10
+    Check(actor.condition.health > 0.95f && actor.condition.boosters.empty(), "actor: the medkit heals over its time, then stops");
+    Check(actor.condition.satiety < 1.0f, "actor: hunger grows with the game's time");
+    (void)med;
+    Actor copy;
+    Check(copy.FromJson(actor.ToJson(), catalogue) && copy.inventory.Count() == actor.inventory.Count() && copy.money == actor.money &&
+              copy.inventory.ItemFromSlot(INV_SLOT_2),
+        "actor: saved and read back");
+}
+
+void TestPlayerHud()
+{
+    using namespace noolith::game;
+    const std::string ltx =
+        "[actor_hud]\nvisual = dynamics\\weapons\\wpn_hand\\wpn_hand_01\nancor_0 = lead_gun ;r_hand\nancor_1 = l_hand\n"
+        "[wpn_ak74]\nclass = WP_AK74\nhud = wpn_ak74_hud\nslot = 2\ninv_grid_x = 0\n"
+        "[wpn_ak74_hud]\nattach_place_idx = 0\nitem_visual = dynamics\\weapons\\wpn_ak74\\wpn_ak74_hud.ogf\n"
+        "hands_position = -0.12,-0.18,0.13\nhands_orientation = -2.6,0,-2.55\nhands_position_16x9 = -0.1195,-0.199,0.091\nhands_orientation_16x9 = -0.75,1.7,-4.2\n"
+        "item_position = 0.004,0.0085,-0.0059\nitem_orientation = -15.5,-3.3,367.2\nfire_point = 0,0.042,0.684\nfire_bone = wpn_body\n"
+        "anm_show = ak74_draw\nanm_hide = ak74_holster\nanm_idle = ak74_idle\nanm_idle_sprint = ak74_idle_sprint\nanm_idle_moving = ak74_idle_moving\n"
+        "anm_shots = ak74_shoot\nanm_reload = ak74_reload ;a comment\n"
+        "[wpn_knife]\nclass = WP_KNIFE\nhud = wpn_knife_hud\nslot = 0\ninv_grid_x = 0\n"
+        "[wpn_knife_hud]\nvisual = dynamics\\weapons\\wpn_knife\\wpn_knife_hud.ogf\nposition = 0,0,0\norientation = 0,0,0\n"
+        "[medkit]\nclass = S_FOOD\ninv_grid_x = 0\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    ItemCatalogue catalogue(&ini);
+    PlayerHud hud(&ini);
+    Check(hud.HandsVisual() == "dynamics\\weapons\\wpn_hand\\wpn_hand_01" && hud.Anchors().size() == 2 && hud.Anchors()[0] == "lead_gun", "player hud: the hands and their anchors");
+    const HudItemDesc* ak = hud.DescribeItem("wpn_ak74");
+    Check(ak && ak->visual == "dynamics\\weapons\\wpn_ak74\\wpn_ak74_hud" && !ak->monolithic && ak->attachPlace == 0, "player hud: the rifle's hud section and model");
+    Check(ak && ak->measures[0].handsPosition[0] == -0.12f && ak->measures[1].handsOrientation[1] == 1.7f && ak->measures[1].itemOrientation[2] == 367.2f, "player hud: measures for both screen shapes");
+    Check(ak && ak->fireBone == "wpn_body" && ak->firePoint[2] == 0.684f, "player hud: the fire point");
+    Check(ak && ak->Anim("anm_reload") && *ak->Anim("anm_reload") == "ak74_reload" && !ak->Anim("anm_bore"), "player hud: motions by purpose, comments dropped");
+    const HudItemDesc* knife = hud.DescribeItem("wpn_knife");
+    Check(knife && knife->monolithic && knife->Anim("anm_show") && *knife->Anim("anm_show") == "draw", "player hud: a model with the hands inside, Shadow of Chernobyl's motion names");
+    Check(!hud.DescribeItem("medkit") && !hud.Describe("nothing"), "player hud: items without a hud");
+
+    // Drawing, idling with the walk, reloading, switching, holstering.
+    Check(hud.GetState() == PlayerHud::State::Hidden && !hud.Visible() && hud.Motion().empty(), "player hud: starts hidden");
+    int serial = hud.MotionSerial();
+    hud.SetItem(catalogue.Get("wpn_ak74"));
+    Check(hud.GetState() == PlayerHud::State::Showing && hud.Motion() == "ak74_draw" && hud.MotionSerial() != serial && hud.Current() == ak, "player hud: taking the rifle draws it");
+    serial = hud.MotionSerial();
+    hud.Update(5.0f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Showing && hud.MotionSerial() == serial, "player hud: the draw waits until the front end plays it");
+    hud.SetMotionLength(1.0f);
+    hud.Update(0.5f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Showing, "player hud: half way through the draw");
+    hud.Update(0.6f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Idle && hud.Motion() == "ak74_idle" && hud.MotionLoops(), "player hud: then idle");
+    hud.Update(0.1f, true, false);
+    Check(hud.Motion() == "ak74_idle_moving", "player hud: walking idle");
+    hud.Update(0.1f, true, true);
+    Check(hud.Motion() == "ak74_idle_sprint", "player hud: sprinting idle");
+    serial = hud.MotionSerial();
+    hud.Update(10.0f, true, true);
+    Check(hud.MotionSerial() == serial, "player hud: an idle loops without a clock");
+    hud.Reload();
+    Check(hud.GetState() == PlayerHud::State::Reloading && hud.Motion() == "ak74_reload", "player hud: reloading");
+    hud.SetMotionLength(2.0f);
+    hud.Update(2.5f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Idle && hud.Motion() == "ak74_idle", "player hud: idle after the reload");
+    hud.Shoot();
+    Check(hud.GetState() == PlayerHud::State::Shooting && hud.Motion() == "ak74_shoot", "player hud: a shot");
+    hud.SetMotionLength(0.1f);
+    hud.SetItem(catalogue.Get("wpn_knife"));
+    Check(hud.GetState() == PlayerHud::State::Shooting, "player hud: the switch waits for the shot");
+    hud.Update(0.2f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Hiding && hud.Motion() == "ak74_holster", "player hud: then the rifle holsters");
+    hud.SetMotionLength(1.0f);
+    hud.Update(1.1f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Showing && hud.Current() == knife && hud.Motion() == "draw", "player hud: and the knife comes out");
+    hud.SetMotionLength(0.5f);
+    hud.Update(0.6f, false, false);
+    hud.SetItem(nullptr);
+    Check(hud.GetState() == PlayerHud::State::Hiding && hud.Motion() == "holster", "player hud: empty hands holster the knife");
+    hud.SetMotionLength(0.5f);
+    hud.Update(0.6f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Hidden && !hud.Current() && hud.Motion().empty(), "player hud: hidden again");
+    hud.SetItem(catalogue.Get("medkit"));
+    Check(hud.GetState() == PlayerHud::State::Hidden, "player hud: an item without a hud shows nothing");
+    const std::vector<std::string> variants = PlayerHud::MotionVariants("ak74_shoot");
+    Check(variants.size() == 9 && variants[0] == "ak74_shoot" && variants[1] == "ak74_shoot0" && variants[8] == "ak74_shoot7", "player hud: a motion's numbered variants");
+}
+
+void TestSavedGames()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "noolith_saves_test";
+    fs::remove_all(dir);
+    noolith::SavedGame save;
+    save.game = "cop_original";
+    save.level = "jupiter";
+    save.position[0] = 1.5;
+    save.position[2] = -300.25;
+    save.yaw = 90.0;
+    save.gameTime = 63478627200123ull;
+    save.timeOfDay = 21.5 * 3600.0;
+    save.weather = "default_rain";
+    save.actor = "{\"money\": 2500, \"items\": [{\"section\": \"medkit\"}]}";
+    Check(noolith::SavedGameExtension("cop_original") == ".scop" && noolith::SavedGameExtension("soc_ee") == ".sav", "saves: extensions as the games name them");
+    Check(save.Write(dir / "first.scop"), "saves: written");
+    noolith::SavedGame read;
+    Check(read.Read(dir / "first.scop") && read.level == "jupiter" && read.position[2] == -300.25 && read.gameTime == save.gameTime &&
+              read.weather == "default_rain",
+        "saves: read back as written");
+    Check(read.actor == save.actor, "saves: the actor's part as written");
+    Check(!read.FromJson("{\"other\": 1}"), "saves: something else isn't a saved game");
+    std::ofstream(dir / "notes.txt") << "x";
+    save.level = "zaton";
+    save.Write(dir / "second.scop");
+    // The newest by time written (set it, so the test doesn't depend on the clock's resolution).
+    fs::last_write_time(dir / "first.scop", fs::last_write_time(dir / "second.scop") - std::chrono::hours(1));
+    const auto files = noolith::ListSavedGames(dir, "*.scop");
+    Check(files.size() == 2 && files[0].name == "second.scop", "saves: listed by mask, newest first");
+    Check(noolith::LastSavedGame(dir, ".scop") == "second", "saves: the last one by name");
+    fs::remove_all(dir);
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -664,6 +1145,12 @@ int main()
     TestWeatherBlending();
     TestSunDirection();
     TestWeatherConfigs();
+    TestUi();
+    TestSavedGames();
+    TestVideo();
+    TestActor();
+    TestAiGraphs();
+    TestPlayerHud();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");

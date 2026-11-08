@@ -1,6 +1,7 @@
 #include "NoolithPopulation.h"
 #include "Noolith.h"
 
+#include "NoolithData/AiGraph.h"
 #include "NoolithData/LevelSpawn.h"
 
 #include "HAL/FileManager.h"
@@ -329,50 +330,22 @@ namespace NoolithPopulationDetail
 		return true;
 	}
 
-	/** CGameGraph's header, levels and vertices (each vertex's level). */
+	/** CGameGraph's levels and each vertex's level, through the library's reader (NoolithData/AiGraph.h). */
 	bool ReadGameGraph(const uint8* Data, int64 Size, FNoolithAllSpawn& Out)
 	{
-		FSpawnReader R{Data, Size};
-		const uint8 Version = R.Get<uint8>();
-		uint32 VertexCount = 0, LevelCount = 0;
-		if (Version >= 9) // Clear Sky, Call of Pripyat
-		{
-			VertexCount = R.Get<uint16>();
-			R.Get<uint32>(); // edges
-			R.Get<uint32>(); // death points
-			R.Pos += 16;     // guid
-			LevelCount = R.Get<uint8>();
-		}
-		else // Shadow of Chernobyl: u32 version, u32 level count, vertices, edges, death points, guid
-		{
-			R.Pos = 0;
-			R.Get<uint32>();
-			LevelCount = R.Get<uint32>();
-			VertexCount = R.Get<uint32>();
-			R.Get<uint32>();
-			R.Get<uint32>();
-			R.Pos += 16;
-		}
-		for (uint32 L = 0; L < LevelCount && R.bOk; ++L)
-		{
-			const FString Name = R.StringZ().ToLower();
-			float Offset[3];
-			R.Vec3(Offset);
-			const uint8 Id = R.Get<uint8>();
-			R.StringZ(); // section
-			R.Pos += 16; // guid
-			Out.Levels.Add(Id, Name);
-		}
-		if (!R.bOk || !R.Has(static_cast<int64>(VertexCount) * 42))
+		noolith::ai::GameGraph Graph;
+		if (!Graph.Read(Data, static_cast<size_t>(Size)))
 		{
 			return false;
 		}
-		Out.VertexLevel.SetNumUninitialized(VertexCount);
-		for (uint32 V = 0; V < VertexCount; ++V)
+		for (const auto& [Id, Level] : Graph.Levels())
 		{
-			uint32 Packed;
-			FMemory::Memcpy(&Packed, Data + R.Pos + static_cast<int64>(V) * 42 + 24, 4);
-			Out.VertexLevel[V] = static_cast<uint8>(Packed & 0xFF);
+			Out.Levels.Add(Id, FString(UTF8_TO_TCHAR(Level.name.c_str())).ToLower());
+		}
+		Out.VertexLevel.SetNumUninitialized(static_cast<int32>(Graph.VertexCount()));
+		for (uint32 V = 0; V < Graph.VertexCount(); ++V)
+		{
+			Out.VertexLevel[V] = Graph.Vertices()[V].levelId;
 		}
 		return true;
 	}

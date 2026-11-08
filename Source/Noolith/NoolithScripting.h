@@ -39,6 +39,13 @@ public:
 	/** A level is built and the player placed: a game starts on it and the actor's script runs. */
 	void LevelStarted(const FString& LevelName);
 
+	/**
+	 * The script engine for this world's game, started (X-Ray's script start) but with no game on
+	 * it yet: for the game's main menu. bNewGame starts the scripts afresh when a game ran on them.
+	 * Null when the scripts are off, the game has none, or another world runs them.
+	 */
+	FNoolithScriptEngine* Acquire(bool bNewGame = false);
+
 	/** The level is about to go (another is loaded): the game on it stops, its actor goes. */
 	void LevelUnloading();
 
@@ -50,9 +57,10 @@ public:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 	virtual void Deinitialize() override;
 
-private:
-	/** The script engine the objects belong to, if it's still the one running. */
+	/** The script engine this world's game runs on, if it's still the one running; else null. */
 	FNoolithScriptEngine* GetEngine() const;
+
+private:
 	bool GetPlayer(FVector& Position, FVector& Direction) const;
 	void Stop();
 

@@ -41,6 +41,23 @@ public:
 	/** Writes the textures used so far to <game data>/textures_used.txt (for noolith.ImportTextures). */
 	void SaveUsedTextures();
 
+	/**
+	 * Where the player goes when the next level is built, instead of the level's own start (a saved
+	 * game being loaded): the feet, the view, and the time of day and weather to set (TimeOfDay < 0
+	 * and an empty Weather leave them).
+	 */
+	void SetNextStart(const FVector& Feet, const FRotator& View, float TimeOfDay, const FString& Weather);
+
+	struct FNextStart
+	{
+		FVector Feet = FVector::ZeroVector;
+		FRotator View = FRotator::ZeroRotator;
+		float TimeOfDay = -1.0f;
+		FString Weather;
+	};
+	/** Takes the start SetNextStart gave (once). */
+	bool TakeNextStart(FNextStart& Out);
+
 	/** Folder holding the converted data for the selected game. */
 	UFUNCTION(BlueprintPure, Category = "Noolith")
 	FString GetGameDataDir() const;
@@ -88,6 +105,8 @@ public:
 	int32 NumCachedTextures() const { return TextureCache.Num(); }
 
 private:
+	TOptional<FNextStart> NextStart;
+
 	/** The caches hold one game's assets: switching game (noolith.Game, noolith.DataRoot) clears them. */
 	void SyncCacheWithGame();
 	FString CacheDir;

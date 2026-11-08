@@ -63,7 +63,7 @@ The normal way to run it, for each install:
 | `meshes/**.nanim`, `animations.json` | `meshes\*.omf` | every motion, bone-local keys at 30 fps, motion flags and blend parameters |
 | `physics.json` | `meshes\*.ogf` (skeletons) | every bone's collision shape (box, sphere, cylinder), joint type and limits, friction, break force, mass, in Unreal space |
 | `levels/<name>/` | `level`, `level.geom`, `level.cform` | geometry merged per 100 m cell, instanced trees, collision per cell, static lights, `level.json` |
-| `config(s)/**`, `scripts/**` | configs, UI, text, Lua | re-encoded to UTF-8 (XML declarations updated) |
+| `config(s)/**`, `scripts/**` | configs, UI (`ui\*.xml`, `textures_descr`), text, fonts, Lua | re-encoded to UTF-8 (XML declarations updated); the UI fonts' character tables (`textures\ui\*.ini`) copied |
 | `sounds/**`, `spawns/**`, `ai/**`, per-level game files | | copied unchanged for later steps |
 | `manifest.json` | | game, edition, and per step the converter version, whether it covered every file, counts; data is current once every step has run completely |
 

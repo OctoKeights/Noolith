@@ -27,9 +27,10 @@ public:
 	 */
 	static TArray<FString> InstalledGames(bool bRescan = false);
 
-	/** Opens the main menu map, or a level through the test map (main menu "Play"). */
+	/** Opens Noolith's launcher map, a level through the level map, or a game's own main menu there. */
 	static void OpenMainMenu(const UObject* WorldContext);
 	static void OpenLevel(const UObject* WorldContext, const FString& Game, const FString& Level);
+	static void OpenGame(const UObject* WorldContext, const FString& Game);
 
 	static const TCHAR* MenuMap;
 	static const TCHAR* LevelMap;

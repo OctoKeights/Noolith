@@ -4,6 +4,8 @@
 // gives the game's scripts. Plain C++ (17 and 20) with LuaJIT and luabind, no Unreal headers: the Unreal
 // module wraps it (FNoolithScriptEngine), and the same code runs outside the engine for tests.
 
+#include "NoolithData/Console.h"
+
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -18,7 +20,22 @@ struct lua_State;
 namespace noolith
 {
 class Ini; // NoolithData/Ini.h (X-Ray's CInifile), found here as noolith::Ini
-}
+namespace ui
+{
+class Context;     // NoolithData/Ui/UiCore.h: the UI's resources, cursor and draw list
+class MainMenu;    // NoolithData/Ui/UiMainMenu.h: the main menu's dialogs
+class KeyBindings; // NoolithData/Ui/UiInput.h
+class GameUi;      // NoolithData/Ui/UiGame.h: the HUD, inventory and PDA
+} // namespace ui
+namespace game
+{
+class Actor; // NoolithData/Game/Actor.h: the player's inventory and condition
+} // namespace game
+namespace ai
+{
+class AiGraphs; // NoolithData/AiGraph.h: the level graphs, the game graph and the cross tables
+} // namespace ai
+} // namespace noolith
 
 namespace noolith::script
 {
@@ -89,6 +106,42 @@ struct Host
     // Game time, X-Ray's _TIME_ID: milliseconds since 1 January of year 1 (XrayGenerateTime).
     virtual uint64_t GameTime() { return 0; }
     virtual FrameInfo Frame() { return FrameInfo(); }
+    // A console command the scripts run that the game answers ("start server(...)", "quit",
+    // "disconnect", "load_last_save", "vid_restart", ...); true if it was taken.
+    virtual bool ExecuteConsole(const std::string& command)
+    {
+        (void)command;
+        return false;
+    }
+    // A UI sound ("ui\ui_btn_click", a sound path without extension).
+    virtual void PlayUiSound(const std::string& sound) { (void)sound; }
+    // A console variable the scripts or the option dialogs changed ("snd_volume_eff", "0.5"): the
+    // host applies the ones it honours.
+    virtual void ConsoleVariableChanged(const std::string& name, const std::string& value)
+    {
+        (void)name;
+        (void)value;
+    }
+    // The player's saved console variables (user.ltx), read when the engine starts and written by
+    // "cfg_save" (the option dialogs' Apply).
+    virtual bool ReadUserConfig(std::string& text)
+    {
+        text.clear();
+        return false;
+    }
+    virtual void WriteUserConfig(const std::string& text) { (void)text; }
+    // The folder of this game's saved games ($game_saves$), absolute, '/' separators.
+    virtual std::string SavesDir() { return std::string(); }
+    // The game's AI graphs, when the host keeps them (they outlive the engine, which restarts per
+    // level); the engine reads its own when this gives nothing.
+    virtual std::shared_ptr<ai::AiGraphs> Graphs() { return nullptr; }
+    // The size in texels of a UI texture ("ui\ui_common"), when known.
+    virtual bool TextureSize(const std::string& texture, float& width, float& height)
+    {
+        (void)texture;
+        width = height = 0.0f;
+        return false;
+    }
 };
 
 class Engine
@@ -161,10 +214,14 @@ public:
     bool StartGame(std::string& error);
     // alife(); nullptr before a game starts.
     ALifeSimulator* ALife() const { return alife.get(); }
+    // The AI graphs (game_graph(), level.vertex_position and the rest), read on first use.
+    ai::AiGraphs& Graphs();
 
     // level.get_game_difficulty() (game_difficulty: novice 0, stalker 1, veteran 2, master 3).
     int GameDifficulty() const { return gameDifficulty; }
     void SetGameDifficulty(int difficulty) { gameDifficulty = difficulty; }
+    // The console's variables (CConsole: get_float, the options' token lists, "name value").
+    noolith::Console& GetConsole() { return console; }
 
     // An object comes into the level: CScriptBinder binds it to its section's script_binding
     // (the actor: bind_stalker.actor_init), then its binder's reload, reinit and net_spawn run.
@@ -185,6 +242,30 @@ public:
     const char* Keep(const std::string& text);
     // An object the engine keeps for the scripts (system_ini's ini_file and such), by name.
     std::shared_ptr<void>& Singleton(const std::string& key) { return singletons[key]; }
+
+    // The UI (NoolithData/Ui): its resources, made on first use from the converted data at the
+    // frame's screen size; the main menu (CMainMenu) the scripts' main_menu class fills.
+    ui::Context& UiContext();
+    bool HasUiContext() const { return uiContext != nullptr; }
+    ui::MainMenu& MainMenu();
+    ui::KeyBindings& Bindings();
+    // "main_menu on" / "main_menu off": shows the game's main menu (the scripts' main_menu class
+    // through the object factory, as CMainMenu::ReloadUI) or hides it. False if it couldn't be made.
+    bool ActivateMainMenu(bool activate);
+    bool IsMainMenuActive() const;
+    // The in-game UI (the HUD, the inventory, the PDA) on the player the host keeps (it lives
+    // across levels and script restarts). Active while a level is played: UiFrame draws it when the
+    // main menu isn't up.
+    ui::GameUi& GameUi();
+    bool HasGameUi() const { return gameUi != nullptr; }
+    void SetGameActor(game::Actor* actor);
+    game::Actor* GameActor() const { return gameActor; }
+    void SetGameUiActive(bool active) { gameUiActive = active; }
+    bool IsGameUiActive() const { return gameUiActive; }
+    // A frame of the UI: the clock, the main menu's (or the game's) update and its draw list (UiContext().draw).
+    void UiFrame(uint32_t timeMs);
+    // The console as the scripts see it: the commands the engine answers itself, then the host's.
+    void ExecuteConsole(const std::string& command);
 
     // CScriptEngine::function_object: "namespace.name" (loading the namespace) of the given Lua type.
     bool FunctionObject(const std::string& name, int luaType, int& stackIndexOut);
@@ -222,8 +303,24 @@ private:
     std::map<std::string, std::shared_ptr<void>> singletons;
     std::string levelName;
     std::unique_ptr<ALifeSimulator, ALifeDeleter> alife;
+    std::shared_ptr<ai::AiGraphs> graphs;
     int gameDifficulty = 1; // g_game_difficulty gd_stalker, the game's default
+    noolith::Console console;
     std::map<uint16_t, std::unique_ptr<GameObject, GameObjectDeleter>> objects;
+    struct UiDeleter
+    {
+        void operator()(ui::Context* context) const;
+        void operator()(ui::MainMenu* menu) const;
+        void operator()(ui::KeyBindings* bindings) const;
+        void operator()(ui::GameUi* gameUi) const;
+    };
+    std::unique_ptr<ui::Context, UiDeleter> uiContext;
+    std::unique_ptr<ui::MainMenu, UiDeleter> mainMenu;
+    std::unique_ptr<ui::KeyBindings, UiDeleter> bindings;
+    std::unique_ptr<ui::GameUi, UiDeleter> gameUi;
+    game::Actor* gameActor = nullptr;
+    bool gameUiActive = false;
+    std::shared_ptr<void> startDialogObject; // the scripts' main_menu instance while the menu is shown
 };
 
 // Engine functions for the scripts, by area (ScriptExports*.cpp).
@@ -234,6 +331,8 @@ void ExportFactory(Engine& engine); // object_factory (the clsid table comes aft
 void ExportGame(Engine& engine);    // game.CTime, game.time, game.get_game_time, get_console, getFS
 void ExportALife(Engine& engine);   // alife(), cse_abstract, cse_alife_object, cse_alife_dynamic_object
 void ExportObjects(Engine& engine); // game_object, object_binder, device(), level basics
+void ExportUi(Engine& engine);      // CUIWindow and the controls, CScriptXmlInit, CUIScriptWnd, ui_events, main_menu
+void ExportAi(Engine& engine);      // game_graph() with its vertices and levels, gg_*, level.vertex_position/vertex_id/...
 
 // date_time.cpp's generate_time and split_time: X-Ray's game time for a date, and back.
 uint64_t XrayGenerateTime(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms = 0);

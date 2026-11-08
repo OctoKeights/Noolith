@@ -27,7 +27,7 @@
 
 namespace noolith
 {
-constexpr const char* kConverterVersion = "0.4.1";
+constexpr const char* kConverterVersion = "0.4.2";
 // physics.json layout version (the Unreal side reconverts the physics step when it is older).
 constexpr int kPhysicsVersion = 1;
 

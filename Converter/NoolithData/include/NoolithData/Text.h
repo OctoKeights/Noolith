@@ -14,6 +14,10 @@ namespace noolith
 // Converts Windows-1251 (the original games' encoding) to UTF-8.
 std::string Cp1251ToUtf8(const std::string& text);
 
+// Converts UTF-8 to Windows-1251 (the games' fonts index their glyphs by that code page); a
+// character the code page lacks becomes '?'.
+std::string Utf8ToCp1251(const std::string& text);
+
 // True if the bytes are valid UTF-8 (Enhanced Edition files are UTF-8).
 bool IsValidUtf8(const std::string& text);
 

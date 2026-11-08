@@ -140,6 +140,9 @@ public:
 	/** The newest motion playing on a partition. */
 	FString GetMotionName(int32 Part = 0) const;
 
+	/** How long a motion runs once at its speed (seconds), or a negative number when no set has it. */
+	float MotionLength(const FString& MotionName) const;
+
 	/** True while a root mover motion carries the object along (animation_movement_controller). */
 	bool IsRootMoving() const { return RootBlendId != 0; }
 

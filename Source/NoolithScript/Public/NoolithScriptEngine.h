@@ -12,6 +12,38 @@ class Engine;
 class GameObject;
 } // namespace noolith::script
 
+namespace noolith::ui
+{
+struct DrawList;
+} // namespace noolith::ui
+
+namespace noolith::game
+{
+class PlayerHud;
+} // namespace noolith::game
+
+/** What the player did this frame, for the stamina (X-Ray's mstate_real). */
+struct FNoolithActorMotion
+{
+	bool bMoving = false;
+	bool bRunning = true; // X-Ray's normal pace (walk held: false)
+	bool bSprinting = false;
+	bool bJumped = false;
+};
+
+/** The player's state, for the character (how it may move) and the front end. */
+struct FNoolithActorStatus
+{
+	float Health = 1.0f;
+	float Power = 1.0f;
+	float Radiation = 0.0f;
+	float Weight = 0.0f;
+	float MaxWeight = 60.0f;
+	bool bCantWalk = false;   // out of breath, or carrying far too much
+	bool bCantSprint = false;
+	bool bDead = false;
+};
+
 /** A level object as the scripts see it (game_object); made by FNoolithScriptEngine::SpawnObject. */
 using FNoolithScriptObject = noolith::script::GameObject;
 
@@ -79,6 +111,84 @@ public:
 
 	/** The engine functions the scripts used that aren't ported yet, in the order first used. */
 	TArray<FString> GetMissingApi() const;
+
+	// --- The game's UI (NoolithData/Ui, drawn by the Noolith module) ---------------------------
+
+	/**
+	 * "main_menu on" / "main_menu off": shows the game's own main menu (the scripts' main_menu
+	 * class on CMainMenu) or hides it. False if it couldn't be made (no MAIN_MNU class).
+	 */
+	bool ShowMainMenu(bool bShow);
+	bool IsMainMenuActive() const;
+	/** A console command as the scripts run them ("main_menu on", "start server(...)", ...). */
+	void ExecuteConsole(const FString& Command);
+
+	/**
+	 * A frame of the UI: TimeMs is continual time (the menu's animations run while the game is
+	 * paused). The frame's draw list is GetUiDrawList, in the games' 1024x768 space.
+	 */
+	void UiFrame(uint32 TimeMs);
+	const noolith::ui::DrawList* GetUiDrawList() const;
+	/** True when an open dialog wants the mouse cursor. */
+	bool UiNeedsCursor() const;
+	/** The main menu's music tracks (sound paths without extension), in the order to play them; empty for none. */
+	TArray<FString> GetMenuMusic(bool& bOutRandom) const;
+
+	/** Input to the open dialogs; positions in UI units (1024x768). Mouse buttons 0 left, 1 right, 2 middle. */
+	bool UiMouseMove(float X, float Y);
+	bool UiMouseButton(int32 Button, bool bDown);
+	bool UiMouseWheel(float Delta);
+	/** Keys as DirectInput codes (DIK_ESCAPE = 1, ...; FNoolithScriptEngine::DikFromKeyName). */
+	bool UiKey(int32 Dik, bool bDown);
+	bool UiKeyHold(int32 Dik);
+	bool UiTextInput(const FString& Text);
+	/** The DIK code of a key name ("ESCAPE", "DIK_ESCAPE", "kESCAPE"), or 0. */
+	static int32 DikFromKeyName(const FString& Name);
+
+	// --- The player and the game's own HUD, inventory and PDA (NoolithData/Game, Ui/UiGame) ------
+
+	/**
+	 * The player (inventory, condition, money), kept for this game across levels and script
+	 * restarts. A new game's actor (the actor's specific_character supplies) when there's none yet.
+	 */
+	bool HasActor() const;
+	/** A new game: the player as the game starts them (its starting supplies and money). */
+	void NewGameActor();
+	/** The player for a saved game (JSON from GetActorJson); false if it couldn't be read. */
+	bool SetActorJson(const FString& Json);
+	FString GetActorJson() const;
+	/** A frame of the player: where they are (Unreal space, yaw in degrees) and what they do. */
+	void UpdateActor(float DeltaSeconds, const FVector& Position, float YawDegrees, const FNoolithActorMotion& Motion);
+	FNoolithActorStatus GetActorStatus() const;
+	/** The first-person hands and the item in them (X-Ray's player_hud), kept with the actor; the front end shows them. */
+	noolith::game::PlayerHud* GetPlayerHud() const;
+
+	/** The HUD over the level (with the inventory and PDA its keys open): on while a level is played. */
+	void SetGameUiActive(bool bActive);
+	bool IsGameUiActive() const;
+	/** A key in the game (DIK code): the inventory, PDA, quick slots, weapon slots. True if the UI took it. */
+	bool GameUiKey(int32 Dik, bool bDown);
+	/** The inventory or PDA is open (the game's own input stops, the cursor shows). */
+	bool IsGameDialogOpen() const;
+	/** Closes the game's dialogs (the main menu opening over them). */
+	void CloseGameDialogs();
+	/** Items the player threw out (their sections), for the world to place; emptied by the call. */
+	TArray<FString> TakeDroppedItems();
+
+	/** This game's saved games ($game_saves$): <project>/Saved/Noolith/Saves/<game>, e.g. .../cop_original. */
+	FString GetSavesDir() const;
+	/** The game's clock as the scripts have it (X-Ray's game time: ms since 1 January of year 1). */
+	uint64 GetGameTime() const;
+
+	/**
+	 * The console commands the engine doesn't answer itself ("start server(all/single/alife/new)
+	 * client(localhost)", "quit", "disconnect", "load_last_save", ...): true if handled.
+	 */
+	TFunction<bool(const FString& Command)> ConsoleHandler;
+	/** A UI sound to play ("ui\ui_btn_click": a sound path without extension). */
+	TFunction<void(const FString& Sound)> UiSoundHandler;
+	/** The size in texels of a UI texture ("ui\ui_common"), when the front end knows it. */
+	TFunction<bool(const FString& Texture, float& Width, float& Height)> UiTextureSize;
 
 	/** The level the objects are on (level.name()). */
 	void SetLevelName(const FString& Level);

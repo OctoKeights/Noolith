@@ -139,34 +139,6 @@ bool IniRLine(const ScriptIni* self, const char* s, int line, luabind::string& n
 // ---------------------------------------------------------------------------------------------
 // Math (Fvector and friends, xrCore/_vector3d.h)
 
-struct Fvector2
-{
-    float x = 0, y = 0;
-    Fvector2& set(float a, float b) { x = a; y = b; return *this; }
-    Fvector2& set(const Fvector2& v) { return set(v.x, v.y); }
-};
-
-struct Fbox
-{
-    Fvector min, max;
-};
-
-struct Frect
-{
-    float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-    Frect& set(float a, float b, float c, float d) { x1 = a; y1 = b; x2 = c; y2 = d; return *this; }
-};
-
-struct Fcolor
-{
-    float r = 0, g = 0, b = 0, a = 0;
-    Fcolor& set(float R, float G, float B, float A) { r = R; g = G; b = B; a = A; return *this; }
-    Fcolor& set(const Fcolor& c) { return set(c.r, c.g, c.b, c.a); }
-    Fcolor& set(uint32_t argb)
-    {
-        return set(((argb >> 16) & 0xFF) / 255.0f, ((argb >> 8) & 0xFF) / 255.0f, (argb & 0xFF) / 255.0f, ((argb >> 24) & 0xFF) / 255.0f);
-    }
-};
 
 template <typename T>
 struct Flags
