@@ -38,7 +38,9 @@ public:
     uint32_t level_vertex_id() const;
     uint16_t game_vertex_id() const;
 
-    // bind_object (adopt): the binder made by the section's script_binding.
+    // bind_object (adopt): the binder made by the section's script_binding. The scripts make it through
+    // luabind (luabind_new, the C runtime's realloc), so it must go back the same way, not through
+    // Unreal's operator delete: luabind::unique_ptr frees it as luabind does.
     void bind_object(BinderObject* binder);
     BinderObject* Binder() const { return binder.get(); }
     void ClearBinder();
@@ -49,7 +51,7 @@ public:
 
 private:
     Engine& engine;
-    std::unique_ptr<BinderObject> binder;
+    luabind::unique_ptr<BinderObject> binder;
 };
 
 // object_binder

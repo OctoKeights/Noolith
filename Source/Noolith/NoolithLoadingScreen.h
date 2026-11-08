@@ -23,6 +23,8 @@ class NOOLITH_API UNoolithLoadingScreenSubsystem : public UTickableWorldSubsyste
 public:
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
+	/** The fade-out finishes under the game's menu too, which pauses the game (Escape during the fade). */
+	virtual bool IsTickableWhenPaused() const override { return true; }
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 	virtual void Deinitialize() override;
 

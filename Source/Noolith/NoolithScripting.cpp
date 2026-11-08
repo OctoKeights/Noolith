@@ -176,7 +176,7 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 	}
 	Level = LevelName;
 
-	const TWeakObjectPtr<UWorld> WeakWorld(World);
+	const TWeakObjectPtr<UWorld> WeakWorld(GetWorld());
 	Scripts->TimeOfDay = [WeakWorld]()
 	{
 		const UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(WeakWorld.Get());

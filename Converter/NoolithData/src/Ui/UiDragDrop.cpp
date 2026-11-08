@@ -94,20 +94,20 @@ CellItem* CellItem::PopChild(CellItem* needed)
 {
     if (childs.empty())
         return nullptr;
-    CellItem* item = childs.back();
+    CellItem* popped = childs.back();
     childs.pop_back();
     // The one popped carries the data asked for; this one keeps standing for the rest.
     if (needed)
     {
-        if (item != needed)
-            std::swap(item->data, needed->data);
+        if (popped != needed)
+            std::swap(popped->data, needed->data);
     }
     else
-        std::swap(item->data, data);
-    item->SetOwnerList(nullptr);
+        std::swap(popped->data, data);
+    popped->SetOwnerList(nullptr);
     UpdateItemText();
-    item->UpdateItemText();
-    return item;
+    popped->UpdateItemText();
+    return popped;
 }
 
 bool CellItem::HasChild(const CellItem* child) const { return std::find(childs.begin(), childs.end(), child) != childs.end(); }

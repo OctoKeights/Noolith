@@ -1,7 +1,13 @@
 // Editor-only: one command that prepares everything for a test and presses Play.
 //
 // Editor console:
-//   noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay]
+//   noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay] [shot[=seconds]] [cmd=<command>] [endplay[=seconds]] [quit]
+//   shot[=seconds]: once the level has loaded, saves a screenshot (HUD included) that many seconds later (default 8)
+//   to Saved/Screenshots and logs noolith.ScriptReport; for checking a build without watching it.
+//   cmd=<command>: a console command run once the level has loaded, before the shot; + stands for a space
+//   (cmd=noolith.MainMenu+on), cmd=<seconds>:<command> runs it that many seconds later, and cmd= can be repeated.
+//   endplay[=seconds]: ends Play that many seconds after the level has loaded (default 20); quit then closes the editor,
+//   so noolith.Test cop_original zaton shot=10 endplay=15 quit checks a build from the command line (-ExecCmds).
 //   e.g. noolith.Test                          cop_original, zaton, level meshes built at runtime
 //        noolith.Test cop_original zaton nanite=1   (imports the level with Nanite and uses it)
 //        noolith.Test soc_original l01_escape
@@ -82,6 +88,10 @@ namespace NoolithTestRunner
 		bool bReimport = false;
 		bool bPlay = true;
 		bool bTextures = true;
+		int32 ShotDelay = -1;    // shot[=seconds]: a screenshot that long after the level loads, and the script report
+		TArray<FString> Commands; // cmd=<command>: console commands run once the level has loaded, before the shot (+ for a space)
+		int32 EndPlayDelay = -1; // endplay[=seconds]: end Play that long after the level has loaded (default 20)
+		bool bQuit = false;      // quit: close the editor after Play ends
 		TSet<FString> Converted; // converted during this run, so their Nanite imports are out of date
 
 		FString PlayGame;        // what Play starts with
@@ -244,6 +254,17 @@ namespace NoolithTestRunner
 			It->Game = Run.PlayGame;
 			It->Level = Run.PlayLevel;
 			++Bootstraps;
+		}
+		ANoolithTestBootstrap::OnceCommands.Reset();
+		ANoolithTestBootstrap::OnceCommands.Append(Run.Commands);
+		if (Run.ShotDelay >= 0)
+		{
+			ANoolithTestBootstrap::OnceCommands.Add(FString::Printf(TEXT("noolith.Shot %d %s_%s"), Run.ShotDelay, *Run.PlayGame, *Run.PlayLevel));
+			ANoolithTestBootstrap::OnceCommands.Add(TEXT("noolith.ScriptReport"));
+		}
+		if (Run.EndPlayDelay >= 0 || Run.bQuit)
+		{
+			ANoolithTestBootstrap::OnceCommands.Add(FString::Printf(TEXT("noolith.EndPlay %d%s"), Run.EndPlayDelay >= 0 ? Run.EndPlayDelay : 20, Run.bQuit ? TEXT(" quit") : TEXT("")));
 		}
 		if (Bootstraps == 0)
 		{
@@ -438,6 +459,28 @@ namespace NoolithTestRunner
 			{
 				Settings.bPlay = false;
 			}
+			else if (A == TEXT("shot") || A.StartsWith(TEXT("shot=")))
+			{
+				Settings.ShotDelay = A.StartsWith(TEXT("shot=")) ? FCString::Atoi(*A.Mid(5)) : 8;
+			}
+			else if (A.StartsWith(TEXT("cmd=")))
+			{
+				FString Command = Arg.Mid(4).Replace(TEXT("+"), TEXT(" "));
+				int32 Colon = INDEX_NONE;
+				if (Command.FindChar(TEXT(':'), Colon) && Colon > 0 && Command.Left(Colon).IsNumeric())
+				{
+					Command = FString::Printf(TEXT("noolith.Later %s %s"), *Command.Left(Colon), *Command.Mid(Colon + 1));
+				}
+				Settings.Commands.Add(Command);
+			}
+			else if (A == TEXT("endplay") || A.StartsWith(TEXT("endplay=")))
+			{
+				Settings.EndPlayDelay = A.StartsWith(TEXT("endplay=")) ? FCString::Atoi(*A.Mid(8)) : 20;
+			}
+			else if (A == TEXT("quit"))
+			{
+				Settings.bQuit = true;
+			}
 			else if (Positional == 0)
 			{
 				Game = A;
@@ -572,7 +615,42 @@ static FDelayedAutoRegisterHelper GNoolithEditorStartup(EDelayedRegisterRunPhase
 
 static FAutoConsoleCommand GNoolithTest(
 	TEXT("noolith.Test"),
-	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=0 (runtime-built levels; nanite=1 imports and uses Nanite)."),
+	TEXT("Editor only: noolith.Test [game|all] [level|all] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay] [shot[=seconds]] [cmd=<command>] [endplay[=seconds]] [quit] - convert, import and set up whatever is missing, then Play. Default: cop_original zaton nanite=0 (runtime-built levels; nanite=1 imports and uses Nanite)."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&NoolithTestRunner::Test));
 
+#endif // WITH_EDITOR
+
+#if WITH_EDITOR
+// noolith.EndPlay [seconds] [quit]: ends Play after the delay (real time), and with quit closes the
+// editor a few seconds later, the test map's changes discarded. noolith.Test ... endplay[=seconds] [quit]
+// runs it once the level has loaded, so a whole check (load, shot, end Play) runs unattended.
+static FAutoConsoleCommand GNoolithEndPlay(
+	TEXT("noolith.EndPlay"),
+	TEXT("Editor only: noolith.EndPlay [seconds] [quit] - end Play after the delay (default 0), and with quit close the editor"),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		const float Delay = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 0.0f;
+		const bool bQuit = Args.Contains(TEXT("quit"));
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([bQuit](float) -> bool
+		{
+			if (GEditor && GEditor->PlayWorld)
+			{
+				UE_LOG(LogNoolith, Display, TEXT("Noolith: ending Play%s"), bQuit ? TEXT(", then closing the editor") : TEXT(""));
+				GEditor->RequestEndPlayMap();
+			}
+			if (bQuit)
+			{
+				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float) -> bool
+				{
+					if (UWorld* World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr)
+					{
+						World->GetOutermost()->SetDirtyFlag(false); // the bootstrap's game and level: not worth a save prompt
+					}
+					GEngine->DeferredCommands.Add(TEXT("QUIT_EDITOR"));
+					return false;
+				}), 3.0f);
+			}
+			return false;
+		}), FMath::Max(Delay, 0.01f));
+	}));
 #endif // WITH_EDITOR

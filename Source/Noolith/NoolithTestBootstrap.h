@@ -39,6 +39,9 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Noolith")
 	TArray<FString> ExtraCommands;
 
+	/** Commands for the next Play only, set by noolith.Test and not saved with the map; run after ExtraCommands. */
+	static TArray<FString> OnceCommands;
+
 protected:
 	virtual void BeginPlay() override;
 

@@ -367,7 +367,8 @@ void ExportIni(Engine& engine)
             return static_cast<ScriptIni*>(kept.get());
         }),
         def("create_ini_file", +[](lua_State* state, const char* text) -> ScriptIni* {
-            return new ScriptIni(Engine::Get(state)->ParseConfig(text ? text : ""));
+            // Lua owns it (adopt) and frees it as luabind frees, so it is made as luabind makes it, not with new.
+            return luabind::luabind_new<ScriptIni>(Engine::Get(state)->ParseConfig(text ? text : ""));
         }, adopt<0>())
     ];
 }
