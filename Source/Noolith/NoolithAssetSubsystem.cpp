@@ -5,6 +5,7 @@
 #include "NoolithConversion.h"
 #include "Noolith.h"
 #include "NoolithDebugHUD.h"
+#include "NoolithEnvironment.h"
 #include "NoolithLevelActor.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithNaniteImport.h"
@@ -26,6 +27,7 @@
 #include "Engine/Texture.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/Controller.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
@@ -1056,9 +1058,35 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 		{
 			FVector Start;
 			float Yaw = 0.0f;
+			UNoolithAssetSubsystem* BuiltAssets = UNoolithAssetSubsystem::Get(Built.GetWorld());
+			UNoolithAssetSubsystem::FNextStart Saved;
+			const bool bSaved = BuiltAssets && BuiltAssets->TakeNextStart(Saved);
+			if (bSaved)
+			{
+				// A saved game: its time of day and weather, and the player where it was saved.
+				if (UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(Built.GetWorld()))
+				{
+					if (Saved.TimeOfDay >= 0.0f)
+					{
+						Environment->SetTimeOfDay(Saved.TimeOfDay);
+					}
+					if (!Saved.Weather.IsEmpty())
+					{
+						Environment->SetWeather(Saved.Weather);
+					}
+				}
+			}
 			if (ANoolithCharacter* Player = ANoolithCharacter::GetLocal(Built.GetWorld()))
 			{
-				if (Built.GetPlayerStart(Start, Yaw))
+				if (bSaved)
+				{
+					Player->PlaceAt(Saved.Feet, Saved.View.Yaw);
+					if (AController* Controller = Player->GetController())
+					{
+						Controller->SetControlRotation(FRotator(Saved.View.Pitch, Saved.View.Yaw, 0.0f));
+					}
+				}
+				else if (Built.GetPlayerStart(Start, Yaw))
 				{
 					Player->PlaceAt(Start, Yaw); // where the game starts the player
 				}
@@ -1090,6 +1118,27 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 			}
 		}
 	}));
+
+void UNoolithAssetSubsystem::SetNextStart(const FVector& Feet, const FRotator& View, float TimeOfDay, const FString& Weather)
+{
+	FNextStart Start;
+	Start.Feet = Feet;
+	Start.View = View;
+	Start.TimeOfDay = TimeOfDay;
+	Start.Weather = Weather;
+	NextStart = Start;
+}
+
+bool UNoolithAssetSubsystem::TakeNextStart(FNextStart& Out)
+{
+	if (!NextStart.IsSet())
+	{
+		return false;
+	}
+	Out = NextStart.GetValue();
+	NextStart.Reset();
+	return true;
+}
 
 static FAutoConsoleCommandWithWorld GNoolithClearCache(
 	TEXT("noolith.ClearCache"),

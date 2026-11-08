@@ -5,6 +5,7 @@
 #include "NoolithCharacter.generated.h"
 
 class UCameraComponent;
+class UNoolithPlayerHudComponent;
 class UPointLightComponent;
 class USpotLightComponent;
 
@@ -15,6 +16,7 @@ class USpotLightComponent;
  * noolith.Noclip flies through walls. Until a level has been built under it, the player is held out of
  * the world (no gravity, no collision, no movement), so it doesn't fall while the level loads;
  * PlaceAt / PlaceInLevel put it on the ground.
+ * The hands and the weapon in them show under the camera (UNoolithPlayerHudComponent).
  * L switches the torch (X-Ray's CTorch: the game's own beam, range and colour, lagging the view a
  * little as the head-mounted torch does).
  * Footsteps sound like the surface underfoot (UNoolithSoundSubsystem::PlayFootstep).
@@ -63,6 +65,18 @@ public:
 
 	static ANoolithCharacter* GetLocal(const UWorld* World);
 
+	/** The first-person hands and the item in them (fed by the game UI subsystem from the game's PlayerHud). */
+	UNoolithPlayerHudComponent* GetHandsView() const { return HandsView; }
+
+	/** Sprint held this frame (X-Ray's mcSprint), and a jump started since the last call. */
+	bool IsSprinting() const { return bSprinting && !bCantSprint; }
+	bool TakeJumped();
+	/**
+	 * What the actor's condition allows (CActorCondition): no sprinting when out of breath or
+	 * overweight, no walking at all when exhausted or far too heavy.
+	 */
+	void SetMovementLimits(bool bInCantWalk, bool bInCantSprint);
+
 private:
 	void UpdateMovementKeys(); // W/S, A/D, and up and down while flying (E/Space, Q/Ctrl)
 	void MoveForward(float Value);
@@ -92,6 +106,9 @@ private:
 	TObjectPtr<UCameraComponent> Camera;
 
 	UPROPERTY(VisibleAnywhere, Category = "Noolith")
+	TObjectPtr<UNoolithPlayerHudComponent> HandsView;
+
+	UPROPERTY(VisibleAnywhere, Category = "Noolith")
 	TObjectPtr<USpotLightComponent> Torch;
 
 	UPROPERTY(VisibleAnywhere, Category = "Noolith")
@@ -100,6 +117,9 @@ private:
 	bool bFlying = false;
 	bool bNoclip = false;
 	bool bSprinting = false;
+	bool bCantWalk = false;
+	bool bCantSprint = false;
+	bool bJumped = false;
 	bool bWaitingForLevel = true;
 	float StepDistance = 0.0f; // cm walked since the last footstep
 	float FallStartZ = 0.0f;

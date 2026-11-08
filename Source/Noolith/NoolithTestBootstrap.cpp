@@ -2,6 +2,7 @@
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithLevelActor.h"
+#include "NoolithGameUi.h"
 #include "NoolithLevelMenu.h"
 
 #include "Engine/Engine.h"
@@ -36,11 +37,14 @@ void ANoolithTestBootstrap::Run(const FString& Command)
 
 void ANoolithTestBootstrap::Start()
 {
-	// Opened from the main menu: "?NoolithGame=cop_original?NoolithLevel=zaton" overrides the defaults.
+	// Opened from the launcher: "?NoolithGame=cop_original?NoolithLevel=zaton" overrides the
+	// defaults; "?NoolithGame=cop_original?NoolithMenu=1" opens that game's own main menu.
+	bool bGameMenu = false;
 	if (const AGameModeBase* GameMode = GetWorld()->GetAuthGameMode())
 	{
 		const FString OptionGame = UGameplayStatics::ParseOption(GameMode->OptionsString, TEXT("NoolithGame"));
 		const FString OptionLevel = UGameplayStatics::ParseOption(GameMode->OptionsString, TEXT("NoolithLevel"));
+		bGameMenu = UGameplayStatics::HasOption(GameMode->OptionsString, TEXT("NoolithMenu"));
 		if (!OptionGame.IsEmpty())
 		{
 			Game = OptionGame;
@@ -52,10 +56,20 @@ void ANoolithTestBootstrap::Start()
 		}
 	}
 
-	// Played without a level chosen (not from the main menu, not by noolith.Test): nothing loads,
-	// the main menu picks one.
 	if (Level.IsEmpty())
 	{
+		if (bGameMenu && !Game.IsEmpty())
+		{
+			// The game's own main menu (New game loads its first level).
+			Run(TEXT("noolith.Game ") + Game);
+			UNoolithGameUiSubsystem* Ui = UNoolithGameUiSubsystem::Get(GetWorld());
+			if (Ui && Ui->OpenMainMenu())
+			{
+				return;
+			}
+		}
+		// Played without a level chosen (not from the launcher, not by noolith.Test): nothing
+		// loads, the launcher picks one.
 		FNoolithLevelMenu::OpenMainMenu(this);
 		return;
 	}

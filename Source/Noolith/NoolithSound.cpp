@@ -196,7 +196,7 @@ USoundAttenuation* UNoolithSoundSubsystem::GetAttenuation(float MinDistance, flo
 	return Attenuation;
 }
 
-UAudioComponent* UNoolithSoundSubsystem::Play(const FString& GamePath, const FVector* Location, float Volume, float Pitch, bool bLoop, bool bAmbient)
+UAudioComponent* UNoolithSoundSubsystem::Play(const FString& GamePath, const FVector* Location, float Volume, float Pitch, bool bLoop, bool bAmbient, bool bUi)
 {
 	UWorld* World = GetWorld();
 	TSharedPtr<const FNoolithSoundData> Data = LoadSound(GamePath);
@@ -255,7 +255,13 @@ UAudioComponent* UNoolithSoundSubsystem::Play(const FString& GamePath, const FVe
 		return UGameplayStatics::SpawnSoundAtLocation(World, Wave, *Location, FRotator::ZeroRotator, FinalVolume, Pitch, 0.0f,
 			GetAttenuation(Data->MinDistance, Data->MaxDistance), nullptr, true);
 	}
-	return UGameplayStatics::SpawnSound2D(World, Wave, FinalVolume, Pitch, 0.0f, nullptr, false, true);
+	UAudioComponent* Component = UGameplayStatics::CreateSound2D(World, Wave, FinalVolume, Pitch, 0.0f, nullptr, false, true);
+	if (Component)
+	{
+		Component->bIsUISound = bUi; // set before Play: it's read when the sound starts
+		Component->Play();
+	}
+	return Component;
 }
 
 void UNoolithSoundSubsystem::LoadLevelSounds(const FString& LevelDir)

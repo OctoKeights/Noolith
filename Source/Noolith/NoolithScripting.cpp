@@ -124,45 +124,56 @@ bool UNoolithScriptSubsystem::GetPlayer(FVector& Position, FVector& Direction) c
 	return true;
 }
 
-void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
+FNoolithScriptEngine* UNoolithScriptSubsystem::Acquire(bool bNewGame)
 {
 	using namespace NoolithScriptingDetail;
-	Stop();
 	if (CVarScripts.GetValueOnGameThread() == 0)
 	{
-		return;
+		return nullptr;
 	}
 	// One game world at a time (a second PIE client doesn't take the scripts from the first).
 	if (GameOwner.IsValid() && GameOwner.Get() != this && GameOwner->GetEngine())
 	{
 		UE_LOG(LogNoolithScript, Warning, TEXT("The game's scripts already run in %s; %s goes without them."),
 			*GetNameSafe(GameOwner->GetWorld()), *GetNameSafe(GetWorld()));
-		return;
+		return nullptr;
 	}
 	UWorld* World = GetWorld();
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
 	if (!Assets)
 	{
-		return;
+		return nullptr;
 	}
 	const FString DataDir = Assets->GetGameDataDir();
 	if (!IFileManager::Get().DirectoryExists(*FPaths::Combine(DataDir, TEXT("scripts"))))
 	{
-		return; // a game converted without its scripts
+		return nullptr; // a game converted without its scripts
 	}
 
 	// Every level built starts the scripts from the beginning, as X-Ray does when it loads a level.
-	if (Engine && Engine->GetDataDir() == DataDir && Engine->HasStartedGame())
+	if (bNewGame && Engine && Engine->GetDataDir() == DataDir && Engine->HasStartedGame())
 	{
 		NoolithResetScripts();
 	}
 	FNoolithScriptEngine* Scripts = NoolithGetScripts(DataDir);
 	if (!Scripts || !Scripts->IsStarted())
 	{
-		return;
+		return nullptr;
 	}
 	EngineGeneration = Generation;
 	GameOwner = this;
+	return Scripts;
+}
+
+void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
+{
+	using namespace NoolithScriptingDetail;
+	Stop();
+	FNoolithScriptEngine* Scripts = Acquire(true);
+	if (!Scripts)
+	{
+		return;
+	}
 	Level = LevelName;
 
 	const TWeakObjectPtr<UWorld> WeakWorld(World);
