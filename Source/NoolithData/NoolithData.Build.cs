@@ -9,10 +9,12 @@ public class NoolithData : ModuleRules
 	public NoolithData(ReadOnlyTargetRules Target) : base(Target)
 	{
 		// Plain C++17/20 code with no Unreal headers: no PCH, no unity (each source has its own
-		// anonymous-namespace helpers), exceptions on (the library reports errors with exceptions).
+		// anonymous-namespace helpers), exceptions on (the library reports errors with exceptions)
+		// and RTTI on (the UI tells inventory cells and windows apart with dynamic_cast).
 		PCHUsage = PCHUsageMode.NoPCHs;
 		bUseUnity = false;
 		bEnableExceptions = true;
+		bUseRTTI = true;
 
 		PublicDependencyModuleNames.Add("Core");
 
