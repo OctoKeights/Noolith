@@ -140,7 +140,7 @@ with the test models (its meshes built at runtime, as in a packaged build). Step
 afterwards it just starts Play.
 
 Options: `noolith.Test [game] [level] [nanite=0|1] [textures=0|1] [reconvert] [reimport] [noplay] [shot[=seconds]] [cmd=<command>] [endplay[=seconds]] [quit]`, e.g. `noolith.Test cop_original zaton nanite=1`
-to import the level with Nanite and use it. Default: `cop_original zaton nanite=0`. `shot` saves a screenshot of the loaded level (HUD included) to `Saved/Screenshots` and logs `noolith.ScriptReport`, for checking a build without watching it; `cmd=<command>` runs a console command first (`+` for a space, and `cmd=4:noolith.MainMenu+on` runs it 4 seconds later). `endplay` ends Play that many seconds after the level has loaded and `quit` then closes the editor, so `UnrealEditor Noolith.uproject -ExecCmds="noolith.Test cop_original zaton shot=10 endplay=15 quit"` checks a build unattended.
+to import the level with Nanite and use it. Default: `cop_original zaton nanite=0`. `shot` saves a screenshot of the loaded level (HUD included) to `Saved/Screenshots` and logs `noolith.ScriptReport`, for checking a build without watching it; `cmd=<command>` runs a console command first (`+` for a space, and `cmd=4:noolith.MainMenu+on` runs it 4 seconds later; `noolith.Key <key>` presses a game or dialog key, `noolith.Shot 0 <name>` saves another screenshot). `endplay` ends Play that many seconds after the level has loaded and `quit` then closes the editor, so `UnrealEditor Noolith.uproject -ExecCmds="noolith.Test cop_original zaton shot=10 endplay=15 quit"` checks a build unattended.
 
 ### Day/night cycle and weather
 

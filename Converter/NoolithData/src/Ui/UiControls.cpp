@@ -30,7 +30,7 @@ void ScrollBar::InitScrollBar(const Vec2& pos, float length, bool inHorizontal, 
     decButton = new Button3t("scroll_dec");
     incButton = new Button3t("scroll_inc");
     box = new Static("scroll_box");
-    back = new Static("scroll_back");
+    back = new FrameLine("scroll_back");
     for (Window* w : {static_cast<Window*>(back), static_cast<Window*>(decButton), static_cast<Window*>(incButton), static_cast<Window*>(box)})
     {
         w->SetAutoDelete(true);
@@ -46,7 +46,7 @@ void ScrollBar::InitScrollBar(const Vec2& pos, float length, bool inHorizontal, 
             thickness = 15.0f;
         XmlInit::Init3tButton(xml, p + (horizontal ? ":left_arrow" : ":up_arrow"), 0, decButton);
         XmlInit::Init3tButton(xml, p + (horizontal ? ":right_arrow" : ":down_arrow"), 0, incButton);
-        XmlInit::InitStatic(xml, p + (horizontal ? ":back" : ":back_v"), 0, back, false);
+        XmlInit::InitFrameLine(xml, p + (horizontal ? ":back" : ":back_v"), 0, back);
         XmlInit::InitStatic(xml, p + (horizontal ? ":box" : ":box_v"), 0, box, false);
     }
     else
@@ -56,7 +56,8 @@ void ScrollBar::InitScrollBar(const Vec2& pos, float length, bool inHorizontal, 
         back->InitTexture("ui_scroll_back");
         box->InitTexture("ui_scroll_box");
     }
-    back->SetStretchTexture(true);
+    back->SetVertical(!horizontal);
+    back->SetStretch(true);
     box->SetStretchTexture(true);
     if (horizontal)
         SetWndSize(Vec2(length, thickness));
@@ -168,7 +169,7 @@ void ScrollBar::Update()
 
 void ScrollBar::Draw()
 {
-    if (back && back->GetStaticItem().HasTexture())
+    if (back)
         back->Draw();
     if (decButton)
         decButton->Draw();
