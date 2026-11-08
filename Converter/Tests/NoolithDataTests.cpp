@@ -21,6 +21,7 @@
 #include "NoolithData/Ini.h"
 #include "NoolithData/Weather.h"
 #include "NoolithData/Game/Actor.h"
+#include "NoolithData/Game/PlayerHud.h"
 
 #include <chrono>
 #include <filesystem>
@@ -694,6 +695,81 @@ void TestActor()
         "actor: saved and read back");
 }
 
+void TestPlayerHud()
+{
+    using namespace noolith::game;
+    const std::string ltx =
+        "[actor_hud]\nvisual = dynamics\\weapons\\wpn_hand\\wpn_hand_01\nancor_0 = lead_gun ;r_hand\nancor_1 = l_hand\n"
+        "[wpn_ak74]\nclass = WP_AK74\nhud = wpn_ak74_hud\nslot = 2\ninv_grid_x = 0\n"
+        "[wpn_ak74_hud]\nattach_place_idx = 0\nitem_visual = dynamics\\weapons\\wpn_ak74\\wpn_ak74_hud.ogf\n"
+        "hands_position = -0.12,-0.18,0.13\nhands_orientation = -2.6,0,-2.55\nhands_position_16x9 = -0.1195,-0.199,0.091\nhands_orientation_16x9 = -0.75,1.7,-4.2\n"
+        "item_position = 0.004,0.0085,-0.0059\nitem_orientation = -15.5,-3.3,367.2\nfire_point = 0,0.042,0.684\nfire_bone = wpn_body\n"
+        "anm_show = ak74_draw\nanm_hide = ak74_holster\nanm_idle = ak74_idle\nanm_idle_sprint = ak74_idle_sprint\nanm_idle_moving = ak74_idle_moving\n"
+        "anm_shots = ak74_shoot\nanm_reload = ak74_reload ;a comment\n"
+        "[wpn_knife]\nclass = WP_KNIFE\nhud = wpn_knife_hud\nslot = 0\ninv_grid_x = 0\n"
+        "[wpn_knife_hud]\nvisual = dynamics\\weapons\\wpn_knife\\wpn_knife_hud.ogf\nposition = 0,0,0\norientation = 0,0,0\n"
+        "[medkit]\nclass = S_FOOD\ninv_grid_x = 0\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    ItemCatalogue catalogue(&ini);
+    PlayerHud hud(&ini);
+    Check(hud.HandsVisual() == "dynamics\\weapons\\wpn_hand\\wpn_hand_01" && hud.Anchors().size() == 2 && hud.Anchors()[0] == "lead_gun", "player hud: the hands and their anchors");
+    const HudItemDesc* ak = hud.DescribeItem("wpn_ak74");
+    Check(ak && ak->visual == "dynamics\\weapons\\wpn_ak74\\wpn_ak74_hud" && !ak->monolithic && ak->attachPlace == 0, "player hud: the rifle's hud section and model");
+    Check(ak && ak->measures[0].handsPosition[0] == -0.12f && ak->measures[1].handsOrientation[1] == 1.7f && ak->measures[1].itemOrientation[2] == 367.2f, "player hud: measures for both screen shapes");
+    Check(ak && ak->fireBone == "wpn_body" && ak->firePoint[2] == 0.684f, "player hud: the fire point");
+    Check(ak && ak->Anim("anm_reload") && *ak->Anim("anm_reload") == "ak74_reload" && !ak->Anim("anm_bore"), "player hud: motions by purpose, comments dropped");
+    const HudItemDesc* knife = hud.DescribeItem("wpn_knife");
+    Check(knife && knife->monolithic && knife->Anim("anm_show") && *knife->Anim("anm_show") == "draw", "player hud: a model with the hands inside, Shadow of Chernobyl's motion names");
+    Check(!hud.DescribeItem("medkit") && !hud.Describe("nothing"), "player hud: items without a hud");
+
+    // Drawing, idling with the walk, reloading, switching, holstering.
+    Check(hud.GetState() == PlayerHud::State::Hidden && !hud.Visible() && hud.Motion().empty(), "player hud: starts hidden");
+    int serial = hud.MotionSerial();
+    hud.SetItem(catalogue.Get("wpn_ak74"));
+    Check(hud.GetState() == PlayerHud::State::Showing && hud.Motion() == "ak74_draw" && hud.MotionSerial() != serial && hud.Current() == ak, "player hud: taking the rifle draws it");
+    serial = hud.MotionSerial();
+    hud.Update(5.0f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Showing && hud.MotionSerial() == serial, "player hud: the draw waits until the front end plays it");
+    hud.SetMotionLength(1.0f);
+    hud.Update(0.5f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Showing, "player hud: half way through the draw");
+    hud.Update(0.6f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Idle && hud.Motion() == "ak74_idle" && hud.MotionLoops(), "player hud: then idle");
+    hud.Update(0.1f, true, false);
+    Check(hud.Motion() == "ak74_idle_moving", "player hud: walking idle");
+    hud.Update(0.1f, true, true);
+    Check(hud.Motion() == "ak74_idle_sprint", "player hud: sprinting idle");
+    serial = hud.MotionSerial();
+    hud.Update(10.0f, true, true);
+    Check(hud.MotionSerial() == serial, "player hud: an idle loops without a clock");
+    hud.Reload();
+    Check(hud.GetState() == PlayerHud::State::Reloading && hud.Motion() == "ak74_reload", "player hud: reloading");
+    hud.SetMotionLength(2.0f);
+    hud.Update(2.5f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Idle && hud.Motion() == "ak74_idle", "player hud: idle after the reload");
+    hud.Shoot();
+    Check(hud.GetState() == PlayerHud::State::Shooting && hud.Motion() == "ak74_shoot", "player hud: a shot");
+    hud.SetMotionLength(0.1f);
+    hud.SetItem(catalogue.Get("wpn_knife"));
+    Check(hud.GetState() == PlayerHud::State::Shooting, "player hud: the switch waits for the shot");
+    hud.Update(0.2f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Hiding && hud.Motion() == "ak74_holster", "player hud: then the rifle holsters");
+    hud.SetMotionLength(1.0f);
+    hud.Update(1.1f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Showing && hud.Current() == knife && hud.Motion() == "draw", "player hud: and the knife comes out");
+    hud.SetMotionLength(0.5f);
+    hud.Update(0.6f, false, false);
+    hud.SetItem(nullptr);
+    Check(hud.GetState() == PlayerHud::State::Hiding && hud.Motion() == "holster", "player hud: empty hands holster the knife");
+    hud.SetMotionLength(0.5f);
+    hud.Update(0.6f, false, false);
+    Check(hud.GetState() == PlayerHud::State::Hidden && !hud.Current() && hud.Motion().empty(), "player hud: hidden again");
+    hud.SetItem(catalogue.Get("medkit"));
+    Check(hud.GetState() == PlayerHud::State::Hidden, "player hud: an item without a hud shows nothing");
+    const std::vector<std::string> variants = PlayerHud::MotionVariants("ak74_shoot");
+    Check(variants.size() == 9 && variants[0] == "ak74_shoot" && variants[1] == "ak74_shoot0" && variants[8] == "ak74_shoot7", "player hud: a motion's numbered variants");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -712,6 +788,7 @@ int main()
     TestSunDirection();
     TestWeatherConfigs();
     TestActor();
+    TestPlayerHud();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");
