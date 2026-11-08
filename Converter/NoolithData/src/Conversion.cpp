@@ -150,7 +150,7 @@ constexpr StepInfo kSteps[] = {
     {StepPhysics, "physics", "0.4.0"},
     {StepLevels, "levels", "0.4.1"}, // 0.4.1: blend modes from the table of the games' shaders
     {StepText, "text", "0.4.0"},
-    {StepCopy, "copy", "0.4.0"},
+    {StepCopy, "copy", "0.4.2"}, // 0.4.2: the UI fonts' character tables (textures\ui\*.ini)
 };
 
 constexpr int kManifestVersion = 2;
@@ -557,7 +557,7 @@ StepReport CopyRaw(const VirtualFileSystem& vfs, const fs::path& outRoot, const 
 {
     StepReport report;
     const auto files = Matching(vfs,
-        {"sounds\\*", "spawns\\*", "ai\\*", "anims\\*", "*.ogm", "*.mp4", "*.xr", "levels\\*\\level.ai", "levels\\*\\level.game",
+        {"sounds\\*", "spawns\\*", "ai\\*", "anims\\*", "*.ogm", "*.mp4", "*.xr", "textures\\ui\\*.ini", "levels\\*\\level.ai", "levels\\*\\level.game",
             "levels\\*\\level.spawn", "levels\\*\\level.gct", "levels\\*\\level.graph", "levels\\*\\level.ltx",
             "levels\\*\\level.ps_static", "levels\\*\\level.snd_static", "levels\\*\\level.env_mod", "levels\\*\\level.snd_env", "levels\\*\\level.fog_vol",
             "levels\\*\\level.details", "levels\\*\\level.hom", "levels\\*\\level.som", "levels\\*\\level_rs.spawn"},

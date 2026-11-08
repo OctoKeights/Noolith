@@ -385,7 +385,7 @@ void TestManifest()
         return ReadDataStatus(out);
     };
     status = oldManifest("0.4.0", true);
-    Check(status.state == DataState::Outdated && status.outdatedSteps == (StepModels | StepLevels),
+    Check(status.state == DataState::Outdated && status.outdatedSteps == (StepModels | StepLevels | StepCopy),
         "manifest: old 0.4.0 data redoes only the steps whose output changed");
     Check(oldManifest(kConverterVersion, true).state == DataState::Current && oldManifest(kConverterVersion, false).state == DataState::Outdated,
         "manifest: old layout at this version");

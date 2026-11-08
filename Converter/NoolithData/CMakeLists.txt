@@ -26,6 +26,10 @@ add_library(NoolithData STATIC
     include/NoolithData/TextureEnhance.h
     include/NoolithData/VirtualFileSystem.h
     include/NoolithData/Weather.h
+    include/NoolithData/Ui/UiCore.h
+    include/NoolithData/Ui/UiInput.h
+    include/NoolithData/Ui/UiWindow.h
+    include/NoolithData/Ui/UiXml.h
     src/Animation.cpp
     src/Archive.cpp
     src/Console.cpp
@@ -55,6 +59,10 @@ add_library(NoolithData STATIC
     src/TrivialEncryptor.cpp
     src/VirtualFileSystem.cpp
     src/Weather.cpp
+    src/Ui/UiCore.cpp
+    src/Ui/UiInput.cpp
+    src/Ui/UiWindow.cpp
+    src/Ui/UiXml.cpp
 )
 
 target_include_directories(NoolithData PUBLIC include)
