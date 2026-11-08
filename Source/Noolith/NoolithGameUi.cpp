@@ -672,6 +672,27 @@ void UNoolithGameUiSubsystem::LogQuads() const
 	}
 }
 
+void UNoolithGameUiSubsystem::PressKey(const FString& Name)
+{
+	const FString Upper = Name.ToUpper();
+	const int32 Dik = FNoolithScriptEngine::DikFromKeyName(Upper);
+	FNoolithScriptEngine* Engine = Scripts(false);
+	if (Dik == 0 || !Engine)
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("UI: no key named %s, or no scripts"), *Name);
+		return;
+	}
+	if (Engine->IsMainMenuActive() || Engine->IsGameDialogOpen())
+	{
+		Key(Dik, true);
+		Key(Dik, false);
+	}
+	else if (!Engine->GameUiKey(Dik, true) && Upper == TEXT("ESCAPE"))
+	{
+		Engine->ExecuteConsole(TEXT("main_menu on"));
+	}
+}
+
 bool UNoolithGameUiSubsystem::IsMenuActive() const
 {
 	const UNoolithScriptSubsystem* ScriptSubsystem = UNoolithScriptSubsystem::Get(GetWorld());
@@ -1230,6 +1251,18 @@ void UNoolithGameUiSubsystem::TextInput(const FString& Text)
 		Engine->UiTextInput(Text);
 	}
 }
+
+static FAutoConsoleCommandWithWorldAndArgs GNoolithKey(
+	TEXT("noolith.Key"),
+	TEXT("noolith.Key <key> - press a key by X-Ray's name (I, P, 1, F1, ESCAPE, RETURN): a game key when no dialog is open, else a key in the dialog or menu."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		UNoolithGameUiSubsystem* Ui = UNoolithGameUiSubsystem::Get(World);
+		if (Ui && Args.Num() > 0)
+		{
+			Ui->PressKey(Args[0]);
+		}
+	}));
 
 static FAutoConsoleCommandWithWorld GNoolithUiQuads(
 	TEXT("noolith.UiQuads"),

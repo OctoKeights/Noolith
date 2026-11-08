@@ -277,9 +277,7 @@ void UNoolithPlayerHudComponent::PlayMotion(noolith::game::PlayerHud& Hud)
 	{
 		Length = FMath::Max(Length, ItemA->MotionLength(Chosen));
 	}
-	if (Length <= 0.0f && !Hud.MotionLoops())
-	{
-		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: no hud motion %s for %s"), *Chosen, Loaded ? *ToF(Loaded->section) : TEXT(""));
-	}
+	UE_LOG(LogNoolith, Log, TEXT("Noolith: hud motion %s of %s: %.2f s%s"), *Chosen, Loaded ? *ToF(Loaded->section) : TEXT(""), Length,
+		Length <= 0.0f ? TEXT(" (not in the models' animation sets)") : TEXT(""));
 	Hud.SetMotionLength(Length);
 }
