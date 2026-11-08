@@ -8,6 +8,7 @@
 #include "Compiler.h"
 
 #include "ALife.h"
+#include "NoolithData/AiGraph.h"
 #include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ObjectFactory.h"
@@ -119,9 +120,35 @@ ServerDynamicObject* ALifeSimulator::Create(const std::string& section, uint16_t
     return object;
 }
 
+void ALifeSimulator::PlaceOnGraphs(ServerALifeObject* object) const
+{
+    if (!object || object->gameVertexId != ai::kInvalidGameVertex || engine.LevelName().empty())
+        return;
+    ai::AiGraphs& graphs = engine.Graphs();
+    const float position[3] = {object->position.x, object->position.y, object->position.z};
+    if (const ai::LevelGraph* level = graphs.Level(engine.LevelName()))
+        object->levelVertexId = level->VertexNear(position);
+    object->gameVertexId = graphs.GameVertexAt(engine.LevelName(), position);
+}
+
+const char* ALifeSimulator::LevelName(int levelId) const
+{
+    const ai::GameGraph* graph = engine.Graphs().Game();
+    const ai::GameGraph::Level* level = graph && levelId >= 0 && levelId < 256 ? graph->LevelById(static_cast<uint8_t>(levelId)) : nullptr;
+    return level ? level->name.c_str() : "";
+}
+
+int ALifeSimulator::LevelId(const char* name) const
+{
+    const ai::GameGraph* graph = engine.Graphs().Game();
+    const ai::GameGraph::Level* level = graph && name ? graph->FindLevel(name) : nullptr;
+    return level ? level->id : 0xFF;
+}
+
 bool ALifeSimulator::Register(ServerDynamicObject* object)
 {
     // CALifeSimulatorBase::register_object, then the object's on_spawn as a new game's spawn does it.
+    PlaceOnGraphs(object);
     try
     {
         object->on_before_register();
@@ -244,7 +271,9 @@ void ExportALife(Engine& engine)
             .def("dont_has_info", &DontHasInfo)
             .def("switch_distance", (float (ALifeSimulator::*)() const)(&ALifeSimulator::SwitchDistance))
             .def("switch_distance", (void (ALifeSimulator::*)(float))(&ALifeSimulator::SwitchDistance))
-            .def("set_switch_distance", (void (ALifeSimulator::*)(float))(&ALifeSimulator::SwitchDistance)),
+            .def("set_switch_distance", (void (ALifeSimulator::*)(float))(&ALifeSimulator::SwitchDistance))
+            .def("level_name", &ALifeSimulator::LevelName)
+            .def("level_id", &ALifeSimulator::LevelId),
 
         def("alife", &GetALife)
     ];

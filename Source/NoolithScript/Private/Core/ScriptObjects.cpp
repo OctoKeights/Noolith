@@ -6,6 +6,7 @@
 #include "Compiler.h"
 
 #include "ALife.h"
+#include "NoolithData/AiGraph.h"
 #include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ScriptCore.h"
@@ -33,6 +34,9 @@ public:
     bool alive() const { return true; }
     Fvector position() const { return Fvector().set(desc.position[0], desc.position[1], desc.position[2]); }
     Fvector direction() const { return Fvector().set(desc.direction[0], desc.direction[1], desc.direction[2]); }
+    // The AI graphs' vertices under the object (from its position on the current level).
+    uint32_t level_vertex_id() const;
+    uint16_t game_vertex_id() const;
 
     // bind_object (adopt): the binder made by the section's script_binding.
     void bind_object(BinderObject* binder);
@@ -88,6 +92,17 @@ public:
 };
 
 GameObject::~GameObject() { ClearBinder(); }
+
+uint32_t GameObject::level_vertex_id() const
+{
+    const ai::LevelGraph* graph = engine.LevelName().empty() ? nullptr : engine.Graphs().Level(engine.LevelName());
+    return graph ? graph->VertexNear(desc.position) : ai::kInvalidVertex;
+}
+
+uint16_t GameObject::game_vertex_id() const
+{
+    return engine.LevelName().empty() ? ai::kInvalidGameVertex : engine.Graphs().GameVertexAt(engine.LevelName(), desc.position);
+}
 
 void GameObjectDeleter::operator()(GameObject* object) const { delete object; }
 
@@ -174,6 +189,8 @@ void ExportObjects(Engine& engine)
             .def("alive", &GameObject::alive)
             .def("position", &GameObject::position)
             .def("direction", &GameObject::direction)
+            .def("level_vertex_id", &GameObject::level_vertex_id)
+            .def("game_vertex_id", &GameObject::game_vertex_id)
             .def("bind_object", &GameObject::bind_object, adopt<2>())
             .def("give_info_portion", &GiveInfo)
             .def("disable_info_portion", &DisableInfo)
@@ -205,6 +222,7 @@ void ExportObjects(Engine& engine)
             .property("cam_top", &RenderDevice::cam_top)
             .property("cam_right", &RenderDevice::cam_right)
             .def("is_paused", &RenderDevice::is_paused)
+            .def("pause", +[](RenderDevice*, bool) {}) // the game pauses itself around the menu
             .def("time_global", &RenderDevice::time_global),
 
         def("device", +[](lua_State* state) -> RenderDevice* {

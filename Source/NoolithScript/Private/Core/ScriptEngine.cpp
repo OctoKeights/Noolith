@@ -3,6 +3,7 @@
 #include "ScriptCore.h"
 
 #include "ALife.h"
+#include "NoolithData/AiGraph.h"
 #include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ObjectFactory.h"
@@ -120,6 +121,17 @@ Engine::Engine(Host& inHost, const std::string& inDataDir) : host(inHost), dataD
     }
     factory = std::make_unique<ObjectFactory>(*this);
 
+    // The console's variables: the player's saved ones over the defaults; changes go to the host.
+    std::string userConfig;
+    if (host.ReadUserConfig(userConfig))
+        console.LoadText(userConfig);
+    gameDifficulty = std::max(0, console.GetTokenId("g_game_difficulty"));
+    console.onChanged = [this](const std::string& name) {
+        if (name == "g_game_difficulty")
+            gameDifficulty = std::max(0, console.GetTokenId(name));
+        host.ConsoleVariableChanged(name, console.GetString(name));
+    };
+
     L = luaL_newstate();
     if (!L)
     {
@@ -146,6 +158,8 @@ Engine::Engine(Host& inHost, const std::string& inDataDir) : host(inHost), dataD
         ExportGame(*this);
         ExportObjects(*this);
         ExportALife(*this);
+        ExportUi(*this);
+        ExportAi(*this);
     }
     catch (const std::exception& e)
     {
@@ -160,6 +174,10 @@ Engine::Engine(Host& inHost, const std::string& inDataDir) : host(inHost), dataD
 Engine::~Engine()
 {
     DestroyAllObjects();
+    if (mainMenu)
+        ActivateMainMenu(false);
+    startDialogObject.reset();
+    mainMenu.reset();
     alife.reset();   // holds Lua objects
     factory.reset(); // holds Lua objects
     if (L)
@@ -197,6 +215,17 @@ void Engine::ReportMissing(const std::string& name)
         missing.push_back(name);
         host.Log(LogLevel::Detail, "Script engine function not ported yet: " + name);
     }
+}
+
+ai::AiGraphs& Engine::Graphs()
+{
+    if (!graphs)
+    {
+        graphs = host.Graphs();
+        if (!graphs)
+            graphs = std::make_shared<ai::AiGraphs>(dataDir);
+    }
+    return *graphs;
 }
 
 Ini* Engine::SystemIni()

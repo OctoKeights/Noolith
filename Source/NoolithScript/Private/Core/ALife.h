@@ -85,6 +85,12 @@ public:
     ServerDynamicObject* Create(const std::string& section, uint16_t id, const std::string& nameReplace);
     // register_object: on_before_register, on_register; then on_spawn. False if the script failed.
     bool Register(ServerDynamicObject* object);
+    // The object's level and game vertices from its position on the current level (when it has none yet).
+    void PlaceOnGraphs(ServerALifeObject* object) const;
+
+    // CGameGraph's levels: a level's name by its id ("" if none), and the id of a name (0xFF if none).
+    const char* LevelName(int levelId) const;
+    int LevelId(const char* name) const;
 
     ServerDynamicObject* Actor() const { return Object(0); }
     ServerDynamicObject* Object(uint16_t id) const;
