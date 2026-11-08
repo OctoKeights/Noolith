@@ -25,6 +25,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Texture.h
     include/NoolithData/TextureConversion.h
     include/NoolithData/TextureEnhance.h
+    include/NoolithData/Video.h
     include/NoolithData/VirtualFileSystem.h
     include/NoolithData/Weather.h
     include/NoolithData/Ui/UiControls.h
@@ -67,6 +68,7 @@ add_library(NoolithData STATIC
     third_party/bc7enc_rdo/bc7enc.cpp
     third_party/bc7enc_rdo/rgbcx.cpp
     src/TrivialEncryptor.cpp
+    src/Video.cpp
     src/VirtualFileSystem.cpp
     src/Weather.cpp
     src/Ui/UiActorMenu.cpp
@@ -93,4 +95,24 @@ target_link_libraries(NoolithData PUBLIC Threads::Threads)
 
 if(WIN32)
     target_link_libraries(NoolithData PRIVATE advapi32)
+endif()
+
+# Videos (.ogm): libtheora's decoder and libogg, with the headers kept in Source/ThirdParty/Theora.
+# On Windows the prebuilt static libraries there; elsewhere the system's, when installed.
+set(NOOLITH_THEORA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../../Source/ThirdParty/Theora)
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(NOOLITH_THEORA_LIBS ${NOOLITH_THEORA_DIR}/lib/Win64/libtheora_static.lib ${NOOLITH_THEORA_DIR}/lib/Win64/libogg_static.lib)
+else()
+    find_library(NOOLITH_THEORADEC NAMES theoradec libtheoradec.so.1)
+    find_library(NOOLITH_OGG NAMES ogg libogg.so.0)
+    if(NOOLITH_THEORADEC AND NOOLITH_OGG)
+        set(NOOLITH_THEORA_LIBS ${NOOLITH_THEORADEC} ${NOOLITH_OGG})
+    endif()
+endif()
+if(NOOLITH_THEORA_LIBS)
+    target_include_directories(NoolithData PRIVATE ${NOOLITH_THEORA_DIR}/include)
+    target_compile_definitions(NoolithData PRIVATE NOOLITH_WITH_THEORA=1)
+    target_link_libraries(NoolithData PUBLIC ${NOOLITH_THEORA_LIBS})
+else()
+    message(STATUS "NoolithData: no libtheoradec/libogg found; videos won't play")
 endif()

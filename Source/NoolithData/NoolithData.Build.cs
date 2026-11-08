@@ -22,6 +22,14 @@ public class NoolithData : ModuleRules
 		if (Target.Platform == UnrealTargetPlatform.Win64)
 		{
 			PublicSystemLibraries.Add("advapi32.lib");
+
+			// Videos (.ogm): libtheora's decoder and libogg (Source/ThirdParty/Theora), static
+			// libraries built with the dynamic C runtime, as Unreal is.
+			string Theora = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", "ThirdParty", "Theora"));
+			PrivateIncludePaths.Add(Path.Combine(Theora, "include"));
+			PublicAdditionalLibraries.Add(Path.Combine(Theora, "lib", "Win64", "libtheora_static.lib"));
+			PublicAdditionalLibraries.Add(Path.Combine(Theora, "lib", "Win64", "libogg_static.lib"));
+			PrivateDefinitions.Add("NOOLITH_WITH_THEORA=1");
 		}
 	}
 }

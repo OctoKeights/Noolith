@@ -23,6 +23,7 @@
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/PlayerHud.h"
 #include "NoolithData/SavedGame.h"
+#include "NoolithData/Video.h"
 
 #include <chrono>
 #include <filesystem>
@@ -835,6 +836,16 @@ void TestUi()
     fs::remove_all(root, ec);
 }
 
+void TestVideo()
+{
+    // No game data here: what a file that isn't a video does (with or without Theora).
+    TheoraVideo video;
+    std::string error;
+    const std::vector<std::uint8_t> junk(4096, 0x5a);
+    Check(!video.Open(junk, &error) && !error.empty(), "video: not an Ogg file");
+    Check(!video.Update(1000) && video.Width() == 0 && video.DurationMs() == 0, "video: nothing open");
+}
+
 void TestActor()
 {
     using namespace noolith::game;
@@ -1005,6 +1016,7 @@ int main()
     TestWeatherConfigs();
     TestUi();
     TestSavedGames();
+    TestVideo();
     TestActor();
     TestPlayerHud();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
