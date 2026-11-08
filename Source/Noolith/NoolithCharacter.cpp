@@ -2,7 +2,9 @@
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithConversion.h"
+#include "NoolithGameUi.h"
 #include "NoolithLevelActor.h"
+#include "NoolithPlayerHud.h"
 #include "NoolithProgress.h"
 #include "NoolithSound.h"
 #include "NoolithSurfaces.h"
@@ -127,6 +129,7 @@ ANoolithCharacter::ANoolithCharacter()
 	Camera->SetupAttachment(GetCapsuleComponent());
 	Camera->SetRelativeLocation(FVector(0.0f, 0.0f, EyeHeight));
 	Camera->bUsePawnControlRotation = true;
+	HandsView = CreateDefaultSubobject<UNoolithPlayerHudComponent>(TEXT("HandsView"));
 
 	Torch = CreateDefaultSubobject<USpotLightComponent>(TEXT("Torch"));
 	Torch->SetupAttachment(GetCapsuleComponent());
@@ -160,6 +163,10 @@ void ANoolithCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 	ApplyMovementMode(); // out of the world until a level is placed under us
+	if (HandsView)
+	{
+		HandsView->Setup(Camera);
+	}
 }
 
 void ANoolithCharacter::Restart()
@@ -184,7 +191,8 @@ void ANoolithCharacter::UpdateWaiting(float DeltaSeconds)
 	}
 	// Nothing is loading (no level asked for, or it failed): let the player go after a while.
 	// (Converting a game, or preparing a level's meshes, comes before the level is built.)
-	bool bLoading = NoolithIsConverting() || FNoolithProgress::IsAnyRunning();
+	const UNoolithGameUiSubsystem* GameUi = UNoolithGameUiSubsystem::Get(GetWorld());
+	bool bLoading = NoolithIsConverting() || FNoolithProgress::IsAnyRunning() || (GameUi && GameUi->IsMenuActive());
 	for (TActorIterator<ANoolithLevelActor> It(GetWorld()); It && !bLoading; ++It)
 	{
 		bLoading = It->IsBuilding();
@@ -205,7 +213,7 @@ void ANoolithCharacter::Tick(float DeltaSeconds)
 	Camera->SetFieldOfView(FMath::Clamp(CVarNoolithFOV.GetValueOnGameThread(), 30.0f, 140.0f));
 	const float Speed = FMath::Max(0.1f, CVarNoolithWalkSpeed.GetValueOnGameThread());
 	UCharacterMovementComponent* Move = GetCharacterMovement();
-	Move->MaxWalkSpeed = (bSprinting ? SprintSpeed : WalkSpeed) * Speed;
+	Move->MaxWalkSpeed = bCantWalk ? 0.0f : ((bSprinting && !bCantSprint) ? SprintSpeed : WalkSpeed) * Speed;
 	Move->MaxFlySpeed = (bSprinting ? FlySprintSpeed : FlySpeed) * Speed;
 	UpdateWading(DeltaSeconds);
 	UpdateFootsteps(DeltaSeconds);
@@ -393,10 +401,24 @@ void ANoolithCharacter::LookUp(float Value)
 
 void ANoolithCharacter::StartJump()
 {
-	if (!bFlying)
+	if (!bFlying && !bCantWalk)
 	{
 		Jump(); // when flying, Space is "up" (MoveUp)
+		bJumped = CanJump();
 	}
+}
+
+bool ANoolithCharacter::TakeJumped()
+{
+	const bool bWas = bJumped;
+	bJumped = false;
+	return bWas;
+}
+
+void ANoolithCharacter::SetMovementLimits(bool bInCantWalk, bool bInCantSprint)
+{
+	bCantWalk = bInCantWalk;
+	bCantSprint = bInCantSprint;
 }
 
 void ANoolithCharacter::StopJump()

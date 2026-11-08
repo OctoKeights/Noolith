@@ -163,9 +163,29 @@ namespace
 				if (Entry.Key != CurrentGame)
 				{
 					CurrentGame = Entry.Key;
+					const FString GameName = CurrentGame;
 					PlayPage->AddSlot().Padding(FMargin(0.0f, 14.0f, 0.0f, 4.0f))
 					[
-						SNew(STextBlock).Font(MenuFont(14, "Bold")).Text(FText::FromString(CurrentGame))
+						SNew(SHorizontalBox)
+						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.0f, 0.0f, 12.0f, 0.0f))
+						[
+							SNew(STextBlock).Font(MenuFont(14, "Bold")).Text(FText::FromString(CurrentGame))
+						]
+						+ SHorizontalBox::Slot().AutoWidth()
+						[
+							// The game's own main menu (its scripts and UI): New game, Options, ...
+							SNew(SButton)
+							.ContentPadding(FMargin(10.0f, 4.0f))
+							.OnClicked_Lambda([this, GameName]()
+							{
+								FNoolithSettings::Save();
+								FNoolithLevelMenu::OpenGame(Owner.Get(), GameName);
+								return FReply::Handled();
+							})
+							[
+								SNew(STextBlock).Font(MenuFont(12)).ColorAndOpacity(MenuAccent).Text(FText::FromString(TEXT("Main menu")))
+							]
+						]
 					];
 					PlayPage->AddSlot()[SAssignNew(Row, SWrapBox).UseAllottedSize(true)];
 				}

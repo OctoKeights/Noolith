@@ -10,3 +10,6 @@
 # No game-derived assets are ever committed; see .gitignore.
 *.uasset binary
 *.umap   binary
+
+# Prebuilt libraries (Source/ThirdParty).
+*.lib binary

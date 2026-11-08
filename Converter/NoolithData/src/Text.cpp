@@ -65,6 +65,61 @@ std::string Cp1251ToUtf8(const std::string& text)
     return out;
 }
 
+std::string Utf8ToCp1251(const std::string& text)
+{
+    std::string out;
+    out.reserve(text.size());
+    std::size_t i = 0;
+    while (i < text.size())
+    {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        char32_t cp;
+        std::size_t n;
+        if (c < 0x80)
+        {
+            cp = c;
+            n = 1;
+        }
+        else if ((c >> 5) == 0x6 && i + 1 < text.size())
+        {
+            cp = ((c & 0x1F) << 6) | (static_cast<unsigned char>(text[i + 1]) & 0x3F);
+            n = 2;
+        }
+        else if ((c >> 4) == 0xE && i + 2 < text.size())
+        {
+            cp = ((c & 0x0F) << 12) | ((static_cast<unsigned char>(text[i + 1]) & 0x3F) << 6) | (static_cast<unsigned char>(text[i + 2]) & 0x3F);
+            n = 3;
+        }
+        else if ((c >> 3) == 0x1E && i + 3 < text.size())
+        {
+            cp = 0xFFFD;
+            n = 4;
+        }
+        else
+        {
+            cp = 0xFFFD;
+            n = 1;
+        }
+        i += n;
+        if (cp < 0x80)
+            out += static_cast<char>(cp);
+        else if (cp >= 0x0410 && cp <= 0x044F)
+            out += static_cast<char>(0xC0 + (cp - 0x0410));
+        else
+        {
+            char mapped = '?';
+            for (int k = 0; k < 64; ++k)
+                if (kCp1251High[k] == cp)
+                {
+                    mapped = static_cast<char>(0x80 + k);
+                    break;
+                }
+            out += mapped;
+        }
+    }
+    return out;
+}
+
 bool IsValidUtf8(const std::string& text)
 {
     std::size_t i = 0;

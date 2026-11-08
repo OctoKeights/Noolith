@@ -2,6 +2,7 @@
 #include "Noolith.h"
 #include "NoolithCharacter.h"
 #include "NoolithConversion.h"
+#include "NoolithGameUi.h"
 #include "NoolithLevelActor.h"
 #include "NoolithProgress.h"
 
@@ -200,7 +201,8 @@ bool UNoolithLoadingScreenSubsystem::ShouldShow() const
 	// The player is held out of the world from the level map's start until a level is built under
 	// it; the game's conversion, when one is needed first, runs during that time too.
 	const ANoolithCharacter* Player = ANoolithCharacter::GetLocal(GetWorld());
-	return Player && Player->IsWaitingForLevel();
+	const UNoolithGameUiSubsystem* GameUi = UNoolithGameUiSubsystem::Get(GetWorld());
+	return Player && Player->IsWaitingForLevel() && !(GameUi && GameUi->IsMenuActive());
 }
 
 void UNoolithLoadingScreenSubsystem::Show()

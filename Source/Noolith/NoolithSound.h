@@ -74,9 +74,12 @@ public:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 	virtual void Deinitialize() override;
 
-	/** Plays a game sound ("ambient\\night\\..." or "sounds/ambient/..."): at Location if given, else 2D. */
+	/**
+	 * Plays a game sound ("ambient\\night\\..." or "sounds/ambient/..."): at Location if given, else 2D.
+	 * bUi: a menu sound, which keeps playing while the game is paused.
+	 */
 	UAudioComponent* Play(const FString& GamePath, const FVector* Location, float Volume = 1.0f, float Pitch = 1.0f,
-		bool bLoop = false, bool bAmbient = false);
+		bool bLoop = false, bool bAmbient = false, bool bUi = false);
 
 	/** The level's static sounds: from <LevelDir>/level.snd_static. */
 	void LoadLevelSounds(const FString& LevelDir);

@@ -220,6 +220,16 @@ void FNoolithLevelMenu::OpenLevel(const UObject* WorldContext, const FString& Ga
 	UGameplayStatics::OpenLevel(WorldContext, FName(LevelMap), true, FString::Printf(TEXT("NoolithGame=%s?NoolithLevel=%s"), *Game, *Level));
 }
 
+void FNoolithLevelMenu::OpenGame(const UObject* WorldContext, const FString& Game)
+{
+	if (!FPackageName::DoesPackageExist(LevelMap))
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: no level map yet (noolith.CreateTestLevel in the editor)."));
+		return;
+	}
+	UGameplayStatics::OpenLevel(WorldContext, FName(LevelMap), true, FString::Printf(TEXT("NoolithGame=%s?NoolithMenu=1"), *Game));
+}
+
 void FNoolithLevelMenu::Refresh()
 {
 	if (!Owner.IsValid())

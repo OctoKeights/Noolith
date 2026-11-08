@@ -91,6 +91,9 @@ it). Keep this file current: move items to Fixed as they're done, and add new on
 - **Weather maths in Unreal code.** Reading the weathers (all three games' formats), blending the
   hours and the sun's path are in the library (`NoolithData/Weather.h`); the environment subsystem
   only applies the result to Unreal's lights, fog and sky.
+- **A second game graph reader in the game module.** `NoolithPopulation.cpp` parsed the game graph's
+  header by hand for the levels of each vertex; it uses the library's `GameGraph` (`NoolithData/AiGraph.h`),
+  which the script engine and the A-Life use too.
 
 ## Open
 
@@ -101,8 +104,14 @@ it). Keep this file current: move items to Fixed as they're done, and add new on
   UTF-8, so a loose file can't override a Russian-named archived one.
 - Additive and multiplying materials are flagged by the converter but still drawn as plain
   translucent: the material side needs `BLEND_Additive` and `BLEND_Modulate` versions.
-- `update_path` returns the game's file name rather than the converted one; `$game_saves$` points
-  at a folder nothing writes yet.
+- `update_path` returns the game's file name rather than the converted one.
+- Saved games keep the level, the player's place, the clock, the weather and the player's
+  inventory and condition: X-Ray's save packets (the A-Life objects, the scripts' data) aren't
+  written yet. Quick save and quick load (`F5`, `F9`) aren't bound yet.
+- Items thrown out of the inventory go nowhere (they're logged): items in the world come with
+  picking up. Weapons in the slots aren't held or fired; the HUD shows the chosen slot's ammo.
+- The PDA's tasks and the logs' news are empty until the scripts' task and news managers run;
+  the HUD has no minimap yet.
 
 ### Performance
 
@@ -121,4 +130,4 @@ it). Keep this file current: move items to Fixed as they're done, and add new on
   console variable in many places. Both belong in one level loader that owns the current game.
 - Nanite assets can only be made in the editor. Decided: levels are built at runtime by default
   (packaged builds too); Nanite stays an editor option (`noolith.LevelNanite 1`).
-- Tests don't cover the model, level, animation or archive readers.
+- Tests don't cover the model, level, animation or archive readers (the AI graph readers and the player's hands are covered with synthetic data).

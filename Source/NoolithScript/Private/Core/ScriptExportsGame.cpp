@@ -7,9 +7,15 @@
 #include "LuaInclude.h"
 #include "ScriptCore.h"
 
+#include "NoolithData/Paths.h"
+#include "NoolithData/SavedGame.h"
+#include "NoolithData/Ui/UiCore.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <ctime>
+#include <filesystem>
 #include <map>
 
 namespace noolith::script
@@ -134,61 +140,28 @@ void GetTime(const xrTime* self, uint32_t& y, uint32_t& mo, uint32_t& d, uint32_
 class Console
 {
 public:
-    explicit Console(Engine& inEngine) : engine(inEngine)
-    {
-        floats = {{"snd_volume_music", 1.0f}, {"snd_volume_eff", 1.0f}, {"mouse_sens", 0.12f}, {"cam_inert", 0.0f}};
-        bools = {{"hud_crosshair", true}, {"g_always_run", true}, {"hud_weapon", true}};
-    }
-    void execute(const char* command)
-    {
-        const std::string text = command ? command : "";
-        // The variables the scripts set that the port keeps.
-        static const char* const difficulties[] = {"gd_novice", "gd_stalker", "gd_veteran", "gd_master"};
-        if (text.rfind("g_game_difficulty ", 0) == 0)
-        {
-            for (int i = 0; i < 4; ++i)
-                if (text.substr(18) == difficulties[i])
-                    engine.SetGameDifficulty(i);
-            return;
-        }
-        engine.Log(LogLevel::Detail, "console: " + text);
-    }
+    explicit Console(Engine& inEngine) : engine(inEngine) {}
+    void execute(const char* command) { engine.ExecuteConsole(command ? command : ""); }
     void execute_script(const char* file) { execute(file); }
     void execute_deferred(const char* command) { execute(command); }
     void show() {}
     void hide() {}
-    float get_float(const char* name) const
-    {
-        auto it = floats.find(name ? name : "");
-        if (it == floats.end())
-        {
-            engine.ReportMissing(std::string("console variable ") + (name ? name : "?"));
-            return 0.0f;
-        }
-        return it->second;
-    }
-    int get_integer(const char* name) const { return static_cast<int>(get_float(name)); }
-    bool get_bool(const char* name) const
-    {
-        auto it = bools.find(name ? name : "");
-        if (it == bools.end())
-        {
-            engine.ReportMissing(std::string("console variable ") + (name ? name : "?"));
-            return false;
-        }
-        return it->second;
-    }
-    const char* get_string(const char* name) const
-    {
-        engine.ReportMissing(std::string("console variable ") + (name ? name : "?"));
-        return "";
-    }
-    const char* get_token(const char* name) const { return get_string(name); }
+    float get_float(const char* name) const { return Known(name) ? engine.GetConsole().GetFloat(name) : 0.0f; }
+    int get_integer(const char* name) const { return Known(name) ? engine.GetConsole().GetInt(name) : 0; }
+    bool get_bool(const char* name) const { return Known(name) && engine.GetConsole().GetBool(name); }
+    const char* get_string(const char* name) const { return Known(name) ? engine.Keep(engine.GetConsole().GetString(name)) : ""; }
+    const char* get_token(const char* name) const { return Known(name) ? engine.Keep(engine.GetConsole().GetToken(name)) : ""; }
 
 private:
+    bool Known(const char* name) const
+    {
+        if (name && engine.GetConsole().Has(name))
+            return true;
+        engine.ReportMissing(std::string("console variable ") + (name ? name : "?"));
+        return false;
+    }
+
     Engine& engine;
-    std::map<std::string, float> floats;
-    std::map<std::string, bool> bools;
 };
 
 // The file system (CLocatorAPI): the game's path aliases over the converted data folder. The
@@ -199,6 +172,59 @@ struct FsFile
 {
     luabind::string name;
     uint32_t size_real = 0, size_compressed = 0, modif = 0;
+};
+
+// FS_item and the file lists (xrGame/fs_registrator_script.cpp).
+struct FsItem
+{
+    std::string name;
+    uint32_t size = 0, modif = 0;
+    luabind::string NameFull() const { return name.c_str(); }
+    luabind::string NameShort() const { return name.c_str(); }
+    uint32_t Size() const { return size; }
+    luabind::string Modif() const
+    {
+        const std::time_t t = modif;
+        const std::tm* tm = std::localtime(&t);
+        return tm ? std::asctime(tm) : "";
+    }
+    luabind::string ModifDigitOnly() const
+    {
+        const std::time_t t = modif;
+        const std::tm* tm = std::localtime(&t);
+        char buffer[64] = {};
+        if (tm)
+            std::snprintf(buffer, sizeof(buffer), "%02d/%02d/%4d %02d:%02d", tm->tm_mday, tm->tm_mon + 1, tm->tm_year + 1900, tm->tm_hour, tm->tm_min);
+        return buffer;
+    }
+};
+
+struct FsFileListEx
+{
+    std::vector<FsItem> items;
+    uint32_t Size() const { return static_cast<uint32_t>(items.size()); }
+    FsItem GetAt(uint32_t i) const { return i < items.size() ? items[i] : FsItem(); }
+    void Sort(uint32_t mode)
+    {
+        auto by = [this](auto less) { std::stable_sort(items.begin(), items.end(), less); };
+        switch (mode)
+        {
+        case 0: by([](const FsItem& a, const FsItem& b) { return a.name < b.name; }); break;
+        case 1: by([](const FsItem& a, const FsItem& b) { return b.name < a.name; }); break;
+        case 2: by([](const FsItem& a, const FsItem& b) { return a.size < b.size; }); break;
+        case 3: by([](const FsItem& a, const FsItem& b) { return b.size < a.size; }); break;
+        case 4: by([](const FsItem& a, const FsItem& b) { return a.modif < b.modif; }); break;
+        default: by([](const FsItem& a, const FsItem& b) { return b.modif < a.modif; }); break;
+        }
+    }
+};
+
+struct FsFileList
+{
+    std::vector<std::string> names;
+    uint32_t Size() const { return static_cast<uint32_t>(names.size()); }
+    luabind::string GetAt(uint32_t i) const { return i < names.size() ? names[i].c_str() : ""; }
+    void Free() { names.clear(); }
 };
 
 class FileSystem
@@ -227,7 +253,7 @@ public:
         if (a == "$game_anims$")
             return d + "/anims/";
         if (a == "$game_saves$")
-            return d + "/saves/";
+            return SavesRoot();
         if (a == "$game_data$" || a == "$fs_root$" || a == "$app_data_root$")
             return d + "/";
         return std::string();
@@ -272,6 +298,68 @@ public:
     }
     luabind::string update_path(const char* alias, const char* file) const { return Join(Root(alias), file).c_str(); }
 
+    std::string SavesRoot() const
+    {
+        std::string dir = engine.GetHost().SavesDir();
+        if (dir.empty())
+            dir = engine.DataDir() + "/saves";
+        std::replace(dir.begin(), dir.end(), '\\', '/');
+        if (dir.back() != '/')
+            dir += '/';
+        return dir;
+    }
+
+    // file_list_open_ex(alias, flags, mask): the files of a folder (FS_ListFiles; FS_ClampExt drops
+    // the extensions), with their sizes and times, for the load and save dialogs.
+    FsFileListEx file_list_open_ex(const char* alias, uint32_t flags, const char* mask) const
+    {
+        FsFileListEx list;
+        const std::string root = Root(alias);
+        if (root.empty() || !(flags & 1))
+            return list;
+        for (const SavedGameFile& f : ListSavedGames(PathFromUtf8(root), mask ? mask : "*"))
+        {
+            FsItem item;
+            item.name = (flags & 4) ? f.name.substr(0, f.name.find_last_of('.')) : f.name;
+            item.size = static_cast<uint32_t>(f.size);
+            item.modif = static_cast<uint32_t>(f.modified);
+            list.items.push_back(item);
+        }
+        return list;
+    }
+    FsFileList file_list_open(const char* alias, uint32_t flags) const { return file_list_open2(alias, "", flags); }
+    FsFileList file_list_open2(const char* alias, const char* folder, uint32_t flags) const
+    {
+        FsFileList list;
+        std::string root = Root(alias);
+        if (root.empty() || !(flags & 1))
+            return list;
+        if (folder && *folder)
+            root = Join(root, folder) + "/";
+        for (const SavedGameFile& f : ListSavedGames(PathFromUtf8(root), "*"))
+            list.names.push_back((flags & 4) ? f.name.substr(0, f.name.find_last_of('.')) : f.name);
+        return list;
+    }
+    // file_delete(alias, file): only in the saves folder (the converted data stays as converted).
+    void file_delete(const char* alias, const char* file)
+    {
+        if (std::string(alias ? alias : "") != "$game_saves$" || !file || !*file)
+            return;
+        std::error_code ec;
+        std::filesystem::remove(PathFromUtf8(Join(SavesRoot(), file)), ec);
+        files.erase(Join(SavesRoot(), file));
+    }
+    void file_delete_path(const char* path)
+    {
+        std::string p = path ? path : "";
+        std::replace(p.begin(), p.end(), '\\', '/');
+        if (p.rfind(SavesRoot(), 0) != 0)
+            return;
+        std::error_code ec;
+        std::filesystem::remove(PathFromUtf8(p), ec);
+        files.erase(p);
+    }
+
 private:
     // A file found is described once (CLocatorAPI keeps one description per file); one that isn't
     // there is looked for again next time.
@@ -290,6 +378,40 @@ private:
 
     Engine& engine;
     std::map<std::string, FsFile> files; // by path (the converted name)
+};
+
+// A saved game as the load dialog shows it (CSavedGameWrapper).
+class SavedGameWrapper
+{
+public:
+    explicit SavedGameWrapper(const char* name) { Read(name ? name : "", &save); }
+
+    /** The file of a saved game by its name (no extension), read into out; false if it isn't one. */
+    static bool Read(const std::string& name, SavedGame* out)
+    {
+        Engine* engine = Engine::Current();
+        if (!engine || name.empty())
+            return false;
+        std::string dir = engine->DataDir();
+        while (!dir.empty() && (dir.back() == '/' || dir.back() == '\\'))
+            dir.pop_back();
+        const std::string game = PathToUtf8(PathFromUtf8(dir).filename());
+        const std::string file = FileSystem(*engine).SavesRoot() + name + SavedGameExtension(game);
+        SavedGame read;
+        if (!read.Read(PathFromUtf8(file)))
+            return false;
+        if (out)
+            *out = read;
+        return true;
+    }
+
+    xrTime game_time() const { return xrTime(save.gameTime); }
+    int level_id() const { return 0; }
+    luabind::string level_name() const { return save.level.c_str(); }
+    float actor_health() const { return static_cast<float>(save.actorHealth); }
+
+private:
+    SavedGame save;
 };
 
 xrTime GameTime(lua_State* L)
@@ -336,7 +458,13 @@ void ExportGame(Engine& engine)
             .def("dateToString", &xrTime::dateToString)
             .def("timeToString", &xrTime::timeToString),
         def("time", +[](lua_State* state) -> uint32_t { return static_cast<uint32_t>(GameTime(state).m_time & 0xFFFFFFFFu); }),
-        def("get_game_time", &GameTime)
+        def("get_game_time", &GameTime),
+        // CStringTable::translate: the game's text for an id (configs/text), or the id itself.
+        def("translate_string", +[](lua_State* state, const char* id) -> luabind::string {
+            Engine* e = Engine::Get(state);
+            const std::string key = id ? id : "";
+            return e ? e->UiContext().strings.Translate(key).c_str() : key.c_str();
+        })
     ];
     module(L)
     [
@@ -369,7 +497,34 @@ void ExportGame(Engine& engine)
             .enum_("FS_List")[value("FS_ListFiles", 1), value("FS_ListFolders", 2), value("FS_ClampExt", 4), value("FS_RootOnly", 8)]
             .def("exist", (FsFile * (FileSystem::*)(const char*, const char*))(&FileSystem::exist))
             .def("exist", (FsFile * (FileSystem::*)(const char*))(&FileSystem::exist))
-            .def("update_path", &FileSystem::update_path),
+            .def("update_path", &FileSystem::update_path)
+            .def("file_list_open_ex", &FileSystem::file_list_open_ex)
+            .def("file_list_open", &FileSystem::file_list_open)
+            .def("file_list_open", &FileSystem::file_list_open2)
+            .def("file_delete", &FileSystem::file_delete)
+            .def("file_delete", &FileSystem::file_delete_path),
+        class_<FsItem>("FS_item")
+            .def("NameFull", &FsItem::NameFull)
+            .def("NameShort", &FsItem::NameShort)
+            .def("Size", &FsItem::Size)
+            .def("ModifDigitOnly", &FsItem::ModifDigitOnly)
+            .def("Modif", &FsItem::Modif),
+        class_<FsFileListEx>("FS_file_list_ex")
+            .def("Size", &FsFileListEx::Size)
+            .def("GetAt", &FsFileListEx::GetAt)
+            .def("Sort", &FsFileListEx::Sort),
+        class_<FsFileList>("FS_file_list")
+            .def("Size", &FsFileList::Size)
+            .def("GetAt", &FsFileList::GetAt)
+            .def("Free", &FsFileList::Free),
+        // CSavedGameWrapper (xrGame/saved_game_wrapper_script.cpp): a saved game's level, time and health.
+        class_<SavedGameWrapper>("CSavedGameWrapper")
+            .def(constructor<const char*>())
+            .def("game_time", &SavedGameWrapper::game_time)
+            .def("level_id", &SavedGameWrapper::level_id)
+            .def("level_name", &SavedGameWrapper::level_name)
+            .def("actor_health", &SavedGameWrapper::actor_health),
+        def("valid_saved_game", +[](const char* name) { return SavedGameWrapper::Read(name ? name : "", nullptr); }),
         def("getFS", +[](lua_State* state) -> FileSystem* {
             Engine* e = Engine::Get(state);
             std::shared_ptr<void>& kept = e->Singleton("fs");
