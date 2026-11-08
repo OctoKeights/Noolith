@@ -22,6 +22,7 @@
 #include "NoolithData/Weather.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/PlayerHud.h"
+#include "NoolithData/SavedGame.h"
 
 #include <chrono>
 #include <filesystem>
@@ -951,6 +952,40 @@ void TestPlayerHud()
     Check(variants.size() == 9 && variants[0] == "ak74_shoot" && variants[1] == "ak74_shoot0" && variants[8] == "ak74_shoot7", "player hud: a motion's numbered variants");
 }
 
+void TestSavedGames()
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "noolith_saves_test";
+    fs::remove_all(dir);
+    noolith::SavedGame save;
+    save.game = "cop_original";
+    save.level = "jupiter";
+    save.position[0] = 1.5;
+    save.position[2] = -300.25;
+    save.yaw = 90.0;
+    save.gameTime = 63478627200123ull;
+    save.timeOfDay = 21.5 * 3600.0;
+    save.weather = "default_rain";
+    save.actor = "{\"money\": 2500, \"items\": [{\"section\": \"medkit\"}]}";
+    Check(noolith::SavedGameExtension("cop_original") == ".scop" && noolith::SavedGameExtension("soc_ee") == ".sav", "saves: extensions as the games name them");
+    Check(save.Write(dir / "first.scop"), "saves: written");
+    noolith::SavedGame read;
+    Check(read.Read(dir / "first.scop") && read.level == "jupiter" && read.position[2] == -300.25 && read.gameTime == save.gameTime &&
+              read.weather == "default_rain",
+        "saves: read back as written");
+    Check(read.actor == save.actor, "saves: the actor's part as written");
+    Check(!read.FromJson("{\"other\": 1}"), "saves: something else isn't a saved game");
+    std::ofstream(dir / "notes.txt") << "x";
+    save.level = "zaton";
+    save.Write(dir / "second.scop");
+    // The newest by time written (set it, so the test doesn't depend on the clock's resolution).
+    fs::last_write_time(dir / "first.scop", fs::last_write_time(dir / "second.scop") - std::chrono::hours(1));
+    const auto files = noolith::ListSavedGames(dir, "*.scop");
+    Check(files.size() == 2 && files[0].name == "second.scop", "saves: listed by mask, newest first");
+    Check(noolith::LastSavedGame(dir, ".scop") == "second", "saves: the last one by name");
+    fs::remove_all(dir);
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -969,6 +1004,7 @@ int main()
     TestSunDirection();
     TestWeatherConfigs();
     TestUi();
+    TestSavedGames();
     TestActor();
     TestPlayerHud();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
