@@ -20,6 +20,11 @@
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Weather.h"
+#include "NoolithData/Game/Actor.h"
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 
 #include <algorithm>
 #include <atomic>
@@ -647,6 +652,48 @@ void TestGame(const char* folder)
 }
 } // namespace
 
+void TestActor()
+{
+    using namespace noolith::game;
+    const std::string ltx =
+        "[inventory]\nmax_belt = 5\n[actor]\nmoney = 100\n[actor_condition]\nsatiety_v = 0.01\nmax_walk_weight = 60\n"
+        "[medkit]\nclass = S_FOOD\ninv_grid_x = 6\ninv_grid_y = 14\ninv_weight = 0.1\ncost = 250\nboost_time = 10\nboost_health_restore = 0.01\n"
+        "[wpn_pm]\nclass = WP_PM\ninv_grid_x = 4\ninv_grid_y = 26\nslot = 1\nammo_mag_size = 8\nammo_elapsed = 8\nammo_class = ammo_9x18\ninv_weight = 0.5\n"
+        "[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 11\ninv_grid_y = 12\nbox_size = 50\ninv_weight = 0.2\n"
+        "[outfit]\nclass = E_STLK\ninv_grid_x = 6\ninv_grid_y = 15\ninv_grid_width = 2\ninv_grid_height = 3\nslot = 6\nartefact_count = 2\n"
+        "default_to_ruck = false\n[af]\nclass = ARTEFACT\ninv_grid_x = 1\ninv_grid_y = 1\nhealth_restore_speed = 0.001\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    ItemCatalogue catalogue(&ini);
+    Actor actor;
+    actor.NewGame(catalogue, nullptr);
+    Item* pm = actor.inventory.Add("wpn_pm");
+    actor.inventory.AddAmmo("ammo_9x18", 60);
+    Item* outfit = actor.inventory.Add("outfit");
+    Item* af = actor.inventory.Add("af");
+    Check(pm && pm->place == Place::Slot && pm->slot == INV_SLOT_2 && pm->ammo == 8, "actor: a pistol goes in its slot, loaded");
+    Check(outfit && outfit->slot == OUTFIT_SLOT && actor.inventory.BeltWidth() == 2, "actor: the outfit goes on, its belt has room for two");
+    Check(actor.inventory.ToBelt(af) && af->place == Place::Belt, "actor: an artefact on the belt");
+    Check(actor.inventory.AmmoCount("ammo_9x18") == 60 && actor.inventory.Ruck().size() == 2, "actor: 60 rounds in two boxes");
+    Check(actor.Unload(pm) && pm->ammo == 0 && actor.inventory.AmmoCount("ammo_9x18") == 68, "actor: unloading puts the rounds in boxes");
+    Check(actor.Reload(pm) && pm->ammo == 8 && actor.inventory.AmmoCount("ammo_9x18") == 60, "actor: reloading from the boxes");
+    actor.inventory.ToRuck(outfit);
+    Check(af->place == Place::Ruck, "actor: no outfit, no belt");
+    actor.condition.health = 0.5f;
+    Item* med = actor.inventory.Add("medkit");
+    actor.quickSlots[0] = "medkit";
+    Check(actor.UseQuickSlot(0) && !actor.inventory.FindSection("medkit"), "actor: a quick slot's medkit is used up");
+    Motion still;
+    for (int i = 0; i < 100; ++i)
+        actor.Update(1.0f, 0.1f, still); // 10 s of real time at a time factor of 10
+    Check(actor.condition.health > 0.95f && actor.condition.boosters.empty(), "actor: the medkit heals over its time, then stops");
+    Check(actor.condition.satiety < 1.0f, "actor: hunger grows with the game's time");
+    (void)med;
+    Actor copy;
+    Check(copy.FromJson(actor.ToJson(), catalogue) && copy.inventory.Count() == actor.inventory.Count() && copy.money == actor.money &&
+              copy.inventory.ItemFromSlot(INV_SLOT_2),
+        "actor: saved and read back");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -664,6 +711,7 @@ int main()
     TestWeatherBlending();
     TestSunDirection();
     TestWeatherConfigs();
+    TestActor();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");

@@ -41,6 +41,8 @@ add_library(NoolithData STATIC
     src/Conversion.cpp
     src/Crc32.cpp
     src/Details.cpp
+    src/Game/Actor.cpp
+    src/Game/Items.cpp
     src/GameMaterials.cpp
     src/GameInstall.cpp
     src/Ini.cpp
