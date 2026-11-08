@@ -38,6 +38,8 @@ public:
 	bool OpenMainMenu();
 	void CloseMainMenu();
 	bool IsMenuActive() const;
+	/** Logs this frame's quads by texture (noolith.UiQuads). */
+	void LogQuads() const;
 
 	/** The level a new game of the current game starts on ("zaton", "l01_escape", "marsh"). */
 	static FString NewGameLevel(const FString& Game);

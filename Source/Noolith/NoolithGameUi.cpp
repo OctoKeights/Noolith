@@ -177,6 +177,29 @@ public:
 		return true;
 	}
 
+	/** Logs this frame's quads by texture: how many, where they are (UI units) and whether the texture was found. */
+	void LogQuads() const
+	{
+		TMap<FString, int32> Counts;
+		TMap<FString, FBox2f> Bounds;
+		for (const noolith::ui::DrawQuad& Quad : Quads)
+		{
+			const FString Texture(UTF8_TO_TCHAR(Quad.texture.c_str()));
+			++Counts.FindOrAdd(Texture);
+			FBox2f& Box = Bounds.FindOrAdd(Texture, FBox2f(ForceInit));
+			Box += FVector2f(Quad.screen.x1, Quad.screen.y1);
+			Box += FVector2f(Quad.screen.x2, Quad.screen.y2);
+		}
+		UE_LOG(LogNoolith, Display, TEXT("UI: %d quads, %d textures"), static_cast<int32>(Quads.size()), Counts.Num());
+		for (const TPair<FString, int32>& It : Counts)
+		{
+			const FBox2f& Box = Bounds[It.Key];
+			const FEntry* Entry = Find(It.Key);
+			const FString Found = !Entry ? TEXT("NOT FOUND") : Entry->Video ? TEXT("video") : FString::Printf(TEXT("%.0fx%.0f"), Entry->Size.X, Entry->Size.Y);
+			UE_LOG(LogNoolith, Display, TEXT("UI: %4d x %s at %.0f,%.0f - %.0f,%.0f (%s)"), It.Value, *It.Key, Box.Min.X, Box.Min.Y, Box.Max.X, Box.Max.Y, *Found);
+		}
+	}
+
 	virtual bool SupportsKeyboardFocus() const override { return true; }
 
 	virtual FVector2D ComputeDesiredSize(float) const override { return FVector2D(1024.0f, 768.0f); }
@@ -429,6 +452,11 @@ private:
 			: AssetSubsystem ? AssetSubsystem->TryLoadTexture(TEXT("textures/") + Texture.Replace(TEXT("\\"), TEXT("/")), Error) : nullptr;
 		if (UTexture2D* Texture2D = Cast<UTexture2D>(Loaded))
 		{
+#if WITH_EDITOR
+			// A freshly imported asset is a 32x32 placeholder until the editor has built it, and the quads' texel
+			// regions are divided by the size read here, so wait for the build (UI textures are few and small).
+			Texture2D->BlockOnAnyAsyncBuild();
+#endif
 			Entry = MakeUnique<FEntry>();
 			Entry->Size = FVector2f(static_cast<float>(FMath::Max(1, Texture2D->GetSizeX())), static_cast<float>(FMath::Max(1, Texture2D->GetSizeY())));
 			Entry->Brush = MakeShared<FSlateBrush>();
@@ -630,6 +658,18 @@ void UNoolithGameUiSubsystem::CloseMainMenu()
 		Engine->ShowMainMenu(false);
 	}
 	HideWidget();
+}
+
+void UNoolithGameUiSubsystem::LogQuads() const
+{
+	if (Widget.IsValid())
+	{
+		Widget->LogQuads();
+	}
+	else
+	{
+		UE_LOG(LogNoolith, Display, TEXT("UI: no widget is shown"));
+	}
 }
 
 bool UNoolithGameUiSubsystem::IsMenuActive() const
@@ -1190,6 +1230,17 @@ void UNoolithGameUiSubsystem::TextInput(const FString& Text)
 		Engine->UiTextInput(Text);
 	}
 }
+
+static FAutoConsoleCommandWithWorld GNoolithUiQuads(
+	TEXT("noolith.UiQuads"),
+	TEXT("Log the game UI's quads this frame, by texture (for checking what the menu, HUD or a dialog draws)."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		if (const UNoolithGameUiSubsystem* Ui = UNoolithGameUiSubsystem::Get(World))
+		{
+			Ui->LogQuads();
+		}
+	}));
 
 static FAutoConsoleCommandWithWorldAndArgs GNoolithMainMenu(
 	TEXT("noolith.MainMenu"),
