@@ -12,6 +12,8 @@
 
 namespace noolith::ui
 {
+class FrameLine;
+
 /** CUIScrollBar: a vertical (or horizontal) bar with arrows and a box; SCROLLBAR_VSCROLL when moved. */
 class ScrollBar : public Window
 {
@@ -44,7 +46,7 @@ private:
     Button3t* decButton = nullptr;
     Button3t* incButton = nullptr;
     Static* box = nullptr;
-    Static* back = nullptr;
+    FrameLine* back = nullptr; // CUIFrameLineWnd: the track, a _b, _back, _e line
     int minRange = 0;
     int maxRange = 0;
     int scrollPos = 0;

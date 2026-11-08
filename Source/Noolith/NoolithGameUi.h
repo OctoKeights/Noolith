@@ -40,6 +40,8 @@ public:
 	bool IsMenuActive() const;
 	/** Logs this frame's quads by texture (noolith.UiQuads). */
 	void LogQuads() const;
+	/** Presses a key by X-Ray's name (I, P, 1, F1, ESCAPE): a game key when no dialog is open, else a key in the dialog or menu (noolith.Key). */
+	void PressKey(const FString& Name);
 
 	/** The level a new game of the current game starts on ("zaton", "l01_escape", "marsh"). */
 	static FString NewGameLevel(const FString& Game);
