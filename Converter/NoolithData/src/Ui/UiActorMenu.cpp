@@ -63,11 +63,11 @@ bool InventoryCellItem::EqualTo(const CellItem* other) const
 
 void InventoryCellItem::UpdateItemText()
 {
-    const game::Item* item = Item();
-    if (item && item->info && item->info->kind == ItemKind::Ammo)
+    const game::Item* gameItem = Item();
+    if (gameItem && gameItem->info && gameItem->info->kind == ItemKind::Ammo)
     {
         // CUIAmmoCellItem: the rounds in all the boxes.
-        int rounds = item->ammo;
+        int rounds = gameItem->ammo;
         for (const CellItem* c : childs)
             if (const auto* ic = dynamic_cast<const InventoryCellItem*>(c); ic && ic->Item())
                 rounds += ic->Item()->ammo;
@@ -79,12 +79,12 @@ void InventoryCellItem::UpdateItemText()
 
 float InventoryCellItem::ConditionValue() const
 {
-    const game::Item* item = Item();
-    if (!item || !item->info)
+    const game::Item* gameItem = Item();
+    if (!gameItem || !gameItem->info)
         return -1.0f;
-    if (item->info->kind == ItemKind::Eatable && item->info->portions > 1)
-        return static_cast<float>(item->portions) / static_cast<float>(item->info->portions);
-    return item->info->usingCondition ? item->condition : -1.0f;
+    if (gameItem->info->kind == ItemKind::Eatable && gameItem->info->portions > 1)
+        return static_cast<float>(gameItem->portions) / static_cast<float>(gameItem->info->portions);
+    return gameItem->info->usingCondition ? gameItem->condition : -1.0f;
 }
 
 // --- PropertiesBox -----------------------------------------------------------------------------

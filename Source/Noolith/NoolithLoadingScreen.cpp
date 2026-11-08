@@ -75,7 +75,7 @@ namespace
 		return Title;
 	}
 
-	FString CurrentGame()
+	FString LoadingScreenGame()
 	{
 		const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
 		return Var ? Var->GetString().ToLower() : FString();
@@ -273,7 +273,7 @@ void UNoolithLoadingScreenSubsystem::Tick(float DeltaTime)
 		}
 	}
 	const FString Title = Level.IsEmpty() ? TEXT("Loading") : LevelTitle(Level);
-	const FString Subtitle = GameTitle(CurrentGame());
+	const FString Subtitle = GameTitle(LoadingScreenGame());
 
 	// The stage and bar: the task running now (converting the game, then loading the level).
 	FString StageText, TimeLeft;
