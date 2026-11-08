@@ -654,6 +654,21 @@ void UNoolithAnimInstance::PlayFx(const TSharedPtr<const FNoolithAnimSet>& Set, 
 	Blend.bStopAtEnd = false;
 }
 
+float UNoolithAnimInstance::MotionLength(const FString& MotionName) const
+{
+	for (int32 S = Sets.Num() - 1; S >= 0; --S)
+	{
+		const TSharedPtr<const FNoolithAnimSet>& Set = Sets[S];
+		const int32 Motion = Set.IsValid() ? Set->Find(MotionName) : INDEX_NONE;
+		if (Motion != INDEX_NONE)
+		{
+			const FNoolithMotion& Def = Set->Motions[Motion];
+			return Def.Length() / FMath::Max(Def.Speed, 0.01f);
+		}
+	}
+	return -1.0f;
+}
+
 bool UNoolithAnimInstance::Play(const FString& MotionName)
 {
 	// ID_Cycle_Safe / ID_FX_Safe: the last set that has the name wins (later references override).
