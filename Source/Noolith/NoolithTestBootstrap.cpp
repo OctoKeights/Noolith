@@ -13,6 +13,12 @@
 #include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "TimerManager.h"
+#include "UnrealClient.h"
+#include "Containers/Ticker.h"
+#include "HAL/IConsoleManager.h"
+#include "Misc/DateTime.h"
+
+TArray<FString> ANoolithTestBootstrap::OnceCommands;
 
 ANoolithTestBootstrap::ANoolithTestBootstrap()
 {
@@ -123,4 +129,61 @@ void ANoolithTestBootstrap::FinishScene()
 			Run(Command);
 		}
 	}
+	for (const FString& Command : OnceCommands)
+	{
+		Run(Command);
+	}
+	OnceCommands.Empty();
 }
+
+// noolith.Shot [seconds] [name]: saves a screenshot of the game, HUD included, after the delay
+// (default 5 s) as Saved/Screenshots/<platform>/noolith_<name>.png. noolith.Test ... shot runs it
+// once the level has loaded.
+static FAutoConsoleCommandWithWorldAndArgs GNoolithShot(
+	TEXT("noolith.Shot"),
+	TEXT("noolith.Shot [seconds] [name] - save a screenshot of the game, HUD included, after the delay (default 5 s) to Saved/Screenshots"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World)
+		{
+			return;
+		}
+		const float Delay = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 5.0f;
+		const FString Name = Args.Num() > 1 ? Args[1] : FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S"));
+		const FString File = FPaths::ScreenShotDir() / FString::Printf(TEXT("noolith_%s.png"), *Name);
+		// The core ticker runs in real time, so the shot comes even while the game is paused (the menu open).
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([File](float) -> bool
+		{
+			FScreenshotRequest::RequestScreenshot(File, true, false);
+			UE_LOG(LogNoolith, Display, TEXT("Noolith: screenshot -> %s"), *File);
+			return false;
+		}), FMath::Max(Delay, 0.01f));
+	}));
+
+// noolith.Later <seconds> <command...>: runs a console command after the delay, in real time (while
+// the game is paused too). noolith.Test's cmd=<seconds>:<command> uses it.
+static FAutoConsoleCommandWithWorldAndArgs GNoolithLater(
+	TEXT("noolith.Later"),
+	TEXT("noolith.Later <seconds> <command...> - run a console command after the delay (real time)"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (Args.Num() < 2)
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("noolith.Later <seconds> <command...>"));
+			return;
+		}
+		const float Delay = FCString::Atof(*Args[0]);
+		const TArray<FString> Rest(Args.GetData() + 1, Args.Num() - 1);
+		const FString Command = FString::Join(Rest, TEXT(" "));
+		const TWeakObjectPtr<UWorld> WeakWorld(World);
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakWorld, Command](float) -> bool
+		{
+			UWorld* LaterWorld = WeakWorld.Get();
+			if (LaterWorld && GEngine)
+			{
+				UE_LOG(LogNoolith, Display, TEXT("Noolith: later: %s"), *Command);
+				GEngine->Exec(LaterWorld, *Command);
+			}
+			return false;
+		}), FMath::Max(Delay, 0.01f));
+	}));
