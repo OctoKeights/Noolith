@@ -4,6 +4,7 @@
 
 #include "ALife.h"
 #include "NoolithData/AiGraph.h"
+#include "NoolithData/AllSpawn.h"
 #include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ObjectFactory.h"
@@ -157,6 +158,7 @@ Engine::Engine(Host& inHost, const std::string& inDataDir) : host(inHost), dataD
         ExportFactory(*this);
         ExportGame(*this);
         ExportObjects(*this);
+        ExportServerEntities(*this);
         ExportALife(*this);
         ExportUi(*this);
         ExportAi(*this);
@@ -226,6 +228,21 @@ ai::AiGraphs& Engine::Graphs()
             graphs = std::make_shared<ai::AiGraphs>(dataDir);
     }
     return *graphs;
+}
+
+const AllSpawn* Engine::Spawns()
+{
+    if (!spawnsTried)
+    {
+        spawnsTried = true;
+        auto loaded = std::make_unique<AllSpawn>();
+        std::string error;
+        if (ReadAllSpawnFile(dataDir + "/spawns/all.spawn", *loaded, &error))
+            spawns = std::move(loaded);
+        else
+            host.Log(LogLevel::Warning, "No spawn file: " + error);
+    }
+    return spawns.get();
 }
 
 Ini* Engine::SystemIni()

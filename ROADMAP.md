@@ -33,7 +33,7 @@
 
 ## Next
 
-1. Scripts: server entities and the A-Life simulator on the game graph (`docs/ALIFE_SCRIPT_PORT.md`, steps 2 and 3), starting with the smart terrains `sim_board` fills its start positions from; the engine firing the `set_callback` callbacks (items taken and dropped, tasks, trade) as those parts come; the post-process effectors the scripts ask for drawn.
+1. Scripts: the A-Life simulator's scheduler (the smart terrains' and squads' `update()` at `alife.ltx`'s rates), its graph and story registries, offline movement along the game graph, and the level's people made from the server objects instead of `NoolithLevelPopulation`'s fixed choices (`docs/ALIFE_SCRIPT_PORT.md`, step 3); the engine firing the `set_callback` callbacks (items taken and dropped, tasks, trade) as those parts come; the post-process effectors the scripts ask for drawn.
 2. Physics: game materials on the bodies (friction, bounce, impact sounds), items lying in the level, breakable objects.
 3. Assets not imported yet:
    - weapon sounds and sound sets;

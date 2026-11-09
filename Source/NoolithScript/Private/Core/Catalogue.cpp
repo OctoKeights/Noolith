@@ -154,6 +154,7 @@ std::string Quote(const std::string& s) { return "\"" + s + "\""; }
 // with their bases as OpenXRay exports them.
 const char* const Supplement[][2] = {
     {"CGameObject", ""},
+    {"CPhysicObject", "CGameObject"}, // Shadow of Chernobyl's lua_help.script leaves it out, its class registrator names it
     {"CHelmet", "CGameObject"},
     {"CSimpleDetector", "CGameObject"},
     {"CAdvancedDetector", "CGameObject"},
