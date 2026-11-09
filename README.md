@@ -89,7 +89,8 @@ In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint, L t
 the paused game (`noolith.MainMenu [on|off]` from the console). The game's HUD is drawn over the level, and its own
 keys (the ones in the Options' Controls tab) work: I the inventory, P the PDA, F1 to F4 the quick slots, 1 to 6 the
 slot in hand, R reloads it. `noolith.Fly` toggles flying (Space/E up, Ctrl/Q
-down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches level or goes back to the
+down, Shift faster), `noolith.Noclip` flies through walls, `noolith.Goto <x> <y> <z> [pitch] [yaw]` flies to a place
+(Unreal cm; without arguments it says where you are). The top-right picker switches level or goes back to the
 launcher (Shift+F1 frees the mouse in the editor).
 
 You start where the game starts you on that level (its `level.spawn`), among the level's props: boxes, barrels,
@@ -110,7 +111,8 @@ Sound: the games' sounds play through Unreal's audio engine:
 
 Grass and detail objects come from `level.details`, placed as the game places them (on the graphics card;
 `noolith.GpuGrass 0` for the CPU), around you out to `noolith.GrassDistance` (60 m); `noolith.GrassDensity` (0.3,
-the game's spacing), `noolith.Grass 0`, `noolith.GrassShadows 1`.
+the game's spacing), `noolith.Grass 0`. The grass within `noolith.GrassShadowDistance` (25 m) casts shadows, as the game's
+grass shadow option draws it into the sun's near shadows only; `noolith.GrassShadows 0` turns them off.
 
 Particle effects: the level's static effects (`level.ps_static`: fires, anomaly glows, ...) and any effect or group
 from `particles.xr` run the game's own particle simulation, ported line by line from OpenXRay and checked against
@@ -122,7 +124,10 @@ simulation). `noolith.PlayParticles <name>` plays one in front of you, e.g. `noo
 `Converter/Tests/NoolithParticlesGpuTests <particles.xr>` runs the graphics card code on the CPU against the CPU
 simulation.
 
-Water and glass use their own materials (reflective, see-through; water ripples and drifts).
+Water and glass use their own materials (reflective, see-through; water ripples and drifts: the ripples bend the
+light on a still surface; the water material's `SurfaceDisplacement` moves the surface with the longer waves too).
+Leaves (X-Ray's `flora\leaf_wave` shaders) use `M_NoolithFoliage`, which lets sunlight through them, so the side of a
+bush or tree crown turned from the sun isn't black.
 
 Textures: `noolith.ImportTextures` (editor) imports the textures you've seen in play as Unreal texture assets, which
 stream (only the detail the camera needs is in memory); `noolith.Test` does this for you on the next run. Until

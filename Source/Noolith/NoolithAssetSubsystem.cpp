@@ -551,6 +551,19 @@ UMaterialInterface* UNoolithAssetSubsystem::GetMaterial(const FNoolithMeshMateri
 			}
 		}
 	}
+	// Leaves (X-Ray's flora shaders, "flora\leaf_wave"; "trees\..." in the older games) let the sun
+	// through: without that the side of a bush or crown turned from the sun is black.
+	else if (Material.Blend == 1)
+	{
+		const FString Shader = Material.Shader.ToLower();
+		if (Shader.StartsWith(TEXT("flora\\leaf")) || Shader.StartsWith(TEXT("flora/leaf")) || Shader.StartsWith(TEXT("trees\\")) || Shader.StartsWith(TEXT("trees/")))
+		{
+			if (UMaterialInterface* Foliage = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Noolith/Materials/M_NoolithFoliage.M_NoolithFoliage"), nullptr, LOAD_NoWarn | LOAD_Quiet))
+			{
+				Base = Foliage;
+			}
+		}
+	}
 	UMaterialInstanceDynamic* Instance = UMaterialInstanceDynamic::Create(Base, this);
 
 	TArray<FString> Textures;

@@ -29,7 +29,8 @@ class DetailData;
  * both give the same instances.
  *
  * Console: noolith.Grass 0|1, noolith.GrassDistance <m> (60), noolith.GrassDensity <m> (0.3, the
- * game's r__detail_density: spacing; bigger = sparser), noolith.GrassShadows 0|1.
+ * game's r__detail_density: spacing; bigger = sparser), noolith.GrassShadows 0|1 (shadows from the grass within
+ * noolith.GrassShadowDistance, 25 m).
  */
 UCLASS()
 class NOOLITH_API UNoolithGrassComponent : public USceneComponent
@@ -52,12 +53,15 @@ private:
 	{
 		TArray<TObjectPtr<UInstancedStaticMeshComponent>> Components;
 		int32 Instances = 0;
+		bool bShadows = false; // its components cast shadows (it is near the camera)
 	};
 	void BuildBlock(const FIntPoint& Block); // on the CPU
 	void AddBlock(const FIntPoint& Block, const TArray<TArray<FTransform>>& PerObject);
 	/** Sends the nearest wanted blocks to the graphics card; false if it couldn't. */
 	bool StartGpuBatch(const TArray<TPair<float, FIntPoint>>& Wanted);
 	void FinishGpuBatch();
+	/** Turns shadow casting on for the blocks near the camera and off for the rest. */
+	void UpdateShadows(const FVector& Camera);
 	void DropBlock(const FIntPoint& Block);
 	void ClearBlocks();
 	UMaterialInterface* MakeMaterial(const FString& TextureKey, bool bSway);
@@ -85,5 +89,4 @@ private:
 	bool bGpuFailed = false; // stay on the CPU for this level
 	FIntPoint MinSlot = FIntPoint::ZeroValue, MaxSlot = FIntPoint::ZeroValue;
 	float AppliedDensity = 0.0f;
-	bool bAppliedShadows = false;
 };

@@ -1,7 +1,7 @@
 // Editor-only: creates Noolith's base materials (Noolith's own content, not game data).
 //
 // Run once in the editor console:  noolith.CreateBaseMaterials
-// It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithTranslucent, M_NoolithSky,
+// It writes /Game/Noolith/Materials/M_NoolithOpaque, M_NoolithMasked, M_NoolithFoliage, M_NoolithTranslucent, M_NoolithSky,
 // M_NoolithTerrain, M_NoolithGrass, M_NoolithWater, M_NoolithGlass, M_NoolithParticle,
 // M_NoolithParticleAdd, M_NoolithGpuParticle, M_NoolithGpuParticleAdd, M_NoolithTorchLight, M_NoolithHidden and small default textures. Commit them (Content/Noolith/...). Converted game assets are applied to
 // these at runtime through material instances (see UNoolithAssetSubsystem::GetMaterial).
@@ -155,7 +155,7 @@ namespace NoolithMaterialBuilder
 		}
 	}
 
-	static void CreateBaseMaterial(const FString& Name, EBlendMode Blend, UTexture2D* DefaultColor, UTexture2D* DefaultMask)
+	static void CreateBaseMaterial(const FString& Name, EBlendMode Blend, UTexture2D* DefaultColor, UTexture2D* DefaultMask, bool bFoliage = false)
 	{
 		bool bCreated = false;
 		UMaterial* Material = FindOrCreateAsset<UMaterial>(TEXT("/Game/Noolith/Materials/") + Name, Name, bCreated);
@@ -178,6 +178,11 @@ namespace NoolithMaterialBuilder
 		{
 			Material->TranslucencyLightingMode = TLM_Surface;
 		}
+		// Leaves (X-Ray's flora shaders): light passes through them, so the face turned from the sun
+		// isn't black. X-Ray lights flora with a wrapped response; Unreal's two-sided foliage model
+		// does the same job (the mirrored faces stay one-sided, each lit from its front and through
+		// its back).
+		Material->SetShadingModel(bFoliage ? MSM_TwoSidedFoliage : MSM_DefaultLit);
 
 		auto* Base = AddTexture(Material, TEXT("Base"), DefaultColor, SAMPLERTYPE_Color, -900, -300);
 		auto* Bump = AddTexture(Material, TEXT("Bump"), DefaultMask, SAMPLERTYPE_Masks, -1300, 100);
@@ -276,6 +281,15 @@ namespace NoolithMaterialBuilder
 		if (Blend == BLEND_Masked)
 		{
 			Data->OpacityMask.Connect(OutA, Base);
+		}
+		if (bFoliage)
+		{
+			// What comes through a leaf: its own colour, dimmed (Transmission, 0..1).
+			auto* Transmission = Scalar(TEXT("Transmission"), 0.6f, -700, -450);
+			auto* Through = Add<UMaterialExpressionMultiply>(Material, -450, -400);
+			Through->A.Connect(OutRGB, Base);
+			Through->B.Connect(0, Transmission);
+			Data->SubsurfaceColor.Connect(0, Through);
 		}
 		else if (Blend == BLEND_Translucent)
 		{
@@ -703,7 +717,7 @@ namespace NoolithMaterialBuilder
 	 * Like real water: reflects about 2% looking straight down and nearly everything at a grazing
 	 * angle (specular 0.255 = 0.02 at normal incidence, Fresnel), smooth (roughness 0.04).
 	 * Parameters: Base, WaterColour, Absorption, Scattering (1/m), Ripples (1), WaveSpeed (0.5),
-	 * SurfaceDisplacement (1: how much of the waves' height moves the surface), GeometryWaves (2 m),
+	 * SurfaceDisplacement (0: how much of the waves' height moves the surface; off, the waves only bend the light), GeometryWaves (2 m),
 	 * Roughness (0.04), Specular (0.255), Flow (unused, kept for older instances). (Single layer
 	 * water refracts by itself, from the normal: it has no refraction input.)
 	 * Level water is drawn by its own component that casts no shadow (ANoolithLevelActor).
@@ -750,7 +764,9 @@ namespace NoolithMaterialBuilder
 
 		// The longer waves' height moves the surface itself (cm, up), fading out in the distance.
 		auto* CameraPos = Add<UMaterialExpressionCameraPositionWS>(Material, -1500, 450);
-		auto* Displacement = AddScalar(Material, TEXT("SurfaceDisplacement"), 1.0f, -1500, 550);
+		// 0: the surface stays flat and only the light bends (the moving surface showed the bottom
+		// through the troughs near the shore); raise it on an instance to move the surface again.
+		auto* Displacement = AddScalar(Material, TEXT("SurfaceDisplacement"), 0.0f, -1500, 550);
 		auto* GeometryWaves = AddScalar(Material, TEXT("GeometryWaves"), 2.0f, -1500, 600);
 		auto* Offset = AddCustom(Material, TEXT("WaterWaveOffset"), CMOT_Float3,
 			TEXT("float2 p = WP.xy * 0.01;\n"
@@ -1046,6 +1062,7 @@ namespace NoolithMaterialBuilder
 		UTexture2D* DefaultMask = CreateDefaultTexture(TEXT("T_NoolithDefaultMask"), FColor(128, 128, 128, 128), false);
 		CreateBaseMaterial(TEXT("M_NoolithOpaque"), BLEND_Opaque, DefaultColor, DefaultMask);
 		CreateBaseMaterial(TEXT("M_NoolithMasked"), BLEND_Masked, DefaultColor, DefaultMask);
+		CreateBaseMaterial(TEXT("M_NoolithFoliage"), BLEND_Masked, DefaultColor, DefaultMask, true);
 		CreateBaseMaterial(TEXT("M_NoolithTranslucent"), BLEND_Translucent, DefaultColor, DefaultMask);
 		CreateSkyMaterial(CreateDefaultCube(TEXT("T_NoolithDefaultSky"), FColor(128, 128, 128, 255)), DefaultColor);
 		CreateTerrainMaterial(DefaultColor, DefaultMask);
