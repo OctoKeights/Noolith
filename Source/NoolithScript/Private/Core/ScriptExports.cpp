@@ -10,6 +10,7 @@
 #include "LuaInclude.h"
 #include "ObjectFactory.h"
 #include "ScriptCore.h"
+#include "ScriptIni.h"
 #include "ScriptMath.h"
 
 #include <cmath>
@@ -31,96 +32,6 @@ void LuaLog(lua_State* L, const char* message)
         engine->Print(message ? message : "");
 }
 
-// ---------------------------------------------------------------------------------------------
-// ini_file (CScriptIniFile)
-
-class ScriptIni
-{
-public:
-    explicit ScriptIni(std::unique_ptr<Ini> inIni) : owned(std::move(inIni)), ini(owned.get()) {}
-    explicit ScriptIni(Ini* shared) : ini(shared) {}
-    // ini_file("misc\\file.ltx"): from the configs folder ($game_config$).
-    explicit ScriptIni(const char* file) : ScriptIni(Open(file)) {}
-    // ini_file("$game_config$", "misc\\file.ltx")
-    ScriptIni(const char* /*initial*/, const char* file) : ScriptIni(Open(file)) {}
-
-    const Ini& Get() const { return *ini; }
-    Ini& Get() { return *ini; }
-
-    const char* Fname() const { return ini->FileName().c_str(); }
-    bool SectionExist(const char* s) const { return s && ini->SectionExist(s); }
-    bool LineExist(const char* s, const char* l) const { return s && l && ini->LineExist(s, l); }
-    uint32_t LineCount(const char* s) const
-    {
-        // R_ASSERT3_CURE: a missing section counts as empty
-        return s && ini->SectionExist(s) ? ini->LineCount(s) : 0;
-    }
-    uint32_t SectionCount() const { return ini->SectionCount(); }
-
-    const std::string* Value(const char* s, const char* l) const
-    {
-        if (!s || !ini->SectionExist(s))
-            throw std::runtime_error(std::string("Cannot find section ") + (s ? s : "(nil)"));
-        if (!l || !ini->LineExist(s, l))
-            throw std::runtime_error(std::string("Cannot find line ") + (l ? l : "(nil)") + " in [" + s + "]");
-        return ini->ReadString(s, l);
-    }
-    const char* RString(const char* s, const char* l) const
-    {
-        const std::string* v = Value(s, l);
-        return v ? v->c_str() : nullptr;
-    }
-    luabind::string RStringWq(const char* s, const char* l) const
-    {
-        const std::string* v = Value(s, l);
-        luabind::string out = v ? luabind::string(v->c_str()) : luabind::string();
-        if (!out.empty() && out.back() == '"')
-            out.pop_back();
-        if (!out.empty() && out.front() == '"')
-            out.erase(out.begin());
-        return out;
-    }
-    bool RBool(const char* s, const char* l) const
-    {
-        const std::string* v = Value(s, l);
-        return v && Ini::IsBool(*v);
-    }
-    uint32_t RU32(const char* s, const char* l) const
-    {
-        const std::string* v = Value(s, l);
-        return v ? static_cast<uint32_t>(std::atoi(v->c_str())) : 0;
-    }
-    int RS32(const char* s, const char* l) const
-    {
-        const std::string* v = Value(s, l);
-        return v ? std::atoi(v->c_str()) : 0;
-    }
-    float RFloat(const char* s, const char* l) const
-    {
-        const std::string* v = Value(s, l);
-        return v ? static_cast<float>(std::atof(v->c_str())) : 0.0f;
-    }
-    int RClsid(lua_State* L, const char* s, const char* l) const
-    {
-        const std::string* v = Value(s, l);
-        Engine* engine = Engine::Get(L);
-        return engine && v ? engine->Factory().ScriptClsid(MakeClsid(*v)) : -1;
-    }
-
-    void WString(const char* s, const char* l, const char* v) { ini->WriteString(s ? s : "", l ? l : "", v ? v : ""); }
-    void RemoveLine(const char* s, const char* l) { ini->RemoveLine(s ? s : "", l ? l : ""); }
-
-private:
-    static std::unique_ptr<Ini> Open(const char* file)
-    {
-        Engine* engine = Engine::Current();
-        return engine ? engine->OpenConfig(file ? file : "") : std::make_unique<Ini>();
-    }
-
-    std::unique_ptr<Ini> owned;
-    Ini* ini = nullptr;
-};
-
 bool IniRLine(const ScriptIni* self, const char* s, int line, luabind::string& name, luabind::string& value)
 {
     if (!s || !self->Get().SectionExist(s))
@@ -140,29 +51,6 @@ bool IniRLine(const ScriptIni* self, const char* s, int line, luabind::string& n
 // Math (Fvector and friends, xrCore/_vector3d.h)
 
 
-template <typename T>
-struct Flags
-{
-    T flags = 0;
-    T get() const { return flags; }
-    Flags& zero() { flags = 0; return *this; }
-    Flags& one() { flags = static_cast<T>(~T(0)); return *this; }
-    Flags& invert() { flags = static_cast<T>(~flags); return *this; }
-    Flags& invert(const Flags& f) { flags = static_cast<T>(~f.flags); return *this; }
-    Flags& invert(T mask) { flags ^= mask; return *this; }
-    Flags& assign(const Flags& f) { flags = f.flags; return *this; }
-    Flags& assign(T mask) { flags = mask; return *this; }
-    Flags& or_(T mask) { flags |= mask; return *this; }
-    Flags& or_(const Flags& f, T mask) { flags = static_cast<T>(f.flags | mask); return *this; }
-    Flags& and_(T mask) { flags &= mask; return *this; }
-    Flags& and_(const Flags& f, T mask) { flags = static_cast<T>(f.flags & mask); return *this; }
-    Flags& set(T mask, bool value) { if (value) flags |= mask; else flags &= static_cast<T>(~mask); return *this; }
-    bool is(T mask) const { return mask == (flags & mask); }
-    bool is_any(T mask) const { return (flags & mask) != 0; }
-    bool test(T mask) const { return (flags & mask) != 0; }
-    bool equal(const Flags& f) const { return flags == f.flags; }
-    bool equal(const Flags& f, T mask) const { return (flags & mask) == (f.flags & mask); }
-};
 
 template <typename T>
 luabind::scope ExportFlags(const char* name)

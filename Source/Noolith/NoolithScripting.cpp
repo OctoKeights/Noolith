@@ -432,6 +432,32 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithScriptReport(
 			}
 		}));
 
+static FAutoConsoleCommandWithWorldAndArgs GNoolithALife(
+	TEXT("noolith.ALife"),
+	TEXT("The A-Life simulator's server objects: counts by class and what didn't decode; noolith.ALife <id or name> for one object"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
+		[](const TArray<FString>& Args, UWorld*)
+		{
+			const FNoolithScriptEngine* Scripts = NoolithScriptingDetail::Engine.Get();
+			if (!Scripts || !Scripts->HasStartedGame())
+			{
+				UE_LOG(LogNoolith, Display, TEXT("A-Life: no game running (start Play first)"));
+				return;
+			}
+			if (Args.Num() > 0)
+			{
+				const FString Text = Scripts->DescribeALifeObject(FString::Join(Args, TEXT(" ")));
+				UE_LOG(LogNoolith, Display, TEXT("A-Life: %s"), Text.IsEmpty() ? TEXT("no such object") : *Text);
+				return;
+			}
+			TArray<FString> Lines;
+			Scripts->GetALifeReport().ParseIntoArrayLines(Lines);
+			for (const FString& Line : Lines)
+			{
+				UE_LOG(LogNoolith, Display, TEXT("%s"), *Line);
+			}
+		}));
+
 static FAutoConsoleCommand GNoolithResetScripts(
 	TEXT("noolith.ResetScripts"),
 	TEXT("Starts the script engine again, so every script is loaded again (the next level built starts a game on it)"),

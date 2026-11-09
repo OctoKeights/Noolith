@@ -1,4 +1,5 @@
 add_library(NoolithData STATIC
+    include/NoolithData/AllSpawn.h
     include/NoolithData/Animation.h
     include/NoolithData/Archive.h
     include/NoolithData/Chunks.h
@@ -38,6 +39,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Ui/UiXml.h
     include/NoolithData/Ui/UiXmlInit.h
     src/AiGraph.cpp
+    src/AllSpawn.cpp
     src/Animation.cpp
     src/Archive.cpp
     src/Console.cpp
