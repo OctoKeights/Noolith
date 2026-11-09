@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 namespace noolith::ui
 {
@@ -27,9 +28,25 @@ Window* CreateBackground(const XmlReader& xml, const std::string& path, Window* 
 
 Rect ParseRect(const std::string& s, const Rect& def)
 {
+    // Four numbers with anything that isn't part of a number between them ("0, 0, 1024, 768").
     float v[4];
-    if (std::sscanf(s.c_str(), "%f%*[^0-9.-]%f%*[^0-9.-]%f%*[^0-9.-]%f", &v[0], &v[1], &v[2], &v[3]) != 4)
-        return def;
+    const char* p = s.c_str();
+    for (int i = 0; i < 4; ++i)
+    {
+        if (i > 0)
+        {
+            const char* separator = p;
+            while (*p && !std::strchr("0123456789.-", *p))
+                ++p;
+            if (p == separator)
+                return def;
+        }
+        char* end = nullptr;
+        v[i] = std::strtof(p, &end);
+        if (end == p)
+            return def;
+        p = end;
+    }
     return Rect(v[0], v[1], v[2], v[3]);
 }
 
