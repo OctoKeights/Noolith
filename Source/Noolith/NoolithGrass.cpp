@@ -31,7 +31,11 @@ static TAutoConsoleVariable<float> CVarNoolithGrassDensity(
 	TEXT("Grass spacing in metres, as the game's r__detail_density (0.2 dense .. 0.6 sparse; default 0.3)."));
 
 static TAutoConsoleVariable<int32> CVarNoolithGrassShadows(
-	TEXT("noolith.GrassShadows"), 0, TEXT("Let grass cast shadows (costly; the game doesn't)."));
+	TEXT("noolith.GrassShadows"), 1, TEXT("Let the grass near the camera cast shadows (the game's r2_sun_details); 0 = none."));
+
+static TAutoConsoleVariable<float> CVarNoolithGrassShadowDistance(
+	TEXT("noolith.GrassShadowDistance"), 25.0f,
+	TEXT("How far from the camera grass casts shadows, in metres (the game draws grass into the sun's near cascade only)."));
 
 namespace
 {
@@ -315,7 +319,7 @@ void UNoolithGrassComponent::FinishGpuBatch()
 void UNoolithGrassComponent::AddBlock(const FIntPoint& Block, const TArray<TArray<FTransform>>& PerObject)
 {
 	FBlock& Out = Blocks.Add(Block);
-	const bool bShadows = CVarNoolithGrassShadows.GetValueOnGameThread() != 0;
+	const bool bShadows = false; // blocks start without shadows; UpdateShadows turns on the near ones
 	const float Distance = CVarNoolithGrassDistance.GetValueOnGameThread() * 100.0f;
 	for (int32 i = 0; i < PerObject.Num() && i < Meshes.Num(); ++i)
 	{
@@ -336,6 +340,37 @@ void UNoolithGrassComponent::AddBlock(const FIntPoint& Block, const TArray<TArra
 		Out.Components.Add(Component);
 		AllComponents.Add(Component);
 		Out.Instances += PerObject[i].Num();
+	}
+}
+
+void UNoolithGrassComponent::UpdateShadows(const FVector& Camera)
+{
+	// Grass casts shadows only near the camera, as X-Ray draws it into the sun's near cascade only
+	// (r2_sun_details): shadows from every blade out to the draw distance cost far more than they
+	// show. A block switches on inside the distance and off a quarter of a block beyond it, so it
+	// doesn't flip back and forth at the edge.
+	const bool bEnabled = CVarNoolithGrassShadows.GetValueOnGameThread() != 0;
+	const float Near = FMath::Clamp(CVarNoolithGrassShadowDistance.GetValueOnGameThread(), 0.0f, 300.0f) * 100.0f;
+	for (TPair<FIntPoint, FBlock>& Pair : Blocks)
+	{
+		FBlock& Block = Pair.Value;
+		// Distance from the camera to the nearest point of the block.
+		const FVector2D Min(Pair.Key.X * BlockSize, Pair.Key.Y * BlockSize);
+		const FVector2D Closest(FMath::Clamp<double>(Camera.X, Min.X, Min.X + BlockSize), FMath::Clamp<double>(Camera.Y, Min.Y, Min.Y + BlockSize));
+		const float D = static_cast<float>(FVector2D::Distance(Closest, FVector2D(Camera)));
+		const bool bWant = bEnabled && D <= (Block.bShadows ? Near + BlockSize * 0.25f : Near);
+		if (bWant == Block.bShadows)
+		{
+			continue;
+		}
+		Block.bShadows = bWant;
+		for (UInstancedStaticMeshComponent* Component : Block.Components)
+		{
+			if (Component)
+			{
+				Component->SetCastShadow(bWant);
+			}
+		}
 	}
 }
 
@@ -385,12 +420,10 @@ void UNoolithGrassComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	}
 	const bool bEnabled = CVarNoolithGrass.GetValueOnGameThread() != 0;
 	const float Density = CVarNoolithGrassDensity.GetValueOnGameThread();
-	const bool bShadows = CVarNoolithGrassShadows.GetValueOnGameThread() != 0;
-	if (!bEnabled || Density != AppliedDensity || bShadows != bAppliedShadows)
+	if (!bEnabled || Density != AppliedDensity)
 	{
 		ClearBlocks(); // settings changed: rebuild
 		AppliedDensity = Density;
-		bAppliedShadows = bShadows;
 		if (!bEnabled)
 		{
 			return;
@@ -398,6 +431,7 @@ void UNoolithGrassComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	}
 
 	const FVector Camera = PC->PlayerCameraManager->GetCameraLocation();
+	UpdateShadows(Camera);
 	const float Radius = FMath::Clamp(CVarNoolithGrassDistance.GetValueOnGameThread(), 10.0f, 300.0f) * 100.0f;
 	const FIntPoint MinBlock(FMath::FloorToInt(MinSlot.X / float(BlockSlots)), FMath::FloorToInt(MinSlot.Y / float(BlockSlots)));
 	const FIntPoint MaxBlock(FMath::FloorToInt(MaxSlot.X / float(BlockSlots)), FMath::FloorToInt(MaxSlot.Y / float(BlockSlots)));

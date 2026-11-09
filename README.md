@@ -110,7 +110,8 @@ Sound: the games' sounds play through Unreal's audio engine:
 
 Grass and detail objects come from `level.details`, placed as the game places them (on the graphics card;
 `noolith.GpuGrass 0` for the CPU), around you out to `noolith.GrassDistance` (60 m); `noolith.GrassDensity` (0.3,
-the game's spacing), `noolith.Grass 0`, `noolith.GrassShadows 1`.
+the game's spacing), `noolith.Grass 0`. The grass within `noolith.GrassShadowDistance` (25 m) casts shadows, as the game's
+grass shadow option draws it into the sun's near shadows only; `noolith.GrassShadows 0` turns them off.
 
 Particle effects: the level's static effects (`level.ps_static`: fires, anomaly glows, ...) and any effect or group
 from `particles.xr` run the game's own particle simulation, ported line by line from OpenXRay and checked against
