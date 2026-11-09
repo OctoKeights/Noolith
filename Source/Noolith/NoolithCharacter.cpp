@@ -655,6 +655,36 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithFly(
 		}
 	}));
 
+static FAutoConsoleCommandWithWorldAndArgs GNoolithGoto(
+	TEXT("noolith.Goto"),
+	TEXT("noolith.Goto <x> <y> <z> [pitch] [yaw] - fly to a place (Unreal cm) and look that way; for screenshots of a spot."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		ANoolithCharacter* Player = ANoolithCharacter::GetLocal(World);
+		if (!Player || Args.Num() < 3)
+		{
+			UE_LOG(LogNoolith, Display, TEXT("noolith.Goto <x> <y> <z> [pitch] [yaw]%s"),
+				Player ? *FString::Printf(TEXT(" (now at %s)"), *Player->GetActorLocation().ToCompactString()) : TEXT(""));
+			return;
+		}
+		Player->SetFlying(true); // so it stays where it's put
+		Player->SetActorLocation(FVector(FCString::Atod(*Args[0]), FCString::Atod(*Args[1]), FCString::Atod(*Args[2])), false, nullptr, ETeleportType::TeleportPhysics);
+		if (AController* Controller = Player->GetController())
+		{
+			FRotator View = Controller->GetControlRotation();
+			if (Args.Num() > 3)
+			{
+				View.Pitch = FCString::Atof(*Args[3]);
+			}
+			if (Args.Num() > 4)
+			{
+				View.Yaw = FCString::Atof(*Args[4]);
+			}
+			Controller->SetControlRotation(View);
+		}
+		UE_LOG(LogNoolith, Display, TEXT("Noolith: at %s"), *Player->GetActorLocation().ToCompactString());
+	}));
+
 static FAutoConsoleCommandWithWorldAndArgs GNoolithNoclip(
 	TEXT("noolith.Noclip"),
 	TEXT("noolith.Noclip [0|1] - fly through walls."),

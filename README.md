@@ -89,7 +89,8 @@ In a level: W A S D walk, mouse look, Space jump, Ctrl crouch, Shift sprint, L t
 the paused game (`noolith.MainMenu [on|off]` from the console). The game's HUD is drawn over the level, and its own
 keys (the ones in the Options' Controls tab) work: I the inventory, P the PDA, F1 to F4 the quick slots, 1 to 6 the
 slot in hand, R reloads it. `noolith.Fly` toggles flying (Space/E up, Ctrl/Q
-down, Shift faster), `noolith.Noclip` flies through walls. The top-right picker switches level or goes back to the
+down, Shift faster), `noolith.Noclip` flies through walls, `noolith.Goto <x> <y> <z> [pitch] [yaw]` flies to a place
+(Unreal cm; without arguments it says where you are). The top-right picker switches level or goes back to the
 launcher (Shift+F1 frees the mouse in the editor).
 
 You start where the game starts you on that level (its `level.spawn`), among the level's props: boxes, barrels,
