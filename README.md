@@ -122,7 +122,10 @@ simulation). `noolith.PlayParticles <name>` plays one in front of you, e.g. `noo
 `Converter/Tests/NoolithParticlesGpuTests <particles.xr>` runs the graphics card code on the CPU against the CPU
 simulation.
 
-Water and glass use their own materials (reflective, see-through; water ripples and drifts).
+Water and glass use their own materials (reflective, see-through; water ripples and drifts: the ripples bend the
+light on a still surface; the water material's `SurfaceDisplacement` moves the surface with the longer waves too).
+Leaves (X-Ray's `flora\leaf_wave` shaders) use `M_NoolithFoliage`, which lets sunlight through them, so the side of a
+bush or tree crown turned from the sun isn't black.
 
 Textures: `noolith.ImportTextures` (editor) imports the textures you've seen in play as Unreal texture assets, which
 stream (only the detail the camera needs is in memory); `noolith.Test` does this for you on the next run. Until
