@@ -111,6 +111,14 @@ public:
 
 	/** The engine functions the scripts used that aren't ported yet, in the order first used. */
 	TArray<FString> GetMissingApi() const;
+	/**
+	 * The A-Life simulator's objects (the server entities a new game made from all.spawn and the
+	 * ones the scripts created): counts by class, the spawn data that didn't decode to its end,
+	 * the engine classes not ported. Empty before a game starts.
+	 */
+	FString GetALifeReport() const;
+	/** One A-Life object by its id, or by its name; empty if there's none. */
+	FString DescribeALifeObject(const FString& IdOrName) const;
 
 	// --- The game's UI (NoolithData/Ui, drawn by the Noolith module) ---------------------------
 

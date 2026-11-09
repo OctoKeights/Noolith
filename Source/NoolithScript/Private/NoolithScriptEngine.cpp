@@ -393,6 +393,16 @@ bool FNoolithScriptEngine::CallFunction(const FString& Name, FString& OutError)
 	return bOk;
 }
 
+FString FNoolithScriptEngine::GetALifeReport() const
+{
+	return Engine ? NoolithScriptEngineDetail::ToF(Engine->ALifeReport()) : FString();
+}
+
+FString FNoolithScriptEngine::DescribeALifeObject(const FString& IdOrName) const
+{
+	return Engine ? NoolithScriptEngineDetail::ToF(Engine->ALifeDescribe(NoolithScriptEngineDetail::ToStd(IdOrName))) : FString();
+}
+
 TArray<FString> FNoolithScriptEngine::GetMissingApi() const
 {
 	TArray<FString> Names;

@@ -1,103 +1,27 @@
 // The A-Life simulator as the scripts see it, the parts ported so far: alife() (CALifeSimulator,
-// OpenXRay xrGame/alife_simulator_script.cpp) with its object registry and the known info
-// portions, and the server objects' base classes (xrServerEntities: CSE_Abstract, CSE_ALifeObject,
-// CSE_ALifeDynamicObject with the script wrapper of xrServer_script_macroses.h), so the scripts'
-// server classes (se_actor, se_stalker, se_smart_terrain, ...) are made, registered and called as
-// X-Ray does; then the actor's line (xrServer_Objects_ALife_Monsters: cse_alife_dynamic_object_visual,
-// cse_alife_creature_abstract, cse_alife_trader_abstract, cse_alife_creature_actor) with the
-// members the scripts read. The classes between them and these come from lua_help.script
-// (Catalogue.cpp), as do the members not ported yet (STATE_Read and the rest of the saves).
+// OpenXRay xrGame/alife_simulator_script.cpp) with its object registry, the known info portions
+// and the objects the scripts create; and a new game's objects from all.spawn
+// (CALifeSimulatorBase::spawn_new_objects, CALifeSpawnRegistry): every spawn point's entity made
+// by its class (the scripts' server classes through the object factory, the engine's own in
+// ServerEntities.cpp), read from its spawn packet and registered, as X-Ray does when a game starts.
 
 #include "Compiler.h"
 
 #include "ALife.h"
 #include "NoolithData/AiGraph.h"
+#include "NoolithData/AllSpawn.h"
 #include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ObjectFactory.h"
 #include "ScriptCore.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <sstream>
 
 namespace noolith::script
 {
-ServerAbstract::ServerAbstract(const char* section) : sectionName(section ? section : "") {}
-
-namespace
-{
-// A string of the section in system.ltx, or the default (READ_IF_EXISTS).
-std::string SectionString(const char* section, const char* key, const char* fallback)
-{
-    Engine* engine = Engine::Current();
-    Ini* ini = engine ? engine->SystemIni() : nullptr;
-    const std::string* value = ini && section ? ini->ReadString(section, key) : nullptr;
-    return value ? *value : fallback;
-}
-} // namespace
-
-ServerDynamicObjectVisual::ServerDynamicObjectVisual(const char* section) : ServerDynamicObject(section)
-{
-    visualName = SectionString(section, "visual", "");
-}
-
-ServerCreatureActor::ServerCreatureActor(const char* section) : ServerCreatureAbstract(section)
-{
-    characterProfile = SectionString(section, "character_profile", "default");
-    community = "actor";
-}
-
-// The script wrappers (xrServer_script_macroses.h): a script class deriving from a server class
-// has its on_spawn, on_register ... called; the *_static forms are the C++ bases' own, for the
-// scripts' cse_alife_creature_actor.on_register(self) calls.
-template <class Base>
-class DynamicWrapper : public Base, public luabind::wrap_base
-{
-public:
-    explicit DynamicWrapper(const char* section) : Base(section) {}
-
-    void on_spawn() override { luabind::call_member<void>(this, "on_spawn"); }
-    static void on_spawn_static(Base* self) { self->Base::on_spawn(); }
-    void on_before_register() override { luabind::call_member<void>(this, "on_before_register"); }
-    static void on_before_register_static(Base* self) { self->Base::on_before_register(); }
-    void on_register() override { luabind::call_member<void>(this, "on_register"); }
-    static void on_register_static(Base* self) { self->Base::on_register(); }
-    void on_unregister() override { luabind::call_member<void>(this, "on_unregister"); }
-    static void on_unregister_static(Base* self) { self->Base::on_unregister(); }
-    void switch_online() override { luabind::call_member<void>(this, "switch_online"); }
-    static void switch_online_static(Base* self) { self->Base::switch_online(); }
-    void switch_offline() override { luabind::call_member<void>(this, "switch_offline"); }
-    static void switch_offline_static(Base* self) { self->Base::switch_offline(); }
-    bool keep_saved_data_anyway() const override
-    {
-        return luabind::call_member<bool>(const_cast<DynamicWrapper*>(this), "keep_saved_data_anyway");
-    }
-    static bool keep_saved_data_anyway_static(const Base* self) { return self->Base::keep_saved_data_anyway(); }
-};
-
-template <class Base>
-class CreatureWrapper : public DynamicWrapper<Base>
-{
-public:
-    explicit CreatureWrapper(const char* section) : DynamicWrapper<Base>(section) {}
-
-    void on_death(ServerAbstract* killer) override { luabind::call_member<void>(this, "on_death", killer); }
-    static void on_death_static(Base* self, ServerAbstract* killer) { self->Base::on_death(killer); }
-};
-
-using DynamicObjectWrapper = DynamicWrapper<ServerDynamicObject>;
-
-// The virtuals of cse_alife_dynamic_object, defined on each class with its own wrapper.
-#define NOOLITH_DYNAMIC_OBJECT_DEFS(T, W)                                                                  \
-    .def("on_spawn", &T::on_spawn, &W::on_spawn_static)                                                    \
-        .def("on_before_register", &T::on_before_register, &W::on_before_register_static)                  \
-        .def("on_register", &T::on_register, &W::on_register_static)                                       \
-        .def("on_unregister", &T::on_unregister, &W::on_unregister_static)                                 \
-        .def("switch_online", &T::switch_online, &W::switch_online_static)                                 \
-        .def("switch_offline", &T::switch_offline, &W::switch_offline_static)                              \
-        .def("keep_saved_data_anyway", &T::keep_saved_data_anyway, &W::keep_saved_data_anyway_static)
-#define NOOLITH_CREATURE_DEFS(T, W) .def("on_death", &T::on_death, &W::on_death_static)
-
 ALifeSimulator::ALifeSimulator(Engine& inEngine) : engine(inEngine)
 {
     std::unique_ptr<Ini> alife = engine.OpenConfig("alife.ltx");
@@ -125,52 +49,251 @@ ServerDynamicObject* ALifeSimulator::ObjectByName(const char* name) const
     return nullptr;
 }
 
+ServerDynamicObject* ALifeSimulator::StoryObject(uint32_t storyId) const
+{
+    if (storyId == 0xFFFFFFFFu)
+        return nullptr;
+    for (const auto& [id, entry] : objects)
+        if (entry.pointer->storyId == storyId)
+            return entry.pointer;
+    return nullptr;
+}
+
 luabind::object ALifeSimulator::ScriptObject(uint16_t id) const
 {
     auto it = objects.find(id);
-    return it == objects.end() ? luabind::object() : it->second.script;
+    if (it == objects.end())
+        return luabind::object();
+    if (it->second.script.is_valid())
+        return it->second.script;
+    return luabind::object(engine.State(), it->second.pointer);
 }
 
-ServerDynamicObject* ALifeSimulator::Create(const std::string& section, uint16_t id, const std::string& nameReplace)
+bool ALifeSimulator::Make(const std::string& section, Entry& entry, bool allowGeneric, std::string& error)
 {
-    // CObjectFactory::server_object: the script server class registered for the section's class.
+    // CObjectFactory::server_object: the script server class registered for the section's class,
+    // else the engine's class.
     Ini* ini = engine.SystemIni();
     const std::string* classText = ini ? ini->ReadString(section, "class") : nullptr;
     if (!classText)
     {
-        engine.Log(LogLevel::Error, "alife: no class for section " + section);
-        return nullptr;
+        error = "no class for section " + section;
+        return false;
     }
     const uint64_t clsid = MakeClsid(*classText);
     const ObjectFactory::Item* item = engine.Factory().Find(clsid);
-    if (!item || !item->script || !item->server.is_valid())
+    if (item && item->script && item->server.is_valid())
     {
-        // An engine server class (C++ in X-Ray) not ported yet.
-        engine.ReportMissing("server class of " + *classText);
+        try
+        {
+            luabind::object serverClass = item->server;
+            entry.script = serverClass(section.c_str());
+        }
+        catch (const std::exception& e)
+        {
+            error = item->serverClass + "(" + section + "): " + e.what();
+            return false;
+        }
+        entry.pointer = luabind::object_cast_nothrow<ServerDynamicObject*>(entry.script, static_cast<ServerDynamicObject*>(nullptr));
+        if (!entry.pointer)
+        {
+            entry.script = luabind::object();
+            error = item->serverClass + " isn't a cse_alife_dynamic_object (its engine base class isn't ported)";
+            return false;
+        }
+    }
+    else
+    {
+        entry.owned = MakeEngineServerObject(ClsidText(clsid), section.c_str());
+        if (!entry.owned)
+        {
+            if (!allowGeneric)
+            {
+                error = "the engine class " + ClsidText(clsid) + " of " + section + " isn't ported";
+                return false;
+            }
+            // The object exists for the scripts to find; only the common header of its state is read.
+            ++unknownClasses[ClsidText(clsid)];
+            engine.ReportMissing("server class " + ClsidText(clsid));
+            entry.owned = std::make_unique<ServerDynamicObject>(section.c_str());
+            entry.generic = true;
+        }
+        entry.pointer = entry.owned.get();
+    }
+    entry.pointer->scriptClsid = engine.Factory().ScriptClsid(clsid);
+    return true;
+}
+
+uint16_t ALifeSimulator::NextId() const
+{
+    // xrServer::PerformIDgen: the lowest free id (0 is the actor's).
+    uint16_t id = 1;
+    for (const auto& [taken, entry] : objects)
+    {
+        if (taken > id)
+            break;
+        if (taken == id)
+            ++id;
+    }
+    return id;
+}
+
+ServerDynamicObject* ALifeSimulator::Spawn(const SpawnVertex& vertex, uint16_t id)
+{
+    // The section first (a plain read of the header), then the object of its class reads the whole packet.
+    NetPacket packet(vertex.spawnPacket);
+    ServerAbstract probe("");
+    std::string error;
+    if (!probe.Spawn_Read(packet, &error))
+    {
+        ++failed;
+        engine.Log(LogLevel::Warning, "all.spawn vertex " + std::to_string(vertex.vertexId) + ": " + error);
         return nullptr;
     }
-    luabind::object instance;
+    Entry entry;
+    if (!Make(probe.sectionName, entry, true, error))
+    {
+        ++failed;
+        engine.Log(LogLevel::Error, "The server object " + probe.nameReplace + " (" + probe.sectionName + "): " + error);
+        return nullptr;
+    }
+    ServerDynamicObject* object = entry.pointer;
+    packet.r_seek(0);
+    object->Spawn_Read(packet); // a script's STATE_Read may throw: the caller logs it and goes on
+    object->id = id;
+    spawnVersion = object->version;
+    spawnScriptVersion = object->scriptVersion;
+    if (!entry.generic && (object->stateRead != object->stateSize || packet.Overrun()))
+    {
+        // Too little read, or too much (the packet stops a read at its end, so an over-read shows as
+        // its overrun flag, not as a count past the size).
+        Mismatch& mismatch = mismatches[object->ClassName()];
+        if (mismatch.count++ == 0)
+        {
+            mismatch.read = object->stateRead;
+            mismatch.size = object->stateSize;
+            mismatch.overrun = packet.Overrun();
+            mismatch.example = object->nameReplace;
+        }
+    }
+    ++fromSpawnFile;
+    ++(entry.script.is_valid() ? scriptClassCount : engineClassCount);
+    objects[id] = std::move(entry);
+    return object;
+}
+
+void ALifeSimulator::SpawnNewObjects(const AllSpawn& spawns)
+{
+    // As in X-Ray, every spawn packet is read before any object registers (CALifeSpawnRegistry::load
+    // makes the spawn points' entities, then spawn_new_objects registers them): the scripts' STATE_Read
+    // of one object (a smart cover putting itself in its registry) is seen by another's on_register
+    // (a smart terrain's jobs naming that cover) whatever their order in the file. The actor is
+    // registered last, with id 0 as X-Ray gives it: its on_register fills the simulation's start
+    // positions from the smart terrains.
+    std::vector<ServerDynamicObject*> made;
+    ServerDynamicObject* actor = nullptr;
+    made.reserve(spawns.vertices.size());
+    uint16_t nextId = 1;
+    for (const SpawnVertex& vertex : spawns.vertices)
+    {
+        NetPacket packet(vertex.spawnPacket);
+        ServerAbstract probe("");
+        const bool isActor = probe.Spawn_Read(packet) && probe.sectionName == "actor" && !actor;
+        try
+        {
+            ServerDynamicObject* object = Spawn(vertex, isActor ? 0 : nextId);
+            if (!object)
+                continue;
+            if (isActor)
+                actor = object;
+            else
+            {
+                ++nextId;
+                made.push_back(object);
+            }
+        }
+        catch (const std::exception& e)
+        {
+            ++failed;
+            engine.Log(LogLevel::Error, "all.spawn vertex " + std::to_string(vertex.vertexId) + ": " + e.what());
+            if (!isActor)
+                ++nextId; // the id stays unused, as X-Ray's would
+        }
+    }
+    // Every object's on_before_register (where smart covers and smart terrains put themselves in
+    // their registries) before any on_register (where a smart terrain's jobs name its covers,
+    // wherever they are in the file), as CALifeSimulatorBase::load does.
+    if (actor)
+        made.push_back(actor);
+    for (ServerDynamicObject* object : made)
+        BeforeRegister(object);
+    for (ServerDynamicObject* object : made)
+        FinishRegister(object);
+    engine.Log(LogLevel::Info, Report());
+}
+
+ServerDynamicObject* ALifeSimulator::CreateObject(const std::string& section, const Fvector& position, uint32_t levelVertex,
+    uint16_t gameVertex, uint16_t parent, std::string* error)
+{
+    // CALifeSimulator::spawn_item: the object is named after its section, placed where the
+    // scripts say, registered at once.
+    Entry entry;
+    std::string why;
+    if (!Make(section, entry, false, why))
+    {
+        if (error)
+            *error = why;
+        return nullptr;
+    }
+    ServerDynamicObject* object = entry.pointer;
+    object->id = NextId();
+    object->nameReplace = section;
+    object->position = position;
+    object->levelVertexId = levelVertex;
+    object->gameVertexId = gameVertex;
+    object->parentId = parent;
+    object->version = spawnVersion;
+    object->scriptVersion = spawnScriptVersion;
+    ++created;
+    objects[object->id] = std::move(entry);
+    Register(object);
+    return object;
+}
+
+void ALifeSimulator::Release(uint16_t id)
+{
+    // The objects inside it go first.
+    std::vector<uint16_t> children;
+    for (const auto& [childId, entry] : objects)
+        if (entry.pointer->parentId == id && childId != id)
+            children.push_back(childId);
+    for (uint16_t child : children)
+        Release(child);
+
+    auto it = objects.find(id);
+    if (it == objects.end())
+        return;
+    ServerDynamicObject* object = it->second.pointer;
     try
     {
-        luabind::object serverClass = item->server;
-        instance = serverClass(section.c_str());
+        object->on_unregister();
     }
     catch (const std::exception& e)
     {
-        engine.Log(LogLevel::Error, "alife: " + item->serverClass + "(" + section + "): " + e.what());
-        return nullptr;
+        engine.Log(LogLevel::Error, "The server object " + object->nameReplace + ": " + e.what());
     }
-    ServerDynamicObject* object = luabind::object_cast_nothrow<ServerDynamicObject*>(instance, static_cast<ServerDynamicObject*>(nullptr));
-    if (!object)
-    {
-        engine.Log(LogLevel::Error, "alife: " + item->serverClass + " isn't a cse_alife_dynamic_object");
-        return nullptr;
-    }
-    object->id = id;
-    object->nameReplace = nameReplace;
-    object->scriptClsid = engine.Factory().ScriptClsid(clsid);
-    objects[id] = Entry{instance, object};
-    return object;
+    if (auto* monster = dynamic_cast<ServerMonsterAbstract*>(object); monster && monster->groupId != 0xFFFF)
+        if (auto* group = dynamic_cast<ServerOnlineOfflineGroup*>(Object(monster->groupId)))
+            group->unregister_member(id);
+    if (auto* group = dynamic_cast<ServerOnlineOfflineGroup*>(object))
+        for (auto& [memberId, member] : group->members)
+            if (member)
+                member->groupId = 0xFFFF;
+    auto count = classCounts.find(object->ClassName());
+    if (count != classCounts.end() && count->second > 0)
+        --count->second;
+    infos.erase(id);
+    objects.erase(it);
 }
 
 void ALifeSimulator::PlaceOnGraphs(ServerALifeObject* object) const
@@ -198,13 +321,27 @@ int ALifeSimulator::LevelId(const char* name) const
     return level ? level->id : 0xFF;
 }
 
-bool ALifeSimulator::Register(ServerDynamicObject* object)
+bool ALifeSimulator::BeforeRegister(ServerDynamicObject* object)
 {
-    // CALifeSimulatorBase::register_object, then the object's on_spawn as a new game's spawn does it.
+    ++classCounts[object->ClassName()];
     PlaceOnGraphs(object);
     try
     {
         object->on_before_register();
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        engine.Log(LogLevel::Error, "The server object " + object->nameReplace + ": " + e.what());
+        return false;
+    }
+}
+
+bool ALifeSimulator::FinishRegister(ServerDynamicObject* object)
+{
+    // CALifeSimulatorBase::register_object's on_register, then the object's on_spawn as a new game's spawn does it.
+    try
+    {
         object->on_register();
         object->on_spawn();
         return true;
@@ -214,6 +351,12 @@ bool ALifeSimulator::Register(ServerDynamicObject* object)
         engine.Log(LogLevel::Error, "The server object " + object->nameReplace + ": " + e.what());
         return false;
     }
+}
+
+bool ALifeSimulator::Register(ServerDynamicObject* object)
+{
+    const bool before = BeforeRegister(object);
+    return FinishRegister(object) && before;
 }
 
 bool ALifeSimulator::HasInfo(uint16_t id, const char* info) const
@@ -236,19 +379,103 @@ void ALifeSimulator::DisableInfo(uint16_t id, const char* info)
         it->second.erase(std::remove(it->second.begin(), it->second.end(), info), it->second.end());
 }
 
+std::string ALifeSimulator::Report() const
+{
+    std::ostringstream out;
+    out << "A-Life: " << objects.size() << " server objects (" << fromSpawnFile << " from all.spawn: " << scriptClassCount
+        << " of script classes, " << engineClassCount << " of engine classes; " << created << " made by the scripts";
+    if (failed)
+        out << "; " << failed << " failed";
+    out << ")";
+    if (!classCounts.empty())
+    {
+        std::vector<std::pair<std::string, uint32_t>> sorted(classCounts.begin(), classCounts.end());
+        std::stable_sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        out << "\n  by class:";
+        for (const auto& [name, count] : sorted)
+            out << " " << name << " " << count;
+    }
+    if (!mismatches.empty())
+    {
+        out << "\n  spawn states that didn't read to their end (the class's layout is off):";
+        for (const auto& [name, mismatch] : mismatches)
+            out << " " << name << " x" << mismatch.count << " (" << (mismatch.overrun ? "read past the end of " : "read ") << mismatch.read << " of "
+                << mismatch.size << " bytes, e.g. " << mismatch.example << ")";
+    }
+    if (!unknownClasses.empty())
+    {
+        out << "\n  engine classes not ported (plain objects, their state's header only):";
+        for (const auto& [name, count] : unknownClasses)
+            out << " " << name << " x" << count;
+    }
+    return out.str();
+}
+
+std::string ALifeSimulator::Describe(uint16_t id) const
+{
+    const auto it = objects.find(id);
+    if (it == objects.end())
+        return std::string();
+    const ServerDynamicObject* o = it->second.pointer;
+    std::ostringstream out;
+    out << o->nameReplace << " (" << o->sectionName << "): " << o->ClassName() << (it->second.script.is_valid() ? " through its script class" : "")
+        << ", id " << o->id;
+    if (o->parentId != 0xFFFF)
+        out << " in " << o->parentId;
+    out << ", position " << o->position.x << " " << o->position.y << " " << o->position.z << ", level vertex " << o->levelVertexId
+        << ", game vertex " << o->gameVertexId << " (" << LevelName(engine.Graphs().Game() && engine.Graphs().Game()->ValidVertexId(o->gameVertexId)
+            ? engine.Graphs().Game()->Vertices()[o->gameVertexId].levelId : 0xFF) << ")";
+    if (o->storyId != 0xFFFFFFFFu)
+        out << ", story id " << o->storyId;
+    if (!o->iniString.empty())
+        out << ", custom data " << o->iniString.size() << " chars";
+    out << ", spawn version " << o->version << "/" << o->scriptVersion << ", state " << o->stateRead << "/" << o->stateSize;
+    if (const auto* creature = dynamic_cast<const ServerCreatureAbstract*>(o))
+        out << ", team/squad/group " << int(creature->team) << "/" << int(creature->squad) << "/" << int(creature->group) << ", health " << creature->health;
+    if (const auto* monster = dynamic_cast<const ServerMonsterAbstract*>(o))
+        out << ", squad object " << monster->groupId << ", smart terrain " << monster->smartTerrainId;
+    if (const auto* group = dynamic_cast<const ServerOnlineOfflineGroup*>(o))
+    {
+        out << ", members";
+        for (const auto& [memberId, member] : group->members)
+            out << " " << memberId << (member ? " (" + member->nameReplace + ")" : "");
+    }
+    return out.str();
+}
+
 void ALifeDeleter::operator()(ALifeSimulator* simulator) const { delete simulator; }
+
+std::string Engine::ALifeReport() const { return alife ? alife->Report() : std::string(); }
+
+std::string Engine::ALifeDescribe(const std::string& idOrName) const
+{
+    if (!alife || idOrName.empty())
+        return std::string();
+    const bool numeric = std::all_of(idOrName.begin(), idOrName.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    if (numeric)
+        return alife->Describe(static_cast<uint16_t>(std::atoi(idOrName.c_str())));
+    const ServerDynamicObject* object = alife->ObjectByName(idOrName.c_str());
+    return object ? alife->Describe(object->id) : std::string();
+}
 
 bool Engine::StartGame(std::string& error)
 {
-    // CALifeSimulator: the simulator exists before the scripts' start_game_callback, then a new
-    // game's objects come in. All.spawn isn't read here yet: the actor comes in on its own.
+    // CALifeSimulator: the simulator exists before the scripts' start_game_callback (which sets
+    // up the scripts' tables the server objects' classes use), then a new game's objects come from
+    // all.spawn, the actor among them. Without a spawn file the actor alone is made.
     alife.reset();
     alife.reset(new ALifeSimulator(*this));
     std::unique_ptr<Ini> alifeLtx = OpenConfig("alife.ltx");
     const std::string* callback = alifeLtx->ReadString("alife", "start_game_callback");
     const bool ok = CallFunction(callback ? *callback : std::string("_G.start_game_callback"), error);
-    if (ServerDynamicObject* actor = alife->Create("actor", 0, "actor"))
-        alife->Register(actor);
+    if (const AllSpawn* spawns = Spawns())
+        alife->SpawnNewObjects(*spawns);
+    if (!alife->Actor())
+    {
+        std::string why;
+        if (!alife->CreateObject("actor", Fvector(), ai::kInvalidVertex, ai::kInvalidGameVertex, 0xFFFF, &why))
+            host.Log(LogLevel::Error, "The actor's server object: " + why);
+    }
     return ok;
 }
 
@@ -260,20 +487,53 @@ ALifeSimulator* GetALife(lua_State* L)
     return engine ? engine->ALife() : nullptr;
 }
 
-const char* AbstractName(const ServerAbstract* self) { return self->nameReplace.c_str(); }
-const char* AbstractSection(const ServerAbstract* self) { return self->sectionName.c_str(); }
-
 ServerDynamicObject* AlifeObject(const ALifeSimulator* self, uint16_t id) { return self->Object(id); }
 ServerDynamicObject* AlifeObjectNoAssert(const ALifeSimulator* self, uint16_t id, bool) { return self->Object(id); }
 ServerDynamicObject* AlifeObjectByName(const ALifeSimulator* self, const char* name) { return self->ObjectByName(name); }
+ServerDynamicObject* AlifeStoryObject(const ALifeSimulator* self, uint32_t storyId) { return self->StoryObject(storyId); }
 bool ValidObjectId(const ALifeSimulator*, uint16_t id) { return id != 0xFFFF; }
 bool HasInfo(const ALifeSimulator* self, uint16_t id, const char* info) { return self->HasInfo(id, info); }
 bool DontHasInfo(const ALifeSimulator* self, uint16_t id, const char* info) { return !self->HasInfo(id, info); }
 
-const char* TraderProfile(const ServerTraderAbstract* self) { return self->characterProfile.c_str(); }
-const char* TraderCommunity(const ServerTraderAbstract* self) { return self->community.c_str(); }
-int TraderRank(const ServerTraderAbstract* self) { return self->rank; }
-int TraderReputation(const ServerTraderAbstract* self) { return self->reputation; }
+// alife():create(section, position, level vertex, game vertex[, parent]): the new object as the
+// scripts hold it (its script class instance), or nil with the reason logged.
+luabind::object AlifeCreate(ALifeSimulator* self, const char* section, const Fvector& position, uint32_t levelVertex, uint16_t gameVertex,
+    uint16_t parent)
+{
+    std::string error;
+    ServerDynamicObject* object = self->CreateObject(section ? section : "", position, levelVertex, gameVertex, parent, &error);
+    if (!object)
+    {
+        self->GetEngine().Log(LogLevel::Error, "alife():create(" + std::string(section ? section : "nil") + "): " + error);
+        return luabind::object();
+    }
+    return self->ScriptObject(object->id);
+}
+
+luabind::object AlifeCreateNoParent(ALifeSimulator* self, const char* section, const Fvector& position, uint32_t levelVertex, uint16_t gameVertex)
+{
+    return AlifeCreate(self, section, position, levelVertex, gameVertex, 0xFFFF);
+}
+
+void AlifeRelease(ALifeSimulator* self, ServerDynamicObject* object, bool)
+{
+    if (object)
+        self->Release(object->id);
+}
+
+void AlifeReleaseOne(ALifeSimulator* self, ServerDynamicObject* object) { AlifeRelease(self, object, true); }
+
+void AlifeSetSwitchOnline(ALifeSimulator* self, uint16_t id, bool value)
+{
+    if (ServerDynamicObject* object = self->Object(id))
+        object->can_switch_online(value);
+}
+
+void AlifeSetSwitchOffline(ALifeSimulator* self, uint16_t id, bool value)
+{
+    if (ServerDynamicObject* object = self->Object(id))
+        object->can_switch_offline(value);
+}
 } // namespace
 
 void ExportALife(Engine& engine)
@@ -282,82 +542,21 @@ void ExportALife(Engine& engine)
     lua_State* L = engine.State();
     module(L)
     [
-        class_<ServerAbstract>("cse_abstract")
-            .def_readonly("id", &ServerAbstract::id)
-            .def_readonly("parent_id", &ServerAbstract::parentId)
-            .def_readonly("script_version", &ServerAbstract::scriptVersion)
-            .def_readwrite("position", &ServerAbstract::position)
-            .def_readwrite("angle", &ServerAbstract::angle)
-            .def("name", &AbstractName)
-            .def("section_name", &AbstractSection)
-            .def("clsid", &ServerAbstract::clsid),
-
-        class_<ServerALifeObject, bases<ServerAbstract>>("cse_alife_object")
-            .def(constructor<const char*>())
-            .def_readonly("online", &ServerALifeObject::online)
-            .def_readwrite("m_level_vertex_id", &ServerALifeObject::levelVertexId)
-            .def_readwrite("m_game_vertex_id", &ServerALifeObject::gameVertexId)
-            .def_readonly("m_story_id", &ServerALifeObject::storyId)
-            .def("can_switch_online", (bool (ServerALifeObject::*)() const)(&ServerALifeObject::can_switch_online))
-            .def("can_switch_online", (void (ServerALifeObject::*)(bool))(&ServerALifeObject::can_switch_online))
-            .def("can_switch_offline", (bool (ServerALifeObject::*)() const)(&ServerALifeObject::can_switch_offline))
-            .def("can_switch_offline", (void (ServerALifeObject::*)(bool))(&ServerALifeObject::can_switch_offline))
-            .def("interactive", &ServerALifeObject::interactive)
-            .def("used_ai_locations", &ServerALifeObject::used_ai_locations)
-            .def("use_ai_locations", &ServerALifeObject::use_ai_locations)
-            .def("visible_for_map", (bool (ServerALifeObject::*)() const)(&ServerALifeObject::visible_for_map))
-            .def("visible_for_map", (void (ServerALifeObject::*)(bool))(&ServerALifeObject::visible_for_map))
-            .def("can_save", &ServerALifeObject::can_save)
-            .def("move_offline", (bool (ServerALifeObject::*)() const)(&ServerALifeObject::move_offline))
-            .def("move_offline", (void (ServerALifeObject::*)(bool))(&ServerALifeObject::move_offline)),
-
-        class_<ServerDynamicObject, bases<ServerALifeObject>, default_holder, DynamicObjectWrapper>("cse_alife_dynamic_object")
-            .def(constructor<const char*>())
-            NOOLITH_DYNAMIC_OBJECT_DEFS(ServerDynamicObject, DynamicObjectWrapper),
-
-        class_<ServerVisual>("cse_visual"),
-
-        class_<ServerDynamicObjectVisual, bases<ServerDynamicObject, ServerVisual>, default_holder, DynamicWrapper<ServerDynamicObjectVisual>>(
-            "cse_alife_dynamic_object_visual")
-            .def(constructor<const char*>())
-            NOOLITH_DYNAMIC_OBJECT_DEFS(ServerDynamicObjectVisual, DynamicWrapper<ServerDynamicObjectVisual>),
-
-        class_<ServerCreatureAbstract, bases<ServerDynamicObjectVisual>, default_holder, CreatureWrapper<ServerCreatureAbstract>>(
-            "cse_alife_creature_abstract")
-            .def(constructor<const char*>())
-            .def_readwrite("team", &ServerCreatureAbstract::team)
-            .def_readwrite("squad", &ServerCreatureAbstract::squad)
-            .def_readwrite("group", &ServerCreatureAbstract::group)
-            .def("g_team", &ServerCreatureAbstract::g_team)
-            .def("g_squad", &ServerCreatureAbstract::g_squad)
-            .def("g_group", &ServerCreatureAbstract::g_group)
-            .def("alive", &ServerCreatureAbstract::alive)
-            .def("health", &ServerCreatureAbstract::get_health)
-            NOOLITH_DYNAMIC_OBJECT_DEFS(ServerCreatureAbstract, CreatureWrapper<ServerCreatureAbstract>)
-            NOOLITH_CREATURE_DEFS(ServerCreatureAbstract, CreatureWrapper<ServerCreatureAbstract>),
-
-        class_<ServerTraderAbstract>("cse_alife_trader_abstract")
-            .def("profile_name", &TraderProfile)
-            .def("community", &TraderCommunity)
-            .def("rank", &TraderRank)
-            .def("reputation", &TraderReputation),
-
-        class_<ServerPhSkeleton>("cse_ph_skeleton"),
-
-        class_<ServerCreatureActor, bases<ServerCreatureAbstract, ServerTraderAbstract, ServerPhSkeleton>, default_holder,
-            CreatureWrapper<ServerCreatureActor>>("cse_alife_creature_actor")
-            .def(constructor<const char*>())
-            NOOLITH_DYNAMIC_OBJECT_DEFS(ServerCreatureActor, CreatureWrapper<ServerCreatureActor>)
-            NOOLITH_CREATURE_DEFS(ServerCreatureActor, CreatureWrapper<ServerCreatureActor>),
-
         class_<ALifeSimulator>("alife_simulator")
             .def("actor", &ALifeSimulator::Actor)
             .def("object", &AlifeObject)
             .def("object", &AlifeObjectNoAssert)
             .def("object", &AlifeObjectByName)
+            .def("story_object", &AlifeStoryObject)
             .def("valid_object_id", &ValidObjectId)
             .def("has_info", &HasInfo)
             .def("dont_has_info", &DontHasInfo)
+            .def("create", &AlifeCreate)
+            .def("create", &AlifeCreateNoParent)
+            .def("release", &AlifeRelease)
+            .def("release", &AlifeReleaseOne)
+            .def("set_switch_online", &AlifeSetSwitchOnline)
+            .def("set_switch_offline", &AlifeSetSwitchOffline)
             .def("switch_distance", (float (ALifeSimulator::*)() const)(&ALifeSimulator::SwitchDistance))
             .def("switch_distance", (void (ALifeSimulator::*)(float))(&ALifeSimulator::SwitchDistance))
             .def("set_switch_distance", (void (ALifeSimulator::*)(float))(&ALifeSimulator::SwitchDistance))
