@@ -179,4 +179,29 @@ struct Fcolor
     }
 };
 
+// Flags<T> (xrCore/_flags.h), the scripts' flags8/16/32.
+template <typename T>
+struct Flags
+{
+    T flags = 0;
+    T get() const { return flags; }
+    Flags& zero() { flags = 0; return *this; }
+    Flags& one() { flags = static_cast<T>(~T(0)); return *this; }
+    Flags& invert() { flags = static_cast<T>(~flags); return *this; }
+    Flags& invert(const Flags& f) { flags = static_cast<T>(~f.flags); return *this; }
+    Flags& invert(T mask) { flags ^= mask; return *this; }
+    Flags& assign(const Flags& f) { flags = f.flags; return *this; }
+    Flags& assign(T mask) { flags = mask; return *this; }
+    Flags& or_(T mask) { flags |= mask; return *this; }
+    Flags& or_(const Flags& f, T mask) { flags = static_cast<T>(f.flags | mask); return *this; }
+    Flags& and_(T mask) { flags &= mask; return *this; }
+    Flags& and_(const Flags& f, T mask) { flags = static_cast<T>(f.flags & mask); return *this; }
+    Flags& set(T mask, bool value) { if (value) flags |= mask; else flags &= static_cast<T>(~mask); return *this; }
+    bool is(T mask) const { return mask == (flags & mask); }
+    bool is_any(T mask) const { return (flags & mask) != 0; }
+    bool test(T mask) const { return (flags & mask) != 0; }
+    bool equal(const Flags& f) const { return flags == f.flags; }
+    bool equal(const Flags& f, T mask) const { return (flags & mask) == (f.flags & mask); }
+};
+
 } // namespace noolith::script

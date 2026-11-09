@@ -35,6 +35,7 @@ namespace ai
 {
 class AiGraphs; // NoolithData/AiGraph.h: the level graphs, the game graph and the cross tables
 } // namespace ai
+struct AllSpawn; // NoolithData/AllSpawn.h: the spawn file (every object's spawn packet, the patrol paths)
 } // namespace noolith
 
 namespace noolith::script
@@ -235,8 +236,13 @@ public:
     bool StartGame(std::string& error);
     // alife(); nullptr before a game starts.
     ALifeSimulator* ALife() const { return alife.get(); }
+    // The simulator's objects for the console (ALifeSimulator::Report, Describe); "" before a game starts.
+    std::string ALifeReport() const;
+    std::string ALifeDescribe(const std::string& idOrName) const;
     // The AI graphs (game_graph(), level.vertex_position and the rest), read on first use.
     ai::AiGraphs& Graphs();
+    // all.spawn (a new game's objects, the patrol paths), read on first use; nullptr if the game has none readable.
+    const AllSpawn* Spawns();
 
     // level.get_game_difficulty() (game_difficulty: novice 0, stalker 1, veteran 2, master 3).
     int GameDifficulty() const { return gameDifficulty; }
@@ -328,6 +334,8 @@ private:
     std::string levelName;
     std::unique_ptr<ALifeSimulator, ALifeDeleter> alife;
     std::shared_ptr<ai::AiGraphs> graphs;
+    std::unique_ptr<AllSpawn> spawns;
+    bool spawnsTried = false;
     int gameDifficulty = 1; // g_game_difficulty gd_stalker, the game's default
     noolith::Console console;
     std::map<uint16_t, std::unique_ptr<GameObject, GameObjectDeleter>> objects;
@@ -354,7 +362,8 @@ void ExportMath(Engine& engine);    // vector, vector2, fcolor, flags16/32, Fbox
 void ExportIni(Engine& engine);     // ini_file, system_ini, game_ini, create_ini_file
 void ExportFactory(Engine& engine); // object_factory (the clsid table comes after the registrators)
 void ExportGame(Engine& engine);    // game.CTime, game.time, game.get_game_time, get_console, getFS
-void ExportALife(Engine& engine);   // alife(), cse_abstract, cse_alife_object, cse_alife_dynamic_object
+void ExportServerEntities(Engine& engine); // net_packet, the cse_* server classes, CALifeSmartTerrainTask
+void ExportALife(Engine& engine);   // alife() and alife_simulator
 void ExportObjects(Engine& engine); // game_object, object_binder, device(), level basics
 void ExportUi(Engine& engine);      // CUIWindow and the controls, CScriptXmlInit, CUIScriptWnd, ui_events, main_menu
 void ExportAi(Engine& engine);      // game_graph() with its vertices and levels, gg_*, level.vertex_position/vertex_id/...
