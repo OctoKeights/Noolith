@@ -25,6 +25,7 @@
 #include "NoolithData/Game/PlayerHud.h"
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Weapon.h"
+#include "NoolithData/Game/World.h"
 #include "NoolithData/GameMaterials.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Video.h"
