@@ -17,10 +17,56 @@ namespace noolith::ui
 struct DrawList;
 } // namespace noolith::ui
 
+#include "NoolithData/Game/Combat.h"
+#include "NoolithData/Game/Weapon.h"
+#include "NoolithData/Game/World.h"
+
+namespace noolith
+{
+class Ini;
+} // namespace noolith
+
 namespace noolith::game
 {
 class PlayerHud;
 } // namespace noolith::game
+
+/** What the shooter is doing this frame (the actor's accuracy). */
+struct FNoolithShooterState
+{
+	float Velocity = 0.0f;        // cm/s
+	float AngularVelocity = 0.0f; // degrees/s of the view
+	bool bCrouch = false;
+	bool bAccelerated = true;     // running (X-Ray's normal pace)
+};
+
+/** A sound of the weapon in hand: a game sound path ("weapons\\ak74_shot"), its volume and delay. */
+struct FNoolithWeaponSound
+{
+	FString Sound;
+	float Volume = 1.0f;
+	float Delay = 0.0f;
+};
+
+/** What the weapon in the player's hands did this frame (FNoolithScriptEngine::UpdateWeapon). */
+struct FNoolithWeaponFrame
+{
+	/** Bullets that left the barrel (X-Ray space; the bullets subsystem flies them). */
+	TArray<noolith::game::Shot> Shots;
+	TArray<FNoolithWeaponSound> Sounds;
+	/** A shot this frame: the muzzle's flame, smoke, shells and light. */
+	bool bShot = false;
+	FString FlameParticles, SmokeParticles, ShellParticles;
+	bool bLight = false;
+	FLinearColor LightColor = FLinearColor::Black;
+	float LightRange = 0.0f; // metres
+	float LightTime = 0.0f;  // seconds
+	/** The camera's recoil this frame (degrees to add; pitch up is positive). */
+	float RecoilPitch = 0.0f;
+	float RecoilYaw = 0.0f;
+	bool bZoomed = false;
+	float ZoomFov = 0.0f; // the scope's field of view when zoomed (0: none)
+};
 
 /** What the player did this frame, for the stamina (X-Ray's mstate_real). */
 struct FNoolithActorMotion
@@ -55,6 +101,34 @@ struct FNoolithScriptView
 	/** Horizontal, in degrees, as Unreal's cameras have it (device().fov is X-Ray's vertical one). */
 	float Fov = 90.0f;
 	FIntPoint ViewportSize = FIntPoint(1920, 1080);
+};
+
+/**
+ * A person or monster of the A-Life simulation coming onto the level around the player (switched
+ * online) or leaving it (offline, or released): FNoolithScriptEngine::TakeALifeSwitches.
+ */
+struct FNoolithALifeSwitch
+{
+	uint16 Id = 0xFFFF;
+	bool bOnline = false;
+	FString Name;    // its object name ("zat_b7_stalker_victim_16584")
+	FString Section; // its spawn section ("sim_default_stalker_1"): its condition and immunities
+	FString Visual;  // its model ("actors\\stalker_neutral\\stalker_neutral_2_mask"), its specific character's
+	FVector Position = FVector::ZeroVector; // Unreal space, cm (its feet, on the AI's graph)
+	float Yaw = 0.0f;                       // degrees, Unreal
+	bool bAlive = true;
+	bool bStalker = false;   // a person (a stalker or trader), else a monster
+	uint16 Squad = 0xFFFF;   // its squad (0xFFFF: none)
+	int32 SquadIndex = 0;    // its place in the squad (0: the commander)
+};
+
+/** Where an online person or monster is this frame, walking the level (FNoolithScriptEngine::GetCreaturePoses). */
+struct FNoolithCreaturePose
+{
+	uint16 Id = 0xFFFF;
+	FVector Position = FVector::ZeroVector; // Unreal space, cm (its feet)
+	float Yaw = 0.0f;                       // degrees, Unreal
+	uint8 Movement = 0;                     // 0 standing, 1 walking, 2 running
 };
 
 /**
@@ -94,6 +168,24 @@ public:
 	bool StartGame(FString& OutError);
 	bool HasStartedGame() const { return bGameStarted; }
 
+	// --- The A-Life simulation (Private/Core/ALife.h) --------------------------------------------
+
+	/** The game runs the simulation of its all.spawn: the people and monsters come from it. */
+	bool HasALife() const;
+	/**
+	 * A frame of the simulation, after the actor's UpdateObject (it switches around the actor): who
+	 * comes onto the level and who goes (TakeALifeSwitches), the scheduler's updates.
+	 */
+	void UpdateALife();
+	/** The people and monsters that came onto the level or left it since the last call, in order. */
+	TArray<FNoolithALifeSwitch> TakeALifeSwitches();
+	/** One of them died on the level (KillerId: who killed it, 0 the player, 0xFFFF none): its squad and smart terrain hear of it. */
+	void ALifeObjectDied(uint16 Id, uint16 KillerId);
+	/** "6968 objects: 123 squads, 1090 people and monsters (14 online), 215 smart terrains; the actor on zaton" */
+	FString DescribeALife() const;
+	/** The online people and monsters where they've walked to this frame (on the level graph, to their smart terrains' jobs). */
+	TArray<FNoolithCreaturePose> GetCreaturePoses() const;
+
 	bool LoadGlobalNamespace();
 	bool ProcessFile(const FString& Name, bool bWarnIfMissing = true);
 	bool NamespaceLoaded(const FString& Name);
@@ -111,14 +203,6 @@ public:
 
 	/** The engine functions the scripts used that aren't ported yet, in the order first used. */
 	TArray<FString> GetMissingApi() const;
-	/**
-	 * The A-Life simulator's objects (the server entities a new game made from all.spawn and the
-	 * ones the scripts created): counts by class, the spawn data that didn't decode to its end,
-	 * the engine classes not ported. Empty before a game starts.
-	 */
-	FString GetALifeReport() const;
-	/** One A-Life object by its id, or by its name; empty if there's none. */
-	FString DescribeALifeObject(const FString& IdOrName) const;
 
 	// --- The game's UI (NoolithData/Ui, drawn by the Noolith module) ---------------------------
 
@@ -170,6 +254,22 @@ public:
 	FNoolithActorStatus GetActorStatus() const;
 	/** The first-person hands and the item in them (X-Ray's player_hud), kept with the actor; the front end shows them. */
 	noolith::game::PlayerHud* GetPlayerHud() const;
+	/**
+	 * A frame of the weapon in the player's hands, after UpdateActor: the trigger (the game's keys), the
+	 * shots fired along Direction from Eye (Unreal space), the hands following (drawing, shooting,
+	 * reloading), the sounds, the recoil. Updates the hands' clock too.
+	 */
+	FNoolithWeaponFrame UpdateWeapon(float DeltaSeconds, const FVector& Eye, const FVector& Direction, const FNoolithShooterState& State);
+	/** A hit on the player (a bullet, an anomaly, a fall): the belt's artefacts, the outfit, the immunities. */
+	FNoolithActorStatus HitActor(const noolith::game::Hit& Hit);
+	/** The chance a bullet at the player really hits (hit_probability for the difficulty). */
+	float GetActorHitProbability() const;
+	/** The world's ballistics ([bullet_manager]; Shadow of Chernobyl's shooting rules for its data). */
+	const noolith::game::BallisticsConfig& GetBallistics() const;
+	/** The game's system.ltx (nullptr before it's read). */
+	const noolith::Ini* GetSystemIni() const;
+	/** g_game_difficulty: the actor's immunities and the hit power of its weapons. */
+	void SetDifficulty(noolith::game::Difficulty Difficulty);
 
 	/** The HUD over the level (with the inventory and PDA its keys open): on while a level is played. */
 	void SetGameUiActive(bool bActive);
@@ -180,8 +280,29 @@ public:
 	bool IsGameDialogOpen() const;
 	/** Closes the game's dialogs (the main menu opening over them). */
 	void CloseGameDialogs();
-	/** Items the player threw out (their sections), for the world to place; emptied by the call. */
-	TArray<FString> TakeDroppedItems();
+	/** Lets go of the weapon's trigger and zoom (the menu or a pause takes the keys). */
+	void ReleaseWeapon();
+	/** Items the player threw out (ids in the game's world), for the front end to place; emptied by the call. */
+	TArray<uint32> TakeDroppedItems();
+
+	// --- Items lying in the world (NoolithData/Game/World.h) --------------------------------------
+
+	/** The items lying in the levels, and what the player took of the levels' own. */
+	noolith::game::World& GetGameWorld() const;
+	/** The level being played: its dropped items come back, its taken ones stay taken. */
+	void SetWorldLevel(const FString& Level);
+	/**
+	 * Which item the player can pick up (Unreal space: the feet, the eye, the view): within 2 m,
+	 * near the view's line, one the front end can see. Shows its icon on the HUD. Returns its id, 0 if none.
+	 */
+	uint32 UpdatePickup(const FVector& Feet, const FVector& Eye, const FVector& Direction, TFunctionRef<bool(uint32 Id)> Visible);
+	/** The use key was pressed since the last call. */
+	bool TakeUseRequest();
+	/** Picks an item up into the inventory: false if it can't be carried (it stays where it is). */
+	bool PickUp(uint32 Id);
+	/** The world's items for a saved game, and back. */
+	FString GetWorldJson() const;
+	bool SetWorldJson(const FString& Json);
 
 	/** This game's saved games ($game_saves$): <project>/Saved/Noolith/Saves/<game>, e.g. .../cop_original. */
 	FString GetSavesDir() const;
