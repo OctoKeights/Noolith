@@ -251,6 +251,7 @@ public:
     Vec2 cursor;                    // UI units
     bool cursorVisible = true;
     bool mouseDown[3] = {false, false, false};
+    float viewFov = 90.0f;          // the camera's horizontal field of view in degrees (the crosshair's spread)
 
     // Produced by the windows.
     DrawList draw;

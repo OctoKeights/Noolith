@@ -108,8 +108,27 @@ it). Keep this file current: move items to Fixed as they're done, and add new on
 - Saved games keep the level, the player's place, the clock, the weather and the player's
   inventory and condition: X-Ray's save packets (the A-Life objects, the scripts' data) aren't
   written yet. Quick save and quick load (`F5`, `F9`) aren't bound yet.
-- Items thrown out of the inventory go nowhere (they're logged): items in the world come with
-  picking up. Weapons in the slots aren't held or fired; the HUD shows the chosen slot's ammo.
+- Weapons: no tracers or wallmarks yet; grenades and grenade launchers don't fire; people and
+  monsters don't shoot back (no AI yet). The player's bullets hit people at `bip01_spine` when
+  they hit the player's own capsule test, and at the nearest bone otherwise.
+- Items lying in the level start as their sections have them (the spawns' own item state, like a
+  weapon's ammo or condition, isn't read yet); Call of Pripyat's `all.spawn` items aren't placed.
+- Anomalies: fireballs (`CTorridZone`) stand still (object animations aren't read yet); the
+  zones' camera effects (`.ppe` post-processes) and the blowouts' wind aren't shown; bolts and
+  detectors aren't there yet; Call of Pripyat's anomaly fields spawn artefacts from their scripts
+  (`bind_anomaly_field`), which don't run on zones yet. What X-Ray does every frame (secondary
+  hits, a gravitational mine's hits while pulling) is scaled to a 60 fps frame.
+- The server entities' state readers are in three places: every class in the script engine's
+  core (`Core/ServerObjects.h`, for the simulation), zones again in the library
+  (`NoolithData/Game/ServerEntities.h`, for level.spawn's anomalies), physic objects and lamps in
+  the game module (`NoolithServerEntities.h`). One reader in the library would serve all three.
+- People and monsters walk to the first point of their job and stand (no schemes yet), don't
+  step round each other or the player, and take the ground's height from the level graph's cells.
+  Each A* allocates its scratch arrays for the whole level graph (two searches a frame at most).
+- A-Life: every level built starts a new game (the scripts start over, so the simulation does
+  too); the simulation isn't saved (no `STATE_Write`); online people and monsters have no
+  binders (they walk to their jobs, see above). Their models are loaded as they switch online
+  (a few a frame), not ahead of time.
 - The PDA's tasks and the logs' news are empty until the scripts' task and news managers run;
   the HUD has no minimap yet.
 

@@ -18,8 +18,9 @@ public class NoolithScript : ModuleRules
 		bUseRTTI = true;
 
 		PublicDependencyModuleNames.Add("Core");
-		// The shared plain-C++ library: X-Ray's ini reader (NoolithData/Ini.h) among others.
-		PrivateDependencyModuleNames.Add("NoolithData");
+		// The shared plain-C++ library: X-Ray's ini reader (NoolithData/Ini.h) among others. Public:
+		// the engine's header hands out the library's shots and hits.
+		PublicDependencyModuleNames.Add("NoolithData");
 
 		string ThirdParty = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", "ThirdParty"));
 		string LuaJit = Path.Combine(ThirdParty, "LuaJIT");

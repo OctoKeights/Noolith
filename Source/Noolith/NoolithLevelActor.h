@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "NoolithPhysics.h"
+#include "NoolithAnomalies.h"
+#include "NoolithItems.h"
 #include "NoolithLevelActor.generated.h"
 
 class UHierarchicalInstancedStaticMeshComponent;
@@ -75,6 +77,14 @@ public:
 		return bHasPlayerStart;
 	}
 
+	/**
+	 * The level was built without its people and monsters, left to the game's A-Life simulation
+	 * (UNoolithScriptSubsystem). AddLevelPeople places them where the game starts them instead
+	 * (when the simulation couldn't start after all).
+	 */
+	bool LeftPeopleToALife() const { return bPeopleFromALife; }
+	void AddLevelPeople();
+
 private:
 	UPROPERTY(VisibleAnywhere, Category = "Noolith")
 	TObjectPtr<USceneComponent> Root;
@@ -144,6 +154,10 @@ private:
 	void AddProps(const FPropGroup& Group);
 	void AddPhysicObject(const FPhysicSpawn& Spawn);
 	TArray<FPhysicSpawn> PhysicSpawns;
+	/** The level's own inventory items (level.spawn), handed to the items subsystem when built. */
+	TArray<FNoolithLevelItem> LevelItems;
+	/** The level's anomalies (level.spawn), handed to the anomalies subsystem when built. */
+	TArray<FNoolithLevelZone> LevelZones;
 	void AddGrass();
 	/** Removes Unreal's own ground (template floor, plane, landscape) from the map the level loads into. */
 	void RemoveMapGround();
@@ -158,6 +172,7 @@ private:
 	FVector PlayerStart = FVector::ZeroVector;
 	float PlayerStartYaw = 0.0f;
 	bool bHasPlayerStart = false;
+	bool bPeopleFromALife = false;
 
 	// Totals for the summary
 	int32 Triangles = 0;

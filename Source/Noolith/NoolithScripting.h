@@ -17,8 +17,10 @@
  *
  * Console:
  *   noolith.Scripts 0/1         run the game's scripts at level load (1)
+ *   noolith.ALife 0/1           the people and monsters come from the game's A-Life simulation (1)
  *   noolith.ScriptLog 0/1       show what the scripts print (0)
  *   noolith.ScriptReport        the scripts' state and the engine functions they used that aren't ported yet
+ *   noolith.ALifeReport         the simulation: its objects, squads, who's online, where the actor is
  *   noolith.Lua <code>          run Lua in the game's script engine ("noolith.Lua utils.to_str(1)")
  *   noolith.CheckScripts [run]  compile every script of the game (run: also run each one's top level)
  *   noolith.ResetScripts        start the script engine again (reloads every script)
@@ -27,7 +29,15 @@ NOOLITH_API FNoolithScriptEngine* NoolithGetScripts(const FString& GameDataDir);
 
 NOOLITH_API void NoolithResetScripts();
 
-/** The level objects of a game world as the scripts see them (so far: the actor), run each frame. */
+class ANoolithAnimatedModel;
+
+/**
+ * The level objects of a game world as the scripts see them, run each frame: the actor, and the
+ * people and monsters of the game's A-Life simulation (all.spawn and the scripts' squads), which
+ * come onto the level as their squads switch online around the player (alife.ltx switch_distance)
+ * and leave it as they switch offline. Each is its model in its idle with its condition; when one
+ * dies its squad and smart terrain hear of it.
+ */
 UCLASS()
 class NOOLITH_API UNoolithScriptSubsystem : public UTickableWorldSubsystem
 {
@@ -35,6 +45,9 @@ class NOOLITH_API UNoolithScriptSubsystem : public UTickableWorldSubsystem
 
 public:
 	static UNoolithScriptSubsystem* Get(const UWorld* World);
+
+	/** A level of this game will have its people from the A-Life simulation (scripts and A-Life on, all.spawn there). */
+	static bool WillRunALife(const FString& GameDataDir);
 
 	/** A level is built and the player placed: a game starts on it and the actor's script runs. */
 	void LevelStarted(const FString& LevelName);
@@ -60,14 +73,23 @@ public:
 	/** The script engine this world's game runs on, if it's still the one running; else null. */
 	FNoolithScriptEngine* GetEngine() const;
 
+	/** The people and monsters of the simulation on the level now. */
+	int32 NumALifeOnline() const { return ALifeModels.Num(); }
+
 private:
 	bool GetPlayer(FVector& Position, FVector& Direction) const;
 	void Stop();
+	/** A person or monster comes onto the level (its model) or leaves it. */
+	void ApplyALifeSwitch(const FNoolithALifeSwitch& Switch);
 	/** level.enable_input / disable_input: the player's movement and look (the game's keys and the dialogs stay). */
 	void SetPlayerInput(bool bEnabled);
 
 	FNoolithScriptObject* Actor = nullptr;
 	uint32 EngineGeneration = 0;
 	FString Level;
+	bool bALife = false;
+	TMap<uint16, TWeakObjectPtr<ANoolithAnimatedModel>> ALifeModels;
+	TArray<FNoolithALifeSwitch> PendingALife; // switches not shown yet
+	TMap<uint16, uint8> ALifeMovement;       // what each model plays: 0 its idle, 1 walking, 2 running
 	bool bInputDisabled = false;
 };

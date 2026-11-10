@@ -635,7 +635,9 @@ const CrossTable* GameGraph::CrossTableOf(std::uint8_t levelId) const
     return it == crossTables.end() ? nullptr : it->second.get();
 }
 
-std::vector<std::uint32_t> GameGraph::FindPath(std::uint32_t from, std::uint32_t to) const
+std::vector<std::uint32_t> GameGraph::FindPath(std::uint32_t from, std::uint32_t to) const { return FindPath(from, to, nullptr); }
+
+std::vector<std::uint32_t> GameGraph::FindPath(std::uint32_t from, std::uint32_t to, const std::function<bool(std::uint32_t)>& accessible) const
 {
     std::vector<std::uint32_t> path;
     if (!ValidVertexId(from) || !ValidVertexId(to))
@@ -670,7 +672,7 @@ std::vector<std::uint32_t> GameGraph::FindPath(std::uint32_t from, std::uint32_t
         const Edge* e = Edges(n.id, count);
         for (std::uint32_t i = 0; i < count; ++i)
         {
-            if (!ValidVertexId(e[i].vertex))
+            if (!ValidVertexId(e[i].vertex) || (accessible && !accessible(e[i].vertex)))
                 continue;
             const float nd = n.d + e[i].distance;
             if (nd < dist[e[i].vertex])

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 
 namespace noolith::ui
 {
@@ -85,8 +86,37 @@ bool Hud::Init()
         if (weaponIcon)
             weaponIcon->SetStretchTexture(true);
     }
+    // CUIMainIngameWnd's pick-up icon: the item the player looks at, near the crosshair.
+    if ((pickupIcon = CreateStatic(xml, "pick_up_item", this)) != nullptr)
+    {
+        pickupRect = pickupIcon->GetWndRect();
+        pickupIcon->Show(false);
+    }
     UpdateQuickSlots();
     return true;
+}
+
+void Hud::SetPickupItem(const game::ItemInfo* info)
+{
+    // UpdatePickUpItem: the icon scaled down (never up) to fit the static's size, centred in it, a little faded.
+    if (!pickupIcon)
+        return;
+    if (!info)
+    {
+        pickupIcon->Show(false);
+        return;
+    }
+    const float w = info->gridWidth * kIconCell, h = info->gridHeight * kIconCell;
+    const float scale = std::min(std::min(pickupRect.Width() / w, 1.0f), std::min(pickupRect.Height() / h, 1.0f));
+    const float kx = UI().widescreen ? 0.8f : 1.0f; // get_current_kx: 4:3 widths on a 16:9 screen
+    const float iw = w * scale * kx, ih = h * scale;
+    pickupIcon->InitTexture("ui\\ui_icon_equipment");
+    pickupIcon->SetTextureRect(IconRect(*info));
+    pickupIcon->SetStretchTexture(true);
+    const float x = pickupRect.x1 + (pickupRect.Width() - iw) / 2.0f, y = pickupRect.y1 + (pickupRect.Height() - ih) / 2.0f;
+    pickupIcon->SetWndRect(Rect(x, y, x + iw, y + ih));
+    pickupIcon->SetTextureColor(0xC0FFFFFFu);
+    pickupIcon->Show(true);
 }
 
 void Hud::SetLevel(Static* indicator, const char* base, int level)
@@ -227,9 +257,13 @@ void Hud::UpdateActiveItem()
         apAmmo->SetText(classes.size() > 1 ? std::to_string(actor->inventory.AmmoCount(classes[1])) : std::string());
     if (fireMode)
     {
-        // "1, 3, -1": the first mode shown; -1 is automatic ("A").
-        const std::string first = GetItem(info->fireModes, 0);
-        fireMode->SetText(first == "-1" ? "A" : first);
+        // The weapon's current queue size; -1 is automatic ("A"). Before it's in hand: its first mode.
+        int mode = std::atoi(GetItem(info->fireModes, 0).c_str());
+        if (info->fireModes.empty())
+            mode = -1;
+        if (actor->weapon.BoundItem() == item)
+            mode = actor->weapon.FireMode();
+        fireMode->SetText(mode < 0 ? "A" : std::to_string(mode));
     }
     const int type = std::clamp(item->ammoType, 0, static_cast<int>(classes.size()) - 1);
     if (const ItemInfo* ammo = catalogue ? catalogue->Get(classes[static_cast<std::size_t>(type)]) : nullptr; ammo && weaponIcon)
@@ -238,6 +272,67 @@ void Hud::UpdateActiveItem()
         weaponIcon->SetTextureRect(IconRect(*ammo));
         weaponIcon->SetStretchTexture(true);
     }
+}
+
+void Hud::Draw()
+{
+    Window::Draw();
+    DrawCrosshair();
+}
+
+void Hud::DrawCrosshair()
+{
+    // CHUDCrosshair: four lines around the screen's centre, apart by the weapon's spread.
+    if (!actor || actor->condition.IsDead() || !actor->weapon.Params() || actor->weapon.Zoomed())
+        return;
+    const ItemCatalogue* catalogue = actor->inventory.Catalogue();
+    const Ini* ini = catalogue ? catalogue->GetIni() : nullptr;
+    if (!crosshairLoaded)
+    {
+        crosshairLoaded = true;
+        if (ini)
+        {
+            auto f = [&](const char* line, float& v) {
+                if (const std::string* t = ini->ReadString("hud_cursor", line))
+                    v = static_cast<float>(std::atof(t->c_str()));
+            };
+            f("cross_length", crossLength);
+            f("min_radius", minRadius);
+            f("max_radius", maxRadius);
+            if (const std::string* c = ini->ReadString("hud_cursor", "cross_color"))
+            {
+                auto part = [&](int i, float fallback) {
+                    const std::string p = GetItem(*c, static_cast<uint32_t>(i));
+                    return p.empty() ? fallback : static_cast<float>(std::atof(p.c_str()));
+                };
+                const auto b = [](float v) { return static_cast<std::uint32_t>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+                crossColor = (b(part(3, 1.0f)) << 24) | (b(part(0, 0.7f)) << 16) | (b(part(1, 0.7f)) << 8) | b(part(2, 0.7f));
+            }
+        }
+    }
+    const Context& ui = UI();
+    const float width = kBaseWidth, height = kBaseHeight;
+    const float cx = width * 0.5f, cy = height * 0.5f;
+    // SetDispersion: the spread at the near plane (0.2 m) through the projection, in screen widths.
+    const float tanHalf = std::tan(std::clamp(ui.viewFov, 10.0f, 170.0f) * 3.14159265f / 360.0f);
+    const float radiusPixels = std::fabs(0.2f * std::sin(actor->weapon.CurrentDispersion()) / tanHalf) * width * 0.5f;
+    const float length = crossLength * width;
+    const float r = std::clamp(radiusPixels, minRadius * width, maxRadius * width) + minRadius * width;
+    const float thick = 1.0f;
+    auto line = [&](float x1, float y1, float x2, float y2) {
+        DrawQuad q;
+        q.texture = "$white";
+        q.screen = Rect{std::min(x1, x2), std::min(y1, y2), std::max(x1, x2) + (x1 == x2 ? thick : 0.0f), std::max(y1, y2) + (y1 == y2 ? thick : 0.0f)};
+        q.texels = Rect{0.0f, 0.0f, -1.0f, -1.0f};
+        q.color = crossColor;
+        UI().AddQuad(q);
+    };
+    line(cx, cy + r, cx, cy + r + length);
+    line(cx, cy - r - length, cx, cy - r);
+    line(cx + r, cy, cx + r + length, cy);
+    line(cx - r - length, cy, cx - r, cy);
+    line(cx - 0.5f, cy, cx + 0.5f, cy);
+    (void)height;
 }
 
 void Hud::Update()

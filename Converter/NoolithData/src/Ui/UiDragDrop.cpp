@@ -230,7 +230,7 @@ public:
     DragDropList* list;
 };
 
-DragDropList::DragDropList(const char* windowName) : Window(windowName)
+DragDropList::DragDropList(const char* name) : Window(name)
 {
     container = new Container(this);
     container->SetAutoDelete(true);

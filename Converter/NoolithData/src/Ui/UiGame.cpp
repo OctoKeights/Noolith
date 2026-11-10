@@ -28,9 +28,9 @@ bool GameUi::Init()
     if (!actorMenu->Init())
         actorMenu.reset();
     else
-        actorMenu->onDrop = [this](const std::string& section) {
+        actorMenu->onDrop = [this](const game::Item& item) {
             if (onDropItem)
-                onDropItem(section);
+                onDropItem(item);
         };
     pda = std::make_unique<PdaWnd>();
     if (!pda->Init())
@@ -60,10 +60,22 @@ void GameUi::SetGameTime(std::uint64_t time)
 bool GameUi::IsInventoryShown() const { return actorMenu && IsDialogOpen(actorMenu.get()); }
 bool GameUi::IsPdaShown() const { return pda && IsDialogOpen(pda.get()); }
 
+void GameUi::ReleaseWeapon()
+{
+    // A dialog over the game takes the keys: the trigger and the zoom let go (X-Ray's IR_OnDeactivate).
+    if (!actor)
+        return;
+    actor->weapon.SetTrigger(false);
+    actor->weapon.SetTrigger2(false);
+    actor->weapon.SetZoomed(false);
+}
+
 void GameUi::ShowInventory(bool show)
 {
     if (!actorMenu || show == IsInventoryShown())
         return;
+    if (show)
+        ReleaseWeapon();
     if (show)
     {
         if (IsPdaShown())
@@ -80,6 +92,8 @@ void GameUi::ShowPda(bool show, const std::string& tab)
 {
     if (!pda)
         return;
+    if (show)
+        ReleaseWeapon();
     if (!show)
     {
         if (IsPdaShown())
@@ -104,9 +118,23 @@ bool GameUi::OnGameKey(int dik, bool down)
     // An open dialog takes the key first (Escape and its own key close it).
     if (AnyDialog())
         return OnKey(dik, down) || true;
-    if (!down || !bindings)
+    if (!bindings)
         return false;
     const std::string action = bindings->BindOfKey(dik);
+    // The weapon's keys work held (CActor::IR_OnKeyboardPress / Release: kWPN_FIRE, kWPN_ZOOM).
+    if (actor && (action == "wpn_fire" || action == "wpn_zoom"))
+    {
+        game::Weapon& w = actor->weapon;
+        if (action == "wpn_fire")
+            w.SetTrigger(down);
+        else if (w.Params() && w.Params()->knife)
+            w.SetTrigger2(down);
+        else
+            w.SetZoomed(down);
+        return true;
+    }
+    if (!down)
+        return false;
     if (action == "inventory")
     {
         ShowInventory(true);
@@ -137,11 +165,21 @@ bool GameUi::OnGameKey(int dik, bool down)
         actor->SelectSlot(action[4] - '0');
         return true;
     }
-    if (action == "wpn_reload")
+    if (action == "use")
     {
-        actor->Reload(actor->ActiveItem());
+        if (onUse)
+            onUse();
         return true;
     }
+    if (action == "wpn_reload")
+    {
+        actor->StartReload();
+        return true;
+    }
+    if (action == "wpn_firemode_next")
+        return actor->weapon.NextFireMode() || true;
+    if (action == "wpn_firemode_prev")
+        return actor->weapon.PrevFireMode() || true;
     return false;
 }
 

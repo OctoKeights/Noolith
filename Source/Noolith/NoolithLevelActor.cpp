@@ -1,6 +1,9 @@
 #include "NoolithLevelActor.h"
 #include "Noolith.h"
+#include "NoolithAnomalies.h"
 #include "NoolithAssetSubsystem.h"
+#include "NoolithCombat.h"
+#include "NoolithItems.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithProgress.h"
 #include "NoolithImportedAssets.h"
@@ -12,6 +15,7 @@
 #include "NoolithParticles.h"
 #include "NoolithSkeletal.h"
 #include "NoolithPopulation.h"
+#include "NoolithScripting.h"
 #include "NoolithPhysics.h"
 #include "NoolithServerEntities.h"
 
@@ -66,8 +70,9 @@ static TAutoConsoleVariable<int32> CVarNoolithLevelCollision(
 static TAutoConsoleVariable<int32> CVarNoolithLevelPeople(
 	TEXT("noolith.LevelPeople"),
 	1,
-	TEXT("Place the level's people and monsters where the game starts them (Call of Pripyat's simulation start positions, ")
-	TEXT("the creatures in Shadow of Chernobyl's and Clear Sky's all.spawn), standing in their idle. Applies to levels loaded afterwards."));
+	TEXT("Place the level's people and monsters (0 = none). With the game's A-Life simulation running (noolith.ALife) they come ")
+	TEXT("from it around the player; else where the game starts them (Call of Pripyat's simulation start positions, the creatures ")
+	TEXT("in Shadow of Chernobyl's and Clear Sky's all.spawn), standing in their idle. Applies to levels loaded afterwards."));
 
 static TAutoConsoleVariable<int32> CVarNoolithLevelProps(
 	TEXT("noolith.LevelProps"),
@@ -178,10 +183,30 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 		}
 	}
 	PhysicSpawns.Reset();
+	// The items lying about (the ones not taken before), with the props.
+	Work.Add({TEXT("props"), [this, Items = MoveTemp(LevelItems)]()
+	{
+		if (UNoolithItemSubsystem* ItemSubsystem = UNoolithItemSubsystem::Get(GetWorld()))
+		{
+			ItemSubsystem->AddLevelItems(LevelName, Items);
+		}
+	}});
+	LevelItems.Reset();
+	// The anomalies, with them.
+	Work.Add({TEXT("props"), [this, Zones = MoveTemp(LevelZones)]()
+	{
+		if (UNoolithAnomalySubsystem* Anomalies = UNoolithAnomalySubsystem::Get(GetWorld()))
+		{
+			Anomalies->AddLevelZones(Zones);
+		}
+	}});
+	LevelZones.Reset();
 	Work.Add({TEXT("grass"), [this]() { AddGrass(); }});
 	Work.Add({TEXT("particles"), [this]() { AddParticles(); }});
-	// People and monsters, last: they stand on the level's surfaces.
-	if (CVarNoolithLevelPeople.GetValueOnGameThread() != 0)
+	// People and monsters, last: they stand on the level's surfaces. With the game's A-Life
+	// simulation running they come from it instead, around the player (UNoolithScriptSubsystem).
+	bPeopleFromALife = CVarNoolithLevelPeople.GetValueOnGameThread() != 0 && UNoolithScriptSubsystem::WillRunALife(Assets->GetGameDataDir());
+	if (CVarNoolithLevelPeople.GetValueOnGameThread() != 0 && !bPeopleFromALife)
 	{
 		for (FNoolithPlacement& Placement : NoolithLevelPopulation(Assets->GetGameDataDir(), LevelName))
 		{
@@ -848,6 +873,10 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 
 	// Physic objects and hanging lamps (by their section's class) move with physics.
 	PhysicSpawns.Reset();
+	LevelItems.Reset();
+	LevelZones.Reset();
+	// Inventory items (sections with an inventory icon) lie there to be picked up.
+	const TSharedPtr<const FNoolithGameConfig> ItemConfig = FNoolithGameConfig::Get(DataDir);
 	const TSharedPtr<const FNoolithGameConfig> Config = NoolithPhysicsEnabled() ? FNoolithGameConfig::Get(DataDir) : TSharedPtr<const FNoolithGameConfig>();
 	auto ParseFixedBones = [](const FString& List)
 	{
@@ -882,6 +911,34 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 		{
 			continue; // inside an inventory
 		}
+		// Anomalies (by their section's class), with their shapes and power from their state.
+		FString ZoneClass;
+		noolith::game::ZoneKind KindOfZone = noolith::game::ZoneKind::Custom;
+		noolith::game::ZoneEntity EntityOfZone = noolith::game::ZoneEntity::Custom;
+		if (ItemConfig && !O.state.empty() && ItemConfig->Value(Section, TEXT("class"), ZoneClass) &&
+			noolith::game::ZoneKindOf(TCHAR_TO_UTF8(*ZoneClass), KindOfZone, EntityOfZone))
+		{
+			FNoolithLevelZone Zone;
+			if (noolith::game::ReadZoneSpawnState(O.state.data(), O.state.size(), O.version, EntityOfZone, Zone.State))
+			{
+				const FVector ZoneX(M[0], M[1], M[2]), ZoneY(M[3], M[4], M[5]), ZoneZ(M[6], M[7], M[8]), ZoneOrigin(M[9], M[10], M[11]);
+				FMatrix ZoneMatrix = FMatrix::Identity;
+				ZoneMatrix.SetAxes(&ZoneX, &ZoneY, &ZoneZ, &ZoneOrigin);
+				Zone.Section = Section;
+				Zone.Kind = KindOfZone;
+				Zone.Where = FTransform(ZoneMatrix);
+				for (int32 I = 0; I < 3; ++I)
+				{
+					Zone.Angles[I] = O.angles[I];
+				}
+				if (!Zone.State.visual.empty())
+				{
+					Zone.Model = FindModel({Zone.State.visual});
+				}
+				LevelZones.Add(MoveTemp(Zone));
+			}
+			continue;
+		}
 		const FString Model = FindModel(O.strings);
 		// People and monsters come from all.spawn and the simulation (NoolithLevelPopulation), which
 		// hold the same ones: not twice.
@@ -892,6 +949,17 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 		const FVector AxisX(M[0], M[1], M[2]), AxisY(M[3], M[4], M[5]), AxisZ(M[6], M[7], M[8]), Origin(M[9], M[10], M[11]);
 		FMatrix Matrix = FMatrix::Identity;
 		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
+
+		FString GridX;
+		if (ItemConfig && ItemConfig->Value(Section, TEXT("inv_grid_x"), GridX))
+		{
+			FNoolithLevelItem& Item = LevelItems.AddDefaulted_GetRef();
+			Item.Section = Section;
+			Item.Model = Model;
+			Item.Where = FTransform(Matrix);
+			Item.SpawnKey = FString::Printf(TEXT("%s:%u"), *LevelName.ToLower(), static_cast<uint32>(O.id));
+			continue;
+		}
 
 		FString ClassName;
 		const ENoolithEntityKind Kind = Config && !O.state.empty() && Config->Value(Section, TEXT("class"), ClassName)
@@ -1044,6 +1112,20 @@ void ANoolithLevelActor::AddGrass()
 	Grass->SetComponentTickEnabled(true);
 }
 
+void ANoolithLevelActor::AddLevelPeople()
+{
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	if (!bPeopleFromALife || !Assets)
+	{
+		return;
+	}
+	bPeopleFromALife = false;
+	for (const FNoolithPlacement& Placement : NoolithLevelPopulation(Assets->GetGameDataDir(), LevelName))
+	{
+		AddPerson(Placement);
+	}
+}
+
 void ANoolithLevelActor::AddPerson(const FNoolithPlacement& Placement)
 {
 	UNoolithSkeletalSubsystem* Skeletal = UNoolithSkeletalSubsystem::Get(this);
@@ -1075,6 +1157,14 @@ void ANoolithLevelActor::AddPerson(const FNoolithPlacement& Placement)
 		Model->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
 		AnimatedModels.Add(Model);
 		++People;
+		// Alive: its spawn section's condition, a body bullets hit.
+		if (UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this))
+		{
+			if (const TSharedPtr<const FNoolithGameConfig> Config = FNoolithGameConfig::Get(Assets->GetGameDataDir()))
+			{
+				UNoolithHealthComponent::AddTo(Model, Placement.Section, Config->GetIni());
+			}
+		}
 	}
 	else if (Model)
 	{
@@ -1121,6 +1211,14 @@ void ANoolithLevelActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
 	{
 		Surfaces->ClearLevel();
+	}
+	if (UNoolithItemSubsystem* ItemSubsystem = UNoolithItemSubsystem::Get(GetWorld()))
+	{
+		ItemSubsystem->ClearLevel();
+	}
+	if (UNoolithAnomalySubsystem* Anomalies = UNoolithAnomalySubsystem::Get(GetWorld()))
+	{
+		Anomalies->ClearLevel();
 	}
 	for (ANoolithParticles* Effect : Particles)
 	{

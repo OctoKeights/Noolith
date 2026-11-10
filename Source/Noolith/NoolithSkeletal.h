@@ -8,6 +8,7 @@
 
 #include "NoolithSkeletal.generated.h"
 
+class UCapsuleComponent;
 class UMaterialInterface;
 class USkeletalMesh;
 class USkeletalMeshComponent;
@@ -241,12 +242,31 @@ public:
 	/** Starts the idle X-Ray's characters and monsters stand in, on every partition. */
 	void PlayIdle();
 
+	/** Plays a death (a motion named for dying), holding its last frame. False if the model has none. */
+	bool PlayDeath();
+
+	/**
+	 * Walks or runs on the spot (the caller moves the actor): a stalker's legs norm_walk_fwd_0 or
+	 * norm_run_fwd_0 with the torso's norm_torso_0_walk_0 or _run_0, a monster's stand_walk_fwd_0 or
+	 * stand_run_fwd_0, else the first motion walking or running forward. False if the model has none.
+	 */
+	bool PlayMove(bool bRun);
+
+	/**
+	 * A body bullets hit and the player bumps into (a capsule around the model), for people and
+	 * monsters; a dead one is still hit but no longer stands in the way. Off by default (props).
+	 */
+	void EnableHitBody(bool bAlive);
+
 	/** The idle for a partition among the sets' motions (empty if none). */
 	static FString PickIdle(const TArray<TSharedPtr<const FNoolithAnimSet>>& Sets, int32 Part);
 
 private:
 	UPROPERTY(VisibleAnywhere, Category = "Noolith")
 	TObjectPtr<USkeletalMeshComponent> Mesh;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UCapsuleComponent> HitBody;
 
 	FString ModelName;
 };

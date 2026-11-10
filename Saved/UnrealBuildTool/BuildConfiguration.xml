@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!--
+  Project settings for UnrealBuildTool, read when the Visual Studio project files are generated.
+
+  Leaves Epic's C# programs (UnrealBuildTool, AutomationTool, Gauntlet, ...) out of the solution.
+  The game is built by the engine's prebuilt UnrealBuildTool through Build.bat, so they are not
+  needed, and loading them makes Visual Studio restore their NuGet packages (Magick.NET,
+  Microsoft.Build) and report those packages' security advisories as errors on every build.
+
+  Regenerate the project files after changing this (right-click Noolith.uproject >
+  Generate Visual Studio project files).
+-->
+<Configuration xmlns="https://www.unrealengine.com/BuildConfiguration">
+	<ProjectFileGenerator>
+		<bIncludeDotNetPrograms>false</bIncludeDotNetPrograms>
+	</ProjectFileGenerator>
+</Configuration>

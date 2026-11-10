@@ -109,8 +109,8 @@ public:
 
     /** A sound ("interface\inv_slot", a sound path without extension) for the host to play. */
     std::function<void(const std::string& sound)> playSound;
-    /** An item dropped out of the inventory (its section), for the world. */
-    std::function<void(const std::string& section)> onDrop;
+    /** An item dropped out of the inventory (as it was: its rounds, condition), for the world. */
+    std::function<void(const game::Item& item)> onDrop;
     /** The inventory key (DIK code), which closes it too. */
     int inventoryKey = 0;
 

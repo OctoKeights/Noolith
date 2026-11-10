@@ -10,6 +10,7 @@
 namespace noolith
 {
 class GameMaterialLibrary;
+struct GameMaterial;
 }
 
 struct FNoolithMeshData;
@@ -81,6 +82,15 @@ public:
 	 */
 	int32 GatherTriangles(float MinX, float MinY, float MaxX, float MaxY, float Bottom, float Top, TArray<FVector4f>& Out,
 		bool bSkipPassable = true);
+
+	/**
+	 * The level triangle a trace hit at Point (any slope: walls and ceilings too, within Tolerance cm of
+	 * its plane), and its game material. Used for bullets and impacts. False if none is that close.
+	 */
+	bool FindMaterialAt(const FVector& Point, FNoolithSurfaceHit& Out, float Tolerance = 5.0f);
+
+	/** The game material at an index (nullptr if none). */
+	const noolith::GameMaterial* GetMaterial(int32 Index);
 
 	/** The game's materials (loaded with the first level); nullptr if gamemtl.xr is missing. */
 	const noolith::GameMaterialLibrary* GetMaterials();

@@ -10,12 +10,15 @@
 #include "NoolithData/AiGraph.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/PlayerHud.h"
+#include "NoolithData/Game/World.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Ui/UiGame.h"
+#include "NoolithData/Ui/UiHud.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiMainMenu.h"
 #include "Core/ScriptCore.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -320,6 +323,82 @@ bool FNoolithScriptEngine::StartGame(FString& OutError)
 	return bOk;
 }
 
+bool FNoolithScriptEngine::HasALife() const
+{
+	return Engine && Engine->HasALife();
+}
+
+void FNoolithScriptEngine::UpdateALife()
+{
+	if (Engine && Engine->IsValid())
+	{
+		Engine->UpdateALife(Host->GetDeltaMs());
+	}
+}
+
+TArray<FNoolithALifeSwitch> FNoolithScriptEngine::TakeALifeSwitches()
+{
+	using namespace NoolithScriptEngineDetail;
+	TArray<FNoolithALifeSwitch> Out;
+	if (!Engine)
+	{
+		return Out;
+	}
+	for (const noolith::script::ALifeSwitch& S : Engine->TakeALifeSwitches())
+	{
+		FNoolithALifeSwitch& Switch = Out.AddDefaulted_GetRef();
+		Switch.Id = S.id;
+		Switch.bOnline = S.online;
+		Switch.Name = ToF(S.name);
+		Switch.Section = ToF(S.section);
+		// The models are found by their path with backslashes, without the extension.
+		Switch.Visual = ToF(S.visual).TrimStartAndEnd().Replace(TEXT("/"), TEXT("\\"));
+		if (Switch.Visual.EndsWith(TEXT(".ogf"), ESearchCase::IgnoreCase))
+		{
+			Switch.Visual.LeftChopInline(4);
+		}
+		Switch.Position = FVector(S.position[2], S.position[0], S.position[1]) * 100.0;
+		// X-Ray's heading turns the other way round from Unreal's yaw.
+		Switch.Yaw = -FMath::RadiansToDegrees(S.heading);
+		Switch.bAlive = S.alive;
+		Switch.bStalker = S.stalker;
+		Switch.Squad = S.squad;
+		Switch.SquadIndex = S.squadIndex;
+	}
+	return Out;
+}
+
+TArray<FNoolithCreaturePose> FNoolithScriptEngine::GetCreaturePoses() const
+{
+	TArray<FNoolithCreaturePose> Out;
+	if (!Engine)
+	{
+		return Out;
+	}
+	for (const noolith::script::CreaturePose& P : Engine->CreaturePoses())
+	{
+		FNoolithCreaturePose& Pose = Out.AddDefaulted_GetRef();
+		Pose.Id = P.id;
+		Pose.Position = FVector(P.position[2], P.position[0], P.position[1]) * 100.0;
+		Pose.Yaw = -FMath::RadiansToDegrees(P.heading);
+		Pose.Movement = P.movement;
+	}
+	return Out;
+}
+
+FString FNoolithScriptEngine::DescribeALife() const
+{
+	return Engine ? NoolithScriptEngineDetail::ToF(Engine->DescribeALife()) : FString(TEXT("no script engine"));
+}
+
+void FNoolithScriptEngine::ALifeObjectDied(uint16 Id, uint16 KillerId)
+{
+	if (Engine && Engine->IsValid())
+	{
+		Engine->ALifeDied(Id, KillerId);
+	}
+}
+
 bool FNoolithScriptEngine::ProcessFile(const FString& Name, bool bWarnIfMissing)
 {
 	return Engine && Engine->ProcessFile(NoolithScriptEngineDetail::ToStd(Name), bWarnIfMissing);
@@ -391,16 +470,6 @@ bool FNoolithScriptEngine::CallFunction(const FString& Name, FString& OutError)
 	const bool bOk = Engine && Engine->CallFunction(NoolithScriptEngineDetail::ToStd(Name), Error);
 	OutError = NoolithScriptEngineDetail::ToF(Error);
 	return bOk;
-}
-
-FString FNoolithScriptEngine::GetALifeReport() const
-{
-	return Engine ? NoolithScriptEngineDetail::ToF(Engine->ALifeReport()) : FString();
-}
-
-FString FNoolithScriptEngine::DescribeALifeObject(const FString& IdOrName) const
-{
-	return Engine ? NoolithScriptEngineDetail::ToF(Engine->ALifeDescribe(NoolithScriptEngineDetail::ToStd(IdOrName))) : FString();
 }
 
 TArray<FString> FNoolithScriptEngine::GetMissingApi() const
@@ -490,8 +559,16 @@ namespace NoolithScriptEngineDetail
 		std::unique_ptr<noolith::game::Actor> Actor;
 		std::unique_ptr<noolith::game::PlayerHud> Hud; // the hands and the item in them
 		std::shared_ptr<noolith::ai::AiGraphs> Graphs;
+		noolith::game::BallisticsConfig Ballistics;
+		noolith::game::Difficulty Difficulty = noolith::game::Difficulty::Stalker;
+		float WeaponTime = 0.0f; // seconds the weapon has been updated (aim bullets)
+		bool bLastMoving = false, bLastSprinting = false;
+		int LastHudState = 0;
 		float TimeFactor = 10.0f;
-		std::vector<std::string> Dropped;
+		std::vector<uint32_t> Dropped; // world items thrown out of the inventory, for the front end to place
+		noolith::game::World World;    // the items lying in the levels
+		bool bUseRequested = false;    // the use key since the last look
+		uint32_t PickupCandidate = 0;
 	};
 
 	FPersistentGame& GameStore()
@@ -500,7 +577,7 @@ namespace NoolithScriptEngineDetail
 		return Game;
 	}
 
-	std::vector<std::string>& PersistentGameDropped() { return GameStore().Dropped; }
+	std::vector<uint32_t>& PersistentGameDropped() { return GameStore().Dropped; }
 
 	FPersistentGame& PersistentGame(const FString& GameDataDir)
 	{
@@ -519,10 +596,20 @@ namespace NoolithScriptEngineDetail
 			Game.SystemIni.reset();
 			Game.Graphs.reset();
 			Game.Dropped.clear();
+			Game.World.Clear();
+			Game.PickupCandidate = 0;
 			Game.DataDir = Key;
 			Game.SystemIni = std::make_unique<noolith::Ini>(noolith::LoadIniFile(Key + "/configs/system.ltx"));
 			Game.Catalogue = std::make_unique<noolith::game::ItemCatalogue>(Game.SystemIni.get());
 			Game.Hud = std::make_unique<noolith::game::PlayerHud>(Game.SystemIni.get());
+			Game.Ballistics = noolith::game::BallisticsConfig();
+			Game.Ballistics.Load(*Game.SystemIni);
+			// Shadow of Chernobyl's materials and ammo shoot by its own rule (manifest.json: "game": "soc").
+			FString Manifest;
+			if (FFileHelper::LoadFileToString(Manifest, *FPaths::Combine(Dir, TEXT("manifest.json"))))
+			{
+				Game.Ballistics.shadowOfChernobyl = Manifest.Contains(TEXT("\"game\": \"soc\""));
+			}
 			const noolith::Ini Alife = noolith::LoadIniFile(Key + "/configs/alife.ltx");
 			if (const std::string* Factor = Alife.ReadString("alife", "time_factor"))
 			{
@@ -547,14 +634,8 @@ namespace NoolithScriptEngineDetail
 		Game.Actor = std::make_unique<noolith::game::Actor>();
 		const std::string Configs = Game.DataDir + "/configs/";
 		Game.Actor->NewGame(*Game.Catalogue, [Configs](const std::string& Path, std::string& Text) { return noolith::IniReadDiskFile(Configs + Path, Text); });
-		// A reload plays on the hands (the weapon in them is the one reloaded).
-		Game.Actor->onItemEvent = [](const noolith::game::Item&, const std::string& What)
-		{
-			if (What == "reload" && GameStore().Hud)
-			{
-				GameStore().Hud->Reload();
-			}
-		};
+		Game.Actor->SetDifficulty(Game.Difficulty);
+		// (The hands follow the actor's reload themselves: PlayerHud::Follow.)
 	}
 }
 
@@ -570,7 +651,19 @@ static noolith::game::Actor* NoolithActor(const FString& DataDir, noolith::scrip
 	if (Engine && Engine->GameActor() != Game.Actor.get())
 	{
 		Engine->SetGameActor(Game.Actor.get());
-		Engine->GameUi().onDropItem = [](const std::string& Section) { PersistentGameDropped().push_back(Section); };
+		// Thrown out of the inventory: in front of the actor, a little off the ground (it falls from there).
+		Engine->GameUi().onDropItem = [](const noolith::game::Item& Item)
+		{
+			FPersistentGame& G = GameStore();
+			if (!G.Actor)
+			{
+				return;
+			}
+			const float H = G.Actor->heading;
+			const float At[3] = {G.Actor->position[0] + std::sin(H) * 0.7f, G.Actor->position[1] + 1.0f, G.Actor->position[2] + std::cos(H) * 0.7f};
+			G.Dropped.push_back(G.World.AddDropped(Item, At));
+		};
+		Engine->GameUi().onUse = [] { GameStore().bUseRequested = true; };
 	}
 	return Game.Actor.get();
 }
@@ -586,6 +679,8 @@ void FNoolithScriptEngine::NewGameActor()
 	FPersistentGame& Game = PersistentGame(DataDir);
 	MakeNewActor(Game);
 	Game.Dropped.clear();
+	Game.World.Clear();
+	Game.PickupCandidate = 0;
 	if (Engine)
 	{
 		Engine->SetGameActor(nullptr);
@@ -637,12 +732,158 @@ void FNoolithScriptEngine::UpdateActor(float DeltaSeconds, const FVector& Positi
 	M.jumped = Motion.bJumped;
 	NoolithScriptEngineDetail::FPersistentGame& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
 	Actor->Update(DeltaSeconds * Game.TimeFactor, DeltaSeconds, M);
+	// (The weapon and the hands follow in UpdateWeapon.)
+	Game.bLastMoving = Motion.bMoving;
+	Game.bLastSprinting = Motion.bSprinting;
+}
+
+FNoolithWeaponFrame FNoolithScriptEngine::UpdateWeapon(float DeltaSeconds, const FVector& Eye, const FVector& Direction, const FNoolithShooterState& State)
+{
+	using namespace noolith::game;
+	FNoolithWeaponFrame Out;
+	noolith::game::Actor* Actor = NoolithActor(DataDir, Engine.Get());
+	if (!Actor)
+	{
+		return Out;
+	}
+	NoolithScriptEngineDetail::FPersistentGame& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	// g_game_difficulty (the options): the actor's immunities and its weapons' hit power.
+	if (Engine)
+	{
+		const Difficulty D = static_cast<Difficulty>(FMath::Clamp(Engine->GameDifficulty(), 0, 3));
+		if (D != Game.Difficulty || Actor->GetDifficulty() != D)
+		{
+			Game.Difficulty = D;
+			Actor->SetDifficulty(D);
+		}
+	}
+	float EyeX[3], DirX[3];
+	ToXray(Eye, EyeX);
+	ToXray(Direction.GetSafeNormal(), DirX, 1.0f);
+	ShooterState S;
+	S.velocity = State.Velocity * 0.01f;
+	S.angularVelocity = FMath::DegreesToRadians(State.AngularVelocity);
+	S.crouch = State.bCrouch;
+	S.accelerated = State.bAccelerated;
+	S.aiming = Actor->weapon.Zoomed();
+	Game.WeaponTime += DeltaSeconds;
+	const bool bReady = !Game.Hud || Game.Hud->Ready();
+	const Weapon::Frame F = Actor->UpdateWeapon(DeltaSeconds, EyeX, DirX, S, bReady, Game.WeaponTime);
+	const WeaponParams* P = Actor->weapon.Params();
+	auto AddSound = [&](const char* Name, int Count = 1) {
+		const WeaponSound* Snd = P ? P->Sound(Name) : nullptr;
+		for (int32 I = 0; Snd && I < Count; ++I)
+		{
+			Out.Sounds.Add({NoolithScriptEngineDetail::ToF(Snd->file), Snd->volume, Snd->delay});
+		}
+		return Snd != nullptr;
+	};
+	if (F.shotCount > 0 && !(P && P->knife))
+	{
+		AddSound("snd_shoot", F.shotCount);
+	}
+	if (F.swing)
+	{
+		AddSound("snd_shoot");
+	}
+	if (F.emptyClick || F.misfire)
+	{
+		AddSound("snd_empty");
+	}
 	if (Game.Hud)
 	{
-		// The hands follow the active slot: its item is drawn, a change holsters it first.
-		const noolith::game::Item* InHands = Actor->ActiveItem();
-		Game.Hud->SetItem(InHands ? InHands->info : nullptr);
-		Game.Hud->Update(DeltaSeconds, Motion.bMoving, Motion.bSprinting);
+		Game.Hud->Follow(*Actor, F);
+		Game.Hud->Update(DeltaSeconds, Game.bLastMoving, Game.bLastSprinting);
+		// The hands' changes of state sound as the weapon's (snd_draw, snd_holster, snd_reload).
+		const int HudState = static_cast<int>(Game.Hud->GetState());
+		if (HudState != Game.LastHudState && Game.Hud->Current())
+		{
+			const WeaponParams* Shown = Actor->ActiveItem() && Game.Catalogue && Game.Catalogue->GetIni()
+				? WeaponParams::Get(*Game.Catalogue->GetIni(), Actor->ActiveItem()->section) : nullptr;
+			const WeaponParams* Was = P;
+			P = Shown ? Shown : P;
+			switch (static_cast<PlayerHud::State>(HudState))
+			{
+			case PlayerHud::State::Showing: AddSound("snd_draw"); break;
+			case PlayerHud::State::Hiding: AddSound("snd_holster"); break;
+			case PlayerHud::State::Reloading:
+				if (!(Actor->ActiveItem() && Actor->ActiveItem()->ammo == 0 && AddSound("snd_reload_empty")))
+				{
+					AddSound("snd_reload");
+				}
+				break;
+			default: break;
+			}
+			P = Was;
+		}
+		Game.LastHudState = HudState;
+	}
+	Out.Shots.Append(F.shots.data(), static_cast<int32>(F.shots.size()));
+	if (P && F.shotCount > 0 && !P->knife)
+	{
+		Out.bShot = true;
+		Out.FlameParticles = NoolithScriptEngineDetail::ToF(P->flameParticles);
+		Out.SmokeParticles = NoolithScriptEngineDetail::ToF(P->smokeParticles);
+		Out.ShellParticles = NoolithScriptEngineDetail::ToF(P->shellParticles);
+		Out.bLight = P->lightEnabled;
+		Out.LightColor = FLinearColor(P->lightColor[0], P->lightColor[1], P->lightColor[2]);
+		Out.LightRange = P->lightRange;
+		Out.LightTime = P->lightTime;
+	}
+	// The recoil this frame: X-Ray turns the view up by the climb (CWeaponShotEffector::ChangeHP).
+	Out.RecoilPitch = FMath::RadiansToDegrees(Actor->weapon.Recoil().DeltaPitch());
+	Out.RecoilYaw = FMath::RadiansToDegrees(Actor->weapon.Recoil().DeltaYaw());
+	Out.bZoomed = Actor->weapon.Zoomed();
+	Out.ZoomFov = P && Out.bZoomed ? P->ZoomFov() : 0.0f;
+	// The crosshair spreads by the view's field of view.
+	FNoolithScriptView View;
+	if (Engine && Engine->HasUiContext() && Camera && Camera(View))
+	{
+		Engine->UiContext().viewFov = View.Fov;
+	}
+	return Out;
+}
+
+void FNoolithScriptEngine::ReleaseWeapon()
+{
+	if (Engine && Engine->GameActor())
+	{
+		Engine->GameUi().ReleaseWeapon();
+	}
+}
+
+FNoolithActorStatus FNoolithScriptEngine::HitActor(const noolith::game::Hit& Hit)
+{
+	if (noolith::game::Actor* Actor = NoolithActor(DataDir, Engine.Get()))
+	{
+		Actor->TakeHit(Hit);
+	}
+	return GetActorStatus();
+}
+
+float FNoolithScriptEngine::GetActorHitProbability() const
+{
+	const auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	return Game.Actor ? Game.Actor->HitProbability() : 1.0f;
+}
+
+const noolith::game::BallisticsConfig& FNoolithScriptEngine::GetBallistics() const
+{
+	return NoolithScriptEngineDetail::PersistentGame(DataDir).Ballistics;
+}
+
+const noolith::Ini* FNoolithScriptEngine::GetSystemIni() const
+{
+	return NoolithScriptEngineDetail::PersistentGame(DataDir).SystemIni.get();
+}
+
+void FNoolithScriptEngine::SetDifficulty(noolith::game::Difficulty Difficulty)
+{
+	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	Game.Difficulty = Difficulty;
+	if (Game.Actor)
+	{
+		Game.Actor->SetDifficulty(Difficulty);
 	}
 }
 
@@ -718,15 +959,92 @@ void FNoolithScriptEngine::CloseGameDialogs()
 	}
 }
 
-TArray<FString> FNoolithScriptEngine::TakeDroppedItems()
+TArray<uint32> FNoolithScriptEngine::TakeDroppedItems()
 {
-	TArray<FString> Out;
-	for (const std::string& Section : NoolithScriptEngineDetail::PersistentGameDropped())
+	TArray<uint32> Out;
+	for (const uint32_t Id : NoolithScriptEngineDetail::PersistentGameDropped())
 	{
-		Out.Add(NoolithScriptEngineDetail::ToF(Section));
+		Out.Add(Id);
 	}
 	NoolithScriptEngineDetail::PersistentGameDropped().clear();
 	return Out;
+}
+
+noolith::game::World& FNoolithScriptEngine::GetGameWorld() const
+{
+	return NoolithScriptEngineDetail::PersistentGame(DataDir).World;
+}
+
+void FNoolithScriptEngine::SetWorldLevel(const FString& Level)
+{
+	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	Game.World.SetLevel(NoolithScriptEngineDetail::ToStd(Level.ToLower()));
+	Game.Dropped.clear();
+	Game.PickupCandidate = 0;
+}
+
+uint32 FNoolithScriptEngine::UpdatePickup(const FVector& Feet, const FVector& Eye, const FVector& Direction, TFunctionRef<bool(uint32 Id)> Visible)
+{
+	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	float A[3], E[3], D[3];
+	ToXray(Feet, A);
+	ToXray(Eye, E);
+	ToXray(Direction.GetSafeNormal(), D, 1.0f);
+	const bool bAlive = Game.Actor && !Game.Actor->condition.IsDead();
+	Game.PickupCandidate = bAlive ? Game.World.PickupCandidate(A, E, D, [&](const noolith::game::WorldItem& W) { return Visible(W.id); }) : 0;
+	// The HUD's pick-up icon.
+	if (Engine && Engine->GameActor())
+	{
+		if (noolith::ui::Hud* Hud = Engine->GameUi().GetHud())
+		{
+			const noolith::game::WorldItem* W = Game.World.Find(Game.PickupCandidate);
+			Hud->SetPickupItem(W && Game.Catalogue ? Game.Catalogue->Get(W->section) : nullptr);
+		}
+	}
+	return Game.PickupCandidate;
+}
+
+bool FNoolithScriptEngine::TakeUseRequest()
+{
+	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	const bool bUse = Game.bUseRequested;
+	Game.bUseRequested = false;
+	return bUse;
+}
+
+bool FNoolithScriptEngine::PickUp(uint32 Id)
+{
+	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	noolith::game::Actor* Actor = NoolithActor(DataDir, Engine.Get());
+	const noolith::game::WorldItem* W = Game.World.Find(Id);
+	if (!Actor || !W || !Actor->TakeWorldItem(*W))
+	{
+		return false;
+	}
+	Game.World.Take(Id);
+	if (Game.PickupCandidate == Id)
+	{
+		Game.PickupCandidate = 0;
+	}
+	return true;
+}
+
+FString FNoolithScriptEngine::GetWorldJson() const
+{
+	return NoolithScriptEngineDetail::ToF(NoolithScriptEngineDetail::PersistentGame(DataDir).World.ToJson());
+}
+
+bool FNoolithScriptEngine::SetWorldJson(const FString& Json)
+{
+	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	Game.Dropped.clear();
+	Game.PickupCandidate = 0;
+	if (Json.IsEmpty())
+	{
+		Game.World.Clear();
+		return true;
+	}
+	return Game.World.FromJson(NoolithScriptEngineDetail::ToStd(Json));
 }
 
 /** The game's dialogs while a level is played and the main menu isn't up. */

@@ -96,8 +96,7 @@ Done:
   location types), `CALifeSmartTerrainTask`, `CALifeMonsterBrain`; `patrol` and
   `level.patrol_path_exists` (the paths of `all.spawn`); `alife_simulator` (`actor`, `object`,
   `story_object`, `create`, `release`, `has_info`, `switch_distance`, `level_name`, `level_id`).
-  `noolith.ALife` lists the simulator's objects by class and any spawn data that didn't decode to
-  its end; `noolith.ALife <id or name>` one object.
+  `noolith.ALifeReport` sums the simulation up (its objects, squads, who's online, where the actor is).
 - Everything else the engine exports comes from the game's own `lua_help.script` as placeholders:
   classes the scripts can derive from (their constructors run the base's), constants with the
   game's values, functions that answer nil and report their name once (`noolith.ScriptReport`).
@@ -110,15 +109,19 @@ Next:
 
 ### 2. Server entities (reading done)
 
-Done: every `CSE_*` class of the released games' spawn data with its `STATE_Read` by spawn
-version (`ServerEntities.h`), checked against the three games' `all.spawn` files (spawn versions
-128, 118 and 124: every object's state reads to its end, no further); the script server
-classes (`se_stalker`, `se_smart_terrain`, ...) created through the exported `object_factory`, the
-engine's own classes by their class id; `noolith.ALife` lists what was made and any spawn data
-that didn't decode to its end.
-
-- To come: `UPDATE_Read` (the update packets of `all.spawn` are skipped), the writes (`STATE_Write`,
-  `UPDATE_Write`) for saves, `CSE_PHSkeleton`'s saved bones.
+- Every `CSE_*` class's `STATE_Read` / `UPDATE_Read` (and the writes, for saves), by spawn version.
+- Script server classes (`se_stalker`, `se_smart_terrain`, ... in the scripts) created through the
+  exported `object_factory`, as X-Ray creates them.
+- Check: `noolith.ALifeDump` lists every object of `all.spawn` with its class and fields.
+- **Status (written, not yet built in Unreal):** every class's reads for Call of Pripyat's spawn
+  version (the smart terrains' save markers come out where they should, so the reads are exact),
+  the script classes made through `object_factory` with every overridable function exported.
+  Missing: the writes (`STATE_Write`, `UPDATE_Write`) for saves. `noolith.ALifeReport` sums the
+  simulation up instead of a full dump. A parallel port on the `build-fixes-and-unattended-check`
+  branch read every class of all three games' `all.spawn` (spawn versions 128, 118 and 124) and
+  had a few more classes (projectors, cars, zombies, rats, team base zones); it was set aside for
+  this one, which also runs the simulation, and the reads still have to be checked against
+  Shadow of Chernobyl's and Clear Sky's spawn versions.
 
 ### 3. The offline simulator
 
@@ -131,7 +134,14 @@ that didn't decode to its end.
   registers (done: the squads and their members exist as server objects); next the scheduler, so
   squads pick targets and smart terrains respawn, and the level's people made from these objects
   instead of `NoolithLevelPopulation`'s fixed choices.
-- Check: `noolith.ALife` shows squads moving between smart terrains while the clock runs fast.
+- Check: `noolith.ALifeReport` and the people walking in from far off show squads moving between smart terrains.
+- **Status (written, not yet built in Unreal):** the object and story registries, the spawn
+  registry's new game (`all.spawn`: 6968 objects on Call of Pripyat, then the scripts' 120-150
+  squads), the specific characters and communities, goodwill, info portions, the scheduler. The
+  scripts' simulation board fills its start positions and the smart terrains give out their jobs;
+  squads and lone creatures travel offline along the game graph to their tasks (the brains and the
+  detail path manager), so squads go from smart terrain to smart terrain and respawn. Missing: the
+  time manager's own clock (the day cycle's is used), the surge manager.
 
 ### 4. Online and offline
 
@@ -139,6 +149,12 @@ that didn't decode to its end.
   go offline again; the actors are made from their server entity (model, profile, inventory).
 - The level graph (`level.ai`) and game graph for positions, covers and paths: X-Ray's
   `CLevelGraph` and path finding, since the scripts name level vertices, patrols and smart covers.
+- **Status (written, not yet built in Unreal):** switching as `CALifeSwitchManager` does (online
+  within `switch_distance * (1 - switch_factor)`, offline past `* (1 + switch_factor)`, a squad by
+  its nearest member and with all of them, a dead body staying online); `UNoolithScriptSubsystem`
+  shows the online people and monsters as their models with their condition, a squad's members
+  around its spot, and sends their deaths back (`on_death`, the squad's `on_npc_death`). Missing:
+  their level objects and binders (step 5), positions going back from the level.
 
 ### 5. AI and logic
 
@@ -147,6 +163,10 @@ that didn't decode to its end.
 - Monsters: their brains and states.
 - `game_object`'s script API, so `xr_logic` schemes run: walking patrols, campers, remarks,
   meetings, combat.
+- **Status (written, not yet built in Unreal):** step one, before the schemes: the online people
+  and monsters walk the level graph (`NoolithData/Game/LevelWalker.h`) to where their smart
+  terrains' jobs are and stand there; Unreal plays their walk and run motions. Missing: their level
+  objects and binders, the schemes, sight, memory, combat.
 
 ### 6. Items, weapons, traders, UI
 

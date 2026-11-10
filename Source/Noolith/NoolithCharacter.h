@@ -77,6 +77,14 @@ public:
 	 */
 	void SetMovementLimits(bool bInCantWalk, bool bInCantSprint);
 
+	/** Aiming down the sights: the view's field of view (horizontal degrees; 0 for the normal one). */
+	void SetZoomFov(float HorizontalDegrees) { ZoomFov = HorizontalDegrees; }
+	/** How fast the view turns now (degrees per second), for the weapon's spread. */
+	float GetAngularVelocity() const { return AngularVelocity; }
+	/** Dead: no moving or looking, the view sinks to the ground. */
+	void SetDead(bool bInDead);
+	bool IsDead() const { return bDead; }
+
 private:
 	void UpdateMovementKeys(); // W/S, A/D, and up and down while flying (E/Space, Q/Ctrl)
 	void MoveForward(float Value);
@@ -116,6 +124,12 @@ private:
 
 	bool bFlying = false;
 	bool bNoclip = false;
+	bool bDead = false;
+	float ZoomFov = 0.0f;       // horizontal degrees, 0 = none
+	float CurrentFov = 0.0f;    // what the camera has, easing toward the wanted one
+	float AngularVelocity = 0.0f;
+	FRotator LastView = FRotator::ZeroRotator;
+	float DeathSink = 0.0f;     // cm the view has sunk
 	bool bSprinting = false;
 	bool bCantWalk = false;
 	bool bCantSprint = false;

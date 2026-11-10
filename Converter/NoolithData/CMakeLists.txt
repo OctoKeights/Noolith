@@ -1,5 +1,4 @@
 add_library(NoolithData STATIC
-    include/NoolithData/AllSpawn.h
     include/NoolithData/Animation.h
     include/NoolithData/Archive.h
     include/NoolithData/Chunks.h
@@ -39,7 +38,6 @@ add_library(NoolithData STATIC
     include/NoolithData/Ui/UiXml.h
     include/NoolithData/Ui/UiXmlInit.h
     src/AiGraph.cpp
-    src/AllSpawn.cpp
     src/Animation.cpp
     src/Archive.cpp
     src/Console.cpp
@@ -47,13 +45,22 @@ add_library(NoolithData STATIC
     src/Crc32.cpp
     src/Details.cpp
     src/Game/Actor.cpp
+    src/Game/Characters.cpp
+    src/Game/AllSpawn.cpp
+    src/Game/Anomaly.cpp
+    src/Game/Combat.cpp
     src/Game/Items.cpp
+    src/Game/LevelWalker.cpp
     src/Game/PlayerHud.cpp
+    src/Game/ServerEntities.cpp
+    src/Game/Weapon.cpp
+    src/Game/World.cpp
     src/GameMaterials.cpp
     src/GameInstall.cpp
     src/Ini.cpp
     src/Level.cpp
     src/LevelSpawn.cpp
+    src/LightAnimations.cpp
     src/LzHuf.cpp
     src/Lzo1x.cpp
     src/Mesh.cpp

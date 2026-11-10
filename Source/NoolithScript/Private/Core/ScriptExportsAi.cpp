@@ -1,7 +1,6 @@
 // The AI graphs as the scripts see them (OpenXRay xrAICore/Navigation/game_graph_script.cpp and
 // the level graph's part of xrGame/level_script.cpp): game_graph() with its vertices and levels,
-// level.vertex_position, level.vertex_id, level.vertex_in_direction, gg_* helpers; and the patrol
-// paths (xrGame/patrol_path_script.cpp: patrol, level.patrol_path_exists) from all.spawn.
+// level.vertex_position, level.vertex_id, level.vertex_in_direction, gg_* helpers.
 
 #include "Compiler.h"
 
@@ -10,10 +9,8 @@
 #include "ScriptMath.h"
 
 #include "NoolithData/AiGraph.h"
-#include "NoolithData/AllSpawn.h"
 
 #include <cmath>
-#include <stdexcept>
 
 namespace noolith::script
 {
@@ -180,69 +177,6 @@ uint32_t LevelVertexInDirection(lua_State* L, uint32_t id, Fvector direction, fl
     }
     return current;
 }
-
-// patrol (CPatrolPathParams): a patrol path by name; made each time the scripts name one, so it
-// holds a pointer into the engine's spawn data. X-Ray stops on an unknown name (THROW3), so does this.
-struct PatrolRef
-{
-    const PatrolPath* path = nullptr;
-    std::string pathName;
-
-    explicit PatrolRef(const char* name) : pathName(name ? name : "")
-    {
-        Engine* engine = Engine::Current();
-        const AllSpawn* spawns = engine ? engine->Spawns() : nullptr;
-        path = spawns ? spawns->Patrol(pathName) : nullptr;
-        if (!path)
-            throw std::runtime_error("There is no patrol path named " + pathName);
-    }
-    PatrolRef(const char* name, int) : PatrolRef(name) {}
-    PatrolRef(const char* name, int, int) : PatrolRef(name) {}
-    PatrolRef(const char* name, int, int, bool) : PatrolRef(name) {}
-    PatrolRef(const char* name, int, int, bool, uint32_t) : PatrolRef(name) {}
-
-    const PatrolPoint* Point(uint32_t index) const
-    {
-        if (index >= path->points.size())
-            throw std::runtime_error("patrol path " + pathName + " has no point " + std::to_string(index));
-        return &path->points[index];
-    }
-    uint32_t count() const { return static_cast<uint32_t>(path->points.size()); }
-    Fvector point(uint32_t index) const
-    {
-        const PatrolPoint* p = Point(index);
-        return Fvector().set(p->position[0], p->position[1], p->position[2]);
-    }
-    uint32_t level_vertex_id(uint32_t index) const { return Point(index)->levelVertexId; }
-    uint16_t game_vertex_id(uint32_t index) const { return Point(index)->gameVertexId; }
-    Flags<uint32_t> flags(uint32_t index) const
-    {
-        Flags<uint32_t> f;
-        f.flags = Point(index)->flags;
-        return f;
-    }
-    bool flag(uint32_t index, uint8_t bit) const { return (Point(index)->flags & (1u << bit)) != 0; }
-    const char* name(uint32_t index) const { return Point(index)->name.c_str(); }
-    uint32_t index(const char* pointName) const
-    {
-        const int found = path->Index(pointName ? pointName : "");
-        return found < 0 ? 0xFFFFFFFFu : static_cast<uint32_t>(found);
-    }
-    bool terminal(uint32_t index) const { return path->Terminal(index); }
-    uint32_t get_nearest(const Fvector& position) const
-    {
-        const float p[3] = {position.x, position.y, position.z};
-        const int found = path->Nearest(p);
-        return found < 0 ? 0xFFFFFFFFu : static_cast<uint32_t>(found);
-    }
-};
-
-bool PatrolPathExists(lua_State* L, const char* name)
-{
-    Engine* engine = Engine::Get(L);
-    const AllSpawn* spawns = engine ? engine->Spawns() : nullptr;
-    return spawns && name && spawns->Patrol(name) != nullptr;
-}
 } // namespace
 
 void ExportAi(Engine& engine)
@@ -274,33 +208,6 @@ void ExportAi(Engine& engine)
             .def("id", &LevelRef::id)
             .def("offset", &LevelRef::offset),
 
-        class_<PatrolRef>("patrol")
-            .def(constructor<const char*>())
-            .def(constructor<const char*, int>())
-            .def(constructor<const char*, int, int>())
-            .def(constructor<const char*, int, int, bool>())
-            .def(constructor<const char*, int, int, bool, uint32_t>())
-            .enum_("start_and_route_types")
-            [
-                value("start", 0),
-                value("stop", 0),
-                value("continue", 1),
-                value("nearest", 2),
-                value("custom", 3),
-                value("next", 4),
-                value("dummy", -1)
-            ]
-            .def("count", &PatrolRef::count)
-            .def("point", &PatrolRef::point)
-            .def("level_vertex_id", &PatrolRef::level_vertex_id)
-            .def("game_vertex_id", &PatrolRef::game_vertex_id)
-            .def("flags", &PatrolRef::flags)
-            .def("flag", &PatrolRef::flag)
-            .def("name", &PatrolRef::name)
-            .def("index", &PatrolRef::index)
-            .def("terminal", &PatrolRef::terminal)
-            .def("get_nearest", &PatrolRef::get_nearest),
-
         def("game_graph", &GetGameGraph),
         def("gg_vertex_level_id", +[](lua_State* state, uint32_t id) -> uint8_t {
             const ai::GameGraph* g = Engine::Get(state) ? Engine::Get(state)->Graphs().Game() : nullptr;
@@ -331,8 +238,7 @@ void ExportAi(Engine& engine)
         def("vertex_id", &LevelVertexId),
         def("valid_vertex_id", &LevelValidVertexId),
         def("vertex_count", &LevelVertexCount),
-        def("vertex_in_direction", &LevelVertexInDirection),
-        def("patrol_path_exists", &PatrolPathExists)
+        def("vertex_in_direction", &LevelVertexInDirection)
     ];
 }
 } // namespace noolith::script

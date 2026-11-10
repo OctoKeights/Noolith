@@ -16,6 +16,7 @@
 namespace noolith::game
 {
 class Actor;
+struct Item;
 }
 
 namespace noolith::ui
@@ -59,11 +60,16 @@ public:
     /** The game's clock (X-Ray's game time) for the PDA. */
     NOOLITH_DATA_API void SetGameTime(std::uint64_t time);
     /** An item thrown out of the inventory, for the world (its section). */
-    std::function<void(const std::string& section)> onDropItem;
+    std::function<void(const game::Item& item)> onDropItem;
+    /** kUSE (the use key): pick up what the player looks at, open a box, talk (the host decides). */
+    std::function<void()> onUse;
 
     Hud* GetHud() const { return hud.get(); }
     ActorMenu* GetActorMenu() const { return actorMenu.get(); }
     PdaWnd* GetPda() const { return pda.get(); }
+
+    /** Lets go of the weapon's trigger and zoom (a dialog or the menu takes the keys). */
+    NOOLITH_DATA_API void ReleaseWeapon();
 
 private:
     std::unique_ptr<Hud> hud;

@@ -638,7 +638,7 @@ TArray<FNoolithPlacement> NoolithLevelPopulation(const FString& DataDir, const F
 			const FString Lower = String.ToLower();
 			if (Lower.StartsWith(TEXT("actors\\")) || Lower.StartsWith(TEXT("monsters\\")))
 			{
-				Out.Add({Object.Name, String, Object.Transform});
+				Out.Add({Object.Name, String, Object.Transform, Object.Section});
 				break;
 			}
 		}
@@ -753,7 +753,7 @@ TArray<FNoolithPlacement> NoolithLevelPopulation(const FString& DataDir, const F
 					const float Angle = static_cast<float>(I) * 2.39996f + static_cast<float>(Seed % 100) * 0.0628f;
 					At += FVector(FMath::Cos(Angle), FMath::Sin(Angle), 0.0f) * (120.0f + 40.0f * static_cast<float>(I / 6));
 				}
-				Out.Add({FString::Printf(TEXT("%s_%d"), *Squad, I), Model, FTransform(Facing, At)});
+				Out.Add({FString::Printf(TEXT("%s_%d"), *Squad, I), Model, FTransform(Facing, At), Members[I]});
 			}
 		}
 	}

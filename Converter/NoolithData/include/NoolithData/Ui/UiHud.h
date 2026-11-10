@@ -14,6 +14,7 @@
 namespace noolith::game
 {
 class Actor;
+struct ItemInfo;
 }
 
 namespace noolith::ui
@@ -29,6 +30,11 @@ public:
     void SetActor(game::Actor* a) { actor = a; }
 
     NOOLITH_DATA_API void Update() override;
+    /** The windows, then the crosshair (CHUDCrosshair) while a weapon is in hand and not zoomed. */
+    NOOLITH_DATA_API void Draw() override;
+
+    /** The item the player can pick up (its icon near the crosshair), nullptr for none. */
+    NOOLITH_DATA_API void SetPickupItem(const game::ItemInfo* info);
 
     /** The quick slots' icons and counts (also drawn by the inventory). */
     NOOLITH_DATA_API void UpdateQuickSlots();
@@ -39,7 +45,15 @@ private:
     void UpdateBoosters();
     void SetLevel(Static* indicator, const char* base, int level); // 0 hidden, 1 green, 2 yellow, 3 red
 
+    void DrawCrosshair();
+    Static* pickupIcon = nullptr;
+    Rect pickupRect;
+
     game::Actor* actor = nullptr;
+    // [hud_cursor]
+    bool crosshairLoaded = false;
+    float crossLength = 0.015f, minRadius = 0.0f, maxRadius = 1.0f;
+    std::uint32_t crossColor = 0x80B3B3B3u;
     // hud_states
     ProgressBar* health = nullptr;
     ProgressBar* stamina = nullptr;
