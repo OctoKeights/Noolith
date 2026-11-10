@@ -9,9 +9,16 @@
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
+#include "EngineUtils.h"
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
+#include "NoolithCombat.h"
 #include "NoolithEnvironment.h"
+#include "NoolithLevelActor.h"
+#include "NoolithPopulation.h"
+#include "NoolithSkeletal.h"
+#include "NoolithSurfaces.h"
 
 namespace NoolithScriptingDetail
 {
@@ -24,6 +31,11 @@ namespace NoolithScriptingDetail
 	TAutoConsoleVariable<int32> CVarScripts(
 		TEXT("noolith.Scripts"), 1,
 		TEXT("1: the game's scripts start a game when a level is built and the actor's script runs every frame. 0: they don't run."));
+
+	TAutoConsoleVariable<int32> CVarALife(
+		TEXT("noolith.ALife"), 1,
+		TEXT("1: the people and monsters come from the game's A-Life simulation (all.spawn and the scripts' squads), onto the level as ")
+		TEXT("they switch online around the player. 0: they stand where the game starts them (noolith.LevelPeople). Applies to levels loaded afterwards."));
 
 	TAutoConsoleVariable<int32> CVarScriptLog(
 		TEXT("noolith.ScriptLog"), 0,
@@ -82,6 +94,14 @@ void NoolithResetScripts()
 UNoolithScriptSubsystem* UNoolithScriptSubsystem::Get(const UWorld* World)
 {
 	return World ? World->GetSubsystem<UNoolithScriptSubsystem>() : nullptr;
+}
+
+bool UNoolithScriptSubsystem::WillRunALife(const FString& GameDataDir)
+{
+	using namespace NoolithScriptingDetail;
+	return CVarScripts.GetValueOnGameThread() != 0 && CVarALife.GetValueOnGameThread() != 0 &&
+		IFileManager::Get().DirectoryExists(*FPaths::Combine(GameDataDir, TEXT("scripts"))) &&
+		IFileManager::Get().FileExists(*FPaths::Combine(GameDataDir, TEXT("spawns"), TEXT("all.spawn")));
 }
 
 bool UNoolithScriptSubsystem::DoesSupportWorldType(const EWorldType::Type WorldType) const
@@ -169,6 +189,18 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 {
 	using namespace NoolithScriptingDetail;
 	Stop();
+	// The level left its people to the simulation: without one (the scripts off or failing, no
+	// all.spawn read), they stand where the game starts them after all.
+	ON_SCOPE_EXIT
+	{
+		if (!bALife)
+		{
+			for (TActorIterator<ANoolithLevelActor> It(GetWorld()); It; ++It)
+			{
+				It->AddLevelPeople();
+			}
+		}
+	};
 	FNoolithScriptEngine* Scripts = Acquire(true);
 	if (!Scripts)
 	{
@@ -241,6 +273,7 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 	FVector Position, Direction;
 	GetPlayer(Position, Direction);
 	Actor = Scripts->SpawnObject(0, TEXT("actor"), TEXT("actor"), Position, Direction);
+	bALife = CVarALife.GetValueOnGameThread() != 0 && Scripts->HasALife();
 	UE_LOG(LogNoolith, Log, TEXT("Scripts: %s"), *Describe());
 }
 
@@ -263,6 +296,10 @@ FString UNoolithScriptSubsystem::Describe() const
 	else
 	{
 		Text += TEXT("the actor's script stopped on an error (in the log above)");
+	}
+	if (bALife)
+	{
+		Text += FString::Printf(TEXT("; A-Life: %d people and monsters on the level"), ALifeModels.Num());
 	}
 	const int32 Missing = Scripts->GetMissingApi().Num();
 	if (Missing > 0)
@@ -287,6 +324,125 @@ void UNoolithScriptSubsystem::Tick(float DeltaTime)
 		GetPlayer(Position, Direction);
 		Scripts->UpdateObject(Actor, Position, Direction);
 	}
+	// The simulation around the actor (where UpdateObject just put it). Models are made a few a
+	// frame (a squad's members, or a whole camp at the start, would hold up one frame otherwise).
+	if (bALife)
+	{
+		Scripts->UpdateALife();
+		PendingALife.Append(Scripts->TakeALifeSwitches());
+		int32 Made = 0, Done = 0;
+		for (; Done < PendingALife.Num(); ++Done)
+		{
+			if (PendingALife[Done].bOnline && Made++ >= 4)
+			{
+				break;
+			}
+			ApplyALifeSwitch(PendingALife[Done]);
+		}
+		PendingALife.RemoveAt(0, Done, EAllowShrinking::No);
+
+		// Where they've walked to, and walking or standing as they go.
+		for (const FNoolithCreaturePose& Pose : Scripts->GetCreaturePoses())
+		{
+			const TWeakObjectPtr<ANoolithAnimatedModel>* Found = ALifeModels.Find(Pose.Id);
+			ANoolithAnimatedModel* Model = Found ? Found->Get() : nullptr;
+			if (!Model)
+			{
+				continue;
+			}
+			Model->SetActorLocationAndRotation(Pose.Position, FRotator(0.0f, Pose.Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+			uint8& Playing = ALifeMovement.FindOrAdd(Pose.Id, 0);
+			if (Playing != Pose.Movement)
+			{
+				Playing = Pose.Movement;
+				if (Pose.Movement == 0 || !Model->PlayMove(Pose.Movement == 2))
+				{
+					Model->PlayIdle();
+				}
+			}
+		}
+	}
+}
+
+void UNoolithScriptSubsystem::ApplyALifeSwitch(const FNoolithALifeSwitch& Switch)
+{
+	if (!Switch.bOnline)
+	{
+		ALifeMovement.Remove(Switch.Id);
+		TWeakObjectPtr<ANoolithAnimatedModel> Model;
+		if (ALifeModels.RemoveAndCopyValue(Switch.Id, Model) && Model.IsValid())
+		{
+			Model->Destroy();
+		}
+		return;
+	}
+	UWorld* World = GetWorld();
+	UNoolithSkeletalSubsystem* Skeletal = UNoolithSkeletalSubsystem::Get(World);
+	if (ALifeModels.Contains(Switch.Id) || !World || !Skeletal)
+	{
+		return;
+	}
+	if (Switch.Visual.IsEmpty() || !Skeletal->IsAnimated(Switch.Visual))
+	{
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: %s: no animated model %s"), *Switch.Name, *Switch.Visual);
+		return;
+	}
+	// On the floor under the spot (on the AI's graph, on the ground already: a metre up at most);
+	// from then on where it walks to comes with the poses (the simulation spreads a squad out).
+	FVector At = Switch.Position;
+	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(World))
+	{
+		FNoolithSurfaceHit Hit;
+		if (Surfaces->FindSurface(At, 100.0f, 500.0f, Hit, ENoolithSurfaceSkip::Passable))
+		{
+			At.Z = Hit.GroundZ;
+		}
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ANoolithAnimatedModel* Model = World->SpawnActor<ANoolithAnimatedModel>(ANoolithAnimatedModel::StaticClass(),
+		FTransform(FRotator(0.0f, Switch.Yaw, 0.0f), At), Params);
+	if (!Model)
+	{
+		return;
+	}
+	if (!Model->Setup(Switch.Visual))
+	{
+		Model->Destroy();
+		return;
+	}
+#if WITH_EDITOR
+	Model->SetActorLabel(Switch.Name);
+#endif
+	ALifeModels.Add(Switch.Id, Model);
+	// Its condition from its spawn section; its death goes to the simulation.
+	TSharedPtr<const FNoolithGameConfig> Config;
+	if (UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World))
+	{
+		Config = FNoolithGameConfig::Get(Assets->GetGameDataDir());
+	}
+	UNoolithHealthComponent* Health = Config.IsValid() ? UNoolithHealthComponent::AddTo(Model, Switch.Section, Config->GetIni()) : nullptr;
+	if (!Health)
+	{
+		return;
+	}
+	if (!Switch.bAlive)
+	{
+		Health->SetDead();
+		return;
+	}
+	const TWeakObjectPtr<UNoolithScriptSubsystem> WeakThis(this);
+	const uint16 Id = Switch.Id;
+	Health->OnDied = [WeakThis, Id](uint32 Killer)
+	{
+		if (UNoolithScriptSubsystem* Self = WeakThis.Get())
+		{
+			if (FNoolithScriptEngine* Scripts = Self->GetEngine())
+			{
+				Scripts->ALifeObjectDied(Id, static_cast<uint16>(FMath::Min<uint32>(Killer, 0xFFFF)));
+			}
+		}
+	};
 }
 
 void UNoolithScriptSubsystem::LevelUnloading()
@@ -312,6 +468,22 @@ void UNoolithScriptSubsystem::Stop()
 	}
 	SetPlayerInput(true);
 	Actor = nullptr;
+	bALife = false;
+	// The simulation's people and monsters go with its game.
+	const UWorld* World = GetWorld();
+	if (World && !World->bIsTearingDown)
+	{
+		for (const TPair<uint16, TWeakObjectPtr<ANoolithAnimatedModel>>& Pair : ALifeModels)
+		{
+			if (Pair.Value.IsValid())
+			{
+				Pair.Value->Destroy();
+			}
+		}
+	}
+	ALifeModels.Reset();
+	ALifeMovement.Reset();
+	PendingALife.Reset();
 	EngineGeneration = 0;
 	if (GameOwner.Get() == this)
 	{
@@ -432,30 +604,20 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithScriptReport(
 			}
 		}));
 
-static FAutoConsoleCommandWithWorldAndArgs GNoolithALife(
-	TEXT("noolith.ALife"),
-	TEXT("The A-Life simulator's server objects: counts by class and what didn't decode; noolith.ALife <id or name> for one object"),
+static FAutoConsoleCommandWithWorldAndArgs GNoolithALifeReport(
+	TEXT("noolith.ALifeReport"),
+	TEXT("The game's A-Life simulation: its objects, squads, the people and monsters online, where the actor is"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
-		[](const TArray<FString>& Args, UWorld*)
+		[](const TArray<FString>& Args, UWorld* World)
 		{
-			const FNoolithScriptEngine* Scripts = NoolithScriptingDetail::Engine.Get();
-			if (!Scripts || !Scripts->HasStartedGame())
+			const UNoolithScriptSubsystem* Subsystem = UNoolithScriptSubsystem::Get(World);
+			const FNoolithScriptEngine* Scripts = Subsystem ? Subsystem->GetEngine() : nullptr;
+			if (!Scripts)
 			{
-				UE_LOG(LogNoolith, Display, TEXT("A-Life: no game running (start Play first)"));
+				UE_LOG(LogNoolith, Display, TEXT("A-Life: no game running (start Play and load a level)"));
 				return;
 			}
-			if (Args.Num() > 0)
-			{
-				const FString Text = Scripts->DescribeALifeObject(FString::Join(Args, TEXT(" ")));
-				UE_LOG(LogNoolith, Display, TEXT("A-Life: %s"), Text.IsEmpty() ? TEXT("no such object") : *Text);
-				return;
-			}
-			TArray<FString> Lines;
-			Scripts->GetALifeReport().ParseIntoArrayLines(Lines);
-			for (const FString& Line : Lines)
-			{
-				UE_LOG(LogNoolith, Display, TEXT("%s"), *Line);
-			}
+			UE_LOG(LogNoolith, Display, TEXT("A-Life: %s; %d shown on the level"), *Scripts->DescribeALife(), Subsystem->NumALifeOnline());
 		}));
 
 static FAutoConsoleCommand GNoolithResetScripts(

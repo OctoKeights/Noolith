@@ -246,6 +246,13 @@ public:
 	bool PlayDeath();
 
 	/**
+	 * Walks or runs on the spot (the caller moves the actor): a stalker's legs norm_walk_fwd_0 or
+	 * norm_run_fwd_0 with the torso's norm_torso_0_walk_0 or _run_0, a monster's stand_walk_fwd_0 or
+	 * stand_run_fwd_0, else the first motion walking or running forward. False if the model has none.
+	 */
+	bool PlayMove(bool bRun);
+
+	/**
 	 * A body bullets hit and the player bumps into (a capsule around the model), for people and
 	 * monsters; a dead one is still hit but no longer stands in the way. Off by default (props).
 	 */

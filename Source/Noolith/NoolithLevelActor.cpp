@@ -15,6 +15,7 @@
 #include "NoolithParticles.h"
 #include "NoolithSkeletal.h"
 #include "NoolithPopulation.h"
+#include "NoolithScripting.h"
 #include "NoolithPhysics.h"
 #include "NoolithServerEntities.h"
 
@@ -69,8 +70,9 @@ static TAutoConsoleVariable<int32> CVarNoolithLevelCollision(
 static TAutoConsoleVariable<int32> CVarNoolithLevelPeople(
 	TEXT("noolith.LevelPeople"),
 	1,
-	TEXT("Place the level's people and monsters where the game starts them (Call of Pripyat's simulation start positions, ")
-	TEXT("the creatures in Shadow of Chernobyl's and Clear Sky's all.spawn), standing in their idle. Applies to levels loaded afterwards."));
+	TEXT("Place the level's people and monsters (0 = none). With the game's A-Life simulation running (noolith.ALife) they come ")
+	TEXT("from it around the player; else where the game starts them (Call of Pripyat's simulation start positions, the creatures ")
+	TEXT("in Shadow of Chernobyl's and Clear Sky's all.spawn), standing in their idle. Applies to levels loaded afterwards."));
 
 static TAutoConsoleVariable<int32> CVarNoolithLevelProps(
 	TEXT("noolith.LevelProps"),
@@ -201,8 +203,10 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	LevelZones.Reset();
 	Work.Add({TEXT("grass"), [this]() { AddGrass(); }});
 	Work.Add({TEXT("particles"), [this]() { AddParticles(); }});
-	// People and monsters, last: they stand on the level's surfaces.
-	if (CVarNoolithLevelPeople.GetValueOnGameThread() != 0)
+	// People and monsters, last: they stand on the level's surfaces. With the game's A-Life
+	// simulation running they come from it instead, around the player (UNoolithScriptSubsystem).
+	bPeopleFromALife = CVarNoolithLevelPeople.GetValueOnGameThread() != 0 && UNoolithScriptSubsystem::WillRunALife(Assets->GetGameDataDir());
+	if (CVarNoolithLevelPeople.GetValueOnGameThread() != 0 && !bPeopleFromALife)
 	{
 		for (FNoolithPlacement& Placement : NoolithLevelPopulation(Assets->GetGameDataDir(), LevelName))
 		{
@@ -1106,6 +1110,20 @@ void ANoolithLevelActor::AddGrass()
 		return;
 	}
 	Grass->SetComponentTickEnabled(true);
+}
+
+void ANoolithLevelActor::AddLevelPeople()
+{
+	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	if (!bPeopleFromALife || !Assets)
+	{
+		return;
+	}
+	bPeopleFromALife = false;
+	for (const FNoolithPlacement& Placement : NoolithLevelPopulation(Assets->GetGameDataDir(), LevelName))
+	{
+		AddPerson(Placement);
+	}
 }
 
 void ANoolithLevelActor::AddPerson(const FNoolithPlacement& Placement)
