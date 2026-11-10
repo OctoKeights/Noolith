@@ -27,6 +27,8 @@
 #include "NoolithData/Game/Weapon.h"
 #include "NoolithData/Game/World.h"
 #include "NoolithData/Game/Anomaly.h"
+#include "NoolithData/Game/AllSpawn.h"
+#include "NoolithData/Game/Characters.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/LightAnimations.h"
 #include "NoolithData/GameMaterials.h"
@@ -1723,6 +1725,90 @@ void TestAnomalies()
     Check(rgba[0] == 1.0f && rgba[2] == 0.0f, "lanims: it loops");
 }
 
+void TestCharacters()
+{
+    using namespace noolith;
+    using namespace noolith::game;
+    const std::map<std::string, std::string> files = {
+        {"configs/gameplay/chars.xml",
+            "<xml>"
+            "<specific_character id=\"novice_a\"><class>sim_novice</class><rank>10</rank><reputation>0</reputation>"
+            "<community>Stalker</community><visual>actors\\a</visual><name>st_a</name><money min=\"50\" max=\"20\"/></specific_character>"
+            "<specific_character id=\"novice_b\"><class>sim_novice</class><rank>12</rank><community>stalker</community><visual>actors\\b</visual></specific_character>"
+            "<specific_character id=\"veteran\"><class>sim_novice</class><rank>90</rank><community>stalker</community></specific_character>"
+            "<specific_character id=\"fallback\" team_default=\"1\"><class>sim_novice</class><rank>500</rank></specific_character>"
+            "<specific_character id=\"story\" no_random=\"1\"><class>sim_novice</class><rank>11</rank></specific_character>"
+            "</xml>"},
+        {"configs/gameplay/profiles.xml",
+            "<xml><character id=\"novice\"><class>sim_novice</class><rank>11</rank></character>"
+            "<character id=\"named\"><specific_character>veteran</specific_character></character></xml>"},
+    };
+    auto read = [&](const std::string& path, std::string& text) {
+        auto it = files.find(path);
+        if (it == files.end())
+            return false;
+        text = it->second;
+        return true;
+    };
+    const Ini system("[profiles]\nspecific_characters_files = chars\nfiles = profiles\n"
+                     "[game_relations]\ncommunities = stalker, 0, bandit, 1\n"
+                     "[communities_relations]\nstalker = 0, -1000\nbandit = -1000, 50\n",
+        "", [](const std::string&, std::string&) { return false; }, [](const std::string&, const std::string&) { return std::vector<std::string>(); });
+
+    CharacterLibrary library;
+    Check(library.Load(system, [&](const std::string& path, std::string& text) { return read("configs/" + path, text); }) && library.Count() == 5,
+        "characters: the specific characters load");
+    const SpecificCharacter* a = library.Find("novice_a");
+    Check(a && a->community == "stalker" && a->visual == "actors\\a" && a->name == "st_a" && a->rank == 10, "characters: a character's fields");
+    Check(a && a->moneyMin == 50 && a->moneyMax == 50, "characters: money's max is at least its min");
+    auto none = [](const std::string&) { return false; };
+    auto first = [](int) { return 0; };
+    Check(library.Pick("novice", none, first) == "novice_a", "characters: a profile picks a character of its class near its rank");
+    Check(library.Pick("novice", [](const std::string& id) { return id == "novice_a"; }, first) == "novice_b", "characters: one that isn't taken");
+    Check(library.Pick("novice", [](const std::string& id) { return id != "fallback"; }, first) == "fallback",
+        "characters: all taken, a community default");
+    Check(library.Pick("named", none, first) == "veteran", "characters: a profile's own character");
+    Check(library.Pick("novice_b", none, first) == "novice_b" && library.Pick("nobody", none, first).empty(), "characters: a character id, and none");
+
+    Communities communities;
+    Check(communities.Load(system) && communities.Index("Bandit") == 1 && communities.Name(0) == "stalker" && communities.Index("monolith") == -1,
+        "communities: the list");
+    Check(communities.Relation(0, 1) == -1000 && communities.Relation(1, 1) == 50 && communities.Relation(0, 0) == 0, "communities: their relations");
+    communities.SetRelation(0, 1, 500);
+    Check(communities.Relation(0, 1) == 500, "communities: a relation set");
+
+    // A spawn packet (M_SPAWN, version 128) with a state of three bytes.
+    std::vector<std::uint8_t> packet;
+    auto u8 = [&](std::uint8_t v) { packet.push_back(v); };
+    auto u16 = [&](std::uint16_t v) { u8(static_cast<std::uint8_t>(v)); u8(static_cast<std::uint8_t>(v >> 8)); };
+    auto f32 = [&](float v) { std::uint8_t b[4]; std::memcpy(b, &v, 4); packet.insert(packet.end(), b, b + 4); };
+    auto str = [&](const char* v) { packet.insert(packet.end(), v, v + std::strlen(v) + 1); };
+    u16(1);
+    str("stalker");
+    str("esc_wolf");
+    u8(0);
+    u8(0xFE);
+    f32(1.0f); f32(2.0f); f32(3.0f);
+    f32(0.0f); f32(1.5f); f32(0.0f);
+    u16(0);      // respawn time
+    u16(0xFFFF); // id
+    u16(0xFFFF); // parent
+    u16(0xFFFF); // phantom
+    u16(1 << 5); // flags: has a version
+    u16(128);
+    u16(1);      // game type
+    u16(12);     // script version
+    u16(0);      // client data
+    u16(42);     // spawn id
+    u16(5);      // state size (counting itself)
+    u8(7); u8(8); u8(9);
+    SpawnEntity entity;
+    Check(ReadSpawnEntity(packet.data(), packet.size(), entity) && entity.section == "stalker" && entity.name == "esc_wolf" && entity.version == 128 &&
+            entity.spawnId == 42 && entity.position[2] == 3.0f && entity.angles[1] == 1.5f && entity.state == std::vector<std::uint8_t>({7, 8, 9}),
+        "all.spawn: a spawn packet");
+    Check(!ReadSpawnEntity(packet.data(), 20, entity), "all.spawn: a packet that ends early doesn't read");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -1749,6 +1835,7 @@ int main()
     TestCombat();
     TestWorldItems();
     TestAnomalies();
+    TestCharacters();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");
