@@ -8,6 +8,7 @@
 // plays the motions named here, and tells how long each one runs. Plain C++, no Unreal.
 
 #include "NoolithData/Export.h"
+#include "NoolithData/Game/Weapon.h"
 
 #include <map>
 #include <string>
@@ -21,6 +22,7 @@ class Ini;
 namespace noolith::game
 {
 struct ItemInfo;
+class Actor;
 
 /** hud_item_measures for one screen shape: where the hands go (from the camera) and the item (from its anchor bone). */
 struct HudMeasures
@@ -40,7 +42,9 @@ struct HudItemDesc
     int attachPlace = 0;     // which of the hands' anchor bones carries it (attach_place_idx)
     HudMeasures measures[2]; // 4:3, 16:9 (the second falls back to the first when the section has none)
     std::string fireBone;
-    float firePoint[3] = {0.0f, 0.0f, 0.0f};
+    float firePoint[3] = {0.0f, 0.0f, 0.0f};  // on the fire bone (X-Ray metres)
+    std::string shellBone;
+    float shellPoint[3] = {0.0f, 0.0f, 0.0f}; // where shells fly out, on the shell bone
     std::map<std::string, std::string> anims; // "anm_idle" -> "ak74_idle" (the motion's name in the models)
 
     /** The motion for a purpose ("anm_idle"); nullptr when the section has none. */
@@ -81,8 +85,17 @@ public:
     NOOLITH_DATA_API void SetItem(const ItemInfo* item);
     /** Plays the reload when idle. */
     NOOLITH_DATA_API void Reload();
-    /** Plays the shot when idle (or shooting). */
-    NOOLITH_DATA_API void Shoot();
+    /** Plays the shot (a knife: its swing, the second attack's when second) when idle or shooting. */
+    NOOLITH_DATA_API void Shoot(bool second = false);
+    /** True while the hands can use the item (not drawing, holstering or reloading). */
+    bool Ready() const { return state == State::Idle || state == State::Shooting; }
+
+    /**
+     * The hands following the actor for a frame (before Update): the active slot's item drawn (a
+     * change holsters first), a shot or a swing for each one the weapon made, the reload played when
+     * the actor starts one, and the actor's reload finished when the hands are done with it.
+     */
+    NOOLITH_DATA_API void Follow(Actor& actor, const Weapon::Frame& frame);
 
     /** A frame: the current motion's time runs out; the idle follows the player's movement. */
     NOOLITH_DATA_API void Update(float seconds, bool moving, bool sprinting);
@@ -126,6 +139,7 @@ private:
     int motionSerial = 0;
     float motionLeft = 0.0f;
     bool motionPending = false; // played here, not yet started by the front end
+    bool reloadSeen = false;    // the actor's reload has started playing
     bool moving = false, sprinting = false;
 };
 } // namespace noolith::game

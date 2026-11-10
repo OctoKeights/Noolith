@@ -1,4 +1,5 @@
 #include "NoolithData/Game/Actor.h"
+#include "NoolithData/Game/World.h"
 
 #include "NoolithData/Ini.h"
 #include "NoolithData/Json.h"
@@ -299,6 +300,10 @@ void ActorCondition::Load(const ItemCatalogue& ini, const std::string& s)
     f("cant_sprint_power_begin", cantSprintBegin);
     f("cant_sprint_power_end", cantSprintEnd);
     f("max_walk_weight", maxWalkWeight);
+    f("wound_incarnation_v", woundIncarnationV);
+    f("health_hit_part", rules.healthHitPart);
+    f("power_hit_part", rules.powerHitPart);
+    f("min_wound_size", rules.minWoundSize);
 }
 
 float ActorCondition::BoostValue(const std::string& type) const
@@ -327,12 +332,63 @@ void ActorCondition::Eat(const ItemInfo& item)
     maxPower = Clamp01(maxPower + item.eatMaxPower);
     alcohol = Clamp01(alcohol + item.eatAlcohol);
     if (item.woundsHeal > 0.0f)
-        bleeding = std::max(0.0f, bleeding * (1.0f - item.woundsHeal));
+        wounds.Heal(item.woundsHeal, rules.minWoundSize); // ChangeBleeding(wounds_heal_perc)
+    bleeding = wounds.BleedingSpeed();
+}
+
+HitEffect ActorCondition::ApplyHit(const Hit& hit, const BoneDamage* bones, Armor* outfit, Armor* helmet)
+{
+    // The boosters' immunities and protections (CActorCondition's m_fBoost*), by hit type.
+    ConditionRules r = rules;
+    auto boost = [&](HitType t, const char* immunity, const char* protection) {
+        r.boostImmunity[static_cast<int>(t)] = immunity ? BoostValue(immunity) : 0.0f;
+        r.boostProtection[static_cast<int>(t)] = protection ? BoostValue(protection) : 0.0f;
+    };
+    boost(HitType::Burn, "burn_immunity", nullptr);
+    boost(HitType::LightBurn, "burn_immunity", nullptr);
+    boost(HitType::Shock, "shock_immunity", nullptr);
+    boost(HitType::Radiation, "radiation_immunity", "radiation_protection");
+    boost(HitType::Telepatic, "telepat_immunity", "telepat_protection");
+    boost(HitType::ChemicalBurn, "chemburn_immunity", "chemburn_protection");
+    boost(HitType::Explosion, "explosion_immunity", nullptr);
+    boost(HitType::Strike, "strike_immunity", nullptr);
+    boost(HitType::PhysicStrike, "strike_immunity", nullptr);
+    boost(HitType::FireWound, "fire_wound_immunity", nullptr);
+    boost(HitType::Wound, "wound_immunity", nullptr);
+
+    const bool alive = !IsDead();
+    HitEffect e = ComputeHit(hit, r, bones, outfit, helmet, alive);
+    if (!alive)
+        return e;
+    lastHitter = hit.who;
+    if (e.woundSize > 0.0f)
+        wounds.Add(e.woundSize, hit.type == HitType::Wound2 ? HitType::Wound : hit.type, hit.bone);
+    if (invulnerableLeft <= 0.0f)
+    {
+        // Two hits to die: a killing hit from above the threshold leaves the last chance for a moment.
+        if (killHitThreshold > 0.0f && health > killHitThreshold && health - e.health < 0.0f)
+        {
+            health = lastChanceHealth;
+            invulnerableLeft = invulnerableTime;
+        }
+        else
+            health -= e.health;
+    }
+    power -= e.power;
+    radiation += e.radiation;
+    psyHealth -= e.psyHealth;
+    health = Clamp01(health);
+    power = std::clamp(power, 0.0f, maxPower);
+    radiation = Clamp01(radiation);
+    psyHealth = Clamp01(psyHealth);
+    bleeding = wounds.BleedingSpeed();
+    return e;
 }
 
 void ActorCondition::Update(float dt, float realDt, const Motion& motion, float weight, float maxWeight, float restoreHealth,
     float restoreRadiation, float restorePower, float restoreBleeding, float restoreSatiety)
 {
+    invulnerableLeft = std::max(0.0f, invulnerableLeft - realDt);
     if (IsDead() || dt <= 0.0f)
         return;
     const float load = maxWeight > 0.0f ? weight / maxWeight : 0.0f;
@@ -362,10 +418,12 @@ void ActorCondition::Update(float dt, float realDt, const Motion& motion, float 
     deltaHealth += (healthRestoreV + BoostValue("health_restore") + restoreHealth) * dt;
     power += (BoostValue("power_restore") + restorePower) * dt;
     radiation -= (BoostValue("radiation_restore") + restoreRadiation) * dt;
-    bleeding = std::max(0.0f, bleeding - (BoostValue("bleeding_restore") + restoreBleeding) * dt);
-
-    // Wounds and radiation (UpdateHealth / UpdateRadiation).
+    // Wounds and radiation (UpdateHealth / UpdateRadiation): the wounds bleed, then close a little
+    // (wound_incarnation_v, the bleeding_restore booster, the artefacts' bleeding_restore_speed).
+    bleeding = wounds.BleedingSpeed();
     deltaHealth -= bleeding * bleedingV * dt;
+    wounds.Heal((woundIncarnationV + BoostValue("bleeding_restore") + restoreBleeding) * dt, rules.minWoundSize);
+    bleeding = wounds.BleedingSpeed();
     if (radiation > 0.0f)
     {
         radiation -= radiationV * dt;
@@ -413,6 +471,17 @@ void Actor::NewGame(const ItemCatalogue& catalogue, const std::function<bool(con
     inventory.maxWeight = catalogue.Float("inventory", "max_weight", 50.0f);
     const std::string conditionSection = catalogue.String("actor", "condition_sect", "actor_condition");
     condition.Load(catalogue, conditionSection);
+    catalogueRef = &catalogue;
+    if (const Ini* ini = catalogue.GetIni())
+    {
+        accuracy.Load(*ini, "actor");
+        damage.Load(*ini, catalogue.String("actor", "damage", "actor_damage"));
+    }
+    SetDifficulty(difficulty);
+    weapon.Bind(nullptr, nullptr, nullptr);
+    reloadPending = false;
+    outfitArmor = WornArmor();
+    helmetArmor = WornArmor();
     money = static_cast<int>(catalogue.Float("actor", "money", 0.0f));
 
     // The actor's specific_character (gameplay\character_desc_general.xml in all three games).
@@ -531,6 +600,166 @@ void Actor::Update(float gameSeconds, float realSeconds, const Motion& motion)
     justDied = !wasDead && condition.IsDead();
 }
 
+void Actor::SetDifficulty(Difficulty d)
+{
+    difficulty = d;
+    const ItemCatalogue* c = catalogueRef ? catalogueRef : inventory.Catalogue();
+    const Ini* ini = c ? c->GetIni() : nullptr;
+    if (!ini)
+        return;
+    const std::string diff = DifficultyName(d);
+    condition.rules.immunities = Immunities();
+    const std::string imm = "actor_immunities_" + diff;
+    if (ini->SectionExist(imm))
+        condition.rules.immunities.Load(*ini, imm);
+    else if (const std::string* sect = ini->ReadString("actor", "immunities_sect"))
+        condition.rules.immunities.Load(*ini, *sect);
+    hitProbability = c->Float("actor", "hit_probability_" + diff, 1.0f);
+    const std::string thd = "actor_thd_" + diff;
+    condition.killHitThreshold = c->Float(thd, "killing_hit_treshold", 0.0f);
+    condition.lastChanceHealth = c->Float(thd, "last_chance_health", 0.0f);
+    condition.invulnerableTime = c->Float(thd, "invulnerable_time", 0.0f) / 1000.0f;
+}
+
+Armor* Actor::ArmorFor(int slot)
+{
+    Item* worn = inventory.ItemFromSlot(slot);
+    WornArmor& a = slot == OUTFIT_SLOT ? outfitArmor : helmetArmor;
+    const ItemCatalogue* c = catalogueRef ? catalogueRef : inventory.Catalogue();
+    if (!worn || !c || !c->GetIni())
+        return nullptr;
+    if (a.section != worn->section)
+    {
+        a.section = worn->section;
+        a.armor.Load(*c->GetIni(), worn->section);
+    }
+    a.armor.condition = worn->condition;
+    return &a.armor;
+}
+
+HitEffect Actor::TakeHit(const Hit& in)
+{
+    Hit hit = in;
+    // HitArtefactsOnBelt: each artefact's absorption of the hit type comes off the power.
+    const char* immunity = nullptr;
+    switch (hit.type)
+    {
+    case HitType::Burn:
+    case HitType::LightBurn: immunity = "burn_immunity"; break;
+    case HitType::Shock: immunity = "shock_immunity"; break;
+    case HitType::ChemicalBurn: immunity = "chemical_burn_immunity"; break;
+    case HitType::Radiation: immunity = "radiation_immunity"; break;
+    case HitType::Telepatic: immunity = "telepatic_immunity"; break;
+    case HitType::Wound:
+    case HitType::Wound2: immunity = "wound_immunity"; break;
+    case HitType::FireWound: immunity = "fire_wound_immunity"; break;
+    case HitType::Strike: immunity = "strike_immunity"; break;
+    case HitType::Explosion: immunity = "explosion_immunity"; break;
+    default: break;
+    }
+    if (immunity)
+        hit.power = std::max(0.0f, hit.power - BeltProperty(immunity));
+    hit.addWound = true;
+    Armor* outfit = ArmorFor(OUTFIT_SLOT);
+    Armor* helmet = ArmorFor(HELMET_SLOT);
+    const bool wasDead = condition.IsDead();
+    HitEffect e = condition.ApplyHit(hit, &damage, outfit, helmet);
+    // The armour wore: back into the items.
+    if (outfit)
+        if (Item* o = inventory.ItemFromSlot(OUTFIT_SLOT))
+            o->condition = outfit->condition;
+    if (helmet)
+        if (Item* h = inventory.ItemFromSlot(HELMET_SLOT))
+            h->condition = helmet->condition;
+    if (!wasDead && condition.IsDead())
+        justDied = true;
+    return e;
+}
+
+Weapon::Frame Actor::UpdateWeapon(float dt, const float eye[3], const float direction[3], const ShooterState& state, bool ready, float time)
+{
+    Item* active = ActiveItem();
+    const ItemCatalogue* c = catalogueRef ? catalogueRef : inventory.Catalogue();
+    const WeaponParams* params = (active && c && c->GetIni()) ? WeaponParams::Get(*c->GetIni(), active->section) : nullptr;
+    weapon.Bind(params ? active : nullptr, params, c);
+    Weapon::FireContext ctx;
+    for (int i = 0; i < 3; ++i)
+    {
+        ctx.origin[i] = eye[i];
+        ctx.direction[i] = direction[i];
+    }
+    ctx.ownerAccuracy = ActorAccuracy(accuracy, params, state);
+    ctx.difficulty = difficulty;
+    ctx.actor = true;
+    ctx.ready = ready && !reloadPending && !condition.IsDead();
+    ctx.time = time;
+    ctx.who = 0;
+    ctx.weaponId = active ? active->id : 0xFFFF;
+    return weapon.Update(dt, ctx);
+}
+
+bool Actor::TakeWorldItem(const WorldItem& w)
+{
+    const ItemCatalogue* c = catalogueRef ? catalogueRef : inventory.Catalogue();
+    const ItemInfo* info = c ? c->Get(w.section) : nullptr;
+    if (!info || condition.IsDead())
+        return false;
+    if (info->kind == ItemKind::Ammo)
+    {
+        // An ammo box's rounds join the boxes carried.
+        inventory.AddAmmo(w.section, w.ammo >= 0 ? w.ammo : info->boxSize);
+        return true;
+    }
+    Item* item = inventory.Add(w.section);
+    if (!item)
+        return false;
+    item->condition = w.condition;
+    if (w.ammo >= 0)
+        item->ammo = w.ammo;
+    item->ammoType = w.ammoType;
+    if (w.portions >= 0)
+        item->portions = w.portions;
+    if (onItemEvent)
+        onItemEvent(*item, "take");
+    return true;
+}
+
+bool Actor::StartReload()
+{
+    Item* w = ActiveItem();
+    if (reloadPending || !w || !w->info || w->info->kind != ItemKind::Weapon || w->info->ammoClasses.empty())
+        return false;
+    // Room in the magazine (or jammed) and ammo of a kind it takes.
+    const bool jammed = weapon.BoundItem() == w && weapon.IsMisfire();
+    bool haveAmmo = false;
+    for (const std::string& a : w->info->ammoClasses)
+        haveAmmo = haveAmmo || inventory.AmmoCount(a) > 0;
+    if (!haveAmmo && !jammed)
+        return false;
+    if (w->ammo >= w->info->magSize && !jammed)
+        return false;
+    reloadPending = true;
+    if (onItemEvent)
+        onItemEvent(*w, "reload");
+    return true;
+}
+
+void Actor::FinishReload()
+{
+    if (!reloadPending)
+        return;
+    reloadPending = false;
+    Item* w = ActiveItem();
+    if (!w)
+        return;
+    weapon.ClearMisfire();
+    // (Reload raises the "reload" event too; the hands are already done with it.)
+    auto handler = std::move(onItemEvent);
+    onItemEvent = nullptr;
+    Reload(w);
+    onItemEvent = std::move(handler);
+}
+
 bool Actor::Use(Item* item)
 {
     if (!item || !item->info || item->info->kind != ItemKind::Eatable || condition.IsDead())
@@ -574,43 +803,43 @@ bool Actor::Drop(Item* item)
     return inventory.Remove(item);
 }
 
-bool Actor::Reload(Item* weapon)
+bool Actor::Reload(Item* gun)
 {
-    if (!weapon || !weapon->info || weapon->info->kind != ItemKind::Weapon || weapon->info->ammoClasses.empty())
+    if (!gun || !gun->info || gun->info->kind != ItemKind::Weapon || gun->info->ammoClasses.empty())
         return false;
-    const int room = weapon->info->magSize - weapon->ammo;
+    const int room = gun->info->magSize - gun->ammo;
     if (room <= 0)
         return false;
-    const auto& classes = weapon->info->ammoClasses;
-    int type = std::clamp(weapon->ammoType, 0, static_cast<int>(classes.size()) - 1);
+    const auto& classes = gun->info->ammoClasses;
+    int type = std::clamp(gun->ammoType, 0, static_cast<int>(classes.size()) - 1);
     if (inventory.AmmoCount(classes[static_cast<std::size_t>(type)]) == 0)
         for (std::size_t i = 0; i < classes.size(); ++i)
             if (inventory.AmmoCount(classes[i]) > 0)
             {
                 // Another type: what's in the magazine comes out first.
-                if (weapon->ammo > 0)
-                    Unload(weapon);
+                if (gun->ammo > 0)
+                    Unload(gun);
                 type = static_cast<int>(i);
                 break;
             }
-    const int got = inventory.TakeAmmo(classes[static_cast<std::size_t>(type)], weapon->info->magSize - weapon->ammo);
+    const int got = inventory.TakeAmmo(classes[static_cast<std::size_t>(type)], gun->info->magSize - gun->ammo);
     if (got <= 0)
         return false;
-    weapon->ammoType = type;
-    weapon->ammo += got;
+    gun->ammoType = type;
+    gun->ammo += got;
     if (onItemEvent)
-        onItemEvent(*weapon, "reload");
+        onItemEvent(*gun, "reload");
     return true;
 }
 
-bool Actor::Unload(Item* weapon)
+bool Actor::Unload(Item* gun)
 {
-    if (!weapon || !weapon->info || weapon->info->kind != ItemKind::Weapon || weapon->ammo <= 0 || weapon->info->ammoClasses.empty())
+    if (!gun || !gun->info || gun->info->kind != ItemKind::Weapon || gun->ammo <= 0 || gun->info->ammoClasses.empty())
         return false;
-    const auto& classes = weapon->info->ammoClasses;
-    const int type = std::clamp(weapon->ammoType, 0, static_cast<int>(classes.size()) - 1);
-    inventory.AddAmmo(classes[static_cast<std::size_t>(type)], weapon->ammo);
-    weapon->ammo = 0;
+    const auto& classes = gun->info->ammoClasses;
+    const int type = std::clamp(gun->ammoType, 0, static_cast<int>(classes.size()) - 1);
+    inventory.AddAmmo(classes[static_cast<std::size_t>(type)], gun->ammo);
+    gun->ammo = 0;
     return true;
 }
 
@@ -621,7 +850,16 @@ std::string Actor::ToJson() const
     const ActorCondition& c = condition;
     o << "{\"money\": " << money << ", \"activeSlot\": " << activeSlot << ", \"health\": " << c.health << ", \"power\": " << c.power << ", \"maxPower\": " << c.maxPower
       << ", \"radiation\": " << c.radiation << ", \"satiety\": " << c.satiety << ", \"bleeding\": " << c.bleeding
-      << ", \"psyHealth\": " << c.psyHealth << ", \"alcohol\": " << c.alcohol << ",\n    \"boosters\": [";
+      << ", \"psyHealth\": " << c.psyHealth << ", \"alcohol\": " << c.alcohol << ",\n    \"wounds\": [";
+    for (std::size_t i = 0; i < c.wounds.List().size(); ++i)
+    {
+        const Wounds::Wound& w = c.wounds.List()[i];
+        o << (i ? ", " : "") << "{\"bone\": \"" << JsonEscape(w.bone) << "\", \"size\": [";
+        for (int t = 0; t < kHitTypeCount; ++t)
+            o << (t ? ", " : "") << w.size[static_cast<std::size_t>(t)];
+        o << "]}";
+    }
+    o << "],\n    \"boosters\": [";
     for (std::size_t i = 0; i < c.boosters.size(); ++i)
         o << (i ? ", " : "") << "{\"type\": \"" << JsonEscape(c.boosters[i].type) << "\", \"value\": " << c.boosters[i].value
           << ", \"time\": " << c.boosters[i].time << "}";
@@ -659,6 +897,27 @@ bool Actor::FromJson(const std::string& json, const ItemCatalogue& catalogue)
     c.bleeding = static_cast<float>(root->NumberOr("bleeding", 0.0));
     c.psyHealth = static_cast<float>(root->NumberOr("psyHealth", 1.0));
     c.alcohol = static_cast<float>(root->NumberOr("alcohol", 0.0));
+    c.wounds.Clear();
+    if (const JsonValue* w = root->Find("wounds"); w && w->type == JsonValue::Type::Array)
+    {
+        for (const JsonValue& v : w->array)
+        {
+            c.wounds.List().push_back(Wounds::Wound{});
+            Wounds::Wound& wound = c.wounds.List().back();
+            wound.bone = v.StringOr("bone");
+            if (const JsonValue* sz = v.Find("size"); sz && sz->type == JsonValue::Type::Array)
+                for (std::size_t t = 0; t < sz->array.size() && t < wound.size.size(); ++t)
+                    wound.size[t] = static_cast<float>(sz->array[t].number);
+        }
+    }
+    else if (c.bleeding > 0.0f)
+    {
+        // Saves from before the wounds: one wound of the bleeding's size.
+        Wounds::Wound wound;
+        wound.size[static_cast<int>(HitType::FireWound)] = c.bleeding;
+        c.wounds.List().push_back(wound);
+    }
+    c.bleeding = c.wounds.BleedingSpeed();
     c.boosters.clear();
     if (const JsonValue* b = root->Find("boosters"); b && b->type == JsonValue::Type::Array)
         for (const JsonValue& v : b->array)

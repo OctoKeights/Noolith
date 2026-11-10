@@ -1098,6 +1098,337 @@ void TestPlayerHud()
     Check(variants.size() == 9 && variants[0] == "ak74_shoot" && variants[1] == "ak74_shoot0" && variants[8] == "ak74_shoot7", "player hud: a motion's numbered variants");
 }
 
+void TestCombat()
+{
+    using namespace noolith::game;
+    SeedGameRandom(12345);
+    const std::string ltx =
+        "[inventory]\nmax_belt = 5\nmax_weight = 50\n"
+        "[bullet_manager]\ngravity_const = 9.81\nair_resistance_k = 1\nmin_bullet_speed = 3\ncollision_energy_min = 0.8\ncollision_energy_max = 0.6\nhit_probability_max_dist = 3\n"
+        "[actor]\nmoney = 0\ncondition_sect = actor_condition\ndamage = actor_damage\nhit_probability_gd_stalker = 0.5\n"
+        "disp_base = 2.0\ndisp_aim = 0.0\ndisp_vel_factor = 2.0\ndisp_accel_factor = 0.0\ndisp_crouch_factor = -0.5\ndisp_crouch_no_acc_factor = -0.5\n"
+        "[actor_condition]\nhealth_hit_part = 1.0\npower_hit_part = 0.1\nmin_wound_size = 0.0256\nbleeding_v = 0.002\nwound_incarnation_v = 0.0003\n"
+        "[actor_damage]\ndefault = 1.0, -1, 1.0\nbip01_head = 1.0, 0, 1.0\nbip01_l_finger0 = 0.0, 4, 0.0\n"
+        "[actor_immunities_gd_stalker]\nburn_immunity = 0.7\nstrike_immunity = 0.5\nshock_immunity = 0.7\nwound_immunity = 0.15\nradiation_immunity = 0.7\n"
+        "telepatic_immunity = 0.7\nchemical_burn_immunity = 0.7\nexplosion_immunity = 0.15\nfire_wound_immunity = 0.5\n"
+        "[actor_thd_gd_stalker]\nkilling_hit_treshold = 0.2\nlast_chance_health = 0.1\ninvulnerable_time = 500\n"
+        "[stalker_damage]\ndefault = 1.0, -1, 1.0\nbip01_head = 4, 0, 1.0, 3\nbip01_l_hand = 0.1, -1, 0.2\n"
+        "[outfit_bones]\nhit_fraction_actor = 0.1\ndefault = 0, 0.05, 0\nbip01_head = 0, 0.0, 0\n"
+        "[stalker_outfit]\nclass = E_STLK\ninv_grid_x = 0\nslot = 6\nburn_protection = 0.1\nstrike_protection = 0.2\nshock_protection = 0.1\nwound_protection = 0.3\n"
+        "radiation_protection = 0.1\ntelepatic_protection = 0\nchemical_burn_protection = 0.1\nexplosion_protection = 0.2\nhit_fraction_actor = 0.1\n"
+        "bones_koeff_protection = outfit_bones\npower_loss = 0.5\nimmunities_sect = outfit_immunities\n"
+        "[outfit_immunities]\nburn_immunity = 0.01\nstrike_immunity = 0.01\nshock_immunity = 0.01\nwound_immunity = 0.01\nradiation_immunity = 0.01\n"
+        "telepatic_immunity = 0.01\nchemical_burn_immunity = 0.01\nexplosion_immunity = 0.01\nfire_wound_immunity = 0.01\n"
+        "[ammo_545]\nclass = AMMO_S\ninv_grid_x = 0\nbox_size = 60\nk_dist = 1\nk_disp = 1\nk_hit = 1\nk_impulse = 1\nk_ap = 0.45\nimpair = 1\nbuck_shot = 1\ntracer = on\nwm_size = 0.05\nk_air_resistance = 1.6\n"
+        "[ammo_buck]\nclass = AMMO_S\ninv_grid_x = 0\nbox_size = 10\nk_ap = 0.0\nbuck_shot = 8\nk_disp = 2\n"
+        "[wpn_ak]\nclass = WP_AK74\ninv_grid_x = 0\nslot = 2\nhud = wpn_ak_hud\nhit_power = 0.31, 0.32, 0.33, 0.34\nhit_impulse = 100\nfire_distance = 200\n"
+        "bullet_speed = 550\nrpm = 600\nammo_mag_size = 30\nammo_elapsed = 30\nfire_modes = 1, -1\nammo_class = ammo_545\nfire_dispersion_base = 0.33\n"
+        "fire_dispersion_condition_factor = 15\nmisfire_start_condition = 0.6\nmisfire_end_condition = 0.1\nmisfire_start_prob = 0.003\nmisfire_end_prob = 0.043\n"
+        "condition_shot_dec = 0.001\ncondition_queue_shot_dec = 0.0012\ncam_return = 0\ncam_relax_speed = 10\ncam_dispersion = 1.0\ncam_dispersion_inc = 0.5\n"
+        "cam_dispersion_frac = 1.0\ncam_max_angle = 50\ncam_max_angle_horz = 5\ncam_step_angle_horz = 0.35\nzoom_cam_dispersion = 0.9\n"
+        "PDM_disp_base = 0.5\nsnd_shoot = weapons\\ak74_shot\nsnd_empty = weapons\\gen_empty, 0.5\nzoom_enabled = true\n"
+        "[wpn_ak_hud]\nitem_visual = dynamics\\weapons\\wpn_ak74\\wpn_ak74_hud\nanm_show = ak_draw\nanm_idle = ak_idle\nanm_reload = ak_reload\nanm_shots = ak_shoot\n"
+        "[wpn_knife]\nclass = WP_KNIFE\ninv_grid_x = 0\nslot = 0\nhit_power = 1.0\nhit_power_2 = 1.5\nhit_impulse = 10\nhit_impulse_2 = 50\nhit_type = wound\n"
+        "hit_type_2 = wound\nfire_distance = 1.8\nbullet_speed = 1000\nrpm = 1000\nspash1_dist = 1.2\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    ItemCatalogue catalogue(&ini);
+
+    Check(HitTypeFromName("fire_wound") == HitType::FireWound && std::string(HitTypeName(HitType::ChemicalBurn)) == "chemical_burn" &&
+              HitTypeFromName("wound_2") == HitType::Wound2,
+        "combat: hit type names");
+    Immunities imm;
+    imm.Load(ini, "actor_immunities_gd_stalker");
+    Check(imm[HitType::FireWound] == 0.5f && imm[HitType::LightBurn] == 0.7f && imm[HitType::PhysicStrike] == 1.0f, "combat: immunities (light burn as burn; physic strike optional)");
+
+    BoneDamage bones;
+    bones.Load(ini, "stalker_damage");
+    float hs = 0, ws = 0;
+    bones.Scale("bip01_head", false, hs, ws);
+    Check(hs == 4.0f && ws == 1.0f, "combat: a head shot counts four times");
+    bones.Scale("bip01_head", true, hs, ws);
+    Check(hs == 3.0f, "combat: the aimed first bullet uses the bone's aim scale");
+    bones.Scale("bip01_spine", false, hs, ws);
+    Check(hs == 1.0f && ws == 1.0f && bones.AnimIndex("bip01_head") == 0, "combat: other bones the defaults");
+
+    Wounds w;
+    w.Add(0.2f, HitType::FireWound, "bip01_spine");
+    w.Add(0.2f, HitType::FireWound, "BIP01_SPINE");
+    w.Add(0.1f, HitType::Wound, "bip01_head");
+    Check(w.List().size() == 2 && w.BleedingSpeed() > 0.0f, "combat: wounds per bone");
+    w.Heal(10.0f, 0.0256f);
+    Check(w.Empty() && w.BleedingSpeed() == 0.0f, "combat: wounds close");
+
+    // A stalker hit in the head by a rifle bullet: health hit part 1, head x4.
+    EntityCondition npc;
+    npc.rules.immunities.Load(ini, "actor_immunities_gd_stalker");
+    npc.bones = bones;
+    Hit head;
+    head.type = HitType::FireWound;
+    head.power = 0.31f;
+    head.bone = "bip01_head";
+    HitEffect e = npc.ApplyHit(head);
+    Check(std::fabs(e.health - 0.31f * 0.5f * 4.0f) < 1e-4f && npc.health < 0.4f && !npc.wounds.Empty(), "combat: a head shot takes most of a stalker's health");
+    npc.ApplyHit(head);
+    Check(!npc.Alive() && npc.lastHitter == 0xFFFF, "combat: a second one kills");
+    // Bone armour (hit_fraction_npc): a bullet that doesn't pierce does a tenth and leaves no wound.
+    BoneProtections armour;
+    armour.formula = BoneProtections::Formula::Npc;
+    armour.hitFraction = 0.1f;
+    bool wound = true;
+    const float through = BoneArmorHit(armour, 1.0f, "bip01_spine", 0.5f, wound);
+    Check(through == 1.0f && wound, "combat: no bone armour, the whole hit");
+
+    // Armour: Call of Pripyat's actor outfit.
+    Armor outfit;
+    outfit.Load(ini, "stalker_outfit");
+    Check(outfit.bones.formula == BoneProtections::Formula::ActorCop && outfit.bones.hitFraction == 0.1f, "combat: the outfit's Call of Pripyat formula");
+    bool add = true;
+    const float stopped = outfit.HitThrough(1.0f, "bip01_spine", 0.01f, add, HitType::FireWound);
+    Check(std::fabs(stopped - 0.1f) < 1e-5f && !add && outfit.condition < 1.0f, "combat: a bullet the armour stops does a tenth, no wound, the outfit wears");
+    add = true;
+    const float pierced = outfit.HitThrough(1.0f, "bip01_spine", 0.45f, add, HitType::FireWound);
+    Check(pierced == 1.0f && add, "combat: a piercing bullet goes through whole");
+    add = true;
+    const float struck = outfit.HitThrough(1.0f, "bip01_spine", 0.0f, add, HitType::Strike);
+    Check(struck < 1.0f && struck > 0.7f, "combat: protection takes a blow's part off");
+
+    // Weapons
+    const WeaponParams* ak = WeaponParams::Get(ini, "wpn_ak");
+    Check(ak && std::fabs(ak->oneShotTime - 0.1f) < 1e-5f && ak->fireModes.size() == 2 && ak->magSize == 30, "weapon: rpm, fire modes, magazine");
+    Check(ak && ak->hitPower[static_cast<int>(Difficulty::Master)] == 0.31f && ak->hitPower[static_cast<int>(Difficulty::Novice)] == 0.34f,
+        "weapon: hit power by difficulty (master first)");
+    Check(ak && std::fabs(ak->recoil.dispersion - 1.0f * 3.14159265f / 180.0f) < 1e-5f && !ak->recoil.returnMode &&
+              std::fabs(ak->zoomRecoil.dispersion - 0.9f * 3.14159265f / 180.0f) < 1e-5f,
+        "weapon: camera recoil and its zoom variant");
+    Check(ak && ak->Sound("snd_empty") && ak->Sound("snd_empty")->volume == 0.5f && ak->Sound("snd_shoot")->file == "weapons\\ak74_shot",
+        "weapon: sounds with volumes");
+    Check(ak && std::fabs(ak->MisfireProbability(0.5f) - (0.003f + 0.1f * 0.04f / 0.5f)) < 1e-5f && ak->MisfireProbability(0.9f) == 0.0f,
+        "weapon: misfire probability by condition");
+    Check(!WeaponParams::Get(ini, "medkit") && !WeaponParams::Get(ini, "ammo_545"), "weapon: not every section is a weapon");
+
+    Actor actor;
+    actor.NewGame(catalogue, nullptr);
+    Item* rifle = actor.inventory.Add("wpn_ak");
+    actor.inventory.AddAmmo("ammo_545", 120);
+    rifle->ammo = 30;
+    actor.SelectSlot(rifle->slot);
+    const float eye[3] = {0.0f, 1.6f, 0.0f}, fwd[3] = {0.0f, 0.0f, 1.0f};
+    ShooterState still;
+    Weapon::Frame f = actor.UpdateWeapon(0.016f, eye, fwd, still, true, 0.0f);
+    Check(actor.weapon.Params() == ak && actor.weapon.FireMode() == -1 && f.shots.empty(), "weapon: the rifle in hand, automatic");
+    actor.weapon.SetTrigger(true);
+    int shots = 0;
+    for (int i = 0; i < 60; ++i) // a second
+        shots += static_cast<int>(actor.UpdateWeapon(1.0f / 60.0f, eye, fwd, still, true, i / 60.0f).shots.size());
+    actor.weapon.SetTrigger(false);
+    actor.UpdateWeapon(0.2f, eye, fwd, still, true, 1.2f);
+    Check(shots >= 9 && shots <= 11 && rifle->ammo == 30 - shots, "weapon: 600 rpm is ten a second");
+    Check(rifle->condition < 1.0f && rifle->condition > 0.98f, "weapon: shooting wears it");
+    Check(std::fabs(actor.weapon.Recoil().Pitch()) > 0.0f, "weapon: the barrel climbs");
+    actor.weapon.PrevFireMode();
+    Check(actor.weapon.FireMode() == 1, "weapon: single shots");
+    actor.weapon.SetTrigger(true);
+    shots = 0;
+    for (int i = 0; i < 60; ++i)
+        shots += static_cast<int>(actor.UpdateWeapon(1.0f / 60.0f, eye, fwd, still, true, 2.0f + i / 60.0f).shots.size());
+    actor.weapon.SetTrigger(false);
+    Check(shots == 1, "weapon: one press, one shot");
+    // Empty: a click, then the reload loads it from the boxes when the hands are done.
+    rifle->ammo = 0;
+    actor.weapon.SetTrigger(true);
+    f = actor.UpdateWeapon(0.2f, eye, fwd, still, true, 3.0f);
+    actor.weapon.SetTrigger(false);
+    Check(f.emptyClick && f.wantReload && f.shots.empty(), "weapon: empty, it clicks");
+    bool reloadEvent = false;
+    actor.onItemEvent = [&](const Item&, const std::string& what) { reloadEvent = reloadEvent || what == "reload"; };
+    Check(actor.StartReload() && reloadEvent && actor.Reloading() && rifle->ammo == 0, "weapon: reloading starts the hands' reload");
+    actor.weapon.SetTrigger(true);
+    f = actor.UpdateWeapon(0.2f, eye, fwd, still, true, 3.5f);
+    actor.weapon.SetTrigger(false);
+    Check(f.shots.empty() && !f.emptyClick, "weapon: no shooting while reloading");
+    actor.FinishReload();
+    Check(!actor.Reloading() && rifle->ammo == 30, "weapon: loaded when the reload is done");
+    // The actor's accuracy: running spreads the shots.
+    ShooterState running;
+    running.velocity = 5.0f;
+    Check(ActorAccuracy(actor.accuracy, ak, running) > ActorAccuracy(actor.accuracy, ak, still) && std::fabs(ActorAccuracy(actor.accuracy, ak, still) - 1.0f * 3.14159265f / 180.0f) < 1e-4f,
+        "weapon: the actor's spread (half of disp_base standing still, more running)");
+
+    // The knife: a swing, the blow a moment later.
+    Weapon knife;
+    Item knifeItem;
+    knifeItem.section = "wpn_knife";
+    knife.Bind(&knifeItem, WeaponParams::Get(ini, "wpn_knife"), &catalogue);
+    knife.SetTrigger2(true);
+    Weapon::FireContext kc;
+    kc.direction[2] = 1.0f;
+    Weapon::Frame k1 = knife.Update(0.1f, kc);
+    Weapon::Frame k2 = knife.Update(0.25f, kc);
+    Check(k1.shots.empty() && k2.shots.size() == 1 && k2.shots[0].power == 1.5f && k2.shots[0].maxDistance == 1.8f && k2.shots[0].type == HitType::Wound,
+        "weapon: the knife's second attack lands after the swing");
+
+    // Bullets
+    BallisticsConfig ballistics;
+    ballistics.Load(ini);
+    Shot shot;
+    shot.origin[1] = 1.0f;
+    shot.speed = 550.0f;
+    shot.power = 0.31f;
+    shot.impulse = 100.0f;
+    shot.maxDistance = 200.0f;
+    shot.armorPiercing = 0.45f;
+    Bullet b(shot, ballistics);
+    float from[3], to[3];
+    Check(b.Advance(0.1f, from, to) && to[2] > 45.0f && to[2] < 55.0f && to[1] < 1.0f, "bullet: slows in the air and drops");
+    const float speed = b.Speed();
+    Check(speed < 550.0f && speed > 400.0f, "bullet: the air takes its speed");
+    noolith::GameMaterial wood;
+    wood.shootFactor = 0.1f;
+    const float hitPoint[3] = {to[0], to[1], to[2]};
+    const float facing[3] = {0.0f, 0.0f, -1.0f};
+    SeedGameRandom(7);
+    Bullet::Impact wooden = b.HitSurface(hitPoint, facing, &wood);
+    Check((wooden.pierced || wooden.ricochet) && !b.Done() && wooden.power > 0.0f && wooden.power < 0.31f, "bullet: through thin wood, the power left by its speed");
+    noolith::GameMaterial steel;
+    steel.shootFactor = 5.0f;
+    steel.flags = noolith::GameMaterial::NoRicochet;
+    Bullet b2(shot, ballistics);
+    b2.Advance(0.05f, from, to);
+    const Bullet::Impact stuck = b2.HitSurface(to, facing, &steel);
+    Check(stuck.stopped && b2.Done() && stuck.impulse > 0.0f, "bullet: stops in steel, pushing it");
+    Bullet b3(shot, ballistics);
+    int stretches = 0;
+    while (b3.Advance(0.05f, from, to) && stretches < 100)
+        ++stretches;
+    Check(b3.Done() && std::fabs(b3.FlyDistance() - 200.0f) < 0.5f, "bullet: done at its range");
+    const Hit h = b.MakeHit(wooden, "bip01_spine");
+    Check(h.type == HitType::FireWound && h.bone == "bip01_spine" && h.armorPiercing == 0.45f, "bullet: the hit it makes");
+
+    // The actor hit: stalker difficulty (fire wound immunity 0.5), the two-hits death.
+    actor.SetDifficulty(Difficulty::Stalker);
+    Check(actor.HitProbability() == 0.5f && actor.condition.killHitThreshold == 0.2f, "actor: the difficulty's hit probability and two-hits death");
+    Hit shotAtActor;
+    shotAtActor.type = HitType::FireWound;
+    shotAtActor.power = 0.4f;
+    shotAtActor.armorPiercing = 0.45f;
+    shotAtActor.bone = "bip01_spine";
+    actor.condition.health = 1.0f;
+    actor.TakeHit(shotAtActor);
+    Check(std::fabs(actor.condition.health - 0.8f) < 1e-4f && actor.condition.bleeding > 0.0f, "actor: a bullet takes health and opens a wound");
+    shotAtActor.power = 4.0f;
+    actor.TakeHit(shotAtActor);
+    Check(std::fabs(actor.condition.health - 0.1f) < 1e-4f && !actor.condition.IsDead(), "actor: a killing hit leaves the last chance");
+    actor.TakeHit(shotAtActor);
+    Check(std::fabs(actor.condition.health - 0.1f) < 1e-4f, "actor: invulnerable for a moment");
+    Motion idle;
+    actor.Update(0.6f, 0.6f, idle);
+    actor.TakeHit(shotAtActor);
+    Check(actor.condition.IsDead() && actor.justDied, "actor: then the next one kills");
+    // The outfit protects.
+    Actor armoured;
+    armoured.NewGame(catalogue, nullptr);
+    Item* worn = armoured.inventory.Add("stalker_outfit");
+    armoured.inventory.ToSlot(worn, OUTFIT_SLOT);
+    Hit weak = shotAtActor;
+    weak.power = 0.4f;
+    weak.armorPiercing = 0.01f;
+    armoured.TakeHit(weak);
+    Check(std::fabs(armoured.condition.health - (1.0f - 0.4f * 0.1f * 0.5f)) < 1e-4f && armoured.condition.wounds.Empty() && worn->condition < 1.0f,
+        "actor: the outfit stops a weak bullet, no wound, it wears");
+    // The hands follow: draw, then the reload plays and the magazine goes in when it's done.
+    {
+        Actor gunner;
+        gunner.NewGame(catalogue, nullptr);
+        Item* gun = gunner.inventory.Add("wpn_ak");
+        gunner.inventory.AddAmmo("ammo_545", 60);
+        gun->ammo = 5;
+        gunner.SelectSlot(gun->slot);
+        PlayerHud hands(&ini);
+        Weapon::Frame none;
+        hands.Follow(gunner, none);
+        Check(hands.GetState() == PlayerHud::State::Showing && hands.Motion() == "ak_draw" && !hands.Ready(), "hands: the rifle is drawn");
+        hands.SetMotionLength(0.5f);
+        hands.Update(0.6f, false, false);
+        Check(gunner.StartReload() && hands.Ready(), "hands: ready, the reload starts");
+        hands.Follow(gunner, none);
+        Check(hands.GetState() == PlayerHud::State::Reloading && hands.Motion() == "ak_reload" && gun->ammo == 5, "hands: the reload plays, the magazine not in yet");
+        hands.SetMotionLength(2.0f);
+        hands.Update(1.0f, false, false);
+        hands.Follow(gunner, none);
+        Check(gunner.Reloading() && gun->ammo == 5, "hands: half way");
+        hands.Update(1.5f, false, false);
+        hands.Follow(gunner, none);
+        Check(!gunner.Reloading() && gun->ammo == 30 && hands.GetState() == PlayerHud::State::Idle, "hands: done, loaded");
+        Weapon::Frame shotFrame;
+        shotFrame.shotCount = 1;
+        hands.Follow(gunner, shotFrame);
+        Check(hands.GetState() == PlayerHud::State::Shooting && hands.Motion() == "ak_shoot", "hands: a shot plays anm_shots");
+    }
+    const std::string saved = actor.ToJson();
+    Actor restored;
+    Check(restored.FromJson(saved, catalogue) && restored.condition.wounds.List().size() == actor.condition.wounds.List().size(), "actor: wounds saved");
+}
+
+void TestWorldItems()
+{
+    using namespace noolith::game;
+    const std::string ltx =
+        "[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n"
+        "[medkit]\nclass = S_FOOD\ninv_grid_x = 6\ninv_grid_y = 14\nportions = 1\n"
+        "[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 11\ninv_grid_y = 12\nbox_size = 50\n"
+        "[wpn_pm]\nclass = WP_PM\ninv_grid_x = 4\ninv_grid_y = 26\nslot = 1\nammo_mag_size = 8\nammo_elapsed = 8\nammo_class = ammo_9x18\nrpm = 300\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    ItemCatalogue catalogue(&ini);
+    World world;
+    world.SetLevel("zaton");
+    WorldItem medkit;
+    medkit.section = "medkit";
+    medkit.position[2] = 1.5f;
+    medkit.position[1] = 0.1f;
+    medkit.spawnKey = "zaton:5";
+    const std::uint32_t id = world.AddSpawned(medkit);
+    WorldItem far = medkit;
+    far.spawnKey = "zaton:6";
+    far.position[2] = 5.0f;
+    world.AddSpawned(far);
+    const float actorPos[3] = {0.0f, 0.0f, 0.0f}, eye[3] = {0.0f, 1.6f, 0.0f};
+    float down[3] = {0.0f, -1.5f, 1.5f};
+    const float l = std::sqrt(down[1] * down[1] + down[2] * down[2]);
+    down[1] /= l;
+    down[2] /= l;
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    Check(id != 0 && world.PickupCandidate(actorPos, eye, down, nullptr) == id, "world: the medkit at the feet is the one to pick up");
+    Check(world.PickupCandidate(actorPos, eye, up, nullptr) == 0, "world: not when looking away");
+    Check(world.PickupCandidate(actorPos, eye, down, [](const WorldItem&) { return false; }) == 0, "world: not when something's in the way");
+    Actor actor;
+    actor.NewGame(catalogue, nullptr);
+    const std::size_t before = actor.inventory.Count();
+    Check(actor.TakeWorldItem(*world.Find(id)) && world.Take(id) && actor.inventory.Count() == before + 1, "world: taken into the inventory");
+    Check(world.AddSpawned(medkit) == 0, "world: a taken level item doesn't come back");
+    WorldItem box;
+    box.section = "ammo_9x18";
+    box.ammo = 17;
+    Check(actor.TakeWorldItem(box) && actor.inventory.AmmoCount("ammo_9x18") == 17, "world: an ammo box's rounds");
+    Item* pistol = actor.inventory.Add("wpn_pm");
+    pistol->ammo = 3;
+    pistol->condition = 0.6f;
+    const float there[3] = {1.0f, 0.0f, 2.0f};
+    const std::uint32_t dropped = world.AddDropped(*pistol, there);
+    world.SetLevel("jupiter");
+    Check(world.Items().empty(), "world: another level's items");
+    world.SetLevel("zaton");
+    const WorldItem* back = nullptr;
+    for (const WorldItem& w : world.Items())
+        if (w.section == "wpn_pm")
+            back = &w;
+    Check(back && back->ammo == 3 && back->condition == 0.6f && back->position[2] == 2.0f, "world: a dropped pistol stays where it fell, as it was");
+    (void)dropped;
+    World restored;
+    Check(restored.FromJson(world.ToJson()), "world: saved");
+    restored.SetLevel("zaton");
+    Check(restored.Items().size() == 1 && restored.AddSpawned(medkit) == 0, "world: read back (the dropped pistol, the taken medkit)");
+}
+
 void TestSavedGames()
 {
     namespace fs = std::filesystem;
@@ -1155,6 +1486,8 @@ int main()
     TestActor();
     TestAiGraphs();
     TestPlayerHud();
+    TestCombat();
+    TestWorldItems();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");

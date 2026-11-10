@@ -36,16 +36,16 @@ std::string Format(const char* format, double value, const std::string& unit)
 
 // --- InventoryCellItem -------------------------------------------------------------------------
 
-InventoryCellItem::InventoryCellItem(game::Item* item)
+InventoryCellItem::InventoryCellItem(game::Item* gameItem)
 {
-    data = item;
+    data = gameItem;
     InitDecorations();
-    if (item && item->info)
+    if (gameItem && gameItem->info)
     {
-        gridSize = Vec2i(item->info->gridWidth, item->info->gridHeight);
+        gridSize = Vec2i(gameItem->info->gridWidth, gameItem->info->gridHeight);
         InitTexture("ui\\ui_icon_equipment");
-        SetTextureRect(Rect(item->info->gridX * kIconCell, item->info->gridY * kIconCell, (item->info->gridX + item->info->gridWidth) * kIconCell,
-            (item->info->gridY + item->info->gridHeight) * kIconCell));
+        SetTextureRect(Rect(gameItem->info->gridX * kIconCell, gameItem->info->gridY * kIconCell, (gameItem->info->gridX + gameItem->info->gridWidth) * kIconCell,
+            (gameItem->info->gridY + gameItem->info->gridHeight) * kIconCell));
         SetStretchTexture(true);
     }
     UpdateItemText();
@@ -614,8 +614,9 @@ void ActorMenu::Drop(game::Item* item, bool all)
     {
         if (actor->activeSlot == i->slot && i->place == Place::Slot)
             actor->activeSlot = NO_SLOT;
+        const game::Item copy = *i;
         if (actor->Drop(i) && onDrop)
-            onDrop(section);
+            onDrop(copy);
     }
     PlayActionSound("drop");
     dirty = true;

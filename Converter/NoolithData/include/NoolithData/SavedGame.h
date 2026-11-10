@@ -32,6 +32,7 @@ struct SavedGame
     double actorHealth = 1.0;
     std::string realTime;   // when it was saved, "2026-11-08 06:35:01"
     std::string actor;      // the player's inventory and condition (game::Actor::ToJson), a JSON object
+    std::string world;      // the items in the levels (game::World::ToJson), a JSON object
 
     NOOLITH_DATA_API std::string ToJson() const;
     /** False if the text isn't a saved game (or one from a newer Noolith). */

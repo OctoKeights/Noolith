@@ -32,9 +32,11 @@ std::string SavedGame::ToJson() const
     o << "  \"weather\": \"" << JsonEscape(weather) << "\",\n";
     o << "  \"difficulty\": " << difficulty << ",\n";
     o << "  \"actorHealth\": " << actorHealth << ",\n";
-    o << "  \"realTime\": \"" << JsonEscape(realTime) << "\"" << (actor.empty() ? "\n" : ",\n");
+    o << "  \"realTime\": \"" << JsonEscape(realTime) << "\"" << (actor.empty() && world.empty() ? "\n" : ",\n");
     if (!actor.empty())
-        o << "  \"actor\": " << actor << "\n";
+        o << "  \"actor\": " << actor << (world.empty() ? "\n" : ",\n");
+    if (!world.empty())
+        o << "  \"world\": " << world << "\n";
     o << "}\n";
     return o.str();
 }
@@ -66,6 +68,9 @@ bool SavedGame::FromJson(const std::string& text)
     actor.clear();
     if (const JsonValue* a = root->Find("actor"); a && a->type == JsonValue::Type::Object && a->end > a->begin && a->end <= text.size())
         actor = text.substr(a->begin, a->end - a->begin);
+    world.clear();
+    if (const JsonValue* w = root->Find("world"); w && w->type == JsonValue::Type::Object && w->end > w->begin && w->end <= text.size())
+        world = text.substr(w->begin, w->end - w->begin);
     return !level.empty();
 }
 

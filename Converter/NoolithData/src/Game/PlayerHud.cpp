@@ -1,5 +1,6 @@
 #include "NoolithData/Game/PlayerHud.h"
 
+#include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/Items.h"
 #include "NoolithData/Ini.h"
 
@@ -112,6 +113,11 @@ const HudItemDesc* PlayerHud::Describe(const std::string& hudSection)
         d.fireBone = *bone;
         ReadVec3(*ini, hudSection, "fire_point", d.firePoint);
     }
+    if (const std::string* bone = ini->ReadString(hudSection, "shell_bone"))
+    {
+        d.shellBone = *bone;
+        ReadVec3(*ini, hudSection, "shell_point", d.shellPoint);
+    }
 
     if (const Ini::Section* section = ini->FindSection(hudSection))
         for (const Ini::Item& item : section->data)
@@ -162,10 +168,42 @@ void PlayerHud::Reload()
         Play(State::Reloading, "anm_reload");
 }
 
-void PlayerHud::Shoot()
+void PlayerHud::Shoot(bool second)
 {
-    if ((state == State::Idle || state == State::Shooting) && current && current->Anim("anm_shots"))
+    if ((state != State::Idle && state != State::Shooting) || !current)
+        return;
+    // Firearms: anm_shots each shot. The knife swings: anm_attack, anm_attack2 (CWeaponKnife::switch2_Attacking).
+    if (current->Anim("anm_shots"))
         Play(State::Shooting, "anm_shots");
+    else if (second && current->Anim("anm_attack2"))
+        Play(State::Shooting, "anm_attack2");
+    else if (current->Anim("anm_attack"))
+        Play(State::Shooting, "anm_attack");
+}
+
+void PlayerHud::Follow(Actor& actor, const Weapon::Frame& frame)
+{
+    const Item* inHands = actor.ActiveItem();
+    SetItem(inHands ? inHands->info : nullptr);
+    if (frame.swing)
+        Shoot(frame.swingSecond);
+    else if (frame.shotCount > 0 && !(actor.weapon.Params() && actor.weapon.Params()->knife))
+        Shoot(false);
+    if (actor.Reloading())
+    {
+        if (state == State::Reloading)
+            reloadSeen = true;
+        else if (reloadSeen || !Visible() || !current || !current->Anim("anm_reload"))
+        {
+            // The hands are done (or have nothing to play): the magazine is in.
+            actor.FinishReload();
+            reloadSeen = false;
+        }
+        else if (state == State::Idle)
+            Reload();
+    }
+    else
+        reloadSeen = false;
 }
 
 void PlayerHud::Update(float seconds, bool inMoving, bool inSprinting)

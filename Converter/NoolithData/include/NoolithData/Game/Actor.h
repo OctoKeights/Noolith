@@ -8,7 +8,9 @@
 // Plain C++, no Unreal; the front end feeds it the player's movement and draws it through the UI.
 
 #include "NoolithData/Export.h"
+#include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Items.h"
+#include "NoolithData/Game/Weapon.h"
 
 #include <array>
 #include <cstdint>
@@ -19,6 +21,8 @@
 
 namespace noolith::game
 {
+struct WorldItem;
+
 enum class Place
 {
     Ruck,
@@ -108,7 +112,8 @@ public:
     float maxPower = 1.0f;
     float radiation = 0.0f;
     float satiety = 1.0f;
-    float bleeding = 0.0f; // wounds, as CEntityCondition's bleeding speed
+    float bleeding = 0.0f; // the wounds' bleeding speed (CEntityCondition::BleedingSpeed), kept up to date
+    Wounds wounds;
     float psyHealth = 1.0f;
     float alcohol = 0.0f;
 
@@ -128,6 +133,11 @@ public:
      */
     NOOLITH_DATA_API void Update(float gameSeconds, float realSeconds, const Motion& motion, float weight, float maxWeight, float restoreHealth,
         float restoreRadiation, float restorePower, float restoreBleeding, float restoreSatiety);
+    /**
+     * CActor::Hit's condition part (the belt's artefacts already taken off the power): the bone, the
+     * outfit and helmet (either may be nullptr), the immunities and boosters, the two-hits death.
+     */
+    NOOLITH_DATA_API HitEffect ApplyHit(const Hit& hit, const BoneDamage* bones, Armor* outfit, Armor* helmet);
     /** CEatableItem::UseBy: what food or medicine does. */
     NOOLITH_DATA_API void Eat(const ItemInfo& item);
     NOOLITH_DATA_API float BoostValue(const std::string& type) const;
@@ -143,8 +153,14 @@ public:
     float walkWeightPower = 0.0002f, overweightWalkK = 5.0f, accelK = 3.0f, sprintK = 100.0f, powerLeakSpeed = 0.0f;
     float limpingBegin = 0.1f, limpingEnd = 0.2f, cantWalkBegin = 0.01f, cantWalkEnd = 0.1f, cantSprintBegin = 0.1f, cantSprintEnd = 0.3f;
     float maxWalkWeight = 60.0f;
+    float woundIncarnationV = 0.0f;
+    // Hits (condition_sect: health_hit_part, power_hit_part, min_wound_size; the immunities of the difficulty)
+    ConditionRules rules;
+    float killHitThreshold = 0.0f, lastChanceHealth = 0.0f, invulnerableTime = 0.0f;
+    std::uint32_t lastHitter = 0xFFFF;
 
 private:
+    float invulnerableLeft = 0.0f;
     bool limping = false, cantWalk = false, cantSprint = false;
 };
 
@@ -200,18 +216,62 @@ public:
     NOOLITH_DATA_API bool UseQuickSlot(int index);
     /** Drops an item (it's gone from the inventory; the front end may place it in the world). */
     NOOLITH_DATA_API bool Drop(Item* item);
+    /** Picks an item up off the ground (its rounds, condition and portions with it). False if it can't be carried. */
+    NOOLITH_DATA_API bool TakeWorldItem(const WorldItem& item);
     /** Loads a weapon from the ammo carried (its current type, else any it takes). True if any went in. */
-    NOOLITH_DATA_API bool Reload(Item* weapon);
+    NOOLITH_DATA_API bool Reload(Item* gun);
+    /**
+     * kWPN_RELOAD: starts reloading the weapon in hand when it has room and there's ammo for it (or
+     * it's jammed); the hands play the reload ("reload" event) and FinishReload loads it when they're done.
+     */
+    NOOLITH_DATA_API bool StartReload();
+    NOOLITH_DATA_API void FinishReload();
+    bool Reloading() const { return reloadPending; }
     /** Unloads a weapon's magazine into ammo boxes. */
-    NOOLITH_DATA_API bool Unload(Item* weapon);
+    NOOLITH_DATA_API bool Unload(Item* gun);
 
     /** The parts a saved game keeps (JSON object text) and back. */
     NOOLITH_DATA_API std::string ToJson() const;
     NOOLITH_DATA_API bool FromJson(const std::string& json, const ItemCatalogue& catalogue);
 
+    /** The game's difficulty: the actor's immunities, hit probability and two-hits death (CActor::OnDifficultyChanged). */
+    NOOLITH_DATA_API void SetDifficulty(Difficulty d);
+    Difficulty GetDifficulty() const { return difficulty; }
+    /** hit_probability_<difficulty>: how likely a bullet at the actor really hits. */
+    float HitProbability() const { return hitProbability; }
+
+    /**
+     * CActor::Hit: the belt's artefacts take their part, then the outfit, the helmet, the bone, the
+     * immunities. The outfit and helmet wear. Returns what it did to the condition.
+     */
+    NOOLITH_DATA_API HitEffect TakeHit(const Hit& hit);
+
+    /** The weapon in hand (its state follows the active slot). */
+    Weapon weapon;
+    ActorAccuracyParams accuracy;
+    BoneDamage damage; // the actor's damage section (actor_damage)
+    /**
+     * A frame of the weapon in hand: binds the active slot's item, the actor's accuracy for what it's
+     * doing, the shots. ready: the hands aren't drawing, holstering or reloading.
+     */
+    NOOLITH_DATA_API Weapon::Frame UpdateWeapon(float dt, const float eye[3], const float direction[3], const ShooterState& state, bool ready, float time);
+
     /** Called when an item was used, dropped or reloaded ("use", "drop", "reload": sounds, the hands, the world's copy). */
     std::function<void(const Item& item, const std::string& what)> onItemEvent;
     /** Dead: the condition's health ran out this frame. */
     bool justDied = false;
+
+private:
+    Armor* ArmorFor(int slot);
+    const ItemCatalogue* catalogueRef = nullptr;
+    Difficulty difficulty = Difficulty::Stalker;
+    float hitProbability = 1.0f;
+    bool reloadPending = false;
+    struct WornArmor
+    {
+        std::string section;
+        Armor armor;
+    };
+    WornArmor outfitArmor, helmetArmor;
 };
 } // namespace noolith::game
