@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "NoolithPhysics.h"
+#include "NoolithItems.h"
 #include "NoolithLevelActor.generated.h"
 
 class UHierarchicalInstancedStaticMeshComponent;
@@ -144,6 +145,8 @@ private:
 	void AddProps(const FPropGroup& Group);
 	void AddPhysicObject(const FPhysicSpawn& Spawn);
 	TArray<FPhysicSpawn> PhysicSpawns;
+	/** The level's own inventory items (level.spawn), handed to the items subsystem when built. */
+	TArray<FNoolithLevelItem> LevelItems;
 	void AddGrass();
 	/** Removes Unreal's own ground (template floor, plane, landscape) from the map the level loads into. */
 	void RemoveMapGround();
