@@ -47,9 +47,11 @@ add_library(NoolithData STATIC
     src/Crc32.cpp
     src/Details.cpp
     src/Game/Actor.cpp
+    src/Game/Anomaly.cpp
     src/Game/Combat.cpp
     src/Game/Items.cpp
     src/Game/PlayerHud.cpp
+    src/Game/ServerEntities.cpp
     src/Game/Weapon.cpp
     src/Game/World.cpp
     src/GameMaterials.cpp
@@ -57,6 +59,7 @@ add_library(NoolithData STATIC
     src/Ini.cpp
     src/Level.cpp
     src/LevelSpawn.cpp
+    src/LightAnimations.cpp
     src/LzHuf.cpp
     src/Lzo1x.cpp
     src/Mesh.cpp

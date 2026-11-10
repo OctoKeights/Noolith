@@ -26,6 +26,9 @@
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Weapon.h"
 #include "NoolithData/Game/World.h"
+#include "NoolithData/Game/Anomaly.h"
+#include "NoolithData/Game/ServerEntities.h"
+#include "NoolithData/LightAnimations.h"
 #include "NoolithData/GameMaterials.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Video.h"
@@ -1463,6 +1466,263 @@ void TestSavedGames()
     fs::remove_all(dir);
 }
 
+void TestAnomalies()
+{
+    using namespace noolith::game;
+    SeedGameRandom(7);
+
+    // An electric mine's state from Zaton's level.spawn (version 128).
+    const std::uint8_t mine[] = {0xff, 0xff, 0, 0, 0, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x3e, 0xff, 0xff, 0xff, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x40, 3, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0xf0, 0x41, 0x20, 0, 0, 0, 0, 0, 0};
+    ZoneSpawnState spawn;
+    Check(ReadZoneSpawnState(mine, sizeof(mine), 128, ZoneEntity::Anomalous, spawn), "zones: an anomaly's spawn state reads");
+    Check(spawn.shapes.size() == 1 && spawn.shapes[0].type == SpawnShape::Type::Sphere && std::fabs(spawn.shapes[0].sphere[3] - 2.0f) < 1e-6f,
+        "zones: its shape (a sphere of 2 m)");
+    Check(spawn.restrictorType == 3 && std::fabs(spawn.offlineRadius - 30.0f) < 1e-6f && spawn.artefactSpawnCount == 32, "zones: its restrictor type and anomaly fields");
+    ZoneSpawnState shortState;
+    Check(!ReadZoneSpawnState(mine, 30, 128, ZoneEntity::Anomalous, shortState), "zones: a state that ends early doesn't read");
+
+    ZoneKind kind = ZoneKind::Custom;
+    ZoneEntity entity = ZoneEntity::Custom;
+    Check(ZoneKindOf("ZS_MBALD", kind, entity) && kind == ZoneKind::MosquitoBald && entity == ZoneEntity::Anomalous, "zones: ZS_MBALD is a mosquito bald");
+    Check(ZoneKindOf("Z_BFUZZ", kind, entity) && kind == ZoneKind::Hairs && entity == ZoneEntity::Visual, "zones: Z_BFUZZ is a visual hairs zone");
+    Check(!ZoneKindOf("O_PHYSIC", kind, entity), "zones: a physic object isn't one");
+
+    const std::string ltx =
+        "[pp_electra]\npp_eff_name = electra.ppe\nradius_min = 0.5\nradius_max = 2\n"
+        "[zone_mine_electric]\nclass = ZS_MBALD\nhit_impulse_scale = 0.5\neffective_radius = 1.0\nmax_start_power = 1.0\nattenuation = 1\n"
+        "idle_particles = anomaly2\\electra_idle\nblowout_particles = anomaly2\\electra2_blast\nblowout_sound = anomaly\\electra_blast1\n"
+        "hit_sound = anomaly\\electra_hit\nhit_big_particles = anomaly2\\electra_damage\nentrance_sound = anomaly\\electra_hit\n"
+        "blowout_light = on\nlight_color = 0.8,0.9,1\nlight_range = 30\nlight_time = 1\nlight_height = 1.5\nidle_light = off\n"
+        "hit_type = shock\ndisable_time = 50\ndisable_time_small = 500\ndisable_idle_time = 100\nawaking_time = 100\nblowout_time = 100\n"
+        "accamulate_time = 1500\nignore_nonalive = false\nignore_small = false\nignore_artefacts = true\nblowout_wind = off\npostprocess = pp_electra\n"
+        "[zone_field_radioactive]\nclass = ZS_RADIO\nhit_impulse_scale = .01\neffective_radius = 1\nmax_start_power = 0.02\nattenuation = 0.5\n"
+        "hit_type = radiation\ndisable_time = -1\ndisable_time_small = -1\ndisable_idle_time = -1\nignore_nonalive = true\nignore_small = false\n"
+        "ignore_artefacts = true\nblowout_light = off\nidle_light = off\nawaking_time = 100\nblowout_time = 100\naccamulate_time = 100\nblowout_wind = off\n"
+        "[zone_mine_gravitational]\nclass = ZS_MINCE\nmax_start_power = 1.6\nattenuation = 1\nhit_type = strike\nhit_impulse_scale = 0.1\n"
+        "effective_radius = 1\ndisable_time = -1\ndisable_time_small = -1\ndisable_idle_time = 100\nignore_nonalive = false\nignore_small = true\n"
+        "ignore_artefacts = true\nblowout_light = off\nidle_light = off\nawaking_time = 50\nblowout_time = 10000\naccamulate_time = 4000\n"
+        "blowout_explosion_time = 5999\nthrow_in_impulse = 4000\nthrow_out_impulse = 1500\nthrow_in_impulse_alive = 600\nthrow_in_atten = 1.2\n"
+        "blowout_radius_percent = 0.6\nactor_blowout_radius_percent = 0.6\ntele_height = 10\ntime_to_tele = 7000\ntele_pause = 1000\nblowout_wind = off\n"
+        "tearing_particles = anomaly2\\body_tear_00\ntorn_particles = anomaly2\\gravi_shield\nbody_tearing_sound = anomaly\\tear\n"
+        "[zone_burning_fuzz]\nclass = ZS_BFUZZ\nmin_speed_to_react = 2.0\nhit_impulse_scale = 0\nmax_start_power = 0.4\nattenuation = 1\n"
+        "hit_type = chemical_burn\ndisable_time = 500\ndisable_time_small = 500\ndisable_idle_time = 1000\nawaking_time = 0\nblowout_time = 1000\n"
+        "accamulate_time = 5000\nattack_animation_start = 10\nattack_animation_end = 1000\nignore_nonalive = false\nignore_small = false\n"
+        "ignore_artefacts = true\nblowout_light = off\nidle_light = off\nblowout_wind = off\n"
+        "[campfire]\nclass = Z_CFIRE\nhit_impulse_scale = 0\neffective_radius = 1.3\nmax_start_power = 0.4\nattenuation = 1\nhit_type = light_burn\n"
+        "disable_time = 10000\ndisable_time_small = -1\ndisable_idle_time = 50000\nignore_nonalive = false\nignore_small = true\nignore_artefacts = true\n"
+        "blowout_light = off\nidle_light = on\nidle_light_range = 8\nidle_light_anim = koster_00\nidle_light_height = 0.7\nawaking_time = 0\n"
+        "blowout_time = 1000\naccamulate_time = 0\nblowout_wind = off\ndisabled_particles = explosions\\campfire_disabled\n"
+        "enabling_particles = explosions\\campfire_enabled\ndisabled_sound = ambient\\fire2\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    const float origin[3] = {0.0f, 0.0f, 0.0f}, noAngles[3] = {0.0f, 0.0f, 0.0f};
+    const float far[3] = {100.0f, 0.0f, 0.0f};
+
+    ZoneObject actor;
+    actor.id = 1;
+    actor.actor = actor.creature = actor.alive = true;
+    actor.radius = 0.9f;
+    actor.mass = 80.0f;
+    auto Place = [&](ZoneObject& o, float x, float z) {
+        o.position[0] = x;
+        o.position[1] = 0.0f;
+        o.position[2] = z;
+        o.centre[0] = x;
+        o.centre[1] = 0.9f;
+        o.centre[2] = z;
+    };
+
+    // An electric mine: the actor walks in, it wakes, blows out (a shock at full power) and gathers itself again.
+    Zone electra;
+    Check(electra.Setup(ini, "zone_mine_electric", ZoneKind::MosquitoBald, spawn, origin, noAngles), "zones: an electric mine is set up");
+    Check(std::fabs(electra.Radius() - 2.0f) < 1e-6f && std::fabs(electra.MaxPower() - 1.0f) < 1e-6f, "zones: its radius and power (max_start_power)");
+    Place(actor, 0.0f, 0.0f);
+    ZoneFrame frame;
+    std::vector<ZoneObject> nearby{actor};
+    electra.Update(0.01f, nearby, far, frame);
+    Check(frame.entered.size() == 1 && electra.State() == ZoneState::Awaking, "zones: something alive inside wakes it");
+    Check(!frame.effects.empty() && frame.effects[0].sound == "anomaly\\electra_hit", "zones: the entrance sound");
+    float shock = 0.0f;
+    bool sawBlast = false, sawLight = false;
+    for (int i = 0; i < 30; ++i)
+    {
+        electra.Update(0.01f, nearby, far, frame);
+        for (const auto& h : frame.hits)
+            if (h.id == 1 && h.hit.type == HitType::Shock)
+                shock += h.hit.power;
+        for (const auto& e : frame.effects)
+            sawBlast |= e.particles == "anomaly2\\electra2_blast";
+        sawLight |= frame.blowoutLightStarted;
+    }
+    Check(std::fabs(shock - 1.0f) < 1e-4f, "zones: one blowout, one shock at full power for the actor at its middle");
+    Check(sawBlast && sawLight && electra.State() == ZoneState::Accumulate, "zones: the blast's particles and flash, then it gathers itself");
+    float color[3], range = 0.0f;
+    Check(electra.BlowoutLight(color, range) && range > 0.0f && range <= 30.0f, "zones: the flash fading");
+    const float camera[3] = {0.0f, 0.9f + 1.5f, 0.0f};
+    Check(electra.EffectorFactor(camera, 0.0f) > 0.0f, "zones: the camera's effector near the mine");
+    Check(electra.EffectorFactor(far, 0.0f) == 0.0f, "zones: and none far away");
+    // At the edge the power falls off.
+    Place(actor, 1.9f, 0.0f);
+    Check(electra.Power(1.9f - 0.9f, electra.Radius()) < 1.0f && electra.Power(3.0f, electra.Radius()) == 0.0f, "zones: power falls off to its radius");
+    // Out of it: it's left alone and goes back to idle after the accumulation.
+    Place(actor, 10.0f, 0.0f);
+    nearby = {actor};
+    electra.Update(0.01f, nearby, far, frame);
+    Check(frame.left.size() == 1, "zones: the actor leaves it");
+    for (int i = 0; i < 16; ++i)
+        electra.Update(0.1f, nearby, far, frame);
+    Check(electra.State() == ZoneState::Idle, "zones: nothing inside: idle again");
+
+    // A radiation field: a steady dose, about its power each second at its middle.
+    ZoneSpawnState field = spawn;
+    field.shapes[0].sphere[3] = 15.0f;
+    Zone radiation;
+    Check(radiation.Setup(ini, "zone_field_radioactive", ZoneKind::Radioactive, field, origin, noAngles), "zones: a radiation field is set up");
+    Place(actor, 0.0f, 0.0f);
+    nearby = {actor};
+    ZoneObject box;
+    box.id = 2;
+    box.radius = 0.5f;
+    Place(box, 1.0f, 1.0f);
+    nearby.push_back(box);
+    float dose = 0.0f;
+    bool boxHit = false;
+    for (int i = 0; i < 300; ++i)
+    {
+        radiation.Update(0.01f, nearby, far, frame);
+        for (const auto& h : frame.hits)
+        {
+            if (h.id == 1 && h.hit.type == HitType::Radiation)
+                dose += h.hit.power;
+            boxHit |= h.id == 2;
+        }
+    }
+    Check(dose > 0.045f && dose < 0.065f, "zones: about 0.02 a second for 3 s in a radiation field");
+    Check(!boxHit, "zones: a radiation field touches only the actor");
+
+    // A gravitational mine: pulls the actor in, and the explosion hits it.
+    Zone gravi;
+    ZoneSpawnState graviSpawn = spawn;
+    graviSpawn.shapes[0].sphere[3] = 4.0f;
+    Check(gravi.Setup(ini, "zone_mine_gravitational", ZoneKind::Mincer, graviSpawn, origin, noAngles), "zones: a gravitational mine is set up");
+    Place(actor, 3.0f, 0.0f);
+    nearby = {actor};
+    bool pulled = false, inward = false;
+    for (int i = 0; i < 20; ++i)
+    {
+        gravi.Update(0.01f, nearby, far, frame);
+        for (const auto& p : frame.pulls)
+            if (p.id == 1 && p.velocity > 0.0f)
+            {
+                pulled = true;
+                inward = p.direction[0] < 0.0f;
+            }
+    }
+    Check(gravi.State() == ZoneState::Blowout && pulled && inward, "zones: the gravitational mine pulls the actor toward its middle");
+    Place(actor, 0.5f, 0.0f);
+    nearby = {actor};
+    float strike = 0.0f;
+    for (int i = 0; i < 700; ++i)
+    {
+        gravi.Update(0.01f, nearby, far, frame);
+        for (const auto& h : frame.hits)
+            if (h.id == 1 && h.hit.type == HitType::Strike)
+                strike += h.hit.power;
+    }
+    Check(strike > 1.0f, "zones: the explosion strikes the actor near its middle");
+
+    // Burning fuzz: only something moving fast wakes it; then it lashes out (its attack cycle).
+    Zone fuzz;
+    ZoneSpawnState fuzzSpawn = spawn;
+    fuzzSpawn.startupAnimation = "idle";
+    fuzzSpawn.attackAnimation = "attack";
+    Check(fuzz.Setup(ini, "zone_burning_fuzz", ZoneKind::Hairs, fuzzSpawn, origin, noAngles), "zones: burning fuzz is set up");
+    Place(actor, 0.5f, 0.0f);
+    actor.speed = 1.0f;
+    nearby = {actor};
+    for (int i = 0; i < 10; ++i)
+        fuzz.Update(0.01f, nearby, far, frame);
+    Check(fuzz.State() == ZoneState::Idle, "zones: burning fuzz sleeps while you creep");
+    actor.speed = 3.0f;
+    nearby = {actor};
+    std::string animation;
+    float burn = 0.0f;
+    for (int i = 0; i < 120; ++i)
+    {
+        fuzz.Update(0.01f, nearby, far, frame);
+        if (!frame.animation.empty())
+            animation += frame.animation + ";";
+        for (const auto& h : frame.hits)
+            burn += h.hit.type == HitType::ChemicalBurn ? h.hit.power : 0.0f;
+    }
+    Check(animation == "attack;idle;", "zones: burning fuzz lashes out and settles");
+    Check(burn > 0.0f, "zones: and burns");
+
+    // A box-shaped zone: inside the box and not beyond its faces.
+    ZoneSpawnState boxSpawn = spawn;
+    boxSpawn.shapes[0].type = SpawnShape::Type::Box;
+    const float boxAxes[12] = {4, 0, 0, 0, 2, 0, 0, 0, 2, 0, 1, 0};
+    std::copy(boxAxes, boxAxes + 12, boxSpawn.shapes[0].box);
+    Zone boxZone;
+    boxZone.Setup(ini, "zone_mine_electric", ZoneKind::MosquitoBald, boxSpawn, origin, noAngles);
+    const float in[3] = {1.8f, 1.0f, 0.0f}, out[3] = {3.0f, 1.0f, 0.0f}, side[3] = {0.0f, 1.0f, 1.5f};
+    Check(boxZone.Contact(in, 0.1f) && !boxZone.Contact(out, 0.5f) && boxZone.Contact(side, 0.6f) && !boxZone.Contact(side, 0.4f),
+        "zones: a box shape's faces");
+
+    // A campfire: lit, put out (its light fading over three seconds), lit again.
+    Zone fire;
+    Check(fire.Setup(ini, "campfire", ZoneKind::Campfire, spawn, origin, noAngles), "zones: a campfire is set up");
+    float height = 0.0f;
+    Check(fire.IsOn() && fire.IdleLight(range, height) && std::fabs(height - 0.7f) < 1e-6f, "zones: a campfire burns with its light");
+    fire.TurnOff(frame);
+    Check(!fire.Enabled() && frame.idleChanged, "zones: put out");
+    std::vector<ZoneObject> nobody;
+    fire.Update(1.5f, nobody, far, frame);
+    Check(std::fabs(fire.CampfireFade() - 0.5f) < 0.01f && fire.IdleLight(range, height), "zones: its light fades out");
+    fire.Update(2.0f, nobody, far, frame);
+    Check(fire.CampfireFade() == 0.0f && !fire.IdleLight(range, height), "zones: and is gone");
+    fire.TurnOn(frame);
+    Check(fire.Enabled() && !frame.effects.empty() && frame.effects[0].particles == "explosions\\campfire_enabled", "zones: lit again");
+
+    // Light animations (lanims.xr): colours keyed by frame, looping.
+    noolith::Bytes la;
+    auto U32 = [&](noolith::Bytes& b, std::uint32_t v) {
+        for (int i = 0; i < 4; ++i)
+            b.push_back(static_cast<std::uint8_t>(v >> (i * 8)));
+    };
+    auto Chunk = [&](noolith::Bytes& b, std::uint32_t id, const noolith::Bytes& data) {
+        U32(b, id);
+        U32(b, static_cast<std::uint32_t>(data.size()));
+        b.insert(b.end(), data.begin(), data.end());
+    };
+    noolith::Bytes common{'f', 'i', 'r', 'e', 0};
+    float fps = 10.0f;
+    std::uint32_t fpsBits;
+    std::memcpy(&fpsBits, &fps, 4);
+    U32(common, fpsBits);
+    U32(common, 10);
+    noolith::Bytes keys;
+    U32(keys, 2);
+    U32(keys, 0);
+    U32(keys, 0xFFFF0000u);
+    U32(keys, 10);
+    U32(keys, 0xFF0000FFu);
+    noolith::Bytes item, list, file;
+    Chunk(item, 1, common);
+    Chunk(item, 2, keys);
+    Chunk(list, 0, item);
+    Chunk(file, 0, noolith::Bytes{1, 0});
+    Chunk(file, 1, list);
+    noolith::LightAnimationLibrary lanims;
+    Check(lanims.Load(file) && lanims.Find("FIRE") != nullptr, "lanims: read, found by name");
+    float rgba[4];
+    lanims.Find("fire")->Color(0.5f, rgba);
+    Check(std::fabs(rgba[0] - 0.5f) < 0.01f && std::fabs(rgba[2] - 0.5f) < 0.01f && rgba[1] == 0.0f, "lanims: halfway from red to blue");
+    lanims.Find("fire")->Color(1.0f, rgba);
+    Check(rgba[0] == 1.0f && rgba[2] == 0.0f, "lanims: it loops");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -1488,6 +1748,7 @@ int main()
     TestPlayerHud();
     TestCombat();
     TestWorldItems();
+    TestAnomalies();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");
