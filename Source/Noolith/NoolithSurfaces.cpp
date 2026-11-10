@@ -279,6 +279,76 @@ bool UNoolithSurfaceSubsystem::QueryCell(FCell& Cell, const FVector& Point, floa
 	return bFound;
 }
 
+const noolith::GameMaterial* UNoolithSurfaceSubsystem::GetMaterial(int32 Index)
+{
+	const noolith::GameMaterialLibrary* Library = GetMaterials();
+	return Library && Index >= 0 && Index < static_cast<int32>(Library->Materials().size()) ? &Library->Materials()[Index] : nullptr;
+}
+
+bool UNoolithSurfaceSubsystem::FindMaterialAt(const FVector& Point, FNoolithSurfaceHit& Out, float Tolerance)
+{
+	const int32 CX = FMath::FloorToInt(static_cast<float>(Point.X) / CellSize);
+	const int32 CY = FMath::FloorToInt(static_cast<float>(Point.Y) / CellSize);
+	const FVector3f P(Point);
+	float BestDistance = Tolerance;
+	bool bFound = false;
+	for (int32 DY = -1; DY <= 1; ++DY)
+	{
+		for (int32 DX = -1; DX <= 1; ++DX)
+		{
+			FCell* Cell = GetCell(CX + DX, CY + DY);
+			if (!Cell || Cell->Grid.Num() == 0)
+			{
+				continue;
+			}
+			const int32 GX = FMath::FloorToInt((P.X - Cell->Min.X) / Bucket);
+			const int32 GY = FMath::FloorToInt((P.Y - Cell->Min.Y) / Bucket);
+			if (GX < 0 || GY < 0 || GX >= Cell->SizeX || GY >= Cell->SizeY)
+			{
+				continue;
+			}
+			for (const int32 T : Cell->Grid[GY * Cell->SizeX + GX])
+			{
+				const FVector3f& A = Cell->Positions[Cell->Indices[T * 3]];
+				const FVector3f& B = Cell->Positions[Cell->Indices[T * 3 + 1]];
+				const FVector3f& C = Cell->Positions[Cell->Indices[T * 3 + 2]];
+				FVector3f N = FVector3f::CrossProduct(B - A, C - A);
+				const float Area = N.Size();
+				if (Area < 1e-3f)
+				{
+					continue;
+				}
+				N /= Area;
+				const float Dist = FMath::Abs(FVector3f::DotProduct(P - A, N));
+				if (Dist > BestDistance)
+				{
+					continue;
+				}
+				// The point on the plane inside the triangle (barycentric, with a little slack).
+				const FVector3f Q = P - N * FVector3f::DotProduct(P - A, N);
+				const float W0 = FVector3f::DotProduct(FVector3f::CrossProduct(B - A, Q - A), N);
+				const float W1 = FVector3f::DotProduct(FVector3f::CrossProduct(C - B, Q - B), N);
+				const float W2 = FVector3f::DotProduct(FVector3f::CrossProduct(A - C, Q - C), N);
+				const float Slack = -Area * 0.01f;
+				if (W0 < Slack || W1 < Slack || W2 < Slack)
+				{
+					continue;
+				}
+				const int32 Material = Cell->Materials.IsValidIndex(T) ? Cell->Materials[T] : DefaultMaterial;
+				const noolith::GameMaterial* M = GetMaterial(Material);
+				BestDistance = Dist;
+				bFound = true;
+				Out.GroundZ = Q.Z;
+				Out.MaterialIndex = Material;
+				Out.bPassable = M && (M->flags & noolith::GameMaterial::Passable) != 0;
+				Out.bLiquid = M && (M->flags & noolith::GameMaterial::Liquid) != 0;
+				Out.MaterialName = M ? FString(UTF8_TO_TCHAR(M->name.c_str())) : FString();
+			}
+		}
+	}
+	return bFound;
+}
+
 bool UNoolithSurfaceSubsystem::FindSurface(const FVector& Point, float Up, float Down, FNoolithSurfaceHit& Out, ENoolithSurfaceSkip Skip)
 {
 	const int32 CX = FMath::FloorToInt(static_cast<float>(Point.X) / CellSize);

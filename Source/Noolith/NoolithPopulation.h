@@ -25,6 +25,9 @@ public:
 	 */
 	bool Lines(const FString& Section, TArray<TPair<FString, FString>>& Out) const;
 
+	/** The game's system.ltx with everything it includes (nullptr if it couldn't be read). */
+	const noolith::Ini* GetIni() const { return Settings.Get(); }
+
 	/** The model of a character profile (character_profile = ... in a stalker's section). */
 	FString ProfileVisual(const FString& Profile, uint32 Pick) const;
 
@@ -78,6 +81,7 @@ struct FNoolithPlacement
 	FString Name;     // its squad or object name
 	FString Model;    // "actors\\stalker_neutral\\stalker_neutral_3_face_1"
 	FTransform Where; // on the AI's spot (the ground is found by the caller)
+	FString Section;  // its spawn section ("sim_default_stalker_1", "flesh_weak"): its condition, immunities
 };
 
 /**

@@ -1,11 +1,15 @@
 #include "NoolithPlayerHud.h"
 #include "Noolith.h"
+#include "NoolithParticles.h"
+#include "NoolithScriptEngine.h"
 #include "NoolithSkeletal.h"
 
 #include "NoolithData/Game/PlayerHud.h"
 #include "NoolithData/LevelSpawn.h"
 
+#include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "Engine/GameViewportClient.h"
 #include "UnrealClient.h"
@@ -32,8 +36,107 @@ namespace
 
 UNoolithPlayerHudComponent::UNoolithPlayerHudComponent()
 {
-	PrimaryComponentTick.bCanEverTick = false;
+	PrimaryComponentTick.bCanEverTick = true;
+	PrimaryComponentTick.bStartWithTickEnabled = false; // only while a shot's light fades
 	Random.Initialize(FPlatformTime::Cycles());
+}
+
+void UNoolithPlayerHudComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
+{
+	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	// CShootingObject::UpdateLight: the flash dies away over light_time.
+	LightLeft -= DeltaTime;
+	if (!MuzzleLight || LightLeft <= 0.0f || LightTotal <= 0.0f)
+	{
+		if (MuzzleLight)
+		{
+			MuzzleLight->SetVisibility(false);
+		}
+		SetComponentTickEnabled(false);
+		return;
+	}
+	MuzzleLight->SetIntensity(LightIntensity * (LightLeft / LightTotal));
+}
+
+FVector UNoolithPlayerHudComponent::GetFirePoint() const
+{
+	if (Loaded && Item && Item->IsVisible() && !Loaded->fireBone.empty())
+	{
+		const FName Bone(UTF8_TO_TCHAR(Loaded->fireBone.c_str()));
+		if (Item->GetBoneIndex(Bone) != INDEX_NONE)
+		{
+			// fire_point is in the bone's frame (X-Ray metres: x right, y up, z forward).
+			const float* P = Loaded->firePoint;
+			return Item->GetSocketTransform(Bone).TransformPosition(FVector(P[2], P[0], P[1]) * 100.0f);
+		}
+	}
+	if (CameraComponent)
+	{
+		return CameraComponent->GetComponentLocation() + CameraComponent->GetForwardVector() * 60.0f;
+	}
+	return GetOwner() ? GetOwner()->GetActorLocation() : FVector::ZeroVector;
+}
+
+void UNoolithPlayerHudComponent::ShowShot(const FNoolithWeaponFrame& Frame)
+{
+	UWorld* World = GetWorld();
+	if (!Frame.bShot || !World || !CameraComponent)
+	{
+		return;
+	}
+	const FVector Forward = CameraComponent->GetForwardVector();
+	const FVector Muzzle = GetFirePoint();
+	auto Spawn = [&](const FString& Effect, const FVector& Where, const FVector& Direction) {
+		if (Effect.IsEmpty())
+		{
+			return;
+		}
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FTransform T(FRotationMatrix::MakeFromX(Direction).Rotator(), Where);
+		if (ANoolithParticles* P = World->SpawnActor<ANoolithParticles>(ANoolithParticles::StaticClass(), T, Params))
+		{
+			if (!P->Play(Effect, false))
+			{
+				P->Destroy();
+			}
+		}
+	};
+	// StartFlameParticles / StartSmokeParticles at the barrel's end, along the shot.
+	Spawn(Frame.FlameParticles, Muzzle, Forward);
+	Spawn(Frame.SmokeParticles, Muzzle, Forward);
+	// The shells out of the side (the hud section's shell bone and point).
+	if (!Frame.ShellParticles.IsEmpty() && Loaded && Item && !Loaded->shellBone.empty())
+	{
+		const FName Bone(UTF8_TO_TCHAR(Loaded->shellBone.c_str()));
+		if (Item->GetBoneIndex(Bone) != INDEX_NONE)
+		{
+			const float* P = Loaded->shellPoint;
+			const FVector Where = Item->GetSocketTransform(Bone).TransformPosition(FVector(P[2], P[0], P[1]) * 100.0f);
+			Spawn(Frame.ShellParticles, Where, CameraComponent->GetRightVector());
+		}
+	}
+	// The flash of light (light_color, light_range, light_time).
+	if (Frame.bLight && Frame.LightTime > 0.0f && Frame.LightRange > 0.0f)
+	{
+		if (!MuzzleLight)
+		{
+			MuzzleLight = NewObject<UPointLightComponent>(GetOwner(), TEXT("MuzzleLight"));
+			MuzzleLight->SetupAttachment(CameraComponent);
+			MuzzleLight->SetCastShadows(false);
+			MuzzleLight->bUseInverseSquaredFalloff = false;
+			MuzzleLight->SetLightFalloffExponent(2.0f);
+			MuzzleLight->RegisterComponent();
+		}
+		MuzzleLight->SetWorldLocation(Muzzle + Forward * 20.0f);
+		MuzzleLight->SetLightColor(Frame.LightColor);
+		MuzzleLight->SetAttenuationRadius(Frame.LightRange * 100.0f);
+		LightIntensity = 8.0f;
+		MuzzleLight->SetIntensity(LightIntensity);
+		MuzzleLight->SetVisibility(true);
+		LightTotal = LightLeft = Frame.LightTime;
+		SetComponentTickEnabled(true);
+	}
 }
 
 void UNoolithPlayerHudComponent::Setup(USceneComponent* Camera)
@@ -277,7 +380,9 @@ void UNoolithPlayerHudComponent::PlayMotion(noolith::game::PlayerHud& Hud)
 	{
 		Length = FMath::Max(Length, ItemA->MotionLength(Chosen));
 	}
-	UE_LOG(LogNoolith, Log, TEXT("Noolith: hud motion %s of %s: %.2f s%s"), *Chosen, Loaded ? *ToF(Loaded->section) : TEXT(""), Length,
-		Length <= 0.0f ? TEXT(" (not in the models' animation sets)") : TEXT(""));
+	if (Length <= 0.0f && !Hud.MotionLoops())
+	{
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: no hud motion %s for %s"), *Chosen, Loaded ? *ToF(Loaded->section) : TEXT(""));
+	}
 	Hud.SetMotionLength(Length);
 }

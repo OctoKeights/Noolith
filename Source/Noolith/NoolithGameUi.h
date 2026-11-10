@@ -60,6 +60,9 @@ public:
 	void TextInput(const FString& Text);
 
 private:
+	float DeadFor = 0.0f;        // seconds the player has been dead
+	bool bDeathMenuShown = false;
+
 	/** The script engine of this world's game, with the UI's hooks set. Null when there's none. */
 	FNoolithScriptEngine* Scripts(bool bAcquire);
 	void SetHooks(FNoolithScriptEngine* Engine);

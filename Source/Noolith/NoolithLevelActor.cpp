@@ -1,6 +1,7 @@
 #include "NoolithLevelActor.h"
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
+#include "NoolithCombat.h"
 #include "NoolithItems.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithProgress.h"
@@ -1099,6 +1100,14 @@ void ANoolithLevelActor::AddPerson(const FNoolithPlacement& Placement)
 		Model->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
 		AnimatedModels.Add(Model);
 		++People;
+		// Alive: its spawn section's condition, a body bullets hit.
+		if (UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this))
+		{
+			if (const TSharedPtr<const FNoolithGameConfig> Config = FNoolithGameConfig::Get(Assets->GetGameDataDir()))
+			{
+				UNoolithHealthComponent::AddTo(Model, Placement.Section, Config->GetIni());
+			}
+		}
 	}
 	else if (Model)
 	{

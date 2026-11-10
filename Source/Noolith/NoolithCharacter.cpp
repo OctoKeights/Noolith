@@ -210,7 +210,28 @@ void ANoolithCharacter::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	UpdateWaiting(DeltaSeconds);
 	UpdateMovementKeys();
-	Camera->SetFieldOfView(FMath::Clamp(CVarNoolithFOV.GetValueOnGameThread(), 30.0f, 140.0f));
+	// The field of view: the game's, or the weapon's zoom (eased in over about a quarter second, zoom_rotate_time).
+	const float WantedFov = ZoomFov > 0.0f ? ZoomFov : FMath::Clamp(CVarNoolithFOV.GetValueOnGameThread(), 30.0f, 140.0f);
+	CurrentFov = CurrentFov <= 0.0f ? WantedFov : FMath::FInterpTo(CurrentFov, WantedFov, DeltaSeconds, 12.0f);
+	Camera->SetFieldOfView(CurrentFov);
+	// How fast the view turns (the weapon spreads more while it does).
+	if (const AController* C = GetController())
+	{
+		const FRotator View = C->GetControlRotation();
+		if (DeltaSeconds > 0.0f)
+		{
+			const FRotator Delta = (View - LastView).GetNormalized();
+			AngularVelocity = FMath::Sqrt(FMath::Square(Delta.Yaw) + FMath::Square(Delta.Pitch)) / DeltaSeconds;
+		}
+		LastView = View;
+	}
+	if (bDead && DeathSink < 140.0f)
+	{
+		// The view drops to the ground as the actor falls (CActor::Die's camera).
+		const float Step = FMath::Min(140.0f - DeathSink, 220.0f * DeltaSeconds);
+		DeathSink += Step;
+		Camera->AddRelativeLocation(FVector(0.0f, 0.0f, -Step));
+	}
 	const float Speed = FMath::Max(0.1f, CVarNoolithWalkSpeed.GetValueOnGameThread());
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	Move->MaxWalkSpeed = bCantWalk ? 0.0f : ((bSprinting && !bCantSprint) ? SprintSpeed : WalkSpeed) * Speed;
@@ -218,6 +239,36 @@ void ANoolithCharacter::Tick(float DeltaSeconds)
 	UpdateWading(DeltaSeconds);
 	UpdateFootsteps(DeltaSeconds);
 	UpdateTorch(DeltaSeconds);
+}
+
+void ANoolithCharacter::SetDead(bool bInDead)
+{
+	if (bDead == bInDead)
+	{
+		return;
+	}
+	bDead = bInDead;
+	if (bDead)
+	{
+		bCantWalk = true;
+		bSprinting = false;
+		GetCharacterMovement()->StopMovementImmediately();
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			PC->SetIgnoreLookInput(true);
+		}
+	}
+	else
+	{
+		// Alive again (a game loaded): the view back where it belongs.
+		Camera->AddRelativeLocation(FVector(0.0f, 0.0f, DeathSink));
+		DeathSink = 0.0f;
+		bCantWalk = false;
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			PC->ResetIgnoreLookInput();
+		}
+	}
 }
 
 void ANoolithCharacter::UpdateWading(float DeltaSeconds)
@@ -417,7 +468,7 @@ bool ANoolithCharacter::TakeJumped()
 
 void ANoolithCharacter::SetMovementLimits(bool bInCantWalk, bool bInCantSprint)
 {
-	bCantWalk = bInCantWalk;
+	bCantWalk = bInCantWalk || bDead;
 	bCantSprint = bInCantSprint;
 }
 

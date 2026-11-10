@@ -2,6 +2,8 @@
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithCharacter.h"
+#include "NoolithCombat.h"
+#include "NoolithItems.h"
 #include "NoolithPlayerHud.h"
 #include "NoolithEnvironment.h"
 #include "NoolithLevelActor.h"
@@ -53,6 +55,11 @@ namespace
 		{
 			auto Add = [](const FKey& K, const TCHAR* Name) { Names.Add(K.GetFName(), Name); };
 			Add(EKeys::Escape, TEXT("ESCAPE"));
+			Add(EKeys::LeftMouseButton, TEXT("MOUSE1"));
+			Add(EKeys::RightMouseButton, TEXT("MOUSE2"));
+			Add(EKeys::MiddleMouseButton, TEXT("MOUSE3"));
+			Add(EKeys::ThumbMouseButton, TEXT("MOUSE4"));
+			Add(EKeys::ThumbMouseButton2, TEXT("MOUSE5"));
 			Add(EKeys::Enter, TEXT("RETURN"));
 			Add(EKeys::SpaceBar, TEXT("SPACE"));
 			Add(EKeys::BackSpace, TEXT("BACK"));
@@ -388,6 +395,25 @@ private:
 	}
 
 	/** A transient texture the size of the video's surface, holding its first frame. */
+	static UTexture2D* MakeWhiteTexture()
+	{
+		UTexture2D* Texture = UTexture2D::CreateTransient(1, 1, PF_B8G8R8A8);
+		if (!Texture)
+		{
+			return nullptr;
+		}
+		Texture->SRGB = true;
+		Texture->Filter = TF_Nearest;
+		Texture->NeverStream = true;
+		FTexture2DMipMap& Mip = Texture->GetPlatformData()->Mips[0];
+		void* Data = Mip.BulkData.Lock(LOCK_READ_WRITE);
+		const uint32 WhitePixel = 0xFFFFFFFFu;
+		FMemory::Memcpy(Data, &WhitePixel, 4);
+		Mip.BulkData.Unlock();
+		Texture->UpdateResource();
+		return Texture;
+	}
+
 	static UTexture2D* MakeVideoTexture(const noolith::TheoraVideo& Video)
 	{
 		UTexture2D* Texture = UTexture2D::CreateTransient(Video.SurfaceWidth(), Video.SurfaceHeight(), PF_B8G8R8A8);
@@ -446,9 +472,11 @@ private:
 		TUniquePtr<FEntry> Entry;
 		UNoolithAssetSubsystem* AssetSubsystem = Assets.Get();
 		FString Error;
-		TUniquePtr<noolith::TheoraVideo> Video = AssetSubsystem ? OpenVideo(AssetSubsystem->GetGameDataDir(), Texture) : nullptr;
+		// "$white": plain colour (the crosshair's lines, X-Ray's hud\crosshair shader).
+		UTexture2D* White = Texture == TEXT("$white") ? MakeWhiteTexture() : nullptr;
+		TUniquePtr<noolith::TheoraVideo> Video = !White && AssetSubsystem ? OpenVideo(AssetSubsystem->GetGameDataDir(), Texture) : nullptr;
 		UTexture2D* VideoTexture = Video ? MakeVideoTexture(*Video) : nullptr;
-		UTexture* Loaded = VideoTexture ? VideoTexture
+		UTexture* Loaded = White ? White : VideoTexture ? VideoTexture
 			: AssetSubsystem ? AssetSubsystem->TryLoadTexture(TEXT("textures/") + Texture.Replace(TEXT("\\"), TEXT("/")), Error) : nullptr;
 		if (UTexture2D* Texture2D = Cast<UTexture2D>(Loaded))
 		{
@@ -472,6 +500,10 @@ private:
 				Entry->Video = MoveTemp(Video);
 				Entry->VideoTexture.Reset(VideoTexture);
 				Entry->VideoStart = Entry->VideoShown = FPlatformTime::Seconds();
+			}
+			else if (White)
+			{
+				Entry->VideoTexture.Reset(White); // (kept alive the same way)
 			}
 		}
 		else
@@ -899,6 +931,7 @@ void UNoolithGameUiSubsystem::SaveGame(const FString& Name)
 		{
 			Save.actor = TCHAR_TO_UTF8(*Engine->GetActorJson());
 			Save.actorHealth = Engine->GetActorStatus().Health;
+			Save.world = TCHAR_TO_UTF8(*Engine->GetWorldJson());
 		}
 	}
 	Save.realTime = TCHAR_TO_UTF8(*FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S")));
@@ -938,6 +971,8 @@ void UNoolithGameUiSubsystem::LoadGame(const FString& Name)
 		{
 			Engine->NewGameActor();
 		}
+		// The items lying in the levels (what was dropped, what was taken).
+		Engine->SetWorldJson(UTF8_TO_TCHAR(Save.world.c_str()));
 	}
 	CloseMainMenu();
 	if (GEngine)
@@ -1115,13 +1150,14 @@ void UNoolithGameUiSubsystem::TickGame(FNoolithScriptEngine* Engine, float Delta
 			}
 		}
 	}
-	// Items thrown out of the inventory: not placed in the world yet (picking up comes with the items in the level).
-	const TArray<FString> Dropped = Engine->TakeDroppedItems();
-	for (const FString& Section : Dropped)
+	// Items thrown out of the inventory: into the world, where they fall.
+	if (UNoolithItemSubsystem* Items = UNoolithItemSubsystem::Get(World))
 	{
-		UE_LOG(LogNoolith, Log, TEXT("Inventory: dropped %s"), *Section);
+		for (const uint32 Id : Engine->TakeDroppedItems())
+		{
+			Items->SpawnWorldItem(Id);
+		}
 	}
-	(void)World;
 }
 
 void UNoolithGameUiSubsystem::UpdateActor(FNoolithScriptEngine* Engine, float DeltaTime)
@@ -1147,18 +1183,92 @@ void UNoolithGameUiSubsystem::UpdateActor(FNoolithScriptEngine* Engine, float De
 	{
 		Feet.Z -= Capsule->GetScaledCapsuleHalfHeight();
 	}
-	const APlayerController* PC = World->GetFirstPlayerController();
+	APlayerController* PC = World->GetFirstPlayerController();
 	const float Yaw = PC ? PC->GetControlRotation().Yaw : Player->GetActorRotation().Yaw;
 	Engine->UpdateActor(DeltaTime, Feet, Yaw, Motion);
 	const FNoolithActorStatus Status = Engine->GetActorStatus();
 	Player->SetMovementLimits(Status.bCantWalk || Engine->IsGameDialogOpen(), Status.bCantSprint);
-	// The hands and the item in them follow the game's hud (drawn, idle, reloading, holstered).
+
+	// Dead: the view sinks, and a little later the game's menu (to load a game or start again).
+	Player->SetDead(Status.bDead);
+	if (Status.bDead)
+	{
+		DeadFor += DeltaTime;
+		if (DeadFor > 4.0f && !bDeathMenuShown && !Engine->IsMainMenuActive())
+		{
+			bDeathMenuShown = true;
+			Engine->ReleaseWeapon();
+			Engine->ExecuteConsole(TEXT("main_menu on"));
+		}
+	}
+	else
+	{
+		DeadFor = 0.0f;
+		bDeathMenuShown = false;
+	}
+
+	// The weapon in hand: the trigger, the shots, the hands, the recoil (X-Ray's CWeapon with player_hud).
+	FVector Eye = Player->GetActorLocation();
+	FRotator View = Player->GetActorRotation();
+	if (PC)
+	{
+		PC->GetPlayerViewPoint(Eye, View);
+	}
+	FNoolithShooterState Shooter;
+	Shooter.Velocity = static_cast<float>(Velocity.Size());
+	Shooter.AngularVelocity = Player->GetAngularVelocity();
+	Shooter.bCrouch = Player->bIsCrouched;
+	Shooter.bAccelerated = Motion.bRunning || Motion.bSprinting;
+	const FNoolithWeaponFrame Frame = Engine->UpdateWeapon(DeltaTime, Eye, View.Vector(), Shooter);
+	if (Frame.Shots.Num() > 0)
+	{
+		if (UNoolithBulletSubsystem* Bullets = UNoolithBulletSubsystem::Get(World))
+		{
+			Bullets->Fire(Frame.Shots, Player, Engine->GetBallistics());
+		}
+	}
+	if (UNoolithSoundSubsystem* Sounds = UNoolithSoundSubsystem::Get(World))
+	{
+		for (const FNoolithWeaponSound& Sound : Frame.Sounds)
+		{
+			Sounds->Play(Sound.Sound, nullptr, Sound.Volume); // the player's own weapon: in the head
+		}
+	}
+	if (PC && (!FMath::IsNearlyZero(Frame.RecoilPitch) || !FMath::IsNearlyZero(Frame.RecoilYaw)))
+	{
+		FRotator Control = PC->GetControlRotation();
+		Control.Pitch += Frame.RecoilPitch;
+		Control.Yaw += Frame.RecoilYaw;
+		PC->SetControlRotation(Control);
+	}
+	// Zoomed: X-Ray's field of view is vertical; the camera's is horizontal.
+	float ZoomFov = 0.0f;
+	if (Frame.ZoomFov > 0.0f)
+	{
+		FVector2D ViewportSize(16.0f, 9.0f);
+		if (GEngine && GEngine->GameViewport)
+		{
+			GEngine->GameViewport->GetViewportSize(ViewportSize);
+		}
+		const float Aspect = ViewportSize.Y > 0.0 ? static_cast<float>(ViewportSize.X / ViewportSize.Y) : 16.0f / 9.0f;
+		ZoomFov = FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(Frame.ZoomFov) * 0.5f) * Aspect));
+	}
+	Player->SetZoomFov(ZoomFov);
+
+	// What the player can pick up, and the use key taking it.
+	if (UNoolithItemSubsystem* Items = UNoolithItemSubsystem::Get(World))
+	{
+		Items->UpdatePickup(Engine, Player, Eye, View.Vector());
+	}
+
+	// The hands and the item in them follow the game's hud (drawn, idle, shooting, reloading, holstered).
 	if (UNoolithPlayerHudComponent* Hands = Player->GetHandsView())
 	{
 		if (noolith::game::PlayerHud* Hud = Engine->GetPlayerHud())
 		{
 			Hands->Sync(*Hud);
 		}
+		Hands->ShowShot(Frame);
 	}
 }
 
@@ -1178,7 +1288,8 @@ void UNoolithGameUiSubsystem::PollGameKeys(FNoolithScriptEngine* Engine)
 		EKeys::GetAllKeys(All);
 		for (const FKey& Key : All)
 		{
-			if (!Key.IsMouseButton() && !Key.IsGamepadKey() && !Key.IsTouch() && DikOf(Key) != 0)
+			// The mouse's buttons too (kWPN_FIRE is MOUSE1, kWPN_ZOOM MOUSE2), not its axes.
+			if (!Key.IsGamepadKey() && !Key.IsTouch() && !Key.IsAxis1D() && !Key.IsAxis2D() && DikOf(Key) != 0)
 			{
 				Keys.Add(Key);
 			}
@@ -1186,11 +1297,16 @@ void UNoolithGameUiSubsystem::PollGameKeys(FNoolithScriptEngine* Engine)
 	}
 	for (const FKey& Key : Keys)
 	{
+		const int32 Dik = DikOf(Key);
+		// Releases matter for the keys held (the trigger, the zoom).
+		if (PC->WasInputKeyJustReleased(Key))
+		{
+			Engine->GameUiKey(Dik, false);
+		}
 		if (!PC->WasInputKeyJustPressed(Key))
 		{
 			continue;
 		}
-		const int32 Dik = DikOf(Key);
 		if (Engine->GameUiKey(Dik, true))
 		{
 			continue;
@@ -1198,6 +1314,7 @@ void UNoolithGameUiSubsystem::PollGameKeys(FNoolithScriptEngine* Engine)
 		// Escape (X-Ray's kQUIT): the game's menu over the paused game.
 		if (Key == EKeys::Escape)
 		{
+			Engine->ReleaseWeapon();
 			Engine->ExecuteConsole(TEXT("main_menu on"));
 			return;
 		}

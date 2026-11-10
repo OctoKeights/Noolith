@@ -5,9 +5,11 @@
 
 #include "NoolithPlayerHud.generated.h"
 
+class UPointLightComponent;
 class USceneComponent;
 class USkeletalMeshComponent;
 class UNoolithAnimInstance;
+struct FNoolithWeaponFrame;
 
 namespace noolith::game
 {
@@ -32,6 +34,8 @@ class NOOLITH_API UNoolithPlayerHudComponent : public UActorComponent
 public:
 	UNoolithPlayerHudComponent();
 
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+
 	/** Makes the mesh components under the camera (once). */
 	void Setup(USceneComponent* Camera);
 
@@ -40,6 +44,12 @@ public:
 
 	/** Hides the models (a level change, the main menu). */
 	void Hide();
+
+	/** The weapon fired this frame: the muzzle's flame and smoke, the shells, the flash of light. */
+	void ShowShot(const FNoolithWeaponFrame& Frame);
+
+	/** Where the barrel's end is (the hud item's fire bone and point), else in front of the camera. */
+	FVector GetFirePoint() const;
 
 	bool IsShowing() const { return bShowing; }
 
@@ -59,6 +69,11 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<USkeletalMeshComponent> Item;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UPointLightComponent> MuzzleLight;
+
+	float LightLeft = 0.0f, LightTotal = 0.0f, LightIntensity = 0.0f;
 
 	const noolith::game::HudItemDesc* Loaded = nullptr; // the item whose models are on
 	FString HandsModel;                                 // the hands model loaded (empty: none yet)

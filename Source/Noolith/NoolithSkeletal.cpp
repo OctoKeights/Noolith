@@ -5,6 +5,7 @@
 
 #include "Animation/AnimNodeBase.h"
 #include "Animation/Skeleton.h"
+#include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
@@ -1095,6 +1096,71 @@ void ANoolithAnimatedModel::PlayIdle()
 			Started.Add(Idle);
 			Instance->Play(Idle);
 		}
+	}
+}
+
+bool ANoolithAnimatedModel::PlayDeath()
+{
+	UNoolithAnimInstance* Instance = Cast<UNoolithAnimInstance>(Mesh->GetAnimInstance());
+	if (!Instance)
+	{
+		return false;
+	}
+	// A stalker's norm_death_*, a monster's stand_die_* / death_*: the first one (sorted) the sets have.
+	TArray<FString> Deaths;
+	for (const TSharedPtr<const FNoolithAnimSet>& Set : Instance->GetAnimSets())
+	{
+		if (!Set.IsValid())
+		{
+			continue;
+		}
+		for (const FNoolithMotion& M : Set->Motions)
+		{
+			const FString Name = M.Name.ToLower();
+			if ((M.Flags & FNoolithMotion::Fx) == 0 && (Name.Contains(TEXT("death")) || Name.Contains(TEXT("_die"))) &&
+				!Name.Contains(TEXT("dead")))
+			{
+				Deaths.AddUnique(Name);
+			}
+		}
+	}
+	Deaths.Sort();
+	for (const FString& Death : Deaths)
+	{
+		if (Instance->Play(Death))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void ANoolithAnimatedModel::EnableHitBody(bool bAlive)
+{
+	if (!HitBody)
+	{
+		HitBody = NewObject<UCapsuleComponent>(this, TEXT("HitBody"));
+		HitBody->SetupAttachment(Mesh);
+		HitBody->RegisterComponent();
+		// Around the model's bounds in its rest pose: as tall as it is, as wide as a body.
+		const FBoxSphereBounds Bounds = Mesh->CalcBounds(FTransform::Identity);
+		const float HalfHeight = FMath::Max(40.0f, static_cast<float>(Bounds.BoxExtent.Z));
+		const float Radius = FMath::Clamp(static_cast<float>(FMath::Min(Bounds.BoxExtent.X, Bounds.BoxExtent.Y)), 20.0f, 60.0f);
+		HitBody->SetCapsuleSize(Radius, FMath::Max(HalfHeight, Radius));
+		HitBody->SetRelativeLocation(FVector(0.0f, 0.0f, static_cast<float>(Bounds.Origin.Z)));
+		HitBody->SetCollisionObjectType(ECC_Pawn);
+		HitBody->SetGenerateOverlapEvents(false);
+	}
+	HitBody->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	HitBody->SetCollisionResponseToAllChannels(bAlive ? ECR_Block : ECR_Ignore);
+	HitBody->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+	HitBody->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	if (!bAlive)
+	{
+		// Lying down: a low body for the bullets.
+		const float Radius = HitBody->GetUnscaledCapsuleRadius();
+		HitBody->SetCapsuleSize(Radius, Radius);
+		HitBody->SetRelativeLocation(FVector(0.0f, 0.0f, Radius));
 	}
 }
 
