@@ -2,13 +2,19 @@
 Binaries/
 DerivedDataCache/
 Intermediate/
-Saved/
 Build/
+# Saved/ holds logs, crash reports, screenshots, saved games and per-user editor settings...
+Saved/*
+# ...except the project's UnrealBuildTool settings, which belong in the repo
+!Saved/UnrealBuildTool/
+Saved/UnrealBuildTool/*
+!Saved/UnrealBuildTool/BuildConfiguration.xml
 .vs/
 .idea/
 
 # IDE / project files (regenerate with "Generate Visual Studio project files")
 *.sln
+*.user
 *.suo
 *.opensdf
 *.sdf
@@ -42,3 +48,9 @@ Content/Converted/
 *.details
 **/levels/*/level
 **/levels/*/level.*
+
+# Windows, OneDrive and macOS clutter
+Thumbs.db
+desktop.ini
+.DS_Store
+~$*
