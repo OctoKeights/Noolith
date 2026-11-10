@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "NoolithPhysics.h"
+#include "NoolithAnomalies.h"
 #include "NoolithItems.h"
 #include "NoolithLevelActor.generated.h"
 
@@ -147,6 +148,8 @@ private:
 	TArray<FPhysicSpawn> PhysicSpawns;
 	/** The level's own inventory items (level.spawn), handed to the items subsystem when built. */
 	TArray<FNoolithLevelItem> LevelItems;
+	/** The level's anomalies (level.spawn), handed to the anomalies subsystem when built. */
+	TArray<FNoolithLevelZone> LevelZones;
 	void AddGrass();
 	/** Removes Unreal's own ground (template floor, plane, landscape) from the map the level loads into. */
 	void RemoveMapGround();
