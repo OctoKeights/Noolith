@@ -29,6 +29,7 @@
 #include "NoolithData/Game/Anomaly.h"
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/Game/Characters.h"
+#include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/LightAnimations.h"
 #include "NoolithData/GameMaterials.h"
@@ -917,6 +918,25 @@ void TestAiGraphs()
           "level graph: links unpacked (the middle cell isn't linked)");
     const std::vector<std::uint32_t> path = level.FindPath(3, 5);
     Check(path.size() == 5 && path.front() == 3 && path.back() == 5 && std::find(path.begin(), path.end(), 4) == path.end(), "level graph: A* walks round the hole");
+
+    // Walking it: straight lines only over linked cells, round the hole, to the point.
+    {
+        using noolith::game::LevelWalker;
+        const float a[3] = {0.0f, 0.0f, 0.0f}, b[3] = {0.0f, 0.0f, 2.0f}, from[3] = {1.0f, 0.0f, 0.0f}, to[3] = {1.0f, 0.0f, 2.0f};
+        Check(LevelWalker::Straight(level, 0, a, b), "walker: a straight line along linked cells");
+        Check(!LevelWalker::Straight(level, 3, from, to), "walker: no straight line over the hole");
+        LevelWalker walker;
+        walker.Place(level, from, 0.0f);
+        Check(walker.Vertex() == 3 && walker.GoTo(level, kInvalidVertex, to) && walker.Moving() && walker.CornersLeft() >= 2,
+            "walker: a way round the hole, with corners");
+        for (int i = 0; i < 100 && walker.Moving(); ++i)
+            walker.Update(level, 0.1f, 1.0f);
+        const float* at = walker.Position();
+        Check(!walker.Moving() && std::fabs(at[0] - 1.0f) < 1e-3f && std::fabs(at[2] - 2.0f) < 1e-3f && walker.Vertex() == 5, "walker: it gets there");
+        Check(std::fabs(std::fabs(walker.Heading()) - 1.5707963f) < 0.05f, "walker: facing the way it last went");
+        const float here[3] = {1.0f, 0.0f, 2.0f};
+        Check(walker.GoTo(level, 5, here) && walker.CornersLeft() == 1, "walker: a target where it stands");
+    }
     Check(level.FindPath(4, 0).empty() && level.FindPath(2, 2).size() == 1, "level graph: no path from the hole, a path to oneself");
     Check(std::fabs(level.Distance(0, 8) - std::sqrt(8.0f)) < 1e-4f, "level graph: distance across the diagonal");
 

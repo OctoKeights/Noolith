@@ -161,6 +161,9 @@ public:
     NOOLITH_DATA_API const CrossTable* CrossTableOf(std::uint8_t levelId) const;
     /** Dijkstra over the edges (CGraphEngine::search on the game graph), vertices from `from` to `to` inclusive. */
     NOOLITH_DATA_API std::vector<std::uint32_t> FindPath(std::uint32_t from, std::uint32_t to) const;
+    /** The same through the vertices accessible(vertex) lets in (SGameVertex: a creature's location types); empty if none. */
+    NOOLITH_DATA_API std::vector<std::uint32_t> FindPath(std::uint32_t from, std::uint32_t to,
+        const std::function<bool(std::uint32_t vertex)>& accessible) const;
 
 private:
     std::uint32_t version = 0;
