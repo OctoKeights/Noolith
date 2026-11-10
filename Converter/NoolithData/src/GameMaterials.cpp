@@ -19,6 +19,8 @@ enum : std::uint32_t
     GAMEMTL_CHUNK_PHYSICS = 0x1002,
     GAMEMTL_CHUNK_FACTORS = 0x1003,
     GAMEMTL_CHUNK_FLOTATION = 0x1004,
+    GAMEMTL_CHUNK_INJURIOUS = 0x1006,
+    GAMEMTL_CHUNK_DENSITY = 0x1007,
 
     GAMEMTLPAIR_CHUNK_PAIR = 0x1000,
     GAMEMTLPAIR_CHUNK_BREAKING = 0x1002,
@@ -93,11 +95,17 @@ void GameMaterialLibrary::Load(const Bytes& data)
             }
             if (auto f = c.Chunk(GAMEMTL_CHUNK_FACTORS); f && f->Size() >= 16)
             {
-                f->Skip(12); // shoot, bounce damage, visibility transparency
+                m.shootFactor = f->F32();
+                m.bounceDamageFactor = f->F32();
+                m.visTransparency = f->F32();
                 m.soundOcclusion = f->F32();
             }
             if (auto f = c.Chunk(GAMEMTL_CHUNK_FLOTATION); f && f->Size() >= 4)
                 m.flotation = f->F32();
+            if (auto f = c.Chunk(GAMEMTL_CHUNK_INJURIOUS); f && f->Size() >= 4)
+                m.injuriousSpeed = f->F32();
+            if (auto f = c.Chunk(GAMEMTL_CHUNK_DENSITY); f && f->Size() >= 4)
+                m.densityFactor = f->F32();
             m_materials.push_back(std::move(m));
         });
     }

@@ -23,6 +23,7 @@ struct GameMaterial
     {
         Breakable = 1u << 0,
         Bounceable = 1u << 2,
+        Bloodmark = 1u << 4,
         Climbable = 1u << 5,
         Passable = 1u << 7,
         Dynamic = 1u << 8,
@@ -30,6 +31,7 @@ struct GameMaterial
         SuppressShadows = 1u << 10,
         SuppressWallmarks = 1u << 11,
         ActorObstacle = 1u << 12,
+        NoRicochet = 1u << 13,
         Injurious = 1u << 28,
         Shootable = 1u << 29,
         Transparent = 1u << 30,
@@ -43,6 +45,11 @@ struct GameMaterial
     float damping = 1.0f;
     float flotation = 1.0f;     // 1 = no slow-down when walking through it
     float soundOcclusion = 0.0f;
+    float shootFactor = 0.0f;        // fShootFactor: the armour piercing a bullet needs to go through (0: shot through freely)
+    float bounceDamageFactor = 1.0f;
+    float visTransparency = 0.0f;    // how much sight passes through (bushes, grass)
+    float injuriousSpeed = 0.0f;     // health lost per second standing in it
+    float densityFactor = 0.0f;      // speed a bullet loses per metre inside it (Clear Sky on)
 };
 
 struct GameMaterialPair
