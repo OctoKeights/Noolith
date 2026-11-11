@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <random>
 
@@ -1246,9 +1247,39 @@ std::string Engine::DescribeALife() const
     });
     const ServerDynamicObject* actor = alife->Actor();
     const char* level = actor ? alife->LevelName(alife->LevelOfVertex(actor->gameVertexId)) : "";
-    return std::to_string(alife->ObjectCount()) + " objects: " + std::to_string(squads) + " squads, " + std::to_string(creatures) +
-        " people and monsters (" + std::to_string(online) + " online), " + std::to_string(smarts) + " smart terrains; the actor on " +
-        (level && *level ? level : "no level");
+    std::string text = std::to_string(alife->ObjectCount()) + " objects: " + std::to_string(squads) + " squads, " +
+        std::to_string(creatures) + " people and monsters (" + std::to_string(online) + " online), " + std::to_string(smarts) +
+        " smart terrains; the actor on " + (level && *level ? level : "no level");
+    if (!actor)
+        return text;
+    // Where the actor is, and the nearest person or monster on its level: what switching online goes by.
+    char buffer[160];
+    std::snprintf(buffer, sizeof(buffer), " at (%.1f, %.1f, %.1f), game vertex %u", actor->position.x, actor->position.y,
+        actor->position.z, static_cast<unsigned>(actor->gameVertexId));
+    text += buffer;
+    const int actorLevel = alife->LevelOfVertex(actor->gameVertexId);
+    const ServerDynamicObject* nearest = nullptr;
+    float nearestDistance = 0.0f;
+    size_t onLevel = 0;
+    alife->ForEach([&](const ServerDynamicObject* object) {
+        if (object->id == 0 || !dynamic_cast<const ServerCreatureAbstract*>(object) || alife->LevelOfVertex(object->gameVertexId) != actorLevel)
+            return;
+        ++onLevel;
+        const float distance = Distance(object->position, actor->position);
+        if (!nearest || distance < nearestDistance)
+        {
+            nearest = object;
+            nearestDistance = distance;
+        }
+    });
+    text += "; " + std::to_string(onLevel) + " people and monsters on its level";
+    if (nearest)
+    {
+        std::snprintf(buffer, sizeof(buffer), ", the nearest %.0f m away (switch distance %.0f m): ", nearestDistance, alife->SwitchDistance());
+        text += buffer + nearest->nameReplace + (nearest->online ? " (online)" : "") +
+            (nearest->can_switch_online() ? "" : " (can't switch online)") + (nearest->parentId != 0xFFFF ? " (held)" : "");
+    }
+    return text;
 }
 
 void Engine::ALifeDied(uint16_t id, uint16_t killer)
