@@ -447,9 +447,11 @@ bool GameGraph::Read(const std::uint8_t* data, std::size_t size, std::string* er
     {
         ByteReader r(data, size);
         std::uint32_t vertexCount, edgeCount, deathPointCount, levelCount;
-        if (size > 0 && data[0] <= 8)
+        // Shadow of Chernobyl's patched game.graph (version 8) already has the short header; only a
+        // version stored as a u32 (its next three bytes zero) means the long one.
+        if (size > 4 && data[0] <= 8 && data[1] == 0 && data[2] == 0 && data[3] == 0)
         {
-            // Shadow of Chernobyl (version 8): u32 version, u32 levels, u32 vertices, u32 edges, u32 death points, guid.
+            // The long header: u32 version, u32 levels, u32 vertices, u32 edges, u32 death points, guid.
             version = r.U32();
             levelCount = r.U32();
             vertexCount = r.U32();

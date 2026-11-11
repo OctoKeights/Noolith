@@ -961,10 +961,11 @@ void TestAiGraphs()
     Check(table.Vertex(7).gameVertex == 1 && table.Vertex(2).gameVertex == 0 && table.Vertex(99).gameVertex == kInvalidGameVertex, "cross table: cells");
 
     // A game graph (version 10) of one level with two vertices joined both ways, the cross table after it.
-    auto gameGraph = [&](bool shadowOfChernobyl) {
+    // Shadow of Chernobyl: the long header (u32 version) or, as the patched game ships it, the short one at version 8.
+    auto gameGraph = [&](bool shadowOfChernobyl, bool longHeader) {
         b.clear();
-        if (shadowOfChernobyl) { u32(8); u32(1); u32(2); u32(2); u32(0); for (int i = 0; i < 16; ++i) u8(0); }
-        else { u8(10); u16(2); u32(2); u32(0); for (int i = 0; i < 16; ++i) u8(0); u8(1); }
+        if (longHeader) { u32(8); u32(1); u32(2); u32(2); u32(0); for (int i = 0; i < 16; ++i) u8(0); }
+        else { u8(shadowOfChernobyl ? 8 : 10); u16(2); u32(2); u32(0); for (int i = 0; i < 16; ++i) u8(0); u8(1); }
         str("Test_Level"); f32(100.0f); f32(0.0f); f32(0.0f); u8(7); str("level7"); for (int i = 0; i < 16; ++i) u8(0);
         const std::uint32_t edgesAt = 2 * 42;
         for (std::uint32_t v = 0; v < 2; ++v)
@@ -981,12 +982,12 @@ void TestAiGraphs()
         u16(0); f32(2.5f);
         if (!shadowOfChernobyl) { u32(static_cast<std::uint32_t>(4 + cross.size())); for (std::uint8_t c : cross) u8(c); }
     };
-    for (int variant = 0; variant < 2; ++variant)
+    for (int variant = 0; variant < 3; ++variant)
     {
-        const bool soc = variant == 1;
-        gameGraph(soc);
+        const bool soc = variant != 0;
+        gameGraph(soc, variant == 1);
         GameGraph graph;
-        Check(graph.Read(b.data(), b.size(), &error), (std::string("game graph: reads ") + (soc ? "Shadow of Chernobyl's header" : "Call of Pripyat's header") + " (" + error + ")").c_str());
+        Check(graph.Read(b.data(), b.size(), &error), (std::string("game graph: reads ") + (variant == 1 ? "Shadow of Chernobyl's long header" : variant == 2 ? "Shadow of Chernobyl's short header" : "Call of Pripyat's header") + " (" + error + ")").c_str());
         Check(graph.Version() == (soc ? 8u : 10u) && graph.VertexCount() == 2 && graph.Levels().size() == 1, "game graph: header");
         const GameGraph::Level* found = graph.FindLevel("test_level");
         Check(found && found->id == 7 && found->section == "level7" && found->offset[0] == 100.0f && graph.LevelById(7) == found, "game graph: the level by name, lower case");
