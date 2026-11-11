@@ -382,6 +382,31 @@ void GiveMoney(GameObject* self, int amount)
     if (ServerTraderAbstract* trader = alife ? dynamic_cast<ServerTraderAbstract*>(alife->Object(self->id())) : nullptr)
         trader->money = static_cast<uint32_t>(std::max(0, static_cast<int>(trader->money) + amount));
 }
+// character_rank and rank (CInventoryOwner::Rank, CAI_Stalker::GetRank): a person's rank, its
+// server object's; 0 for anything else, as X-Ray gives. set_character_rank sets it.
+int CharacterRank(const GameObject* self)
+{
+    ALifeSimulator* alife = self->GetEngine().ALife();
+    const ServerTraderAbstract* trader = alife ? dynamic_cast<const ServerTraderAbstract*>(alife->Object(self->id())) : nullptr;
+    return trader ? trader->rank() : 0;
+}
+void SetCharacterRank(GameObject* self, int rank)
+{
+    ALifeSimulator* alife = self->GetEngine().ALife();
+    if (ServerTraderAbstract* trader = alife ? dynamic_cast<ServerTraderAbstract*>(alife->Object(self->id())) : nullptr)
+        trader->set_rank(rank);
+}
+
+// get_monster_hit_info (CBaseMonster's hit memory): who hit it last, when and from where. Hits on
+// monsters aren't kept yet, so it says nobody has (who nil, time 0), as for a monster never hit.
+struct MonsterHitInfo
+{
+    GameObject* who = nullptr;
+    uint32_t time = 0;
+    Fvector direction;
+};
+MonsterHitInfo GetMonsterHitInfo(const GameObject*) { return MonsterHitInfo{}; }
+
 // get_visual_name: its model (the server object's).
 const char* VisualName(const GameObject* self)
 {
@@ -628,7 +653,11 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
             .def(constructor<>())
             .def_readonly("m_object", &SightParams::m_object)
             .def_readonly("m_vector", &SightParams::m_vector)
-            .def_readonly("m_sight_type", &SightParams::m_sight_type)
+            .def_readonly("m_sight_type", &SightParams::m_sight_type),
+        class_<MonsterHitInfo>("MonsterHitInfo")
+            .def_readonly("who", &MonsterHitInfo::who)
+            .def_readonly("time", &MonsterHitInfo::time)
+            .def_readonly("direction", &MonsterHitInfo::direction)
     ];
     gameObject
         .def("motivation_action_manager", &GameObject::MotivationPlanner)
@@ -639,6 +668,10 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .property("bleeding", &GetBleeding, &SetBleeding)
         .property("morale", &GetMorale, &SetMorale)
         .def("character_community", &CharacterCommunity)
+        .def("character_rank", &CharacterRank)
+        .def("rank", &CharacterRank)
+        .def("set_character_rank", &SetCharacterRank)
+        .def("get_monster_hit_info", &GetMonsterHitInfo)
         .def("spawn_ini", &ObjectSpawnIni)
         .def("relation", &ObjectRelation)
         .def("invulnerable", &GetInvulnerable)
