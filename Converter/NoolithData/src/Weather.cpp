@@ -378,10 +378,14 @@ WeatherConfigs::WeatherConfigs(const std::string& folder) : configDir(folder)
     std::replace(configDir.begin(), configDir.end(), '\\', '/');
     if (!configDir.empty() && configDir.back() == '/')
         configDir.pop_back();
-    oldStyle = LoadIniFile(configDir + "/weathers/environment.ltx");
     ambients = LoadIniFile(configDir + "/environment/ambients.ltx");
     soundChannels = LoadIniFile(configDir + "/environment/sound_channels.ltx");
     newStyleFiles = IniListDiskFiles(configDir + "/environment/weathers", "*.ltx");
+    // Call of Pripyat still ships the older games' weathers\environment.ltx, but its system.ltx
+    // doesn't include it and CEnvironment reads only $game_weathers$: with weathers there, the old
+    // list (whose "default" names a sky Call of Pripyat doesn't have) isn't read.
+    if (newStyleFiles.empty())
+        oldStyle = LoadIniFile(configDir + "/weathers/environment.ltx");
 }
 
 std::string WeatherConfigs::NewStyleFile(const std::string& weather) const
