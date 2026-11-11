@@ -94,7 +94,13 @@ public:
         return best;
     }
     bool flag(uint32_t index, uint8_t flagIndex) const { return Valid(index) && flagIndex < 32 && (path->points[index].flags & (1u << flagIndex)) != 0; }
-    uint32_t flags(uint32_t index) const { return Valid(index) ? path->points[index].flags : 0; }
+    // CPatrolPathParams::flags: the point's flags as a flags32.
+    Flags<uint32_t> flags(uint32_t index) const
+    {
+        Flags<uint32_t> result;
+        result.flags = Valid(index) ? path->points[index].flags : 0;
+        return result;
+    }
     bool terminal(uint32_t index) const
     {
         if (!Valid(index))
