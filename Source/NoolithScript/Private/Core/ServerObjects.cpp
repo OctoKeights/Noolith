@@ -464,6 +464,8 @@ void AddTerrainMasks(std::vector<TerrainMask>& masks, const std::string& line)
 ServerMonsterAbstract::ServerMonsterAbstract(const char* section) : ServerCreatureAbstract(section)
 {
     // CSE_ALifeMonsterAbstract's constructor
+    if (const std::string* rank = ConfigLine(sectionName, "rank"))
+        monsterRank = std::atoi(rank->c_str());
     if (const std::string* speed = ConfigLine(sectionName, "going_speed"))
         travelSpeed = levelTravelSpeed = static_cast<float>(std::atof(speed->c_str()));
     if (const std::string* speed = ConfigLine(sectionName, "current_level_going_speed"))

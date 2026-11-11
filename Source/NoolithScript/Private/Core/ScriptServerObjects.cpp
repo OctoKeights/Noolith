@@ -363,6 +363,7 @@ void ExportServerObjects(Engine& engine)
             .def("has_detector", &ServerMonsterAbstract::has_detector)
             .def("smart_terrain_task_activate", &ServerMonsterAbstract::smart_terrain_task_activate)
             .def("smart_terrain_task_deactivate", &ServerMonsterAbstract::smart_terrain_task_deactivate)
+            .def("rank", &ServerMonsterAbstract::monster_rank)
             .def("travel_speed", (float (ServerMonsterAbstract::*)() const)(&ServerMonsterAbstract::travel_speed))
             .def("travel_speed", (void (ServerMonsterAbstract::*)(float))(&ServerMonsterAbstract::travel_speed))
             .def("current_level_travel_speed", (float (ServerMonsterAbstract::*)() const)(&ServerMonsterAbstract::current_level_travel_speed))
@@ -370,7 +371,9 @@ void ExportServerObjects(Engine& engine)
 
         ServerClass<ServerHumanAbstract, ServerMonsterAbstract, ServerTraderAbstract>("cse_alife_human_abstract")
             NOOLITH_MONSTER(ServerHumanAbstract)
-            .def("brain", &ServerHumanAbstract::human_brain),
+            .def("brain", &ServerHumanAbstract::human_brain)
+            // CSE_ALifeHumanAbstract's bases put the trader first: its rank is the person's.
+            .def("rank", +[](const ServerHumanAbstract* human) { return human->rank(); }),
         ServerClass<ServerHumanStalker, ServerHumanAbstract>("cse_alife_human_stalker") NOOLITH_MONSTER(ServerHumanStalker),
         ServerClass<ServerMonsterBase, ServerMonsterAbstract>("cse_alife_monster_base") NOOLITH_MONSTER(ServerMonsterBase),
         ServerClass<ServerTrader, ServerDynamicObjectVisual, ServerTraderAbstract>("cse_alife_trader") NOOLITH_DYNAMIC(ServerTrader),

@@ -430,6 +430,8 @@ public:
     void current_level_travel_speed(float value) { levelTravelSpeed = value; }
     void smart_terrain_task_activate() { taskActive = true; }
     void smart_terrain_task_deactivate() { taskActive = false; }
+    // Rank (the section's rank line); a person's rank() is its trader part's instead.
+    int monster_rank() const { return monsterRank; }
     // Out of its squad as it goes.
     void on_unregister() override;
     // CSE_ALifeMonsterAbstract::update with CALifeMonsterBrain::update: offline, it goes where its
@@ -445,6 +447,7 @@ public:
     uint16_t groupId = 0xFFFF;
     // going_speed and current_level_going_speed (m/s, on the actor's level).
     float travelSpeed = 1.0f, levelTravelSpeed = 1.0f;
+    int monsterRank = 0; // rank
     std::vector<TerrainMask> terrain; // terrain
     GraphMovement movement;
     MonsterBrain monsterBrain;
