@@ -102,6 +102,9 @@ public:
 
     // The object's level and game vertices from its position on the current level (when it has none yet).
     void PlaceOnGraphs(ServerALifeObject* object) const;
+    // CScriptGameObject::set_npc_position: an online person or monster put down at a point of the
+    // level (on the level graph's ground), its walk starting again from there.
+    void Teleport(uint16_t id, const Fvector& position);
 
     // CGameGraph's levels: a level's name by its id ("" if none), and the id of a name (0xFF if none).
     const char* LevelName(int levelId) const;

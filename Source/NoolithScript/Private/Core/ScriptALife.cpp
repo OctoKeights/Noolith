@@ -297,6 +297,35 @@ void ALifeSimulator::PlaceOnGraphs(ServerALifeObject* object) const
     object->gameVertexId = graphs.GameVertexAt(engine.LevelName(), position);
 }
 
+void ALifeSimulator::Teleport(uint16_t id, const Fvector& position)
+{
+    ServerDynamicObject* object = Object(id);
+    if (!object)
+        return;
+    object->position = position;
+    const ai::LevelGraph* graph = engine.LevelName().empty() ? nullptr : engine.Graphs().Level(engine.LevelName());
+    if (!graph)
+        return;
+    const float at[3] = {position.x, position.y, position.z};
+    const uint32_t vertex = graph->VertexNear(at);
+    if (graph->ValidVertexId(vertex))
+    {
+        object->levelVertexId = vertex;
+        if (const ai::CrossTable* cross = engine.Graphs().Cross(engine.LevelName()))
+            if (const uint16_t gv = cross->Vertex(vertex).gameVertex; gv != ai::kInvalidGameVertex)
+                object->gameVertexId = gv;
+    }
+    auto it = onlineCreatures.find(id);
+    if (it == onlineCreatures.end() || !it->second.placed)
+        return; // placed where the server object is when it first walks
+    const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(object);
+    it->second.walker.Place(*graph, at, creature ? creature->torso.x : 0.0f);
+    it->second.targetVertex = 0xFFFFFFFFu;
+    it->second.nextThink = onlineClock;
+    const float* placed = it->second.walker.Position();
+    object->position.set(placed[0], placed[1], placed[2]);
+}
+
 const char* ALifeSimulator::LevelName(int levelId) const
 {
     const ai::GameGraph* graph = engine.Graphs().Game();
@@ -1136,13 +1165,16 @@ bool Engine::StartGame(std::string& error)
         if (ServerDynamicObject* actor = alife->Create("actor", 0, "actor"))
             alife->Register(actor);
 
-    // The people and monsters coming onto the level and leaving it, for the host to show.
+    // The people and monsters coming onto the level and leaving it, for the host to show and for
+    // their level objects (UpdateLevelObjects).
     alifeSwitches.clear();
+    pendingLevelObjects.clear();
     ALifeSimulator* simulator = alife.get();
     alife->onSwitch = [this, simulator](ServerDynamicObject* object, bool online) {
         const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(object);
         if (!creature || object->id == 0)
             return;
+        pendingLevelObjects.emplace_back(object->id, online);
         ALifeSwitch s;
         s.id = object->id;
         s.online = online;
@@ -1171,8 +1203,10 @@ bool Engine::StartGame(std::string& error)
 
 void Engine::UpdateALife(uint32_t deltaMs)
 {
-    if (alife)
-        alife->Update(deltaMs);
+    if (!alife)
+        return;
+    alife->Update(deltaMs);
+    UpdateLevelObjects(deltaMs);
 }
 
 bool Engine::HasALife() const { return alife && alife->HasSpawn(); }
@@ -1219,6 +1253,7 @@ std::string Engine::DescribeALife() const
 
 void Engine::ALifeDied(uint16_t id, uint16_t killer)
 {
+    LevelObjectDied(id, killer);
     if (alife)
         alife->Died(id, killer);
 }

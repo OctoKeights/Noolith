@@ -260,13 +260,17 @@ public:
     bool StartGame(std::string& error);
     // alife(); nullptr before a game starts.
     ALifeSimulator* ALife() const { return alife.get(); }
-    // One frame of the simulator (switching online and offline, the scheduler's updates).
+    // One frame of the simulator (switching online and offline, the scheduler's updates), then
+    // the level objects of the people and monsters on the level: made as they come online (with
+    // their section's script_binding: xr_motivator, bind_monster), their frame (the binder's update,
+    // a person's motivation planner), gone as they go offline.
     void UpdateALife(uint32_t deltaMs);
     // The game runs the simulation of its all.spawn.
     bool HasALife() const;
     // The people and monsters that came onto the level or left it (not the actor), in order, since the last call.
     std::vector<ALifeSwitch> TakeALifeSwitches() { return std::move(alifeSwitches); }
-    // One of them died on the level (killer: an object id, 0xFFFF none).
+    // One of them died on the level (killer: an object id, 0xFFFF none): its level object's death
+    // callback, then the simulator's on_death.
     void ALifeDied(uint16_t id, uint16_t killer);
     // "6968 objects: 123 squads, 1090 people and monsters (14 online), 215 smart terrains; the actor on zaton"
     std::string DescribeALife() const;
@@ -339,6 +343,10 @@ public:
 private:
     bool DoFile(const std::string& file, const std::string& nameSpace);
     bool LoadBuffer(const std::string& text, const std::string& chunk, const std::string& nameSpace, std::string& error);
+    // The people's and monsters' level objects: the ones that came online or went offline this
+    // frame, then the frame of those on the level.
+    void UpdateLevelObjects(uint32_t deltaMs);
+    void LevelObjectDied(uint16_t id, uint16_t killer);
     bool Call(int args, int results, std::string& error);
     void OpenLibraries();
     void SetupAutoLoad();
@@ -368,6 +376,7 @@ private:
     std::unique_ptr<ALifeSimulator, ALifeDeleter> alife;
     std::shared_ptr<game::AllSpawn> allSpawn;
     std::vector<ALifeSwitch> alifeSwitches;
+    std::vector<std::pair<uint16_t, bool>> pendingLevelObjects; // id, online
     std::shared_ptr<ai::AiGraphs> graphs;
     int gameDifficulty = 1; // g_game_difficulty gd_stalker, the game's default
     noolith::Console console;

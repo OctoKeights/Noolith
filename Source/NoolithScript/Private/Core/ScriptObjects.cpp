@@ -13,9 +13,11 @@
 #include "LuaInclude.h"
 #include "ScriptCore.h"
 #include "ScriptMath.h"
+#include "StalkerPlanner.h"
 
 #include <cmath>
 #include <map>
+#include <memory>
 
 namespace noolith::script
 {
@@ -41,6 +43,15 @@ public:
 };
 
 GameObject::~GameObject() { ClearBinder(); }
+
+bool GameObject::alive() const
+{
+    if (dead)
+        return false;
+    const ALifeSimulator* alife = engine.ALife();
+    const ServerCreatureAbstract* creature = alife && desc.id != 0 ? dynamic_cast<const ServerCreatureAbstract*>(alife->Object(desc.id)) : nullptr;
+    return !creature || creature->health > 0.0f;
+}
 
 uint32_t GameObject::level_vertex_id() const
 {
@@ -165,27 +176,32 @@ void ExportObjects(Engine& engine)
     using namespace luabind;
     using namespace luabind::policy;
     lua_State* L = engine.State();
+    // game_object: the functions here, then a person's and a monster's (ScriptPeople.cpp).
+    class_<GameObject> gameObject("game_object");
+    gameObject
+        .def("id", &GameObject::id)
+        .def("name", &GameObject::name)
+        .def("section", &GameObject::section)
+        .def("story_id", &GameObject::story_id)
+        .def("clsid", &GameObject::clsid)
+        .def("alive", &GameObject::alive)
+        .def("position", &GameObject::position)
+        .def("direction", &GameObject::direction)
+        .def("level_vertex_id", &GameObject::level_vertex_id)
+        .def("game_vertex_id", &GameObject::game_vertex_id)
+        .def("bind_object", &GameObject::bind_object, adopt<2>())
+        .def("set_callback", &SetCallbackOff)
+        .def("set_callback", &SetCallbackFn)
+        .def("set_callback", &SetCallbackMethod)
+        .def("give_info_portion", &GiveInfo)
+        .def("disable_info_portion", &DisableInfo)
+        .def("has_info", &ObjectHasInfo)
+        .def("dont_has_info", &ObjectDontHasInfo);
+    ExportPeople(engine, gameObject);
+
     module(L)
     [
-        class_<GameObject>("game_object")
-            .def("id", &GameObject::id)
-            .def("name", &GameObject::name)
-            .def("section", &GameObject::section)
-            .def("story_id", &GameObject::story_id)
-            .def("clsid", &GameObject::clsid)
-            .def("alive", &GameObject::alive)
-            .def("position", &GameObject::position)
-            .def("direction", &GameObject::direction)
-            .def("level_vertex_id", &GameObject::level_vertex_id)
-            .def("game_vertex_id", &GameObject::game_vertex_id)
-            .def("bind_object", &GameObject::bind_object, adopt<2>())
-            .def("set_callback", &SetCallbackOff)
-            .def("set_callback", &SetCallbackFn)
-            .def("set_callback", &SetCallbackMethod)
-            .def("give_info_portion", &GiveInfo)
-            .def("disable_info_portion", &DisableInfo)
-            .def("has_info", &ObjectHasInfo)
-            .def("dont_has_info", &ObjectDontHasInfo),
+        gameObject,
 
         class_<BinderObject, no_bases, default_holder, BinderObjectWrapper>("object_binder")
             .def_readwrite("object", &BinderObject::m_object)
@@ -314,6 +330,16 @@ GameObject* Engine::SpawnObject(const ObjectSpawn& spawn)
     GameObject* raw = new GameObject(*this, spawn);
     objects[spawn.id] = std::unique_ptr<GameObject, GameObjectDeleter>(raw);
 
+    PreparePerson(*raw);
+
+    // CAI_Stalker::reload: a person's brain is set up first, its binder's reinit adds to it.
+    if (IsStalkerSection(*this, spawn.section))
+    {
+        auto planner = std::make_unique<StalkerPlanner>(*this);
+        planner->setup(raw);
+        raw->SetMotivationPlanner(std::move(planner));
+    }
+
     // CScriptBinder::reload: the section's script_binding function, called with the object.
     Ini* ini = SystemIni();
     const std::string* binding = ini ? ini->ReadString(spawn.section, "script_binding") : nullptr;
@@ -415,8 +441,9 @@ void Engine::DestroyObject(GameObject* object)
 
 void Engine::DestroyAllObjects()
 {
+    // The actor last (id 0): the people's net_destroy still finds it (db.actor).
     while (!objects.empty())
-        DestroyObject(objects.begin()->second.get());
+        DestroyObject(std::prev(objects.end())->second.get());
 }
 
 bool Engine::ObjectRunning(const GameObject* object) const
@@ -428,5 +455,104 @@ GameObject* Engine::FindObject(uint16_t id) const
 {
     auto it = objects.find(id);
     return it == objects.end() ? nullptr : it->second.get();
+}
+namespace
+{
+// A value of the scripts' callback table (callback.death): the game's own numbering.
+int ScriptCallbackId(lua_State* L, const char* name)
+{
+    luabind::object table = luabind::globals(L)["callback"];
+    if (!table.is_valid() || (luabind::type(table) != LUA_TTABLE && luabind::type(table) != LUA_TUSERDATA))
+        return -1;
+    luabind::object value = table[name];
+    return value.is_valid() && luabind::type(value) == LUA_TNUMBER ? luabind::object_cast<int>(value) : -1;
+}
+} // namespace
+
+void Engine::UpdateLevelObjects(uint32_t deltaMs)
+{
+    // X-Ray's client objects for the people and monsters the simulator switched online (CAI_Stalker
+    // and the monsters, from their server objects), bound to their scripts as any object coming into
+    // the level, and gone again as they switch offline. Made after the simulator's frame, so what
+    // their scripts do (net_spawn, net_destroy) doesn't change it while it switches.
+    std::vector<std::pair<uint16_t, bool>> pending;
+    pending.swap(pendingLevelObjects);
+    for (const auto& [id, online] : pending)
+    {
+        GameObject* existing = FindObject(id);
+        const ServerDynamicObject* object = alife->Object(id);
+        if (online && !existing && object && object->online)
+        {
+            ObjectSpawn spawn;
+            spawn.id = id;
+            spawn.name = object->nameReplace;
+            spawn.section = object->sectionName;
+            spawn.clsid = object->clsid();
+            spawn.position[0] = object->position.x;
+            spawn.position[1] = object->position.y;
+            spawn.position[2] = object->position.z;
+            if (const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(object))
+            {
+                // X-Ray's heading: the direction (-sin h, 0, cos h) is where it faces.
+                spawn.direction[0] = -std::sin(creature->torso.x);
+                spawn.direction[1] = 0.0f;
+                spawn.direction[2] = std::cos(creature->torso.x);
+            }
+            SpawnObject(spawn);
+        }
+        else if (!online && existing)
+            DestroyObject(existing);
+    }
+
+    // Their frame, where the simulator walked them: CGameObject::shedule_Update (the binder's
+    // update), then a person's brain (CAI_Stalker::Think: the motivation planner).
+    std::vector<uint16_t> ids;
+    ids.reserve(objects.size());
+    for (const auto& [id, object] : objects)
+        if (id != 0) // the actor's frame is its host's
+            ids.push_back(id);
+    for (uint16_t id : ids)
+    {
+        GameObject* object = FindObject(id);
+        const ServerDynamicObject* serverObject = alife->Object(id);
+        if (!object || !serverObject)
+            continue;
+        float position[3] = {serverObject->position.x, serverObject->position.y, serverObject->position.z};
+        float direction[3] = {object->desc.direction[0], object->desc.direction[1], object->desc.direction[2]};
+        if (const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(serverObject))
+        {
+            direction[0] = -std::sin(creature->torso.x);
+            direction[1] = 0.0f;
+            direction[2] = std::cos(creature->torso.x);
+        }
+        UpdateObject(object, deltaMs, position, direction);
+        ScriptActionPlanner* planner = FindObject(id) == object ? object->MotivationPlanner() : nullptr;
+        if (!planner || object->plannerFailed || !ObjectRunning(object))
+            continue;
+        try
+        {
+            planner->update();
+        }
+        catch (const std::exception& e)
+        {
+            host.Log(LogLevel::Error, std::string("The logic of ") + object->desc.name + " stopped: " + e.what());
+            object->plannerFailed = true; // X-Ray would stop here; the level goes on without it
+        }
+    }
+}
+
+void Engine::LevelObjectDied(uint16_t id, uint16_t killer)
+{
+    // CEntity::Die: the object's death callback (callback.death) with its killer, before the server
+    // hears of it; from then on it's dead to the scripts.
+    GameObject* object = FindObject(id);
+    if (!object || object->dead)
+        return;
+    object->dead = true;
+    const int death = ScriptCallbackId(L, "death");
+    if (death < 0 || !object->HasCallback(death))
+        return;
+    GameObject* who = killer == 0xFFFF ? nullptr : FindObject(killer);
+    object->Callback(death, object, who);
 }
 } // namespace noolith::script

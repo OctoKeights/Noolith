@@ -165,8 +165,14 @@ Next:
   meetings, combat.
 - **Status (written, not yet built in Unreal):** step one, before the schemes: the online people
   and monsters walk the level graph (`NoolithData/Game/LevelWalker.h`) to where their smart
-  terrains' jobs are and stand there; Unreal plays their walk and run motions. Missing: their level
-  objects and binders, the schemes, sight, memory, combat.
+  terrains' jobs are and stand there; Unreal plays their walk and run motions. Step two: they are
+  level objects with their binders (`xr_motivator`, `bind_monster`: reload, reinit, net_spawn,
+  update, net_destroy, the death callback); the action planner (`NoolithData/ActionPlanner.h`,
+  exported by `Core/ScriptPlanner.cpp`) and a person's motivation planner (`Core/StalkerPlanner.h`)
+  run the state manager and the logic schemes; `Core/ScriptPeople.cpp` answers `game_object` for
+  them (condition, community, relations, sounds, restrictions, and the movement, sight and
+  animation wishes, kept and taken at once). Missing: walking the schemes' paths, the animations
+  and sight played, memory, combat.
 
 ### 6. Items, weapons, traders, UI
 

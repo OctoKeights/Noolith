@@ -55,7 +55,7 @@ void ScriptActionPlanner::MissingEvaluator(std::uint32_t condition) const
     static std::set<std::uint32_t> told;
     Engine* engine = Engine::Current();
     if (engine && told.insert(condition).second)
-        engine->Log(LogLevel::Warning, "action_planner: no evaluator for the property " + std::to_string(condition));
+        engine->Log(LogLevel::Detail, "action_planner: no evaluator for the property " + std::to_string(condition));
 }
 
 namespace
