@@ -686,6 +686,12 @@ void PreparePerson(GameObject& object)
         object.baseOutRestrictions = object.outRestrictions = JoinRestrictions(RestrictionNames(monster->outSpaceRestrictors.c_str()));
         object.baseInRestrictions = object.inRestrictions = JoinRestrictions(RestrictionNames(monster->inSpaceRestrictors.c_str()));
     }
+    // CAI_Stalker's sounds: the voice of its specific character (snd_config,
+    // "characters_voice\human_01\stalker\"), which the sound themes' files follow.
+    if (const ServerTraderAbstract* trader = alife ? dynamic_cast<const ServerTraderAbstract*>(alife->Object(object.id())) : nullptr;
+        trader && !trader->specificCharacter.empty())
+        if (const game::SpecificCharacter* character = alife->Characters().Find(trader->specificCharacter))
+            object.soundPrefix = character->soundConfig;
 }
 
 void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
