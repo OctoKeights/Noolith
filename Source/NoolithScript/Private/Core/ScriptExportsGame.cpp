@@ -436,6 +436,40 @@ void ExportGame(Engine& engine)
     using namespace luabind;
     using namespace luabind::policy;
     lua_State* L = engine.State();
+    // Shadow of Chernobyl's actor_stats (CActorStatisticMgr; add_human_to_top_list for the ranking).
+    module(L, "actor_stats")
+    [
+        def("add_points", +[](lua_State* state, const char* section, const char* detail, int count, int points) {
+            if (Engine* e = Engine::Get(state))
+            {
+                // SStatSectionData::AddData: the count, and its points at the price given.
+                Engine::StatDetail& d = e->ActorStatistics()[section ? section : ""][detail ? detail : ""];
+                d.count += count;
+                d.points += count * points;
+            }
+        }),
+        def("get_points", +[](lua_State* state, const char* section) -> int {
+            Engine* e = Engine::Get(state);
+            if (!e)
+                return 0;
+            // GetSectionPoints: "totals" adds up every section.
+            const std::string key = section ? section : "";
+            int total = 0;
+            for (const auto& [name, details] : e->ActorStatistics())
+                if (key == "totals" || name == key)
+                    for (const auto& [detail, d] : details)
+                        total += d.points;
+            return total;
+        }),
+        def("add_to_ranking", +[](lua_State* state, int id) {
+            if (Engine* e = Engine::Get(state))
+                e->Ranking().insert(static_cast<uint16_t>(id));
+        }),
+        def("remove_from_ranking", +[](lua_State* state, int id) {
+            if (Engine* e = Engine::Get(state))
+                e->Ranking().erase(static_cast<uint16_t>(id));
+        })
+    ];
     module(L, "game")
     [
         class_<xrTime>("CTime")

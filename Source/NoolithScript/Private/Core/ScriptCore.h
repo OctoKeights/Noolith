@@ -291,6 +291,16 @@ public:
     };
     std::map<uint16_t, std::map<std::string, MapSpot>>& MapSpots() { return mapSpots; }
 
+    // The actor's statistics (CActorStatisticMgr, Shadow of Chernobyl's actor_stats): per section and detail,
+    // the count and the points; and the people in the PDA's ranking (add_human_to_top_list).
+    struct StatDetail
+    {
+        int count = 0;
+        int points = 0;
+    };
+    std::map<std::string, std::map<std::string, StatDetail>>& ActorStatistics() { return actorStatistics; }
+    std::set<uint16_t>& Ranking() { return ranking; }
+
     // level.get_game_difficulty() (game_difficulty: novice 0, stalker 1, veteran 2, master 3).
     int GameDifficulty() const { return gameDifficulty; }
     void SetGameDifficulty(int difficulty) { gameDifficulty = difficulty; }
@@ -390,6 +400,8 @@ private:
     std::shared_ptr<ai::AiGraphs> graphs;
     int gameDifficulty = 1; // g_game_difficulty gd_stalker, the game's default
     std::map<uint16_t, std::map<std::string, MapSpot>> mapSpots;
+    std::map<std::string, std::map<std::string, StatDetail>> actorStatistics;
+    std::set<uint16_t> ranking;
     noolith::Console console;
     std::map<uint16_t, std::unique_ptr<GameObject, GameObjectDeleter>> objects;
     struct UiDeleter
