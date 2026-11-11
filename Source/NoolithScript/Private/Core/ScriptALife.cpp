@@ -1111,6 +1111,7 @@ void ALifeSimulator::SetGoodwill(uint16_t from, uint16_t to, int goodwill)
     personalGoodwill[{from, to}] = std::clamp(goodwill, personalLimits[0], personalLimits[1]);
 }
 
+
 int ALifeSimulator::CommunityGoodwill(int community, uint16_t to) const
 {
     auto it = communityGoodwill.find({community, to});
@@ -1288,6 +1289,11 @@ std::string Engine::DescribeALife() const
 
 void Engine::ALifeDied(uint16_t id, uint16_t killer)
 {
+    // X-Ray always has a hit's initiator, the victim itself when nobody else hit it (bleeding,
+    // radiation, a fall); the scripts' death callbacks and on_death count on one. Hits Noolith
+    // doesn't know the hitter of yet (the anomalies') count as the victim's own.
+    if (killer == 0xFFFF)
+        killer = id;
     LevelObjectDied(id, killer);
     if (alife)
         alife->Died(id, killer);
