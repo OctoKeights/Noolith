@@ -20,6 +20,7 @@
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Weather.h"
+#include "NoolithData/ActionPlanner.h"
 #include "NoolithData/AiGraph.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/PlayerHud.h"
@@ -1745,6 +1746,110 @@ void TestAnomalies()
     Check(rgba[0] == 1.0f && rgba[2] == 0.0f, "lanims: it loops");
 }
 
+void TestActionPlanner()
+{
+    using namespace noolith::ai;
+    struct Flag : PlannerEvaluator
+    {
+        bool* value;
+        int* calls;
+        Flag(bool* v, int* c) : value(v), calls(c) {}
+        bool Evaluate() override
+        {
+            ++*calls;
+            return *value;
+        }
+    };
+    struct Step : PlannerAction
+    {
+        std::string* log;
+        char name;
+        Step(std::string* l, char n) : log(l), name(n) {}
+        void Initialize() override { *log += std::string("+") + name; }
+        void Execute() override { *log += name; }
+        void Finalize() override { *log += std::string("-") + name; }
+    };
+    enum : std::uint32_t
+    {
+        HasWeapon = 1,
+        Loaded = 2,
+        EnemyDead = 3,
+        Missing = 9
+    };
+    bool hasWeapon = false, loaded = false, enemyDead = false;
+    int calls = 0;
+    std::string log;
+    auto Make = [&](char name, std::initializer_list<WorldProperty> conditions, std::initializer_list<WorldProperty> effects) {
+        Step* step = new Step(&log, name);
+        for (const WorldProperty& p : conditions)
+            step->AddCondition(p);
+        for (const WorldProperty& p : effects)
+            step->AddEffect(p);
+        return step;
+    };
+
+    ActionPlanner planner;
+    planner.Reset();
+    planner.AddEvaluator(HasWeapon, new Flag(&hasWeapon, &calls));
+    planner.AddEvaluator(Loaded, new Flag(&loaded, &calls));
+    planner.AddEvaluator(EnemyDead, new Flag(&enemyDead, &calls));
+    planner.AddAction('p', Make('p', {{HasWeapon, false}}, {{HasWeapon, true}}));
+    planner.AddAction('r', Make('r', {{HasWeapon, true}, {Loaded, false}}, {{Loaded, true}}));
+    planner.AddAction('s', Make('s', {{HasWeapon, true}, {Loaded, true}}, {{EnemyDead, true}}));
+    Step* duplicate = new Step(&log, 'x');
+    Check(!planner.AddAction('s', duplicate), "planner: an action's id is taken once");
+    delete duplicate;
+    WorldState goal;
+    goal.Add({EnemyDead, true});
+    planner.SetTarget(goal);
+
+    planner.Update();
+    Check(planner.Solution() == std::vector<std::uint32_t>{'p', 'r', 's'}, "planner: pick up, reload, shoot");
+    Check(log == "+pp" && planner.CurrentActionId() == 'p', "planner: the first action initialized and executed");
+    const int before = calls;
+    planner.Update();
+    Check(!planner.SolutionChanged() && log == "+ppp", "planner: the plan holds while nothing changes");
+    Check(calls - before == static_cast<int>(planner.Current().Properties().size()), "planner: only what it planned from is evaluated again");
+
+    hasWeapon = true;
+    planner.Update();
+    Check(planner.SolutionChanged() && planner.Solution() == std::vector<std::uint32_t>{'r', 's'}, "planner: a property changed, a new plan");
+    Check(log == "+ppp-p+rr", "planner: the old action finalized, the new one initialized");
+
+    // A shortcut costs its weight.
+    Step* knife = Make('k', {}, {{EnemyDead, true}});
+    knife->SetWeight(5);
+    planner.AddAction('k', knife);
+    planner.Update();
+    Check(planner.Solution() == std::vector<std::uint32_t>{'r', 's'}, "planner: the cheaper way (2 against 5)");
+    knife->SetWeight(1);
+    planner.RemoveAction('r');
+    planner.Update();
+    Check(planner.Solution() == std::vector<std::uint32_t>{'k'}, "planner: the only way left");
+
+    enemyDead = true;
+    planner.Update();
+    Check(planner.Solution().empty() && !planner.Failed(), "planner: nothing to do when the goal holds");
+
+    WorldState impossible;
+    impossible.Add({Missing, true});
+    planner.SetTarget(impossible);
+    planner.Update();
+    Check(planner.Failed(), "planner: no plan for a property nothing gives");
+
+    WorldState a, b;
+    a.Add({2, true});
+    a.Add({1, false});
+    a.Add({2, false});
+    b.Add({1, false});
+    Check(a.Properties().size() == 2 && a.Properties()[0].condition == 1 && !a.Property(2)->value, "world_state: sorted, one per id");
+    Check(a.Includes(b) && !b.Includes(a) && a.Property(7) == nullptr, "world_state: includes, property");
+    PropertyStorage storage;
+    storage.Set(4, true);
+    storage.Set(4, false);
+    Check(storage.Has(4) && !storage.Get(4) && !storage.Has(5), "property_storage");
+}
+
 void TestCharacters()
 {
     using namespace noolith;
@@ -1856,6 +1961,7 @@ int main()
     TestWorldItems();
     TestAnomalies();
     TestCharacters();
+    TestActionPlanner();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");

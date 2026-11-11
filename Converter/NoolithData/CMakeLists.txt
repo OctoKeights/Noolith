@@ -1,4 +1,5 @@
 add_library(NoolithData STATIC
+    include/NoolithData/ActionPlanner.h
     include/NoolithData/Animation.h
     include/NoolithData/Archive.h
     include/NoolithData/Chunks.h
@@ -37,6 +38,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Ui/UiWindow.h
     include/NoolithData/Ui/UiXml.h
     include/NoolithData/Ui/UiXmlInit.h
+    src/ActionPlanner.cpp
     src/AiGraph.cpp
     src/Animation.cpp
     src/Archive.cpp
