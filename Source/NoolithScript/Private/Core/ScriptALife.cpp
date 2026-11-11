@@ -1111,6 +1111,11 @@ void ALifeSimulator::SetGoodwill(uint16_t from, uint16_t to, int goodwill)
     personalGoodwill[{from, to}] = std::clamp(goodwill, personalLimits[0], personalLimits[1]);
 }
 
+void ALifeSimulator::ClearRelations(uint16_t from)
+{
+    for (auto it = personalGoodwill.begin(); it != personalGoodwill.end();)
+        it = it->first.first == from ? personalGoodwill.erase(it) : std::next(it);
+}
 
 int ALifeSimulator::CommunityGoodwill(int community, uint16_t to) const
 {

@@ -143,6 +143,8 @@ public:
     // RELATION_REGISTRY: personal goodwill (from -> to), a community's goodwill toward someone.
     int Goodwill(uint16_t from, uint16_t to) const;
     void SetGoodwill(uint16_t from, uint16_t to, int goodwill);
+    // RELATION_REGISTRY::ClearRelations: forgets this one's personal goodwill toward everyone.
+    void ClearRelations(uint16_t from);
     int CommunityGoodwill(int community, uint16_t to) const;
     void SetCommunityGoodwill(int community, uint16_t to, int goodwill);
     int GeneralGoodwill(uint16_t from, uint16_t to);

@@ -328,6 +328,12 @@ void ChangePersonalGoodwill(GameObject* self, int delta, const GameObject* who)
     if (ALifeSimulator* alife = self->GetEngine().ALife(); alife && who)
         alife->SetGoodwill(self->id(), who->id(), alife->Goodwill(self->id(), who->id()) + delta);
 }
+// reset_goodwill (Clear Sky Enhanced Edition, for the dead: RELATION_REGISTRY::ClearRelations).
+void ResetGoodwill(GameObject* self)
+{
+    if (ALifeSimulator* alife = self->GetEngine().ALife())
+        alife->ClearRelations(self->id());
+}
 
 // community_goodwill, set_community_goodwill, change_community_goodwill (GetCommunityGoodwill_obj
 // and the rest): the community's goodwill toward this one.
@@ -749,6 +755,7 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("goodwill", &PersonalGoodwill)
         .def("set_goodwill", &SetPersonalGoodwill)
         .def("change_goodwill", &ChangePersonalGoodwill)
+        .def("reset_goodwill", &ResetGoodwill)
         .def("community_goodwill", &ObjectCommunityGoodwill)
         .def("set_community_goodwill", &SetObjectCommunityGoodwill)
         .def("change_community_goodwill", &ChangeObjectCommunityGoodwill)
