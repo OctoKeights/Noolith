@@ -906,6 +906,20 @@ void ServerHelicopter::STATE_Read(NetPacket& p, uint16_t size)
     engineSound = p.r_stringZ();
 }
 
+void ServerCar::STATE_Read(NetPacket& p, uint16_t size)
+{
+    // CSE_ALifeCar::STATE_Read
+    ServerDynamicObjectVisual::STATE_Read(p, size);
+    if (version > 65)
+        skeleton.Read(p, *this);
+    if (version > 52 && version < 55)
+        p.r_float();
+    if (version > 92)
+        health = p.r_float();
+    if (health > 1.0f)
+        health /= 100.0f;
+}
+
 void ServerInventoryBox::STATE_Read(NetPacket& p, uint16_t size)
 {
     ServerDynamicObjectVisual::STATE_Read(p, size);

@@ -49,6 +49,7 @@ const EngineServerClass kEngineServerClasses[] = {
     {"AI_STL", "cse_alife_human_stalker"}, {"AI_TRADE", "cse_alife_trader"}, {"O_ACTOR", "cse_alife_creature_actor"},
     {"AMMO", "cse_alife_item_ammo"}, {"A_M209", "cse_alife_item_ammo"}, {"A_OG7B", "cse_alife_item_ammo"}, {"A_VOG25", "cse_alife_item_ammo"},
     {"C_HLCPTR", "cse_alife_helicopter"},
+    {"C_NIVA", "cse_alife_car"},
     {"D_ADVANC", "cse_alife_item_detector"}, {"D_ELITE", "cse_alife_item_detector"}, {"D_SCIENT", "cse_alife_item_detector"},
     {"D_SIMDET", "cse_alife_item_detector"}, {"D_FLARE", "cse_alife_item"}, {"D_PDA", "cse_alife_item_pda"},
     {"D_TORCH", "cse_alife_item_torch"}, {"TORCH_S", "cse_alife_item_torch"},

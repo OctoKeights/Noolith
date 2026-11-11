@@ -405,6 +405,7 @@ void ExportServerObjects(Engine& engine)
         ServerClass<ServerObjectPhysic, ServerDynamicObjectVisual>("cse_alife_object_physic") NOOLITH_DYNAMIC(ServerObjectPhysic),
         ServerClass<ServerHangingLamp, ServerDynamicObjectVisual>("cse_alife_object_hanging_lamp") NOOLITH_DYNAMIC(ServerHangingLamp),
         ServerClass<ServerHelicopter, ServerDynamicObjectVisual>("cse_alife_helicopter") NOOLITH_DYNAMIC(ServerHelicopter),
+        ServerClass<ServerCar, ServerDynamicObjectVisual>("cse_alife_car") NOOLITH_DYNAMIC(ServerCar),
         ServerClass<ServerInventoryBox, ServerDynamicObjectVisual>("cse_alife_inventory_box") NOOLITH_DYNAMIC(ServerInventoryBox),
         ServerClass<ServerObjectBreakable, ServerDynamicObjectVisual>("cse_alife_object_breakable") NOOLITH_DYNAMIC(ServerObjectBreakable),
         ServerClass<ServerObjectClimable, ServerDynamicObject>("cse_alife_object_climable") NOOLITH_DYNAMIC(ServerObjectClimable),

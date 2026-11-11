@@ -655,6 +655,17 @@ public:
     std::string motionName, engineSound;
 };
 
+// CSE_ALifeCar (Shadow of Chernobyl's cars: se_car derives from it).
+class ServerCar : public ServerDynamicObjectVisual
+{
+public:
+    explicit ServerCar(const char* section) : ServerDynamicObjectVisual(section) {}
+    void STATE_Read(NetPacket& packet, uint16_t size) override;
+    bool used_ai_locations() const override { return false; }
+    ServerSkeleton skeleton;
+    float health = 1.0f;
+};
+
 class ServerInventoryBox : public ServerDynamicObjectVisual
 {
 public:
