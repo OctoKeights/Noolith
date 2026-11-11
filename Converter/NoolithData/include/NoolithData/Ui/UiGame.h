@@ -7,11 +7,13 @@
 
 #include "NoolithData/Export.h"
 #include "NoolithData/Ui/UiDialog.h"
+#include "NoolithData/Ui/UiWindow.h"
 
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace noolith::game
 {
@@ -25,6 +27,21 @@ class Hud;
 class ActorMenu;
 class PdaWnd;
 class KeyBindings;
+class XmlReader;
+
+/**
+ * A message on the HUD (SDrawStaticStruct): a static from ui_custom_msgs.xml, shown until endTime
+ * (seconds of the scripts' time_global; below 0 for good). The scripts reach it as m_endTime and wnd().
+ */
+struct CustomStatic
+{
+    std::string id;
+    std::unique_ptr<Static> wnd;
+    float endTime = -1.0f;
+
+    Static* Wnd() const { return wnd.get(); }
+    bool IsActual(float now) const { return endTime < 0.0f || now < endTime; }
+};
 
 class GameUi : public DialogHolder
 {
@@ -71,7 +88,27 @@ public:
     /** Lets go of the weapon's trigger and zoom (a dialog or the menu takes the keys). */
     NOOLITH_DATA_API void ReleaseWeapon();
 
+    /** The scripts' clock (time_global, ms): the custom statics' m_endTime counts in its seconds. */
+    void SetTimeGlobal(std::uint32_t ms) { timeGlobal = ms; }
+    float TimeGlobalSeconds() const { return static_cast<float>(timeGlobal) / 1000.0f; }
+
+    /**
+     * CUIGameCustom::AddCustomStatic: a new static laid out by ui_custom_msgs.xml's <id> (its ttl
+     * sets the end time). With singleInstance, the one already shown is given back instead.
+     */
+    NOOLITH_DATA_API CustomStatic* AddCustomStatic(const std::string& id, bool singleInstance);
+    /** The first static shown under the id, nullptr for none. */
+    NOOLITH_DATA_API CustomStatic* GetCustomStatic(const std::string& id) const;
+    /** Takes the first static shown under the id off the HUD. */
+    NOOLITH_DATA_API void RemoveCustomStatic(const std::string& id);
+    std::size_t CustomStaticCount() const { return customStatics.size(); }
+
 private:
+    std::vector<std::unique_ptr<CustomStatic>> customStatics;
+    std::unique_ptr<XmlReader> messagesXml; // ui_custom_msgs.xml, read on first use
+    bool messagesXmlTried = false;
+    std::uint32_t timeGlobal = 0;
+
     std::unique_ptr<Hud> hud;
     std::unique_ptr<ActorMenu> actorMenu;
     std::unique_ptr<PdaWnd> pda;

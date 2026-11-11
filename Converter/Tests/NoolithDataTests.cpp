@@ -41,6 +41,7 @@
 #include <filesystem>
 #include <fstream>
 #include "NoolithData/Ui/UiDialog.h"
+#include "NoolithData/Ui/UiGame.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiMainMenu.h"
 #include "NoolithData/Ui/UiXmlInit.h"
@@ -853,6 +854,29 @@ void TestUi()
     Check(quitWin && !box->IsShown() && mm.TopInputReceiver() == &menu, "ui: yes closes the box and reaches the callback");
     mm.Activate(false);
     Check(!menu.IsShown() && mm.TopInputReceiver() == nullptr, "ui: deactivating hides the menu");
+
+    // The HUD's messages (get_hud():AddCustomStatic): laid out by ui_custom_msgs.xml, gone at their ttl.
+    write(root / "configs" / "ui" / "ui_custom_msgs.xml",
+        "<w><cs_radiation_danger x=\"10\" y=\"20\" width=\"100\" height=\"20\" ttl=\"3\"><text font=\"letterica18\"/></cs_radiation_danger>"
+        "<main_task x=\"5\" y=\"6\" width=\"50\" height=\"10\"/></w>\n");
+    {
+        DialogHolder* holder = CurrentDialogHolder();
+        GameUi game;
+        SetCurrentDialogHolder(holder);
+        game.SetTimeGlobal(10000);
+        CustomStatic* danger = game.AddCustomStatic("cs_radiation_danger", true);
+        Check(danger && danger->Wnd() && danger->Wnd()->GetWndPos().x == 10.0f && danger->endTime == 13.0f,
+            "ui: a custom static from ui_custom_msgs.xml ends at its ttl");
+        Check(game.AddCustomStatic("cs_radiation_danger", true) == danger && game.GetCustomStatic("cs_radiation_danger") == danger,
+            "ui: a single-instance custom static is shown once");
+        CustomStatic* task = game.AddCustomStatic("main_task", false);
+        Check(task && task->endTime < 0.0f && game.CustomStaticCount() == 2, "ui: a custom static without a ttl stays");
+        game.SetTimeGlobal(13500);
+        game.OnFrame();
+        Check(!game.GetCustomStatic("cs_radiation_danger") && game.GetCustomStatic("main_task") == task, "ui: a custom static past its end time goes");
+        game.RemoveCustomStatic("main_task");
+        Check(game.CustomStaticCount() == 0, "ui: RemoveCustomStatic takes it off");
+    }
     fs::remove_all(root, ec);
 }
 

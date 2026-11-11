@@ -47,6 +47,8 @@ ui::GameUi& Engine::GameUi()
         for (const std::string& w : uiContext->Warnings())
             host.Log(LogLevel::Detail, "UI: " + w);
     }
+    // The custom statics' end times are in the scripts' clock.
+    gameUi->SetTimeGlobal(host.TimeGlobal());
     return *gameUi;
 }
 
@@ -1054,6 +1056,23 @@ void ExportUi(Engine& engine)
             .def("SetHolder", &DialogWnd::SetHolder),
 
         class_<DialogHolder>("CDialogHolder"),
+
+        // The HUD's messages (SDrawStaticStruct) and the game's UI as get_hud() gives it (CUIGameCustom).
+        class_<CustomStatic>("SDrawStaticStruct")
+            .def_readwrite("m_endTime", &CustomStatic::endTime)
+            .def("wnd", &CustomStatic::Wnd),
+
+        class_<GameUi, DialogHolder>("CUIGameCustom")
+            .def("AddCustomStatic", &GameUi::AddCustomStatic)
+            .def("GetCustomStatic", &GameUi::GetCustomStatic)
+            .def("RemoveCustomStatic", &GameUi::RemoveCustomStatic)
+            .def("HideActorMenu", +[](GameUi* game) { game->ShowInventory(false); })
+            .def("HidePdaMenu", +[](GameUi* game) { game->ShowPda(false); }),
+
+        def("get_hud", +[](lua_State* state) -> GameUi* {
+            Engine* e = Engine::Get(state);
+            return e ? &e->GameUi() : nullptr;
+        }),
 
         class_<MessageBoxEx, DialogWnd>("CUIMessageBoxEx")
             .def(constructor<>())

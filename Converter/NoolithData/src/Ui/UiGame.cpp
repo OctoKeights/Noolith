@@ -5,7 +5,10 @@
 #include "NoolithData/Ui/UiHud.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiPda.h"
+#include "NoolithData/Ui/UiXml.h"
+#include "NoolithData/Ui/UiXmlInit.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <vector>
 
@@ -188,12 +191,68 @@ void GameUi::OnFrame()
     if (hud && hudVisible && !AnyDialog())
         hud->Update();
     DialogHolder::OnFrame();
+    // CUIGameCustom::OnFrame: the custom statics past their end time go.
+    const float now = TimeGlobalSeconds();
+    for (auto it = customStatics.begin(); it != customStatics.end();)
+        if ((*it)->IsActual(now))
+        {
+            (*it)->wnd->Update();
+            ++it;
+        }
+        else
+            it = customStatics.erase(it);
 }
 
 void GameUi::Render()
 {
+    // CUIGameCustom::Render: the custom statics, then the HUD and the dialogs.
+    if (hudVisible)
+        for (const std::unique_ptr<CustomStatic>& s : customStatics)
+            s->wnd->Draw();
     if (hud && hudVisible && !AnyDialog())
         hud->Draw();
     DoRenderDialogs();
+}
+
+CustomStatic* GameUi::AddCustomStatic(const std::string& id, bool singleInstance)
+{
+    if (singleInstance)
+        if (CustomStatic* shown = GetCustomStatic(id))
+            return shown;
+    if (!messagesXmlTried)
+    {
+        messagesXmlTried = true;
+        auto xml = std::make_unique<XmlReader>();
+        if (HasUI() && UI().LoadXml(*xml, "ui_custom_msgs.xml"))
+            messagesXml = std::move(xml);
+    }
+    auto s = std::make_unique<CustomStatic>();
+    s->id = id;
+    s->wnd = std::make_unique<Static>();
+    s->wnd->SetWindowName(id);
+    if (messagesXml && messagesXml->NavigateToNode(id))
+    {
+        XmlInit::InitStatic(*messagesXml, id, 0, s->wnd.get(), false);
+        const float ttl = messagesXml->ReadAttribFlt(id, 0, "ttl", -1.0f);
+        if (ttl > 0.0f)
+            s->endTime = TimeGlobalSeconds() + ttl;
+    }
+    customStatics.push_back(std::move(s));
+    return customStatics.back().get();
+}
+
+CustomStatic* GameUi::GetCustomStatic(const std::string& id) const
+{
+    for (const std::unique_ptr<CustomStatic>& s : customStatics)
+        if (s->id == id)
+            return s.get();
+    return nullptr;
+}
+
+void GameUi::RemoveCustomStatic(const std::string& id)
+{
+    const auto it = std::find_if(customStatics.begin(), customStatics.end(), [&](const std::unique_ptr<CustomStatic>& s) { return s->id == id; });
+    if (it != customStatics.end())
+        customStatics.erase(it);
 }
 } // namespace noolith::ui
