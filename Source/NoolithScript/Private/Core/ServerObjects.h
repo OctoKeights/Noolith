@@ -614,6 +614,8 @@ public:
     std::string coverDescription;
     float holdPositionTime = 0.0f, enterMinEnemyDistance = 0.0f, exitMinEnemyDistance = 0.0f;
     bool isCombatCover = false, canFire = false;
+    // set_available_loopholes: the loopholes the scripts allow, by name (se_smart_cover's table).
+    std::vector<std::pair<std::string, bool>> availableLoopholes;
 };
 
 // Level objects

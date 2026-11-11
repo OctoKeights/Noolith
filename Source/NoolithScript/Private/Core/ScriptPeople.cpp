@@ -462,6 +462,11 @@ const char* PatrolPath(const GameObject* self) { return self->person.patrolPath.
 // path_completed: no path is walked by the scripts' wishes yet, so none is ever under way.
 bool PathCompleted(const GameObject*) { return true; }
 void PatrolPathMakeInactual(GameObject*) {}
+void SetDestGameVertexId(GameObject* self, uint16_t vertex) { self->person.destGameVertex = vertex; }
+// is_there_items_to_pickup: no items are seen yet (CAI_Stalker's m_item_manager has none).
+bool IsThereItemsToPickup(const GameObject*) { return false; }
+// activate_slot: the slot the person is to hold (CInventory::Activate); its items aren't carried yet.
+void ActivateSlot(GameObject* self, uint32_t slot) { self->person.activeSlot = slot; }
 void EnableMovement(GameObject* self, bool value) { self->person.movementEnabled = value; }
 bool MovementEnabled(GameObject* self) { return self->person.movementEnabled; }
 bool IsBodyTurning(const GameObject*) { return false; }
@@ -727,6 +732,10 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("patrol", &PatrolPath)
         .def("path_completed", &PathCompleted)
         .def("patrol_path_make_inactual", &PatrolPathMakeInactual)
+        .def("inactualize_patrol_path", &PatrolPathMakeInactual)
+        .def("set_dest_game_vertex_id", &SetDestGameVertexId)
+        .def("is_there_items_to_pickup", &IsThereItemsToPickup)
+        .def("activate_slot", &ActivateSlot)
         .def("movement_enabled", &EnableMovement)
         .def("movement_enabled", &MovementEnabled)
         .def("is_body_turning", &IsBodyTurning)

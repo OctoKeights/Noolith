@@ -1145,6 +1145,7 @@ bool Engine::StartGame(std::string& error)
     // game's objects come in from all.spawn (or, without one, the actor on its own).
     alife.reset();
     allSpawn.reset();
+    mapSpots.clear();
     alife.reset(new ALifeSimulator(*this));
     std::unique_ptr<Ini> alifeLtx = OpenConfig("alife.ltx");
     const std::string* callback = alifeLtx->ReadString("alife", "start_game_callback");

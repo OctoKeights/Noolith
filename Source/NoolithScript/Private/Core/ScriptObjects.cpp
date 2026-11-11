@@ -169,6 +169,59 @@ PostEffectors& Effectors(Engine* e)
         kept = std::make_shared<PostEffectors>();
     return *static_cast<PostEffectors*>(kept.get());
 }
+
+// level.map_add_object_spot and the rest (level_script.cpp over CMapManager).
+void AddMapSpot(lua_State* state, uint16_t id, const char* type, const char* hint, bool serializable)
+{
+    Engine* e = Engine::Get(state);
+    if (!e || !type)
+        return;
+    Engine::MapSpot& spot = e->MapSpots()[id][type];
+    ++spot.count;
+    spot.hint = hint ? hint : "";
+    spot.serializable = spot.serializable || serializable;
+}
+void MapAddObjectSpot(lua_State* state, uint16_t id, const char* type, const char* hint) { AddMapSpot(state, id, type, hint, false); }
+void MapAddObjectSpotSer(lua_State* state, uint16_t id, const char* type, const char* hint) { AddMapSpot(state, id, type, hint, true); }
+void MapRemoveObjectSpot(lua_State* state, uint16_t id, const char* type)
+{
+    Engine* e = Engine::Get(state);
+    if (!e || !type)
+        return;
+    auto object = e->MapSpots().find(id);
+    if (object == e->MapSpots().end())
+        return;
+    auto spot = object->second.find(type);
+    if (spot == object->second.end())
+        return;
+    if (--spot->second.count == 0)
+        object->second.erase(spot);
+    if (object->second.empty())
+        e->MapSpots().erase(object);
+}
+uint16_t MapHasObjectSpot(lua_State* state, uint16_t id, const char* type)
+{
+    Engine* e = Engine::Get(state);
+    if (!e || !type)
+        return 0;
+    auto object = e->MapSpots().find(id);
+    if (object == e->MapSpots().end())
+        return 0;
+    auto spot = object->second.find(type);
+    return spot == object->second.end() ? 0 : spot->second.count;
+}
+void MapChangeSpotHint(lua_State* state, uint16_t id, const char* type, const char* hint)
+{
+    Engine* e = Engine::Get(state);
+    if (!e || !type)
+        return;
+    auto object = e->MapSpots().find(id);
+    if (object == e->MapSpots().end())
+        return;
+    auto spot = object->second.find(type);
+    if (spot != object->second.end())
+        spot->second.hint = hint ? hint : "";
+}
 } // namespace
 
 void ExportObjects(Engine& engine)
@@ -264,6 +317,13 @@ void ExportObjects(Engine& engine)
             XraySplitTime(GameTimeMs(state), year, month, day, hours, minutes, seconds, ms);
             return day;
         }),
+        // The map's object spots (CMapManager: AddMapLocation adds a reference to a spot already
+        // there, RemoveMapLocation takes one away, HasMapLocation is the count).
+        def("map_add_object_spot", &MapAddObjectSpot),
+        def("map_add_object_spot_ser", &MapAddObjectSpotSer),
+        def("map_remove_object_spot", &MapRemoveObjectSpot),
+        def("map_has_object_spot", &MapHasObjectSpot),
+        def("map_change_spot_hint", &MapChangeSpotHint),
         def("get_time_hours", +[](lua_State* state) -> uint32_t { return static_cast<uint32_t>((GameTimeMs(state) / 3600000ull) % 24); }),
         def("get_time_minutes", +[](lua_State* state) -> uint32_t { return static_cast<uint32_t>((GameTimeMs(state) / 60000ull) % 60); }),
         def("get_game_difficulty", +[](lua_State* state) -> int {

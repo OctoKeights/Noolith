@@ -281,6 +281,16 @@ public:
     // The AI graphs (game_graph(), level.vertex_position and the rest), read on first use.
     ai::AiGraphs& Graphs();
 
+    // The map's object spots (CMapManager: level.map_add_object_spot and the rest), by object id
+    // and spot type: the hint and how many times it was added (map_has_object_spot's count).
+    struct MapSpot
+    {
+        std::string hint;
+        uint16_t count = 0;
+        bool serializable = false;
+    };
+    std::map<uint16_t, std::map<std::string, MapSpot>>& MapSpots() { return mapSpots; }
+
     // level.get_game_difficulty() (game_difficulty: novice 0, stalker 1, veteran 2, master 3).
     int GameDifficulty() const { return gameDifficulty; }
     void SetGameDifficulty(int difficulty) { gameDifficulty = difficulty; }
@@ -379,6 +389,7 @@ private:
     std::vector<std::pair<uint16_t, bool>> pendingLevelObjects; // id, online
     std::shared_ptr<ai::AiGraphs> graphs;
     int gameDifficulty = 1; // g_game_difficulty gd_stalker, the game's default
+    std::map<uint16_t, std::map<std::string, MapSpot>> mapSpots;
     noolith::Console console;
     std::map<uint16_t, std::unique_ptr<GameObject, GameObjectDeleter>> objects;
     struct UiDeleter

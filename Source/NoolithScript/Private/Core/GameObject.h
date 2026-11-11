@@ -89,6 +89,8 @@ public:
         int pathType = 1;         // MovementManager::EPathType: game 0, level 1, patrol 2, none 3
         int detailPathType = 1;   // DetailPathManager::EDetailPathType
         uint32_t destLevelVertex = 0xFFFFFFFFu;
+        uint16_t destGameVertex = 0xFFFF;
+        uint32_t activeSlot = 0xFFFFFFFFu; // CInventory::m_iActiveSlot (NO_ACTIVE_SLOT)
         bool hasDesiredPosition = false, hasDesiredDirection = false;
         Fvector desiredPosition, desiredDirection;
         std::string patrolPath;

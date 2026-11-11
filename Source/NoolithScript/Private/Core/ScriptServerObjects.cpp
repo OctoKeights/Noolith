@@ -14,6 +14,24 @@ namespace noolith::script
 {
 namespace
 {
+// CSE_SmartCover::set_available_loopholes: the table of loophole names to whether they're open.
+void SetAvailableLoopholes(ServerSmartCover* self, luabind::object table)
+{
+    self->availableLoopholes.clear();
+    if (luabind::type(table) != LUA_TTABLE)
+        return;
+    lua_State* L = table.interpreter();
+    table.push(L);
+    lua_pushnil(L);
+    while (lua_next(L, -2) != 0)
+    {
+        if (lua_type(L, -2) == LUA_TSTRING)
+            self->availableLoopholes.emplace_back(lua_tostring(L, -2), lua_toboolean(L, -1) != 0);
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+}
+
 // CWrapperAbstract*: every virtual function goes to the script object (luabind finds the script's
 // override, else the C++ one through the _static default).
 template <class T>
@@ -381,7 +399,8 @@ void ExportServerObjects(Engine& engine)
 
         ServerClass<ServerSmartCover, ServerDynamicObject>("cse_smart_cover")
             NOOLITH_ZONE(ServerSmartCover)
-            .def("description", &ServerSmartCover::description),
+            .def("description", &ServerSmartCover::description)
+            .def("set_available_loopholes", &SetAvailableLoopholes),
 
         ServerClass<ServerObjectPhysic, ServerDynamicObjectVisual>("cse_alife_object_physic") NOOLITH_DYNAMIC(ServerObjectPhysic),
         ServerClass<ServerHangingLamp, ServerDynamicObjectVisual>("cse_alife_object_hanging_lamp") NOOLITH_DYNAMIC(ServerHangingLamp),

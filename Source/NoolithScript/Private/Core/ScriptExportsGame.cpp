@@ -479,6 +479,11 @@ void ExportGame(Engine& engine)
             .def("get_bool", &Console::get_bool)
             .def("get_string", &Console::get_string)
             .def("get_token", &Console::get_token),
+        // IsDynamicMusic: the g_dynamic_music option (psActorFlags' AF_DYNAMIC_MUSIC).
+        def("IsDynamicMusic", +[](lua_State* state) -> bool {
+            Engine* e = Engine::Get(state);
+            return e && e->GetConsole().GetBool("g_dynamic_music");
+        }),
         def("get_console", +[](lua_State* state) -> Console* {
             Engine* e = Engine::Get(state);
             std::shared_ptr<void>& kept = e->Singleton("console");
