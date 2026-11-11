@@ -401,6 +401,7 @@ void ExportPatrol(Engine& engine);  // patrol (the paths of all.spawn), level.pa
 void ExportObjects(Engine& engine); // game_object, object_binder, device(), level basics
 void ExportUi(Engine& engine);      // CUIWindow and the controls, CScriptXmlInit, CUIScriptWnd, ui_events, main_menu
 void ExportAi(Engine& engine);      // game_graph() with its vertices and levels, gg_*, level.vertex_position/vertex_id/...
+void ExportPlanner(Engine& engine); // world_property, world_state, property_storage, property_evaluator, action_base, action_planner, planner_action
 
 // date_time.cpp's generate_time and split_time: X-Ray's game time for a date, and back.
 uint64_t XrayGenerateTime(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms = 0);
