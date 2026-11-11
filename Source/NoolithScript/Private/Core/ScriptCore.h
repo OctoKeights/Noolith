@@ -349,6 +349,9 @@ public:
     // level.show_indicators() / hide_indicators(): the HUD's indicators (CUIGameCustom::ShowGameIndicators).
     void SetHudVisible(bool visible);
     bool HudVisible() const { return hudVisible; }
+    // level.show_weapon(): the weapon in the hands drawn or not (psHUD_Flags' HUD_WEAPON_RT2).
+    void SetWeaponShown(bool shown) { weaponShown = shown; }
+    bool WeaponShown() const { return weaponShown; }
     // A frame of the UI: the clock, the main menu's (or the game's) update and its draw list (UiContext().draw).
     void UiFrame(uint32_t timeMs);
     // The console as the scripts see it: the commands the engine answers itself, then the host's.
@@ -418,6 +421,7 @@ private:
     game::Actor* gameActor = nullptr;
     bool gameUiActive = false;
     bool hudVisible = true;
+    bool weaponShown = true;
     std::shared_ptr<void> startDialogObject; // the scripts' main_menu instance while the menu is shown
 };
 

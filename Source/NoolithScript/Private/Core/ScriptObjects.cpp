@@ -339,6 +339,10 @@ void ExportObjects(Engine& engine)
             if (Engine* e = Engine::Get(state))
                 e->SetHudVisible(false);
         }),
+        def("show_weapon", +[](lua_State* state, bool shown) {
+            if (Engine* e = Engine::Get(state))
+                e->SetWeaponShown(shown);
+        }),
         def("hide_indicators_safe", +[](lua_State* state) {
             if (Engine* e = Engine::Get(state))
                 e->SetHudVisible(false);

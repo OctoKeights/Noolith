@@ -893,6 +893,11 @@ noolith::game::PlayerHud* FNoolithScriptEngine::GetPlayerHud() const
 	return NoolithScriptEngineDetail::PersistentGame(DataDir).Hud.get();
 }
 
+bool FNoolithScriptEngine::IsWeaponShown() const
+{
+	return !Engine || Engine->WeaponShown();
+}
+
 FNoolithActorStatus FNoolithScriptEngine::GetActorStatus() const
 {
 	FNoolithActorStatus Status;

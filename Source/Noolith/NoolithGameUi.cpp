@@ -1264,7 +1264,15 @@ void UNoolithGameUiSubsystem::UpdateActor(FNoolithScriptEngine* Engine, float De
 	// The hands and the item in them follow the game's hud (drawn, idle, shooting, reloading, holstered).
 	if (UNoolithPlayerHudComponent* Hands = Player->GetHandsView())
 	{
-		if (noolith::game::PlayerHud* Hud = Engine->GetPlayerHud())
+		if (!Engine->IsWeaponShown())
+		{
+			// level.show_weapon(false): a scene the scripts play without the hands.
+			if (Hands->IsShowing())
+			{
+				Hands->Hide();
+			}
+		}
+		else if (noolith::game::PlayerHud* Hud = Engine->GetPlayerHud())
 		{
 			Hands->Sync(*Hud);
 		}
