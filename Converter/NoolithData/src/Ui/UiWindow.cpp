@@ -704,7 +704,7 @@ void DrawText(const Font& font, const std::string& utf8, float x, float y, Color
             q.screen = Rect(px, y, px + w, y + h);
             UI().AddQuad(std::move(q));
         }
-        px += w;
+        px += w * font.interval;
     }
 }
 

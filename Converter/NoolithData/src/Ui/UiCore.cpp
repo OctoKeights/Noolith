@@ -199,7 +199,7 @@ float Font::Width(const std::string& utf8) const
     float w = 0.0f;
     for (unsigned code : Codes(utf8))
         if (const Glyph* g = GetGlyph(code))
-            w += g->width * scale;
+            w += g->width * scale * interval;
     return w;
 }
 
@@ -301,23 +301,47 @@ void FontManager::Load(const FileSystem& fs, float screenHeight)
         }
         else if (!readTable("symbol_coords", 256, false))
         {
-            // [char widths]: a 16 by 16 grid of cells the font's height.
+            // [font_size] with a width: a grid of equal cells, cpl to a line (CGameFont::Initialize's
+            // last case; Call of Pripyat's HUD fonts).
+            const std::string* cellWidth = table.ReadString("font_size", "width");
             const Ini::Section* s = table.FindSection("char widths");
-            if (!s)
+            if (!s && cellWidth)
+            {
+                const float w = static_cast<float>(std::atof(cellWidth->c_str()));
+                const std::string* h = table.ReadString("font_size", "height");
+                const std::string* cpl = table.ReadString("font_size", "cpl");
+                const unsigned perLine = cpl ? static_cast<unsigned>(std::strtoul(cpl->c_str(), nullptr, 10)) : 16u;
+                font->height = h ? static_cast<float>(std::atof(h->c_str())) : w;
+                if (const std::string* interval = table.ReadString("font_size", "interval"))
+                    font->interval = static_cast<float>(std::atof(interval->c_str()));
+                font->glyphs.assign(256, Font::Glyph());
+                for (unsigned code = 0; code < 256 && perLine > 0; ++code)
+                {
+                    Font::Glyph& g = font->glyphs[code];
+                    g.x = static_cast<float>(code % perLine) * w;
+                    g.y = static_cast<float>(code / perLine) * font->height;
+                    g.width = w;
+                }
+            }
+            else if (!s)
             {
                 warnings.push_back("font " + std::string(e.xmlName) + ": " + chosen + ".ini has no character table");
                 continue;
             }
-            if (const std::string* h = table.ReadString("char widths", "height"))
-                font->height = static_cast<float>(std::atof(h->c_str()));
-            font->glyphs.assign(256, Font::Glyph());
-            for (unsigned code = 0; code < 256; ++code)
+            else
             {
-                Font::Glyph& g = font->glyphs[code];
-                g.x = static_cast<float>(code % 16) * font->height;
-                g.y = static_cast<float>(code / 16) * font->height;
-                if (const std::string* w = table.ReadString("char widths", std::to_string(code)))
-                    g.width = static_cast<float>(std::atof(w->c_str()));
+                // [char widths]: a 16 by 16 grid of cells the font's height.
+                if (const std::string* h = table.ReadString("char widths", "height"))
+                    font->height = static_cast<float>(std::atof(h->c_str()));
+                font->glyphs.assign(256, Font::Glyph());
+                for (unsigned code = 0; code < 256; ++code)
+                {
+                    Font::Glyph& g = font->glyphs[code];
+                    g.x = static_cast<float>(code % 16) * font->height;
+                    g.y = static_cast<float>(code / 16) * font->height;
+                    if (const std::string* w = table.ReadString("char widths", std::to_string(code)))
+                        g.width = static_cast<float>(std::atof(w->c_str()));
+                }
             }
         }
         if (const std::string* size = fontsLtx.ReadString(e.section, "size"))

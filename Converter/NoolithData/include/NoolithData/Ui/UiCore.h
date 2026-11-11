@@ -119,6 +119,7 @@ public:
     std::string texture;  // "ui\ui_font_graff_22_1024"
     float height = 0.0f;  // texels
     float scale = 1.0f;   // glyph texels to UI units (see FontManager)
+    float interval = 1.0f; // CGameFont::vInterval.x: the step to the next glyph, as a share of its width
     bool multibyte = false;
     std::vector<Glyph> glyphs; // 256 (by Windows-1251 code) or 65536
 

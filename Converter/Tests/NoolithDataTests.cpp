@@ -683,7 +683,10 @@ void TestUi()
     fs::create_directories(root / "textures" / "ui");
     auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
     write(root / "configs" / "localization.ltx", "[string_table]\nlanguage = eng\nfont_prefix =\n");
-    write(root / "configs" / "fonts.ltx", "[ui_font_graffiti22_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n[ui_font_letterica18_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n");
+    write(root / "configs" / "fonts.ltx", "[ui_font_graffiti22_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n[ui_font_letterica18_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n"
+        "[stat_font]\nshader = hud\\font\ntexture = ui\\ui_font_grid\n");
+    // A grid font as Call of Pripyat's HUD fonts are: 8 by 8 cells, 16 to a line, three quarters of a cell apart.
+    write(root / "textures" / "ui" / "ui_font_grid.ini", "[font_size]\nheight = 8\nwidth = 8\ncpl = 16\ninterval = 0.75\n");
     // A 16-pixel font: every glyph 8 wide, in a row.
     std::string ini = "[symbol_coords]\nheight = 16\n";
     for (int c = 32; c < 128; ++c)
@@ -726,6 +729,11 @@ void TestUi()
     Check(ctx.textures.Count() == 4 && ctx.textures.Find("ui_slider")->rect.x2 == 110.0f, "ui: texture descriptions read");
     const Font* font = ctx.fonts.Get("graffiti22");
     Check(font && font->height == 16.0f && font->Width("ab") == 16.0f, "ui: font table read, widths add up");
+    const Font* grid = ctx.fonts.Get("small");
+    const Font::Glyph* gridA = grid ? grid->GetGlyph('A') : nullptr; // 65: row 4, column 1
+    Check(grid && grid->height == 8.0f && gridA && gridA->x == 8.0f && gridA->y == 32.0f && gridA->width == 8.0f,
+        "ui: grid font ([font_size]) cells");
+    Check(grid && grid->Width("ab") == 12.0f * grid->scale, "ui: grid font steps by its interval");
     Check(ctx.strings.Translate("ui_mm_newgame") == "New game" && ctx.strings.Translate("nope") == "nope", "ui: string table");
     Color red;
     Check(ctx.colors.Find("ui_red", red) && red == 0xFFFF0000, "ui: colour names");
