@@ -177,6 +177,13 @@ FString UNoolithAssetSubsystem::GetGameDataDir() const
 FString UNoolithAssetSubsystem::NormalizeTexturePath(const FString& GamePath)
 {
 	FString Path = GamePath.ToLower();
+	// A shader's textures are a list, one per stage (CResourceManager::Create, _ParseList):
+	// "pfx\pfx_anomaly_1,pfx\pfx_dist4". The first is the one drawn.
+	int32 Comma = INDEX_NONE;
+	if (Path.FindChar(TEXT(','), Comma))
+	{
+		Path.LeftInline(Comma);
+	}
 	Path.ReplaceInline(TEXT("\\"), TEXT("/"));
 	Path.TrimStartAndEndInline();
 	while (Path.StartsWith(TEXT("/")))
