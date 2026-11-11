@@ -42,7 +42,18 @@ public:
     static void net_Relcase_static(BinderObject* self, GameObject* object) { self->BinderObject::net_Relcase(object); }
 };
 
-GameObject::~GameObject() { ClearBinder(); }
+GameObject::~GameObject()
+{
+    ClearBinder();
+    StopSounds(); // what it says goes with it
+}
+
+void GameObject::StopSounds()
+{
+    for (const PlayingSound& sound : playingSounds)
+        GetEngine().GetHost().StopSound(sound.handle, false);
+    playingSounds.clear();
+}
 
 bool GameObject::alive() const
 {

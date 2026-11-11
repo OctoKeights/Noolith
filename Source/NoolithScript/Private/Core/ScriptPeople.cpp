@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -235,10 +236,74 @@ uint32_t AddSound(GameObject* self, const char* prefix, uint32_t maxCount, int t
     return AddSoundBone(self, prefix, maxCount, type, priority, mask, internalType, "bip01_head");
 }
 void RemoveSound(GameObject* self, uint32_t internalType) { self->sounds.erase(internalType); }
-void SetSoundMask(GameObject* self, uint32_t mask) { self->soundMask = mask; }
-// active_sound_count: none of them play yet.
-int ActiveSoundCount(const GameObject*) { return 0; }
-int ActiveSoundCountOnly(const GameObject*, bool) { return 0; }
+// set_sound_mask: -1 silences everything it says (the scripts' reset of a sound theme).
+void SetSoundMask(GameObject* self, uint32_t mask)
+{
+    self->soundMask = mask;
+    if (mask == 0xFFFFFFFFu)
+        self->StopSounds();
+}
+
+// play_sound (CSoundPlayer::play): a sound of the collection added under the internal type (that
+// id of it, else one at random), said after a start delay between the two times (ms); it counts as
+// active until its length and a stop delay have gone by. The sound is said where the head is
+// (X-Ray plays it on bip01_head) and stays there.
+void PlaySoundFull(GameObject* self, uint32_t internalType, uint32_t maxStart, uint32_t minStart, uint32_t maxStop, uint32_t minStop, int id)
+{
+    auto it = self->sounds.find(internalType);
+    if (it == self->sounds.end() || !it->second || it->second->empty())
+        return;
+    const std::vector<std::string>& files = *it->second;
+    static std::mt19937 random(0x50D);
+    auto Between = [](uint32_t low, uint32_t high) {
+        return high > low ? low + static_cast<uint32_t>(random() % (high - low)) : high;
+    };
+    const size_t index = id >= 0 && static_cast<size_t>(id) < files.size() ? static_cast<size_t>(id) : random() % files.size();
+    Host& host = self->GetEngine().GetHost();
+    const uint32_t now = host.TimeGlobal();
+    const uint32_t start = Between(minStart, maxStart);
+    SoundPlay play;
+    play.name = files[index];
+    play.positioned = true;
+    const Fvector at = self->position();
+    play.position[0] = at.x;
+    play.position[1] = at.y + 1.7f; // about where the head is
+    play.position[2] = at.z;
+    play.delay = static_cast<float>(start) / 1000.0f;
+    GameObject::PlayingSound sound;
+    sound.handle = host.StartSound(play);
+    if (sound.handle == 0)
+        return;
+    sound.startTime = now + start;
+    sound.stopTime = sound.startTime + host.SoundLength(play.name) + Between(minStop, maxStop);
+    self->playingSounds.push_back(sound);
+}
+void PlaySound1(GameObject* self, uint32_t type) { PlaySoundFull(self, type, 0, 0, 0, 0, -1); }
+void PlaySound2(GameObject* self, uint32_t type, uint32_t maxStart) { PlaySoundFull(self, type, maxStart, 0, 0, 0, -1); }
+void PlaySound3(GameObject* self, uint32_t type, uint32_t maxStart, uint32_t minStart) { PlaySoundFull(self, type, maxStart, minStart, 0, 0, -1); }
+void PlaySound4(GameObject* self, uint32_t type, uint32_t maxStart, uint32_t minStart, uint32_t maxStop)
+{
+    PlaySoundFull(self, type, maxStart, minStart, maxStop, 0, -1);
+}
+void PlaySound5(GameObject* self, uint32_t type, uint32_t maxStart, uint32_t minStart, uint32_t maxStop, uint32_t minStop)
+{
+    PlaySoundFull(self, type, maxStart, minStart, maxStop, minStop, -1);
+}
+
+// active_sound_count([only_playing]): the sounds it says that aren't over yet; only_playing leaves
+// out those still waiting for their start.
+int ActiveSoundCountOnly(GameObject* self, bool onlyPlaying)
+{
+    const uint32_t now = self->GetEngine().GetHost().TimeGlobal();
+    auto& sounds = self->playingSounds;
+    sounds.erase(std::remove_if(sounds.begin(), sounds.end(), [now](const GameObject::PlayingSound& s) { return now >= s.stopTime; }), sounds.end());
+    int count = 0;
+    for (const GameObject::PlayingSound& s : sounds)
+        if (!onlyPlaying || now >= s.startTime)
+            ++count;
+    return count;
+}
+int ActiveSoundCount(GameObject* self) { return ActiveSoundCountOnly(self, false); }
 bool GetDeathSoundEnabled(const GameObject* self) { return self->deathSoundEnabled; }
 void SetDeathSoundEnabled(GameObject* self, bool value) { self->deathSoundEnabled = value; }
 
@@ -748,6 +813,12 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("set_sound_mask", &SetSoundMask)
         .def("active_sound_count", &ActiveSoundCount)
         .def("active_sound_count", &ActiveSoundCountOnly)
+        .def("play_sound", &PlaySound1)
+        .def("play_sound", &PlaySound2)
+        .def("play_sound", &PlaySound3)
+        .def("play_sound", &PlaySound4)
+        .def("play_sound", &PlaySound5)
+        .def("play_sound", &PlaySoundFull)
         .def("death_sound_enabled", &GetDeathSoundEnabled)
         .def("death_sound_enabled", &SetDeathSoundEnabled)
         .def("out_restrictions", &OutRestrictions)

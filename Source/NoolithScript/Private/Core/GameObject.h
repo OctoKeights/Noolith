@@ -117,6 +117,16 @@ public:
     std::string soundPrefix;
     std::map<uint32_t, std::shared_ptr<const std::vector<std::string>>> sounds;
     uint32_t soundMask = 0;
+    // The sounds it says (CSoundPlayer::m_playing_sounds): the host's handle and when it counts as
+    // over (time_global ms: its start, its length and the stop delay).
+    struct PlayingSound
+    {
+        uint32_t handle = 0;
+        uint32_t stopTime = 0;
+        uint32_t startTime = 0;
+    };
+    std::vector<PlayingSound> playingSounds;
+    void StopSounds();
     bool deathSoundEnabled = true;
 
 private:
