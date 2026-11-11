@@ -183,7 +183,9 @@ FString UNoolithAssetSubsystem::NormalizeTexturePath(const FString& GamePath)
 	{
 		Path.RightChopInline(1);
 	}
-	if (Path.EndsWith(TEXT(".dds")) || Path.EndsWith(TEXT(".ntex")))
+	// fix_texture_name: X-Ray drops these extensions (particles name some textures ".bmp").
+	if (Path.EndsWith(TEXT(".dds")) || Path.EndsWith(TEXT(".tga")) || Path.EndsWith(TEXT(".bmp")) || Path.EndsWith(TEXT(".ogm")) ||
+		Path.EndsWith(TEXT(".ntex")))
 	{
 		Path = FPaths::GetBaseFilename(Path, false);
 	}
@@ -199,8 +201,9 @@ FString UNoolithAssetSubsystem::NormalizeTexturePath(const FString& GamePath)
 UTexture* UNoolithAssetSubsystem::LoadTexture(const FString& GamePath)
 {
 	FString Error;
+	const bool bReported = MissingTextures.Contains(NormalizeTexturePath(GamePath));
 	UTexture* Texture = TryLoadTexture(GamePath, Error);
-	if (!Texture)
+	if (!Texture && !bReported)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("Texture %s: %s"), *GamePath, *Error);
 	}
@@ -252,7 +255,20 @@ UTexture* UNoolithAssetSubsystem::TryLoadTexture(const FString& GamePath, FStrin
 		}
 	}
 
+	if (MissingTextures.Contains(Key))
+	{
+		OutError = TEXT("not in the converted data");
+		return nullptr;
+	}
 	const FString File = FPaths::Combine(GetGameDataDir(), Key + TEXT(".ntex"));
+	if (!IFileManager::Get().FileExists(*File))
+	{
+		// A lookup that may well miss (a terrain mask tried in the level first) mustn't make the
+		// file system warn; the caller reports it if it matters, once.
+		MissingTextures.Add(Key);
+		OutError = TEXT("cannot read ") + File;
+		return nullptr;
+	}
 	UTexture* Texture = FNoolithTextureLoader::LoadFromFile(File, OutError, this);
 	if (Texture)
 	{
@@ -670,6 +686,7 @@ UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FStri
 void UNoolithAssetSubsystem::ClearCache()
 {
 	TextureCache.Empty();
+	MissingTextures.Empty();
 	MeshCache.Empty();
 	MaterialCache.Empty();
 	GroundMaterials.Empty();

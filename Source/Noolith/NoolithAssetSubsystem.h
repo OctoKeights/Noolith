@@ -129,6 +129,8 @@ private:
 
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UTexture>> TextureCache;
+	// Textures looked for and not found (their keys), so they are neither looked for nor reported again.
+	TSet<FString> MissingTextures;
 
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UStaticMesh>> MeshCache;
