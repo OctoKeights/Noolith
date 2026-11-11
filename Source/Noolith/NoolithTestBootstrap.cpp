@@ -115,12 +115,25 @@ void ANoolithTestBootstrap::WaitForLevel()
 
 void ANoolithTestBootstrap::FinishScene()
 {
-	for (const FString& Model : Models)
+	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
+	const FString MeshDir = Assets ? Assets->GetGameDataDir() / TEXT("meshes") : FString();
+	for (FString Model : Models)
 	{
-		if (!Model.IsEmpty())
+		if (Model.IsEmpty())
 		{
-			Run(TEXT("noolith.SpawnModel ") + Model);
+			continue;
 		}
+		// Shadow of Chernobyl keeps its weapons outside dynamics ("weapons\lr300\wpn_lr300").
+		if (!MeshDir.IsEmpty() && !IFileManager::Get().FileExists(*(MeshDir / Model + TEXT(".nmesh"))))
+		{
+			const FString Name = FPaths::GetCleanFilename(Model);
+			const FString Shadow = TEXT("weapons/") + Name.Replace(TEXT("wpn_"), TEXT("")) / Name;
+			if (IFileManager::Get().FileExists(*(MeshDir / Shadow + TEXT(".nmesh"))))
+			{
+				Model = Shadow;
+			}
+		}
+		Run(TEXT("noolith.SpawnModel ") + Model);
 	}
 	for (const FString& Command : ExtraCommands)
 	{
