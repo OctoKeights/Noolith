@@ -235,7 +235,8 @@ UTexture* UNoolithAssetSubsystem::TryLoadTexture(const FString& GamePath, FStrin
 	if (CVarNoolithImportedTextures.GetValueOnGameThread() != 0)
 	{
 		FString Game;
-		if (IConsoleVariable* GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game")))
+		static IConsoleVariable* const GameVar = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
+		if (GameVar)
 		{
 			Game = GameVar->GetString();
 		}

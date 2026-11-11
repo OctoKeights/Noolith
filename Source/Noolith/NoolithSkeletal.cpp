@@ -1228,7 +1228,9 @@ bool ANoolithAnimatedModel::Setup(const FString& Model, const FString& Motion)
 		}
 		else if (!Instance->Play(Motion))
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s has no motion %s"), *Model, *Motion);
+			// X-Ray plays nothing then (ID_Cycle_Safe), and the game's own data asks for some (the burning
+			// fuzz's spawns name an idle its models lack): one line per object, so Verbose.
+			UE_LOG(LogNoolith, Verbose, TEXT("Noolith: %s has no motion %s"), *Model, *Motion);
 			PlayIdle();
 		}
 	}

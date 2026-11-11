@@ -97,7 +97,7 @@ namespace
 
 	FString GameName()
 	{
-		IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
+		static IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
 		return Var ? Var->GetString() : FString();
 	}
 

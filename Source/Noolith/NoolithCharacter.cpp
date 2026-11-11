@@ -93,7 +93,7 @@ namespace
 	/** Same scale as the level's lamps (noolith.LampIntensity: Unreal intensity of game colour 1). */
 	float LampIntensityScale()
 	{
-		const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LampIntensity"));
+		static const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LampIntensity"));
 		return Var ? Var->GetFloat() : 5.0f;
 	}
 

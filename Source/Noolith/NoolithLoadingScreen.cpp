@@ -77,7 +77,7 @@ namespace
 
 	FString LoadingScreenGame()
 	{
-		const IConsoleVariable* Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
+		static const IConsoleVariable* const Var = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.Game"));
 		return Var ? Var->GetString().ToLower() : FString();
 	}
 

@@ -707,8 +707,8 @@ void ANoolithPhysicObject::AddLamp(const FNoolithHangingLampState& Lamp)
 	{
 		return;
 	}
-	const IConsoleVariable* Intensity = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LampIntensity"));
-	const IConsoleVariable* Shadows = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LampShadows"));
+	static const IConsoleVariable* Intensity = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LampIntensity"));
+	static const IConsoleVariable* Shadows = IConsoleManager::Get().FindConsoleVariable(TEXT("noolith.LampShadows"));
 	const float IntensityScale = Intensity ? Intensity->GetFloat() : 5.0f;
 	const bool bShadows = !Shadows || Shadows->GetInt() != 0;
 

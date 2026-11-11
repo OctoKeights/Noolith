@@ -12,6 +12,7 @@
 #include "Components/AudioComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/FileHelper.h"
@@ -273,7 +274,8 @@ void UNoolithSoundSubsystem::LoadLevelSounds(const FString& LevelDir)
 	LoadEnvironments();
 	EnvironmentGeometry.reset();
 	TArray<uint8> EnvBytes;
-	if (Environments && FFileHelper::LoadFileToArray(EnvBytes, *FPaths::Combine(LevelDir, TEXT("level.snd_env"))))
+	const FString EnvFile = FPaths::Combine(LevelDir, TEXT("level.snd_env"));
+	if (Environments && IFileManager::Get().FileExists(*EnvFile) && FFileHelper::LoadFileToArray(EnvBytes, *EnvFile))
 	{
 		try
 		{
