@@ -187,12 +187,40 @@ int HasMember(lua_State* L)
     lua_pushboolean(L, has);
     return 1;
 }
+
+// __noolith_add_constant(class, name, value): a ported C++ class gets one of the game's constants
+// (game_object.enemy) it doesn't have yet, where luabind finds a class's statics.
+int AddConstant(lua_State* L)
+{
+    if (luabind::detail::is_class_rep(L, 1) && lua_isstring(L, 2))
+    {
+        auto* crep = static_cast<luabind::detail::class_rep*>(lua_touserdata(L, 1));
+        if (crep->static_constants().find(lua_tostring(L, 2)) == crep->static_constants().end())
+        {
+            crep->get_default_table(L);
+            lua_pushvalue(L, 2);
+            lua_rawget(L, -2);
+            const bool known = !lua_isnil(L, -1);
+            lua_pop(L, 1);
+            if (!known)
+            {
+                lua_pushvalue(L, 2);
+                lua_pushvalue(L, 3);
+                lua_rawset(L, -3);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    return 0;
+}
 } // namespace
 
 void Engine::RegisterCatalogue()
 {
     lua_pushcfunction(L, &HasMember);
     lua_setfield(L, LUA_GLOBALSINDEX, "__noolith_has_member");
+    lua_pushcfunction(L, &AddConstant);
+    lua_setfield(L, LUA_GLOBALSINDEX, "__noolith_add_constant");
     std::string text;
     if (!host.ReadFile(scriptsDir + "/lua_help.script", text))
     {
@@ -229,8 +257,11 @@ void Engine::RegisterCatalogue()
             return;
         if (GlobalDefined(L, c.name))
         {
-            // A ported class: the methods it doesn't have yet become placeholders.
+            // A ported class: the methods it doesn't have yet become placeholders, and it gets the
+            // game's constants it doesn't have.
             lua << "do local c = " << c.name << "\n";
+            for (const auto& [name, value] : c.constants)
+                lua << "  __noolith_add_constant(c, " << Quote(name) << ", " << value << ")\n";
             std::set<std::string> methods(c.methods.begin(), c.methods.end());
             for (const std::string& m : methods)
                 lua << "  if not __noolith_has_member(c, " << Quote(m) << ") then c[" << Quote(m) << "] = function(self, ...) missing("
