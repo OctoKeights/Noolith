@@ -88,6 +88,7 @@ Console::Console()
     RegisterToken("snd_device", Tokens({"OpenAL Soft"}), 0);
     RegisterBool("snd_efx", true);
     RegisterBool("g_dynamic_music", false);
+    RegisterFloat("snd_volume_dyn_music", 1.0f, 0.0f, 1.0f); // Clear Sky Enhanced Edition's dynamic music volume (xrs_dyn_music)
     // Gameplay (xrGame/console_commands.cpp)
     RegisterToken("g_game_difficulty", Tokens({"gd_novice", "gd_stalker", "gd_veteran", "gd_master"}), 1);
     RegisterBool("hud_crosshair", true);
