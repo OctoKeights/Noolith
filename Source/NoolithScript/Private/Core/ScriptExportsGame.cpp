@@ -7,6 +7,7 @@
 #include "LuaInclude.h"
 #include "ScriptCore.h"
 
+#include "NoolithData/Ini.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Ui/UiCore.h"
@@ -16,7 +17,10 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <cstring>
 #include <map>
+#include <memory>
+#include <set>
 
 namespace noolith::script
 {
@@ -419,6 +423,125 @@ xrTime GameTime(lua_State* L)
     Engine* engine = Engine::Get(L);
     return xrTime(engine ? engine->GetHost().GameTime() : 0);
 }
+
+// Clear Sky Enhanced Edition's xr_sound_impl: its engine took over xr_sound.script's work (the
+// themes of script_sound.ltx, who says what, the looped sounds), and its scripts call it. People's
+// sounds aren't played yet, so a sound asked for ends at the person's next update (the scripts
+// waiting on sound_end and theme_end go on), nothing counts as playing, the looped sounds do
+// nothing, and the saves hold nothing of it.
+struct XrSoundImpl
+{
+    std::set<uint16_t> asked; // people asked to say something since their last update
+    std::unique_ptr<Ini> themes;
+    bool themesRead = false;
+};
+
+XrSoundImpl* SoundImplOf(lua_State* L)
+{
+    Engine* e = Engine::Get(L);
+    if (!e)
+        return nullptr;
+    std::shared_ptr<void>& kept = e->Singleton("xr_sound_impl");
+    if (!kept)
+        kept = std::make_shared<XrSoundImpl>();
+    return static_cast<XrSoundImpl*>(kept.get());
+}
+
+// set_sound_play_impl(npc, npc_id, actor, sound, faction, point): the sound object it plays (none yet).
+int SoundImplPlay(lua_State* L)
+{
+    const char* sound = lua_tostring(L, 4);
+    if (XrSoundImpl* impl = SoundImplOf(L); impl && lua_isnumber(L, 2) && sound && std::strcmp(sound, "nil") != 0)
+        impl->asked.insert(static_cast<uint16_t>(lua_tointeger(L, 2)));
+    lua_pushnil(L);
+    return 1;
+}
+
+// update_impl(npc, npc_id): -1 nothing to tell, 0 the theme ended (and its sound), 1 a sound ended.
+int SoundImplUpdate(lua_State* L)
+{
+    XrSoundImpl* impl = SoundImplOf(L);
+    const bool ended = impl && lua_isnumber(L, 2) && impl->asked.erase(static_cast<uint16_t>(lua_tointeger(L, 2))) > 0;
+    lua_pushinteger(L, ended ? 0 : -1);
+    return 1;
+}
+
+// destroy_npc_sound_impl(npc_id): the person is gone.
+int SoundImplForget(lua_State* L)
+{
+    if (XrSoundImpl* impl = SoundImplOf(L); impl && lua_isnumber(L, 1))
+        impl->asked.erase(static_cast<uint16_t>(lua_tointeger(L, 1)));
+    return 0;
+}
+
+// start_game_callback_impl: a new game.
+int SoundImplStart(lua_State* L)
+{
+    if (XrSoundImpl* impl = SoundImplOf(L))
+        impl->asked.clear();
+    return 0;
+}
+
+// theme_exists(name): a theme of script_sound.ltx (its sections).
+int SoundImplThemeExists(lua_State* L)
+{
+    XrSoundImpl* impl = SoundImplOf(L);
+    const char* name = lua_tostring(L, 1);
+    if (impl && !impl->themesRead)
+    {
+        impl->themesRead = true;
+        if (Engine* e = Engine::Get(L))
+            impl->themes = e->OpenConfig("misc\\script_sound.ltx");
+    }
+    lua_pushboolean(L, impl && impl->themes && name && impl->themes->SectionExist(name));
+    return 1;
+}
+
+// sound_exists(npc or npc_id): whether it is saying something.
+int SoundImplNotPlaying(lua_State* L)
+{
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
+int SoundImplNothing(lua_State*) { return 0; }
+
+void ExportXrSoundImpl(lua_State* L)
+{
+    struct Function
+    {
+        const char* name;
+        lua_CFunction function;
+    };
+    static const Function kFunctions[] = {
+        {"set_sound_play_impl", &SoundImplPlay},
+        {"update_impl", &SoundImplUpdate},
+        {"destroy_npc_sound_impl", &SoundImplForget},
+        {"start_game_callback_impl", &SoundImplStart},
+        {"theme_exists", &SoundImplThemeExists},
+        {"sound_exists", &SoundImplNotPlaying},
+        {"init_npc_sound_impl", &SoundImplNothing},
+        {"load_sound_impl", &SoundImplNothing},
+        {"stop_sounds_by_id_impl", &SoundImplNothing},
+        {"reset_sound", &SoundImplNothing},
+        {"reset_theme", &SoundImplNothing},
+        {"play_sound_looped_impl", &SoundImplNothing},
+        {"stop_sound_looped_impl", &SoundImplNothing},
+        {"set_volume_sound_looped_impl", &SoundImplNothing},
+        {"play_all_sound_looped_impl", &SoundImplNothing},
+        {"actor_save_impl", &SoundImplNothing},
+        {"actor_load_impl", &SoundImplNothing},
+        {"save_npc_impl", &SoundImplNothing},
+        {"load_npc_impl", &SoundImplNothing},
+    };
+    lua_newtable(L);
+    for (const Function& f : kFunctions)
+    {
+        lua_pushcfunction(L, f.function);
+        lua_setfield(L, -2, f.name);
+    }
+    lua_setglobal(L, "xr_sound_impl");
+}
 } // namespace
 
 uint64_t XrayGenerateTime(uint32_t y, uint32_t mo, uint32_t d, uint32_t h, uint32_t mi, uint32_t s, uint32_t ms)
@@ -436,6 +559,7 @@ void ExportGame(Engine& engine)
     using namespace luabind;
     using namespace luabind::policy;
     lua_State* L = engine.State();
+    ExportXrSoundImpl(L);
     // Shadow of Chernobyl's actor_stats (CActorStatisticMgr; add_human_to_top_list for the ranking).
     module(L, "actor_stats")
     [
