@@ -81,6 +81,9 @@ public:
 	UAudioComponent* Play(const FString& GamePath, const FVector* Location, float Volume = 1.0f, float Pitch = 1.0f,
 		bool bLoop = false, bool bAmbient = false, bool bUi = false);
 
+	/** A playing 3D sound's distance range (metres): full volume within MinDistance, silent past MaxDistance. */
+	void SetDistances(UAudioComponent* Component, float MinDistance, float MaxDistance);
+
 	/** The level's static sounds: from <LevelDir>/level.snd_static. */
 	void LoadLevelSounds(const FString& LevelDir);
 	void ClearLevelSounds();

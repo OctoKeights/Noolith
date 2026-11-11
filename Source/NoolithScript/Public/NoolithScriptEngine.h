@@ -103,6 +103,46 @@ struct FNoolithScriptView
 	FIntPoint ViewportSize = FIntPoint(1920, 1080);
 };
 
+/** A world sound the scripts play (sound_object), in Unreal terms. */
+struct FNoolithScriptSound
+{
+	FString Name;          // "anomaly\\teleport_incoming" (a game sound path, no extension)
+	TArray<FString> Tails; // played one after another once it ends (attach_tail)
+	bool bPositioned = false; // at Position, else 2D
+	FVector Position = FVector::ZeroVector; // Unreal space
+	bool bLooped = false;
+	float Delay = 0.0f;    // seconds
+	float Volume = 1.0f;   // times the file's own
+	float Frequency = 1.0f;
+	float MinDistance = 0.0f; // metres; 0: the file's own
+	float MaxDistance = 0.0f;
+};
+
+/**
+ * The scripts' world sounds and particle effects (sound_object, particles_object), which the game
+ * plays: FNoolithScriptEngine::Effects. Handles are the game's own, 0 for none.
+ */
+class INoolithScriptEffects
+{
+public:
+	virtual ~INoolithScriptEffects() = default;
+	virtual uint32 StartSound(const FNoolithScriptSound& Sound) = 0;
+	/** A playing sound's new position, volume, frequency and distances. */
+	virtual void UpdateSound(uint32 Handle, const FNoolithScriptSound& Sound) = 0;
+	virtual void StopSound(uint32 Handle, bool bDeferred) = 0;
+	/** Playing, or waiting for its delay. */
+	virtual bool IsSoundPlaying(uint32 Handle) = 0;
+	virtual uint32 GetSoundLengthMs(const FString& Name) = 0;
+	virtual uint32 StartParticles(const FString& Name, const FVector& Position) = 0;
+	virtual void MoveParticles(uint32 Handle, const FVector& Position) = 0;
+	/** Deferred: the particles already out live on. */
+	virtual void StopParticles(uint32 Handle, bool bDeferred) = 0;
+	/** Gone at once (the script object went). */
+	virtual void RemoveParticles(uint32 Handle) = 0;
+	virtual bool AreParticlesPlaying(uint32 Handle) = 0;
+	virtual bool AreParticlesLooped(const FString& Name) = 0;
+};
+
 /**
  * A person or monster of the A-Life simulation coming onto the level around the player (switched
  * online) or leaving it (offline, or released): FNoolithScriptEngine::TakeALifeSwitches.
@@ -357,9 +397,12 @@ public:
 	TFunction<void(bool bEnabled)> InputHandler;
 	/** level.add_pp_effector(file, id, loop) / remove_pp_effector(id): a post-process effector; File empty when removed. */
 	TFunction<void(int32 Id, const FString& File, bool bLoop)> PostEffectHandler;
+	/** sound_object and particles_object: what plays them (the game sets it with the level). */
+	TSharedPtr<INoolithScriptEffects> Effects;
 
 	/** Unreal space (cm) <-> X-Ray space (metres: x right, y up, z forward). */
 	static void ToXray(const FVector& V, float Out[3], float Scale = 0.01f);
+	static FVector FromXray(const float In[3], float Scale = 100.0f);
 
 private:
 	friend class FNoolithScriptHost;

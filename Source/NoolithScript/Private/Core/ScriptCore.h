@@ -111,6 +111,21 @@ enum class LogLevel
     Error
 };
 
+// A world sound the scripts play (sound_object, X-Ray's CScriptSound and its ref_sound).
+struct SoundPlay
+{
+    std::string name;               // "anomaly\\teleport_incoming" (under sounds\, no extension)
+    std::vector<std::string> tails; // attach_tail: sounds played one after another once it ends
+    bool positioned = false;        // at position, else 2D (sm_2D; a stereo file is always 2D)
+    float position[3] = {0.0f, 0.0f, 0.0f}; // X-Ray space
+    bool looped = false;            // sm_Looped
+    float delay = 0.0f;             // seconds before it starts
+    float volume = 1.0f;            // times the file's own
+    float frequency = 1.0f;
+    float minDistance = 0.0f;       // metres; 0: the file's own
+    float maxDistance = 0.0f;
+};
+
 // What the script engine needs from the program running it.
 struct Host
 {
@@ -187,6 +202,68 @@ struct Host
         (void)id;
         (void)file;
         (void)loop;
+    }
+
+    // The scripts' sounds (sound_object): the host plays one and answers for it by its handle
+    // (0: none, such as a sound that isn't there). UpdateSound changes a playing sound's position,
+    // volume, frequency and distances; a deferred stop lets it end softly.
+    virtual uint32_t StartSound(const SoundPlay& play)
+    {
+        (void)play;
+        return 0;
+    }
+    virtual void UpdateSound(uint32_t handle, const SoundPlay& now)
+    {
+        (void)handle;
+        (void)now;
+    }
+    virtual void StopSound(uint32_t handle, bool deferred)
+    {
+        (void)handle;
+        (void)deferred;
+    }
+    // Still playing, or waiting for its delay.
+    virtual bool SoundPlaying(uint32_t handle)
+    {
+        (void)handle;
+        return false;
+    }
+    // A sound's length in milliseconds, 0 if it isn't there.
+    virtual uint32_t SoundLength(const std::string& name)
+    {
+        (void)name;
+        return 0;
+    }
+
+    // The scripts' particle effects (particles_object): played at a place (X-Ray space), moved,
+    // stopped (deferred: the particles already out live on), removed when the script object goes.
+    virtual uint32_t StartParticles(const std::string& name, const float position[3])
+    {
+        (void)name;
+        (void)position;
+        return 0;
+    }
+    virtual void MoveParticles(uint32_t handle, const float position[3])
+    {
+        (void)handle;
+        (void)position;
+    }
+    virtual void StopParticles(uint32_t handle, bool deferred)
+    {
+        (void)handle;
+        (void)deferred;
+    }
+    virtual void RemoveParticles(uint32_t handle) { (void)handle; }
+    virtual bool ParticlesPlaying(uint32_t handle)
+    {
+        (void)handle;
+        return false;
+    }
+    // An effect or group with no time limit, which plays until it's stopped.
+    virtual bool ParticlesLooped(const std::string& name)
+    {
+        (void)name;
+        return false;
     }
 };
 
@@ -438,6 +515,7 @@ void ExportObjects(Engine& engine); // game_object, object_binder, device(), lev
 void ExportUi(Engine& engine);      // CUIWindow and the controls, CScriptXmlInit, CUIScriptWnd, ui_events, main_menu
 void ExportAi(Engine& engine);      // game_graph() with its vertices and levels, gg_*, level.vertex_position/vertex_id/...
 void ExportPlanner(Engine& engine); // world_property, world_state, property_storage, property_evaluator, action_base, action_planner, planner_action
+void ExportEffects(Engine& engine); // sound_object, particles_object
 
 // date_time.cpp's generate_time and split_time: X-Ray's game time for a date, and back.
 uint64_t XrayGenerateTime(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms = 0);

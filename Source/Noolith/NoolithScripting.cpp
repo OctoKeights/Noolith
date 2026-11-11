@@ -17,6 +17,7 @@
 #include "NoolithEnvironment.h"
 #include "NoolithLevelActor.h"
 #include "NoolithPopulation.h"
+#include "NoolithScriptEffects.h"
 #include "NoolithSkeletal.h"
 #include "NoolithSurfaces.h"
 
@@ -262,6 +263,8 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 			UE_LOG(LogNoolith, Log, TEXT("Scripts: post-process effector %d %s%s (not drawn yet)"), Id, *File, bLoop ? TEXT(" looped") : TEXT(""));
 		}
 	};
+	// sound_object and particles_object play on this level.
+	Scripts->Effects = MakeShared<FNoolithScriptEffects>(GetWorld());
 	Scripts->SetLevelName(LevelName);
 
 	FString Error;
@@ -465,6 +468,7 @@ void UNoolithScriptSubsystem::Stop()
 		Scripts->WeatherNameGetter = nullptr;
 		Scripts->InputHandler = nullptr;
 		Scripts->PostEffectHandler = nullptr;
+		Scripts->Effects.Reset();
 	}
 	SetPlayerInput(true);
 	Actor = nullptr;

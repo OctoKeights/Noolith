@@ -197,6 +197,17 @@ USoundAttenuation* UNoolithSoundSubsystem::GetAttenuation(float MinDistance, flo
 	return Attenuation;
 }
 
+void UNoolithSoundSubsystem::SetDistances(UAudioComponent* Component, float MinDistance, float MaxDistance)
+{
+	if (Component && MaxDistance > 0.0f)
+	{
+		if (const USoundAttenuation* Attenuation = GetAttenuation(MinDistance, FMath::Max(MaxDistance, MinDistance)))
+		{
+			Component->AdjustAttenuation(Attenuation->Attenuation);
+		}
+	}
+}
+
 UAudioComponent* UNoolithSoundSubsystem::Play(const FString& GamePath, const FVector* Location, float Volume, float Pitch, bool bLoop, bool bAmbient, bool bUi)
 {
 	UWorld* World = GetWorld();

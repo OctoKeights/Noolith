@@ -163,6 +163,7 @@ Engine::Engine(Host& inHost, const std::string& inDataDir) : host(inHost), dataD
         ExportUi(*this);
         ExportAi(*this);
         ExportPlanner(*this);
+        ExportEffects(*this);
     }
     catch (const std::exception& e)
     {

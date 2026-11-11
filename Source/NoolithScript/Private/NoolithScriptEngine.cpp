@@ -246,6 +246,96 @@ public:
 		}
 	}
 
+	// sound_object and particles_object, through the game's effects.
+	static FNoolithScriptSound ToSound(const noolith::script::SoundPlay& Play)
+	{
+		FNoolithScriptSound Sound;
+		Sound.Name = NoolithScriptEngineDetail::ToF(Play.name);
+		for (const std::string& Tail : Play.tails)
+		{
+			Sound.Tails.Add(NoolithScriptEngineDetail::ToF(Tail));
+		}
+		Sound.bPositioned = Play.positioned;
+		Sound.Position = FNoolithScriptEngine::FromXray(Play.position);
+		Sound.bLooped = Play.looped;
+		Sound.Delay = Play.delay;
+		Sound.Volume = Play.volume;
+		Sound.Frequency = Play.frequency;
+		Sound.MinDistance = Play.minDistance;
+		Sound.MaxDistance = Play.maxDistance;
+		return Sound;
+	}
+
+	virtual uint32_t StartSound(const noolith::script::SoundPlay& Play) override
+	{
+		return Owner.Effects ? Owner.Effects->StartSound(ToSound(Play)) : 0;
+	}
+
+	virtual void UpdateSound(uint32_t Handle, const noolith::script::SoundPlay& Now) override
+	{
+		if (Owner.Effects)
+		{
+			Owner.Effects->UpdateSound(Handle, ToSound(Now));
+		}
+	}
+
+	virtual void StopSound(uint32_t Handle, bool bDeferred) override
+	{
+		if (Owner.Effects)
+		{
+			Owner.Effects->StopSound(Handle, bDeferred);
+		}
+	}
+
+	virtual bool SoundPlaying(uint32_t Handle) override
+	{
+		return Owner.Effects && Owner.Effects->IsSoundPlaying(Handle);
+	}
+
+	virtual uint32_t SoundLength(const std::string& Name) override
+	{
+		return Owner.Effects ? Owner.Effects->GetSoundLengthMs(NoolithScriptEngineDetail::ToF(Name)) : 0;
+	}
+
+	virtual uint32_t StartParticles(const std::string& Name, const float Position[3]) override
+	{
+		return Owner.Effects ? Owner.Effects->StartParticles(NoolithScriptEngineDetail::ToF(Name), FNoolithScriptEngine::FromXray(Position)) : 0;
+	}
+
+	virtual void MoveParticles(uint32_t Handle, const float Position[3]) override
+	{
+		if (Owner.Effects)
+		{
+			Owner.Effects->MoveParticles(Handle, FNoolithScriptEngine::FromXray(Position));
+		}
+	}
+
+	virtual void StopParticles(uint32_t Handle, bool bDeferred) override
+	{
+		if (Owner.Effects)
+		{
+			Owner.Effects->StopParticles(Handle, bDeferred);
+		}
+	}
+
+	virtual void RemoveParticles(uint32_t Handle) override
+	{
+		if (Owner.Effects)
+		{
+			Owner.Effects->RemoveParticles(Handle);
+		}
+	}
+
+	virtual bool ParticlesPlaying(uint32_t Handle) override
+	{
+		return Owner.Effects && Owner.Effects->AreParticlesPlaying(Handle);
+	}
+
+	virtual bool ParticlesLooped(const std::string& Name) override
+	{
+		return Owner.Effects && Owner.Effects->AreParticlesLooped(NoolithScriptEngineDetail::ToF(Name));
+	}
+
 	virtual noolith::script::FrameInfo Frame() override
 	{
 		noolith::script::FrameInfo Info;
@@ -302,6 +392,11 @@ void FNoolithScriptEngine::ToXray(const FVector& V, float Out[3], float Scale)
 	Out[0] = static_cast<float>(V.Y * Scale);
 	Out[1] = static_cast<float>(V.Z * Scale);
 	Out[2] = static_cast<float>(V.X * Scale);
+}
+
+FVector FNoolithScriptEngine::FromXray(const float In[3], float Scale)
+{
+	return FVector(In[2], In[0], In[1]) * Scale;
 }
 
 lua_State* FNoolithScriptEngine::GetState() const { return Engine && Engine->IsValid() ? Engine->State() : nullptr; }
