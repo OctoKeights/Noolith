@@ -311,6 +311,45 @@ int GeneralGoodwill(const GameObject* self, const GameObject* who)
     return alife && who ? alife->GeneralGoodwill(self->id(), who->id()) : 0;
 }
 
+// goodwill, set_goodwill, change_goodwill (CScriptGameObject::GetGoodwill and the rest): this one's
+// personal goodwill toward the other.
+int PersonalGoodwill(const GameObject* self, const GameObject* who)
+{
+    ALifeSimulator* alife = self->GetEngine().ALife();
+    return alife && who ? alife->Goodwill(self->id(), who->id()) : 0;
+}
+void SetPersonalGoodwill(GameObject* self, int goodwill, const GameObject* who)
+{
+    if (ALifeSimulator* alife = self->GetEngine().ALife(); alife && who)
+        alife->SetGoodwill(self->id(), who->id(), goodwill);
+}
+void ChangePersonalGoodwill(GameObject* self, int delta, const GameObject* who)
+{
+    if (ALifeSimulator* alife = self->GetEngine().ALife(); alife && who)
+        alife->SetGoodwill(self->id(), who->id(), alife->Goodwill(self->id(), who->id()) + delta);
+}
+
+// community_goodwill, set_community_goodwill, change_community_goodwill (GetCommunityGoodwill_obj
+// and the rest): the community's goodwill toward this one.
+int ObjectCommunityGoodwill(const GameObject* self, const char* community)
+{
+    ALifeSimulator* alife = self->GetEngine().ALife();
+    return alife && community ? alife->CommunityGoodwill(alife->CommunityTable().Index(community), self->id()) : 0;
+}
+void SetObjectCommunityGoodwill(GameObject* self, const char* community, int goodwill)
+{
+    if (ALifeSimulator* alife = self->GetEngine().ALife(); alife && community)
+        alife->SetCommunityGoodwill(alife->CommunityTable().Index(community), self->id(), goodwill);
+}
+void ChangeObjectCommunityGoodwill(GameObject* self, const char* community, int delta)
+{
+    if (ALifeSimulator* alife = self->GetEngine().ALife(); alife && community)
+    {
+        const int index = alife->CommunityTable().Index(community);
+        alife->SetCommunityGoodwill(index, self->id(), alife->CommunityGoodwill(index, self->id()) + delta);
+    }
+}
+
 bool GetTakeItemsEnabled(const GameObject* self) { return self->takeItemsEnabled; }
 void SetTakeItemsEnabled(GameObject* self, bool value) { self->takeItemsEnabled = value; }
 bool GetCanSelectWeapon(const GameObject* self) { return self->canSelectWeapon; }
@@ -707,6 +746,12 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("remove_restrictions", &RemoveRestrictions)
         .def("remove_all_restrictions", &RemoveAllRestrictions)
         .def("general_goodwill", &GeneralGoodwill)
+        .def("goodwill", &PersonalGoodwill)
+        .def("set_goodwill", &SetPersonalGoodwill)
+        .def("change_goodwill", &ChangePersonalGoodwill)
+        .def("community_goodwill", &ObjectCommunityGoodwill)
+        .def("set_community_goodwill", &SetObjectCommunityGoodwill)
+        .def("change_community_goodwill", &ChangeObjectCommunityGoodwill)
         .def("take_items_enabled", &GetTakeItemsEnabled)
         .def("take_items_enabled", &SetTakeItemsEnabled)
         .def("can_select_weapon", &GetCanSelectWeapon)
