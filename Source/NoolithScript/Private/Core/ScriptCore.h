@@ -5,6 +5,7 @@
 // module wraps it (FNoolithScriptEngine), and the same code runs outside the engine for tests.
 
 #include "NoolithData/Console.h"
+#include "NoolithData/Scheduler.h"
 
 #include <cstdint>
 #include <deque>
@@ -467,6 +468,9 @@ private:
     // The people's and monsters' level objects: the ones that came online or went offline this
     // frame, then the frame of those on the level.
     void UpdateLevelObjects(uint32_t deltaMs);
+    // An online person's or monster's turn in the scheduler: CGameObject::shedule_Update (its binder's
+    // update), then a person's brain (CAI_Stalker::Think: the motivation planner).
+    void ScheduledUpdate(uint16_t id, uint32_t dt);
     void LevelObjectDied(uint16_t id, uint16_t killer);
     bool Call(int args, int results, std::string& error);
     void OpenLibraries();
@@ -499,6 +503,8 @@ private:
     std::shared_ptr<game::AllSpawn> allSpawn;
     std::vector<ALifeSwitch> alifeSwitches;
     std::vector<std::pair<uint16_t, bool>> pendingLevelObjects; // id, online
+    // Engine.Sheduler, for the people and monsters on the level (the actor's frame is its host's).
+    ObjectScheduler levelScheduler;
     std::shared_ptr<ai::AiGraphs> graphs;
     int gameDifficulty = 1; // g_game_difficulty gd_stalker, the game's default
     std::map<uint16_t, std::map<std::string, MapSpot>> mapSpots;

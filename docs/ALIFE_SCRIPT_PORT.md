@@ -30,6 +30,7 @@ they run the simulation board (`sim_board`, `smart_terrain`, squads), every NPC'
 | `Source/NoolithScript` (`Private/Core`, `FNoolithScriptEngine`) | `xrScriptEngine`, the first script exports | X-Ray's script start and a new game run; the actor's script runs every frame (see step 1) |
 | `Source/Noolith/NoolithScripting` | `CLevel`'s side of the scripts | the game started at level load, the actor bound and updated each frame |
 | `Source/NoolithScript/Private/Core/ServerEntities` | `xrServerEntities` | the `CSE_*` classes of the released games' spawn data with their `STATE_Read` (step 2); the Unreal module's `NoolithServerEntities` keeps the physics' own reader |
+| `Converter/NoolithData/Scheduler.h` (`ObjectScheduler`) | `xrEngine` `CSheduler` (`xrSheduler.cpp`, `ISheduled.h`) | the people's and monsters' level objects update through it (their binder's update and planner every 100 to 625 ms by camera distance, within the frame's time); the actor is still updated every frame by its host |
 | `Source/Noolith/NoolithPopulation` | spawn and config reading | `all.spawn` objects, patrol paths, game graph; `system.ltx` with inheritance; character profiles |
 | `Source/Noolith/NoolithPhysics` | `xrPhysics` shells (`CPHShell`, `PHShellBuildJoint.h`) on Unreal's physics | loose objects, doors, hanging lamps |
 | `Source/Noolith/NoolithSkeletal` | `CKinematicsAnimated`, `CBlend` | partitions, blending, FX motions, root motion |

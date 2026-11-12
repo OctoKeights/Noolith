@@ -35,6 +35,7 @@
 #include "NoolithData/LightAnimations.h"
 #include "NoolithData/GameMaterials.h"
 #include "NoolithData/SavedGame.h"
+#include "NoolithData/Scheduler.h"
 #include "NoolithData/Video.h"
 
 #include <chrono>
@@ -1997,6 +1998,90 @@ void TestCharacters()
     Check(!ReadSpawnEntity(packet.data(), 20, entity), "all.spawn: a packet that ends early doesn't read");
 }
 
+void TestScheduler()
+{
+    // CSheduler's intervals: a person or monster (CCustomMonster: t_min 100, t_max 250).
+    ObjectScheduler::Scheduled monster;
+    monster.tMin = 100;
+    monster.tMax = 250;
+    Check(ObjectScheduler::Interval(monster) == 100, "scheduler: a monster at the camera every 100 ms");
+    monster.scale = 0.5f; // 100 m away
+    Check(ObjectScheduler::Interval(monster) == 362, "scheduler: at 100 m every 362 ms");
+    monster.scale = 5.0f; // 1 km away
+    Check(ObjectScheduler::Interval(monster) == 625, "scheduler: far away every (1000 + t_max) / 2 ms");
+    ObjectScheduler::Scheduled actor; // CActor: t_min = t_max = 1
+    actor.tMin = actor.tMax = 1;
+    Check(ObjectScheduler::Interval(actor) == 30, "scheduler: never more often than every 30 ms");
+    ObjectScheduler::Scheduled plain; // ScheduledBase: 20 .. 1000
+    plain.scale = 1.0f;
+    Check(ObjectScheduler::Interval(plain) == 1000, "scheduler: a plain object at 200 m every second");
+
+    // Three monsters at 0, 100 and 200 m, a frame every 16 ms for 2 s.
+    ObjectScheduler scheduler;
+    double fakeClock = 0.0;
+    scheduler.clock = [&fakeClock] { return fakeClock; };
+    std::map<std::uint32_t, std::vector<std::uint32_t>> deltas;
+    const float scales[] = {0.0f, 0.5f, 1.0f};
+    auto query = [&](std::uint32_t id, ObjectScheduler::Scheduled& s) {
+        s.tMin = 100;
+        s.tMax = 250;
+        s.scale = scales[id];
+        return true;
+    };
+    auto update = [&](std::uint32_t id, std::uint32_t dt) { deltas[id].push_back(dt); };
+    for (std::uint32_t id = 0; id < 3; ++id)
+        scheduler.Register(id, 1000);
+    Check(scheduler.Update(1000, query, update) == 0, "scheduler: nothing on the step it registered in");
+    for (std::uint32_t time = 1016; time <= 3000; time += 16)
+        scheduler.Update(time, query, update);
+    Check(deltas[0].size() == 18 && deltas[1].size() == 6 && deltas[2].size() == 4,
+        "scheduler: the nearer, the more often (18, 6 and 4 updates in 2 s)");
+    Check(deltas[0][0] == 16 && deltas[0][1] == 112 && deltas[1][1] == 368 && deltas[2][1] == 640,
+        "scheduler: dt is the time since the object's last update");
+    Check(scheduler.Registered(1) && scheduler.Count() == 3, "scheduler: registered");
+
+    // An object that unregisters another, and one that unregisters itself, in their updates.
+    int calls[3] = {0, 0, 0};
+    auto leaving = [&](std::uint32_t id, std::uint32_t) {
+        ++calls[id];
+        if (id == 0)
+            scheduler.Unregister(0);
+        scheduler.Unregister(2);
+    };
+    for (std::uint32_t time = 4000; time <= 6000; time += 16)
+        scheduler.Update(time, query, leaving);
+    Check(calls[0] == 1 && calls[2] == 0 && calls[1] > 3 && !scheduler.Registered(0) && !scheduler.Registered(2) && scheduler.Count() == 1,
+        "scheduler: unregistering from inside an update");
+    // shedule_Needed false: gone for good.
+    scheduler.Update(7000, [](std::uint32_t, ObjectScheduler::Scheduled&) { return false; }, leaving);
+    Check(scheduler.Count() == 0, "scheduler: an object that needs no update leaves");
+
+    // The frame's time: 30 objects all due, each update taking 4 ms. A step stops after the third
+    // update past its time (10 ms to start with), the rest wait for the next frames, and the
+    // time allowed grows while it falls behind.
+    ObjectScheduler busy;
+    busy.clock = [&fakeClock] { return fakeClock; };
+    for (std::uint32_t id = 0; id < 30; ++id)
+        busy.Register(id, 0);
+    auto near = [](std::uint32_t, ObjectScheduler::Scheduled& s) {
+        s.tMin = 100;
+        s.tMax = 250;
+        return true;
+    };
+    auto slow = [&](std::uint32_t, std::uint32_t) { fakeClock += 4.0; };
+    const std::uint32_t first = busy.Update(16, near, slow);
+    const float loadAfterOne = busy.Load();
+    std::uint32_t total = first;
+    int steps = 1;
+    for (std::uint32_t time = 32; total < 30 && steps < 100; time += 16, ++steps)
+        total += busy.Update(time, near, slow);
+    Check(first == 3 && loadAfterOne > 10.0f && total == 30 && steps > 3 && steps <= 10,
+        "scheduler: a step stops when its time is used, the rest follow in the next frames");
+    for (std::uint32_t time = 10000; time < 20000; time += 16)
+        busy.Update(time, near, [](std::uint32_t, std::uint32_t) {});
+    Check(busy.Load() < 3.5f, "scheduler: the time allowed shrinks again while it keeps up (3 ms at least)");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -2025,6 +2110,7 @@ int main()
     TestAnomalies();
     TestCharacters();
     TestActionPlanner();
+    TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
         TestGame(game);
     std::cout << (g_failures ? "FAILED\n" : "PASSED\n");

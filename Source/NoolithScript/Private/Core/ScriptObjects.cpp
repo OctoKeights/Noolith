@@ -404,6 +404,9 @@ GameObject* Engine::SpawnObject(const ObjectSpawn& spawn)
     }
     GameObject* raw = new GameObject(*this, spawn);
     objects[spawn.id] = std::unique_ptr<GameObject, GameObjectDeleter>(raw);
+    // CGameObject::net_Spawn: shedule_register (the actor's frame is its host's, every frame).
+    if (spawn.id != 0)
+        levelScheduler.Register(spawn.id, host.TimeGlobal());
 
     PreparePerson(*raw);
 
@@ -511,6 +514,7 @@ void Engine::DestroyObject(GameObject* object)
             host.Log(object->binderFailed ? LogLevel::Detail : LogLevel::Error, std::string("The script of ") + object->desc.name + ": " + e.what());
         }
     }
+    levelScheduler.Unregister(object->desc.id); // CGameObject::net_Destroy: shedule_unregister
     objects.erase(object->desc.id);
 }
 
@@ -579,40 +583,79 @@ void Engine::UpdateLevelObjects(uint32_t deltaMs)
             DestroyObject(existing);
     }
 
-    // Their frame, where the simulator walked them: CGameObject::shedule_Update (the binder's
-    // update), then a person's brain (CAI_Stalker::Think: the motivation planner).
-    std::vector<uint16_t> ids;
-    ids.reserve(objects.size());
+    // Every frame (UpdateCL): they are where the simulator walked them.
+    (void)deltaMs; // their scripts get the time since their own last update (the scheduler's)
     for (const auto& [id, object] : objects)
-        if (id != 0) // the actor's frame is its host's
-            ids.push_back(id);
-    for (uint16_t id : ids)
     {
-        GameObject* object = FindObject(id);
-        const ServerDynamicObject* serverObject = alife->Object(id);
-        if (!object || !serverObject)
+        const ServerDynamicObject* serverObject = id != 0 ? alife->Object(id) : nullptr; // the actor's frame is its host's
+        if (!serverObject)
             continue;
-        float position[3] = {serverObject->position.x, serverObject->position.y, serverObject->position.z};
-        float direction[3] = {object->desc.direction[0], object->desc.direction[1], object->desc.direction[2]};
+        object->desc.position[0] = serverObject->position.x;
+        object->desc.position[1] = serverObject->position.y;
+        object->desc.position[2] = serverObject->position.z;
         if (const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(serverObject))
         {
-            direction[0] = -std::sin(creature->torso.x);
-            direction[1] = 0.0f;
-            direction[2] = std::cos(creature->torso.x);
+            object->desc.direction[0] = -std::sin(creature->torso.x);
+            object->desc.direction[1] = 0.0f;
+            object->desc.direction[2] = std::cos(creature->torso.x);
         }
-        UpdateObject(object, deltaMs, position, direction);
-        ScriptActionPlanner* planner = FindObject(id) == object ? object->MotivationPlanner() : nullptr;
-        if (!planner || object->plannerFailed || !ObjectRunning(object))
-            continue;
+    }
+
+    // Their scripts and thinking, as X-Ray's object scheduler runs them (CSheduler::Update): not
+    // every frame but every 100 ms for a person or monster at the camera to every 625 ms from
+    // 200 m away, the longest overdue first, for as long as the frame's time allows.
+    const FrameInfo frame = host.Frame();
+    const Fvector camera = Fvector().set(frame.cameraPosition[0], frame.cameraPosition[1], frame.cameraPosition[2]);
+    levelScheduler.Update(
+        host.TimeGlobal(),
+        [this, &camera](std::uint32_t id, ObjectScheduler::Scheduled& scheduled) {
+            const GameObject* object = FindObject(static_cast<uint16_t>(id));
+            if (!object)
+                return false; // CGameObject::shedule_Needed
+            // CCustomMonster::net_Spawn: shedule.t_min = 100, t_max = 250 (anything else keeps ScheduledBase's).
+            if (dynamic_cast<const ServerCreatureAbstract*>(alife->Object(object->desc.id)))
+            {
+                scheduled.tMin = 100;
+                scheduled.tMax = 250;
+            }
+            // CGameObject::shedule_Scale: the distance to the camera over 200 m; CAI_Stalker's: 0
+            // while its scripts ask for the sniper's update rate.
+            scheduled.scale = object->sniperUpdateRate ? 0.0f : object->position().distance_to(camera) / 200.0f;
+            return true;
+        },
+        [this](std::uint32_t id, std::uint32_t dt) { ScheduledUpdate(static_cast<uint16_t>(id), dt); });
+}
+
+void Engine::ScheduledUpdate(uint16_t id, uint32_t dt)
+{
+    GameObject* object = FindObject(id);
+    if (!object || !alife || !alife->Object(id))
+        return;
+    if (BinderObject* binder = object->Binder(); binder && !object->binderFailed)
+    {
         try
         {
-            planner->update();
+            binder->shedule_Update(dt);
         }
         catch (const std::exception& e)
         {
-            host.Log(LogLevel::Error, std::string("The logic of ") + object->desc.name + " stopped: " + e.what());
-            object->plannerFailed = true; // X-Ray would stop here; the level goes on without it
+            // luabind::error carries the Lua message (with its traceback, from the pcall callback).
+            host.Log(LogLevel::Error, std::string("The script of ") + object->desc.name + " stopped: " + e.what());
+            object->binderFailed = true; // X-Ray would stop here; the level goes on without it
         }
+    }
+    // (Its own update may have taken it off the level.)
+    ScriptActionPlanner* planner = FindObject(id) == object ? object->MotivationPlanner() : nullptr;
+    if (!planner || object->plannerFailed || !ObjectRunning(object))
+        return;
+    try
+    {
+        planner->update();
+    }
+    catch (const std::exception& e)
+    {
+        host.Log(LogLevel::Error, std::string("The logic of ") + object->desc.name + " stopped: " + e.what());
+        object->plannerFailed = true; // X-Ray would stop here; the level goes on without it
     }
 }
 

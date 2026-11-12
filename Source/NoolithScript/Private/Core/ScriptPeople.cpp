@@ -261,6 +261,9 @@ uint32_t AddSound(GameObject* self, const char* prefix, uint32_t maxCount, int t
     return AddSoundBone(self, prefix, maxCount, type, priority, mask, internalType, "bip01_head");
 }
 void RemoveSound(GameObject* self, uint32_t internalType) { self->sounds.erase(internalType); }
+// sniper_update_rate (CAI_Stalker): the scheduler updates it at its shortest interval however far away.
+bool GetSniperUpdateRate(const GameObject* self) { return self->sniperUpdateRate; }
+void SetSniperUpdateRate(GameObject* self, bool value) { self->sniperUpdateRate = value; }
 // set_sound_mask: -1 silences everything it says (the scripts' reset of a sound theme).
 void SetSoundMask(GameObject* self, uint32_t mask)
 {
@@ -831,6 +834,8 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("debug_planner", &DebugPlanner)
         .def("sound_prefix", &GetSoundPrefix)
         .def("sound_prefix", &SetSoundPrefix)
+        .def("sniper_update_rate", &GetSniperUpdateRate)
+        .def("sniper_update_rate", &SetSniperUpdateRate)
         .def("add_sound", &AddSound)
         .def("add_sound", &AddSoundBone)
         .def("add_combat_sound", &AddSoundBone)

@@ -72,6 +72,8 @@ public:
     // server object's to start with (the base ones), then as its scripts add and remove them.
     std::string baseOutRestrictions, baseInRestrictions, outRestrictions, inRestrictions;
     bool takeItemsEnabled = true, canSelectWeapon = true;
+    // CAI_Stalker::sniper_update_rate: updated at the shortest interval however far away (shedule_Scale 0).
+    bool sniperUpdateRate = false;
     // Talking and trading, as the scripts set them (dialogs and trading aren't ported yet).
     bool talkEnabled = false, breakTalkAllowed = true, tradeEnabled = true;
     std::string startDialog, tipText;
