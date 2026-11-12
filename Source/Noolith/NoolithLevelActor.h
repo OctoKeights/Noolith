@@ -14,6 +14,7 @@ class UNoolithGrassComponent;
 class ANoolithParticles;
 class ANoolithAnimatedModel;
 struct FNoolithPlacement;
+struct FNoolithPreparedMesh;
 class UProceduralMeshComponent;
 class UStaticMeshComponent;
 class ANoolithLamp;
@@ -122,15 +123,19 @@ private:
 	TArray<TObjectPtr<ANoolithPhysicObject>> PhysicObjects;
 
 	/** A level mesh: the editor-imported (Nanite) asset if there is one, else built at runtime. */
-	UStaticMesh* LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError);
+	UStaticMesh* LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError,
+		const FNoolithPreparedMesh* Prepared = nullptr);
 	UStaticMesh* LoadImportedMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials);
 	UStaticMesh* LoadImportedCollision(const FString& File);
 
-	void AddCell(const TSharedPtr<FJsonObject>& Cell);
+	/** Prepared: the cell's mesh read and its mesh description filled on a worker thread, or null. */
+	void AddCell(const TSharedPtr<FJsonObject>& Cell, const FNoolithPreparedMesh* Prepared);
 	/** Terrain triplanar scale and the cell's water as its own component (no shadow): see AddCell. */
 	void FinishCellMaterials(const FString& File, UStaticMeshComponent* Component, const TArray<UMaterialInterface*>& SectionMaterials);
 	void AddTree(const TSharedPtr<FJsonObject>& Tree);
 	void AddCollision(const FString& File);
+	/** True once every collision cell AddCollision started cooking (on worker threads) has its collision. */
+	bool IsCollisionCooked() const;
 	void AddLights(const TArray<TSharedPtr<FJsonValue>>& LightValues);
 
 	/** A placed prop type: one model, all its instances. */

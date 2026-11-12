@@ -9,6 +9,7 @@
 #include "NoolithImportedAssets.h"
 #include "NoolithMeshInfo.h"
 #include "NoolithLamp.h"
+#include "NoolithLoadingScreen.h"
 #include "NoolithSound.h"
 #include "NoolithSurfaces.h"
 #include "NoolithGrass.h"
@@ -52,7 +53,9 @@
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
 #include "Misc/Paths.h"
+#include "PhysicsEngine/BodySetup.h"
 #include "ProceduralMeshComponent.h"
+#include "Async/Async.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
@@ -108,6 +111,62 @@ namespace
 	}
 }
 
+/**
+ * Reads a level's cell meshes and fills their mesh descriptions on worker threads, a few cells
+ * ahead of the game thread, which turns each into a static mesh (BuildFromMeshDescriptions has to
+ * run there). Only so many cells ahead are held at once, so a large level isn't all in memory twice.
+ */
+class FNoolithCellMeshPreparer
+{
+public:
+	explicit FNoolithCellMeshPreparer(TArray<FString> InPaths)
+		: Paths(MoveTemp(InPaths)), Ahead(FMath::Max(4, 2 * FPlatformMisc::NumberOfWorkerThreadsToSpawn()))
+	{
+		Futures.SetNum(Paths.Num());
+		LaunchThrough(Ahead - 1);
+	}
+
+	/** Cell Index's prepared mesh, waiting for it if it isn't ready yet; starts the ones after it. */
+	TSharedPtr<FNoolithPreparedMesh> Take(int32 Index)
+	{
+		LaunchThrough(Index + Ahead);
+		if (!Futures.IsValidIndex(Index) || !Futures[Index].IsValid())
+		{
+			return nullptr;
+		}
+		TSharedPtr<FNoolithPreparedMesh> Result;
+		{
+			const FNoolithLoadTimer Timer(TEXT("geometry: waiting for worker threads"));
+			Result = Futures[Index].Get();
+		}
+		Futures[Index] = TFuture<TSharedPtr<FNoolithPreparedMesh>>();
+		return Result;
+	}
+
+private:
+	void LaunchThrough(int32 Last)
+	{
+		Last = FMath::Min(Last, Paths.Num() - 1);
+		for (; Launched <= Last; ++Launched)
+		{
+			Futures[Launched] = Async(EAsyncExecution::ThreadPool, [Path = Paths[Launched]]()
+			{
+				TSharedPtr<FNoolithPreparedMesh> Mesh = MakeShared<FNoolithPreparedMesh>();
+				if (!FNoolithMeshLoader::PrepareMesh(Path, *Mesh) && Mesh->Error.IsEmpty())
+				{
+					Mesh->Error = TEXT("cannot prepare ") + Path;
+				}
+				return Mesh;
+			});
+		}
+	}
+
+	TArray<FString> Paths;
+	TArray<TFuture<TSharedPtr<FNoolithPreparedMesh>>> Futures;
+	int32 Launched = 0;
+	int32 Ahead = 4;
+};
+
 bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutError, TFunction<void(ANoolithLevelActor&)> OnBuilt)
 {
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
@@ -138,25 +197,72 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	}
 
 	// One work item per cell, tree type and collision cell; RunOnGameThread spreads them over
-	// frames so the screen keeps updating.
+	// frames so the screen keeps updating. Collision first: it cooks on worker threads while the
+	// geometry is built, and is waited for before the props (loose objects fall onto it).
 	TArray<FNoolithWorkItem> Work;
-	for (const TSharedPtr<FJsonValue>& Value : Json->GetArrayField(TEXT("cells")))
-	{
-		const TSharedPtr<FJsonObject> Cell = Value->AsObject();
-		Work.Add({TEXT("geometry"), [this, Cell]() { AddCell(Cell); }});
-	}
-	for (const TSharedPtr<FJsonValue>& Value : Json->GetArrayField(TEXT("trees")))
-	{
-		const TSharedPtr<FJsonObject> Tree = Value->AsObject();
-		Work.Add({TEXT("trees"), [this, Tree]() { AddTree(Tree); }});
-	}
-	if (CVarNoolithLevelCollision.GetValueOnGameThread() != 0)
+	const bool bCollision = CVarNoolithLevelCollision.GetValueOnGameThread() != 0;
+	if (bCollision)
 	{
 		for (const TSharedPtr<FJsonValue>& Value : Json->GetArrayField(TEXT("collision")))
 		{
 			const FString File = Value->AsString();
 			Work.Add({TEXT("collision"), [this, File]() { AddCollision(File); }});
 		}
+	}
+	// The cells' meshes are read and their mesh descriptions filled on worker threads, ahead of
+	// the game thread (not for Nanite levels, whose cells are imported assets).
+	const TArray<TSharedPtr<FJsonValue>>& CellValues = Json->GetArrayField(TEXT("cells"));
+	TSharedPtr<FNoolithCellMeshPreparer> Preparer;
+	if (CVarNoolithLevelNanite.GetValueOnGameThread() == 0)
+	{
+		TArray<FString> CellPaths;
+		for (const TSharedPtr<FJsonValue>& Value : CellValues)
+		{
+			FString File = Value->AsObject()->GetStringField(TEXT("mesh"));
+			if (!File.EndsWith(TEXT(".nmesh")))
+			{
+				File += TEXT(".nmesh");
+			}
+			CellPaths.Add(FPaths::Combine(LevelDir, File));
+		}
+		Preparer = MakeShared<FNoolithCellMeshPreparer>(MoveTemp(CellPaths));
+	}
+	for (int32 CellIndex = 0; CellIndex < CellValues.Num(); ++CellIndex)
+	{
+		const TSharedPtr<FJsonObject> Cell = CellValues[CellIndex]->AsObject();
+		Work.Add({TEXT("geometry"), [this, Cell, Preparer, CellIndex]()
+		{
+			const TSharedPtr<FNoolithPreparedMesh> Prepared = Preparer ? Preparer->Take(CellIndex) : nullptr;
+			AddCell(Cell, Prepared.Get());
+		}});
+	}
+	for (const TSharedPtr<FJsonValue>& Value : Json->GetArrayField(TEXT("trees")))
+	{
+		const TSharedPtr<FJsonObject> Tree = Value->AsObject();
+		Work.Add({TEXT("trees"), [this, Tree]() { AddTree(Tree); }});
+	}
+	if (bCollision)
+	{
+		// Every cell's collision cooked before going on (or, if one never finishes, 30 s at most).
+		FNoolithWorkItem Cooked;
+		Cooked.Stage = TEXT("collision cooking");
+		Cooked.Wait = [this, Start = -1.0]() mutable
+		{
+			const double Now = FPlatformTime::Seconds();
+			Start = Start < 0.0 ? Now : Start;
+			if (IsCollisionCooked())
+			{
+				FNoolithLoadTimes::Add(TEXT("collision cooking: waited for at the end"), Now - Start);
+				return true;
+			}
+			if (Now - Start > 30.0)
+			{
+				UE_LOG(LogNoolith, Warning, TEXT("Level %s: some collision still cooking after 30 s; going on without waiting."), *LevelName);
+				return true;
+			}
+			return false;
+		};
+		Work.Add(MoveTemp(Cooked));
 	}
 	if (CVarNoolithLevelLights.GetValueOnGameThread() != 0)
 	{
@@ -218,6 +324,10 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	// is the level's: released from the caches again when it goes (EndPlay).
 	for (FNoolithWorkItem& Item : Work)
 	{
+		if (!Item.Run)
+		{
+			continue; // only waits
+		}
 		Item.Run = [this, Step = MoveTemp(Item.Run)]()
 		{
 			UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
@@ -235,6 +345,10 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 
 	RemoveMapGround();
 	bBuilding = true;
+	// Behind the loading screen the frames aren't needed for anything else: more work in each (the
+	// screen still updates about ten times a second). Watching the level being built: 15 ms.
+	const UNoolithLoadingScreenSubsystem* LoadingScreen = GetWorld() ? GetWorld()->GetSubsystem<UNoolithLoadingScreenSubsystem>() : nullptr;
+	const double BudgetMs = LoadingScreen && LoadingScreen->ShouldShow() ? 100.0 : 15.0;
 	FNoolithProgress::RunOnGameThread(TEXT("Loading ") + LevelName, MoveTemp(Work), [this, OnBuilt]() -> FString
 	{
 		bBuilding = false;
@@ -255,7 +369,7 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 			OnBuilt(*this);
 		}
 		return Summary;
-	}, this);
+	}, this, BudgetMs);
 	return true;
 }
 
@@ -335,14 +449,15 @@ UStaticMesh* ANoolithLevelActor::LoadImportedCollision(const FString& File)
 	return Info && Info->ImportVersion >= UNoolithMeshInfo::CurrentVersion ? Mesh : nullptr;
 }
 
-UStaticMesh* ANoolithLevelActor::LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError)
+UStaticMesh* ANoolithLevelActor::LoadLevelMesh(const FString& File, TArray<UMaterialInterface*>& OutSectionMaterials, FString& OutError,
+	const FNoolithPreparedMesh* Prepared)
 {
 	if (UStaticMesh* Imported = LoadImportedMesh(File, OutSectionMaterials))
 	{
 		return Imported;
 	}
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
-	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), OutError) : nullptr;
+	UStaticMesh* Mesh = Assets ? Assets->LoadMesh(FPaths::Combine(TEXT("levels"), LevelName, File), OutError, Prepared) : nullptr;
 	if (Mesh)
 	{
 		// Built at runtime with one material slot per section (FNoolithMeshLoader::BuildStaticMesh),
@@ -355,12 +470,12 @@ UStaticMesh* ANoolithLevelActor::LoadLevelMesh(const FString& File, TArray<UMate
 	return Mesh;
 }
 
-void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
+void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell, const FNoolithPreparedMesh* Prepared)
 {
 	const FString File = Cell->GetStringField(TEXT("mesh"));
 	FString Error;
 	TArray<UMaterialInterface*> SectionMaterials;
-	UStaticMesh* Mesh = LoadLevelMesh(File, SectionMaterials, Error);
+	UStaticMesh* Mesh = LoadLevelMesh(File, SectionMaterials, Error, Prepared);
 	if (!Mesh)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
@@ -714,9 +829,10 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 	}
 
 	UProceduralMeshComponent* Component = NewObject<UProceduralMeshComponent>(this);
-	// Cooked now, not in the background: the player is placed and loose objects start falling as soon
-	// as the level is finished, and with the ground cooked later they fell into it and were thrown out.
-	Component->bUseAsyncCooking = false;
+	// Cooked on worker threads while the rest of the level is built. The level waits for every cell
+	// before the props (IsCollisionCooked): loose objects start falling as soon as they're placed,
+	// and onto ground that wasn't cooked yet they fell into it and were thrown out.
+	Component->bUseAsyncCooking = true;
 	// Never drawn: an invisible component isn't added to the scene at all, so its triangles aren't
 	// sent to the graphics card (collision doesn't depend on visibility).
 	Component->SetVisibility(false);
@@ -724,13 +840,29 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 	Component->SetCastShadow(false);
 	Component->SetupAttachment(Root);
 	Component->RegisterComponent();
-	const FNoolithLoadTimer Timer(TEXT("collision: cook (CreateMeshSection)"));
-	Component->CreateMeshSection(0, Vertices, Triangles32, {}, {}, {}, {}, true);
+	{
+		const FNoolithLoadTimer Timer(TEXT("collision: start cooking (CreateMeshSection)"));
+		Component->CreateMeshSection(0, Vertices, Triangles32, {}, {}, {}, {}, true);
+	}
 	Component->SetMeshSectionVisible(0, false);
 	Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 	Component->SetCollisionProfileName(UCollisionProfile::BlockAll_ProfileName);
 	CollisionComponents.Add(Component);
 	CollisionTriangles += Triangles32.Num() / 3;
+}
+
+bool ANoolithLevelActor::IsCollisionCooked() const
+{
+	// An async cook swaps the cooked body setup in when it's done (UProceduralMeshComponent::
+	// FinishPhysicsAsyncCook); until then the component's own is the empty one it was made with.
+	for (const UProceduralMeshComponent* Component : CollisionComponents)
+	{
+		if (Component && (!Component->ProcMeshBodySetup || Component->ProcMeshBodySetup->TriMeshGeometries.Num() == 0))
+		{
+			return false;
+		}
+	}
+	return true;
 }
 
 void ANoolithLevelActor::AddLights(const TArray<TSharedPtr<FJsonValue>>& LightValues)

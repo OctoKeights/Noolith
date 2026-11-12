@@ -394,6 +394,14 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 				}
 			}
 			Item.Run = nullptr; // release what it captured
+			if (Item.Wait)
+			{
+				if (!Item.Wait())
+				{
+					break; // asked again next frame
+				}
+				Item.Wait = nullptr;
+			}
 			++Run->Next;
 			if (FPlatformTime::Seconds() >= Stop)
 			{

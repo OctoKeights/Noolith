@@ -302,7 +302,22 @@ UStaticMesh* FNoolithMeshLoader::BuildStaticMesh(const FNoolithMeshData& Mesh, c
 			return nullptr;
 		}
 	}
+	return BuildStaticMesh(Mesh, Description, Materials, DebugName, Outer, OutError);
+}
 
+bool FNoolithMeshLoader::PrepareMesh(const FString& FilePath, FNoolithPreparedMesh& Out)
+{
+	if (!Out.Data.LoadFromFile(FilePath, Out.Error))
+	{
+		return false;
+	}
+	const FNoolithLoadTimer Timer(TEXT("mesh: build - mesh description (worker threads)"));
+	return FillMeshDescription(Out.Data, Out.Description, Out.Error);
+}
+
+UStaticMesh* FNoolithMeshLoader::BuildStaticMesh(const FNoolithMeshData& Mesh, const FMeshDescription& Description,
+	const TArray<UMaterialInterface*>& Materials, const FString& DebugName, UObject* Outer, FString& OutError)
+{
 	UObject* const OuterObject = Outer ? Outer : GetTransientPackage();
 	FString ObjectName = TEXT("NoolithMesh_") + DebugName;
 	for (TCHAR& Ch : ObjectName)

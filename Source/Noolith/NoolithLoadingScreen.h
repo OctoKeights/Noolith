@@ -28,8 +28,10 @@ public:
 	virtual bool DoesSupportWorldType(const EWorldType::Type WorldType) const override;
 	virtual void Deinitialize() override;
 
-private:
+	/** True while the screen covers the view (on, and the player is waiting for a level). */
 	bool ShouldShow() const;
+
+private:
 	void Show();
 	void Hide();
 

@@ -9,6 +9,12 @@ struct FNoolithWorkItem
 	/** Shown with the progress, e.g. "geometry" or "collision". */
 	FString Stage;
 	TFunction<void()> Run;
+	/**
+	 * Optional: the item is finished only once this returns true (after Run, if any). It's asked
+	 * again each frame, so work going on elsewhere (worker threads) can be waited for without
+	 * stopping the game thread.
+	 */
+	TFunction<bool()> Wait;
 };
 
 /**

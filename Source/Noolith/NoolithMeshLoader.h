@@ -1,10 +1,10 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "MeshDescription.h"
 
 class UStaticMesh;
 class UMaterialInterface;
-struct FMeshDescription;
 
 /** One material slot of a Noolith mesh, as written by the converter. */
 struct FNoolithMeshMaterial
@@ -61,6 +61,14 @@ struct NOOLITH_API FNoolithMeshData
 	bool LoadFromFile(const FString& FilePath, FString& OutError);
 };
 
+/** A mesh read and turned into a mesh description off the game thread (FNoolithMeshLoader::PrepareMesh). */
+struct NOOLITH_API FNoolithPreparedMesh
+{
+	FNoolithMeshData Data;
+	FMeshDescription Description;
+	FString Error; // why it couldn't be prepared; empty when it was
+};
+
 /**
  * Builds Unreal objects from converted Noolith meshes at runtime (works in packaged builds).
  * Skinned meshes are built as static meshes in their bind pose for now.
@@ -74,6 +82,15 @@ public:
 	 */
 	static UStaticMesh* BuildStaticMesh(const FNoolithMeshData& Mesh, const TArray<UMaterialInterface*>& Materials,
 		const FString& DebugName, UObject* Outer, FString& OutError);
+	/** The same from a mesh description already filled (FillMeshDescription, e.g. by PrepareMesh). */
+	static UStaticMesh* BuildStaticMesh(const FNoolithMeshData& Mesh, const FMeshDescription& Description,
+		const TArray<UMaterialInterface*>& Materials, const FString& DebugName, UObject* Outer, FString& OutError);
+
+	/**
+	 * Reads a .nmesh file and fills its mesh description: the part of building a mesh that touches
+	 * no Unreal object, so it can run on any thread while the game thread does the rest.
+	 */
+	static bool PrepareMesh(const FString& FilePath, FNoolithPreparedMesh& Out);
 
 	/**
 	 * Fills a mesh description (static mesh attributes) with the mesh: one polygon group per

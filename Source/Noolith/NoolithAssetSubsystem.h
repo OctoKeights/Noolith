@@ -9,6 +9,7 @@ class UMaterialInstanceDynamic;
 class UStaticMesh;
 class UTexture;
 struct FNoolithMeshMaterial;
+struct FNoolithPreparedMesh;
 
 /**
  * Loads converted game data (written by NoolithConverter at install time) and caches the
@@ -79,8 +80,11 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Noolith")
 	UStaticMesh* LoadModel(const FString& GamePath);
 
-	/** Loads a mesh file (path relative to the game data folder, with or without .nmesh). */
-	UStaticMesh* LoadMesh(const FString& RelativePath, FString& OutError);
+	/**
+	 * Loads a mesh file (path relative to the game data folder, with or without .nmesh). Prepared: the
+	 * file already read and its mesh description filled on a worker thread (FNoolithMeshLoader::PrepareMesh).
+	 */
+	UStaticMesh* LoadMesh(const FString& RelativePath, FString& OutError, const FNoolithPreparedMesh* Prepared = nullptr);
 
 	/** Material instance for an X-Ray shader + textures. Cached. Never null. */
 	UMaterialInterface* GetMaterial(const FNoolithMeshMaterial& Material);

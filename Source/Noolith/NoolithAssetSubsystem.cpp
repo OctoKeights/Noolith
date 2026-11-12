@@ -654,7 +654,7 @@ UStaticMesh* UNoolithAssetSubsystem::LoadModel(const FString& GamePath)
 	return Mesh;
 }
 
-UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FString& OutError)
+UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FString& OutError, const FNoolithPreparedMesh* Prepared)
 {
 	SyncCacheWithGame();
 	FString Key = RelativePath.ToLower();
@@ -667,15 +667,22 @@ UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FStri
 	{
 		return *Cached;
 	}
+	if (Prepared && !Prepared->Error.IsEmpty())
+	{
+		OutError = Prepared->Error;
+		return nullptr;
+	}
 
-	FNoolithMeshData Data;
+	FNoolithMeshData Loaded;
+	if (!Prepared)
 	{
 		const FNoolithLoadTimer Timer(TEXT("mesh: read .nmesh"));
-		if (!Data.LoadFromFile(FPaths::Combine(GetGameDataDir(), Key), OutError))
+		if (!Loaded.LoadFromFile(FPaths::Combine(GetGameDataDir(), Key), OutError))
 		{
 			return nullptr;
 		}
 	}
+	const FNoolithMeshData& Data = Prepared ? Prepared->Data : Loaded;
 
 	TArray<UMaterialInterface*> Materials;
 	{
@@ -686,7 +693,9 @@ UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FStri
 		}
 	}
 
-	UStaticMesh* Mesh = FNoolithMeshLoader::BuildStaticMesh(Data, Materials, FPaths::GetBaseFilename(Key), this, OutError);
+	UStaticMesh* Mesh = Prepared
+		? FNoolithMeshLoader::BuildStaticMesh(Data, Prepared->Description, Materials, FPaths::GetBaseFilename(Key), this, OutError)
+		: FNoolithMeshLoader::BuildStaticMesh(Data, Materials, FPaths::GetBaseFilename(Key), this, OutError);
 	if (Mesh)
 	{
 		MeshCache.Add(Key, Mesh);
