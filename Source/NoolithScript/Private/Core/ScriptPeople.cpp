@@ -21,10 +21,12 @@
 #include "ScriptPlanner.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <map>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -189,9 +191,32 @@ std::shared_ptr<const std::vector<std::string>> SoundCollection(Engine& engine, 
         return it->second;
     auto files = std::make_shared<std::vector<std::string>>();
     const std::string root = engine.DataDir() + "/sounds/";
+    // A collection asks for up to max_count + 1 names, and each voice makes its own collections:
+    // the .ogg files of each folder are listed once (lower-case names) and looked up, rather than
+    // asking the disk for every name (thousands of times when people come online).
+    using Folders = std::map<std::string, std::set<std::string>>;
+    std::shared_ptr<void>& keptFolders = engine.Singleton("sound_folders");
+    if (!keptFolders)
+        keptFolders = std::make_shared<Folders>();
+    Folders& folders = *static_cast<Folders*>(keptFolders.get());
+    auto Lower = [](std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return text;
+    };
     auto Exists = [&](std::string name) {
         std::replace(name.begin(), name.end(), '\\', '/');
-        return engine.GetHost().FileExists(root + name + ".ogg");
+        name = Lower(name);
+        const size_t slash = name.rfind('/');
+        const std::string folder = slash == std::string::npos ? std::string() : name.substr(0, slash);
+        auto found = folders.find(folder);
+        if (found == folders.end())
+        {
+            std::set<std::string> names;
+            for (const std::string& file : engine.GetHost().ListFiles(root + folder, "*.ogg"))
+                names.insert(Lower(file));
+            found = folders.emplace(folder, std::move(names)).first;
+        }
+        return found->second.count(name.substr(slash == std::string::npos ? 0 : slash + 1) + ".ogg") != 0;
     };
     size_t start = 0;
     while (start <= prefixes.size())
