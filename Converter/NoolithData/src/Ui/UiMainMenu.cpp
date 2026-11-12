@@ -31,16 +31,16 @@ MMShniaga::MMShniaga() : Window("CUIMMShniaga")
 
 MMShniaga::~MMShniaga()
 {
-    // The entries not on the current page aren't attached to anything.
+    // The view shows the current page's entries without owning them: it lets go of them first,
+    // then every page's entries go.
+    if (view)
+        view->Clear();
     for (std::vector<Static*>* list : {&buttons, &buttonsNew, &buttonsNewNetwork})
     {
         for (Static* s : *list)
-            if (!s->GetParent())
-                delete s;
+            delete s;
         list->clear();
     }
-    if (view)
-        view->Clear();
 }
 
 void MMShniaga::InitShniaga(const XmlReader& xml, const std::string& path, const MenuGameState& state)
