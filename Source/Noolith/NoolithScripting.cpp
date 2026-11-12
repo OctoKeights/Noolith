@@ -51,7 +51,7 @@ namespace NoolithScriptingDetail
 	 * Stops the scripts' profile and reports it: the summary in the log, the call stacks in
 	 * Saved/Profiling/Noolith/scripts_<What>_<time>.folded (speedscope, flamegraph.pl).
 	 */
-	void ReportScriptProfile(FNoolithScriptEngine& Scripts, const FString& What, double WallSeconds = 0.0)
+	void ReportScriptProfile(FNoolithScriptEngine& Scripts, const FString& What, double WallSeconds = 0.0, uint64 Frames = 0)
 	{
 		FString Summary, Folded;
 		const int32 Samples = Scripts.StopProfile(Summary, Folded);
@@ -68,6 +68,11 @@ namespace NoolithScriptingDetail
 		{
 			// A sample every millisecond the scripts ran.
 			UE_LOG(LogNoolith, Display, TEXT("  The scripts ran about %d ms of %.0f s (%.1f%%)"), Samples, WallSeconds, Samples / (10.0 * WallSeconds));
+			if (Frames > 0)
+			{
+				UE_LOG(LogNoolith, Display, TEXT("  %llu frames (%.0f a second): about %.2f ms of scripts a frame"), Frames, Frames / WallSeconds,
+					static_cast<double>(Samples) / static_cast<double>(Frames));
+			}
 		}
 		TArray<FString> Lines;
 		Summary.ParseIntoArrayLines(Lines);
@@ -690,12 +695,12 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithScriptProfileNow(
 			const float Seconds = Args.Num() > 0 ? FMath::Max(1.0f, FCString::Atof(*Args[0])) : 10.0f;
 			Scripts->StartProfile();
 			UE_LOG(LogNoolith, Display, TEXT("Script profile: %.0f s of play"), Seconds);
-			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Seconds](float) -> bool
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Seconds, StartFrame = GFrameCounter](float) -> bool
 			{
 				// The engine the profile started on, if it's still there (ResetScripts makes a new one).
 				if (FNoolithScriptEngine* Running = NoolithScriptingDetail::Engine.Get(); Running && Running->IsProfiling())
 				{
-					NoolithScriptingDetail::ReportScriptProfile(*Running, TEXT("play"), Seconds);
+					NoolithScriptingDetail::ReportScriptProfile(*Running, TEXT("play"), Seconds, GFrameCounter - StartFrame);
 				}
 				return false;
 			}), Seconds);
