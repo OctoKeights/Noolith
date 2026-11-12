@@ -13,6 +13,7 @@
 #include "EngineUtils.h"
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
+#include "NoolithProgress.h"
 #include "NoolithCombat.h"
 #include "NoolithEnvironment.h"
 #include "NoolithLevelActor.h"
@@ -202,7 +203,11 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 			}
 		}
 	};
-	FNoolithScriptEngine* Scripts = Acquire(true);
+	FNoolithScriptEngine* Scripts = nullptr;
+	{
+		const FNoolithLoadTimer Timer(TEXT("scripts: start the script engine (Acquire)"));
+		Scripts = Acquire(true);
+	}
 	if (!Scripts)
 	{
 		return;
@@ -268,14 +273,20 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 	Scripts->SetLevelName(LevelName);
 
 	FString Error;
-	if (!Scripts->StartGame(Error))
 	{
-		UE_LOG(LogNoolithScript, Error, TEXT("The scripts' start of a game: %s"), *Error);
+		const FNoolithLoadTimer Timer(TEXT("scripts: start a game (StartGame)"));
+		if (!Scripts->StartGame(Error))
+		{
+			UE_LOG(LogNoolithScript, Error, TEXT("The scripts' start of a game: %s"), *Error);
+		}
 	}
 
 	FVector Position, Direction;
 	GetPlayer(Position, Direction);
-	Actor = Scripts->SpawnObject(0, TEXT("actor"), TEXT("actor"), Position, Direction);
+	{
+		const FNoolithLoadTimer Timer(TEXT("scripts: the actor's object (SpawnObject)"));
+		Actor = Scripts->SpawnObject(0, TEXT("actor"), TEXT("actor"), Position, Direction);
+	}
 	bALife = CVarALife.GetValueOnGameThread() != 0 && Scripts->HasALife();
 	UE_LOG(LogNoolith, Log, TEXT("Scripts: %s"), *Describe());
 }

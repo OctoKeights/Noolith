@@ -196,6 +196,16 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 		return false;
 	}
 
+	// What the props need, read on a worker thread while the level is built (the first time a
+	// game's level loads): system.ltx with the characters (anomalies, items) and physics.json (loose
+	// objects). Both are cached behind a lock, so a prop that needs one first just waits for it.
+	Async(EAsyncExecution::ThreadPool, [DataDir = Assets->GetGameDataDir()]()
+	{
+		const FNoolithLoadTimer Timer(TEXT("system.ltx and physics.json (worker thread)"));
+		FNoolithGameConfig::Get(DataDir);
+		FNoolithPhysicsLibrary::Get(DataDir);
+	});
+
 	// One work item per cell, tree type and collision cell; RunOnGameThread spreads them over
 	// frames so the screen keeps updating. Collision first: it cooks on worker threads while the
 	// geometry is built, and is waited for before the props (loose objects fall onto it).
@@ -281,17 +291,18 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	{
 		for (FPropGroup& Group : PropGroups)
 		{
-			Work.Add({TEXT("props"), [this, Group = MoveTemp(Group)]() { AddProps(Group); }});
+			Work.Add({TEXT("props"), [this, Group = MoveTemp(Group)]() { const FNoolithLoadTimer Timer(TEXT("props: placed models")); AddProps(Group); }});
 		}
 		for (FPhysicSpawn& Spawn : PhysicSpawns)
 		{
-			Work.Add({TEXT("props"), [this, Spawn = MoveTemp(Spawn)]() { AddPhysicObject(Spawn); }});
+			Work.Add({TEXT("props"), [this, Spawn = MoveTemp(Spawn)]() { const FNoolithLoadTimer Timer(TEXT("props: loose physics objects")); AddPhysicObject(Spawn); }});
 		}
 	}
 	PhysicSpawns.Reset();
 	// The items lying about (the ones not taken before), with the props.
 	Work.Add({TEXT("props"), [this, Items = MoveTemp(LevelItems)]()
 	{
+		const FNoolithLoadTimer Timer(TEXT("props: items lying about"));
 		if (UNoolithItemSubsystem* ItemSubsystem = UNoolithItemSubsystem::Get(GetWorld()))
 		{
 			ItemSubsystem->AddLevelItems(LevelName, Items);
@@ -301,6 +312,7 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 	// The anomalies, with them.
 	Work.Add({TEXT("props"), [this, Zones = MoveTemp(LevelZones)]()
 	{
+		const FNoolithLoadTimer Timer(TEXT("props: anomalies"));
 		if (UNoolithAnomalySubsystem* Anomalies = UNoolithAnomalySubsystem::Get(GetWorld()))
 		{
 			Anomalies->AddLevelZones(Zones);
@@ -362,6 +374,7 @@ bool ANoolithLevelActor::BuildLevel(const FString& InLevelName, FString& OutErro
 		}
 		if (UNoolithSoundSubsystem* Sound = UNoolithSoundSubsystem::Get(GetWorld()))
 		{
+			const FNoolithLoadTimer SoundTimer(TEXT("end: level sounds (snd_env, snd_static)"));
 			Sound->LoadLevelSounds(LevelDir); // level.snd_static
 		}
 		if (OnBuilt)

@@ -2,6 +2,7 @@
 
 #include "CoreGlobals.h"
 #include "HAL/FileManager.h"
+#include "Misc/ScopeLock.h"
 #include "Math/RotationMatrix.h"
 #include "Misc/FileHelper.h"
 #include "Misc/OutputDeviceRedirector.h"
@@ -21,7 +22,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 DEFINE_LOG_CATEGORY(LogNoolithScript);
@@ -129,13 +132,37 @@ public:
 
 	virtual bool ReadFile(const std::string& Path, std::string& Text) override
 	{
-		TArray<uint8> Bytes;
-		if (!FFileHelper::LoadFileToArray(Bytes, *NoolithScriptEngineDetail::ToF(Path), FILEREAD_Silent))
+		// Configs (.ltx) are read again and again: every ini_file() the scripts make, and the files
+		// they #include. A new game alone reads them about 4000 times (Call of Pripyat), so they're
+		// kept once read, missing ones too. Converted data doesn't change while the scripts run
+		// (noolith.ResetScripts starts a new host).
+		const bool bConfig = Path.size() > 4 && FCStringAnsi::Stricmp(Path.c_str() + Path.size() - 4, ".ltx") == 0;
+		if (bConfig)
 		{
-			return false;
+			FScopeLock Lock(&ConfigLock);
+			const auto Kept = ConfigTexts.find(Path);
+			if (Kept != ConfigTexts.end())
+			{
+				if (!Kept->second)
+				{
+					return false;
+				}
+				Text = *Kept->second;
+				return true;
+			}
 		}
-		Text.assign(reinterpret_cast<const char*>(Bytes.GetData()), Bytes.Num());
-		return true;
+		TArray<uint8> Bytes;
+		const bool bRead = FFileHelper::LoadFileToArray(Bytes, *NoolithScriptEngineDetail::ToF(Path), FILEREAD_Silent);
+		if (bRead)
+		{
+			Text.assign(reinterpret_cast<const char*>(Bytes.GetData()), Bytes.Num());
+		}
+		if (bConfig)
+		{
+			FScopeLock Lock(&ConfigLock);
+			ConfigTexts[Path] = bRead ? std::optional<std::string>(Text) : std::nullopt;
+		}
+		return bRead;
 	}
 
 	virtual bool FileExists(const std::string& Path) override
@@ -364,6 +391,9 @@ public:
 
 private:
 	FNoolithScriptEngine& Owner;
+	/** The configs read so far, by path (unset: missing). See ReadFile. */
+	std::unordered_map<std::string, std::optional<std::string>> ConfigTexts;
+	FCriticalSection ConfigLock;
 	uint32 TimeMs = 0;
 	uint32 DeltaMs = 0;
 	float DeltaSecondsNow = 0.0f;

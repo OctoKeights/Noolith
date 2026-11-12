@@ -1136,6 +1136,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 					}
 				}
 			}
+			const FNoolithLoadTimer PlaceTimer(TEXT("end: place the player and start the game (scripts included)"));
 			if (ANoolithCharacter* Player = ANoolithCharacter::GetLocal(Built.GetWorld()))
 			{
 				if (bSaved)
@@ -1166,6 +1167,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 			// The game's scripts start a game on the level, with the actor bound to its script.
 			if (UNoolithScriptSubsystem* Scripts = UNoolithScriptSubsystem::Get(Built.GetWorld()))
 			{
+				const FNoolithLoadTimer ScriptTimer(TEXT("end: scripts start the game (LevelStarted)"));
 				Scripts->LevelStarted(Built.GetLevelName());
 			}
 		});
