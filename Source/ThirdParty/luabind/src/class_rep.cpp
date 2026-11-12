@@ -122,6 +122,21 @@ namespace
 
 } // namespace unnamed
 
+namespace
+{
+	// Noolith: a class whose objects carry a C++ instance: a C++ class, or a script class with one
+	// among its bases.
+	bool needs_instance(const luabind::detail::class_rep* cls)
+	{
+		if(cls->get_class_type() == luabind::detail::class_rep::cpp_class)
+			return true;
+		for(const auto& base : cls->bases())
+			if(base.base && needs_instance(base.base))
+				return true;
+		return false;
+	}
+} // namespace
+
 // this is called as metamethod __call on the class_rep.
 int luabind::detail::class_rep::constructor_dispatcher(lua_State* L)
 {
@@ -159,6 +174,22 @@ int luabind::detail::class_rep::constructor_dispatcher(lua_State* L)
 	{
 		lua_pushnil(L);
 		lua_setglobal(L, "super");
+	}
+
+	// Noolith: without XRAY_SCRIPTS_NO_BACKWARDS_COMPATIBILITY a constructor call that matches
+	// none of a class's constructors returns quietly, leaving an object with no C++ instance that
+	// crashes the first time it's used. A C++ class (or a script class built on one) must have its
+	// instance by now: no instance is an error here instead.
+	if(object_rep* made = static_cast<object_rep*>(lua_touserdata(L, -1)))
+	{
+		if(needs_instance(cls) && !made->has_instance())
+		{
+			if(cls->get_class_type() == class_rep::cpp_class)
+				lua_pushfstring(L, "no constructor of %s takes these arguments", cls->name());
+			else
+				lua_pushfstring(L, "%s was made without its C++ base (its __init didn't construct it)", cls->name());
+			lua_error(L);
+		}
 	}
 
 	return 1;

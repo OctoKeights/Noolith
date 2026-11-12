@@ -49,6 +49,8 @@ namespace luabind {
 			class_rep* crep() { return m_classrep; }
 
 			void set_instance(instance_holder* instance) { m_instance = instance; }
+			// Noolith: whether a C++ instance is held (class_rep::constructor_dispatcher checks it).
+			bool has_instance() const { return m_instance != 0; }
 
 			void add_dependency(lua_State* L, int index);
 
