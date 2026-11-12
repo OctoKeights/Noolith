@@ -5,6 +5,7 @@
 #include "Engine/Engine.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Notifications/NotificationManager.h"
+#include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
 #include "Misc/ScopeLock.h"
 #include "UObject/WeakObjectPtrTemplates.h"
@@ -310,6 +311,7 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 {
 	struct FRun
 	{
+		FString Name;
 		int32 Task = 0;
 		TArray<FNoolithWorkItem> Items;
 		TArray<int32> StageFirst; // per item: index of the first item of its stage
@@ -341,6 +343,7 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 	};
 
 	TSharedRef<FRun> Run = MakeShared<FRun>();
+	Run->Name = Name;
 	Run->Task = Begin(Name);
 	Run->Items = MoveTemp(Items);
 	Run->OnFinished = MoveTemp(OnFinished);
@@ -383,7 +386,12 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 			FNoolithWorkItem& Item = Run->Items[Run->Next];
 			if (Item.Run)
 			{
+				const double ItemStart = FNoolithLoadTimes::IsEnabled() ? FPlatformTime::Seconds() : -1.0;
 				Item.Run();
+				if (ItemStart >= 0.0)
+				{
+					FNoolithLoadTimes::Add(TEXT("stage ") + Item.Stage, FPlatformTime::Seconds() - ItemStart);
+				}
 			}
 			Item.Run = nullptr; // release what it captured
 			++Run->Next;
@@ -403,7 +411,77 @@ void FNoolithProgress::RunOnGameThread(const FString& Name, TArray<FNoolithWorkI
 			return false;
 		}
 		const FString Summary = Run->OnFinished ? Run->OnFinished() : FString(TEXT("done"));
-		End(Run->Task, FString::Printf(TEXT("%s (%s)"), *Summary, *Duration(FPlatformTime::Seconds() - Run->Start)));
+		const double Wall = FPlatformTime::Seconds() - Run->Start;
+		End(Run->Task, FString::Printf(TEXT("%s (%s)"), *Summary, *Duration(Wall)));
+		if (FNoolithLoadTimes::IsEnabled())
+		{
+			FNoolithLoadTimes::LogAndReset(Run->Name, Wall);
+		}
 		return false;
 	}));
+}
+
+// ---- Load times -------------------------------------------------------------------------------
+
+static TAutoConsoleVariable<int32> CVarNoolithLoadTimes(
+	TEXT("noolith.LoadTimes"),
+	0,
+	TEXT("1: list in the Output Log where a level build's time went (each stage's work, and the parts of it timed in the code)."));
+
+namespace NoolithLoadTimesState
+{
+	struct FPart
+	{
+		double Seconds = 0.0;
+		double Slowest = 0.0;
+		int32 Count = 0;
+	};
+	static FCriticalSection Lock;
+	static TMap<FString, FPart> Parts;
+}
+
+bool FNoolithLoadTimes::IsEnabled()
+{
+	return CVarNoolithLoadTimes.GetValueOnAnyThread() != 0;
+}
+
+void FNoolithLoadTimes::Add(const FString& Part, double Seconds)
+{
+	FScopeLock Guard(&NoolithLoadTimesState::Lock);
+	NoolithLoadTimesState::FPart& Entry = NoolithLoadTimesState::Parts.FindOrAdd(Part);
+	Entry.Seconds += Seconds;
+	Entry.Slowest = FMath::Max(Entry.Slowest, Seconds);
+	++Entry.Count;
+}
+
+void FNoolithLoadTimes::LogAndReset(const FString& Title, double WallSeconds)
+{
+	TArray<TPair<FString, NoolithLoadTimesState::FPart>> Sorted;
+	{
+		FScopeLock Guard(&NoolithLoadTimesState::Lock);
+		for (const TPair<FString, NoolithLoadTimesState::FPart>& Pair : NoolithLoadTimesState::Parts)
+		{
+			Sorted.Add(Pair);
+		}
+		NoolithLoadTimesState::Parts.Reset();
+	}
+	Sorted.Sort([](const TPair<FString, NoolithLoadTimesState::FPart>& A, const TPair<FString, NoolithLoadTimesState::FPart>& B)
+	{
+		return A.Value.Seconds > B.Value.Seconds;
+	});
+	double Work = 0.0;
+	for (const TPair<FString, NoolithLoadTimesState::FPart>& Pair : Sorted)
+	{
+		if (Pair.Key.StartsWith(TEXT("stage ")))
+		{
+			Work += Pair.Value.Seconds;
+		}
+	}
+	UE_LOG(LogNoolith, Display, TEXT("Noolith: %s - load times: %.2fs in all, %.2fs of it the stages' work, %.2fs between them (drawing frames, other work)"),
+		*Title, WallSeconds, Work, WallSeconds - Work);
+	for (const TPair<FString, NoolithLoadTimesState::FPart>& Pair : Sorted)
+	{
+		UE_LOG(LogNoolith, Display, TEXT("Noolith:   %-44s %8.3fs  %6d x, slowest %7.1f ms"),
+			*Pair.Key, Pair.Value.Seconds, Pair.Value.Count, Pair.Value.Slowest * 1000.0);
+	}
 }

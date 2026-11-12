@@ -237,6 +237,7 @@ UTexture* UNoolithAssetSubsystem::TryLoadTexture(const FString& GamePath, FStrin
 	{
 		return *Cached;
 	}
+	const FNoolithLoadTimer Timer(TEXT("texture: read and create"));
 
 	// Imported in the editor (noolith.ImportTextures): a real texture asset, streamed by Unreal.
 	if (CVarNoolithImportedTextures.GetValueOnGameThread() != 0)
@@ -668,15 +669,21 @@ UStaticMesh* UNoolithAssetSubsystem::LoadMesh(const FString& RelativePath, FStri
 	}
 
 	FNoolithMeshData Data;
-	if (!Data.LoadFromFile(FPaths::Combine(GetGameDataDir(), Key), OutError))
 	{
-		return nullptr;
+		const FNoolithLoadTimer Timer(TEXT("mesh: read .nmesh"));
+		if (!Data.LoadFromFile(FPaths::Combine(GetGameDataDir(), Key), OutError))
+		{
+			return nullptr;
+		}
 	}
 
 	TArray<UMaterialInterface*> Materials;
-	for (const FNoolithMeshMaterial& Material : Data.Materials)
 	{
-		Materials.Add(GetMaterial(Material));
+		const FNoolithLoadTimer Timer(TEXT("mesh: materials (textures included)"));
+		for (const FNoolithMeshMaterial& Material : Data.Materials)
+		{
+			Materials.Add(GetMaterial(Material));
+		}
 	}
 
 	UStaticMesh* Mesh = FNoolithMeshLoader::BuildStaticMesh(Data, Materials, FPaths::GetBaseFilename(Key), this, OutError);

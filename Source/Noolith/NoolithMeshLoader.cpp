@@ -1,5 +1,6 @@
 #include "NoolithMeshLoader.h"
 #include "Noolith.h"
+#include "NoolithProgress.h"
 
 #include "Engine/StaticMesh.h"
 #include "Materials/MaterialInterface.h"
@@ -294,9 +295,12 @@ UStaticMesh* FNoolithMeshLoader::BuildStaticMesh(const FNoolithMeshData& Mesh, c
 	const FString& DebugName, UObject* Outer, FString& OutError)
 {
 	FMeshDescription Description;
-	if (!FillMeshDescription(Mesh, Description, OutError))
 	{
-		return nullptr;
+		const FNoolithLoadTimer Timer(TEXT("mesh: build - mesh description"));
+		if (!FillMeshDescription(Mesh, Description, OutError))
+		{
+			return nullptr;
+		}
 	}
 
 	UObject* const OuterObject = Outer ? Outer : GetTransientPackage();
@@ -325,6 +329,7 @@ UStaticMesh* FNoolithMeshLoader::BuildStaticMesh(const FNoolithMeshData& Mesh, c
 
 	TArray<const FMeshDescription*> Descriptions;
 	Descriptions.Add(&Description);
+	const FNoolithLoadTimer Timer(TEXT("mesh: build - BuildFromMeshDescriptions"));
 	if (!StaticMesh->BuildFromMeshDescriptions(Descriptions, Params))
 	{
 		OutError = TEXT("BuildFromMeshDescriptions failed");

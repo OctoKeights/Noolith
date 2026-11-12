@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HAL/PlatformTime.h"
 
 /** One step of a task run on the game thread with FNoolithProgress::RunOnGameThread. */
 struct FNoolithWorkItem
@@ -64,4 +65,42 @@ public:
 	 */
 	static void RunOnGameThread(const FString& Name, TArray<FNoolithWorkItem> Items, TFunction<FString()> OnFinished,
 		const UObject* Owner = nullptr, double BudgetMs = 15.0);
+};
+
+/**
+ * Where the time of a long game-thread task goes (noolith.LoadTimes 1): the work each stage of
+ * RunOnGameThread did (its Output Log line counts the frames drawn in between too) and the parts
+ * timed with FNoolithLoadTimer, listed in the Output Log when the task ends. Parts nest: a part
+ * timed inside another is counted in both.
+ */
+class NOOLITH_API FNoolithLoadTimes
+{
+public:
+	static bool IsEnabled();
+	/** Adds Seconds to Part (thread-safe). */
+	static void Add(const FString& Part, double Seconds);
+	/** Logs the parts timed since the last call, slowest first, and forgets them. */
+	static void LogAndReset(const FString& Title, double WallSeconds);
+};
+
+/** Times its scope as a part of FNoolithLoadTimes, when that's on. */
+struct FNoolithLoadTimer
+{
+	explicit FNoolithLoadTimer(const TCHAR* InPart)
+		: Part(InPart), Start(FNoolithLoadTimes::IsEnabled() ? FPlatformTime::Seconds() : -1.0)
+	{
+	}
+	~FNoolithLoadTimer()
+	{
+		if (Start >= 0.0)
+		{
+			FNoolithLoadTimes::Add(Part, FPlatformTime::Seconds() - Start);
+		}
+	}
+	FNoolithLoadTimer(const FNoolithLoadTimer&) = delete;
+	FNoolithLoadTimer& operator=(const FNoolithLoadTimer&) = delete;
+
+private:
+	const TCHAR* Part;
+	double Start;
 };

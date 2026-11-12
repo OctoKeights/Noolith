@@ -368,18 +368,22 @@ void ANoolithLevelActor::AddCell(const TSharedPtr<FJsonObject>& Cell)
 		return;
 	}
 	UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
-	Component->SetStaticMesh(Mesh);
-	for (int32 i = 0; i < SectionMaterials.Num(); ++i)
 	{
-		Component->SetMaterial(i, SectionMaterials[i]);
+		const FNoolithLoadTimer Timer(TEXT("cell: component"));
+		Component->SetStaticMesh(Mesh);
+		for (int32 i = 0; i < SectionMaterials.Num(); ++i)
+		{
+			Component->SetMaterial(i, SectionMaterials[i]);
+		}
+		Component->SetMobility(EComponentMobility::Static);
+		Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Component->SetupAttachment(Root);
+		Component->RegisterComponent();
 	}
-	Component->SetMobility(EComponentMobility::Static);
-	Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	Component->SetupAttachment(Root);
-	Component->RegisterComponent();
 	CellComponents.Add(Component);
 	LevelBounds += Mesh->GetBoundingBox();
 	Triangles += static_cast<int32>(Cell->GetNumberField(TEXT("triangles")));
+	const FNoolithLoadTimer Timer(TEXT("cell: terrain scale and water grid"));
 	FinishCellMaterials(File, Component, SectionMaterials);
 }
 
@@ -674,11 +678,14 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 	// Hidden procedural mesh with complex collision, cooked at runtime.
 	FNoolithMeshData Data;
 	FString Error;
-	if (!Data.LoadFromFile(FPaths::Combine(LevelDir, File), Error))
 	{
-		UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
-		++Failed;
-		return;
+		const FNoolithLoadTimer ReadTimer(TEXT("collision: read .nmesh"));
+		if (!Data.LoadFromFile(FPaths::Combine(LevelDir, File), Error))
+		{
+			UE_LOG(LogNoolith, Warning, TEXT("%s: %s"), *File, *Error);
+			++Failed;
+			return;
+		}
 	}
 	// Bushes and grass are walk-through in the game: no collision for them.
 	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
@@ -717,6 +724,7 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 	Component->SetCastShadow(false);
 	Component->SetupAttachment(Root);
 	Component->RegisterComponent();
+	const FNoolithLoadTimer Timer(TEXT("collision: cook (CreateMeshSection)"));
 	Component->CreateMeshSection(0, Vertices, Triangles32, {}, {}, {}, {}, true);
 	Component->SetMeshSectionVisible(0, false);
 	Component->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
