@@ -300,7 +300,9 @@ public:
         std::replace(p.begin(), p.end(), '\\', '/');
         return Find(p, path);
     }
-    luabind::string update_path(const char* alias, const char* file) const { return Join(Root(alias), file).c_str(); }
+    // update_path(alias, file): where the file is, by the name the converter gave it (a model's
+    // .nmesh, a texture's .ntex), as exist finds it.
+    luabind::string update_path(const char* alias, const char* file) const { return Converted(Join(Root(alias), file)).c_str(); }
 
     std::string SavesRoot() const
     {
