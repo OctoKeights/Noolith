@@ -436,11 +436,36 @@ FString NoolithGetDataVersion(const FString& GameDataDir)
 	return NoolithConversion::ToFString(noolith::ReadDataStatus(noolith::PathFromUtf8(NoolithConversion::ToUtf8(GameDataDir))).converter);
 }
 
-ENoolithDataState NoolithGetDataState(const FString& GameDataDir)
+namespace NoolithConversion
 {
-	// manifest.json, read by the converter library: current only when every step ran completely
-	// at a version this build accepts (older manifests are read too).
-	switch (noolith::ReadDataStatus(noolith::PathFromUtf8(NoolithConversion::ToUtf8(GameDataDir))).state)
+	/**
+	 * manifest.json, read by the converter library: current only when every step ran completely at a
+	 * version this build accepts (older manifests are read too) and, with bCheckSource, from the
+	 * install as it is now (the install the manifest names, if it's still there).
+	 */
+	noolith::DataStatus ReadGameDataStatus(const FString& GameDataDir, bool bCheckSource)
+	{
+		const std::filesystem::path Dir = noolith::PathFromUtf8(ToUtf8(GameDataDir));
+		std::string Fingerprint;
+		if (bCheckSource)
+		{
+			if (const std::optional<noolith::GameInstall> Install = noolith::ConvertedFrom(Dir))
+			{
+				Fingerprint = noolith::VirtualFileSystem::SourceFingerprint(*Install);
+			}
+		}
+		return noolith::ReadDataStatus(Dir, Fingerprint);
+	}
+}
+
+ENoolithDataState NoolithGetDataState(const FString& GameDataDir, bool bCheckSource, bool* bOutSourceChanged)
+{
+	const noolith::DataStatus Status = NoolithConversion::ReadGameDataStatus(GameDataDir, bCheckSource);
+	if (bOutSourceChanged)
+	{
+		*bOutSourceChanged = Status.sourceChanged;
+	}
+	switch (Status.state)
 	{
 	case noolith::DataState::Missing: return ENoolithDataState::Missing;
 	case noolith::DataState::Current: return ENoolithDataState::Current;
@@ -448,9 +473,9 @@ ENoolithDataState NoolithGetDataState(const FString& GameDataDir)
 	}
 }
 
-FString NoolithGetOutdatedSteps(const FString& GameDataDir)
+FString NoolithGetOutdatedSteps(const FString& GameDataDir, bool bCheckSource)
 {
-	const std::uint32_t Outdated = noolith::ReadDataStatus(noolith::PathFromUtf8(NoolithConversion::ToUtf8(GameDataDir))).outdatedSteps;
+	const std::uint32_t Outdated = NoolithConversion::ReadGameDataStatus(GameDataDir, bCheckSource).outdatedSteps;
 	FString Steps;
 	for (std::uint32_t Bit = 1; Bit != 0 && Bit <= noolith::StepRequired; Bit <<= 1)
 	{

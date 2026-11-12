@@ -57,6 +57,11 @@ public:
     NOOLITH_DATA_API static std::vector<std::filesystem::path> ArchivesInMountOrder(const GameInstall& install);
     // The install's gamedata folder ($game_data$ in fsgame.ltx), whose loose files override archives.
     NOOLITH_DATA_API static std::filesystem::path GameDataFolder(const GameInstall& install);
+    // A fingerprint of what the install's data is made from, without opening any archive: the
+    // size and modification time of fsgame.ltx, of each archive in mount order and of every loose
+    // file under gamedata\ (16 hex digits). A patch, a mod or an edited loose file changes it.
+    // Empty if the install can't be listed.
+    NOOLITH_DATA_API static std::string SourceFingerprint(const GameInstall& install);
 
 private:
     GameInstall m_install;

@@ -207,7 +207,7 @@ packaged builds can't make Nanite data (only the editor can). To try Nanite:
 
 1. Open the project and open the console (**Window → Output Log**, then the `Cmd` box at the bottom).
 2. `noolith.DetectGames` lists the S.T.A.L.K.E.R. installs found through GOG, Steam and Epic, with their names (`soc_original`, `cop_ee`, ...). A game the stores don't know about (Anomaly, or a copy installed by hand) is added once with `noolith.AddGame C:\- Anomaly` or the folder box on the menu's Install page, and is listed from then on as `anomaly` (or `cop_original`, ...); `noolith.RemoveGame <folder>` forgets it.
-3. `noolith.Convert cop_original` converts that install into `ConvertedData/cop_original` in the background. Progress shows on screen and in the Output Log. Other forms: `noolith.Convert all`, `noolith.Convert <game folder>`, and options `glb`, `level=zaton`, `steps=textures,models,levels`.
+3. `noolith.Convert cop_original` converts that install into `ConvertedData/cop_original` in the background. Progress shows on screen and in the Output Log. Other forms: `noolith.Convert all`, `noolith.Convert <game folder>`, and options `glb`, `level=zaton`, `steps=textures,models,levels`. Its `manifest.json` records, per step, the converter version and a fingerprint of the install (the sizes and dates of its archives, `fsgame.ltx` and the loose files in `gamedata\`): loading a level converts again the steps a newer converter changed, and every step if a patch or a mod has changed the game's files since.
 4. Once, ever: `noolith.CreateBaseMaterials` creates Noolith's base materials in `Content/Noolith` (commit them).
 5. Press **Play**, open the console (`` ` ``) and try:
    - `noolith.Game cop_original` to pick which converted game to use

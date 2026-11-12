@@ -922,19 +922,25 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 			return;
 		}
 
-		// Converted data missing or made by an older converter: convert the game again first (in the
-		// background, progress on screen), then load the level. Tried once per game and session: if
-		// the conversion fails or finds no install, the level loads from the data there is.
+		// Converted data missing, made by an older converter or from the install before a patch or
+		// mod changed it: convert the game again first (in the background, progress on screen), then
+		// load the level. Tried once per game and session: if the conversion fails or finds no
+		// install, the level loads from the data there is.
 		const FString GameDir = FPaths::Combine(FPaths::GetPath(Assets->GetGameDataDir()), Game);
-		const ENoolithDataState DataState = NoolithGetDataState(GameDir);
+		bool bSourceChanged = false;
+		const ENoolithDataState DataState = NoolithGetDataState(GameDir, true, &bSourceChanged);
 		static TSet<FString> ConvertTried;
 		if (DataState != ENoolithDataState::Current && !ConvertTried.Contains(Game))
 		{
 			if (!NoolithIsConverting())
 			{
 				ConvertTried.Add(Game);
+				if (bSourceChanged)
+				{
+					UE_LOG(LogNoolith, Display, TEXT("Noolith: %s's game files changed since it was converted (a patch or a mod); converting it again."), *Game);
+				}
 				// Outdated data: only the steps whose output changed since (or that didn't finish).
-				const FString OutdatedSteps = DataState == ENoolithDataState::Outdated ? NoolithGetOutdatedSteps(GameDir) : FString();
+				const FString OutdatedSteps = DataState == ENoolithDataState::Outdated ? NoolithGetOutdatedSteps(GameDir, true) : FString();
 				GEngine->Exec(World, *(TEXT("noolith.Convert ") + Game + (OutdatedSteps.IsEmpty() ? FString() : TEXT(" steps=") + OutdatedSteps)));
 			}
 			if (NoolithIsConverting()) // ours, or another one to wait for first
@@ -953,7 +959,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 						{
 							Subsystem->ClearCache(); // textures and meshes may have changed
 						}
-						if (ConvertTried.Contains(Game) && NoolithGetDataState(GameDir) == ENoolithDataState::Outdated)
+						if (ConvertTried.Contains(Game) && NoolithGetDataState(GameDir, true) == ENoolithDataState::Outdated)
 						{
 							UE_LOG(LogNoolith, Display, TEXT("Noolith: %s couldn't be converted again; loading the data an older version converted."), *Game);
 						}

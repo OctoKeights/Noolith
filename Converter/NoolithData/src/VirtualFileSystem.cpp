@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <stdexcept>
 
@@ -229,6 +231,62 @@ fs::path VirtualFileSystem::GameDataFolder(const GameInstall& install)
         if (p.alias == "$game_data$")
             return p.path;
     return install.root / "gamedata";
+}
+
+std::string VirtualFileSystem::SourceFingerprint(const GameInstall& install)
+{
+    // FNV-1a over each source file's name, size and modification time. Names are relative to the
+    // install (lower-case), so the same files give the same fingerprint wherever they are found.
+    std::uint64_t hash = 0xcbf29ce484222325ull;
+    auto add = [&hash](const std::string& text) {
+        for (const unsigned char c : text)
+        {
+            hash ^= c;
+            hash *= 0x100000001b3ull;
+        }
+        hash ^= 0xffu; // separator: "ab"+"c" and "a"+"bc" differ
+        hash *= 0x100000001b3ull;
+    };
+    auto addFile = [&add](const fs::path& path, const std::string& name) {
+        std::error_code sizeEc, timeEc;
+        const std::uintmax_t size = fs::file_size(path, sizeEc);
+        const fs::file_time_type time = fs::last_write_time(path, timeEc);
+        add(name);
+        add(sizeEc ? std::string("-") : std::to_string(size));
+        add(timeEc ? std::string("-") : std::to_string(time.time_since_epoch().count()));
+    };
+    auto relative = [&install](const fs::path& path) { return ToLower(PathToUtf8(path.lexically_relative(install.root))); };
+    try
+    {
+        if (!install.fsgame.empty())
+            addFile(install.fsgame, relative(install.fsgame));
+        for (const fs::path& archive : ArchivesInMountOrder(install))
+            addFile(archive, relative(archive));
+
+        const fs::path gamedata = GameDataFolder(install);
+        std::error_code ec;
+        if (fs::is_directory(gamedata, ec))
+        {
+            std::vector<std::pair<std::string, fs::path>> loose;
+            const bool listed = ForEachDirectoryEntry(gamedata, true, [&](const fs::directory_entry& e) {
+                std::error_code fileEc;
+                if (e.is_regular_file(fileEc))
+                    loose.emplace_back(relative(e.path()), e.path());
+            }, ec);
+            if (!listed)
+                return {}; // a partial listing would give a fingerprint that changes by itself
+            std::sort(loose.begin(), loose.end());
+            for (const auto& [name, path] : loose)
+                addFile(path, name);
+        }
+    }
+    catch (const std::exception&)
+    {
+        return {};
+    }
+    char text[17];
+    std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(hash));
+    return text;
 }
 
 VirtualFileSystem::VirtualFileSystem(const GameInstall& install) : m_install(install)

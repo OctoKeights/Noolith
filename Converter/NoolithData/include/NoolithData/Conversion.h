@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -94,10 +95,18 @@ struct DataStatus
     DataState state = DataState::Missing;
     std::uint32_t outdatedSteps = StepRequired; // the required steps that need converting again
     std::string converter;                      // version that made the data, when it is complete
+    bool sourceChanged = false;                 // a step was converted from the install as it was before a change
 };
 // Reads <outRoot>/manifest.json. Manifests from before per-step versions (no "manifestVersion")
 // count each step they list as made by their "converter", completely. Never throws.
-NOOLITH_DATA_API DataStatus ReadDataStatus(const std::filesystem::path& outRoot);
+// sourceFingerprint: the install's VirtualFileSystem::SourceFingerprint now, or empty not to
+// compare. Each step records the fingerprint it was converted from, and one that differs makes the
+// step outdated (a patch or a mod changed the game's files). Steps recorded before fingerprints
+// existed are taken as converted from the install as it is.
+NOOLITH_DATA_API DataStatus ReadDataStatus(const std::filesystem::path& outRoot, const std::string& sourceFingerprint = {});
+// The install <outRoot>/manifest.json says the data was converted from ("source"), if that folder
+// is still a recognised install. Never throws.
+NOOLITH_DATA_API std::optional<GameInstall> ConvertedFrom(const std::filesystem::path& outRoot);
 
 // Runs the chosen steps. manifest.json keeps the other steps' entries from earlier runs, so data
 // only counts as current once every required step has run completely at this version. Runs limited

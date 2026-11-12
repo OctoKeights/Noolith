@@ -65,7 +65,7 @@ The normal way to run it, for each install:
 | `levels/<name>/` | `level`, `level.geom`, `level.cform` | geometry merged per 100 m cell, instanced trees, collision per cell, static lights, `level.json` |
 | `config(s)/**`, `scripts/**` | configs, UI (`ui\*.xml`, `textures_descr`), text, fonts, Lua | re-encoded to UTF-8 (XML declarations updated); the UI fonts' character tables (`textures\ui\*.ini`) copied |
 | `sounds/**`, `spawns/**`, `ai/**`, per-level game files | | copied unchanged for later steps |
-| `manifest.json` | | game, edition, and per step the converter version, whether it covered every file, counts; data is current once every step has run completely |
+| `manifest.json` | | game, edition, source folder, and per step the converter version, whether it covered every file, the install's source fingerprint (`VirtualFileSystem::SourceFingerprint`: sizes and dates of `fsgame.ltx`, the archives and `gamedata\`'s loose files), counts; data is current once every step has run completely from the install as it is |
 
 All geometry is converted to Unreal space: centimetres, X forward, Y right, Z up. File layouts are documented in the headers (`Texture.h`, `Mesh.h`, `Animation.h`, `Level.h`); the Unreal loaders in `Source/Noolith` read the same layouts.
 

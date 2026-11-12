@@ -24,6 +24,11 @@ NOOLITH_API void NoolithRemoveGameFolder(const FString& Folder);
  * State of a game's converted data folder (its manifest.json): missing, outdated (a step is missing,
  * was interrupted or limited to some files, or was made by a converter whose output of that step has
  * changed since; convert again), or current.
+ *
+ * bCheckSource also compares the install the data was converted from with the fingerprint each step
+ * recorded (its archives' and gamedata's loose files' sizes and dates): a patch or a mod installed
+ * since makes the data outdated. That lists the install's files (a few milliseconds), so it's for
+ * loading a level, not for every frame. bOutSourceChanged (if given) says whether it did.
  */
 enum class ENoolithDataState : uint8
 {
@@ -31,13 +36,16 @@ enum class ENoolithDataState : uint8
 	Outdated,
 	Current,
 };
-NOOLITH_API ENoolithDataState NoolithGetDataState(const FString& GameDataDir);
+NOOLITH_API ENoolithDataState NoolithGetDataState(const FString& GameDataDir, bool bCheckSource = false, bool* bOutSourceChanged = nullptr);
 
 /** The converter version that made a game's data ("0.4.1"; empty if not converted or not current). */
 NOOLITH_API FString NoolithGetDataVersion(const FString& GameDataDir);
 
-/** The steps a game's data needs converted again, for noolith.Convert's steps= ("models,levels"; empty if current). */
-NOOLITH_API FString NoolithGetOutdatedSteps(const FString& GameDataDir);
+/**
+ * The steps a game's data needs converted again, for noolith.Convert's steps= ("models,levels"; empty
+ * if current). bCheckSource as for NoolithGetDataState.
+ */
+NOOLITH_API FString NoolithGetOutdatedSteps(const FString& GameDataDir, bool bCheckSource = false);
 
 /** The converter version this build writes ("0.4.1"). */
 NOOLITH_API FString NoolithConverterVersion();

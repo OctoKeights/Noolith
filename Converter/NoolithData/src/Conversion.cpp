@@ -178,6 +178,7 @@ struct ManifestStep
 {
     std::string converter; // version that ran the step
     bool complete = false; // every file and level, not limited to a pattern or some levels
+    std::string source;    // the install's SourceFingerprint it was converted from (empty: from before fingerprints)
     std::uint64_t converted = 0, failed = 0, bytes = 0;
 };
 using ManifestSteps = std::map<std::string, ManifestStep>;
@@ -209,6 +210,7 @@ ManifestSteps ReadManifestSteps(const fs::path& outRoot, bool* found = nullptr)
         ManifestStep s;
         s.converter = perStep ? entry.StringOr("converter") : runVersion;
         s.complete = perStep ? entry.BoolOr("complete") : true;
+        s.source = entry.StringOr("sourceFingerprint");
         s.converted = static_cast<std::uint64_t>(entry.NumberOr("converted"));
         s.failed = static_cast<std::uint64_t>(entry.NumberOr("failed"));
         s.bytes = static_cast<std::uint64_t>(entry.NumberOr("bytes"));
@@ -217,8 +219,15 @@ ManifestSteps ReadManifestSteps(const fs::path& outRoot, bool* found = nullptr)
     return steps;
 }
 
-// The required steps that aren't recorded as complete at a version this converter accepts.
-std::uint32_t OutdatedSteps(const ManifestSteps& steps)
+// A step converted from the install as it was before a change: both fingerprints known and different.
+bool SourceDiffers(const ManifestStep& step, const std::string& sourceFingerprint)
+{
+    return !sourceFingerprint.empty() && !step.source.empty() && step.source != sourceFingerprint;
+}
+
+// The required steps that aren't recorded as complete at a version this converter accepts, from
+// the install as it is now (sourceFingerprint; empty = not compared).
+std::uint32_t OutdatedSteps(const ManifestSteps& steps, const std::string& sourceFingerprint, bool* sourceChanged = nullptr)
 {
     std::uint32_t outdated = 0;
     for (const StepInfo& info : kSteps)
@@ -227,14 +236,21 @@ std::uint32_t OutdatedSteps(const ManifestSteps& steps)
         if (it == steps.end() || !it->second.complete || CompareVersions(it->second.converter, info.minimumVersion) < 0 ||
             CompareVersions(it->second.converter, kConverterVersion) > 0)
             outdated |= info.step;
+        else if (SourceDiffers(it->second, sourceFingerprint))
+        {
+            outdated |= info.step;
+            if (sourceChanged && (info.step & StepRequired))
+                *sourceChanged = true;
+        }
     }
     return outdated & StepRequired;
 }
 
-void WriteManifest(const fs::path& outRoot, const VirtualFileSystem& vfs, const ManifestSteps& steps, bool inProgress, double seconds)
+void WriteManifest(const fs::path& outRoot, const VirtualFileSystem& vfs, const ManifestSteps& steps, const std::string& sourceFingerprint,
+    bool inProgress, double seconds)
 {
     const GameInstall& g = vfs.Install();
-    const bool current = !inProgress && OutdatedSteps(steps) == 0;
+    const bool current = !inProgress && OutdatedSteps(steps, sourceFingerprint) == 0;
     std::ostringstream json;
     json << "{\n  \"format\": \"noolith-converted-data\",\n  \"manifestVersion\": " << kManifestVersion << ",\n";
     // Only complete, current data names a converter (older builds compare just this).
@@ -248,7 +264,10 @@ void WriteManifest(const fs::path& outRoot, const VirtualFileSystem& vfs, const 
     for (const auto& [name, s] : steps)
     {
         json << (first ? "\n" : ",\n") << "    \"" << name << "\": {\"converter\": \"" << JsonEscape(s.converter)
-             << "\", \"complete\": " << (s.complete ? "true" : "false") << ", \"converted\": " << s.converted
+             << "\", \"complete\": " << (s.complete ? "true" : "false");
+        if (!s.source.empty())
+            json << ", \"sourceFingerprint\": \"" << JsonEscape(s.source) << "\"";
+        json << ", \"converted\": " << s.converted
              << ", \"failed\": " << s.failed << ", \"bytes\": " << s.bytes << "}";
         first = false;
     }
@@ -281,14 +300,14 @@ const char* StepMinimumVersion(std::uint32_t step)
     return kConverterVersion;
 }
 
-DataStatus ReadDataStatus(const fs::path& outRoot)
+DataStatus ReadDataStatus(const fs::path& outRoot, const std::string& sourceFingerprint)
 {
     DataStatus status;
     try
     {
         bool found = false;
         const ManifestSteps steps = ReadManifestSteps(outRoot, &found);
-        status.outdatedSteps = OutdatedSteps(steps);
+        status.outdatedSteps = OutdatedSteps(steps, sourceFingerprint, &status.sourceChanged);
         if (!found || steps.empty())
             status.state = DataState::Missing;
         else
@@ -308,6 +327,24 @@ DataStatus ReadDataStatus(const fs::path& outRoot)
         status.state = DataState::Outdated;
     }
     return status;
+}
+
+std::optional<GameInstall> ConvertedFrom(const fs::path& outRoot)
+{
+    try
+    {
+        const std::optional<JsonValue> root = ParseJson(ReadTextFile(outRoot / "manifest.json"));
+        if (!root || root->type != JsonValue::Type::Object || root->StringOr("format") != "noolith-converted-data")
+            return std::nullopt;
+        const std::string source = root->StringOr("source");
+        if (source.empty())
+            return std::nullopt;
+        return IdentifyInstall(PathFromUtf8(source));
+    }
+    catch (const std::exception&)
+    {
+        return std::nullopt;
+    }
 }
 
 StepReport ConvertModels(const VirtualFileSystem& vfs, const fs::path& outRoot, const ConversionOptions& options)
@@ -576,6 +613,8 @@ ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const fs::path& ou
     ConversionReport report;
     const auto start = std::chrono::steady_clock::now();
     fs::create_directories(outRoot);
+    // What the install is made of now: each step this run converts records it (ReadDataStatus).
+    const std::string fingerprint = VirtualFileSystem::SourceFingerprint(vfs.Install());
 
     // The steps this run redoes leave the manifest first: until a step has finished, its files
     // are a mix of old and new, and an interrupted run must not leave the data looking current.
@@ -584,7 +623,7 @@ ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const fs::path& ou
     for (const StepInfo& info : kSteps)
         if (options.steps & info.step)
             manifest.erase(info.name);
-    WriteManifest(outRoot, vfs, manifest, true, 0.0);
+    WriteManifest(outRoot, vfs, manifest, fingerprint, true, 0.0);
 
     // A step limited to a pattern or to some levels completes the data only if it was complete
     // at this version before (its other files are still there and its index was merged).
@@ -593,18 +632,20 @@ ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const fs::path& ou
         const bool limited = !AllFiles(options) || (step == StepLevels && !options.levels.empty());
         ManifestStep m;
         m.converter = kConverterVersion;
+        m.source = fingerprint;
         m.complete = true;
         if (limited)
         {
             const auto it = previous.find(name);
-            m.complete = it != previous.end() && it->second.complete && it->second.converter == kConverterVersion;
+            m.complete = it != previous.end() && it->second.complete && it->second.converter == kConverterVersion &&
+                !SourceDiffers(it->second, fingerprint);
         }
         m.converted = s.converted;
         m.failed = s.failed;
         m.bytes = s.bytesOut;
         manifest[name] = m;
         report.steps[name] = s;
-        WriteManifest(outRoot, vfs, manifest, true, 0.0);
+        WriteManifest(outRoot, vfs, manifest, fingerprint, true, 0.0);
     };
 
     if (options.steps & StepTextures)
@@ -640,7 +681,7 @@ ConversionReport ConvertInstall(const VirtualFileSystem& vfs, const fs::path& ou
 
     report.warnings = vfs.CrcMismatches();
     report.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    WriteManifest(outRoot, vfs, manifest, false, report.seconds);
+    WriteManifest(outRoot, vfs, manifest, fingerprint, false, report.seconds);
     return report;
 }
 } // namespace noolith

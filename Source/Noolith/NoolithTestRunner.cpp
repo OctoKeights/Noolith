@@ -133,11 +133,19 @@ namespace NoolithTestRunner
 		return FPaths::ConvertRelativePathToFull(FPaths::Combine(Root, Game));
 	}
 
-	/** Converted by this converter version (older data is converted again: it lacks newer data). */
+	/**
+	 * Converted by this converter version from the install as it is (older data is converted again:
+	 * it lacks newer data; so is data from before a patch or mod changed the game's files).
+	 */
 	static bool IsConverted(const FString& Game)
 	{
-		const ENoolithDataState State = NoolithGetDataState(GameDataDir(Game));
-		if (State == ENoolithDataState::Outdated)
+		bool bSourceChanged = false;
+		const ENoolithDataState State = NoolithGetDataState(GameDataDir(Game), true, &bSourceChanged);
+		if (bSourceChanged)
+		{
+			UE_LOG(LogNoolith, Display, TEXT("Noolith: %s's game files changed since it was converted (a patch or a mod); converting again."), *Game);
+		}
+		else if (State == ENoolithDataState::Outdated)
 		{
 			UE_LOG(LogNoolith, Display, TEXT("Noolith: %s was converted by an older converter; converting again (converter %s)."),
 				*Game, *NoolithConverterVersion());

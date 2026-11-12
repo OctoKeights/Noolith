@@ -387,6 +387,36 @@ void TestManifest()
     ConvertInstall(vfs, out, options);
     Check(ReadDataStatus(out).state == DataState::Current, "manifest: pattern run over current data stays current");
 
+    // The install changes (a patch, a mod): every step was converted from it as it was.
+    const std::string before = VirtualFileSystem::SourceFingerprint(install);
+    Check(before.size() == 16 && before == VirtualFileSystem::SourceFingerprint(install), "fingerprint: 16 hex digits, the same twice");
+    Check(ReadDataStatus(out, before).state == DataState::Current, "fingerprint: unchanged install is current");
+    const std::string modded = "[section]\nkey = modded value\n";
+    WriteFileAtomic(root / "game" / "gamedata" / "configs" / "test.ltx", modded.data(), modded.size());
+    const std::string after = VirtualFileSystem::SourceFingerprint(install);
+    Check(!after.empty() && after != before, "fingerprint: an edited loose file changes it");
+    status = ReadDataStatus(out, after);
+    Check(status.state == DataState::Outdated && status.sourceChanged && status.outdatedSteps == StepRequired,
+        "fingerprint: changed install makes every step outdated");
+    Check(ReadDataStatus(out).state == DataState::Current && !ReadDataStatus(out).sourceChanged, "fingerprint: not compared when not given");
+    {
+        const VirtualFileSystem changed(install);
+        options.steps = StepModels; // still limited to meshes\dynamics\*: the rest of the step is from before
+        ConvertInstall(changed, out, options);
+        status = ReadDataStatus(out, after);
+        Check(status.state == DataState::Outdated && (status.outdatedSteps & StepModels), "fingerprint: a limited run over a changed install is not complete");
+        options.steps = StepAll;
+        options.pattern = "*";
+        ConvertInstall(changed, out, options);
+        status = ReadDataStatus(out, after);
+        Check(status.state == DataState::Current && !status.sourceChanged, "fingerprint: a full run over the changed install is current");
+        Check(ReadDataStatus(out, before).state == DataState::Outdated, "fingerprint: recorded per step");
+        const std::string text = ReadTextFile(out / "configs" / "test.ltx");
+        Check(text.find("modded") != std::string::npos, "fingerprint: the changed file was converted again");
+    }
+    // ConvertedFrom: the test folder isn't a recognised install.
+    Check(!ConvertedFrom(out), "fingerprint: no install for a folder that isn't one");
+
     // An interrupted run: the steps it was redoing are out until they finish.
     const std::string inProgress = "{\"format\": \"noolith-converted-data\", \"manifestVersion\": 2, \"inProgress\": true, \"steps\": {"
         "\"text\": {\"converter\": \"" + std::string(kConverterVersion) + "\", \"complete\": true}}}";
