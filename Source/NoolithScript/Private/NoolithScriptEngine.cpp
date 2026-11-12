@@ -448,6 +448,39 @@ bool FNoolithScriptEngine::StartGame(FString& OutError)
 	return bOk;
 }
 
+void FNoolithScriptEngine::StartProfile(int32 IntervalMs)
+{
+	if (Engine && Engine->IsValid())
+	{
+		Engine->StartProfile(IntervalMs);
+	}
+}
+
+bool FNoolithScriptEngine::IsProfiling() const
+{
+	return Engine && Engine->IsProfiling();
+}
+
+void FNoolithScriptEngine::DropProfileGap()
+{
+	if (Engine && Engine->IsProfiling())
+	{
+		Engine->DropProfileGap();
+	}
+}
+
+int32 FNoolithScriptEngine::StopProfile(FString& OutSummary, FString& OutFolded)
+{
+	if (!Engine || !Engine->IsProfiling())
+	{
+		return 0;
+	}
+	const noolith::script::Engine::ProfileReport Report = Engine->StopProfile();
+	OutSummary = NoolithScriptEngineDetail::ToF(Report.summary);
+	OutFolded = NoolithScriptEngineDetail::ToF(Report.folded);
+	return Report.samples;
+}
+
 bool FNoolithScriptEngine::HasALife() const
 {
 	return Engine && Engine->HasALife();

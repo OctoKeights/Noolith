@@ -344,6 +344,27 @@ public:
     void UpdateALife(uint32_t deltaMs);
     // The game runs the simulation of its all.spawn.
     bool HasALife() const;
+
+    // The scripts' sampling profiler (LuaJIT's luaJIT_profile_start: the call stack every
+    // intervalMs, JIT-compiled code included): where the scripts' time goes between StartProfile
+    // and StopProfile. One profile at a time.
+    struct ProfileReport
+    {
+        int samples = 0;
+        // The VM's states, then the functions with the most samples (their own, and with what they
+        // call), then the lines with the most.
+        std::string summary;
+        // One line per call stack, root first, with its samples ("a;b;c 12"): flame graph tools
+        // (speedscope, flamegraph.pl) read it.
+        std::string folded;
+    };
+    void StartProfile(int intervalMs = 1);
+    ProfileReport StopProfile(size_t top = 30);
+    // LuaJIT's profiler counts timer ticks while no script runs too, and charges them to the next
+    // line that runs: called before the scripts' frame (between frames nothing of theirs runs), it
+    // drops the ticks gathered since.
+    void DropProfileGap();
+    bool IsProfiling() const { return profiling; }
     // The people and monsters that came onto the level or left it (not the actor), in order, since the last call.
     std::vector<ALifeSwitch> TakeALifeSwitches() { return std::move(alifeSwitches); }
     // One of them died on the level (killer: an object id, 0xFFFF none): its level object's death
@@ -453,6 +474,7 @@ private:
     void SetupRequire();
     void RegisterCatalogue();
 
+    static void ProfileSample(void* data, lua_State* state, int samples, int vmstate);
     static int AutoLoad(lua_State* L);
     static int PrintFn(lua_State* L);
     static int RequireLoader(lua_State* L);
@@ -500,6 +522,11 @@ private:
     bool hudVisible = true;
     bool weaponShown = true;
     std::shared_ptr<void> startDialogObject; // the scripts' main_menu instance while the menu is shown
+    bool profiling = false;
+    bool profileDropping = false;
+    std::map<std::string, int> profileStacks; // root first, ';' between: samples
+    std::map<std::string, int> profileLines;  // the leaf's module:line: samples
+    std::map<char, int> profileStates;        // LuaJIT's VM state of each sample
 };
 
 // Engine functions for the scripts, by area (ScriptExports*.cpp).

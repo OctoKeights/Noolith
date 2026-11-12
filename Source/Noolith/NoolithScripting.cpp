@@ -8,6 +8,9 @@
 #include "HAL/FileManager.h"
 #include "HAL/IConsoleManager.h"
 #include "HAL/PlatformTime.h"
+#include "Containers/Ticker.h"
+#include "Misc/DateTime.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "EngineUtils.h"
@@ -38,6 +41,41 @@ namespace NoolithScriptingDetail
 		TEXT("noolith.ALife"), 1,
 		TEXT("1: the people and monsters come from the game's A-Life simulation (all.spawn and the scripts' squads), onto the level as ")
 		TEXT("they switch online around the player. 0: they stand where the game starts them (noolith.LevelPeople). Applies to levels loaded afterwards."));
+
+	TAutoConsoleVariable<int32> CVarScriptProfile(
+		TEXT("noolith.ScriptProfile"), 0,
+		TEXT("1: profile the game's scripts while they start a game on each level loaded (the busiest functions and lines in the log, the call ")
+		TEXT("stacks in Saved/Profiling/Noolith for flame graph tools). noolith.ScriptProfileNow profiles play."));
+
+	/**
+	 * Stops the scripts' profile and reports it: the summary in the log, the call stacks in
+	 * Saved/Profiling/Noolith/scripts_<What>_<time>.folded (speedscope, flamegraph.pl).
+	 */
+	void ReportScriptProfile(FNoolithScriptEngine& Scripts, const FString& What, double WallSeconds = 0.0)
+	{
+		FString Summary, Folded;
+		const int32 Samples = Scripts.StopProfile(Summary, Folded);
+		if (Samples == 0)
+		{
+			UE_LOG(LogNoolith, Display, TEXT("Script profile (%s): no samples (the scripts didn't run)"), *What);
+			return;
+		}
+		const FString File = FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Profiling"), TEXT("Noolith"),
+			FString::Printf(TEXT("scripts_%s_%s.folded"), *What, *FDateTime::Now().ToString(TEXT("%Y%m%d_%H%M%S")))));
+		FFileHelper::SaveStringToFile(Folded, *File, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);
+		UE_LOG(LogNoolith, Display, TEXT("Script profile (%s), call stacks in %s:"), *What, *File);
+		if (WallSeconds > 0.0)
+		{
+			// A sample every millisecond the scripts ran.
+			UE_LOG(LogNoolith, Display, TEXT("  The scripts ran about %d ms of %.0f s (%.1f%%)"), Samples, WallSeconds, Samples / (10.0 * WallSeconds));
+		}
+		TArray<FString> Lines;
+		Summary.ParseIntoArrayLines(Lines);
+		for (const FString& Line : Lines)
+		{
+			UE_LOG(LogNoolith, Display, TEXT("  %s"), *Line);
+		}
+	}
 
 	TAutoConsoleVariable<int32> CVarScriptLog(
 		TEXT("noolith.ScriptLog"), 0,
@@ -272,6 +310,11 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 	Scripts->Effects = MakeShared<FNoolithScriptEffects>(GetWorld());
 	Scripts->SetLevelName(LevelName);
 
+	const bool bProfile = CVarScriptProfile.GetValueOnGameThread() != 0;
+	if (bProfile)
+	{
+		Scripts->StartProfile();
+	}
 	FString Error;
 	{
 		const FNoolithLoadTimer Timer(TEXT("scripts: start a game (StartGame)"));
@@ -286,6 +329,10 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 	{
 		const FNoolithLoadTimer Timer(TEXT("scripts: the actor's object (SpawnObject)"));
 		Actor = Scripts->SpawnObject(0, TEXT("actor"), TEXT("actor"), Position, Direction);
+	}
+	if (bProfile)
+	{
+		ReportScriptProfile(*Scripts, TEXT("newgame_") + LevelName);
 	}
 	bALife = CVarALife.GetValueOnGameThread() != 0 && Scripts->HasALife();
 	UE_LOG(LogNoolith, Log, TEXT("Scripts: %s"), *Describe());
@@ -330,6 +377,8 @@ void UNoolithScriptSubsystem::Tick(float DeltaTime)
 	{
 		return;
 	}
+	// noolith.ScriptProfileNow: only the scripts' own time counts, not the rest of the frame.
+	Scripts->DropProfileGap();
 	// The game's clock: this world's DeltaTime (dilated; no ticks while paused).
 	Scripts->Advance(DeltaTime);
 	if (Actor)
@@ -617,6 +666,39 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithScriptReport(
 						*FString::Join(Missing, TEXT(", ")));
 				}
 			}
+		}));
+
+static FAutoConsoleCommandWithWorldAndArgs GNoolithScriptProfileNow(
+	TEXT("noolith.ScriptProfileNow"),
+	TEXT("noolith.ScriptProfileNow [seconds=10] - profile the game's scripts while playing for that long, then list where their time went ")
+	TEXT("(and the call stacks in Saved/Profiling/Noolith). noolith.ScriptProfile 1 profiles their start of a game instead."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda(
+		[](const TArray<FString>& Args, UWorld* World)
+		{
+			const UNoolithScriptSubsystem* Subsystem = UNoolithScriptSubsystem::Get(World);
+			FNoolithScriptEngine* Scripts = Subsystem ? Subsystem->GetEngine() : nullptr;
+			if (!Scripts)
+			{
+				UE_LOG(LogNoolith, Display, TEXT("Script profile: no game running (start Play and load a level)"));
+				return;
+			}
+			if (Scripts->IsProfiling())
+			{
+				UE_LOG(LogNoolith, Display, TEXT("Script profile: one is already running"));
+				return;
+			}
+			const float Seconds = Args.Num() > 0 ? FMath::Max(1.0f, FCString::Atof(*Args[0])) : 10.0f;
+			Scripts->StartProfile();
+			UE_LOG(LogNoolith, Display, TEXT("Script profile: %.0f s of play"), Seconds);
+			FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Seconds](float) -> bool
+			{
+				// The engine the profile started on, if it's still there (ResetScripts makes a new one).
+				if (FNoolithScriptEngine* Running = NoolithScriptingDetail::Engine.Get(); Running && Running->IsProfiling())
+				{
+					NoolithScriptingDetail::ReportScriptProfile(*Running, TEXT("play"), Seconds);
+				}
+				return false;
+			}), Seconds);
 		}));
 
 static FAutoConsoleCommandWithWorldAndArgs GNoolithALifeReport(

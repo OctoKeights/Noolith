@@ -184,6 +184,8 @@ Engine::~Engine()
     mainMenu.reset();
     alife.reset();   // holds Lua objects
     factory.reset(); // holds Lua objects
+    if (L && profiling)
+        luaJIT_profile_stop(L);
     if (L)
         lua_close(L);
     if (CurrentEngine == this)

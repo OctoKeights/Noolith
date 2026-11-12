@@ -212,6 +212,17 @@ public:
 
 	/** The game runs the simulation of its all.spawn: the people and monsters come from it. */
 	bool HasALife() const;
+
+	/**
+	 * The scripts' sampling profiler (LuaJIT's: the call stack every IntervalMs): where the scripts'
+	 * time goes until StopProfile, which returns the samples, a summary for the log (the busiest
+	 * functions and lines) and the stacks in the folded format flame graph tools read.
+	 */
+	void StartProfile(int32 IntervalMs = 1);
+	bool IsProfiling() const;
+	/** Before the scripts' frame: drops the profiler's ticks from between frames (Engine::DropProfileGap). */
+	void DropProfileGap();
+	int32 StopProfile(FString& OutSummary, FString& OutFolded);
 	/**
 	 * A frame of the simulation, after the actor's UpdateObject (it switches around the actor): who
 	 * comes onto the level and who goes (TakeALifeSwitches), the scheduler's updates.
