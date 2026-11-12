@@ -513,6 +513,13 @@ void Zone::DistanceTo(const float point[3], float& distance, float& radius) cons
             nearest = &s;
         }
     }
+    if (!nearest)
+    {
+        // No shapes (or none at a finite distance): the zone's own sphere.
+        distance = Distance(point, Position());
+        radius = sphereRadius;
+        return;
+    }
     distance = best;
     if (nearest->type == SpawnShape::Type::Sphere)
         radius = nearest->sphere[3];
