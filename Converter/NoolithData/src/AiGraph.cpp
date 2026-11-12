@@ -331,6 +331,44 @@ std::uint32_t LevelGraph::VertexNear(const float position[3]) const
     return best != kInvalidVertex ? best : NearestVertex(position);
 }
 
+namespace
+{
+// The search's per-vertex costs and links back, kept between searches (one set a thread) and
+// marked with the search they belong to instead of being cleared, as X-Ray's graph engine keeps
+// its data storage: a level graph has hundreds of thousands of cells, and clearing them for each
+// search cost more than the search.
+struct LevelSearchStorage
+{
+    std::vector<float> g;
+    std::vector<std::uint32_t> came;
+    std::vector<std::uint32_t> mark;
+    std::uint32_t search = 0;
+
+    void Begin(std::size_t vertices)
+    {
+        if (mark.size() != vertices)
+        {
+            g.assign(vertices, 0.0f);
+            came.assign(vertices, kInvalidVertex);
+            mark.assign(vertices, 0);
+            search = 0;
+        }
+        if (++search == 0)
+        {
+            std::fill(mark.begin(), mark.end(), 0u);
+            search = 1;
+        }
+    }
+    float G(std::uint32_t v) const { return mark[v] == search ? g[v] : std::numeric_limits<float>::max(); }
+    void Set(std::uint32_t v, float cost, std::uint32_t from)
+    {
+        mark[v] = search;
+        g[v] = cost;
+        came[v] = from;
+    }
+};
+} // namespace
+
 std::vector<std::uint32_t> LevelGraph::FindPath(std::uint32_t from, std::uint32_t to, std::uint32_t maxVisited) const
 {
     std::vector<std::uint32_t> path;
@@ -344,10 +382,12 @@ std::vector<std::uint32_t> LevelGraph::FindPath(std::uint32_t from, std::uint32_
         std::uint32_t id;
         bool operator>(const Node& o) const { return f > o.f; }
     };
-    std::vector<float> g(vertices.size(), std::numeric_limits<float>::max());
-    std::vector<std::uint32_t> came(vertices.size(), kInvalidVertex);
-    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open;
-    g[from] = 0.0f;
+    thread_local LevelSearchStorage storage;
+    storage.Begin(vertices.size());
+    std::vector<Node> heap;
+    heap.reserve(256);
+    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> open(std::greater<Node>(), std::move(heap));
+    storage.Set(from, 0.0f, kInvalidVertex);
     open.push({Distance(from, to), from});
     std::uint32_t visited = 0;
     while (!open.empty())
@@ -356,12 +396,13 @@ std::vector<std::uint32_t> LevelGraph::FindPath(std::uint32_t from, std::uint32_
         open.pop();
         if (n.id == to)
         {
-            for (std::uint32_t v = to; v != kInvalidVertex; v = came[v])
+            for (std::uint32_t v = to; v != kInvalidVertex; v = storage.came[v])
                 path.push_back(v);
             std::reverse(path.begin(), path.end());
             return path;
         }
-        if (n.f > g[n.id] + Distance(n.id, to) + 1e-4f)
+        const float gn = storage.G(n.id);
+        if (n.f > gn + Distance(n.id, to) + 1e-4f)
             continue; // a stale entry
         if (maxVisited && ++visited > maxVisited)
             break;
@@ -369,11 +410,10 @@ std::vector<std::uint32_t> LevelGraph::FindPath(std::uint32_t from, std::uint32_
         {
             if (link == kInvalidVertex)
                 continue;
-            const float ng = g[n.id] + Distance(n.id, link);
-            if (ng < g[link])
+            const float ng = gn + Distance(n.id, link);
+            if (ng < storage.G(link))
             {
-                g[link] = ng;
-                came[link] = n.id;
+                storage.Set(link, ng, n.id);
                 open.push({ng + Distance(link, to), link});
             }
         }
