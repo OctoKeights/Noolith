@@ -816,8 +816,9 @@ void ALifeSimulator::TrySwitch(ServerDynamicObject* object, const Fvector& actor
         return;
     if (!object->online)
     {
-        // (Only what's on the actor's level is in the level registry.)
-        if (!object->can_switch_online() || !AnyNear(1e30f))
+        // Only what's on the actor's level is in the level registry, so X-Ray asks nothing else: the
+        // level first, then the object's script (a Lua call, for every person and monster otherwise).
+        if (!AnyNear(1e30f) || !object->can_switch_online())
             return;
         if (object->can_switch_offline() && !AnyNear(onlineDistance))
             return;
