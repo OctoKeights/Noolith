@@ -9,6 +9,7 @@
 #include "LuaInclude.h"
 #include "NoolithData/Game/Characters.h"
 #include "NoolithData/Game/Dialog.h"
+#include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Ini.h"
 #include "ScriptCore.h"
 #include "ScriptMath.h"
@@ -304,6 +305,10 @@ bool TransferInfoPortion(Engine& engine, uint16_t id, const char* info, bool giv
             }
             for (const std::string& stale : portion->disables)
                 TransferInfoPortion(engine, id, stale.c_str(), false);
+            // CActor::AddGameTask: Shadow of Chernobyl's info portions give tasks.
+            if (id == kActorId)
+                for (const std::string& task : portion->tasks)
+                    engine.Tasks().Give(task, 0);
         }
         if (id == kActorId)
         {

@@ -33,6 +33,7 @@ namespace game
 class Actor;    // NoolithData/Game/Actor.h: the player's inventory and condition
 class AllSpawn; // NoolithData/Game/AllSpawn.h: the game's spawn (all.spawn)
 class Talk;     // NoolithData/Game/Dialog.h: a talk between the actor and a person
+class TaskManager; // NoolithData/Game/Tasks.h: the actor's tasks
 } // namespace game
 namespace ai
 {
@@ -431,6 +432,10 @@ public:
     bool TalkBreakDisabled();
     // The dialog a person opens a talk with: the one their scripts set, else their character's.
     std::string StartDialogOf(uint16_t id);
+    // The actor's tasks (NoolithData/Game/Tasks.h): what the PDA lists and the map points at.
+    // UpdateTasks checks the ones in progress (UpdateALife does it each frame).
+    game::TaskManager& Tasks();
+    void UpdateTasks();
     // The object has a script that is running (bound, and stopped by no error).
     bool ObjectRunning(const GameObject* object) const;
 

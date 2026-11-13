@@ -1219,6 +1219,7 @@ void Engine::UpdateALife(uint32_t deltaMs)
         return;
     alife->Update(deltaMs);
     UpdateLevelObjects(deltaMs);
+    UpdateTasks();
 }
 
 bool Engine::HasALife() const { return alife && alife->HasSpawn(); }

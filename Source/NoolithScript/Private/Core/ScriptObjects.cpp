@@ -249,6 +249,7 @@ void ExportObjects(Engine& engine)
         .def("dont_has_info", &ObjectDontHasInfo);
     ExportPeople(engine, gameObject);
     ExportDialogs(engine, gameObject);
+    ExportTasks(engine, gameObject);
 
     module(L)
     [
