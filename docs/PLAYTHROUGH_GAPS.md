@@ -60,9 +60,9 @@ Also throughout: emissions (people run for cover, artefacts respawn afterwards),
 | System | What it has to do | State |
 |---|---|---|
 | **Dialogues** | X-Ray's phrase dialogs: XML and script-built graphs, conditions and actions, the person's start dialogue and the actor's topics, the talk window, voiced lines | **Logic done** (library and scripts, tested outside Unreal on all three games). Still to do: the talk window, the use key, voiced lines |
-| **Tasks** | SoC's `game_tasks.xml` objectives; CS/CoP's `task_manager` with `CGameTask`; `give_task`, states, the task callback; PDA page; map markers and the HUD arrow | Missing (`give_task`, `CGameTask`, `set_task_state`, `get_task`...) |
+| **Tasks** | SoC's `game_tasks.xml` objectives; CS/CoP's `task_manager` with `CGameTask`; `give_task`, states, the task callback; PDA page; map markers and the HUD arrow | **Logic done** (library and scripts; Call of Pripyat's start gives its five helicopter tasks by itself outside Unreal). Still to do: the PDA page, markers drawn on the map, the HUD arrow |
 | **Info-portion callbacks** | Giving one fires the actor's `info_callback`, opens dialogues, gives SoC's tasks and articles | Done, except SoC's tasks and articles (they come with tasks) |
-| **News and tips** | `give_game_news`, `give_talk_message`: the HUD's message list with icon and sound, PDA log | Missing (about 70 calls) |
+| **News and tips** | `give_game_news`, `give_talk_message`: the HUD's message list with icon and sound, PDA log | **Kept** (`give_game_news` in each game's form; `give_talk_message` with the dialogues). Still to do: the HUD's message list and the PDA's log showing them |
 | **Trading and people's inventories** | Traders' buy/sell lists and prices (the scripts' `trade_manager`), `iterate_inventory`, `transfer_item`, `transfer_money`, the trade window, searching bodies | Missing (about 170 calls) |
 | **Saving the game's state** | The simulation's objects, every binder's `save`/`load`, info portions, tasks, quick save and load | Player only |
 | **Level changes** | Level changers with their invitation, the simulation carried across levels | Each level starts a new game |
@@ -86,7 +86,7 @@ Also throughout: emissions (people run for cover, artefacts respawn afterwards),
 | Post-process | `.ppe` effectors drawn, `set_pp_effector_factor` | Asked for, not drawn (31 calls) |
 | Tutorial sequences | `game.start_tutorial`: intro, endings, credits, sleep | Missing (about 40 calls) |
 | Emissions | The scripts' surge manager: `set_weather_fx`, effectors, sounds, shelter test, hits; psi storms and fallout in CoP | Missing pieces above, plus weather effects (about 20 calls) |
-| Trigger zones | Space restrictors' schemes: teleports, psi antenna, timers, no-weapon zones, cutscene and post-process zones, monster triggers | Zones exist; the actor-inside tests need checking per scheme |
+| Trigger zones | Space restrictors' schemes: teleports, psi antenna, timers, no-weapon zones, cutscene and post-process zones, monster triggers | **Running**: they come onto the level as level objects with their logic (261 on Zaton without script errors); `inside`, `center`, `hide_weapon`, `restore_weapon`. Each scheme works as far as the functions it calls are ported |
 | Scripted physics | Doors (locked, coded, sounds), buttons, forces, hit and death callbacks, animated objects (`run_anim_forward`, `stop_anim`), lamps switched (`get_hanging_lamp`) | Physics is there; script control missing (about 280 calls) |
 | Moving the player | `set_actor_position`, `set_actor_direction`, `hide_weapon`, input off and on | Partly (input, indicators) |
 | Script windows | `start_stop_menu`, `add_dialog_to_render`: the keypad, the sleep window, messages | Missing (about 100 calls) |
@@ -126,7 +126,7 @@ The rule stays: X-Ray's behaviour in the plain C++ libraries, tested outside Unr
 
 ## Order of work
 
-1. Dialogues (the logic is done; the talk window and the use key are next), then tasks, news, trading. With these the opening of each game can be played through its first conversations and tasks.
+1. Dialogues, tasks, news and the trigger zones' logic are done outside Unreal. Next: people's inventories and trading, then the windows for these (talk window and use key, PDA tasks and map markers, HUD messages). With these the opening of each game can be played through its first conversations and tasks.
 2. Trading and people's inventories; saving the simulation and scripts; level changes.
 3. People: movement on scheme paths, animations, sight, memory, combat, meeting the player.
 4. Camera animations, post-process, tutorial sequences, script windows; then emissions and the trigger zones' schemes.
