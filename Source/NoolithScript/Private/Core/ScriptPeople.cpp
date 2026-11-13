@@ -458,7 +458,6 @@ void SetCanSelectWeapon(GameObject* self, bool value) { self->canSelectWeapon = 
 // no wounds, no talk; the callbacks for enemies and patrol points are kept for when they are.
 bool ObjectSee(const GameObject*, const GameObject*) { return false; }
 bool ObjectCriticallyWounded(const GameObject*) { return false; }
-bool ObjectIsTalking(const GameObject*) { return false; }
 void SetEnemyCallback(GameObject*) {}
 void SetEnemyCallbackFn(GameObject*, luabind::object) {}
 void SetEnemyCallbackMethod(GameObject*, luabind::object, luabind::object) {}
@@ -823,7 +822,6 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("set_npc_position", &SetNpcPosition)
         .def("see", &ObjectSee)
         .def("critically_wounded", &ObjectCriticallyWounded)
-        .def("is_talking", &ObjectIsTalking)
         .def("set_enemy_callback", &SetEnemyCallback)
         .def("set_enemy_callback", &SetEnemyCallbackFn)
         .def("set_enemy_callback", &SetEnemyCallbackMethod)

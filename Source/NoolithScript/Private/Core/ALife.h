@@ -131,6 +131,12 @@ public:
     bool HasInfo(uint16_t id, const char* info) const;
     void GiveInfo(uint16_t id, const char* info);
     void DisableInfo(uint16_t id, const char* info);
+    // The ones it knows, in the order it came to know them; nullptr if none.
+    const std::vector<std::string>* KnownInfos(uint16_t id) const
+    {
+        const auto it = infos.find(id);
+        return it != infos.end() ? &it->second : nullptr;
+    }
 
     // The specific characters and communities (read when first needed).
     const game::CharacterLibrary& Characters();

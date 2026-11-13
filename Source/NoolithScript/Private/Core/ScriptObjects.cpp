@@ -136,22 +136,8 @@ uint64_t GameTimeMs(lua_State* L)
 namespace
 {
 // CInventoryOwner's info portions, kept by the simulator as X-Ray's KNOWN_INFO registry.
-bool GiveInfo(GameObject* self, const char* info)
-{
-    ALifeSimulator* alife = self->GetEngine().ALife();
-    if (!alife || !info || alife->HasInfo(self->id(), info))
-        return false;
-    alife->GiveInfo(self->id(), info);
-    return true;
-}
-bool DisableInfo(GameObject* self, const char* info)
-{
-    ALifeSimulator* alife = self->GetEngine().ALife();
-    if (!alife || !info || !alife->HasInfo(self->id(), info))
-        return false;
-    alife->DisableInfo(self->id(), info);
-    return true;
-}
+bool GiveInfo(GameObject* self, const char* info) { return TransferInfoPortion(self->GetEngine(), self->id(), info, true); }
+bool DisableInfo(GameObject* self, const char* info) { return TransferInfoPortion(self->GetEngine(), self->id(), info, false); }
 bool ObjectHasInfo(GameObject* self, const char* info)
 {
     ALifeSimulator* alife = self->GetEngine().ALife();
@@ -262,6 +248,7 @@ void ExportObjects(Engine& engine)
         .def("has_info", &ObjectHasInfo)
         .def("dont_has_info", &ObjectDontHasInfo);
     ExportPeople(engine, gameObject);
+    ExportDialogs(engine, gameObject);
 
     module(L)
     [
@@ -535,9 +522,6 @@ GameObject* Engine::FindObject(uint16_t id) const
     auto it = objects.find(id);
     return it == objects.end() ? nullptr : it->second.get();
 }
-namespace
-{
-// A value of the scripts' callback table (callback.death): the game's own numbering.
 int ScriptCallbackId(lua_State* L, const char* name)
 {
     luabind::object table = luabind::globals(L)["callback"];
@@ -546,7 +530,6 @@ int ScriptCallbackId(lua_State* L, const char* name)
     luabind::object value = table[name];
     return value.is_valid() && luabind::type(value) == LUA_TNUMBER ? luabind::object_cast<int>(value) : -1;
 }
-} // namespace
 
 void Engine::UpdateLevelObjects(uint32_t deltaMs)
 {

@@ -74,7 +74,7 @@ public:
     bool takeItemsEnabled = true, canSelectWeapon = true;
     // CAI_Stalker::sniper_update_rate: updated at the shortest interval however far away (shedule_Scale 0).
     bool sniperUpdateRate = false;
-    // Talking and trading, as the scripts set them (dialogs and trading aren't ported yet).
+    // Talking and trading, as the scripts set them (trading isn't ported yet).
     bool talkEnabled = false, breakTalkAllowed = true, tradeEnabled = true;
     std::string startDialog, tipText;
     // A person's or monster's condition besides its health (CEntityCondition), 0..1.
@@ -165,6 +165,14 @@ public:
 void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject);
 // What a person or monster takes from its server object as it comes into the level (its space restrictions).
 void PreparePerson(GameObject& object);
+// The dialogs' classes and game_object's talking functions (ScriptDialogs.cpp), added to its class.
+void ExportDialogs(Engine& engine, luabind::class_<GameObject>& gameObject);
+// CInventoryOwner::TransferInfo: an object comes to know an info portion (its actions run, the
+// portions it makes stale go, the actor's info callback fires) or stops knowing it. False if
+// nothing changed.
+bool TransferInfoPortion(Engine& engine, uint16_t id, const char* info, bool give);
+// A value of the scripts' callback table (callback.death): the game's own numbering; -1 if none.
+int ScriptCallbackId(lua_State* L, const char* name);
 
 template <class... Args>
 void GameObject::Callback(int type, Args&&... args) const

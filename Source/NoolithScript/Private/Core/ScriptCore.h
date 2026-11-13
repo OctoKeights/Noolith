@@ -32,6 +32,7 @@ namespace game
 {
 class Actor;    // NoolithData/Game/Actor.h: the player's inventory and condition
 class AllSpawn; // NoolithData/Game/AllSpawn.h: the game's spawn (all.spawn)
+class Talk;     // NoolithData/Game/Dialog.h: a talk between the actor and a person
 } // namespace game
 namespace ai
 {
@@ -418,6 +419,18 @@ public:
     void DestroyObject(GameObject* object);
     void DestroyAllObjects();
     GameObject* FindObject(uint16_t id) const;
+    // Talking (NoolithData/Game/Dialog.h). StartTalk: the actor tries to talk to a person on the
+    // level, as the use key does (CActor::RunTalkDialog): false if they won't (talking not
+    // allowed by their scripts, one of the two dead) or the game has no dialogs. Talk(): the one
+    // talk there can be (Active() while it's on): what was said, the questions to pick from
+    // (Ask), kept current by Update() each frame. The texts are string table ids mostly.
+    bool StartTalk(uint16_t partnerId);
+    void StopTalk();
+    game::Talk& Talk();
+    // The person's scripts don't let the actor walk away from this talk.
+    bool TalkBreakDisabled();
+    // The dialog a person opens a talk with: the one their scripts set, else their character's.
+    std::string StartDialogOf(uint16_t id);
     // The object has a script that is running (bound, and stopped by no error).
     bool ObjectRunning(const GameObject* object) const;
 
