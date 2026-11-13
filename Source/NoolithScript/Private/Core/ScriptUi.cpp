@@ -1063,9 +1063,15 @@ void ExportUi(Engine& engine)
             .def("wnd", &CustomStatic::Wnd),
 
         class_<GameUi, DialogHolder>("CUIGameCustom")
-            .def("AddCustomStatic", &GameUi::AddCustomStatic)
-            .def("GetCustomStatic", &GameUi::GetCustomStatic)
-            .def("RemoveCustomStatic", &GameUi::RemoveCustomStatic)
+            // Through wrappers: a script passing nil for the id must not reach the library as a null string.
+            .def("AddCustomStatic", +[](GameUi* self, const char* id, bool singleInstance) -> CustomStatic* {
+                return id ? self->AddCustomStatic(id, singleInstance) : nullptr;
+            })
+            .def("GetCustomStatic", +[](GameUi* self, const char* id) -> CustomStatic* { return id ? self->GetCustomStatic(id) : nullptr; })
+            .def("RemoveCustomStatic", +[](GameUi* self, const char* id) {
+                if (id)
+                    self->RemoveCustomStatic(id);
+            })
             .def("HideActorMenu", +[](GameUi* game) { game->ShowInventory(false); })
             .def("HidePdaMenu", +[](GameUi* game) { game->ShowPda(false); }),
 
