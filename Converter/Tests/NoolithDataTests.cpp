@@ -31,6 +31,7 @@
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/Game/Characters.h"
 #include "NoolithData/Game/Dialog.h"
+#include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/LightAnimations.h"
@@ -2241,6 +2242,124 @@ void TestDialogs()
         "dialogs: the actor's info portions open their dialogs with anyone");
 }
 
+void TestTasks()
+{
+    using namespace noolith::game;
+    const std::string xml =
+        "<xml><game_task id=\"find_thing\" prio=\"2\"><title>find_title</title>"
+        "<objective><text>find_text</text><icon x=\"50\" y=\"100\" width=\"50\" height=\"60\">ui\\ui_icons_task</icon>"
+        "<infoportion_complete>thing_done</infoportion_complete><infoportion_set_complete>thing_reported</infoportion_set_complete>"
+        "<function_call_complete>scripts.reward</function_call_complete></objective>"
+        "<objective><text>go_there</text><map_location_type hint=\"there_hint\">blue_location</map_location_type>"
+        "<object_story_id>the_place</object_story_id><infoportion_complete>been_there</infoportion_complete></objective>"
+        "<objective><text>take_it</text><function_complete>scripts.has_it</function_complete></objective>"
+        "</game_task></xml>";
+    struct Host : TaskHost
+    {
+        uint64_t time = 1000;
+        std::set<std::string> known, holding;
+        std::vector<std::string> log;
+        std::multiset<std::string> locations;
+        uint64_t GameTime() override { return time; }
+        bool HasInfo(const std::string& info) override { return known.count(info) != 0; }
+        void GiveInfo(const std::string& info) override { known.insert(info); }
+        bool Check(const std::string& function, const std::string&) override { return holding.count(function) != 0; }
+        void Call(const std::string& function, const std::string& taskId) override { log.push_back("call " + function + " " + taskId); }
+        void AddMapLocation(const std::string& type, uint16_t objectId, const std::string& hint, const std::string& taskId) override
+        {
+            locations.insert(type + " " + std::to_string(objectId));
+            log.push_back("location " + type + " " + std::to_string(objectId) + " " + hint + " " + taskId);
+        }
+        void RemoveMapLocation(const std::string& type, uint16_t objectId) override
+        {
+            const auto it = locations.find(type + " " + std::to_string(objectId));
+            if (it != locations.end())
+                locations.erase(it);
+        }
+        void StateChanged(GameTask& task, TaskObjective* objective, TaskState state) override
+        {
+            log.push_back("state " + task.id + " " + (objective ? std::to_string(objective->idx) : std::string("-")) + " " +
+                          std::to_string(static_cast<int>(state)));
+        }
+        uint16_t StoryObject(const std::string& storyName) override { return storyName == "the_place" ? uint16_t(42) : kNoTaskObject; }
+        void Error(const std::string& message) override { log.push_back("error " + message); }
+    } host;
+
+    TaskManager manager(host);
+    Check(manager.LoadDefinitions([&](const std::string& path, std::string& text) {
+        if (path != "gameplay/game_tasks.xml")
+            return false;
+        text = xml;
+        return true;
+    }) && manager.HasDefinition("find_thing") && !manager.HasDefinition("nope"),
+        "tasks: the task definitions load");
+
+    GameTask* task = manager.Give("find_thing", 0);
+    Check(task && task->state == TaskState::InProgress && task->title == "find_title" && task->description == "find_text" &&
+              task->priority == 2 && task->ObjectiveCount() == 3 && task->iconRect[3] == 60.0f,
+        "tasks: a task given by its id comes from its definition, in progress");
+    Check(task && task->Objective(1).mapObjectId == 42 && task->Objective(1).onMap && host.locations.count("blue_location 42") == 1 &&
+              host.log[0] == "location blue_location 42 there_hint find_thing",
+        "tasks: an objective's map location is put on the map, on the object its story id names");
+    Check(task && manager.ActiveTask() == task && task->ActiveObjective() == 1 && host.log.back() == "state find_thing 0 1",
+        "tasks: the new task is the active one, on its first objective, and the actor's task callback hears of it");
+    Check(!manager.Give("find_thing", 0), "tasks: a task the actor has had isn't given again");
+
+    host.known.insert("been_there");
+    manager.Update();
+    Check(task && task->Objective(1).state == TaskState::Completed && host.locations.empty() && task->ActiveObjective() == 2 &&
+              host.log.back() == "state find_thing 1 2",
+        "tasks: an objective completes by its info portion, leaves the map, and the next becomes the active one");
+    host.holding.insert("scripts.has_it");
+    manager.Update();
+    Check(task && task->Objective(2).state == TaskState::Completed && task->state == TaskState::InProgress && manager.ActiveTask() == task,
+        "tasks: an objective completes by its function; the task goes on until its own condition holds");
+    host.known.insert("thing_done");
+    manager.Update();
+    Check(task && task->state == TaskState::Completed && host.known.count("thing_reported") &&
+              std::find(host.log.begin(), host.log.end(), "call scripts.reward find_thing") != host.log.end() && !manager.ActiveTask() &&
+              task->finishTime == 1000,
+        "tasks: completing a task gives its info portions and calls its functions");
+
+    auto timed = std::make_shared<GameTask>();
+    timed->SetId("timed");
+    timed->SetType(static_cast<int>(TaskType::Additional));
+    timed->SetTitle("timed_title");
+    timed->AddFailInfo("too_late");
+    timed->SetMapLocation("green_location");
+    timed->SetMapObjectId(7);
+    GameTask* given = manager.Give(timed, 10);
+    Check(given == timed.get() && host.locations.count("green_location 7") == 1 && host.log.back() == "state timed - 1" &&
+              manager.ActiveTask() == given,
+        "tasks: a task the scripts built is given as it is, and one without objectives reports itself alone");
+    auto twin = std::make_shared<GameTask>();
+    twin->SetId("timed");
+    Check(!manager.Give(twin, 0) && host.log.back().rfind("error task [timed] already inprocess", 0) == 0,
+        "tasks: a task whose id is in progress is refused");
+    given->ChangeMapLocation(host, "red_location", 9);
+    Check(host.locations.count("green_location 7") == 0 && host.locations.count("red_location 9") == 1, "tasks: a task's map location can be moved");
+    host.time += 10001;
+    manager.Update();
+    Check(given->state == TaskState::Fail && host.locations.empty(), "tasks: a task with a time limit fails when it runs out");
+
+    manager.AllowMultipleTasks(true);
+    auto story = std::make_shared<GameTask>();
+    story->SetId("story");
+    story->SetPriority(5);
+    auto side = std::make_shared<GameTask>();
+    side->SetId("side");
+    side->SetType(static_cast<int>(TaskType::Additional));
+    manager.Give(story, 0);
+    manager.Give(side, 0);
+    Check(manager.ActiveTask(TaskType::Storyline) == story.get() && manager.ActiveTask(TaskType::Additional) == side.get(),
+        "tasks: with two task slots, a storyline and an additional task are active side by side");
+    manager.SetState("side", TaskState::Completed);
+    manager.SetState("nope", TaskState::Completed);
+    Check(side->state == TaskState::Completed && !manager.ActiveTask(TaskType::Additional) &&
+              host.log.back().rfind("error actor does not has task [nope]", 0) == 0,
+        "tasks: the scripts set a task's state by its id");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -2269,6 +2388,7 @@ int main()
     TestAnomalies();
     TestCharacters();
     TestDialogs();
+    TestTasks();
     TestActionPlanner();
     TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))

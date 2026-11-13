@@ -57,6 +57,7 @@ add_library(NoolithData STATIC
     src/Game/LevelWalker.cpp
     src/Game/PlayerHud.cpp
     src/Game/ServerEntities.cpp
+    src/Game/Tasks.cpp
     src/Game/Weapon.cpp
     src/Game/World.cpp
     src/GameMaterials.cpp
