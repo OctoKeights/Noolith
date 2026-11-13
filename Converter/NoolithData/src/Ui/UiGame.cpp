@@ -4,6 +4,7 @@
 #include "NoolithData/Ui/UiActorMenu.h"
 #include "NoolithData/Ui/UiHud.h"
 #include "NoolithData/Ui/UiInput.h"
+#include "NoolithData/Ui/UiMessages.h"
 #include "NoolithData/Ui/UiPda.h"
 #include "NoolithData/Ui/UiTalk.h"
 #include "NoolithData/Ui/UiXml.h"
@@ -42,6 +43,9 @@ bool GameUi::Init()
     talkWnd = std::make_unique<TalkWnd>();
     if (!talkWnd->Init())
         talkWnd.reset();
+    messages = std::make_unique<MessagesWnd>();
+    if (!messages->Init())
+        messages.reset();
     if (actor)
         SetActor(actor);
     return hudOk;
@@ -81,6 +85,12 @@ bool GameUi::ShowTalk(game::Talk* talk, const std::string& ourName, const std::s
     if (!IsTalkShown())
         StartDialog(talkWnd.get(), true);
     return true;
+}
+
+void GameUi::AddNews(const game::GameNews& news)
+{
+    if (messages)
+        messages->AddNews(news);
 }
 
 void GameUi::HideTalk()
@@ -220,6 +230,8 @@ void GameUi::OnFrame()
     if (hud && hudVisible && !AnyDialog())
         hud->Update();
     DialogHolder::OnFrame();
+    if (messages)
+        messages->Update();
     // CUIGameCustom::OnFrame: the custom statics past their end time go.
     const float now = TimeGlobalSeconds();
     for (auto it = customStatics.begin(); it != customStatics.end();)
@@ -240,6 +252,8 @@ void GameUi::Render()
             s->wnd->Draw();
     if (hud && hudVisible && !AnyDialog())
         hud->Draw();
+    if (messages && hudVisible && !AnyDialog())
+        messages->Draw();
     DoRenderDialogs();
 }
 

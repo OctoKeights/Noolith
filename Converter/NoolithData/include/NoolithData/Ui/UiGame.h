@@ -20,6 +20,7 @@ namespace noolith::game
 class Actor;
 struct Item;
 class Talk;
+struct GameNews;
 } // namespace noolith::game
 
 namespace noolith::ui
@@ -28,6 +29,7 @@ class Hud;
 class ActorMenu;
 class PdaWnd;
 class TalkWnd;
+class MessagesWnd;
 class KeyBindings;
 class XmlReader;
 
@@ -78,6 +80,9 @@ public:
     NOOLITH_DATA_API bool ShowTalk(game::Talk* talk, const std::string& ourName, const std::string& othersName, bool breakDisabled, bool trade);
     NOOLITH_DATA_API void HideTalk();
     NOOLITH_DATA_API bool IsTalkShown() const;
+    /** News the actor received (CUIMainIngameWnd::ReceiveNews): onto the HUD's message list for its show time. */
+    NOOLITH_DATA_API void AddNews(const game::GameNews& news);
+    MessagesWnd* GetMessages() const { return messages.get(); }
     /** Any dialog open (the game's input stops, the cursor shows). */
     bool AnyDialog() const { return OpenCount() > 0; }
     /** The HUD off (the hide_hud console command / cinematics). */
@@ -123,6 +128,7 @@ private:
     std::unique_ptr<ActorMenu> actorMenu;
     std::unique_ptr<PdaWnd> pda;
     std::unique_ptr<TalkWnd> talkWnd;
+    std::unique_ptr<MessagesWnd> messages;
     game::Actor* actor = nullptr;
     const KeyBindings* bindings = nullptr;
 };

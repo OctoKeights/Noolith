@@ -98,6 +98,7 @@ add_library(NoolithData STATIC
     src/Ui/UiInput.cpp
     src/Ui/UiKeyBinding.cpp
     src/Ui/UiMainMenu.cpp
+    src/Ui/UiMessages.cpp
     src/Ui/UiPda.cpp
     src/Ui/UiTalk.cpp
     src/Ui/UiWindow.cpp

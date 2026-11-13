@@ -5,6 +5,7 @@
 #include "GameObject.h"
 #include "LuaInclude.h"
 #include "NoolithData/Game/News.h"
+#include "NoolithData/Ui/UiGame.h"
 #include "ScriptCore.h"
 #include "ScriptMath.h"
 #include <memory>
@@ -67,7 +68,12 @@ game::NewsLog& Engine::News()
 
 void Engine::UpdateNews()
 {
-    NewsLogOf(*this).Update(host.TimeGlobal(), host.GameTime());
+    game::NewsLog& log = NewsLogOf(*this);
+    log.Update(host.TimeGlobal(), host.GameTime());
+    // CActor::AddGameNews: onto the HUD's message list, once the game's UI is up to show it.
+    if (IsGameUiActive() && HasGameUi())
+        for (const game::GameNews& news : log.TakeNew())
+            GameUi().AddNews(news);
 }
 
 void ExportNews(luabind::class_<GameObject>& gameObject)
