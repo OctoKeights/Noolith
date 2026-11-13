@@ -30,6 +30,7 @@
 #include "NoolithData/Game/Anomaly.h"
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/Game/Characters.h"
+#include "NoolithData/Game/Dialog.h"
 #include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/LightAnimations.h"
@@ -54,6 +55,7 @@
 #include <filesystem>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -2082,6 +2084,163 @@ void TestScheduler()
     Check(busy.Load() < 3.5f, "scheduler: the time allowed shrinks again while it keeps up (3 ms at least)");
 }
 
+void TestDialogs()
+{
+    using namespace noolith;
+    using namespace noolith::game;
+    const std::map<std::string, std::string> files = {
+        {"gameplay/infos.xml",
+            "<xml><info_portion id=\"knows_job\"><dialog>job_dialog</dialog><disable>old_news</disable><task>t1</task></info_portion>"
+            "<info_portion id=\"plain\"/></xml>"},
+        {"gameplay/talks.xml",
+            "<xml>"
+            "<dialog id=\"hello_dialog\"><phrase_list><phrase id=\"0\"><text>hello_0</text><next>1</next></phrase>"
+            "<phrase id=\"1\"><text></text></phrase></phrase_list></dialog>"
+            "<dialog id=\"trader_start\"><precondition>scripts.is_trader</precondition><phrase_list>"
+            "<phrase id=\"0\"><text>trader_0</text></phrase></phrase_list></dialog>"
+            "<dialog id=\"job_dialog\" priority=\"5\"><has_info>knows_job</has_info><phrase_list>"
+            "<phrase id=\"0\"><text>job_0</text><next>1</next></phrase>"
+            "<phrase id=\"1\"><text>job_1</text><give_info>job_offered</give_info><next>2</next><next>3</next><next>4</next></phrase>"
+            "<phrase id=\"2\"><text>job_2_yes</text><action>scripts.take_job</action><next>5</next></phrase>"
+            "<phrase id=\"3\"><text>job_3_no</text><is_final>1</is_final></phrase>"
+            "<phrase id=\"4\"><text>job_4_hidden</text><dont_has_info>knows_job</dont_has_info></phrase>"
+            "<phrase id=\"5\"><script_text>scripts.thanks</script_text></phrase></phrase_list></dialog>"
+            "<dialog id=\"chat\"><phrase_list><phrase id=\"0\"><text>chat_0</text><next>1</next></phrase>"
+            "<phrase id=\"1\"><text>chat_1</text><next>0</next></phrase></phrase_list></dialog>"
+            "<dialog id=\"scripted\"><init_func>scripts.init</init_func></dialog>"
+            "</xml>"},
+    };
+    auto read = [&](const std::string& path, std::string& text) {
+        auto it = files.find(path);
+        if (it == files.end())
+            return false;
+        text = it->second;
+        return true;
+    };
+    const Ini system("[dialogs]\nfiles = talks\n[info_portions]\nfiles = infos\n", "",
+        [](const std::string&, std::string&) { return false; }, [](const std::string&, const std::string&) { return std::vector<std::string>(); });
+
+    InfoPortionLibrary infos;
+    Check(infos.Load(system, read) && infos.Count() == 2, "dialogs: the info portions load");
+    const InfoPortion* job = infos.Find("knows_job");
+    Check(job && job->dialogs == std::vector<std::string>{"job_dialog"} && job->disables == std::vector<std::string>{"old_news"} &&
+              job->tasks == std::vector<std::string>{"t1"} && !infos.Find("nobody_wrote_this"),
+        "dialogs: an info portion's dialogs, disabled portions and tasks");
+
+    struct Host : DialogHost
+    {
+        std::set<std::string> known;
+        std::vector<std::string> log;
+        const InfoPortionLibrary* portions = nullptr;
+        Talk* stopOnAction = nullptr;
+        int inits = 0;
+        bool trader = false;
+        bool HasInfo(const std::string& info) override { return known.count(info) != 0; }
+        void TransferInfo(const std::string& info, bool give) override
+        {
+            if (give)
+                known.insert(info);
+            else
+                known.erase(info);
+        }
+        bool Precondition(const std::string& function, uint16_t, uint16_t, const std::string&, const std::string&, const std::string&) override
+        {
+            return function == "scripts.is_trader" ? trader : true;
+        }
+        void Action(const std::string& function, uint16_t speaker1, uint16_t speaker2, const std::string& dialog, const std::string& phrase) override
+        {
+            log.push_back(function + " " + std::to_string(speaker1) + " " + std::to_string(speaker2) + " " + dialog + " " + phrase);
+            if (stopOnAction)
+                stopOnAction->Stop();
+        }
+        std::string PhraseText(const std::string& function, uint16_t speaker, const std::string&, const std::string& phrase) override
+        {
+            return function + ":" + std::to_string(speaker) + ":" + phrase;
+        }
+        std::string ScriptText(const std::string& function, uint16_t, uint16_t, const std::string&, const std::string&) override { return function; }
+        void InitDialog(const std::string& function, DialogData& dialog) override
+        {
+            ++inits;
+            log.push_back("init " + function);
+            dialog.AddPhrase("s_0", "0", "", kNoGoodwill);
+            Phrase* answer = dialog.AddPhrase("s_1", "1", "0", kNoGoodwill);
+            if (answer)
+                answer->GetPhraseScript()->AddHasInfo("plain");
+            dialog.AddPhrase("again", "1", "0", kNoGoodwill);
+        }
+        std::vector<std::string> ActorInfoDialogs() override
+        {
+            std::vector<std::string> out;
+            for (const std::string& info : known)
+                if (const InfoPortion* p = portions ? portions->Find(info) : nullptr)
+                    out.insert(out.end(), p->dialogs.begin(), p->dialogs.end());
+            return out;
+        }
+        int Attitude(uint16_t, uint16_t) override { return 0; }
+        int Random(int) override { return 0; }
+    } host;
+    host.portions = &infos;
+
+    DialogLibrary library;
+    Check(library.Load(system, read) && library.Count() == 5 && library.Has("chat") && !library.Has("nope"), "dialogs: the dialog files load");
+    const std::shared_ptr<DialogData> chat = library.Get("chat", host);
+    Check(chat && chat->PhraseCount() == 2 && chat->Find("1") && chat->Find("1")->next == std::vector<std::string>{"0"},
+        "dialogs: phrases that lead back to an earlier one are read once");
+    const std::shared_ptr<DialogData> scripted = library.Get("scripted", host);
+    library.Get("scripted", host);
+    Check(scripted && host.inits == 1 && scripted->PhraseCount() == 2 && scripted->Find("0")->next.size() == 1 &&
+              scripted->Find("1")->script.hasInfo == std::vector<std::string>{"plain"},
+        "dialogs: a dialog without phrases is filled by its init function, once");
+    Check(!library.Get("nope", host), "dialogs: no dialog for an unknown id");
+
+    const uint16_t actor = 0, person = 7;
+    Talk talk(library, host);
+    talk.Start(actor, person, "trader_start", {"chat", "job_dialog"});
+    Check(talk.Active() && talk.TopicMode() && talk.Answers().size() == 1 && talk.Answers()[0].text == "hello_0" &&
+              talk.Answers()[0].speaker == person && !talk.Answers()[0].actor,
+        "dialogs: the person opens with hello_dialog when their start dialog's condition fails, and an empty reply is said by itself");
+    Check(talk.Questions().size() == 1 && talk.Questions()[0].id == "chat" && talk.Questions()[0].text == "chat_0",
+        "dialogs: the topics are the dialogs whose conditions hold, by their first phrase");
+
+    host.known.insert("knows_job");
+    talk.NeedUpdateQuestions();
+    Check(!talk.Ask("chat"), "dialogs: nothing can be asked while the questions are stale");
+    talk.Update();
+    Check(talk.Questions().size() == 2 && talk.Questions()[0].id == "job_dialog" && talk.Questions()[1].id == "chat",
+        "dialogs: an info portion opens a dialog, the higher priority first, listed once");
+
+    Check(talk.Ask("job_dialog") && !talk.TopicMode(), "dialogs: picking a topic starts its dialog");
+    talk.Update();
+    Check(host.known.count("job_offered") && talk.Questions().size() == 2 && talk.Questions()[0].id == "2" && !talk.Questions()[0].finalizer &&
+              talk.Questions()[1].id == "3" && talk.Questions()[1].finalizer,
+        "dialogs: the person answers by themselves, their phrase gives its info portion, and the actor's phrases are those whose conditions hold");
+    Check(!talk.Ask("4"), "dialogs: a phrase that isn't offered can't be said");
+    Check(talk.Ask("2"), "dialogs: a phrase is said");
+    talk.Update();
+    Check(host.log.back() == "scripts.take_job 0 7 job_dialog 2", "dialogs: a phrase's action gets the speaker, the listener, the dialog and the phrase");
+    Check(talk.TopicMode() && talk.Answers().size() == 5 && talk.Answers()[3].text == "job_2_yes" && talk.Answers()[3].actor &&
+              talk.Answers()[4].text == "scripts.thanks:7:5",
+        "dialogs: a phrase's text function is asked for the person's words, and the dialog's end goes back to the topics");
+
+    const float iconRect[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    talk.AddIconedMessage("", "st_item_given", "ui_icon", iconRect, "");
+    Check(talk.Answers().size() == 6 && talk.Answers()[5].iconed && talk.Answers()[5].templateName == "iconed_answer_item" &&
+              talk.Answers()[5].textureRect[2] == 3.0f,
+        "dialogs: a script's message joins the talk with its icon");
+    host.stopOnAction = &talk;
+    Check(talk.Ask("job_dialog"), "dialogs: the topic can be picked again");
+    talk.Update();
+    Check(talk.Ask("2") && !talk.Active() && talk.Questions().empty(), "dialogs: an action may end the talk");
+    host.stopOnAction = nullptr;
+
+    host.trader = true;
+    talk.Start(actor, person, "trader_start", {});
+    Check(talk.Answers().size() == 1 && talk.Answers()[0].text == "trader_0" && talk.TopicMode(),
+        "dialogs: the person's start dialog is said when its condition holds");
+    Check(talk.Questions().size() == 1 && talk.Questions()[0].id == "job_dialog",
+        "dialogs: the actor's info portions open their dialogs with anyone");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -2109,6 +2268,7 @@ int main()
     TestWorldItems();
     TestAnomalies();
     TestCharacters();
+    TestDialogs();
     TestActionPlanner();
     TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))

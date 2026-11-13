@@ -52,6 +52,7 @@ add_library(NoolithData STATIC
     src/Game/AllSpawn.cpp
     src/Game/Anomaly.cpp
     src/Game/Combat.cpp
+    src/Game/Dialog.cpp
     src/Game/Items.cpp
     src/Game/LevelWalker.cpp
     src/Game/PlayerHud.cpp
