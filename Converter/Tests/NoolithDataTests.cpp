@@ -34,6 +34,7 @@
 #include "NoolithData/Game/News.h"
 #include "NoolithData/Game/Shapes.h"
 #include "NoolithData/Game/Tasks.h"
+#include "NoolithData/Game/Trade.h"
 #include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/LightAnimations.h"
@@ -2413,6 +2414,45 @@ void TestRestrictorShapes()
     Check(!shapes.Inside(above), "shapes: a point above a box is outside it");
 }
 
+void TestTrade()
+{
+    using namespace noolith;
+    using namespace noolith::game;
+    const auto noFile = [](const std::string&, std::string&) { return false; };
+    const auto noList = [](const std::string&, const std::string&) { return std::vector<std::string>(); };
+    const Ini system("[trade]\nbuy_price_factor_hostile = 0.2\nbuy_price_factor_friendly = 0.4\nsell_price_factor_hostile = 2\nsell_price_factor_friendly = 1.5\n"
+                     "[medkit]\ncost = 100\n[vodka]\ncost = 50\n[wpn_pm]\ncost = 400\n",
+        "", noFile, noList);
+    const Ini lists("[buy]\nmedkit = 0.5, 0.3\nvodka\nwpn_pm = 0.6\nno_such_item = 1, 1\n[sell]\nmedkit = 1.2, 2\n[show]\nvodka\nmedkit = 1\n", "", noFile, noList);
+
+    TradeParameters trader;
+    trader.LoadDefaults(system);
+    Check(trader.Factors(TradeParameters::Action::Buy, "bread").friendFactor == 0.2f && trader.Factors(TradeParameters::Action::Sell, "bread").enemyFactor == 1.5f,
+        "trade: the game's default factors");
+    trader.Process(TradeParameters::Action::Buy, lists, "buy", system);
+    trader.Process(TradeParameters::Action::Sell, lists, "sell", system);
+    trader.ProcessShow(lists, "show");
+    Check(trader.Enabled(TradeParameters::Action::Buy, "medkit") && !trader.Enabled(TradeParameters::Action::Buy, "vodka") &&
+              trader.Enabled(TradeParameters::Action::Buy, "bread"),
+        "trade: a list enables items with factors, forbids those named alone, and leaves the rest to the defaults");
+    Check(trader.Factors(TradeParameters::Action::Buy, "wpn_pm").friendFactor == 0.6f && trader.Factors(TradeParameters::Action::Buy, "wpn_pm").enemyFactor == 0.6f,
+        "trade: one factor counts for both relations");
+    Check(!trader.Shown("vodka") && trader.Shown("medkit") && trader.Shown("bread"), "trade: the items a show list names alone aren't shown");
+
+    // medkit bought by the trader at 0.5 (friend) to 0.3 (enemy) of its 100.
+    Check(TradePrice(trader, TradeParameters::Action::Buy, "medkit", 100.0f, 1.0f, 1000, 1.0f) == 50 &&
+              TradePrice(trader, TradeParameters::Action::Buy, "medkit", 100.0f, 1.0f, -1000, 1.0f) == 30 &&
+              TradePrice(trader, TradeParameters::Action::Buy, "medkit", 100.0f, 1.0f, 0, 1.0f) == 40,
+        "trade: the price lies between the enemy's and the friend's factor by the attitude");
+    Check(TradePrice(trader, TradeParameters::Action::Sell, "medkit", 100.0f, 1.0f, 1000, 1.0f) == 120 &&
+              TradePrice(trader, TradeParameters::Action::Sell, "medkit", 100.0f, 1.0f, kNoTradeGoodwill, 1.0f) == 200,
+        "trade: selling has its own factors, and no attitude counts as the worst");
+    Check(TradePrice(trader, TradeParameters::Action::Buy, "vodka", 50.0f, 1.0f, 0, 1.0f) == 0, "trade: an item the trader doesn't buy has no price");
+    const int worn = TradePrice(trader, TradeParameters::Action::Buy, "wpn_pm", 400.0f, 0.5f, 0, 1.0f);
+    Check(worn > 0 && worn < 240 && TradePrice(trader, TradeParameters::Action::Buy, "wpn_pm", 400.0f, 1.0f, 0, 0.5f) == 120,
+        "trade: wear lowers the price, and the scripts' discount applies last");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -2444,6 +2484,7 @@ int main()
     TestTasks();
     TestNews();
     TestRestrictorShapes();
+    TestTrade();
     TestActionPlanner();
     TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))

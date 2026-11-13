@@ -35,6 +35,7 @@ class AllSpawn; // NoolithData/Game/AllSpawn.h: the game's spawn (all.spawn)
 class Talk;     // NoolithData/Game/Dialog.h: a talk between the actor and a person
 class TaskManager; // NoolithData/Game/Tasks.h: the actor's tasks
 class NewsLog;     // NoolithData/Game/News.h: the actor's news
+class TradeParameters; // NoolithData/Game/Trade.h: a trader's buying and selling terms
 } // namespace game
 namespace ai
 {
@@ -446,6 +447,9 @@ public:
     // on_item_take and on_item_drop callbacks. UpdateALife does it each frame; the scripts'
     // inventory functions before they look.
     void SyncActorInventory();
+    // A trader's terms as their scripts set them (buy_condition, sell_condition, show_condition);
+    // nullptr for someone whose scripts set none. Prices: game::TradePrice.
+    const game::TradeParameters* TradeTermsOfTrader(uint16_t id);
     // The level objects made for the items someone carries go (their owner left the level).
     void DestroyItemObjectsOf(uint16_t owner);
     // The simulation released an object: its level object, if there is one, goes at the frame's end.

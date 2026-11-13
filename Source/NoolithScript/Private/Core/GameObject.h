@@ -173,6 +173,8 @@ void ExportTasks(Engine& engine, luabind::class_<GameObject>& gameObject);
 void ExportNews(luabind::class_<GameObject>& gameObject);
 // game_object's inventory functions (ScriptInventory.cpp), added to its class.
 void ExportInventory(luabind::class_<GameObject>& gameObject);
+// game_object's trading terms (ScriptTrade.cpp), added to its class.
+void ExportTrade(luabind::class_<GameObject>& gameObject);
 // CInventoryOwner::TransferInfo: an object comes to know an info portion (its actions run, the
 // portions it makes stale go, the actor's info callback fires) or stops knowing it. False if
 // nothing changed.

@@ -301,6 +301,7 @@ void ExportObjects(Engine& engine)
     ExportTasks(engine, gameObject);
     ExportNews(gameObject);
     ExportInventory(gameObject);
+    ExportTrade(gameObject);
 
     module(L)
     [
