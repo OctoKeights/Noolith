@@ -99,6 +99,7 @@ add_library(NoolithData STATIC
     src/Ui/UiKeyBinding.cpp
     src/Ui/UiMainMenu.cpp
     src/Ui/UiPda.cpp
+    src/Ui/UiTalk.cpp
     src/Ui/UiWindow.cpp
     src/Ui/UiXml.cpp
     src/Ui/UiXmlInit.cpp

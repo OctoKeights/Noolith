@@ -19,13 +19,15 @@ namespace noolith::game
 {
 class Actor;
 struct Item;
-}
+class Talk;
+} // namespace noolith::game
 
 namespace noolith::ui
 {
 class Hud;
 class ActorMenu;
 class PdaWnd;
+class TalkWnd;
 class KeyBindings;
 class XmlReader;
 
@@ -69,6 +71,13 @@ public:
     NOOLITH_DATA_API void ShowPda(bool show, const std::string& tab = "eptTasks");
     NOOLITH_DATA_API bool IsInventoryShown() const;
     NOOLITH_DATA_API bool IsPdaShown() const;
+    /**
+     * The talk window over a talk the game runs (CUIGameSP::StartTalk): the other dialogs close,
+     * the weapon lets go. False if the game has no talk window. HideTalk closes it.
+     */
+    NOOLITH_DATA_API bool ShowTalk(game::Talk* talk, const std::string& ourName, const std::string& othersName, bool breakDisabled, bool trade);
+    NOOLITH_DATA_API void HideTalk();
+    NOOLITH_DATA_API bool IsTalkShown() const;
     /** Any dialog open (the game's input stops, the cursor shows). */
     bool AnyDialog() const { return OpenCount() > 0; }
     /** The HUD off (the hide_hud console command / cinematics). */
@@ -84,6 +93,7 @@ public:
     Hud* GetHud() const { return hud.get(); }
     ActorMenu* GetActorMenu() const { return actorMenu.get(); }
     PdaWnd* GetPda() const { return pda.get(); }
+    TalkWnd* GetTalkWnd() const { return talkWnd.get(); }
 
     /** Lets go of the weapon's trigger and zoom (a dialog or the menu takes the keys). */
     NOOLITH_DATA_API void ReleaseWeapon();
@@ -112,6 +122,7 @@ private:
     std::unique_ptr<Hud> hud;
     std::unique_ptr<ActorMenu> actorMenu;
     std::unique_ptr<PdaWnd> pda;
+    std::unique_ptr<TalkWnd> talkWnd;
     game::Actor* actor = nullptr;
     const KeyBindings* bindings = nullptr;
 };

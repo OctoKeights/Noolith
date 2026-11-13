@@ -5,6 +5,7 @@
 #include "NoolithData/Ui/UiHud.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiPda.h"
+#include "NoolithData/Ui/UiTalk.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/Ui/UiXmlInit.h"
 
@@ -38,6 +39,9 @@ bool GameUi::Init()
     pda = std::make_unique<PdaWnd>();
     if (!pda->Init())
         pda.reset();
+    talkWnd = std::make_unique<TalkWnd>();
+    if (!talkWnd->Init())
+        talkWnd.reset();
     if (actor)
         SetActor(actor);
     return hudOk;
@@ -62,6 +66,31 @@ void GameUi::SetGameTime(std::uint64_t time)
 
 bool GameUi::IsInventoryShown() const { return actorMenu && IsDialogOpen(actorMenu.get()); }
 bool GameUi::IsPdaShown() const { return pda && IsDialogOpen(pda.get()); }
+bool GameUi::IsTalkShown() const { return talkWnd && IsDialogOpen(talkWnd.get()); }
+
+bool GameUi::ShowTalk(game::Talk* talk, const std::string& ourName, const std::string& othersName, bool breakDisabled, bool trade)
+{
+    if (!talkWnd || !talk)
+        return false;
+    ReleaseWeapon();
+    if (IsInventoryShown())
+        StopDialog(actorMenu.get());
+    if (IsPdaShown())
+        StopDialog(pda.get());
+    talkWnd->SetTalk(talk, ourName, othersName, breakDisabled, trade);
+    if (!IsTalkShown())
+        StartDialog(talkWnd.get(), true);
+    return true;
+}
+
+void GameUi::HideTalk()
+{
+    if (!talkWnd)
+        return;
+    if (IsTalkShown())
+        StopDialog(talkWnd.get());
+    talkWnd->SetTalk(nullptr, std::string(), std::string(), false, false);
+}
 
 void GameUi::ReleaseWeapon()
 {

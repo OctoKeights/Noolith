@@ -11,6 +11,9 @@
 #include "NoolithData/Game/Dialog.h"
 #include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Ini.h"
+#include "NoolithData/Ui/UiCore.h"
+#include "NoolithData/Ui/UiGame.h"
+#include "NoolithData/Ui/UiTalk.h"
 #include "ScriptCore.h"
 #include "ScriptMath.h"
 #include <algorithm>
@@ -210,6 +213,15 @@ DialogSystem& Dialogs(Engine& engine)
     return system;
 }
 
+// The name the talk window writes for a speaker: their character's, translated.
+std::string SpeakerName(Engine& engine, uint16_t id)
+{
+    ALifeSimulator* alife = engine.ALife();
+    const ServerTraderAbstract* trader = alife ? dynamic_cast<const ServerTraderAbstract*>(alife->Object(id)) : nullptr;
+    const std::string name = trader ? trader->characterName : std::string();
+    return engine.HasUiContext() ? engine.UiContext().strings.Translate(name) : name;
+}
+
 // CPhraseDialog::AddPhrase for the scripts: the new phrase, nil when its id is there already.
 game::Phrase* DialogAddPhrase(game::DialogData* self, const char* text, const char* phraseId, const char* previousId, int goodwillLevel)
 {
@@ -365,12 +377,24 @@ bool Engine::StartTalk(uint16_t partnerId)
             actorDialogs = character->actorDialogs;
     dialogs.breakDisabled = !partner->breakTalkAllowed;
     dialogs.talk.Start(kActorId, partnerId, StartDialogOf(partnerId), std::move(actorDialogs));
-    return dialogs.talk.Active();
+    if (!dialogs.talk.Active())
+        return false;
+    // CUIGameSP::StartTalk: the talk window over the game.
+    if (IsGameUiActive())
+        if (ui::TalkWnd* window = GameUi().GetTalkWnd())
+        {
+            window->onStop = [this] { StopTalk(); };
+            GameUi().ShowTalk(&dialogs.talk, SpeakerName(*this, kActorId), SpeakerName(*this, partnerId), dialogs.breakDisabled,
+                partner->tradeEnabled);
+        }
+    return true;
 }
 
 void Engine::StopTalk()
 {
     Dialogs(*this).talk.Stop();
+    if (HasGameUi())
+        GameUi().HideTalk();
 }
 
 game::Talk& Engine::Talk()
