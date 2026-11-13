@@ -572,8 +572,6 @@ void SellConditionFactors(GameObject*, float, float) {}
 void BuySupplies(GameObject*, ScriptIni*, const char*) {}
 void BuyItemConditionFactor(GameObject*, float) {}
 // object(section) and object(index): an item it carries; no inventories on people yet.
-GameObject* ItemBySection(const GameObject*, const char*) { return nullptr; }
-GameObject* ItemByIndex(const GameObject*, int) { return nullptr; }
 
 // The memory's objects (memory_visible_objects, memory_sound_objects, memory_hit_objects): for
 // loops over them find none, since nothing is seen, heard or felt yet.
@@ -628,7 +626,6 @@ void SetDestGameVertexId(GameObject* self, uint16_t vertex) { self->person.destG
 // is_there_items_to_pickup: no items are seen yet (CAI_Stalker's m_item_manager has none).
 bool IsThereItemsToPickup(const GameObject*) { return false; }
 // activate_slot: the slot the person is to hold (CInventory::Activate); its items aren't carried yet.
-void ActivateSlot(GameObject* self, uint32_t slot) { self->person.activeSlot = slot; }
 void EnableMovement(GameObject* self, bool value) { self->person.movementEnabled = value; }
 bool MovementEnabled(GameObject* self) { return self->person.movementEnabled; }
 bool IsBodyTurning(const GameObject*) { return false; }
@@ -894,8 +891,6 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("sell_condition", &SellConditionFactors)
         .def("buy_supplies", &BuySupplies)
         .def("buy_item_condition_factor", &BuyItemConditionFactor)
-        .def("object", &ItemBySection)
-        .def("object", &ItemByIndex)
         .def("memory_visible_objects", &NoMemories)
         .def("memory_sound_objects", &NoMemories)
         .def("memory_hit_objects", &NoMemories)
@@ -925,7 +920,6 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("inactualize_patrol_path", &PatrolPathMakeInactual)
         .def("set_dest_game_vertex_id", &SetDestGameVertexId)
         .def("is_there_items_to_pickup", &IsThereItemsToPickup)
-        .def("activate_slot", &ActivateSlot)
         .def("movement_enabled", &EnableMovement)
         .def("movement_enabled", &MovementEnabled)
         .def("is_body_turning", &IsBodyTurning)
@@ -954,7 +948,6 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("set_item", &SetItemObjectQueue)
         .def("set_item", &SetItemObjectQueueTime)
         .def("best_weapon", &NoItem)
-        .def("active_item", &NoItem)
         .def("weapon_strapped", &WeaponStrapped)
         .def("weapon_unstrapped", &WeaponUnstrapped)
         .def("is_weapon_going_to_be_strapped", &IsWeaponGoingToBeStrapped)

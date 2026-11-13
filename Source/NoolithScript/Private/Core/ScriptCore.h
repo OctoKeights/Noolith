@@ -441,6 +441,15 @@ public:
     // log. UpdateNews adds the delayed ones as their time comes (UpdateALife does it each frame).
     game::NewsLog& News();
     void UpdateNews();
+    // The player's inventory and the actor's item objects in the simulation made to agree (what
+    // the scripts gave or took, what the player picked up, used or dropped), with the actor's
+    // on_item_take and on_item_drop callbacks. UpdateALife does it each frame; the scripts'
+    // inventory functions before they look.
+    void SyncActorInventory();
+    // The level objects made for the items someone carries go (their owner left the level).
+    void DestroyItemObjectsOf(uint16_t owner);
+    // The simulation released an object: its level object, if there is one, goes at the frame's end.
+    void LevelObjectGone(uint16_t id) { pendingLevelObjects.emplace_back(id, false); }
     // The object has a script that is running (bound, and stopped by no error).
     bool ObjectRunning(const GameObject* object) const;
 

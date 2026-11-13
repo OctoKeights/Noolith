@@ -458,6 +458,7 @@ bool ALifeSimulator::NewGame(const game::AllSpawn& spawn, std::string& error)
         try
         {
             RegisterObject(object);
+            SpawnSupplies(object);
         }
         catch (const std::exception& ex)
         {
@@ -488,6 +489,104 @@ bool ALifeSimulator::NewGame(const game::AllSpawn& spawn, std::string& error)
     engine.Log(LogLevel::Info, "alife: a new game with " + std::to_string(objects.size()) + " objects" +
         (failed ? " (" + std::to_string(failed) + " left out)" : std::string()));
     return spawned;
+}
+
+void ALifeSimulator::SpawnSuppliesFrom(ServerDynamicObject* object, const std::string& iniText)
+{
+    // CSE_ALifeObject::spawn_supplies(ini_string): "[spawn]" lines "section = count, scope,
+    // silencer, launcher, prob=0.5, cond=0.8".
+    if (iniText.empty() || iniText.find("spawn") == std::string::npos)
+        return;
+    const std::unique_ptr<Ini> ini = engine.ParseConfig(iniText);
+    Ini* system = engine.SystemIni();
+    if (!ini || !system || !ini->SectionExist("spawn"))
+        return;
+    const uint16_t owner = object->id;
+    for (int k = 0, lines = static_cast<int>(ini->LineCount("spawn")); k < lines; ++k)
+    {
+        const Ini::Item* line = nullptr;
+        if (!ini->ReadLine("spawn", k, line) || !line || line->name.empty() || !system->SectionExist(line->name))
+            continue;
+        const std::string& value = line->value;
+        int count = std::atoi(GetItem(value, 0).c_str());
+        if (count <= 0)
+            count = 1;
+        float probability = 1.0f, condition = 1.0f;
+        if (const size_t at = value.find("prob="); at != std::string::npos)
+            probability = static_cast<float>(std::atof(value.c_str() + at + 5));
+        if (const size_t at = value.find("cond="); at != std::string::npos)
+            condition = static_cast<float>(std::atof(value.c_str() + at + 5));
+        const bool scope = value.find("scope") != std::string::npos, silencer = value.find("silencer") != std::string::npos,
+                   launcher = value.find("launcher") != std::string::npos;
+        for (int i = 0; i < count; ++i)
+        {
+            randomState = randomState * 1664525u + 1013904223u;
+            if (static_cast<float>((randomState >> 8) & 0xFFFFu) / 65536.0f >= probability)
+                continue;
+            // (The owner may be gone by now only if a script released it from an item's on_register.)
+            const ServerDynamicObject* holder = Object(owner);
+            if (!holder)
+                return;
+            ServerDynamicObject* item = SpawnItem(line->name, holder->position, holder->levelVertexId, holder->gameVertexId, owner, true);
+            if (ServerItemWeapon* weapon = dynamic_cast<ServerItemWeapon*>(item))
+            {
+                // eWeaponAddonScope 1, eWeaponAddonGrenadeLauncher 2, eWeaponAddonSilencer 4.
+                // (X-Ray sets them only on weapons the addon attaches to; a fixed or missing one ignores the flag.)
+                weapon->addonFlags = static_cast<uint8_t>((scope ? 1 : 0) | (launcher ? 2 : 0) | (silencer ? 4 : 0));
+            }
+            if (ServerItem* carried = dynamic_cast<ServerItem*>(item))
+                carried->condition = condition;
+        }
+    }
+}
+
+void ALifeSimulator::MoveItem(ServerDynamicObject* item, uint16_t newParent)
+{
+    if (!item || item->parentId == newParent)
+        return;
+    if (ServerDynamicObject* old = item->parentId != 0xFFFF ? Object(item->parentId) : nullptr)
+    {
+        old->children.erase(std::remove(old->children.begin(), old->children.end(), item->id), old->children.end());
+        item->position = old->position;
+        item->levelVertexId = old->levelVertexId;
+        item->gameVertexId = old->gameVertexId;
+    }
+    item->parentId = 0xFFFF;
+    if (ServerDynamicObject* owner = newParent != 0xFFFF ? Object(newParent) : nullptr)
+    {
+        item->parentId = newParent;
+        owner->children.push_back(item->id);
+        item->position = owner->position;
+        item->levelVertexId = owner->levelVertexId;
+        item->gameVertexId = owner->gameVertexId;
+    }
+    switchablesDirty = true;
+}
+
+void ALifeSimulator::SpawnSupplies(ServerDynamicObject* object)
+{
+    if (!object || object->id == 0)
+        return;
+    const uint16_t owner = object->id;
+    if (const ServerTraderAbstract* trader = dynamic_cast<const ServerTraderAbstract*>(object))
+    {
+        // CSE_ALifeTraderAbstract::spawn_supplies: their PDA, then their character's supplies.
+        const std::string character = trader->specificCharacter;
+        Ini* system = engine.SystemIni();
+        if (system && system->SectionExist("device_pda"))
+            if (ServerItemPda* pda =
+                    dynamic_cast<ServerItemPda*>(SpawnItem("device_pda", object->position, object->levelVertexId, object->gameVertexId, owner, true)))
+            {
+                pda->originalOwner = owner;
+                pda->specificCharacter = character;
+            }
+        const bool ownSupplies = object->customData.find("dont_spawn_character_supplies") == std::string::npos;
+        if (!character.empty() && ownSupplies)
+            if (const game::SpecificCharacter* description = Characters().Find(character))
+                SpawnSuppliesFrom(object, description->supplies);
+    }
+    if (ServerDynamicObject* still = Object(owner))
+        SpawnSuppliesFrom(still, still->customData);
 }
 
 ServerDynamicObject* ALifeSimulator::SpawnItem(const std::string& section, const Fvector& position, uint32_t levelVertex, uint16_t gameVertex,
@@ -524,6 +623,7 @@ ServerDynamicObject* ALifeSimulator::SpawnItem(const std::string& section, const
     {
         if (registration)
             RegisterObject(object);
+        SpawnSupplies(object);
         object->on_spawn();
     }
     catch (const std::exception& e)
@@ -552,6 +652,7 @@ void ALifeSimulator::Release(ServerDynamicObject* object)
     }
     if (object->online)
         Notify(object, false);
+    engine.LevelObjectGone(id); // an item's level object, if the scripts had asked for one
     if (object->storyId != 0xFFFFFFFFu)
         stories.erase(object->storyId);
     if (object->parentId != 0xFFFF)
@@ -1241,6 +1342,7 @@ void Engine::UpdateALife(uint32_t deltaMs)
     if (!alife)
         return;
     alife->Update(deltaMs);
+    SyncActorInventory();
     UpdateLevelObjects(deltaMs);
     UpdateTasks();
     UpdateNews();

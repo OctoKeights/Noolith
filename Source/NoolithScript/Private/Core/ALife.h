@@ -55,6 +55,14 @@ public:
         uint16_t parent, bool registration = true);
     // CALifeSimulatorBase::register_object: on_before_register, the registries, on_register (unless a new game is being made).
     void RegisterObject(ServerDynamicObject* object);
+    // spawn_supplies: what a new object starts with, as its children: a person's or trader's PDA
+    // and their character's supplies (unless their spawn data forbids them), then the [spawn]
+    // items of the object's own spawn data. The actor's are the player's own (game::Actor).
+    void SpawnSupplies(ServerDynamicObject* object);
+    // An item changes hands (GE_TRADE_SELL and GE_TRADE_BUY, GE_OWNERSHIP_REJECT): out of its
+    // owner's children into the new owner's; 0xFFFF: nobody's, lying where its owner stood.
+    void MoveItem(ServerDynamicObject* item, uint16_t newParent);
+    void SpawnSuppliesFrom(ServerDynamicObject* object, const std::string& iniText);
     // CALifeSimulatorBase::release: on_unregister, out of the registries; its children with it.
     void Release(ServerDynamicObject* object);
     // A squad's member came or went (cse_alife_online_offline_group:register_member / unregister_member).

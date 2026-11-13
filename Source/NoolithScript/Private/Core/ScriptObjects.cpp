@@ -300,6 +300,7 @@ void ExportObjects(Engine& engine)
     ExportDialogs(engine, gameObject);
     ExportTasks(engine, gameObject);
     ExportNews(gameObject);
+    ExportInventory(gameObject);
 
     module(L)
     [
@@ -614,7 +615,10 @@ void Engine::UpdateLevelObjects(uint32_t deltaMs)
             SpawnObject(spawn);
         }
         else if (!online && existing)
+        {
+            DestroyItemObjectsOf(id);
             DestroyObject(existing);
+        }
     }
 
     // Every frame (UpdateCL): they are where the simulator walked them.
