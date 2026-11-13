@@ -8,10 +8,13 @@
 #include "GameObject.h"
 #include "LuaInclude.h"
 #include "NoolithData/Game/Tasks.h"
+#include "NoolithData/Ui/UiGame.h"
+#include "NoolithData/Ui/UiPda.h"
 #include "ScriptCore.h"
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace noolith::script
 {
@@ -256,7 +259,52 @@ game::TaskManager& Engine::Tasks()
 
 void Engine::UpdateTasks()
 {
-    TaskSystemOf(*this).manager.Update();
+    game::TaskManager& manager = TaskSystemOf(*this).manager;
+    manager.Update();
+
+    // The PDA's task page: the active tasks, and the map's locations where their objects are.
+    if (!IsGameUiActive() || !HasGameUi())
+        return;
+    ui::PdaWnd* pda = GameUi().GetPda();
+    if (!pda)
+        return;
+    manager.AllowMultipleTasks(pda->HasSecondaryTaskItem());
+    if (!GameUi().IsPdaShown())
+        return;
+    const auto View = [&](game::TaskType type) {
+        ui::PdaWnd::TaskView view;
+        if (const game::GameTask* task = manager.ActiveTask(type))
+        {
+            view.has = true;
+            view.title = task->title;
+            view.icon = task->iconTexture;
+        }
+        return view;
+    };
+    pda->SetActiveTasks(View(game::TaskType::Storyline), View(game::TaskType::Additional));
+    ui::MapWnd* map = pda->GetMap();
+    ALifeSimulator* simulator = ALife();
+    if (!map || !simulator)
+        return;
+    std::vector<ui::MapWnd::Spot> spots;
+    for (const auto& [id, types] : MapSpots())
+    {
+        const ServerDynamicObject* object = simulator->Object(id);
+        const char* level = object ? simulator->LevelName(simulator->LevelOfVertex(object->gameVertexId)) : nullptr;
+        if (!level || !*level)
+            continue;
+        for (const auto& [type, spot] : types)
+        {
+            ui::MapWnd::Spot shown;
+            shown.type = type;
+            shown.level = level;
+            shown.x = object->position.x;
+            shown.z = object->position.z;
+            shown.hint = spot.hint;
+            spots.push_back(std::move(shown));
+        }
+    }
+    map->SetSpots(std::move(spots));
 }
 
 void ExportTasks(Engine& engine, luabind::class_<GameObject>& gameObject)

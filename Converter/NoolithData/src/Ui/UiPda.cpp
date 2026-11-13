@@ -132,9 +132,12 @@ bool MapWnd::Init(const XmlReader& xml, const std::string& path)
             levels.push_back(level);
         }
 
-    // map_spots.xml: the actor's spots.
-    XmlReader spots;
-    if (UI().LoadXml(spots, "map_spots.xml"))
+    // map_spots.xml: the actor's spots (the other locations' looks are read from it as they come).
+    spotsXml = std::make_unique<XmlReader>();
+    XmlReader& spots = *spotsXml;
+    if (!UI().LoadXml(spots, "map_spots.xml"))
+        spotsXml.reset();
+    else
     {
         if (const XmlNode* s = spots.NavigateToNode("actor_level_spot"))
         {
@@ -253,6 +256,22 @@ void MapWnd::Draw()
         const Vec2 a = ToScreen(l.global.x1, l.global.y1), b = ToScreen(l.global.x2, l.global.y2);
         quad(l.texture, Rect(a.x, a.y, b.x, b.y));
     }
+    // The map's locations (CMapLocation::UpdateSpot on the level map), each by its type's spot.
+    for (const Spot& spot : spots)
+    {
+        const SpotLook& look = LookOf(spot.type);
+        if (!look.known)
+            continue;
+        for (const LevelMap& l : levels)
+            if (l.name == spot.level)
+            {
+                const float u = (spot.x - l.bound.x1) / std::max(0.001f, l.bound.Width());
+                const float v = (l.bound.y2 - spot.z) / std::max(0.001f, l.bound.Height());
+                const Vec2 p = ToScreen(l.global.x1 + u * l.global.Width(), l.global.y1 + v * l.global.Height());
+                quad(look.texture, Rect(p.x - look.size.x / 2, p.y - look.size.y / 2, p.x + look.size.x / 2, p.y + look.size.y / 2), look.color);
+                break;
+            }
+    }
     // The actor where they are on their level (CUICustomMap::ConvertRealToLocal: x right, z up).
     if (actor)
         for (const LevelMap& l : levels)
@@ -268,6 +287,59 @@ void MapWnd::Draw()
     for (Window* c : children)
         if (c->IsShown() && c->GetCustomDraw())
             c->Draw();
+}
+
+void MapWnd::SetSpots(std::vector<Spot> list)
+{
+    spots = std::move(list);
+}
+
+const MapWnd::SpotLook& MapWnd::LookOf(const std::string& type)
+{
+    const auto found = looks.find(type);
+    if (found != looks.end())
+        return found->second;
+    SpotLook look;
+    if (spotsXml && !type.empty())
+    {
+        // CMapLocation::LoadSpot: the type's level_map names the spot to draw.
+        const std::string spotName = spotsXml->ReadAttrib(type + ":level_map", 0, "spot", "");
+        const XmlNode* spot = spotName.empty() ? nullptr : spotsXml->NavigateToNode(spotName);
+        if (spot)
+        {
+            look.size = Vec2(spotsXml->ReadAttribFlt(spot, "width", 19.0f), spotsXml->ReadAttribFlt(spot, "height", 19.0f));
+            look.texture = spotsXml->Read(spotName + ":texture", 0, "");
+            if (const XmlNode* texture = spotsXml->NavigateToNode(spotName + ":texture"))
+            {
+                const int r = spotsXml->ReadAttribInt(texture, "r", 255), g = spotsXml->ReadAttribInt(texture, "g", 255),
+                          b = spotsXml->ReadAttribInt(texture, "b", 255), a = spotsXml->ReadAttribInt(texture, "a", 255);
+                look.color = (static_cast<Color>(a & 255) << 24) | (static_cast<Color>(r & 255) << 16) | (static_cast<Color>(g & 255) << 8) |
+                             static_cast<Color>(b & 255);
+            }
+            look.known = !look.texture.empty();
+        }
+    }
+    return looks.emplace(type, look).first->second;
+}
+
+void PdaWnd::SetActiveTasks(const TaskView& storyline, const TaskView& secondary)
+{
+    // CUITaskItem::InitTask: the task's title and icon, or the "no active task" line.
+    const auto show = [](Static* caption, Static* icon, const TaskView& task) {
+        if (caption)
+            caption->SetText(Translate(task.has ? task.title : std::string("st_no_active_task")));
+        if (icon)
+        {
+            icon->Show(task.has && !task.icon.empty());
+            if (task.has && !task.icon.empty())
+            {
+                icon->InitTexture(task.icon);
+                icon->SetStretchTexture(true); // CUITaskItem::InitTask
+            }
+        }
+    };
+    show(storyCaption, storyIcon, storyline);
+    show(secondCaption, secondIcon, secondary);
 }
 
 bool MapWnd::OnMouseAction(float x, float y, int mouseAction)
@@ -391,10 +463,20 @@ bool PdaWnd::Init()
                 if (Window* task = CreateWindow(tasks, "storyline_task_item", taskWnd))
                 {
                     XmlScope scope(tasks, tasks.NavigateToNode("storyline_task_item"));
-                    CreateStatic(tasks, "t_icon", task);
-                    if (Static* c = CreateStatic(tasks, "t_caption", task))
-                        c->SetText(Translate("st_no_active_task"));
+                    storyIcon = CreateStatic(tasks, "t_icon", task);
+                    storyCaption = CreateStatic(tasks, "t_caption", task);
+                    if (storyCaption)
+                        storyCaption->SetText(Translate("st_no_active_task"));
                 }
+                if (tasks.NodeExist("secondary_task_item"))
+                    if (Window* task = CreateWindow(tasks, "secondary_task_item", taskWnd))
+                    {
+                        XmlScope scope(tasks, tasks.NavigateToNode("secondary_task_item"));
+                        secondIcon = CreateStatic(tasks, "t_icon", task);
+                        secondCaption = CreateStatic(tasks, "t_caption", task);
+                        if (secondCaption)
+                            secondCaption->SetText(Translate("st_no_active_task"));
+                    }
                 if (Button3t* focus = Create3tButton(tasks, "btn_task_focus", taskWnd))
                     focus->SetMessageTarget(map);
                 if (Window* nav = CreateWindow(tasks, "btn_nav_parent", taskWnd))

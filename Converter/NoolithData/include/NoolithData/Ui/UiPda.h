@@ -11,6 +11,8 @@
 #include "NoolithData/Ui/UiDialog.h"
 
 #include <array>
+#include <map>
+#include <memory>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -44,6 +46,17 @@ public:
     NOOLITH_DATA_API bool OnMouseAction(float x, float y, int mouseAction) override;
     NOOLITH_DATA_API void SendMessage(Window* sender, int msg, void* data = nullptr) override;
 
+    /** A location on the map (CMapLocation): an object's place on its level, shown by its type's level-map spot. */
+    struct Spot
+    {
+        std::string type;  // "storyline_task_location": map_spots.xml tells how it looks
+        std::string level; // "zaton"
+        float x = 0.0f, z = 0.0f;
+        std::string hint;
+    };
+    /** The locations to show (those whose level has a map and whose type has a level-map spot). */
+    NOOLITH_DATA_API void SetSpots(std::vector<Spot> list);
+    std::size_t SpotCount() const { return spots.size(); }
     struct LevelMap
     {
         std::string name;    // "zaton"
@@ -74,6 +87,18 @@ private:
     bool dragging = false;
     Vec2 dragFrom;
     std::array<Window*, 9> navButtons{};
+    // A location type's look on the level map (map_spots.xml: <type><level_map spot="..."/>, then that spot).
+    struct SpotLook
+    {
+        std::string texture;
+        Vec2 size{19.0f, 19.0f};
+        Color color = 0xFFFFFFFFu;
+        bool known = false;
+    };
+    const SpotLook& LookOf(const std::string& type);
+    std::vector<Spot> spots;
+    std::map<std::string, SpotLook> looks;
+    std::unique_ptr<XmlReader> spotsXml; // map_spots.xml, kept for the looks
 };
 
 /** CUIPdaWnd with its tabs. */
@@ -93,6 +118,18 @@ public:
     std::vector<int> closeKeys;
 
     NOOLITH_DATA_API void Show(bool show) override;
+    /** An active task as the task page shows it (CUITaskItem): its title and icon. */
+    struct TaskView
+    {
+        bool has = false;
+        std::string title; // a string table id or the text
+        std::string icon;
+    };
+    /** The storyline task and, where the layout has a second item, the additional one. */
+    NOOLITH_DATA_API void SetActiveTasks(const TaskView& storyline, const TaskView& secondary);
+    /** The layout shows a second task beside the storyline one (the game then keeps two active). */
+    bool HasSecondaryTaskItem() const { return secondCaption != nullptr; }
+    MapWnd* GetMap() const { return map; }
     NOOLITH_DATA_API void Update() override;
     NOOLITH_DATA_API bool OnKeyboardAction(int dik, int keyboardAction) override;
     NOOLITH_DATA_API void SendMessage(Window* sender, int msg, void* data = nullptr) override;
@@ -107,6 +144,11 @@ private:
     Window* rankingWnd = nullptr;
     Window* logsWnd = nullptr;
     MapWnd* map = nullptr;
+    // Tasks
+    Static* storyIcon = nullptr;
+    Static* storyCaption = nullptr;
+    Static* secondIcon = nullptr;
+    Static* secondCaption = nullptr;
     // Ranking
     Static* rankName = nullptr;
     Static* rankIcon = nullptr;
