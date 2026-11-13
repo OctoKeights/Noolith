@@ -59,11 +59,11 @@ Also throughout: emissions (people run for cover, artefacts respawn afterwards),
 
 | System | What it has to do | State |
 |---|---|---|
-| **Dialogues** | X-Ray's phrase dialogs: XML and script-built graphs, conditions and actions, the person's start dialogue and the actor's topics, the talk window, voiced lines | **Logic done** (library and scripts, tested outside Unreal on all three games). Still to do: the talk window, the use key, voiced lines |
-| **Tasks** | SoC's `game_tasks.xml` objectives; CS/CoP's `task_manager` with `CGameTask`; `give_task`, states, the task callback; PDA page; map markers and the HUD arrow | **Logic done** (library and scripts; Call of Pripyat's start gives its five helicopter tasks by itself outside Unreal). Still to do: the PDA page, markers drawn on the map, the HUD arrow |
+| **Dialogues** | X-Ray's phrase dialogs: XML and script-built graphs, conditions and actions, the person's start dialogue and the actor's topics, the talk window, voiced lines | **Done outside Unreal**: logic, the talk window, the use key on a person (written for Unreal, not built). Still to do: portraits, voiced lines |
+| **Tasks** | SoC's `game_tasks.xml` objectives; CS/CoP's `task_manager` with `CGameTask`; `give_task`, states, the task callback; PDA page; map markers and the HUD arrow | **Done outside Unreal**: logic, the PDA's active task and the map's locations. Still to do: the task list, the spots' pointers and hints, the HUD arrow, the minimap |
 | **Info-portion callbacks** | Giving one fires the actor's `info_callback`, opens dialogues, gives SoC's tasks and articles | Done, except SoC's tasks and articles (they come with tasks) |
-| **News and tips** | `give_game_news`, `give_talk_message`: the HUD's message list with icon and sound, PDA log | **Kept** (`give_game_news` in each game's form; `give_talk_message` with the dialogues). Still to do: the HUD's message list and the PDA's log showing them |
-| **Trading and people's inventories** | Traders' buy/sell lists and prices (the scripts' `trade_manager`), `iterate_inventory`, `transfer_item`, `transfer_money`, the trade window, searching bodies | Missing (about 170 calls) |
+| **News and tips** | `give_game_news`, `give_talk_message`: the HUD's message list with icon and sound, PDA log | **Done outside Unreal**: kept and shown on the HUD's message list. Still to do: the fade, the PDA's log page |
+| **Trading and people's inventories** | Traders' buy/sell lists and prices (the scripts' `trade_manager`), `iterate_inventory`, `transfer_item`, `transfer_money`, the trade window, searching bodies | **Inventories done; trading half done**: people's items, the scripts' inventory functions, the player's inventory in step with them, traders' terms, prices and stock. Still to do: the trade window and the deal, searching bodies |
 | **Saving the game's state** | The simulation's objects, every binder's `save`/`load`, info portions, tasks, quick save and load | Player only |
 | **Level changes** | Level changers with their invitation, the simulation carried across levels | Each level starts a new game |
 
@@ -126,7 +126,7 @@ The rule stays: X-Ray's behaviour in the plain C++ libraries, tested outside Unr
 
 ## Order of work
 
-1. Dialogues, tasks, news and the trigger zones' logic are done outside Unreal. Next: people's inventories and trading, then the windows for these (talk window and use key, PDA tasks and map markers, HUD messages). With these the opening of each game can be played through its first conversations and tasks.
+1. Dialogues, tasks, news, the trigger zones and people's inventories work outside Unreal, with their windows (talk, HUD messages, PDA task and map locations). Next: the trade window and the deal, then saving and level changes.
 2. Trading and people's inventories; saving the simulation and scripts; level changes.
 3. People: movement on scheme paths, animations, sight, memory, combat, meeting the player.
 4. Camera animations, post-process, tutorial sequences, script windows; then emissions and the trigger zones' schemes.
