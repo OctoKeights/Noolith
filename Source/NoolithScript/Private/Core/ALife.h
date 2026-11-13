@@ -131,6 +131,9 @@ public:
     bool HasInfo(uint16_t id, const char* info) const;
     void GiveInfo(uint16_t id, const char* info);
     void DisableInfo(uint16_t id, const char* info);
+    // A trigger zone the scripts run: a plain space restrictor bound to bind_restrictor (their logic
+    // gives tasks, teleports, plays cutscenes). They come onto the level with it, as level objects.
+    bool IsScriptZone(const ServerDynamicObject* object);
     // The ones it knows, in the order it came to know them; nullptr if none.
     const std::vector<std::string>* KnownInfos(uint16_t id) const
     {
@@ -194,6 +197,7 @@ private:
     uint32_t objectsPerUpdate = 10;
     uint16_t scheduleCursor = 0;
     std::vector<uint16_t> switchables;
+    std::map<std::string, bool> scriptZoneSections; // a section's script_binding is the trigger zones' (bind_restrictor)
     bool switchablesDirty = true;
     struct OnlineCreature
     {

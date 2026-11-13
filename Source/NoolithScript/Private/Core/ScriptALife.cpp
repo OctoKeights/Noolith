@@ -602,9 +602,27 @@ const std::vector<uint16_t>& ALifeSimulator::Switchables()
                 if (!monster || monster->groupId == 0xFFFF)
                     switchables.push_back(id);
             }
+            else if (IsScriptZone(object))
+                switchables.push_back(id);
         }
     }
     return switchables;
+}
+
+bool ALifeSimulator::IsScriptZone(const ServerDynamicObject* object)
+{
+    // Not the classes built on the space restrictor (smart terrains, anomalies, level changers).
+    if (!dynamic_cast<const ServerSpaceRestrictor*>(object) || dynamic_cast<const ServerSmartZone*>(object) ||
+        dynamic_cast<const ServerLevelChanger*>(object) || dynamic_cast<const ServerCustomZone*>(object))
+        return false;
+    const auto known = scriptZoneSections.find(object->sectionName);
+    if (known != scriptZoneSections.end())
+        return known->second;
+    Ini* ini = engine.SystemIni();
+    const std::string* binding = ini ? ini->ReadString(object->sectionName, "script_binding") : nullptr;
+    const bool zone = binding && *binding == "bind_restrictor.bind";
+    scriptZoneSections[object->sectionName] = zone;
+    return zone;
 }
 
 void ALifeSimulator::Notify(ServerDynamicObject* object, bool online)
@@ -1184,6 +1202,11 @@ bool Engine::StartGame(std::string& error)
     ALifeSimulator* simulator = alife.get();
     alife->onSwitch = [this, simulator](ServerDynamicObject* object, bool online) {
         const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(object);
+        if (object->id != 0 && !creature && simulator->IsScriptZone(object))
+        {
+            pendingLevelObjects.emplace_back(object->id, online); // a level object only: nothing to show
+            return;
+        }
         if (!creature || object->id == 0)
             return;
         pendingLevelObjects.emplace_back(object->id, online);

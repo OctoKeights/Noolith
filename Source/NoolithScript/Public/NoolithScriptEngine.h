@@ -305,7 +305,7 @@ public:
 	FNoolithActorStatus GetActorStatus() const;
 	/** The first-person hands and the item in them (X-Ray's player_hud), kept with the actor; the front end shows them. */
 	noolith::game::PlayerHud* GetPlayerHud() const;
-	/** level.show_weapon: whether the scripts let the hands and their item be drawn. */
+	/** Whether the scripts let the hands and their item be drawn: level.show_weapon, and no hide_weapon in force (a no-weapon zone, a cutscene). */
 	bool IsWeaponShown() const;
 	/**
 	 * A frame of the weapon in the player's hands, after UpdateActor: the trigger (the game's keys), the

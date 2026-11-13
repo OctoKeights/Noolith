@@ -8,6 +8,7 @@
 
 #include "ALife.h"
 #include "GameObject.h"
+#include "NoolithData/Game/Shapes.h"
 #include "NoolithData/AiGraph.h"
 #include "NoolithData/Ini.h"
 #include "LuaInclude.h"
@@ -145,6 +146,49 @@ bool ObjectHasInfo(GameObject* self, const char* info)
 }
 bool ObjectDontHasInfo(GameObject* self, const char* info) { return !ObjectHasInfo(self, info); }
 
+// CScriptGameObject::inside: a space restrictor's shapes hold the point (a sphere of radius
+// epsilon about it), as CSpaceRestrictor::inside tests it.
+bool ObjectInsideEps(const GameObject* self, const Fvector& point, float epsilon)
+{
+    ALifeSimulator* alife = self->GetEngine().ALife();
+    const ServerDynamicObject* object = alife ? alife->Object(self->id()) : nullptr;
+    const ServerShape* shape = dynamic_cast<const ServerShape*>(object);
+    if (!shape)
+    {
+        self->GetEngine().Log(LogLevel::Error, std::string("inside: ") + self->name() + " is not a space restrictor");
+        return false;
+    }
+    game::RestrictorShapes shapes;
+    const float position[3] = {object->position.x, object->position.y, object->position.z};
+    const float angles[3] = {object->angle.x, object->angle.y, object->angle.z};
+    shapes.SetTransform(position, angles);
+    for (const ServerShape::Shape& s : shape->shapes)
+    {
+        if (s.type == 0)
+            shapes.AddSphere(s.sphere, s.sphere[3]);
+        else
+            shapes.AddBox(s.box);
+    }
+    const float p[3] = {point.x, point.y, point.z};
+    return shapes.Inside(p, epsilon);
+}
+bool ObjectInside(const GameObject* self, const Fvector& point) { return ObjectInsideEps(self, point, 0.001f); }
+
+// CGameObject::Center: the middle of the object's model. The models aren't known here, so a
+// person's (and the actor's) is taken as 0.9 above their feet and a monster's as 0.5; anything
+// else is at its position.
+Fvector ObjectCenter(const GameObject* self)
+{
+    Fvector center = self->position();
+    ALifeSimulator* alife = self->GetEngine().ALife();
+    const ServerDynamicObject* object = alife ? alife->Object(self->id()) : nullptr;
+    if (dynamic_cast<const ServerTraderAbstract*>(object))
+        center.y += 0.9f;
+    else if (dynamic_cast<const ServerMonsterAbstract*>(object))
+        center.y += 0.5f;
+    return center;
+}
+
 // set_callback's three forms: (type) takes the callback off, (type, function[, object]) sets it.
 void SetCallbackOff(GameObject* self, int type) { self->SetCallback(type, luabind::object(), luabind::object()); }
 void SetCallbackFn(GameObject* self, int type, luabind::object function) { self->SetCallback(type, function, luabind::object()); }
@@ -246,7 +290,12 @@ void ExportObjects(Engine& engine)
         .def("give_info_portion", &GiveInfo)
         .def("disable_info_portion", &DisableInfo)
         .def("has_info", &ObjectHasInfo)
-        .def("dont_has_info", &ObjectDontHasInfo);
+        .def("dont_has_info", &ObjectDontHasInfo)
+        .def("center", &ObjectCenter)
+        .def("hide_weapon", +[](GameObject* self) { self->GetEngine().BlockWeapon(true); })
+        .def("restore_weapon", +[](GameObject* self) { self->GetEngine().BlockWeapon(false); })
+        .def("inside", &ObjectInside)
+        .def("inside", &ObjectInsideEps);
     ExportPeople(engine, gameObject);
     ExportDialogs(engine, gameObject);
     ExportTasks(engine, gameObject);

@@ -474,6 +474,10 @@ public:
     // level.show_weapon(): the weapon in the hands drawn or not (psHUD_Flags' HUD_WEAPON_RT2).
     void SetWeaponShown(bool shown) { weaponShown = shown; }
     bool WeaponShown() const { return weaponShown; }
+    // The actor's hide_weapon and restore_weapon (CActor::SetWeaponHideState with every slot): each
+    // hide blocks the weapon until a restore takes it back (a no-weapon zone, a cutscene).
+    void BlockWeapon(bool block) { weaponBlocks = block ? weaponBlocks + 1 : (weaponBlocks > 0 ? weaponBlocks - 1 : 0); }
+    bool WeaponBlocked() const { return weaponBlocks > 0; }
     // A frame of the UI: the clock, the main menu's (or the game's) update and its draw list (UiContext().draw).
     void UiFrame(uint32_t timeMs);
     // The console as the scripts see it: the commands the engine answers itself, then the host's.
@@ -550,6 +554,7 @@ private:
     bool gameUiActive = false;
     bool hudVisible = true;
     bool weaponShown = true;
+    int weaponBlocks = 0;
     std::shared_ptr<void> startDialogObject; // the scripts' main_menu instance while the menu is shown
     bool profiling = false;
     bool profileDropping = false;

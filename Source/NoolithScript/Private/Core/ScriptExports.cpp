@@ -104,6 +104,11 @@ void ExportCore(Engine& engine)
         def("command_line", +[]() { return ""; }),
         def("app_ready", +[]() { return true; }),
         def("IsGameTypeSingle", +[]() { return true; }),
+        // The option to save at important moments (psActorFlags' AF_IMPORTANT_SAVE, g_important_save).
+        def("IsImportantSave", +[](lua_State* state) {
+            Engine* e = Engine::Get(state);
+            return e && e->GetConsole().GetBool("g_important_save");
+        }),
         def("time_global", +[](lua_State* state) -> uint32_t {
             Engine* e = Engine::Get(state);
             return e ? e->GetHost().TimeGlobal() : 0u;

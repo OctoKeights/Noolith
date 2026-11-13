@@ -32,6 +32,7 @@
 #include "NoolithData/Game/Characters.h"
 #include "NoolithData/Game/Dialog.h"
 #include "NoolithData/Game/News.h"
+#include "NoolithData/Game/Shapes.h"
 #include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/ServerEntities.h"
@@ -2383,6 +2384,35 @@ void TestNews()
     Check(log.All().empty() && log.DeferredCount() == 0, "news: clearing forgets everything");
 }
 
+void TestRestrictorShapes()
+{
+    using namespace noolith::game;
+    RestrictorShapes shapes;
+    const float position[3] = {100.0f, 0.0f, 50.0f};
+    const float turned[3] = {0.0f, 1.5707963f, 0.0f}; // a quarter turn about the vertical
+    shapes.SetTransform(position, turned);
+    const float center[3] = {0.0f, 10.0f, 0.0f};
+    shapes.AddSphere(center, 2.0f);
+    // A box 10 long (its own x), 2 high, 4 deep, 20 along the object's x from it.
+    const float box[12] = {10.0f, 0.0f, 0.0f, 0.0f, 2.0f, 0.0f, 0.0f, 0.0f, 4.0f, 20.0f, 0.0f, 0.0f};
+    shapes.AddBox(box);
+    const float inSphere[3] = {101.0f, 10.5f, 50.0f}, outSphere[3] = {103.0f, 10.0f, 50.0f};
+    Check(shapes.Inside(inSphere) && !shapes.Inside(outSphere), "shapes: a point is inside a sphere within its radius");
+    Check(shapes.Inside(outSphere, 1.1f), "shapes: a tolerance reaches a shape from outside");
+    // The quarter turn carries the object's x onto the world's z or -z: the box is 20 away along z, long along z.
+    float along[3] = {100.0f, 0.5f, 50.0f}, across[3] = {100.0f, 0.5f, 50.0f};
+    const bool positive = [&] {
+        float probe[3] = {100.0f, 0.0f, 70.0f};
+        return shapes.Inside(probe);
+    }();
+    along[2] += positive ? 24.5f : -24.5f;
+    across[2] += positive ? 20.0f : -20.0f;
+    across[0] += 4.5f;
+    Check(shapes.Inside(along) && !shapes.Inside(across), "shapes: a box turns with its object: long where it points, narrow across");
+    float above[3] = {along[0], 1.5f, along[2]};
+    Check(!shapes.Inside(above), "shapes: a point above a box is outside it");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -2413,6 +2443,7 @@ int main()
     TestDialogs();
     TestTasks();
     TestNews();
+    TestRestrictorShapes();
     TestActionPlanner();
     TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))

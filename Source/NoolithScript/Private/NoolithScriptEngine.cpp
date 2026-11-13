@@ -1053,7 +1053,7 @@ noolith::game::PlayerHud* FNoolithScriptEngine::GetPlayerHud() const
 
 bool FNoolithScriptEngine::IsWeaponShown() const
 {
-	return !Engine || Engine->WeaponShown();
+	return !Engine || (Engine->WeaponShown() && !Engine->WeaponBlocked());
 }
 
 FNoolithActorStatus FNoolithScriptEngine::GetActorStatus() const
