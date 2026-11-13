@@ -59,9 +59,9 @@ Also throughout: emissions (people run for cover, artefacts respawn afterwards),
 
 | System | What it has to do | State |
 |---|---|---|
-| **Dialogues** | X-Ray's phrase dialogs: XML and script-built graphs, conditions and actions, the person's start dialogue and the actor's topics, the talk window, voiced lines | **Started** (this is the first piece of work) |
+| **Dialogues** | X-Ray's phrase dialogs: XML and script-built graphs, conditions and actions, the person's start dialogue and the actor's topics, the talk window, voiced lines | **Logic done** (library and scripts, tested outside Unreal on all three games). Still to do: the talk window, the use key, voiced lines |
 | **Tasks** | SoC's `game_tasks.xml` objectives; CS/CoP's `task_manager` with `CGameTask`; `give_task`, states, the task callback; PDA page; map markers and the HUD arrow | Missing (`give_task`, `CGameTask`, `set_task_state`, `get_task`...) |
-| **Info-portion callbacks** | Giving one fires the actor's `info_callback`, opens dialogues, gives SoC's tasks and articles | Flags are kept; nothing fires |
+| **Info-portion callbacks** | Giving one fires the actor's `info_callback`, opens dialogues, gives SoC's tasks and articles | Done, except SoC's tasks and articles (they come with tasks) |
 | **News and tips** | `give_game_news`, `give_talk_message`: the HUD's message list with icon and sound, PDA log | Missing (about 70 calls) |
 | **Trading and people's inventories** | Traders' buy/sell lists and prices (the scripts' `trade_manager`), `iterate_inventory`, `transfer_item`, `transfer_money`, the trade window, searching bodies | Missing (about 170 calls) |
 | **Saving the game's state** | The simulation's objects, every binder's `save`/`load`, info portions, tasks, quick save and load | Player only |
@@ -126,7 +126,7 @@ The rule stays: X-Ray's behaviour in the plain C++ libraries, tested outside Unr
 
 ## Order of work
 
-1. Dialogues (started), then tasks, news, the info-portion callbacks. With these the opening of each game can be played through its first conversations and tasks.
+1. Dialogues (the logic is done; the talk window and the use key are next), then tasks, news, trading. With these the opening of each game can be played through its first conversations and tasks.
 2. Trading and people's inventories; saving the simulation and scripts; level changes.
 3. People: movement on scheme paths, animations, sight, memory, combat, meeting the player.
 4. Camera animations, post-process, tutorial sequences, script windows; then emissions and the trigger zones' schemes.
