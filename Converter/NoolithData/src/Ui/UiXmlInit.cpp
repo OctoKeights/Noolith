@@ -181,6 +181,8 @@ bool InitText(const XmlReader& xml, const std::string& path, int index, TextLine
 
 bool InitTexture(const XmlReader& xml, const std::string& path, int index, Static* w)
 {
+    // The stretch setting holds with or without a texture in the layout (one may be given later).
+    w->SetStretchTexture(xml.ReadAttribInt(path, index, "stretch", 0) != 0);
     const XmlNode* node = xml.NavigateToNode(xml.NavigateToNode(path, index), "texture", 0);
     if (!node)
         return false;

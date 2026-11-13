@@ -71,8 +71,6 @@ void MessagesWnd::AddNews(const game::GameNews& news)
     {
         if (!news.texture.empty())
             icon->InitTexture(news.texture);
-        // The layout's stretch holds for whatever icon the news brings.
-        icon->SetStretchTexture(xml.ReadAttribInt("icon_static", 0, "stretch", 0) != 0);
         if (ownRect)
         {
             icon->SetTextureRect(Rect{r[0], r[1], r[2], r[3]});
