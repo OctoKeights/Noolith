@@ -34,6 +34,7 @@ class Actor;    // NoolithData/Game/Actor.h: the player's inventory and conditio
 class AllSpawn; // NoolithData/Game/AllSpawn.h: the game's spawn (all.spawn)
 class Talk;     // NoolithData/Game/Dialog.h: a talk between the actor and a person
 class TaskManager; // NoolithData/Game/Tasks.h: the actor's tasks
+class NewsLog;     // NoolithData/Game/News.h: the actor's news
 } // namespace game
 namespace ai
 {
@@ -436,6 +437,10 @@ public:
     // UpdateTasks checks the ones in progress (UpdateALife does it each frame).
     game::TaskManager& Tasks();
     void UpdateTasks();
+    // The actor's news (give_game_news): TakeNew() for the HUD's message list, All() for the PDA's
+    // log. UpdateNews adds the delayed ones as their time comes (UpdateALife does it each frame).
+    game::NewsLog& News();
+    void UpdateNews();
     // The object has a script that is running (bound, and stopped by no error).
     bool ObjectRunning(const GameObject* object) const;
 

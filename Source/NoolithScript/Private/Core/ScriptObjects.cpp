@@ -250,6 +250,7 @@ void ExportObjects(Engine& engine)
     ExportPeople(engine, gameObject);
     ExportDialogs(engine, gameObject);
     ExportTasks(engine, gameObject);
+    ExportNews(gameObject);
 
     module(L)
     [

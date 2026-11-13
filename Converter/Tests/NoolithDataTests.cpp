@@ -31,6 +31,7 @@
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/Game/Characters.h"
 #include "NoolithData/Game/Dialog.h"
+#include "NoolithData/Game/News.h"
 #include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/ServerEntities.h"
@@ -2360,6 +2361,28 @@ void TestTasks()
         "tasks: the scripts set a task's state by its id");
 }
 
+void TestNews()
+{
+    using namespace noolith::game;
+    NewsLog log;
+    GameNews now;
+    now.text = "now";
+    log.Add(now, 5000);
+    GameNews later;
+    later.text = "later";
+    later.showTime = 3000;
+    log.AddDeferred(later, 2000, 10000);
+    log.Update(11999, 6000);
+    Check(log.All().size() == 1 && log.All()[0].receiveTime == 5000 && log.DeferredCount() == 1, "news: delayed news waits for its time");
+    Check(log.TakeNew().size() == 1 && log.TakeNew().empty(), "news: the HUD takes each news once");
+    log.Update(12000, 7000);
+    const std::vector<GameNews> fresh = log.TakeNew();
+    Check(log.All().size() == 2 && fresh.size() == 1 && fresh[0].text == "later" && fresh[0].receiveTime == 7000 && fresh[0].showTime == 3000,
+        "news: delayed news arrives stamped with the game time it arrived at");
+    log.Clear();
+    Check(log.All().empty() && log.DeferredCount() == 0, "news: clearing forgets everything");
+}
+
 int main()
 {
     std::cout << "NoolithData tests\n";
@@ -2389,6 +2412,7 @@ int main()
     TestCharacters();
     TestDialogs();
     TestTasks();
+    TestNews();
     TestActionPlanner();
     TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))

@@ -169,6 +169,8 @@ void PreparePerson(GameObject& object);
 void ExportDialogs(Engine& engine, luabind::class_<GameObject>& gameObject);
 // The tasks' classes and game_object's task functions (ScriptTasks.cpp), added to its class.
 void ExportTasks(Engine& engine, luabind::class_<GameObject>& gameObject);
+// game_object's news functions (ScriptNews.cpp), added to its class.
+void ExportNews(luabind::class_<GameObject>& gameObject);
 // CInventoryOwner::TransferInfo: an object comes to know an info portion (its actions run, the
 // portions it makes stale go, the actor's info callback fires) or stops knowing it. False if
 // nothing changed.
