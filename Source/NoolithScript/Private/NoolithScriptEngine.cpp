@@ -10,6 +10,7 @@
 
 #include "NoolithData/AiGraph.h"
 #include "NoolithData/Game/Actor.h"
+#include "NoolithData/Game/Dialog.h"
 #include "NoolithData/Game/PlayerHud.h"
 #include "NoolithData/Game/World.h"
 #include "NoolithData/Ini.h"
@@ -1165,6 +1166,21 @@ uint32 FNoolithScriptEngine::UpdatePickup(const FVector& Feet, const FVector& Ey
 		}
 	}
 	return Game.PickupCandidate;
+}
+
+bool FNoolithScriptEngine::PeekUseRequest() const
+{
+	return NoolithScriptEngineDetail::PersistentGame(DataDir).bUseRequested;
+}
+
+bool FNoolithScriptEngine::TryTalk(uint16 Id)
+{
+	return Engine && Engine->StartTalk(Id);
+}
+
+bool FNoolithScriptEngine::IsTalking() const
+{
+	return Engine && Engine->Talk().Active();
 }
 
 bool FNoolithScriptEngine::TakeUseRequest()

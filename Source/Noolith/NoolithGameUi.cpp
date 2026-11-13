@@ -1255,6 +1255,17 @@ void UNoolithGameUiSubsystem::UpdateActor(FNoolithScriptEngine* Engine, float De
 	}
 	Player->SetZoomFov(ZoomFov);
 
+	// The use key on a person in front of the player starts a talk (CActor::ActorUse: TryToTalk,
+	// within the inventory's take distance of 2 m); otherwise it is the items' below.
+	if (const UNoolithScriptSubsystem* Scripts = UNoolithScriptSubsystem::Get(World); Scripts && Engine && Engine->PeekUseRequest())
+	{
+		const uint16 Person = Scripts->PersonInView(Eye, View.Vector(), 200.0f);
+		if (Person != 0xFFFF && Engine->TryTalk(Person))
+		{
+			Engine->TakeUseRequest();
+		}
+	}
+
 	// What the player can pick up, and the use key taking it.
 	if (UNoolithItemSubsystem* Items = UNoolithItemSubsystem::Get(World))
 	{

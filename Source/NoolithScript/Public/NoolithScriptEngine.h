@@ -351,6 +351,16 @@ public:
 	uint32 UpdatePickup(const FVector& Feet, const FVector& Eye, const FVector& Direction, TFunctionRef<bool(uint32 Id)> Visible);
 	/** The use key was pressed since the last call. */
 	bool TakeUseRequest();
+	/** The use key is waiting to be taken (TakeUseRequest takes it). */
+	bool PeekUseRequest() const;
+	/**
+	 * The player tries to talk to a person of the simulation on the level, as the use key on them
+	 * does (CActor::TryToTalk): false if they won't (their scripts don't allow it, one of the two
+	 * is dead). The game's talk window opens over the talk and closes with it.
+	 */
+	bool TryTalk(uint16 Id);
+	/** A talk is on (its window has the keys). */
+	bool IsTalking() const;
 	/** Picks an item up into the inventory: false if it can't be carried (it stays where it is). */
 	bool PickUp(uint32 Id);
 	/** The world's items for a saved game, and back. */

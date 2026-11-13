@@ -432,6 +432,35 @@ void UNoolithScriptSubsystem::Tick(float DeltaTime)
 	}
 }
 
+uint16 UNoolithScriptSubsystem::PersonInView(const FVector& Eye, const FVector& Direction, float Reach) const
+{
+	uint16 Best = 0xFFFF;
+	double BestDot = 0.9; // within about 25 degrees of the view's line
+	for (const TPair<uint16, TWeakObjectPtr<ANoolithAnimatedModel>>& Pair : ALifeModels)
+	{
+		const ANoolithAnimatedModel* Model = Pair.Value.Get();
+		if (!Model)
+		{
+			continue;
+		}
+		// The model stands on its position: its chest is about 1.1 m up.
+		const FVector Chest = Model->GetActorLocation() + FVector(0.0, 0.0, 110.0);
+		const FVector To = Chest - Eye;
+		const double Distance = To.Size();
+		if (Distance > Reach + 60.0 || Distance < UE_KINDA_SMALL_NUMBER)
+		{
+			continue;
+		}
+		const double Dot = FVector::DotProduct(To / Distance, Direction);
+		if (Dot > BestDot)
+		{
+			BestDot = Dot;
+			Best = Pair.Key;
+		}
+	}
+	return Best;
+}
+
 void UNoolithScriptSubsystem::ApplyALifeSwitch(const FNoolithALifeSwitch& Switch)
 {
 	if (!Switch.bOnline)

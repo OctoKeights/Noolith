@@ -76,6 +76,13 @@ public:
 	/** The people and monsters of the simulation on the level now. */
 	int32 NumALifeOnline() const { return ALifeModels.Num(); }
 
+	/**
+	 * The person or monster of the simulation the player looks at from close by, for the use key
+	 * (X-Ray picks with the view's ray within the take distance; the models have no pick collision
+	 * yet, so this takes the one nearest the view's line within reach). 0xFFFF if none.
+	 */
+	uint16 PersonInView(const FVector& Eye, const FVector& Direction, float Reach) const;
+
 private:
 	bool GetPlayer(FVector& Position, FVector& Direction) const;
 	void Stop();
