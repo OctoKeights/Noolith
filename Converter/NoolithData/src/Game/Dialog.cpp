@@ -43,13 +43,13 @@ ui::XmlReadFileFn ConfigsReader(const std::function<bool(const std::string&, std
     };
 }
 
-std::string ChildText(const ui::XmlNode& node, const char* name)
+std::string DialogChildText(const ui::XmlNode& node, const char* name)
 {
     const ui::XmlNode* child = node.Child(name);
     return child ? child->text : std::string();
 }
 
-int ChildInt(const ui::XmlNode& node, const char* name, int fallback)
+int DialogChildInt(const ui::XmlNode& node, const char* name, int fallback)
 {
     const ui::XmlNode* child = node.Child(name);
     return child && !child->text.empty() ? std::atoi(child->text.c_str()) : fallback;
@@ -112,12 +112,12 @@ void Act(const DialogScript& script, DialogHost& host, uint16_t speaker1, uint16
 void AddPhraseFromXml(DialogData& data, const std::map<std::string, const ui::XmlNode*>& nodes, const ui::XmlNode& node,
     const std::string& phraseId, const std::string& previousId, DialogHost& host)
 {
-    Phrase* phrase = data.AddPhrase(ChildText(node, "text").c_str(), phraseId.c_str(), previousId.c_str(),
-        ChildInt(node, "goodwill", kNoGoodwill));
+    Phrase* phrase = data.AddPhrase(DialogChildText(node, "text").c_str(), phraseId.c_str(), previousId.c_str(),
+        DialogChildInt(node, "goodwill", kNoGoodwill));
     if (!phrase)
         return; // there already: only the link was added
-    phrase->finalizer = ChildInt(node, "is_final", 0) == 1;
-    phrase->scriptTextId = ChildText(node, "script_text");
+    phrase->finalizer = DialogChildInt(node, "is_final", 0) == 1;
+    phrase->scriptTextId = DialogChildText(node, "script_text");
     LoadScript(node, phrase->script);
     for (const auto& child : node.children)
     {
@@ -274,7 +274,7 @@ std::shared_ptr<DialogData> DialogLibrary::Get(const std::string& id, DialogHost
     data->id = id;
     if (const std::string* priority = node.Attribute("priority"))
         data->priority = std::atoi(priority->c_str());
-    data->caption = ChildText(node, "caption");
+    data->caption = DialogChildText(node, "caption");
     LoadScript(node, data->script);
     built[id] = data;
 
@@ -282,7 +282,7 @@ std::shared_ptr<DialogData> DialogLibrary::Get(const std::string& id, DialogHost
     if (!list)
     {
         // No phrases in the file: the scripts add them.
-        const std::string function = ChildText(node, "init_func");
+        const std::string function = DialogChildText(node, "init_func");
         if (function.empty())
             host.Error("dialog " + id + " has neither phrases nor an init function");
         else
