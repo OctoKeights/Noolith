@@ -22,11 +22,16 @@
 //!   noolith-parity sndenv <level.snd_env> <senvironment.xr>  a level's sound environment
 //!                                      geometry: the preset under 4000 points
 //!   noolith-parity oggs <install>      the X-Ray parameters of every .ogg of an install
+//!   noolith-parity levelspawn <level.spawn>  a level's spawn objects
+//!   noolith-parity psstatic <level.ps_static>  a level's static particles
+//!   noolith-parity allspawn <all.spawn>  the spawn graph's packets and the patrol paths
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
 
+use noolith_data::game::all_spawn::AllSpawn;
 use noolith_data::archive::Archive;
+use noolith_data::level_spawn::{read_level_spawn, read_static_particles};
 use noolith_data::compression::crc32;
 use noolith_data::console::Console;
 use noolith_data::game_materials::GameMaterialLibrary;
@@ -388,6 +393,104 @@ fn dump_ogg_params(folder: &str) -> Vec<u8> {
     out
 }
 
+fn crc_of(data: &[u8]) -> String {
+    format!("{}:{:08x}", data.len(), crc32(data))
+}
+
+fn dump_level_spawn(path: &str) -> Vec<u8> {
+    let objects = read_level_spawn(&std::fs::read(path).unwrap_or_default());
+    let mut out = format!("objects {}\n", objects.len()).into_bytes();
+    for o in &objects {
+        escape(&o.section, &mut out);
+        out.push(b' ');
+        escape(&o.name, &mut out);
+        out.extend_from_slice(format!(" {} {} {}", o.version, o.id, o.parent).as_bytes());
+        for f in o.position.iter().chain(&o.angles) {
+            out.extend_from_slice(format!(" {}", bits(*f)).as_bytes());
+        }
+        out.extend_from_slice(b"\n ");
+        for f in o.transform {
+            out.extend_from_slice(format!(" {}", bits(f)).as_bytes());
+        }
+        out.extend_from_slice(format!("\n  state {} strings {}", crc_of(&o.state), o.strings.len()).as_bytes());
+        for text in &o.strings {
+            out.extend_from_slice(b" |");
+            escape(text, &mut out);
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+fn dump_static_particles(path: &str) -> Vec<u8> {
+    let particles = read_static_particles(&std::fs::read(path).unwrap_or_default());
+    let mut out = format!("particles {}\n", particles.len()).into_bytes();
+    for p in &particles {
+        escape(&p.effect, &mut out);
+        for f in p.transform {
+            out.extend_from_slice(format!(" {}", bits(f)).as_bytes());
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+fn dump_all_spawn(path: &str) -> Vec<u8> {
+    let mut spawn = AllSpawn::default();
+    if !spawn.read(&std::fs::read(path).unwrap_or_default()) {
+        return b"not a spawn file\n".to_vec();
+    }
+    let h = spawn.header();
+    let mut out = format!("version {} spawns {} levels {} guids {} {}\n", h.version, h.spawn_count, h.level_count, crc_of(&h.guid), crc_of(&h.graph_guid)).into_bytes();
+    out.extend_from_slice(format!("graph {} artefacts {}\nspawns {}\n", crc_of(spawn.game_graph()), crc_of(spawn.artefact_spawns()), spawn.spawns().len()).as_bytes());
+    for s in spawn.spawns() {
+        let e = &s.entity;
+        out.extend_from_slice(format!("{} ", s.id).as_bytes());
+        escape(&e.section, &mut out);
+        out.push(b' ');
+        escape(&e.name, &mut out);
+        for v in [u32::from(e.game_id), u32::from(e.rp), u32::from(e.respawn_time), u32::from(e.id), u32::from(e.parent), u32::from(e.phantom), u32::from(e.flags), u32::from(e.version), u32::from(e.game_type), u32::from(e.script_version), u32::from(e.spawn_id)] {
+            out.extend_from_slice(format!(" {v}").as_bytes());
+        }
+        for f in e.position.iter().chain(&e.angles) {
+            out.extend_from_slice(format!(" {}", bits(*f)).as_bytes());
+        }
+        let found = spawn.find(s.id).is_some_and(|found| std::ptr::eq(found, s));
+        out.extend_from_slice(format!(" {} {} {} {}", crc_of(&e.client_data), crc_of(&e.state), crc_of(&e.update), found as u8).as_bytes());
+        for child in &s.children {
+            out.extend_from_slice(format!(" {}*{}", child.0, bits(child.1)).as_bytes());
+        }
+        out.push(b'\n');
+    }
+    out.extend_from_slice(b"roots");
+    for id in spawn.roots() {
+        out.extend_from_slice(format!(" {id}").as_bytes());
+    }
+    let mut state = 4242u32;
+    let mut random = |sum: f32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        sum * ((state >> 8) as f32 / 16_777_216.0)
+    };
+    out.extend_from_slice(b"\nnew game");
+    for id in spawn.new_game_spawns(&mut random) {
+        out.extend_from_slice(format!(" {id}").as_bytes());
+    }
+    out.extend_from_slice(format!("\npatrols {}\n", spawn.patrols().len()).as_bytes());
+    for (name, p) in spawn.patrols() {
+        escape(name, &mut out);
+        out.extend_from_slice(format!(" {} {}\n", p.points.len(), p.links.len()).as_bytes());
+        for point in &p.points {
+            out.push(b' ');
+            escape(&point.name, &mut out);
+            out.extend_from_slice(format!(" {} {} {} {} {} {}\n", bits(point.position[0]), bits(point.position[1]), bits(point.position[2]), point.flags, point.level_vertex, point.game_vertex).as_bytes());
+        }
+        for link in &p.links {
+            out.extend_from_slice(format!("  {}>{} {}\n", link.from, link.to, bits(link.weight)).as_bytes());
+        }
+    }
+    out
+}
+
 fn dump_vfs(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
     let relative = |path: &Path| path_to_utf8(&lexically_relative(path, &install.root));
@@ -462,6 +565,9 @@ fn main() {
         (Some("gamemtl"), Some(path)) => dump_game_materials(path),
         (Some("senv"), Some(path)) => dump_sound_environments(path),
         (Some("oggs"), Some(path)) => dump_ogg_params(path),
+        (Some("levelspawn"), Some(path)) => dump_level_spawn(path),
+        (Some("psstatic"), Some(path)) => dump_static_particles(path),
+        (Some("allspawn"), Some(path)) => dump_all_spawn(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");

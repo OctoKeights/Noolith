@@ -22,6 +22,9 @@
 //   NoolithParityDump sndenv <level.snd_env> <senvironment.xr>  a level's sound environment
 //                                         geometry: the preset under 4000 points
 //   NoolithParityDump oggs <install>      the X-Ray parameters of every .ogg of an install
+//   NoolithParityDump levelspawn <level.spawn>  a level's spawn objects
+//   NoolithParityDump psstatic <level.ps_static>  a level's static particles
+//   NoolithParityDump allspawn <all.spawn>  the spawn graph's packets and the patrol paths
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
@@ -29,10 +32,12 @@
 #include "NoolithData/Archive.h"
 #include "NoolithData/Compression.h"
 #include "NoolithData/Console.h"
+#include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/GameMaterials.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Json.h"
+#include "NoolithData/LevelSpawn.h"
 #include "NoolithData/LightAnimations.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/SavedGame.h"
@@ -496,6 +501,113 @@ std::string DumpOggParams(const std::string& folder)
     return out;
 }
 
+std::string CrcOf(const noolith::Bytes& data)
+{
+    char text[32];
+    std::snprintf(text, sizeof(text), "%u:%08x", static_cast<unsigned>(data.size()), noolith::Crc32(data.data(), data.size()));
+    return text;
+}
+
+std::string DumpLevelSpawn(const std::string& path)
+{
+    const std::vector<noolith::SpawnObject> objects = noolith::ReadLevelSpawn(ReadBytes(path));
+    std::string out = "objects " + std::to_string(objects.size()) + "\n";
+    for (const noolith::SpawnObject& o : objects)
+    {
+        Escape(o.section, out);
+        out += " ";
+        Escape(o.name, out);
+        out += " " + std::to_string(o.version) + " " + std::to_string(o.id) + " " + std::to_string(o.parent);
+        for (const float f : o.position)
+            out += " " + Bits(f);
+        for (const float f : o.angles)
+            out += " " + Bits(f);
+        out += "\n ";
+        for (const float f : o.transform)
+            out += " " + Bits(f);
+        out += "\n  state " + CrcOf(o.state) + " strings " + std::to_string(o.strings.size());
+        for (const std::string& text : o.strings)
+        {
+            out += " |";
+            Escape(text, out);
+        }
+        out += "\n";
+    }
+    return out;
+}
+
+std::string DumpStaticParticles(const std::string& path)
+{
+    const std::vector<noolith::StaticParticle> particles = noolith::ReadStaticParticles(ReadBytes(path));
+    std::string out = "particles " + std::to_string(particles.size()) + "\n";
+    for (const noolith::StaticParticle& p : particles)
+    {
+        Escape(p.effect, out);
+        for (const float f : p.transform)
+            out += " " + Bits(f);
+        out += "\n";
+    }
+    return out;
+}
+
+std::string DumpAllSpawn(const std::string& path)
+{
+    using namespace noolith::game;
+    AllSpawn spawn;
+    if (!spawn.Read(ReadBytes(path)))
+        return "not a spawn file\n";
+    const AllSpawn::Header& h = spawn.GetHeader();
+    std::string out = "version " + std::to_string(h.version) + " spawns " + std::to_string(h.spawnCount) + " levels " + std::to_string(h.levelCount) + " guids " +
+                      CrcOf(noolith::Bytes(h.guid, h.guid + 16)) + " " + CrcOf(noolith::Bytes(h.graphGuid, h.graphGuid + 16)) + "\n";
+    out += "graph " + CrcOf(spawn.GameGraph()) + " artefacts " + CrcOf(spawn.ArtefactSpawns()) + "\nspawns " + std::to_string(spawn.Spawns().size()) + "\n";
+    for (const AllSpawn::Spawn& s : spawn.Spawns())
+    {
+        const SpawnEntity& e = s.entity;
+        out += std::to_string(s.id) + " ";
+        Escape(e.section, out);
+        out += " ";
+        Escape(e.name, out);
+        for (const unsigned v : {unsigned(e.gameId), unsigned(e.rp), unsigned(e.respawnTime), unsigned(e.id), unsigned(e.parent), unsigned(e.phantom), unsigned(e.flags),
+                 unsigned(e.version), unsigned(e.gameType), unsigned(e.scriptVersion), unsigned(e.spawnId)})
+            out += " " + std::to_string(v);
+        for (const float f : e.position)
+            out += " " + Bits(f);
+        for (const float f : e.angles)
+            out += " " + Bits(f);
+        out += " " + CrcOf(e.clientData) + " " + CrcOf(e.state) + " " + CrcOf(e.update) + " " + std::to_string(spawn.Find(s.id) == &s ? 1 : 0);
+        for (const auto& child : s.children)
+            out += " " + std::to_string(child.first) + "*" + Bits(child.second);
+        out += "\n";
+    }
+    out += "roots";
+    for (const std::uint16_t id : spawn.Roots())
+        out += " " + std::to_string(id);
+    std::uint32_t state = 4242;
+    auto random = [&state](float sum) {
+        state = state * 1664525u + 1013904223u;
+        return sum * (static_cast<float>(state >> 8) / 16777216.0f);
+    };
+    out += "\nnew game";
+    for (const std::uint16_t id : spawn.NewGameSpawns(random))
+        out += " " + std::to_string(id);
+    out += "\npatrols " + std::to_string(spawn.Patrols().size()) + "\n";
+    for (const auto& [name, p] : spawn.Patrols())
+    {
+        Escape(name, out);
+        out += " " + std::to_string(p.points.size()) + " " + std::to_string(p.links.size()) + "\n";
+        for (const PatrolPoint& point : p.points)
+        {
+            out += " ";
+            Escape(point.name, out);
+            out += " " + Bits(point.position[0]) + " " + Bits(point.position[1]) + " " + Bits(point.position[2]) + " " + std::to_string(point.flags) + " " +
+                   std::to_string(point.levelVertex) + " " + std::to_string(point.gameVertex) + "\n";
+        }
+        for (const PatrolPath::Link& link : p.links)
+            out += "  " + std::to_string(link.from) + ">" + std::to_string(link.to) + " " + Bits(link.weight) + "\n";
+    }
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -586,6 +698,12 @@ int main(int argc, char** argv)
         out = DumpSoundEnvironmentGeometry(argv[2], argv[3]);
     else if (what == "oggs" && argc > 2)
         out = DumpOggParams(argv[2]);
+    else if (what == "levelspawn" && argc > 2)
+        out = DumpLevelSpawn(argv[2]);
+    else if (what == "psstatic" && argc > 2)
+        out = DumpStaticParticles(argv[2]);
+    else if (what == "allspawn" && argc > 2)
+        out = DumpAllSpawn(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else

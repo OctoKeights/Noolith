@@ -201,6 +201,26 @@ impl<'a> ByteReader<'a> {
         found
     }
 
+    /// Every chunk in this reader in file order with its id, but for those flagged compressed
+    /// (which these lists never hold). Stops at a chunk that says it is longer than the data.
+    pub fn chunks_with_ids(&self) -> Vec<(u32, ByteReader<'a>)> {
+        let mut found = Vec::new();
+        let mut p = 0usize;
+        while p + 8 <= self.data.len() {
+            let id = u32::read_le(&self.data[p..p + 4]);
+            let size = u32::read_le(&self.data[p + 4..p + 8]) as usize;
+            p += 8;
+            if size > self.data.len() - p {
+                break;
+            }
+            if id & 0x8000_0000 == 0 {
+                found.push((id, ByteReader::new(&self.data[p..p + size])));
+            }
+            p += size;
+        }
+        found
+    }
+
     pub fn require_chunk(&self, id: u32, what: &str) -> Result<ByteReader<'a>, String> {
         self.chunk(id).ok_or_else(|| format!("missing chunk: {what}"))
     }
@@ -245,6 +265,7 @@ mod tests {
         assert!(sub.seek(data.len() + 1).is_err() && sub.skip(usize::MAX).is_err() && sub.seek(data.len()).is_ok());
         assert_eq!(reader.sub_chunks().iter().map(|chunk| chunk.size()).collect::<Vec<_>>(), [3, 17]);
         assert_eq!(ByteReader::new(&data[..data.len() - 1]).sub_chunks().len(), 1);
+        assert_eq!(reader.chunks_with_ids().iter().map(|(id, chunk)| (*id, chunk.size())).collect::<Vec<_>>(), [(9, 17)]);
         // A chunk that says it is longer than the data ends the search.
         assert!(ByteReader::new(&data[..10]).chunk(7).is_none());
     }

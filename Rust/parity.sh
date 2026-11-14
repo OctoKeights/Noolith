@@ -15,6 +15,8 @@
 #   lanims    lanims.xr: the light animations
 #   gamemtl   gamemtl.xr: the game materials and their pairs
 #   senv      senvironment.xr: the sound environments and their reverb settings
+#   levelspawn, psstatic  a level's level.spawn and level.ps_static
+#   allspawn  every other .spawn: the spawn graph's packets and the patrol paths
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   scheduler the object scheduler over a made-up level, 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
@@ -76,6 +78,9 @@ run save -iname '*.scop' -o -iname '*.sav'
 run lanims -iname 'lanims.xr'
 run gamemtl -iname 'gamemtl.xr'
 run senv -iname 'senvironment.xr'
+run levelspawn -iname 'level*.spawn'
+run psstatic -iname 'level.ps_static'
+run allspawn -iname '*.spawn' ! -iname 'level*.spawn'
 run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db'
 differ=0
 seed=1
