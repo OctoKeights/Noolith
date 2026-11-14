@@ -70,8 +70,6 @@ window. (The search and trade windows and the "weapon jammed" message were writt
 
 ## Clear Sky
 
-Pieces 3 and 4 of the recording (about 30 to 50 minutes in) haven't been read yet.
-
 | Recording | What the game shows | Noolith |
 |---|---|---|
 | 0–2 min | The intro as a rendered film (not stills) | Not yet: playing the games' films |
@@ -80,6 +78,7 @@ Pieces 3 and 4 of the recording (about 30 to 50 minutes in) haven't been read ye
 | 20–24 min | The PDA: the task with the map; a faction war page (Clear Sky against the Renegades, each side's strength as a row of bars, the aim "Strengthen our presence at the Swamps"); a statistics page | Not yet: Clear Sky's PDA pages (the faction war's scripts load in the harness, its page isn't written) |
 | 24–26 min | A talk with the guide moves the player to another part of the level | Not checked |
 | 26–30 min | The inventory and the search of a body, in Clear Sky's layout (the body left, the worn things and the four state dials in the middle, the ruck right) | Has: the same window reads each game's XML; the search works on the Swamps (harness) |
+| 30–50 min | The fight for the Swamps by day: the PDA's map under the task "Reinforce Clear Sky's presence at the Swamps"; boars in the reeds; renegades around campfires and at a watchtower; Clear Sky squads running to a point alongside the player and holding it; bodies searched, a better rifle taken from one; messages bottom left as each point changes hands | Partly: the squads and smart terrains simulate in the harness and the news arrive; nobody fights on the level, and capturing a point hasn't been checked |
 | 50–90 min | Trading with the base's trader; blue stash boxes that open as a search; campfires with people around them; night with the torch; "Search (F)" under the crosshair on bodies | Has trading (17 of 22 on the Swamps) and boxes; the tip under the crosshair for bodies and people isn't drawn |
 | 90–130 min | Cordon, the Garbage, the Dark Valley: news stacked bottom left with the sender's icon; many talks; the PDA map with a task's route | Has the news list; other levels than the Swamps not run |
 | 130–170 min | "Your weapon has jammed! Reload" across the top of the screen; Agroprom's underground with a countdown top right and a warning text in the middle of the screen; binoculars; Yantar's bunker | Has the jam message since 14 Nov; not the HUD's timer or the scripts' on-screen texts for it |
