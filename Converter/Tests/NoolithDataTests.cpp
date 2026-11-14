@@ -887,6 +887,159 @@ void TestUiSearch()
     fs::remove_all(root, ec);
 }
 
+void TestUiTrade()
+{
+    // The trade window (CUIActorMenu's trade mode) on a layout of its own.
+    namespace fs = std::filesystem;
+    using namespace noolith::ui;
+    using namespace noolith::game;
+    const fs::path root = fs::temp_directory_path() / "noolith_ui_trade_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "configs" / "ui");
+    auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
+    const std::string list = " cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/>\n";
+    write(root / "configs" / "ui" / "actor_menu.xml",
+        "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/>\n"
+        "<partner_money_static x=\"66\" y=\"75\" width=\"130\" height=\"22\"/>\n"
+        "<left_delimiter x=\"0\" y=\"226\" width=\"341\" height=\"163\"><trade_price x=\"207\" y=\"74\" width=\"16\" height=\"16\"/><trade_weight_max x=\"257\" y=\"74\" width=\"50\" height=\"16\"/></left_delimiter>\n"
+        "<right_delimiter x=\"683\" y=\"226\" width=\"341\" height=\"163\"><trade_price x=\"207\" y=\"74\" width=\"50\" height=\"16\"/><trade_weight_max x=\"257\" y=\"74\" width=\"50\" height=\"16\"/></right_delimiter>\n"
+        "<dragdrop_bag x=\"702\" y=\"119\" width=\"306\" height=\"574\" rows_num=\"14\"" + list +
+        "<dragdrop_actor_trade x=\"703\" y=\"114\" width=\"306\" height=\"164\" rows_num=\"4\"" + list +
+        "<dragdrop_actor_trade_bag x=\"703\" y=\"340\" width=\"306\" height=\"369\" rows_num=\"9\"" + list +
+        "<dragdrop_partner_trade x=\"21\" y=\"114\" width=\"306\" height=\"164\" rows_num=\"4\"" + list +
+        "<dragdrop_partner_bag x=\"21\" y=\"340\" width=\"306\" height=\"369\" rows_num=\"9\"" + list +
+        "<trade_buy_button x=\"14\" y=\"295\" width=\"134\" height=\"26\"/>\n<trade_sell_button x=\"697\" y=\"295\" width=\"134\" height=\"26\"/>\n"
+        "<exit_button x=\"353\" y=\"736\" width=\"320\" height=\"24\"/>\n</w>\n");
+    const std::string ltx =
+        "[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n"
+        "[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 11\ninv_grid_y = 12\nbox_size = 50\ninv_weight = 0.2\ncost = 60\n"
+        "[bread]\nclass = S_FOOD\ninv_grid_x = 4\ninv_grid_y = 14\nportions = 1\ninv_weight = 0.3\ncost = 20\n"
+        "[medkit]\nclass = S_FOOD\ninv_grid_x = 6\ninv_grid_y = 14\nportions = 1\ninv_weight = 0.3\ncost = 100\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    ItemCatalogue catalogue(&ini);
+    Actor actor;
+    actor.NewGame(catalogue, nullptr);
+    actor.money = 100;
+    actor.inventory.Add("bread", false);
+    actor.inventory.Add("medkit", false);
+
+    // A trader with a box of rounds and 500 to spend, who pays half an item's cost, asks twice
+    // it, and doesn't buy bread.
+    struct Trader : TradePartner
+    {
+        Actor* actor = nullptr;
+        const ItemCatalogue* catalogue = nullptr;
+        std::vector<std::unique_ptr<Item>> held;
+        int money = 500, deals = 0;
+        void Hold(const std::string& section)
+        {
+            auto item = std::make_unique<Item>();
+            item->id = static_cast<std::uint32_t>(9000 + held.size() + deals * 100);
+            item->section = section;
+            item->info = catalogue->Get(section);
+            item->ammo = item->info->kind == ItemKind::Ammo ? item->info->boxSize : 0; // a full box
+            held.push_back(std::move(item));
+        }
+        std::vector<Item*> Items() override
+        {
+            std::vector<Item*> out;
+            for (auto& i : held)
+                out.push_back(i.get());
+            return out;
+        }
+        int Money() override { return money; }
+        int Price(const Item* item, bool theyBuy) override { return static_cast<int>(theyBuy ? item->Cost() * 0.5f : item->Cost() * 2.0f); }
+        bool Buys(const Item* item) override { return item->section != "bread"; }
+        float Weight() override { return 1.0f; }
+        float MaxWeight() override { return 100.0f; }
+        void Perform(const std::vector<Item*>& fromActor, const std::vector<Item*>& toActor, int actorGets, int actorPays) override
+        {
+            ++deals;
+            for (Item* i : fromActor)
+            {
+                Hold(i->section);
+                actor->inventory.Remove(i);
+            }
+            for (Item* i : toActor)
+                for (auto it = held.begin(); it != held.end(); ++it)
+                    if (it->get() == i)
+                    {
+                        actor->inventory.Add(i->section, false);
+                        held.erase(it);
+                        break;
+                    }
+            actor->money += actorGets - actorPays;
+            money -= actorGets - actorPays;
+        }
+    } trader;
+    trader.actor = &actor;
+    trader.catalogue = &catalogue;
+    trader.Hold("ammo_9x18");
+
+    Context ctx;
+    ctx.Load(DiskFileSystem(PathToUtf8(root)), 1024.0f, 768.0f);
+    DialogHolder* holder = CurrentDialogHolder();
+    {
+        GameUi game;
+        game.Init();
+        game.SetActor(&actor);
+        ActorMenu* menu = game.GetActorMenu();
+        Check(menu != nullptr, "ui trade: the actor menu's layout loads");
+        if (menu)
+        {
+            int closed = 0;
+            std::string message;
+            game.onTradeClosed = [&closed] { ++closed; };
+            auto click = [&](float x, float y, bool twice) {
+                ctx.cursor = Vec2(x, y);
+                game.OnFrame();
+                menu->OnMouseAction(x, y, WINDOW_MOUSE_MOVE);
+                menu->OnMouseAction(x, y, WINDOW_LBUTTON_DOWN);
+                menu->OnMouseAction(x, y, WINDOW_LBUTTON_UP);
+                if (twice)
+                {
+                    menu->OnMouseAction(x, y, WINDOW_LBUTTON_DB_CLICK);
+                    menu->OnMouseAction(x, y, WINDOW_LBUTTON_UP);
+                }
+                game.OnFrame();
+            };
+            game.ShowTrade(&trader);
+            menu->showMessage = [&message](const std::string& text, const std::string&) { message = text; };
+            game.OnFrame();
+            Check(game.IsTradeShown() && !game.IsSearchShown(), "ui trade: the trade opens");
+            // Their box of rounds onto the table: 120 asked, the actor has 100.
+            click(41.0f, 360.0f, true);
+            click(80.0f, 308.0f, false);
+            Check(trader.deals == 0 && message == "not_enough_money_actor" && actor.money == 100, "ui trade: no deal without the money, and it says so");
+            // The actor's bread isn't bought; the medkit is, for 50.
+            click(723.0f, 360.0f, true);
+            click(760.0f, 308.0f, false);
+            Check(trader.deals == 0, "ui trade: what they don't buy doesn't go onto the table");
+            click(764.0f, 360.0f, true);
+            click(760.0f, 308.0f, false);
+            Check(trader.deals == 1 && actor.money == 150 && trader.money == 450 && !actor.inventory.FindSection("medkit") && actor.inventory.FindSection("bread"),
+                "ui trade: Sell sells what's on the actor's side of the table");
+            // The rounds are still on the table: now there's the money.
+            click(80.0f, 308.0f, false);
+            Check(trader.deals == 2 && actor.money == 30 && trader.money == 570 && actor.inventory.FindSection("ammo_9x18") && trader.held.size() == 1 &&
+                    trader.held[0]->section == "medkit",
+                "ui trade: Buy buys what's on their side");
+            // Onto the table and back off it.
+            click(41.0f, 360.0f, true);
+            click(41.0f, 134.0f, true);
+            click(80.0f, 308.0f, false);
+            Check(trader.deals == 2, "ui trade: a thing taken back off the table isn't bought");
+            Check(closed == 0, "ui trade: not closed yet");
+            game.ShowInventory(false);
+            game.OnFrame();
+            Check(closed == 1 && menu->Trade() == nullptr, "ui trade: closing ends the trade, told once");
+        }
+    }
+    SetCurrentDialogHolder(holder);
+    fs::remove_all(root, ec);
+}
+
 void TestUi()
 {
     namespace fs = std::filesystem;
@@ -2651,6 +2804,7 @@ int main()
     TestUi();
     TestUiSocTextures();
     TestUiSearch();
+    TestUiTrade();
     TestSavedGames();
     TestVideo();
     TestActor();

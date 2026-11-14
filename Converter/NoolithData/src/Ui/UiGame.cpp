@@ -114,12 +114,47 @@ void GameUi::ReleaseWeapon()
 
 bool GameUi::IsSearchShown() const { return IsInventoryShown() && actorMenu->Search() != nullptr; }
 
+bool GameUi::IsTradeShown() const { return IsInventoryShown() && actorMenu->Trade() != nullptr; }
+
+void GameUi::ShowTrade(TradePartner* partner)
+{
+    if (!actorMenu || !partner)
+        return;
+    if (IsInventoryShown())
+        StopDialog(actorMenu.get());
+    if (IsPdaShown())
+        StopDialog(pda.get());
+    ReleaseWeapon();
+    if (actorMenu->Search())
+    {
+        actorMenu->SetSearch(nullptr);
+        if (onSearchClosed)
+            onSearchClosed();
+    }
+    actorMenu->SetTrade(partner);
+    // A deal that can't be made says so on the HUD for two seconds (CUIActorMenu::ShowMessage).
+    actorMenu->showMessage = [this](const std::string&, const std::string& customStatic) {
+        if (CustomStatic* message = AddCustomStatic(customStatic, true))
+            message->endTime = TimeGlobalSeconds() + 2.0f;
+    };
+    if (bindings)
+        actorMenu->inventoryKey = bindings->Key("inventory", 0);
+    // Over the talk, which stays under it.
+    StartDialog(actorMenu.get(), true);
+}
+
 void GameUi::ShowSearch(SearchPartner* partner)
 {
     if (!actorMenu || !partner)
         return;
     if (IsInventoryShown())
         ShowInventory(false);
+    if (actorMenu->Trade())
+    {
+        actorMenu->SetTrade(nullptr);
+        if (onTradeClosed)
+            onTradeClosed();
+    }
     actorMenu->SetSearch(partner);
     ShowInventory(true);
 }
@@ -246,6 +281,12 @@ void GameUi::OnFrame()
         actorMenu->SetSearch(nullptr);
         if (onSearchClosed)
             onSearchClosed();
+    }
+    if (actorMenu && actorMenu->Trade() && !IsDialogOpen(actorMenu.get()))
+    {
+        actorMenu->SetTrade(nullptr);
+        if (onTradeClosed)
+            onTradeClosed();
     }
     if (hud && hudVisible && !AnyDialog())
         hud->Update();

@@ -390,7 +390,8 @@ bool ActorMenu::Init()
             b->SetCustomDraw(true);
 
     static const char* const kLists[ListCount] = {"dragdrop_pistol", "dragdrop_automatic", "dragdrop_outfit", "dragdrop_helmet",
-        "dragdrop_detector", "dragdrop_belt", "dragdrop_bag", "dragdrop_trash", "dragdrop_quick_slots", "dragdrop_deadbody_bag"};
+        "dragdrop_detector", "dragdrop_belt", "dragdrop_bag", "dragdrop_trash", "dragdrop_quick_slots", "dragdrop_deadbody_bag",
+        "dragdrop_actor_trade", "dragdrop_actor_trade_bag", "dragdrop_partner_trade", "dragdrop_partner_bag"};
     for (int i = 0; i < ListCount; ++i)
     {
         lists[static_cast<std::size_t>(i)] = CreateDragDropList(xml, kLists[i], this);
@@ -417,6 +418,20 @@ bool ActorMenu::Init()
     partnerWeightCaption = CreateStatic(xml, "partner_weight_caption", this);
     partnerWeight = CreateStatic(xml, "partner_weight", this);
     takeAllButton = Create3tButton(xml, "takeall_button", this);
+    // The trade window: the partner's money, the two bars (CUITradeBar) and the buttons.
+    partnerMoney = CreateStatic(xml, "partner_money_static", this);
+    auto bar = [&](const char* node, TradeBar& out) {
+        if ((out.wnd = CreateStatic(xml, node, this)) == nullptr)
+            return;
+        XmlScope scope(xml, xml.NavigateToNode(node));
+        CreateStatic(xml, "trade_caption", out.wnd);
+        out.price = CreateStatic(xml, "trade_price", out.wnd);
+        out.weight = CreateStatic(xml, "trade_weight_max", out.wnd);
+    };
+    bar("left_delimiter", partnerBar);
+    bar("right_delimiter", actorBar);
+    buyButton = Create3tButton(xml, "trade_buy_button", this);
+    sellButton = Create3tButton(xml, "trade_sell_button", this);
 
     // ui_actor_state_wnd
     if (Window* state = CreateWindow(xml, "actor_state_info", this))
@@ -475,39 +490,200 @@ bool ActorMenu::Init()
     return true;
 }
 
-void ActorMenu::SetSearch(SearchPartner* partner)
+void ActorMenu::SetTrade(TradePartner* partner)
 {
-    if (search == partner)
+    if (trade == partner)
         return;
-    search = partner;
+    trade = partner;
+    if (partner)
+        search = nullptr;
+    actorOffer.clear();
+    partnerOffer.clear();
     ApplyMode();
     if (IsShown())
         dirty = true;
 }
 
-// InitInventoryMode / InitDeadBodySearchMode and their DeInit: what each mode shows.
+void ActorMenu::SetSearch(SearchPartner* partner)
+{
+    if (search == partner)
+        return;
+    search = partner;
+    if (partner)
+    {
+        trade = nullptr;
+        actorOffer.clear();
+        partnerOffer.clear();
+    }
+    ApplyMode();
+    if (IsShown())
+        dirty = true;
+}
+
+// InitInventoryMode, InitDeadBodySearchMode, InitTradeMode and their DeInit: what each mode shows.
 void ActorMenu::ApplyMode()
 {
-    const bool searching = search != nullptr;
-    if (lists[DeadBodyList])
-        lists[DeadBodyList]->Show(searching);
-    if (lists[TrashList])
-        lists[TrashList]->Show(!searching);
-    for (Window* w : {static_cast<Window*>(leftBackground), static_cast<Window*>(partnerWeightCaption), static_cast<Window*>(partnerWeight),
-             static_cast<Window*>(takeAllButton)})
+    const bool searching = search != nullptr, trading = trade != nullptr;
+    auto show = [](Window* w, bool on) {
         if (w)
-            w->Show(searching);
-    if (partnerInfo)
-        partnerInfo->Show(searching && search->person);
+            w->Show(on);
+    };
+    show(lists[DeadBodyList], searching);
+    show(lists[TrashList], !searching && !trading);
+    show(lists[BagList], !trading);
+    for (ListId id : {ActorTradeList, ActorTradeBagList, PartnerTradeList, PartnerBagList})
+        show(lists[id], trading);
+    show(leftBackground, searching || trading);
+    show(partnerWeightCaption, searching || trading);
+    show(partnerWeight, searching || trading);
+    show(takeAllButton, searching);
+    show(partnerInfo, (searching && search->person) || trading);
+    show(partnerMoney, trading);
+    show(actorBar.wnd, trading);
+    show(partnerBar.wnd, trading);
+    show(buyButton, trading);
+    show(sellButton, trading);
+}
+
+bool ActorMenu::Offered(const std::vector<game::Item*>& offer, const game::Item* item)
+{
+    return std::find(offer.begin(), offer.end(), item) != offer.end();
+}
+
+void ActorMenu::Withdraw(std::vector<game::Item*>& offer, const game::Item* item)
+{
+    offer.erase(std::remove(offer.begin(), offer.end(), item), offer.end());
+}
+
+// CUIActorMenu::CanMoveToPartner: they buy it, and can carry it with what's already offered.
+bool ActorMenu::CanMoveToPartner(const game::Item* item) const
+{
+    if (!trade || !item || !item->info || item->info->questItem || !trade->Buys(item))
+        return false;
+    float offered = 0.0f, asked = 0.0f;
+    for (const game::Item* i : actorOffer)
+        offered += i->Weight();
+    for (const game::Item* i : partnerOffer)
+        asked += i->Weight();
+    return trade->Weight() - asked + offered + item->Weight() <= trade->MaxWeight();
+}
+
+// CUIActorMenu::ToActorTrade: one of the actor's things onto the table (out of its slot first).
+bool ActorMenu::ToActorTrade(game::Item* item)
+{
+    if (!trade || !actor || !item || actor->inventory.Find(item->id) != item || Offered(actorOffer, item) || !CanMoveToPartner(item))
+        return false;
+    if (item->place != Place::Ruck)
+    {
+        if (actor->activeSlot == item->slot && item->place == Place::Slot)
+            actor->activeSlot = NO_SLOT;
+        actor->inventory.ToRuck(item);
+    }
+    actorOffer.push_back(item);
+    PlayActionSound("ruck");
+    dirty = true;
+    return true;
+}
+
+// CUIActorMenu::ToPartnerTrade: one of theirs onto the table.
+bool ActorMenu::ToPartnerTrade(game::Item* item)
+{
+    if (!trade || !item || Offered(partnerOffer, item))
+        return false;
+    bool theirs = false;
+    for (const game::Item* i : trade->Items())
+        theirs = theirs || i == item;
+    if (!theirs)
+        return false;
+    partnerOffer.push_back(item);
+    PlayActionSound("ruck");
+    dirty = true;
+    return true;
+}
+
+// CUIActorMenu::UpdatePrices, UpdatePartnerBag and CUITradeBar::UpdateData.
+void ActorMenu::UpdatePrices()
+{
+    if (!trade)
+        return;
+    const std::string kg = Translate("st_kg");
+    int actorPrice = 0, partnerPrice = 0;
+    float actorWeight = 0.0f, partnerWeight = 0.0f;
+    for (const game::Item* i : actorOffer)
+    {
+        actorPrice += trade->Price(i, true);
+        actorWeight += i->Weight();
+    }
+    for (const game::Item* i : partnerOffer)
+    {
+        partnerPrice += trade->Price(i, false);
+        partnerWeight += i->Weight();
+    }
+    auto set = [&](TradeBar& bar, int price, float weightKg) {
+        if (bar.price)
+            bar.price->SetText(std::to_string(price) + " " + Currency());
+        if (bar.weight)
+            bar.weight->SetText(Format("(%.1f %s)", weightKg, kg));
+    };
+    set(actorBar, actorPrice, actorWeight);
+    set(partnerBar, partnerPrice, partnerWeight);
+    if (partnerMoney)
+    {
+        const int theirs = trade->Money();
+        partnerMoney->SetText((theirs < 0 ? std::string("---") : std::to_string(theirs)) + " " + Currency());
+    }
+}
+
+// OnBtnPerformTradeBuy / OnBtnPerformTradeSell (OnBtnPerformTrade with both): the money is there
+// or the deal isn't made.
+void ActorMenu::PerformTrade(bool buy, bool sell)
+{
+    if (!trade || !actor)
+        return;
+    const std::vector<game::Item*> fromActor = sell ? actorOffer : std::vector<game::Item*>();
+    const std::vector<game::Item*> toActor = buy ? partnerOffer : std::vector<game::Item*>();
+    if (fromActor.empty() && toActor.empty())
+        return;
+    int actorPrice = 0, partnerPrice = 0;
+    for (const game::Item* i : fromActor)
+        actorPrice += trade->Price(i, true);
+    for (const game::Item* i : toActor)
+        partnerPrice += trade->Price(i, false);
+    const int delta = actorPrice - partnerPrice;
+    const int theirs = trade->Money();
+    const bool actorCan = actor->money + delta >= 0;
+    const bool partnerCan = theirs < 0 || theirs - delta >= 0 || !sell;
+    if (actorCan && partnerCan)
+    {
+        trade->Perform(fromActor, toActor, actorPrice, partnerPrice);
+        if (sell)
+            actorOffer.clear();
+        if (buy)
+            partnerOffer.clear();
+        PlayActionSound("ruck");
+    }
+    else if (showMessage)
+    {
+        if (!actorCan)
+            showMessage("not_enough_money_actor", "not_enough_money_mine");
+        else
+            showMessage("not_enough_money_partner", "not_enough_money_other");
+    }
+    dirty = true;
 }
 
 bool ActorMenu::PartnerHas(const game::Item* item) const
 {
-    if (!search || !item)
+    if (!item)
         return false;
-    for (const game::Item* i : search->Items())
-        if (i == item)
-            return true;
+    if (search)
+        for (const game::Item* i : search->Items())
+            if (i == item)
+                return true;
+    if (trade)
+        for (const game::Item* i : trade->Items())
+            if (i == item)
+                return true;
     return false;
 }
 
@@ -596,8 +772,38 @@ void ActorMenu::UpdateContents()
             return a->info->gridHeight > b->info->gridHeight;
         return a->section < b->section;
     });
-    for (game::Item* i : ruck)
-        AddToList(BagList, i);
+    if (trade)
+    {
+        // InitTradeMode: the ruck in the trade's own list, what's offered on the table; what they
+        // won't take is red (ColorizeItem).
+        actorOffer.erase(std::remove_if(actorOffer.begin(), actorOffer.end(), [&](const game::Item* i) { return actor->inventory.Find(i->id) != i || i->place != Place::Ruck; }),
+            actorOffer.end());
+        for (game::Item* i : ruck)
+            AddToList(Offered(actorOffer, i) ? ActorTradeList : ActorTradeBagList, i);
+        // InitPartnerInventoryContents: their things, the bigger first, but for what's on the table.
+        std::vector<game::Item*> theirs = trade->Items();
+        theirs.erase(std::remove_if(theirs.begin(), theirs.end(), [](const game::Item* i) { return !i || !i->info; }), theirs.end());
+        partnerOffer.erase(std::remove_if(partnerOffer.begin(), partnerOffer.end(), [&](const game::Item* i) { return std::find(theirs.begin(), theirs.end(), i) == theirs.end(); }),
+            partnerOffer.end());
+        std::stable_sort(theirs.begin(), theirs.end(), [](const game::Item* a, const game::Item* b) {
+            if (a->info->gridWidth != b->info->gridWidth)
+                return a->info->gridWidth > b->info->gridWidth;
+            if (a->info->gridHeight != b->info->gridHeight)
+                return a->info->gridHeight > b->info->gridHeight;
+            return a->section < b->section;
+        });
+        for (game::Item* i : theirs)
+            AddToList(Offered(partnerOffer, i) ? PartnerTradeList : PartnerBagList, i);
+        const Color red = ColorArgb(255, 255, 100, 100), white = ColorArgb(255, 255, 255, 255);
+        for (ListId id : {ActorTradeBagList, PistolList, AutomaticList, OutfitList, HelmetList, DetectorList, BeltList})
+            if (lists[id])
+                for (CellItem* c : lists[id]->AllItems())
+                    if (auto* cell = dynamic_cast<InventoryCellItem*>(c))
+                        cell->SetTextureColor(CanMoveToPartner(cell->Item()) ? white : red);
+    }
+    else
+        for (game::Item* i : ruck)
+            AddToList(BagList, i);
     // InitDeadBodySearchMode: their things, the bigger first too.
     if (search)
     {
@@ -746,6 +952,41 @@ void ActorMenu::OnItemDrop(InventoryCellItem* cell, DragDropList* target)
         return;
     const ListId from = ListOf(cell->OwnerList());
     const ListId to = ListOf(target);
+    if (trade)
+    {
+        // The trade's four lists: onto the table and back; the actor's worn things as in the inventory.
+        if (from == PartnerBagList || from == PartnerTradeList)
+        {
+            if (to == PartnerTradeList && from == PartnerBagList)
+                ToPartnerTrade(item);
+            else if (to == PartnerBagList && from == PartnerTradeList)
+            {
+                Withdraw(partnerOffer, item);
+                dirty = true;
+            }
+            return;
+        }
+        if (to == PartnerBagList || to == PartnerTradeList || from == QuickList)
+            return;
+        if (to == ActorTradeList)
+        {
+            ToActorTrade(item);
+            return;
+        }
+        if (from == ActorTradeList)
+        {
+            Withdraw(actorOffer, item);
+            dirty = true;
+            if (to == ActorTradeBagList)
+                return;
+        }
+        else if (to == ActorTradeBagList)
+        {
+            if (from != ActorTradeBagList)
+                ToRuck(item);
+            return;
+        }
+    }
     if (from == DeadBodyList)
     {
         // Their things go to the backpack; inside their list they stay as they lie.
@@ -832,6 +1073,24 @@ void ActorMenu::OnItemDbClick(InventoryCellItem* cell)
         Use(item);
         return;
     }
+    if (trade && from != QuickList)
+    {
+        // CUIActorMenu::OnItemDbClick in the trade: onto the table and back.
+        switch (from)
+        {
+        case ActorTradeBagList: ToActorTrade(item); return;
+        case ActorTradeList:
+            Withdraw(actorOffer, item);
+            dirty = true;
+            return;
+        case PartnerBagList: ToPartnerTrade(item); return;
+        case PartnerTradeList:
+            Withdraw(partnerOffer, item);
+            dirty = true;
+            return;
+        default: break; // a worn thing goes to the backpack, below
+        }
+    }
     if (from == DeadBodyList)
     {
         TakeFromPartner(item);
@@ -859,7 +1118,8 @@ void ActorMenu::OnItemDbClick(InventoryCellItem* cell)
 void ActorMenu::ShowProperties(InventoryCellItem* cell)
 {
     game::Item* item = cell ? cell->Item() : nullptr;
-    if (!actor || !item || !item->info || !properties || ListOf(cell->OwnerList()) == DeadBodyList)
+    if (!actor || !item || !item->info || !properties || ListOf(cell->OwnerList()) == DeadBodyList || ListOf(cell->OwnerList()) == PartnerBagList ||
+        ListOf(cell->OwnerList()) == PartnerTradeList)
         return;
     propertiesItem = item;
     properties->RemoveAll();
@@ -928,6 +1188,11 @@ void ActorMenu::SendMessage(Window* sender, int msg, void* data)
     if (sender == exitButton && msg == BUTTON_CLICKED)
     {
         HideDialog();
+        return;
+    }
+    if ((sender == buyButton || sender == sellButton) && msg == BUTTON_CLICKED)
+    {
+        PerformTrade(sender == buyButton, sender == sellButton);
         return;
     }
     if (sender == takeAllButton && msg == BUTTON_CLICKED)
@@ -1067,8 +1332,30 @@ void ActorMenu::UpdateInfo()
         {
             partnerIcon->InitTexture(search->icon);
             partnerIcon->SetStretchTexture(true);
-            partnerIcon->SetTextureColor(partnerDeadColor);
         }
+        if (partnerIcon)
+            partnerIcon->SetTextureColor(partnerDeadColor);
+    }
+    if (trade)
+    {
+        UpdatePrices();
+        float total = 0.0f;
+        for (const game::Item* i : trade->Items())
+            if (i && !Offered(partnerOffer, i))
+                total += i->Weight();
+        if (partnerWeight)
+            partnerWeight->SetText(Format("%.1f %s", total, kg));
+        if (partnerName)
+            partnerName->SetText(Translate(trade->name));
+        if (partnerCommunity)
+            partnerCommunity->SetText(Translate(trade->community));
+        if (partnerIcon && !trade->icon.empty() && partnerIcon->GetStaticItem().Texture() != trade->icon)
+        {
+            partnerIcon->InitTexture(trade->icon);
+            partnerIcon->SetStretchTexture(true);
+        }
+        if (partnerIcon)
+            partnerIcon->SetTextureColor(ColorArgb(255, 255, 255, 255));
     }
     if (name)
         name->SetText(Translate(actor->name));

@@ -114,7 +114,34 @@ public:
     virtual bool Give(game::Item* item) = 0;
 };
 
-/** The inventory window, and with a partner the search window (CUIActorMenu's mmInventory and mmDeadBodySearch). */
+/**
+ * A trader for the trade window (CUIActorMenu's mmTrade: m_pPartnerInvOwner with its CTrade and
+ * trade parameters). The host answers for their things, money and prices, and makes the deal.
+ */
+class TradePartner
+{
+public:
+    virtual ~TradePartner() = default;
+    std::string name, community, icon;
+    /** What they offer, as it is now (CInventory::AddAvailableItems for trade). */
+    virtual std::vector<game::Item*> Items() = 0;
+    /** Their money; negative: without end (InfinitiveMoney), shown as "---". */
+    virtual int Money() = 0;
+    /** CTrade::GetItemPrice: what they pay for one of the actor's items (theyBuy), or ask for one of theirs. */
+    virtual int Price(const game::Item* item, bool theyBuy) = 0;
+    /** The first checks of CanMoveToPartner: the item can be traded, they buy its kind, in its condition. */
+    virtual bool Buys(const game::Item* item) = 0;
+    /** What they carry and what they can (CalcTotalWeight, MaxCarryWeight). */
+    virtual float Weight() = 0;
+    virtual float MaxWeight() = 0;
+    /**
+     * The deal (CTrade::TransferItem for each item, OnPerformTrade): the actor's items go to
+     * them, theirs to the actor, and the money with them (what the actor is paid and pays).
+     */
+    virtual void Perform(const std::vector<game::Item*>& fromActor, const std::vector<game::Item*>& toActor, int actorGets, int actorPays) = 0;
+};
+
+/** The inventory window; with a partner the search window or the trade window (CUIActorMenu's mmInventory, mmDeadBodySearch and mmTrade). */
 class ActorMenu : public DialogWnd
 {
 public:
@@ -132,6 +159,11 @@ public:
      */
     NOOLITH_DATA_API void SetSearch(SearchPartner* partner);
     SearchPartner* Search() const { return search; }
+    /** The trade window with a trader (set before it's shown); nullptr: the inventory. */
+    NOOLITH_DATA_API void SetTrade(TradePartner* partner);
+    TradePartner* Trade() const { return trade; }
+    /** A deal that can't be made: the text's id and the HUD message's ("not_enough_money_actor", "not_enough_money_mine"). */
+    std::function<void(const std::string& text, const std::string& customStatic)> showMessage;
 
     /** A sound ("interface\inv_slot", a sound path without extension) for the host to play. */
     std::function<void(const std::string& sound)> playSound;
@@ -161,6 +193,10 @@ private:
         TrashList,
         QuickList,
         DeadBodyList,
+        ActorTradeList,
+        ActorTradeBagList,
+        PartnerTradeList,
+        PartnerBagList,
         ListCount
     };
 
@@ -185,6 +221,13 @@ private:
     bool ToDeadBodyBag(game::Item* item);
     void TakeAllFromPartner();
     bool PartnerHas(const game::Item* item) const;
+    bool CanMoveToPartner(const game::Item* item) const;
+    bool ToActorTrade(game::Item* item);
+    bool ToPartnerTrade(game::Item* item);
+    void UpdatePrices();
+    void PerformTrade(bool buy, bool sell);
+    static bool Offered(const std::vector<game::Item*>& offer, const game::Item* item);
+    static void Withdraw(std::vector<game::Item*>& offer, const game::Item* item);
 
     game::Actor* actor = nullptr;
     std::array<DragDropList*, ListCount> lists{};
@@ -208,6 +251,19 @@ private:
     Static* partnerWeightCaption = nullptr;
     Static* partnerWeight = nullptr;
     Button3t* takeAllButton = nullptr;
+    // The trade window's.
+    TradePartner* trade = nullptr;
+    std::vector<game::Item*> actorOffer, partnerOffer; // what lies in the two trade lists
+    Static* partnerMoney = nullptr;
+    struct TradeBar
+    {
+        Window* wnd = nullptr;
+        Static* price = nullptr;
+        Static* weight = nullptr;
+    };
+    TradeBar actorBar, partnerBar;
+    Button3t* buyButton = nullptr;
+    Button3t* sellButton = nullptr;
     // ui_actor_state_wnd
     ProgressBar* healthState = nullptr;
     std::array<Static*, 3> bleedingIcons{};

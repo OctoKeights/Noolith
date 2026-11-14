@@ -28,6 +28,7 @@ namespace noolith::ui
 class Hud;
 class ActorMenu;
 class SearchPartner;
+class TradePartner;
 class PdaWnd;
 class TalkWnd;
 class MessagesWnd;
@@ -105,6 +106,14 @@ public:
     NOOLITH_DATA_API void ShowSearch(SearchPartner* partner);
     NOOLITH_DATA_API bool IsSearchShown() const;
     std::function<void()> onSearchClosed;
+    /**
+     * The trade window with a trader (CUIGameSP::StartTrade, the talk window's Trade button): over
+     * the talk when one is on, which is there again when the trade closes. The partner must stay
+     * until it's closed; onTradeClosed is called once then.
+     */
+    NOOLITH_DATA_API void ShowTrade(TradePartner* partner);
+    NOOLITH_DATA_API bool IsTradeShown() const;
+    std::function<void()> onTradeClosed;
     PdaWnd* GetPda() const { return pda.get(); }
     TalkWnd* GetTalkWnd() const { return talkWnd.get(); }
 
