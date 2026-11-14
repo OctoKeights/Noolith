@@ -105,16 +105,20 @@ window. (The search and trade windows and the "weapon jammed" message were writt
 | 280–330 min | The power plant: a countdown top right, helicopters and armoured cars, the sarcophagus | Not yet |
 | 330–360 min | The end: a talk with a hologram (only the questions' box over a dark room), teleports across the plant's roofs with white flashes, the last fight, the ending film | Has the talk; the rest not yet |
 
-## What the three have in common that's missing
+## What the three have in common, and where each stands
 
-In the order it would help a playthrough most:
+Worked through on 14 November, in the order it helps a playthrough most. "Library" means
+`Converter/NoolithData`; "engine" the script engine's core; the Unreal side of all of it is written
+blind and not built. The harness options named are in `Converter/ScriptHarness/README.md`.
 
-1. The tip under the crosshair for people and bodies ("Speak (F)", "Search (F)").
-2. The scope's picture when aiming a scoped weapon (all three games, most of the later fights).
-3. Drawn post-process effectors: emissions, psi fields, night vision, the white-outs.
-4. The HUD's countdown timer and the scripts' texts in the middle of the screen.
-5. The films: the intros and endings, and Shadow of Chernobyl's visions.
-6. Shadow of Chernobyl's own inventory, trade, search and PDA windows.
-7. Detectors and artefact hunting (Clear Sky, Call of Pripyat); thrown grenades.
-8. Monsters and people fighting on the level; people walking up to the player.
-9. Clear Sky's PDA pages (the faction war); the technician's window.
+| # | What | State |
+|---|---|---|
+| 1 | The tip under the crosshair for people, bodies and boxes | Done in the library, engine and Unreal (`Hud::SetUseTip`, `Engine::UseTipOf`); harness `--tips` |
+| 2 | The scope's picture when aiming | Done: scopes read per weapon, the picture from `scopes.xml` or over the whole screen, shown once the weapon is at the eye. Which of several attachable scopes is on isn't kept |
+| 3 | Post-process effectors | Done in the library and engine: the `.ppe` files play and sum, night vision switches. Unreal applies colour gain, saturation, offset and grain; X-Ray's blur, double image and colour maps aren't drawn. Emissions' sky and their hits on the level are not done |
+| 4 | The HUD's timer and texts on the screen | Done: the scripts' timer and texts already went through the custom statics; added the weapon jam, the active task on its key, "item used", too tired or too loaded to walk |
+| 5 | The films and slides | Done in the library and engine: X-Ray's sequencer (`ui::Sequencer`), `game.start_tutorial`, the intro on a new game; harness `--sequence` (Call of Pripyat's intro: 13 slides, 193 s). The films' pictures run from the UI's clock, not from the item's start; `game_over` on death isn't started |
+| 6 | Shadow of Chernobyl's windows | Partly: its inventory, body search and trade layouts are built by the actor menu; its people and Sidorovich trade (Cordon 32 of 32); the door code pad opens and returns its code. Not done: its PDA; Sidorovich's own stock and price list (the trader isn't a level object with its binder); none of it looked at on screen |
+| 7 | Detectors, artefact hunting, grenades | Library only: `game::Detector` (beep, lamp, arrow, screen, hiding artefacts showing) and `game::Grenade` (throw force, blast, fragments), with tests. Nothing holds a detector or throws yet |
+| 8 | Monsters and people fighting; people walking up to the player | Not done. This is the AI port (`ROADMAP.md`, Next, item 1): the movement manager, sight and memory, combat. Clear Sky's first hour (the fight for the Swamps) depends on it most |
+| 9 | Clear Sky's faction war page; the technician's window | Partly: the upgrade rules are in the library (`game::UpgradeManager`: the tree, what can be installed, what it adds; harness `--upgrades`). Not done: the technician's window, items carrying their upgrades, repair, the faction war page |
