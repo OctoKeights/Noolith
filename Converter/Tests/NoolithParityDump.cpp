@@ -28,10 +28,14 @@
 //   NoolithParityDump mesh <seed>         a made-up mesh through tangents, appending, merging
 //                                         and the .nmesh and .glb writers
 //   NoolithParityDump shaders <file>      how each shader named in a file (one a line) blends
+//   NoolithParityDump ogf <file.ogf>      a model: what it is, its mesh as .nmesh, its bones'
+//                                         physics
+//   NoolithParityDump motions <file>      the motions of an .omf or .ogf, and their .nanim
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
 
+#include "NoolithData/Animation.h"
 #include "NoolithData/Archive.h"
 #include "NoolithData/Compression.h"
 #include "NoolithData/Console.h"
@@ -43,6 +47,7 @@
 #include "NoolithData/LevelSpawn.h"
 #include "NoolithData/LightAnimations.h"
 #include "NoolithData/Mesh.h"
+#include "NoolithData/Ogf.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Scheduler.h"
@@ -710,6 +715,110 @@ std::string DumpShaders(const std::string& path)
     return out;
 }
 
+std::string DumpOgf(const std::string& path)
+{
+    using namespace noolith;
+    const Bytes file = ReadBytes(path);
+    std::string out;
+    try
+    {
+        OgfModelInfo info;
+        const Mesh mesh = ReadOgf(file, &info);
+        out += "type " + std::to_string(static_cast<unsigned>(info.type)) + " parts " + std::to_string(info.parts) + (info.skeleton ? " skeleton" : "") + " refs ";
+        Escape(info.motionRefs, out);
+        out += " userdata " + Crc(info.userData) + "\n";
+        out += "mesh " + std::to_string(mesh.vertices.size()) + " " + std::to_string(mesh.TriangleCount()) + " " + std::to_string(mesh.sections.size()) + " " +
+               std::to_string(mesh.bones.size()) + " " + std::to_string(mesh.skin.size()) + " nmesh " + CrcOf(WriteNmesh(mesh)) + "\n";
+        for (const MeshMaterial& m : mesh.materials)
+        {
+            out += " ";
+            Escape(m.shader, out);
+            out += " ";
+            Escape(m.textures, out);
+            out += " " + std::to_string(static_cast<unsigned>(m.blend)) + " " + std::to_string(m.flags) + "\n";
+        }
+    }
+    catch (const std::exception& e)
+    {
+        out += std::string("error ") + e.what() + "\n";
+    }
+    try
+    {
+        const std::vector<BonePhysics> physics = ReadOgfPhysics(file);
+        out += "physics " + std::to_string(physics.size()) + "\n";
+        for (const BonePhysics& b : physics)
+        {
+            Escape(b.name, out);
+            out += " <";
+            Escape(b.parent, out);
+            out += " ";
+            Escape(b.material, out);
+            out += " " + std::to_string(b.shapeType) + " " + std::to_string(b.shapeFlags) + " " + std::to_string(b.jointType) + " " + std::to_string(b.ikFlags);
+            std::vector<float> values(b.boxRotation, b.boxRotation + 4);
+            for (const float* list : {b.boxCenter, b.boxHalf, b.sphereCenter, b.cylinderCenter, b.cylinderDirection, b.centerOfMass})
+                values.insert(values.end(), list, list + 3);
+            for (const auto& limit : b.limits)
+                values.insert(values.end(), limit, limit + 4);
+            for (const float f : {b.sphereRadius, b.cylinderHeight, b.cylinderRadius, b.spring, b.damping, b.breakForce, b.breakTorque, b.friction, b.mass})
+                values.push_back(f);
+            for (const float f : values)
+                out += " " + Bits(f);
+            out += "\n";
+        }
+    }
+    catch (const std::exception& e)
+    {
+        out += std::string("physics error ") + e.what() + "\n";
+    }
+    return out;
+}
+
+std::string DumpMotions(const std::string& path)
+{
+    using namespace noolith;
+    std::string out;
+    try
+    {
+        const AnimationSet set = ReadMotions(ReadBytes(path));
+        out += "tracks " + std::to_string(set.tracks.size()) + " parts " + std::to_string(set.parts.size()) + " motions " + std::to_string(set.motions.size()) +
+               " nanim " + CrcOf(WriteNanim(set)) + "\n";
+        for (const std::string& track : set.tracks)
+        {
+            out += " ";
+            Escape(track, out);
+        }
+        out += "\n";
+        for (const AnimationPart& part : set.parts)
+        {
+            Escape(part.name, out);
+            out += ":";
+            for (const std::string& bone : part.bones)
+            {
+                out += " ";
+                Escape(bone, out);
+            }
+            out += "\n";
+        }
+        for (const AnimationMotion& m : set.motions)
+        {
+            Escape(m.name, out);
+            std::size_t rotations = 0, translations = 0;
+            for (const AnimationTrack& t : m.tracks)
+            {
+                rotations += t.rotations.size();
+                translations += t.translations.size();
+            }
+            out += " " + std::to_string(m.frames) + " " + std::to_string(m.flags) + " " + std::to_string(m.partOrBone) + " " + Bits(m.speed) + " " + Bits(m.power) + " " +
+                   Bits(m.accrue) + " " + Bits(m.falloff) + " " + std::to_string(rotations) + " " + std::to_string(translations) + "\n";
+        }
+    }
+    catch (const std::exception& e)
+    {
+        out += std::string("error ") + e.what() + "\n";
+    }
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -810,6 +919,10 @@ int main(int argc, char** argv)
         out = DumpMesh(argv[2]);
     else if (what == "shaders" && argc > 2)
         out = DumpShaders(argv[2]);
+    else if (what == "ogf" && argc > 2)
+        out = DumpOgf(argv[2]);
+    else if (what == "motions" && argc > 2)
+        out = DumpMotions(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else

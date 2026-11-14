@@ -6,6 +6,7 @@
 //! function. `docs/RUST_REWRITE.md` has the order of the port and how each piece is checked
 //! against the C++ on the games' own data.
 
+pub mod animation;
 pub mod archive;
 pub mod chunks;
 pub mod compression;
@@ -20,6 +21,7 @@ pub mod level_spawn;
 pub mod light_animations;
 pub mod ltx;
 pub mod mesh;
+pub mod ogf;
 pub mod parallel;
 pub mod paths;
 pub mod saved_game;
@@ -27,6 +29,7 @@ pub mod scheduler;
 pub mod sound;
 pub mod sound_environment;
 pub mod text;
+pub mod texture_conversion;
 pub mod vfs;
 
 pub use game_install::{find_installs, identify_install, Edition, Game, GameInstall, Store};

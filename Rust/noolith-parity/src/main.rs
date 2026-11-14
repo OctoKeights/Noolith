@@ -28,12 +28,17 @@
 //!   noolith-parity mesh <seed>         a made-up mesh through tangents, appending, merging and
 //!                                      the .nmesh and .glb writers
 //!   noolith-parity shaders <file>      how each shader named in a file (one a line) blends
+//!   noolith-parity ogf <file.ogf>      a model: what it is, its mesh as .nmesh, its bones'
+//!                                      physics
+//!   noolith-parity motions <file>      the motions of an .omf or .ogf, and their .nanim
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
 
 use noolith_data::game::all_spawn::AllSpawn;
+use noolith_data::animation::{read_motions, write_nanim};
 use noolith_data::archive::Archive;
+use noolith_data::ogf::{read_ogf, read_ogf_physics};
 use noolith_data::level_spawn::{read_level_spawn, read_static_particles};
 use noolith_data::compression::crc32;
 use noolith_data::console::Console;
@@ -580,6 +585,84 @@ fn dump_shaders(path: &str) -> Vec<u8> {
     out
 }
 
+fn dump_ogf(path: &str) -> Vec<u8> {
+    let file = std::fs::read(path).unwrap_or_default();
+    let mut out = Vec::new();
+    match read_ogf(&file) {
+        Ok((mesh, info)) => {
+            out.extend_from_slice(format!("type {} parts {}{} refs ", info.kind.0, info.parts, if info.skeleton { " skeleton" } else { "" }).as_bytes());
+            escape(&info.motion_refs, &mut out);
+            out.extend_from_slice(format!(" userdata {:08x}\n", crc32(&to_game_bytes(&info.user_data))).as_bytes());
+            out.extend_from_slice(format!("mesh {} {} {} {} {} nmesh {}\n", mesh.vertices.len(), mesh.triangle_count(), mesh.sections.len(), mesh.bones.len(), mesh.skin.len(), crc_of(&write_nmesh(&mesh))).as_bytes());
+            for m in &mesh.materials {
+                out.push(b' ');
+                escape(&m.shader, &mut out);
+                out.push(b' ');
+                escape(&m.textures, &mut out);
+                out.extend_from_slice(format!(" {} {}\n", m.blend as u32, m.flags).as_bytes());
+            }
+        }
+        Err(error) => out.extend_from_slice(format!("error {error}\n").as_bytes()),
+    }
+    match read_ogf_physics(&file) {
+        Ok(physics) => {
+            out.extend_from_slice(format!("physics {}\n", physics.len()).as_bytes());
+            for b in &physics {
+                escape(&b.name, &mut out);
+                out.extend_from_slice(b" <");
+                escape(&b.parent, &mut out);
+                out.push(b' ');
+                escape(&b.material, &mut out);
+                out.extend_from_slice(format!(" {} {} {} {}", b.shape_type, b.shape_flags, b.joint_type, b.ik_flags).as_bytes());
+                let mut values: Vec<f32> = b.box_rotation.to_vec();
+                for list in [b.box_center, b.box_half, b.sphere_center, b.cylinder_center, b.cylinder_direction, b.center_of_mass] {
+                    values.extend_from_slice(&list);
+                }
+                for limit in b.limits {
+                    values.extend_from_slice(&limit);
+                }
+                values.extend_from_slice(&[b.sphere_radius, b.cylinder_height, b.cylinder_radius, b.spring, b.damping, b.break_force, b.break_torque, b.friction, b.mass]);
+                for f in values {
+                    out.extend_from_slice(format!(" {}", bits(f)).as_bytes());
+                }
+                out.push(b'\n');
+            }
+        }
+        Err(error) => out.extend_from_slice(format!("physics error {error}\n").as_bytes()),
+    }
+    out
+}
+
+fn dump_motions(path: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let set = match read_motions(&std::fs::read(path).unwrap_or_default()) {
+        Ok(set) => set,
+        Err(error) => return format!("error {error}\n").into_bytes(),
+    };
+    out.extend_from_slice(format!("tracks {} parts {} motions {} nanim {}\n", set.tracks.len(), set.parts.len(), set.motions.len(), crc_of(&write_nanim(&set))).as_bytes());
+    for track in &set.tracks {
+        out.push(b' ');
+        escape(track, &mut out);
+    }
+    out.push(b'\n');
+    for part in &set.parts {
+        escape(&part.name, &mut out);
+        out.push(b':');
+        for bone in &part.bones {
+            out.push(b' ');
+            escape(bone, &mut out);
+        }
+        out.push(b'\n');
+    }
+    for m in &set.motions {
+        escape(&m.name, &mut out);
+        let rotations: usize = m.tracks.iter().map(|t| t.rotations.len()).sum();
+        let translations: usize = m.tracks.iter().map(|t| t.translations.len()).sum();
+        out.extend_from_slice(format!(" {} {} {} {} {} {} {} {rotations} {translations}\n", m.frames, m.flags, m.part_or_bone, bits(m.speed), bits(m.power), bits(m.accrue), bits(m.falloff)).as_bytes());
+    }
+    out
+}
+
 fn dump_vfs(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
     let relative = |path: &Path| path_to_utf8(&lexically_relative(path, &install.root));
@@ -659,6 +742,8 @@ fn main() {
         (Some("allspawn"), Some(path)) => dump_all_spawn(path),
         (Some("mesh"), Some(seed)) => dump_mesh(seed),
         (Some("shaders"), Some(path)) => dump_shaders(path),
+        (Some("ogf"), Some(path)) => dump_ogf(path),
+        (Some("motions"), Some(path)) => dump_motions(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");

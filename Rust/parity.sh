@@ -17,6 +17,8 @@
 #   senv      senvironment.xr: the sound environments and their reverb settings
 #   levelspawn, psstatic  a level's level.spawn and level.ps_static
 #   allspawn  every other .spawn: the spawn graph's packets and the patrol paths
+#   ogf       every model (.ogf): what it is, its mesh as .nmesh, its bones' physics
+#   motions   every .omf and .ogf: its motions and their .nanim
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   scheduler the object scheduler over a made-up level, 50 times (needs no files)
 #   mesh      made-up meshes through tangents, appending, merging and the .nmesh and .glb
@@ -82,6 +84,8 @@ run gamemtl -iname 'gamemtl.xr'
 run senv -iname 'senvironment.xr'
 run levelspawn -iname 'level*.spawn'
 run psstatic -iname 'level.ps_static'
+run ogf -iname '*.ogf'
+run motions -iname '*.omf' -o -iname '*.ogf'
 run allspawn -iname '*.spawn' ! -iname 'level*.spawn'
 run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db'
 # seeded <dump> <runs>: both programs' <dump> for the seeds 1..runs (dumps that need no files).
