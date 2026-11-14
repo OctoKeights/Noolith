@@ -359,6 +359,12 @@ public:
 	 * is dead). The game's talk window opens over the talk and closes with it.
 	 */
 	bool TryTalk(uint16 Id);
+	/**
+	 * The player searches a body of the simulation on the level, as the use key on it does: false
+	 * if it isn't dead or is closed to searching. The game's search window opens (the actor menu
+	 * with the body's things on the left) and the search ends when it closes.
+	 */
+	bool TrySearch(uint16 Id);
 	/** A talk is on (its window has the keys). */
 	bool IsTalking() const;
 	/** Picks an item up into the inventory: false if it can't be carried (it stays where it is). */

@@ -1178,6 +1178,11 @@ bool FNoolithScriptEngine::TryTalk(uint16 Id)
 	return Engine && Engine->StartTalk(Id);
 }
 
+bool FNoolithScriptEngine::TrySearch(uint16 Id)
+{
+	return Engine && Engine->StartSearch(Id);
+}
+
 bool FNoolithScriptEngine::IsTalking() const
 {
 	return Engine && Engine->Talk().Active();

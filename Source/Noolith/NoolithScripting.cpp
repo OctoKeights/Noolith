@@ -443,19 +443,22 @@ uint16 UNoolithScriptSubsystem::PersonInView(const FVector& Eye, const FVector& 
 		{
 			continue;
 		}
-		// The model stands on its position: its chest is about 1.1 m up.
-		const FVector Chest = Model->GetActorLocation() + FVector(0.0, 0.0, 110.0);
-		const FVector To = Chest - Eye;
-		const double Distance = To.Size();
-		if (Distance > Reach + 60.0 || Distance < UE_KINDA_SMALL_NUMBER)
+		// The model stands on its position: its chest is about 1.1 m up. A body lies there: it is
+		// looked at near the ground.
+		for (const double Height : {110.0, 20.0})
 		{
-			continue;
-		}
-		const double Dot = FVector::DotProduct(To / Distance, Direction);
-		if (Dot > BestDot)
-		{
-			BestDot = Dot;
-			Best = Pair.Key;
+			const FVector To = Model->GetActorLocation() + FVector(0.0, 0.0, Height) - Eye;
+			const double Distance = To.Size();
+			if (Distance > Reach + 60.0 || Distance < UE_KINDA_SMALL_NUMBER)
+			{
+				continue;
+			}
+			const double Dot = FVector::DotProduct(To / Distance, Direction);
+			if (Dot > BestDot)
+			{
+				BestDot = Dot;
+				Best = Pair.Key;
+			}
 		}
 	}
 	return Best;
