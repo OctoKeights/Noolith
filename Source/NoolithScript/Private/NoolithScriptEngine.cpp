@@ -12,6 +12,7 @@
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/Dialog.h"
 #include "NoolithData/Game/PlayerHud.h"
+#include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/World.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Ui/UiGame.h"
@@ -894,6 +895,28 @@ void FNoolithScriptEngine::UpdateActor(float DeltaSeconds, const FVector& Positi
 	// (The weapon and the hands follow in UpdateWeapon.)
 	Game.bLastMoving = Motion.bMoving;
 	Game.bLastSprinting = Motion.bSprinting;
+}
+
+FNoolithPostProcess FNoolithScriptEngine::UpdatePostEffectors(float DeltaSeconds)
+{
+	FNoolithPostProcess Out;
+	if (!Engine)
+	{
+		return Out;
+	}
+	const noolith::game::PostProcessInfo& Info = Engine->UpdatePostEffectors(DeltaSeconds);
+	Out.bActive = !Info.IsIdentity();
+	Out.Base = FLinearColor(Info.colorBase[0], Info.colorBase[1], Info.colorBase[2]);
+	Out.GrayColor = FLinearColor(Info.colorGray[0], Info.colorGray[1], Info.colorGray[2]);
+	Out.Add = FLinearColor(Info.colorAdd[0], Info.colorAdd[1], Info.colorAdd[2]);
+	Out.Gray = Info.gray;
+	Out.Blur = Info.blur;
+	Out.DualityH = Info.dualityH;
+	Out.DualityV = Info.dualityV;
+	Out.NoiseIntensity = Info.noiseIntensity;
+	Out.NoiseGrain = Info.noiseGrain;
+	Out.NoiseFps = Info.noiseFps;
+	return Out;
 }
 
 FNoolithWeaponFrame FNoolithScriptEngine::UpdateWeapon(float DeltaSeconds, const FVector& Eye, const FVector& Direction, const FNoolithShooterState& State)

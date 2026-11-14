@@ -102,6 +102,8 @@ public:
     std::function<void(const game::Item& item)> onDropItem;
     /** kUSE (the use key): pick up what the player looks at, open a box, talk (the host decides). */
     std::function<void()> onUse;
+    /** kNIGHT_VISION: the night vision key (the host switches it if what's worn has one). */
+    std::function<void()> onNightVision;
 
     Hud* GetHud() const { return hud.get(); }
     ActorMenu* GetActorMenu() const { return actorMenu.get(); }

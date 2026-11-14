@@ -38,6 +38,8 @@ class Talk;     // NoolithData/Game/Dialog.h: a talk between the actor and a per
 class TaskManager; // NoolithData/Game/Tasks.h: the actor's tasks
 class NewsLog;     // NoolithData/Game/News.h: the actor's news
 class TradeParameters; // NoolithData/Game/Trade.h: a trader's buying and selling terms
+class PostProcessEffectors; // NoolithData/Game/PostProcess.h: the .ppe effectors playing
+struct PostProcessInfo;
 } // namespace game
 namespace ai
 {
@@ -443,6 +445,16 @@ public:
     // (CUIActorMenu::InitDeadBodySearchMode). The search window opens when the game's UI is on;
     // Search() gives what's shown and moves the things (nullptr when no search is on).
     bool StartSearch(uint16_t partnerId);
+    // The post-process effectors the scripts and the game have on (level.add_pp_effector and the
+    // rest, night vision): anims\<file> by an id, played by UpdatePostEffectors each frame, whose
+    // result is what the front end applies to the picture.
+    game::PostProcessEffectors& PostEffectors();
+    bool AddPostEffector(int id, const std::string& file, bool cyclic);
+    const game::PostProcessInfo& UpdatePostEffectors(float deltaSeconds);
+    // The night vision key (CTorch::SwitchNightVision): on if the worn outfit or helmet has a
+    // night vision (its nightvision_sect's pp_eff_name), off again. False if there's none to switch.
+    bool SwitchNightVision();
+    bool NightVisionOn();
     // What the use key would do with the object the actor looks at, as the HUD's tip (a string
     // table id; CActor's default object action): the object's own tip text if its scripts set
     // one, "character_use" for someone alive who will talk, "dead_character_use" for a body

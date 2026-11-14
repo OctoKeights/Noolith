@@ -69,6 +69,26 @@ struct FNoolithWeaponFrame
 	float ZoomFov = 0.0f; // the scope's field of view when zoomed (0: none)
 };
 
+/**
+ * What the post-process effectors playing do to the picture this frame (X-Ray's SPPInfo): the
+ * picture's colour x Base x 2, its grey version (weighed by GrayColor) mixed in by Gray, Add
+ * added; blur, the double image's offsets and the noise.
+ */
+struct FNoolithPostProcess
+{
+	bool bActive = false; // false: nothing playing, the picture as it is
+	FLinearColor Base = FLinearColor(0.5f, 0.5f, 0.5f);
+	FLinearColor GrayColor = FLinearColor(0.333f, 0.333f, 0.333f);
+	FLinearColor Add = FLinearColor::Black;
+	float Gray = 0.0f;
+	float Blur = 0.0f;
+	float DualityH = 0.0f;
+	float DualityV = 0.0f;
+	float NoiseIntensity = 0.0f;
+	float NoiseGrain = 1.0f;
+	float NoiseFps = 10.0f;
+};
+
 /** What the player did this frame, for the stamina (X-Ray's mstate_real). */
 struct FNoolithActorMotion
 {
@@ -313,6 +333,11 @@ public:
 	 * shots fired along Direction from Eye (Unreal space), the hands following (drawing, shooting,
 	 * reloading), the sounds, the recoil. Updates the hands' clock too.
 	 */
+	/**
+	 * A frame of the post-process effectors (the scripts' level.add_pp_effector, night vision):
+	 * what to do to the picture now.
+	 */
+	FNoolithPostProcess UpdatePostEffectors(float DeltaSeconds);
 	FNoolithWeaponFrame UpdateWeapon(float DeltaSeconds, const FVector& Eye, const FVector& Direction, const FNoolithShooterState& State);
 	/** A hit on the player (a bullet, an anomaly, a fall): the belt's artefacts, the outfit, the immunities. */
 	FNoolithActorStatus HitActor(const noolith::game::Hit& Hit);

@@ -377,6 +377,28 @@ void UNoolithEnvironmentSubsystem::FindOrSpawnActors()
 	}
 }
 
+void UNoolithEnvironmentSubsystem::SetScriptPostProcess(bool bActive, const FLinearColor& Base, const FLinearColor& Add, float Gray, float NoiseIntensity)
+{
+	if (!PostProcess.IsValid())
+	{
+		return;
+	}
+	// X-Ray's combine: the picture, greyed by Gray, x Base x 2, + Add.
+	FPostProcessSettings& S = PostProcess->Settings;
+	S.bOverride_ColorGain = bActive;
+	S.bOverride_ColorSaturation = bActive;
+	S.bOverride_ColorOffset = bActive;
+	S.bOverride_FilmGrainIntensity = bActive;
+	if (bActive)
+	{
+		S.ColorGain = FVector4(Base.R * 2.0f, Base.G * 2.0f, Base.B * 2.0f, 1.0f);
+		const float Saturation = 1.0f - FMath::Clamp(Gray, 0.0f, 1.0f);
+		S.ColorSaturation = FVector4(Saturation, Saturation, Saturation, 1.0f);
+		S.ColorOffset = FVector4(Add.R, Add.G, Add.B, 0.0f);
+		S.FilmGrainIntensity = FMath::Clamp(NoiseIntensity, 0.0f, 1.0f);
+	}
+}
+
 void UNoolithEnvironmentSubsystem::Apply()
 {
 	if (!Cycle.HasWeather() || CVarNoolithEnvironment.GetValueOnGameThread() == 0)

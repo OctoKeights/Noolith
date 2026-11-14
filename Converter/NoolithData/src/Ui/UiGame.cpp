@@ -260,6 +260,12 @@ bool GameUi::OnGameKey(int dik, bool down)
             onUse();
         return true;
     }
+    if (action == "night_vision")
+    {
+        if (onNightVision)
+            onNightVision();
+        return true;
+    }
     if (action == "wpn_reload")
     {
         actor->StartReload();

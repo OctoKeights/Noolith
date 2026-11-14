@@ -22,6 +22,7 @@
 #include "NoolithData/Game/Items.h"
 #include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Game/News.h"
+#include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/Dialog.h"
 #include "NoolithData/Ui/UiActorMenu.h"
 #include "NoolithData/Ui/UiGame.h"
@@ -273,6 +274,7 @@ int main(int argc, char** argv)
         if (actorObject)
             engine.UpdateObject(actorObject, dt, spawn.position, spawn.direction);
         engine.UpdateALife(dt);
+        engine.UpdatePostEffectors(dt / 1000.0f);
         for (const auto& s : engine.TakeALifeSwitches())
             (s.online ? online : offline)++;
     }
@@ -485,6 +487,19 @@ int main(int argc, char** argv)
             std::cout << "  error: " << error << "\n";
         for (const auto& r : results)
             std::cout << "  " << r << "\n";
+    }
+
+    {
+        // The post-process effectors left playing (the scripts', or --lua's), half a second on.
+        game::PostProcessInfo now;
+        for (int i = 0; i < 15; ++i)
+            now = engine.UpdatePostEffectors(dt / 1000.0f);
+        std::cout << "== post-process: " << engine.PostEffectors().Count() << " effectors playing";
+        if (!now.IsIdentity())
+            std::cout << "; base " << now.colorBase[0] << " " << now.colorBase[1] << " " << now.colorBase[2] << ", add " << now.colorAdd[0] << " " << now.colorAdd[1] << " "
+                      << now.colorAdd[2] << ", gray " << now.gray << ", blur " << now.blur << ", duality " << now.dualityH << " " << now.dualityV << ", noise "
+                      << now.noiseIntensity;
+        std::cout << "\n";
     }
 
     if (host.assumeSounds)

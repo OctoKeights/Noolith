@@ -8,6 +8,9 @@
 
 #include "ALife.h"
 #include "GameObject.h"
+#include "NoolithData/Game/Actor.h"
+#include "NoolithData/Game/Items.h"
+#include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/Shapes.h"
 #include "NoolithData/AiGraph.h"
 #include "NoolithData/Ini.h"
@@ -197,18 +200,22 @@ void SetCallbackMethod(GameObject* self, int type, luabind::object function, lua
     self->SetCallback(type, function, object);
 }
 
-// level.add_pp_effector / remove_pp_effector: the post-process effectors the scripts have on, by
-// their ids (CActorCameraManager's pp effectors). The host is told of each; it draws none yet.
-struct PostEffectors
+// level.add_pp_effector / remove_pp_effector / set_pp_effector_factor: the post-process effectors
+// the scripts have on, by their ids (CActorCameraManager's pp effectors).
+struct PostEffectorStore
 {
-    std::map<int, std::string> files;
+    game::PostProcessEffectors playing;
+    std::map<std::string, std::shared_ptr<const game::PostProcessAnimation>> files; // by lower-case name; nullptr: not there
+    float time = 0.0f;
+    bool nightVision = false;
 };
-PostEffectors& Effectors(Engine* e)
+constexpr int kNightVisionEffector = 55; // effNightvision
+PostEffectorStore& Effectors(Engine* e)
 {
     std::shared_ptr<void>& kept = e->Singleton("pp_effectors");
     if (!kept)
-        kept = std::make_shared<PostEffectors>();
-    return *static_cast<PostEffectors*>(kept.get());
+        kept = std::make_shared<PostEffectorStore>();
+    return *static_cast<PostEffectorStore*>(kept.get());
 }
 
 // level.map_add_object_spot and the rest (level_script.cpp over CMapManager).
@@ -421,17 +428,94 @@ void ExportObjects(Engine& engine)
         def("is_wfx_playing", +[]() -> bool { return false; }),
         def("add_pp_effector", +[](lua_State* state, const char* file, int id, bool loop) {
             Engine* e = Engine::Get(state);
-            if (!e)
+            if (!e || !file)
                 return;
-            Effectors(e).files[id] = file ? file : "";
-            e->GetHost().PostProcessEffector(id, file ? file : "", loop);
+            e->AddPostEffector(id, file, loop);
+            e->GetHost().PostProcessEffector(id, file, loop);
         }),
         def("remove_pp_effector", +[](lua_State* state, int id) {
+            // CPostprocessAnimator::Stop(1): it fades out over a second.
             Engine* e = Engine::Get(state);
-            if (e && Effectors(e).files.erase(id) > 0)
+            if (e && e->PostEffectors().Stop(id, 1.0f))
                 e->GetHost().PostProcessEffector(id, std::string(), false);
+        }),
+        def("set_pp_effector_factor", +[](lua_State* state, int id, float factor, float speed) {
+            if (Engine* e = Engine::Get(state))
+                e->PostEffectors().SetDesiredFactor(id, factor, speed);
+        }),
+        def("set_pp_effector_factor", +[](lua_State* state, int id, float factor) {
+            if (Engine* e = Engine::Get(state))
+                e->PostEffectors().SetCurrentFactor(id, factor);
         })
     ];
+}
+
+game::PostProcessEffectors& Engine::PostEffectors() { return Effectors(this).playing; }
+
+bool Engine::AddPostEffector(int id, const std::string& file, bool cyclic)
+{
+    // level.add_pp_effector: $game_anims$\<file> (the level's folder first in X-Ray; none of the games has one there).
+    PostEffectorStore& effectors = Effectors(this);
+    std::string key = file;
+    for (char& c : key)
+        c = c == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto kept = effectors.files.find(key);
+    if (kept == effectors.files.end())
+    {
+        std::shared_ptr<game::PostProcessAnimation> animation;
+        std::string bytes;
+        if (host.ReadFile(dataDir + "/anims/" + key, bytes))
+        {
+            animation = std::make_shared<game::PostProcessAnimation>();
+            if (!animation->Load(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()))
+                animation.reset();
+        }
+        if (!animation)
+            host.Log(LogLevel::Warning, "The post-process effector " + file + " can't be read");
+        kept = effectors.files.emplace(key, std::move(animation)).first;
+    }
+    if (!kept->second)
+        return false;
+    effectors.playing.Add(id, kept->second, cyclic);
+    return true;
+}
+
+const game::PostProcessInfo& Engine::UpdatePostEffectors(float deltaSeconds)
+{
+    PostEffectorStore& effectors = Effectors(this);
+    effectors.time += deltaSeconds;
+    return effectors.playing.Update(effectors.time, deltaSeconds);
+}
+
+bool Engine::NightVisionOn() { return Effectors(this).nightVision; }
+
+bool Engine::SwitchNightVision()
+{
+    // CTorch::SwitchNightVision: the worn helmet's night vision, else the outfit's
+    // (nightvision_sect, whose pp_eff_name is the effector); without one the key does nothing.
+    PostEffectorStore& effectors = Effectors(this);
+    if (effectors.nightVision)
+    {
+        effectors.nightVision = false;
+        effectors.playing.Stop(kNightVisionEffector, 100000.0f); // RemoveEffector: off at once
+        return true;
+    }
+    game::Actor* actor = GameActor();
+    const game::ItemCatalogue* catalogue = actor ? actor->inventory.Catalogue() : nullptr;
+    const Ini* ini = catalogue ? catalogue->GetIni() : nullptr;
+    if (!ini || actor->condition.IsDead())
+        return false;
+    std::string section;
+    for (const game::Item* item : actor->inventory.All())
+        if (item->place == game::Place::Slot && item->info && (item->info->kind == game::ItemKind::Helmet || item->info->kind == game::ItemKind::Outfit))
+            if (const std::string* vision = ini->ReadString(item->section, "nightvision_sect"); vision && !vision->empty())
+                if (section.empty() || item->info->kind == game::ItemKind::Helmet)
+                    section = *vision;
+    const std::string* file = section.empty() ? nullptr : ini->ReadString(section, "pp_eff_name");
+    if (!file || !AddPostEffector(kNightVisionEffector, *file, true))
+        return false;
+    effectors.nightVision = true;
+    return true;
 }
 
 GameObject* Engine::SpawnObject(const ObjectSpawn& spawn)

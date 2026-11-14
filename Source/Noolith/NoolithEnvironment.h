@@ -74,6 +74,12 @@ public:
 	/** Seconds since midnight, game time. */
 	UFUNCTION(BlueprintPure, Category = "Noolith")
 	float GetTimeOfDay() const { return TimeOfDay; }
+	/**
+	 * The games' post-process effectors on the picture (emissions, psi fields, night vision,
+	 * fades): the colour's gain, saturation and offset and the film grain of our post-process
+	 * volume. X-Ray's blur and double image aren't drawn yet.
+	 */
+	void SetScriptPostProcess(bool bActive, const FLinearColor& Base, const FLinearColor& Add, float Gray, float NoiseIntensity);
 
 	UFUNCTION(BlueprintCallable, Category = "Noolith")
 	void SetTimeOfDay(float Seconds);

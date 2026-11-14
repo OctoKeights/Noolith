@@ -299,16 +299,16 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 			Self->SetPlayerInput(bEnabled);
 		}
 	};
-	// Post-process effectors (anims\*.ppe) aren't played yet: what the scripts ask for is logged.
+	// Post-process effectors (anims\*.ppe): the script engine plays them; what the scripts ask for is noted.
 	Scripts->PostEffectHandler = [](int32 Id, const FString& File, bool bLoop)
 	{
 		if (File.IsEmpty())
 		{
-			UE_LOG(LogNoolith, Log, TEXT("Scripts: post-process effector %d off"), Id);
+			UE_LOG(LogNoolith, Verbose, TEXT("Scripts: post-process effector %d off"), Id);
 		}
 		else
 		{
-			UE_LOG(LogNoolith, Log, TEXT("Scripts: post-process effector %d %s%s (not drawn yet)"), Id, *File, bLoop ? TEXT(" looped") : TEXT(""));
+			UE_LOG(LogNoolith, Verbose, TEXT("Scripts: post-process effector %d %s%s"), Id, *File, bLoop ? TEXT(" looped") : TEXT(""));
 		}
 	};
 	// sound_object and particles_object play on this level.

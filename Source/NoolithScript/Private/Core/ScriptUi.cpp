@@ -44,6 +44,7 @@ ui::GameUi& Engine::GameUi()
         gameUi->Init();
         gameUi->SetActor(gameActor);
         gameUi->hudVisible = hudVisible;
+        gameUi->onNightVision = [this] { SwitchNightVision(); };
         for (const std::string& w : uiContext->Warnings())
             host.Log(LogLevel::Detail, "UI: " + w);
     }

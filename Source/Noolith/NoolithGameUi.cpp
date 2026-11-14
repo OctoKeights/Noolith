@@ -1272,6 +1272,12 @@ void UNoolithGameUiSubsystem::UpdateActor(FNoolithScriptEngine* Engine, float De
 	{
 		Items->UpdatePickup(Engine, Player, Eye, View.Vector());
 	}
+	// The post-process effectors the scripts and the game have on.
+	if (UNoolithEnvironmentSubsystem* Sky = UNoolithEnvironmentSubsystem::Get(World); Sky && Engine)
+	{
+		const FNoolithPostProcess Post = Engine->UpdatePostEffectors(DeltaTime);
+		Sky->SetScriptPostProcess(Post.bActive, Post.Base, Post.Add, Post.Gray, Post.NoiseIntensity);
+	}
 	// The tip under the crosshair: "Speak (F)" on a person, "Search body (F)" on a body, the item's.
 	if (const UNoolithScriptSubsystem* TipScripts = UNoolithScriptSubsystem::Get(World); Engine)
 	{
