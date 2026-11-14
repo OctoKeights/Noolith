@@ -1,0 +1,48 @@
+#!/bin/sh
+# Compares the Rust script engine with the C++ one (real luabind) on the Lua reports in
+# noolith-script/tests: each <name>.lua is run by both and the reports compared.
+#
+#   Rust/parity-lua.sh <C++ harness> <converted game folder> <level> [--record]
+#
+# The harness is the C++ NoolithScriptHarness (Converter/ScriptHarness); the game and level are
+# only what it needs to start (the reports use no game data). NOOLITH_LUAJIT_LIB_DIR must be
+# set for the Rust build. With --record the C++ reports are written as <name>.expected, which
+# `cargo test` then holds the Rust engine to.
+set -u
+if [ $# -lt 3 ]; then
+    echo "usage: $0 <C++ harness> <converted game folder> <level> [--record]" >&2
+    exit 2
+fi
+here=$(cd "$(dirname "$0")" && pwd)
+harness=$1
+game=$2
+level=$3
+record=${4:-}
+(cd "$here" && cargo build --release -q -p noolith-script) || exit 2
+rust="$here/target/release/noolith-lua-run"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+bad=0
+for file in "$here"/noolith-script/tests/*.lua; do
+    name=$(basename "$file" .lua)
+    NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 1 --quiet --assume-sounds --lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
+    NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" > "$tmp/rust.log" 2>&1
+    if [ ! -f "$tmp/cpp" ]; then
+        echo "$name: the C++ engine made no report"
+        grep -A3 "error:" "$tmp/cpp.log" | head -5
+        bad=$((bad + 1))
+    elif [ ! -f "$tmp/rust" ]; then
+        echo "$name: the Rust engine made no report"
+        head -5 "$tmp/rust.log"
+        bad=$((bad + 1))
+    elif cmp -s "$tmp/cpp" "$tmp/rust"; then
+        echo "$name: the same ($(wc -l < "$tmp/cpp") lines)"
+    else
+        echo "$name: differs"
+        diff "$tmp/cpp" "$tmp/rust" | head -10
+        bad=$((bad + 1))
+    fi
+    [ "$record" = "--record" ] && [ -f "$tmp/cpp" ] && cp "$tmp/cpp" "$here/noolith-script/tests/$name.expected"
+    rm -f "$tmp/cpp" "$tmp/rust"
+done
+[ "$bad" -eq 0 ]

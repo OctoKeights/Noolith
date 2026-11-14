@@ -65,4 +65,82 @@ extern "C-unwind" {
 
     pub fn lua_getfield(l: *mut lua_State, index: c_int, key: *const c_char);
     pub fn lua_setfield(l: *mut lua_State, index: c_int, key: *const c_char);
+
+    pub fn lua_call(l: *mut lua_State, nargs: c_int, nresults: c_int);
+    pub fn lua_insert(l: *mut lua_State, index: c_int);
+    pub fn lua_remove(l: *mut lua_State, index: c_int);
+    pub fn lua_replace(l: *mut lua_State, index: c_int);
+    pub fn lua_equal(l: *mut lua_State, index1: c_int, index2: c_int) -> c_int;
+    pub fn lua_rawequal(l: *mut lua_State, index1: c_int, index2: c_int) -> c_int;
+    pub fn lua_isnumber(l: *mut lua_State, index: c_int) -> c_int;
+    pub fn lua_objlen(l: *mut lua_State, index: c_int) -> usize;
+    pub fn lua_tocfunction(l: *mut lua_State, index: c_int) -> Option<lua_CFunction>;
+
+    pub fn lua_pushstring(l: *mut lua_State, text: *const c_char);
+    pub fn lua_createtable(l: *mut lua_State, narr: c_int, nrec: c_int);
+    pub fn lua_newuserdata(l: *mut lua_State, size: usize) -> *mut c_void;
+
+    pub fn lua_gettable(l: *mut lua_State, index: c_int);
+    pub fn lua_settable(l: *mut lua_State, index: c_int);
+    pub fn lua_rawget(l: *mut lua_State, index: c_int);
+    pub fn lua_rawset(l: *mut lua_State, index: c_int);
+    pub fn lua_rawgeti(l: *mut lua_State, index: c_int, n: c_int);
+    pub fn lua_rawseti(l: *mut lua_State, index: c_int, n: c_int);
+    pub fn lua_next(l: *mut lua_State, index: c_int) -> c_int;
+    pub fn lua_getmetatable(l: *mut lua_State, index: c_int) -> c_int;
+    pub fn lua_setmetatable(l: *mut lua_State, index: c_int) -> c_int;
+    pub fn lua_getfenv(l: *mut lua_State, index: c_int);
+    pub fn lua_setfenv(l: *mut lua_State, index: c_int) -> c_int;
+    pub fn lua_getupvalue(l: *mut lua_State, function: c_int, n: c_int) -> *const c_char;
+
+    pub fn lua_getstack(l: *mut lua_State, level: c_int, ar: *mut lua_Debug) -> c_int;
+    pub fn lua_getlocal(l: *mut lua_State, ar: *const lua_Debug, n: c_int) -> *const c_char;
+
+    pub fn luaL_ref(l: *mut lua_State, table: c_int) -> c_int;
+    pub fn luaL_unref(l: *mut lua_State, table: c_int, reference: c_int);
+}
+
+extern "C" {
+    /// `lua_pushfstring` (`%s`, `%d`, `%f`, `%p`, `%c`, `%%` only).
+    pub fn lua_pushfstring(l: *mut lua_State, format: *const c_char, ...) -> *const c_char;
+}
+
+/// LuaJIT's `lua_Debug` (`LUA_IDSIZE` is 60).
+#[repr(C)]
+pub struct lua_Debug {
+    pub event: c_int,
+    pub name: *const c_char,
+    pub namewhat: *const c_char,
+    pub what: *const c_char,
+    pub source: *const c_char,
+    pub currentline: c_int,
+    pub nups: c_int,
+    pub linedefined: c_int,
+    pub lastlinedefined: c_int,
+    pub short_src: [c_char; 60],
+    pub i_ci: c_int,
+}
+
+// lua.h's macros.
+
+pub unsafe fn lua_pop(l: *mut lua_State, n: c_int) {
+    lua_settop(l, -n - 1)
+}
+pub unsafe fn lua_newtable(l: *mut lua_State) {
+    lua_createtable(l, 0, 0)
+}
+pub unsafe fn lua_isnil(l: *mut lua_State, index: c_int) -> bool {
+    lua_type(l, index) == LUA_TNIL
+}
+pub unsafe fn lua_istable(l: *mut lua_State, index: c_int) -> bool {
+    lua_type(l, index) == LUA_TTABLE
+}
+pub unsafe fn lua_isfunction(l: *mut lua_State, index: c_int) -> bool {
+    lua_type(l, index) == LUA_TFUNCTION
+}
+pub unsafe fn lua_setglobal(l: *mut lua_State, name: *const c_char) {
+    lua_setfield(l, LUA_GLOBALSINDEX, name)
+}
+pub unsafe fn lua_getglobal(l: *mut lua_State, name: *const c_char) {
+    lua_getfield(l, LUA_GLOBALSINDEX, name)
 }

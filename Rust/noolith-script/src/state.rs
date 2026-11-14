@@ -127,7 +127,10 @@ unsafe extern "C-unwind" fn trampoline(l: *mut lua_State) -> c_int {
     }
 }
 
-/// A Lua state with the standard libraries open. Closed when dropped.
+/// X-Ray's name for the globals as a namespace.
+pub const GLOBAL_NAMESPACE: &str = "_G";
+
+/// A Lua state with the standard libraries and the class system open. Closed when dropped.
 pub struct Lua {
     l: *mut lua_State,
 }
@@ -138,6 +141,7 @@ impl Lua {
             let l = luaL_newstate();
             assert!(!l.is_null(), "LuaJIT could not make a state (out of memory)");
             luaL_openlibs(l);
+            crate::class::open(l);
             Lua { l }
         }
     }
@@ -174,6 +178,37 @@ impl Lua {
     /// Runs Lua source given as a Rust string.
     pub fn run_str(&mut self, code: &str) -> Result<Vec<Value>, String> {
         self.run(&to_game_bytes(code), "=code")
+    }
+
+    /// Runs a script as X-Ray does: a script file is a namespace. Its globals go into a table
+    /// called `this`, stored under the namespace's name (`xr_motivator`, or `a.b` for a nested
+    /// one), with the real globals behind it. `chunk` is what errors call it
+    /// (`@scripts\\xr_motivator.script`). An empty namespace, or `_G`, runs it as plain globals.
+    ///
+    /// (Engine::LoadBuffer and DoFile; X-Ray's file_header_old in script_engine.cpp. The header
+    /// goes on the script's first line so its line numbers stay.)
+    pub fn run_script(&mut self, code: &[u8], chunk: &str, namespace: &str) -> Result<(), String> {
+        let mut buffer: Vec<u8> = Vec::with_capacity(code.len() + 160);
+        if !namespace.is_empty() && namespace != GLOBAL_NAMESPACE {
+            let (mut open, mut close) = (String::new(), String::new());
+            for (i, part) in namespace.split('.').enumerate() {
+                if part.is_empty() {
+                    return Err(format!("the namespace name {namespace} is incorrect"));
+                }
+                if i > 0 {
+                    open.push('{');
+                    close.push('}');
+                }
+                open.push_str(part);
+                open.push('=');
+            }
+            let header = format!(
+                "local function script_name() return \"{namespace}\" end local this = {{}} {open} this {close} setmetatable(this, {{__index = _G}}) setfenv(1, this) "
+            );
+            buffer.extend_from_slice(&to_game_bytes(&header));
+        }
+        buffer.extend_from_slice(code);
+        self.run(&buffer, chunk).map(|_| ())
     }
 
     /// Makes a Rust function a global of that name.
@@ -297,6 +332,29 @@ mod tests {
         let result = lua.run_str("local ok, message = pcall(panics) return ok, message");
         std::panic::set_hook(hook);
         assert_eq!(result.unwrap(), vec![Value::Bool(false), Value::Str("a Rust function panicked".into())]);
+    }
+
+    #[test]
+    fn a_script_is_a_namespace() {
+        let mut lua = Lua::new();
+        lua.run_script(b"value = 5\nfunction double(x) return x * 2 end\nclass \"thing\"\nfunction thing:__init() self.name = script_name() end\n", "@scripts\\first.script", "first")
+            .unwrap();
+        // Its globals are in its table, not the real globals; its classes too.
+        assert_eq!(
+            lua.run_str("return first.value, first.double(4), value, type(first.thing), type(thing), first.thing().name").unwrap(),
+            vec![Value::Number(5.0), Value::Number(8.0), Value::Nil, Value::Str("userdata".into()), Value::Str("nil".into()), Value::Str("first".into())]
+        );
+        // It reads the real globals, and other scripts through them.
+        lua.run_script(b"answer = first.double(math.floor(10.5)) + first.value", "@scripts\\second.script", "second").unwrap();
+        assert_eq!(lua.run_str("return second.answer").unwrap(), vec![Value::Number(25.0)]);
+        // A nested namespace, and the globals as one.
+        lua.run_script(b"x = 1", "@scripts\\c.script", "a.b").unwrap();
+        lua.run_script(b"plain_global = 2", "@scripts\\_g.script", "_G").unwrap();
+        assert_eq!(lua.run_str("return a.b.x, plain_global").unwrap(), vec![Value::Number(1.0), Value::Number(2.0)]);
+        assert!(lua.run_script(b"x = 1", "@x", "a..b").unwrap_err().contains("is incorrect"));
+        // An error names the script and the script's own line.
+        let error = lua.run_script(b"local a = 1\nerror('on line two')", "@scripts\\bad.script", "bad").unwrap_err();
+        assert!(error.contains("bad.script:2: on line two"), "{error}");
     }
 
     #[test]

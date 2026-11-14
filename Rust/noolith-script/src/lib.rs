@@ -6,6 +6,8 @@
 //! Built only when LuaJIT is to hand (`NOOLITH_LUAJIT_LIB_DIR`, see `build.rs`).
 
 #[cfg(has_luajit)]
+pub mod class;
+#[cfg(has_luajit)]
 pub mod ffi;
 #[cfg(has_luajit)]
 pub mod state;

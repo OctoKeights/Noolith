@@ -1,0 +1,572 @@
+//! luabind's class system as the games' scripts see it: the port of the Lua side of
+//! `Source/ThirdParty/luabind` (`open.cpp`, `create_class.cpp`, `class_rep.cpp`,
+//! `object_rep.cpp`, `class_registry.cpp`).
+//!
+//! ```lua
+//! class "motivator_binder" (object_binder)
+//! function motivator_binder:__init(obj) super(obj) ... end
+//! local binder = motivator_binder(obj)
+//! ```
+//!
+//! What it keeps of luabind, quirks included, because the scripts were written against them:
+//! - `class "name"` puts the class in the calling script's local `this` table (X-Ray's change:
+//!   the script's namespace), or in the globals if there is none.
+//! - Deriving copies the base's members into the new class at that moment (all but `__init`
+//!   and `__finalize`); a member given to the base afterwards isn't seen by the derived class.
+//! - A class's members live in two tables: one the objects read, one `Class.member` reads.
+//! - An object starts out sharing its class's member table and gets a table of its own at the
+//!   first assignment to it.
+//! - `super(...)` is a global that exists while a constructor runs.
+//! - Every operator goes to a member of that name (`__eq`, `__tostring`, `__call`, ...); an
+//!   object whose class has none raises "No such operator defined".
+//!
+//! Unlike the rest of the crate (see `state`), these functions are luabind's C functions line
+//! for line: they use Lua's C interface directly and raise Lua errors themselves. That is safe
+//! here because they hold nothing but plain numbers and pointers: there is no Rust value alive
+//! for an error to pass over.
+
+use crate::ffi::*;
+use std::ffi::{c_char, c_int, c_void, CStr};
+
+/// luabind's `class_rep`, as far as script classes need it. Lives in a Lua userdata and is
+/// never collected (it holds a reference to itself, as luabind's does).
+#[repr(C)]
+pub struct ClassRep {
+    /// The members objects read (`m_table`).
+    table: c_int,
+    /// The members `Class.member` reads (`m_default_table`).
+    default_table: c_int,
+    self_ref: c_int,
+    /// The name, kept as a Lua string.
+    name_ref: c_int,
+    name: *const c_char,
+    /// The class it derives from (`bases()[0]`), or null.
+    base: *mut ClassRep,
+    /// True for a class made by a script; false for one the engine registers.
+    lua_class: bool,
+}
+
+/// luabind's `object_rep`: an object of a class. `instance` is the engine object behind it, null
+/// for a pure script object.
+#[repr(C)]
+pub struct ObjectRep {
+    instance: *mut c_void,
+    class: *mut ClassRep,
+}
+
+// The registry keys of the two metatables, and the mark of a property (their addresses are
+// what count). luabind tells its own functions by their addresses; Rust doesn't promise a
+// function one address, so a property is told by this mark and an object by its metatable.
+static CLASS_METATABLE_KEY: u8 = 1;
+static INSTANCE_METATABLE_KEY: u8 = 2;
+static PROPERTY_MARK: u8 = 3;
+
+const OPERATORS: [&CStr; 14] = [
+    c"__add", c"__sub", c"__mul", c"__div", c"__mod", c"__pow", c"__lt", c"__le", c"__eq", c"__call", c"__unm", c"__tostring", c"__concat",
+    c"__len",
+];
+
+unsafe fn push_registry(l: *mut lua_State, key: &'static u8) {
+    lua_pushlightuserdata(l, key as *const u8 as *mut c_void);
+    lua_rawget(l, LUA_REGISTRYINDEX);
+}
+
+unsafe fn get_table(l: *mut lua_State, class: *mut ClassRep) {
+    lua_rawgeti(l, LUA_REGISTRYINDEX, (*class).table);
+}
+
+unsafe fn get_default_table(l: *mut lua_State, class: *mut ClassRep) {
+    lua_rawgeti(l, LUA_REGISTRYINDEX, (*class).default_table);
+}
+
+/// `property_tag`: a property is a closure of this function over its get and set functions.
+unsafe extern "C-unwind" fn property_tag(l: *mut lua_State) -> c_int {
+    lua_pushstring(l, c"luabind: property_tag function can't be called".as_ptr());
+    lua_error(l)
+}
+
+/// `make_property`: the scripts' `property(get [, set])`.
+unsafe extern "C-unwind" fn make_property(l: *mut lua_State) -> c_int {
+    let args = lua_gettop(l);
+    if args == 0 || args > 2 {
+        lua_pushstring(l, c"make_property() called with wrong number of arguments.".as_ptr());
+        lua_error(l);
+    }
+    if args == 1 {
+        lua_pushnil(l);
+    }
+    lua_pushlightuserdata(l, &PROPERTY_MARK as *const u8 as *mut c_void);
+    lua_pushcclosure(l, property_tag, 3);
+    1
+}
+
+/// The value on top of the stack is a property (luabind: its C function is `property_tag`).
+unsafe fn is_property(l: *mut lua_State) -> bool {
+    if lua_tocfunction(l, -1).is_none() || lua_getupvalue(l, -1, 3).is_null() {
+        return false;
+    }
+    let mark = lua_type(l, -1) == LUA_TLIGHTUSERDATA && lua_touserdata(l, -1) == &PROPERTY_MARK as *const u8 as *mut c_void;
+    lua_pop(l, 1);
+    mark
+}
+
+/// What `super` is until the first constructor runs (luabind's `deprecated_super`).
+unsafe extern "C-unwind" fn deprecated_super(l: *mut lua_State) -> c_int {
+    lua_pushstring(
+        l,
+        c"DEPRECATION: 'super' has been deprecated in favor of directly calling the base class __init() function. This error can be disabled by calling 'luabind::disable_super_deprecation()'."
+            .as_ptr(),
+    );
+    lua_error(l)
+}
+
+/// `is_class_rep`: the value at `index` is a class.
+unsafe fn is_class_rep(l: *mut lua_State, index: c_int) -> bool {
+    if lua_getmetatable(l, index) == 0 {
+        return false;
+    }
+    lua_pushstring(l, c"__luabind_classrep".as_ptr());
+    lua_gettable(l, -2);
+    let is = lua_toboolean(l, -1) != 0;
+    lua_pop(l, 2);
+    is
+}
+
+/// `copy_member_table`: expects the destination and the source tables on the stack; copies all
+/// but `__init` and `__finalize`.
+unsafe fn copy_member_table(l: *mut lua_State) {
+    lua_pushnil(l);
+    while lua_next(l, -2) != 0 {
+        lua_pushstring(l, c"__init".as_ptr());
+        if lua_equal(l, -1, -3) != 0 {
+            lua_pop(l, 2);
+            continue;
+        }
+        lua_pop(l, 1);
+        lua_pushstring(l, c"__finalize".as_ptr());
+        if lua_equal(l, -1, -3) != 0 {
+            lua_pop(l, 2);
+            continue;
+        }
+        lua_pop(l, 1);
+        lua_pushvalue(l, -2); // copy key
+        lua_insert(l, -2);
+        lua_settable(l, -5);
+    }
+}
+
+/// `class_rep::shared_init` for a script class: expects the new userdata on top of the stack.
+unsafe fn init_class(l: *mut lua_State, class: *mut ClassRep, name_index: c_int) {
+    lua_newtable(l);
+    (*class).table = luaL_ref(l, LUA_REGISTRYINDEX);
+    lua_newtable(l);
+    (*class).default_table = luaL_ref(l, LUA_REGISTRYINDEX);
+    lua_pushvalue(l, name_index);
+    (*class).name = lua_tolstring(l, -1, std::ptr::null_mut());
+    (*class).name_ref = luaL_ref(l, LUA_REGISTRYINDEX);
+    (*class).base = std::ptr::null_mut();
+    (*class).lua_class = true;
+
+    push_registry(l, &CLASS_METATABLE_KEY);
+    lua_setmetatable(l, -2);
+
+    lua_pushvalue(l, -1); // duplicate our user data
+    (*class).self_ref = luaL_ref(l, LUA_REGISTRYINDEX);
+}
+
+/// `create_class::stage2`: what `class "name"` returns, called with the base: `(base)`.
+unsafe extern "C-unwind" fn create_class_stage2(l: *mut lua_State) -> c_int {
+    let class = lua_touserdata(l, lua_upvalueindex(1)).cast::<ClassRep>();
+    if !is_class_rep(l, 1) {
+        lua_pushstring(l, c"expected class to derive from or a newline".as_ptr());
+        lua_error(l);
+    }
+    let base = lua_touserdata(l, 1).cast::<ClassRep>();
+    (*class).base = base;
+
+    // copy base class members
+    get_table(l, class);
+    get_table(l, base);
+    copy_member_table(l);
+
+    get_default_table(l, class);
+    get_default_table(l, base);
+    copy_member_table(l);
+    0
+}
+
+/// `create_class::stage1`: the scripts' `class "name"`.
+unsafe extern "C-unwind" fn create_class_stage1(l: *mut lua_State) -> c_int {
+    if lua_gettop(l) != 1 || lua_type(l, 1) != LUA_TSTRING || lua_isnumber(l, 1) != 0 {
+        lua_pushstring(l, c"invalid construct, expected class name".as_ptr());
+        lua_error(l);
+    }
+    let name = lua_tolstring(l, 1, std::ptr::null_mut());
+    if CStr::from_ptr(name).to_bytes().len() != lua_objlen(l, 1) {
+        lua_pushstring(l, c"luabind does not support class names with extra nulls".as_ptr());
+        lua_error(l);
+    }
+
+    // try to add class to the namespace if local "this" exists
+    let mut index: Option<c_int> = None;
+    let mut ar = std::mem::MaybeUninit::<lua_Debug>::zeroed();
+    if lua_getstack(l, 1, ar.as_mut_ptr()) != 0 {
+        let mut i = 1;
+        loop {
+            let local = lua_getlocal(l, ar.as_ptr(), i);
+            i += 1;
+            if local.is_null() {
+                break;
+            }
+            if CStr::from_ptr(local).to_bytes() == b"this" {
+                if lua_istable(l, -1) {
+                    index = Some(lua_gettop(l));
+                } else {
+                    lua_pop(l, 1);
+                }
+                break;
+            }
+            lua_pop(l, 1); // remove variable value
+        }
+    }
+
+    let class = lua_newuserdata(l, std::mem::size_of::<ClassRep>()).cast::<ClassRep>();
+    init_class(l, class, 1);
+
+    // make the class globally available
+    match index {
+        None => {
+            lua_pushvalue(l, -1);
+            lua_setglobal(l, name);
+        }
+        Some(index) => {
+            lua_pushstring(l, name);
+            lua_pushvalue(l, -2);
+            lua_settable(l, index);
+            lua_remove(l, index);
+        }
+    }
+
+    // also add it to the closure as return value
+    lua_pushcclosure(l, create_class_stage2, 1);
+    1
+}
+
+/// `push_new_instance`: a new object of the class, sharing the class's member table.
+unsafe fn push_new_instance(l: *mut lua_State, class: *mut ClassRep) -> *mut ObjectRep {
+    let object = lua_newuserdata(l, std::mem::size_of::<ObjectRep>()).cast::<ObjectRep>();
+    (*object).instance = std::ptr::null_mut();
+    (*object).class = class;
+    get_table(l, class);
+    lua_setfenv(l, -2);
+    push_registry(l, &INSTANCE_METATABLE_KEY);
+    lua_setmetatable(l, -2);
+    object
+}
+
+/// `class_rep::super_callback`: the global `super` while a constructor runs; calls the base's
+/// `__init` on the object being made.
+unsafe extern "C-unwind" fn super_callback(l: *mut lua_State) -> c_int {
+    let args = lua_gettop(l);
+    let class = lua_touserdata(l, lua_upvalueindex(1)).cast::<ClassRep>();
+    let base = (*class).base;
+
+    if (*base).base.is_null() {
+        lua_pushnil(l);
+        lua_setglobal(l, c"super".as_ptr());
+    } else {
+        lua_pushlightuserdata(l, base.cast());
+        lua_pushvalue(l, lua_upvalueindex(2));
+        lua_pushcclosure(l, super_callback, 2);
+        lua_setglobal(l, c"super".as_ptr());
+    }
+
+    get_table(l, base);
+    lua_pushstring(l, c"__init".as_ptr());
+    lua_gettable(l, -2);
+    lua_insert(l, 1);
+    lua_pop(l, 1);
+
+    lua_pushvalue(l, lua_upvalueindex(2));
+    lua_insert(l, 2);
+
+    lua_call(l, args + 1, 0);
+
+    lua_pushnil(l);
+    lua_setglobal(l, c"super".as_ptr());
+    0
+}
+
+/// `class_rep::constructor_dispatcher`: a class called, `Class(...)`: makes the object and runs
+/// its `__init`.
+unsafe extern "C-unwind" fn constructor_dispatcher(l: *mut lua_State) -> c_int {
+    let class = lua_touserdata(l, 1).cast::<ClassRep>();
+    let args = lua_gettop(l);
+
+    push_new_instance(l, class);
+
+    // (X-Ray turns luabind's "super deprecation" off, so `super` is always there.)
+    if (*class).lua_class && !(*class).base.is_null() {
+        lua_pushvalue(l, 1);
+        lua_pushvalue(l, -2);
+        lua_pushcclosure(l, super_callback, 2);
+        lua_setglobal(l, c"super".as_ptr());
+    }
+
+    lua_pushvalue(l, -1);
+    lua_replace(l, 1);
+
+    get_table(l, class);
+    lua_pushstring(l, c"__init".as_ptr());
+    lua_gettable(l, -2);
+
+    lua_insert(l, 1);
+
+    lua_pop(l, 1);
+    lua_insert(l, 1);
+
+    lua_call(l, args, 0);
+
+    lua_pushnil(l);
+    lua_setglobal(l, c"super".as_ptr());
+    1
+}
+
+/// `class_rep::lua_settable_dispatcher`: `Class.member = value` and `function Class:member()`.
+unsafe extern "C-unwind" fn class_settable(l: *mut lua_State) -> c_int {
+    let class = lua_touserdata(l, 1).cast::<ClassRep>();
+
+    // get first table
+    get_table(l, class);
+    // copy key, value
+    lua_pushvalue(l, -3);
+    lua_pushvalue(l, -3);
+    lua_rawset(l, -3);
+    // pop table
+    lua_pop(l, 1);
+
+    // get default table
+    get_default_table(l, class);
+    lua_replace(l, 1);
+    lua_rawset(l, -3);
+    0
+}
+
+/// `class_rep::static_class_gettable`: `Class.member`.
+unsafe extern "C-unwind" fn class_gettable(l: *mut lua_State) -> c_int {
+    let class = lua_touserdata(l, 1).cast::<ClassRep>();
+
+    // look in the static function table
+    get_default_table(l, class);
+    lua_pushvalue(l, 2);
+    lua_gettable(l, -2);
+    if !lua_isnil(l, -1) {
+        return 1;
+    }
+    lua_pop(l, 2);
+
+    let key = lua_tolstring(l, 2, std::ptr::null_mut());
+    if key.is_null() || CStr::from_ptr(key).to_bytes().len() != lua_objlen(l, 2) {
+        lua_pushnil(l);
+        return 1;
+    }
+    // (An engine class's static constants are looked up here; a script class has none.)
+    lua_pushfstring(l, c"no static '%s' in class '%s'".as_ptr(), key, (*class).name);
+    lua_error(l)
+}
+
+/// `destroy_instance`: an object collected: its `__finalize` runs.
+unsafe extern "C-unwind" fn destroy_instance(l: *mut lua_State) -> c_int {
+    lua_pushstring(l, c"__finalize".as_ptr());
+    lua_gettable(l, 1);
+    if lua_isnil(l, -1) {
+        lua_pop(l, 1);
+    } else {
+        lua_pushvalue(l, 1);
+        lua_call(l, 1, 0);
+    }
+    lua_pushnil(l);
+    lua_setmetatable(l, 1);
+    0
+}
+
+/// `set_instance_value`: `object.member = value`.
+unsafe extern "C-unwind" fn set_instance_value(l: *mut lua_State) -> c_int {
+    lua_getfenv(l, 1);
+    lua_pushvalue(l, 2);
+    lua_rawget(l, -2);
+
+    if lua_isnil(l, -1) && lua_getmetatable(l, -2) != 0 {
+        lua_pushvalue(l, 2);
+        lua_rawget(l, -2);
+        lua_replace(l, -3);
+        lua_pop(l, 1);
+    }
+
+    if is_property(l) {
+        // this member is a property, extract the "set" function and call it.
+        lua_getupvalue(l, -1, 2);
+        if lua_isnil(l, -1) {
+            lua_pushfstring(l, c"property '%s' is read only".as_ptr(), lua_tolstring(l, 2, std::ptr::null_mut()));
+            lua_error(l);
+        }
+        lua_pushvalue(l, 1);
+        lua_pushvalue(l, 3);
+        lua_call(l, 2, 0);
+        return 0;
+    }
+
+    lua_pop(l, 1);
+
+    // The object still shares its class's table: it gets its own, with the class's behind it.
+    if lua_getmetatable(l, 4) == 0 {
+        lua_newtable(l);
+        lua_pushvalue(l, -1);
+        lua_setfenv(l, 1);
+        lua_pushvalue(l, 4);
+        lua_setmetatable(l, -2);
+    } else {
+        lua_pop(l, 1);
+    }
+
+    lua_pushvalue(l, 2);
+    lua_pushvalue(l, 3);
+    lua_rawset(l, -3);
+    0
+}
+
+/// `get_instance_value`: `object.member`: the object's own, else its class's.
+unsafe extern "C-unwind" fn get_instance_value(l: *mut lua_State) -> c_int {
+    lua_getfenv(l, 1);
+    lua_pushvalue(l, 2);
+    lua_rawget(l, -2);
+
+    if lua_isnil(l, -1) && lua_getmetatable(l, -2) != 0 {
+        lua_pushvalue(l, 2);
+        lua_rawget(l, -2);
+    }
+
+    if is_property(l) {
+        // this member is a property, extract the "get" function and call it.
+        lua_getupvalue(l, -1, 1);
+        lua_pushvalue(l, 1);
+        lua_call(l, 1, 1);
+    }
+    1
+}
+
+/// `get_instance`: the object at `index`, or null if the value isn't one.
+pub(crate) unsafe fn get_instance(l: *mut lua_State, index: c_int) -> *mut ObjectRep {
+    let mut result = lua_touserdata(l, index).cast::<ObjectRep>();
+    if result.is_null() || lua_getmetatable(l, index) == 0 {
+        return std::ptr::null_mut();
+    }
+    push_registry(l, &INSTANCE_METATABLE_KEY);
+    if lua_rawequal(l, -1, -2) == 0 {
+        result = std::ptr::null_mut();
+    }
+    lua_pop(l, 2);
+    result
+}
+
+/// `dispatch_operator`: an operator on an object goes to its member of that name.
+unsafe extern "C-unwind" fn dispatch_operator(l: *mut lua_State) -> c_int {
+    for i in 0..2 {
+        if !get_instance(l, 1 + i).is_null() {
+            let mut nargs = lua_gettop(l);
+
+            lua_pushvalue(l, lua_upvalueindex(1));
+            lua_gettable(l, 1 + i);
+
+            if lua_isnil(l, -1) {
+                lua_pop(l, 1);
+                continue;
+            }
+
+            lua_insert(l, 1); // move the function to the bottom
+
+            let unary = lua_toboolean(l, lua_upvalueindex(2)) != 0;
+            if unary {
+                nargs = 1;
+                lua_remove(l, 3); // remove trailing nil
+            }
+
+            lua_call(l, nargs, 1);
+            return 1;
+        }
+    }
+
+    lua_settop(l, 0);
+    lua_pushstring(l, c"No such operator defined".as_ptr());
+    lua_error(l)
+}
+
+/// `push_instance_metatable`: the metatable every object has.
+unsafe fn push_instance_metatable(l: *mut lua_State) {
+    lua_newtable(l);
+
+    lua_pushcclosure(l, destroy_instance, 0);
+    lua_setfield(l, -2, c"__gc".as_ptr());
+
+    lua_pushcclosure(l, get_instance_value, 0);
+    lua_setfield(l, -2, c"__index".as_ptr());
+
+    lua_pushcclosure(l, set_instance_value, 0);
+    lua_setfield(l, -2, c"__newindex".as_ptr());
+
+    for name in OPERATORS {
+        lua_pushstring(l, name.as_ptr());
+        lua_pushvalue(l, -1);
+        let unary = name == c"__unm" || name == c"__len";
+        lua_pushboolean(l, unary as c_int);
+        lua_pushcclosure(l, dispatch_operator, 2);
+        lua_settable(l, -3);
+    }
+}
+
+/// `create_cpp_class_metatable` (the script classes' is the same): the metatable every class has.
+unsafe fn push_class_metatable(l: *mut lua_State) {
+    lua_newtable(l);
+
+    // mark the table with our tag that says that the user data that has this metatable is a
+    // class_rep
+    lua_pushstring(l, c"__luabind_classrep".as_ptr());
+    lua_pushboolean(l, 1);
+    lua_rawset(l, -3);
+
+    lua_pushstring(l, c"__call".as_ptr());
+    lua_pushcclosure(l, constructor_dispatcher, 0);
+    lua_rawset(l, -3);
+
+    lua_pushstring(l, c"__index".as_ptr());
+    lua_pushcclosure(l, class_gettable, 0);
+    lua_rawset(l, -3);
+
+    lua_pushstring(l, c"__newindex".as_ptr());
+    lua_pushcclosure(l, class_settable, 0);
+    lua_rawset(l, -3);
+}
+
+/// `luabind::open`: gives a state the class system: the globals `class`, `property` and `super`.
+///
+/// # Safety
+/// `l` is a live state's main thread, and this is called once for it.
+pub unsafe fn open(l: *mut lua_State) {
+    lua_pushlightuserdata(l, &CLASS_METATABLE_KEY as *const u8 as *mut c_void);
+    push_class_metatable(l);
+    lua_rawset(l, LUA_REGISTRYINDEX);
+
+    lua_pushlightuserdata(l, &INSTANCE_METATABLE_KEY as *const u8 as *mut c_void);
+    push_instance_metatable(l);
+    lua_rawset(l, LUA_REGISTRYINDEX);
+
+    // add functions (class, cast etc...)
+    lua_pushcclosure(l, create_class_stage1, 0);
+    lua_setglobal(l, c"class".as_ptr());
+
+    lua_pushcclosure(l, make_property, 0);
+    lua_setglobal(l, c"property".as_ptr());
+
+    lua_pushcclosure(l, deprecated_super, 0);
+    lua_setglobal(l, c"super".as_ptr());
+}

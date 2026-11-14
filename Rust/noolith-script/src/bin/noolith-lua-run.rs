@@ -1,0 +1,46 @@
+//! Runs a Lua file through the Rust script engine (its globals: the standard libraries and the
+//! class system) and prints what it returns. `Rust/parity-lua.sh` uses it to compare the Rust
+//! engine with the C++ one on the same file.
+//!
+//!   noolith-lua-run <file.lua>
+
+#[cfg(has_luajit)]
+fn main() {
+    use noolith_script::{Lua, Value};
+
+    let Some(path) = std::env::args().nth(1) else {
+        eprintln!("usage: noolith-lua-run <file.lua>");
+        std::process::exit(2);
+    };
+    let code = match std::fs::read(&path) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("{path}: {error}");
+            std::process::exit(2);
+        }
+    };
+    let mut lua = Lua::new();
+    match lua.run(&code, "=console") {
+        Ok(values) => {
+            for value in values {
+                match value {
+                    Value::Nil => println!("nil"),
+                    Value::Bool(b) => println!("{b}"),
+                    Value::Number(n) => println!("{n}"),
+                    Value::Str(s) => println!("{s}"),
+                    Value::Other(kind) => println!("<{kind}>"),
+                }
+            }
+        }
+        Err(error) => {
+            println!("error: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(not(has_luajit))]
+fn main() {
+    eprintln!("built without LuaJIT: set NOOLITH_LUAJIT_LIB_DIR and build again");
+    std::process::exit(2);
+}

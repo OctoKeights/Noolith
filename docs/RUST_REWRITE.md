@@ -45,7 +45,7 @@ Dependency order, with the riskiest piece pulled forward.
 |---|---|---|
 | 0 | The workspace, game text, paths, the config reader (`Ini`), the parity check | Done: 6,408 `.ltx` files of the four games load the same in both |
 | 1 | Foundations: CRC32, the archive codecs (LZO, LZHUF, the scrambler), archives, the virtual file system, game installs, string tables, console, scheduler, saved games | |
-| 2 | **The script spike:** LuaJIT through its C interface, and luabind's class system as the games' scripts use it (`class "x" (base)`, `super`, properties, C++ classes extended from Lua; the reference is `Source/ThirdParty/luabind`, with X-Ray's rule that a class joins the script's `this` table). Done when one game's scripts load and run `_g.script` and a binder. This is the piece most likely to change the plan, so it comes before the bulk | Begun: `noolith-script` runs LuaJIT from Rust, Lua calls Rust functions, and errors cross the border safely both ways; all four games' scripts compile through it (the few that don't are the games' own broken or unused files). The class system is next |
+| 2 | **The script spike:** LuaJIT through its C interface, and luabind's class system as the games' scripts use it (`class "x" (base)`, `super`, properties, C++ classes extended from Lua; the reference is `Source/ThirdParty/luabind`, with X-Ray's rule that a class joins the script's `this` table). Done when one game's scripts load and run `_g.script` and a binder. This is the piece most likely to change the plan, so it comes before the bulk | Half done. `noolith-script` runs LuaJIT from Rust with a safe border both ways, loads a script as X-Ray's namespace, and has luabind's script classes (`class`, deriving, `super`, `property`, the operators, `__finalize`), a port of luabind's own functions. `Rust/parity-lua.sh` runs a report of that behaviour through the C++ engine's real luabind and the Rust engine: the same, line for line, quirks included; `cargo test` holds the Rust to the recorded C++ report. With only this, 149 of Call of Pripyat's 271 scripts and 307 of Shadow of Chernobyl's 434 already run their top level; most of the rest wait for the engine's classes to derive from. Next: engine classes registered from Rust and extended from Lua |
 | 3 | Formats (the converter): textures, OGF meshes, animations, levels, details, AI graphs, spawns, particles, weather, sounds, materials, light animations, videos; then the converter program | |
 | 4 | Game rules: items, characters, the actor, weapons, combat, anomalies, trade, tasks, dialogs, post-process, detectors, grenades, upgrades, the A-Life simulation | |
 | 5 | The UI: X-Ray's window tree, its XML, the HUD, the menus, the actor menu, the PDA, the talk and the sequences | |
@@ -81,7 +81,9 @@ cargo test                                   # the unit tests
 
 The script crate needs LuaJIT's static library: set `NOOLITH_LUAJIT_LIB_DIR` to the folder that
 holds it (`libluajit.a`, or `luajit.lib` / `lua51.lib`) before `cargo test`. Without it the crate
-builds empty and the rest still tests. `noolith-lua-check <scripts folder>...` compiles a game's
-scripts through the Rust engine.
+builds empty and the rest still tests. `noolith-lua-check [--run] <scripts folder>...` compiles
+a game's scripts through the Rust engine and, with `--run`, says how many get through their top
+level with what the engine has so far. `./parity-lua.sh <C++ harness> <converted game folder>
+<level>` compares the two script engines on the Lua reports in `noolith-script/tests`.
 
 On Windows run `cargo test` from a command prompt; `parity.sh` needs a POSIX shell (Git Bash).

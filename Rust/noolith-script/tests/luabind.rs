@@ -1,0 +1,26 @@
+//! The Rust engine against luabind itself: each `tests/*.lua` report was run through the C++
+//! engine (real luabind) to make its `.expected` file (`Rust/parity-lua.sh` does that and
+//! compares); here the Rust engine has to produce the same report.
+
+#![cfg(has_luajit)]
+
+use noolith_script::{Lua, Value};
+
+fn report(name: &str) -> (String, String) {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/");
+    let code = std::fs::read(format!("{folder}{name}.lua")).expect("the report's Lua file");
+    let expected = std::fs::read_to_string(format!("{folder}{name}.expected")).expect("the report's expected file");
+    let mut lua = Lua::new();
+    let values = lua.run(&code, "=console").expect("the report runs");
+    let Some(Value::Str(text)) = values.into_iter().next() else { panic!("the report returns its text") };
+    (text, expected)
+}
+
+#[test]
+fn script_classes_behave_as_luabinds() {
+    let (text, expected) = report("luabind_classes");
+    for (line, (got, want)) in text.lines().zip(expected.lines()).enumerate() {
+        assert_eq!(got, want, "line {} of the report", line + 1);
+    }
+    assert_eq!(text.lines().count(), expected.lines().count());
+}

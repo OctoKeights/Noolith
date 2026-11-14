@@ -1,0 +1,30 @@
+basic: boar has 4 legs | boar | 4 | nil | userdata | userdata
+class is global: true | true
+super inside a constructor: function
+super after calling it: nil
+derived: rex has 4 legs | woof | dog | ghost has 4 legs | psi woof | dog | true
+super after construction: nil
+member added to the base afterwards: function | nil | function | nil
+derived class without __init: attempt to call a nil value
+statics: 3 | function | no static 'count' in class 'pc_dog' | function
+missing static: no static 'nothing_here' in class 'pc_animal'
+objects apart: 6 | 4 | changed | b2 has 4 legs | true
+class member seen by objects: s1 | s1 | s1
+class member changed: s2 | own
+operators: (4,7) | (2,3) | (3,6) | (-1,-2) | 2 | 10 | true | false | true | true | true | false
+concat: (1,2)&(3,5) | (1,2)&text
+no such operator: No such operator defined | No such operator defined | No such operator defined | No such operator defined | No such operator defined
+same object equals itself: true | true
+property: 2 | 10 | 5 | fixed | property 'readonly' is read only
+property made wrongly: make_property() called with wrong number of arguments. | make_property() called with wrong number of arguments.
+bad class name: invalid construct, expected class name | invalid construct, expected class name | invalid construct, expected class name | invalid construct, expected class name
+bad base: expected class to derive from or a newline | expected class to derive from or a newline | expected class to derive from or a newline
+namespace: userdata | nil
+this that isn't a table: userdata
+no constructor: attempt to call a nil value
+finalize: 2 | 1 | 2
+class defined twice: true | 1 | 2
+failing constructor: constructor failed
+method through the class: boar has 4 legs | attempt to concatenate field 'legs' (a nil value)
+objects as keys: a | b1 | nil
+constructor chain: l1,l2,l3,l4 | l1,l2
