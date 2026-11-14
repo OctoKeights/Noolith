@@ -1223,7 +1223,16 @@ void ExportUi(Engine& engine)
             .def("GetHolder", &DialogWnd::GetHolder)
             .def("SetHolder", &DialogWnd::SetHolder),
 
-        class_<DialogHolder>("CDialogHolder"),
+        class_<DialogHolder>("CDialogHolder")
+            // CDialogHolder::StartStopMenu, the older games' name for showing and hiding a dialog.
+            .def("start_stop_menu", +[](DialogHolder* self, DialogWnd* dialog, bool hideIndicators) {
+                if (!dialog)
+                    return;
+                if (dialog->IsShown())
+                    self->StopDialog(dialog);
+                else
+                    self->StartDialog(dialog, hideIndicators);
+            }),
 
         // The HUD's messages (SDrawStaticStruct) and the game's UI as get_hud() gives it (CUIGameCustom).
         class_<CustomStatic>("SDrawStaticStruct")
@@ -1391,6 +1400,24 @@ void ExportUi(Engine& engine)
         def("is_enough_address_space_available", +[]() { return true; })
     ];
 
+    // level.start_stop_menu(dialog, hide the indicators): the older games' way to put a script
+    // dialog over the game or take it off (CUIGame's StartStopMenu): a door's code pad, a sleep box.
+    module(L, "level")
+    [
+        def("start_stop_menu", +[](lua_State* state, DialogWnd* dialog, bool hideIndicators) {
+            Engine* e = Engine::Get(state);
+            if (!e || !dialog)
+                return;
+            DialogHolder* current = CurrentDialogHolder();
+            if (e->IsGameUiActive() && !e->IsMainMenuActive())
+                SetCurrentDialogHolder(&e->GameUi());
+            if (dialog->IsShown())
+                dialog->HideDialog();
+            else
+                dialog->ShowDialog(hideIndicators);
+            SetCurrentDialogHolder(current);
+        })
+    ];
     module(L, "main_menu")
     [
         def("get_main_menu", &GetMainMenu)

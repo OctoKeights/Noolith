@@ -535,6 +535,9 @@ int main(int argc, char** argv)
                   << " keys pressed for items that waited\n";
     }
 
+    // (--lua runs as during play: the game's UI is the one dialogs go to.)
+    if (!lua.empty())
+        engine.SetGameUiActive(true);
     for (const std::string& code : lua)
     {
         std::vector<std::string> results;
