@@ -12,8 +12,10 @@
 #   json      every .json file through the JSON reader
 #   console   every user.ltx as the console's commands
 #   save      every saved game (*.scop, *.sav) read and written again
+#   lanims    lanims.xr: the light animations
+#   gamemtl   gamemtl.xr: the game materials and their pairs
+#   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   scheduler the object scheduler over a made-up level, 50 times (needs no files)
-#   archives  every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 set -u
@@ -30,6 +32,9 @@ rust="$here/target/release/noolith-parity"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bad=0
+for game in "$@"; do
+    printf '%s\n' "$game"
+done > "$tmp/games"
 
 # compare <dump> <label>: runs both programs' <dump> over every file listed in $tmp/list.
 compare() {
@@ -49,36 +54,26 @@ compare() {
     bad=$((bad + differ))
 }
 
-total=0
-for game in "$@"; do
-    find -L "$game" -type f -iname '*.ltx' | sort > "$tmp/list"
-    compare ini "$game"
-done
-echo "ini: $total files"
-total=0
-for game in "$@"; do
-    find -L "$game" -type f \( -iname '*.ltx' -o -iname '*.xml' -o -iname '*.script' \) | sort > "$tmp/list"
-    compare text "$game"
-done
-echo "text: $total files"
-total=0
-for game in "$@"; do
-    find -L "$game" -type f -iname '*.json' | sort > "$tmp/list"
-    compare json "$game"
-done
-echo "json: $total files"
-total=0
-for game in "$@"; do
-    find -L "$game" -type f -iname 'user.ltx' | sort > "$tmp/list"
-    compare console "$game"
-done
-echo "console: $total files"
-total=0
-for game in "$@"; do
-    find -L "$game" -type f \( -iname '*.scop' -o -iname '*.sav' \) | sort > "$tmp/list"
-    compare save "$game"
-done
-echo "save: $total files"
+# run <dump> <find tests...>: both programs' <dump> over every matching file of every game folder.
+run() {
+    dump=$1
+    shift
+    total=0
+    while IFS= read -r game; do
+        find -L "$game" -type f \( "$@" \) | sort > "$tmp/list"
+        compare "$dump" "$game"
+    done < "$tmp/games"
+    echo "$dump: $total files"
+}
+
+run ini -iname '*.ltx'
+run text -iname '*.ltx' -o -iname '*.xml' -o -iname '*.script'
+run json -iname '*.json'
+run console -iname 'user.ltx'
+run save -iname '*.scop' -o -iname '*.sav'
+run lanims -iname 'lanims.xr'
+run gamemtl -iname 'gamemtl.xr'
+run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db'
 differ=0
 seed=1
 while [ "$seed" -le 50 ]; do
@@ -89,12 +84,6 @@ while [ "$seed" -le 50 ]; do
 done
 echo "scheduler: 50 runs, $differ differ"
 bad=$((bad + differ))
-total=0
-for game in "$@"; do
-    find -L "$game" -type f \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db' | sort > "$tmp/list"
-    compare archive "$game"
-done
-echo "archives: $total archives"
 installs=0
 for game in "$@"; do
     "$cpp" vfs "$game" > "$tmp/cpp" 2>/dev/null

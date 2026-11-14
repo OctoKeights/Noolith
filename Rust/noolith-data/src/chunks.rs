@@ -183,6 +183,24 @@ impl<'a> ByteReader<'a> {
         None
     }
 
+    /// Every chunk in this reader in file order, whatever its id (X-Ray's open_chunk_iterator
+    /// for lists whose items are numbered 0, 1, 2, ...). Stops at a chunk that says it is longer
+    /// than the data.
+    pub fn sub_chunks(&self) -> Vec<ByteReader<'a>> {
+        let mut found = Vec::new();
+        let mut p = 0usize;
+        while p + 8 <= self.data.len() {
+            let size = u32::read_le(&self.data[p + 4..p + 8]) as usize;
+            p += 8;
+            if size > self.data.len() - p {
+                break;
+            }
+            found.push(ByteReader::new(&self.data[p..p + size]));
+            p += size;
+        }
+        found
+    }
+
     pub fn require_chunk(&self, id: u32, what: &str) -> Result<ByteReader<'a>, String> {
         self.chunk(id).ok_or_else(|| format!("missing chunk: {what}"))
     }
@@ -225,6 +243,8 @@ mod tests {
         let mut sub = ByteReader::new(&data);
         assert!(sub.sub(4).unwrap().u32().unwrap() == 0x8000_0007 && sub.position() == 4);
         assert!(sub.seek(data.len() + 1).is_err() && sub.skip(usize::MAX).is_err() && sub.seek(data.len()).is_ok());
+        assert_eq!(reader.sub_chunks().iter().map(|chunk| chunk.size()).collect::<Vec<_>>(), [3, 17]);
+        assert_eq!(ByteReader::new(&data[..data.len() - 1]).sub_chunks().len(), 1);
         // A chunk that says it is longer than the data ends the search.
         assert!(ByteReader::new(&data[..10]).chunk(7).is_none());
     }

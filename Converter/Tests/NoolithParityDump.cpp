@@ -16,6 +16,8 @@
 //                                         made-up level (objects registering, leaving, removing
 //                                         each other, updates taking time)
 //   NoolithParityDump save <file>         a saved game read and written again
+//   NoolithParityDump lanims <lanims.xr>  the light animations: their keys, and colours at times
+//   NoolithParityDump gamemtl <gamemtl.xr> the game materials, their pairs and the pair table
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
@@ -24,8 +26,10 @@
 #include "NoolithData/Compression.h"
 #include "NoolithData/Console.h"
 #include "NoolithData/GameInstall.h"
+#include "NoolithData/GameMaterials.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Json.h"
+#include "NoolithData/LightAnimations.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Scheduler.h"
@@ -301,6 +305,105 @@ std::string DumpSave(const std::string& path)
     return save.ToJson();
 }
 
+// A file's bytes (empty if it can't be read).
+noolith::Bytes ReadBytes(const std::string& path)
+{
+    const std::string text = noolith::ReadTextFile(noolith::PathFromUtf8(path));
+    return noolith::Bytes(text.begin(), text.end());
+}
+
+// A float as its bits, so the two programs agree to the last one.
+std::string Bits(float value)
+{
+    std::uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    char text[16];
+    std::snprintf(text, sizeof(text), "%08x", bits);
+    return text;
+}
+
+std::string DumpLanims(const std::string& path)
+{
+    noolith::LightAnimationLibrary library;
+    if (!library.Load(ReadBytes(path)))
+        return "not light animations\n";
+    std::string out = "items " + std::to_string(library.Items().size()) + "\n";
+    char line[64];
+    for (const noolith::LightAnimation& item : library.Items())
+    {
+        Escape(item.name, out);
+        out += " " + Bits(item.fps) + " " + std::to_string(item.frameCount) + " " + std::to_string(item.keys.size()) + "\n";
+        for (const auto& [frame, color] : item.keys)
+        {
+            std::snprintf(line, sizeof(line), " %d %08x\n", frame, color);
+            out += line;
+        }
+        out += " at";
+        for (int step = -2; step < 40; ++step)
+        {
+            std::snprintf(line, sizeof(line), " %08x", item.Calculate(static_cast<float>(step) * 0.37f));
+            out += line;
+        }
+        float rgba[4];
+        item.Color(1.5f, rgba);
+        out += "\n color " + Bits(rgba[0]) + " " + Bits(rgba[1]) + " " + Bits(rgba[2]) + " " + Bits(rgba[3]) + "\n";
+    }
+    return out;
+}
+
+std::string DumpGameMaterials(const std::string& path)
+{
+    noolith::GameMaterialLibrary library;
+    std::string out;
+    try
+    {
+        library.Load(ReadBytes(path));
+    }
+    catch (const std::exception& e)
+    {
+        out += std::string("error ") + e.what() + "\n";
+    }
+    out += "materials " + std::to_string(library.Materials().size()) + "\n";
+    for (const noolith::GameMaterial& m : library.Materials())
+    {
+        out += std::to_string(m.id) + " ";
+        Escape(m.name, out);
+        char flags[16];
+        std::snprintf(flags, sizeof(flags), " %08x", m.flags);
+        out += flags;
+        for (const float f : {m.friction, m.damping, m.flotation, m.soundOcclusion, m.shootFactor, m.bounceDamageFactor, m.visTransparency, m.injuriousSpeed, m.densityFactor})
+            out += " " + Bits(f);
+        out += " " + std::to_string(library.IndexOf(m.name)) + " " + std::to_string(library.IndexOfId(m.id)) + "\n";
+    }
+    out += "pairs " + std::to_string(library.Pairs().size()) + "\n";
+    for (const noolith::GameMaterialPair& p : library.Pairs())
+    {
+        out += std::to_string(p.mtl0) + " " + std::to_string(p.mtl1) + "\n";
+        for (const auto* list : {&p.stepSounds, &p.breakingSounds, &p.collideSounds, &p.collideParticles, &p.collideMarks})
+        {
+            out += " " + std::to_string(list->size()) + ":";
+            for (const std::string& item : *list)
+            {
+                out += " ";
+                Escape(item, out);
+            }
+            out += "\n";
+        }
+    }
+    const int count = static_cast<int>(library.Materials().size());
+    for (int a = 0; a < count; ++a)
+    {
+        out += "table";
+        for (int b = 0; b < count; ++b)
+        {
+            const noolith::GameMaterialPair* pair = library.Pair(a, b);
+            out += " " + (pair ? std::to_string(pair - library.Pairs().data()) : std::string("-"));
+        }
+        out += "\n";
+    }
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -381,11 +484,15 @@ int main(int argc, char** argv)
         out = DumpScheduler(argv[2]);
     else if (what == "save" && argc > 2)
         out = DumpSave(argv[2]);
+    else if (what == "lanims" && argc > 2)
+        out = DumpLanims(argv[2]);
+    else if (what == "gamemtl" && argc > 2)
+        out = DumpGameMaterials(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else
     {
-        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx> | archive <file.db> | text <file> | json <file.json> | console <file> | scheduler <seed> | save <file> | vfs <install folder>\n");
+        std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");
         return 2;
     }
     std::fwrite(out.data(), 1, out.size(), stdout);

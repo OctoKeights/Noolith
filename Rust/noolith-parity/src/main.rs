@@ -16,6 +16,8 @@
 //!                                      made-up level (objects registering, leaving, removing
 //!                                      each other, updates taking time)
 //!   noolith-parity save <file>         a saved game read and written again
+//!   noolith-parity lanims <lanims.xr>  the light animations: their keys, and colours at times
+//!   noolith-parity gamemtl <gamemtl.xr> the game materials, their pairs and the pair table
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
@@ -23,6 +25,8 @@
 use noolith_data::archive::Archive;
 use noolith_data::compression::crc32;
 use noolith_data::console::Console;
+use noolith_data::game_materials::GameMaterialLibrary;
+use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
 use noolith_data::ltx::Ltx;
 use noolith_data::paths::{lexically_relative, path_to_utf8};
@@ -246,6 +250,76 @@ fn dump_save(path: &str) -> Vec<u8> {
     save.to_json().into_bytes()
 }
 
+/// A float as its bits, so the two programs agree to the last one.
+fn bits(value: f32) -> String {
+    format!("{:08x}", value.to_bits())
+}
+
+fn dump_lanims(path: &str) -> Vec<u8> {
+    let mut library = LightAnimationLibrary::default();
+    if !library.load(&std::fs::read(path).unwrap_or_default()) {
+        return b"not light animations\n".to_vec();
+    }
+    let mut out = format!("items {}\n", library.items().len()).into_bytes();
+    for item in library.items() {
+        escape(&item.name, &mut out);
+        out.extend_from_slice(format!(" {} {} {}\n", bits(item.fps), item.frame_count, item.keys.len()).as_bytes());
+        for (frame, color) in &item.keys {
+            out.extend_from_slice(format!(" {frame} {color:08x}\n").as_bytes());
+        }
+        out.extend_from_slice(b" at");
+        for step in -2..40 {
+            out.extend_from_slice(format!(" {:08x}", item.calculate(step as f32 * 0.37)).as_bytes());
+        }
+        let rgba = item.color(1.5);
+        out.extend_from_slice(format!("\n color {} {} {} {}\n", bits(rgba[0]), bits(rgba[1]), bits(rgba[2]), bits(rgba[3])).as_bytes());
+    }
+    out
+}
+
+fn dump_game_materials(path: &str) -> Vec<u8> {
+    let mut library = GameMaterialLibrary::default();
+    let mut out = Vec::new();
+    if let Err(error) = library.load(&std::fs::read(path).unwrap_or_default()) {
+        out.extend_from_slice(format!("error {error}\n").as_bytes());
+    }
+    let index = |found: Option<usize>| found.map(|i| i.to_string()).unwrap_or_else(|| "-1".to_string());
+    out.extend_from_slice(format!("materials {}\n", library.materials().len()).as_bytes());
+    for m in library.materials() {
+        out.extend_from_slice(format!("{} ", m.id).as_bytes());
+        escape(&m.name, &mut out);
+        out.extend_from_slice(format!(" {:08x}", m.flags).as_bytes());
+        for f in [m.friction, m.damping, m.flotation, m.sound_occlusion, m.shoot_factor, m.bounce_damage_factor, m.vis_transparency, m.injurious_speed, m.density_factor] {
+            out.extend_from_slice(format!(" {}", bits(f)).as_bytes());
+        }
+        out.extend_from_slice(format!(" {} {}\n", index(library.index_of(&m.name)), index(library.index_of_id(m.id))).as_bytes());
+    }
+    out.extend_from_slice(format!("pairs {}\n", library.pairs().len()).as_bytes());
+    for p in library.pairs() {
+        out.extend_from_slice(format!("{} {}\n", p.mtl0, p.mtl1).as_bytes());
+        for list in [&p.step_sounds, &p.breaking_sounds, &p.collide_sounds, &p.collide_particles, &p.collide_marks] {
+            out.extend_from_slice(format!(" {}:", list.len()).as_bytes());
+            for item in list {
+                out.push(b' ');
+                escape(item, &mut out);
+            }
+            out.push(b'\n');
+        }
+    }
+    let count = library.materials().len();
+    for a in 0..count {
+        out.extend_from_slice(b"table");
+        for b in 0..count {
+            match library.pair(a, b) {
+                Some(pair) => out.extend_from_slice(format!(" {}", library.pairs().iter().position(|other| std::ptr::eq(other, pair)).unwrap_or(0)).as_bytes()),
+                None => out.extend_from_slice(b" -"),
+            }
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
 fn dump_vfs(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
     let relative = |path: &Path| path_to_utf8(&lexically_relative(path, &install.root));
@@ -312,9 +386,11 @@ fn main() {
         (Some("console"), Some(path)) => dump_console(path),
         (Some("scheduler"), Some(seed)) => dump_scheduler(seed),
         (Some("save"), Some(path)) => dump_save(path),
+        (Some("lanims"), Some(path)) => dump_lanims(path),
+        (Some("gamemtl"), Some(path)) => dump_game_materials(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
         _ => {
-            eprintln!("usage: noolith-parity ini <file.ltx> | archive <file.db> | text <file> | json <file.json> | console <file> | scheduler <seed> | save <file> | vfs <install folder>");
+            eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);
         }
     };
