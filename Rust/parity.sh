@@ -19,6 +19,7 @@
 #   allspawn  every other .spawn: the spawn graph's packets and the patrol paths
 #   ogf       every model (.ogf): what it is, its mesh as .nmesh, its bones' physics
 #   motions   every .omf and .ogf: its motions and their .nanim
+#   details   a level's level.details: its objects, every slot and the grass put in it
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   scheduler the object scheduler over a made-up level, 50 times (needs no files)
 #   mesh      made-up meshes through tangents, appending, merging and the .nmesh and .glb
@@ -86,6 +87,7 @@ run levelspawn -iname 'level*.spawn'
 run psstatic -iname 'level.ps_static'
 run ogf -iname '*.ogf'
 run motions -iname '*.omf' -o -iname '*.ogf'
+run details -iname 'level.details'
 run allspawn -iname '*.spawn' ! -iname 'level*.spawn'
 run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db'
 # seeded <dump> <runs>: both programs' <dump> for the seeds 1..runs (dumps that need no files).

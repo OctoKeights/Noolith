@@ -11,6 +11,7 @@ pub mod archive;
 pub mod chunks;
 pub mod compression;
 pub mod console;
+pub mod details;
 pub mod file_io;
 pub mod game;
 pub mod game_install;

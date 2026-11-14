@@ -31,10 +31,13 @@
 //!   noolith-parity ogf <file.ogf>      a model: what it is, its mesh as .nmesh, its bones'
 //!                                      physics
 //!   noolith-parity motions <file>      the motions of an .omf or .ogf, and their .nanim
+//!   noolith-parity details <level.details>  the detail objects, every slot and the grass the
+//!                                      game would put in it
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
 
+use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
 use noolith_data::animation::{read_motions, write_nanim};
 use noolith_data::archive::Archive;
@@ -663,6 +666,69 @@ fn dump_motions(path: &str) -> Vec<u8> {
     out
 }
 
+fn dump_details(path: &str) -> Vec<u8> {
+    let mut details = DetailData::default();
+    if let Err(error) = details.load(&std::fs::read(path).unwrap_or_default()) {
+        return format!("error {error}\n").into_bytes();
+    }
+    let mut out = format!("objects {}\n", details.objects().len()).into_bytes();
+    for (i, o) in details.objects().iter().enumerate() {
+        escape(&o.shader, &mut out);
+        out.push(b' ');
+        escape(&o.texture, &mut out);
+        let nmesh = details.object_nmesh(i, &format!("levels/x/{}", o.texture));
+        out.extend_from_slice(format!(" {} {} {} {} {} nmesh {}\n", o.flags, bits(o.min_scale), bits(o.max_scale), o.vertices.len(), o.indices.len(), crc_of(&nmesh)).as_bytes());
+    }
+    let dither: Vec<u8> = details.dither_matrix().iter().flatten().flat_map(|level| level.to_le_bytes()).collect();
+    out.extend_from_slice(format!("dither {} past {}\n", crc_of(&dither), crc_of(&details.object_nmesh(999, "x"))).as_bytes());
+    let Some((min_x, min_y, max_x, max_y)) = details.slot_range() else {
+        out.extend_from_slice(b"no slots\n");
+        return out;
+    };
+    out.extend_from_slice(format!("slots {min_x} {min_y} {max_x} {max_y}\n").as_bytes());
+    // The ground: halfway up the slot with a ripple, and none on some squares.
+    let mut ground = |x: f32, y: f32, top: f32, bottom: f32| {
+        if ((x / 100.0).floor() as i32 + (y / 100.0).floor() as i32) % 7 == 0 {
+            return None;
+        }
+        Some((top + bottom) * 0.5 + ((x * 0.37 + y * 0.11).abs() % 50.0) - 10.0)
+    };
+    for sy in min_y - 1..=max_y + 1 {
+        for sx in min_x - 1..=max_x + 1 {
+            let (bottom, top) = details.slot_height(sx, sy);
+            out.extend_from_slice(format!("{sx},{sy}{} {} {}", if details.slot_empty(sx, sy) { " empty" } else { "" }, bits(bottom), bits(top)).as_bytes());
+            if let Some(data) = details.get_slot(sx, sy) {
+                let mut raw = Vec::new();
+                raw.extend_from_slice(&data.xr_x.to_le_bytes());
+                raw.extend_from_slice(&data.xr_z.to_le_bytes());
+                raw.extend_from_slice(&data.y_base.to_le_bytes());
+                raw.extend_from_slice(&data.y_height.to_le_bytes());
+                raw.extend_from_slice(&data.id);
+                for value in data.alpha.iter().flatten() {
+                    raw.extend_from_slice(&value.to_le_bytes());
+                }
+                raw.extend_from_slice(&data.sun.to_le_bytes());
+                raw.extend_from_slice(&data.hemi.to_le_bytes());
+                out.extend_from_slice(format!(" slot {}", crc_of(&raw)).as_bytes());
+            }
+            for density in [0.3f32, 0.55] {
+                let mut instances = Vec::new();
+                details.generate_slot(sx, sy, density, 1.25, &mut ground, &mut instances);
+                let mut raw = Vec::new();
+                for inst in &instances {
+                    raw.push(inst.object);
+                    for f in [inst.position[0], inst.position[1], inst.position[2], inst.yaw, inst.scale, inst.sun, inst.hemi] {
+                        raw.extend_from_slice(&f.to_le_bytes());
+                    }
+                }
+                out.extend_from_slice(format!(" grass {} {}", instances.len(), crc_of(&raw)).as_bytes());
+            }
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
 fn dump_vfs(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
     let relative = |path: &Path| path_to_utf8(&lexically_relative(path, &install.root));
@@ -744,6 +810,7 @@ fn main() {
         (Some("shaders"), Some(path)) => dump_shaders(path),
         (Some("ogf"), Some(path)) => dump_ogf(path),
         (Some("motions"), Some(path)) => dump_motions(path),
+        (Some("details"), Some(path)) => dump_details(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");

@@ -31,6 +31,8 @@
 //   NoolithParityDump ogf <file.ogf>      a model: what it is, its mesh as .nmesh, its bones'
 //                                         physics
 //   NoolithParityDump motions <file>      the motions of an .omf or .ogf, and their .nanim
+//   NoolithParityDump details <level.details>  the detail objects, every slot and the grass
+//                                         the game would put in it
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
@@ -39,6 +41,7 @@
 #include "NoolithData/Archive.h"
 #include "NoolithData/Compression.h"
 #include "NoolithData/Console.h"
+#include "NoolithData/Details.h"
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/GameMaterials.h"
@@ -819,6 +822,85 @@ std::string DumpMotions(const std::string& path)
     return out;
 }
 
+std::string DumpDetails(const std::string& path)
+{
+    using namespace noolith;
+    DetailData details;
+    std::string out;
+    try
+    {
+        details.Load(ReadBytes(path));
+    }
+    catch (const std::exception& e)
+    {
+        return std::string("error ") + e.what() + "\n";
+    }
+    out += "objects " + std::to_string(details.Objects().size()) + "\n";
+    for (std::size_t i = 0; i < details.Objects().size(); ++i)
+    {
+        const DetailObject& o = details.Objects()[i];
+        Escape(o.shader, out);
+        out += " ";
+        Escape(o.texture, out);
+        out += " " + std::to_string(o.flags) + " " + Bits(o.minScale) + " " + Bits(o.maxScale) + " " + std::to_string(o.vertices.size()) + " " +
+               std::to_string(o.indices.size()) + " nmesh " + CrcOf(details.ObjectNmesh(i, "levels/x/" + o.texture)) + "\n";
+    }
+    Bytes dither(16 * 16 * 4);
+    std::memcpy(dither.data(), details.DitherMatrix(), dither.size());
+    out += "dither " + CrcOf(dither) + " past " + CrcOf(details.ObjectNmesh(999, "x")) + "\n";
+    int minX = 0, minY = 0, maxX = 0, maxY = 0;
+    if (!details.SlotRange(minX, minY, maxX, maxY))
+        return out + "no slots\n";
+    out += "slots " + std::to_string(minX) + " " + std::to_string(minY) + " " + std::to_string(maxX) + " " + std::to_string(maxY) + "\n";
+    // The ground: halfway up the slot with a ripple, and none on some squares.
+    const DetailData::GroundFn ground = [](float x, float y, float top, float bottom, float& groundZ) {
+        if ((static_cast<int>(std::floor(x / 100.0f)) + static_cast<int>(std::floor(y / 100.0f))) % 7 == 0)
+            return false;
+        groundZ = (top + bottom) * 0.5f + std::fmod(std::fabs(x * 0.37f + y * 0.11f), 50.0f) - 10.0f;
+        return true;
+    };
+    for (int sy = minY - 1; sy <= maxY + 1; ++sy)
+        for (int sx = minX - 1; sx <= maxX + 1; ++sx)
+        {
+            float bottom = 0, top = 0;
+            details.SlotHeight(sx, sy, bottom, top);
+            out += std::to_string(sx) + "," + std::to_string(sy) + (details.SlotEmpty(sx, sy) ? " empty " : " ") + Bits(bottom) + " " + Bits(top);
+            DetailData::SlotData data;
+            if (details.GetSlot(sx, sy, data))
+            {
+                Bytes raw;
+                auto add = [&raw](const void* p, std::size_t n) { raw.insert(raw.end(), static_cast<const std::uint8_t*>(p), static_cast<const std::uint8_t*>(p) + n); };
+                add(&data.xrX, 4);
+                add(&data.xrZ, 4);
+                add(&data.yBase, 4);
+                add(&data.yHeight, 4);
+                add(data.id, 4);
+                add(data.alpha, 64);
+                add(&data.sun, 4);
+                add(&data.hemi, 4);
+                out += " slot " + CrcOf(raw);
+            }
+            for (const float density : {0.3f, 0.55f})
+            {
+                std::vector<DetailInstance> instances;
+                details.GenerateSlot(sx, sy, density, 1.25f, ground, instances);
+                Bytes raw;
+                for (const DetailInstance& inst : instances)
+                {
+                    raw.push_back(inst.object);
+                    for (const float f : {inst.position[0], inst.position[1], inst.position[2], inst.yaw, inst.scale, inst.sun, inst.hemi})
+                    {
+                        const std::uint8_t* b = reinterpret_cast<const std::uint8_t*>(&f);
+                        raw.insert(raw.end(), b, b + 4);
+                    }
+                }
+                out += " grass " + std::to_string(instances.size()) + " " + CrcOf(raw);
+            }
+            out += "\n";
+        }
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -923,6 +1005,8 @@ int main(int argc, char** argv)
         out = DumpOgf(argv[2]);
     else if (what == "motions" && argc > 2)
         out = DumpMotions(argv[2]);
+    else if (what == "details" && argc > 2)
+        out = DumpDetails(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else
