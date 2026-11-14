@@ -18,6 +18,10 @@
 //   NoolithParityDump save <file>         a saved game read and written again
 //   NoolithParityDump lanims <lanims.xr>  the light animations: their keys, and colours at times
 //   NoolithParityDump gamemtl <gamemtl.xr> the game materials, their pairs and the pair table
+//   NoolithParityDump senv <senvironment.xr>  the sound environments and their reverb settings
+//   NoolithParityDump sndenv <level.snd_env> <senvironment.xr>  a level's sound environment
+//                                         geometry: the preset under 4000 points
+//   NoolithParityDump oggs <install>      the X-Ray parameters of every .ogg of an install
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
@@ -33,6 +37,8 @@
 #include "NoolithData/Paths.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Scheduler.h"
+#include "NoolithData/Sound.h"
+#include "NoolithData/SoundEnvironment.h"
 #include "NoolithData/Text.h"
 #include "NoolithData/VirtualFileSystem.h"
 
@@ -404,6 +410,92 @@ std::string DumpGameMaterials(const std::string& path)
     return out;
 }
 
+std::string DumpSoundEnvironments(const std::string& path)
+{
+    noolith::SoundEnvironmentLibrary library;
+    std::string out;
+    try
+    {
+        library.Load(ReadBytes(path));
+    }
+    catch (const std::exception& e)
+    {
+        out += std::string("error ") + e.what() + "\n";
+    }
+    out += "environments " + std::to_string(library.Environments().size()) + "\n";
+    for (const noolith::SoundEnvironment& e : library.Environments())
+    {
+        Escape(e.name, out);
+        out += " " + std::to_string(library.IndexOf(e.name));
+        for (const float f : {e.room, e.roomHF, e.roomRolloffFactor, e.decayTime, e.decayHFRatio, e.reflections, e.reflectionsDelay, e.reverb,
+                 e.reverbDelay, e.environmentSize, e.environmentDiffusion, e.airAbsorptionHF})
+            out += " " + Bits(f);
+        const noolith::ReverbSettings r = noolith::ToReverb(e);
+        out += std::string("\n reverb ") + (r.silent ? "1" : "0");
+        for (const float f : {r.density, r.diffusion, r.gain, r.gainHF, r.decayTime, r.decayHFRatio, r.reflectionsGain, r.reflectionsDelay, r.lateGain,
+                 r.lateDelay, r.airAbsorptionGainHF, r.roomRolloffFactor})
+            out += " " + Bits(f);
+        out += "\n";
+    }
+    return out;
+}
+
+std::string DumpSoundEnvironmentGeometry(const std::string& path, const std::string& libraryPath)
+{
+    noolith::SoundEnvironmentLibrary library;
+    noolith::SoundEnvironmentGeometry geometry;
+    std::string out;
+    try
+    {
+        library.Load(ReadBytes(libraryPath));
+        geometry.Load(ReadBytes(path), library);
+    }
+    catch (const std::exception& e)
+    {
+        out += std::string("error ") + e.what() + "\n";
+    }
+    out += "triangles " + std::to_string(geometry.TriangleCount()) + (geometry.Empty() ? " empty\n" : "\n");
+    // Points over a box of -50..250 m around the origin, from a fixed sequence.
+    std::uint32_t state = 12345;
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(state >> 8) / 16777216.0f;
+    };
+    for (int i = 0; i < 4000; ++i)
+    {
+        const float p[3] = {next() * 30000.0f - 5000.0f, next() * 30000.0f - 5000.0f, next() * 6000.0f - 1000.0f};
+        out += std::to_string(geometry.Query(p)) + ((i % 40 == 39) ? "\n" : " ");
+    }
+    return out;
+}
+
+std::string DumpOggParams(const std::string& folder)
+{
+    using namespace noolith;
+    const auto install = IdentifyInstall(PathFromUtf8(folder));
+    if (!install)
+        return "not an install\n";
+    std::string out;
+    try
+    {
+        const VirtualFileSystem vfs(*install);
+        for (const auto& [path, file] : vfs.Files())
+        {
+            if (path.size() < 4 || path.compare(path.size() - 4, 4, ".ogg") != 0)
+                continue;
+            const SoundParams params = ReadOggParams(vfs.Read(file));
+            Escape(path, out);
+            out += std::string(" ") + (params.fromFile ? "1 " : "0 ") + Bits(params.minDist) + " " + Bits(params.maxDist) + " " + Bits(params.baseVolume) +
+                   " " + std::to_string(params.gameType) + " " + Bits(params.maxAIDist) + "\n";
+        }
+    }
+    catch (const std::exception&)
+    {
+        out += "no game data\n";
+    }
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -488,6 +580,12 @@ int main(int argc, char** argv)
         out = DumpLanims(argv[2]);
     else if (what == "gamemtl" && argc > 2)
         out = DumpGameMaterials(argv[2]);
+    else if (what == "senv" && argc > 2)
+        out = DumpSoundEnvironments(argv[2]);
+    else if (what == "sndenv" && argc > 3)
+        out = DumpSoundEnvironmentGeometry(argv[2], argv[3]);
+    else if (what == "oggs" && argc > 2)
+        out = DumpOggParams(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else

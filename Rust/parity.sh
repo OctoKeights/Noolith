@@ -14,10 +14,12 @@
 #   save      every saved game (*.scop, *.sav) read and written again
 #   lanims    lanims.xr: the light animations
 #   gamemtl   gamemtl.xr: the game materials and their pairs
+#   senv      senvironment.xr: the sound environments and their reverb settings
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   scheduler the object scheduler over a made-up level, 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
+#   oggs      the X-Ray parameters of every .ogg of an install
 set -u
 if [ $# -lt 2 ]; then
     echo "usage: $0 <C++ build folder> <game folder>..." >&2
@@ -73,6 +75,7 @@ run console -iname 'user.ltx'
 run save -iname '*.scop' -o -iname '*.sav'
 run lanims -iname 'lanims.xr'
 run gamemtl -iname 'gamemtl.xr'
+run senv -iname 'senvironment.xr'
 run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db'
 differ=0
 seed=1
@@ -84,18 +87,24 @@ while [ "$seed" -le 50 ]; do
 done
 echo "scheduler: 50 runs, $differ differ"
 bad=$((bad + differ))
-installs=0
-for game in "$@"; do
-    "$cpp" vfs "$game" > "$tmp/cpp" 2>/dev/null
-    "$rust" vfs "$game" > "$tmp/rust" 2>/dev/null
-    [ "$(head -1 "$tmp/cpp")" = "not an install" ] && [ "$(head -1 "$tmp/rust")" = "not an install" ] && continue
-    installs=$((installs + 1))
-    if cmp -s "$tmp/cpp" "$tmp/rust"; then
-        echo "vfs  $game: $(sed -n 1p "$tmp/rust"), $(grep -c "" "$tmp/rust") lines, the same"
-    else
-        echo "vfs  $game: differs"
-        bad=$((bad + 1))
-    fi
-done
-echo "vfs: $installs installs"
+# whole <dump>: both programs' <dump> over each game folder that is an install.
+whole() {
+    installs=0
+    while IFS= read -r game; do
+        "$cpp" "$1" "$game" > "$tmp/cpp" 2>/dev/null
+        "$rust" "$1" "$game" > "$tmp/rust" 2>/dev/null
+        [ "$(head -1 "$tmp/cpp")" = "not an install" ] && [ "$(head -1 "$tmp/rust")" = "not an install" ] && continue
+        installs=$((installs + 1))
+        if cmp -s "$tmp/cpp" "$tmp/rust"; then
+            echo "$1  $game: $(grep -c "" "$tmp/rust") lines, the same"
+        else
+            echo "$1  $game: differs"
+            bad=$((bad + 1))
+        fi
+    done < "$tmp/games"
+    echo "$1: $installs installs"
+}
+
+whole vfs
+whole oggs
 [ "$bad" -eq 0 ]

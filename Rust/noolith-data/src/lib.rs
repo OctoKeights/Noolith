@@ -17,10 +17,13 @@ pub mod ini;
 pub mod json;
 pub mod light_animations;
 pub mod ltx;
+pub mod mesh;
 pub mod parallel;
 pub mod paths;
 pub mod saved_game;
 pub mod scheduler;
+pub mod sound;
+pub mod sound_environment;
 pub mod text;
 pub mod vfs;
 

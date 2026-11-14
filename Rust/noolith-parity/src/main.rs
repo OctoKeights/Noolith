@@ -18,6 +18,10 @@
 //!   noolith-parity save <file>         a saved game read and written again
 //!   noolith-parity lanims <lanims.xr>  the light animations: their keys, and colours at times
 //!   noolith-parity gamemtl <gamemtl.xr> the game materials, their pairs and the pair table
+//!   noolith-parity senv <senvironment.xr>  the sound environments and their reverb settings
+//!   noolith-parity sndenv <level.snd_env> <senvironment.xr>  a level's sound environment
+//!                                      geometry: the preset under 4000 points
+//!   noolith-parity oggs <install>      the X-Ray parameters of every .ogg of an install
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
@@ -32,6 +36,8 @@ use noolith_data::ltx::Ltx;
 use noolith_data::paths::{lexically_relative, path_to_utf8};
 use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
+use noolith_data::sound::read_ogg_params;
+use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary};
 use noolith_data::text::{cp1251_to_utf8, format_g, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
@@ -320,6 +326,68 @@ fn dump_game_materials(path: &str) -> Vec<u8> {
     out
 }
 
+fn dump_sound_environments(path: &str) -> Vec<u8> {
+    let mut library = SoundEnvironmentLibrary::default();
+    let mut out = Vec::new();
+    if let Err(error) = library.load(&std::fs::read(path).unwrap_or_default()) {
+        out.extend_from_slice(format!("error {error}\n").as_bytes());
+    }
+    out.extend_from_slice(format!("environments {}\n", library.environments().len()).as_bytes());
+    for e in library.environments() {
+        escape(&e.name, &mut out);
+        out.extend_from_slice(format!(" {}", library.index_of(&e.name).map(|i| i as i64).unwrap_or(-1)).as_bytes());
+        for f in [e.room, e.room_hf, e.room_rolloff_factor, e.decay_time, e.decay_hf_ratio, e.reflections, e.reflections_delay, e.reverb, e.reverb_delay, e.environment_size, e.environment_diffusion, e.air_absorption_hf] {
+            out.extend_from_slice(format!(" {}", bits(f)).as_bytes());
+        }
+        let r = to_reverb(e);
+        out.extend_from_slice(format!("\n reverb {}", r.silent as u8).as_bytes());
+        for f in [r.density, r.diffusion, r.gain, r.gain_hf, r.decay_time, r.decay_hf_ratio, r.reflections_gain, r.reflections_delay, r.late_gain, r.late_delay, r.air_absorption_gain_hf, r.room_rolloff_factor] {
+            out.extend_from_slice(format!(" {}", bits(f)).as_bytes());
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
+fn dump_sound_environment_geometry(path: &str, library_path: &str) -> Vec<u8> {
+    let mut library = SoundEnvironmentLibrary::default();
+    let mut geometry = SoundEnvironmentGeometry::default();
+    let mut out = String::new();
+    let loaded = library.load(&std::fs::read(library_path).unwrap_or_default()).and_then(|_| geometry.load(&std::fs::read(path).unwrap_or_default(), &library));
+    if let Err(error) = loaded {
+        out += &format!("error {error}\n");
+    }
+    out += &format!("triangles {}{}\n", geometry.triangle_count(), if geometry.is_empty() { " empty" } else { "" });
+    // Points over a box of -50..250 m around the origin, from a fixed sequence.
+    let mut state = 12345u32;
+    let mut next = move || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as f32 / 16_777_216.0
+    };
+    for i in 0..4000 {
+        let p = [next() * 30000.0 - 5000.0, next() * 30000.0 - 5000.0, next() * 6000.0 - 1000.0];
+        out += &geometry.query(p).map(|index| index as i64).unwrap_or(-1).to_string();
+        out.push(if i % 40 == 39 { '\n' } else { ' ' });
+    }
+    out.into_bytes()
+}
+
+fn dump_ogg_params(folder: &str) -> Vec<u8> {
+    let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
+    let mut out = Vec::new();
+    let Ok(vfs) = Vfs::new(&install) else { return b"no game data\n".to_vec() };
+    for (path, file) in vfs.files() {
+        if !path.ends_with(".ogg") {
+            continue;
+        }
+        let Ok(data) = vfs.read(file) else { return b"no game data\n".to_vec() };
+        let params = read_ogg_params(&data);
+        escape(path, &mut out);
+        out.extend_from_slice(format!(" {} {} {} {} {} {}\n", params.from_file as u8, bits(params.min_dist), bits(params.max_dist), bits(params.base_volume), params.game_type, bits(params.max_ai_dist)).as_bytes());
+    }
+    out
+}
+
 fn dump_vfs(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
     let relative = |path: &Path| path_to_utf8(&lexically_relative(path, &install.root));
@@ -378,6 +446,10 @@ fn dump_vfs(folder: &str) -> Vec<u8> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let (Some("sndenv"), Some(path), Some(library)) = (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
+        let _ = std::io::stdout().write_all(&dump_sound_environment_geometry(path, library));
+        return;
+    }
     let out = match (args.get(1).map(String::as_str), args.get(2)) {
         (Some("ini"), Some(path)) => dump_ini(path),
         (Some("archive"), Some(path)) => dump_archive(path),
@@ -388,6 +460,8 @@ fn main() {
         (Some("save"), Some(path)) => dump_save(path),
         (Some("lanims"), Some(path)) => dump_lanims(path),
         (Some("gamemtl"), Some(path)) => dump_game_materials(path),
+        (Some("senv"), Some(path)) => dump_sound_environments(path),
+        (Some("oggs"), Some(path)) => dump_ogg_params(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
