@@ -9,22 +9,34 @@
 //                                         Windows-1251 and back) and the converter's minimal
 //                                         ltx reader
 //   NoolithParityDump json <file.json>    the JSON reader's tree for the file
+//   NoolithParityDump console <file>      the console after a file of commands (a user.ltx):
+//                                         the variables that changed, in order, and every
+//                                         variable as each of its readers gives it
+//   NoolithParityDump scheduler <seed>    the object scheduler's updates over 400 frames of a
+//                                         made-up level (objects registering, leaving, removing
+//                                         each other, updates taking time)
+//   NoolithParityDump save <file>         a saved game read and written again
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
 
 #include "NoolithData/Archive.h"
 #include "NoolithData/Compression.h"
+#include "NoolithData/Console.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Json.h"
 #include "NoolithData/Paths.h"
+#include "NoolithData/SavedGame.h"
+#include "NoolithData/Scheduler.h"
 #include "NoolithData/Text.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <exception>
+#include <vector>
 #include <string>
 
 namespace
@@ -191,6 +203,104 @@ std::string DumpJson(const std::string& path)
     return out;
 }
 
+std::string DumpConsole(const std::string& path)
+{
+    noolith::Console console;
+    std::string out;
+    console.onChanged = [&out](const std::string& name) { out += "changed " + name + "\n"; };
+    console.LoadText(noolith::ReadTextFile(noolith::PathFromUtf8(path)));
+    out += console.SaveText();
+    char line[256];
+    for (const auto& [name, variable] : console.Variables())
+    {
+        float fmin = 0, fmax = 0;
+        int imin = 0, imax = 0;
+        const float f = console.GetFloat(name, &fmin, &fmax);
+        const int i = console.GetInt(name, &imin, &imax);
+        std::snprintf(line, sizeof(line), " %d %g %g %g %d %d %d %d %d\n", static_cast<int>(variable.type), static_cast<double>(f),
+            static_cast<double>(fmin), static_cast<double>(fmax), i, imin, imax, console.GetBool(name) ? 1 : 0, console.GetTokenId(name));
+        out += name + line;
+    }
+    return out;
+}
+
+std::string DumpScheduler(const std::string& seedText)
+{
+    using noolith::ObjectScheduler;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    struct Object
+    {
+        std::uint32_t tMin, tMax;
+        float scale;
+    };
+    std::vector<Object> kinds;
+    for (int i = 0; i < 40; ++i)
+    {
+        Object o;
+        o.tMin = 20 + next() % 200;
+        o.tMax = 100 + next() % 2000;
+        o.scale = static_cast<float>(next() % 1000) / 400.0f;
+        kinds.push_back(o);
+    }
+    std::vector<bool> alive(40, true);
+    ObjectScheduler scheduler;
+    double fakeClock = 0.0;
+    scheduler.clock = [&fakeClock] { return fakeClock; };
+    for (std::uint32_t id = 0; id < 40; ++id)
+        scheduler.Register(id, 0);
+    std::string out;
+    char line[96];
+    std::uint32_t time = 0;
+    auto query = [&](std::uint32_t id, ObjectScheduler::Scheduled& scheduled) {
+        if (!alive[id])
+            return false;
+        const Object& o = kinds[id % 40];
+        scheduled.tMin = o.tMin;
+        scheduled.tMax = o.tMax;
+        scheduled.scale = o.scale;
+        return true;
+    };
+    auto update = [&](std::uint32_t id, std::uint32_t dt) {
+        std::snprintf(line, sizeof(line), "%u %u %u\n", time, id, dt);
+        out += line;
+        fakeClock += static_cast<double>(next() % 5) * 0.75;
+        switch (next() % 16)
+        {
+        case 0: scheduler.Unregister(id); break;
+        case 1: scheduler.Unregister((id + 1) % static_cast<std::uint32_t>(alive.size())); break;
+        case 2:
+            alive.push_back(true);
+            scheduler.Register(static_cast<std::uint32_t>(alive.size() - 1), time);
+            break;
+        case 3: alive[(id + 7) % alive.size()] = false; break;
+        default: break;
+        }
+    };
+    for (int frame = 1; frame <= 400; ++frame)
+    {
+        time = static_cast<std::uint32_t>(frame) * 16;
+        const std::uint32_t updated = scheduler.Update(time, query, update);
+        const float load = scheduler.Load();
+        std::uint32_t bits;
+        std::memcpy(&bits, &load, sizeof bits);
+        std::snprintf(line, sizeof(line), "frame %u: %u updated, %u queued, load %08x\n", time, updated, static_cast<unsigned>(scheduler.Count()), bits);
+        out += line;
+    }
+    return out;
+}
+
+std::string DumpSave(const std::string& path)
+{
+    noolith::SavedGame save;
+    if (!save.Read(noolith::PathFromUtf8(path)))
+        return "not a saved game\n";
+    return save.ToJson();
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -265,11 +375,17 @@ int main(int argc, char** argv)
         out = DumpText(argv[2]);
     else if (what == "json" && argc > 2)
         out = DumpJson(argv[2]);
+    else if (what == "console" && argc > 2)
+        out = DumpConsole(argv[2]);
+    else if (what == "scheduler" && argc > 2)
+        out = DumpScheduler(argv[2]);
+    else if (what == "save" && argc > 2)
+        out = DumpSave(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else
     {
-        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx> | archive <file.db> | text <file> | json <file.json> | vfs <install folder>\n");
+        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx> | archive <file.db> | text <file> | json <file.json> | console <file> | scheduler <seed> | save <file> | vfs <install folder>\n");
         return 2;
     }
     std::fwrite(out.data(), 1, out.size(), stdout);

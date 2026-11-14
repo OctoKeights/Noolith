@@ -250,6 +250,92 @@ pub fn atof(text: &str) -> f64 {
     strtod(text).0
 }
 
+/// C's `strtof`: as [`strtod`], rounded once to a float (not through a double).
+pub fn strtof(text: &str) -> (f32, usize) {
+    let (value, length) = strtod(text);
+    if length == 0 {
+        return (0.0, 0);
+    }
+    let number = text[..length].trim_start_matches(is_space);
+    let (negative, digits) = match number.as_bytes().first() {
+        Some(b'-') => (true, &number[1..]),
+        Some(b'+') => (false, &number[1..]),
+        _ => (false, number),
+    };
+    let decimal = digits.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'));
+    match digits.parse::<f32>() {
+        Ok(parsed) if decimal => (if negative { -parsed } else { parsed }, length),
+        _ => (value as f32, length),
+    }
+}
+
+/// C's `strtol(text, &end, 10)` as the games' platform has it (a 32-bit `long`): the whole
+/// number at the start of the text (after white space) and how many bytes it took; `(0, 0)` if
+/// there is none. A number too large is the largest there is.
+pub fn strtol(text: &str) -> (i32, usize) {
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() && is_space(bytes[pos] as char) {
+        pos += 1;
+    }
+    let mut negative = false;
+    if pos < bytes.len() && (bytes[pos] == b'+' || bytes[pos] == b'-') {
+        negative = bytes[pos] == b'-';
+        pos += 1;
+    }
+    let start = pos;
+    let mut value = 0i64;
+    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+        value = value.saturating_mul(10).saturating_add(i64::from(bytes[pos] - b'0'));
+        pos += 1;
+    }
+    if pos == start {
+        return (0, 0);
+    }
+    let value = if negative { -value } else { value };
+    (value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, pos)
+}
+
+/// `std::clamp` for floats: the value itself when it is not a number, and no complaint about a
+/// range the wrong way round.
+pub fn clamp_f32(value: f32, low: f32, high: f32) -> f32 {
+    if value < low {
+        low
+    } else if high < value {
+        high
+    } else {
+        value
+    }
+}
+
+/// C's `printf("%.<precision>g")`: the shortest of fixed and exponent form at that many
+/// significant digits, trailing zeros removed. `format_g(v, 6)` is plain `%g`;
+/// `format_g(v, 17)` is what a C++ stream at `precision(17)` writes.
+pub fn format_g(value: f64, precision: usize) -> String {
+    if value.is_nan() {
+        return if value.is_sign_negative() { "-nan" } else { "nan" }.to_string();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-inf" } else { "inf" }.to_string();
+    }
+    let precision = precision.max(1);
+    let exponent_form = format!("{:.*e}", precision - 1, value);
+    let (mantissa, exponent) = exponent_form.split_once('e').unwrap_or((&exponent_form, "0"));
+    let exponent: i32 = exponent.parse().unwrap_or(0);
+    let strip = |digits: &str| {
+        if digits.contains('.') {
+            digits.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            digits.to_string()
+        }
+    };
+    if exponent < -4 || exponent >= precision as i32 {
+        format!("{}e{}{:02}", strip(mantissa), if exponent < 0 { '-' } else { '+' }, exponent.abs())
+    } else {
+        strip(&format!("{:.*}", (precision as i32 - 1 - exponent) as usize, value))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,6 +382,42 @@ mod tests {
         assert_eq!(strtod("1e999"), (f64::INFINITY, 5));
         assert_eq!(strtod("0.1"), (0.1, 3));
         assert_eq!(atof("\t3.25, 4"), 3.25);
+        assert_eq!(strtof("0.1x"), (0.1f32, 3));
+        assert_eq!(strtof(" -2.5e1"), (-25.0, 7));
+        assert_eq!(strtof("0x10"), (16.0, 4));
+        assert_eq!(strtof("x"), (0.0, 0));
+        assert_eq!(strtol("  -42abc"), (-42, 5));
+        assert_eq!(strtol("+7"), (7, 2));
+        assert_eq!(strtol("abc"), (0, 0));
+        assert_eq!(strtol("-"), (0, 0));
+        assert_eq!(strtol("99999999999999999999"), (i32::MAX, 20));
+        assert_eq!(strtol("-99999999999"), (i32::MIN, 12));
+        assert!(clamp_f32(5.0, 0.0, 1.0) == 1.0 && clamp_f32(-5.0, 0.0, 1.0) == 0.0 && clamp_f32(f32::NAN, 0.0, 1.0).is_nan());
+    }
+
+    #[test]
+    fn c_number_text() {
+        let g = |value: f64| format_g(value, 6);
+        assert_eq!(g(0.0), "0");
+        assert_eq!(g(-0.0), "-0");
+        assert_eq!(g(1.0), "1");
+        assert_eq!(g(0.5), "0.5");
+        assert_eq!(g(f64::from(0.12f32)), "0.12");
+        assert_eq!(g(f64::from(1.2f32)), "1.2");
+        assert_eq!(g(100000.0), "100000");
+        assert_eq!(g(1000000.0), "1e+06");
+        assert_eq!(g(1234567.0), "1.23457e+06");
+        assert_eq!(g(0.0001), "0.0001");
+        assert_eq!(g(0.00001), "1e-05");
+        assert_eq!(g(-123.456789), "-123.457");
+        assert_eq!(g(999999.5), "1e+06"); // rounds up into the exponent form
+        assert_eq!(g(1e100), "1e+100");
+        assert_eq!(g(f64::INFINITY), "inf");
+        assert_eq!(format_g(0.1, 17), "0.10000000000000001");
+        assert_eq!(format_g(-300.25, 17), "-300.25");
+        assert_eq!(format_g(77400.0, 17), "77400");
+        assert_eq!(format_g(1e22, 17), "1e+22");
+        assert_eq!(format_g(1.0 / 3.0, 17), "0.33333333333333331");
     }
 
     #[test]

@@ -10,6 +10,9 @@
 #   ini       every .ltx file loaded as a config
 #   text      every .ltx, .xml and .script file through the encodings and the minimal ltx reader
 #   json      every .json file through the JSON reader
+#   console   every user.ltx as the console's commands
+#   save      every saved game (*.scop, *.sav) read and written again
+#   scheduler the object scheduler over a made-up level, 50 times (needs no files)
 #   archives  every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
@@ -64,6 +67,28 @@ for game in "$@"; do
     compare json "$game"
 done
 echo "json: $total files"
+total=0
+for game in "$@"; do
+    find -L "$game" -type f -iname 'user.ltx' | sort > "$tmp/list"
+    compare console "$game"
+done
+echo "console: $total files"
+total=0
+for game in "$@"; do
+    find -L "$game" -type f \( -iname '*.scop' -o -iname '*.sav' \) | sort > "$tmp/list"
+    compare save "$game"
+done
+echo "save: $total files"
+differ=0
+seed=1
+while [ "$seed" -le 50 ]; do
+    "$cpp" scheduler "$seed" > "$tmp/cpp" 2>/dev/null
+    "$rust" scheduler "$seed" > "$tmp/rust" 2>/dev/null
+    cmp -s "$tmp/cpp" "$tmp/rust" || differ=$((differ + 1))
+    seed=$((seed + 1))
+done
+echo "scheduler: 50 runs, $differ differ"
+bad=$((bad + differ))
 total=0
 for game in "$@"; do
     find -L "$game" -type f \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db' | sort > "$tmp/list"

@@ -9,6 +9,7 @@
 pub mod archive;
 pub mod chunks;
 pub mod compression;
+pub mod console;
 pub mod file_io;
 pub mod game_install;
 pub mod ini;
@@ -16,6 +17,8 @@ pub mod json;
 pub mod ltx;
 pub mod parallel;
 pub mod paths;
+pub mod saved_game;
+pub mod scheduler;
 pub mod text;
 pub mod vfs;
 

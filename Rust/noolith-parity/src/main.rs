@@ -9,18 +9,30 @@
 //!                                      Windows-1251 and back) and the converter's minimal ltx
 //!                                      reader
 //!   noolith-parity json <file.json>    the JSON reader's tree for the file
+//!   noolith-parity console <file>      the console after a file of commands (a user.ltx): the
+//!                                      variables that changed, in order, and every variable as
+//!                                      each of its readers gives it
+//!   noolith-parity scheduler <seed>    the object scheduler's updates over 400 frames of a
+//!                                      made-up level (objects registering, leaving, removing
+//!                                      each other, updates taking time)
+//!   noolith-parity save <file>         a saved game read and written again
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
 
 use noolith_data::archive::Archive;
 use noolith_data::compression::crc32;
+use noolith_data::console::Console;
 use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
 use noolith_data::ltx::Ltx;
 use noolith_data::paths::{lexically_relative, path_to_utf8};
-use noolith_data::text::{cp1251_to_utf8, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
+use noolith_data::saved_game::SavedGame;
+use noolith_data::scheduler::{ObjectScheduler, Scheduled};
+use noolith_data::text::{cp1251_to_utf8, format_g, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
+use std::cell::{Cell, RefCell};
 use std::io::Write;
+use std::rc::Rc;
 use std::path::Path;
 
 fn escape(text: &str, out: &mut Vec<u8>) {
@@ -153,6 +165,87 @@ fn dump_json(path: &str) -> Vec<u8> {
     out
 }
 
+fn dump_console(path: &str) -> Vec<u8> {
+    let mut console = Console::new();
+    let changed = Rc::new(RefCell::new(String::new()));
+    let log = changed.clone();
+    console.on_changed = Some(Box::new(move |name| *log.borrow_mut() += &format!("changed {name}\n")));
+    console.load_text(&read_text_file(Path::new(path)));
+    let mut out = changed.borrow().clone();
+    out += &console.save_text();
+    let g = |value: f32| format_g(f64::from(value), 6);
+    for (name, variable) in console.variables() {
+        let (f, fmin, fmax) = console.float_range(name);
+        let (i, imin, imax) = console.int_range(name);
+        out += &format!("{name} {} {} {} {} {i} {imin} {imax} {} {}\n", variable.kind as i32, g(f), g(fmin), g(fmax), console.get_bool(name) as u8, console.get_token_id(name));
+    }
+    out.into_bytes()
+}
+
+fn dump_scheduler(seed: &str) -> Vec<u8> {
+    let mut state: u32 = seed.parse().unwrap_or(0);
+    let mut next = move || {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        state >> 8
+    };
+    let kinds: Vec<Scheduled> = (0..40)
+        .map(|_| {
+            let t_min = 20 + next() % 200;
+            let t_max = 100 + next() % 2000;
+            Scheduled { t_min, t_max, scale: (next() % 1000) as f32 / 400.0 }
+        })
+        .collect();
+    let mut alive = vec![true; 40];
+    let mut scheduler = ObjectScheduler::new();
+    let fake_clock = Rc::new(Cell::new(0.0f64));
+    let clock = fake_clock.clone();
+    scheduler.clock = Some(Box::new(move || clock.get()));
+    for id in 0..40 {
+        scheduler.register(id, 0);
+    }
+    let mut out = String::new();
+    for frame in 1..=400u32 {
+        let time = frame * 16;
+        scheduler.begin_step(time);
+        loop {
+            let due = scheduler.next_due(&mut |id, scheduled| {
+                if !alive[id as usize] {
+                    return false;
+                }
+                *scheduled = kinds[(id % 40) as usize];
+                true
+            });
+            let Some((id, dt)) = due else { break };
+            out += &format!("{time} {id} {dt}\n");
+            fake_clock.set(fake_clock.get() + f64::from(next() % 5) * 0.75);
+            match next() % 16 {
+                0 => scheduler.unregister(id),
+                1 => scheduler.unregister((id + 1) % alive.len() as u32),
+                2 => {
+                    alive.push(true);
+                    scheduler.register(alive.len() as u32 - 1, time);
+                }
+                3 => {
+                    let other = (id as usize + 7) % alive.len();
+                    alive[other] = false;
+                }
+                _ => {}
+            }
+        }
+        let updated = scheduler.end_step();
+        out += &format!("frame {time}: {updated} updated, {} queued, load {:08x}\n", scheduler.count(), scheduler.load().to_bits());
+    }
+    out.into_bytes()
+}
+
+fn dump_save(path: &str) -> Vec<u8> {
+    let mut save = SavedGame::default();
+    if !save.read(Path::new(path)) {
+        return b"not a saved game\n".to_vec();
+    }
+    save.to_json().into_bytes()
+}
+
 fn dump_vfs(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
     let relative = |path: &Path| path_to_utf8(&lexically_relative(path, &install.root));
@@ -216,9 +309,12 @@ fn main() {
         (Some("archive"), Some(path)) => dump_archive(path),
         (Some("text"), Some(path)) => dump_text(path),
         (Some("json"), Some(path)) => dump_json(path),
+        (Some("console"), Some(path)) => dump_console(path),
+        (Some("scheduler"), Some(seed)) => dump_scheduler(seed),
+        (Some("save"), Some(path)) => dump_save(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
         _ => {
-            eprintln!("usage: noolith-parity ini <file.ltx> | archive <file.db> | text <file> | json <file.json> | vfs <install folder>");
+            eprintln!("usage: noolith-parity ini <file.ltx> | archive <file.db> | text <file> | json <file.json> | console <file> | scheduler <seed> | save <file> | vfs <install folder>");
             std::process::exit(2);
         }
     };
