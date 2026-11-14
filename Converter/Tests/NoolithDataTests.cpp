@@ -24,6 +24,7 @@
 #include "NoolithData/AiGraph.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/PlayerHud.h"
+#include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Weapon.h"
 #include "NoolithData/Game/World.h"
@@ -885,6 +886,92 @@ void TestUiSearch()
     }
     SetCurrentDialogHolder(holder);
     fs::remove_all(root, ec);
+}
+
+void TestPostProcess()
+{
+    // Post-process effectors: a .ppe's curves and the sum of those playing.
+    using namespace noolith::game;
+    std::vector<std::uint8_t> file;
+    auto put = [&file](const void* data, std::size_t size) { file.insert(file.end(), static_cast<const std::uint8_t*>(data), static_cast<const std::uint8_t*>(data) + size); };
+    auto u8 = [&](std::uint8_t v) { put(&v, 1); };
+    auto u16 = [&](std::uint16_t v) { put(&v, 2); };
+    auto u32 = [&](std::uint32_t v) { put(&v, 4); };
+    auto f32 = [&](float v) { put(&v, 4); };
+    // An envelope of line keys (shape 3; the seven packed floats are zero: 32768 of 65535 over -32..32).
+    auto envelope = [&](std::initializer_list<std::pair<float, float>> keys) {
+        u8(1);
+        u8(1);
+        u16(static_cast<std::uint16_t>(keys.size()));
+        for (const auto& [time, value] : keys)
+        {
+            f32(value);
+            f32(time);
+            u8(3);
+            for (int i = 0; i < 7; ++i)
+                u16(32768);
+        }
+    };
+    auto color = [&](std::initializer_list<std::pair<float, float>> keys) {
+        f32(0.0f);
+        envelope(keys);
+        envelope(keys);
+        envelope(keys);
+    };
+    u32(2);
+    color({});                           // base
+    color({{0.0f, 0.0f}, {2.0f, 0.5f}}); // add: up to half over two seconds
+    color({});                           // grey colour
+    envelope({{0.0f, 0.0f}, {2.0f, 1.0f}}); // gray
+    envelope({});                           // blur
+    envelope({{0.0f, 0.02f}});              // duality h
+    envelope({});
+    envelope({});
+    envelope({});
+    envelope({});
+    envelope({});                           // colour map influence
+    u8(0);
+
+    auto animation = std::make_shared<PostProcessAnimation>();
+    Check(animation->Load(file.data(), file.size()) && animation->Length() == 2.0f, "post-process: a .ppe file loads, its length is its longest curve's");
+    Check(!PostProcessAnimation().Load(file.data(), 20), "post-process: a cut file doesn't load");
+    const PostProcessInfo half = animation->Evaluate(1.0f);
+    Check(std::fabs(half.colorAdd[0] - 0.25f) < 1e-3f && std::fabs(half.gray - 0.5f) < 1e-3f && half.colorBase[1] == 0.5f && std::fabs(half.dualityH - 0.02f) < 1e-3f &&
+              half.noiseGrain == 1.0f && half.noiseFps == 10.0f,
+        "post-process: the curves at a time, the identity for those without keys");
+    Check(PostProcessInfo().IsIdentity() && !half.IsIdentity(), "post-process: the identity changes nothing");
+
+    Envelope tcb;
+    tcb.keys = {{0.0f, 0.0f, Envelope::Tcb}, {1.0f, 1.0f, Envelope::Tcb}, {0.0f, 2.0f, Envelope::Tcb}};
+    Check(tcb.Evaluate(1.0f) == 1.0f && tcb.Evaluate(0.5f) > 0.5f && tcb.Evaluate(0.5f) < 1.0f && tcb.Evaluate(5.0f) == 0.0f, "post-process: a TCB envelope curves through its keys and holds its ends");
+    tcb.behavior[1] = Envelope::Repeat;
+    Check(std::fabs(tcb.Evaluate(3.0f) - 1.0f) < 1e-4f, "post-process: a repeating envelope wraps");
+
+    PostProcessEffectors playing;
+    playing.Add(7, animation, false);
+    playing.Update(10.0f, 0.0f);
+    const PostProcessInfo& now = playing.Update(11.0f, 1.0f);
+    Check(std::fabs(now.colorAdd[2] - 0.25f) < 1e-3f && std::fabs(now.gray - 0.5f) < 1e-3f, "post-process: an effector plays from when it's first updated");
+    playing.Add(8, animation, true);
+    playing.SetCurrentFactor(8, 0.5f);
+    const PostProcessInfo& both = playing.Update(11.0f, 0.0f);
+    Check(std::fabs(both.gray - 0.5f) < 1e-3f && std::fabs(both.dualityH - 0.03f) < 1e-3f, "post-process: effectors add up, each by its factor");
+    playing.Update(12.5f, 1.5f);
+    Check(playing.Count() == 2, "post-process: a one-shot lasts its length");
+    playing.Update(12.6f, 0.1f);
+    Check(playing.Count() == 1 && playing.Has(8), "post-process: a one-shot goes at its end, a cyclic one stays");
+    Check(playing.Stop(8) && !playing.Stop(99), "post-process: stopping one that's there");
+    playing.Update(13.0f, 0.4f);
+    Check(playing.Has(8) && playing.Current().dualityH < 0.01f, "post-process: a stopped effector fades");
+    playing.Update(13.5f, 0.5f);
+    Check(playing.Count() == 0 && playing.Update(14.0f, 0.5f).IsIdentity(), "post-process: faded out, it's gone and the picture is itself");
+    playing.Add(9, animation, true);
+    playing.SetCurrentFactor(9, 0.0f);
+    playing.SetDesiredFactor(9, 1.0f, 1.0f);
+    playing.Update(20.0f, 0.5f);
+    const float rising = playing.Current().dualityH;
+    playing.Update(20.5f, 0.5f);
+    Check(rising > 0.005f && playing.Current().dualityH > rising && playing.Current().dualityH < 0.02f, "post-process: a factor moves towards the one wanted at its speed");
 }
 
 void TestUiScope()
@@ -2896,6 +2983,7 @@ int main()
     TestUiSearch();
     TestUiTrade();
     TestUiScope();
+    TestPostProcess();
     TestSavedGames();
     TestVideo();
     TestActor();

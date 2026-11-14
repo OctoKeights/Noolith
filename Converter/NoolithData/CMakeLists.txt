@@ -56,6 +56,7 @@ add_library(NoolithData STATIC
     src/Game/Items.cpp
     src/Game/LevelWalker.cpp
     src/Game/PlayerHud.cpp
+    src/Game/PostProcess.cpp
     src/Game/ServerEntities.cpp
     src/Game/Tasks.cpp
     src/Game/Trade.cpp
