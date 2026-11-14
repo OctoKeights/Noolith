@@ -5,14 +5,20 @@
 //!   noolith-parity ini <file.ltx>      every section and line of an ini loaded from that file
 //!   noolith-parity archive <file.db>   an archive's header and file table, and every file read:
 //!                                      the CRC of what came out and whether it's the table's
+//!   noolith-parity text <file>         a text file through the encodings (to UTF-8, to
+//!                                      Windows-1251 and back) and the converter's minimal ltx
+//!                                      reader
+//!   noolith-parity json <file.json>    the JSON reader's tree for the file
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
 
 use noolith_data::archive::Archive;
 use noolith_data::compression::crc32;
+use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
+use noolith_data::ltx::Ltx;
 use noolith_data::paths::{lexically_relative, path_to_utf8};
-use noolith_data::text::to_game_bytes;
+use noolith_data::text::{cp1251_to_utf8, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::io::Write;
 use std::path::Path;
@@ -69,6 +75,81 @@ fn dump_archive(path: &str) -> Vec<u8> {
             Err(_) => out.extend_from_slice(b"unreadable\n"),
         }
     }
+    out
+}
+
+/// A Unicode string's bytes, escaped as the C++ escapes its UTF-8.
+fn escape_utf8(text: &str, out: &mut Vec<u8>) {
+    for &b in text.as_bytes() {
+        match b {
+            b'\r' => out.extend_from_slice(b"\\r"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            _ => out.push(b),
+        }
+    }
+}
+
+fn dump_text(path: &str) -> Vec<u8> {
+    let raw = std::fs::read(path).unwrap_or_default();
+    let utf8 = to_utf8(&raw);
+    let cp1251 = utf8_to_cp1251(utf8.as_bytes());
+    let mut out = Vec::new();
+    out.extend_from_slice(format!("valid {}\n", is_valid_utf8(&raw) as u8).as_bytes());
+    out.extend_from_slice(format!("utf8 {} {:08x}\n", utf8.len(), crc32(utf8.as_bytes())).as_bytes());
+    out.extend_from_slice(format!("cp1251 {} {:08x}\n", cp1251.len(), crc32(&cp1251)).as_bytes());
+    out.extend_from_slice(format!("back {:08x}\n", crc32(cp1251_to_utf8(&cp1251).as_bytes())).as_bytes());
+    out.extend_from_slice(format!("escaped {:08x}\n", crc32(json_escape(&utf8).as_bytes())).as_bytes());
+    let ltx = Ltx::new(&utf8);
+    out.extend_from_slice(format!("sections {}\n", ltx.sections().len()).as_bytes());
+    for (name, section) in ltx.sections() {
+        out.push(b'[');
+        escape_utf8(name, &mut out);
+        out.extend_from_slice(format!("] {}\n", section.len()).as_bytes());
+        for (key, value) in section {
+            escape_utf8(key, &mut out);
+            out.push(b'=');
+            escape_utf8(value, &mut out);
+            out.push(b'\n');
+        }
+    }
+    out
+}
+
+fn dump_json_value(value: &JsonValue, depth: usize, out: &mut Vec<u8>) {
+    out.extend(std::iter::repeat_n(b' ', depth));
+    out.extend_from_slice(format!("{}-{} ", value.begin, value.end).as_bytes());
+    match &value.value {
+        Json::Null => out.extend_from_slice(b"null\n"),
+        Json::Bool(boolean) => out.extend_from_slice(if *boolean { b"true\n" } else { b"false\n" }),
+        Json::Number(number) => out.extend_from_slice(format!("number {:016x}\n", number.to_bits()).as_bytes()),
+        Json::String(text) => {
+            out.extend_from_slice(b"string ");
+            escape_utf8(text, out);
+            out.push(b'\n');
+        }
+        Json::Array(items) => {
+            out.extend_from_slice(format!("array {}\n", items.len()).as_bytes());
+            for item in items {
+                dump_json_value(item, depth + 1, out);
+            }
+        }
+        Json::Object(members) => {
+            out.extend_from_slice(format!("object {}\n", members.len()).as_bytes());
+            for (name, member) in members {
+                out.extend(std::iter::repeat_n(b' ', depth + 1));
+                escape_utf8(name, out);
+                out.extend_from_slice(b":\n");
+                dump_json_value(member, depth + 2, out);
+            }
+        }
+    }
+}
+
+fn dump_json(path: &str) -> Vec<u8> {
+    let Some(root) = parse_json(&read_text_file(Path::new(path))) else { return b"not JSON\n".to_vec() };
+    let mut out = Vec::new();
+    dump_json_value(&root, 0, &mut out);
     out
 }
 
@@ -133,9 +214,11 @@ fn main() {
     let out = match (args.get(1).map(String::as_str), args.get(2)) {
         (Some("ini"), Some(path)) => dump_ini(path),
         (Some("archive"), Some(path)) => dump_archive(path),
+        (Some("text"), Some(path)) => dump_text(path),
+        (Some("json"), Some(path)) => dump_json(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
         _ => {
-            eprintln!("usage: noolith-parity ini <file.ltx> | archive <file.db> | vfs <install folder>");
+            eprintln!("usage: noolith-parity ini <file.ltx> | archive <file.db> | text <file> | json <file.json> | vfs <install folder>");
             std::process::exit(2);
         }
     };

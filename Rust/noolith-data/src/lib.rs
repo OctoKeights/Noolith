@@ -7,10 +7,14 @@
 //! against the C++ on the games' own data.
 
 pub mod archive;
+pub mod chunks;
 pub mod compression;
 pub mod file_io;
 pub mod game_install;
 pub mod ini;
+pub mod json;
+pub mod ltx;
+pub mod parallel;
 pub mod paths;
 pub mod text;
 pub mod vfs;

@@ -5,6 +5,10 @@
 //   NoolithParityDump ini <file.ltx>      every section and line of an ini loaded from that file
 //   NoolithParityDump archive <file.db>   an archive's header and file table, and every file read:
 //                                         the CRC of what came out and whether it's the table's
+//   NoolithParityDump text <file>         a text file through the encodings (to UTF-8, to
+//                                         Windows-1251 and back) and the converter's minimal
+//                                         ltx reader
+//   NoolithParityDump json <file.json>    the JSON reader's tree for the file
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
@@ -13,10 +17,13 @@
 #include "NoolithData/Compression.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/Ini.h"
+#include "NoolithData/Json.h"
 #include "NoolithData/Paths.h"
+#include "NoolithData/Text.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <string>
 
@@ -97,6 +104,93 @@ std::string DumpArchive(const std::string& path)
     }
     return out;
 }
+std::string Crc(const std::string& text)
+{
+    char line[16];
+    std::snprintf(line, sizeof(line), "%08x", noolith::Crc32(reinterpret_cast<const std::uint8_t*>(text.data()), text.size()));
+    return line;
+}
+
+std::string DumpText(const std::string& path)
+{
+    using namespace noolith;
+    const std::string raw = ReadTextFile(PathFromUtf8(path));
+    const std::string utf8 = ToUtf8(raw);
+    const std::string cp1251 = Utf8ToCp1251(utf8);
+    std::string out = std::string("valid ") + (IsValidUtf8(raw) ? "1" : "0") + "\n";
+    out += "utf8 " + std::to_string(utf8.size()) + " " + Crc(utf8) + "\n";
+    out += "cp1251 " + std::to_string(cp1251.size()) + " " + Crc(cp1251) + "\n";
+    out += "back " + Crc(Cp1251ToUtf8(cp1251)) + "\n";
+    out += "escaped " + Crc(JsonEscape(utf8)) + "\n";
+    const Ltx ltx(utf8);
+    out += "sections " + std::to_string(ltx.Sections().size()) + "\n";
+    for (const auto& [name, section] : ltx.Sections())
+    {
+        out += '[';
+        Escape(name, out);
+        out += "] " + std::to_string(section.size()) + "\n";
+        for (const auto& [key, value] : section)
+        {
+            Escape(key, out);
+            out += '=';
+            Escape(value, out);
+            out += '\n';
+        }
+    }
+    return out;
+}
+
+void DumpJsonValue(const noolith::JsonValue& value, int depth, std::string& out)
+{
+    using Type = noolith::JsonValue::Type;
+    out.append(static_cast<std::size_t>(depth), ' ');
+    out += std::to_string(value.begin) + "-" + std::to_string(value.end) + " ";
+    switch (value.type)
+    {
+    case Type::Null: out += "null\n"; break;
+    case Type::Bool: out += value.boolean ? "true\n" : "false\n"; break;
+    case Type::Number:
+    {
+        std::uint64_t bits;
+        std::memcpy(&bits, &value.number, sizeof bits);
+        char line[32];
+        std::snprintf(line, sizeof(line), "number %016llx\n", static_cast<unsigned long long>(bits));
+        out += line;
+        break;
+    }
+    case Type::String:
+        out += "string ";
+        Escape(value.string, out);
+        out += '\n';
+        break;
+    case Type::Array:
+        out += "array " + std::to_string(value.array.size()) + "\n";
+        for (const noolith::JsonValue& item : value.array)
+            DumpJsonValue(item, depth + 1, out);
+        break;
+    case Type::Object:
+        out += "object " + std::to_string(value.object.size()) + "\n";
+        for (const noolith::JsonMember& member : value.object)
+        {
+            out.append(static_cast<std::size_t>(depth + 1), ' ');
+            Escape(member.name, out);
+            out += ":\n";
+            DumpJsonValue(member.value, depth + 2, out);
+        }
+        break;
+    }
+}
+
+std::string DumpJson(const std::string& path)
+{
+    const auto root = noolith::ParseJson(noolith::ReadTextFile(noolith::PathFromUtf8(path)));
+    if (!root)
+        return "not JSON\n";
+    std::string out;
+    DumpJsonValue(*root, 0, out);
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -167,11 +261,15 @@ int main(int argc, char** argv)
         out = DumpIni(argv[2]);
     else if (what == "archive" && argc > 2)
         out = DumpArchive(argv[2]);
+    else if (what == "text" && argc > 2)
+        out = DumpText(argv[2]);
+    else if (what == "json" && argc > 2)
+        out = DumpJson(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else
     {
-        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx> | archive <file.db> | vfs <install folder>\n");
+        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx> | archive <file.db> | text <file> | json <file.json> | vfs <install folder>\n");
         return 2;
     }
     std::fwrite(out.data(), 1, out.size(), stdout);

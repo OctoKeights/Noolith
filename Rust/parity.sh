@@ -1,14 +1,18 @@
 #!/bin/sh
-# Compares the Rust port with the C++ library on a converted game's own files.
+# Compares the Rust port with the C++ library on a game's own files.
 #
 #   Rust/parity.sh <C++ build folder> <game folder> [more game folders...]
 #
 # The C++ build folder is where CMake built Converter (it has Tests/NoolithParityDump). A game
-# folder is a game's install (its archives) or the converter's output for it (its configs/ or
-# config/). Every .ltx file is loaded as an ini by both, and every archive (*.db*, *.xdb*) has
-# its table read and each of its files unpacked by both, and a folder that is a game's install
-# is mounted as a virtual file system by both (mount order, every resolved file and what
-# reading it gives, the source fingerprint). The results are compared byte for byte.
+# folder is a game's install (its archives) or the converter's output for it. Both programs
+# print what they make of each file, and the two are compared byte for byte:
+#
+#   ini       every .ltx file loaded as a config
+#   text      every .ltx, .xml and .script file through the encodings and the minimal ltx reader
+#   json      every .json file through the JSON reader
+#   archives  every archive (*.db*, *.xdb*): its table, and each of its files unpacked
+#   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
+#             every resolved file and what reading it gives, the source fingerprint
 set -u
 if [ $# -lt 2 ]; then
     echo "usage: $0 <C++ build folder> <game folder>..." >&2
@@ -22,45 +26,50 @@ shift
 rust="$here/target/release/noolith-parity"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-total=0
 bad=0
-for game in "$@"; do
+
+# compare <dump> <label>: runs both programs' <dump> over every file listed in $tmp/list.
+compare() {
     files=0
     differ=0
-    find -L "$game" -type f -iname '*.ltx' | sort > "$tmp/list"
     while IFS= read -r file; do
         files=$((files + 1))
-        "$cpp" ini "$file" > "$tmp/cpp" 2>/dev/null
-        "$rust" ini "$file" > "$tmp/rust" 2>/dev/null
+        "$cpp" "$1" "$file" > "$tmp/cpp" 2>/dev/null
+        "$rust" "$1" "$file" > "$tmp/rust" 2>/dev/null
         if ! cmp -s "$tmp/cpp" "$tmp/rust"; then
             differ=$((differ + 1))
             [ "$differ" -le 5 ] && echo "  differs: $file"
         fi
     done < "$tmp/list"
-    echo "ini  $game: $files files, $differ differ"
+    [ "$files" -gt 0 ] && echo "$1  $2: $files files, $differ differ"
     total=$((total + files))
     bad=$((bad + differ))
-done
-echo "ini: $total files, $bad differ"
-archives=0
+}
+
+total=0
 for game in "$@"; do
-    files=0
-    differ=0
-    find -L "$game" -type f \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db' | sort > "$tmp/list"
-    while IFS= read -r file; do
-        files=$((files + 1))
-        "$cpp" archive "$file" > "$tmp/cpp" 2>/dev/null
-        "$rust" archive "$file" > "$tmp/rust" 2>/dev/null
-        if ! cmp -s "$tmp/cpp" "$tmp/rust"; then
-            differ=$((differ + 1))
-            [ "$differ" -le 5 ] && echo "  differs: $file"
-        fi
-    done < "$tmp/list"
-    [ "$files" -gt 0 ] && echo "archives  $game: $files archives, $differ differ"
-    archives=$((archives + files))
-    bad=$((bad + differ))
+    find -L "$game" -type f -iname '*.ltx' | sort > "$tmp/list"
+    compare ini "$game"
 done
-echo "archives: $archives archives"
+echo "ini: $total files"
+total=0
+for game in "$@"; do
+    find -L "$game" -type f \( -iname '*.ltx' -o -iname '*.xml' -o -iname '*.script' \) | sort > "$tmp/list"
+    compare text "$game"
+done
+echo "text: $total files"
+total=0
+for game in "$@"; do
+    find -L "$game" -type f -iname '*.json' | sort > "$tmp/list"
+    compare json "$game"
+done
+echo "json: $total files"
+total=0
+for game in "$@"; do
+    find -L "$game" -type f \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db' | sort > "$tmp/list"
+    compare archive "$game"
+done
+echo "archives: $total archives"
 installs=0
 for game in "$@"; do
     "$cpp" vfs "$game" > "$tmp/cpp" 2>/dev/null
