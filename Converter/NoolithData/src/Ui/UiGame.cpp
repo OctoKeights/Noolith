@@ -318,6 +318,13 @@ void GameUi::Render()
     DoRenderDialogs();
 }
 
+void GameUi::ShowWeaponFrame(bool misfire, bool emptyClick)
+{
+    // CWeaponMagazined::FireStart / FireEnd: the actor's jammed weapon says so on the HUD.
+    if (misfire || (emptyClick && actor && actor->weapon.IsMisfire()))
+        AddCustomStatic("gun_jammed", true);
+}
+
 CustomStatic* GameUi::AddCustomStatic(const std::string& id, bool singleInstance)
 {
     if (singleInstance)

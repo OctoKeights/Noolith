@@ -1226,7 +1226,8 @@ void TestUi()
     // The HUD's messages (get_hud():AddCustomStatic): laid out by ui_custom_msgs.xml, gone at their ttl.
     write(root / "configs" / "ui" / "ui_custom_msgs.xml",
         "<w><cs_radiation_danger x=\"10\" y=\"20\" width=\"100\" height=\"20\" ttl=\"3\"><text font=\"letterica18\"/></cs_radiation_danger>"
-        "<main_task x=\"5\" y=\"6\" width=\"50\" height=\"10\"/></w>\n");
+        "<main_task x=\"5\" y=\"6\" width=\"50\" height=\"10\"/>"
+        "<gun_jammed x=\"200\" y=\"70\" width=\"600\" height=\"50\" ttl=\"3\"><text font=\"graffiti32\" align=\"c\">gun_jammed</text></gun_jammed></w>\n");
     {
         DialogHolder* holder = CurrentDialogHolder();
         GameUi game;
@@ -1244,6 +1245,17 @@ void TestUi()
         Check(!game.GetCustomStatic("cs_radiation_danger") && game.GetCustomStatic("main_task") == task, "ui: a custom static past its end time goes");
         game.RemoveCustomStatic("main_task");
         Check(game.CustomStaticCount() == 0, "ui: RemoveCustomStatic takes it off");
+        // The actor's weapon jamming says so for the message's ttl; a plain empty click doesn't.
+        game.ShowWeaponFrame(false, true);
+        Check(game.CustomStaticCount() == 0, "ui: an empty click without a jam shows nothing");
+        game.ShowWeaponFrame(true, false);
+        CustomStatic* jammed = game.GetCustomStatic("gun_jammed");
+        Check(jammed && jammed->endTime == 16.5f, "ui: a jam shows gun_jammed for its ttl");
+        game.ShowWeaponFrame(true, false);
+        Check(game.CustomStaticCount() == 1, "ui: gun_jammed is shown once at a time");
+        game.SetTimeGlobal(17000);
+        game.OnFrame();
+        Check(game.CustomStaticCount() == 0, "ui: gun_jammed goes at its ttl");
     }
     fs::remove_all(root, ec);
 }

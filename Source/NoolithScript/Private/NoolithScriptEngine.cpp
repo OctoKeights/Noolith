@@ -949,6 +949,11 @@ FNoolithWeaponFrame FNoolithScriptEngine::UpdateWeapon(float DeltaSeconds, const
 	{
 		AddSound("snd_empty");
 	}
+	if (Engine && Engine->HasGameUi())
+	{
+		// "Your weapon has jammed" on the HUD.
+		Engine->GameUi().ShowWeaponFrame(F.misfire, F.emptyClick);
+	}
 	if (Game.Hud)
 	{
 		Game.Hud->Follow(*Actor, F);

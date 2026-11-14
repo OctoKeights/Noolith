@@ -85,6 +85,12 @@ public:
     /** News the actor received (CUIMainIngameWnd::ReceiveNews): onto the HUD's message list for its show time. */
     NOOLITH_DATA_API void AddNews(const game::GameNews& news);
     MessagesWnd* GetMessages() const { return messages.get(); }
+    /**
+     * What the actor's weapon did this frame, for the HUD: a jam, or the trigger pulled on a
+     * jammed weapon, shows ui_custom_msgs.xml's "gun_jammed" for its ttl, once at a time
+     * (CWeaponMagazined::FireStart and FireEnd).
+     */
+    NOOLITH_DATA_API void ShowWeaponFrame(bool misfire, bool emptyClick);
     /** Any dialog open (the game's input stops, the cursor shows). */
     bool AnyDialog() const { return OpenCount() > 0; }
     /** The HUD off (the hide_hud console command / cinematics). */
