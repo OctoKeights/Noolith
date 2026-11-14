@@ -8,6 +8,7 @@
 // NoolithScriptHarness <converted game folder> <level> [seconds] [options]
 //   --at <object>      start the actor where a server object is (alife():object(name))
 //   --talk             try a talk with every living person on the level
+//   --search           search every body on the level: what it holds, one thing taken and given back
 //   --assume-sounds    take a sound set the data hasn't got as present (its first file)
 //   --stub-marshal     a stand-in for Anomaly's built-in marshal library that fails when used
 //   --quiet            only errors and the summary
@@ -20,6 +21,8 @@
 #include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Game/News.h"
 #include "NoolithData/Game/Dialog.h"
+#include "NoolithData/Ui/UiActorMenu.h"
+#include "NoolithData/Ui/UiGame.h"
 
 #include <algorithm>
 #include <chrono>
@@ -175,7 +178,7 @@ int main(int argc, char** argv)
     }
     const std::string dataDir = argv[1], level = argv[2];
     double seconds = argc > 3 && argv[3][0] != '-' ? std::atof(argv[3]) : 10.0;
-    bool talk = false;
+    bool talk = false, search = false;
     std::vector<std::string> lua;
     std::string atObject;
     bool stubMarshal = false;
@@ -185,6 +188,8 @@ int main(int argc, char** argv)
         const std::string a = argv[i];
         if (a == "--talk")
             talk = true;
+        else if (a == "--search")
+            search = true;
         else if (a == "--assume-sounds")
             host.assumeSounds = true;
         else if (a == "--quiet")
@@ -305,6 +310,58 @@ int main(int argc, char** argv)
             }
         }
         std::cout << "== talk: " << talks << " of " << people << " people on the level\n";
+    }
+
+    if (search)
+    {
+        // Every dead person on the level, searched as the use key would (with the game's UI on,
+        // so the search window is opened from the game's own actor_menu.xml).
+        std::vector<std::string> ids;
+        engine.RunString(
+            "local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and not o:alive() then t[#t+1] = tostring(id) end end return table.concat(t, ',')",
+            error, &ids);
+        if (ids.empty())
+            std::cout << "  listing bodies: " << error << "\n";
+        engine.SetGameUiActive(true);
+        int bodies = 0, searched = 0;
+        std::stringstream ss(ids.empty() ? std::string() : ids[0]);
+        std::string id;
+        while (std::getline(ss, id, ','))
+        {
+            ++bodies;
+            if (!engine.StartSearch((uint16_t)std::stoi(id)))
+                continue;
+            ++searched;
+            ui::SearchPartner* body = engine.Search();
+            std::vector<game::Item*> things = body->Items();
+            float weight = 0.0f;
+            std::string list;
+            for (const game::Item* i : things)
+            {
+                weight += i->Weight();
+                list += " " + i->section;
+            }
+            const bool window = engine.HasGameUi() && engine.GameUi().IsSearchShown();
+            std::cout << "  body " << body->name << " (" << body->community << ", " << body->icon << "): " << things.size() << " things, " << weight << " kg, window "
+                      << (window ? "open" : "not open") << ":" << list << "\n";
+            if (!things.empty())
+            {
+                const std::string section = things[0]->section;
+                const size_t had = actor.inventory.Count();
+                body->Take(things[0]);
+                const size_t afterTake = actor.inventory.Count(), left = body->Items().size();
+                game::Item* mine = nullptr;
+                for (game::Item* i : actor.inventory.All())
+                    if (i->section == section)
+                        mine = i;
+                const bool gave = mine && body->Give(mine);
+                std::cout << "    took " << section << ": the actor " << had << " -> " << afterTake << ", the body " << things.size() << " -> " << left << "; gave it back: "
+                          << (gave ? "yes" : "no") << ", the actor " << actor.inventory.Count() << ", the body " << body->Items().size() << "\n";
+            }
+            engine.StopSearch();
+        }
+        engine.SetGameUiActive(false);
+        std::cout << "== search: " << searched << " of " << bodies << " bodies on the level\n";
     }
 
     for (const std::string& code : lua)

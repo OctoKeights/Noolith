@@ -9,6 +9,7 @@ the actor and the A-Life simulation get frames (33 ms each). At the end it repor
 - the people and monsters that came onto the level, and the simulation's state;
 - the tasks the actor has and the news it got;
 - with `--talk`, every living person on the level the actor can talk to, and their questions;
+- with `--search`, every body on the level: what it holds and whether its things can be taken;
 - the script errors (each different one printed once) and warnings;
 - the engine functions the scripts asked for that aren't ported (as `noolith.ScriptReport` does).
 
@@ -69,6 +70,7 @@ NoolithScriptHarness <converted game folder> <level> [seconds] [options]
 |---|---|
 | `--at <object>` | Start the actor where a server object is, by name (`alife():object`), not where the game starts it |
 | `--talk` | Try a talk with every living person on the level |
+| `--search` | Search every body on the level: what it holds, one thing taken and given back, the search window opened |
 | `--assume-sounds` | A sound set the data hasn't got counts as having its first file |
 | `--stub-marshal` | A stand-in for Anomaly's built-in `marshal` library, which fails only when used |
 | `--quiet` | Only the errors and the summary |
