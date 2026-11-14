@@ -45,6 +45,77 @@ The recording jumps from Zaton to Jupiter at about 16:30 (the hours between are 
 | 17:25 | The talk's greeting, then "Trade": the trade window. Left: his name, portrait and money ("--- RU": without end), an empty table list, a "Buy" button with the price and weight of what's on it, his stock below. Right: the same for the player with "Sell". The player's things he won't buy are red, the worn rifle too. Resting on an item shows its card with its price | Has since 14 Nov: the trade window and the engine's trading (harness: ten traders at Skadovsk, a sale and a purchase each). The item card's price line isn't there |
 | 20:00–30:00 | Jupiter by day: the scientists' bunker (a door that opens, a talk through to a second room), anomalies' fields, the plant; binoculars; a radiation icon | Doors and anomalies have; the bunker's scripted door not checked |
 
-Seen so far that Noolith lacks, in the order met: the intro film, the autosave line, people walking
-up to the player, the "no weapon" sign, rain, the hit marks, cutscene cameras, the PDA's task list, the
-"Speak (F)" tip. (The search and trade windows were written from these notes.)
+### 30:00 to the end (Jupiter, Zaton again, the labs, Pripyat, the evacuation)
+
+From here the notes are by stretch of the recording, read from a frame every 30 seconds, not by the minute.
+
+| Recording | What the game shows | Noolith |
+|---|---|---|
+| 30–40 min | An emission: the sky and the whole picture turn red, the player shelters indoors until it passes | Not yet: the scripts' surge manager runs in the harness, but its sky, post-process and hits on the level aren't drawn or checked |
+| 40–70 min | Artefact hunting: a detector in the left hand with the pistol in the right (first the one with a ring of lamps, later the one with a screen of dots), walking an anomaly field until the artefact shows | Not yet: detectors are items and have their slot; nothing holds one, finds artefacts or makes them visible |
+| 40–70 min | Grenades thrown; fights with snorks, dogs and a bloodsucker (its hit is red claw marks over the screen) | Partly: grenades are items and the HUD counts them, not thrown; monsters are server objects without their level behaviour; no hit effectors |
+| 40–70 min | The PDA map with a tooltip on a spot under the cursor; in the inventory, resting on an item shows its card | Has the item card; the map spot's hint not checked |
+| 70–140 min | A scoped rifle: aiming shows the scope's picture, black around a round view with its reticle | Not yet: the zoom factors are read (`scope_zoom_factor`), the scope texture isn't drawn |
+| 70–140 min | Trades with outfits and weapons, an underground lab, sunsets, bright white and blue-tinted moments (psi fields) | Has the trade; post-process effectors are kept by id but not drawn |
+| 140–180 min | A technician's window: the item's upgrade tree and repair, a different layout of the actor menu | Not yet (upgrades are read on server items only) |
+| 140–180 min | The scientists' bunker, PDA maps of several levels, a burer in torchlight, the squad gathering | Level changes not checked in the harness |
+| 180–260 min | The underpass to Pripyat with night vision (a green or blue-violet tint); third-person scenes with the HUD off; the laundromat base; emissions; lab X8 | Not yet: night vision (only its key), cutscene cameras |
+| 300–320 min | The last fights and the evacuation, then the ending as old-film stills with text (like the intro) and the credits | Not yet (the same tutorial sequences as the intro) |
+
+Seen in Call of Pripyat that Noolith lacks, in the order met: the intro and ending films, the
+autosave line, people walking up to the player, the "no weapon" sign, rain, the hit marks, cutscene
+cameras, the PDA's task list, the "Speak (F)" tip, emissions on the level, detectors and artefact
+hunting, thrown grenades, monsters' fights, the scope's picture, night vision, the technician's
+window. (The search and trade windows and the "weapon jammed" message were written from these notes.)
+
+## Clear Sky
+
+Pieces 3 and 4 of the recording (about 30 to 50 minutes in) haven't been read yet.
+
+| Recording | What the game shows | Noolith |
+|---|---|---|
+| 0–2 min | The intro as a rendered film (not stills) | Not yet: playing the games' films |
+| 2–12 min | Waking in the Clear Sky base; long talks with the barman, Lebedev and the others. The talk window is its own layout: both portraits at the top corners, the said lines in the middle, the questions in a box below, Trade and Exit at the bottom | Has: the harness starts the game on the Swamps and talks; the window reads Clear Sky's own XML (not looked at against these frames) |
+| 12–16 min | The first walk on the Swamps with a shotgun and a detector, then an emission: black, and back in the base | Not yet: the emission, and the scripted knock-out and move |
+| 20–24 min | The PDA: the task with the map; a faction war page (Clear Sky against the Renegades, each side's strength as a row of bars, the aim "Strengthen our presence at the Swamps"); a statistics page | Not yet: Clear Sky's PDA pages (the faction war's scripts load in the harness, its page isn't written) |
+| 24–26 min | A talk with the guide moves the player to another part of the level | Not checked |
+| 26–30 min | The inventory and the search of a body, in Clear Sky's layout (the body left, the worn things and the four state dials in the middle, the ruck right) | Has: the same window reads each game's XML; the search works on the Swamps (harness) |
+| 50–90 min | Trading with the base's trader; blue stash boxes that open as a search; campfires with people around them; night with the torch; "Search (F)" under the crosshair on bodies | Has trading (17 of 22 on the Swamps) and boxes; the tip under the crosshair for bodies and people isn't drawn |
+| 90–130 min | Cordon, the Garbage, the Dark Valley: news stacked bottom left with the sender's icon; many talks; the PDA map with a task's route | Has the news list; other levels than the Swamps not run |
+| 130–170 min | "Your weapon has jammed! Reload" across the top of the screen; Agroprom's underground with a countdown top right and a warning text in the middle of the screen; binoculars; Yantar's bunker | Has the jam message since 14 Nov; not the HUD's timer or the scripts' on-screen texts for it |
+| 180–200 min | The defence at Yantar's factory: the picture tinted yellow-green (the psi field) with the timer running | Not yet: drawn post-process |
+| 200–220 min | The Red Forest and the Army Warehouses: a loading screen between levels with the level's picture; a pseudogiant; a white flash (a teleport anomaly) | Not checked: the load screen with a level's picture |
+| 220–290 min | Night fights with a scoped rifle (the scope's picture); a mounted machine gun; an enemy with his hands up; Limansk; the hospital | Not yet: scope, mounted guns, surrender |
+| 300–320 min | The power plant: a timer top right, then the chase of Strelok with a red bar at the top right of the screen (his shield), teleport rings, blue-white flashes through the scope; the ending film | Not yet |
+
+## Shadow of Chernobyl
+
+| Recording | What the game shows | Noolith |
+|---|---|---|
+| 0–2 min | The intro as a rendered film | Not yet |
+| 2–4 min | Sidorovich's bunker: the talk in the game's brown window (portraits at the top corners, the lines, the questions below); the PDA as a silver hand-held with the tasks left and the map right; the first tip texts in the middle of the screen | Has: the new game on Cordon and the talk (harness); the PDA and the tips of this game aren't written |
+| 4–10 min | The HUD of this game: minimap top left, a small figure bottom left showing the stance (standing, crouching), health and armour bars with the ammo bottom right, round warning icons low on the right | Partly: the HUD reads this game's XML; the stance figure isn't written |
+| 4–40 min | The inventory in this game's layout (the ruck left, the slots and belt in the middle, the figure and its protections right); the trade with Sidorovich (his stock and the player's on either side of his picture); bodies searched in a two-list window | Partly: the actor menu is Call of Pripyat's and Clear Sky's class; this game's three windows (inventory, trade, car body) are different classes, not written. Sidorovich (a trader, not a stalker) isn't traded with yet |
+| 10–40 min | Cordon: the camp, dogs, the bridge's soldiers; the Garbage; rain | Not run past the start |
+| 40–80 min | Agroprom: the underground with a bloodsucker, green glowing anomalies, a stash; "Take the documents to the Barkeep" in the middle of the screen as the task changes; a helicopter overhead; the Bar | Not yet: the task's line on the screen, helicopters |
+| 80–120 min | Lab X18: doors with a number pad to type a code on; fire that moves by itself; then a white-out with a blurred picture and a film | Not yet: the code pad's window, the films |
+| 120–160 min | The Bar's trader, a scoped rifle, the Wild Territory, Yantar's scientists | As above |
+| 160–200 min | Yantar: the picture tinted yellow in the psi field, zombies; lab X16 with a countdown top right and a controller; a film at the switch | Not yet |
+| 200–240 min | The Army Warehouses, the Red Forest road; "The weapon has jammed" text; warning lines at the top of the screen | Has the jam message |
+| 240–280 min | The Brain Scorcher's lab with a film at the switch; Pripyat with a group of stalkers going ahead of the player | Not yet |
+| 280–330 min | The power plant: a countdown top right, helicopters and armoured cars, the sarcophagus | Not yet |
+| 330–360 min | The end: a talk with a hologram (only the questions' box over a dark room), teleports across the plant's roofs with white flashes, the last fight, the ending film | Has the talk; the rest not yet |
+
+## What the three have in common that's missing
+
+In the order it would help a playthrough most:
+
+1. The tip under the crosshair for people and bodies ("Speak (F)", "Search (F)").
+2. The scope's picture when aiming a scoped weapon (all three games, most of the later fights).
+3. Drawn post-process effectors: emissions, psi fields, night vision, the white-outs.
+4. The HUD's countdown timer and the scripts' texts in the middle of the screen.
+5. The films: the intros and endings, and Shadow of Chernobyl's visions.
+6. Shadow of Chernobyl's own inventory, trade, search and PDA windows.
+7. Detectors and artefact hunting (Clear Sky, Call of Pripyat); thrown grenades.
+8. Monsters and people fighting on the level; people walking up to the player.
+9. Clear Sky's PDA pages (the faction war); the technician's window.
