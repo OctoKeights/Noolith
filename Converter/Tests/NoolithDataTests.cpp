@@ -29,6 +29,7 @@
 #include "NoolithData/Game/Weapon.h"
 #include "NoolithData/Game/World.h"
 #include "NoolithData/Game/Anomaly.h"
+#include "NoolithData/Game/Detector.h"
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/Game/Characters.h"
 #include "NoolithData/Game/Dialog.h"
@@ -2978,6 +2979,81 @@ void TestRestrictorShapes()
     Check(!shapes.Inside(above), "shapes: a point above a box is outside it");
 }
 
+void TestDetector()
+{
+    using namespace noolith;
+    using namespace noolith::game;
+    const auto noFile = [](const std::string&, std::string&) { return false; };
+    const auto noList = [](const std::string&, const std::string&) { return std::vector<std::string>(); };
+    const Ini system("[af_a]\naf_rank = 1\ncan_be_controlled = true\n[af_b]\naf_rank = 2\n[medkit]\nclass = II_MEDKI\n"
+                     "[det_simple]\nclass = DET_SIMP\naf_radius = 30\naf_vis_radius = 3\naf_class_1 = af_a\naf_sound_1_ = detectors\\art_beep1\naf_freq_1 = 0.05, 2\n"
+                     "af_class_2 = af_b\naf_sound_2_ = detectors\\art_beep1\naf_freq_2 = 0.05, 2\n"
+                     "[det_adv]:det_simple\nclass = DET_ADVA\naf_vis_radius = 4\n[det_elite]:det_simple\nclass = DET_ELIT\n",
+        "", noFile, noList);
+    DetectorParams simple, advanced, elite, none;
+    Check(DetectorParams::Load(system, "det_simple", simple) && simple.kind == DetectorKind::Simple && simple.rank == 1 && simple.types.size() == 2 &&
+              simple.types["af_a"].periodNear == 0.05f && simple.types["af_a"].periodFar == 2.0f && simple.types["af_a"].sound == "detectors\\art_beep1",
+        "detector: the simple one's artefact kinds, beep periods and sound");
+    Check(DetectorParams::Load(system, "det_adv", advanced) && advanced.rank == 2 && advanced.visRadius == 4.0f && DetectorParams::Load(system, "det_elite", elite) &&
+              elite.rank == 3 && !DetectorParams::Load(system, "medkit", none),
+        "detector: the classes' ranks; another item isn't one");
+
+    DetectedArtefact a, b;
+    ReadArtefactDetection(system, "af_a", a);
+    ReadArtefactDetection(system, "af_b", b);
+    a.id = 1;
+    b.id = 2;
+    Check(a.rank == 1 && a.canHide && b.rank == 2 && !b.canHide, "detector: an artefact's rank and whether it hides");
+    a.position[0] = 15.0f;
+    b.position[0] = 5.0f;
+    const float at[3] = {0.0f, 0.0f, 0.0f};
+
+    Detector det;
+    det.params = simple;
+    Detector::Frame f = det.Update(0.1f, at, at, {a, b});
+    Check(f.hasNearest && f.nearest == 1 && std::fabs(f.signal - 0.5f) < 1e-5f && !f.beep && f.seen.empty() && f.dots.empty(),
+        "detector: the simple one doesn't find a rank 2 artefact; the signal is the distance over the radius");
+    int beeps = 0;
+    float flash = 0.0f, frequency = 0.0f;
+    for (int i = 0; i < 100; ++i)
+    {
+        f = det.Update(0.1f, at, at, {a, b});
+        if (f.beep)
+        {
+            ++beeps;
+            flash = f.flashSeconds;
+            frequency = f.beepFrequency;
+        }
+    }
+    // The period at half the radius: 0.05 + 1.95 * 0.25 = 0.5375 s, so a beep every 7 frames of 0.1 s.
+    Check(beeps == 14 && std::fabs(flash - 0.5f) < 1e-5f && std::fabs(frequency - 1.15f) < 1e-5f, "detector: beeps by the distance, with the lamp and the pitch");
+    a.position[0] = 2.0f;
+    f = det.Update(0.1f, at, at, {a, b});
+    Check(f.seen.size() == 1 && f.seen[0] == 1, "detector: a hiding artefact within the visibility radius is seen");
+
+    det.params = advanced;
+    det.Reset();
+    const float camera[3] = {0.0f, 0.0f, -5.0f};
+    b.position[0] = 0.0f;
+    b.position[2] = 5.0f;
+    a.position[0] = 20.0f;
+    f = det.Update(0.1f, at, camera, {a, b});
+    Check(f.hasNearest && f.nearest == 2 && f.hasDirection && std::fabs(f.direction[2] - 1.0f) < 1e-5f && f.flashSeconds == 0.0f,
+        "detector: the advanced one points from the camera to the nearest artefact");
+
+    det.params = elite;
+    f = det.Update(0.1f, at, camera, {a, b});
+    Check(f.dots.size() == 2 && !f.beep && !f.hasDirection, "detector: the elite one shows every artefact around on its screen");
+    a.position[0] = 40.0f;
+    f = det.Update(0.1f, at, camera, {a, b});
+    Check(f.dots.size() == 1 && f.dots[0].id == 2, "detector: ... within its radius");
+
+    ArtefactVisibility seen;
+    Check(seen.Show() && !seen.Show() && seen.visible && !seen.Update(4.0f, 1) && seen.Update(1.5f, 1) && !seen.visible,
+        "detector: an artefact shown hides again five seconds after it was last seen");
+    Check(seen.Show() && !seen.Update(10.0f, 0) && seen.visible, "detector: ... unless it has no rank");
+}
+
 void TestTrade()
 {
     using namespace noolith;
@@ -3054,6 +3130,7 @@ int main()
     TestNews();
     TestRestrictorShapes();
     TestTrade();
+    TestDetector();
     TestActionPlanner();
     TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
