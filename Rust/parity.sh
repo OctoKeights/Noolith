@@ -27,6 +27,7 @@
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   oggs      the X-Ray parameters of every .ogg of an install
+#   sounds    every .ogg of an install decoded to samples
 set -u
 if [ $# -lt 2 ]; then
     echo "usage: $0 <C++ build folder> <game folder>..." >&2
@@ -127,4 +128,5 @@ whole() {
 
 whole vfs
 whole oggs
+whole sounds
 [ "$bad" -eq 0 ]

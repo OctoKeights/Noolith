@@ -22,6 +22,8 @@
 //!   noolith-parity sndenv <level.snd_env> <senvironment.xr>  a level's sound environment
 //!                                      geometry: the preset under 4000 points
 //!   noolith-parity oggs <install>      the X-Ray parameters of every .ogg of an install
+//!   noolith-parity sounds <install>    every .ogg of an install decoded: channels, sample rate,
+//!                                      how many samples and their CRC
 //!   noolith-parity levelspawn <level.spawn>  a level's spawn objects
 //!   noolith-parity psstatic <level.ps_static>  a level's static particles
 //!   noolith-parity allspawn <all.spawn>  the spawn graph's packets and the patrol paths
@@ -53,7 +55,7 @@ use noolith_data::mesh::{blend_mode_from_shader, compute_bounds, compute_tangent
 use noolith_data::paths::{lexically_relative, path_to_utf8};
 use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
-use noolith_data::sound::read_ogg_params;
+use noolith_data::sound::{decode_ogg, read_ogg_params};
 use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary};
 use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -401,6 +403,30 @@ fn dump_ogg_params(folder: &str) -> Vec<u8> {
         let params = read_ogg_params(&data);
         escape(path, &mut out);
         out.extend_from_slice(format!(" {} {} {} {} {} {}\n", params.from_file as u8, bits(params.min_dist), bits(params.max_dist), bits(params.base_volume), params.game_type, bits(params.max_ai_dist)).as_bytes());
+    }
+    out
+}
+
+fn dump_sounds(folder: &str) -> Vec<u8> {
+    let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
+    let mut out = Vec::new();
+    let Ok(vfs) = Vfs::new(&install) else { return b"no game data\n".to_vec() };
+    for (path, file) in vfs.files() {
+        if !path.ends_with(".ogg") {
+            continue;
+        }
+        let Ok(data) = vfs.read(file) else {
+            out.extend_from_slice(b"no game data\n");
+            return out;
+        };
+        escape(path, &mut out);
+        match decode_ogg(&data) {
+            Ok(sound) => {
+                let bytes: Vec<u8> = sound.samples.iter().flat_map(|sample| sample.to_le_bytes()).collect();
+                out.extend_from_slice(format!(" {} {} {}:{:08x}\n", sound.channels, sound.sample_rate, sound.samples.len(), crc32(&bytes)).as_bytes());
+            }
+            Err(error) => out.extend_from_slice(format!(" error {error}\n").as_bytes()),
+        }
     }
     out
 }
@@ -803,6 +829,7 @@ fn main() {
         (Some("gamemtl"), Some(path)) => dump_game_materials(path),
         (Some("senv"), Some(path)) => dump_sound_environments(path),
         (Some("oggs"), Some(path)) => dump_ogg_params(path),
+        (Some("sounds"), Some(path)) => dump_sounds(path),
         (Some("levelspawn"), Some(path)) => dump_level_spawn(path),
         (Some("psstatic"), Some(path)) => dump_static_particles(path),
         (Some("allspawn"), Some(path)) => dump_all_spawn(path),

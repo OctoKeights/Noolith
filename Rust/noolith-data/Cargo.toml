@@ -1,11 +1,13 @@
 [package]
 name = "noolith-data"
-description = "X-Ray's formats and game rules: the port of Converter/NoolithData. No engine types, no dependencies."
+description = "X-Ray's formats and game rules: the port of Converter/NoolithData. No engine types, no third-party crates."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# The Ogg Vorbis decoder: the port of the C++'s stb_vorbis, a crate of this workspace.
+stb-vorbis-rs = { path = "../stb-vorbis-rs" }
 
 [lints.rust]
 # Set by hand (RUSTFLAGS="--cfg noolith_check_windows" cargo check) to have the Windows-only

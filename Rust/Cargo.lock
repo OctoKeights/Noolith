@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "noolith-data"
 version = "0.1.0"
+dependencies = [
+ "stb-vorbis-rs",
+]
 
 [[package]]
 name = "noolith-parity"

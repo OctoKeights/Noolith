@@ -1,9 +1,11 @@
-//! Game sounds: the 3D parameters X-Ray keeps in an .ogg file's first Vorbis comment
-//! (xrSound/SoundRender_Source.cpp): distance range, base volume and game type. The port of
-//! `ReadOggParams` in `Converter/NoolithData/src/Sound.cpp`.
+//! Game sounds: X-Ray's .ogg files (Ogg Vorbis) decoded to 16-bit PCM, plus the 3D parameters
+//! X-Ray keeps in the file's first Vorbis comment (xrSound/SoundRender_Source.cpp): distance
+//! range, base volume and game type. The port of `Converter/NoolithData/src/Sound.cpp`.
 //!
-//! Decoding the sound itself (`DecodeOgg`) is not here yet: the C++ does it with stb_vorbis, a
-//! third-party C file. See docs/RUST_REWRITE.md.
+//! The C++ decodes with stb_vorbis, a third-party C file; this decodes with `stb-vorbis-rs`,
+//! the port of that file to Rust (`Rust/stb-vorbis-rs`), which gives the same samples.
+
+use stb_vorbis_rs::{Pi, Vorbis};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundParams {
@@ -63,6 +65,51 @@ fn read_comment_packet(ogg: &[u8]) -> Option<Vec<u8>> {
         pos = data;
     }
     None
+}
+
+/// A whole sound, decoded.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DecodedSound {
+    pub channels: i32,
+    pub sample_rate: i32,
+    /// Interleaved.
+    pub samples: Vec<i16>,
+    pub params: SoundParams,
+}
+
+impl DecodedSound {
+    pub fn seconds(&self) -> f64 {
+        if self.channels != 0 && self.sample_rate != 0 {
+            self.samples.len() as f64 / f64::from(self.channels) / f64::from(self.sample_rate)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Decodes a whole .ogg file.
+pub fn decode_ogg(ogg: &[u8]) -> Result<DecodedSound, String> {
+    if ogg.is_empty() || ogg.len() > 0x7FFF_FFFF {
+        return Err("empty or too large".to_string());
+    }
+    // (stb_vorbis with its own pi, in C++, as Sound.cpp builds it.)
+    let mut vorbis = Vorbis::open_with_pi(ogg, Pi::FloatCpp).map_err(|error| format!("not a valid Ogg Vorbis file ({})", error.code()))?;
+    let info = vorbis.info();
+    let length = vorbis.stream_length_in_samples();
+    // (The C++ reserves the length the file claims; a broken file can claim anything.)
+    let mut samples = Vec::with_capacity((length as usize).saturating_mul(info.channels).min(1 << 24));
+    let mut buffer = vec![0i16; 4096 * info.channels];
+    loop {
+        let frames = vorbis.get_samples_short_interleaved(info.channels, &mut buffer);
+        if frames == 0 {
+            break;
+        }
+        samples.extend_from_slice(&buffer[..frames * info.channels]);
+    }
+    if samples.is_empty() {
+        return Err("no audio".to_string());
+    }
+    Ok(DecodedSound { channels: info.channels as i32, sample_rate: info.sample_rate as i32, samples, params: read_ogg_params(ogg) })
 }
 
 /// Reads the X-Ray parameters from an .ogg file's comment header.
@@ -193,5 +240,26 @@ mod tests {
         first.extend_from_slice(&long[..255]);
         let spanning = [page(&[&identification]), first, page(&[&long[255..]])].concat();
         assert!(read_ogg_params(&spanning).from_file);
+    }
+
+    #[test]
+    fn decoding() {
+        // A hundredth of a second of a made-up chirp (ffmpeg made the file: see
+        // Rust/stb-vorbis-rs/tests/data/README.md, mono_tiny.ogg).
+        let chirp = include_bytes!("../tests/data/chirp.ogg");
+        let sound = decode_ogg(chirp).unwrap();
+        assert_eq!((sound.channels, sound.sample_rate, sound.samples.len()), (1, 44100, 441));
+        assert_eq!(sound.seconds(), 0.01);
+        assert_eq!(sound.params, read_ogg_params(chirp));
+        assert!(sound.samples.iter().any(|&sample| sample.abs() > 1000));
+
+        assert_eq!(decode_ogg(&[]).err().as_deref(), Some("empty or too large"));
+        assert_eq!(decode_ogg(b"RIFF....WAVE").err().as_deref(), Some("not a valid Ogg Vorbis file (30)"));
+        // Its headers alone: a sound, with nothing in it.
+        let mut vorbis = Vorbis::open(chirp).unwrap();
+        vorbis.seek_start().unwrap();
+        let headers = &chirp[..vorbis.file_offset() as usize - 30];
+        assert!(decode_ogg(headers).is_err());
+        assert_eq!(DecodedSound::default().seconds(), 0.0);
     }
 }

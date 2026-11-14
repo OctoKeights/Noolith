@@ -22,6 +22,8 @@
 //   NoolithParityDump sndenv <level.snd_env> <senvironment.xr>  a level's sound environment
 //                                         geometry: the preset under 4000 points
 //   NoolithParityDump oggs <install>      the X-Ray parameters of every .ogg of an install
+//   NoolithParityDump sounds <install>    every .ogg of an install decoded: channels, sample rate,
+//                                         how many samples and their CRC
 //   NoolithParityDump levelspawn <level.spawn>  a level's spawn objects
 //   NoolithParityDump psstatic <level.ps_static>  a level's static particles
 //   NoolithParityDump allspawn <all.spawn>  the spawn graph's packets and the patrol paths
@@ -514,6 +516,51 @@ std::string DumpOggParams(const std::string& folder)
     return out;
 }
 
+// Every .ogg of an install decoded: channels, sample rate, how many samples and their CRC, or
+// why it can't be decoded.
+std::string DumpSounds(const std::string& folder)
+{
+    using namespace noolith;
+    const auto install = IdentifyInstall(PathFromUtf8(folder));
+    if (!install)
+        return "not an install\n";
+    std::string out;
+    try
+    {
+        const VirtualFileSystem vfs(*install);
+        for (const auto& [path, file] : vfs.Files())
+        {
+            if (path.size() < 4 || path.compare(path.size() - 4, 4, ".ogg") != 0)
+                continue;
+            DecodedSound sound;
+            std::string error;
+            Escape(path, out);
+            if (!DecodeOgg(vfs.Read(file), sound, &error))
+            {
+                out += " error " + error + "\n";
+                continue;
+            }
+            // (The samples as the bytes of a little-endian file.)
+            Bytes bytes;
+            bytes.reserve(sound.samples.size() * 2);
+            for (const std::int16_t sample : sound.samples)
+            {
+                bytes.push_back(static_cast<std::uint8_t>(static_cast<std::uint16_t>(sample) & 0xFF));
+                bytes.push_back(static_cast<std::uint8_t>(static_cast<std::uint16_t>(sample) >> 8));
+            }
+            char text[96];
+            std::snprintf(text, sizeof(text), " %d %d %u:%08x\n", sound.channels, sound.sampleRate, static_cast<unsigned>(sound.samples.size()),
+                          Crc32(bytes.data(), bytes.size()));
+            out += text;
+        }
+    }
+    catch (const std::exception&)
+    {
+        out += "no game data\n";
+    }
+    return out;
+}
+
 std::string CrcOf(const noolith::Bytes& data)
 {
     char text[32];
@@ -991,6 +1038,8 @@ int main(int argc, char** argv)
         out = DumpSoundEnvironmentGeometry(argv[2], argv[3]);
     else if (what == "oggs" && argc > 2)
         out = DumpOggParams(argv[2]);
+    else if (what == "sounds" && argc > 2)
+        out = DumpSounds(argv[2]);
     else if (what == "levelspawn" && argc > 2)
         out = DumpLevelSpawn(argv[2]);
     else if (what == "psstatic" && argc > 2)
