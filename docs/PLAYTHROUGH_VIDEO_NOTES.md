@@ -26,9 +26,9 @@ Status words: **has** (written, by the library's tests or the script harness), *
 | 5:30 | Skadovsk, inside: a yellow round "no weapon" sign at the right edge of the screen, the weapon put away by itself; people at tables and behind the bar | Partly: the no-weapon zone's logic reaches `hide_weapon`; the sign on the HUD isn't drawn; people stand at their jobs without their animations |
 | 5:45 | A talk indoors; the mission's update as an iconed message ("Mission updated") | Has |
 | 6:15–7:40 | Night in a ship's hold: the torch's round spot, rain outside, the minimap darker | Has the torch; rain not yet |
-| 8:05 | A body on a walkway; the use key opens the search window: the body's name, community and portrait (tinted red) top left, its things in a grid under them with "Take all" below, the player's worn things and state in the middle, the player's ruck right, "Back" at the bottom, both weights | Not yet: the search window (`CUIActorMenu`'s dead body mode). Next to do |
+| 8:05 | A body on a walkway; the use key opens the search window: the body's name, community and portrait (tinted red) top left, its things in a grid under them with "Take all" below, the player's worn things and state in the middle, the player's ruck right, "Back" at the bottom, both weights | Has since 14 Nov: the search window and the engine's search of bodies and boxes (harness: Zaton's eight bodies); the use key on a body is Unreal code, not built |
 | 8:40 | A talk where a reward comes as three iconed messages (an item received, money received, mission completed) | Has the messages; money and items changing hands in a talk go through the scripts' inventory functions (has) |
 | 9:00 on | Outside at night with binoculars; dawn | Has |
 
 Seen so far that Noolith lacks, in the order met: the intro film, the autosave line, people walking
-up to the player, the "no weapon" sign, the body search window, rain.
+up to the player, the "no weapon" sign, rain. (The body search window was written from these notes.)
