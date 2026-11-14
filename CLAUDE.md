@@ -14,6 +14,16 @@
 - Run the NoolithData tests before committing anything that touches `Converter/` (build
   `Converter` with CMake and run `NoolithDataTests`; see `Converter/README.md`).
 
+## The Rust rewrite
+- The game core is being ported from C++ to Rust (`Rust/`, plan and rules in
+  `docs/RUST_REWRITE.md`). Rust owns the game; Unreal only draws it.
+- Run `cargo test` in `Rust/` before committing anything that touches it. A ported module also
+  has to pass `Rust/parity.sh` against the C++ on the games' files.
+- A Rust module names the C++ file it is a port of and keeps its behaviour. No crates in
+  `noolith-data`.
+- The C++ core is the reference until it is replaced: fixes only there, and nothing deleted
+  while Unreal builds against it.
+
 ## Hard rules
 - Never commit anything from the games (S.T.A.L.K.E.R., Anomaly) or converted from them: the
   converter makes it on the player's machine (`ConvertedData/`, `Content/Converted/`, ignored).

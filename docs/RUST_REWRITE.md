@@ -1,0 +1,82 @@
+# The Rust rewrite
+
+Decided on 14 November 2026: the game core moves from C++ to Rust. Rust owns the game (formats,
+configs, game rules, the script engine, the simulation, the UI's windows); Unreal only draws and
+plays what the core says and passes the player's input in. The C++ already had that shape (plain
+C++ core, Unreal as front end), so this is a port module by module, not a redesign.
+
+## What moves and what stays
+
+| Now (C++) | Lines | Becomes |
+|---|---|---|
+| `Converter/NoolithData` (formats, game rules, UI) | about 50,700 | `Rust/noolith-data` |
+| `Source/NoolithScript/Private/Core` (the script engine's core, luabind) | about 15,300 | `Rust/noolith-script` |
+| `Converter/NoolithConverter`, `Converter/ScriptHarness`, `Converter/Tests` | about 5,000 | Rust binaries and `cargo test` |
+| `Source/Noolith`, `Source/NoolithScript` (Unreal modules) | about 25,000 | Stay C++ (Unreal needs it), reworked onto the core's C interface and thinned |
+| `Source/NoolithData` (one-line wrappers) | | Goes: Unreal links the Rust library instead |
+
+## Rules of the port
+
+- **A port, not a rewrite of behaviour.** Each Rust module names the C++ file it comes from, and
+  through it the OpenXRay class or function, and keeps its behaviour: the same parsing, the same
+  order, the same numbers.
+- **Checked against the C++ on the games' own data.** A module is done when (1) its C++ unit
+  tests, carried over, pass under `cargo test`, and (2) the parity check finds no difference
+  from the C++ on all four games' files. `Rust/parity.sh` runs it: the C++ tool
+  (`Converter/Tests/NoolithParityDump.cpp`) and the Rust one (`Rust/noolith-parity`) print what
+  each makes of a file in the same plain form, and the outputs are compared byte for byte. Each
+  ported module adds its dump to both tools.
+- **The C++ stays until it is replaced.** Nothing is deleted while Unreal still builds against
+  it. The C++ library is the reference the Rust is compared with, so during the port it gets
+  fixes only; new features wait for the Rust or go into both.
+- **No dependencies in the core.** `noolith-data` uses the standard library only. X-Ray's
+  formats and rules need nothing else, and it keeps the core building anywhere.
+- **Game text is bytes.** The games' files are single-byte text, not UTF-8. A game string is a
+  `String` whose every char is one of the file's bytes (`noolith_data::text`): nothing is lost,
+  ASCII reads as itself, and sorting matches the C++'s byte order.
+- The repository's other rules (`CLAUDE.md`) hold: nothing from the games is committed, no
+  PowerShell, one logical change per commit.
+
+## Order
+
+Dependency order, with the riskiest piece pulled forward.
+
+| Stage | What | State |
+|---|---|---|
+| 0 | The workspace, game text, paths, the config reader (`Ini`), the parity check | Done: 6,408 `.ltx` files of the four games load the same in both |
+| 1 | Foundations: CRC32, the archive codecs (LZO, LZHUF, the scrambler), archives, the virtual file system, game installs, string tables, console, scheduler, saved games | |
+| 2 | **The script spike:** LuaJIT through its C interface, and luabind's class system as the games' scripts use it (`class "x" (base)`, `super`, properties, C++ classes extended from Lua). Done when one game's scripts load and run `_g.script` and a binder. This is the piece most likely to change the plan, so it comes before the bulk | |
+| 3 | Formats (the converter): textures, OGF meshes, animations, levels, details, AI graphs, spawns, particles, weather, sounds, materials, light animations, videos; then the converter program | |
+| 4 | Game rules: items, characters, the actor, weapons, combat, anomalies, trade, tasks, dialogs, post-process, detectors, grenades, upgrades, the A-Life simulation | |
+| 5 | The UI: X-Ray's window tree, its XML, the HUD, the menus, the actor menu, the PDA, the talk and the sequences | |
+| 6 | The script engine in full: every export of `Source/NoolithScript/Private/Core`, and the harness. Done when all three games start a new game with no script errors and the harness prints what the C++ one does | |
+| 7 | The C interface (`noolith-ffi`: input in, a frame's state and events out, the host's queries) and the Unreal modules moved onto it; then the C++ core is removed | |
+
+## Things known to need care
+
+- **X-Ray's object graphs.** Its windows, server objects and game objects point at each other
+  freely (parents, message targets, owners). In Rust these become indices into an owning store,
+  not references; stage 5 and the simulation in stage 4 are where this matters most.
+- **Lua errors and Rust.** LuaJIT raises errors by unwinding the stack. A Rust function called
+  from Lua must not have values with destructors alive when it raises one. The script crate's
+  binding layer has to make that impossible to get wrong, not leave it to each export.
+- **luabind.** The scripts rely on its class system; nothing ready-made in Rust reproduces it,
+  so it is written here (stage 2).
+- **The front end's answers.** The core asks the host things mid-frame (ray casts, sound
+  lengths, film lengths). A one-way snapshot each frame is not enough; the C interface keeps a
+  table of host functions, as the C++ `Host` does.
+- **LuaJIT and Theora on Windows.** Unreal's build compiles LuaJIT's C sources today. The Rust
+  script crate will need that library built outside Unreal (CMake, or a build script).
+- **Building for Unreal.** The core becomes a static library for `x86_64-pc-windows-msvc`,
+  linked from a module's `Build.cs`; the PC needs the Rust toolchain (rustup) next to Visual
+  Studio.
+
+## Running it
+
+```
+cd Rust
+cargo test                                   # the unit tests
+./parity.sh <C++ build folder> <converted game folder>...
+```
+
+On Windows run `cargo test` from a command prompt; `parity.sh` needs a POSIX shell (Git Bash).
