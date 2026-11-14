@@ -375,14 +375,21 @@ int Engine::RequireLoader(lua_State* state)
         const char* module = lua_tostring(state, 1);
         if (!engine || !module)
             return 0;
-        std::string path = module;
-        std::replace(path.begin(), path.end(), '.', '/');
-        path = engine->dataDir + "/" + path + ".script";
+        std::string name = module;
+        std::replace(name.begin(), name.end(), '.', '/');
+        // Anomaly's scripts require modules by their name alone (require("lua_extensions")), from
+        // the scripts folder: that's looked at after the game data's root.
+        std::string path = engine->dataDir + "/" + name + ".script";
         std::string text;
         if (!engine->host.ReadFile(path, text))
         {
-            lua_pushstring(state, ("\n\tno file '" + path + "' in the game data").c_str());
-            return 1;
+            const std::string inScripts = engine->scriptsDir + "/" + name + ".script";
+            if (!engine->host.ReadFile(inScripts, text))
+            {
+                lua_pushstring(state, ("\n\tno file '" + path + "' or '" + inScripts + "' in the game data").c_str());
+                return 1;
+            }
+            path = inScripts;
         }
         failed = luaL_loadbuffer(state, text.data(), text.size(), ("@" + path).c_str()) != 0;
     }
