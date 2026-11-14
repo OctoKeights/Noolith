@@ -112,6 +112,18 @@ void GameUi::ReleaseWeapon()
     actor->weapon.SetZoomed(false);
 }
 
+bool GameUi::IsSearchShown() const { return IsInventoryShown() && actorMenu->Search() != nullptr; }
+
+void GameUi::ShowSearch(SearchPartner* partner)
+{
+    if (!actorMenu || !partner)
+        return;
+    if (IsInventoryShown())
+        ShowInventory(false);
+    actorMenu->SetSearch(partner);
+    ShowInventory(true);
+}
+
 void GameUi::ShowInventory(bool show)
 {
     if (!actorMenu || show == IsInventoryShown())
@@ -227,6 +239,14 @@ bool GameUi::OnGameKey(int dik, bool down)
 
 void GameUi::OnFrame()
 {
+    // A search that has closed (its Back button, Escape, a talk or the PDA over it): the window
+    // is the inventory again the next time, and the host hears of it once.
+    if (actorMenu && actorMenu->Search() && !IsDialogOpen(actorMenu.get()))
+    {
+        actorMenu->SetSearch(nullptr);
+        if (onSearchClosed)
+            onSearchClosed();
+    }
     if (hud && hudVisible && !AnyDialog())
         hud->Update();
     DialogHolder::OnFrame();

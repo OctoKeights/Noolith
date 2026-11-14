@@ -47,6 +47,7 @@
 #include <filesystem>
 #include <fstream>
 #include "NoolithData/Ui/UiDialog.h"
+#include "NoolithData/Ui/UiActorMenu.h"
 #include "NoolithData/Ui/UiGame.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiMainMenu.h"
@@ -735,6 +736,154 @@ void TestUiSocTextures()
     Check(textures.Find("ui_iconsTotal_found_money") && textures.Find("ui_iconsTotal_found_money")->file == "ui\\ui_common",
         "ui textures (SoC): the first file by name keeps an id another file also has");
     Check(!textures.Find("not_a_description"), "ui textures (SoC): a window layout is not a description");
+    fs::remove_all(root, ec);
+}
+
+void TestUiSearch()
+{
+    // The search window (CUIActorMenu's dead body search mode) on a layout of its own.
+    namespace fs = std::filesystem;
+    using namespace noolith::ui;
+    using namespace noolith::game;
+    const fs::path root = fs::temp_directory_path() / "noolith_ui_search_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "configs" / "ui");
+    auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
+    write(root / "configs" / "ui" / "actor_menu.xml",
+        "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/>\n"
+        "<left_background x=\"0\" y=\"0\" width=\"330\" height=\"768\"/>\n"
+        "<partner_ch_info x=\"11\" y=\"10\" width=\"321\" height=\"89\"><name_static x=\"10\" y=\"18\" width=\"140\" height=\"16\"/>"
+        "<community_static x=\"10\" y=\"36\" width=\"140\" height=\"14\"/><icon x=\"197\" y=\"1\" width=\"123\" height=\"87\"><deadbody r=\"255\" g=\"160\" b=\"160\" a=\"205\"/></icon></partner_ch_info>\n"
+        "<partner_weight x=\"300\" y=\"738\" width=\"45\" height=\"14\"/>\n"
+        "<dragdrop_trash x=\"0\" y=\"0\" width=\"340\" height=\"768\" cell_width=\"340\" cell_height=\"768\" rows_num=\"1\" cols_num=\"1\"/>\n"
+        "<dragdrop_bag x=\"702\" y=\"119\" width=\"306\" height=\"574\" cell_width=\"41\" cell_height=\"41\" rows_num=\"14\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/>\n"
+        "<dragdrop_deadbody_bag x=\"20\" y=\"119\" width=\"306\" height=\"574\" cell_width=\"41\" cell_height=\"41\" rows_num=\"14\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/>\n"
+        "<takeall_button x=\"16\" y=\"695\" width=\"312\" height=\"24\"/>\n<exit_button x=\"353\" y=\"736\" width=\"320\" height=\"24\"/>\n</w>\n");
+    const std::string ltx =
+        "[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n"
+        "[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 11\ninv_grid_y = 12\nbox_size = 50\ninv_weight = 0.2\n"
+        "[quest_papers]\nclass = II_DOC\ninv_grid_x = 1\ninv_grid_y = 1\nquest_item = true\ninv_weight = 0.1\n"
+        "[medkit]\nclass = S_FOOD\ninv_grid_x = 6\ninv_grid_y = 14\nportions = 1\ninv_weight = 0.3\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    ItemCatalogue catalogue(&ini);
+    Actor actor;
+    actor.NewGame(catalogue, nullptr);
+
+    // A body with a box of rounds and a medkit; the test's host moves the items as a game would.
+    struct Body : SearchPartner
+    {
+        Actor* actor = nullptr;
+        const ItemCatalogue* catalogue = nullptr;
+        std::vector<std::unique_ptr<Item>> held;
+        bool takes = true;
+        void Hold(const std::string& section)
+        {
+            auto item = std::make_unique<Item>();
+            item->id = static_cast<std::uint32_t>(9000 + held.size());
+            item->section = section;
+            item->info = catalogue->Get(section);
+            held.push_back(std::move(item));
+        }
+        std::vector<Item*> Items() override
+        {
+            std::vector<Item*> out;
+            for (auto& i : held)
+                out.push_back(i.get());
+            return out;
+        }
+        void Take(Item* item) override
+        {
+            for (auto it = held.begin(); it != held.end(); ++it)
+                if (it->get() == item)
+                {
+                    actor->inventory.Add(item->section, false);
+                    held.erase(it);
+                    return;
+                }
+        }
+        bool Give(Item* item) override
+        {
+            if (!takes)
+                return false;
+            Hold(item->section);
+            actor->inventory.Remove(item);
+            return true;
+        }
+    } body;
+    body.actor = &actor;
+    body.catalogue = &catalogue;
+    body.name = "Spartacus";
+    body.Hold("ammo_9x18");
+    body.Hold("medkit");
+
+    Context ctx;
+    ctx.Load(DiskFileSystem(PathToUtf8(root)), 1024.0f, 768.0f);
+    DialogHolder* holder = CurrentDialogHolder();
+    {
+        GameUi game;
+        game.Init();
+        game.SetActor(&actor);
+        ActorMenu* menu = game.GetActorMenu();
+        Check(menu != nullptr, "ui search: the actor menu's layout loads");
+        if (menu)
+        {
+            int closed = 0;
+            game.onSearchClosed = [&closed] { ++closed; };
+            const std::size_t before = actor.inventory.Count();
+            auto doubleClick = [&](float x, float y) {
+                ctx.cursor = Vec2(x, y);
+                // As the mouse sends it, a frame after it moved there (the windows learn where the
+                // cursor is in their update): the first click, then the second as a double click.
+                game.OnFrame();
+                menu->OnMouseAction(x, y, WINDOW_MOUSE_MOVE);
+                menu->OnMouseAction(x, y, WINDOW_LBUTTON_DOWN);
+                menu->OnMouseAction(x, y, WINDOW_LBUTTON_UP);
+                menu->OnMouseAction(x, y, WINDOW_LBUTTON_DB_CLICK);
+                menu->OnMouseAction(x, y, WINDOW_LBUTTON_UP);
+                game.OnFrame();
+            };
+            game.ShowInventory(true);
+            Check(game.IsInventoryShown() && !game.IsSearchShown(), "ui search: the inventory is not a search");
+            game.ShowSearch(&body);
+            game.OnFrame();
+            Check(game.IsSearchShown() && menu->Search() == &body, "ui search: a search opens over the inventory");
+            // Their list: the box of rounds first (by section), then the medkit; a double click takes one.
+            doubleClick(40.0f, 139.0f);
+            Check(body.held.size() == 1 && body.held[0]->section == "medkit" && actor.inventory.Count() == before + 1 && actor.inventory.FindSection("ammo_9x18"),
+                "ui search: a double click on their thing takes it");
+            // The actor's backpack: a double click gives it back.
+            doubleClick(722.0f, 139.0f);
+            Check(body.held.size() == 2 && actor.inventory.Count() == before && !actor.inventory.FindSection("ammo_9x18"),
+                "ui search: a double click in the backpack gives it to them");
+            // A quest item stays with the actor (ToDeadBodyBag).
+            actor.inventory.Add("quest_papers", false);
+            menu->UpdateContents();
+            doubleClick(722.0f, 139.0f);
+            Check(body.held.size() == 2 && actor.inventory.FindSection("quest_papers"), "ui search: a quest item can't be given");
+            // Take all.
+            ctx.cursor = Vec2(172.0f, 707.0f);
+            game.OnFrame();
+            menu->OnMouseAction(172.0f, 707.0f, WINDOW_MOUSE_MOVE);
+            menu->OnMouseAction(172.0f, 707.0f, WINDOW_LBUTTON_DOWN);
+            menu->OnMouseAction(172.0f, 707.0f, WINDOW_LBUTTON_UP);
+            game.OnFrame();
+            Check(body.held.empty() && actor.inventory.FindSection("ammo_9x18") && actor.inventory.FindSection("medkit"), "ui search: Take all takes everything");
+            // Someone who takes nothing.
+            body.takes = false;
+            doubleClick(722.0f, 139.0f);
+            Check(body.held.empty(), "ui search: nothing goes to someone who takes nothing");
+            Check(closed == 0, "ui search: not closed yet");
+            game.ShowInventory(false);
+            game.OnFrame();
+            Check(closed == 1 && menu->Search() == nullptr && !game.IsSearchShown(), "ui search: closing ends the search, told once");
+            game.OnFrame();
+            game.ShowInventory(true);
+            Check(closed == 1 && game.IsInventoryShown() && !game.IsSearchShown(), "ui search: the next opening is the inventory");
+            game.ShowInventory(false);
+        }
+    }
+    SetCurrentDialogHolder(holder);
     fs::remove_all(root, ec);
 }
 
@@ -2501,6 +2650,7 @@ int main()
     TestWeatherConfigs();
     TestUi();
     TestUiSocTextures();
+    TestUiSearch();
     TestSavedGames();
     TestVideo();
     TestActor();

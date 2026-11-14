@@ -27,6 +27,7 @@ namespace noolith::ui
 {
 class Hud;
 class ActorMenu;
+class SearchPartner;
 class PdaWnd;
 class TalkWnd;
 class MessagesWnd;
@@ -97,6 +98,13 @@ public:
 
     Hud* GetHud() const { return hud.get(); }
     ActorMenu* GetActorMenu() const { return actorMenu.get(); }
+    /**
+     * The search window on a body or a box (CUIGameSP::StartCarBody); the partner must stay until
+     * it's closed. onSearchClosed is called once when it has closed, however it did.
+     */
+    NOOLITH_DATA_API void ShowSearch(SearchPartner* partner);
+    NOOLITH_DATA_API bool IsSearchShown() const;
+    std::function<void()> onSearchClosed;
     PdaWnd* GetPda() const { return pda.get(); }
     TalkWnd* GetTalkWnd() const { return talkWnd.get(); }
 

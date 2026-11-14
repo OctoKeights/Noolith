@@ -94,7 +94,27 @@ private:
     float descriptionWidth = 265.0f;
 };
 
-/** The inventory window. */
+/**
+ * Someone else's things for the search window: a body's (a CInventoryOwner) or a box's
+ * (CInventoryBox), CUIActorMenu's m_pPartnerInvOwner or m_pInvBox in its dead body search mode. The
+ * host keeps the items and moves them (move_item_from_to); the window shows what Items() gives.
+ */
+class SearchPartner
+{
+public:
+    virtual ~SearchPartner() = default;
+    /** A person's name, community and portrait (a UI texture id); a box has none and shows no character info. */
+    std::string name, community, icon;
+    bool person = true;
+    /** What can be taken, as it is now. */
+    virtual std::vector<game::Item*> Items() = 0;
+    /** One of Items() goes to the actor. */
+    virtual void Take(game::Item* item) = 0;
+    /** One of the actor's items goes to them; false if they take nothing (deadbody_can_take_status, a box's can_take). */
+    virtual bool Give(game::Item* item) = 0;
+};
+
+/** The inventory window, and with a partner the search window (CUIActorMenu's mmInventory and mmDeadBodySearch). */
 class ActorMenu : public DialogWnd
 {
 public:
@@ -106,6 +126,12 @@ public:
     NOOLITH_DATA_API void SetActor(game::Actor* a);
     /** The lists again from the actor's inventory (after it changed outside). */
     NOOLITH_DATA_API void UpdateContents();
+    /**
+     * The search window on a body or a box (set before it's shown); nullptr: the inventory. The
+     * partner must stay until the window is hidden or another is set.
+     */
+    NOOLITH_DATA_API void SetSearch(SearchPartner* partner);
+    SearchPartner* Search() const { return search; }
 
     /** A sound ("interface\inv_slot", a sound path without extension) for the host to play. */
     std::function<void(const std::string& sound)> playSound;
@@ -134,6 +160,7 @@ private:
         BagList,
         TrashList,
         QuickList,
+        DeadBodyList,
         ListCount
     };
 
@@ -153,6 +180,11 @@ private:
     bool Use(game::Item* item);
     void Drop(game::Item* item, bool all);
     int QuickSlotAt(const Vec2& absPos) const;
+    void ApplyMode();
+    bool TakeFromPartner(game::Item* item);
+    bool ToDeadBodyBag(game::Item* item);
+    void TakeAllFromPartner();
+    bool PartnerHas(const game::Item* item) const;
 
     game::Actor* actor = nullptr;
     std::array<DragDropList*, ListCount> lists{};
@@ -165,6 +197,17 @@ private:
     Static* weight = nullptr;
     Static* weightMax = nullptr;
     Button3t* exitButton = nullptr;
+    // The search window's own parts.
+    SearchPartner* search = nullptr;
+    Static* leftBackground = nullptr;
+    Window* partnerInfo = nullptr;
+    Static* partnerName = nullptr;
+    Static* partnerCommunity = nullptr;
+    Static* partnerIcon = nullptr;
+    Color partnerDeadColor = 0xFFFFFFFFu;
+    Static* partnerWeightCaption = nullptr;
+    Static* partnerWeight = nullptr;
+    Button3t* takeAllButton = nullptr;
     // ui_actor_state_wnd
     ProgressBar* healthState = nullptr;
     std::array<Static*, 3> bleedingIcons{};

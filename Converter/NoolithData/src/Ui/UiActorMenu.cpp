@@ -328,7 +328,7 @@ bool ActorMenu::Init()
         return false;
     using namespace XmlInit;
     InitWindow(xml, "main", 0, this);
-    CreateStatic(xml, "left_background", this);
+    leftBackground = CreateStatic(xml, "left_background", this);
 
     if (Window* info = CreateWindow(xml, "actor_ch_info", this))
     {
@@ -340,6 +340,19 @@ bool ActorMenu::Init()
             icon->SetStretchTexture(true);
     }
     money = CreateStatic(xml, "actor_money_static", this);
+    if ((partnerInfo = CreateWindow(xml, "partner_ch_info", this)) != nullptr)
+    {
+        XmlScope scope(xml, xml.NavigateToNode("partner_ch_info"));
+        partnerName = CreateStatic(xml, "name_static", partnerInfo);
+        partnerCommunity = CreateStatic(xml, "community_static", partnerInfo);
+        partnerIcon = CreateStatic(xml, "icon", partnerInfo);
+        if (partnerIcon)
+            partnerIcon->SetStretchTexture(true);
+        // CUICharacterInfo: a dead person's portrait is tinted (icon:deadbody).
+        if (xml.NavigateToNode("icon:deadbody"))
+            partnerDeadColor = ColorArgb(static_cast<unsigned>(xml.ReadAttribInt("icon:deadbody", 0, "a", 255)), static_cast<unsigned>(xml.ReadAttribInt("icon:deadbody", 0, "r", 255)),
+                static_cast<unsigned>(xml.ReadAttribInt("icon:deadbody", 0, "g", 255)), static_cast<unsigned>(xml.ReadAttribInt("icon:deadbody", 0, "b", 255)));
+    }
 
     // The slots' highlights (shown while an item for them is dragged).
     Static* highlights[ListCount] = {};
@@ -377,7 +390,7 @@ bool ActorMenu::Init()
             b->SetCustomDraw(true);
 
     static const char* const kLists[ListCount] = {"dragdrop_pistol", "dragdrop_automatic", "dragdrop_outfit", "dragdrop_helmet",
-        "dragdrop_detector", "dragdrop_belt", "dragdrop_bag", "dragdrop_trash", "dragdrop_quick_slots"};
+        "dragdrop_detector", "dragdrop_belt", "dragdrop_bag", "dragdrop_trash", "dragdrop_quick_slots", "dragdrop_deadbody_bag"};
     for (int i = 0; i < ListCount; ++i)
     {
         lists[static_cast<std::size_t>(i)] = CreateDragDropList(xml, kLists[i], this);
@@ -401,6 +414,9 @@ bool ActorMenu::Init()
     }
 
     exitButton = Create3tButton(xml, "exit_button", this);
+    partnerWeightCaption = CreateStatic(xml, "partner_weight_caption", this);
+    partnerWeight = CreateStatic(xml, "partner_weight", this);
+    takeAllButton = Create3tButton(xml, "takeall_button", this);
 
     // ui_actor_state_wnd
     if (Window* state = CreateWindow(xml, "actor_state_info", this))
@@ -455,7 +471,82 @@ bool ActorMenu::Init()
     itemInfo->SetCustomDraw(true); // drawn last, over everything
     AttachChild(itemInfo);
     itemInfo->Init();
+    ApplyMode();
     return true;
+}
+
+void ActorMenu::SetSearch(SearchPartner* partner)
+{
+    if (search == partner)
+        return;
+    search = partner;
+    ApplyMode();
+    if (IsShown())
+        dirty = true;
+}
+
+// InitInventoryMode / InitDeadBodySearchMode and their DeInit: what each mode shows.
+void ActorMenu::ApplyMode()
+{
+    const bool searching = search != nullptr;
+    if (lists[DeadBodyList])
+        lists[DeadBodyList]->Show(searching);
+    if (lists[TrashList])
+        lists[TrashList]->Show(!searching);
+    for (Window* w : {static_cast<Window*>(leftBackground), static_cast<Window*>(partnerWeightCaption), static_cast<Window*>(partnerWeight),
+             static_cast<Window*>(takeAllButton)})
+        if (w)
+            w->Show(searching);
+    if (partnerInfo)
+        partnerInfo->Show(searching && search->person);
+}
+
+bool ActorMenu::PartnerHas(const game::Item* item) const
+{
+    if (!search || !item)
+        return false;
+    for (const game::Item* i : search->Items())
+        if (i == item)
+            return true;
+    return false;
+}
+
+// ToBag for an item that isn't the actor's: move_item_from_to(partner, actor).
+bool ActorMenu::TakeFromPartner(game::Item* item)
+{
+    if (!search || !PartnerHas(item))
+        return false;
+    search->Take(item);
+    PlayActionSound("ruck");
+    dirty = true;
+    return true;
+}
+
+// CUIActorMenu::ToDeadBodyBag: not a quest item, and only if they take things.
+bool ActorMenu::ToDeadBodyBag(game::Item* item)
+{
+    if (!search || !actor || !item || !item->info || item->info->questItem || actor->inventory.Find(item->id) != item)
+        return false;
+    if (actor->activeSlot == item->slot && item->place == Place::Slot)
+        actor->activeSlot = NO_SLOT;
+    if (!search->Give(item))
+        return false;
+    PlayActionSound("ruck");
+    dirty = true;
+    return true;
+}
+
+// CUIActorMenu::TakeAllFromPartner: every cell of their list with the items stacked on it.
+void ActorMenu::TakeAllFromPartner()
+{
+    if (!search)
+        return;
+    const std::vector<game::Item*> items = search->Items();
+    for (game::Item* item : items)
+        search->Take(item);
+    if (!items.empty())
+        PlayActionSound("ruck");
+    dirty = true;
 }
 
 void ActorMenu::SetActor(game::Actor* a)
@@ -507,6 +598,21 @@ void ActorMenu::UpdateContents()
     });
     for (game::Item* i : ruck)
         AddToList(BagList, i);
+    // InitDeadBodySearchMode: their things, the bigger first too.
+    if (search)
+    {
+        std::vector<game::Item*> theirs = search->Items();
+        theirs.erase(std::remove_if(theirs.begin(), theirs.end(), [](const game::Item* i) { return !i || !i->info; }), theirs.end());
+        std::stable_sort(theirs.begin(), theirs.end(), [](const game::Item* a, const game::Item* b) {
+            if (a->info->gridWidth != b->info->gridWidth)
+                return a->info->gridWidth > b->info->gridWidth;
+            if (a->info->gridHeight != b->info->gridHeight)
+                return a->info->gridHeight > b->info->gridHeight;
+            return a->section < b->section;
+        });
+        for (game::Item* i : theirs)
+            AddToList(DeadBodyList, i);
+    }
     // The belt's free cells: as many as the outfit holds.
     if (DragDropList* belt = lists[BeltList])
         belt->SetCellsCapacity(Vec2i(std::clamp(inv.BeltWidth(), 0, std::max(1, belt->maxCapacity.x)), 1));
@@ -640,6 +746,19 @@ void ActorMenu::OnItemDrop(InventoryCellItem* cell, DragDropList* target)
         return;
     const ListId from = ListOf(cell->OwnerList());
     const ListId to = ListOf(target);
+    if (from == DeadBodyList)
+    {
+        // Their things go to the backpack; inside their list they stay as they lie.
+        if (to == BagList)
+            TakeFromPartner(item);
+        return;
+    }
+    if (to == DeadBodyList)
+    {
+        if (from != QuickList)
+            ToDeadBodyBag(item);
+        return;
+    }
     if (from == QuickList)
     {
         // Out of a quick slot: the slot's emptied (the item stays where it is).
@@ -713,6 +832,16 @@ void ActorMenu::OnItemDbClick(InventoryCellItem* cell)
         Use(item);
         return;
     }
+    if (from == DeadBodyList)
+    {
+        TakeFromPartner(item);
+        return;
+    }
+    if (from == BagList && search)
+    {
+        ToDeadBodyBag(item);
+        return;
+    }
     if (from == BagList)
     {
         // CUIActorMenu::OnItemDbClick: food is eaten; what has a slot goes there; artefacts to the belt.
@@ -730,7 +859,7 @@ void ActorMenu::OnItemDbClick(InventoryCellItem* cell)
 void ActorMenu::ShowProperties(InventoryCellItem* cell)
 {
     game::Item* item = cell ? cell->Item() : nullptr;
-    if (!actor || !item || !item->info || !properties)
+    if (!actor || !item || !item->info || !properties || ListOf(cell->OwnerList()) == DeadBodyList)
         return;
     propertiesItem = item;
     properties->RemoveAll();
@@ -801,6 +930,11 @@ void ActorMenu::SendMessage(Window* sender, int msg, void* data)
         HideDialog();
         return;
     }
+    if (sender == takeAllButton && msg == BUTTON_CLICKED)
+    {
+        TakeAllFromPartner();
+        return;
+    }
     if (sender == properties && msg == PROPERTY_CLICKED)
     {
         OnProperty();
@@ -838,6 +972,7 @@ void ActorMenu::Show(bool show)
 {
     if (show && !IsShown())
     {
+        ApplyMode();
         UpdateContents();
         PlayActionSound("open");
     }
@@ -857,9 +992,10 @@ bool ActorMenu::OnMouseAction(float x, float y, int mouseAction)
     // An item being dragged follows the mouse; let go, it lands on the list under it.
     if (CellItem* dragged = DragDropList::DragItem())
     {
+        // The lists of this mode only (the trash and their list lie over each other).
         std::vector<DragDropList*> candidates;
         for (DragDropList* l : lists)
-            if (l)
+            if (l && l->IsShown())
                 candidates.push_back(l);
         DragDropList::UpdateDrag(candidates);
         if (mouseAction == WINDOW_LBUTTON_UP)
@@ -914,6 +1050,26 @@ void ActorMenu::UpdateInfo()
         weightMax->SetText(Format("(max %.1f %s)", actor->MaxCarryWeight(), kg));
     if (money)
         money->SetText(std::to_string(actor->money) + " " + Currency());
+    if (search)
+    {
+        // UpdateDeadBodyBag: what their things weigh; the partner's character info.
+        float total = 0.0f;
+        for (const game::Item* i : search->Items())
+            if (i)
+                total += i->Weight();
+        if (partnerWeight)
+            partnerWeight->SetText(Format("%.1f %s", total, kg));
+        if (partnerName)
+            partnerName->SetText(Translate(search->name));
+        if (partnerCommunity)
+            partnerCommunity->SetText(Translate(search->community));
+        if (partnerIcon && !search->icon.empty() && partnerIcon->GetStaticItem().Texture() != search->icon)
+        {
+            partnerIcon->InitTexture(search->icon);
+            partnerIcon->SetStretchTexture(true);
+            partnerIcon->SetTextureColor(partnerDeadColor);
+        }
+    }
     if (name)
         name->SetText(Translate(actor->name));
     if (community)
@@ -1017,7 +1173,8 @@ void ActorMenu::Update()
     if (itemInfo)
     {
         const bool show = focused && !DragDropList::DragItem() && !(properties && properties->IsShown()) && HasUI() &&
-                          UI().timeMs - focusTime > static_cast<std::uint32_t>(itemInfo->delayMs) && actor && actor->inventory.Find(focused->id);
+                          UI().timeMs - focusTime > static_cast<std::uint32_t>(itemInfo->delayMs) && actor &&
+                          (PartnerHas(focused) || actor->inventory.Find(focused->id) == focused);
         if (show && !itemInfo->IsShown())
         {
             itemInfo->SetItem(focused, actor);
