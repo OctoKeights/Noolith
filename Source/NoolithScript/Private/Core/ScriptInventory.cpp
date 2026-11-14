@@ -9,6 +9,9 @@
 #include "LuaInclude.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Ini.h"
+#include "NoolithData/Ui/UiActorMenu.h"
+#include "NoolithData/Ui/UiCore.h"
+#include "NoolithData/Ui/UiGame.h"
 #include "ScriptCore.h"
 #include "ScriptMath.h"
 #include <algorithm>
@@ -461,6 +464,163 @@ void Engine::SyncActorInventory()
         FireItemCallback(*this, "on_item_take", id);
     for (uint16_t id : lost)
         FireItemCallback(*this, "on_item_drop", id);
+}
+
+namespace
+{
+// A body's or a box's things for the search window: the simulation's item objects they hold,
+// each shown as an item of the library (its section's, with the object's condition and rounds),
+// and moved between them and the actor as move_item_from_to does.
+class HeldThings : public ui::SearchPartner
+{
+public:
+    HeldThings(Engine& inEngine, uint16_t inOwner) : engine(inEngine), owner(inOwner) {}
+    uint16_t Owner() const { return owner; }
+    bool canTake = true; // deadbody_can_take_status, a box's can_take
+
+    std::vector<game::Item*> Items() override
+    {
+        // The items they hold now; the ones shown before stay the same items.
+        ALifeSimulator* alife = engine.ALife();
+        const game::Actor* player = engine.GameActor();
+        const game::ItemCatalogue* catalogue = player ? player->inventory.Catalogue() : nullptr;
+        std::vector<game::Item*> out;
+        std::map<uint16_t, std::unique_ptr<game::Item>> now;
+        if (alife && catalogue)
+            for (uint16_t id : CarriedItems(engine, owner))
+            {
+                const ServerItem* object = dynamic_cast<const ServerItem*>(alife->Object(id));
+                // What has no place in an inventory's grid isn't shown (CInventory::AddAvailableItems
+                // leaves out what can't be taken).
+                const game::ItemInfo* info = object ? catalogue->Get(object->sectionName) : nullptr;
+                if (!info)
+                    continue;
+                std::unique_ptr<game::Item>& item = now[id];
+                if (auto kept = shown.find(id); kept != shown.end())
+                    item = std::move(kept->second);
+                else
+                {
+                    item = std::make_unique<game::Item>();
+                    item->id = 0x80000000u | id; // not one of the player's item ids
+                    item->section = object->sectionName;
+                    item->info = info;
+                }
+                item->condition = object->condition;
+                if (const ServerItemWeapon* weapon = dynamic_cast<const ServerItemWeapon*>(object))
+                    item->ammo = weapon->ammoElapsed;
+                if (const ServerItemAmmo* ammo = dynamic_cast<const ServerItemAmmo*>(object))
+                    item->ammo = ammo->ammoLeft;
+                out.push_back(item.get());
+            }
+        shown = std::move(now);
+        return out;
+    }
+
+    void Take(game::Item* item) override
+    {
+        ALifeSimulator* alife = engine.ALife();
+        for (const auto& [id, held] : shown)
+            if (held.get() == item)
+            {
+                if (ServerDynamicObject* object = alife ? alife->Object(id) : nullptr)
+                {
+                    engine.SyncActorInventory();
+                    alife->MoveItem(object, kInventoryActorId);
+                    engine.SyncActorInventory();
+                }
+                return;
+            }
+    }
+
+    bool Give(game::Item* item) override
+    {
+        ALifeSimulator* alife = engine.ALife();
+        if (!canTake || !alife || !item)
+            return false;
+        engine.SyncActorInventory();
+        const ActorItems& items = ActorItemsOf(engine);
+        const auto found = items.serverOf.find(item->id);
+        ServerDynamicObject* object = found != items.serverOf.end() && found->second != kNoItemOwner ? alife->Object(found->second) : nullptr;
+        if (!object)
+            return false;
+        alife->MoveItem(object, owner);
+        engine.SyncActorInventory();
+        return true;
+    }
+
+private:
+    Engine& engine;
+    uint16_t owner;
+    std::map<uint16_t, std::unique_ptr<game::Item>> shown; // by the item object's id
+};
+
+std::shared_ptr<void>& SearchSlot(Engine& engine) { return engine.Singleton("search"); }
+} // namespace
+
+bool Engine::StartSearch(uint16_t partnerId)
+{
+    ALifeSimulator* simulator = ALife();
+    ServerDynamicObject* object = simulator && partnerId != kInventoryActorId ? simulator->Object(partnerId) : nullptr;
+    if (!object || !GameActor())
+        return false;
+    const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(object);
+    const ServerTraderAbstract* person = dynamic_cast<const ServerTraderAbstract*>(object);
+    const bool box = dynamic_cast<const ServerInventoryBox*>(object) != nullptr;
+    // CActor::ActorUse: a box; or someone dead whose body isn't closed (deadbody_closed_status).
+    if (!box && !(creature && !creature->alive()))
+        return false;
+    if (person && person->deadBodyClosed)
+        return false;
+    StopSearch();
+    auto things = std::make_shared<HeldThings>(*this, partnerId);
+    things->person = person != nullptr;
+    things->canTake = !person || person->deadBodyCanTake;
+    if (person)
+    {
+        const bool translate = HasUiContext();
+        things->name = translate ? UiContext().strings.Translate(person->characterName) : person->characterName;
+        const int community = simulator->CommunityOf(partnerId);
+        if (community >= 0)
+            things->community = simulator->CommunityTable().Name(community);
+        things->icon = person->characterIcon;
+        if (things->icon.empty())
+            if (const game::SpecificCharacter* character = simulator->Characters().Find(person->specificCharacter))
+                things->icon = character->icon;
+        // CUIActorMenu::InitDeadBodySearchMode: what a dead person knew, the actor knows now (not a monster's).
+        if (const std::vector<std::string>* known = simulator->KnownInfos(partnerId))
+        {
+            const std::vector<std::string> infos = *known;
+            for (const std::string& info : infos)
+            {
+                TransferInfoPortion(*this, kInventoryActorId, info.c_str(), true);
+                simulator->DisableInfo(partnerId, info.c_str());
+            }
+        }
+    }
+    SearchSlot(*this) = things;
+    // CUIGameSP::StartCarBody: the search window over the game.
+    if (IsGameUiActive())
+    {
+        GameUi().onSearchClosed = [this] { SearchSlot(*this).reset(); };
+        GameUi().ShowSearch(things.get());
+    }
+    return true;
+}
+
+void Engine::StopSearch()
+{
+    if (!SearchSlot(*this))
+        return;
+    if (HasGameUi() && GameUi().IsSearchShown())
+        GameUi().ShowInventory(false);
+    if (HasGameUi() && GameUi().GetActorMenu())
+        GameUi().GetActorMenu()->SetSearch(nullptr);
+    SearchSlot(*this).reset();
+}
+
+ui::SearchPartner* Engine::Search()
+{
+    return static_cast<HeldThings*>(SearchSlot(*this).get());
 }
 
 void Engine::DestroyItemObjectsOf(uint16_t owner)

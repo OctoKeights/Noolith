@@ -27,6 +27,7 @@ class Context;     // NoolithData/Ui/UiCore.h: the UI's resources, cursor and dr
 class MainMenu;    // NoolithData/Ui/UiMainMenu.h: the main menu's dialogs
 class KeyBindings; // NoolithData/Ui/UiInput.h
 class GameUi;      // NoolithData/Ui/UiGame.h: the HUD, inventory and PDA
+class SearchPartner; // NoolithData/Ui/UiActorMenu.h: a body's or a box's things in the search window
 } // namespace ui
 namespace game
 {
@@ -435,6 +436,14 @@ public:
     // The dialog a person opens a talk with: the one their scripts set, else their character's.
     std::string StartDialogOf(uint16_t id);
     // The actor's tasks (NoolithData/Game/Tasks.h): what the PDA lists and the map points at.
+    // Searching a body or a box, as the use key does on one (CActor::ActorUse on a dead
+    // CInventoryOwner or a CInventoryBox, CUIGameSP::StartCarBody): false if it isn't one, isn't
+    // dead, or is closed to searching. A dead person's info portions go to the actor
+    // (CUIActorMenu::InitDeadBodySearchMode). The search window opens when the game's UI is on;
+    // Search() gives what's shown and moves the things (nullptr when no search is on).
+    bool StartSearch(uint16_t partnerId);
+    void StopSearch();
+    ui::SearchPartner* Search();
     // UpdateTasks checks the ones in progress (UpdateALife does it each frame).
     game::TaskManager& Tasks();
     void UpdateTasks();
