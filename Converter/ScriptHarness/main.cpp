@@ -9,6 +9,7 @@
 //   --at <object>      start the actor where a server object is (alife():object(name))
 //   --talk             try a talk with every living person on the level
 //   --search           search every body on the level: what it holds, one thing taken and given back
+//   --trade            trade with every living person on the level who will: stock, prices, a sale and a purchase
 //   --assume-sounds    take a sound set the data hasn't got as present (its first file)
 //   --stub-marshal     a stand-in for Anomaly's built-in marshal library that fails when used
 //   --quiet            only errors and the summary
@@ -178,7 +179,7 @@ int main(int argc, char** argv)
     }
     const std::string dataDir = argv[1], level = argv[2];
     double seconds = argc > 3 && argv[3][0] != '-' ? std::atof(argv[3]) : 10.0;
-    bool talk = false, search = false;
+    bool talk = false, search = false, trade = false;
     std::vector<std::string> lua;
     std::string atObject;
     bool stubMarshal = false;
@@ -190,6 +191,8 @@ int main(int argc, char** argv)
             talk = true;
         else if (a == "--search")
             search = true;
+        else if (a == "--trade")
+            trade = true;
         else if (a == "--assume-sounds")
             host.assumeSounds = true;
         else if (a == "--quiet")
@@ -362,6 +365,79 @@ int main(int argc, char** argv)
         }
         engine.SetGameUiActive(false);
         std::cout << "== search: " << searched << " of " << bodies << " bodies on the level\n";
+    }
+
+    if (trade)
+    {
+        // Every living person who trades: what they offer and for how much, what they'd pay for
+        // the actor's things, then one sale and one purchase through the trade window's own deal.
+        std::vector<std::string> ids;
+        engine.RunString(
+            "local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and o:alive() then t[#t+1] = tostring(id) end end return table.concat(t, ',')",
+            error, &ids);
+        engine.SetGameUiActive(true);
+        int people = 0, traders = 0;
+        std::stringstream ss(ids.empty() ? std::string() : ids[0]);
+        std::string id;
+        while (std::getline(ss, id, ','))
+        {
+            ++people;
+            const uint16_t pid = (uint16_t)std::stoi(id);
+            if (!engine.StartTrade(pid))
+                continue;
+            ui::TradePartner* partner = engine.Trade();
+            std::vector<game::Item*> stock = partner->Items();
+            int buys = 0;
+            game::Item* toSell = nullptr;
+            for (game::Item* i : actor.inventory.All())
+                if (partner->Buys(i) && partner->Price(i, true) > 0)
+                {
+                    ++buys;
+                    if (!toSell && i->place == game::Place::Ruck)
+                        toSell = i;
+                }
+            if (stock.empty() && buys == 0)
+            {
+                engine.StopTrade();
+                continue;
+            }
+            ++traders;
+            const bool window = engine.HasGameUi() && engine.GameUi().IsTradeShown();
+            std::cout << "  trader " << partner->name << " (" << partner->community << "): money " << partner->Money() << ", " << stock.size() << " things for sale, carries "
+                      << partner->Weight() << " of " << partner->MaxWeight() << " kg, buys " << buys << " of the actor's " << actor.inventory.Count() << " things, window "
+                      << (window ? "open" : "not open") << "\n";
+            std::string sample;
+            for (size_t k = 0; k < stock.size() && k < 5; ++k)
+                sample += " " + stock[k]->section + "=" + std::to_string(partner->Price(stock[k], false));
+            if (!sample.empty())
+                std::cout << "    asks:" << sample << "\n";
+            if (toSell)
+            {
+                const std::string section = toSell->section;
+                const int price = partner->Price(toSell, true), before = actor.money;
+                const size_t had = actor.inventory.Count();
+                partner->Perform({toSell}, {}, price, 0);
+                std::cout << "    sold " << section << " for " << price << ": money " << before << " -> " << actor.money << ", things " << had << " -> " << actor.inventory.Count()
+                          << ", theirs " << partner->Money() << "\n";
+            }
+            stock = partner->Items();
+            game::Item* toBuy = nullptr;
+            for (game::Item* i : stock)
+                if (partner->Price(i, false) > 0 && partner->Price(i, false) <= actor.money && (!toBuy || partner->Price(i, false) < partner->Price(toBuy, false)))
+                    toBuy = i;
+            if (toBuy)
+            {
+                const std::string section = toBuy->section;
+                const int price = partner->Price(toBuy, false), before = actor.money;
+                const size_t had = actor.inventory.Count();
+                partner->Perform({}, {toBuy}, 0, price);
+                std::cout << "    bought " << section << " for " << price << ": money " << before << " -> " << actor.money << ", things " << had << " -> " << actor.inventory.Count()
+                          << ", their stock " << stock.size() << " -> " << partner->Items().size() << "\n";
+            }
+            engine.StopTrade();
+        }
+        engine.SetGameUiActive(false);
+        std::cout << "== trade: " << traders << " of " << people << " people on the level trade\n";
     }
 
     for (const std::string& code : lua)
