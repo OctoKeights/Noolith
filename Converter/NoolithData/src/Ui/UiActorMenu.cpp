@@ -325,7 +325,7 @@ bool ActorMenu::Init()
         return false;
     XmlReader xml;
     if (!UI().LoadXml(xml, "actor_menu.xml"))
-        return false;
+        return InitSoc();
     using namespace XmlInit;
     InitWindow(xml, "main", 0, this);
     leftBackground = CreateStatic(xml, "left_background", this);
@@ -490,6 +490,160 @@ bool ActorMenu::Init()
     return true;
 }
 
+bool ActorMenu::InitSoc()
+{
+    using namespace XmlInit;
+    XmlReader inventory, carbody, tradeXml;
+    if (!UI().LoadXml(inventory, "inventory_new.xml"))
+        return false;
+    socLayout = true;
+    SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+    auto modeWindow = [this](int mode) {
+        Window* w = new Window();
+        w->SetAutoDelete(true);
+        w->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+        AttachChild(w);
+        socModes[static_cast<std::size_t>(mode)].wnd = w;
+        return w;
+    };
+    auto setUp = [this](ListId id, DragDropList* list) {
+        lists[static_cast<std::size_t>(id)] = list;
+        if (list)
+            list->SetMessageTarget(this);
+        return list;
+    };
+    // CUICharacterInfo from trade_character.xml inside a static_icon.
+    auto character = [](XmlReader& characterXml, Static* parent, Static*& nameOut, Static*& communityOut, Static*& iconOut) {
+        if (!parent)
+            return;
+        iconOut = CreateStatic(characterXml, "icon_static", parent);
+        if (iconOut)
+            iconOut->SetStretchTexture(true);
+        nameOut = CreateStatic(characterXml, "name_static", parent);
+        CreateStatic(characterXml, "community_caption", parent);
+        communityOut = CreateStatic(characterXml, "community_static", parent);
+    };
+    XmlReader characterXml;
+    const bool haveCharacter = UI().LoadXml(characterXml, "trade_character.xml");
+
+    // The inventory (CUIInventoryWnd::Init).
+    {
+        SocMode& m = socModes[0];
+        Window* w = modeWindow(0);
+        CreateStatic(inventory, "belt_slots", w);
+        CreateStatic(inventory, "back", w);
+        CreateStatic(inventory, "bottom_static", w);
+        Static* bagWnd = CreateStatic(inventory, "bag_static", w);
+        m.money = CreateStatic(inventory, "money_static", w);
+        CreateStatic(inventory, "descr_static", w);
+        if (Static* progress = CreateStatic(inventory, "progress_background", w))
+        {
+            healthState = CreateProgressBar(inventory, "progress_bar_health", progress);
+            sensors[4].progress = CreateProgressBar(inventory, "progress_bar_psy", progress);
+            sensors[0].progress = CreateProgressBar(inventory, "progress_bar_radiation", progress);
+        }
+        m.bag = CreateDragDropList(inventory, "dragdrop_bag", bagWnd ? static_cast<Window*>(bagWnd) : w);
+        if (m.bag)
+            m.bag->SetMessageTarget(this);
+        if (DragDropList* belt = setUp(BeltList, CreateDragDropList(inventory, "dragdrop_belt", w)))
+            belt->maxCapacity = belt->CellsCapacity();
+        setUp(OutfitList, CreateDragDropList(inventory, "dragdrop_outfit", w));
+        setUp(PistolList, CreateDragDropList(inventory, "dragdrop_pistol", w));
+        setUp(AutomaticList, CreateDragDropList(inventory, "dragdrop_automatic", w));
+        m.exit = Create3tButton(inventory, "exit_button", w);
+    }
+    // The search of a body or a box (CUICarBodyWnd::Init): our things left, theirs right.
+    if (UI().LoadXml(carbody, "carbody_new.xml"))
+    {
+        SocMode& m = socModes[1];
+        Window* w = modeWindow(1);
+        CreateStatic(carbody, "top_background", w);
+        CreateStatic(carbody, "bottom_background", w);
+        Static* ours = CreateStatic(carbody, "static_icon", w, 0);
+        Static* theirs = CreateStatic(carbody, "static_icon", w, 1);
+        if (haveCharacter)
+        {
+            character(characterXml, ours, m.name, m.community, m.icon);
+            character(characterXml, theirs, m.partnerName, m.partnerCommunity, m.partnerIcon);
+        }
+        m.partnerInfo = theirs;
+        Static* ourBag = CreateStatic(carbody, "our_bag_static", w);
+        Static* othersBag = CreateStatic(carbody, "others_bag_static", w);
+        CreateFrameWindow(carbody, "frame_window", w);
+        m.bag = CreateDragDropList(carbody, "dragdrop_list_our", ourBag ? static_cast<Window*>(ourBag) : w);
+        if (m.bag)
+            m.bag->SetMessageTarget(this);
+        setUp(DeadBodyList, CreateDragDropList(carbody, "dragdrop_list_other", othersBag ? static_cast<Window*>(othersBag) : w));
+        takeAllButton = Create3tButton(carbody, "take_all_btn", w);
+    }
+    // The trade (CUITradeWnd::Init): the two bags at the sides, the two offers in the middle,
+    // one button that makes the whole deal and one that goes back to the talk.
+    if (UI().LoadXml(tradeXml, "trade.xml"))
+    {
+        SocMode& m = socModes[2];
+        Window* w = modeWindow(2);
+        CreateStatic(tradeXml, "top_background", w);
+        CreateStatic(tradeXml, "bottom_background", w);
+        Static* ours = CreateStatic(tradeXml, "static_icon", w, 0);
+        Static* theirs = CreateStatic(tradeXml, "static_icon", w, 1);
+        if (haveCharacter)
+        {
+            character(characterXml, ours, m.name, m.community, m.icon);
+            character(characterXml, theirs, m.partnerName, m.partnerCommunity, m.partnerIcon);
+        }
+        m.partnerInfo = theirs;
+        Static* ourBag = CreateStatic(tradeXml, "our_bag_static", w);
+        Static* othersBag = CreateStatic(tradeXml, "others_bag_static", w);
+        Static* ourTrade = CreateStatic(tradeXml, "static", w, 0);
+        Static* othersTrade = CreateStatic(tradeXml, "static", w, 1);
+        m.money = CreateStatic(tradeXml, "our_money_static", ourBag ? static_cast<Window*>(ourBag) : w);
+        partnerMoney = CreateStatic(tradeXml, "other_money_static", othersBag ? static_cast<Window*>(othersBag) : w);
+        setUp(ActorTradeBagList, CreateDragDropList(tradeXml, "dragdrop_list", ourBag ? static_cast<Window*>(ourBag) : w, 0));
+        setUp(PartnerBagList, CreateDragDropList(tradeXml, "dragdrop_list", othersBag ? static_cast<Window*>(othersBag) : w, 1));
+        setUp(ActorTradeList, CreateDragDropList(tradeXml, "dragdrop_list", ourTrade ? static_cast<Window*>(ourTrade) : w, 2));
+        setUp(PartnerTradeList, CreateDragDropList(tradeXml, "dragdrop_list", othersTrade ? static_cast<Window*>(othersTrade) : w, 3));
+        // The prices over the two offers (price_mt_static: "your items, price: N").
+        auto price = [&](Static* parent, TradeBar& bar) {
+            if (!parent || !tradeXml.NavigateToNode("price_mt_static"))
+                return;
+            bar.wnd = parent;
+            bar.price = new Static("price");
+            bar.price->SetAutoDelete(true);
+            bar.price->SetWndRect(Rect(tradeXml.ReadAttribFlt("price_mt_static", 0, "x", 0.0f), tradeXml.ReadAttribFlt("price_mt_static", 0, "y", 0.0f),
+                tradeXml.ReadAttribFlt("price_mt_static", 0, "x", 0.0f) + tradeXml.ReadAttribFlt("price_mt_static", 0, "width", 300.0f),
+                tradeXml.ReadAttribFlt("price_mt_static", 0, "y", 0.0f) + tradeXml.ReadAttribFlt("price_mt_static", 0, "height", 40.0f)));
+            if (const Font* font = UI().fonts.Get("graffiti22"))
+                bar.price->SetFont(font);
+            bar.price->SetTextColor(ColorArgb(255, 240, 215, 185));
+            parent->AttachChild(bar.price);
+        };
+        price(ourTrade, actorBar);
+        price(othersTrade, partnerBar);
+        buyButton = Create3tButton(tradeXml, "button", w, 0);
+        m.exit = Create3tButton(tradeXml, "button", w, 1);
+    }
+
+    static const char* const kSounds[] = {"snd_open", "snd_close", "snd_item_to_slot", "snd_item_to_belt", "snd_item_to_ruck",
+        "snd_properties", "snd_drop_item", "snd_attach_addon", "snd_detach_addon", "snd_item_use"};
+    for (std::size_t i = 0; i < sounds.size(); ++i)
+        sounds[i] = inventory.Read(std::string("action_sounds:") + kSounds[i], 0, "");
+
+    properties = new PropertiesBox();
+    properties->SetAutoDelete(true);
+    properties->Init(inventory);
+    AttachChild(properties);
+    properties->SetMessageTarget(this);
+    properties->Show(false);
+
+    itemInfo = new ItemInfoWnd();
+    itemInfo->SetAutoDelete(true);
+    itemInfo->SetCustomDraw(true);
+    AttachChild(itemInfo);
+    itemInfo->Init();
+    ApplyMode();
+    return true;
+}
+
 void ActorMenu::SetTrade(TradePartner* partner)
 {
     if (trade == partner)
@@ -528,6 +682,26 @@ void ActorMenu::ApplyMode()
         if (w)
             w->Show(on);
     };
+    if (socLayout)
+    {
+        // One of the three windows; the parts each has of its own stand in for the shared ones.
+        const std::size_t mode = trading ? 2u : searching ? 1u : 0u;
+        for (std::size_t i = 0; i < socModes.size(); ++i)
+            show(socModes[i].wnd, i == mode);
+        const SocMode& m = socModes[mode];
+        if (lists[BagList] && lists[BagList] != m.bag)
+            lists[BagList]->ClearAll(true);
+        lists[BagList] = m.bag;
+        name = m.name;
+        community = m.community;
+        icon = m.icon;
+        partnerInfo = m.partnerInfo;
+        partnerName = m.partnerName;
+        partnerCommunity = m.partnerCommunity;
+        partnerIcon = m.partnerIcon;
+        money = m.money;
+        exitButton = m.exit;
+    }
     show(lists[DeadBodyList], searching);
     show(lists[TrashList], !searching && !trading);
     show(lists[BagList], !trading);
@@ -1192,7 +1366,8 @@ void ActorMenu::SendMessage(Window* sender, int msg, void* data)
     }
     if ((sender == buyButton || sender == sellButton) && msg == BUTTON_CLICKED)
     {
-        PerformTrade(sender == buyButton, sender == sellButton);
+        // (Shadow of Chernobyl's one button makes the whole deal.)
+        PerformTrade(sender == buyButton || socLayout, sender == sellButton || socLayout);
         return;
     }
     if (sender == takeAllButton && msg == BUTTON_CLICKED)

@@ -43,12 +43,12 @@ NOOLITH_DATA_API Window* CreateWindow(const XmlReader& xml, const std::string& p
 NOOLITH_DATA_API Static* CreateStatic(const XmlReader& xml, const std::string& path, Window* parent, int index = 0);
 NOOLITH_DATA_API Static* CreateTextWnd(const XmlReader& xml, const std::string& path, Window* parent);
 NOOLITH_DATA_API ProgressBar* CreateProgressBar(const XmlReader& xml, const std::string& path, Window* parent);
-NOOLITH_DATA_API Button3t* Create3tButton(const XmlReader& xml, const std::string& path, Window* parent);
+NOOLITH_DATA_API Button3t* Create3tButton(const XmlReader& xml, const std::string& path, Window* parent, int index = 0);
 NOOLITH_DATA_API CheckButton* CreateCheck(const XmlReader& xml, const std::string& path, Window* parent);
 NOOLITH_DATA_API FrameWindow* CreateFrameWindow(const XmlReader& xml, const std::string& path, Window* parent);
 NOOLITH_DATA_API FrameLine* CreateFrameLine(const XmlReader& xml, const std::string& path, Window* parent);
 NOOLITH_DATA_API ScrollView* CreateScrollView(const XmlReader& xml, const std::string& path, Window* parent);
-NOOLITH_DATA_API DragDropList* CreateDragDropList(const XmlReader& xml, const std::string& path, Window* parent);
+NOOLITH_DATA_API DragDropList* CreateDragDropList(const XmlReader& xml, const std::string& path, Window* parent, int index = 0);
 
 NOOLITH_DATA_API bool InitWindow(const XmlReader& xml, const std::string& path, int index, Window* w, bool fatal = true);
 NOOLITH_DATA_API bool InitStatic(const XmlReader& xml, const std::string& path, int index, Static* w, bool fatal = true, bool textWnd = false);

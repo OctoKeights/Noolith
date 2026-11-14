@@ -282,5 +282,26 @@ private:
     std::uint32_t focusTime = 0;
     std::array<std::string, 10> sounds; // open, close, to slot, to belt, to ruck, properties, drop, attach, detach, use
     bool dirty = false;
+
+    // Shadow of Chernobyl has no actor_menu.xml: its inventory (inventory_new.xml), body search
+    // (carbody_new.xml) and trade (trade.xml) are three windows of their own (CUIInventoryWnd,
+    // CUICarBodyWnd, CUITradeWnd). Here they are three layouts of this one window, shown by mode.
+    bool InitSoc();
+    struct SocMode
+    {
+        Window* wnd = nullptr;
+        Static* name = nullptr;
+        Static* community = nullptr;
+        Static* icon = nullptr;
+        Window* partnerInfo = nullptr;
+        Static* partnerName = nullptr;
+        Static* partnerCommunity = nullptr;
+        Static* partnerIcon = nullptr;
+        Static* money = nullptr;
+        Button3t* exit = nullptr;
+        DragDropList* bag = nullptr;
+    };
+    bool socLayout = false;
+    std::array<SocMode, 3> socModes{}; // inventory, search, trade
 };
 } // namespace noolith::ui

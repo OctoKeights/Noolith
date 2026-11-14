@@ -136,9 +136,16 @@ float TraderBuyConditionFactor(Engine& engine, uint16_t id)
 
 const game::TradeParameters* Engine::TradeTermsOfTrader(uint16_t id)
 {
+    // Everyone who owns an inventory has terms (CInventoryOwner::reinit makes them from the
+    // game's [trade] factors); the scripts' buy_condition and sell_condition narrow them.
     std::map<uint16_t, game::TradeParameters>& traders = TradeTermsOf(*this).traders;
     const auto found = traders.find(id);
-    return found != traders.end() ? &found->second : nullptr;
+    if (found != traders.end())
+        return &found->second;
+    game::TradeParameters terms;
+    if (const Ini* system = SystemIni())
+        terms.LoadDefaults(*system);
+    return &traders.emplace(id, terms).first->second;
 }
 
 void ExportTrade(luabind::class_<GameObject>& gameObject)

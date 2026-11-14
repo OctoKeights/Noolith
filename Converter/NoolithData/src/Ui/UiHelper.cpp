@@ -56,12 +56,12 @@ ProgressBar* CreateProgressBar(const XmlReader& xml, const std::string& path, Wi
     return Attach(w, parent);
 }
 
-Button3t* Create3tButton(const XmlReader& xml, const std::string& path, Window* parent)
+Button3t* Create3tButton(const XmlReader& xml, const std::string& path, Window* parent, int index)
 {
-    if (!xml.NavigateToNode(path))
+    if (!xml.NavigateToNode(path, index))
         return nullptr;
     Button3t* w = new Button3t(path.c_str());
-    Init3tButton(xml, path, 0, w);
+    Init3tButton(xml, path, index, w);
     return Attach(w, parent);
 }
 
@@ -101,12 +101,12 @@ ScrollView* CreateScrollView(const XmlReader& xml, const std::string& path, Wind
     return Attach(w, parent);
 }
 
-DragDropList* CreateDragDropList(const XmlReader& xml, const std::string& path, Window* parent)
+DragDropList* CreateDragDropList(const XmlReader& xml, const std::string& path, Window* parent, int index)
 {
-    if (!xml.NavigateToNode(path))
+    if (!xml.NavigateToNode(path, index))
         return nullptr;
     DragDropList* w = new DragDropList(path.c_str());
-    InitDragDropList(xml, path, 0, w);
+    InitDragDropList(xml, path, index, w);
     return Attach(w, parent);
 }
 } // namespace noolith::ui::XmlInit
