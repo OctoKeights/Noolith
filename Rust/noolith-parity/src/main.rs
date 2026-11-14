@@ -25,6 +25,9 @@
 //!   noolith-parity levelspawn <level.spawn>  a level's spawn objects
 //!   noolith-parity psstatic <level.ps_static>  a level's static particles
 //!   noolith-parity allspawn <all.spawn>  the spawn graph's packets and the patrol paths
+//!   noolith-parity mesh <seed>         a made-up mesh through tangents, appending, merging and
+//!                                      the .nmesh and .glb writers
+//!   noolith-parity shaders <file>      how each shader named in a file (one a line) blends
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
@@ -38,12 +41,13 @@ use noolith_data::game_materials::GameMaterialLibrary;
 use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
 use noolith_data::ltx::Ltx;
+use noolith_data::mesh::{blend_mode_from_shader, compute_bounds, compute_tangents, shader_blend_from_shader, write_glb, write_nmesh, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex, NMESH_FLAG_VERTEX_COLOR};
 use noolith_data::paths::{lexically_relative, path_to_utf8};
 use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
 use noolith_data::sound::read_ogg_params;
 use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary};
-use noolith_data::text::{cp1251_to_utf8, format_g, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
+use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -491,6 +495,91 @@ fn dump_all_spawn(path: &str) -> Vec<u8> {
     out
 }
 
+fn dump_mesh(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+        state.get() >> 8
+    };
+    let unit = || (next() % 2001) as f32 / 1000.0 - 1.0;
+    let shaders = ["models\\model", "def_shaders\\def_aref", "glass", "effects\\glow", "mod\\thing"];
+    let make = |skinned: bool| {
+        let mut mesh = Mesh::default();
+        let vertices = 3 + next() % 40;
+        for _ in 0..vertices {
+            let mut v = NmeshVertex::default();
+            for k in 0..3 {
+                v.position[k] = unit() * 500.0;
+            }
+            let n = [unit(), unit(), unit()];
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            for k in 0..3 {
+                v.normal[k] = if length > 0.001 { n[k] / length } else if k == 2 { 1.0 } else { 0.0 };
+            }
+            v.uv0 = [unit() * 4.0, unit() * 4.0];
+            v.uv1 = v.uv0;
+            for k in 0..4 {
+                v.color[k] = next() as u8;
+            }
+            mesh.vertices.push(v);
+            if skinned {
+                mesh.skin.push(NmeshSkin { bones: [(next() % 8) as u16, 1, 0, 0], weights: [200, 55, 0, 0] });
+            }
+        }
+        let sections = 1 + next() % 3;
+        for _ in 0..sections {
+            let first = mesh.indices.len() as u32;
+            let triangles = 1 + next() % 12;
+            for _ in 0..triangles * 3 {
+                mesh.indices.push(next() % vertices);
+            }
+            let shader = shaders[(next() % 5) as usize];
+            let textures = format!("textures/t{},levels/x/lmap#1", next() % 3);
+            let material = MeshMaterial { shader: shader.to_string(), textures, blend: blend_mode_from_shader(shader), flags: next() % 2 };
+            let material_index = mesh.add_material(&material);
+            mesh.sections.push(NmeshSection { first_index: first, index_count: triangles * 3, material_index });
+        }
+        if skinned {
+            mesh.bones.push(MeshBone { name: "root".to_string(), position: [0.0, 5.0, 0.0], ..MeshBone::default() });
+        }
+        mesh.flags = if next() % 2 != 0 { NMESH_FLAG_VERTEX_COLOR } else { 0 };
+        mesh
+    };
+    let mut mesh = make(false);
+    let mut out = String::new();
+    let mut report = |what: &str, m: &Mesh| {
+        let (min, max) = compute_bounds(m);
+        out += &format!("{what} {} {} {} {} nmesh {} glb {} bounds {} {}\n", m.vertices.len(), m.triangle_count(), m.sections.len(), m.materials.len(), crc_of(&write_nmesh(m)), crc_of(&write_glb(m)), bits(min[0]), bits(max[2]));
+    };
+    report("made", &mesh);
+    compute_tangents(&mut mesh);
+    report("tangents", &mesh);
+    mesh.append(&make(false));
+    mesh.append(&make(true));
+    mesh.append(&make(false));
+    report("appended", &mesh);
+    mesh.merge_sections();
+    compute_tangents(&mut mesh);
+    report("merged", &mesh);
+    report("empty", &Mesh::default());
+    out.into_bytes()
+}
+
+fn dump_shaders(path: &str) -> Vec<u8> {
+    let text = from_game_bytes(&std::fs::read(path).unwrap_or_default());
+    let mut out = Vec::new();
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if lines.last() == Some(&"") {
+        lines.pop();
+    }
+    for name in lines {
+        let blend = shader_blend_from_shader(name);
+        escape(name, &mut out);
+        out.extend_from_slice(format!(" {} {}\n", blend.blend as u32, blend.flags).as_bytes());
+    }
+    out
+}
+
 fn dump_vfs(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
     let relative = |path: &Path| path_to_utf8(&lexically_relative(path, &install.root));
@@ -568,6 +657,8 @@ fn main() {
         (Some("levelspawn"), Some(path)) => dump_level_spawn(path),
         (Some("psstatic"), Some(path)) => dump_static_particles(path),
         (Some("allspawn"), Some(path)) => dump_all_spawn(path),
+        (Some("mesh"), Some(seed)) => dump_mesh(seed),
+        (Some("shaders"), Some(path)) => dump_shaders(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");

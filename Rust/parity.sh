@@ -19,6 +19,8 @@
 #   allspawn  every other .spawn: the spawn graph's packets and the patrol paths
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   scheduler the object scheduler over a made-up level, 50 times (needs no files)
+#   mesh      made-up meshes through tangents, appending, merging and the .nmesh and .glb
+#             writers, 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   oggs      the X-Ray parameters of every .ogg of an install
@@ -82,16 +84,23 @@ run levelspawn -iname 'level*.spawn'
 run psstatic -iname 'level.ps_static'
 run allspawn -iname '*.spawn' ! -iname 'level*.spawn'
 run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db'
-differ=0
-seed=1
-while [ "$seed" -le 50 ]; do
-    "$cpp" scheduler "$seed" > "$tmp/cpp" 2>/dev/null
-    "$rust" scheduler "$seed" > "$tmp/rust" 2>/dev/null
-    cmp -s "$tmp/cpp" "$tmp/rust" || differ=$((differ + 1))
-    seed=$((seed + 1))
-done
-echo "scheduler: 50 runs, $differ differ"
-bad=$((bad + differ))
+# seeded <dump> <runs>: both programs' <dump> for the seeds 1..runs (dumps that need no files).
+seeded() {
+    differ=0
+    seed=1
+    while [ "$seed" -le "$2" ]; do
+        "$cpp" "$1" "$seed" > "$tmp/cpp" 2>/dev/null
+        "$rust" "$1" "$seed" > "$tmp/rust" 2>/dev/null
+        cmp -s "$tmp/cpp" "$tmp/rust" || differ=$((differ + 1))
+        seed=$((seed + 1))
+    done
+    echo "$1: $2 runs, $differ differ"
+    bad=$((bad + differ))
+}
+
+seeded scheduler 50
+seeded mesh 50
+
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {
     installs=0

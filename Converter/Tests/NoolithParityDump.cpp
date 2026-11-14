@@ -25,6 +25,9 @@
 //   NoolithParityDump levelspawn <level.spawn>  a level's spawn objects
 //   NoolithParityDump psstatic <level.ps_static>  a level's static particles
 //   NoolithParityDump allspawn <all.spawn>  the spawn graph's packets and the patrol paths
+//   NoolithParityDump mesh <seed>         a made-up mesh through tangents, appending, merging
+//                                         and the .nmesh and .glb writers
+//   NoolithParityDump shaders <file>      how each shader named in a file (one a line) blends
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
@@ -39,6 +42,7 @@
 #include "NoolithData/Json.h"
 #include "NoolithData/LevelSpawn.h"
 #include "NoolithData/LightAnimations.h"
+#include "NoolithData/Mesh.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Scheduler.h"
@@ -47,6 +51,7 @@
 #include "NoolithData/Text.h"
 #include "NoolithData/VirtualFileSystem.h"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -608,6 +613,103 @@ std::string DumpAllSpawn(const std::string& path)
     return out;
 }
 
+std::string DumpMesh(const std::string& seedText)
+{
+    using namespace noolith;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    auto unit = [&next] { return static_cast<float>(next() % 2001) / 1000.0f - 1.0f; };
+    static const char* const shaders[] = {"models\\model", "def_shaders\\def_aref", "glass", "effects\\glow", "mod\\thing"};
+    auto make = [&](bool skinned) {
+        Mesh mesh;
+        const std::uint32_t vertices = 3 + next() % 40;
+        for (std::uint32_t i = 0; i < vertices; ++i)
+        {
+            NmeshVertex v{};
+            for (int k = 0; k < 3; ++k)
+                v.position[k] = unit() * 500.0f;
+            float n[3] = {unit(), unit(), unit()};
+            const float length = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            for (int k = 0; k < 3; ++k)
+                v.normal[k] = length > 0.001f ? n[k] / length : (k == 2 ? 1.0f : 0.0f);
+            v.uv0[0] = unit() * 4.0f;
+            v.uv0[1] = unit() * 4.0f;
+            v.uv1[0] = v.uv0[0];
+            v.uv1[1] = v.uv0[1];
+            for (int k = 0; k < 4; ++k)
+                v.color[k] = static_cast<std::uint8_t>(next());
+            mesh.vertices.push_back(v);
+            if (skinned)
+                mesh.skin.push_back(NmeshSkin{{static_cast<std::uint16_t>(next() % 8), 1, 0, 0}, {200, 55, 0, 0}});
+        }
+        const std::uint32_t sections = 1 + next() % 3;
+        for (std::uint32_t s = 0; s < sections; ++s)
+        {
+            const std::uint32_t first = static_cast<std::uint32_t>(mesh.indices.size());
+            const std::uint32_t triangles = 1 + next() % 12;
+            for (std::uint32_t t = 0; t < triangles * 3; ++t)
+                mesh.indices.push_back(next() % vertices);
+            MeshMaterial m;
+            m.shader = shaders[next() % 5];
+            m.textures = std::string("textures/t") + std::to_string(next() % 3) + ",levels/x/lmap#1";
+            m.blend = BlendModeFromShader(m.shader);
+            m.flags = next() % 2;
+            mesh.sections.push_back({first, triangles * 3, mesh.AddMaterial(m)});
+        }
+        if (skinned)
+        {
+            MeshBone bone;
+            bone.name = "root";
+            bone.position[1] = 5.0f;
+            mesh.bones.push_back(bone);
+        }
+        mesh.flags = next() % 2 ? static_cast<std::uint32_t>(NmeshFlagVertexColor) : 0u;
+        return mesh;
+    };
+    Mesh mesh = make(false);
+    std::string out;
+    auto report = [&out](const char* what, const Mesh& m) {
+        float mn[3], mx[3];
+        ComputeBounds(m, mn, mx);
+        out += std::string(what) + " " + std::to_string(m.vertices.size()) + " " + std::to_string(m.TriangleCount()) + " " + std::to_string(m.sections.size()) + " " +
+               std::to_string(m.materials.size()) + " nmesh " + CrcOf(WriteNmesh(m)) + " glb " + CrcOf(WriteGlb(m)) + " bounds " + Bits(mn[0]) + " " + Bits(mx[2]) + "\n";
+    };
+    report("made", mesh);
+    ComputeTangents(mesh);
+    report("tangents", mesh);
+    mesh.Append(make(false));
+    mesh.Append(make(true));
+    mesh.Append(make(false));
+    report("appended", mesh);
+    mesh.MergeSections();
+    ComputeTangents(mesh);
+    report("merged", mesh);
+    report("empty", Mesh());
+    return out;
+}
+
+std::string DumpShaders(const std::string& path)
+{
+    const std::string text = noolith::ReadTextFile(noolith::PathFromUtf8(path));
+    std::string out;
+    std::size_t start = 0;
+    while (start < text.size())
+    {
+        std::size_t end = text.find('\n', start);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string name = text.substr(start, end - start);
+        start = end + 1;
+        const noolith::ShaderBlend blend = noolith::ShaderBlendFromShader(name);
+        Escape(name, out);
+        out += " " + std::to_string(static_cast<unsigned>(blend.blend)) + " " + std::to_string(blend.flags) + "\n";
+    }
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -704,6 +806,10 @@ int main(int argc, char** argv)
         out = DumpStaticParticles(argv[2]);
     else if (what == "allspawn" && argc > 2)
         out = DumpAllSpawn(argv[2]);
+    else if (what == "mesh" && argc > 2)
+        out = DumpMesh(argv[2]);
+    else if (what == "shaders" && argc > 2)
+        out = DumpShaders(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else
