@@ -88,7 +88,10 @@ void ExportCore(Engine& engine)
     [
         def("log", &LuaLog),
         def("log1", &LuaLog),
-        def("error_log", +[](lua_State* state, const char*) { ::lua_error(state); }),
+        // ErrorLog: X-Ray logs the message and stops on R_ASSERT2. Here the script stops with a Lua
+        // error that keeps the message (luabind turns a std::exception into one; a bare lua_error
+        // from inside the binding came out as "Unknown C++ exception").
+        def("error_log", +[](const char* message) { throw std::runtime_error(message ? message : "error_log"); }),
         def("flush", +[]() {}),
         def("flush1", +[]() {}),
         def("prefetch", +[](lua_State* state, const char* file) {
