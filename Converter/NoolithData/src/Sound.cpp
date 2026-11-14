@@ -1,10 +1,17 @@
 #include "NoolithData/Sound.h"
 
+#include <cmath>
 #include <cstring>
 
 // stb_vorbis (Sean Barrett, MIT or public domain): memory decoding only.
 #define STB_VORBIS_NO_STDIO
 #define STB_VORBIS_NO_PUSHDATA_API
+// stb_vorbis makes its tables with <math.h>'s M_PI, a double, and where there is none (Microsoft's
+// compiler, which builds the game) with a float of its own; the samples of the two differ in their
+// last bits. Its own everywhere, so a sound decodes the same whatever built this. The Rust port
+// (Rust/noolith-data/src/sound.rs) decodes with the same one.
+#undef M_PI
+#define M_PI 3.14159265358979323846264f
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4018 4100 4127 4146 4189 4244 4245 4267 4305 4310 4334 4389 4456 4457 4458 4459 4701 4702 4703 4706 4996 6011 6262 6385 6386)
@@ -21,6 +28,7 @@
 #elif defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+#undef M_PI
 
 namespace noolith
 {
