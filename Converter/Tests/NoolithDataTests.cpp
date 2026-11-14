@@ -709,6 +709,35 @@ void TestGame(const char* folder)
 }
 } // namespace
 
+void TestUiSocTextures()
+{
+    // Shadow of Chernobyl's texture descriptions: no textures_descr folder, a file per texture in
+    // configs/ui with <file_name> under the root (CUITextureMaster::ParseShTexInfo's other form).
+    namespace fs = std::filesystem;
+    using namespace noolith::ui;
+    const fs::path root = fs::temp_directory_path() / "noolith_ui_soc_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "configs" / "ui");
+    auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
+    write(root / "configs" / "ui" / "ui_iconstotal.xml",
+        "<ui_texture>\n    <file_name>ui\\ui_iconsTotal</file_name>\n"
+        "    <texture id=\"ui_iconsTotal_found_money\" x=\"0\" y=\"0\" width=\"83\" height=\"47\" />\n"
+        "    <texture id=\"ui_iconsTotal_locations\" x=\"83\" y=\"47\" width=\"83\" height=\"47\" />\n</ui_texture>\n");
+    write(root / "configs" / "ui" / "ui_common.xml", "<ui_texture><file_name>ui\\ui_common</file_name><texture id=\"ui_iconsTotal_found_money\" x=\"5\" y=\"5\" width=\"1\" height=\"1\"/></ui_texture>\n");
+    write(root / "configs" / "ui" / "inventory.xml", "<w><texture id=\"not_a_description\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"/></w>\n");
+    TextureMaster textures;
+    textures.Load(DiskFileSystem(PathToUtf8(root)));
+    const TextureInfo* locations = textures.Find("ui_iconsTotal_locations");
+    Check(locations && locations->file == "ui\\ui_iconsTotal" && locations->rect.x1 == 83 && locations->rect.y1 == 47 && locations->rect.x2 == 166 &&
+            locations->rect.y2 == 94,
+        "ui textures (SoC): a description file of its own, file and rectangle");
+    Check(textures.Find("ui_iconsTotal_found_money") && textures.Find("ui_iconsTotal_found_money")->file == "ui\\ui_common",
+        "ui textures (SoC): the first file by name keeps an id another file also has");
+    Check(!textures.Find("not_a_description"), "ui textures (SoC): a window layout is not a description");
+    fs::remove_all(root, ec);
+}
+
 void TestUi()
 {
     namespace fs = std::filesystem;
@@ -2471,6 +2500,7 @@ int main()
     TestSunDirection();
     TestWeatherConfigs();
     TestUi();
+    TestUiSocTextures();
     TestSavedGames();
     TestVideo();
     TestActor();

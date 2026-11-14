@@ -110,7 +110,28 @@ FileSystem DiskFileSystem(const std::string& root)
 
 void TextureMaster::Load(const FileSystem& fs)
 {
-    // UICore::ReadTextureInfo: every configs/ui/textures_descr/*.xml; the first definition of an id wins.
+    // The <texture id x y width height/> entries of one texture file; the first definition of an id wins.
+    auto add = [this](const XmlNode& parent, const std::string& fileName) {
+        for (const auto& t : parent.children)
+        {
+            if (t->name != "texture")
+                continue;
+            const std::string* id = t->Attribute("id");
+            if (!id)
+                continue;
+            auto number = [&](const char* a) {
+                const std::string* v = t->Attribute(a);
+                return v ? static_cast<float>(std::atof(v->c_str())) : 0.0f;
+            };
+            TextureInfo info;
+            info.file = fileName;
+            const float x = number("x"), y = number("y");
+            info.rect.set(x, y, x + number("width"), y + number("height"));
+            textures.emplace(*id, info);
+        }
+    };
+    // UICore::ReadTextureInfo: every configs/ui/textures_descr/*.xml, <file name="..."> with its textures.
+    bool any = false;
     for (const std::string& name : fs.list("configs/ui/textures_descr", "*.xml"))
     {
         std::string text;
@@ -119,31 +140,35 @@ void TextureMaster::Load(const FileSystem& fs)
         std::unique_ptr<XmlNode> root = ParseXml(text);
         if (!root)
             continue;
+        any = true;
         for (const auto& file : root->children)
         {
             if (file->name != "file")
                 continue;
-            const std::string* fileName = file->Attribute("name");
-            if (!fileName)
-                continue;
-            for (const auto& t : file->children)
-            {
-                if (t->name != "texture")
-                    continue;
-                const std::string* id = t->Attribute("id");
-                if (!id)
-                    continue;
-                auto number = [&](const char* a) {
-                    const std::string* v = t->Attribute(a);
-                    return v ? static_cast<float>(std::atof(v->c_str())) : 0.0f;
-                };
-                TextureInfo info;
-                info.file = *fileName;
-                const float x = number("x"), y = number("y");
-                info.rect.set(x, y, x + number("width"), y + number("height"));
-                textures.emplace(*id, info);
-            }
+            if (const std::string* fileName = file->Attribute("name"))
+                add(*file, *fileName);
         }
+    }
+    if (any)
+        return;
+    // Shadow of Chernobyl has no textures_descr: each description is a file of its own in configs/ui
+    // (ui_iconstotal.xml, ui_common.xml, ...), <file_name> and the textures under the root, the form
+    // CUITextureMaster::ParseShTexInfo reads there. The game parses the ones its windows name; all of
+    // them are taken here.
+    for (const std::string& name : fs.list("configs/ui", "*.xml"))
+    {
+        std::string text;
+        if (!fs.read("configs/ui/" + name, text) || text.find("<file_name>") == std::string::npos)
+            continue;
+        std::unique_ptr<XmlNode> root = ParseXml(text);
+        const XmlNode* fileName = root ? root->Child("file_name") : nullptr;
+        if (!fileName)
+            continue;
+        std::string file = fileName->text;
+        file.erase(0, file.find_first_not_of(" \t\r\n"));
+        file.erase(file.find_last_not_of(" \t\r\n") + 1);
+        if (!file.empty())
+            add(*root, file);
     }
 }
 

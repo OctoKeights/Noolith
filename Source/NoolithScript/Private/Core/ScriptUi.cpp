@@ -73,9 +73,15 @@ ui::Context& Engine::UiContext()
         uiContext.reset(new ui::Context());
         const FrameInfo frame = host.Frame();
         ui::FileSystem fs;
-        const std::string root = dataDir;
-        fs.read = [this, root](const std::string& path, std::string& text) { return host.ReadFile(root + "/" + path, text); };
-        fs.list = [this, root](const std::string& folder, const std::string& mask) { return host.ListFiles(root + "/" + folder, mask); };
+        // The UI asks for "configs/..."; Shadow of Chernobyl's folder is "config" (configDir knows).
+        const std::string root = dataDir, configs = configDir;
+        auto onDisk = [root, configs](const std::string& path) {
+            if (path == "configs" || path.rfind("configs/", 0) == 0)
+                return configs + path.substr(7);
+            return root + "/" + path;
+        };
+        fs.read = [this, onDisk](const std::string& path, std::string& text) { return host.ReadFile(onDisk(path), text); };
+        fs.list = [this, onDisk](const std::string& folder, const std::string& mask) { return host.ListFiles(onDisk(folder), mask); };
         uiContext->Load(fs, static_cast<float>(frame.width), static_cast<float>(frame.height));
         uiContext->console = &console;
         uiContext->playSound = [this](const std::string& sound) { host.PlayUiSound(sound); };
@@ -819,6 +825,7 @@ Font* GetFontByName(const char* name)
 {
     return HasUI() ? FontPtr(UI().fonts.Get(name)) : nullptr;
 }
+
 } // namespace
 
 void ExportUi(Engine& engine)
