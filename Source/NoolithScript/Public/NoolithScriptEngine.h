@@ -365,6 +365,12 @@ public:
 	 * with the body's things on the left) and the search ends when it closes.
 	 */
 	bool TrySearch(uint16 Id);
+	/**
+	 * The tip under the crosshair for what the use key would do: the person, body or box of the
+	 * simulation the player looks at (0xFFFF for none), else the item that can be picked up.
+	 * "Speak (F)", "Search body (F)", a box's or a script's own text.
+	 */
+	void ShowUseTip(uint16 LookedAt);
 	/** A talk is on (its window has the keys). */
 	bool IsTalking() const;
 	/** Picks an item up into the inventory: false if it can't be carried (it stays where it is). */

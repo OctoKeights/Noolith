@@ -1188,6 +1188,25 @@ bool FNoolithScriptEngine::TrySearch(uint16 Id)
 	return Engine && Engine->StartSearch(Id);
 }
 
+void FNoolithScriptEngine::ShowUseTip(uint16 LookedAt)
+{
+	if (!Engine || !Engine->HasGameUi())
+	{
+		return;
+	}
+	noolith::ui::Hud* Hud = Engine->GameUi().GetHud();
+	if (!Hud)
+	{
+		return;
+	}
+	std::string Tip = LookedAt != 0xFFFF ? Engine->UseTipOf(LookedAt) : std::string();
+	if (Tip.empty() && NoolithScriptEngineDetail::PersistentGame(DataDir).PickupCandidate != 0)
+	{
+		Tip = "inventory_item_use";
+	}
+	Hud->SetUseTip(Tip);
+}
+
 bool FNoolithScriptEngine::IsTalking() const
 {
 	return Engine && Engine->Talk().Active();

@@ -1272,6 +1272,11 @@ void UNoolithGameUiSubsystem::UpdateActor(FNoolithScriptEngine* Engine, float De
 	{
 		Items->UpdatePickup(Engine, Player, Eye, View.Vector());
 	}
+	// The tip under the crosshair: "Speak (F)" on a person, "Search body (F)" on a body, the item's.
+	if (const UNoolithScriptSubsystem* TipScripts = UNoolithScriptSubsystem::Get(World); Engine)
+	{
+		Engine->ShowUseTip(TipScripts ? TipScripts->PersonInView(Eye, View.Vector(), 200.0f) : static_cast<uint16>(0xFFFF));
+	}
 
 	// The hands and the item in them follow the game's hud (drawn, idle, shooting, reloading, holstered).
 	if (UNoolithPlayerHudComponent* Hands = Player->GetHandsView())

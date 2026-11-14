@@ -36,6 +36,15 @@ public:
     /** The item the player can pick up (its icon near the crosshair), nullptr for none. */
     NOOLITH_DATA_API void SetPickupItem(const game::ItemInfo* info);
 
+    /**
+     * What the use key would do with what the player looks at, as a string table id
+     * ("character_use": Speak (F); "dead_character_use"; "inventory_item_use"; a box's or a
+     * script's own tip), written at maingame.xml's quick_info; empty for nothing
+     * (CUIMainIngameWnd's UIStaticQuickHelp, CActor::GetDefaultActionForObject).
+     */
+    NOOLITH_DATA_API void SetUseTip(const std::string& stringId);
+    const std::string& UseTip() const { return useTip; }
+
     /** The quick slots' icons and counts (also drawn by the inventory). */
     NOOLITH_DATA_API void UpdateQuickSlots();
 
@@ -48,6 +57,8 @@ private:
     void DrawCrosshair();
     Static* pickupIcon = nullptr;
     Rect pickupRect;
+    Static* quickInfo = nullptr;
+    std::string useTip;
 
     game::Actor* actor = nullptr;
     // [hud_cursor]

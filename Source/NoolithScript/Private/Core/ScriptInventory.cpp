@@ -797,6 +797,30 @@ ui::TradePartner* Engine::Trade()
     return static_cast<TraderThings*>(TradeSlot(*this).get());
 }
 
+std::string Engine::UseTipOf(uint16_t id)
+{
+    // CActor::shedule_Update: the usable object's tip text first, then by what it is.
+    ALifeSimulator* simulator = ALife();
+    const ServerDynamicObject* object = simulator && id != kInventoryActorId ? simulator->Object(id) : nullptr;
+    if (!object)
+        return {};
+    const GameObject* level = FindObject(id);
+    const ServerInventoryBox* box = dynamic_cast<const ServerInventoryBox*>(object);
+    if (level && !level->tipText.empty() && !box)
+        return level->tipText;
+    if (box)
+        return level && !level->tipText.empty() ? level->tipText : box->tipText;
+    const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(object);
+    const ServerTraderAbstract* person = dynamic_cast<const ServerTraderAbstract*>(object);
+    if (!creature)
+        return {};
+    if (creature->alive())
+        return person && level && level->talkEnabled ? "character_use" : "";
+    if (person)
+        return person->deadBodyClosed ? "" : "dead_character_use"; // (a closed body's "dont_use" has no string)
+    return {};
+}
+
 bool Engine::StartSearch(uint16_t partnerId)
 {
     ALifeSimulator* simulator = ALife();

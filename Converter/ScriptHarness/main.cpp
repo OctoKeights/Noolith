@@ -8,6 +8,7 @@
 // NoolithScriptHarness <converted game folder> <level> [seconds] [options]
 //   --at <object>      start the actor where a server object is (alife():object(name))
 //   --talk             try a talk with every living person on the level
+//   --tips             the tip under the crosshair for every person, body and box on the level
 //   --search           search every body on the level: what it holds, one thing taken and given back
 //   --trade            trade with every living person on the level who will: stock, prices, a sale and a purchase
 //   --assume-sounds    take a sound set the data hasn't got as present (its first file)
@@ -24,6 +25,7 @@
 #include "NoolithData/Game/Dialog.h"
 #include "NoolithData/Ui/UiActorMenu.h"
 #include "NoolithData/Ui/UiGame.h"
+#include "NoolithData/Ui/UiHud.h"
 
 #include <algorithm>
 #include <chrono>
@@ -179,7 +181,7 @@ int main(int argc, char** argv)
     }
     const std::string dataDir = argv[1], level = argv[2];
     double seconds = argc > 3 && argv[3][0] != '-' ? std::atof(argv[3]) : 10.0;
-    bool talk = false, search = false, trade = false;
+    bool talk = false, search = false, trade = false, tips = false;
     std::vector<std::string> lua;
     std::string atObject;
     bool stubMarshal = false;
@@ -191,6 +193,8 @@ int main(int argc, char** argv)
             talk = true;
         else if (a == "--search")
             search = true;
+        else if (a == "--tips")
+            tips = true;
         else if (a == "--trade")
             trade = true;
         else if (a == "--assume-sounds")
@@ -313,6 +317,38 @@ int main(int argc, char** argv)
             }
         }
         std::cout << "== talk: " << talks << " of " << people << " people on the level\n";
+    }
+
+    if (tips)
+    {
+        // What the HUD would say under the crosshair for every object of the simulation on the level.
+        std::vector<std::string> ids;
+        engine.RunString("local t = {} for id = 1, 65534 do if level.object_by_id(id) then t[#t+1] = tostring(id) end end return table.concat(t, ',')", error, &ids);
+        engine.SetGameUiActive(true);
+        std::map<std::string, int> counts;
+        std::stringstream ss(ids.empty() ? std::string() : ids[0]);
+        std::string id;
+        while (std::getline(ss, id, ','))
+        {
+            const std::string tip = engine.UseTipOf((uint16_t)std::stoi(id));
+            if (!tip.empty())
+                ++counts[tip];
+        }
+        ui::Hud* hud = engine.HasGameUi() ? engine.GameUi().GetHud() : nullptr;
+        for (const auto& [tip, count] : counts)
+        {
+            if (hud)
+                hud->SetUseTip(tip);
+            std::string text = engine.HasUiContext() ? engine.UiContext().strings.Translate(tip) : tip;
+            for (char& c : text)
+                if (c == '\n')
+                    c = '|';
+            std::cout << "  tip " << tip << " x" << count << ": \"" << text << "\"" << (hud && hud->UseTip() == tip ? "" : " (no HUD)") << "\n";
+        }
+        if (hud)
+            hud->SetUseTip("");
+        engine.SetGameUiActive(false);
+        std::cout << "== tips: " << counts.size() << " kinds\n";
     }
 
     if (search)

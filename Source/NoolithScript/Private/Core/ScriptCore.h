@@ -443,6 +443,11 @@ public:
     // (CUIActorMenu::InitDeadBodySearchMode). The search window opens when the game's UI is on;
     // Search() gives what's shown and moves the things (nullptr when no search is on).
     bool StartSearch(uint16_t partnerId);
+    // What the use key would do with the object the actor looks at, as the HUD's tip (a string
+    // table id; CActor's default object action): the object's own tip text if its scripts set
+    // one, "character_use" for someone alive who will talk, "dead_character_use" for a body
+    // that can be searched, a box's tip; empty for nothing.
+    std::string UseTipOf(uint16_t id);
     void StopSearch();
     ui::SearchPartner* Search();
     // Trading with a person, as the talk window's Trade button does (CUIGameSP::StartTrade): false

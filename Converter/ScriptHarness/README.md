@@ -72,6 +72,7 @@ NoolithScriptHarness <converted game folder> <level> [seconds] [options]
 | `--at <object>` | Start the actor where a server object is, by name (`alife():object`), not where the game starts it |
 | `--talk` | Try a talk with every living person on the level |
 | `--search` | Search every body on the level: what it holds, one thing taken and given back, the search window opened |
+| `--tips` | The tip the HUD would show under the crosshair for every person, body and box on the level ("Speak (F)", "Search body (F)") |
 | `--trade` | Trade with every living person on the level who will: their money, stock and prices, what they buy of the actor's, one sale and one purchase |
 | `--assume-sounds` | A sound set the data hasn't got counts as having its first file |
 | `--stub-marshal` | A stand-in for Anomaly's built-in `marshal` library, which fails only when used |

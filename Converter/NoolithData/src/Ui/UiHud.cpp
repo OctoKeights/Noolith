@@ -92,8 +92,24 @@ bool Hud::Init()
         pickupRect = pickupIcon->GetWndRect();
         pickupIcon->Show(false);
     }
+    // The tip for what the use key would do (UIStaticQuickHelp).
+    if ((quickInfo = CreateStatic(xml, "quick_info", this)) != nullptr)
+        quickInfo->Show(false);
+    useTip.clear();
     UpdateQuickSlots();
     return true;
+}
+
+void Hud::SetUseTip(const std::string& stringId)
+{
+    if (stringId == useTip)
+        return;
+    useTip = stringId;
+    if (!quickInfo)
+        return;
+    quickInfo->Show(!useTip.empty());
+    if (!useTip.empty())
+        quickInfo->SetText(HasUI() ? UI().strings.Translate(useTip) : useTip);
 }
 
 void Hud::SetPickupItem(const game::ItemInfo* info)
