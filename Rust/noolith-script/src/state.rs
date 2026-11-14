@@ -1,0 +1,312 @@
+//! A Lua state and the two ways across its border: running Lua from Rust, and calling Rust
+//! from Lua.
+//!
+//! The rule that keeps the border safe: **Lua errors never cross live Rust values.** Lua code
+//! is run through protected calls only, so its errors come back as `Err`. A Rust function given
+//! to Lua returns `Result`; the trampoline turns an `Err` (or a panic) into a Lua error itself,
+//! after everything the function owned has been dropped. Exports are written as ordinary Rust
+//! and never call `lua_error`.
+
+use crate::ffi::*;
+use noolith_data::text::{from_game_bytes, to_game_bytes};
+use std::ffi::{c_int, c_void, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// A Lua value brought across to Rust. Text is a game string (`noolith_data::text`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Nil,
+    Bool(bool),
+    Number(f64),
+    Str(String),
+    /// A table, function, userdata or thread: left in Lua, named by its type here.
+    Other(&'static str),
+}
+
+/// A Rust function Lua can call: its arguments are on the stack, it pushes its results and
+/// says how many. An `Err` becomes a Lua error with that message.
+pub type RustFunction = fn(stack: &mut Stack) -> Result<i32, String>;
+
+/// The Lua stack as a called Rust function sees it.
+pub struct Stack {
+    l: *mut lua_State,
+}
+
+impl Stack {
+    /// How many arguments were passed (or values are on the stack).
+    pub fn top(&self) -> i32 {
+        unsafe { lua_gettop(self.l) }
+    }
+
+    /// The value at `index` (1 is the first argument).
+    pub fn value(&self, index: i32) -> Value {
+        unsafe { value_at(self.l, index) }
+    }
+
+    /// The number at `index`; an error naming the argument if it isn't one.
+    pub fn number(&self, index: i32) -> Result<f64, String> {
+        match self.value(index) {
+            Value::Number(n) => Ok(n),
+            other => Err(format!("argument {index}: a number expected, got {}", type_name(&other))),
+        }
+    }
+
+    /// The string at `index`; an error naming the argument if it isn't one.
+    pub fn string(&self, index: i32) -> Result<String, String> {
+        match self.value(index) {
+            Value::Str(s) => Ok(s),
+            other => Err(format!("argument {index}: a string expected, got {}", type_name(&other))),
+        }
+    }
+
+    pub fn push(&mut self, value: &Value) {
+        unsafe { push_value(self.l, value) }
+    }
+}
+
+fn type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Nil => "nil",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::Str(_) => "string",
+        Value::Other(name) => name,
+    }
+}
+
+unsafe fn value_at(l: *mut lua_State, index: c_int) -> Value {
+    match lua_type(l, index) {
+        LUA_TNIL => Value::Nil,
+        LUA_TBOOLEAN => Value::Bool(lua_toboolean(l, index) != 0),
+        LUA_TNUMBER => Value::Number(lua_tonumber(l, index)),
+        LUA_TSTRING => {
+            let mut length = 0usize;
+            let text = lua_tolstring(l, index, &mut length);
+            Value::Str(from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length)))
+        }
+        LUA_TTABLE => Value::Other("table"),
+        LUA_TFUNCTION => Value::Other("function"),
+        LUA_TUSERDATA | LUA_TLIGHTUSERDATA => Value::Other("userdata"),
+        LUA_TTHREAD => Value::Other("thread"),
+        _ => Value::Nil, // LUA_TNONE: past the top of the stack
+    }
+}
+
+unsafe fn push_value(l: *mut lua_State, value: &Value) {
+    match value {
+        Value::Nil | Value::Other(_) => lua_pushnil(l),
+        Value::Bool(b) => lua_pushboolean(l, *b as c_int),
+        Value::Number(n) => lua_pushnumber(l, *n),
+        Value::Str(s) => {
+            let bytes = to_game_bytes(s);
+            lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+        }
+    }
+}
+
+/// Every Rust function goes to Lua as this C function with the Rust function as its upvalue.
+unsafe extern "C-unwind" fn trampoline(l: *mut lua_State) -> c_int {
+    let pointer = lua_touserdata(l, lua_upvalueindex(1));
+    let function: RustFunction = std::mem::transmute::<*mut c_void, RustFunction>(pointer);
+    // Everything the function owns lives and dies inside this block; only plain bytes come out.
+    let outcome: Result<c_int, Vec<u8>> = {
+        let mut stack = Stack { l };
+        match catch_unwind(AssertUnwindSafe(|| function(&mut stack))) {
+            Ok(Ok(results)) => Ok(results),
+            Ok(Err(message)) => Err(to_game_bytes(&message)),
+            Err(_) => Err(b"a Rust function panicked".to_vec()),
+        }
+    };
+    match outcome {
+        Ok(results) => results,
+        Err(message) => {
+            lua_pushlstring(l, message.as_ptr().cast(), message.len()); // Lua copies it
+            drop(message);
+            lua_error(l) // does not return; nothing with a destructor is alive here
+        }
+    }
+}
+
+/// A Lua state with the standard libraries open. Closed when dropped.
+pub struct Lua {
+    l: *mut lua_State,
+}
+
+impl Lua {
+    pub fn new() -> Self {
+        unsafe {
+            let l = luaL_newstate();
+            assert!(!l.is_null(), "LuaJIT could not make a state (out of memory)");
+            luaL_openlibs(l);
+            Lua { l }
+        }
+    }
+
+    /// Compiles a chunk without running it: `Err` with LuaJIT's message if it doesn't parse.
+    /// `name` is what errors call the chunk.
+    pub fn check(&mut self, code: &[u8], name: &str) -> Result<(), String> {
+        unsafe {
+            let result = self.load(code, name);
+            lua_settop(self.l, 0);
+            result
+        }
+    }
+
+    /// Runs a chunk and brings back what it returned.
+    pub fn run(&mut self, code: &[u8], name: &str) -> Result<Vec<Value>, String> {
+        unsafe {
+            lua_settop(self.l, 0);
+            if let Err(error) = self.load(code, name) {
+                lua_settop(self.l, 0);
+                return Err(error);
+            }
+            if lua_pcall(self.l, 0, LUA_MULTRET, 0) != 0 {
+                let error = self.error_text();
+                lua_settop(self.l, 0);
+                return Err(error);
+            }
+            let values = (1..=lua_gettop(self.l)).map(|i| value_at(self.l, i)).collect();
+            lua_settop(self.l, 0);
+            Ok(values)
+        }
+    }
+
+    /// Runs Lua source given as a Rust string.
+    pub fn run_str(&mut self, code: &str) -> Result<Vec<Value>, String> {
+        self.run(&to_game_bytes(code), "=code")
+    }
+
+    /// Makes a Rust function a global of that name.
+    pub fn register(&mut self, name: &str, function: RustFunction) {
+        let name = CString::new(name).expect("a global's name has no NUL in it");
+        unsafe {
+            lua_pushlightuserdata(self.l, function as *mut c_void);
+            lua_pushcclosure(self.l, trampoline, 1);
+            lua_setfield(self.l, LUA_GLOBALSINDEX, name.as_ptr());
+        }
+    }
+
+    /// Leaves the compiled chunk on the stack, or the error's text in `Err` (the stack as it was
+    /// plus the message, which the caller clears).
+    unsafe fn load(&mut self, code: &[u8], name: &str) -> Result<(), String> {
+        let name = CString::new(name).unwrap_or_else(|_| CString::new("?").expect("no NUL"));
+        if luaL_loadbuffer(self.l, code.as_ptr().cast(), code.len(), name.as_ptr()) != 0 {
+            return Err(self.error_text());
+        }
+        Ok(())
+    }
+
+    unsafe fn error_text(&mut self) -> String {
+        match value_at(self.l, -1) {
+            Value::Str(text) => text,
+            other => format!("(an error that is a {})", type_name(&other)),
+        }
+    }
+}
+
+impl Default for Lua {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Lua {
+    fn drop(&mut self) {
+        unsafe { lua_close(self.l) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_lua_and_brings_values_back() {
+        let mut lua = Lua::new();
+        let values = lua.run_str("local t = {} for i = 1, 10 do t[#t + 1] = i * i end return #t, t[10], 'ok', true, nil, t").unwrap();
+        assert_eq!(
+            values,
+            vec![Value::Number(10.0), Value::Number(100.0), Value::Str("ok".into()), Value::Bool(true), Value::Nil, Value::Other("table")]
+        );
+        // It is LuaJIT: the jit and bit libraries are there.
+        assert_eq!(lua.run_str("return type(jit), bit.band(12, 10)").unwrap(), vec![Value::Str("table".into()), Value::Number(8.0)]);
+    }
+
+    #[test]
+    fn lua_errors_come_back_as_errors() {
+        let mut lua = Lua::new();
+        assert!(lua.run_str("return 1 +").unwrap_err().contains("unexpected symbol"));
+        assert!(lua.run_str("error('broken here')").unwrap_err().contains("broken here"));
+        assert!(lua.run_str("local t = nil return t.x").unwrap_err().contains("attempt to index"));
+        // The state is still good afterwards.
+        assert_eq!(lua.run_str("return 2 + 2").unwrap(), vec![Value::Number(4.0)]);
+    }
+
+    fn add(stack: &mut Stack) -> Result<i32, String> {
+        let sum = stack.number(1)? + stack.number(2)?;
+        stack.push(&Value::Number(sum));
+        Ok(1)
+    }
+
+    fn shout(stack: &mut Stack) -> Result<i32, String> {
+        // Owns a String while it fails: the trampoline must drop it before raising the error.
+        let text = stack.string(1)?;
+        if text.is_empty() {
+            return Err(format!("nothing to shout ({} arguments)", stack.top()));
+        }
+        stack.push(&Value::Str(text.to_ascii_uppercase()));
+        Ok(1)
+    }
+
+    fn panics(_stack: &mut Stack) -> Result<i32, String> {
+        panic!("not Lua's business");
+    }
+
+    #[test]
+    fn lua_calls_rust() {
+        let mut lua = Lua::new();
+        lua.register("add", add);
+        lua.register("shout", shout);
+        assert_eq!(lua.run_str("return add(2, 40), shout('zone')").unwrap(), vec![Value::Number(42.0), Value::Str("ZONE".into())]);
+    }
+
+    #[test]
+    fn a_rust_error_is_a_lua_error() {
+        let mut lua = Lua::new();
+        lua.register("add", add);
+        lua.register("shout", shout);
+        // Lua can catch it...
+        assert_eq!(
+            lua.run_str("local ok, message = pcall(shout, '') return ok, message").unwrap(),
+            vec![Value::Bool(false), Value::Str("nothing to shout (1 arguments)".into())]
+        );
+        // ... or it comes back out of the call, many times over without harm.
+        for _ in 0..1000 {
+            assert!(lua.run_str("return add(1, 'x' .. {})").is_err());
+            assert!(lua.run_str("return add(1)").unwrap_err().contains("argument 2: a number expected, got nil"));
+        }
+        assert_eq!(lua.run_str("return add(1, 2)").unwrap(), vec![Value::Number(3.0)]);
+    }
+
+    #[test]
+    fn a_rust_panic_is_a_lua_error_too() {
+        let mut lua = Lua::new();
+        lua.register("panics", panics);
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {})); // keep the test's output quiet
+        let result = lua.run_str("local ok, message = pcall(panics) return ok, message");
+        std::panic::set_hook(hook);
+        assert_eq!(result.unwrap(), vec![Value::Bool(false), Value::Str("a Rust function panicked".into())]);
+    }
+
+    #[test]
+    fn game_text_keeps_its_bytes() {
+        let mut lua = Lua::new();
+        // A Windows-1251 word as the games' files have it: not UTF-8.
+        let code: Vec<u8> = [b"return '".as_slice(), &[0xC7, 0xEE, 0xED, 0xE0], b"', #'".as_slice(), &[0xC7, 0xEE, 0xED, 0xE0], b"'".as_slice()].concat();
+        let values = lua.run(&code, "=bytes").unwrap();
+        assert_eq!(values[1], Value::Number(4.0));
+        let Value::Str(text) = &values[0] else { panic!("a string expected") };
+        assert_eq!(to_game_bytes(text), vec![0xC7, 0xEE, 0xED, 0xE0]);
+    }
+}
