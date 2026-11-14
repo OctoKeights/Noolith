@@ -826,6 +826,56 @@ Font* GetFontByName(const char* name)
     return HasUI() ? FontPtr(UI().fonts.Get(name)) : nullptr;
 }
 
+// CUITextureMaster's script side in Shadow of Chernobyl (TEX_INFO, GetTextureInfo, GetTextureName,
+// GetTextureRect): a texture description's file and its rectangle (texels; x2, y2 the right and
+// bottom edges).
+struct ScriptTexInfo
+{
+    std::string file;
+    Frect rect;
+    const char* get_file_name() const { return file.c_str(); }
+    Frect get_rect() const { return rect; }
+};
+
+const TextureInfo* FindTextureInfo(lua_State* L, const char* name)
+{
+    Engine* engine = Engine::Get(L);
+    return engine && name ? engine->UiContext().textures.Find(name) : nullptr;
+}
+
+// CUITextureMaster::FindItem: the id's entry, else the default's (X-Ray asserts when neither is there).
+ScriptTexInfo GetTextureInfo(lua_State* L, const char* name, const char* defaultName)
+{
+    const TextureInfo* info = FindTextureInfo(L, name);
+    if (!info)
+        info = FindTextureInfo(L, defaultName);
+    ScriptTexInfo out;
+    if (info)
+    {
+        out.file = info->file;
+        out.rect = ToFrect(info->rect);
+    }
+    else if (Engine* engine = Engine::Get(L))
+    {
+        engine->Log(LogLevel::Warning, std::string("GetTextureInfo: no texture description ") + (name ? name : "") + " or " + (defaultName ? defaultName : ""));
+        out.file = name ? name : "";
+    }
+    return out;
+}
+
+// GetTextureFileName: the id's file, else the name itself (a texture file).
+const char* GetTextureName(lua_State* L, const char* name)
+{
+    const TextureInfo* info = FindTextureInfo(L, name);
+    Engine* engine = Engine::Get(L);
+    return info && engine ? engine->Keep(info->file) : (name ? name : "");
+}
+
+Frect GetTextureRectOf(lua_State* L, const char* name)
+{
+    const TextureInfo* info = FindTextureInfo(L, name);
+    return info ? ToFrect(info->rect) : Frect().set(0.0f, 0.0f, 0.0f, 0.0f);
+}
 } // namespace
 
 void ExportUi(Engine& engine)
@@ -837,6 +887,12 @@ void ExportUi(Engine& engine)
     [
         class_<Font>("CGameFont")
             .enum_("EAligment")[value("alLeft", 0), value("alRight", 1), value("alCenter", 2)],
+        class_<ScriptTexInfo>("TEX_INFO")
+            .def("get_file_name", &ScriptTexInfo::get_file_name)
+            .def("get_rect", &ScriptTexInfo::get_rect),
+        def("GetTextureInfo", &GetTextureInfo),
+        def("GetTextureName", &GetTextureName),
+        def("GetTextureRect", &GetTextureRectOf),
         def("GetFontSmall", +[]() { return GetFontByName("small"); }),
         def("GetFontMedium", +[]() { return GetFontByName("medium"); }),
         def("GetFontDI", +[]() { return GetFontByName("di"); }),
