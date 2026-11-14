@@ -3,10 +3,14 @@
 // Rust/parity.sh compares the two over a converted game. See docs/RUST_REWRITE.md.
 //
 //   NoolithParityDump ini <file.ltx>      every section and line of an ini loaded from that file
+//   NoolithParityDump archive <file.db>   an archive's header and file table, and every file read:
+//                                         the CRC of what came out and whether it's the table's
 
+#include "NoolithData/Archive.h"
 #include "NoolithData/Ini.h"
 
 #include <cstdio>
+#include <exception>
 #include <string>
 
 namespace
@@ -48,6 +52,44 @@ std::string DumpIni(const std::string& path)
     }
     return out;
 }
+std::string DumpArchive(const std::string& path)
+{
+    std::string out;
+    try
+    {
+        const noolith::Archive archive(path);
+        out += std::string("encoding ") + noolith::ToString(archive.Encoding()) + "\n";
+        out += "header ";
+        Escape(archive.HeaderText(), out);
+        out += "\nentry_point ";
+        Escape(archive.EntryPoint(), out);
+        out += std::string("\nauto_load ") + (archive.AutoLoad() ? "1" : "0") + "\n";
+        out += "entries " + std::to_string(archive.Entries().size()) + "\n";
+        char line[96];
+        for (const noolith::ArchiveEntry& entry : archive.Entries())
+        {
+            Escape(entry.name, out);
+            std::snprintf(line, sizeof(line), "\t%u\t%u\t%08x\t%u\t", entry.sizeReal, entry.sizeCompressed, entry.crc, entry.offset);
+            out += line;
+            try
+            {
+                bool matches = false;
+                const noolith::Bytes data = archive.Read(entry, &matches);
+                std::snprintf(line, sizeof(line), "%08x %d\n", noolith::Crc32(data.data(), data.size()), matches ? 1 : 0);
+                out += line;
+            }
+            catch (const std::exception&)
+            {
+                out += "unreadable\n";
+            }
+        }
+    }
+    catch (const std::exception&)
+    {
+        out += "cannot be opened\n";
+    }
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -56,9 +98,11 @@ int main(int argc, char** argv)
     std::string out;
     if (what == "ini" && argc > 2)
         out = DumpIni(argv[2]);
+    else if (what == "archive" && argc > 2)
+        out = DumpArchive(argv[2]);
     else
     {
-        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx>\n");
+        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx> | archive <file.db>\n");
         return 2;
     }
     std::fwrite(out.data(), 1, out.size(), stdout);

@@ -11,5 +11,5 @@ are in [`docs/RUST_REWRITE.md`](../docs/RUST_REWRITE.md).
 
 ```
 cargo test
-./parity.sh <C++ build folder> <converted game folder>...
+./parity.sh <C++ build folder> <game folder>...
 ```
