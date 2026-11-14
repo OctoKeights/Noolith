@@ -14,9 +14,11 @@
 //   --assume-sounds    take a sound set the data hasn't got as present (its first file)
 //   --stub-marshal     a stand-in for Anomaly's built-in marshal library that fails when used
 //   --quiet            only errors and the summary
+//   --sequence <name>  play a sequence of game_tutorials.xml (intro_game, outro_game, credits_seq, ...) to its end
 //   --lua <code>       run Lua at the end and print what it returns (repeatable)
 #include "ScriptCore.h"
 #include "GameObject.h"
+#include "NoolithData/Ui/UiSequencer.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/Items.h"
@@ -177,12 +179,13 @@ int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::cerr << "NoolithScriptHarness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--lua code]...\n";
+        std::cerr << "NoolithScriptHarness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--sequence name] [--lua code]...\n";
         return 2;
     }
     const std::string dataDir = argv[1], level = argv[2];
     double seconds = argc > 3 && argv[3][0] != '-' ? std::atof(argv[3]) : 10.0;
     bool talk = false, search = false, trade = false, tips = false;
+    std::vector<std::string> sequences;
     std::vector<std::string> lua;
     std::string atObject;
     bool stubMarshal = false;
@@ -206,6 +209,8 @@ int main(int argc, char** argv)
             stubMarshal = true;
         else if (a == "--at" && i + 1 < argc)
             atObject = argv[++i];
+        else if (a == "--sequence" && i + 1 < argc)
+            sequences.push_back(argv[++i]);
         else if (a == "--lua" && i + 1 < argc)
             lua.push_back(argv[++i]);
     }
@@ -476,6 +481,53 @@ int main(int argc, char** argv)
         }
         engine.SetGameUiActive(false);
         std::cout << "== trade: " << traders << " of " << people << " people on the level trade\n";
+    }
+
+    for (const std::string& sequence : sequences)
+    {
+        // A sequence played to its end with no key pressed (items waiting for a key get Enter
+        // after a minute), a tenth of a second a frame: its items as they change.
+        uint32_t clock = 1000;
+        if (!engine.StartTutorial(sequence))
+        {
+            std::cout << "== sequence " << sequence << ": not in game_tutorials.xml\n";
+            continue;
+        }
+        size_t left = 0;
+        uint32_t itemSince = clock;
+        int items = 0, films = 0, keys = 0;
+        std::string film;
+        while (engine.HasActiveTutorial() && clock < 3600u * 1000u)
+        {
+            engine.UiFrame(clock);
+            ui::Sequencer* s = engine.Tutorial();
+            if (!s || !s->IsActive())
+                break;
+            if (s->ItemsLeft() != left)
+            {
+                left = s->ItemsLeft();
+                itemSince = clock;
+                ++items;
+            }
+            if (s->PlayingVideo() != film)
+            {
+                film = s->PlayingVideo();
+                if (!film.empty())
+                {
+                    ++films;
+                    std::cout << "  " << (clock - 1000) / 1000.0f << " s: film " << film << "\n";
+                }
+            }
+            if (clock - itemSince > 60000u)
+            {
+                engine.TutorialKey(28); // DIK_RETURN
+                itemSince = clock;
+                ++keys;
+            }
+            clock += 100;
+        }
+        std::cout << "== sequence " << sequence << ": " << items << " items in " << (clock - 1000) / 1000.0f << " s, " << films << " films played, " << keys
+                  << " keys pressed for items that waited\n";
     }
 
     for (const std::string& code : lua)

@@ -29,6 +29,7 @@ class KeyBindings; // NoolithData/Ui/UiInput.h
 class GameUi;      // NoolithData/Ui/UiGame.h: the HUD, inventory and PDA
 class SearchPartner; // NoolithData/Ui/UiActorMenu.h: a body's or a box's things in the search window
 class TradePartner;  // NoolithData/Ui/UiActorMenu.h: a trader in the trade window
+class Sequencer;     // NoolithData/Ui/UiSequencer.h: the intro, ending and tip sequences (game_tutorials.xml)
 } // namespace ui
 namespace game
 {
@@ -243,6 +244,16 @@ struct Host
         (void)name;
         return 0;
     }
+    // A film's length in seconds by its texture's name ("intro\\intro_back"), 0 if the host can't
+    // play it (the sequences' video items then pass at once, or last as long as their sound).
+    virtual float VideoLength(const std::string& texture)
+    {
+        (void)texture;
+        return 0.0f;
+    }
+    // The game's pause as the sequences ask for it (Device.Pause).
+    virtual void SetPaused(bool paused) { (void)paused; }
+    virtual bool IsPaused() { return false; }
 
     // The scripts' particle effects (particles_object): played at a place (X-Ray space), moved,
     // stopped (deferred: the particles already out live on), removed when the script object goes.
@@ -526,6 +537,14 @@ public:
     // hide blocks the weapon until a restore takes it back (a no-weapon zone, a cutscene).
     void BlockWeapon(bool block) { weaponBlocks = block ? weaponBlocks + 1 : (weaponBlocks > 0 ? weaponBlocks - 1 : 0); }
     bool WeaponBlocked() const { return weaponBlocks > 0; }
+    // The sequences of game_tutorials.xml (game.start_tutorial: the intro and ending films and
+    // slides, the credits, the first tips; CUISequencer, X-Ray's g_tutorial). One plays at a time.
+    bool StartTutorial(const std::string& name);
+    void StopTutorial();
+    bool HasActiveTutorial() const;
+    ui::Sequencer* Tutorial() const { return tutorial.get(); }
+    // A key pressed while a sequence plays: true if the sequence took it.
+    bool TutorialKey(int dik);
     // A frame of the UI: the clock, the main menu's (or the game's) update and its draw list (UiContext().draw).
     void UiFrame(uint32_t timeMs);
     // The console as the scripts see it: the commands the engine answers itself, then the host's.
@@ -593,7 +612,10 @@ private:
         void operator()(ui::MainMenu* menu) const;
         void operator()(ui::KeyBindings* bindings) const;
         void operator()(ui::GameUi* gameUi) const;
+        void operator()(ui::Sequencer* sequencer) const;
     };
+    std::unique_ptr<ui::Sequencer, UiDeleter> tutorial;
+    std::map<std::string, uint32_t> tutorialSounds;
     std::unique_ptr<ui::Context, UiDeleter> uiContext;
     std::unique_ptr<ui::MainMenu, UiDeleter> mainMenu;
     std::unique_ptr<ui::KeyBindings, UiDeleter> bindings;

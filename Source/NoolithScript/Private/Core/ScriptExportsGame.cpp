@@ -620,6 +620,19 @@ void ExportGame(Engine& engine)
         def("time", +[](lua_State* state) -> uint32_t { return static_cast<uint32_t>(GameTime(state).m_time & 0xFFFFFFFFu); }),
         def("get_game_time", &GameTime),
         // CStringTable::translate: the game's text for an id (configs/text), or the id itself.
+        // The sequences of game_tutorials.xml (CUISequencer).
+        def("start_tutorial", +[](lua_State* state, const char* name) {
+            if (Engine* e = Engine::Get(state))
+                e->StartTutorial(name ? name : "");
+        }),
+        def("stop_tutorial", +[](lua_State* state) {
+            if (Engine* e = Engine::Get(state))
+                e->StopTutorial();
+        }),
+        def("has_active_tutorial", +[](lua_State* state) -> bool {
+            Engine* e = Engine::Get(state);
+            return e && e->HasActiveTutorial();
+        }),
         def("translate_string", +[](lua_State* state, const char* id) -> luabind::string {
             Engine* e = Engine::Get(state);
             const std::string key = id ? id : "";

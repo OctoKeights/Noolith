@@ -50,6 +50,7 @@
 #include "NoolithData/Ui/UiDialog.h"
 #include "NoolithData/Ui/UiActorMenu.h"
 #include "NoolithData/Ui/UiGame.h"
+#include "NoolithData/Ui/UiSequencer.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiMainMenu.h"
 #include "NoolithData/Ui/UiXmlInit.h"
@@ -1411,6 +1412,48 @@ void TestUi()
         game.RemoveCustomStatic("main_task");
         Check(game.CustomStaticCount() == 0, "ui: RemoveCustomStatic takes it off");
         // The actor's weapon jamming says so for the message's ttl; a plain empty click doesn't.
+        // A sequence of game_tutorials.xml (CUISequencer): a slide for its time, a film, an item waiting for a key.
+        write(root / "configs" / "ui" / "game_tutorials.xml",
+            "<window><intro_test><global_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><function_on_stop>seq.done</function_on_stop></global_wnd>"
+            "<item><length_sec>4</length_sec><sound>intro\\voice</sound><function_on_start>seq.first</function_on_start>"
+            "<main_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\">"
+            "<auto_static start_time=\"1\" length_sec=\"2\" x=\"10\" y=\"10\" width=\"100\" height=\"20\"><text>slide</text></auto_static></main_wnd></item>"
+            "<item><function_check_start>seq.skip</function_check_start><length_sec>100</length_sec><main_wnd/></item>"
+            "<item type=\"video\"><sound>intro\\film</sound><video_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\" fullscreen=\"1\"><texture>intro\\film</texture></video_wnd></item>"
+            "<item><length_sec>1</length_sec><guard_key>any</guard_key><grab_input>off</grab_input><main_wnd/></item>"
+            "</intro_test></window>\n");
+        {
+            Sequencer seq;
+            std::vector<std::string> calls, sounds;
+            seq.host.call = [&](const std::string& f) { calls.push_back(f); };
+            seq.host.check = [&](const std::string& f) { return f != "seq.skip"; };
+            seq.host.playSound = [&](const std::string& snd) { sounds.push_back(snd); return snd.find("film") != std::string::npos ? 5.0f : 3.0f; };
+            seq.host.stopSound = [&](const std::string& snd) { sounds.push_back("stop " + snd); };
+            seq.host.videoLength = [](const std::string&) { return 6.0f; };
+            Check(!seq.Start("no_such", 0.0f) && seq.Start("intro_test", 100.0f) && seq.IsActive() && seq.ItemsLeft() == 4 && calls.size() == 1 && calls[0] == "seq.first",
+                "sequence: starts from game_tutorials.xml and runs the first item's start function");
+            seq.OnFrame(100.0f);
+            Window* slide = seq.MainWnd()->GetChildWndList().empty() ? nullptr : seq.MainWnd()->GetChildWndList().back()->FindChild("auto_static_0");
+            Check(slide && !slide->IsShown() && sounds.size() == 1, "sequence: a slide's static waits for its start time");
+            seq.OnFrame(101.5f);
+            Check(slide && slide->IsShown(), "sequence: ... shows for its length");
+            seq.OnFrame(103.5f);
+            Check(slide && !slide->IsShown() && seq.GrabsInput(), "sequence: ... and goes");
+            seq.OnFrame(104.5f);
+            Check(seq.ItemsLeft() == 2 && seq.PlayingVideo() == "intro\\film", "sequence: the item whose check says no is skipped; the film plays");
+            seq.OnFrame(109.0f);
+            Check(seq.ItemsLeft() == 2, "sequence: the film lasts as long as its sound");
+            seq.OnFrame(109.6f);
+            seq.OnFrame(111.0f);
+            Check(seq.ItemsLeft() == 1 && seq.PlayingVideo().empty() && !seq.GrabsInput(), "sequence: the next item follows the film");
+            seq.OnFrame(120.0f);
+            Check(seq.IsActive() && seq.ItemsLeft() == 1, "sequence: an item with a guard key waits for it");
+            Check(!seq.OnKeyPress(28), "sequence: ... and doesn't take the key when it doesn't grab the input");
+            seq.OnFrame(120.1f);
+            seq.OnFrame(120.2f);
+            Check(!seq.IsActive() && !calls.empty() && calls.back() == "seq.done", "sequence: ends after its last item and runs its stop function");
+        }
+
         // The tasks' key: the storyline task and the additional one while it's held.
         {
             KeyBindings taskKeys;

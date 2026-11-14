@@ -19,6 +19,7 @@
 #include "NoolithData/Ui/UiHud.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiMainMenu.h"
+#include "NoolithData/Video.h"
 #include "Core/ScriptCore.h"
 
 #include <cmath>
@@ -326,6 +327,20 @@ public:
 		return Owner.Effects ? Owner.Effects->GetSoundLengthMs(NoolithScriptEngineDetail::ToF(Name)) : 0;
 	}
 
+	virtual float VideoLength(const std::string& Texture) override
+	{
+		// The film next to the textures ("textures/<name>.ogm"), by its own length.
+		const FString File = FPaths::Combine(Owner.GetDataDir(), TEXT("textures"), NoolithScriptEngineDetail::ToF(Texture).Replace(TEXT("\\"), TEXT("/")).ToLower()) + TEXT(".ogm");
+		TArray<uint8> Bytes;
+		noolith::TheoraVideo Video;
+		if (!noolith::TheoraVideo::Supported() || !FFileHelper::LoadFileToArray(Bytes, *File, FILEREAD_Silent)
+			|| !Video.Open(std::vector<std::uint8_t>(Bytes.GetData(), Bytes.GetData() + Bytes.Num())))
+		{
+			return 0.0f;
+		}
+		return static_cast<float>(Video.DurationMs()) / 1000.0f;
+	}
+
 	virtual uint32_t StartParticles(const std::string& Name, const float Position[3]) override
 	{
 		return Owner.Effects ? Owner.Effects->StartParticles(NoolithScriptEngineDetail::ToF(Name), FNoolithScriptEngine::FromXray(Position)) : 0;
@@ -447,6 +462,11 @@ bool FNoolithScriptEngine::StartGame(FString& OutError)
 	std::string Error;
 	const bool bOk = Engine->StartGame(Error);
 	OutError = NoolithScriptEngineDetail::ToF(Error);
+	if (bOk)
+	{
+		// CGamePersistent::start_game_intro: a new game opens with the game's intro.
+		Engine->StartTutorial("intro_game");
+	}
 	return bOk;
 }
 
@@ -1324,6 +1344,11 @@ bool FNoolithScriptEngine::UiMouseWheel(float Delta)
 
 bool FNoolithScriptEngine::UiKey(int32 Dik, bool bDown)
 {
+	// A sequence playing (a film, slides, tips) sees the key first.
+	if (bDown && Engine && Engine->TutorialKey(Dik))
+	{
+		return true;
+	}
 	if (Engine && Engine->IsMainMenuActive())
 	{
 		return Engine->MainMenu().OnKey(Dik, bDown);

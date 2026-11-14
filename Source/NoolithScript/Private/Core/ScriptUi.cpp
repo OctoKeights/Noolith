@@ -14,6 +14,7 @@
 #include "NoolithData/Ui/UiGame.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiKeyBinding.h"
+#include "NoolithData/Ui/UiSequencer.h"
 #include "NoolithData/Ui/UiMainMenu.h"
 #include "NoolithData/Ui/UiXmlInit.h"
 
@@ -185,7 +186,8 @@ void Engine::UiFrame(uint32_t timeMs)
         return;
     uiContext->timeMs = timeMs;
     uiContext->draw.Clear();
-    if (mainMenu && mainMenu->IsActive())
+    const bool menu = mainMenu && mainMenu->IsActive();
+    if (menu)
     {
         try
         {
@@ -196,9 +198,8 @@ void Engine::UiFrame(uint32_t timeMs)
         {
             host.Log(LogLevel::Error, std::string("UI: ") + e.what());
         }
-        return;
     }
-    if (gameUiActive && gameActor)
+    else if (gameUiActive && gameActor)
     {
         ui::GameUi& game = GameUi();
         ui::DialogHolder* current = ui::CurrentDialogHolder();
@@ -208,7 +209,110 @@ void Engine::UiFrame(uint32_t timeMs)
         game.Render();
         ui::SetCurrentDialogHolder(current);
     }
+    // The sequence playing (a film, slides, tips) over them; under the main menu unless it says otherwise.
+    if (tutorial)
+    {
+        try
+        {
+            tutorial->OnFrame(static_cast<float>(timeMs) / 1000.0f);
+            if (tutorial->IsActive() && (!menu || tutorial->OverMainMenu()))
+                tutorial->Draw();
+        }
+        catch (const std::exception& e)
+        {
+            host.Log(LogLevel::Error, std::string("sequence: ") + e.what());
+        }
+    }
 }
+
+void Engine::UiDeleter::operator()(ui::Sequencer* sequencer) const { delete sequencer; }
+
+bool Engine::StartTutorial(const std::string& name)
+{
+    if (name.empty())
+        return false;
+    // (X-Ray's start_tutorial stops the one playing first.)
+    if (tutorial && tutorial->IsActive())
+        tutorial->Stop();
+    if (!tutorial)
+    {
+        tutorial.reset(new ui::Sequencer());
+        tutorial->host.call = [this](const std::string& function) {
+            std::string error;
+            if (!CallFunction(function, error))
+                host.Log(LogLevel::Error, "sequence: " + error);
+        };
+        tutorial->host.check = [this](const std::string& function) {
+            const int top = lua_gettop(L);
+            int index = 0;
+            bool result = true;
+            std::string error;
+            if (FunctionObject(function, LUA_TFUNCTION, index) && Call(0, 1, error))
+                result = lua_toboolean(L, -1) != 0;
+            lua_settop(L, top);
+            return result;
+        };
+        tutorial->host.frame = [this](const std::string& function, float factor) {
+            const int top = lua_gettop(L);
+            int index = 0;
+            std::string error;
+            if (FunctionObject(function, LUA_TFUNCTION, index))
+            {
+                lua_pushnumber(L, factor);
+                Call(1, 0, error);
+            }
+            lua_settop(L, top);
+        };
+        tutorial->host.playSound = [this](const std::string& sound) {
+            const uint32_t length = host.SoundLength(sound);
+            SoundPlay play;
+            play.name = sound;
+            if (const uint32_t handle = host.StartSound(play))
+                tutorialSounds[sound] = handle;
+            return static_cast<float>(length) / 1000.0f;
+        };
+        tutorial->host.stopSound = [this](const std::string& sound) {
+            const auto it = tutorialSounds.find(sound);
+            if (it == tutorialSounds.end())
+                return;
+            host.StopSound(it->second, false);
+            tutorialSounds.erase(it);
+        };
+        tutorial->host.videoLength = [this](const std::string& texture) { return host.VideoLength(texture); };
+        tutorial->host.pause = [this](bool paused) { host.SetPaused(paused); };
+        tutorial->host.paused = [this] { return host.IsPaused(); };
+        tutorial->host.gameWindowShown = [this] { return gameUi && gameUiActive && gameUi->AnyDialog(); };
+        tutorial->host.showPda = [this](const std::string& section) {
+            if (!gameUi || !gameUiActive)
+                return;
+            // pda_map, pda_tasks, ...: the PDA opens on that page; no section closes it.
+            if (section.empty())
+            {
+                if (gameUi->IsPdaShown())
+                    gameUi->ShowPda(false);
+            }
+            else
+                gameUi->ShowPda(true, section == "pda_map" ? "eptMap" : section == "pda_tasks" ? "eptTasks" : section == "pda_fraction_war" ? "eptFractionWar"
+                    : section == "pda_statistics" ? "eptStatistics" : section == "pda_ranking" ? "eptRanking" : section == "pda_logs" ? "eptLogs" : "");
+        };
+    }
+    tutorial->bindings = &Bindings();
+    UiContext();
+    const bool started = tutorial->Start(name, uiContext ? static_cast<float>(uiContext->timeMs) / 1000.0f : 0.0f);
+    if (!started)
+        host.Log(LogLevel::Warning, "sequence: game_tutorials.xml has no \"" + name + "\"");
+    return started;
+}
+
+void Engine::StopTutorial()
+{
+    if (tutorial && tutorial->IsActive())
+        tutorial->Stop();
+}
+
+bool Engine::HasActiveTutorial() const { return tutorial && tutorial->IsActive(); }
+
+bool Engine::TutorialKey(int dik) { return tutorial && tutorial->IsActive() && tutorial->OnKeyPress(dik); }
 
 void Engine::ExecuteConsole(const std::string& command)
 {

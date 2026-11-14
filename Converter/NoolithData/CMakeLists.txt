@@ -36,6 +36,7 @@ add_library(NoolithData STATIC
     include/NoolithData/Ui/UiInput.h
     include/NoolithData/Ui/UiKeyBinding.h
     include/NoolithData/Ui/UiMainMenu.h
+    include/NoolithData/Ui/UiSequencer.h
     include/NoolithData/Ui/UiWindow.h
     include/NoolithData/Ui/UiXml.h
     include/NoolithData/Ui/UiXmlInit.h
@@ -102,6 +103,7 @@ add_library(NoolithData STATIC
     src/Ui/UiMainMenu.cpp
     src/Ui/UiMessages.cpp
     src/Ui/UiPda.cpp
+    src/Ui/UiSequencer.cpp
     src/Ui/UiTalk.cpp
     src/Ui/UiWindow.cpp
     src/Ui/UiXml.cpp
