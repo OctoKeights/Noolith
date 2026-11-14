@@ -13,6 +13,7 @@
 #include "NoolithData/Ini.h"
 #include "LuaInclude.h"
 #include "ObjectFactory.h"
+#include "NoolithData/Ui/UiCore.h"
 #include "ScriptCore.h"
 
 #include <algorithm>
@@ -1217,6 +1218,28 @@ void ALifeSimulator::ResolveSpecificCharacter(ServerTraderAbstract* trader, Serv
         trader->traderReputation = c->reputation;
     trader->characterIcon = c->icon;
     trader->characterName = c->name;
+    // GENERATE_NAME_<set>: a first and a last name of the set's, picked at random from the string
+    // table's name_<set>_<n> and lname_<set>_<n> (system.ltx's [stalker_names_<set>] says how many).
+    static const std::string kGenerate = "GENERATE_NAME_";
+    if (const size_t at = c->name.find(kGenerate); at != std::string::npos)
+    {
+        const std::string subset = c->name.substr(at + kGenerate.size());
+        const Ini* system = engine.SystemIni();
+        const std::string section = "stalker_names_" + subset;
+        const std::string* names = system ? system->ReadString(section, "name_cnt") : nullptr;
+        const std::string* lastNames = system ? system->ReadString(section, "last_name_cnt") : nullptr;
+        if (names && lastNames)
+        {
+            auto random = [this](int n) {
+                randomState = randomState * 1664525u + 1013904223u;
+                return n > 0 ? static_cast<int>((randomState >> 8) % static_cast<uint32_t>(n)) : 0;
+            };
+            const std::string first = "name_" + subset + "_" + std::to_string(random(std::atoi(names->c_str())));
+            const std::string last = "lname_" + subset + "_" + std::to_string(random(std::atoi(lastNames->c_str())));
+            ui::StringTable& strings = engine.UiContext().strings;
+            trader->characterName = strings.Translate(first) + " " + strings.Translate(last);
+        }
+    }
 }
 
 int ALifeSimulator::Goodwill(uint16_t from, uint16_t to) const
