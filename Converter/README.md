@@ -11,6 +11,7 @@ The library is compiled into the game as the `NoolithData` module (`Source/Nooli
 | `NoolithData/` | Static library: install detection, archive reading, codecs, and the game's virtual file system. |
 | `NoolithConverter/` | Command-line front end. |
 | `Tests/` | Self-tests (`ctest`). |
+| `ScriptHarness/` | The games' scripts run outside Unreal on a converted game (off by default: `NOOLITH_BUILD_SCRIPT_HARNESS`; see its README). |
 
 ## Supported installs
 
