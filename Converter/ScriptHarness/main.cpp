@@ -418,7 +418,8 @@ int main(int argc, char** argv)
         engine.RunString(
             "local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and o:alive() then t[#t+1] = tostring(id) end end "
             "local a = alife() local me = a and a:actor() "
-            "if me then for id = 1, 65534 do local s = a:object(id) if s and (s:clsid() == clsid.script_trader or s:clsid() == clsid.trader) "
+            "local ok, trader = pcall(function() return clsid.script_trader end) "
+            "if me and ok then for id = 1, 65534 do local s = a:object(id) if s and s:clsid() == trader "
             "and game_graph():vertex(s.m_game_vertex_id):level_id() == game_graph():vertex(me.m_game_vertex_id):level_id() then t[#t+1] = tostring(id) end end end "
             "return table.concat(t, ',')",
             error, &ids);
