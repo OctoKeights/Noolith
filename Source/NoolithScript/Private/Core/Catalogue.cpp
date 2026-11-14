@@ -62,9 +62,11 @@ Catalogue Parse(const std::string& text)
     while (std::getline(in, line))
     {
         const std::string t = TrimText(line);
-        if (t.rfind("C++ class ", 0) == 0)
+        // The original games write "C++ class x : y {" ... "};"; Anomaly's file "class x : y {" ... "}".
+        const bool cppClass = t.rfind("C++ class ", 0) == 0;
+        if (cppClass || (!current && t.rfind("class ", 0) == 0 && t.find('{') != std::string::npos))
         {
-            std::string head = t.substr(10);
+            std::string head = t.substr(cppClass ? 10 : 6);
             const size_t brace = head.find('{');
             if (brace != std::string::npos)
                 head = head.substr(0, brace);
@@ -86,16 +88,18 @@ Catalogue Parse(const std::string& text)
             }
             continue;
         }
-        if (t.rfind("namespace", 0) == 0)
+        // The original games: the global functions in "namespace  {" with the others nested in it.
+        // Anomaly's file: "global {" and each namespace on its own.
+        if (t.rfind("namespace", 0) == 0 || (!current && t.rfind("global", 0) == 0 && TrimText(t.substr(6)) == "{"))
         {
             inNamespaces = true;
-            std::string name = TrimText(t.substr(9));
+            std::string name = t.rfind("global", 0) == 0 ? std::string() : TrimText(t.substr(9));
             if (!name.empty() && name.back() == '{')
                 name.pop_back();
             nsStack.push_back(TrimText(name));
             continue;
         }
-        if (t == "};")
+        if (t == "};" || t == "}")
         {
             if (current)
                 current = nullptr;
@@ -130,8 +134,9 @@ Catalogue Parse(const std::string& text)
         {
             const std::string name = TrimText(t.substr(9, t.find('(') - 9));
             std::string ns;
-            for (size_t i = 1; i < nsStack.size(); ++i)
-                ns += (ns.empty() ? "" : ".") + nsStack[i];
+            for (const std::string& part : nsStack)
+                if (!part.empty())
+                    ns += (ns.empty() ? "" : ".") + part;
             if (IsIdentifier(name))
                 out.namespaces[ns].push_back(name);
         }
