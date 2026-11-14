@@ -65,6 +65,7 @@ struct FNoolithWeaponFrame
 	float RecoilPitch = 0.0f;
 	float RecoilYaw = 0.0f;
 	bool bZoomed = false;
+	bool bScopeShown = false; // the scope's picture covers the screen: don't draw the hands
 	float ZoomFov = 0.0f; // the scope's field of view when zoomed (0: none)
 };
 

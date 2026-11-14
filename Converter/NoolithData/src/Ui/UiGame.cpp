@@ -288,6 +288,7 @@ void GameUi::OnFrame()
         if (onTradeClosed)
             onTradeClosed();
     }
+    UpdateScope();
     if (hud && hudVisible && !AnyDialog())
         hud->Update();
     DialogHolder::OnFrame();
@@ -311,11 +312,63 @@ void GameUi::Render()
     if (hudVisible)
         for (const std::unique_ptr<CustomStatic>& s : customStatics)
             s->wnd->Draw();
-    if (hud && hudVisible && !AnyDialog())
+    // CUIGameCustom::Render: the item in hand's UI (the scope), under the indicators, which a scope hides.
+    if (scopeShown && scopeWnd && !AnyDialog())
+        scopeWnd->Draw();
+    if (hud && hudVisible && !AnyDialog() && !scopeShown)
         hud->Draw();
     if (messages && hudVisible && !AnyDialog())
         messages->Draw();
     DoRenderDialogs();
+}
+
+void GameUi::UpdateScope()
+{
+    // CWeapon::render_item_ui_query: zoomed, with a scope picture, and done turning to the eye.
+    const game::Item* item = actor && !actor->condition.IsDead() ? actor->ActiveItem() : nullptr;
+    const game::WeaponParams* params = item && actor->weapon.BoundItem() == item ? actor->weapon.Params() : nullptr;
+    const game::WeaponParams::Scope* scope = params && actor->weapon.Zoomed() ? params->AttachedScope(item->addons) : nullptr;
+    if (!scope || scope->texture.empty() || AnyDialog())
+    {
+        scopeShown = false;
+        zoomedSince = -1.0f;
+        return;
+    }
+    const float now = TimeGlobalSeconds();
+    if (zoomedSince < 0.0f)
+        zoomedSince = now;
+    if (scope->texture != scopeTexture || !scopeWnd)
+    {
+        scopeTexture = scope->texture;
+        scopeWnd = std::make_unique<Window>();
+        if (!scopesXmlTried)
+        {
+            scopesXmlTried = true;
+            auto xml = std::make_unique<XmlReader>();
+            if (HasUI() && UI().LoadXml(*xml, "scopes.xml"))
+                scopesXml = std::move(xml);
+        }
+        if (scopesXml && scopesXml->NavigateToNode(scopeTexture))
+        {
+            // CWeapon::LoadScope: the window and its statics as scopes.xml lays them out.
+            XmlInit::InitWindow(*scopesXml, scopeTexture, 0, scopeWnd.get(), false);
+            XmlInit::InitAutoStaticGroup(*scopesXml, scopeTexture, 0, scopeWnd.get());
+        }
+        else
+        {
+            // Shadow of Chernobyl's CUIStaticItem: the texture file stretched over the screen.
+            scopeWnd->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+            auto picture = std::make_unique<Static>();
+            picture->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+            picture->InitTexture(scopeTexture);
+            picture->SetStretchTexture(true);
+            picture->SetAutoDelete(true);
+            scopeWnd->AttachChild(picture.release());
+        }
+    }
+    scopeShown = now - zoomedSince >= params->zoomRotateTime;
+    if (scopeShown)
+        scopeWnd->Update();
 }
 
 void GameUi::ShowWeaponFrame(bool misfire, bool emptyClick)

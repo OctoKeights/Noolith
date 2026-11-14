@@ -40,6 +40,7 @@ struct Item
     int ammo = 0;          // an ammo box's rounds; a weapon's rounds in the magazine
     int ammoType = 0;      // a weapon's loaded ammo (index in ammoClasses)
     int portions = 1;      // food and medicine left
+    std::uint8_t addons = 0; // a weapon's attached addons (CSE_ALifeItemWeapon's flags: 1 scope, 2 grenade launcher, 4 silencer)
     Place place = Place::Ruck;
     int slot = NO_SLOT;    // when in a slot
 

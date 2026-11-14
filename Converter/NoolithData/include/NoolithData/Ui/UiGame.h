@@ -137,6 +137,13 @@ public:
     NOOLITH_DATA_API CustomStatic* AddCustomStatic(const std::string& id, bool singleInstance);
     /** The first static shown under the id, nullptr for none. */
     NOOLITH_DATA_API CustomStatic* GetCustomStatic(const std::string& id) const;
+    /**
+     * The scope's picture is over the screen: the actor aims a weapon whose scope has a texture
+     * and the weapon has finished coming up to the eye (CWeapon::ZoomTexture, IsRotatingToZoom).
+     * The HUD's indicators and the hands aren't drawn then (CWeapon::show_indicators).
+     */
+    bool IsScopeShown() const { return scopeShown; }
+    const std::string& ScopeTexture() const { return scopeTexture; }
     /** Takes the first static shown under the id off the HUD. */
     NOOLITH_DATA_API void RemoveCustomStatic(const std::string& id);
     std::size_t CustomStaticCount() const { return customStatics.size(); }
@@ -146,6 +153,14 @@ private:
     std::unique_ptr<XmlReader> messagesXml; // ui_custom_msgs.xml, read on first use
     bool messagesXmlTried = false;
     std::uint32_t timeGlobal = 0;
+    // The scope (CWeapon::m_UIScope): the window of scopes.xml named by the texture, or, where
+    // the game has no scopes.xml (Shadow of Chernobyl), the texture over the whole screen.
+    void UpdateScope();
+    std::unique_ptr<Window> scopeWnd;
+    std::string scopeTexture;
+    std::unique_ptr<XmlReader> scopesXml;
+    bool scopesXmlTried = false, scopeShown = false;
+    float zoomedSince = -1.0f;
 
     std::unique_ptr<Hud> hud;
     std::unique_ptr<ActorMenu> actorMenu;

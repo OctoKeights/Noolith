@@ -1281,9 +1281,10 @@ void UNoolithGameUiSubsystem::UpdateActor(FNoolithScriptEngine* Engine, float De
 	// The hands and the item in them follow the game's hud (drawn, idle, shooting, reloading, holstered).
 	if (UNoolithPlayerHudComponent* Hands = Player->GetHandsView())
 	{
-		if (!Engine->IsWeaponShown())
+		if (!Engine->IsWeaponShown() || Frame.bScopeShown)
 		{
-			// level.show_weapon(false): a scene the scripts play without the hands.
+			// level.show_weapon(false): a scene the scripts play without the hands. The scope's
+			// picture over the screen hides them too (CWeapon::need_renderable).
 			if (Hands->IsShowing())
 			{
 				Hands->Hide();

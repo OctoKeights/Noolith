@@ -140,8 +140,22 @@ struct WeaponParams
     float scopeZoomFactor = 0.0f;
     float ironsightZoomFactor = 50.0f;
     int scopeStatus = 0; // 0 none, 1 permanent, 2 attachable
-    /** CActor::currentFOV while zoomed: the zoom factor (the scope's, a built-in one, else the iron sight's) x 0.75, X-Ray's vertical degrees. */
-    float ZoomFov() const { return (scopeStatus == 1 && scopeZoomFactor > 0.0f ? scopeZoomFactor : ironsightZoomFactor) * 0.75f; }
+    /** A scope the weapon has (scope_status 1: its own) or takes (2: an addon item). */
+    struct Scope
+    {
+        std::string item;    // the addon's section ("" for a built-in scope)
+        std::string texture; // scope_texture: the picture over the screen when aiming ("" for none)
+        float zoomFactor = 0.0f;
+    };
+    std::vector<Scope> scopes;
+    /** The scope in use by the item's addon flags (CWeapon::IsScopeAttached), nullptr for none. */
+    NOOLITH_DATA_API const Scope* AttachedScope(std::uint8_t addons) const;
+    /**
+     * CActor::currentFOV while zoomed: the zoom factor x 0.75, X-Ray's vertical degrees. The
+     * factor is the scope's when one is on (CWeaponMagazined::InitAddons), else the weapon's
+     * scope_zoom_factor, else the iron sight's.
+     */
+    NOOLITH_DATA_API float ZoomFov(std::uint8_t addons = 0) const;
 
     // What the front end shows and plays
     std::map<std::string, WeaponSound> sounds; // "snd_shoot", "snd_empty", "snd_reload", "snd_draw", "snd_holster", ...

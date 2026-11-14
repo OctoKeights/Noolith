@@ -268,6 +268,50 @@ void WeaponParams::Load(const Ini& ini, const std::string& s)
     scopeZoomFactor = ReadFloat(ini, s, "scope_zoom_factor", 0.0f);
     ironsightZoomFactor = ReadFloat(ini, s, "ironsight_zoom_factor", 50.0f);
     scopeStatus = static_cast<int>(ReadFloat(ini, s, "scope_status", 0.0f));
+    // CWeapon::Load / CWeaponMagazined::InitAddons: a built-in scope's picture is the weapon's
+    // own; an attachable one's picture and zoom are the addon item's (the scopes of scopes_sect
+    // in Call of Pripyat, else the weapon's scope_name).
+    scopes.clear();
+    if (scopeStatus == 1)
+    {
+        Scope own;
+        if (const std::string* t = Read(ini, s, "scope_texture"))
+            own.texture = *t;
+        own.zoomFactor = scopeZoomFactor;
+        scopes.push_back(std::move(own));
+    }
+    else if (scopeStatus == 2)
+    {
+        std::vector<std::string> items;
+        if (const std::string* list = Read(ini, s, "scopes_sect"))
+        {
+            std::size_t at = 0;
+            while (at <= list->size())
+            {
+                std::size_t end = list->find(',', at);
+                if (end == std::string::npos)
+                    end = list->size();
+                std::string part = list->substr(at, end - at);
+                part.erase(0, part.find_first_not_of(" \t"));
+                part.erase(part.find_last_not_of(" \t") + 1);
+                if (!part.empty())
+                    if (const std::string* name = Read(ini, part.c_str(), "scope_name"))
+                        items.push_back(*name);
+                at = end + 1;
+            }
+        }
+        else if (const std::string* name = Read(ini, s, "scope_name"))
+            items.push_back(*name);
+        for (const std::string& item : items)
+        {
+            Scope addon;
+            addon.item = item;
+            if (const std::string* t = Read(ini, item.c_str(), "scope_texture"))
+                addon.texture = *t;
+            addon.zoomFactor = ReadFloat(ini, item.c_str(), "scope_zoom_factor", 0.0f);
+            scopes.push_back(std::move(addon));
+        }
+    }
     hasTracers = ReadBool(ini, s, "tracers", true);
     crosshairInertion = ReadFloat(ini, s, "crosshair_inertion", 5.91f);
     pdmBase = ReadFloat(ini, s, "PDM_disp_base", 1.0f);
@@ -349,6 +393,22 @@ const WeaponSound* WeaponParams::Sound(const std::string& name) const
 {
     auto it = sounds.find(name);
     return it == sounds.end() ? nullptr : &it->second;
+}
+
+const WeaponParams::Scope* WeaponParams::AttachedScope(std::uint8_t addons) const
+{
+    if (scopes.empty())
+        return nullptr;
+    if (scopeStatus == 1 || (scopeStatus == 2 && (addons & 1u) != 0))
+        return &scopes.front(); // (X-Ray keeps which of scopes_sect is on; the item has only the flag)
+    return nullptr;
+}
+
+float WeaponParams::ZoomFov(std::uint8_t addons) const
+{
+    const Scope* scope = AttachedScope(addons);
+    const float factor = scope && scope->zoomFactor > 0.0f ? scope->zoomFactor : scopeZoomFactor > 0.0f ? scopeZoomFactor : ironsightZoomFactor;
+    return factor * 0.75f;
 }
 
 float WeaponParams::MisfireProbability(float condition) const

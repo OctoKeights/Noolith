@@ -887,6 +887,84 @@ void TestUiSearch()
     fs::remove_all(root, ec);
 }
 
+void TestUiScope()
+{
+    // The scope's picture over the screen while aiming (CWeapon::m_UIScope, scopes.xml).
+    namespace fs = std::filesystem;
+    using namespace noolith::ui;
+    using namespace noolith::game;
+    const fs::path root = fs::temp_directory_path() / "noolith_ui_scope_test";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / "configs" / "ui");
+    auto write = [](const fs::path& path, const std::string& text) { WriteFileAtomic(path, text.data(), text.size()); };
+    write(root / "configs" / "ui" / "scopes.xml",
+        "<w><wpn_crosshair x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><auto_static x=\"0\" y=\"0\" width=\"1024\" height=\"768\" stretch=\"1\">"
+        "<texture>wpn_crosshair</texture></auto_static></wpn_crosshair></w>\n");
+    const std::string gun = "class = WP_AK74\ninv_grid_x = 0\nslot = 2\nrpm = 600\nammo_mag_size = 30\nammo_elapsed = 30\nammo_class = ammo_545\nzoom_enabled = true\nzoom_rotate_time = 0.25\n";
+    const std::string ltx =
+        "[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n[ammo_545]\nclass = AMMO_S\ninv_grid_x = 0\nbox_size = 30\n"
+        "[wpn_svd]\n" + gun + "scope_status = 1\nscope_zoom_factor = 15\nscope_texture = wpn_crosshair\n"
+        "[wpn_ak]\n" + gun + "scope_status = 2\nscope_zoom_factor = 50\nscopes_sect = scope_ak, scope_ak_27\n"
+        "[scope_ak]\nscope_name = wpn_addon_scope\n[scope_ak_27]\nscope_name = wpn_addon_scope_27\n"
+        "[wpn_addon_scope]\nscope_texture = wpn_crosshair\nscope_zoom_factor = 20\n[wpn_addon_scope_27]\nscope_texture = wpn_crosshair\nscope_zoom_factor = 30\n"
+        "[wpn_old]\n" + gun + "scope_status = 2\nscope_zoom_factor = 45\nscope_name = wpn_addon_scope_old\n"
+        "[wpn_addon_scope_old]\nscope_texture = wpn\\wpn_crosshair_old\nscope_zoom_factor = 25\n"
+        "[wpn_pm]\n" + gun + "scope_status = 0\nironsight_zoom_factor = 60\n";
+    noolith::Ini ini(ltx, "", [](const std::string&, std::string&) { return false; }, nullptr);
+    const WeaponParams* svd = WeaponParams::Get(ini, "wpn_svd");
+    const WeaponParams* ak = WeaponParams::Get(ini, "wpn_ak");
+    const WeaponParams* old = WeaponParams::Get(ini, "wpn_old");
+    const WeaponParams* pm = WeaponParams::Get(ini, "wpn_pm");
+    Check(svd && svd->AttachedScope(0) && svd->AttachedScope(0)->texture == "wpn_crosshair" && svd->ZoomFov(0) == 15.0f * 0.75f,
+        "scope: a built-in scope has the weapon's picture and zoom");
+    Check(ak && ak->scopes.size() == 2 && !ak->AttachedScope(0) && ak->ZoomFov(0) == 50.0f * 0.75f, "scope: without its addon the weapon zooms by its own factor");
+    Check(ak && ak->AttachedScope(1) && ak->AttachedScope(1)->item == "wpn_addon_scope" && ak->ZoomFov(1) == 20.0f * 0.75f,
+        "scope: an attached scope of scopes_sect gives the addon's picture and zoom");
+    Check(old && old->AttachedScope(5) && old->AttachedScope(5)->texture == "wpn\\wpn_crosshair_old" && old->ZoomFov(5) == 25.0f * 0.75f,
+        "scope: an attached scope by scope_name (the older games)");
+    Check(pm && !pm->AttachedScope(1) && pm->ZoomFov(1) == 60.0f * 0.75f, "scope: no scope, the iron sight's factor");
+
+    ItemCatalogue catalogue(&ini);
+    Actor actor;
+    actor.NewGame(catalogue, nullptr);
+    Item* rifle = actor.inventory.Add("wpn_ak");
+    actor.SelectSlot(rifle->slot);
+    const float eye[3] = {0.0f, 1.6f, 0.0f}, fwd[3] = {0.0f, 0.0f, 1.0f};
+    ShooterState still;
+    actor.UpdateWeapon(0.016f, eye, fwd, still, true, 0.0f);
+
+    Context ctx;
+    ctx.Load(DiskFileSystem(PathToUtf8(root)), 1024.0f, 768.0f);
+    DialogHolder* holder = CurrentDialogHolder();
+    {
+        GameUi game;
+        game.Init();
+        game.SetActor(&actor);
+        game.SetTimeGlobal(1000);
+        actor.weapon.SetZoomed(true);
+        game.OnFrame();
+        Check(!game.IsScopeShown(), "ui scope: no picture without a scope on the weapon");
+        rifle->addons = 1;
+        game.OnFrame();
+        Check(!game.IsScopeShown() && game.ScopeTexture() == "wpn_crosshair", "ui scope: the picture waits for the weapon to come up to the eye");
+        game.SetTimeGlobal(1300);
+        game.OnFrame();
+        Check(game.IsScopeShown(), "ui scope: aiming a scoped weapon shows the scope's picture");
+        ctx.draw.Clear();
+        game.Render();
+        bool drawn = false;
+        for (const DrawQuad& q : ctx.draw.quads)
+            drawn = drawn || q.texture.find("wpn_crosshair") != std::string::npos;
+        Check(drawn, "ui scope: scopes.xml's static is drawn");
+        actor.weapon.SetZoomed(false);
+        game.OnFrame();
+        Check(!game.IsScopeShown(), "ui scope: lowering the weapon takes the picture off");
+        SetCurrentDialogHolder(holder);
+    }
+    fs::remove_all(root, ec);
+}
+
 void TestUiTrade()
 {
     // The trade window (CUIActorMenu's trade mode) on a layout of its own.
@@ -2817,6 +2895,7 @@ int main()
     TestUiSocTextures();
     TestUiSearch();
     TestUiTrade();
+    TestUiScope();
     TestSavedGames();
     TestVideo();
     TestActor();

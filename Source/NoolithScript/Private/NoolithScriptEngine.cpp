@@ -998,7 +998,10 @@ FNoolithWeaponFrame FNoolithScriptEngine::UpdateWeapon(float DeltaSeconds, const
 	Out.RecoilPitch = FMath::RadiansToDegrees(Actor->weapon.Recoil().DeltaPitch());
 	Out.RecoilYaw = FMath::RadiansToDegrees(Actor->weapon.Recoil().DeltaYaw());
 	Out.bZoomed = Actor->weapon.Zoomed();
-	Out.ZoomFov = P && Out.bZoomed ? P->ZoomFov() : 0.0f;
+	const noolith::game::Item* Aimed = Actor->ActiveItem();
+	Out.ZoomFov = P && Out.bZoomed ? P->ZoomFov(Aimed ? Aimed->addons : static_cast<uint8_t>(0)) : 0.0f;
+	// The scope's picture is over the screen: the hands and the weapon aren't drawn (CWeapon::need_renderable).
+	Out.bScopeShown = Engine && Engine->HasGameUi() && Engine->GameUi().IsScopeShown();
 	// The crosshair spreads by the view's field of view.
 	FNoolithScriptView View;
 	if (Engine && Engine->HasUiContext() && Camera && Camera(View))

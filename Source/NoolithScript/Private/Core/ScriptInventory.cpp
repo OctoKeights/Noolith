@@ -450,7 +450,10 @@ void Engine::SyncActorInventory()
         }
         item->condition = object->condition;
         if (const ServerItemWeapon* weapon = dynamic_cast<const ServerItemWeapon*>(object))
+        {
             item->ammo = weapon->ammoElapsed;
+            item->addons = weapon->addonFlags;
+        }
         if (const ServerItemAmmo* ammo = dynamic_cast<const ServerItemAmmo*>(object); ammo && ammo->ammoLeft > 0)
             item->ammo = ammo->ammoLeft;
         items.serverOf[item->id] = id;
@@ -509,7 +512,10 @@ public:
                 }
                 item->condition = object->condition;
                 if (const ServerItemWeapon* weapon = dynamic_cast<const ServerItemWeapon*>(object))
+                {
                     item->ammo = weapon->ammoElapsed;
+                    item->addons = weapon->addonFlags;
+                }
                 if (const ServerItemAmmo* ammo = dynamic_cast<const ServerItemAmmo*>(object))
                     item->ammo = ammo->ammoLeft;
                 out.push_back(item.get());
@@ -599,7 +605,10 @@ public:
                 }
                 item->condition = object->condition;
                 if (const ServerItemWeapon* weapon = dynamic_cast<const ServerItemWeapon*>(object))
+                {
                     item->ammo = weapon->ammoElapsed;
+                    item->addons = weapon->addonFlags;
+                }
                 if (const ServerItemAmmo* ammo = dynamic_cast<const ServerItemAmmo*>(object))
                     item->ammo = ammo->ammoLeft;
                 carried += item->Weight();
