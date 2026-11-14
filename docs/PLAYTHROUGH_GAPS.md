@@ -104,6 +104,35 @@ Detectors and hidden artefacts (CS, CoP), bolts, grenades and launchers, binocul
 
 These are almost entirely scripts and configs. Once the systems above exist they run as data; each one is a test of those systems more than new engine work.
 
+## Each game's new game, run outside Unreal (14 November)
+
+The script engine and the library were run on each game's real data in the script harness (the engine driven as `UNoolithScriptSubsystem` drives it: start, new game, the actor, 10 to 60 s of frames), on the first level of each game. The harness only had the games' configs, scripts, spawns, the first levels' AI maps and the voices; other sounds were taken as present (the first file of each numbered set), so the sound checks don't stop the scripts.
+
+| | New game | People and monsters online | Talk | Tasks at the start | Script errors |
+|---|---|---|---|---|---|
+| Shadow of Chernobyl, Cordon | starts | 91 | all 31 people | `storyline_eliminate_gunslinger`, its news | none |
+| Clear Sky, the Swamps | starts | 67 | 14 of 22 | none in the first minute | none |
+| Call of Pripyat, Skadovsk | starts | 27 | 8 of 16 | the five helicopter tasks | none |
+
+Fixed on the way: `error_log` lost the scripts' own message ("Unknown C++ exception"); Shadow of Chernobyl's UI read none of its files (its folder is `config`, not `configs`) and its texture descriptions (a file each in `config/ui`, the older form); `GetTextureInfo`, `GetTextureName`, `GetTextureRect` for its task and news icons.
+
+Engine functions the first levels still ask for (`noolith.ScriptReport` lists them in Unreal):
+
+- **Shadow of Chernobyl:** the scripts' direct control of a person (`game_object:script`, `get_script`, `command`, `entity_action` with `move`, `cond` and the rest), `profile_name`, `get_enemy`, `hit()`, `set_default_panic_threshold`.
+- **Clear Sky:** smart covers (`set_dest_smart_cover`, `set_dest_loophole`, `set_smart_cover_target` and its `_idle`, `_lookout`, `_selector` forms, `idle_min_time`, `idle_max_time`, `lookout_min_time`, `lookout_max_time`), `profile_name`.
+- **Call of Pripyat:** none on Zaton's start.
+
+### Anomaly
+
+Its new game now makes its objects from `all.spawn` (its `lua_help.script` is read for the placeholders, and `require` finds modules in the scripts folder), but its scripts stop on what Anomaly's own engine adds to X-Ray. In the order they stop it:
+
+1. **`marshal`**, the library Anomaly's engine builds in for saving tables (`_g.script` requires it at its start; nothing after that line runs without it). Also **`lfs`** (LuaFileSystem), required by `lua_ext.script`.
+2. **`ini_file`'s additions**: `set_override_names`, `set_readonly`, `section_for_each` (and the writing functions `ini_file_ex` uses). `axr_main` and `ui_options` stop at their first `ini_file_ex`, and with them every callback (`SendScriptCallback`) and every option.
+3. **The string and table additions** of its `lua_extensions`: `string.trim` first (every smart terrain's logic), then `table.size`, `table.values`, `string.gsplit` and the rest.
+4. Then the exports its `lua_help.script` lists over Call of Pripyat's: 119 more `game_object` functions (the `cast_*` family, `change_health` and the other condition changes, ammo and belt counts, ...), nine new classes (`CInventoryItem`, `CWeapon`, `CCustomOutfit`, `CHelmet`, `CEatableItem`, `CInventoryOwner`, `CActorCondition`, `ScriptLight`, `ScriptGlow`), the `weather`, `hud_adjust` and `debug` namespaces, 19 in `game` (HUD animations, `world2ui`, ...) and 11 in `level` (`get_target_obj`, `iterate_nearest`, ...), and additions to `CCar`, `CArtefact`, `CWeaponAmmo`, the UI classes and `alife_simulator`.
+
+Items 1 to 3 aren't in Anomaly's `lua_help.script`; they come from the run.
+
 ## How this goes into Unreal
 
 The rule stays: X-Ray's behaviour in the plain C++ libraries, tested outside Unreal on the real game data; Unreal only shows the result.
