@@ -30,6 +30,7 @@
 #include "NoolithData/Game/World.h"
 #include "NoolithData/Game/Anomaly.h"
 #include "NoolithData/Game/Detector.h"
+#include "NoolithData/Game/Grenade.h"
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/Game/Characters.h"
 #include "NoolithData/Game/Dialog.h"
@@ -3054,6 +3055,50 @@ void TestDetector()
     Check(seen.Show() && !seen.Update(10.0f, 0) && seen.visible, "detector: ... unless it has no rank");
 }
 
+void TestGrenade()
+{
+    using namespace noolith;
+    using namespace noolith::game;
+    const auto noFile = [](const std::string&, std::string&) { return false; };
+    const auto noList = [](const std::string&, const std::string&) { return std::vector<std::string>(); };
+    const Ini system("[grenade_f1]\nforce_min = 10\nforce_const = 25\nforce_max = 30\nforce_grow_speed = 20\ndestroy_time = 2500\nblast = 3\nblast_r = 5\n"
+                     "blast_impulse = 150\nfrags = 12\nfrags_r = 20\nfrag_hit = 0.3\nfrag_hit_impulse = 50\nfragment_speed = 300\nhit_type_blast = explosion\n"
+                     "hit_type_frag = fire_wound\nup_throw_factor = 1.2\nexplode_particles = explosions\\explosion_01\nlight_color = 1.9,1.4,0.5\n[medkit]\ncost = 1\n",
+        "", noFile, noList);
+    GrenadeParams f1, none;
+    Check(GrenadeParams::Load(system, "grenade_f1", f1) && !GrenadeParams::Load(system, "medkit", none) && f1.destroyTimeMs == 2500 && f1.frags == 12 &&
+              f1.blastType == HitType::Explosion && f1.fragType == HitType::FireWound && std::fabs(f1.lightColor[1] - 1.4f) < 1e-5f,
+        "grenade: a section's throw, blast and fragments");
+
+    GrenadeThrow hand(f1);
+    Check(hand.Start(true) && !hand.Start(false) && hand.Active(), "grenade: one throw at a time");
+    hand.Hold(1.0f);
+    Check(hand.Release() == 25.0f && !hand.Active(), "grenade: the fire key throws at the constant force");
+    hand.Start(false);
+    hand.Hold(0.5f);
+    Check(std::fabs(hand.Factor() - 0.5f) < 1e-5f, "grenade: the other key winds the throw up while it's held");
+    hand.Hold(5.0f);
+    Check(hand.Release() == 30.0f, "grenade: ... up to the greatest force");
+    const float forward[3] = {0.0f, 0.0f, 2.0f}, running[3] = {1.0f, 0.0f, 0.0f};
+    float velocity[3];
+    GrenadeVelocity(forward, 25.0f, running, velocity);
+    Check(velocity[0] == 1.0f && velocity[2] == 25.0f, "grenade: leaves with its force along the throw and the thrower's own speed");
+
+    const float centre[3] = {0.0f, 0.0f, 0.0f}, on[3] = {0.0f, 0.0f, 0.0f}, near[3] = {5.0f, 0.0f, 0.0f}, far[3] = {6.0f, 0.0f, 0.0f};
+    Check(GrenadeBlast(f1, centre, on).power == 3.0f, "grenade: the whole blast at its middle");
+    const BlastHit edge = GrenadeBlast(f1, centre, near);
+    Check(std::fabs(edge.power - 1.0f) < 1e-5f && std::fabs(edge.impulse - 50.0f) < 1e-4f, "grenade: a third of it at the blast radius");
+    const float lifted = std::sqrt(1.2f * 1.2f + 1.0f);
+    Check(std::fabs(edge.direction[0] - 1.0f / lifted) < 1e-5f && std::fabs(edge.direction[1] - 1.2f / lifted) < 1e-5f, "grenade: the push is thrown upwards");
+    Check(std::fabs(GrenadeBlast(f1, centre, near, 0.5f).power - 0.5f) < 1e-5f && !GrenadeBlast(f1, centre, far).Any(), "grenade: less behind cover, nothing past the radius");
+    const std::vector<Shot> frags = GrenadeFragments(f1, centre, 0, 7);
+    bool unit = frags.size() == 12;
+    for (const Shot& s : frags)
+        unit = unit && std::fabs(s.direction[0] * s.direction[0] + s.direction[1] * s.direction[1] + s.direction[2] * s.direction[2] - 1.0f) < 1e-4f &&
+               s.maxDistance == 20.0f && s.power == 0.3f && s.type == HitType::FireWound && s.weapon == 7;
+    Check(unit, "grenade: its fragments fly every way as bullets");
+}
+
 void TestTrade()
 {
     using namespace noolith;
@@ -3131,6 +3176,7 @@ int main()
     TestRestrictorShapes();
     TestTrade();
     TestDetector();
+    TestGrenade();
     TestActionPlanner();
     TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))
