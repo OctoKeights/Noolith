@@ -1411,6 +1411,19 @@ void TestUi()
         game.RemoveCustomStatic("main_task");
         Check(game.CustomStaticCount() == 0, "ui: RemoveCustomStatic takes it off");
         // The actor's weapon jamming says so for the message's ttl; a plain empty click doesn't.
+        // The tasks' key: the storyline task and the additional one while it's held.
+        {
+            KeyBindings taskKeys;
+            taskKeys.Load(ctx.fs);
+            const int tab = taskKeys.Key("scores", 0);
+            game.SetBindings(&taskKeys);
+            game.SetActiveTaskTexts("Find the helicopters", "Three of them fell on Zaton", "", "");
+            Check(tab == 0 || (game.OnGameKey(tab, true) && game.IsTaskShown() && game.GetCustomStatic("main_task") && game.GetCustomStatic("secondary_task")
+                                  && game.GetCustomStatic("main_task")->Wnd()->GetText() == std::string("Find the helicopters")),
+                "ui: the tasks' key shows the active task and its description");
+            Check(tab == 0 || (game.OnGameKey(tab, false) && !game.IsTaskShown() && game.CustomStaticCount() == 0), "ui: letting the key go takes the task off");
+            game.SetBindings(nullptr);
+        }
         game.ShowWeaponFrame(false, true);
         Check(game.CustomStaticCount() == 0, "ui: an empty click without a jam shows nothing");
         game.ShowWeaponFrame(true, false);

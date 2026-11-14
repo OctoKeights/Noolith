@@ -893,6 +893,11 @@ void FNoolithScriptEngine::UpdateActor(float DeltaSeconds, const FVector& Positi
 	NoolithScriptEngineDetail::FPersistentGame& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
 	Actor->Update(DeltaSeconds * Game.TimeFactor, DeltaSeconds, M);
 	// (The weapon and the hands follow in UpdateWeapon.)
+	if (Engine && Engine->HasGameUi())
+	{
+		// "You're too tired / overloaded to move" on the HUD.
+		Engine->GameUi().ShowMoveAttempt(Motion.bMoving);
+	}
 	Game.bLastMoving = Motion.bMoving;
 	Game.bLastSprinting = Motion.bSprinting;
 }

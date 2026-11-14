@@ -222,6 +222,12 @@ bool GameUi::OnGameKey(int dik, bool down)
             w.SetZoomed(down);
         return true;
     }
+    // kSCORES: the active task over the screen while the key is held.
+    if (action == "scores")
+    {
+        ShowTask(down);
+        return true;
+    }
     if (!down)
         return false;
     if (action == "inventory")
@@ -245,7 +251,19 @@ bool GameUi::OnGameKey(int dik, bool down)
     {
         const int index = std::atoi(action.c_str() + 10) - 1;
         if (index >= 0 && index < 4)
-            actor->UseQuickSlot(index);
+        {
+            // CActor::IR_OnKeyboardPress: what was used, on the HUD ("Item used: ...").
+            const game::Item* item = actor->QuickSlotItem(index);
+            const std::string name = item && item->info ? item->info->name : std::string();
+            if (actor->UseQuickSlot(index))
+                if (CustomStatic* used = AddCustomStatic("item_used", true))
+                {
+                    const bool strings = HasUI();
+                    used->wnd->SetText((strings ? UI().strings.Translate("st_item_used") : std::string("st_item_used")) + ": " + (strings ? UI().strings.Translate(name) : name));
+                    if (used->endTime < 0.0f)
+                        used->endTime = TimeGlobalSeconds() + 3.0f; // (the older games' layout gives it no ttl)
+                }
+        }
         return true;
     }
     if (action.rfind("wpn_", 0) == 0 && action.size() == 5 && action[4] >= '1' && action[4] <= '6')
@@ -326,6 +344,51 @@ void GameUi::Render()
     if (messages && hudVisible && !AnyDialog())
         messages->Draw();
     DoRenderDialogs();
+}
+
+void GameUi::SetActiveTaskTexts(const std::string& storylineTitle, const std::string& storylineDescription, const std::string& additionalTitle,
+    const std::string& additionalDescription)
+{
+    taskTitle[0] = storylineTitle;
+    taskDescription[0] = storylineDescription;
+    taskTitle[1] = additionalTitle;
+    taskDescription[1] = additionalDescription;
+    if (taskShown)
+        ShowTask(true);
+}
+
+void GameUi::ShowTask(bool show)
+{
+    // CUIGameSP: kSCORES down shows the tasks, the key let go takes them off (as a talk starting does).
+    RemoveCustomStatic("main_task");
+    RemoveCustomStatic("secondary_task");
+    taskShown = show;
+    if (!show)
+        return;
+    auto text = [](const std::string& id) { return HasUI() ? UI().strings.Translate(id) : id; };
+    CustomStatic* first = AddCustomStatic("main_task", true);
+    if (!first)
+        return;
+    const bool one = !taskTitle[0].empty(), two = !taskTitle[1].empty();
+    if (!one && !two)
+    {
+        first->wnd->SetText(text("st_no_active_task"));
+        return;
+    }
+    const int shown = one ? 0 : 1;
+    first->wnd->SetText(text(taskTitle[shown]));
+    if (CustomStatic* second = AddCustomStatic("secondary_task", true))
+        second->wnd->SetText(text(one && two ? taskTitle[1] : taskDescription[shown]));
+}
+
+void GameUi::ShowMoveAttempt(bool wantsToMove)
+{
+    if (!actor || !wantsToMove || actor->condition.IsDead())
+        return;
+    if (actor->condition.IsCantWalk())
+        AddCustomStatic("cant_walk", true);
+    else if (actor->inventory.TotalWeight() > actor->MaxCarryWeight())
+        AddCustomStatic("cant_walk_weight", true);
 }
 
 void GameUi::UpdateScope()

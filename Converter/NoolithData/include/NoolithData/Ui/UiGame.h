@@ -140,6 +140,19 @@ public:
     /** The first static shown under the id, nullptr for none. */
     NOOLITH_DATA_API CustomStatic* GetCustomStatic(const std::string& id) const;
     /**
+     * The active tasks for the key that shows them (kSCORES held: CUIGameSP::IR_UIOnKeyboardPress):
+     * the storyline task's title as "main_task" and the additional one's as "secondary_task";
+     * with only one, its description is the second line. String table ids or texts; empty for none.
+     */
+    NOOLITH_DATA_API void SetActiveTaskTexts(const std::string& storylineTitle, const std::string& storylineDescription, const std::string& additionalTitle,
+        const std::string& additionalDescription);
+    bool IsTaskShown() const { return taskShown; }
+    /**
+     * The actor tries to move this frame: when exhausted or carrying too much to walk, the HUD
+     * says so ("cant_walk", "cant_walk_weight"; CActor::CanMove).
+     */
+    NOOLITH_DATA_API void ShowMoveAttempt(bool wantsToMove);
+    /**
      * The scope's picture is over the screen: the actor aims a weapon whose scope has a texture
      * and the weapon has finished coming up to the eye (CWeapon::ZoomTexture, IsRotatingToZoom).
      * The HUD's indicators and the hands aren't drawn then (CWeapon::show_indicators).
@@ -163,6 +176,9 @@ private:
     std::unique_ptr<XmlReader> scopesXml;
     bool scopesXmlTried = false, scopeShown = false;
     float zoomedSince = -1.0f;
+    std::string taskTitle[2], taskDescription[2];
+    bool taskShown = false;
+    void ShowTask(bool show);
 
     std::unique_ptr<Hud> hud;
     std::unique_ptr<ActorMenu> actorMenu;

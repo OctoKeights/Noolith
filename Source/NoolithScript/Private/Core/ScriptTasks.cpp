@@ -269,6 +269,13 @@ void Engine::UpdateTasks()
     if (!pda)
         return;
     manager.AllowMultipleTasks(pda->HasSecondaryTaskItem());
+    {
+        // The key that shows the active tasks over the screen.
+        const game::GameTask* story = manager.ActiveTask(game::TaskType::Storyline);
+        const game::GameTask* extra = manager.ActiveTask(game::TaskType::Additional);
+        GameUi().SetActiveTaskTexts(story ? story->title : std::string(), story ? story->description : std::string(), extra ? extra->title : std::string(),
+            extra ? extra->description : std::string());
+    }
     if (!GameUi().IsPdaShown())
         return;
     const auto View = [&](game::TaskType type) {
