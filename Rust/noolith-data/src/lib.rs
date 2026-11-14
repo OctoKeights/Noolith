@@ -8,8 +8,13 @@
 
 pub mod archive;
 pub mod compression;
+pub mod file_io;
+pub mod game_install;
 pub mod ini;
 pub mod paths;
 pub mod text;
+pub mod vfs;
 
+pub use game_install::{find_installs, identify_install, Edition, Game, GameInstall, Store};
 pub use ini::{get_item, item_count, Ini, IniFiles, Item, Section};
+pub use vfs::{Vfs, VfsFile, VfsSource};

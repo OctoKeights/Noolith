@@ -6,8 +6,9 @@
 # The C++ build folder is where CMake built Converter (it has Tests/NoolithParityDump). A game
 # folder is a game's install (its archives) or the converter's output for it (its configs/ or
 # config/). Every .ltx file is loaded as an ini by both, and every archive (*.db*, *.xdb*) has
-# its table read and each of its files unpacked by both, and the results are compared byte for
-# byte.
+# its table read and each of its files unpacked by both, and a folder that is a game's install
+# is mounted as a virtual file system by both (mount order, every resolved file and what
+# reading it gives, the source fingerprint). The results are compared byte for byte.
 set -u
 if [ $# -lt 2 ]; then
     echo "usage: $0 <C++ build folder> <game folder>..." >&2
@@ -60,4 +61,18 @@ for game in "$@"; do
     bad=$((bad + differ))
 done
 echo "archives: $archives archives"
+installs=0
+for game in "$@"; do
+    "$cpp" vfs "$game" > "$tmp/cpp" 2>/dev/null
+    "$rust" vfs "$game" > "$tmp/rust" 2>/dev/null
+    [ "$(head -1 "$tmp/cpp")" = "not an install" ] && [ "$(head -1 "$tmp/rust")" = "not an install" ] && continue
+    installs=$((installs + 1))
+    if cmp -s "$tmp/cpp" "$tmp/rust"; then
+        echo "vfs  $game: $(sed -n 1p "$tmp/rust"), $(grep -c "" "$tmp/rust") lines, the same"
+    else
+        echo "vfs  $game: differs"
+        bad=$((bad + 1))
+    fi
+done
+echo "vfs: $installs installs"
 [ "$bad" -eq 0 ]

@@ -6,3 +6,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+
+[lints.rust]
+# Set by hand (RUSTFLAGS="--cfg noolith_check_windows" cargo check) to have the Windows-only
+# code type-checked on another system.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(noolith_check_windows)'] }

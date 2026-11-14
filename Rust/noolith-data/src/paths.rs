@@ -1,6 +1,98 @@
-//! Game paths (the port of the path helpers in `VirtualFileSystem.cpp`).
+//! Game paths (the port of the path helpers in `VirtualFileSystem.cpp`), and what the C++ used
+//! of `std::filesystem::path` and `NoolithData/Paths.h` for the paths of the player's disk.
 
 use crate::text::lower;
+use std::path::{Component, Path, PathBuf};
+
+/// A disk path as text (`PathToUtf8`). A name that isn't Unicode loses what can't be shown.
+pub fn path_to_utf8(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// Orders two disk paths as `std::filesystem::path` compares them: by their drive, then a
+/// rooted path after an unrooted one, then name by name as text ("." and ".." are names too).
+pub fn compare_paths(a: &Path, b: &Path) -> std::cmp::Ordering {
+    let split = |p: &Path| {
+        let mut prefix = std::ffi::OsString::new();
+        let mut names = Vec::new();
+        for part in p.components() {
+            match part {
+                Component::Prefix(drive) => prefix = drive.as_os_str().to_os_string(),
+                Component::RootDir => {}
+                other => names.push(other.as_os_str().to_os_string()),
+            }
+        }
+        (prefix, p.has_root(), names)
+    };
+    split(a).cmp(&split(b))
+}
+
+/// `std::filesystem::path::lexically_normal`: the path without "." and with "name/.." taken
+/// out, by its text alone.
+pub fn lexically_normal(path: &Path) -> PathBuf {
+    let mut out: Vec<Component> = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match out.last() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) => {} // "/.." is "/"
+                _ => out.push(part),
+            },
+            _ => out.push(part),
+        }
+    }
+    if out.is_empty() {
+        return PathBuf::from(".");
+    }
+    out.iter().collect()
+}
+
+/// `std::filesystem::path::lexically_relative`: `path` as seen from `base`, by their text
+/// alone. Empty when there is no such path (one is absolute and the other isn't, different
+/// drives, a base that climbs out with "..").
+pub fn lexically_relative(path: &Path, base: &Path) -> PathBuf {
+    let prefix = |p: &Path| match p.components().next() {
+        Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_os_string()),
+        _ => None,
+    };
+    if prefix(path) != prefix(base) || path.is_absolute() != base.is_absolute() || (!path.has_root() && base.has_root()) {
+        return PathBuf::new();
+    }
+    let ours: Vec<Component> = path.components().collect();
+    let theirs: Vec<Component> = base.components().collect();
+    let mut same = 0;
+    while same < ours.len() && same < theirs.len() && ours[same] == theirs[same] {
+        same += 1;
+    }
+    if same == ours.len() && same == theirs.len() {
+        return PathBuf::from(".");
+    }
+    let mut up = 0i64;
+    for part in &theirs[same..] {
+        match part {
+            Component::ParentDir => up -= 1,
+            Component::CurDir => {}
+            _ => up += 1,
+        }
+    }
+    if up < 0 {
+        return PathBuf::new();
+    }
+    if up == 0 && same == ours.len() {
+        return PathBuf::from(".");
+    }
+    let mut out = PathBuf::new();
+    for _ in 0..up {
+        out.push("..");
+    }
+    for part in &ours[same..] {
+        out.push(part);
+    }
+    out
+}
 
 /// Lower-cases and converts '/' to '\\', as the games name their files.
 pub fn normalize_game_path(path: &str) -> String {
@@ -49,5 +141,24 @@ mod tests {
         assert!(wildcard_match("weapons/*", "weapons\\upgrades\\x.ltx"));
         assert!(!wildcard_match("*.ltx", "system.xml"));
         assert!(!wildcard_match("a?c", "ac"));
+    }
+
+    #[test]
+    fn paths_by_their_text() {
+        assert_eq!(lexically_normal(Path::new("a/./b/../c")), Path::new("a/c"));
+        assert_eq!(lexically_normal(Path::new("/../a")), Path::new("/a"));
+        assert_eq!(lexically_normal(Path::new("../a")), Path::new("../a"));
+        assert_eq!(lexically_normal(Path::new("a/..")), Path::new("."));
+        use std::cmp::Ordering::{Equal, Less};
+        assert_eq!(compare_paths(Path::new("a/b"), Path::new("a-b/c")), Less); // by name, not by character
+        assert_eq!(compare_paths(Path::new("a"), Path::new("/a")), Less);
+        assert_eq!(compare_paths(Path::new("x/-y"), Path::new("x/..")), Less);
+        assert_eq!(compare_paths(Path::new("a//b/"), Path::new("a/b")), Equal);
+        assert_eq!(lexically_relative(Path::new("/a/b/c"), Path::new("/a")), Path::new("b/c"));
+        assert_eq!(lexically_relative(Path::new("/a/d"), Path::new("/a/b/c")), Path::new("../../d"));
+        assert_eq!(lexically_relative(Path::new("/a"), Path::new("/a")), Path::new("."));
+        assert_eq!(lexically_relative(Path::new("a"), Path::new("/a")), Path::new(""));
+        assert_eq!(lexically_relative(Path::new("a"), Path::new("../..")), Path::new(""));
+        assert_eq!(lexically_relative(Path::new("a"), Path::new("../b")), Path::new("a")); // as the standard has it
     }
 }

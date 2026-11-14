@@ -5,9 +5,16 @@
 //   NoolithParityDump ini <file.ltx>      every section and line of an ini loaded from that file
 //   NoolithParityDump archive <file.db>   an archive's header and file table, and every file read:
 //                                         the CRC of what came out and whether it's the table's
+//   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
+//                                         every file of its virtual file system: where it comes
+//                                         from and the CRC of what reading it gives
 
 #include "NoolithData/Archive.h"
+#include "NoolithData/Compression.h"
+#include "NoolithData/GameInstall.h"
 #include "NoolithData/Ini.h"
+#include "NoolithData/Paths.h"
+#include "NoolithData/VirtualFileSystem.h"
 
 #include <cstdio>
 #include <exception>
@@ -90,6 +97,66 @@ std::string DumpArchive(const std::string& path)
     }
     return out;
 }
+std::string DumpVfs(const std::string& folder)
+{
+    using namespace noolith;
+    const auto install = IdentifyInstall(PathFromUtf8(folder));
+    if (!install)
+        return "not an install\n";
+    auto relative = [&](const std::filesystem::path& path) { return PathToUtf8(path.lexically_relative(install->root)); };
+    std::string out = "install " + InstallName(*install) + "\n";
+    out += std::string("game ") + ToString(install->game) + " (" + ToShortString(install->game) + ")\n";
+    out += std::string("edition ") + ToString(install->edition) + "\n";
+    out += std::string("store ") + ToString(install->store) + "\n";
+    out += "patch " + install->patch + "\n";
+    out += "fsgame " + relative(install->fsgame) + "\n";
+    out += "gamedata " + relative(VirtualFileSystem::GameDataFolder(*install)) + "\n";
+    const auto order = VirtualFileSystem::ArchivesInMountOrder(*install);
+    out += "mount order " + std::to_string(order.size()) + "\n";
+    for (const auto& path : order)
+        out += relative(path) + "\n";
+    try
+    {
+        const VirtualFileSystem vfs(*install);
+        out += "archives " + std::to_string(vfs.Archives().size()) + "\n";
+        for (const auto& archive : vfs.Archives())
+            out += relative(archive->Path()) + "\n";
+        out += "warnings " + std::to_string(vfs.Warnings().size()) + "\n";
+        for (const std::string& warning : vfs.Warnings())
+            out += warning + "\n";
+        out += "files " + std::to_string(vfs.Files().size()) + "\n";
+        char line[64];
+        for (const auto& [path, file] : vfs.Files())
+        {
+            Escape(path, out);
+            out += "\t" + std::to_string(file.size) + "\t";
+            out += file.archive ? relative(file.archive->Path()) : "loose " + relative(file.loosePath);
+            try
+            {
+                const Bytes data = vfs.Read(file);
+                std::snprintf(line, sizeof(line), "\t%08x\n", Crc32(data.data(), data.size()));
+                out += line;
+            }
+            catch (const std::exception&)
+            {
+                out += "\tunreadable\n";
+            }
+        }
+        const auto mismatches = vfs.CrcMismatches();
+        out += "crc mismatches " + std::to_string(mismatches.size()) + "\n";
+        for (const std::string& path : mismatches)
+        {
+            Escape(path, out);
+            out += "\n";
+        }
+    }
+    catch (const std::exception&)
+    {
+        out += "no game data\n";
+    }
+    out += "fingerprint " + VirtualFileSystem::SourceFingerprint(*install) + "\n";
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -100,9 +167,11 @@ int main(int argc, char** argv)
         out = DumpIni(argv[2]);
     else if (what == "archive" && argc > 2)
         out = DumpArchive(argv[2]);
+    else if (what == "vfs" && argc > 2)
+        out = DumpVfs(argv[2]);
     else
     {
-        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx> | archive <file.db>\n");
+        std::fprintf(stderr, "usage: NoolithParityDump ini <file.ltx> | archive <file.db> | vfs <install folder>\n");
         return 2;
     }
     std::fwrite(out.data(), 1, out.size(), stdout);

@@ -43,8 +43,8 @@ Dependency order, with the riskiest piece pulled forward.
 
 | Stage | What | State |
 |---|---|---|
-| 0 | The workspace, game text, paths, the config reader (`Ini`), the parity check | Done: 6,408 `.ltx` files of the four games load the same in both |
-| 1 | Foundations: CRC32, the archive codecs (LZO, LZHUF, the scrambler), archives, the virtual file system, game installs, string tables, console, scheduler, saved games | Begun: the codecs and the archive reader are done. All 16 archives in the workspace (Shadow of Chernobyl's scrambled ones included; 58,368 entries) list the same in both and every file unpacks to the same bytes, each matching the CRC its archive records. The virtual file system is next |
+| 0 | The workspace, game text, paths, the config reader (`Ini`), the parity check | Done: 6,412 `.ltx` files of the four games load the same in both |
+| 1 | Foundations: CRC32, the archive codecs (LZO, LZHUF, the scrambler), archives, the virtual file system, game installs, string tables, console, scheduler, saved games | Begun: the codecs, the archive reader, game installs and the virtual file system are done. All 16 archives in the workspace (Shadow of Chernobyl's scrambled ones included; 58,368 entries) list the same in both and every file unpacks to the same bytes, each matching the CRC its archive records. The four installs are recognised the same and mount the same in both: mount order, every resolved file, where it comes from and what reading it gives, and the source fingerprint (51,372 lines of report), as do made-up installs with loose files, links, `mods\`, a broken archive and an empty `fsgame.ltx`. The search of the stores' registry entries is Windows-only code that has been type-checked but not run. String tables are next |
 | 2 | **The script spike:** LuaJIT through its C interface, and luabind's class system as the games' scripts use it (`class "x" (base)`, `super`, properties, C++ classes extended from Lua; the reference is `Source/ThirdParty/luabind`, with X-Ray's rule that a class joins the script's `this` table). Done when one game's scripts load and run `_g.script` and a binder. This is the piece most likely to change the plan, so it comes before the bulk | Done; the plan stands. `noolith-script` runs LuaJIT from Rust with a safe border both ways, loads a script as X-Ray's namespace, has luabind's script classes as a port of luabind's own functions, and engine classes registered from Rust (constructor, methods, virtual methods, static functions, properties, constants, a class built on another) that scripts extend with `class "x" (base)` and `super`; the engine calls an object's member by name and gets the script's override. `vector` is the first real export. `Rust/parity-lua.sh` runs reports of all this through the C++ engine's real luabind and the Rust engine: 73 lines of behaviour, the same line for line, quirks included; `cargo test` holds the Rust to the recorded C++ reports. With only this, 150 of Call of Pripyat's 271 scripts run their top level (its `_g.script` among them), 241 of Clear Sky's 357 and 308 of Shadow of Chernobyl's 434; nearly all the rest wait for an engine class to derive from or an engine function, which is stage 6's work, not a risk |
 | 3 | Formats (the converter): textures, OGF meshes, animations, levels, details, AI graphs, spawns, particles, weather, sounds, materials, light animations, videos; then the converter program | |
 | 4 | Game rules: items, characters, the actor, weapons, combat, anomalies, trade, tasks, dialogs, post-process, detectors, grenades, upgrades, the A-Life simulation | |
@@ -66,6 +66,13 @@ Dependency order, with the riskiest piece pulled forward.
   constructors and static functions can), and X-Ray's build doesn't refuse a call with the wrong
   arguments: it does nothing and returns nothing, or, for a method with one form, calls it
   anyway (which could crash or hang the game). The Rust exports do nothing in those cases.
+- **Numbers the C++ wrote to disk.** The source fingerprint kept with converted data holds each
+  file's time as the C++ standard library counted it (Windows' own count under MSVC), so the
+  Rust prints the same count; otherwise every player's data would look out of date once. The
+  same goes for anything else a stage reads back from files the C++ converter wrote.
+- **Oddities kept.** A port keeps what the C++ does even where it looks wrong, and the oddity is
+  written down here to be fixed in both or after the C++ is gone. So far: a loose file in
+  `gamedata\` that is a link is named by where the link leads, not by where it is.
 - **The front end's answers.** The core asks the host things mid-frame (ray casts, sound
   lengths, film lengths). A one-way snapshot each frame is not enough; the C interface keeps a
   table of host functions, as the C++ `Host` does.
