@@ -38,6 +38,7 @@
 #include "NoolithData/Game/Shapes.h"
 #include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Game/Trade.h"
+#include "NoolithData/Game/Upgrades.h"
 #include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/LightAnimations.h"
@@ -3099,6 +3100,53 @@ void TestGrenade()
     Check(unit, "grenade: its fragments fly every way as bullets");
 }
 
+void TestUpgrades()
+{
+    using namespace noolith;
+    using namespace noolith::game;
+    const auto noFile = [](const std::string&, std::string&) { return false; };
+    const auto noList = [](const std::string&, const std::string&) { return std::vector<std::string>(); };
+    // A rifle with two rows: a -> (c or d), and b on its own, as the games lay them out.
+    const Ini system("[wpn]\nupgrades = gr_a, gr_b\nupgrade_scheme = scheme_1\ninstalled_upgrades = up_b\ncam_dispersion = 0.5\ninv_weight = 3\nscope_status = 0\n"
+                     "[gr_a]\nelements = up_a\n[gr_cd]\nelements = up_c, up_d\n[gr_b]\nelements = up_b\n"
+                     "[up_a]\nscheme_index = 0, 0\nknown = 1\neffects = gr_cd\nsection = sect_a\nproperty = prop_recoil\nprecondition_functor = f.pre\nprecondition_parameter = a\n"
+                     "effect_functor = f.eff\neffect_parameter = x\nprereq_functor = f.req\nprereq_params = \nname = st_a\ndescription = st_a_d\nicon = ui_a\n"
+                     "[up_c]\nscheme_index = 1, 0\nknown = 1\nsection = sect_c\nprecondition_functor = f.pre\nprecondition_parameter = c\n"
+                     "[up_d]\nscheme_index = 1, 1\nsection = sect_d\n"
+                     "[up_b]\nscheme_index = 0, 1\nknown = 1\nsection = sect_b\n"
+                     "[sect_a]\ncost = 550\ncam_dispersion = -0.16\n[sect_c]\ncam_dispersion = -0.1\ninv_weight = -0.5\n[sect_d]\ncost = 1\n[sect_b]\nscope_status = 1\n[plain]\ncost = 1\n",
+        "", noFile, noList);
+    UpgradeManager manager(system);
+    int money = 0;
+    std::vector<std::string> effects;
+    manager.host.precondition = [&](const std::string&, const std::string& parameter, const std::string&) { return parameter == "c" && money < 100 ? 1 : 0; };
+    manager.host.effect = [&](const std::string& functor, const std::string&, const std::string& section, bool loading) {
+        effects.push_back(functor + ":" + section + (loading ? ":loading" : ""));
+    };
+    Check(manager.Scheme("wpn") == "scheme_1" && manager.Scheme("plain").empty() && manager.UpgradesOf("wpn").size() == 4 && manager.ByIndex("wpn", 1, 1) &&
+              manager.ByIndex("wpn", 1, 1)->id == "up_d" && manager.Find("up_a")->properties.size() == 1,
+        "upgrades: an item's tree, its scheme and the cells");
+
+    std::vector<std::string> installed;
+    manager.InitInstall("wpn", installed);
+    Check(installed.size() == 1 && installed[0] == "up_b" && effects.empty() && manager.Text("wpn", installed, "scope_status") == "1",
+        "upgrades: an item comes with its installed upgrades");
+    money = 1000;
+    const bool parents = manager.CanInstall("wpn", installed, "up_c") == UpgradeResult::Parents;
+    money = 0;
+    Check(parents && manager.CanInstall("wpn", installed, "up_d") == UpgradeResult::Unknown &&
+              manager.CanInstall("wpn", installed, "up_b") == UpgradeResult::Installed && manager.CanInstall("plain", installed, "up_a") == UpgradeResult::NoSuch,
+        "upgrades: not before what it builds on, not unknown ones, not twice");
+    Check(manager.Install("wpn", installed, "up_a") && installed.size() == 2 && std::fabs(manager.Value("wpn", installed, "cam_dispersion") - 0.34f) < 1e-5f &&
+              effects.back() == "f.eff:sect_a",
+        "upgrades: an installed upgrade adds its numbers to the item's");
+    Check(manager.CanInstall("wpn", installed, "up_c") == UpgradeResult::CantDo, "upgrades: the scripts' precondition can refuse (no money)");
+    money = 1000;
+    Check(manager.MakeKnown("up_d") && manager.Install("wpn", installed, "up_c") && manager.CanInstall("wpn", installed, "up_d") == UpgradeResult::Group &&
+              std::fabs(manager.Value("wpn", installed, "inv_weight") - 2.5f) < 1e-5f,
+        "upgrades: one of a group shuts out the others");
+}
+
 void TestTrade()
 {
     using namespace noolith;
@@ -3177,6 +3225,7 @@ int main()
     TestTrade();
     TestDetector();
     TestGrenade();
+    TestUpgrades();
     TestActionPlanner();
     TestScheduler();
     if (const char* game = std::getenv("NOOLITH_TEST_GAME"))

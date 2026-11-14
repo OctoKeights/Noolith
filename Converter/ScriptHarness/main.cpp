@@ -15,10 +15,12 @@
 //   --stub-marshal     a stand-in for Anomaly's built-in marshal library that fails when used
 //   --quiet            only errors and the summary
 //   --sequence <name>  play a sequence of game_tutorials.xml (intro_game, outro_game, credits_seq, ...) to its end
+//   --upgrades <item>  the upgrade tree of an item section (wpn_ak74): its scheme, its upgrades, what installing them all does
 //   --lua <code>       run Lua at the end and print what it returns (repeatable)
 #include "ScriptCore.h"
 #include "GameObject.h"
 #include "NoolithData/Ui/UiSequencer.h"
+#include "NoolithData/Game/Upgrades.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/Items.h"
@@ -179,13 +181,14 @@ int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::cerr << "NoolithScriptHarness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--sequence name] [--lua code]...\n";
+        std::cerr << "NoolithScriptHarness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--sequence name] [--upgrades item] [--lua code]...\n";
         return 2;
     }
     const std::string dataDir = argv[1], level = argv[2];
     double seconds = argc > 3 && argv[3][0] != '-' ? std::atof(argv[3]) : 10.0;
     bool talk = false, search = false, trade = false, tips = false;
     std::vector<std::string> sequences;
+    std::vector<std::string> upgradeItems;
     std::vector<std::string> lua;
     std::string atObject;
     bool stubMarshal = false;
@@ -209,6 +212,8 @@ int main(int argc, char** argv)
             stubMarshal = true;
         else if (a == "--at" && i + 1 < argc)
             atObject = argv[++i];
+        else if (a == "--upgrades" && i + 1 < argc)
+            upgradeItems.push_back(argv[++i]);
         else if (a == "--sequence" && i + 1 < argc)
             sequences.push_back(argv[++i]);
         else if (a == "--lua" && i + 1 < argc)
@@ -486,6 +491,33 @@ int main(int argc, char** argv)
         }
         engine.SetGameUiActive(false);
         std::cout << "== trade: " << traders << " of " << people << " people on the level trade\n";
+    }
+
+    for (const std::string& item : upgradeItems)
+    {
+        const Ini* system = engine.SystemIni();
+        if (!system)
+            break;
+        game::UpgradeManager manager(*system);
+        const auto all = manager.UpgradesOf(item);
+        std::cout << "== upgrades of " << item << ": scheme " << manager.Scheme(item) << ", " << all.size() << " upgrades\n";
+        // Install whatever can be, round after round (every one made known, the scripts' preconditions left out).
+        std::vector<std::string> installed;
+        manager.InitInstall(item, installed);
+        const size_t came = installed.size();
+        for (const auto* u : all)
+            manager.MakeKnown(u->id);
+        for (bool more = true; more;)
+        {
+            more = false;
+            for (const auto* u : all)
+                more = manager.Install(item, installed, u->id) || more;
+        }
+        std::cout << "  comes with " << came << ", " << installed.size() << " installed in the end;";
+        for (const char* line : {"cost", "inv_weight", "cam_dispersion", "fire_dispersion_base", "rpm", "ammo_mag_size"})
+            if (system->LineExist(item, line))
+                std::cout << " " << line << " " << manager.Value(item, {}, line) << " -> " << manager.Value(item, installed, line) << ";";
+        std::cout << "\n";
     }
 
     for (const std::string& sequence : sequences)

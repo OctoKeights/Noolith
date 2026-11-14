@@ -75,6 +75,7 @@ NoolithScriptHarness <converted game folder> <level> [seconds] [options]
 | `--tips` | The tip the HUD would show under the crosshair for every person, body and box on the level ("Speak (F)", "Search body (F)") |
 | `--trade` | Trade with every living person on the level who will: their money, stock and prices, what they buy of the actor's, one sale and one purchase |
 | `--sequence <name>` | Play a sequence of `game_tutorials.xml` (`intro_game`, `outro_game`, `credits_seq`) to its end: its items, the time it takes, the films it asks for |
+| `--upgrades <item>` | The upgrade tree of an item section (`wpn_ak74`): its scheme, how many upgrades, and what installing all that can go together does to its numbers |
 | `--assume-sounds` | A sound set the data hasn't got counts as having its first file |
 | `--stub-marshal` | A stand-in for Anomaly's built-in `marshal` library, which fails only when used |
 | `--quiet` | Only the errors and the summary |
