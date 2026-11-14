@@ -28,6 +28,7 @@ class MainMenu;    // NoolithData/Ui/UiMainMenu.h: the main menu's dialogs
 class KeyBindings; // NoolithData/Ui/UiInput.h
 class GameUi;      // NoolithData/Ui/UiGame.h: the HUD, inventory and PDA
 class SearchPartner; // NoolithData/Ui/UiActorMenu.h: a body's or a box's things in the search window
+class TradePartner;  // NoolithData/Ui/UiActorMenu.h: a trader in the trade window
 } // namespace ui
 namespace game
 {
@@ -444,6 +445,14 @@ public:
     bool StartSearch(uint16_t partnerId);
     void StopSearch();
     ui::SearchPartner* Search();
+    // Trading with a person, as the talk window's Trade button does (CUIGameSP::StartTrade): false
+    // if they don't trade or are dead. Their stock, money and prices come from their trading terms
+    // (TradeTermsOfTrader) as CTrade::GetItemPrice works them out; the deal moves the item objects
+    // and the money and fires the actor's trade callbacks. The trade window opens when the game's
+    // UI is on; Trade() is the trader as the window sees them (nullptr when no trade is on).
+    bool StartTrade(uint16_t partnerId);
+    void StopTrade();
+    ui::TradePartner* Trade();
     // UpdateTasks checks the ones in progress (UpdateALife does it each frame).
     game::TaskManager& Tasks();
     void UpdateTasks();

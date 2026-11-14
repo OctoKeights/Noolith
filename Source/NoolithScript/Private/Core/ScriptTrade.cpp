@@ -23,6 +23,7 @@ namespace
 struct TradeTerms
 {
     std::map<uint16_t, game::TradeParameters> traders;
+    std::map<uint16_t, float> buyConditionFactor; // CTradeParameters::buy_item_condition_factor (0 by default)
     uint32_t randomState = 0x51ED270Bu;
 };
 
@@ -122,7 +123,16 @@ void TradeBuySupplies(GameObject* self, ScriptIni* ini, const char* section)
         }
     }
 }
+// buy_item_condition_factor(factor): they buy nothing in a worse condition.
+void TradeBuyItemConditionFactor(GameObject* self, float factor) { TradeTermsOf(self->GetEngine()).buyConditionFactor[self->id()] = factor; }
 } // namespace
+
+float TraderBuyConditionFactor(Engine& engine, uint16_t id)
+{
+    const std::map<uint16_t, float>& factors = TradeTermsOf(engine).buyConditionFactor;
+    const auto found = factors.find(id);
+    return found != factors.end() ? found->second : 0.0f;
+}
 
 const game::TradeParameters* Engine::TradeTermsOfTrader(uint16_t id)
 {
@@ -139,6 +149,7 @@ void ExportTrade(luabind::class_<GameObject>& gameObject)
         .def("sell_condition", &TradeSellCondition)
         .def("sell_condition", &TradeSellFactors)
         .def("show_condition", &TradeShowCondition)
-        .def("buy_supplies", &TradeBuySupplies);
+        .def("buy_supplies", &TradeBuySupplies)
+        .def("buy_item_condition_factor", &TradeBuyItemConditionFactor);
 }
 } // namespace noolith::script

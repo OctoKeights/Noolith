@@ -384,6 +384,7 @@ bool Engine::StartTalk(uint16_t partnerId)
         if (ui::TalkWnd* window = GameUi().GetTalkWnd())
         {
             window->onStop = [this] { StopTalk(); };
+            window->onTrade = [this, partnerId] { StartTrade(partnerId); };
             GameUi().ShowTalk(&dialogs.talk, SpeakerName(*this, kActorId), SpeakerName(*this, partnerId), dialogs.breakDisabled,
                 partner->tradeEnabled);
         }
@@ -392,6 +393,7 @@ bool Engine::StartTalk(uint16_t partnerId)
 
 void Engine::StopTalk()
 {
+    StopTrade();
     Dialogs(*this).talk.Stop();
     if (HasGameUi())
         GameUi().HideTalk();

@@ -8,6 +8,8 @@
 #include "GameObject.h"
 #include "LuaInclude.h"
 #include "NoolithData/Game/Actor.h"
+#include "NoolithData/Game/Dialog.h"
+#include "NoolithData/Game/Trade.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Ui/UiActorMenu.h"
 #include "NoolithData/Ui/UiCore.h"
@@ -555,7 +557,245 @@ private:
 };
 
 std::shared_ptr<void>& SearchSlot(Engine& engine) { return engine.Singleton("search"); }
+
+// A trader for the trade window: the item objects they hold and sell, shown as the library's
+// items; their money; prices as CTrade::GetItemPrice works them out from their trading terms, the
+// attitude to the actor and the scripts' discounts; the deal as CTrade::TransferItem makes it.
+class TraderThings : public ui::TradePartner
+{
+public:
+    TraderThings(Engine& inEngine, uint16_t inOwner) : engine(inEngine), owner(inOwner) { ReadDiscounts(); }
+    uint16_t Owner() const { return owner; }
+    bool infiniteMoney = false;
+    float maxWeight = 0.0f;
+
+    std::vector<game::Item*> Items() override
+    {
+        ALifeSimulator* alife = engine.ALife();
+        const game::Actor* player = engine.GameActor();
+        const game::ItemCatalogue* catalogue = player ? player->inventory.Catalogue() : nullptr;
+        const game::TradeParameters* terms = engine.TradeTermsOfTrader(owner);
+        std::vector<game::Item*> out;
+        std::map<uint16_t, std::unique_ptr<game::Item>> now;
+        carried = 0.0f;
+        if (alife && catalogue)
+            for (uint16_t id : CarriedItems(engine, owner))
+            {
+                const ServerItem* object = dynamic_cast<const ServerItem*>(alife->Object(id));
+                const game::ItemInfo* info = object ? catalogue->Get(object->sectionName) : nullptr;
+                if (!info)
+                    continue;
+                std::unique_ptr<game::Item> item;
+                if (auto kept = shown.find(id); kept != shown.end())
+                    item = std::move(kept->second);
+                else if (auto kept = hidden.find(id); kept != hidden.end())
+                    item = std::move(kept->second);
+                else
+                {
+                    item = std::make_unique<game::Item>();
+                    item->id = 0x80000000u | id;
+                    item->section = object->sectionName;
+                    item->info = info;
+                }
+                item->condition = object->condition;
+                if (const ServerItemWeapon* weapon = dynamic_cast<const ServerItemWeapon*>(object))
+                    item->ammo = weapon->ammoElapsed;
+                if (const ServerItemAmmo* ammo = dynamic_cast<const ServerItemAmmo*>(object))
+                    item->ammo = ammo->ammoLeft;
+                carried += item->Weight();
+                // CInventoryItem::CanTrade for theirs: they sell its kind (AllowItemToTrade), it can
+                // be traded and isn't a quest item; show_condition hides the rest of what they hold.
+                const bool offered = terms && terms->Enabled(game::TradeParameters::Action::Sell, info->section) && terms->Shown(info->section) && CanTrade(*info);
+                if (offered)
+                    out.push_back(item.get());
+                now[id] = std::move(item);
+                offeredNow[id] = offered;
+            }
+        shown.clear();
+        hidden.clear();
+        for (auto& [id, item] : now)
+            (offeredNow[id] ? shown : hidden)[id] = std::move(item);
+        offeredNow.clear();
+        return out;
+    }
+
+    int Money() override
+    {
+        const ALifeSimulator* alife = engine.ALife();
+        const ServerTraderAbstract* trader = alife ? dynamic_cast<const ServerTraderAbstract*>(alife->Object(owner)) : nullptr;
+        return infiniteMoney || !trader ? -1 : static_cast<int>(trader->money);
+    }
+
+    int Price(const game::Item* item, bool theyBuy) override
+    {
+        ALifeSimulator* alife = engine.ALife();
+        const game::TradeParameters* terms = engine.TradeTermsOfTrader(owner);
+        if (!alife || !terms || !item || !item->info)
+            return 0;
+        return game::TradePrice(*terms, theyBuy ? game::TradeParameters::Action::Buy : game::TradeParameters::Action::Sell, item->section, item->Cost(),
+            item->condition, alife->GeneralGoodwill(owner, kInventoryActorId), theyBuy ? buyDiscount : sellDiscount);
+    }
+
+    bool Buys(const game::Item* item) override
+    {
+        const game::TradeParameters* terms = engine.TradeTermsOfTrader(owner);
+        return terms && item && item->info && CanTrade(*item->info) && terms->Enabled(game::TradeParameters::Action::Buy, item->section) &&
+               item->condition >= TraderBuyConditionFactor(engine, owner);
+    }
+
+    float Weight() override { return carried; }
+    float MaxWeight() override { return maxWeight; }
+
+    void Perform(const std::vector<game::Item*>& fromActor, const std::vector<game::Item*>& toActor, int actorGets, int actorPays) override
+    {
+        ALifeSimulator* alife = engine.ALife();
+        game::Actor* player = engine.GameActor();
+        ServerTraderAbstract* trader = alife ? dynamic_cast<ServerTraderAbstract*>(alife->Object(owner)) : nullptr;
+        if (!alife || !player || !trader)
+            return;
+        engine.SyncActorInventory();
+        // What each thing goes for, and the objects, before anything moves.
+        struct Moved
+        {
+            uint16_t object;
+            int price;
+            bool toTrader;
+        };
+        std::vector<Moved> moves;
+        const ActorItems& paired = ActorItemsOf(engine);
+        for (const game::Item* item : fromActor)
+            if (const auto found = paired.serverOf.find(item->id); found != paired.serverOf.end() && found->second != kNoItemOwner)
+                moves.push_back({found->second, Price(item, true), true});
+        for (const game::Item* item : toActor)
+            for (const auto& [id, held] : shown)
+                if (held.get() == item)
+                    moves.push_back({id, Price(item, false), false});
+        for (const Moved& move : moves)
+            if (ServerDynamicObject* object = alife->Object(move.object))
+                alife->MoveItem(object, move.toTrader ? owner : kInventoryActorId);
+        // CTrade::TransferItem's money; someone with money without end never has less (set_money).
+        player->money += actorGets - actorPays;
+        const long long theirs = static_cast<long long>(trader->money) - actorGets + actorPays;
+        if (!infiniteMoney || theirs > static_cast<long long>(trader->money))
+            trader->money = static_cast<uint32_t>(std::max(0LL, theirs));
+        engine.SyncActorInventory();
+        // The actor's trade callback for each thing (GameObject::eTradeSellBuyItem: the item,
+        // whether the actor sold it, the money, the trader).
+        GameObject* actor = engine.FindObject(kInventoryActorId);
+        const int callback = actor ? ScriptCallbackId(engine.State(), "trade_sell_buy_item") : -1;
+        if (callback >= 0 && actor->HasCallback(callback))
+            for (const Moved& move : moves)
+                if (GameObject* item = CarriedObject(engine, move.object))
+                    actor->Callback(callback, item, move.toTrader, move.price, engine.FindObject(owner));
+        ReadDiscounts();
+    }
+
+private:
+    // can_trade of the item's section (FCanTrade), and not a quest item.
+    bool CanTrade(const game::ItemInfo& info) const
+    {
+        if (info.questItem)
+            return false;
+        const Ini* system = engine.SystemIni();
+        const std::string* line = system ? system->ReadString(info.section, "can_trade") : nullptr;
+        return !line || Ini::IsBool(*line);
+    }
+
+    // trade_manager.get_buy_discount / get_sell_discount (the games' scripts; 1 where there's none).
+    void ReadDiscounts()
+    {
+        auto read = [this](const char* function) {
+            std::string error;
+            std::vector<std::string> results;
+            const std::string code = std::string("if trade_manager and trade_manager.") + function + " then return trade_manager." + function + "(" +
+                                     std::to_string(owner) + ") end return 1";
+            if (engine.RunString(code, error, &results) && !results.empty())
+                return static_cast<float>(std::atof(results[0].c_str()));
+            return 1.0f;
+        };
+        buyDiscount = read("get_buy_discount");
+        sellDiscount = read("get_sell_discount");
+    }
+
+    Engine& engine;
+    uint16_t owner;
+    std::map<uint16_t, std::unique_ptr<game::Item>> shown, hidden; // by the item object's id: offered, and held but not offered
+    std::map<uint16_t, bool> offeredNow;
+    float carried = 0.0f;
+    float buyDiscount = 1.0f, sellDiscount = 1.0f;
+};
+
+std::shared_ptr<void>& TradeSlot(Engine& engine) { return engine.Singleton("trade_window"); }
 } // namespace
+
+bool Engine::StartTrade(uint16_t partnerId)
+{
+    ALifeSimulator* simulator = ALife();
+    ServerDynamicObject* object = simulator && partnerId != kInventoryActorId ? simulator->Object(partnerId) : nullptr;
+    const ServerTraderAbstract* person = dynamic_cast<const ServerTraderAbstract*>(object);
+    const ServerCreatureAbstract* creature = dynamic_cast<const ServerCreatureAbstract*>(object);
+    const GameObject* levelObject = FindObject(partnerId);
+    // CInventoryOwner::IsTradeEnabled (the scripts' enable_trade), and alive.
+    if (!person || !GameActor() || (creature && !creature->alive()) || (levelObject && !levelObject->tradeEnabled))
+        return false;
+    StopTrade();
+    StopSearch();
+    auto trader = std::make_shared<TraderThings>(*this, partnerId);
+    const bool translate = HasUiContext();
+    trader->name = translate ? UiContext().strings.Translate(person->characterName) : person->characterName;
+    const int community = simulator->CommunityOf(partnerId);
+    if (community >= 0)
+        trader->community = simulator->CommunityTable().Name(community);
+    trader->icon = person->characterIcon;
+    const game::SpecificCharacter* character = simulator->Characters().Find(person->specificCharacter);
+    if (character)
+    {
+        if (trader->icon.empty())
+            trader->icon = character->icon;
+        trader->infiniteMoney = character->moneyInfinite;
+    }
+    // CInventoryOwner::Load: the section's inv_max_weight, else the inventory's (a trader's
+    // max_item_mass counts in tonnes, CAI_Trader::Load).
+    if (const Ini* system = SystemIni())
+    {
+        auto number = [&](const std::string& section, const char* line, float fallback) {
+            const std::string* text = system->ReadString(section, line);
+            return text ? static_cast<float>(std::atof(text->c_str())) : fallback;
+        };
+        trader->maxWeight = number("inventory", "max_weight", 50.0f);
+        trader->maxWeight = number(object->sectionName, "inv_max_weight", trader->maxWeight);
+        if (dynamic_cast<const ServerTrader*>(object) && system->ReadString(object->sectionName, "max_item_mass"))
+            trader->maxWeight = number(object->sectionName, "max_item_mass", 0.0f) * 1000.0f;
+    }
+    TradeSlot(*this) = trader;
+    if (IsGameUiActive())
+    {
+        // DeInitTradeMode: the talk under it looks at its questions again (what was traded may open some).
+        GameUi().onTradeClosed = [this] {
+            TradeSlot(*this).reset();
+            if (Talk().Active())
+                Talk().NeedUpdateQuestions();
+        };
+        GameUi().ShowTrade(trader.get());
+    }
+    return true;
+}
+
+void Engine::StopTrade()
+{
+    if (!TradeSlot(*this))
+        return;
+    if (HasGameUi() && GameUi().IsTradeShown())
+        GameUi().ShowInventory(false);
+    if (HasGameUi() && GameUi().GetActorMenu())
+        GameUi().GetActorMenu()->SetTrade(nullptr);
+    TradeSlot(*this).reset();
+}
+
+ui::TradePartner* Engine::Trade()
+{
+    return static_cast<TraderThings*>(TradeSlot(*this).get());
+}
 
 bool Engine::StartSearch(uint16_t partnerId)
 {

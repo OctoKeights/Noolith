@@ -565,7 +565,6 @@ void SetStartDialog(GameObject* self, const char* dialog) { self->startDialog = 
 void RestoreDefaultStartDialog(GameObject* self) { self->startDialog.clear(); }
 void SetTipText(GameObject* self, const char* text) { self->tipText = text ? text : ""; }
 void SetTipTextDefault(GameObject* self) { self->tipText.clear(); }
-void BuyItemConditionFactor(GameObject*, float) {}
 // object(section) and object(index): an item it carries; no inventories on people yet.
 
 // The memory's objects (memory_visible_objects, memory_sound_objects, memory_hit_objects): for
@@ -880,7 +879,6 @@ void ExportPeople(Engine& engine, luabind::class_<GameObject>& gameObject)
         .def("restore_default_start_dialog", &RestoreDefaultStartDialog)
         .def("set_tip_text", &SetTipText)
         .def("set_tip_text_default", &SetTipTextDefault)
-        .def("buy_item_condition_factor", &BuyItemConditionFactor)
         .def("memory_visible_objects", &NoMemories)
         .def("memory_sound_objects", &NoMemories)
         .def("memory_hit_objects", &NoMemories)

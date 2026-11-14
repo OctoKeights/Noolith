@@ -179,6 +179,8 @@ void ExportTrade(luabind::class_<GameObject>& gameObject);
 // portions it makes stale go, the actor's info callback fires) or stops knowing it. False if
 // nothing changed.
 bool TransferInfoPortion(Engine& engine, uint16_t id, const char* info, bool give);
+// buy_item_condition_factor of a trader's terms (CTradeParameters): the worst condition they buy an item in.
+float TraderBuyConditionFactor(Engine& engine, uint16_t id);
 // A value of the scripts' callback table (callback.death): the game's own numbering; -1 if none.
 int ScriptCallbackId(lua_State* L, const char* name);
 
