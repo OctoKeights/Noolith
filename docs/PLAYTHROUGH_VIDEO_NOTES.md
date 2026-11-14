@@ -30,5 +30,21 @@ Status words: **has** (written, by the library's tests or the script harness), *
 | 8:40 | A talk where a reward comes as three iconed messages (an item received, money received, mission completed) | Has the messages; money and items changing hands in a talk go through the scripts' inventory functions (has) |
 | 9:00 on | Outside at night with binoculars; dawn | Has |
 
+### 10:00 to 30:00 (night on Zaton, a crash site, then Jupiter: Yanov, a trader, the scientists)
+
+The recording jumps from Zaton to Jupiter at about 16:30 (the hours between are cut).
+
+| Time | What the game shows | Noolith |
+|---|---|---|
+| 10:00 on | Small round icons stacked at the right edge of the screen, green, sometimes two or three (the HUD's state indicators); a hit shows as a red arc on the minimap's rim and a red mark near the screen's centre | Partly: the warning icons are ported; the hit marks aren't |
+| 10:40, 21:00, 26:00 | More bodies searched; things dragged from the body's list | Has (the search window) |
+| 12:20 | Reaching a crashed helicopter: the camera leaves the player and looks at the wreck (no HUD), then a message bottom left | Not yet: the scripts' camera effectors and cutscene cameras |
+| 13:20, 17:10, 23:40 | The PDA's map with the "Mission log" list open over its left side: a title, each task with a round icon and a "show on map" button at its right, the active one bright and the others dim, a close cross; the active task's name in a bar above the map; filter switches (Stashes, Areas, Side missions, Important objects); the clock top right; map buttons bottom right; rings on the map for places | Partly: the map, the active task and the spots; not the task list, the filters or the map buttons |
+| 16:40 | Yanov station: a short scene from behind the player (third person) as he walks in | Not yet (cutscene cameras) |
+| 17:20 | A trader behind his counter; "Speak (F)" under the crosshair when looking at him | Not yet: the use tip under the crosshair for people (items have theirs) |
+| 17:25 | The talk's greeting, then "Trade": the trade window. Left: his name, portrait and money ("--- RU": without end), an empty table list, a "Buy" button with the price and weight of what's on it, his stock below. Right: the same for the player with "Sell". The player's things he won't buy are red, the worn rifle too. Resting on an item shows its card with its price | Has since 14 Nov: the trade window and the engine's trading (harness: ten traders at Skadovsk, a sale and a purchase each). The item card's price line isn't there |
+| 20:00–30:00 | Jupiter by day: the scientists' bunker (a door that opens, a talk through to a second room), anomalies' fields, the plant; binoculars; a radiation icon | Doors and anomalies have; the bunker's scripted door not checked |
+
 Seen so far that Noolith lacks, in the order met: the intro film, the autosave line, people walking
-up to the player, the "no weapon" sign, rain. (The body search window was written from these notes.)
+up to the player, the "no weapon" sign, rain, the hit marks, cutscene cameras, the PDA's task list, the
+"Speak (F)" tip. (The search and trade windows were written from these notes.)
