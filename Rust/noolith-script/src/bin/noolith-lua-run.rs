@@ -1,5 +1,5 @@
-//! Runs a Lua file through the Rust script engine (its globals: the standard libraries and the
-//! class system) and prints what it returns. `Rust/parity-lua.sh` uses it to compare the Rust
+//! Runs a Lua file through the Rust script engine (its globals: the standard libraries, the
+//! class system and the engine's exports so far) and prints what it returns. `Rust/parity-lua.sh` uses it to compare the Rust
 //! engine with the C++ one on the same file.
 //!
 //!   noolith-lua-run <file.lua>
@@ -20,6 +20,10 @@ fn main() {
         }
     };
     let mut lua = Lua::new();
+    if let Err(error) = noolith_script::exports::register_all(&mut lua) {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
     match lua.run(&code, "=console") {
         Ok(values) => {
             for value in values {

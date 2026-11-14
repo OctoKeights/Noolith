@@ -44,15 +44,29 @@ pub struct ClassRep {
     base: *mut ClassRep,
     /// True for a class made by a script; false for one the engine registers.
     lua_class: bool,
+    /// An engine class's named numbers (`m_static_constants`: its enums), a table; `LUA_NOREF`
+    /// for none.
+    constants: c_int,
 }
 
 /// luabind's `object_rep`: an object of a class. `instance` is the engine object behind it, null
 /// for a pure script object.
 #[repr(C)]
 pub struct ObjectRep {
-    instance: *mut c_void,
-    class: *mut ClassRep,
+    pub(crate) instance: *mut c_void,
+    pub(crate) class: *mut ClassRep,
 }
+
+/// Drops the engine object behind a script object that is being collected (set by
+/// `engine_class`, which knows what `instance` points at).
+pub(crate) type DropInstance = unsafe fn(instance: *mut c_void);
+static DROP_INSTANCE: std::sync::OnceLock<DropInstance> = std::sync::OnceLock::new();
+
+pub(crate) fn set_drop_instance(function: DropInstance) {
+    let _ = DROP_INSTANCE.set(function);
+}
+
+const LUA_NOREF: c_int = -2;
 
 // The registry keys of the two metatables, and the mark of a property (their addresses are
 // what count). luabind tells its own functions by their addresses; Rust doesn't promise a
@@ -166,6 +180,7 @@ unsafe fn init_class(l: *mut lua_State, class: *mut ClassRep, name_index: c_int)
     (*class).name_ref = luaL_ref(l, LUA_REGISTRYINDEX);
     (*class).base = std::ptr::null_mut();
     (*class).lua_class = true;
+    (*class).constants = LUA_NOREF;
 
     push_registry(l, &CLASS_METATABLE_KEY);
     lua_setmetatable(l, -2);
@@ -182,7 +197,29 @@ unsafe extern "C-unwind" fn create_class_stage2(l: *mut lua_State) -> c_int {
         lua_error(l);
     }
     let base = lua_touserdata(l, 1).cast::<ClassRep>();
+    derive(l, class, base);
+    0
+}
+
+/// `add_base_class` and the copying of the base's members that follows it.
+pub(crate) unsafe fn derive(l: *mut lua_State, class: *mut ClassRep, base: *mut ClassRep) {
     (*class).base = base;
+    // import all static constants
+    if (*base).constants != LUA_NOREF {
+        if (*class).constants == LUA_NOREF {
+            lua_newtable(l);
+            (*class).constants = luaL_ref(l, LUA_REGISTRYINDEX);
+        }
+        lua_rawgeti(l, LUA_REGISTRYINDEX, (*class).constants);
+        lua_rawgeti(l, LUA_REGISTRYINDEX, (*base).constants);
+        lua_pushnil(l);
+        while lua_next(l, -2) != 0 {
+            lua_pushvalue(l, -2);
+            lua_insert(l, -2);
+            lua_rawset(l, -5);
+        }
+        lua_pop(l, 2);
+    }
 
     // copy base class members
     get_table(l, class);
@@ -192,7 +229,7 @@ unsafe extern "C-unwind" fn create_class_stage2(l: *mut lua_State) -> c_int {
     get_default_table(l, class);
     get_default_table(l, base);
     copy_member_table(l);
-    0
+    lua_pop(l, 4);
 }
 
 /// `create_class::stage1`: the scripts' `class "name"`.
@@ -253,7 +290,7 @@ unsafe extern "C-unwind" fn create_class_stage1(l: *mut lua_State) -> c_int {
 }
 
 /// `push_new_instance`: a new object of the class, sharing the class's member table.
-unsafe fn push_new_instance(l: *mut lua_State, class: *mut ClassRep) -> *mut ObjectRep {
+pub(crate) unsafe fn push_new_instance(l: *mut lua_State, class: *mut ClassRep) -> *mut ObjectRep {
     let object = lua_newuserdata(l, std::mem::size_of::<ObjectRep>()).cast::<ObjectRep>();
     (*object).instance = std::ptr::null_mut();
     (*object).class = class;
@@ -329,7 +366,31 @@ unsafe extern "C-unwind" fn constructor_dispatcher(l: *mut lua_State) -> c_int {
 
     lua_pushnil(l);
     lua_setglobal(l, c"super".as_ptr());
+
+    // (Noolith's check in luabind:) an engine class, or a script class built on one, must have
+    // its engine object by now; an object without one would fail at its first use.
+    let made = lua_touserdata(l, -1).cast::<ObjectRep>();
+    if !made.is_null() && needs_instance(class) && (*made).instance.is_null() {
+        if !(*class).lua_class {
+            lua_pushfstring(l, c"no constructor of %s takes these arguments".as_ptr(), (*class).name);
+        } else {
+            lua_pushfstring(l, c"%s was made without its C++ base (its __init didn't construct it)".as_ptr(), (*class).name);
+        }
+        lua_error(l);
+    }
     1
+}
+
+/// A class whose objects carry an engine object: an engine class, or a script class with one
+/// among its bases.
+unsafe fn needs_instance(mut class: *mut ClassRep) -> bool {
+    while !class.is_null() {
+        if !(*class).lua_class {
+            return true;
+        }
+        class = (*class).base;
+    }
+    false
 }
 
 /// `class_rep::lua_settable_dispatcher`: `Class.member = value` and `function Class:member()`.
@@ -370,7 +431,16 @@ unsafe extern "C-unwind" fn class_gettable(l: *mut lua_State) -> c_int {
         lua_pushnil(l);
         return 1;
     }
-    // (An engine class's static constants are looked up here; a script class has none.)
+    // An engine class's static constants.
+    if (*class).constants != LUA_NOREF {
+        lua_rawgeti(l, LUA_REGISTRYINDEX, (*class).constants);
+        lua_pushvalue(l, 2);
+        lua_rawget(l, -2);
+        if !lua_isnil(l, -1) {
+            return 1;
+        }
+        lua_pop(l, 2);
+    }
     lua_pushfstring(l, c"no static '%s' in class '%s'".as_ptr(), key, (*class).name);
     lua_error(l)
 }
@@ -384,6 +454,13 @@ unsafe extern "C-unwind" fn destroy_instance(l: *mut lua_State) -> c_int {
     } else {
         lua_pushvalue(l, 1);
         lua_call(l, 1, 0);
+    }
+    let object = lua_touserdata(l, 1).cast::<ObjectRep>();
+    if !object.is_null() && !(*object).instance.is_null() {
+        if let Some(drop_instance) = DROP_INSTANCE.get() {
+            drop_instance((*object).instance);
+        }
+        (*object).instance = std::ptr::null_mut();
     }
     lua_pushnil(l);
     lua_setmetatable(l, 1);
@@ -545,6 +622,115 @@ unsafe fn push_class_metatable(l: *mut lua_State) {
     lua_pushstring(l, c"__newindex".as_ptr());
     lua_pushcclosure(l, class_settable, 0);
     lua_rawset(l, -3);
+}
+
+/// A new engine class of that name, made a global (what registering a `class_<T>("name")`
+/// does). Leaves the stack as it was.
+pub(crate) unsafe fn new_engine_class(l: *mut lua_State, name: &CStr) -> *mut ClassRep {
+    lua_pushstring(l, name.as_ptr());
+    let name_index = lua_gettop(l);
+    let class = lua_newuserdata(l, std::mem::size_of::<ClassRep>()).cast::<ClassRep>();
+    init_class(l, class, name_index);
+    (*class).lua_class = false;
+    lua_setglobal(l, name.as_ptr());
+    lua_pop(l, 1);
+    class
+}
+
+/// Gives a class a member: expects the value on top of the stack and pops it. As
+/// `Class.name = value` from a script.
+pub(crate) unsafe fn set_member(l: *mut lua_State, class: *mut ClassRep, name: &CStr) {
+    get_table(l, class);
+    lua_pushvalue(l, -2);
+    lua_setfield(l, -2, name.as_ptr());
+    lua_pop(l, 1);
+    get_default_table(l, class);
+    lua_insert(l, -2);
+    lua_setfield(l, -2, name.as_ptr());
+    lua_pop(l, 1);
+}
+
+/// Gives a class a member its objects see but `Class.name` doesn't: expects the value on top of
+/// the stack and pops it. What luabind does with an engine class's ordinary methods and
+/// properties.
+pub(crate) unsafe fn set_object_member(l: *mut lua_State, class: *mut ClassRep, name: &CStr) {
+    get_table(l, class);
+    lua_insert(l, -2);
+    lua_setfield(l, -2, name.as_ptr());
+    lua_pop(l, 1);
+}
+
+/// Gives a class a member only `Class.name` sees (a static function): expects the value on top
+/// of the stack and pops it.
+pub(crate) unsafe fn set_static_member(l: *mut lua_State, class: *mut ClassRep, name: &CStr) {
+    get_default_table(l, class);
+    lua_insert(l, -2);
+    lua_setfield(l, -2, name.as_ptr());
+    lua_pop(l, 1);
+}
+
+/// An engine class built on another engine class (`class_registration::register_`'s bases):
+/// the base's constants, and those of its members the class doesn't have itself. Called after
+/// the class's own members are in.
+pub(crate) unsafe fn derive_engine(l: *mut lua_State, class: *mut ClassRep, base: *mut ClassRep) {
+    (*class).base = base;
+    if (*base).constants != LUA_NOREF {
+        if (*class).constants == LUA_NOREF {
+            lua_newtable(l);
+            (*class).constants = luaL_ref(l, LUA_REGISTRYINDEX);
+        }
+        lua_rawgeti(l, LUA_REGISTRYINDEX, (*class).constants);
+        lua_rawgeti(l, LUA_REGISTRYINDEX, (*base).constants);
+        lua_pushnil(l);
+        while lua_next(l, -2) != 0 {
+            lua_pushvalue(l, -2);
+            lua_insert(l, -2);
+            lua_rawset(l, -5);
+        }
+        lua_pop(l, 2);
+    }
+    for defaults in [false, true] {
+        if defaults {
+            get_default_table(l, class);
+            get_default_table(l, base);
+        } else {
+            get_table(l, class);
+            get_table(l, base);
+        }
+        lua_pushnil(l);
+        while lua_next(l, -2) != 0 {
+            lua_pushvalue(l, -2); // copy key
+            lua_gettable(l, -5);
+            if !lua_isnil(l, -1) {
+                lua_pop(l, 2);
+                continue;
+            }
+            lua_pop(l, 1);
+            lua_pushvalue(l, -2); // copy key
+            lua_insert(l, -2);
+            lua_settable(l, -5);
+        }
+        lua_pop(l, 2);
+    }
+}
+
+/// Gives an engine class a named number (an enum's value).
+pub(crate) unsafe fn set_constant(l: *mut lua_State, class: *mut ClassRep, name: &CStr, value: f64) {
+    if (*class).constants == LUA_NOREF {
+        lua_newtable(l);
+        (*class).constants = luaL_ref(l, LUA_REGISTRYINDEX);
+    }
+    lua_rawgeti(l, LUA_REGISTRYINDEX, (*class).constants);
+    lua_pushnumber(l, value);
+    lua_setfield(l, -2, name.as_ptr());
+    lua_pop(l, 1);
+}
+
+/// Makes a property of the get and set functions on top of the stack (set may be nil) and
+/// leaves it in their place.
+pub(crate) unsafe fn push_property(l: *mut lua_State) {
+    lua_pushlightuserdata(l, &PROPERTY_MARK as *const u8 as *mut c_void);
+    lua_pushcclosure(l, property_tag, 3);
 }
 
 /// `luabind::open`: gives a state the class system: the globals `class`, `property` and `super`.

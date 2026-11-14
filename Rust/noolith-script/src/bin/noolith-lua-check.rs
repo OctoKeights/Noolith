@@ -56,6 +56,9 @@ fn main() {
         if run {
             // One state per game; _g first, as the engine loads it before anything else.
             let mut state = Lua::new();
+            if let Err(error) = noolith_script::exports::register_all(&mut state) {
+                println!("  {error}");
+            }
             files.sort_by_key(|f| !f.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("_g")));
             let mut ran = 0;
             let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
@@ -69,6 +72,9 @@ fn main() {
                 match state.run_script(&code, &format!("@scripts\\{stem}.script"), &namespace) {
                     Ok(()) => ran += 1,
                     Err(error) => {
+                        if stem == "_g" {
+                            println!("  _g.script stops: {}", error.lines().next().unwrap_or(""));
+                        }
                         // The reason without the place: "attempt to call global 'x' (a nil value)".
                         let reason = error.split(": ").last().unwrap_or(&error).lines().next().unwrap_or("").to_string();
                         *reasons.entry(reason).or_default() += 1;

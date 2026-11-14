@@ -29,7 +29,7 @@ pub type RustFunction = fn(stack: &mut Stack) -> Result<i32, String>;
 
 /// The Lua stack as a called Rust function sees it.
 pub struct Stack {
-    l: *mut lua_State,
+    pub(crate) l: *mut lua_State,
 }
 
 impl Stack {
@@ -59,8 +59,35 @@ impl Stack {
         }
     }
 
+    /// The number at `index`, or `fallback` if nothing (or nil) was passed there.
+    pub fn number_or(&self, index: i32, fallback: f64) -> Result<f64, String> {
+        match self.value(index) {
+            Value::Nil => Ok(fallback),
+            _ => self.number(index),
+        }
+    }
+
+    /// The number at `index` as luabind's X-Ray build read one: whatever is there turned into a
+    /// number (a numeric string counts), 0 if it can't be.
+    pub fn number_lenient(&self, index: i32) -> f64 {
+        unsafe { lua_tonumber(self.l, index) }
+    }
+
+    /// Lua's truth of the value at `index`.
+    pub fn boolean(&self, index: i32) -> bool {
+        unsafe { lua_toboolean(self.l, index) != 0 }
+    }
+
     pub fn push(&mut self, value: &Value) {
         unsafe { push_value(self.l, value) }
+    }
+
+    pub fn push_number(&mut self, value: f64) {
+        unsafe { lua_pushnumber(self.l, value) }
+    }
+
+    pub fn push_bool(&mut self, value: bool) {
+        unsafe { lua_pushboolean(self.l, value as c_int) }
     }
 }
 
@@ -117,6 +144,12 @@ unsafe extern "C-unwind" fn trampoline(l: *mut lua_State) -> c_int {
             Err(_) => Err(b"a Rust function panicked".to_vec()),
         }
     };
+    finish(l, outcome)
+}
+
+/// How every trampoline ends: the results' count, or a Lua error raised with nothing but plain
+/// bytes having been alive.
+pub(crate) unsafe fn finish(l: *mut lua_State, outcome: Result<c_int, Vec<u8>>) -> c_int {
     match outcome {
         Ok(results) => results,
         Err(message) => {
@@ -127,12 +160,24 @@ unsafe extern "C-unwind" fn trampoline(l: *mut lua_State) -> c_int {
     }
 }
 
+/// Pushes a Rust function as a Lua function.
+pub(crate) unsafe fn push_function(l: *mut lua_State, function: RustFunction) {
+    lua_pushlightuserdata(l, function as *mut c_void);
+    lua_pushcclosure(l, trampoline, 1);
+}
+
+/// A Lua value the engine keeps hold of (see `Lua::run_ref`).
+#[derive(Debug)]
+pub struct LuaRef(pub(crate) c_int);
+
 /// X-Ray's name for the globals as a namespace.
 pub const GLOBAL_NAMESPACE: &str = "_G";
 
 /// A Lua state with the standard libraries and the class system open. Closed when dropped.
 pub struct Lua {
     l: *mut lua_State,
+    /// What the state knows of its engine classes (reached from Lua's side through the registry).
+    _shared: Box<crate::engine_class::Shared>,
 }
 
 impl Lua {
@@ -142,7 +187,9 @@ impl Lua {
             assert!(!l.is_null(), "LuaJIT could not make a state (out of memory)");
             luaL_openlibs(l);
             crate::class::open(l);
-            Lua { l }
+            let mut shared = Box::<crate::engine_class::Shared>::default();
+            crate::engine_class::install_shared(l, &mut *shared);
+            Lua { l, _shared: shared }
         }
     }
 
@@ -215,10 +262,69 @@ impl Lua {
     pub fn register(&mut self, name: &str, function: RustFunction) {
         let name = CString::new(name).expect("a global's name has no NUL in it");
         unsafe {
-            lua_pushlightuserdata(self.l, function as *mut c_void);
-            lua_pushcclosure(self.l, trampoline, 1);
+            push_function(self.l, function);
             lua_setfield(self.l, LUA_GLOBALSINDEX, name.as_ptr());
         }
+    }
+
+    pub(crate) fn raw(&mut self) -> *mut lua_State {
+        self.l
+    }
+
+    /// Runs a chunk and keeps hold of the first value it returns (an object, a function, a
+    /// table), for the engine to use later. The value lives until `release`.
+    pub fn run_ref(&mut self, code: &str) -> Result<LuaRef, String> {
+        unsafe {
+            lua_settop(self.l, 0);
+            let bytes = to_game_bytes(code);
+            if let Err(error) = self.load(&bytes, "=code") {
+                lua_settop(self.l, 0);
+                return Err(error);
+            }
+            if lua_pcall(self.l, 0, 1, 0) != 0 {
+                let error = self.error_text();
+                lua_settop(self.l, 0);
+                return Err(error);
+            }
+            Ok(LuaRef(luaL_ref(self.l, LUA_REGISTRYINDEX)))
+        }
+    }
+
+    /// Lets go of a value kept by `run_ref`.
+    pub fn release(&mut self, reference: LuaRef) {
+        unsafe { luaL_unref(self.l, LUA_REGISTRYINDEX, reference.0) }
+    }
+
+    /// Calls an object's member by name, `object:name(arguments)`: how the engine reaches a
+    /// method a script class may have overridden (luabind's `call_member`). The script's version
+    /// is found if there is one, the engine's own if not.
+    pub fn call_member(&mut self, object: &LuaRef, name: &str, arguments: &[Value]) -> Result<Vec<Value>, String> {
+        unsafe {
+            lua_settop(self.l, 0);
+            // The lookup can raise an error too, so it happens inside the protected call.
+            if let Err(error) = self.load(b"local function rest(object, name, ...) return object[name](object, ...) end return rest(...)", "=call_member") {
+                lua_settop(self.l, 0);
+                return Err(error);
+            }
+            lua_rawgeti(self.l, LUA_REGISTRYINDEX, object.0);
+            push_value(self.l, &Value::Str(name.to_string()));
+            for argument in arguments {
+                push_value(self.l, argument);
+            }
+            if lua_pcall(self.l, 2 + arguments.len() as c_int, LUA_MULTRET, 0) != 0 {
+                let error = self.error_text();
+                lua_settop(self.l, 0);
+                return Err(error);
+            }
+            let values = (1..=lua_gettop(self.l)).map(|i| value_at(self.l, i)).collect();
+            lua_settop(self.l, 0);
+            Ok(values)
+        }
+    }
+
+    /// Pushes a kept value; for the crate's own use.
+    pub(crate) unsafe fn push_ref(&mut self, reference: &LuaRef) {
+        lua_rawgeti(self.l, LUA_REGISTRYINDEX, reference.0);
     }
 
     /// Leaves the compiled chunk on the stack, or the error's text in `Err` (the stack as it was

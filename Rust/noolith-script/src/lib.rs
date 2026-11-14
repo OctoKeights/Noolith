@@ -8,9 +8,16 @@
 #[cfg(has_luajit)]
 pub mod class;
 #[cfg(has_luajit)]
+pub mod engine_class;
+#[cfg(has_luajit)]
+pub mod exports;
+#[cfg(has_luajit)]
 pub mod ffi;
+pub mod math;
 #[cfg(has_luajit)]
 pub mod state;
 
 #[cfg(has_luajit)]
-pub use state::{Lua, Stack, Value};
+pub use engine_class::{ClassBuilder, ScriptClass};
+#[cfg(has_luajit)]
+pub use state::{Lua, LuaRef, Stack, Value};

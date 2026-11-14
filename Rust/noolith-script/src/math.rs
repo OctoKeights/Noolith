@@ -1,0 +1,197 @@
+//! X-Ray's vector as the scripts use it (the port of `Fvector` in
+//! `Source/NoolithScript/Private/Core/ScriptMath.h`; xrCore `_vector3d.h`). Single precision, as
+//! the engine's.
+
+/// `Fvector`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fvector {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+/// C's `FLT_EPSILON`, X-Ray's `EPS_S`-like floor for a length worth dividing by.
+const FLT_EPSILON: f32 = 1.192_092_896e-07;
+
+impl Fvector {
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Fvector { x, y, z }
+    }
+
+    pub fn add(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+    pub fn add_scalar(self, s: f32) -> Fvector {
+        Fvector::new(self.x + s, self.y + s, self.z + s)
+    }
+    pub fn sub(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+    pub fn sub_scalar(self, s: f32) -> Fvector {
+        Fvector::new(self.x - s, self.y - s, self.z - s)
+    }
+    pub fn mul(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x * o.x, self.y * o.y, self.z * o.z)
+    }
+    pub fn mul_scalar(self, s: f32) -> Fvector {
+        Fvector::new(self.x * s, self.y * s, self.z * s)
+    }
+    pub fn div(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x / o.x, self.y / o.y, self.z / o.z)
+    }
+    pub fn div_scalar(self, s: f32) -> Fvector {
+        Fvector::new(self.x / s, self.y / s, self.z / s)
+    }
+    pub fn invert(self) -> Fvector {
+        Fvector::new(-self.x, -self.y, -self.z)
+    }
+    /// C's `fmin` on each component.
+    pub fn min(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x.min(o.x), self.y.min(o.y), self.z.min(o.z))
+    }
+    pub fn max(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x.max(o.x), self.y.max(o.y), self.z.max(o.z))
+    }
+    pub fn abs(self) -> Fvector {
+        Fvector::new(self.x.abs(), self.y.abs(), self.z.abs())
+    }
+    pub fn similar(self, o: Fvector, epsilon: f32) -> bool {
+        (self.x - o.x).abs() < epsilon && (self.y - o.y).abs() < epsilon && (self.z - o.z).abs() < epsilon
+    }
+    pub fn square_magnitude(self) -> f32 {
+        self.x * self.x + self.y * self.y + self.z * self.z
+    }
+    pub fn magnitude(self) -> f32 {
+        self.square_magnitude().sqrt()
+    }
+    pub fn set_length(self, length: f32) -> Fvector {
+        let m = self.magnitude();
+        if m > 1e-7 {
+            self.mul_scalar(length / m)
+        } else {
+            self
+        }
+    }
+    pub fn normalize(self) -> Fvector {
+        let m = self.magnitude();
+        if m > FLT_EPSILON {
+            self.mul_scalar(1.0 / m)
+        } else {
+            self
+        }
+    }
+    pub fn normalize_safe(self) -> Fvector {
+        let m = self.square_magnitude();
+        if m > FLT_EPSILON {
+            self.mul_scalar(1.0 / m.sqrt())
+        } else {
+            self
+        }
+    }
+    /// Normalizes in place and gives the length it had.
+    pub fn normalize_magnitude(&mut self) -> f32 {
+        let m = self.magnitude();
+        if m > FLT_EPSILON {
+            *self = self.mul_scalar(1.0 / m);
+        }
+        m
+    }
+    /// `_vector3d.h`'s align: the main axis kept, the others zeroed.
+    pub fn align(self) -> Fvector {
+        let (ax, ay, az) = (self.x.abs(), self.y.abs(), self.z.abs());
+        if ax >= ay && ax >= az {
+            Fvector::new(if self.x > 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0)
+        } else if ay >= ax && ay >= az {
+            Fvector::new(0.0, if self.y > 0.0 { 1.0 } else { -1.0 }, 0.0)
+        } else {
+            Fvector::new(0.0, 0.0, if self.z > 0.0 { 1.0 } else { -1.0 })
+        }
+    }
+    /// Each component held within plus and minus `limit`'s.
+    pub fn clamp(self, limit: Fvector) -> Fvector {
+        Fvector::new((-limit.x).max(limit.x.min(self.x)), (-limit.y).max(limit.y.min(self.y)), (-limit.z).max(limit.z.min(self.z)))
+    }
+    pub fn clamp_between(self, lo: Fvector, hi: Fvector) -> Fvector {
+        Fvector::new(lo.x.max(hi.x.min(self.x)), lo.y.max(hi.y.min(self.y)), lo.z.max(hi.z.min(self.z)))
+    }
+    pub fn inertion(self, p: Fvector, v: f32) -> Fvector {
+        let inv = 1.0 - v;
+        Fvector::new(v * self.x + inv * p.x, v * self.y + inv * p.y, v * self.z + inv * p.z)
+    }
+    pub fn average(self, o: Fvector) -> Fvector {
+        Fvector::new((self.x + o.x) * 0.5, (self.y + o.y) * 0.5, (self.z + o.z) * 0.5)
+    }
+    pub fn lerp(a: Fvector, b: Fvector, t: f32) -> Fvector {
+        Fvector::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+    }
+    /// `self + direction * scale`.
+    pub fn mad(self, direction: Fvector, scale: f32) -> Fvector {
+        Fvector::new(self.x + direction.x * scale, self.y + direction.y * scale, self.z + direction.z * scale)
+    }
+    pub fn mad_vector(self, direction: Fvector, scale: Fvector) -> Fvector {
+        Fvector::new(self.x + direction.x * scale.x, self.y + direction.y * scale.y, self.z + direction.z * scale.z)
+    }
+    pub fn dotproduct(self, o: Fvector) -> f32 {
+        self.x * o.x + self.y * o.y + self.z * o.z
+    }
+    pub fn crossproduct(a: Fvector, b: Fvector) -> Fvector {
+        Fvector::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    }
+    pub fn distance_to_xz(self, o: Fvector) -> f32 {
+        ((self.x - o.x) * (self.x - o.x) + (self.z - o.z) * (self.z - o.z)).sqrt()
+    }
+    pub fn distance_to_sqr(self, o: Fvector) -> f32 {
+        (self.x - o.x) * (self.x - o.x) + (self.y - o.y) * (self.y - o.y) + (self.z - o.z) * (self.z - o.z)
+    }
+    pub fn distance_to(self, o: Fvector) -> f32 {
+        self.distance_to_sqr(o).sqrt()
+    }
+    /// The heading of the direction.
+    pub fn get_h(self) -> f32 {
+        if self.x.abs() < 1e-7 && self.z.abs() < 1e-7 {
+            return 0.0;
+        }
+        (-self.x).atan2(self.z) * -1.0
+    }
+    /// The pitch of the direction.
+    pub fn get_p(self) -> f32 {
+        if self.x.abs() < 1e-7 && self.z.abs() < 1e-7 {
+            return if self.y > 0.0 { 1.570_796_3 } else { -1.570_796_3 };
+        }
+        let hyp = (self.x * self.x + self.z * self.z).sqrt();
+        self.y.atan2(hyp)
+    }
+    pub fn from_hp(h: f32, p: f32) -> Fvector {
+        let (ch, sh, cp, sp) = (h.cos(), h.sin(), p.cos(), p.sin());
+        Fvector::new(-cp * sh, sp, cp * ch)
+    }
+    pub fn reflect(direction: Fvector, normal: Fvector) -> Fvector {
+        let d = 2.0 * direction.dotproduct(normal);
+        Fvector::new(direction.x - normal.x * d, direction.y - normal.y * d, direction.z - normal.z * d)
+    }
+    pub fn slide(direction: Fvector, normal: Fvector) -> Fvector {
+        let d = direction.dotproduct(normal);
+        Fvector::new(direction.x - normal.x * d, direction.y - normal.y * d, direction.z - normal.z * d)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_basics() {
+        let v = Fvector::new(3.0, 0.0, 4.0);
+        assert_eq!(v.magnitude(), 5.0);
+        assert_eq!(v.normalize(), Fvector::new(0.6, 0.0, 0.8));
+        assert_eq!(Fvector::default().normalize(), Fvector::default());
+        assert_eq!(Fvector::crossproduct(Fvector::new(1.0, 0.0, 0.0), Fvector::new(0.0, 1.0, 0.0)), Fvector::new(0.0, 0.0, 1.0));
+        assert_eq!(Fvector::new(0.2, -5.0, 1.0).align(), Fvector::new(0.0, -1.0, 0.0));
+        assert_eq!(Fvector::new(5.0, -5.0, 0.5).clamp(Fvector::new(1.0, 2.0, 3.0)), Fvector::new(1.0, -2.0, 0.5));
+        let mut n = Fvector::new(0.0, 2.0, 0.0);
+        assert_eq!(n.normalize_magnitude(), 2.0);
+        assert_eq!(n, Fvector::new(0.0, 1.0, 0.0));
+        assert_eq!(Fvector::new(0.0, 0.0, 1.0).get_h(), 0.0);
+        assert_eq!(Fvector::new(0.0, 1.0, 0.0).get_p(), 1.570_796_3);
+    }
+}

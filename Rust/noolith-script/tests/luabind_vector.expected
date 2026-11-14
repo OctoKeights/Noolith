@@ -1,0 +1,43 @@
+new: (0, 0, 0) | userdata | userdata | function | no static 'set' in class 'vector'
+fields: 1 | 2.5 | -3 | (1, 2.5, -3)
+single precision: false | 0.100000001490
+unknown field: nil
+a field of its own: mine | nil
+set: (1, 2, 3) | true
+set from a vector: (4, 5, 6) | (4, 5, 6)
+chained: (5, 4, 3)
+add: (11, 12, 13) | (5, 7, 9) | (5, 7, 9) | (1.5, 2.5, 3.5)
+sub: (-9, -8, -7) | (-3, -3, -3) | (-3, -3, -3) | (0.5, 1.5, 2.5)
+mul: (10, 20, 30) | (4, 10, 18) | (4, 10, 18) | (0.5, 1, 1.5)
+div: (0.25, 0.5, 0.75) | (0.25, 0.4, 0.5) | (0.25, 0.4, 0.5) | (2, 4, 6)
+the same vector as both: (2, 4, 6) | (2, 4, 6) | (0, 0, 0) | (1, 4, 9)
+invert: (-1, -2, -3) | (-4, -5, -6)
+min max: (0, 2, 2) | (1, 2, 3) | (1, 5, 3) | (4, 5, 6)
+abs: (1, 2, 3)
+similar: true | false
+lengths: 14 | 3.741657 | 5.000000
+set_length: (6, 0, 8) | (0, 0, 0)
+normalize: (0.6, 0, 0.8) | (0.455842, 0.569803, 0.683764) | (0, 0, 0) | (0, 1, 0) | (0.455842, 0.569803, 0.683764)
+normalize_magnitude: 5 | (0, 0, 1) | 0
+align: (0, -1, 0) | (1, 0, 0) | (0, 0, -1)
+clamp: (1, -2, 0.5) | (1, -1, 0.5)
+inertion: (3.25, 4.25, 5.25)
+average: (2.5, 3.5, 4.5) | (2.5, 3.5, 4.5)
+lerp: (1.75, 2.75, 3.75)
+mad: (9, 12, 15) | (9, 12, 15) | (17, 27, 39) | (17, 27, 39)
+dot cross: 32 | (-3, 6, -3) | (0, 0, 1)
+distances: 5.196152 | 27 | 4.242640
+heading pitch: 0.785398 | 0.615480 | 0 | 1.570796 | -1.570796 | 0
+setHP: (-0.464521, 0.247404, 0.850301) | (-0, 0, 1)
+reflect slide: (1, 1, 0) | (1, 0, 0)
+constructor with arguments: (0, 0, 0)
+no matching form: nil | nil | nil | nil | 0 | (1, 2, 3)
+not a vector as self: nil
+a field given text: 0 | (0, 2, 3)
+a field given a numeric string: 7
+a number that isn't one: (0, 0, 0) | false | (0, 7, 3)
+no operators: No such operator defined | No such operator defined | No such operator defined | true
+script class on vector: camp at (1, 2, 3) | 1 | (2, 3, 4) | -1 | 5.3851647377014 | userdata | function | no static 'set' in class 'pv_point'
+passed as a vector: (2, 3, 4) | (6, 8, 10) | 3
+two levels up: stash at (7, 8, 9) | true | (7, 8, 9)
+made without its base: pv_broken was made without its C++ base (its __init didn't construct it)

@@ -11,16 +11,26 @@ fn report(name: &str) -> (String, String) {
     let code = std::fs::read(format!("{folder}{name}.lua")).expect("the report's Lua file");
     let expected = std::fs::read_to_string(format!("{folder}{name}.expected")).expect("the report's expected file");
     let mut lua = Lua::new();
+    noolith_script::exports::register_all(&mut lua).expect("the exports register");
     let values = lua.run(&code, "=console").expect("the report runs");
     let Some(Value::Str(text)) = values.into_iter().next() else { panic!("the report returns its text") };
     (text, expected)
 }
 
-#[test]
-fn script_classes_behave_as_luabinds() {
-    let (text, expected) = report("luabind_classes");
+fn same(name: &str) {
+    let (text, expected) = report(name);
     for (line, (got, want)) in text.lines().zip(expected.lines()).enumerate() {
         assert_eq!(got, want, "line {} of the report", line + 1);
     }
     assert_eq!(text.lines().count(), expected.lines().count());
+}
+
+#[test]
+fn script_classes_behave_as_luabinds() {
+    same("luabind_classes");
+}
+
+#[test]
+fn the_vector_class_behaves_as_the_cpp_engines() {
+    same("luabind_vector");
 }
