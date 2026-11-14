@@ -9,3 +9,7 @@ add_test(NAME NoolithDataTests COMMAND NoolithDataTests)
 add_executable(NoolithParticlesGpuTests NoolithParticlesGpuTests.cpp NoolithParticlesSim.cpp)
 target_link_libraries(NoolithParticlesGpuTests PRIVATE NoolithData)
 target_compile_features(NoolithParticlesGpuTests PRIVATE cxx_std_17)
+
+# The C++ half of the Rust rewrite's parity check (Rust/parity.sh, docs/RUST_REWRITE.md).
+add_executable(NoolithParityDump NoolithParityDump.cpp)
+target_link_libraries(NoolithParityDump PRIVATE NoolithData)

@@ -1,0 +1,12 @@
+# The Rust rewrite of Noolith's game core. See docs/RUST_REWRITE.md.
+[workspace]
+resolver = "2"
+members = ["noolith-data", "noolith-parity"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[profile.release]
+debug = 1

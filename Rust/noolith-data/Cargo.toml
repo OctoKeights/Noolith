@@ -1,0 +1,8 @@
+[package]
+name = "noolith-data"
+description = "X-Ray's formats and game rules: the port of Converter/NoolithData. No engine types, no dependencies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -1,0 +1,9 @@
+[package]
+name = "noolith-parity"
+description = "Prints what the Rust port makes of the games' data in the same form as the C++ parity tool, to compare the two."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+noolith-data = { path = "../noolith-data" }
