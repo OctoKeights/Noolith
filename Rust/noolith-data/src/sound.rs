@@ -3,7 +3,8 @@
 //! range, base volume and game type. The port of `Converter/NoolithData/src/Sound.cpp`.
 //!
 //! The C++ decodes with stb_vorbis, a third-party C file; this decodes with `rustb-vorbis`,
-//! the port of that file to Rust (`Rust/rustb-vorbis`), which gives the same samples.
+//! the port of that file to Rust (https://github.com/OctoKeights/rustb-vorbis), which gives the
+//! same samples.
 
 use rustb_vorbis::{Pi, Vorbis};
 
@@ -245,7 +246,7 @@ mod tests {
     #[test]
     fn decoding() {
         // A hundredth of a second of a made-up chirp (ffmpeg made the file: see
-        // Rust/rustb-vorbis/tests/data/README.md, mono_tiny.ogg).
+        // rustb-vorbis's tests/data/README.md, mono_tiny.ogg).
         let chirp = include_bytes!("../tests/data/chirp.ogg");
         let sound = decode_ogg(chirp).unwrap();
         assert_eq!((sound.channels, sound.sample_rate, sound.samples.len()), (1, 44100, 441));

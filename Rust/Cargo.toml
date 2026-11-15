@@ -1,7 +1,7 @@
 # The Rust rewrite of Noolith's game core. See docs/RUST_REWRITE.md.
 [workspace]
 resolver = "2"
-members = ["noolith-data", "noolith-parity", "noolith-script", "rustb-vorbis"]
+members = ["noolith-data", "noolith-parity", "noolith-script"]
 
 [workspace.package]
 version = "0.1.0"

@@ -12,7 +12,7 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
 | `Converter/NoolithData` (formats, game rules, UI) | about 50,700 | `Rust/noolith-data` |
 | `Source/NoolithScript/Private/Core` (the script engine's core, luabind) | about 15,300 | `Rust/noolith-script` |
 | `Converter/NoolithConverter`, `Converter/ScriptHarness`, `Converter/Tests` | about 5,000 | Rust binaries and `cargo test` |
-| `Converter/NoolithData/third_party/stb/stb_vorbis.c` (the Ogg Vorbis decoder, third-party C) | 5,600, about 3,100 of them built | `Rust/rustb-vorbis`, a crate of its own |
+| `Converter/NoolithData/third_party/stb/stb_vorbis.c` (the Ogg Vorbis decoder, third-party C) | 5,600, about 3,100 of them built | `rustb-vorbis`, a crate in a repository of its own (https://github.com/OctoKeights/rustb-vorbis) |
 | `Source/Noolith`, `Source/NoolithScript` (Unreal modules) | about 25,000 | Stay C++ (Unreal needs it), reworked onto the core's C interface and thinned |
 | `Source/NoolithData` (one-line wrappers) | | Goes: Unreal links the Rust library instead |
 
@@ -30,9 +30,11 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
 - **The C++ stays until it is replaced.** Nothing is deleted while Unreal still builds against
   it. The C++ library is the reference the Rust is compared with, so during the port it gets
   fixes only; new features wait for the Rust or go into both.
-- **No third-party crates in the core.** `noolith-data` uses the standard library and this
-  workspace's own crates only (so far `rustb-vorbis`, the Ogg Vorbis decoder). X-Ray's formats
-  and rules need nothing else, and it keeps the core building anywhere.
+- **No third-party crates in the core.** `noolith-data` uses the standard library and Sam's
+  own `rustb-vorbis` (the Ogg Vorbis decoder, which has nothing under it either) only. X-Ray's
+  formats and rules need nothing else, and it keeps the core building anywhere. `rustb-vorbis`
+  comes from its own repository, held to one commit (`rev` in `noolith-data/Cargo.toml`): cargo
+  downloads it the first time it builds, and `Cargo.lock` holds it there.
 - **Game text is bytes.** The games' files are single-byte text, not UTF-8. A game string is a
   `String` whose every char is one of the file's bytes (`noolith_data::text`): nothing is lost,
   ASCII reads as itself, and sorting matches the C++'s byte order.
@@ -96,12 +98,13 @@ Dependency order, with the riskiest piece pulled forward.
   library, take a crate after all, or port it.
 - **stb_vorbis, ported.** The C++ decodes Ogg Vorbis with stb_vorbis. It is ported to Rust
   whole (its API for a file in memory), as a crate with nothing under it and no `unsafe`,
-  `Rust/rustb-vorbis`, which is also a repository of its own
-  (https://github.com/OctoKeights/rustb-vorbis: the same files, to be kept the same);
-  `noolith-data` uses the copy in this workspace. It keeps stb_vorbis's float operations in order, so the samples
-  are the same to the bit, and it is checked against the C itself, not only through
-  `parity.sh`: `rustb-vorbis/compare/compare.sh` runs every function of both over a folder of
-  sounds (see the crate's README for what has been compared). Two things found on the way:
+  `rustb-vorbis`. It was written here and moved to a repository of its own
+  (https://github.com/OctoKeights/rustb-vorbis, public), which `noolith-data` depends on at
+  one commit; this repository no longer holds a copy. It keeps stb_vorbis's float operations
+  in order, so the samples are the same to the bit, and it is checked against the C itself,
+  not only through `parity.sh`: its `compare/compare.sh` runs every function of both over a
+  folder of sounds (see its README for what has been compared). After moving `rev` on to a
+  newer commit of it, run `parity.sh`'s `sounds`. Two things found on the way:
   - stb_vorbis's tables depend on how it is built. It uses `<math.h>`'s `M_PI`, a double, and
     where there is none (Microsoft's compiler, which builds the game) a float of its own; and
     built as C++ with the float, some cosines and sines are the float functions. The samples

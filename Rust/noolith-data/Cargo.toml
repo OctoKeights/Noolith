@@ -6,8 +6,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-# The Ogg Vorbis decoder: the port of the C++'s stb_vorbis, a crate of this workspace.
-rustb-vorbis = { path = "../rustb-vorbis" }
+# The Ogg Vorbis decoder: the port of the C++'s stb_vorbis, Sam's own crate, from its repository.
+# Held to one commit: move `rev` on to take a newer one, and run parity.sh's `sounds` after.
+rustb-vorbis = { git = "https://github.com/OctoKeights/rustb-vorbis", rev = "9b29e4fa7664ef250dbc6a4cee2082c1f63620c9" }
 
 [lints.rust]
 # Set by hand (RUSTFLAGS="--cfg noolith_check_windows" cargo check) to have the Windows-only
