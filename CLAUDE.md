@@ -24,9 +24,10 @@
   port of stb_vorbis, from https://github.com/OctoKeights/rustb-vorbis, held to one commit by
   `rev` in `Rust/noolith-data/Cargo.toml`; a change to the decoder goes into that repository,
   then `rev` moves on here. `rustbcx` is the port of bc7enc_rdo (texture block compression)
-  and of its `bc7e.ispc`, one crate under Apache 2.0, in `Rust/rustbcx` until it moves to a
-  repository of its own; a change to it has to pass its `compare/compare.sh` against the
-  originals (the C++ library; for `bc7e`, the strict ISPC build, which needs the ISPC compiler).
+  and of its `bc7e.ispc`, from https://github.com/OctoKeights/rustbcx, held to one commit the
+  same way; a change to it goes into that repository, where it has to pass
+  `compare/compare.sh` against the originals (the C++ library; for `bc7e`, the strict ISPC
+  build, which needs the ISPC compiler), then `rev` moves on here.
 - The C++ core is the reference until it is replaced: fixes only there, and nothing deleted
   while Unreal builds against it.
 

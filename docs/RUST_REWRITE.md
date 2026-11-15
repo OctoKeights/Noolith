@@ -13,7 +13,7 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
 | `Source/NoolithScript/Private/Core` (the script engine's core, luabind) | about 15,300 | `Rust/noolith-script` |
 | `Converter/NoolithConverter`, `Converter/ScriptHarness`, `Converter/Tests` | about 5,000 | Rust binaries and `cargo test` |
 | `Converter/NoolithData/third_party/stb/stb_vorbis.c` (the Ogg Vorbis decoder, third-party C) | 5,600, about 3,100 of them built | `rustb-vorbis`, a crate in a repository of its own (https://github.com/OctoKeights/rustb-vorbis) |
-| `Converter/NoolithData/third_party/bc7enc_rdo` (texture block compression, third-party C++) | 6,300 and its tables | `rustbcx`, a crate in `Rust/rustbcx` (with `bc7e`, the encoder the C++ build leaves out), to move to a repository of its own |
+| `Converter/NoolithData/third_party/bc7enc_rdo` (texture block compression, third-party C++) | 6,300 and its tables | `rustbcx`, a crate in a repository of its own (https://github.com/OctoKeights/rustbcx), with `bc7e`, the encoder the C++ build leaves out |
 | `Source/Noolith`, `Source/NoolithScript` (Unreal modules) | about 25,000 | Stay C++ (Unreal needs it), reworked onto the core's C interface and thinned |
 | `Source/NoolithData` (one-line wrappers) | | Goes: Unreal links the Rust library instead |
 
@@ -35,9 +35,9 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
   own two crates only: `rustb-vorbis` (the Ogg Vorbis decoder) and `rustbcx` (texture block
   compression), each a port of the third-party code the C++ uses, with nothing under it.
   X-Ray's formats and rules need nothing else, and it keeps the core building anywhere.
-  `rustb-vorbis` comes from its own repository, held to one commit (`rev` in
+  Each comes from its own repository, held to one commit (`rev` in
   `noolith-data/Cargo.toml`): cargo downloads it the first time it builds, and `Cargo.lock`
-  holds it there. `rustbcx` is in this workspace until it has a repository of its own.
+  holds it there.
 - **Game text is bytes.** The games' files are single-byte text, not UTF-8. A game string is a
   `String` whose every char is one of the file's bytes (`noolith_data::text`): nothing is lost,
   ASCII reads as itself, and sorting matches the C++'s byte order.
@@ -126,15 +126,16 @@ Dependency order, with the riskiest piece pulled forward.
     keeps what the C++ does; to be fixed in both.
 - **bc7enc_rdo, ported.** The texture enhancer unpacks BC1 to BC5 and BC7 and packs them again
   with Richard Geldreich's bc7enc_rdo (C++, MIT or public domain). Its three parts are ported
-  to Rust as a crate with nothing under it and no `unsafe`, `Rust/rustbcx`: `bc7decomp` (BC7
+  to Rust as a crate with nothing under it and no `unsafe`, `rustbcx`: `bc7decomp` (BC7
   to pixels), `rgbcx` (BC1 to BC5 both ways, every level and flag) and `bc7enc` (pixels to BC7).
   The tables the C++ fills at start-up in globals are values here (`Rgbcx::new`,
   `Bc7Enc::new`). It keeps the C++'s float operations in order and turns floats into ints as
   the x86 instruction does, so a block comes out as the same bytes: its `compare/compare.sh`
   builds a small C++ program against the library and compares the two on made-up blocks
   (millions of each kind, the settings varied; the C++ built without contraction of a
-  multiply and an add, which Rust never does). It is to move to a repository of its own, as
-  `rustb-vorbis` did.
+  multiply and an add, which Rust never does). It was written in this workspace (as
+  `Rust/bc7enc-rdo`, its working name) and then moved to a repository of its own, as
+  `rustb-vorbis` did: https://github.com/OctoKeights/rustbcx.
 - **bc7e, ported too, into the same crate.** bc7enc_rdo's own encoder uses two of BC7's eight
   modes for opaque blocks and three for blocks with alpha. The encoder that uses all eight is
   the `bc7e.ispc` that comes with it (Binomial, Apache 2.0), written in ISPC, which packs

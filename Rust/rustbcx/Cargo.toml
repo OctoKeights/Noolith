@@ -1,8 +1,0 @@
-[package]
-name = "rustbcx"
-version = "0.1.0"
-edition = "2021"
-license = "Apache-2.0"
-description = "BC1-5 and BC7 texture block encoders and decoders: a port to Rust of Richard Geldreich's bc7enc_rdo (rgbcx, bc7enc, bc7decomp) and of Binomial's bc7e.ispc."
-
-[dependencies]
