@@ -48,6 +48,12 @@
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
+//   NoolithParityDump texconv <seed>      a made-up install (loose .dds, .thm and textures.ltx
+//                                         files) through the texture conversion: everything,
+//                                         some of it again on top, without the enhancer, and
+//                                         onto an index that is already there. The report,
+//                                         every file written and the index each time
+//   NoolithParityDump textures <install>  an install's textures converted: the same
 
 #include "NoolithData/Animation.h"
 #include "NoolithData/Archive.h"
@@ -70,14 +76,19 @@
 #include "NoolithData/SoundEnvironment.h"
 #include "NoolithData/Text.h"
 #include "NoolithData/Texture.h"
+#include "NoolithData/TextureConversion.h"
 #include "NoolithData/TextureEnhance.h"
 #include "NoolithData/VirtualFileSystem.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
+#include <fstream>
+#include <utility>
 #include <vector>
 #include <string>
 
@@ -1428,6 +1439,372 @@ std::string DumpVfs(const std::string& folder)
     out += "fingerprint " + VirtualFileSystem::SourceFingerprint(*install) + "\n";
     return out;
 }
+
+// Every file under a folder, in the order of their names: its size and the CRC of what is in it.
+void DumpFolder(const std::filesystem::path& root, std::string& out)
+{
+    namespace fs = std::filesystem;
+    std::vector<std::pair<std::string, fs::path>> files;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (!it->is_regular_file())
+            continue;
+        std::string name = noolith::PathToUtf8(it->path().lexically_relative(root));
+        std::replace(name.begin(), name.end(), '\\', '/');
+        files.emplace_back(std::move(name), it->path());
+    }
+    std::sort(files.begin(), files.end());
+    out += "files " + std::to_string(files.size()) + "\n";
+    for (const auto& [name, path] : files)
+    {
+        const noolith::Bytes data = ReadBytes(noolith::PathToUtf8(path));
+        Escape(name, out);
+        out += "\t" + CrcOf(data) + "\n";
+    }
+}
+
+// One run of the texture conversion into a folder: its report, how its progress was told,
+// every file in the folder afterwards, and the index.
+void DumpConversion(const noolith::VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const std::string& pattern, bool enhance,
+    unsigned threads, std::string& out)
+{
+    using namespace noolith;
+    out += "convert ";
+    Escape(pattern, out);
+    out += std::string(" enhance ") + (enhance ? "1" : "0") + " threads " + std::to_string(threads) + "\n";
+    TextureConversionOptions options;
+    options.pattern = pattern;
+    options.enhance.enabled = enhance;
+    options.threads = threads;
+    std::vector<std::size_t> told;
+    std::size_t lastTotal = 0;
+    options.progress = [&told, &lastTotal](std::size_t done, std::size_t total) {
+        told.push_back(done);
+        lastTotal = total;
+    };
+    try
+    {
+        const TextureConversionReport report = ConvertTextures(vfs, outRoot, options);
+        out += "converted " + std::to_string(report.converted) + "\nfailed " + std::to_string(report.failed) + "\nbytes in "
+            + std::to_string(report.bytesIn) + "\nbytes out " + std::to_string(report.bytesOut) + "\nparams thm "
+            + std::to_string(report.paramsFromThm) + "\nparams ltx " + std::to_string(report.paramsFromLtx) + "\nenhanced "
+            + std::to_string(report.enhanced) + "\n";
+        for (const auto& [name, count] : report.sourceFormats)
+            out += "format " + name + " " + std::to_string(count) + "\n";
+        for (const auto& [name, count] : report.roles)
+            out += "role " + name + " " + std::to_string(count) + "\n";
+        for (const std::string& error : report.errors)
+        {
+            out += "error ";
+            Escape(error, out);
+            out += "\n";
+        }
+    }
+    catch (const std::exception& e)
+    {
+        out += "threw ";
+        Escape(e.what(), out);
+        out += "\n";
+    }
+    // (The threads tell their progress in any order: each count once is what has to hold.)
+    std::sort(told.begin(), told.end());
+    bool each = true;
+    for (std::size_t i = 0; i < told.size(); ++i)
+        each = each && told[i] == i + 1;
+    out += "progress " + std::to_string(told.size()) + " of " + std::to_string(lastTotal) + (each ? " each once\n" : " NOT each once\n");
+    DumpFolder(outRoot, out);
+    out += "index\n";
+    const Bytes index = ReadBytes(PathToUtf8(outRoot / "textures.json"));
+    out.append(index.begin(), index.end());
+}
+
+// A folder of this program's own in the temporary folder, empty.
+std::filesystem::path ScratchFolder(const std::string& name)
+{
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("noolith-parity-cpp-" + name);
+    std::error_code ec;
+    std::filesystem::remove_all(folder, ec);
+    std::filesystem::create_directories(folder, ec);
+    return folder;
+}
+
+void WriteMadeUp(const std::filesystem::path& path, const std::string& data)
+{
+    std::error_code ec;
+    std::filesystem::create_directories(path.parent_path(), ec);
+    std::ofstream file(path, std::ios::binary);
+    file.write(data.data(), static_cast<std::streamsize>(data.size()));
+}
+
+std::string DumpTextureConversion(const std::string& seedText)
+{
+    using namespace noolith;
+    namespace fs = std::filesystem;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    auto put = [](std::string& f, std::size_t o, std::uint32_t v) {
+        for (int k = 0; k < 4; ++k)
+            f[o + static_cast<std::size_t>(k)] = static_cast<char>(static_cast<std::uint8_t>(v >> (8 * k)));
+    };
+    auto add = [](std::string& f, std::uint32_t v) {
+        for (int k = 0; k < 4; ++k)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> (8 * k))));
+    };
+
+    // A DDS file that is mostly a good one: a made-up size, layout and kind, with noise for pixels.
+    auto makeDds = [&next, &put] {
+        static const std::uint32_t sizes[] = {4, 8, 16, 32, 12, 20, 24, 1};
+        const std::uint32_t w = sizes[next() % 8];
+        const std::uint32_t h = sizes[next() % 8];
+        const bool chain = next() % 2 == 0;
+        const std::uint32_t layout = next() % 7;
+        const std::uint32_t kind = next() % 10;
+        std::string f(128, '\0');
+        std::memcpy(f.data(), "DDS ", 4);
+        put(f, 4, 124);
+        std::uint32_t mips = 1;
+        if (chain)
+            for (std::uint32_t m = std::max(w, h); m > 1; m >>= 1)
+                ++mips;
+        std::uint32_t flags = 0x1007u | (mips > 1 ? 0x20000u : 0u);
+        put(f, 12, h);
+        put(f, 16, w);
+        put(f, 28, mips);
+        put(f, 76, 32);
+        if (layout < 3)
+        {
+            static const char* const codes[] = {"DXT1", "DXT3", "DXT5"};
+            put(f, 80, 0x4);
+            std::memcpy(&f[84], codes[layout], 4);
+        }
+        else
+        {
+            // flags, bits, and the masks for red, green, blue and alpha
+            static const std::uint32_t legacy[4][6] = {{0x41, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000},
+                {0x40, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0}, {0x40, 24, 0x00FF0000, 0x0000FF00, 0x000000FF, 0}, {0x20000, 8, 0xFF, 0, 0, 0}};
+            const std::uint32_t* row = legacy[layout - 3];
+            put(f, 80, row[0]);
+            for (std::size_t k = 1; k < 6; ++k)
+                put(f, 84 + k * 4, row[k]);
+        }
+        std::uint32_t faces = 1;
+        std::uint32_t depth = 1;
+        if (kind == 0)
+        {
+            put(f, 112, 0xFE00);
+            faces = 6;
+        }
+        else if (kind == 1)
+        {
+            put(f, 112, 0x200000);
+            depth = 4;
+            put(f, 24, depth);
+            flags |= 0x800000u;
+        }
+        put(f, 8, flags);
+        std::uint32_t payload = faces * depth * w * h * 6 + 64;
+        if (next() % 9 == 0)
+            payload = next() % 600;
+        for (std::uint32_t i = 0; i < payload; ++i)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(next())));
+        const std::uint32_t broken = next() % 20;
+        if (broken == 0)
+            f.resize(next() % 128);
+        else if (broken == 1)
+            f[0] = 'X';
+        else if (broken == 2)
+            put(f, 16, 0);
+        return f;
+    };
+
+    static const std::uint32_t floats[] = {0x3F800000u, 0x40A00000u, 0x41480000u, 0x3EAAAAABu};   // 1, 5, 12.5, 0.333...
+    auto makeThm = [&next, &add] {
+        static const char* const details[] = {"detail\\detail_grnd_grass", "detail_grnd_asphalt", "levels\\zaton\\detail_x", "Detail/Detail_Mixed.dds"};
+        static const char* const bumps[] = {"wood\\wood_board1_bump", "prop\\prop_bumper_bump", "textures\\act\\act_face_bump", "a.b\\thing_bump"};
+        std::string f;
+        if (next() % 6 == 0)
+        {
+            for (int i = 0; i < 40; ++i)
+                f.push_back(static_cast<char>(static_cast<std::uint8_t>(next())));
+            return f;
+        }
+        add(f, 0x0812);
+        add(f, 32);
+        for (int i = 0; i < 32; ++i)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(next())));
+        if (next() % 2 == 0)
+        {
+            add(f, 0x0814);
+            add(f, 4);
+            add(f, next() % 5);
+        }
+        if (next() % 2 == 0)
+        {
+            const std::string name = details[next() % 4];
+            add(f, 0x0815);
+            add(f, static_cast<std::uint32_t>(name.size()) + 5);
+            f += name;
+            f.push_back('\0');
+            add(f, floats[next() % 4]);
+        }
+        if (next() % 2 == 0)
+        {
+            add(f, 0x0816);
+            add(f, 8);
+            add(f, next() % 4);
+            add(f, floats[next() % 4]);
+        }
+        if (next() % 2 == 0)
+        {
+            const std::string name = bumps[next() % 4];
+            add(f, 0x0817);
+            add(f, static_cast<std::uint32_t>(name.size()) + 9);
+            add(f, floats[next() % 4]);
+            add(f, 1 + next() % 3);
+            f += name;
+            f.push_back('\0');
+        }
+        return f;
+    };
+
+    // The install: what marks the game, and loose files under gamedata.
+    const fs::path root = ScratchFolder("texconv-" + seedText);
+    const fs::path install = root / "install";
+    WriteMadeUp(install / "fsgame.ltx", "; made up\n");
+    static const char* const marks[] = {"bin/XR_3DA.exe", "bin/xrEngine.exe", "Stalker-COP.exe"};
+    WriteMadeUp(install / marks[next() % 3], "x");
+    static const char* const names[] = {"textures/wood/wood_board1", "textures/wood/wood_board1_bump", "textures/wood/wood_board1_bump#",
+        "textures/wood/wood_plank", "textures/detail/detail_grnd_grass", "textures/sky/sky_9_cube", "textures/ui/ui_common",
+        "textures/prop/prop_bumper", "textures/water/water_normal", "textures/map/map_lm", "textures/terrain/terrain_zaton",
+        "textures/terrain/terrain_zaton_mask", "textures/act/act_nmap_face", "textures/a.b/thing", "Textures/Mixed/Case_Name",
+        "levels/zaton/lmap#1_1", "levels/zaton/terrain/terrain_zaton", "levels/zaton/level_lods", "levels/jupiter/terrain/terrain_jupiter",
+        "levels/jupiter/wood/wood_board1", "thing"};
+    const std::size_t nameCount = sizeof(names) / sizeof(names[0]);
+    const std::size_t inTextures = 15;   // how many of the names are under textures
+    const fs::path gamedata = install / "gamedata";
+    for (std::size_t i = 0; i < nameCount; ++i)
+        if (next() % 4 != 0)
+            WriteMadeUp(gamedata / (std::string(names[i]) + ".dds"), makeDds());
+    for (std::size_t i = 0; i < nameCount; ++i)
+        if (next() % 3 == 0)
+            WriteMadeUp(gamedata / (std::string(names[i]) + ".thm"), makeThm());
+    WriteMadeUp(gamedata / "textures/wood/readme.txt", "not a texture\n");
+
+    // textures.ltx: lines of every shape, and for two seeds in three a name that is not ASCII
+    // (in Windows-1251, which makes the file not UTF-8, or in UTF-8).
+    const std::uint32_t flavour = next() % 3;
+    const std::string grass = flavour == 1 ? "detail\\detail_\xf2\xf0\xe0\xe2\xe0"
+        : flavour == 2 ? "detail\\detail_\xd1\x82\xd1\x80\xd0\xb0\xd0\xb2\xd0\xb0" : "detail\\detail_grnd_grass";
+    auto inLtx = [](const char* name) {
+        std::string text = std::string(name).substr(9);   // without "textures/"
+        std::replace(text.begin(), text.end(), '/', '\\');
+        return text;
+    };
+    std::string ltx = "; made up\n[association]\n";
+    for (std::size_t i = 0; i < inTextures; ++i)
+    {
+        if (next() % 2 != 0)
+            continue;
+        const std::uint32_t shape = next() % 5;
+        ltx += inLtx(names[i]);
+        if (shape == 0)
+            ltx += " = " + grass + ", 5.000000 usage[diffuse_or_bump]";
+        else if (shape == 1)
+            ltx += " = detail\\detail_grnd_asphalt, 12.5 usage[bump]";
+        else if (shape == 2)
+            ltx += " = " + grass + " usage[diffuse]";
+        else if (shape == 3)
+            ltx += " = detail\\detail_grnd_earth,0.25";
+        ltx += "\n";
+    }
+    ltx += "[specification]\n";
+    for (std::size_t i = 0; i < inTextures; ++i)
+    {
+        if (next() % 2 != 0)
+            continue;
+        const std::uint32_t shape = next() % 5;
+        ltx += inLtx(names[i]) + " = ";
+        if (shape == 0)
+            ltx += "bump_mode[use:" + inLtx(names[i]) + "_bump], material[2.00]";
+        else if (shape == 1)
+            ltx += "bump_mode[none], material[0.50]";
+        else if (shape == 2)
+            ltx += "bump_mode[use:" + inLtx(names[i]) + "_bump";
+        else if (shape == 3)
+            ltx += "material[1.5], bump_mode[use:wood\\wood_board1_bump]";
+        else
+            ltx += "bump_mode[use:textures\\act\\act_face_bump], material[x]";
+        ltx += "\n";
+    }
+    WriteMadeUp(gamedata / "textures/textures.ltx", ltx);
+    if (next() % 2 == 0)
+        WriteMadeUp(gamedata / "levels/zaton/textures.ltx",
+            "[association]\nterrain\\terrain_zaton = detail\\detail_grnd_grass, 8.0 usage[diffuse]\nlmap#1_1 = detail\\detail_x, 2\n"
+            "[specification]\nlevel_lods = bump_mode[use:level_lods_bump], material[3]\n");
+    const std::uint32_t there = next() % 3;   // the index that is already in the last folder
+
+    std::string out;
+    const auto found = IdentifyInstall(install);
+    if (!found)
+    {
+        out += "not an install\n";
+    }
+    else
+    {
+        try
+        {
+            const VirtualFileSystem vfs(*found);
+            // Everything; then some of it again on top (which keeps the rest of the index), the
+            // second time without the enhancer.
+            DumpConversion(vfs, root / "out1", "*.dds", true, 2, out);
+            DumpConversion(vfs, root / "out1", "textures\\wood\\*", true, 2, out);
+            DumpConversion(vfs, root / "out1", "levels\\*", false, 1, out);
+            // Everything without the enhancer.
+            DumpConversion(vfs, root / "out2", "*", false, 1, out);
+            // Some of it onto an index that is not this run's: not JSON, another version, or good.
+            const std::string before = there == 0 ? "not an index"
+                : std::string("{\"format\": \"noolith-textures\", \"version\": ") + std::to_string(there == 1 ? kNtexVersion + 1 : kNtexVersion)
+                    + ", \"textures\": {\"zzz/kept\": {\"file\": \"zzz/kept.ntex\", \"n\": [1, 2]}, \"textures/wood/wood_plank\": {\"old\": true}}}";
+            WriteMadeUp(root / "out3" / "textures.json", before);
+            DumpConversion(vfs, root / "out3", "*wood*", true, 0, out);
+        }
+        catch (const std::exception& e)
+        {
+            out += "no game data: ";
+            Escape(e.what(), out);
+            out += "\n";
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    return out;
+}
+
+std::string DumpTextures(const std::string& folder)
+{
+    using namespace noolith;
+    const auto install = IdentifyInstall(PathFromUtf8(folder));
+    if (!install)
+        return "not an install\n";
+    std::string out;
+    const std::filesystem::path root = ScratchFolder("textures");
+    try
+    {
+        const VirtualFileSystem vfs(*install);
+        DumpConversion(vfs, root, "*.dds", true, 0, out);
+    }
+    catch (const std::exception&)
+    {
+        out += "no game data\n";
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -1488,6 +1865,10 @@ int main(int argc, char** argv)
         out = DumpEnhancer(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
+    else if (what == "texconv" && argc > 2)
+        out = DumpTextureConversion(argv[2]);
+    else if (what == "textures" && argc > 2)
+        out = DumpTextures(argv[2]);
     else
     {
         std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");

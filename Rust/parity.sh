@@ -29,8 +29,12 @@
 #   texture   made-up DDS and THM files, 50 times (needs no files)
 #   enhancer  made-up images of every format through the enhancer with its settings varied,
 #             and their .ntex decoded, 50 times (needs no files)
+#   texconv   a made-up install's textures converted (everything, some of it again on top,
+#             without the enhancer, onto an index that is already there): the report, every
+#             file written and the index each time, 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
+#   textures  an install's textures converted: the report, every file written and the index
 #   oggs      the X-Ray parameters of every .ogg of an install
 #   sounds    every .ogg of an install decoded to samples
 set -u
@@ -117,6 +121,7 @@ seeded scheduler 50
 seeded mesh 50
 seeded texture 50
 seeded enhancer 50
+seeded texconv 50
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {
@@ -137,6 +142,7 @@ whole() {
 }
 
 whole vfs
+whole textures
 whole oggs
 whole sounds
 [ "$bad" -eq 0 ]

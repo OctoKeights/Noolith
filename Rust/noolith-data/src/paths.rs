@@ -9,6 +9,22 @@ pub fn path_to_utf8(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A disk path from text (`PathFromUtf8`), given as a game string: the bytes of the name, each
+/// as a char. Where the system's names are bytes they are those bytes; elsewhere what isn't
+/// UTF-8 in them is replaced.
+pub fn path_from_utf8(text: &str) -> PathBuf {
+    let bytes = crate::text::to_game_bytes(text);
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(&bytes).into_owned())
+    }
+}
+
 /// Orders two disk paths as `std::filesystem::path` compares them: by their drive, then a
 /// rooted path after an unrooted one, then name by name as text ("." and ".." are names too).
 pub fn compare_paths(a: &Path, b: &Path) -> std::cmp::Ordering {

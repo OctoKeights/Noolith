@@ -48,6 +48,12 @@
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
+//!   noolith-parity texconv <seed>      a made-up install (loose .dds, .thm and textures.ltx
+//!                                      files) through the texture conversion: everything, some
+//!                                      of it again on top, without the enhancer, and onto an
+//!                                      index that is already there. The report, every file
+//!                                      written and the index each time
+//!   noolith-parity textures <install>  an install's textures converted: the same
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
@@ -67,14 +73,16 @@ use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
 use noolith_data::sound::{decode_ogg, read_ogg_params};
 use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary};
-use noolith_data::texture::{guess_texture_role, is_srgb_role, mip_data_size, read_dds, read_thm, write_ntex, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole};
+use noolith_data::texture::{guess_texture_role, is_srgb_role, mip_data_size, read_dds, read_thm, write_ntex, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, NTEX_VERSION};
 use noolith_data::texture_enhance::{decode_ntex, enhance_texture, GpuTextureJob, GpuTextureResult, TextureEnhanceOptions};
+use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
 use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 fn escape(text: &str, out: &mut Vec<u8>) {
     for b in to_game_bytes(text) {
@@ -1221,6 +1229,384 @@ fn dump_vfs(folder: &str) -> Vec<u8> {
     out
 }
 
+/// Every file under a folder, in the order of their names: its size and the CRC of what is in it.
+fn dump_folder(root: &Path, out: &mut Vec<u8>) {
+    fn walk(folder: &Path, root: &Path, files: &mut Vec<(String, PathBuf)>) {
+        let Ok(entries) = std::fs::read_dir(folder) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, root, files);
+            } else if path.is_file() {
+                files.push((path_to_utf8(&lexically_relative(&path, root)).replace('\\', "/"), path));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files);
+    files.sort();
+    out.extend_from_slice(format!("files {}\n", files.len()).as_bytes());
+    for (name, path) in &files {
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(format!("\t{}\n", crc_of(&std::fs::read(path).unwrap_or_default())).as_bytes());
+    }
+}
+
+/// One run of the texture conversion into a folder: its report, how its progress was told,
+/// every file in the folder afterwards, and the index.
+fn dump_conversion(vfs: &Vfs, out_root: &Path, pattern: &str, enhance: bool, threads: usize, out: &mut Vec<u8>) {
+    out.extend_from_slice(b"convert ");
+    escape(pattern, out);
+    out.extend_from_slice(format!(" enhance {} threads {threads}\n", enhance as u8).as_bytes());
+    let told: Mutex<(Vec<usize>, usize)> = Mutex::new((Vec::new(), 0));
+    let progress = |done: usize, total: usize| {
+        let mut told = told.lock().unwrap();
+        told.0.push(done);
+        told.1 = total;
+    };
+    let mut options = TextureConversionOptions { pattern: pattern.to_string(), threads, progress: Some(&progress), ..Default::default() };
+    options.enhance.enabled = enhance;
+    match convert_textures(vfs, out_root, &options) {
+        Ok(report) => {
+            out.extend_from_slice(
+                format!(
+                    "converted {}\nfailed {}\nbytes in {}\nbytes out {}\nparams thm {}\nparams ltx {}\nenhanced {}\n",
+                    report.converted, report.failed, report.bytes_in, report.bytes_out, report.params_from_thm, report.params_from_ltx, report.enhanced
+                )
+                .as_bytes(),
+            );
+            for (name, count) in &report.source_formats {
+                out.extend_from_slice(format!("format {name} {count}\n").as_bytes());
+            }
+            for (name, count) in &report.roles {
+                out.extend_from_slice(format!("role {name} {count}\n").as_bytes());
+            }
+            for error in &report.errors {
+                out.extend_from_slice(b"error ");
+                escape(error, out);
+                out.push(b'\n');
+            }
+        }
+        Err(error) => {
+            out.extend_from_slice(b"threw ");
+            escape(&error, out);
+            out.push(b'\n');
+        }
+    }
+    // (The threads tell their progress in any order: each count once is what has to hold.)
+    let (mut counts, last_total) = told.into_inner().unwrap();
+    counts.sort_unstable();
+    let each = counts.iter().enumerate().all(|(i, &done)| done == i + 1);
+    out.extend_from_slice(format!("progress {} of {last_total}{}", counts.len(), if each { " each once\n" } else { " NOT each once\n" }).as_bytes());
+    dump_folder(out_root, out);
+    out.extend_from_slice(b"index\n");
+    out.extend_from_slice(&std::fs::read(out_root.join("textures.json")).unwrap_or_default());
+}
+
+/// A folder of this program's own in the temporary folder, empty.
+fn scratch_folder(name: &str) -> PathBuf {
+    let folder = std::env::temp_dir().join(format!("noolith-parity-rust-{name}"));
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::create_dir_all(&folder);
+    folder
+}
+
+fn write_made_up(path: &Path, data: &[u8]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, data);
+}
+
+fn dump_texture_conversion(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    fn put(f: &mut [u8], o: usize, v: u32) {
+        f[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    fn add(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&v.to_le_bytes());
+    }
+
+    // A DDS file that is mostly a good one: a made-up size, layout and kind, with noise for pixels.
+    let make_dds = || {
+        const SIZES: [u32; 8] = [4, 8, 16, 32, 12, 20, 24, 1];
+        let w = SIZES[(next() % 8) as usize];
+        let h = SIZES[(next() % 8) as usize];
+        let chain = next() % 2 == 0;
+        let layout = (next() % 7) as usize;
+        let kind = next() % 10;
+        let mut f = vec![0u8; 128];
+        f[..4].copy_from_slice(b"DDS ");
+        put(&mut f, 4, 124);
+        let mut mips = 1u32;
+        if chain {
+            let mut m = w.max(h);
+            while m > 1 {
+                mips += 1;
+                m >>= 1;
+            }
+        }
+        let mut flags = 0x1007 | if mips > 1 { 0x20000 } else { 0 };
+        put(&mut f, 12, h);
+        put(&mut f, 16, w);
+        put(&mut f, 28, mips);
+        put(&mut f, 76, 32);
+        if layout < 3 {
+            put(&mut f, 80, 0x4);
+            f[84..88].copy_from_slice([b"DXT1", b"DXT3", b"DXT5"][layout]);
+        } else {
+            // flags, bits, and the masks for red, green, blue and alpha
+            const LEGACY: [[u32; 6]; 4] = [
+                [0x41, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000],
+                [0x40, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+                [0x40, 24, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+                [0x20000, 8, 0xFF, 0, 0, 0],
+            ];
+            let row = &LEGACY[layout - 3];
+            put(&mut f, 80, row[0]);
+            for k in 1..6 {
+                put(&mut f, 84 + k * 4, row[k]);
+            }
+        }
+        let mut faces = 1u32;
+        let mut depth = 1u32;
+        if kind == 0 {
+            put(&mut f, 112, 0xFE00);
+            faces = 6;
+        } else if kind == 1 {
+            put(&mut f, 112, 0x20_0000);
+            depth = 4;
+            put(&mut f, 24, depth);
+            flags |= 0x80_0000;
+        }
+        put(&mut f, 8, flags);
+        let mut payload = faces * depth * w * h * 6 + 64;
+        if next() % 9 == 0 {
+            payload = next() % 600;
+        }
+        for _ in 0..payload {
+            f.push(next() as u8);
+        }
+        let broken = next() % 20;
+        if broken == 0 {
+            f.resize((next() % 128) as usize, 0);
+        } else if broken == 1 {
+            f[0] = b'X';
+        } else if broken == 2 {
+            put(&mut f, 16, 0);
+        }
+        f
+    };
+
+    const FLOATS: [u32; 4] = [0x3F80_0000, 0x40A0_0000, 0x4148_0000, 0x3EAA_AAAB]; // 1, 5, 12.5, 0.333...
+    let make_thm = || {
+        const DETAILS: [&str; 4] = ["detail\\detail_grnd_grass", "detail_grnd_asphalt", "levels\\zaton\\detail_x", "Detail/Detail_Mixed.dds"];
+        const BUMPS: [&str; 4] = ["wood\\wood_board1_bump", "prop\\prop_bumper_bump", "textures\\act\\act_face_bump", "a.b\\thing_bump"];
+        let mut f = Vec::new();
+        if next() % 6 == 0 {
+            for _ in 0..40 {
+                f.push(next() as u8);
+            }
+            return f;
+        }
+        add(&mut f, 0x0812);
+        add(&mut f, 32);
+        for _ in 0..32 {
+            f.push(next() as u8);
+        }
+        if next() % 2 == 0 {
+            add(&mut f, 0x0814);
+            add(&mut f, 4);
+            add(&mut f, next() % 5);
+        }
+        if next() % 2 == 0 {
+            let name = DETAILS[(next() % 4) as usize];
+            add(&mut f, 0x0815);
+            add(&mut f, name.len() as u32 + 5);
+            f.extend_from_slice(name.as_bytes());
+            f.push(0);
+            add(&mut f, FLOATS[(next() % 4) as usize]);
+        }
+        if next() % 2 == 0 {
+            add(&mut f, 0x0816);
+            add(&mut f, 8);
+            add(&mut f, next() % 4);
+            add(&mut f, FLOATS[(next() % 4) as usize]);
+        }
+        if next() % 2 == 0 {
+            let name = BUMPS[(next() % 4) as usize];
+            add(&mut f, 0x0817);
+            add(&mut f, name.len() as u32 + 9);
+            add(&mut f, FLOATS[(next() % 4) as usize]);
+            add(&mut f, 1 + next() % 3);
+            f.extend_from_slice(name.as_bytes());
+            f.push(0);
+        }
+        f
+    };
+
+    // The install: what marks the game, and loose files under gamedata.
+    let root = scratch_folder(&format!("texconv-{seed}"));
+    let install = root.join("install");
+    write_made_up(&install.join("fsgame.ltx"), b"; made up\n");
+    const MARKS: [&str; 3] = ["bin/XR_3DA.exe", "bin/xrEngine.exe", "Stalker-COP.exe"];
+    write_made_up(&install.join(MARKS[(next() % 3) as usize]), b"x");
+    const NAMES: [&str; 21] = [
+        "textures/wood/wood_board1",
+        "textures/wood/wood_board1_bump",
+        "textures/wood/wood_board1_bump#",
+        "textures/wood/wood_plank",
+        "textures/detail/detail_grnd_grass",
+        "textures/sky/sky_9_cube",
+        "textures/ui/ui_common",
+        "textures/prop/prop_bumper",
+        "textures/water/water_normal",
+        "textures/map/map_lm",
+        "textures/terrain/terrain_zaton",
+        "textures/terrain/terrain_zaton_mask",
+        "textures/act/act_nmap_face",
+        "textures/a.b/thing",
+        "Textures/Mixed/Case_Name",
+        "levels/zaton/lmap#1_1",
+        "levels/zaton/terrain/terrain_zaton",
+        "levels/zaton/level_lods",
+        "levels/jupiter/terrain/terrain_jupiter",
+        "levels/jupiter/wood/wood_board1",
+        "thing",
+    ];
+    const IN_TEXTURES: usize = 15; // how many of the names are under textures
+    let gamedata = install.join("gamedata");
+    for name in NAMES {
+        if next() % 4 != 0 {
+            write_made_up(&gamedata.join(format!("{name}.dds")), &make_dds());
+        }
+    }
+    for name in NAMES {
+        if next() % 3 == 0 {
+            write_made_up(&gamedata.join(format!("{name}.thm")), &make_thm());
+        }
+    }
+    write_made_up(&gamedata.join("textures/wood/readme.txt"), b"not a texture\n");
+
+    // textures.ltx: lines of every shape, and for two seeds in three a name that is not ASCII
+    // (in Windows-1251, which makes the file not UTF-8, or in UTF-8).
+    let flavour = next() % 3;
+    let grass: &[u8] = match flavour {
+        1 => b"detail\\detail_\xf2\xf0\xe0\xe2\xe0",
+        2 => b"detail\\detail_\xd1\x82\xd1\x80\xd0\xb0\xd0\xb2\xd0\xb0",
+        _ => b"detail\\detail_grnd_grass",
+    };
+    let in_ltx = |name: &str| name[9..].replace('/', "\\").into_bytes(); // without "textures/"
+    let mut ltx = b"; made up\n[association]\n".to_vec();
+    for name in &NAMES[..IN_TEXTURES] {
+        if next() % 2 != 0 {
+            continue;
+        }
+        let shape = next() % 5;
+        ltx.extend_from_slice(&in_ltx(name));
+        match shape {
+            0 => {
+                ltx.extend_from_slice(b" = ");
+                ltx.extend_from_slice(grass);
+                ltx.extend_from_slice(b", 5.000000 usage[diffuse_or_bump]");
+            }
+            1 => ltx.extend_from_slice(b" = detail\\detail_grnd_asphalt, 12.5 usage[bump]"),
+            2 => {
+                ltx.extend_from_slice(b" = ");
+                ltx.extend_from_slice(grass);
+                ltx.extend_from_slice(b" usage[diffuse]");
+            }
+            3 => ltx.extend_from_slice(b" = detail\\detail_grnd_earth,0.25"),
+            _ => {}
+        }
+        ltx.push(b'\n');
+    }
+    ltx.extend_from_slice(b"[specification]\n");
+    for name in &NAMES[..IN_TEXTURES] {
+        if next() % 2 != 0 {
+            continue;
+        }
+        let shape = next() % 5;
+        ltx.extend_from_slice(&in_ltx(name));
+        ltx.extend_from_slice(b" = ");
+        match shape {
+            0 => {
+                ltx.extend_from_slice(b"bump_mode[use:");
+                ltx.extend_from_slice(&in_ltx(name));
+                ltx.extend_from_slice(b"_bump], material[2.00]");
+            }
+            1 => ltx.extend_from_slice(b"bump_mode[none], material[0.50]"),
+            2 => {
+                ltx.extend_from_slice(b"bump_mode[use:");
+                ltx.extend_from_slice(&in_ltx(name));
+                ltx.extend_from_slice(b"_bump");
+            }
+            3 => ltx.extend_from_slice(b"material[1.5], bump_mode[use:wood\\wood_board1_bump]"),
+            _ => ltx.extend_from_slice(b"bump_mode[use:textures\\act\\act_face_bump], material[x]"),
+        }
+        ltx.push(b'\n');
+    }
+    write_made_up(&gamedata.join("textures/textures.ltx"), &ltx);
+    if next() % 2 == 0 {
+        write_made_up(
+            &gamedata.join("levels/zaton/textures.ltx"),
+            b"[association]\nterrain\\terrain_zaton = detail\\detail_grnd_grass, 8.0 usage[diffuse]\nlmap#1_1 = detail\\detail_x, 2\n\
+              [specification]\nlevel_lods = bump_mode[use:level_lods_bump], material[3]\n",
+        );
+    }
+    let there = next() % 3; // the index that is already in the last folder
+
+    let mut out = Vec::new();
+    match identify_install(&install) {
+        None => out.extend_from_slice(b"not an install\n"),
+        Some(found) => match Vfs::new(&found) {
+            Ok(vfs) => {
+                // Everything; then some of it again on top (which keeps the rest of the index),
+                // the second time without the enhancer.
+                dump_conversion(&vfs, &root.join("out1"), "*.dds", true, 2, &mut out);
+                dump_conversion(&vfs, &root.join("out1"), "textures\\wood\\*", true, 2, &mut out);
+                dump_conversion(&vfs, &root.join("out1"), "levels\\*", false, 1, &mut out);
+                // Everything without the enhancer.
+                dump_conversion(&vfs, &root.join("out2"), "*", false, 1, &mut out);
+                // Some of it onto an index that is not this run's: not JSON, another version, or good.
+                let before = if there == 0 {
+                    "not an index".to_string()
+                } else {
+                    format!(
+                        "{{\"format\": \"noolith-textures\", \"version\": {}, \"textures\": {{\"zzz/kept\": {{\"file\": \"zzz/kept.ntex\", \"n\": [1, 2]}}, \"textures/wood/wood_plank\": {{\"old\": true}}}}}}",
+                        if there == 1 { NTEX_VERSION + 1 } else { NTEX_VERSION }
+                    )
+                };
+                write_made_up(&root.join("out3").join("textures.json"), before.as_bytes());
+                dump_conversion(&vfs, &root.join("out3"), "*wood*", true, 0, &mut out);
+            }
+            Err(error) => {
+                out.extend_from_slice(b"no game data: ");
+                escape(&error, &mut out);
+                out.push(b'\n');
+            }
+        },
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
+fn dump_textures(folder: &str) -> Vec<u8> {
+    let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
+    let mut out = Vec::new();
+    let root = scratch_folder("textures");
+    match Vfs::new(&install) {
+        Ok(vfs) => dump_conversion(&vfs, &root, "*.dds", true, 0, &mut out),
+        Err(_) => out.extend_from_slice(b"no game data\n"),
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let (Some("sndenv"), Some(path), Some(library)) = (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
@@ -1254,6 +1640,8 @@ fn main() {
         (Some("motions"), Some(path)) => dump_motions(path),
         (Some("details"), Some(path)) => dump_details(path),
         (Some("vfs"), Some(path)) => dump_vfs(path),
+        (Some("texconv"), Some(seed)) => dump_texture_conversion(seed),
+        (Some("textures"), Some(path)) => dump_textures(path),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);
