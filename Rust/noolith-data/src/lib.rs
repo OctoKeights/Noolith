@@ -28,6 +28,7 @@ pub mod ltx;
 pub mod mesh;
 pub mod ogf;
 pub mod parallel;
+pub mod particles;
 pub mod paths;
 pub mod saved_game;
 pub mod scheduler;

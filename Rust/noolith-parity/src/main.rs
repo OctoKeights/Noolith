@@ -85,6 +85,13 @@
 //!                                      thirty steps: updates, the world and the goal changing,
 //!                                      actions and evaluators added and removed. The plan, what
 //!                                      runs, and everything asked on the way
+//!   noolith-parity particles <particles.xr>  a particle library: every effect and group as
+//!                                      read, and each played for 36 frames of uneven length
+//!                                      (moved, stopped, some started again) over a floor to
+//!                                      collide with: a CRC over every particle of every frame
+//!   noolith-parity particle <seed>     hashes, colours and noise, then a made-up particles.xr
+//!                                      (actions of every kind over domains of every kind,
+//!                                      groups with children, faults) through the same
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
@@ -102,6 +109,7 @@ use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
 use noolith_data::ltx::Ltx;
 use noolith_data::mesh::{blend_mode_from_shader, compute_bounds, compute_tangents, shader_blend_from_shader, write_glb, write_nmesh, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex, NMESH_FLAG_VERTEX_COLOR};
+use noolith_data::particles::{particle_child_seed, particle_color, particle_fractal_sum3, particle_hash, particle_item_seed, particle_noise3, particle_noise_gradients, particle_noise_permutation, PAction, PVec, ParticleLibrary, ParticlePlayer, ParticleRandom};
 use noolith_data::paths::{lexically_relative, path_from_utf8, path_to_utf8};
 use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
@@ -117,7 +125,7 @@ use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 fn escape(text: &str, out: &mut Vec<u8>) {
     for b in to_game_bytes(text) {
@@ -3285,6 +3293,539 @@ fn dump_planner_seed(seed: &str) -> Vec<u8> {
     out.into_bytes()
 }
 
+// --- particles
+
+/// A float's bits for a comparison; every not-a-number as one (which of them an operation gives
+/// is the processor's business, not the simulation's).
+fn add_number(to: &mut Vec<u8>, v: f32) {
+    if v.is_nan() {
+        add_u32(to, 0x7FC0_0000);
+    } else {
+        add_f32(to, v);
+    }
+}
+
+fn add_pvec(to: &mut Vec<u8>, v: PVec) {
+    add_number(to, v.x);
+    add_number(to, v.y);
+    add_number(to, v.z);
+}
+
+fn actions_crc(actions: &[PAction]) -> String {
+    let mut all = Vec::new();
+    for a in actions {
+        add_u32(&mut all, a.kind);
+        add_u32(&mut all, a.flags);
+        add_u32(&mut all, a.u);
+        for f in a.f {
+            add_f32(&mut all, f);
+        }
+        for v in a.vec {
+            for f in [v.x, v.y, v.z] {
+                add_f32(&mut all, f);
+            }
+        }
+        for d in a.domain {
+            add_u32(&mut all, d.kind);
+            for v in [d.p1, d.p2, d.u, d.v] {
+                for f in [v.x, v.y, v.z] {
+                    add_f32(&mut all, f);
+                }
+            }
+            for f in [d.radius1, d.radius2, d.radius1_sqr, d.radius2_sqr] {
+                add_f32(&mut all, f);
+            }
+        }
+    }
+    crc_of(&all)
+}
+
+/// A particle library: every effect and group as read, the noise, and each of them played for
+/// 36 frames of uneven length (moved on the way, stopped, some started again) over a floor to
+/// collide with: how many particles there were and a CRC over every particle of every frame.
+fn dump_particle_library(lib: &ParticleLibrary, out: &mut Vec<u8>) {
+    out.extend_from_slice(format!("effects {} groups {}\n", lib.effect_count(), lib.group_count()).as_bytes());
+    for i in 0..lib.effect_count() {
+        let e = lib.effect_at(i);
+        out.extend_from_slice(b"effect ");
+        escape(&e.name, out);
+        out.extend_from_slice(format!(" flags {} max {} [", e.flags, e.max_particles).as_bytes());
+        escape(&e.shader, out);
+        out.extend_from_slice(b"] [");
+        escape(&e.texture, out);
+        out.extend_from_slice(
+            format!(
+                "] frames {} {} {} {} {} limit {} collide {} {} {} scale {} turn {} actions {} {} at {}\n",
+                bits(e.frame_size[0]),
+                bits(e.frame_size[1]),
+                e.frame_dim_x,
+                e.frame_count,
+                bits(e.frame_speed),
+                bits(e.time_limit),
+                bits(e.collide_one_minus_friction),
+                bits(e.collide_resilience),
+                bits(e.collide_sqr_cutoff),
+                bits3(&e.velocity_scale),
+                bits3(&e.ap_default_rotation),
+                e.actions.len(),
+                actions_crc(&e.actions),
+                lib.index_of(e).map_or("nowhere".to_string(), |at| at.to_string())
+            )
+            .as_bytes(),
+        );
+    }
+    for i in 0..lib.group_count() {
+        let g = lib.group_at(i);
+        out.extend_from_slice(b"group ");
+        escape(&g.name, out);
+        out.extend_from_slice(format!(" flags {} limit {} items {}\n", g.flags, bits(g.time_limit), g.items.len()).as_bytes());
+        for item in &g.items {
+            out.extend_from_slice(b"item");
+            for name in [&item.effect, &item.on_play_child, &item.on_birth_child, &item.on_dead_child] {
+                out.extend_from_slice(b" [");
+                escape(name, out);
+                out.push(b']');
+            }
+            out.extend_from_slice(format!(" {} {} {}\n", bits(item.time0), bits(item.time1), item.flags).as_bytes());
+        }
+    }
+
+    // Every group, then every effect, played.
+    const TURNS: [[f32; 9]; 4] = [[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], [0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0], [-1.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 1.0]];
+    const FRAMES: [u32; 8] = [33, 16, 50, 100, 7, 66, 33, 20];
+    let count = lib.group_count() + lib.effect_count();
+    for n in 0..count {
+        let is_group = n < lib.group_count();
+        let mut name = if is_group { lib.group_at(n).name.clone() } else { lib.effect_at(n - lib.group_count()).name.clone() };
+        if n % 3 == 1 {
+            // (asked for in capitals and with the other slash)
+            name = name.replace('\\', "/").to_ascii_uppercase();
+        }
+        let seed = particle_hash(n as u32 + 1);
+        let state = Cell::new(seed);
+        let next = || {
+            state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+            state.get() >> 8
+        };
+        let sane = |scale: f32| ((next() % 401) as i32 - 200) as f32 / scale;
+        // The height of a floor a metre under where the player was last put, facing up.
+        let floor_y = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let put = |player: &mut ParticlePlayer| {
+            let turn = TURNS[(next() % 4) as usize];
+            let mut m = [turn[0], turn[1], turn[2], 0.0, turn[3], turn[4], turn[5], 0.0, turn[6], turn[7], turn[8], 0.0, 0.0, 0.0, 0.0, 1.0];
+            m[12] = sane(8.0);
+            m[13] = sane(8.0);
+            m[14] = sane(8.0);
+            let x = sane(32.0);
+            let y = sane(32.0);
+            let z = sane(32.0);
+            floor_y.store((m[13] - 1.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+            player.update_parent(&m, PVec::new(x, y, z));
+        };
+        let mut player = ParticlePlayer::new();
+        if !player.create(lib, &name, seed) {
+            out.extend_from_slice(b"play ");
+            escape(&name, out);
+            out.extend_from_slice(b" none\n");
+            continue;
+        }
+        let floor = floor_y.clone();
+        player.set_ray_pick(Some(Arc::new(move |start: PVec, dir: PVec, range: f32| {
+            if !(dir.y < 0.0) {
+                return None;
+            }
+            let t = (f32::from_bits(floor.load(std::sync::atomic::Ordering::Relaxed)) - start.y) / dir.y;
+            if !(t >= 0.0) || t > range {
+                return None;
+            }
+            Some((t, PVec::new(0.0, 1.0, 0.0)))
+        })));
+        put(&mut player);
+        player.play();
+        let mut crc = 0u32;
+        let (mut peak, mut sum) = (0usize, 0usize);
+        for frame in 0..36 {
+            if frame == 12 {
+                put(&mut player);
+            }
+            if frame == 24 {
+                player.stop(true);
+            }
+            if frame == 31 {
+                match next() % 3 {
+                    0 => player.stop(false),
+                    1 => player.play(),
+                    _ => {}
+                }
+            }
+            player.on_frame(FRAMES[(next() % 8) as usize]);
+            let mut all = Vec::new();
+            add_u32(&mut all, crc);
+            add_u32(&mut all, player.is_playing() as u32);
+            let mut particles = 0usize;
+            player.for_each_effect(&mut |effect, item| {
+                add_u32(&mut all, item as u32);
+                add_u32(&mut all, effect.seed());
+                add_u32(&mut all, effect.step_count());
+                add_u32(&mut all, effect.is_playing() as u32);
+                add_u32(&mut all, effect.particles().len() as u32);
+                particles += effect.particles().len();
+                for p in effect.particles() {
+                    add_number(&mut all, p.rot);
+                    add_pvec(&mut all, p.pos);
+                    add_pvec(&mut all, p.pos_b);
+                    add_pvec(&mut all, p.vel);
+                    add_pvec(&mut all, p.size);
+                    add_u32(&mut all, p.color);
+                    add_number(&mut all, p.age);
+                    add_u32(&mut all, u32::from(p.frame) | (u32::from(p.flags) << 16));
+                    let s = effect.sprite(p);
+                    add_u32(&mut all, s.mode as u32);
+                    add_pvec(&mut all, s.pos);
+                    add_pvec(&mut all, s.dir);
+                    add_pvec(&mut all, s.t);
+                    add_pvec(&mut all, s.r);
+                    for f in [s.rx, s.ry, s.sina, s.cosa, s.uv[0], s.uv[1], s.uv[2], s.uv[3]] {
+                        add_number(&mut all, f);
+                    }
+                }
+            });
+            crc = crc32(&all);
+            peak = peak.max(particles);
+            sum += particles;
+        }
+        out.extend_from_slice(b"play ");
+        escape(&name, out);
+        out.extend_from_slice(format!("{}{} peak {peak} sum {sum} {crc:08x}\n", if is_group { " group" } else { " effect" }, if player.is_playing() { " playing" } else { " stopped" }).as_bytes());
+    }
+}
+
+fn dump_particles(path: &str) -> Vec<u8> {
+    let mut lib = ParticleLibrary::default();
+    lib.load(&std::fs::read(path).unwrap_or_default());
+    let mut out = Vec::new();
+    dump_particle_library(&lib, &mut out);
+    out
+}
+
+fn dump_particle_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    fn u16(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&(v as u16).to_le_bytes());
+    }
+    fn u32(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32(f: &mut Vec<u8>, v: f32) {
+        f.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    fn chunk(to: &mut Vec<u8>, id: u32, data: &[u8]) {
+        u32(to, id);
+        u32(to, data.len() as u32);
+        to.extend_from_slice(data);
+    }
+    // Numbers a float holds exactly: a place (within six metres or so), and a small amount.
+    let place = || ((next() % 401) as i32 - 200) as f32 / 32.0;
+    let amount = || (next() % 65) as f32 / 16.0;
+    let mut out = Vec::new();
+
+    // What needs no library: the hashes and seeds, colours, the noise.
+    for i in 0..8u32 {
+        let a = next().wrapping_mul(2654435761);
+        let b = next();
+        let mut random = ParticleRandom::new(a, b, i, b >> 3);
+        let first = random.i();
+        let below = random.i_below(7);
+        out.extend_from_slice(format!("hash {} {} {} {first} {below} {}\n", particle_hash(a), particle_child_seed(a, b, i % 3, b >> 5), particle_item_seed(a, b % 9), bits(random.f())).as_bytes());
+    }
+    const CHANNELS: [f32; 10] = [0.0, 1.0, 0.5, -0.25, 1.5, 0.999, 255.0, 1e20, -1e20, 0.0039];
+    for _ in 0..12 {
+        let a = CHANNELS[(next() % 10) as usize];
+        let r = CHANNELS[(next() % 10) as usize];
+        let g = CHANNELS[(next() % 10) as usize];
+        let b = CHANNELS[(next() % 10) as usize];
+        out.extend_from_slice(format!("colour {}\n", particle_color(a, r, g, b)).as_bytes());
+    }
+    {
+        let mut tables = Vec::new();
+        for i in 0..514 {
+            add_u32(&mut tables, particle_noise_permutation()[i] as u32);
+            for value in particle_noise_gradients()[i] {
+                add_f32(&mut tables, value);
+            }
+        }
+        out.extend_from_slice(format!("noise tables {}\n", crc_of(&tables)).as_bytes());
+    }
+    for _ in 0..40 {
+        let x = place() * 5.0;
+        let y = place();
+        let z = place() * 0.125;
+        let v = PVec::new(x, y, z);
+        let frequency = amount() + 0.0625;
+        let octaves = (next() % 4) as i32;
+        out.extend_from_slice(format!("noise {} {}\n", bits(particle_noise3(v)), bits(particle_fractal_sum3(v, frequency, octaves))).as_bytes());
+    }
+
+    // A made-up particles.xr.
+    let vec = |f: &mut Vec<u8>| {
+        for _ in 0..3 {
+            f32(f, place());
+        }
+    };
+    let domain = |f: &mut Vec<u8>| {
+        let kind = next() % 12; // (11: a kind there is not)
+        u32(f, kind);
+        for _ in 0..12 {
+            f32(f, place());
+        }
+        let radius1 = (next() % 64) as f32 / 8.0;
+        let radius2 = (next() % 32) as f32 / 8.0;
+        f32(f, radius1);
+        f32(f, radius2);
+        f32(f, radius1 * radius1);
+        f32(f, radius2 * radius2);
+    };
+    let amounts = |f: &mut Vec<u8>, count: usize| {
+        for _ in 0..count {
+            f32(f, amount());
+        }
+    };
+    // magnitude, epsilon, max_radius (often the "no limit" of the Particle System API)
+    let reach = |f: &mut Vec<u8>| {
+        f32(f, place());
+        f32(f, amount() * 0.125);
+        let endless = next() % 3 == 0;
+        f32(f, if endless { 1.0e16 } else { amount() * 2.0 });
+    };
+    let action = |f: &mut Vec<u8>, kind: u32, soc: bool| {
+        const FLAG_BITS: [u32; 8] = [0, 0, 2, 2, 1 << 29, 1 << 31, 2 | (1 << 31), 1 << 30];
+        u32(f, kind);
+        u32(f, FLAG_BITS[(next() % 8) as usize]);
+        u32(f, kind);
+        match kind {
+            0 | 1 => {
+                domain(f);
+                amounts(f, 3);
+            }
+            3 => u32(f, next() % 2),
+            4 => {
+                for _ in 0..3 {
+                    f32(f, (next() % 33) as f32 / 32.0);
+                }
+                f32(f, 0.0);
+                f32(f, amount() * 100.0);
+            }
+            5 => {
+                vec(f);
+                amounts(f, 5);
+            }
+            6 | 7 | 11 => reach(f),
+            8 => vec(f),
+            9 => {
+                vec(f);
+                domain(f);
+                reach(f);
+            }
+            10 => {
+                f32(f, 0.25 + amount() * 0.5);
+                u32(f, (next() % 8 == 0) as u32);
+            }
+            12 => {}
+            13 | 29 => {
+                vec(f);
+                vec(f);
+                reach(f);
+            }
+            14 | 31 => {
+                vec(f);
+                reach(f);
+            }
+            15..=17 => domain(f),
+            18 => f32(f, amount() - 1.0),
+            19 | 20 => {
+                u32(f, next() % 2);
+                domain(f);
+            }
+            21 => {
+                for _ in 0..5 {
+                    domain(f);
+                }
+                f32(f, amount() * 0.25); // alpha
+                f32(f, amount() * 60.0); // particles a second
+                f32(f, 0.0); // age
+                f32(f, if next() % 2 == 0 { 0.0 } else { 0.25 }); // and how far off it
+                vec(f);
+                f32(f, amount() * 0.25);
+            }
+            22 => amounts(f, 2),
+            23 => {
+                vec(f);
+                amounts(f, 2);
+                if !soc {
+                    f32(f, amount() * 0.0625);
+                    f32(f, 1.0);
+                }
+            }
+            24 => {
+                vec(f);
+                vec(f);
+            }
+            25..=28 => {
+                vec(f);
+                amounts(f, 1);
+            }
+            30 => {
+                f32(f, amount() + 0.0625);
+                u32(f, 1 + next() % 3);
+                f32(f, amount());
+                f32(f, amount() * 0.0625 + 0.015625);
+                vec(f);
+            }
+            _ => amounts(f, 2), // (2, and kinds there are not: the list does not read)
+        }
+    };
+    let effect_count = 4 + next() % 10;
+    let mut names: Vec<String> = Vec::new();
+    let mut effects = Vec::new();
+    for e in 0..effect_count {
+        const FOLDERS: [&str; 4] = ["fx\\", "Zones/", "", "a\\b\\"];
+        let name = format!("{}Effect_{e}", FOLDERS[(next() % 4) as usize]);
+        names.push(name.clone());
+        let soc = next() % 4 == 0;
+        let fault = next() % 24;
+        let mut list = Vec::new();
+        let others = next() % 6;
+        u32(&mut list, if fault == 1 { 300 } else { 3 + others });
+        action(&mut list, 21, soc);
+        for _ in 0..others {
+            let kind = next() % 32;
+            action(&mut list, if kind == 2 || kind == 21 { if fault == 2 { 2 } else { 12 } } else { kind }, soc);
+        }
+        action(&mut list, 12, soc);
+        action(&mut list, 10, soc);
+        if fault == 3 {
+            let cut = 1 + (next() % 20) as usize;
+            list.truncate(list.len() - cut);
+        }
+        if fault == 4 {
+            list.push(0);
+        }
+        const FLAG_SETS: [u32; 12] = [
+            1,
+            1 | (1 << 10),
+            1 | (1 << 10) | (1 << 11),
+            1 | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13),
+            1 | (1 << 14),
+            1 | (1 << 15),
+            1 | (1 << 15) | (1 << 20),
+            1 | (1 << 15) | (1 << 21),
+            1 | (1 << 16),
+            1 | (1 << 16) | (1 << 17),
+            1 | (1 << 18),
+            (1 << 12) | (1 << 16) | (1 << 18) | (1 << 14),
+        ];
+        let flags = FLAG_SETS[(next() % 12) as usize];
+        let mut body = Vec::new();
+        let mut part = Vec::new();
+        u16(&mut part, if fault == 5 { 2 } else { 1 });
+        chunk(&mut body, 1, &part);
+        if fault != 6 {
+            chunk(&mut body, 2, format!("{name}\0").as_bytes());
+        }
+        part.clear();
+        u32(&mut part, 1 + next() % 60);
+        chunk(&mut body, 3, &part);
+        chunk(&mut body, 4, &list);
+        part.clear();
+        u32(&mut part, flags);
+        chunk(&mut body, 5, &part);
+        if next() % 4 != 0 {
+            part.clear();
+            f32(&mut part, 0.25);
+            f32(&mut part, 0.5);
+            f32(&mut part, 0.0);
+            f32(&mut part, 0.0);
+            let across = if next() % 9 == 0 { 0 } else { 1 + next() % 4 };
+            u32(&mut part, across);
+            u32(&mut part, 1 + next() % 8);
+            f32(&mut part, amount() * 8.0);
+            chunk(&mut body, 6, &part);
+        }
+        chunk(&mut body, 7, format!("particles\\add\0pfx\\pfx_{e}\0").as_bytes());
+        part.clear();
+        f32(&mut part, 0.125 + amount() * 0.25);
+        chunk(&mut body, 8, &part);
+        part.clear();
+        f32(&mut part, amount() * 0.25);
+        f32(&mut part, amount() * 0.25);
+        f32(&mut part, amount());
+        chunk(&mut body, 0x21, &part);
+        part.clear();
+        vec(&mut part);
+        chunk(&mut body, 0x22, &part);
+        part.clear();
+        vec(&mut part);
+        chunk(&mut body, 0x25, if fault == 7 { &part[..5] } else { &part });
+        chunk(&mut effects, e, &body);
+    }
+    let group_count = 2 + next() % 5;
+    let mut groups = Vec::new();
+    for g in 0..group_count {
+        let fault = next() % 16;
+        let mut body = Vec::new();
+        let mut part = Vec::new();
+        u16(&mut part, if fault == 1 { 2 } else { 3 });
+        chunk(&mut body, 1, &part);
+        chunk(&mut body, 2, format!("Groups\\Group_{g}\0").as_bytes());
+        part.clear();
+        u32(&mut part, next() % 4);
+        chunk(&mut body, 3, if fault == 2 { &part[..2] } else { &part });
+        let items = next() % 5;
+        part.clear();
+        u32(&mut part, if fault == 3 { items + 2 } else { items });
+        for _ in 0..items {
+            // The item's effect and its three kinds of children: effects there are, mostly.
+            for _ in 0..4 {
+                let pick = next() % (effect_count + 3);
+                if pick < effect_count {
+                    part.extend_from_slice(names[pick as usize].as_bytes());
+                } else if pick == effect_count {
+                    part.extend_from_slice(b"no\\such_effect");
+                }
+                part.push(0);
+            }
+            f32(&mut part, amount() * 0.125);
+            f32(&mut part, 0.25 + amount() * 0.5);
+            const ITEM_FLAGS: [u32; 9] = [4, 4 | 1, 4 | 2, 4 | 2 | 16, 4 | 32, 4 | 64, 4 | 2 | 32 | 64, 0, 4 | 1 | 2 | 16 | 32 | 64];
+            u32(&mut part, ITEM_FLAGS[(next() % 9) as usize]);
+        }
+        chunk(&mut body, 4, &part);
+        if next() % 2 == 0 {
+            part.clear();
+            let limit = if next() % 3 == 0 { 0.0 } else { amount() * 0.5 };
+            f32(&mut part, limit);
+            chunk(&mut body, 5, &part);
+        }
+        chunk(&mut groups, g, &body);
+    }
+    let mut file = Vec::new();
+    chunk(&mut file, 1, b"x");
+    chunk(&mut file, 3, &effects);
+    chunk(&mut file, 4, &groups);
+    if next() % 30 == 0 {
+        let keep = next() % (file.len() as u32 + 1);
+        file.truncate(keep as usize);
+    }
+    let mut lib = ParticleLibrary::default();
+    lib.load(&file);
+    dump_particle_library(&lib, &mut out);
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let (Some("sndenv"), Some(path), Some(library)) = (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
@@ -3330,6 +3871,8 @@ fn main() {
         (Some("weathers"), Some(path)) => dump_weather_of(path),
         (Some("weather"), Some(seed)) => dump_weather_seed(seed),
         (Some("planner"), Some(seed)) => dump_planner_seed(seed),
+        (Some("particles"), Some(path)) => dump_particles(path),
+        (Some("particle"), Some(seed)) => dump_particle_seed(seed),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);

@@ -85,6 +85,13 @@
 //                                         thirty steps: updates, the world and the goal changing,
 //                                         actions and evaluators added and removed. The plan,
 //                                         what runs, and everything asked on the way
+//   NoolithParityDump particles <particles.xr>  a particle library: every effect and group as
+//                                         read, and each played for 36 frames of uneven length
+//                                         (moved, stopped, some started again) over a floor to
+//                                         collide with: a CRC over every particle of every frame
+//   NoolithParityDump particle <seed>     hashes, colours and noise, then a made-up particles.xr
+//                                         (actions of every kind over domains of every kind,
+//                                         groups with children, faults) through the same
 
 #include "NoolithData/ActionPlanner.h"
 #include "NoolithData/AiGraph.h"
@@ -103,6 +110,7 @@
 #include "NoolithData/LightAnimations.h"
 #include "NoolithData/Mesh.h"
 #include "NoolithData/Ogf.h"
+#include "NoolithData/Particles.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Scheduler.h"
@@ -3543,6 +3551,504 @@ std::string DumpPlannerSeed(const std::string& seedText)
     }
     return out;
 }
+
+// --- particles
+
+// A float's bits for a comparison; every not-a-number as one (which of them an operation gives
+// is the processor's business, not the simulation's).
+void AddNumber(noolith::Bytes& to, float v)
+{
+    if (v != v)
+        AddU32(to, 0x7FC00000u);
+    else
+        AddF32(to, v);
+}
+
+void AddPVec(noolith::Bytes& to, const noolith::PVec& v)
+{
+    AddNumber(to, v.x);
+    AddNumber(to, v.y);
+    AddNumber(to, v.z);
+}
+
+std::string ActionsCrc(const std::vector<noolith::PAction>& actions)
+{
+    noolith::Bytes all;
+    for (const noolith::PAction& a : actions)
+    {
+        AddU32(all, a.type);
+        AddU32(all, a.flags);
+        AddU32(all, a.u);
+        for (const float f : a.f)
+            AddF32(all, f);
+        for (const noolith::PVec& v : a.vec)
+            for (const float f : {v.x, v.y, v.z})
+                AddF32(all, f);
+        for (const noolith::PDomain& d : a.domain)
+        {
+            AddU32(all, d.type);
+            for (const noolith::PVec* v : {&d.p1, &d.p2, &d.u, &d.v})
+                for (const float f : {v->x, v->y, v->z})
+                    AddF32(all, f);
+            for (const float f : {d.radius1, d.radius2, d.radius1Sqr, d.radius2Sqr})
+                AddF32(all, f);
+        }
+    }
+    return CrcOf(all);
+}
+
+// A particle library: every effect and group as read, the noise, and each of them played for
+// 36 frames of uneven length (moved on the way, stopped, some started again) over a floor to
+// collide with: how many particles there were and a CRC over every particle of every frame.
+void DumpParticleLibrary(const noolith::ParticleLibrary& lib, std::string& out)
+{
+    using namespace noolith;
+    out += "effects " + std::to_string(lib.EffectCount()) + " groups " + std::to_string(lib.GroupCount()) + "\n";
+    for (std::size_t i = 0; i < lib.EffectCount(); ++i)
+    {
+        const ParticleEffectDef& e = lib.EffectAt(i);
+        out += "effect ";
+        Escape(e.name, out);
+        out += " flags " + std::to_string(e.flags) + " max " + std::to_string(e.maxParticles) + " [";
+        Escape(e.shader, out);
+        out += "] [";
+        Escape(e.texture, out);
+        out += "] frames " + Bits(e.frameSize[0]) + " " + Bits(e.frameSize[1]) + " " + std::to_string(e.frameDimX) + " " + std::to_string(e.frameCount)
+            + " " + Bits(e.frameSpeed) + " limit " + Bits(e.timeLimit) + " collide " + Bits(e.collideOneMinusFriction) + " " + Bits(e.collideResilience)
+            + " " + Bits(e.collideSqrCutoff) + " scale " + Bits3(e.velocityScale) + " turn " + Bits3(e.apDefaultRotation) + " actions "
+            + std::to_string(e.actions.size()) + " " + ActionsCrc(e.actions) + " at " + std::to_string(lib.IndexOf(e)) + "\n";
+    }
+    for (std::size_t i = 0; i < lib.GroupCount(); ++i)
+    {
+        const ParticleGroupDef& g = lib.GroupAt(i);
+        out += "group ";
+        Escape(g.name, out);
+        out += " flags " + std::to_string(g.flags) + " limit " + Bits(g.timeLimit) + " items " + std::to_string(g.items.size()) + "\n";
+        for (const ParticleGroupDef::Item& item : g.items)
+        {
+            out += "item";
+            for (const std::string* name : {&item.effect, &item.onPlayChild, &item.onBirthChild, &item.onDeadChild})
+            {
+                out += " [";
+                Escape(*name, out);
+                out += "]";
+            }
+            out += " " + Bits(item.time0) + " " + Bits(item.time1) + " " + std::to_string(item.flags) + "\n";
+        }
+    }
+
+    // Every group, then every effect, played.
+    static const float turns[4][9] = {{1, 0, 0, 0, 1, 0, 0, 0, 1}, {0, 0, -1, 0, 1, 0, 1, 0, 0}, {1, 0, 0, 0, 0, 1, 0, -1, 0}, {-1, 0, 0, 0, -1, 0, 0, 0, 1}};
+    static const std::uint32_t frames[8] = {33, 16, 50, 100, 7, 66, 33, 20};
+    const std::size_t count = lib.GroupCount() + lib.EffectCount();
+    for (std::size_t n = 0; n < count; ++n)
+    {
+        const bool isGroup = n < lib.GroupCount();
+        std::string name = isGroup ? lib.GroupAt(n).name : lib.EffectAt(n - lib.GroupCount()).name;
+        if (n % 3 == 1)   // (asked for in capitals and with the other slash)
+            for (char& c : name)
+                c = c == '\\' ? '/' : c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+        const std::uint32_t seed = ParticleHash(static_cast<std::uint32_t>(n) + 1u);
+        std::uint32_t state = seed;
+        auto next = [&state] {
+            state = state * 1664525u + 1013904223u;
+            return state >> 8;
+        };
+        auto sane = [&next](float scale) {
+            const int v = static_cast<int>(next() % 401) - 200;
+            return static_cast<float>(v) / scale;
+        };
+        float floorY = 0.0f;
+        auto place = [&](ParticlePlayer& player) {
+            const float* turn = turns[next() % 4];
+            float m[16] = {turn[0], turn[1], turn[2], 0, turn[3], turn[4], turn[5], 0, turn[6], turn[7], turn[8], 0, 0, 0, 0, 1};
+            m[12] = sane(8.0f);
+            m[13] = sane(8.0f);
+            m[14] = sane(8.0f);
+            PVec velocity;
+            velocity.x = sane(32.0f);
+            velocity.y = sane(32.0f);
+            velocity.z = sane(32.0f);
+            floorY = m[13] - 1.0f;
+            player.UpdateParent(m, velocity);
+        };
+        ParticlePlayer player;
+        if (!player.Create(lib, name, seed))
+        {
+            out += "play ";
+            Escape(name, out);
+            out += " none\n";
+            continue;
+        }
+        // A floor a metre under where the player was last put, facing up.
+        player.SetRayPick([&floorY](const PVec& start, const PVec& dir, float range, float& hitRange, PVec& normal) {
+            if (!(dir.y < 0.0f))
+                return false;
+            const float t = (floorY - start.y) / dir.y;
+            if (!(t >= 0.0f) || t > range)
+                return false;
+            hitRange = t;
+            normal = PVec{0.0f, 1.0f, 0.0f};
+            return true;
+        });
+        place(player);
+        player.Play();
+        std::uint32_t crc = 0;
+        std::size_t peak = 0, sum = 0;
+        for (int frame = 0; frame < 36; ++frame)
+        {
+            if (frame == 12)
+                place(player);
+            if (frame == 24)
+                player.Stop(true);
+            if (frame == 31)
+            {
+                const std::uint32_t then = next() % 3;
+                if (then == 0)
+                    player.Stop(false);
+                else if (then == 1)
+                    player.Play();
+            }
+            player.OnFrame(frames[next() % 8]);
+            Bytes all;
+            AddU32(all, crc);
+            AddU32(all, player.IsPlaying() ? 1u : 0u);
+            std::size_t particles = 0;
+            player.ForEachEffect([&](const ParticleEffect& effect, std::size_t item) {
+                AddU32(all, static_cast<std::uint32_t>(item));
+                AddU32(all, effect.Seed());
+                AddU32(all, effect.StepCount());
+                AddU32(all, effect.IsPlaying() ? 1u : 0u);
+                AddU32(all, static_cast<std::uint32_t>(effect.Particles().size()));
+                particles += effect.Particles().size();
+                for (const Particle& p : effect.Particles())
+                {
+                    AddNumber(all, p.rot);
+                    AddPVec(all, p.pos);
+                    AddPVec(all, p.posB);
+                    AddPVec(all, p.vel);
+                    AddPVec(all, p.size);
+                    AddU32(all, p.color);
+                    AddNumber(all, p.age);
+                    AddU32(all, p.frame | (static_cast<std::uint32_t>(p.flags) << 16));
+                    const ParticleSprite s = effect.Sprite(p);
+                    AddU32(all, static_cast<std::uint32_t>(s.mode));
+                    AddPVec(all, s.pos);
+                    AddPVec(all, s.dir);
+                    AddPVec(all, s.T);
+                    AddPVec(all, s.R);
+                    for (const float f : {s.rx, s.ry, s.sina, s.cosa, s.uv[0], s.uv[1], s.uv[2], s.uv[3]})
+                        AddNumber(all, f);
+                }
+            });
+            crc = Crc32(all.data(), all.size());
+            peak = std::max(peak, particles);
+            sum += particles;
+        }
+        char text[16];
+        std::snprintf(text, sizeof(text), "%08x", crc);
+        out += "play ";
+        Escape(name, out);
+        out += std::string(isGroup ? " group" : " effect") + (player.IsPlaying() ? " playing" : " stopped") + " peak " + std::to_string(peak) + " sum "
+            + std::to_string(sum) + " " + text + "\n";
+    }
+}
+
+std::string DumpParticles(const std::string& path)
+{
+    noolith::ParticleLibrary lib;
+    lib.Load(ReadBytes(path));
+    std::string out;
+    DumpParticleLibrary(lib, out);
+    return out;
+}
+
+std::string DumpParticleSeed(const std::string& seedText)
+{
+    using namespace noolith;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    auto u16 = [](std::string& f, std::uint32_t v) {
+        f.push_back(static_cast<char>(static_cast<std::uint8_t>(v)));
+        f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> 8)));
+    };
+    auto u32 = [](std::string& f, std::uint32_t v) {
+        for (int k = 0; k < 4; ++k)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> (8 * k))));
+    };
+    auto f32 = [&u32](std::string& f, float v) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &v, 4);
+        u32(f, bits);
+    };
+    auto chunk = [&u32](std::string& to, std::uint32_t id, const std::string& data) {
+        u32(to, id);
+        u32(to, static_cast<std::uint32_t>(data.size()));
+        to += data;
+    };
+    // Numbers a float holds exactly: a place (within six metres or so), and a small amount.
+    auto place = [&next] {
+        const int v = static_cast<int>(next() % 401) - 200;
+        return static_cast<float>(v) / 32.0f;
+    };
+    auto amount = [&next] { return static_cast<float>(next() % 65) / 16.0f; };
+    std::string out;
+
+    // What needs no library: the hashes and seeds, colours, the noise.
+    for (int i = 0; i < 8; ++i)
+    {
+        const std::uint32_t a = next() * 2654435761u;
+        const std::uint32_t b = next();
+        ParticleRandom random(a, b, static_cast<std::uint32_t>(i), b >> 3);
+        const int first = random.I();
+        const int below = random.I(7);
+        out += "hash " + std::to_string(ParticleHash(a)) + " " + std::to_string(ParticleChildSeed(a, b, static_cast<std::uint32_t>(i) % 3, b >> 5)) + " "
+            + std::to_string(ParticleItemSeed(a, b % 9)) + " " + std::to_string(first) + " " + std::to_string(below) + " " + Bits(random.F()) + "\n";
+    }
+    static const float channels[] = {0.0f, 1.0f, 0.5f, -0.25f, 1.5f, 0.999f, 255.0f, 1e20f, -1e20f, 0.0039f};
+    for (int i = 0; i < 12; ++i)
+    {
+        const float a = channels[next() % 10];
+        const float r = channels[next() % 10];
+        const float g = channels[next() % 10];
+        const float b = channels[next() % 10];
+        out += "colour " + std::to_string(ParticleColor(a, r, g, b)) + "\n";
+    }
+    {
+        Bytes tables;
+        for (int i = 0; i < 514; ++i)
+        {
+            AddU32(tables, static_cast<std::uint32_t>(ParticleNoisePermutation()[i]));
+            for (int k = 0; k < 3; ++k)
+                AddF32(tables, ParticleNoiseGradients()[i * 3 + k]);
+        }
+        out += "noise tables " + CrcOf(tables) + "\n";
+    }
+    for (int i = 0; i < 40; ++i)
+    {
+        PVec v;
+        v.x = place() * 5.0f;
+        v.y = place();
+        v.z = place() * 0.125f;
+        const float frequency = amount() + 0.0625f;
+        const int octaves = static_cast<int>(next() % 4);
+        out += "noise " + Bits(ParticleNoise3(v)) + " " + Bits(ParticleFractalSum3(v, frequency, octaves)) + "\n";
+    }
+
+    // A made-up particles.xr.
+    auto vec = [&](std::string& f) {
+        for (int k = 0; k < 3; ++k)
+            f32(f, place());
+    };
+    auto domain = [&](std::string& f) {
+        const std::uint32_t type = next() % 12;   // (11: a kind there is not)
+        u32(f, type);
+        for (int k = 0; k < 12; ++k)
+            f32(f, place());
+        const float radius1 = static_cast<float>(next() % 64) / 8.0f;
+        const float radius2 = static_cast<float>(next() % 32) / 8.0f;
+        f32(f, radius1);
+        f32(f, radius2);
+        f32(f, radius1 * radius1);
+        f32(f, radius2 * radius2);
+    };
+    auto amounts = [&](std::string& f, int count) {
+        for (int k = 0; k < count; ++k)
+            f32(f, amount());
+    };
+    // magnitude, epsilon, max_radius (often the "no limit" of the Particle System API)
+    auto reach = [&](std::string& f) {
+        f32(f, place());
+        f32(f, amount() * 0.125f);
+        const bool endless = next() % 3 == 0;
+        f32(f, endless ? 1.0e16f : amount() * 2.0f);
+    };
+    auto action = [&](std::string& f, std::uint32_t type, bool soc) {
+        static const std::uint32_t flagBits[] = {0, 0, 2, 2, 1u << 29, 1u << 31, 2u | (1u << 31), 1u << 30};
+        u32(f, type);
+        u32(f, flagBits[next() % 8]);
+        u32(f, type);
+        switch (type)
+        {
+        case 0: case 1: domain(f); amounts(f, 3); break;
+        case 3: u32(f, next() % 2); break;
+        case 4:
+            for (int k = 0; k < 3; ++k)
+                f32(f, static_cast<float>(next() % 33) / 32.0f);
+            f32(f, 0.0f);
+            f32(f, amount() * 100.0f);
+            break;
+        case 5: vec(f); amounts(f, 5); break;
+        case 6: case 7: case 11: reach(f); break;
+        case 8: vec(f); break;
+        case 9: vec(f); domain(f); reach(f); break;
+        case 10:
+            f32(f, 0.25f + amount() * 0.5f);
+            u32(f, next() % 8 == 0 ? 1u : 0u);
+            break;
+        case 12: break;
+        case 13: case 29: vec(f); vec(f); reach(f); break;
+        case 14: case 31: vec(f); reach(f); break;
+        case 15: case 16: case 17: domain(f); break;
+        case 18: f32(f, amount() - 1.0f); break;
+        case 19: case 20: u32(f, next() % 2); domain(f); break;
+        case 21:
+            for (int k = 0; k < 5; ++k)
+                domain(f);
+            f32(f, amount() * 0.25f);            // alpha
+            f32(f, amount() * 60.0f);            // particles a second
+            f32(f, 0.0f);                        // age
+            f32(f, next() % 2 == 0 ? 0.0f : 0.25f);   // and how far off it
+            vec(f);
+            f32(f, amount() * 0.25f);
+            break;
+        case 22: amounts(f, 2); break;
+        case 23:
+            vec(f);
+            amounts(f, 2);
+            if (!soc)
+            {
+                f32(f, amount() * 0.0625f);
+                f32(f, 1.0f);
+            }
+            break;
+        case 24: vec(f); vec(f); break;
+        case 25: case 26: case 27: case 28: vec(f); amounts(f, 1); break;
+        case 30:
+            f32(f, amount() + 0.0625f);
+            u32(f, 1 + next() % 3);
+            f32(f, amount());
+            f32(f, amount() * 0.0625f + 0.015625f);
+            vec(f);
+            break;
+        default: amounts(f, 2); break;   // (2, and kinds there are not: the list does not read)
+        }
+    };
+    const std::uint32_t effectCount = 4 + next() % 10;
+    std::vector<std::string> names;
+    std::string effects;
+    for (std::uint32_t e = 0; e < effectCount; ++e)
+    {
+        static const char* const folders[] = {"fx\\", "Zones/", "", "a\\b\\"};
+        const std::string name = std::string(folders[next() % 4]) + "Effect_" + std::to_string(e);
+        names.push_back(name);
+        const bool soc = next() % 4 == 0;
+        const std::uint32_t fault = next() % 24;
+        std::string list;
+        const std::uint32_t others = next() % 6;
+        u32(list, fault == 1 ? 300u : 3 + others);
+        action(list, 21, soc);
+        for (std::uint32_t k = 0; k < others; ++k)
+        {
+            const std::uint32_t type = next() % 32;
+            action(list, type == 2 || type == 21 ? (fault == 2 ? 2u : 12u) : type, soc);
+        }
+        action(list, 12, soc);
+        action(list, 10, soc);
+        if (fault == 3)
+            list.resize(list.size() - 1 - next() % 20);
+        if (fault == 4)
+            list.push_back('\0');
+        static const std::uint32_t flagSets[] = {1, 1 | (1u << 10), 1 | (1u << 10) | (1u << 11), 1 | (1u << 10) | (1u << 11) | (1u << 12) | (1u << 13),
+            1 | (1u << 14), 1 | (1u << 15), 1 | (1u << 15) | (1u << 20), 1 | (1u << 15) | (1u << 21), 1 | (1u << 16), 1 | (1u << 16) | (1u << 17),
+            1 | (1u << 18), (1u << 12) | (1u << 16) | (1u << 18) | (1u << 14)};
+        const std::uint32_t flags = flagSets[next() % 12];
+        std::string body, part;
+        u16(part, fault == 5 ? 2u : 1u);
+        chunk(body, 1, part);
+        if (fault != 6)
+            chunk(body, 2, name + std::string(1, '\0'));
+        part.clear();
+        u32(part, 1 + next() % 60);
+        chunk(body, 3, part);
+        chunk(body, 4, list);
+        part.clear();
+        u32(part, flags);
+        chunk(body, 5, part);
+        if (next() % 4 != 0)
+        {
+            part.clear();
+            f32(part, 0.25f);
+            f32(part, 0.5f);
+            f32(part, 0.0f);
+            f32(part, 0.0f);
+            u32(part, next() % 9 == 0 ? 0u : 1 + next() % 4);
+            u32(part, 1 + next() % 8);
+            f32(part, amount() * 8.0f);
+            chunk(body, 6, part);
+        }
+        chunk(body, 7, std::string("particles\\add") + std::string(1, '\0') + "pfx\\pfx_" + std::to_string(e) + std::string(1, '\0'));
+        part.clear();
+        f32(part, 0.125f + amount() * 0.25f);
+        chunk(body, 8, part);
+        part.clear();
+        f32(part, amount() * 0.25f);
+        f32(part, amount() * 0.25f);
+        f32(part, amount());
+        chunk(body, 0x21, part);
+        part.clear();
+        vec(part);
+        chunk(body, 0x22, part);
+        part.clear();
+        vec(part);
+        chunk(body, 0x25, fault == 7 ? part.substr(0, 5) : part);
+        chunk(effects, e, body);
+    }
+    const std::uint32_t groupCount = 2 + next() % 5;
+    std::string groups;
+    for (std::uint32_t g = 0; g < groupCount; ++g)
+    {
+        const std::uint32_t fault = next() % 16;
+        std::string body, part;
+        u16(part, fault == 1 ? 2u : 3u);
+        chunk(body, 1, part);
+        chunk(body, 2, "Groups\\Group_" + std::to_string(g) + std::string(1, '\0'));
+        part.clear();
+        u32(part, next() % 4);
+        chunk(body, 3, fault == 2 ? part.substr(0, 2) : part);
+        const std::uint32_t items = next() % 5;
+        part.clear();
+        u32(part, fault == 3 ? items + 2 : items);
+        for (std::uint32_t i = 0; i < items; ++i)
+        {
+            // The item's effect and its three kinds of children: effects there are, mostly.
+            for (int k = 0; k < 4; ++k)
+            {
+                const std::uint32_t pick = next() % (effectCount + 3);
+                if (pick < effectCount)
+                    part += names[pick];
+                else if (pick == effectCount)
+                    part += "no\\such_effect";
+                part.push_back('\0');
+            }
+            f32(part, amount() * 0.125f);
+            f32(part, 0.25f + amount() * 0.5f);
+            static const std::uint32_t itemFlags[] = {4, 4 | 1, 4 | 2, 4 | 2 | 16, 4 | 32, 4 | 64, 4 | 2 | 32 | 64, 0, 4 | 1 | 2 | 16 | 32 | 64};
+            u32(part, itemFlags[next() % 9]);
+        }
+        chunk(body, 4, part);
+        if (next() % 2 == 0)
+        {
+            part.clear();
+            f32(part, next() % 3 == 0 ? 0.0f : amount() * 0.5f);
+            chunk(body, 5, part);
+        }
+        chunk(groups, g, body);
+    }
+    std::string file;
+    chunk(file, 1, "x");
+    chunk(file, 3, effects);
+    chunk(file, 4, groups);
+    if (next() % 30 == 0)
+        file.resize(next() % (file.size() + 1));
+    ParticleLibrary lib;
+    lib.Load(Bytes(file.begin(), file.end()));
+    DumpParticleLibrary(lib, out);
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -3627,6 +4133,10 @@ int main(int argc, char** argv)
         out = DumpWeatherSeed(argv[2]);
     else if (what == "planner" && argc > 2)
         out = DumpPlannerSeed(argv[2]);
+    else if (what == "particles" && argc > 2)
+        out = DumpParticles(argv[2]);
+    else if (what == "particle" && argc > 2)
+        out = DumpParticleSeed(argv[2]);
     else
     {
         std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");
