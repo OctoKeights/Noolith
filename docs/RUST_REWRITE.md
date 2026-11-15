@@ -100,9 +100,9 @@ Dependency order, with the riskiest piece pulled forward.
   whole (the API for a file in memory, which Noolith uses, and the one for a file that arrives
   in pieces, which it doesn't), as a crate with nothing under it and no `unsafe`,
   `rustb-vorbis`. It was written here and moved to a repository of its own
-  (https://github.com/OctoKeights/rustb-vorbis, public), which `noolith-data` depends on at
+  (https://github.com/OctoKeights/rustb-vorbis, public, and on crates.io), which `noolith-data` depends on at
   one commit; this repository no longer holds a copy. It keeps stb_vorbis's float operations
-  in order, so the samples are the same to the bit, and it is checked against the C itself,
+  in order, so the samples are the same to the bit, and it is checked against the C library itself,
   not only through `parity.sh`: its `compare/compare.sh` runs every function of both over a
   folder of sounds (see its README for what has been compared). After moving `rev` on to a
   newer commit of it, run `parity.sh`'s `sounds`. Two things found on the way:
