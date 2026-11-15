@@ -44,6 +44,11 @@
 #             damaged, 50 times (needs no files)
 #   aigraphs  each game folder as a converted game's: the graphs as the game asks for them (each
 #             level's graph, cross table and id, the game vertex at made-up positions)
+#   weather   times, directions and the sun at made-up moments, and a made-up config folder
+#             (Call of Pripyat's style or the older games') as below, 50 times (needs no files)
+#   weathers  each game folder's weathers (in its configs or config folder): every weather's
+#             hours, the blend through a day and a half of each, the dynamic weather's chances,
+#             the ambient sets, the game clock
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   textures  an install's textures converted: the report, every file written and the index
@@ -141,6 +146,7 @@ seeded enhancer 50
 seeded texconv 50
 seeded level 50
 seeded aigraph 50
+seeded weather 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {
@@ -157,6 +163,7 @@ folder() {
 }
 
 folder aigraphs
+folder weathers
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {

@@ -74,6 +74,12 @@
 //!   noolith-parity aigraph <seed>      made-up level graphs of every version, cross tables and
 //!                                      a game graph, whole and damaged, through all of the
 //!                                      above
+//!   noolith-parity weathers <folder>   a game folder's weathers: every weather's hours, the
+//!                                      blend through a day and a half of each, the dynamic
+//!                                      weather's chances, the ambient sets, the game clock
+//!   noolith-parity weather <seed>      times, directions and the sun at made-up moments, and a
+//!                                      made-up config folder (Call of Pripyat's style or the
+//!                                      older games') through the above
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
@@ -98,6 +104,7 @@ use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, Sound
 use noolith_data::texture::{guess_texture_role, is_srgb_role, mip_data_size, read_dds, read_thm, write_ntex, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, NTEX_VERSION};
 use noolith_data::texture_enhance::{decode_ntex, enhance_texture, GpuTextureJob, GpuTextureResult, TextureEnhanceOptions};
 use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
+use noolith_data::weather::{direction_from_hp, dynamic_sun_direction, parse_game_time, pick_dynamic_weather, weather_hour_changed, weather_time_weight, WeatherConfigs, WeatherCycle, WeatherKey, WeatherMix, WeatherVec3};
 use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
@@ -2633,6 +2640,410 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// --- the weather
+
+fn v3(v: &WeatherVec3) -> String {
+    format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
+}
+
+fn dump_weather_key(k: &WeatherKey, out: &mut Vec<u8>) {
+    out.extend_from_slice(
+        format!(
+            "hour {} sun {} hemi {} ambient {} sky {} fog {} {} {} far {} rain {} turn {} {} clouds {} {} {} {} azimuth {}{}{} [",
+            bits(k.time),
+            v3(&k.sun_color),
+            v3(&k.hemi_color),
+            v3(&k.ambient_color),
+            v3(&k.sky_color),
+            v3(&k.fog_color),
+            bits(k.fog_density),
+            bits(k.fog_distance),
+            bits(k.far_plane),
+            bits(k.rain_density),
+            bits(k.sky_rotation),
+            bits(k.clouds_rotation),
+            bits(k.clouds_color.x),
+            bits(k.clouds_color.y),
+            bits(k.clouds_color.z),
+            bits(k.clouds_color.w),
+            bits(k.sun_azimuth),
+            if k.own_sun_dir { " own " } else { " dynamic " },
+            v3(&k.sun_dir)
+        )
+        .as_bytes(),
+    );
+    escape(&k.sky_texture, out);
+    out.extend_from_slice(b"] [");
+    escape(&k.clouds_texture, out);
+    out.extend_from_slice(b"] [");
+    escape(&k.ambient, out);
+    out.extend_from_slice(b"]\n");
+}
+
+fn dump_weather_mix(m: &WeatherMix, out: &mut Vec<u8>) {
+    out.extend_from_slice(
+        format!(
+            "mix {} sun {} {} hemi {} ambient {} sky {} fog {} {} {} {} {} far {} rain {} turn {} {} clouds {} {} {} {} azimuth {} blend {}",
+            bits(m.time),
+            v3(&m.sun_color),
+            v3(&m.sun_dir),
+            v3(&m.hemi_color),
+            v3(&m.ambient_color),
+            v3(&m.sky_color),
+            v3(&m.fog_color),
+            bits(m.fog_density),
+            bits(m.fog_distance),
+            bits(m.fog_near),
+            bits(m.fog_far),
+            bits(m.far_plane),
+            bits(m.rain_density),
+            bits(m.sky_rotation),
+            bits(m.clouds_rotation),
+            bits(m.clouds_color.x),
+            bits(m.clouds_color.y),
+            bits(m.clouds_color.z),
+            bits(m.clouds_color.w),
+            bits(m.sun_azimuth),
+            bits(m.blend)
+        )
+        .as_bytes(),
+    );
+    for text in [&m.sky_texture[0], &m.sky_texture[1], &m.clouds_texture[0], &m.clouds_texture[1], &m.ambient] {
+        out.extend_from_slice(b" [");
+        escape(text, out);
+        out.push(b']');
+    }
+    out.push(b'\n');
+}
+
+/// A config folder's weathers as the game uses them: every weather's hours, the blend through
+/// a day and a half of each (changing over from one weather to the next, at once or as the
+/// hours pass), the dynamic weather's chances, the ambient sets the hours name, and the game
+/// clock.
+fn dump_weather_folder(config_dir: &str) -> Vec<u8> {
+    let configs = WeatherConfigs::new(config_dir);
+    let names = configs.names();
+    let mut out = format!("weathers {}\n", names.len()).into_bytes();
+    let mut cycle = WeatherCycle::default();
+    dump_weather_mix(&cycle.evaluate(1234.0), &mut out);
+    let mut ambients: Vec<String> = Vec::new();
+    let mut seconds = 0i32;
+    for (i, name) in names.iter().enumerate() {
+        // Every second one asked for in capitals.
+        let asked = if i % 2 == 1 { name.to_ascii_uppercase() } else { name.clone() };
+        let keys = configs.load(&asked);
+        out.extend_from_slice(b"weather ");
+        escape(name, &mut out);
+        out.extend_from_slice(format!(" hours {}\n", keys.len()).as_bytes());
+        for key in &keys {
+            dump_weather_key(key, &mut out);
+            if !ambients.contains(&key.ambient) {
+                ambients.push(key.ambient.clone());
+            }
+        }
+        if keys.is_empty() {
+            continue;
+        }
+        cycle.set_weather(name, keys, i % 3 == 0);
+        out.extend_from_slice(b"now ");
+        escape(cycle.name(), &mut out);
+        out.extend_from_slice(format!(" {} {}\n", if cycle.has_weather() { "set" } else { "unset" }, cycle.keys().len()).as_bytes());
+        for _ in 0..76 {
+            dump_weather_mix(&cycle.evaluate(seconds as f32), &mut out);
+            seconds = (seconds + 1700) % 86400;
+        }
+        if i % 4 == 1 {
+            cycle.invalidate();
+        }
+    }
+    let graph = configs.dynamic_weather_graph();
+    out.extend_from_slice(format!("chances {}\n", graph.len()).as_bytes());
+    for (name, chance) in &graph {
+        out.extend_from_slice(b"chance ");
+        escape(name, &mut out);
+        out.extend_from_slice(format!(" {}\n", bits(*chance)).as_bytes());
+    }
+    for random in [0.0f32, 0.25, 0.5, 0.75, 0.999] {
+        out.extend_from_slice(b"pick ");
+        escape(pick_dynamic_weather(&graph, random).unwrap_or("(none)"), &mut out);
+        out.push(b'\n');
+    }
+    ambients.push("no_such_ambient".to_string());
+    for ambient in &ambients {
+        let channels = configs.ambient_channels(ambient);
+        out.extend_from_slice(b"ambient [");
+        escape(ambient, &mut out);
+        out.extend_from_slice(format!("] channels {}\n", channels.len()).as_bytes());
+        for channel in &channels {
+            out.extend_from_slice(format!("channel {} {}", bits(channel.min_distance), bits(channel.max_distance)).as_bytes());
+            for period in channel.period {
+                out.extend_from_slice(format!(" {period}").as_bytes());
+            }
+            for sound in &channel.sounds {
+                out.extend_from_slice(b" [");
+                escape(sound, &mut out);
+                out.push(b']');
+            }
+            out.push(b'\n');
+        }
+    }
+    let clock = configs.clock();
+    out.extend_from_slice(format!("clock {} {}\n", bits(clock.time_factor), bits(clock.start_time)).as_bytes());
+    out
+}
+
+/// A game folder's weathers: its configs folder ("configs", or "config" in Shadow of
+/// Chernobyl), or the folder itself.
+fn dump_weather_of(folder: &str) -> Vec<u8> {
+    for name in ["configs", "config"] {
+        if Path::new(folder).join(name).is_dir() {
+            return dump_weather_folder(&format!("{folder}/{name}"));
+        }
+    }
+    dump_weather_folder(folder)
+}
+
+fn dump_weather_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    // A number as a config has it: so many thousandths, written out.
+    let number = |thousandths: i32| {
+        let whole = thousandths.abs();
+        format!("{}{}.{:03}", if thousandths < 0 { "-" } else { "" }, whole / 1000, whole % 1000)
+    };
+    let sane = |scale: f32| ((next() % 4001) as i32 - 2000) as f32 / scale;
+    let mut out = Vec::new();
+
+    // What needs no configs: times, directions, the sun, the weight between two hours.
+    const TIMES: [&str; 20] =
+        ["9:00:00", "21:30", "sky", "1:2:3:4", "", "12", "7:5", "07:05:09", "24:00:00", "1:60:61", "a:1", "1:b", "1:2:c", ":", "1::2", "::", " 9:00", "9:00 ", "-1:00", "0012:0034:0056"];
+    for text in TIMES {
+        out.extend_from_slice(format!("time [{text}] {}\n", parse_game_time(text).map_or("no".to_string(), bits)).as_bytes());
+    }
+    for _ in 0..20 {
+        let heading = sane(100.0);
+        let pitch = sane(100.0);
+        out.extend_from_slice(format!("direction {}\n", v3(&direction_from_hp(heading, pitch))).as_bytes());
+    }
+    for i in 0..200 {
+        let whole = (next() % 86400) as f32;
+        let time = whole + (next() % 8) as f32 / 8.0;
+        let azimuth = (next() % 6284) as f32 / 1000.0;
+        let (sun, blend) = dynamic_sun_direction(time, if i % 4 == 0 { 0.0 } else { azimuth });
+        out.extend_from_slice(format!("sun {} {}\n", v3(&sun), bits(blend)).as_bytes());
+    }
+    const MOMENTS: [f32; 8] = [0.0, 3600.0, 43200.0, 43200.5, 82800.0, 86399.0, 86400.0, 1700.0];
+    for _ in 0..100 {
+        let base = MOMENTS[(next() % 8) as usize];
+        let val = base + (next() % 3000) as f32;
+        let from = MOMENTS[(next() % 8) as usize];
+        let to = MOMENTS[(next() % 8) as usize];
+        out.extend_from_slice(format!("weight {} hour {}\n", bits(weather_time_weight(val, from, to)), if weather_hour_changed(val, to) { "yes" } else { "no" }).as_bytes());
+    }
+    {
+        let mut graph: Vec<(String, f32)> = Vec::new();
+        let count = next() % 6;
+        for state in ["a", "b", "c", "d", "e"].into_iter().take(count as usize) {
+            graph.push((state.to_string(), ((next() % 12) as i32 - 2) as f32 / 10.0));
+        }
+        for _ in 0..12 {
+            let pick = pick_dynamic_weather(&graph, (next() % 1001) as f32 / 1000.0);
+            out.extend_from_slice(format!("pick {}\n", pick.unwrap_or("(none)")).as_bytes());
+        }
+    }
+
+    // A config folder, in Call of Pripyat's style or the older games'.
+    let root = scratch_folder(&format!("weather-{seed}"));
+    let older = next() % 2 == 0;
+    let configs = root.join(if older { "config" } else { "configs" });
+
+    let colour = || {
+        let r = number((next() % 1500) as i32);
+        let g = number((next() % 1500) as i32);
+        let b = number((next() % 1500) as i32);
+        format!("{r}, {g},{b}")
+    };
+    // An hour's lines. Most are there most of the time; some come without a value, some with
+    // too few numbers or too many.
+    let hour_lines = |old: bool| {
+        let mut text = String::new();
+        let mut line = |name: &str, value: &str| {
+            match next() % 16 {
+                0 => {} // not there
+                1 => text += &format!("{name}\n"),
+                2 => text += &format!("{name} =\n"),
+                _ => text += &format!("{name} = {value}\n"),
+            }
+        };
+        const AMBIENT_SETS: [&str; 4] = ["day", "Night", "amb_own", "none_such"];
+        line(if old { "env_ambient" } else { "ambient" }, AMBIENT_SETS[(next() % 4) as usize]);
+        let mut value = colour();
+        line(if old { "ambient" } else { "ambient_color" }, &value);
+        // clouds_color with three numbers, four, or the five the game wants.
+        let clouds = next() % 4;
+        value = colour();
+        if clouds >= 1 {
+            value += &format!(", {}", number((next() % 1000) as i32));
+        }
+        if clouds >= 2 {
+            value += &format!(", {}", number((next() % 3000) as i32));
+        }
+        line("clouds_color", &value);
+        line("clouds_texture", "sky\\sky_oblaka");
+        line("far_plane", &number((100_000 + next() % 900_000) as i32));
+        value = colour();
+        line("fog_color", &value);
+        line("fog_density", &number((next() % 1000) as i32));
+        line("fog_distance", &number((50_000 + next() % 2_000_000) as i32));
+        let hemisphere = next() % 3 == 0;
+        value = format!("{}, 1.0", colour());
+        line(if hemisphere { "hemisphere_color" } else { "hemi_color" }, &value);
+        line("rain_density", &number((next() % 1600) as i32 - 300));
+        value = colour();
+        line("sky_color", &value);
+        line("sky_rotation", &number((next() % 360_000) as i32));
+        if next() % 3 == 0 {
+            line("clouds_rotation", &number((next() % 360_000) as i32));
+        }
+        line("sky_texture", &format!("sky\\sky_{}_cube", next() % 20));
+        value = colour();
+        line("sun_color", &value);
+        let sun = next() % 4;
+        if sun == 0 || (old && sun != 1) {
+            value = number(-((next() % 90_000) as i32));
+            value += &format!(", {}", number((next() % 360_000) as i32));
+            line("sun_dir", &value);
+        } else if sun != 1 {
+            line("sun_altitude", &number(-((next() % 90_000) as i32)));
+            line("sun_longitude", &number((next() % 360_000) as i32));
+        }
+        if next() % 2 == 0 {
+            line("sun_azimuth", &number((next() % 440_000) as i32 - 40_000));
+        }
+        text
+    };
+    const HOURS: [&str; 12] = ["00:00:00", "03:00:00", "06:00:00", "9:30", "12:00:00", "15:00:00", "18:00:00", "21:00:00", "23:59:59", "bad", "12:00:00:00", "07:07"];
+    // The sets the hours name (one has no channels, one names one there is not), and the
+    // channels: distances, periods and sounds in every form.
+    let ambient_files = |list_line: &str| -> (String, String) {
+        let mut sets = format!("[day]\n{list_line} = ch_a, ch_b , ch_missing\n[night]\n{list_line} =\n");
+        if next() % 2 == 0 {
+            sets += "[amb_own]\nsounds = ambient\\own_1,ambient\\own_2\nsound_dist = 60, 15\nsound_period = 4, 9\n";
+        } else {
+            sets += &format!("[amb_own]\n{list_line} = ch_b\nsounds = not\\read\n");
+        }
+        let mut channel_text = String::new();
+        for name in ["ch_a", "ch_b"] {
+            channel_text += &format!("[{name}]\n");
+            let distances = next() % 3;
+            if distances != 1 {
+                channel_text += &format!("sound_dist = {}", number((next() % 90_000) as i32));
+                channel_text += &format!(", {}\n", number((next() % 90_000) as i32));
+            }
+            if distances != 0 {
+                channel_text += &format!("min_distance = {}", number((next() % 30_000) as i32));
+                channel_text += &format!("\nmax_distance = {}\n", number((30_000 + next() % 60_000) as i32));
+            }
+            // sound_period with two numbers (Shadow of Chernobyl), four, three, or not there.
+            let periods = next() % 4;
+            if periods != 3 {
+                channel_text += &format!("sound_period = {}", next() % 20);
+                for _ in 0..[1, 3, 2][periods as usize] {
+                    channel_text += &format!(", {}", next() % 20);
+                }
+                channel_text += "\n";
+            }
+            for k in 0..4 {
+                if next() % 2 == 0 {
+                    channel_text += &format!("period{k} = {}\n", next() % 30_000);
+                }
+            }
+            channel_text += ["sounds =\n", "sounds = ambient\\one\n", "sounds = ambient\\a, ambient\\b,, ambient\\c ,\n", ""][(next() % 4) as usize];
+        }
+        (sets, channel_text)
+    };
+    const CLOCKS: [&str; 5] = ["09:00:00", "6:30", "soon", "23:59:59", "0:0:0"];
+    if next() % 6 != 0 {
+        let factor = number((next() % 30_000) as i32);
+        write_made_up(&configs.join("alife.ltx"), format!("[alife]\ntime_factor = {factor} ; the clock\nstart_time = {}\n", CLOCKS[(next() % 5) as usize]).as_bytes());
+    }
+    if !older {
+        for name in ["default_clear", "default_cloudy", "Clear", "foggy", "Mixed_Case", "x.y", "ltx"] {
+            if next() % 3 == 0 {
+                continue;
+            }
+            let mut text = String::new();
+            for hour in HOURS {
+                if next() % 3 != 0 {
+                    let lines = hour_lines(false);
+                    text += &format!("[{hour}]\n{lines}");
+                }
+            }
+            let ending = if next() % 5 == 0 { ".LTX" } else { ".ltx" };
+            write_made_up(&configs.join("environment").join("weathers").join(format!("{name}{ending}")), text.as_bytes());
+        }
+        write_made_up(&configs.join("environment").join("weathers").join("notes.txt"), b"[00:00:00]\nfar_plane = 1\n");
+        let (sets, channel_text) = ambient_files("sound_channels");
+        write_made_up(&configs.join("environment").join("ambients.ltx"), sets.as_bytes());
+        write_made_up(&configs.join("environment").join("sound_channels.ltx"), channel_text.as_bytes());
+        if next() % 4 != 0 {
+            let cloudy = number((next() % 1000) as i32);
+            let dotted = number((next() % 1000) as i32);
+            write_made_up(
+                &configs.join("environment").join("dynamic_weather_graphs.ltx"),
+                format!("[dynamic_default]\nclear = 0.4\ncloudy = {cloudy}\nfoggy = 0.2\nnothing = 0.1\nmixed_case\nx.y = {dotted}\n[dynamic_other]\nclear = 1\n").as_bytes(),
+            );
+        }
+        // (The older games' list, which is not read when there are weathers of the new kind.)
+        if next() % 2 == 0 {
+            write_made_up(&configs.join("weathers").join("environment.ltx"), b"[weathers]\nold_one = sect_old\n[sect_old]\n00:00:00 = old_hour\n[old_hour]\nfar_plane = 5\n");
+        }
+    } else {
+        let text = "#include \"weather_*.ltx\"\n[weathers]\ndefault = sect_default\nFoggy = sect_foggy\nnovalue\nbroken = no_such_section\n";
+        let mut cycles = String::new();
+        let mut sections = String::new();
+        let mut made = 0;
+        for cycle in ["sect_default", "sect_foggy"] {
+            cycles += &format!("[{cycle}]\n");
+            for hour in HOURS {
+                let chance = next() % 8;
+                if chance < 2 {
+                    continue;
+                }
+                if chance == 2 {
+                    cycles += &format!("{hour} = no_such_hour\n");
+                    continue;
+                }
+                if chance == 3 {
+                    cycles += &format!("{hour}\n");
+                    continue;
+                }
+                let name = format!("hour_{made}");
+                made += 1;
+                cycles += &format!("{hour} = {name}\n");
+                let inherits = made > 1 && next() % 4 == 0;
+                let lines = hour_lines(true);
+                sections += &format!("[{name}]{}\n{lines}", if inherits { ":hour_0" } else { "" });
+            }
+        }
+        let (sets, channel_text) = ambient_files("snd_channels");
+        write_made_up(&configs.join("weathers").join("environment.ltx"), format!("{text}{sets}").as_bytes());
+        write_made_up(&configs.join("weathers").join("weather_default.ltx"), format!("{cycles}{sections}").as_bytes());
+        write_made_up(&configs.join("weathers").join("weather_sounds.ltx"), channel_text.as_bytes());
+    }
+    let ending = next() % 3;
+    if next() % 2 == 0 {
+        out.extend_from_slice(&dump_weather_of(&path_to_utf8(&root)));
+    } else {
+        out.extend_from_slice(&dump_weather_folder(&format!("{}{}", path_to_utf8(&configs), ["/", "\\", ""][ending as usize])));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let (Some("sndenv"), Some(path), Some(library)) = (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
@@ -2675,6 +3086,8 @@ fn main() {
         (Some("gamegraph"), Some(path)) => dump_game_graph_file(path),
         (Some("aigraphs"), Some(path)) => dump_ai_graphs(path),
         (Some("aigraph"), Some(seed)) => dump_ai_graph_seed(seed),
+        (Some("weathers"), Some(path)) => dump_weather_of(path),
+        (Some("weather"), Some(seed)) => dump_weather_seed(seed),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);

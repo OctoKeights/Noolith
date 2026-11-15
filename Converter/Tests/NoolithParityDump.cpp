@@ -74,6 +74,12 @@
 //   NoolithParityDump aigraph <seed>      made-up level graphs of every version, cross tables
 //                                         and a game graph, whole and damaged, through all of
 //                                         the above
+//   NoolithParityDump weathers <folder>   a game folder's weathers: every weather's hours, the
+//                                         blend through a day and a half of each, the dynamic
+//                                         weather's chances, the ambient sets, the game clock
+//   NoolithParityDump weather <seed>      times, directions and the sun at made-up moments, and
+//                                         a made-up config folder (Call of Pripyat's style or
+//                                         the older games') through the above
 
 #include "NoolithData/AiGraph.h"
 #include "NoolithData/Animation.h"
@@ -101,6 +107,7 @@
 #include "NoolithData/TextureConversion.h"
 #include "NoolithData/TextureEnhance.h"
 #include "NoolithData/VirtualFileSystem.h"
+#include "NoolithData/Weather.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2911,6 +2918,407 @@ std::string DumpAiGraphSeed(const std::string& seedText)
     fs::remove_all(root, ec);
     return out;
 }
+
+// --- the weather
+
+std::string V3(const noolith::WeatherVec3& v)
+{
+    return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
+}
+
+void DumpWeatherKey(const noolith::WeatherKey& k, std::string& out)
+{
+    out += "hour " + Bits(k.time) + " sun " + V3(k.sunColor) + " hemi " + V3(k.hemiColor) + " ambient " + V3(k.ambientColor) + " sky "
+        + V3(k.skyColor) + " fog " + V3(k.fogColor) + " " + Bits(k.fogDensity) + " " + Bits(k.fogDistance) + " far " + Bits(k.farPlane) + " rain "
+        + Bits(k.rainDensity) + " turn " + Bits(k.skyRotation) + " " + Bits(k.cloudsRotation) + " clouds " + Bits(k.cloudsColor.x) + " "
+        + Bits(k.cloudsColor.y) + " " + Bits(k.cloudsColor.z) + " " + Bits(k.cloudsColor.w) + " azimuth " + Bits(k.sunAzimuth)
+        + (k.ownSunDir ? " own " : " dynamic ") + V3(k.sunDir) + " [";
+    Escape(k.skyTexture, out);
+    out += "] [";
+    Escape(k.cloudsTexture, out);
+    out += "] [";
+    Escape(k.ambient, out);
+    out += "]\n";
+}
+
+void DumpWeatherMix(const noolith::WeatherMix& m, std::string& out)
+{
+    out += "mix " + Bits(m.time) + " sun " + V3(m.sunColor) + " " + V3(m.sunDir) + " hemi " + V3(m.hemiColor) + " ambient " + V3(m.ambientColor)
+        + " sky " + V3(m.skyColor) + " fog " + V3(m.fogColor) + " " + Bits(m.fogDensity) + " " + Bits(m.fogDistance) + " " + Bits(m.fogNear) + " "
+        + Bits(m.fogFar) + " far " + Bits(m.farPlane) + " rain " + Bits(m.rainDensity) + " turn " + Bits(m.skyRotation) + " " + Bits(m.cloudsRotation)
+        + " clouds " + Bits(m.cloudsColor.x) + " " + Bits(m.cloudsColor.y) + " " + Bits(m.cloudsColor.z) + " " + Bits(m.cloudsColor.w) + " azimuth "
+        + Bits(m.sunAzimuth) + " blend " + Bits(m.blend);
+    for (const std::string* text : {&m.skyTexture[0], &m.skyTexture[1], &m.cloudsTexture[0], &m.cloudsTexture[1], &m.ambient})
+    {
+        out += " [";
+        Escape(*text, out);
+        out += "]";
+    }
+    out += "\n";
+}
+
+// A config folder's weathers as the game uses them: every weather's hours, the blend through a
+// day and a half of each (changing over from one weather to the next, at once or as the hours
+// pass), the dynamic weather's chances, the ambient sets the hours name, and the game clock.
+std::string DumpWeatherFolder(const std::string& configDir)
+{
+    using namespace noolith;
+    const WeatherConfigs configs(configDir);
+    const std::vector<std::string> names = configs.Names();
+    std::string out = "weathers " + std::to_string(names.size()) + "\n";
+    WeatherCycle cycle;
+    DumpWeatherMix(cycle.Evaluate(1234.0f), out);
+    std::vector<std::string> ambients;
+    int seconds = 0;
+    for (std::size_t i = 0; i < names.size(); ++i)
+    {
+        // Every second one asked for in capitals.
+        std::string asked = names[i];
+        if (i % 2 == 1)
+            for (char& c : asked)
+                if (c >= 'a' && c <= 'z')
+                    c = static_cast<char>(c - 'a' + 'A');
+        const std::vector<WeatherKey> keys = configs.Load(asked);
+        out += "weather ";
+        Escape(names[i], out);
+        out += " hours " + std::to_string(keys.size()) + "\n";
+        for (const WeatherKey& key : keys)
+        {
+            DumpWeatherKey(key, out);
+            if (std::find(ambients.begin(), ambients.end(), key.ambient) == ambients.end())
+                ambients.push_back(key.ambient);
+        }
+        if (keys.empty())
+            continue;
+        cycle.SetWeather(names[i], keys, i % 3 == 0);
+        out += "now ";
+        Escape(cycle.Name(), out);
+        out += std::string(" ") + (cycle.HasWeather() ? "set" : "unset") + " " + std::to_string(cycle.Keys().size()) + "\n";
+        for (int step = 0; step < 76; ++step)
+        {
+            DumpWeatherMix(cycle.Evaluate(static_cast<float>(seconds)), out);
+            seconds = (seconds + 1700) % 86400;
+        }
+        if (i % 4 == 1)
+            cycle.Invalidate();
+    }
+    const WeatherChances graph = configs.DynamicWeatherGraph();
+    out += "chances " + std::to_string(graph.size()) + "\n";
+    for (const auto& [name, chance] : graph)
+    {
+        out += "chance ";
+        Escape(name, out);
+        out += " " + Bits(chance) + "\n";
+    }
+    for (const float random : {0.0f, 0.25f, 0.5f, 0.75f, 0.999f})
+    {
+        const std::string* pick = PickDynamicWeather(graph, random);
+        out += "pick ";
+        Escape(pick ? *pick : std::string("(none)"), out);
+        out += "\n";
+    }
+    ambients.push_back("no_such_ambient");
+    for (const std::string& ambient : ambients)
+    {
+        const std::vector<WeatherSoundChannel> channels = configs.AmbientChannels(ambient);
+        out += "ambient [";
+        Escape(ambient, out);
+        out += "] channels " + std::to_string(channels.size()) + "\n";
+        for (const WeatherSoundChannel& channel : channels)
+        {
+            out += "channel " + Bits(channel.minDistance) + " " + Bits(channel.maxDistance);
+            for (const int period : channel.period)
+                out += " " + std::to_string(period);
+            for (const std::string& sound : channel.sounds)
+            {
+                out += " [";
+                Escape(sound, out);
+                out += "]";
+            }
+            out += "\n";
+        }
+    }
+    const GameClock clock = configs.Clock();
+    out += "clock " + Bits(clock.timeFactor) + " " + Bits(clock.startTime) + "\n";
+    return out;
+}
+
+// A game folder's weathers: its configs folder ("configs", or "config" in Shadow of Chernobyl),
+// or the folder itself.
+std::string DumpWeatherOf(const std::string& folder)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (const char* name : {"configs", "config"})
+        if (fs::is_directory(noolith::PathFromUtf8(folder) / name, ec))
+            return DumpWeatherFolder(folder + "/" + name);
+    return DumpWeatherFolder(folder);
+}
+
+std::string DumpWeatherSeed(const std::string& seedText)
+{
+    using namespace noolith;
+    namespace fs = std::filesystem;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    // A number as a config has it: so many thousandths, written out.
+    auto number = [](int thousandths) {
+        char text[32];
+        const int whole = thousandths < 0 ? -thousandths : thousandths;
+        std::snprintf(text, sizeof(text), "%s%d.%03d", thousandths < 0 ? "-" : "", whole / 1000, whole % 1000);
+        return std::string(text);
+    };
+    auto sane = [&next](float scale) {
+        const int v = static_cast<int>(next() % 4001) - 2000;
+        return static_cast<float>(v) / scale;
+    };
+    std::string out;
+
+    // What needs no configs: times, directions, the sun, the weight between two hours.
+    static const char* const times[] = {"9:00:00", "21:30", "sky", "1:2:3:4", "", "12", "7:5", "07:05:09", "24:00:00", "1:60:61", "a:1", "1:b",
+        "1:2:c", ":", "1::2", "::", " 9:00", "9:00 ", "-1:00", "0012:0034:0056"};
+    for (const char* text : times)
+    {
+        float seconds = -1.0f;
+        const bool ok = ParseGameTime(text, seconds);
+        out += std::string("time [") + text + "] " + (ok ? Bits(seconds) : std::string("no")) + "\n";
+    }
+    for (int i = 0; i < 20; ++i)
+    {
+        const float heading = sane(100.0f);
+        const float pitch = sane(100.0f);
+        out += "direction " + V3(DirectionFromHP(heading, pitch)) + "\n";
+    }
+    for (int i = 0; i < 200; ++i)
+    {
+        const float whole = static_cast<float>(next() % 86400);
+        const float time = whole + static_cast<float>(next() % 8) / 8.0f;
+        const float azimuth = static_cast<float>(next() % 6284) / 1000.0f;
+        float blend = -1.0f;
+        const WeatherVec3 sun = DynamicSunDirection(time, i % 4 == 0 ? 0.0f : azimuth, blend);
+        out += "sun " + V3(sun) + " " + Bits(blend) + "\n";
+    }
+    static const float moments[] = {0.0f, 3600.0f, 43200.0f, 43200.5f, 82800.0f, 86399.0f, 86400.0f, 1700.0f};
+    for (int i = 0; i < 100; ++i)
+    {
+        const float base = moments[next() % 8];
+        const float val = base + static_cast<float>(next() % 3000);
+        const float from = moments[next() % 8];
+        const float to = moments[next() % 8];
+        out += "weight " + Bits(WeatherTimeWeight(val, from, to)) + " hour " + (WeatherHourChanged(val, to) ? "yes" : "no") + "\n";
+    }
+    {
+        WeatherChances graph;
+        static const char* const states[] = {"a", "b", "c", "d", "e"};
+        const std::uint32_t count = next() % 6;
+        for (std::uint32_t i = 0; i < count; ++i)
+            graph.emplace_back(states[i], static_cast<float>(static_cast<int>(next() % 12) - 2) / 10.0f);
+        for (int i = 0; i < 12; ++i)
+        {
+            const std::string* pick = PickDynamicWeather(graph, static_cast<float>(next() % 1001) / 1000.0f);
+            out += std::string("pick ") + (pick ? *pick : std::string("(none)")) + "\n";
+        }
+    }
+
+    // A config folder, in Call of Pripyat's style or the older games'.
+    const fs::path root = ScratchFolder("weather-" + seedText);
+    const bool older = next() % 2 == 0;
+    const std::string configName = older ? "config" : "configs";
+    const fs::path configs = root / configName;
+
+    // An hour's lines. Most are there most of the time; some come without a value, some with
+    // too few numbers or too many.
+    // (One draw a statement, here and below: C++ does not say which of two in one expression
+    // comes first.)
+    auto colour = [&] {
+        const std::string r = number(static_cast<int>(next() % 1500));
+        const std::string g = number(static_cast<int>(next() % 1500));
+        const std::string b = number(static_cast<int>(next() % 1500));
+        return r + ", " + g + "," + b;
+    };
+    auto hourLines = [&](bool old) {
+        std::string text;
+        auto line = [&](const char* name, const std::string& value) {
+            const std::uint32_t chance = next() % 16;
+            if (chance == 0)
+                return;                                // not there
+            text += chance == 1 ? std::string(name) + "\n" : chance == 2 ? std::string(name) + " =\n" : std::string(name) + " = " + value + "\n";
+        };
+        static const char* const ambientSets[] = {"day", "Night", "amb_own", "none_such"};
+        line(old ? "env_ambient" : "ambient", ambientSets[next() % 4]);
+        std::string value = colour();
+        line(old ? "ambient" : "ambient_color", value);
+        // clouds_color with three numbers, four, or the five the game wants.
+        const std::uint32_t clouds = next() % 4;
+        value = colour();
+        if (clouds >= 1)
+            value += ", " + number(static_cast<int>(next() % 1000));
+        if (clouds >= 2)
+            value += ", " + number(static_cast<int>(next() % 3000));
+        line("clouds_color", value);
+        line("clouds_texture", "sky\\sky_oblaka");
+        line("far_plane", number(static_cast<int>(100000 + next() % 900000)));
+        value = colour();
+        line("fog_color", value);
+        line("fog_density", number(static_cast<int>(next() % 1000)));
+        line("fog_distance", number(static_cast<int>(50000 + next() % 2000000)));
+        const bool hemisphere = next() % 3 == 0;
+        value = colour() + ", 1.0";
+        line(hemisphere ? "hemisphere_color" : "hemi_color", value);
+        line("rain_density", number(static_cast<int>(next() % 1600) - 300));
+        value = colour();
+        line("sky_color", value);
+        line("sky_rotation", number(static_cast<int>(next() % 360000)));
+        if (next() % 3 == 0)
+            line("clouds_rotation", number(static_cast<int>(next() % 360000)));
+        line("sky_texture", std::string("sky\\sky_") + std::to_string(next() % 20) + "_cube");
+        value = colour();
+        line("sun_color", value);
+        const std::uint32_t sun = next() % 4;
+        if (sun == 0 || (old && sun != 1))
+        {
+            value = number(-static_cast<int>(next() % 90000));
+            value += ", " + number(static_cast<int>(next() % 360000));
+            line("sun_dir", value);
+        }
+        else if (sun != 1)
+        {
+            line("sun_altitude", number(-static_cast<int>(next() % 90000)));
+            line("sun_longitude", number(static_cast<int>(next() % 360000)));
+        }
+        if (next() % 2 == 0)
+            line("sun_azimuth", number(static_cast<int>(next() % 440000) - 40000));
+        return text;
+    };
+    static const char* const hours[] = {"00:00:00", "03:00:00", "06:00:00", "9:30", "12:00:00", "15:00:00", "18:00:00", "21:00:00", "23:59:59",
+        "bad", "12:00:00:00", "07:07"};
+    auto ambientFiles = [&](std::string& sets, std::string& channelText, const char* listLine) {
+        // The sets the hours name (one has no channels, one names one there is not), and the
+        // channels: distances, periods and sounds in every form.
+        sets += std::string("[day]\n") + listLine + " = ch_a, ch_b , ch_missing\n[night]\n" + listLine + " =\n";
+        if (next() % 2 == 0)
+            sets += "[amb_own]\nsounds = ambient\\own_1,ambient\\own_2\nsound_dist = 60, 15\nsound_period = 4, 9\n";
+        else
+            sets += std::string("[amb_own]\n") + listLine + " = ch_b\nsounds = not\\read\n";
+        for (const char* name : {"ch_a", "ch_b"})
+        {
+            channelText += std::string("[") + name + "]\n";
+            const std::uint32_t distances = next() % 3;
+            if (distances != 1)
+            {
+                channelText += "sound_dist = " + number(static_cast<int>(next() % 90000));
+                channelText += ", " + number(static_cast<int>(next() % 90000)) + "\n";
+            }
+            if (distances != 0)
+            {
+                channelText += "min_distance = " + number(static_cast<int>(next() % 30000));
+                channelText += "\nmax_distance = " + number(static_cast<int>(30000 + next() % 60000)) + "\n";
+            }
+            // sound_period with two numbers (Shadow of Chernobyl), four, three, or not there.
+            const std::uint32_t periods = next() % 4;
+            if (periods != 3)
+            {
+                channelText += "sound_period = " + std::to_string(next() % 20);
+                for (std::uint32_t k = 0; k < (periods == 0 ? 1u : periods == 1 ? 3u : 2u); ++k)
+                    channelText += ", " + std::to_string(next() % 20);
+                channelText += "\n";
+            }
+            for (int k = 0; k < 4; ++k)
+                if (next() % 2 == 0)
+                    channelText += "period" + std::to_string(k) + " = " + std::to_string(next() % 30000) + "\n";
+            const std::uint32_t sounds = next() % 4;
+            channelText += sounds == 0 ? "sounds =\n" : sounds == 1 ? "sounds = ambient\\one\n" : sounds == 2 ? "sounds = ambient\\a, ambient\\b,, ambient\\c ,\n"
+                                                                                                             : "";
+        }
+    };
+    static const char* const clocks[] = {"09:00:00", "6:30", "soon", "23:59:59", "0:0:0"};
+    if (next() % 6 != 0)
+    {
+        const std::string factor = number(static_cast<int>(next() % 30000));
+        WriteMadeUp(configs / "alife.ltx", "[alife]\ntime_factor = " + factor + " ; the clock\nstart_time = " + clocks[next() % 5] + "\n");
+    }
+    if (!older)
+    {
+        static const char* const names[] = {"default_clear", "default_cloudy", "Clear", "foggy", "Mixed_Case", "x.y", "ltx"};
+        for (const char* name : names)
+        {
+            if (next() % 3 == 0)
+                continue;
+            std::string text;
+            for (const char* hour : hours)
+                if (next() % 3 != 0)
+                {
+                    const std::string lines = hourLines(false);
+                    text += std::string("[") + hour + "]\n" + lines;
+                }
+            WriteMadeUp(configs / "environment" / "weathers" / (std::string(name) + (next() % 5 == 0 ? ".LTX" : ".ltx")), text);
+        }
+        WriteMadeUp(configs / "environment" / "weathers" / "notes.txt", "[00:00:00]\nfar_plane = 1\n");
+        std::string sets, channelText;
+        ambientFiles(sets, channelText, "sound_channels");
+        WriteMadeUp(configs / "environment" / "ambients.ltx", sets);
+        WriteMadeUp(configs / "environment" / "sound_channels.ltx", channelText);
+        if (next() % 4 != 0)
+        {
+            const std::string cloudy = number(static_cast<int>(next() % 1000));
+            const std::string dotted = number(static_cast<int>(next() % 1000));
+            WriteMadeUp(configs / "environment" / "dynamic_weather_graphs.ltx",
+                "[dynamic_default]\nclear = 0.4\ncloudy = " + cloudy + "\nfoggy = 0.2\nnothing = 0.1\nmixed_case\nx.y = " + dotted
+                    + "\n[dynamic_other]\nclear = 1\n");
+        }
+        // (The older games' list, which is not read when there are weathers of the new kind.)
+        if (next() % 2 == 0)
+            WriteMadeUp(configs / "weathers" / "environment.ltx", "[weathers]\nold_one = sect_old\n[sect_old]\n00:00:00 = old_hour\n[old_hour]\nfar_plane = 5\n");
+    }
+    else
+    {
+        std::string text = "#include \"weather_*.ltx\"\n[weathers]\ndefault = sect_default\nFoggy = sect_foggy\nnovalue\nbroken = no_such_section\n";
+        std::string cycles;
+        std::string sections;
+        int made = 0;
+        for (const char* cycle : {"sect_default", "sect_foggy"})
+        {
+            cycles += std::string("[") + cycle + "]\n";
+            for (const char* hour : hours)
+            {
+                const std::uint32_t chance = next() % 8;
+                if (chance < 2)
+                    continue;
+                if (chance == 2)
+                {
+                    cycles += std::string(hour) + " = no_such_hour\n";
+                    continue;
+                }
+                if (chance == 3)
+                {
+                    cycles += std::string(hour) + "\n";
+                    continue;
+                }
+                const std::string name = "hour_" + std::to_string(made++);
+                cycles += std::string(hour) + " = " + name + "\n";
+                const bool inherits = made > 1 && next() % 4 == 0;
+                const std::string lines = hourLines(true);
+                sections += "[" + name + "]" + (inherits ? ":hour_0" : "") + "\n" + lines;
+            }
+        }
+        std::string sets, channelText;
+        ambientFiles(sets, channelText, "snd_channels");
+        WriteMadeUp(configs / "weathers" / "environment.ltx", text + sets);
+        WriteMadeUp(configs / "weathers" / "weather_default.ltx", cycles + sections);
+        WriteMadeUp(configs / "weathers" / "weather_sounds.ltx", channelText);
+    }
+    const std::uint32_t ending = next() % 3;
+    if (next() % 2 == 0)
+        out += DumpWeatherOf(PathToUtf8(root));
+    else
+        out += DumpWeatherFolder(PathToUtf8(configs) + (ending == 0 ? "/" : ending == 1 ? "\\" : ""));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -2989,6 +3397,10 @@ int main(int argc, char** argv)
         out = DumpAiGraphs(argv[2]);
     else if (what == "aigraph" && argc > 2)
         out = DumpAiGraphSeed(argv[2]);
+    else if (what == "weathers" && argc > 2)
+        out = DumpWeatherOf(argv[2]);
+    else if (what == "weather" && argc > 2)
+        out = DumpWeatherSeed(argv[2]);
     else
     {
         std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");
