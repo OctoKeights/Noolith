@@ -26,4 +26,4 @@ dependencies = [
 [[package]]
 name = "rustb-vorbis"
 version = "0.1.0"
-source = "git+https://github.com/OctoKeights/rustb-vorbis?rev=9b29e4fa7664ef250dbc6a4cee2082c1f63620c9#9b29e4fa7664ef250dbc6a4cee2082c1f63620c9"
+source = "git+https://github.com/OctoKeights/rustb-vorbis?rev=13ab962b404fae65ad93cfcd586bdee97c18b871#13ab962b404fae65ad93cfcd586bdee97c18b871"
