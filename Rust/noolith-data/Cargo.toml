@@ -9,7 +9,7 @@ license.workspace = true
 # Texture block compression: the port of the C++'s bc7enc_rdo, Sam's own crate, from its
 # repository. Held to one commit: move `rev` on to take a newer one, and run parity.sh's
 # `enhance` and `enhancer` after.
-rustbcx = { git = "https://github.com/OctoKeights/rustbcx", rev = "1711450848b1784648375cfe5fde27996765cfe8" }
+rustbcx = { git = "https://github.com/OctoKeights/rustbcx", rev = "97fbc5493ca879746d2fb41174fae0c94d4bdf8a" }
 # The Ogg Vorbis decoder: the port of the C++'s stb_vorbis, Sam's own crate, from its repository.
 # Held to one commit: move `rev` on to take a newer one, and run parity.sh's `sounds` after.
 rustb-vorbis = { git = "https://github.com/OctoKeights/rustb-vorbis", rev = "389967725a5ac165f98a9112ba0b2d7a706e2e1e" }
