@@ -8,14 +8,34 @@
 //   dump bc1 <seed> <blocks>         made-up pixels packed as BC1 at every level, with every
 //                                    flag, for each way of interpolating, and unpacked again
 //   dump bc345 <seed> <blocks>       the same pixels packed as BC3, BC4 and BC5, each way
+//   dump bc7enc <seed> <blocks>      the same pixels packed as BC7 with every setting varied,
+//                                    and unpacked again
+//   dump bc7block <seed> <blocks>    BC7 blocks of every mode written from made-up endpoints
+//                                    and selectors, and unpacked again
 
 #include "bc7decomp.h"
+#include "bc7enc.h"
 #include "rgbcx.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+// bc7enc.cpp's own, which its header leaves out.
+struct bc7_optimization_results
+{
+    uint32_t m_mode;
+    uint32_t m_partition;
+    uint8_t m_selectors[16];
+    uint8_t m_alpha_selectors[16];
+    color_rgba m_low[3];
+    color_rgba m_high[3];
+    uint32_t m_pbits[3][2];
+    uint32_t m_rotation;
+    uint32_t m_index_selector;
+};
+void encode_bc7_block(void* pBlock, const bc7_optimization_results* pResults);
 
 namespace
 {
@@ -367,6 +387,166 @@ void DumpBc345(std::uint64_t seed, std::uint32_t blocks)
     }
     std::printf("bc345 error of the searched BC4 blocks: %llu\n", static_cast<unsigned long long>(error));
 }
+
+std::uint32_t Bc7Mode(const std::uint8_t block[16])
+{
+    std::uint32_t mode = 0;
+    while (mode < 8 && !(block[0] & (1u << mode)))
+        ++mode;
+    return mode;
+}
+
+void DumpBc7Enc(std::uint64_t seed, std::uint32_t blocks)
+{
+    static const std::uint32_t kPartitions[8] = {64, 64, 64, 32, 16, 1, 0, 100};
+    static const std::uint32_t kMasks[8] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, 1u << 6, (1u << 1) | (1u << 5), (1u << 1) | (1u << 7), (1u << 1) | (1u << 5) | (1u << 7)};
+    static const float kPbitWeights[4] = {1.0f, 1.0f, 1.3f, 0.75f};
+    static const float kErrorWeights[4] = {1.0f, 1.0f, 1.5f, 0.5f};
+    static const float kPartitionWeights[4] = {1.0f, 1.0f, 0.8f, 1.25f};
+
+    Random random{seed};
+    Hash hash;
+    bc7enc_compress_block_init();
+    std::uint32_t packed[9] = {};
+    std::uint32_t with_alpha = 0;
+    for (std::uint32_t i = 0; i < blocks; ++i)
+    {
+        std::uint8_t pixels[64];
+        MakePixels(random, pixels);
+        const std::uint32_t o1 = random.Next();
+        const std::uint32_t o2 = random.Next();
+        std::uint32_t weights[4];
+        for (int k = 0; k < 4; ++k)
+            weights[k] = 1 + random.Next() % 255;
+        std::uint8_t selectors[16];
+        for (int k = 0; k < 16; ++k)
+            selectors[k] = static_cast<std::uint8_t>(random.Next());
+
+        bool opaque = o1 % 2 == 0;
+
+        bc7enc_compress_block_params params;
+        bc7enc_compress_block_params_init(&params);
+        std::memset(params.m_selectors, 0, sizeof params.m_selectors);
+        params.m_uber_level = (o1 >> 4) % 5;
+        if (!((o1 >> 8) & 1))
+            bc7enc_compress_block_params_init_linear_weights(&params);
+        if ((o1 >> 9) % 4 == 0)
+            std::memcpy(params.m_weights, weights, sizeof weights);
+        params.m_try_least_squares = (o1 >> 11) % 4 != 0;
+        params.m_mode17_partition_estimation_filterbank = ((o1 >> 13) & 1) != 0;
+        params.m_max_partitions = kPartitions[(o1 >> 14) % 8];
+        params.m_force_alpha = (o1 >> 17) % 8 == 0;
+        params.m_quant_mode6_endpoints = (o1 >> 20) % 4 == 0;
+        params.m_bias_mode1_pbits = (o1 >> 22) % 4 == 0;
+        params.m_mode_mask = kMasks[(o1 >> 24) % 8];
+        params.m_pbit1_weight = kPbitWeights[(o2 >> 8) % 4];
+        params.m_mode1_error_weight = kErrorWeights[(o2 >> 10) % 4];
+        params.m_mode5_error_weight = kErrorWeights[(o2 >> 12) % 4];
+        params.m_mode6_error_weight = kErrorWeights[(o2 >> 14) % 4];
+        params.m_mode7_error_weight = kErrorWeights[(o2 >> 16) % 4];
+        params.m_low_frequency_partition_weight = kPartitionWeights[(o2 >> 18) % 4];
+        if (o2 % 8 == 0)
+        {
+            // The selectors have to fit the modes they may be used with.
+            params.m_force_selectors = true;
+            const std::uint32_t how = (o2 >> 3) % 3;
+            if (how == 1)
+                params.m_mode_mask = 1u << 6;
+            else if (how == 2)
+            {
+                params.m_mode_mask = 1u << 1;
+                params.m_force_alpha = false;
+                opaque = true;
+            }
+            for (int k = 0; k < 16; ++k)
+                params.m_selectors[k] = selectors[k] % (how == 0 ? 4 : (how == 1 ? 16 : 8));
+        }
+        // (Mode 1 alone needs a partition to try.)
+        if (!(params.m_mode_mask & (1u << 6)) && params.m_max_partitions == 0)
+            params.m_max_partitions = 64;
+        if (opaque)
+            for (int k = 0; k < 16; ++k)
+                pixels[k * 4 + 3] = 255;
+
+        std::uint8_t block[16];
+        std::memset(block, 0xEE, sizeof block);
+        const std::uint8_t flag = bc7enc_compress_block(block, pixels, &params) ? 1 : 0;
+        with_alpha += flag;
+        hash.Add(block, sizeof block);
+        hash.Add(&flag, 1);
+        packed[Bc7Mode(block)] += 1;
+
+        bc7decomp::color_rgba unpacked[16];
+        std::memset(unpacked, 0xEE, sizeof unpacked);
+        const std::uint8_t ok = bc7decomp::unpack_bc7(block, unpacked) ? 1 : 0;
+        hash.Add(&ok, 1);
+        hash.Add(unpacked, sizeof unpacked);
+
+        if ((i + 1) % 20000 == 0 || i + 1 == blocks)
+            std::printf("bc7enc %u %016llx\n", i + 1, static_cast<unsigned long long>(hash.value));
+    }
+    std::printf("bc7enc blocks with alpha: %u, packed by mode:", with_alpha);
+    for (std::uint32_t mode = 0; mode < 9; ++mode)
+        std::printf(" %u", packed[mode]);
+    std::printf("\n");
+}
+
+void DumpBc7Block(std::uint64_t seed, std::uint32_t blocks)
+{
+    static const std::uint32_t kPartitionBits[8] = {4, 6, 6, 6, 0, 0, 0, 6};
+    static const std::uint32_t kColorIndexBits[8] = {3, 3, 2, 2, 2, 2, 4, 2};
+    static const std::uint32_t kAlphaIndexBits[8] = {0, 0, 0, 0, 3, 2, 4, 2};
+    static const std::uint32_t kColorBits[8] = {4, 6, 5, 7, 5, 7, 7, 5};
+    static const std::uint32_t kAlphaBits[8] = {0, 0, 0, 0, 6, 8, 7, 5};
+
+    Random random{seed};
+    Hash hash;
+    std::uint32_t unpacked_ok = 0;
+    for (std::uint32_t i = 0; i < blocks; ++i)
+    {
+        bc7_optimization_results results;
+        std::memset(&results, 0, sizeof results);
+        const std::uint32_t mode = i % 8;
+        results.m_mode = mode;
+        results.m_partition = random.Next() % (1u << kPartitionBits[mode]);
+        results.m_rotation = (mode == 4 || mode == 5) ? random.Next() % 4 : 0;
+        results.m_index_selector = mode == 4 ? random.Next() % 2 : 0;
+        const std::uint32_t color_index_bits = kColorIndexBits[mode] + results.m_index_selector;
+        const std::uint32_t alpha_index_bits = kAlphaIndexBits[mode] - results.m_index_selector;
+        for (int k = 0; k < 16; ++k)
+        {
+            results.m_selectors[k] = static_cast<std::uint8_t>(random.Next() % (1u << color_index_bits));
+            results.m_alpha_selectors[k] = static_cast<std::uint8_t>((mode == 4 || mode == 5) ? random.Next() % (1u << alpha_index_bits) : 0);
+        }
+        for (int k = 0; k < 3; ++k)
+        {
+            for (int c = 0; c < 4; ++c)
+            {
+                const std::uint32_t bits = c == 3 ? kAlphaBits[mode] : kColorBits[mode];
+                results.m_low[k].m_c[c] = static_cast<std::uint8_t>(random.Next() % (1u << bits));
+                results.m_high[k].m_c[c] = static_cast<std::uint8_t>(random.Next() % (1u << bits));
+            }
+            results.m_pbits[k][0] = random.Next() % 2;
+            results.m_pbits[k][1] = random.Next() % 2;
+        }
+
+        std::uint8_t block[16];
+        std::memset(block, 0xEE, sizeof block);
+        encode_bc7_block(block, &results);
+        hash.Add(block, sizeof block);
+
+        bc7decomp::color_rgba unpacked[16];
+        std::memset(unpacked, 0xEE, sizeof unpacked);
+        const std::uint8_t ok = bc7decomp::unpack_bc7(block, unpacked) ? 1 : 0;
+        unpacked_ok += ok;
+        hash.Add(&ok, 1);
+        hash.Add(unpacked, sizeof unpacked);
+
+        if ((i + 1) % 100000 == 0 || i + 1 == blocks)
+            std::printf("bc7block %u %016llx\n", i + 1, static_cast<unsigned long long>(hash.value));
+    }
+    std::printf("bc7block unpacked: %u\n", unpacked_ok);
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -386,6 +566,10 @@ int main(int argc, char** argv)
         DumpBc1(seed, blocks);
     else if (std::strcmp(argv[1], "bc345") == 0)
         DumpBc345(seed, blocks);
+    else if (std::strcmp(argv[1], "bc7enc") == 0)
+        DumpBc7Enc(seed, blocks);
+    else if (std::strcmp(argv[1], "bc7block") == 0)
+        DumpBc7Block(seed, blocks);
     else
         return 2;
     return 0;

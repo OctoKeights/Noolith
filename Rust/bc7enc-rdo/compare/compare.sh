@@ -17,11 +17,11 @@ blocks=${2:-200000}
 seeds=${3:-3}
 tmp=${TMPDIR:-/tmp}
 # (No contraction of a multiply and an add into one instruction: Rust never does it.)
-${CXX:-c++} -O2 -ffp-contract=off -I "$source" "$here/compare/dump.cpp" "$source/bc7decomp.cpp" "$source/rgbcx.cpp" -o "$tmp/bc7enc-rdo-dump-cpp" || exit 2
+${CXX:-c++} -O2 -ffp-contract=off -I "$source" "$here/compare/dump.cpp" "$source/bc7decomp.cpp" "$source/bc7enc.cpp" "$source/rgbcx.cpp" -o "$tmp/bc7enc-rdo-dump-cpp" || exit 2
 (cd "$here" && cargo build --release -q --example dump) || exit 2
 rust=$(cd "$here" && cargo metadata --format-version 1 --no-deps 2>/dev/null | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')/release/examples/dump
 bad=0
-for what in bc7decomp unpack bc1 bc345; do
+for what in bc7decomp unpack bc1 bc345 bc7enc bc7block; do
     seed=1
     while [ "$seed" -le "$seeds" ]; do
         "$tmp/bc7enc-rdo-dump-cpp" "$what" "$seed" "$blocks" > "$tmp/bc7enc-rdo-compare.cpp.txt"

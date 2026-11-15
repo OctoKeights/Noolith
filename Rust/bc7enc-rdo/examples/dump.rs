@@ -8,11 +8,16 @@
 //!   dump bc1 <seed> <blocks>         made-up pixels packed as BC1 at every level, with every
 //!                                    flag, for each way of interpolating, and unpacked again
 //!   dump bc345 <seed> <blocks>       the same pixels packed as BC3, BC4 and BC5, each way
+//!   dump bc7enc <seed> <blocks>      the same pixels packed as BC7 with every setting varied,
+//!                                    and unpacked again
+//!   dump bc7block <seed> <blocks>    BC7 blocks of every mode written from made-up endpoints
+//!                                    and selectors, and unpacked again
 
 // (The arithmetic is written as dump.cpp has it.)
 #![allow(clippy::manual_is_multiple_of, clippy::needless_range_loop)]
 
 use bc7enc_rdo::bc7decomp;
+use bc7enc_rdo::bc7enc::{self, Bc7Enc, CompressBlockParams, OptimizationResults};
 use bc7enc_rdo::rgbcx::{self, Bc1ApproxMode, Rgbcx};
 
 /// The two programs make the same blocks from the same seed: a 64-bit linear congruential
@@ -379,6 +384,156 @@ fn dump_bc345(seed: u64, blocks: u32) {
     println!("bc345 error of the searched BC4 blocks: {error}");
 }
 
+fn bc7_mode(block: &[u8; 16]) -> usize {
+    (block[0].trailing_zeros() as usize).min(8)
+}
+
+fn dump_bc7enc(seed: u64, blocks: u32) {
+    const PARTITIONS: [u32; 8] = [64, 64, 64, 32, 16, 1, 0, 100];
+    const MASKS: [u32; 8] = [u32::MAX, u32::MAX, u32::MAX, u32::MAX, 1 << 6, (1 << 1) | (1 << 5), (1 << 1) | (1 << 7), (1 << 1) | (1 << 5) | (1 << 7)];
+    const PBIT_WEIGHTS: [f32; 4] = [1.0, 1.0, 1.3, 0.75];
+    const ERROR_WEIGHTS: [f32; 4] = [1.0, 1.0, 1.5, 0.5];
+    const PARTITION_WEIGHTS: [f32; 4] = [1.0, 1.0, 0.8, 1.25];
+
+    let mut random = Random { state: seed };
+    let mut hash = Hash::new();
+    let encoder = Bc7Enc::new();
+    let mut packed = [0u32; 9];
+    let mut with_alpha = 0u32;
+    for i in 0..blocks {
+        let mut pixels = make_pixels(&mut random);
+        let o1 = random.next();
+        let o2 = random.next();
+        let mut weights = [0u32; 4];
+        for weight in &mut weights {
+            *weight = 1 + random.next() % 255;
+        }
+        let mut selectors = [0u8; 16];
+        for selector in &mut selectors {
+            *selector = random.next() as u8;
+        }
+
+        let mut opaque = o1 % 2 == 0;
+
+        let mut params = CompressBlockParams::new();
+        params.uber_level = (o1 >> 4) % 5;
+        if (o1 >> 8) & 1 == 0 {
+            params.init_linear_weights();
+        }
+        if (o1 >> 9) % 4 == 0 {
+            params.weights = weights;
+        }
+        params.try_least_squares = (o1 >> 11) % 4 != 0;
+        params.mode17_partition_estimation_filterbank = (o1 >> 13) & 1 != 0;
+        params.max_partitions = PARTITIONS[((o1 >> 14) % 8) as usize];
+        params.force_alpha = (o1 >> 17) % 8 == 0;
+        params.quant_mode6_endpoints = (o1 >> 20) % 4 == 0;
+        params.bias_mode1_pbits = (o1 >> 22) % 4 == 0;
+        params.mode_mask = MASKS[((o1 >> 24) % 8) as usize];
+        params.pbit1_weight = PBIT_WEIGHTS[((o2 >> 8) % 4) as usize];
+        params.mode1_error_weight = ERROR_WEIGHTS[((o2 >> 10) % 4) as usize];
+        params.mode5_error_weight = ERROR_WEIGHTS[((o2 >> 12) % 4) as usize];
+        params.mode6_error_weight = ERROR_WEIGHTS[((o2 >> 14) % 4) as usize];
+        params.mode7_error_weight = ERROR_WEIGHTS[((o2 >> 16) % 4) as usize];
+        params.low_frequency_partition_weight = PARTITION_WEIGHTS[((o2 >> 18) % 4) as usize];
+        if o2 % 8 == 0 {
+            // The selectors have to fit the modes they may be used with.
+            params.force_selectors = true;
+            let how = (o2 >> 3) % 3;
+            if how == 1 {
+                params.mode_mask = 1 << 6;
+            } else if how == 2 {
+                params.mode_mask = 1 << 1;
+                params.force_alpha = false;
+                opaque = true;
+            }
+            for k in 0..16 {
+                params.selectors[k] = selectors[k] % (if how == 0 { 4 } else if how == 1 { 16 } else { 8 });
+            }
+        }
+        // (Mode 1 alone needs a partition to try.)
+        if params.mode_mask & (1 << 6) == 0 && params.max_partitions == 0 {
+            params.max_partitions = 64;
+        }
+        if opaque {
+            for pixel in &mut pixels {
+                pixel[3] = 255;
+            }
+        }
+
+        let mut block = [0xEEu8; 16];
+        let flag = encoder.compress_block(&mut block, &pixels, &params);
+        with_alpha += u32::from(flag);
+        hash.add(&block);
+        hash.add(&[u8::from(flag)]);
+        packed[bc7_mode(&block)] += 1;
+
+        let mut unpacked = [[0xEEu8; 4]; 16];
+        let ok = bc7decomp::unpack_bc7(&block, &mut unpacked);
+        hash.add(&[u8::from(ok)]);
+        hash.add(unpacked.as_flattened());
+
+        if (i + 1) % 20000 == 0 || i + 1 == blocks {
+            println!("bc7enc {} {:016x}", i + 1, hash.value);
+        }
+    }
+    print!("bc7enc blocks with alpha: {with_alpha}, packed by mode:");
+    for count in packed {
+        print!(" {count}");
+    }
+    println!();
+}
+
+fn dump_bc7block(seed: u64, blocks: u32) {
+    const PARTITION_BITS: [u32; 8] = [4, 6, 6, 6, 0, 0, 0, 6];
+    const COLOR_INDEX_BITS: [u32; 8] = [3, 3, 2, 2, 2, 2, 4, 2];
+    const ALPHA_INDEX_BITS: [u32; 8] = [0, 0, 0, 0, 3, 2, 4, 2];
+    const COLOR_BITS: [u32; 8] = [4, 6, 5, 7, 5, 7, 7, 5];
+    const ALPHA_BITS: [u32; 8] = [0, 0, 0, 0, 6, 8, 7, 5];
+
+    let mut random = Random { state: seed };
+    let mut hash = Hash::new();
+    let mut unpacked_ok = 0u32;
+    for i in 0..blocks {
+        let mut results = OptimizationResults::default();
+        let mode = (i % 8) as usize;
+        results.mode = mode as u32;
+        results.partition = random.next() % (1 << PARTITION_BITS[mode]);
+        results.rotation = if mode == 4 || mode == 5 { random.next() % 4 } else { 0 };
+        results.index_selector = if mode == 4 { random.next() % 2 } else { 0 };
+        let color_index_bits = COLOR_INDEX_BITS[mode] + results.index_selector;
+        let alpha_index_bits = ALPHA_INDEX_BITS[mode] - results.index_selector;
+        for k in 0..16 {
+            results.selectors[k] = (random.next() % (1 << color_index_bits)) as u8;
+            results.alpha_selectors[k] = if mode == 4 || mode == 5 { (random.next() % (1 << alpha_index_bits)) as u8 } else { 0 };
+        }
+        for k in 0..3 {
+            for c in 0..4 {
+                let bits = if c == 3 { ALPHA_BITS[mode] } else { COLOR_BITS[mode] };
+                results.low[k][c] = (random.next() % (1 << bits)) as u8;
+                results.high[k][c] = (random.next() % (1 << bits)) as u8;
+            }
+            results.pbits[k][0] = random.next() % 2;
+            results.pbits[k][1] = random.next() % 2;
+        }
+
+        let mut block = [0xEEu8; 16];
+        bc7enc::encode_bc7_block(&mut block, &results);
+        hash.add(&block);
+
+        let mut unpacked = [[0xEEu8; 4]; 16];
+        let ok = bc7decomp::unpack_bc7(&block, &mut unpacked);
+        unpacked_ok += u32::from(ok);
+        hash.add(&[u8::from(ok)]);
+        hash.add(unpacked.as_flattened());
+
+        if (i + 1) % 100000 == 0 || i + 1 == blocks {
+            println!("bc7block {} {:016x}", i + 1, hash.value);
+        }
+    }
+    println!("bc7block unpacked: {unpacked_ok}");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (Some(what), Some(seed), Some(blocks)) = (args.get(1), args.get(2).and_then(|s| s.parse::<u64>().ok()), args.get(3).and_then(|s| s.parse::<u32>().ok())) else {
@@ -390,6 +545,8 @@ fn main() {
         "unpack" => dump_unpack(seed, blocks),
         "bc1" => dump_bc1(seed, blocks),
         "bc345" => dump_bc345(seed, blocks),
+        "bc7enc" => dump_bc7enc(seed, blocks),
+        "bc7block" => dump_bc7block(seed, blocks),
         _ => std::process::exit(2),
     }
 }
