@@ -54,6 +54,13 @@
 //                                         onto an index that is already there. The report,
 //                                         every file written and the index each time
 //   NoolithParityDump textures <install>  an install's textures converted: the same
+//   NoolithParityDump level <seed>        a made-up install with a made-up level (vertex buffers of
+//                                         every layout, visuals of every kind, trees, sliding
+//                                         windows, collision, lights, and faults in each) read
+//                                         and written: what was read, every file written, and
+//                                         level.json
+//   NoolithParityDump levels <install>    every level of an install read and written: the same,
+//                                         without the text of level.json
 
 #include "NoolithData/Animation.h"
 #include "NoolithData/Archive.h"
@@ -65,6 +72,7 @@
 #include "NoolithData/GameMaterials.h"
 #include "NoolithData/Ini.h"
 #include "NoolithData/Json.h"
+#include "NoolithData/Level.h"
 #include "NoolithData/LevelSpawn.h"
 #include "NoolithData/LightAnimations.h"
 #include "NoolithData/Mesh.h"
@@ -1805,6 +1813,454 @@ std::string DumpTextures(const std::string& folder)
     std::filesystem::remove_all(root, ec);
     return out;
 }
+
+// One level read and written: what was read (the cells, the tree groups and where they stand,
+// the collision, the lights), the report of the writing, and every file written. `full` adds
+// the text of level.json.
+void DumpOneLevel(const noolith::VirtualFileSystem& vfs, const std::string& name, float cellSize, unsigned threads, bool glb, bool full,
+    const std::filesystem::path& outRoot, std::string& out)
+{
+    using namespace noolith;
+    out += "level ";
+    Escape(name, out);
+    out += "\n";
+    auto meshLine = [](const Mesh& mesh) {
+        return "vertices " + std::to_string(mesh.vertices.size()) + " indices " + std::to_string(mesh.indices.size()) + " sections "
+            + std::to_string(mesh.sections.size()) + " materials " + std::to_string(mesh.materials.size()) + " flags " + std::to_string(mesh.flags);
+    };
+    auto addFloats = [](Bytes& to, const float* values, std::size_t count) {
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            std::uint32_t bits;
+            std::memcpy(&bits, &values[i], 4);
+            for (int k = 0; k < 4; ++k)
+                to.push_back(static_cast<std::uint8_t>(bits >> (8 * k)));
+        }
+    };
+    try
+    {
+        const LevelData level = ReadLevel(vfs, name, cellSize, threads);
+        out += "name ";
+        Escape(level.name, out);
+        out += "\nxrlc " + std::to_string(level.xrlcVersion) + "\nvisuals " + std::to_string(level.visualsTotal) + " skipped "
+            + std::to_string(level.visualsSkipped) + "\n";
+        for (const std::string& warning : level.warnings)
+        {
+            out += "warning ";
+            Escape(warning, out);
+            out += "\n";
+        }
+        out += "cells " + std::to_string(level.cells.size()) + "\n";
+        for (const LevelCell& cell : level.cells)
+            out += "cell " + std::to_string(cell.x) + " " + std::to_string(cell.y) + " " + meshLine(cell.mesh) + "\n";
+        out += "trees " + std::to_string(level.trees.size()) + "\n";
+        for (const LevelTreeGroup& tree : level.trees)
+        {
+            Bytes places;
+            for (const auto& instance : tree.instances)
+                addFloats(places, instance.data(), 12);
+            out += "tree " + meshLine(tree.mesh) + " instances " + std::to_string(tree.instances.size()) + " " + CrcOf(places) + "\n";
+        }
+        out += "collision " + std::to_string(level.collision.size()) + "\n";
+        for (const LevelCell& cell : level.collision)
+            out += "cell " + std::to_string(cell.x) + " " + std::to_string(cell.y) + " " + meshLine(cell.mesh) + "\n";
+        out += "lights " + std::to_string(level.lights.size()) + "\n";
+        for (const LevelLight& light : level.lights)
+        {
+            Bytes values;
+            addFloats(values, light.color, 3);
+            addFloats(values, light.position, 3);
+            addFloats(values, light.direction, 3);
+            addFloats(values, &light.range, 1);
+            out += "light " + std::to_string(light.type) + " " + std::to_string(light.controller) + " " + CrcOf(values) + "\n";
+        }
+        const LevelWriteReport report = WriteLevel(level, outRoot, glb, threads);
+        out += "written files " + std::to_string(report.files) + " bytes " + std::to_string(report.bytes) + " triangles "
+            + std::to_string(report.triangles) + " collision " + std::to_string(report.collisionTriangles) + " tree instances "
+            + std::to_string(report.treeInstances) + "\n";
+        const std::filesystem::path folder = outRoot / "levels" / PathFromUtf8(level.name);
+        DumpFolder(folder, out);
+        if (full)
+        {
+            const Bytes json = ReadBytes(PathToUtf8(folder / "level.json"));
+            out.append(json.begin(), json.end());
+        }
+    }
+    catch (const std::exception& e)
+    {
+        out += "threw ";
+        Escape(e.what(), out);
+        out += "\n";
+    }
+}
+
+std::string DumpLevelSeed(const std::string& seedText)
+{
+    using namespace noolith;
+    namespace fs = std::filesystem;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    auto u16 = [](std::string& f, std::uint32_t v) {
+        f.push_back(static_cast<char>(static_cast<std::uint8_t>(v)));
+        f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> 8)));
+    };
+    auto u32 = [](std::string& f, std::uint32_t v) {
+        for (int k = 0; k < 4; ++k)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> (8 * k))));
+    };
+    auto f32 = [&u32](std::string& f, float v) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &v, 4);
+        u32(f, bits);
+    };
+    auto noise = [&next](std::string& f, std::uint32_t count) {
+        for (std::uint32_t i = 0; i < count; ++i)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(next())));
+    };
+    // A number a float holds exactly: -2000..2000 over `scale`.
+    auto sane = [&next](float scale) {
+        const int v = static_cast<int>(next() % 4001) - 2000;
+        return static_cast<float>(v) / scale;
+    };
+    auto chunk = [&u32](std::string& to, std::uint32_t id, const std::string& data) {
+        u32(to, id);
+        u32(to, static_cast<std::uint32_t>(data.size()));
+        to += data;
+    };
+
+    // The vertex layouts: each element's offset, type, usage and usage index.
+    struct El
+    {
+        std::uint16_t offset;
+        std::uint8_t type, usage, index;
+    };
+    static const std::vector<std::vector<El>> layouts = {
+        {{0, 2, 0, 0}, {12, 4, 3, 0}, {16, 4, 6, 0}, {20, 4, 7, 0}, {24, 6, 5, 0}, {28, 6, 5, 1}},
+        {{0, 2, 0, 0}, {12, 4, 3, 0}, {16, 4, 6, 0}, {20, 4, 7, 0}, {24, 4, 10, 0}, {28, 6, 5, 0}},
+        {{0, 2, 0, 0}, {12, 4, 3, 0}, {16, 4, 6, 0}, {20, 4, 7, 0}, {24, 7, 5, 0}},
+        {{0, 2, 0, 0}, {12, 2, 3, 0}, {24, 1, 5, 0}, {32, 1, 5, 1}},
+        {{0, 3, 0, 0}, {16, 8, 3, 0}, {20, 10, 6, 0}, {28, 10, 7, 0}, {36, 15, 5, 0}, {40, 11, 5, 1}, {44, 8, 10, 0}},
+        {{0, 2, 0, 0}, {12, 9, 5, 0}, {16, 3, 10, 0}, {32, 13, 5, 1}, {36, 16, 5, 2}, {44, 5, 10, 1}, {48, 12, 3, 0}, {56, 0, 9, 0}}};
+    auto sizeOf = [](std::uint8_t type) -> std::uint32_t {
+        if (type < 4)
+            return (type + 1u) * 4u;
+        return type == 7 || type == 10 || type == 12 || type == 16 ? 8u : 4u;
+    };
+
+    // level.geom: the vertex buffers, the index buffers, the sliding windows.
+    const std::uint32_t vbCount = 1 + next() % 3;
+    std::vector<std::uint32_t> vertexCounts;
+    std::string vbs;
+    u32(vbs, vbCount);
+    for (std::uint32_t b = 0; b < vbCount; ++b)
+    {
+        const std::vector<El>& layout = layouts[next() % layouts.size()];
+        for (const El& e : layout)
+        {
+            u16(vbs, 0);
+            u16(vbs, e.offset);
+            vbs.push_back(static_cast<char>(e.type));
+            vbs.push_back('\0');
+            vbs.push_back(static_cast<char>(e.usage));
+            vbs.push_back(static_cast<char>(e.index));
+        }
+        u16(vbs, 0xFF);
+        u16(vbs, 0);
+        vbs.push_back(static_cast<char>(17));
+        vbs.append(3, '\0');
+        const std::uint32_t count = 20 + next() % 200;
+        vertexCounts.push_back(count);
+        u32(vbs, count);
+        for (std::uint32_t v = 0; v < count; ++v)
+            for (const El& e : layout)
+            {
+                if (e.type < 4)
+                    for (std::uint32_t k = 0; k <= e.type; ++k)
+                        f32(vbs, sane(e.usage == 0 ? 8.0f : 64.0f));
+                else if (e.type == 15 || e.type == 16)
+                    for (std::uint32_t k = 0; k < sizeOf(e.type) / 2; ++k)
+                        u16(vbs, next() & 0xBFFFu);   // (no infinities, nothing that is not a number)
+                else
+                    noise(vbs, sizeOf(e.type));
+            }
+    }
+    const std::uint32_t ibCount = 1 + next() % 2;
+    std::string ibs;
+    u32(ibs, ibCount);
+    for (std::uint32_t b = 0; b < ibCount; ++b)
+    {
+        const std::uint32_t count = 3 * (30 + next() % 200);
+        u32(ibs, count);
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            const std::uint32_t index = next() % 16;
+            u16(ibs, next() % 300 == 0 ? 500u : index);
+        }
+    }
+    std::string geom;
+    chunk(geom, 9, vbs);
+    chunk(geom, 10, ibs);
+    if (next() % 4 != 0)
+    {
+        std::string swis;
+        const std::uint32_t count = 1 + next() % 3;
+        u32(swis, count);
+        for (std::uint32_t s = 0; s < count; ++s)
+        {
+            noise(swis, 16);
+            const std::uint32_t windows = next() % 3;
+            u32(swis, windows);
+            for (std::uint32_t w = 0; w < windows; ++w)
+            {
+                u32(swis, 3 * (next() % 10));
+                u16(swis, next() % 20);
+                u16(swis, next() % 100);
+            }
+        }
+        chunk(geom, 11, swis);
+    }
+
+    // level: the header, the shaders, the visuals, the lights.
+    std::string levelFile;
+    if (next() % 8 != 0)
+    {
+        std::string header;
+        u16(header, 13 + next() % 2);
+        u16(header, 0);
+        chunk(levelFile, 1, header);
+    }
+    static const char* const shaderNames[] = {"", "default/wood\\wood_board1,lmap#1_1", "def_shaders\\def_aref/trees\\trees_fuflo",
+        "details\\set/Terrain\\Terrain_made_up,terrain\\terrain_made_up_mask", "noslash", "effects\\water/water\\water_studen,,levels_dummy,",
+        "models\\selflight/lights\\lights_a", "default/", "/wood\\wood_plank,LMAP#2_3"};
+    const std::uint32_t shaderCount = 3 + next() % 7;
+    {
+        std::string shaders;
+        u32(shaders, shaderCount);
+        for (std::uint32_t i = 0; i < shaderCount; ++i)
+        {
+            shaders += shaderNames[i];
+            shaders.push_back('\0');
+        }
+        chunk(levelFile, 2, shaders);
+    }
+    // A geometry container: where a visual's vertices and indices are.
+    struct Container
+    {
+        std::uint32_t vb, vBase, vCount, ib, iBase, iCount, shader;
+    };
+    auto container = [&next, &vertexCounts, vbCount, ibCount, shaderCount] {
+        Container c;
+        c.vb = next() % vbCount;
+        c.vBase = next() % (vertexCounts[c.vb] - 16);
+        c.vCount = 16 + next() % (vertexCounts[c.vb] - 16 - c.vBase + 1);
+        c.ib = next() % ibCount;
+        c.iBase = 3 * (next() % 20);
+        c.iCount = 3 * (1 + next() % 8);
+        c.shader = next() % (shaderCount + 2);
+        return c;
+    };
+    Container treeKinds[3];
+    for (Container& c : treeKinds)
+        c = container();
+    const std::uint32_t visualCount = 20 + next() % 40;
+    const std::uint32_t oddity = next() % 12;
+    const std::uint32_t oddAt = next() % visualCount;
+    {
+        std::string visuals;
+        for (std::uint32_t i = 0; i < visualCount; ++i)
+        {
+            static const std::uint8_t types[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 7, 7, 7, 11, 11, 1, 1, 6, 3, 10, 8, 0};
+            const std::uint8_t type = types[next() % 24];
+            const bool tree = type == 7 || type == 11;
+            const std::uint32_t fault = next() % 40;
+            Container c = container();
+            if (tree)
+                c = treeKinds[next() % 3];
+            if (fault == 1)
+                c.vb = vbCount;
+            if (fault == 2)
+                c.iCount = 300000;
+            std::string ogf;
+            if (fault != 4)
+            {
+                std::string header;
+                header.push_back(static_cast<char>(4));
+                header.push_back(static_cast<char>(type));
+                u16(header, c.shader);
+                noise(header, 28);
+                chunk(ogf, 1, header);
+            }
+            if (fault != 0)
+            {
+                std::string gc;
+                u32(gc, c.vb);
+                u32(gc, c.vBase);
+                u32(gc, c.vCount);
+                u32(gc, c.ib);
+                u32(gc, c.iBase);
+                u32(gc, c.iCount);
+                if (fault == 3)
+                    gc.resize(8);
+                chunk(ogf, 21, gc);
+            }
+            if (type == 2 && next() % 3 != 0)
+            {
+                std::string swi;
+                noise(swi, 16);
+                const std::uint32_t windows = next() % 3;
+                u32(swi, windows);
+                for (std::uint32_t w = 0; w < windows; ++w)
+                {
+                    u32(swi, 3 * (next() % 10));
+                    u16(swi, 1 + next() % 6);
+                    u16(swi, next() % 100);
+                }
+                chunk(ogf, 6, swi);
+            }
+            if (tree && fault != 5)
+            {
+                std::string def;
+                for (int k = 0; k < 16; ++k)
+                    f32(def, sane(16.0f));
+                noise(def, 24);
+                chunk(ogf, 12, def);
+            }
+            if (type == 11 && next() % 4 != 0)
+            {
+                std::string sc;
+                u32(sc, next() % 4);
+                chunk(ogf, 20, sc);
+            }
+            std::uint32_t id = i;
+            if (i == oddAt && oddity == 1)
+                id |= 0x80000000u;
+            else if (i == oddAt && oddity == 2)
+                id = 1000 + i;
+            else if (i == oddAt && oddity == 3 && i > 0)
+                id = i - 1;
+            chunk(visuals, id, ogf);
+        }
+        chunk(levelFile, 3, visuals);
+    }
+    if (next() % 5 != 0)
+    {
+        std::string lights;
+        const std::uint32_t count = next() % 5;
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            u32(lights, next() % 4);
+            u32(lights, 1 + next() % 3);
+            for (int k = 0; k < 26; ++k)
+                f32(lights, sane(16.0f));
+        }
+        noise(lights, next() % 50);
+        chunk(levelFile, 6, lights);
+    }
+
+    // level.cform: the collision's vertices and triangles, each with its game material.
+    std::string cform;
+    {
+        const std::uint32_t vertices = 30 + next() % 100;
+        const std::uint32_t faces = 20 + next() % 200;
+        u32(cform, 4);
+        u32(cform, vertices);
+        u32(cform, faces);
+        noise(cform, 24);
+        for (std::uint32_t i = 0; i < vertices * 3; ++i)
+            f32(cform, sane(8.0f));
+        for (std::uint32_t i = 0; i < faces; ++i)
+        {
+            for (int k = 0; k < 3; ++k)
+            {
+                const std::uint32_t corner = next() % vertices;
+                u32(cform, next() % 40 == 0 ? vertices + corner : corner);
+            }
+            const std::uint32_t material = next() % 5;
+            u32(cform, material | ((next() & 0x3FFFFu) << 14));
+        }
+        if (next() % 15 == 0)
+            cform.resize(cform.size() - 1 - next() % 40);
+    }
+
+    // The install: what marks the game, and the level's files loose under gamedata.
+    const fs::path root = ScratchFolder("level-" + seedText);
+    const fs::path install = root / "install";
+    WriteMadeUp(install / "fsgame.ltx", "; made up\n");
+    static const char* const marks[] = {"bin/XR_3DA.exe", "bin/xrEngine.exe", "Stalker-COP.exe"};
+    WriteMadeUp(install / marks[next() % 3], "x");
+    static const char* const levelNames[] = {"l01_made_up", "Zaton", "k00.marsh"};
+    const std::string levelName = levelNames[next() % 3];
+    const fs::path levels = install / "gamedata" / "levels";
+    WriteMadeUp(levels / levelName / "level", levelFile);
+    WriteMadeUp(levels / levelName / "level.geom", geom);
+    if (next() % 5 != 0)
+        WriteMadeUp(levels / levelName / "level.cform", cform);
+    WriteMadeUp(levels / levelName / "terrain" / "terrain_made_up.dds", "x");
+    WriteMadeUp(levels / "empty" / "level", "x");
+    WriteMadeUp(levels / "deep" / "inner" / "level", "x");
+    WriteMadeUp(levels / "nolevel" / "level.geom", "x");
+    static const float cellSizes[] = {10000.0f, 2500.0f, 50000.0f};
+    const float cellSize = cellSizes[next() % 3];
+    const unsigned threads = next() % 3;
+
+    std::string out;
+    const auto found = IdentifyInstall(install);
+    if (!found)
+    {
+        out += "not an install\n";
+    }
+    else
+    {
+        try
+        {
+            const VirtualFileSystem vfs(*found);
+            for (const std::string& name : ListLevels(vfs))
+            {
+                out += "listed ";
+                Escape(name, out);
+                out += "\n";
+            }
+            DumpOneLevel(vfs, levelName, cellSize, threads, true, true, root / "out", out);
+            DumpOneLevel(vfs, "empty", cellSize, threads, false, true, root / "out", out);
+            DumpOneLevel(vfs, "nowhere", cellSize, threads, false, true, root / "out", out);
+        }
+        catch (const std::exception& e)
+        {
+            out += "no game data: ";
+            Escape(e.what(), out);
+            out += "\n";
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    return out;
+}
+
+std::string DumpLevels(const std::string& folder)
+{
+    using namespace noolith;
+    const auto install = IdentifyInstall(PathFromUtf8(folder));
+    if (!install)
+        return "not an install\n";
+    std::string out;
+    const std::filesystem::path root = ScratchFolder("levels");
+    try
+    {
+        const VirtualFileSystem vfs(*install);
+        for (const std::string& name : ListLevels(vfs))
+            DumpOneLevel(vfs, name, 10000.0f, 0, false, false, root, out);
+    }
+    catch (const std::exception&)
+    {
+        out += "no game data\n";
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -1869,6 +2325,10 @@ int main(int argc, char** argv)
         out = DumpTextureConversion(argv[2]);
     else if (what == "textures" && argc > 2)
         out = DumpTextures(argv[2]);
+    else if (what == "level" && argc > 2)
+        out = DumpLevelSeed(argv[2]);
+    else if (what == "levels" && argc > 2)
+        out = DumpLevels(argv[2]);
     else
     {
         std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");

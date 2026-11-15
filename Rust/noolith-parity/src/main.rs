@@ -54,12 +54,20 @@
 //!                                      index that is already there. The report, every file
 //!                                      written and the index each time
 //!   noolith-parity textures <install>  an install's textures converted: the same
+//!   noolith-parity level <seed>        a made-up install with a made-up level (vertex buffers of
+//!                                      every layout, visuals of every kind, trees, sliding
+//!                                      windows, collision, lights, and faults in each) read and
+//!                                      written: what was read, every file written, and
+//!                                      level.json
+//!   noolith-parity levels <install>    every level of an install read and written: the same,
+//!                                      without the text of level.json
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
 use noolith_data::animation::{read_motions, write_nanim};
 use noolith_data::archive::Archive;
 use noolith_data::ogf::{read_ogf, read_ogf_physics};
+use noolith_data::level::{list_levels, read_level, write_level};
 use noolith_data::level_spawn::{read_level_spawn, read_static_particles};
 use noolith_data::compression::crc32;
 use noolith_data::console::Console;
@@ -68,7 +76,7 @@ use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
 use noolith_data::ltx::Ltx;
 use noolith_data::mesh::{blend_mode_from_shader, compute_bounds, compute_tangents, shader_blend_from_shader, write_glb, write_nmesh, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex, NMESH_FLAG_VERTEX_COLOR};
-use noolith_data::paths::{lexically_relative, path_to_utf8};
+use noolith_data::paths::{lexically_relative, path_from_utf8, path_to_utf8};
 use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
 use noolith_data::sound::{decode_ogg, read_ogg_params};
@@ -1607,6 +1615,418 @@ fn dump_textures(folder: &str) -> Vec<u8> {
     out
 }
 
+/// One level read and written: what was read (the cells, the tree groups and where they stand,
+/// the collision, the lights), the report of the writing, and every file written. `full` adds
+/// the text of level.json.
+#[allow(clippy::too_many_arguments)]
+fn dump_one_level(vfs: &Vfs, name: &str, cell_size: f32, threads: usize, glb: bool, full: bool, out_root: &Path, out: &mut Vec<u8>) {
+    out.extend_from_slice(b"level ");
+    escape(name, out);
+    out.push(b'\n');
+    let mesh_line = |mesh: &Mesh| format!("vertices {} indices {} sections {} materials {} flags {}", mesh.vertices.len(), mesh.indices.len(), mesh.sections.len(), mesh.materials.len(), mesh.flags);
+    fn add_floats(to: &mut Vec<u8>, values: &[f32]) {
+        for value in values {
+            to.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+    }
+    let mut run = || -> Result<(), String> {
+        let level = read_level(vfs, name, cell_size, threads)?;
+        out.extend_from_slice(b"name ");
+        escape(&level.name, out);
+        out.extend_from_slice(format!("\nxrlc {}\nvisuals {} skipped {}\n", level.xrlc_version, level.visuals_total, level.visuals_skipped).as_bytes());
+        for warning in &level.warnings {
+            out.extend_from_slice(b"warning ");
+            escape(warning, out);
+            out.push(b'\n');
+        }
+        out.extend_from_slice(format!("cells {}\n", level.cells.len()).as_bytes());
+        for cell in &level.cells {
+            out.extend_from_slice(format!("cell {} {} {}\n", cell.x, cell.y, mesh_line(&cell.mesh)).as_bytes());
+        }
+        out.extend_from_slice(format!("trees {}\n", level.trees.len()).as_bytes());
+        for tree in &level.trees {
+            let mut places = Vec::new();
+            for instance in &tree.instances {
+                add_floats(&mut places, instance);
+            }
+            out.extend_from_slice(format!("tree {} instances {} {}\n", mesh_line(&tree.mesh), tree.instances.len(), crc_of(&places)).as_bytes());
+        }
+        out.extend_from_slice(format!("collision {}\n", level.collision.len()).as_bytes());
+        for cell in &level.collision {
+            out.extend_from_slice(format!("cell {} {} {}\n", cell.x, cell.y, mesh_line(&cell.mesh)).as_bytes());
+        }
+        out.extend_from_slice(format!("lights {}\n", level.lights.len()).as_bytes());
+        for light in &level.lights {
+            let mut values = Vec::new();
+            add_floats(&mut values, &light.color);
+            add_floats(&mut values, &light.position);
+            add_floats(&mut values, &light.direction);
+            add_floats(&mut values, &[light.range]);
+            out.extend_from_slice(format!("light {} {} {}\n", light.light_type, light.controller, crc_of(&values)).as_bytes());
+        }
+        let report = write_level(&level, out_root, glb, threads)?;
+        out.extend_from_slice(
+            format!("written files {} bytes {} triangles {} collision {} tree instances {}\n", report.files, report.bytes, report.triangles, report.collision_triangles, report.tree_instances).as_bytes(),
+        );
+        let folder = out_root.join("levels").join(path_from_utf8(&level.name));
+        dump_folder(&folder, out);
+        if full {
+            out.extend_from_slice(&std::fs::read(folder.join("level.json")).unwrap_or_default());
+        }
+        Ok(())
+    };
+    if let Err(error) = run() {
+        out.extend_from_slice(b"threw ");
+        escape(&error, out);
+        out.push(b'\n');
+    }
+}
+
+fn dump_level_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    fn u16(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&(v as u16).to_le_bytes());
+    }
+    fn u32(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32(f: &mut Vec<u8>, v: f32) {
+        f.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    let noise = |f: &mut Vec<u8>, count: u32| {
+        for _ in 0..count {
+            f.push(next() as u8);
+        }
+    };
+    // A number a float holds exactly: -2000..2000 over `scale`.
+    let sane = |scale: f32| ((next() % 4001) as i32 - 2000) as f32 / scale;
+    fn chunk(to: &mut Vec<u8>, id: u32, data: &[u8]) {
+        u32(to, id);
+        u32(to, data.len() as u32);
+        to.extend_from_slice(data);
+    }
+
+    // The vertex layouts: each element's offset, type, usage and usage index.
+    type El = (u16, u8, u8, u8);
+    const LAYOUTS: [&[El]; 6] = [
+        &[(0, 2, 0, 0), (12, 4, 3, 0), (16, 4, 6, 0), (20, 4, 7, 0), (24, 6, 5, 0), (28, 6, 5, 1)],
+        &[(0, 2, 0, 0), (12, 4, 3, 0), (16, 4, 6, 0), (20, 4, 7, 0), (24, 4, 10, 0), (28, 6, 5, 0)],
+        &[(0, 2, 0, 0), (12, 4, 3, 0), (16, 4, 6, 0), (20, 4, 7, 0), (24, 7, 5, 0)],
+        &[(0, 2, 0, 0), (12, 2, 3, 0), (24, 1, 5, 0), (32, 1, 5, 1)],
+        &[(0, 3, 0, 0), (16, 8, 3, 0), (20, 10, 6, 0), (28, 10, 7, 0), (36, 15, 5, 0), (40, 11, 5, 1), (44, 8, 10, 0)],
+        &[(0, 2, 0, 0), (12, 9, 5, 0), (16, 3, 10, 0), (32, 13, 5, 1), (36, 16, 5, 2), (44, 5, 10, 1), (48, 12, 3, 0), (56, 0, 9, 0)],
+    ];
+    let size_of = |kind: u8| -> u32 {
+        if kind < 4 {
+            (u32::from(kind) + 1) * 4
+        } else if kind == 7 || kind == 10 || kind == 12 || kind == 16 {
+            8
+        } else {
+            4
+        }
+    };
+
+    // level.geom: the vertex buffers, the index buffers, the sliding windows.
+    let vb_count = 1 + next() % 3;
+    let mut vertex_counts: Vec<u32> = Vec::new();
+    let mut vbs = Vec::new();
+    u32(&mut vbs, vb_count);
+    for _ in 0..vb_count {
+        let layout = LAYOUTS[(next() % LAYOUTS.len() as u32) as usize];
+        for &(offset, kind, usage, index) in layout {
+            u16(&mut vbs, 0);
+            u16(&mut vbs, u32::from(offset));
+            vbs.extend_from_slice(&[kind, 0, usage, index]);
+        }
+        u16(&mut vbs, 0xFF);
+        u16(&mut vbs, 0);
+        vbs.extend_from_slice(&[17, 0, 0, 0]);
+        let count = 20 + next() % 200;
+        vertex_counts.push(count);
+        u32(&mut vbs, count);
+        for _ in 0..count {
+            for &(_, kind, usage, _) in layout {
+                if kind < 4 {
+                    for _ in 0..=kind {
+                        f32(&mut vbs, sane(if usage == 0 { 8.0 } else { 64.0 }));
+                    }
+                } else if kind == 15 || kind == 16 {
+                    for _ in 0..size_of(kind) / 2 {
+                        u16(&mut vbs, next() & 0xBFFF); // (no infinities, nothing that is not a number)
+                    }
+                } else {
+                    noise(&mut vbs, size_of(kind));
+                }
+            }
+        }
+    }
+    let ib_count = 1 + next() % 2;
+    let mut ibs = Vec::new();
+    u32(&mut ibs, ib_count);
+    for _ in 0..ib_count {
+        let count = 3 * (30 + next() % 200);
+        u32(&mut ibs, count);
+        for _ in 0..count {
+            let index = next() % 16;
+            u16(&mut ibs, if next() % 300 == 0 { 500 } else { index });
+        }
+    }
+    let mut geom = Vec::new();
+    chunk(&mut geom, 9, &vbs);
+    chunk(&mut geom, 10, &ibs);
+    if next() % 4 != 0 {
+        let mut swis = Vec::new();
+        let count = 1 + next() % 3;
+        u32(&mut swis, count);
+        for _ in 0..count {
+            noise(&mut swis, 16);
+            let windows = next() % 3;
+            u32(&mut swis, windows);
+            for _ in 0..windows {
+                u32(&mut swis, 3 * (next() % 10));
+                u16(&mut swis, next() % 20);
+                u16(&mut swis, next() % 100);
+            }
+        }
+        chunk(&mut geom, 11, &swis);
+    }
+
+    // level: the header, the shaders, the visuals, the lights.
+    let mut level_file = Vec::new();
+    if next() % 8 != 0 {
+        let mut header = Vec::new();
+        u16(&mut header, 13 + next() % 2);
+        u16(&mut header, 0);
+        chunk(&mut level_file, 1, &header);
+    }
+    const SHADER_NAMES: [&str; 9] = [
+        "",
+        "default/wood\\wood_board1,lmap#1_1",
+        "def_shaders\\def_aref/trees\\trees_fuflo",
+        "details\\set/Terrain\\Terrain_made_up,terrain\\terrain_made_up_mask",
+        "noslash",
+        "effects\\water/water\\water_studen,,levels_dummy,",
+        "models\\selflight/lights\\lights_a",
+        "default/",
+        "/wood\\wood_plank,LMAP#2_3",
+    ];
+    let shader_count = 3 + next() % 7;
+    {
+        let mut shaders = Vec::new();
+        u32(&mut shaders, shader_count);
+        for name in &SHADER_NAMES[..shader_count as usize] {
+            shaders.extend_from_slice(name.as_bytes());
+            shaders.push(0);
+        }
+        chunk(&mut level_file, 2, &shaders);
+    }
+    // A geometry container: where a visual's vertices and indices are.
+    #[derive(Clone, Copy, Default)]
+    struct Container {
+        vb: u32,
+        v_base: u32,
+        v_count: u32,
+        ib: u32,
+        i_base: u32,
+        i_count: u32,
+        shader: u32,
+    }
+    let container = || {
+        let vb = next() % vb_count;
+        let v_base = next() % (vertex_counts[vb as usize] - 16);
+        let v_count = 16 + next() % (vertex_counts[vb as usize] - 16 - v_base + 1);
+        let ib = next() % ib_count;
+        let i_base = 3 * (next() % 20);
+        let i_count = 3 * (1 + next() % 8);
+        let shader = next() % (shader_count + 2);
+        Container { vb, v_base, v_count, ib, i_base, i_count, shader }
+    };
+    let mut tree_kinds = [Container::default(); 3];
+    for kind in &mut tree_kinds {
+        *kind = container();
+    }
+    let visual_count = 20 + next() % 40;
+    let oddity = next() % 12;
+    let odd_at = next() % visual_count;
+    {
+        let mut visuals = Vec::new();
+        for i in 0..visual_count {
+            const TYPES: [u8; 24] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 7, 7, 7, 11, 11, 1, 1, 6, 3, 10, 8, 0];
+            let kind = TYPES[(next() % 24) as usize];
+            let tree = kind == 7 || kind == 11;
+            let fault = next() % 40;
+            let mut c = container();
+            if tree {
+                c = tree_kinds[(next() % 3) as usize];
+            }
+            if fault == 1 {
+                c.vb = vb_count;
+            }
+            if fault == 2 {
+                c.i_count = 300_000;
+            }
+            let mut ogf = Vec::new();
+            if fault != 4 {
+                let mut header = vec![4, kind];
+                u16(&mut header, c.shader);
+                noise(&mut header, 28);
+                chunk(&mut ogf, 1, &header);
+            }
+            if fault != 0 {
+                let mut gc = Vec::new();
+                for value in [c.vb, c.v_base, c.v_count, c.ib, c.i_base, c.i_count] {
+                    u32(&mut gc, value);
+                }
+                if fault == 3 {
+                    gc.truncate(8);
+                }
+                chunk(&mut ogf, 21, &gc);
+            }
+            if kind == 2 && next() % 3 != 0 {
+                let mut swi = Vec::new();
+                noise(&mut swi, 16);
+                let windows = next() % 3;
+                u32(&mut swi, windows);
+                for _ in 0..windows {
+                    u32(&mut swi, 3 * (next() % 10));
+                    u16(&mut swi, 1 + next() % 6);
+                    u16(&mut swi, next() % 100);
+                }
+                chunk(&mut ogf, 6, &swi);
+            }
+            if tree && fault != 5 {
+                let mut def = Vec::new();
+                for _ in 0..16 {
+                    f32(&mut def, sane(16.0));
+                }
+                noise(&mut def, 24);
+                chunk(&mut ogf, 12, &def);
+            }
+            if kind == 11 && next() % 4 != 0 {
+                let mut sc = Vec::new();
+                u32(&mut sc, next() % 4);
+                chunk(&mut ogf, 20, &sc);
+            }
+            let mut id = i;
+            if i == odd_at && oddity == 1 {
+                id |= 0x8000_0000;
+            } else if i == odd_at && oddity == 2 {
+                id = 1000 + i;
+            } else if i == odd_at && oddity == 3 && i > 0 {
+                id = i - 1;
+            }
+            chunk(&mut visuals, id, &ogf);
+        }
+        chunk(&mut level_file, 3, &visuals);
+    }
+    if next() % 5 != 0 {
+        let mut lights = Vec::new();
+        let count = next() % 5;
+        for _ in 0..count {
+            u32(&mut lights, next() % 4);
+            u32(&mut lights, 1 + next() % 3);
+            for _ in 0..26 {
+                f32(&mut lights, sane(16.0));
+            }
+        }
+        let extra = next() % 50;
+        noise(&mut lights, extra);
+        chunk(&mut level_file, 6, &lights);
+    }
+
+    // level.cform: the collision's vertices and triangles, each with its game material.
+    let mut cform = Vec::new();
+    {
+        let vertices = 30 + next() % 100;
+        let faces = 20 + next() % 200;
+        u32(&mut cform, 4);
+        u32(&mut cform, vertices);
+        u32(&mut cform, faces);
+        noise(&mut cform, 24);
+        for _ in 0..vertices * 3 {
+            f32(&mut cform, sane(8.0));
+        }
+        for _ in 0..faces {
+            for _ in 0..3 {
+                let corner = next() % vertices;
+                u32(&mut cform, if next() % 40 == 0 { vertices + corner } else { corner });
+            }
+            let material = next() % 5;
+            u32(&mut cform, material | ((next() & 0x3FFFF) << 14));
+        }
+        if next() % 15 == 0 {
+            let cut = 1 + (next() % 40) as usize;
+            cform.truncate(cform.len() - cut);
+        }
+    }
+
+    // The install: what marks the game, and the level's files loose under gamedata.
+    let root = scratch_folder(&format!("level-{seed}"));
+    let install = root.join("install");
+    write_made_up(&install.join("fsgame.ltx"), b"; made up\n");
+    const MARKS: [&str; 3] = ["bin/XR_3DA.exe", "bin/xrEngine.exe", "Stalker-COP.exe"];
+    write_made_up(&install.join(MARKS[(next() % 3) as usize]), b"x");
+    const LEVEL_NAMES: [&str; 3] = ["l01_made_up", "Zaton", "k00.marsh"];
+    let level_name = LEVEL_NAMES[(next() % 3) as usize];
+    let levels = install.join("gamedata").join("levels");
+    write_made_up(&levels.join(level_name).join("level"), &level_file);
+    write_made_up(&levels.join(level_name).join("level.geom"), &geom);
+    if next() % 5 != 0 {
+        write_made_up(&levels.join(level_name).join("level.cform"), &cform);
+    }
+    write_made_up(&levels.join(level_name).join("terrain").join("terrain_made_up.dds"), b"x");
+    write_made_up(&levels.join("empty").join("level"), b"x");
+    write_made_up(&levels.join("deep").join("inner").join("level"), b"x");
+    write_made_up(&levels.join("nolevel").join("level.geom"), b"x");
+    const CELL_SIZES: [f32; 3] = [10000.0, 2500.0, 50000.0];
+    let cell_size = CELL_SIZES[(next() % 3) as usize];
+    let threads = (next() % 3) as usize;
+
+    let mut out = Vec::new();
+    match identify_install(&install) {
+        None => out.extend_from_slice(b"not an install\n"),
+        Some(found) => match Vfs::new(&found) {
+            Ok(vfs) => {
+                for name in list_levels(&vfs) {
+                    out.extend_from_slice(b"listed ");
+                    escape(&name, &mut out);
+                    out.push(b'\n');
+                }
+                dump_one_level(&vfs, level_name, cell_size, threads, true, true, &root.join("out"), &mut out);
+                dump_one_level(&vfs, "empty", cell_size, threads, false, true, &root.join("out"), &mut out);
+                dump_one_level(&vfs, "nowhere", cell_size, threads, false, true, &root.join("out"), &mut out);
+            }
+            Err(error) => {
+                out.extend_from_slice(b"no game data: ");
+                escape(&error, &mut out);
+                out.push(b'\n');
+            }
+        },
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
+fn dump_levels(folder: &str) -> Vec<u8> {
+    let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
+    let mut out = Vec::new();
+    let root = scratch_folder("levels");
+    match Vfs::new(&install) {
+        Ok(vfs) => {
+            for name in list_levels(&vfs) {
+                dump_one_level(&vfs, &name, 10000.0, 0, false, false, &root, &mut out);
+            }
+        }
+        Err(_) => out.extend_from_slice(b"no game data\n"),
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let (Some("sndenv"), Some(path), Some(library)) = (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
@@ -1642,6 +2062,8 @@ fn main() {
         (Some("vfs"), Some(path)) => dump_vfs(path),
         (Some("texconv"), Some(seed)) => dump_texture_conversion(seed),
         (Some("textures"), Some(path)) => dump_textures(path),
+        (Some("level"), Some(seed)) => dump_level_seed(seed),
+        (Some("levels"), Some(path)) => dump_levels(path),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);

@@ -18,6 +18,7 @@ pub mod game_install;
 pub mod game_materials;
 pub mod ini;
 pub mod json;
+pub mod level;
 pub mod level_spawn;
 pub mod light_animations;
 pub mod ltx;

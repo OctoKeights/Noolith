@@ -32,9 +32,14 @@
 #   texconv   a made-up install's textures converted (everything, some of it again on top,
 #             without the enhancer, onto an index that is already there): the report, every
 #             file written and the index each time, 50 times (needs no files)
+#   level     a made-up install with a made-up level (vertex buffers of every layout, visuals of
+#             every kind, trees, sliding windows, collision, lights, and faults in each) read
+#             and written, 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   textures  an install's textures converted: the report, every file written and the index
+#   levels    every level of an install read and written: its cells, trees, collision and
+#             lights, and every file written
 #   oggs      the X-Ray parameters of every .ogg of an install
 #   sounds    every .ogg of an install decoded to samples
 set -u
@@ -122,6 +127,7 @@ seeded mesh 50
 seeded texture 50
 seeded enhancer 50
 seeded texconv 50
+seeded level 50
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {
@@ -143,6 +149,7 @@ whole() {
 
 whole vfs
 whole textures
+whole levels
 whole oggs
 whole sounds
 [ "$bad" -eq 0 ]
