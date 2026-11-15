@@ -97,15 +97,18 @@ Dependency order, with the riskiest piece pulled forward.
   each needs a decision when its module is ported: compile the same C file into the Rust
   library, take a crate after all, or port it.
 - **stb_vorbis, ported.** The C++ decodes Ogg Vorbis with stb_vorbis. It is ported to Rust
-  whole (the API for a file in memory, which Noolith uses, and the one for a file that arrives
-  in pieces, which it doesn't), as a crate with nothing under it and no `unsafe`,
-  `rustb-vorbis`. It was written here and moved to a repository of its own
+  whole (the API for a file in memory, which Noolith uses, and the ones for a file on disk and
+  for a file that arrives in pieces, which it doesn't), as a crate with nothing under it and
+  no `unsafe`, `rustb-vorbis`. It was written here and moved to a repository of its own
   (https://github.com/OctoKeights/rustb-vorbis, public, and on crates.io), which `noolith-data` depends on at
   one commit; this repository no longer holds a copy. It keeps stb_vorbis's float operations
   in order, so the samples are the same to the bit, and it is checked against the C library itself,
   not only through `parity.sh`: its `compare/compare.sh` runs every function of both over a
-  folder of sounds (see its README for what has been compared). After moving `rev` on to a
-  newer commit of it, run `parity.sh`'s `sounds`. Two things found on the way:
+  folder of sounds (see its README for what has been compared). Since its version 0.1.2 it
+  also decodes in less time than the C library does (its README has the measurements). After
+  moving `rev` on to a newer commit of it, run `parity.sh`'s `sounds`. A commit that `rev`
+  names has to stay in that repository: squashing or rewriting its history there leaves `rev`
+  pointing at nothing. Two things found on the way:
   - stb_vorbis's tables depend on how it is built. It uses `<math.h>`'s `M_PI`, a double, and
     where there is none (Microsoft's compiler, which builds the game) a float of its own; and
     built as C++ with the float, some cosines and sines are the float functions. The samples
