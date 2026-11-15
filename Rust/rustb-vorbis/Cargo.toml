@@ -5,6 +5,8 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT OR Unlicense"
 readme = "README.md"
+# The tests and their sounds stay in the repository, out of the published package.
+exclude = ["tests/"]
 keywords = ["vorbis", "ogg", "audio", "decoder", "stb"]
 categories = ["multimedia::audio", "multimedia::encoding"]
 
