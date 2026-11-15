@@ -96,8 +96,9 @@ Dependency order, with the riskiest piece pulled forward.
   library, take a crate after all, or port it.
 - **stb_vorbis, ported.** The C++ decodes Ogg Vorbis with stb_vorbis. It is ported to Rust
   whole (its API for a file in memory), as a crate with nothing under it and no `unsafe`,
-  `Rust/rustb-vorbis`, written to be lifted out into a repository of its own; `noolith-data`
-  uses it from the workspace. It keeps stb_vorbis's float operations in order, so the samples
+  `Rust/rustb-vorbis`, which is also a repository of its own
+  (https://github.com/OctoKeights/rustb-vorbis: the same files, to be kept the same);
+  `noolith-data` uses the copy in this workspace. It keeps stb_vorbis's float operations in order, so the samples
   are the same to the bit, and it is checked against the C itself, not only through
   `parity.sh`: `rustb-vorbis/compare/compare.sh` runs every function of both over a folder of
   sounds (see the crate's README for what has been compared). Two things found on the way:
