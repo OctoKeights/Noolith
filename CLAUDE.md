@@ -20,10 +20,12 @@
 - Run `cargo test` in `Rust/` before committing anything that touches it. A ported module also
   has to pass `Rust/parity.sh` against the C++ on the games' files.
 - A Rust module names the C++ file it is a port of and keeps its behaviour. No third-party
-  crates in `noolith-data`: the standard library and Sam's own `rustb-vorbis` only (the port of
-  stb_vorbis, from https://github.com/OctoKeights/rustb-vorbis, held to one commit by `rev` in
-  `Rust/noolith-data/Cargo.toml`). A change to the decoder goes into that repository; then
-  `rev` moves on here.
+  crates in `noolith-data`: the standard library and Sam's own two only. `rustb-vorbis` is the
+  port of stb_vorbis, from https://github.com/OctoKeights/rustb-vorbis, held to one commit by
+  `rev` in `Rust/noolith-data/Cargo.toml`; a change to the decoder goes into that repository,
+  then `rev` moves on here. `bc7enc-rdo` is the port of bc7enc_rdo (texture block compression),
+  in `Rust/bc7enc-rdo` until it moves to a repository of its own; a change to it has to pass
+  its `compare/compare.sh` against the C++ library.
 - The C++ core is the reference until it is replaced: fixes only there, and nothing deleted
   while Unreal builds against it.
 

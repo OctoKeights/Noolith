@@ -40,6 +40,11 @@
 //!   noolith-parity thm <file.thm>      a texture's parameters
 //!   noolith-parity texture <seed>      made-up DDS and THM files (every layout, cube maps,
 //!                                      volumes, cut-off and broken ones) through the same
+//!   noolith-parity enhance <file.dds>  a texture through the enhancer with the usual settings:
+//!                                      what comes out, and what its .ntex decodes to
+//!   noolith-parity enhancer <seed>     made-up images of every format through the enhancer
+//!                                      with the settings varied (and a made-up graphics
+//!                                      card), and their .ntex, whole and damaged, decoded
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
@@ -62,7 +67,8 @@ use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
 use noolith_data::sound::{decode_ogg, read_ogg_params};
 use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary};
-use noolith_data::texture::{guess_texture_role, is_srgb_role, read_dds, read_thm, write_ntex, TextureKind};
+use noolith_data::texture::{guess_texture_role, is_srgb_role, mip_data_size, read_dds, read_thm, write_ntex, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole};
+use noolith_data::texture_enhance::{decode_ntex, enhance_texture, GpuTextureJob, GpuTextureResult, TextureEnhanceOptions};
 use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
@@ -941,6 +947,224 @@ fn dump_details(path: &str) -> Vec<u8> {
     out
 }
 
+/// What decoding an .ntex gives.
+fn dump_decoded(ntex: &[u8], out: &mut Vec<u8>) {
+    match decode_ntex(ntex) {
+        Ok(decoded) => out.extend_from_slice(
+            format!(" decoded {} {} {} {} {} {}:{:08x}\n", decoded.width, decoded.height, decoded.role.name(), decoded.srgb as u8, decoded.has_alpha as u8, decoded.bgra.len(), crc32(&decoded.bgra))
+                .as_bytes(),
+        ),
+        Err(error) => {
+            out.extend_from_slice(b" not decoded: ");
+            escape(&error, out);
+            out.push(b'\n');
+        }
+    }
+}
+
+/// An image through the enhancer: what it is after, then what its .ntex decodes to.
+fn dump_enhanced(image: &mut TextureImage, role: TextureRole, options: &TextureEnhanceOptions, out: &mut Vec<u8>) {
+    match enhance_texture(image, role, options) {
+        Ok(changed) => {
+            out.extend_from_slice(
+                format!(
+                    "{} {} {} {} {} {} {}:{:08x}\n",
+                    if changed { "enhanced" } else { "kept" },
+                    image.format.name(),
+                    image.width,
+                    image.height,
+                    image.mips.len(),
+                    image.has_alpha as u8,
+                    image.data.len(),
+                    crc32(&image.data)
+                )
+                .as_bytes(),
+            );
+            for mip in &image.mips {
+                out.extend_from_slice(format!(" {} {} {} {}\n", mip.width, mip.height, mip.depth, mip.data_size).as_bytes());
+            }
+        }
+        Err(error) => {
+            out.extend_from_slice(b"error ");
+            escape(&error, out);
+            out.push(b'\n');
+        }
+    }
+    dump_decoded(&write_ntex(image, role), out);
+}
+
+fn dump_enhance(path: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut image = match read_dds(&std::fs::read(path).unwrap_or_default()) {
+        Ok(image) => image,
+        Err(error) => {
+            out.extend_from_slice(b"error ");
+            escape(&error, &mut out);
+            out.push(b'\n');
+            return out;
+        }
+    };
+    let role = guess_texture_role(texture_game_path(path), None, image.kind);
+    out.extend_from_slice(format!("role {}\n", role.name()).as_bytes());
+    dump_enhanced(&mut image, role, &TextureEnhanceOptions::default(), &mut out);
+    out
+}
+
+fn dump_enhancer(seed: &str) -> Vec<u8> {
+    use std::sync::{Arc, Mutex};
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+        state.get() >> 8
+    };
+    use PixelFormat::*;
+    let formats = [Bc1, Bc1, Bc2, Bc3, Bc3, Bc4, Bc5, Bc7, Bc7, Bgra8, Rgba8, G8, Rgba16F, Unknown, Bc1, Bc5];
+    let sizes = [4u32, 5, 8, 12, 16, 20, 3, 32, 7, 24, 9, 4];
+    let roles = [
+        TextureRole::Diffuse,
+        TextureRole::Diffuse,
+        TextureRole::Diffuse,
+        TextureRole::Bump,
+        TextureRole::BumpError,
+        TextureRole::Lightmap,
+        TextureRole::Mask,
+        TextureRole::Detail,
+        TextureRole::Sky,
+        TextureRole::Ui,
+        TextureRole::Normal,
+        TextureRole::Detail,
+    ];
+    let scales = [2u32, 2, 2, 2, 1, 3, 0, 4];
+    let sharpens = [0.5f32, 0.5, 0.0, 1.0];
+    let contrasts = [1.05f32, 1.05, 1.0, 1.2];
+    let max_sizes = [4096u32, 4096, 64, 16];
+    let put = |f: &mut Vec<u8>, o: usize, v: u32| f[o..o + 4].copy_from_slice(&v.to_le_bytes());
+
+    let mut out = Vec::new();
+    for n in 0..16 {
+        let mut image = TextureImage { format: formats[(next() % 16) as usize], ..TextureImage::default() };
+        image.width = sizes[(next() % 12) as usize];
+        image.height = sizes[(next() % 12) as usize];
+        // 0: a cube map, 1: a volume, 2: no mips at all, the rest: a plain texture
+        let shape = next() % 12;
+        if shape == 0 {
+            image.kind = TextureKind::Cube;
+            image.faces = 6;
+        } else if shape == 1 {
+            image.kind = TextureKind::Volume;
+            image.depth = 4;
+        }
+        image.has_alpha = next() % 4 == 0;
+        image.source_format = "made up".to_string();
+        let wanted = if shape == 2 { 0 } else { 1 + next() % 7 };
+        let smooth = next() % 2 == 0;
+        let opaque = next() % 2 == 0;
+        let base = next();
+        let (mut w, mut h) = (image.width, image.height);
+        for _ in 0..wanted {
+            let mip = NtexMip { width: w, height: h, depth: 1, reserved: 0, data_size: mip_data_size(image.format, w, h) };
+            let at = image.data.len();
+            for _ in 0..mip.data_size {
+                image.data.push(if smooth { base.wrapping_add(next() % 24) } else { next() } as u8);
+            }
+            if opaque && image.format == Bc1 {
+                // No block with see-through pixels: the first colour above the second, or the
+                // two the same and every pixel the first.
+                for block in image.data[at..].chunks_exact_mut(8) {
+                    let (c0, c1) = (u16::from_le_bytes([block[0], block[1]]), u16::from_le_bytes([block[2], block[3]]));
+                    if c0 < c1 {
+                        block.swap(0, 2);
+                        block.swap(1, 3);
+                    } else if c0 == c1 {
+                        block[4..8].fill(0);
+                    }
+                }
+            }
+            if opaque && (image.format == Bgra8 || image.format == Rgba8) {
+                for alpha in image.data[at..].iter_mut().skip(3).step_by(4) {
+                    *alpha = 255;
+                }
+            }
+            image.mips.push(mip);
+            if w == 1 && h == 1 {
+                break;
+            }
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        // Now and then the first mip says it is longer or shorter than it is, or half the data is gone.
+        let damage = next() % 10;
+        if damage == 0 && !image.mips.is_empty() {
+            image.mips[0].data_size += u64::from(1 + next() % 64);
+        } else if damage == 1 {
+            image.data.truncate(image.data.len() / 2);
+        } else if damage == 2 && !image.mips.is_empty() {
+            image.mips[0].data_size /= 2;
+        }
+
+        let role = roles[(next() % 12) as usize];
+        let mut options = TextureEnhanceOptions { enabled: next() % 10 != 0, ..TextureEnhanceOptions::default() };
+        options.scale = scales[(next() % 8) as usize];
+        options.sharpen = sharpens[(next() % 4) as usize];
+        options.contrast = contrasts[(next() % 4) as usize];
+        options.max_size = max_sizes[(next() % 4) as usize];
+        // 0: a graphics card that hands the pixels back as the top mip, 1: one that fails, the rest: none
+        let gpu = next() % 4;
+        let said = Arc::new(Mutex::new(Vec::new()));
+        if gpu < 2 {
+            let said = Arc::clone(&said);
+            options.gpu = Some(Arc::new(move |job: &GpuTextureJob| {
+                said.lock().unwrap().extend_from_slice(
+                    format!(
+                        " gpu {} {} {} {} {} {} {} {} {}:{:08x}\n",
+                        job.width,
+                        job.height,
+                        job.scale,
+                        job.colour as u8,
+                        bits(job.sharpen),
+                        bits(job.contrast),
+                        job.format.name(),
+                        job.mip_count,
+                        job.rgba.len(),
+                        crc32(&job.rgba)
+                    )
+                    .as_bytes(),
+                );
+                if gpu == 1 {
+                    return None;
+                }
+                let (width, height) = (job.width.wrapping_mul(job.scale), job.height.wrapping_mul(job.scale));
+                Some(GpuTextureResult { width, height, mips: vec![NtexMip { width, height, depth: 1, reserved: 0, data_size: job.rgba.len() as u64 }], data: job.rgba.clone() })
+            }));
+        }
+
+        out.extend_from_slice(format!("image {} {} {} {} {} role {}\n", n, image.format.name(), image.kind.name(), image.width, image.height, role.name()).as_bytes());
+        // (What the graphics card was asked comes before what came of it, as the C++ prints it.)
+        let mut after = Vec::new();
+        dump_enhanced(&mut image, role, &options, &mut after);
+        out.append(&mut said.lock().unwrap());
+        out.append(&mut after);
+
+        // Its .ntex with one thing wrong, four times.
+        let ntex = write_ntex(&image, role);
+        for _ in 0..4 {
+            let mut bad = ntex.clone();
+            match next() % 8 {
+                0 => bad.truncate((next() % (bad.len() as u32 + 1)) as usize),
+                1 => put(&mut bad, 12, 1 + next() % 2),                           // the kind
+                2 => put(&mut bad, 32, if next() % 2 == 0 { 0 } else { 1_000_000 }), // the number of mips
+                3 => put(&mut bad, 8, next() % 14),                               // the format
+                4 => put(&mut bad, 0, 0x1234_5678),                               // the magic
+                5 => put(&mut bad, 40, next() % 9),                               // the role (one there is)
+                6 => put(&mut bad, 16, 1 + next() % 100_000),                     // the width
+                _ => put(&mut bad, 36, next() % 4),                               // the flags
+            }
+            dump_decoded(&bad, &mut out);
+        }
+    }
+    out
+}
+
 fn dump_vfs(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
     let relative = |path: &Path| path_to_utf8(&lexically_relative(path, &install.root));
@@ -1015,6 +1239,8 @@ fn main() {
         (Some("dds"), Some(path)) => dump_dds(path),
         (Some("thm"), Some(path)) => dump_thm(path),
         (Some("texture"), Some(seed)) => dump_texture(seed),
+        (Some("enhance"), Some(path)) => dump_enhance(path),
+        (Some("enhancer"), Some(seed)) => dump_enhancer(seed),
         (Some("gamemtl"), Some(path)) => dump_game_materials(path),
         (Some("senv"), Some(path)) => dump_sound_environments(path),
         (Some("oggs"), Some(path)) => dump_ogg_params(path),

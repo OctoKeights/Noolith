@@ -40,6 +40,11 @@
 //   NoolithParityDump thm <file.thm>      a texture's parameters
 //   NoolithParityDump texture <seed>      made-up DDS and THM files (every layout, cube maps,
 //                                         volumes, cut-off and broken ones) through the same
+//   NoolithParityDump enhance <file.dds>  a texture through the enhancer with the usual settings:
+//                                         what comes out, and what its .ntex decodes to
+//   NoolithParityDump enhancer <seed>     made-up images of every format through the enhancer
+//                                         with the settings varied (and a made-up graphics
+//                                         card), and their .ntex, whole and damaged, decoded
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
@@ -65,6 +70,7 @@
 #include "NoolithData/SoundEnvironment.h"
 #include "NoolithData/Text.h"
 #include "NoolithData/Texture.h"
+#include "NoolithData/TextureEnhance.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cmath>
@@ -1144,6 +1150,224 @@ std::string DumpTexture(const std::string& seedText)
     return out;
 }
 
+// What decoding an .ntex gives.
+void DumpDecoded(const noolith::Bytes& ntex, std::string& out)
+{
+    using namespace noolith;
+    DecodedTexture decoded;
+    std::string error;
+    if (!DecodeNtex(ntex, decoded, &error))
+    {
+        out += " not decoded: ";
+        Escape(error, out);
+        out += "\n";
+        return;
+    }
+    char line[160];
+    std::snprintf(line, sizeof(line), " decoded %u %u %s %d %d %llu:%08x\n", decoded.width, decoded.height, ToString(decoded.role), decoded.srgb ? 1 : 0,
+        decoded.hasAlpha ? 1 : 0, static_cast<unsigned long long>(decoded.bgra.size()), Crc32(decoded.bgra.data(), decoded.bgra.size()));
+    out += line;
+}
+
+// An image through the enhancer: what it is after, then what its .ntex decodes to.
+void DumpEnhanced(noolith::TextureImage& image, noolith::TextureRole role, const noolith::TextureEnhanceOptions& options, std::string& out)
+{
+    using namespace noolith;
+    try
+    {
+        const bool changed = EnhanceTexture(image, role, options);
+        char line[160];
+        std::snprintf(line, sizeof(line), "%s %s %u %u %u %d %llu:%08x\n", changed ? "enhanced" : "kept", ToString(image.format), image.width, image.height,
+            static_cast<unsigned>(image.mips.size()), image.hasAlpha ? 1 : 0, static_cast<unsigned long long>(image.data.size()),
+            Crc32(image.data.data(), image.data.size()));
+        out += line;
+        for (const NtexMip& mip : image.mips)
+        {
+            std::snprintf(line, sizeof(line), " %u %u %u %llu\n", mip.width, mip.height, mip.depth, static_cast<unsigned long long>(mip.dataSize));
+            out += line;
+        }
+    }
+    catch (const std::exception& e)
+    {
+        out += "error ";
+        Escape(e.what(), out);
+        out += "\n";
+    }
+    DumpDecoded(WriteNtex(image, role), out);
+}
+
+std::string DumpEnhance(const std::string& path)
+{
+    using namespace noolith;
+    std::string out;
+    TextureImage image;
+    try
+    {
+        image = ReadDds(ReadBytes(path));
+    }
+    catch (const std::exception& e)
+    {
+        out += "error ";
+        Escape(e.what(), out);
+        out += "\n";
+        return out;
+    }
+    const TextureRole role = GuessTextureRole(TextureGamePath(path), nullptr, image.kind);
+    out += std::string("role ") + ToString(role) + "\n";
+    DumpEnhanced(image, role, TextureEnhanceOptions{}, out);
+    return out;
+}
+
+std::string DumpEnhancer(const std::string& seedText)
+{
+    using namespace noolith;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const PixelFormat formats[16] = {PixelFormat::BC1, PixelFormat::BC1, PixelFormat::BC2, PixelFormat::BC3, PixelFormat::BC3, PixelFormat::BC4,
+        PixelFormat::BC5, PixelFormat::BC7, PixelFormat::BC7, PixelFormat::BGRA8, PixelFormat::RGBA8, PixelFormat::G8, PixelFormat::RGBA16F,
+        PixelFormat::Unknown, PixelFormat::BC1, PixelFormat::BC5};
+    static const std::uint32_t sizes[12] = {4, 5, 8, 12, 16, 20, 3, 32, 7, 24, 9, 4};
+    static const TextureRole roles[12] = {TextureRole::Diffuse, TextureRole::Diffuse, TextureRole::Diffuse, TextureRole::Bump, TextureRole::BumpError,
+        TextureRole::Lightmap, TextureRole::Mask, TextureRole::Detail, TextureRole::Sky, TextureRole::Ui, TextureRole::Normal, TextureRole::Detail};
+    static const std::uint32_t scales[8] = {2, 2, 2, 2, 1, 3, 0, 4};
+    static const float sharpens[4] = {0.5f, 0.5f, 0.0f, 1.0f};
+    static const float contrasts[4] = {1.05f, 1.05f, 1.0f, 1.2f};
+    static const std::uint32_t maxSizes[4] = {4096, 4096, 64, 16};
+    auto put = [](Bytes& f, std::size_t o, std::uint32_t v) {
+        for (int k = 0; k < 4; ++k)
+            f[o + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(v >> (8 * k));
+    };
+
+    std::string out;
+    for (int n = 0; n < 16; ++n)
+    {
+        TextureImage image;
+        image.format = formats[next() % 16];
+        image.width = sizes[next() % 12];
+        image.height = sizes[next() % 12];
+        // 0: a cube map, 1: a volume, 2: no mips at all, the rest: a plain texture
+        const std::uint32_t shape = next() % 12;
+        if (shape == 0)
+        {
+            image.kind = TextureKind::Cube;
+            image.faces = 6;
+        }
+        else if (shape == 1)
+        {
+            image.kind = TextureKind::Volume;
+            image.depth = 4;
+        }
+        image.hasAlpha = next() % 4 == 0;
+        image.sourceFormat = "made up";
+        const std::uint32_t wanted = shape == 2 ? 0 : 1 + next() % 7;
+        const bool smooth = next() % 2 == 0;
+        const bool opaque = next() % 2 == 0;
+        const std::uint32_t base = next();
+        std::uint32_t w = image.width, h = image.height;
+        for (std::uint32_t m = 0; m < wanted; ++m)
+        {
+            NtexMip mip;
+            mip.width = w;
+            mip.height = h;
+            mip.dataSize = MipDataSize(image.format, w, h);
+            const std::size_t at = image.data.size();
+            for (std::uint64_t i = 0; i < mip.dataSize; ++i)
+                image.data.push_back(static_cast<std::uint8_t>(smooth ? base + next() % 24 : next()));
+            if (opaque && image.format == PixelFormat::BC1)
+            {
+                // No block with see-through pixels: the first colour above the second, or the
+                // two the same and every pixel the first.
+                for (std::size_t b = at; b + 8 <= image.data.size(); b += 8)
+                {
+                    std::uint8_t* block = &image.data[b];
+                    const std::uint32_t c0 = block[0] | (block[1] << 8), c1 = block[2] | (block[3] << 8);
+                    if (c0 < c1)
+                    {
+                        std::swap(block[0], block[2]);
+                        std::swap(block[1], block[3]);
+                    }
+                    else if (c0 == c1)
+                        std::memset(block + 4, 0, 4);
+                }
+            }
+            if (opaque && (image.format == PixelFormat::BGRA8 || image.format == PixelFormat::RGBA8))
+                for (std::size_t i = at + 3; i < image.data.size(); i += 4)
+                    image.data[i] = 255;
+            image.mips.push_back(mip);
+            if (w == 1 && h == 1)
+                break;
+            w = std::max(1u, w / 2);
+            h = std::max(1u, h / 2);
+        }
+        // Now and then the first mip says it is longer or shorter than it is, or half the data is gone.
+        const std::uint32_t damage = next() % 10;
+        if (damage == 0 && !image.mips.empty())
+            image.mips[0].dataSize += 1 + next() % 64;
+        else if (damage == 1)
+            image.data.resize(image.data.size() / 2);
+        else if (damage == 2 && !image.mips.empty())
+            image.mips[0].dataSize /= 2;
+
+        const TextureRole role = roles[next() % 12];
+        TextureEnhanceOptions options;
+        options.enabled = next() % 10 != 0;
+        options.scale = scales[next() % 8];
+        options.sharpen = sharpens[next() % 4];
+        options.contrast = contrasts[next() % 4];
+        options.maxSize = maxSizes[next() % 4];
+        // 0: a graphics card that hands the pixels back as the top mip, 1: one that fails, the rest: none
+        const std::uint32_t gpu = next() % 4;
+        if (gpu < 2)
+            options.gpu = [&out, gpu](const GpuTextureJob& job, GpuTextureResult& result) {
+                char line[200];
+                std::snprintf(line, sizeof(line), " gpu %u %u %u %d %s %s %s %u %llu:%08x\n", job.width, job.height, job.scale, job.colour ? 1 : 0,
+                    Bits(job.sharpen).c_str(), Bits(job.contrast).c_str(), ToString(job.format), job.mipCount,
+                    static_cast<unsigned long long>(job.rgba.size()), Crc32(job.rgba.data(), job.rgba.size()));
+                out += line;
+                if (gpu == 1)
+                    return false;
+                result.width = job.width * job.scale;
+                result.height = job.height * job.scale;
+                NtexMip mip;
+                mip.width = result.width;
+                mip.height = result.height;
+                mip.dataSize = job.rgba.size();
+                result.mips.push_back(mip);
+                result.data = job.rgba;
+                return true;
+            };
+
+        char line[160];
+        std::snprintf(line, sizeof(line), "image %d %s %s %u %u role %s\n", n, ToString(image.format), ToString(image.kind), image.width, image.height,
+            ToString(role));
+        out += line;
+        DumpEnhanced(image, role, options, out);
+
+        // Its .ntex with one thing wrong, four times.
+        const Bytes ntex = WriteNtex(image, role);
+        for (int k = 0; k < 4; ++k)
+        {
+            Bytes bad = ntex;
+            switch (next() % 8)
+            {
+            case 0: bad.resize(next() % (bad.size() + 1)); break;
+            case 1: put(bad, 12, 1 + next() % 2); break;                      // the kind
+            case 2: put(bad, 32, next() % 2 == 0 ? 0u : 1000000u); break;     // the number of mips
+            case 3: put(bad, 8, next() % 14); break;                          // the format
+            case 4: put(bad, 0, 0x12345678u); break;                          // the magic
+            case 5: put(bad, 40, next() % 9); break;                          // the role (one there is)
+            case 6: put(bad, 16, 1 + next() % 100000); break;                 // the width
+            default: put(bad, 36, next() % 4); break;                         // the flags
+            }
+            DumpDecoded(bad, out);
+        }
+    }
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -1258,6 +1482,10 @@ int main(int argc, char** argv)
         out = DumpThm(argv[2]);
     else if (what == "texture" && argc > 2)
         out = DumpTexture(argv[2]);
+    else if (what == "enhance" && argc > 2)
+        out = DumpEnhance(argv[2]);
+    else if (what == "enhancer" && argc > 2)
+        out = DumpEnhancer(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else

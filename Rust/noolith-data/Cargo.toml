@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+# Texture block compression: the port of the C++'s bc7enc_rdo, written here and to move to a
+# repository of its own, as rustb-vorbis did.
+bc7enc-rdo = { path = "../bc7enc-rdo" }
 # The Ogg Vorbis decoder: the port of the C++'s stb_vorbis, Sam's own crate, from its repository.
 # Held to one commit: move `rev` on to take a newer one, and run parity.sh's `sounds` after.
 rustb-vorbis = { git = "https://github.com/OctoKeights/rustb-vorbis", rev = "389967725a5ac165f98a9112ba0b2d7a706e2e1e" }

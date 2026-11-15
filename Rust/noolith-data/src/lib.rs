@@ -32,6 +32,7 @@ pub mod sound_environment;
 pub mod text;
 pub mod texture;
 pub mod texture_conversion;
+pub mod texture_enhance;
 pub mod vfs;
 
 pub use game_install::{find_installs, identify_install, Edition, Game, GameInstall, Store};

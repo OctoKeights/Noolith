@@ -10,6 +10,7 @@ version = "0.1.0"
 name = "noolith-data"
 version = "0.1.0"
 dependencies = [
+ "bc7enc-rdo",
  "rustb-vorbis",
 ]
 

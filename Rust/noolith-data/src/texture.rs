@@ -597,6 +597,12 @@ pub fn write_ntex(image: &TextureImage, role: TextureRole) -> Vec<u8> {
 }
 
 impl PixelFormat {
+    /// The format a `.ntex` file's number stands for, if it is one.
+    pub fn from_u32(value: u32) -> Option<PixelFormat> {
+        use PixelFormat::*;
+        [Unknown, Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Bgra8, Rgba8, G8, Rgba16F].into_iter().find(|format| *format as u32 == value)
+    }
+
     /// `ToString(PixelFormat)`
     pub fn name(self) -> &'static str {
         match self {
@@ -627,6 +633,12 @@ impl TextureKind {
 }
 
 impl TextureRole {
+    /// The role a `.ntex` file's number stands for, if it is one.
+    pub fn from_u32(value: u32) -> Option<TextureRole> {
+        use TextureRole::*;
+        [Diffuse, Bump, BumpError, Lightmap, Mask, Detail, Sky, Ui, Normal].into_iter().find(|role| *role as u32 == value)
+    }
+
     /// `ToString(TextureRole)`
     pub fn name(self) -> &'static str {
         match self {
