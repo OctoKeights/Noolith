@@ -6,6 +6,7 @@
 //! function. `docs/RUST_REWRITE.md` has the order of the port and how each piece is checked
 //! against the C++ on the games' own data.
 
+pub mod action_planner;
 pub mod ai_graph;
 pub mod animation;
 pub mod archive;

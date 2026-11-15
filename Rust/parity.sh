@@ -49,6 +49,8 @@
 #   weathers  each game folder's weathers (in its configs or config folder): every weather's
 #             hours, the blend through a day and a half of each, the dynamic weather's chances,
 #             the ambient sets, the game clock
+#   planner   a made-up action planner through thirty steps (updates, the world and the goal
+#             changing, actions and evaluators added and removed), 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   textures  an install's textures converted: the report, every file written and the index
@@ -147,6 +149,7 @@ seeded texconv 50
 seeded level 50
 seeded aigraph 50
 seeded weather 50
+seeded planner 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {

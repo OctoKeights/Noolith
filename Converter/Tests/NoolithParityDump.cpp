@@ -80,7 +80,13 @@
 //   NoolithParityDump weather <seed>      times, directions and the sun at made-up moments, and
 //                                         a made-up config folder (Call of Pripyat's style or
 //                                         the older games') through the above
+//   NoolithParityDump planner <seed>      a made-up action planner (properties, some of them
+//                                         changing or failing, actions with their costs) through
+//                                         thirty steps: updates, the world and the goal changing,
+//                                         actions and evaluators added and removed. The plan,
+//                                         what runs, and everything asked on the way
 
+#include "NoolithData/ActionPlanner.h"
 #include "NoolithData/AiGraph.h"
 #include "NoolithData/Animation.h"
 #include "NoolithData/Archive.h"
@@ -115,6 +121,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <exception>
+#include <stdexcept>
 #include <filesystem>
 #include <fstream>
 #include <utility>
@@ -3319,6 +3326,223 @@ std::string DumpWeatherSeed(const std::string& seedText)
     fs::remove_all(root, ec);
     return out;
 }
+
+// --- the action planner
+
+struct PlanWorld
+{
+    std::vector<bool> values;   // the properties as the world has them
+    std::string log;            // what the evaluators and actions were asked to do, in order
+};
+
+struct DumpEvaluator : noolith::ai::PlannerEvaluator
+{
+    PlanWorld* world = nullptr;
+    std::uint32_t property = 0, id = 0, kind = 0;
+    int failAt = 0, calls = 0;
+    bool Evaluate() override
+    {
+        ++calls;
+        if (kind == 3 && calls == failAt)
+        {
+            world->log += "x" + std::to_string(id) + " ";
+            throw std::runtime_error("evaluator " + std::to_string(id) + " failed");
+        }
+        bool value = world->values[property];
+        if (kind == 2 && (calls / 5) % 2 == 1)
+            value = !value;   // one that changes its mind every five askings
+        world->log += "e" + std::to_string(id) + (value ? "+ " : "- ");
+        return value;
+    }
+};
+
+struct DumpAction : noolith::ai::PlannerAction
+{
+    PlanWorld* world = nullptr;
+    std::uint32_t id = 0;
+    bool odd = false, works = false;
+    std::vector<std::pair<std::uint32_t, bool>> does;   // what it makes of the world when it works
+    std::uint16_t Weight(const noolith::ai::WorldState& to, const noolith::ai::WorldState& from) const override
+    {
+        const std::uint16_t set = PlannerAction::Weight(to, from);
+        return odd ? static_cast<std::uint16_t>(set + (to.Properties().size() + 2 * from.Properties().size()) % 3) : set;
+    }
+    void Initialize() override { world->log += "+" + std::to_string(id) + " "; }
+    void Execute() override
+    {
+        world->log += "!" + std::to_string(id) + " ";
+        if (works)
+            for (const auto& [property, value] : does)
+                world->values[property] = value;
+    }
+    void Finalize() override { world->log += "-" + std::to_string(id) + " "; }
+};
+
+struct DumpPlanner : noolith::ai::ActionPlanner
+{
+    PlanWorld* world = nullptr;
+    ~DumpPlanner() override { Clear(); }
+    void MissingEvaluator(std::uint32_t condition) const override { world->log += "?" + std::to_string(condition) + " "; }
+};
+
+std::string DumpPlannerSeed(const std::string& seedText)
+{
+    using namespace noolith::ai;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    PlanWorld world;
+    DumpPlanner planner;
+    planner.world = &world;
+    planner.Reset();
+
+    // Now and then a problem too large to search through, which no plan solves.
+    const bool big = next() % 20 == 0;
+    const std::uint32_t properties = big ? 16 : 4 + next() % 6;
+    auto propertyId = [](std::uint32_t k) { return 1 + k * 3; };
+    auto makeEvaluator = [&](std::uint32_t k, std::uint32_t kind) {
+        DumpEvaluator* evaluator = new DumpEvaluator;
+        evaluator->world = &world;
+        evaluator->property = k;
+        evaluator->id = propertyId(k);
+        evaluator->kind = kind;
+        if (kind == 3)
+            evaluator->failAt = 4 + static_cast<int>(next() % 30);
+        return evaluator;
+    };
+    for (std::uint32_t k = 0; k < properties; ++k)
+    {
+        world.values.push_back(next() % 2 == 0);
+        const std::uint32_t kind = next() % 16;
+        if (kind >= 2)   // (0 and 1: a property nothing evaluates)
+            planner.AddEvaluator(propertyId(k), makeEvaluator(k, kind));
+    }
+    auto makeAction = [&](std::uint32_t index, std::uint32_t id) {
+        DumpAction* action = new DumpAction;
+        action->world = &world;
+        action->id = id;
+        const std::uint32_t conditions = big ? 0 : next() % 3;
+        for (std::uint32_t c = 0; c < conditions; ++c)
+        {
+            const std::uint32_t k = next() % properties;
+            action->AddCondition(WorldProperty(propertyId(k), next() % 2 == 0));
+        }
+        const std::uint32_t effects = big ? 1 : 1 + next() % 3;
+        for (std::uint32_t e = 0; e < effects; ++e)
+        {
+            const std::uint32_t k = big ? index % properties : next() % properties;
+            const bool value = next() % 2 == 0;
+            action->AddEffect(WorldProperty(propertyId(k), value));
+            action->does.emplace_back(k, value);
+        }
+        action->SetWeight(static_cast<std::uint16_t>(1 + next() % 4));
+        action->odd = next() % 5 == 0;
+        action->works = next() % 2 == 0;
+        return action;
+    };
+    const std::uint32_t actions = big ? 40 : 6 + next() % 10;
+    for (std::uint32_t i = 0; i < actions; ++i)
+        planner.AddAction(10 + i * 7, makeAction(i, 10 + i * 7));
+    auto makeTarget = [&](std::uint32_t count) {
+        WorldState target;
+        for (std::uint32_t t = 0; t < count; ++t)
+        {
+            // (Mostly something the world is not, so that there is something to plan.)
+            const std::uint32_t k = next() % properties;
+            target.Add(WorldProperty(propertyId(k), next() % 4 == 0 ? world.values[k] : !world.values[k]));
+        }
+        if (big)
+            target.Add(WorldProperty(9999, true));
+        return target;
+    };
+    planner.SetTarget(makeTarget(1 + next() % 3));
+
+    std::string out = std::string(big ? "big" : "small") + " properties " + std::to_string(properties) + " actions " + std::to_string(actions) + "\n";
+    const int steps = big ? 3 : 30;
+    for (int step = 0; step < steps; ++step)
+    {
+        const std::uint32_t op = next() % 24;
+        std::string said;
+        try
+        {
+            if (op == 12)
+            {
+                const std::uint32_t k = next() % properties;
+                world.values[k] = !world.values[k];
+            }
+            else if (op == 13)
+                planner.SetTarget(makeTarget(next() % 3));
+            else if (op == 14)
+                planner.RemoveAction(10 + (next() % (actions + 2)) * 7);
+            else if (op == 15)
+            {
+                const std::uint32_t index = next() % (actions + 4);
+                DumpAction* action = makeAction(index, 10 + index * 7);
+                if (!planner.AddAction(10 + index * 7, action))
+                {
+                    said = "taken";
+                    delete action;
+                }
+            }
+            else if (op == 16)
+                planner.RemoveEvaluator(propertyId(next() % properties));
+            else if (op == 17)
+            {
+                const std::uint32_t k = next() % properties;
+                DumpEvaluator* evaluator = makeEvaluator(k, 4);
+                if (!planner.AddEvaluator(propertyId(k), evaluator))
+                {
+                    said = "taken";
+                    delete evaluator;
+                }
+            }
+            else if (op == 18)
+                planner.Finalize();
+            else if (op == 19)
+                planner.Reset();
+            else if (op == 20)
+            {
+                const std::uint32_t id = 10 + (next() % actions) * 7;
+                const std::uint16_t weight = static_cast<std::uint16_t>(1 + next() % 6);
+                if (PlannerAction* action = planner.Action(id))
+                    action->SetWeight(weight);
+            }
+            else if (op == 21)
+            {
+                const std::uint32_t id = next() % 5;
+                planner.storage.Set(id, next() % 2 == 0);
+            }
+            else if (op == 22 && next() % 4 == 0)
+                planner.Clear();
+            else if (op == 23)
+                said = planner.Actual() ? "actual" : "not actual";
+            else
+                planner.Update();
+        }
+        catch (const std::exception& e)
+        {
+            said = std::string("threw ") + e.what();
+        }
+        out += "step " + std::to_string(op) + " " + said + " | plan";
+        for (const std::uint32_t id : planner.Solution())
+            out += " " + std::to_string(id);
+        out += std::string(" | ") + (planner.Failed() ? "failed" : "found") + (planner.SolutionChanged() ? " changed" : " kept") + " | running "
+            + std::to_string(planner.CurrentActionId()) + (planner.Initialized() ? " started" : " idle") + " | world";
+        for (const WorldProperty& p : planner.Current().Properties())
+            out += " " + std::to_string(p.condition) + (p.value ? "+" : "-");
+        out += " | target";
+        for (const WorldProperty& p : planner.Target().Properties())
+            out += " " + std::to_string(p.condition) + (p.value ? "+" : "-");
+        out += " | actions " + std::to_string(planner.Actions().size()) + " evaluators " + std::to_string(planner.Evaluators().size()) + " | stored";
+        for (std::uint32_t id = 0; id < 5; ++id)
+            out += planner.storage.Has(id) ? (planner.storage.Get(id) ? " +" : " -") : " .";
+        out += " | log " + Crc(world.log) + " " + std::to_string(world.log.size()) + " " + world.log.substr(0, 160) + "\n";
+        world.log.clear();
+    }
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -3401,6 +3625,8 @@ int main(int argc, char** argv)
         out = DumpWeatherOf(argv[2]);
     else if (what == "weather" && argc > 2)
         out = DumpWeatherSeed(argv[2]);
+    else if (what == "planner" && argc > 2)
+        out = DumpPlannerSeed(argv[2]);
     else
     {
         std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");

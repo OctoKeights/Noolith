@@ -80,9 +80,15 @@
 //!   noolith-parity weather <seed>      times, directions and the sun at made-up moments, and a
 //!                                      made-up config folder (Call of Pripyat's style or the
 //!                                      older games') through the above
+//!   noolith-parity planner <seed>      a made-up action planner (properties, some of them
+//!                                      changing or failing, actions with their costs) through
+//!                                      thirty steps: updates, the world and the goal changing,
+//!                                      actions and evaluators added and removed. The plan, what
+//!                                      runs, and everything asked on the way
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
+use noolith_data::action_planner::{ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState};
 use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph};
 use noolith_data::animation::{read_motions, write_nanim};
 use noolith_data::archive::Archive;
@@ -3044,6 +3050,241 @@ fn dump_weather_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// --- the action planner
+
+/// The properties as the world has them, and what the evaluators and actions were asked to do,
+/// in order.
+#[derive(Default)]
+struct PlanWorld {
+    values: RefCell<Vec<bool>>,
+    log: RefCell<String>,
+}
+
+struct DumpEvaluator {
+    world: Rc<PlanWorld>,
+    property: usize,
+    id: u32,
+    kind: u32,
+    fail_at: i32,
+    calls: i32,
+}
+
+impl PlannerEvaluator for DumpEvaluator {
+    fn evaluate(&mut self) -> Result<bool, String> {
+        self.calls += 1;
+        if self.kind == 3 && self.calls == self.fail_at {
+            self.world.log.borrow_mut().push_str(&format!("x{} ", self.id));
+            return Err(format!("evaluator {} failed", self.id));
+        }
+        let mut value = self.world.values.borrow()[self.property];
+        if self.kind == 2 && (self.calls / 5) % 2 == 1 {
+            value = !value; // one that changes its mind every five askings
+        }
+        self.world.log.borrow_mut().push_str(&format!("e{}{}", self.id, if value { "+ " } else { "- " }));
+        Ok(value)
+    }
+}
+
+struct DumpAction {
+    world: Rc<PlanWorld>,
+    id: u32,
+    odd: bool,
+    works: bool,
+    /// what it makes of the world when it works
+    does: Vec<(usize, bool)>,
+}
+
+impl ActionBehaviour for DumpAction {
+    fn weight(&self, set: u16, to: &WorldState, from: &WorldState) -> u16 {
+        if self.odd {
+            set + ((to.properties().len() + 2 * from.properties().len()) % 3) as u16
+        } else {
+            set
+        }
+    }
+    fn initialize(&mut self) -> Result<(), String> {
+        self.world.log.borrow_mut().push_str(&format!("+{} ", self.id));
+        Ok(())
+    }
+    fn execute(&mut self) -> Result<(), String> {
+        self.world.log.borrow_mut().push_str(&format!("!{} ", self.id));
+        if self.works {
+            for &(property, value) in &self.does {
+                self.world.values.borrow_mut()[property] = value;
+            }
+        }
+        Ok(())
+    }
+    fn finalize(&mut self) -> Result<(), String> {
+        self.world.log.borrow_mut().push_str(&format!("-{} ", self.id));
+        Ok(())
+    }
+}
+
+fn dump_planner_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let world = Rc::new(PlanWorld::default());
+    let mut planner = ActionPlanner::new();
+    let missing = world.clone();
+    planner.missing_evaluator = Some(Box::new(move |condition| missing.log.borrow_mut().push_str(&format!("?{condition} "))));
+    planner.reset();
+
+    // Now and then a problem too large to search through, which no plan solves.
+    let big = next() % 20 == 0;
+    let properties = if big { 16 } else { 4 + next() % 6 };
+    let property_id = |k: u32| 1 + k * 3;
+    let make_evaluator = |k: u32, kind: u32| -> Box<dyn PlannerEvaluator> {
+        let fail_at = if kind == 3 { 4 + (next() % 30) as i32 } else { 0 };
+        Box::new(DumpEvaluator { world: world.clone(), property: k as usize, id: property_id(k), kind, fail_at, calls: 0 })
+    };
+    for k in 0..properties {
+        let value = next() % 2 == 0;
+        world.values.borrow_mut().push(value);
+        let kind = next() % 16;
+        if kind >= 2 {
+            // (0 and 1: a property nothing evaluates)
+            let _ = planner.add_evaluator(property_id(k), make_evaluator(k, kind));
+        }
+    }
+    let make_action = |index: u32, id: u32| -> PlannerAction {
+        let mut conditions = Vec::new();
+        for _ in 0..if big { 0 } else { next() % 3 } {
+            let k = next() % properties;
+            conditions.push(WorldProperty::new(property_id(k), next() % 2 == 0));
+        }
+        let mut does = Vec::new();
+        for _ in 0..if big { 1 } else { 1 + next() % 3 } {
+            let k = if big { index % properties } else { next() % properties };
+            let value = next() % 2 == 0;
+            does.push((k as usize, value));
+        }
+        let weight = (1 + next() % 4) as u16;
+        let odd = next() % 5 == 0;
+        let works = next() % 2 == 0;
+        let effects: Vec<WorldProperty> = does.iter().map(|&(k, value)| WorldProperty::new(property_id(k as u32), value)).collect();
+        let mut action = PlannerAction::new(Box::new(DumpAction { world: world.clone(), id, odd, works, does }));
+        for condition in conditions {
+            action.add_condition(condition);
+        }
+        for effect in effects {
+            action.add_effect(effect);
+        }
+        action.set_weight(weight);
+        action
+    };
+    let actions = if big { 40 } else { 6 + next() % 10 };
+    for i in 0..actions {
+        let _ = planner.add_action(10 + i * 7, make_action(i, 10 + i * 7));
+    }
+    let make_target = |count: u32| {
+        let mut target = WorldState::default();
+        for _ in 0..count {
+            // (Mostly something the world is not, so that there is something to plan.)
+            let k = next() % properties;
+            let is = world.values.borrow()[k as usize];
+            target.add(WorldProperty::new(property_id(k), if next() % 4 == 0 { is } else { !is }));
+        }
+        if big {
+            target.add(WorldProperty::new(9999, true));
+        }
+        target
+    };
+    let count = 1 + next() % 3;
+    planner.set_target(&make_target(count));
+
+    let mut out = format!("{} properties {properties} actions {actions}\n", if big { "big" } else { "small" });
+    for _ in 0..if big { 3 } else { 30 } {
+        let op = next() % 24;
+        let mut said = String::new();
+        let mut step = || -> Result<(), String> {
+            match op {
+                12 => {
+                    let k = (next() % properties) as usize;
+                    let mut values = world.values.borrow_mut();
+                    values[k] = !values[k];
+                }
+                13 => {
+                    let count = next() % 3;
+                    planner.set_target(&make_target(count));
+                }
+                14 => {
+                    planner.remove_action(10 + (next() % (actions + 2)) * 7);
+                }
+                15 => {
+                    let index = next() % (actions + 4);
+                    if planner.add_action(10 + index * 7, make_action(index, 10 + index * 7)).is_err() {
+                        said = "taken".to_string();
+                    }
+                }
+                16 => {
+                    planner.remove_evaluator(property_id(next() % properties));
+                }
+                17 => {
+                    let k = next() % properties;
+                    if planner.add_evaluator(property_id(k), make_evaluator(k, 4)).is_err() {
+                        said = "taken".to_string();
+                    }
+                }
+                18 => planner.finalize()?,
+                19 => planner.reset(),
+                20 => {
+                    let id = 10 + (next() % actions) * 7;
+                    let weight = (1 + next() % 6) as u16;
+                    if let Some(action) = planner.action_mut(id) {
+                        action.set_weight(weight);
+                    }
+                }
+                21 => {
+                    let id = next() % 5;
+                    planner.storage.set(id, next() % 2 == 0);
+                }
+                22 if next() % 4 == 0 => planner.clear(),
+                23 => said = if planner.actual()? { "actual" } else { "not actual" }.to_string(),
+                _ => planner.update()?,
+            }
+            Ok(())
+        };
+        if let Err(error) = step() {
+            said = format!("threw {error}");
+        }
+        out += &format!("step {op} {said} | plan");
+        for id in planner.solution() {
+            out += &format!(" {id}");
+        }
+        out += &format!(
+            " | {}{} | running {}{} | world",
+            if planner.failed() { "failed" } else { "found" },
+            if planner.solution_changed() { " changed" } else { " kept" },
+            planner.current_action_id(),
+            if planner.initialized() { " started" } else { " idle" }
+        );
+        for p in planner.current().properties() {
+            out += &format!(" {}{}", p.condition, if p.value { "+" } else { "-" });
+        }
+        out += " | target";
+        for p in planner.target().properties() {
+            out += &format!(" {}{}", p.condition, if p.value { "+" } else { "-" });
+        }
+        out += &format!(" | actions {} evaluators {} | stored", planner.actions().len(), planner.evaluator_ids().count());
+        for id in 0..5 {
+            out += if !planner.storage.has(id) {
+                " ."
+            } else if planner.storage.get(id) {
+                " +"
+            } else {
+                " -"
+            };
+        }
+        let log = world.log.take();
+        out += &format!(" | log {:08x} {} {}\n", crc32(log.as_bytes()), log.len(), &log[..log.len().min(160)]);
+    }
+    out.into_bytes()
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let (Some("sndenv"), Some(path), Some(library)) = (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
@@ -3088,6 +3329,7 @@ fn main() {
         (Some("aigraph"), Some(seed)) => dump_ai_graph_seed(seed),
         (Some("weathers"), Some(path)) => dump_weather_of(path),
         (Some("weather"), Some(seed)) => dump_weather_seed(seed),
+        (Some("planner"), Some(seed)) => dump_planner_seed(seed),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);
