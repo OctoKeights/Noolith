@@ -6,6 +6,7 @@ are in [`docs/RUST_REWRITE.md`](../docs/RUST_REWRITE.md).
 | Crate | What |
 |---|---|
 | `noolith-data` | X-Ray's formats and game rules: the port of `Converter/NoolithData`. The standard library and [`rustb-vorbis`](https://github.com/OctoKeights/rustb-vorbis) (the Ogg Vorbis decoder, downloaded by cargo on the first build) only |
+| `bc7enc-rdo` | Texture block compression (BC1 to BC5 and BC7), which the converter's texture enhancer needs: a port of Richard Geldreich's bc7enc_rdo, the C++ library in `Converter/NoolithData/third_party`. In progress; to become a crate in a repository of its own, as `rustb-vorbis` did. `compare/compare.sh` checks it against the C++ |
 | `noolith-script` | The script engine: LuaJIT through its C interface. Needs `NOOLITH_LUAJIT_LIB_DIR` (the folder with LuaJIT's static library); builds empty without it |
 | `noolith-parity` | Prints what the Rust port makes of a game file, to compare with the C++ (`parity.sh`) |
 

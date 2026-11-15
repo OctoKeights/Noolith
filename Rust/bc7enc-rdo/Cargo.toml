@@ -1,0 +1,8 @@
+[package]
+name = "bc7enc-rdo"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Unlicense"
+description = "BC1-5 and BC7 texture block encoders and decoders: a port to Rust of Richard Geldreich's bc7enc_rdo (rgbcx, bc7enc, bc7decomp)."
+
+[dependencies]

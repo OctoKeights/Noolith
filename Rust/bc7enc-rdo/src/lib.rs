@@ -1,0 +1,13 @@
+//! Texture block compression: a port to Rust of the encoders and decoders of Richard Geldreich's
+//! [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo), function for function.
+//!
+//! - [`bc7decomp`]: BC7 blocks to pixels (`bc7decomp.cpp`).
+//!
+//! It keeps the C++'s behaviour, so a block comes out as the same bytes from both. It has no
+//! dependencies and no `unsafe`.
+
+#![forbid(unsafe_code)]
+// The code follows the C++'s line for line, and these are its shapes.
+#![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+
+pub mod bc7decomp;
