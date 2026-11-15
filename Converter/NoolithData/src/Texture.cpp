@@ -293,7 +293,8 @@ TextureImage ReadDds(const Bytes& file)
         std::uint64_t targetSize;  // one face, in the target format
     };
     std::vector<Level> levels;
-    const bool expand = legacy != Legacy::None && legacy != Legacy::RGBA8Masks;
+    // (L8 stays one byte a pixel, as G8: only the layouts that become BGRA8 are expanded.)
+    const bool expand = legacy != Legacy::None && legacy != Legacy::RGBA8Masks && legacy != Legacy::L8;
     std::uint64_t perFace = 0;
     for (std::uint32_t m = 0; m < mipCount; ++m)
     {

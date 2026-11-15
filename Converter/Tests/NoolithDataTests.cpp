@@ -144,6 +144,15 @@ void TestDds()
     Check(c.kind == TextureKind::Cube && c.faces == 6 && c.data.size() == 192 && c.data[96] == 16 && c.data[16] == 32,
         "DDS: cube map mip-major layout");
 
+    // An 8-bit luminance image is kept as it is (G8): 4x4 with one more mip, 16 + 4 bytes.
+    Bytes luminance = MakeDds(4, 4, 2, "\0\0\0\0", 0, 20);
+    const std::uint32_t luminanceFlag = 0x20000, luminanceBits = 8;
+    std::memcpy(&luminance[80], &luminanceFlag, 4);
+    std::memcpy(&luminance[88], &luminanceBits, 4);
+    const TextureImage l = ReadDds(luminance);
+    Check(l.format == PixelFormat::G8 && l.sourceFormat == "L8" && l.mips.size() == 2 && l.data.size() == 20 &&
+              l.data[0] == 0 && l.data[5] == 5 && l.data[19] == 19, "DDS: L8 is passed through as G8");
+
     const Bytes ntex = WriteNtex(a, TextureRole::Diffuse);
     NtexHeader h;
     std::memcpy(&h, ntex.data(), sizeof h);
