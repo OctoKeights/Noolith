@@ -14,6 +14,7 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
 | `Converter/NoolithConverter`, `Converter/ScriptHarness`, `Converter/Tests` | about 5,000 | Rust binaries and `cargo test` |
 | `Converter/NoolithData/third_party/stb/stb_vorbis.c` (the Ogg Vorbis decoder, third-party C) | 5,600, about 3,100 of them built | `rustb-vorbis`, a crate in a repository of its own (https://github.com/OctoKeights/rustb-vorbis) |
 | `Converter/NoolithData/third_party/bc7enc_rdo` (texture block compression, third-party C++) | 6,300 and its tables | `rustbcx`, a crate in a repository of its own (https://github.com/OctoKeights/rustbcx), with `bc7e`, the encoder the C++ build leaves out |
+| libogg (the Ogg container, third-party C; prebuilt in `Source/ThirdParty/Theora`) | 1,500 | `Rust/ogg-rs` (a working name), a crate to move to a repository of its own as the two above did |
 | `Source/Noolith`, `Source/NoolithScript` (Unreal modules) | about 25,000 | Stay C++ (Unreal needs it), reworked onto the core's C interface and thinned |
 | `Source/NoolithData` (one-line wrappers) | | Goes: Unreal links the Rust library instead |
 

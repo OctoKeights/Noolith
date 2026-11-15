@@ -6,6 +6,7 @@ are in [`docs/RUST_REWRITE.md`](../docs/RUST_REWRITE.md).
 | Crate | What |
 |---|---|
 | `noolith-data` | X-Ray's formats and game rules: the port of `Converter/NoolithData`. The standard library, [`rustb-vorbis`](https://github.com/OctoKeights/rustb-vorbis) (the Ogg Vorbis decoder) and [`rustbcx`](https://github.com/OctoKeights/rustbcx) (texture block compression, which the texture enhancer needs: the port of bc7enc_rdo, the C++ library in `Converter/NoolithData/third_party`) only, both Sam's own ports and both downloaded by cargo on the first build |
+| `ogg-rs` | The Ogg container: the port of libogg, the C library the C++ reads the games' videos with. A working name; it is to move to a repository of its own, as the two above did |
 | `noolith-script` | The script engine: LuaJIT through its C interface. Needs `NOOLITH_LUAJIT_LIB_DIR` (the folder with LuaJIT's static library); builds empty without it |
 | `noolith-parity` | Prints what the Rust port makes of a game file, to compare with the C++ (`parity.sh`) |
 

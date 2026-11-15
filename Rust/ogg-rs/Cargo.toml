@@ -1,0 +1,12 @@
+[package]
+name = "ogg-rs"
+description = "The Ogg container in pure Rust, ported from Xiph.Org's libogg: pages and packets in both directions, and the bit packers. Bit-identical output, no dependencies and no unsafe code."
+version = "0.1.0"
+edition = "2021"
+license = "BSD-3-Clause"
+readme = "README.md"
+
+[lib]
+name = "ogg_rs"
+
+[dependencies]
