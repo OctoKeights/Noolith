@@ -92,6 +92,12 @@
 //!   noolith-parity particle <seed>     hashes, colours and noise, then a made-up particles.xr
 //!                                      (actions of every kind over domains of every kind,
 //!                                      groups with children, faults) through the same
+//!   noolith-parity particlesgpu <particles.xr>  the records the graphics card simulates a
+//!                                      library from: its tables, a player built for every
+//!                                      group and effect (some freed on the way), commands, and
+//!                                      a made-up piece of level with rays into it
+//!   noolith-parity particlegpu <seed>  ranges taken and given back, pool sizes, then the same
+//!                                      for a made-up particles.xr
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
@@ -110,6 +116,7 @@ use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValu
 use noolith_data::ltx::Ltx;
 use noolith_data::mesh::{blend_mode_from_shader, compute_bounds, compute_tangents, shader_blend_from_shader, write_glb, write_nmesh, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex, NMESH_FLAG_VERTEX_COLOR};
 use noolith_data::particles::{particle_child_seed, particle_color, particle_fractal_sum3, particle_hash, particle_item_seed, particle_noise3, particle_noise_gradients, particle_noise_permutation, PAction, PVec, ParticleLibrary, ParticlePlayer, ParticleRandom};
+use noolith_data::particles_gpu::{append_collision_region, build_particle_player, build_particle_tables, free_particle_player, pack_particle_command, particle_pool_size, region_ray_pick, ParticleAllocators, ParticleCollisionRegion, ParticleCollisionTables, ParticlePlayerLayout, RangeAllocator};
 use noolith_data::paths::{lexically_relative, path_from_utf8, path_to_utf8};
 use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
@@ -3508,8 +3515,9 @@ fn dump_particles(path: &str) -> Vec<u8> {
     out
 }
 
-fn dump_particle_seed(seed: &str) -> Vec<u8> {
-    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+/// A made-up particles.xr, drawn from the sequence `state` is at: effects with actions of every
+/// kind over domains of every kind, groups with children, and faults.
+fn made_up_particles_file(state: &Cell<u32>) -> Vec<u8> {
     let next = || {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
         state.get() >> 8
@@ -3531,46 +3539,6 @@ fn dump_particle_seed(seed: &str) -> Vec<u8> {
     // Numbers a float holds exactly: a place (within six metres or so), and a small amount.
     let place = || ((next() % 401) as i32 - 200) as f32 / 32.0;
     let amount = || (next() % 65) as f32 / 16.0;
-    let mut out = Vec::new();
-
-    // What needs no library: the hashes and seeds, colours, the noise.
-    for i in 0..8u32 {
-        let a = next().wrapping_mul(2654435761);
-        let b = next();
-        let mut random = ParticleRandom::new(a, b, i, b >> 3);
-        let first = random.i();
-        let below = random.i_below(7);
-        out.extend_from_slice(format!("hash {} {} {} {first} {below} {}\n", particle_hash(a), particle_child_seed(a, b, i % 3, b >> 5), particle_item_seed(a, b % 9), bits(random.f())).as_bytes());
-    }
-    const CHANNELS: [f32; 10] = [0.0, 1.0, 0.5, -0.25, 1.5, 0.999, 255.0, 1e20, -1e20, 0.0039];
-    for _ in 0..12 {
-        let a = CHANNELS[(next() % 10) as usize];
-        let r = CHANNELS[(next() % 10) as usize];
-        let g = CHANNELS[(next() % 10) as usize];
-        let b = CHANNELS[(next() % 10) as usize];
-        out.extend_from_slice(format!("colour {}\n", particle_color(a, r, g, b)).as_bytes());
-    }
-    {
-        let mut tables = Vec::new();
-        for i in 0..514 {
-            add_u32(&mut tables, particle_noise_permutation()[i] as u32);
-            for value in particle_noise_gradients()[i] {
-                add_f32(&mut tables, value);
-            }
-        }
-        out.extend_from_slice(format!("noise tables {}\n", crc_of(&tables)).as_bytes());
-    }
-    for _ in 0..40 {
-        let x = place() * 5.0;
-        let y = place();
-        let z = place() * 0.125;
-        let v = PVec::new(x, y, z);
-        let frequency = amount() + 0.0625;
-        let octaves = (next() % 4) as i32;
-        out.extend_from_slice(format!("noise {} {}\n", bits(particle_noise3(v)), bits(particle_fractal_sum3(v, frequency, octaves))).as_bytes());
-    }
-
-    // A made-up particles.xr.
     let vec = |f: &mut Vec<u8>| {
         for _ in 0..3 {
             f32(f, place());
@@ -3820,9 +3788,258 @@ fn dump_particle_seed(seed: &str) -> Vec<u8> {
         let keep = next() % (file.len() as u32 + 1);
         file.truncate(keep as usize);
     }
+    file
+}
+
+fn dump_particle_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    // Numbers a float holds exactly: a place (within six metres or so), and a small amount.
+    let place = || ((next() % 401) as i32 - 200) as f32 / 32.0;
+    let amount = || (next() % 65) as f32 / 16.0;
+    let mut out = Vec::new();
+
+    // What needs no library: the hashes and seeds, colours, the noise.
+    for i in 0..8u32 {
+        let a = next().wrapping_mul(2654435761);
+        let b = next();
+        let mut random = ParticleRandom::new(a, b, i, b >> 3);
+        let first = random.i();
+        let below = random.i_below(7);
+        out.extend_from_slice(format!("hash {} {} {} {first} {below} {}\n", particle_hash(a), particle_child_seed(a, b, i % 3, b >> 5), particle_item_seed(a, b % 9), bits(random.f())).as_bytes());
+    }
+    const CHANNELS: [f32; 10] = [0.0, 1.0, 0.5, -0.25, 1.5, 0.999, 255.0, 1e20, -1e20, 0.0039];
+    for _ in 0..12 {
+        let a = CHANNELS[(next() % 10) as usize];
+        let r = CHANNELS[(next() % 10) as usize];
+        let g = CHANNELS[(next() % 10) as usize];
+        let b = CHANNELS[(next() % 10) as usize];
+        out.extend_from_slice(format!("colour {}\n", particle_color(a, r, g, b)).as_bytes());
+    }
+    {
+        let mut tables = Vec::new();
+        for i in 0..514 {
+            add_u32(&mut tables, particle_noise_permutation()[i] as u32);
+            for value in particle_noise_gradients()[i] {
+                add_f32(&mut tables, value);
+            }
+        }
+        out.extend_from_slice(format!("noise tables {}\n", crc_of(&tables)).as_bytes());
+    }
+    for _ in 0..40 {
+        let x = place() * 5.0;
+        let y = place();
+        let z = place() * 0.125;
+        let v = PVec::new(x, y, z);
+        let frequency = amount() + 0.0625;
+        let octaves = (next() % 4) as i32;
+        out.extend_from_slice(format!("noise {} {}\n", bits(particle_noise3(v)), bits(particle_fractal_sum3(v, frequency, octaves))).as_bytes());
+    }
+
+    let file = made_up_particles_file(&state);
     let mut lib = ParticleLibrary::default();
     lib.load(&file);
     dump_particle_library(&lib, &mut out);
+    out
+}
+
+/// The graphics card's records for a library: its tables, then a player built for every group
+/// and effect (some freed again on the way, so that ranges are used twice), commands, and a
+/// made-up piece of level to collide with and rays into it.
+fn dump_particle_gpu(lib: &ParticleLibrary, state: &Cell<u32>, out: &mut Vec<u8>) {
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let sane = |scale: f32| ((next() % 401) as i32 - 200) as f32 / scale;
+    let tables = build_particle_tables(lib);
+    {
+        let (mut defs, mut actions, mut noise) = (Vec::new(), Vec::new(), Vec::new());
+        for &v in &tables.defs {
+            add_u32(&mut defs, v);
+        }
+        for &v in tables.actions.iter().flatten() {
+            add_u32(&mut actions, v);
+        }
+        for &v in &tables.noise_perm {
+            add_u32(&mut noise, v as u32);
+        }
+        for &v in tables.noise_grad.iter().flatten() {
+            add_f32(&mut noise, v);
+        }
+        out.extend_from_slice(format!("tables defs {} actions {} noise {}\n", crc_of(&defs), crc_of(&actions), crc_of(&noise)).as_bytes());
+    }
+    let mut alloc = ParticleAllocators::default();
+    let mut live: Vec<ParticlePlayerLayout> = Vec::new();
+    let count = lib.group_count() + lib.effect_count() + 1;
+    for n in 0..count {
+        let mut name = if n < lib.group_count() {
+            lib.group_at(n).name.clone()
+        } else if n + 1 < count {
+            lib.effect_at(n - lib.group_count()).name.clone()
+        } else {
+            "no such thing".to_string()
+        };
+        if n % 3 == 1 {
+            name = name.replace('\\', "/").to_ascii_uppercase();
+        }
+        let mut writes = Vec::new();
+        let made = build_particle_player(lib, &name, particle_hash(n as u32 + 7), &mut alloc, &mut writes);
+        let l = made.clone().unwrap_or_default();
+        let (mut w, mut batches) = (Vec::new(), Vec::new());
+        for write in &writes {
+            add_u32(&mut w, write.buffer);
+            add_u32(&mut w, write.dword);
+            add_u32(&mut w, write.value);
+        }
+        for batch in &l.batches {
+            for v in [batch.def, batch.slot_first, batch.slots, batch.item, batch.kind] {
+                add_u32(&mut batches, v);
+            }
+        }
+        out.extend_from_slice(b"player ");
+        escape(&name, out);
+        out.extend_from_slice(format!("{}{}", if made.is_some() { " made " } else { " none " }, l.player).as_bytes());
+        for v in [l.emitter_first, l.emitter_count, l.main_emitters, l.action_state_first, l.action_state_count, l.item_first, l.item_count, l.pool_first, l.pool_count, l.slot_first, l.slot_count] {
+            out.extend_from_slice(format!(" {v}").as_bytes());
+        }
+        out.extend_from_slice(format!("{} batches {} writes {}\n", if l.collides { " collides" } else { " free" }, crc_of(&batches), crc_of(&w)).as_bytes());
+        if let Some(made) = made {
+            live.push(made);
+        }
+        if !live.is_empty() && next() % 3 == 0 {
+            let gone = (next() as usize) % live.len();
+            free_particle_player(&mut alloc, &live[gone]);
+            live.remove(gone);
+        }
+    }
+    free_particle_player(&mut alloc, &ParticlePlayerLayout::default());
+    out.extend_from_slice(b"sizes");
+    for ranges in [&alloc.players, &alloc.emitters, &alloc.action_states, &alloc.items, &alloc.pools, &alloc.slots] {
+        out.extend_from_slice(format!(" {}", ranges.size()).as_bytes());
+    }
+    out.push(b'\n');
+
+    let mut commands = Vec::new();
+    for _ in 0..3 {
+        let player = next() % 100;
+        let ops = next() % 32;
+        let ms = next() % 1000;
+        let mut m = [0.0f32; 16];
+        for v in &mut m {
+            *v = sane(16.0);
+        }
+        let x = sane(8.0);
+        let y = sane(8.0);
+        let z = sane(8.0);
+        pack_particle_command(player, ops, ms, &m, PVec::new(x, y, z), &mut commands);
+    }
+    let mut packed = Vec::new();
+    for &v in commands.iter().flatten() {
+        add_u32(&mut packed, v);
+    }
+    out.extend_from_slice(format!("commands {}\n", crc_of(&packed)).as_bytes());
+
+    // Two pieces of level, the second after the first in the tables; rays into the first.
+    let mut collision = ParticleCollisionTables::default();
+    let mut regions = [ParticleCollisionRegion::default(), ParticleCollisionRegion::default()];
+    for region in &mut regions {
+        const CELL_SIZES: [f32; 3] = [2.0, 0.5, 4.0];
+        region.min_x = sane(16.0);
+        region.min_z = sane(16.0);
+        region.cell_size = CELL_SIZES[(next() % 3) as usize];
+        region.dim_x = 1 + next() % 6;
+        region.dim_z = 1 + next() % 6;
+        let triangles = next() % 40;
+        for _ in 0..triangles {
+            let mut corners = [0.0f32; 9];
+            for v in &mut corners {
+                *v = sane(16.0);
+            }
+            region.triangles.push(corners);
+        }
+        append_collision_region(region, &mut collision);
+    }
+    {
+        let mut all = Vec::new();
+        for &v in &collision.regions {
+            add_u32(&mut all, v);
+        }
+        for &v in collision.cells.iter().flatten() {
+            add_u32(&mut all, v);
+        }
+        for &v in &collision.cell_tris {
+            add_u32(&mut all, v);
+        }
+        for &v in collision.tris.iter().flatten() {
+            add_f32(&mut all, v);
+        }
+        out.extend_from_slice(format!("collision regions {} cells {} in cells {} corners {} {}\n", collision.regions.len(), collision.cells.len(), collision.cell_tris.len(), collision.tris.len(), crc_of(&all)).as_bytes());
+    }
+    const WAYS: [[f32; 3]; 6] = [[0.0, -1.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.6, -0.8, 0.0], [0.0, -0.6, 0.8]];
+    for _ in 0..60 {
+        let x = sane(16.0);
+        let y = sane(16.0);
+        let z = sane(16.0);
+        let way = WAYS[(next() % 6) as usize];
+        let range = (next() % 400) as f32 / 8.0;
+        match region_ray_pick(&regions[0], PVec::new(x, y, z), PVec::new(way[0], way[1], way[2]), range) {
+            Some((hit, normal)) => {
+                let mut n = Vec::new();
+                add_pvec(&mut n, normal);
+                out.extend_from_slice(format!("ray {} {}\n", bits(hit), crc_of(&n)).as_bytes());
+            }
+            None => out.extend_from_slice(b"ray none\n"),
+        }
+    }
+}
+
+fn dump_particles_gpu(path: &str) -> Vec<u8> {
+    let mut lib = ParticleLibrary::default();
+    lib.load(&std::fs::read(path).unwrap_or_default());
+    let state = Cell::new((lib.effect_count() * 31 + lib.group_count()) as u32);
+    let mut out = Vec::new();
+    dump_particle_gpu(&lib, &state, &mut out);
+    out
+}
+
+fn dump_particle_gpu_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut out = Vec::new();
+    // Ranges taken and given back at random, and how large a pool of children comes out.
+    let mut ranges = RangeAllocator::default();
+    let mut taken: Vec<(u32, u32)> = Vec::new();
+    for _ in 0..80 {
+        if !taken.is_empty() && next() % 5 < 2 {
+            let (first, count) = taken.remove((next() as usize) % taken.len());
+            ranges.free(first, count);
+            out.extend_from_slice(format!("freed, size {}\n", ranges.size()).as_bytes());
+        } else {
+            let count = next() % 9;
+            let at = ranges.allocate(count);
+            if count != 0 {
+                taken.push((at, count));
+            }
+            out.extend_from_slice(format!("range {count} at {at} size {}\n", ranges.size()).as_bytes());
+        }
+    }
+    const MAXIMA: [u32; 10] = [0, 1, 3, 16, 100, 124, 1000, 16384, 65536, 70000];
+    for _ in 0..12 {
+        let parent = MAXIMA[(next() % 10) as usize];
+        let child = MAXIMA[(next() % 10) as usize];
+        out.extend_from_slice(format!("pool {}\n", particle_pool_size(parent, child)).as_bytes());
+    }
+    let file = made_up_particles_file(&state);
+    let mut lib = ParticleLibrary::default();
+    lib.load(&file);
+    dump_particle_gpu(&lib, &state, &mut out);
     out
 }
 
@@ -3873,6 +4090,8 @@ fn main() {
         (Some("planner"), Some(seed)) => dump_planner_seed(seed),
         (Some("particles"), Some(path)) => dump_particles(path),
         (Some("particle"), Some(seed)) => dump_particle_seed(seed),
+        (Some("particlesgpu"), Some(path)) => dump_particles_gpu(path),
+        (Some("particlegpu"), Some(seed)) => dump_particle_gpu_seed(seed),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);

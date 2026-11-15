@@ -29,6 +29,7 @@ pub mod mesh;
 pub mod ogf;
 pub mod parallel;
 pub mod particles;
+pub mod particles_gpu;
 pub mod paths;
 pub mod saved_game;
 pub mod scheduler;

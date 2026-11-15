@@ -92,6 +92,12 @@
 //   NoolithParityDump particle <seed>     hashes, colours and noise, then a made-up particles.xr
 //                                         (actions of every kind over domains of every kind,
 //                                         groups with children, faults) through the same
+//   NoolithParityDump particlesgpu <particles.xr>  the records the graphics card simulates a
+//                                         library from: its tables, a player built for every
+//                                         group and effect (some freed on the way), commands,
+//                                         and a made-up piece of level with rays into it
+//   NoolithParityDump particlegpu <seed>  ranges taken and given back, pool sizes, then the
+//                                         same for a made-up particles.xr
 
 #include "NoolithData/ActionPlanner.h"
 #include "NoolithData/AiGraph.h"
@@ -111,6 +117,7 @@
 #include "NoolithData/Mesh.h"
 #include "NoolithData/Ogf.h"
 #include "NoolithData/Particles.h"
+#include "NoolithData/ParticlesGpu.h"
 #include "NoolithData/Paths.h"
 #include "NoolithData/SavedGame.h"
 #include "NoolithData/Scheduler.h"
@@ -124,6 +131,7 @@
 #include "NoolithData/Weather.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -3763,10 +3771,11 @@ std::string DumpParticles(const std::string& path)
     return out;
 }
 
-std::string DumpParticleSeed(const std::string& seedText)
+// A made-up particles.xr, drawn from the sequence `state` is at: effects with actions of every
+// kind over domains of every kind, groups with children, and faults.
+std::string MadeUpParticlesFile(std::uint32_t& state)
 {
     using namespace noolith;
-    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
     auto next = [&state] {
         state = state * 1664525u + 1013904223u;
         return state >> 8;
@@ -3795,50 +3804,6 @@ std::string DumpParticleSeed(const std::string& seedText)
         return static_cast<float>(v) / 32.0f;
     };
     auto amount = [&next] { return static_cast<float>(next() % 65) / 16.0f; };
-    std::string out;
-
-    // What needs no library: the hashes and seeds, colours, the noise.
-    for (int i = 0; i < 8; ++i)
-    {
-        const std::uint32_t a = next() * 2654435761u;
-        const std::uint32_t b = next();
-        ParticleRandom random(a, b, static_cast<std::uint32_t>(i), b >> 3);
-        const int first = random.I();
-        const int below = random.I(7);
-        out += "hash " + std::to_string(ParticleHash(a)) + " " + std::to_string(ParticleChildSeed(a, b, static_cast<std::uint32_t>(i) % 3, b >> 5)) + " "
-            + std::to_string(ParticleItemSeed(a, b % 9)) + " " + std::to_string(first) + " " + std::to_string(below) + " " + Bits(random.F()) + "\n";
-    }
-    static const float channels[] = {0.0f, 1.0f, 0.5f, -0.25f, 1.5f, 0.999f, 255.0f, 1e20f, -1e20f, 0.0039f};
-    for (int i = 0; i < 12; ++i)
-    {
-        const float a = channels[next() % 10];
-        const float r = channels[next() % 10];
-        const float g = channels[next() % 10];
-        const float b = channels[next() % 10];
-        out += "colour " + std::to_string(ParticleColor(a, r, g, b)) + "\n";
-    }
-    {
-        Bytes tables;
-        for (int i = 0; i < 514; ++i)
-        {
-            AddU32(tables, static_cast<std::uint32_t>(ParticleNoisePermutation()[i]));
-            for (int k = 0; k < 3; ++k)
-                AddF32(tables, ParticleNoiseGradients()[i * 3 + k]);
-        }
-        out += "noise tables " + CrcOf(tables) + "\n";
-    }
-    for (int i = 0; i < 40; ++i)
-    {
-        PVec v;
-        v.x = place() * 5.0f;
-        v.y = place();
-        v.z = place() * 0.125f;
-        const float frequency = amount() + 0.0625f;
-        const int octaves = static_cast<int>(next() % 4);
-        out += "noise " + Bits(ParticleNoise3(v)) + " " + Bits(ParticleFractalSum3(v, frequency, octaves)) + "\n";
-    }
-
-    // A made-up particles.xr.
     auto vec = [&](std::string& f) {
         for (int k = 0; k < 3; ++k)
             f32(f, place());
@@ -4044,9 +4009,278 @@ std::string DumpParticleSeed(const std::string& seedText)
     chunk(file, 4, groups);
     if (next() % 30 == 0)
         file.resize(next() % (file.size() + 1));
+    return file;
+}
+
+std::string DumpParticleSeed(const std::string& seedText)
+{
+    using namespace noolith;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    // Numbers a float holds exactly: a place (within six metres or so), and a small amount.
+    auto place = [&next] {
+        const int v = static_cast<int>(next() % 401) - 200;
+        return static_cast<float>(v) / 32.0f;
+    };
+    auto amount = [&next] { return static_cast<float>(next() % 65) / 16.0f; };
+    std::string out;
+
+    // What needs no library: the hashes and seeds, colours, the noise.
+    for (int i = 0; i < 8; ++i)
+    {
+        const std::uint32_t a = next() * 2654435761u;
+        const std::uint32_t b = next();
+        ParticleRandom random(a, b, static_cast<std::uint32_t>(i), b >> 3);
+        const int first = random.I();
+        const int below = random.I(7);
+        out += "hash " + std::to_string(ParticleHash(a)) + " " + std::to_string(ParticleChildSeed(a, b, static_cast<std::uint32_t>(i) % 3, b >> 5)) + " "
+            + std::to_string(ParticleItemSeed(a, b % 9)) + " " + std::to_string(first) + " " + std::to_string(below) + " " + Bits(random.F()) + "\n";
+    }
+    static const float channels[] = {0.0f, 1.0f, 0.5f, -0.25f, 1.5f, 0.999f, 255.0f, 1e20f, -1e20f, 0.0039f};
+    for (int i = 0; i < 12; ++i)
+    {
+        const float a = channels[next() % 10];
+        const float r = channels[next() % 10];
+        const float g = channels[next() % 10];
+        const float b = channels[next() % 10];
+        out += "colour " + std::to_string(ParticleColor(a, r, g, b)) + "\n";
+    }
+    {
+        Bytes tables;
+        for (int i = 0; i < 514; ++i)
+        {
+            AddU32(tables, static_cast<std::uint32_t>(ParticleNoisePermutation()[i]));
+            for (int k = 0; k < 3; ++k)
+                AddF32(tables, ParticleNoiseGradients()[i * 3 + k]);
+        }
+        out += "noise tables " + CrcOf(tables) + "\n";
+    }
+    for (int i = 0; i < 40; ++i)
+    {
+        PVec v;
+        v.x = place() * 5.0f;
+        v.y = place();
+        v.z = place() * 0.125f;
+        const float frequency = amount() + 0.0625f;
+        const int octaves = static_cast<int>(next() % 4);
+        out += "noise " + Bits(ParticleNoise3(v)) + " " + Bits(ParticleFractalSum3(v, frequency, octaves)) + "\n";
+    }
+
+    const std::string file = MadeUpParticlesFile(state);
     ParticleLibrary lib;
     lib.Load(Bytes(file.begin(), file.end()));
     DumpParticleLibrary(lib, out);
+    return out;
+}
+
+// The graphics card's records for a library: its tables, then a player built for every group and
+// effect (some freed again on the way, so that ranges are used twice), commands, and a made-up
+// piece of level to collide with and rays into it.
+void DumpParticleGpu(const noolith::ParticleLibrary& lib, std::uint32_t& state, std::string& out)
+{
+    using namespace noolith;
+    using namespace noolith::gpu;
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    auto sane = [&next](float scale) {
+        const int v = static_cast<int>(next() % 401) - 200;
+        return static_cast<float>(v) / scale;
+    };
+    const ParticleTables tables = BuildParticleTables(lib);
+    {
+        Bytes defs, actions, noise;
+        for (const std::uint32_t v : tables.defs)
+            AddU32(defs, v);
+        for (const auto& row : tables.actions)
+            for (const std::uint32_t v : row)
+                AddU32(actions, v);
+        for (const std::int32_t v : tables.noisePerm)
+            AddU32(noise, static_cast<std::uint32_t>(v));
+        for (const auto& row : tables.noiseGrad)
+            for (const float v : row)
+                AddF32(noise, v);
+        out += "tables defs " + CrcOf(defs) + " actions " + CrcOf(actions) + " noise " + CrcOf(noise) + "\n";
+    }
+    ParticleAllocators alloc;
+    std::vector<ParticlePlayerLayout> live;
+    const std::size_t count = lib.GroupCount() + lib.EffectCount() + 1;
+    for (std::size_t n = 0; n < count; ++n)
+    {
+        std::string name = n < lib.GroupCount() ? lib.GroupAt(n).name : n + 1 < count ? lib.EffectAt(n - lib.GroupCount()).name : "no such thing";
+        if (n % 3 == 1)
+            for (char& c : name)
+                c = c == '\\' ? '/' : c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+        std::vector<ParticleWrite> writes;
+        ParticlePlayerLayout l;
+        const bool made = BuildParticlePlayer(lib, name, ParticleHash(static_cast<std::uint32_t>(n) + 7u), alloc, l, writes);
+        Bytes w, batches;
+        for (const ParticleWrite& write : writes)
+        {
+            AddU32(w, write.buffer);
+            AddU32(w, write.dword);
+            AddU32(w, write.value);
+        }
+        for (const ParticleDrawBatch& batch : l.batches)
+            for (const std::uint32_t v : {batch.def, batch.slotFirst, batch.slots, batch.item, batch.kind})
+                AddU32(batches, v);
+        out += "player ";
+        Escape(name, out);
+        out += std::string(made ? " made " : " none ") + std::to_string(l.player);
+        for (const std::uint32_t v : {l.emitterFirst, l.emitterCount, l.mainEmitters, l.actionStateFirst, l.actionStateCount, l.itemFirst, l.itemCount,
+                 l.poolFirst, l.poolCount, l.slotFirst, l.slotCount})
+            out += " " + std::to_string(v);
+        out += std::string(l.collides ? " collides" : " free") + " batches " + CrcOf(batches) + " writes " + CrcOf(w) + "\n";
+        if (made)
+            live.push_back(l);
+        if (!live.empty() && next() % 3 == 0)
+        {
+            const std::size_t gone = next() % live.size();
+            FreeParticlePlayer(alloc, live[gone]);
+            live.erase(live.begin() + static_cast<std::ptrdiff_t>(gone));
+        }
+    }
+    FreeParticlePlayer(alloc, ParticlePlayerLayout{});
+    out += "sizes";
+    for (const RangeAllocator* ranges : {&alloc.players, &alloc.emitters, &alloc.actionStates, &alloc.items, &alloc.pools, &alloc.slots})
+        out += " " + std::to_string(ranges->Size());
+    out += "\n";
+
+    std::vector<std::array<std::uint32_t, 4>> commands;
+    for (int i = 0; i < 3; ++i)
+    {
+        const std::uint32_t player = next() % 100;
+        const std::uint32_t ops = next() % 32;
+        const std::uint32_t ms = next() % 1000;
+        float m[16];
+        for (float& v : m)
+            v = sane(16.0f);
+        PVec velocity;
+        velocity.x = sane(8.0f);
+        velocity.y = sane(8.0f);
+        velocity.z = sane(8.0f);
+        PackParticleCommand(player, ops, ms, m, velocity, commands);
+    }
+    Bytes packed;
+    for (const auto& row : commands)
+        for (const std::uint32_t v : row)
+            AddU32(packed, v);
+    out += "commands " + CrcOf(packed) + "\n";
+
+    // Two pieces of level, the second after the first in the tables; rays into the first.
+    ParticleCollisionTables collision;
+    ParticleCollisionRegion regions[2];
+    for (ParticleCollisionRegion& region : regions)
+    {
+        static const float cellSizes[] = {2.0f, 0.5f, 4.0f};
+        region.minX = sane(16.0f);
+        region.minZ = sane(16.0f);
+        region.cellSize = cellSizes[next() % 3];
+        region.dimX = 1 + next() % 6;
+        region.dimZ = 1 + next() % 6;
+        const std::uint32_t triangles = next() % 40;
+        for (std::uint32_t t = 0; t < triangles; ++t)
+        {
+            std::array<float, 9> corners;
+            for (float& v : corners)
+                v = sane(16.0f);
+            region.triangles.push_back(corners);
+        }
+        AppendCollisionRegion(region, collision);
+    }
+    {
+        Bytes all;
+        for (const std::uint32_t v : collision.regions)
+            AddU32(all, v);
+        for (const auto& cell : collision.cells)
+            for (const std::uint32_t v : cell)
+                AddU32(all, v);
+        for (const std::uint32_t v : collision.cellTris)
+            AddU32(all, v);
+        for (const auto& corner : collision.tris)
+            for (const float v : corner)
+                AddF32(all, v);
+        out += "collision regions " + std::to_string(collision.regions.size()) + " cells " + std::to_string(collision.cells.size()) + " in cells "
+            + std::to_string(collision.cellTris.size()) + " corners " + std::to_string(collision.tris.size()) + " " + CrcOf(all) + "\n";
+    }
+    static const float ways[6][3] = {{0, -1, 0}, {0, 1, 0}, {1, 0, 0}, {0, 0, -1}, {0.6f, -0.8f, 0}, {0, -0.6f, 0.8f}};
+    for (int i = 0; i < 60; ++i)
+    {
+        PVec start;
+        start.x = sane(16.0f);
+        start.y = sane(16.0f);
+        start.z = sane(16.0f);
+        const float* way = ways[next() % 6];
+        const float range = static_cast<float>(next() % 400) / 8.0f;
+        float hit = -1.0f;
+        PVec normal;
+        if (RegionRayPick(regions[0], start, PVec{way[0], way[1], way[2]}, range, hit, normal))
+        {
+            Bytes n;
+            AddPVec(n, normal);
+            out += "ray " + Bits(hit) + " " + CrcOf(n) + "\n";
+        }
+        else
+            out += "ray none\n";
+    }
+}
+
+std::string DumpParticlesGpu(const std::string& path)
+{
+    noolith::ParticleLibrary lib;
+    lib.Load(ReadBytes(path));
+    std::uint32_t state = static_cast<std::uint32_t>(lib.EffectCount() * 31 + lib.GroupCount());
+    std::string out;
+    DumpParticleGpu(lib, state, out);
+    return out;
+}
+
+std::string DumpParticleGpuSeed(const std::string& seedText)
+{
+    using namespace noolith;
+    using namespace noolith::gpu;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::string out;
+    // Ranges taken and given back at random, and how large a pool of children comes out.
+    RangeAllocator ranges;
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> taken;
+    for (int i = 0; i < 80; ++i)
+    {
+        if (!taken.empty() && next() % 5 < 2)
+        {
+            const std::size_t gone = next() % taken.size();
+            ranges.Free(taken[gone].first, taken[gone].second);
+            taken.erase(taken.begin() + static_cast<std::ptrdiff_t>(gone));
+            out += "freed, size " + std::to_string(ranges.Size()) + "\n";
+        }
+        else
+        {
+            const std::uint32_t count = next() % 9;
+            const std::uint32_t at = ranges.Allocate(count);
+            if (count != 0)
+                taken.emplace_back(at, count);
+            out += "range " + std::to_string(count) + " at " + std::to_string(at) + " size " + std::to_string(ranges.Size()) + "\n";
+        }
+    }
+    static const std::uint32_t maxima[] = {0, 1, 3, 16, 100, 124, 1000, 16384, 65536, 70000};
+    for (int i = 0; i < 12; ++i)
+    {
+        const std::uint32_t parent = maxima[next() % 10];
+        const std::uint32_t child = maxima[next() % 10];
+        out += "pool " + std::to_string(ParticlePoolSize(parent, child)) + "\n";
+    }
+    const std::string file = MadeUpParticlesFile(state);
+    ParticleLibrary lib;
+    lib.Load(Bytes(file.begin(), file.end()));
+    DumpParticleGpu(lib, state, out);
     return out;
 }
 } // namespace
@@ -4137,6 +4371,10 @@ int main(int argc, char** argv)
         out = DumpParticles(argv[2]);
     else if (what == "particle" && argc > 2)
         out = DumpParticleSeed(argv[2]);
+    else if (what == "particlesgpu" && argc > 2)
+        out = DumpParticlesGpu(argv[2]);
+    else if (what == "particlegpu" && argc > 2)
+        out = DumpParticleGpuSeed(argv[2]);
     else
     {
         std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");

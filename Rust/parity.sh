@@ -27,6 +27,8 @@
 #             points and cross tables, and ways between vertices
 #   particles every particles.xr: its effects and groups as read, and each played for 36 frames
 #             (moved, stopped, some started again, over a floor to collide with)
+#   particlesgpu every particles.xr: the records the graphics card simulates it from (tables, a
+#             player for every group and effect, commands, a made-up piece of level and rays)
 #   dds, thm  every texture (.dds) and its parameters (.thm)
 #   enhance   every texture (.dds) through the enhancer: upscaled, sharpened, packed again
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
@@ -56,6 +58,8 @@
 #   particle  hashes, colours and noise, then a made-up particles.xr (actions and domains of
 #             every kind, groups with children, faults) played the same way, 50 times (needs no
 #             files)
+#   particlegpu ranges taken and given back, pool sizes, then the graphics card's records for a
+#             made-up particles.xr, 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   textures  an install's textures converted: the report, every file written and the index
@@ -128,6 +132,7 @@ run levelai -iname 'level.ai'
 run gct -iname 'level.gct'
 run gamegraph -iname 'game.graph' -o -iname 'all.spawn'
 run particles -iname 'particles.xr'
+run particlesgpu -iname 'particles.xr'
 run dds -iname '*.dds'
 run thm -iname '*.thm'
 run enhance -iname '*.dds'
@@ -157,6 +162,7 @@ seeded aigraph 50
 seeded weather 50
 seeded planner 50
 seeded particle 50
+seeded particlegpu 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {
