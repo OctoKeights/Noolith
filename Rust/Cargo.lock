@@ -31,5 +31,5 @@ source = "git+https://github.com/OctoKeights/rustb-vorbis?rev=389967725a5ac165f9
 
 [[package]]
 name = "rustbcx"
-version = "0.2.0"
-source = "git+https://github.com/OctoKeights/rustbcx?rev=97fbc5493ca879746d2fb41174fae0c94d4bdf8a#97fbc5493ca879746d2fb41174fae0c94d4bdf8a"
+version = "0.3.0"
+source = "git+https://github.com/OctoKeights/rustbcx?rev=bd15d3deb8d8d22a99a7147ea3e6c613edfb9b20#bd15d3deb8d8d22a99a7147ea3e6c613edfb9b20"
