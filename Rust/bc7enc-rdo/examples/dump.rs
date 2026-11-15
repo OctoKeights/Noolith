@@ -12,13 +12,28 @@
 //!                                    and unpacked again
 //!   dump bc7block <seed> <blocks>    BC7 blocks of every mode written from made-up endpoints
 //!                                    and selectors, and unpacked again
+//!
+//! And of the comparison with bc7e.ispc, as `compare/dump_bc7e.cpp` does with the ISPC encoder:
+//!
+//!   dump bc7e_presets <seed> <blocks> [file]    made-up blocks packed with each of the seven
+//!                                               profiles, for both error measures
+//!   dump bc7e_settings <seed> <blocks> [file]   the blocks in groups of 32, each group with
+//!                                               settings made up from the seed
+//!
+//! With a file named, every block bc7e packed is written to it as well.
 
 // (The arithmetic is written as dump.cpp has it.)
 #![allow(clippy::manual_is_multiple_of, clippy::needless_range_loop)]
 
 use bc7enc_rdo::bc7decomp;
+use bc7enc_rdo::bc7e::Bc7e;
 use bc7enc_rdo::bc7enc::{self, Bc7Enc, CompressBlockParams, OptimizationResults};
 use bc7enc_rdo::rgbcx::{self, Bc1ApproxMode, Rgbcx};
+use std::io::Write;
+
+/// The blocks and settings the bc7e dumps pack, shared with `tests/bc7e_golden.rs`.
+#[path = "../tests/bc7e_made_up/mod.rs"]
+mod bc7e_made_up;
 
 /// The two programs make the same blocks from the same seed: a 64-bit linear congruential
 /// generator, the high half of its state.
@@ -534,6 +549,47 @@ fn dump_bc7block(seed: u64, blocks: u32) {
     println!("bc7block unpacked: {unpacked_ok}");
 }
 
+/// `bc7e_presets` (true) or `bc7e_settings`.
+fn dump_bc7e(presets: bool, seed: u64, blocks: u32, path: Option<&String>) {
+    use bc7e_made_up::{hash, make_blocks, make_settings, PROFILES};
+    let mut random = bc7e_made_up::Random { state: seed };
+    let mut file = path.map(|path| std::fs::File::create(path).expect("the file for the blocks"));
+
+    let encoder = Bc7e::new();
+    let pixels = make_blocks(&mut random, blocks);
+    let mut packed = vec![[0u8; 16]; blocks as usize];
+    let mut modes = [0u32; 9];
+
+    if presets {
+        for (name, profile) in PROFILES {
+            for perceptual in [false, true] {
+                encoder.compress_blocks(&mut packed, &pixels, &profile(perceptual));
+                println!("{name} {} {:016x}", if perceptual { "perceptual" } else { "linear" }, hash(&packed, &mut modes));
+                if let Some(file) = &mut file {
+                    file.write_all(packed.as_flattened()).expect("writing the blocks");
+                }
+            }
+        }
+    } else {
+        let mut first = 0usize;
+        while first < blocks as usize {
+            let count = (blocks as usize - first).min(32);
+            let params = make_settings(&mut random);
+            encoder.compress_blocks(&mut packed[first..first + count], &pixels[first..first + count], &params);
+            first += count;
+        }
+        println!("settings {:016x}", hash(&packed, &mut modes));
+        if let Some(file) = &mut file {
+            file.write_all(packed.as_flattened()).expect("writing the blocks");
+        }
+    }
+    print!("blocks by mode:");
+    for count in modes {
+        print!(" {count}");
+    }
+    println!();
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (Some(what), Some(seed), Some(blocks)) = (args.get(1), args.get(2).and_then(|s| s.parse::<u64>().ok()), args.get(3).and_then(|s| s.parse::<u32>().ok())) else {
@@ -547,6 +603,8 @@ fn main() {
         "bc345" => dump_bc345(seed, blocks),
         "bc7enc" => dump_bc7enc(seed, blocks),
         "bc7block" => dump_bc7block(seed, blocks),
+        "bc7e_presets" => dump_bc7e(true, seed, blocks, args.get(4)),
+        "bc7e_settings" => dump_bc7e(false, seed, blocks, args.get(4)),
         _ => std::process::exit(2),
     }
 }

@@ -1,5 +1,5 @@
-//! A BC7 texture block encoder that uses all eight modes: a port to Rust of `bc7e.ispc`
-//! (Copyright (C) 2018-2020 Binomial LLC, Apache 2.0; the copy in Richard Geldreich's
+//! BC7 block encoding with all eight modes: the port of `bc7e.ispc` (Copyright (C) 2018-2020
+//! Binomial LLC, Apache 2.0; the copy in Richard Geldreich's
 //! [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo)), function for function.
 //!
 //! The ISPC original packs several blocks at once, one in each lane of a vector register; this
@@ -12,21 +12,14 @@
 //! `bc7e_compress_block_params`, are [`CompressBlockParams`], with the original's seven
 //! profiles from [`CompressBlockParams::ultrafast`] to [`CompressBlockParams::slowest`].
 //!
-//! It has no dependencies and no `unsafe`.
+//! (The partition and anchor tables are the ones [`crate::bc7decomp`] has: the two originals
+//! hold the same tables.)
 
-#![forbid(unsafe_code)]
 // The code follows the original's line for line, and these are its shapes.
-#![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::manual_range_contains, clippy::collapsible_else_if, clippy::collapsible_if, clippy::implicit_saturating_sub)]
+#![allow(clippy::collapsible_else_if, clippy::collapsible_if, clippy::implicit_saturating_sub)]
 
-mod tables;
-
-/// (The README's example, compiled and run with the tests.)
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-struct ReadmeDoctests;
-
+use crate::bc7decomp::{ColorRgba, ANCHOR_INDEX_SECOND_SUBSET, ANCHOR_INDEX_THIRD_SUBSET_1, ANCHOR_INDEX_THIRD_SUBSET_2, PARTITION2, PARTITION3};
 use std::fmt;
-use tables::{ANCHOR_INDEX_SECOND_SUBSET, ANCHOR_INDEX_THIRD_SUBSET_1, ANCHOR_INDEX_THIRD_SUBSET_2, PARTITION2, PARTITION3};
 
 /// The bytes of a BC7 block.
 pub const BLOCK_SIZE: usize = 16;
@@ -44,9 +37,6 @@ pub const MAX_PARTITIONS7: u32 = 64;
 pub const MAX_UBER_LEVEL: u32 = 4;
 
 const CHECKERBOARD_PARTITION_INDEX_2SUBSET: u32 = 34;
-
-/// A pixel: red, green, blue, alpha.
-pub type ColorRgba = [u8; 4];
 
 /// The settings for blocks without alpha.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3291,7 +3281,7 @@ impl Bc7e {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bc7enc_rdo::bc7decomp::unpack_bc7;
+    use crate::bc7decomp::unpack_bc7;
 
     fn mode_of(block: &[u8; 16]) -> u32 {
         block[0].trailing_zeros()

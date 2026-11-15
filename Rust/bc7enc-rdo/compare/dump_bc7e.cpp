@@ -2,10 +2,10 @@
 // encoder and prints a hash of the blocks for each group. examples/dump.rs prints the same
 // from the Rust port, and compare/compare.sh compares the two.
 //
-//   dump presets <seed> <blocks> [file]    the same blocks with each of the seven profiles,
-//                                          for both error measures
-//   dump settings <seed> <blocks> [file]   the blocks in groups of 32, each group with
-//                                          settings made up from the seed
+//   dump bc7e_presets <seed> <blocks> [file]    the same blocks with each of the seven
+//                                               profiles, for both error measures
+//   dump bc7e_settings <seed> <blocks> [file]   the blocks in groups of 32, each group with
+//                                               settings made up from the seed
 //
 // With a file named, every packed block is written to it as well.
 
@@ -219,11 +219,11 @@ int main(int argc, char** argv)
 {
     if (argc < 4)
     {
-        std::fprintf(stderr, "usage: dump presets|settings <seed> <blocks> [file]\n");
+        std::fprintf(stderr, "usage: dump bc7e_presets|bc7e_settings <seed> <blocks> [file]\n");
         return 2;
     }
-    const bool presets = std::strcmp(argv[1], "presets") == 0;
-    if (!presets && std::strcmp(argv[1], "settings") != 0)
+    const bool presets = std::strcmp(argv[1], "bc7e_presets") == 0;
+    if (!presets && std::strcmp(argv[1], "bc7e_settings") != 0)
         return 2;
     Random random{std::strtoull(argv[2], nullptr, 10)};
     const std::uint32_t blocks = static_cast<std::uint32_t>(std::strtoul(argv[3], nullptr, 10));

@@ -1,23 +1,23 @@
-//! The port against results recorded from bc7e.ispc itself, so that a change shows without
-//! the ISPC compiler at hand.
+//! The port of bc7e against results recorded from bc7e.ispc itself, so that a change shows
+//! without the ISPC compiler at hand.
 //!
-//! `tests/data/expected.txt` is what `compare/dump.cpp`, built against the strict build of
-//! bc7e.ispc (see `compare/compare.sh`), prints for `presets 1 300` and then `settings 1 3000`:
-//! a hash of the packed blocks for each of the seven profiles with each error measure, and one
-//! for 3,000 blocks packed with 94 made-up settings. `compare/compare.sh` is the full
-//! comparison.
+//! `tests/data/bc7e_expected.txt` is what `compare/dump_bc7e.cpp`, built against the strict
+//! build of bc7e.ispc (see `compare/compare.sh`), prints for `bc7e_presets 1 300` and then
+//! `bc7e_settings 1 3000`: a hash of the packed blocks for each of the seven profiles with each
+//! error measure, and one for 3,000 blocks packed with 94 made-up settings.
+//! `compare/compare.sh` is the full comparison.
 
-mod made_up;
+mod bc7e_made_up;
 
-use bc7e::Bc7e;
-use made_up::{hash, make_blocks, make_settings, Random, PROFILES};
+use bc7e_made_up::{hash, make_blocks, make_settings, Random, PROFILES};
+use bc7enc_rdo::bc7e::Bc7e;
 
 #[test]
 fn packs_as_the_ispc_encoder_does() {
     let encoder = Bc7e::new();
     let mut printed = String::new();
 
-    // presets 1 300
+    // bc7e_presets 1 300
     let mut random = Random { state: 1 };
     let pixels = make_blocks(&mut random, 300);
     let mut packed = vec![[0u8; 16]; pixels.len()];
@@ -30,7 +30,7 @@ fn packs_as_the_ispc_encoder_does() {
     }
     printed += &format!("blocks by mode:{}\n", modes.map(|count| format!(" {count}")).concat());
 
-    // settings 1 3000
+    // bc7e_settings 1 3000
     let mut random = Random { state: 1 };
     let pixels = make_blocks(&mut random, 3000);
     let mut packed = vec![[0u8; 16]; pixels.len()];
@@ -41,7 +41,7 @@ fn packs_as_the_ispc_encoder_does() {
     printed += &format!("settings {:016x}\n", hash(&packed, &mut modes));
     printed += &format!("blocks by mode:{}\n", modes.map(|count| format!(" {count}")).concat());
 
-    let expected = include_str!("data/expected.txt");
+    let expected = include_str!("data/bc7e_expected.txt");
     for (line, (ours, theirs)) in printed.lines().zip(expected.lines()).enumerate() {
         assert_eq!(ours, theirs, "line {}", line + 1);
     }

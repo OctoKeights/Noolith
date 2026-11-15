@@ -1,11 +1,11 @@
-//! Made-up blocks and settings, the same from a seed here as in `compare/dump.cpp`: what the
-//! comparison with bc7e.ispc (`examples/dump.rs`) and the recorded results (`tests/golden.rs`)
+//! Made-up blocks and settings, the same from a seed here as in `compare/dump_bc7e.cpp`: what the
+//! comparison with bc7e.ispc (`examples/dump.rs`) and the recorded results (`tests/bc7e_golden.rs`)
 //! pack.
 
-// (The arithmetic is written as dump.cpp has it; not every user of this module uses all of it.)
+// (The arithmetic is written as dump_bc7e.cpp has it; not every user of this module uses all of it.)
 #![allow(clippy::manual_is_multiple_of, clippy::needless_range_loop, dead_code)]
 
-use bc7e::CompressBlockParams;
+use bc7enc_rdo::bc7e::CompressBlockParams;
 
 /// One of the original's seven profiles: the settings for an error measure (true: perceptual).
 pub type Profile = fn(bool) -> CompressBlockParams;

@@ -23,9 +23,10 @@
   crates in `noolith-data`: the standard library and Sam's own two only. `rustb-vorbis` is the
   port of stb_vorbis, from https://github.com/OctoKeights/rustb-vorbis, held to one commit by
   `rev` in `Rust/noolith-data/Cargo.toml`; a change to the decoder goes into that repository,
-  then `rev` moves on here. `bc7enc-rdo` is the port of bc7enc_rdo (texture block compression),
-  in `Rust/bc7enc-rdo` until it moves to a repository of its own; a change to it has to pass
-  its `compare/compare.sh` against the C++ library.
+  then `rev` moves on here. `bc7enc-rdo` is the port of bc7enc_rdo (texture block compression)
+  and of its `bc7e.ispc`, one crate under Apache 2.0, in `Rust/bc7enc-rdo` until it moves to a
+  repository of its own; a change to it has to pass its `compare/compare.sh` against the
+  originals (the C++ library; for `bc7e`, the strict ISPC build, which needs the ISPC compiler).
 - The C++ core is the reference until it is replaced: fixes only there, and nothing deleted
   while Unreal builds against it.
 

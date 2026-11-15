@@ -13,7 +13,7 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
 | `Source/NoolithScript/Private/Core` (the script engine's core, luabind) | about 15,300 | `Rust/noolith-script` |
 | `Converter/NoolithConverter`, `Converter/ScriptHarness`, `Converter/Tests` | about 5,000 | Rust binaries and `cargo test` |
 | `Converter/NoolithData/third_party/stb/stb_vorbis.c` (the Ogg Vorbis decoder, third-party C) | 5,600, about 3,100 of them built | `rustb-vorbis`, a crate in a repository of its own (https://github.com/OctoKeights/rustb-vorbis) |
-| `Converter/NoolithData/third_party/bc7enc_rdo` (texture block compression, third-party C++) | 6,300 and its tables | `bc7enc-rdo`, a crate in `Rust/bc7enc-rdo`, to move to a repository of its own |
+| `Converter/NoolithData/third_party/bc7enc_rdo` (texture block compression, third-party C++) | 6,300 and its tables | `bc7enc-rdo`, a crate in `Rust/bc7enc-rdo` (with `bc7e`, the encoder the C++ build leaves out), to move to a repository of its own |
 | `Source/Noolith`, `Source/NoolithScript` (Unreal modules) | about 25,000 | Stay C++ (Unreal needs it), reworked onto the core's C interface and thinned |
 | `Source/NoolithData` (one-line wrappers) | | Goes: Unreal links the Rust library instead |
 
@@ -135,18 +135,24 @@ Dependency order, with the riskiest piece pulled forward.
   (millions of each kind, the settings varied; the C++ built without contraction of a
   multiply and an add, which Rust never does). It is to move to a repository of its own, as
   `rustb-vorbis` did.
-- **bc7e, ported too.** bc7enc_rdo's own encoder uses two of BC7's eight modes for opaque blocks
-  and three for blocks with alpha. The encoder that uses all eight is `bc7e.ispc` (Binomial,
-  Apache 2.0), written in ISPC, which packs several blocks at once in the lanes of a vector
-  register and is usually compiled with fast-math, so that its output is not one fixed answer.
-  Built for SSE2 without fast-math it is: the same bytes on every instruction set, vector width
-  and optimisation level, whatever blocks are packed beside a block (tested with ISPC 1.32.0
-  before porting). `Rust/bc7e` is a port of it to plain Rust, one block at a time, checked
-  byte for byte against that build by its `compare/compare.sh` (which needs the ISPC compiler;
-  `cargo test` does not: it compares with results the reference printed). It is a crate of its
-  own because of its licence. Nothing in Noolith uses it: the texture enhancer keeps
-  bc7enc_rdo's encoder, as the C++ converter has no ISPC to build the other with, and the two
-  converters have to agree. Its upstream source is not in this repository.
+- **bc7e, ported too, into the same crate.** bc7enc_rdo's own encoder uses two of BC7's eight
+  modes for opaque blocks and three for blocks with alpha. The encoder that uses all eight is
+  the `bc7e.ispc` that comes with it (Binomial, Apache 2.0), written in ISPC, which packs
+  several blocks at once in the lanes of a vector register and is usually compiled with
+  fast-math, so that its output is not one fixed answer. Built for SSE2 without fast-math it
+  is: the same bytes on every instruction set, vector width and optimisation level, whatever
+  blocks are packed beside a block (tested with ISPC 1.32.0 before porting).
+  `bc7enc-rdo`'s `bc7e` is a port of it to plain Rust, one block at a time, checked byte for
+  byte against that build by the crate's `compare/compare.sh` (that part needs the ISPC
+  compiler; `cargo test` does not: it compares with results the reference printed). It was a
+  crate of its own at first, for its licence; the two are now one code base, and the whole
+  crate is under Apache 2.0, with both originals credited in its `NOTICE` and bc7enc_rdo's
+  own notice kept beside it. They share what the originals share (the partition tables, the
+  pixel type, the decoder the tests unpack with) and one comparison script; the two encoders
+  stay two files, since each has to give its own original's bytes. Nothing in Noolith uses
+  `bc7e` yet: the texture enhancer keeps bc7enc_rdo's encoder, as the C++ converter has no
+  ISPC to build the other with, and the two converters have to agree. Its upstream source is
+  not in this repository.
 - **A role the Rust can't hold.** `DecodeNtex` hands on an `.ntex` file's role as the number in
   the file, whatever it is. The Rust has the roles as an enum, so a file with a number that is
   no role is refused there ("unknown texture role"). The converter writes no such file.
