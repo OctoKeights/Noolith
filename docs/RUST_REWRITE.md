@@ -97,7 +97,8 @@ Dependency order, with the riskiest piece pulled forward.
   each needs a decision when its module is ported: compile the same C file into the Rust
   library, take a crate after all, or port it.
 - **stb_vorbis, ported.** The C++ decodes Ogg Vorbis with stb_vorbis. It is ported to Rust
-  whole (its API for a file in memory), as a crate with nothing under it and no `unsafe`,
+  whole (the API for a file in memory, which Noolith uses, and the one for a file that arrives
+  in pieces, which it doesn't), as a crate with nothing under it and no `unsafe`,
   `rustb-vorbis`. It was written here and moved to a repository of its own
   (https://github.com/OctoKeights/rustb-vorbis, public), which `noolith-data` depends on at
   one commit; this repository no longer holds a copy. It keeps stb_vorbis's float operations
