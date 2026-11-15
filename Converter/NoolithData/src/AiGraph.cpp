@@ -119,9 +119,11 @@ bool LevelGraph::Read(const std::uint8_t* data, std::size_t size, std::string* e
     const std::uint8_t* p = data + 56;
     if (count > (size - 56) / nodeSize)
         return fail("vertex count larger than the file");
-    vertices.resize(count);
     rowLength = static_cast<std::uint32_t>(std::floor((boxMax[2] - boxMin[2]) / cellSize + 0.0001f + 1.5f));
     columnLength = static_cast<std::uint32_t>(std::floor((boxMax[0] - boxMin[0]) / cellSize + 0.0001f + 1.5f));
+    if (rowLength == 0 || columnLength == 0)
+        return fail("bad bounding box"); // (a box turned inside out: a cell's place is divided by these)
+    vertices.resize(count);
     for (std::uint32_t i = 0; i < count; ++i, p += nodeSize)
     {
         Vertex& v = vertices[i];
