@@ -35,6 +35,11 @@
 //   NoolithParityDump motions <file>      the motions of an .omf or .ogf, and their .nanim
 //   NoolithParityDump details <level.details>  the detail objects, every slot and the grass
 //                                         the game would put in it
+//   NoolithParityDump dds <file.dds>      a texture: what it is, its mips, the CRC of its pixels
+//                                         and of its .ntex, the role its path gives it
+//   NoolithParityDump thm <file.thm>      a texture's parameters
+//   NoolithParityDump texture <seed>      made-up DDS and THM files (every layout, cube maps,
+//                                         volumes, cut-off and broken ones) through the same
 //   NoolithParityDump vfs <install>       what the install is, its archives in mount order, and
 //                                         every file of its virtual file system: where it comes
 //                                         from and the CRC of what reading it gives
@@ -59,6 +64,7 @@
 #include "NoolithData/Sound.h"
 #include "NoolithData/SoundEnvironment.h"
 #include "NoolithData/Text.h"
+#include "NoolithData/Texture.h"
 #include "NoolithData/VirtualFileSystem.h"
 
 #include <cmath>
@@ -948,6 +954,196 @@ std::string DumpDetails(const std::string& path)
     return out;
 }
 
+// The part of a path the game would know a texture by: from its "textures" or "levels" folder.
+std::string TextureGamePath(const std::string& path)
+{
+    std::size_t at = path.rfind("/textures/");
+    if (at == std::string::npos)
+        at = path.rfind("/levels/");
+    return at == std::string::npos ? path : path.substr(at + 1);
+}
+
+void DumpTextureImage(const noolith::Bytes& file, const std::string& gamePath, std::string& out)
+{
+    using namespace noolith;
+    TextureImage image;
+    try
+    {
+        image = ReadDds(file);
+    }
+    catch (const std::exception& e)
+    {
+        out += "error ";
+        Escape(e.what(), out);
+        out += "\n";
+        return;
+    }
+    char line[160];
+    std::snprintf(line, sizeof(line), "%s %s %u %u %u %u %u %d ", ToString(image.format), ToString(image.kind), image.width, image.height,
+        image.depth, image.faces, static_cast<unsigned>(image.mips.size()), image.hasAlpha ? 1 : 0);
+    out += line;
+    Escape(image.sourceFormat, out);
+    std::snprintf(line, sizeof(line), " %llu:%08x\n", static_cast<unsigned long long>(image.data.size()), Crc32(image.data.data(), image.data.size()));
+    out += line;
+    for (const NtexMip& mip : image.mips)
+    {
+        std::snprintf(line, sizeof(line), " %u %u %u %llu\n", mip.width, mip.height, mip.depth, static_cast<unsigned long long>(mip.dataSize));
+        out += line;
+    }
+    const TextureRole role = GuessTextureRole(gamePath, nullptr, image.kind);
+    const Bytes ntex = WriteNtex(image, role);
+    std::snprintf(line, sizeof(line), " role %s %d ntex %llu:%08x\n", ToString(role), IsSrgbRole(role) ? 1 : 0,
+        static_cast<unsigned long long>(ntex.size()), Crc32(ntex.data(), ntex.size()));
+    out += line;
+}
+
+void DumpTextureParams(const noolith::Bytes& file, const std::string& gamePath, std::string& out)
+{
+    using namespace noolith;
+    const std::optional<TextureParams> params = ReadThm(file);
+    if (!params)
+    {
+        out += "not a thm\n";
+        return;
+    }
+    out += "type " + (params->thmType ? std::to_string(*params->thmType) : std::string("none")) + " bump ";
+    Escape(params->bumpName, out);
+    out += " detail ";
+    Escape(params->detailName, out);
+    out += " " + Bits(params->detailScale) + " usage ";
+    Escape(params->detailUsage, out);
+    out += " material " + (params->material ? Bits(*params->material) : std::string("none"));
+    out += std::string(" role ") + ToString(GuessTextureRole(gamePath, &*params, TextureKind::Texture2D)) + "\n";
+}
+
+std::string DumpDds(const std::string& path)
+{
+    std::string out;
+    DumpTextureImage(ReadBytes(path), TextureGamePath(path), out);
+    return out;
+}
+
+std::string DumpThm(const std::string& path)
+{
+    std::string out;
+    DumpTextureParams(ReadBytes(path), TextureGamePath(path), out);
+    return out;
+}
+
+std::string DumpTexture(const std::string& seedText)
+{
+    using namespace noolith;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const names[] = {"textures\\wood\\wood_board1.dds", "textures\\wood\\wood_board1_bump.dds", "textures\\wood\\wood_board1_bump#.dds",
+        "levels\\zaton\\lmap#1_1.dds", "levels/zaton/terrain/terrain_zaton_mask.dds", "Textures\\Sky\\sky_9_cube.dds", "textures\\ui\\ui_common.dds",
+        "textures\\intro\\intro_back", "textures\\detail\\detail_grnd_grass.dds", "textures\\water\\water_normal.dds", "textures\\act\\act_nmap_face.dds",
+        "textures\\prop\\prop_bumper.dds", "textures\\map\\map_lm.dds", "textures\\a.b\\thing", "thing.dds", ""};
+    const std::uint32_t nameCount = static_cast<std::uint32_t>(sizeof(names) / sizeof(names[0]));
+    static const std::uint32_t sizes[] = {1, 2, 3, 4, 5, 8, 16, 17, 32, 1, 4, 8, 16, 0, 20000, 64};
+    static const std::uint32_t depths[] = {0, 1, 2, 4, 5, 1, 0, 9};
+    static const std::uint32_t mipCounts[] = {0, 1, 2, 3, 5, 9, 40, 4};
+    static const char* const codes[] = {"DXT1", "DXT2", "DXT3", "DXT4", "DXT5", "ATI1", "BC4U", "ATI2", "BC5U", "ABCD", "DX10", "DX10", "DX10"};
+    static const std::uint32_t formats[] = {71, 72, 74, 75, 77, 78, 80, 81, 83, 84, 98, 99, 28, 29, 87, 91, 61, 10, 2, 95};
+    auto put = [](Bytes& f, std::size_t o, std::uint32_t v) {
+        for (int k = 0; k < 4; ++k)
+            f[o + static_cast<std::size_t>(k)] = static_cast<std::uint8_t>(v >> (8 * k));
+    };
+
+    std::string out;
+    for (int file = 0; file < 30; ++file)
+    {
+        Bytes f(128, 0);
+        std::memcpy(f.data(), "DDS ", 4);
+        put(f, 4, next() % 20 == 0 ? 100u : 124u);
+        put(f, 8, 0x1007u | (next() % 4 != 0 ? 0x20000u : 0u));
+        put(f, 12, sizes[next() % 16]);
+        put(f, 16, sizes[next() % 16]);
+        put(f, 24, depths[next() % 8]);
+        put(f, 28, mipCounts[next() % 8]);
+        put(f, 76, 32);
+        const std::uint32_t layout = next() % 28;
+        if (layout < 13)
+        {
+            put(f, 80, 0x4);
+            std::memcpy(&f[84], codes[layout], 4);
+            if (layout >= 10)
+            {
+                f.resize(next() % 9 == 0 ? 140 : 148, 0);
+                if (f.size() == 148)
+                {
+                    put(f, 128, formats[next() % 20]);
+                    put(f, 136, next() % 3 == 0 ? 4u : 0u);
+                    put(f, 140, next() % 5 == 0 ? 6u : 1u);
+                }
+            }
+        }
+        else if (layout == 13)
+        {
+            put(f, 80, 0x4);
+            put(f, 84, 113);
+        }
+        else if (layout == 14)
+        {
+            put(f, 80, 0x4);
+            put(f, 84, 36);
+        }
+        else
+        {
+            // flags, bits, and the masks for red, green, blue and alpha
+            static const std::uint32_t legacy[13][6] = {
+                {0x41, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0xFF000000}, {0x40, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0},
+                {0x41, 32, 0x00FF0000, 0x0000FF00, 0x000000FF, 0}, {0x41, 32, 0x000000FF, 0x0000FF00, 0x00FF0000, 0xFF000000},
+                {0x40, 32, 0x000000FF, 0x0000FF00, 0x00FF0000, 0}, {0x40, 24, 0x00FF0000, 0x0000FF00, 0x000000FF, 0},
+                {0x40, 16, 0xF800, 0x07E0, 0x001F, 0}, {0x41, 16, 0x7C00, 0x03E0, 0x001F, 0x8000},
+                {0x41, 16, 0x0F00, 0x00F0, 0x000F, 0xF000}, {0x20001, 16, 0xFF, 0, 0, 0xFF00},
+                {0x20000, 8, 0xFF, 0, 0, 0}, {0x2, 8, 0, 0, 0, 0xFF}, {0x40, 8, 0xE0, 0x1C, 0x03, 0}};
+            const std::uint32_t* row = legacy[layout - 15];
+            put(f, 80, row[0]);
+            for (std::size_t k = 1; k < 6; ++k)
+                put(f, 84 + k * 4, row[k]);
+        }
+        static const std::uint32_t caps[] = {0, 0, 0, 0x200, 0x200000, 0x200200, 0, 0x200};
+        put(f, 112, caps[next() % 8]);
+        const std::uint32_t payload = next() % 4 == 0 ? next() % 300 : next() % 40000;
+        for (std::uint32_t i = 0; i < payload; ++i)
+            f.push_back(static_cast<std::uint8_t>(next()));
+        if (next() % 25 == 0)
+            f.resize(next() % 128);
+        DumpTextureImage(f, names[next() % nameCount], out);
+    }
+
+    for (int file = 0; file < 12; ++file)
+    {
+        static const std::uint32_t ids[] = {0x0812, 0x0812, 0x0814, 0x0815, 0x0816, 0x0817, 0x0810, 0x80000814u};
+        Bytes f;
+        const std::uint32_t chunks = next() % 7;
+        for (std::uint32_t c = 0; c < chunks; ++c)
+        {
+            const std::uint32_t id = ids[next() % 8];
+            const std::uint32_t size = next() % 48;
+            const std::size_t at = f.size();
+            f.resize(at + 8 + size, 0);
+            put(f, at, id);
+            put(f, at + 4, size);
+            for (std::uint32_t i = 0; i < size; ++i)
+            {
+                const std::uint32_t v = next();
+                f[at + 8 + i] = v % 7 == 0 ? std::uint8_t{0} : static_cast<std::uint8_t>(v >> 3);
+            }
+            if (size >= 8 && next() % 3 != 0)
+                put(f, at + 12, next() % 5);
+        }
+        if (!f.empty() && next() % 6 == 0)
+            f.pop_back();
+        DumpTextureParams(f, names[next() % nameCount], out);
+    }
+    return out;
+}
+
 std::string DumpVfs(const std::string& folder)
 {
     using namespace noolith;
@@ -1056,6 +1252,12 @@ int main(int argc, char** argv)
         out = DumpMotions(argv[2]);
     else if (what == "details" && argc > 2)
         out = DumpDetails(argv[2]);
+    else if (what == "dds" && argc > 2)
+        out = DumpDds(argv[2]);
+    else if (what == "thm" && argc > 2)
+        out = DumpThm(argv[2]);
+    else if (what == "texture" && argc > 2)
+        out = DumpTexture(argv[2]);
     else if (what == "vfs" && argc > 2)
         out = DumpVfs(argv[2]);
     else

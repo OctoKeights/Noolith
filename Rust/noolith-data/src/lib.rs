@@ -30,6 +30,7 @@ pub mod scheduler;
 pub mod sound;
 pub mod sound_environment;
 pub mod text;
+pub mod texture;
 pub mod texture_conversion;
 pub mod vfs;
 

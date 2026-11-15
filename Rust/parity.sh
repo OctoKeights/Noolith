@@ -20,10 +20,12 @@
 #   ogf       every model (.ogf): what it is, its mesh as .nmesh, its bones' physics
 #   motions   every .omf and .ogf: its motions and their .nanim
 #   details   a level's level.details: its objects, every slot and the grass put in it
+#   dds, thm  every texture (.dds) and its parameters (.thm)
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
 #   scheduler the object scheduler over a made-up level, 50 times (needs no files)
 #   mesh      made-up meshes through tangents, appending, merging and the .nmesh and .glb
 #             writers, 50 times (needs no files)
+#   texture   made-up DDS and THM files, 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   oggs      the X-Ray parameters of every .ogg of an install
@@ -89,6 +91,8 @@ run psstatic -iname 'level.ps_static'
 run ogf -iname '*.ogf'
 run motions -iname '*.omf' -o -iname '*.ogf'
 run details -iname 'level.details'
+run dds -iname '*.dds'
+run thm -iname '*.thm'
 run allspawn -iname '*.spawn' ! -iname 'level*.spawn'
 run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db'
 # seeded <dump> <runs>: both programs' <dump> for the seeds 1..runs (dumps that need no files).
@@ -107,6 +111,7 @@ seeded() {
 
 seeded scheduler 50
 seeded mesh 50
+seeded texture 50
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {

@@ -35,6 +35,11 @@
 //!   noolith-parity motions <file>      the motions of an .omf or .ogf, and their .nanim
 //!   noolith-parity details <level.details>  the detail objects, every slot and the grass the
 //!                                      game would put in it
+//!   noolith-parity dds <file.dds>      a texture: what it is, its mips, the CRC of its pixels
+//!                                      and of its .ntex, the role its path gives it
+//!   noolith-parity thm <file.thm>      a texture's parameters
+//!   noolith-parity texture <seed>      made-up DDS and THM files (every layout, cube maps,
+//!                                      volumes, cut-off and broken ones) through the same
 //!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
 //!                                      every file of its virtual file system: where it comes
 //!                                      from and the CRC of what reading it gives
@@ -57,6 +62,7 @@ use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
 use noolith_data::sound::{decode_ogg, read_ogg_params};
 use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary};
+use noolith_data::texture::{guess_texture_role, is_srgb_role, read_dds, read_thm, write_ntex, TextureKind};
 use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
@@ -614,6 +620,186 @@ fn dump_shaders(path: &str) -> Vec<u8> {
     out
 }
 
+/// The part of a path the game would know a texture by: from its "textures" or "levels" folder.
+fn texture_game_path(path: &str) -> &str {
+    match path.rfind("/textures/").or_else(|| path.rfind("/levels/")) {
+        Some(at) => &path[at + 1..],
+        None => path,
+    }
+}
+
+fn dump_texture_image(file: &[u8], game_path: &str, out: &mut Vec<u8>) {
+    let image = match read_dds(file) {
+        Ok(image) => image,
+        Err(error) => {
+            out.extend_from_slice(b"error ");
+            escape(&error, out);
+            out.push(b'\n');
+            return;
+        }
+    };
+    out.extend_from_slice(
+        format!("{} {} {} {} {} {} {} {} ", image.format.name(), image.kind.name(), image.width, image.height, image.depth, image.faces, image.mips.len(), image.has_alpha as u8).as_bytes(),
+    );
+    escape(&image.source_format, out);
+    out.extend_from_slice(format!(" {}:{:08x}\n", image.data.len(), crc32(&image.data)).as_bytes());
+    for mip in &image.mips {
+        out.extend_from_slice(format!(" {} {} {} {}\n", mip.width, mip.height, mip.depth, mip.data_size).as_bytes());
+    }
+    let role = guess_texture_role(game_path, None, image.kind);
+    let ntex = write_ntex(&image, role);
+    out.extend_from_slice(format!(" role {} {} ntex {}:{:08x}\n", role.name(), is_srgb_role(role) as u8, ntex.len(), crc32(&ntex)).as_bytes());
+}
+
+fn dump_texture_params(file: &[u8], game_path: &str, out: &mut Vec<u8>) {
+    let Some(params) = read_thm(file) else {
+        out.extend_from_slice(b"not a thm\n");
+        return;
+    };
+    out.extend_from_slice(format!("type {} bump ", params.thm_type.map_or("none".to_string(), |kind| kind.to_string())).as_bytes());
+    escape(&params.bump_name, out);
+    out.extend_from_slice(b" detail ");
+    escape(&params.detail_name, out);
+    out.extend_from_slice(format!(" {} usage ", bits(params.detail_scale)).as_bytes());
+    escape(&params.detail_usage, out);
+    out.extend_from_slice(format!(" material {}", params.material.map_or("none".to_string(), bits)).as_bytes());
+    out.extend_from_slice(format!(" role {}\n", guess_texture_role(game_path, Some(&params), TextureKind::Texture2D).name()).as_bytes());
+}
+
+fn dump_dds(path: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    dump_texture_image(&std::fs::read(path).unwrap_or_default(), texture_game_path(path), &mut out);
+    out
+}
+
+fn dump_thm(path: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    dump_texture_params(&std::fs::read(path).unwrap_or_default(), texture_game_path(path), &mut out);
+    out
+}
+
+fn dump_texture(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+        state.get() >> 8
+    };
+    let names = [
+        "textures\\wood\\wood_board1.dds",
+        "textures\\wood\\wood_board1_bump.dds",
+        "textures\\wood\\wood_board1_bump#.dds",
+        "levels\\zaton\\lmap#1_1.dds",
+        "levels/zaton/terrain/terrain_zaton_mask.dds",
+        "Textures\\Sky\\sky_9_cube.dds",
+        "textures\\ui\\ui_common.dds",
+        "textures\\intro\\intro_back",
+        "textures\\detail\\detail_grnd_grass.dds",
+        "textures\\water\\water_normal.dds",
+        "textures\\act\\act_nmap_face.dds",
+        "textures\\prop\\prop_bumper.dds",
+        "textures\\map\\map_lm.dds",
+        "textures\\a.b\\thing",
+        "thing.dds",
+        "",
+    ];
+    let sizes = [1u32, 2, 3, 4, 5, 8, 16, 17, 32, 1, 4, 8, 16, 0, 20000, 64];
+    let depths = [0u32, 1, 2, 4, 5, 1, 0, 9];
+    let mip_counts = [0u32, 1, 2, 3, 5, 9, 40, 4];
+    let codes: [&[u8; 4]; 13] = [b"DXT1", b"DXT2", b"DXT3", b"DXT4", b"DXT5", b"ATI1", b"BC4U", b"ATI2", b"BC5U", b"ABCD", b"DX10", b"DX10", b"DX10"];
+    let formats = [71u32, 72, 74, 75, 77, 78, 80, 81, 83, 84, 98, 99, 28, 29, 87, 91, 61, 10, 2, 95];
+    // flags, bits, and the masks for red, green, blue and alpha
+    let legacy: [[u32; 6]; 13] = [
+        [0x41, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000],
+        [0x40, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+        [0x41, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+        [0x41, 32, 0x0000_00FF, 0x0000_FF00, 0x00FF_0000, 0xFF00_0000],
+        [0x40, 32, 0x0000_00FF, 0x0000_FF00, 0x00FF_0000, 0],
+        [0x40, 24, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+        [0x40, 16, 0xF800, 0x07E0, 0x001F, 0],
+        [0x41, 16, 0x7C00, 0x03E0, 0x001F, 0x8000],
+        [0x41, 16, 0x0F00, 0x00F0, 0x000F, 0xF000],
+        [0x20001, 16, 0xFF, 0, 0, 0xFF00],
+        [0x20000, 8, 0xFF, 0, 0, 0],
+        [0x2, 8, 0, 0, 0, 0xFF],
+        [0x40, 8, 0xE0, 0x1C, 0x03, 0],
+    ];
+    let caps = [0u32, 0, 0, 0x200, 0x20_0000, 0x20_0200, 0, 0x200];
+    let put = |f: &mut Vec<u8>, o: usize, v: u32| f[o..o + 4].copy_from_slice(&v.to_le_bytes());
+
+    let mut out = Vec::new();
+    for _ in 0..30 {
+        let mut f = vec![0u8; 128];
+        f[..4].copy_from_slice(b"DDS ");
+        put(&mut f, 4, if next() % 20 == 0 { 100 } else { 124 });
+        put(&mut f, 8, 0x1007 | if next() % 4 != 0 { 0x20000 } else { 0 });
+        put(&mut f, 12, sizes[(next() % 16) as usize]);
+        put(&mut f, 16, sizes[(next() % 16) as usize]);
+        put(&mut f, 24, depths[(next() % 8) as usize]);
+        put(&mut f, 28, mip_counts[(next() % 8) as usize]);
+        put(&mut f, 76, 32);
+        let layout = (next() % 28) as usize;
+        if layout < 13 {
+            put(&mut f, 80, 0x4);
+            f[84..88].copy_from_slice(codes[layout]);
+            if layout >= 10 {
+                f.resize(if next() % 9 == 0 { 140 } else { 148 }, 0);
+                if f.len() == 148 {
+                    put(&mut f, 128, formats[(next() % 20) as usize]);
+                    put(&mut f, 136, if next() % 3 == 0 { 4 } else { 0 });
+                    put(&mut f, 140, if next() % 5 == 0 { 6 } else { 1 });
+                }
+            }
+        } else if layout == 13 {
+            put(&mut f, 80, 0x4);
+            put(&mut f, 84, 113);
+        } else if layout == 14 {
+            put(&mut f, 80, 0x4);
+            put(&mut f, 84, 36);
+        } else {
+            let row = legacy[layout - 15];
+            put(&mut f, 80, row[0]);
+            for k in 1..6 {
+                put(&mut f, 84 + k * 4, row[k]);
+            }
+        }
+        put(&mut f, 112, caps[(next() % 8) as usize]);
+        let payload = if next() % 4 == 0 { next() % 300 } else { next() % 40000 };
+        for _ in 0..payload {
+            f.push(next() as u8);
+        }
+        if next() % 25 == 0 {
+            f.resize((next() % 128) as usize, 0);
+        }
+        dump_texture_image(&f, names[(next() % names.len() as u32) as usize], &mut out);
+    }
+
+    let ids = [0x0812u32, 0x0812, 0x0814, 0x0815, 0x0816, 0x0817, 0x0810, 0x8000_0814];
+    for _ in 0..12 {
+        let mut f: Vec<u8> = Vec::new();
+        let chunks = next() % 7;
+        for _ in 0..chunks {
+            let id = ids[(next() % 8) as usize];
+            let size = (next() % 48) as usize;
+            let at = f.len();
+            f.resize(at + 8 + size, 0);
+            put(&mut f, at, id);
+            put(&mut f, at + 4, size as u32);
+            for i in 0..size {
+                let v = next();
+                f[at + 8 + i] = if v % 7 == 0 { 0 } else { (v >> 3) as u8 };
+            }
+            if size >= 8 && next() % 3 != 0 {
+                put(&mut f, at + 12, next() % 5);
+            }
+        }
+        if !f.is_empty() && next() % 6 == 0 {
+            f.pop();
+        }
+        dump_texture_params(&f, names[(next() % names.len() as u32) as usize], &mut out);
+    }
+    out
+}
+
 fn dump_ogf(path: &str) -> Vec<u8> {
     let file = std::fs::read(path).unwrap_or_default();
     let mut out = Vec::new();
@@ -826,6 +1012,9 @@ fn main() {
         (Some("scheduler"), Some(seed)) => dump_scheduler(seed),
         (Some("save"), Some(path)) => dump_save(path),
         (Some("lanims"), Some(path)) => dump_lanims(path),
+        (Some("dds"), Some(path)) => dump_dds(path),
+        (Some("thm"), Some(path)) => dump_thm(path),
+        (Some("texture"), Some(seed)) => dump_texture(seed),
         (Some("gamemtl"), Some(path)) => dump_game_materials(path),
         (Some("senv"), Some(path)) => dump_sound_environments(path),
         (Some("oggs"), Some(path)) => dump_ogg_params(path),
