@@ -1,0 +1,12 @@
+[package]
+name = "bc7e"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A BC7 texture block encoder using all eight modes: a port to Rust of Binomial's bc7e.ispc."
+
+[dependencies]
+
+[dev-dependencies]
+# The BC7 decoder, to unpack what the tests and the comparison pack.
+bc7enc-rdo = { path = "../bc7enc-rdo" }
