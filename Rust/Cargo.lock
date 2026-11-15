@@ -6,7 +6,7 @@ version = 4
 name = "noolith-data"
 version = "0.1.0"
 dependencies = [
- "stb-vorbis-rs",
+ "rustb-vorbis",
 ]
 
 [[package]]
@@ -24,5 +24,5 @@ dependencies = [
 ]
 
 [[package]]
-name = "stb-vorbis-rs"
+name = "rustb-vorbis"
 version = "0.1.0"

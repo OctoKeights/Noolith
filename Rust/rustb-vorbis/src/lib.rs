@@ -6,7 +6,7 @@
 //!
 //! ```no_run
 //! let file = std::fs::read("sound.ogg").unwrap();
-//! let mut vorbis = stb_vorbis_rs::Vorbis::open(&file).unwrap();
+//! let mut vorbis = rustb_vorbis::Vorbis::open(&file).unwrap();
 //! let info = vorbis.info();
 //! let mut samples = vec![0i16; 4096 * info.channels];
 //! loop {

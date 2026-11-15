@@ -1,4 +1,4 @@
-# stb-vorbis-rs
+# rustb-vorbis
 
 An Ogg Vorbis decoder in Rust: a port of Sean Barrett's
 [stb_vorbis](https://github.com/nothings/stb/blob/master/stb_vorbis.c) (version 1.22),
@@ -13,7 +13,7 @@ function for function.
 
 ```rust
 let file = std::fs::read("sound.ogg")?;
-let mut vorbis = stb_vorbis_rs::Vorbis::open(&file)?;
+let mut vorbis = rustb_vorbis::Vorbis::open(&file)?;
 let info = vorbis.info();
 println!("{} channels at {} Hz, {} samples", info.channels, info.sample_rate, vorbis.stream_length_in_samples());
 
@@ -27,7 +27,7 @@ loop {
 }
 ```
 
-Or all at once: `let (channels, sample_rate, samples) = stb_vorbis_rs::decode_memory(&file)?;`
+Or all at once: `let (channels, sample_rate, samples) = rustb_vorbis::decode_memory(&file)?;`
 
 ## Is this the decoder you want?
 

@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 # The Ogg Vorbis decoder: the port of the C++'s stb_vorbis, a crate of this workspace.
-stb-vorbis-rs = { path = "../stb-vorbis-rs" }
+rustb-vorbis = { path = "../rustb-vorbis" }
 
 [lints.rust]
 # Set by hand (RUSTFLAGS="--cfg noolith_check_windows" cargo check) to have the Windows-only

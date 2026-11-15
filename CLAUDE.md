@@ -21,7 +21,7 @@
   has to pass `Rust/parity.sh` against the C++ on the games' files.
 - A Rust module names the C++ file it is a port of and keeps its behaviour. No third-party
   crates in `noolith-data`: the standard library and this workspace's own crates only
-  (`stb-vorbis-rs`, the port of stb_vorbis).
+  (`rustb-vorbis`, the port of stb_vorbis).
 - The C++ core is the reference until it is replaced: fixes only there, and nothing deleted
   while Unreal builds against it.
 

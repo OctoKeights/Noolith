@@ -1,6 +1,6 @@
 //! How the decoder behaves, on the sounds in `tests/data` and on broken copies of them.
 
-use stb_vorbis_rs::{decode_memory, decode_memory_with_pi, Pi, Vorbis, VorbisError};
+use rustb_vorbis::{decode_memory, decode_memory_with_pi, Pi, Vorbis, VorbisError};
 
 fn sound(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -211,7 +211,7 @@ fn next(state: &mut u32) -> u32 {
 fn exercise(data: &[u8]) {
     let Ok(mut vorbis) = Vorbis::open(data) else { return };
     let info = vorbis.info();
-    assert!((1..=stb_vorbis_rs::MAX_CHANNELS).contains(&info.channels));
+    assert!((1..=rustb_vorbis::MAX_CHANNELS).contains(&info.channels));
     let length = vorbis.stream_length_in_samples();
     let mut shorts = vec![0i16; 2 * 1024];
     let mut floats = vec![0f32; 3 * 500];

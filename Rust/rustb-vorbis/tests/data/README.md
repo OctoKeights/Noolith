@@ -9,9 +9,9 @@ a frame, and one long enough (`mono_long.ogg`) for a seek to have to search.
 checks that the port prints the same. To make them again:
 
     compare/compare.sh <folder holding stb_vorbis.c> tests/data double
-    cp "${TMPDIR:-/tmp}/stb-vorbis-compare.c.txt" tests/data/expected-double.txt
+    cp "${TMPDIR:-/tmp}/rustb-vorbis-compare.c.txt" tests/data/expected-double.txt
     compare/compare.sh <folder holding stb_vorbis.c> tests/data float
-    cp "${TMPDIR:-/tmp}/stb-vorbis-compare.c.txt" tests/data/expected-float.txt
+    cp "${TMPDIR:-/tmp}/rustb-vorbis-compare.c.txt" tests/data/expected-float.txt
 
 How the sounds were made (`chirp N` stands for N channels of
 `0.4*sin(2*PI*(110*c+60*c*t)*t)*exp(-0.3*t)+0.05*sin(2*PI*(1000+317*c)*t)`, c from 1):

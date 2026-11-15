@@ -5,7 +5,7 @@
 #[path = "../examples/dump.rs"]
 mod dump;
 
-use stb_vorbis_rs::Pi;
+use rustb_vorbis::Pi;
 use std::path::Path;
 
 fn sounds() -> Vec<String> {

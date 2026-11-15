@@ -7,7 +7,7 @@
 //! `--float-pi`: as stb_vorbis built without the C library's M_PI; `--float-pi-cpp`: and as
 //! C++ (see `Pi`).
 
-use stb_vorbis_rs::{decode_memory_with_pi, Pi, Vorbis};
+use rustb_vorbis::{decode_memory_with_pi, Pi, Vorbis};
 use std::io::Write;
 
 /// FNV-1a, 64 bits.

@@ -7,7 +7,7 @@
 #
 # double (the default), float or float-cpp: which stb_vorbis to compare with, see `Pi` in
 # src/lib.rs. Needs a C compiler (cc, or $CC; for float-cpp a C++ one: c++, or $CXX) and cargo. What the two printed is left in $TMPDIR or /tmp,
-# as stb-vorbis-compare.c.txt and stb-vorbis-compare.rust.txt.
+# as rustb-vorbis-compare.c.txt and rustb-vorbis-compare.rust.txt.
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
@@ -53,14 +53,14 @@ run() {
     wait
     cat "$work"/part.[0-9][0-9][0-9]."$suffix"
 }
-run c "$work/dump_c" > "$out/stb-vorbis-compare.c.txt"
-run rust "$rust" $flag > "$out/stb-vorbis-compare.rust.txt"
+run c "$work/dump_c" > "$out/rustb-vorbis-compare.c.txt"
+run rust "$rust" $flag > "$out/rustb-vorbis-compare.rust.txt"
 
-lines=$(wc -l < "$out/stb-vorbis-compare.c.txt")
-if cmp -s "$out/stb-vorbis-compare.c.txt" "$out/stb-vorbis-compare.rust.txt"; then
+lines=$(wc -l < "$out/rustb-vorbis-compare.c.txt")
+if cmp -s "$out/rustb-vorbis-compare.c.txt" "$out/rustb-vorbis-compare.rust.txt"; then
     echo "the same: $count files, $lines lines ($pi pi)"
 else
     echo "DIFFERENT ($pi pi): $count files" >&2
-    diff "$out/stb-vorbis-compare.c.txt" "$out/stb-vorbis-compare.rust.txt" | head -20 >&2
+    diff "$out/rustb-vorbis-compare.c.txt" "$out/rustb-vorbis-compare.rust.txt" | head -20 >&2
     exit 1
 fi

@@ -2,10 +2,10 @@
 //! X-Ray keeps in the file's first Vorbis comment (xrSound/SoundRender_Source.cpp): distance
 //! range, base volume and game type. The port of `Converter/NoolithData/src/Sound.cpp`.
 //!
-//! The C++ decodes with stb_vorbis, a third-party C file; this decodes with `stb-vorbis-rs`,
-//! the port of that file to Rust (`Rust/stb-vorbis-rs`), which gives the same samples.
+//! The C++ decodes with stb_vorbis, a third-party C file; this decodes with `rustb-vorbis`,
+//! the port of that file to Rust (`Rust/rustb-vorbis`), which gives the same samples.
 
-use stb_vorbis_rs::{Pi, Vorbis};
+use rustb_vorbis::{Pi, Vorbis};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundParams {
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn decoding() {
         // A hundredth of a second of a made-up chirp (ffmpeg made the file: see
-        // Rust/stb-vorbis-rs/tests/data/README.md, mono_tiny.ogg).
+        // Rust/rustb-vorbis/tests/data/README.md, mono_tiny.ogg).
         let chirp = include_bytes!("../tests/data/chirp.ogg");
         let sound = decode_ogg(chirp).unwrap();
         assert_eq!((sound.channels, sound.sample_rate, sound.samples.len()), (1, 44100, 441));
