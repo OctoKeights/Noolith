@@ -10,7 +10,7 @@
 mod bc7e_made_up;
 
 use bc7e_made_up::{hash, make_blocks, make_settings, Random, PROFILES};
-use bc7enc_rdo::bc7e::Bc7e;
+use rustbcx::bc7e::Bc7e;
 
 #[test]
 fn packs_as_the_ispc_encoder_does() {

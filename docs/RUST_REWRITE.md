@@ -13,7 +13,7 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
 | `Source/NoolithScript/Private/Core` (the script engine's core, luabind) | about 15,300 | `Rust/noolith-script` |
 | `Converter/NoolithConverter`, `Converter/ScriptHarness`, `Converter/Tests` | about 5,000 | Rust binaries and `cargo test` |
 | `Converter/NoolithData/third_party/stb/stb_vorbis.c` (the Ogg Vorbis decoder, third-party C) | 5,600, about 3,100 of them built | `rustb-vorbis`, a crate in a repository of its own (https://github.com/OctoKeights/rustb-vorbis) |
-| `Converter/NoolithData/third_party/bc7enc_rdo` (texture block compression, third-party C++) | 6,300 and its tables | `bc7enc-rdo`, a crate in `Rust/bc7enc-rdo` (with `bc7e`, the encoder the C++ build leaves out), to move to a repository of its own |
+| `Converter/NoolithData/third_party/bc7enc_rdo` (texture block compression, third-party C++) | 6,300 and its tables | `rustbcx`, a crate in `Rust/rustbcx` (with `bc7e`, the encoder the C++ build leaves out), to move to a repository of its own |
 | `Source/Noolith`, `Source/NoolithScript` (Unreal modules) | about 25,000 | Stay C++ (Unreal needs it), reworked onto the core's C interface and thinned |
 | `Source/NoolithData` (one-line wrappers) | | Goes: Unreal links the Rust library instead |
 
@@ -32,12 +32,12 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
   it. The C++ library is the reference the Rust is compared with, so during the port it gets
   fixes only; new features wait for the Rust or go into both.
 - **No third-party crates in the core.** `noolith-data` uses the standard library and Sam's
-  own two crates only: `rustb-vorbis` (the Ogg Vorbis decoder) and `bc7enc-rdo` (texture block
+  own two crates only: `rustb-vorbis` (the Ogg Vorbis decoder) and `rustbcx` (texture block
   compression), each a port of the third-party code the C++ uses, with nothing under it.
   X-Ray's formats and rules need nothing else, and it keeps the core building anywhere.
   `rustb-vorbis` comes from its own repository, held to one commit (`rev` in
   `noolith-data/Cargo.toml`): cargo downloads it the first time it builds, and `Cargo.lock`
-  holds it there. `bc7enc-rdo` is in this workspace until it has a repository of its own.
+  holds it there. `rustbcx` is in this workspace until it has a repository of its own.
 - **Game text is bytes.** The games' files are single-byte text, not UTF-8. A game string is a
   `String` whose every char is one of the file's bytes (`noolith_data::text`): nothing is lost,
   ASCII reads as itself, and sorting matches the C++'s byte order.
@@ -126,7 +126,7 @@ Dependency order, with the riskiest piece pulled forward.
     keeps what the C++ does; to be fixed in both.
 - **bc7enc_rdo, ported.** The texture enhancer unpacks BC1 to BC5 and BC7 and packs them again
   with Richard Geldreich's bc7enc_rdo (C++, MIT or public domain). Its three parts are ported
-  to Rust as a crate with nothing under it and no `unsafe`, `Rust/bc7enc-rdo`: `bc7decomp` (BC7
+  to Rust as a crate with nothing under it and no `unsafe`, `Rust/rustbcx`: `bc7decomp` (BC7
   to pixels), `rgbcx` (BC1 to BC5 both ways, every level and flag) and `bc7enc` (pixels to BC7).
   The tables the C++ fills at start-up in globals are values here (`Rgbcx::new`,
   `Bc7Enc::new`). It keeps the C++'s float operations in order and turns floats into ints as
@@ -142,7 +142,7 @@ Dependency order, with the riskiest piece pulled forward.
   fast-math, so that its output is not one fixed answer. Built for SSE2 without fast-math it
   is: the same bytes on every instruction set, vector width and optimisation level, whatever
   blocks are packed beside a block (tested with ISPC 1.32.0 before porting).
-  `bc7enc-rdo`'s `bc7e` is a port of it to plain Rust, one block at a time, checked byte for
+  `rustbcx`'s `bc7e` is a port of it to plain Rust, one block at a time, checked byte for
   byte against that build by the crate's `compare/compare.sh` (that part needs the ISPC
   compiler; `cargo test` does not: it compares with results the reference printed). It was a
   crate of its own at first, for its licence; the two are now one code base, and the whole

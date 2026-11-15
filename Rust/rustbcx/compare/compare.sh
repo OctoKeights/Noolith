@@ -29,7 +29,7 @@ source=$1
 blocks=${2:-200000}
 seeds=${3:-3}
 dumps=${4:-bc7decomp unpack bc1 bc345 bc7enc bc7block bc7e_presets bc7e_settings}
-tmp=${TMPDIR:-/tmp}/bc7enc-rdo-compare
+tmp=${TMPDIR:-/tmp}/rustbcx-compare
 mkdir -p "$tmp" || exit 2
 
 (cd "$here" && cargo build --release -q --example dump) || exit 2

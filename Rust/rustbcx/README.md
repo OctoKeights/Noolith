@@ -1,4 +1,4 @@
-# bc7enc-rdo
+# rustbcx
 
 Texture block compression in Rust, BC1 to BC5 and BC7: a port of Richard Geldreich's
 [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) and of the encoder that comes with it,
@@ -7,8 +7,7 @@ Binomial's `bc7e.ispc`.
 It has no dependencies and no `unsafe`, and a block comes out as the same bytes as from the
 originals (see [How it is checked](#how-it-is-checked)).
 
-`bc7enc-rdo` is a working name: the crate lives in Noolith's workspace until it has a repository
-of its own.
+The crate lives in Noolith's workspace until it has a repository of its own.
 
 ## What is in it
 
@@ -28,7 +27,7 @@ A block is sixteen RGBA pixels, left to right and top to bottom.
 BC7 with the thorough encoder:
 
 ```rust
-use bc7enc_rdo::bc7e::{Bc7e, CompressBlockParams};
+use rustbcx::bc7e::{Bc7e, CompressBlockParams};
 
 // Makes the encoder's tables: once, then share it.
 let encoder = Bc7e::new();
@@ -48,8 +47,8 @@ encoder.compress_blocks(&mut blocks, &[pixels; 4], &params);
 BC7 with the quick encoder, and back to pixels:
 
 ```rust
-use bc7enc_rdo::bc7decomp;
-use bc7enc_rdo::bc7enc::{Bc7Enc, CompressBlockParams};
+use rustbcx::bc7decomp;
+use rustbcx::bc7enc::{Bc7Enc, CompressBlockParams};
 
 let encoder = Bc7Enc::new();
 let params = CompressBlockParams::new();
@@ -65,7 +64,7 @@ assert!(bc7decomp::unpack_bc7(&block, &mut unpacked));
 BC1 (BC3, BC4 and BC5 are alike):
 
 ```rust
-use bc7enc_rdo::rgbcx::{self, Bc1ApproxMode, Rgbcx};
+use rustbcx::rgbcx::{self, Bc1ApproxMode, Rgbcx};
 
 let encoder = Rgbcx::new(Bc1ApproxMode::Ideal);
 

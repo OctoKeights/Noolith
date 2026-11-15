@@ -7,14 +7,14 @@
 //! Normal/bump maps are only upscaled (sharpening or contrast would bend the normals). Cube
 //! maps, volumes, lightmaps, UI and mask textures are left as they are.
 //!
-//! The block formats are packed and unpacked by `bc7enc-rdo`, the port of the C++'s
+//! The block formats are packed and unpacked by `rustbcx`, the port of the C++'s
 //! bc7enc_rdo.
 
 use crate::text::clamp_f32;
 use crate::texture::{mip_data_size, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, NTEX_FLAG_HAS_ALPHA, NTEX_FLAG_SRGB, NTEX_HEADER_SIZE, NTEX_MAGIC, NTEX_MIP_SIZE, NTEX_VERSION};
-use bc7enc_rdo::bc7decomp;
-use bc7enc_rdo::bc7enc::{Bc7Enc, CompressBlockParams};
-use bc7enc_rdo::rgbcx::{self, Bc1ApproxMode, Rgbcx};
+use rustbcx::bc7decomp;
+use rustbcx::bc7enc::{Bc7Enc, CompressBlockParams};
+use rustbcx::rgbcx::{self, Bc1ApproxMode, Rgbcx};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// The enhance pass on a graphics card (supplied by the engine's side; the CLI has none). The

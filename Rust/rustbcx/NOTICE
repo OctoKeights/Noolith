@@ -1,4 +1,4 @@
-bc7enc-rdo (Rust)
+rustbcx
 
 This crate is a port to Rust of two works. It is offered as a whole under the Apache License,
 Version 2.0 (see LICENSE).

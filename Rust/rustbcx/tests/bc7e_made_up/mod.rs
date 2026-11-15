@@ -5,7 +5,7 @@
 // (The arithmetic is written as dump_bc7e.cpp has it; not every user of this module uses all of it.)
 #![allow(clippy::manual_is_multiple_of, clippy::needless_range_loop, dead_code)]
 
-use bc7enc_rdo::bc7e::CompressBlockParams;
+use rustbcx::bc7e::CompressBlockParams;
 
 /// One of the original's seven profiles: the settings for an error measure (true: perceptual).
 pub type Profile = fn(bool) -> CompressBlockParams;

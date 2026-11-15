@@ -25,10 +25,10 @@
 // (The arithmetic is written as dump.cpp has it.)
 #![allow(clippy::manual_is_multiple_of, clippy::needless_range_loop)]
 
-use bc7enc_rdo::bc7decomp;
-use bc7enc_rdo::bc7e::Bc7e;
-use bc7enc_rdo::bc7enc::{self, Bc7Enc, CompressBlockParams, OptimizationResults};
-use bc7enc_rdo::rgbcx::{self, Bc1ApproxMode, Rgbcx};
+use rustbcx::bc7decomp;
+use rustbcx::bc7e::Bc7e;
+use rustbcx::bc7enc::{self, Bc7Enc, CompressBlockParams, OptimizationResults};
+use rustbcx::rgbcx::{self, Bc1ApproxMode, Rgbcx};
 use std::io::Write;
 
 /// The blocks and settings the bc7e dumps pack, shared with `tests/bc7e_golden.rs`.

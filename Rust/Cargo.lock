@@ -3,15 +3,11 @@
 version = 4
 
 [[package]]
-name = "bc7enc-rdo"
-version = "0.1.0"
-
-[[package]]
 name = "noolith-data"
 version = "0.1.0"
 dependencies = [
- "bc7enc-rdo",
  "rustb-vorbis",
+ "rustbcx",
 ]
 
 [[package]]
@@ -32,3 +28,7 @@ dependencies = [
 name = "rustb-vorbis"
 version = "0.1.2"
 source = "git+https://github.com/OctoKeights/rustb-vorbis?rev=389967725a5ac165f98a9112ba0b2d7a706e2e1e#389967725a5ac165f98a9112ba0b2d7a706e2e1e"
+
+[[package]]
+name = "rustbcx"
+version = "0.1.0"
