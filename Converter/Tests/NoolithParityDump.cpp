@@ -61,7 +61,21 @@
 //                                         level.json
 //   NoolithParityDump levels <install>    every level of an install read and written: the same,
 //                                         without the text of level.json
+//   NoolithParityDump levelai <level.ai>  a level's AI graph: its vertices, and what it answers
+//                                         to made-up questions (the vertex at a position and
+//                                         near it, heights, distances, ways between vertices)
+//   NoolithParityDump gct <level.gct>     a level's cross table
+//   NoolithParityDump gamegraph <file>    the game graph (game.graph, or chunk 4 of an
+//                                         all.spawn): levels, vertices, edges, death points,
+//                                         cross tables, and ways between vertices
+//   NoolithParityDump aigraphs <folder>   the graphs of a converted game's folder as the game
+//                                         asks for them: each level's graph, cross table and
+//                                         id, and the game vertex at made-up positions
+//   NoolithParityDump aigraph <seed>      made-up level graphs of every version, cross tables
+//                                         and a game graph, whole and damaged, through all of
+//                                         the above
 
+#include "NoolithData/AiGraph.h"
 #include "NoolithData/Animation.h"
 #include "NoolithData/Archive.h"
 #include "NoolithData/Compression.h"
@@ -2261,6 +2275,642 @@ std::string DumpLevels(const std::string& folder)
     std::filesystem::remove_all(root, ec);
     return out;
 }
+
+// --- the AI graphs
+
+void AddU32(noolith::Bytes& to, std::uint32_t v)
+{
+    for (int k = 0; k < 4; ++k)
+        to.push_back(static_cast<std::uint8_t>(v >> (8 * k)));
+}
+
+void AddF32(noolith::Bytes& to, float v)
+{
+    std::uint32_t bits;
+    std::memcpy(&bits, &v, 4);
+    AddU32(to, bits);
+}
+
+std::string Bits3(const float* v)
+{
+    return Bits(v[0]) + " " + Bits(v[1]) + " " + Bits(v[2]);
+}
+
+// A level graph: what it holds, and what it answers to made-up questions (the vertex at a
+// position and near it, heights, distances, ways from one vertex to another).
+void DumpLevelGraph(const noolith::ai::LevelGraph& g, std::string& out)
+{
+    using namespace noolith;
+    using namespace noolith::ai;
+    const std::uint32_t count = g.VertexCount();
+    out += "version " + std::to_string(g.Version()) + " vertices " + std::to_string(count) + " cell " + Bits(g.CellSize()) + " box "
+        + Bits3(g.BoxMin()) + " " + Bits3(g.BoxMax()) + "\n";
+    Bytes all, positions, normals;
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        const LevelGraph::Vertex& v = g.Vertices()[i];
+        for (const std::uint32_t link : v.links)
+            AddU32(all, link);
+        AddU32(all, v.highCover | (static_cast<std::uint32_t>(v.lowCover) << 16));
+        AddU32(all, v.plane | (static_cast<std::uint32_t>(v.y) << 16));
+        AddU32(all, v.xz);
+        float p[3];
+        g.Position(i, p);
+        for (const float c : p)
+            AddF32(positions, c);
+        g.Normal(i, p);
+        for (const float c : p)
+            AddF32(normals, c);
+    }
+    out += "vertices " + CrcOf(all) + " positions " + CrcOf(positions) + " normals " + CrcOf(normals) + "\n";
+
+    std::uint32_t state = count * 2654435761u + 12345u;
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    auto offset = [&next](float scale) {
+        const int v = static_cast<int>(next() % 2001) - 1000;
+        return static_cast<float>(v) / scale;
+    };
+    auto pathLine = [&g, &out](std::uint32_t from, std::uint32_t to, std::uint32_t maxVisited) {
+        const std::vector<std::uint32_t> path = g.FindPath(from, to, maxVisited);
+        Bytes ids;
+        for (const std::uint32_t id : path)
+            AddU32(ids, id);
+        out += "path " + std::to_string(from) + " " + std::to_string(to) + " " + std::to_string(maxVisited) + " " + CrcOf(ids) + "\n";
+    };
+    // Vertices there are none of.
+    float p[3];
+    g.Position(count, p);
+    out += "past the end " + Bits3(p);
+    g.Normal(count + 7, p);
+    out += " " + Bits3(p) + " " + Bits(g.PlaneY(count, 1.0f, 2.0f)) + " " + Bits(g.Distance(count, 0)) + "\n";
+    pathLine(count, 0, 0);
+    pathLine(0, 0, 0);
+    const float origin[3] = {0.0f, 0.0f, 0.0f};
+    out += "origin " + std::to_string(g.VertexId(origin)) + " " + std::to_string(g.VertexNear(origin)) + " " + std::to_string(g.NearestVertex(origin))
+        + " " + (g.InsideBox(origin) ? "in" : "out") + "\n";
+    if (count == 0)
+        return;
+    for (int i = 0; i < 300; ++i)
+    {
+        const std::uint32_t v = next() % count;
+        const std::uint32_t w = next() % count;
+        g.Position(v, p);
+        p[0] += offset(64.0f);
+        p[1] += offset(256.0f);
+        p[2] += offset(64.0f);
+        out += "probe " + std::to_string(v) + " " + std::to_string(g.VertexId(p)) + " " + std::to_string(g.VertexNear(p)) + " "
+            + (g.InsideBox(p) ? "in" : "out") + " " + Bits(g.PlaneY(v, p[0], p[2])) + " " + Bits(g.Distance(v, w)) + "\n";
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        const float away[3] = {g.BoxMin()[0] - 50.0f - static_cast<float>(i) * 10.0f, g.BoxMin()[1], g.BoxMax()[2] + 30.0f + static_cast<float>(i)};
+        out += "far " + std::to_string(g.NearestVertex(away)) + " " + std::to_string(g.VertexNear(away)) + "\n";
+    }
+    for (int i = 0; i < 60; ++i)
+    {
+        const std::uint32_t from = next() % count;
+        const std::uint32_t kind = next() % 3;
+        const std::uint32_t pick = next();
+        // A way to a vertex not far off in the file with no limit, or to any vertex with one.
+        pathLine(from, kind == 0 ? (from + pick % 2000) % count : pick % count, kind == 0 ? 0u : kind == 1 ? 500u : 20000u);
+    }
+}
+
+std::string CrossLine(const noolith::ai::CrossTable& table)
+{
+    noolith::Bytes cells;
+    for (std::uint32_t i = 0; i < table.LevelVertexCount(); ++i)
+    {
+        AddU32(cells, table.Vertex(i).gameVertex);
+        AddF32(cells, table.Vertex(i).distance);
+    }
+    const noolith::ai::CrossTable::Cell past = table.Vertex(table.LevelVertexCount());
+    return "version " + std::to_string(table.Version()) + " vertices " + std::to_string(table.LevelVertexCount()) + " game vertices "
+        + std::to_string(table.GameVertexCount()) + " cells " + CrcOf(cells) + " past the end " + std::to_string(past.gameVertex) + " " + Bits(past.distance);
+}
+
+// A game graph: its levels, vertices, edges, death points and cross tables, and what it answers
+// to made-up questions (levels by name, edges' lengths, the nearest vertex, ways between vertices).
+void DumpGameGraph(const noolith::ai::GameGraph& g, std::string& out)
+{
+    using namespace noolith;
+    using namespace noolith::ai;
+    const std::uint32_t count = g.VertexCount();
+    out += "version " + std::to_string(g.Version()) + " vertices " + std::to_string(count) + " levels " + std::to_string(g.Levels().size()) + "\n";
+    auto upper = [](std::string text) {
+        for (char& c : text)
+            if (c >= 'a' && c <= 'z')
+                c = static_cast<char>(c - 'a' + 'A');
+        return text;
+    };
+    for (const auto& [id, level] : g.Levels())
+    {
+        out += "level " + std::to_string(id) + " ";
+        Escape(level.name, out);
+        out += " ";
+        Escape(level.section, out);
+        out += " " + Bits3(level.offset) + " " + CrcOf(Bytes(level.guid, level.guid + 16));
+        const GameGraph::Level* found = g.FindLevel(upper(level.name));
+        out += " by name " + (found ? std::to_string(found->id) : std::string("none")) + " by id " + (g.LevelById(id) == &level ? "yes" : "no")
+            + " next id " + (g.LevelById(static_cast<std::uint8_t>(id + 1)) ? "yes" : "no") + " first vertex "
+            + std::to_string(g.SomeVertexOfLevel(id)) + "\n";
+        if (const CrossTable* table = g.CrossTableOf(id))
+            out += "cross " + CrossLine(*table) + "\n";
+        else
+            out += "cross none\n";
+    }
+    Bytes all;
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        const GameGraph::Vertex& v = g.Vertices()[i];
+        for (const float c : v.levelPoint)
+            AddF32(all, c);
+        for (const float c : v.gamePoint)
+            AddF32(all, c);
+        AddU32(all, v.levelId);
+        AddU32(all, v.levelVertexId);
+        for (const std::uint8_t type : v.vertexTypes)
+            all.push_back(type);
+        AddU32(all, v.edgeOffset);
+        AddU32(all, v.deathPointOffset);
+        AddU32(all, v.edgeCount | (static_cast<std::uint32_t>(v.deathPointCount) << 8));
+        std::uint32_t n = 0;
+        const GameGraph::Edge* edges = g.Edges(i, n);
+        for (std::uint32_t k = 0; k < n; ++k)
+        {
+            AddU32(all, edges[k].vertex);
+            AddF32(all, edges[k].distance);
+        }
+        const GameGraph::DeathPoint* points = g.DeathPoints(i, n);
+        for (std::uint32_t k = 0; k < n; ++k)
+        {
+            for (const float c : points[k].point)
+                AddF32(all, c);
+            AddU32(all, points[k].levelVertexId);
+            AddF32(all, points[k].distance);
+        }
+    }
+    out += "vertices " + CrcOf(all) + "\n";
+    const GameGraph::Level* nowhere = g.FindLevel("no such level");
+    std::uint32_t none = 99;
+    const bool noEdges = g.Edges(count, none) == nullptr && none == 0;
+    out += std::string("none ") + (nowhere ? "found" : "none") + " " + (noEdges ? "no edges" : "edges") + " " + Bits(g.EdgeDistance(count, 0)) + " "
+        + std::to_string(g.FindPath(count, 0).size()) + " " + std::to_string(g.FindPath(0, 0).size()) + "\n";
+    if (count == 0)
+        return;
+    std::uint32_t state = count * 2654435761u + 54321u;
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    for (int i = 0; i < 200; ++i)
+    {
+        const std::uint32_t v = next() % count;
+        const std::uint32_t w = next() % count;
+        const int nudge = static_cast<int>(next() % 2001) - 1000;
+        const float p[3] = {g.Vertices()[w].levelPoint[0] + static_cast<float>(nudge) / 8.0f, g.Vertices()[w].levelPoint[1], g.Vertices()[w].levelPoint[2]};
+        Bytes way, through;
+        for (const std::uint32_t id : g.FindPath(v, w))
+            AddU32(way, id);
+        // The same, by way of only the vertices whose first location type is not a multiple of 3.
+        for (const std::uint32_t id : g.FindPath(v, w, [&g, w](std::uint32_t id) { return g.Vertices()[id].vertexTypes[0] % 3 != 0 || id == w; }))
+            AddU32(through, id);
+        out += "ask " + std::to_string(v) + " " + std::to_string(w) + " " + Bits(g.EdgeDistance(v, w)) + " "
+            + std::to_string(g.NearestVertexOnLevel(g.Vertices()[v].levelId, p)) + " " + CrcOf(way) + " " + CrcOf(through) + "\n";
+    }
+}
+
+noolith::Bytes GameGraphBytes(const std::string& path, bool& found)
+{
+    const noolith::Bytes bytes = ReadBytes(path);
+    found = true;
+    if (path.size() < 6 || path.compare(path.size() - 6, 6, ".spawn") != 0)
+        return bytes;
+    // all.spawn: the graph is chunk 4 (Clear Sky and Call of Pripyat).
+    const auto chunk = noolith::ByteReader(bytes).Chunk(4);
+    found = chunk.has_value();
+    return chunk ? noolith::Bytes(chunk->Data(), chunk->Data() + chunk->Size()) : noolith::Bytes();
+}
+
+std::string DumpLevelAi(const std::string& path)
+{
+    noolith::ai::LevelGraph graph;
+    std::string error, out;
+    if (!graph.Read(ReadBytes(path), &error))
+        return "not a level graph: " + error + "\n";
+    DumpLevelGraph(graph, out);
+    return out;
+}
+
+std::string DumpGct(const std::string& path)
+{
+    const noolith::Bytes bytes = ReadBytes(path);
+    noolith::ai::CrossTable table;
+    std::string error;
+    if (!table.Read(bytes.data(), bytes.size(), true, &error))
+        return "not a cross table: " + error + "\n";
+    return CrossLine(table) + "\n";
+}
+
+std::string DumpGameGraphFile(const std::string& path)
+{
+    bool found = false;
+    const noolith::Bytes bytes = GameGraphBytes(path, found);
+    if (!found)
+        return "no chunk 4\n";
+    noolith::ai::GameGraph graph;
+    std::string error, out;
+    if (!graph.Read(bytes.data(), bytes.size(), &error))
+        return "not a game graph: " + error + "\n";
+    DumpGameGraph(graph, out);
+    return out;
+}
+
+// The graphs of a converted game's folder, as the game asks for them: the game graph, then each
+// level in its levels folder (and one there is not) with its graph, cross table and id, and the
+// game vertex at made-up positions; what was noted on the way.
+std::string DumpAiGraphs(const std::string& folder)
+{
+    using namespace noolith;
+    using namespace noolith::ai;
+    namespace fs = std::filesystem;
+    AiGraphs graphs(folder);
+    std::string out;
+    const GameGraph* game = graphs.Game();
+    out += game ? "game version " + std::to_string(game->Version()) + " vertices " + std::to_string(game->VertexCount()) + "\n" : std::string("game none\n");
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (fs::directory_iterator it(PathFromUtf8(folder) / "levels", ec), end; !ec && it != end; it.increment(ec))
+        if (it->is_directory())
+            names.push_back(PathToUtf8(it->path().filename()));
+    std::sort(names.begin(), names.end());
+    names.push_back("nowhere");
+    std::uint32_t state = static_cast<std::uint32_t>(names.size()) * 2654435761u + 999u;
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    bool shout = false;
+    for (std::string name : names)
+    {
+        // Every second one asked for in capitals.
+        if (shout)
+            for (char& c : name)
+                if (c >= 'a' && c <= 'z')
+                    c = static_cast<char>(c - 'a' + 'A');
+        shout = !shout;
+        out += "level ";
+        Escape(name, out);
+        const LevelGraph* graph = graphs.Level(name);
+        out += graph ? " graph " + std::to_string(graph->Version()) + " " + std::to_string(graph->VertexCount()) : std::string(" graph none");
+        const CrossTable* table = graphs.Cross(name);
+        out += table ? " cross " + CrossLine(*table) : std::string(" cross none");
+        out += " id " + std::to_string(graphs.LevelId(name)) + " at";
+        const float origin[3] = {0.0f, 0.0f, 0.0f};
+        out += " " + std::to_string(graphs.GameVertexAt(name, origin));
+        if (graph && graph->VertexCount() != 0)
+            for (int i = 0; i < 10; ++i)
+            {
+                float p[3];
+                graph->Position(next() % graph->VertexCount(), p);
+                const int nudge = static_cast<int>(next() % 2001) - 1000;
+                p[0] += static_cast<float>(nudge) / 64.0f;
+                out += " " + std::to_string(graphs.GameVertexAt(name, p));
+            }
+        out += "\n";
+    }
+    for (const std::string& warning : graphs.Warnings())
+    {
+        out += "warning ";
+        Escape(warning, out);
+        out += "\n";
+    }
+    return out;
+}
+
+std::string DumpAiGraphSeed(const std::string& seedText)
+{
+    using namespace noolith;
+    using namespace noolith::ai;
+    namespace fs = std::filesystem;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    auto u16 = [](std::string& f, std::uint32_t v) {
+        f.push_back(static_cast<char>(static_cast<std::uint8_t>(v)));
+        f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> 8)));
+    };
+    auto u32 = [](std::string& f, std::uint32_t v) {
+        for (int k = 0; k < 4; ++k)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> (8 * k))));
+    };
+    auto f32 = [&u32](std::string& f, float v) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &v, 4);
+        u32(f, bits);
+    };
+    auto noise = [&next](std::string& f, std::uint32_t count) {
+        for (std::uint32_t i = 0; i < count; ++i)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(next())));
+    };
+    auto sane = [&next](float scale) {
+        const int v = static_cast<int>(next() % 4001) - 2000;
+        return static_cast<float>(v) / scale;
+    };
+    auto chunk = [&u32](std::string& to, std::uint32_t id, const std::string& data) {
+        u32(to, id);
+        u32(to, static_cast<std::uint32_t>(data.size()));
+        to += data;
+    };
+    auto asBytes = [](const std::string& text) { return Bytes(text.begin(), text.end()); };
+
+    // A level graph of a made-up version: a grid of cells, some of them holes, some with two
+    // floors, each linked to its neighbours (or not, or to nothing there is).
+    auto makeLevel = [&](std::uint32_t& vertexCount) {
+        const std::uint32_t version = 8 + next() % 6;
+        static const float cells[] = {0.7f, 1.0f, 0.35f};
+        const float cell = cells[next() % 3];
+        const std::uint32_t columns = 3 + next() % 14;
+        const std::uint32_t rows = 3 + next() % 14;
+        std::vector<std::uint32_t> first(columns * rows), floors(columns * rows);
+        std::uint32_t count = 0;
+        for (std::uint32_t c = 0; c < columns * rows; ++c)
+        {
+            const std::uint32_t chance = next() % 20;
+            floors[c] = chance < 3 ? 0u : chance < 5 ? 2u : 1u;
+            first[c] = count;
+            count += floors[c];
+        }
+        vertexCount = count;
+        const std::uint32_t fault = next() % 40;
+        std::string f;
+        u32(f, fault == 1 ? 7u : fault == 2 ? 14u : version);
+        u32(f, fault == 3 ? count + 1000 : count);
+        f32(f, fault == 4 ? 0.0f : cell);
+        f32(f, 20.0f);
+        const float low[3] = {-10.0f, -2.0f, -20.0f};
+        const float high[3] = {low[0] + static_cast<float>(columns - 1) * cell, 18.0f, low[2] + static_cast<float>(rows - 1) * cell};
+        // (Now and then a box turned inside out: by a cell, which leaves no rows, or by far more.)
+        for (int k = 0; k < 3; ++k)
+            f32(f, fault == 5 ? high[k] + cell : fault == 7 ? high[k] + 40.0f : low[k]);
+        for (int k = 0; k < 3; ++k)
+            f32(f, high[k]);
+        noise(f, 16);
+        const std::uint32_t bits = version <= 10 ? 23u : version <= 12 ? 25u : 26u;
+        const std::uint32_t linkBytes = version <= 10 ? 12u : 13u;
+        for (std::uint32_t c = 0; c < columns * rows; ++c)
+            for (std::uint32_t storey = 0; storey < floors[c]; ++storey)
+            {
+                const std::uint32_t x = c / rows, z = c % rows;
+                std::uint32_t links[4];
+                for (std::uint32_t side = 0; side < 4; ++side)
+                {
+                    const std::uint32_t nx = side == 0 ? x - 1 : side == 1 ? x + 1 : x;
+                    const std::uint32_t nz = side == 2 ? z - 1 : side == 3 ? z + 1 : z;
+                    const std::uint32_t chance = next() % 50;
+                    links[side] = (1u << bits) - 1u;
+                    if (nx < columns && nz < rows && floors[nx * rows + nz] != 0 && chance >= 5)
+                        links[side] = first[nx * rows + nz] + (chance % 2) * (floors[nx * rows + nz] - 1);
+                    if (chance == 0)
+                        links[side] = count + 3;
+                }
+                std::string packed(linkBytes, '\0');
+                for (std::uint32_t side = 0; side < 4; ++side)
+                    for (std::uint32_t bit = 0; bit < bits; ++bit)
+                        if (links[side] & (1u << bit))
+                        {
+                            const std::uint32_t at = side * bits + bit;
+                            packed[at / 8] = static_cast<char>(static_cast<std::uint8_t>(packed[at / 8]) | (1u << (at % 8)));
+                        }
+                f += packed;
+                u16(f, next());
+                if (version >= 10)
+                    u16(f, next());
+                u16(f, next() % 4 == 0 ? next() : 126u);
+                if (version >= 12)
+                    u32(f, c);
+                else
+                {
+                    u16(f, c);
+                    f.push_back('\0');
+                }
+                u16(f, storey * 30000 + next() % 20000);
+            }
+        if (fault == 6)
+            f.resize(next() % (f.size() + 1));
+        return f;
+    };
+
+    // A cross table for a level of that many vertices, bare.
+    auto makeCross = [&](std::uint32_t vertices, std::uint32_t gameVertices) {
+        const std::uint32_t fault = next() % 12;
+        std::string f;
+        u32(f, fault == 1 ? 7u : 8 + next() % 6);
+        u32(f, fault == 2 ? vertices + 5 : vertices);
+        u32(f, gameVertices);
+        noise(f, 32);
+        for (std::uint32_t i = 0; i < vertices; ++i)
+        {
+            u16(f, next() % (gameVertices + 1));
+            f32(f, sane(16.0f));
+        }
+        if (fault == 3)
+            f.resize(next() % 44);
+        return f;
+    };
+
+    // A game graph over some levels, with their cross tables after it from version 9 on.
+    std::vector<std::string> levelNames;
+    auto makeGame = [&](const std::vector<std::uint32_t>& levelVertices) {
+        static const char* const names[] = {"Level_A", "l02_made_up", "ZATON", "k00.marsh"};
+        const std::uint32_t shape = next() % 4;   // 8 with the long header, 8 with the short, 9, 10
+        const std::uint32_t version = shape < 2 ? 8u : shape == 2 ? 9u : 10u;
+        const std::uint32_t levels = static_cast<std::uint32_t>(levelVertices.size());
+        const std::uint32_t count = 8 + next() % 50;
+        const std::uint32_t fault = next() % 14;
+        std::vector<std::uint32_t> edgeCounts(count), pointCounts(count);
+        std::uint32_t edges = 0, points = 0;
+        for (std::uint32_t v = 0; v < count; ++v)
+        {
+            edgeCounts[v] = next() % 5;
+            pointCounts[v] = next() % 3;
+            edges += edgeCounts[v];
+            points += pointCounts[v];
+        }
+        std::string f;
+        if (shape == 0)
+        {
+            u32(f, fault == 1 ? 7u : version);
+            u32(f, levels);
+            u32(f, count);
+            u32(f, edges);
+            u32(f, points);
+            noise(f, 16);
+        }
+        else
+        {
+            f.push_back(static_cast<char>(fault == 1 ? 14 : static_cast<int>(version)));
+            u16(f, count);
+            u32(f, fault == 2 ? edges + 100000 : edges);
+            u32(f, points);
+            noise(f, 16);
+            f.push_back(static_cast<char>(levels));
+        }
+        std::vector<std::uint32_t> ids;
+        for (std::uint32_t l = 0; l < levels; ++l)
+        {
+            // (Now and then two levels with one id: the later one stays.)
+            const std::uint32_t id = next() % 9 == 0 && l > 0 ? ids[l - 1] : 3 + l * 2;
+            ids.push_back(id);
+            f += names[l];
+            f.push_back('\0');
+            for (int k = 0; k < 3; ++k)
+                f32(f, sane(2.0f));
+            f.push_back(static_cast<char>(id));
+            f += std::string("section_") + names[l];
+            f.push_back('\0');
+            noise(f, 16);
+        }
+        std::uint32_t edgeAt = 0, pointAt = 0;
+        for (std::uint32_t v = 0; v < count; ++v)
+        {
+            for (int k = 0; k < 6; ++k)
+                f32(f, sane(4.0f));
+            const std::uint32_t level = next() % (levels + 1);
+            const std::uint32_t node = next() % 60;
+            u32(f, (level < levels ? ids[level] : 200u) | (node << 8));
+            noise(f, 4);
+            const std::uint32_t odd = next() % 25;
+            u32(f, odd == 0 ? 5u : odd == 1 ? 4000000000u : count * 42 + edgeAt * 6);
+            u32(f, odd == 2 ? 7u : odd == 3 ? 4000000000u : count * 42 + edges * 6 + pointAt * 20);
+            f.push_back(static_cast<char>(edgeCounts[v]));
+            f.push_back(static_cast<char>(pointCounts[v]));
+            edgeAt += edgeCounts[v];
+            pointAt += pointCounts[v];
+        }
+        for (std::uint32_t e = 0; e < edges; ++e)
+        {
+            const std::uint32_t to = next() % count;
+            u16(f, next() % 30 == 0 ? count + to : to);
+            // (Lengths in eighths, so that ways of one length are common.)
+            f32(f, static_cast<float>(1 + next() % 40) / 8.0f);
+        }
+        for (std::uint32_t p = 0; p < points; ++p)
+        {
+            for (int k = 0; k < 3; ++k)
+                f32(f, sane(4.0f));
+            u32(f, next() % 500);
+            f32(f, sane(16.0f));
+        }
+        if (version >= 9)
+            for (std::uint32_t l = 0; l < levels; ++l)
+            {
+                const std::string table = makeCross(levelVertices[l], count);
+                u32(f, static_cast<std::uint32_t>(table.size()) + (fault == 3 && l + 1 == levels ? 5000u : 4u));
+                f += table;
+            }
+        if (fault == 4)
+            f.resize(next() % (f.size() + 1));
+        levelNames.assign(names, names + levels);
+        return f;
+    };
+
+    std::string out;
+    // The level graphs on their own, and their cross tables bare and in chunks.
+    const std::uint32_t levels = 1 + next() % 4;
+    std::vector<std::string> levelFiles;
+    std::vector<std::uint32_t> levelVertices;
+    for (std::uint32_t l = 0; l < levels; ++l)
+    {
+        std::uint32_t vertices = 0;
+        levelFiles.push_back(makeLevel(vertices));
+        levelVertices.push_back(vertices);
+        LevelGraph graph;
+        std::string error;
+        if (graph.Read(asBytes(levelFiles[l]), &error))
+            DumpLevelGraph(graph, out);
+        else
+            out += "not a level graph: " + error + "\n";
+    }
+    std::vector<std::string> crossFiles;
+    for (std::uint32_t l = 0; l < levels; ++l)
+    {
+        const std::string bare = makeCross(levelVertices[l], 20);
+        std::string chunked;
+        const std::uint32_t shape = next() % 8;
+        if (shape != 0)
+            chunk(chunked, 0, bare.substr(0, std::min<std::size_t>(bare.size(), shape == 1 ? 40 : 44)));
+        if (shape != 2)
+            chunk(chunked, 1, bare.size() > 44 ? bare.substr(44) : std::string());
+        crossFiles.push_back(chunked);
+        for (int form = 0; form < 2; ++form)
+        {
+            const std::string& file = form == 0 ? bare : chunked;
+            CrossTable table;
+            std::string error;
+            if (table.Read(reinterpret_cast<const std::uint8_t*>(file.data()), file.size(), form == 1, &error))
+                out += "cross " + CrossLine(table) + "\n";
+            else
+                out += "not a cross table: " + error + "\n";
+        }
+    }
+    const std::string gameFile = makeGame(levelVertices);
+    {
+        GameGraph graph;
+        std::string error;
+        if (graph.Read(reinterpret_cast<const std::uint8_t*>(gameFile.data()), gameFile.size(), &error))
+            DumpGameGraph(graph, out);
+        else
+            out += "not a game graph: " + error + "\n";
+    }
+
+    // The same as a converted game's folder: the game graph in all.spawn's chunk 4, in
+    // game.graph or in ai/game.graph (or a broken one before a good one, or none), and the
+    // levels' files, some of them missing.
+    const fs::path root = ScratchFolder("aigraph-" + seedText);
+    static const std::uint32_t places[] = {0, 0, 1, 1, 2, 3, 4, 5};
+    const std::uint32_t where = places[next() % 8];
+    if (where == 0 || where == 4)
+    {
+        std::string spawn;
+        chunk(spawn, 0, "header");
+        chunk(spawn, 4, where == 4 ? std::string("not a graph at all, but long enough to be read as one") : gameFile);
+        WriteMadeUp(root / "spawns" / "all.spawn", spawn);
+    }
+    if (where == 1 || where == 4)
+        WriteMadeUp(root / "game.graph", where == 4 && next() % 2 == 0 ? std::string("junk") : gameFile);
+    if (where == 2 || where == 4)
+        WriteMadeUp(root / "ai" / "game.graph", gameFile);
+    if (where == 5)
+    {
+        std::string spawn;
+        chunk(spawn, 0, "header");
+        WriteMadeUp(root / "spawns" / "all.spawn", spawn);
+    }
+    for (std::uint32_t l = 0; l < levels; ++l)
+    {
+        std::string folder = levelNames[l];
+        for (char& c : folder)
+            if (c >= 'A' && c <= 'Z')
+                c = static_cast<char>(c - 'A' + 'a');
+        const std::uint32_t there = next() % 8;
+        if (there != 0)
+            WriteMadeUp(root / "levels" / folder / "level.ai", levelFiles[l]);
+        if (there != 1)
+            WriteMadeUp(root / "levels" / folder / "level.gct", crossFiles[l]);
+        if (there < 2)
+            WriteMadeUp(root / "levels" / folder / "level.spawn", "x");
+    }
+    out += DumpAiGraphs(PathToUtf8(root) + (next() % 2 == 0 ? "/" : ""));
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    return out;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -2329,6 +2979,16 @@ int main(int argc, char** argv)
         out = DumpLevelSeed(argv[2]);
     else if (what == "levels" && argc > 2)
         out = DumpLevels(argv[2]);
+    else if (what == "levelai" && argc > 2)
+        out = DumpLevelAi(argv[2]);
+    else if (what == "gct" && argc > 2)
+        out = DumpGct(argv[2]);
+    else if (what == "gamegraph" && argc > 2)
+        out = DumpGameGraphFile(argv[2]);
+    else if (what == "aigraphs" && argc > 2)
+        out = DumpAiGraphs(argv[2]);
+    else if (what == "aigraph" && argc > 2)
+        out = DumpAiGraphSeed(argv[2]);
     else
     {
         std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");

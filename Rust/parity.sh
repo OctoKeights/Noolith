@@ -20,6 +20,11 @@
 #   ogf       every model (.ogf): what it is, its mesh as .nmesh, its bones' physics
 #   motions   every .omf and .ogf: its motions and their .nanim
 #   details   a level's level.details: its objects, every slot and the grass put in it
+#   levelai   every level.ai: the level's AI graph, and what it answers to made-up questions
+#             (the vertex at a position and near it, heights, distances, ways between vertices)
+#   gct       every level.gct: a level's cross table
+#   gamegraph every game.graph and all.spawn: the game graph's levels, vertices, edges, death
+#             points and cross tables, and ways between vertices
 #   dds, thm  every texture (.dds) and its parameters (.thm)
 #   enhance   every texture (.dds) through the enhancer: upscaled, sharpened, packed again
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
@@ -35,6 +40,10 @@
 #   level     a made-up install with a made-up level (vertex buffers of every layout, visuals of
 #             every kind, trees, sliding windows, collision, lights, and faults in each) read
 #             and written, 50 times (needs no files)
+#   aigraph   made-up level graphs of every version, cross tables and a game graph, whole and
+#             damaged, 50 times (needs no files)
+#   aigraphs  each game folder as a converted game's: the graphs as the game asks for them (each
+#             level's graph, cross table and id, the game vertex at made-up positions)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   textures  an install's textures converted: the report, every file written and the index
@@ -103,6 +112,9 @@ run psstatic -iname 'level.ps_static'
 run ogf -iname '*.ogf'
 run motions -iname '*.omf' -o -iname '*.ogf'
 run details -iname 'level.details'
+run levelai -iname 'level.ai'
+run gct -iname 'level.gct'
+run gamegraph -iname 'game.graph' -o -iname 'all.spawn'
 run dds -iname '*.dds'
 run thm -iname '*.thm'
 run enhance -iname '*.dds'
@@ -128,6 +140,23 @@ seeded texture 50
 seeded enhancer 50
 seeded texconv 50
 seeded level 50
+seeded aigraph 50
+
+# folder <dump>: both programs' <dump> over each game folder, whatever it holds.
+folder() {
+    while IFS= read -r game; do
+        "$cpp" "$1" "$game" > "$tmp/cpp" 2>/dev/null
+        "$rust" "$1" "$game" > "$tmp/rust" 2>/dev/null
+        if cmp -s "$tmp/cpp" "$tmp/rust"; then
+            echo "$1  $game: $(grep -c "" "$tmp/rust") lines, the same"
+        else
+            echo "$1  $game: differs"
+            bad=$((bad + 1))
+        fi
+    done < "$tmp/games"
+}
+
+folder aigraphs
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {

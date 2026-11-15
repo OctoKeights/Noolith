@@ -16,6 +16,7 @@
 //! All positions are in Unreal space (cm, X forward, Y right, Z up).
 
 use crate::chunks::ByteReader;
+use crate::cpp::to_int;
 use crate::file_io::{message, write_file_atomic};
 use crate::json::json_escape;
 use crate::mesh::{compute_bounds, to_unreal, to_unreal_dir, write_glb, write_nmesh, Mesh, MeshMaterial, NmeshSection, NmeshVertex, Vec3, NMESH_FLAG_COLLISION_ONLY, NMESH_FLAG_LIGHTMAP_UV, NMESH_FLAG_VERTEX_COLOR};
@@ -277,16 +278,6 @@ fn color_byte(f: f32) -> u8 {
         return 0;
     }
     (v.round() as i64).clamp(0, 255) as u8
-}
-
-/// `static_cast<int>` of a float as the C++ build does it: what does not fit an int (or is not
-/// a number) is the lowest int there is.
-fn to_int(v: f32) -> i32 {
-    if v >= -2_147_483_648.0 && v < 2_147_483_648.0 {
-        v as i32
-    } else {
-        i32::MIN
-    }
 }
 
 fn decode_vertex(vb: &VertexBuffer, index: u32, tree: bool) -> NmeshVertex {

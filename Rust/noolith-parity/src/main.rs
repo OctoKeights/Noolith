@@ -61,9 +61,23 @@
 //!                                      level.json
 //!   noolith-parity levels <install>    every level of an install read and written: the same,
 //!                                      without the text of level.json
+//!   noolith-parity levelai <level.ai>  a level's AI graph: its vertices, and what it answers to
+//!                                      made-up questions (the vertex at a position and near
+//!                                      it, heights, distances, ways between vertices)
+//!   noolith-parity gct <level.gct>     a level's cross table
+//!   noolith-parity gamegraph <file>    the game graph (game.graph, or chunk 4 of an all.spawn):
+//!                                      levels, vertices, edges, death points, cross tables,
+//!                                      and ways between vertices
+//!   noolith-parity aigraphs <folder>   the graphs of a converted game's folder as the game
+//!                                      asks for them: each level's graph, cross table and id,
+//!                                      and the game vertex at made-up positions
+//!   noolith-parity aigraph <seed>      made-up level graphs of every version, cross tables and
+//!                                      a game graph, whole and damaged, through all of the
+//!                                      above
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
+use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph};
 use noolith_data::animation::{read_motions, write_nanim};
 use noolith_data::archive::Archive;
 use noolith_data::ogf::{read_ogf, read_ogf_physics};
@@ -2027,6 +2041,598 @@ fn dump_levels(folder: &str) -> Vec<u8> {
     out
 }
 
+// --- the AI graphs
+
+fn add_u32(to: &mut Vec<u8>, v: u32) {
+    to.extend_from_slice(&v.to_le_bytes());
+}
+
+fn add_f32(to: &mut Vec<u8>, v: f32) {
+    add_u32(to, v.to_bits());
+}
+
+fn bits3(v: &[f32; 3]) -> String {
+    format!("{} {} {}", bits(v[0]), bits(v[1]), bits(v[2]))
+}
+
+/// A level graph: what it holds, and what it answers to made-up questions (the vertex at a
+/// position and near it, heights, distances, ways from one vertex to another).
+fn dump_level_graph(g: &LevelGraph, out: &mut Vec<u8>) {
+    let count = g.vertex_count();
+    let mut line = |text: String| {
+        out.extend_from_slice(text.as_bytes());
+        out.push(b'\n');
+    };
+    line(format!("version {} vertices {count} cell {} box {} {}", g.version(), bits(g.cell_size()), bits3(&g.box_min()), bits3(&g.box_max())));
+    let (mut all, mut positions, mut normals) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, v) in g.vertices().iter().enumerate() {
+        for link in v.links {
+            add_u32(&mut all, link);
+        }
+        add_u32(&mut all, u32::from(v.high_cover) | (u32::from(v.low_cover) << 16));
+        add_u32(&mut all, u32::from(v.plane) | (u32::from(v.y) << 16));
+        add_u32(&mut all, v.xz);
+        for c in g.position(i as u32) {
+            add_f32(&mut positions, c);
+        }
+        for c in g.normal(i as u32) {
+            add_f32(&mut normals, c);
+        }
+    }
+    line(format!("vertices {} positions {} normals {}", crc_of(&all), crc_of(&positions), crc_of(&normals)));
+
+    let state = Cell::new(count.wrapping_mul(2654435761).wrapping_add(12345));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let offset = |scale: f32| ((next() % 2001) as i32 - 1000) as f32 / scale;
+    let path_line = |from: u32, to: u32, max_visited: u32| {
+        let mut ids = Vec::new();
+        for id in g.find_path(from, to, max_visited) {
+            add_u32(&mut ids, id);
+        }
+        format!("path {from} {to} {max_visited} {}", crc_of(&ids))
+    };
+    // Vertices there are none of.
+    line(format!("past the end {} {} {} {}", bits3(&g.position(count)), bits3(&g.normal(count.wrapping_add(7))), bits(g.plane_y(count, 1.0, 2.0)), bits(g.distance(count, 0))));
+    line(path_line(count, 0, 0));
+    line(path_line(0, 0, 0));
+    let origin = [0.0f32; 3];
+    line(format!("origin {} {} {} {}", g.vertex_id(&origin), g.vertex_near(&origin), g.nearest_vertex(&origin), if g.inside_box(&origin) { "in" } else { "out" }));
+    if count == 0 {
+        return;
+    }
+    for _ in 0..300 {
+        let v = next() % count;
+        let w = next() % count;
+        let mut p = g.position(v);
+        p[0] += offset(64.0);
+        p[1] += offset(256.0);
+        p[2] += offset(64.0);
+        line(format!("probe {v} {} {} {} {} {}", g.vertex_id(&p), g.vertex_near(&p), if g.inside_box(&p) { "in" } else { "out" }, bits(g.plane_y(v, p[0], p[2])), bits(g.distance(v, w))));
+    }
+    for i in 0..4 {
+        let away = [g.box_min()[0] - 50.0 - i as f32 * 10.0, g.box_min()[1], g.box_max()[2] + 30.0 + i as f32];
+        line(format!("far {} {}", g.nearest_vertex(&away), g.vertex_near(&away)));
+    }
+    for _ in 0..60 {
+        let from = next() % count;
+        let kind = next() % 3;
+        let pick = next();
+        // A way to a vertex not far off in the file with no limit, or to any vertex with one.
+        line(path_line(from, if kind == 0 { (from + pick % 2000) % count } else { pick % count }, [0, 500, 20000][kind as usize]));
+    }
+}
+
+fn cross_line(table: &CrossTable) -> String {
+    let mut cells = Vec::new();
+    for i in 0..table.level_vertex_count() {
+        add_u32(&mut cells, u32::from(table.vertex(i).game_vertex));
+        add_f32(&mut cells, table.vertex(i).distance);
+    }
+    let past = table.vertex(table.level_vertex_count());
+    format!("version {} vertices {} game vertices {} cells {} past the end {} {}", table.version(), table.level_vertex_count(), table.game_vertex_count(), crc_of(&cells), past.game_vertex, bits(past.distance))
+}
+
+/// A game graph: its levels, vertices, edges, death points and cross tables, and what it answers
+/// to made-up questions (levels by name, edges' lengths, the nearest vertex, ways between
+/// vertices).
+fn dump_game_graph(g: &GameGraph, out: &mut Vec<u8>) {
+    let count = g.vertex_count();
+    out.extend_from_slice(format!("version {} vertices {count} levels {}\n", g.version(), g.levels().len()).as_bytes());
+    for (id, level) in g.levels() {
+        out.extend_from_slice(format!("level {id} ").as_bytes());
+        escape(&level.name, out);
+        out.push(b' ');
+        escape(&level.section, out);
+        let found = g.find_level(&level.name.to_ascii_uppercase());
+        out.extend_from_slice(
+            format!(
+                " {} {} by name {} by id {} next id {} first vertex {}\n",
+                bits3(&level.offset),
+                crc_of(&level.guid),
+                found.map_or("none".to_string(), |found| found.id.to_string()),
+                if g.level_by_id(*id).is_some_and(|by_id| std::ptr::eq(by_id, level)) { "yes" } else { "no" },
+                if g.level_by_id(id.wrapping_add(1)).is_some() { "yes" } else { "no" },
+                g.some_vertex_of_level(*id)
+            )
+            .as_bytes(),
+        );
+        match g.cross_table_of(*id) {
+            Some(table) => out.extend_from_slice(format!("cross {}\n", cross_line(table)).as_bytes()),
+            None => out.extend_from_slice(b"cross none\n"),
+        }
+    }
+    let mut all = Vec::new();
+    for (i, v) in g.vertices().iter().enumerate() {
+        for c in v.level_point {
+            add_f32(&mut all, c);
+        }
+        for c in v.game_point {
+            add_f32(&mut all, c);
+        }
+        add_u32(&mut all, u32::from(v.level_id));
+        add_u32(&mut all, v.level_vertex_id);
+        all.extend_from_slice(&v.vertex_types);
+        add_u32(&mut all, v.edge_offset);
+        add_u32(&mut all, v.death_point_offset);
+        add_u32(&mut all, u32::from(v.edge_count) | (u32::from(v.death_point_count) << 8));
+        for edge in g.edges(i as u32) {
+            add_u32(&mut all, u32::from(edge.vertex));
+            add_f32(&mut all, edge.distance);
+        }
+        for point in g.death_points(i as u32) {
+            for c in point.point {
+                add_f32(&mut all, c);
+            }
+            add_u32(&mut all, point.level_vertex_id);
+            add_f32(&mut all, point.distance);
+        }
+    }
+    out.extend_from_slice(format!("vertices {}\n", crc_of(&all)).as_bytes());
+    out.extend_from_slice(
+        format!(
+            "none {} {} {} {} {}\n",
+            if g.find_level("no such level").is_some() { "found" } else { "none" },
+            if g.edges(count).is_empty() { "no edges" } else { "edges" },
+            bits(g.edge_distance(count, 0)),
+            g.find_path(count, 0).len(),
+            g.find_path(0, 0).len()
+        )
+        .as_bytes(),
+    );
+    if count == 0 {
+        return;
+    }
+    let state = Cell::new(count.wrapping_mul(2654435761).wrapping_add(54321));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    for _ in 0..200 {
+        let v = next() % count;
+        let w = next() % count;
+        let nudge = (next() % 2001) as i32 - 1000;
+        let at = g.vertices()[w as usize].level_point;
+        let p = [at[0] + nudge as f32 / 8.0, at[1], at[2]];
+        let (mut way, mut through) = (Vec::new(), Vec::new());
+        for id in g.find_path(v, w) {
+            add_u32(&mut way, id);
+        }
+        // The same, by way of only the vertices whose first location type is not a multiple of 3.
+        for id in g.find_path_through(v, w, Some(&|id| g.vertices()[id as usize].vertex_types[0] % 3 != 0 || id == w)) {
+            add_u32(&mut through, id);
+        }
+        out.extend_from_slice(
+            format!("ask {v} {w} {} {} {} {}\n", bits(g.edge_distance(v, w)), g.nearest_vertex_on_level(g.vertices()[v as usize].level_id, &p), crc_of(&way), crc_of(&through)).as_bytes(),
+        );
+    }
+}
+
+fn dump_level_ai(path: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    match LevelGraph::read(&std::fs::read(path).unwrap_or_default()) {
+        Ok(graph) => dump_level_graph(&graph, &mut out),
+        Err(error) => out.extend_from_slice(format!("not a level graph: {error}\n").as_bytes()),
+    }
+    out
+}
+
+fn dump_gct(path: &str) -> Vec<u8> {
+    match CrossTable::read(&std::fs::read(path).unwrap_or_default(), true) {
+        Ok(table) => format!("{}\n", cross_line(&table)).into_bytes(),
+        Err(error) => format!("not a cross table: {error}\n").into_bytes(),
+    }
+}
+
+fn dump_game_graph_file(path: &str) -> Vec<u8> {
+    let bytes = std::fs::read(path).unwrap_or_default();
+    // all.spawn: the graph is chunk 4 (Clear Sky and Call of Pripyat).
+    let data = if path.ends_with(".spawn") {
+        match noolith_data::chunks::ByteReader::new(&bytes).chunk(4) {
+            Some(chunk) => chunk.data(),
+            None => return b"no chunk 4\n".to_vec(),
+        }
+    } else {
+        &bytes
+    };
+    let mut out = Vec::new();
+    match GameGraph::read(data) {
+        Ok(graph) => dump_game_graph(&graph, &mut out),
+        Err(error) => out.extend_from_slice(format!("not a game graph: {error}\n").as_bytes()),
+    }
+    out
+}
+
+/// The graphs of a converted game's folder, as the game asks for them: the game graph, then
+/// each level in its levels folder (and one there is not) with its graph, cross table and id,
+/// and the game vertex at made-up positions; what was noted on the way.
+fn dump_ai_graphs(folder: &str) -> Vec<u8> {
+    let mut graphs = AiGraphs::new(folder);
+    let mut out = Vec::new();
+    match graphs.game() {
+        Some(game) => out.extend_from_slice(format!("game version {} vertices {}\n", game.version(), game.vertex_count()).as_bytes()),
+        None => out.extend_from_slice(b"game none\n"),
+    }
+    let mut names: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(Path::new(folder).join("levels")) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                names.push(path_to_utf8(Path::new(&entry.file_name())));
+            }
+        }
+    }
+    names.sort();
+    names.push("nowhere".to_string());
+    let state = Cell::new((names.len() as u32).wrapping_mul(2654435761).wrapping_add(999));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut shout = false;
+    for name in &names {
+        // Every second one asked for in capitals.
+        let name = if shout { name.to_ascii_uppercase() } else { name.clone() };
+        shout = !shout;
+        out.extend_from_slice(b"level ");
+        out.extend_from_slice(name.as_bytes());
+        let graph = graphs.level(&name).map(|graph| (graph.version(), graph.vertex_count()));
+        match graph {
+            Some((version, count)) => out.extend_from_slice(format!(" graph {version} {count}").as_bytes()),
+            None => out.extend_from_slice(b" graph none"),
+        }
+        match graphs.cross(&name) {
+            Some(table) => out.extend_from_slice(format!(" cross {}", cross_line(table)).as_bytes()),
+            None => out.extend_from_slice(b" cross none"),
+        }
+        out.extend_from_slice(format!(" id {} at", graphs.level_id(&name)).as_bytes());
+        out.extend_from_slice(format!(" {}", graphs.game_vertex_at(&name, &[0.0; 3])).as_bytes());
+        if let Some((_, count)) = graph.filter(|&(_, count)| count != 0) {
+            for _ in 0..10 {
+                let vertex = next() % count;
+                let mut p = graphs.level(&name).map_or([0.0; 3], |graph| graph.position(vertex));
+                let nudge = (next() % 2001) as i32 - 1000;
+                p[0] += nudge as f32 / 64.0;
+                out.extend_from_slice(format!(" {}", graphs.game_vertex_at(&name, &p)).as_bytes());
+            }
+        }
+        out.push(b'\n');
+    }
+    for warning in graphs.warnings() {
+        out.extend_from_slice(b"warning ");
+        escape(warning, &mut out);
+        out.push(b'\n');
+    }
+    out
+}
+
+fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    fn u16(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&(v as u16).to_le_bytes());
+    }
+    fn u32(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32(f: &mut Vec<u8>, v: f32) {
+        f.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    let noise = |f: &mut Vec<u8>, count: u32| {
+        for _ in 0..count {
+            f.push(next() as u8);
+        }
+    };
+    let sane = |scale: f32| ((next() % 4001) as i32 - 2000) as f32 / scale;
+    fn chunk(to: &mut Vec<u8>, id: u32, data: &[u8]) {
+        u32(to, id);
+        u32(to, data.len() as u32);
+        to.extend_from_slice(data);
+    }
+
+    // A level graph of a made-up version: a grid of cells, some of them holes, some with two
+    // floors, each linked to its neighbours (or not, or to nothing there is). With it, how
+    // many vertices it has.
+    let make_level = || -> (Vec<u8>, u32) {
+        let version = 8 + next() % 6;
+        const CELLS: [f32; 3] = [0.7, 1.0, 0.35];
+        let cell = CELLS[(next() % 3) as usize];
+        let columns = 3 + next() % 14;
+        let rows = 3 + next() % 14;
+        let mut first = vec![0u32; (columns * rows) as usize];
+        let mut floors = vec![0u32; (columns * rows) as usize];
+        let mut count = 0u32;
+        for c in 0..(columns * rows) as usize {
+            let chance = next() % 20;
+            floors[c] = if chance < 3 { 0 } else if chance < 5 { 2 } else { 1 };
+            first[c] = count;
+            count += floors[c];
+        }
+        let fault = next() % 40;
+        let mut f = Vec::new();
+        u32(&mut f, if fault == 1 { 7 } else if fault == 2 { 14 } else { version });
+        u32(&mut f, if fault == 3 { count + 1000 } else { count });
+        f32(&mut f, if fault == 4 { 0.0 } else { cell });
+        f32(&mut f, 20.0);
+        let low = [-10.0f32, -2.0, -20.0];
+        let high = [low[0] + (columns - 1) as f32 * cell, 18.0, low[2] + (rows - 1) as f32 * cell];
+        // (Now and then a box turned inside out: by a cell, which leaves no rows, or by far more.)
+        for k in 0..3 {
+            f32(&mut f, if fault == 5 { high[k] + cell } else if fault == 7 { high[k] + 40.0 } else { low[k] });
+        }
+        for value in high {
+            f32(&mut f, value);
+        }
+        noise(&mut f, 16);
+        let bits = if version <= 10 { 23u32 } else if version <= 12 { 25 } else { 26 };
+        let link_bytes = if version <= 10 { 12usize } else { 13 };
+        for c in 0..columns * rows {
+            for storey in 0..floors[c as usize] {
+                let (x, z) = (c / rows, c % rows);
+                let mut links = [0u32; 4];
+                for side in 0..4 {
+                    let nx = if side == 0 { x.wrapping_sub(1) } else if side == 1 { x + 1 } else { x };
+                    let nz = if side == 2 { z.wrapping_sub(1) } else if side == 3 { z + 1 } else { z };
+                    let chance = next() % 50;
+                    links[side] = (1u32 << bits) - 1;
+                    if nx < columns && nz < rows && floors[(nx * rows + nz) as usize] != 0 && chance >= 5 {
+                        links[side] = first[(nx * rows + nz) as usize] + (chance % 2) * (floors[(nx * rows + nz) as usize] - 1);
+                    }
+                    if chance == 0 {
+                        links[side] = count + 3;
+                    }
+                }
+                let mut packed = vec![0u8; link_bytes];
+                for (side, link) in links.iter().enumerate() {
+                    for bit in 0..bits {
+                        if link & (1 << bit) != 0 {
+                            let at = side as u32 * bits + bit;
+                            packed[(at / 8) as usize] |= 1 << (at % 8);
+                        }
+                    }
+                }
+                f.extend_from_slice(&packed);
+                u16(&mut f, next());
+                if version >= 10 {
+                    u16(&mut f, next());
+                }
+                let plane = if next() % 4 == 0 { next() } else { 126 };
+                u16(&mut f, plane);
+                if version >= 12 {
+                    u32(&mut f, c);
+                } else {
+                    u16(&mut f, c);
+                    f.push(0);
+                }
+                u16(&mut f, storey * 30000 + next() % 20000);
+            }
+        }
+        if fault == 6 {
+            let keep = next() % (f.len() as u32 + 1);
+            f.truncate(keep as usize);
+        }
+        (f, count)
+    };
+
+    // A cross table for a level of that many vertices, bare.
+    let make_cross = |vertices: u32, game_vertices: u32| -> Vec<u8> {
+        let fault = next() % 12;
+        let mut f = Vec::new();
+        let version = if fault == 1 { 7 } else { 8 + next() % 6 };
+        u32(&mut f, version);
+        u32(&mut f, if fault == 2 { vertices + 5 } else { vertices });
+        u32(&mut f, game_vertices);
+        noise(&mut f, 32);
+        for _ in 0..vertices {
+            u16(&mut f, next() % (game_vertices + 1));
+            f32(&mut f, sane(16.0));
+        }
+        if fault == 3 {
+            f.truncate((next() % 44) as usize);
+        }
+        f
+    };
+
+    // A game graph over some levels, with their cross tables after it from version 9 on. With
+    // it, the levels' names.
+    let make_game = |level_vertices: &[u32]| -> (Vec<u8>, Vec<&'static str>) {
+        const NAMES: [&str; 4] = ["Level_A", "l02_made_up", "ZATON", "k00.marsh"];
+        let shape = next() % 4; // 8 with the long header, 8 with the short, 9, 10
+        let version = if shape < 2 { 8u32 } else if shape == 2 { 9 } else { 10 };
+        let levels = level_vertices.len() as u32;
+        let count = 8 + next() % 50;
+        let fault = next() % 14;
+        let mut edge_counts = vec![0u32; count as usize];
+        let mut point_counts = vec![0u32; count as usize];
+        let (mut edges, mut points) = (0u32, 0u32);
+        for v in 0..count as usize {
+            edge_counts[v] = next() % 5;
+            point_counts[v] = next() % 3;
+            edges += edge_counts[v];
+            points += point_counts[v];
+        }
+        let mut f = Vec::new();
+        if shape == 0 {
+            u32(&mut f, if fault == 1 { 7 } else { version });
+            u32(&mut f, levels);
+            u32(&mut f, count);
+            u32(&mut f, edges);
+            u32(&mut f, points);
+            noise(&mut f, 16);
+        } else {
+            f.push(if fault == 1 { 14 } else { version as u8 });
+            u16(&mut f, count);
+            u32(&mut f, if fault == 2 { edges + 100_000 } else { edges });
+            u32(&mut f, points);
+            noise(&mut f, 16);
+            f.push(levels as u8);
+        }
+        let mut ids: Vec<u32> = Vec::new();
+        for l in 0..levels as usize {
+            // (Now and then two levels with one id: the later one stays.)
+            let same = next() % 9 == 0;
+            let id = if same && l > 0 { ids[l - 1] } else { 3 + l as u32 * 2 };
+            ids.push(id);
+            f.extend_from_slice(NAMES[l].as_bytes());
+            f.push(0);
+            for _ in 0..3 {
+                f32(&mut f, sane(2.0));
+            }
+            f.push(id as u8);
+            f.extend_from_slice(format!("section_{}", NAMES[l]).as_bytes());
+            f.push(0);
+            noise(&mut f, 16);
+        }
+        let (mut edge_at, mut point_at) = (0u32, 0u32);
+        for v in 0..count as usize {
+            for _ in 0..6 {
+                f32(&mut f, sane(4.0));
+            }
+            let level = next() % (levels + 1);
+            let node = next() % 60;
+            u32(&mut f, (if level < levels { ids[level as usize] } else { 200 }) | (node << 8));
+            noise(&mut f, 4);
+            let odd = next() % 25;
+            u32(&mut f, if odd == 0 { 5 } else if odd == 1 { 4_000_000_000 } else { count * 42 + edge_at * 6 });
+            u32(&mut f, if odd == 2 { 7 } else if odd == 3 { 4_000_000_000 } else { count * 42 + edges * 6 + point_at * 20 });
+            f.push(edge_counts[v] as u8);
+            f.push(point_counts[v] as u8);
+            edge_at += edge_counts[v];
+            point_at += point_counts[v];
+        }
+        for _ in 0..edges {
+            let to = next() % count;
+            u16(&mut f, if next() % 30 == 0 { count + to } else { to });
+            // (Lengths in eighths, so that ways of one length are common.)
+            f32(&mut f, (1 + next() % 40) as f32 / 8.0);
+        }
+        for _ in 0..points {
+            for _ in 0..3 {
+                f32(&mut f, sane(4.0));
+            }
+            u32(&mut f, next() % 500);
+            f32(&mut f, sane(16.0));
+        }
+        if version >= 9 {
+            for l in 0..levels as usize {
+                let table = make_cross(level_vertices[l], count);
+                u32(&mut f, table.len() as u32 + if fault == 3 && l + 1 == levels as usize { 5000 } else { 4 });
+                f.extend_from_slice(&table);
+            }
+        }
+        if fault == 4 {
+            let keep = next() % (f.len() as u32 + 1);
+            f.truncate(keep as usize);
+        }
+        (f, NAMES[..levels as usize].to_vec())
+    };
+
+    let mut out = Vec::new();
+    // The level graphs on their own, and their cross tables bare and in chunks.
+    let levels = 1 + next() % 4;
+    let mut level_files: Vec<Vec<u8>> = Vec::new();
+    let mut level_vertices: Vec<u32> = Vec::new();
+    for _ in 0..levels {
+        let (file, vertices) = make_level();
+        match LevelGraph::read(&file) {
+            Ok(graph) => dump_level_graph(&graph, &mut out),
+            Err(error) => out.extend_from_slice(format!("not a level graph: {error}\n").as_bytes()),
+        }
+        level_files.push(file);
+        level_vertices.push(vertices);
+    }
+    let mut cross_files: Vec<Vec<u8>> = Vec::new();
+    for l in 0..levels as usize {
+        let bare = make_cross(level_vertices[l], 20);
+        let mut chunked = Vec::new();
+        let shape = next() % 8;
+        if shape != 0 {
+            chunk(&mut chunked, 0, &bare[..bare.len().min(if shape == 1 { 40 } else { 44 })]);
+        }
+        if shape != 2 {
+            chunk(&mut chunked, 1, if bare.len() > 44 { &bare[44..] } else { &[] });
+        }
+        for (file, in_chunks) in [(&bare, false), (&chunked, true)] {
+            match CrossTable::read(file, in_chunks) {
+                Ok(table) => out.extend_from_slice(format!("cross {}\n", cross_line(&table)).as_bytes()),
+                Err(error) => out.extend_from_slice(format!("not a cross table: {error}\n").as_bytes()),
+            }
+        }
+        cross_files.push(chunked);
+    }
+    let (game_file, level_names) = make_game(&level_vertices);
+    match GameGraph::read(&game_file) {
+        Ok(graph) => dump_game_graph(&graph, &mut out),
+        Err(error) => out.extend_from_slice(format!("not a game graph: {error}\n").as_bytes()),
+    }
+
+    // The same as a converted game's folder: the game graph in all.spawn's chunk 4, in
+    // game.graph or in ai/game.graph (or a broken one before a good one, or none), and the
+    // levels' files, some of them missing.
+    let root = scratch_folder(&format!("aigraph-{seed}"));
+    const PLACES: [u32; 8] = [0, 0, 1, 1, 2, 3, 4, 5];
+    let place = PLACES[(next() % 8) as usize];
+    if place == 0 || place == 4 {
+        let mut spawn = Vec::new();
+        chunk(&mut spawn, 0, b"header");
+        chunk(&mut spawn, 4, if place == 4 { b"not a graph at all, but long enough to be read as one" } else { &game_file });
+        write_made_up(&root.join("spawns").join("all.spawn"), &spawn);
+    }
+    if place == 1 || place == 4 {
+        let junk = place == 4 && next() % 2 == 0;
+        write_made_up(&root.join("game.graph"), if junk { b"junk" } else { &game_file });
+    }
+    if place == 2 || place == 4 {
+        write_made_up(&root.join("ai").join("game.graph"), &game_file);
+    }
+    if place == 5 {
+        let mut spawn = Vec::new();
+        chunk(&mut spawn, 0, b"header");
+        write_made_up(&root.join("spawns").join("all.spawn"), &spawn);
+    }
+    for l in 0..levels as usize {
+        let folder = root.join("levels").join(level_names[l].to_ascii_lowercase());
+        let there = next() % 8;
+        if there != 0 {
+            write_made_up(&folder.join("level.ai"), &level_files[l]);
+        }
+        if there != 1 {
+            write_made_up(&folder.join("level.gct"), &cross_files[l]);
+        }
+        if there < 2 {
+            write_made_up(&folder.join("level.spawn"), b"x");
+        }
+    }
+    let slash = if next() % 2 == 0 { "/" } else { "" };
+    out.extend_from_slice(&dump_ai_graphs(&format!("{}{slash}", path_to_utf8(&root))));
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if let (Some("sndenv"), Some(path), Some(library)) = (args.get(1).map(String::as_str), args.get(2), args.get(3)) {
@@ -2064,6 +2670,11 @@ fn main() {
         (Some("textures"), Some(path)) => dump_textures(path),
         (Some("level"), Some(seed)) => dump_level_seed(seed),
         (Some("levels"), Some(path)) => dump_levels(path),
+        (Some("levelai"), Some(path)) => dump_level_ai(path),
+        (Some("gct"), Some(path)) => dump_gct(path),
+        (Some("gamegraph"), Some(path)) => dump_game_graph_file(path),
+        (Some("aigraphs"), Some(path)) => dump_ai_graphs(path),
+        (Some("aigraph"), Some(seed)) => dump_ai_graph_seed(seed),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);
