@@ -227,6 +227,8 @@
 //!   noolith-parity keybinding <seed>   the same over made-up files
 //!   noolith-parity dragdrops <folder>  the inventory lists of a game folder's layouts
 //!   noolith-parity dragdrop <seed>     the same over made-up layouts
+//!   noolith-parity messageswnds <folder>  the HUD's message list of a game folder
+//!   noolith-parity messageswnd <seed>  the same over made-up files
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -297,6 +299,7 @@ use noolith_data::ui::core::UiRef;
 use noolith_data::ui::key_binding::{EditKeyBindExt, KeyBinding, KeyBindingExt, SharedBindings};
 use noolith_data::ui::drag_drop::{cell_item_construct, cell_item_draw, cell_item_on_destroy, cell_item_on_mouse_action, cell_item_update, drag_item, drag_target, draw_drag_item, end_drag, update_drag, CellItemData, CellItemExt, DragDropListExt, Vec2i};
 use noolith_data::ui::window::StaticData;
+use noolith_data::ui::messages::{MessagesWnd, MessagesWndExt};
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -12687,6 +12690,124 @@ fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
+// --- the HUD's message list (Ui/UiMessages)
+
+/// The list made from the context's files, then made-up news added and time passing.
+fn dump_messages_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &mut Vec<u8>, steps: i32) {
+    let captions = ["st_ok", "Sidorovich", "st_long", "", "general_pda", "ui_st_news"];
+    let texts = ["st_long", "Come and see me.", "st_ok", "", "A message that is long enough to need more than the one line an item starts with, so the item grows", "ui_inv_weight"];
+    let textures = ["", "btn_e", "ui\\ui_icons_npc", "slider"];
+    let wnd: Wnd = MessagesWnd::new();
+    let ok = wnd.init_messages();
+    let mut tree = String::new();
+    dump_tree_of(&*wnd, 0, &mut tree);
+    out.extend_from_slice(format!("init {}\n{}", ok as i32, tree).as_bytes());
+    for step in 0..steps {
+        let n = next();
+        let m = next();
+        let what = n % 4;
+        if what < 2 {
+            let mut news = GameNews { caption: captions[(n >> 2) as usize % 6].to_string(), text: texts[(n >> 6) as usize % 6].to_string(), texture: textures[(n >> 10) as usize % 4].to_string(), ..GameNews::default() };
+            if (n >> 13) % 3 == 0 {
+                news.texture_rect[0] = (m % 100) as f32;
+                news.texture_rect[1] = ((m >> 7) % 100) as f32;
+                news.texture_rect[2] = news.texture_rect[0] + ((m >> 14) % 80) as f32;
+                news.texture_rect[3] = news.texture_rect[1] + ((m >> 19) % 30) as f32;
+            }
+            news.show_time = if m % 5 == 0 { -5 } else { ((m >> 3) % 4000) as i32 };
+            news.receive_time = m as u64 * 977 + n as u64;
+            wnd.add_news(&news);
+        } else if what == 2 {
+            ctx.borrow_mut().time_ms += m % 3000;
+        }
+        wnd.update();
+        ctx.borrow_mut().draw.clear();
+        wnd.draw();
+        tree.clear();
+        dump_tree_of(&*wnd, 0, &mut tree);
+        let (count, hash) = {
+            let ui = ctx.borrow();
+            (ui.draw.quads.len(), hash_quads(&ui.draw.quads))
+        };
+        out.extend_from_slice(format!("step {} {} count {} quads {} {} tree {:08x}\n", step, what, wnd.messages_count(), count, hash, crc32(&to_game_bytes(&tree))).as_bytes());
+    }
+    tree.clear();
+    dump_tree_of(&*wnd, 0, &mut tree);
+    out.extend_from_slice(tree.as_bytes());
+    for w in ctx.borrow().warnings() {
+        out.extend_from_slice(format!("warning {}\n", w).as_bytes());
+    }
+    window_destroy(&*wnd);
+}
+
+fn dump_messages_wnds(folder: &str) -> Vec<u8> {
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
+    let mut out = Vec::new();
+    dump_messages_of(&ctx, &next, &mut out, 120);
+    out
+}
+
+fn dump_messages_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    let a = next();
+    let mut window = String::from("<w>");
+    if a % 9 != 0 {
+        window += &format!(
+            "<sp_log_list x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" always_show_scroll=\"{}\"/>",
+            10 + (a >> 4) % 100,
+            200 + (a >> 11) % 200,
+            200 + (a >> 15) % 200,
+            60 + (a >> 19) % 200,
+            if (a >> 3) % 2 == 0 { "1" } else { "0" }
+        );
+    }
+    window += "</w>";
+    if next() % 9 != 0 {
+        more.insert("configs/ui/messages_window.xml".to_string(), window.clone());
+    }
+    let b = next();
+    let c = next();
+    let mut item = String::from("<w>");
+    if b % 5 != 0 {
+        item += &format!("<icon_static x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" stretch=\"1\">{}</icon_static>", 20 + (b >> 3) % 40, 20 + (b >> 9) % 30, if (b >> 14) % 3 != 0 { "<texture>chk_e</texture>" } else { "" });
+    }
+    if (b >> 16) % 5 != 0 {
+        item += &format!("<time_static x=\"{}\" y=\"0\" width=\"40\" height=\"16\"><text font=\"letterica16\" color=\"green\"/></time_static>", 50 + (b >> 19) % 20);
+    }
+    if c % 5 != 0 {
+        item += &format!("<caption_static x=\"100\" y=\"{}\" width=\"150\" height=\"16\"><text font=\"graffiti22\"/></caption_static>", (c >> 3) % 4);
+    }
+    if (c >> 5) % 6 != 0 {
+        let tag = if (c >> 8) % 3 == 0 { "text_static" } else { "msg_static" };
+        let complex = if (c >> 21) % 4 == 0 { "0" } else { "1" };
+        item += &format!("<{} x=\"50\" y=\"{}\" width=\"{}\" height=\"16\" complex_mode=\"{}\"><text font=\"letterica16\" complex_mode=\"{}\"/></{}>", tag, 16 + (c >> 10) % 8, 80 + (c >> 13) % 200, complex, complex, tag);
+    }
+    if (c >> 19) % 3 == 0 {
+        item += "<name_static x=\"0\" y=\"40\" width=\"50\" height=\"16\"><text>st_ok</text></name_static>";
+    }
+    item += "</w>";
+    if next() % 11 != 0 {
+        more.insert("configs/ui/maingame_pda_msg.xml".to_string(), item.clone());
+    }
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    let mut out = format!("files {:08x} {:08x}\n", crc32(&to_game_bytes(&window)), crc32(&to_game_bytes(&item))).into_bytes();
+    dump_messages_of(&ctx, &next, &mut out, 150);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -14283,6 +14404,8 @@ fn main() {
         (Some("keybinding"), Some(seed)) => dump_key_binding_seed(seed),
         (Some("dragdrops"), Some(folder)) => dump_drag_drops(folder),
         (Some("dragdrop"), Some(seed)) => dump_drag_drop_seed(seed),
+        (Some("messageswnds"), Some(folder)) => dump_messages_wnds(folder),
+        (Some("messageswnd"), Some(seed)) => dump_messages_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

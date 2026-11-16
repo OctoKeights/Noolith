@@ -7,6 +7,7 @@ pub mod drag_drop;
 pub mod helper;
 pub mod input;
 pub mod key_binding;
+pub mod messages;
 pub mod window;
 pub mod xml;
 pub mod xml_init;

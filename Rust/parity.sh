@@ -174,6 +174,9 @@
 #             out, grouped, dragged from one list to another, the lists cleared and resized
 #   dragdrop  the same over made-up layouts, with UIHelper's other makers, 50 times (needs no
 #             files)
+#   messageswnds  the HUD's message list of each game folder (messages_window.xml,
+#             maingame_pda_msg.xml) taking 120 made-up news and waits
+#   messageswnd  the same over made-up files, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -347,6 +350,7 @@ seeded control 50
 seeded uidialog 50
 seeded keybinding 50
 seeded dragdrop 50
+seeded messageswnd 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -390,6 +394,7 @@ folder layouts
 folder messageboxes
 folder keybindings
 folder dragdrops
+folder messageswnds
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

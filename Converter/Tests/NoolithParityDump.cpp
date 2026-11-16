@@ -229,6 +229,10 @@
 //                                         with cell_width): made, then 80 made-up doings with a
 //                                         pool of items (put in, taken out, dragged, grouped)
 //   NoolithParityDump dragdrop <seed>     the same over made-up layouts
+//   NoolithParityDump messageswnds <folder>  the HUD's message list of a game folder
+//                                         (messages_window.xml, maingame_pda_msg.xml) taking
+//                                         made-up news, with time passing
+//   NoolithParityDump messageswnd <seed>  the same over made-up files
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -292,6 +296,7 @@
 #include "NoolithData/Ui/UiDialog.h"
 #include "NoolithData/Ui/UiKeyBinding.h"
 #include "NoolithData/Ui/UiDragDrop.h"
+#include "NoolithData/Ui/UiMessages.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -11712,6 +11717,117 @@ std::string DumpDragDropSeed(const std::string& seedText)
     return out;
 }
 
+// --- the HUD's message list (Ui/UiMessages)
+
+// The list made from the context's files, then made-up news added and time passing.
+void DumpMessagesOf(noolith::ui::Context& ctx, const Next& next, std::string& out, int steps)
+{
+    using namespace noolith::ui;
+    static const char* const captions[6] = {"st_ok", "Sidorovich", "st_long", "", "general_pda", "ui_st_news"};
+    static const char* const texts[6] = {"st_long", "Come and see me.", "st_ok", "", "A message that is long enough to need more than the one line an item starts with, so the item grows", "ui_inv_weight"};
+    static const char* const textures[4] = {"", "btn_e", "ui\\ui_icons_npc", "slider"};
+    MessagesWnd* wnd = new MessagesWnd();
+    const bool ok = wnd->Init();
+    std::string tree;
+    DumpTreeOf(wnd, 0, tree);
+    out += "init " + std::to_string(ok) + "\n" + tree;
+    for (int step = 0; step < steps; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 4;
+        if (what < 2)
+        {
+            noolith::game::GameNews news;
+            news.caption = captions[(n >> 2) % 6];
+            news.text = texts[(n >> 6) % 6];
+            news.texture = textures[(n >> 10) % 4];
+            if ((n >> 13) % 3 == 0)
+            {
+                news.textureRect[0] = static_cast<float>(m % 100);
+                news.textureRect[1] = static_cast<float>((m >> 7) % 100);
+                news.textureRect[2] = news.textureRect[0] + static_cast<float>((m >> 14) % 80);
+                news.textureRect[3] = news.textureRect[1] + static_cast<float>((m >> 19) % 30);
+            }
+            news.showTime = m % 5 == 0 ? -5 : static_cast<int>((m >> 3) % 4000);
+            news.receiveTime = static_cast<std::uint64_t>(m) * 977u + n;
+            wnd->AddNews(news);
+        }
+        else if (what == 2)
+            ctx.timeMs += m % 3000;
+        wnd->Update();
+        ctx.draw.Clear();
+        wnd->Draw();
+        tree.clear();
+        DumpTreeOf(wnd, 0, tree);
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + " count " + std::to_string(wnd->Count()) + " quads " + std::to_string(ctx.draw.quads.size()) + " " +
+               std::to_string(HashQuads(ctx.draw)) + " tree " + Crc(tree) + "\n";
+    }
+    tree.clear();
+    DumpTreeOf(wnd, 0, tree);
+    out += tree;
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    delete wnd;
+}
+
+std::string DumpMessagesWnds(const std::string& folder)
+{
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::ui::Context ctx;
+    ctx.Load(DumpGameFiles(folder), 1024.0f, 768.0f);
+    std::string out;
+    DumpMessagesOf(ctx, next, out, 120);
+    return out;
+}
+
+std::string DumpMessagesSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::map<std::string, std::string> more;
+    const std::uint32_t a = next();
+    std::string window = "<w>";
+    if (a % 9 != 0)
+        window += "<sp_log_list x=\"" + std::to_string(10 + (a >> 4) % 100) + "\" y=\"" + std::to_string(200 + (a >> 11) % 200) + "\" width=\"" + std::to_string(200 + (a >> 15) % 200) + "\" height=\"" +
+                  std::to_string(60 + (a >> 19) % 200) + "\" always_show_scroll=\"" + ((a >> 3) % 2 == 0 ? "1" : "0") + "\"/>";
+    window += "</w>";
+    if (next() % 9 != 0)
+        more["configs/ui/messages_window.xml"] = window;
+    const std::uint32_t b = next();
+    const std::uint32_t c = next();
+    std::string item = "<w>";
+    if (b % 5 != 0)
+        item += std::string("<icon_static x=\"0\" y=\"0\" width=\"") + std::to_string(20 + (b >> 3) % 40) + "\" height=\"" + std::to_string(20 + (b >> 9) % 30) + "\" stretch=\"1\">" +
+                ((b >> 14) % 3 != 0 ? "<texture>chk_e</texture>" : "") + "</icon_static>";
+    if ((b >> 16) % 5 != 0)
+        item += "<time_static x=\"" + std::to_string(50 + (b >> 19) % 20) + "\" y=\"0\" width=\"40\" height=\"16\"><text font=\"letterica16\" color=\"green\"/></time_static>";
+    if (c % 5 != 0)
+        item += "<caption_static x=\"100\" y=\"" + std::to_string((c >> 3) % 4) + "\" width=\"150\" height=\"16\"><text font=\"graffiti22\"/></caption_static>";
+    if ((c >> 5) % 6 != 0)
+        item += std::string("<") + ((c >> 8) % 3 == 0 ? "text_static" : "msg_static") + " x=\"50\" y=\"" + std::to_string(16 + (c >> 10) % 8) + "\" width=\"" + std::to_string(80 + (c >> 13) % 200) +
+                "\" height=\"16\" complex_mode=\"" + ((c >> 21) % 4 == 0 ? "0" : "1") + "\"><text font=\"letterica16\" complex_mode=\"" + ((c >> 21) % 4 == 0 ? "0" : "1") + "\"/></" +
+                ((c >> 8) % 3 == 0 ? "text_static" : "msg_static") + ">";
+    if ((c >> 19) % 3 == 0)
+        item += "<name_static x=\"0\" y=\"40\" width=\"50\" height=\"16\"><text>st_ok</text></name_static>";
+    item += "</w>";
+    if (next() % 11 != 0)
+        more["configs/ui/maingame_pda_msg.xml"] = item;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    noolith::ui::Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    std::string out = "files " + Crc(window) + " " + Crc(item) + "\n";
+    DumpMessagesOf(ctx, next, out, 150);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -13245,6 +13361,10 @@ int main(int argc, char** argv)
         out = DumpDragDrops(argv[2]);
     else if (what == "dragdrop" && argc > 2)
         out = DumpDragDropSeed(argv[2]);
+    else if (what == "messageswnds" && argc > 2)
+        out = DumpMessagesWnds(argv[2]);
+    else if (what == "messageswnd" && argc > 2)
+        out = DumpMessagesSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)
