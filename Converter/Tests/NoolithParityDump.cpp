@@ -237,6 +237,10 @@
 //                                         actor, through 150 made-up doings: items taken and
 //                                         used, the condition changed, the weapon worked
 //   NoolithParityDump mainhud <seed>      the same over a made-up layout and game
+//   NoolithParityDump talkwnds <folder>   the talk window of a game folder (its talk.xml) over 30
+//                                         talks of its dialogs: phrases clicked and picked by
+//                                         number, the buttons, Escape, messages with icons
+//   NoolithParityDump talkwnd <seed>      the same over a made-up layout and made-up dialogs
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -302,6 +306,7 @@
 #include "NoolithData/Ui/UiDragDrop.h"
 #include "NoolithData/Ui/UiMessages.h"
 #include "NoolithData/Ui/UiHud.h"
+#include "NoolithData/Ui/UiTalk.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -8272,7 +8277,204 @@ std::string DumpDialogs(const std::string& folder)
     return out;
 }
 
-std::string DumpDialogSeed(const std::string& seedText)
+// --- the talk window (Ui/UiTalk)
+
+// (The window dumps' helpers, further down.)
+void DumpTreeOf(noolith::ui::Window* w, int depth, std::string& text);
+std::uint32_t HashQuads(const noolith::ui::DrawList& draw);
+noolith::ui::FileSystem DumpGameFiles(const std::string& folder);
+std::string DumpControlTextures();
+noolith::ui::FileSystem DumpWindowFiles(const std::map<std::string, std::string>& more);
+
+void DumpCollectNamed(noolith::ui::Window* w, const std::string& name, std::vector<noolith::ui::Window*>& found)
+{
+    if (w->WindowName() == name)
+        found.push_back(w);
+    for (noolith::ui::Window* child : w->GetChildWndList())
+        DumpCollectNamed(child, name, found);
+}
+
+// The talk window made from the context's talk.xml, over talks of the game's dialogs: phrases
+// clicked and picked by number, the exit and trade buttons, Escape, messages with icons.
+void DumpTalkWndOf(noolith::ui::Context& ctx, const noolith::Ini& system, const Next& next, const ReadConfig& read, std::string& out)
+{
+    using namespace noolith::game;
+    using noolith::ui::TalkWnd;
+    InfoPortionLibrary portions;
+    portions.Load(system, read);
+    static const char* const infos[7] = {"i0", "i1", "i2", "i3", "init_told", "i5", "never written"};
+    DumpDialogHost host(next, portions);
+    DialogLibrary library;
+    const bool loaded = library.Load(system, read);
+    const std::vector<std::string> ids = library.Ids();
+    TalkWnd* wnd = new TalkWnd();
+    const bool ok = wnd->Init();
+    std::string tree;
+    DumpTreeOf(wnd, 0, tree);
+    out += "init " + std::to_string(ok) + " dialogs " + std::to_string(loaded) + " " + std::to_string(ids.size()) + "\n" + tree;
+    bool stopped = false;
+    wnd->onStop = [&] {
+        out += "  stop\n";
+        stopped = true;
+    };
+    wnd->onTrade = [&] { out += "  trade\n"; };
+    wnd->onPhrase = [&](const std::string& id, bool actor) {
+        out += "  phrase ";
+        Escape(id, out);
+        out += " " + std::to_string(actor) + "\n";
+    };
+    const auto report = [&] {
+        ctx.timeMs += 100;
+        wnd->Update();
+        ctx.draw.Clear();
+        wnd->Draw();
+        tree.clear();
+        DumpTreeOf(wnd, 0, tree);
+        out += " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " tree " + Crc(tree) + " questions " + std::to_string(wnd->QuestionCount()) + " answers " +
+               std::to_string(wnd->AnswerCount()) + " |" + host.log + "\n";
+        host.log.clear();
+    };
+    const std::size_t talks = std::min<std::size_t>(ids.size(), 30);
+    for (std::size_t t = 0; t < talks; ++t)
+    {
+        host.salt = next();
+        host.known.clear();
+        const std::uint32_t knows = next() % 6;
+        for (std::uint32_t k = 0; k < knows; ++k)
+            host.known.insert(infos[next() % 7]);
+        const std::uint32_t starts = next();
+        const std::string start = starts % 4 == 0 ? std::string() : starts % 4 == 1 ? std::string("no such dialog") : ids[(starts >> 2) % ids.size()];
+        std::vector<std::string> own;
+        const std::uint32_t owns = next() % 5;
+        for (std::uint32_t k = 0; k < owns; ++k)
+            own.push_back(ids[next() % ids.size()]);
+        own.push_back(ids[t % ids.size()]);
+        Talk talk(library, host);
+        host.talk = &talk;
+        talk.Start(0, static_cast<std::uint16_t>(100 + t), start, own);
+        out += "talk " + std::to_string(t) + " ";
+        Escape(start, out);
+        out += " |" + host.log + "\n";
+        host.log.clear();
+        stopped = false;
+        wnd->SetTalk(&talk, "Me", "Them", (starts >> 8) % 4 == 0, (starts >> 10) % 2 == 0);
+        report();
+        for (int step = 0; step < 10 && !stopped; ++step)
+        {
+            const std::uint32_t pick = next();
+            const std::uint32_t what = pick % 8;
+            out += " step " + std::to_string(step) + " " + std::to_string(what) + "\n";
+            if (what < 3)
+            {
+                // A phrase clicked.
+                std::vector<noolith::ui::Window*> buttons;
+                DumpCollectNamed(wnd, "question_item:content_text", buttons);
+                if (!buttons.empty())
+                    wnd->SendMessage(buttons[(pick >> 4) % buttons.size()], noolith::ui::BUTTON_CLICKED);
+            }
+            else if (what == 3)
+                out += "  key " + std::to_string(wnd->OnKeyboardAction(2 + static_cast<int>((pick >> 4) % 10), noolith::ui::WINDOW_KEY_PRESSED)) + "\n";
+            else if (what == 4)
+            {
+                if ((pick >> 4) % 3 == 0)
+                    out += "  escape " + std::to_string(wnd->OnKeyboardAction(1, (pick >> 6) % 2 != 0 ? noolith::ui::WINDOW_KEY_PRESSED : noolith::ui::WINDOW_KEY_RELEASED)) + "\n";
+            }
+            else if (what == 5)
+            {
+                if (noolith::ui::Window* button = wnd->FindChild((pick >> 4) % 2 == 0 ? "button" : "button_exit"))
+                    wnd->SendMessage(button, noolith::ui::BUTTON_CLICKED);
+            }
+            else if (what == 6)
+            {
+                if (talk.Active())
+                {
+                    const float rect[4] = {0.5f, 0.0f, 0.0f, (pick >> 8) % 2 == 0 ? 9.0f : 0.0f};
+                    talk.AddIconedMessage((pick >> 4) % 2 == 0 ? "" : "st_ok", "money", (pick >> 7) % 2 == 0 ? "ui_money" : "",
+                        rect, (pick >> 5) % 3 == 0 ? "iconed_answer_item" : (pick >> 5) % 3 == 1 ? "" : "no_such_template");
+                }
+            }
+            else
+                talk.NeedUpdateQuestions();
+            report();
+        }
+        wnd->SetTalk(nullptr, "", "", false, false);
+        host.talk = nullptr;
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    delete wnd;
+}
+
+std::string DumpTalkWnds(const std::string& folder)
+{
+    const std::string configs = ConfigFolderOf(folder);
+    const noolith::Ini system = noolith::LoadIniFile(configs + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const ReadConfig read = [&configs](const std::string& path, std::string& text) {
+        std::string name = path;
+        std::replace(name.begin(), name.end(), '\\', '/');
+        std::ifstream file(noolith::PathFromUtf8(configs + "/" + name), std::ios::binary);
+        if (!file)
+            return false;
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        return true;
+    };
+    noolith::ui::Context ctx;
+    ctx.Load(DumpGameFiles(folder), 1024.0f, 768.0f);
+    std::string out;
+    DumpTalkWndOf(ctx, system, next, read, out);
+    return out;
+}
+
+// The talk window over a made-up game's dialogs (DumpDialogSeedWith's) and a made-up talk.xml.
+std::string DumpTalkWndMadeUp(const noolith::Ini& system, const Next& next, const ReadConfig& read)
+{
+    std::map<std::string, std::string> more;
+    const std::uint32_t tb = next();
+    const std::uint32_t tw = next();
+    std::string layout = "<w>";
+    if ((tb >> 0) % 4 != 0)
+        layout += "<main x=\"100\" y=\"50\" width=\"800\" height=\"650\"/>";
+    if ((tb >> 2) % 4 != 0)
+        layout += "<top_background x=\"0\" y=\"0\" width=\"800\" height=\"400\"><texture>box</texture></top_background>";
+    if ((tb >> 4) % 4 != 0)
+        layout += "<frame_top x=\"10\" y=\"10\" width=\"780\" height=\"380\"/>";
+    if ((tb >> 6) % 4 != 0)
+        layout += "<frame_bottom x=\"10\" y=\"400\" width=\"780\" height=\"200\"/>";
+    if ((tb >> 8) % 4 != 0)
+        layout += "<frame_line_window x=\"12\" y=\"12\" width=\"776\" height=\"376\" vertical=\"1\"><texture>ln</texture></frame_line_window><frame_line_window x=\"12\" y=\"402\" width=\"776\" height=\"196\" vertical=\"1\"><texture>ln</texture></frame_line_window>";
+    if ((tb >> 10) % 4 != 0)
+        layout += "<answers_list x=\"5\" y=\"5\" width=\"760\" height=\"360\" always_show_scroll=\"1\" vert_interval=\"2\"/>";
+    if ((tb >> 12) % 4 != 0)
+        layout += "<questions_list x=\"5\" y=\"5\" width=\"760\" height=\"180\" always_show_scroll=\"0\"/>";
+    if ((tb >> 14) % 4 != 0)
+        layout += "<button x=\"600\" y=\"610\" width=\"80\" height=\"20\"><texture>btn</texture><text>st_ok</text></button>";
+    if ((tb >> 16) % 4 != 0)
+        layout += "<button_exit x=\"700\" y=\"610\" width=\"80\" height=\"20\"><texture>btn</texture></button_exit>";
+    if ((tb >> 18) % 4 != 0)
+        layout += "<actor_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\" min_height=\"18\" bottom_footer=\"4\"><name_caption x=\"0\" y=\"0\" width=\"100\" height=\"16\"><text font=\"letterica16\" color=\"green\"/></name_caption><content_text x=\"110\" y=\"0\" width=\"300\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></actor_answer_item>";
+    if ((tb >> 20) % 4 != 0)
+        layout += "<other_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><content_text x=\"110\" y=\"2\" width=\"400\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></other_answer_item>";
+    if ((tb >> 22) % 4 != 0)
+        layout += "<iconed_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"40\" min_height=\"40\"><msg_icon x=\"0\" y=\"0\" width=\"40\" height=\"40\"/><name_caption x=\"50\" y=\"0\" width=\"100\" height=\"16\"/><content_text x=\"50\" y=\"0\" width=\"300\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></iconed_answer_item>";
+    if (tw % 6 != 0)
+        layout += "<question_item x=\"0\" y=\"0\" width=\"700\" height=\"20\" min_height=\"16\"><num_text x=\"0\" y=\"0\" width=\"20\" height=\"16\"><text font=\"letterica16\"/></num_text><content_text x=\"25\" y=\"0\" width=\"" + std::to_string(60 + (tw >> 3) % 400) + "\" height=\"16\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></question_item>";
+    layout += "</w>";
+    if (next() % 13 != 0)
+        more["configs/ui/talk.xml"] = layout;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    noolith::ui::Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    std::string out = "files " + Crc(layout) + "\n";
+    DumpTalkWndOf(ctx, system, next, read, out);
+    return out;
+}
+
+std::string DumpDialogSeedWith(const std::string& seedText, bool talkWindow)
 {
     std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
     const Next next = [&state] {
@@ -8366,10 +8568,14 @@ std::string DumpDialogSeed(const std::string& seedText)
         out = it->second;
         return true;
     };
+    if (talkWindow)
+        return DumpTalkWndMadeUp(ParseMadeUp(text), next, read);
     std::string out;
     DumpDialogsOf(ParseMadeUp(text), next, read, out);
     return out;
 }
+
+std::string DumpDialogSeed(const std::string& seedText) { return DumpDialogSeedWith(seedText, false); }
 
 // --- tasks (Game/Tasks)
 
@@ -13692,6 +13898,10 @@ int main(int argc, char** argv)
         out = DumpMainHuds(argv[2]);
     else if (what == "mainhud" && argc > 2)
         out = DumpMainHudSeed(argv[2]);
+    else if (what == "talkwnds" && argc > 2)
+        out = DumpTalkWnds(argv[2]);
+    else if (what == "talkwnd" && argc > 2)
+        out = DumpDialogSeedWith(argv[2], true);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

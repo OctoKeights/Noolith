@@ -181,6 +181,9 @@
 #             made-up doings: items taken, put in hands and used, the condition changed, time
 #             passing, the weapon worked, things looked at
 #   mainhud   the same over a made-up layout and game, 50 times (needs no files)
+#   talkwnds  the talk window of each game folder (its talk.xml) over 30 talks of its dialogs:
+#             phrases clicked and picked by number, the buttons, Escape, messages with icons
+#   talkwnd   the same over a made-up layout and made-up dialogs, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -356,6 +359,7 @@ seeded keybinding 50
 seeded dragdrop 50
 seeded messageswnd 50
 seeded mainhud 50
+seeded talkwnd 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -401,6 +405,7 @@ folder keybindings
 folder dragdrops
 folder messageswnds
 folder mainhuds
+folder talkwnds
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

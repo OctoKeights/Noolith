@@ -9,6 +9,7 @@ pub mod hud;
 pub mod input;
 pub mod key_binding;
 pub mod messages;
+pub mod talk;
 pub mod window;
 pub mod xml;
 pub mod xml_init;

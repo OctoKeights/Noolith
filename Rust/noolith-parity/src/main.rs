@@ -231,6 +231,8 @@
 //!   noolith-parity messageswnd <seed>  the same over made-up files
 //!   noolith-parity mainhuds <folder>   the HUD of a game folder over its actor
 //!   noolith-parity mainhud <seed>      the same over a made-up layout and game
+//!   noolith-parity talkwnds <folder>   the talk window of a game folder over talks of its dialogs
+//!   noolith-parity talkwnd <seed>      the same over a made-up layout and made-up dialogs
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -304,6 +306,8 @@ use noolith_data::ui::window::StaticData;
 use noolith_data::ui::messages::{MessagesWnd, MessagesWndExt};
 use noolith_data::ui::hud::{Hud, HudExt};
 use noolith_data::game::actor::ActorRef;
+use noolith_data::ui::talk::{TalkSession, TalkWnd, TalkWndExt};
+use noolith_data::game::dialog::{Answer as TalkAnswer, Question as TalkQuestion};
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -8730,12 +8734,269 @@ fn dump_dialogs(folder: &str) -> Vec<u8> {
     out
 }
 
-fn dump_dialog_seed(seed_text: &str) -> Vec<u8> {
-    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
-    let next = || {
+// --- the talk window (Ui/UiTalk)
+
+fn dump_collect_named(w: &Wnd, name: &str, found: &mut Vec<Wnd>) {
+    if w.window_name() == name {
+        found.push(w.clone());
+    }
+    for child in w.children() {
+        dump_collect_named(&child, name, found);
+    }
+}
+
+/// The game's talk with the library and host it runs on, for the window.
+struct DumpTalkSession {
+    talk: RefCell<Talk>,
+    library: Rc<RefCell<DialogLibrary>>,
+    host: Rc<RefCell<DumpDialogHost<'static>>>,
+}
+
+impl TalkSession for DumpTalkSession {
+    fn active(&self) -> bool {
+        self.talk.borrow().active()
+    }
+    fn update(&self) {
+        self.talk.borrow_mut().update(&mut self.library.borrow_mut(), &mut *self.host.borrow_mut());
+    }
+    fn ask(&self, question_id: &str) {
+        self.talk.borrow_mut().ask(&mut *self.host.borrow_mut(), question_id);
+    }
+    fn answers(&self) -> Vec<TalkAnswer> {
+        self.talk.borrow().answers().to_vec()
+    }
+    fn questions(&self) -> Vec<TalkQuestion> {
+        self.talk.borrow().questions().to_vec()
+    }
+}
+
+/// The talk window made from the context's talk.xml, over talks of the game's dialogs: phrases
+/// clicked and picked by number, the exit and trade buttons, Escape, messages with icons.
+fn dump_talk_wnd_of(ctx: &UiRef, system: &Ini, next: &'static dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>, out: &Rc<RefCell<Vec<u8>>>) {
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let mut portions = InfoPortionLibrary::default();
+    portions.load(system, read);
+    let portions: &'static InfoPortionLibrary = Box::leak(Box::new(portions));
+    let infos = ["i0", "i1", "i2", "i3", "init_told", "i5", "never written"];
+    let host = Rc::new(RefCell::new(DumpDialogHost { next, portions, log: Vec::new(), known: BTreeSet::new(), talk: None, salt: 0 }));
+    let library = Rc::new(RefCell::new(DialogLibrary::default()));
+    let loaded = library.borrow_mut().load(system, read);
+    let ids = library.borrow().ids();
+    let wnd: Wnd = TalkWnd::new();
+    let ok = wnd.init_talk();
+    let mut tree = String::new();
+    dump_tree_of(&*wnd, 0, &mut tree);
+    say(&format!("init {} dialogs {} {}\n{}", ok as i32, loaded as i32, ids.len(), tree));
+    let stopped = Rc::new(Cell::new(false));
+    {
+        let (o, s) = (out.clone(), stopped.clone());
+        *wnd.tw().on_stop.borrow_mut() = Some(Rc::new(move || {
+            o.borrow_mut().extend_from_slice(b"  stop\n");
+            s.set(true);
+        }));
+        let o = out.clone();
+        *wnd.tw().on_trade.borrow_mut() = Some(Rc::new(move || o.borrow_mut().extend_from_slice(b"  trade\n")));
+        let o = out.clone();
+        *wnd.tw().on_phrase.borrow_mut() = Some(Rc::new(move |id: &str, actor: bool| {
+            let mut line = b"  phrase ".to_vec();
+            escape(id, &mut line);
+            line.extend_from_slice(format!(" {}\n", actor as i32).as_bytes());
+            o.borrow_mut().extend_from_slice(&line);
+        }));
+    }
+    let report = || {
+        ctx.borrow_mut().time_ms += 100;
+        wnd.update();
+        ctx.borrow_mut().draw.clear();
+        wnd.draw();
+        let mut tree = String::new();
+        dump_tree_of(&*wnd, 0, &mut tree);
+        let (count, hash) = {
+            let ui = ctx.borrow();
+            (ui.draw.quads.len(), hash_quads(&ui.draw.quads))
+        };
+        say(&format!(" quads {} {} tree {:08x} questions {} answers {} |", count, hash, crc32(&to_game_bytes(&tree)), wnd.question_count(), wnd.answer_count()));
+        let mut log = std::mem::take(&mut host.borrow_mut().log);
+        out.borrow_mut().append(&mut log);
+        say("\n");
+    };
+    let talks = ids.len().min(30);
+    for t in 0..talks {
+        host.borrow_mut().salt = next();
+        host.borrow_mut().known.clear();
+        let knows = next() % 6;
+        for _ in 0..knows {
+            let info = infos[(next() % 7) as usize].to_string();
+            host.borrow_mut().known.insert(info);
+        }
+        let starts = next();
+        let start = match starts % 4 {
+            0 => String::new(),
+            1 => "no such dialog".to_string(),
+            _ => ids[((starts >> 2) % ids.len() as u32) as usize].clone(),
+        };
+        let mut own: Vec<String> = Vec::new();
+        let owns = next() % 5;
+        for _ in 0..owns {
+            own.push(ids[(next() % ids.len() as u32) as usize].clone());
+        }
+        own.push(ids[t % ids.len()].clone());
+        let session = Rc::new(DumpTalkSession { talk: RefCell::new(Talk::new()), library: library.clone(), host: host.clone() });
+        host.borrow_mut().talk = Some(session.talk.borrow().signals());
+        session.talk.borrow_mut().start(&mut library.borrow_mut(), &mut *host.borrow_mut(), 0, (100 + t) as u16, &start, own);
+        let mut line = format!("talk {t} ").into_bytes();
+        escape(&start, &mut line);
+        line.extend_from_slice(b" |");
+        line.append(&mut host.borrow_mut().log);
+        line.push(b'\n');
+        out.borrow_mut().extend_from_slice(&line);
+        stopped.set(false);
+        wnd.set_talk(Some(session.clone()), "Me", "Them", (starts >> 8) % 4 == 0, (starts >> 10) % 2 == 0);
+        report();
+        let mut step = 0;
+        while step < 10 && !stopped.get() {
+            let pick = next();
+            let what = pick % 8;
+            say(&format!(" step {} {}\n", step, what));
+            if what < 3 {
+                // A phrase clicked.
+                let mut buttons: Vec<Wnd> = Vec::new();
+                dump_collect_named(&wnd, "question_item:content_text", &mut buttons);
+                if !buttons.is_empty() {
+                    wnd.send_message(Some(&*buttons[(pick >> 4) as usize % buttons.len()]), ui_msg::BUTTON_CLICKED, None);
+                }
+            } else if what == 3 {
+                let handled = wnd.on_keyboard_action(2 + ((pick >> 4) % 10) as i32, ui_msg::WINDOW_KEY_PRESSED);
+                say(&format!("  key {}\n", handled as i32));
+            } else if what == 4 {
+                if (pick >> 4) % 3 == 0 {
+                    let handled = wnd.on_keyboard_action(1, if (pick >> 6) % 2 != 0 { ui_msg::WINDOW_KEY_PRESSED } else { ui_msg::WINDOW_KEY_RELEASED });
+                    say(&format!("  escape {}\n", handled as i32));
+                }
+            } else if what == 5 {
+                if let Some(button) = wnd.find_child(if (pick >> 4) % 2 == 0 { "button" } else { "button_exit" }) {
+                    wnd.send_message(Some(&*button), ui_msg::BUTTON_CLICKED, None);
+                }
+            } else if what == 6 {
+                if session.talk.borrow().active() {
+                    let rect = [0.5f32, 0.0, 0.0, if (pick >> 8) % 2 == 0 { 9.0 } else { 0.0 }];
+                    session.talk.borrow_mut().add_iconed_message(
+                        if (pick >> 4) % 2 == 0 { "" } else { "st_ok" },
+                        "money",
+                        if (pick >> 7) % 2 == 0 { "ui_money" } else { "" },
+                        Some(&rect),
+                        if (pick >> 5) % 3 == 0 {
+                            "iconed_answer_item"
+                        } else if (pick >> 5) % 3 == 1 {
+                            ""
+                        } else {
+                            "no_such_template"
+                        },
+                    );
+                }
+            } else {
+                session.talk.borrow_mut().need_update_questions();
+            }
+            report();
+            step += 1;
+        }
+        wnd.set_talk(None, "", "", false, false);
+        host.borrow_mut().talk = None;
+    }
+    let warnings: Vec<String> = ctx.borrow().warnings().to_vec();
+    for w in warnings {
+        say(&format!("warning {}\n", w));
+    }
+    window_destroy(&*wnd);
+}
+
+fn dump_talk_wnds(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let system = Ini::load_file(&format!("{configs}/system.ltx"));
+    let state: &'static Cell<u32> = Box::leak(Box::new(Cell::new(12345u32)));
+    let next: &'static dyn Fn() -> u32 = Box::leak(Box::new(move || {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
         state.get() >> 8
-    };
+    }));
+    let read = |path: &str| std::fs::read(format!("{}/{}", configs, path.replace('\\', "/"))).ok().map(|bytes| from_game_bytes(&bytes));
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    dump_talk_wnd_of(&ctx, &system, next, &read, &out);
+    let text = out.borrow().clone();
+    text
+}
+
+/// The talk window over a made-up game's dialogs (dump_dialog_seed_with's) and a made-up
+/// talk.xml.
+fn dump_talk_wnd_made_up(system: &Ini, next: &'static dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) -> Vec<u8> {
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    let tb = next();
+    let tw = next();
+    let mut layout = String::from("<w>");
+    if (tb >> 0) % 4 != 0 {
+        layout += "<main x=\"100\" y=\"50\" width=\"800\" height=\"650\"/>";
+    }
+    if (tb >> 2) % 4 != 0 {
+        layout += "<top_background x=\"0\" y=\"0\" width=\"800\" height=\"400\"><texture>box</texture></top_background>";
+    }
+    if (tb >> 4) % 4 != 0 {
+        layout += "<frame_top x=\"10\" y=\"10\" width=\"780\" height=\"380\"/>";
+    }
+    if (tb >> 6) % 4 != 0 {
+        layout += "<frame_bottom x=\"10\" y=\"400\" width=\"780\" height=\"200\"/>";
+    }
+    if (tb >> 8) % 4 != 0 {
+        layout += "<frame_line_window x=\"12\" y=\"12\" width=\"776\" height=\"376\" vertical=\"1\"><texture>ln</texture></frame_line_window><frame_line_window x=\"12\" y=\"402\" width=\"776\" height=\"196\" vertical=\"1\"><texture>ln</texture></frame_line_window>";
+    }
+    if (tb >> 10) % 4 != 0 {
+        layout += "<answers_list x=\"5\" y=\"5\" width=\"760\" height=\"360\" always_show_scroll=\"1\" vert_interval=\"2\"/>";
+    }
+    if (tb >> 12) % 4 != 0 {
+        layout += "<questions_list x=\"5\" y=\"5\" width=\"760\" height=\"180\" always_show_scroll=\"0\"/>";
+    }
+    if (tb >> 14) % 4 != 0 {
+        layout += "<button x=\"600\" y=\"610\" width=\"80\" height=\"20\"><texture>btn</texture><text>st_ok</text></button>";
+    }
+    if (tb >> 16) % 4 != 0 {
+        layout += "<button_exit x=\"700\" y=\"610\" width=\"80\" height=\"20\"><texture>btn</texture></button_exit>";
+    }
+    if (tb >> 18) % 4 != 0 {
+        layout += "<actor_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\" min_height=\"18\" bottom_footer=\"4\"><name_caption x=\"0\" y=\"0\" width=\"100\" height=\"16\"><text font=\"letterica16\" color=\"green\"/></name_caption><content_text x=\"110\" y=\"0\" width=\"300\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></actor_answer_item>";
+    }
+    if (tb >> 20) % 4 != 0 {
+        layout += "<other_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><content_text x=\"110\" y=\"2\" width=\"400\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></other_answer_item>";
+    }
+    if (tb >> 22) % 4 != 0 {
+        layout += "<iconed_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"40\" min_height=\"40\"><msg_icon x=\"0\" y=\"0\" width=\"40\" height=\"40\"/><name_caption x=\"50\" y=\"0\" width=\"100\" height=\"16\"/><content_text x=\"50\" y=\"0\" width=\"300\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></iconed_answer_item>";
+    }
+    if tw % 6 != 0 {
+        layout += &format!("<question_item x=\"0\" y=\"0\" width=\"700\" height=\"20\" min_height=\"16\"><num_text x=\"0\" y=\"0\" width=\"20\" height=\"16\"><text font=\"letterica16\"/></num_text><content_text x=\"25\" y=\"0\" width=\"{}\" height=\"16\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></question_item>", 60 + (tw >> 3) % 400);
+    }
+    layout += "</w>";
+    if next() % 13 != 0 {
+        more.insert("configs/ui/talk.xml".to_string(), layout.clone());
+    }
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(format!("files {:08x}\n", crc32(&to_game_bytes(&layout))).into_bytes()));
+    dump_talk_wnd_of(&ctx, system, next, read, &out);
+    let text = out.borrow().clone();
+    text
+}
+
+fn dump_dialog_seed(seed_text: &str) -> Vec<u8> {
+    dump_dialog_seed_with(seed_text, false)
+}
+
+fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
+    // (Kept for the length of the program: the talk window's host holds on to them.)
+    let state: &'static Cell<u32> = Box::leak(Box::new(Cell::new(seed_text.parse::<u32>().unwrap_or(0))));
+    let next: &'static dyn Fn() -> u32 = Box::leak(Box::new(move || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    }));
     const INFO_NAMES: [&str; 6] = ["i0", "i1", "i2", "i3", "init_told", "i5"];
     const FUNCTIONS: [&str; 5] = ["scripts.a", "scripts.b", "dialogs.c", "", "x.y.z"];
     let mut files: BTreeMap<String, String> = BTreeMap::new();
@@ -8844,6 +9105,9 @@ fn dump_dialog_seed(seed_text: &str) -> Vec<u8> {
         text += "[info_portions]\nfiles = infos\n";
     }
     let read = |path: &str| files.get(path).cloned();
+    if talk_window {
+        return dump_talk_wnd_made_up(&parse_made_up(&text), next, &read);
+    }
     let mut out = Vec::new();
     dump_dialogs_of(&parse_made_up(&text), &next, &read, &mut out);
     out
@@ -14787,6 +15051,8 @@ fn main() {
         (Some("messageswnd"), Some(seed)) => dump_messages_seed(seed),
         (Some("mainhuds"), Some(folder)) => dump_main_huds(folder),
         (Some("mainhud"), Some(seed)) => dump_main_hud_seed(seed),
+        (Some("talkwnds"), Some(folder)) => dump_talk_wnds(folder),
+        (Some("talkwnd"), Some(seed)) => dump_dialog_seed_with(seed, true),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {
