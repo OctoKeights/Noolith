@@ -98,6 +98,16 @@
 //                                         and a made-up piece of level with rays into it
 //   NoolithParityDump particlegpu <seed>  ranges taken and given back, pool sizes, then the
 //                                         same for a made-up particles.xr
+//   NoolithParityDump convert <seed>      a made-up install (textures, models, skeletons with
+//                                         their physics, motions, a level, text in both
+//                                         encodings, files to copy, and faults in each)
+//                                         converted: everything, some steps for some files on
+//                                         top, a level by name, into an empty folder, onto
+//                                         manifests of every kind, and after the install
+//                                         changes. Each time the report, every file written,
+//                                         the indexes, the manifest and what it is taken for
+//   NoolithParityDump conversion <install>  an install converted but for its textures and
+//                                         levels, then a few textures and one level: the same
 
 #include "NoolithData/ActionPlanner.h"
 #include "NoolithData/AiGraph.h"
@@ -105,6 +115,7 @@
 #include "NoolithData/Archive.h"
 #include "NoolithData/Compression.h"
 #include "NoolithData/Console.h"
+#include "NoolithData/Conversion.h"
 #include "NoolithData/Details.h"
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/GameInstall.h"
@@ -141,6 +152,8 @@
 #include <stdexcept>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <mutex>
 #include <utility>
 #include <vector>
 #include <string>
@@ -2060,11 +2073,16 @@ void DumpOneLevel(const noolith::VirtualFileSystem& vfs, const std::string& name
     }
 }
 
-std::string DumpLevelSeed(const std::string& seedText)
+// A made-up level's files: vertex buffers of every layout, visuals of every kind, trees, sliding
+// windows, lights and collision, with faults in each. `state` is the caller's run of made-up
+// numbers, which goes on from where this leaves it.
+struct MadeUpLevel
 {
-    using namespace noolith;
-    namespace fs = std::filesystem;
-    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    std::string level, geom, cform;
+};
+
+MadeUpLevel MakeUpLevel(std::uint32_t& state)
+{
     auto next = [&state] {
         state = state * 1664525u + 1013904223u;
         return state >> 8;
@@ -2351,6 +2369,23 @@ std::string DumpLevelSeed(const std::string& seedText)
             cform.resize(cform.size() - 1 - next() % 40);
     }
 
+    return {levelFile, geom, cform};
+}
+
+std::string DumpLevelSeed(const std::string& seedText)
+{
+    using namespace noolith;
+    namespace fs = std::filesystem;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const MadeUpLevel made = MakeUpLevel(state);
+    const std::string& levelFile = made.level;
+    const std::string& geom = made.geom;
+    const std::string& cform = made.cform;
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+
     // The install: what marks the game, and the level's files loose under gamedata.
     const fs::path root = ScratchFolder("level-" + seedText);
     const fs::path install = root / "install";
@@ -2418,6 +2453,652 @@ std::string DumpLevels(const std::string& folder)
         const VirtualFileSystem vfs(*install);
         for (const std::string& name : ListLevels(vfs))
             DumpOneLevel(vfs, name, 10000.0f, 0, false, false, root, out);
+    }
+    catch (const std::exception&)
+    {
+        out += "no game data\n";
+    }
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    return out;
+}
+
+// --- the conversion of an install
+
+// A manifest's text with what differs from run to run taken out: the seconds, and whatever
+// `masks` names (the install's folder, the fingerprints: they have the files' times in them).
+std::string MaskedManifest(const std::filesystem::path& outRoot, const std::vector<std::pair<std::string, std::string>>& masks)
+{
+    const noolith::Bytes data = ReadBytes(noolith::PathToUtf8(outRoot / "manifest.json"));
+    std::string text(data.begin(), data.end());
+    for (const auto& [from, to] : masks)
+    {
+        if (from.empty())
+            continue;
+        for (std::size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
+            text.replace(at, from.size(), to);
+    }
+    const std::string key = "\"seconds\": ";
+    const std::size_t seconds = text.find(key);
+    if (seconds != std::string::npos)
+    {
+        const std::size_t end = text.find(',', seconds);
+        if (end != std::string::npos)
+            text.replace(seconds + key.size(), end - seconds - key.size(), "S");
+    }
+    return text;
+}
+
+void DumpStatus(const std::filesystem::path& outRoot, const std::string& fingerprint, const std::string& label, std::string& out)
+{
+    const noolith::DataStatus status = noolith::ReadDataStatus(outRoot, fingerprint);
+    char steps[16];
+    std::snprintf(steps, sizeof(steps), "%08x", status.outdatedSteps);
+    out += "status " + label + ": ";
+    out += status.state == noolith::DataState::Missing ? "missing" : status.state == noolith::DataState::Outdated ? "outdated" : "current";
+    out += std::string(" outdated ") + steps + " converter [" + status.converter + "] changed " + (status.sourceChanged ? "1" : "0") + "\n";
+}
+
+void DumpConvertedFrom(const std::filesystem::path& outRoot, const std::filesystem::path& root, std::string& out)
+{
+    const auto from = noolith::ConvertedFrom(outRoot);
+    if (!from)
+    {
+        out += "from nothing\n";
+        return;
+    }
+    std::string where = noolith::PathToUtf8(from->root.lexically_relative(root));
+    std::replace(where.begin(), where.end(), '\\', '/');
+    out += std::string("from ") + noolith::ToShortString(from->game) + " " + where + "\n";
+}
+
+// One run of the conversion into a folder: its report, how its progress was told, every file
+// in the folder afterwards, the indexes and the manifest.
+void DumpConvertRun(const noolith::VirtualFileSystem& vfs, const std::filesystem::path& outRoot, const std::string& label, std::uint32_t steps,
+    const std::string& pattern, const std::vector<std::string>& levels, bool glb, bool enhance, unsigned threads,
+    const std::vector<std::pair<std::string, std::string>>& masks, std::string& out)
+{
+    using namespace noolith;
+    char stepsText[16];
+    std::snprintf(stepsText, sizeof(stepsText), "%08x", steps);
+    out += "run " + label + ": steps " + stepsText + " pattern ";
+    Escape(pattern, out);
+    out += " levels";
+    for (const std::string& level : levels)
+    {
+        out += " ";
+        Escape(level, out);
+    }
+    out += std::string(" glb ") + (glb ? "1" : "0") + " enhance " + (enhance ? "1" : "0") + " threads " + std::to_string(threads) + "\n";
+    ConversionOptions options;
+    options.steps = steps;
+    options.pattern = pattern;
+    options.levels = levels;
+    options.writeGlb = glb;
+    options.enhanceTextures = enhance;
+    options.threads = threads;
+    std::map<std::string, std::pair<std::vector<std::size_t>, std::size_t>> told;
+    std::mutex mutex;
+    options.progress = [&told, &mutex](const std::string& step, std::size_t done, std::size_t total) {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto& of = told[step];
+        of.first.push_back(done);
+        of.second = total;
+    };
+    try
+    {
+        const ConversionReport report = ConvertInstall(vfs, outRoot, options);
+        for (const auto& [name, step] : report.steps)
+        {
+            out += "step " + name + " converted " + std::to_string(step.converted) + " failed " + std::to_string(step.failed) + " bytes "
+                + std::to_string(step.bytesOut) + "\n";
+            for (const std::string& error : step.errors)
+            {
+                out += "error ";
+                Escape(error, out);
+                out += "\n";
+            }
+        }
+        out += "warnings " + std::to_string(report.warnings.size()) + "\n";
+        for (const std::string& warning : report.warnings)
+        {
+            Escape(warning, out);
+            out += "\n";
+        }
+    }
+    catch (const std::exception& e)
+    {
+        out += "threw ";
+        Escape(e.what(), out);
+        out += "\n";
+    }
+    // (The threads tell their progress in any order: each count once is what has to hold.)
+    for (auto& [name, of] : told)
+    {
+        std::sort(of.first.begin(), of.first.end());
+        bool each = true;
+        for (std::size_t i = 0; i < of.first.size(); ++i)
+            each = each && of.first[i] == i + 1;
+        out += "progress " + name + " " + std::to_string(of.first.size()) + " of " + std::to_string(of.second) + (each ? " each once\n" : " NOT each once\n");
+    }
+    // Every file but the manifest (the times in it differ from run to run), which follows as text.
+    std::string folder;
+    DumpFolder(outRoot, folder);
+    const std::size_t manifest = folder.find("\nmanifest.json\t");
+    if (manifest != std::string::npos)
+        folder.erase(manifest, folder.find('\n', manifest + 1) - manifest);
+    out += folder;
+    for (const char* index : {"models.json", "animations.json", "physics.json"})
+    {
+        out += std::string("index ") + index + "\n";
+        const Bytes text = ReadBytes(PathToUtf8(outRoot / index));
+        out.append(text.begin(), text.end());
+    }
+    out += "manifest\n" + MaskedManifest(outRoot, masks);
+}
+
+std::string DumpConvertSeed(const std::string& seedText)
+{
+    using namespace noolith;
+    namespace fs = std::filesystem;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    // The level first (its maker takes the numbers it needs).
+    const MadeUpLevel level = MakeUpLevel(state);
+    auto next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    auto u16 = [](std::string& f, std::uint32_t v) {
+        f.push_back(static_cast<char>(static_cast<std::uint8_t>(v)));
+        f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> 8)));
+    };
+    auto u32 = [](std::string& f, std::uint32_t v) {
+        for (int k = 0; k < 4; ++k)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(v >> (8 * k))));
+    };
+    auto f32 = [&u32](std::string& f, float v) {
+        std::uint32_t bits;
+        std::memcpy(&bits, &v, 4);
+        u32(f, bits);
+    };
+    auto noise = [&next](std::uint32_t count) {
+        std::string f;
+        for (std::uint32_t i = 0; i < count; ++i)
+            f.push_back(static_cast<char>(static_cast<std::uint8_t>(next())));
+        return f;
+    };
+    // A number a float holds exactly: -2000..2000 over `scale`.
+    auto sane = [&next](float scale) {
+        const int v = static_cast<int>(next() % 4001) - 2000;
+        return static_cast<float>(v) / scale;
+    };
+    auto chunk = [&u32](std::uint32_t id, const std::string& data) {
+        std::string to;
+        u32(to, id);
+        u32(to, static_cast<std::uint32_t>(data.size()));
+        to += data;
+        return to;
+    };
+    auto header = [](char kind) { return std::string{'\x04', kind, '\0', '\0'}; };
+
+    // A model's texture and shader (OGF_TEXTURE): a name that is not ASCII among them, and
+    // shaders of every way of blending.
+    auto makeTexture = [&next] {
+        static const char* const textures[] = {"wood\\wood_board1", "act\\act_stalker", "Prop\\Prop_Barrel.dds", "detail\\detail_\xf2\xf0\xe0\xe2\xe0",
+            "a,b\\c"};
+        static const char* const shaders[] = {"default", "def_shaders\\def_aref", "models\\lightplanes", "effects\\wallmark", "glass", "Models/Model"};
+        std::string texture = textures[next() % 5];
+        texture.push_back('\0');
+        texture += shaders[next() % 6];
+        texture.push_back('\0');
+        return texture;
+    };
+    // A static leaf: vertices with a normal and one UV set, and triangles between them.
+    auto makeLeaf = [&]() -> std::string {
+        const std::string texture = makeTexture();
+        const std::uint32_t count = 4 + next() % 6;
+        std::string vertices;
+        u32(vertices, 0x112);
+        u32(vertices, count);
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            for (int k = 0; k < 3; ++k)
+                f32(vertices, sane(8.0f));
+            f32(vertices, 0.0f);
+            f32(vertices, 1.0f);
+            f32(vertices, 0.0f);
+            for (int k = 0; k < 2; ++k)
+                f32(vertices, sane(100.0f));
+        }
+        const std::uint32_t corners = 3 * (1 + next() % 4);
+        std::string indices;
+        u32(indices, corners);
+        for (std::uint32_t i = 0; i < corners; ++i)
+            u16(indices, next() % count);
+        return chunk(1, header('\0')) + chunk(2, texture) + chunk(3, vertices) + chunk(4, indices);
+    };
+    // A static model: a leaf, two under a hierarchy, or one of three that cannot be read.
+    auto makeStatic = [&]() -> std::string {
+        const std::uint32_t variant = next() % 6;
+        if (variant < 4)
+            return makeLeaf();
+        if (variant == 4)
+        {
+            const std::string first = makeLeaf();
+            const std::string second = makeLeaf();
+            return chunk(1, header('\x01')) + chunk(9, chunk(0, first) + chunk(1, second));
+        }
+        const std::uint32_t broken = next() % 3;
+        if (broken == 0)
+            return noise(40);
+        if (broken == 1)
+            return chunk(1, std::string{'\x02', '\0', '\0', '\0'});
+        std::string leaf = makeLeaf();
+        leaf.resize(leaf.size() / 2);
+        return leaf;
+    };
+    // A skeleton: up to three bones with their physics (a mass that is not a number now and
+    // then), one skinned leaf, and sometimes user data, motion references of either kind, no
+    // physics at all, or a file cut short.
+    auto makeSkeleton = [&]() -> std::string {
+        static const char* const boneNames[] = {"Root", "Arm", "Hand"};
+        static const char* const parents[] = {"", "root", "arm"};
+        static const char* const materials[] = {"objects\\metal", "default_object", "Creatures/Actor"};
+        const std::uint32_t bones = 1 + next() % 3;
+        std::string names;
+        u32(names, bones);
+        for (std::uint32_t b = 0; b < bones; ++b)
+        {
+            names += boneNames[b];
+            names.push_back('\0');
+            names += parents[b];
+            names.push_back('\0');
+            names.append(60, '\0');
+        }
+        std::string ik;
+        for (std::uint32_t b = 0; b < bones; ++b)
+        {
+            u32(ik, 1);
+            ik += materials[next() % 3];
+            ik.push_back('\0');
+            u16(ik, next() % 4);
+            u16(ik, next() % 8);
+            for (int k = 0; k < 9; ++k)
+                f32(ik, sane(2000.0f));
+            for (int k = 0; k < 18; ++k)   // the box's centre and half size, the sphere, the cylinder
+                f32(ik, sane(100.0f));
+            u32(ik, next() % 6);
+            for (int k = 0; k < 12; ++k)
+                f32(ik, sane(100.0f));
+            for (int k = 0; k < 2; ++k)
+                f32(ik, sane(10.0f));
+            u32(ik, next() % 4);
+            for (int k = 0; k < 3; ++k)
+                f32(ik, sane(1.0f));
+            for (int k = 0; k < 6; ++k)
+                f32(ik, sane(500.0f));
+            const std::uint32_t odd = next() % 8;
+            if (odd == 0)
+                u32(ik, 0x7F800000u);
+            else if (odd == 1)
+                u32(ik, 0x7FC00000u);
+            else
+                f32(ik, sane(4.0f));
+            for (int k = 0; k < 3; ++k)
+                f32(ik, sane(100.0f));
+        }
+        const std::uint32_t count = 3 + next() % 4;
+        std::string vertices;
+        u32(vertices, 2);
+        u32(vertices, count);
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            u16(vertices, next() % bones);
+            u16(vertices, next() % bones);
+            for (int k = 0; k < 3; ++k)
+                f32(vertices, sane(8.0f));
+            static const float frame[9] = {0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+            for (const float v : frame)
+                f32(vertices, v);
+            f32(vertices, static_cast<float>(next() % 5) / 4.0f);
+            for (int k = 0; k < 2; ++k)
+                f32(vertices, sane(100.0f));
+        }
+        const std::uint32_t corners = 3 * (1 + next() % 3);
+        std::string indices;
+        u32(indices, corners);
+        for (std::uint32_t i = 0; i < corners; ++i)
+            u16(indices, next() % count);
+        const std::string texture = makeTexture();
+        const std::string leaf = chunk(1, header('\x05')) + chunk(2, texture) + chunk(3, vertices) + chunk(4, indices);
+        std::string file = chunk(1, header('\x03')) + chunk(13, names);
+        if (next() % 5 != 0)
+            file += chunk(16, ik);
+        if (next() % 2 == 0)
+            file += chunk(17, "[x]\r\nk = v\r\n");
+        const std::uint32_t refs = next() % 3;
+        if (refs == 1)
+        {
+            std::string list;
+            u32(list, 2);
+            list += "actors\\a";
+            list.push_back('\0');
+            list += "actors\\b";
+            list.push_back('\0');
+            file += chunk(24, list);
+        }
+        else if (refs == 2)
+        {
+            std::string list = "actors\\stalker_animation,actors\\b";
+            list.push_back('\0');
+            file += chunk(19, list);
+        }
+        file += chunk(9, chunk(0, leaf));
+        if (next() % 7 == 0)
+            file.resize(file.size() * 3 / 4);
+        return file;
+    };
+    // Motions: two bones in one partition and one motion of two frames (a name that is not
+    // ASCII among them); a version that is refused, half a file or noise now and then.
+    auto makeOmf = [&]() -> std::string {
+        static const char* const motionNames[] = {"Idle_0", "Walk_Fwd", "\xe1\xe5\xe3"};
+        const std::string name = motionNames[next() % 3];
+        std::string params;
+        u16(params, next() % 9 == 0 ? 5u : 4u);
+        u16(params, 1);
+        params += "Body";
+        params.push_back('\0');
+        u16(params, 2);
+        params += "Root";
+        params.push_back('\0');
+        u32(params, 0);
+        params += "Arm";
+        params.push_back('\0');
+        u32(params, 1);
+        u16(params, 1);
+        params += name;
+        params.push_back('\0');
+        u32(params, next() % 256);
+        u16(params, 0);
+        u16(params, 0);
+        for (int k = 0; k < 4; ++k)
+            f32(params, sane(100.0f));
+        u32(params, 1);
+        params += "step\r\n";
+        u32(params, 1);
+        f32(params, 0.1f);
+        f32(params, 0.2f);
+        std::string motion = name;
+        motion.push_back('\0');
+        u32(motion, 2);
+        motion.push_back('\x02');   // the root: one rotation, no translation keys
+        for (int k = 0; k < 4; ++k)
+            u16(motion, next());
+        for (int k = 0; k < 3; ++k)
+            f32(motion, sane(100.0f));
+        motion.push_back('\x01');   // the arm: a rotation and a translation for each frame
+        u32(motion, 0);
+        for (int k = 0; k < 8; ++k)
+            u16(motion, next());
+        u32(motion, 0);
+        motion += noise(6);
+        for (int k = 0; k < 6; ++k)
+            f32(motion, sane(100.0f));
+        std::string count;
+        u32(count, 1);
+        std::string file = chunk(15, params) + chunk(14, chunk(0, count) + chunk(1, motion));
+        const std::uint32_t fault = next() % 6;
+        if (fault == 0)
+            file.resize(file.size() / 2);
+        else if (fault == 1)
+            file = noise(30);
+        return file;
+    };
+    // A small block-compressed texture with noise for pixels.
+    auto makeDds = [&]() -> std::string {
+        auto put = [](std::string& f, std::size_t o, std::uint32_t v) {
+            for (int k = 0; k < 4; ++k)
+                f[o + static_cast<std::size_t>(k)] = static_cast<char>(static_cast<std::uint8_t>(v >> (8 * k)));
+        };
+        const std::uint32_t w = 4u << (next() % 2);
+        const std::uint32_t h = 4u << (next() % 2);
+        const bool dxt5 = next() % 2 == 0;
+        std::string f(128, '\0');
+        std::memcpy(f.data(), "DDS ", 4);
+        put(f, 4, 124);
+        put(f, 8, 0x1007);
+        put(f, 12, h);
+        put(f, 16, w);
+        put(f, 28, 1);
+        put(f, 76, 32);
+        put(f, 80, 0x4);
+        std::memcpy(&f[84], dxt5 ? "DXT5" : "DXT1", 4);
+        f += noise((w / 4) * (h / 4) * (dxt5 ? 16u : 8u));
+        return f;
+    };
+
+    // The install: what marks the game, and loose files under gamedata for every step.
+    const fs::path root = ScratchFolder("convert-" + seedText);
+    const fs::path install = root / "install";
+    WriteMadeUp(install / "fsgame.ltx", "; made up\n");
+    static const char* const marks[] = {"bin/XR_3DA.exe", "bin/xrEngine.exe", "Stalker-COP.exe"};
+    WriteMadeUp(install / marks[next() % 3], "x");
+    static const char* const levelNames[] = {"l01_made_up", "zaton"};
+    const std::string levelName = levelNames[next() % 2];
+    const fs::path gamedata = install / "gamedata";
+    WriteMadeUp(gamedata / "textures/wood/wood_board1.dds", makeDds());
+    WriteMadeUp(gamedata / "textures/act/act_stalker.dds", makeDds());
+    WriteMadeUp(gamedata / "textures/ui/ui_common.dds", makeDds());
+    WriteMadeUp(gamedata / "textures/prop/broken.dds", noise(50));
+    WriteMadeUp(gamedata / "meshes/props/box.ogf", makeStatic());
+    WriteMadeUp(gamedata / "meshes/props/barrel.ogf", makeStatic());
+    WriteMadeUp(gamedata / "meshes/actors/stalker.ogf", makeSkeleton());
+    WriteMadeUp(gamedata / "meshes/actors/zombie.ogf", makeSkeleton());
+    WriteMadeUp(gamedata / "levels" / levelName / "meshes/brk.ogf", makeStatic());
+    WriteMadeUp(gamedata / "meshes/readme.txt", "not a model\n");
+    WriteMadeUp(gamedata / "meshes/actors/stalker.omf", makeOmf());
+    WriteMadeUp(gamedata / "meshes/actors/extra.omf", makeOmf());
+    WriteMadeUp(gamedata / "levels" / levelName / "level", level.level);
+    WriteMadeUp(gamedata / "levels" / levelName / "level.geom", level.geom);
+    WriteMadeUp(gamedata / "levels" / levelName / "level.cform", level.cform);
+    WriteMadeUp(gamedata / "levels/empty/level", "x");
+
+    // Text: Windows-1251 and UTF-8, and XML declarations of every kind (the encoding in other
+    // letters, said to be UTF-8 already, past the 200 bytes that are searched, and with the
+    // 200th byte in the middle of a letter).
+    const std::string hello = "\xcf\xf0\xe8\xe2\xe5\xf2";   // in Windows-1251
+    WriteMadeUp(gamedata / "configs/system.ltx", "[actor]\nname = " + hello + " ; a comment\n");
+    const std::uint32_t declaration = next() % 5;
+    std::string xml;
+    if (declaration == 0)
+        xml = "<?xml version=\"1.0\" encoding=\"windows-1251\" ?>\n<w>" + hello + "</w>\n";
+    else if (declaration == 1)
+        xml = "<?xml version='1.0' Encoding=\"WINDOWS-1251\"?>\n<w>" + hello + "</w>\n";
+    else if (declaration == 2)
+        xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<w>\xd0\x9f\xd1\x80</w>\n";
+    else if (declaration == 3)
+        xml = "<!--" + std::string(185, 'x') + "-->\n<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n<w/>\n";
+    else
+    {
+        xml = "a";
+        for (int i = 0; i < 20; ++i)
+            xml += hello;
+        xml += "<?xml encoding=\"windows-1251\"?>\n";
+    }
+    WriteMadeUp(gamedata / "configs/ui/ui_main.xml", xml);
+    {
+        std::string early = "b";
+        for (int i = 0; i < 10; ++i)
+            early += hello;
+        WriteMadeUp(gamedata / "configs/text/rus/strings.xml", early + "<?xml encoding=\"windows-1251\"?><string_table/>\n");
+    }
+    WriteMadeUp(gamedata / "configs/empty.xml", "");
+    WriteMadeUp(gamedata / "configs/gameplay/.ltx", hello + "\n");
+    WriteMadeUp(gamedata / "configs/blob.bin", noise(50));
+    WriteMadeUp(gamedata / "configs/noext", noise(20));
+    WriteMadeUp(gamedata / "config/old_style.ltx", "[old]\n");
+    WriteMadeUp(gamedata / "scripts/_g.script", "-- " + hello + "\nfunction f() end\n");
+    WriteMadeUp(gamedata / "scripts/notes.TXT", hello + "\r\n");
+    WriteMadeUp(gamedata / "scripts/lib.lua", "x = 1\n");
+    WriteMadeUp(gamedata / "scripts/stalker_tools.dat", noise(10));
+
+    // What is copied as it is, and what is not.
+    WriteMadeUp(gamedata / "game.graph", noise(30));
+    WriteMadeUp(gamedata / "sounds/weapons/shot.ogg", noise(40));
+    WriteMadeUp(gamedata / "spawns/all.spawn", noise(40));
+    WriteMadeUp(gamedata / "ai/alife.x", noise(8));
+    WriteMadeUp(gamedata / "anims/cam.anm", noise(8));
+    WriteMadeUp(gamedata / "video/intro.ogm", noise(16));
+    WriteMadeUp(gamedata / "clip.mp4", noise(16));
+    WriteMadeUp(gamedata / "shaders.xr", noise(16));
+    WriteMadeUp(gamedata / "textures/ui/ui_font.ini", "[symbol_coords]\n");
+    WriteMadeUp(gamedata / "textures/ui/skipped.txt", "x");
+    WriteMadeUp(gamedata / "other.bin", "x");
+    for (const char* name : {"level.ai", "level.game", "level.spawn", "level.other", "level_rs.spawn", "stalker.details"})
+        WriteMadeUp(gamedata / "levels" / levelName / name, noise(12));
+
+    const bool enhance = next() % 4 == 0;
+    const bool glb = next() % 2 == 0;
+    const unsigned threads = next() % 3;
+    const std::uint32_t someSteps = (next() % 128) | StepModels;
+    static const char* const patterns[] = {"*stalker*", "meshes\\props\\*", "configs\\*", "*.ogf"};
+    const std::string somePattern = patterns[next() % 4];
+    const bool twoLevels = next() % 2 == 0;
+    const std::uint32_t there = next() % 8;
+    const std::uint32_t ontoSteps = (1u << (next() % 7)) | StepText;
+    const bool ontoLimited = next() % 3 == 0;
+
+    std::string out;
+    const auto found = IdentifyInstall(install);
+    if (!found)
+    {
+        out += "not an install\n";
+    }
+    else
+    {
+        try
+        {
+            const std::string fingerprint = VirtualFileSystem::SourceFingerprint(*found);
+            const std::string source = JsonEscape(PathToUtf8(found->root));
+            std::vector<std::pair<std::string, std::string>> masks = {{source, "ROOT"}, {fingerprint, "FP1"}};
+            const fs::path out1 = root / "out1";
+            {
+                const VirtualFileSystem vfs(*found);
+                // Everything; then some steps for some files on top; then a level by its name.
+                DumpStatus(out1, "", "before", out);
+                DumpConvertRun(vfs, out1, "all", StepAll, "*", {}, glb, enhance, threads, masks, out);
+                DumpStatus(out1, "", "all, not compared", out);
+                DumpStatus(out1, fingerprint, "all, the same source", out);
+                DumpStatus(out1, "0123456789abcdef", "all, another source", out);
+                DumpConvertedFrom(out1, root, out);
+                DumpConvertRun(vfs, out1, "some", someSteps, somePattern, {}, false, enhance, threads, masks, out);
+                DumpStatus(out1, fingerprint, "some", out);
+                std::vector<std::string> levels;
+                if (twoLevels)
+                    levels.push_back("nowhere");
+                levels.push_back(levelName);
+                DumpConvertRun(vfs, out1, "levels", StepLevels | StepCopy, "*", levels, glb, false, threads, masks, out);
+                DumpStatus(out1, fingerprint, "levels", out);
+                // Some files into a folder with nothing in it: no step is whole.
+                DumpConvertRun(vfs, root / "out2", "fresh", StepModels | StepAnimations | StepPhysics | StepText | StepCopy, somePattern, {}, false,
+                    false, threads, masks, out);
+                DumpStatus(root / "out2", fingerprint, "fresh", out);
+
+                // Onto a manifest that is already there: not one, another format, the old layout
+                // (current and too old), the new one (whole, mixed, with odd numbers), empty.
+                static const char* const stepNames[] = {"textures", "models", "animations", "physics", "levels", "text", "copy"};
+                const std::string head = "{\"format\": \"noolith-converted-data\", ";
+                std::string before;
+                if (there == 0)
+                    before = "not a manifest";
+                else if (there == 1)
+                    before = "{\"format\": \"something-else\", \"manifestVersion\": 2, \"steps\": {\"models\": {\"converter\": \"0.4.3\", \"complete\": true}}}";
+                else if (there == 2 || there == 3)
+                {
+                    before = head + "\"converter\": \"" + (there == 2 ? "0.4.3" : "0.4.0") + "\", \"source\": \"" + source + "\", \"steps\": {";
+                    for (std::size_t i = 0; i < 7; ++i)
+                        before += std::string(i ? ", " : "") + "\"" + stepNames[i] + "\": {\"converted\": 3, \"failed\": 1, \"bytes\": 100}";
+                    before += "}}";
+                }
+                else if (there == 4)
+                {
+                    before = head + "\"manifestVersion\": 2, \"steps\": {";
+                    for (std::size_t i = 0; i < 7; ++i)
+                        before += std::string(i ? ", " : "") + "\"" + stepNames[i] + "\": {\"converter\": \"0.4.3\", \"complete\": true, \"sourceFingerprint\": \""
+                            + fingerprint + "\", \"converted\": 7.5, \"failed\": 2.9, \"bytes\": 1e15}";
+                    before += "}}";
+                }
+                else if (there == 5)
+                    before = head + "\"manifestVersion\": 2, \"steps\": {\"textures\": {\"converter\": \"0.4.0\", \"complete\": true}, "
+                        "\"models\": {\"converter\": \"0.4.0\", \"complete\": true}, \"animations\": {\"converter\": \"9.9\", \"complete\": true}, "
+                        "\"physics\": {\"converter\": \"0.4.3\", \"complete\": false}, "
+                        "\"levels\": {\"converter\": \"0.4.3\", \"complete\": true, \"sourceFingerprint\": \"aaaa\"}, "
+                        "\"text\": {\"converter\": 5, \"complete\": \"yes\"}, \"copy\": \"not an object\", "
+                        "\"bogus\": {\"converter\": \"0.4.3\", \"complete\": true}}}";
+                else if (there == 6)
+                {
+                    before = head + "\"manifestVersion\": 3, \"source\": \"" + source + "/nowhere\", \"steps\": {";
+                    for (std::size_t i = 0; i < 7; ++i)
+                        before += std::string(i ? ", " : "") + "\"" + stepNames[i] + "\": {\"converter\": \"0.4.3\", \"complete\": true, \"converted\": \"many\"}";
+                    before += "}}";
+                }
+                const fs::path out3 = root / "out3";
+                WriteMadeUp(out3 / "manifest.json", before);
+                DumpStatus(out3, "", "there, not compared", out);
+                DumpStatus(out3, fingerprint, "there, the same source", out);
+                DumpConvertedFrom(out3, root, out);
+                DumpConvertRun(vfs, out3, "onto", ontoSteps, ontoLimited ? somePattern : "*", {}, false, false, threads, masks, out);
+                DumpStatus(out3, fingerprint, "onto", out);
+            }
+
+            // The install changes: what was converted from it as it was is out of date, and a
+            // run limited to some files does not make a step whole again.
+            WriteMadeUp(gamedata / "configs/added.ltx", "[added]\n");
+            const std::string changed = VirtualFileSystem::SourceFingerprint(*found);
+            out += std::string("fingerprint ") + (changed != fingerprint ? "changed" : "the same") + "\n";
+            masks.emplace_back(changed, "FP2");
+            DumpStatus(out1, changed, "source changed", out);
+            const VirtualFileSystem vfs(*found);
+            DumpConvertRun(vfs, out1, "text again", StepText, "*", {}, false, false, threads, masks, out);
+            DumpStatus(out1, changed, "text again", out);
+            DumpConvertRun(vfs, out1, "models limited", StepModels, "*stalker*", {}, false, false, threads, masks, out);
+            DumpStatus(out1, changed, "models limited", out);
+        }
+        catch (const std::exception& e)
+        {
+            out += "no game data: ";
+            Escape(e.what(), out);
+            out += "\n";
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    return out;
+}
+
+// An install converted but for its textures and levels, then a few textures and one level.
+std::string DumpConvertInstall(const std::string& folder)
+{
+    using namespace noolith;
+    const auto install = IdentifyInstall(PathFromUtf8(folder));
+    if (!install)
+        return "not an install\n";
+    std::string out;
+    const std::filesystem::path root = ScratchFolder("conversion");
+    try
+    {
+        const VirtualFileSystem vfs(*install);
+        const std::string fingerprint = VirtualFileSystem::SourceFingerprint(*install);
+        const std::vector<std::pair<std::string, std::string>> masks = {{JsonEscape(PathToUtf8(install->root)), "ROOT"}, {fingerprint, "FP1"}};
+        DumpStatus(root, fingerprint, "before", out);
+        DumpConvertRun(vfs, root, "all but textures and levels", StepModels | StepAnimations | StepPhysics | StepText | StepCopy, "*", {}, false, false,
+            0, masks, out);
+        DumpConvertRun(vfs, root, "some textures", StepTextures, "textures\\ui\\ui_c*", {}, false, false, 0, masks, out);
+        const std::vector<std::string> levels = ListLevels(vfs);
+        if (!levels.empty())
+            DumpConvertRun(vfs, root, "one level", StepLevels, "*", {levels.front()}, false, false, 0, masks, out);
+        DumpStatus(root, fingerprint, "after", out);
+        DumpConvertedFrom(root, install->root.parent_path(), out);
     }
     catch (const std::exception&)
     {
@@ -4499,6 +5180,10 @@ int main(int argc, char** argv)
         out = DumpVideo(argv[2]);
     else if (what == "particlegpu" && argc > 2)
         out = DumpParticleGpuSeed(argv[2]);
+    else if (what == "convert" && argc > 2)
+        out = DumpConvertSeed(argv[2]);
+    else if (what == "conversion" && argc > 2)
+        out = DumpConvertInstall(argv[2]);
     else
     {
         std::fprintf(stderr, "usage: NoolithParityDump <what> <file>   (see the top of NoolithParityDump.cpp)\n");

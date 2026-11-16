@@ -64,11 +64,19 @@
 #             files)
 #   particlegpu ranges taken and given back, pool sizes, then the graphics card's records for a
 #             made-up particles.xr, 50 times (needs no files)
+#   convert   a made-up install (textures, models, skeletons with their physics, motions, a
+#             level, text in both encodings, files to copy, and faults in each) converted:
+#             everything, some steps for some files on top, a level by name, into an empty
+#             folder, onto manifests of every kind, and after the install changes. Each time
+#             the report, every file written, the indexes, the manifest and what the data is
+#             taken for, 50 times (needs no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   textures  an install's textures converted: the report, every file written and the index
 #   levels    every level of an install read and written: its cells, trees, collision and
 #             lights, and every file written
+#   conversion  an install converted but for its textures and levels, then a few textures and
+#             one level: the reports, every file written, the indexes and the manifest
 #   oggs      the X-Ray parameters of every .ogg of an install
 #   sounds    every .ogg of an install decoded to samples
 set -u
@@ -176,6 +184,7 @@ seeded weather 50
 seeded planner 50
 seeded particle 50
 seeded particlegpu 50
+seeded convert 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {
@@ -215,6 +224,7 @@ whole() {
 whole vfs
 whole textures
 whole levels
+whole conversion
 whole oggs
 whole sounds
 [ "$bad" -eq 0 ]

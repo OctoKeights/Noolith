@@ -100,6 +100,16 @@
 //!                                      a made-up piece of level with rays into it
 //!   noolith-parity particlegpu <seed>  ranges taken and given back, pool sizes, then the same
 //!                                      for a made-up particles.xr
+//!   noolith-parity convert <seed>      a made-up install (textures, models, skeletons with
+//!                                      their physics, motions, a level, text in both
+//!                                      encodings, files to copy, and faults in each)
+//!                                      converted: everything, some steps for some files on
+//!                                      top, a level by name, into an empty folder, onto
+//!                                      manifests of every kind, and after the install changes.
+//!                                      Each time the report, every file written, the indexes,
+//!                                      the manifest and what it is taken for
+//!   noolith-parity conversion <install>  an install converted but for its textures and levels,
+//!                                      then a few textures and one level: the same
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
@@ -112,6 +122,7 @@ use noolith_data::level::{list_levels, read_level, write_level};
 use noolith_data::level_spawn::{read_level_spawn, read_static_particles};
 use noolith_data::compression::crc32;
 use noolith_data::console::Console;
+use noolith_data::conversion::{convert_install, converted_from, read_data_status, ConversionOptions, DataState, STEP_ALL, STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS, STEP_PHYSICS, STEP_TEXT, STEP_TEXTURES};
 use noolith_data::game_materials::GameMaterialLibrary;
 use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
@@ -132,6 +143,7 @@ use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::rc::Rc;
 use std::path::{Path, PathBuf};
@@ -1727,8 +1739,16 @@ fn dump_one_level(vfs: &Vfs, name: &str, cell_size: f32, threads: usize, glb: bo
     }
 }
 
-fn dump_level_seed(seed: &str) -> Vec<u8> {
-    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+/// A made-up level's files: vertex buffers of every layout, visuals of every kind, trees,
+/// sliding windows, lights and collision, with faults in each. `state` is the caller's run of
+/// made-up numbers, which goes on from where this leaves it.
+struct MadeUpLevel {
+    level: Vec<u8>,
+    geom: Vec<u8>,
+    cform: Vec<u8>,
+}
+
+fn made_up_level(state: &Cell<u32>) -> MadeUpLevel {
     let next = || {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
         state.get() >> 8
@@ -2009,6 +2029,17 @@ fn dump_level_seed(seed: &str) -> Vec<u8> {
         }
     }
 
+    MadeUpLevel { level: level_file, geom, cform }
+}
+
+fn dump_level_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let MadeUpLevel { level: level_file, geom, cform } = made_up_level(&state);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+
     // The install: what marks the game, and the level's files loose under gamedata.
     let root = scratch_folder(&format!("level-{seed}"));
     let install = root.join("install");
@@ -2073,6 +2104,627 @@ fn dump_levels(folder: &str) -> Vec<u8> {
 }
 
 // --- the AI graphs
+
+// --- the conversion of an install
+
+fn replace_all(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        if text[at..].starts_with(from) {
+            out.extend_from_slice(to);
+            at += from.len();
+        } else {
+            out.push(text[at]);
+            at += 1;
+        }
+    }
+    out
+}
+
+/// A manifest's text with what differs from run to run taken out: the seconds, and whatever
+/// `masks` names (the install's folder, the fingerprints: they have the files' times in them).
+fn masked_manifest(out_root: &Path, masks: &[(String, String)]) -> Vec<u8> {
+    let mut text = std::fs::read(out_root.join("manifest.json")).unwrap_or_default();
+    for (from, to) in masks {
+        if !from.is_empty() {
+            text = replace_all(&text, from.as_bytes(), to.as_bytes());
+        }
+    }
+    const KEY: &[u8] = b"\"seconds\": ";
+    if let Some(seconds) = text.windows(KEY.len()).position(|window| window == KEY) {
+        if let Some(end) = text[seconds..].iter().position(|&b| b == b',') {
+            text.splice(seconds + KEY.len()..seconds + end, *b"S");
+        }
+    }
+    text
+}
+
+fn dump_status(out_root: &Path, fingerprint: &str, label: &str, out: &mut Vec<u8>) {
+    let status = read_data_status(out_root, fingerprint);
+    let state = match status.state {
+        DataState::Missing => "missing",
+        DataState::Outdated => "outdated",
+        DataState::Current => "current",
+    };
+    out.extend_from_slice(
+        format!("status {label}: {state} outdated {:08x} converter [{}] changed {}\n", status.outdated_steps, status.converter, status.source_changed as u8).as_bytes(),
+    );
+}
+
+fn dump_converted_from(out_root: &Path, root: &Path, out: &mut Vec<u8>) {
+    match converted_from(out_root) {
+        None => out.extend_from_slice(b"from nothing\n"),
+        Some(from) => out.extend_from_slice(format!("from {} {}\n", from.game.short(), path_to_utf8(&lexically_relative(&from.root, root)).replace('\\', "/")).as_bytes()),
+    }
+}
+
+/// One run of the conversion into a folder: its report, how its progress was told, every file
+/// in the folder afterwards, the indexes and the manifest.
+#[allow(clippy::too_many_arguments)]
+fn dump_convert_run(
+    vfs: &Vfs,
+    out_root: &Path,
+    label: &str,
+    steps: u32,
+    pattern: &str,
+    levels: &[String],
+    glb: bool,
+    enhance: bool,
+    threads: usize,
+    masks: &[(String, String)],
+    out: &mut Vec<u8>,
+) {
+    out.extend_from_slice(format!("run {label}: steps {steps:08x} pattern ").as_bytes());
+    escape(pattern, out);
+    out.extend_from_slice(b" levels");
+    for level in levels {
+        out.push(b' ');
+        escape(level, out);
+    }
+    out.extend_from_slice(format!(" glb {} enhance {} threads {threads}\n", glb as u8, enhance as u8).as_bytes());
+    let told: Mutex<BTreeMap<String, (Vec<usize>, usize)>> = Mutex::new(BTreeMap::new());
+    let progress = |step: &str, done: usize, total: usize| {
+        let mut told = told.lock().unwrap();
+        let of = told.entry(step.to_string()).or_default();
+        of.0.push(done);
+        of.1 = total;
+    };
+    let options = ConversionOptions {
+        steps,
+        pattern: pattern.to_string(),
+        levels: levels.to_vec(),
+        write_glb: glb,
+        enhance_textures: enhance,
+        gpu_textures: None,
+        threads,
+        progress: Some(&progress),
+    };
+    match convert_install(vfs, out_root, &options) {
+        Ok(report) => {
+            for (name, step) in &report.steps {
+                out.extend_from_slice(format!("step {name} converted {} failed {} bytes {}\n", step.converted, step.failed, step.bytes_out).as_bytes());
+                for error in &step.errors {
+                    out.extend_from_slice(b"error ");
+                    escape(error, out);
+                    out.push(b'\n');
+                }
+            }
+            out.extend_from_slice(format!("warnings {}\n", report.warnings.len()).as_bytes());
+            for warning in &report.warnings {
+                escape(warning, out);
+                out.push(b'\n');
+            }
+        }
+        Err(error) => {
+            out.extend_from_slice(b"threw ");
+            escape(&error, out);
+            out.push(b'\n');
+        }
+    }
+    // (The threads tell their progress in any order: each count once is what has to hold.)
+    for (name, (mut counts, total)) in told.into_inner().unwrap() {
+        counts.sort_unstable();
+        let each = counts.iter().enumerate().all(|(i, &done)| done == i + 1);
+        out.extend_from_slice(format!("progress {name} {} of {total}{}", counts.len(), if each { " each once\n" } else { " NOT each once\n" }).as_bytes());
+    }
+    // Every file but the manifest (the times in it differ from run to run), which follows as text.
+    let mut folder = Vec::new();
+    dump_folder(out_root, &mut folder);
+    const MANIFEST: &[u8] = b"\nmanifest.json\t";
+    if let Some(manifest) = folder.windows(MANIFEST.len()).position(|window| window == MANIFEST) {
+        let end = folder[manifest + 1..].iter().position(|&b| b == b'\n').map_or(folder.len(), |end| manifest + 1 + end);
+        folder.drain(manifest..end);
+    }
+    out.extend_from_slice(&folder);
+    for index in ["models.json", "animations.json", "physics.json"] {
+        out.extend_from_slice(format!("index {index}\n").as_bytes());
+        out.extend_from_slice(&std::fs::read(out_root.join(index)).unwrap_or_default());
+    }
+    out.extend_from_slice(b"manifest\n");
+    out.extend_from_slice(&masked_manifest(out_root, masks));
+}
+
+fn dump_convert_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    // The level first (its maker takes the numbers it needs).
+    let level = made_up_level(&state);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    fn u16(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&(v as u16).to_le_bytes());
+    }
+    fn u32(f: &mut Vec<u8>, v: u32) {
+        f.extend_from_slice(&v.to_le_bytes());
+    }
+    fn f32(f: &mut Vec<u8>, v: f32) {
+        f.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    let noise = |count: u32| -> Vec<u8> { (0..count).map(|_| next() as u8).collect() };
+    // A number a float holds exactly: -2000..2000 over `scale`.
+    let sane = |scale: f32| ((next() % 4001) as i32 - 2000) as f32 / scale;
+    fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
+        let mut to = Vec::new();
+        u32(&mut to, id);
+        u32(&mut to, data.len() as u32);
+        to.extend_from_slice(data);
+        to
+    }
+    fn header(kind: u8) -> Vec<u8> {
+        vec![4, kind, 0, 0]
+    }
+
+    // A model's texture and shader (OGF_TEXTURE): a name that is not ASCII among them, and
+    // shaders of every way of blending.
+    let make_texture = || -> Vec<u8> {
+        const TEXTURES: [&[u8]; 5] = [b"wood\\wood_board1", b"act\\act_stalker", b"Prop\\Prop_Barrel.dds", b"detail\\detail_\xf2\xf0\xe0\xe2\xe0", b"a,b\\c"];
+        const SHADERS: [&[u8]; 6] = [b"default", b"def_shaders\\def_aref", b"models\\lightplanes", b"effects\\wallmark", b"glass", b"Models/Model"];
+        let mut texture = TEXTURES[(next() % 5) as usize].to_vec();
+        texture.push(0);
+        texture.extend_from_slice(SHADERS[(next() % 6) as usize]);
+        texture.push(0);
+        texture
+    };
+    // A static leaf: vertices with a normal and one UV set, and triangles between them.
+    let make_leaf = || -> Vec<u8> {
+        let texture = make_texture();
+        let count = 4 + next() % 6;
+        let mut vertices = Vec::new();
+        u32(&mut vertices, 0x112);
+        u32(&mut vertices, count);
+        for _ in 0..count {
+            for _ in 0..3 {
+                f32(&mut vertices, sane(8.0));
+            }
+            f32(&mut vertices, 0.0);
+            f32(&mut vertices, 1.0);
+            f32(&mut vertices, 0.0);
+            for _ in 0..2 {
+                f32(&mut vertices, sane(100.0));
+            }
+        }
+        let corners = 3 * (1 + next() % 4);
+        let mut indices = Vec::new();
+        u32(&mut indices, corners);
+        for _ in 0..corners {
+            u16(&mut indices, next() % count);
+        }
+        [chunk(1, &header(0)), chunk(2, &texture), chunk(3, &vertices), chunk(4, &indices)].concat()
+    };
+    // A static model: a leaf, two under a hierarchy, or one of three that cannot be read.
+    let make_static = || -> Vec<u8> {
+        let variant = next() % 6;
+        if variant < 4 {
+            return make_leaf();
+        }
+        if variant == 4 {
+            let first = make_leaf();
+            let second = make_leaf();
+            return [chunk(1, &header(1)), chunk(9, &[chunk(0, &first), chunk(1, &second)].concat())].concat();
+        }
+        let broken = next() % 3;
+        if broken == 0 {
+            return noise(40);
+        }
+        if broken == 1 {
+            return chunk(1, &[2, 0, 0, 0]);
+        }
+        let mut leaf = make_leaf();
+        leaf.truncate(leaf.len() / 2);
+        leaf
+    };
+    // A skeleton: up to three bones with their physics (a mass that is not a number now and
+    // then), one skinned leaf, and sometimes user data, motion references of either kind, no
+    // physics at all, or a file cut short.
+    let make_skeleton = || -> Vec<u8> {
+        const BONE_NAMES: [&str; 3] = ["Root", "Arm", "Hand"];
+        const PARENTS: [&str; 3] = ["", "root", "arm"];
+        const MATERIALS: [&str; 3] = ["objects\\metal", "default_object", "Creatures/Actor"];
+        let bones = 1 + next() % 3;
+        let mut names = Vec::new();
+        u32(&mut names, bones);
+        for b in 0..bones as usize {
+            names.extend_from_slice(BONE_NAMES[b].as_bytes());
+            names.push(0);
+            names.extend_from_slice(PARENTS[b].as_bytes());
+            names.push(0);
+            names.extend_from_slice(&[0u8; 60]);
+        }
+        let mut ik = Vec::new();
+        for _ in 0..bones {
+            u32(&mut ik, 1);
+            ik.extend_from_slice(MATERIALS[(next() % 3) as usize].as_bytes());
+            ik.push(0);
+            u16(&mut ik, next() % 4);
+            u16(&mut ik, next() % 8);
+            for _ in 0..9 {
+                f32(&mut ik, sane(2000.0));
+            }
+            for _ in 0..18 {
+                // the box's centre and half size, the sphere, the cylinder
+                f32(&mut ik, sane(100.0));
+            }
+            u32(&mut ik, next() % 6);
+            for _ in 0..12 {
+                f32(&mut ik, sane(100.0));
+            }
+            for _ in 0..2 {
+                f32(&mut ik, sane(10.0));
+            }
+            u32(&mut ik, next() % 4);
+            for _ in 0..3 {
+                f32(&mut ik, sane(1.0));
+            }
+            for _ in 0..6 {
+                f32(&mut ik, sane(500.0));
+            }
+            let odd = next() % 8;
+            if odd == 0 {
+                u32(&mut ik, 0x7F80_0000);
+            } else if odd == 1 {
+                u32(&mut ik, 0x7FC0_0000);
+            } else {
+                f32(&mut ik, sane(4.0));
+            }
+            for _ in 0..3 {
+                f32(&mut ik, sane(100.0));
+            }
+        }
+        let count = 3 + next() % 4;
+        let mut vertices = Vec::new();
+        u32(&mut vertices, 2);
+        u32(&mut vertices, count);
+        for _ in 0..count {
+            u16(&mut vertices, next() % bones);
+            u16(&mut vertices, next() % bones);
+            for _ in 0..3 {
+                f32(&mut vertices, sane(8.0));
+            }
+            for v in [0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+                f32(&mut vertices, v);
+            }
+            f32(&mut vertices, (next() % 5) as f32 / 4.0);
+            for _ in 0..2 {
+                f32(&mut vertices, sane(100.0));
+            }
+        }
+        let corners = 3 * (1 + next() % 3);
+        let mut indices = Vec::new();
+        u32(&mut indices, corners);
+        for _ in 0..corners {
+            u16(&mut indices, next() % count);
+        }
+        let texture = make_texture();
+        let leaf = [chunk(1, &header(5)), chunk(2, &texture), chunk(3, &vertices), chunk(4, &indices)].concat();
+        let mut file = [chunk(1, &header(3)), chunk(13, &names)].concat();
+        if next() % 5 != 0 {
+            file.extend_from_slice(&chunk(16, &ik));
+        }
+        if next() % 2 == 0 {
+            file.extend_from_slice(&chunk(17, b"[x]\r\nk = v\r\n"));
+        }
+        let refs = next() % 3;
+        if refs == 1 {
+            let mut list = Vec::new();
+            u32(&mut list, 2);
+            list.extend_from_slice(b"actors\\a\0actors\\b\0");
+            file.extend_from_slice(&chunk(24, &list));
+        } else if refs == 2 {
+            file.extend_from_slice(&chunk(19, b"actors\\stalker_animation,actors\\b\0"));
+        }
+        file.extend_from_slice(&chunk(9, &chunk(0, &leaf)));
+        if next() % 7 == 0 {
+            file.truncate(file.len() * 3 / 4);
+        }
+        file
+    };
+    // Motions: two bones in one partition and one motion of two frames (a name that is not
+    // ASCII among them); a version that is refused, half a file or noise now and then.
+    let make_omf = || -> Vec<u8> {
+        const MOTION_NAMES: [&[u8]; 3] = [b"Idle_0", b"Walk_Fwd", b"\xe1\xe5\xe3"];
+        let name = MOTION_NAMES[(next() % 3) as usize];
+        let mut params = Vec::new();
+        u16(&mut params, if next() % 9 == 0 { 5 } else { 4 });
+        u16(&mut params, 1);
+        params.extend_from_slice(b"Body\0");
+        u16(&mut params, 2);
+        params.extend_from_slice(b"Root\0");
+        u32(&mut params, 0);
+        params.extend_from_slice(b"Arm\0");
+        u32(&mut params, 1);
+        u16(&mut params, 1);
+        params.extend_from_slice(name);
+        params.push(0);
+        u32(&mut params, next() % 256);
+        u16(&mut params, 0);
+        u16(&mut params, 0);
+        for _ in 0..4 {
+            f32(&mut params, sane(100.0));
+        }
+        u32(&mut params, 1);
+        params.extend_from_slice(b"step\r\n");
+        u32(&mut params, 1);
+        f32(&mut params, 0.1);
+        f32(&mut params, 0.2);
+        let mut motion = name.to_vec();
+        motion.push(0);
+        u32(&mut motion, 2);
+        motion.push(2); // the root: one rotation, no translation keys
+        for _ in 0..4 {
+            u16(&mut motion, next());
+        }
+        for _ in 0..3 {
+            f32(&mut motion, sane(100.0));
+        }
+        motion.push(1); // the arm: a rotation and a translation for each frame
+        u32(&mut motion, 0);
+        for _ in 0..8 {
+            u16(&mut motion, next());
+        }
+        u32(&mut motion, 0);
+        motion.extend_from_slice(&noise(6));
+        for _ in 0..6 {
+            f32(&mut motion, sane(100.0));
+        }
+        let mut count = Vec::new();
+        u32(&mut count, 1);
+        let mut file = [chunk(15, &params), chunk(14, &[chunk(0, &count), chunk(1, &motion)].concat())].concat();
+        let fault = next() % 6;
+        if fault == 0 {
+            file.truncate(file.len() / 2);
+        } else if fault == 1 {
+            file = noise(30);
+        }
+        file
+    };
+    // A small block-compressed texture with noise for pixels.
+    let make_dds = || -> Vec<u8> {
+        fn put(f: &mut [u8], o: usize, v: u32) {
+            f[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let w = 4u32 << (next() % 2);
+        let h = 4u32 << (next() % 2);
+        let dxt5 = next() % 2 == 0;
+        let mut f = vec![0u8; 128];
+        f[..4].copy_from_slice(b"DDS ");
+        put(&mut f, 4, 124);
+        put(&mut f, 8, 0x1007);
+        put(&mut f, 12, h);
+        put(&mut f, 16, w);
+        put(&mut f, 28, 1);
+        put(&mut f, 76, 32);
+        put(&mut f, 80, 0x4);
+        f[84..88].copy_from_slice(if dxt5 { b"DXT5" } else { b"DXT1" });
+        f.extend_from_slice(&noise((w / 4) * (h / 4) * if dxt5 { 16 } else { 8 }));
+        f
+    };
+
+    // The install: what marks the game, and loose files under gamedata for every step.
+    let root = scratch_folder(&format!("convert-{seed}"));
+    let install = root.join("install");
+    write_made_up(&install.join("fsgame.ltx"), b"; made up\n");
+    const MARKS: [&str; 3] = ["bin/XR_3DA.exe", "bin/xrEngine.exe", "Stalker-COP.exe"];
+    write_made_up(&install.join(MARKS[(next() % 3) as usize]), b"x");
+    const LEVEL_NAMES: [&str; 2] = ["l01_made_up", "zaton"];
+    let level_name = LEVEL_NAMES[(next() % 2) as usize];
+    let gamedata = install.join("gamedata");
+    write_made_up(&gamedata.join("textures/wood/wood_board1.dds"), &make_dds());
+    write_made_up(&gamedata.join("textures/act/act_stalker.dds"), &make_dds());
+    write_made_up(&gamedata.join("textures/ui/ui_common.dds"), &make_dds());
+    write_made_up(&gamedata.join("textures/prop/broken.dds"), &noise(50));
+    write_made_up(&gamedata.join("meshes/props/box.ogf"), &make_static());
+    write_made_up(&gamedata.join("meshes/props/barrel.ogf"), &make_static());
+    write_made_up(&gamedata.join("meshes/actors/stalker.ogf"), &make_skeleton());
+    write_made_up(&gamedata.join("meshes/actors/zombie.ogf"), &make_skeleton());
+    write_made_up(&gamedata.join("levels").join(level_name).join("meshes/brk.ogf"), &make_static());
+    write_made_up(&gamedata.join("meshes/readme.txt"), b"not a model\n");
+    write_made_up(&gamedata.join("meshes/actors/stalker.omf"), &make_omf());
+    write_made_up(&gamedata.join("meshes/actors/extra.omf"), &make_omf());
+    write_made_up(&gamedata.join("levels").join(level_name).join("level"), &level.level);
+    write_made_up(&gamedata.join("levels").join(level_name).join("level.geom"), &level.geom);
+    write_made_up(&gamedata.join("levels").join(level_name).join("level.cform"), &level.cform);
+    write_made_up(&gamedata.join("levels/empty/level"), b"x");
+
+    // Text: Windows-1251 and UTF-8, and XML declarations of every kind (the encoding in other
+    // letters, said to be UTF-8 already, past the 200 bytes that are searched, and with the
+    // 200th byte in the middle of a letter).
+    const HELLO: &[u8] = b"\xcf\xf0\xe8\xe2\xe5\xf2"; // in Windows-1251
+    write_made_up(&gamedata.join("configs/system.ltx"), &[b"[actor]\nname = ", HELLO, b" ; a comment\n"].concat());
+    let declaration = next() % 5;
+    let xml: Vec<u8> = if declaration == 0 {
+        [b"<?xml version=\"1.0\" encoding=\"windows-1251\" ?>\n<w>", HELLO, b"</w>\n"].concat()
+    } else if declaration == 1 {
+        [b"<?xml version='1.0' Encoding=\"WINDOWS-1251\"?>\n<w>", HELLO, b"</w>\n"].concat()
+    } else if declaration == 2 {
+        b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<w>\xd0\x9f\xd1\x80</w>\n".to_vec()
+    } else if declaration == 3 {
+        [b"<!--", &[b'x'; 185][..], b"-->\n<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n<w/>\n"].concat()
+    } else {
+        [b"a", &HELLO.repeat(20)[..], b"<?xml encoding=\"windows-1251\"?>\n"].concat()
+    };
+    write_made_up(&gamedata.join("configs/ui/ui_main.xml"), &xml);
+    write_made_up(&gamedata.join("configs/text/rus/strings.xml"), &[b"b", &HELLO.repeat(10)[..], b"<?xml encoding=\"windows-1251\"?><string_table/>\n"].concat());
+    write_made_up(&gamedata.join("configs/empty.xml"), b"");
+    write_made_up(&gamedata.join("configs/gameplay/.ltx"), &[HELLO, b"\n"].concat());
+    write_made_up(&gamedata.join("configs/blob.bin"), &noise(50));
+    write_made_up(&gamedata.join("configs/noext"), &noise(20));
+    write_made_up(&gamedata.join("config/old_style.ltx"), b"[old]\n");
+    write_made_up(&gamedata.join("scripts/_g.script"), &[b"-- ", HELLO, b"\nfunction f() end\n"].concat());
+    write_made_up(&gamedata.join("scripts/notes.TXT"), &[HELLO, b"\r\n"].concat());
+    write_made_up(&gamedata.join("scripts/lib.lua"), b"x = 1\n");
+    write_made_up(&gamedata.join("scripts/stalker_tools.dat"), &noise(10));
+
+    // What is copied as it is, and what is not.
+    write_made_up(&gamedata.join("game.graph"), &noise(30));
+    write_made_up(&gamedata.join("sounds/weapons/shot.ogg"), &noise(40));
+    write_made_up(&gamedata.join("spawns/all.spawn"), &noise(40));
+    write_made_up(&gamedata.join("ai/alife.x"), &noise(8));
+    write_made_up(&gamedata.join("anims/cam.anm"), &noise(8));
+    write_made_up(&gamedata.join("video/intro.ogm"), &noise(16));
+    write_made_up(&gamedata.join("clip.mp4"), &noise(16));
+    write_made_up(&gamedata.join("shaders.xr"), &noise(16));
+    write_made_up(&gamedata.join("textures/ui/ui_font.ini"), b"[symbol_coords]\n");
+    write_made_up(&gamedata.join("textures/ui/skipped.txt"), b"x");
+    write_made_up(&gamedata.join("other.bin"), b"x");
+    for name in ["level.ai", "level.game", "level.spawn", "level.other", "level_rs.spawn", "stalker.details"] {
+        write_made_up(&gamedata.join("levels").join(level_name).join(name), &noise(12));
+    }
+
+    let enhance = next() % 4 == 0;
+    let glb = next() % 2 == 0;
+    let threads = (next() % 3) as usize;
+    let some_steps = (next() % 128) | STEP_MODELS;
+    const PATTERNS: [&str; 4] = ["*stalker*", "meshes\\props\\*", "configs\\*", "*.ogf"];
+    let some_pattern = PATTERNS[(next() % 4) as usize];
+    let two_levels = next() % 2 == 0;
+    let there = next() % 8;
+    let onto_steps = (1u32 << (next() % 7)) | STEP_TEXT;
+    let onto_limited = next() % 3 == 0;
+
+    let mut out = Vec::new();
+    match identify_install(&install) {
+        None => out.extend_from_slice(b"not an install\n"),
+        Some(found) => {
+            let run = |out: &mut Vec<u8>| -> Result<(), String> {
+                let fingerprint = Vfs::source_fingerprint(&found);
+                let source = json_escape(&path_to_utf8(&found.root));
+                let mut masks = vec![(source.clone(), "ROOT".to_string()), (fingerprint.clone(), "FP1".to_string())];
+                let out1 = root.join("out1");
+                {
+                    let vfs = Vfs::new(&found)?;
+                    // Everything; then some steps for some files on top; then a level by its name.
+                    dump_status(&out1, "", "before", out);
+                    dump_convert_run(&vfs, &out1, "all", STEP_ALL, "*", &[], glb, enhance, threads, &masks, out);
+                    dump_status(&out1, "", "all, not compared", out);
+                    dump_status(&out1, &fingerprint, "all, the same source", out);
+                    dump_status(&out1, "0123456789abcdef", "all, another source", out);
+                    dump_converted_from(&out1, &root, out);
+                    dump_convert_run(&vfs, &out1, "some", some_steps, some_pattern, &[], false, enhance, threads, &masks, out);
+                    dump_status(&out1, &fingerprint, "some", out);
+                    let mut levels = Vec::new();
+                    if two_levels {
+                        levels.push("nowhere".to_string());
+                    }
+                    levels.push(level_name.to_string());
+                    dump_convert_run(&vfs, &out1, "levels", STEP_LEVELS | STEP_COPY, "*", &levels, glb, false, threads, &masks, out);
+                    dump_status(&out1, &fingerprint, "levels", out);
+                    // Some files into a folder with nothing in it: no step is whole.
+                    let out2 = root.join("out2");
+                    dump_convert_run(&vfs, &out2, "fresh", STEP_MODELS | STEP_ANIMATIONS | STEP_PHYSICS | STEP_TEXT | STEP_COPY, some_pattern, &[], false, false, threads, &masks, out);
+                    dump_status(&out2, &fingerprint, "fresh", out);
+
+                    // Onto a manifest that is already there: not one, another format, the old
+                    // layout (current and too old), the new one (whole, mixed, with odd
+                    // numbers), empty.
+                    const STEP_NAMES: [&str; 7] = ["textures", "models", "animations", "physics", "levels", "text", "copy"];
+                    let head = "{\"format\": \"noolith-converted-data\", ";
+                    let each = |entry: &str| STEP_NAMES.iter().map(|name| format!("\"{name}\": {entry}")).collect::<Vec<_>>().join(", ");
+                    let before = match there {
+                        0 => "not a manifest".to_string(),
+                        1 => "{\"format\": \"something-else\", \"manifestVersion\": 2, \"steps\": {\"models\": {\"converter\": \"0.4.3\", \"complete\": true}}}".to_string(),
+                        2 | 3 => format!(
+                            "{head}\"converter\": \"{}\", \"source\": \"{source}\", \"steps\": {{{}}}}}",
+                            if there == 2 { "0.4.3" } else { "0.4.0" },
+                            each("{\"converted\": 3, \"failed\": 1, \"bytes\": 100}")
+                        ),
+                        4 => format!(
+                            "{head}\"manifestVersion\": 2, \"steps\": {{{}}}}}",
+                            each(&format!("{{\"converter\": \"0.4.3\", \"complete\": true, \"sourceFingerprint\": \"{fingerprint}\", \"converted\": 7.5, \"failed\": 2.9, \"bytes\": 1e15}}"))
+                        ),
+                        5 => format!(
+                            "{head}\"manifestVersion\": 2, \"steps\": {{\"textures\": {{\"converter\": \"0.4.0\", \"complete\": true}}, \
+                             \"models\": {{\"converter\": \"0.4.0\", \"complete\": true}}, \"animations\": {{\"converter\": \"9.9\", \"complete\": true}}, \
+                             \"physics\": {{\"converter\": \"0.4.3\", \"complete\": false}}, \
+                             \"levels\": {{\"converter\": \"0.4.3\", \"complete\": true, \"sourceFingerprint\": \"aaaa\"}}, \
+                             \"text\": {{\"converter\": 5, \"complete\": \"yes\"}}, \"copy\": \"not an object\", \
+                             \"bogus\": {{\"converter\": \"0.4.3\", \"complete\": true}}}}}}"
+                        ),
+                        6 => format!(
+                            "{head}\"manifestVersion\": 3, \"source\": \"{source}/nowhere\", \"steps\": {{{}}}}}",
+                            each("{\"converter\": \"0.4.3\", \"complete\": true, \"converted\": \"many\"}")
+                        ),
+                        _ => String::new(),
+                    };
+                    let out3 = root.join("out3");
+                    write_made_up(&out3.join("manifest.json"), before.as_bytes());
+                    dump_status(&out3, "", "there, not compared", out);
+                    dump_status(&out3, &fingerprint, "there, the same source", out);
+                    dump_converted_from(&out3, &root, out);
+                    dump_convert_run(&vfs, &out3, "onto", onto_steps, if onto_limited { some_pattern } else { "*" }, &[], false, false, threads, &masks, out);
+                    dump_status(&out3, &fingerprint, "onto", out);
+                }
+
+                // The install changes: what was converted from it as it was is out of date, and
+                // a run limited to some files does not make a step whole again.
+                write_made_up(&gamedata.join("configs/added.ltx"), b"[added]\n");
+                let changed = Vfs::source_fingerprint(&found);
+                out.extend_from_slice(format!("fingerprint {}\n", if changed != fingerprint { "changed" } else { "the same" }).as_bytes());
+                masks.push((changed.clone(), "FP2".to_string()));
+                dump_status(&out1, &changed, "source changed", out);
+                let vfs = Vfs::new(&found)?;
+                dump_convert_run(&vfs, &out1, "text again", STEP_TEXT, "*", &[], false, false, threads, &masks, out);
+                dump_status(&out1, &changed, "text again", out);
+                dump_convert_run(&vfs, &out1, "models limited", STEP_MODELS, "*stalker*", &[], false, false, threads, &masks, out);
+                dump_status(&out1, &changed, "models limited", out);
+                Ok(())
+            };
+            if let Err(error) = run(&mut out) {
+                out.extend_from_slice(b"no game data: ");
+                escape(&error, &mut out);
+                out.push(b'\n');
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
+
+/// An install converted but for its textures and levels, then a few textures and one level.
+fn dump_convert_install(folder: &str) -> Vec<u8> {
+    let Some(install) = identify_install(Path::new(folder)) else { return b"not an install\n".to_vec() };
+    let mut out = Vec::new();
+    let root = scratch_folder("conversion");
+    match Vfs::new(&install) {
+        Ok(vfs) => {
+            let fingerprint = Vfs::source_fingerprint(&install);
+            let masks = vec![(json_escape(&path_to_utf8(&install.root)), "ROOT".to_string()), (fingerprint.clone(), "FP1".to_string())];
+            dump_status(&root, &fingerprint, "before", &mut out);
+            dump_convert_run(&vfs, &root, "all but textures and levels", STEP_MODELS | STEP_ANIMATIONS | STEP_PHYSICS | STEP_TEXT | STEP_COPY, "*", &[], false, false, 0, &masks, &mut out);
+            dump_convert_run(&vfs, &root, "some textures", STEP_TEXTURES, "textures\\ui\\ui_c*", &[], false, false, 0, &masks, &mut out);
+            let levels = list_levels(&vfs);
+            if let Some(first) = levels.first() {
+                dump_convert_run(&vfs, &root, "one level", STEP_LEVELS, "*", std::slice::from_ref(first), false, false, 0, &masks, &mut out);
+            }
+            dump_status(&root, &fingerprint, "after", &mut out);
+            dump_converted_from(&root, install.root.parent().unwrap_or(Path::new("")), &mut out);
+        }
+        Err(_) => out.extend_from_slice(b"no game data\n"),
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    out
+}
 
 fn add_u32(to: &mut Vec<u8>, v: u32) {
     to.extend_from_slice(&v.to_le_bytes());
@@ -4212,6 +4864,8 @@ fn main() {
         (Some("particlesgpu"), Some(path)) => dump_particles_gpu(path),
         (Some("video"), Some(path)) => dump_video(path),
         (Some("particlegpu"), Some(seed)) => dump_particle_gpu_seed(seed),
+        (Some("convert"), Some(seed)) => dump_convert_seed(seed),
+        (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");
             std::process::exit(2);

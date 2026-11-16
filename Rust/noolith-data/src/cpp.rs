@@ -31,6 +31,26 @@ pub fn f64_to_u32(v: f64) -> u32 {
     }
 }
 
+/// `static_cast<std::uint64_t>` of a double, as the C++ build (x86-64, GCC) makes it: a
+/// negative number wraps round, as do those past the 63rd bit up to the 64th; what fits
+/// neither way gives the 63rd bit alone, or 0 from 2^64 up.
+pub fn f64_to_u64(v: f64) -> u64 {
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    if v.is_nan() {
+        1 << 63
+    } else if v < TWO_63 {
+        if v >= -TWO_63 {
+            v as i64 as u64
+        } else {
+            1 << 63
+        }
+    } else if v - TWO_63 < TWO_63 {
+        ((v - TWO_63) as i64 as u64) ^ (1 << 63)
+    } else {
+        0
+    }
+}
+
 /// `static_cast<int>` of a double, as the C++ build (x86-64) makes it: a double that fits no
 /// `int` (or is not a number) gives the lowest `int`.
 pub fn f64_to_int(v: f64) -> i32 {
@@ -100,6 +120,7 @@ mod tests {
         assert_eq!((to_int(-1.9), to_int(2.5), to_int(3e9), to_int(-3e9), to_int(f32::NAN)), (-1, 2, i32::MIN, i32::MIN, i32::MIN));
         assert_eq!((to_u32(7.9), to_u32(-1.0), to_u32(4_294_967_296.0), to_u32(1e30), to_u32(f32::NAN)), (7, u32::MAX, 0, 0, 0));
         assert_eq!((f64_to_u32(7.9), f64_to_u32(-1.0), f64_to_u32(4_294_967_297.0), f64_to_u32(1e30), f64_to_u32(f64::INFINITY)), (7, u32::MAX, 1, 0, 0));
+        assert_eq!((f64_to_u64(7.9), f64_to_u64(-1.0), f64_to_u64(1e19), f64_to_u64(1e30), f64_to_u64(f64::NAN)), (7, u64::MAX, 10_000_000_000_000_000_000, 0, 1 << 63));
         assert_eq!((f64_to_int(-1.9), f64_to_int(2_147_483_647.5), f64_to_int(3e9), f64_to_int(-3e9), f64_to_int(f64::NAN)), (-1, i32::MAX, i32::MIN, i32::MIN, i32::MIN));
     }
 

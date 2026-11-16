@@ -13,6 +13,7 @@ pub mod archive;
 pub mod chunks;
 pub mod compression;
 pub mod console;
+pub mod conversion;
 pub mod cpp;
 pub mod details;
 pub mod file_io;
