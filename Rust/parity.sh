@@ -123,6 +123,10 @@
 #             the hands through 200 made-up doings (items taken in hand and put away,
 #             reloads, shots, the clock, the walk) and 150 more following an actor
 #   hud       the same over made-up hud sections and items, 50 times (needs no files)
+#   characters  each game folder's specific characters and character profiles as read from the
+#             files [profiles] names, who each profile's choice falls on (some taken, the pick
+#             made up), and the communities with their relations
+#   character the same over made-up character files, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -286,6 +290,7 @@ seeded anomaly 50
 seeded weapon 50
 seeded grenade 50
 seeded hud 50
+seeded character 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -320,6 +325,7 @@ folder anomalies
 folder weapons
 folder grenades
 folder huds
+folder characters
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

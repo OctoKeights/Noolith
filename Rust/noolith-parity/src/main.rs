@@ -177,6 +177,10 @@
 //!                                      item's hud section, then the hands through 200
 //!                                      made-up doings and 150 more following an actor
 //!   noolith-parity hud <seed>          the same over made-up hud sections and items
+//!   noolith-parity characters <folder> a game folder's characters and profiles as read, who each
+//!                                      profile's choice falls on, the communities and their
+//!                                      relations
+//!   noolith-parity character <seed>    the same over made-up character files
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -191,6 +195,7 @@ use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficult
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::{ItemCatalogue, ItemKind};
 use noolith_data::game::items::NO_SLOT;
+use noolith_data::game::characters::{CharacterLibrary, Communities};
 use noolith_data::game::player_hud::{HudItemDesc, PlayerHud};
 use noolith_data::game::grenade::{grenade_blast, grenade_fragments, grenade_velocity, GrenadeParams, GrenadeThrow};
 use noolith_data::game::level_walker::LevelWalker;
@@ -204,7 +209,7 @@ use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
 use noolith_data::game::actor::{Actor, Item, ItemRef, Motion};
 use noolith_data::game::world::{World, WorldItem};
 use noolith_data::game::weapon::{actor_accuracy, WeaponFrame, ActorAccuracyParams, BallisticsConfig, Bullet, CameraRecoil, CartridgeParams, FireContext, Shot, ShooterState, Weapon, WeaponParams};
-use noolith_data::ini::NoFiles;
+use noolith_data::ini::{get_item, item_count, NoFiles};
 use noolith_data::action_planner::{ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState};
 use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph, INVALID_VERTEX};
 use noolith_data::animation::{read_motions, write_nanim};
@@ -8038,6 +8043,267 @@ fn dump_hud_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- characters (game::characters)
+
+/// The characters and profiles the config's [profiles] files hold, each as the library has it,
+/// who a profile's choice falls on, and the communities with their relations.
+fn dump_characters_of(system: &Ini, next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>, out: &mut Vec<u8>) {
+    let mut library = CharacterLibrary::default();
+    let loaded = library.load(system, read);
+    out.extend_from_slice(format!("characters {} {}\n", loaded as i32, library.count()).as_bytes());
+    // Their ids, from the files themselves (the library is asked by id).
+    let mut ids: Vec<String> = Vec::new();
+    let xml_read = |path: &str| read(path.strip_prefix("configs/").unwrap_or(path));
+    for line in ["specific_characters_files", "files"] {
+        if let Some(names) = system.read_string("profiles", line) {
+            for i in 0..item_count(names, ',') {
+                let mut xml = XmlReader::new();
+                if !xml.load(&xml_read, "gameplay", &get_item(names, i, ','), false) {
+                    continue;
+                }
+                let Some(root) = xml.root() else {
+                    continue;
+                };
+                for node in &root.children {
+                    if let Some(id) = node.attribute("id") {
+                        ids.push(id.to_string());
+                    }
+                }
+            }
+        }
+    }
+    ids.push("nobody at all".to_string());
+    for id in &ids {
+        if let Some(c) = library.find(id) {
+            out.extend_from_slice(b"character ");
+            escape(&c.id, out);
+            out.push(b' ');
+            escape(&c.name, out);
+            out.push(b' ');
+            escape(&c.icon, out);
+            out.push(b' ');
+            escape(&c.community, out);
+            out.extend_from_slice(format!(" {} {} ", c.rank, c.reputation).as_bytes());
+            escape(&c.visual, out);
+            out.extend_from_slice(
+                format!(
+                    " money {} {} {}{}{} bio {:08x} supplies {:08x} ",
+                    c.money_min,
+                    c.money_max,
+                    c.money_infinite as i32,
+                    c.no_random as i32,
+                    c.default_for_community as i32,
+                    crc32(&to_game_bytes(&c.bio)),
+                    crc32(&to_game_bytes(&c.supplies))
+                )
+                .as_bytes(),
+            );
+            escape(&c.start_dialog, out);
+            out.push(b' ');
+            escape(&c.terrain_section, out);
+            out.push(b' ');
+            escape(&c.sound_config, out);
+            out.push(b' ');
+            escape(&c.npc_config, out);
+            out.extend_from_slice(b" classes");
+            for name in &c.classes {
+                out.push(b' ');
+                escape(name, out);
+            }
+            out.extend_from_slice(b" dialogs");
+            for name in &c.actor_dialogs {
+                out.push(b' ');
+                escape(name, out);
+            }
+            out.push(b'\n');
+        }
+        if let Some(p) = library.profile(id) {
+            out.extend_from_slice(b"profile ");
+            escape(&p.id, out);
+            out.push(b' ');
+            escape(&p.specific_character, out);
+            out.push(b' ');
+            escape(&p.character_class, out);
+            out.extend_from_slice(format!(" {} {}\n", p.rank, p.reputation).as_bytes());
+        }
+        let salt = next();
+        out.extend_from_slice(b" pick ");
+        escape(&library.pick(id, None, None), out);
+        out.push(b' ');
+        escape(&library.pick(id, Some(&|who: &str| (who.chars().count() as u32).wrapping_add(salt) % 3 == 0), Some(&|_n: i32| (salt % 7) as i32 - 1)), out);
+        out.push(b' ');
+        escape(&library.pick(id, Some(&|who: &str| (who.chars().count() as u32).wrapping_add(salt) % 2 == 0), Some(&|n: i32| (salt % n as u32) as i32)), out);
+        out.push(b'\n');
+    }
+    let mut communities = Communities::default();
+    out.extend_from_slice(format!("communities {}\n", communities.load(system) as i32).as_bytes());
+    for i in -1..40 {
+        let name = communities.name(i).to_string();
+        if name.is_empty() {
+            continue;
+        }
+        out.extend_from_slice(format!(" community {i} ").as_bytes());
+        escape(&name, out);
+        out.extend_from_slice(format!(" {} {}", communities.index(&name), communities.index(&format!(" {name}"))).as_bytes());
+        for j in -1..40 {
+            if communities.relation(i, j) != 0 {
+                out.extend_from_slice(format!(" {}:{}", j, communities.relation(i, j)).as_bytes());
+            }
+        }
+        out.push(b'\n');
+    }
+    communities.set_relation(3, 4, 77);
+    out.extend_from_slice(format!(" set {} {}\n", communities.relation(3, 4), communities.relation(4, 3)).as_bytes());
+}
+
+fn dump_characters(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let system = Ini::load_file(&format!("{configs}/system.ltx"));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let read = |path: &str| std::fs::read(format!("{}/{}", configs, path.replace('\\', "/"))).ok().map(|bytes| from_game_bytes(&bytes));
+    let mut out = Vec::new();
+    dump_characters_of(&system, &next, &read, &mut out);
+    out
+}
+
+fn dump_character_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const CLASSES: [&str; 4] = ["sim_novice", "Sim_Veteran", "trader", ""];
+    const NUMBERS: [&str; 8] = ["0", "5", "12", "40", "-20", "x", "", " 7 "];
+    const COMMUNITIES: [&str; 5] = ["stalker", "Bandit", "dolg", "monolith", "army "];
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    // Two files of characters, one of profiles; a name in the lists that is no file.
+    for f in 0..2 {
+        let mut xml = String::from("<xml>\n");
+        let count = next() % 9;
+        for _ in 0..count {
+            let n = next();
+            xml += if n % 11 == 0 { "<other" } else { "<specific_character" };
+            if n % 13 != 0 {
+                xml += &format!(" id=\"c{}\"", (n >> 4) % 12);
+            }
+            if (n >> 8) % 5 == 0 {
+                xml += " no_random=\"1\"";
+            }
+            if (n >> 11) % 4 == 0 {
+                xml += &format!(" team_default=\"{}\"", if (n >> 13) % 4 == 0 { "2" } else { "1" });
+            }
+            xml += ">";
+            let parts = next();
+            let more = next();
+            for k in 0..parts % 3 {
+                xml += &format!("<class>{}</class>", CLASSES[((parts >> (4 + 2 * k)) % 4) as usize]);
+            }
+            if (parts >> 10) % 3 != 0 {
+                xml += &format!("<rank>{}</rank>", NUMBERS[((parts >> 12) % 8) as usize]);
+            }
+            if (parts >> 15) % 3 != 0 {
+                xml += &format!("<reputation>{}</reputation>", NUMBERS[((parts >> 17) % 8) as usize]);
+            }
+            if (parts >> 20) % 3 != 0 {
+                xml += &format!("<community>{}</community>", COMMUNITIES[((parts >> 21) % 5) as usize]);
+            }
+            if more % 2 == 0 {
+                xml += &format!("<name>st_{}</name>", more % 50);
+            }
+            if (more >> 1) % 3 == 0 {
+                xml += &format!("<icon>ui_{}</icon>", more % 9);
+            }
+            if (more >> 3) % 3 == 0 {
+                xml += &format!("<visual>actors\\v{}</visual><bio>born &amp; raised</bio>", more % 9);
+            }
+            if (more >> 5) % 3 == 0 {
+                xml += "<supplies>[spawn] \\n med = 2 \\\\n odd \\n</supplies>";
+            }
+            if (more >> 7) % 3 == 0 {
+                xml += &format!(
+                    "<money min=\"{}\" max=\"{}\" infinitive=\"{}\"/>",
+                    NUMBERS[((more >> 9) % 8) as usize],
+                    NUMBERS[((more >> 12) % 8) as usize],
+                    if (more >> 15) % 2 == 0 { "0" } else { "1" }
+                );
+            }
+            if (more >> 16) % 3 == 0 {
+                xml += "<start_dialog>hello</start_dialog><actor_dialog>a</actor_dialog><actor_dialog>b</actor_dialog>";
+            }
+            if (more >> 18) % 4 == 0 {
+                xml += "<terrain_sect>t</terrain_sect><snd_config>s</snd_config><npc_config>n</npc_config>";
+            }
+            xml += if n % 11 == 0 { "</other>\n" } else { "</specific_character>\n" };
+        }
+        xml += "</xml>";
+        files.insert(format!("gameplay/chars{f}.xml"), xml);
+    }
+    let mut profiles = String::from("<xml>\n");
+    let count = next() % 8;
+    for _ in 0..count {
+        let n = next();
+        profiles += "<character";
+        if n % 9 != 0 {
+            profiles += &format!(" id=\"p{}\"", (n >> 4) % 6);
+        }
+        profiles += ">";
+        if (n >> 8) % 4 == 0 {
+            profiles += &format!("<specific_character>c{}</specific_character>", (n >> 10) % 12);
+        }
+        if (n >> 14) % 3 != 0 {
+            profiles += &format!("<class>{}</class>", CLASSES[((n >> 16) % 4) as usize]);
+        }
+        if (n >> 18) % 2 == 0 {
+            profiles += &format!("<rank>{}</rank>", NUMBERS[((n >> 19) % 8) as usize]);
+        }
+        if (n >> 22) % 2 == 0 {
+            profiles += &format!("<reputation>{}</reputation>", NUMBERS[((n >> 20) % 8) as usize]);
+        }
+        profiles += "</character>\n";
+    }
+    files.insert("gameplay/profiles.xml".to_string(), profiles + "</xml>");
+    let mut text = String::new();
+    if next() % 8 != 0 {
+        text += "[profiles]\n";
+        if next() % 8 != 0 {
+            text += if next() % 3 == 0 { "specific_characters_files = chars0\n" } else { "specific_characters_files = chars0, missing , chars1.xml, chars0\n" };
+        }
+        if next() % 8 != 0 {
+            text += "files = profiles\n";
+        }
+    }
+    if next() % 6 != 0 {
+        text += "[game_relations]\n";
+        let shape = next() % 5;
+        text += match shape {
+            0 => "communities\n",
+            1 => "communities = stalker, 0, bandit, 1, dolg\n",
+            2 => "communities = Stalker , 5, bandit, 2, dolg, x, army, 2\n",
+            _ => "communities = stalker, 0, bandit, 1, dolg, 2, monolith, 3\n",
+        };
+        text += "[communities_relations]\n";
+        for name in ["stalker", "bandit", "dolg", "monolith", "army"] {
+            if next() % 4 == 0 {
+                continue;
+            }
+            text += &format!("{name} =");
+            let entries = next() % 6;
+            for k in 0..entries {
+                text += &format!("{}{}", if k != 0 { ", " } else { " " }, (next() % 4001) as i32 - 2000);
+            }
+            text += "\n";
+        }
+    }
+    let read = |path: &str| files.get(path).cloned();
+    let mut out = Vec::new();
+    dump_characters_of(&parse_made_up(&text), &next, &read, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -9615,6 +9881,8 @@ fn main() {
         (Some("grenade"), Some(seed)) => dump_grenade_seed(seed),
         (Some("huds"), Some(folder)) => dump_huds(folder),
         (Some("hud"), Some(seed)) => dump_hud_seed(seed),
+        (Some("characters"), Some(folder)) => dump_characters(folder),
+        (Some("character"), Some(seed)) => dump_character_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

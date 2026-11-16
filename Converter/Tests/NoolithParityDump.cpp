@@ -177,6 +177,10 @@
 //                                         item's hud section, then the hands through 200
 //                                         made-up doings and 150 more following an actor
 //   NoolithParityDump hud <seed>          the same over made-up hud sections and items
+//   NoolithParityDump characters <folder> a game folder's characters and profiles as read, who each
+//                                         profile's choice falls on, the communities and their
+//                                         relations
+//   NoolithParityDump character <seed>    the same over made-up character files
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -194,6 +198,7 @@
 #include "NoolithData/Details.h"
 #include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/AllSpawn.h"
+#include "NoolithData/Game/Characters.h"
 #include "NoolithData/Game/Anomaly.h"
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Detector.h"
@@ -7609,6 +7614,249 @@ std::string DumpHudSeed(const std::string& seedText)
     return out;
 }
 
+// --- characters (Game/Characters)
+
+using ReadConfig = std::function<bool(const std::string&, std::string&)>;
+
+// The characters and profiles the config's [profiles] files hold, each as the library has it,
+// who a profile's choice falls on, and the communities with their relations.
+void DumpCharactersOf(const noolith::Ini& system, const Next& next, const ReadConfig& read, std::string& out)
+{
+    using namespace noolith::game;
+    CharacterLibrary library;
+    const bool loaded = library.Load(system, read);
+    out += "characters " + std::to_string(loaded) + " " + std::to_string(library.Count()) + "\n";
+    // Their ids, from the files themselves (the library is asked by id).
+    std::vector<std::string> ids;
+    const noolith::ui::XmlReadFileFn xmlRead = [&](const std::string& path, std::string& text) {
+        return read(path.rfind("configs/", 0) == 0 ? path.substr(8) : path, text);
+    };
+    for (const char* line : {"specific_characters_files", "files"})
+        if (const std::string* names = system.ReadString("profiles", line))
+            for (std::uint32_t i = 0, n = noolith::ItemCount(*names); i < n; ++i)
+            {
+                noolith::ui::XmlReader xml;
+                if (!xml.Load(xmlRead, "gameplay", noolith::GetItem(*names, i), false) || !xml.Root())
+                    continue;
+                for (const auto& node : xml.Root()->children)
+                    if (const std::string* id = node->Attribute("id"))
+                        ids.push_back(*id);
+            }
+    ids.push_back("nobody at all");
+    for (const std::string& id : ids)
+    {
+        if (const SpecificCharacter* c = library.Find(id))
+        {
+            out += "character ";
+            Escape(c->id, out);
+            out += " ";
+            Escape(c->name, out);
+            out += " ";
+            Escape(c->icon, out);
+            out += " ";
+            Escape(c->community, out);
+            out += " " + std::to_string(c->rank) + " " + std::to_string(c->reputation) + " ";
+            Escape(c->visual, out);
+            out += " money " + std::to_string(c->moneyMin) + " " + std::to_string(c->moneyMax) + " " + std::to_string(c->moneyInfinite)
+                + std::to_string(c->noRandom) + std::to_string(c->defaultForCommunity) + " bio " + Crc(c->bio) + " supplies " + Crc(c->supplies) + " ";
+            Escape(c->startDialog, out);
+            out += " ";
+            Escape(c->terrainSection, out);
+            out += " ";
+            Escape(c->soundConfig, out);
+            out += " ";
+            Escape(c->npcConfig, out);
+            out += " classes";
+            for (const std::string& name : c->classes)
+            {
+                out += " ";
+                Escape(name, out);
+            }
+            out += " dialogs";
+            for (const std::string& name : c->actorDialogs)
+            {
+                out += " ";
+                Escape(name, out);
+            }
+            out += "\n";
+        }
+        if (const CharacterProfile* p = library.Profile(id))
+        {
+            out += "profile ";
+            Escape(p->id, out);
+            out += " ";
+            Escape(p->specificCharacter, out);
+            out += " ";
+            Escape(p->characterClass, out);
+            out += " " + std::to_string(p->rank) + " " + std::to_string(p->reputation) + "\n";
+        }
+        const std::uint32_t salt = next();
+        out += " pick ";
+        Escape(library.Pick(id, nullptr, nullptr), out);
+        out += " ";
+        Escape(library.Pick(id, [&](const std::string& who) { return (who.size() + salt) % 3 == 0; }, [&](int n) { return static_cast<int>(salt % 7) - 1 + n * 0; }), out);
+        out += " ";
+        Escape(library.Pick(id, [&](const std::string& who) { return (who.size() + salt) % 2 == 0; }, [&](int n) { return static_cast<int>(salt % static_cast<std::uint32_t>(n)); }), out);
+        out += "\n";
+    }
+    Communities communities;
+    out += "communities " + std::to_string(communities.Load(system)) + "\n";
+    for (int i = -1; i < 40; ++i)
+    {
+        const std::string& name = communities.Name(i);
+        if (name.empty())
+            continue;
+        out += " community " + std::to_string(i) + " ";
+        Escape(name, out);
+        out += " " + std::to_string(communities.Index(name)) + " " + std::to_string(communities.Index(" " + name));
+        for (int j = -1; j < 40; ++j)
+            if (communities.Relation(i, j) != 0)
+                out += " " + std::to_string(j) + ":" + std::to_string(communities.Relation(i, j));
+        out += "\n";
+    }
+    communities.SetRelation(3, 4, 77);
+    out += " set " + std::to_string(communities.Relation(3, 4)) + " " + std::to_string(communities.Relation(4, 3)) + "\n";
+}
+
+std::string DumpCharacters(const std::string& folder)
+{
+    const std::string configs = ConfigFolderOf(folder);
+    const noolith::Ini system = noolith::LoadIniFile(configs + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const ReadConfig read = [&configs](const std::string& path, std::string& text) {
+        std::string name = path;
+        std::replace(name.begin(), name.end(), '\\', '/');
+        std::ifstream file(noolith::PathFromUtf8(configs + "/" + name), std::ios::binary);
+        if (!file)
+            return false;
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        return true;
+    };
+    std::string out;
+    DumpCharactersOf(system, next, read, out);
+    return out;
+}
+
+std::string DumpCharacterSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const classes[4] = {"sim_novice", "Sim_Veteran", "trader", ""};
+    static const char* const numbers[8] = {"0", "5", "12", "40", "-20", "x", "", " 7 "};
+    static const char* const communities[5] = {"stalker", "Bandit", "dolg", "monolith", "army "};
+    std::map<std::string, std::string> files;
+    // Two files of characters, one of profiles; a name in the lists that is no file.
+    for (int f = 0; f < 2; ++f)
+    {
+        std::string xml = "<xml>\n";
+        const std::uint32_t count = next() % 9;
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            const std::uint32_t n = next();
+            xml += n % 11 == 0 ? "<other" : "<specific_character";
+            if (n % 13 != 0)
+                xml += " id=\"c" + std::to_string((n >> 4) % 12) + "\"";
+            if ((n >> 8) % 5 == 0)
+                xml += " no_random=\"1\"";
+            if ((n >> 11) % 4 == 0)
+                xml += std::string(" team_default=\"") + ((n >> 13) % 4 == 0 ? "2" : "1") + "\"";
+            xml += ">";
+            const std::uint32_t parts = next();
+            const std::uint32_t more = next();
+            for (std::uint32_t k = 0; k < parts % 3; ++k)
+                xml += std::string("<class>") + classes[(parts >> (4 + 2 * k)) % 4] + "</class>";
+            if ((parts >> 10) % 3 != 0)
+                xml += std::string("<rank>") + numbers[(parts >> 12) % 8] + "</rank>";
+            if ((parts >> 15) % 3 != 0)
+                xml += std::string("<reputation>") + numbers[(parts >> 17) % 8] + "</reputation>";
+            if ((parts >> 20) % 3 != 0)
+                xml += std::string("<community>") + communities[(parts >> 21) % 5] + "</community>";
+            if (more % 2 == 0)
+                xml += "<name>st_" + std::to_string(more % 50) + "</name>";
+            if ((more >> 1) % 3 == 0)
+                xml += "<icon>ui_" + std::to_string(more % 9) + "</icon>";
+            if ((more >> 3) % 3 == 0)
+                xml += "<visual>actors\\v" + std::to_string(more % 9) + "</visual><bio>born &amp; raised</bio>";
+            if ((more >> 5) % 3 == 0)
+                xml += "<supplies>[spawn] \\n med = 2 \\\\n odd \\n</supplies>";
+            if ((more >> 7) % 3 == 0)
+                xml += std::string("<money min=\"") + numbers[(more >> 9) % 8] + "\" max=\"" + numbers[(more >> 12) % 8] + "\" infinitive=\""
+                    + ((more >> 15) % 2 == 0 ? "0" : "1") + "\"/>";
+            if ((more >> 16) % 3 == 0)
+                xml += "<start_dialog>hello</start_dialog><actor_dialog>a</actor_dialog><actor_dialog>b</actor_dialog>";
+            if ((more >> 18) % 4 == 0)
+                xml += "<terrain_sect>t</terrain_sect><snd_config>s</snd_config><npc_config>n</npc_config>";
+            xml += n % 11 == 0 ? "</other>\n" : "</specific_character>\n";
+        }
+        xml += "</xml>";
+        files["gameplay/chars" + std::to_string(f) + ".xml"] = xml;
+    }
+    std::string profiles = "<xml>\n";
+    const std::uint32_t count = next() % 8;
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        const std::uint32_t n = next();
+        profiles += "<character";
+        if (n % 9 != 0)
+            profiles += " id=\"p" + std::to_string((n >> 4) % 6) + "\"";
+        profiles += ">";
+        if ((n >> 8) % 4 == 0)
+            profiles += "<specific_character>c" + std::to_string((n >> 10) % 12) + "</specific_character>";
+        if ((n >> 14) % 3 != 0)
+            profiles += std::string("<class>") + classes[(n >> 16) % 4] + "</class>";
+        if ((n >> 18) % 2 == 0)
+            profiles += std::string("<rank>") + numbers[(n >> 19) % 8] + "</rank>";
+        if ((n >> 22) % 2 == 0)
+            profiles += std::string("<reputation>") + numbers[(n >> 20) % 8] + "</reputation>";
+        profiles += "</character>\n";
+    }
+    files["gameplay/profiles.xml"] = profiles + "</xml>";
+    std::string text;
+    if (next() % 8 != 0)
+    {
+        text += "[profiles]\n";
+        if (next() % 8 != 0)
+            text += next() % 3 == 0 ? "specific_characters_files = chars0\n" : "specific_characters_files = chars0, missing , chars1.xml, chars0\n";
+        if (next() % 8 != 0)
+            text += "files = profiles\n";
+    }
+    if (next() % 6 != 0)
+    {
+        text += "[game_relations]\n";
+        const std::uint32_t shape = next() % 5;
+        text += shape == 0 ? "communities\n" : shape == 1 ? "communities = stalker, 0, bandit, 1, dolg\n"
+              : shape == 2 ? "communities = Stalker , 5, bandit, 2, dolg, x, army, 2\n" : "communities = stalker, 0, bandit, 1, dolg, 2, monolith, 3\n";
+        text += "[communities_relations]\n";
+        for (const char* name : {"stalker", "bandit", "dolg", "monolith", "army"})
+        {
+            if (next() % 4 == 0)
+                continue;
+            text += std::string(name) + " =";
+            const std::uint32_t entries = next() % 6;
+            for (std::uint32_t k = 0; k < entries; ++k)
+                text += std::string(k ? ", " : " ") + std::to_string(static_cast<int>(next() % 4001) - 2000);
+            text += "\n";
+        }
+    }
+    const ReadConfig read = [&](const std::string& path, std::string& out) {
+        auto it = files.find(path);
+        if (it == files.end())
+            return false;
+        out = it->second;
+        return true;
+    };
+    std::string out;
+    DumpCharactersOf(ParseMadeUp(text), next, read, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -9104,6 +9352,10 @@ int main(int argc, char** argv)
         out = DumpHuds(argv[2]);
     else if (what == "hud" && argc > 2)
         out = DumpHudSeed(argv[2]);
+    else if (what == "characters" && argc > 2)
+        out = DumpCharacters(argv[2]);
+    else if (what == "character" && argc > 2)
+        out = DumpCharacterSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)
