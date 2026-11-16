@@ -17,6 +17,8 @@
 #   senv      senvironment.xr: the sound environments and their reverb settings
 #   levelspawn, psstatic  a level's level.spawn and level.ps_static
 #   allspawn  every other .spawn: the spawn graph's packets and the patrol paths
+#   zones     every other .spawn: each object's state read as an A-Life object with its shapes,
+#             and as a zone of each of the four server classes
 #   ogf       every model (.ogf): what it is, its mesh as .nmesh, its bones' physics
 #   motions   every .omf and .ogf: its motions and their .nanim
 #   details   a level's level.details: its objects, every slot and the grass put in it
@@ -90,6 +92,9 @@
 #             made-up bones, through armour that wears) and the game's time going by, with the
 #             game's random numbers drawn from a seed
 #   combat    the same over made-up configs, 50 times (needs no files)
+#   zone      six made-up spawn states, each written as its classes write it for a packet
+#             version on one side of a change of the format (or cut short, or noise) and read
+#             the same ways, 50 times (needs no files)
 #   envelope  a made-up envelope (keys of every shape, every way of going on before the first
 #             and after the last) at 121 times, and a made-up .ppe through what "ppe" does, 50
 #             times (needs no files)
@@ -192,6 +197,7 @@ run dds -iname '*.dds'
 run thm -iname '*.thm'
 run enhance -iname '*.dds'
 run allspawn -iname '*.spawn' ! -iname 'level*.spawn'
+run zones -iname '*.spawn' ! -iname 'level*.spawn'
 run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.xdb' -o -iname '*.xdb?' -o -iname '*.xdb??' \) ! -iname 'thumbs.db'
 # seeded <dump> <runs>: both programs' <dump> for the seeds 1..runs (dumps that need no files).
 seeded() {
@@ -225,6 +231,7 @@ seeded upgrade 50
 seeded detector 50
 seeded combat 50
 seeded envelope 50
+seeded zone 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {

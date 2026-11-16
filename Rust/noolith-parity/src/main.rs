@@ -126,6 +126,12 @@
 //!                                      put through made-up hits and the game's time (with the
 //!                                      game's random numbers from a seed)
 //!   noolith-parity combat <seed>       the same over a made-up config
+//!   noolith-parity zones <spawn file>  every object of a spawn file: its state as an A-Life
+//!                                      object with its shapes, and as a zone of each of the
+//!                                      four server classes
+//!   noolith-parity zone <seed>         six made-up states, each written as its classes write it
+//!                                      for a packet version on one side of a change of the
+//!                                      format (or cut short, or noise), read the same way
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -139,6 +145,8 @@ use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficult
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::ItemCatalogue;
 use noolith_data::game::post_process::{Envelope, PostProcessAnimation, PostProcessEffectors, PostProcessInfo};
+use noolith_data::game::server_entities::{read_alife_object_state, read_shapes, read_zone_spawn_state, AlifeObjectState, SpawnShapeType, ZoneEntity, ZoneSpawnState};
+use noolith_data::chunks::ByteReader;
 use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
 use noolith_data::ini::NoFiles;
@@ -4200,6 +4208,240 @@ fn dump_post_process_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// --- server entities (game::server_entities)
+
+/// A spawn packet's state as an A-Life object with its shapes (as far as they read), and as a
+/// zone of each of the four server classes.
+fn dump_zone_state(data: &[u8], version: u16, out: &mut Vec<u8>) {
+    let mut object = AlifeObjectState::default();
+    let mut shapes = Vec::new();
+    let mut r = ByteReader::new(data);
+    let mut failed = String::new();
+    let read = read_alife_object_state(&mut r, version, &mut object).and_then(|()| read_shapes(&mut r));
+    match read {
+        Ok(read) => shapes = read,
+        Err(error) => failed = error,
+    }
+    out.extend_from_slice(
+        format!(
+            " object {} {} {} {} {} {} {} shapes {} at {} [{failed}]\n",
+            object.graph_id,
+            num(object.distance),
+            object.node_id,
+            object.flags,
+            format!("{:08x}", crc32(&to_game_bytes(&object.custom_data))),
+            object.story_id,
+            object.spawn_story_id,
+            shapes.len(),
+            r.position()
+        )
+        .as_bytes(),
+    );
+    for (index, entity) in [ZoneEntity::Custom, ZoneEntity::Anomalous, ZoneEntity::Visual, ZoneEntity::Torrid].into_iter().enumerate() {
+        let mut zone = ZoneSpawnState::default();
+        let read = read_zone_spawn_state(data, version, entity, &mut zone);
+        out.extend_from_slice(
+            format!(
+                " zone {index}{}{} {} {} {} {} {} {} {} {} [",
+                if read { " read " } else { " not read " },
+                zone.restrictor_type,
+                num(zone.max_power),
+                zone.owner_id,
+                zone.enabled_time,
+                zone.disabled_time,
+                zone.start_time_shift,
+                num(zone.offline_radius),
+                zone.artefact_spawn_count,
+                zone.artefact_position_offset
+            )
+            .as_bytes(),
+        );
+        escape(&zone.visual, out);
+        out.extend_from_slice(b"] [");
+        escape(&zone.startup_animation, out);
+        out.extend_from_slice(b"] [");
+        escape(&zone.attack_animation, out);
+        out.extend_from_slice(b"] [");
+        escape(&zone.motion, out);
+        out.extend_from_slice(format!("] {} shapes", zone.object.node_id).as_bytes());
+        for shape in &zone.shapes {
+            let (name, values): (&str, &[f32]) = if shape.kind == SpawnShapeType::Sphere { (" sphere", &shape.sphere) } else { (" box", &shape.box_matrix) };
+            out.extend_from_slice(name.as_bytes());
+            for v in values {
+                out.extend_from_slice(format!(" {}", num(*v)).as_bytes());
+            }
+        }
+        out.push(b'\n');
+    }
+}
+
+fn dump_server_entities(path: &str) -> Vec<u8> {
+    let mut spawn = AllSpawn::default();
+    if !spawn.read(&std::fs::read(path).unwrap_or_default()) {
+        return b"not a spawn file\n".to_vec();
+    }
+    let mut out = format!("spawns {}\n", spawn.spawns().len()).into_bytes();
+    for s in spawn.spawns() {
+        let e = &s.entity;
+        out.extend_from_slice(format!("{} ", s.id).as_bytes());
+        escape(&e.section, &mut out);
+        out.extend_from_slice(format!(" version {} state {}\n", e.version, e.state.len()).as_bytes());
+        dump_zone_state(&e.state, e.version, &mut out);
+    }
+    out
+}
+
+fn dump_server_entity_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    // The packet versions on each side of every change of the format.
+    const VERSIONS: [u16; 46] = [
+        0, 1, 3, 4, 7, 8, 21, 22, 23, 24, 25, 26, 27, 28, 38, 39, 49, 50, 57, 58, 61, 62, 66, 67, 74, 75, 78, 79, 80, 82, 83, 84, 101, 102, 103, 104, 105, 106, 107, 111, 112, 113,
+        117, 118, 122, 128,
+    ];
+    let mut out = Vec::new();
+    for _ in 0..6 {
+        let version = VERSIONS[(next() % 46) as usize];
+        let entity = next() % 4;
+        let data: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+        let noise = |count: u32| {
+            for _ in 0..count {
+                data.borrow_mut().push(next() as u8);
+            }
+        };
+        let text = || {
+            const TEXTS: [&[u8]; 5] = [b"", b"idle", b"dynamics\\anomaly\\fuzz", b"[logic]\ncfg = x.ltx", b"\xe7\xee\xed\xe0"];
+            data.borrow_mut().extend_from_slice(TEXTS[(next() % 5) as usize]);
+            data.borrow_mut().push(0);
+        };
+        if next() % 10 == 0 {
+            noise(next() % 200);
+        } else {
+            // A state as its classes write it for this version (CSE_ALifeObject, the shapes,
+            // the restrictor, the custom zone, then the class's own), every number made up.
+            if version >= 1 {
+                if version > 24 {
+                    if version < 83 {
+                        noise(4);
+                    }
+                } else {
+                    noise(1);
+                }
+                if version < 83 {
+                    noise(4);
+                }
+                if version < 4 {
+                    noise(2);
+                }
+                noise(6);
+            }
+            if version >= 4 {
+                noise(4);
+            }
+            if version >= 8 {
+                noise(4);
+            }
+            if version > 22 && version <= 79 {
+                noise(2);
+            }
+            if version > 23 && version < 84 {
+                text();
+            }
+            if version > 49 {
+                noise(4);
+            }
+            if version > 57 {
+                text();
+            }
+            if version > 61 {
+                noise(4);
+            }
+            if version > 111 {
+                noise(4);
+            }
+            let shapes = next() % 4;
+            data.borrow_mut().push(shapes as u8);
+            for _ in 0..shapes {
+                let kind = if next() % 12 == 0 { 2 } else { next() % 2 };
+                data.borrow_mut().push(kind as u8);
+                noise(if kind == 0 { 16 } else { 48 });
+            }
+            if version > 74 {
+                noise(1);
+            }
+            noise(4);
+            if version < 113 {
+                noise(8);
+            }
+            if version > 66 && version < 118 {
+                noise(4);
+            }
+            if version > 102 {
+                noise(4);
+            }
+            if version > 105 {
+                noise(8);
+            }
+            if version > 106 {
+                noise(4);
+            }
+            if entity == 3 {
+                text();
+            } else if entity != 0 {
+                if version > 21 {
+                    noise(4);
+                    if version < 113 {
+                        noise(4);
+                        let count = next() % 3;
+                        data.borrow_mut().extend_from_slice(&[count as u8, 0]);
+                        for _ in 0..count {
+                            text();
+                            noise(4);
+                        }
+                    }
+                }
+                if version > 25 {
+                    noise(6);
+                }
+                if version < 67 && version > 27 {
+                    noise(4);
+                }
+                if version > 38 && version < 113 {
+                    noise(4);
+                }
+                if version > 78 && version < 113 {
+                    noise(12);
+                }
+                if version == 102 {
+                    noise(4);
+                }
+                if entity == 2 {
+                    text();
+                    if version > 103 {
+                        noise(1);
+                    }
+                    text();
+                    text();
+                }
+            }
+            let fault = next() % 8;
+            let size = data.borrow().len();
+            if fault == 0 && size != 0 {
+                data.borrow_mut().truncate((next() % size as u32) as usize);
+            } else if fault == 1 {
+                noise(next() % 9);
+            }
+        }
+        let data = data.into_inner();
+        out.extend_from_slice(format!("state version {version} as {entity} bytes {}\n", data.len()).as_bytes());
+        dump_zone_state(&data, version, &mut out);
+    }
+    out
+}
+
 fn add_u32(to: &mut Vec<u8>, v: u32) {
     to.extend_from_slice(&v.to_le_bytes());
 }
@@ -6350,6 +6592,8 @@ fn main() {
         (Some("combat"), Some(seed)) => dump_combat_seed(seed),
         (Some("ppe"), Some(path)) => dump_post_process(path),
         (Some("envelope"), Some(seed)) => dump_post_process_seed(seed),
+        (Some("zones"), Some(path)) => dump_server_entities(path),
+        (Some("zone"), Some(seed)) => dump_server_entity_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

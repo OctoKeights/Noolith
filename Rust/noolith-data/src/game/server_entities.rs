@@ -1,0 +1,330 @@
+//! X-Ray's server entities (the port of `Converter/NoolithData/src/Game/ServerEntities.cpp`;
+//! OpenXRay xrServerEntities: the CSE_* classes), read from the state data of a spawn packet
+//! ([`crate::game::all_spawn::SpawnEntity::state`]) as their STATE_Read does for the spawn's
+//! packet version. The simulation and the front end share them. Classes are added as the game
+//! logic needs them.
+
+use crate::chunks::ByteReader;
+
+/// CSE_ALifeObject: what every A-Life object has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlifeObjectState {
+    pub graph_id: u16,
+    pub distance: f32,
+    /// level vertex
+    pub node_id: u32,
+    pub flags: u32,
+    /// the object's own ini text ("[logic]" ...)
+    pub custom_data: String,
+    pub story_id: u32,
+    pub spawn_story_id: u32,
+}
+
+impl Default for AlifeObjectState {
+    fn default() -> Self {
+        AlifeObjectState { graph_id: 0xFFFF, distance: 0.0, node_id: 0xFFFF_FFFF, flags: 0, custom_data: String::new(), story_id: 0xFFFF_FFFF, spawn_story_id: 0xFFFF_FFFF }
+    }
+}
+
+/// CSE_ALifeObject::STATE_Read (xrServer_Objects_ALife.cpp). An error on data that ends too
+/// early (with what was read before it kept).
+pub fn read_alife_object_state(r: &mut ByteReader, version: u16, out: &mut AlifeObjectState) -> Result<(), String> {
+    if version >= 1 {
+        if version > 24 {
+            if version < 83 {
+                r.f32()?; // spawn probability
+            }
+        } else {
+            r.u8()?;
+        }
+        if version < 83 {
+            r.u32()?;
+        }
+        if version < 4 {
+            r.u16()?;
+        }
+        out.graph_id = r.u16()?;
+        out.distance = r.f32()?;
+    }
+    if version >= 4 {
+        r.u32()?; // direct control
+    }
+    if version >= 8 {
+        out.node_id = r.u32()?;
+    }
+    if version > 22 && version <= 79 {
+        r.u16()?; // spawn id
+    }
+    if version > 23 && version < 84 {
+        r.string_z(); // spawn control
+    }
+    if version > 49 {
+        out.flags = r.u32()?;
+    }
+    if version > 57 {
+        out.custom_data = r.string_z();
+    }
+    if version > 61 {
+        out.story_id = r.u32()?;
+    }
+    if version > 111 {
+        out.spawn_story_id = r.u32()?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpawnShapeType {
+    #[default]
+    Sphere = 0,
+    Box = 1,
+}
+
+/// One shape of an object's collision form (CSE_Shape: a sphere or a box), in the object's own
+/// space (X-Ray, metres).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpawnShape {
+    pub kind: SpawnShapeType,
+    /// centre, radius
+    pub sphere: [f32; 4],
+    /// rows i, j, k (the box's full axes) and c (its centre)
+    pub box_matrix: [f32; 12],
+}
+
+impl Default for SpawnShape {
+    fn default() -> Self {
+        SpawnShape { kind: SpawnShapeType::Sphere, sphere: [0.0, 0.0, 0.0, 1.0], box_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] }
+    }
+}
+
+/// CSE_Shape::cform_read. An error on short data or a shape that is neither.
+pub fn read_shapes(r: &mut ByteReader) -> Result<Vec<SpawnShape>, String> {
+    let mut shapes = Vec::new();
+    for _ in 0..r.u8()? {
+        let mut s = SpawnShape::default();
+        match r.u8()? {
+            0 => {
+                s.kind = SpawnShapeType::Sphere;
+                s.sphere = r.get()?;
+            }
+            1 => {
+                s.kind = SpawnShapeType::Box;
+                s.box_matrix = r.get()?; // r_matrix: i, j, k, c
+            }
+            _ => return Err("unknown shape type".to_string()),
+        }
+        shapes.push(s);
+    }
+    Ok(shapes)
+}
+
+/// Which server class an anomaly's section spawns as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneEntity {
+    /// CSE_ALifeCustomZone ("zone")
+    Custom,
+    /// CSE_ALifeAnomalousZone (most anomalies)
+    Anomalous,
+    /// CSE_ALifeZoneVisual (burning fuzz, rusty hair, ameba: a model with animations)
+    Visual,
+    /// CSE_ALifeTorridZone (moving along a motion)
+    Torrid,
+}
+
+/// CSE_ALifeCustomZone and the anomaly classes above it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ZoneSpawnState {
+    pub object: AlifeObjectState,
+    pub shapes: Vec<SpawnShape>,
+    /// CSE_ALifeSpaceRestrictor (RestrictionSpace::ERestrictorTypes)
+    pub restrictor_type: u8,
+    /// the zone's power unless its section has max_start_power
+    pub max_power: f32,
+    pub owner_id: u32,
+    /// s: switched on and off in turn when both are set
+    pub enabled_time: u32,
+    /// s
+    pub disabled_time: u32,
+    /// s
+    pub start_time_shift: u32,
+    /// CSE_ALifeAnomalousZone
+    pub offline_radius: f32,
+    pub artefact_spawn_count: u16,
+    pub artefact_position_offset: u32,
+    /// CSE_ALifeZoneVisual: the model
+    pub visual: String,
+    /// its idle cycle
+    pub startup_animation: String,
+    /// its blowout cycle
+    pub attack_animation: String,
+    /// CSE_ALifeTorridZone: the object animation it moves along
+    pub motion: String,
+}
+
+impl Default for ZoneSpawnState {
+    fn default() -> Self {
+        ZoneSpawnState {
+            object: AlifeObjectState::default(),
+            shapes: Vec::new(),
+            restrictor_type: 0,
+            max_power: 0.0,
+            owner_id: 0xFFFF_FFFF,
+            enabled_time: 0,
+            disabled_time: 0,
+            start_time_shift: 0,
+            offline_radius: 0.0,
+            artefact_spawn_count: 0,
+            artefact_position_offset: 0,
+            visual: String::new(),
+            startup_animation: String::new(),
+            attack_animation: String::new(),
+            motion: String::new(),
+        }
+    }
+}
+
+/// The state of a zone of the given server class. False if it doesn't decode (with what was
+/// read before the data ended kept).
+pub fn read_zone_spawn_state(data: &[u8], version: u16, entity: ZoneEntity, out: &mut ZoneSpawnState) -> bool {
+    let mut read = || -> Result<(), String> {
+        let mut r = ByteReader::new(data);
+        // CSE_ALifeSpaceRestrictor: the object, its shapes and its restrictor type.
+        read_alife_object_state(&mut r, version, &mut out.object)?;
+        out.shapes = read_shapes(&mut r)?;
+        if version > 74 {
+            out.restrictor_type = r.u8()?;
+        }
+
+        // CSE_ALifeCustomZone
+        out.max_power = r.f32()?;
+        if version < 113 {
+            r.f32()?;
+            r.u32()?;
+        }
+        if version > 66 && version < 118 {
+            r.u32()?;
+        }
+        if version > 102 {
+            out.owner_id = r.u32()?;
+        }
+        if version > 105 {
+            out.enabled_time = r.u32()?;
+            out.disabled_time = r.u32()?;
+        }
+        if version > 106 {
+            out.start_time_shift = r.u32()?;
+        }
+
+        if entity == ZoneEntity::Torrid {
+            out.motion = r.string_z(); // CSE_Motion::motion_read
+            return Ok(());
+        }
+        if entity == ZoneEntity::Custom {
+            return Ok(());
+        }
+
+        // CSE_ALifeAnomalousZone
+        if version > 21 {
+            out.offline_radius = r.f32()?;
+            if version < 113 {
+                r.f32()?;
+                for _ in 0..r.u16()? {
+                    r.string_z();
+                    if version > 26 {
+                        r.f32()?;
+                    } else {
+                        r.u32()?;
+                    }
+                }
+            }
+        }
+        if version > 25 {
+            out.artefact_spawn_count = r.u16()?;
+            out.artefact_position_offset = r.u32()?;
+        }
+        if version < 67 && version > 27 {
+            r.u32()?;
+        }
+        if version > 38 && version < 113 {
+            r.f32()?;
+        }
+        if version > 78 && version < 113 {
+            r.f32()?;
+            r.f32()?;
+            r.f32()?;
+        }
+        if version == 102 {
+            r.u32()?;
+        }
+
+        if entity == ZoneEntity::Visual {
+            // CSE_Visual::visual_read, then the animations
+            out.visual = r.string_z();
+            if version > 103 {
+                r.u8()?; // flags
+            }
+            out.startup_animation = r.string_z();
+            out.attack_animation = r.string_z();
+        }
+        Ok(())
+    };
+    read().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_of_pripyat_zone() {
+        // Version 128: graph vertex, distance, direct control, level vertex, flags, custom data,
+        // story ids; one sphere and one box; restrictor type; power, owner, times; the
+        // anomalous zone's radius and artefacts; a visual with its animations.
+        let mut data = Vec::new();
+        data.extend_from_slice(&7u16.to_le_bytes());
+        data.extend_from_slice(&1.5f32.to_le_bytes());
+        data.extend_from_slice(&1u32.to_le_bytes());
+        data.extend_from_slice(&1234u32.to_le_bytes());
+        data.extend_from_slice(&0x20u32.to_le_bytes());
+        data.extend_from_slice(b"[logic]\0");
+        data.extend_from_slice(&55u32.to_le_bytes());
+        data.extend_from_slice(&66u32.to_le_bytes());
+        data.extend_from_slice(&[2, 0]);
+        for f in [1.0f32, 2.0, 3.0, 4.5] {
+            data.extend_from_slice(&f.to_le_bytes());
+        }
+        data.push(1);
+        for f in 0..12 {
+            data.extend_from_slice(&(f as f32).to_le_bytes());
+        }
+        data.push(3);
+        data.extend_from_slice(&0.75f32.to_le_bytes());
+        for v in [9u32, 10, 20, 5] {
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        let custom_end = data.len();
+        data.extend_from_slice(&30.0f32.to_le_bytes());
+        data.extend_from_slice(&2u16.to_le_bytes());
+        data.extend_from_slice(&77u32.to_le_bytes());
+        data.extend_from_slice(b"dynamics\\fuzz\0\x01idle\0blowout\0");
+
+        let mut zone = ZoneSpawnState::default();
+        assert!(read_zone_spawn_state(&data, 128, ZoneEntity::Visual, &mut zone));
+        assert!(zone.object.graph_id == 7 && zone.object.distance == 1.5 && zone.object.node_id == 1234 && zone.object.flags == 0x20);
+        assert!(zone.object.custom_data == "[logic]" && zone.object.story_id == 55 && zone.object.spawn_story_id == 66);
+        assert!(zone.shapes.len() == 2 && zone.shapes[0].kind == SpawnShapeType::Sphere && zone.shapes[0].sphere == [1.0, 2.0, 3.0, 4.5]);
+        assert!(zone.shapes[1].kind == SpawnShapeType::Box && zone.shapes[1].box_matrix[11] == 11.0 && zone.restrictor_type == 3);
+        assert!(zone.max_power == 0.75 && (zone.owner_id, zone.enabled_time, zone.disabled_time, zone.start_time_shift) == (9, 10, 20, 5));
+        assert!(zone.offline_radius == 30.0 && zone.artefact_spawn_count == 2 && zone.artefact_position_offset == 77);
+        assert!(zone.visual == "dynamics\\fuzz" && zone.startup_animation == "idle" && zone.attack_animation == "blowout");
+
+        // The same data as the plain zone it begins with; cut short, it doesn't decode.
+        let mut custom = ZoneSpawnState::default();
+        assert!(read_zone_spawn_state(&data[..custom_end], 128, ZoneEntity::Custom, &mut custom) && custom.start_time_shift == 5 && custom.visual.is_empty());
+        let mut cut = ZoneSpawnState::default();
+        assert!(!read_zone_spawn_state(&data[..custom_end - 2], 128, ZoneEntity::Custom, &mut cut) && cut.disabled_time == 20 && cut.start_time_shift == 0);
+        // A shape that is neither a sphere nor a box.
+        assert_eq!(read_shapes(&mut ByteReader::new(&[1, 2])).err(), Some("unknown shape type".to_string()));
+        assert!(read_shapes(&mut ByteReader::new(&[0])).unwrap().is_empty());
+    }
+}

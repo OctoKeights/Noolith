@@ -124,6 +124,12 @@
 //                                         then put through made-up hits and the game's time
 //                                         (with the game's random numbers from a seed)
 //   NoolithParityDump combat <seed>       the same over a made-up config
+//   NoolithParityDump zones <spawn file>  every object of a spawn file: its state as an A-Life
+//                                         object with its shapes, and as a zone of each of the
+//                                         four server classes
+//   NoolithParityDump zone <seed>         six made-up states, each written as its classes write
+//                                         it for a packet version on one side of a change of
+//                                         the format (or cut short, or noise), read the same way
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -144,6 +150,7 @@
 #include "NoolithData/Game/Detector.h"
 #include "NoolithData/Game/Items.h"
 #include "NoolithData/Game/PostProcess.h"
+#include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/Game/Trade.h"
 #include "NoolithData/Game/Upgrades.h"
 #include "NoolithData/GameInstall.h"
@@ -4363,6 +4370,211 @@ std::string DumpPostProcessSeed(const std::string& seedText)
     return out;
 }
 
+// --- server entities (Game/ServerEntities)
+
+// A spawn packet's state as an A-Life object with its shapes (as far as they read), and as a
+// zone of each of the four server classes.
+void DumpZoneState(const std::uint8_t* data, std::size_t size, std::uint16_t version, std::string& out)
+{
+    using namespace noolith::game;
+    AlifeObjectState object;
+    std::vector<SpawnShape> shapes;
+    noolith::ByteReader r(data, size);
+    std::string failed;
+    try
+    {
+        ReadAlifeObjectState(r, version, object);
+        shapes = ReadShapes(r);
+    }
+    catch (const std::exception& e)
+    {
+        failed = e.what();
+    }
+    out += " object " + std::to_string(object.graphId) + " " + Num(object.distance) + " " + std::to_string(object.nodeId) + " " + std::to_string(object.flags) + " "
+        + Crc(object.customData) + " " + std::to_string(object.storyId) + " " + std::to_string(object.spawnStoryId) + " shapes " + std::to_string(shapes.size()) + " at "
+        + std::to_string(r.Position()) + " [" + failed + "]\n";
+    for (const ZoneEntity entity : {ZoneEntity::Custom, ZoneEntity::Anomalous, ZoneEntity::Visual, ZoneEntity::Torrid})
+    {
+        ZoneSpawnState zone;
+        const bool read = ReadZoneSpawnState(data, size, version, entity, zone);
+        out += " zone " + std::to_string(static_cast<int>(entity)) + (read ? " read " : " not read ") + std::to_string(zone.restrictorType) + " " + Num(zone.maxPower) + " "
+            + std::to_string(zone.ownerId) + " " + std::to_string(zone.enabledTime) + " " + std::to_string(zone.disabledTime) + " " + std::to_string(zone.startTimeShift) + " "
+            + Num(zone.offlineRadius) + " " + std::to_string(zone.artefactSpawnCount) + " " + std::to_string(zone.artefactPositionOffset) + " [";
+        Escape(zone.visual, out);
+        out += "] [";
+        Escape(zone.startupAnimation, out);
+        out += "] [";
+        Escape(zone.attackAnimation, out);
+        out += "] [";
+        Escape(zone.motion, out);
+        out += "] " + std::to_string(zone.object.nodeId) + " shapes";
+        for (const SpawnShape& shape : zone.shapes)
+        {
+            out += shape.type == SpawnShape::Type::Sphere ? " sphere" : " box";
+            if (shape.type == SpawnShape::Type::Sphere)
+                for (const float v : shape.sphere)
+                    out += " " + Num(v);
+            else
+                for (const float v : shape.box)
+                    out += " " + Num(v);
+        }
+        out += "\n";
+    }
+}
+
+std::string DumpServerEntities(const std::string& path)
+{
+    using namespace noolith::game;
+    AllSpawn spawn;
+    if (!spawn.Read(ReadBytes(path)))
+        return "not a spawn file\n";
+    std::string out = "spawns " + std::to_string(spawn.Spawns().size()) + "\n";
+    for (const AllSpawn::Spawn& s : spawn.Spawns())
+    {
+        const SpawnEntity& e = s.entity;
+        out += std::to_string(s.id) + " ";
+        Escape(e.section, out);
+        out += " version " + std::to_string(e.version) + " state " + std::to_string(e.state.size()) + "\n";
+        DumpZoneState(e.state.data(), e.state.size(), e.version, out);
+    }
+    return out;
+}
+
+std::string DumpServerEntitySeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    // The packet versions on each side of every change of the format.
+    static const std::uint16_t versions[] = {0, 1, 3, 4, 7, 8, 21, 22, 23, 24, 25, 26, 27, 28, 38, 39, 49, 50, 57, 58, 61, 62, 66, 67, 74, 75, 78, 79, 80, 82, 83, 84, 101,
+        102, 103, 104, 105, 106, 107, 111, 112, 113, 117, 118, 122, 128};
+    std::string out;
+    for (int run = 0; run < 6; ++run)
+    {
+        const std::uint16_t version = versions[next() % 46];
+        const std::uint32_t entity = next() % 4;
+        std::vector<std::uint8_t> data;
+        const auto noise = [&data, &next](std::uint32_t count) {
+            for (std::uint32_t i = 0; i < count; ++i)
+                data.push_back(static_cast<std::uint8_t>(next()));
+        };
+        const auto text = [&data, &next] {
+            static const char* const texts[] = {"", "idle", "dynamics\\anomaly\\fuzz", "[logic]\ncfg = x.ltx", "\xe7\xee\xed\xe0"};
+            for (const char* c = texts[next() % 5]; *c; ++c)
+                data.push_back(static_cast<std::uint8_t>(*c));
+            data.push_back(0);
+        };
+        if (next() % 10 == 0)
+            noise(next() % 200);
+        else
+        {
+            // A state as its classes write it for this version (CSE_ALifeObject, the shapes, the
+            // restrictor, the custom zone, then the class's own), every number made up.
+            if (version >= 1)
+            {
+                if (version > 24)
+                {
+                    if (version < 83)
+                        noise(4);
+                }
+                else
+                    noise(1);
+                if (version < 83)
+                    noise(4);
+                if (version < 4)
+                    noise(2);
+                noise(6);
+            }
+            if (version >= 4)
+                noise(4);
+            if (version >= 8)
+                noise(4);
+            if (version > 22 && version <= 79)
+                noise(2);
+            if (version > 23 && version < 84)
+                text();
+            if (version > 49)
+                noise(4);
+            if (version > 57)
+                text();
+            if (version > 61)
+                noise(4);
+            if (version > 111)
+                noise(4);
+            const std::uint32_t shapes = next() % 4;
+            data.push_back(static_cast<std::uint8_t>(shapes));
+            for (std::uint32_t s = 0; s < shapes; ++s)
+            {
+                const std::uint32_t type = next() % 12 == 0 ? 2 : next() % 2;
+                data.push_back(static_cast<std::uint8_t>(type));
+                noise(type == 0 ? 16 : 48);
+            }
+            if (version > 74)
+                noise(1);
+            noise(4);
+            if (version < 113)
+                noise(8);
+            if (version > 66 && version < 118)
+                noise(4);
+            if (version > 102)
+                noise(4);
+            if (version > 105)
+                noise(8);
+            if (version > 106)
+                noise(4);
+            if (entity == 3)
+                text();
+            else if (entity != 0)
+            {
+                if (version > 21)
+                {
+                    noise(4);
+                    if (version < 113)
+                    {
+                        noise(4);
+                        const std::uint32_t count = next() % 3;
+                        data.push_back(static_cast<std::uint8_t>(count));
+                        data.push_back(0);
+                        for (std::uint32_t i = 0; i < count; ++i)
+                        {
+                            text();
+                            noise(4);
+                        }
+                    }
+                }
+                if (version > 25)
+                    noise(6);
+                if (version < 67 && version > 27)
+                    noise(4);
+                if (version > 38 && version < 113)
+                    noise(4);
+                if (version > 78 && version < 113)
+                    noise(12);
+                if (version == 102)
+                    noise(4);
+                if (entity == 2)
+                {
+                    text();
+                    if (version > 103)
+                        noise(1);
+                    text();
+                    text();
+                }
+            }
+            const std::uint32_t fault = next() % 8;
+            if (fault == 0 && !data.empty())
+                data.resize(next() % data.size());
+            else if (fault == 1)
+                noise(next() % 9);
+        }
+        out += "state version " + std::to_string(version) + " as " + std::to_string(entity) + " bytes " + std::to_string(data.size()) + "\n";
+        DumpZoneState(data.data(), data.size(), version, out);
+    }
+    return out;
+}
+
 // --- the AI graphs
 
 void AddU32(noolith::Bytes& to, std::uint32_t v)
@@ -6458,6 +6670,10 @@ int main(int argc, char** argv)
         out = DumpPostProcess(argv[2]);
     else if (what == "envelope" && argc > 2)
         out = DumpPostProcessSeed(argv[2]);
+    else if (what == "zones" && argc > 2)
+        out = DumpServerEntities(argv[2]);
+    else if (what == "zone" && argc > 2)
+        out = DumpServerEntitySeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

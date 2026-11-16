@@ -7,3 +7,4 @@ pub mod trade;
 pub mod upgrades;
 pub mod combat;
 pub mod post_process;
+pub mod server_entities;
