@@ -92,6 +92,8 @@
 //!   noolith-parity particle <seed>     hashes, colours and noise, then a made-up particles.xr
 //!                                      (actions of every kind over domains of every kind,
 //!                                      groups with children, faults) through the same
+//!   noolith-parity video <file>            a video (.ogm): its picture through a play, at
+//!                                          times out of order and with an alpha, whole and damaged
 //!   noolith-parity particlesgpu <particles.xr>  the records the graphics card simulates a
 //!                                      library from: its tables, a player built for every
 //!                                      group and effect (some freed on the way), commands, and
@@ -127,6 +129,7 @@ use noolith_data::texture_enhance::{decode_ntex, enhance_texture, GpuTextureJob,
 use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
 use noolith_data::weather::{direction_from_hp, dynamic_sun_direction, parse_game_time, pick_dynamic_weather, weather_hour_changed, weather_time_weight, WeatherConfigs, WeatherCycle, WeatherKey, WeatherMix, WeatherVec3};
 use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
+use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
@@ -3997,6 +4000,122 @@ fn dump_particle_gpu(lib: &ParticleLibrary, state: &Cell<u32>, out: &mut Vec<u8>
     }
 }
 
+/// A video (.ogm, or any Ogg file with a Theora stream): what it is, the picture at each step
+/// of a play through and a little into the second, at times out of order and held at the end,
+/// then with the video as its own alpha; and the same file damaged in six ways (bits flipped,
+/// cut short, a stretch zeroed or taken out), opened and played at made-up times.
+fn dump_video(path: &str) -> Vec<u8> {
+    let mut out = String::new();
+    let original = std::fs::read(path).unwrap_or_default();
+    fn describe(video: &TheoraVideo, out: &mut String) {
+        out.push_str(&format!(
+            "size {} {} surface {} {} fps {:016x} duration {}\n",
+            video.width(),
+            video.height(),
+            video.surface_width(),
+            video.surface_height(),
+            video.fps().to_bits(),
+            video.duration_ms()
+        ));
+    }
+    fn step(video: &mut TheoraVideo, time: u32, looped: bool, out: &mut String) {
+        let changed = video.update(time, looped);
+        out.push_str(&format!("at {} {} {}", time, i32::from(looped), i32::from(changed)));
+        if changed {
+            out.push(' ');
+            out.push_str(&crc_of(video.bgra()));
+        }
+        out.push('\n');
+    }
+    {
+        let mut video = TheoraVideo::new();
+        match video.open(&original) {
+            Err(error) => out.push_str(&format!("error {error}\n")),
+            Ok(()) => {
+                out.push_str(&format!("opened {}\n", crc_of(video.bgra())));
+                describe(&video, &mut out);
+                let duration = video.duration_ms();
+                // A play through and a little into the second: every 40 ms, or as many times
+                // that as keeps it to 600 steps.
+                let mut step_ms = 40u32;
+                while duration.wrapping_add(400) / step_ms > 600 {
+                    step_ms = step_ms.wrapping_mul(2);
+                }
+                let mut t = 0u32;
+                while t <= duration.wrapping_add(400) {
+                    step(&mut video, t, true, &mut out);
+                    t = t.wrapping_add(step_ms);
+                }
+                // Out of order, and held at the end.
+                step(&mut video, duration / 2, true, &mut out);
+                step(&mut video, duration / 4, false, &mut out);
+                step(&mut video, duration.wrapping_mul(3), false, &mut out);
+                step(&mut video, 0, false, &mut out);
+                step(&mut video, duration, true, &mut out);
+                // Its own alpha.
+                out.push_str(&format!("alpha {}", i32::from(video.open_alpha(&original))));
+                out.push_str(&format!(" {}\n", crc_of(video.bgra())));
+                step(&mut video, duration / 3, true, &mut out);
+                step(&mut video, duration / 5, true, &mut out);
+            }
+        }
+    }
+    let state = Cell::new((original.len() as u32).wrapping_mul(2654435761).wrapping_add(1));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    for variant in 0..6 {
+        if original.is_empty() {
+            break;
+        }
+        let mut bytes = original.clone();
+        let size = bytes.len() as u32;
+        let kind = next() % 4;
+        if kind == 0 {
+            let count = next() % 8 + 1;
+            for _ in 0..count {
+                let at = (next() % size) as usize;
+                let bit = next() % 8;
+                bytes[at] ^= 1u8 << bit;
+            }
+        } else if kind == 1 {
+            let to = (next() % size) as usize;
+            bytes.truncate(to);
+        } else {
+            let at = (next() % size) as usize;
+            let mut length = (next() % 20000) as usize;
+            if length > bytes.len() - at {
+                length = bytes.len() - at;
+            }
+            if kind == 2 {
+                bytes[at..at + length].fill(0);
+            } else {
+                bytes.drain(at..at + length);
+            }
+        }
+        let mut video = TheoraVideo::new();
+        out.push_str(&format!("damaged {variant} {kind}"));
+        if let Err(error) = video.open(&bytes) {
+            out.push_str(&format!(" error {error}\n"));
+            continue;
+        }
+        out.push_str(&format!(" {}\n", crc_of(video.bgra())));
+        describe(&video, &mut out);
+        for _ in 0..10 {
+            let time = next() % (video.duration_ms().wrapping_add(500));
+            let looped = next() & 1 != 0;
+            step(&mut video, time, looped, &mut out);
+        }
+        // The whole video as the damaged one's alpha.
+        out.push_str(&format!("alpha {}", i32::from(video.open_alpha(&original))));
+        out.push_str(&format!(" {}\n", crc_of(video.bgra())));
+        let time = next() % (video.duration_ms().wrapping_add(500));
+        step(&mut video, time, true, &mut out);
+    }
+    out.into_bytes()
+}
+
 fn dump_particles_gpu(path: &str) -> Vec<u8> {
     let mut lib = ParticleLibrary::default();
     lib.load(&std::fs::read(path).unwrap_or_default());
@@ -4091,6 +4210,7 @@ fn main() {
         (Some("particles"), Some(path)) => dump_particles(path),
         (Some("particle"), Some(seed)) => dump_particle_seed(seed),
         (Some("particlesgpu"), Some(path)) => dump_particles_gpu(path),
+        (Some("video"), Some(path)) => dump_video(path),
         (Some("particlegpu"), Some(seed)) => dump_particle_gpu_seed(seed),
         _ => {
             eprintln!("usage: noolith-parity <what> <file>   (see the top of noolith-parity/src/main.rs)");

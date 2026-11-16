@@ -22,6 +22,25 @@ pub fn to_u32(v: f32) -> u32 {
     }
 }
 
+/// `static_cast<std::uint32_t>` of a double, made the same way as [`to_u32`].
+pub fn f64_to_u32(v: f64) -> u32 {
+    if v.abs() < 9_223_372_036_854_775_808.0 {
+        v as i64 as u32
+    } else {
+        0
+    }
+}
+
+/// `static_cast<int>` of a double, as the C++ build (x86-64) makes it: a double that fits no
+/// `int` (or is not a number) gives the lowest `int`.
+pub fn f64_to_int(v: f64) -> i32 {
+    if v > -2_147_483_649.0 && v < 2_147_483_648.0 {
+        v as i32
+    } else {
+        i32::MIN
+    }
+}
+
 /// `std::push_heap` over the whole of `heap`, whose last item is the new one. `less` is the
 /// heap's order (for a `std::priority_queue` with `std::greater`, "greater than"). The standard
 /// libraries the game is built with all do this the same way, and `pop_heap` too, so items
@@ -80,6 +99,8 @@ mod tests {
     fn conversions() {
         assert_eq!((to_int(-1.9), to_int(2.5), to_int(3e9), to_int(-3e9), to_int(f32::NAN)), (-1, 2, i32::MIN, i32::MIN, i32::MIN));
         assert_eq!((to_u32(7.9), to_u32(-1.0), to_u32(4_294_967_296.0), to_u32(1e30), to_u32(f32::NAN)), (7, u32::MAX, 0, 0, 0));
+        assert_eq!((f64_to_u32(7.9), f64_to_u32(-1.0), f64_to_u32(4_294_967_297.0), f64_to_u32(1e30), f64_to_u32(f64::INFINITY)), (7, u32::MAX, 1, 0, 0));
+        assert_eq!((f64_to_int(-1.9), f64_to_int(2_147_483_647.5), f64_to_int(3e9), f64_to_int(-3e9), f64_to_int(f64::NAN)), (-1, i32::MAX, i32::MIN, i32::MIN, i32::MIN));
     }
 
     #[test]

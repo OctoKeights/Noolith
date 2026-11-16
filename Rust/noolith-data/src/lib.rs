@@ -40,6 +40,7 @@ pub mod texture;
 pub mod texture_conversion;
 pub mod texture_enhance;
 pub mod vfs;
+pub mod video;
 pub mod weather;
 
 pub use game_install::{find_installs, identify_install, Edition, Game, GameInstall, Store};

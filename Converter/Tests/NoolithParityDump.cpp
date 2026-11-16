@@ -129,6 +129,7 @@
 #include "NoolithData/TextureEnhance.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
+#include "NoolithData/Video.h"
 
 #include <algorithm>
 #include <array>
@@ -641,6 +642,127 @@ std::string CrcOf(const noolith::Bytes& data)
     char text[32];
     std::snprintf(text, sizeof(text), "%u:%08x", static_cast<unsigned>(data.size()), noolith::Crc32(data.data(), data.size()));
     return text;
+}
+
+// A video (.ogm, or any Ogg file with a Theora stream): what it is, the picture at each step of
+// a play through and a little into the second, at times out of order and held at the end, then
+// with the video as its own alpha; and the same file damaged in six ways (bits flipped, cut
+// short, a stretch zeroed or taken out), opened and played at made-up times.
+std::string DumpVideo(const std::string& path)
+{
+    using namespace noolith;
+    std::string out;
+    const Bytes original = ReadBytes(path);
+    char text[160];
+    const auto describe = [&](const TheoraVideo& video) {
+        const double fps = video.Fps();
+        std::uint64_t fpsBits;
+        std::memcpy(&fpsBits, &fps, sizeof fpsBits);
+        std::snprintf(text, sizeof(text), "size %d %d surface %d %d fps %016llx duration %u\n", video.Width(), video.Height(), video.SurfaceWidth(),
+                      video.SurfaceHeight(), static_cast<unsigned long long>(fpsBits), video.DurationMs());
+        out += text;
+    };
+    const auto step = [&](TheoraVideo& video, std::uint32_t time, bool loop) {
+        const bool changed = video.Update(time, loop);
+        std::snprintf(text, sizeof(text), "at %u %d %d", time, loop ? 1 : 0, changed ? 1 : 0);
+        out += text;
+        if (changed)
+            out += " " + CrcOf(video.Bgra());
+        out += "\n";
+    };
+    {
+        TheoraVideo video;
+        std::string error;
+        if (!video.Open(original, &error))
+        {
+            out += "error " + error + "\n";
+        }
+        else
+        {
+            out += "opened " + CrcOf(video.Bgra()) + "\n";
+            describe(video);
+            const std::uint32_t duration = video.DurationMs();
+            // A play through and a little into the second: every 40 ms, or as many times that
+            // as keeps it to 600 steps.
+            std::uint32_t stepMs = 40;
+            while ((duration + 400) / stepMs > 600)
+                stepMs *= 2;
+            for (std::uint32_t t = 0; t <= duration + 400; t += stepMs)
+                step(video, t, true);
+            // Out of order, and held at the end.
+            step(video, duration / 2, true);
+            step(video, duration / 4, false);
+            step(video, duration * 3, false);
+            step(video, 0, false);
+            step(video, duration, true);
+            // Its own alpha.
+            out += std::string("alpha ") + (video.OpenAlpha(original) ? "1" : "0");
+            out += " " + CrcOf(video.Bgra()) + "\n";
+            step(video, duration / 3, true);
+            step(video, duration / 5, true);
+        }
+    }
+    std::uint32_t state = static_cast<std::uint32_t>(original.size()) * 2654435761u + 1u;
+    const auto next = [&state]() {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    for (int variant = 0; variant < 6 && !original.empty(); ++variant)
+    {
+        Bytes bytes = original;
+        const std::uint32_t size = static_cast<std::uint32_t>(bytes.size());
+        const std::uint32_t kind = next() % 4;
+        if (kind == 0)
+        {
+            std::uint32_t count = next() % 8;
+            count += 1;
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                const std::uint32_t at = next() % size;
+                const std::uint32_t bit = next() % 8;
+                bytes[at] = static_cast<std::uint8_t>(bytes[at] ^ (1u << bit));
+            }
+        }
+        else if (kind == 1)
+        {
+            const std::uint32_t to = next() % size;
+            bytes.resize(to);
+        }
+        else
+        {
+            const std::uint32_t at = next() % size;
+            std::uint32_t length = next() % 20000;
+            if (length > size - at)
+                length = size - at;
+            if (kind == 2)
+                std::fill(bytes.begin() + at, bytes.begin() + at + length, std::uint8_t{0});
+            else
+                bytes.erase(bytes.begin() + at, bytes.begin() + at + length);
+        }
+        TheoraVideo video;
+        std::string error;
+        std::snprintf(text, sizeof(text), "damaged %d %u", variant, kind);
+        out += text;
+        if (!video.Open(bytes, &error))
+        {
+            out += " error " + error + "\n";
+            continue;
+        }
+        out += " " + CrcOf(video.Bgra()) + "\n";
+        describe(video);
+        for (int i = 0; i < 10; ++i)
+        {
+            const std::uint32_t time = next() % (video.DurationMs() + 500);
+            const bool loop = (next() & 1) != 0;
+            step(video, time, loop);
+        }
+        // The whole video as the damaged one's alpha.
+        out += std::string("alpha ") + (video.OpenAlpha(original) ? "1" : "0");
+        out += " " + CrcOf(video.Bgra()) + "\n";
+        const std::uint32_t time = next() % (video.DurationMs() + 500);
+        step(video, time, true);
+    }
+    return out;
 }
 
 std::string DumpLevelSpawn(const std::string& path)
@@ -4373,6 +4495,8 @@ int main(int argc, char** argv)
         out = DumpParticleSeed(argv[2]);
     else if (what == "particlesgpu" && argc > 2)
         out = DumpParticlesGpu(argv[2]);
+    else if (what == "video" && argc > 2)
+        out = DumpVideo(argv[2]);
     else if (what == "particlegpu" && argc > 2)
         out = DumpParticleGpuSeed(argv[2]);
     else

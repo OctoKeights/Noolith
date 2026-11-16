@@ -6,8 +6,10 @@ version = 4
 name = "noolith-data"
 version = "0.1.0"
 dependencies = [
+ "ogg-rs",
  "rustb-vorbis",
  "rustbcx",
+ "theora-rs",
 ]
 
 [[package]]

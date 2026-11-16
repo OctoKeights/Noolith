@@ -14,6 +14,11 @@ rustbcx = { git = "https://github.com/OctoKeights/rustbcx", rev = "bd15d3deb8d8d
 # Held to one commit: move `rev` on to take a newer one, and run parity.sh's `sounds` after.
 rustb-vorbis = { git = "https://github.com/OctoKeights/rustb-vorbis", rev = "389967725a5ac165f98a9112ba0b2d7a706e2e1e" }
 
+# The games' videos: the ports of the C++'s libogg and libtheora, in this workspace until they
+# move to repositories of their own (working names). Run parity.sh's `video` after a change.
+ogg-rs = { path = "../ogg-rs" }
+theora-rs = { path = "../theora-rs" }
+
 [lints.rust]
 # Set by hand (RUSTFLAGS="--cfg noolith_check_windows" cargo check) to have the Windows-only
 # code type-checked on another system.
