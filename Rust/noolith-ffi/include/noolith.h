@@ -766,6 +766,77 @@ NoolithStr noolith_saved_game_extension(NoolithStr game);
    on disk (UTF-8), handed to each; false if there is none. */
 bool noolith_saved_game_last(NoolithStr folder, NoolithStr extension, NoolithEachStr each, void* user);
 
+/* ---- sounds and reverb -------------------------------------------------------------------- */
+
+/* A sound decoded: a whole .ogg (Ogg Vorbis) as 16-bit samples. */
+typedef struct NoolithSound NoolithSound;
+/* What X-Ray keeps in a sound file's first Vorbis comment. */
+typedef struct NoolithSoundParams
+{
+    bool from_file;         /* false: the file has none, these are the defaults */
+    float min_distance;     /* metres: full volume within this */
+    float max_distance;     /* metres: silent beyond this */
+    float base_volume;
+    uint32_t game_type;
+    float max_ai_distance;
+} NoolithSoundParams;
+typedef struct NoolithSoundInfo
+{
+    int32_t channels;
+    int32_t sample_rate;
+    size_t sample_count;    /* of all the channels together */
+    NoolithSoundParams params;
+} NoolithSoundInfo;
+/* Null (and why) if it isn't Ogg Vorbis or has no audio. */
+NoolithSound* noolith_sound_decode(NoolithStr ogg);
+void noolith_sound_free(NoolithSound* sound);
+bool noolith_sound_info(const NoolithSound* sound, NoolithSoundInfo* out);
+/* The samples, the channels interleaved; they live as long as the sound. */
+const int16_t* noolith_sound_samples(const NoolithSound* sound, size_t* count);
+
+/* A game's reverb presets (senvironment.xr). */
+typedef struct NoolithSoundEnvironments NoolithSoundEnvironments;
+/* A preset in X-Ray's units: EAX 2.0 levels in millibels, times in seconds. */
+typedef struct NoolithSoundEnvironment
+{
+    NoolithStr name;
+    float room, room_hf, room_rolloff_factor;
+    float decay_time, decay_hf_ratio;
+    float reflections, reflections_delay;
+    float reverb, reverb_delay;
+    float environment_size;     /* m */
+    float environment_diffusion;
+    float air_absorption_hf;    /* mB a metre */
+} NoolithSoundEnvironment;
+/* The same as OpenAL EFX reverb (linear gains), as Unreal's UReverbEffect has it. */
+typedef struct NoolithReverb
+{
+    float density, diffusion, gain, gain_hf, decay_time, decay_hf_ratio;
+    float reflections_gain, reflections_delay, late_gain, late_delay;
+    float air_absorption_gain_hf, room_rolloff_factor;
+    bool silent;    /* the "identity" preset: no reverb at all */
+} NoolithReverb;
+/* Presets older than version 3 are left out; null (and why) on bad data. */
+NoolithSoundEnvironments* noolith_sound_environments_load(NoolithStr bytes);
+void noolith_sound_environments_free(NoolithSoundEnvironments* environments);
+size_t noolith_sound_environments_count(const NoolithSoundEnvironments* environments);
+/* By name, any case; -1 if there is none. */
+int32_t noolith_sound_environments_index_of(const NoolithSoundEnvironments* environments, NoolithStr name);
+/* The name lives in the handle until its next call that gives text. False: no such index. */
+bool noolith_sound_environments_get(const NoolithSoundEnvironments* environments, size_t index, NoolithSoundEnvironment* out);
+bool noolith_sound_environments_reverb(const NoolithSoundEnvironments* environments, size_t index, NoolithReverb* out);
+
+/* A level's level.snd_env: triangles naming the preset on either side. */
+typedef struct NoolithSoundEnvironmentGeometry NoolithSoundEnvironmentGeometry;
+/* Its presets' names found in the presets given (an unknown one is the first); null (and
+   why) on bad data. */
+NoolithSoundEnvironmentGeometry* noolith_sound_environment_geometry_load(NoolithStr bytes, const NoolithSoundEnvironments* environments);
+void noolith_sound_environment_geometry_free(NoolithSoundEnvironmentGeometry* geometry);
+size_t noolith_sound_environment_geometry_triangle_count(const NoolithSoundEnvironmentGeometry* geometry);
+/* The preset (an index of the presets it was read with) under a listener: a ray straight
+   down. -1 if nothing is below. */
+int32_t noolith_sound_environment_geometry_query(const NoolithSoundEnvironmentGeometry* geometry, const float position[3]);
+
 /* ---- the weather ------------------------------------------------------------------------ */
 
 /* X-Ray's day (DAY_LENGTH), s. Times of day are seconds since midnight. */

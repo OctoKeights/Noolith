@@ -13,6 +13,7 @@
 pub mod combat;
 pub mod ini;
 pub mod saved_game;
+pub mod sound;
 pub mod video;
 pub mod weather;
 #[cfg(has_luajit)]

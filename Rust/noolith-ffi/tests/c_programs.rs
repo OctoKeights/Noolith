@@ -636,6 +636,175 @@ fn the_weather_through_the_interface_is_the_rusts() {
     eprintln!("{} games' weather the same through the interface", dirs.len());
 }
 
+/// What tests/c/sound.c prints decoding sounds, done with the data crate directly.
+fn sounds_direct(files: &[PathBuf]) -> String {
+    use noolith_data::sound::decode_ogg;
+    use noolith_data::text::format_g;
+    use std::fmt::Write;
+    let g = |v: f32| format_g(f64::from(v), 9);
+    let mut out = String::new();
+    for file in files {
+        match decode_ogg(&std::fs::read(file).unwrap_or_default()) {
+            Err(error) => writeln!(out, "error: {error}").unwrap(),
+            Ok(s) => {
+                let hash = s.samples.iter().flat_map(|v| v.to_le_bytes()).fold(14695981039346656037u64, |h, b| (h ^ u64::from(b)).wrapping_mul(1099511628211));
+                let p = s.params;
+                writeln!(out, "{} channels {} Hz {} samples ({}) {hash:016x}; from file {}, {}..{} m, volume {}, type {}, ai {}", s.channels, s.sample_rate, s.samples.len(), s.samples.len(), p.from_file as i32, g(p.min_dist), g(p.max_dist), g(p.base_volume), p.game_type, g(p.max_ai_dist)).unwrap();
+            }
+        }
+    }
+    out + "done\n"
+}
+
+/// What tests/c/sound.c prints of reverb presets and a level's geometry, done directly.
+fn environments_direct(library_file: &Path, geometry_file: Option<&Path>) -> String {
+    use noolith_data::mesh::to_unreal;
+    use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary};
+    use noolith_data::text::format_g;
+    use std::fmt::Write;
+    let g = |v: f32| format_g(f64::from(v), 9);
+    let mut library = SoundEnvironmentLibrary::default();
+    if let Err(error) = library.load(&std::fs::read(library_file).unwrap_or_default()) {
+        return format!("error: {error}\ndone\n");
+    }
+    let mut out = format!("presets {}\n", library.environments().len());
+    for i in 0..=library.environments().len() {
+        let Some(e) = library.environments().get(i) else {
+            writeln!(out, "{i}: none").unwrap();
+            continue;
+        };
+        let found = library.index_of(&e.name).map_or(-1, |i| i as i32);
+        writeln!(out, "{i}: {} ({found}) {} {} {} {} {} {} {} {} {} {} {} {}", e.name, g(e.room), g(e.room_hf), g(e.room_rolloff_factor), g(e.decay_time), g(e.decay_hf_ratio), g(e.reflections), g(e.reflections_delay), g(e.reverb), g(e.reverb_delay), g(e.environment_size), g(e.environment_diffusion), g(e.air_absorption_hf)).unwrap();
+        let r = to_reverb(e);
+        writeln!(out, "   reverb {} {} {} {} {} {} {} {} {} {} {} {} {}", r.silent as i32, g(r.density), g(r.diffusion), g(r.gain), g(r.gain_hf), g(r.decay_time), g(r.decay_hf_ratio), g(r.reflections_gain), g(r.reflections_delay), g(r.late_gain), g(r.late_delay), g(r.air_absorption_gain_hf), g(r.room_rolloff_factor)).unwrap();
+    }
+    writeln!(out, "no such preset {}", library.index_of("no such preset").map_or(-1, |i| i as i32)).unwrap();
+    if let Some(geometry_file) = geometry_file {
+        let mut geometry = SoundEnvironmentGeometry::default();
+        match geometry.load(&std::fs::read(geometry_file).unwrap_or_default(), &library) {
+            Err(error) => writeln!(out, "error: {error}").unwrap(),
+            Ok(()) => {
+                write!(out, "triangles {}:", geometry.triangle_count()).unwrap();
+                for x in (-1..=22).step_by(3) {
+                    for z in (-1..=22).step_by(3) {
+                        for y in (0..=8).step_by(2) {
+                            let at = to_unreal(x as f32 + 0.25, y as f32 + 0.5, z as f32 + 0.75);
+                            write!(out, " {}", geometry.query([at.x, at.y, at.z]).map_or(-1, |i| i as i32)).unwrap();
+                        }
+                    }
+                }
+                out.push('\n');
+            }
+        }
+    }
+    out + "done\n"
+}
+
+/// Sounds through the interface are the data crate's: tests/data/tone.ogg (ffmpeg's sine, 0.4
+/// s, stereo, libvorbis q0: no X-Ray comment), a file that isn't a sound, and one sound in a
+/// hundred of the games under NOOLITH_FFI_GAMES.
+#[test]
+fn sounds_through_the_interface_are_the_rusts() {
+    let Some(program) = build("sound") else { return };
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = vec![here.join("tests/data/tone.ogg"), here.join("tests/c/sound.c")];
+    if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
+        let mut found = Vec::new();
+        for game in games.split(':').filter(|g| !g.is_empty()) {
+            let mut stack = vec![PathBuf::from(game)];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogg")) {
+                        found.push(path);
+                    }
+                }
+            }
+        }
+        found.sort();
+        files.extend(found.into_iter().step_by(100));
+    }
+    for batch in files.chunks(50) {
+        let mut args = vec!["decode".to_string()];
+        args.extend(batch.iter().map(|f| f.to_string_lossy().into_owned()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let through = String::from_utf8_lossy(&run(&program, &args)).into_owned();
+        assert_eq!(through, sounds_direct(batch));
+    }
+    eprintln!("{} sounds the same through the interface", files.len());
+}
+
+/// Reverb presets and a level's sound environment geometry through the interface are the data
+/// crate's: made-up ones, and senvironment.xr of the games under NOOLITH_FFI_GAMES.
+#[test]
+fn sound_environments_through_the_interface_are_the_rusts() {
+    let Some(program) = build("sound") else { return };
+    fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+    fn preset(version: u32, name: &str, room: f32, size: f32) -> Vec<u8> {
+        let mut out = version.to_le_bytes().to_vec();
+        out.extend_from_slice(name.as_bytes());
+        out.push(0);
+        for value in [room, -500.0, 0.0, 2.0, 0.5, -1000.0, 0.02, 100.0, 0.03, size, 0.9, -5.0] {
+            out.extend_from_slice(&f32::to_le_bytes(value));
+        }
+        out
+    }
+    let library = [chunk(0, &preset(4, "identity", -10000.0, 7.5)), chunk(1, &preset(2, "too_old", 0.0, 1.0)), chunk(2, &preset(4, "Cave", -1000.0, 2.0)), chunk(3, &preset(4, "field", -3000.0, 50.0))].concat();
+    // A floor 2 m up, 20 m square, cave above and field below, and a higher triangle over one
+    // corner facing down (as the data crate's own test).
+    let vertices: [[f32; 3]; 7] = [[0.0, 2.0, 0.0], [20.0, 2.0, 0.0], [20.0, 2.0, 20.0], [0.0, 2.0, 20.0], [0.0, 6.0, 0.0], [5.0, 6.0, 0.0], [0.0, 6.0, 5.0]];
+    let triangles: [[u32; 4]; 4] = [[0, 2, 1, 1 << 16], [0, 3, 2, 1 << 16], [4, 5, 6, 1 << 16], [0, 1, 99, 0]];
+    let mut geometry = Vec::new();
+    for value in [4u32, vertices.len() as u32, triangles.len() as u32] {
+        geometry.extend_from_slice(&value.to_le_bytes());
+    }
+    geometry.extend_from_slice(&[0u8; 24]);
+    for value in vertices.iter().flatten() {
+        geometry.extend_from_slice(&value.to_le_bytes());
+    }
+    for index in triangles.iter().flatten() {
+        geometry.extend_from_slice(&index.to_le_bytes());
+    }
+    let snd_env = [chunk(0, b"cave\0field\0unknown\0"), chunk(1, &geometry)].concat();
+    let dir = folder(&[("senvironment.xr", &library), ("level.snd_env", &snd_env), ("names_only.snd_env", &chunk(0, b"cave\0")), ("broken.xr", &chunk(0, &preset(4, "cut", 0.0, 1.0)[..20]))]);
+    let mut runs: Vec<(PathBuf, Option<PathBuf>)> = vec![
+        (dir.join("senvironment.xr"), Some(dir.join("level.snd_env"))),
+        (dir.join("senvironment.xr"), Some(dir.join("names_only.snd_env"))),
+        (dir.join("broken.xr"), None),
+    ];
+    if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
+        for root in games.split(':').filter(|g| !g.is_empty()) {
+            let mut folders: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            folders.sort();
+            runs.extend(folders.iter().map(|f| f.join("senvironment.xr")).filter(|f| f.exists()).map(|f| (f, Some(dir.join("level.snd_env")))));
+        }
+    }
+    for (i, (library, geometry)) in runs.iter().enumerate() {
+        let mut args = vec!["environments".to_string(), library.to_string_lossy().into_owned()];
+        args.extend(geometry.iter().map(|g| g.to_string_lossy().into_owned()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let through = String::from_utf8_lossy(&run(&program, &args)).into_owned();
+        assert_eq!(through, environments_direct(library, geometry.as_deref()), "{args:?}");
+        if i == 0 {
+            for wanted in ["presets 3\n", "1: Cave (1) ", "3: none\n", "no such preset -1\n", "triangles 3: "] {
+                assert!(through.contains(wanted), "no \"{wanted}\" in:\n{through}");
+            }
+            // The cave above the floor, the field never (nothing is below the floor), and the
+            // high triangle's back over its corner.
+            let line = through.lines().find(|l| l.starts_with("triangles")).unwrap();
+            assert!(line.contains(" 1") && line.contains(" 2") && line.contains(" -1"), "{line}");
+        }
+    }
+    eprintln!("{} sound environments the same through the interface", runs.len());
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]
