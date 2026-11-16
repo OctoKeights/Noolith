@@ -546,6 +546,11 @@ impl Core {
         true
     }
 
+    /// How many effectors are playing.
+    pub fn post_effectors_playing(&self) -> usize {
+        self.post_effectors.borrow().playing.count()
+    }
+
     /// A frame of the effectors: what the front end applies to the picture.
     pub fn update_post_effectors(&self, delta_seconds: f32) -> PostProcessInfo {
         let mut effectors = self.post_effectors.borrow_mut();
