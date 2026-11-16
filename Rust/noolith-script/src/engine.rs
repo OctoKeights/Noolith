@@ -60,6 +60,22 @@ pub trait Host {
     /// level.enable_input() / disable_input(): the player's controls (movement, look and the
     /// game's keys; X-Ray's g_bDisableAllInput). The dialogs' and menu's own input stays.
     fn set_input_enabled(&self, _enabled: bool) {}
+    /// The scripts' sounds (sound_object): the host plays one and answers for it by its handle
+    /// (0: none, such as a sound that isn't there). update_sound changes a playing sound's
+    /// position, volume, frequency and distances; a deferred stop lets it end softly.
+    fn start_sound(&self, _play: &SoundPlay) -> u32 {
+        0
+    }
+    fn update_sound(&self, _handle: u32, _now: &SoundPlay) {}
+    fn stop_sound(&self, _handle: u32, _deferred: bool) {}
+    /// Still playing, or waiting for its delay.
+    fn sound_playing(&self, _handle: u32) -> bool {
+        false
+    }
+    /// A sound's length in milliseconds, 0 if it isn't there.
+    fn sound_length(&self, _name: &str) -> u32 {
+        0
+    }
     /// level.add_pp_effector(file, id, loop) / remove_pp_effector(id): a post-process effector
     /// (anims\<file>.ppe) by the scripts' id; file is empty when it's removed.
     fn post_process_effector(&self, _id: i32, _file: &str, _cyclic: bool) {}
@@ -80,6 +96,35 @@ pub trait Host {
     /// Where the saved games are; empty for <game data>/saves.
     fn saves_dir(&self) -> String {
         String::new()
+    }
+}
+
+/// A world sound the scripts play (sound_object, X-Ray's CScriptSound and its ref_sound).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoundPlay {
+    /// "anomaly\\teleport_incoming" (under sounds\, no extension)
+    pub name: String,
+    /// attach_tail: sounds played one after another once it ends
+    pub tails: Vec<String>,
+    /// at position, else 2D (sm_2D; a stereo file is always 2D)
+    pub positioned: bool,
+    /// X-Ray space
+    pub position: [f32; 3],
+    /// sm_Looped
+    pub looped: bool,
+    /// seconds before it starts
+    pub delay: f32,
+    /// times the file's own
+    pub volume: f32,
+    pub frequency: f32,
+    /// metres; 0: the file's own
+    pub min_distance: f32,
+    pub max_distance: f32,
+}
+
+impl Default for SoundPlay {
+    fn default() -> SoundPlay {
+        SoundPlay { name: String::new(), tails: Vec::new(), positioned: false, position: [0.0; 3], looped: false, delay: 0.0, volume: 1.0, frequency: 1.0, min_distance: 0.0, max_distance: 0.0 }
     }
 }
 
@@ -283,6 +328,10 @@ pub struct Core {
     pub(crate) weapon_shown: Cell<bool>,
     pub(crate) weapon_blocks: Cell<i32>,
     pub(crate) post_effectors: RefCell<crate::game_object::PostEffectorStore>,
+    /// The player as the game keeps them (their inventory and condition), when the host has one.
+    game_actor: RefCell<Option<Rc<RefCell<noolith_data::game::actor::Actor>>>>,
+    /// What the people's exports keep between calls.
+    pub(crate) people: crate::exports_people::Kept,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -463,6 +512,15 @@ impl Core {
             *self.game_ini.borrow_mut() = Some(ini.clone());
             ini
         })
+    }
+
+    /// The player the host keeps (it lives across levels and script restarts).
+    pub fn set_game_actor(&self, actor: Option<Rc<RefCell<noolith_data::game::actor::Actor>>>) {
+        *self.game_actor.borrow_mut() = actor;
+    }
+
+    pub fn game_actor(&self) -> Option<Rc<RefCell<noolith_data::game::actor::Actor>>> {
+        self.game_actor.borrow().clone()
     }
 
     /// The UI's context (its fonts, textures and string table), loaded when first needed.
@@ -991,6 +1049,8 @@ impl Engine {
             weapon_shown: Cell::new(true),
             weapon_blocks: Cell::new(0),
             post_effectors: Default::default(),
+            game_actor: RefCell::new(None),
+            people: Default::default(),
         });
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());

@@ -231,6 +231,8 @@ pub enum Wanted {
     Bool,
     Number,
     Task,
+    /// Whatever it gives, held in the state's registry for the caller (to push, then let go).
+    Kept,
 }
 
 /// What a virtual function gave.
@@ -239,6 +241,7 @@ pub enum Given {
     Bool(bool),
     Number(f64),
     Task(Option<SmartTerrainTask>),
+    Kept(c_int),
 }
 
 const CALL_MEMBER: &CStr = c"noolith.call_member";
@@ -319,6 +322,7 @@ impl Core {
                 Wanted::Nothing => Ok(Given::Nothing),
                 Wanted::Bool if lua_type(l, -1) == LUA_TBOOLEAN => Ok(Given::Bool(lua_toboolean(l, -1) != 0)),
                 Wanted::Number if lua_type(l, -1) == LUA_TNUMBER => Ok(Given::Number(lua_tonumber(l, -1))),
+                Wanted::Kept => Ok(Given::Kept(luaL_ref(l, LUA_REGISTRYINDEX))),
                 Wanted::Task if lua_isnil(l, -1) => Ok(Given::Task(None)),
                 Wanted::Task => Stack { l }.get::<SmartTerrainTask>(lua_gettop(l)).map(|task| Given::Task(Some(task))).map_err(|_| CAST_FAILED.to_string()),
                 _ => Err(CAST_FAILED.to_string()),

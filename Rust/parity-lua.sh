@@ -5,9 +5,11 @@
 #   Rust/parity-lua.sh <C++ harness> <converted game folder> <level> [--record]
 #
 # The harness is the C++ NoolithScriptHarness (Converter/ScriptHarness); the game and level are
-# what it starts on. A report named game_* is about that game's data, and one named newgame_*
-# about the new game the engine makes of it: that one the harness runs as soon as its new game
-# is made (--new-game-lua), both engines with the same seed for the scripts' random numbers.
+# what it starts on. A report named game_* is about that game a second into a new game (the
+# actor's object and thirty frames), run by this harness and by the Rust one
+# (noolith-script-harness); one named newgame_* is about the new game the engine makes: that one
+# the harness runs as soon as its new game is made (--new-game-lua). Both engines have the same
+# seed for the scripts' random numbers.
 # The others use no game data. NOOLITH_LUAJIT_LIB_DIR must be set for the Rust build. With
 # --record the C++ reports of the last kind are written as <name>.expected, which `cargo test`
 # then holds the Rust engine to.
@@ -23,6 +25,7 @@ level=$3
 record=${4:-}
 (cd "$here" && cargo build --release -q -p noolith-script) || exit 2
 rust="$here/target/release/noolith-lua-run"
+rust_harness="$here/target/release/noolith-script-harness"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bad=0
@@ -35,8 +38,8 @@ for file in "$here"/noolith-script/tests/*.lua; do
             NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 0 --quiet --assume-sounds --seed 12345 --new-game-lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
             NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" "$game" "$level" 12345 > "$tmp/rust.log" 2>&1 ;;
         game_*)
-            NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 1 --quiet --assume-sounds --lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
-            NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" "$game" "$level" > "$tmp/rust.log" 2>&1 ;;
+            NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 1 --quiet --assume-sounds --seed 12345 --lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
+            NOOLITH_LUA_REPORT="$tmp/rust" "$rust_harness" "$game" "$level" 1 --quiet --assume-sounds --seed 12345 --lua "$(cat "$file")" > "$tmp/rust.log" 2>&1 ;;
         *)
             NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 1 --quiet --assume-sounds --lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
             NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" > "$tmp/rust.log" 2>&1 ;;

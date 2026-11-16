@@ -175,8 +175,16 @@ mod harness {
         let counts = Rc::new(Counts::default());
         let host = HarnessHost { disk, quiet, counts: counts.clone() };
         let mut engine = Engine::new(Box::new(host), &data_dir);
+        // The player as the persistent game makes them (MakeNewActor).
+        let catalogue = Rc::new(noolith_data::game::items::ItemCatalogue::new(Some(Rc::new(engine.system_ini().borrow().clone()))));
+        let actor = Rc::new(RefCell::new(noolith_data::game::actor::Actor::default()));
+        {
+            let read = |path: &str| engine.host().read_file(&format!("{}/{}", engine.config_dir(), path.replace('\\', "/"))).map(|bytes| noolith_data::text::from_game_bytes(&bytes));
+            actor.borrow_mut().new_game(&catalogue, Some(&read));
+        }
         let started = engine.start();
         println!("== start: {} ({} s)", if started { "ok" } else { "with errors" }, elapsed());
+        engine.set_game_actor(Some(actor.clone()));
         engine.set_level_name(&level);
         if let Some(seed) = &seed {
             if let Err(error) = engine.run_string(&format!("math.randomseed({})", noolith_data::text::strtoul(seed))) {

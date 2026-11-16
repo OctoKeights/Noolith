@@ -61,12 +61,158 @@ pub struct GameObject {
     pub dead: bool,
     /// CAI_Stalker's sniper update rate: the scheduler's shortest interval.
     pub sniper_update_rate: bool,
+    /// invulnerable (CCustomMonster's): hits do it no harm. Kept for the host to read.
+    pub invulnerable: bool,
+    // The space restrictions (CRestrictedObject): names, comma-separated.
+    pub base_out_restrictions: String,
+    pub base_in_restrictions: String,
+    pub out_restrictions: String,
+    pub in_restrictions: String,
+    pub take_items_enabled: bool,
+    pub can_select_weapon: bool,
+    pub talk_enabled: bool,
+    pub break_talk_allowed: bool,
+    pub trade_enabled: bool,
+    pub start_dialog: String,
+    pub tip_text: String,
+    // The conditions of someone who isn't the player.
+    pub psy_health: f32,
+    pub power: f32,
+    pub radiation: f32,
+    pub bleeding: f32,
+    pub morale: f32,
+    /// What a person's scripts ask of its movement, sight, animations and weapon.
+    pub person: PersonState,
+    // The NPC sound player (CSoundPlayer).
+    pub sound_prefix: String,
+    pub sounds: BTreeMap<u32, Rc<Vec<String>>>,
+    pub sound_mask: u32,
+    pub playing_sounds: Vec<PlayingSound>,
+    pub death_sound_enabled: bool,
+}
+
+/// A script animation still to play (CStalkerAnimationManager::add_script_animation).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScriptAnimation {
+    pub name: String,
+    pub hand_usage: bool,
+    pub use_movement_controller: bool,
+}
+
+/// CStalkerMovementManager's, CSightManager's and CObjectHandler's state as the scripts set it:
+/// the states asked for are the states it's in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PersonState {
+    /// MonsterSpace::EBodyState: crouch 0, stand 1
+    pub body_state: i32,
+    /// EMovementType: walk 0, run 1, stand 2
+    pub movement_type: i32,
+    /// EMentalState: danger 0, free 1, panic 2
+    pub mental_state: i32,
+    /// MovementManager::EPathType: game 0, level 1, patrol 2, none 3
+    pub path_type: i32,
+    /// DetailPathManager::EDetailPathType
+    pub detail_path_type: i32,
+    pub dest_level_vertex: u32,
+    pub dest_game_vertex: u16,
+    /// CInventory::m_iActiveSlot (NO_ACTIVE_SLOT)
+    pub active_slot: u32,
+    pub desired_position: Option<Fvector>,
+    pub desired_direction: Option<Fvector>,
+    pub patrol_path: String,
+    /// PatrolPathManager's start and route types
+    pub patrol_start: i32,
+    pub patrol_route: i32,
+    pub patrol_random: bool,
+    pub movement_enabled: bool,
+    /// SightManager::ESightType: the current direction
+    pub sight_type: i32,
+    pub sight_vector: Fvector,
+    pub sight_object: u16,
+    pub sight_torso: bool,
+    /// MonsterSpace::EObjectAction
+    pub item_action: i32,
+    pub item_object: u16,
+    /// The script animations still to play, the first playing.
+    pub animations: Vec<ScriptAnimation>,
+}
+
+impl Default for PersonState {
+    fn default() -> PersonState {
+        PersonState {
+            body_state: 1,
+            movement_type: 2,
+            mental_state: 1,
+            path_type: 1,
+            detail_path_type: 1,
+            dest_level_vertex: 0xFFFF_FFFF,
+            dest_game_vertex: 0xFFFF,
+            active_slot: 0xFFFF_FFFF,
+            desired_position: None,
+            desired_direction: None,
+            patrol_path: String::new(),
+            patrol_start: 0,
+            patrol_route: 0,
+            patrol_random: false,
+            movement_enabled: true,
+            sight_type: 0,
+            sight_vector: Fvector::default(),
+            sight_object: 0xFFFF,
+            sight_torso: false,
+            item_action: -1,
+            item_object: 0xFFFF,
+            animations: Vec::new(),
+        }
+    }
+}
+
+/// A sound someone is saying (or about to).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlayingSound {
+    pub handle: u32,
+    pub stop_time: u32,
+    pub start_time: u32,
 }
 
 /// A level object as the engine and the scripts share it.
 pub type ObjectRef = Rc<RefCell<GameObject>>;
 
 impl GameObject {
+    pub fn new(desc: ObjectSpawn) -> GameObject {
+        GameObject {
+            desc,
+            binder: None,
+            callbacks: BTreeMap::new(),
+            binder_failed: false,
+            planner_failed: false,
+            dead: false,
+            sniper_update_rate: false,
+            invulnerable: false,
+            base_out_restrictions: String::new(),
+            base_in_restrictions: String::new(),
+            out_restrictions: String::new(),
+            in_restrictions: String::new(),
+            take_items_enabled: true,
+            can_select_weapon: true,
+            talk_enabled: false,
+            break_talk_allowed: true,
+            trade_enabled: true,
+            start_dialog: String::new(),
+            tip_text: String::new(),
+            psy_health: 1.0,
+            power: 1.0,
+            radiation: 0.0,
+            bleeding: 0.0,
+            morale: 1.0,
+            person: PersonState::default(),
+            sound_prefix: String::new(),
+            sounds: BTreeMap::new(),
+            sound_mask: 0,
+            playing_sounds: Vec::new(),
+            death_sound_enabled: true,
+        }
+    }
+
     pub fn position(&self) -> Fvector {
         Fvector::new(self.desc.position[0], self.desc.position[1], self.desc.position[2])
     }
@@ -272,12 +418,13 @@ impl Core {
             return None;
         }
         let (id, name, section) = (spawn.id, spawn.name.clone(), spawn.section.clone());
-        let object = Rc::new(RefCell::new(GameObject { desc: spawn, binder: None, callbacks: BTreeMap::new(), binder_failed: false, planner_failed: false, dead: false, sniper_update_rate: false }));
+        let object = Rc::new(RefCell::new(GameObject::new(spawn)));
         self.objects.borrow_mut().insert(id, object.clone());
         // CGameObject::net_Spawn: shedule_register (the actor's frame is its host's, every frame).
         if id != 0 {
             self.level_scheduler.borrow_mut().register(u32::from(id), self.host().time_global());
         }
+        self.prepare_person(&object);
         // CScriptBinder::reload: the section's script_binding function, called with the object.
         let Some(binding) = self.system_ini().borrow().read_string(&section, "script_binding").map(str::to_string) else {
             return Some(object);
@@ -369,6 +516,8 @@ impl Core {
             }
         }
         self.level_scheduler.borrow_mut().unregister(u32::from(id)); // CGameObject::net_Destroy: shedule_unregister
+        self.stop_sounds(&object.borrow()); // what it says goes with it
+        object.borrow_mut().playing_sounds.clear();
         let held = self.objects.borrow().get(&id).is_some_and(|held| Rc::ptr_eq(held, object));
         if held {
             self.objects.borrow_mut().remove(&id);

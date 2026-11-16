@@ -35,6 +35,8 @@ pub mod exports_objects;
 #[cfg(has_luajit)]
 pub mod exports_patrol;
 #[cfg(has_luajit)]
+pub mod exports_people;
+#[cfg(has_luajit)]
 pub mod exports_server;
 #[cfg(has_luajit)]
 pub mod factory;

@@ -147,7 +147,9 @@ fn frame(stack: &Stack) -> crate::engine::FrameInfo {
 /// Registers `game_object`, `object_binder`, `render_device` with `device()`, and the level's
 /// functions (`ExportObjects`, without the parts of the other sources).
 pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
-    lua.class::<ObjectHandle>("game_object")
+    crate::exports_people::register_people(lua)?;
+    let game_object = lua
+        .class::<ObjectHandle>("game_object")
         .function("id", f!(|s| { let v = read(s, |o| o.desc.id)?; number(s, f64::from(v)) }))
         .function("name", f!(|s| { let v = read(s, |o| o.desc.name.clone())?; text(s, &v) }))
         .function("section", f!(|s| { let v = read(s, |o| o.desc.section.clone())?; text(s, &v) }))
@@ -189,8 +191,9 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         .function("center", f!(center))
         .function("hide_weapon", f!(|s| { let (core, _) = this_core(s)?; core.block_weapon(true); Ok(0) }))
         .function("restore_weapon", f!(|s| { let (core, _) = this_core(s)?; core.block_weapon(false); Ok(0) }))
-        .function("inside", f!(inside))
-        .register()?;
+        .function("inside", f!(inside));
+    // A person's and a monster's functions (ScriptPeople.cpp).
+    crate::exports_people::add_people(game_object).register()?;
 
     lua.class::<Binder>("object_binder")
         .constructor(|stack| Ok(Binder { object: stack.with(2, |h: &ObjectHandle| h.0.clone()).ok() }))
