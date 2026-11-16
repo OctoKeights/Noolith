@@ -886,7 +886,9 @@ mod tests {
 
     const SYSTEM: &str = "[actor]\nclass = O_ACTOR\n[stalker]\nclass = AI_STL_S\nscript_binding = logic.bind\n[dog]\nclass = AI_DOG_R\nscript_binding = logic.bind\n";
     // The game's own number for the ALife planner; the rest are the engine's.
-    const GLOBALS: &str = "stalker_ids = { action_alife_planner = 60 } function start_game_callback() end";
+    // (A person's class is the scripts' own, as in the games: AI_STL_S isn't an engine class.)
+    const GLOBALS: &str = "stalker_ids = { action_alife_planner = 60 } function start_game_callback() end
+        class 'se_stalker' (cse_alife_human_stalker) function se_stalker:__init(section) super(section) end";
     const LOGIC: &str = "trace = {}
         wanted = false
         class 'wants' (property_evaluator)
@@ -916,10 +918,18 @@ mod tests {
         function bind(object) object:bind_object(binder(object)) end";
 
     fn game() -> (crate::Engine, Rc<RefCell<Vec<String>>>) {
-        let (mut engine, log) = engine(&[("configs/system.ltx", SYSTEM), ("configs/alife.ltx", "[alife]\n"), ("scripts/_g.script", GLOBALS), ("scripts/logic.script", LOGIC)]);
+        let (mut engine, log) = engine(&[
+            ("configs/system.ltx", SYSTEM),
+            ("configs/alife.ltx", "[alife]\n"),
+            ("configs/script.ltx", "[common]\nclass_registrators = registrator.register\n"),
+            ("scripts/_g.script", GLOBALS),
+            ("scripts/registrator.script", "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end"),
+            ("scripts/logic.script", LOGIC),
+        ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
-        engine.lua().run_str("alife():create('stalker', vector():set(3, 0, 4), 0, 0) alife():create('dog', vector():set(3, 0, 4), 0, 0)").unwrap();
+        let made = engine.lua().run_str("return alife():create('stalker', vector():set(3, 0, 4), 0, 0).id, alife():create('dog', vector():set(3, 0, 4), 0, 0).id").unwrap();
+        assert_eq!(made, vec![Value::Number(1.0), Value::Number(2.0)]);
         engine.spawn_object(ObjectSpawn { id: 0, name: "actor".into(), section: "actor".into(), ..ObjectSpawn::default() }).unwrap();
         engine.spawn_object(ObjectSpawn { id: 1, name: "wolf".into(), section: "stalker".into(), ..ObjectSpawn::default() }).unwrap();
         engine.spawn_object(ObjectSpawn { id: 2, name: "rex".into(), section: "dog".into(), ..ObjectSpawn::default() }).unwrap();
