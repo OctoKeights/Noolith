@@ -80,6 +80,23 @@ impl Fvector {
             self
         }
     }
+    /// A random direction (Fvector::random_dir): drawn from one generator for the whole program,
+    /// seeded as the C++'s, the three numbers in the order its compilers draw a call's
+    /// arguments (the last first).
+    pub fn random_dir() -> Fvector {
+        RANDOM_DIR.with(|random| {
+            let mut random = random.borrow_mut();
+            loop {
+                let z = random.uniform_f32(-1.0, 1.0);
+                let y = random.uniform_f32(-1.0, 1.0);
+                let x = random.uniform_f32(-1.0, 1.0);
+                let v = Fvector { x, y, z };
+                if !(v.square_magnitude() > 1.0 || v.square_magnitude() < 1e-6) {
+                    return v.normalize();
+                }
+            }
+        })
+    }
     pub fn normalize_safe(self) -> Fvector {
         let m = self.square_magnitude();
         if m > FLT_EPSILON {
@@ -177,6 +194,16 @@ impl Fvector {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn random_directions_are_the_cpp_ones() {
+        // What GCC's build of the C++ draws first (seed 0x5eed, the last argument first).
+        let want = [[0.630119801f32, 0.529392719, -0.56806016], [-0.954360545, -0.2866126, 0.0839588046], [-0.790191174, 0.461983591, 0.402702332]];
+        for w in want {
+            let v = super::Fvector::random_dir();
+            assert!((v.x - w[0]).abs() < 1e-6 && (v.y - w[1]).abs() < 1e-6 && (v.z - w[2]).abs() < 1e-6, "{v:?} {w:?}");
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -242,3 +269,7 @@ pub struct Flags8(pub u8);
 pub struct Flags16(pub u16);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags32(pub u32);
+
+thread_local! {
+    static RANDOM_DIR: std::cell::RefCell<noolith_data::cpp::Mt19937> = std::cell::RefCell::new(noolith_data::cpp::Mt19937::new(0x5eed));
+}

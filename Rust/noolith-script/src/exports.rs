@@ -293,6 +293,7 @@ pub fn register_vector(lua: &mut Lua) -> Result<(), String> {
         .function("getH", method!(|s| { let this = this(s)?; number(s, this.get_h()) }))
         .function("getP", method!(|s| { let this = this(s)?; number(s, this.get_p()) }))
         .function("setHP", method!(|s| { let (h, p) = (s.number_lenient(2) as f32, s.number_lenient(3) as f32); this(s)?; changed(s, Fvector::from_hp(h, p)) }))
+        .function("random_dir", method!(|s| { this(s)?; changed(s, Fvector::random_dir()) }))
         .function("reflect", method!(|s| { let (d, n) = two_vectors(s, "reflect")?; this(s)?; changed(s, Fvector::reflect(d, n)) }))
         .function("slide", method!(|s| { let (d, n) = two_vectors(s, "slide")?; this(s)?; changed(s, Fvector::slide(d, n)) }))
         .register()
