@@ -1,5 +1,6 @@
 //! X-Ray's UI (the port of `Converter/NoolithData/src/Ui`).
 
+pub mod actor_menu;
 pub mod controls;
 pub mod core;
 pub mod dialog;

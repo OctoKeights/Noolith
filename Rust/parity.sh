@@ -196,6 +196,11 @@
 #             made-up actor, through 200 made-up doings: opened and closed, its tabs, the map
 #             moved, zoomed and dragged, tasks, spots, the clock
 #   pda       the same over made-up layouts and maps, 50 times (needs no files)
+#   actormenus  the inventory of each game folder (actor_menu.xml, or Shadow of Chernobyl's
+#             inventory, body search and trade files) over the game's items, with a made-up
+#             body, box and trader, through 300 made-up doings: items moved by double clicks
+#             and drags, the right click's menu, used, dropped, taken, given, sold and bought
+#   actormenu  the same over made-up layouts and a made-up game, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -384,6 +389,7 @@ seeded talkwnd 50
 seeded mainmenu 50
 seeded sequence 50
 seeded pda 50
+seeded actormenu 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -434,6 +440,7 @@ folder talkwnds
 folder mainmenus
 folder sequences
 folder pdas
+folder actormenus
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

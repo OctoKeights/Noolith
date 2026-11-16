@@ -253,6 +253,10 @@
 //                                         and the levels) over a made-up actor, through 200
 //                                         made-up doings: tabs, the map moved and zoomed, tasks
 //   NoolithParityDump pda <seed>          the same over made-up layouts and maps
+//   NoolithParityDump actormenus <folder> the inventory of a game folder (actor_menu.xml, or Shadow of
+//                                         Chernobyl's three files) over its items, with a body, a box and
+//                                         a trader made up: items moved, used, dropped, sold and bought
+//   NoolithParityDump actormenu <seed>    the same over made-up layouts and a made-up game
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -322,6 +326,7 @@
 #include "NoolithData/Ui/UiMainMenu.h"
 #include "NoolithData/Ui/UiSequencer.h"
 #include "NoolithData/Ui/UiPda.h"
+#include "NoolithData/Ui/UiActorMenu.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -13242,6 +13247,899 @@ std::string DumpPdaSeed(const std::string& seedText)
     return out;
 }
 
+// --- the inventory, search and trade windows (Ui/UiActorMenu)
+
+// What the dump's partners hold: items of their own, made as a game's host would make them.
+struct DumpHeld
+{
+    noolith::game::Actor* actor = nullptr;
+    const noolith::game::ItemCatalogue* catalogue = nullptr;
+    std::vector<std::unique_ptr<noolith::game::Item>> held;
+    std::uint32_t* nextId = nullptr;
+    void Hold(const std::string& section)
+    {
+        auto item = std::make_unique<noolith::game::Item>();
+        item->id = (*nextId)++;
+        item->section = section;
+        item->info = catalogue->Get(section);
+        if (item->info)
+        {
+            item->ammo = item->info->kind == noolith::game::ItemKind::Ammo ? item->info->boxSize : 0;
+            item->portions = item->info->portions;
+        }
+        held.push_back(std::move(item));
+    }
+    std::vector<noolith::game::Item*> All()
+    {
+        std::vector<noolith::game::Item*> out;
+        for (auto& i : held)
+            out.push_back(i.get());
+        return out;
+    }
+    bool Release(const noolith::game::Item* item)
+    {
+        for (auto it = held.begin(); it != held.end(); ++it)
+            if (it->get() == item)
+            {
+                actor->inventory.Add(item->section, false);
+                held.erase(it);
+                return true;
+            }
+        return false;
+    }
+    std::string Text()
+    {
+        std::string text;
+        for (auto& i : held)
+            text += std::to_string(i->id) + " " + i->section + "\n";
+        return text;
+    }
+};
+
+struct DumpBody : noolith::ui::SearchPartner
+{
+    DumpHeld h;
+    bool takes = true;
+    std::vector<noolith::game::Item*> Items() override { return h.All(); }
+    void Take(noolith::game::Item* item) override { h.Release(item); }
+    bool Give(noolith::game::Item* item) override
+    {
+        if (!takes)
+            return false;
+        h.Hold(item->section);
+        h.actor->inventory.Remove(item);
+        return true;
+    }
+};
+
+struct DumpTrader : noolith::ui::TradePartner
+{
+    DumpHeld h;
+    int money = 500;
+    float maxWeight = 30.0f;
+    std::uint32_t refuse = 3;
+    std::string* out = nullptr;
+    std::vector<noolith::game::Item*> Items() override { return h.All(); }
+    int Money() override { return money; }
+    int Price(const noolith::game::Item* item, bool theyBuy) override { return static_cast<int>(theyBuy ? item->Cost() * 0.5f : item->Cost() * 2.0f); }
+    bool Buys(const noolith::game::Item* item) override { return (item->id + static_cast<std::uint32_t>(item->section.size())) % refuse != 0; }
+    float Weight() override
+    {
+        float total = 0.0f;
+        for (auto& i : h.held)
+            total += i->Weight();
+        return total;
+    }
+    float MaxWeight() override { return maxWeight; }
+    void Perform(const std::vector<noolith::game::Item*>& fromActor, const std::vector<noolith::game::Item*>& toActor, int actorGets, int actorPays) override
+    {
+        *out += "  deal " + std::to_string(fromActor.size()) + " " + std::to_string(toActor.size()) + " " + std::to_string(actorGets) + " " + std::to_string(actorPays) + "\n";
+        for (noolith::game::Item* i : fromActor)
+        {
+            h.Hold(i->section);
+            h.actor->inventory.Remove(i);
+        }
+        for (noolith::game::Item* i : toActor)
+            h.Release(i);
+        h.actor->money += actorGets - actorPays;
+        if (money >= 0)
+            money -= actorGets - actorPays;
+    }
+};
+
+// The drag and drop lists that can be seen (their windows are named after their nodes).
+void DumpShownLists(noolith::ui::Window* w, std::vector<noolith::ui::Window*>& lists, std::vector<noolith::ui::Window*>& cells)
+{
+    if (!w->IsShown())
+        return;
+    if (w->WindowName().compare(0, 8, "dragdrop") == 0)
+        lists.push_back(w);
+    if (w->WindowName() == "Cell Item")
+        cells.push_back(w);
+    for (noolith::ui::Window* child : w->GetChildWndList())
+        DumpShownLists(child, lists, cells);
+}
+
+// The window over a game's items and a layout, through made-up doings: items added and changed,
+// the three modes, double clicks, right clicks and their menu, drags, the buttons, keys, time.
+void DumpActorMenuOf(noolith::ui::Context& ctx, const noolith::Ini& system, const std::function<bool(const std::string&, std::string&)>& readConfig, const Next& next, std::string& out, int steps)
+{
+    using namespace noolith::game;
+    using namespace noolith::ui;
+    static const char* const buttonNames[6] = {"exit_button", "takeall_button", "trade_buy_button", "trade_sell_button", "take_all_btn", "button"};
+    ItemCatalogue catalogue(&system);
+    std::vector<std::string> pool;
+    for (const auto& section : system.Sections())
+        if (catalogue.Get(section->name))
+            pool.push_back(section->name);
+    Actor actor;
+    actor.NewGame(catalogue, readConfig);
+    std::uint32_t nextId = 9000;
+    DumpBody body, box;
+    DumpTrader trader;
+    for (DumpHeld* h : {&body.h, &box.h, &trader.h})
+    {
+        h->actor = &actor;
+        h->catalogue = &catalogue;
+        h->nextId = &nextId;
+    }
+    body.name = "st_ok";
+    body.community = "stalker";
+    body.icon = "chk_e";
+    box.person = false;
+    trader.name = "Sidorovich";
+    trader.community = "trader";
+    trader.icon = "btn_e";
+    trader.out = &out;
+    const std::uint32_t start = next();
+    for (std::uint32_t i = 0; i < 6 + start % 8 && !pool.empty(); ++i)
+    {
+        const std::uint32_t a = next();
+        const std::string& section = pool[a % pool.size()];
+        switch ((a >> 16) % 4)
+        {
+        case 0: body.h.Hold(section); break;
+        case 1: trader.h.Hold(section); break;
+        case 2: box.h.Hold(section); break;
+        default: actor.inventory.Add(section, (a >> 18) % 2 != 0); break;
+        }
+    }
+    ctx.playSound = [&out](const std::string& sound) { out += "  sound " + sound + "\n"; };
+    DialogHolder holder;
+    ActorMenu* menu = new ActorMenu();
+    menu->showMessage = [&out](const std::string& text, const std::string& customStatic) { out += "  message " + text + " " + customStatic + "\n"; };
+    menu->onDrop = [&out](const Item& i) { out += "  drop " + i.section + " " + std::to_string(i.ammo) + " " + Num(i.condition) + "\n"; };
+    if ((start >> 10) % 2 != 0)
+        menu->playSound = [&out](const std::string& sound) { out += "  play " + sound + "\n"; };
+    const bool ok = menu->Init();
+    menu->SetActor(&actor);
+    std::string tree;
+    DumpTreeOf(menu, 0, tree);
+    out += "init " + std::to_string(ok) + " pool " + std::to_string(pool.size()) + " items " + std::to_string(actor.inventory.All().size()) + "\n" + tree;
+    const auto report = [&] {
+        menu->Update();
+        ctx.draw.Clear();
+        if (menu->IsShown())
+            holder.DoRenderDialogs();
+        else
+            menu->Draw();
+        tree.clear();
+        DumpTreeOf(menu, 0, tree);
+        std::string inventory;
+        for (const Item* i : actor.inventory.All())
+            inventory += std::to_string(i->id) + " " + i->section + " " + std::to_string(static_cast<int>(i->place)) + " " + std::to_string(i->slot) + " " + std::to_string(i->ammo) + " " + std::to_string(i->portions) + " " +
+                         Num(i->condition) + "\n";
+        out += " shown " + std::to_string(menu->IsShown()) + " open " + std::to_string(holder.OpenCount()) + " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " tree " + Crc(tree) +
+               " inventory " + std::to_string(actor.inventory.All().size()) + " " + Crc(inventory) + " held " + std::to_string(body.h.held.size()) + " " + std::to_string(box.h.held.size()) + " " +
+               std::to_string(trader.h.held.size()) + " " + Crc(body.h.Text() + "|" + box.h.Text() + "|" + trader.h.Text()) + " money " + std::to_string(actor.money) + " " + std::to_string(trader.money) + " quick " +
+               actor.quickSlots[0] + "|" + actor.quickSlots[1] + "|" + actor.quickSlots[2] + "|" + actor.quickSlots[3] + " active " + std::to_string(actor.activeSlot) + " mode " +
+               std::to_string(menu->Search() == &body ? 1 : menu->Search() == &box ? 2 : 0) + std::to_string(menu->Trade() != nullptr) + "\n";
+    };
+    // A point in one of the lists (more often near its start, where the items lie), or anywhere.
+    const auto at = [&](std::uint32_t m) {
+        std::vector<Window*> lists, cells;
+        DumpShownLists(menu, lists, cells);
+        if (lists.empty() || m % 8 == 7)
+            return Vec2(static_cast<float>((m >> 5) % 1024), static_cast<float>((m >> 15) % 512));
+        if (m % 8 < 4 && !cells.empty())
+        {
+            // on an item
+            const Rect c = cells[(m >> 3) % cells.size()]->GetAbsoluteRect();
+            return Vec2(c.x1 + 1.0f + static_cast<float>((m >> 14) % 8), c.y1 + 1.0f + static_cast<float>((m >> 17) % 8));
+        }
+        const Rect r = lists[(m >> 3) % lists.size()]->GetAbsoluteRect();
+        float fx = static_cast<float>((m >> 5) % 64) / 64.0f;
+        float fy = static_cast<float>((m >> 11) % 64) / 64.0f;
+        if ((m >> 17) % 4 != 0)
+        {
+            fx = fx * 0.25f;
+            fy = fy * 0.125f;
+        }
+        const float dx = fx * (r.x2 - r.x1);
+        const float dy = fy * (r.y2 - r.y1);
+        return Vec2(r.x1 + dx, r.y1 + dy);
+    };
+    const auto mouse = [&](const Vec2& p, int action) {
+        ctx.cursor = p;
+        const bool handled = menu->OnMouseAction(p.x, p.y, action);
+        out += handled ? "1" : "0";
+    };
+    report();
+    for (int step = 0; step < steps && ok; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t k = next();
+        const std::uint32_t what = n % 16;
+        const std::vector<Item*> all = actor.inventory.All();
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + " ";
+        // (Mostly open: a closed window does little.)
+        if (!menu->IsShown() && (n >> 8) % 4 != 0)
+            holder.StartDialog(menu, true);
+        if (what == 0)
+        {
+            if (!pool.empty() && all.size() < 40)
+            {
+                const Item* added = actor.inventory.Add(pool[m % pool.size()], (k & 1) != 0);
+                out += "add " + std::to_string(added ? added->id : 0);
+                menu->UpdateContents();
+            }
+        }
+        else if (what == 1)
+        {
+            if (!menu->IsShown())
+                holder.StartDialog(menu, true);
+            else if (m % 3 == 0)
+                menu->HideDialog();
+        }
+        else if (what == 2)
+        {
+            switch (m % 5)
+            {
+            case 0:
+                menu->SetSearch(nullptr);
+                menu->SetTrade(nullptr);
+                break;
+            case 1: menu->SetSearch(&body); break;
+            case 2: menu->SetSearch(&box); break;
+            default: menu->SetTrade(&trader); break;
+            }
+        }
+        else if (what == 3)
+        {
+            const Vec2 p = at(m);
+            ctx.cursor = p;
+            menu->Update();
+            mouse(p, WINDOW_MOUSE_MOVE);
+            mouse(p, WINDOW_LBUTTON_DOWN);
+            mouse(p, WINDOW_LBUTTON_UP);
+            mouse(p, WINDOW_LBUTTON_DB_CLICK);
+            mouse(p, WINDOW_LBUTTON_UP);
+        }
+        else if (what == 4)
+        {
+            const Vec2 p = at(m);
+            ctx.cursor = p;
+            menu->Update();
+            mouse(p, WINDOW_MOUSE_MOVE);
+            mouse(p, WINDOW_RBUTTON_DOWN);
+        }
+        else if (what == 5)
+        {
+            Vec2 p = at(m);
+            Window* props = menu->FindChild("property_box");
+            if (props && props->IsShown())
+            {
+                const Rect r = props->GetAbsoluteRect();
+                const float dx = static_cast<float>(k % 100) / 100.0f * (r.x2 - r.x1);
+                const float dy = static_cast<float>((k >> 7) % 100) / 100.0f * (r.y2 - r.y1);
+                p = Vec2(r.x1 + dx, r.y1 + dy);
+            }
+            mouse(p, WINDOW_MOUSE_MOVE);
+            mouse(p, WINDOW_LBUTTON_DOWN);
+            mouse(p, WINDOW_LBUTTON_UP);
+        }
+        else if (what == 6)
+        {
+            const Vec2 a = at(m);
+            const Vec2 b = at(k);
+            ctx.cursor = a;
+            menu->Update();
+            mouse(a, WINDOW_MOUSE_MOVE);
+            ctx.mouseDown[0] = true;
+            mouse(a, WINDOW_LBUTTON_DOWN);
+            mouse(Vec2((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f), WINDOW_MOUSE_MOVE);
+            menu->Update();
+            mouse(b, WINDOW_MOUSE_MOVE);
+            ctx.mouseDown[0] = false;
+            if ((n >> 4) % 8 == 0)
+            {
+                if (menu->IsShown())
+                    menu->HideDialog();
+                else
+                    holder.StartDialog(menu, true);
+            }
+            mouse(b, WINDOW_LBUTTON_UP);
+        }
+        else if (what == 7)
+        {
+            ActorCondition& c = actor.condition;
+            c.health = static_cast<float>(m % 101) / 100.0f;
+            c.power = static_cast<float>((m >> 7) % 101) / 100.0f;
+            c.bleeding = k % 5 == 0 ? 0.0f : static_cast<float>((k >> 3) % 100) / 100.0f;
+            c.radiation = (k >> 10) % 4 == 0 ? 0.0f : static_cast<float>((k >> 12) % 100) / 100.0f;
+            actor.money = static_cast<int>((m >> 14) % 1000);
+            actor.name = (n >> 4) % 2 == 0 ? "st_ok" : "Strelok";
+            actor.icon = (n >> 5) % 3 == 0 ? "" : (n >> 5) % 3 == 1 ? "chk_e" : "btn_e";
+        }
+        else if (what == 8)
+        {
+            mouse(at(m), WINDOW_MOUSE_MOVE);
+            menu->Update();
+            ctx.timeMs += 100 + k % 1200;
+        }
+        else if (what == 9)
+            ctx.timeMs += k % 2000;
+        else if (what == 10)
+        {
+            static const int diks[8] = {0x01, 0x17, 0x1C, 0x1C, 0x39, 0x1C, 0x39, 0x17};
+            menu->inventoryKey = (m >> 4) % 2 == 0 ? 0x17 : 0;
+            const bool handled = menu->OnKeyboardAction(diks[m % 8], (m >> 6) % 4 == 0 ? WINDOW_KEY_RELEASED : WINDOW_KEY_PRESSED);
+            out += "key " + std::to_string(handled);
+        }
+        else if (what == 11)
+        {
+            if (Window* button = menu->FindChild(buttonNames[m % 6]))
+            {
+                const Rect r = button->GetAbsoluteRect();
+                const Vec2 p((r.x1 + r.x2) * 0.5f, (r.y1 + r.y2) * 0.5f);
+                ctx.cursor = p;
+                menu->Update();
+                mouse(p, WINDOW_MOUSE_MOVE);
+                mouse(p, WINDOW_LBUTTON_DOWN);
+                mouse(p, WINDOW_LBUTTON_UP);
+            }
+        }
+        else if (what == 12)
+        {
+            if (!all.empty())
+            {
+                Item* item = all[m % all.size()];
+                item->condition = static_cast<float>(k % 101) / 100.0f;
+                if ((k >> 7) % 3 == 0 && item->info && item->info->portions > 1)
+                    item->portions = 1 + static_cast<int>((k >> 9) % static_cast<std::uint32_t>(item->info->portions));
+                menu->UpdateContents();
+            }
+        }
+        else if (what == 13)
+        {
+            trader.money = m % 3 == 0 ? -1 : static_cast<int>((m >> 2) % 3000);
+            trader.maxWeight = static_cast<float>(k % 60);
+            body.takes = (k >> 6) % 4 != 0;
+            box.takes = (k >> 6) % 8 != 1;
+            trader.refuse = 2 + (k >> 8) % 4;
+            if ((k >> 10) % 2 == 0 && !pool.empty())
+            {
+                DumpHeld& h = (k >> 11) % 3 == 0 ? body.h : (k >> 11) % 3 == 1 ? box.h : trader.h;
+                if (h.held.size() < 12)
+                    h.Hold(pool[(m >> 5) % pool.size()]);
+            }
+            menu->UpdateContents();
+        }
+        else if (what == 14)
+        {
+            actor.quickSlots[m % 4] = k % 5 == 0 || pool.empty() ? std::string() : !all.empty() && k % 2 != 0 ? all[(k >> 3) % all.size()]->section : pool[(k >> 3) % pool.size()];
+            menu->UpdateContents();
+        }
+        else
+        {
+            const Vec2 p(static_cast<float>(m % 1024), static_cast<float>((m >> 10) % 768));
+            mouse(p, WINDOW_MOUSE_MOVE);
+            mouse(p, WINDOW_LBUTTON_DOWN);
+            mouse(p, WINDOW_LBUTTON_UP);
+        }
+        out += "\n";
+        report();
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    delete menu;
+    ctx.playSound = nullptr;
+}
+
+std::string DumpActorMenus(const std::string& folder)
+{
+    const std::string configs = ConfigFolderOf(folder);
+    const noolith::Ini system = noolith::LoadIniFile(configs + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::game::SeedGameRandom(12345);
+    const auto readConfig = [&configs](const std::string& path, std::string& text) {
+        std::ifstream file(noolith::PathFromUtf8(configs + "/" + path), std::ios::binary);
+        if (!file)
+            return false;
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        return true;
+    };
+    noolith::ui::Context ctx;
+    ctx.Load(DumpGameFiles(folder), 1024.0f, 768.0f);
+    std::string out;
+    DumpActorMenuOf(ctx, system, readConfig, next, out, 300);
+    return out;
+}
+
+std::string DumpActorMenuSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const std::uint32_t seed = state;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::map<std::string, std::string> more;
+    const std::uint32_t ab0 = next();
+    const std::uint32_t ab1 = next();
+    const std::uint32_t ab2 = next();
+    const std::uint32_t ab3 = next();
+    const std::uint32_t ab4 = next();
+    const std::uint32_t ab5 = next();
+    const std::uint32_t ab6 = next();
+    const std::uint32_t ab7 = next();
+    const std::uint32_t ab8 = next();
+    const std::uint32_t ab9 = next();
+    const std::uint32_t ab10 = next();
+    const std::uint32_t ab11 = next();
+    const std::uint32_t ab12 = next();
+    const std::uint32_t ab13 = next();
+    const std::uint32_t ab14 = next();
+    const std::uint32_t ab15 = next();
+    const std::uint32_t ab16 = next();
+    std::string xml_menu = "<w>";
+    if ((ab0 >> 0) % 4 != 0)
+        xml_menu += "<main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/>";
+    if ((ab0 >> 2) % 4 != 0)
+        xml_menu += "<left_background x=\"0\" y=\"0\" width=\"340\" height=\"768\"><texture>box</texture></left_background>";
+    if ((ab0 >> 4) % 4 != 0)
+    {
+        xml_menu += "<actor_ch_info x=\"700\" y=\"10\" width=\"300\" height=\"90\">";
+        if ((ab0 >> 6) % 4 != 0)
+            xml_menu += "<name_static x=\"10\" y=\"18\" width=\"140\" height=\"16\"><text font=\"letterica16\"/></name_static>";
+        if ((ab0 >> 8) % 4 != 0)
+            xml_menu += "<community_static x=\"10\" y=\"36\" width=\"140\" height=\"14\"><text font=\"letterica16\"/></community_static>";
+        if ((ab0 >> 10) % 4 != 0)
+            xml_menu += "<icon x=\"197\" y=\"1\" width=\"100\" height=\"87\"></icon>";
+        xml_menu += "</actor_ch_info>";
+    }
+    if ((ab0 >> 12) % 4 != 0)
+        xml_menu += "<actor_money_static x=\"860\" y=\"95\" width=\"130\" height=\"20\"><text font=\"letterica16\"/></actor_money_static>";
+    if ((ab0 >> 14) % 4 != 0)
+    {
+        xml_menu += "<partner_ch_info x=\"11\" y=\"10\" width=\"300\" height=\"90\">";
+        if ((ab0 >> 16) % 4 != 0)
+            xml_menu += "<name_static x=\"10\" y=\"18\" width=\"140\" height=\"16\"><text font=\"letterica16\"/></name_static>";
+        if ((ab0 >> 18) % 4 != 0)
+            xml_menu += "<community_static x=\"10\" y=\"36\" width=\"140\" height=\"14\"><text font=\"letterica16\"/></community_static>";
+        if ((ab1 >> 0) % 4 != 0)
+            xml_menu += "<icon x=\"197\" y=\"1\" width=\"100\" height=\"87\"><deadbody r=\"255\" g=\"160\" b=\"160\" a=\"205\"/></icon>";
+        xml_menu += "</partner_ch_info>";
+    }
+    if ((ab1 >> 2) % 4 != 0)
+        xml_menu += "<inv_slot2_highlight x=\"358\" y=\"118\" width=\"90\" height=\"50\"><texture>btn_h</texture></inv_slot2_highlight>";
+    if ((ab1 >> 4) % 4 != 0)
+        xml_menu += "<inv_slot3_highlight x=\"458\" y=\"118\" width=\"210\" height=\"90\"><texture>btn_h</texture></inv_slot3_highlight>";
+    if ((ab1 >> 6) % 4 != 0)
+        xml_menu += "<outfit_slot_highlight x=\"358\" y=\"218\" width=\"90\" height=\"130\"><texture>btn_h</texture></outfit_slot_highlight>";
+    if ((ab1 >> 8) % 4 != 0)
+        xml_menu += "<helmet_slot_highlight x=\"458\" y=\"218\" width=\"90\" height=\"90\"><texture>btn_h</texture></helmet_slot_highlight>";
+    if ((ab1 >> 10) % 4 != 0)
+        xml_menu += "<detector_slot_highlight x=\"558\" y=\"218\" width=\"90\" height=\"50\"><texture>btn_h</texture></detector_slot_highlight>";
+    if ((ab1 >> 12) % 4 != 0)
+        xml_menu += "<quick_slot_highlight x=\"358\" y=\"418\" width=\"44\" height=\"44\" dx=\"46\"><texture>chk_t</texture></quick_slot_highlight>";
+    if ((ab1 >> 14) % 4 != 0)
+        xml_menu += "<artefact_slot_highlight x=\"358\" y=\"358\" width=\"44\" height=\"44\" dx=\"41\"><texture>chk_t</texture></artefact_slot_highlight>";
+    if ((ab1 >> 16) % 4 != 0)
+        xml_menu += "<quick_slot1_text x=\"360\" y=\"465\" width=\"40\" height=\"14\"><text font=\"letterica16\"/></quick_slot1_text>";
+    if ((ab1 >> 18) % 4 != 0)
+        xml_menu += "<quick_slot2_text x=\"406\" y=\"465\" width=\"40\" height=\"14\"><text font=\"letterica16\"/></quick_slot2_text>";
+    if ((ab2 >> 0) % 4 != 0)
+        xml_menu += "<quick_slot3_text x=\"452\" y=\"465\" width=\"40\" height=\"14\"><text font=\"letterica16\"/></quick_slot3_text>";
+    if ((ab2 >> 2) % 4 != 0)
+        xml_menu += "<quick_slot4_text x=\"498\" y=\"465\" width=\"40\" height=\"14\"><text font=\"letterica16\"/></quick_slot4_text>";
+    if ((ab2 >> 4) % 4 != 0)
+        xml_menu += "<progess_bar_weapon1 x=\"360\" y=\"170\" width=\"80\" height=\"5\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></progess_bar_weapon1>";
+    if ((ab2 >> 6) % 4 != 0)
+        xml_menu += "<progess_bar_weapon2 x=\"460\" y=\"205\" width=\"80\" height=\"5\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></progess_bar_weapon2>";
+    if ((ab2 >> 8) % 4 != 0)
+        xml_menu += "<progess_bar_outfit x=\"360\" y=\"345\" width=\"80\" height=\"5\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></progess_bar_outfit>";
+    if ((ab2 >> 10) % 4 != 0)
+        xml_menu += "<progess_bar_helmet x=\"460\" y=\"305\" width=\"80\" height=\"5\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></progess_bar_helmet>";
+    if ((ab2 >> 12) % 4 != 0)
+        xml_menu += "<actor_weight_caption x=\"700\" y=\"738\" width=\"60\" height=\"14\"><text font=\"letterica16\"/></actor_weight_caption>";
+    if ((ab2 >> 14) % 4 != 0)
+        xml_menu += "<actor_weight x=\"770\" y=\"738\" width=\"60\" height=\"14\"><text font=\"letterica16\"/></actor_weight>";
+    if ((ab2 >> 16) % 4 != 0)
+        xml_menu += "<actor_weight_max x=\"840\" y=\"738\" width=\"100\" height=\"14\"><text font=\"letterica16\"/></actor_weight_max>";
+    if ((ab2 >> 18) % 4 != 0)
+        xml_menu += "<belt_list_over x=\"360\" y=\"360\" width=\"41\" height=\"41\" dx=\"41\"><texture>chk_e</texture></belt_list_over>";
+    if ((ab3 >> 0) % 4 != 0)
+        xml_menu += "<helmet_over x=\"460\" y=\"220\" width=\"82\" height=\"82\"><texture>box</texture></helmet_over>";
+    if ((ab3 >> 2) % 4 != 0)
+        xml_menu += "<dragdrop_pistol x=\"360\" y=\"120\" width=\"86\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"1\" condition_progress_bar=\"1\"/>";
+    if ((ab3 >> 4) % 4 != 0)
+        xml_menu += "<dragdrop_automatic x=\"460\" y=\"120\" width=\"209\" height=\"86\" cell_width=\"41\" cell_height=\"41\" cols_num=\"5\" rows_num=\"2\"/>";
+    if ((ab3 >> 6) % 4 != 0)
+        xml_menu += "<dragdrop_outfit x=\"360\" y=\"220\" width=\"86\" height=\"127\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"3\"/>";
+    if ((ab3 >> 8) % 4 != 0)
+        xml_menu += "<dragdrop_helmet x=\"460\" y=\"220\" width=\"86\" height=\"86\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"2\"/>";
+    if ((ab3 >> 10) % 4 != 0)
+        xml_menu += "<dragdrop_detector x=\"560\" y=\"220\" width=\"86\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"1\"/>";
+    if ((ab3 >> 12) % 4 != 0)
+        xml_menu += "<dragdrop_belt x=\"360\" y=\"360\" width=\"209\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"5\" rows_num=\"1\"/>";
+    if ((ab3 >> 14) % 4 != 0)
+        xml_menu += "<dragdrop_bag x=\"702\" y=\"119\" width=\"291\" height=\"578\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"14\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab3 >> 16) % 4 != 0)
+        xml_menu += "<dragdrop_trash x=\"0\" y=\"0\" width=\"340\" height=\"768\" cell_width=\"340\" cell_height=\"768\" rows_num=\"1\" cols_num=\"1\"/>";
+    if ((ab3 >> 18) % 4 != 0)
+        xml_menu += "<dragdrop_quick_slots x=\"360\" y=\"420\" width=\"168\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"4\" rows_num=\"1\" cell_sp_x=\"5\"/>";
+    if ((ab4 >> 0) % 4 != 0)
+        xml_menu += "<dragdrop_deadbody_bag x=\"20\" y=\"119\" width=\"291\" height=\"578\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"14\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab4 >> 2) % 4 != 0)
+        xml_menu += "<dragdrop_actor_trade x=\"703\" y=\"114\" width=\"291\" height=\"168\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"4\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab4 >> 4) % 4 != 0)
+        xml_menu += "<dragdrop_actor_trade_bag x=\"703\" y=\"340\" width=\"291\" height=\"373\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"9\" unlimited=\"1\" group_similar=\"1\" condition_progress_bar=\"1\"/>";
+    if ((ab4 >> 6) % 4 != 0)
+        xml_menu += "<dragdrop_partner_trade x=\"21\" y=\"114\" width=\"291\" height=\"168\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"4\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab4 >> 8) % 4 != 0)
+        xml_menu += "<dragdrop_partner_bag x=\"21\" y=\"340\" width=\"291\" height=\"373\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"9\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab4 >> 10) % 4 != 0)
+        xml_menu += "<exit_button x=\"353\" y=\"736\" width=\"320\" height=\"24\"><texture>btn</texture></exit_button>";
+    if ((ab4 >> 12) % 4 != 0)
+        xml_menu += "<partner_weight_caption x=\"200\" y=\"738\" width=\"90\" height=\"14\"><text font=\"letterica16\"/></partner_weight_caption>";
+    if ((ab4 >> 14) % 4 != 0)
+        xml_menu += "<partner_weight x=\"300\" y=\"738\" width=\"45\" height=\"14\"><text font=\"letterica16\"/></partner_weight>";
+    if ((ab4 >> 16) % 4 != 0)
+        xml_menu += "<takeall_button x=\"16\" y=\"695\" width=\"312\" height=\"24\"><texture>btn</texture></takeall_button>";
+    if ((ab4 >> 18) % 4 != 0)
+        xml_menu += "<partner_money_static x=\"66\" y=\"95\" width=\"130\" height=\"20\"><text font=\"letterica16\"/></partner_money_static>";
+    if ((ab5 >> 0) % 4 != 0)
+    {
+        xml_menu += "<left_delimiter x=\"0\" y=\"226\" width=\"341\" height=\"60\">";
+        if ((ab5 >> 2) % 4 != 0)
+            xml_menu += "<trade_caption x=\"10\" y=\"5\" width=\"100\" height=\"16\"><text font=\"letterica16\"/></trade_caption>";
+        if ((ab5 >> 4) % 4 != 0)
+            xml_menu += "<trade_price x=\"207\" y=\"30\" width=\"60\" height=\"16\"><text font=\"letterica16\"/></trade_price>";
+        if ((ab5 >> 6) % 4 != 0)
+            xml_menu += "<trade_weight_max x=\"270\" y=\"30\" width=\"60\" height=\"16\"><text font=\"letterica16\"/></trade_weight_max>";
+        xml_menu += "</left_delimiter>";
+    }
+    if ((ab5 >> 8) % 4 != 0)
+    {
+        xml_menu += "<right_delimiter x=\"683\" y=\"226\" width=\"341\" height=\"60\">";
+        if ((ab5 >> 10) % 4 != 0)
+            xml_menu += "<trade_caption x=\"10\" y=\"5\" width=\"100\" height=\"16\"><text font=\"letterica16\"/></trade_caption>";
+        if ((ab5 >> 12) % 4 != 0)
+            xml_menu += "<trade_price x=\"207\" y=\"30\" width=\"60\" height=\"16\"><text font=\"letterica16\"/></trade_price>";
+        if ((ab5 >> 14) % 4 != 0)
+            xml_menu += "<trade_weight_max x=\"270\" y=\"30\" width=\"60\" height=\"16\"><text font=\"letterica16\"/></trade_weight_max>";
+        xml_menu += "</right_delimiter>";
+    }
+    if ((ab5 >> 16) % 4 != 0)
+        xml_menu += "<trade_buy_button x=\"14\" y=\"295\" width=\"134\" height=\"26\"><texture>btn</texture></trade_buy_button>";
+    if ((ab5 >> 18) % 4 != 0)
+        xml_menu += "<trade_sell_button x=\"697\" y=\"295\" width=\"134\" height=\"26\"><texture>btn</texture></trade_sell_button>";
+    if ((ab6 >> 0) % 4 != 0)
+    {
+        xml_menu += "<actor_state_info x=\"360\" y=\"490\" width=\"320\" height=\"240\">";
+        if ((ab6 >> 2) % 4 != 0)
+        {
+            xml_menu += "<health_state x=\"0\" y=\"0\" width=\"300\" height=\"20\">";
+            if ((ab6 >> 4) % 4 != 0)
+                xml_menu += "<state_progress x=\"10\" y=\"5\" width=\"200\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress>";
+            xml_menu += "</health_state>";
+        }
+        if ((ab6 >> 6) % 4 != 0)
+        {
+            xml_menu += "<bleeding_state x=\"0\" y=\"25\" width=\"100\" height=\"30\">";
+            if ((ab6 >> 8) % 4 != 0)
+                xml_menu += "<icon x=\"0\" y=\"0\" width=\"28\" height=\"28\"><texture>chk_e</texture></icon>";
+            if ((ab6 >> 10) % 4 != 0)
+                xml_menu += "<icon2 x=\"30\" y=\"0\" width=\"28\" height=\"28\"><texture>chk_e</texture></icon2>";
+            if ((ab6 >> 12) % 4 != 0)
+                xml_menu += "<icon3 x=\"60\" y=\"0\" width=\"28\" height=\"28\"><texture>chk_e</texture></icon3>";
+            xml_menu += "</bleeding_state>";
+        }
+        if ((ab6 >> 14) % 4 != 0)
+        {
+            xml_menu += "<radiation_state x=\"110\" y=\"25\" width=\"100\" height=\"30\">";
+            if ((ab6 >> 16) % 4 != 0)
+                xml_menu += "<icon x=\"0\" y=\"0\" width=\"28\" height=\"28\"><texture>chk_t</texture></icon>";
+            if ((ab6 >> 18) % 4 != 0)
+                xml_menu += "<icon2 x=\"30\" y=\"0\" width=\"28\" height=\"28\"><texture>chk_t</texture></icon2>";
+            if ((ab7 >> 0) % 4 != 0)
+                xml_menu += "<icon3 x=\"60\" y=\"0\" width=\"28\" height=\"28\"><texture>chk_t</texture></icon3>";
+            xml_menu += "</radiation_state>";
+        }
+        if ((ab7 >> 2) % 4 != 0)
+            xml_menu += "<radia_sensor x=\"0\" y=\"60\" width=\"140\" height=\"36\"><icon x=\"0\" y=\"0\" width=\"30\" height=\"30\"><text font=\"letterica16\"/></icon><state_progress x=\"40\" y=\"10\" width=\"90\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress></radia_sensor>";
+        if ((ab7 >> 4) % 4 != 0)
+            xml_menu += "<acid_sensor x=\"150\" y=\"60\" width=\"140\" height=\"36\"><icon x=\"0\" y=\"0\" width=\"30\" height=\"30\" magnitude=\"80\"><text font=\"letterica16\"/></icon><state_progress x=\"40\" y=\"10\" width=\"90\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress></acid_sensor>";
+        if ((ab7 >> 6) % 4 != 0)
+            xml_menu += "<shock_sensor x=\"0\" y=\"100\" width=\"140\" height=\"36\"><icon x=\"0\" y=\"0\" width=\"30\" height=\"30\" magnitude=\"110\"><text font=\"letterica16\"/></icon><state_progress x=\"40\" y=\"10\" width=\"90\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress></shock_sensor>";
+        if ((ab7 >> 8) % 4 != 0)
+            xml_menu += "<fire_sensor x=\"150\" y=\"100\" width=\"140\" height=\"36\"><icon x=\"0\" y=\"0\" width=\"30\" height=\"30\"><text font=\"letterica16\"/></icon><state_progress x=\"40\" y=\"10\" width=\"90\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress></fire_sensor>";
+        if ((ab7 >> 10) % 4 != 0)
+            xml_menu += "<psi_sensor x=\"0\" y=\"140\" width=\"140\" height=\"36\"><icon x=\"0\" y=\"0\" width=\"30\" height=\"30\" magnitude=\"170\"><text font=\"letterica16\"/></icon><state_progress x=\"40\" y=\"10\" width=\"90\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress></psi_sensor>";
+        if ((ab7 >> 12) % 4 != 0)
+            xml_menu += "<wound_sensor x=\"150\" y=\"140\" width=\"140\" height=\"36\"><icon x=\"0\" y=\"0\" width=\"30\" height=\"30\" magnitude=\"200\"><text font=\"letterica16\"/></icon><state_progress x=\"40\" y=\"10\" width=\"90\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress></wound_sensor>";
+        if ((ab7 >> 14) % 4 != 0)
+        {
+            xml_menu += "<fire_wound_sensor x=\"0\" y=\"180\" width=\"140\" height=\"36\">";
+            if ((ab7 >> 16) % 4 != 0)
+                xml_menu += "<icon x=\"0\" y=\"0\" width=\"30\" height=\"30\" magnitude=\"10\"><text font=\"letterica16\"/></icon>";
+            if ((ab7 >> 18) % 4 != 0)
+                xml_menu += "<state_progress x=\"40\" y=\"10\" width=\"90\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress>";
+            xml_menu += "</fire_wound_sensor>";
+        }
+        if ((ab8 >> 0) % 4 != 0)
+        {
+            xml_menu += "<power_sensor x=\"150\" y=\"180\" width=\"140\" height=\"36\">";
+            if ((ab8 >> 2) % 4 != 0)
+                xml_menu += "<icon x=\"0\" y=\"0\" width=\"30\" height=\"30\" magnitude=\"10\"><text font=\"letterica16\"/></icon>";
+            if ((ab8 >> 4) % 4 != 0)
+                xml_menu += "<state_progress x=\"40\" y=\"10\" width=\"90\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></state_progress>";
+            xml_menu += "</power_sensor>";
+        }
+        xml_menu += "</actor_state_info>";
+    }
+    if ((ab8 >> 6) % 4 != 0)
+    {
+        xml_menu += "<action_sounds>";
+        if ((ab8 >> 8) % 4 != 0)
+            xml_menu += "<snd_open>interface\\open</snd_open>";
+        if ((ab8 >> 10) % 4 != 0)
+            xml_menu += "<snd_close>interface\\close</snd_close>";
+        if ((ab8 >> 12) % 4 != 0)
+            xml_menu += "<snd_item_to_slot>interface\\item_to_slot</snd_item_to_slot>";
+        if ((ab8 >> 14) % 4 != 0)
+            xml_menu += "<snd_item_to_belt>interface\\item_to_belt</snd_item_to_belt>";
+        if ((ab8 >> 16) % 4 != 0)
+            xml_menu += "<snd_item_to_ruck>interface\\item_to_ruck</snd_item_to_ruck>";
+        if ((ab8 >> 18) % 4 != 0)
+            xml_menu += "<snd_properties>interface\\properties</snd_properties>";
+        if ((ab9 >> 0) % 4 != 0)
+            xml_menu += "<snd_drop_item>interface\\drop_item</snd_drop_item>";
+        if ((ab9 >> 2) % 4 != 0)
+            xml_menu += "<snd_attach_addon>interface\\attach_addon</snd_attach_addon>";
+        if ((ab9 >> 4) % 4 != 0)
+            xml_menu += "<snd_detach_addon>interface\\detach_addon</snd_detach_addon>";
+        if ((ab9 >> 6) % 4 != 0)
+            xml_menu += "<snd_item_use>interface\\item_use</snd_item_use>";
+        xml_menu += "</action_sounds>";
+    }
+    if ((ab9 >> 8) % 4 != 0)
+    {
+        xml_menu += "<properties_box>";
+        if ((ab9 >> 10) % 4 != 0)
+            xml_menu += "<texture>frm</texture>";
+        if ((ab9 >> 12) % 4 != 0)
+        {
+            xml_menu += "<list item_height=\"20\" left_ident=\"12\" right_ident=\"6\" bottom_indent=\"4\">";
+            if ((ab9 >> 14) % 4 != 0)
+                xml_menu += "<font font=\"graffiti22\" r=\"200\" g=\"100\" b=\"50\"/>";
+            if ((ab9 >> 16) % 4 != 0)
+                xml_menu += "<font_s font=\"letterica16\" r=\"250\" g=\"250\" b=\"0\"/>";
+            xml_menu += "</list>";
+        }
+        xml_menu += "</properties_box>";
+    }
+    xml_menu += "</w>";
+    std::string xml_item = "<w>";
+    if ((ab9 >> 18) % 4 != 0)
+        xml_item += "<main_frame x=\"0\" y=\"0\" width=\"300\" height=\"120\" delay=\"300\"/>";
+    if ((ab10 >> 0) % 4 != 0)
+        xml_item += "<background_frame x=\"0\" y=\"0\" width=\"300\" height=\"120\"><texture>frm</texture></background_frame>";
+    if ((ab10 >> 2) % 4 != 0)
+        xml_item += "<static_name x=\"10\" y=\"10\" width=\"280\" height=\"18\"><text font=\"graffiti22\"/></static_name>";
+    if ((ab10 >> 4) % 4 != 0)
+        xml_item += "<static_weight x=\"10\" y=\"30\" width=\"100\" height=\"16\"><text font=\"letterica16\"/></static_weight>";
+    if ((ab10 >> 6) % 4 != 0)
+        xml_item += "<static_cost x=\"150\" y=\"30\" width=\"100\" height=\"16\"><text font=\"letterica16\"/></static_cost>";
+    if ((ab10 >> 8) % 4 != 0)
+        xml_item += "<description_line x=\"10\" y=\"50\" width=\"280\" height=\"3\"><texture>slider</texture></description_line>";
+    if ((ab10 >> 10) % 4 != 0)
+    {
+        xml_item += "<descr_list x=\"12\" y=\"60\" width=\"270\" height=\"60\">";
+        if ((ab10 >> 12) % 4 != 0)
+            xml_item += "<font font=\"letterica16\" r=\"180\" g=\"180\" b=\"180\"/>";
+        xml_item += "</descr_list>";
+    }
+    xml_item += "</w>";
+    std::string xml_inv = "<w>";
+    if ((ab10 >> 14) % 4 != 0)
+        xml_inv += "<belt_slots x=\"300\" y=\"600\" width=\"300\" height=\"60\"><texture>box</texture></belt_slots>";
+    if ((ab10 >> 16) % 4 != 0)
+        xml_inv += "<back x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><texture>box</texture></back>";
+    if ((ab10 >> 18) % 4 != 0)
+        xml_inv += "<bottom_static x=\"0\" y=\"700\" width=\"1024\" height=\"68\"></bottom_static>";
+    if ((ab11 >> 0) % 4 != 0)
+        xml_inv += "<bag_static x=\"640\" y=\"100\" width=\"360\" height=\"560\"><texture>frm</texture></bag_static>";
+    if ((ab11 >> 2) % 4 != 0)
+        xml_inv += "<money_static x=\"700\" y=\"70\" width=\"150\" height=\"20\"><text font=\"letterica16\"/></money_static>";
+    if ((ab11 >> 4) % 4 != 0)
+        xml_inv += "<descr_static x=\"20\" y=\"400\" width=\"300\" height=\"300\"></descr_static>";
+    if ((ab11 >> 6) % 4 != 0)
+    {
+        xml_inv += "<progress_background x=\"20\" y=\"20\" width=\"300\" height=\"80\">";
+        if ((ab11 >> 8) % 4 != 0)
+            xml_inv += "<progress_bar_health x=\"10\" y=\"10\" width=\"200\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></progress_bar_health>";
+        if ((ab11 >> 10) % 4 != 0)
+            xml_inv += "<progress_bar_psy x=\"10\" y=\"30\" width=\"200\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></progress_bar_psy>";
+        if ((ab11 >> 12) % 4 != 0)
+            xml_inv += "<progress_bar_radiation x=\"10\" y=\"50\" width=\"200\" height=\"10\" horz=\"1\" min=\"0\" max=\"1\"><progress><texture>slider</texture></progress></progress_bar_radiation>";
+        xml_inv += "</progress_background>";
+    }
+    if ((ab11 >> 14) % 4 != 0)
+        xml_inv += "<dragdrop_bag x=\"20\" y=\"20\" width=\"291\" height=\"496\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"12\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab11 >> 16) % 4 != 0)
+        xml_inv += "<dragdrop_belt x=\"300\" y=\"605\" width=\"209\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"5\" rows_num=\"1\"/>";
+    if ((ab11 >> 18) % 4 != 0)
+        xml_inv += "<dragdrop_outfit x=\"360\" y=\"220\" width=\"86\" height=\"127\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"3\"/>";
+    if ((ab12 >> 0) % 4 != 0)
+        xml_inv += "<dragdrop_pistol x=\"360\" y=\"120\" width=\"86\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"1\"/>";
+    if ((ab12 >> 2) % 4 != 0)
+        xml_inv += "<dragdrop_automatic x=\"360\" y=\"400\" width=\"209\" height=\"86\" cell_width=\"41\" cell_height=\"41\" cols_num=\"5\" rows_num=\"2\"/>";
+    if ((ab12 >> 4) % 4 != 0)
+        xml_inv += "<exit_button x=\"900\" y=\"720\" width=\"100\" height=\"24\"><texture>btn</texture></exit_button>";
+    if ((ab12 >> 6) % 4 != 0)
+    {
+        xml_inv += "<action_sounds>";
+        if ((ab12 >> 8) % 4 != 0)
+            xml_inv += "<snd_open>interface\\soc_open</snd_open>";
+        if ((ab12 >> 10) % 4 != 0)
+            xml_inv += "<snd_close>interface\\soc_close</snd_close>";
+        if ((ab12 >> 12) % 4 != 0)
+            xml_inv += "<snd_item_to_slot>interface\\soc_item_to_slot</snd_item_to_slot>";
+        if ((ab12 >> 14) % 4 != 0)
+            xml_inv += "<snd_item_to_ruck>interface\\soc_item_to_ruck</snd_item_to_ruck>";
+        if ((ab12 >> 16) % 4 != 0)
+            xml_inv += "<snd_drop_item>interface\\soc_drop_item</snd_drop_item>";
+        if ((ab12 >> 18) % 4 != 0)
+            xml_inv += "<snd_item_use>interface\\soc_item_use</snd_item_use>";
+        xml_inv += "</action_sounds>";
+    }
+    if ((ab13 >> 0) % 4 != 0)
+        xml_inv += "<properties_box><texture>frm</texture></properties_box>";
+    xml_inv += "</w>";
+    std::string xml_car = "<w>";
+    if ((ab13 >> 2) % 4 != 0)
+        xml_car += "<top_background x=\"0\" y=\"0\" width=\"1024\" height=\"120\"><texture>box</texture></top_background>";
+    if ((ab13 >> 4) % 4 != 0)
+        xml_car += "<bottom_background x=\"0\" y=\"120\" width=\"1024\" height=\"648\"></bottom_background>";
+    if ((ab13 >> 6) % 4 != 0)
+        xml_car += "<static_icon x=\"20\" y=\"20\" width=\"300\" height=\"90\"></static_icon>";
+    if ((ab13 >> 8) % 4 != 0)
+        xml_car += "<static_icon x=\"700\" y=\"20\" width=\"300\" height=\"90\"></static_icon>";
+    if ((ab13 >> 10) % 4 != 0)
+        xml_car += "<our_bag_static x=\"20\" y=\"130\" width=\"330\" height=\"560\"></our_bag_static>";
+    if ((ab13 >> 12) % 4 != 0)
+        xml_car += "<others_bag_static x=\"660\" y=\"130\" width=\"330\" height=\"560\"></others_bag_static>";
+    if ((ab13 >> 14) % 4 != 0)
+        xml_car += "<frame_window x=\"360\" y=\"130\" width=\"290\" height=\"400\"><texture>frm</texture></frame_window>";
+    if ((ab13 >> 16) % 4 != 0)
+        xml_car += "<dragdrop_list_our x=\"10\" y=\"10\" width=\"291\" height=\"496\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"12\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab13 >> 18) % 4 != 0)
+        xml_car += "<dragdrop_list_other x=\"10\" y=\"10\" width=\"291\" height=\"496\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"12\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab14 >> 0) % 4 != 0)
+        xml_car += "<take_all_btn x=\"700\" y=\"700\" width=\"200\" height=\"24\"><texture>btn</texture></take_all_btn>";
+    xml_car += "</w>";
+    std::string xml_trade = "<w>";
+    if ((ab14 >> 2) % 4 != 0)
+        xml_trade += "<top_background x=\"0\" y=\"0\" width=\"1024\" height=\"120\"></top_background>";
+    if ((ab14 >> 4) % 4 != 0)
+        xml_trade += "<bottom_background x=\"0\" y=\"120\" width=\"1024\" height=\"648\"><texture>box</texture></bottom_background>";
+    if ((ab14 >> 6) % 4 != 0)
+        xml_trade += "<static_icon x=\"20\" y=\"20\" width=\"300\" height=\"90\"></static_icon>";
+    if ((ab14 >> 8) % 4 != 0)
+        xml_trade += "<static_icon x=\"700\" y=\"20\" width=\"300\" height=\"90\"></static_icon>";
+    if ((ab14 >> 10) % 4 != 0)
+        xml_trade += "<our_bag_static x=\"20\" y=\"130\" width=\"330\" height=\"400\"></our_bag_static>";
+    if ((ab14 >> 12) % 4 != 0)
+        xml_trade += "<others_bag_static x=\"660\" y=\"130\" width=\"330\" height=\"400\"></others_bag_static>";
+    if ((ab14 >> 14) % 4 != 0)
+        xml_trade += "<static x=\"20\" y=\"540\" width=\"330\" height=\"200\"></static>";
+    if ((ab14 >> 16) % 4 != 0)
+        xml_trade += "<static x=\"660\" y=\"540\" width=\"330\" height=\"200\"></static>";
+    if ((ab14 >> 18) % 4 != 0)
+        xml_trade += "<our_money_static x=\"10\" y=\"370\" width=\"150\" height=\"20\"><text font=\"letterica16\"/></our_money_static>";
+    if ((ab15 >> 0) % 4 != 0)
+        xml_trade += "<other_money_static x=\"10\" y=\"370\" width=\"150\" height=\"20\"><text font=\"letterica16\"/></other_money_static>";
+    if ((ab15 >> 2) % 4 != 0)
+        xml_trade += "<dragdrop_list x=\"10\" y=\"10\" width=\"291\" height=\"332\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"8\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab15 >> 4) % 4 != 0)
+        xml_trade += "<dragdrop_list x=\"10\" y=\"10\" width=\"291\" height=\"332\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"8\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab15 >> 6) % 4 != 0)
+        xml_trade += "<dragdrop_list x=\"10\" y=\"10\" width=\"291\" height=\"127\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"3\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab15 >> 8) % 4 != 0)
+        xml_trade += "<dragdrop_list x=\"10\" y=\"10\" width=\"291\" height=\"127\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"3\" unlimited=\"1\" group_similar=\"1\"/>";
+    if ((ab15 >> 10) % 4 != 0)
+        xml_trade += "<price_mt_static x=\"5\" y=\"150\" width=\"250\" height=\"30\"/>";
+    if ((ab15 >> 12) % 4 != 0)
+        xml_trade += "<button x=\"400\" y=\"300\" width=\"200\" height=\"26\"><texture>btn</texture></button>";
+    if ((ab15 >> 14) % 4 != 0)
+        xml_trade += "<button x=\"400\" y=\"340\" width=\"200\" height=\"26\"><texture>btn</texture></button>";
+    xml_trade += "</w>";
+    std::string xml_tchar = "<w>";
+    if ((ab15 >> 16) % 4 != 0)
+        xml_tchar += "<icon_static x=\"2\" y=\"2\" width=\"80\" height=\"86\"></icon_static>";
+    if ((ab15 >> 18) % 4 != 0)
+        xml_tchar += "<name_static x=\"90\" y=\"10\" width=\"200\" height=\"16\"><text font=\"letterica16\"/></name_static>";
+    if ((ab16 >> 0) % 4 != 0)
+        xml_tchar += "<community_caption x=\"90\" y=\"30\" width=\"90\" height=\"14\"><text font=\"letterica16\"/></community_caption>";
+    if ((ab16 >> 2) % 4 != 0)
+        xml_tchar += "<community_static x=\"190\" y=\"30\" width=\"100\" height=\"14\"><text font=\"letterica16\"/></community_static>";
+    xml_tchar += "</w>";
+    const std::uint32_t f = next();
+    if (f % 4 != 0)
+        more["configs/ui/actor_menu.xml"] = xml_menu;
+    if ((f >> 2) % 4 != 0)
+        more["configs/ui/actor_menu_item.xml"] = xml_item;
+    if ((f >> 4) % 8 != 0)
+        more["configs/ui/inventory_new.xml"] = xml_inv;
+    if ((f >> 7) % 4 != 0)
+        more["configs/ui/carbody_new.xml"] = xml_car;
+    if ((f >> 9) % 4 != 0)
+        more["configs/ui/trade.xml"] = xml_trade;
+    if ((f >> 11) % 4 != 0)
+        more["configs/ui/trade_character.xml"] = xml_tchar;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    std::string strings = "<string_table><string id=\"quick_use_str_1\"><text>F1, the first</text></string><string id=\"quick_use_str_2\"><text>F2</text></string><string id=\"quick_use_str_3\"><text>LongName</text></string>";
+    if ((f >> 13) % 4 != 0)
+        strings += "<string id=\"st_kg\"><text>kg</text></string>";
+    if ((f >> 15) % 2 != 0)
+        strings += "<string id=\"st_currency\"><text>cr.</text></string>";
+    if ((f >> 16) % 4 != 0)
+        strings += "<string id=\"st_drop\"><text>Drop it</text></string><string id=\"st_drop_all\"><text>Drop all of them</text></string><string id=\"st_move_to_bag\"><text>To the bag</text></string>";
+    if ((f >> 18) % 4 != 0)
+        strings += "<string id=\"med0\"><text>A tin of something</text></string><string id=\"gun1_descr\"><text>A rifle that has seen better days and worse owners</text></string>";
+    strings += "</string_table>";
+    more["configs/text/eng/q.xml"] = strings;
+    // A small game: food, ammunition, two guns, grenades, outfits, a helmet, a knife, artefacts,
+    // a detector and papers that stay with the actor.
+    const std::uint32_t g = next();
+    const std::uint32_t h = next();
+    std::string text = "[inventory]\nmax_belt = " + std::to_string(g % 7) + "\nmax_weight = " + std::to_string(20 + (g >> 3) % 40) + "\n[actor]\nmoney = " + std::to_string((g >> 9) % 400) + "\n";
+    if ((g >> 18) % 3 != 0)
+        text += "[actor_condition]\nradio_zone_max_power = 0.05\nfire_zone_max_power = 0\nmax_wound_protection = 0.9\n";
+    text += "[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\ncost = 30\neat_portions_num = " + std::to_string(1 + h % 3) + "\neat_satiety = 0.2\nboost_time = 3\nboost_health_restore = 0.01\n";
+    text += "[med1]\nclass = II_MEDKI\ninv_grid_x = 2\ninv_grid_y = 2\ninv_weight = 0.2\ncost = 150\neat_health = 0.3\nboost_time = 2\nboost_radiation_protection = 0.02\n";
+    text += "[vodka]\nclass = II_BOTTL\ninv_grid_x = 3\ninv_grid_y = 2\ninv_grid_height = 2\ninv_weight = 0.6\ncost = 80\neat_alcohol = 0.2\n";
+    text += "[bread]\nclass = S_FOOD\ninv_grid_x = 4\ninv_grid_y = 2\ninv_weight = 0.3\ncost = 20\neat_satiety = 0.3\n";
+    text += "[ammo0]\nclass = AMMO_S\ninv_grid_x = 3\ninv_grid_width = 2\ninv_weight = 0.3\ncost = 60\nbox_size = " + std::to_string(10 + (h >> 2) % 30) + "\n";
+    text += "[ammo1]\nclass = AMMO_S\ninv_grid_x = 5\ninv_weight = 0.3\ncost = 90\nbox_size = 30\n";
+    text += std::string("[gun0]\nclass = WP_PM\ninv_grid_x = 6\ninv_grid_width = 2\ninv_weight = 1\ncost = 400\nslot = 1\nrpm = 300\nammo_mag_size = 8\nhit_power = 0.3\nammo_class = ammo0") + ((h >> 11) % 2 == 0 ? ", ammo1" : "") + "\n";
+    text += "[gun1]\nclass = WP_AK74\ninv_grid_x = 8\ninv_grid_width = 5\ninv_grid_height = 2\ninv_weight = 3\ncost = 2500\nslot = 2\nrpm = 600\nammo_mag_size = 30\nhit_power = 0.5\nammo_class = ammo1\ndescription = gun1_descr\n";
+    text += "[gren]\nclass = G_F1\ninv_grid_x = 13\ninv_weight = 0.4\ncost = 120\nslot = 3\n";
+    text += "[suit]\nclass = E_STLK\ninv_grid_x = 14\ninv_grid_width = 2\ninv_grid_height = 3\ninv_weight = 4\ncost = 3000\nslot = 6\nartefact_count = " + std::to_string((h >> 12) % 4) + "\nburn_protection = 0.1\nradiation_protection = 0.02\n" +
+            ((h >> 14) % 3 == 0 ? "helmet_avaliable = false\n" : "") + "wound_protection = 0.4\n";
+    text += "[suit1]\nclass = E_EXO\ninv_grid_x = 14\ninv_grid_y = 3\ninv_grid_width = 2\ninv_grid_height = 3\ninv_weight = 9\ncost = 9000\nslot = 6\nartefact_count = 5\nfire_wound_protection = 0.8\nshock_protection = 0.5\n";
+    text += "[helm]\nclass = E_HLMET\ninv_grid_x = 16\ninv_weight = 1\ncost = 700\nslot = 11\ntelepatic_protection = 0.05\n";
+    text += "[knife]\nclass = WP_KNIFE\ninv_grid_x = 17\nslot = 0\nrpm = 100\nhit_power = 1.0\nfire_distance = 2\n";
+    text += "[af0]\nclass = ARTEFACT\ninv_grid_x = 18\ninv_weight = 0.5\ncost = 1500\nradiation_immunity = 0.01\nburn_immunity = 0.1\n";
+    text += "[af1]\nclass = AF_MBALL\ninv_grid_x = 19\ninv_weight = 0.5\ncost = 800\nshock_immunity = 0.3\nwound_immunity = 0.2\n";
+    text += "[det]\nclass = DET_SIMP\ninv_grid_x = 20\ninv_weight = 0.2\ncost = 300\nslot = 8\n";
+    text += "[papers]\nclass = II_DOC\ninv_grid_x = 21\ninv_weight = 0.1\nquest_item = true\n";
+    const auto readConfig = [](const std::string&, std::string&) { return false; };
+    noolith::game::SeedGameRandom(seed);
+    noolith::ui::Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    std::string out = "files " + Crc(xml_menu + xml_item + xml_inv + xml_car + xml_trade + xml_tchar) + " " + Crc(text) + " " + std::to_string(f) + "\n";
+    DumpActorMenuOf(ctx, ParseMadeUp(text), readConfig, next, out, 250);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -14799,6 +15697,10 @@ int main(int argc, char** argv)
         out = DumpPdas(argv[2]);
     else if (what == "pda" && argc > 2)
         out = DumpPdaSeed(argv[2]);
+    else if (what == "actormenus" && argc > 2)
+        out = DumpActorMenus(argv[2]);
+    else if (what == "actormenu" && argc > 2)
+        out = DumpActorMenuSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

@@ -220,6 +220,8 @@ private:
     bool TakeFromPartner(game::Item* item);
     bool ToDeadBodyBag(game::Item* item);
     void TakeAllFromPartner();
+    bool Known(const game::Item* item) const;
+    void Forget();
     bool PartnerHas(const game::Item* item) const;
     bool CanMoveToPartner(const game::Item* item) const;
     bool ToActorTrade(game::Item* item);

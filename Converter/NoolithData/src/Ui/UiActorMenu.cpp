@@ -830,6 +830,7 @@ void ActorMenu::PerformTrade(bool buy, bool sell)
     if (actorCan && partnerCan)
     {
         trade->Perform(fromActor, toActor, actorPrice, partnerPrice);
+        Forget();
         if (sell)
             actorOffer.clear();
         if (buy)
@@ -844,6 +845,33 @@ void ActorMenu::PerformTrade(bool buy, bool sell)
             showMessage("not_enough_money_partner", "not_enough_money_other");
     }
     dirty = true;
+}
+
+// A cell outlives its item until the lists are made again: one given away, used up or dropped
+// by an earlier event of the same frame is not to be touched by a later one.
+bool ActorMenu::Known(const game::Item* item) const
+{
+    if (!item || !actor)
+        return false;
+    for (const game::Item* i : actor->inventory.All())
+        if (i == item)
+            return true;
+    return PartnerHas(item);
+}
+
+// After an item may have gone (used up, dropped, given, taken, traded): nothing here points at
+// it any more. (The cells do until the lists are made again; their events ask Known.)
+void ActorMenu::Forget()
+{
+    if (!actor)
+        return;
+    const std::vector<game::Item*> mine = actor->inventory.All();
+    actorOffer.erase(std::remove_if(actorOffer.begin(), actorOffer.end(), [&](const game::Item* i) { return std::find(mine.begin(), mine.end(), i) == mine.end(); }), actorOffer.end());
+    partnerOffer.erase(std::remove_if(partnerOffer.begin(), partnerOffer.end(), [&](const game::Item* i) { return !PartnerHas(i); }), partnerOffer.end());
+    if (focused && !Known(focused))
+        focused = nullptr;
+    if (propertiesItem && !Known(propertiesItem))
+        propertiesItem = nullptr;
 }
 
 bool ActorMenu::PartnerHas(const game::Item* item) const
@@ -867,6 +895,7 @@ bool ActorMenu::TakeFromPartner(game::Item* item)
     if (!search || !PartnerHas(item))
         return false;
     search->Take(item);
+    Forget();
     PlayActionSound("ruck");
     dirty = true;
     return true;
@@ -881,6 +910,7 @@ bool ActorMenu::ToDeadBodyBag(game::Item* item)
         actor->activeSlot = NO_SLOT;
     if (!search->Give(item))
         return false;
+    Forget();
     PlayActionSound("ruck");
     dirty = true;
     return true;
@@ -894,6 +924,7 @@ void ActorMenu::TakeAllFromPartner()
     const std::vector<game::Item*> items = search->Items();
     for (game::Item* item : items)
         search->Take(item);
+    Forget();
     if (!items.empty())
         PlayActionSound("ruck");
     dirty = true;
@@ -929,6 +960,7 @@ void ActorMenu::UpdateContents()
     Clear();
     if (!actor)
         return;
+    Forget();
     Inventory& inv = actor->inventory;
     AddToList(PistolList, inv.ItemFromSlot(INV_SLOT_2));
     AddToList(AutomaticList, inv.ItemFromSlot(INV_SLOT_3));
@@ -950,7 +982,7 @@ void ActorMenu::UpdateContents()
     {
         // InitTradeMode: the ruck in the trade's own list, what's offered on the table; what they
         // won't take is red (ColorizeItem).
-        actorOffer.erase(std::remove_if(actorOffer.begin(), actorOffer.end(), [&](const game::Item* i) { return actor->inventory.Find(i->id) != i || i->place != Place::Ruck; }),
+        actorOffer.erase(std::remove_if(actorOffer.begin(), actorOffer.end(), [&](const game::Item* i) { return i->place != Place::Ruck; }),
             actorOffer.end());
         for (game::Item* i : ruck)
             AddToList(Offered(actorOffer, i) ? ActorTradeList : ActorTradeBagList, i);
@@ -1081,6 +1113,7 @@ bool ActorMenu::Use(game::Item* item)
 {
     if (!actor || !actor->Use(item))
         return false;
+    Forget();
     PlayActionSound("use");
     dirty = true;
     return true;
@@ -1104,6 +1137,7 @@ void ActorMenu::Drop(game::Item* item, bool all)
         if (actor->Drop(i) && onDrop)
             onDrop(copy);
     }
+    Forget();
     PlayActionSound("drop");
     dirty = true;
 }
@@ -1122,7 +1156,7 @@ int ActorMenu::QuickSlotAt(const Vec2& absPos) const
 void ActorMenu::OnItemDrop(InventoryCellItem* cell, DragDropList* target)
 {
     game::Item* item = cell ? cell->Item() : nullptr;
-    if (!actor || !item || !item->info)
+    if (!actor || !item || !Known(item) || !item->info)
         return;
     const ListId from = ListOf(cell->OwnerList());
     const ListId to = ListOf(target);
@@ -1239,7 +1273,7 @@ void ActorMenu::OnItemDrop(InventoryCellItem* cell, DragDropList* target)
 void ActorMenu::OnItemDbClick(InventoryCellItem* cell)
 {
     game::Item* item = cell ? cell->Item() : nullptr;
-    if (!actor || !item || !item->info)
+    if (!actor || !item || !Known(item) || !item->info)
         return;
     const ListId from = ListOf(cell->OwnerList());
     if (from == QuickList)
@@ -1292,7 +1326,7 @@ void ActorMenu::OnItemDbClick(InventoryCellItem* cell)
 void ActorMenu::ShowProperties(InventoryCellItem* cell)
 {
     game::Item* item = cell ? cell->Item() : nullptr;
-    if (!actor || !item || !item->info || !properties || ListOf(cell->OwnerList()) == DeadBodyList || ListOf(cell->OwnerList()) == PartnerBagList ||
+    if (!actor || !item || !Known(item) || !item->info || !properties || ListOf(cell->OwnerList()) == DeadBodyList || ListOf(cell->OwnerList()) == PartnerBagList ||
         ListOf(cell->OwnerList()) == PartnerTradeList)
         return;
     propertiesItem = item;
