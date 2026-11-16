@@ -756,3 +756,48 @@ pub unsafe fn open(l: *mut lua_State) {
     lua_pushcclosure(l, deprecated_super, 0);
     lua_setglobal(l, c"super".as_ptr());
 }
+
+/// Whether the class at 1 has the member named at 2, an engine method or a script one
+/// (Catalogue.cpp's HasMember).
+pub(crate) unsafe fn has_member(l: *mut lua_State) -> bool {
+    if !is_class_rep(l, 1) || !matches!(lua_type(l, 2), LUA_TSTRING | LUA_TNUMBER) {
+        return false;
+    }
+    let class = lua_touserdata(l, 1).cast::<ClassRep>();
+    get_table(l, class);
+    lua_pushvalue(l, 2);
+    lua_rawget(l, -2);
+    let has = lua_type(l, -1) != LUA_TNIL;
+    lua_settop(l, -3);
+    has
+}
+
+/// Gives the class at 1 the constant named at 2 with the value at 3, unless it has one of that
+/// name, where luabind finds a class's statics (Catalogue.cpp's AddConstant).
+pub(crate) unsafe fn add_constant(l: *mut lua_State) {
+    if !is_class_rep(l, 1) || !matches!(lua_type(l, 2), LUA_TSTRING | LUA_TNUMBER) {
+        return;
+    }
+    let class = lua_touserdata(l, 1).cast::<ClassRep>();
+    if (*class).constants != LUA_NOREF {
+        lua_rawgeti(l, LUA_REGISTRYINDEX, (*class).constants);
+        lua_pushvalue(l, 2);
+        lua_rawget(l, -2);
+        let is_static = lua_type(l, -1) != LUA_TNIL;
+        lua_settop(l, -3);
+        if is_static {
+            return;
+        }
+    }
+    get_default_table(l, class);
+    lua_pushvalue(l, 2);
+    lua_rawget(l, -2);
+    let known = lua_type(l, -1) != LUA_TNIL;
+    lua_settop(l, -2);
+    if !known {
+        lua_pushvalue(l, 2);
+        lua_pushvalue(l, 3);
+        lua_rawset(l, -3);
+    }
+    lua_settop(l, -2);
+}

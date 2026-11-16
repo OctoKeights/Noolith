@@ -54,33 +54,39 @@ fn main() {
         println!("{folder}: {} scripts, {failed} don't compile", files.len());
         failed_any |= failed > 0;
         if run {
-            // One state per game; _g first, as the engine loads it before anything else.
-            let mut state = Lua::new();
-            if let Err(error) = noolith_script::exports::register_all(&mut state) {
-                println!("  {error}");
+            // One engine per game over the folder the scripts are in: the placeholders for what
+            // isn't ported, _g first as the engine loads it before anything else, then every
+            // script's top level.
+            let host = noolith_script::engine::DiskHost::default();
+            let lines = host.lines.clone();
+            let data_dir = Path::new(folder).parent().map_or_else(|| ".".to_string(), |p| p.to_string_lossy().into_owned());
+            let engine = noolith_script::Engine::new(Box::new(host), &data_dir);
+            engine.register_catalogue();
+            if !engine.load_global_namespace() {
+                let stops = lines.borrow().iter().rev().find(|l| l.0 == noolith_script::LogLevel::Error).map(|l| l.1.clone()).unwrap_or_default();
+                println!("  _g.script stops: {}", stops.lines().next().unwrap_or(""));
             }
-            files.sort_by_key(|f| !f.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("_g")));
             let mut ran = 0;
             let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
-            for file in &files {
-                let Ok(code) = std::fs::read(file) else { continue };
-                let stem = file.file_stem().and_then(|n| n.to_str()).unwrap_or("?").to_ascii_lowercase();
-                if state.check(&code, "=check").is_err() {
+            for name in engine.script_names() {
+                if engine.compile_script(&name).is_err() {
                     continue;
                 }
-                let namespace = if stem == "_g" { "_G".to_string() } else { stem.clone() };
-                match state.run_script(&code, &format!("@scripts\\{stem}.script"), &namespace) {
+                if name == "_g" {
+                    ran += 1;
+                    continue;
+                }
+                match engine.run_script(&name) {
                     Ok(()) => ran += 1,
                     Err(error) => {
-                        if stem == "_g" {
-                            println!("  _g.script stops: {}", error.lines().next().unwrap_or(""));
-                        }
                         // The reason without the place: "attempt to call global 'x' (a nil value)".
-                        let reason = error.split(": ").last().unwrap_or(&error).lines().next().unwrap_or("").to_string();
+                        let first = error.lines().next().unwrap_or("");
+                        let reason = first.split(": ").last().unwrap_or(first).to_string();
                         *reasons.entry(reason).or_default() += 1;
                     }
                 }
             }
+            println!("  {} engine functions asked for that aren't ported", engine.missing_api().len());
             println!("  {ran} of {} run their top level", files.len() - failed);
             let mut reasons: Vec<(String, usize)> = reasons.into_iter().collect();
             reasons.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));

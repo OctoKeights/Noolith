@@ -44,6 +44,28 @@ pub trait Host {
     }
 }
 
+/// A host over a folder on disk: the files as they are, the log kept (and shown by whoever
+/// made it), the clock still.
+#[derive(Default)]
+pub struct DiskHost {
+    pub lines: Rc<RefCell<Vec<(LogLevel, String)>>>,
+}
+
+impl Host for DiskHost {
+    fn log(&self, level: LogLevel, text: &str) {
+        self.lines.borrow_mut().push((level, text.to_string()));
+    }
+    fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+    fn list_files(&self, folder: &str, mask: &str) -> Vec<String> {
+        let ending = lower(mask.trim_start_matches('*'));
+        let mut names: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|entry| entry.path().is_file()).filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| lower(name).ends_with(&ending)).collect();
+        names.sort();
+        names
+    }
+}
+
 /// The host's files as a config reads them.
 struct HostFiles<'a>(&'a dyn Host);
 
@@ -233,6 +255,31 @@ impl Core {
 
     pub fn parse_config(&self, text: &str) -> Ini {
         Ini::parse(text, &format!("{}/", self.config_dir), &HostFiles(&*self.host))
+    }
+
+    pub fn scripts_dir(&self) -> &str {
+        &self.scripts_dir
+    }
+
+    /// Whether the globals have something under the name (not looking for a script of it).
+    pub fn global_defined(&self, name: &str) -> bool {
+        unsafe {
+            push_text(self.l, name);
+            lua_rawget(self.l, LUA_GLOBALSINDEX);
+            let defined = lua_type(self.l, -1) != LUA_TNIL;
+            lua_settop(self.l, -2);
+            defined
+        }
+    }
+
+    /// Runs Lua the engine wrote itself (as plain globals), leaving the stack as it was.
+    pub(crate) fn run_chunk(&self, code: &[u8], chunk: &str) -> Result<(), String> {
+        unsafe {
+            let top = lua_gettop(self.l);
+            let outcome = self.load_buffer(code, chunk, "").and_then(|()| self.call(0, 0));
+            lua_settop(self.l, top);
+            outcome
+        }
     }
 
     pub fn script_exists(&self, name: &str) -> bool {
@@ -554,6 +601,7 @@ impl Engine {
     fn open_libraries(&mut self) {
         self.lua.register("print", print_fn);
         self.lua.register("__noolith_missing", missing_fn);
+        crate::catalogue::register_helpers(&mut self.lua);
         // The scripts use math.random without seeding it: X-Ray seeds it.
         let _ = self.lua.run_str("math.randomseed(os.time()) math.random() math.random() math.random()");
         self.lua.register("__noolith_loader", require_loader);
