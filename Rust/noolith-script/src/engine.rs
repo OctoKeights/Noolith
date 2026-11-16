@@ -75,7 +75,7 @@ impl Host for DiskHost {
         self.lines.borrow_mut().push((level, text.to_string()));
     }
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(path).ok()
+        std::fs::read(path).ok().or_else(|| std::fs::read(ignoring_case(path)?).ok())
     }
     fn list_files(&self, folder: &str, mask: &str) -> Vec<String> {
         let ending = lower(mask.trim_start_matches('*'));
@@ -83,6 +83,25 @@ impl Host for DiskHost {
         names.sort();
         names
     }
+}
+
+/// The file a path names when the case of its letters is not minded: the games' configs name
+/// each other as Windows lets them ("M_dog.ltx" for m_dog.ltx). `None` if there is none.
+fn ignoring_case(path: &str) -> Option<std::path::PathBuf> {
+    let path = path.replace('\\', "/");
+    let mut found = std::path::PathBuf::from(if path.starts_with('/') { "/" } else { "" });
+    for part in path.split('/').filter(|part| !part.is_empty()) {
+        let exact = found.join(part);
+        if exact.exists() {
+            found = exact;
+            continue;
+        }
+        let wanted = lower(part);
+        let folder = if found.as_os_str().is_empty() { std::path::Path::new(".") } else { found.as_path() };
+        let name = std::fs::read_dir(folder).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).find(|name| lower(name) == wanted)?;
+        found.push(name);
+    }
+    Some(found)
 }
 
 /// The host's files as a config reads them.
@@ -884,6 +903,19 @@ impl std::ops::Deref for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_disk_host_finds_a_file_whatever_the_case_of_its_name() {
+        let folder = std::env::temp_dir().join(format!("noolith-case-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("Configs/creatures")).unwrap();
+        std::fs::write(folder.join("Configs/creatures/m_dog.ltx"), b"[dog]").unwrap();
+        let host = DiskHost::default();
+        let root = folder.to_str().unwrap();
+        assert_eq!(host.read_file(&format!("{root}/Configs/creatures/m_dog.ltx")).as_deref(), Some(&b"[dog]"[..]));
+        assert_eq!(host.read_file(&format!("{root}/configs/Creatures\\M_Dog.ltx")).as_deref(), Some(&b"[dog]"[..]));
+        assert_eq!(host.read_file(&format!("{root}/configs/creatures/m_cat.ltx")), None);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     /// A game's files in memory, and what was logged.
     struct Files {
