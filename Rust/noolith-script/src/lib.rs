@@ -9,6 +9,7 @@
 pub mod catalogue;
 #[cfg(has_luajit)]
 pub mod class;
+pub mod clsid_table;
 #[cfg(has_luajit)]
 pub mod engine;
 #[cfg(has_luajit)]
@@ -19,6 +20,8 @@ pub mod exports;
 pub mod exports_ini;
 #[cfg(has_luajit)]
 pub mod exports_math;
+#[cfg(has_luajit)]
+pub mod factory;
 #[cfg(has_luajit)]
 pub mod ffi;
 pub mod math;

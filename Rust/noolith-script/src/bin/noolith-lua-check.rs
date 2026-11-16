@@ -60,11 +60,11 @@ fn main() {
             let host = noolith_script::engine::DiskHost::default();
             let lines = host.lines.clone();
             let data_dir = Path::new(folder).parent().map_or_else(|| ".".to_string(), |p| p.to_string_lossy().into_owned());
-            let engine = noolith_script::Engine::new(Box::new(host), &data_dir);
-            engine.register_catalogue();
-            if !engine.load_global_namespace() {
-                let stops = lines.borrow().iter().rev().find(|l| l.0 == noolith_script::LogLevel::Error).map(|l| l.1.clone()).unwrap_or_default();
-                println!("  _g.script stops: {}", stops.lines().next().unwrap_or(""));
+            let mut engine = noolith_script::Engine::new(Box::new(host), &data_dir);
+            if !engine.start() {
+                for line in lines.borrow().iter().filter(|l| l.0 == noolith_script::LogLevel::Error).take(6) {
+                    println!("  the start: {}", line.1.lines().next().unwrap_or(""));
+                }
             }
             let mut ran = 0;
             let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();

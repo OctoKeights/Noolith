@@ -8,10 +8,11 @@
 //! runs while the engine is itself in the middle of running a script, so everything in the
 //! core is changed through `&self` and borrowed for a statement at a time.
 
+use crate::factory::{FactoryHandle, ObjectFactory};
 use crate::ffi::*;
 use crate::state::{Lua, Stack, GLOBAL_NAMESPACE};
 use noolith_data::console::Console;
-use noolith_data::ini::{Ini, IniFiles};
+use noolith_data::ini::{get_item, item_count, Ini, IniFiles};
 use noolith_data::text::{from_game_bytes, lower, to_game_bytes};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,6 +104,8 @@ pub struct Core {
     game_ini: RefCell<Option<SharedIni>>,
     console: RefCell<Console>,
     game_difficulty: Cell<i32>,
+    factory: ObjectFactory,
+    started: Cell<bool>,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -255,6 +258,138 @@ impl Core {
 
     pub fn parse_config(&self, text: &str) -> Ini {
         Ini::parse(text, &format!("{}/", self.config_dir), &HostFiles(&*self.host))
+    }
+
+    pub(crate) fn state(&self) -> *mut lua_State {
+        self.l
+    }
+
+    /// X-Ray's object factory: the engine's classes and the scripts'.
+    pub fn factory(&self) -> &ObjectFactory {
+        &self.factory
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.started.get()
+    }
+
+    /// CScriptEngine::function_object: "namespace.name" (loading the namespace) of the given Lua
+    /// type, left on top of the stack when found.
+    pub(crate) fn function_object(&self, name: &str, lua_kind: c_int) -> bool {
+        if name.is_empty() {
+            return false;
+        }
+        let (namespace, member) = match name.rfind('.') {
+            Some(dot) => {
+                let namespace = &name[..dot];
+                if namespace != GLOBAL_NAMESPACE {
+                    self.process_file(namespace.split('.').next().unwrap_or(namespace), false);
+                }
+                (namespace, &name[dot + 1..])
+            }
+            None => (GLOBAL_NAMESPACE, name),
+        };
+        unsafe {
+            let l = self.l;
+            // CScriptEngine::object: the namespace's own fields only (raw), so neither a global
+            // of the same name (the namespace's __index is _G) nor the auto-load of a script by
+            // that name answers.
+            push_text(l, GLOBAL_NAMESPACE);
+            lua_rawget(l, LUA_GLOBALSINDEX);
+            if namespace != GLOBAL_NAMESPACE {
+                for part in namespace.split('.') {
+                    if lua_type(l, -1) != LUA_TTABLE {
+                        break;
+                    }
+                    push_text(l, part);
+                    lua_rawget(l, -2);
+                    lua_remove(l, -2);
+                }
+            }
+            if lua_type(l, -1) != LUA_TTABLE {
+                lua_settop(l, -2);
+                return false;
+            }
+            push_text(l, member);
+            lua_rawget(l, -2);
+            lua_remove(l, -2);
+            if lua_type(l, -1) != lua_kind {
+                lua_settop(l, -2);
+                return false;
+            }
+            true
+        }
+    }
+
+    /// Calls a function by its full name ("_G.start_game_callback", "xr_logic.foo") without
+    /// arguments.
+    pub fn call_function(&self, name: &str) -> Result<(), String> {
+        unsafe {
+            let top = lua_gettop(self.l);
+            if !self.function_object(name, LUA_TFUNCTION) {
+                return Err(format!("there is no function {name}"));
+            }
+            let outcome = self.call(0, 0);
+            lua_settop(self.l, top);
+            outcome
+        }
+    }
+
+    /// The class registrators and the common scripts of script.ltx (the middle of `Start`).
+    fn run_registrators(&self) -> bool {
+        let mut ok = true;
+        // CAI_Space::RegisterScriptClasses: script.ltx [common] class_registrators, each called
+        // with the factory.
+        let script_ltx = self.open_config("script.ltx");
+        let l = self.l;
+        if script_ltx.section_exist("common") {
+            let list = script_ltx.read_string("common", "class_registrators").unwrap_or("").to_string();
+            for i in 0..item_count(&list, ',') {
+                let name = get_item(&list, i, ',');
+                unsafe {
+                    let top = lua_gettop(l);
+                    if !self.function_object(&name, LUA_TFUNCTION) {
+                        self.host.log(LogLevel::Error, &format!("Cannot load class registrator {name}!"));
+                        ok = false;
+                        lua_settop(l, top);
+                        continue;
+                    }
+                    let pushed = Stack { l }.push_object(FactoryHandle);
+                    if let Err(error) = pushed.and_then(|()| self.call(1, 0)) {
+                        self.host.log(LogLevel::Error, &error);
+                        ok = false;
+                    }
+                    lua_settop(l, top);
+                }
+            }
+        }
+        ok
+    }
+
+    /// CAI_Space::LoadCommonScripts: script.ltx [common] script, each loaded into the global
+    /// namespace with its <name>_initialize called (CScriptEngine::load_file).
+    fn load_common_scripts(&self) -> bool {
+        let mut ok = true;
+        let script_ltx = self.open_config("script.ltx");
+        let list = script_ltx.read_string("common", "script").unwrap_or("").to_string();
+        for i in 0..item_count(&list, ',') {
+            let name = get_item(&list, i, ',');
+            if !self.process_file(&name, true) {
+                ok = false;
+                continue;
+            }
+            unsafe {
+                let top = lua_gettop(self.l);
+                if self.function_object(&format!("{name}_initialize"), LUA_TFUNCTION) {
+                    if let Err(error) = self.call(0, 0) {
+                        self.host.log(LogLevel::Error, &error);
+                        ok = false;
+                    }
+                }
+                lua_settop(self.l, top);
+            }
+        }
+        ok
     }
 
     pub fn scripts_dir(&self) -> &str {
@@ -583,6 +718,8 @@ impl Engine {
             game_ini: RefCell::new(None),
             console: RefCell::new(console),
             game_difficulty: Cell::new(game_difficulty),
+            factory: ObjectFactory::default(),
+            started: Cell::new(false),
         });
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());
@@ -617,6 +754,30 @@ impl Engine {
             lua_pushnil(l);
             lua_setfield(l, LUA_GLOBALSINDEX, c"__noolith_auto_load".as_ptr());
         }
+    }
+
+    /// X-Ray's start of the scripts (CAI_Space::SetupScriptEngine): the placeholders, _g.script,
+    /// the class registrators of script.ltx (class_registrator.register), the clsid table, the
+    /// common scripts. False if any part failed (the rest still runs); the errors are in the
+    /// log.
+    pub fn start(&mut self) -> bool {
+        let mut ok = true;
+        self.core.register_catalogue();
+        if !self.core.load_global_namespace() {
+            ok = false;
+        }
+        if !self.core.run_registrators() {
+            ok = false;
+        }
+        if let Err(error) = crate::factory::export_clsid(&mut self.lua, &self.core.factory) {
+            self.core.host.log(LogLevel::Error, &error);
+            ok = false;
+        }
+        if !self.core.load_common_scripts() {
+            ok = false;
+        }
+        self.core.started.set(true);
+        ok
     }
 
     pub fn core(&self) -> &Core {

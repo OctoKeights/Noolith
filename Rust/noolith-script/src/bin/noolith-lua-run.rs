@@ -2,7 +2,7 @@
 //! class system and the engine's exports so far) and prints what it returns. `Rust/parity-lua.sh` uses it to compare the Rust
 //! engine with the C++ one on the same file.
 //!
-//!   noolith-lua-run <file.lua>
+//!   noolith-lua-run <file.lua> [game folder]
 
 #[cfg(has_luajit)]
 fn main() {
@@ -19,11 +19,30 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let mut lua = Lua::new();
-    if let Err(error) = noolith_script::exports::register_all(&mut lua) {
-        eprintln!("{error}");
-        std::process::exit(2);
-    }
+    // With a game folder the file runs in an engine started on that game, as the C++ harness
+    // runs it; without one, in a bare state with the exports.
+    let mut engine;
+    let mut bare;
+    let lua: &mut Lua = match std::env::args().nth(2) {
+        Some(game) => {
+            let host = noolith_script::engine::DiskHost::default();
+            let lines = host.lines.clone();
+            engine = noolith_script::Engine::new(Box::new(host), &game);
+            engine.start();
+            for line in lines.borrow().iter().filter(|l| l.0 == noolith_script::LogLevel::Error) {
+                eprintln!("the start: {}", line.1.lines().next().unwrap_or(""));
+            }
+            engine.lua()
+        }
+        None => {
+            bare = Lua::new();
+            if let Err(error) = noolith_script::exports::register_all(&mut bare) {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+            &mut bare
+        }
+    };
     match lua.run(&code, "=console") {
         Ok(values) => {
             for value in values {

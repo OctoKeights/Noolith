@@ -89,6 +89,15 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
         .method("r_u32", |this, s| { let value = read(this, s)?; s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0 as u32))); Ok(1) })
         .method("r_s32", |this, s| { let value = read(this, s)?; s.push_number(f64::from(value.map_or(0, |v| strtol(&v).0))); Ok(1) })
         .method("r_float", |this, s| { let value = read(this, s)?; s.push_number(f64::from(value.map_or(0.0, |v| atof(&v) as f32))); Ok(1) })
+        .method("r_clsid", |this, s| {
+            let value = read(this, s)?;
+            let clsid = match (s.core(), value) {
+                (Some(core), Some(value)) => core.factory().script_clsid(crate::factory::make_clsid(&value)),
+                _ => -1,
+            };
+            s.push_number(f64::from(clsid));
+            Ok(1)
+        })
         .method("r_line", |this, s| {
             // (section, line number) -> whether there is such a line, its name, its value
             let section = text(s, 2);

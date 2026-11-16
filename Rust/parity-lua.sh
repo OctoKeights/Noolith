@@ -26,7 +26,12 @@ bad=0
 for file in "$here"/noolith-script/tests/*.lua; do
     name=$(basename "$file" .lua)
     NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 1 --quiet --assume-sounds --lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
-    NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" > "$tmp/rust.log" 2>&1
+    # A report named game_* is about the game it is run on: the Rust engine is started on the
+    # game too, and its recorded report is not one `cargo test` can hold the engine to.
+    case "$name" in
+        game_*) NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" "$game" > "$tmp/rust.log" 2>&1 ;;
+        *) NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" > "$tmp/rust.log" 2>&1 ;;
+    esac
     if [ ! -f "$tmp/cpp" ]; then
         echo "$name: the C++ engine made no report"
         grep -A3 "error:" "$tmp/cpp.log" | head -5
@@ -42,7 +47,10 @@ for file in "$here"/noolith-script/tests/*.lua; do
         diff "$tmp/cpp" "$tmp/rust" | head -10
         bad=$((bad + 1))
     fi
-    [ "$record" = "--record" ] && [ -f "$tmp/cpp" ] && cp "$tmp/cpp" "$here/noolith-script/tests/$name.expected"
+    case "$name" in
+        game_*) ;;
+        *) [ "$record" = "--record" ] && [ -f "$tmp/cpp" ] && cp "$tmp/cpp" "$here/noolith-script/tests/$name.expected" ;;
+    esac
     rm -f "$tmp/cpp" "$tmp/rust"
 done
 [ "$bad" -eq 0 ]
