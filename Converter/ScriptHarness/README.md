@@ -79,6 +79,8 @@ NoolithScriptHarness <converted game folder> <level> [seconds] [options]
 | `--assume-sounds` | A sound set the data hasn't got counts as having its first file |
 | `--stub-marshal` | A stand-in for Anomaly's built-in `marshal` library, which fails only when used |
 | `--quiet` | Only the errors and the summary |
+| `--seed <number>` | Seed the scripts' `math.random` with it once the engine has started (the engine seeds it from the clock): two runs then make the same new game |
+| `--new-game-lua <code>` | Run Lua as soon as the new game is made, before the actor's object and any frame, and print what it returns; repeatable |
 | `--lua <code>` | Run Lua at the end and print what it returns; repeatable |
 
 The runs of 14 November (`docs/PLAYTHROUGH_GAPS.md`):

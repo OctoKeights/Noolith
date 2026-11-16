@@ -17,6 +17,10 @@
 //   --sequence <name>  play a sequence of game_tutorials.xml (intro_game, outro_game, credits_seq, ...) to its end
 //   --upgrades <item>  the upgrade tree of an item section (wpn_ak74): its scheme, its upgrades, what installing them all does
 //   --lua <code>       run Lua at the end and print what it returns (repeatable)
+//   --seed <number>    seed the scripts' math.random with it once the engine has started (the engine
+//                      seeds it from the clock): two runs then make the same new game
+//   --new-game-lua <code>  run Lua as soon as the new game is made, before the actor's object and
+//                      any frame, and print what it returns (repeatable)
 #include "ScriptCore.h"
 #include "GameObject.h"
 #include "NoolithData/Ui/UiSequencer.h"
@@ -181,7 +185,7 @@ int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::cerr << "NoolithScriptHarness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--sequence name] [--upgrades item] [--lua code]...\n";
+        std::cerr << "NoolithScriptHarness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--sequence name] [--upgrades item] [--seed number] [--new-game-lua code]... [--lua code]...\n";
         return 2;
     }
     const std::string dataDir = argv[1], level = argv[2];
@@ -189,7 +193,8 @@ int main(int argc, char** argv)
     bool talk = false, search = false, trade = false, tips = false;
     std::vector<std::string> sequences;
     std::vector<std::string> upgradeItems;
-    std::vector<std::string> lua;
+    std::vector<std::string> lua, newGameLua;
+    std::string seed;
     std::string atObject;
     bool stubMarshal = false;
     HarnessHost host(dataDir);
@@ -218,6 +223,10 @@ int main(int argc, char** argv)
             sequences.push_back(argv[++i]);
         else if (a == "--lua" && i + 1 < argc)
             lua.push_back(argv[++i]);
+        else if (a == "--new-game-lua" && i + 1 < argc)
+            newGameLua.push_back(argv[++i]);
+        else if (a == "--seed" && i + 1 < argc)
+            seed = argv[++i];
     }
     const auto t0 = std::chrono::steady_clock::now();
     auto elapsed = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
@@ -246,8 +255,20 @@ int main(int argc, char** argv)
     engine.SetGameActor(&actor);
     engine.SetLevelName(level);
     std::string error;
+    if (!seed.empty() && !engine.RunString("math.randomseed(" + std::to_string(std::strtoul(seed.c_str(), nullptr, 10)) + ")", error))
+        std::cout << "--seed: " << error << "\n";
     const bool game = engine.StartGame(error);
     std::cout << "== new game: " << (game ? "ok" : "failed: " + error) << " (" << elapsed() << " s)\n";
+    for (const std::string& code : newGameLua)
+    {
+        std::vector<std::string> results;
+        const bool ok = engine.RunString(code, error, &results);
+        std::cout << "lua> " << code << "\n";
+        if (!ok)
+            std::cout << "  error: " << error << "\n";
+        for (const auto& r : results)
+            std::cout << "  " << r << "\n";
+    }
 
     // The actor where the game puts it.
     script::ObjectSpawn spawn;
