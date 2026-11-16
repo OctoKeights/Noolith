@@ -5,3 +5,4 @@ pub mod detector;
 pub mod items;
 pub mod trade;
 pub mod upgrades;
+pub mod combat;

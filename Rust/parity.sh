@@ -82,6 +82,11 @@
 #             ones make of the item's settings
 #   detectors each game folder's detectors and artefacts, and each detector carried for 40
 #             frames among the artefacts: what it finds, its beeps, lamp, arrow and screen
+#   combats   each game folder's immunities, bone damage scales, bone armour, outfits and
+#             everything alive: each as read, then put through made-up hits of every type (on
+#             made-up bones, through armour that wears) and the game's time going by, with the
+#             game's random numbers drawn from a seed
+#   combat    the same over made-up configs, 50 times (needs no files)
 #   item, trade, upgrade, detector  the same four over made-up configs (values of every shape,
 #             sections missing, lists that lead nowhere or in circles), 50 times each (need
 #             no files)
@@ -211,6 +216,7 @@ seeded item 50
 seeded trade 50
 seeded upgrade 50
 seeded detector 50
+seeded combat 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {
@@ -232,6 +238,7 @@ folder items
 folder trades
 folder upgrades
 folder detectors
+folder combats
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {

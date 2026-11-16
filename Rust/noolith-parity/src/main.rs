@@ -121,9 +121,15 @@
 //!   noolith-parity detectors <folder>  a game folder's detectors and artefacts, and each
 //!                                      detector carried for 40 frames among the artefacts
 //!   noolith-parity item|trade|upgrade|detector <seed>  the same over made-up configs
+//!   noolith-parity combats <folder>    a game folder's immunities, bone damage scales, bone
+//!                                      armour, outfits and everything alive: each as read, then
+//!                                      put through made-up hits and the game's time (with the
+//!                                      game's random numbers from a seed)
+//!   noolith-parity combat <seed>       the same over a made-up config
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
+use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name, random_float, random_int, seed_game_random, Armor, ArmorFormula, BoneDamage, BoneProtections, Difficulty, EntityCondition, Hit, HitType, Immunities, DIFFICULTY_COUNT, HIT_TYPE_COUNT};
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::ItemCatalogue;
 use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
@@ -3542,6 +3548,447 @@ fn dump_detector_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// --- hits (game::combat)
+
+/// A config's immunities, bone damage scales, bone armour, outfits and everything alive: each
+/// as read, then put through made-up hits (and, for the living, the game's time going by).
+fn dump_combat_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
+    let kind_of = |t: u32| HitType::from_index(t as i32).unwrap_or(HitType::Wound);
+    out.extend_from_slice(b"hit types");
+    for i in -1..=HIT_TYPE_COUNT as i32 {
+        let name = HitType::from_index(i).map_or("wound", hit_type_name);
+        out.extend_from_slice(format!(" {name}={}", hit_type_from_name(name) as i32).as_bytes());
+    }
+    out.extend_from_slice(format!(" {}{}\ndifficulties", hit_type_from_name("Fire_Wound") as i32, hit_type_from_name("nothing") as i32).as_bytes());
+    for i in -1..=DIFFICULTY_COUNT as i32 {
+        let name = Difficulty::from_index(i).map_or("gd_stalker", difficulty_name);
+        out.extend_from_slice(format!(" {name}={}", difficulty_from_name(name) as i32).as_bytes());
+    }
+    out.extend_from_slice(format!(" {}{}\n", difficulty_from_name("GD_Master") as i32, difficulty_from_name("nothing") as i32).as_bytes());
+
+    // The game's random numbers from a seed.
+    seed_game_random(next());
+    out.extend_from_slice(b"random");
+    for (from, to) in [(0.5f32, 1.5f32), (0.0, 1.0), (-3.0, 7.0), (2.0, 2.0), (5.0, 1.0), (0.0, 1e-30)] {
+        for _ in 0..3 {
+            out.extend_from_slice(format!(" {}", num(random_float(from, to))).as_bytes());
+        }
+    }
+    for n in [1, 2, 6, 100, 1000000, 0, -3, 2147483647] {
+        for _ in 0..3 {
+            out.extend_from_slice(format!(" {}", random_int(n)).as_bytes());
+        }
+    }
+    out.push(b'\n');
+
+    const IMMUNITY_LINES: [&str; 10] = [
+        "burn_immunity",
+        "strike_immunity",
+        "shock_immunity",
+        "wound_immunity",
+        "radiation_immunity",
+        "telepatic_immunity",
+        "chemical_burn_immunity",
+        "explosion_immunity",
+        "fire_wound_immunity",
+        "physic_strike_wound_immunity",
+    ];
+    let mut damage_sections: std::collections::BTreeSet<String> = Default::default();
+    let (mut protection_sections, mut outfit_sections, mut entity_sections) = (Vec::new(), Vec::new(), Vec::new());
+    for section in system.sections() {
+        let name = section.name.as_str();
+        if IMMUNITY_LINES.iter().any(|line| system.line_exist(name, line)) {
+            let mut loaded = Immunities::default();
+            loaded.load(system, name, false);
+            let mut inverted = Immunities::default();
+            inverted.load(system, name, true);
+            let mut added = loaded;
+            added.add(system, name, true);
+            added.add(system, name, false);
+            out.extend_from_slice(b"immunity ");
+            escape(name, out);
+            for t in 0..HIT_TYPE_COUNT {
+                out.extend_from_slice(format!(" {}/{}/{}", num(loaded.k[t]), num(inverted.k[t]), num(added.k[t])).as_bytes());
+            }
+            out.push(b'\n');
+        }
+        if let Some(damage) = system.read_string(name, "damage") {
+            damage_sections.insert(damage.to_string());
+        }
+        if system.line_exist(name, "hit_fraction_npc") || system.line_exist(name, "hit_fraction") {
+            protection_sections.push(name.to_string());
+        }
+        if system.line_exist(name, "bones_koeff_protection") || system.line_exist(name, "hit_fraction_actor") {
+            outfit_sections.push(name.to_string());
+        }
+        if system.line_exist(name, "damage") || system.line_exist(name, "condition_sect") || system.line_exist(name, "immunities_sect") {
+            entity_sections.push(name.to_string());
+        }
+    }
+    // The names of a section's lines (a damage or protection section's bones), and one of them
+    // or another name by the made-up numbers.
+    let bones_of = |section: &str| -> Vec<String> { system.find_section(section).map_or(Vec::new(), |s| s.data.iter().map(|line| line.name.clone()).collect()) };
+    let pick = |names: &[String]| -> String {
+        const OTHERS: [&str; 4] = ["", "bip01_head", "Bip01_Spine", "no_such_bone"];
+        let n = (next() % (names.len() + 4) as u32) as usize;
+        if n < names.len() {
+            names[n].clone()
+        } else {
+            OTHERS[n - names.len()].to_string()
+        }
+    };
+
+    for name in &damage_sections {
+        let mut damage = BoneDamage::default();
+        damage.load(system, name);
+        out.extend_from_slice(b"damage ");
+        escape(name, out);
+        out.push(b'\n');
+        let mut bones = bones_of(name);
+        bones.push(String::new());
+        bones.push("no_such_bone".to_string());
+        for bone in &bones {
+            let (hit, wound) = damage.scale(bone, false);
+            let (aimed, aimed_wound) = damage.scale(bone, true);
+            out.push(b' ');
+            escape(bone, out);
+            out.extend_from_slice(format!(" {} {} {} {} {}\n", num(hit), num(wound), num(aimed), num(aimed_wound), damage.anim_index(bone)).as_bytes());
+        }
+    }
+
+    let mut protections: Vec<Rc<BoneProtections>> = Vec::new();
+    for name in &protection_sections {
+        let mut bones = BoneProtections::default();
+        bones.load(system, name);
+        let mut preset = BoneProtections::default();
+        preset.formula = ArmorFormula::ActorCop;
+        preset.hit_fraction = 0.25;
+        preset.load(system, name);
+        out.extend_from_slice(b"protection ");
+        escape(name, out);
+        out.extend_from_slice(format!(" formula {} {} preset {} {}\n", bones.formula as i32, num(bones.hit_fraction), preset.formula as i32, num(preset.hit_fraction)).as_bytes());
+        let names = bones_of(name);
+        let mut all = names.clone();
+        all.push("no_such_bone".to_string());
+        for bone in &all {
+            out.push(b' ');
+            escape(bone, out);
+            out.extend_from_slice(format!(" {} {} {}\n", num(bones.protection(bone)), num(bones.armor(bone)), bones.pass_bullet(bone) as u8).as_bytes());
+        }
+        out.extend_from_slice(b" hits");
+        for _ in 0..8 {
+            let power = (1 + next() % 200) as f32 / 100.0;
+            let ap = (next() % 100) as f32 / 100.0;
+            let bone = pick(&names);
+            let mut add_wound = true;
+            let through = bone_armor_hit(&bones, power, &bone, ap, &mut add_wound);
+            out.extend_from_slice(format!(" {}{}", num(through), if add_wound { "+" } else { "-" }).as_bytes());
+        }
+        out.push(b'\n');
+        if protections.len() < 6 {
+            protections.push(Rc::new(bones));
+        }
+    }
+
+    let mut armors: Vec<Armor> = Vec::new();
+    for name in &outfit_sections {
+        let mut armor = Armor::default();
+        armor.load(system, name);
+        out.extend_from_slice(b"outfit ");
+        escape(name, out);
+        out.extend_from_slice(format!(" formula {} {} loss {} protection", armor.bones.formula as i32, num(armor.bones.hit_fraction), num(armor.power_loss)).as_bytes());
+        for t in 0..HIT_TYPE_COUNT {
+            out.extend_from_slice(format!(" {}/{}", num(armor.protection[t]), num(armor.wear.k[t])).as_bytes());
+        }
+        out.extend_from_slice(b"\n hits");
+        let names = system.read_string(name, "bones_koeff_protection").map_or(Vec::new(), bones_of);
+        let mut worn = armor.clone();
+        for _ in 0..12 {
+            let power = (1 + next() % 200) as f32 / 100.0;
+            let ap = (next() % 100) as f32 / 100.0;
+            let kind = kind_of(next() % 12);
+            let bone = pick(&names);
+            let mut add_wound = true;
+            let through = worn.hit_through(power, &bone, ap, &mut add_wound, kind);
+            out.extend_from_slice(format!(" {}{}{}", num(through), if add_wound { "+" } else { "-" }, num(worn.condition)).as_bytes());
+        }
+        out.push(b'\n');
+        if armors.len() < 6 {
+            armors.push(armor);
+        }
+    }
+
+    for name in &entity_sections {
+        let mut entity = EntityCondition::default();
+        entity.load(system, name);
+        out.extend_from_slice(b"entity ");
+        escape(name, out);
+        for value in [
+            entity.rules.health_hit_part,
+            entity.rules.power_hit_part,
+            entity.rules.min_wound_size,
+            entity.kill_hit_threshold,
+            entity.last_chance_health,
+            entity.invulnerable_time,
+            entity.radiation_v,
+            entity.radiation_health_v,
+            entity.morale_v,
+            entity.psy_health_v,
+            entity.bleeding_v,
+            entity.wound_incarnation_v,
+            entity.health_restore_v,
+        ] {
+            out.extend_from_slice(format!(" {}", num(value)).as_bytes());
+        }
+        out.extend_from_slice(b" immune");
+        for t in 0..HIT_TYPE_COUNT {
+            out.extend_from_slice(format!(" {}", num(entity.rules.immunities.k[t])).as_bytes());
+        }
+        out.push(b'\n');
+        let names = system.read_string(name, "damage").map_or(Vec::new(), bones_of);
+        // Some have a rank, some a body with its own armour, some boosters.
+        if next() % 3 == 0 {
+            entity.rank_immunity = (1 + next() % 8) as f32 / 4.0;
+        }
+        if !protections.is_empty() && next() % 3 == 0 {
+            entity.bone_armor = Some(Rc::clone(&protections[(next() % protections.len() as u32) as usize]));
+        }
+        if next() % 4 == 0 {
+            entity.rules.boost_immunity[(next() % 12) as usize] = 0.25;
+            entity.rules.boost_protection[(next() % 12) as usize] = 0.125;
+        }
+        for _ in 0..24 {
+            if next() % 3 != 0 {
+                let mut hit = Hit { kind: kind_of(next() % 12), ..Hit::default() };
+                hit.power = (next() % 120) as f32 / 400.0;
+                hit.armor_piercing = (next() % 60) as f32 / 100.0;
+                hit.bone = pick(&names);
+                hit.aim_bullet = next() % 2 == 0;
+                hit.add_wound = next() % 4 != 0;
+                hit.who = next() % 1000;
+                let mut outfit = None;
+                let mut helmet = None;
+                if !armors.is_empty() && next() % 3 == 0 {
+                    outfit = Some((next() % armors.len() as u32) as usize);
+                }
+                if !armors.is_empty() && next() % 4 == 0 {
+                    helmet = Some((next() % armors.len() as u32) as usize);
+                }
+                // (One piece of armour is not worn twice.)
+                let e = match (outfit, helmet) {
+                    (Some(o), Some(h)) if o != h => {
+                        let (low, high) = armors.split_at_mut(o.max(h));
+                        let (first, second) = (&mut low[o.min(h)], &mut high[0]);
+                        if o < h {
+                            entity.apply_hit(&hit, Some(first), Some(second))
+                        } else {
+                            entity.apply_hit(&hit, Some(second), Some(first))
+                        }
+                    }
+                    (Some(o), _) => entity.apply_hit(&hit, Some(&mut armors[o]), None),
+                    (None, Some(h)) => entity.apply_hit(&hit, None, Some(&mut armors[h])),
+                    (None, None) => entity.apply_hit(&hit, None, None),
+                };
+                out.extend_from_slice(
+                    format!(
+                        " hit {} {} {} {} {} {} {} {}",
+                        hit.kind as i32,
+                        num(e.health),
+                        num(e.power),
+                        num(e.radiation),
+                        num(e.psy_health),
+                        num(e.wound_size),
+                        num(e.hit_scale),
+                        num(e.wound_scale)
+                    )
+                    .as_bytes(),
+                );
+            } else {
+                let seconds = (next() % 500) as f32 / 10.0;
+                entity.update(seconds);
+                out.extend_from_slice(format!(" time {}", num(seconds)).as_bytes());
+            }
+            out.extend_from_slice(
+                format!(
+                    " is {} {} {} {} {} wounds {} {} by {}{}",
+                    num(entity.health),
+                    num(entity.power),
+                    num(entity.radiation),
+                    num(entity.psy_health),
+                    num(entity.morale),
+                    entity.wounds.list.len(),
+                    num(entity.bleeding_speed()),
+                    entity.last_hitter,
+                    if entity.alive() { " alive\n" } else { " dead\n" }
+                )
+                .as_bytes(),
+            );
+        }
+        for wound in &entity.wounds.list {
+            out.extend_from_slice(b" wound ");
+            escape(&wound.bone, out);
+            out.extend_from_slice(format!(" {} {}\n", num(wound.total()), num(wound.blood())).as_bytes());
+        }
+    }
+    out.extend_from_slice(format!("sections {} {} {} {}\n", damage_sections.len(), protection_sections.len(), outfit_sections.len(), entity_sections.len()).as_bytes());
+}
+
+fn dump_combats(folder: &str) -> Vec<u8> {
+    let system = Ini::load_file(&format!("{}/system.ltx", config_folder_of(folder)));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut out = Vec::new();
+    dump_combat_of(&system, &next, &mut out);
+    out
+}
+
+fn dump_combat_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const IMMUNITY_LINES: [&str; 10] = [
+        "burn_immunity",
+        "strike_immunity",
+        "shock_immunity",
+        "wound_immunity",
+        "radiation_immunity",
+        "telepatic_immunity",
+        "chemical_burn_immunity",
+        "explosion_immunity",
+        "fire_wound_immunity",
+        "physic_strike_wound_immunity",
+    ];
+    const BONE_NAMES: [&str; 7] = ["default", "bip01_head", "bip01_spine", "Bip01_L_Hand", "bip01_r_foot", "hit_fraction", "hit_fraction_npc"];
+    // A number with two decimals, now and then one of the odd values.
+    let number = |below: u32| -> String {
+        if next() % 12 == 0 {
+            return made_up_value(&next).to_string();
+        }
+        let n = next() % below;
+        format!("{}.{}{}", n / 100, n % 100 / 10, n % 10)
+    };
+    let mut text = made_up_sections(&next, "imm", 2 + next() % 4, &IMMUNITY_LINES, 2);
+    // Bone damage: hit scale, animation, wound scale and sometimes an aim scale.
+    let damages = 1 + next() % 3;
+    for i in 0..damages {
+        text += &format!("[dmg{i}]\n");
+        for bone in &BONE_NAMES[..5] {
+            if next() % 3 == 0 {
+                continue;
+            }
+            text += &format!("{bone} = {}", number(500));
+            text += &format!(", {}", (next() % 6) as i32 - 1);
+            text += &format!(", {}", number(300));
+            if next() % 2 == 0 {
+                text += &format!(", {}", number(500));
+            }
+            text += "\n";
+        }
+        if next() % 6 == 0 {
+            text += "bip01_neck\n";
+        }
+    }
+    // Bone armour: coefficient, armour, whether a bullet passes; the fraction that gets through.
+    let armours = 1 + next() % 4;
+    for i in 0..armours {
+        text += &format!("[arm{i}]\n");
+        let fraction = next() % 4;
+        if fraction == 1 {
+            text += &format!("hit_fraction = {}\n", number(100));
+        } else if fraction == 2 {
+            text += &format!("hit_fraction_npc = {}\n", number(100));
+        } else if fraction == 3 {
+            text += &format!("hit_fraction_actor = {}\n", number(100));
+        }
+        for bone in &BONE_NAMES[..5] {
+            if next() % 3 == 0 {
+                continue;
+            }
+            text += &format!("{bone} = {}", number(100));
+            text += &format!(", {}", number(80));
+            text += &format!(", {}\n", next() % 2);
+        }
+    }
+    // Outfits: protections of every kind, their bones' armour, how they wear.
+    const PROTECTION_LINES: [&str; 11] = [
+        "burn_protection",
+        "strike_protection",
+        "shock_protection",
+        "wound_protection",
+        "radiation_protection",
+        "telepatic_protection",
+        "chemical_burn_protection",
+        "explosion_protection",
+        "fire_wound_protection",
+        "physic_strike_protection",
+        "power_loss",
+    ];
+    let outfits = 1 + next() % 4;
+    for i in 0..outfits {
+        text += &format!("[outfit{i}]\n");
+        for line in PROTECTION_LINES {
+            if next() % 3 != 0 {
+                text += &format!("{line} = {}\n", number(100));
+            }
+        }
+        if next() % 4 != 0 {
+            text += &format!("hit_fraction_actor = {}\n", number(100));
+        }
+        if next() % 5 != 0 {
+            text += &format!("bones_koeff_protection = arm{}\n", next() % (armours + 1));
+        }
+        if next() % 3 != 0 {
+            text += &format!("immunities_sect = imm{}\n", next() % 3);
+        }
+    }
+    // The living: their condition's rates, immunities and bone damage.
+    const CONDITION_LINES: [&str; 13] = [
+        "health_hit_part",
+        "power_hit_part",
+        "min_wound_size",
+        "killing_hit_treshold",
+        "last_chance_health",
+        "invulnerable_time",
+        "radiation_v",
+        "radiation_health_v",
+        "morale_v",
+        "psy_health_v",
+        "bleeding_v",
+        "wound_incarnation_v",
+        "health_restore_v",
+    ];
+    let entities = 1 + next() % 4;
+    for i in 0..entities {
+        text += &format!("[cond{i}]\n");
+        for line in CONDITION_LINES {
+            if next() % 3 != 0 {
+                text += &format!("{line} = {}\n", number(if line == "invulnerable_time" { 90000 } else { 100 }));
+            }
+        }
+        text += &format!("[entity{i}]\n");
+        if next() % 4 != 0 {
+            text += &format!("condition_sect = cond{}\n", next() % (entities + 1));
+        }
+        if next() % 4 != 0 {
+            text += &format!("immunities_sect = imm{}\n", next() % 3);
+        }
+        if next() % 4 != 0 {
+            text += &format!("damage = dmg{}\n", next() % (damages + 1));
+        }
+        if next() % 3 == 0 {
+            text += &format!("health_hit_part = {}\n", number(200));
+        }
+    }
+    let mut out = Vec::new();
+    dump_combat_of(&parse_made_up(&text), &next, &mut out);
+    out
+}
+
 fn add_u32(to: &mut Vec<u8>, v: u32) {
     to.extend_from_slice(&v.to_le_bytes());
 }
@@ -5688,6 +6135,8 @@ fn main() {
         (Some("upgrade"), Some(seed)) => dump_upgrade_seed(seed),
         (Some("detectors"), Some(folder)) => dump_detectors(folder),
         (Some("detector"), Some(seed)) => dump_detector_seed(seed),
+        (Some("combats"), Some(folder)) => dump_combats(folder),
+        (Some("combat"), Some(seed)) => dump_combat_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

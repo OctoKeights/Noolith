@@ -119,6 +119,11 @@
 //   NoolithParityDump detectors <folder>  a game folder's detectors and artefacts, and each
 //                                         detector carried for 40 frames among the artefacts
 //   NoolithParityDump item|trade|upgrade|detector <seed>  the same over made-up configs
+//   NoolithParityDump combats <folder>    a game folder's immunities, bone damage scales, bone
+//                                         armour, outfits and everything alive: each as read,
+//                                         then put through made-up hits and the game's time
+//                                         (with the game's random numbers from a seed)
+//   NoolithParityDump combat <seed>       the same over a made-up config
 
 #include "NoolithData/ActionPlanner.h"
 #include "NoolithData/AiGraph.h"
@@ -129,6 +134,7 @@
 #include "NoolithData/Conversion.h"
 #include "NoolithData/Details.h"
 #include "NoolithData/Game/AllSpawn.h"
+#include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Detector.h"
 #include "NoolithData/Game/Items.h"
 #include "NoolithData/Game/Trade.h"
@@ -170,6 +176,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <utility>
 #include <vector>
 #include <string>
@@ -3817,6 +3824,357 @@ std::string DumpDetectorSeed(const std::string& seedText)
     return out;
 }
 
+// --- hits (Game/Combat)
+
+// A config's immunities, bone damage scales, bone armour, outfits and everything alive: each as
+// read, then put through made-up hits (and, for the living, the game's time going by).
+void DumpCombatOf(const noolith::Ini& system, const Next& next, std::string& out)
+{
+    using namespace noolith::game;
+    out += "hit types";
+    for (int i = -1; i <= kHitTypeCount; ++i)
+    {
+        const char* name = HitTypeName(static_cast<HitType>(i));
+        out += std::string(" ") + name + "=" + std::to_string(static_cast<int>(HitTypeFromName(name)));
+    }
+    out += " " + std::to_string(static_cast<int>(HitTypeFromName("Fire_Wound"))) + std::to_string(static_cast<int>(HitTypeFromName("nothing"))) + "\ndifficulties";
+    for (int i = -1; i <= static_cast<int>(Difficulty::Count); ++i)
+    {
+        const char* name = DifficultyName(static_cast<Difficulty>(i));
+        out += std::string(" ") + name + "=" + std::to_string(static_cast<int>(DifficultyFromName(name)));
+    }
+    out += " " + std::to_string(static_cast<int>(DifficultyFromName("GD_Master"))) + std::to_string(static_cast<int>(DifficultyFromName("nothing"))) + "\n";
+
+    // The game's random numbers from a seed.
+    SeedGameRandom(next());
+    out += "random";
+    static const float ranges[][2] = {{0.5f, 1.5f}, {0.0f, 1.0f}, {-3.0f, 7.0f}, {2.0f, 2.0f}, {5.0f, 1.0f}, {0.0f, 1e-30f}};
+    for (const auto& range : ranges)
+        for (int k = 0; k < 3; ++k)
+            out += " " + Num(RandomFloat(range[0], range[1]));
+    for (const int n : {1, 2, 6, 100, 1000000, 0, -3, 2147483647})
+        for (int k = 0; k < 3; ++k)
+            out += " " + std::to_string(RandomInt(n));
+    out += "\n";
+
+    static const char* const immunityLines[] = {"burn_immunity", "strike_immunity", "shock_immunity", "wound_immunity", "radiation_immunity", "telepatic_immunity",
+        "chemical_burn_immunity", "explosion_immunity", "fire_wound_immunity", "physic_strike_wound_immunity"};
+    std::set<std::string> damageSections;
+    std::vector<std::string> protectionSections, outfitSections, entitySections;
+    for (const auto& section : system.Sections())
+    {
+        const std::string& name = section->name;
+        bool immune = false;
+        for (const char* line : immunityLines)
+            immune = immune || system.LineExist(name, line);
+        if (immune)
+        {
+            Immunities loaded;
+            loaded.Load(system, name);
+            Immunities inverted;
+            inverted.Load(system, name, true);
+            Immunities added = loaded;
+            added.Add(system, name, true);
+            added.Add(system, name);
+            out += "immunity ";
+            Escape(name, out);
+            for (int t = 0; t < kHitTypeCount; ++t)
+                out += " " + Num(loaded[static_cast<HitType>(t)]) + "/" + Num(inverted[static_cast<HitType>(t)]) + "/" + Num(added[static_cast<HitType>(t)]);
+            out += "\n";
+        }
+        if (const std::string* damage = system.ReadString(name, "damage"))
+            damageSections.insert(*damage);
+        if (system.LineExist(name, "hit_fraction_npc") || system.LineExist(name, "hit_fraction"))
+            protectionSections.push_back(name);
+        if (system.LineExist(name, "bones_koeff_protection") || system.LineExist(name, "hit_fraction_actor"))
+            outfitSections.push_back(name);
+        if (system.LineExist(name, "damage") || system.LineExist(name, "condition_sect") || system.LineExist(name, "immunities_sect"))
+            entitySections.push_back(name);
+    }
+    // The names of a section's lines (a damage or protection section's bones), and one of them
+    // or another name by the made-up numbers.
+    const auto bonesOf = [&system](const std::string& section) {
+        std::vector<std::string> names;
+        if (const noolith::Ini::Section* s = system.FindSection(section))
+            for (const noolith::Ini::Item& line : s->data)
+                names.push_back(line.name);
+        return names;
+    };
+    const auto pick = [&next](const std::vector<std::string>& names) {
+        static const char* const others[] = {"", "bip01_head", "Bip01_Spine", "no_such_bone"};
+        const std::uint32_t n = next() % static_cast<std::uint32_t>(names.size() + 4);
+        return n < names.size() ? names[n] : std::string(others[n - names.size()]);
+    };
+
+    for (const std::string& name : damageSections)
+    {
+        BoneDamage damage;
+        damage.Load(system, name);
+        out += "damage ";
+        Escape(name, out);
+        out += "\n";
+        std::vector<std::string> bones = bonesOf(name);
+        bones.push_back("");
+        bones.push_back("no_such_bone");
+        for (const std::string& bone : bones)
+        {
+            float hit = 0.0f, wound = 0.0f, aimed = 0.0f, aimedWound = 0.0f;
+            damage.Scale(bone, false, hit, wound);
+            damage.Scale(bone, true, aimed, aimedWound);
+            out += " ";
+            Escape(bone, out);
+            out += " " + Num(hit) + " " + Num(wound) + " " + Num(aimed) + " " + Num(aimedWound) + " " + std::to_string(damage.AnimIndex(bone)) + "\n";
+        }
+    }
+
+    std::vector<BoneProtections> protections;
+    for (const std::string& name : protectionSections)
+    {
+        BoneProtections bones;
+        bones.Load(system, name);
+        BoneProtections preset;
+        preset.formula = BoneProtections::Formula::ActorCop;
+        preset.hitFraction = 0.25f;
+        preset.Load(system, name);
+        out += "protection ";
+        Escape(name, out);
+        out += " formula " + std::to_string(static_cast<int>(bones.formula)) + " " + Num(bones.hitFraction) + " preset " + std::to_string(static_cast<int>(preset.formula))
+            + " " + Num(preset.hitFraction) + "\n";
+        const std::vector<std::string> names = bonesOf(name);
+        std::vector<std::string> all = names;
+        all.push_back("no_such_bone");
+        for (const std::string& bone : all)
+        {
+            out += " ";
+            Escape(bone, out);
+            out += " " + Num(bones.Protection(bone)) + " " + Num(bones.Armor(bone)) + " " + (bones.PassBullet(bone) ? "1" : "0") + "\n";
+        }
+        out += " hits";
+        for (int k = 0; k < 8; ++k)
+        {
+            const float power = static_cast<float>(1 + next() % 200) / 100.0f;
+            const float ap = static_cast<float>(next() % 100) / 100.0f;
+            const std::string bone = pick(names);
+            bool addWound = true;
+            const float through = BoneArmorHit(bones, power, bone, ap, addWound);
+            out += " " + Num(through) + (addWound ? "+" : "-");
+        }
+        out += "\n";
+        if (protections.size() < 6)
+            protections.push_back(bones);
+    }
+
+    std::vector<Armor> armors;
+    for (const std::string& name : outfitSections)
+    {
+        Armor armor;
+        armor.Load(system, name);
+        out += "outfit ";
+        Escape(name, out);
+        out += " formula " + std::to_string(static_cast<int>(armor.bones.formula)) + " " + Num(armor.bones.hitFraction) + " loss " + Num(armor.powerLoss) + " protection";
+        for (int t = 0; t < kHitTypeCount; ++t)
+            out += " " + Num(armor.protection[static_cast<std::size_t>(t)]) + "/" + Num(armor.wear[static_cast<HitType>(t)]);
+        out += "\n hits";
+        const std::string* bonesSection = system.ReadString(name, "bones_koeff_protection");
+        const std::vector<std::string> names = bonesSection ? bonesOf(*bonesSection) : std::vector<std::string>();
+        Armor worn = armor;
+        for (int k = 0; k < 12; ++k)
+        {
+            const float power = static_cast<float>(1 + next() % 200) / 100.0f;
+            const float ap = static_cast<float>(next() % 100) / 100.0f;
+            const HitType type = static_cast<HitType>(next() % 12);
+            const std::string bone = pick(names);
+            bool addWound = true;
+            const float through = worn.HitThrough(power, bone, ap, addWound, type);
+            out += " " + Num(through) + (addWound ? "+" : "-") + Num(worn.condition);
+        }
+        out += "\n";
+        if (armors.size() < 6)
+            armors.push_back(armor);
+    }
+
+    for (const std::string& name : entitySections)
+    {
+        EntityCondition entity;
+        entity.Load(system, name);
+        out += "entity ";
+        Escape(name, out);
+        for (const float value : {entity.rules.healthHitPart, entity.rules.powerHitPart, entity.rules.minWoundSize, entity.killHitThreshold, entity.lastChanceHealth,
+                 entity.invulnerableTime, entity.radiationV, entity.radiationHealthV, entity.moraleV, entity.psyHealthV, entity.bleedingV, entity.woundIncarnationV,
+                 entity.healthRestoreV})
+            out += " " + Num(value);
+        out += " immune";
+        for (int t = 0; t < kHitTypeCount; ++t)
+            out += " " + Num(entity.rules.immunities[static_cast<HitType>(t)]);
+        out += "\n";
+        const std::string* damage = system.ReadString(name, "damage");
+        const std::vector<std::string> names = damage ? bonesOf(*damage) : std::vector<std::string>();
+        // Some have a rank, some a body with its own armour, some boosters.
+        if (next() % 3 == 0)
+            entity.rankImmunity = static_cast<float>(1 + next() % 8) / 4.0f;
+        if (!protections.empty() && next() % 3 == 0)
+            entity.boneArmor = &protections[next() % protections.size()];
+        if (next() % 4 == 0)
+        {
+            entity.rules.boostImmunity[next() % 12] = 0.25f;
+            entity.rules.boostProtection[next() % 12] = 0.125f;
+        }
+        for (int step = 0; step < 24; ++step)
+        {
+            if (next() % 3 != 0)
+            {
+                Hit hit;
+                hit.type = static_cast<HitType>(next() % 12);
+                hit.power = static_cast<float>(next() % 120) / 400.0f;
+                hit.armorPiercing = static_cast<float>(next() % 60) / 100.0f;
+                hit.bone = pick(names);
+                hit.aimBullet = next() % 2 == 0;
+                hit.addWound = next() % 4 != 0;
+                hit.who = next() % 1000;
+                Armor* outfit = nullptr;
+                Armor* helmet = nullptr;
+                if (!armors.empty() && next() % 3 == 0)
+                    outfit = &armors[next() % armors.size()];
+                if (!armors.empty() && next() % 4 == 0)
+                    helmet = &armors[next() % armors.size()];
+                const HitEffect e = entity.ApplyHit(hit, outfit, helmet == outfit ? nullptr : helmet);
+                out += " hit " + std::to_string(static_cast<int>(hit.type)) + " " + Num(e.health) + " " + Num(e.power) + " " + Num(e.radiation) + " " + Num(e.psyHealth) + " "
+                    + Num(e.woundSize) + " " + Num(e.hitScale) + " " + Num(e.woundScale);
+            }
+            else
+            {
+                const float seconds = static_cast<float>(next() % 500) / 10.0f;
+                entity.Update(seconds);
+                out += " time " + Num(seconds);
+            }
+            out += " is " + Num(entity.health) + " " + Num(entity.power) + " " + Num(entity.radiation) + " " + Num(entity.psyHealth) + " " + Num(entity.morale) + " wounds "
+                + std::to_string(entity.wounds.List().size()) + " " + Num(entity.BleedingSpeed()) + " by " + std::to_string(entity.lastHitter) + (entity.Alive() ? " alive\n" : " dead\n");
+        }
+        for (const Wounds::Wound& wound : entity.wounds.List())
+        {
+            out += " wound ";
+            Escape(wound.bone, out);
+            out += " " + Num(wound.Total()) + " " + Num(wound.Blood()) + "\n";
+        }
+    }
+    out += "sections " + std::to_string(damageSections.size()) + " " + std::to_string(protectionSections.size()) + " " + std::to_string(outfitSections.size()) + " "
+        + std::to_string(entitySections.size()) + "\n";
+}
+
+std::string DumpCombats(const std::string& folder)
+{
+    const noolith::Ini system = noolith::LoadIniFile(ConfigFolderOf(folder) + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::string out;
+    DumpCombatOf(system, next, out);
+    return out;
+}
+
+std::string DumpCombatSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string>& values = MadeUpValues();
+    static const std::vector<std::string> immunityLines = {"burn_immunity", "strike_immunity", "shock_immunity", "wound_immunity", "radiation_immunity",
+        "telepatic_immunity", "chemical_burn_immunity", "explosion_immunity", "fire_wound_immunity", "physic_strike_wound_immunity"};
+    static const char* const boneNames[] = {"default", "bip01_head", "bip01_spine", "Bip01_L_Hand", "bip01_r_foot", "hit_fraction", "hit_fraction_npc"};
+    // A number with two decimals, now and then one of the odd values.
+    const auto number = [&next, &values](std::uint32_t below) {
+        if (next() % 12 == 0)
+            return values[next() % values.size()];
+        const std::uint32_t n = next() % below;
+        return std::to_string(n / 100) + "." + std::to_string(n % 100 / 10) + std::to_string(n % 10);
+    };
+    std::string text = MadeUpSections(next, "imm", 2 + next() % 4, immunityLines, 2);
+    // Bone damage: hit scale, animation, wound scale and sometimes an aim scale.
+    const std::uint32_t damages = 1 + next() % 3;
+    for (std::uint32_t i = 0; i < damages; ++i)
+    {
+        text += "[dmg" + std::to_string(i) + "]\n";
+        for (int b = 0; b < 5; ++b)
+        {
+            if (next() % 3 == 0)
+                continue;
+            text += std::string(boneNames[b]) + " = " + number(500);
+            text += ", " + std::to_string(static_cast<int>(next() % 6) - 1);
+            text += ", " + number(300);
+            if (next() % 2 == 0)
+                text += ", " + number(500);
+            text += "\n";
+        }
+        if (next() % 6 == 0)
+            text += "bip01_neck\n";
+    }
+    // Bone armour: coefficient, armour, whether a bullet passes; the fraction that gets through.
+    const std::uint32_t armours = 1 + next() % 4;
+    for (std::uint32_t i = 0; i < armours; ++i)
+    {
+        text += "[arm" + std::to_string(i) + "]\n";
+        const std::uint32_t fraction = next() % 4;
+        if (fraction == 1)
+            text += "hit_fraction = " + number(100) + "\n";
+        else if (fraction == 2)
+            text += "hit_fraction_npc = " + number(100) + "\n";
+        else if (fraction == 3)
+            text += "hit_fraction_actor = " + number(100) + "\n";
+        for (int b = 0; b < 5; ++b)
+        {
+            if (next() % 3 == 0)
+                continue;
+            text += std::string(boneNames[b]) + " = " + number(100);
+            text += ", " + number(80);
+            text += ", " + std::to_string(next() % 2) + "\n";
+        }
+    }
+    // Outfits: protections of every kind, their bones' armour, how they wear.
+    static const std::vector<std::string> protectionLines = {"burn_protection", "strike_protection", "shock_protection", "wound_protection", "radiation_protection",
+        "telepatic_protection", "chemical_burn_protection", "explosion_protection", "fire_wound_protection", "physic_strike_protection", "power_loss"};
+    const std::uint32_t outfits = 1 + next() % 4;
+    for (std::uint32_t i = 0; i < outfits; ++i)
+    {
+        text += "[outfit" + std::to_string(i) + "]\n";
+        for (const std::string& line : protectionLines)
+            if (next() % 3 != 0)
+                text += line + " = " + number(100) + "\n";
+        if (next() % 4 != 0)
+            text += "hit_fraction_actor = " + number(100) + "\n";
+        if (next() % 5 != 0)
+            text += "bones_koeff_protection = arm" + std::to_string(next() % (armours + 1)) + "\n";
+        if (next() % 3 != 0)
+            text += "immunities_sect = imm" + std::to_string(next() % 3) + "\n";
+    }
+    // The living: their condition's rates, immunities and bone damage.
+    static const std::vector<std::string> conditionLines = {"health_hit_part", "power_hit_part", "min_wound_size", "killing_hit_treshold", "last_chance_health",
+        "invulnerable_time", "radiation_v", "radiation_health_v", "morale_v", "psy_health_v", "bleeding_v", "wound_incarnation_v", "health_restore_v"};
+    const std::uint32_t entities = 1 + next() % 4;
+    for (std::uint32_t i = 0; i < entities; ++i)
+    {
+        text += "[cond" + std::to_string(i) + "]\n";
+        for (const std::string& line : conditionLines)
+            if (next() % 3 != 0)
+                text += line + " = " + number(line == "invulnerable_time" ? 90000 : 100) + "\n";
+        text += "[entity" + std::to_string(i) + "]\n";
+        if (next() % 4 != 0)
+            text += "condition_sect = cond" + std::to_string(next() % (entities + 1)) + "\n";
+        if (next() % 4 != 0)
+            text += "immunities_sect = imm" + std::to_string(next() % 3) + "\n";
+        if (next() % 4 != 0)
+            text += "damage = dmg" + std::to_string(next() % (damages + 1)) + "\n";
+        if (next() % 3 == 0)
+            text += "health_hit_part = " + number(200) + "\n";
+    }
+    std::string out;
+    DumpCombatOf(ParseMadeUp(text), next, out);
+    return out;
+}
+
 // --- the AI graphs
 
 void AddU32(noolith::Bytes& to, std::uint32_t v)
@@ -5904,6 +6262,10 @@ int main(int argc, char** argv)
         out = DumpDetectors(argv[2]);
     else if (what == "detector" && argc > 2)
         out = DumpDetectorSeed(argv[2]);
+    else if (what == "combats" && argc > 2)
+        out = DumpCombats(argv[2]);
+    else if (what == "combat" && argc > 2)
+        out = DumpCombatSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

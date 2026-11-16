@@ -50,6 +50,70 @@ pub fn max_f32(a: f32, b: f32) -> f32 {
     }
 }
 
+/// `std::mt19937`: the Mersenne Twister, which gives the same numbers from every C++ library.
+#[derive(Clone)]
+pub struct Mt19937 {
+    state: [u32; 624],
+    index: usize,
+}
+
+impl Mt19937 {
+    pub fn new(seed: u32) -> Mt19937 {
+        let mut state = [0u32; 624];
+        state[0] = seed;
+        for i in 1..624 {
+            state[i] = 1_812_433_253u32.wrapping_mul(state[i - 1] ^ (state[i - 1] >> 30)).wrapping_add(i as u32);
+        }
+        Mt19937 { state, index: 624 }
+    }
+
+    pub fn seed(&mut self, seed: u32) {
+        *self = Mt19937::new(seed);
+    }
+
+    pub fn next_u32(&mut self) -> u32 {
+        if self.index >= 624 {
+            for i in 0..624 {
+                let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7FFF_FFFF);
+                self.state[i] = self.state[(i + 397) % 624] ^ (y >> 1) ^ if y & 1 != 0 { 0x9908_B0DF } else { 0 };
+            }
+            self.index = 0;
+        }
+        let mut y = self.state[self.index];
+        self.index += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9D2C_5680;
+        y ^= (y << 15) & 0xEFC6_0000;
+        y ^ (y >> 18)
+    }
+
+    /// `std::uniform_real_distribution<float>(from, to)` as GCC's library draws it (the C++
+    /// standard leaves the way open, and Microsoft's library takes another): one number of the
+    /// generator over 2^32 as a float, kept under 1, scaled.
+    pub fn uniform_f32(&mut self, from: f32, to: f32) -> f32 {
+        let mut canonical = self.next_u32() as f32 / 4_294_967_296.0;
+        if canonical >= 1.0 {
+            canonical = f32::from_bits(0x3F7F_FFFF); // nextafter(1, 0)
+        }
+        canonical * (to - from) + from
+    }
+
+    /// `std::uniform_int_distribution<int>(0, count - 1)` as GCC's library draws it (Lemire's
+    /// method over the generator's 32 bits). `count` is at least 1.
+    pub fn uniform_below(&mut self, count: u32) -> u32 {
+        let mut product = u64::from(self.next_u32()) * u64::from(count);
+        let mut low = product as u32;
+        if low < count {
+            let threshold = count.wrapping_neg() % count;
+            while low < threshold {
+                product = u64::from(self.next_u32()) * u64::from(count);
+                low = product as u32;
+            }
+        }
+        (product >> 32) as u32
+    }
+}
+
 /// `static_cast<std::uint64_t>` of a double, as the C++ build (x86-64, GCC) makes it: a
 /// negative number wraps round, as do those past the 63rd bit up to the 64th; what fits
 /// neither way gives the 63rd bit alone, or 0 from 2^64 up.
@@ -139,6 +203,13 @@ mod tests {
         assert_eq!((to_int(-1.9), to_int(2.5), to_int(3e9), to_int(-3e9), to_int(f32::NAN)), (-1, 2, i32::MIN, i32::MIN, i32::MIN));
         assert_eq!((to_u32(7.9), to_u32(-1.0), to_u32(4_294_967_296.0), to_u32(1e30), to_u32(f32::NAN)), (7, u32::MAX, 0, 0, 0));
         assert_eq!((f64_to_u32(7.9), f64_to_u32(-1.0), f64_to_u32(4_294_967_297.0), f64_to_u32(1e30), f64_to_u32(f64::INFINITY)), (7, u32::MAX, 1, 0, 0));
+        // The C++ standard's own check of mt19937: its 10,000th number from the default seed.
+        let mut random = Mt19937::new(5489);
+        assert_eq!((0..10_000).map(|_| random.next_u32()).last(), Some(4_123_659_995));
+        let mut random = Mt19937::new(1);
+        let drawn: Vec<u32> = (0..2000).map(|_| random.uniform_below(6)).collect();
+        assert!(drawn.iter().all(|&n| n < 6) && (0..6).all(|n| drawn.contains(&n)));
+        assert!((0..2000).map(|_| random.uniform_f32(0.5, 1.5)).all(|v| (0.5..1.5).contains(&v)));
         assert!(min_f32(1.0, 2.0) == 1.0 && min_f32(f32::NAN, 2.0).is_nan() && min_f32(2.0, f32::NAN) == 2.0 && max_f32(1.0, 2.0) == 2.0 && max_f32(2.0, f32::NAN) == 2.0);
         assert_eq!((f64_to_u64(7.9), f64_to_u64(-1.0), f64_to_u64(1e19), f64_to_u64(1e30), f64_to_u64(f64::NAN)), (7, u64::MAX, 10_000_000_000_000_000_000, 0, 1 << 63));
         assert_eq!((f64_to_int(-1.9), f64_to_int(2_147_483_647.5), f64_to_int(3e9), f64_to_int(-3e9), f64_to_int(f64::NAN)), (-1, i32::MAX, i32::MIN, i32::MIN, i32::MIN));
