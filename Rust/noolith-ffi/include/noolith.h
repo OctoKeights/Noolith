@@ -705,6 +705,67 @@ float noolith_creature_health(const NoolithCreature* creature);
 uint32_t noolith_creature_last_hitter(const NoolithCreature* creature);
 void noolith_creature_set_dead(const NoolithCreature* creature);
 
+/* ---- videos and saved games ----------------------------------------------------------- */
+
+/* A video (.ogm: Ogg with a Theora stream), decoded into a BGRA surface: what the UI plays in
+   place of a texture that has "textures/<name>.ogm". */
+typedef struct NoolithVideo NoolithVideo;
+/* From the file's bytes; null (and why) if it has no Theora stream. Its first picture is
+   decoded straight away. */
+NoolithVideo* noolith_video_open(NoolithStr bytes);
+void noolith_video_free(NoolithVideo* video);
+/* The alpha video ("<name>#alpha.ogm"), whose brightness becomes the alpha; false if it isn't
+   a video of the same size (the video then plays without it). */
+bool noolith_video_open_alpha(NoolithVideo* video, NoolithStr bytes);
+int32_t noolith_video_width(const NoolithVideo* video);
+int32_t noolith_video_height(const NoolithVideo* video);
+/* The surface's size: the next powers of two from the video's. */
+int32_t noolith_video_surface_width(const NoolithVideo* video);
+int32_t noolith_video_surface_height(const NoolithVideo* video);
+double noolith_video_fps(const NoolithVideo* video);
+uint32_t noolith_video_duration_ms(const NoolithVideo* video);
+/* Brings the picture to the frame playing time_ms after the start (looping when looped, else
+   holding the last frame); true if the picture changed. */
+bool noolith_video_update(NoolithVideo* video, uint32_t time_ms, bool looped);
+/* The surface: surface_width x surface_height BGRA bytes, rows top to bottom, the picture in
+   its top left corner. Lives until the next update or open_alpha. */
+const uint8_t* noolith_video_bgra(const NoolithVideo* video, size_t* size);
+
+/* A saved game: Noolith's own format, named as the games name theirs. */
+typedef struct NoolithSavedGame
+{
+    int32_t version;
+    NoolithStr game;         /* "cop_original" */
+    NoolithStr level;        /* "zaton" */
+    double position[3];      /* the player's feet, in Unreal space (cm) */
+    double yaw, pitch;       /* where the view looks (degrees) */
+    uint64_t game_time;      /* X-Ray's game time, ms */
+    double time_of_day;      /* s */
+    NoolithStr weather;
+    int32_t difficulty;      /* gd_novice .. gd_master */
+    double actor_health;
+    NoolithStr real_time;    /* when it was saved: "2026-11-08 06:35:01" */
+    NoolithStr actor;        /* noolith_game_actor_json's, empty for none */
+    NoolithStr world;        /* noolith_game_world_json's, empty for none */
+} NoolithSavedGame;
+/* A new saved game's values: version 1, 9 in the morning, the second difficulty, full health,
+   no text. */
+void noolith_saved_game_init(NoolithSavedGame* save);
+/* Writes it (through a file beside it, so a failed write leaves the old one); false (and why)
+   if it couldn't. */
+bool noolith_saved_game_write(NoolithStr path, const NoolithSavedGame* save);
+/* Reads one into out, whose text lives in the handle returned until it is freed; null (and
+   why) if the file isn't a saved game Noolith can load. */
+typedef struct NoolithSavedGameText NoolithSavedGameText;
+NoolithSavedGameText* noolith_saved_game_read(NoolithStr path, NoolithSavedGame* out);
+void noolith_saved_game_text_free(NoolithSavedGameText* text);
+/* The saved games' extension for a game: ".scop" (Call of Pripyat, Anomaly) or ".sav". Lives
+   for ever. */
+NoolithStr noolith_saved_game_extension(NoolithStr game);
+/* The newest saved game in a folder with that extension: its name without the extension, as
+   on disk (UTF-8), handed to each; false if there is none. */
+bool noolith_saved_game_last(NoolithStr folder, NoolithStr extension, NoolithEachStr each, void* user);
+
 /* X-Ray's time of a date (generate_time), ms. */
 uint64_t noolith_xray_generate_time(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms);
 

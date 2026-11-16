@@ -385,6 +385,124 @@ fn combat_through_the_interface_is_the_rusts() {
     eprintln!("{compared} games' combat the same through the interface");
 }
 
+/// What tests/c/video.c prints of a video, done with the data crate directly.
+fn video_direct(file: &Path, alpha: Option<&Path>) -> String {
+    use noolith_data::video::TheoraVideo;
+    use std::fmt::Write;
+    let surface = |video: &TheoraVideo| {
+        let hash = video.bgra().iter().fold(14695981039346656037u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(1099511628211));
+        format!(" {} {hash:016x}\n", video.bgra().len())
+    };
+    let bytes = std::fs::read(file).unwrap_or_default();
+    let mut out = String::new();
+    let mut video = TheoraVideo::new();
+    if let Err(error) = video.open(&bytes) {
+        writeln!(out, "not a video: {error}").unwrap();
+        video = TheoraVideo::new();
+        match video.open(&bytes[..bytes.len() / 3]) {
+            Ok(()) => out += "cut short opens\n",
+            Err(error) => {
+                writeln!(out, "cut short: {error}").unwrap();
+                return out;
+            }
+        }
+    }
+    if let Some(alpha) = alpha {
+        let opened = video.open_alpha(&std::fs::read(alpha).unwrap_or_default());
+        writeln!(out, "alpha {}", opened as i32).unwrap();
+        if !opened {
+            out += "alpha: not an alpha video of the same size\n";
+        }
+    }
+    let duration = video.duration_ms();
+    writeln!(out, "{} x {} on {} x {}, {:.6} fps, {duration} ms", video.width(), video.height(), video.surface_width(), video.surface_height(), video.fps()).unwrap();
+    out += "first:";
+    out += &surface(&video);
+    for looped in [true, false] {
+        for step in 0..12u32 {
+            let t = step * (duration / 5 + 37);
+            let changed = video.update(t, looped);
+            write!(out, "{} {t}: {}", if looped { "looped" } else { "held" }, changed as i32).unwrap();
+            out += &surface(&video);
+        }
+    }
+    out + "done\n"
+}
+
+/// Videos through the interface are the data crate's: theora-rs's test videos (each alone,
+/// each with itself as its alpha, and with one of another size), a file that isn't one, and
+/// the games' .ogm files under NOOLITH_FFI_GAMES.
+#[test]
+fn videos_through_the_interface_are_the_rusts() {
+    let Some(program) = build("video") else { return };
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let data = here.join("../theora-rs/tests/data");
+    let mut videos: Vec<PathBuf> = std::fs::read_dir(&data).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "ogv")).collect();
+    videos.sort();
+    let moving = data.join("moving.ogv");
+    let mut runs: Vec<(PathBuf, Option<PathBuf>)> = videos.iter().map(|v| (v.clone(), None)).collect();
+    runs.extend(videos.iter().map(|v| (v.clone(), Some(v.clone()))));
+    runs.push((moving.clone(), Some(data.join("p444.ogv"))));
+    runs.push((data.join("make.sh"), None));
+    if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
+        for game in games.split(':').filter(|g| !g.is_empty()) {
+            let mut stack = vec![PathBuf::from(game)];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ogm")) && !path.to_string_lossy().contains("#alpha") {
+                        let alpha = PathBuf::from(path.to_string_lossy().replace(".ogm", "#alpha.ogm"));
+                        runs.push((path.clone(), alpha.exists().then_some(alpha)));
+                    }
+                }
+            }
+        }
+    }
+    for (video, alpha) in &runs {
+        let mut args = vec![video.to_string_lossy().into_owned()];
+        args.extend(alpha.iter().map(|a| a.to_string_lossy().into_owned()));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let through = String::from_utf8_lossy(&run(&program, &args)).into_owned();
+        assert_eq!(through, video_direct(video, alpha.as_deref()), "{args:?}");
+    }
+    eprintln!("{} videos the same through the interface", runs.len());
+}
+
+/// Saved games through the interface: what tests/c/saved_game.c prints is
+/// tests/c/saved_game.expected, and the file it writes is the data crate's.
+#[test]
+fn saved_games_through_the_interface() {
+    use noolith_data::saved_game::SavedGame;
+    let Some(program) = build("saved_game") else { return };
+    let dir = std::env::temp_dir().join(format!("noolith-ffi-saves-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let printed = run(&program, &[&dir.to_string_lossy()]);
+    let expected = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/c/saved_game.expected")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&printed), String::from_utf8_lossy(&expected));
+    assert_eq!(printed, expected);
+    let save = SavedGame {
+        version: 1,
+        game: "cop_original".into(),
+        level: "zaton".into(),
+        position: [1234.5, -0.1, 1e-7],
+        yaw: 359.99,
+        pitch: -12.25,
+        game_time: 63428985600000,
+        time_of_day: 45296.75,
+        weather: "w\u{e0}rm \"rain\"\\".into(),
+        difficulty: 3,
+        actor_health: 0.4321,
+        real_time: "2026-11-17 10:11:12".into(),
+        actor: "{\"money\": 5000, \"items\": [\"wpn_pm\"]}".into(),
+        world: "{\"taken\": []}".into(),
+    };
+    assert_eq!(std::fs::read_to_string(dir.join("zaton_1.scop")).unwrap(), save.to_json());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

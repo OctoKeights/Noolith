@@ -1,0 +1,123 @@
+//! The games' videos through the C interface: `NoolithVideo` (noolith_data::video's
+//! TheoraVideo: an .ogm, Ogg with a Theora stream, decoded into a BGRA surface), what
+//! Unreal's NoolithGameUi.cpp plays in place of a UI texture ("textures/<name>.ogm").
+
+use crate::{guard, NoolithStr};
+use noolith_data::video::TheoraVideo;
+
+/// A video being played.
+pub struct NoolithVideo {
+    video: TheoraVideo,
+}
+
+/// Opens a video from its file's bytes; null (and why) if it has no Theora stream. The first
+/// picture is decoded straight away.
+///
+/// # Safety
+/// `bytes` as [`NoolithStr::bytes`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_open(bytes: NoolithStr) -> *mut NoolithVideo {
+    guard(std::ptr::null_mut(), || {
+        let mut video = TheoraVideo::new();
+        video.open(bytes.bytes())?;
+        Ok(Box::into_raw(Box::new(NoolithVideo { video })))
+    })
+}
+
+/// # Safety
+/// `video` is null or a handle from `noolith_video_open`, not used again.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_free(video: *mut NoolithVideo) {
+    if !video.is_null() {
+        drop(Box::from_raw(video));
+    }
+}
+
+/// The alpha video ("<name>#alpha.ogm"), whose brightness becomes the surface's alpha; false if
+/// it isn't a video of the same size (the video then plays without it).
+///
+/// # Safety
+/// `video` a live handle; `bytes` as [`NoolithStr::bytes`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_open_alpha(video: *mut NoolithVideo, bytes: NoolithStr) -> bool {
+    guard(false, || {
+        let video = video.as_mut().ok_or("no video")?;
+        if video.video.open_alpha(bytes.bytes()) {
+            Ok(true)
+        } else {
+            Err("not an alpha video of the same size".to_string())
+        }
+    })
+}
+
+/// # Safety
+/// `video` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_width(video: *const NoolithVideo) -> i32 {
+    guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.width())))
+}
+
+/// # Safety
+/// `video` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_height(video: *const NoolithVideo) -> i32 {
+    guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.height())))
+}
+
+/// The surface's width: the next power of two from the video's.
+///
+/// # Safety
+/// `video` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_surface_width(video: *const NoolithVideo) -> i32 {
+    guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.surface_width())))
+}
+
+/// # Safety
+/// `video` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_surface_height(video: *const NoolithVideo) -> i32 {
+    guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.surface_height())))
+}
+
+/// # Safety
+/// `video` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_fps(video: *const NoolithVideo) -> f64 {
+    guard(0.0, || Ok(video.as_ref().map_or(0.0, |v| v.video.fps())))
+}
+
+/// # Safety
+/// `video` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_duration_ms(video: *const NoolithVideo) -> u32 {
+    guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.duration_ms())))
+}
+
+/// Brings the picture to the frame playing time_ms after the start (looping when looped, else
+/// holding the last frame); true if the picture changed.
+///
+/// # Safety
+/// `video` a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_update(video: *mut NoolithVideo, time_ms: u32, looped: bool) -> bool {
+    guard(false, || Ok(video.as_mut().is_some_and(|v| v.video.update(time_ms, looped))))
+}
+
+/// The surface: surface_width x surface_height BGRA bytes, rows top to bottom (the picture in
+/// its top left corner). Lives until the next update or open_alpha.
+///
+/// # Safety
+/// `video` a live handle; `size` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_video_bgra(video: *const NoolithVideo, size: *mut usize) -> *const u8 {
+    let pixels = guard(&[][..], || Ok(video.as_ref().map_or(&[][..], |v| v.video.bgra())));
+    if let Some(size) = size.as_mut() {
+        *size = pixels.len();
+    }
+    if pixels.is_empty() {
+        std::ptr::null()
+    } else {
+        pixels.as_ptr()
+    }
+}
