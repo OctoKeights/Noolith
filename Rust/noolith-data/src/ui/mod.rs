@@ -8,6 +8,7 @@ pub mod helper;
 pub mod hud;
 pub mod input;
 pub mod key_binding;
+pub mod main_menu;
 pub mod messages;
 pub mod talk;
 pub mod window;

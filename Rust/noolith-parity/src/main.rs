@@ -233,6 +233,8 @@
 //!   noolith-parity mainhud <seed>      the same over a made-up layout and game
 //!   noolith-parity talkwnds <folder>   the talk window of a game folder over talks of its dialogs
 //!   noolith-parity talkwnd <seed>      the same over a made-up layout and made-up dialogs
+//!   noolith-parity mainmenus <folder>  the main menu's sliding list of a game folder
+//!   noolith-parity mainmenu <seed>     the same over a made-up layout
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -308,6 +310,8 @@ use noolith_data::ui::hud::{Hud, HudExt};
 use noolith_data::game::actor::ActorRef;
 use noolith_data::ui::talk::{TalkSession, TalkWnd, TalkWndExt};
 use noolith_data::game::dialog::{Answer as TalkAnswer, Question as TalkQuestion};
+use noolith_data::ui::main_menu::{MMShniaga, MainMenu, MenuGameState, PageId, ShniagaExt};
+use noolith_data::ui::dialog::DialogWnd;
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -13459,6 +13463,281 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- the main menu (Ui/UiMainMenu)
+
+/// The sliding list of a layout under a state of the game, through made-up doings (keys, the
+/// mouse, pages shown and set), then the menu itself: activated, a frame, drawn, put away.
+fn dump_main_menu_of(ctx: &UiRef, xml: &XmlReader, path: &str, state: &MenuGameState, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, steps: i32) {
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let lists = ["menu_main", "menu_new_game", "menu_network_game", "menu_main_single"];
+    let sounds = out.clone();
+    ctx.borrow_mut().play_sound = Some(Box::new(move |sound: &str| sounds.borrow_mut().extend_from_slice(format!("  sound {}\n", sound).as_bytes())));
+    let root: Wnd = make_window(DumpLogWindow { base: WindowBase::new("root"), log: DumpLogData { out: out.clone(), callbacks: WndCallback::default() } });
+    root.set_wnd_rect(UiRect::new(0.0, 0.0, 1024.0, 768.0));
+    let sh: Wnd = MMShniaga::new();
+    sh.set_auto_delete(true);
+    root.attach_child(&sh);
+    *sh.sh().is_binded.borrow_mut() = Some(Rc::new(|action: &str, dik: i32| action == "kUI_ACCEPT" && dik == 0x39));
+    sh.init_shniaga(xml, path, state);
+    let mut tree = String::new();
+    dump_tree_of(&*root, 0, &mut tree);
+    {
+        let d = sh.sh();
+        let (menu_music, menu_random) = {
+            let ui = ctx.borrow();
+            (ui.menu_music.len(), ui.menu_music_random)
+        };
+        say(&format!(
+            "state {}{}{}{} music {} {} [{}] [{}] {}{}\n{}",
+            state.level_loaded as i32,
+            state.actor_alive as i32,
+            state.single_player as i32,
+            state.last_save_valid as i32,
+            d.music.borrow().len(),
+            d.random_music.get() as i32,
+            d.wheel_sound.borrow(),
+            d.wheel_click.borrow(),
+            menu_music,
+            menu_random as i32,
+            tree
+        ));
+    }
+    let view = sh.find_child("buttons_region").unwrap();
+    let magnifier = sh.find_child("magnifire").unwrap();
+    let slider = sh.find_child("shniaga").unwrap();
+    let report = || {
+        root.update();
+        ctx.borrow_mut().draw.clear();
+        root.draw();
+        let mut tree = String::new();
+        dump_tree_of(&*root, 0, &mut tree);
+        let (count, hash) = {
+            let ui = ctx.borrow();
+            (ui.draw.quads.len(), hash_quads(&ui.draw.quads))
+        };
+        say(&format!(
+            " page {} selected {} items {} at {} quads {} {} tree {:08x}\n",
+            sh.get_shniaga_page() as i32,
+            sh.selected_button().map_or_else(|| "-".to_string(), |s| s.window_name()),
+            view.get_size(),
+            num(slider.get_wnd_pos().y),
+            count,
+            hash,
+            crc32(&to_game_bytes(&tree))
+        ));
+    };
+    report();
+    let pages = [PageId::Main, PageId::NewGame, PageId::NewNetworkGame, PageId::None];
+    for step in 0..steps {
+        let n = next();
+        let m = next();
+        let what = n % 10;
+        say(&format!("step {} {}\n", step, what));
+        if what < 2 {
+            let handled = sh.on_keyboard_action(if (n >> 4) % 2 == 0 { 0xC8 } else { 0xD0 }, ui_msg::WINDOW_KEY_PRESSED);
+            say(&format!(" key {}\n", handled as i32));
+        } else if what == 2 {
+            let dik = if (n >> 4) % 3 == 0 {
+                0xC8
+            } else if (n >> 4) % 3 == 1 {
+                0xD0
+            } else {
+                0x1E
+            };
+            let handled = sh.on_keyboard_action(dik, ui_msg::WINDOW_KEY_HOLD);
+            say(&format!(" hold {}\n", handled as i32));
+        } else if what == 3 {
+            let dik = match (n >> 4) % 4 {
+                0 => 0x1C,
+                1 => 0x9C,
+                2 => 0x39,
+                _ => 0x1E,
+            };
+            let handled = sh.on_keyboard_action(dik, if (n >> 7) % 5 == 0 { ui_msg::WINDOW_KEY_RELEASED } else { ui_msg::WINDOW_KEY_PRESSED });
+            say(&format!(" accept {}\n", handled as i32));
+        } else if what == 4 {
+            let handled = sh.on_keyboard_action(0x01, ui_msg::WINDOW_KEY_PRESSED);
+            say(&format!(" escape {}\n", handled as i32));
+        } else if what == 5 {
+            ctx.borrow_mut().time_ms += m % 400;
+        } else if what == 6 {
+            if view.get_size() > 0 {
+                let r = view.get_item((m >> 3) as usize % view.get_size()).unwrap().get_absolute_rect();
+                let cursor = UiVec2::new((r.x1 + r.x2) / 2.0, (r.y1 + r.y2) / 2.0);
+                ctx.borrow_mut().cursor = cursor;
+                let handled = root.on_mouse_action(cursor.x, cursor.y, ui_msg::WINDOW_MOUSE_MOVE);
+                say(&format!(" move {}\n", handled as i32));
+            }
+        } else if what == 7 {
+            let r = magnifier.get_absolute_rect();
+            let cursor = UiVec2::new((r.x1 + r.x2) / 2.0 + if (m >> 3) % 4 == 0 { 400.0 } else { 0.0 }, (r.y1 + r.y2) / 2.0);
+            ctx.borrow_mut().cursor = cursor;
+            ctx.borrow_mut().time_ms += 300;
+            let down = root.on_mouse_action(cursor.x, cursor.y, ui_msg::WINDOW_LBUTTON_DOWN);
+            let up = root.on_mouse_action(cursor.x, cursor.y, ui_msg::WINDOW_LBUTTON_UP);
+            say(&format!(" click {}{}\n", down as i32, up as i32));
+        } else if what == 8 {
+            let page = pages[((m >> 2) % 4) as usize];
+            if m % 3 == 0 {
+                sh.show_shniaga_page(page);
+            } else if m % 3 == 1 {
+                sh.set_visible_magnifier((m >> 4) % 2 == 0);
+            } else {
+                sh.set_shniaga_page(page, if (m >> 4) % 5 == 0 { "no_such_file.xml" } else { "ui_mm_main.xml" }, lists[((m >> 7) % 4) as usize]);
+            }
+        } else {
+            ctx.borrow_mut().time_ms += 50;
+        }
+        report();
+    }
+    let warnings: Vec<String> = ctx.borrow().warnings().to_vec();
+    for w in warnings {
+        say(&format!("warning {}\n", w));
+    }
+    window_destroy(&*root);
+
+    // CMainMenu over a start dialog of the host's.
+    {
+        let menu = MainMenu::new();
+        let made = Rc::new(Cell::new(0));
+        say(&format!("menu {} {}{}\n", menu.version.borrow(), menu.is_active() as i32, menu.holder.ignore_pause.get() as i32));
+        menu.activate(true);
+        say(&format!(" no maker {}{}\n", menu.is_active() as i32, menu.start_dialog().is_some() as i32));
+        let makes = next() % 4 != 0;
+        let count = made.clone();
+        *menu.create_start_dialog.borrow_mut() = Some(Rc::new(move || {
+            count.set(count.get() + 1);
+            if makes || count.get() > 1 {
+                let start: Wnd = DialogWnd::new("start");
+                Some(start)
+            } else {
+                None
+            }
+        }));
+        let log = out.clone();
+        *menu.destroy_start_dialog.borrow_mut() = Some(Rc::new(move |dialog: &Wnd| {
+            log.borrow_mut().extend_from_slice(format!("  destroyed {} {}\n", dialog.window_name(), dialog.is_shown() as i32).as_bytes());
+            window_destroy(&**dialog);
+        }));
+        let is_current = |menu: &MainMenu| current_dialog_holder().is_some_and(|current| Rc::ptr_eq(&current, &menu.holder)) as i32;
+        for round in 0..3 {
+            menu.activate(true);
+            let start = menu.start_dialog();
+            say(&format!(
+                " active {} {} {} open {} current {}\n",
+                menu.is_active() as i32,
+                made.get(),
+                start.map_or_else(|| "-".to_string(), |s| format!("{}{}", s.is_shown() as i32, s.dlg().work_in_pause.get() as i32)),
+                menu.holder.open_count(),
+                is_current(&menu)
+            ));
+            menu.on_frame();
+            ctx.borrow_mut().draw.clear();
+            menu.on_render();
+            menu.notify_reloaded();
+            if round == 1 {
+                let reloaded = menu.reload_ui();
+                say(&format!(" reloaded {} {}\n", reloaded as i32, made.get()));
+            }
+            ctx.borrow_mut().cursor_visible = true;
+            menu.activate(false);
+            let visible = ctx.borrow().cursor_visible;
+            say(&format!(" off {}{}{} current {}\n", menu.is_active() as i32, menu.start_dialog().is_some() as i32, visible as i32, is_current(&menu)));
+        }
+        menu.activate(true);
+    }
+    say(&format!("menu gone {}\n", current_dialog_holder().is_some() as i32));
+    ctx.borrow_mut().play_sound = None;
+}
+
+fn dump_main_menus(folder: &str) -> Vec<u8> {
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
+    let mut xml = XmlReader::new();
+    let loaded = ctx.borrow().load_xml(&mut xml, "ui_mm_main.xml", "ui");
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(format!("loaded {}\n", loaded as i32).into_bytes()));
+    for s in 0..5 {
+        let game = MenuGameState { level_loaded: s >= 2, last_save_valid: s == 1, actor_alive: s != 3, single_player: s != 4 };
+        dump_main_menu_of(&ctx, &xml, "shniaga_wnd", &game, &next, &out, 60);
+    }
+    let text = out.borrow().clone();
+    text
+}
+
+fn dump_main_menu_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let list_names = ["menu_main", "menu_main_last_save", "menu_new_game", "menu_main_single", "menu_main_single_dead", "menu_main_mm", "menu_network_game"];
+    let fonts = [" font=\"letterica16\"", " font=\"graffiti22\" color=\"red\"", "", " font=\"no_such_font\""];
+    let names = ["btn_new_game", "btn_load", "btn_new_back", "btn_quit", "btn_novice", "btn_options"];
+    let captions = ["st_ok", "st_long", "Plain"];
+    let a = next();
+    let b = next();
+    let mut layout = format!("<w><shniaga_wnd x=\"{}\" y=\"{}\" width=\"270\" height=\"{}\">", 20 + a % 60, 200 + (a >> 6) % 200, if (a >> 14) % 9 == 0 { 1 } else { 200 + (a >> 14) % 300 });
+    layout += &format!("<buttons_region x=\"4\" y=\"0\" width=\"275\" height=\"{}\" always_show_scroll=\"0\" vert_interval=\"{}\"/>", 100 + (a >> 19) % 300, b % 14);
+    layout += "<shniaga x=\"8\" y=\"-20\" width=\"274\" height=\"61\"><texture>box</texture>";
+    if (b >> 4) % 3 != 0 {
+        layout += &format!("<left_anim x=\"0\" y=\"10\" width=\"32\" height=\"{}\"><texture>chk_e</texture></left_anim>", 16 + (b >> 6) % 32);
+    }
+    if (b >> 11) % 3 != 0 {
+        layout += "<right_anim x=\"240\" y=\"10\" width=\"32\" height=\"32\"><texture>chk_e</texture></right_anim>";
+    }
+    if (b >> 13) % 3 == 0 {
+        layout += "<left_grating x=\"0\" y=\"0\" width=\"20\" height=\"61\"><texture>ln</texture></left_grating><right_grating x=\"254\" y=\"0\" width=\"20\" height=\"61\"><texture>ln</texture></right_grating>";
+    }
+    layout += "<magnifire x=\"32\" y=\"15\" width=\"207\" height=\"32\" stretch=\"1\"><texture>slider</texture>";
+    if (b >> 15) % 3 != 0 {
+        layout += &format!("<y_offset>{}</y_offset>", (b >> 17) % 20);
+    }
+    layout += "</magnifire></shniaga></shniaga_wnd>";
+    if (b >> 22) % 2 == 0 {
+        layout += &format!("<button h=\"{}\"/>", 20 + a % 20);
+    }
+    for list_name in list_names {
+        let c = next();
+        if c % 6 == 0 {
+            continue;
+        }
+        layout += &format!("<{} btn_height=\"{}\"{}>", list_name, 18 + (c >> 3) % 30, fonts[if (c >> 8) % 8 < 5 { (c >> 8) % 2 } else { 2 + (c >> 8) % 2 } as usize]);
+        let count = (c >> 12) % 7;
+        for _ in 0..count {
+            let e = next();
+            layout += &format!("<btn name=\"{}\" caption=\"{}\"/>", names[(e % 6) as usize], captions[((e >> 3) % 3) as usize]);
+        }
+        layout += &format!("</{}>", list_name);
+    }
+    let s = next();
+    if s % 4 != 0 {
+        layout += &format!(
+            "<menu_sound random=\"{}\"><menu_music>music\\menu1</menu_music><menu_music></menu_music><menu_music>music\\menu2</menu_music>{}{}</menu_sound>",
+            if s % 3 == 0 { "1" } else { "0" },
+            if (s >> 3) % 3 != 0 { "<whell_sound>snd_wheel</whell_sound>" } else { "" },
+            if (s >> 5) % 3 != 0 { "<whell_click>snd_click</whell_click>" } else { "" }
+        );
+    }
+    layout += "</w>";
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    more.insert("configs/ui/ui_mm_main.xml".to_string(), layout.clone());
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    let mut xml = XmlReader::new();
+    let loaded = ctx.borrow().load_xml(&mut xml, "ui_mm_main.xml", "ui");
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(format!("files {:08x} loaded {}\n", crc32(&to_game_bytes(&layout)), loaded as i32).into_bytes()));
+    let game = MenuGameState { level_loaded: (s >> 8) % 2 == 0, actor_alive: (s >> 9) % 2 == 0, single_player: (s >> 10) % 4 != 0, last_save_valid: (s >> 12) % 2 == 0 };
+    dump_main_menu_of(&ctx, &xml, "shniaga_wnd", &game, &next, &out, 150);
+    let text = out.borrow().clone();
+    text
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -15061,6 +15340,8 @@ fn main() {
         (Some("mainhud"), Some(seed)) => dump_main_hud_seed(seed),
         (Some("talkwnds"), Some(folder)) => dump_talk_wnds(folder),
         (Some("talkwnd"), Some(seed)) => dump_dialog_seed_with(seed, true),
+        (Some("mainmenus"), Some(folder)) => dump_main_menus(folder),
+        (Some("mainmenu"), Some(seed)) => dump_main_menu_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

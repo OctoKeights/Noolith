@@ -241,6 +241,10 @@
 //                                         talks of its dialogs: phrases clicked and picked by
 //                                         number, the buttons, Escape, messages with icons
 //   NoolithParityDump talkwnd <seed>      the same over a made-up layout and made-up dialogs
+//   NoolithParityDump mainmenus <folder>  the main menu's sliding list of a game folder
+//                                         (ui_mm_main.xml) under five states of the game, each
+//                                         through 60 made-up doings, and the menu activated
+//   NoolithParityDump mainmenu <seed>     the same over a made-up layout
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -307,6 +311,7 @@
 #include "NoolithData/Ui/UiMessages.h"
 #include "NoolithData/Ui/UiHud.h"
 #include "NoolithData/Ui/UiTalk.h"
+#include "NoolithData/Ui/UiMainMenu.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -12368,6 +12373,223 @@ std::string DumpMainHudSeed(const std::string& seedText)
     return out;
 }
 
+// --- the main menu (Ui/UiMainMenu)
+
+// The sliding list of a layout under a state of the game, through made-up doings (keys, the
+// mouse, pages shown and set), then the menu itself: activated, a frame, drawn, put away.
+void DumpMainMenuOf(noolith::ui::Context& ctx, const noolith::ui::XmlReader& xml, const std::string& path, const noolith::ui::MenuGameState& state, const Next& next, std::string& out, int steps)
+{
+    using namespace noolith::ui;
+    static const char* const lists[4] = {"menu_main", "menu_new_game", "menu_network_game", "menu_main_single"};
+    ctx.playSound = [&out](const std::string& sound) { out += "  sound " + sound + "\n"; };
+    DumpLogWindow* root = new DumpLogWindow("root");
+    root->out = &out;
+    root->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+    MMShniaga* sh = new MMShniaga();
+    sh->SetAutoDelete(true);
+    root->AttachChild(sh);
+    sh->isBinded = [](const std::string& action, int dik) { return action == "kUI_ACCEPT" && dik == 0x39; };
+    sh->InitShniaga(xml, path, state);
+    std::string tree;
+    DumpTreeOf(root, 0, tree);
+    out += "state " + std::to_string(state.levelLoaded) + std::to_string(state.actorAlive) + std::to_string(state.singlePlayer) + std::to_string(state.lastSaveValid) + " music " +
+           std::to_string(sh->music.size()) + " " + std::to_string(sh->randomMusic) + " [" + sh->wheelSound + "] [" + sh->wheelClick + "] " + std::to_string(ctx.menuMusic.size()) +
+           std::to_string(ctx.menuMusicRandom) + "\n" + tree;
+    ScrollView* view = static_cast<ScrollView*>(sh->FindChild("buttons_region"));
+    Window* magnifier = sh->FindChild("magnifire");
+    Window* slider = sh->FindChild("shniaga");
+    const auto report = [&] {
+        root->Update();
+        ctx.draw.Clear();
+        root->Draw();
+        tree.clear();
+        DumpTreeOf(root, 0, tree);
+        Window* selected = sh->SelectedButton();
+        out += " page " + std::to_string(static_cast<int>(sh->GetPage())) + " selected " + (selected ? selected->WindowName() : std::string("-")) + " items " + std::to_string(view->GetSize()) + " at " +
+               Num(slider->GetWndPos().y) + " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " tree " + Crc(tree) + "\n";
+    };
+    report();
+    for (int step = 0; step < steps; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 10;
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + "\n";
+        if (what < 2)
+            out += " key " + std::to_string(sh->OnKeyboardAction((n >> 4) % 2 == 0 ? 0xC8 : 0xD0, WINDOW_KEY_PRESSED)) + "\n";
+        else if (what == 2)
+            out += " hold " + std::to_string(sh->OnKeyboardAction((n >> 4) % 3 == 0 ? 0xC8 : (n >> 4) % 3 == 1 ? 0xD0 : 0x1E, WINDOW_KEY_HOLD)) + "\n";
+        else if (what == 3)
+            out += " accept " + std::to_string(sh->OnKeyboardAction((n >> 4) % 4 == 0 ? 0x1C : (n >> 4) % 4 == 1 ? 0x9C : (n >> 4) % 4 == 2 ? 0x39 : 0x1E, (n >> 7) % 5 == 0 ? WINDOW_KEY_RELEASED : WINDOW_KEY_PRESSED)) + "\n";
+        else if (what == 4)
+            out += " escape " + std::to_string(sh->OnKeyboardAction(0x01, WINDOW_KEY_PRESSED)) + "\n";
+        else if (what == 5)
+            ctx.timeMs += m % 400;
+        else if (what == 6)
+        {
+            if (view->GetSize() > 0)
+            {
+                const Rect r = view->GetItem((m >> 3) % view->GetSize())->GetAbsoluteRect();
+                ctx.cursor.set((r.x1 + r.x2) / 2.0f, (r.y1 + r.y2) / 2.0f);
+                out += " move " + std::to_string(root->OnMouseAction(ctx.cursor.x, ctx.cursor.y, WINDOW_MOUSE_MOVE)) + "\n";
+            }
+        }
+        else if (what == 7)
+        {
+            const Rect r = magnifier->GetAbsoluteRect();
+            ctx.cursor.set((r.x1 + r.x2) / 2.0f + ((m >> 3) % 4 == 0 ? 400.0f : 0.0f), (r.y1 + r.y2) / 2.0f);
+            ctx.timeMs += 300;
+            const bool down = root->OnMouseAction(ctx.cursor.x, ctx.cursor.y, WINDOW_LBUTTON_DOWN);
+            const bool up = root->OnMouseAction(ctx.cursor.x, ctx.cursor.y, WINDOW_LBUTTON_UP);
+            out += " click " + std::to_string(down) + std::to_string(up) + "\n";
+        }
+        else if (what == 8)
+        {
+            const MMShniaga::PageId page = static_cast<MMShniaga::PageId>((m >> 2) % 4);
+            if (m % 3 == 0)
+                sh->ShowPage(page);
+            else if (m % 3 == 1)
+                sh->SetVisibleMagnifier((m >> 4) % 2 == 0);
+            else
+                sh->SetPage(page, (m >> 4) % 5 == 0 ? "no_such_file.xml" : "ui_mm_main.xml", lists[(m >> 7) % 4]);
+        }
+        else
+            ctx.timeMs += 50;
+        report();
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    delete root;
+
+    // CMainMenu over a start dialog of the host's.
+    {
+        MainMenu menu;
+        int made = 0;
+        out += "menu " + menu.version + " " + std::to_string(menu.IsActive()) + std::to_string(menu.IgnorePause()) + "\n";
+        menu.Activate(true);
+        out += " no maker " + std::to_string(menu.IsActive()) + std::to_string(menu.StartDialog() != nullptr) + "\n";
+        const bool makes = next() % 4 != 0;
+        menu.createStartDialog = [&]() -> DialogWnd* {
+            ++made;
+            return makes || made > 1 ? new DialogWnd("start") : nullptr;
+        };
+        menu.destroyStartDialog = [&out](DialogWnd* dialog) {
+            out += "  destroyed " + dialog->WindowName() + " " + std::to_string(dialog->IsShown()) + "\n";
+            delete dialog;
+        };
+        for (int round = 0; round < 3; ++round)
+        {
+            menu.Activate(true);
+            DialogWnd* start = menu.StartDialog();
+            out += " active " + std::to_string(menu.IsActive()) + " " + std::to_string(made) + " " + (start ? std::to_string(start->IsShown()) + std::to_string(start->workInPause) : std::string("-")) + " open " +
+                   std::to_string(menu.OpenCount()) + " current " + std::to_string(CurrentDialogHolder() == &menu) + "\n";
+            menu.OnFrame();
+            ctx.draw.Clear();
+            menu.OnRender();
+            menu.NotifyReloaded();
+            if (round == 1)
+            {
+                const bool reloaded = menu.ReloadUI();
+                out += " reloaded " + std::to_string(reloaded) + " " + std::to_string(made) + "\n";
+            }
+            ctx.cursorVisible = true;
+            menu.Activate(false);
+            out += " off " + std::to_string(menu.IsActive()) + std::to_string(menu.StartDialog() != nullptr) + std::to_string(ctx.cursorVisible) + " current " + std::to_string(CurrentDialogHolder() == &menu) + "\n";
+        }
+        menu.Activate(true);
+    }
+    out += "menu gone " + std::to_string(CurrentDialogHolder() != nullptr) + "\n";
+    ctx.playSound = nullptr;
+}
+
+std::string DumpMainMenus(const std::string& folder)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    Context ctx;
+    ctx.Load(DumpGameFiles(folder), 1024.0f, 768.0f);
+    XmlReader xml;
+    std::string out = "loaded " + std::to_string(ctx.LoadXml(xml, "ui_mm_main.xml")) + "\n";
+    for (int s = 0; s < 5; ++s)
+    {
+        MenuGameState game;
+        game.levelLoaded = s >= 2;
+        game.lastSaveValid = s == 1;
+        game.actorAlive = s != 3;
+        game.singlePlayer = s != 4;
+        DumpMainMenuOf(ctx, xml, "shniaga_wnd", game, next, out, 60);
+    }
+    return out;
+}
+
+std::string DumpMainMenuSeed(const std::string& seedText)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const listNames[7] = {"menu_main", "menu_main_last_save", "menu_new_game", "menu_main_single", "menu_main_single_dead", "menu_main_mm", "menu_network_game"};
+    static const char* const fonts[4] = {" font=\"letterica16\"", " font=\"graffiti22\" color=\"red\"", "", " font=\"no_such_font\""};
+    static const char* const names[6] = {"btn_new_game", "btn_load", "btn_new_back", "btn_quit", "btn_novice", "btn_options"};
+    static const char* const captions[3] = {"st_ok", "st_long", "Plain"};
+    const std::uint32_t a = next();
+    const std::uint32_t b = next();
+    std::string layout = "<w><shniaga_wnd x=\"" + std::to_string(20 + a % 60) + "\" y=\"" + std::to_string(200 + (a >> 6) % 200) + "\" width=\"270\" height=\"" + std::to_string((a >> 14) % 9 == 0 ? 1 : 200 + (a >> 14) % 300) + "\">";
+    layout += "<buttons_region x=\"4\" y=\"0\" width=\"275\" height=\"" + std::to_string(100 + (a >> 19) % 300) + "\" always_show_scroll=\"0\" vert_interval=\"" + std::to_string(b % 14) + "\"/>";
+    layout += "<shniaga x=\"8\" y=\"-20\" width=\"274\" height=\"61\"><texture>box</texture>";
+    if ((b >> 4) % 3 != 0)
+        layout += "<left_anim x=\"0\" y=\"10\" width=\"32\" height=\"" + std::to_string(16 + (b >> 6) % 32) + "\"><texture>chk_e</texture></left_anim>";
+    if ((b >> 11) % 3 != 0)
+        layout += "<right_anim x=\"240\" y=\"10\" width=\"32\" height=\"32\"><texture>chk_e</texture></right_anim>";
+    if ((b >> 13) % 3 == 0)
+        layout += "<left_grating x=\"0\" y=\"0\" width=\"20\" height=\"61\"><texture>ln</texture></left_grating><right_grating x=\"254\" y=\"0\" width=\"20\" height=\"61\"><texture>ln</texture></right_grating>";
+    layout += "<magnifire x=\"32\" y=\"15\" width=\"207\" height=\"32\" stretch=\"1\"><texture>slider</texture>";
+    if ((b >> 15) % 3 != 0)
+        layout += "<y_offset>" + std::to_string((b >> 17) % 20) + "</y_offset>";
+    layout += "</magnifire></shniaga></shniaga_wnd>";
+    if ((b >> 22) % 2 == 0)
+        layout += "<button h=\"" + std::to_string(20 + a % 20) + "\"/>";
+    for (int l = 0; l < 7; ++l)
+    {
+        const std::uint32_t c = next();
+        if (c % 6 == 0)
+            continue;
+        layout += std::string("<") + listNames[l] + " btn_height=\"" + std::to_string(18 + (c >> 3) % 30) + "\"" + fonts[(c >> 8) % 8 < 5 ? (c >> 8) % 2 : 2 + (c >> 8) % 2] + ">";
+        const std::uint32_t count = (c >> 12) % 7;
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            const std::uint32_t e = next();
+            layout += std::string("<btn name=\"") + names[e % 6] + "\" caption=\"" + captions[(e >> 3) % 3] + "\"/>";
+        }
+        layout += std::string("</") + listNames[l] + ">";
+    }
+    const std::uint32_t s = next();
+    if (s % 4 != 0)
+        layout += std::string("<menu_sound random=\"") + (s % 3 == 0 ? "1" : "0") + "\"><menu_music>music\\menu1</menu_music><menu_music></menu_music><menu_music>music\\menu2</menu_music>" +
+                  ((s >> 3) % 3 != 0 ? "<whell_sound>snd_wheel</whell_sound>" : "") + ((s >> 5) % 3 != 0 ? "<whell_click>snd_click</whell_click>" : "") + "</menu_sound>";
+    layout += "</w>";
+    std::map<std::string, std::string> more;
+    more["configs/ui/ui_mm_main.xml"] = layout;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    XmlReader xml;
+    std::string out = "files " + Crc(layout) + " loaded " + std::to_string(ctx.LoadXml(xml, "ui_mm_main.xml")) + "\n";
+    MenuGameState game;
+    game.levelLoaded = (s >> 8) % 2 == 0;
+    game.actorAlive = (s >> 9) % 2 == 0;
+    game.singlePlayer = (s >> 10) % 4 != 0;
+    game.lastSaveValid = (s >> 12) % 2 == 0;
+    DumpMainMenuOf(ctx, xml, "shniaga_wnd", game, next, out, 150);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -13913,6 +14135,10 @@ int main(int argc, char** argv)
         out = DumpTalkWnds(argv[2]);
     else if (what == "talkwnd" && argc > 2)
         out = DumpDialogSeedWith(argv[2], true);
+    else if (what == "mainmenus" && argc > 2)
+        out = DumpMainMenus(argv[2]);
+    else if (what == "mainmenu" && argc > 2)
+        out = DumpMainMenuSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

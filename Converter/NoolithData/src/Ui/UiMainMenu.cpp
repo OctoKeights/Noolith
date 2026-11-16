@@ -113,8 +113,13 @@ void MMShniaga::InitShniaga(const XmlReader& xml, const std::string& path, const
 void MMShniaga::CreateList(std::vector<Static*>& list, const XmlReader& xml, const std::string& path, bool required)
 {
     for (Static* s : list)
+    {
+        // (The entry the slider is on may be one of these, of a page since left: it is gone.)
+        if (s == selected)
+            selected = nullptr;
         if (!s->GetParent())
             delete s;
+    }
     list.clear();
     float buttonHeight = xml.ReadAttribFlt("button", 0, "h");
     const float btnHeight = xml.ReadAttribFlt(path, 0, "btn_height");
