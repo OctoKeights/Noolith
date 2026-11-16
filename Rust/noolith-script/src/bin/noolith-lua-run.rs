@@ -23,7 +23,7 @@ fn main() {
         }
     };
     // With a game folder the file runs in an engine started on that game, as the C++ harness
-    // runs it; without one, in a bare state with the exports.
+    // runs it; without one, in an engine with no game under it.
     let mut engine;
     let mut bare;
     let lua: &mut Lua = match std::env::args().nth(2) {
@@ -49,12 +49,8 @@ fn main() {
             engine.lua()
         }
         None => {
-            bare = Lua::new();
-            if let Err(error) = noolith_script::exports::register_all(&mut bare) {
-                eprintln!("{error}");
-                std::process::exit(2);
-            }
-            &mut bare
+            bare = noolith_script::Engine::new(Box::new(noolith_script::engine::DiskHost::default()), "no game");
+            bare.lua()
         }
     };
     match lua.run(&code, "=console") {

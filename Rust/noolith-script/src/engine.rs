@@ -332,6 +332,10 @@ pub struct Core {
     game_actor: RefCell<Option<Rc<RefCell<noolith_data::game::actor::Actor>>>>,
     /// What the people's exports keep between calls.
     pub(crate) people: crate::exports_people::Kept,
+    /// The properties a planner found no evaluator for, each told once.
+    pub(crate) planner_missing: RefCell<BTreeSet<u32>>,
+    /// The game's stalker_ids, read once.
+    pub(crate) stalker_ids: Cell<Option<crate::planner::StalkerIds>>,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -986,6 +990,17 @@ pub struct Engine {
     core: Box<Core>,
 }
 
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // The level's objects and the simulator go while the state is there: they hold script
+        // objects in its registry (~Engine in the C++).
+        self.core.destroy_all_objects();
+        if let Some(old) = self.core.alife.borrow_mut().take() {
+            old.forget(&self.core);
+        }
+    }
+}
+
 impl Engine {
     /// `data_dir`: a converted game's folder (scripts\ and configs\ inside it).
     pub fn new(host: Box<dyn Host>, data_dir: &str) -> Engine {
@@ -1051,6 +1066,8 @@ impl Engine {
             post_effectors: Default::default(),
             game_actor: RefCell::new(None),
             people: Default::default(),
+            planner_missing: RefCell::default(),
+            stalker_ids: Cell::new(None),
         });
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());

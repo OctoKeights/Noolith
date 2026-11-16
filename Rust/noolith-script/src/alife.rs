@@ -221,6 +221,8 @@ pub enum Arg<'a> {
     GameObject(Option<&'a crate::game_object::ObjectRef>),
     /// A value the engine holds in the state's registry.
     Ref(c_int),
+    /// Whatever the function pushes (one value).
+    Push(&'a dyn Fn()),
     Nil,
 }
 
@@ -275,6 +277,7 @@ impl Core {
                 Arg::Bool(value) => lua_pushboolean(l, c_int::from(*value)),
                 Arg::GameObject(Some(object)) => self.push_game_object(object),
                 Arg::Ref(reference) => lua_rawgeti(l, LUA_REGISTRYINDEX, *reference),
+                Arg::Push(push) => push(),
             }
         }
     }

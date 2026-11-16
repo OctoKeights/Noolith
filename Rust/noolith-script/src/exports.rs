@@ -144,6 +144,7 @@ pub fn register_all(lua: &mut Lua) -> Result<(), String> {
     crate::exports_alife::register_alife(lua)?;
     crate::exports_patrol::register_patrol(lua)?;
     crate::exports_level::register_level(lua)?;
+    crate::exports_planner::register_planner(lua)?;
     crate::exports_objects::register_objects(lua)
 }
 

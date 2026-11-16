@@ -1,0 +1,58 @@
+types: userdata | userdata | userdata | userdata | userdata | userdata | userdata | userdata | function
+property: 3 | true | 3 | false
+property order: false | true | true | false | false | true | true
+state returns: 0 | 0 | 0
+state: true | false | 2 | nil
+copy: true | false | false
+less: false | false | true | true | false
+other value: false | false | true | false | false
+cleared: nil | true | false | true
+again: false
+storage: false | 0 | true | false
+storage reset: false
+evaluator: false | nil | nil | 0 | true | false
+constant: true | false | nil | nil
+script evaluator: false | false | nil | nil
+action: nil | nil | 0 | 0 | 0 | 1
+weight: 7 | 0 | 0 | 0 | 0 | 0
+planner: nil | true | false | 4294967295 | nil | nil | nil
+planner returns: 0 | 0 | 0 | 0 | 0 | 0 | 0
+add evaluator: 1 | 0 | true | true
+add evaluator: 2 | 0 | true | true
+add evaluator: 3 | 0 | true | true
+added: true | true | nil | true | 4294967295 | false
+before: false
+update 1: make1.initialize make1.execute | 10 | true | true | true | 3,1,2,1,2,3
+update 2: make1.execute | 10 | 1,2,3
+changed: false | 1
+update 3: make1.finalize make2.initialize make2.execute | 20 | true | 1,3,1,2
+update 4: make2.finalize make3.initialize make3.execute | 30
+update 5 (the goal met):  | 30 | true | true
+update 6:  | 30
+update 7 (back): make3.finalize make2.initialize make2.execute | 20
+inside: 20 | true | true
+update 8: make2.execute | 20
+update 9: make2.finalize make3.initialize make3.execute | 30
+removed: nil | false
+update 10 (no plan): make3.execute | 30 | true
+update 11: make3.finalize make1b.initialize make1b.execute | 10
+update 12 (three steps of 1 or one of 5): make1b.execute | 10
+update 13 (one of 2): make1b.finalize short2.initialize short2.execute | 40
+script weight: 9 | 1
+update 14 (one of 9): dear.finalize make1b.initialize make1b.execute | 10
+update 15: make1b.finalize needs.initialize needs.execute | 50
+taken: true | true
+error: false | userdata | true
+after the error: make1b.initialize make1b.execute | 10
+not a boolean: true | nil |  | 10
+cleared: nil | nil | 10 | true
+update on nothing:  | 10
+planner_action: nil | false | 4294967295 | true | nil | nil | userdata | 1
+adopted: true | true
+outer 1: sub.initialize sub.execute | 1 | 7 | true
+outer 2: sub.execute | 1 | 7
+outer 3 (its condition gone): sub.execute | 1 | true | 7 | true
+outer 4: sub.finalize wrapper.initialize wrapper.execute( wsub.initialize wsub.execute ) | 2 | 3
+outer 5: wrapper.execute( wsub.execute ) | 2 | 3
+outer 6:  | 2 | 3 | true
+outer 7: wsub.finalize wrapper.finalize sub.initialize sub.execute | 1 | 3 | false | true

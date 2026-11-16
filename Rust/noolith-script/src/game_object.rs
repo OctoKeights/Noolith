@@ -58,6 +58,9 @@ pub struct GameObject {
     pub binder_failed: bool,
     /// A script's action or evaluator stopped with an error.
     pub planner_failed: bool,
+    /// motivation_action_manager: a person's planner (CStalkerPlanner, set up as it comes into
+    /// the level), what its scripts' logic is added to.
+    pub motivation: Option<Rc<crate::planner::ScriptPlanner>>,
     pub dead: bool,
     /// CAI_Stalker's sniper update rate: the scheduler's shortest interval.
     pub sniper_update_rate: bool,
@@ -185,6 +188,7 @@ impl GameObject {
             callbacks: BTreeMap::new(),
             binder_failed: false,
             planner_failed: false,
+            motivation: None,
             dead: false,
             sniper_update_rate: false,
             invulnerable: false,
@@ -425,6 +429,13 @@ impl Core {
             self.level_scheduler.borrow_mut().register(u32::from(id), self.host().time_global());
         }
         self.prepare_person(&object);
+        // CAI_Stalker::reload: a person's brain is set up first, its binder's reinit adds to it.
+        if self.is_stalker_section(&section) {
+            match self.stalker_planner(&object) {
+                Ok(planner) => object.borrow_mut().motivation = Some(planner),
+                Err(error) => self.log(LogLevel::Error, &format!("The logic of {name} stopped: {error}")),
+            }
+        }
         // CScriptBinder::reload: the section's script_binding function, called with the object.
         let Some(binding) = self.system_ini().borrow().read_string(&section, "script_binding").map(str::to_string) else {
             return Some(object);
@@ -523,6 +534,11 @@ impl Core {
             self.objects.borrow_mut().remove(&id);
         }
         self.clear_binder(object);
+        // Its planner goes with it, and the scripts' actions and evaluators it adopted.
+        let planner = object.borrow_mut().motivation.take();
+        if let Some(planner) = planner {
+            planner.clear(self);
+        }
     }
 
     pub fn destroy_all_objects(&self) {
@@ -620,12 +636,24 @@ impl Core {
 
     /// An online person's or monster's turn in the scheduler: CGameObject::shedule_Update (its
     /// binder's update).
-    fn scheduled_update(&self, id: u16, dt: u32) {
+    pub(crate) fn scheduled_update(&self, id: u16, dt: u32) {
         let Some(object) = self.find_object(id) else { return };
         if self.alife().and_then(|alife| alife.object(id)).is_none() {
             return;
         }
         self.binder_update(&object, dt);
+        // (Its own update may have taken it off the level.)
+        let planner = {
+            let o = object.borrow();
+            let here = self.find_object(id).is_some_and(|found| Rc::ptr_eq(&found, &object));
+            if here && !o.planner_failed && self.object_running(&o) { o.motivation.clone() } else { None }
+        };
+        let Some(planner) = planner else { return };
+        if let Err(error) = planner.update(self) {
+            let name = object.borrow().desc.name.clone();
+            self.log(LogLevel::Error, &format!("The logic of {name} stopped: {error}"));
+            object.borrow_mut().planner_failed = true; // X-Ray would stop here; the level goes on without it
+        }
     }
 
     /// CEntity::Die: the object's death callback (callback.death) with its killer, before the

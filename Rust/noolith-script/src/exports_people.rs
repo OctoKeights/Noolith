@@ -744,6 +744,7 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
         .function("set_patrol_extrapolate_callback", nothing)
         .function("apply_loophole_direction_distance", nothing)
         .function("debug_planner", nothing)
+        .function("motivation_action_manager", f!(crate::exports_planner::motivation_action_manager))
         .function("sound_prefix", f!(|s| {
             if s.top() >= 2 {
                 let prefix = s.string_lenient(2);

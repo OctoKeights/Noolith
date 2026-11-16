@@ -147,15 +147,32 @@ unsafe fn push_value(l: *mut lua_State, value: &Value) {
     }
 }
 
+/// The error of an export in which a script the engine called failed (an evaluator inside
+/// `action_planner:update()`). luabind's call of the script has let go of the script's message
+/// by the time the export's caller is given the error, so what the caller gets as the error is
+/// whatever is on top of the stack: the export's last argument. Whoever catches it with the
+/// engine's traceback handler reads "(error object is not a string)".
+pub(crate) const SCRIPT_ERROR: &str = "\u{1}script error";
+
 /// Every Rust function goes to Lua as this C function with the Rust function as its upvalue.
 unsafe extern "C-unwind" fn trampoline(l: *mut lua_State) -> c_int {
     let pointer = lua_touserdata(l, lua_upvalueindex(1));
     let function: RustFunction = std::mem::transmute::<*mut c_void, RustFunction>(pointer);
+    let arguments = lua_gettop(l);
     // Everything the function owns lives and dies inside this block; only plain bytes come out.
     let outcome: Result<c_int, Vec<u8>> = {
         let mut stack = Stack { l };
         match catch_unwind(AssertUnwindSafe(|| function(&mut stack))) {
             Ok(Ok(results)) => Ok(results),
+            Ok(Err(message)) if message == SCRIPT_ERROR => {
+                // What luabind raises then: its last argument (see SCRIPT_ERROR).
+                drop(message);
+                lua_settop(l, arguments);
+                if arguments == 0 {
+                    lua_pushnil(l);
+                }
+                return lua_error(l); // nothing with a destructor is alive here
+            }
             Ok(Err(message)) => Err(to_game_bytes(&message)),
             Err(_) => Err(b"a Rust function panicked".to_vec()),
         }
