@@ -1,0 +1,321 @@
+//! The weather through the C interface (noolith_data::weather): `NoolithWeatherConfigs`, a
+//! game's weathers, ambient sounds, dynamic weather chances and clock, read once; and
+//! `NoolithWeatherCycle`, X-Ray's CEnvironment state that blends a weather's hours. What
+//! Unreal's NoolithEnvironment.cpp turns into lights, fog and sky. X-Ray space and units.
+
+use crate::{each_text, guard, Kept, NoolithEachStr, NoolithStr};
+use noolith_data::text::to_game_bytes;
+use noolith_data::weather::{parse_game_time, pick_dynamic_weather, weather_hour_changed, WeatherChances, WeatherConfigs, WeatherCycle, WeatherVec3};
+use std::cell::RefCell;
+use std::ffi::c_void;
+
+/// A game's weather configs.
+pub struct NoolithWeatherConfigs {
+    configs: WeatherConfigs,
+    /// Call of Pripyat's dynamic weather chances, read with the configs.
+    graph: WeatherChances,
+    kept: Kept,
+}
+
+/// The game clock (alife.ltx \[alife\]).
+#[repr(C)]
+pub struct NoolithGameClock {
+    /// game seconds a real second
+    pub time_factor: f32,
+    /// seconds since midnight
+    pub start_time: f32,
+}
+
+/// One of an ambient set's sound channels: random sounds around the listener.
+#[repr(C)]
+pub struct NoolithAmbientChannel {
+    pub sounds: *const NoolithStr,
+    pub sound_count: usize,
+    /// metres
+    pub min_distance: f32,
+    pub max_distance: f32,
+    /// ms: the first sound after \[0\]..\[1\], then every \[2\]..\[3\]
+    pub period: [i32; 4],
+}
+
+pub type NoolithEachAmbientChannel = Option<unsafe extern "C" fn(user: *mut c_void, channel: *const NoolithAmbientChannel)>;
+
+/// The weather at a moment (CEnvDescriptorMixer after lerp).
+#[repr(C)]
+pub struct NoolithWeatherMix {
+    pub time: f32,
+    pub sun_color: [f32; 3],
+    /// the way the sunlight goes (y < 0)
+    pub sun_dir: [f32; 3],
+    pub hemi_color: [f32; 3],
+    pub ambient_color: [f32; 3],
+    pub sky_color: [f32; 3],
+    pub fog_color: [f32; 3],
+    pub fog_density: f32,
+    pub fog_distance: f32,
+    pub fog_near: f32,
+    pub fog_far: f32,
+    pub far_plane: f32,
+    pub rain_density: f32,
+    pub sky_rotation: f32,
+    pub clouds_rotation: f32,
+    pub clouds_color: [f32; 4],
+    pub sun_azimuth: f32,
+    pub sky_texture: [NoolithStr; 2],
+    pub clouds_texture: [NoolithStr; 2],
+    pub blend: f32,
+    pub ambient: NoolithStr,
+}
+
+/// A weather being played.
+pub struct NoolithWeatherCycle {
+    cycle: RefCell<WeatherCycle>,
+    kept: Kept,
+}
+
+fn vec3(v: WeatherVec3) -> [f32; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// Reads a game's weather configs from its config folder ("configs" or "config") on disk.
+/// A folder with none gives configs with no weathers.
+///
+/// # Safety
+/// `config_dir` as [`NoolithStr::bytes`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_configs_new(config_dir: NoolithStr) -> *mut NoolithWeatherConfigs {
+    guard(std::ptr::null_mut(), || {
+        let configs = WeatherConfigs::new(&config_dir.path());
+        let graph = configs.dynamic_weather_graph();
+        Ok(Box::into_raw(Box::new(NoolithWeatherConfigs { configs, graph, kept: Kept::default() })))
+    })
+}
+
+/// # Safety
+/// `configs` null or a handle from `noolith_weather_configs_new`, not used again.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_configs_free(configs: *mut NoolithWeatherConfigs) {
+    if !configs.is_null() {
+        drop(Box::from_raw(configs));
+    }
+}
+
+/// The weathers' names, lower case, sorted.
+///
+/// # Safety
+/// `configs` a live handle; `each` null or callable with `user`.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_configs_each_name(configs: *const NoolithWeatherConfigs, each: NoolithEachStr, user: *mut c_void) {
+    guard((), || {
+        if let Some(configs) = configs.as_ref() {
+            for name in configs.configs.names() {
+                each_text(each, user, &name);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// The game clock of alife.ltx (10 game seconds a second from 9 in the morning if it has none).
+///
+/// # Safety
+/// `configs` a live handle; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_configs_clock(configs: *const NoolithWeatherConfigs, out: *mut NoolithGameClock) -> bool {
+    guard(false, || {
+        let configs = configs.as_ref().ok_or("no weather configs")?;
+        let out = out.as_mut().ok_or("nowhere to put the clock")?;
+        let clock = configs.configs.clock();
+        *out = NoolithGameClock { time_factor: clock.time_factor, start_time: clock.start_time };
+        Ok(true)
+    })
+}
+
+/// The sound channels of an ambient set (a name the weather's hours give), one at a time; the
+/// channel and its text live for the call.
+///
+/// # Safety
+/// `configs` a live handle; `ambient` as [`NoolithStr::bytes`]; `each` null or callable with
+/// `user`.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_configs_each_ambient_channel(configs: *const NoolithWeatherConfigs, ambient: NoolithStr, each: NoolithEachAmbientChannel, user: *mut c_void) {
+    guard((), || {
+        let (Some(configs), Some(each)) = (configs.as_ref(), each) else { return Ok(()) };
+        for channel in configs.configs.ambient_channels(&ambient.game()) {
+            let bytes: Vec<Vec<u8>> = channel.sounds.iter().map(|s| to_game_bytes(s)).collect();
+            let sounds: Vec<NoolithStr> = bytes.iter().map(|b| NoolithStr::of(b)).collect();
+            let out = NoolithAmbientChannel {
+                sounds: if sounds.is_empty() { std::ptr::null() } else { sounds.as_ptr() },
+                sound_count: sounds.len(),
+                min_distance: channel.min_distance,
+                max_distance: channel.max_distance,
+                period: channel.period,
+            };
+            each(user, &out);
+        }
+        Ok(())
+    })
+}
+
+/// Whether the game has dynamic weather chances (Call of Pripyat).
+///
+/// # Safety
+/// `configs` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_configs_has_dynamic(configs: *const NoolithWeatherConfigs) -> bool {
+    guard(false, || Ok(configs.as_ref().is_some_and(|c| !c.graph.is_empty())))
+}
+
+/// The next dynamic weather by the chances (level_weathers.script), for a random number 0..1;
+/// empty if the game has none. The text lives in the configs until their next call that gives
+/// text.
+///
+/// # Safety
+/// `configs` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_configs_pick_dynamic(configs: *const NoolithWeatherConfigs, random: f32) -> NoolithStr {
+    guard(NoolithStr::EMPTY, || {
+        let Some(configs) = configs.as_ref() else { return Ok(NoolithStr::EMPTY) };
+        let next = pick_dynamic_weather(&configs.graph, random).unwrap_or("");
+        let [next] = configs.kept.keep([next]);
+        Ok(next)
+    })
+}
+
+/// A new game hour has begun between two times of day (when the dynamic weather picks again).
+#[no_mangle]
+pub extern "C" fn noolith_weather_hour_changed(previous_time: f32, time: f32) -> bool {
+    weather_hour_changed(previous_time, time)
+}
+
+/// "9:00:00" or "21:30" as seconds since midnight; false if it isn't a time.
+///
+/// # Safety
+/// `text` as [`NoolithStr::bytes`]; `seconds` null or writable.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_parse_time(text: NoolithStr, seconds: *mut f32) -> bool {
+    guard(false, || {
+        let Some(time) = parse_game_time(&text.game()) else { return Ok(false) };
+        if let Some(seconds) = seconds.as_mut() {
+            *seconds = time;
+        }
+        Ok(true)
+    })
+}
+
+/// A weather cycle with no weather yet.
+#[no_mangle]
+pub extern "C" fn noolith_weather_cycle_new() -> *mut NoolithWeatherCycle {
+    Box::into_raw(Box::new(NoolithWeatherCycle { cycle: RefCell::new(WeatherCycle::default()), kept: Kept::default() }))
+}
+
+/// # Safety
+/// `cycle` null or a handle from `noolith_weather_cycle_new`, not used again.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_cycle_free(cycle: *mut NoolithWeatherCycle) {
+    if !cycle.is_null() {
+        drop(Box::from_raw(cycle));
+    }
+}
+
+/// CEnvironment::SetWeather with the weather's hours read from the configs (any case): at once
+/// when forced, else over to the new weather from its next hour. False (and why) if the game
+/// has no such weather; key_count (if not null) gets its number of hours.
+///
+/// # Safety
+/// `cycle` and `configs` live handles; `name` as [`NoolithStr::bytes`]; `key_count` null or
+/// writable.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_cycle_set(cycle: *const NoolithWeatherCycle, configs: *const NoolithWeatherConfigs, name: NoolithStr, forced: bool, key_count: *mut usize) -> bool {
+    guard(false, || {
+        let cycle = cycle.as_ref().ok_or("no weather cycle")?;
+        let configs = configs.as_ref().ok_or("no weather configs")?;
+        let name = name.game();
+        let keys = configs.configs.load(&name);
+        if keys.is_empty() {
+            return Err(format!("no weather {name}"));
+        }
+        if let Some(key_count) = key_count.as_mut() {
+            *key_count = keys.len();
+        }
+        cycle.cycle.borrow_mut().set_weather(&name, keys, forced);
+        Ok(true)
+    })
+}
+
+/// CEnvironment::Invalidate: the hours to blend are chosen again (after the clock jumps).
+///
+/// # Safety
+/// `cycle` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_cycle_invalidate(cycle: *const NoolithWeatherCycle) {
+    guard((), || {
+        if let Some(cycle) = cycle.as_ref() {
+            cycle.cycle.borrow_mut().invalidate();
+        }
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `cycle` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_cycle_has_weather(cycle: *const NoolithWeatherCycle) -> bool {
+    guard(false, || Ok(cycle.as_ref().is_some_and(|c| c.cycle.borrow().has_weather())))
+}
+
+/// The weather's name as it was set; lives in the cycle until its next call that gives text.
+///
+/// # Safety
+/// `cycle` a live handle or null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_cycle_name(cycle: *const NoolithWeatherCycle) -> NoolithStr {
+    guard(NoolithStr::EMPTY, || {
+        let Some(cycle) = cycle.as_ref() else { return Ok(NoolithStr::EMPTY) };
+        let name = cycle.cycle.borrow().name().to_string();
+        let [name] = cycle.kept.keep([&name]);
+        Ok(name)
+    })
+}
+
+/// The weather at a time of day (seconds since midnight); its text lives in the cycle until its
+/// next call that gives text. False if the cycle has no weather.
+///
+/// # Safety
+/// `cycle` a live handle; `out` writable.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_weather_cycle_evaluate(cycle: *const NoolithWeatherCycle, time_of_day: f32, out: *mut NoolithWeatherMix) -> bool {
+    guard(false, || {
+        let cycle = cycle.as_ref().ok_or("no weather cycle")?;
+        let out = out.as_mut().ok_or("nowhere to put the weather")?;
+        if !cycle.cycle.borrow().has_weather() {
+            return Ok(false);
+        }
+        let m = cycle.cycle.borrow_mut().evaluate(time_of_day);
+        let [sky0, sky1, clouds0, clouds1, ambient] = cycle.kept.keep([&m.sky_texture[0], &m.sky_texture[1], &m.clouds_texture[0], &m.clouds_texture[1], &m.ambient]);
+        *out = NoolithWeatherMix {
+            time: m.time,
+            sun_color: vec3(m.sun_color),
+            sun_dir: vec3(m.sun_dir),
+            hemi_color: vec3(m.hemi_color),
+            ambient_color: vec3(m.ambient_color),
+            sky_color: vec3(m.sky_color),
+            fog_color: vec3(m.fog_color),
+            fog_density: m.fog_density,
+            fog_distance: m.fog_distance,
+            fog_near: m.fog_near,
+            fog_far: m.fog_far,
+            far_plane: m.far_plane,
+            rain_density: m.rain_density,
+            sky_rotation: m.sky_rotation,
+            clouds_rotation: m.clouds_rotation,
+            clouds_color: [m.clouds_color.x, m.clouds_color.y, m.clouds_color.z, m.clouds_color.w],
+            sun_azimuth: m.sun_azimuth,
+            sky_texture: [sky0, sky1],
+            clouds_texture: [clouds0, clouds1],
+            blend: m.blend,
+            ambient,
+        };
+        Ok(true)
+    })
+}

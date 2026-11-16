@@ -766,6 +766,88 @@ NoolithStr noolith_saved_game_extension(NoolithStr game);
    on disk (UTF-8), handed to each; false if there is none. */
 bool noolith_saved_game_last(NoolithStr folder, NoolithStr extension, NoolithEachStr each, void* user);
 
+/* ---- the weather ------------------------------------------------------------------------ */
+
+/* X-Ray's day (DAY_LENGTH), s. Times of day are seconds since midnight. */
+#define NOOLITH_WEATHER_DAY_LENGTH 86400.0f
+
+/* A game's weathers, ambient sounds, dynamic weather chances and clock, read once from its
+   config folder on disk ("configs" or "config"); a folder with none gives no weathers. */
+typedef struct NoolithWeatherConfigs NoolithWeatherConfigs;
+NoolithWeatherConfigs* noolith_weather_configs_new(NoolithStr config_dir);
+void noolith_weather_configs_free(NoolithWeatherConfigs* configs);
+/* The weathers' names, lower case, sorted. */
+void noolith_weather_configs_each_name(const NoolithWeatherConfigs* configs, NoolithEachStr each, void* user);
+typedef struct NoolithGameClock
+{
+    float time_factor;  /* game seconds a real second */
+    float start_time;   /* the time of day a new game starts at */
+} NoolithGameClock;
+/* alife.ltx's clock (10 game seconds a second from 9 in the morning if it has none). */
+bool noolith_weather_configs_clock(const NoolithWeatherConfigs* configs, NoolithGameClock* out);
+/* One of an ambient set's sound channels: random sounds around the listener. */
+typedef struct NoolithAmbientChannel
+{
+    const NoolithStr* sounds;
+    size_t sound_count;
+    float min_distance;  /* metres */
+    float max_distance;
+    int32_t period[4];   /* ms: the first sound after [0]..[1], then every [2]..[3] */
+} NoolithAmbientChannel;
+typedef void (*NoolithEachAmbientChannel)(void* user, const NoolithAmbientChannel* channel);
+/* The channels of an ambient set (as the weather names it), one at a time; the channel and
+   its text live for the call. */
+void noolith_weather_configs_each_ambient_channel(const NoolithWeatherConfigs* configs, NoolithStr ambient, NoolithEachAmbientChannel each, void* user);
+/* Whether the game has dynamic weather chances (Call of Pripyat). */
+bool noolith_weather_configs_has_dynamic(const NoolithWeatherConfigs* configs);
+/* The next dynamic weather by its chances for a random number 0..1; empty if there are none.
+   Lives in the configs until their next call that gives text. */
+NoolithStr noolith_weather_configs_pick_dynamic(const NoolithWeatherConfigs* configs, float random);
+/* A new game hour has begun between two times of day (when the dynamic weather picks). */
+bool noolith_weather_hour_changed(float previous_time, float time);
+/* "9:00:00" or "21:30" as seconds since midnight; false if it isn't a time. */
+bool noolith_weather_parse_time(NoolithStr text, float* seconds);
+
+/* A weather being played: CEnvironment's state, blending the weather's hours. */
+typedef struct NoolithWeatherCycle NoolithWeatherCycle;
+typedef struct NoolithWeatherMix
+{
+    float time;
+    float sun_color[3];
+    float sun_dir[3];       /* the way the sunlight goes (y < 0) */
+    float hemi_color[3];
+    float ambient_color[3];
+    float sky_color[3];
+    float fog_color[3];
+    float fog_density;
+    float fog_distance;
+    float fog_near;         /* where the fog starts, metres */
+    float fog_far;          /* and where it is full */
+    float far_plane;
+    float rain_density;
+    float sky_rotation;
+    float clouds_rotation;
+    float clouds_color[4];
+    float sun_azimuth;
+    NoolithStr sky_texture[2];     /* the two hours' sky cube maps, mixed by blend */
+    NoolithStr clouds_texture[2];  /* and their clouds */
+    float blend;
+    NoolithStr ambient;     /* the nearer hour's ambient set */
+} NoolithWeatherMix;
+NoolithWeatherCycle* noolith_weather_cycle_new(void);
+void noolith_weather_cycle_free(NoolithWeatherCycle* cycle);
+/* Sets a weather of the configs (any case): at once when forced, else over to it from its next
+   hour. False (and why) if there is no such weather; key_count (if not null) gets its hours. */
+bool noolith_weather_cycle_set(const NoolithWeatherCycle* cycle, const NoolithWeatherConfigs* configs, NoolithStr name, bool forced, size_t* key_count);
+/* The hours to blend are chosen again (after the clock jumps). */
+void noolith_weather_cycle_invalidate(const NoolithWeatherCycle* cycle);
+bool noolith_weather_cycle_has_weather(const NoolithWeatherCycle* cycle);
+/* The weather's name as set; lives in the cycle until its next call that gives text. */
+NoolithStr noolith_weather_cycle_name(const NoolithWeatherCycle* cycle);
+/* The weather at a time of day; its text lives in the cycle until its next call that gives
+   text. False if it has no weather. */
+bool noolith_weather_cycle_evaluate(const NoolithWeatherCycle* cycle, float time_of_day, NoolithWeatherMix* out);
+
 /* X-Ray's time of a date (generate_time), ms. */
 uint64_t noolith_xray_generate_time(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms);
 

@@ -520,6 +520,122 @@ fn saved_games_through_the_interface() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// What tests/c/weather.c prints of a game's config folder, done with the data crate directly.
+fn weather_direct(config_dir: &str) -> String {
+    use noolith_data::text::format_g;
+    use noolith_data::weather::{parse_game_time, pick_dynamic_weather, weather_hour_changed, WeatherConfigs, WeatherCycle, WeatherMix, WeatherVec3, WEATHER_DAY_LENGTH};
+    use std::fmt::Write;
+    let g = |v: f32| format_g(f64::from(v), 9);
+    let v3 = |name: &str, v: WeatherVec3| format!(" {name} {} {} {}", g(v.x), g(v.y), g(v.z));
+    let mix = |m: &WeatherMix| {
+        let mut o = format!(" t {}", g(m.time));
+        for (name, v) in [("sun", m.sun_color), ("dir", m.sun_dir), ("hemi", m.hemi_color), ("amb", m.ambient_color), ("sky", m.sky_color), ("fog", m.fog_color)] {
+            o += &v3(name, v);
+        }
+        let c = m.clouds_color;
+        write!(o, " fog {} {} {} {} far {} rain {} rot {} {} clouds {} {} {} {} az {} blend {}", g(m.fog_density), g(m.fog_distance), g(m.fog_near), g(m.fog_far), g(m.far_plane), g(m.rain_density), g(m.sky_rotation), g(m.clouds_rotation), g(c.x), g(c.y), g(c.z), g(c.w), g(m.sun_azimuth), g(m.blend)).unwrap();
+        writeln!(o, " sky {}|{} clouds {}|{} ambient {}", m.sky_texture[0], m.sky_texture[1], m.clouds_texture[0], m.clouds_texture[1], m.ambient).unwrap();
+        o
+    };
+    let configs = WeatherConfigs::new(config_dir);
+    let graph = configs.dynamic_weather_graph();
+    let names = configs.names();
+    let mut out = format!("weathers {}:", names.len());
+    for name in &names {
+        write!(out, " {name}").unwrap();
+    }
+    let clock = configs.clock();
+    writeln!(out, "\nclock 1: x{} from {}", g(clock.time_factor), g(clock.start_time)).unwrap();
+    write!(out, "dynamic {}:", (!graph.is_empty()) as i32).unwrap();
+    for i in 0..=8 {
+        write!(out, " {}", pick_dynamic_weather(&graph, i as f32 / 8.0).unwrap_or("")).unwrap();
+    }
+    let h = |a: f32, b: f32| weather_hour_changed(a, b) as i32;
+    writeln!(out, "\nhour changed {} {} {} {}", h(3599.0, 3600.0), h(3600.0, 7199.5), h(86399.0, 0.5), h(10.0, 10.0)).unwrap();
+    for time in ["9:00:00", "21:30", "0:0", "24:00", "1:2:3:4", "x:00", "12", ""] {
+        let parsed = parse_game_time(time);
+        writeln!(out, "time \"{time}\": {} {}", parsed.is_some() as i32, g(parsed.unwrap_or(-1.0))).unwrap();
+    }
+    let mut cycle = WeatherCycle::default();
+    out += "empty cycle: weather 0 evaluated 0\nno such weather 0\n";
+    for (i, name) in names.iter().enumerate() {
+        let keys = configs.load(name);
+        writeln!(out, "{name}: set {}, {} hours, name {}", (!keys.is_empty()) as i32, keys.len(), if keys.is_empty() { cycle.name().to_string() } else { name.clone() }).unwrap();
+        if keys.is_empty() {
+            continue;
+        }
+        cycle.set_weather(name, keys, true);
+        let mut last = WeatherMix::default();
+        for step in 0..9 {
+            let t = step as f32 * 9700.0 + 1234.5;
+            last = cycle.evaluate(t);
+            write!(out, " at {}:", g(t)).unwrap();
+            out += &mix(&last);
+        }
+        writeln!(out, " ambient {}:", last.ambient).unwrap();
+        for channel in configs.ambient_channels(&last.ambient) {
+            write!(out, "  channel {} sounds, {}..{} m, {} {} {} {}:", channel.sounds.len(), g(channel.min_distance), g(channel.max_distance), channel.period[0], channel.period[1], channel.period[2], channel.period[3]).unwrap();
+            for sound in &channel.sounds {
+                write!(out, " {sound}").unwrap();
+            }
+            out.push('\n');
+        }
+        let next = &names[(i + 1) % names.len()];
+        let keys = configs.load(next);
+        writeln!(out, " turning to {next} {}", (!keys.is_empty()) as i32).unwrap();
+        cycle.set_weather(next, keys, false);
+        for step in 0..6 {
+            let mut t = 80000.0 + step as f32 * 1500.0;
+            if t >= WEATHER_DAY_LENGTH {
+                t -= WEATHER_DAY_LENGTH;
+            }
+            write!(out, " at {}:", g(t)).unwrap();
+            out += &mix(&cycle.evaluate(t));
+        }
+        cycle.invalidate();
+        out += " invalidated, noon:";
+        out += &mix(&cycle.evaluate(43200.0));
+    }
+    out + "done\n"
+}
+
+/// The weather through the interface is the data crate's, on a made-up game and the games of
+/// NOOLITH_FFI_GAMES.
+#[test]
+fn the_weather_through_the_interface_is_the_rusts() {
+    let Some(program) = build("weather") else { return };
+    let made_up = folder(&[
+        ("configs/alife.ltx", b"[alife]\ntime_factor = 6\nstart_time = 05:30:00\n"),
+        ("configs/environment/weathers/default_clear.ltx", b"[00:00:00]\nsky_color = 0.1, 0.1, 0.2\nfog_distance = 300\nambient = night\nsky_texture = sky\\night\n[12:00:00]\nsky_color = 0.8, 0.8, 1\nfog_distance = 900\nfog_density = 0.3\nambient = day\nsky_texture = sky\\day\nsun_color = 1, 0.9, 0.8\n"),
+        ("configs/environment/weathers/default_rain.ltx", b"[06:00:00]\nrain_density = 0.7\nfog_distance = 150\nambient = day\n"),
+        ("configs/environment/dynamic_weather_graphs.ltx", b"[dynamic_default]\nclear = 0.6\nrain = 0.4\nfog = 1\n"),
+        ("configs/environment/ambients.ltx", b"[day]\nsound_channels = birds\n[night]\nsound_channels = birds, wind\n"),
+        ("configs/environment/sound_channels.ltx", b"[birds]\nsounds = ambient\\bird1, ambient\\bird2\nsound_dist = 5, 40\nsound_period = 1000, 2000, 3000, 4000 ; seconds\n[wind]\nsounds = ambient\\wind\n"),
+    ]);
+    let mut dirs = vec![made_up.join("configs")];
+    if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
+        for root in games.split(':').filter(|g| !g.is_empty()) {
+            let mut folders: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            folders.sort();
+            for folder in folders {
+                dirs.extend(["configs", "config"].iter().map(|c| folder.join(c)).find(|p| p.join("system.ltx").exists()));
+            }
+        }
+    }
+    for (i, dir) in dirs.iter().enumerate() {
+        let dir = dir.to_string_lossy().into_owned();
+        let through = String::from_utf8_lossy(&run(&program, &[&dir])).into_owned();
+        let direct = weather_direct(&dir);
+        assert_eq!(through, direct, "{dir}");
+        if i == 0 {
+            for wanted in ["weathers 2: default_clear default_rain\n", "clock 1: x6 from 19800\n", "dynamic 1: default_clear default_clear", " default_rain default_rain\n", "channel 2 sounds, 5..40 m, 1000000 2000000 3000000 4000000: ambient\\bird1 ambient\\bird2\n", "  channel 1 sounds", " turning to default_rain 1\n"] {
+                assert!(through.contains(wanted), "no \"{wanted}\" in:\n{through}");
+            }
+        }
+    }
+    eprintln!("{} games' weather the same through the interface", dirs.len());
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

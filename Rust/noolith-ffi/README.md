@@ -20,7 +20,8 @@ modules move onto them; the order is in [docs/RUST_REWRITE.md](../../docs/RUST_R
 (`NoolithEngine`, with the host table it asks the front end through); the player's game
 (`NoolithGame`: the actor, the weapon and its hands, the UI's input and draw list, the items
 lying in the levels); the game materials, bullets and the conditions of people and monsters;
-and videos and saved games.
+videos and saved games; and the weather (a game's weathers, ambient sounds and clock, and the
+weather blended through the day).
 
 ## Building
 
@@ -42,7 +43,7 @@ The tests build the C and C++ programs in `tests/c` with the system's compiler a
 library and LuaJIT (`NOOLITH_LUAJIT_LIB_DIR`, as for the script engine's own tests), and check
 that what comes through the interface is what the Rust gives directly. With
 `NOOLITH_FFI_GAMES` set to a folder of converted games (several joined with `:`), every
-config and video in them is read both ways and compared too, and so are the games' materials,
+config, video and weather in them is read both ways and compared too, and so are the games' materials,
 a bullet and a person's condition; with `NOOLITH_FFI_HARNESS` set to
 `<converted game folder>=<level>` pairs (joined with `;`), the script harness written again
 over the interface (`tests/c/harness.cpp`) is run beside the Rust one
