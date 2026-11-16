@@ -154,6 +154,13 @@
 //!                                      the front end asks of it (lights, effector, power)
 //!   noolith-parity anomaly <seed>      the same over made-up zone sections (every class,
 //!                                      values of every shape, lines left out, no shapes)
+//!   noolith-parity weapons <folder>    a game folder's weapons: the ballistics, the actor's
+//!                                      accuracy, every cartridge and every weapon as read,
+//!                                      then each weapon in hand for 50 frames (the trigger,
+//!                                      fire modes, aiming, jams, the magazine) with its
+//!                                      shots, wear, spread and recoil, and some of its
+//!                                      bullets flown and stopped by made-up surfaces
+//!   noolith-parity weapon <seed>       the same over made-up cartridges, scopes and weapons
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -175,6 +182,8 @@ use noolith_data::game::server_entities::{read_alife_object_state, read_shapes, 
 use noolith_data::chunks::ByteReader;
 use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
+use noolith_data::game::actor::Item;
+use noolith_data::game::weapon::{actor_accuracy, ActorAccuracyParams, BallisticsConfig, Bullet, CameraRecoil, CartridgeParams, FireContext, Shot, ShooterState, Weapon, WeaponParams};
 use noolith_data::ini::NoFiles;
 use noolith_data::action_planner::{ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState};
 use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph, INVALID_VERTEX};
@@ -186,7 +195,7 @@ use noolith_data::level_spawn::{read_level_spawn, read_static_particles};
 use noolith_data::compression::crc32;
 use noolith_data::console::Console;
 use noolith_data::conversion::{convert_install, converted_from, read_data_status, ConversionOptions, DataState, STEP_ALL, STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS, STEP_PHYSICS, STEP_TEXT, STEP_TEXTURES};
-use noolith_data::game_materials::GameMaterialLibrary;
+use noolith_data::game_materials::{GameMaterial, GameMaterialLibrary};
 use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
 use noolith_data::ltx::Ltx;
@@ -6210,6 +6219,718 @@ fn dump_zone_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- weapons (game::weapon)
+
+/// A running sum of floats (every not-a-number counted as one), for lists too long to print.
+fn mix_float(h: u32, value: f32) -> u32 {
+    let bits = if value.is_nan() { 0x7fc0_0000 } else { value.to_bits() };
+    (h ^ bits).wrapping_mul(16777619)
+}
+
+fn dump_recoil(r: &CameraRecoil) -> String {
+    format!(
+        "{} {} {} {} {} {} {} {} {}{}",
+        num(r.dispersion),
+        num(r.dispersion_inc),
+        num(r.dispersion_frac),
+        num(r.max_angle_vert),
+        num(r.max_angle_horz),
+        num(r.step_angle_horz),
+        num(r.relax_speed),
+        num(r.relax_speed_ai),
+        r.return_mode as i32,
+        r.stop_return as i32
+    )
+}
+
+fn num4(v: &[f32; 4]) -> String {
+    format!("{} {} {} {}", num(v[0]), num(v[1]), num(v[2]), num(v[3]))
+}
+
+fn dump_weapon_params(p: &WeaponParams, out: &mut Vec<u8>) {
+    out.extend_from_slice(b" class ");
+    escape(&p.class_name, out);
+    out.extend_from_slice(b" hud ");
+    escape(&p.hud_section, out);
+    out.extend_from_slice(format!(" kinds {}{}{}\n", p.knife as i32, p.magazined as i32, p.shotgun as i32).as_bytes());
+    out.extend_from_slice(format!(" fire {} {} {} modes", num(p.one_shot_time), num(p.mode_shot_time), p.cycle_down as i32).as_bytes());
+    for mode in &p.fire_modes {
+        out.extend_from_slice(format!(" {mode}").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            " preferred {} power {} critical {} impulse {} type {} distance {} speed {} air {} aim {} {}\n",
+            p.preferred_fire_mode,
+            num4(&p.hit_power),
+            num4(&p.hit_power_critical),
+            num(p.hit_impulse),
+            p.hit_type as i32,
+            num(p.fire_distance),
+            num(p.bullet_speed),
+            num(p.air_resistance_factor),
+            p.use_aim_bullet as i32,
+            num(p.time_to_aim)
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(
+        format!(
+            " spread {} {} {} {} probability {} wear {} {} misfire {} {} {} {} {} {} {}\n",
+            num(p.fire_dispersion_base),
+            num(p.condition_dispersion_factor),
+            num(p.crosshair_inertion),
+            p.base_dispersioned_bullets,
+            num4(&p.hit_probability),
+            num(p.condition_shot_dec),
+            num(p.condition_queue_shot_dec),
+            p.misfire_old_formula as i32,
+            num(p.misfire_probability),
+            num(p.misfire_condition_k),
+            num(p.misfire_start_condition),
+            num(p.misfire_end_condition),
+            num(p.misfire_start_probability),
+            num(p.misfire_end_probability)
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(
+        format!(
+            " recoil {} zoom {} pdm {} {} {} {} {}\n",
+            dump_recoil(&p.recoil),
+            dump_recoil(&p.zoom_recoil),
+            num(p.pdm_base),
+            num(p.pdm_vel),
+            num(p.pdm_accel),
+            num(p.pdm_crouch),
+            num(p.pdm_crouch_no_acc)
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(format!(" magazine {} tracers {} ammo", p.mag_size, p.has_tracers as i32).as_bytes());
+    for ammo in &p.ammo_classes {
+        out.push(b' ');
+        escape(ammo, out);
+    }
+    out.push(b'\n');
+    out.extend_from_slice(
+        format!(
+            " knife {} {} {} {} {} {} {}\n",
+            num4(&p.hit_power2),
+            num(p.hit_impulse2),
+            p.hit_type2 as i32,
+            num(p.splash1_dist),
+            num(p.splash2_dist),
+            num(p.splash1_radius),
+            num(p.splash2_radius)
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(
+        format!(
+            " zoom {} {} {} {} status {} fov {} {} attached {}{}",
+            p.zoom_enabled as i32,
+            num(p.zoom_rotate_time),
+            num(p.scope_zoom_factor),
+            num(p.ironsight_zoom_factor),
+            p.scope_status,
+            num(p.zoom_fov(0)),
+            num(p.zoom_fov(1)),
+            p.attached_scope(0).is_some() as i32,
+            p.attached_scope(1).is_some() as i32
+        )
+        .as_bytes(),
+    );
+    for scope in &p.scopes {
+        out.extend_from_slice(b" scope ");
+        escape(&scope.item, out);
+        out.push(b' ');
+        escape(&scope.texture, out);
+        out.extend_from_slice(format!(" {}", num(scope.zoom_factor)).as_bytes());
+    }
+    out.push(b'\n');
+    out.extend_from_slice(b" sounds");
+    for (name, sound) in &p.sounds {
+        out.push(b' ');
+        escape(name, out);
+        out.push(b'=');
+        escape(&sound.file, out);
+        out.extend_from_slice(format!(",{},{}", num(sound.volume), num(sound.delay)).as_bytes());
+    }
+    out.push(b'\n');
+    out.extend_from_slice(b" shows ");
+    escape(&p.flame_particles, out);
+    out.push(b' ');
+    escape(&p.smoke_particles, out);
+    out.push(b' ');
+    escape(&p.shell_particles, out);
+    out.push(b' ');
+    escape(&p.shot_particles, out);
+    out.extend_from_slice(
+        format!(
+            " {} {} light {} {} {} {} {} {}\n",
+            num3(&p.fire_point),
+            num3(&p.shell_point),
+            p.light_enabled as i32,
+            num3(&p.light_color),
+            num(p.light_range),
+            num(p.light_var_color),
+            num(p.light_var_range),
+            num(p.light_time)
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(b" misfires");
+    for k in 0..=10 {
+        out.extend_from_slice(format!(" {}", num(p.misfire_probability(k as f32 * 0.1))).as_bytes());
+    }
+    out.extend_from_slice(format!(" factor {} snd {}{}\n", num(p.condition_dispersion_factor(0.25)), p.sound("snd_shoot").is_some() as i32, p.sound("snd_nothing").is_some() as i32).as_bytes());
+}
+
+fn dump_shot(s: &Shot, out: &mut Vec<u8>) {
+    out.extend_from_slice(
+        format!(
+            " shot {} {} {} {} {} {} {} {} {} {} {}{}{}{}{} {} {} {} {} {}",
+            num3(&s.origin),
+            num3(&s.direction),
+            num(s.speed),
+            num(s.power),
+            num(s.impulse),
+            num(s.max_distance),
+            num(s.armor_piercing),
+            num(s.pierce),
+            num(s.air_resistance),
+            s.kind as i32,
+            s.tracer as i32,
+            s.ricochet as i32,
+            s.explosive as i32,
+            s.magnetic_beam as i32,
+            s.aim_bullet as i32,
+            num(s.wallmark_size),
+            s.tracer_color,
+            s.shot_number,
+            s.who,
+            s.weapon
+        )
+        .as_bytes(),
+    );
+}
+
+/// The world's ballistics, the actor's accuracy, every cartridge and every weapon of a config as
+/// read; then each weapon in hand for some frames (the trigger pressed and let go, fire modes,
+/// aiming, jams cleared, the magazine filled again) and some of its bullets flown and stopped by
+/// made-up surfaces.
+fn dump_weapons_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, made_up: bool, out: &mut Vec<u8>) {
+    const STEPS: [f32; 5] = [0.016, 0.033, 0.05, 0.1, 0.25];
+    const DIRECTIONS: [[f32; 3]; 6] = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.0, 0.8], [0.0, -1.0, 0.0], [0.0, 0.0, 0.0]];
+    const SHOOT_FACTORS: [f32; 5] = [0.0, 0.1, 0.5, 1.0, 5.0];
+    let mut ballistics = BallisticsConfig::default();
+    ballistics.load(system, "bullet_manager");
+    out.extend_from_slice(
+        format!(
+            "ballistics {} {} {} {} {} {} {} {} {} {}\n",
+            num(ballistics.gravity),
+            num(ballistics.air_resistance_k),
+            num(ballistics.min_bullet_speed),
+            num(ballistics.collision_energy_min),
+            num(ballistics.collision_energy_max),
+            num(ballistics.hit_probability_max_dist),
+            num(ballistics.tracer_width),
+            num(ballistics.tracer_length_max),
+            num(ballistics.tracer_length_min),
+            num(ballistics.time_factor)
+        )
+        .as_bytes(),
+    );
+    let mut accuracy = ActorAccuracyParams::default();
+    accuracy.load(system, "actor");
+    out.extend_from_slice(
+        format!(
+            "accuracy {} {} {} {} {} {}\n",
+            num(accuracy.disp_base),
+            num(accuracy.disp_aim),
+            num(accuracy.disp_vel_factor),
+            num(accuracy.disp_accel_factor),
+            num(accuracy.disp_crouch_factor),
+            num(accuracy.disp_crouch_no_accel_factor)
+        )
+        .as_bytes(),
+    );
+    let default_air = system.read_string("bullet_manager", "air_resistance_k").map_or(1.0, |v| atof(v) as f32);
+    let catalogue = Rc::new(ItemCatalogue::new(Some(system.clone())));
+    for section in system.sections() {
+        let name = &section.name;
+        if system.line_exist(name, "k_hit") || system.line_exist(name, "k_disp") || system.line_exist(name, "buck_shot") || system.line_exist(name, "k_ap") {
+            let mut c = CartridgeParams::default();
+            c.load(system, name, default_air);
+            out.extend_from_slice(b"cartridge ");
+            escape(&c.section, out);
+            out.extend_from_slice(
+                format!(
+                    " {} {} {} {} {} {} {} {} {} {} {} {}{}{}{}{}\n",
+                    num(c.k_dist),
+                    num(c.k_disp),
+                    num(c.k_hit),
+                    num(c.k_impulse),
+                    num(c.k_ap),
+                    num(c.k_air_res),
+                    num(c.k_pierce),
+                    c.buck_shot,
+                    num(c.impair),
+                    num(c.wallmark_size),
+                    c.tracer_color,
+                    c.tracer as i32,
+                    c.ricochet as i32,
+                    c.explosive as i32,
+                    c.magnetic_beam as i32,
+                    c.four_to_one_tracer as i32
+                )
+                .as_bytes(),
+            );
+        }
+        let Some(params) = WeaponParams::get(system, name) else {
+            continue;
+        };
+        out.extend_from_slice(b"weapon ");
+        escape(name, out);
+        out.push(b'\n');
+        dump_weapon_params(&params, out);
+
+        let item = Rc::new(RefCell::new(Item { section: name.clone(), ..Item::default() }));
+        let mut ammo = if params.mag_size > 0 && params.mag_size < 200 { params.mag_size } else { 12 };
+        if made_up && ammo > 12 {
+            ammo = 12;
+        }
+        let magazine = ammo;
+        item.borrow_mut().ammo = ammo;
+        item.borrow_mut().condition = (40 + next() % 61) as f32 * 0.01;
+        if !params.ammo_classes.is_empty() {
+            item.borrow_mut().ammo_type = (next() % (params.ammo_classes.len() as u32 + 1)) as i32;
+            if next() % 8 == 0 {
+                item.borrow_mut().ammo_type -= 1;
+            }
+        }
+        let mut weapon = Weapon::default();
+        weapon.bind(Some(item.clone()), Some(params.clone()), Some(catalogue.clone()));
+        out.extend_from_slice(format!(" bound {} {} type {}\n", weapon.fire_mode(), num(weapon.fire_dispersion(0.01)), item.borrow().ammo_type).as_bytes());
+        let mut time = 0.0f32;
+        let mut trigger2 = false;
+        for step in 0..50 {
+            let what = next() % 16;
+            let mut did = String::new();
+            if what == 0 || step == 0 {
+                weapon.set_trigger(true);
+            } else if what == 1 {
+                weapon.set_trigger(false);
+            } else if what == 2 {
+                did = format!(" next{}", weapon.next_fire_mode() as i32);
+            } else if what == 3 {
+                did = format!(" prev{}", weapon.prev_fire_mode() as i32);
+            } else if what == 4 {
+                let zoomed = weapon.zoomed();
+                weapon.set_zoomed(!zoomed);
+            } else if what == 5 {
+                weapon.clear_misfire();
+            } else if what == 6 {
+                item.borrow_mut().ammo = magazine;
+            } else if what == 7 {
+                trigger2 = !trigger2;
+                weapon.set_trigger2(trigger2);
+            }
+            let mut shooter = ShooterState { velocity: (next() % 80) as f32 * 0.1, ..ShooterState::default() };
+            shooter.angular_velocity = (next() % 30) as f32 * 0.1;
+            let pose = next();
+            shooter.crouch = pose & 1 != 0;
+            shooter.accelerated = pose & 2 != 0;
+            shooter.aiming = pose & 12 == 0;
+            let mut ctx = FireContext::default();
+            ctx.origin[1] = 1.6;
+            let mut way = next() % 24;
+            if way > 5 {
+                way %= 4;
+            }
+            if way == 5 && !made_up {
+                way = 0;
+            }
+            ctx.direction = DIRECTIONS[way as usize];
+            ctx.owner_accuracy = actor_accuracy(&accuracy, if pose & 16 != 0 { Some(&*params) } else { None }, &shooter);
+            ctx.difficulty = Difficulty::from_index((next() % 4) as i32).unwrap_or(Difficulty::Stalker);
+            ctx.actor = next() % 4 != 0;
+            ctx.ready = next() % 8 != 0;
+            let dt = STEPS[(next() % 5) as usize];
+            time += dt;
+            ctx.time = time;
+            ctx.who = 7;
+            ctx.weapon_id = 9;
+            let frame = weapon.update(dt, &ctx);
+            out.extend_from_slice(
+                format!(
+                    " f{}{} s{} q{} n{} z{}{}{} ammo {} {} disp {} {} recoil {} {} {} {} {} flags {}{}{}{}{}{}{}{} shots {} {}",
+                    step,
+                    did,
+                    weapon.state() as i32,
+                    weapon.fire_mode(),
+                    weapon.shots_fired(),
+                    weapon.zoomed() as i32,
+                    weapon.trigger_down() as i32,
+                    weapon.is_misfire() as i32,
+                    item.borrow().ammo,
+                    num(item.borrow().condition),
+                    num(weapon.current_dispersion()),
+                    num(ctx.owner_accuracy),
+                    num(weapon.recoil().pitch()),
+                    num(weapon.recoil().yaw()),
+                    num(weapon.recoil().delta_pitch()),
+                    num(weapon.recoil().delta_yaw()),
+                    weapon.recoil().active() as i32,
+                    frame.shot_sound as i32,
+                    frame.empty_click as i32,
+                    frame.misfire as i32,
+                    frame.magazine_empty as i32,
+                    frame.want_reload as i32,
+                    frame.fire_mode_changed as i32,
+                    frame.swing as i32,
+                    frame.swing_second as i32,
+                    frame.shot_count,
+                    frame.shots.len()
+                )
+                .as_bytes(),
+            );
+            let mut sum = 2166136261u32;
+            for (i, shot) in frame.shots.iter().enumerate() {
+                if i < 3 {
+                    dump_shot(shot, out);
+                }
+                for k in 0..3 {
+                    sum = mix_float(sum, shot.direction[k]);
+                }
+                sum = mix_float(sum, shot.power);
+            }
+            if frame.shots.len() > 3 {
+                out.extend_from_slice(format!(" sum {sum}").as_bytes());
+            }
+            out.push(b'\n');
+            if frame.shots.is_empty() || next() % 2 != 0 {
+                continue;
+            }
+            // One of its bullets flown, and stopped by something on its way.
+            ballistics.shadow_of_chernobyl = next() % 6 == 0;
+            let mut bullet = Bullet::new(&frame.shots[0], &ballistics);
+            let meets = 1 + next() % 3;
+            for leg in 0..6u32 {
+                let (flying, from, to) = bullet.advance(0.05);
+                out.extend_from_slice(
+                    format!("  leg {} {} {} {} {} {} {}\n", flying as i32, num3(&from), num3(&to), num(bullet.speed()), num(bullet.fly_distance()), bullet.done() as i32, num3(&bullet.direction()))
+                        .as_bytes(),
+                );
+                if !flying {
+                    break;
+                }
+                if leg + 1 != meets && leg != 4 {
+                    continue;
+                }
+                let mut point = [0.0f32; 3];
+                let mut normal = [0.0f32; 3];
+                for k in 0..3 {
+                    point[k] = (from[k] + to[k]) * 0.5;
+                }
+                for v in &mut normal {
+                    *v = ((next() % 21) as i32 - 10) as f32 * 0.1;
+                }
+                let mut material = GameMaterial { shoot_factor: SHOOT_FACTORS[(next() % 5) as usize], ..GameMaterial::default() };
+                material.density_factor = if next() % 3 == 0 { 0.5 } else { 0.0 };
+                material.flags = if next() % 4 == 0 { GameMaterial::NO_RICOCHET } else { 0 };
+                let bare = next() % 5 == 0;
+                let impact = bullet.hit_surface(&point, &normal, if bare { None } else { Some(&material) });
+                let hit = bullet.make_hit(&impact, "bip01_spine");
+                let probability = (next() % 101) as f32 * 0.01;
+                let hits = bullet.hits_actor(0.5, probability, 1.0, (next() % 50) as f32 * 0.1);
+                out.extend_from_slice(
+                    format!(
+                        "  met {} {} {}{}{}{} hit {} {} {} {} {} {} {} {} at {} {}\n",
+                        num(impact.power),
+                        num(impact.impulse),
+                        impact.stopped as i32,
+                        impact.ricochet as i32,
+                        impact.pierced as i32,
+                        impact.passed as i32,
+                        hit.kind as i32,
+                        num(hit.power),
+                        num(hit.impulse),
+                        num(hit.armor_piercing),
+                        num3(&hit.direction),
+                        hit.who,
+                        hit.weapon,
+                        hit.aim_bullet as i32,
+                        num3(&bullet.position()),
+                        hits as i32
+                    )
+                    .as_bytes(),
+                );
+            }
+            ballistics.shadow_of_chernobyl = false;
+        }
+    }
+}
+
+fn dump_weapons(folder: &str) -> Vec<u8> {
+    let system = Rc::new(Ini::load_file(&format!("{}/system.ltx", config_folder_of(folder))));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    seed_game_random(12345);
+    let mut out = Vec::new();
+    dump_weapons_of(&system, &next, false, &mut out);
+    out
+}
+
+/// What a made-up line's value is, mostly: f a number with two decimals up to 4, p up to 1, n a
+/// whole number up to 60, b a switch, s a name, h a hit type, 4 four numbers, 3 three, m fire
+/// modes, a ammo sections, c scope sections, r a rate of fire, v a bullet's speed, k a scope
+/// status, w a sound with its volume and delay.
+fn typed_weapon_value(kind: char, n: u32) -> String {
+    const HITS: [&str; 6] = ["fire_wound", "wound", "strike", "explosion", "burn", "nonsense"];
+    match kind {
+        'f' => fixed2(n % 400),
+        'p' => fixed2(n % 101),
+        'n' => (n % 60).to_string(),
+        'b' => if n % 2 == 0 { "on" } else { "off" }.to_string(),
+        's' => format!("fx\\{}", n % 3),
+        'h' => HITS[(n % 6) as usize].to_string(),
+        '4' => {
+            let mut text = format!("{}, {}", fixed2(n % 100), fixed2((n >> 4) % 100));
+            if n % 3 != 0 {
+                text += &format!(", {}, {}", fixed2((n >> 8) % 100), fixed2((n >> 12) % 100));
+            }
+            text
+        }
+        '3' => format!("{}, {}, {}", fixed2(n % 100), fixed2((n >> 4) % 100), fixed2((n >> 8) % 100)),
+        'm' => ["1", "1, -1", "1, 3, -1", "2, x, -1"][(n % 4) as usize].to_string(),
+        'a' => ["a0", "a1, a2", "a3,a0, nothing"][(n % 3) as usize].to_string(),
+        'c' => ["sc0", "sc1, sc2", " sc2 ,,nothing"][(n % 3) as usize].to_string(),
+        'r' => (60 + n % 1200).to_string(),
+        'v' => (100 + n % 900).to_string(),
+        'k' => (n % 3).to_string(),
+        'w' => {
+            let mut text = format!("snd\\{}", n % 4);
+            if n % 3 != 0 {
+                text += &format!(", {}", fixed2((n >> 4) % 100));
+                if n % 3 != 1 {
+                    text += &format!(", {}", fixed2((n >> 8) % 50));
+                }
+            }
+            text
+        }
+        _ => String::new(),
+    }
+}
+
+/// Made-up weapons: the ballistics, the actor, cartridges, scopes and weapons of every class
+/// with most of a weapon's lines, their values mostly of the line's kind, now and then of any
+/// shape.
+fn dump_weapon_seed(seed_text: &str) -> Vec<u8> {
+    let seed = seed_text.parse::<u32>().unwrap_or(0);
+    let state = Cell::new(seed);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let lines = |lines: &[(&str, char)], text: &mut String| {
+        for (name, kind) in lines {
+            let how = next() % 10;
+            if how == 0 {
+                continue;
+            }
+            *text += name;
+            if how == 1 {
+                *text += "\n";
+                continue;
+            }
+            *text += " = ";
+            if how == 2 {
+                // fire_modes is read with std::atoi: not the whole numbers that fit no 32 bits
+                // (docs/RUST_REWRITE.md, "Where C++ left it open").
+                let mut v = (next() % MADE_UP_VALUES.len() as u32) as usize;
+                if *kind == 'm' && (v == 16 || v == 17) {
+                    v = 5;
+                }
+                *text += MADE_UP_VALUES[v];
+                *text += "\n";
+                continue;
+            }
+            *text += &typed_weapon_value(*kind, next());
+            *text += "\n";
+        }
+    };
+    const WORLD: [(&str, char); 10] = [
+        ("gravity_const", 'f'),
+        ("air_resistance_k", 'p'),
+        ("min_bullet_speed", 'f'),
+        ("collision_energy_min", 'p'),
+        ("collision_energy_max", 'p'),
+        ("hit_probability_max_dist", 'f'),
+        ("tracer_width", 'p'),
+        ("tracer_length_max", 'n'),
+        ("tracer_length_min", 'f'),
+        ("bullet_velocity_time_factor", 'f'),
+    ];
+    const ACTOR: [(&str, char); 6] =
+        [("disp_base", 'f'), ("disp_aim", 'p'), ("disp_vel_factor", 'f'), ("disp_accel_factor", 'f'), ("disp_crouch_factor", 'p'), ("disp_crouch_no_acc_factor", 'p')];
+    const AMMO: [(&str, char); 16] = [
+        ("k_dist", 'f'),
+        ("k_disp", 'f'),
+        ("k_hit", 'f'),
+        ("k_impulse", 'f'),
+        ("k_ap", 'p'),
+        ("k_pierce", 'p'),
+        ("tracer_color_ID", 'n'),
+        ("k_air_resistance", 'f'),
+        ("tracer", 'b'),
+        ("buck_shot", 'k'),
+        ("impair", 'f'),
+        ("wm_size", 'p'),
+        ("allow_ricochet", 'b'),
+        ("magnetic_beam_shot", 'b'),
+        ("4to1_tracer", 'b'),
+        ("explosive", 'b'),
+    ];
+    const SCOPE: [(&str, char); 3] = [("scope_name", 's'), ("scope_texture", 's'), ("scope_zoom_factor", 'n')];
+    const GUN: [(&str, char); 91] = [
+        ("hud", 's'),
+        ("rpm_mode_2", 'r'),
+        ("cycle_down", 'b'),
+        ("fire_dispersion_base", 'p'),
+        ("hit_power", '4'),
+        ("hit_power_critical", '4'),
+        ("hit_impulse", 'n'),
+        ("hit_type", 'h'),
+        ("fire_distance", 'n'),
+        ("bullet_speed", 'v'),
+        ("use_aim_bullet", 'b'),
+        ("time_to_aim", 'p'),
+        ("air_resistance_factor", 'f'),
+        ("flame_particles", 's'),
+        ("smoke_particles", 's'),
+        ("shell_particles", 's'),
+        ("shot_particles", 's'),
+        ("fire_point", '3'),
+        ("shell_point", '3'),
+        ("light_disabled", 'b'),
+        ("light_color", '3'),
+        ("light_range", 'f'),
+        ("light_var_color", 'p'),
+        ("light_var_range", 'p'),
+        ("light_time", 'p'),
+        ("ammo_mag_size", 'n'),
+        ("ammo_class", 'a'),
+        ("fire_dispersion_condition_factor", 'n'),
+        ("misfire_start_condition", 'p'),
+        ("misfire_end_condition", 'p'),
+        ("misfire_start_prob", 'p'),
+        ("misfire_end_prob", 'p'),
+        ("misfire_probability", 'p'),
+        ("misfire_condition_k", 'p'),
+        ("condition_shot_dec", 'p'),
+        ("condition_queue_shot_dec", 'p'),
+        ("zoom_enabled", 'b'),
+        ("zoom_rotate_time", 'p'),
+        ("scope_zoom_factor", 'n'),
+        ("ironsight_zoom_factor", 'n'),
+        ("scope_status", 'k'),
+        ("scope_texture", 's'),
+        ("scopes_sect", 'c'),
+        ("scope_name", 's'),
+        ("tracers", 'b'),
+        ("crosshair_inertion", 'f'),
+        ("PDM_disp_base", 'f'),
+        ("PDM_disp_vel_factor", 'f'),
+        ("PDM_disp_accel_factor", 'f'),
+        ("PDM_disp_crouch", 'f'),
+        ("PDM_disp_crouch_no_acc", 'f'),
+        ("hit_probability_gd_novice", 'p'),
+        ("hit_probability_gd_stalker", 'p'),
+        ("hit_probability_gd_veteran", 'p'),
+        ("hit_probability_gd_master", 'p'),
+        ("cam_return", 'k'),
+        ("cam_return_stop", 'k'),
+        ("cam_relax_speed", 'n'),
+        ("cam_relax_speed_ai", 'n'),
+        ("cam_max_angle", 'n'),
+        ("cam_max_angle_horz", 'n'),
+        ("cam_step_angle_horz", 'f'),
+        ("cam_dispersion_frac", 'p'),
+        ("cam_dispersion", 'f'),
+        ("cam_dispersion_inc", 'p'),
+        ("zoom_cam_relax_speed", 'n'),
+        ("zoom_cam_relax_speed_ai", 'n'),
+        ("zoom_cam_max_angle", 'n'),
+        ("zoom_cam_max_angle_horz", 'n'),
+        ("zoom_cam_step_angle_horz", 'f'),
+        ("zoom_cam_dispersion_frac", 'p'),
+        ("zoom_cam_dispersion", 'f'),
+        ("zoom_cam_dispersion_inc", 'p'),
+        ("base_dispersioned_bullets_count", 'k'),
+        ("fire_modes", 'm'),
+        ("preffered_fire_mode", 'k'),
+        ("hit_power_2", '4'),
+        ("hit_impulse_2", 'n'),
+        ("hit_type_2", 'h'),
+        ("splash1_dist", 'f'),
+        ("spash1_dist", 'f'),
+        ("splash2_dist", 'f'),
+        ("spash2_dist", 'f'),
+        ("splash1_radius", 'f'),
+        ("splash2_radius", 'f'),
+        ("spash2_radius", 'f'),
+        ("snd_shoot", 'w'),
+        ("snd_empty", 'w'),
+        ("snd_reload", 'w'),
+        ("snd_draw", 'w'),
+        ("sound_other", 'w'),
+    ];
+    const CLASSES: [&str; 8] = ["WP_AK74", "WP_AK74", "WP_PM", "WP_KNIFE", "WP_BM16", "WP_SHOTG", "WP_ASHTG", "wp_knife"];
+    let mut text = String::new();
+    if next() % 6 != 0 {
+        text += "[bullet_manager]\n";
+        lines(&WORLD, &mut text);
+    }
+    if next() % 6 != 0 {
+        text += "[actor]\n";
+        lines(&ACTOR, &mut text);
+    }
+    for i in 0..4 {
+        text += &format!("[a{i}]\n");
+        lines(&AMMO, &mut text);
+    }
+    for i in 0..3 {
+        text += &format!("[sc{i}]\n");
+        lines(&SCOPE, &mut text);
+    }
+    let guns = 2 + next() % 4;
+    for i in 0..guns {
+        text += &format!("[w{i}]");
+        if i > 0 && next() % 4 == 0 {
+            text += &format!(":w{}", next() % i);
+        }
+        text += "\n";
+        if next() % 10 != 0 {
+            text += &format!("class = {}\n", CLASSES[(next() % 8) as usize]);
+        }
+        let rate = next() % 12;
+        if rate == 0 {
+            text += &format!("rpm = {}\n", made_up_value(&next));
+        } else if rate != 1 {
+            text += &format!("rpm = {}\n", 60 + next() % 1200);
+        }
+        lines(&GUN, &mut text);
+    }
+    seed_game_random(seed);
+    let mut out = Vec::new();
+    dump_weapons_of(&parse_made_up(&text), &next, true, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -7778,6 +8499,8 @@ fn main() {
         (Some("xmltext"), Some(seed)) => dump_xml_seed(seed),
         (Some("anomalies"), Some(folder)) => dump_zones(folder),
         (Some("anomaly"), Some(seed)) => dump_zone_seed(seed),
+        (Some("weapons"), Some(folder)) => dump_weapons(folder),
+        (Some("weapon"), Some(seed)) => dump_weapon_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

@@ -107,6 +107,13 @@
 #             campfires lit and put out), with the game's random numbers drawn from a seed
 #   anomaly   the same over made-up zone sections (every class, values of every shape, lines
 #             left out, no shapes), 50 times (needs no files)
+#   weapons   each game folder's weapons: the ballistics, the actor's accuracy, every cartridge
+#             and every section with a rate of fire as a weapon reads it, then each weapon in
+#             hand for 50 frames (the trigger, fire modes, aiming, jams cleared, the magazine
+#             filled again) with its shots, wear, spread and recoil, and some of its bullets
+#             flown and stopped by made-up surfaces (through, off, stuck), with the game's
+#             random numbers drawn from a seed
+#   weapon    the same over made-up cartridges, scopes and weapons, 50 times (needs no files)
 #   zone      six made-up spawn states, each written as its classes write it for a packet
 #             version on one side of a change of the format (or cut short, or noise) and read
 #             the same ways, 50 times (needs no files)
@@ -257,6 +264,7 @@ seeded upgrade 50
 seeded detector 50
 seeded combat 50
 seeded anomaly 50
+seeded weapon 50
 seeded envelope 50
 seeded zone 50
 seeded walk 50
@@ -286,6 +294,7 @@ folder upgrades
 folder detectors
 folder combats
 folder anomalies
+folder weapons
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {

@@ -154,6 +154,13 @@
 //                                         the front end asks of it (lights, effector, power)
 //   NoolithParityDump anomaly <seed>      the same over made-up zone sections (every class,
 //                                         values of every shape, lines left out, no shapes)
+//   NoolithParityDump weapons <folder>    a game folder's weapons: the ballistics, the actor's
+//                                         accuracy, every cartridge and every weapon as read,
+//                                         then each weapon in hand for 50 frames (the trigger,
+//                                         fire modes, aiming, jams, the magazine) with its
+//                                         shots, wear, spread and recoil, and some of its
+//                                         bullets flown and stopped by made-up surfaces
+//   NoolithParityDump weapon <seed>       the same over made-up cartridges, scopes and weapons
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -169,6 +176,7 @@
 #include "NoolithData/Console.h"
 #include "NoolithData/Conversion.h"
 #include "NoolithData/Details.h"
+#include "NoolithData/Game/Actor.h"
 #include "NoolithData/Game/AllSpawn.h"
 #include "NoolithData/Game/Anomaly.h"
 #include "NoolithData/Game/Combat.h"
@@ -181,6 +189,7 @@
 #include "NoolithData/Game/Shapes.h"
 #include "NoolithData/Game/Trade.h"
 #include "NoolithData/Game/Upgrades.h"
+#include "NoolithData/Game/Weapon.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/GameMaterials.h"
 #include "NoolithData/Ini.h"
@@ -6227,6 +6236,428 @@ std::string DumpZoneSeed(const std::string& seedText)
     return out;
 }
 
+// --- weapons (Game/Weapon)
+
+// A running sum of floats (every not-a-number counted as one), for lists too long to print.
+std::uint32_t MixFloat(std::uint32_t h, float value)
+{
+    std::uint32_t bits = 0x7fc00000u;
+    if (!std::isnan(value))
+        std::memcpy(&bits, &value, 4);
+    return (h ^ bits) * 16777619u;
+}
+
+std::string DumpRecoil(const noolith::game::CameraRecoil& r)
+{
+    return Num(r.dispersion) + " " + Num(r.dispersionInc) + " " + Num(r.dispersionFrac) + " " + Num(r.maxAngleVert) + " " + Num(r.maxAngleHorz) + " "
+        + Num(r.stepAngleHorz) + " " + Num(r.relaxSpeed) + " " + Num(r.relaxSpeedAi) + " " + std::to_string(r.returnMode) + std::to_string(r.stopReturn);
+}
+
+std::string Num4(const std::array<float, 4>& v)
+{
+    return Num(v[0]) + " " + Num(v[1]) + " " + Num(v[2]) + " " + Num(v[3]);
+}
+
+void DumpWeaponParams(const noolith::game::WeaponParams& p, std::string& out)
+{
+    out += " class ";
+    Escape(p.className, out);
+    out += " hud ";
+    Escape(p.hudSection, out);
+    out += " kinds " + std::to_string(p.knife) + std::to_string(p.magazined) + std::to_string(p.shotgun) + "\n";
+    out += " fire " + Num(p.oneShotTime) + " " + Num(p.modeShotTime) + " " + std::to_string(p.cycleDown) + " modes";
+    for (int mode : p.fireModes)
+        out += " " + std::to_string(mode);
+    out += " preferred " + std::to_string(p.preferredFireMode) + " power " + Num4(p.hitPower) + " critical " + Num4(p.hitPowerCritical) + " impulse "
+        + Num(p.hitImpulse) + " type " + std::to_string(static_cast<int>(p.hitType)) + " distance " + Num(p.fireDistance) + " speed " + Num(p.bulletSpeed)
+        + " air " + Num(p.airResistanceFactor) + " aim " + std::to_string(p.useAimBullet) + " " + Num(p.timeToAim) + "\n";
+    out += " spread " + Num(p.fireDispersionBase) + " " + Num(p.conditionDispersionFactor) + " " + Num(p.crosshairInertion) + " "
+        + std::to_string(p.baseDispersionedBullets) + " probability " + Num4(p.hitProbability) + " wear " + Num(p.conditionShotDec) + " "
+        + Num(p.conditionQueueShotDec) + " misfire " + std::to_string(p.misfireOldFormula) + " " + Num(p.misfireProbability) + " " + Num(p.misfireConditionK)
+        + " " + Num(p.misfireStartCondition) + " " + Num(p.misfireEndCondition) + " " + Num(p.misfireStartProbability) + " " + Num(p.misfireEndProbability)
+        + "\n";
+    out += " recoil " + DumpRecoil(p.recoil) + " zoom " + DumpRecoil(p.zoomRecoil) + " pdm " + Num(p.pdmBase) + " " + Num(p.pdmVel) + " " + Num(p.pdmAccel)
+        + " " + Num(p.pdmCrouch) + " " + Num(p.pdmCrouchNoAcc) + "\n";
+    out += " magazine " + std::to_string(p.magSize) + " tracers " + std::to_string(p.hasTracers) + " ammo";
+    for (const std::string& ammo : p.ammoClasses)
+    {
+        out += " ";
+        Escape(ammo, out);
+    }
+    out += "\n";
+    out += " knife " + Num4(p.hitPower2) + " " + Num(p.hitImpulse2) + " " + std::to_string(static_cast<int>(p.hitType2)) + " " + Num(p.splash1Dist) + " "
+        + Num(p.splash2Dist) + " " + Num(p.splash1Radius) + " " + Num(p.splash2Radius) + "\n";
+    out += " zoom " + std::to_string(p.zoomEnabled) + " " + Num(p.zoomRotateTime) + " " + Num(p.scopeZoomFactor) + " " + Num(p.ironsightZoomFactor) + " status "
+        + std::to_string(p.scopeStatus) + " fov " + Num(p.ZoomFov(0)) + " " + Num(p.ZoomFov(1)) + " attached "
+        + std::to_string(p.AttachedScope(0) != nullptr) + std::to_string(p.AttachedScope(1) != nullptr);
+    for (const noolith::game::WeaponParams::Scope& scope : p.scopes)
+    {
+        out += " scope ";
+        Escape(scope.item, out);
+        out += " ";
+        Escape(scope.texture, out);
+        out += " " + Num(scope.zoomFactor);
+    }
+    out += "\n";
+    out += " sounds";
+    for (const auto& [name, sound] : p.sounds)
+    {
+        out += " ";
+        Escape(name, out);
+        out += "=";
+        Escape(sound.file, out);
+        out += "," + Num(sound.volume) + "," + Num(sound.delay);
+    }
+    out += "\n";
+    out += " shows ";
+    Escape(p.flameParticles, out);
+    out += " ";
+    Escape(p.smokeParticles, out);
+    out += " ";
+    Escape(p.shellParticles, out);
+    out += " ";
+    Escape(p.shotParticles, out);
+    out += " " + Num3(p.firePoint) + " " + Num3(p.shellPoint) + " light " + std::to_string(p.lightEnabled) + " " + Num3(p.lightColor) + " "
+        + Num(p.lightRange) + " " + Num(p.lightVarColor) + " " + Num(p.lightVarRange) + " " + Num(p.lightTime) + "\n";
+    out += " misfires";
+    for (int k = 0; k <= 10; ++k)
+        out += " " + Num(p.MisfireProbability(static_cast<float>(k) * 0.1f));
+    out += " factor " + Num(p.ConditionDispersionFactor(0.25f)) + " snd " + std::to_string(p.Sound("snd_shoot") != nullptr)
+        + std::to_string(p.Sound("snd_nothing") != nullptr) + "\n";
+}
+
+void DumpShot(const noolith::game::Shot& s, std::string& out)
+{
+    out += " shot " + Num3(s.origin) + " " + Num3(s.direction) + " " + Num(s.speed) + " " + Num(s.power) + " " + Num(s.impulse) + " " + Num(s.maxDistance) + " "
+        + Num(s.armorPiercing) + " " + Num(s.pierce) + " " + Num(s.airResistance) + " " + std::to_string(static_cast<int>(s.type)) + " "
+        + std::to_string(s.tracer) + std::to_string(s.ricochet) + std::to_string(s.explosive) + std::to_string(s.magneticBeam) + std::to_string(s.aimBullet)
+        + " " + Num(s.wallmarkSize) + " " + std::to_string(s.tracerColor) + " " + std::to_string(s.shotNumber) + " " + std::to_string(s.who) + " "
+        + std::to_string(s.weapon);
+}
+
+// The world's ballistics, the actor's accuracy, every cartridge and every weapon of a config as
+// read; then each weapon in hand for some frames (the trigger pressed and let go, fire modes,
+// aiming, jams cleared, the magazine filled again) and some of its bullets flown and stopped by
+// made-up surfaces.
+void DumpWeaponsOf(const noolith::Ini& system, const Next& next, bool madeUp, std::string& out)
+{
+    using namespace noolith::game;
+    static const float steps[5] = {0.016f, 0.033f, 0.05f, 0.1f, 0.25f};
+    static const float directions[6][3] = {{0.0f, 0.0f, 1.0f}, {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.6f, 0.0f, 0.8f}, {0.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 0.0f}};
+    static const float shootFactors[5] = {0.0f, 0.1f, 0.5f, 1.0f, 5.0f};
+    BallisticsConfig ballistics;
+    ballistics.Load(system);
+    out += "ballistics " + Num(ballistics.gravity) + " " + Num(ballistics.airResistanceK) + " " + Num(ballistics.minBulletSpeed) + " "
+        + Num(ballistics.collisionEnergyMin) + " " + Num(ballistics.collisionEnergyMax) + " " + Num(ballistics.hitProbabilityMaxDist) + " "
+        + Num(ballistics.tracerWidth) + " " + Num(ballistics.tracerLengthMax) + " " + Num(ballistics.tracerLengthMin) + " " + Num(ballistics.timeFactor) + "\n";
+    ActorAccuracyParams accuracy;
+    accuracy.Load(system);
+    out += "accuracy " + Num(accuracy.dispBase) + " " + Num(accuracy.dispAim) + " " + Num(accuracy.dispVelFactor) + " " + Num(accuracy.dispAccelFactor) + " "
+        + Num(accuracy.dispCrouchFactor) + " " + Num(accuracy.dispCrouchNoAccelFactor) + "\n";
+    const std::string* airLine = system.ReadString("bullet_manager", "air_resistance_k");
+    const float defaultAir = airLine ? static_cast<float>(std::atof(airLine->c_str())) : 1.0f;
+    ItemCatalogue catalogue(&system);
+    for (const auto& section : system.Sections())
+    {
+        const std::string& name = section->name;
+        if (system.LineExist(name, "k_hit") || system.LineExist(name, "k_disp") || system.LineExist(name, "buck_shot") || system.LineExist(name, "k_ap"))
+        {
+            CartridgeParams c;
+            c.Load(system, name, defaultAir);
+            out += "cartridge ";
+            Escape(c.section, out);
+            out += " " + Num(c.kDist) + " " + Num(c.kDisp) + " " + Num(c.kHit) + " " + Num(c.kImpulse) + " " + Num(c.kAP) + " " + Num(c.kAirRes) + " "
+                + Num(c.kPierce) + " " + std::to_string(c.buckShot) + " " + Num(c.impair) + " " + Num(c.wallmarkSize) + " " + std::to_string(c.tracerColor) + " "
+                + std::to_string(c.tracer) + std::to_string(c.ricochet) + std::to_string(c.explosive) + std::to_string(c.magneticBeam)
+                + std::to_string(c.fourToOneTracer) + "\n";
+        }
+        const WeaponParams* params = WeaponParams::Get(system, name);
+        if (!params)
+            continue;
+        out += "weapon ";
+        Escape(name, out);
+        out += "\n";
+        DumpWeaponParams(*params, out);
+
+        Item item;
+        item.section = name;
+        item.ammo = params->magSize > 0 && params->magSize < 200 ? params->magSize : 12;
+        if (madeUp && item.ammo > 12)
+            item.ammo = 12;
+        const int magazine = item.ammo;
+        item.condition = static_cast<float>(40 + next() % 61) * 0.01f;
+        if (!params->ammoClasses.empty())
+        {
+            item.ammoType = static_cast<int>(next() % (params->ammoClasses.size() + 1));
+            if (next() % 8 == 0)
+                item.ammoType -= 1;
+        }
+        Weapon weapon;
+        weapon.Bind(&item, params, &catalogue);
+        out += " bound " + std::to_string(weapon.FireMode()) + " " + Num(weapon.FireDispersion(0.01f)) + " type " + std::to_string(item.ammoType) + "\n";
+        float time = 0.0f;
+        bool trigger2 = false;
+        for (int step = 0; step < 50; ++step)
+        {
+            const std::uint32_t what = next() % 16;
+            std::string did;
+            if (what == 0 || step == 0)
+                weapon.SetTrigger(true);
+            else if (what == 1)
+                weapon.SetTrigger(false);
+            else if (what == 2)
+                did = " next" + std::to_string(weapon.NextFireMode());
+            else if (what == 3)
+                did = " prev" + std::to_string(weapon.PrevFireMode());
+            else if (what == 4)
+                weapon.SetZoomed(!weapon.Zoomed());
+            else if (what == 5)
+                weapon.ClearMisfire();
+            else if (what == 6)
+                item.ammo = magazine;
+            else if (what == 7)
+            {
+                trigger2 = !trigger2;
+                weapon.SetTrigger2(trigger2);
+            }
+            ShooterState shooter;
+            shooter.velocity = static_cast<float>(next() % 80) * 0.1f;
+            shooter.angularVelocity = static_cast<float>(next() % 30) * 0.1f;
+            const std::uint32_t pose = next();
+            shooter.crouch = (pose & 1) != 0;
+            shooter.accelerated = (pose & 2) != 0;
+            shooter.aiming = (pose & 12) == 0;
+            Weapon::FireContext ctx;
+            ctx.origin[1] = 1.6f;
+            std::uint32_t way = next() % 24;
+            if (way > 5)
+                way = way % 4;
+            if (way == 5 && !madeUp)
+                way = 0;
+            std::copy(directions[way], directions[way] + 3, ctx.direction);
+            ctx.ownerAccuracy = ActorAccuracy(accuracy, (pose & 16) != 0 ? params : nullptr, shooter);
+            ctx.difficulty = static_cast<Difficulty>(next() % 4);
+            ctx.actor = next() % 4 != 0;
+            ctx.ready = next() % 8 != 0;
+            const float dt = steps[next() % 5];
+            time += dt;
+            ctx.time = time;
+            ctx.who = 7;
+            ctx.weaponId = 9;
+            const Weapon::Frame frame = weapon.Update(dt, ctx);
+            out += " f" + std::to_string(step) + did + " s" + std::to_string(static_cast<int>(weapon.GetState())) + " q" + std::to_string(weapon.FireMode()) + " n"
+                + std::to_string(weapon.ShotsFired()) + " z" + std::to_string(weapon.Zoomed()) + std::to_string(weapon.TriggerDown())
+                + std::to_string(weapon.IsMisfire()) + " ammo " + std::to_string(item.ammo) + " " + Num(item.condition) + " disp " + Num(weapon.CurrentDispersion())
+                + " " + Num(ctx.ownerAccuracy) + " recoil " + Num(weapon.Recoil().Pitch()) + " " + Num(weapon.Recoil().Yaw()) + " "
+                + Num(weapon.Recoil().DeltaPitch()) + " " + Num(weapon.Recoil().DeltaYaw()) + " " + std::to_string(weapon.Recoil().Active()) + " flags "
+                + std::to_string(frame.shotSound) + std::to_string(frame.emptyClick) + std::to_string(frame.misfire) + std::to_string(frame.magazineEmpty)
+                + std::to_string(frame.wantReload) + std::to_string(frame.fireModeChanged) + std::to_string(frame.swing) + std::to_string(frame.swingSecond)
+                + " shots " + std::to_string(frame.shotCount) + " " + std::to_string(frame.shots.size());
+            std::uint32_t sum = 2166136261u;
+            for (std::size_t i = 0; i < frame.shots.size(); ++i)
+            {
+                if (i < 3)
+                    DumpShot(frame.shots[i], out);
+                for (int k = 0; k < 3; ++k)
+                    sum = MixFloat(sum, frame.shots[i].direction[k]);
+                sum = MixFloat(sum, frame.shots[i].power);
+            }
+            if (frame.shots.size() > 3)
+                out += " sum " + std::to_string(sum);
+            out += "\n";
+            if (frame.shots.empty() || next() % 2 != 0)
+                continue;
+            // One of its bullets flown, and stopped by something on its way.
+            ballistics.shadowOfChernobyl = next() % 6 == 0;
+            Bullet bullet(frame.shots[0], ballistics);
+            const std::uint32_t meets = 1 + next() % 3;
+            for (std::uint32_t leg = 0; leg < 6; ++leg)
+            {
+                float from[3], to[3];
+                const bool flying = bullet.Advance(0.05f, from, to);
+                out += "  leg " + std::to_string(flying) + " " + Num3(from) + " " + Num3(to) + " " + Num(bullet.Speed()) + " " + Num(bullet.FlyDistance()) + " "
+                    + std::to_string(bullet.Done()) + " " + Num3(bullet.Direction()) + "\n";
+                if (!flying)
+                    break;
+                if (leg + 1 != meets && leg != 4)
+                    continue;
+                float point[3], normal[3];
+                for (int k = 0; k < 3; ++k)
+                    point[k] = (from[k] + to[k]) * 0.5f;
+                for (float& v : normal)
+                    v = static_cast<float>(static_cast<int>(next() % 21) - 10) * 0.1f;
+                noolith::GameMaterial material;
+                material.shootFactor = shootFactors[next() % 5];
+                material.densityFactor = next() % 3 == 0 ? 0.5f : 0.0f;
+                material.flags = next() % 4 == 0 ? static_cast<std::uint32_t>(noolith::GameMaterial::NoRicochet) : 0u;
+                const bool bare = next() % 5 == 0;
+                const Bullet::Impact impact = bullet.HitSurface(point, normal, bare ? nullptr : &material);
+                const Hit hit = bullet.MakeHit(impact, "bip01_spine");
+                const float probability = static_cast<float>(next() % 101) * 0.01f;
+                const bool hits = bullet.HitsActor(0.5f, probability, 1.0f, static_cast<float>(next() % 50) * 0.1f);
+                out += "  met " + Num(impact.power) + " " + Num(impact.impulse) + " " + std::to_string(impact.stopped) + std::to_string(impact.ricochet)
+                    + std::to_string(impact.pierced) + std::to_string(impact.passed) + " hit " + std::to_string(static_cast<int>(hit.type)) + " " + Num(hit.power)
+                    + " " + Num(hit.impulse) + " " + Num(hit.armorPiercing) + " " + Num3(hit.direction) + " " + std::to_string(hit.who) + " "
+                    + std::to_string(hit.weapon) + " " + std::to_string(hit.aimBullet) + " at " + Num3(bullet.Position()) + " " + std::to_string(hits) + "\n";
+            }
+            ballistics.shadowOfChernobyl = false;
+        }
+    }
+}
+
+std::string DumpWeapons(const std::string& folder)
+{
+    const noolith::Ini system = noolith::LoadIniFile(ConfigFolderOf(folder) + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::game::SeedGameRandom(12345);
+    std::string out;
+    DumpWeaponsOf(system, next, false, out);
+    return out;
+}
+
+// Made-up weapons: the ballistics, the actor, cartridges, scopes and weapons of every class with
+// most of a weapon's lines, their values mostly of the line's kind, now and then of any shape.
+std::string DumpWeaponSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const std::uint32_t seed = state;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string>& values = MadeUpValues();
+    struct Line
+    {
+        const char* name;
+        char type;
+    };
+    // What a line's value is, mostly: f a number with two decimals up to 4, p up to 1, n a whole
+    // number up to 60, b a switch, s a name, h a hit type, 4 four numbers, 3 three, m fire
+    // modes, a ammo sections, c scope sections, r a rate of fire, v a bullet's speed, k a scope
+    // status, w a sound with its volume and delay.
+    const auto Typed = [&](char type, std::uint32_t n) -> std::string {
+        static const char* const hits[6] = {"fire_wound", "wound", "strike", "explosion", "burn", "nonsense"};
+        switch (type)
+        {
+        case 'f': return Fixed2(n % 400);
+        case 'p': return Fixed2(n % 101);
+        case 'n': return std::to_string(n % 60);
+        case 'b': return n % 2 == 0 ? "on" : "off";
+        case 's': return "fx\\" + std::to_string(n % 3);
+        case 'h': return hits[n % 6];
+        case '4': return Fixed2(n % 100) + ", " + Fixed2((n >> 4) % 100) + (n % 3 == 0 ? "" : ", " + Fixed2((n >> 8) % 100) + ", " + Fixed2((n >> 12) % 100));
+        case '3': return Fixed2(n % 100) + ", " + Fixed2((n >> 4) % 100) + ", " + Fixed2((n >> 8) % 100);
+        case 'm': return n % 4 == 0 ? "1" : n % 4 == 1 ? "1, -1" : n % 4 == 2 ? "1, 3, -1" : "2, x, -1";
+        case 'a': return n % 3 == 0 ? "a0" : n % 3 == 1 ? "a1, a2" : "a3,a0, nothing";
+        case 'c': return n % 3 == 0 ? "sc0" : n % 3 == 1 ? "sc1, sc2" : " sc2 ,,nothing";
+        case 'r': return std::to_string(60 + n % 1200);
+        case 'v': return std::to_string(100 + n % 900);
+        case 'k': return std::to_string(n % 3);
+        case 'w': return "snd\\" + std::to_string(n % 4) + (n % 3 == 0 ? "" : ", " + Fixed2((n >> 4) % 100) + (n % 3 == 1 ? "" : ", " + Fixed2((n >> 8) % 50)));
+        default: return "";
+        }
+    };
+    const auto Lines = [&](const Line* lines, std::size_t count, std::string& text) {
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const std::uint32_t how = next() % 10;
+            if (how == 0)
+                continue;
+            text += lines[i].name;
+            if (how == 1)
+            {
+                text += "\n";
+                continue;
+            }
+            text += " = ";
+            if (how == 2)
+            {
+                // fire_modes is read with std::atoi: not the whole numbers that fit no 32 bits
+                // (docs/RUST_REWRITE.md, "Where C++ left it open").
+                std::uint32_t v = next() % static_cast<std::uint32_t>(values.size());
+                if (lines[i].type == 'm' && (v == 16 || v == 17))
+                    v = 5;
+                text += values[v] + "\n";
+                continue;
+            }
+            text += Typed(lines[i].type, next()) + "\n";
+        }
+    };
+    static const Line world[] = {{"gravity_const", 'f'}, {"air_resistance_k", 'p'}, {"min_bullet_speed", 'f'}, {"collision_energy_min", 'p'},
+        {"collision_energy_max", 'p'}, {"hit_probability_max_dist", 'f'}, {"tracer_width", 'p'}, {"tracer_length_max", 'n'}, {"tracer_length_min", 'f'},
+        {"bullet_velocity_time_factor", 'f'}};
+    static const Line actor[] = {{"disp_base", 'f'}, {"disp_aim", 'p'}, {"disp_vel_factor", 'f'}, {"disp_accel_factor", 'f'}, {"disp_crouch_factor", 'p'},
+        {"disp_crouch_no_acc_factor", 'p'}};
+    static const Line ammo[] = {{"k_dist", 'f'}, {"k_disp", 'f'}, {"k_hit", 'f'}, {"k_impulse", 'f'}, {"k_ap", 'p'}, {"k_pierce", 'p'}, {"tracer_color_ID", 'n'},
+        {"k_air_resistance", 'f'}, {"tracer", 'b'}, {"buck_shot", 'k'}, {"impair", 'f'}, {"wm_size", 'p'}, {"allow_ricochet", 'b'},
+        {"magnetic_beam_shot", 'b'}, {"4to1_tracer", 'b'}, {"explosive", 'b'}};
+    static const Line scope[] = {{"scope_name", 's'}, {"scope_texture", 's'}, {"scope_zoom_factor", 'n'}};
+    static const Line gun[] = {{"hud", 's'}, {"rpm_mode_2", 'r'}, {"cycle_down", 'b'}, {"fire_dispersion_base", 'p'}, {"hit_power", '4'},
+        {"hit_power_critical", '4'}, {"hit_impulse", 'n'}, {"hit_type", 'h'}, {"fire_distance", 'n'}, {"bullet_speed", 'v'}, {"use_aim_bullet", 'b'},
+        {"time_to_aim", 'p'}, {"air_resistance_factor", 'f'}, {"flame_particles", 's'}, {"smoke_particles", 's'}, {"shell_particles", 's'},
+        {"shot_particles", 's'}, {"fire_point", '3'}, {"shell_point", '3'}, {"light_disabled", 'b'}, {"light_color", '3'}, {"light_range", 'f'},
+        {"light_var_color", 'p'}, {"light_var_range", 'p'}, {"light_time", 'p'}, {"ammo_mag_size", 'n'}, {"ammo_class", 'a'},
+        {"fire_dispersion_condition_factor", 'n'}, {"misfire_start_condition", 'p'}, {"misfire_end_condition", 'p'}, {"misfire_start_prob", 'p'},
+        {"misfire_end_prob", 'p'}, {"misfire_probability", 'p'}, {"misfire_condition_k", 'p'}, {"condition_shot_dec", 'p'},
+        {"condition_queue_shot_dec", 'p'}, {"zoom_enabled", 'b'}, {"zoom_rotate_time", 'p'}, {"scope_zoom_factor", 'n'}, {"ironsight_zoom_factor", 'n'},
+        {"scope_status", 'k'}, {"scope_texture", 's'}, {"scopes_sect", 'c'}, {"scope_name", 's'}, {"tracers", 'b'}, {"crosshair_inertion", 'f'},
+        {"PDM_disp_base", 'f'}, {"PDM_disp_vel_factor", 'f'}, {"PDM_disp_accel_factor", 'f'}, {"PDM_disp_crouch", 'f'}, {"PDM_disp_crouch_no_acc", 'f'},
+        {"hit_probability_gd_novice", 'p'}, {"hit_probability_gd_stalker", 'p'}, {"hit_probability_gd_veteran", 'p'}, {"hit_probability_gd_master", 'p'},
+        {"cam_return", 'k'}, {"cam_return_stop", 'k'}, {"cam_relax_speed", 'n'}, {"cam_relax_speed_ai", 'n'}, {"cam_max_angle", 'n'},
+        {"cam_max_angle_horz", 'n'}, {"cam_step_angle_horz", 'f'}, {"cam_dispersion_frac", 'p'}, {"cam_dispersion", 'f'}, {"cam_dispersion_inc", 'p'},
+        {"zoom_cam_relax_speed", 'n'}, {"zoom_cam_relax_speed_ai", 'n'}, {"zoom_cam_max_angle", 'n'}, {"zoom_cam_max_angle_horz", 'n'},
+        {"zoom_cam_step_angle_horz", 'f'}, {"zoom_cam_dispersion_frac", 'p'}, {"zoom_cam_dispersion", 'f'}, {"zoom_cam_dispersion_inc", 'p'},
+        {"base_dispersioned_bullets_count", 'k'}, {"fire_modes", 'm'}, {"preffered_fire_mode", 'k'}, {"hit_power_2", '4'}, {"hit_impulse_2", 'n'},
+        {"hit_type_2", 'h'}, {"splash1_dist", 'f'}, {"spash1_dist", 'f'}, {"splash2_dist", 'f'}, {"spash2_dist", 'f'}, {"splash1_radius", 'f'},
+        {"splash2_radius", 'f'}, {"spash2_radius", 'f'}, {"snd_shoot", 'w'}, {"snd_empty", 'w'}, {"snd_reload", 'w'}, {"snd_draw", 'w'}, {"sound_other", 'w'}};
+    static const char* const classes[8] = {"WP_AK74", "WP_AK74", "WP_PM", "WP_KNIFE", "WP_BM16", "WP_SHOTG", "WP_ASHTG", "wp_knife"};
+    std::string text;
+    if (next() % 6 != 0)
+    {
+        text += "[bullet_manager]\n";
+        Lines(world, std::size(world), text);
+    }
+    if (next() % 6 != 0)
+    {
+        text += "[actor]\n";
+        Lines(actor, std::size(actor), text);
+    }
+    for (int i = 0; i < 4; ++i)
+    {
+        text += "[a" + std::to_string(i) + "]\n";
+        Lines(ammo, std::size(ammo), text);
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        text += "[sc" + std::to_string(i) + "]\n";
+        Lines(scope, std::size(scope), text);
+    }
+    const std::uint32_t guns = 2 + next() % 4;
+    for (std::uint32_t i = 0; i < guns; ++i)
+    {
+        text += "[w" + std::to_string(i) + "]";
+        if (i > 0 && next() % 4 == 0)
+            text += ":w" + std::to_string(next() % i);
+        text += "\n";
+        if (next() % 10 != 0)
+            text += std::string("class = ") + classes[next() % 8] + "\n";
+        const std::uint32_t rate = next() % 12;
+        if (rate == 0)
+            text += "rpm = " + values[next() % values.size()] + "\n";
+        else if (rate != 1)
+            text += "rpm = " + std::to_string(60 + next() % 1200) + "\n";
+        Lines(gun, std::size(gun), text);
+    }
+    noolith::game::SeedGameRandom(seed);
+    std::string out;
+    DumpWeaponsOf(ParseMadeUp(text), next, true, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -7704,6 +8135,10 @@ int main(int argc, char** argv)
         out = DumpZones(argv[2]);
     else if (what == "anomaly" && argc > 2)
         out = DumpZoneSeed(argv[2]);
+    else if (what == "weapons" && argc > 2)
+        out = DumpWeapons(argv[2]);
+    else if (what == "weapon" && argc > 2)
+        out = DumpWeaponSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)
