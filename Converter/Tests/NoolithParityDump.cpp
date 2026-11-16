@@ -191,6 +191,12 @@
 //                                         and updated among made-up info portions, functions
 //                                         and times, with everything the host is asked and told
 //   NoolithParityDump task <seed>         the same over a made-up task file
+//   NoolithParityDump uicores <folder>    a game folder's UI resources at three screen sizes: the
+//                                         fonts with their glyph tables and some texts' widths,
+//                                         every texture description, every string of the
+//                                         language translated, the colours, and made-up
+//                                         scissors and quads
+//   NoolithParityDump uicore <seed>       the same over made-up files
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -246,6 +252,7 @@
 #include "NoolithData/Texture.h"
 #include "NoolithData/TextureConversion.h"
 #include "NoolithData/TextureEnhance.h"
+#include "NoolithData/Ui/UiCore.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -264,6 +271,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <limits>
 #include <set>
 #include <utility>
 #include <vector>
@@ -8738,6 +8746,410 @@ std::string DumpTaskSeed(const std::string& seedText)
     return out;
 }
 
+// --- the UI core (Ui/UiCore)
+
+std::string RectText(const noolith::ui::Rect& r)
+{
+    return Num(r.x1) + " " + Num(r.y1) + " " + Num(r.x2) + " " + Num(r.y2);
+}
+
+void CollectXmlIds(const noolith::ui::XmlNode& node, const char* tag, const char* attribute, std::vector<std::string>& ids)
+{
+    if (node.name == tag)
+        if (const std::string* id = node.Attribute(attribute))
+            ids.push_back(*id);
+    for (const auto& child : node.children)
+        CollectXmlIds(*child, tag, attribute, ids);
+}
+
+std::vector<std::string> XmlIdsOf(const noolith::ui::FileSystem& fs, const std::string& folder, const char* tag, const char* attribute)
+{
+    std::vector<std::string> ids;
+    for (const std::string& name : fs.list(folder, "*.xml"))
+    {
+        std::string text;
+        if (!fs.read(folder + "/" + name, text))
+            continue;
+        if (const std::unique_ptr<noolith::ui::XmlNode> root = noolith::ui::ParseXml(text))
+            CollectXmlIds(*root, tag, attribute, ids);
+    }
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    return ids;
+}
+
+void DumpUiCoreOf(const noolith::ui::FileSystem& fs, const Next& next, const float sizes[3][2], std::string& out)
+{
+    using namespace noolith::ui;
+    static const char* const fontNames[13] = {"medium", "di", "arial_14", "graffiti19", "graffiti22", "letterica16", "letterica18", "graffiti32",
+        "graffiti50", "letterica25", "small", "nope", ""};
+    static const char* const texts[4] = {"Hello, world", "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xE2\x82\xAC", "a\xFF\xC3", ""};
+    for (int size = 0; size < 3; ++size)
+    {
+        Context ctx;
+        ctx.Load(fs, sizes[size][0], sizes[size][1]);
+        out += "screen " + Num(sizes[size][0]) + " " + Num(sizes[size][1]) + " wide " + std::to_string(ctx.widescreen) + "\n";
+        for (const char* name : fontNames)
+        {
+            const Font* font = ctx.fonts.Get(name);
+            out += std::string(" font [") + name + "]";
+            if (!font)
+            {
+                out += " none\n";
+                continue;
+            }
+            std::uint32_t h = 2166136261u;
+            for (const Font::Glyph& g : font->glyphs)
+            {
+                h = MixFloat(h, g.x);
+                h = MixFloat(h, g.y);
+                h = MixFloat(h, g.width);
+            }
+            out += " [";
+            Escape(font->name, out);
+            out += "] [";
+            Escape(font->texture, out);
+            out += "] " + Num(font->height) + " " + Num(font->scale) + " " + Num(font->interval) + " " + Num(font->Height()) + " mb " + std::to_string(font->multibyte) +
+                   " glyphs " + std::to_string(font->glyphs.size()) + " " + std::to_string(h) + " widths";
+            for (const char* text : texts)
+                out += " " + Num(font->Width(text)) + "/" + std::to_string(font->Codes(text).size());
+            const Font::Glyph* a = font->GetGlyph('A');
+            out += a ? " A " + Num(a->x) + " " + Num(a->y) + " " + Num(a->width) : std::string(" no A");
+            out += font->GetGlyph(70000) ? " far\n" : "\n";
+        }
+        const Font* fallback = ctx.fonts.Default();
+        out += " default [" + (fallback ? fallback->name : std::string("-")) + "]";
+        for (const char* name : {"", "nope", "graffiti22", "nope", "other"})
+        {
+            const Font* font = ctx.FontByName(name);
+            out += " [" + (font ? font->name : std::string("-")) + "]";
+        }
+        out += "\n";
+        for (const std::string& w : ctx.Warnings())
+        {
+            out += " warning ";
+            Escape(w, out);
+            out += "\n";
+        }
+        XmlReader xml;
+        const bool menu = ctx.LoadXml(xml, "ui_mm_main.xml");
+        out += " menu " + std::to_string(menu) + " [";
+        Escape(xml.FileName(), out);
+        out += "] " + std::to_string(xml.Root() ? xml.Root()->children.size() : 0) + "\n";
+        if (size != 0)
+            continue;
+
+        out += " textures " + std::to_string(ctx.textures.Count()) + "\n";
+        std::vector<std::string> ids = XmlIdsOf(fs, "configs/ui/textures_descr", "texture", "id");
+        const std::vector<std::string> more = XmlIdsOf(fs, "configs/ui", "texture", "id");
+        ids.insert(ids.end(), more.begin(), more.end());
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        ids.push_back("no such texture");
+        for (const std::string& id : ids)
+        {
+            out += "  ";
+            Escape(id, out);
+            if (const TextureInfo* info = ctx.textures.Find(id))
+            {
+                out += " [";
+                Escape(info->file, out);
+                out += "] " + RectText(info->rect) + " " + Num(info->rect.Width()) + " " + Num(info->rect.Height()) + "\n";
+            }
+            else
+                out += " none\n";
+        }
+
+        ctx.strings.actionKey = [](const std::string& action) { return action.size() % 3 == 0 ? std::string() : "<" + action + ">"; };
+        out += " strings [";
+        Escape(ctx.strings.Language(), out);
+        out += "] " + std::to_string(ctx.strings.Count()) + "\n";
+        std::vector<std::string> stringIds = XmlIdsOf(fs, "configs/text/" + ctx.strings.Language(), "string", "id");
+        stringIds.push_back("no such string");
+        for (const std::string& id : stringIds)
+        {
+            const std::string text = ctx.strings.Translate(id);
+            out += "  ";
+            Escape(id, out);
+            out += " " + std::to_string(ctx.strings.Has(id)) + " " + std::to_string(text.size()) + " " + Crc(text) + "\n";
+        }
+        for (const char* language : {"rus", "eng", "nowhere"})
+        {
+            StringTable table;
+            table.Load(fs, language);
+            out += std::string(" language ") + language + " [" + table.Language() + "] " + std::to_string(table.Count()) + " " + Crc(table.Translate("ui_mm_newgame")) + "\n";
+        }
+
+        std::vector<std::string> colors = XmlIdsOf(fs, "configs/ui", "color", "name");
+        colors.push_back("no such colour");
+        for (const std::string& name : colors)
+        {
+            Color color = 7;
+            const bool found = ctx.colors.Find(name, color);
+            out += " colour ";
+            Escape(name, out);
+            out += " " + std::to_string(found) + " " + std::to_string(color) + " " + std::to_string(ColorA(color)) + " " + std::to_string(ColorR(color)) + " " +
+                   std::to_string(ColorG(color)) + " " + std::to_string(ColorB(color)) + "\n";
+        }
+
+        // Scissors and quads.
+        const auto coordinate = [&next] {
+            const std::uint32_t n = next();
+            return n % 23 == 0 ? std::numeric_limits<float>::quiet_NaN() : n % 29 == 0 ? 1.0e9f : static_cast<float>(n % 1500) - 200.0f + static_cast<float>((n >> 12) % 4) * 0.25f;
+        };
+        for (int op = 0; op < 60; ++op)
+        {
+            const std::uint32_t n = next();
+            const float x1 = coordinate();
+            const float y1 = coordinate();
+            const float x2 = coordinate();
+            const float y2 = coordinate();
+            if (n % 5 == 0)
+                ctx.PushScissor(Rect(x1, y1, x2, y2));
+            else if (n % 5 == 1)
+                ctx.PopScissor();
+            else
+            {
+                DrawQuad quad;
+                quad.texture = "t" + std::to_string(op);
+                quad.screen.set(x1, y1, x2, y2);
+                quad.color = n;
+                ctx.AddQuad(quad);
+            }
+            Rect current;
+            const bool clipped = ctx.CurrentScissor(current);
+            out += " op " + std::to_string(n % 5) + " " + std::to_string(clipped) + " " + (clipped ? RectText(current) : std::string("-")) + " quads " +
+                   std::to_string(ctx.draw.quads.size()) + " in " + std::to_string(current.In(x1, y1)) + std::to_string(current.In(Vec2(x2, y2))) + "\n";
+        }
+        for (const DrawQuad& quad : ctx.draw.quads)
+            out += " quad " + quad.texture + " " + RectText(quad.screen) + " " + std::to_string(quad.color) + " " + std::to_string(quad.clipped) + " " + RectText(quad.scissor) + "\n";
+    }
+}
+
+std::string DumpUiCores(const std::string& folder)
+{
+    // The converted data of Shadow of Chernobyl keeps its configs in "config".
+    const std::string configs = ConfigFolderOf(folder);
+    const std::string configName = configs.size() > folder.size() ? configs.substr(folder.size() + 1) : std::string("configs");
+    const noolith::ui::FileSystem disk = noolith::ui::DiskFileSystem(folder);
+    const auto place = [configName](const std::string& path) { return path.rfind("configs/", 0) == 0 ? configName + path.substr(7) : path; };
+    noolith::ui::FileSystem fs;
+    fs.read = [disk, place](const std::string& path, std::string& text) { return disk.read(place(path), text); };
+    fs.list = [disk, place](const std::string& path, const std::string& mask) { return disk.list(place(path), mask); };
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const float sizes[3][2] = {{1024.0f, 768.0f}, {1920.0f, 1080.0f}, {800.0f, 600.0f}};
+    std::string out;
+    out += "names";
+    for (const std::string& name : disk.list(configName + "/ui", "UI_MM*.X?L"))
+        out += " " + name;
+    out += " / " + std::to_string(disk.list(configName, "*").size()) + " " + std::to_string(disk.list("no such folder", "*").size()) + "\n";
+    DumpUiCoreOf(fs, next, sizes, out);
+    return out;
+}
+
+std::string DumpUiCoreSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const sections[12] = {"hud_font_medium", "hud_font_di", "ui_font_arial_14", "ui_font_graffiti19_russian", "ui_font_graffiti22_russian",
+        "ui_font_letterica16_russian", "ui_font_letterica18_russian", "ui_font_graff_32", "ui_font_graff_50", "ui_font_letter_25", "stat_font", "not_a_font"};
+    static const char* const keys[3] = {"texture800", "texture", "texture1600"};
+    static const char* const numbers[10] = {"0", "8", "16", "12.5", "-3", "x", "1e2", " 20 ", "300", "65"};
+    auto files = std::make_shared<std::map<std::string, std::string>>();
+    const std::uint32_t loc = next();
+    static const char* const languages[4] = {"eng", "rus", "ger", ""};
+    static const char* const prefixes[3] = {"", "_cent", "_west"};
+    if (loc % 7 != 0)
+        (*files)["configs/localization.ltx"] = std::string("[string_table]\nlanguage = ") + languages[(loc >> 3) % 4] + "\nfont_prefix = " + prefixes[(loc >> 5) % 3] + "\n";
+    std::string fonts;
+    for (int s = 0; s < 12; ++s)
+    {
+        const std::uint32_t n = next();
+        if (n % 3 == 0)
+            continue;
+        fonts += std::string("[") + sections[s] + "]\n";
+        for (int k = 0; k < 3; ++k)
+            if ((n >> (2 + k)) % 2 == 0)
+                fonts += std::string(keys[k]) + " = ui\\font" + std::to_string((n >> (6 + 2 * k)) % 4) + "\n";
+        if ((n >> 14) % 4 == 0)
+            fonts += std::string("size = ") + numbers[(n >> 16) % 10] + "\n";
+    }
+    if (next() % 9 != 0)
+        (*files)["configs/fonts.ltx"] = fonts;
+    for (int f = 0; f < 4; ++f)
+        for (int p = 0; p < 2; ++p)
+        {
+            const std::uint32_t n = next();
+            const std::uint32_t form = n % 7;
+            if (form == 0)
+                continue;
+            std::string ini;
+            if (form == 1 || form == 2)
+            {
+                ini = form == 1 ? "[symbol_coords]\n" : "[mb_symbol_coords]\n";
+                if ((n >> 3) % 4 != 0)
+                    ini += std::string("height = ") + numbers[(n >> 5) % 10] + "\n";
+                const std::uint32_t count = (n >> 9) % 40;
+                for (std::uint32_t g = 0; g < count; ++g)
+                {
+                    const std::uint32_t a = next();
+                    const std::uint32_t code = a % 11 == 0 ? a % 70000 : a % 11 == 1 ? 1040 + a % 64 : 32 + a % 96;
+                    ini += (a >> 20) % 13 == 0 ? std::string("-5") : (a >> 20) % 13 == 1 ? "0" + std::to_string(code) + "x" : std::to_string(code);
+                    if ((a >> 24) % 17 == 0)
+                    {
+                        ini += "\n";
+                        continue;
+                    }
+                    ini += " = " + std::to_string((a >> 7) % 500) + ((a >> 16) % 5 == 0 ? " ,\t" : ",") + std::to_string((a >> 9) % 60);
+                    if ((a >> 18) % 9 != 0)
+                        ini += ", " + std::to_string((a >> 7) % 500 + (a >> 3) % 20) + ((a >> 19) % 2 == 0 ? ", 16" : "");
+                    ini += "\n";
+                }
+            }
+            else if (form == 3 || form == 4)
+            {
+                ini = "[font_size]\n";
+                if ((n >> 3) % 5 != 0)
+                    ini += std::string("width = ") + numbers[(n >> 5) % 10] + "\n";
+                if ((n >> 9) % 3 != 0)
+                    ini += std::string("height = ") + numbers[(n >> 11) % 10] + "\n";
+                if ((n >> 15) % 3 != 0)
+                    ini += std::string("cpl = ") + numbers[(n >> 17) % 10] + "\n";
+                if ((n >> 21) % 3 == 0)
+                    ini += "interval = 0.75\n";
+            }
+            else if (form == 5)
+            {
+                ini = "[char widths]\n";
+                if ((n >> 3) % 4 != 0)
+                    ini += std::string("height = ") + numbers[(n >> 5) % 10] + "\n";
+                const std::uint32_t count = (n >> 9) % 60;
+                for (std::uint32_t g = 0; g < count; ++g)
+                {
+                    const std::uint32_t a = next();
+                    ini += std::to_string(a % 300) + " = " + numbers[(a >> 9) % 10] + "\n";
+                }
+            }
+            else
+                ini = "[other]\nheight = 3\n";
+            (*files)["textures/ui/font" + std::to_string(f) + (p == 0 ? "" : prefixes[(loc >> 5) % 3]) + ".ini"] = ini;
+        }
+    // Texture descriptions: the folder's form or Shadow of Chernobyl's.
+    const std::uint32_t descr = next();
+    for (std::uint32_t f = 0; f < descr % 4; ++f)
+    {
+        const std::uint32_t n = next();
+        const bool folderForm = (descr >> 4) % 3 != 0;
+        std::string xml = "<w>";
+        const std::uint32_t parts = folderForm ? 1 + n % 3 : 1;
+        for (std::uint32_t part = 0; part < parts; ++part)
+        {
+            if (folderForm)
+                xml += (n >> (3 + part)) % 5 == 0 ? std::string("<file>") : "<file name=\"ui\\atlas" + std::to_string(f) + "_" + std::to_string(part) + "\">";
+            else if ((n >> 3) % 5 != 0)
+                xml += (n >> 6) % 4 == 0 ? std::string("<file_name>  </file_name>") : "<file_name> ui\\sheet" + std::to_string(f) + "\n</file_name>";
+            const std::uint32_t count = (n >> (9 + 2 * part)) % 6;
+            for (std::uint32_t t = 0; t < count; ++t)
+            {
+                const std::uint32_t a = next();
+                xml += a % 9 == 0 ? std::string("<texture") : "<texture id=\"tex" + std::to_string((a >> 4) % 12) + "\"";
+                if ((a >> 8) % 6 != 0)
+                    xml += std::string(" x=\"") + numbers[(a >> 10) % 10] + "\" y=\"" + std::to_string((a >> 14) % 300) + "\"";
+                if ((a >> 20) % 6 != 0)
+                    xml += " width=\"" + std::to_string((a >> 22) % 90) + ".5\" height=\"40\"";
+                xml += "/>";
+            }
+            if (folderForm)
+                xml += "</file>";
+        }
+        xml += (n >> 20) % 11 == 0 ? std::string("<broken") : std::string("</w>");
+        (*files)[std::string(folderForm ? "configs/ui/textures_descr/d" : "configs/ui/sheet") + std::to_string(f) + ".xml"] = xml;
+    }
+    // Strings.
+    for (int l = 0; l < 2; ++l)
+    {
+        const std::uint32_t n = next();
+        for (std::uint32_t f = 0; f < n % 3; ++f)
+        {
+            std::string xml = "<string_table>";
+            const std::uint32_t count = 1 + (n >> (3 + 4 * f)) % 9;
+            for (std::uint32_t s = 0; s < count; ++s)
+            {
+                const std::uint32_t a = next();
+                xml += a % 13 == 0 ? std::string("<string>") : "<string id=\"" + std::string(a % 7 == 0 ? "ui_mm_newgame" : "st" + std::to_string((a >> 4) % 9)) + "\">";
+                if ((a >> 8) % 11 != 0)
+                {
+                    xml += "<text>text " + std::to_string(l) + std::to_string(f) + std::to_string(s);
+                    if ((a >> 12) % 3 == 0)
+                        xml += " $$ACTION_use$$";
+                    if ((a >> 14) % 4 == 0)
+                        xml += " $$ACTION_a$$ and $$ACTION_abc$$";
+                    if ((a >> 16) % 5 == 0)
+                        xml += " $$ACTION_open";
+                    if ((a >> 19) % 6 == 0)
+                        xml += " $$";
+                    xml += "</text>";
+                }
+                xml += "</string>";
+            }
+            (*files)[std::string("configs/text/") + (l == 0 ? "eng" : "rus") + "/s" + std::to_string(f) + ".xml"] = xml + "</string_table>";
+        }
+    }
+    // Colours.
+    const std::uint32_t col = next();
+    if (col % 5 != 0)
+    {
+        std::string xml = "<colors>";
+        for (std::uint32_t c = 0; c < (col >> 3) % 7; ++c)
+        {
+            const std::uint32_t a = next();
+            xml += a % 9 == 0 ? std::string("<color") : "<color name=\"c" + std::to_string((a >> 4) % 5) + "\"";
+            static const char* const channels[4] = {"a", "r", "g", "b"};
+            for (int ch = 0; ch < 4; ++ch)
+                if ((a >> (8 + ch)) % 2 == 0)
+                    xml += std::string(" ") + channels[ch] + "=\"" + ((a >> (12 + 3 * ch)) % 8 == 0 ? std::string("-1") : (a >> (12 + 3 * ch)) % 8 == 1 ? std::string("300") : std::to_string((a >> (20 + ch)) % 256)) + "\"";
+            xml += "/>";
+        }
+        (*files)["configs/ui/color_defs.xml"] = xml + "</colors>";
+    }
+    if (next() % 3 != 0)
+        (*files)["configs/ui/ui_mm_main.xml"] = "<w><a/><b/></w>";
+    if (next() % 3 == 0)
+        (*files)["configs/ui/ui_mm_main_16.xml"] = "<w><a/></w>";
+
+    noolith::ui::FileSystem fs;
+    fs.read = [files](const std::string& path, std::string& text) {
+        const auto it = files->find(path);
+        if (it == files->end())
+            return false;
+        text = it->second;
+        return true;
+    };
+    fs.list = [files](const std::string& folder, const std::string& mask) {
+        // "*.xml" and "*.ltx" are all the masks there are.
+        const std::string ending = mask.substr(1);
+        std::vector<std::string> names;
+        for (const auto& [path, text] : *files)
+            if (path.size() > folder.size() + 1 && path.compare(0, folder.size(), folder) == 0 && path[folder.size()] == '/' &&
+                path.find('/', folder.size() + 1) == std::string::npos && path.size() >= ending.size() &&
+                path.compare(path.size() - ending.size(), ending.size(), ending) == 0)
+                names.push_back(path.substr(folder.size() + 1));
+        return names;
+    };
+    const std::uint32_t screen = next();
+    const float sizes[3][2] = {{1024.0f, 768.0f}, {static_cast<float>(640 + screen % 2000), static_cast<float>((screen >> 11) % 1400)}, {1280.0f, 1024.0f}};
+    std::string out;
+    DumpUiCoreOf(fs, next, sizes, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -10245,6 +10657,10 @@ int main(int argc, char** argv)
         out = DumpTasks(argv[2]);
     else if (what == "task" && argc > 2)
         out = DumpTaskSeed(argv[2]);
+    else if (what == "uicores" && argc > 2)
+        out = DumpUiCores(argv[2]);
+    else if (what == "uicore" && argc > 2)
+        out = DumpUiCoreSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

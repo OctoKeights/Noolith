@@ -191,6 +191,12 @@
 //!                                      and updated among made-up info portions, functions
 //!                                      and times, with everything the host is asked and told
 //!   noolith-parity task <seed>         the same over a made-up task file
+//!   noolith-parity uicores <folder>    a game folder's UI resources at three screen sizes: the
+//!                                      fonts with their glyph tables and some texts' widths,
+//!                                      every texture description, every string of the
+//!                                      language translated, the colours, and made-up
+//!                                      scissors and quads
+//!   noolith-parity uicore <seed>       the same over made-up files
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -249,7 +255,8 @@ use noolith_data::texture_enhance::{decode_ntex, enhance_texture, GpuTextureJob,
 use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
 use noolith_data::weather::{direction_from_hp, dynamic_sun_direction, parse_game_time, pick_dynamic_weather, weather_hour_changed, weather_time_weight, WeatherConfigs, WeatherCycle, WeatherKey, WeatherMix, WeatherVec3};
 use noolith_data::text::{atof, cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, lower, to_game_bytes, to_utf8, utf8_to_cp1251};
-use noolith_data::ui::xml::{correct_xml_name, XmlNode, XmlReader};
+use noolith_data::ui::core::{color_a, color_b, color_g, color_r, disk_file_system, Context as UiContext, DrawQuad, FileSystem as UiFileSystem, Rect as UiRect, StringTable, Vec2 as UiVec2};
+use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
@@ -9250,6 +9257,465 @@ fn dump_task_seed(seed_text: &str) -> Vec<u8> {
     dump_tasks_of(&next, &read)
 }
 
+// --- the UI core (Ui/UiCore)
+
+fn rect_text(r: &UiRect) -> String {
+    format!("{} {} {} {}", num(r.x1), num(r.y1), num(r.x2), num(r.y2))
+}
+
+fn collect_xml_ids(node: &XmlNode, tag: &str, attribute: &str, ids: &mut Vec<String>) {
+    if node.name == tag {
+        if let Some(id) = node.attribute(attribute) {
+            ids.push(id.to_string());
+        }
+    }
+    for child in &node.children {
+        collect_xml_ids(child, tag, attribute, ids);
+    }
+}
+
+fn xml_ids_of(fs: &UiFileSystem, folder: &str, tag: &str, attribute: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for name in fs.list(folder, "*.xml") {
+        let Some(text) = fs.read(&format!("{folder}/{name}")) else { continue };
+        if let Some(root) = parse_xml(&text) {
+            collect_xml_ids(&root, tag, attribute, &mut ids);
+        }
+    }
+    ids.sort_by(|a, b| to_game_bytes(a).cmp(&to_game_bytes(b)));
+    ids.dedup();
+    ids
+}
+
+fn dump_ui_core_of(fs: &UiFileSystem, next: &dyn Fn() -> u32, sizes: &[[f32; 2]; 3], out: &mut Vec<u8>) {
+    const FONT_NAMES: [&str; 13] = ["medium", "di", "arial_14", "graffiti19", "graffiti22", "letterica16", "letterica18", "graffiti32", "graffiti50", "letterica25", "small", "nope", ""];
+    let texts: [String; 4] = [
+        "Hello, world".to_string(),
+        from_game_bytes(b"\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xE2\x82\xAC"),
+        from_game_bytes(b"a\xFF\xC3"),
+        String::new(),
+    ];
+    for (size, [width, height]) in sizes.iter().enumerate() {
+        let mut ctx = UiContext::new();
+        ctx.load(fs, *width, *height);
+        out.extend_from_slice(format!("screen {} {} wide {}\n", num(*width), num(*height), ctx.widescreen as i32).as_bytes());
+        for name in FONT_NAMES {
+            out.extend_from_slice(format!(" font [{name}]").as_bytes());
+            let Some(font) = ctx.fonts.get(name) else {
+                out.extend_from_slice(b" none\n");
+                continue;
+            };
+            let mut h = 2166136261u32;
+            for g in &font.glyphs {
+                h = mix_float(h, g.x);
+                h = mix_float(h, g.y);
+                h = mix_float(h, g.width);
+            }
+            out.extend_from_slice(b" [");
+            escape(&font.name, out);
+            out.extend_from_slice(b"] [");
+            escape(&font.texture, out);
+            out.extend_from_slice(
+                format!("] {} {} {} {} mb {} glyphs {} {} widths", num(font.height), num(font.scale), num(font.interval), num(font.ui_height()), font.multibyte as i32, font.glyphs.len(), h).as_bytes(),
+            );
+            for text in &texts {
+                out.extend_from_slice(format!(" {}/{}", num(font.width(text)), font.codes(text).len()).as_bytes());
+            }
+            match font.glyph(u32::from(b'A')) {
+                Some(a) => out.extend_from_slice(format!(" A {} {} {}", num(a.x), num(a.y), num(a.width)).as_bytes()),
+                None => out.extend_from_slice(b" no A"),
+            }
+            out.extend_from_slice(if font.glyph(70000).is_some() { b" far\n" } else { b"\n" });
+        }
+        let fallback = ctx.fonts.default_font().map_or_else(|| "-".to_string(), |f| f.name.clone());
+        out.extend_from_slice(format!(" default [{fallback}]").as_bytes());
+        for name in ["", "nope", "graffiti22", "nope", "other"] {
+            let font = ctx.font_by_name(name).map_or_else(|| "-".to_string(), |f| f.name.clone());
+            out.extend_from_slice(format!(" [{font}]").as_bytes());
+        }
+        out.push(b'\n');
+        for w in ctx.warnings() {
+            out.extend_from_slice(b" warning ");
+            escape(w, out);
+            out.push(b'\n');
+        }
+        let mut xml = XmlReader::new();
+        let menu = ctx.load_xml(&mut xml, "ui_mm_main.xml", "ui");
+        out.extend_from_slice(format!(" menu {} [", menu as i32).as_bytes());
+        escape(xml.file_name(), out);
+        out.extend_from_slice(format!("] {}\n", xml.root().map_or(0, |root| root.children.len())).as_bytes());
+        if size != 0 {
+            continue;
+        }
+
+        out.extend_from_slice(format!(" textures {}\n", ctx.textures.count()).as_bytes());
+        let mut ids = xml_ids_of(fs, "configs/ui/textures_descr", "texture", "id");
+        ids.extend(xml_ids_of(fs, "configs/ui", "texture", "id"));
+        ids.sort_by(|a, b| to_game_bytes(a).cmp(&to_game_bytes(b)));
+        ids.dedup();
+        ids.push("no such texture".to_string());
+        for id in &ids {
+            out.extend_from_slice(b"  ");
+            escape(id, out);
+            match ctx.textures.find(id) {
+                Some(info) => {
+                    out.extend_from_slice(b" [");
+                    escape(&info.file, out);
+                    out.extend_from_slice(format!("] {} {} {}\n", rect_text(&info.rect), num(info.rect.width()), num(info.rect.height())).as_bytes());
+                }
+                None => out.extend_from_slice(b" none\n"),
+            }
+        }
+
+        ctx.strings.action_key = Some(Box::new(|action: &str| if action.len() % 3 == 0 { String::new() } else { format!("<{action}>") }));
+        out.extend_from_slice(b" strings [");
+        escape(ctx.strings.language(), out);
+        out.extend_from_slice(format!("] {}\n", ctx.strings.count()).as_bytes());
+        let mut string_ids = xml_ids_of(fs, &format!("configs/text/{}", ctx.strings.language()), "string", "id");
+        string_ids.push("no such string".to_string());
+        for id in &string_ids {
+            let text = to_game_bytes(&ctx.strings.translate(id));
+            out.extend_from_slice(b"  ");
+            escape(id, out);
+            out.extend_from_slice(format!(" {} {} {:08x}\n", ctx.strings.has(id) as i32, text.len(), crc32(&text)).as_bytes());
+        }
+        for language in ["rus", "eng", "nowhere"] {
+            let mut table = StringTable::default();
+            table.load(fs, language);
+            out.extend_from_slice(format!(" language {language} [{}] {} {:08x}\n", table.language(), table.count(), crc32(&to_game_bytes(&table.translate("ui_mm_newgame")))).as_bytes());
+        }
+
+        let mut colors = xml_ids_of(fs, "configs/ui", "color", "name");
+        colors.push("no such colour".to_string());
+        for name in &colors {
+            let found = ctx.colors.find(name);
+            let color = found.unwrap_or(7);
+            out.extend_from_slice(b" colour ");
+            escape(name, out);
+            out.extend_from_slice(format!(" {} {} {} {} {} {}\n", found.is_some() as i32, color, color_a(color), color_r(color), color_g(color), color_b(color)).as_bytes());
+        }
+
+        // Scissors and quads.
+        let coordinate = || {
+            let n = next();
+            if n % 23 == 0 {
+                f32::NAN
+            } else if n % 29 == 0 {
+                1.0e9
+            } else {
+                (n % 1500) as f32 - 200.0 + ((n >> 12) % 4) as f32 * 0.25
+            }
+        };
+        for op in 0..60 {
+            let n = next();
+            let x1 = coordinate();
+            let y1 = coordinate();
+            let x2 = coordinate();
+            let y2 = coordinate();
+            if n % 5 == 0 {
+                ctx.push_scissor(&UiRect::new(x1, y1, x2, y2));
+            } else if n % 5 == 1 {
+                ctx.pop_scissor();
+            } else {
+                ctx.add_quad(DrawQuad { texture: format!("t{op}"), screen: UiRect::new(x1, y1, x2, y2), color: n, ..DrawQuad::default() });
+            }
+            let clipped = ctx.current_scissor();
+            let current = clipped.unwrap_or_default();
+            out.extend_from_slice(
+                format!(
+                    " op {} {} {} quads {} in {}{}\n",
+                    n % 5,
+                    clipped.is_some() as i32,
+                    clipped.map_or_else(|| "-".to_string(), |c| rect_text(&c)),
+                    ctx.draw.quads.len(),
+                    current.contains(x1, y1) as i32,
+                    current.contains_point(&UiVec2::new(x2, y2)) as i32
+                )
+                .as_bytes(),
+            );
+        }
+        for quad in &ctx.draw.quads {
+            out.extend_from_slice(format!(" quad {} {} {} {} {}\n", quad.texture, rect_text(&quad.screen), quad.color, quad.clipped as i32, rect_text(&quad.scissor)).as_bytes());
+        }
+    }
+}
+
+fn dump_ui_cores(folder: &str) -> Vec<u8> {
+    // The converted data of Shadow of Chernobyl keeps its configs in "config".
+    let configs = config_folder_of(folder);
+    let config_name = if configs.len() > folder.len() { configs[folder.len() + 1..].to_string() } else { "configs".to_string() };
+    let disk = disk_file_system(folder);
+    let place = {
+        let config_name = config_name.clone();
+        move |path: &str| if path.starts_with("configs/") { format!("{}{}", config_name, &path[7..]) } else { path.to_string() }
+    };
+    let (read_disk, read_place) = (disk.clone(), place.clone());
+    let (list_disk, list_place) = (disk.clone(), place);
+    let fs = UiFileSystem { read: Rc::new(move |path: &str| read_disk.read(&read_place(path))), list: Rc::new(move |path: &str, mask: &str| list_disk.list(&list_place(path), mask)) };
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut out = Vec::new();
+    out.extend_from_slice(b"names");
+    for name in disk.list(&format!("{config_name}/ui"), "UI_MM*.X?L") {
+        out.extend_from_slice(format!(" {name}").as_bytes());
+    }
+    out.extend_from_slice(format!(" / {} {}\n", disk.list(&config_name, "*").len(), disk.list("no such folder", "*").len()).as_bytes());
+    dump_ui_core_of(&fs, &next, &[[1024.0, 768.0], [1920.0, 1080.0], [800.0, 600.0]], &mut out);
+    out
+}
+
+fn dump_ui_core_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const SECTIONS: [&str; 12] = [
+        "hud_font_medium",
+        "hud_font_di",
+        "ui_font_arial_14",
+        "ui_font_graffiti19_russian",
+        "ui_font_graffiti22_russian",
+        "ui_font_letterica16_russian",
+        "ui_font_letterica18_russian",
+        "ui_font_graff_32",
+        "ui_font_graff_50",
+        "ui_font_letter_25",
+        "stat_font",
+        "not_a_font",
+    ];
+    const KEYS: [&str; 3] = ["texture800", "texture", "texture1600"];
+    const NUMBERS: [&str; 10] = ["0", "8", "16", "12.5", "-3", "x", "1e2", " 20 ", "300", "65"];
+    const LANGUAGES: [&str; 4] = ["eng", "rus", "ger", ""];
+    const PREFIXES: [&str; 3] = ["", "_cent", "_west"];
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    let loc = next();
+    if loc % 7 != 0 {
+        files.insert("configs/localization.ltx".to_string(), format!("[string_table]\nlanguage = {}\nfont_prefix = {}\n", LANGUAGES[((loc >> 3) % 4) as usize], PREFIXES[((loc >> 5) % 3) as usize]));
+    }
+    let mut fonts = String::new();
+    for section in SECTIONS {
+        let n = next();
+        if n % 3 == 0 {
+            continue;
+        }
+        fonts += &format!("[{section}]\n");
+        for (k, key) in KEYS.iter().enumerate() {
+            if (n >> (2 + k)) % 2 == 0 {
+                fonts += &format!("{} = ui\\font{}\n", key, (n >> (6 + 2 * k)) % 4);
+            }
+        }
+        if (n >> 14) % 4 == 0 {
+            fonts += &format!("size = {}\n", NUMBERS[((n >> 16) % 10) as usize]);
+        }
+    }
+    if next() % 9 != 0 {
+        files.insert("configs/fonts.ltx".to_string(), fonts);
+    }
+    for f in 0..4 {
+        for p in 0..2 {
+            let n = next();
+            let form = n % 7;
+            if form == 0 {
+                continue;
+            }
+            let mut ini;
+            if form == 1 || form == 2 {
+                ini = String::from(if form == 1 { "[symbol_coords]\n" } else { "[mb_symbol_coords]\n" });
+                if (n >> 3) % 4 != 0 {
+                    ini += &format!("height = {}\n", NUMBERS[((n >> 5) % 10) as usize]);
+                }
+                let count = (n >> 9) % 40;
+                for _ in 0..count {
+                    let a = next();
+                    let code = if a % 11 == 0 {
+                        a % 70000
+                    } else if a % 11 == 1 {
+                        1040 + a % 64
+                    } else {
+                        32 + a % 96
+                    };
+                    ini += &match (a >> 20) % 13 {
+                        0 => "-5".to_string(),
+                        1 => format!("0{code}x"),
+                        _ => code.to_string(),
+                    };
+                    if (a >> 24) % 17 == 0 {
+                        ini += "\n";
+                        continue;
+                    }
+                    ini += &format!(" = {}{}{}", (a >> 7) % 500, if (a >> 16) % 5 == 0 { " ,\t" } else { "," }, (a >> 9) % 60);
+                    if (a >> 18) % 9 != 0 {
+                        ini += &format!(", {}{}", (a >> 7) % 500 + (a >> 3) % 20, if (a >> 19) % 2 == 0 { ", 16" } else { "" });
+                    }
+                    ini += "\n";
+                }
+            } else if form == 3 || form == 4 {
+                ini = String::from("[font_size]\n");
+                if (n >> 3) % 5 != 0 {
+                    ini += &format!("width = {}\n", NUMBERS[((n >> 5) % 10) as usize]);
+                }
+                if (n >> 9) % 3 != 0 {
+                    ini += &format!("height = {}\n", NUMBERS[((n >> 11) % 10) as usize]);
+                }
+                if (n >> 15) % 3 != 0 {
+                    ini += &format!("cpl = {}\n", NUMBERS[((n >> 17) % 10) as usize]);
+                }
+                if (n >> 21) % 3 == 0 {
+                    ini += "interval = 0.75\n";
+                }
+            } else if form == 5 {
+                ini = String::from("[char widths]\n");
+                if (n >> 3) % 4 != 0 {
+                    ini += &format!("height = {}\n", NUMBERS[((n >> 5) % 10) as usize]);
+                }
+                let count = (n >> 9) % 60;
+                for _ in 0..count {
+                    let a = next();
+                    ini += &format!("{} = {}\n", a % 300, NUMBERS[((a >> 9) % 10) as usize]);
+                }
+            } else {
+                ini = String::from("[other]\nheight = 3\n");
+            }
+            files.insert(format!("textures/ui/font{}{}.ini", f, if p == 0 { "" } else { PREFIXES[((loc >> 5) % 3) as usize] }), ini);
+        }
+    }
+    // Texture descriptions: the folder's form or Shadow of Chernobyl's.
+    let descr = next();
+    for f in 0..descr % 4 {
+        let n = next();
+        let folder_form = (descr >> 4) % 3 != 0;
+        let mut xml = String::from("<w>");
+        let parts = if folder_form { 1 + n % 3 } else { 1 };
+        for part in 0..parts {
+            if folder_form {
+                if (n >> (3 + part)) % 5 == 0 {
+                    xml += "<file>";
+                } else {
+                    xml += &format!("<file name=\"ui\\atlas{f}_{part}\">");
+                }
+            } else if (n >> 3) % 5 != 0 {
+                if (n >> 6) % 4 == 0 {
+                    xml += "<file_name>  </file_name>";
+                } else {
+                    xml += &format!("<file_name> ui\\sheet{f}\n</file_name>");
+                }
+            }
+            let count = (n >> (9 + 2 * part)) % 6;
+            for _ in 0..count {
+                let a = next();
+                if a % 9 == 0 {
+                    xml += "<texture";
+                } else {
+                    xml += &format!("<texture id=\"tex{}\"", (a >> 4) % 12);
+                }
+                if (a >> 8) % 6 != 0 {
+                    xml += &format!(" x=\"{}\" y=\"{}\"", NUMBERS[((a >> 10) % 10) as usize], (a >> 14) % 300);
+                }
+                if (a >> 20) % 6 != 0 {
+                    xml += &format!(" width=\"{}.5\" height=\"40\"", (a >> 22) % 90);
+                }
+                xml += "/>";
+            }
+            if folder_form {
+                xml += "</file>";
+            }
+        }
+        xml += if (n >> 20) % 11 == 0 { "<broken" } else { "</w>" };
+        files.insert(format!("{}{}.xml", if folder_form { "configs/ui/textures_descr/d" } else { "configs/ui/sheet" }, f), xml);
+    }
+    // Strings.
+    for l in 0..2 {
+        let n = next();
+        for f in 0..n % 3 {
+            let mut xml = String::from("<string_table>");
+            let count = 1 + (n >> (3 + 4 * f)) % 9;
+            for s in 0..count {
+                let a = next();
+                if a % 13 == 0 {
+                    xml += "<string>";
+                } else if a % 7 == 0 {
+                    xml += "<string id=\"ui_mm_newgame\">";
+                } else {
+                    xml += &format!("<string id=\"st{}\">", (a >> 4) % 9);
+                }
+                if (a >> 8) % 11 != 0 {
+                    xml += &format!("<text>text {l}{f}{s}");
+                    if (a >> 12) % 3 == 0 {
+                        xml += " $$ACTION_use$$";
+                    }
+                    if (a >> 14) % 4 == 0 {
+                        xml += " $$ACTION_a$$ and $$ACTION_abc$$";
+                    }
+                    if (a >> 16) % 5 == 0 {
+                        xml += " $$ACTION_open";
+                    }
+                    if (a >> 19) % 6 == 0 {
+                        xml += " $$";
+                    }
+                    xml += "</text>";
+                }
+                xml += "</string>";
+            }
+            files.insert(format!("configs/text/{}/s{}.xml", if l == 0 { "eng" } else { "rus" }, f), xml + "</string_table>");
+        }
+    }
+    // Colours.
+    let col = next();
+    if col % 5 != 0 {
+        let mut xml = String::from("<colors>");
+        for _ in 0..(col >> 3) % 7 {
+            let a = next();
+            if a % 9 == 0 {
+                xml += "<color";
+            } else {
+                xml += &format!("<color name=\"c{}\"", (a >> 4) % 5);
+            }
+            for (ch, channel) in ["a", "r", "g", "b"].iter().enumerate() {
+                if (a >> (8 + ch)) % 2 == 0 {
+                    let value = match (a >> (12 + 3 * ch)) % 8 {
+                        0 => "-1".to_string(),
+                        1 => "300".to_string(),
+                        _ => ((a >> (20 + ch)) % 256).to_string(),
+                    };
+                    xml += &format!(" {channel}=\"{value}\"");
+                }
+            }
+            xml += "/>";
+        }
+        files.insert("configs/ui/color_defs.xml".to_string(), xml + "</colors>");
+    }
+    if next() % 3 != 0 {
+        files.insert("configs/ui/ui_mm_main.xml".to_string(), "<w><a/><b/></w>".to_string());
+    }
+    if next() % 3 == 0 {
+        files.insert("configs/ui/ui_mm_main_16.xml".to_string(), "<w><a/></w>".to_string());
+    }
+
+    let files = Rc::new(files);
+    let list_files = files.clone();
+    let fs = UiFileSystem {
+        read: Rc::new(move |path: &str| files.get(path).cloned()),
+        list: Rc::new(move |folder: &str, mask: &str| {
+            // "*.xml" and "*.ltx" are all the masks there are.
+            let ending = &mask[1..];
+            list_files
+                .keys()
+                .filter(|path| path.len() > folder.len() + 1 && path.starts_with(folder) && path.as_bytes()[folder.len()] == b'/' && !path[folder.len() + 1..].contains('/') && path.ends_with(ending))
+                .map(|path| path[folder.len() + 1..].to_string())
+                .collect()
+        }),
+    };
+    let screen = next();
+    let sizes = [[1024.0, 768.0], [(640 + screen % 2000) as f32, ((screen >> 11) % 1400) as f32], [1280.0, 1024.0]];
+    let mut out = Vec::new();
+    dump_ui_core_of(&fs, &next, &sizes, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -10833,6 +11299,8 @@ fn main() {
         (Some("dialog"), Some(seed)) => dump_dialog_seed(seed),
         (Some("tasks"), Some(folder)) => dump_tasks(folder),
         (Some("task"), Some(seed)) => dump_task_seed(seed),
+        (Some("uicores"), Some(folder)) => dump_ui_cores(folder),
+        (Some("uicore"), Some(seed)) => dump_ui_core_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

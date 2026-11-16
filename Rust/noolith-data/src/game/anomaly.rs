@@ -11,7 +11,7 @@ use crate::cpp::{max_f32, min_f32, to_u32};
 use crate::game::combat::{hit_type_from_name, random_float, Hit, HitType};
 use crate::game::server_entities::{SpawnShape, SpawnShapeType, ZoneEntity, ZoneSpawnState};
 use crate::ini::{get_item, item_count, Ini};
-use crate::text::{atof, clamp_f32, is_space, strtol};
+use crate::text::{atof, clamp_f32, strtol, strtoul};
 
 /// SMALL_OBJECT_RADIUS
 const SMALL_OBJECT_RADIUS: f32 = 0.6;
@@ -75,37 +75,6 @@ const CLASSES: [(&str, ZoneKind, ZoneEntity); 21] = [
 /// Without the spaces, tabs and quotes round it.
 fn trim(text: &str) -> &str {
     text.trim_matches(|c| c == ' ' || c == '\t' || c == '"')
-}
-
-/// C's `strtoul(text, nullptr, 10)` as the games' platform has it (a 32-bit `unsigned long`):
-/// white space, a sign, the digits there are (none: 0). A number with a minus wraps round; one
-/// too large is the largest there is.
-fn strtoul(text: &str) -> u32 {
-    let bytes = text.as_bytes();
-    let mut pos = 0;
-    while pos < bytes.len() && is_space(bytes[pos] as char) {
-        pos += 1;
-    }
-    let negative = bytes.get(pos) == Some(&b'-');
-    if matches!(bytes.get(pos), Some(b'-' | b'+')) {
-        pos += 1;
-    }
-    let mut value = 0u32;
-    let mut overflow = false;
-    while let Some(digit) = bytes.get(pos).filter(|c| c.is_ascii_digit()) {
-        match value.checked_mul(10).and_then(|v| v.checked_add(u32::from(digit - b'0'))) {
-            Some(v) => value = v,
-            None => overflow = true,
-        }
-        pos += 1;
-    }
-    if overflow {
-        u32::MAX
-    } else if negative {
-        value.wrapping_neg()
-    } else {
-        value
-    }
 }
 
 /// A section's lines, read the way the zones read them.

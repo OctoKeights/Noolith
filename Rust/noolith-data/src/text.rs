@@ -58,6 +58,37 @@ pub fn cp1251_to_utf8(bytes: &[u8]) -> String {
     out
 }
 
+/// C's `strtoul(text, nullptr, 10)` as the games' platform has it (a 32-bit `unsigned long`):
+/// white space, a sign, the digits there are (none: 0). A number with a minus wraps round; one
+/// too large is the largest there is.
+pub fn strtoul(text: &str) -> u32 {
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    while pos < bytes.len() && is_space(bytes[pos] as char) {
+        pos += 1;
+    }
+    let negative = bytes.get(pos) == Some(&b'-');
+    if matches!(bytes.get(pos), Some(b'-' | b'+')) {
+        pos += 1;
+    }
+    let mut value = 0u32;
+    let mut overflow = false;
+    while let Some(digit) = bytes.get(pos).filter(|c| c.is_ascii_digit()) {
+        match value.checked_mul(10).and_then(|v| v.checked_add(u32::from(digit - b'0'))) {
+            Some(v) => value = v,
+            None => overflow = true,
+        }
+        pos += 1;
+    }
+    if overflow {
+        u32::MAX
+    } else if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    }
+}
+
 /// Converts UTF-8 to Windows-1251 (the games' fonts index their glyphs by that code page); a
 /// character the code page lacks becomes '?'. Takes bytes because the C++ did, and reads them
 /// as loosely: a broken sequence, or a character past the three-byte range, is one unknown

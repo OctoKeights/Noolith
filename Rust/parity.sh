@@ -137,6 +137,12 @@
 #             as the scripts build them, set, made active, moved on the map and updated among
 #             made-up info portions, functions and times, with all the host is asked and told
 #   task      the same over a made-up task file, 50 times (needs no files)
+#   uicores   each game folder's UI resources at three screen sizes: the fonts of fonts.ltx with
+#             their character tables and some texts' widths, every texture description,
+#             every string of the language translated (with the keys of actions put in),
+#             the colours, and 60 made-up scissors and quads
+#   uicore    the same over made-up files (character tables of every form), 50 times (needs
+#             no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -303,6 +309,7 @@ seeded hud 50
 seeded character 50
 seeded dialog 50
 seeded task 50
+seeded uicore 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -340,6 +347,7 @@ folder huds
 folder characters
 folder dialogs
 folder tasks
+folder uicores
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
