@@ -169,6 +169,10 @@
 //   NoolithParityDump world <seed>        a world's items through 80 made-up doings (levels,
 //                                         items placed, dropped, taken, moved, the one to pick
 //                                         up, saved and read back)
+//   NoolithParityDump grenades <folder>   a game folder's grenades: each as read, its throw wound
+//                                         up and let go, its blast on things around it and its
+//                                         fragments
+//   NoolithParityDump grenade <seed>      the same over made-up grenades
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -189,6 +193,7 @@
 #include "NoolithData/Game/Anomaly.h"
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Detector.h"
+#include "NoolithData/Game/Grenade.h"
 #include "NoolithData/Game/Items.h"
 #include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/News.h"
@@ -7245,6 +7250,140 @@ std::string DumpWorldSeed(const std::string& seedText)
     return out;
 }
 
+// --- grenades (Game/Grenade)
+
+// Every grenade of a config as read, its throw wound up and let go, its blast on made-up things
+// around it and its fragments.
+void DumpGrenadesOf(const noolith::Ini& system, const Next& next, std::string& out)
+{
+    using namespace noolith::game;
+    for (const auto& section : system.Sections())
+    {
+        GrenadeParams p;
+        p.blast = 77.0f; // what a section that is no grenade leaves alone
+        const bool loaded = GrenadeParams::Load(system, section->name, p);
+        if (!loaded)
+        {
+            if (p.blast != 77.0f)
+                out += "changed\n";
+            continue;
+        }
+        out += "grenade ";
+        Escape(section->name, out);
+        out += " " + Num(p.forceMin) + " " + Num(p.forceConst) + " " + Num(p.forceMax) + " " + Num(p.forceGrowSpeed) + " " + std::to_string(p.destroyTimeMs)
+            + " blast " + Num(p.blast) + " " + Num(p.blastRadius) + " " + Num(p.blastImpulse) + " " + std::to_string(static_cast<int>(p.blastType)) + " "
+            + Num(p.upThrowFactor) + " frags " + std::to_string(p.frags) + " " + Num(p.fragsRadius) + " " + Num(p.fragHit) + " " + Num(p.fragImpulse) + " "
+            + Num(p.fragmentSpeed) + " " + std::to_string(static_cast<int>(p.fragType)) + " shows ";
+        Escape(p.explodeParticles, out);
+        out += " ";
+        Escape(p.explodeSound, out);
+        out += " " + Num3(p.lightColor) + " " + Num(p.lightRange) + " " + Num(p.lightTime) + " " + Num(p.wallmarkSize) + "\n";
+
+        GrenadeThrow hand(p);
+        for (int step = 0; step < 16; ++step)
+        {
+            const std::uint32_t what = next() % 4;
+            const std::uint32_t n = next();
+            out += " hand" + std::to_string(what);
+            if (what == 0)
+                out += " start " + std::to_string(hand.Start((n & 1) != 0));
+            else if (what == 1 || what == 2)
+                hand.Hold(static_cast<float>(n % 100) * 0.01f);
+            else
+            {
+                const float force = hand.Release();
+                float direction[3], thrower[3], velocity[3];
+                for (float& v : direction)
+                    v = static_cast<float>(static_cast<int>(next() % 21) - 10) * 0.1f;
+                for (float& v : thrower)
+                    v = static_cast<float>(static_cast<int>(next() % 11) - 5);
+                GrenadeVelocity(direction, force, (n & 1) != 0 ? thrower : nullptr, velocity);
+                out += " thrown " + Num(force) + " " + Num3(velocity);
+            }
+            out += " " + std::to_string(hand.Active()) + " " + Num(hand.Factor()) + "\n";
+        }
+        float centre[3];
+        for (float& v : centre)
+            v = static_cast<float>(static_cast<int>(next() % 201) - 100) * 0.1f;
+        for (int k = 0; k < 12; ++k)
+        {
+            float target[3];
+            const float reach = k == 0 ? 0.0f : static_cast<float>(1 + next() % 30) * 0.01f * (p.blastRadius + 1.0f) * 0.05f * static_cast<float>(k);
+            for (int i = 0; i < 3; ++i)
+                target[i] = centre[i] + static_cast<float>(static_cast<int>(next() % 21) - 10) * 0.1f * reach;
+            const float cover = static_cast<float>(static_cast<int>(next() % 16) - 2) * 0.1f;
+            const BlastHit hit = k % 3 == 0 ? GrenadeBlast(p, centre, target) : GrenadeBlast(p, centre, target, cover);
+            out += " blast " + Num(hit.power) + " " + Num(hit.impulse) + " " + Num3(hit.direction) + " " + std::to_string(static_cast<int>(hit.type)) + " "
+                + std::to_string(hit.Any()) + "\n";
+        }
+        GrenadeParams few = p;
+        if (few.frags > 40)
+            few.frags = 40;
+        const std::vector<Shot> frags = GrenadeFragments(few, centre, 3, 11);
+        out += " fragments " + std::to_string(frags.size());
+        std::uint32_t sum = 2166136261u;
+        for (std::size_t i = 0; i < frags.size(); ++i)
+        {
+            if (i < 2)
+                DumpShot(frags[i], out);
+            for (int k = 0; k < 3; ++k)
+                sum = MixFloat(sum, frags[i].direction[k]);
+        }
+        out += " sum " + std::to_string(sum) + "\n";
+    }
+}
+
+std::string DumpGrenades(const std::string& folder)
+{
+    const noolith::Ini system = noolith::LoadIniFile(ConfigFolderOf(folder) + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::game::SeedGameRandom(12345);
+    std::string out;
+    DumpGrenadesOf(system, next, out);
+    return out;
+}
+
+std::string DumpGrenadeSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const std::uint32_t seed = state;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const std::vector<std::string> lines = {"force_min", "force_const", "force_max", "force_grow_speed", "destroy_time", "blast", "blast_r",
+        "blast_impulse", "frags", "frags_r", "frag_hit", "frag_hit_impulse", "fragment_speed", "hit_type_blast", "hit_type_frag", "up_throw_factor",
+        "wm_size", "explode_particles", "snd_explode", "light_range", "light_time"};
+    // The light's colour as sscanf takes it: numbers and commas, cut short, spaced, or words.
+    static const char* const colours[8] = {"1.9,1.4,0.5", "1, 2,3", "0.5", "1 ,2,3", "abc", "", "0.25,0.5,x", " 1e1,-2,.5 rest"};
+    const std::uint32_t count = 3 + next() % 6;
+    std::string text = MadeUpSections(next, "g", count, lines, 2);
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        text += "[t" + std::to_string(i) + "]:g" + std::to_string(i) + "\n";
+        if (next() % 5 != 0)
+            text += "force_min = " + std::to_string(next() % 20) + "\n";
+        if (next() % 5 != 0)
+            text += "destroy_time = " + std::to_string(next() % 5000) + "\n";
+        if (next() % 2 == 0)
+            text += "force_max = " + std::to_string(10 + next() % 40) + "\n";
+        if (next() % 2 == 0)
+            text += "blast_r = " + std::to_string(1 + next() % 12) + "\n";
+        if (next() % 2 == 0)
+            text += "frags = " + std::to_string(next() % 30) + "\n";
+        if (next() % 2 == 0)
+            text += std::string("light_color = ") + colours[next() % 8] + "\n";
+    }
+    noolith::game::SeedGameRandom(seed);
+    std::string out;
+    DumpGrenadesOf(ParseMadeUp(text), next, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -8732,6 +8871,10 @@ int main(int argc, char** argv)
         out = DumpActorSeed(argv[2]);
     else if (what == "world" && argc > 2)
         out = DumpWorldSeed(argv[2]);
+    else if (what == "grenades" && argc > 2)
+        out = DumpGrenades(argv[2]);
+    else if (what == "grenade" && argc > 2)
+        out = DumpGrenadeSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

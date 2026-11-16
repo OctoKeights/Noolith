@@ -169,6 +169,10 @@
 //!   noolith-parity world <seed>        a world's items through 80 made-up doings (levels,
 //!                                      items placed, dropped, taken, moved, the one to pick
 //!                                      up, saved and read back)
+//!   noolith-parity grenades <folder>   a game folder's grenades: each as read, its throw wound
+//!                                      up and let go, its blast on things around it and its
+//!                                      fragments
+//!   noolith-parity grenade <seed>      the same over made-up grenades
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -182,6 +186,7 @@ use noolith_data::game::anomaly::{zone_kind_of, Zone, ZoneFrame, ZoneKind, ZoneO
 use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name, random_float, random_int, seed_game_random, Armor, ArmorFormula, BoneDamage, BoneProtections, Difficulty, EntityCondition, Hit, HitType, Immunities, DIFFICULTY_COUNT, HIT_TYPE_COUNT};
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::{ItemCatalogue, ItemKind};
+use noolith_data::game::grenade::{grenade_blast, grenade_fragments, grenade_velocity, GrenadeParams, GrenadeThrow};
 use noolith_data::game::level_walker::LevelWalker;
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
 use noolith_data::game::shapes::RestrictorShapes;
@@ -7635,6 +7640,175 @@ fn dump_world_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- grenades (game::grenade)
+
+/// Every grenade of a config as read, its throw wound up and let go, its blast on made-up
+/// things around it and its fragments.
+fn dump_grenades_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
+    for section in system.sections() {
+        let Some(p) = GrenadeParams::load(system, &section.name) else {
+            continue;
+        };
+        out.extend_from_slice(b"grenade ");
+        escape(&section.name, out);
+        out.extend_from_slice(
+            format!(
+                " {} {} {} {} {} blast {} {} {} {} {} frags {} {} {} {} {} {} shows ",
+                num(p.force_min),
+                num(p.force_const),
+                num(p.force_max),
+                num(p.force_grow_speed),
+                p.destroy_time_ms,
+                num(p.blast),
+                num(p.blast_radius),
+                num(p.blast_impulse),
+                p.blast_type as i32,
+                num(p.up_throw_factor),
+                p.frags,
+                num(p.frags_radius),
+                num(p.frag_hit),
+                num(p.frag_impulse),
+                num(p.fragment_speed),
+                p.frag_type as i32
+            )
+            .as_bytes(),
+        );
+        escape(&p.explode_particles, out);
+        out.push(b' ');
+        escape(&p.explode_sound, out);
+        out.extend_from_slice(format!(" {} {} {} {}\n", num3(&p.light_color), num(p.light_range), num(p.light_time), num(p.wallmark_size)).as_bytes());
+
+        let mut hand = GrenadeThrow::new(&p);
+        for _ in 0..16 {
+            let what = next() % 4;
+            let n = next();
+            out.extend_from_slice(format!(" hand{what}").as_bytes());
+            if what == 0 {
+                out.extend_from_slice(format!(" start {}", hand.start(n & 1 != 0) as i32).as_bytes());
+            } else if what == 1 || what == 2 {
+                hand.hold((n % 100) as f32 * 0.01);
+            } else {
+                let force = hand.release();
+                let mut direction = [0.0f32; 3];
+                let mut thrower = [0.0f32; 3];
+                for v in &mut direction {
+                    *v = ((next() % 21) as i32 - 10) as f32 * 0.1;
+                }
+                for v in &mut thrower {
+                    *v = ((next() % 11) as i32 - 5) as f32;
+                }
+                let velocity = grenade_velocity(&direction, force, if n & 1 != 0 { Some(&thrower) } else { None });
+                out.extend_from_slice(format!(" thrown {} {}", num(force), num3(&velocity)).as_bytes());
+            }
+            out.extend_from_slice(format!(" {} {}\n", hand.active() as i32, num(hand.factor())).as_bytes());
+        }
+        let mut centre = [0.0f32; 3];
+        for v in &mut centre {
+            *v = ((next() % 201) as i32 - 100) as f32 * 0.1;
+        }
+        for k in 0..12 {
+            let mut target = [0.0f32; 3];
+            let reach = if k == 0 { 0.0 } else { (1 + next() % 30) as f32 * 0.01 * (p.blast_radius + 1.0) * 0.05 * k as f32 };
+            for i in 0..3 {
+                target[i] = centre[i] + ((next() % 21) as i32 - 10) as f32 * 0.1 * reach;
+            }
+            let cover = ((next() % 16) as i32 - 2) as f32 * 0.1;
+            let hit = grenade_blast(&p, &centre, &target, if k % 3 == 0 { 1.0 } else { cover });
+            out.extend_from_slice(format!(" blast {} {} {} {} {}\n", num(hit.power), num(hit.impulse), num3(&hit.direction), hit.kind as i32, hit.any() as i32).as_bytes());
+        }
+        let mut few = p.clone();
+        if few.frags > 40 {
+            few.frags = 40;
+        }
+        let frags = grenade_fragments(&few, &centre, 3, 11);
+        out.extend_from_slice(format!(" fragments {}", frags.len()).as_bytes());
+        let mut sum = 2166136261u32;
+        for (i, shot) in frags.iter().enumerate() {
+            if i < 2 {
+                dump_shot(shot, out);
+            }
+            for k in 0..3 {
+                sum = mix_float(sum, shot.direction[k]);
+            }
+        }
+        out.extend_from_slice(format!(" sum {sum}\n").as_bytes());
+    }
+}
+
+fn dump_grenades(folder: &str) -> Vec<u8> {
+    let system = Ini::load_file(&format!("{}/system.ltx", config_folder_of(folder)));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    seed_game_random(12345);
+    let mut out = Vec::new();
+    dump_grenades_of(&system, &next, &mut out);
+    out
+}
+
+fn dump_grenade_seed(seed_text: &str) -> Vec<u8> {
+    let seed = seed_text.parse::<u32>().unwrap_or(0);
+    let state = Cell::new(seed);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const LINES: [&str; 21] = [
+        "force_min",
+        "force_const",
+        "force_max",
+        "force_grow_speed",
+        "destroy_time",
+        "blast",
+        "blast_r",
+        "blast_impulse",
+        "frags",
+        "frags_r",
+        "frag_hit",
+        "frag_hit_impulse",
+        "fragment_speed",
+        "hit_type_blast",
+        "hit_type_frag",
+        "up_throw_factor",
+        "wm_size",
+        "explode_particles",
+        "snd_explode",
+        "light_range",
+        "light_time",
+    ];
+    // The light's colour as sscanf takes it: numbers and commas, cut short, spaced, or words.
+    const COLOURS: [&str; 8] = ["1.9,1.4,0.5", "1, 2,3", "0.5", "1 ,2,3", "abc", "", "0.25,0.5,x", " 1e1,-2,.5 rest"];
+    let count = 3 + next() % 6;
+    let mut text = made_up_sections(&next, "g", count, &LINES, 2);
+    for i in 0..count {
+        text += &format!("[t{i}]:g{i}\n");
+        if next() % 5 != 0 {
+            text += &format!("force_min = {}\n", next() % 20);
+        }
+        if next() % 5 != 0 {
+            text += &format!("destroy_time = {}\n", next() % 5000);
+        }
+        if next() % 2 == 0 {
+            text += &format!("force_max = {}\n", 10 + next() % 40);
+        }
+        if next() % 2 == 0 {
+            text += &format!("blast_r = {}\n", 1 + next() % 12);
+        }
+        if next() % 2 == 0 {
+            text += &format!("frags = {}\n", next() % 30);
+        }
+        if next() % 2 == 0 {
+            text += &format!("light_color = {}\n", COLOURS[(next() % 8) as usize]);
+        }
+    }
+    seed_game_random(seed);
+    let mut out = Vec::new();
+    dump_grenades_of(&parse_made_up(&text), &next, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -9208,6 +9382,8 @@ fn main() {
         (Some("actors"), Some(folder)) => dump_actors(folder),
         (Some("actor"), Some(seed)) => dump_actor_seed(seed),
         (Some("world"), Some(seed)) => dump_world_seed(seed),
+        (Some("grenades"), Some(folder)) => dump_grenades(folder),
+        (Some("grenade"), Some(seed)) => dump_grenade_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

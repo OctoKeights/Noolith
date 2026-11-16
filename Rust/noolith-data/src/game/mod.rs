@@ -4,6 +4,7 @@ pub mod actor;
 pub mod all_spawn;
 pub mod anomaly;
 pub mod detector;
+pub mod grenade;
 pub mod items;
 pub mod trade;
 pub mod upgrades;

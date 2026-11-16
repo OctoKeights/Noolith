@@ -114,6 +114,10 @@
 #             flown and stopped by made-up surfaces (through, off, stuck), with the game's
 #             random numbers drawn from a seed
 #   weapon    the same over made-up cartridges, scopes and weapons, 50 times (needs no files)
+#   grenades  each game folder's grenades: each as read, its throw wound up and let go (the
+#             force, the velocity it leaves with), its blast on things around it behind more
+#             or less cover, and its fragments
+#   grenade   the same over made-up grenades, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -275,6 +279,7 @@ seeded detector 50
 seeded combat 50
 seeded anomaly 50
 seeded weapon 50
+seeded grenade 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -307,6 +312,7 @@ folder detectors
 folder combats
 folder anomalies
 folder weapons
+folder grenades
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
