@@ -5,8 +5,8 @@
 //! inventory (`noolith_data::game::actor`) and the actor's children are kept as one set, so
 //! what the scripts give or take the player has or loses, and the other way round.
 //!
-//! The search and trade windows over these (the C++ file's HeldThings and TraderThings) come
-//! with the game's UI.
+//! The search and trade windows are over these too (the C++ file's HeldThings and
+//! TraderThings), with the tip under the crosshair.
 
 use crate::alife::Arg;
 use crate::engine::{Core, LogLevel};
@@ -17,7 +17,17 @@ use crate::exports_planner::core;
 use crate::ffi::*;
 use crate::game_object::{ObjectRef, ObjectSpawn};
 use crate::math::Fvector;
-use crate::server_objects::Kind;
+use crate::server_objects::{Kind, ServerObject};
+use crate::ui::CorePtr;
+use noolith_data::game::actor::Item;
+use noolith_data::game::characters::SpecificCharacter;
+use noolith_data::game::items::ItemInfo;
+use noolith_data::game::trade::{trade_price, TradeDeal};
+use noolith_data::ini::Ini;
+use noolith_data::text::atof;
+use noolith_data::ui::actor_menu::{ActorMenuExt, SearchPartner, TradePartner};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use crate::state::{Stack, Value};
 use noolith_data::cpp::{f64_to_int, f64_to_u32};
 use noolith_data::text::clamp_f32;
@@ -801,5 +811,485 @@ mod tests {
         run(&mut engine, "actor:transfer_money(400, wolf) wolf:transfer_money(50, actor)");
         assert_eq!(player.borrow().money, 650);
         assert_eq!(run(&mut engine, "return wolf:money()"), vec![n(350.0)]);
+    }
+}
+
+// ---- the search and trade windows ------------------------------------------------------------
+
+/// The items someone holds as the library's items for a window (the C++'s shown maps): an
+/// object's item kept the same while it is shown, with its condition and rounds as they are.
+fn item_for(object: &ServerObject, kept: Option<ItemRef>, info: &Rc<ItemInfo>, id: u16) -> ItemRef {
+    let item = kept.unwrap_or_else(|| {
+        Rc::new(RefCell::new(Item { id: 0x8000_0000 | u32::from(id), section: object.section_name.clone(), info: Some(info.clone()), ..Item::default() }))
+    });
+    {
+        let mut i = item.borrow_mut();
+        i.condition = object.condition;
+        if object.kind.is(Kind::Weapon) {
+            i.ammo = i32::from(object.ammo_elapsed);
+            i.addons = object.addon_flags;
+        }
+        if object.kind.is(Kind::Ammo) {
+            i.ammo = i32::from(object.ammo_left);
+        }
+    }
+    item
+}
+
+/// A body's or a box's things for the search window (the C++'s HeldThings): the simulation's
+/// item objects they hold, shown as items of the library, and moved between them and the actor
+/// as move_item_from_to does.
+pub(crate) struct HeldThings {
+    core: CorePtr,
+    owner: u16,
+    /// deadbody_can_take_status, a box's can_take
+    can_take: bool,
+    person: bool,
+    name: String,
+    community: String,
+    icon: String,
+    /// by the item object's id
+    shown: RefCell<BTreeMap<u16, ItemRef>>,
+}
+
+impl SearchPartner for HeldThings {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn community(&self) -> String {
+        self.community.clone()
+    }
+    fn icon(&self) -> String {
+        self.icon.clone()
+    }
+    fn person(&self) -> bool {
+        self.person
+    }
+
+    fn items(&self) -> Vec<ItemRef> {
+        // The items they hold now; the ones shown before stay the same items.
+        let core = self.core.get();
+        let catalogue = core.game_actor().and_then(|player| player.borrow().inventory.catalogue().cloned());
+        let (Some(alife), Some(catalogue)) = (core.alife(), catalogue) else {
+            self.shown.borrow_mut().clear();
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut now = BTreeMap::new();
+        let mut shown = std::mem::take(&mut *self.shown.borrow_mut());
+        for id in core.carried_items(self.owner) {
+            let Some(object) = alife.object(id) else { continue };
+            let object = object.borrow();
+            // What has no place in an inventory's grid isn't shown (CInventory::AddAvailableItems
+            // leaves out what can't be taken).
+            let Some(info) = catalogue.get(&object.section_name) else { continue };
+            let item = item_for(&object, shown.remove(&id), &info, id);
+            out.push(item.clone());
+            now.insert(id, item);
+        }
+        *self.shown.borrow_mut() = now;
+        out
+    }
+
+    fn take(&self, item: &ItemRef) {
+        let core = self.core.get();
+        let found = self.shown.borrow().iter().find(|(_, held)| Rc::ptr_eq(held, item)).map(|(id, _)| *id);
+        let Some(id) = found else { return };
+        if let Some((alife, object)) = core.alife().and_then(|alife| alife.object(id).map(|object| (alife, object))) {
+            core.sync_actor_inventory();
+            alife.move_item(&object, ACTOR);
+            core.sync_actor_inventory();
+        }
+    }
+
+    fn give(&self, item: &ItemRef) -> bool {
+        let core = self.core.get();
+        let Some(alife) = core.alife().filter(|_| self.can_take) else { return false };
+        core.sync_actor_inventory();
+        let paired = core.actor_items.borrow().server_of.get(&item.borrow().id).copied().filter(|id| *id != NO_OWNER);
+        let Some(object) = paired.and_then(|id| alife.object(id)) else { return false };
+        alife.move_item(&object, self.owner);
+        core.sync_actor_inventory();
+        true
+    }
+}
+
+/// A trader for the trade window (the C++'s TraderThings): the item objects they hold and sell,
+/// shown as the library's items; their money; prices as CTrade::GetItemPrice works them out from
+/// their trading terms, the attitude to the actor and the scripts' discounts; the deal as
+/// CTrade::TransferItem makes it.
+pub(crate) struct TraderThings {
+    core: CorePtr,
+    owner: u16,
+    name: String,
+    community: String,
+    icon: String,
+    infinite_money: bool,
+    max_weight: f32,
+    /// by the item object's id: offered, and held but not offered
+    shown: RefCell<BTreeMap<u16, ItemRef>>,
+    hidden: RefCell<BTreeMap<u16, ItemRef>>,
+    carried: Cell<f32>,
+    buy_discount: Cell<f32>,
+    sell_discount: Cell<f32>,
+}
+
+impl TraderThings {
+
+    /// can_trade of the item's section (FCanTrade), and not a quest item.
+    fn can_trade(&self, info: &ItemInfo) -> bool {
+        if info.quest_item {
+            return false;
+        }
+        let system = self.core.get().system_ini();
+        let system = system.borrow();
+        system.read_string(&info.section, "can_trade").is_none_or(Ini::is_bool)
+    }
+
+    /// trade_manager.get_buy_discount / get_sell_discount (the games' scripts; 1 where there's
+    /// none).
+    fn read_discounts(&self) {
+        let read = |function: &str| {
+            let code = format!("if trade_manager and trade_manager.{function} then return trade_manager.{function}({}) end return 1", self.owner);
+            match self.core.get().run_string(&code) {
+                Ok(results) if !results.is_empty() => atof(&results[0]) as f32,
+                _ => 1.0,
+            }
+        };
+        self.buy_discount.set(read("get_buy_discount"));
+        self.sell_discount.set(read("get_sell_discount"));
+    }
+}
+
+impl TradePartner for TraderThings {
+    fn name(&self) -> String {
+        self.name.clone()
+    }
+    fn community(&self) -> String {
+        self.community.clone()
+    }
+    fn icon(&self) -> String {
+        self.icon.clone()
+    }
+
+    fn items(&self) -> Vec<ItemRef> {
+        let core = self.core.get();
+        let catalogue = core.game_actor().and_then(|player| player.borrow().inventory.catalogue().cloned());
+        let mut out = Vec::new();
+        let mut shown = std::mem::take(&mut *self.shown.borrow_mut());
+        let mut hidden = std::mem::take(&mut *self.hidden.borrow_mut());
+        let (mut offered_now, mut held_now) = (BTreeMap::new(), BTreeMap::new());
+        let mut carried = 0.0f32;
+        if let (Some(alife), Some(catalogue)) = (core.alife(), catalogue) {
+            for id in core.carried_items(self.owner) {
+                let Some(object) = alife.object(id) else { continue };
+                let object = object.borrow();
+                let Some(info) = catalogue.get(&object.section_name) else { continue };
+                let kept = shown.remove(&id).or_else(|| hidden.remove(&id));
+                let item = item_for(&object, kept, &info, id);
+                carried += item.borrow().weight();
+                // CInventoryItem::CanTrade for theirs: they sell its kind (AllowItemToTrade), it
+                // can be traded and isn't a quest item; show_condition hides the rest of what they
+                // hold.
+                let offered = core.with_trade_terms(self.owner, |terms| terms.enabled(TradeDeal::Sell, &info.section) && terms.shown(&info.section)) && self.can_trade(&info);
+                if offered {
+                    out.push(item.clone());
+                    offered_now.insert(id, item);
+                } else {
+                    held_now.insert(id, item);
+                }
+            }
+        }
+        self.carried.set(carried);
+        *self.shown.borrow_mut() = offered_now;
+        *self.hidden.borrow_mut() = held_now;
+        out
+    }
+
+    fn money(&self) -> i32 {
+        let core = self.core.get();
+        let trader = core.alife().and_then(|alife| alife.object(self.owner)).filter(|object| object.borrow().kind.is_trader());
+        match trader {
+            Some(trader) if !self.infinite_money => trader.borrow().trader.money as i32,
+            _ => -1,
+        }
+    }
+
+    fn price(&self, item: &ItemRef, they_buy: bool) -> i32 {
+        let core = self.core.get();
+        let Some(alife) = core.alife() else { return 0 };
+        let i = item.borrow();
+        if i.info.is_none() {
+            return 0;
+        }
+        let deal = if they_buy { TradeDeal::Buy } else { TradeDeal::Sell };
+        let attitude = alife.general_goodwill(core, self.owner, ACTOR);
+        let discount = if they_buy { self.buy_discount.get() } else { self.sell_discount.get() };
+        core.with_trade_terms(self.owner, |terms| trade_price(terms, deal, &i.section, i.cost(), i.condition, attitude, discount))
+    }
+
+    fn buys(&self, item: &ItemRef) -> bool {
+        let core = self.core.get();
+        let i = item.borrow();
+        let Some(info) = i.info.clone() else { return false };
+        self.can_trade(&info) && core.with_trade_terms(self.owner, |terms| terms.enabled(TradeDeal::Buy, &i.section)) && i.condition >= core.trader_buy_condition_factor(self.owner)
+    }
+
+    fn weight(&self) -> f32 {
+        self.carried.get()
+    }
+
+    fn max_weight(&self) -> f32 {
+        self.max_weight
+    }
+
+    fn perform(&self, from_actor: &[ItemRef], to_actor: &[ItemRef], actor_gets: i32, actor_pays: i32) {
+        let core = self.core.get();
+        let (Some(alife), Some(player)) = (core.alife(), core.game_actor()) else { return };
+        let Some(trader) = alife.object(self.owner).filter(|object| object.borrow().kind.is_trader()) else { return };
+        core.sync_actor_inventory();
+        // What each thing goes for, and the objects, before anything moves: (object, price, to
+        // the trader).
+        let mut moves: Vec<(u16, i32, bool)> = Vec::new();
+        for item in from_actor {
+            let paired = core.actor_items.borrow().server_of.get(&item.borrow().id).copied().filter(|id| *id != NO_OWNER);
+            if let Some(object) = paired {
+                moves.push((object, self.price(item, true), true));
+            }
+        }
+        for item in to_actor {
+            let held: Vec<u16> = self.shown.borrow().iter().filter(|(_, held)| Rc::ptr_eq(held, item)).map(|(id, _)| *id).collect();
+            for id in held {
+                moves.push((id, self.price(item, false), false));
+            }
+        }
+        for &(object, _, to_trader) in &moves {
+            if let Some(object) = alife.object(object) {
+                alife.move_item(&object, if to_trader { self.owner } else { ACTOR });
+            }
+        }
+        // CTrade::TransferItem's money; someone with money without end never has less
+        // (set_money).
+        player.borrow_mut().money += actor_gets - actor_pays;
+        {
+            let mut t = trader.borrow_mut();
+            let theirs = i64::from(t.trader.money) - i64::from(actor_gets) + i64::from(actor_pays);
+            if !self.infinite_money || theirs > i64::from(t.trader.money) {
+                t.trader.money = theirs.max(0) as u32;
+            }
+        }
+        core.sync_actor_inventory();
+        // The actor's trade callback for each thing (eTradeSellBuyItem: the item, whether the
+        // actor sold it, the money, the trader).
+        if let Some(actor) = core.find_object(ACTOR) {
+            let callback = core.script_callback_id("trade_sell_buy_item");
+            if callback >= 0 && actor.borrow().has_callback(callback) {
+                let partner = core.find_object(self.owner);
+                for &(object, price, to_trader) in &moves {
+                    if let Some(item) = core.carried_object(object) {
+                        core.object_callback(&actor, callback, &[Arg::GameObject(Some(&item)), Arg::Bool(to_trader), Arg::Number(f64::from(price)), Arg::GameObject(partner.as_ref())]);
+                    }
+                }
+            }
+        }
+        self.read_discounts();
+    }
+}
+
+impl Core {
+    /// A person's name, community and portrait for a window (translated, if the UI is up).
+    fn character_of(&self, id: u16) -> (String, String, String, Option<SpecificCharacter>) {
+        let Some(alife) = self.alife() else { return Default::default() };
+        let Some(person) = alife.object(id).filter(|object| object.borrow().kind.is_trader()) else { return Default::default() };
+        let (name, icon, specific) = {
+            let p = person.borrow();
+            (p.trader.character_name.clone(), p.trader.character_icon.clone(), p.trader.specific_character.clone())
+        };
+        let name = if self.ui.borrow().is_some() { self.ui_context().borrow().strings.translate(&name) } else { name };
+        let community = alife.community_of(id);
+        let community = if community >= 0 { alife.with_communities(self, |table| table.name(community).to_string()) } else { String::new() };
+        let character = alife.characters(self).find(&specific).cloned();
+        let icon = if icon.is_empty() { character.as_ref().map(|c| c.icon.clone()).unwrap_or_default() } else { icon };
+        (name, community, icon, character)
+    }
+
+    /// Trading with a person, as the talk window's Trade button does (CUIGameSP::StartTrade):
+    /// false if they don't trade.
+    pub fn start_trade(&self, partner_id: u16) -> bool {
+        let Some(alife) = self.alife() else { return false };
+        let Some(object) = alife.object(partner_id).filter(|_| partner_id != ACTOR) else { return false };
+        let (person, dead, section, exact_trader) = {
+            let o = object.borrow();
+            (o.kind.is_trader(), o.kind.is(Kind::Creature) && !o.alive(), o.section_name.clone(), o.kind == Kind::Trader)
+        };
+        // CInventoryOwner::IsTradeEnabled (the scripts' enable_trade), and alive.
+        let disabled = self.find_object(partner_id).is_some_and(|level| !level.borrow().trade_enabled);
+        if !person || self.game_actor().is_none() || dead || disabled {
+            return false;
+        }
+        self.stop_trade();
+        self.stop_search();
+        let (name, community, icon, character) = self.character_of(partner_id);
+        // CInventoryOwner::Load: the section's inv_max_weight, else the inventory's (a trader's
+        // max_item_mass counts in tonnes, CAI_Trader::Load).
+        let max_weight = {
+            let system = self.system_ini();
+            let system = system.borrow();
+            let number = |section: &str, line: &str, fallback: f32| system.read_string(section, line).map_or(fallback, |text| atof(text) as f32);
+            let mut weight = number("inventory", "max_weight", 50.0);
+            weight = number(&section, "inv_max_weight", weight);
+            if exact_trader && system.read_string(&section, "max_item_mass").is_some() {
+                weight = number(&section, "max_item_mass", 0.0) * 1000.0;
+            }
+            weight
+        };
+        let trader = Rc::new(TraderThings {
+            core: CorePtr::new(self),
+            owner: partner_id,
+            name,
+            community,
+            icon,
+            infinite_money: character.is_some_and(|c| c.money_infinite),
+            max_weight,
+            shown: RefCell::default(),
+            hidden: RefCell::default(),
+            carried: Cell::new(0.0),
+            buy_discount: Cell::new(1.0),
+            sell_discount: Cell::new(1.0),
+        });
+        trader.read_discounts();
+        *self.ui_state.trade.borrow_mut() = Some(trader.clone());
+        if self.is_game_ui_active() {
+            let game = self.game_ui();
+            // DeInitTradeMode: the talk under it looks at its questions again (what was traded
+            // may open some).
+            let core = CorePtr::new(self);
+            *game.on_trade_closed.borrow_mut() = Some(Rc::new(move || {
+                let core = core.get();
+                core.ui_state.trade.borrow_mut().take();
+                if core.talk_active() {
+                    core.talk_need_update_questions();
+                }
+            }));
+            game.show_trade(Some(trader));
+        }
+        true
+    }
+
+    pub fn stop_trade(&self) {
+        if self.ui_state.trade.borrow().is_none() {
+            return;
+        }
+        if self.has_game_ui() {
+            let game = self.game_ui();
+            if game.is_trade_shown() {
+                game.show_inventory(false);
+            }
+            if let Some(menu) = game.get_actor_menu() {
+                menu.set_trade(None);
+            }
+        }
+        self.ui_state.trade.borrow_mut().take();
+    }
+
+    /// The trader of the trade on, if one is.
+    pub fn trade(&self) -> Option<Rc<dyn TradePartner>> {
+        self.ui_state.trade.borrow().clone().map(|t| t as Rc<dyn TradePartner>)
+    }
+
+    /// What the HUD says under the crosshair for an object (CActor::shedule_Update): the usable
+    /// object's tip text first, then by what it is.
+    pub fn use_tip_of(&self, id: u16) -> String {
+        let Some(object) = self.alife().and_then(|alife| alife.object(id)).filter(|_| id != ACTOR) else { return String::new() };
+        let level = self.find_object(id);
+        let level_tip = level.as_ref().map(|level| level.borrow().tip_text.clone()).filter(|tip| !tip.is_empty());
+        let o = object.borrow();
+        if o.kind.is(Kind::InventoryBox) {
+            return level_tip.unwrap_or_else(|| o.tip_text.clone());
+        }
+        if let Some(tip) = level_tip {
+            return tip;
+        }
+        if !o.kind.is(Kind::Creature) {
+            return String::new();
+        }
+        let person = o.kind.is_trader();
+        if o.alive() {
+            let talks = level.is_some_and(|level| level.borrow().talk_enabled);
+            return if person && talks { "character_use".to_string() } else { String::new() };
+        }
+        if person {
+            // (a closed body's "dont_use" has no string)
+            return if o.trader.dead_body_closed { String::new() } else { "dead_character_use".to_string() };
+        }
+        String::new()
+    }
+
+    /// Searching a body or a box, as the use key does (CActor::ActorUse, CUIGameSP::StartCarBody):
+    /// false if there's nothing to search.
+    pub fn start_search(&self, partner_id: u16) -> bool {
+        let Some(alife) = self.alife() else { return false };
+        let Some(object) = alife.object(partner_id).filter(|_| partner_id != ACTOR) else { return false };
+        if self.game_actor().is_none() {
+            return false;
+        }
+        let (person, dead, is_box, closed, can_take) = {
+            let o = object.borrow();
+            (o.kind.is_trader(), o.kind.is(Kind::Creature) && !o.alive(), o.kind.is(Kind::InventoryBox), o.trader.dead_body_closed, o.trader.dead_body_can_take)
+        };
+        // A box; or someone dead whose body isn't closed (deadbody_closed_status).
+        if !is_box && !dead {
+            return false;
+        }
+        if person && closed {
+            return false;
+        }
+        self.stop_search();
+        let (name, community, icon) = if person {
+            let (name, community, icon, _) = self.character_of(partner_id);
+            // CUIActorMenu::InitDeadBodySearchMode: what a dead person knew, the actor knows now
+            // (not a monster's).
+            if let Some(known) = alife.known_infos(partner_id) {
+                for info in known {
+                    self.transfer_info_portion(ACTOR, &info, true);
+                    alife.disable_info(partner_id, &info);
+                }
+            }
+            (name, community, icon)
+        } else {
+            Default::default()
+        };
+        let things = Rc::new(HeldThings { core: CorePtr::new(self), owner: partner_id, can_take: !person || can_take, person, name, community, icon, shown: RefCell::default() });
+        *self.ui_state.search.borrow_mut() = Some(things.clone());
+        if self.is_game_ui_active() {
+            let game = self.game_ui();
+            let core = CorePtr::new(self);
+            *game.on_search_closed.borrow_mut() = Some(Rc::new(move || {
+                core.get().ui_state.search.borrow_mut().take();
+            }));
+            game.show_search(Some(things));
+        }
+        true
+    }
+
+    pub fn stop_search(&self) {
+        if self.ui_state.search.borrow().is_none() {
+            return;
+        }
+        if self.has_game_ui() {
+            let game = self.game_ui();
+            if game.is_search_shown() {
+                game.show_inventory(false);
+            }
+            if let Some(menu) = game.get_actor_menu() {
+                menu.set_search(None);
+            }
+        }
+        self.ui_state.search.borrow_mut().take();
+    }
+
+    /// What is being searched, if anything is.
+    pub fn search(&self) -> Option<Rc<dyn SearchPartner>> {
+        self.ui_state.search.borrow().clone().map(|s| s as Rc<dyn SearchPartner>)
     }
 }

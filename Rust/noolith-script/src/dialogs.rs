@@ -22,6 +22,8 @@ use crate::ffi::*;
 use crate::game_object::ObjectRef;
 use crate::math::Frect;
 use crate::state::{Lua, Stack, Value};
+use crate::ui::CorePtr;
+use noolith_data::ui::talk::{TalkRef, TalkSession, TalkWnd, TalkWndExt};
 use noolith_data::cpp::f64_to_int;
 use noolith_data::game::dialog::{Answer, DialogData, DialogHost, DialogLibrary, InfoPortionLibrary, Question, Talk, TalkSignal, TalkSignals};
 use noolith_data::text::from_game_bytes;
@@ -274,6 +276,11 @@ impl Core {
         }
     }
 
+    /// The talk looks at its questions again (Talk::NeedUpdateQuestions).
+    pub fn talk_need_update_questions(&self) {
+        self.tell_talk(TalkSignal::NeedUpdateQuestions);
+    }
+
     pub fn talk_active(&self) -> bool {
         self.talk_state().0
     }
@@ -417,12 +424,68 @@ impl Core {
         if started.is_none() {
             self.dialogs.seen.set(before);
         }
-        started.unwrap_or(false)
+        if !started.unwrap_or(false) {
+            return false;
+        }
+        // CUIGameSP::StartTalk: the talk window over the game.
+        if self.is_game_ui_active() {
+            let game = self.game_ui();
+            if let Some(window) = game.get_talk_wnd() {
+                let talk_wnd = window.as_any().downcast_ref::<TalkWnd>();
+                if let Some(talk_wnd) = talk_wnd {
+                    let core = CorePtr::new(self);
+                    *talk_wnd.tw().on_stop.borrow_mut() = Some(Rc::new(move || core.get().stop_talk()));
+                    *talk_wnd.tw().on_trade.borrow_mut() = Some(Rc::new(move || {
+                        core.get().start_trade(partner_id);
+                    }));
+                }
+                let trade = partner.borrow().trade_enabled;
+                let session: TalkRef = Rc::new(TalkOfCore(CorePtr::new(self)));
+                game.show_talk(Some(session), &self.speaker_name(ACTOR), &self.speaker_name(partner_id), self.dialogs.break_disabled.get(), trade);
+            }
+        }
+        true
     }
 
-    /// The talk ends (with the trade over it, once the trade is ported).
+    /// The talk ends, with the trade over it and the talk window.
     pub fn stop_talk(&self) {
+        self.stop_trade();
         self.tell_talk(TalkSignal::Stop);
+        if self.has_game_ui() {
+            self.game_ui().hide_talk();
+        }
+    }
+
+    /// A speaker's name as the talk window shows it (SpeakerName: the trader's character name,
+    /// translated).
+    fn speaker_name(&self, id: u16) -> String {
+        let name = self.alife().and_then(|alife| alife.object(id)).filter(|object| object.borrow().kind.is_trader()).map(|trader| trader.borrow().trader.character_name.clone()).unwrap_or_default();
+        if self.ui.borrow().is_some() {
+            self.ui_context().borrow().strings.translate(&name)
+        } else {
+            name
+        }
+    }
+}
+
+/// The talk as the talk window drives it.
+struct TalkOfCore(CorePtr);
+
+impl TalkSession for TalkOfCore {
+    fn active(&self) -> bool {
+        self.0.get().talk_active()
+    }
+    fn update(&self) {
+        self.0.get().talk_update();
+    }
+    fn ask(&self, question_id: &str) {
+        self.0.get().talk_ask(question_id);
+    }
+    fn answers(&self) -> Vec<Answer> {
+        self.0.get().talk_answers()
+    }
+    fn questions(&self) -> Vec<Question> {
+        self.0.get().talk_questions()
     }
 }
 

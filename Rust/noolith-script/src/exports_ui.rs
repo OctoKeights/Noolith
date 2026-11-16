@@ -235,49 +235,6 @@ pub(crate) fn push_window(stack: &mut Stack, window: Option<Wnd>, kind: u16) -> 
     Ok(1)
 }
 
-/// The class a window is (for a window of the engine's handed out as itself).
-pub(crate) fn class_of(window: &dyn Window) -> u16 {
-    if try_data::<CheckButtonData>(window).is_some() {
-        class::CHECK_BUTTON
-    } else if try_data::<ListBoxItemData>(window).is_some() {
-        class::LIST_BOX_ITEM
-    } else if try_data::<Button3tData>(window).is_some() {
-        class::BUTTON_3T
-    } else if try_data::<ButtonData>(window).is_some() {
-        class::BUTTON
-    } else if try_data::<StaticData>(window).is_some() {
-        class::STATIC
-    } else if try_data::<ListBoxData>(window).is_some() {
-        class::LIST_BOX
-    } else if try_data::<ScrollViewData>(window).is_some() {
-        class::SCROLL_VIEW
-    } else if try_data::<EditBoxData>(window).is_some() {
-        class::EDIT_BOX
-    } else if try_data::<TrackBarData>(window).is_some() {
-        class::TRACK_BAR
-    } else if try_data::<FrameLineData>(window).is_some() {
-        class::FRAME_LINE
-    } else if try_data::<FrameWindowData>(window).is_some() {
-        class::FRAME_WINDOW
-    } else if try_data::<ComboBoxData>(window).is_some() {
-        class::COMBO_BOX
-    } else if try_data::<TabControlData>(window).is_some() {
-        class::TAB_CONTROL
-    } else if try_data::<ProgressBarData>(window).is_some() {
-        class::PROGRESS_BAR
-    } else if try_data::<ScriptWndData>(window).is_some() {
-        class::SCRIPT_WND
-    } else if try_data::<MessageBoxExData>(window).is_some() {
-        class::MESSAGE_BOX_EX
-    } else if try_data::<DialogWndData>(window).is_some() {
-        class::DIALOG_WND
-    } else if try_data::<ShniagaData>(window).is_some() {
-        class::SHNIAGA
-    } else {
-        class::WINDOW
-    }
-}
-
 fn q<T>(_: T) -> String {
     QUIET.to_string()
 }

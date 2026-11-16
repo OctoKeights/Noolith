@@ -22,6 +22,7 @@ use noolith_data::cpp::{f64_to_int, f64_to_u32};
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
 use noolith_data::game::tasks::{GameTask, TaskHost, TaskManager, TaskObjective, TaskRef, TaskState, TaskType, NO_TASK_OBJECT, ROOT_OBJECTIVE};
 use noolith_data::text::from_game_bytes;
+use noolith_data::ui::pda::{MapSpot, MapWndExt, PdaWndExt, TaskView};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -311,7 +312,47 @@ impl Core {
 
     /// The frame of the tasks: every one in progress is checked.
     pub fn update_tasks(&self) {
-        self.tasks().update(&mut ScriptHost { core: self });
+        let manager = self.tasks();
+        manager.update(&mut ScriptHost { core: self });
+
+        // The PDA's task page: the active tasks, and the map's locations where their objects are.
+        let Some(game) = self.active_game_ui().filter(|_| self.has_game_ui()) else { return };
+        let Some(pda) = game.get_pda() else { return };
+        manager.allow_multiple_tasks(pda.has_secondary_task_item());
+        {
+            // The key that shows the active tasks over the screen.
+            let text = |kind: TaskType| manager.active_task(kind).map(|task| (task.borrow().root.title.clone(), task.borrow().root.description.clone())).unwrap_or_default();
+            let (story, extra) = (text(TaskType::STORYLINE), text(TaskType::ADDITIONAL));
+            game.set_active_task_texts(&story.0, &story.1, &extra.0, &extra.1);
+        }
+        if !game.is_pda_shown() {
+            return;
+        }
+        let view = |kind: TaskType| match manager.active_task(kind) {
+            Some(task) => {
+                let t = task.borrow();
+                TaskView { has: true, title: t.root.title.clone(), icon: t.root.icon_texture.clone() }
+            }
+            None => TaskView::default(),
+        };
+        pda.set_active_tasks(&view(TaskType::STORYLINE), &view(TaskType::ADDITIONAL));
+        let (Some(map), Some(simulator)) = (pda.get_map(), self.alife()) else { return };
+        let mut spots = Vec::new();
+        for (id, kinds) in self.map_spots().borrow().iter() {
+            let Some(object) = simulator.object(*id) else { continue };
+            let (vertex, x, z) = {
+                let o = object.borrow();
+                (o.game_vertex_id, o.position.x, o.position.z)
+            };
+            let level = simulator.level_name(self, simulator.level_of_vertex(self, vertex));
+            if level.is_empty() {
+                continue;
+            }
+            for (kind, spot) in kinds {
+                spots.push(MapSpot { kind: kind.clone(), level: level.clone(), x, z, hint: spot.hint.clone() });
+            }
+        }
+        map.set_spots(spots);
     }
 
     /// The news (the HUD's message list and the PDA's log).
@@ -323,6 +364,14 @@ impl Core {
     pub fn update_news(&self) {
         let (time_global, game_time) = (self.host().time_global(), self.host().game_time());
         self.tasks.news.borrow_mut().update(time_global, game_time);
+        // CActor::AddGameNews: onto the HUD's message list, once the game's UI is up to show it.
+        if self.is_game_ui_active() && self.has_game_ui() {
+            let fresh = self.tasks.news.borrow_mut().take_new();
+            let game = self.game_ui();
+            for news in &fresh {
+                game.add_news(news);
+            }
+        }
     }
 }
 

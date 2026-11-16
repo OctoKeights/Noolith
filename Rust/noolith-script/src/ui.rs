@@ -48,6 +48,9 @@ pub struct UiState {
     /// Windows a script made and handed to the engine's (AttachChild, AddWindow, ...): their
     /// script objects, held as luabind's adopt holds them while the window has a parent.
     pub(crate) adopted: RefCell<Vec<(Weak<dyn noolith_data::ui::window::Window>, c_int)>>,
+    /// The body or box being searched, the trader traded with.
+    pub(crate) search: RefCell<Option<Rc<crate::inventory::HeldThings>>>,
+    pub(crate) trade: RefCell<Option<Rc<crate::inventory::TraderThings>>>,
 }
 
 /// The engine, for what the UI keeps to call later: the UI's parts live in the engine's `Core`
@@ -222,6 +225,20 @@ impl Core {
         let menu = self.main_menu();
         menu.activate(activate);
         menu.is_active() == activate
+    }
+
+    /// The main menu goes with its start dialog, while the state is there (~Engine).
+    pub(crate) fn release_main_menu(&self) {
+        let menu = self.ui_state.main_menu.borrow().clone();
+        if menu.is_some() {
+            self.activate_main_menu(false);
+        }
+        if let Some(kept) = self.ui_state.start_dialog.take() {
+            unsafe { luaL_unref(self.state(), LUA_REGISTRYINDEX, kept) };
+        }
+        drop(menu);
+        let menu = self.ui_state.main_menu.borrow_mut().take();
+        drop(menu);
     }
 
     pub fn is_main_menu_active(&self) -> bool {

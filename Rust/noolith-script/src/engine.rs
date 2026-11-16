@@ -1059,6 +1059,8 @@ impl Drop for Engine {
         // The level's objects and the simulator go while the state is there: they hold script
         // objects in its registry (~Engine in the C++).
         self.core.destroy_all_objects();
+        // The main menu's start dialog is a script object too.
+        self.core.release_main_menu();
         if let Some(old) = self.core.alife.borrow_mut().take() {
             old.forget(&self.core);
         }
