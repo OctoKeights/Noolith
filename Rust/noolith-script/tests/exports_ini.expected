@@ -1,0 +1,22 @@
+type: userdata | userdata | function
+sections: 3 | true | true | false | false
+lines: 17 | 2 | 0 | true | true | false | false | false | false
+r_string: "a quoted name" | thing | 42 | nil | nil | avaluewithspaces | a,b,c
+r_string_wq: a quoted name | only one end | thing |  | a quoted name
+r_bool: true | true | true | false | false | false | false
+r_u32: 42 | 4294967289 | 0 | 12 | 0 | 0
+r_s32: 42 | -7 | 0 | 12 | 0
+r_float: 0.25 | 1.5 | 42 | 12 | 0 | -0.700000000
+no section: std::runtime_error: 'Cannot find section none' | std::runtime_error: 'Cannot find section none' | std::runtime_error: 'Cannot find section (nil)'
+no line: std::runtime_error: 'Cannot find line nothing in [item]' | std::runtime_error: 'Cannot find line (nil) in [item]' | std::runtime_error: 'Cannot find line name in [other]'
+r_line other 0: true | list | a,b,c
+r_line other 1: false |  | 
+r_line item: bare=;big=4000000000;count=42;empty=;half=only one end;kind=thing;name="a quoted name";negative=-7;odd=maybe;off=false;on=true;one=1;ratio=0.25;spaced=avaluewithspaces;text_number=12abc;weight=1.5;yes=on
+r_line past: false |  | 
+r_line negative: false |  | 
+r_line no section: std::runtime_error: 'Cannot find section none'
+w_string: 0 | new | 2
+written: changed | true | 1 | 4
+remove_line: 0 | false | 1 | 0 | 0
+second: 1 | 42 | 1
+blank: 0 | false | 0

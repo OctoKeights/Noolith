@@ -39,3 +39,8 @@ fn the_vector_class_behaves_as_the_cpp_engines() {
 fn the_engines_functions_and_maths_classes_behave_as_the_cpp_engines() {
     same("exports_math");
 }
+
+#[test]
+fn ini_file_behaves_as_the_cpp_engines() {
+    same("exports_ini");
+}

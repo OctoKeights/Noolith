@@ -134,7 +134,8 @@ fn one_vector(stack: &Stack, name: &str) -> Result<Fvector, String> {
 pub fn register_all(lua: &mut Lua) -> Result<(), String> {
     register_core(lua);
     register_vector(lua)?;
-    crate::exports_math::register_math(lua)
+    crate::exports_math::register_math(lua)?;
+    crate::exports_ini::register_ini(lua)
 }
 
 /// The Lua error a C++ `std::runtime_error` thrown by an export becomes (luabind's exception
