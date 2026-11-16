@@ -221,6 +221,123 @@ fn estimate(target: &WorldState, state: &WorldState) -> u32 {
     target.properties().iter().filter(|p| state.property(p.condition).is_none_or(|mine| mine.value != p.value)).count() as u32
 }
 
+/// What a search needs of an action: its id, its preconditions and its effects.
+pub struct SearchAction<'a> {
+    pub id: u32,
+    pub conditions: &'a WorldState,
+    pub effects: &'a WorldState,
+}
+
+/// The graph engine's A* over world states (CProblemSolver's search, forwards), from the world
+/// as it is (the empty state) to one that reaches the goal: the actions' ids in order, or `None`
+/// if there is no plan. `actions` are in the order of their ids; `world` gives the world's value
+/// of a property (asked the first time a search needs it, by whoever keeps the answers);
+/// `weight` an action's cost between two states.
+pub fn find_plan(
+    actions: &[SearchAction],
+    target: &WorldState,
+    world: &mut dyn FnMut(u32) -> Result<bool, String>,
+    weight: &mut dyn FnMut(u32, &WorldState, &WorldState) -> Result<u16, String>,
+) -> Result<Option<Vec<u32>>, String> {
+    struct Node {
+        state: WorldState,
+        g: u32,
+        parent: usize,
+        action: u32,
+        closed: bool,
+    }
+    const NO_PARENT: usize = usize::MAX;
+    // A state's value of a property: the world's where the state says nothing.
+    fn value(state: &WorldState, condition: u32, world: &mut dyn FnMut(u32) -> Result<bool, String>) -> Result<bool, String> {
+        match state.property(condition) {
+            Some(p) => Ok(p.value),
+            None => world(condition),
+        }
+    }
+
+    let mut nodes: Vec<Node> = vec![Node { state: WorldState::default(), g: 0, parent: NO_PARENT, action: ActionPlanner::NO_ACTION, closed: false }];
+    let mut index: BTreeMap<WorldState, usize> = BTreeMap::new();
+    index.insert(WorldState::default(), 0);
+    // (f, order, node), the lowest first. No two entries are alike, so the order they come
+    // out in does not depend on how the heap is kept.
+    let mut open: BinaryHeap<Reverse<(u32, usize, usize)>> = BinaryHeap::new();
+    let mut order = 0usize;
+    open.push(Reverse((estimate(target, &nodes[0].state), order, 0)));
+    order += 1;
+    let mut visited = 0usize;
+    while let Some(Reverse((f, _, n))) = open.pop() {
+        if nodes[n].closed || f != nodes[n].g + estimate(target, &nodes[n].state) {
+            continue; // a stale entry
+        }
+        nodes[n].closed = true;
+        let mut reached = true;
+        for p in target.properties() {
+            if value(&nodes[n].state, p.condition, world)? != p.value {
+                reached = false;
+                break;
+            }
+        }
+        if reached {
+            let mut path = Vec::new();
+            let mut i = n;
+            while nodes[i].parent != NO_PARENT {
+                path.push(nodes[i].action);
+                i = nodes[i].parent;
+            }
+            path.reverse();
+            return Ok(Some(path));
+        }
+        visited += 1;
+        if visited > MAX_VISITED {
+            return Ok(None);
+        }
+        for action in actions {
+            // COperatorAbstract::applicable: every precondition holds in the state (the
+            // world where the state says nothing).
+            let mut applicable = true;
+            for p in action.conditions.properties() {
+                if value(&nodes[n].state, p.condition, world)? != p.value {
+                    applicable = false;
+                    break;
+                }
+            }
+            if !applicable {
+                continue;
+            }
+            // COperatorAbstract::apply: the effects on top of the state, keeping only what
+            // differs from the world.
+            let mut next = nodes[n].state.clone();
+            for p in action.effects.properties() {
+                if world(p.condition)? == p.value {
+                    next.remove(p.condition);
+                } else {
+                    next.add(*p);
+                }
+            }
+            let g = nodes[n].g + u32::from(weight(action.id, &next, &nodes[n].state)?);
+            match index.get(&next).copied() {
+                None => {
+                    let added = nodes.len();
+                    let h = estimate(target, &next);
+                    index.insert(next.clone(), added);
+                    nodes.push(Node { state: next, g, parent: n, action: action.id, closed: false });
+                    open.push(Reverse((g + h, order, added)));
+                    order += 1;
+                }
+                Some(known) if !nodes[known].closed && g < nodes[known].g => {
+                    nodes[known].g = g;
+                    nodes[known].parent = n;
+                    nodes[known].action = action.id;
+                    open.push(Reverse((g + estimate(target, &nodes[known].state), order, known)));
+                    order += 1;
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// CActionPlanner (searching forwards, as the scripts' and the people's planners do) over
 /// CProblemSolver. It owns its actions and evaluators; one taken out is handed back to whoever
 /// asked.
@@ -405,109 +522,20 @@ impl ActionPlanner {
         self.evaluators.keys().copied()
     }
 
-    /// The graph engine's A* over world states, from the world as it is (the empty state) to one
-    /// that reaches the goal; the path is the actions' ids.
+    /// The search for a plan from the world as it is to the goal (`find_plan`), the plan kept
+    /// when one is found.
     fn search(&mut self) -> Result<bool, String> {
-        struct Node {
-            state: WorldState,
-            g: u32,
-            parent: usize,
-            action: u32,
-            closed: bool,
-        }
-        const NO_PARENT: usize = usize::MAX;
         let ActionPlanner { actions, evaluators, missing_evaluator, target, current, solution, .. } = self;
+        let list: Vec<SearchAction> = actions.iter().map(|(&id, action)| SearchAction { id, conditions: action.conditions(), effects: action.effects() }).collect();
         let mut world = |condition: u32| world_value(current, evaluators, missing_evaluator, condition);
-        // A state's value of a property: the world's where the state says nothing.
-        fn value(state: &WorldState, condition: u32, world: &mut impl FnMut(u32) -> Result<bool, String>) -> Result<bool, String> {
-            match state.property(condition) {
-                Some(p) => Ok(p.value),
-                None => world(condition),
-            }
-        }
-
-        let mut nodes: Vec<Node> = vec![Node { state: WorldState::default(), g: 0, parent: NO_PARENT, action: ActionPlanner::NO_ACTION, closed: false }];
-        let mut index: BTreeMap<WorldState, usize> = BTreeMap::new();
-        index.insert(WorldState::default(), 0);
-        // (f, order, node), the lowest first. No two entries are alike, so the order they come
-        // out in does not depend on how the heap is kept.
-        let mut open: BinaryHeap<Reverse<(u32, usize, usize)>> = BinaryHeap::new();
-        let mut order = 0usize;
-        open.push(Reverse((estimate(target, &nodes[0].state), order, 0)));
-        order += 1;
-        let mut visited = 0usize;
-        while let Some(Reverse((f, _, n))) = open.pop() {
-            if nodes[n].closed || f != nodes[n].g + estimate(target, &nodes[n].state) {
-                continue; // a stale entry
-            }
-            nodes[n].closed = true;
-            let mut reached = true;
-            for p in target.properties() {
-                if value(&nodes[n].state, p.condition, &mut world)? != p.value {
-                    reached = false;
-                    break;
-                }
-            }
-            if reached {
-                let mut path = Vec::new();
-                let mut i = n;
-                while nodes[i].parent != NO_PARENT {
-                    path.push(nodes[i].action);
-                    i = nodes[i].parent;
-                }
-                path.reverse();
+        let mut weight = |id: u32, to: &WorldState, from: &WorldState| Ok(actions.get(&id).map_or(0, |action| action.weight(to, from)));
+        match find_plan(&list, target, &mut world, &mut weight)? {
+            Some(path) => {
                 *solution = path;
-                return Ok(true);
+                Ok(true)
             }
-            visited += 1;
-            if visited > MAX_VISITED {
-                return Ok(false);
-            }
-            for (&id, action) in actions.iter() {
-                // COperatorAbstract::applicable: every precondition holds in the state (the
-                // world where the state says nothing).
-                let mut applicable = true;
-                for p in action.conditions().properties() {
-                    if value(&nodes[n].state, p.condition, &mut world)? != p.value {
-                        applicable = false;
-                        break;
-                    }
-                }
-                if !applicable {
-                    continue;
-                }
-                // COperatorAbstract::apply: the effects on top of the state, keeping only what
-                // differs from the world.
-                let mut next = nodes[n].state.clone();
-                for p in action.effects().properties() {
-                    if world(p.condition)? == p.value {
-                        next.remove(p.condition);
-                    } else {
-                        next.add(*p);
-                    }
-                }
-                let g = nodes[n].g + u32::from(action.weight(&next, &nodes[n].state));
-                match index.get(&next).copied() {
-                    None => {
-                        let added = nodes.len();
-                        let h = estimate(target, &next);
-                        index.insert(next.clone(), added);
-                        nodes.push(Node { state: next, g, parent: n, action: id, closed: false });
-                        open.push(Reverse((g + h, order, added)));
-                        order += 1;
-                    }
-                    Some(known) if !nodes[known].closed && g < nodes[known].g => {
-                        nodes[known].g = g;
-                        nodes[known].parent = n;
-                        nodes[known].action = id;
-                        open.push(Reverse((g + estimate(target, &nodes[known].state), order, known)));
-                        order += 1;
-                    }
-                    Some(_) => {}
-                }
-            }
+            None => Ok(false),
         }
-        Ok(false)
     }
 
     /// CProblemSolver::solve: a new plan only when the old one doesn't hold any more.
