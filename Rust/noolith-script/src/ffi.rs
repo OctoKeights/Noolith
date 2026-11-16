@@ -51,6 +51,9 @@ extern "C-unwind" {
     pub fn lua_gettop(l: *mut lua_State) -> c_int;
     pub fn lua_settop(l: *mut lua_State, index: c_int);
     pub fn lua_gc(l: *mut lua_State, what: c_int, data: c_int) -> c_int;
+    pub fn luaJIT_profile_start(l: *mut lua_State, mode: *const c_char, callback: unsafe extern "C" fn(*mut c_void, *mut lua_State, c_int, c_int), data: *mut c_void);
+    pub fn luaJIT_profile_stop(l: *mut lua_State);
+    pub fn luaJIT_profile_dumpstack(l: *mut lua_State, format: *const c_char, depth: c_int, length: *mut usize) -> *const c_char;
     pub fn lua_pushvalue(l: *mut lua_State, index: c_int);
     pub fn lua_type(l: *mut lua_State, index: c_int) -> c_int;
 

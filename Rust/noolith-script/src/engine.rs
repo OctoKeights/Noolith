@@ -354,6 +354,7 @@ pub struct Core {
     pub(crate) ui: RefCell<Option<Rc<RefCell<noolith_data::ui::core::Context>>>>,
     /// The game's UI, the main menu, the key bindings and the sequences (`ui`).
     pub(crate) ui_state: crate::ui::UiState,
+    pub(crate) profile: crate::profile::Profile,
     pub(crate) map_spots: RefCell<crate::exports_level::MapSpots>,
     /// The objects on the level, by id.
     pub(crate) objects: RefCell<BTreeMap<u16, crate::game_object::ObjectRef>>,
@@ -1064,6 +1065,9 @@ impl Drop for Engine {
         if let Some(old) = self.core.alife.borrow_mut().take() {
             old.forget(&self.core);
         }
+        if self.core.is_profiling() {
+            unsafe { luaJIT_profile_stop(self.core.state()) };
+        }
     }
 }
 
@@ -1123,6 +1127,7 @@ impl Engine {
             alife_switches: RefCell::new(Vec::new()),
             pending_level_objects: RefCell::new(Vec::new()),
             ui_state: Default::default(),
+            profile: Default::default(),
             ui: RefCell::new(None),
             map_spots: RefCell::new(BTreeMap::new()),
             objects: RefCell::new(BTreeMap::new()),
