@@ -195,7 +195,9 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
     // A person's and a monster's functions (ScriptPeople.cpp).
     let game_object = crate::exports_people::add_people(game_object);
     // What they carry (ScriptInventory.cpp).
-    crate::inventory::add_inventory(game_object).register()?;
+    let game_object = crate::inventory::add_inventory(game_object);
+    // Talking and the info portions (ScriptDialogs.cpp).
+    crate::dialogs::add_dialogs(game_object).register()?;
 
     lua.class::<Binder>("object_binder")
         .constructor(|stack| Ok(Binder { object: stack.with(2, |h: &ObjectHandle| h.0.clone()).ok() }))

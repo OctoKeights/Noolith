@@ -5,13 +5,14 @@
 //! line by line.
 //!
 //!   noolith-script-harness <converted game folder> <level> [seconds] [options]
+//!     --talk                 try a talk with every living person on the level
 //!     --assume-sounds        take a sound set the data hasn't got as present (its first file)
 //!     --quiet                only errors and the summary
 //!     --seed <number>        seed the scripts' math.random with it once the engine has started
 //!     --new-game-lua <code>  run Lua as soon as the new game is made, and print what it returns
 //!     --lua <code>           run Lua at the end and print what it returns
 //!
-//! Still the C++ harness's alone: the tasks and news, --at, --talk, --tips, --search, --trade,
+//! Still the C++ harness's alone: the tasks and news, --at, --tips, --search, --trade,
 //! --sequence, --upgrades, --stub-marshal.
 
 #[cfg(has_luajit)]
@@ -136,7 +137,7 @@ mod harness {
     pub fn main() -> i32 {
         let args: Vec<String> = std::env::args().collect();
         if args.len() < 3 {
-            eprintln!("noolith-script-harness <converted game folder> <level> [seconds] [--assume-sounds] [--quiet] [--seed number] [--new-game-lua code]... [--lua code]...");
+            eprintln!("noolith-script-harness <converted game folder> <level> [seconds] [--talk] [--assume-sounds] [--quiet] [--seed number] [--new-game-lua code]... [--lua code]...");
             return 2;
         }
         let (data_dir, level) = (args[1].clone(), args[2].clone());
@@ -144,13 +145,14 @@ mod harness {
         let seconds = args.get(3).filter(|a| !a.starts_with('-')).map_or(10.0, |a| noolith_data::text::atof(a));
         let (mut lua, mut new_game_lua, mut seed) = (Vec::new(), Vec::new(), None);
         let disk = DiskHost::default();
-        let mut quiet = false;
+        let (mut quiet, mut talk) = (false, false);
         let mut i = 3;
         while i < args.len() {
             let a = args[i].as_str();
             match a {
                 "--assume-sounds" => disk.assume_sounds.set(true),
                 "--quiet" => quiet = true,
+                "--talk" => talk = true,
                 "--lua" if i + 1 < args.len() => {
                     i += 1;
                     lua.push(args[i].clone());
@@ -235,6 +237,29 @@ mod harness {
         }
         println!("== {frames} frames ({} s of game), {online} came online, {offline} went offline ({} s)", g(seconds), elapsed());
         println!("== {}", engine.describe_alife());
+
+        if talk {
+            // Every person on the level the actor can talk to, and their first questions.
+            let listed = engine.run_string("local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and o:alive() and o:id() ~= 0 then t[#t+1] = tostring(id) end end return table.concat(t, ',')");
+            let (mut people, mut talks) = (0, 0);
+            match &listed {
+                Err(error) => println!("  listing people: {error}"),
+                Ok(ids) if ids.is_empty() => println!("  listing people: "),
+                Ok(ids) => {
+                    for id in ids[0].split(',').filter(|id| !id.is_empty()) {
+                        people += 1;
+                        if engine.start_talk(id.parse::<u16>().unwrap_or(0)) {
+                            talks += 1;
+                            engine.talk_update();
+                            let name = engine.run_string(&format!("return level.object_by_id({id}):name()")).ok().and_then(|names| names.into_iter().next());
+                            println!("  talk {}: {} questions", name.unwrap_or_else(|| id.to_string()), engine.talk_questions().len());
+                            engine.stop_talk();
+                        }
+                    }
+                }
+            }
+            println!("== talk: {talks} of {people} people on the level");
+        }
 
         for code in &lua {
             run_lua(&engine, code);
