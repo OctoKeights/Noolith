@@ -315,15 +315,24 @@ run archive \( -iname '*.db' -o -iname '*.db?' -o -iname '*.db??' -o -iname '*.x
 # seeded <dump> <runs>: both programs' <dump> for the seeds 1..runs (dumps that need no files).
 seeded() {
     differ=0
+    failed=0
     seed=1
     while [ "$seed" -le "$2" ]; do
-        "$cpp" "$1" "$seed" > "$tmp/cpp" 2>/dev/null
-        "$rust" "$1" "$seed" > "$tmp/rust" 2>/dev/null
-        cmp -s "$tmp/cpp" "$tmp/rust" || differ=$((differ + 1))
+        # A run that fails or prints nothing is no match, even when both programs do it: two
+        # crashes would otherwise compare as two equal, empty outputs.
+        if "$cpp" "$1" "$seed" > "$tmp/cpp" 2>/dev/null && "$rust" "$1" "$seed" > "$tmp/rust" 2>/dev/null && [ -s "$tmp/cpp" ]; then
+            cmp -s "$tmp/cpp" "$tmp/rust" || differ=$((differ + 1))
+        else
+            failed=$((failed + 1))
+        fi
         seed=$((seed + 1))
     done
-    echo "$1: $2 runs, $differ differ"
-    bad=$((bad + differ))
+    if [ "$failed" -gt 0 ]; then
+        echo "$1: $2 runs, $differ differ, $failed FAILED (a program crashed or printed nothing)"
+    else
+        echo "$1: $2 runs, $differ differ"
+    fi
+    bad=$((bad + differ + failed))
 }
 
 seeded scheduler 50
@@ -372,9 +381,10 @@ seeded xmltext 50
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {
     while IFS= read -r game; do
-        "$cpp" "$1" "$game" > "$tmp/cpp" 2>/dev/null
-        "$rust" "$1" "$game" > "$tmp/rust" 2>/dev/null
-        if cmp -s "$tmp/cpp" "$tmp/rust"; then
+        if ! "$cpp" "$1" "$game" > "$tmp/cpp" 2>/dev/null || ! "$rust" "$1" "$game" > "$tmp/rust" 2>/dev/null; then
+            echo "$1  $game: FAILED (a program crashed)"
+            bad=$((bad + 1))
+        elif cmp -s "$tmp/cpp" "$tmp/rust"; then
             echo "$1  $game: $(grep -c "" "$tmp/rust") lines, the same"
         else
             echo "$1  $game: differs"
