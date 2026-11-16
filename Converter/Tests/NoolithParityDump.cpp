@@ -135,6 +135,12 @@
 //                                         corners, then step by step at a made-up speed
 //   NoolithParityDump walk <seed>         the same on a made-up grid of cells (holes, links
 //                                         missing, the ground at several heights)
+//   NoolithParityDump shape <seed>        a made-up restrictor (placed and turned, spheres,
+//                                         boxes scaled, sheared and flat) and 384 points with
+//                                         a tolerance: which are inside
+//   NoolithParityDump news <seed>         the actor's news through 40 made-up steps: added,
+//                                         added later, the clock going on, taken by the HUD,
+//                                         cleared
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -155,8 +161,10 @@
 #include "NoolithData/Game/Detector.h"
 #include "NoolithData/Game/Items.h"
 #include "NoolithData/Game/LevelWalker.h"
+#include "NoolithData/Game/News.h"
 #include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/ServerEntities.h"
+#include "NoolithData/Game/Shapes.h"
 #include "NoolithData/Game/Trade.h"
 #include "NoolithData/Game/Upgrades.h"
 #include "NoolithData/GameInstall.h"
@@ -4581,6 +4589,143 @@ std::string DumpServerEntitySeed(const std::string& seedText)
     return out;
 }
 
+// --- restrictor shapes and the news (Game/Shapes.h, Game/News.h)
+
+std::string DumpShapeSeed(const std::string& seedText)
+{
+    using namespace noolith::game;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    // A number of quarters a float holds exactly, within `reach` either way.
+    const auto exact = [&next](int reach) { return static_cast<float>(static_cast<int>(next() % static_cast<std::uint32_t>(reach * 8 + 1)) - reach * 4) / 4.0f; };
+    RestrictorShapes shapes;
+    const float origin[3] = {0.0f, 0.0f, 0.0f};
+    std::string out = std::string("new ") + (shapes.Empty() ? "empty" : "not empty") + (shapes.Inside(origin) ? " inside\n" : " outside\n");
+    float position[3] = {0.0f, 0.0f, 0.0f};
+    if (next() % 4 != 0)
+    {
+        float angles[3];
+        for (float& p : position)
+            p = exact(200);
+        for (float& a : angles)
+            a = static_cast<float>(next() % 629) / 100.0f - 3.14f;
+        shapes.SetTransform(position, angles);
+    }
+    const std::uint32_t spheres = next() % 3;
+    for (std::uint32_t i = 0; i < spheres; ++i)
+    {
+        float center[3];
+        for (float& c : center)
+            c = exact(20);
+        const float radius = static_cast<float>(next() % 40) / 4.0f;
+        shapes.AddSphere(center, radius);
+    }
+    const std::uint32_t boxes = next() % 3;
+    for (std::uint32_t i = 0; i < boxes; ++i)
+    {
+        // The unit cube scaled along its axes, sometimes sheared or turned, sometimes flat.
+        float box[12] = {};
+        const std::uint32_t kind = next() % 8;
+        if (kind != 0)
+        {
+            for (int axis = 0; axis < 3; ++axis)
+                box[axis * 4] = static_cast<float>(1 + next() % 10);
+            if (kind < 3)
+                for (int k = 0; k < 9; ++k)
+                    if (k % 4 != 0)
+                        box[k] = exact(4);
+        }
+        for (int k = 9; k < 12; ++k)
+            box[k] = exact(30);
+        shapes.AddBox(box);
+    }
+    out += "shapes " + std::to_string(spheres) + " " + std::to_string(boxes) + (shapes.Empty() ? " empty\n" : " not empty\n");
+    static const float radii[] = {0.001f, 0.5f, 2.0f, 0.0f};
+    int inside = 0;
+    for (int line = 0; line < 6; ++line)
+    {
+        for (int k = 0; k < 64; ++k)
+        {
+            float point[3];
+            for (int a = 0; a < 3; ++a)
+                point[a] = position[a] + exact(25);
+            const float radius = radii[next() % 4];
+            const bool in = shapes.Inside(point, radius);
+            inside += in ? 1 : 0;
+            out += in ? '1' : '0';
+        }
+        out += "\n";
+    }
+    shapes.Clear();
+    out += "inside " + std::to_string(inside) + (shapes.Empty() ? " cleared\n" : " NOT cleared\n");
+    return out;
+}
+
+std::string DumpNewsSeed(const std::string& seedText)
+{
+    using namespace noolith::game;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const texts[] = {"", "st_tip", "A stalker has died.", "ui\\ui_iconsTotal"};
+    const auto made = [&next] {
+        GameNews news;
+        news.type = next() % 2 == 0 ? GameNews::Type::News : GameNews::Type::Talk;
+        news.caption = texts[next() % 4];
+        news.text = texts[next() % 4];
+        news.texture = texts[next() % 4];
+        for (float& v : news.textureRect)
+            v = static_cast<float>(next() % 400) / 4.0f;
+        news.showTime = static_cast<int>(next() % 9000);
+        return news;
+    };
+    const auto line = [](const GameNews& news, std::string& out) {
+        out += " " + std::to_string(static_cast<int>(news.type)) + " [" + news.caption + "] [" + news.text + "] [" + news.texture + "] " + Num(news.textureRect[0]) + Num(news.textureRect[1])
+            + Num(news.textureRect[2]) + Num(news.textureRect[3]) + " " + std::to_string(news.showTime) + " " + std::to_string(news.receiveTime) + "\n";
+    };
+    NewsLog log;
+    std::uint32_t clock = next();
+    std::uint64_t game = 0;
+    std::string out;
+    for (int step = 0; step < 40; ++step)
+    {
+        clock += next() % 3000;
+        game += next() % 100000;
+        const std::uint32_t what = next() % 8;
+        out += "step " + std::to_string(step) + " " + std::to_string(what);
+        if (what < 2)
+            log.Add(made(), game);
+        else if (what < 4)
+        {
+            const GameNews news = made();
+            const std::uint32_t delay = next() % 10 == 0 ? 0xFFFFFFF0u : next() % 5000;
+            log.AddDeferred(news, delay, clock);
+        }
+        else if (what == 4)
+            log.Update(clock, game);
+        else if (what == 5)
+        {
+            const std::vector<GameNews> fresh = log.TakeNew();
+            out += " took " + std::to_string(fresh.size()) + "\n";
+            for (const GameNews& news : fresh)
+                line(news, out);
+        }
+        else if (what == 6 && next() % 4 == 0)
+            log.Clear();
+        out += " all " + std::to_string(log.All().size()) + " waiting " + std::to_string(log.DeferredCount()) + "\n";
+    }
+    log.Update(clock + 5000, game);
+    out += "log " + std::to_string(log.All().size()) + " waiting " + std::to_string(log.DeferredCount()) + " new " + std::to_string(log.TakeNew().size()) + "\n";
+    for (const GameNews& news : log.All())
+        line(news, out);
+    return out;
+}
+
 // --- the AI graphs
 
 void AddU32(noolith::Bytes& to, std::uint32_t v)
@@ -6836,6 +6981,10 @@ int main(int argc, char** argv)
         out = DumpWalk(argv[2]);
     else if (what == "walk" && argc > 2)
         out = DumpWalkSeed(argv[2]);
+    else if (what == "shape" && argc > 2)
+        out = DumpShapeSeed(argv[2]);
+    else if (what == "news" && argc > 2)
+        out = DumpNewsSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

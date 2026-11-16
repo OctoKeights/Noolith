@@ -137,6 +137,11 @@
 //!                                      then step by step at a made-up speed
 //!   noolith-parity walk <seed>         the same on a made-up grid of cells (holes, links
 //!                                      missing, the ground at several heights)
+//!   noolith-parity shape <seed>        a made-up restrictor (placed and turned, spheres, boxes
+//!                                      scaled, sheared and flat) and 384 points with a
+//!                                      tolerance: which are inside
+//!   noolith-parity news <seed>         the actor's news through 40 made-up steps: added, added
+//!                                      later, the clock going on, taken by the HUD, cleared
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -150,6 +155,8 @@ use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficult
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::ItemCatalogue;
 use noolith_data::game::level_walker::LevelWalker;
+use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
+use noolith_data::game::shapes::RestrictorShapes;
 use noolith_data::game::post_process::{Envelope, PostProcessAnimation, PostProcessEffectors, PostProcessInfo};
 use noolith_data::game::server_entities::{read_alife_object_state, read_shapes, read_zone_spawn_state, AlifeObjectState, SpawnShapeType, ZoneEntity, ZoneSpawnState};
 use noolith_data::chunks::ByteReader;
@@ -4448,6 +4455,142 @@ fn dump_server_entity_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// --- restrictor shapes and the news (game::shapes, game::news)
+
+fn dump_shape_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    // A number of quarters a float holds exactly, within `reach` either way.
+    let exact = |reach: i32| ((next() % (reach * 8 + 1) as u32) as i32 - reach * 4) as f32 / 4.0;
+    let mut shapes = RestrictorShapes::default();
+    let mut out = format!("new {}{}", if shapes.is_empty() { "empty" } else { "not empty" }, if shapes.inside(&[0.0; 3], 0.001) { " inside\n" } else { " outside\n" }).into_bytes();
+    let mut position = [0.0f32; 3];
+    if next() % 4 != 0 {
+        let mut angles = [0.0f32; 3];
+        for p in &mut position {
+            *p = exact(200);
+        }
+        for a in &mut angles {
+            *a = (next() % 629) as f32 / 100.0 - 3.14;
+        }
+        shapes.set_transform(&position, &angles);
+    }
+    let spheres = next() % 3;
+    for _ in 0..spheres {
+        let mut center = [0.0f32; 3];
+        for c in &mut center {
+            *c = exact(20);
+        }
+        let radius = (next() % 40) as f32 / 4.0;
+        shapes.add_sphere(&center, radius);
+    }
+    let boxes = next() % 3;
+    for _ in 0..boxes {
+        // The unit cube scaled along its axes, sometimes sheared or turned, sometimes flat.
+        let mut matrix = [0.0f32; 12];
+        let kind = next() % 8;
+        if kind != 0 {
+            for axis in 0..3 {
+                matrix[axis * 4] = (1 + next() % 10) as f32;
+            }
+            if kind < 3 {
+                for k in 0..9 {
+                    if k % 4 != 0 {
+                        matrix[k] = exact(4);
+                    }
+                }
+            }
+        }
+        for value in &mut matrix[9..] {
+            *value = exact(30);
+        }
+        shapes.add_box(&matrix);
+    }
+    out.extend_from_slice(format!("shapes {spheres} {boxes}{}", if shapes.is_empty() { " empty\n" } else { " not empty\n" }).as_bytes());
+    const RADII: [f32; 4] = [0.001, 0.5, 2.0, 0.0];
+    let mut inside = 0;
+    for _ in 0..6 {
+        for _ in 0..64 {
+            let mut point = [0.0f32; 3];
+            for a in 0..3 {
+                point[a] = position[a] + exact(25);
+            }
+            let radius = RADII[(next() % 4) as usize];
+            let is = shapes.inside(&point, radius);
+            inside += i32::from(is);
+            out.push(if is { b'1' } else { b'0' });
+        }
+        out.push(b'\n');
+    }
+    shapes.clear();
+    out.extend_from_slice(format!("inside {inside}{}", if shapes.is_empty() { " cleared\n" } else { " NOT cleared\n" }).as_bytes());
+    out
+}
+
+fn dump_news_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const TEXTS: [&str; 4] = ["", "st_tip", "A stalker has died.", "ui\\ui_iconsTotal"];
+    let made = || {
+        let mut news = GameNews { kind: if next() % 2 == 0 { GameNewsType::News } else { GameNewsType::Talk }, ..GameNews::default() };
+        news.caption = TEXTS[(next() % 4) as usize].to_string();
+        news.text = TEXTS[(next() % 4) as usize].to_string();
+        news.texture = TEXTS[(next() % 4) as usize].to_string();
+        for v in &mut news.texture_rect {
+            *v = (next() % 400) as f32 / 4.0;
+        }
+        news.show_time = (next() % 9000) as i32;
+        news
+    };
+    fn line(news: &GameNews, out: &mut Vec<u8>) {
+        let r = &news.texture_rect;
+        out.extend_from_slice(
+            format!(" {} [{}] [{}] [{}] {}{}{}{} {} {}\n", news.kind as i32, news.caption, news.text, news.texture, num(r[0]), num(r[1]), num(r[2]), num(r[3]), news.show_time, news.receive_time)
+                .as_bytes(),
+        );
+    }
+    let mut log = NewsLog::default();
+    let mut clock = next();
+    let mut game = 0u64;
+    let mut out = Vec::new();
+    for step in 0..40 {
+        clock = clock.wrapping_add(next() % 3000);
+        game += u64::from(next() % 100000);
+        let what = next() % 8;
+        out.extend_from_slice(format!("step {step} {what}").as_bytes());
+        if what < 2 {
+            log.add(made(), game);
+        } else if what < 4 {
+            let news = made();
+            let delay = if next() % 10 == 0 { 0xFFFF_FFF0 } else { next() % 5000 };
+            log.add_deferred(news, delay, clock);
+        } else if what == 4 {
+            log.update(clock, game);
+        } else if what == 5 {
+            let fresh = log.take_new();
+            out.extend_from_slice(format!(" took {}\n", fresh.len()).as_bytes());
+            for news in &fresh {
+                line(news, &mut out);
+            }
+        } else if what == 6 && next() % 4 == 0 {
+            log.clear();
+        }
+        out.extend_from_slice(format!(" all {} waiting {}\n", log.all().len(), log.deferred_count()).as_bytes());
+    }
+    log.update(clock.wrapping_add(5000), game);
+    out.extend_from_slice(format!("log {} waiting {} new {}\n", log.all().len(), log.deferred_count(), log.take_new().len()).as_bytes());
+    for news in log.all() {
+        line(news, &mut out);
+    }
+    out
+}
+
 fn add_u32(to: &mut Vec<u8>, v: u32) {
     to.extend_from_slice(&v.to_le_bytes());
 }
@@ -6768,6 +6911,8 @@ fn main() {
         (Some("zone"), Some(seed)) => dump_server_entity_seed(seed),
         (Some("walks"), Some(path)) => dump_walk(path),
         (Some("walk"), Some(seed)) => dump_walk_seed(seed),
+        (Some("shape"), Some(seed)) => dump_shape_seed(seed),
+        (Some("news"), Some(seed)) => dump_news_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

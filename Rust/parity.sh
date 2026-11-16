@@ -100,6 +100,11 @@
 #             the same ways, 50 times (needs no files)
 #   walk      ten walks on a made-up grid of cells (holes, links missing, the ground at several
 #             heights with a step too high here and there), 50 times (needs no files)
+#   shape     a made-up restrictor (placed and turned, spheres, boxes scaled, sheared and
+#             flat) and which of 384 points with a tolerance are inside it, 50 times (needs no
+#             files)
+#   news      the actor's news through 40 made-up steps (added, added later, the clock going
+#             on, taken by the HUD, cleared), 50 times (needs no files)
 #   envelope  a made-up envelope (keys of every shape, every way of going on before the first
 #             and after the last) at 121 times, and a made-up .ppe through what "ppe" does, 50
 #             times (needs no files)
@@ -239,6 +244,8 @@ seeded combat 50
 seeded envelope 50
 seeded zone 50
 seeded walk 50
+seeded shape 50
+seeded news 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {
