@@ -177,6 +177,10 @@
 #   messageswnds  the HUD's message list of each game folder (messages_window.xml,
 #             maingame_pda_msg.xml) taking 120 made-up news and waits
 #   messageswnd  the same over made-up files, 50 times (needs no files)
+#   mainhuds  the HUD of each game folder (its maingame.xml) over its actor, through 150
+#             made-up doings: items taken, put in hands and used, the condition changed, time
+#             passing, the weapon worked, things looked at
+#   mainhud   the same over a made-up layout and game, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -351,6 +355,7 @@ seeded uidialog 50
 seeded keybinding 50
 seeded dragdrop 50
 seeded messageswnd 50
+seeded mainhud 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -395,6 +400,7 @@ folder messageboxes
 folder keybindings
 folder dragdrops
 folder messageswnds
+folder mainhuds
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

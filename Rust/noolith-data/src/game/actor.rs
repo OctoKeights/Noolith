@@ -57,6 +57,9 @@ impl Default for Item {
 /// them are the same item when they point at the same one (`Rc::ptr_eq`).
 pub type ItemRef = Rc<RefCell<Item>>;
 
+/// The actor as the UI is handed it: the C++ windows keep a plain pointer to the game's actor.
+pub type ActorRef = Rc<RefCell<Actor>>;
+
 fn trim(s: &str) -> &str {
     s.trim_matches(|c| c == ' ' || c == '\t' || c == '\r' || c == '\n')
 }

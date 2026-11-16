@@ -5,6 +5,7 @@ pub mod core;
 pub mod dialog;
 pub mod drag_drop;
 pub mod helper;
+pub mod hud;
 pub mod input;
 pub mod key_binding;
 pub mod messages;
