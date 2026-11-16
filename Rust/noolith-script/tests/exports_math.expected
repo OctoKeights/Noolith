@@ -1,0 +1,55 @@
+bits: 8 | 14 | 6 | -1 | -6 | 255 | 3 | 2
+constants: false | player | true | true | true | number
+nothing back: 0 | 0 | 0 | 0
+error_log: std::runtime_error: 'stop here'
+vector2 new: 0 | 0 | userdata
+vector2 set: 1.5 | -2 | true
+vector2 copy: false | 0.100000001 | -2 | 1.5
+vector2 wrong: 0 | 0 | 0 | 0 | 1.5 | -2
+Frect new: 0 | 0 | 0 | 0
+Frect set: 1 | 2 | 3 | 4 | true
+Frect fields: 1 | 7.5 | 10 | 4
+Fbox new: 0 | 0 | userdata
+Fbox fields: 1 | 2 | 3 | 4 | 5 | 6
+fcolor new: 0 | 0 | 0 | 0
+fcolor set: 0.25 | 0.5 | 0.75 | 1 | true
+fcolor copy: 0.25 | 0.5 | 0.75 | 0 | 1
+fcolor argb: 0.501961 0.501961 0.501961 1.000000
+fcolor blue: 0 | 0 | 1 | 0
+fcolor wrong: 0 | 0 | 0 | 1
+flags8 new: 0 | userdata
+flags8 one: 255 | true | 0
+flags8 assign: 5 | true | true | true | false | false | true | false | true | false
+flags8 set: 6 | 14 | 6
+flags8 invert: 249
+flags8 invert mask: 250
+flags8 invert other: 15
+flags8 assign other: 240 | true | false | true | false
+flags8 or: 0 | 3 | 241
+flags8 and: 16 | 96
+flags8 wide: 255 | 0 | 0 | 255 | 3
+flags8 wrong: 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3
+flags16 new: 0 | userdata
+flags16 one: 65535 | true | 0
+flags16 assign: 5 | true | true | true | false | false | true | false | true | false
+flags16 set: 6 | 14 | 6
+flags16 invert: 65529
+flags16 invert mask: 65530
+flags16 invert other: 65295
+flags16 assign other: 240 | true | false | true | false
+flags16 or: 0 | 3 | 241
+flags16 and: 16 | 96
+flags16 wide: 65535 | 256 | 0 | 65535 | 3
+flags16 wrong: 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3
+flags32 new: 0 | userdata
+flags32 one: 4294967295 | true | 0
+flags32 assign: 5 | true | true | true | false | false | true | false | true | false
+flags32 set: 6 | 14 | 6
+flags32 invert: 4294967289
+flags32 invert mask: 4294967290
+flags32 invert other: 4294967055
+flags32 assign other: 240 | true | false | true | false
+flags32 or: 0 | 3 | 241
+flags32 and: 16 | 96
+flags32 wide: 4294967295 | 256 | 65536 | 4294967295 | 3
+flags32 wrong: 0 | 0 | 0 | 0 | 0 | 0 | 0 | 3

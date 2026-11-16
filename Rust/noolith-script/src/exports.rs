@@ -35,13 +35,13 @@ fn arg(stack: &Stack, index: i32) -> Arg {
 // number that isn't one is 0; an object that isn't one crashed the game). The scripts were
 // written against that, so here a wrong call is quiet too: it does nothing and returns nothing,
 // and a number that isn't one is 0.
-const QUIET: &str = "\u{1}quiet";
+pub(crate) const QUIET: &str = "\u{1}quiet";
 
 fn mismatch(_name: &str) -> String {
     QUIET.to_string()
 }
 
-fn quiet(result: Result<i32, String>) -> Result<i32, String> {
+pub(crate) fn quiet(result: Result<i32, String>) -> Result<i32, String> {
     match result {
         Err(error) if error == QUIET => Ok(0),
         other => other,
@@ -133,7 +133,14 @@ fn one_vector(stack: &Stack, name: &str) -> Result<Fvector, String> {
 /// Gives a state everything the engine has for the scripts so far.
 pub fn register_all(lua: &mut Lua) -> Result<(), String> {
     register_core(lua);
-    register_vector(lua)
+    register_vector(lua)?;
+    crate::exports_math::register_math(lua)
+}
+
+/// The Lua error a C++ `std::runtime_error` thrown by an export becomes (luabind's exception
+/// handler words it so, and scripts and logs show it).
+pub(crate) fn runtime_error(what: &str) -> String {
+    format!("std::runtime_error: '{what}'")
 }
 
 /// An integer argument as luabind converts it (a number cut to an int; anything else 0).
@@ -156,7 +163,7 @@ pub fn register_core(lua: &mut Lua) {
     lua.register("log1", log);
     // ErrorLog: X-Ray logs the message and stops on R_ASSERT2. Here the script stops with a Lua
     // error that keeps the message.
-    lua.register("error_log", |s| Err(s.string(1).unwrap_or_else(|_| "error_log".to_string())));
+    lua.register("error_log", |s| Err(runtime_error(&s.string(1).unwrap_or_else(|_| "error_log".to_string()))));
     lua.register("flush", |_| Ok(0));
     lua.register("flush1", |_| Ok(0));
     lua.register("prefetch", |s| {

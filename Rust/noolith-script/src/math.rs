@@ -195,3 +195,50 @@ mod tests {
         assert_eq!(Fvector::new(0.0, 1.0, 0.0).get_p(), 1.570_796_3);
     }
 }
+
+/// Fvector2 (xrCore/_vector2.h), the scripts' `vector2`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fvector2 {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Fbox, the scripts' `Fbox`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fbox {
+    pub min: Fvector,
+    pub max: Fvector,
+}
+
+/// Frect, the scripts' `Frect`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Frect {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+/// Fcolor, the scripts' `fcolor`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Fcolor {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    pub a: f32,
+}
+
+impl Fcolor {
+    pub fn from_argb(argb: u32) -> Fcolor {
+        Fcolor { r: ((argb >> 16) & 0xFF) as f32 / 255.0, g: ((argb >> 8) & 0xFF) as f32 / 255.0, b: (argb & 0xFF) as f32 / 255.0, a: ((argb >> 24) & 0xFF) as f32 / 255.0 }
+    }
+}
+
+/// Flags<T> (xrCore/_flags.h), the scripts' `flags8`, `flags16` and `flags32`: the bits, kept
+/// in the width of the class.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags8(pub u8);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags16(pub u16);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags32(pub u32);

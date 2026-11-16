@@ -665,7 +665,7 @@ mod tests {
         assert!(engine.run_string("require(\"no.such.module\")").unwrap_err().contains("no file 'game/no/such/module.script' or 'game/scripts/no/such/module.script' in the game data"));
         // The engine's own functions and configs.
         assert_eq!(engine.run_string("time_global(), bit_and(12, 10), bit_or(12, 10), bit_xor(12, 10), bit_not(0), editor(), user_name(), IsGameTypeSingle(), IsImportantSave()").unwrap(), ["1234", "8", "14", "6", "-1", "false", "player", "true", "true"]);
-        assert_eq!(engine.run_string("error_log(\"stop here\")").unwrap_err().lines().next().unwrap(), "stop here");
+        assert_eq!(engine.run_string("error_log(\"stop here\")").unwrap_err().lines().next().unwrap(), "std::runtime_error: 'stop here'");
         assert_eq!(engine.system_ini().borrow().read_string("actor", "money"), Some("5"));
         assert!(Rc::ptr_eq(&engine.system_ini(), &engine.system_ini()));
     }

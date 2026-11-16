@@ -34,3 +34,8 @@ fn script_classes_behave_as_luabinds() {
 fn the_vector_class_behaves_as_the_cpp_engines() {
     same("luabind_vector");
 }
+
+#[test]
+fn the_engines_functions_and_maths_classes_behave_as_the_cpp_engines() {
+    same("exports_math");
+}

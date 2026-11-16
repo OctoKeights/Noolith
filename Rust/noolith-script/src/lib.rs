@@ -14,6 +14,8 @@ pub mod engine_class;
 #[cfg(has_luajit)]
 pub mod exports;
 #[cfg(has_luajit)]
+pub mod exports_math;
+#[cfg(has_luajit)]
 pub mod ffi;
 pub mod math;
 #[cfg(has_luajit)]
