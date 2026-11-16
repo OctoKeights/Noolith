@@ -1,0 +1,35 @@
+list sub/ *.ltx
+file main.ltx
+sections 4
+[a] 1
+x=froma
+[b] 1
+y=fromb
+[base] 1
+inherited=1
+[child] 3
+inherited=1
+none
+own=2
+child.inherited = '1'
+CHILD.own = '2'
+child.none missing
+nowhere.x missing
+exist 1 0 1 1
+line -1: none
+line 0: inherited '1' 1
+line 1: none '' 0
+line 2: own '2' 1
+line 3: none
+child.own = 'changed'
+made.k = 'v'
+child.inherited missing
+bool 1 1 1 0
+sections 2
+[a] 1
+x=froma
+[s] 1
+x=1
+null 0 0
+error no ini
+version 1 1

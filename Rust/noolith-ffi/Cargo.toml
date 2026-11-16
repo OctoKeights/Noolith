@@ -1,0 +1,12 @@
+[package]
+name = "noolith-ffi"
+description = "The game core's C interface, which Unreal links: include/noolith.h."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+noolith-data = { path = "../noolith-data" }
