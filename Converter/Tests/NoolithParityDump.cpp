@@ -108,6 +108,17 @@
 //                                         the indexes, the manifest and what it is taken for
 //   NoolithParityDump conversion <install>  an install converted but for its textures and
 //                                         levels, then a few textures and one level: the same
+//   NoolithParityDump items <folder>      a game folder's system.ltx: every section that is an
+//                                         item, with all it is read as
+//   NoolithParityDump trades <folder>     a game folder's trade lists (trade*.ltx): every
+//                                         section as a trader's buying, selling and showing
+//                                         terms, and prices at made-up attitudes and wear
+//   NoolithParityDump upgrades <folder>   a game folder's upgradable items: each one's tree,
+//                                         then upgrades installed one after another under both
+//                                         games' rules, with what they add to its settings
+//   NoolithParityDump detectors <folder>  a game folder's detectors and artefacts, and each
+//                                         detector carried for 40 frames among the artefacts
+//   NoolithParityDump item|trade|upgrade|detector <seed>  the same over made-up configs
 
 #include "NoolithData/ActionPlanner.h"
 #include "NoolithData/AiGraph.h"
@@ -118,6 +129,10 @@
 #include "NoolithData/Conversion.h"
 #include "NoolithData/Details.h"
 #include "NoolithData/Game/AllSpawn.h"
+#include "NoolithData/Game/Detector.h"
+#include "NoolithData/Game/Items.h"
+#include "NoolithData/Game/Trade.h"
+#include "NoolithData/Game/Upgrades.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/GameMaterials.h"
 #include "NoolithData/Ini.h"
@@ -152,6 +167,7 @@
 #include <stdexcept>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -3109,6 +3125,698 @@ std::string DumpConvertInstall(const std::string& folder)
     return out;
 }
 
+// --- the game's rules (Game/Items, Trade, Upgrades, Detector)
+
+// A float as its bits; every not-a-number as one (which of them an operation gives is the
+// processor's business).
+std::string Num(float value)
+{
+    return std::isnan(value) ? "nan" : Bits(value);
+}
+
+// A game folder's configs: its "configs" or "config" folder, or the folder itself.
+std::string ConfigFolderOf(const std::string& folder)
+{
+    std::error_code ec;
+    for (const char* name : {"configs", "config"})
+        if (std::filesystem::is_directory(noolith::PathFromUtf8(folder) / name, ec))
+            return folder + "/" + name;
+    return folder;
+}
+
+noolith::Ini ParseMadeUp(const std::string& text)
+{
+    return noolith::Ini(text, "", [](const std::string&, std::string&) { return false; },
+        [](const std::string&, const std::string&) { return std::vector<std::string>(); });
+}
+
+using Next = std::function<std::uint32_t()>;
+
+// Values as a config might have them: numbers of every shape, words, lists, nothing.
+const std::vector<std::string>& MadeUpValues()
+{
+    static const std::vector<std::string> values = {"0", "1", "2", "3", "7", "12", "0.5", "0.05", "1.5", "-0.25", "30", "100", "1e2", "-7.9", " 4 ", "0x10",
+        "2147483648", "-3000000000", "abc", "true", "on", "false", "1, 2", "0.3,0.7", "0.05, 2, 9", ",", "nan", "inf", "1.0f", ""};
+    return values;
+}
+
+// Sections <prefix>0, <prefix>1, ...: each perhaps a child of an earlier one, with one in `oneIn`
+// of `lines`, most of them with a value.
+std::string MadeUpSections(const Next& next, const std::string& prefix, std::uint32_t count, const std::vector<std::string>& lines, std::uint32_t oneIn)
+{
+    const std::vector<std::string>& values = MadeUpValues();
+    std::string text;
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        text += "[" + prefix + std::to_string(i) + "]";
+        if (i > 0 && next() % 3 == 0)
+            text += ":" + prefix + std::to_string(next() % i);
+        text += "\n";
+        for (const std::string& line : lines)
+        {
+            if (next() % oneIn != 0)
+                continue;
+            text += line;
+            if (next() % 8 != 0)
+                text += " = " + values[next() % values.size()];
+            text += "\n";
+        }
+    }
+    return text;
+}
+
+void DumpFloatMap(const char* label, const std::map<std::string, float>& map, std::string& out)
+{
+    out += label;
+    for (const auto& [name, value] : map)
+    {
+        out += " ";
+        Escape(name, out);
+        out += "=" + Num(value);
+    }
+    out += "\n";
+}
+
+// Every section of a config as an item: all it is read as, or that it is none.
+void DumpItemsOf(const noolith::Ini& system, std::string& out)
+{
+    using namespace noolith::game;
+    const ItemCatalogue catalogue(&system);
+    std::size_t items = 0;
+    for (const auto& section : system.Sections())
+    {
+        const ItemInfo* i = catalogue.Get(section->name);
+        if (!i)
+            continue;
+        ++items;
+        out += "item ";
+        Escape(i->section, out);
+        out += " class ";
+        Escape(i->className, out);
+        out += " kind " + std::to_string(static_cast<int>(i->kind)) + " name ";
+        Escape(i->name, out);
+        out += " short ";
+        Escape(i->nameShort, out);
+        out += " description ";
+        Escape(i->description, out);
+        out += "\n grid " + std::to_string(i->gridX) + " " + std::to_string(i->gridY) + " " + std::to_string(i->gridWidth) + " " + std::to_string(i->gridHeight)
+            + " weight " + Num(i->weight) + " cost " + Num(i->cost) + " slot " + std::to_string(i->slot) + " belt " + (i->belt ? "1" : "0") + " quest "
+            + (i->questItem ? "1" : "0") + " condition " + (i->usingCondition ? "1" : "0") + " ruck " + (i->defaultToRuck ? "1" : "0") + " weapon "
+            + (i->IsWeapon() ? "1" : "0") + "\n magazine " + std::to_string(i->magSize) + " " + std::to_string(i->ammoElapsed) + " ammo";
+        for (const std::string& name : i->ammoClasses)
+        {
+            out += " ";
+            Escape(name, out);
+        }
+        out += " grenades";
+        for (const std::string& name : i->grenadeClasses)
+        {
+            out += " ";
+            Escape(name, out);
+        }
+        out += " modes ";
+        Escape(i->fireModes, out);
+        out += " box " + std::to_string(i->boxSize) + "\n eat " + std::to_string(i->portions) + " " + Num(i->eatHealth) + " " + Num(i->eatPower) + " "
+            + Num(i->eatMaxPower) + " " + Num(i->eatSatiety) + " " + Num(i->eatRadiation) + " " + Num(i->eatAlcohol) + " " + Num(i->woundsHeal) + " "
+            + Num(i->boostTime) + " sound ";
+        Escape(i->useSound, out);
+        out += " more " + Num(i->additionalWeight) + " " + std::to_string(i->artefactCount) + " " + Num(i->powerLoss) + " asked "
+            + Num(i->Property("burn_protection")) + " " + Num(i->Property("health_restore")) + " " + Num(catalogue.Float(section->name, "cost", -1.0f)) + " ";
+        Escape(catalogue.String(section->name, "class", "?"), out);
+        out += "\n";
+        DumpFloatMap(" boosts", i->boosts, out);
+        DumpFloatMap(" properties", i->properties, out);
+        // The same one the second time.
+        if (catalogue.Get(section->name) != i)
+            out += " NOT KEPT\n";
+    }
+    out += "items " + std::to_string(items) + " of " + std::to_string(system.SectionCount()) + " sections\n";
+    const ItemCatalogue none;
+    out += std::string("without a config ") + (none.Get("anything") ? "1" : "0") + " " + Num(none.Float("a", "b", 2.5f)) + " " + none.String("a", "b", "c") + "\n";
+}
+
+std::string DumpItems(const std::string& folder)
+{
+    const noolith::Ini system = noolith::LoadIniFile(ConfigFolderOf(folder) + "/system.ltx");
+    std::string out;
+    DumpItemsOf(system, out);
+    return out;
+}
+
+std::string DumpItemSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const std::vector<std::string> lines = {"inv_grid_x", "inv_grid_y", "inv_grid_width", "inv_grid_height", "inv_name", "inv_name_short", "description",
+        "inv_weight", "cost", "slot", "belt", "quest_item", "default_to_ruck", "use_condition", "ammo_mag_size", "ammo_elapsed", "ammo_class", "grenade_class",
+        "fire_modes", "box_size", "eat_portions_num", "eat_health", "eat_power", "eat_max_power", "eat_satiety", "eat_radiation", "eat_alcohol", "wounds_heal_perc",
+        "boost_time", "boost_health_restore", "boost_radiation_protection", "boost_", "use_sound", "burn_protection", "shock_protection", "radiation_protection",
+        "chemical_burn_protection", "telepatic_protection", "strike_protection", "explosion_protection", "wound_protection", "fire_wound_protection",
+        "health_restore_speed", "radiation_restore_speed", "satiety_restore_speed", "power_restore_speed", "bleeding_restore_speed", "additional_inventory_weight",
+        "additional_inventory_weight2", "burn_immunity", "shock_immunity", "radiation_immunity", "telepatic_immunity", "chemical_burn_immunity", "strike_immunity",
+        "explosion_immunity", "wound_immunity", "fire_wound_immunity", "artefact_count", "power_loss"};
+    static const char* const classes[] = {"WP_PM", "WP_KNIFE", "WP_BINOC", "WP_SCOPE", "W_RPG7", "G_F1", "II_BOLT", "AMMO_S", "S_VOG25", "E_STLK", "E_HLMET",
+        "ARTEFACT", "AF_MEDUZA", "S_FOOD", "II_MEDKI", "DET_ELIT", "D_SIMDET", "TORCH_S", "D_PDA", "O_PHYS_S", "wp_pm", ""};
+    const std::uint32_t count = 6 + next() % 20;
+    std::string text = MadeUpSections(next, "s", count, lines, 3);
+    // Their classes, the grid most have, and where some keep their immunities.
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        text += "[c" + std::to_string(i) + "]:s" + std::to_string(i) + "\n";
+        if (next() % 6 != 0)
+            text += std::string("class = ") + classes[next() % 22] + "\n";
+        if (next() % 4 != 0)
+            text += "inv_grid_x = " + std::to_string(next() % 20) + "\n";
+        if (next() % 3 == 0)
+            text += "hit_absorbation_sect = s" + std::to_string(next() % (count + 2)) + "\n";
+    }
+    std::string out;
+    DumpItemsOf(ParseMadeUp(text), out);
+    return out;
+}
+
+// A trader's terms after one section was read as its buying, selling and showing list: every
+// item of the section, and what each costs at made-up conditions, attitudes and discounts.
+void DumpTradeSection(const noolith::Ini& lists, const std::string& section, const noolith::Ini& system, const Next& next, std::string& out)
+{
+    using namespace noolith::game;
+    TradeParameters trader;
+    trader.LoadDefaults(system);
+    trader.Process(TradeParameters::Action::Buy, lists, section, system);
+    trader.Process(TradeParameters::Action::Sell, lists, section, system);
+    trader.ProcessShow(lists, section);
+    out += "terms ";
+    Escape(section, out);
+    out += "\n";
+    static const int attitudes[] = {-1000, -400, 0, 250, 1000, 5000, kNoTradeGoodwill};
+    static const float conditions[] = {1.0f, 0.37f, 0.0f, 0.99f};
+    static const float discounts[] = {1.0f, 0.8f, 1.25f, 0.0f};
+    for (std::uint32_t i = 0, count = lists.LineCount(section); i <= count; ++i)
+    {
+        // (And one the section does not name, which the defaults decide.)
+        const noolith::Ini::Item* line = nullptr;
+        std::string name = "no_such_thing";
+        if (i < count && lists.ReadLine(section, static_cast<int>(i), line) && line)
+            name = line->name;
+        const std::string* costText = system.ReadString(name, "cost");
+        const float cost = costText ? static_cast<float>(std::atof(costText->c_str())) : 100.0f;
+        Escape(name, out);
+        for (const TradeParameters::Action action : {TradeParameters::Action::Buy, TradeParameters::Action::Sell})
+        {
+            const TradeFactors& factors = trader.Factors(action, name);
+            out += std::string(" ") + (trader.Enabled(action, name) ? "1" : "0") + " " + Num(factors.friendFactor) + " " + Num(factors.enemyFactor);
+            const int attitude = attitudes[next() % 7];
+            const float condition = conditions[next() % 4];
+            const float discount = discounts[next() % 4];
+            out += " " + std::to_string(TradePrice(trader, action, name, cost, 1.0f, 0, 1.0f)) + " "
+                + std::to_string(TradePrice(trader, action, name, cost, condition, attitude, discount));
+        }
+        out += std::string(" shown ") + (trader.Shown(name) ? "1" : "0") + "\n";
+    }
+    // The scripts' own default factors.
+    trader.SetDefaults(TradeParameters::Action::Buy, 0.7f, 0.1f);
+    out += "defaults " + Num(trader.Factors(TradeParameters::Action::Buy, "no_such_thing").friendFactor) + " "
+        + std::to_string(TradePrice(trader, TradeParameters::Action::Buy, "no_such_thing", 1000.0f, 0.5f, 300, 1.0f)) + "\n";
+}
+
+// Every trade list of a game's configs (the files named trade*.ltx, wherever the game keeps
+// them), each of its sections read as a trader's terms.
+std::string DumpTrades(const std::string& folder)
+{
+    namespace fs = std::filesystem;
+    const std::string configs = ConfigFolderOf(folder);
+    const noolith::Ini system = noolith::LoadIniFile(configs + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::vector<std::string> files;
+    const fs::path base = noolith::PathFromUtf8(configs);
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec))
+    {
+        if (!it->is_regular_file())
+            continue;
+        std::string name = noolith::PathToUtf8(it->path().lexically_relative(base));
+        std::replace(name.begin(), name.end(), '\\', '/');
+        const std::string file = noolith::Ini::Lower(noolith::PathToUtf8(it->path().filename()));
+        if (file.rfind("trade", 0) == 0 && file.size() > 4 && file.compare(file.size() - 4, 4, ".ltx") == 0)
+            files.push_back(name);
+    }
+    std::sort(files.begin(), files.end());
+    std::string out = "trade lists " + std::to_string(files.size()) + "\n";
+    for (const std::string& name : files)
+    {
+        const noolith::Ini lists = noolith::LoadIniFile(configs + "/" + name);
+        out += "list " + name + " " + std::to_string(lists.SectionCount()) + "\n";
+        for (const auto& section : lists.Sections())
+            DumpTradeSection(lists, section->name, system, next, out);
+    }
+    return out;
+}
+
+std::string DumpTradeSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string>& values = MadeUpValues();
+    // The game's items and its default factors (some missing, some odd).
+    std::string systemText = "[trade]\n";
+    for (const char* line : {"buy_price_factor_hostile", "buy_price_factor_friendly", "sell_price_factor_hostile", "sell_price_factor_friendly"})
+        if (next() % 4 != 0)
+            systemText += std::string(line) + " = " + values[next() % values.size()] + "\n";
+    const std::uint32_t items = 3 + next() % 10;
+    for (std::uint32_t i = 0; i < items; ++i)
+    {
+        systemText += "[item" + std::to_string(i) + "]\n";
+        if (next() % 5 != 0)
+            systemText += "cost = " + std::to_string(next() % 5000) + "\n";
+    }
+    // Lists: items with two factors, with one, named alone, with nothing after the sign, and
+    // names the game does not have.
+    std::string listText;
+    const std::uint32_t sections = 1 + next() % 4;
+    for (std::uint32_t s = 0; s < sections; ++s)
+    {
+        listText += "[list" + std::to_string(s) + "]\n";
+        for (std::uint32_t i = 0; i < items + 2; ++i)
+        {
+            const std::uint32_t shape = next() % 7;
+            if (shape == 0)
+                continue;
+            listText += "item" + std::to_string(i);
+            if (shape == 1)
+                listText += " = " + values[next() % values.size()];
+            else if (shape == 2)
+            {
+                listText += " = 0." + std::to_string(next() % 100);
+                listText += ", " + std::to_string(next() % 3);
+                listText += "." + std::to_string(next() % 10);
+            }
+            else if (shape == 3)
+            {
+                listText += " = " + std::to_string(next() % 3);
+                listText += "." + std::to_string(next() % 100);
+            }
+            else if (shape == 4)
+                listText += " =";
+            listText += "\n";
+        }
+    }
+    const noolith::Ini system = ParseMadeUp(systemText);
+    const noolith::Ini lists = ParseMadeUp(listText);
+    std::string out;
+    for (const auto& section : lists.Sections())
+        DumpTradeSection(lists, section->name, system, next, out);
+    DumpTradeSection(lists, "no_such_list", system, next, out);
+    return out;
+}
+
+// Every item of a config that can be upgraded: its tree, then upgrades installed one after
+// another under both games' rules, with scripts that answer by what they are asked.
+void DumpUpgradesOf(const noolith::Ini& system, std::string& out)
+{
+    using namespace noolith::game;
+    UpgradeManager manager(system);
+    std::vector<std::string> ran;
+    manager.host.precondition = [](const std::string& functor, const std::string& parameter, const std::string& section) {
+        const std::size_t sum = (functor.size() + parameter.size() * 3 + section.size() * 5) % 9;
+        return sum < 5 ? 0 : static_cast<int>(sum) - 5;
+    };
+    manager.host.effect = [&ran](const std::string& functor, const std::string& parameter, const std::string& section, bool loading) {
+        ran.push_back(functor + "(" + parameter + "," + section + (loading ? ",loading)" : ")"));
+    };
+    manager.host.prerequisites = [](const std::string& functor, const std::string& parameter, const std::string& section) {
+        return functor + "(" + parameter + ") for " + section;
+    };
+    static const char* const numbers[] = {"cost", "inv_weight", "hit_power", "cam_dispersion", "fire_dispersion_base", "rpm", "ammo_mag_size", "no_such_line"};
+    static const char* const texts[] = {"scope_status", "silencer_status", "grenade_launcher_status", "ammo_class", "no_such_line"};
+    std::size_t items = 0;
+    for (const auto& section : system.Sections())
+    {
+        if (!system.LineExist(section->name, "upgrades") && !system.LineExist(section->name, "upgrade_scheme"))
+            continue;
+        ++items;
+        const std::string& item = section->name;
+        out += "item ";
+        Escape(item, out);
+        out += " scheme ";
+        Escape(manager.Scheme(item), out);
+        out += "\n";
+        std::vector<std::string> ids;
+        for (const UpgradeManager::Upgrade* u : manager.UpgradesOf(item))
+        {
+            ids.push_back(u->id);
+            out += " upgrade ";
+            for (const std::string* text : {&u->id, &u->group, &u->name, &u->description, &u->icon, &u->section, &u->preconditionFunctor, &u->preconditionParameter,
+                     &u->effectFunctor, &u->effectParameter, &u->prereqFunctor, &u->prereqParameter})
+            {
+                Escape(*text, out);
+                out += "|";
+            }
+            for (const std::string& effect : u->effects)
+            {
+                Escape(effect, out);
+                out += ",";
+            }
+            out += "|";
+            for (const std::string& property : u->properties)
+            {
+                Escape(property, out);
+                out += ",";
+            }
+            out += "| " + std::to_string(u->schemeX) + " " + std::to_string(u->schemeY) + " known " + (u->known ? "1" : "0") + " ";
+            const UpgradeManager::Upgrade* at = manager.ByIndex(item, u->schemeX, u->schemeY);
+            Escape(at ? at->id : "-", out);
+            out += " needs ";
+            Escape(manager.Prerequisites(u->id), out);
+            out += "\n";
+        }
+        for (const bool clearSky : {false, true})
+        {
+            manager.clearSkyRules = clearSky;
+            std::vector<std::string> installed;
+            manager.InitInstall(item, installed);
+            out += clearSky ? " clear sky's rules, comes with" : " comes with";
+            for (const std::string& id : installed)
+            {
+                out += " ";
+                Escape(id, out);
+            }
+            out += "\n";
+            for (const std::string& id : ids)
+            {
+                const int before = static_cast<int>(manager.CanInstall(item, installed, id));
+                // (Known from here on: under the second rules every upgrade is.)
+                const bool wasKnown = manager.IsKnown(id);
+                const bool made = manager.MakeKnown(id);
+                const int after = static_cast<int>(manager.CanInstall(item, installed, id));
+                const int loading = static_cast<int>(manager.CanInstall(item, installed, id, true));
+                const bool done = manager.Install(item, installed, id);
+                out += "  ";
+                Escape(id, out);
+                out += " " + std::to_string(before) + " " + (wasKnown ? "1" : "0") + (made ? "1" : "0") + " " + std::to_string(after) + " " + std::to_string(loading)
+                    + " " + (done ? "installed" : "not") + "\n";
+            }
+            out += "  has";
+            for (const std::string& id : installed)
+            {
+                out += " ";
+                Escape(id, out);
+            }
+            out += "\n  numbers";
+            for (const char* line : numbers)
+                out += " " + Num(manager.Value(item, installed, line, 0.25f));
+            out += "\n  texts";
+            for (const char* line : texts)
+            {
+                out += " ";
+                Escape(manager.Text(item, installed, line, "none"), out);
+            }
+            out += "\n";
+        }
+    }
+    out += "upgradable items " + std::to_string(items) + "\n";
+    out += std::string("no such: ") + std::to_string(static_cast<int>(manager.CanInstall("no_such_item", {}, "no_such_upgrade"))) + " "
+        + (manager.Find("no_such_upgrade") ? "1" : "0") + (manager.MakeKnown("no_such_upgrade") ? "1" : "0") + (manager.IsKnown("no_such_upgrade") ? "1" : "0") + " ["
+        + manager.Scheme("no_such_item") + "] [" + manager.Prerequisites("no_such_upgrade") + "] " + std::to_string(manager.UpgradesOf("no_such_item").size()) + "\n";
+    out += "effects " + std::to_string(ran.size()) + "\n";
+    for (const std::string& line : ran)
+    {
+        Escape(line, out);
+        out += "\n";
+    }
+}
+
+std::string DumpUpgrades(const std::string& folder)
+{
+    const noolith::Ini system = noolith::LoadIniFile(ConfigFolderOf(folder) + "/system.ltx");
+    std::string out;
+    DumpUpgradesOf(system, out);
+    return out;
+}
+
+std::string DumpUpgradeSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string>& values = MadeUpValues();
+    const std::uint32_t groups = 2 + next() % 6;
+    const std::uint32_t upgrades = 3 + next() % 10;
+    const std::uint32_t settings = 1 + next() % 5;
+    // A list of up to three of <prefix>0..<prefix>(count): some of them not there.
+    const auto list = [&next](const std::string& prefix, std::uint32_t count) {
+        std::string text;
+        const std::uint32_t n = next() % 4;
+        for (std::uint32_t i = 0; i < n; ++i)
+            text += std::string(i ? ", " : "") + prefix + std::to_string(next() % (count + 1));
+        return text;
+    };
+    std::string text;
+    const std::uint32_t items = 1 + next() % 3;
+    for (std::uint32_t i = 0; i < items; ++i)
+    {
+        text += "[item" + std::to_string(i) + "]\n";
+        if (next() % 6 != 0)
+            text += "upgrades = " + list("gr", groups) + "\n";
+        if (next() % 3 != 0)
+            text += "upgrade_scheme = scheme_" + std::to_string(next() % 3) + "\n";
+        if (next() % 2 == 0)
+            text += "installed_upgrades = " + list("up", upgrades) + "\n";
+        for (const char* line : {"cost", "inv_weight", "hit_power", "rpm", "scope_status", "ammo_class"})
+            if (next() % 2 == 0)
+                text += std::string(line) + " = " + values[next() % values.size()] + "\n";
+    }
+    for (std::uint32_t i = 0; i < groups; ++i)
+    {
+        text += "[gr" + std::to_string(i) + "]\n";
+        if (next() % 8 != 0)
+            text += "elements = " + list("up", upgrades) + "\n";
+    }
+    for (std::uint32_t i = 0; i < upgrades; ++i)
+    {
+        text += "[up" + std::to_string(i) + "]\n";
+        if (next() % 6 != 0)
+            text += "section = set" + std::to_string(next() % (settings + 1)) + "\n";
+        if (next() % 2 == 0)
+            text += "known = " + values[next() % values.size()] + "\n";
+        if (next() % 3 != 0)
+        {
+            text += "scheme_index = " + std::to_string(next() % 3);
+            text += ", " + std::to_string(next() % 4) + "\n";
+        }
+        else if (next() % 2 == 0)
+            text += "scheme_index = " + values[next() % values.size()] + "\n";
+        if (next() % 2 == 0)
+            text += "effects = " + list("gr", groups) + "\n";
+        if (next() % 2 == 0)
+            text += "property = prop_a, prop_b\n";
+        for (const char* line : {"name", "description", "icon", "precondition_functor", "precondition_parameter", "effect_functor", "effect_parameter",
+                 "prereq_functor", "prereq_params"})
+            if (next() % 2 == 0)
+                text += std::string(line) + " = " + std::string(1 + next() % 9, 'x') + "\n";
+    }
+    for (std::uint32_t i = 0; i < settings; ++i)
+    {
+        text += "[set" + std::to_string(i) + "]\n";
+        for (const char* line : {"cost", "inv_weight", "hit_power", "rpm", "scope_status", "ammo_class"})
+            if (next() % 2 == 0)
+                text += std::string(line) + " = " + values[next() % values.size()] + "\n";
+    }
+    std::string out;
+    DumpUpgradesOf(ParseMadeUp(text), out);
+    return out;
+}
+
+// Every detector of a config with its settings, every artefact with its rank, then each
+// detector carried for some frames among artefacts scattered around it.
+void DumpDetectorsOf(const noolith::Ini& system, const Next& next, std::string& out)
+{
+    using namespace noolith::game;
+    std::vector<std::pair<std::string, DetectorParams>> detectors;
+    std::vector<DetectedArtefact> artefacts;
+    for (const auto& section : system.Sections())
+    {
+        DetectorParams params;
+        if (DetectorParams::Load(system, section->name, params))
+        {
+            out += "detector ";
+            Escape(section->name, out);
+            out += " kind " + std::to_string(static_cast<int>(params.kind)) + " rank " + std::to_string(params.rank) + " " + Num(params.radius) + " "
+                + Num(params.visRadius) + "\n";
+            for (const auto& [artefact, type] : params.types)
+            {
+                out += " finds ";
+                Escape(artefact, out);
+                out += " " + Num(type.periodNear) + " " + Num(type.periodFar) + " " + Num(type.radius) + " ";
+                Escape(type.sound, out);
+                out += "\n";
+            }
+            detectors.emplace_back(section->name, params);
+        }
+        if (system.LineExist(section->name, "af_rank") || system.LineExist(section->name, "can_be_controlled"))
+        {
+            DetectedArtefact a;
+            ReadArtefactDetection(system, section->name, a);
+            a.id = static_cast<std::uint16_t>(artefacts.size() + 1);
+            out += "artefact ";
+            Escape(a.section, out);
+            out += " rank " + std::to_string(a.rank) + " hides " + (a.canHide ? "1" : "0") + "\n";
+            if (artefacts.size() < 40)
+                artefacts.push_back(a);
+        }
+    }
+    // A number of metres a float holds exactly, within `reach` either way.
+    const auto metres = [&next](int reach) {
+        const int v = static_cast<int>(next() % static_cast<std::uint32_t>(reach * 16 + 1)) - reach * 8;
+        return static_cast<float>(v) / 8.0f;
+    };
+    for (const auto& [name, params] : detectors)
+    {
+        out += "carried ";
+        Escape(name, out);
+        out += "\n";
+        std::vector<DetectedArtefact> around = artefacts;
+        for (DetectedArtefact& a : around)
+            for (float& p : a.position)
+                p = metres(20);
+        std::vector<ArtefactVisibility> visible(around.size());
+        Detector detector;
+        detector.params = params;
+        float at[3] = {0.0f, 0.0f, 0.0f};
+        for (int frame = 0; frame < 40; ++frame)
+        {
+            const float dt = static_cast<float>(1 + next() % 12) / 60.0f;
+            for (float& p : at)
+                p += metres(2);
+            float camera[3];
+            for (int k = 0; k < 3; ++k)
+                camera[k] = at[k] + metres(1);
+            if (frame == 25)
+                detector.Reset();
+            const Detector::Frame f = detector.Update(dt, at, camera, around);
+            out += " " + std::to_string(frame) + " seen";
+            for (const std::uint16_t id : f.seen)
+            {
+                out += " " + std::to_string(id);
+                if (visible[id - 1u].Show())
+                    out += "!";
+            }
+            for (std::size_t a = 0; a < around.size(); ++a)
+                if (visible[a].Update(dt * 20.0f, around[a].rank))
+                    out += " hid " + std::to_string(a + 1);
+            out += " nearest " + (f.hasNearest ? std::to_string(f.nearest) : std::string("-")) + " " + Num(f.signal) + " beep " + (f.beep ? "1" : "0") + " ";
+            Escape(f.beepSound, out);
+            out += " " + Num(f.beepFrequency) + " " + Num(f.flashSeconds) + " to " + (f.hasDirection ? "1" : "0") + " " + Num(f.direction[0]) + " "
+                + Num(f.direction[1]) + " " + Num(f.direction[2]) + " dots";
+            for (const Detector::Dot& dot : f.dots)
+            {
+                out += " " + std::to_string(dot.id) + ":";
+                Escape(dot.section, out);
+                out += ":" + Num(dot.position[0]) + Num(dot.position[1]) + Num(dot.position[2]);
+            }
+            out += "\n";
+        }
+    }
+    out += "detectors " + std::to_string(detectors.size()) + "\n";
+}
+
+std::string DumpDetectors(const std::string& folder)
+{
+    const noolith::Ini system = noolith::LoadIniFile(ConfigFolderOf(folder) + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::string out;
+    DumpDetectorsOf(system, next, out);
+    return out;
+}
+
+std::string DumpDetectorSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string>& values = MadeUpValues();
+    const std::uint32_t artefacts = 2 + next() % 6;
+    std::string text;
+    for (std::uint32_t i = 0; i < artefacts; ++i)
+    {
+        text += "[af" + std::to_string(i) + "]\n";
+        if (next() % 5 != 0)
+            text += "af_rank = " + std::to_string(next() % 4) + "\n";
+        else
+            text += "af_rank = " + values[next() % values.size()] + "\n";
+        const std::uint32_t hides = next() % 3;
+        if (hides == 1)
+            text += "can_be_controlled = true\n";
+        else if (hides == 2)
+            text += "can_be_controlled = " + values[next() % values.size()] + "\n";
+    }
+    static const char* const classes[] = {"DET_SIMP", "DET_ADVA", "DET_ELIT", "DET_SCIE", "II_MEDKI", "det_simp"};
+    const std::uint32_t detectors = 1 + next() % 5;
+    for (std::uint32_t i = 0; i < detectors; ++i)
+    {
+        text += "[det" + std::to_string(i) + "]";
+        if (i > 0 && next() % 3 == 0)
+            text += ":det" + std::to_string(next() % i);
+        text += "\n";
+        if (next() % 8 != 0)
+            text += std::string("class = ") + classes[next() % 6] + "\n";
+        if (next() % 3 != 0)
+            text += "af_radius = " + std::to_string(5 + next() % 60) + "\n";
+        else if (next() % 2 == 0)
+            text += "af_radius = " + values[next() % values.size()] + "\n";
+        if (next() % 2 == 0)
+            text += "af_vis_radius = " + std::to_string(next() % 12) + "\n";
+        // af_class_1, 2, ...: now and then one is left out (which ends the list), names an
+        // artefact the game does not have, or has its settings in the oldest form.
+        const std::uint32_t kinds = next() % 6;
+        for (std::uint32_t k = 1; k <= kinds; ++k)
+        {
+            const std::string n = std::to_string(k);
+            if (next() % 9 == 0)
+                continue;
+            text += "af_class_" + n + " = af" + std::to_string(next() % (artefacts + 1)) + "\n";
+            const std::uint32_t form = next() % 5;
+            if (form == 0)
+            {
+                text += "af_min_freq_" + n + " = " + values[next() % values.size()] + "\n";
+                text += "af_max_freq_" + n + " = " + std::to_string(1 + next() % 20) + "\n";
+            }
+            else if (form == 1)
+                text += "af_freq_" + n + " = " + values[next() % values.size()] + "\n";
+            else if (form < 4)
+            {
+                text += "af_freq_" + n + " = 0.0" + std::to_string(1 + next() % 9);
+                text += ", " + std::to_string(next() % 3);
+                text += "." + std::to_string(next() % 10) + "\n";
+            }
+            if (next() % 4 != 0)
+                text += "af_sound_" + n + "_ = detectors\\beep" + std::to_string(next() % 3) + ", 1\n";
+            if (next() % 4 == 0)
+                text += "af_radius_" + n + " = " + std::to_string(next() % 50) + "\n";
+        }
+    }
+    std::string out;
+    DumpDetectorsOf(ParseMadeUp(text), next, out);
+    return out;
+}
+
 // --- the AI graphs
 
 void AddU32(noolith::Bytes& to, std::uint32_t v)
@@ -5180,6 +5888,22 @@ int main(int argc, char** argv)
         out = DumpVideo(argv[2]);
     else if (what == "particlegpu" && argc > 2)
         out = DumpParticleGpuSeed(argv[2]);
+    else if (what == "items" && argc > 2)
+        out = DumpItems(argv[2]);
+    else if (what == "item" && argc > 2)
+        out = DumpItemSeed(argv[2]);
+    else if (what == "trades" && argc > 2)
+        out = DumpTrades(argv[2]);
+    else if (what == "trade" && argc > 2)
+        out = DumpTradeSeed(argv[2]);
+    else if (what == "upgrades" && argc > 2)
+        out = DumpUpgrades(argv[2]);
+    else if (what == "upgrade" && argc > 2)
+        out = DumpUpgradeSeed(argv[2]);
+    else if (what == "detectors" && argc > 2)
+        out = DumpDetectors(argv[2]);
+    else if (what == "detector" && argc > 2)
+        out = DumpDetectorSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

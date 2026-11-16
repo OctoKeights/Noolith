@@ -110,9 +110,25 @@
 //!                                      the manifest and what it is taken for
 //!   noolith-parity conversion <install>  an install converted but for its textures and levels,
 //!                                      then a few textures and one level: the same
+//!   noolith-parity items <folder>      a game folder's system.ltx: every section that is an
+//!                                      item, with all it is read as
+//!   noolith-parity trades <folder>     a game folder's trade lists (trade*.ltx): every section
+//!                                      as a trader's buying, selling and showing terms, and
+//!                                      prices at made-up attitudes and wear
+//!   noolith-parity upgrades <folder>   a game folder's upgradable items: each one's tree, then
+//!                                      upgrades installed one after another under both games'
+//!                                      rules, with what they add to its settings
+//!   noolith-parity detectors <folder>  a game folder's detectors and artefacts, and each
+//!                                      detector carried for 40 frames among the artefacts
+//!   noolith-parity item|trade|upgrade|detector <seed>  the same over made-up configs
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
+use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
+use noolith_data::game::items::ItemCatalogue;
+use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
+use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
+use noolith_data::ini::NoFiles;
 use noolith_data::action_planner::{ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState};
 use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph};
 use noolith_data::animation::{read_motions, write_nanim};
@@ -139,7 +155,7 @@ use noolith_data::texture::{guess_texture_role, is_srgb_role, mip_data_size, rea
 use noolith_data::texture_enhance::{decode_ntex, enhance_texture, GpuTextureJob, GpuTextureResult, TextureEnhanceOptions};
 use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
 use noolith_data::weather::{direction_from_hp, dynamic_sun_direction, parse_game_time, pick_dynamic_weather, weather_hour_changed, weather_time_weight, WeatherConfigs, WeatherCycle, WeatherKey, WeatherMix, WeatherVec3};
-use noolith_data::text::{cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, to_game_bytes, to_utf8, utf8_to_cp1251};
+use noolith_data::text::{atof, cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, lower, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
@@ -2726,6 +2742,806 @@ fn dump_convert_install(folder: &str) -> Vec<u8> {
     out
 }
 
+// --- the game's rules (game::items, trade, upgrades, detector)
+
+/// A float as its bits; every not-a-number as one (which of them an operation gives is the
+/// processor's business).
+fn num(value: f32) -> String {
+    if value.is_nan() {
+        "nan".to_string()
+    } else {
+        bits(value)
+    }
+}
+
+/// A game folder's configs: its "configs" or "config" folder, or the folder itself.
+fn config_folder_of(folder: &str) -> String {
+    for name in ["configs", "config"] {
+        if Path::new(folder).join(name).is_dir() {
+            return format!("{folder}/{name}");
+        }
+    }
+    folder.to_string()
+}
+
+fn parse_made_up(text: &str) -> Rc<Ini> {
+    Rc::new(Ini::parse(text, "", &NoFiles))
+}
+
+/// Values as a config might have them: numbers of every shape, words, lists, nothing.
+const MADE_UP_VALUES: [&str; 30] = [
+    "0", "1", "2", "3", "7", "12", "0.5", "0.05", "1.5", "-0.25", "30", "100", "1e2", "-7.9", " 4 ", "0x10", "2147483648", "-3000000000", "abc", "true", "on", "false", "1, 2",
+    "0.3,0.7", "0.05, 2, 9", ",", "nan", "inf", "1.0f", "",
+];
+
+/// One of the made-up values.
+fn made_up_value(next: &dyn Fn() -> u32) -> &'static str {
+    MADE_UP_VALUES[(next() % MADE_UP_VALUES.len() as u32) as usize]
+}
+
+/// Sections <prefix>0, <prefix>1, ...: each perhaps a child of an earlier one, with one in
+/// `one_in` of `lines`, most of them with a value.
+fn made_up_sections(next: &dyn Fn() -> u32, prefix: &str, count: u32, lines: &[&str], one_in: u32) -> String {
+    let mut text = String::new();
+    for i in 0..count {
+        text += &format!("[{prefix}{i}]");
+        if i > 0 && next() % 3 == 0 {
+            text += &format!(":{prefix}{}", next() % i);
+        }
+        text += "\n";
+        for line in lines {
+            if next() % one_in != 0 {
+                continue;
+            }
+            text += line;
+            if next() % 8 != 0 {
+                text += &format!(" = {}", made_up_value(next));
+            }
+            text += "\n";
+        }
+    }
+    text
+}
+
+fn dump_float_map(label: &str, map: &BTreeMap<String, f32>, out: &mut Vec<u8>) {
+    out.extend_from_slice(label.as_bytes());
+    for (name, value) in map {
+        out.push(b' ');
+        escape(name, out);
+        out.extend_from_slice(format!("={}", num(*value)).as_bytes());
+    }
+    out.push(b'\n');
+}
+
+/// Every section of a config as an item: all it is read as, or that it is none.
+fn dump_items_of(system: Rc<Ini>, out: &mut Vec<u8>) {
+    let catalogue = ItemCatalogue::new(Some(Rc::clone(&system)));
+    let mut items = 0usize;
+    for section in system.sections() {
+        let Some(i) = catalogue.get(&section.name) else { continue };
+        items += 1;
+        out.extend_from_slice(b"item ");
+        escape(&i.section, out);
+        out.extend_from_slice(b" class ");
+        escape(&i.class_name, out);
+        out.extend_from_slice(format!(" kind {} name ", i.kind as i32).as_bytes());
+        escape(&i.name, out);
+        out.extend_from_slice(b" short ");
+        escape(&i.name_short, out);
+        out.extend_from_slice(b" description ");
+        escape(&i.description, out);
+        out.extend_from_slice(
+            format!(
+                "\n grid {} {} {} {} weight {} cost {} slot {} belt {} quest {} condition {} ruck {} weapon {}\n magazine {} {} ammo",
+                i.grid_x,
+                i.grid_y,
+                i.grid_width,
+                i.grid_height,
+                num(i.weight),
+                num(i.cost),
+                i.slot,
+                i.belt as u8,
+                i.quest_item as u8,
+                i.using_condition as u8,
+                i.default_to_ruck as u8,
+                i.is_weapon() as u8,
+                i.mag_size,
+                i.ammo_elapsed
+            )
+            .as_bytes(),
+        );
+        for name in &i.ammo_classes {
+            out.push(b' ');
+            escape(name, out);
+        }
+        out.extend_from_slice(b" grenades");
+        for name in &i.grenade_classes {
+            out.push(b' ');
+            escape(name, out);
+        }
+        out.extend_from_slice(b" modes ");
+        escape(&i.fire_modes, out);
+        out.extend_from_slice(
+            format!(
+                " box {}\n eat {} {} {} {} {} {} {} {} {} sound ",
+                i.box_size,
+                i.portions,
+                num(i.eat_health),
+                num(i.eat_power),
+                num(i.eat_max_power),
+                num(i.eat_satiety),
+                num(i.eat_radiation),
+                num(i.eat_alcohol),
+                num(i.wounds_heal),
+                num(i.boost_time)
+            )
+            .as_bytes(),
+        );
+        escape(&i.use_sound, out);
+        out.extend_from_slice(
+            format!(
+                " more {} {} {} asked {} {} {} ",
+                num(i.additional_weight),
+                i.artefact_count,
+                num(i.power_loss),
+                num(i.property("burn_protection")),
+                num(i.property("health_restore")),
+                num(catalogue.float(&section.name, "cost", -1.0))
+            )
+            .as_bytes(),
+        );
+        escape(&catalogue.string(&section.name, "class", "?"), out);
+        out.push(b'\n');
+        dump_float_map(" boosts", &i.boosts, out);
+        dump_float_map(" properties", &i.properties, out);
+        // The same one the second time.
+        if !catalogue.get(&section.name).is_some_and(|again| Rc::ptr_eq(&again, &i)) {
+            out.extend_from_slice(b" NOT KEPT\n");
+        }
+    }
+    out.extend_from_slice(format!("items {items} of {} sections\n", system.section_count()).as_bytes());
+    let none = ItemCatalogue::default();
+    out.extend_from_slice(format!("without a config {} {} {}\n", none.get("anything").is_some() as u8, num(none.float("a", "b", 2.5)), none.string("a", "b", "c")).as_bytes());
+}
+
+fn dump_items(folder: &str) -> Vec<u8> {
+    let system = Rc::new(Ini::load_file(&format!("{}/system.ltx", config_folder_of(folder))));
+    let mut out = Vec::new();
+    dump_items_of(system, &mut out);
+    out
+}
+
+fn dump_item_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const LINES: [&str; 60] = [
+        "inv_grid_x",
+        "inv_grid_y",
+        "inv_grid_width",
+        "inv_grid_height",
+        "inv_name",
+        "inv_name_short",
+        "description",
+        "inv_weight",
+        "cost",
+        "slot",
+        "belt",
+        "quest_item",
+        "default_to_ruck",
+        "use_condition",
+        "ammo_mag_size",
+        "ammo_elapsed",
+        "ammo_class",
+        "grenade_class",
+        "fire_modes",
+        "box_size",
+        "eat_portions_num",
+        "eat_health",
+        "eat_power",
+        "eat_max_power",
+        "eat_satiety",
+        "eat_radiation",
+        "eat_alcohol",
+        "wounds_heal_perc",
+        "boost_time",
+        "boost_health_restore",
+        "boost_radiation_protection",
+        "boost_",
+        "use_sound",
+        "burn_protection",
+        "shock_protection",
+        "radiation_protection",
+        "chemical_burn_protection",
+        "telepatic_protection",
+        "strike_protection",
+        "explosion_protection",
+        "wound_protection",
+        "fire_wound_protection",
+        "health_restore_speed",
+        "radiation_restore_speed",
+        "satiety_restore_speed",
+        "power_restore_speed",
+        "bleeding_restore_speed",
+        "additional_inventory_weight",
+        "additional_inventory_weight2",
+        "burn_immunity",
+        "shock_immunity",
+        "radiation_immunity",
+        "telepatic_immunity",
+        "chemical_burn_immunity",
+        "strike_immunity",
+        "explosion_immunity",
+        "wound_immunity",
+        "fire_wound_immunity",
+        "artefact_count",
+        "power_loss",
+    ];
+    const CLASSES: [&str; 22] = [
+        "WP_PM", "WP_KNIFE", "WP_BINOC", "WP_SCOPE", "W_RPG7", "G_F1", "II_BOLT", "AMMO_S", "S_VOG25", "E_STLK", "E_HLMET", "ARTEFACT", "AF_MEDUZA", "S_FOOD", "II_MEDKI",
+        "DET_ELIT", "D_SIMDET", "TORCH_S", "D_PDA", "O_PHYS_S", "wp_pm", "",
+    ];
+    let count = 6 + next() % 20;
+    let mut text = made_up_sections(&next, "s", count, &LINES, 3);
+    // Their classes, the grid most have, and where some keep their immunities.
+    for i in 0..count {
+        text += &format!("[c{i}]:s{i}\n");
+        if next() % 6 != 0 {
+            text += &format!("class = {}\n", CLASSES[(next() % 22) as usize]);
+        }
+        if next() % 4 != 0 {
+            text += &format!("inv_grid_x = {}\n", next() % 20);
+        }
+        if next() % 3 == 0 {
+            text += &format!("hit_absorbation_sect = s{}\n", next() % (count + 2));
+        }
+    }
+    let mut out = Vec::new();
+    dump_items_of(parse_made_up(&text), &mut out);
+    out
+}
+
+/// A trader's terms after one section was read as its buying, selling and showing list: every
+/// item of the section, and what each costs at made-up conditions, attitudes and discounts.
+fn dump_trade_section(lists: &Ini, section: &str, system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
+    let mut trader = TradeParameters::default();
+    trader.load_defaults(system);
+    trader.process(TradeDeal::Buy, lists, section, system);
+    trader.process(TradeDeal::Sell, lists, section, system);
+    trader.process_show(lists, section);
+    out.extend_from_slice(b"terms ");
+    escape(section, out);
+    out.push(b'\n');
+    const ATTITUDES: [i32; 7] = [-1000, -400, 0, 250, 1000, 5000, NO_TRADE_GOODWILL];
+    const CONDITIONS: [f32; 4] = [1.0, 0.37, 0.0, 0.99];
+    const DISCOUNTS: [f32; 4] = [1.0, 0.8, 1.25, 0.0];
+    let count = lists.line_count(section);
+    for i in 0..=count {
+        // (And one the section does not name, which the defaults decide.)
+        let name = match lists.read_line(section, i as i32) {
+            Some(line) if i < count => line.name.clone(),
+            _ => "no_such_thing".to_string(),
+        };
+        let cost = system.read_string(&name, "cost").map_or(100.0, |text| atof(text) as f32);
+        escape(&name, out);
+        for deal in [TradeDeal::Buy, TradeDeal::Sell] {
+            let factors = *trader.factors(deal, &name);
+            out.extend_from_slice(format!(" {} {} {}", trader.enabled(deal, &name) as u8, num(factors.friend_factor), num(factors.enemy_factor)).as_bytes());
+            let attitude = ATTITUDES[(next() % 7) as usize];
+            let condition = CONDITIONS[(next() % 4) as usize];
+            let discount = DISCOUNTS[(next() % 4) as usize];
+            out.extend_from_slice(
+                format!(" {} {}", trade_price(&trader, deal, &name, cost, 1.0, 0, 1.0), trade_price(&trader, deal, &name, cost, condition, attitude, discount)).as_bytes(),
+            );
+        }
+        out.extend_from_slice(format!(" shown {}\n", trader.shown(&name) as u8).as_bytes());
+    }
+    // The scripts' own default factors.
+    trader.set_defaults(TradeDeal::Buy, 0.7, 0.1);
+    out.extend_from_slice(
+        format!("defaults {} {}\n", num(trader.factors(TradeDeal::Buy, "no_such_thing").friend_factor), trade_price(&trader, TradeDeal::Buy, "no_such_thing", 1000.0, 0.5, 300, 1.0))
+            .as_bytes(),
+    );
+}
+
+/// Every trade list of a game's configs (the files named trade*.ltx, wherever the game keeps
+/// them), each of its sections read as a trader's terms.
+fn dump_trades(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let system = Ini::load_file(&format!("{configs}/system.ltx"));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    fn walk(folder: &Path, base: &Path, files: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(folder) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, files);
+            } else if path.is_file() {
+                let file = lower(&path_to_utf8(Path::new(&entry.file_name())));
+                if file.starts_with("trade") && file.len() > 4 && file.ends_with(".ltx") {
+                    files.push(path_to_utf8(&lexically_relative(&path, base)).replace('\\', "/"));
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(Path::new(&configs), Path::new(&configs), &mut files);
+    files.sort();
+    let mut out = format!("trade lists {}\n", files.len()).into_bytes();
+    for name in &files {
+        let lists = Ini::load_file(&format!("{configs}/{name}"));
+        out.extend_from_slice(format!("list {name} {}\n", lists.section_count()).as_bytes());
+        for section in lists.sections() {
+            dump_trade_section(&lists, &section.name, &system, &next, &mut out);
+        }
+    }
+    out
+}
+
+fn dump_trade_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    // The game's items and its default factors (some missing, some odd).
+    let mut system_text = "[trade]\n".to_string();
+    for line in ["buy_price_factor_hostile", "buy_price_factor_friendly", "sell_price_factor_hostile", "sell_price_factor_friendly"] {
+        if next() % 4 != 0 {
+            system_text += &format!("{line} = {}\n", made_up_value(&next));
+        }
+    }
+    let items = 3 + next() % 10;
+    for i in 0..items {
+        system_text += &format!("[item{i}]\n");
+        if next() % 5 != 0 {
+            system_text += &format!("cost = {}\n", next() % 5000);
+        }
+    }
+    // Lists: items with two factors, with one, named alone, with nothing after the sign, and
+    // names the game does not have.
+    let mut list_text = String::new();
+    let sections = 1 + next() % 4;
+    for s in 0..sections {
+        list_text += &format!("[list{s}]\n");
+        for i in 0..items + 2 {
+            let shape = next() % 7;
+            if shape == 0 {
+                continue;
+            }
+            list_text += &format!("item{i}");
+            if shape == 1 {
+                list_text += &format!(" = {}", made_up_value(&next));
+            } else if shape == 2 {
+                list_text += &format!(" = 0.{}", next() % 100);
+                list_text += &format!(", {}", next() % 3);
+                list_text += &format!(".{}", next() % 10);
+            } else if shape == 3 {
+                list_text += &format!(" = {}", next() % 3);
+                list_text += &format!(".{}", next() % 100);
+            } else if shape == 4 {
+                list_text += " =";
+            }
+            list_text += "\n";
+        }
+    }
+    let system = parse_made_up(&system_text);
+    let lists = parse_made_up(&list_text);
+    let mut out = Vec::new();
+    for section in lists.sections() {
+        dump_trade_section(&lists, &section.name, &system, &next, &mut out);
+    }
+    dump_trade_section(&lists, "no_such_list", &system, &next, &mut out);
+    out
+}
+
+/// Every item of a config that can be upgraded: its tree, then upgrades installed one after
+/// another under both games' rules, with scripts that answer by what they are asked.
+fn dump_upgrades_of(system: Rc<Ini>, out: &mut Vec<u8>) {
+    let mut manager = UpgradeManager::new(Rc::clone(&system));
+    let ran: Rc<RefCell<Vec<String>>> = Rc::default();
+    // (A game string's chars are its bytes.)
+    let size = |text: &str| text.chars().count();
+    manager.host.precondition = Some(Box::new(move |functor, parameter, section| {
+        let sum = (size(functor) + size(parameter) * 3 + size(section) * 5) % 9;
+        if sum < 5 {
+            0
+        } else {
+            sum as i32 - 5
+        }
+    }));
+    let log = Rc::clone(&ran);
+    manager.host.effect =
+        Some(Box::new(move |functor, parameter, section, loading| log.borrow_mut().push(format!("{functor}({parameter},{section}{}", if loading { ",loading)" } else { ")" }))));
+    manager.host.prerequisites = Some(Box::new(|functor, parameter, section| format!("{functor}({parameter}) for {section}")));
+    const NUMBERS: [&str; 8] = ["cost", "inv_weight", "hit_power", "cam_dispersion", "fire_dispersion_base", "rpm", "ammo_mag_size", "no_such_line"];
+    const TEXTS: [&str; 5] = ["scope_status", "silencer_status", "grenade_launcher_status", "ammo_class", "no_such_line"];
+    let mut items = 0usize;
+    for section in system.sections() {
+        if !system.line_exist(&section.name, "upgrades") && !system.line_exist(&section.name, "upgrade_scheme") {
+            continue;
+        }
+        items += 1;
+        let item = section.name.as_str();
+        out.extend_from_slice(b"item ");
+        escape(item, out);
+        out.extend_from_slice(b" scheme ");
+        escape(&manager.scheme(item), out);
+        out.push(b'\n');
+        let tree: Vec<Upgrade> = manager.upgrades_of(item).into_iter().cloned().collect();
+        for u in &tree {
+            out.extend_from_slice(b" upgrade ");
+            for text in [
+                &u.id,
+                &u.group,
+                &u.name,
+                &u.description,
+                &u.icon,
+                &u.section,
+                &u.precondition_functor,
+                &u.precondition_parameter,
+                &u.effect_functor,
+                &u.effect_parameter,
+                &u.prereq_functor,
+                &u.prereq_parameter,
+            ] {
+                escape(text, out);
+                out.push(b'|');
+            }
+            for effect in &u.effects {
+                escape(effect, out);
+                out.push(b',');
+            }
+            out.push(b'|');
+            for property in &u.properties {
+                escape(property, out);
+                out.push(b',');
+            }
+            out.extend_from_slice(format!("| {} {} known {} ", u.scheme_x, u.scheme_y, u.known as u8).as_bytes());
+            let at = manager.by_index(item, u.scheme_x, u.scheme_y).map_or("-".to_string(), |at| at.id.clone());
+            escape(&at, out);
+            out.extend_from_slice(b" needs ");
+            escape(&manager.prerequisites(&u.id), out);
+            out.push(b'\n');
+        }
+        for clear_sky in [false, true] {
+            manager.clear_sky_rules = clear_sky;
+            let mut installed = Vec::new();
+            manager.init_install(item, &mut installed);
+            out.extend_from_slice(if clear_sky { b" clear sky's rules, comes with".as_slice() } else { b" comes with".as_slice() });
+            for id in &installed {
+                out.push(b' ');
+                escape(id, out);
+            }
+            out.push(b'\n');
+            for u in &tree {
+                let id = u.id.as_str();
+                let before = manager.can_install(item, &installed, id, false) as i32;
+                // (Known from here on: under the second rules every upgrade is.)
+                let was_known = manager.is_known(id);
+                let made = manager.make_known(id);
+                let after = manager.can_install(item, &installed, id, false) as i32;
+                let loading = manager.can_install(item, &installed, id, true) as i32;
+                let done = manager.install(item, &mut installed, id, false);
+                out.extend_from_slice(b"  ");
+                escape(id, out);
+                out.extend_from_slice(format!(" {before} {}{} {after} {loading} {}\n", was_known as u8, made as u8, if done { "installed" } else { "not" }).as_bytes());
+            }
+            out.extend_from_slice(b"  has");
+            for id in &installed {
+                out.push(b' ');
+                escape(id, out);
+            }
+            out.extend_from_slice(b"\n  numbers");
+            for line in NUMBERS {
+                out.extend_from_slice(format!(" {}", num(manager.value(item, &installed, line, 0.25))).as_bytes());
+            }
+            out.extend_from_slice(b"\n  texts");
+            for line in TEXTS {
+                out.push(b' ');
+                escape(&manager.text(item, &installed, line, "none"), out);
+            }
+            out.push(b'\n');
+        }
+    }
+    out.extend_from_slice(format!("upgradable items {items}\n").as_bytes());
+    out.extend_from_slice(
+        format!(
+            "no such: {} {}{}{} [{}] [{}] {}\n",
+            manager.can_install("no_such_item", &[], "no_such_upgrade", false) as i32,
+            manager.find("no_such_upgrade").is_some() as u8,
+            manager.make_known("no_such_upgrade") as u8,
+            manager.is_known("no_such_upgrade") as u8,
+            manager.scheme("no_such_item"),
+            manager.prerequisites("no_such_upgrade"),
+            manager.upgrades_of("no_such_item").len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(format!("effects {}\n", ran.borrow().len()).as_bytes());
+    for line in ran.borrow().iter() {
+        escape(line, out);
+        out.push(b'\n');
+    }
+}
+
+fn dump_upgrades(folder: &str) -> Vec<u8> {
+    let system = Rc::new(Ini::load_file(&format!("{}/system.ltx", config_folder_of(folder))));
+    let mut out = Vec::new();
+    dump_upgrades_of(system, &mut out);
+    out
+}
+
+fn dump_upgrade_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const SETTINGS: [&str; 6] = ["cost", "inv_weight", "hit_power", "rpm", "scope_status", "ammo_class"];
+    let groups = 2 + next() % 6;
+    let upgrades = 3 + next() % 10;
+    let settings = 1 + next() % 5;
+    // A list of up to three of <prefix>0..<prefix>(count): some of them not there.
+    let list = |prefix: &str, count: u32| {
+        let mut text = String::new();
+        let n = next() % 4;
+        for i in 0..n {
+            text += &format!("{}{prefix}{}", if i != 0 { ", " } else { "" }, next() % (count + 1));
+        }
+        text
+    };
+    let mut text = String::new();
+    let items = 1 + next() % 3;
+    for i in 0..items {
+        text += &format!("[item{i}]\n");
+        if next() % 6 != 0 {
+            text += &format!("upgrades = {}\n", list("gr", groups));
+        }
+        if next() % 3 != 0 {
+            text += &format!("upgrade_scheme = scheme_{}\n", next() % 3);
+        }
+        if next() % 2 == 0 {
+            text += &format!("installed_upgrades = {}\n", list("up", upgrades));
+        }
+        for line in SETTINGS {
+            if next() % 2 == 0 {
+                text += &format!("{line} = {}\n", made_up_value(&next));
+            }
+        }
+    }
+    for i in 0..groups {
+        text += &format!("[gr{i}]\n");
+        if next() % 8 != 0 {
+            text += &format!("elements = {}\n", list("up", upgrades));
+        }
+    }
+    for i in 0..upgrades {
+        text += &format!("[up{i}]\n");
+        if next() % 6 != 0 {
+            text += &format!("section = set{}\n", next() % (settings + 1));
+        }
+        if next() % 2 == 0 {
+            text += &format!("known = {}\n", made_up_value(&next));
+        }
+        if next() % 3 != 0 {
+            text += &format!("scheme_index = {}", next() % 3);
+            text += &format!(", {}\n", next() % 4);
+        } else if next() % 2 == 0 {
+            text += &format!("scheme_index = {}\n", made_up_value(&next));
+        }
+        if next() % 2 == 0 {
+            text += &format!("effects = {}\n", list("gr", groups));
+        }
+        if next() % 2 == 0 {
+            text += "property = prop_a, prop_b\n";
+        }
+        for line in ["name", "description", "icon", "precondition_functor", "precondition_parameter", "effect_functor", "effect_parameter", "prereq_functor", "prereq_params"] {
+            if next() % 2 == 0 {
+                text += &format!("{line} = {}\n", "x".repeat((1 + next() % 9) as usize));
+            }
+        }
+    }
+    for i in 0..settings {
+        text += &format!("[set{i}]\n");
+        for line in SETTINGS {
+            if next() % 2 == 0 {
+                text += &format!("{line} = {}\n", made_up_value(&next));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    dump_upgrades_of(parse_made_up(&text), &mut out);
+    out
+}
+
+/// Every detector of a config with its settings, every artefact with its rank, then each
+/// detector carried for some frames among artefacts scattered around it.
+fn dump_detectors_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
+    let mut detectors: Vec<(String, DetectorParams)> = Vec::new();
+    let mut artefacts: Vec<DetectedArtefact> = Vec::new();
+    for section in system.sections() {
+        if let Some(params) = DetectorParams::load(system, &section.name) {
+            out.extend_from_slice(b"detector ");
+            escape(&section.name, out);
+            out.extend_from_slice(format!(" kind {} rank {} {} {}\n", params.kind as i32, params.rank, num(params.radius), num(params.vis_radius)).as_bytes());
+            for (artefact, kind) in &params.types {
+                out.extend_from_slice(b" finds ");
+                escape(artefact, out);
+                out.extend_from_slice(format!(" {} {} {} ", num(kind.period_near), num(kind.period_far), num(kind.radius)).as_bytes());
+                escape(&kind.sound, out);
+                out.push(b'\n');
+            }
+            detectors.push((section.name.clone(), params));
+        }
+        if system.line_exist(&section.name, "af_rank") || system.line_exist(&section.name, "can_be_controlled") {
+            let mut a = DetectedArtefact::default();
+            read_artefact_detection(system, &section.name, &mut a);
+            a.id = (artefacts.len() + 1) as u16;
+            out.extend_from_slice(b"artefact ");
+            escape(&a.section, out);
+            out.extend_from_slice(format!(" rank {} hides {}\n", a.rank, a.can_hide as u8).as_bytes());
+            if artefacts.len() < 40 {
+                artefacts.push(a);
+            }
+        }
+    }
+    // A number of metres a float holds exactly, within `reach` either way.
+    let metres = |reach: i32| ((next() % (reach * 16 + 1) as u32) as i32 - reach * 8) as f32 / 8.0;
+    for (name, params) in &detectors {
+        out.extend_from_slice(b"carried ");
+        escape(name, out);
+        out.push(b'\n');
+        let mut around = artefacts.clone();
+        for a in &mut around {
+            for p in &mut a.position {
+                *p = metres(20);
+            }
+        }
+        let mut visible = vec![ArtefactVisibility::default(); around.len()];
+        let mut detector = Detector::new(params.clone());
+        let mut at = [0.0f32; 3];
+        for frame in 0..40 {
+            let dt = (1 + next() % 12) as f32 / 60.0;
+            for p in &mut at {
+                *p += metres(2);
+            }
+            let mut camera = [0.0f32; 3];
+            for k in 0..3 {
+                camera[k] = at[k] + metres(1);
+            }
+            if frame == 25 {
+                detector.reset();
+            }
+            let f = detector.update(dt, &at, &camera, &around);
+            out.extend_from_slice(format!(" {frame} seen").as_bytes());
+            for id in &f.seen {
+                out.extend_from_slice(format!(" {id}").as_bytes());
+                if visible[*id as usize - 1].show() {
+                    out.push(b'!');
+                }
+            }
+            for a in 0..around.len() {
+                if visible[a].update(dt * 20.0, around[a].rank) {
+                    out.extend_from_slice(format!(" hid {}", a + 1).as_bytes());
+                }
+            }
+            out.extend_from_slice(format!(" nearest {} {} beep {} ", if f.has_nearest { f.nearest.to_string() } else { "-".to_string() }, num(f.signal), f.beep as u8).as_bytes());
+            escape(&f.beep_sound, out);
+            out.extend_from_slice(
+                format!(
+                    " {} {} to {} {} {} {} dots",
+                    num(f.beep_frequency),
+                    num(f.flash_seconds),
+                    f.has_direction as u8,
+                    num(f.direction[0]),
+                    num(f.direction[1]),
+                    num(f.direction[2])
+                )
+                .as_bytes(),
+            );
+            for dot in &f.dots {
+                out.extend_from_slice(format!(" {}:", dot.id).as_bytes());
+                escape(&dot.section, out);
+                out.extend_from_slice(format!(":{}{}{}", num(dot.position[0]), num(dot.position[1]), num(dot.position[2])).as_bytes());
+            }
+            out.push(b'\n');
+        }
+    }
+    out.extend_from_slice(format!("detectors {}\n", detectors.len()).as_bytes());
+}
+
+fn dump_detectors(folder: &str) -> Vec<u8> {
+    let system = Ini::load_file(&format!("{}/system.ltx", config_folder_of(folder)));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut out = Vec::new();
+    dump_detectors_of(&system, &next, &mut out);
+    out
+}
+
+fn dump_detector_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let artefacts = 2 + next() % 6;
+    let mut text = String::new();
+    for i in 0..artefacts {
+        text += &format!("[af{i}]\n");
+        if next() % 5 != 0 {
+            text += &format!("af_rank = {}\n", next() % 4);
+        } else {
+            text += &format!("af_rank = {}\n", made_up_value(&next));
+        }
+        let hides = next() % 3;
+        if hides == 1 {
+            text += "can_be_controlled = true\n";
+        } else if hides == 2 {
+            text += &format!("can_be_controlled = {}\n", made_up_value(&next));
+        }
+    }
+    const CLASSES: [&str; 6] = ["DET_SIMP", "DET_ADVA", "DET_ELIT", "DET_SCIE", "II_MEDKI", "det_simp"];
+    let detectors = 1 + next() % 5;
+    for i in 0..detectors {
+        text += &format!("[det{i}]");
+        if i > 0 && next() % 3 == 0 {
+            text += &format!(":det{}", next() % i);
+        }
+        text += "\n";
+        if next() % 8 != 0 {
+            text += &format!("class = {}\n", CLASSES[(next() % 6) as usize]);
+        }
+        if next() % 3 != 0 {
+            text += &format!("af_radius = {}\n", 5 + next() % 60);
+        } else if next() % 2 == 0 {
+            text += &format!("af_radius = {}\n", made_up_value(&next));
+        }
+        if next() % 2 == 0 {
+            text += &format!("af_vis_radius = {}\n", next() % 12);
+        }
+        // af_class_1, 2, ...: now and then one is left out (which ends the list), names an
+        // artefact the game does not have, or has its settings in the oldest form.
+        let kinds = next() % 6;
+        for n in 1..=kinds {
+            if next() % 9 == 0 {
+                continue;
+            }
+            text += &format!("af_class_{n} = af{}\n", next() % (artefacts + 1));
+            let form = next() % 5;
+            if form == 0 {
+                text += &format!("af_min_freq_{n} = {}\n", made_up_value(&next));
+                text += &format!("af_max_freq_{n} = {}\n", 1 + next() % 20);
+            } else if form == 1 {
+                text += &format!("af_freq_{n} = {}\n", made_up_value(&next));
+            } else if form < 4 {
+                text += &format!("af_freq_{n} = 0.0{}", 1 + next() % 9);
+                text += &format!(", {}", next() % 3);
+                text += &format!(".{}\n", next() % 10);
+            }
+            if next() % 4 != 0 {
+                text += &format!("af_sound_{n}_ = detectors\\beep{}, 1\n", next() % 3);
+            }
+            if next() % 4 == 0 {
+                text += &format!("af_radius_{n} = {}\n", next() % 50);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    dump_detectors_of(&parse_made_up(&text), &next, &mut out);
+    out
+}
+
 fn add_u32(to: &mut Vec<u8>, v: u32) {
     to.extend_from_slice(&v.to_le_bytes());
 }
@@ -4864,6 +5680,14 @@ fn main() {
         (Some("particlesgpu"), Some(path)) => dump_particles_gpu(path),
         (Some("video"), Some(path)) => dump_video(path),
         (Some("particlegpu"), Some(seed)) => dump_particle_gpu_seed(seed),
+        (Some("items"), Some(folder)) => dump_items(folder),
+        (Some("item"), Some(seed)) => dump_item_seed(seed),
+        (Some("trades"), Some(folder)) => dump_trades(folder),
+        (Some("trade"), Some(seed)) => dump_trade_seed(seed),
+        (Some("upgrades"), Some(folder)) => dump_upgrades(folder),
+        (Some("upgrade"), Some(seed)) => dump_upgrade_seed(seed),
+        (Some("detectors"), Some(folder)) => dump_detectors(folder),
+        (Some("detector"), Some(seed)) => dump_detector_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

@@ -70,6 +70,21 @@
 #             folder, onto manifests of every kind, and after the install changes. Each time
 #             the report, every file written, the indexes, the manifest and what the data is
 #             taken for, 50 times (needs no files)
+#   items     each game folder's system.ltx: every section that is an inventory item, with
+#             all it is read as (icon, weight, cost, slot, a weapon's magazine, food's effects
+#             and boosts, an outfit's and an artefact's protections)
+#   trades    each game folder's trade lists (the files named trade*.ltx): every section as a
+#             trader's buying, selling and showing terms, and each item's price at made-up
+#             wear, attitudes and discounts
+#   upgrades  each game folder's upgradable items: each one's tree of upgrades, then every
+#             upgrade tried and installed in turn under Call of Pripyat's and Clear Sky's
+#             rules (with scripts that answer by what they are asked), and what the installed
+#             ones make of the item's settings
+#   detectors each game folder's detectors and artefacts, and each detector carried for 40
+#             frames among the artefacts: what it finds, its beeps, lamp, arrow and screen
+#   item, trade, upgrade, detector  the same four over made-up configs (values of every shape,
+#             sections missing, lists that lead nowhere or in circles), 50 times each (need
+#             no files)
 #   vfs       a folder that is a game's install mounted as a virtual file system: mount order,
 #             every resolved file and what reading it gives, the source fingerprint
 #   textures  an install's textures converted: the report, every file written and the index
@@ -192,6 +207,10 @@ seeded planner 50
 seeded particle 50
 seeded particlegpu 50
 seeded convert 50
+seeded item 50
+seeded trade 50
+seeded upgrade 50
+seeded detector 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {
@@ -209,6 +228,10 @@ folder() {
 
 folder aigraphs
 folder weathers
+folder items
+folder trades
+folder upgrades
+folder detectors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {

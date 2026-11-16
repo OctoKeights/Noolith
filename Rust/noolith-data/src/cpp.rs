@@ -31,6 +31,25 @@ pub fn f64_to_u32(v: f64) -> u32 {
     }
 }
 
+/// `std::min` for floats: the first unless the second is less (so the first when either is not
+/// a number).
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if b < a {
+        b
+    } else {
+        a
+    }
+}
+
+/// `std::max` for floats: the first unless it is less than the second.
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if a < b {
+        b
+    } else {
+        a
+    }
+}
+
 /// `static_cast<std::uint64_t>` of a double, as the C++ build (x86-64, GCC) makes it: a
 /// negative number wraps round, as do those past the 63rd bit up to the 64th; what fits
 /// neither way gives the 63rd bit alone, or 0 from 2^64 up.
@@ -120,6 +139,7 @@ mod tests {
         assert_eq!((to_int(-1.9), to_int(2.5), to_int(3e9), to_int(-3e9), to_int(f32::NAN)), (-1, 2, i32::MIN, i32::MIN, i32::MIN));
         assert_eq!((to_u32(7.9), to_u32(-1.0), to_u32(4_294_967_296.0), to_u32(1e30), to_u32(f32::NAN)), (7, u32::MAX, 0, 0, 0));
         assert_eq!((f64_to_u32(7.9), f64_to_u32(-1.0), f64_to_u32(4_294_967_297.0), f64_to_u32(1e30), f64_to_u32(f64::INFINITY)), (7, u32::MAX, 1, 0, 0));
+        assert!(min_f32(1.0, 2.0) == 1.0 && min_f32(f32::NAN, 2.0).is_nan() && min_f32(2.0, f32::NAN) == 2.0 && max_f32(1.0, 2.0) == 2.0 && max_f32(2.0, f32::NAN) == 2.0);
         assert_eq!((f64_to_u64(7.9), f64_to_u64(-1.0), f64_to_u64(1e19), f64_to_u64(1e30), f64_to_u64(f64::NAN)), (7, u64::MAX, 10_000_000_000_000_000_000, 0, 1 << 63));
         assert_eq!((f64_to_int(-1.9), f64_to_int(2_147_483_647.5), f64_to_int(3e9), f64_to_int(-3e9), f64_to_int(f64::NAN)), (-1, i32::MAX, i32::MIN, i32::MIN, i32::MIN));
     }
