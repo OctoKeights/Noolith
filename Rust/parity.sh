@@ -165,6 +165,10 @@
 #             mouse, wheel, keys and text), 50 times (needs no files)
 #   messageboxes  every template of each game folder's message_box.xml as a dialog: its
 #             tree, what it draws, and Enter and Escape pressed on it
+#   keybindings  the Controls tab's list of each game folder (its ui_mm_opt.xml,
+#             ui_keybinding.xml and default bindings): the tree, every key shown, then 150
+#             made-up doings (keys clicked and pressed, saved, undone, the list scrolled)
+#   keybinding  the same over made-up files, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -336,6 +340,7 @@ seeded binding 50
 seeded window 50
 seeded control 50
 seeded uidialog 50
+seeded keybinding 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -377,6 +382,7 @@ folder uicores
 folder bindings
 folder layouts
 folder messageboxes
+folder keybindings
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

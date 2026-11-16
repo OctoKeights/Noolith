@@ -220,6 +220,11 @@
 //   NoolithParityDump messageboxes <folder>  every template of a game folder's message_box.xml
 //                                         as a dialog: its tree, what it draws, and Enter and
 //                                         Escape pressed on it
+//   NoolithParityDump keybindings <folder>  the Controls tab's list of a game folder (its
+//                                         ui_mm_opt.xml, ui_keybinding.xml and default
+//                                         bindings), then 150 made-up doings: keys clicked and
+//                                         pressed, saved, undone
+//   NoolithParityDump keybinding <seed>   the same over made-up files
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -281,6 +286,7 @@
 #include "NoolithData/Ui/UiControls.h"
 #include "NoolithData/Ui/UiXmlInit.h"
 #include "NoolithData/Ui/UiDialog.h"
+#include "NoolithData/Ui/UiKeyBinding.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -10933,6 +10939,233 @@ std::string DumpMessageBoxes(const std::string& folder)
     return out;
 }
 
+// --- the Controls tab's list of keys (Ui/UiKeyBinding)
+
+// A game folder's converted data as the UI reads it: Shadow of Chernobyl's "config" as
+// "configs", and a made-up character table for every font (the workspace has none).
+noolith::ui::FileSystem DumpGameFiles(const std::string& folder)
+{
+    using namespace noolith::ui;
+    const std::string configs = ConfigFolderOf(folder);
+    const std::string configName = configs.size() > folder.size() ? configs.substr(folder.size() + 1) : std::string("configs");
+    const FileSystem disk = DiskFileSystem(folder);
+    const auto place = [configName](const std::string& path) { return path.rfind("configs/", 0) == 0 ? configName + path.substr(7) : path; };
+    std::string table = "[symbol_coords]\nheight = 16\n";
+    for (int c = 32; c < 256; ++c)
+        table += std::to_string(c) + " = " + std::to_string((c % 64) * 12) + ", " + std::to_string((c / 64) * 16) + ", " + std::to_string((c % 64) * 12 + 5 + c % 7) + ", 16\n";
+    FileSystem fs;
+    fs.read = [disk, place, table](const std::string& path, std::string& text) {
+        if (path.rfind("textures/", 0) == 0 && path.size() > 4 && path.compare(path.size() - 4, 4, ".ini") == 0)
+        {
+            text = table;
+            return true;
+        }
+        return disk.read(place(path), text);
+    };
+    fs.list = [disk, place](const std::string& path, const std::string& mask) { return disk.list(place(path), mask); };
+    return fs;
+}
+
+// The path to the first node of a name under a node ("a:b:name"), or "" if there is none.
+bool FindNodePath(const noolith::ui::XmlNode& node, const std::string& name, std::string& path)
+{
+    for (const auto& child : node.children)
+    {
+        const std::string here = path.empty() ? child->name : path + ":" + child->name;
+        if (child->name == name)
+        {
+            path = here;
+            return true;
+        }
+        std::string deeper = here;
+        if (FindNodePath(*child, name, deeper))
+        {
+            path = deeper;
+            return true;
+        }
+    }
+    return false;
+}
+
+void DumpKeyBindingOf(noolith::ui::Context& ctx, const Next& next, std::string& out)
+{
+    using namespace noolith::ui;
+    KeyBindings bindings;
+    bindings.Load(ctx.fs);
+    XmlReader xml;
+    const bool loaded = ctx.LoadXml(xml, "ui_mm_opt.xml");
+    std::string path;
+    const bool found = xml.Root() && FindNodePath(*xml.Root(), "key_binding", path);
+    out += "layout " + std::to_string(loaded) + std::to_string(found) + " [" + path + "]\n";
+    DumpLogWindow* root = new DumpLogWindow("root");
+    root->out = &out;
+    root->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+    KeyBinding* list = new KeyBinding();
+    list->InitFromXml(xml, path, &bindings);
+    root->AttachChild(list);
+    ctx.options.SetCurrentValues("key_binding");
+    ctx.options.SaveBackupValues("key_binding");
+    std::string tree;
+    DumpTreeOf(root, 0, tree);
+    out += tree;
+    const std::vector<EditKeyBind*>& edits = list->Edits();
+    const auto report = [&] {
+        root->Update();
+        ctx.draw.Clear();
+        root->Draw();
+        std::string state;
+        for (EditKeyBind* e : edits)
+            state += e->Action() + " " + std::to_string(e->Key()) + " " + e->GetText() + " " + std::to_string(e->IsEditMode()) + " " + std::to_string(e->GetTextColor()) + " " + RectText(e->GetAbsoluteRect()) + "\n";
+        out += " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " edits " + std::to_string(edits.size()) + " " + Crc(state) + " changed " +
+               std::to_string(ctx.options.IsGroupChanged("key_binding")) + " bound " + Crc(bindings.SaveText()) + "\n";
+    };
+    for (EditKeyBind* e : edits)
+        out += " edit " + e->Action() + " " + std::to_string(e->Key()) + " [" + e->GetText() + "]\n";
+    report();
+    const std::vector<std::pair<std::string, int>>& keys = AllKeys();
+    for (int step = 0; step < 150 && !edits.empty(); ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 12;
+        EditKeyBind* e = edits[(n >> 5) % edits.size()];
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + " " + std::to_string((n >> 5) % edits.size()) + "\n";
+        if (what < 3 || what > 9)
+        {
+            const Rect r = e->GetAbsoluteRect();
+            float x = (r.x1 + r.x2) / 2.0f;
+            float y = (r.y1 + r.y2) / 2.0f;
+            if (what > 9)
+            {
+                x = static_cast<float>(m % 1024);
+                y = static_cast<float>((m >> 11) % 768);
+            }
+            ctx.cursor.set(x, y);
+            const bool handled = root->OnMouseAction(x, y, WINDOW_MOUSE_MOVE);
+            out += " move " + Num(x) + " " + Num(y) + " " + std::to_string(handled) + "\n";
+            if (what == 0)
+            {
+                // A key rebound: seen under the cursor, clicked (long enough after the last click
+                // to be one of its own), and another key pressed.
+                ctx.timeMs += 300;
+                root->Update();
+                root->OnMouseAction(x, y, WINDOW_LBUTTON_DOWN);
+                const int dik = keys[(m >> 3) % keys.size()].second;
+                const bool taken = root->OnKeyboardAction(dik, WINDOW_KEY_PRESSED);
+                out += " rebound " + std::to_string(dik) + " " + std::to_string(taken) + " " + std::to_string(e->Key()) + "\n";
+            }
+        }
+        else if (what == 3 || what == 4 || what == 6 || what == 9)
+        {
+            const int action = what == 3 ? WINDOW_LBUTTON_DOWN : what == 4 ? WINDOW_LBUTTON_UP : what == 6 ? (m % 2 == 0 ? WINDOW_RBUTTON_DOWN : WINDOW_CBUTTON_DOWN) : (m % 2 == 0 ? WINDOW_MOUSE_WHEEL_UP : WINDOW_MOUSE_WHEEL_DOWN);
+            if (action == WINDOW_LBUTTON_DOWN)
+                ctx.mouseDown[0] = true;
+            if (action == WINDOW_LBUTTON_UP)
+                ctx.mouseDown[0] = false;
+            const bool handled = root->OnMouseAction(ctx.cursor.x, ctx.cursor.y, action);
+            out += " mouse " + std::to_string(action) + " " + std::to_string(handled) + "\n";
+        }
+        else if (what == 5)
+        {
+            const int dik = keys[m % keys.size()].second;
+            const bool handled = root->OnKeyboardAction(dik, (m >> 9) % 5 == 0 ? WINDOW_KEY_RELEASED : WINDOW_KEY_PRESSED);
+            out += " key " + std::to_string(dik) + " " + std::to_string(handled) + " " + std::to_string(e->Key()) + std::to_string(e->IsEditMode()) + "\n";
+        }
+        else if (what == 7)
+            ctx.timeMs += m % 300;
+        else
+        {
+            switch (m % 7)
+            {
+            case 0: ctx.options.SetCurrentValues("key_binding"); break;
+            case 1: ctx.options.SaveBackupValues("key_binding"); break;
+            case 2: ctx.options.SaveValues("key_binding"); break;
+            case 3: ctx.options.UndoGroup("key_binding"); break;
+            case 4: bindings.Execute((m >> 3) % 2 == 0 ? "unbind forward" : "bind jump kF9"); list->OnKeyMapChanged(); break;
+            case 5: e->OnOptionsMessage((m >> 3) % 3 == 0 ? "nonsense" : (m >> 3) % 3 == 1 ? e->Action() + "=DIK_W" : "other=" + KeyNameFromCode(e->Key())); break;
+            default: e->OnFocusLost(); break;
+            }
+        }
+        report();
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    delete root;
+    delete list;
+}
+
+std::string DumpKeyBindings(const std::string& folder)
+{
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::ui::Context ctx;
+    ctx.Load(DumpGameFiles(folder), 1024.0f, 768.0f);
+    std::string out;
+    DumpKeyBindingOf(ctx, next, out);
+    return out;
+}
+
+std::string DumpKeyBindingSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string> binds = noolith::ui::KeyBindings::ActionBindNames();
+    const std::vector<std::pair<std::string, int>>& keys = noolith::ui::AllKeys();
+    std::map<std::string, std::string> more;
+    const std::uint32_t shape = next();
+    std::string layout = "<w><tab_controls x=\"100\" y=\"50\" width=\"600\" height=\"500\"><key_binding x=\"10\" y=\"" + std::to_string(20 + shape % 60) + "\" width=\"451\" height=\"" + std::to_string(120 + (shape >> 6) % 200) + "\">";
+    layout += "<header_1 x=\"0\" y=\"0\" width=\"200\" height=\"15\"><texture>ln</texture></header_1><header_2 x=\"200\" y=\"0\" width=\"" + std::to_string(80 + (shape >> 14) % 60) + "\" height=\"15\"><texture>ln</texture></header_2>";
+    if ((shape >> 20) % 5 != 0)
+        layout += "<header_3 x=\"330\" y=\"0\" width=\"100\" height=\"15\"/>";
+    layout += "<frame x=\"0\" y=\"15\" width=\"451\" height=\"180\"><texture>frm</texture></frame>";
+    const std::uint32_t view = next();
+    layout += std::string("<scroll_view x=\"0\" y=\"17\" width=\"449\" height=\"") + std::to_string(80 + view % 180) + "\" always_show_scroll=\"" + (view % 2 == 0 ? "1" : "0") + "\" vert_interval=\"" + std::to_string((view >> 3) % 4) + "\">";
+    layout += std::string("<item_group x=\"0\" y=\"0\" width=\"430\" height=\"") + std::to_string(14 + (view >> 6) % 10) + "\"><text font=\"graffiti22\" color=\"red\"/></item_group>";
+    if ((view >> 12) % 7 != 0)
+        layout += std::string("<item_key x=\"0\" y=\"0\" width=\"430\" height=\"") + std::to_string(12 + (view >> 15) % 12) + "\"><text x=\"10\"/></item_key>";
+    layout += "</scroll_view></key_binding></tab_controls></w>";
+    if (next() % 11 != 0)
+        more["configs/ui/ui_mm_opt.xml"] = layout;
+    std::string list = "<keybinding>";
+    const std::uint32_t groups = next() % 4;
+    for (std::uint32_t g = 0; g < groups; ++g)
+    {
+        const std::uint32_t count = next() % 6;
+        list += g == 2 ? "<group>" : "<group name=\"st_ok\">";
+        for (std::uint32_t c = 0; c < count; ++c)
+        {
+            const std::uint32_t a = next();
+            list += std::string("<command id=\"") + (a % 5 == 0 ? "st_long" : "kb_" + std::to_string(a % 30)) + "\" exe=\"" + ((a >> 5) % 9 == 0 ? std::string("made_up") : binds[(a >> 9) % binds.size()]) + "\"/>";
+        }
+        list += "</group>";
+    }
+    list += "</keybinding>";
+    if (next() % 9 != 0)
+        more["configs/ui/ui_keybinding.xml"] = list;
+    std::string controls;
+    const std::uint32_t lines = next() % 30;
+    for (std::uint32_t i = 0; i < lines; ++i)
+    {
+        const std::uint32_t a = next();
+        controls += std::string(a % 4 == 0 ? "bind_sec " : "bind ") + binds[(a >> 3) % binds.size()] + " k" + keys[(a >> 11) % keys.size()].first.substr(4) + "\n";
+    }
+    more["configs/default_controls.ltx"] = controls;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    if (next() % 2 == 0)
+        more["configs/ui/textures_descr/key.xml"] = "<w><file name=\"ui\\keys\"><texture id=\"ui_options_string\" x=\"0\" y=\"0\" width=\"100\" height=\"16\"/></file></w>";
+    noolith::ui::Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    std::string out = "files " + Crc(layout) + " " + Crc(list) + " " + Crc(controls) + "\n";
+    DumpKeyBindingOf(ctx, next, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -12458,6 +12691,10 @@ int main(int argc, char** argv)
         out = DumpUiDialogSeed(argv[2]);
     else if (what == "messageboxes" && argc > 2)
         out = DumpMessageBoxes(argv[2]);
+    else if (what == "keybindings" && argc > 2)
+        out = DumpKeyBindings(argv[2]);
+    else if (what == "keybinding" && argc > 2)
+        out = DumpKeyBindingSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

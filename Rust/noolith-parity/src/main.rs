@@ -220,6 +220,11 @@
 //!   noolith-parity messageboxes <folder>  every template of a game folder's message_box.xml
 //!                                      as a dialog: its tree, what it draws, and Enter and
 //!                                      Escape pressed on it
+//!   noolith-parity keybindings <folder>  the Controls tab's list of a game folder (its
+//!                                      ui_mm_opt.xml, ui_keybinding.xml and default
+//!                                      bindings), then 150 made-up doings: keys clicked and
+//!                                      pressed, saved, undone
+//!   noolith-parity keybinding <seed>   the same over made-up files
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -286,6 +291,8 @@ use noolith_data::console::ConsoleToken;
 use noolith_data::ui::controls::*;
 use noolith_data::ui::xml_init;
 use noolith_data::ui::dialog::{current_dialog_holder, dialog_construct, dialog_on_destroy, dialog_on_keyboard_action, dialog_show, set_current_dialog_holder, DialogExt, DialogHolder, MessageBoxEx, MessageBoxExt, ScriptWnd, ScriptWndExt};
+use noolith_data::ui::core::UiRef;
+use noolith_data::ui::key_binding::{EditKeyBindExt, KeyBinding, KeyBindingExt, SharedBindings};
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -11778,6 +11785,261 @@ fn dump_message_boxes(folder: &str) -> Vec<u8> {
     text
 }
 
+// --- the Controls tab's list of keys (Ui/UiKeyBinding)
+
+/// A game folder's converted data as the UI reads it: Shadow of Chernobyl's "config" as
+/// "configs", and a made-up character table for every font (the workspace has none).
+fn dump_game_files(folder: &str) -> UiFileSystem {
+    let configs = config_folder_of(folder);
+    let config_name = if configs.len() > folder.len() { configs[folder.len() + 1..].to_string() } else { "configs".to_string() };
+    let disk = disk_file_system(folder);
+    let place = move |path: &str| if path.starts_with("configs/") { format!("{}{}", config_name, &path[7..]) } else { path.to_string() };
+    let mut table = String::from("[symbol_coords]\nheight = 16\n");
+    for c in 32..256 {
+        table += &format!("{} = {}, {}, {}, 16\n", c, (c % 64) * 12, (c / 64) * 16, (c % 64) * 12 + 5 + c % 7);
+    }
+    let (read_disk, read_place) = (disk.clone(), place.clone());
+    let (list_disk, list_place) = (disk, place);
+    UiFileSystem {
+        read: Rc::new(move |path: &str| if path.starts_with("textures/") && path.len() > 4 && path.ends_with(".ini") { Some(table.clone()) } else { read_disk.read(&read_place(path)) }),
+        list: Rc::new(move |path: &str, mask: &str| list_disk.list(&list_place(path), mask)),
+    }
+}
+
+/// The path to the first node of a name under a node ("a:b:name"), if there is one.
+fn find_node_path(node: &XmlNode, name: &str, path: &str) -> Option<String> {
+    for child in &node.children {
+        let here = if path.is_empty() { child.name.clone() } else { format!("{}:{}", path, child.name) };
+        if child.name == name {
+            return Some(here);
+        }
+        if let Some(deeper) = find_node_path(child, name, &here) {
+            return Some(deeper);
+        }
+    }
+    None
+}
+
+fn dump_key_binding_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>) {
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let bindings: SharedBindings = Rc::new(RefCell::new(KeyBindings::default()));
+    let fs = ctx.borrow().fs.clone();
+    bindings.borrow_mut().load(&fs);
+    let mut xml = XmlReader::new();
+    let loaded = ctx.borrow().load_xml(&mut xml, "ui_mm_opt.xml", "ui");
+    let found = xml.root().and_then(|root| find_node_path(root, "key_binding", ""));
+    let path = found.clone().unwrap_or_default();
+    say(&format!("layout {}{} [{}]\n", loaded as i32, found.is_some() as i32, path));
+    let root: Wnd = make_window(DumpLogWindow { base: WindowBase::new("root"), log: DumpLogData { out: out.clone(), callbacks: WndCallback::default() } });
+    root.set_wnd_rect(UiRect::new(0.0, 0.0, 1024.0, 768.0));
+    let list: Wnd = KeyBinding::new();
+    list.init_key_binding_from_xml(&xml, &path, Some(&bindings));
+    root.attach_child(&list);
+    options_set_current_values("key_binding");
+    options_save_backup_values("key_binding");
+    let mut tree = String::new();
+    dump_tree_of(&*root, 0, &mut tree);
+    say(&tree);
+    let edits = list.key_edits();
+    let report = || {
+        root.update();
+        ctx.borrow_mut().draw.clear();
+        root.draw();
+        let mut state = String::new();
+        for e in &edits {
+            state += &format!("{} {} {} {} {} {}\n", e.key_action(), e.key_code(), e.get_text(), e.is_edit_mode() as i32, e.get_text_color(), rect_text(&e.get_absolute_rect()));
+        }
+        let quads = ctx.borrow().draw.quads.clone();
+        say(&format!(
+            " quads {} {} edits {} {:08x} changed {} bound {:08x}\n",
+            quads.len(),
+            hash_quads(&quads),
+            edits.len(),
+            crc32(&to_game_bytes(&state)),
+            options_is_group_changed("key_binding") as i32,
+            crc32(&to_game_bytes(&bindings.borrow().save_text()))
+        ));
+    };
+    for e in &edits {
+        say(&format!(" edit {} {} [{}]\n", e.key_action(), e.key_code(), e.get_text()));
+    }
+    report();
+    let keys = all_keys();
+    for step in 0..150 {
+        if edits.is_empty() {
+            break;
+        }
+        let n = next();
+        let m = next();
+        let what = n % 12;
+        let e = edits[(n >> 5) as usize % edits.len()].clone();
+        say(&format!("step {} {} {}\n", step, what, (n >> 5) as usize % edits.len()));
+        if !(3..=9).contains(&what) {
+            let r = e.get_absolute_rect();
+            let mut x = (r.x1 + r.x2) / 2.0;
+            let mut y = (r.y1 + r.y2) / 2.0;
+            if what > 9 {
+                x = (m % 1024) as f32;
+                y = ((m >> 11) % 768) as f32;
+            }
+            ctx.borrow_mut().cursor = UiVec2::new(x, y);
+            let handled = root.on_mouse_action(x, y, ui_msg::WINDOW_MOUSE_MOVE);
+            say(&format!(" move {} {} {}\n", num(x), num(y), handled as i32));
+            if what == 0 {
+                // A key rebound: seen under the cursor, clicked (long enough after the last click
+                // to be one of its own), and another key pressed.
+                let time = ctx.borrow().time_ms.wrapping_add(300);
+                ctx.borrow_mut().time_ms = time;
+                root.update();
+                root.on_mouse_action(x, y, ui_msg::WINDOW_LBUTTON_DOWN);
+                let dik = keys[(m >> 3) as usize % keys.len()].1;
+                let taken = root.on_keyboard_action(dik, ui_msg::WINDOW_KEY_PRESSED);
+                say(&format!(" rebound {} {} {}\n", dik, taken as i32, e.key_code()));
+            }
+        } else if what == 3 || what == 4 || what == 6 || what == 9 {
+            let action = match what {
+                3 => ui_msg::WINDOW_LBUTTON_DOWN,
+                4 => ui_msg::WINDOW_LBUTTON_UP,
+                6 => {
+                    if m % 2 == 0 {
+                        ui_msg::WINDOW_RBUTTON_DOWN
+                    } else {
+                        ui_msg::WINDOW_CBUTTON_DOWN
+                    }
+                }
+                _ => {
+                    if m % 2 == 0 {
+                        ui_msg::WINDOW_MOUSE_WHEEL_UP
+                    } else {
+                        ui_msg::WINDOW_MOUSE_WHEEL_DOWN
+                    }
+                }
+            };
+            if action == ui_msg::WINDOW_LBUTTON_DOWN {
+                ctx.borrow_mut().mouse_down[0] = true;
+            }
+            if action == ui_msg::WINDOW_LBUTTON_UP {
+                ctx.borrow_mut().mouse_down[0] = false;
+            }
+            let cursor = ctx.borrow().cursor;
+            let handled = root.on_mouse_action(cursor.x, cursor.y, action);
+            say(&format!(" mouse {} {}\n", action, handled as i32));
+        } else if what == 5 {
+            let dik = keys[m as usize % keys.len()].1;
+            let handled = root.on_keyboard_action(dik, if (m >> 9) % 5 == 0 { ui_msg::WINDOW_KEY_RELEASED } else { ui_msg::WINDOW_KEY_PRESSED });
+            say(&format!(" key {} {} {}{}\n", dik, handled as i32, e.key_code(), e.is_edit_mode() as i32));
+        } else if what == 7 {
+            let time = ctx.borrow().time_ms.wrapping_add(m % 300);
+            ctx.borrow_mut().time_ms = time;
+        } else {
+            match m % 7 {
+                0 => options_set_current_values("key_binding"),
+                1 => options_save_backup_values("key_binding"),
+                2 => options_save_values("key_binding"),
+                3 => options_undo_group("key_binding"),
+                4 => {
+                    bindings.borrow_mut().execute(if (m >> 3) % 2 == 0 { "unbind forward" } else { "bind jump kF9" });
+                    list.on_key_map_changed();
+                }
+                5 => e.on_options_message(&match (m >> 3) % 3 {
+                    0 => "nonsense".to_string(),
+                    1 => format!("{}=DIK_W", e.key_action()),
+                    _ => format!("other={}", key_name_from_code(e.key_code())),
+                }),
+                _ => e.on_focus_lost(),
+            }
+        }
+        report();
+    }
+    for w in ctx.borrow().warnings() {
+        say(&format!("warning {w}\n"));
+    }
+    window_destroy(&*root);
+    window_destroy(&*list);
+}
+
+fn dump_key_bindings(folder: &str) -> Vec<u8> {
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    dump_key_binding_of(&ctx, &next, &out);
+    let text = out.borrow().clone();
+    text
+}
+
+fn dump_key_binding_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let binds = KeyBindings::action_bind_names();
+    let keys = all_keys();
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    let shape = next();
+    let mut layout = format!("<w><tab_controls x=\"100\" y=\"50\" width=\"600\" height=\"500\"><key_binding x=\"10\" y=\"{}\" width=\"451\" height=\"{}\">", 20 + shape % 60, 120 + (shape >> 6) % 200);
+    layout += &format!(
+        "<header_1 x=\"0\" y=\"0\" width=\"200\" height=\"15\"><texture>ln</texture></header_1><header_2 x=\"200\" y=\"0\" width=\"{}\" height=\"15\"><texture>ln</texture></header_2>",
+        80 + (shape >> 14) % 60
+    );
+    if (shape >> 20) % 5 != 0 {
+        layout += "<header_3 x=\"330\" y=\"0\" width=\"100\" height=\"15\"/>";
+    }
+    layout += "<frame x=\"0\" y=\"15\" width=\"451\" height=\"180\"><texture>frm</texture></frame>";
+    let view = next();
+    layout += &format!("<scroll_view x=\"0\" y=\"17\" width=\"449\" height=\"{}\" always_show_scroll=\"{}\" vert_interval=\"{}\">", 80 + view % 180, if view % 2 == 0 { "1" } else { "0" }, (view >> 3) % 4);
+    layout += &format!("<item_group x=\"0\" y=\"0\" width=\"430\" height=\"{}\"><text font=\"graffiti22\" color=\"red\"/></item_group>", 14 + (view >> 6) % 10);
+    if (view >> 12) % 7 != 0 {
+        layout += &format!("<item_key x=\"0\" y=\"0\" width=\"430\" height=\"{}\"><text x=\"10\"/></item_key>", 12 + (view >> 15) % 12);
+    }
+    layout += "</scroll_view></key_binding></tab_controls></w>";
+    if next() % 11 != 0 {
+        more.insert("configs/ui/ui_mm_opt.xml".to_string(), layout.clone());
+    }
+    let mut list = String::from("<keybinding>");
+    let groups = next() % 4;
+    for g in 0..groups {
+        let count = next() % 6;
+        list += if g == 2 { "<group>" } else { "<group name=\"st_ok\">" };
+        for _ in 0..count {
+            let a = next();
+            list += &format!(
+                "<command id=\"{}\" exe=\"{}\"/>",
+                if a % 5 == 0 { "st_long".to_string() } else { format!("kb_{}", a % 30) },
+                if (a >> 5) % 9 == 0 { "made_up" } else { binds[(a >> 9) as usize % binds.len()].as_str() }
+            );
+        }
+        list += "</group>";
+    }
+    list += "</keybinding>";
+    if next() % 9 != 0 {
+        more.insert("configs/ui/ui_keybinding.xml".to_string(), list.clone());
+    }
+    let mut controls = String::new();
+    let lines = next() % 30;
+    for _ in 0..lines {
+        let a = next();
+        controls += &format!("{}{} k{}\n", if a % 4 == 0 { "bind_sec " } else { "bind " }, binds[(a >> 3) as usize % binds.len()], &keys[(a >> 11) as usize % keys.len()].0[4..]);
+    }
+    more.insert("configs/default_controls.ltx".to_string(), controls.clone());
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+    if next() % 2 == 0 {
+        more.insert("configs/ui/textures_descr/key.xml".to_string(), "<w><file name=\"ui\\keys\"><texture id=\"ui_options_string\" x=\"0\" y=\"0\" width=\"100\" height=\"16\"/></file></w>".to_string());
+    }
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    out.borrow_mut().extend_from_slice(format!("files {:08x} {:08x} {:08x}\n", crc32(&to_game_bytes(&layout)), crc32(&to_game_bytes(&list)), crc32(&to_game_bytes(&controls))).as_bytes());
+    dump_key_binding_of(&ctx, &next, &out);
+    let text = out.borrow().clone();
+    text
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -13370,6 +13632,8 @@ fn main() {
         (Some("layouts"), Some(folder)) => dump_layouts(folder),
         (Some("uidialog"), Some(seed)) => dump_ui_dialog_seed(seed),
         (Some("messageboxes"), Some(folder)) => dump_message_boxes(folder),
+        (Some("keybindings"), Some(folder)) => dump_key_bindings(folder),
+        (Some("keybinding"), Some(seed)) => dump_key_binding_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

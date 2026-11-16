@@ -4,6 +4,7 @@ pub mod controls;
 pub mod core;
 pub mod dialog;
 pub mod input;
+pub mod key_binding;
 pub mod window;
 pub mod xml;
 pub mod xml_init;
