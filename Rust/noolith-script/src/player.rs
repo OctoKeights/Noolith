@@ -1,0 +1,651 @@
+//! The player's game around the script engine: the port of what
+//! `Source/NoolithScript/Private/NoolithScriptEngine.cpp` (FNoolithScriptEngine and its
+//! FPersistentGame) did in plain C++ for Unreal. The actor, the item catalogue, the hands, the
+//! items lying in the levels and the ballistics outlive the script engine, which starts over
+//! with every level built, so they are a [`PlayerGame`] of their own that each level's engine is
+//! attached to. Here too: the actor's frame, the weapon's frame with its sounds, hits, the
+//! player's status, picking things up, the use key and its tip, and the UI's input sent to the
+//! main menu or to the game's dialogs.
+//!
+//! Positions and directions are X-Ray's (metres, left-handed, Y up), speeds m/s, angles radians:
+//! the front end converts.
+
+use crate::engine::Core;
+use noolith_data::game::actor::{Actor, ActorCondition, Item, Motion};
+use noolith_data::game::combat::{Difficulty, Hit};
+use noolith_data::game::items::ItemCatalogue;
+use noolith_data::game::player_hud::{HudState, PlayerHud};
+use noolith_data::game::weapon::{BallisticsConfig, ShooterState, Shot, WeaponParams};
+use noolith_data::game::world::{World, WorldItem};
+use noolith_data::ini::{DiskFiles, Ini, IniFiles};
+use noolith_data::ui::hud::HudExt;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
+
+pub type ActorRef = Rc<RefCell<Actor>>;
+
+/// The player of the game being played (FPersistentGame).
+pub struct PlayerGame {
+    data_dir: String,
+    /// <data>/configs, or <data>/config where that is what the data has (as the engine's)
+    config_dir: String,
+    system_ini: Rc<Ini>,
+    catalogue: Rc<ItemCatalogue>,
+    actor: RefCell<Option<ActorRef>>,
+    /// the hands and the item in them
+    hud: RefCell<PlayerHud>,
+    ballistics: BallisticsConfig,
+    difficulty: Cell<Difficulty>,
+    /// seconds the weapon has been updated (aim bullets)
+    weapon_time: Cell<f32>,
+    last_moving: Cell<bool>,
+    last_sprinting: Cell<bool>,
+    last_hud_state: Cell<HudState>,
+    /// alife.ltx's time_factor: game seconds a real second
+    time_factor: f32,
+    /// world items thrown out of the inventory, for the front end to place
+    dropped: RefCell<Vec<u32>>,
+    /// the items lying in the levels
+    world: RefCell<World>,
+    /// the use key since the last look
+    use_requested: Cell<bool>,
+    pickup_candidate: Cell<u32>,
+    /// the engine's game UI the drop and use callbacks are on (to know when to set them again)
+    attached_to: RefCell<Weak<noolith_data::ui::game::GameUi>>,
+}
+
+/// How the player moves this frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ActorMotion {
+    pub moving: bool,
+    pub running: bool,
+    pub sprinting: bool,
+    pub jumped: bool,
+}
+
+/// The shooter as the weapon's dispersion sees it (X-Ray's units).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ShooterMotion {
+    /// m/s
+    pub velocity: f32,
+    /// rad/s
+    pub angular_velocity: f32,
+    pub crouch: bool,
+    pub accelerated: bool,
+}
+
+/// A sound the weapon makes this frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WeaponSoundPlay {
+    pub file: String,
+    pub volume: f32,
+    pub delay: f32,
+}
+
+/// What the weapon did this frame (FNoolithWeaponFrame), for the front end to show and play.
+#[derive(Clone, Debug, Default)]
+pub struct WeaponFrameOut {
+    pub sounds: Vec<WeaponSoundPlay>,
+    pub shots: Vec<Shot>,
+    /// a shot was fired (not a knife's blow): the flash, smoke and shell below
+    pub shot: bool,
+    pub flame_particles: String,
+    pub smoke_particles: String,
+    pub shell_particles: String,
+    pub light: bool,
+    pub light_color: [f32; 3],
+    pub light_range: f32,
+    pub light_time: f32,
+    /// the view turned by the recoil this frame, radians
+    pub recoil_pitch: f32,
+    pub recoil_yaw: f32,
+    pub zoomed: bool,
+    /// the scope's field of view when zoomed, degrees (0: none)
+    pub zoom_fov: f32,
+    /// the scope's picture is over the screen: the hands and the weapon aren't drawn
+    pub scope_shown: bool,
+}
+
+/// The player's condition (FNoolithActorStatus).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ActorStatus {
+    pub health: f32,
+    pub power: f32,
+    pub radiation: f32,
+    pub weight: f32,
+    pub max_weight: f32,
+    pub cant_walk: bool,
+    pub cant_sprint: bool,
+    pub dead: bool,
+}
+
+fn atof(text: &str) -> f32 {
+    noolith_data::text::atof(text) as f32
+}
+
+impl PlayerGame {
+    /// The player of a converted game's data folder: its system.ltx with the item configs, the
+    /// catalogue on it, the hands (actor_hud), the ballistics (bullet_manager; Shadow of
+    /// Chernobyl's rule when manifest.json says so), alife.ltx's time factor. No actor yet.
+    pub fn open(data_dir: &str) -> Rc<PlayerGame> {
+        let dir = data_dir.trim_end_matches(['/', '\\']).replace('\\', "/");
+        // (The C++ read <data>/configs only; the engine takes <data>/config when there's no
+        // configs/system.ltx, and so does this.)
+        let mut config_dir = format!("{dir}/configs");
+        if !std::path::Path::new(&format!("{config_dir}/system.ltx")).exists() && std::path::Path::new(&format!("{dir}/config/system.ltx")).exists() {
+            config_dir = format!("{dir}/config");
+        }
+        let system_ini = Rc::new(Ini::load_file(&format!("{config_dir}/system.ltx")));
+        let catalogue = Rc::new(ItemCatalogue::new(Some(system_ini.clone())));
+        let hud = PlayerHud::new(Some(system_ini.clone()), "actor_hud");
+        let mut ballistics = BallisticsConfig::default();
+        ballistics.load(&system_ini, "bullet_manager");
+        if let Ok(manifest) = std::fs::read_to_string(format!("{dir}/manifest.json")) {
+            ballistics.shadow_of_chernobyl = manifest.contains("\"game\": \"soc\"");
+        }
+        let alife = Ini::load_file(&format!("{config_dir}/alife.ltx"));
+        let time_factor = alife.read_string("alife", "time_factor").map_or(10.0, |factor| atof(factor).max(0.0));
+        Rc::new(PlayerGame {
+            data_dir: dir,
+            config_dir,
+            system_ini,
+            catalogue,
+            actor: RefCell::new(None),
+            hud: RefCell::new(hud),
+            ballistics,
+            difficulty: Cell::new(Difficulty::Stalker),
+            weapon_time: Cell::new(0.0),
+            last_moving: Cell::new(false),
+            last_sprinting: Cell::new(false),
+            last_hud_state: Cell::new(HudState::Hidden),
+            time_factor,
+            dropped: RefCell::new(Vec::new()),
+            world: RefCell::new(World::default()),
+            use_requested: Cell::new(false),
+            pickup_candidate: Cell::new(0),
+            attached_to: RefCell::new(Weak::new()),
+        })
+    }
+
+    pub fn data_dir(&self) -> &str {
+        &self.data_dir
+    }
+
+    pub fn system_ini(&self) -> &Rc<Ini> {
+        &self.system_ini
+    }
+
+    pub fn catalogue(&self) -> &Rc<ItemCatalogue> {
+        &self.catalogue
+    }
+
+    pub fn ballistics(&self) -> &BallisticsConfig {
+        &self.ballistics
+    }
+
+    pub fn hud(&self) -> &RefCell<PlayerHud> {
+        &self.hud
+    }
+
+    pub fn world(&self) -> &RefCell<World> {
+        &self.world
+    }
+
+    pub fn actor(&self) -> Option<ActorRef> {
+        self.actor.borrow().clone()
+    }
+
+    pub fn has_actor(&self) -> bool {
+        self.actor.borrow().is_some()
+    }
+
+    /// MakeNewActor: a new game's actor, at the difficulty set.
+    fn make_new_actor(&self) -> ActorRef {
+        let actor = Rc::new(RefCell::new(Actor::default()));
+        let configs = format!("{}/", self.config_dir);
+        let read = |path: &str| DiskFiles.read(&format!("{configs}{path}"));
+        {
+            let mut a = actor.borrow_mut();
+            a.new_game(&self.catalogue, Some(&read));
+            a.set_difficulty(self.difficulty.get());
+        }
+        *self.actor.borrow_mut() = Some(actor.clone());
+        actor
+    }
+
+    /// NoolithActor: the actor, made for a new game when there's none, and handed to the
+    /// engine's game UI (with what dropping and the use key do).
+    pub fn actor_for(self: &Rc<Self>, core: Option<&Core>) -> ActorRef {
+        let actor = match self.actor() {
+            Some(actor) => actor,
+            None => self.make_new_actor(),
+        };
+        let Some(core) = core else { return actor };
+        let same = core.game_actor().is_some_and(|current| Rc::ptr_eq(&current, &actor));
+        if !same {
+            core.set_game_actor(Some(actor.clone()));
+        }
+        let game_ui = core.game_ui();
+        let attached = self.attached_to.borrow().upgrade().is_some_and(|ui| Rc::ptr_eq(&ui, &game_ui));
+        if !same || !attached {
+            // Thrown out of the inventory: in front of the actor, a little off the ground (it
+            // falls from there).
+            let game = Rc::downgrade(self);
+            *game_ui.on_drop_item.borrow_mut() = Some(Rc::new(move |item: &Item| {
+                let Some(game) = game.upgrade() else { return };
+                let Some(actor) = game.actor() else { return };
+                let (position, heading) = {
+                    let a = actor.borrow();
+                    (a.position, a.heading)
+                };
+                let at = [position[0] + heading.sin() * 0.7, position[1] + 1.0, position[2] + heading.cos() * 0.7];
+                let id = game.world.borrow_mut().add_dropped(item, &at);
+                game.dropped.borrow_mut().push(id);
+            }));
+            let game = Rc::downgrade(self);
+            *game_ui.on_use.borrow_mut() = Some(Rc::new(move || {
+                if let Some(game) = game.upgrade() {
+                    game.use_requested.set(true);
+                }
+            }));
+            *self.attached_to.borrow_mut() = Rc::downgrade(&game_ui);
+        }
+        actor
+    }
+
+    /// NewGameActor: a new game's actor, the levels' items cleared.
+    pub fn new_game_actor(self: &Rc<Self>, core: Option<&Core>) {
+        self.make_new_actor();
+        self.dropped.borrow_mut().clear();
+        self.world.borrow_mut().clear();
+        self.pickup_candidate.set(0);
+        if let Some(core) = core {
+            core.set_game_actor(None);
+        }
+        self.actor_for(core);
+    }
+
+    /// SetActorJson: a saved actor over a new game's (its profile and the condition's rates).
+    pub fn set_actor_json(self: &Rc<Self>, core: Option<&Core>, json: &str) -> bool {
+        let actor = self.make_new_actor();
+        let read = actor.borrow_mut().from_json(json, &self.catalogue);
+        self.dropped.borrow_mut().clear();
+        if let Some(core) = core {
+            core.set_game_actor(None);
+        }
+        self.actor_for(core);
+        read
+    }
+
+    pub fn actor_json(&self) -> String {
+        self.actor().map(|actor| actor.borrow().to_json()).unwrap_or_default()
+    }
+
+    /// UpdateActor: where the player is, which way they face (X-Ray's heading), how they move;
+    /// the actor's condition runs at the game's time factor.
+    pub fn update_actor(self: &Rc<Self>, core: Option<&Core>, delta_seconds: f32, position: [f32; 3], heading: f32, motion: ActorMotion) {
+        let actor = self.actor_for(core);
+        {
+            let mut a = actor.borrow_mut();
+            a.position = position;
+            a.heading = heading;
+            if let Some(core) = core {
+                a.level = core.level_name();
+            }
+            let m = Motion { moving: motion.moving, accelerated: motion.running || motion.sprinting, sprinting: motion.sprinting, jumped: motion.jumped };
+            a.update(delta_seconds * self.time_factor, delta_seconds, &m);
+        }
+        // (The weapon and the hands follow in update_weapon.)
+        if let Some(core) = core.filter(|core| core.has_game_ui()) {
+            // "You're too tired / overloaded to move" on the HUD.
+            core.game_ui().show_move_attempt(motion.moving);
+        }
+        self.last_moving.set(motion.moving);
+        self.last_sprinting.set(motion.sprinting);
+    }
+
+    /// UpdateWeapon: the weapon's frame (fire, reload, the hands), its sounds and what to show.
+    /// `view_fov` is the view's field of view in degrees, for the crosshair (0: unknown).
+    pub fn update_weapon(self: &Rc<Self>, core: Option<&Core>, delta_seconds: f32, eye: [f32; 3], direction: [f32; 3], shooter: ShooterMotion, view_fov: f32) -> WeaponFrameOut {
+        let mut out = WeaponFrameOut::default();
+        let actor = self.actor_for(core);
+        // g_game_difficulty (the options): the actor's immunities and its weapons' hit power.
+        if let Some(core) = core {
+            let d = match core.game_difficulty().clamp(0, 3) {
+                0 => Difficulty::Novice,
+                1 => Difficulty::Stalker,
+                2 => Difficulty::Veteran,
+                _ => Difficulty::Master,
+            };
+            if d != self.difficulty.get() || actor.borrow().difficulty() != d {
+                self.difficulty.set(d);
+                actor.borrow_mut().set_difficulty(d);
+            }
+        }
+        let state = ShooterState { velocity: shooter.velocity, angular_velocity: shooter.angular_velocity, crouch: shooter.crouch, accelerated: shooter.accelerated, aiming: actor.borrow().weapon.zoomed() };
+        self.weapon_time.set(self.weapon_time.get() + delta_seconds);
+        let ready = self.hud.borrow().ready();
+        let frame = actor.borrow_mut().update_weapon(delta_seconds, &eye, &direction, &state, ready, self.weapon_time.get());
+        let mut params: Option<Rc<WeaponParams>> = actor.borrow().weapon.params().cloned();
+        let add_sound = |out: &mut WeaponFrameOut, params: &Option<Rc<WeaponParams>>, name: &str, count: i32| -> bool {
+            let Some(sound) = params.as_ref().and_then(|p| p.sound(name)) else { return false };
+            for _ in 0..count {
+                out.sounds.push(WeaponSoundPlay { file: sound.file.clone(), volume: sound.volume, delay: sound.delay });
+            }
+            true
+        };
+        let knife = params.as_ref().is_some_and(|p| p.knife);
+        if frame.shot_count > 0 && !knife {
+            add_sound(&mut out, &params, "snd_shoot", frame.shot_count);
+        }
+        if frame.swing {
+            add_sound(&mut out, &params, "snd_shoot", 1);
+        }
+        if frame.empty_click || frame.misfire {
+            add_sound(&mut out, &params, "snd_empty", 1);
+        }
+        if let Some(core) = core.filter(|core| core.has_game_ui()) {
+            // "Your weapon has jammed" on the HUD.
+            core.game_ui().show_weapon_frame(frame.misfire, frame.empty_click);
+        }
+        {
+            let mut hud = self.hud.borrow_mut();
+            hud.follow(&mut actor.borrow_mut(), &frame);
+            hud.update(delta_seconds, self.last_moving.get(), self.last_sprinting.get());
+            // The hands' changes of state sound as the weapon's (snd_draw, snd_holster,
+            // snd_reload).
+            let hud_state = hud.state();
+            if hud_state != self.last_hud_state.get() && hud.current().is_some() {
+                let active = actor.borrow().active_item();
+                let shown = active.as_ref().and_then(|item| WeaponParams::get(&self.system_ini, &item.borrow().section));
+                let was = params.clone();
+                if shown.is_some() {
+                    params = shown;
+                }
+                match hud_state {
+                    HudState::Showing => {
+                        add_sound(&mut out, &params, "snd_draw", 1);
+                    }
+                    HudState::Hiding => {
+                        add_sound(&mut out, &params, "snd_holster", 1);
+                    }
+                    HudState::Reloading => {
+                        let empty = active.as_ref().is_some_and(|item| item.borrow().ammo == 0);
+                        if !(empty && add_sound(&mut out, &params, "snd_reload_empty", 1)) {
+                            add_sound(&mut out, &params, "snd_reload", 1);
+                        }
+                    }
+                    _ => {}
+                }
+                params = was;
+            }
+            self.last_hud_state.set(hud_state);
+        }
+        out.shots = frame.shots.clone();
+        if let Some(p) = params.as_ref().filter(|p| frame.shot_count > 0 && !p.knife) {
+            out.shot = true;
+            out.flame_particles = p.flame_particles.clone();
+            out.smoke_particles = p.smoke_particles.clone();
+            out.shell_particles = p.shell_particles.clone();
+            out.light = p.light_enabled;
+            out.light_color = p.light_color;
+            out.light_range = p.light_range;
+            out.light_time = p.light_time;
+        }
+        // The recoil this frame: X-Ray turns the view up by the climb (CWeaponShotEffector::ChangeHP).
+        {
+            let mut a = actor.borrow_mut();
+            let recoil = a.weapon.recoil();
+            out.recoil_pitch = recoil.delta_pitch();
+            out.recoil_yaw = recoil.delta_yaw();
+        }
+        let a = actor.borrow();
+        out.zoomed = a.weapon.zoomed();
+        let addons = a.active_item().map_or(0, |item| item.borrow().addons);
+        out.zoom_fov = match &params {
+            Some(p) if out.zoomed => p.zoom_fov(addons),
+            _ => 0.0,
+        };
+        // The scope's picture is over the screen: the hands and the weapon aren't drawn
+        // (CWeapon::need_renderable).
+        out.scope_shown = core.is_some_and(|core| core.has_game_ui() && core.game_ui().is_scope_shown());
+        // The crosshair spreads by the view's field of view.
+        if let Some(core) = core.filter(|core| view_fov > 0.0 && core.ui.borrow().is_some()) {
+            core.ui_context().borrow_mut().view_fov = view_fov;
+        }
+        out
+    }
+
+    /// ReleaseWeapon: the fire key let go (through the game's UI, which holds the keys).
+    pub fn release_weapon(&self, core: Option<&Core>) {
+        if let Some(core) = core.filter(|core| core.game_actor().is_some()) {
+            core.game_ui().release_weapon();
+        }
+    }
+
+    /// HitActor: the player hit; their condition after it.
+    pub fn hit_actor(self: &Rc<Self>, core: Option<&Core>, hit: &Hit) -> ActorStatus {
+        let actor = self.actor_for(core);
+        actor.borrow_mut().take_hit(hit);
+        self.actor_status()
+    }
+
+    /// GetActorHitProbability: how likely a shot at the player is to hit (1 with no actor).
+    pub fn hit_probability(&self) -> f32 {
+        self.actor().map_or(1.0, |actor| actor.borrow().hit_probability())
+    }
+
+    pub fn set_difficulty(&self, difficulty: Difficulty) {
+        self.difficulty.set(difficulty);
+        if let Some(actor) = self.actor() {
+            actor.borrow_mut().set_difficulty(difficulty);
+        }
+    }
+
+    /// GetActorStatus
+    pub fn actor_status(&self) -> ActorStatus {
+        let Some(actor) = self.actor() else { return ActorStatus::default() };
+        let a = actor.borrow();
+        let c: &ActorCondition = &a.condition;
+        let weight = a.inventory.total_weight();
+        let max_weight = a.max_carry_weight();
+        ActorStatus {
+            health: c.health,
+            power: c.power,
+            radiation: c.radiation,
+            weight,
+            max_weight,
+            // CActor::CanWalk: out of breath, or more than half again too heavy.
+            cant_walk: c.is_cant_walk() || weight > max_weight + 10.0,
+            cant_sprint: c.is_cant_sprint() || weight > max_weight,
+            dead: c.is_dead(),
+        }
+    }
+
+    /// SetGameUiActive: the game's UI on (the actor handed to it) or off (its dialogs closed).
+    pub fn set_game_ui_active(self: &Rc<Self>, core: &Core, active: bool) {
+        if active {
+            self.actor_for(Some(core));
+        } else if core.has_game_ui() {
+            Self::close_game_dialogs(core);
+        }
+        core.set_game_ui_active(active);
+    }
+
+    /// GameUiKey: a game key (inventory, PDA, the weapon's keys) while a level is played.
+    pub fn game_ui_key(self: &Rc<Self>, core: &Core, dik: i32, down: bool) -> bool {
+        if !core.is_game_ui_active() || core.is_main_menu_active() {
+            return false;
+        }
+        self.actor_for(Some(core));
+        core.game_ui().on_game_key(dik, down)
+    }
+
+    pub fn is_game_dialog_open(core: &Core) -> bool {
+        core.is_game_ui_active() && core.has_game_ui() && core.game_ui().any_dialog()
+    }
+
+    pub fn close_game_dialogs(core: &Core) {
+        if core.has_game_ui() {
+            let game = core.game_ui();
+            game.show_inventory(false);
+            game.show_pda(false, "");
+        }
+    }
+
+    /// TakeDroppedItems: the world items thrown out since the last call.
+    pub fn take_dropped(&self) -> Vec<u32> {
+        std::mem::take(&mut *self.dropped.borrow_mut())
+    }
+
+    /// SetWorldLevel: the level whose items are lying about.
+    pub fn set_world_level(&self, level: &str) {
+        self.world.borrow_mut().set_level(&noolith_data::text::lower(level));
+        self.dropped.borrow_mut().clear();
+        self.pickup_candidate.set(0);
+    }
+
+    /// UpdatePickup: the item the player could pick up now (0: none), among those `visible`
+    /// says can be seen; the HUD's pick-up icon follows it.
+    pub fn update_pickup(&self, core: Option<&Core>, feet: [f32; 3], eye: [f32; 3], direction: [f32; 3], visible: &dyn Fn(u32) -> bool) -> u32 {
+        let alive = self.actor().is_some_and(|actor| !actor.borrow().condition.is_dead());
+        let candidate = if alive { self.world.borrow().pickup_candidate(&feet, &eye, &direction, Some(&|w: &WorldItem| visible(w.id))) } else { 0 };
+        self.pickup_candidate.set(candidate);
+        if let Some(core) = core.filter(|core| core.game_actor().is_some()) {
+            if let Some(hud) = core.game_ui().get_hud() {
+                let info = self.world.borrow().find(candidate).and_then(|w| self.catalogue.get(&w.section));
+                hud.set_pickup_item(info.as_deref());
+            }
+        }
+        candidate
+    }
+
+    pub fn peek_use_request(&self) -> bool {
+        self.use_requested.get()
+    }
+
+    pub fn take_use_request(&self) -> bool {
+        self.use_requested.replace(false)
+    }
+
+    /// ShowUseTip: the HUD's tip for what the player looks at (65535: nothing), else the
+    /// pick-up's.
+    pub fn show_use_tip(&self, core: &Core, looked_at: u16) {
+        if !core.has_game_ui() {
+            return;
+        }
+        let Some(hud) = core.game_ui().get_hud() else { return };
+        let mut tip = if looked_at != 0xFFFF { core.use_tip_of(looked_at) } else { String::new() };
+        if tip.is_empty() && self.pickup_candidate.get() != 0 {
+            tip = "inventory_item_use".to_string();
+        }
+        hud.set_use_tip(&tip);
+    }
+
+    /// PickUp: a world item into the player's things; false if it can't be taken.
+    pub fn pick_up(self: &Rc<Self>, core: Option<&Core>, id: u32) -> bool {
+        let actor = self.actor_for(core);
+        let Some(item) = self.world.borrow().find(id).cloned() else { return false };
+        if !actor.borrow_mut().take_world_item(&item) {
+            return false;
+        }
+        self.world.borrow_mut().take(id);
+        if self.pickup_candidate.get() == id {
+            self.pickup_candidate.set(0);
+        }
+        true
+    }
+
+    pub fn world_json(&self) -> String {
+        self.world.borrow().to_json()
+    }
+
+    /// SetWorldJson: the levels' items as saved (empty: none).
+    pub fn set_world_json(&self, json: &str) -> bool {
+        self.dropped.borrow_mut().clear();
+        self.pickup_candidate.set(0);
+        if json.is_empty() {
+            self.world.borrow_mut().clear();
+            return true;
+        }
+        self.world.borrow_mut().from_json(json)
+    }
+
+    /// IsWeaponShown: the hands may show the weapon (the scripts haven't hidden or blocked it).
+    pub fn weapon_shown(core: Option<&Core>) -> bool {
+        core.is_none_or(|core| core.weapon_shown() && !core.weapon_blocked())
+    }
+}
+
+/// The UI's input (FNoolithScriptEngine::Ui*): the main menu when it is up, else the game's
+/// dialogs while a level is played. Each returns true if the UI took it.
+impl Core {
+    /// The game's dialogs while a level is played and the main menu isn't up.
+    fn game_dialogs(&self) -> Option<Rc<noolith_data::ui::game::GameUi>> {
+        (!self.is_main_menu_active() && self.is_game_ui_active() && self.game_actor().is_some()).then(|| self.game_ui())
+    }
+
+    pub fn ui_mouse_move(&self, x: f32, y: f32) -> bool {
+        if self.is_main_menu_active() {
+            return self.main_menu().holder.on_mouse_move(x, y);
+        }
+        self.game_dialogs().is_some_and(|game| game.any_dialog() && game.holder.on_mouse_move(x, y))
+    }
+
+    pub fn ui_mouse_button(&self, button: i32, down: bool) -> bool {
+        if self.is_main_menu_active() {
+            return self.main_menu().holder.on_mouse_button(button, down);
+        }
+        self.game_dialogs().is_some_and(|game| game.any_dialog() && game.holder.on_mouse_button(button, down))
+    }
+
+    pub fn ui_mouse_wheel(&self, delta: f32) -> bool {
+        if self.is_main_menu_active() {
+            return self.main_menu().holder.on_mouse_wheel(delta);
+        }
+        self.game_dialogs().is_some_and(|game| game.any_dialog() && game.holder.on_mouse_wheel(delta))
+    }
+
+    pub fn ui_key(&self, dik: i32, down: bool) -> bool {
+        // A sequence playing (a film, slides, tips) sees the key first.
+        if down && self.tutorial_key(dik) {
+            return true;
+        }
+        if self.is_main_menu_active() {
+            return self.main_menu().holder.on_key(dik, down);
+        }
+        self.game_dialogs().is_some_and(|game| game.on_game_key(dik, down))
+    }
+
+    pub fn ui_key_hold(&self, dik: i32) -> bool {
+        if self.is_main_menu_active() {
+            return self.main_menu().holder.on_key_hold(dik);
+        }
+        self.game_dialogs().is_some_and(|game| game.any_dialog() && game.holder.on_key_hold(dik))
+    }
+
+    pub fn ui_text_input(&self, text: &str) -> bool {
+        if self.is_main_menu_active() {
+            return self.main_menu().holder.on_text_input(text);
+        }
+        self.game_dialogs().is_some_and(|game| game.any_dialog() && game.holder.on_text_input(text))
+    }
+
+    /// UiNeedsCursor: the main menu's dialogs, or a game dialog open.
+    pub fn ui_needs_cursor(&self) -> bool {
+        if self.is_main_menu_active() {
+            return self.main_menu().holder.need_cursor();
+        }
+        PlayerGame::is_game_dialog_open(self)
+    }
+
+    /// GetMenuMusic: the main menu's tracks, and whether they play in a random order.
+    pub fn menu_music(&self) -> (Vec<String>, bool) {
+        if self.ui.borrow().is_none() {
+            return (Vec::new(), false);
+        }
+        let context = self.ui_context();
+        let c = context.borrow();
+        (c.menu_music.clone(), c.menu_music_random)
+    }
+}

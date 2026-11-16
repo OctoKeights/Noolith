@@ -60,6 +60,8 @@ pub mod net_packet;
 #[cfg(has_luajit)]
 pub mod planner;
 #[cfg(has_luajit)]
+pub mod player;
+#[cfg(has_luajit)]
 pub mod profile;
 #[cfg(has_luajit)]
 pub mod server_objects;
