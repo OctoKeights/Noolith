@@ -147,6 +147,7 @@ private:
     Vec2i capacity{0, 0};
     Vec2i startCapacity{0, 0};
     std::vector<CellItem*> cells; // capacity.x * capacity.y, the item covering each
+    bool forwarding = false;      // an item's event is with the message target now
 
     Vec2i ItemCells(const CellItem* item) const; // the grid size as placed (turned for vertical lists)
     bool ValidCell(const Vec2i& p) const;

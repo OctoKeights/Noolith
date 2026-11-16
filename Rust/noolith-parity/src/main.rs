@@ -12336,15 +12336,20 @@ noolith_data::window_type! {
 
 struct DumpListTargetData {
     out: Rc<RefCell<Vec<u8>>>,
+    passes_on: bool,
 }
 
-fn dump_list_target_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, _data: Option<&dyn std::any::Any>) {
-    window_data::<DumpListTargetData>(this).out.borrow_mut().extend_from_slice(format!("  msg {} {}\n", sender.map_or_else(|| "-".to_string(), |s| s.window_name()), msg).as_bytes());
+fn dump_list_target_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data: Option<&dyn std::any::Any>) {
+    let target = window_data::<DumpListTargetData>(this);
+    target.out.borrow_mut().extend_from_slice(format!("  msg {} {}\n", sender.map_or_else(|| "-".to_string(), |s| s.window_name()), msg).as_bytes());
+    if target.passes_on {
+        window_send_message(this, sender, msg, data);
+    }
 }
 
 noolith_data::window_type! {
     /// Whoever handles the lists (the actor menu): it gets their items' events, and passes none
-    /// on.
+    /// on unless told to.
     pub struct DumpListTarget { target: DumpListTargetData }
     send_message => dump_list_target_send_message,
 }
@@ -12399,7 +12404,10 @@ fn dump_item_text(c: &Wnd) -> String {
 /// out, dragged from one to another, grouped, the lists cleared, compacted and resized.
 fn dump_drag_drop_of(ctx: &UiRef, xml: &XmlReader, paths: &[(String, i32)], next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, steps: i32) {
     let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
-    let root: Wnd = make_window(DumpListTarget { base: WindowBase::new("root"), target: DumpListTargetData { out: out.clone() } });
+    // The lists' handler takes their events, or (one run in four) is a window that prints them
+    // and sends them on to its children, the lists among them.
+    let passes_on = next() % 4 == 0;
+    let root: Wnd = make_window(DumpListTarget { base: WindowBase::new("root"), target: DumpListTargetData { out: out.clone(), passes_on } });
     root.set_wnd_rect(UiRect::new(0.0, 0.0, 1024.0, 768.0));
     let mut lists: Vec<Wnd> = Vec::new();
     let mut extras: Vec<Wnd> = Vec::new();

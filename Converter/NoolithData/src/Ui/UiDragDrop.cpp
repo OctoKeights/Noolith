@@ -676,8 +676,16 @@ void DragDropList::SendMessage(Window* sender, int msg, void* data)
     auto* cell = dynamic_cast<CellItem*>(sender);
     if (cell && cell->OwnerList() == this)
     {
+        // Handed back while it is being passed on (a target that doesn't take it sends it on to
+        // its children, this list among them): it stops here, or it would go round without end.
+        if (forwarding)
+            return;
         if (Window* target = GetMessageTarget(); target && target != this)
+        {
+            forwarding = true;
             target->SendMessage(sender, msg, data);
+            forwarding = false;
+        }
         return;
     }
     Window::SendMessage(sender, msg, data);

@@ -10,9 +10,9 @@
 //! list under it and the item the button went down on are the thread's, as they are the
 //! program's in the C++.
 //!
-//! A list passes its items' events to its message target (the actor menu). As in the C++, that
-//! window has to take them: one that sent them on to its children (CUIWindow's own
-//! `send_message`) with the list among them would be handed them back without end.
+//! A list passes its items' events to its message target (the actor menu). A target that
+//! doesn't take one sends it on to its children (CUIWindow's own `send_message`), the list
+//! among them: the list lets an event it is passing on stop there when it comes back.
 
 use crate::cpp::{max_f32, to_int};
 use crate::ui::controls::*;
@@ -388,6 +388,8 @@ pub struct DragDropListData {
     start_capacity: Cell<Vec2i>,
     /// capacity.x * capacity.y, the item covering each
     cells: RefCell<Vec<Option<Wnd>>>,
+    /// an item's event is with the message target now
+    forwarding: Cell<bool>,
 }
 
 impl DragDropListData {
@@ -415,6 +417,7 @@ impl DragDropListData {
             capacity: Cell::new(Vec2i::new(0, 0)),
             start_capacity: Cell::new(Vec2i::new(0, 0)),
             cells: RefCell::new(Vec::new()),
+            forwarding: Cell::new(false),
         }
     }
 }
@@ -948,8 +951,15 @@ pub fn drag_drop_list_send_message(this: &dyn Window, sender: Option<&dyn Window
     // Its items' events go to whoever handles the list (the actor menu), with the item as
     // sender; anything else is CUIWindow's broadcast to the children.
     if sender.is_some_and(|s| try_data::<CellItemData>(s).is_some() && s.owner_list().is_some_and(|o| o.is(this))) {
+        // Handed back while it is being passed on (a target that doesn't take it sends it on to
+        // its children, this list among them): it stops here, or it would go round without end.
+        if d.forwarding.get() {
+            return;
+        }
         if let Some(target) = this.get_message_target().filter(|t| !t.is(this)) {
+            d.forwarding.set(true);
             target.send_message(sender, message, data_of);
+            d.forwarding.set(false);
         }
         return;
     }
@@ -1089,11 +1099,8 @@ mod tests {
         assert!(xml_init::create_drag_drop_list(&xml, "nothing", Some(&*root), 0).is_none() && xml_init::create_static(&xml, "st", Some(&*root), 1).is_none(), "no node, no control");
         let st = xml_init::create_static(&xml, "st", None, 0).expect("the static's node is there");
         assert!(st.get_parent().is_none() && !st.is_auto_delete() && bag.is_auto_delete() && bag.get_parent().is_some_and(|p| p.is(&*root)), "a control is its parent's to delete when it has one");
-        // Whoever handles the lists (the actor menu) takes their items' events and passes none
-        // back down.
-        let menu: Wnd = PlainWindow::new("menu");
-        bag.set_message_target(Some(&*menu));
-        slot.set_message_target(Some(&*menu));
+        // (The lists' events go to the root, a plain window, which hands them back down: the
+        // lists stop them there.)
         assert!(bag.ddl().auto_grow.get() && bag.ddl().grouping.get() && bag.cells_capacity() == Vec2i::new(4, 2) && !slot.ddl().auto_grow.get());
 
         let item = |w: i32, h: i32, number: i32| -> Wnd {

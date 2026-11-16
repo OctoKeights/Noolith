@@ -11395,12 +11395,19 @@ struct DumpCellItem : noolith::ui::CellItem
     float ConditionValue() const override { return cond; }
 };
 
-// Whoever handles the lists (the actor menu): it gets their items' events, and passes none on.
+// Whoever handles the lists (the actor menu): it gets their items' events, and passes none on
+// unless told to.
 struct DumpListTarget : noolith::ui::Window
 {
     std::string* out = nullptr;
     explicit DumpListTarget(const char* name) : noolith::ui::Window(name) {}
-    void SendMessage(noolith::ui::Window* sender, int msg, void*) override { *out += "  msg " + (sender ? sender->WindowName() : std::string("-")) + " " + std::to_string(msg) + "\n"; }
+    bool passesOn = false;
+    void SendMessage(noolith::ui::Window* sender, int msg, void* data) override
+    {
+        *out += "  msg " + (sender ? sender->WindowName() : std::string("-")) + " " + std::to_string(msg) + "\n";
+        if (passesOn)
+            noolith::ui::Window::SendMessage(sender, msg, data);
+    }
 };
 
 // Lists made from nodes of a layout, and made-up doings with a pool of items: put in, taken out,
@@ -11409,8 +11416,12 @@ void DumpDragDropOf(noolith::ui::Context& ctx, const noolith::ui::XmlReader& xml
 {
     using namespace noolith::ui;
     static int numbers[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    // The lists' handler takes their events, or (one run in four) is a window that prints them
+    // and sends them on to its children, the lists among them.
+    const bool passesOn = next() % 4 == 0;
     DumpListTarget* root = new DumpListTarget("root");
     root->out = &out;
+    root->passesOn = passesOn;
     root->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
     std::vector<DragDropList*> lists;
     std::vector<Static*> extras;
