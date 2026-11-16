@@ -201,6 +201,10 @@
 //                                         default_controls.ltx as bound, and 120 made-up bind
 //                                         and unbind console lines
 //   NoolithParityDump binding <seed>      the same over a made-up default_controls.ltx
+//   NoolithParityDump window <seed>       a made-up tree of windows, statics, buttons and check
+//                                         buttons through 150 made-up doings (the mouse, keys,
+//                                         time, captures, options, windows moved): every
+//                                         message, each frame's quads and each window's state
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -258,6 +262,7 @@
 #include "NoolithData/TextureEnhance.h"
 #include "NoolithData/Ui/UiCore.h"
 #include "NoolithData/Ui/UiInput.h"
+#include "NoolithData/Ui/UiWindow.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -9306,6 +9311,375 @@ std::string DumpBindingSeed(const std::string& seedText)
     return out;
 }
 
+// --- the window tree (Ui/UiWindow)
+
+struct DumpLogWindow : noolith::ui::Window
+{
+    std::string* out = nullptr;
+    noolith::ui::WndCallback callbacks;
+    explicit DumpLogWindow(const char* name) : noolith::ui::Window(name) {}
+    void SendMessage(noolith::ui::Window* sender, int msg, void* data) override
+    {
+        *out += "  msg " + (sender ? sender->WindowName() : std::string("-")) + " " + std::to_string(msg) + "\n";
+        if (callbacks.OnEvent(sender, msg, data))
+            *out += "  handled\n";
+        noolith::ui::Window::SendMessage(sender, msg, data);
+    }
+};
+
+// The files every window dump has: two fonts, some texture descriptions, strings and colours.
+noolith::ui::FileSystem DumpWindowFiles()
+{
+    auto files = std::make_shared<std::map<std::string, std::string>>();
+    (*files)["configs/fonts.ltx"] = "[ui_font_letterica16_russian]\ntexture = ui\\font_a\n[ui_font_graffiti22_russian]\ntexture = ui\\font_b\n";
+    std::string table = "[symbol_coords]\nheight = 16\n";
+    for (int c = 32; c < 128; ++c)
+        table += std::to_string(c) + " = " + std::to_string((c - 32) * 12) + ", 0, " + std::to_string((c - 32) * 12 + 5 + c % 7) + ", 16\n";
+    (*files)["textures/ui/font_a.ini"] = table;
+    (*files)["textures/ui/font_b.ini"] = "[font_size]\nheight = 22\nwidth = 14\ncpl = 16\ninterval = 0.75\n";
+    (*files)["configs/ui/textures_descr/ui.xml"] =
+        "<w><file name=\"ui\\atlas\"><texture id=\"btn_e\" x=\"0\" y=\"0\" width=\"40\" height=\"20\"/><texture id=\"btn_h\" x=\"40\" y=\"0\" width=\"40\" height=\"20\"/>"
+        "<texture id=\"btn_t\" x=\"80\" y=\"0\" width=\"40\" height=\"20\"/><texture id=\"chk_e\" x=\"0\" y=\"20\" width=\"16\" height=\"16\"/>"
+        "<texture id=\"chk_t\" x=\"16\" y=\"20\" width=\"16\" height=\"16\"/><texture id=\"box\" x=\"0\" y=\"100\" width=\"200\" height=\"100\"/>"
+        "<texture id=\"slider\" x=\"10\" y=\"40\" width=\"100\" height=\"30\"/></file></w>";
+    (*files)["configs/text/eng/st.xml"] = "<string_table><string id=\"st_ok\"><text>OK</text></string>"
+        "<string id=\"st_long\"><text>A longer text that has to wrap over several lines of a narrow window</text></string></string_table>";
+    (*files)["configs/ui/color_defs.xml"] = "<colors><color name=\"red\" r=\"255\" g=\"0\" b=\"0\"/><color name=\"green\" a=\"128\" r=\"0\" g=\"255\" b=\"0\"/></colors>";
+    noolith::ui::FileSystem fs;
+    fs.read = [files](const std::string& path, std::string& text) {
+        const auto it = files->find(path);
+        if (it == files->end())
+            return false;
+        text = it->second;
+        return true;
+    };
+    fs.list = [files](const std::string& folder, const std::string& mask) {
+        const std::string ending = mask.substr(1);
+        std::vector<std::string> names;
+        for (const auto& [path, text] : *files)
+            if (path.size() > folder.size() + 1 && path.compare(0, folder.size(), folder) == 0 && path[folder.size()] == '/' &&
+                path.find('/', folder.size() + 1) == std::string::npos && path.size() >= ending.size() &&
+                path.compare(path.size() - ending.size(), ending.size(), ending) == 0)
+                names.push_back(path.substr(folder.size() + 1));
+        return names;
+    };
+    return fs;
+}
+
+std::uint32_t HashQuads(const noolith::ui::DrawList& draw)
+{
+    std::uint32_t h = 2166136261u;
+    for (const noolith::ui::DrawQuad& q : draw.quads)
+    {
+        for (const float v : {q.screen.x1, q.screen.y1, q.screen.x2, q.screen.y2, q.texels.x1, q.texels.y1, q.texels.x2, q.texels.y2})
+            h = MixFloat(h, v);
+        h = (h ^ q.color) * 16777619u;
+        h = (h ^ noolith::Crc32(reinterpret_cast<const std::uint8_t*>(q.texture.data()), q.texture.size())) * 16777619u;
+        h = (h ^ (q.additive ? 2u : 0u) ^ (q.clipped ? 1u : 0u)) * 16777619u;
+    }
+    return h;
+}
+
+std::string DumpWindowSeed(const std::string& seedText)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::string out;
+    Context ctx;
+    ctx.Load(DumpWindowFiles(), 1024.0f, 768.0f);
+    noolith::Console console;
+    console.RegisterBool("opt_a", true);
+    console.RegisterBool("opt_b", false);
+    ctx.console = &console;
+    ctx.playSound = [&out](const std::string& sound) { out += "  sound " + sound + "\n"; };
+    ctx.textureSize = [](const std::string& texture) { return texture.rfind("ui\\raw", 0) == 0 ? Vec2(64.0f, 32.0f) : Vec2(0.0f, 0.0f); };
+
+    static const char* const textures[6] = {"", "box", "ui\\raw_tex", "slider", "nothing", "btn_e"};
+    static const char* const texts[8] = {"", "Hello", "st_ok", "two\\nlines", "%c[red]red %c[default]plain %c[255,0,0,255]blue", "st_long",
+        "%c[green]a %c[1,2,3]b %c[oops", "many words to wrap in a window that is narrow\nand a second line"};
+    static const char* const fonts[3] = {"letterica16", "graffiti22", "nope"};
+
+    DumpLogWindow* root = new DumpLogWindow("root");
+    root->out = &out;
+    root->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+    std::vector<Window*> all = {root};
+    std::vector<int> kinds = {0};
+    const std::uint32_t count = 6 + next() % 10;
+    for (std::uint32_t i = 1; i <= count; ++i)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t q = next();
+        const int kind = static_cast<int>(n % 6);
+        const std::string name = (n >> 3) % 9 == 0 ? std::string("dup") : "w" + std::to_string(i);
+        Window* w = nullptr;
+        switch (kind)
+        {
+        case 0: w = new Window(name.c_str()); break;
+        case 2: w = new Button(name.c_str()); break;
+        case 3: w = new Button3t(name.c_str()); break;
+        case 4: w = new CheckButton(name.c_str()); break;
+        default: w = new Static(name.c_str()); break;
+        }
+        w->SetWndPos(Vec2(static_cast<float>((n >> 7) % 520) - 20.0f, static_cast<float>((n >> 16) % 420) - 20.0f));
+        w->SetWndSize(Vec2(20.0f + static_cast<float>(m % 280), 10.0f + static_cast<float>((m >> 9) % 190)));
+        if ((m >> 17) % 7 == 0)
+            w->SetAlignment(static_cast<Alignment>((m >> 20) % 6));
+        if (kind != 0)
+        {
+            Static* s = static_cast<Static*>(w);
+            const std::uint32_t texture = q % 6;
+            if (texture != 0)
+                s->InitTexture(textures[texture]);
+            s->SetStretchTexture((q >> 3) % 2 == 0);
+            if ((q >> 4) % 5 == 0)
+                s->SetTextureOffset(3.0f, -2.0f);
+            if ((q >> 7) % 4 == 0)
+                s->SetTextureColor(0x80FF8040u);
+            const std::uint32_t text = (q >> 9) % 8;
+            if (text != 0)
+            {
+                if (text == 2 || text == 5)
+                    s->SetTextST(texts[text]);
+                else
+                    s->SetText(texts[text]);
+                if ((q >> 12) % 3 == 0)
+                    s->SetFont(ctx.FontByName(fonts[(q >> 14) % 3]));
+                if ((q >> 16) % 3 == 0)
+                    s->SetTextAlignment(static_cast<TextAlign>((q >> 18) % 3));
+                if ((q >> 20) % 3 == 0)
+                    s->SetVTextAlignment(static_cast<VTextAlign>((q >> 22) % 3));
+                if (kind == 5 || (q >> 22) % 4 == 0)
+                    s->SetTextComplexMode(true);
+                if ((n >> 19) % 5 == 0)
+                    s->SetTextColor(0xFF102030u);
+                if ((n >> 21) % 6 == 0)
+                    s->TextItemControl()->SetPasswordMode(true);
+            }
+        }
+        if (kind >= 2 && kind <= 4)
+        {
+            Button* b = static_cast<Button*>(w);
+            b->AddAccelerator((m >> 19) % 3 == 0 ? 0x1C : (m >> 19) % 3 == 1 ? 0x39 : 0);
+            if (kind != 4 && (m >> 21) % 4 == 0)
+                b->SetSwitch(true);
+        }
+        if (kind == 3)
+        {
+            Button3t* b = static_cast<Button3t*>(w);
+            if ((n >> 5) % 3 != 0)
+                b->InitTexture("btn");
+            else
+                b->InitStateTexture(Button3t::S_Highlighted, "btn_h");
+            if ((n >> 12) % 3 == 0)
+                b->SetStateTextColor(Button3t::S_Highlighted, 0xFF00FF00u);
+            if ((n >> 14) % 2 == 0)
+                b->soundHover = "ui\\hover";
+            if ((n >> 15) % 2 == 0)
+                b->soundClick = "ui\\click";
+        }
+        if (kind == 4)
+        {
+            CheckButton* c = static_cast<CheckButton*>(w);
+            c->InitCheckButton("chk");
+            c->AssignOptionProps((n >> 12) % 2 == 0 ? "opt_a" : (n >> 12) % 2 == 1 && (n >> 13) % 2 == 0 ? "opt_b" : "opt_none", "grp");
+            if ((n >> 14) % 2 == 0)
+                c->SetDependControl(all[(m >> 13) % all.size()]);
+        }
+        Window* parent = all[((q >> 10) + (m >> 5)) % all.size()];
+        parent->AttachChild(w);
+        if ((q >> 5) % 4 != 0)
+            w->SetMessageTarget(root);
+        all.push_back(w);
+        kinds.push_back(kind);
+    }
+    root->callbacks.AddCallback(all[1], BUTTON_CLICKED, [&out](Window* sender, void*) { out += "  clicked " + sender->WindowName() + "\n"; });
+    root->callbacks.AddCallbackStr("dup", WINDOW_FOCUS_RECEIVED, [&out](Window*, void*) { out += "  dup focused\n"; });
+    root->callbacks.AddCallback(all[2], WINDOW_FOCUS_LOST, nullptr);
+
+    const auto report = [&] {
+        root->Update();
+        ctx.draw.Clear();
+        root->Draw();
+        out += " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + "\n";
+        for (std::size_t i = 0; i < all.size(); ++i)
+        {
+            Window* w = all[i];
+            out += " " + w->WindowName() + " " + RectText(w->GetAbsoluteRect()) + " " + std::to_string(w->IsShown()) + std::to_string(w->IsEnabled()) +
+                   std::to_string(w->CursorOverWindow()) + std::to_string(w->GetParent() != nullptr) + " " + std::to_string(w->GetChildWndList().size());
+            if (kinds[i] != 0)
+                out += " " + std::to_string(static_cast<Static*>(w)->GetTextColor());
+            if (kinds[i] >= 2 && kinds[i] <= 4)
+                out += " " + std::to_string(static_cast<int>(static_cast<Button*>(w)->GetButtonState()));
+            out += "\n";
+        }
+    };
+    report();
+    for (int step = 0; step < 150; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 16;
+        Window* w = all[(n >> 5) % all.size()];
+        const int kind = kinds[(n >> 5) % all.size()];
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + " " + w->WindowName() + "\n";
+        if (what < 5)
+        {
+            float x = static_cast<float>(m % 700);
+            float y = static_cast<float>((m >> 11) % 500);
+            if (what < 3)
+            {
+                const Rect r = w->GetAbsoluteRect();
+                x = (r.x1 + r.x2) / 2.0f;
+                y = (r.y1 + r.y2) / 2.0f;
+            }
+            ctx.cursor.set(x, y);
+            const bool handled = root->OnMouseAction(x, y, WINDOW_MOUSE_MOVE);
+            out += " move " + Num(x) + " " + Num(y) + " " + std::to_string(handled) + "\n";
+        }
+        else if (what < 8)
+        {
+            static const int actions[6] = {WINDOW_LBUTTON_DOWN, WINDOW_LBUTTON_UP, WINDOW_RBUTTON_DOWN, WINDOW_MOUSE_WHEEL_UP, WINDOW_MOUSE_WHEEL_DOWN, WINDOW_CBUTTON_DOWN};
+            const int action = what == 5 ? WINDOW_LBUTTON_DOWN : what == 6 ? WINDOW_LBUTTON_UP : actions[2 + m % 4];
+            if (action == WINDOW_LBUTTON_DOWN)
+                ctx.mouseDown[0] = true;
+            if (action == WINDOW_LBUTTON_UP)
+                ctx.mouseDown[0] = false;
+            const bool handled = root->OnMouseAction(ctx.cursor.x, ctx.cursor.y, action);
+            out += " mouse " + std::to_string(action) + " " + std::to_string(handled) + "\n";
+        }
+        else if (what == 8)
+        {
+            const int dik = m % 3 == 0 ? 0x1C : m % 3 == 1 ? 0x39 : 0x11;
+            const bool handled = root->OnKeyboardAction(dik, (m >> 2) % 4 == 0 ? WINDOW_KEY_RELEASED : WINDOW_KEY_PRESSED);
+            const bool typed = root->OnTextInput("a");
+            out += " key " + std::to_string(dik) + " " + std::to_string(handled) + std::to_string(typed) + "\n";
+        }
+        else if (what == 9)
+            ctx.timeMs += m % 400;
+        else if (what == 10)
+        {
+            if (m % 3 == 0)
+                w->Show(!w->IsShown());
+            else if (m % 3 == 1)
+                w->Enable(!w->IsEnabled());
+            else
+                w->ShowChildren((m >> 2) % 2 == 0);
+            if (w == root)
+                w->Show(true);
+        }
+        else if (what == 11)
+        {
+            if (Window* parent = w->GetParent())
+            {
+                if (m % 2 == 0)
+                    parent->SetCapture(w, (m >> 1) % 3 != 0);
+                else
+                    parent->SetKeyboardCapture(w, (m >> 1) % 3 != 0);
+            }
+            else if (m % 5 == 0)
+                root->ResetAll();
+        }
+        else if (what == 12)
+        {
+            switch (m % 6)
+            {
+            case 0: ctx.options.SetCurrentValues("grp"); break;
+            case 1: ctx.options.SaveBackupValues("grp"); break;
+            case 2: ctx.options.SaveValues("grp"); break;
+            case 3: ctx.options.UndoGroup("grp"); break;
+            case 4: console.Execute((m >> 3) % 2 == 0 ? "opt_a 0" : "opt_b 1"); break;
+            default: ctx.options.SendMessage2Group("grp", "hello"); break;
+            }
+            out += " options " + std::to_string(ctx.options.IsGroupChanged("grp")) + std::to_string(ctx.options.IsGroupChanged("none")) +
+                   std::to_string(console.GetBool("opt_a")) + std::to_string(console.GetBool("opt_b")) + "\n";
+        }
+        else if (what == 13)
+        {
+            switch (m % 7)
+            {
+            case 0: w->SetWndPos(Vec2(static_cast<float>((m >> 3) % 500), static_cast<float>((m >> 12) % 400))); break;
+            case 1: w->SetWidth(static_cast<float>((m >> 3) % 300)); break;
+            case 2: w->SetHeight(static_cast<float>((m >> 3) % 200)); break;
+            case 3:
+                if (w != root)
+                    w->SetWndRect(Rect(10.0f, 20.0f, static_cast<float>((m >> 3) % 300), static_cast<float>((m >> 12) % 300)));
+                break;
+            case 4:
+                if (kind != 0)
+                    static_cast<Static*>(w)->AdjustHeightToText();
+                break;
+            case 5:
+                if (kind != 0)
+                    static_cast<Static*>(w)->AdjustWidthToText();
+                break;
+            default:
+                if (kind != 0)
+                    static_cast<Static*>(w)->SetText(texts[(m >> 3) % 8]);
+                break;
+            }
+            if (kind != 0)
+            {
+                Static* s = static_cast<Static*>(w);
+                out += " text [";
+                Escape(s->GetText(), out);
+                out += "] " + std::to_string(s->GetFont() != nullptr) + " " + RectText(s->GetTextureRect()) + "\n";
+            }
+        }
+        else if (what == 14)
+        {
+            // A leaf moves to another parent.
+            if (w != root && w->GetChildWndList().empty())
+            {
+                Window* target = all[(m >> 4) % all.size()];
+                if (target != w)
+                {
+                    if (Window* parent = w->GetParent())
+                        parent->DetachChild(w);
+                    if (m % 5 != 0)
+                        target->AttachChild(w);
+                    if (m % 3 == 0)
+                        target->AttachChild(w);
+                    out += " moved under " + target->WindowName() + " " + std::to_string(target->IsChild(w)) + "\n";
+                }
+            }
+        }
+        else
+        {
+            Window* handler = root->GetCurrentMouseHandler();
+            out += " handler " + handler->WindowName();
+            for (const char* name : {"dup", "w3", "nope", "root"})
+            {
+                Window* found = root->FindChild(name);
+                out += std::string(" ") + (found ? std::to_string(found->GetChildWndList().size()) : std::string("-"));
+            }
+            const Vec2 cursor = w->GetCursorPos();
+            Window* target = w->GetMessageTarget();
+            out += " " + Num(cursor.x) + " " + Num(cursor.y) + " " + (target ? target->WindowName() : std::string("-")) + "\n";
+            if (kind == 4)
+            {
+                CheckButton* c = static_cast<CheckButton*>(w);
+                float low = 5.0f, high = 5.0f;
+                int least = 5, most = 5;
+                const float f = c->GetOptFloatValue(low, high);
+                const int v = c->GetOptIntegerValue(least, most);
+                out += " check " + std::to_string(c->GetCheck()) + std::to_string(c->GetOptBoolValue()) + " " + Num(f) + Num(low) + Num(high) + " " + std::to_string(v) +
+                       std::to_string(least) + std::to_string(most) + " [" + c->GetOptTokenValue() + "]\n";
+                if (m % 3 == 0)
+                    c->SetCheck(!c->GetCheck());
+            }
+        }
+        report();
+    }
+    for (std::size_t i = all.size(); i-- > 0;)
+        delete all[i];
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -10821,6 +11195,8 @@ int main(int argc, char** argv)
         out = DumpBindings(argv[2]);
     else if (what == "binding" && argc > 2)
         out = DumpBindingSeed(argv[2]);
+    else if (what == "window" && argc > 2)
+        out = DumpWindowSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

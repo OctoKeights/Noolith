@@ -2,4 +2,5 @@
 
 pub mod core;
 pub mod input;
+pub mod window;
 pub mod xml;

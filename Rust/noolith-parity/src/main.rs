@@ -201,6 +201,10 @@
 //!                                      default_controls.ltx as bound, and 120 made-up bind
 //!                                      and unbind console lines
 //!   noolith-parity binding <seed>      the same over a made-up default_controls.ltx
+//!   noolith-parity window <seed>       a made-up tree of windows, statics, buttons and check
+//!                                      buttons through 150 made-up doings (the mouse, keys,
+//!                                      time, captures, options, windows moved): every
+//!                                      message, each frame's quads and each window's state
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -261,6 +265,8 @@ use noolith_data::weather::{direction_from_hp, dynamic_sun_direction, parse_game
 use noolith_data::text::{atof, cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, lower, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::ui::core::{color_a, color_b, color_g, color_r, disk_file_system, Context as UiContext, DrawQuad, FileSystem as UiFileSystem, Rect as UiRect, StringTable, Vec2 as UiVec2};
 use noolith_data::ui::input::{all_keys, key_code_from_name, key_display_name, key_name_from_code, KeyBindings};
+use noolith_data::ui::core::load_ui;
+use noolith_data::ui::window::{data as window_data, make as make_window, msg as ui_msg, options_is_group_changed, options_save_backup_values, options_save_values, options_send_message_to_group, options_set_current_values, options_undo_group, window_send_message, with_text_of, Alignment, Button, Button3t, Button3tExt, ButtonExt, CheckButton, CheckButtonExt, PlainWindow, Static, StaticExt, TextAlign, VTextAlign, Window, WindowBase, WindowExt, WndCallback, Wnd, S_HIGHLIGHTED};
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -9904,6 +9910,419 @@ fn dump_binding_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- the window tree (Ui/UiWindow)
+
+struct DumpLogData {
+    out: Rc<RefCell<Vec<u8>>>,
+    callbacks: WndCallback,
+}
+
+fn dump_log_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data: Option<&dyn std::any::Any>) {
+    let log = window_data::<DumpLogData>(this);
+    log.out.borrow_mut().extend_from_slice(format!("  msg {} {}\n", sender.map_or_else(|| "-".to_string(), |s| s.window_name()), msg).as_bytes());
+    if log.callbacks.on_event(sender, msg, data) {
+        log.out.borrow_mut().extend_from_slice(b"  handled\n");
+    }
+    window_send_message(this, sender, msg, data);
+}
+
+noolith_data::window_type! {
+    pub struct DumpLogWindow { log: DumpLogData }
+    send_message => dump_log_send_message,
+}
+
+/// The files every window dump has: two fonts, some texture descriptions, strings and colours.
+fn dump_window_files() -> UiFileSystem {
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    files.insert("configs/fonts.ltx".to_string(), "[ui_font_letterica16_russian]\ntexture = ui\\font_a\n[ui_font_graffiti22_russian]\ntexture = ui\\font_b\n".to_string());
+    let mut table = String::from("[symbol_coords]\nheight = 16\n");
+    for c in 32..128 {
+        table += &format!("{} = {}, 0, {}, 16\n", c, (c - 32) * 12, (c - 32) * 12 + 5 + c % 7);
+    }
+    files.insert("textures/ui/font_a.ini".to_string(), table);
+    files.insert("textures/ui/font_b.ini".to_string(), "[font_size]\nheight = 22\nwidth = 14\ncpl = 16\ninterval = 0.75\n".to_string());
+    files.insert(
+        "configs/ui/textures_descr/ui.xml".to_string(),
+        "<w><file name=\"ui\\atlas\"><texture id=\"btn_e\" x=\"0\" y=\"0\" width=\"40\" height=\"20\"/><texture id=\"btn_h\" x=\"40\" y=\"0\" width=\"40\" height=\"20\"/>\
+         <texture id=\"btn_t\" x=\"80\" y=\"0\" width=\"40\" height=\"20\"/><texture id=\"chk_e\" x=\"0\" y=\"20\" width=\"16\" height=\"16\"/>\
+         <texture id=\"chk_t\" x=\"16\" y=\"20\" width=\"16\" height=\"16\"/><texture id=\"box\" x=\"0\" y=\"100\" width=\"200\" height=\"100\"/>\
+         <texture id=\"slider\" x=\"10\" y=\"40\" width=\"100\" height=\"30\"/></file></w>"
+            .to_string(),
+    );
+    files.insert(
+        "configs/text/eng/st.xml".to_string(),
+        "<string_table><string id=\"st_ok\"><text>OK</text></string><string id=\"st_long\"><text>A longer text that has to wrap over several lines of a narrow window</text></string></string_table>".to_string(),
+    );
+    files.insert("configs/ui/color_defs.xml".to_string(), "<colors><color name=\"red\" r=\"255\" g=\"0\" b=\"0\"/><color name=\"green\" a=\"128\" r=\"0\" g=\"255\" b=\"0\"/></colors>".to_string());
+    let files = Rc::new(files);
+    let list_files = files.clone();
+    UiFileSystem {
+        read: Rc::new(move |path: &str| files.get(path).cloned()),
+        list: Rc::new(move |folder: &str, mask: &str| {
+            let ending = &mask[1..];
+            list_files
+                .keys()
+                .filter(|path| path.len() > folder.len() + 1 && path.starts_with(folder) && path.as_bytes()[folder.len()] == b'/' && !path[folder.len() + 1..].contains('/') && path.ends_with(ending))
+                .map(|path| path[folder.len() + 1..].to_string())
+                .collect()
+        }),
+    }
+}
+
+fn hash_quads(quads: &[DrawQuad]) -> u32 {
+    let mut h = 2166136261u32;
+    for q in quads {
+        for v in [q.screen.x1, q.screen.y1, q.screen.x2, q.screen.y2, q.texels.x1, q.texels.y1, q.texels.x2, q.texels.y2] {
+            h = mix_float(h, v);
+        }
+        h = (h ^ q.color).wrapping_mul(16777619);
+        h = (h ^ crc32(&to_game_bytes(&q.texture))).wrapping_mul(16777619);
+        h = (h ^ if q.additive { 2 } else { 0 } ^ if q.clipped { 1 } else { 0 }).wrapping_mul(16777619);
+    }
+    h
+}
+
+fn dump_window_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files(), 1024.0, 768.0);
+    let console = Rc::new(RefCell::new(Console::new()));
+    console.borrow_mut().register_bool("opt_a", true);
+    console.borrow_mut().register_bool("opt_b", false);
+    ctx.borrow_mut().console = Some(console.clone());
+    let sound_out = out.clone();
+    ctx.borrow_mut().play_sound = Some(Box::new(move |sound: &str| sound_out.borrow_mut().extend_from_slice(format!("  sound {sound}\n").as_bytes())));
+    ctx.borrow_mut().texture_size = Some(Box::new(|texture: &str| if texture.starts_with("ui\\raw") { UiVec2::new(64.0, 32.0) } else { UiVec2::new(0.0, 0.0) }));
+
+    const TEXTURES: [&str; 6] = ["", "box", "ui\\raw_tex", "slider", "nothing", "btn_e"];
+    const TEXTS: [&str; 8] = [
+        "",
+        "Hello",
+        "st_ok",
+        "two\\nlines",
+        "%c[red]red %c[default]plain %c[255,0,0,255]blue",
+        "st_long",
+        "%c[green]a %c[1,2,3]b %c[oops",
+        "many words to wrap in a window that is narrow\nand a second line",
+    ];
+    const FONTS: [&str; 3] = ["letterica16", "graffiti22", "nope"];
+    const ALIGNMENTS: [Alignment; 6] = [Alignment::None, Alignment::Left, Alignment::Right, Alignment::Top, Alignment::Bottom, Alignment::Center];
+    const TEXT_ALIGNS: [TextAlign; 3] = [TextAlign::Left, TextAlign::Right, TextAlign::Center];
+    const V_TEXT_ALIGNS: [VTextAlign; 3] = [VTextAlign::Top, VTextAlign::Center, VTextAlign::Bottom];
+
+    let root_window = make_window(DumpLogWindow { base: WindowBase::new("root"), log: DumpLogData { out: out.clone(), callbacks: WndCallback::default() } });
+    let root: Wnd = root_window.clone();
+    root.set_wnd_rect(UiRect::new(0.0, 0.0, 1024.0, 768.0));
+    let mut all: Vec<Wnd> = vec![root.clone()];
+    let mut kinds: Vec<i32> = vec![0];
+    let count = 6 + next() % 10;
+    for i in 1..=count {
+        let n = next();
+        let m = next();
+        let q = next();
+        let kind = (n % 6) as i32;
+        let name = if (n >> 3) % 9 == 0 { "dup".to_string() } else { format!("w{i}") };
+        let w: Wnd = match kind {
+            0 => PlainWindow::new(&name),
+            2 => Button::new(&name),
+            3 => Button3t::new(&name),
+            4 => CheckButton::new(&name),
+            _ => Static::new(&name),
+        };
+        w.set_wnd_pos(UiVec2::new(((n >> 7) % 520) as f32 - 20.0, ((n >> 16) % 420) as f32 - 20.0));
+        w.set_wnd_size(UiVec2::new(20.0 + (m % 280) as f32, 10.0 + ((m >> 9) % 190) as f32));
+        if (m >> 17) % 7 == 0 {
+            w.set_alignment(ALIGNMENTS[((m >> 20) % 6) as usize]);
+        }
+        if kind != 0 {
+            let texture = q % 6;
+            if texture != 0 {
+                w.init_texture(TEXTURES[texture as usize]);
+            }
+            w.set_stretch_texture((q >> 3) % 2 == 0);
+            if (q >> 4) % 5 == 0 {
+                w.set_texture_offset(3.0, -2.0);
+            }
+            if (q >> 7) % 4 == 0 {
+                w.set_texture_color(0x80FF8040);
+            }
+            let text = ((q >> 9) % 8) as usize;
+            if text != 0 {
+                if text == 2 || text == 5 {
+                    w.set_text_st(TEXTS[text]);
+                } else {
+                    w.set_text(TEXTS[text]);
+                }
+                if (q >> 12) % 3 == 0 {
+                    let font = ctx.borrow_mut().font_by_name(FONTS[((q >> 14) % 3) as usize]);
+                    w.set_font(font);
+                }
+                if (q >> 16) % 3 == 0 {
+                    w.set_text_alignment(TEXT_ALIGNS[((q >> 18) % 3) as usize]);
+                }
+                if (q >> 20) % 3 == 0 {
+                    w.set_v_text_alignment(V_TEXT_ALIGNS[((q >> 22) % 3) as usize]);
+                }
+                if kind == 5 || (q >> 22) % 4 == 0 {
+                    w.set_text_complex_mode(true);
+                }
+                if (n >> 19) % 5 == 0 {
+                    w.set_text_color(0xFF102030);
+                }
+                if (n >> 21) % 6 == 0 {
+                    with_text_of(&*w, |t| t.set_password_mode(true));
+                }
+            }
+        }
+        if (2..=4).contains(&kind) {
+            w.add_accelerator(match (m >> 19) % 3 {
+                0 => 0x1C,
+                1 => 0x39,
+                _ => 0,
+            });
+            if kind != 4 && (m >> 21) % 4 == 0 {
+                w.set_switch(true);
+            }
+        }
+        if kind == 3 {
+            if (n >> 5) % 3 != 0 {
+                w.init_3t_texture("btn");
+            } else {
+                w.init_state_texture(S_HIGHLIGHTED, "btn_h");
+            }
+            if (n >> 12) % 3 == 0 {
+                w.set_state_text_color(S_HIGHLIGHTED, 0xFF00FF00);
+            }
+            if (n >> 14) % 2 == 0 {
+                w.set_sound_hover("ui\\hover");
+            }
+            if (n >> 15) % 2 == 0 {
+                w.set_sound_click("ui\\click");
+            }
+        }
+        if kind == 4 {
+            w.init_check_button("chk");
+            w.assign_option_props(
+                if (n >> 12) % 2 == 0 {
+                    "opt_a"
+                } else if (n >> 13) % 2 == 0 {
+                    "opt_b"
+                } else {
+                    "opt_none"
+                },
+                "grp",
+            );
+            if (n >> 14) % 2 == 0 {
+                w.set_depend_control(Some(&*all[(m >> 13) as usize % all.len()]));
+            }
+        }
+        let parent = all[((q >> 10) + (m >> 5)) as usize % all.len()].clone();
+        parent.attach_child(&w);
+        if (q >> 5) % 4 != 0 {
+            w.set_message_target(Some(&*root));
+        }
+        all.push(w);
+        kinds.push(kind);
+    }
+    let clicked_out = out.clone();
+    root_window.log.callbacks.add_callback(
+        Some(&*all[1]),
+        ui_msg::BUTTON_CLICKED,
+        Some(Rc::new(move |sender: Option<&dyn Window>, _: Option<&dyn std::any::Any>| {
+            clicked_out.borrow_mut().extend_from_slice(format!("  clicked {}\n", sender.map_or_else(String::new, |s| s.window_name())).as_bytes())
+        })),
+    );
+    let focused_out = out.clone();
+    root_window.log.callbacks.add_callback_str("dup", ui_msg::WINDOW_FOCUS_RECEIVED, Some(Rc::new(move |_: Option<&dyn Window>, _: Option<&dyn std::any::Any>| focused_out.borrow_mut().extend_from_slice(b"  dup focused\n"))));
+    root_window.log.callbacks.add_callback(Some(&*all[2]), ui_msg::WINDOW_FOCUS_LOST, None);
+
+    let report = |all: &[Wnd]| {
+        root.update();
+        ctx.borrow_mut().draw.clear();
+        root.draw();
+        let quads = ctx.borrow().draw.quads.clone();
+        say(&format!(" quads {} {}\n", quads.len(), hash_quads(&quads)));
+        for (i, w) in all.iter().enumerate() {
+            let mut line = format!(
+                " {} {} {}{}{}{} {}",
+                w.window_name(),
+                rect_text(&w.get_absolute_rect()),
+                w.is_shown() as i32,
+                w.is_enabled() as i32,
+                w.cursor_over_window() as i32,
+                w.get_parent().is_some() as i32,
+                w.children().len()
+            );
+            if kinds[i] != 0 {
+                line += &format!(" {}", w.get_text_color());
+            }
+            if (2..=4).contains(&kinds[i]) {
+                line += &format!(" {}", w.get_button_state() as i32);
+            }
+            say(&(line + "\n"));
+        }
+    };
+    report(&all);
+    for step in 0..150 {
+        let n = next();
+        let m = next();
+        let what = n % 16;
+        let w = all[(n >> 5) as usize % all.len()].clone();
+        let kind = kinds[(n >> 5) as usize % all.len()];
+        say(&format!("step {} {} {}\n", step, what, w.window_name()));
+        if what < 5 {
+            let mut x = (m % 700) as f32;
+            let mut y = ((m >> 11) % 500) as f32;
+            if what < 3 {
+                let r = w.get_absolute_rect();
+                x = (r.x1 + r.x2) / 2.0;
+                y = (r.y1 + r.y2) / 2.0;
+            }
+            ctx.borrow_mut().cursor = UiVec2::new(x, y);
+            let handled = root.on_mouse_action(x, y, ui_msg::WINDOW_MOUSE_MOVE);
+            say(&format!(" move {} {} {}\n", num(x), num(y), handled as i32));
+        } else if what < 8 {
+            const ACTIONS: [i32; 6] = [ui_msg::WINDOW_LBUTTON_DOWN, ui_msg::WINDOW_LBUTTON_UP, ui_msg::WINDOW_RBUTTON_DOWN, ui_msg::WINDOW_MOUSE_WHEEL_UP, ui_msg::WINDOW_MOUSE_WHEEL_DOWN, ui_msg::WINDOW_CBUTTON_DOWN];
+            let action = match what {
+                5 => ui_msg::WINDOW_LBUTTON_DOWN,
+                6 => ui_msg::WINDOW_LBUTTON_UP,
+                _ => ACTIONS[2 + (m % 4) as usize],
+            };
+            if action == ui_msg::WINDOW_LBUTTON_DOWN {
+                ctx.borrow_mut().mouse_down[0] = true;
+            }
+            if action == ui_msg::WINDOW_LBUTTON_UP {
+                ctx.borrow_mut().mouse_down[0] = false;
+            }
+            let cursor = ctx.borrow().cursor;
+            let handled = root.on_mouse_action(cursor.x, cursor.y, action);
+            say(&format!(" mouse {} {}\n", action, handled as i32));
+        } else if what == 8 {
+            let dik = match m % 3 {
+                0 => 0x1C,
+                1 => 0x39,
+                _ => 0x11,
+            };
+            let handled = root.on_keyboard_action(dik, if (m >> 2) % 4 == 0 { ui_msg::WINDOW_KEY_RELEASED } else { ui_msg::WINDOW_KEY_PRESSED });
+            let typed = root.on_text_input("a");
+            say(&format!(" key {} {}{}\n", dik, handled as i32, typed as i32));
+        } else if what == 9 {
+            let time = ctx.borrow().time_ms.wrapping_add(m % 400);
+            ctx.borrow_mut().time_ms = time;
+        } else if what == 10 {
+            match m % 3 {
+                0 => w.show(!w.is_shown()),
+                1 => w.enable(!w.is_enabled()),
+                _ => w.show_children((m >> 2) % 2 == 0),
+            }
+            if w.is(&*root) {
+                w.show(true);
+            }
+        } else if what == 11 {
+            if let Some(parent) = w.get_parent() {
+                if m % 2 == 0 {
+                    parent.set_capture(Some(&*w), (m >> 1) % 3 != 0);
+                } else {
+                    parent.set_keyboard_capture(Some(&*w), (m >> 1) % 3 != 0);
+                }
+            } else if m % 5 == 0 {
+                root.reset_all();
+            }
+        } else if what == 12 {
+            match m % 6 {
+                0 => options_set_current_values("grp"),
+                1 => options_save_backup_values("grp"),
+                2 => options_save_values("grp"),
+                3 => options_undo_group("grp"),
+                4 => {
+                    console.borrow_mut().execute(if (m >> 3) % 2 == 0 { "opt_a 0" } else { "opt_b 1" });
+                }
+                _ => options_send_message_to_group("grp", "hello"),
+            }
+            say(&format!(
+                " options {}{}{}{}\n",
+                options_is_group_changed("grp") as i32,
+                options_is_group_changed("none") as i32,
+                console.borrow().get_bool("opt_a") as i32,
+                console.borrow().get_bool("opt_b") as i32
+            ));
+        } else if what == 13 {
+            match m % 7 {
+                0 => w.set_wnd_pos(UiVec2::new(((m >> 3) % 500) as f32, ((m >> 12) % 400) as f32)),
+                1 => w.set_width(((m >> 3) % 300) as f32),
+                2 => w.set_height(((m >> 3) % 200) as f32),
+                3 => {
+                    if !w.is(&*root) {
+                        w.set_wnd_rect(UiRect::new(10.0, 20.0, ((m >> 3) % 300) as f32, ((m >> 12) % 300) as f32));
+                    }
+                }
+                4 => {
+                    if kind != 0 {
+                        w.adjust_height_to_text();
+                    }
+                }
+                5 => {
+                    if kind != 0 {
+                        w.adjust_width_to_text();
+                    }
+                }
+                _ => {
+                    if kind != 0 {
+                        w.set_text(TEXTS[((m >> 3) % 8) as usize]);
+                    }
+                }
+            }
+            if kind != 0 {
+                say(" text [");
+                escape(&w.get_text(), &mut out.borrow_mut());
+                say(&format!("] {} {}\n", w.get_font().is_some() as i32, rect_text(&w.get_texture_rect())));
+            }
+        } else if what == 14 {
+            // A leaf moves to another parent.
+            if !w.is(&*root) && w.children().is_empty() {
+                let target = all[(m >> 4) as usize % all.len()].clone();
+                if !target.is(&*w) {
+                    if let Some(parent) = w.get_parent() {
+                        parent.detach_child(&*w);
+                    }
+                    if m % 5 != 0 {
+                        target.attach_child(&w);
+                    }
+                    if m % 3 == 0 {
+                        target.attach_child(&w);
+                    }
+                    say(&format!(" moved under {} {}\n", target.window_name(), target.is_child(&*w) as i32));
+                }
+            }
+        } else {
+            let mut line = format!(" handler {}", root.get_current_mouse_handler().window_name());
+            for name in ["dup", "w3", "nope", "root"] {
+                line += &format!(" {}", root.find_child(name).map_or_else(|| "-".to_string(), |found| found.children().len().to_string()));
+            }
+            let cursor = w.get_cursor_pos();
+            line += &format!(" {} {} {}\n", num(cursor.x), num(cursor.y), w.get_message_target().map_or_else(|| "-".to_string(), |t| t.window_name()));
+            say(&line);
+            if kind == 4 {
+                let (f, low, high) = w.get_opt_float_value();
+                let (v, least, most) = w.get_opt_integer_value();
+                say(&format!(" check {}{} {}{}{} {}{}{} [{}]\n", w.get_check() as i32, w.get_opt_bool_value() as i32, num(f), num(low), num(high), v, least, most, w.get_opt_token_value()));
+                if m % 3 == 0 {
+                    w.set_check(!w.get_check());
+                }
+            }
+        }
+        report(&all);
+    }
+    let text = out.borrow().clone();
+    text
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -11491,6 +11910,7 @@ fn main() {
         (Some("uicore"), Some(seed)) => dump_ui_core_seed(seed),
         (Some("bindings"), Some(folder)) => dump_bindings(folder),
         (Some("binding"), Some(seed)) => dump_binding_seed(seed),
+        (Some("window"), Some(seed)) => dump_window_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

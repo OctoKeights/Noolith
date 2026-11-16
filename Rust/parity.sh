@@ -146,6 +146,11 @@
 #   bindings  the keys and the actions by every name they go by, each game folder's
 #             default_controls.ltx as bound, and 120 made-up bind and unbind console lines
 #   binding   the same over a made-up default_controls.ltx, 50 times (needs no files)
+#   window    a made-up tree of windows, statics, buttons, three-state buttons and check
+#             buttons through 150 made-up doings (the mouse moved and pressed, keys, time,
+#             captures, the options' group, windows shown, sized and moved to other
+#             parents): every message, each frame's quads and each window's state, 50 times
+#             (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -314,6 +319,7 @@ seeded dialog 50
 seeded task 50
 seeded uicore 50
 seeded binding 50
+seeded window 50
 seeded actor 50
 seeded world 50
 seeded envelope 50

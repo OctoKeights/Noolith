@@ -10,16 +10,23 @@
 //! Text is a game string (see [`crate::text`]): its chars are the bytes of the file, UTF-8 in
 //! the string tables.
 //!
-//! Of the C++ `Context`, what needs the windows comes with them: the options manager, the
-//! console and the way the windows reach the current context.
+//! The C++ windows reach the context through a global (`UI()`, set by the context's
+//! constructor). Here the context the windows use is an `Rc<RefCell<Context>>` (a [`UiRef`])
+//! that [`Context::new_shared`] makes and registers as the thread's current one; the windows
+//! borrow it for a statement at a time with [`with_ui`], never across a call into a window.
+//! What a host puts into the context to be called (`play_sound`, `texture_size`, the string
+//! table's `action_key`) is called with the context borrowed, so it must not reach for it.
 
 use crate::cpp::{max_f32, min_f32};
 use crate::ini::{Ini, IniFiles};
 use crate::paths::{path_from_utf8, path_to_utf8};
 use crate::text::{atof, from_game_bytes, strtol, strtoul, to_game_bytes, utf8_to_cp1251};
+use crate::console::Console;
+use crate::ui::window::OptionsManager;
 use crate::ui::xml::{parse_xml, XmlNode, XmlReader};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 pub const BASE_WIDTH: f32 = 1024.0;
 pub const BASE_HEIGHT: f32 = 768.0;
@@ -672,6 +679,9 @@ pub type TextureSize = dyn Fn(&str) -> Vec2;
 /// and the draw list and sounds the windows produce. One per script engine.
 pub struct Context {
     pub fs: FileSystem,
+    /// the host's console variables (the options items read and write them)
+    pub console: Option<Rc<RefCell<Console>>>,
+    pub options: OptionsManager,
     pub textures: TextureMaster,
     pub fonts: FontManager,
     pub strings: StringTable,
@@ -716,6 +726,8 @@ impl Context {
     pub fn new() -> Context {
         Context {
             fs: FileSystem::default(),
+            console: None,
+            options: OptionsManager::default(),
             textures: TextureMaster::default(),
             fonts: FontManager::default(),
             strings: StringTable::default(),
@@ -816,6 +828,51 @@ impl Context {
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
+}
+
+/// A context shared with the windows.
+pub type UiRef = Rc<RefCell<Context>>;
+
+thread_local! {
+    static CURRENT: RefCell<Weak<RefCell<Context>>> = const { RefCell::new(Weak::new()) };
+}
+
+impl Context {
+    /// A context the windows use: made, and made the thread's current one (as the C++
+    /// constructor does).
+    pub fn new_shared() -> UiRef {
+        let ctx = Rc::new(RefCell::new(Context::new()));
+        make_current(&ctx);
+        ctx
+    }
+}
+
+/// Makes a context the one the windows of this thread use.
+pub fn make_current(ctx: &UiRef) {
+    CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(ctx));
+}
+
+/// Loads a shared context from a game's converted data and makes it the current one (the C++
+/// `Context::Load`).
+pub fn load_ui(ctx: &UiRef, fs: &FileSystem, screen_width: f32, screen_height: f32) {
+    make_current(ctx);
+    ctx.borrow_mut().load(fs, screen_width, screen_height);
+}
+
+/// The current context, while it lives.
+pub fn current_ui() -> Option<UiRef> {
+    CURRENT.with(|current| current.borrow().upgrade())
+}
+
+/// HasUI.
+pub fn has_ui() -> bool {
+    current_ui().is_some()
+}
+
+/// What `f` makes of the current context (UI()), or `None` when there is none. The context is
+/// borrowed while `f` runs: `f` must not call into a window.
+pub fn with_ui<R>(f: impl FnOnce(&mut Context) -> R) -> Option<R> {
+    current_ui().map(|ctx| f(&mut ctx.borrow_mut()))
 }
 
 #[cfg(test)]
