@@ -214,6 +214,12 @@
 //                                         file's root and under those nodes, made into each of
 //                                         fifteen kinds of control, with the tree it came to and
 //                                         what it draws
+//   NoolithParityDump uidialog <seed>     two holders, a dialog, a script dialog with callbacks
+//                                         and hooks and two message boxes from made-up
+//                                         templates, through 160 made-up doings
+//   NoolithParityDump messageboxes <folder>  every template of a game folder's message_box.xml
+//                                         as a dialog: its tree, what it draws, and Enter and
+//                                         Escape pressed on it
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -274,6 +280,7 @@
 #include "NoolithData/Ui/UiWindow.h"
 #include "NoolithData/Ui/UiControls.h"
 #include "NoolithData/Ui/UiXmlInit.h"
+#include "NoolithData/Ui/UiDialog.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -10577,6 +10584,355 @@ std::string DumpLayouts(const std::string& folder)
     return out;
 }
 
+// --- dialogs, their holder, message boxes and script dialogs (Ui/UiDialog)
+
+struct DumpDialog : noolith::ui::DialogWnd
+{
+    std::string* out = nullptr;
+    bool stops = true, cursor = true, centers = true;
+    explicit DumpDialog(const char* name) : noolith::ui::DialogWnd(name) {}
+    bool StopAnyMove() const override { return stops; }
+    bool NeedCursor() const override { return cursor; }
+    bool NeedCenterCursor() const override { return centers; }
+    void SendMessage(noolith::ui::Window* sender, int msg, void* data) override
+    {
+        *out += "  " + WindowName() + " msg " + (sender ? sender->WindowName() : std::string("-")) + " " + std::to_string(msg) + "\n";
+        noolith::ui::DialogWnd::SendMessage(sender, msg, data);
+    }
+};
+
+void DumpHolderState(const char* name, const noolith::ui::DialogHolder& holder, std::string& out)
+{
+    noolith::ui::DialogWnd* top = holder.TopInputReceiver();
+    out += std::string(" ") + name + " " + std::to_string(holder.OpenCount()) + " [" + (top ? top->WindowName() : std::string("-")) + "] " + std::to_string(holder.NeedCursor());
+}
+
+std::string DumpUiDialogSeed(const std::string& seedText)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const auto pick = [&next](std::uint32_t count) { return next() % count; };
+    static const char* const types[12] = {"ok", "info", "yes_no", "yes_no_cancel", "yes_no_copy", "direct_ip", "ra_login", "password", "quit_windows", "quit_game", "odd", ""};
+    static const char* const parts[14] = {"picture", "message_text", "button_ok", "button_yes", "button_no", "button_cancel", "button_copy", "edit_host", "cap_host", "edit_password", "cap_password",
+        "edit_user_password", "cap_user_password", "edit_login"};
+    std::string boxes = "<w>";
+    for (int t = 0; t < 4; ++t)
+    {
+        const std::uint32_t n = next();
+        boxes += "<box" + std::to_string(t) + " type=\"" + types[n % 12] + "\" x=\"" + std::to_string(100 + (n >> 5) % 300) + "\" y=\"" + std::to_string(80 + (n >> 9) % 300) + "\" width=\"400\" height=\"200\"" +
+                 ((n >> 14) % 4 == 0 ? " alignment=\"c\"" : "") + "><texture>box</texture>";
+        for (int p = 0; p < 14; ++p)
+        {
+            const std::uint32_t m = next();
+            if (m % 4 == 0)
+                continue;
+            boxes += std::string("<") + parts[p] + " x=\"" + std::to_string(10 + (p % 5) * 75) + "\" y=\"" + std::to_string(20 + (p / 5) * 50) + "\" width=\"70\" height=\"24\">";
+            if (p >= 2 && p <= 6)
+                boxes += "<texture>btn</texture>";
+            if ((m >> 3) % 3 != 0)
+                boxes += std::string("<text") + ((m >> 5) % 2 == 0 ? " font=\"graffiti22\"" : "") + ">" + (p == 1 ? "st_long" : "st_ok") + "</text>";
+            boxes += std::string("</") + parts[p] + ">";
+        }
+        boxes += "</box" + std::to_string(t) + ">";
+    }
+    boxes += "</w>";
+    std::map<std::string, std::string> more;
+    const bool haveBoxes = pick(9) != 0;
+    if (haveBoxes)
+        more["configs/ui/message_box.xml"] = boxes;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+
+    std::string out = "xml " + Crc(boxes) + " " + std::to_string(haveBoxes) + "\n";
+    Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    ctx.playSound = [&out](const std::string& sound) { out += "  sound " + sound + "\n"; };
+    DialogHolder* holder = new DialogHolder();
+    DialogHolder* second = new DialogHolder();
+    out += "current " + std::to_string(CurrentDialogHolder() == holder) + "\n";
+    DumpLogWindow* log = new DumpLogWindow("log");
+    log->out = &out;
+
+    // A plain dialog with two buttons and an edit box.
+    DumpDialog* plain = new DumpDialog("plain");
+    plain->out = &out;
+    plain->SetWndRect(Rect(50.0f, 50.0f, 450.0f, 350.0f));
+    const std::uint32_t flags = next();
+    plain->stops = flags % 2 == 0;
+    plain->cursor = (flags >> 1) % 3 != 0;
+    plain->centers = (flags >> 3) % 2 == 0;
+    plain->workInPause = (flags >> 4) % 2 == 0;
+    Button3t* first = new Button3t("first");
+    first->SetWndRect(Rect(10.0f, 10.0f, 110.0f, 40.0f));
+    first->InitTexture("btn");
+    first->AddAccelerator(0x1C);
+    Button3t* other = new Button3t("other");
+    other->SetWndRect(Rect(120.0f, 10.0f, 220.0f, 40.0f));
+    other->InitTexture("btn");
+    other->AddAccelerator(0x100);
+    EditBox* edit = new EditBox("edit");
+    edit->SetWndRect(Rect(10.0f, 60.0f, 210.0f, 84.0f));
+    for (Window* w : {static_cast<Window*>(first), static_cast<Window*>(other), static_cast<Window*>(edit)})
+    {
+        w->SetAutoDelete(true);
+        plain->AttachChild(w);
+    }
+
+    // A script dialog with registered controls, callbacks and hooks.
+    ScriptWnd* script = new ScriptWnd();
+    script->SetWndRect(Rect(300.0f, 200.0f, 800.0f, 600.0f));
+    Button3t* a = new Button3t("unnamed");
+    a->SetWndRect(Rect(20.0f, 20.0f, 140.0f, 50.0f));
+    a->InitTexture("btn");
+    a->SetAutoDelete(true);
+    script->AttachChild(a);
+    script->Register(a, "btn_a");
+    CheckButton* check = new CheckButton("chk");
+    check->SetWndRect(Rect(20.0f, 60.0f, 140.0f, 80.0f));
+    check->InitCheckButton("chk");
+    check->SetAutoDelete(true);
+    script->AttachChild(check);
+    script->Register(check);
+    ListBox* list = new ListBox("list");
+    list->SetWndRect(Rect(160.0f, 20.0f, 360.0f, 120.0f));
+    list->InitScrollView();
+    list->SetAutoDelete(true);
+    script->AttachChild(list);
+    script->Register(list, "list");
+    for (int i = 0; i < 4; ++i)
+        list->AddTextItem("row " + std::to_string(i));
+    MessageBoxEx* boxA = new MessageBoxEx();
+    MessageBoxEx* boxB = new MessageBoxEx();
+    const std::uint32_t templateA = pick(5);
+    const std::uint32_t templateB = pick(5);
+    boxA->InitMessageBox("box" + std::to_string(templateA));
+    boxB->InitMessageBox("box" + std::to_string(templateB));
+    boxA->SetText("st_long");
+    boxB->SetText("plain words");
+    boxA->SetMessageTarget(log);
+    boxB->SetMessageTarget(script);
+    boxA->onOk = [&out] { out += "  box a ok\n"; };
+    boxA->onNo = [&out] { out += "  box a no\n"; };
+    boxB->onOk = [&out, plain] {
+        out += "  box b ok\n";
+        plain->ShowDialog(true);
+    };
+    const std::uint32_t hooks = next();
+    script->AddCallback("btn_a", BUTTON_CLICKED, [&out, script, boxA] {
+        out += "  script clicked " + (script->LastSender() ? script->LastSender()->WindowName() : std::string("-")) + "\n";
+        boxA->ShowDialog(true);
+    });
+    script->AddCallback("chk", BUTTON_CLICKED, [&out, script] {
+        out += "  script check\n";
+        script->HideDialog();
+    });
+    script->AddCallback("list", LIST_ITEM_CLICKED, nullptr);
+    script->AddCallback("btn_a", BUTTON_CLICKED, [&out] { out += "  never\n"; });
+    if (hooks % 2 == 0)
+        script->onKeyboard = [&out, script](int dik, int action) {
+            out += "  script key " + std::to_string(dik) + " " + std::to_string(action) + "\n";
+            return dik == 0x39 ? true : script->OnKeyboardBase(dik, action);
+        };
+    int updates = 0;
+    if ((hooks >> 1) % 2 == 0)
+        script->onUpdate = [&updates, script] {
+            ++updates;
+            script->UpdateBase();
+        };
+    if ((hooks >> 2) % 2 == 0)
+        script->onDispatch = [&out](int cmd, int param) {
+            out += "  script dispatch " + std::to_string(cmd) + " " + std::to_string(param) + "\n";
+            return cmd > param;
+        };
+    out += "boxes " + std::to_string(static_cast<int>(boxA->Box()->GetStyle())) + " " + std::to_string(static_cast<int>(boxB->Box()->GetStyle())) + " [" + boxA->GetText() + "] [" + boxB->GetText() + "]\n";
+    {
+        std::string tree;
+        DumpTreeOf(boxA, 0, tree);
+        DumpTreeOf(boxB, 0, tree);
+        out += tree;
+    }
+    boxA->Box()->SetHost("10.0.0.1:5445");
+    boxA->Box()->SetPassword("secret");
+    out += "host [" + boxA->GetHost() + "] [" + boxA->GetPassword() + "] [" + boxB->GetHost() + "]\n";
+
+    DialogWnd* dialogs[4] = {plain, script, boxA, boxB};
+    const auto report = [&] {
+        holder->OnFrame();
+        second->OnFrame();
+        ctx.draw.Clear();
+        holder->DoRenderDialogs();
+        second->DoRenderDialogs();
+        out += " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw));
+        DumpHolderState("holder", *holder, out);
+        DumpHolderState("second", *second, out);
+        out += " cursor " + std::to_string(ctx.cursorVisible) + " " + Num(ctx.cursor.x) + " " + Num(ctx.cursor.y) + " dialogs";
+        for (DialogWnd* d : dialogs)
+            out += " " + std::to_string(d->IsShown()) + std::to_string(d->IsEnabled()) + (d->GetHolder() == holder ? "h" : d->GetHolder() == second ? "s" : "-") + std::to_string(holder->IsDialogOpen(d));
+        out += " updates " + std::to_string(updates) + " check " + std::to_string(check->GetCheck()) + " list " + std::to_string(list->GetSelectedIndex()) + " edit [";
+        Escape(edit->GetText(), out);
+        out += "]\n";
+    };
+    report();
+    static const int diks[7] = {0x1C, 0x01, 0x39, 0x0F, 0x9C, 0x0E, 0x11};
+    for (int step = 0; step < 160; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 18;
+        DialogWnd* d = dialogs[(n >> 5) % 4];
+        DialogHolder* h = (n >> 7) % 5 == 0 ? second : holder;
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + " " + std::to_string((n >> 5) % 4) + "\n";
+        bool taken = false;
+        if (what < 3)
+            d->ShowDialog(m % 2 == 0);
+        else if (what == 3)
+            d->HideDialog();
+        else if (what == 4)
+        {
+            if (m % 3 == 0)
+                second->StartDialog(d, false);
+            else if (m % 3 == 1)
+                h->StopDialog(d);
+            else
+                SetCurrentDialogHolder(m % 2 == 0 ? second : holder);
+        }
+        else if (what < 9)
+        {
+            float x = static_cast<float>(m % 1024);
+            float y = static_cast<float>((m >> 11) % 768);
+            if (what < 8)
+            {
+                // Onto one of the top dialog's children.
+                DialogWnd* top = h->TopInputReceiver();
+                if (top && !top->GetChildWndList().empty())
+                {
+                    const Rect r = top->GetChildWndList()[m % top->GetChildWndList().size()]->GetAbsoluteRect();
+                    x = r.x1 + r.Width() * static_cast<float>((m >> 4) % 11) / 10.0f;
+                    y = r.y1 + r.Height() * static_cast<float>((m >> 8) % 11) / 10.0f + static_cast<float>((m >> 12) % 3) * 22.0f;
+                    if (what == 7)
+                    {
+                        x = (r.x1 + r.x2) / 2.0f;
+                        y = (r.y1 + r.y2) / 2.0f;
+                    }
+                }
+            }
+            taken = h->OnMouseMove(x, y);
+            if (what == 7)
+            {
+                // A click: there, seen, pressed and let go.
+                h->OnFrame();
+                h->OnMouseButton(0, true);
+                taken = h->OnMouseButton(0, false);
+            }
+        }
+        else if (what < 12)
+            taken = h->OnMouseButton(what == 11 ? static_cast<int>(m % 5) - 1 : 0, what == 9 || (what == 11 && (m >> 3) % 2 == 0));
+        else if (what == 12)
+            taken = h->OnMouseWheel(m % 2 == 0 ? 1.0f : -1.0f);
+        else if (what == 13)
+            taken = h->OnKey(diks[m % 7], (m >> 3) % 4 != 0);
+        else if (what == 14)
+            taken = m % 2 == 0 ? h->OnKeyHold(diks[(m >> 1) % 7]) : h->OnTextInput(m % 4 == 1 ? "x" : "9");
+        else if (what == 15)
+            ctx.timeMs += m % 500;
+        else if (what == 16)
+            taken = d->Dispatch(static_cast<int>(m % 7), static_cast<int>((m >> 3) % 7));
+        else
+        {
+            d->Enable(m % 3 != 0);
+            taken = d->WorkInPause();
+        }
+        out += " taken " + std::to_string(taken) + "\n";
+        report();
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    // (A dialog stopped on a holder that isn't its own stays on its own: off both before it goes.)
+    for (DialogWnd* d : dialogs)
+    {
+        holder->StopDialog(d);
+        second->StopDialog(d);
+    }
+    for (DialogWnd* d : dialogs)
+        delete d;
+    out += "left " + std::to_string(holder->OpenCount()) + std::to_string(second->OpenCount()) + "\n";
+    delete log;
+    delete second;
+    delete holder;
+    return out;
+}
+
+std::string DumpMessageBoxes(const std::string& folder)
+{
+    using namespace noolith::ui;
+    const std::string configs = ConfigFolderOf(folder);
+    const std::string configName = configs.size() > folder.size() ? configs.substr(folder.size() + 1) : std::string("configs");
+    const FileSystem disk = DiskFileSystem(folder);
+    const auto place = [configName](const std::string& path) { return path.rfind("configs/", 0) == 0 ? configName + path.substr(7) : path; };
+    std::string table = "[symbol_coords]\nheight = 16\n";
+    for (int c = 32; c < 256; ++c)
+        table += std::to_string(c) + " = " + std::to_string((c % 64) * 12) + ", " + std::to_string((c / 64) * 16) + ", " + std::to_string((c % 64) * 12 + 5 + c % 7) + ", 16\n";
+    FileSystem fs;
+    fs.read = [disk, place, table](const std::string& path, std::string& text) {
+        if (path.rfind("textures/", 0) == 0 && path.size() > 4 && path.compare(path.size() - 4, 4, ".ini") == 0)
+        {
+            text = table;
+            return true;
+        }
+        return disk.read(place(path), text);
+    };
+    fs.list = [disk, place](const std::string& path, const std::string& mask) { return disk.list(place(path), mask); };
+    std::string out;
+    Context ctx;
+    ctx.Load(fs, 1024.0f, 768.0f);
+    XmlReader xml;
+    if (!ctx.LoadXml(xml, "message_box.xml") || !xml.Root())
+        return "no message boxes\n";
+    DialogHolder holder;
+    DumpLogWindow* log = new DumpLogWindow("log");
+    log->out = &out;
+    std::vector<std::string> names;
+    for (const auto& child : xml.Root()->children)
+        names.push_back(child->name);
+    names.push_back("no_such_box");
+    for (const std::string& name : names)
+    {
+        MessageBoxEx* box = new MessageBoxEx();
+        box->SetMessageTarget(log);
+        box->onOk = [&out] { out += "  ok\n"; };
+        box->onNo = [&out] { out += "  no\n"; };
+        box->InitMessageBox(name);
+        box->SetText("ui_mm_quit_game_message");
+        box->Box()->SetHost("host:1");
+        box->Box()->SetPassword("pass");
+        out += "box " + name + " " + std::to_string(static_cast<int>(box->Box()->GetStyle())) + " [";
+        Escape(box->GetText(), out);
+        out += "] [" + box->GetHost() + "] [" + box->GetPassword() + "]\n";
+        std::string tree;
+        DumpTreeOf(box, 0, tree);
+        out += tree;
+        for (const int key : {0x1C, 0x01, 0x9C})
+        {
+            box->ShowDialog(true);
+            holder.OnFrame();
+            ctx.draw.Clear();
+            holder.DoRenderDialogs();
+            out += " shown " + std::to_string(box->IsShown()) + " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " cursor " + Num(ctx.cursor.x) + "\n";
+            const bool taken = holder.OnKey(key, true);
+            out += " key " + std::to_string(key) + " " + std::to_string(taken) + " shown " + std::to_string(box->IsShown()) + " open " + std::to_string(holder.OpenCount()) + "\n";
+            box->HideDialog();
+        }
+        delete box;
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    delete log;
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -12098,6 +12454,10 @@ int main(int argc, char** argv)
         out = DumpControlSeed(argv[2]);
     else if (what == "layouts" && argc > 2)
         out = DumpLayouts(argv[2]);
+    else if (what == "uidialog" && argc > 2)
+        out = DumpUiDialogSeed(argv[2]);
+    else if (what == "messageboxes" && argc > 2)
+        out = DumpMessageBoxes(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

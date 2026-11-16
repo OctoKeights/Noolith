@@ -413,6 +413,26 @@ pub trait Window: 'static {
     fn set_selected(&self, w: Option<&dyn Window>) {
         crate::ui::controls::scroll_view_set_selected(self.as_window(), w)
     }
+
+    // CUIDialogWnd's
+    fn stop_any_move(&self) -> bool {
+        true
+    }
+    fn need_cursor(&self) -> bool {
+        true
+    }
+    fn need_center_cursor(&self) -> bool {
+        true
+    }
+    fn work_in_pause(&self) -> bool {
+        crate::ui::dialog::dialog_work_in_pause(self.as_window())
+    }
+    fn dispatch(&self, _cmd: i32, _param: i32) -> bool {
+        true
+    }
+
+    /// What the class's destructor does before CUIWindow's (see [`window_destroy`]).
+    fn on_destroy(&self) {}
 }
 
 /// One overridden method of a window type: the method's name and the function it goes to.
@@ -566,6 +586,36 @@ macro_rules! window_override {
     (set_selected, $f:path) => {
         fn set_selected(&self, w: Option<&dyn $crate::ui::window::Window>) {
             $f(self, w)
+        }
+    };
+    (stop_any_move, $f:path) => {
+        fn stop_any_move(&self) -> bool {
+            $f(self)
+        }
+    };
+    (need_cursor, $f:path) => {
+        fn need_cursor(&self) -> bool {
+            $f(self)
+        }
+    };
+    (need_center_cursor, $f:path) => {
+        fn need_center_cursor(&self) -> bool {
+            $f(self)
+        }
+    };
+    (work_in_pause, $f:path) => {
+        fn work_in_pause(&self) -> bool {
+            $f(self)
+        }
+    };
+    (dispatch, $f:path) => {
+        fn dispatch(&self, cmd: i32, param: i32) -> bool {
+            $f(self, cmd, param)
+        }
+    };
+    (on_destroy, $f:path) => {
+        fn on_destroy(&self) {
+            $f(self)
         }
     };
 }
@@ -934,9 +984,11 @@ fn ui_console() -> Option<Rc<RefCell<crate::console::Console>>> {
     with_ui(|ui| ui.console.clone()).flatten()
 }
 
-/// What CUIWindow's destructor does: the window leaves the options manager, its parent
-/// (unless the parent is what destroys it) and its children.
+/// What a window's destructor does: its class's own part first (`on_destroy`), then
+/// CUIWindow's: the window leaves the options manager, its parent (unless the parent is what
+/// destroys it) and its children.
 pub fn window_destroy(this: &dyn Window) {
+    this.on_destroy();
     let b = this.base();
     if !b.option_group.borrow().is_empty() {
         with_ui(|ui| ui.options.unregister_item(b.id));

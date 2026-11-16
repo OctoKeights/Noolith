@@ -214,6 +214,12 @@
 //!                                      file's root and under those nodes, made into each of
 //!                                      fifteen kinds of control, with the tree it came to and
 //!                                      what it draws
+//!   noolith-parity uidialog <seed>     two holders, a dialog, a script dialog with callbacks
+//!                                      and hooks and two message boxes from made-up
+//!                                      templates, through 160 made-up doings
+//!   noolith-parity messageboxes <folder>  every template of a game folder's message_box.xml
+//!                                      as a dialog: its tree, what it draws, and Enter and
+//!                                      Escape pressed on it
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -279,6 +285,7 @@ use noolith_data::ui::window::{window_destroy, data as window_data, make as make
 use noolith_data::console::ConsoleToken;
 use noolith_data::ui::controls::*;
 use noolith_data::ui::xml_init;
+use noolith_data::ui::dialog::{current_dialog_holder, dialog_construct, dialog_on_destroy, dialog_on_keyboard_action, dialog_show, set_current_dialog_holder, DialogExt, DialogHolder, MessageBoxEx, MessageBoxExt, ScriptWnd, ScriptWndExt};
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -11336,6 +11343,441 @@ fn dump_layouts(folder: &str) -> Vec<u8> {
     out
 }
 
+// --- dialogs, their holder, message boxes and script dialogs (Ui/UiDialog)
+
+struct DumpDialogData {
+    out: Rc<RefCell<Vec<u8>>>,
+    stops: Cell<bool>,
+    cursor: Cell<bool>,
+    centers: Cell<bool>,
+}
+
+fn dump_dialog_stops(this: &dyn Window) -> bool {
+    window_data::<DumpDialogData>(this).stops.get()
+}
+
+fn dump_dialog_cursor(this: &dyn Window) -> bool {
+    window_data::<DumpDialogData>(this).cursor.get()
+}
+
+fn dump_dialog_centers(this: &dyn Window) -> bool {
+    window_data::<DumpDialogData>(this).centers.get()
+}
+
+fn dump_dialog_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data: Option<&dyn std::any::Any>) {
+    let d = window_data::<DumpDialogData>(this);
+    d.out.borrow_mut().extend_from_slice(format!("  {} msg {} {}\n", this.window_name(), sender.map_or_else(|| "-".to_string(), |s| s.window_name()), msg).as_bytes());
+    window_send_message(this, sender, msg, data);
+}
+
+noolith_data::window_type! {
+    pub struct DumpDialog { dlg: noolith_data::ui::dialog::DialogWndData, dump: DumpDialogData }
+    show => dialog_show,
+    on_keyboard_action => dialog_on_keyboard_action,
+    on_destroy => dialog_on_destroy,
+    stop_any_move => dump_dialog_stops,
+    need_cursor => dump_dialog_cursor,
+    need_center_cursor => dump_dialog_centers,
+    send_message => dump_dialog_send_message,
+}
+
+fn dump_holder_state(name: &str, holder: &DialogHolder) -> String {
+    format!(" {} {} [{}] {}", name, holder.open_count(), holder.top_input_receiver().map_or_else(|| "-".to_string(), |top| top.window_name()), holder.need_cursor() as i32)
+}
+
+fn dump_ui_dialog_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let pick = |count: u32| next() % count;
+    const TYPES: [&str; 12] = ["ok", "info", "yes_no", "yes_no_cancel", "yes_no_copy", "direct_ip", "ra_login", "password", "quit_windows", "quit_game", "odd", ""];
+    const PARTS: [&str; 14] = [
+        "picture",
+        "message_text",
+        "button_ok",
+        "button_yes",
+        "button_no",
+        "button_cancel",
+        "button_copy",
+        "edit_host",
+        "cap_host",
+        "edit_password",
+        "cap_password",
+        "edit_user_password",
+        "cap_user_password",
+        "edit_login",
+    ];
+    let mut boxes = String::from("<w>");
+    for t in 0..4 {
+        let n = next();
+        boxes += &format!(
+            "<box{} type=\"{}\" x=\"{}\" y=\"{}\" width=\"400\" height=\"200\"{}><texture>box</texture>",
+            t,
+            TYPES[(n % 12) as usize],
+            100 + (n >> 5) % 300,
+            80 + (n >> 9) % 300,
+            if (n >> 14) % 4 == 0 { " alignment=\"c\"" } else { "" }
+        );
+        for (p, part) in PARTS.iter().enumerate() {
+            let m = next();
+            if m % 4 == 0 {
+                continue;
+            }
+            boxes += &format!("<{} x=\"{}\" y=\"{}\" width=\"70\" height=\"24\">", part, 10 + (p % 5) * 75, 20 + (p / 5) * 50);
+            if (2..=6).contains(&p) {
+                boxes += "<texture>btn</texture>";
+            }
+            if (m >> 3) % 3 != 0 {
+                boxes += &format!("<text{}>{}</text>", if (m >> 5) % 2 == 0 { " font=\"graffiti22\"" } else { "" }, if p == 1 { "st_long" } else { "st_ok" });
+            }
+            boxes += &format!("</{part}>");
+        }
+        boxes += &format!("</box{t}>");
+    }
+    boxes += "</w>";
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    let have_boxes = pick(9) != 0;
+    if have_boxes {
+        more.insert("configs/ui/message_box.xml".to_string(), boxes.clone());
+    }
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let teller = |words: &'static str| {
+        let out = out.clone();
+        move || out.borrow_mut().extend_from_slice(words.as_bytes())
+    };
+    say(&format!("xml {:08x} {}\n", crc32(&to_game_bytes(&boxes)), have_boxes as i32));
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    let sound_out = out.clone();
+    ctx.borrow_mut().play_sound = Some(Box::new(move |sound: &str| sound_out.borrow_mut().extend_from_slice(format!("  sound {sound}\n").as_bytes())));
+    set_current_dialog_holder(None);
+    let holder = DialogHolder::new();
+    let second = DialogHolder::new();
+    say(&format!("current {}\n", current_dialog_holder().is_some_and(|h| Rc::ptr_eq(&h, &holder)) as i32));
+    let log: Wnd = make_window(DumpLogWindow { base: WindowBase::new("log"), log: DumpLogData { out: out.clone(), callbacks: WndCallback::default() } });
+
+    // A plain dialog with two buttons and an edit box.
+    let plain_dialog = make_window(DumpDialog {
+        base: WindowBase::new("plain"),
+        dlg: noolith_data::ui::dialog::DialogWndData::default(),
+        dump: DumpDialogData { out: out.clone(), stops: Cell::new(true), cursor: Cell::new(true), centers: Cell::new(true) },
+    });
+    dialog_construct(&*plain_dialog);
+    let plain: Wnd = plain_dialog.clone();
+    plain.set_wnd_rect(UiRect::new(50.0, 50.0, 450.0, 350.0));
+    let flags = next();
+    plain_dialog.dump.stops.set(flags % 2 == 0);
+    plain_dialog.dump.cursor.set((flags >> 1) % 3 != 0);
+    plain_dialog.dump.centers.set((flags >> 3) % 2 == 0);
+    plain_dialog.dlg.work_in_pause.set((flags >> 4) % 2 == 0);
+    let first: Wnd = Button3t::new("first");
+    first.set_wnd_rect(UiRect::new(10.0, 10.0, 110.0, 40.0));
+    first.init_3t_texture("btn");
+    first.add_accelerator(0x1C);
+    let other: Wnd = Button3t::new("other");
+    other.set_wnd_rect(UiRect::new(120.0, 10.0, 220.0, 40.0));
+    other.init_3t_texture("btn");
+    other.add_accelerator(0x100);
+    let edit: Wnd = EditBox::new("edit");
+    edit.set_wnd_rect(UiRect::new(10.0, 60.0, 210.0, 84.0));
+    for w in [&first, &other, &edit] {
+        w.set_auto_delete(true);
+        plain.attach_child(w);
+    }
+
+    // A script dialog with registered controls, callbacks and hooks.
+    let script: Wnd = ScriptWnd::new();
+    script.set_wnd_rect(UiRect::new(300.0, 200.0, 800.0, 600.0));
+    let a: Wnd = Button3t::new("unnamed");
+    a.set_wnd_rect(UiRect::new(20.0, 20.0, 140.0, 50.0));
+    a.init_3t_texture("btn");
+    a.set_auto_delete(true);
+    script.attach_child(&a);
+    script.register_named(&*a, "btn_a");
+    let check: Wnd = CheckButton::new("chk");
+    check.set_wnd_rect(UiRect::new(20.0, 60.0, 140.0, 80.0));
+    check.init_check_button("chk");
+    check.set_auto_delete(true);
+    script.attach_child(&check);
+    script.register(&*check);
+    let list: Wnd = ListBox::new("list");
+    list.set_wnd_rect(UiRect::new(160.0, 20.0, 360.0, 120.0));
+    list.init_scroll_view();
+    list.set_auto_delete(true);
+    script.attach_child(&list);
+    script.register_named(&*list, "list");
+    for i in 0..4 {
+        list.add_text_item(&format!("row {i}"));
+    }
+    let box_a = MessageBoxEx::new();
+    let box_b = MessageBoxEx::new();
+    let template_a = pick(5);
+    let template_b = pick(5);
+    box_a.init_message_box(&format!("box{template_a}"));
+    box_b.init_message_box(&format!("box{template_b}"));
+    box_a.set_text("st_long");
+    box_b.set_text("plain words");
+    box_a.set_message_target(Some(&*log));
+    box_b.set_message_target(Some(&*script));
+    box_a.set_on_ok(Some(Rc::new(teller("  box a ok\n"))));
+    box_a.set_on_no(Some(Rc::new(teller("  box a no\n"))));
+    {
+        let (out, plain) = (out.clone(), Rc::downgrade(&plain));
+        box_b.set_on_ok(Some(Rc::new(move || {
+            out.borrow_mut().extend_from_slice(b"  box b ok\n");
+            if let Some(plain) = plain.upgrade() {
+                plain.show_dialog(true);
+            }
+        })));
+    }
+    let hooks = next();
+    {
+        let (out, script_weak, box_a) = (out.clone(), Rc::downgrade(&script), Rc::downgrade(&box_a));
+        script.add_script_callback(
+            "btn_a",
+            ui_msg::BUTTON_CLICKED,
+            Some(Rc::new(move || {
+                let sender = script_weak.upgrade().and_then(|script| script.last_sender()).map_or_else(|| "-".to_string(), |s| s.window_name());
+                out.borrow_mut().extend_from_slice(format!("  script clicked {sender}\n").as_bytes());
+                if let Some(box_a) = box_a.upgrade() {
+                    box_a.show_dialog(true);
+                }
+            })),
+        );
+    }
+    {
+        let (out, script_weak) = (out.clone(), Rc::downgrade(&script));
+        script.add_script_callback(
+            "chk",
+            ui_msg::BUTTON_CLICKED,
+            Some(Rc::new(move || {
+                out.borrow_mut().extend_from_slice(b"  script check\n");
+                if let Some(script) = script_weak.upgrade() {
+                    script.hide_dialog();
+                }
+            })),
+        );
+    }
+    script.add_script_callback("list", ui_msg::LIST_ITEM_CLICKED, None);
+    script.add_script_callback("btn_a", ui_msg::BUTTON_CLICKED, Some(Rc::new(teller("  never\n"))));
+    if hooks % 2 == 0 {
+        let (out, script_weak) = (out.clone(), Rc::downgrade(&script));
+        *script.sw().on_keyboard.borrow_mut() = Some(Rc::new(move |dik: i32, action: i32| {
+            out.borrow_mut().extend_from_slice(format!("  script key {dik} {action}\n").as_bytes());
+            dik == 0x39 || script_weak.upgrade().is_some_and(|script| script.on_keyboard_base(dik, action))
+        }));
+    }
+    let updates = Rc::new(Cell::new(0));
+    if (hooks >> 1) % 2 == 0 {
+        let (updates, script_weak) = (updates.clone(), Rc::downgrade(&script));
+        *script.sw().on_update.borrow_mut() = Some(Rc::new(move || {
+            updates.set(updates.get() + 1);
+            if let Some(script) = script_weak.upgrade() {
+                script.update_base();
+            }
+        }));
+    }
+    if (hooks >> 2) % 2 == 0 {
+        let out = out.clone();
+        *script.sw().on_dispatch.borrow_mut() = Some(Rc::new(move |cmd: i32, param: i32| {
+            out.borrow_mut().extend_from_slice(format!("  script dispatch {cmd} {param}\n").as_bytes());
+            cmd > param
+        }));
+    }
+    say(&format!("boxes {} {} [{}] [{}]\n", box_a.message_box().message_box_style() as i32, box_b.message_box().message_box_style() as i32, box_a.get_text(), box_b.get_text()));
+    {
+        let mut tree = String::new();
+        dump_tree_of(&*box_a, 0, &mut tree);
+        dump_tree_of(&*box_b, 0, &mut tree);
+        say(&tree);
+    }
+    box_a.message_box().set_message_host("10.0.0.1:5445");
+    box_a.message_box().set_message_password("secret");
+    say(&format!("host [{}] [{}] [{}]\n", box_a.get_host(), box_a.get_password(), box_b.get_host()));
+
+    let box_a_window: Wnd = box_a.clone();
+    let box_b_window: Wnd = box_b.clone();
+    let dialogs: [Wnd; 4] = [plain.clone(), script.clone(), box_a_window, box_b_window];
+    let report = || {
+        holder.on_frame();
+        second.on_frame();
+        ctx.borrow_mut().draw.clear();
+        holder.do_render_dialogs();
+        second.do_render_dialogs();
+        let (quads, cursor_visible, cursor) = {
+            let ui = ctx.borrow();
+            (ui.draw.quads.clone(), ui.cursor_visible, ui.cursor)
+        };
+        let mut line = format!(" quads {} {}", quads.len(), hash_quads(&quads));
+        line += &dump_holder_state("holder", &holder);
+        line += &dump_holder_state("second", &second);
+        line += &format!(" cursor {} {} {} dialogs", cursor_visible as i32, num(cursor.x), num(cursor.y));
+        for d in &dialogs {
+            let on = match d.get_holder() {
+                Some(h) if Rc::ptr_eq(&h, &holder) => "h",
+                Some(h) if Rc::ptr_eq(&h, &second) => "s",
+                _ => "-",
+            };
+            line += &format!(" {}{}{}{}", d.is_shown() as i32, d.is_enabled() as i32, on, holder.is_dialog_open(&**d) as i32);
+        }
+        line += &format!(" updates {} check {} list {} edit [", updates.get(), check.get_check() as i32, list.get_selected_index());
+        say(&line);
+        escape(&edit.get_edit_text(), &mut out.borrow_mut());
+        say("]\n");
+    };
+    report();
+    const DIKS: [i32; 7] = [0x1C, 0x01, 0x39, 0x0F, 0x9C, 0x0E, 0x11];
+    for step in 0..160 {
+        let n = next();
+        let m = next();
+        let what = n % 18;
+        let d = dialogs[((n >> 5) % 4) as usize].clone();
+        let h = if (n >> 7) % 5 == 0 { second.clone() } else { holder.clone() };
+        say(&format!("step {} {} {}\n", step, what, (n >> 5) % 4));
+        let mut taken = false;
+        if what < 3 {
+            d.show_dialog(m % 2 == 0);
+        } else if what == 3 {
+            d.hide_dialog();
+        } else if what == 4 {
+            match m % 3 {
+                0 => second.start_dialog(&d, false),
+                1 => h.stop_dialog(&*d),
+                _ => set_current_dialog_holder(Some(if m % 2 == 0 { &second } else { &holder })),
+            }
+        } else if what < 9 {
+            let mut x = (m % 1024) as f32;
+            let mut y = ((m >> 11) % 768) as f32;
+            if what < 8 {
+                // Onto one of the top dialog's children.
+                if let Some(top) = h.top_input_receiver() {
+                    let children = top.children();
+                    if !children.is_empty() {
+                        let r = children[m as usize % children.len()].get_absolute_rect();
+                        x = r.x1 + r.width() * ((m >> 4) % 11) as f32 / 10.0;
+                        y = r.y1 + r.height() * ((m >> 8) % 11) as f32 / 10.0 + ((m >> 12) % 3) as f32 * 22.0;
+                        if what == 7 {
+                            x = (r.x1 + r.x2) / 2.0;
+                            y = (r.y1 + r.y2) / 2.0;
+                        }
+                    }
+                }
+            }
+            taken = h.on_mouse_move(x, y);
+            if what == 7 {
+                // A click: there, seen, pressed and let go.
+                h.on_frame();
+                h.on_mouse_button(0, true);
+                taken = h.on_mouse_button(0, false);
+            }
+        } else if what < 12 {
+            taken = h.on_mouse_button(if what == 11 { (m % 5) as i32 - 1 } else { 0 }, what == 9 || (what == 11 && (m >> 3) % 2 == 0));
+        } else if what == 12 {
+            taken = h.on_mouse_wheel(if m % 2 == 0 { 1.0 } else { -1.0 });
+        } else if what == 13 {
+            taken = h.on_key(DIKS[(m % 7) as usize], (m >> 3) % 4 != 0);
+        } else if what == 14 {
+            taken = if m % 2 == 0 { h.on_key_hold(DIKS[((m >> 1) % 7) as usize]) } else { h.on_text_input(if m % 4 == 1 { "x" } else { "9" }) };
+        } else if what == 15 {
+            let time = ctx.borrow().time_ms.wrapping_add(m % 500);
+            ctx.borrow_mut().time_ms = time;
+        } else if what == 16 {
+            taken = d.dispatch((m % 7) as i32, ((m >> 3) % 7) as i32);
+        } else {
+            d.enable(m % 3 != 0);
+            taken = d.work_in_pause();
+        }
+        say(&format!(" taken {}\n", taken as i32));
+        report();
+    }
+    for w in ctx.borrow().warnings() {
+        say(&format!("warning {w}\n"));
+    }
+    // (A dialog stopped on a holder that isn't its own stays on its own: off both before it
+    // goes.)
+    for d in &dialogs {
+        holder.stop_dialog(&**d);
+        second.stop_dialog(&**d);
+    }
+    for d in &dialogs {
+        window_destroy(&**d);
+    }
+    say(&format!("left {}{}\n", holder.open_count(), second.open_count()));
+    let text = out.borrow().clone();
+    text
+}
+
+fn dump_message_boxes(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let config_name = if configs.len() > folder.len() { configs[folder.len() + 1..].to_string() } else { "configs".to_string() };
+    let disk = disk_file_system(folder);
+    let place = move |path: &str| if path.starts_with("configs/") { format!("{}{}", config_name, &path[7..]) } else { path.to_string() };
+    let mut table = String::from("[symbol_coords]\nheight = 16\n");
+    for c in 32..256 {
+        table += &format!("{} = {}, {}, {}, 16\n", c, (c % 64) * 12, (c / 64) * 16, (c % 64) * 12 + 5 + c % 7);
+    }
+    let (read_disk, read_place) = (disk.clone(), place.clone());
+    let (list_disk, list_place) = (disk, place);
+    let fs = UiFileSystem {
+        read: Rc::new(move |path: &str| if path.starts_with("textures/") && path.len() > 4 && path.ends_with(".ini") { Some(table.clone()) } else { read_disk.read(&read_place(path)) }),
+        list: Rc::new(move |path: &str, mask: &str| list_disk.list(&list_place(path), mask)),
+    };
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &fs, 1024.0, 768.0);
+    let mut xml = XmlReader::new();
+    let loaded = ctx.borrow().load_xml(&mut xml, "message_box.xml", "ui");
+    let Some(root) = xml.root().filter(|_| loaded) else { return b"no message boxes\n".to_vec() };
+    set_current_dialog_holder(None);
+    let holder = DialogHolder::new();
+    let log: Wnd = make_window(DumpLogWindow { base: WindowBase::new("log"), log: DumpLogData { out: out.clone(), callbacks: WndCallback::default() } });
+    let mut names: Vec<String> = root.children.iter().map(|child| child.name.clone()).collect();
+    names.push("no_such_box".to_string());
+    for name in &names {
+        let dialog = MessageBoxEx::new();
+        dialog.set_message_target(Some(&*log));
+        let ok_out = out.clone();
+        dialog.set_on_ok(Some(Rc::new(move || ok_out.borrow_mut().extend_from_slice(b"  ok\n"))));
+        let no_out = out.clone();
+        dialog.set_on_no(Some(Rc::new(move || no_out.borrow_mut().extend_from_slice(b"  no\n"))));
+        dialog.init_message_box(name);
+        dialog.set_text("ui_mm_quit_game_message");
+        dialog.message_box().set_message_host("host:1");
+        dialog.message_box().set_message_password("pass");
+        say(&format!("box {} {} [", name, dialog.message_box().message_box_style() as i32));
+        escape(&dialog.get_text(), &mut out.borrow_mut());
+        say(&format!("] [{}] [{}]\n", dialog.get_host(), dialog.get_password()));
+        let mut tree = String::new();
+        dump_tree_of(&*dialog, 0, &mut tree);
+        say(&tree);
+        for key in [0x1C, 0x01, 0x9C] {
+            dialog.show_dialog(true);
+            holder.on_frame();
+            ctx.borrow_mut().draw.clear();
+            holder.do_render_dialogs();
+            {
+                let ui = ctx.borrow();
+                say(&format!(" shown {} quads {} {} cursor {}\n", dialog.is_shown() as i32, ui.draw.quads.len(), hash_quads(&ui.draw.quads), num(ui.cursor.x)));
+            }
+            let taken = holder.on_key(key, true);
+            say(&format!(" key {} {} shown {} open {}\n", key, taken as i32, dialog.is_shown() as i32, holder.open_count()));
+            dialog.hide_dialog();
+        }
+        window_destroy(&*dialog);
+    }
+    for w in ctx.borrow().warnings() {
+        say(&format!("warning {w}\n"));
+    }
+    let text = out.borrow().clone();
+    text
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -12926,6 +13368,8 @@ fn main() {
         (Some("window"), Some(seed)) => dump_window_seed(seed),
         (Some("control"), Some(seed)) => dump_control_seed(seed),
         (Some("layouts"), Some(folder)) => dump_layouts(folder),
+        (Some("uidialog"), Some(seed)) => dump_ui_dialog_seed(seed),
+        (Some("messageboxes"), Some(folder)) => dump_message_boxes(folder),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

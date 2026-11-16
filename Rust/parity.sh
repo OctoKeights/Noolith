@@ -159,6 +159,12 @@
 #   layouts   each game folder's UI layouts: every node under each file's root and under
 #             those nodes, made into each of fifteen kinds of control, with the tree it came
 #             to and what it draws
+#   uidialog  two dialog holders, a dialog, a script dialog with named callbacks and its
+#             key, frame and dispatch hooks, and two message boxes from made-up templates,
+#             through 160 made-up doings (shown, hidden, started and stopped, the holders'
+#             mouse, wheel, keys and text), 50 times (needs no files)
+#   messageboxes  every template of each game folder's message_box.xml as a dialog: its
+#             tree, what it draws, and Enter and Escape pressed on it
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -329,6 +335,7 @@ seeded uicore 50
 seeded binding 50
 seeded window 50
 seeded control 50
+seeded uidialog 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -369,6 +376,7 @@ folder tasks
 folder uicores
 folder bindings
 folder layouts
+folder messageboxes
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
