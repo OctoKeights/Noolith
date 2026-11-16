@@ -23,6 +23,7 @@ public class Noolith : ModuleRules
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
 			"NoolithData",             // the converter library (converts game installs in-engine)
+			"NoolithFfi",              // the game core in Rust, through its C interface (noolith.h)
 			"NoolithGpu",              // texture enhance pass on the graphics card while converting
 			"NoolithScript",           // the game's Lua scripts (LuaJIT, X-Ray's script engine)
 			"Json",                    // converted data manifests

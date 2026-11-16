@@ -1,7 +1,7 @@
 #include "NoolithTorch.h"
 #include "NoolithPopulation.h"
 
-#include "NoolithData/Ini.h"
+#include "noolith.h"
 
 #include "Dom/JsonObject.h"
 #include "Misc/FileHelper.h"
@@ -10,24 +10,36 @@
 #include "Serialization/JsonSerializer.h"
 
 #include <cstdlib>
+#include <memory>
 #include <string>
 
 namespace NoolithTorchConfig
 {
 	constexpr const char* Definition = "torch_definition"; // TORCH_DEFINITION
 
-	/** The *_r2 value if there is one (the DX9+ renderers), otherwise the plain one. */
-	const std::string* R2(const noolith::Ini& Def, const char* Key)
+	/** A line of the definition, if it has a value. */
+	bool Read(const NoolithIni* Def, const std::string& Key, std::string& Out)
 	{
-		const std::string* V = Def.ReadString(Definition, std::string(Key) + "_r2");
-		return V ? V : Def.ReadString(Definition, Key);
+		NoolithStr Value;
+		if (!noolith_ini_read_string(Def, noolith_str(Definition), noolith_str(Key), &Value))
+		{
+			return false;
+		}
+		Out.assign(Value.data, Value.size);
+		return true;
+	}
+
+	/** The *_r2 value if there is one (the DX9+ renderers), otherwise the plain one. */
+	bool R2(const NoolithIni* Def, const char* Key, std::string& Out)
+	{
+		return Read(Def, std::string(Key) + "_r2", Out) || Read(Def, Key, Out);
 	}
 
 	/** r_fcolor: "r,g,b[,a]". */
-	bool Colour(const std::string* Value, FLinearColor& Out)
+	bool Colour(const std::string& Value, FLinearColor& Out)
 	{
 		TArray<FString> Parts;
-		if (!Value || FString(UTF8_TO_TCHAR(Value->c_str())).ParseIntoArray(Parts, TEXT(","), true) < 3)
+		if (FString(UTF8_TO_TCHAR(Value.c_str())).ParseIntoArray(Parts, TEXT(","), true) < 3)
 		{
 			return false;
 		}
@@ -82,29 +94,40 @@ bool NoolithLoadTorchDef(const FString& DataDir, FNoolithTorchDef& Out)
 	}
 	// The model's user data is an ini of its own (CKinematics::LL_UserData), whose #includes (e.g.
 	// "models\objects\light_night.ltx") are relative to the config folder.
-	const noolith::Ini Def(TCHAR_TO_UTF8(*UserData), TCHAR_TO_UTF8(*Settings->ConfigDir), &noolith::IniReadDiskFile, &noolith::IniListDiskFiles);
-	if (!Def.SectionExist(NoolithTorchConfig::Definition))
+	const FTCHARToUTF8 Text(*UserData);
+	const FTCHARToUTF8 Folder(*Settings->ConfigDir);
+	const std::unique_ptr<NoolithIni, decltype(&noolith_ini_free)> Def(
+		noolith_ini_parse(NoolithStr{Text.Get(), static_cast<size_t>(Text.Length())}, NoolithStr{Folder.Get(), static_cast<size_t>(Folder.Length())}, nullptr),
+		&noolith_ini_free);
+	if (!Def || !noolith_ini_section_exist(Def.get(), noolith_str(NoolithTorchConfig::Definition)))
 	{
 		return false;
 	}
 
-	NoolithTorchConfig::Colour(NoolithTorchConfig::R2(Def, "color"), Out.Color);
-	NoolithTorchConfig::Colour(NoolithTorchConfig::R2(Def, "omni_color"), Out.OmniColor);
-	if (const std::string* Range = NoolithTorchConfig::R2(Def, "range"))
+	std::string Value;
+	if (NoolithTorchConfig::R2(Def.get(), "color", Value))
 	{
-		Out.Range = static_cast<float>(std::atof(Range->c_str())) * 100.0f;
+		NoolithTorchConfig::Colour(Value, Out.Color);
 	}
-	if (const std::string* Range = NoolithTorchConfig::R2(Def, "omni_range"))
+	if (NoolithTorchConfig::R2(Def.get(), "omni_color", Value))
 	{
-		Out.OmniRange = static_cast<float>(std::atof(Range->c_str())) * 100.0f;
+		NoolithTorchConfig::Colour(Value, Out.OmniColor);
 	}
-	if (const std::string* Angle = Def.ReadString(NoolithTorchConfig::Definition, "spot_angle"))
+	if (NoolithTorchConfig::R2(Def.get(), "range", Value))
 	{
-		Out.SpotAngle = static_cast<float>(std::atof(Angle->c_str()));
+		Out.Range = static_cast<float>(std::atof(Value.c_str())) * 100.0f;
 	}
-	if (const std::string* Texture = Def.ReadString(NoolithTorchConfig::Definition, "spot_texture"))
+	if (NoolithTorchConfig::R2(Def.get(), "omni_range", Value))
 	{
-		Out.SpotTexture = UTF8_TO_TCHAR(Texture->c_str());
+		Out.OmniRange = static_cast<float>(std::atof(Value.c_str())) * 100.0f;
+	}
+	if (NoolithTorchConfig::Read(Def.get(), "spot_angle", Value))
+	{
+		Out.SpotAngle = static_cast<float>(std::atof(Value.c_str()));
+	}
+	if (NoolithTorchConfig::Read(Def.get(), "spot_texture", Value))
+	{
+		Out.SpotTexture = UTF8_TO_TCHAR(Value.c_str());
 	}
 	return true;
 }
