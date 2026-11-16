@@ -186,6 +186,11 @@
 //!                                      made-up talks with scripts that answer by what they
 //!                                      are asked: who opens, what can be asked, what is said
 //!   noolith-parity dialog <seed>       the same over made-up info portion and dialog files
+//!   noolith-parity tasks <folder>      a game folder's task definitions as read (none in Call
+//!                                      of Pripyat), then tasks given, set, moved on the map
+//!                                      and updated among made-up info portions, functions
+//!                                      and times, with everything the host is asked and told
+//!   noolith-parity task <seed>         the same over a made-up task file
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -210,6 +215,7 @@ use noolith_data::game::shapes::RestrictorShapes;
 use noolith_data::game::post_process::{Envelope, PostProcessAnimation, PostProcessEffectors, PostProcessInfo};
 use noolith_data::game::server_entities::{read_alife_object_state, read_shapes, read_zone_spawn_state, AlifeObjectState, SpawnShape, SpawnShapeType, ZoneEntity, ZoneSpawnState};
 use noolith_data::chunks::ByteReader;
+use noolith_data::game::tasks::{GameTask, TaskHost, TaskManager, TaskObjective, TaskRef, TaskState, TaskType, NO_TASK_OBJECT};
 use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
 use noolith_data::game::actor::{Actor, Item, ItemRef, Motion};
@@ -8788,6 +8794,462 @@ fn dump_dialog_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- tasks (Game/Tasks)
+
+#[derive(Default)]
+struct DumpTaskHost {
+    time: u64,
+    known: BTreeSet<String>,
+    holding: BTreeSet<String>,
+    out: Vec<u8>,
+}
+
+impl DumpTaskHost {
+    fn say(&mut self, text: &str) {
+        self.out.extend_from_slice(text.as_bytes());
+    }
+}
+
+impl TaskHost for DumpTaskHost {
+    fn game_time(&mut self) -> u64 {
+        self.time
+    }
+    fn has_info(&mut self, info: &str) -> bool {
+        let has = self.known.contains(info);
+        self.say("  has ");
+        escape(info, &mut self.out);
+        self.say(if has { " 1\n" } else { " 0\n" });
+        has
+    }
+    fn give_info(&mut self, info: &str) {
+        self.known.insert(info.to_string());
+        self.say("  give ");
+        escape(info, &mut self.out);
+        self.say("\n");
+    }
+    fn check(&mut self, function: &str, task_id: &str) -> bool {
+        let holds = self.holding.contains(function);
+        self.say("  check ");
+        escape(function, &mut self.out);
+        self.say(" ");
+        escape(task_id, &mut self.out);
+        self.say(if holds { " 1\n" } else { " 0\n" });
+        holds
+    }
+    fn call(&mut self, function: &str, task_id: &str) {
+        self.say("  call ");
+        escape(function, &mut self.out);
+        self.say(" ");
+        escape(task_id, &mut self.out);
+        self.say("\n");
+    }
+    fn add_map_location(&mut self, kind: &str, object_id: u16, hint: &str, task_id: &str) {
+        self.say("  location ");
+        escape(kind, &mut self.out);
+        self.say(&format!(" {object_id} "));
+        escape(hint, &mut self.out);
+        self.say(" ");
+        escape(task_id, &mut self.out);
+        self.say("\n");
+    }
+    fn remove_map_location(&mut self, kind: &str, object_id: u16) {
+        self.say("  location off ");
+        escape(kind, &mut self.out);
+        self.say(&format!(" {object_id}\n"));
+    }
+    fn state_changed(&mut self, task: &TaskRef, objective: Option<u16>, state: TaskState) {
+        let t = task.borrow();
+        self.say("  state ");
+        escape(&t.id, &mut self.out);
+        let objective = objective.map_or_else(|| "-".to_string(), |o| format!("{}/{}", t.objective(o).idx, t.objective(o).state.0));
+        self.say(&format!(" {} {} objectives {}\n", objective, state.0, t.objective_count(false)));
+    }
+    fn story_object(&mut self, story_name: &str) -> u16 {
+        let mut sum = 0u32;
+        for b in to_game_bytes(story_name) {
+            sum = sum.wrapping_mul(31).wrapping_add(u32::from(b));
+        }
+        if sum % 7 == 0 {
+            NO_TASK_OBJECT
+        } else {
+            (sum % 500) as u16
+        }
+    }
+    fn error(&mut self, message: &str) {
+        self.say("  error ");
+        escape(message, &mut self.out);
+        self.say("\n");
+    }
+}
+
+fn dump_task_list(name: &str, list: &[String], out: &mut Vec<u8>) {
+    if list.is_empty() {
+        return;
+    }
+    out.extend_from_slice(format!("    {name}").as_bytes());
+    for s in list {
+        out.extend_from_slice(b" [");
+        escape(s, out);
+        out.push(b']');
+    }
+    out.push(b'\n');
+}
+
+fn dump_task_objective(o: &TaskObjective, out: &mut Vec<u8>) {
+    out.extend_from_slice(format!("   objective {} state {} type {} title [", o.idx, o.state.0, o.kind.0).as_bytes());
+    escape(&o.title, out);
+    out.extend_from_slice(b"] text [");
+    escape(&o.description, out);
+    out.extend_from_slice(b"] article [");
+    escape(&o.article_id, out);
+    out.extend_from_slice(b"] key [");
+    escape(&o.article_key, out);
+    out.extend_from_slice(b"] icon [");
+    escape(&o.icon_texture, out);
+    out.extend_from_slice(format!("] {} {} {} {} hint [", num(o.icon_rect[0]), num(o.icon_rect[1]), num(o.icon_rect[2]), num(o.icon_rect[3])).as_bytes());
+    escape(&o.map_hint, out);
+    out.extend_from_slice(b"] location [");
+    escape(&o.map_location, out);
+    out.extend_from_slice(
+        format!("] on {} shown {} {} times {} {} {} {}\n", o.map_object_id, o.def_location_enabled as i32, o.on_map as i32, o.receive_time, o.finish_time, o.time_to_complete, o.timer_finish).as_bytes(),
+    );
+    dump_task_list("complete", &o.complete_infos, out);
+    dump_task_list("fail", &o.fail_infos, out);
+    dump_task_list("on complete", &o.infos_on_complete, out);
+    dump_task_list("on fail", &o.infos_on_fail, out);
+    dump_task_list("complete if", &o.complete_functions, out);
+    dump_task_list("fail if", &o.fail_functions, out);
+    dump_task_list("call on complete", &o.functions_on_complete, out);
+    dump_task_list("call on fail", &o.functions_on_fail, out);
+}
+
+fn dump_task(task: &GameTask, out: &mut Vec<u8>) {
+    out.extend_from_slice(b"  task [");
+    escape(&task.id, out);
+    out.extend_from_slice(
+        format!("] prio {} read {} active {} linked {} in progress {}\n", task.priority, task.read as i32, task.active_objective(), task.linked_objective().idx, task.has_objective_in_progress() as i32).as_bytes(),
+    );
+    for i in 0..task.objective_count(false) {
+        dump_task_objective(task.objective(i), out);
+    }
+}
+
+fn task_names(o: &TaskObjective, infos: &mut BTreeSet<String>, functions: &mut BTreeSet<String>) {
+    infos.extend(o.complete_infos.iter().cloned());
+    infos.extend(o.fail_infos.iter().cloned());
+    functions.extend(o.complete_functions.iter().cloned());
+    functions.extend(o.fail_functions.iter().cloned());
+}
+
+fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) -> Vec<u8> {
+    let mut host = DumpTaskHost { time: 1000, ..DumpTaskHost::default() };
+    let mut manager = TaskManager::new();
+    let loaded = manager.load_definitions(read);
+    let ids = manager.definition_ids();
+    host.say(&format!("definitions {} {}\n", loaded as i32, ids.len()));
+    let mut info_set: BTreeSet<String> = ["i0", "i1", "i2"].iter().map(|s| s.to_string()).collect();
+    let mut function_set: BTreeSet<String> = ["scripts.a", "scripts.b"].iter().map(|s| s.to_string()).collect();
+    for id in &ids {
+        let mut task = GameTask::new();
+        let ok = manager.load_task(&mut host, &mut task, id);
+        host.say(&format!(" definition {} {}\n", ok as i32, manager.has_definition(id) as i32));
+        dump_task(&task, &mut host.out);
+        for i in 0..task.objective_count(false) {
+            task_names(task.objective(i), &mut info_set, &mut function_set);
+        }
+    }
+    {
+        let mut task = GameTask::new();
+        task.root.title = "kept".to_string();
+        let ok = manager.load_task(&mut host, &mut task, "no_such_task");
+        host.say(&format!(" definition {} {}\n", ok as i32, manager.has_definition("no_such_task") as i32));
+        dump_task(&task, &mut host.out);
+    }
+    let info_pool: Vec<String> = info_set.into_iter().collect();
+    let function_pool: Vec<String> = function_set.into_iter().collect();
+    let info_at = |n: u32| info_pool[n as usize % info_pool.len()].clone();
+    let function_at = |n: u32| function_pool[n as usize % function_pool.len()].clone();
+
+    let slots = next();
+    manager.allow_multiple_tasks(slots % 2 == 0);
+    host.say(&format!("slots {}\n", if slots % 2 == 0 { 2 } else { 1 }));
+    // The tasks the scripts build.
+    let mut built: Vec<TaskRef> = Vec::new();
+    let built_count = next() % 5;
+    for i in 0..built_count {
+        let n = next();
+        let m = next();
+        let mut task = GameTask::new();
+        task.id = format!("built{}", n % 3);
+        task.priority = (((n >> 2) % 7) as i32 - 1) as u32;
+        if (n >> 5) % 3 != 0 {
+            task.root.kind = TaskType((n >> 7) % 5);
+        }
+        task.root.title = format!("title{i}");
+        if (n >> 10) % 2 == 0 {
+            task.root.complete_infos.push(info_at(n >> 11));
+        }
+        if (n >> 14) % 3 == 0 {
+            task.root.fail_infos.push(info_at(n >> 16));
+        }
+        if (n >> 19) % 3 == 0 {
+            task.root.complete_functions.push(function_at(n >> 21));
+        }
+        if m % 3 == 0 {
+            task.root.fail_functions.push(function_at(m >> 2));
+        }
+        if (m >> 5) % 2 == 0 {
+            task.root.infos_on_complete.push("i1".to_string());
+        }
+        if (m >> 6) % 2 == 0 {
+            task.root.infos_on_fail.push("i2".to_string());
+        }
+        if (m >> 7) % 2 == 0 {
+            task.root.functions_on_complete.push(if (m >> 8) % 4 == 0 { String::new() } else { "scripts.done".to_string() });
+        }
+        if (m >> 10) % 2 == 0 {
+            task.root.functions_on_fail.push("scripts.failed".to_string());
+        }
+        if (m >> 11) % 2 == 0 {
+            task.root.map_location = "built_location".to_string();
+        }
+        if (m >> 12) % 3 != 0 {
+            task.root.map_object_id = if (m >> 14) % 4 == 0 { 0xFFFF } else { ((m >> 16) % 90) as u16 };
+        }
+        task.root.map_hint = "built_hint".to_string();
+        let objectives = (m >> 23) % 4;
+        for k in 0..objectives {
+            let q = next();
+            let mut objective = TaskObjective::new(if q % 5 == 0 { q % 7 } else { k + 1 } as i32);
+            objective.description = format!("part{k}");
+            if (q >> 3) % 2 == 0 {
+                objective.complete_infos.push(info_at(q >> 4));
+            }
+            if (q >> 8) % 4 == 0 {
+                objective.fail_functions.push(function_at(q >> 10));
+            }
+            if (q >> 13) % 2 == 0 {
+                objective.map_location = "part_location".to_string();
+                objective.map_object_id = ((q >> 14) % 50) as u16;
+                objective.def_location_enabled = (q >> 20) % 3 != 0;
+            }
+            if (q >> 22) % 2 == 0 {
+                objective.infos_on_complete.push("i0".to_string());
+            }
+            task.add_objective(&objective);
+        }
+        built.push(Rc::new(RefCell::new(task)));
+    }
+
+    let status = |manager: &mut TaskManager, host: &mut DumpTaskHost| {
+        host.say(&format!(" pda {} active", manager.take_pda_changed() as i32));
+        for t in 0..4u32 {
+            host.say(" [");
+            match manager.active_task(TaskType(t)) {
+                Some(active) => {
+                    escape(&active.borrow().id, &mut host.out);
+                    host.say("]");
+                }
+                None => host.say("-]"),
+            }
+        }
+        host.say(" tasks");
+        for task in manager.tasks() {
+            let t = task.borrow();
+            host.say(" ");
+            escape(&t.id, &mut host.out);
+            host.say(&format!(":{}:{}:{}:", t.root.state.0, t.active_objective(), t.read as i32));
+            for i in 1..t.objective_count(false) {
+                host.say(&(t.objective(i).state.0 % 10).to_string());
+            }
+        }
+        host.say("\n");
+    };
+
+    let steps = 30 + ids.len() as u32 * 3;
+    for step in 0..steps {
+        let n = next();
+        let m = next();
+        let what = n % 12;
+        host.say(&format!("step {step} {what}\n"));
+        if what < 3 && !ids.is_empty() {
+            let id = &ids[(n >> 4) as usize % ids.len()];
+            let given = manager.give_by_id(&mut host, id, if m % 3 == 0 { (m >> 2) % 40 } else { 0 }, (m >> 8) % 5 != 0, (m >> 11) % 20);
+            host.say(" give ");
+            escape(id, &mut host.out);
+            host.say(if given.is_some() { " given\n" } else { " not\n" });
+        } else if what == 3 && !built.is_empty() {
+            let task = built[(n >> 4) as usize % built.len()].clone();
+            let given = manager.give(&mut host, task.clone(), if m % 2 == 0 { (m >> 2) % 40 } else { 0 }, (m >> 11) % 20);
+            host.say(" give built ");
+            escape(&task.borrow().id, &mut host.out);
+            host.say(if given.is_some() { " given\n" } else { " not\n" });
+        } else if what == 5 {
+            let pick = (n >> 4) as usize % (ids.len() + 4);
+            let id = if pick < ids.len() {
+                ids[pick].clone()
+            } else if pick == ids.len() {
+                "nope".to_string()
+            } else {
+                format!("built{}", pick % 3)
+            };
+            manager.set_state_by_id(&mut host, &id, TaskState(m % 3), if (m >> 2) % 3 == 0 { ((m >> 4) % 5) as u16 } else { 0 });
+        } else if what == 6 && !manager.tasks().is_empty() {
+            let task = manager.tasks()[(n >> 4) as usize % manager.tasks().len()].clone();
+            if m % 2 == 0 {
+                manager.set_active_task(&task);
+            } else {
+                manager.set_active_task_objective(&task, ((m >> 1) % 5) as u16);
+            }
+        } else if what == 7 && !manager.tasks().is_empty() {
+            let task = manager.tasks()[(n >> 4) as usize % manager.tasks().len()].clone();
+            let objective = (m % 5) as u16;
+            if (m >> 3) % 3 == 0 {
+                let location = if (m >> 5) % 4 == 0 { "" } else { "moved_location" };
+                GameTask::change_map_location(&task, objective, &mut host, location, if (m >> 7) % 4 == 0 { 0xFFFF } else { ((m >> 9) % 60) as u16 });
+            } else if (m >> 3) % 3 == 1 {
+                GameTask::remove_map_locations(&task, objective, &mut host, (m >> 5) % 2 == 0);
+            } else {
+                GameTask::create_map_location(&task, objective, &mut host, (m >> 5) % 2 == 0);
+            }
+        } else if what == 8 && !manager.tasks().is_empty() {
+            let task = manager.tasks()[(n >> 4) as usize % manager.tasks().len()].clone();
+            manager.set_state(&mut host, &task, TaskState(m % 3), ((m >> 2) % 6) as u16);
+        } else if what == 9 {
+            let info = info_at(n >> 4);
+            if m % 4 == 0 {
+                host.known.remove(&info);
+            } else {
+                host.known.insert(info);
+            }
+            let function = function_at(m >> 2);
+            if (m >> 12) % 3 == 0 {
+                host.holding.remove(&function);
+            } else {
+                host.holding.insert(function);
+            }
+        } else if what == 10 {
+            host.time += u64::from(if m % 4 == 0 { 30000 } else { m % 3000 });
+        }
+        manager.update(&mut host);
+        status(&mut manager, &mut host);
+    }
+    host.say("at the end\n");
+    for task in manager.tasks() {
+        dump_task(&task.borrow(), &mut host.out);
+    }
+    host.say("built\n");
+    for task in &built {
+        dump_task(&task.borrow(), &mut host.out);
+    }
+    host.out
+}
+
+fn dump_tasks(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let read = |path: &str| std::fs::read(format!("{}/{}", configs, path.replace('\\', "/"))).ok().map(|bytes| from_game_bytes(&bytes));
+    dump_tasks_of(&next, &read)
+}
+
+fn dump_task_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const INFO_NAMES: [&str; 5] = ["i0", "i1", "i2", "i3", "i4"];
+    const FUNCTIONS: [&str; 5] = ["scripts.a", "scripts.b", "tasks.c", "", "x.y.z"];
+    const ICONS: [&str; 4] = ["ui\\ui_icons_task", "UI\\Ui_Icons_Task", "ui_icon_other", "ui\\ui_icons_task2"];
+    const PRIOS: [&str; 6] = ["0", "3", "-1", "7 ", "abc", "2000000000"];
+    const SEQUENCES: [&str; 8] = [
+        "infoportion_complete",
+        "infoportion_fail",
+        "infoportion_set_complete",
+        "infoportion_set_fail",
+        "function_complete",
+        "function_fail",
+        "function_call_complete",
+        "function_call_fail",
+    ];
+    let mut xml = String::from("<xml>\n");
+    let task_count = next() % 7;
+    for i in 0..task_count {
+        let n = next();
+        if n % 11 == 0 {
+            xml += "<game_task";
+        } else {
+            xml += &format!("<game_task id=\"t{}\"", (n >> 4) % 5);
+        }
+        if (n >> 7) % 4 != 0 {
+            xml += &format!(" prio=\"{}\"", PRIOS[((n >> 9) % 6) as usize]);
+        }
+        xml += ">";
+        if (n >> 12) % 5 != 0 {
+            xml += &format!("<title>title_{i}</title>");
+        }
+        let objectives = (n >> 15) % 5;
+        for k in 0..objectives {
+            let a = next();
+            let b = next();
+            if a % 5 == 0 {
+                xml += &format!("<objective key=\"key_{k}\">");
+            } else {
+                xml += "<objective>";
+            }
+            if (a >> 3) % 6 != 0 {
+                xml += &format!("<text>text_{i}_{k}</text>");
+            }
+            if (a >> 6) % 4 == 0 {
+                xml += &format!("<article>article_{k}</article>");
+            }
+            if (a >> 8) % 3 != 0 {
+                if (a >> 10) % 3 == 0 {
+                    xml += "<icon>";
+                } else {
+                    xml += &format!("<icon x=\"{}\" y=\"1.5e1\" width=\"50\" height=\"x\">", (a >> 12) % 400);
+                }
+                xml += &format!("{}</icon>", ICONS[((a >> 21) % 4) as usize]);
+            }
+            if b % 3 != 0 {
+                if (b >> 2) % 3 == 0 {
+                    xml += "<map_location_type>";
+                } else {
+                    xml += &format!("<map_location_type hint=\"hint_{k}\">");
+                }
+                if (b >> 4) % 5 == 0 {
+                    xml += "</map_location_type>";
+                } else {
+                    xml += &format!("spot{}</map_location_type>", (b >> 7) % 3);
+                }
+            }
+            if (b >> 9) % 3 != 0 {
+                xml += &format!("<object_story_id>story{}</object_story_id>", (b >> 11) % 9);
+            }
+            if (b >> 15) % 4 == 0 {
+                xml += &format!("<map_location_hidden>{}</map_location_hidden>", ["0", "1", "x"][((b >> 17) % 3) as usize]);
+            }
+            let lists = (b >> 19) % 5;
+            for _ in 0..lists {
+                let c = next();
+                let tag = SEQUENCES[(c % 8) as usize];
+                let value = if c % 8 < 4 { INFO_NAMES[((c >> 3) % 5) as usize] } else { FUNCTIONS[((c >> 3) % 5) as usize] };
+                xml += &format!("<{tag}>{value}</{tag}>");
+            }
+            xml += "</objective>";
+        }
+        xml += "</game_task>\n";
+    }
+    xml += "</xml>";
+    let there = next() % 8 != 0;
+    let read = |path: &str| (there && path == "gameplay/game_tasks.xml").then(|| xml.clone());
+    dump_tasks_of(&next, &read)
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -10369,6 +10831,8 @@ fn main() {
         (Some("character"), Some(seed)) => dump_character_seed(seed),
         (Some("dialogs"), Some(folder)) => dump_dialogs(folder),
         (Some("dialog"), Some(seed)) => dump_dialog_seed(seed),
+        (Some("tasks"), Some(folder)) => dump_tasks(folder),
+        (Some("task"), Some(seed)) => dump_task_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

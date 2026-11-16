@@ -186,6 +186,11 @@
 //                                         made-up talks with scripts that answer by what they
 //                                         are asked: who opens, what can be asked, what is said
 //   NoolithParityDump dialog <seed>       the same over made-up info portion and dialog files
+//   NoolithParityDump tasks <folder>      a game folder's task definitions as read (none in Call
+//                                         of Pripyat), then tasks given, set, moved on the map
+//                                         and updated among made-up info portions, functions
+//                                         and times, with everything the host is asked and told
+//   NoolithParityDump task <seed>         the same over a made-up task file
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -216,6 +221,7 @@
 #include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/Game/Shapes.h"
+#include "NoolithData/Game/Tasks.h"
 #include "NoolithData/Game/Trade.h"
 #include "NoolithData/Game/Upgrades.h"
 #include "NoolithData/Game/Weapon.h"
@@ -8308,6 +8314,430 @@ std::string DumpDialogSeed(const std::string& seedText)
     return out;
 }
 
+// --- tasks (Game/Tasks)
+
+struct DumpTaskHost : noolith::game::TaskHost
+{
+    std::uint64_t time = 1000;
+    std::set<std::string> known, holding;
+    std::string* out = nullptr;
+    std::uint64_t GameTime() override { return time; }
+    bool HasInfo(const std::string& info) override
+    {
+        const bool has = known.count(info) != 0;
+        *out += "  has ";
+        Escape(info, *out);
+        *out += has ? " 1\n" : " 0\n";
+        return has;
+    }
+    void GiveInfo(const std::string& info) override
+    {
+        known.insert(info);
+        *out += "  give ";
+        Escape(info, *out);
+        *out += "\n";
+    }
+    bool Check(const std::string& function, const std::string& taskId) override
+    {
+        const bool holds = holding.count(function) != 0;
+        *out += "  check ";
+        Escape(function, *out);
+        *out += " ";
+        Escape(taskId, *out);
+        *out += holds ? " 1\n" : " 0\n";
+        return holds;
+    }
+    void Call(const std::string& function, const std::string& taskId) override
+    {
+        *out += "  call ";
+        Escape(function, *out);
+        *out += " ";
+        Escape(taskId, *out);
+        *out += "\n";
+    }
+    void AddMapLocation(const std::string& type, std::uint16_t objectId, const std::string& hint, const std::string& taskId) override
+    {
+        *out += "  location ";
+        Escape(type, *out);
+        *out += " " + std::to_string(objectId) + " ";
+        Escape(hint, *out);
+        *out += " ";
+        Escape(taskId, *out);
+        *out += "\n";
+    }
+    void RemoveMapLocation(const std::string& type, std::uint16_t objectId) override
+    {
+        *out += "  location off ";
+        Escape(type, *out);
+        *out += " " + std::to_string(objectId) + "\n";
+    }
+    void StateChanged(noolith::game::GameTask& task, noolith::game::TaskObjective* objective, noolith::game::TaskState state) override
+    {
+        *out += "  state ";
+        Escape(task.id, *out);
+        *out += " " + (objective ? std::to_string(objective->idx) + "/" + std::to_string(static_cast<std::uint32_t>(objective->state)) : std::string("-")) + " " +
+                std::to_string(static_cast<std::uint32_t>(state)) + " objectives " + std::to_string(task.ObjectiveCount()) + "\n";
+    }
+    std::uint16_t StoryObject(const std::string& storyName) override
+    {
+        std::uint32_t sum = 0;
+        for (const char c : storyName)
+            sum = sum * 31u + static_cast<unsigned char>(c);
+        return sum % 7u == 0 ? noolith::game::kNoTaskObject : static_cast<std::uint16_t>(sum % 500u);
+    }
+    void Error(const std::string& message) override
+    {
+        *out += "  error ";
+        Escape(message, *out);
+        *out += "\n";
+    }
+};
+
+void DumpTaskList(const char* name, const std::vector<std::string>& list, std::string& out)
+{
+    if (list.empty())
+        return;
+    out += std::string("    ") + name;
+    for (const std::string& s : list)
+    {
+        out += " [";
+        Escape(s, out);
+        out += "]";
+    }
+    out += "\n";
+}
+
+void DumpTaskObjective(const noolith::game::TaskObjective& o, std::string& out)
+{
+    out += "   objective " + std::to_string(o.idx) + " state " + std::to_string(static_cast<std::uint32_t>(o.state)) + " type " +
+           std::to_string(static_cast<std::uint32_t>(o.type)) + " title [";
+    Escape(o.title, out);
+    out += "] text [";
+    Escape(o.description, out);
+    out += "] article [";
+    Escape(o.articleId, out);
+    out += "] key [";
+    Escape(o.articleKey, out);
+    out += "] icon [";
+    Escape(o.iconTexture, out);
+    out += "] " + Num(o.iconRect[0]) + " " + Num(o.iconRect[1]) + " " + Num(o.iconRect[2]) + " " + Num(o.iconRect[3]) + " hint [";
+    Escape(o.mapHint, out);
+    out += "] location [";
+    Escape(o.mapLocation, out);
+    out += "] on " + std::to_string(o.mapObjectId) + " shown " + std::to_string(o.defLocationEnabled) + " " + std::to_string(o.onMap) + " times " +
+           std::to_string(o.receiveTime) + " " + std::to_string(o.finishTime) + " " + std::to_string(o.timeToComplete) + " " + std::to_string(o.timerFinish) + "\n";
+    DumpTaskList("complete", o.completeInfos, out);
+    DumpTaskList("fail", o.failInfos, out);
+    DumpTaskList("on complete", o.infosOnComplete, out);
+    DumpTaskList("on fail", o.infosOnFail, out);
+    DumpTaskList("complete if", o.completeFunctions, out);
+    DumpTaskList("fail if", o.failFunctions, out);
+    DumpTaskList("call on complete", o.functionsOnComplete, out);
+    DumpTaskList("call on fail", o.functionsOnFail, out);
+}
+
+void DumpTask(const noolith::game::GameTask& task, std::string& out)
+{
+    out += "  task [";
+    Escape(task.id, out);
+    out += "] prio " + std::to_string(task.priority) + " read " + std::to_string(task.read) + " active " + std::to_string(task.ActiveObjective()) + " linked " +
+           std::to_string(task.LinkedObjective().idx) + " in progress " + std::to_string(task.HasObjectiveInProgress()) + "\n";
+    for (std::uint16_t i = 0; i < task.ObjectiveCount(); ++i)
+        DumpTaskObjective(task.Objective(i), out);
+}
+
+void TaskNames(const noolith::game::TaskObjective& o, std::set<std::string>& infos, std::set<std::string>& functions)
+{
+    infos.insert(o.completeInfos.begin(), o.completeInfos.end());
+    infos.insert(o.failInfos.begin(), o.failInfos.end());
+    functions.insert(o.completeFunctions.begin(), o.completeFunctions.end());
+    functions.insert(o.failFunctions.begin(), o.failFunctions.end());
+}
+
+void DumpTasksOf(const Next& next, const ReadConfig& read, std::string& out)
+{
+    using namespace noolith::game;
+    DumpTaskHost host;
+    host.out = &out;
+    TaskManager manager(host);
+    const bool loaded = manager.LoadDefinitions(read);
+    const std::vector<std::string> ids = manager.DefinitionIds();
+    out += "definitions " + std::to_string(loaded) + " " + std::to_string(ids.size()) + "\n";
+    std::set<std::string> infoSet = {"i0", "i1", "i2"}, functionSet = {"scripts.a", "scripts.b"};
+    for (const std::string& id : ids)
+    {
+        GameTask task;
+        const bool ok = manager.LoadTask(task, id);
+        out += " definition " + std::to_string(ok) + " " + std::to_string(manager.HasDefinition(id)) + "\n";
+        DumpTask(task, out);
+        for (std::uint16_t i = 0; i < task.ObjectiveCount(); ++i)
+            TaskNames(task.Objective(i), infoSet, functionSet);
+    }
+    {
+        GameTask task;
+        task.SetTitle("kept");
+        const bool ok = manager.LoadTask(task, "no_such_task");
+        out += " definition " + std::to_string(ok) + " " + std::to_string(manager.HasDefinition("no_such_task")) + "\n";
+        DumpTask(task, out);
+    }
+    const std::vector<std::string> infoPool(infoSet.begin(), infoSet.end()), functionPool(functionSet.begin(), functionSet.end());
+
+    const std::uint32_t slots = next();
+    manager.AllowMultipleTasks(slots % 2 == 0);
+    out += "slots " + std::to_string(slots % 2 == 0 ? 2 : 1) + "\n";
+    // The tasks the scripts build.
+    std::vector<std::shared_ptr<GameTask>> built;
+    const std::uint32_t builtCount = next() % 5;
+    for (std::uint32_t i = 0; i < builtCount; ++i)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        auto task = std::make_shared<GameTask>();
+        task->SetId(("built" + std::to_string(n % 3)).c_str());
+        task->SetPriority(static_cast<int>((n >> 2) % 7) - 1);
+        if ((n >> 5) % 3 != 0)
+            task->SetType(static_cast<int>((n >> 7) % 5));
+        task->SetTitle(("title" + std::to_string(i)).c_str());
+        if ((n >> 10) % 2 == 0)
+            task->AddCompleteInfo(infoPool[(n >> 11) % infoPool.size()].c_str());
+        if ((n >> 14) % 3 == 0)
+            task->AddFailInfo(infoPool[(n >> 16) % infoPool.size()].c_str());
+        if ((n >> 19) % 3 == 0)
+            task->AddCompleteFunc(functionPool[(n >> 21) % functionPool.size()].c_str());
+        if (m % 3 == 0)
+            task->AddFailFunc(functionPool[(m >> 2) % functionPool.size()].c_str());
+        if ((m >> 5) % 2 == 0)
+            task->AddOnCompleteInfo("i1");
+        if ((m >> 6) % 2 == 0)
+            task->AddOnFailInfo("i2");
+        if ((m >> 7) % 2 == 0)
+            task->AddOnCompleteFunc((m >> 8) % 4 == 0 ? "" : "scripts.done");
+        if ((m >> 10) % 2 == 0)
+            task->AddOnFailFunc("scripts.failed");
+        if ((m >> 11) % 2 == 0)
+            task->SetMapLocation("built_location");
+        if ((m >> 12) % 3 != 0)
+            task->SetMapObjectId(static_cast<int>((m >> 14) % 4 == 0 ? 0xFFFFu : (m >> 16) % 90));
+        task->SetMapHint("built_hint");
+        const std::uint32_t objectives = (m >> 23) % 4;
+        for (std::uint32_t k = 0; k < objectives; ++k)
+        {
+            const std::uint32_t q = next();
+            TaskObjective objective(task.get(), static_cast<int>(q % 5 == 0 ? q % 7 : k + 1));
+            objective.SetDescription(("part" + std::to_string(k)).c_str());
+            if ((q >> 3) % 2 == 0)
+                objective.AddCompleteInfo(infoPool[(q >> 4) % infoPool.size()].c_str());
+            if ((q >> 8) % 4 == 0)
+                objective.AddFailFunc(functionPool[(q >> 10) % functionPool.size()].c_str());
+            if ((q >> 13) % 2 == 0)
+            {
+                objective.SetMapLocation("part_location");
+                objective.SetMapObjectId(static_cast<int>((q >> 14) % 50));
+                objective.defLocationEnabled = (q >> 20) % 3 != 0;
+            }
+            if ((q >> 22) % 2 == 0)
+                objective.AddOnCompleteInfo("i0");
+            task->AddObjective(objective);
+        }
+        built.push_back(task);
+    }
+
+    const auto status = [&] {
+        out += " pda " + std::to_string(manager.TakePdaChanged()) + " active";
+        for (std::uint32_t t = 0; t < 4; ++t)
+        {
+            const GameTask* active = manager.ActiveTask(static_cast<TaskType>(t));
+            out += " [";
+            if (active)
+                Escape(active->id, out);
+            out += active ? "]" : "-]";
+        }
+        out += " tasks";
+        for (const std::shared_ptr<GameTask>& task : manager.Tasks())
+        {
+            out += " ";
+            Escape(task->id, out);
+            out += ":" + std::to_string(static_cast<std::uint32_t>(task->state)) + ":" + std::to_string(task->ActiveObjective()) + ":" + std::to_string(task->read) + ":";
+            for (std::uint16_t i = 1; i < task->ObjectiveCount(); ++i)
+                out += std::to_string(static_cast<std::uint32_t>(task->Objective(i).state) % 10u);
+        }
+        out += "\n";
+    };
+
+    const std::uint32_t steps = 30 + static_cast<std::uint32_t>(ids.size()) * 3;
+    for (std::uint32_t step = 0; step < steps; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 12;
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + "\n";
+        if (what < 3 && !ids.empty())
+        {
+            const std::string& id = ids[(n >> 4) % ids.size()];
+            GameTask* given = manager.Give(id, (m % 3 == 0) ? (m >> 2) % 40 : 0, (m >> 8) % 5 != 0, (m >> 11) % 20);
+            out += " give ";
+            Escape(id, out);
+            out += given ? " given\n" : " not\n";
+        }
+        else if (what == 3 && !built.empty())
+        {
+            const std::shared_ptr<GameTask>& task = built[(n >> 4) % built.size()];
+            GameTask* given = manager.Give(task, (m % 2 == 0) ? (m >> 2) % 40 : 0, (m >> 11) % 20);
+            out += " give built ";
+            Escape(task->id, out);
+            out += given ? " given\n" : " not\n";
+        }
+        else if (what == 5)
+        {
+            const std::uint32_t pick = (n >> 4) % (static_cast<std::uint32_t>(ids.size()) + 4);
+            const std::string id = pick < ids.size() ? ids[pick] : pick == ids.size() ? std::string("nope") : "built" + std::to_string(pick % 3);
+            manager.SetState(id, static_cast<TaskState>(m % 3), static_cast<std::uint16_t>((m >> 2) % 3 == 0 ? (m >> 4) % 5 : 0));
+        }
+        else if (what == 6 && !manager.Tasks().empty())
+        {
+            const std::shared_ptr<GameTask> task = manager.Tasks()[(n >> 4) % manager.Tasks().size()];
+            if (m % 2 == 0)
+                manager.SetActiveTask(task.get());
+            else
+                manager.SetActiveTask(task.get(), static_cast<std::uint16_t>((m >> 1) % 5));
+        }
+        else if (what == 7 && !manager.Tasks().empty())
+        {
+            const std::shared_ptr<GameTask> task = manager.Tasks()[(n >> 4) % manager.Tasks().size()];
+            const std::uint16_t objective = static_cast<std::uint16_t>(m % 5);
+            if ((m >> 3) % 3 == 0)
+                task->Objective(objective).ChangeMapLocation(host, (m >> 5) % 4 == 0 ? nullptr : "moved_location", static_cast<std::uint16_t>((m >> 7) % 4 == 0 ? 0xFFFFu : (m >> 9) % 60));
+            else if ((m >> 3) % 3 == 1)
+                task->Objective(objective).RemoveMapLocations(host, (m >> 5) % 2 == 0);
+            else
+                task->Objective(objective).CreateMapLocation(host, (m >> 5) % 2 == 0);
+        }
+        else if (what == 8 && !manager.Tasks().empty())
+        {
+            const std::shared_ptr<GameTask> task = manager.Tasks()[(n >> 4) % manager.Tasks().size()];
+            manager.SetState(task.get(), static_cast<TaskState>(m % 3), static_cast<std::uint16_t>((m >> 2) % 6));
+        }
+        else if (what == 9)
+        {
+            const std::string& info = infoPool[(n >> 4) % infoPool.size()];
+            if (m % 4 == 0)
+                host.known.erase(info);
+            else
+                host.known.insert(info);
+            const std::string& function = functionPool[(m >> 2) % functionPool.size()];
+            if ((m >> 12) % 3 == 0)
+                host.holding.erase(function);
+            else
+                host.holding.insert(function);
+        }
+        else if (what == 10)
+            host.time += (m % 4 == 0) ? 30000u : m % 3000u;
+        manager.Update();
+        status();
+    }
+    out += "at the end\n";
+    for (const std::shared_ptr<GameTask>& task : manager.Tasks())
+        DumpTask(*task, out);
+    out += "built\n";
+    for (const std::shared_ptr<GameTask>& task : built)
+        DumpTask(*task, out);
+}
+
+std::string DumpTasks(const std::string& folder)
+{
+    const std::string configs = ConfigFolderOf(folder);
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const ReadConfig read = [&configs](const std::string& path, std::string& text) {
+        std::string name = path;
+        std::replace(name.begin(), name.end(), '\\', '/');
+        std::ifstream file(noolith::PathFromUtf8(configs + "/" + name), std::ios::binary);
+        if (!file)
+            return false;
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        return true;
+    };
+    std::string out;
+    DumpTasksOf(next, read, out);
+    return out;
+}
+
+std::string DumpTaskSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const infoNames[5] = {"i0", "i1", "i2", "i3", "i4"};
+    static const char* const functions[5] = {"scripts.a", "scripts.b", "tasks.c", "", "x.y.z"};
+    static const char* const icons[4] = {"ui\\ui_icons_task", "UI\\Ui_Icons_Task", "ui_icon_other", "ui\\ui_icons_task2"};
+    static const char* const prios[6] = {"0", "3", "-1", "7 ", "abc", "2000000000"};
+    static const char* const sequences[8] = {"infoportion_complete", "infoportion_fail", "infoportion_set_complete", "infoportion_set_fail",
+        "function_complete", "function_fail", "function_call_complete", "function_call_fail"};
+    std::string xml = "<xml>\n";
+    const std::uint32_t taskCount = next() % 7;
+    for (std::uint32_t i = 0; i < taskCount; ++i)
+    {
+        const std::uint32_t n = next();
+        xml += n % 11 == 0 ? "<game_task" : "<game_task id=\"t" + std::to_string((n >> 4) % 5) + "\"";
+        if ((n >> 7) % 4 != 0)
+            xml += std::string(" prio=\"") + prios[(n >> 9) % 6] + "\"";
+        xml += ">";
+        if ((n >> 12) % 5 != 0)
+            xml += "<title>title_" + std::to_string(i) + "</title>";
+        const std::uint32_t objectives = (n >> 15) % 5;
+        for (std::uint32_t k = 0; k < objectives; ++k)
+        {
+            const std::uint32_t a = next();
+            const std::uint32_t b = next();
+            xml += a % 5 == 0 ? "<objective key=\"key_" + std::to_string(k) + "\">" : std::string("<objective>");
+            if ((a >> 3) % 6 != 0)
+                xml += "<text>text_" + std::to_string(i) + "_" + std::to_string(k) + "</text>";
+            if ((a >> 6) % 4 == 0)
+                xml += "<article>article_" + std::to_string(k) + "</article>";
+            if ((a >> 8) % 3 != 0)
+            {
+                xml += (a >> 10) % 3 == 0 ? std::string("<icon>") : "<icon x=\"" + std::to_string((a >> 12) % 400) + "\" y=\"1.5e1\" width=\"50\" height=\"x\">";
+                xml += std::string(icons[(a >> 21) % 4]) + "</icon>";
+            }
+            if (b % 3 != 0)
+            {
+                xml += (b >> 2) % 3 == 0 ? std::string("<map_location_type>") : "<map_location_type hint=\"hint_" + std::to_string(k) + "\">";
+                xml += (b >> 4) % 5 == 0 ? std::string("</map_location_type>") : "spot" + std::to_string((b >> 7) % 3) + "</map_location_type>";
+            }
+            if ((b >> 9) % 3 != 0)
+                xml += "<object_story_id>story" + std::to_string((b >> 11) % 9) + "</object_story_id>";
+            if ((b >> 15) % 4 == 0)
+                xml += std::string("<map_location_hidden>") + ((b >> 17) % 3 == 0 ? "0" : (b >> 17) % 3 == 1 ? "1" : "x") + "</map_location_hidden>";
+            const std::uint32_t lists = (b >> 19) % 5;
+            for (std::uint32_t s = 0; s < lists; ++s)
+            {
+                const std::uint32_t c = next();
+                const char* tag = sequences[c % 8];
+                const char* value = c % 8 < 4 ? infoNames[(c >> 3) % 5] : functions[(c >> 3) % 5];
+                xml += std::string("<") + tag + ">" + value + "</" + tag + ">";
+            }
+            xml += "</objective>";
+        }
+        xml += "</game_task>\n";
+    }
+    xml += "</xml>";
+    const bool there = next() % 8 != 0;
+    const ReadConfig read = [&](const std::string& path, std::string& out) {
+        if (!there || path != "gameplay/game_tasks.xml")
+            return false;
+        out = xml;
+        return true;
+    };
+    std::string out;
+    DumpTasksOf(next, read, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -9811,6 +10241,10 @@ int main(int argc, char** argv)
         out = DumpDialogs(argv[2]);
     else if (what == "dialog" && argc > 2)
         out = DumpDialogSeed(argv[2]);
+    else if (what == "tasks" && argc > 2)
+        out = DumpTasks(argv[2]);
+    else if (what == "task" && argc > 2)
+        out = DumpTaskSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

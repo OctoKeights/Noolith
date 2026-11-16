@@ -8,6 +8,7 @@ pub mod detector;
 pub mod dialog;
 pub mod grenade;
 pub mod items;
+pub mod tasks;
 pub mod trade;
 pub mod upgrades;
 pub mod weapon;

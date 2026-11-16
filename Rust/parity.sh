@@ -132,6 +132,11 @@
 #             80 made-up talks with scripts that answer by what they are asked: who opens,
 #             what the actor may ask, what is said and given, a talk ended from an action
 #   dialog    the same over made-up info portion and dialog files, 50 times (needs no files)
+#   tasks     each game folder's task definitions as read from gameplay\game_tasks.xml (Call of
+#             Pripyat has none: its scripts build its tasks), then tasks given by id and built
+#             as the scripts build them, set, made active, moved on the map and updated among
+#             made-up info portions, functions and times, with all the host is asked and told
+#   task      the same over a made-up task file, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -297,6 +302,7 @@ seeded grenade 50
 seeded hud 50
 seeded character 50
 seeded dialog 50
+seeded task 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -333,6 +339,7 @@ folder grenades
 folder huds
 folder characters
 folder dialogs
+folder tasks
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
