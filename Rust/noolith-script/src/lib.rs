@@ -62,6 +62,8 @@ pub mod server_objects;
 pub mod math;
 #[cfg(has_luajit)]
 pub mod state;
+#[cfg(has_luajit)]
+pub mod tasks;
 
 #[cfg(has_luajit)]
 pub use engine::{Core, Engine, Host, LogLevel};

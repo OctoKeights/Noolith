@@ -69,3 +69,8 @@ fn the_planners_classes_behave_as_the_cpp_engines() {
 fn the_sounds_and_particle_effects_behave_as_the_cpp_engines() {
     same("exports_effects");
 }
+
+#[test]
+fn the_task_classes_behave_as_the_cpp_engines() {
+    same("exports_tasks");
+}

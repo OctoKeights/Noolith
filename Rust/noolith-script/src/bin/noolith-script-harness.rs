@@ -12,7 +12,7 @@
 //!     --new-game-lua <code>  run Lua as soon as the new game is made, and print what it returns
 //!     --lua <code>           run Lua at the end and print what it returns
 //!
-//! Still the C++ harness's alone: the tasks and news, --at, --tips, --search, --trade,
+//! Still the C++ harness's alone: --at, --tips, --search, --trade,
 //! --sequence, --upgrades, --stub-marshal.
 
 #[cfg(has_luajit)]
@@ -237,6 +237,18 @@ mod harness {
         }
         println!("== {frames} frames ({} s of game), {online} came online, {offline} went offline ({} s)", g(seconds), elapsed());
         println!("== {}", engine.describe_alife());
+
+        print!("== tasks:");
+        for task in engine.tasks().tasks() {
+            let t = task.borrow();
+            print!(" {}({})", t.id, t.root.state.0 as i32);
+        }
+        let news = engine.news().borrow().all().to_vec();
+        print!("\n== news: {}", news.len());
+        for n in &news {
+            print!(" [{}: {}]", n.caption, n.text.chars().take(40).collect::<String>());
+        }
+        println!();
 
         if talk {
             // Every person on the level the actor can talk to, and their first questions.

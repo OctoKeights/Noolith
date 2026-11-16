@@ -1988,6 +1988,8 @@ impl Core {
             simulator.update(self, delta_ms);
             self.sync_actor_inventory();
             self.update_level_objects();
+            self.update_tasks();
+            self.update_news();
         }
     }
 

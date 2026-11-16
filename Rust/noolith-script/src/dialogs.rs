@@ -332,7 +332,12 @@ impl Core {
             for stale in &portion.disables {
                 self.transfer_info_portion(id, stale, false);
             }
-            // (CActor::AddGameTask: Shadow of Chernobyl's info portions give tasks; with the tasks.)
+            // CActor::AddGameTask: Shadow of Chernobyl's info portions give tasks.
+            if id == ACTOR {
+                for task in &portion.tasks {
+                    self.give_task(task, 0);
+                }
+            }
         }
         if id == ACTOR {
             // CActor::OnReceiveInfo: the actor's info callback, and the talk's questions looked

@@ -147,6 +147,7 @@ pub fn register_all(lua: &mut Lua) -> Result<(), String> {
     crate::exports_planner::register_planner(lua)?;
     crate::dialogs::register_dialogs(lua)?;
     crate::effects::register_effects(lua)?;
+    crate::tasks::register_tasks(lua)?;
     crate::exports_objects::register_objects(lua)
 }
 
