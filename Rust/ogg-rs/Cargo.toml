@@ -10,3 +10,8 @@ readme = "README.md"
 name = "ogg_rs"
 
 [dependencies]
+
+# (A name of its own: in a workspace, two crates' examples of one name would be one file.)
+[[example]]
+name = "ogg-dump"
+path = "examples/dump.rs"

@@ -15,6 +15,7 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
 | `Converter/NoolithData/third_party/stb/stb_vorbis.c` (the Ogg Vorbis decoder, third-party C) | 5,600, about 3,100 of them built | `rustb-vorbis`, a crate in a repository of its own (https://github.com/OctoKeights/rustb-vorbis) |
 | `Converter/NoolithData/third_party/bc7enc_rdo` (texture block compression, third-party C++) | 6,300 and its tables | `rustbcx`, a crate in a repository of its own (https://github.com/OctoKeights/rustbcx), with `bc7e`, the encoder the C++ build leaves out |
 | libogg (the Ogg container, third-party C; prebuilt in `Source/ThirdParty/Theora`) | 1,500 | `Rust/ogg-rs` (a working name), a crate to move to a repository of its own as the two above did |
+| libtheora (the Theora video codec, third-party C; prebuilt in `Source/ThirdParty/Theora`) | 25,700, about 6,000 of them the decoder | `Rust/theora-rs` (a working name): the decoder, a crate to move the same way |
 | `Source/Noolith`, `Source/NoolithScript` (Unreal modules) | about 25,000 | Stay C++ (Unreal needs it), reworked onto the core's C interface and thinned |
 | `Source/NoolithData` (one-line wrappers) | | Goes: Unreal links the Rust library instead |
 
@@ -155,6 +156,24 @@ Dependency order, with the riskiest piece pulled forward.
   `bc7e` yet: the texture enhancer keeps bc7enc_rdo's encoder, as the C++ converter has no
   ISPC to build the other with, and the two converters have to agree. Its upstream source is
   not in this repository.
+- **libogg and libtheora, ported.** The C++ plays the games' videos (`.ogm`: Ogg with a Theora
+  stream) with two C libraries of the Xiph.Org Foundation, of which Noolith has only prebuilt
+  binaries for Windows (`Source/ThirdParty/Theora`, from OpenXRay); elsewhere the C++ links the
+  system's, or plays no video. Both are ported, each to a crate with no `unsafe`: `ogg-rs` is
+  libogg 1.3.5 whole (bytes into pages, pages into packets and back, and the bit packers);
+  `theora-rs` is the decoder of libtheora 1.1.1 (the headers, the frames, and its
+  post-processing filters, which Noolith does not turn on), on `ogg-rs` for the packet. Not
+  ported: libtheora's encoder (about 10,000 lines; nothing in Noolith encodes video), its old
+  `theora_` API, and the telemetry that draws on the picture. Each crate has a
+  `compare/compare.sh` that builds a small C program against the C library's sources and
+  compares what the two print: for `ogg-rs` on made-up packets and damaged files, for
+  `theora-rs` a hash of every plane of every picture of a video, at each post-processing level
+  and with the video's packets damaged. Twenty-six videos give the same from both (test
+  patterns in every pixel format made with ffmpeg, five made up bit by bit for what no encoder
+  at hand writes, and six of the games'), whole and with their packets damaged in a hundred
+  ways each (thirty for five of the games'): 4,708 runs; see `Rust/theora-rs/README.md`. `cargo test` checks both crates against what the C libraries
+  printed, without them. The names are working names, and the crates are to move to
+  repositories of their own as the other two did.
 - **A role the Rust can't hold.** `DecodeNtex` hands on an `.ntex` file's role as the number in
   the file, whatever it is. The Rust has the roles as an enum, so a file with a number that is
   no role is refused there ("unknown texture role"). The converter writes no such file.

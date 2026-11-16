@@ -31,8 +31,8 @@ typedef uint64_t ogg_uint64_t;
 #endif
 TYPES
 cc -O1 -w -I"$work/include" -I"$ogg/include" -o "$work/dump" "$here/compare/dump.c" "$ogg/src/framing.c" "$ogg/src/bitwise.c" || exit 2
-(cd "$here" && cargo build --release -q --example dump) || exit 2
-rust=$(cd "$here" && cargo metadata --format-version 1 --no-deps 2>/dev/null | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')/release/examples/dump
+(cd "$here" && cargo build --release -q --example ogg-dump) || exit 2
+rust=$(cd "$here" && cargo metadata --format-version 1 --no-deps 2>/dev/null | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')/release/examples/ogg-dump
 
 failed=0
 for dump in bits framing; do

@@ -37,3 +37,10 @@ source = "git+https://github.com/OctoKeights/rustb-vorbis?rev=389967725a5ac165f9
 name = "rustbcx"
 version = "0.3.0"
 source = "git+https://github.com/OctoKeights/rustbcx?rev=bd15d3deb8d8d22a99a7147ea3e6c613edfb9b20#bd15d3deb8d8d22a99a7147ea3e6c613edfb9b20"
+
+[[package]]
+name = "theora-rs"
+version = "0.1.0"
+dependencies = [
+ "ogg-rs",
+]
