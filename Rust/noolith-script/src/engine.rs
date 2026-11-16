@@ -332,6 +332,8 @@ pub struct Core {
     game_actor: RefCell<Option<Rc<RefCell<noolith_data::game::actor::Actor>>>>,
     /// What the people's exports keep between calls.
     pub(crate) people: crate::exports_people::Kept,
+    /// The player's items and the actor's item objects, paired.
+    pub(crate) actor_items: RefCell<crate::inventory::ActorItems>,
     /// The properties a planner found no evaluator for, each told once.
     pub(crate) planner_missing: RefCell<BTreeSet<u32>>,
     /// The game's stalker_ids, read once.
@@ -1066,6 +1068,7 @@ impl Engine {
             post_effectors: Default::default(),
             game_actor: RefCell::new(None),
             people: Default::default(),
+            actor_items: RefCell::default(),
             planner_missing: RefCell::default(),
             stalker_ids: Cell::new(None),
         });

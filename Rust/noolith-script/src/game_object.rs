@@ -590,7 +590,10 @@ impl Core {
                     };
                     self.spawn_object(spawn);
                 }
-                (false, Some(existing), _) => self.destroy_object(&existing),
+                (false, Some(existing), _) => {
+                    self.destroy_item_objects_of(id);
+                    self.destroy_object(&existing);
+                }
                 _ => {}
             }
         }

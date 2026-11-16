@@ -89,7 +89,7 @@ fn q<T>(_: T) -> String {
 
 /// The engine a function was called from (not tied to the stack's borrow: the engine outlives
 /// the call).
-fn core<'a>(stack: &Stack) -> Result<&'a Core, String> {
+pub(crate) fn core<'a>(stack: &Stack) -> Result<&'a Core, String> {
     unsafe { core_of(stack.l) }.ok_or_else(|| QUIET.to_string())
 }
 

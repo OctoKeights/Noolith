@@ -1986,6 +1986,7 @@ impl Core {
     pub fn update_alife(&self, delta_ms: u32) {
         if let Some(simulator) = self.alife() {
             simulator.update(self, delta_ms);
+            self.sync_actor_inventory();
             self.update_level_objects();
         }
     }

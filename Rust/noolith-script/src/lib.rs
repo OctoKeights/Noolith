@@ -48,6 +48,8 @@ pub mod ffi;
 pub mod game_object;
 pub mod game_time;
 #[cfg(has_luajit)]
+pub mod inventory;
+#[cfg(has_luajit)]
 pub mod net_packet;
 #[cfg(has_luajit)]
 pub mod planner;
