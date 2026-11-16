@@ -535,6 +535,31 @@ bool noolith_engine_show_main_menu(const NoolithEngine* engine, bool show);
 bool noolith_engine_is_main_menu_active(const NoolithEngine* engine);
 /* The UI's frame at the UI's clock. */
 void noolith_engine_ui_frame(const NoolithEngine* engine, uint32_t time_ms);
+/* The UI's frame as it draws: textured rectangles back to front, in UI units (1024 x 768;
+   the front end scales, keeping the shape). */
+#define NOOLITH_UI_WIDTH 1024.0f
+#define NOOLITH_UI_HEIGHT 768.0f
+typedef struct NoolithRect
+{
+    float x1, y1; /* top left */
+    float x2, y2; /* bottom right */
+} NoolithRect;
+typedef struct NoolithDrawQuad
+{
+    NoolithStr texture;   /* "ui\ui_common": under textures\, no extension; fonts are textures too */
+    NoolithRect screen;   /* UI units */
+    NoolithRect texels;   /* the texture's rectangle in texels (divide by the texture's size) */
+    uint32_t color;       /* 0xAARRGGBB */
+    bool additive;        /* hud\add-alpha */
+    NoolithRect scissor;  /* UI units, when clipped */
+    bool clipped;
+    int32_t turn;         /* quarter turns clockwise of the texture in the rectangle */
+    float angle;          /* radians clockwise, the rectangle turned about its centre */
+} NoolithDrawQuad;
+/* What the UI's last frame draws, and how many (count may be null): they live in the engine
+   until its next draw_list. */
+const NoolithDrawQuad* noolith_engine_draw_list(const NoolithEngine* engine, size_t* count);
+
 /* The UI's input (the main menu when it's up, else the game's dialogs); true if taken. Keys are
    DirectInput's codes; a sequence playing sees a key first. Text is UTF-8. */
 bool noolith_engine_ui_mouse_move(const NoolithEngine* engine, float x, float y);

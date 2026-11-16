@@ -462,6 +462,8 @@ pub struct NoolithEngine {
     state: Rc<HostState>,
     assumed: Rc<Cell<u32>>,
     kept: Kept,
+    /// the draw list as last handed out: its textures' names and its quads
+    draw: RefCell<(Vec<Vec<u8>>, Vec<NoolithDrawQuad>)>,
 }
 
 unsafe fn engine<'a>(handle: *const NoolithEngine) -> Result<&'a NoolithEngine, String> {
@@ -525,7 +527,7 @@ pub unsafe extern "C" fn noolith_engine_new(data_dir: NoolithStr, host: *const N
         let host = FfiHost { table, disk, state: state.clone() };
         let engine = Engine::new(Box::new(host), &data_dir);
         *state.config_dir.borrow_mut() = engine.config_dir().to_string();
-        Ok(Box::into_raw(Box::new(NoolithEngine { engine: RefCell::new(engine), state, assumed, kept: Kept::default() })))
+        Ok(Box::into_raw(Box::new(NoolithEngine { engine: RefCell::new(engine), state, assumed, kept: Kept::default(), draw: RefCell::default() })))
     })
 }
 
@@ -1011,5 +1013,76 @@ pub unsafe extern "C" fn noolith_engine_set_game_ui_active(handle: *const Noolit
     with(handle, (), |_, e| {
         e.set_game_ui_active(active);
         Ok(())
+    })
+}
+
+/// A rectangle (x1, y1 the top left; x2, y2 the bottom right).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct NoolithRect {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+/// One textured rectangle of the UI's frame.
+#[repr(C)]
+pub struct NoolithDrawQuad {
+    /// "ui\\ui_common" (under textures\, no extension); the fonts are textures too
+    pub texture: NoolithStr,
+    /// UI units (1024 x 768)
+    pub screen: NoolithRect,
+    /// the texture's rectangle in texels (the front end divides by the texture's size)
+    pub texels: NoolithRect,
+    /// 0xAARRGGBB
+    pub color: u32,
+    /// hud\\add-alpha
+    pub additive: bool,
+    /// UI units; only when clipped
+    pub scissor: NoolithRect,
+    pub clipped: bool,
+    /// quarter turns clockwise of the texture in the rectangle
+    pub turn: i32,
+    /// radians clockwise, the rectangle turned about its centre
+    pub angle: f32,
+}
+
+fn rect(r: &noolith_data::ui::core::Rect) -> NoolithRect {
+    NoolithRect { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 }
+}
+
+/// What the UI's last frame draws, back to front (the main menu, the HUD, the dialogs, the
+/// sequences): the quads and how many. They live in the engine until its next draw_list.
+///
+/// # Safety
+/// As [`noolith_engine_new`]; `count` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_draw_list(handle: *const NoolithEngine, count: *mut usize) -> *const NoolithDrawQuad {
+    with(handle, std::ptr::null(), |h, e| {
+        let mut kept = h.draw.borrow_mut();
+        let (names, quads) = &mut *kept;
+        names.clear();
+        quads.clear();
+        if e.has_ui_context() {
+            let context = e.ui_context();
+            let c = context.borrow();
+            names.extend(c.draw.quads.iter().map(|q| game(&q.texture)));
+            quads.extend(c.draw.quads.iter().zip(names.iter()).map(|(q, name)| NoolithDrawQuad {
+                texture: NoolithStr::of(name),
+                screen: rect(&q.screen),
+                texels: rect(&q.texels),
+                color: q.color,
+                additive: q.additive,
+                scissor: rect(&q.scissor),
+                clipped: q.clipped,
+                turn: q.turn,
+                angle: q.angle,
+            }));
+        }
+        if let Some(count) = count.as_mut() {
+            *count = quads.len();
+        }
+        Ok(quads.as_ptr())
     })
 }

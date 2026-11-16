@@ -7,6 +7,7 @@
 #include "noolith.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -218,6 +219,18 @@ int main(int argc, char** argv)
     const bool active = noolith_engine_is_main_menu_active(engine);
     noolith_engine_ui_frame(engine, 1100);
     const bool cursor = noolith_engine_ui_needs_cursor(engine);
+    size_t quads = 0;
+    const NoolithDrawQuad* drawn = noolith_engine_draw_list(engine, &quads);
+    int textured = 0;
+    for (size_t i = 0; i < quads; ++i)
+    {
+        textured += drawn[i].texture.size > 0 && drawn[i].screen.x2 > drawn[i].screen.x1;
+        if (std::getenv("NOOLITH_PLAYER_QUADS"))
+        {
+            std::printf("  quad %s at %.0f,%.0f-%.0f,%.0f color %08x\n", Text(drawn[i].texture).c_str(), drawn[i].screen.x1, drawn[i].screen.y1, drawn[i].screen.x2, drawn[i].screen.y2, drawn[i].color);
+        }
+    }
+    std::printf("main menu frame: %zu quads, %d textured\n", quads, textured);
     const bool moved = noolith_engine_ui_mouse_move(engine, 512.0f, 384.0f);
     noolith_engine_show_main_menu(engine, false);
     std::printf("main menu %d active %d cursor %d mouse taken %d, music %zu tracks, then active %d\n", menu, active, cursor, moved, music, noolith_engine_is_main_menu_active(engine));

@@ -582,6 +582,11 @@ impl Core {
     }
 
     /// The UI's context (its fonts, textures and string table), loaded when first needed.
+    /// The UI's context has been loaded (Engine::HasUiContext).
+    pub fn has_ui_context(&self) -> bool {
+        self.ui.borrow().is_some()
+    }
+
     pub fn ui_context(&self) -> Rc<RefCell<noolith_data::ui::core::Context>> {
         if let Some(have) = self.ui.borrow().clone() {
             return have;
