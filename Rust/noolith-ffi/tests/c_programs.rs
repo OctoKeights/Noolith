@@ -272,3 +272,137 @@ fn the_players_game_through_the_interface() {
         eprintln!("{game}:\n{printed}");
     }
 }
+
+/// What tests/c/combat.c prints, done with the data crate directly.
+fn combat_direct(system: &str, gamemtl: &str) -> String {
+    use noolith_data::game::combat::{random_int, seed_game_random, ArmorFormula, BoneProtections, EntityCondition, HitType};
+    use noolith_data::game::weapon::{BallisticsConfig, Bullet, Impact, Shot};
+    use noolith_data::game_materials::GameMaterialLibrary;
+    use noolith_data::text::format_g;
+    use std::fmt::Write;
+    let g = |v: f32| format_g(f64::from(v), 6);
+    let mut out = String::new();
+    seed_game_random(7);
+    let ini = Ini::load_file(system);
+    let mut library = GameMaterialLibrary::default();
+    library.load(&std::fs::read(gamemtl).unwrap()).unwrap();
+    writeln!(out, "materials {} pairs {}", library.materials().len(), library.pairs().len()).unwrap();
+    let index = |name: &str| library.index_of(name).map_or(-1, |i| i as i32);
+    for name in ["materials\\earth", "creatures\\human", "OBJECTS\\BULLET", "no such"] {
+        let i = index(name);
+        write!(out, "{name}: {i}").unwrap();
+        if i >= 0 {
+            let m = &library.materials()[i as usize];
+            write!(out, " id {} name {} flags {:08x} shoot {} density {} flotation {}", m.id, m.name, m.flags, g(m.shoot_factor), g(m.density_factor), g(m.flotation)).unwrap();
+        }
+        out.push('\n');
+    }
+    let (bullet_material, earth) = (index("objects\\bullet"), index("materials\\earth"));
+    let pair = library.pair(bullet_material as usize, earth as usize);
+    for kind in 0..5 {
+        write!(out, "pair list {kind}:").unwrap();
+        match pair {
+            Some(p) => {
+                let list = [&p.step_sounds, &p.breaking_sounds, &p.collide_sounds, &p.collide_particles, &p.collide_marks][kind];
+                if let Some(first) = list.first() {
+                    write!(out, " first {first}").unwrap();
+                }
+                writeln!(out, " ({})", list.len()).unwrap();
+            }
+            None => writeln!(out, " (-1)").unwrap(),
+        }
+    }
+    let p0 = &library.pairs()[0];
+    writeln!(out, "pair 0: {} {}, id {} at {}", p0.mtl0, p0.mtl1, p0.mtl1, library.index_of_id(p0.mtl1).map_or(-1, |i| i as i32)).unwrap();
+
+    let shot = Shot { origin: [0.0, 1.0, 0.0], direction: [0.0, 0.0, 1.0], speed: 400.0, power: 0.5, impulse: 100.0, max_distance: 300.0, armor_piercing: 0.1, pierce: 1.0, air_resistance: 0.03, kind: HitType::FireWound, who: 0, weapon: 0xFFFF, tracer: false, ricochet: false, explosive: false, magnetic_beam: false, aim_bullet: false, wallmark_size: 0.0, tracer_color: 0, shot_number: 0 };
+    let config = BallisticsConfig { gravity: 9.81, air_resistance_k: 1.0, min_bullet_speed: 3.0, collision_energy_min: 0.8, collision_energy_max: 2.0, hit_probability_max_dist: 50.0, tracer_width: 0.01, tracer_length_max: 225.0, tracer_length_min: 0.0, time_factor: 1.0, shadow_of_chernobyl: false };
+    let mut bullet = Bullet::new(&shot, &config);
+    for f in 0..5 {
+        let (flying, a, b) = bullet.advance(1.0 / 60.0);
+        writeln!(out, "frame {f}: {} from {} {} {} to {} {} {}", flying as i32, g(a[0]), g(a[1]), g(a[2]), g(b[0]), g(b[1]), g(b[2])).unwrap();
+    }
+    let impact = |what: &str, i: &Impact, out: &mut String| writeln!(out, "{what}: power {} impulse {} stopped {} ricochet {} pierced {} passed {}", g(i.power), g(i.impulse), i.stopped as i32, i.ricochet as i32, i.pierced as i32, i.passed as i32).unwrap();
+    let (point, normal) = ([0.0, 0.95, 10.0], [0.0, 0.0, -1.0]);
+    let on_earth = bullet.hit_surface(&point, &normal, library.materials().get(earth as usize));
+    impact("earth", &on_earth, &mut out);
+    writeln!(out, "hits actor {}, done {}", bullet.hits_actor(0.5, 0.5, 1.0, 20.0) as i32, bullet.done() as i32).unwrap();
+    let mut second = Bullet::new(&shot, &config);
+    let body = second.hit_surface(&point, &normal, library.materials().get(index("creatures\\human") as usize));
+    impact("body", &body, &mut out);
+    let hit = second.make_hit(&body, "bip01_spine");
+    writeln!(out, "hit kind {} power {} impulse {} ap {} bone {} who {} aim {} wound {}", hit.kind as i32, g(hit.power), g(hit.impulse), g(hit.armor_piercing), hit.bone, hit.who, hit.aim_bullet as i32, hit.add_wound as i32).unwrap();
+
+    let mut stalker = EntityCondition::default();
+    stalker.load(&ini, "stalker");
+    if let Some(bones) = ini.read_string("stalker", "bones_protection_sect") {
+        let mut armor = BoneProtections::default();
+        armor.formula = ArmorFormula::Npc;
+        armor.load(&ini, bones);
+        stalker.bone_armor = Some(std::rc::Rc::new(armor));
+    }
+    let body_material = if ini.read_string("stalker", "class").is_some_and(|c| c == "AI_STL_S" || c == "AI_STL") { "creatures\\human" } else { "creatures\\medium" };
+    writeln!(out, "stalker 1 body {body_material} health {} alive {}", g(stalker.health), stalker.alive() as i32).unwrap();
+    stalker.apply_hit(&hit, None, None);
+    writeln!(out, "hit: killed {} health {} last hitter {}", (!stalker.alive()) as i32, g(stalker.health), stalker.last_hitter).unwrap();
+    let alive = stalker.alive();
+    stalker.update(10.0);
+    writeln!(out, "10 s on: killed {} health {}", (alive && !stalker.alive()) as i32, g(stalker.health)).unwrap();
+    stalker.health = 0.0;
+    writeln!(out, "set dead: alive {}, hit then 0", stalker.alive() as i32).unwrap();
+    writeln!(out, "no section 0").unwrap();
+    let (a, b, c) = (random_int(10), random_int(10), random_int(1));
+    writeln!(out, "random {a} {b} {c}").unwrap();
+    out
+}
+
+/// The materials, a bullet and a person's condition through the interface are the data crate's,
+/// on the games of NOOLITH_FFI_GAMES that have a gamemtl.xr.
+#[test]
+fn combat_through_the_interface_is_the_rusts() {
+    let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") else {
+        eprintln!("skipped: NOOLITH_FFI_GAMES names no games");
+        return;
+    };
+    let Some(program) = build("combat") else { return };
+    let mut compared = 0;
+    for root in games.split(':').filter(|g| !g.is_empty()) {
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        folders.push(PathBuf::from(root));
+        for folder in folders {
+            let gamemtl = folder.join("gamemtl.xr");
+            let Some(system) = ["configs", "config"].iter().map(|c| folder.join(c).join("system.ltx")).find(|p| p.exists()) else { continue };
+            if !gamemtl.exists() {
+                continue;
+            }
+            let (system, gamemtl) = (system.to_string_lossy().into_owned(), gamemtl.to_string_lossy().into_owned());
+            let through = String::from_utf8_lossy(&run(&program, &[&system, &gamemtl])).into_owned();
+            assert_eq!(through, combat_direct(&system, &gamemtl), "{}", folder.display());
+            compared += 1;
+        }
+    }
+    eprintln!("{compared} games' combat the same through the interface");
+}
+
+/// Every function the library exports is declared in the header, and every one the header
+/// declares is exported.
+#[test]
+fn the_header_declares_what_the_library_exports() {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let names = |text: &str, marker: &str| -> std::collections::BTreeSet<String> {
+        text.match_indices(marker)
+            .map(|(at, _)| text[at + marker.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>())
+            .map(|rest| format!("noolith_{rest}"))
+            .collect()
+    };
+    let mut exported = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir(here.join("src")).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        exported.extend(names(&text, "extern \"C\" fn noolith_"));
+    }
+    let header = std::fs::read_to_string(here.join("include/noolith.h")).unwrap();
+    let declared: std::collections::BTreeSet<String> = names(&header, " noolith_").into_iter().chain(names(&header, "*noolith_")).filter(|name| header.contains(&format!("{name}("))).filter(|name| name != "noolith_str").collect();
+    let missing: Vec<_> = exported.difference(&declared).collect();
+    let extra: Vec<_> = declared.difference(&exported).collect();
+    assert!(missing.is_empty() && extra.is_empty(), "not in the header: {missing:?}; not exported: {extra:?}");
+}

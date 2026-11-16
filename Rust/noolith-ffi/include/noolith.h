@@ -576,6 +576,112 @@ uint64_t noolith_engine_game_time(const NoolithEngine* engine);
 /* A key's DirectInput code by its name ("kESCAPE"); 0 if none. */
 int32_t noolith_key_from_name(NoolithStr name);
 
+/* ---- the game materials, bullets, people and monsters ---------------------------------- */
+
+/* The game's materials (gamemtl.xr), by index in the file's order. */
+typedef struct NoolithMaterials NoolithMaterials;
+enum
+{
+    NOOLITH_MATERIAL_BREAKABLE = 1u << 0,
+    NOOLITH_MATERIAL_BOUNCEABLE = 1u << 2,
+    NOOLITH_MATERIAL_BLOODMARK = 1u << 4,
+    NOOLITH_MATERIAL_CLIMBABLE = 1u << 5,
+    NOOLITH_MATERIAL_PASSABLE = 1u << 7,
+    NOOLITH_MATERIAL_DYNAMIC = 1u << 8,
+    NOOLITH_MATERIAL_LIQUID = 1u << 9,
+    NOOLITH_MATERIAL_SUPPRESS_SHADOWS = 1u << 10,
+    NOOLITH_MATERIAL_SUPPRESS_WALLMARKS = 1u << 11,
+    NOOLITH_MATERIAL_ACTOR_OBSTACLE = 1u << 12,
+    NOOLITH_MATERIAL_NO_RICOCHET = 1u << 13,
+    NOOLITH_MATERIAL_INJURIOUS = 1u << 28,
+    NOOLITH_MATERIAL_SHOOTABLE = 1u << 29,
+    NOOLITH_MATERIAL_TRANSPARENT = 1u << 30,
+    NOOLITH_MATERIAL_SLOW_DOWN = 1u << 31
+};
+typedef struct NoolithMaterial
+{
+    uint32_t id;
+    NoolithStr name;            /* "materials\earth" */
+    uint32_t flags;             /* NOOLITH_MATERIAL_* */
+    float friction;
+    float damping;
+    float flotation;            /* 1: no slow-down walking through it */
+    float sound_occlusion;
+    float shoot_factor;         /* the armour piercing a bullet needs to go through */
+    float bounce_damage_factor;
+    float vis_transparency;
+    float injurious_speed;      /* health lost a second standing in it */
+    float density_factor;       /* speed a bullet loses a metre inside it */
+} NoolithMaterial;
+/* From gamemtl.xr's bytes, or the file on disk; null (noolith_last_error) if they don't read. */
+NoolithMaterials* noolith_materials_load(NoolithStr bytes);
+NoolithMaterials* noolith_materials_open(NoolithStr path);
+void noolith_materials_free(NoolithMaterials* materials);
+size_t noolith_materials_count(const NoolithMaterials* materials);
+/* A material by index; its name lives in the handle until its next call giving text. */
+bool noolith_materials_get(const NoolithMaterials* materials, size_t index, NoolithMaterial* out);
+/* -1 if none. */
+int32_t noolith_materials_index_of(const NoolithMaterials* materials, NoolithStr name);
+int32_t noolith_materials_index_of_id(const NoolithMaterials* materials, uint32_t id);
+/* The lists of the pair of two materials (by index): -1 if they have none, else how many. */
+enum
+{
+    NOOLITH_PAIR_STEP_SOUNDS = 0,
+    NOOLITH_PAIR_BREAKING_SOUNDS,
+    NOOLITH_PAIR_COLLIDE_SOUNDS,
+    NOOLITH_PAIR_COLLIDE_PARTICLES,
+    NOOLITH_PAIR_COLLIDE_MARKS
+};
+int32_t noolith_materials_pair_list(const NoolithMaterials* materials, int32_t index0, int32_t index1, int32_t kind, NoolithEachStr each, void* user);
+size_t noolith_materials_pair_count(const NoolithMaterials* materials);
+/* The pair at an index: its two materials' ids. */
+bool noolith_materials_pair_at(const NoolithMaterials* materials, size_t index, uint32_t* id0, uint32_t* id1);
+/* 0 to n - 1 from the game's own generator: how X-Ray picks from a pair's list. */
+int32_t noolith_random_int(int32_t n);
+/* The generator seeded (tools and tests that compare runs). */
+void noolith_seed_random(uint32_t seed);
+
+/* A bullet in flight: the front end ray casts each stretch and says what it met. */
+typedef struct NoolithBullet NoolithBullet;
+typedef struct NoolithImpact
+{
+    float power;    /* the hit's power */
+    float impulse;  /* pushed into the object */
+    bool stopped;
+    bool ricochet;  /* flew off in a new direction */
+    bool pierced;   /* went through */
+    bool passed;    /* the material doesn't stop bullets at all (bushes) */
+} NoolithImpact;
+NoolithBullet* noolith_bullet_new(const NoolithShot* shot, const NoolithBallistics* ballistics);
+void noolith_bullet_free(NoolithBullet* bullet);
+/* The stretch it covers this frame; false when it has stopped flying. */
+bool noolith_bullet_advance(const NoolithBullet* bullet, float delta_seconds, float from[3], float to[3]);
+bool noolith_bullet_done(const NoolithBullet* bullet);
+/* Whether a bullet reaching the player hits them (distance in metres). */
+bool noolith_bullet_hits_actor(const NoolithBullet* bullet, float actor_probability, float weapon_probability, float shooter_factor, float distance);
+/* It meets a surface of a game material (index of materials; -1 or null: none). */
+bool noolith_bullet_hit_surface(const NoolithBullet* bullet, const float point[3], const float normal[3], const NoolithMaterials* materials, int32_t material, NoolithImpact* out);
+/* The hit an impact makes on a bone (empty: the whole body); the bone's text lives in the
+   bullet until its next make_hit. */
+bool noolith_bullet_make_hit(const NoolithBullet* bullet, const NoolithImpact* impact, NoolithStr bone, NoolithHit* out);
+
+/* A person's or a monster's condition (health, wounds, immunities, the bones' armour), from
+   its section of the game's system.ltx: null if there is no such section. */
+typedef struct NoolithCreature NoolithCreature;
+NoolithCreature* noolith_creature_new(const NoolithIni* system_ini, NoolithStr section);
+void noolith_creature_free(NoolithCreature* creature);
+/* "creatures\human" or "creatures\medium": its body's game material. */
+NoolithStr noolith_creature_body_material(const NoolithCreature* creature);
+/* A hit; true if it killed them. */
+bool noolith_creature_hit(const NoolithCreature* creature, const NoolithHit* hit);
+/* Game seconds gone by (wounds bleed, health comes back); true if that killed them. */
+bool noolith_creature_update(const NoolithCreature* creature, float game_seconds);
+bool noolith_creature_alive(const NoolithCreature* creature);
+float noolith_creature_health(const NoolithCreature* creature);
+/* 0xFFFF: no one. */
+uint32_t noolith_creature_last_hitter(const NoolithCreature* creature);
+void noolith_creature_set_dead(const NoolithCreature* creature);
+
 /* X-Ray's time of a date (generate_time), ms. */
 uint64_t noolith_xray_generate_time(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms);
 

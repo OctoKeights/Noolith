@@ -4,7 +4,8 @@
 
 use crate::script::NoolithEngine;
 use crate::{each_text, guard, Kept, NoolithEachStr, NoolithStr};
-use noolith_data::game::combat::{Difficulty, Hit, HitType};
+use crate::combat::{hit_type, NoolithBallistics, NoolithHit, NoolithShot};
+use noolith_data::game::combat::{Difficulty, Hit};
 use noolith_data::text::to_game_bytes;
 use noolith_script::engine::Engine;
 use noolith_script::player::{ActorMotion, ActorStatus, PlayerGame, ShooterMotion, WeaponFrameOut};
@@ -164,34 +165,6 @@ pub struct NoolithWeaponSound {
     pub delay: f32,
 }
 
-/// A bullet fired (game::Shot): for the front end's ballistics.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct NoolithShot {
-    pub origin: [f32; 3],
-    pub direction: [f32; 3],
-    pub speed: f32,
-    pub power: f32,
-    pub impulse: f32,
-    pub max_distance: f32,
-    pub armor_piercing: f32,
-    /// Shadow of Chernobyl's k_pierce
-    pub pierce: f32,
-    pub air_resistance: f32,
-    /// NOOLITH_HIT_*
-    pub kind: i32,
-    pub tracer: bool,
-    pub ricochet: bool,
-    pub explosive: bool,
-    pub magnetic_beam: bool,
-    pub aim_bullet: bool,
-    pub wallmark_size: f32,
-    pub tracer_color: i32,
-    pub shot_number: i32,
-    pub who: u32,
-    pub weapon: u32,
-}
-
 /// What the weapon did this frame. The arrays and text live in the game until its next
 /// update_weapon.
 #[repr(C)]
@@ -337,43 +310,6 @@ pub unsafe extern "C" fn noolith_game_actor_status(handle: *const NoolithGame, o
     })
 }
 
-/// A hit on the player (game::Hit).
-#[repr(C)]
-pub struct NoolithHit {
-    /// NOOLITH_HIT_*
-    pub kind: i32,
-    pub power: f32,
-    pub impulse: f32,
-    /// the bullet's k_ap
-    pub armor_piercing: f32,
-    /// the bone hit (lower case), empty for none (the whole body)
-    pub bone: NoolithStr,
-    pub direction: [f32; 3],
-    /// the hitter's object id (0xFFFF: none)
-    pub who: u32,
-    pub weapon: u32,
-    /// the first, aimed bullet
-    pub aim_bullet: bool,
-    pub add_wound: bool,
-}
-
-fn hit_type(kind: i32) -> HitType {
-    match kind {
-        0 => HitType::Burn,
-        1 => HitType::Shock,
-        2 => HitType::ChemicalBurn,
-        3 => HitType::Radiation,
-        4 => HitType::Telepatic,
-        5 => HitType::Wound,
-        7 => HitType::Strike,
-        8 => HitType::Explosion,
-        9 => HitType::Wound2,
-        10 => HitType::LightBurn,
-        11 => HitType::PhysicStrike,
-        _ => HitType::FireWound,
-    }
-}
-
 /// The player hit; their condition after it into `out`.
 ///
 /// # Safety
@@ -426,24 +362,6 @@ pub unsafe extern "C" fn noolith_game_set_difficulty(handle: *const NoolithGame,
         });
         Ok(())
     })
-}
-
-/// The world's ballistics ([bullet_manager]).
-#[repr(C)]
-pub struct NoolithBallistics {
-    pub gravity: f32,
-    pub air_resistance_k: f32,
-    pub min_bullet_speed: f32,
-    pub collision_energy_min: f32,
-    pub collision_energy_max: f32,
-    pub hit_probability_max_dist: f32,
-    pub tracer_width: f32,
-    pub tracer_length_max: f32,
-    pub tracer_length_min: f32,
-    /// bullet_velocity_time_factor
-    pub time_factor: f32,
-    /// Shadow of Chernobyl's rule for materials' shoot factors
-    pub shadow_of_chernobyl: bool,
 }
 
 /// # Safety

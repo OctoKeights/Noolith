@@ -10,6 +10,7 @@
 //! - A function that can fail returns `false` or a null handle, and [`noolith_last_error`] says
 //!   why. No panic crosses into C.
 
+pub mod combat;
 pub mod ini;
 #[cfg(has_luajit)]
 pub mod game;
