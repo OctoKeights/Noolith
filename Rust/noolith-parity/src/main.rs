@@ -181,6 +181,11 @@
 //!                                      profile's choice falls on, the communities and their
 //!                                      relations
 //!   noolith-parity character <seed>    the same over made-up character files
+//!   noolith-parity dialogs <folder>    a game folder's info portions and dialogs as read (the
+//!                                      phrases from the file or the init function), then
+//!                                      made-up talks with scripts that answer by what they
+//!                                      are asked: who opens, what can be asked, what is said
+//!   noolith-parity dialog <seed>       the same over made-up info portion and dialog files
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -195,6 +200,7 @@ use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficult
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::{ItemCatalogue, ItemKind};
 use noolith_data::game::items::NO_SLOT;
+use noolith_data::game::dialog::{DialogData, DialogHost, DialogLibrary, DialogScript, InfoPortionLibrary, Talk, TalkSignal, TalkSignals, NO_GOODWILL};
 use noolith_data::game::characters::{CharacterLibrary, Communities};
 use noolith_data::game::player_hud::{HudItemDesc, PlayerHud};
 use noolith_data::game::grenade::{grenade_blast, grenade_fragments, grenade_velocity, GrenadeParams, GrenadeThrow};
@@ -241,7 +247,7 @@ use noolith_data::ui::xml::{correct_xml_name, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::rc::Rc;
 use std::path::{Path, PathBuf};
@@ -8304,6 +8310,484 @@ fn dump_character_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- info portions, dialogs and the talk (game::dialog)
+
+fn crc_number(text: &str) -> u32 {
+    crc32(&to_game_bytes(text))
+}
+
+fn dump_names(label: &str, names: &[String], out: &mut Vec<u8>) {
+    if names.is_empty() {
+        return;
+    }
+    out.extend_from_slice(format!(" {label}").as_bytes());
+    for name in names {
+        out.push(b' ');
+        escape(name, out);
+    }
+}
+
+fn dump_dialog_script(s: &DialogScript, out: &mut Vec<u8>) {
+    dump_names("pre", &s.preconditions, out);
+    dump_names("act", &s.actions, out);
+    dump_names("has", &s.has_info, out);
+    dump_names("hasnt", &s.dont_has_info, out);
+    dump_names("give", &s.give_info, out);
+    dump_names("take", &s.disable_info, out);
+    if !s.script_text.is_empty() {
+        out.extend_from_slice(b" text ");
+        escape(&s.script_text, out);
+    }
+}
+
+/// The game and its scripts as a dialog sees them, answering by what they are asked (and by the
+/// made-up numbers), and writing down every call.
+struct DumpDialogHost<'a> {
+    next: &'a dyn Fn() -> u32,
+    portions: &'a InfoPortionLibrary,
+    log: Vec<u8>,
+    known: BTreeSet<String>,
+    talk: Option<TalkSignals>,
+    salt: u32,
+}
+
+impl DialogHost for DumpDialogHost<'_> {
+    fn has_info(&mut self, info: &str) -> bool {
+        self.known.contains(info)
+    }
+
+    fn transfer_info(&mut self, info: &str, give: bool) {
+        self.log.extend_from_slice(if give { b" +" } else { b" -" });
+        escape(info, &mut self.log);
+        if give {
+            self.known.insert(info.to_string());
+        } else {
+            self.known.remove(info);
+        }
+    }
+
+    fn precondition(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str, next_phrase: &str) -> bool {
+        let holds = crc_number(&format!("{function}{phrase}{next_phrase}")).wrapping_add(self.salt) % 4 != 0;
+        self.log.extend_from_slice(b" pre(");
+        escape(function, &mut self.log);
+        self.log.extend_from_slice(format!(",{speaker1},{speaker2},").as_bytes());
+        escape(dialog, &mut self.log);
+        self.log.push(b',');
+        escape(phrase, &mut self.log);
+        self.log.push(b',');
+        escape(next_phrase, &mut self.log);
+        self.log.extend_from_slice(format!(")={}", holds as i32).as_bytes());
+        holds
+    }
+
+    fn action(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str) {
+        self.log.extend_from_slice(b" act(");
+        escape(function, &mut self.log);
+        self.log.extend_from_slice(format!(",{speaker1},{speaker2},").as_bytes());
+        escape(dialog, &mut self.log);
+        self.log.push(b',');
+        escape(phrase, &mut self.log);
+        self.log.push(b')');
+        let Some(talk) = &self.talk else {
+            return;
+        };
+        let what = crc_number(function).wrapping_add(self.salt) % 12;
+        if what == 0 {
+            self.log.extend_from_slice(b" stops");
+            talk.borrow_mut().push(TalkSignal::Stop);
+        } else if what == 1 {
+            talk.borrow_mut().push(TalkSignal::IconedMessage {
+                caption: "given".to_string(),
+                text: function.to_string(),
+                texture: "ui_icon".to_string(),
+                texture_rect: if self.salt % 2 == 0 { Some([1.0, 2.0, 3.0, 4.0]) } else { None },
+                template_name: if self.salt % 3 == 0 { "" } else { "own_template" }.to_string(),
+            });
+        } else if what == 2 {
+            talk.borrow_mut().push(TalkSignal::NeedUpdateQuestions);
+        }
+    }
+
+    fn phrase_text(&mut self, function: &str, speaker: u16, dialog: &str, phrase: &str) -> String {
+        if crc_number(function).wrapping_add(self.salt) % 9 == 0 {
+            return String::new();
+        }
+        format!("{function}:{speaker}:{dialog}:{phrase}")
+    }
+
+    fn script_text(&mut self, function: &str, speaker1: u16, speaker2: u16, _dialog: &str, phrase: &str) -> String {
+        format!("{function}/{speaker1}/{speaker2}/{phrase}")
+    }
+
+    fn init_dialog(&mut self, function: &str, dialog: &mut DialogData) {
+        self.log.extend_from_slice(b" init(");
+        escape(function, &mut self.log);
+        self.log.push(b')');
+        let shape = crc_number(function);
+        if shape % 7 == 0 {
+            return; // a function that adds nothing
+        }
+        dialog.add_phrase("init_0", "0", "", NO_GOODWILL);
+        if let Some(answer) = dialog.add_phrase("", "1", "0", (shape % 5) as i32 * 10) {
+            answer.script.add_give_info("init_told");
+            answer.script.set_script_text(if shape % 3 == 0 { "scripts.text" } else { "" });
+        }
+        if let Some(other) = dialog.add_phrase("init_2", "2", "0", 5) {
+            other.script.add_dont_has_info("init_told");
+        }
+        dialog.add_phrase("again", "1", "2", 99);
+        if let Some(last) = dialog.add_phrase("init_3", "3", "1", NO_GOODWILL) {
+            last.finalizer = true;
+            last.script.add_action("scripts.bye");
+            last.script.add_precondition(if shape % 2 == 0 { "scripts.may" } else { "" });
+            last.script.add_has_info("init_told");
+            last.script.add_disable_info("init_told");
+        }
+        dialog.add_phrase("nowhere", "4", "9", 1);
+    }
+
+    fn actor_info_dialogs(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
+        for info in &self.known {
+            if let Some(p) = self.portions.find(info) {
+                out.extend(p.dialogs.iter().cloned());
+            }
+        }
+        out
+    }
+
+    fn attitude(&mut self, from: u16, to: u16) -> i32 {
+        (self.salt.wrapping_add(u32::from(from)).wrapping_add(u32::from(to)) % 60) as i32 - 20
+    }
+
+    fn random(&mut self, _n: i32) -> i32 {
+        ((self.next)() % 5) as i32 - 1
+    }
+
+    fn error(&mut self, message: &str) {
+        self.log.extend_from_slice(b" error(");
+        escape(message, &mut self.log);
+        self.log.push(b')');
+    }
+}
+
+/// The info portions and dialogs the config's files hold, each as read (its phrases from the
+/// file or from its init function), then made-up talks: who opens, what the actor may ask, what
+/// is answered, what the scripts are asked on the way.
+fn dump_dialogs_of(system: &Ini, next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>, out: &mut Vec<u8>) {
+    let mut portions = InfoPortionLibrary::default();
+    let loaded = portions.load(system, read);
+    out.extend_from_slice(format!("portions {} {}\n", loaded as i32, portions.count()).as_bytes());
+    let mut infos: Vec<String> = Vec::new();
+    let xml_read = |path: &str| read(path.strip_prefix("configs/").unwrap_or(path));
+    if let Some(names) = system.read_string("info_portions", "files") {
+        for i in 0..item_count(names, ',') {
+            let mut xml = XmlReader::new();
+            if !xml.load(&xml_read, "gameplay", &get_item(names, i, ','), false) {
+                continue;
+            }
+            let Some(root) = xml.root() else {
+                continue;
+            };
+            for node in &root.children {
+                if let Some(id) = node.attribute("id") {
+                    infos.push(id.to_string());
+                }
+            }
+        }
+    }
+    infos.push("never written".to_string());
+    for id in &infos {
+        if let Some(p) = portions.find(id) {
+            if p.dialogs.is_empty() && p.disables.is_empty() && p.tasks.is_empty() && p.articles.is_empty() && p.articles_disable.is_empty() && p.actions.is_empty() {
+                continue;
+            }
+            out.extend_from_slice(b"portion ");
+            escape(&p.id, out);
+            dump_names("dialogs", &p.dialogs, out);
+            dump_names("disables", &p.disables, out);
+            dump_names("tasks", &p.tasks, out);
+            dump_names("articles", &p.articles, out);
+            dump_names("articles_off", &p.articles_disable, out);
+            dump_names("actions", &p.actions, out);
+            out.push(b'\n');
+        }
+    }
+
+    let mut host = DumpDialogHost { next, portions: &portions, log: Vec::new(), known: BTreeSet::new(), talk: None, salt: 0 };
+    let mut library = DialogLibrary::default();
+    let dialogs_loaded = library.load(system, read);
+    let ids = library.ids();
+    out.extend_from_slice(format!("dialogs {} {} {} {}{}\n", dialogs_loaded as i32, library.count(), ids.len(), library.has("hello_dialog") as i32, library.has("no such dialog") as i32).as_bytes());
+    for id in &ids {
+        let data = library.get(id, &mut host);
+        out.extend_from_slice(b"dialog ");
+        escape(id, out);
+        let Some(data) = data else {
+            out.extend_from_slice(b" none\n");
+            continue;
+        };
+        {
+            let data = data.borrow();
+            out.push(b' ');
+            escape(&data.caption, out);
+            out.extend_from_slice(format!(" {} phrases {}", data.priority, data.phrase_count()).as_bytes());
+            dump_dialog_script(&data.script, out);
+            out.extend_from_slice(b" |");
+            out.append(&mut host.log);
+            out.push(b'\n');
+            for i in 0..data.phrase_count() {
+                let p = data.phrase_at(i);
+                out.extend_from_slice(b" phrase ");
+                escape(&p.id, out);
+                out.push(b' ');
+                escape(&p.text, out);
+                out.push(b' ');
+                escape(&p.script_text_id, out);
+                out.extend_from_slice(format!(" {} {}{}", p.goodwill, p.finalizer as i32, p.is_dummy() as i32).as_bytes());
+                dump_dialog_script(&p.script, out);
+                dump_names("next", &p.next, out);
+                out.push(b'\n');
+            }
+        }
+        if !library.get(id, &mut host).is_some_and(|again| Rc::ptr_eq(&again, &data)) {
+            out.extend_from_slice(b" built twice\n");
+        }
+    }
+    out.extend_from_slice(format!("missing {}\n", library.get("no such dialog", &mut host).is_some() as i32).as_bytes());
+    if ids.is_empty() {
+        return;
+    }
+
+    let talks = ids.len().min(80);
+    for t in 0..talks {
+        host.salt = next();
+        host.known.clear();
+        let knows = next() % 6;
+        for _ in 0..knows {
+            host.known.insert(infos[(next() % infos.len() as u32) as usize].clone());
+        }
+        let starts = next();
+        let start = match starts % 4 {
+            0 => String::new(),
+            1 => "no such dialog".to_string(),
+            _ => ids[((starts >> 2) % ids.len() as u32) as usize].clone(),
+        };
+        let mut own: Vec<String> = Vec::new();
+        let owns = next() % 5;
+        for _ in 0..owns {
+            own.push(ids[(next() % ids.len() as u32) as usize].clone());
+        }
+        own.push(ids[t % ids.len()].clone());
+        if starts % 16 == 5 {
+            library.reset();
+        }
+        let mut talk = Talk::new();
+        host.talk = Some(talk.signals());
+        let (actor, partner) = (0u16, (100 + t) as u16);
+        talk.start(&mut library, &mut host, actor, partner, &start, own);
+        out.extend_from_slice(format!("talk {t} ").as_bytes());
+        escape(&start, out);
+        out.extend_from_slice(b" |");
+        out.append(&mut host.log);
+        out.push(b'\n');
+        let mut said = 0;
+        for _ in 0..14 {
+            out.extend_from_slice(format!(" state {}{} ", talk.active() as i32, talk.topic_mode() as i32).as_bytes());
+            match talk.current() {
+                None => escape("-", out),
+                Some(current) => {
+                    let current = current.borrow();
+                    escape(&current.id(), out);
+                    out.extend_from_slice(
+                        format!(" {} {} {} {}{} ", current.first_speaker(), current.second_speaker(), current.current_speaker(), current.is_finished() as i32, current.is_inited() as i32).as_bytes(),
+                    );
+                    escape(current.last_phrase(), out);
+                }
+            }
+            out.push(b'\n');
+            while said < talk.answers().len() {
+                let a = &talk.answers()[said];
+                out.extend_from_slice(format!("  said {} {}{} ", a.speaker, a.actor as i32, a.iconed as i32).as_bytes());
+                escape(&a.text, out);
+                if a.iconed {
+                    out.push(b' ');
+                    escape(&a.caption, out);
+                    out.push(b' ');
+                    escape(&a.texture, out);
+                    out.push(b' ');
+                    escape(&a.template_name, out);
+                    out.extend_from_slice(format!(" {} {}", num(a.texture_rect[0]), num(a.texture_rect[3])).as_bytes());
+                }
+                out.push(b'\n');
+                said += 1;
+            }
+            for q in talk.questions() {
+                out.extend_from_slice(b"  ask ");
+                escape(&q.id, out);
+                out.push(b' ');
+                escape(&q.text, out);
+                out.extend_from_slice(format!(" {} {}\n", q.number, q.finalizer as i32).as_bytes());
+            }
+            if !talk.active() || talk.questions().is_empty() {
+                break;
+            }
+            let pick = next();
+            let question = if pick % 11 == 0 { "not offered".to_string() } else { talk.questions()[((pick >> 4) % talk.questions().len() as u32) as usize].id.clone() };
+            if pick % 13 == 0 {
+                talk.need_update_questions();
+            }
+            let asked = talk.ask(&mut host, &question);
+            out.extend_from_slice(b" asked ");
+            escape(&question, out);
+            out.extend_from_slice(format!(" {} |", asked as i32).as_bytes());
+            out.append(&mut host.log);
+            out.push(b'\n');
+            if pick % 7 == 0 && talk.active() {
+                talk.add_iconed_message("", "money", "ui_money", Some(&[0.5, 0.0, 0.0, 9.0]), "");
+            }
+            talk.update(&mut library, &mut host);
+            out.extend_from_slice(b" updated |");
+            out.append(&mut host.log);
+            out.push(b'\n');
+        }
+        host.talk = None;
+    }
+}
+
+fn dump_dialogs(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let system = Ini::load_file(&format!("{configs}/system.ltx"));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let read = |path: &str| std::fs::read(format!("{}/{}", configs, path.replace('\\', "/"))).ok().map(|bytes| from_game_bytes(&bytes));
+    let mut out = Vec::new();
+    dump_dialogs_of(&system, &next, &read, &mut out);
+    out
+}
+
+fn dump_dialog_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const INFO_NAMES: [&str; 6] = ["i0", "i1", "i2", "i3", "init_told", "i5"];
+    const FUNCTIONS: [&str; 5] = ["scripts.a", "scripts.b", "dialogs.c", "", "x.y.z"];
+    let mut files: BTreeMap<String, String> = BTreeMap::new();
+    let mut infos = String::from("<xml>\n");
+    let portion_count = next() % 8;
+    for _ in 0..portion_count {
+        let n = next();
+        if n % 9 == 0 {
+            infos += "<info_portion>";
+        } else {
+            infos += &format!("<info_portion id=\"{}\">", INFO_NAMES[((n >> 4) % 6) as usize]);
+        }
+        for k in 0..(n >> 8) % 3 {
+            infos += &format!("<dialog>d{}</dialog>", (n >> (10 + 3 * k)) % 7);
+        }
+        if (n >> 17) % 3 == 0 {
+            infos += "<disable>i1</disable><task>t</task><article>a</article><article_disable>b</article_disable><action>scripts.got</action>";
+        }
+        infos += "</info_portion>\n";
+    }
+    files.insert("gameplay/infos.xml".to_string(), infos + "</xml>");
+    let mut talks = String::from("<xml>\n");
+    let dialog_count = 1 + next() % 8;
+    for i in 0..dialog_count {
+        let n = next();
+        let id = if n % 6 == 0 { "hello_dialog".to_string() } else { format!("d{}", (n >> 3) % 7) };
+        if n % 17 == 1 {
+            talks += "<dialog";
+        } else {
+            talks += &format!("<dialog id=\"{id}\"");
+        }
+        if (n >> 6) % 3 == 0 {
+            talks += &format!(" priority=\"{}\"", ((n >> 8) % 9) as i32 - 3);
+        }
+        talks += ">";
+        if (n >> 12) % 4 == 0 {
+            talks += &format!("<caption>cap_{i}</caption>");
+        }
+        if (n >> 14) % 4 == 0 {
+            talks += &format!("<has_info>{}</has_info>", INFO_NAMES[((n >> 16) % 6) as usize]);
+        }
+        if (n >> 19) % 5 == 0 {
+            talks += &format!("<precondition>{}</precondition>", FUNCTIONS[((n >> 21) % 5) as usize]);
+        }
+        let shape = next() % 10;
+        if shape == 0 {
+            talks += &format!("<init_func>scripts.init{}</init_func>", next() % 9);
+        } else if shape > 1 {
+            talks += "<phrase_list>";
+            let phrases = 1 + next() % 7;
+            for p in 0..phrases {
+                let a = next();
+                let b = next();
+                let pid = if p == 0 && a % 12 != 0 { 0 } else { a % 8 };
+                if a % 19 == 3 {
+                    talks += "<phrase>";
+                } else {
+                    talks += &format!("<phrase id=\"{pid}\">");
+                }
+                if (a >> 5) % 4 != 0 {
+                    talks += &format!("<text>t_{i}_{p}</text>");
+                }
+                if (a >> 7) % 6 == 0 {
+                    talks += &format!("<script_text>{}</script_text>", FUNCTIONS[((a >> 9) % 5) as usize]);
+                }
+                if (a >> 12) % 3 == 0 {
+                    talks += &format!("<goodwill>{}</goodwill>", ((a >> 14) % 9) as i32 * 10 - 30);
+                }
+                if (a >> 18) % 5 == 0 {
+                    talks += "<is_final>1</is_final>";
+                }
+                for k in 0..b % 4 {
+                    talks += &format!("<next>{}{}</next>", if k == 2 { " " } else { "" }, (b >> (2 + 3 * k)) % 8);
+                }
+                if (b >> 12) % 4 == 0 {
+                    talks += &format!("<has_info>{}</has_info>", INFO_NAMES[((b >> 14) % 6) as usize]);
+                }
+                if (b >> 17) % 5 == 0 {
+                    talks += &format!("<dont_has_info>{}</dont_has_info>", INFO_NAMES[((b >> 19) % 6) as usize]);
+                }
+                if (b >> 22) % 2 == 0 {
+                    talks += &format!("<give_info>{}</give_info>", INFO_NAMES[((a >> 20) % 6) as usize]);
+                }
+                if (a >> 23) % 2 == 0 {
+                    talks += &format!("<disable_info>{}</disable_info>", INFO_NAMES[((b >> 9) % 6) as usize]);
+                }
+                let c = next();
+                if c % 3 == 0 {
+                    talks += &format!("<precondition>{}</precondition>", FUNCTIONS[((c >> 2) % 5) as usize]);
+                }
+                if (c >> 5) % 3 == 0 {
+                    talks += &format!("<action>{}{}</action>", FUNCTIONS[((c >> 7) % 5) as usize], (c >> 10) % 12);
+                }
+                talks += "</phrase>";
+            }
+            talks += "</phrase_list>";
+        }
+        talks += "</dialog>\n";
+    }
+    files.insert("gameplay/talks.xml".to_string(), talks + "</xml>");
+    let mut text = String::new();
+    if next() % 10 != 0 {
+        text += "[dialogs]\nfiles = talks, missing\n";
+    }
+    if next() % 6 != 0 {
+        text += "[info_portions]\nfiles = infos\n";
+    }
+    let read = |path: &str| files.get(path).cloned();
+    let mut out = Vec::new();
+    dump_dialogs_of(&parse_made_up(&text), &next, &read, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -9883,6 +10367,8 @@ fn main() {
         (Some("hud"), Some(seed)) => dump_hud_seed(seed),
         (Some("characters"), Some(folder)) => dump_characters(folder),
         (Some("character"), Some(seed)) => dump_character_seed(seed),
+        (Some("dialogs"), Some(folder)) => dump_dialogs(folder),
+        (Some("dialog"), Some(seed)) => dump_dialog_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

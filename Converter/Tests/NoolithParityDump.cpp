@@ -181,6 +181,11 @@
 //                                         profile's choice falls on, the communities and their
 //                                         relations
 //   NoolithParityDump character <seed>    the same over made-up character files
+//   NoolithParityDump dialogs <folder>    a game folder's info portions and dialogs as read (the
+//                                         phrases from the file or the init function), then
+//                                         made-up talks with scripts that answer by what they
+//                                         are asked: who opens, what can be asked, what is said
+//   NoolithParityDump dialog <seed>       the same over made-up info portion and dialog files
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -202,6 +207,7 @@
 #include "NoolithData/Game/Anomaly.h"
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Detector.h"
+#include "NoolithData/Game/Dialog.h"
 #include "NoolithData/Game/Grenade.h"
 #include "NoolithData/Game/Items.h"
 #include "NoolithData/Game/LevelWalker.h"
@@ -7857,6 +7863,451 @@ std::string DumpCharacterSeed(const std::string& seedText)
     return out;
 }
 
+// --- info portions, dialogs and the talk (Game/Dialog)
+
+std::uint32_t CrcNumber(const std::string& text)
+{
+    return noolith::Crc32(reinterpret_cast<const std::uint8_t*>(text.data()), text.size());
+}
+
+void DumpNames(const char* label, const std::vector<std::string>& names, std::string& out)
+{
+    if (names.empty())
+        return;
+    out += std::string(" ") + label;
+    for (const std::string& name : names)
+    {
+        out += " ";
+        Escape(name, out);
+    }
+}
+
+void DumpDialogScript(const noolith::game::DialogScript& s, std::string& out)
+{
+    DumpNames("pre", s.preconditions, out);
+    DumpNames("act", s.actions, out);
+    DumpNames("has", s.hasInfo, out);
+    DumpNames("hasnt", s.dontHasInfo, out);
+    DumpNames("give", s.giveInfo, out);
+    DumpNames("take", s.disableInfo, out);
+    if (!s.scriptText.empty())
+    {
+        out += " text ";
+        Escape(s.scriptText, out);
+    }
+}
+
+// The game and its scripts as a dialog sees them, answering by what they are asked (and by the
+// made-up numbers), and writing down every call.
+struct DumpDialogHost : noolith::game::DialogHost
+{
+    const Next& next;
+    const noolith::game::InfoPortionLibrary& portions;
+    std::string log;
+    std::set<std::string> known;
+    noolith::game::Talk* talk = nullptr;
+    std::uint32_t salt = 0;
+
+    DumpDialogHost(const Next& n, const noolith::game::InfoPortionLibrary& p) : next(n), portions(p) {}
+
+    bool HasInfo(const std::string& info) override { return known.count(info) != 0; }
+    void TransferInfo(const std::string& info, bool give) override
+    {
+        log += std::string(give ? " +" : " -");
+        Escape(info, log);
+        if (give)
+            known.insert(info);
+        else
+            known.erase(info);
+    }
+    bool Precondition(const std::string& function, std::uint16_t speaker1, std::uint16_t speaker2, const std::string& dialog, const std::string& phrase,
+        const std::string& nextPhrase) override
+    {
+        const bool holds = (CrcNumber(function + phrase + nextPhrase) + salt) % 4 != 0;
+        log += " pre(";
+        Escape(function, log);
+        log += "," + std::to_string(speaker1) + "," + std::to_string(speaker2) + ",";
+        Escape(dialog, log);
+        log += ",";
+        Escape(phrase, log);
+        log += ",";
+        Escape(nextPhrase, log);
+        log += ")=" + std::to_string(holds);
+        return holds;
+    }
+    void Action(const std::string& function, std::uint16_t speaker1, std::uint16_t speaker2, const std::string& dialog, const std::string& phrase) override
+    {
+        log += " act(";
+        Escape(function, log);
+        log += "," + std::to_string(speaker1) + "," + std::to_string(speaker2) + ",";
+        Escape(dialog, log);
+        log += ",";
+        Escape(phrase, log);
+        log += ")";
+        if (!talk)
+            return;
+        const std::uint32_t what = (CrcNumber(function) + salt) % 12;
+        if (what == 0)
+        {
+            log += " stops";
+            talk->Stop();
+        }
+        else if (what == 1)
+        {
+            const float rect[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+            talk->AddIconedMessage("given", function, "ui_icon", salt % 2 == 0 ? rect : nullptr, salt % 3 == 0 ? "" : "own_template");
+        }
+        else if (what == 2)
+            talk->NeedUpdateQuestions();
+    }
+    std::string PhraseText(const std::string& function, std::uint16_t speaker, const std::string& dialog, const std::string& phrase) override
+    {
+        if ((CrcNumber(function) + salt) % 9 == 0)
+            return std::string();
+        return function + ":" + std::to_string(speaker) + ":" + dialog + ":" + phrase;
+    }
+    std::string ScriptText(const std::string& function, std::uint16_t speaker1, std::uint16_t speaker2, const std::string&, const std::string& phrase) override
+    {
+        return function + "/" + std::to_string(speaker1) + "/" + std::to_string(speaker2) + "/" + phrase;
+    }
+    void InitDialog(const std::string& function, noolith::game::DialogData& dialog) override
+    {
+        using namespace noolith::game;
+        log += " init(";
+        Escape(function, log);
+        log += ")";
+        const std::uint32_t shape = CrcNumber(function);
+        if (shape % 7 == 0)
+            return; // a function that adds nothing
+        dialog.AddPhrase("init_0", "0", "", kNoGoodwill);
+        if (Phrase* answer = dialog.AddPhrase("", "1", "0", static_cast<int>(shape % 5) * 10))
+        {
+            answer->GetPhraseScript()->AddGiveInfo("init_told");
+            answer->GetPhraseScript()->SetScriptText(shape % 3 == 0 ? "scripts.text" : nullptr);
+        }
+        if (Phrase* other = dialog.AddPhrase("init_2", "2", "0", 5))
+            other->GetPhraseScript()->AddDontHasInfo("init_told");
+        dialog.AddPhrase("again", "1", "2", 99);
+        if (Phrase* last = dialog.AddPhrase("init_3", "3", "1", kNoGoodwill))
+        {
+            last->finalizer = true;
+            last->GetPhraseScript()->AddAction("scripts.bye");
+            last->GetPhraseScript()->AddPrecondition(shape % 2 == 0 ? "scripts.may" : "");
+            last->GetPhraseScript()->AddHasInfo("init_told");
+            last->GetPhraseScript()->AddDisableInfo("init_told");
+        }
+        dialog.AddPhrase("nowhere", "4", "9", 1);
+    }
+    std::vector<std::string> ActorInfoDialogs() override
+    {
+        std::vector<std::string> out;
+        for (const std::string& info : known)
+            if (const noolith::game::InfoPortion* p = portions.Find(info))
+                out.insert(out.end(), p->dialogs.begin(), p->dialogs.end());
+        return out;
+    }
+    int Attitude(std::uint16_t from, std::uint16_t to) override { return static_cast<int>((salt + from + to) % 60) - 20; }
+    int Random(int n) override { return static_cast<int>(next() % 5) - 1 + n * 0; }
+    void Error(const std::string& message) override
+    {
+        log += " error(";
+        Escape(message, log);
+        log += ")";
+    }
+};
+
+// The info portions and dialogs the config's files hold, each as read (its phrases from the
+// file or from its init function), then made-up talks: who opens, what the actor may ask, what
+// is answered, what the scripts are asked on the way.
+void DumpDialogsOf(const noolith::Ini& system, const Next& next, const ReadConfig& read, std::string& out)
+{
+    using namespace noolith::game;
+    InfoPortionLibrary portions;
+    const bool loaded = portions.Load(system, read);
+    out += "portions " + std::to_string(loaded) + " " + std::to_string(portions.Count()) + "\n";
+    std::vector<std::string> infos;
+    const noolith::ui::XmlReadFileFn xmlRead = [&](const std::string& path, std::string& text) {
+        return read(path.rfind("configs/", 0) == 0 ? path.substr(8) : path, text);
+    };
+    if (const std::string* names = system.ReadString("info_portions", "files"))
+        for (std::uint32_t i = 0, n = noolith::ItemCount(*names); i < n; ++i)
+        {
+            noolith::ui::XmlReader xml;
+            if (!xml.Load(xmlRead, "gameplay", noolith::GetItem(*names, i), false) || !xml.Root())
+                continue;
+            for (const auto& node : xml.Root()->children)
+                if (const std::string* id = node->Attribute("id"))
+                    infos.push_back(*id);
+        }
+    infos.push_back("never written");
+    for (const std::string& id : infos)
+        if (const InfoPortion* p = portions.Find(id))
+        {
+            if (p->dialogs.empty() && p->disables.empty() && p->tasks.empty() && p->articles.empty() && p->articlesDisable.empty() && p->actions.empty())
+                continue;
+            out += "portion ";
+            Escape(p->id, out);
+            DumpNames("dialogs", p->dialogs, out);
+            DumpNames("disables", p->disables, out);
+            DumpNames("tasks", p->tasks, out);
+            DumpNames("articles", p->articles, out);
+            DumpNames("articles_off", p->articlesDisable, out);
+            DumpNames("actions", p->actions, out);
+            out += "\n";
+        }
+
+    DumpDialogHost host(next, portions);
+    DialogLibrary library;
+    const bool dialogsLoaded = library.Load(system, read);
+    const std::vector<std::string> ids = library.Ids();
+    out += "dialogs " + std::to_string(dialogsLoaded) + " " + std::to_string(library.Count()) + " " + std::to_string(ids.size()) + " "
+        + std::to_string(library.Has("hello_dialog")) + std::to_string(library.Has("no such dialog")) + "\n";
+    for (const std::string& id : ids)
+    {
+        const std::shared_ptr<DialogData> data = library.Get(id, host);
+        out += "dialog ";
+        Escape(id, out);
+        if (!data)
+        {
+            out += " none\n";
+            continue;
+        }
+        out += " ";
+        Escape(data->caption, out);
+        out += " " + std::to_string(data->priority) + " phrases " + std::to_string(data->PhraseCount());
+        DumpDialogScript(data->script, out);
+        out += " |" + host.log + "\n";
+        host.log.clear();
+        for (std::size_t i = 0; i < data->PhraseCount(); ++i)
+        {
+            const Phrase& p = data->PhraseAt(i);
+            out += " phrase ";
+            Escape(p.id, out);
+            out += " ";
+            Escape(p.text, out);
+            out += " ";
+            Escape(p.scriptTextId, out);
+            out += " " + std::to_string(p.goodwill) + " " + std::to_string(p.finalizer) + std::to_string(p.IsDummy());
+            DumpDialogScript(p.script, out);
+            DumpNames("next", p.next, out);
+            out += "\n";
+        }
+        if (library.Get(id, host) != data)
+            out += " built twice\n";
+    }
+    out += "missing " + std::to_string(library.Get("no such dialog", host) != nullptr) + "\n";
+    if (ids.empty())
+        return;
+
+    const std::size_t talks = std::min<std::size_t>(ids.size(), 80);
+    for (std::size_t t = 0; t < talks; ++t)
+    {
+        host.salt = next();
+        host.known.clear();
+        const std::uint32_t knows = next() % 6;
+        for (std::uint32_t k = 0; k < knows; ++k)
+            host.known.insert(infos[next() % infos.size()]);
+        const std::uint32_t starts = next();
+        const std::string start = starts % 4 == 0 ? std::string() : starts % 4 == 1 ? std::string("no such dialog") : ids[(starts >> 2) % ids.size()];
+        std::vector<std::string> own;
+        const std::uint32_t owns = next() % 5;
+        for (std::uint32_t k = 0; k < owns; ++k)
+            own.push_back(ids[next() % ids.size()]);
+        own.push_back(ids[t % ids.size()]);
+        if (starts % 16 == 5)
+            library.Reset();
+        Talk talk(library, host);
+        host.talk = &talk;
+        const std::uint16_t actor = 0, partner = static_cast<std::uint16_t>(100 + t);
+        talk.Start(actor, partner, start, own);
+        out += "talk " + std::to_string(t) + " ";
+        Escape(start, out);
+        out += " |" + host.log + "\n";
+        host.log.clear();
+        std::size_t said = 0;
+        for (int step = 0; step < 14; ++step)
+        {
+            const PhraseDialog* current = talk.Current();
+            out += " state " + std::to_string(talk.Active()) + std::to_string(talk.TopicMode()) + " ";
+            Escape(current ? current->Id() : std::string("-"), out);
+            if (current)
+            {
+                out += " " + std::to_string(current->FirstSpeaker()) + " " + std::to_string(current->SecondSpeaker()) + " "
+                    + std::to_string(current->CurrentSpeaker()) + " " + std::to_string(current->IsFinished()) + std::to_string(current->IsInited()) + " ";
+                Escape(current->LastPhrase(), out);
+            }
+            out += "\n";
+            for (; said < talk.Answers().size(); ++said)
+            {
+                const Talk::Answer& a = talk.Answers()[said];
+                out += "  said " + std::to_string(a.speaker) + " " + std::to_string(a.actor) + std::to_string(a.iconed) + " ";
+                Escape(a.text, out);
+                if (a.iconed)
+                {
+                    out += " ";
+                    Escape(a.caption, out);
+                    out += " ";
+                    Escape(a.texture, out);
+                    out += " ";
+                    Escape(a.templateName, out);
+                    out += " " + Num(a.textureRect[0]) + " " + Num(a.textureRect[3]);
+                }
+                out += "\n";
+            }
+            for (const Talk::Question& q : talk.Questions())
+            {
+                out += "  ask ";
+                Escape(q.id, out);
+                out += " ";
+                Escape(q.text, out);
+                out += " " + std::to_string(q.number) + " " + std::to_string(q.finalizer) + "\n";
+            }
+            if (!talk.Active() || talk.Questions().empty())
+                break;
+            const std::uint32_t pick = next();
+            const std::string question = pick % 11 == 0 ? std::string("not offered") : talk.Questions()[(pick >> 4) % talk.Questions().size()].id;
+            if (pick % 13 == 0)
+                talk.NeedUpdateQuestions();
+            const bool asked = talk.Ask(question);
+            out += " asked ";
+            Escape(question, out);
+            out += " " + std::to_string(asked) + " |" + host.log + "\n";
+            host.log.clear();
+            if (pick % 7 == 0 && talk.Active())
+            {
+                const float rect[4] = {0.5f, 0.0f, 0.0f, 9.0f};
+                talk.AddIconedMessage("", "money", "ui_money", rect, "");
+            }
+            talk.Update();
+            out += " updated |" + host.log + "\n";
+            host.log.clear();
+        }
+        host.talk = nullptr;
+    }
+}
+
+std::string DumpDialogs(const std::string& folder)
+{
+    const std::string configs = ConfigFolderOf(folder);
+    const noolith::Ini system = noolith::LoadIniFile(configs + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const ReadConfig read = [&configs](const std::string& path, std::string& text) {
+        std::string name = path;
+        std::replace(name.begin(), name.end(), '\\', '/');
+        std::ifstream file(noolith::PathFromUtf8(configs + "/" + name), std::ios::binary);
+        if (!file)
+            return false;
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        return true;
+    };
+    std::string out;
+    DumpDialogsOf(system, next, read, out);
+    return out;
+}
+
+std::string DumpDialogSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const infoNames[6] = {"i0", "i1", "i2", "i3", "init_told", "i5"};
+    static const char* const functions[5] = {"scripts.a", "scripts.b", "dialogs.c", "", "x.y.z"};
+    std::map<std::string, std::string> files;
+    std::string infos = "<xml>\n";
+    const std::uint32_t portionCount = next() % 8;
+    for (std::uint32_t i = 0; i < portionCount; ++i)
+    {
+        const std::uint32_t n = next();
+        infos += n % 9 == 0 ? "<info_portion>" : std::string("<info_portion id=\"") + infoNames[(n >> 4) % 6] + "\">";
+        for (std::uint32_t k = 0; k < (n >> 8) % 3; ++k)
+            infos += "<dialog>d" + std::to_string((n >> (10 + 3 * k)) % 7) + "</dialog>";
+        if ((n >> 17) % 3 == 0)
+            infos += "<disable>i1</disable><task>t</task><article>a</article><article_disable>b</article_disable><action>scripts.got</action>";
+        infos += "</info_portion>\n";
+    }
+    files["gameplay/infos.xml"] = infos + "</xml>";
+    std::string talks = "<xml>\n";
+    const std::uint32_t dialogCount = 1 + next() % 8;
+    for (std::uint32_t i = 0; i < dialogCount; ++i)
+    {
+        const std::uint32_t n = next();
+        const std::string id = n % 6 == 0 ? std::string("hello_dialog") : "d" + std::to_string((n >> 3) % 7);
+        talks += n % 17 == 1 ? "<dialog" : "<dialog id=\"" + id + "\"";
+        if ((n >> 6) % 3 == 0)
+            talks += " priority=\"" + std::to_string(static_cast<int>((n >> 8) % 9) - 3) + "\"";
+        talks += ">";
+        if ((n >> 12) % 4 == 0)
+            talks += "<caption>cap_" + std::to_string(i) + "</caption>";
+        if ((n >> 14) % 4 == 0)
+            talks += std::string("<has_info>") + infoNames[(n >> 16) % 6] + "</has_info>";
+        if ((n >> 19) % 5 == 0)
+            talks += std::string("<precondition>") + functions[(n >> 21) % 5] + "</precondition>";
+        const std::uint32_t shape = next() % 10;
+        if (shape == 0)
+            talks += "<init_func>scripts.init" + std::to_string(next() % 9) + "</init_func>";
+        else if (shape > 1)
+        {
+            talks += "<phrase_list>";
+            const std::uint32_t phrases = 1 + next() % 7;
+            for (std::uint32_t p = 0; p < phrases; ++p)
+            {
+                const std::uint32_t a = next();
+                const std::uint32_t b = next();
+                const std::uint32_t pid = p == 0 && a % 12 != 0 ? 0 : a % 8;
+                talks += a % 19 == 3 ? "<phrase>" : "<phrase id=\"" + std::to_string(pid) + "\">";
+                if ((a >> 5) % 4 != 0)
+                    talks += "<text>t_" + std::to_string(i) + "_" + std::to_string(p) + "</text>";
+                if ((a >> 7) % 6 == 0)
+                    talks += std::string("<script_text>") + functions[(a >> 9) % 5] + "</script_text>";
+                if ((a >> 12) % 3 == 0)
+                    talks += "<goodwill>" + std::to_string(static_cast<int>((a >> 14) % 9) * 10 - 30) + "</goodwill>";
+                if ((a >> 18) % 5 == 0)
+                    talks += "<is_final>1</is_final>";
+                for (std::uint32_t k = 0; k < b % 4; ++k)
+                    talks += std::string("<next>") + (k == 2 ? " " : "") + std::to_string((b >> (2 + 3 * k)) % 8) + "</next>";
+                if ((b >> 12) % 4 == 0)
+                    talks += std::string("<has_info>") + infoNames[(b >> 14) % 6] + "</has_info>";
+                if ((b >> 17) % 5 == 0)
+                    talks += std::string("<dont_has_info>") + infoNames[(b >> 19) % 6] + "</dont_has_info>";
+                if ((b >> 22) % 2 == 0)
+                    talks += std::string("<give_info>") + infoNames[(a >> 20) % 6] + "</give_info>";
+                if ((a >> 23) % 2 == 0)
+                    talks += std::string("<disable_info>") + infoNames[(b >> 9) % 6] + "</disable_info>";
+                const std::uint32_t c = next();
+                if (c % 3 == 0)
+                    talks += std::string("<precondition>") + functions[(c >> 2) % 5] + "</precondition>";
+                if ((c >> 5) % 3 == 0)
+                    talks += std::string("<action>") + functions[(c >> 7) % 5] + std::to_string((c >> 10) % 12) + "</action>";
+                talks += "</phrase>";
+            }
+            talks += "</phrase_list>";
+        }
+        talks += "</dialog>\n";
+    }
+    files["gameplay/talks.xml"] = talks + "</xml>";
+    std::string text;
+    if (next() % 10 != 0)
+        text += "[dialogs]\nfiles = talks, missing\n";
+    if (next() % 6 != 0)
+        text += "[info_portions]\nfiles = infos\n";
+    const ReadConfig read = [&](const std::string& path, std::string& out) {
+        auto it = files.find(path);
+        if (it == files.end())
+            return false;
+        out = it->second;
+        return true;
+    };
+    std::string out;
+    DumpDialogsOf(ParseMadeUp(text), next, read, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -9356,6 +9807,10 @@ int main(int argc, char** argv)
         out = DumpCharacters(argv[2]);
     else if (what == "character" && argc > 2)
         out = DumpCharacterSeed(argv[2]);
+    else if (what == "dialogs" && argc > 2)
+        out = DumpDialogs(argv[2]);
+    else if (what == "dialog" && argc > 2)
+        out = DumpDialogSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

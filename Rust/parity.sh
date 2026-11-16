@@ -127,6 +127,11 @@
 #             files [profiles] names, who each profile's choice falls on (some taken, the pick
 #             made up), and the communities with their relations
 #   character the same over made-up character files, 50 times (needs no files)
+#   dialogs   each game folder's info portions and dialogs as read from the files [info_portions]
+#             and [dialogs] name (a dialog's phrases from its file or its init function), then
+#             80 made-up talks with scripts that answer by what they are asked: who opens,
+#             what the actor may ask, what is said and given, a talk ended from an action
+#   dialog    the same over made-up info portion and dialog files, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -291,6 +296,7 @@ seeded weapon 50
 seeded grenade 50
 seeded hud 50
 seeded character 50
+seeded dialog 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -326,6 +332,7 @@ folder weapons
 folder grenades
 folder huds
 folder characters
+folder dialogs
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

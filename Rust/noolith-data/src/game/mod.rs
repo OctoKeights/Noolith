@@ -5,6 +5,7 @@ pub mod all_spawn;
 pub mod anomaly;
 pub mod characters;
 pub mod detector;
+pub mod dialog;
 pub mod grenade;
 pub mod items;
 pub mod trade;
