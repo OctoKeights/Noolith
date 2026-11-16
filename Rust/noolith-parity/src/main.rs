@@ -235,6 +235,8 @@
 //!   noolith-parity talkwnd <seed>      the same over a made-up layout and made-up dialogs
 //!   noolith-parity mainmenus <folder>  the main menu's sliding list of a game folder
 //!   noolith-parity mainmenu <seed>     the same over a made-up layout
+//!   noolith-parity sequences <folder>  every sequence of a game folder's game_tutorials.xml
+//!   noolith-parity sequence <seed>     the same over made-up sequences
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -312,6 +314,7 @@ use noolith_data::ui::talk::{TalkSession, TalkWnd, TalkWndExt};
 use noolith_data::game::dialog::{Answer as TalkAnswer, Question as TalkQuestion};
 use noolith_data::ui::main_menu::{MMShniaga, MainMenu, MenuGameState, PageId, ShniagaExt};
 use noolith_data::ui::dialog::DialogWnd;
+use noolith_data::ui::sequencer::Sequencer;
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -13738,6 +13741,331 @@ fn dump_main_menu_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
+// --- the sequences (Ui/UiSequencer)
+
+/// Every sequence named, played over a host that prints what it is asked: time passing, keys
+/// pressed, items skipped and stopped.
+fn dump_sequences_of(ctx: &UiRef, names: &[String], next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, steps: i32) {
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let bindings: SharedBindings = Rc::new(RefCell::new(KeyBindings::default()));
+    let fs = ctx.borrow().fs.clone();
+    bindings.borrow_mut().load(&fs);
+    let keys = all_keys();
+    let actions = ["quit", "use", "jump", "inventory", "no_such_action"];
+    for name in names {
+        let salt = next();
+        let paused = Rc::new(Cell::new((salt >> 3) % 3 == 0));
+        let game_window = Rc::new(Cell::new(false));
+        let mut seq = Sequencer::new();
+        if (salt >> 5) % 7 != 0 {
+            seq.bindings = Some(bindings.clone());
+        }
+        let log = |out: &Rc<RefCell<Vec<u8>>>, text: String| out.borrow_mut().extend_from_slice(text.as_bytes());
+        let o = out.clone();
+        seq.host.call = Some(Rc::new(move |function: &str| log(&o, format!("  call {}\n", function))));
+        let o = out.clone();
+        seq.host.check = Some(Rc::new(move |function: &str| {
+            let passes = crc_number(function).wrapping_add(salt) % 4 != 0;
+            log(&o, format!("  check {} {}\n", function, passes as i32));
+            passes
+        }));
+        let o = out.clone();
+        seq.host.frame = Some(Rc::new(move |function: &str, factor: f32| log(&o, format!("  frame {} {}\n", function, num(factor)))));
+        let o = out.clone();
+        seq.host.play_sound = Some(Rc::new(move |sound: &str| {
+            let c = crc_number(sound).wrapping_add(salt);
+            let length = if c % 5 == 0 { 0.0 } else { 1.0 + (c % 7) as f32 };
+            log(&o, format!("  play {} {}\n", sound, num(length)));
+            length
+        }));
+        let o = out.clone();
+        seq.host.stop_sound = Some(Rc::new(move |sound: &str| log(&o, format!("  stop {}\n", sound))));
+        let o = out.clone();
+        seq.host.video_length = Some(Rc::new(move |texture: &str| {
+            let c = crc_number(texture).wrapping_add(salt);
+            let length = if c % 3 == 0 { 0.0 } else { 2.0 + (c % 9) as f32 };
+            log(&o, format!("  video {} {}\n", texture, num(length)));
+            length
+        }));
+        let (o, p) = (out.clone(), paused.clone());
+        seq.host.pause = Some(Rc::new(move |on: bool| {
+            log(&o, format!("  pause {}\n", on as i32));
+            p.set(on);
+        }));
+        let p = paused.clone();
+        seq.host.paused = Some(Rc::new(move || p.get()));
+        let o = out.clone();
+        seq.host.show_pda = Some(Rc::new(move |section: &str| log(&o, format!("  pda [{}]\n", section))));
+        if (salt >> 8) % 5 != 0 {
+            let g = game_window.clone();
+            seq.host.game_window_shown = Some(Rc::new(move || g.get()));
+        }
+        let mut now = (salt % 100) as f32;
+        say(&format!("sequence {}\n", name));
+        let started = seq.start(name, now);
+        let report = |seq: &Sequencer| {
+            ctx.borrow_mut().draw.clear();
+            seq.draw();
+            let mut tree = String::new();
+            if let Some(main_wnd) = seq.main_wnd() {
+                dump_tree_of(&*main_wnd, 0, &mut tree);
+            }
+            let (count, hash) = {
+                let ui = ctx.borrow();
+                (ui.draw.quads.len(), hash_quads(&ui.draw.quads))
+            };
+            say(&format!(
+                " active {}{}{}{} [{}] left {} video [{}] {} quads {} {} tree {:08x} paused {}\n",
+                seq.is_active() as i32,
+                seq.persistent() as i32,
+                seq.over_main_menu() as i32,
+                seq.grabs_input() as i32,
+                seq.name(),
+                seq.items_left(),
+                seq.playing_video(),
+                num(seq.playing_video_time()),
+                count,
+                hash,
+                crc32(&to_game_bytes(&tree)),
+                paused.get() as i32
+            ));
+        };
+        say(&format!(" started {}\n", started as i32));
+        report(&seq);
+        let mut step = 0;
+        while step < steps && seq.is_active() {
+            let n = next();
+            let what = n % 8;
+            say(&format!(" step {} {}\n", step, what));
+            if what < 4 {
+                now += ((n >> 3) % 30) as f32 * 0.1;
+                seq.on_frame(now);
+            } else if what == 4 {
+                let dik = keys[(n >> 3) as usize % keys.len()].1;
+                let taken = seq.on_key_press(dik);
+                say(&format!("  key {} {}\n", dik, taken as i32));
+            } else if what == 5 {
+                let dik = bindings.borrow().key(actions[((n >> 3) % 5) as usize], 0);
+                let taken = seq.on_key_press(dik);
+                say(&format!("  action key {} {}\n", dik, taken as i32));
+            } else if what == 6 {
+                if (n >> 3) % 6 == 0 {
+                    seq.stop();
+                } else {
+                    seq.next();
+                }
+            } else if (n >> 3) % 2 == 0 {
+                game_window.set(!game_window.get());
+            } else {
+                paused.set(!paused.get());
+            }
+            report(&seq);
+            step += 1;
+        }
+        if (salt >> 11) % 2 == 0 {
+            seq.stop();
+        }
+        say(&format!(" end {}\n", seq.is_active() as i32));
+    }
+    let warnings: Vec<String> = ctx.borrow().warnings().to_vec();
+    for w in warnings {
+        say(&format!("warning {}\n", w));
+    }
+}
+
+fn dump_sequences(folder: &str) -> Vec<u8> {
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
+    let mut xml = XmlReader::new();
+    let mut names: Vec<String> = Vec::new();
+    let loaded = ctx.borrow().load_xml(&mut xml, "game_tutorials.xml", "ui");
+    if let Some(root) = xml.root().filter(|_| loaded) {
+        for child in &root.children {
+            if !names.contains(&child.name) {
+                names.push(child.name.clone());
+            }
+        }
+    }
+    names.push("no_such_sequence".to_string());
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(format!("sequences {}\n", names.len()).into_bytes()));
+    dump_sequences_of(&ctx, &names, &next, &out, 60);
+    // Once more on a wide screen (global_wnd_16, the films' height).
+    ctx.borrow_mut().widescreen = true;
+    dump_sequences_of(&ctx, &names, &next, &out, 20);
+    let text = out.borrow().clone();
+    text
+}
+
+fn dump_sequence_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let pauses = ["on", "OFF", "ignore", "On"];
+    let guards = ["", "any", "use", "jump", "no_such_action"];
+    let functions = ["fx.a", "fx.b", "", "fx.c"];
+    let mut text = String::from("<window>");
+    let mut names: Vec<String> = Vec::new();
+    let sequences = 1 + next() % 3;
+    for q in 0..sequences {
+        let g = next();
+        let name = format!("seq{}", q);
+        names.push(name.clone());
+        text += &format!("<{}>", name);
+        if g % 4 == 0 {
+            text += "<play_each_item>1</play_each_item>";
+        }
+        if (g >> 2) % 3 == 0 {
+            text += "<persistent/>";
+        }
+        if (g >> 4) % 3 == 0 {
+            text += "<over_main_menu/>";
+        }
+        if (g >> 6) % 5 != 0 {
+            text += &format!(
+                "<global_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><auto_static x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><window_name>back</window_name><texture>box</texture></auto_static><pause_state>{}</pause_state>",
+                pauses[((g >> 9) % 4) as usize]
+            );
+            if (g >> 11) % 2 == 0 {
+                text += "<sound>global_snd</sound>";
+            }
+            if (g >> 12) % 2 == 0 {
+                text += "<function_on_start>fx.begin</function_on_start>";
+            }
+            if (g >> 13) % 2 == 0 {
+                text += "<function_on_stop>fx.end</function_on_stop>";
+            }
+            text += "</global_wnd>";
+        }
+        if (g >> 14) % 3 == 0 {
+            text += "<global_wnd_16 x=\"10\" y=\"10\" width=\"1000\" height=\"700\"/>";
+        }
+        let count = (g >> 16) % 6;
+        for _ in 0..count {
+            let a = next();
+            let b = next();
+            let video = a % 3 == 0;
+            text += if video {
+                if (a >> 2) % 2 == 0 {
+                    "<item type=\"video\">"
+                } else {
+                    "<item type=\"Video\">"
+                }
+            } else {
+                "<item>"
+            };
+            if (a >> 3) % 4 == 0 {
+                text += &format!("<disabled_key>{}</disabled_key>", if (a >> 5) % 2 == 0 { "quit" } else { "use" });
+            }
+            if (a >> 6) % 3 == 0 {
+                text += &format!("<function_on_start>{}</function_on_start>", functions[((a >> 8) % 4) as usize]);
+            }
+            if (a >> 10) % 3 == 0 {
+                text += &format!("<function_on_stop>{}</function_on_stop>", functions[((a >> 12) % 4) as usize]);
+            }
+            if (a >> 14) % 4 == 0 {
+                text += &format!("<function_check_start>fx.check{}</function_check_start>", (a >> 16) % 5);
+            }
+            if (a >> 19) % 4 == 0 {
+                text += "<function_on_frame>fx.frame</function_on_frame>";
+            }
+            if (a >> 21) % 3 == 0 {
+                text += &format!("<pause_state>{}</pause_state>", pauses[((a >> 22) % 4) as usize]);
+            }
+            if video {
+                if b % 3 == 0 {
+                    text += &format!("<can_be_stopped>{}</can_be_stopped>", if b % 2 == 0 { "off" } else { "on" });
+                }
+                if (b >> 2) % 3 == 0 {
+                    text += "<back_show>off</back_show>";
+                }
+                if (b >> 4) % 3 == 0 {
+                    text += &format!("<delay>{}</delay>", fixed2((b >> 6) % 300));
+                }
+                if (b >> 9) % 3 == 0 {
+                    text += "<background x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><texture>box</texture></background>";
+                }
+                if (b >> 11) % 6 != 0 {
+                    text += &format!(
+                        "<video_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\" stretch=\"1\"{}><texture{}>film{}</texture></video_wnd>",
+                        if (b >> 14) % 2 == 0 { " fullscreen=\"1\"" } else { "" },
+                        if (b >> 15) % 2 == 0 { " x=\"0\" y=\"0\" width=\"512\" height=\"256\"" } else { "" },
+                        (b >> 16) % 4
+                    );
+                }
+                if (b >> 18) % 3 != 0 {
+                    text += &format!("<sound>film_snd{}</sound>", (b >> 20) % 5);
+                }
+            } else {
+                if b % 4 != 0 {
+                    text += &format!("<length_sec>{}</length_sec>", fixed2(b % 500));
+                }
+                if (b >> 3) % 3 == 0 {
+                    text += "<sound>item_snd</sound>";
+                }
+                if (b >> 5) % 4 == 0 {
+                    text += "<pda_section>pda_map</pda_section>";
+                }
+                if (b >> 7) % 2 == 0 {
+                    text += &format!("<guard_key>{}</guard_key>", guards[((b >> 8) % 5) as usize]);
+                }
+                if (b >> 11) % 4 == 0 {
+                    text += &format!(
+                        "<grab_input>{}</grab_input>",
+                        if (b >> 13) % 3 == 0 {
+                            "1"
+                        } else if (b >> 13) % 3 == 1 {
+                            "off"
+                        } else {
+                            "On"
+                        }
+                    );
+                }
+                if (b >> 15) % 3 == 0 {
+                    text += &format!("<action id=\"{}\" finalize=\"{}\">fx.action</action>", if (b >> 17) % 2 == 0 { "use" } else { "jump" }, if (b >> 18) % 2 == 0 { "1" } else { "0" });
+                }
+                if (b >> 19) % 5 != 0 {
+                    text += "<main_wnd x=\"100\" y=\"100\" width=\"800\" height=\"500\">";
+                    let statics = (b >> 21) % 4;
+                    for _ in 0..statics {
+                        let c = next();
+                        text += &format!(
+                            "<auto_static x=\"{}\" y=\"{}\" width=\"200\" height=\"40\" start_time=\"{}\" length_sec=\"{}\"><texture>btn_e</texture><text font=\"letterica16\">st_long</text></auto_static>",
+                            c % 300,
+                            (c >> 9) % 200,
+                            fixed2((c >> 14) % 300),
+                            fixed2((c >> 17) % 400)
+                        );
+                    }
+                    text += "</main_wnd>";
+                }
+            }
+            text += "</item>";
+        }
+        text += &format!("</{}>", name);
+    }
+    text += "</window>";
+    names.push("no_such_sequence".to_string());
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    if next() % 13 != 0 {
+        more.insert("configs/ui/game_tutorials.xml".to_string(), text.clone());
+    }
+    more.insert("configs/default_controls.ltx".to_string(), "bind quit kESCAPE\nbind use kF\nbind jump kSPACE\nbind inventory kI\n".to_string());
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    ctx.borrow_mut().widescreen = next() % 3 == 0;
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(format!("files {:08x}\n", crc32(&to_game_bytes(&text))).into_bytes()));
+    dump_sequences_of(&ctx, &names, &next, &out, 80);
+    let text = out.borrow().clone();
+    text
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -15342,6 +15670,8 @@ fn main() {
         (Some("talkwnd"), Some(seed)) => dump_dialog_seed_with(seed, true),
         (Some("mainmenus"), Some(folder)) => dump_main_menus(folder),
         (Some("mainmenu"), Some(seed)) => dump_main_menu_seed(seed),
+        (Some("sequences"), Some(folder)) => dump_sequences(folder),
+        (Some("sequence"), Some(seed)) => dump_sequence_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

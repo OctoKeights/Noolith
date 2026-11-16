@@ -245,6 +245,10 @@
 //                                         (ui_mm_main.xml) under five states of the game, each
 //                                         through 60 made-up doings, and the menu activated
 //   NoolithParityDump mainmenu <seed>     the same over a made-up layout
+//   NoolithParityDump sequences <folder>  every sequence of a game folder's game_tutorials.xml
+//                                         played over a host that prints what it is asked (time
+//                                         passing, keys, items skipped), then on a wide screen
+//   NoolithParityDump sequence <seed>     the same over made-up sequences
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -312,6 +316,7 @@
 #include "NoolithData/Ui/UiHud.h"
 #include "NoolithData/Ui/UiTalk.h"
 #include "NoolithData/Ui/UiMainMenu.h"
+#include "NoolithData/Ui/UiSequencer.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -12590,6 +12595,259 @@ std::string DumpMainMenuSeed(const std::string& seedText)
     return out;
 }
 
+// --- the sequences (Ui/UiSequencer)
+
+// Every sequence named, played over a host that prints what it is asked: time passing, keys
+// pressed, items skipped and stopped.
+void DumpSequencesOf(noolith::ui::Context& ctx, const std::vector<std::string>& names, const Next& next, std::string& out, int steps)
+{
+    using namespace noolith::ui;
+    KeyBindings bindings;
+    bindings.Load(ctx.fs);
+    const std::vector<std::pair<std::string, int>>& keys = AllKeys();
+    static const char* const actions[5] = {"quit", "use", "jump", "inventory", "no_such_action"};
+    for (const std::string& name : names)
+    {
+        const std::uint32_t salt = next();
+        bool paused = (salt >> 3) % 3 == 0;
+        bool gameWindow = false;
+        Sequencer seq;
+        if ((salt >> 5) % 7 != 0)
+            seq.bindings = &bindings;
+        seq.host.call = [&out](const std::string& function) { out += "  call " + function + "\n"; };
+        seq.host.check = [&out, salt](const std::string& function) {
+            const bool passes = (CrcNumber(function) + salt) % 4 != 0;
+            out += "  check " + function + " " + std::to_string(passes) + "\n";
+            return passes;
+        };
+        seq.host.frame = [&out](const std::string& function, float factor) { out += "  frame " + function + " " + Num(factor) + "\n"; };
+        seq.host.playSound = [&out, salt](const std::string& sound) {
+            const std::uint32_t c = CrcNumber(sound) + salt;
+            const float length = c % 5 == 0 ? 0.0f : 1.0f + static_cast<float>(c % 7);
+            out += "  play " + sound + " " + Num(length) + "\n";
+            return length;
+        };
+        seq.host.stopSound = [&out](const std::string& sound) { out += "  stop " + sound + "\n"; };
+        seq.host.videoLength = [&out, salt](const std::string& texture) {
+            const std::uint32_t c = CrcNumber(texture) + salt;
+            const float length = c % 3 == 0 ? 0.0f : 2.0f + static_cast<float>(c % 9);
+            out += "  video " + texture + " " + Num(length) + "\n";
+            return length;
+        };
+        seq.host.pause = [&out, &paused](bool on) {
+            out += "  pause " + std::to_string(on) + "\n";
+            paused = on;
+        };
+        seq.host.paused = [&paused] { return paused; };
+        seq.host.showPda = [&out](const std::string& section) { out += "  pda [" + section + "]\n"; };
+        if ((salt >> 8) % 5 != 0)
+            seq.host.gameWindowShown = [&gameWindow] { return gameWindow; };
+        float now = static_cast<float>(salt % 100);
+        out += "sequence " + name + "\n";
+        const bool started = seq.Start(name, now);
+        const auto report = [&] {
+            ctx.draw.Clear();
+            seq.Draw();
+            std::string tree;
+            if (seq.MainWnd())
+                DumpTreeOf(seq.MainWnd(), 0, tree);
+            out += " active " + std::to_string(seq.IsActive()) + std::to_string(seq.Persistent()) + std::to_string(seq.OverMainMenu()) + std::to_string(seq.GrabsInput()) + " [" + seq.Name() + "] left " +
+                   std::to_string(seq.ItemsLeft()) + " video [" + seq.PlayingVideo() + "] " + Num(seq.PlayingVideoTime()) + " quads " + std::to_string(ctx.draw.quads.size()) + " " +
+                   std::to_string(HashQuads(ctx.draw)) + " tree " + Crc(tree) + " paused " + std::to_string(paused) + "\n";
+        };
+        out += " started " + std::to_string(started) + "\n";
+        report();
+        for (int step = 0; step < steps && seq.IsActive(); ++step)
+        {
+            const std::uint32_t n = next();
+            const std::uint32_t what = n % 8;
+            out += " step " + std::to_string(step) + " " + std::to_string(what) + "\n";
+            if (what < 4)
+            {
+                now += static_cast<float>((n >> 3) % 30) * 0.1f;
+                seq.OnFrame(now);
+            }
+            else if (what == 4)
+            {
+                const int dik = keys[(n >> 3) % keys.size()].second;
+                const bool taken = seq.OnKeyPress(dik);
+                out += "  key " + std::to_string(dik) + " " + std::to_string(taken) + "\n";
+            }
+            else if (what == 5)
+            {
+                const int dik = bindings.Key(actions[(n >> 3) % 5], 0);
+                const bool taken = seq.OnKeyPress(dik);
+                out += "  action key " + std::to_string(dik) + " " + std::to_string(taken) + "\n";
+            }
+            else if (what == 6)
+            {
+                if ((n >> 3) % 6 == 0)
+                    seq.Stop();
+                else
+                    seq.Next();
+            }
+            else
+            {
+                if ((n >> 3) % 2 == 0)
+                    gameWindow = !gameWindow;
+                else
+                    paused = !paused;
+            }
+            report();
+        }
+        if ((salt >> 11) % 2 == 0)
+            seq.Stop();
+        out += " end " + std::to_string(seq.IsActive()) + "\n";
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+}
+
+std::string DumpSequences(const std::string& folder)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    Context ctx;
+    ctx.Load(DumpGameFiles(folder), 1024.0f, 768.0f);
+    XmlReader xml;
+    std::vector<std::string> names;
+    if (ctx.LoadXml(xml, "game_tutorials.xml") && xml.Root())
+        for (const auto& child : xml.Root()->children)
+            if (std::find(names.begin(), names.end(), child->name) == names.end())
+                names.push_back(child->name);
+    names.push_back("no_such_sequence");
+    std::string out = "sequences " + std::to_string(names.size()) + "\n";
+    DumpSequencesOf(ctx, names, next, out, 60);
+    // Once more on a wide screen (global_wnd_16, the films' height).
+    ctx.widescreen = true;
+    DumpSequencesOf(ctx, names, next, out, 20);
+    return out;
+}
+
+std::string DumpSequenceSeed(const std::string& seedText)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const pauses[4] = {"on", "OFF", "ignore", "On"};
+    static const char* const guards[5] = {"", "any", "use", "jump", "no_such_action"};
+    static const char* const functions[4] = {"fx.a", "fx.b", "", "fx.c"};
+    std::string text = "<window>";
+    std::vector<std::string> names;
+    const std::uint32_t sequences = 1 + next() % 3;
+    for (std::uint32_t q = 0; q < sequences; ++q)
+    {
+        const std::uint32_t g = next();
+        const std::string name = "seq" + std::to_string(q);
+        names.push_back(name);
+        text += "<" + name + ">";
+        if (g % 4 == 0)
+            text += "<play_each_item>1</play_each_item>";
+        if ((g >> 2) % 3 == 0)
+            text += "<persistent/>";
+        if ((g >> 4) % 3 == 0)
+            text += "<over_main_menu/>";
+        if ((g >> 6) % 5 != 0)
+        {
+            text += std::string("<global_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><auto_static x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><window_name>back</window_name><texture>box</texture></auto_static>") +
+                    "<pause_state>" + pauses[(g >> 9) % 4] + "</pause_state>";
+            if ((g >> 11) % 2 == 0)
+                text += "<sound>global_snd</sound>";
+            if ((g >> 12) % 2 == 0)
+                text += "<function_on_start>fx.begin</function_on_start>";
+            if ((g >> 13) % 2 == 0)
+                text += "<function_on_stop>fx.end</function_on_stop>";
+            text += "</global_wnd>";
+        }
+        if ((g >> 14) % 3 == 0)
+            text += "<global_wnd_16 x=\"10\" y=\"10\" width=\"1000\" height=\"700\"/>";
+        const std::uint32_t count = (g >> 16) % 6;
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            const std::uint32_t a = next();
+            const std::uint32_t b = next();
+            const bool video = a % 3 == 0;
+            text += video ? ((a >> 2) % 2 == 0 ? "<item type=\"video\">" : "<item type=\"Video\">") : "<item>";
+            if ((a >> 3) % 4 == 0)
+                text += std::string("<disabled_key>") + ((a >> 5) % 2 == 0 ? "quit" : "use") + "</disabled_key>";
+            if ((a >> 6) % 3 == 0)
+                text += std::string("<function_on_start>") + functions[(a >> 8) % 4] + "</function_on_start>";
+            if ((a >> 10) % 3 == 0)
+                text += std::string("<function_on_stop>") + functions[(a >> 12) % 4] + "</function_on_stop>";
+            if ((a >> 14) % 4 == 0)
+                text += "<function_check_start>fx.check" + std::to_string((a >> 16) % 5) + "</function_check_start>";
+            if ((a >> 19) % 4 == 0)
+                text += "<function_on_frame>fx.frame</function_on_frame>";
+            if ((a >> 21) % 3 == 0)
+                text += std::string("<pause_state>") + pauses[(a >> 22) % 4] + "</pause_state>";
+            if (video)
+            {
+                if (b % 3 == 0)
+                    text += std::string("<can_be_stopped>") + (b % 2 == 0 ? "off" : "on") + "</can_be_stopped>";
+                if ((b >> 2) % 3 == 0)
+                    text += "<back_show>off</back_show>";
+                if ((b >> 4) % 3 == 0)
+                    text += "<delay>" + Fixed2((b >> 6) % 300) + "</delay>";
+                if ((b >> 9) % 3 == 0)
+                    text += "<background x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><texture>box</texture></background>";
+                if ((b >> 11) % 6 != 0)
+                    text += std::string("<video_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\" stretch=\"1\"") + ((b >> 14) % 2 == 0 ? " fullscreen=\"1\"" : "") + "><texture" +
+                            ((b >> 15) % 2 == 0 ? " x=\"0\" y=\"0\" width=\"512\" height=\"256\"" : "") + ">film" + std::to_string((b >> 16) % 4) + "</texture></video_wnd>";
+                if ((b >> 18) % 3 != 0)
+                    text += "<sound>film_snd" + std::to_string((b >> 20) % 5) + "</sound>";
+            }
+            else
+            {
+                if (b % 4 != 0)
+                    text += "<length_sec>" + Fixed2(b % 500) + "</length_sec>";
+                if ((b >> 3) % 3 == 0)
+                    text += "<sound>item_snd</sound>";
+                if ((b >> 5) % 4 == 0)
+                    text += "<pda_section>pda_map</pda_section>";
+                if ((b >> 7) % 2 == 0)
+                    text += std::string("<guard_key>") + guards[(b >> 8) % 5] + "</guard_key>";
+                if ((b >> 11) % 4 == 0)
+                    text += std::string("<grab_input>") + ((b >> 13) % 3 == 0 ? "1" : (b >> 13) % 3 == 1 ? "off" : "On") + "</grab_input>";
+                if ((b >> 15) % 3 == 0)
+                    text += std::string("<action id=\"") + ((b >> 17) % 2 == 0 ? "use" : "jump") + "\" finalize=\"" + ((b >> 18) % 2 == 0 ? "1" : "0") + "\">fx.action</action>";
+                if ((b >> 19) % 5 != 0)
+                {
+                    text += "<main_wnd x=\"100\" y=\"100\" width=\"800\" height=\"500\">";
+                    const std::uint32_t statics = (b >> 21) % 4;
+                    for (std::uint32_t s = 0; s < statics; ++s)
+                    {
+                        const std::uint32_t c = next();
+                        text += "<auto_static x=\"" + std::to_string(c % 300) + "\" y=\"" + std::to_string((c >> 9) % 200) + "\" width=\"200\" height=\"40\" start_time=\"" + Fixed2((c >> 14) % 300) +
+                                "\" length_sec=\"" + Fixed2((c >> 17) % 400) + "\"><texture>btn_e</texture><text font=\"letterica16\">st_long</text></auto_static>";
+                    }
+                    text += "</main_wnd>";
+                }
+            }
+            text += "</item>";
+        }
+        text += "</" + name + ">";
+    }
+    text += "</window>";
+    names.push_back("no_such_sequence");
+    std::map<std::string, std::string> more;
+    if (next() % 13 != 0)
+        more["configs/ui/game_tutorials.xml"] = text;
+    more["configs/default_controls.ltx"] = "bind quit kESCAPE\nbind use kF\nbind jump kSPACE\nbind inventory kI\n";
+    Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    ctx.widescreen = next() % 3 == 0;
+    std::string out = "files " + Crc(text) + "\n";
+    DumpSequencesOf(ctx, names, next, out, 80);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -14139,6 +14397,10 @@ int main(int argc, char** argv)
         out = DumpMainMenus(argv[2]);
     else if (what == "mainmenu" && argc > 2)
         out = DumpMainMenuSeed(argv[2]);
+    else if (what == "sequences" && argc > 2)
+        out = DumpSequences(argv[2]);
+    else if (what == "sequence" && argc > 2)
+        out = DumpSequenceSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)
