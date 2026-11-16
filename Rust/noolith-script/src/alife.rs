@@ -249,8 +249,7 @@ const CALL_MEMBER: &CStr = c"noolith.call_member";
 impl Core {
     /// Calls a server object's function by name on its script object, which finds the script's
     /// own version or the engine's (luabind's `call_member`, what every virtual function of the
-    /// C++ classes goes through). The error is the Lua error with its traceback, or
-    /// `CAST_FAILED`.
+    /// C++ classes goes through). The error is the Lua error with its traceback.
     pub fn call_virtual(&self, object: &ServerRef, name: &str, arguments: &[Arg], wanted: Wanted) -> Result<Given, String> {
         self.call_member(&|| self.push_server_object(object), name, arguments, wanted).map_err(|error| if error.is_empty() { format!("the scripts no longer hold the server object {}", object.borrow().name_replace) } else { error })
     }
@@ -281,8 +280,7 @@ impl Core {
     }
 
     /// `object:name(arguments)` for the script object `push` pushes (luabind's `call_member`).
-    /// The error is the Lua error with its traceback, `CAST_FAILED`, or empty if there is no
-    /// object.
+    /// The error is the Lua error with its traceback, or empty if there is no object.
     pub fn call_member(&self, push: &dyn Fn(), name: &str, arguments: &[Arg], wanted: Wanted) -> Result<Given, String> {
         unsafe {
             let l = self.state();
@@ -320,12 +318,13 @@ impl Core {
             }
             let given = match wanted {
                 Wanted::Nothing => Ok(Given::Nothing),
-                Wanted::Bool if lua_type(l, -1) == LUA_TBOOLEAN => Ok(Given::Bool(lua_toboolean(l, -1) != 0)),
-                Wanted::Number if lua_type(l, -1) == LUA_TNUMBER => Ok(Given::Number(lua_tonumber(l, -1))),
+                // (This luabind's call_member takes what it is given without a cast's failing:
+                // anything but false and nil is true, what is no number is 0, what is no task is
+                // none. Its cast_error is for XRAY_SCRIPTS_NO_BACKWARDS_COMPATIBILITY only.)
+                Wanted::Bool => Ok(Given::Bool(lua_toboolean(l, -1) != 0)),
+                Wanted::Number => Ok(Given::Number(lua_tonumber(l, -1))),
                 Wanted::Kept => Ok(Given::Kept(luaL_ref(l, LUA_REGISTRYINDEX))),
-                Wanted::Task if lua_isnil(l, -1) => Ok(Given::Task(None)),
-                Wanted::Task => Stack { l }.get::<SmartTerrainTask>(lua_gettop(l)).map(|task| Given::Task(Some(task))).map_err(|_| CAST_FAILED.to_string()),
-                _ => Err(CAST_FAILED.to_string()),
+                Wanted::Task => Ok(Given::Task(Stack { l }.get::<SmartTerrainTask>(lua_gettop(l)).ok())),
             };
             lua_settop(l, top);
             given
