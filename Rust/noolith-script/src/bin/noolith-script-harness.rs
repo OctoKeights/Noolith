@@ -1,25 +1,29 @@
-//! The script harness in Rust (the port of `Converter/ScriptHarness/main.cpp`, as far as the
-//! engine goes yet): runs a converted game's scripts the way the game drives the script engine:
+//! The script harness in Rust (the port of `Converter/ScriptHarness/main.cpp`): runs a converted game's scripts the way the game drives the script engine:
 //! the engine's start, a new game, the actor's object, then frames of the actor and the A-Life
 //! simulation. It reports what the C++ harness reports, in its words, so the two can be compared
 //! line by line.
 //!
 //!   noolith-script-harness <converted game folder> <level> [seconds] [options]
+//!     --at <object>          start the actor where a server object is (alife():object(name))
 //!     --talk                 try a talk with every living person on the level
+//!     --tips                 the tip under the crosshair for every person, body and box on the level
+//!     --search               search every body on the level: what it holds, one thing taken and given back
+//!     --trade                trade with every living person on the level who will: stock, prices, a sale and a purchase
+//!     --sequence <name>      play a sequence of game_tutorials.xml to its end (repeatable)
+//!     --upgrades <item>      install every upgrade an item can take (repeatable)
+//!     --stub-marshal         a stand-in for Anomaly's built-in marshal library that fails when used
 //!     --assume-sounds        take a sound set the data hasn't got as present (its first file)
 //!     --quiet                only errors and the summary
 //!     --seed <number>        seed the scripts' math.random with it once the engine has started
 //!     --new-game-lua <code>  run Lua as soon as the new game is made, and print what it returns
 //!     --lua <code>           run Lua at the end and print what it returns
-//!
-//! Still the C++ harness's alone: --at, --tips, --search, --trade,
-//! --sequence, --upgrades, --stub-marshal.
 
 #[cfg(has_luajit)]
 mod harness {
     use noolith_script::engine::{DiskHost, FrameInfo};
     use noolith_script::game_object::ObjectSpawn;
     use noolith_script::{Engine, Host, LogLevel};
+    use noolith_data::ui::hud::HudExt;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::rc::Rc;
@@ -137,7 +141,7 @@ mod harness {
     pub fn main() -> i32 {
         let args: Vec<String> = std::env::args().collect();
         if args.len() < 3 {
-            eprintln!("noolith-script-harness <converted game folder> <level> [seconds] [--talk] [--assume-sounds] [--quiet] [--seed number] [--new-game-lua code]... [--lua code]...");
+            eprintln!("noolith-script-harness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--sequence name] [--upgrades item] [--seed number] [--new-game-lua code]... [--lua code]...");
             return 2;
         }
         let (data_dir, level) = (args[1].clone(), args[2].clone());
@@ -145,7 +149,8 @@ mod harness {
         let seconds = args.get(3).filter(|a| !a.starts_with('-')).map_or(10.0, |a| noolith_data::text::atof(a));
         let (mut lua, mut new_game_lua, mut seed) = (Vec::new(), Vec::new(), None);
         let disk = DiskHost::default();
-        let (mut quiet, mut talk) = (false, false);
+        let (mut quiet, mut talk, mut search, mut trade, mut tips, mut stub_marshal) = (false, false, false, false, false, false);
+        let (mut sequences, mut upgrade_items, mut at_object) = (Vec::new(), Vec::new(), String::new());
         let mut i = 3;
         while i < args.len() {
             let a = args[i].as_str();
@@ -153,6 +158,22 @@ mod harness {
                 "--assume-sounds" => disk.assume_sounds.set(true),
                 "--quiet" => quiet = true,
                 "--talk" => talk = true,
+                "--search" => search = true,
+                "--tips" => tips = true,
+                "--trade" => trade = true,
+                "--stub-marshal" => stub_marshal = true,
+                "--at" if i + 1 < args.len() => {
+                    i += 1;
+                    at_object = args[i].clone();
+                }
+                "--upgrades" if i + 1 < args.len() => {
+                    i += 1;
+                    upgrade_items.push(args[i].clone());
+                }
+                "--sequence" if i + 1 < args.len() => {
+                    i += 1;
+                    sequences.push(args[i].clone());
+                }
                 "--lua" if i + 1 < args.len() => {
                     i += 1;
                     lua.push(args[i].clone());
@@ -184,6 +205,11 @@ mod harness {
             let read = |path: &str| engine.host().read_file(&format!("{}/{}", engine.config_dir(), path.replace('\\', "/"))).map(|bytes| noolith_data::text::from_game_bytes(&bytes));
             actor.borrow_mut().new_game(&catalogue, Some(&read));
         }
+        if stub_marshal {
+            // Anomaly's engine has marshal built in; for checking the rest, a stand-in that only
+            // fails when used.
+            let _ = engine.run_string("package.preload.marshal = function() local function no() error('marshal is not ported') end return {encode = no, decode = no} end");
+        }
         let started = engine.start();
         println!("== start: {} ({} s)", if started { "ok" } else { "with errors" }, elapsed());
         engine.set_game_actor(Some(actor.clone()));
@@ -209,6 +235,17 @@ mod harness {
             }
             Ok(_) => println!("actor position: "),
             Err(error) => println!("actor position: {error}"),
+        }
+        if !at_object.is_empty() {
+            match engine.run_string(&format!("local o = alife():object('{at_object}') local p = o.position return p.x, p.y, p.z")) {
+                Ok(position) if position.len() == 3 => {
+                    for (k, text) in position.iter().enumerate() {
+                        spawn.position[k] = noolith_data::text::atof(text) as f32;
+                    }
+                }
+                Ok(_) => println!("--at {at_object}: "),
+                Err(error) => println!("--at {at_object}: {error}"),
+            }
         }
         spawn.direction = [0.0, 0.0, 1.0];
         println!("== actor at {} {} {}", g(f64::from(spawn.position[0])), g(f64::from(spawn.position[1])), g(f64::from(spawn.position[2])));
@@ -273,6 +310,241 @@ mod harness {
             println!("== talk: {talks} of {people} people on the level");
         }
 
+        if tips {
+            // What the HUD would say under the crosshair for every object of the simulation on
+            // the level.
+            let ids = engine.run_string("local t = {} for id = 1, 65534 do if level.object_by_id(id) then t[#t+1] = tostring(id) end end return table.concat(t, ',')").ok().and_then(|ids| ids.into_iter().next()).unwrap_or_default();
+            engine.set_game_ui_active(true);
+            let mut counts: BTreeMap<String, u32> = BTreeMap::new();
+            for id in ids.split(',').filter(|id| !id.is_empty()) {
+                let tip = engine.use_tip_of(id.parse::<u16>().unwrap_or(0));
+                if !tip.is_empty() {
+                    *counts.entry(tip).or_insert(0) += 1;
+                }
+            }
+            let hud = if engine.has_game_ui() { engine.game_ui().get_hud() } else { None };
+            for (tip, count) in &counts {
+                if let Some(hud) = &hud {
+                    hud.set_use_tip(tip);
+                }
+                let text = engine.ui_context().borrow().strings.translate(tip).replace('\n', "|");
+                let shown = hud.as_ref().is_some_and(|hud| hud.use_tip() == *tip);
+                println!("  tip {tip} x{count}: \"{text}\"{}", if shown { "" } else { " (no HUD)" });
+            }
+            if let Some(hud) = &hud {
+                hud.set_use_tip("");
+            }
+            engine.set_game_ui_active(false);
+            println!("== tips: {} kinds", counts.len());
+        }
+
+        if search {
+            // Every dead person on the level, searched as the use key would (with the game's UI
+            // on, so the search window is opened from the game's own actor_menu.xml).
+            let listed = engine.run_string("local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and not o:alive() then t[#t+1] = tostring(id) end end return table.concat(t, ',')");
+            let ids = match listed {
+                Ok(ids) if !ids.is_empty() => ids[0].clone(),
+                Ok(_) => {
+                    println!("  listing bodies: ");
+                    String::new()
+                }
+                Err(error) => {
+                    println!("  listing bodies: {error}");
+                    String::new()
+                }
+            };
+            engine.set_game_ui_active(true);
+            let (mut bodies, mut searched) = (0, 0);
+            for id in ids.split(',').filter(|id| !id.is_empty()) {
+                bodies += 1;
+                if !engine.start_search(id.parse::<u16>().unwrap_or(0)) {
+                    continue;
+                }
+                searched += 1;
+                let Some(body) = engine.search() else { continue };
+                let things = body.items();
+                let mut weight = 0.0f32;
+                let mut list = String::new();
+                for thing in &things {
+                    weight += thing.borrow().weight();
+                    list += &format!(" {}", thing.borrow().section);
+                }
+                let window = engine.has_game_ui() && engine.game_ui().is_search_shown();
+                println!("  body {} ({}, {}): {} things, {} kg, window {}:{list}", body.name(), body.community(), body.icon(), things.len(), g(f64::from(weight)), if window { "open" } else { "not open" });
+                if let Some(first) = things.first() {
+                    let section = first.borrow().section.clone();
+                    let had = actor.borrow().inventory.count();
+                    body.take(first);
+                    let (after_take, left) = (actor.borrow().inventory.count(), body.items().len());
+                    let mine = actor.borrow().inventory.all().into_iter().filter(|i| i.borrow().section == section).last();
+                    let gave = mine.is_some_and(|mine| body.give(&mine));
+                    println!(
+                        "    took {section}: the actor {had} -> {after_take}, the body {} -> {left}; gave it back: {}, the actor {}, the body {}",
+                        things.len(),
+                        if gave { "yes" } else { "no" },
+                        actor.borrow().inventory.count(),
+                        body.items().len()
+                    );
+                }
+                engine.stop_search();
+            }
+            engine.set_game_ui_active(false);
+            println!("== search: {searched} of {bodies} bodies on the level");
+        }
+
+        if trade {
+            // Every living person who trades: what they offer and for how much, what they'd pay
+            // for the actor's things, then one sale and one purchase through the trade window's
+            // own deal.
+            let ids = engine
+                .run_string(concat!(
+                    "local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and o:alive() then t[#t+1] = tostring(id) end end ",
+                    "local a = alife() local me = a and a:actor() ",
+                    "local ok, trader = pcall(function() return clsid.script_trader end) ",
+                    "if me and ok then for id = 1, 65534 do local s = a:object(id) if s and s:clsid() == trader ",
+                    "and game_graph():vertex(s.m_game_vertex_id):level_id() == game_graph():vertex(me.m_game_vertex_id):level_id() then t[#t+1] = tostring(id) end end end ",
+                    "return table.concat(t, ',')"
+                ))
+                .ok()
+                .and_then(|ids| ids.into_iter().next())
+                .unwrap_or_default();
+            engine.set_game_ui_active(true);
+            let (mut people, mut traders) = (0, 0);
+            for id in ids.split(',').filter(|id| !id.is_empty()) {
+                people += 1;
+                if !engine.start_trade(id.parse::<u16>().unwrap_or(0)) {
+                    continue;
+                }
+                let Some(partner) = engine.trade() else { continue };
+                let mut stock = partner.items();
+                let mut buys = 0;
+                let mut to_sell = None;
+                for i in actor.borrow().inventory.all() {
+                    if partner.buys(&i) && partner.price(&i, true) > 0 {
+                        buys += 1;
+                        if to_sell.is_none() && i.borrow().place == noolith_data::game::actor::Place::Ruck {
+                            to_sell = Some(i);
+                        }
+                    }
+                }
+                if stock.is_empty() && buys == 0 {
+                    engine.stop_trade();
+                    continue;
+                }
+                traders += 1;
+                let window = engine.has_game_ui() && engine.game_ui().is_trade_shown();
+                println!(
+                    "  trader {} ({}): money {}, {} things for sale, carries {} of {} kg, buys {buys} of the actor's {} things, window {}",
+                    partner.name(),
+                    partner.community(),
+                    partner.money(),
+                    stock.len(),
+                    g(f64::from(partner.weight())),
+                    g(f64::from(partner.max_weight())),
+                    actor.borrow().inventory.count(),
+                    if window { "open" } else { "not open" }
+                );
+                let sample: String = stock.iter().take(5).map(|i| format!(" {}={}", i.borrow().section, partner.price(i, false))).collect();
+                if !sample.is_empty() {
+                    println!("    asks:{sample}");
+                }
+                if let Some(to_sell) = to_sell {
+                    let section = to_sell.borrow().section.clone();
+                    let (price, before) = (partner.price(&to_sell, true), actor.borrow().money);
+                    let had = actor.borrow().inventory.count();
+                    partner.perform(&[to_sell], &[], price, 0);
+                    println!("    sold {section} for {price}: money {before} -> {}, things {had} -> {}, theirs {}", actor.borrow().money, actor.borrow().inventory.count(), partner.money());
+                }
+                stock = partner.items();
+                let mut to_buy: Option<noolith_data::game::actor::ItemRef> = None;
+                for i in &stock {
+                    let price = partner.price(i, false);
+                    if price > 0 && price <= actor.borrow().money && to_buy.as_ref().is_none_or(|b| price < partner.price(b, false)) {
+                        to_buy = Some(i.clone());
+                    }
+                }
+                if let Some(to_buy) = to_buy {
+                    let section = to_buy.borrow().section.clone();
+                    let (price, before) = (partner.price(&to_buy, false), actor.borrow().money);
+                    let had = actor.borrow().inventory.count();
+                    partner.perform(&[], &[to_buy], 0, price);
+                    println!("    bought {section} for {price}: money {before} -> {}, things {had} -> {}, their stock {} -> {}", actor.borrow().money, actor.borrow().inventory.count(), stock.len(), partner.items().len());
+                }
+                engine.stop_trade();
+            }
+            engine.set_game_ui_active(false);
+            println!("== trade: {traders} of {people} people on the level trade");
+        }
+
+        for item in &upgrade_items {
+            let system = Rc::new(engine.system_ini().borrow().clone());
+            let mut manager = noolith_data::game::upgrades::UpgradeManager::new(system.clone());
+            let all: Vec<String> = manager.upgrades_of(item).iter().map(|u| u.id.clone()).collect();
+            println!("== upgrades of {item}: scheme {}, {} upgrades", manager.scheme(item), all.len());
+            // Install whatever can be, round after round (every one made known, the scripts'
+            // preconditions left out).
+            let mut installed = Vec::new();
+            manager.init_install(item, &mut installed);
+            let came = installed.len();
+            for u in &all {
+                manager.make_known(u);
+            }
+            let mut more = true;
+            while more {
+                more = false;
+                for u in &all {
+                    more = manager.install(item, &mut installed, u, false) || more;
+                }
+            }
+            print!("  comes with {came}, {} installed in the end;", installed.len());
+            for line in ["cost", "inv_weight", "cam_dispersion", "fire_dispersion_base", "rpm", "ammo_mag_size"] {
+                if system.line_exist(item, line) {
+                    print!(" {line} {} -> {};", g(f64::from(manager.value(item, &[], line, 0.0))), g(f64::from(manager.value(item, &installed, line, 0.0))));
+                }
+            }
+            println!();
+        }
+
+        for sequence in &sequences {
+            // A sequence played to its end with no key pressed (items waiting for a key get
+            // Enter after a minute), a tenth of a second a frame: its items as they change.
+            let mut clock = 1000u32;
+            if !engine.start_tutorial(sequence) {
+                println!("== sequence {sequence}: not in game_tutorials.xml");
+                continue;
+            }
+            let (mut left, mut item_since) = (0usize, clock);
+            let (mut items, mut films, mut keys) = (0, 0, 0);
+            let mut film = String::new();
+            while engine.has_active_tutorial() && clock < 3600 * 1000 {
+                engine.ui_frame(clock);
+                let Some((items_left, playing)) = engine.tutorial_progress() else { break };
+                if items_left != left {
+                    left = items_left;
+                    item_since = clock;
+                    items += 1;
+                }
+                if playing != film {
+                    film = playing;
+                    if !film.is_empty() {
+                        films += 1;
+                        println!("  {} s: film {film}", g(f64::from((clock - 1000) as f32 / 1000.0)));
+                    }
+                }
+                if clock - item_since > 60000 {
+                    engine.tutorial_key(28); // DIK_RETURN
+                    item_since = clock;
+                    keys += 1;
+                }
+                clock += 100;
+            }
+            println!("== sequence {sequence}: {items} items in {} s, {films} films played, {keys} keys pressed for items that waited", g(f64::from((clock - 1000) as f32 / 1000.0)));
+        }
+
+        // (--lua runs as during play: the game's UI is the one dialogs go to.)
+        if !lua.is_empty() {
+            engine.set_game_ui_active(true);
+        }
         for code in &lua {
             run_lua(&engine, code);
         }
