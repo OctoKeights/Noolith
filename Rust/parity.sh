@@ -192,6 +192,10 @@
 #             credits, the tips) played over a host that prints what it is asked: time passing,
 #             keys pressed, items skipped and stopped; then again on a wide screen
 #   sequence  the same over made-up sequences, 50 times (needs no files)
+#   pdas      the PDA of each game folder (pda*.xml, the maps of game.ltx and the levels) over a
+#             made-up actor, through 200 made-up doings: opened and closed, its tabs, the map
+#             moved, zoomed and dragged, tasks, spots, the clock
+#   pda       the same over made-up layouts and maps, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -379,6 +383,7 @@ seeded mainhud 50
 seeded talkwnd 50
 seeded mainmenu 50
 seeded sequence 50
+seeded pda 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -428,6 +433,7 @@ folder mainhuds
 folder talkwnds
 folder mainmenus
 folder sequences
+folder pdas
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

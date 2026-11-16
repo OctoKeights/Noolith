@@ -249,6 +249,10 @@
 //                                         played over a host that prints what it is asked (time
 //                                         passing, keys, items skipped), then on a wide screen
 //   NoolithParityDump sequence <seed>     the same over made-up sequences
+//   NoolithParityDump pdas <folder>       the PDA of a game folder (pda*.xml, the maps of game.ltx
+//                                         and the levels) over a made-up actor, through 200
+//                                         made-up doings: tabs, the map moved and zoomed, tasks
+//   NoolithParityDump pda <seed>          the same over made-up layouts and maps
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -317,6 +321,7 @@
 #include "NoolithData/Ui/UiTalk.h"
 #include "NoolithData/Ui/UiMainMenu.h"
 #include "NoolithData/Ui/UiSequencer.h"
+#include "NoolithData/Ui/UiPda.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -12848,6 +12853,395 @@ std::string DumpSequenceSeed(const std::string& seedText)
     return out;
 }
 
+// --- the PDA (Ui/UiPda)
+
+// The PDA made from the context's files over a made-up actor: opened and closed, its tabs, the
+// map moved, zoomed and dragged, tasks, spots, the clock.
+void DumpPdaOf(noolith::ui::Context& ctx, const Next& next, std::string& out, int steps)
+{
+    using namespace noolith::ui;
+    static const char* const tabIds[4] = {"eptTasks", "eptRanking", "eptLogs", "nonsense"};
+    static const char* const navNames[10] = {"btn_nav_up", "btn_nav_down", "btn_nav_left", "btn_nav_right", "btn_nav_zoom_in", "btn_nav_zoom_out", "btn_nav_center", "btn_task_focus", "btn_nav_zmreset", "btn_nav_legend"};
+    static const char* const spotTypes[5] = {"storyline_task_location", "secondary_task_location", "no_spot_type", "bad_spot", ""};
+    ctx.playSound = [&out](const std::string& sound) { out += "  sound " + sound + "\n"; };
+    noolith::game::Actor actor;
+    DialogHolder holder;
+    PdaWnd* pda = new PdaWnd();
+    const bool ok = pda->Init();
+    pda->SetActor(&actor);
+    std::string tree;
+    DumpTreeOf(pda, 0, tree);
+    MapWnd* map = pda->GetMap();
+    out += "init " + std::to_string(ok) + " map " + std::to_string(map != nullptr) + " second " + std::to_string(pda->HasSecondaryTaskItem()) + "\n" + tree;
+    std::vector<std::string> levelNames;
+    if (map)
+        for (const MapWnd::LevelMap& l : map->Levels())
+        {
+            out += "level " + l.name + " " + l.texture + " " + RectText(l.bound) + " " + RectText(l.global) + "\n";
+            levelNames.push_back(l.name);
+        }
+    levelNames.push_back("nowhere");
+    const auto report = [&] {
+        pda->Update();
+        ctx.draw.Clear();
+        if (pda->IsShown())
+            holder.DoRenderDialogs();
+        else
+            pda->Draw();
+        tree.clear();
+        DumpTreeOf(pda, 0, tree);
+        out += " shown " + std::to_string(pda->IsShown()) + " open " + std::to_string(holder.OpenCount()) + " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " tree " +
+               Crc(tree) + " spots " + std::to_string(map ? map->SpotCount() : 0) + "\n";
+    };
+    report();
+    for (int step = 0; step < steps && ok; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 12;
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + "\n";
+        if (what == 0)
+        {
+            actor.level = levelNames[m % levelNames.size()];
+            actor.position[0] = static_cast<float>((m >> 4) % 2000) - 1000.0f;
+            actor.position[2] = static_cast<float>((m >> 13) % 2000) - 1000.0f;
+            actor.heading = static_cast<float>((n >> 4) % 628) / 100.0f;
+        }
+        else if (what == 1)
+        {
+            if (pda->IsShown())
+                pda->HideDialog();
+            else
+                holder.StartDialog(pda, true);
+        }
+        else if (what == 2)
+            pda->SetActiveTab(tabIds[m % 4]);
+        else if (what == 3)
+        {
+            if (Window* tabs = pda->FindChild("CUITabControl"))
+                static_cast<TabControl*>(tabs)->SetActiveTab(tabIds[m % 4]);
+        }
+        else if (what == 4)
+        {
+            ctx.cursor.set(static_cast<float>(m % 1024), static_cast<float>((m >> 10) % 768));
+            out += " wheel " + std::to_string(pda->OnMouseAction(ctx.cursor.x, ctx.cursor.y, (n >> 4) % 2 == 0 ? WINDOW_MOUSE_WHEEL_UP : WINDOW_MOUSE_WHEEL_DOWN)) + "\n";
+        }
+        else if (what == 5)
+        {
+            ctx.timeMs += 300;
+            ctx.cursor.set(350.0f + static_cast<float>(m % 600), 110.0f + static_cast<float>((m >> 10) % 500));
+            ctx.mouseDown[0] = true;
+            const bool down = pda->OnMouseAction(ctx.cursor.x, ctx.cursor.y, WINDOW_LBUTTON_DOWN);
+            ctx.cursor.set(ctx.cursor.x + static_cast<float>((n >> 4) % 200) - 100.0f, ctx.cursor.y + static_cast<float>((n >> 12) % 200) - 100.0f);
+            if ((n >> 20) % 5 == 0)
+                ctx.mouseDown[0] = false;
+            const bool moved = pda->OnMouseAction(ctx.cursor.x, ctx.cursor.y, WINDOW_MOUSE_MOVE);
+            ctx.mouseDown[0] = false;
+            const bool up = pda->OnMouseAction(ctx.cursor.x, ctx.cursor.y, WINDOW_LBUTTON_UP);
+            out += " drag " + std::to_string(down) + std::to_string(moved) + std::to_string(up) + "\n";
+        }
+        else if (what == 6)
+        {
+            Window* button = pda->FindChild(navNames[m % 10]);
+            if (map && button)
+                map->SendMessage(button, (m >> 4) % 6 == 0 ? BUTTON_DOWN : BUTTON_CLICKED);
+            out += " nav " + std::to_string(button != nullptr) + "\n";
+        }
+        else if (what == 7)
+        {
+            PdaWnd::TaskView story, second;
+            story.has = m % 3 != 0;
+            story.title = (m >> 2) % 2 == 0 ? "st_ok" : "A task";
+            story.icon = (m >> 3) % 3 == 0 ? "" : "chk_e";
+            second.has = (m >> 5) % 2 == 0;
+            second.title = "st_long";
+            second.icon = (m >> 6) % 2 == 0 ? "" : "btn_e";
+            pda->SetActiveTasks(story, second);
+        }
+        else if (what == 8)
+        {
+            std::vector<MapWnd::Spot> spots;
+            const std::uint32_t count = m % 4;
+            for (std::uint32_t i = 0; i < count; ++i)
+            {
+                const std::uint32_t s = next();
+                MapWnd::Spot spot;
+                spot.type = spotTypes[s % 5];
+                spot.level = levelNames[(s >> 3) % levelNames.size()];
+                spot.x = static_cast<float>((s >> 6) % 1000) - 500.0f;
+                spot.z = static_cast<float>((s >> 14) % 1000) - 500.0f;
+                spots.push_back(spot);
+            }
+            if (map)
+                map->SetSpots(spots);
+        }
+        else if (what == 9)
+        {
+            pda->gameTime = static_cast<std::uint64_t>(m) * 1000003ull * (n % 4000);
+            pda->closeKeys.clear();
+            if ((n >> 12) % 2 == 0)
+                pda->closeKeys.push_back(0x19);
+            static const int diks[3] = {0x01, 0x19, 0x32};
+            out += " key " + std::to_string(pda->OnKeyboardAction(diks[(n >> 13) % 3], (n >> 15) % 4 == 0 ? WINDOW_KEY_RELEASED : WINDOW_KEY_PRESSED)) + "\n";
+        }
+        else if (what == 10)
+        {
+            if (map)
+                switch (m % 4)
+                {
+                case 0: map->ViewActor(); break;
+                case 1: map->ResetZoom(); break;
+                case 2: map->Zoom((m >> 2) % 2 == 0 ? 2.0f : 0.3f, Vec2(static_cast<float>((m >> 3) % 1024), static_cast<float>((m >> 13) % 768))); break;
+                default: map->Move(static_cast<float>((m >> 2) % 400) - 200.0f, static_cast<float>((m >> 11) % 400) - 200.0f); break;
+                }
+        }
+        else
+        {
+            actor.money = static_cast<int>(m % 100000);
+            actor.name = (m >> 3) % 2 == 0 ? "st_ok" : "Strelok";
+            actor.icon = (m >> 4) % 3 == 0 ? "" : (m >> 4) % 3 == 1 ? "chk_e" : "btn_e";
+        }
+        report();
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    delete pda;
+    ctx.playSound = nullptr;
+}
+
+std::string DumpPdas(const std::string& folder)
+{
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::ui::Context ctx;
+    ctx.Load(DumpGameFiles(folder), 1024.0f, 768.0f);
+    std::string out;
+    DumpPdaOf(ctx, next, out, 200);
+    return out;
+}
+
+std::string DumpPdaSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::map<std::string, std::string> more;
+    const std::uint32_t pb0 = next();
+    const std::uint32_t pb1 = next();
+    const std::uint32_t pb2 = next();
+    const std::uint32_t pb3 = next();
+    const std::uint32_t pb4 = next();
+    const std::uint32_t pb5 = next();
+    const std::uint32_t pb6 = next();
+    std::string xml_pda = "<w>";
+    if ((pb0 >> 0) % 4 != 0)
+        xml_pda += "<main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/>";
+    if ((pb0 >> 2) % 4 != 0)
+        xml_pda += "<background_static x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><texture>box</texture></background_static>";
+    if ((pb0 >> 4) % 4 != 0)
+        xml_pda += "<noice_static x=\"10\" y=\"10\" width=\"1000\" height=\"700\"><texture>slider</texture></noice_static>";
+    if ((pb0 >> 6) % 4 != 0)
+        xml_pda += "<caption_static x=\"40\" y=\"20\" width=\"300\" height=\"22\"><text font=\"graffiti22\"/></caption_static>";
+    if ((pb0 >> 8) % 4 != 0)
+        xml_pda += "<clock_wnd x=\"900\" y=\"20\" width=\"80\" height=\"16\"><text font=\"letterica16\"/></clock_wnd>";
+    if ((pb0 >> 10) % 4 != 0)
+        xml_pda += "<close_button x=\"980\" y=\"10\" width=\"30\" height=\"20\"><texture>btn</texture></close_button>";
+    if ((pb0 >> 12) % 4 != 0)
+        xml_pda += "<tab x=\"50\" y=\"50\" width=\"600\" height=\"24\"><button x=\"0\" y=\"0\" width=\"190\" height=\"24\" id=\"eptTasks\"><texture>btn</texture><text>eptTasks</text></button><button x=\"200\" y=\"0\" width=\"190\" height=\"24\" id=\"eptRanking\"><texture>btn</texture><text>eptRanking</text></button><button x=\"400\" y=\"0\" width=\"190\" height=\"24\" id=\"eptLogs\"><texture>btn</texture><text>eptLogs</text></button></tab>";
+    xml_pda += "</w>";
+    std::string xml_tasks = "<w>";
+    if ((pb0 >> 14) % 4 != 0)
+        xml_tasks += "<main_wnd x=\"20\" y=\"80\" width=\"980\" height=\"660\"/>";
+    if ((pb0 >> 16) % 4 != 0)
+        xml_tasks += "<background x=\"0\" y=\"0\" width=\"980\" height=\"660\"><texture>frm</texture></background>";
+    if ((pb0 >> 18) % 4 != 0)
+        xml_tasks += "<center_background x=\"10\" y=\"10\" width=\"960\" height=\"640\"><texture>box</texture></center_background>";
+    if ((pb1 >> 0) % 4 != 0)
+        xml_tasks += "<line_devider x=\"300\" y=\"0\" width=\"4\" height=\"660\"></line_devider>";
+    if ((pb1 >> 2) % 4 != 0)
+    {
+        xml_tasks += "<map_wnd map_move_step=\"7\">";
+        if ((pb1 >> 4) % 4 != 0)
+            xml_tasks += "<main_wnd x=\"310\" y=\"10\" width=\"650\" height=\"640\"><auto_static x=\"0\" y=\"0\" width=\"650\" height=\"640\"><texture>box</texture></auto_static></main_wnd>";
+        if ((pb1 >> 6) % 4 != 0)
+            xml_tasks += "<level_frame x=\"20\" y=\"20\" width=\"600\" height=\"500\"></level_frame>";
+        if ((pb1 >> 8) % 4 != 0)
+            xml_tasks += "<main_map_frame x=\"10\" y=\"10\" width=\"620\" height=\"520\"><auto_static x=\"0\" y=\"0\" width=\"620\" height=\"520\"><texture>frm_back</texture></auto_static></main_map_frame>";
+        xml_tasks += "</map_wnd>";
+    }
+    if ((pb1 >> 10) % 4 != 0)
+        xml_tasks += "<filter_treasures x=\"10\" y=\"100\" width=\"16\" height=\"16\"><texture>chk</texture></filter_treasures>";
+    if ((pb1 >> 12) % 4 != 0)
+        xml_tasks += "<filter_primary_objects x=\"10\" y=\"120\" width=\"16\" height=\"16\"><texture>chk</texture></filter_primary_objects>";
+    if ((pb1 >> 14) % 4 != 0)
+        xml_tasks += "<filter_secondary_tasks x=\"10\" y=\"140\" width=\"16\" height=\"16\"><texture>chk</texture></filter_secondary_tasks>";
+    if ((pb1 >> 16) % 4 != 0)
+        xml_tasks += "<filter_quest_npcs x=\"10\" y=\"160\" width=\"16\" height=\"16\"><texture>chk</texture></filter_quest_npcs>";
+    if ((pb1 >> 18) % 4 != 0)
+    {
+        xml_tasks += "<storyline_task_item x=\"10\" y=\"200\" width=\"280\" height=\"60\">";
+        if ((pb2 >> 0) % 4 != 0)
+            xml_tasks += "<t_icon x=\"0\" y=\"0\" width=\"50\" height=\"50\"></t_icon>";
+        if ((pb2 >> 2) % 4 != 0)
+            xml_tasks += "<t_caption x=\"60\" y=\"0\" width=\"200\" height=\"40\"><text font=\"letterica16\"/></t_caption>";
+        xml_tasks += "</storyline_task_item>";
+    }
+    if ((pb2 >> 4) % 4 != 0)
+    {
+        xml_tasks += "<secondary_task_item x=\"10\" y=\"270\" width=\"280\" height=\"60\">";
+        if ((pb2 >> 6) % 4 != 0)
+            xml_tasks += "<t_icon x=\"0\" y=\"0\" width=\"50\" height=\"50\"></t_icon>";
+        if ((pb2 >> 8) % 4 != 0)
+            xml_tasks += "<t_caption x=\"60\" y=\"0\" width=\"200\" height=\"40\"><text font=\"letterica16\"/></t_caption>";
+        xml_tasks += "</secondary_task_item>";
+    }
+    if ((pb2 >> 10) % 4 != 0)
+        xml_tasks += "<btn_task_focus x=\"10\" y=\"340\" width=\"40\" height=\"20\"><texture>btn</texture></btn_task_focus>";
+    if ((pb2 >> 12) % 4 != 0)
+    {
+        xml_tasks += "<btn_nav_parent x=\"854\" y=\"458\" width=\"69\" height=\"69\">";
+        if ((pb2 >> 14) % 4 != 0)
+            xml_tasks += "<btn_nav_0 x=\"0\" y=\"0\" width=\"21\" height=\"21\"><window_name>btn_nav_legend</window_name><texture>btn</texture></btn_nav_0>";
+        if ((pb2 >> 16) % 4 != 0)
+            xml_tasks += "<btn_nav_1 x=\"24\" y=\"0\" width=\"21\" height=\"21\"><window_name>btn_nav_up</window_name><texture>btn</texture></btn_nav_1>";
+        if ((pb2 >> 18) % 4 != 0)
+            xml_tasks += "<btn_nav_2 x=\"48\" y=\"0\" width=\"21\" height=\"21\"><window_name>btn_nav_zoom_in</window_name><texture>btn</texture></btn_nav_2>";
+        if ((pb3 >> 0) % 4 != 0)
+            xml_tasks += "<btn_nav_3 x=\"0\" y=\"24\" width=\"21\" height=\"21\"><window_name>btn_nav_left</window_name><texture>btn</texture></btn_nav_3>";
+        if ((pb3 >> 2) % 4 != 0)
+            xml_tasks += "<btn_nav_4 x=\"24\" y=\"24\" width=\"21\" height=\"21\"><window_name>btn_nav_center</window_name><texture>btn</texture></btn_nav_4>";
+        if ((pb3 >> 4) % 4 != 0)
+            xml_tasks += "<btn_nav_5 x=\"48\" y=\"24\" width=\"21\" height=\"21\"><window_name>btn_nav_right</window_name><texture>btn</texture></btn_nav_5>";
+        if ((pb3 >> 6) % 4 != 0)
+            xml_tasks += "<btn_nav_6 x=\"0\" y=\"48\" width=\"21\" height=\"21\"><window_name>btn_nav_zmreset</window_name><texture>btn</texture></btn_nav_6>";
+        if ((pb3 >> 8) % 4 != 0)
+            xml_tasks += "<btn_nav_7 x=\"24\" y=\"48\" width=\"21\" height=\"21\"><window_name>btn_nav_down</window_name><texture>btn</texture></btn_nav_7>";
+        if ((pb3 >> 10) % 4 != 0)
+            xml_tasks += "<btn_nav_8 x=\"48\" y=\"48\" width=\"21\" height=\"21\"><window_name>btn_nav_zoom_out</window_name><texture>btn</texture></btn_nav_8>";
+        xml_tasks += "</btn_nav_parent>";
+    }
+    xml_tasks += "</w>";
+    std::string xml_ranking = "<w>";
+    if ((pb3 >> 12) % 4 != 0)
+        xml_ranking += "<main_wnd x=\"20\" y=\"80\" width=\"980\" height=\"660\"/>";
+    if ((pb3 >> 14) % 4 != 0)
+        xml_ranking += "<background x=\"0\" y=\"0\" width=\"980\" height=\"660\"><texture>box</texture></background>";
+    if ((pb3 >> 16) % 4 != 0)
+        xml_ranking += "<down_background x=\"0\" y=\"400\" width=\"980\" height=\"260\"><texture>frm</texture></down_background>";
+    if ((pb3 >> 18) % 4 != 0)
+    {
+        xml_ranking += "<actor_ch_info x=\"10\" y=\"10\" width=\"300\" height=\"120\">";
+        if ((pb4 >> 0) % 4 != 0)
+            xml_ranking += "<icon x=\"0\" y=\"0\" width=\"100\" height=\"100\"></icon>";
+        if ((pb4 >> 2) % 4 != 0)
+            xml_ranking += "<name_static x=\"110\" y=\"0\" width=\"180\" height=\"20\"><text font=\"letterica16\"/></name_static>";
+        xml_ranking += "</actor_ch_info>";
+    }
+    if ((pb4 >> 4) % 4 != 0)
+        xml_ranking += "<actor_icon_over x=\"10\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></actor_icon_over>";
+    if ((pb4 >> 6) % 4 != 0)
+        xml_ranking += "<money_caption x=\"50\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></money_caption>";
+    if ((pb4 >> 8) % 4 != 0)
+        xml_ranking += "<monster_background x=\"90\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></monster_background>";
+    if ((pb4 >> 10) % 4 != 0)
+        xml_ranking += "<favorite_weapon_back x=\"130\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></favorite_weapon_back>";
+    if ((pb4 >> 12) % 4 != 0)
+        xml_ranking += "<achievements_background x=\"170\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></achievements_background>";
+    if ((pb4 >> 14) % 4 != 0)
+        xml_ranking += "<money_value x=\"120\" y=\"60\" width=\"150\" height=\"20\"><text font=\"letterica16\"/></money_value>";
+    xml_ranking += "</w>";
+    std::string xml_logs = "<w>";
+    if ((pb4 >> 16) % 4 != 0)
+        xml_logs += "<main_wnd x=\"20\" y=\"80\" width=\"980\" height=\"660\"/>";
+    if ((pb4 >> 18) % 4 != 0)
+        xml_logs += "<background x=\"0\" y=\"0\" width=\"980\" height=\"660\"><texture>frm</texture></background>";
+    if ((pb5 >> 0) % 4 != 0)
+        xml_logs += "<center_background x=\"10\" y=\"10\" width=\"960\" height=\"640\"><texture>box</texture></center_background>";
+    if ((pb5 >> 2) % 4 != 0)
+        xml_logs += "<center_caption x=\"20\" y=\"20\" width=\"200\" height=\"20\"><text font=\"letterica16\"/></center_caption>";
+    if ((pb5 >> 4) % 4 != 0)
+        xml_logs += "<period_caption x=\"300\" y=\"20\" width=\"100\" height=\"20\"><text font=\"letterica16\"/></period_caption>";
+    if ((pb5 >> 6) % 4 != 0)
+        xml_logs += "<period x=\"420\" y=\"20\" width=\"120\" height=\"20\"><text font=\"letterica16\"/></period>";
+    if ((pb5 >> 8) % 4 != 0)
+        xml_logs += "<filter_news x=\"20\" y=\"60\" width=\"16\" height=\"16\"><texture>chk</texture></filter_news>";
+    if ((pb5 >> 10) % 4 != 0)
+        xml_logs += "<filter_talk x=\"60\" y=\"60\" width=\"16\" height=\"16\"><texture>chk</texture></filter_talk>";
+    if ((pb5 >> 12) % 4 != 0)
+        xml_logs += "<btn_prev_period x=\"560\" y=\"20\" width=\"20\" height=\"20\"><texture>btn</texture></btn_prev_period>";
+    if ((pb5 >> 14) % 4 != 0)
+        xml_logs += "<btn_next_period x=\"590\" y=\"20\" width=\"20\" height=\"20\"><texture>btn</texture></btn_next_period>";
+    xml_logs += "</w>";
+    std::string xml_spots = "<w>";
+    if ((pb5 >> 16) % 4 != 0)
+        xml_spots += "<actor_level_spot width=\"20\" height=\"22\"><texture>chk_t</texture></actor_level_spot>";
+    if ((pb5 >> 18) % 4 != 0)
+        xml_spots += "<actor_level_spot_p width=\"40\" height=\"44\"><texture>btn_h</texture></actor_level_spot_p>";
+    if ((pb6 >> 0) % 4 != 0)
+        xml_spots += "<storyline_task_location><level_map spot=\"spot_a\"/></storyline_task_location>";
+    if ((pb6 >> 2) % 4 != 0)
+        xml_spots += "<spot_a width=\"24\" height=\"18\"><texture r=\"255\" g=\"128\" b=\"0\" a=\"200\">chk_e</texture></spot_a>";
+    if ((pb6 >> 4) % 4 != 0)
+        xml_spots += "<secondary_task_location><level_map spot=\"spot_b\"/></secondary_task_location><spot_b><texture>btn_t</texture></spot_b>";
+    if ((pb6 >> 6) % 4 != 0)
+        xml_spots += "<no_spot_type><level_map spot=\"spot_none\"/></no_spot_type>";
+    if ((pb6 >> 8) % 4 != 0)
+        xml_spots += "<bad_spot><level_map spot=\"spot_bare\"/></bad_spot><spot_bare width=\"5\" height=\"5\"/>";
+    xml_spots += "</w>";
+    const std::uint32_t have = next();
+    if (have % 9 != 0)
+        more["configs/ui/pda.xml"] = xml_pda;
+    if ((have >> 4) % 7 != 0)
+        more["configs/ui/pda_tasks.xml"] = xml_tasks;
+    if ((have >> 8) % 7 != 0)
+        more["configs/ui/pda_ranking.xml"] = xml_ranking;
+    if ((have >> 12) % 7 != 0)
+        more["configs/ui/pda_logs.xml"] = xml_logs;
+    if ((have >> 16) % 7 != 0)
+        more["configs/ui/map_spots.xml"] = xml_spots;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    // The maps: a global map and up to three levels on it.
+    const std::uint32_t g = next();
+    std::string game;
+    if (g % 5 != 0)
+    {
+        game += "[global_map]\n";
+        if ((g >> 3) % 4 != 0)
+            game += "texture = ui\\ui_made_up_map\n";
+        if ((g >> 5) % 4 != 0)
+            game += (g >> 7) % 5 == 0 ? "bound_rect = 0, 0, nonsense\n" : "bound_rect = 0.0, 0.0, " + std::to_string(600 + (g >> 9) % 800) + ", " + std::to_string(600 + (g >> 14) % 800) + ".0\n";
+        if ((g >> 19) % 4 != 0)
+            game += "max_zoom = " + std::to_string(1 + (g >> 21) % 7) + ".5\n";
+    }
+    game += "[level_maps_single]\n";
+    const std::uint32_t levels = next() % 4;
+    std::string sections;
+    for (std::uint32_t i = 0; i < levels; ++i)
+    {
+        const std::uint32_t l = next();
+        const std::string name = "lvl" + std::to_string(i);
+        game += name + " =\n";
+        if (l % 6 != 0)
+            sections += "[" + name + "]\nglobal_rect = " + std::to_string(50 + i * 250 + l % 100) + ".0, " + std::to_string(100 + (l >> 7) % 300) + ".0," + std::to_string(250 + i * 250 + (l >> 9) % 100) + ", " +
+                        std::to_string(450 + (l >> 13) % 300) + "\n";
+        if ((l >> 16) % 6 != 0)
+            more["levels/" + name + "/level.ltx"] = std::string("[level_map]\n") + ((l >> 19) % 7 == 0 ? "" : "texture = map\\map_" + name + "\n") + "bound_rect = -" + std::to_string(200 + (l >> 3) % 400) +
+                                                      ".5, -300.0, " + std::to_string(300 + (l >> 10) % 400) + ".0, 500.25\n";
+    }
+    game += sections;
+    more["configs/game.ltx"] = game;
+    noolith::ui::Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    std::string out = "files " + Crc(xml_pda) + " " + Crc(xml_tasks) + " " + Crc(xml_ranking) + " " + Crc(xml_logs) + " " + Crc(xml_spots) + " " + Crc(game) + "\n";
+    DumpPdaOf(ctx, next, out, 200);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -14401,6 +14795,10 @@ int main(int argc, char** argv)
         out = DumpSequences(argv[2]);
     else if (what == "sequence" && argc > 2)
         out = DumpSequenceSeed(argv[2]);
+    else if (what == "pdas" && argc > 2)
+        out = DumpPdas(argv[2]);
+    else if (what == "pda" && argc > 2)
+        out = DumpPdaSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

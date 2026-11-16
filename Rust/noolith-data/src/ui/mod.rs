@@ -10,6 +10,7 @@ pub mod input;
 pub mod key_binding;
 pub mod main_menu;
 pub mod messages;
+pub mod pda;
 pub mod sequencer;
 pub mod talk;
 pub mod window;

@@ -91,8 +91,10 @@ pub fn dialog_construct(this: &dyn Window) {
 
 /// What CUIDialogWnd's destructor does: the dialog leaves its holder.
 pub fn dialog_on_destroy(this: &dyn Window) {
+    // (In the C++ destructor the dialog is a CUIDialogWnd and no more: what a type derived from
+    // it does when it is shown or enabled is not done.)
     if let Some(holder) = this.get_holder() {
-        holder.stop_dialog(this);
+        holder.stop(this, true);
     }
 }
 
@@ -180,6 +182,11 @@ impl DialogHolder {
     }
 
     pub fn stop_dialog(&self, dialog: &dyn Window) {
+        self.stop(dialog, false);
+    }
+
+    /// StopDialog; `destroyed` for a dialog in its destructor, whose methods are CUIDialogWnd's.
+    fn stop(&self, dialog: &dyn Window, destroyed: bool) {
         {
             let mut receivers = self.receivers.borrow_mut();
             if let Some(at) = receivers.iter().position(|d| d.is(dialog)) {
@@ -187,8 +194,13 @@ impl DialogHolder {
             }
         }
         self.to_render.borrow_mut().retain(|item| !item.0.is(dialog));
-        dialog.show(false);
-        dialog.enable(false);
+        if destroyed {
+            dialog_show(dialog, false);
+            window_enable(dialog, false);
+        } else {
+            dialog.show(false);
+            dialog.enable(false);
+        }
         dialog.set_holder(None);
         let need_cursor = self.need_cursor();
         with_ui(|ui| ui.cursor_visible = need_cursor);

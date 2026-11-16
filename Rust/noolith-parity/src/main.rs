@@ -237,6 +237,8 @@
 //!   noolith-parity mainmenu <seed>     the same over a made-up layout
 //!   noolith-parity sequences <folder>  every sequence of a game folder's game_tutorials.xml
 //!   noolith-parity sequence <seed>     the same over made-up sequences
+//!   noolith-parity pdas <folder>       the PDA of a game folder over a made-up actor
+//!   noolith-parity pda <seed>          the same over made-up layouts and maps
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -315,6 +317,7 @@ use noolith_data::game::dialog::{Answer as TalkAnswer, Question as TalkQuestion}
 use noolith_data::ui::main_menu::{MMShniaga, MainMenu, MenuGameState, PageId, ShniagaExt};
 use noolith_data::ui::dialog::DialogWnd;
 use noolith_data::ui::sequencer::Sequencer;
+use noolith_data::ui::pda::{MapSpot, MapWndExt, PdaWnd, PdaWndExt, TaskView};
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -14066,6 +14069,475 @@ fn dump_sequence_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
+// --- the PDA (Ui/UiPda)
+
+/// The PDA made from the context's files over a made-up actor: opened and closed, its tabs, the
+/// map moved, zoomed and dragged, tasks, spots, the clock.
+fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, steps: i32) {
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let tab_ids = ["eptTasks", "eptRanking", "eptLogs", "nonsense"];
+    let nav_names = ["btn_nav_up", "btn_nav_down", "btn_nav_left", "btn_nav_right", "btn_nav_zoom_in", "btn_nav_zoom_out", "btn_nav_center", "btn_task_focus", "btn_nav_zmreset", "btn_nav_legend"];
+    let spot_types = ["storyline_task_location", "secondary_task_location", "no_spot_type", "bad_spot", ""];
+    let sounds = out.clone();
+    ctx.borrow_mut().play_sound = Some(Box::new(move |sound: &str| sounds.borrow_mut().extend_from_slice(format!("  sound {}\n", sound).as_bytes())));
+    let actor: ActorRef = Rc::new(RefCell::new(Actor::default()));
+    let holder = Rc::new(DialogHolder::default());
+    let pda: Wnd = PdaWnd::new();
+    let ok = pda.init_pda();
+    pda.set_pda_actor(Some(actor.clone()));
+    let mut tree = String::new();
+    dump_tree_of(&*pda, 0, &mut tree);
+    let map = pda.get_map();
+    say(&format!("init {} map {} second {}\n{}", ok as i32, map.is_some() as i32, pda.has_secondary_task_item() as i32, tree));
+    let mut level_names: Vec<String> = Vec::new();
+    if let Some(map) = &map {
+        for l in map.map_levels() {
+            say(&format!("level {} {} {} {}\n", l.name, l.texture, rect_text(&l.bound), rect_text(&l.global)));
+            level_names.push(l.name);
+        }
+    }
+    level_names.push("nowhere".to_string());
+    let report = || {
+        pda.update();
+        ctx.borrow_mut().draw.clear();
+        if pda.is_shown() {
+            holder.do_render_dialogs();
+        } else {
+            pda.draw();
+        }
+        let mut tree = String::new();
+        dump_tree_of(&*pda, 0, &mut tree);
+        let (count, hash) = {
+            let ui = ctx.borrow();
+            (ui.draw.quads.len(), hash_quads(&ui.draw.quads))
+        };
+        say(&format!(" shown {} open {} quads {} {} tree {:08x} spots {}\n", pda.is_shown() as i32, holder.open_count(), count, hash, crc32(&to_game_bytes(&tree)), map.as_ref().map_or(0, |m| m.spot_count())));
+    };
+    report();
+    let mut step = 0;
+    while step < steps && ok {
+        let n = next();
+        let m = next();
+        let what = n % 12;
+        say(&format!("step {} {}\n", step, what));
+        if what == 0 {
+            let mut actor = actor.borrow_mut();
+            actor.level = level_names[m as usize % level_names.len()].clone();
+            actor.position[0] = ((m >> 4) % 2000) as f32 - 1000.0;
+            actor.position[2] = ((m >> 13) % 2000) as f32 - 1000.0;
+            actor.heading = ((n >> 4) % 628) as f32 / 100.0;
+        } else if what == 1 {
+            if pda.is_shown() {
+                pda.hide_dialog();
+            } else {
+                holder.start_dialog(&pda, true);
+            }
+        } else if what == 2 {
+            pda.set_active_pda_tab(tab_ids[(m % 4) as usize]);
+        } else if what == 3 {
+            if let Some(tabs) = pda.find_child("CUITabControl") {
+                tabs.set_active_tab(tab_ids[(m % 4) as usize]);
+            }
+        } else if what == 4 {
+            let cursor = UiVec2::new((m % 1024) as f32, ((m >> 10) % 768) as f32);
+            ctx.borrow_mut().cursor = cursor;
+            let handled = pda.on_mouse_action(cursor.x, cursor.y, if (n >> 4) % 2 == 0 { ui_msg::WINDOW_MOUSE_WHEEL_UP } else { ui_msg::WINDOW_MOUSE_WHEEL_DOWN });
+            say(&format!(" wheel {}\n", handled as i32));
+        } else if what == 5 {
+            ctx.borrow_mut().time_ms += 300;
+            let mut cursor = UiVec2::new(350.0 + (m % 600) as f32, 110.0 + ((m >> 10) % 500) as f32);
+            ctx.borrow_mut().cursor = cursor;
+            ctx.borrow_mut().mouse_down[0] = true;
+            let down = pda.on_mouse_action(cursor.x, cursor.y, ui_msg::WINDOW_LBUTTON_DOWN);
+            cursor = UiVec2::new(cursor.x + ((n >> 4) % 200) as f32 - 100.0, cursor.y + ((n >> 12) % 200) as f32 - 100.0);
+            ctx.borrow_mut().cursor = cursor;
+            if (n >> 20) % 5 == 0 {
+                ctx.borrow_mut().mouse_down[0] = false;
+            }
+            let moved = pda.on_mouse_action(cursor.x, cursor.y, ui_msg::WINDOW_MOUSE_MOVE);
+            ctx.borrow_mut().mouse_down[0] = false;
+            let up = pda.on_mouse_action(cursor.x, cursor.y, ui_msg::WINDOW_LBUTTON_UP);
+            say(&format!(" drag {}{}{}\n", down as i32, moved as i32, up as i32));
+        } else if what == 6 {
+            let button = pda.find_child(nav_names[(m % 10) as usize]);
+            if let (Some(map), Some(button)) = (&map, &button) {
+                map.send_message(Some(&**button), if (m >> 4) % 6 == 0 { ui_msg::BUTTON_DOWN } else { ui_msg::BUTTON_CLICKED }, None);
+            }
+            say(&format!(" nav {}\n", button.is_some() as i32));
+        } else if what == 7 {
+            let story = TaskView { has: m % 3 != 0, title: if (m >> 2) % 2 == 0 { "st_ok" } else { "A task" }.to_string(), icon: if (m >> 3) % 3 == 0 { "" } else { "chk_e" }.to_string() };
+            let second = TaskView { has: (m >> 5) % 2 == 0, title: "st_long".to_string(), icon: if (m >> 6) % 2 == 0 { "" } else { "btn_e" }.to_string() };
+            pda.set_active_tasks(&story, &second);
+        } else if what == 8 {
+            let mut spots: Vec<MapSpot> = Vec::new();
+            let count = m % 4;
+            for _ in 0..count {
+                let s = next();
+                spots.push(MapSpot {
+                    kind: spot_types[(s % 5) as usize].to_string(),
+                    level: level_names[(s >> 3) as usize % level_names.len()].clone(),
+                    x: ((s >> 6) % 1000) as f32 - 500.0,
+                    z: ((s >> 14) % 1000) as f32 - 500.0,
+                    hint: String::new(),
+                });
+            }
+            if let Some(map) = &map {
+                map.set_spots(spots);
+            }
+        } else if what == 9 {
+            let d = pda.pda();
+            d.game_time.set((m as u64).wrapping_mul(1000003).wrapping_mul((n % 4000) as u64));
+            d.close_keys.borrow_mut().clear();
+            if (n >> 12) % 2 == 0 {
+                d.close_keys.borrow_mut().push(0x19);
+            }
+            let diks = [0x01, 0x19, 0x32];
+            let handled = pda.on_keyboard_action(diks[((n >> 13) % 3) as usize], if (n >> 15) % 4 == 0 { ui_msg::WINDOW_KEY_RELEASED } else { ui_msg::WINDOW_KEY_PRESSED });
+            say(&format!(" key {}\n", handled as i32));
+        } else if what == 10 {
+            if let Some(map) = &map {
+                match m % 4 {
+                    0 => map.view_actor(),
+                    1 => map.reset_zoom(),
+                    2 => map.zoom_map(if (m >> 2) % 2 == 0 { 2.0 } else { 0.3 }, UiVec2::new(((m >> 3) % 1024) as f32, ((m >> 13) % 768) as f32)),
+                    _ => map.move_map(((m >> 2) % 400) as f32 - 200.0, ((m >> 11) % 400) as f32 - 200.0),
+                }
+            }
+        } else {
+            let mut actor = actor.borrow_mut();
+            actor.money = (m % 100000) as i32;
+            actor.name = if (m >> 3) % 2 == 0 { "st_ok" } else { "Strelok" }.to_string();
+            actor.icon = match (m >> 4) % 3 {
+                0 => "",
+                1 => "chk_e",
+                _ => "btn_e",
+            }
+            .to_string();
+        }
+        report();
+        step += 1;
+    }
+    let warnings: Vec<String> = ctx.borrow().warnings().to_vec();
+    for w in warnings {
+        say(&format!("warning {}\n", w));
+    }
+    window_destroy(&*pda);
+    ctx.borrow_mut().play_sound = None;
+}
+
+fn dump_pdas(folder: &str) -> Vec<u8> {
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    dump_pda_of(&ctx, &next, &out, 200);
+    let text = out.borrow().clone();
+    text
+}
+
+fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    let pb0 = next();
+    let pb1 = next();
+    let pb2 = next();
+    let pb3 = next();
+    let pb4 = next();
+    let pb5 = next();
+    let pb6 = next();
+    let mut xml_pda = String::from("<w>");
+    if (pb0 >> 0) % 4 != 0 {
+        xml_pda += "<main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/>";
+    }
+    if (pb0 >> 2) % 4 != 0 {
+        xml_pda += "<background_static x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><texture>box</texture></background_static>";
+    }
+    if (pb0 >> 4) % 4 != 0 {
+        xml_pda += "<noice_static x=\"10\" y=\"10\" width=\"1000\" height=\"700\"><texture>slider</texture></noice_static>";
+    }
+    if (pb0 >> 6) % 4 != 0 {
+        xml_pda += "<caption_static x=\"40\" y=\"20\" width=\"300\" height=\"22\"><text font=\"graffiti22\"/></caption_static>";
+    }
+    if (pb0 >> 8) % 4 != 0 {
+        xml_pda += "<clock_wnd x=\"900\" y=\"20\" width=\"80\" height=\"16\"><text font=\"letterica16\"/></clock_wnd>";
+    }
+    if (pb0 >> 10) % 4 != 0 {
+        xml_pda += "<close_button x=\"980\" y=\"10\" width=\"30\" height=\"20\"><texture>btn</texture></close_button>";
+    }
+    if (pb0 >> 12) % 4 != 0 {
+        xml_pda += "<tab x=\"50\" y=\"50\" width=\"600\" height=\"24\"><button x=\"0\" y=\"0\" width=\"190\" height=\"24\" id=\"eptTasks\"><texture>btn</texture><text>eptTasks</text></button><button x=\"200\" y=\"0\" width=\"190\" height=\"24\" id=\"eptRanking\"><texture>btn</texture><text>eptRanking</text></button><button x=\"400\" y=\"0\" width=\"190\" height=\"24\" id=\"eptLogs\"><texture>btn</texture><text>eptLogs</text></button></tab>";
+    }
+    xml_pda += "</w>";
+    let mut xml_tasks = String::from("<w>");
+    if (pb0 >> 14) % 4 != 0 {
+        xml_tasks += "<main_wnd x=\"20\" y=\"80\" width=\"980\" height=\"660\"/>";
+    }
+    if (pb0 >> 16) % 4 != 0 {
+        xml_tasks += "<background x=\"0\" y=\"0\" width=\"980\" height=\"660\"><texture>frm</texture></background>";
+    }
+    if (pb0 >> 18) % 4 != 0 {
+        xml_tasks += "<center_background x=\"10\" y=\"10\" width=\"960\" height=\"640\"><texture>box</texture></center_background>";
+    }
+    if (pb1 >> 0) % 4 != 0 {
+        xml_tasks += "<line_devider x=\"300\" y=\"0\" width=\"4\" height=\"660\"></line_devider>";
+    }
+    if (pb1 >> 2) % 4 != 0 {
+        xml_tasks += "<map_wnd map_move_step=\"7\">";
+        if (pb1 >> 4) % 4 != 0 {
+            xml_tasks += "<main_wnd x=\"310\" y=\"10\" width=\"650\" height=\"640\"><auto_static x=\"0\" y=\"0\" width=\"650\" height=\"640\"><texture>box</texture></auto_static></main_wnd>";
+        }
+        if (pb1 >> 6) % 4 != 0 {
+            xml_tasks += "<level_frame x=\"20\" y=\"20\" width=\"600\" height=\"500\"></level_frame>";
+        }
+        if (pb1 >> 8) % 4 != 0 {
+            xml_tasks += "<main_map_frame x=\"10\" y=\"10\" width=\"620\" height=\"520\"><auto_static x=\"0\" y=\"0\" width=\"620\" height=\"520\"><texture>frm_back</texture></auto_static></main_map_frame>";
+        }
+        xml_tasks += "</map_wnd>";
+    }
+    if (pb1 >> 10) % 4 != 0 {
+        xml_tasks += "<filter_treasures x=\"10\" y=\"100\" width=\"16\" height=\"16\"><texture>chk</texture></filter_treasures>";
+    }
+    if (pb1 >> 12) % 4 != 0 {
+        xml_tasks += "<filter_primary_objects x=\"10\" y=\"120\" width=\"16\" height=\"16\"><texture>chk</texture></filter_primary_objects>";
+    }
+    if (pb1 >> 14) % 4 != 0 {
+        xml_tasks += "<filter_secondary_tasks x=\"10\" y=\"140\" width=\"16\" height=\"16\"><texture>chk</texture></filter_secondary_tasks>";
+    }
+    if (pb1 >> 16) % 4 != 0 {
+        xml_tasks += "<filter_quest_npcs x=\"10\" y=\"160\" width=\"16\" height=\"16\"><texture>chk</texture></filter_quest_npcs>";
+    }
+    if (pb1 >> 18) % 4 != 0 {
+        xml_tasks += "<storyline_task_item x=\"10\" y=\"200\" width=\"280\" height=\"60\">";
+        if (pb2 >> 0) % 4 != 0 {
+            xml_tasks += "<t_icon x=\"0\" y=\"0\" width=\"50\" height=\"50\"></t_icon>";
+        }
+        if (pb2 >> 2) % 4 != 0 {
+            xml_tasks += "<t_caption x=\"60\" y=\"0\" width=\"200\" height=\"40\"><text font=\"letterica16\"/></t_caption>";
+        }
+        xml_tasks += "</storyline_task_item>";
+    }
+    if (pb2 >> 4) % 4 != 0 {
+        xml_tasks += "<secondary_task_item x=\"10\" y=\"270\" width=\"280\" height=\"60\">";
+        if (pb2 >> 6) % 4 != 0 {
+            xml_tasks += "<t_icon x=\"0\" y=\"0\" width=\"50\" height=\"50\"></t_icon>";
+        }
+        if (pb2 >> 8) % 4 != 0 {
+            xml_tasks += "<t_caption x=\"60\" y=\"0\" width=\"200\" height=\"40\"><text font=\"letterica16\"/></t_caption>";
+        }
+        xml_tasks += "</secondary_task_item>";
+    }
+    if (pb2 >> 10) % 4 != 0 {
+        xml_tasks += "<btn_task_focus x=\"10\" y=\"340\" width=\"40\" height=\"20\"><texture>btn</texture></btn_task_focus>";
+    }
+    if (pb2 >> 12) % 4 != 0 {
+        xml_tasks += "<btn_nav_parent x=\"854\" y=\"458\" width=\"69\" height=\"69\">";
+        if (pb2 >> 14) % 4 != 0 {
+            xml_tasks += "<btn_nav_0 x=\"0\" y=\"0\" width=\"21\" height=\"21\"><window_name>btn_nav_legend</window_name><texture>btn</texture></btn_nav_0>";
+        }
+        if (pb2 >> 16) % 4 != 0 {
+            xml_tasks += "<btn_nav_1 x=\"24\" y=\"0\" width=\"21\" height=\"21\"><window_name>btn_nav_up</window_name><texture>btn</texture></btn_nav_1>";
+        }
+        if (pb2 >> 18) % 4 != 0 {
+            xml_tasks += "<btn_nav_2 x=\"48\" y=\"0\" width=\"21\" height=\"21\"><window_name>btn_nav_zoom_in</window_name><texture>btn</texture></btn_nav_2>";
+        }
+        if (pb3 >> 0) % 4 != 0 {
+            xml_tasks += "<btn_nav_3 x=\"0\" y=\"24\" width=\"21\" height=\"21\"><window_name>btn_nav_left</window_name><texture>btn</texture></btn_nav_3>";
+        }
+        if (pb3 >> 2) % 4 != 0 {
+            xml_tasks += "<btn_nav_4 x=\"24\" y=\"24\" width=\"21\" height=\"21\"><window_name>btn_nav_center</window_name><texture>btn</texture></btn_nav_4>";
+        }
+        if (pb3 >> 4) % 4 != 0 {
+            xml_tasks += "<btn_nav_5 x=\"48\" y=\"24\" width=\"21\" height=\"21\"><window_name>btn_nav_right</window_name><texture>btn</texture></btn_nav_5>";
+        }
+        if (pb3 >> 6) % 4 != 0 {
+            xml_tasks += "<btn_nav_6 x=\"0\" y=\"48\" width=\"21\" height=\"21\"><window_name>btn_nav_zmreset</window_name><texture>btn</texture></btn_nav_6>";
+        }
+        if (pb3 >> 8) % 4 != 0 {
+            xml_tasks += "<btn_nav_7 x=\"24\" y=\"48\" width=\"21\" height=\"21\"><window_name>btn_nav_down</window_name><texture>btn</texture></btn_nav_7>";
+        }
+        if (pb3 >> 10) % 4 != 0 {
+            xml_tasks += "<btn_nav_8 x=\"48\" y=\"48\" width=\"21\" height=\"21\"><window_name>btn_nav_zoom_out</window_name><texture>btn</texture></btn_nav_8>";
+        }
+        xml_tasks += "</btn_nav_parent>";
+    }
+    xml_tasks += "</w>";
+    let mut xml_ranking = String::from("<w>");
+    if (pb3 >> 12) % 4 != 0 {
+        xml_ranking += "<main_wnd x=\"20\" y=\"80\" width=\"980\" height=\"660\"/>";
+    }
+    if (pb3 >> 14) % 4 != 0 {
+        xml_ranking += "<background x=\"0\" y=\"0\" width=\"980\" height=\"660\"><texture>box</texture></background>";
+    }
+    if (pb3 >> 16) % 4 != 0 {
+        xml_ranking += "<down_background x=\"0\" y=\"400\" width=\"980\" height=\"260\"><texture>frm</texture></down_background>";
+    }
+    if (pb3 >> 18) % 4 != 0 {
+        xml_ranking += "<actor_ch_info x=\"10\" y=\"10\" width=\"300\" height=\"120\">";
+        if (pb4 >> 0) % 4 != 0 {
+            xml_ranking += "<icon x=\"0\" y=\"0\" width=\"100\" height=\"100\"></icon>";
+        }
+        if (pb4 >> 2) % 4 != 0 {
+            xml_ranking += "<name_static x=\"110\" y=\"0\" width=\"180\" height=\"20\"><text font=\"letterica16\"/></name_static>";
+        }
+        xml_ranking += "</actor_ch_info>";
+    }
+    if (pb4 >> 4) % 4 != 0 {
+        xml_ranking += "<actor_icon_over x=\"10\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></actor_icon_over>";
+    }
+    if (pb4 >> 6) % 4 != 0 {
+        xml_ranking += "<money_caption x=\"50\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></money_caption>";
+    }
+    if (pb4 >> 8) % 4 != 0 {
+        xml_ranking += "<monster_background x=\"90\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></monster_background>";
+    }
+    if (pb4 >> 10) % 4 != 0 {
+        xml_ranking += "<favorite_weapon_back x=\"130\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></favorite_weapon_back>";
+    }
+    if (pb4 >> 12) % 4 != 0 {
+        xml_ranking += "<achievements_background x=\"170\" y=\"150\" width=\"30\" height=\"30\"><texture>chk_e</texture></achievements_background>";
+    }
+    if (pb4 >> 14) % 4 != 0 {
+        xml_ranking += "<money_value x=\"120\" y=\"60\" width=\"150\" height=\"20\"><text font=\"letterica16\"/></money_value>";
+    }
+    xml_ranking += "</w>";
+    let mut xml_logs = String::from("<w>");
+    if (pb4 >> 16) % 4 != 0 {
+        xml_logs += "<main_wnd x=\"20\" y=\"80\" width=\"980\" height=\"660\"/>";
+    }
+    if (pb4 >> 18) % 4 != 0 {
+        xml_logs += "<background x=\"0\" y=\"0\" width=\"980\" height=\"660\"><texture>frm</texture></background>";
+    }
+    if (pb5 >> 0) % 4 != 0 {
+        xml_logs += "<center_background x=\"10\" y=\"10\" width=\"960\" height=\"640\"><texture>box</texture></center_background>";
+    }
+    if (pb5 >> 2) % 4 != 0 {
+        xml_logs += "<center_caption x=\"20\" y=\"20\" width=\"200\" height=\"20\"><text font=\"letterica16\"/></center_caption>";
+    }
+    if (pb5 >> 4) % 4 != 0 {
+        xml_logs += "<period_caption x=\"300\" y=\"20\" width=\"100\" height=\"20\"><text font=\"letterica16\"/></period_caption>";
+    }
+    if (pb5 >> 6) % 4 != 0 {
+        xml_logs += "<period x=\"420\" y=\"20\" width=\"120\" height=\"20\"><text font=\"letterica16\"/></period>";
+    }
+    if (pb5 >> 8) % 4 != 0 {
+        xml_logs += "<filter_news x=\"20\" y=\"60\" width=\"16\" height=\"16\"><texture>chk</texture></filter_news>";
+    }
+    if (pb5 >> 10) % 4 != 0 {
+        xml_logs += "<filter_talk x=\"60\" y=\"60\" width=\"16\" height=\"16\"><texture>chk</texture></filter_talk>";
+    }
+    if (pb5 >> 12) % 4 != 0 {
+        xml_logs += "<btn_prev_period x=\"560\" y=\"20\" width=\"20\" height=\"20\"><texture>btn</texture></btn_prev_period>";
+    }
+    if (pb5 >> 14) % 4 != 0 {
+        xml_logs += "<btn_next_period x=\"590\" y=\"20\" width=\"20\" height=\"20\"><texture>btn</texture></btn_next_period>";
+    }
+    xml_logs += "</w>";
+    let mut xml_spots = String::from("<w>");
+    if (pb5 >> 16) % 4 != 0 {
+        xml_spots += "<actor_level_spot width=\"20\" height=\"22\"><texture>chk_t</texture></actor_level_spot>";
+    }
+    if (pb5 >> 18) % 4 != 0 {
+        xml_spots += "<actor_level_spot_p width=\"40\" height=\"44\"><texture>btn_h</texture></actor_level_spot_p>";
+    }
+    if (pb6 >> 0) % 4 != 0 {
+        xml_spots += "<storyline_task_location><level_map spot=\"spot_a\"/></storyline_task_location>";
+    }
+    if (pb6 >> 2) % 4 != 0 {
+        xml_spots += "<spot_a width=\"24\" height=\"18\"><texture r=\"255\" g=\"128\" b=\"0\" a=\"200\">chk_e</texture></spot_a>";
+    }
+    if (pb6 >> 4) % 4 != 0 {
+        xml_spots += "<secondary_task_location><level_map spot=\"spot_b\"/></secondary_task_location><spot_b><texture>btn_t</texture></spot_b>";
+    }
+    if (pb6 >> 6) % 4 != 0 {
+        xml_spots += "<no_spot_type><level_map spot=\"spot_none\"/></no_spot_type>";
+    }
+    if (pb6 >> 8) % 4 != 0 {
+        xml_spots += "<bad_spot><level_map spot=\"spot_bare\"/></bad_spot><spot_bare width=\"5\" height=\"5\"/>";
+    }
+    xml_spots += "</w>";
+    let have = next();
+    if have % 9 != 0 {
+        more.insert("configs/ui/pda.xml".to_string(), xml_pda.clone());
+    }
+    if (have >> 4) % 7 != 0 {
+        more.insert("configs/ui/pda_tasks.xml".to_string(), xml_tasks.clone());
+    }
+    if (have >> 8) % 7 != 0 {
+        more.insert("configs/ui/pda_ranking.xml".to_string(), xml_ranking.clone());
+    }
+    if (have >> 12) % 7 != 0 {
+        more.insert("configs/ui/pda_logs.xml".to_string(), xml_logs.clone());
+    }
+    if (have >> 16) % 7 != 0 {
+        more.insert("configs/ui/map_spots.xml".to_string(), xml_spots.clone());
+    }
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+    // The maps: a global map and up to three levels on it.
+    let g = next();
+    let mut game = String::new();
+    if g % 5 != 0 {
+        game += "[global_map]\n";
+        if (g >> 3) % 4 != 0 {
+            game += "texture = ui\\ui_made_up_map\n";
+        }
+        if (g >> 5) % 4 != 0 {
+            game += &if (g >> 7) % 5 == 0 { "bound_rect = 0, 0, nonsense\n".to_string() } else { format!("bound_rect = 0.0, 0.0, {}, {}.0\n", 600 + (g >> 9) % 800, 600 + (g >> 14) % 800) };
+        }
+        if (g >> 19) % 4 != 0 {
+            game += &format!("max_zoom = {}.5\n", 1 + (g >> 21) % 7);
+        }
+    }
+    game += "[level_maps_single]\n";
+    let levels = next() % 4;
+    let mut sections = String::new();
+    for i in 0..levels {
+        let l = next();
+        let name = format!("lvl{}", i);
+        game += &format!("{} =\n", name);
+        if l % 6 != 0 {
+            sections += &format!("[{}]\nglobal_rect = {}.0, {}.0,{}, {}\n", name, 50 + i * 250 + l % 100, 100 + (l >> 7) % 300, 250 + i * 250 + (l >> 9) % 100, 450 + (l >> 13) % 300);
+        }
+        if (l >> 16) % 6 != 0 {
+            more.insert(
+                format!("levels/{}/level.ltx", name),
+                format!(
+                    "[level_map]\n{}bound_rect = -{}.5, -300.0, {}.0, 500.25\n",
+                    if (l >> 19) % 7 == 0 { String::new() } else { format!("texture = map\\map_{}\n", name) },
+                    200 + (l >> 3) % 400,
+                    300 + (l >> 10) % 400
+                ),
+            );
+        }
+    }
+    game += &sections;
+    more.insert("configs/game.ltx".to_string(), game.clone());
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(
+        format!(
+            "files {:08x} {:08x} {:08x} {:08x} {:08x} {:08x}\n",
+            crc32(&to_game_bytes(&xml_pda)),
+            crc32(&to_game_bytes(&xml_tasks)),
+            crc32(&to_game_bytes(&xml_ranking)),
+            crc32(&to_game_bytes(&xml_logs)),
+            crc32(&to_game_bytes(&xml_spots)),
+            crc32(&to_game_bytes(&game))
+        )
+        .into_bytes(),
+    ));
+    dump_pda_of(&ctx, &next, &out, 200);
+    let text = out.borrow().clone();
+    text
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -15672,6 +16144,8 @@ fn main() {
         (Some("mainmenu"), Some(seed)) => dump_main_menu_seed(seed),
         (Some("sequences"), Some(folder)) => dump_sequences(folder),
         (Some("sequence"), Some(seed)) => dump_sequence_seed(seed),
+        (Some("pdas"), Some(folder)) => dump_pdas(folder),
+        (Some("pda"), Some(seed)) => dump_pda_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {
