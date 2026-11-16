@@ -124,6 +124,12 @@
 //                                         then put through made-up hits and the game's time
 //                                         (with the game's random numbers from a seed)
 //   NoolithParityDump combat <seed>       the same over a made-up config
+//   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
+//                                         through and past its length, whether it loads cut
+//                                         short, and effectors playing it for 40 frames
+//   NoolithParityDump envelope <seed>     a made-up envelope (keys of every shape, every way of
+//                                         going on before and after them) at 121 times, and a
+//                                         made-up .ppe through the same
 
 #include "NoolithData/ActionPlanner.h"
 #include "NoolithData/AiGraph.h"
@@ -137,6 +143,7 @@
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Detector.h"
 #include "NoolithData/Game/Items.h"
+#include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/Trade.h"
 #include "NoolithData/Game/Upgrades.h"
 #include "NoolithData/GameInstall.h"
@@ -4175,6 +4182,187 @@ std::string DumpCombatSeed(const std::string& seedText)
     return out;
 }
 
+// --- post-process effectors (Game/PostProcess)
+
+void DumpPostProcessInfo(const noolith::game::PostProcessInfo& info, std::string& out)
+{
+    for (const float value : {info.blur, info.gray, info.dualityH, info.dualityV, info.noiseIntensity, info.noiseGrain, info.noiseFps, info.colorBase[0], info.colorBase[1],
+             info.colorBase[2], info.colorGray[0], info.colorGray[1], info.colorGray[2], info.colorAdd[0], info.colorAdd[1], info.colorAdd[2], info.colorMapInfluence,
+             info.colorMapInterpolate})
+        out += " " + Num(value);
+    out += " [";
+    Escape(info.colorMap1, out);
+    out += "] [";
+    Escape(info.colorMap2, out);
+    out += std::string("] ") + (info.IsIdentity() ? "identity" : "changed") + (info.IsIdentity(0.25f) ? " near\n" : " far\n");
+}
+
+// A .ppe file's bytes: whether they load (and cut short at made-up places), the curves at times
+// before, through and past the file's length, then effectors playing it: added, stopped, taken
+// away and given factors over 40 frames.
+void DumpPostProcessBytes(const std::vector<std::uint8_t>& file, const Next& next, std::string& out)
+{
+    using namespace noolith::game;
+    const auto animation = std::make_shared<PostProcessAnimation>();
+    const bool loaded = animation->Load(file.data(), file.size());
+    out += "bytes " + std::to_string(file.size()) + (loaded ? " loaded" : " refused") + " length " + Num(animation->Length()) + "\ncut";
+    for (int k = 0; k < 12; ++k)
+    {
+        const std::size_t size = file.empty() ? 0 : next() % file.size();
+        PostProcessAnimation part;
+        const bool whole = part.Load(file.data(), size);
+        out += " " + std::to_string(size) + (whole ? "+" : "-") + Num(part.Length());
+    }
+    out += "\n";
+    if (!loaded)
+        return;
+    const float length = animation->Length();
+    for (int k = -2; k <= 20; ++k)
+    {
+        const float time = length * static_cast<float>(k) / 16.0f + (k == -2 ? -1.0f : 0.0f);
+        out += "at " + Num(time);
+        DumpPostProcessInfo(animation->Evaluate(time), out);
+    }
+    PostProcessEffectors playing;
+    float clock = static_cast<float>(next() % 100);
+    for (int frame = 0; frame < 40; ++frame)
+    {
+        const float dt = static_cast<float>(1 + next() % 30) / 60.0f;
+        clock += dt;
+        const int id = static_cast<int>(next() % 4);
+        const std::uint32_t what = next() % 12;
+        std::string did = "-";
+        if (what < 3)
+        {
+            playing.Add(id, animation, what == 0);
+            did = "add";
+        }
+        else if (what == 3)
+        {
+            const float speed = static_cast<float>(1 + next() % 4) / 2.0f;
+            did = playing.Stop(id, speed) ? "stop" : "stop?";
+        }
+        else if (what == 4)
+        {
+            playing.Remove(id);
+            did = "remove";
+        }
+        else if (what == 5)
+        {
+            const float factor = static_cast<float>(next() % 5) / 4.0f;
+            const float speed = static_cast<float>(1 + next() % 6);
+            did = playing.SetDesiredFactor(id, factor, speed) ? "wish" : "wish?";
+        }
+        else if (what == 6)
+        {
+            const float factor = static_cast<float>(next() % 5) / 4.0f;
+            did = playing.SetCurrentFactor(id, factor) ? "set" : "set?";
+        }
+        else if (what == 7)
+        {
+            playing.Add(id, nullptr, true);
+            did = "none";
+        }
+        const PostProcessInfo& now = playing.Update(clock, dt);
+        out += "frame " + std::to_string(frame) + " " + did + " " + std::to_string(id) + " playing " + std::to_string(playing.Count()) + (playing.Has(id) ? "+" : "-");
+        DumpPostProcessInfo(now, out);
+    }
+}
+
+std::string DumpPostProcess(const std::string& path)
+{
+    const noolith::Bytes file = ReadBytes(path);
+    std::uint32_t state = static_cast<std::uint32_t>(file.size());
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::string out;
+    DumpPostProcessBytes(file, next, out);
+    return out;
+}
+
+std::string DumpPostProcessSeed(const std::string& seedText)
+{
+    using namespace noolith::game;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::vector<std::uint8_t> file;
+    const auto u8 = [&file](std::uint32_t v) { file.push_back(static_cast<std::uint8_t>(v)); };
+    const auto u16 = [&file](std::uint32_t v) {
+        file.push_back(static_cast<std::uint8_t>(v));
+        file.push_back(static_cast<std::uint8_t>(v >> 8));
+    };
+    const auto f32 = [&file](float v) {
+        std::uint8_t bytes[4];
+        std::memcpy(bytes, &v, 4);
+        file.insert(file.end(), bytes, bytes + 4);
+    };
+    // An envelope of up to six keys of every shape, their times going up (now and then not).
+    const auto envelope = [&] {
+        u8(next() % 7);
+        u8(next() % 7);
+        const std::uint32_t count = next() % 3 == 0 ? 0 : 1 + next() % 6;
+        u16(count);
+        float time = static_cast<float>(next() % 8) / 4.0f;
+        for (std::uint32_t k = 0; k < count; ++k)
+        {
+            f32(static_cast<float>(static_cast<int>(next() % 401) - 200) / 100.0f);
+            f32(time);
+            const std::uint32_t shape = next() % 7;
+            u8(shape);
+            if (shape != 4)
+                for (int p = 0; p < 7; ++p)
+                    u16(next() % 16 == 0 ? next() : 32768 + next() % 2048 - 1024);
+            if (next() % 10 != 0)
+                time += static_cast<float>(1 + next() % 12) / 8.0f;
+        }
+    };
+    const std::uint32_t versions = next() % 8;
+    const std::uint32_t version = versions == 0 ? 1 : versions == 1 ? 0 : versions == 2 ? 17 : 2;
+    for (int k = 0; k < 4; ++k)
+        u8(version >> (8 * k));
+    for (int c = 0; c < 3; ++c)
+    {
+        f32(static_cast<float>(next() % 3));
+        for (int k = 0; k < 3; ++k)
+            envelope();
+    }
+    for (int k = 0; k < 7; ++k)
+        envelope();
+    if (version >= 2)
+    {
+        envelope();
+        static const char* const maps[] = {"", "fx\\cm_night", "cm_\xf2\xe5\xf1\xf2"};
+        for (const char* c = maps[next() % 3]; *c; ++c)
+            u8(static_cast<std::uint8_t>(*c));
+        if (next() % 4 != 0)
+            u8(0);
+    }
+    if (next() % 12 == 0)
+        file.resize(file.size() - next() % file.size());
+
+    // The first of the envelopes on its own, at times all round its keys.
+    std::string out;
+    Envelope alone;
+    std::size_t pos = 8;
+    const bool read = file.size() > 8 && alone.Load(file.data(), file.size(), pos);
+    out += std::string("envelope ") + (read ? "read " : "not read ") + std::to_string(alone.keys.size()) + " " + std::to_string(alone.behavior[0])
+        + std::to_string(alone.behavior[1]) + " " + Num(alone.Length()) + "\n";
+    for (const Envelope::Key& key : alone.keys)
+        out += " key " + Num(key.value) + " " + Num(key.time) + " " + std::to_string(key.shape) + " " + Num(key.tension) + " " + Num(key.continuity) + " " + Num(key.bias) + " "
+            + Num(key.param[0]) + " " + Num(key.param[1]) + " " + Num(key.param[2]) + " " + Num(key.param[3]) + "\n";
+    out += " values";
+    for (int k = -24; k <= 96; ++k)
+        out += " " + Num(alone.Evaluate(static_cast<float>(k) / 8.0f));
+    out += "\n";
+    DumpPostProcessBytes(file, next, out);
+    return out;
+}
+
 // --- the AI graphs
 
 void AddU32(noolith::Bytes& to, std::uint32_t v)
@@ -6266,6 +6454,10 @@ int main(int argc, char** argv)
         out = DumpCombats(argv[2]);
     else if (what == "combat" && argc > 2)
         out = DumpCombatSeed(argv[2]);
+    else if (what == "ppe" && argc > 2)
+        out = DumpPostProcess(argv[2]);
+    else if (what == "envelope" && argc > 2)
+        out = DumpPostProcessSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

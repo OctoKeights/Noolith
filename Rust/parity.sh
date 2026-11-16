@@ -33,6 +33,9 @@
 #             order, held at its end and with an alpha, whole and damaged in six ways; and the
 #             same for the test videos of Rust/theora-rs (every pixel format, and streams no
 #             game has). Left out when the C++ was built without libtheora
+#   ppe       every post-process effector (.ppe): its curves at times before, through and past
+#             its length, whether it loads cut short at made-up places, and effectors playing
+#             it (added, stopped, taken away, given factors) over 40 frames
 #   dds, thm  every texture (.dds) and its parameters (.thm)
 #   enhance   every texture (.dds) through the enhancer: upscaled, sharpened, packed again
 #   archive   every archive (*.db*, *.xdb*): its table, and each of its files unpacked
@@ -87,6 +90,9 @@
 #             made-up bones, through armour that wears) and the game's time going by, with the
 #             game's random numbers drawn from a seed
 #   combat    the same over made-up configs, 50 times (needs no files)
+#   envelope  a made-up envelope (keys of every shape, every way of going on before the first
+#             and after the last) at 121 times, and a made-up .ppe through what "ppe" does, 50
+#             times (needs no files)
 #   item, trade, upgrade, detector  the same four over made-up configs (values of every shape,
 #             sections missing, lists that lead nowhere or in circles), 50 times each (need
 #             no files)
@@ -181,6 +187,7 @@ else
     total=0
     compare video "$here/theora-rs/tests/data"
 fi
+run ppe -iname '*.ppe'
 run dds -iname '*.dds'
 run thm -iname '*.thm'
 run enhance -iname '*.dds'
@@ -217,6 +224,7 @@ seeded trade 50
 seeded upgrade 50
 seeded detector 50
 seeded combat 50
+seeded envelope 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {

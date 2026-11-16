@@ -126,12 +126,19 @@
 //!                                      put through made-up hits and the game's time (with the
 //!                                      game's random numbers from a seed)
 //!   noolith-parity combat <seed>       the same over a made-up config
+//!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
+//!                                      through and past its length, whether it loads cut short,
+//!                                      and effectors playing it for 40 frames
+//!   noolith-parity envelope <seed>     a made-up envelope (keys of every shape, every way of
+//!                                      going on before and after them) at 121 times, and a
+//!                                      made-up .ppe through the same
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
 use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name, random_float, random_int, seed_game_random, Armor, ArmorFormula, BoneDamage, BoneProtections, Difficulty, EntityCondition, Hit, HitType, Immunities, DIFFICULTY_COUNT, HIT_TYPE_COUNT};
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::ItemCatalogue;
+use noolith_data::game::post_process::{Envelope, PostProcessAnimation, PostProcessEffectors, PostProcessInfo};
 use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
 use noolith_data::ini::NoFiles;
@@ -3989,6 +3996,210 @@ fn dump_combat_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// --- post-process effectors (game::post_process)
+
+fn dump_post_process_info(info: &PostProcessInfo, out: &mut Vec<u8>) {
+    for value in [
+        info.blur,
+        info.gray,
+        info.duality_h,
+        info.duality_v,
+        info.noise_intensity,
+        info.noise_grain,
+        info.noise_fps,
+        info.color_base[0],
+        info.color_base[1],
+        info.color_base[2],
+        info.color_gray[0],
+        info.color_gray[1],
+        info.color_gray[2],
+        info.color_add[0],
+        info.color_add[1],
+        info.color_add[2],
+        info.color_map_influence,
+        info.color_map_interpolate,
+    ] {
+        out.extend_from_slice(format!(" {}", num(value)).as_bytes());
+    }
+    out.extend_from_slice(b" [");
+    escape(&info.color_map1, out);
+    out.extend_from_slice(b"] [");
+    escape(&info.color_map2, out);
+    out.extend_from_slice(format!("] {}{}", if info.is_identity(1e-4) { "identity" } else { "changed" }, if info.is_identity(0.25) { " near\n" } else { " far\n" }).as_bytes());
+}
+
+/// A .ppe file's bytes: whether they load (and cut short at made-up places), the curves at
+/// times before, through and past the file's length, then effectors playing it: added, stopped,
+/// taken away and given factors over 40 frames.
+fn dump_post_process_bytes(file: &[u8], next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
+    let mut animation = PostProcessAnimation::default();
+    let loaded = animation.load(file);
+    let animation = Rc::new(animation);
+    out.extend_from_slice(format!("bytes {}{} length {}\ncut", file.len(), if loaded { " loaded" } else { " refused" }, num(animation.length())).as_bytes());
+    for _ in 0..12 {
+        let size = if file.is_empty() { 0 } else { (next() % file.len() as u32) as usize };
+        let mut part = PostProcessAnimation::default();
+        let whole = part.load(&file[..size]);
+        out.extend_from_slice(format!(" {size}{}{}", if whole { "+" } else { "-" }, num(part.length())).as_bytes());
+    }
+    out.push(b'\n');
+    if !loaded {
+        return;
+    }
+    let length = animation.length();
+    for k in -2..=20 {
+        let time = length * k as f32 / 16.0 + if k == -2 { -1.0 } else { 0.0 };
+        out.extend_from_slice(format!("at {}", num(time)).as_bytes());
+        dump_post_process_info(&animation.evaluate(time), out);
+    }
+    let mut playing = PostProcessEffectors::default();
+    let mut clock = (next() % 100) as f32;
+    for frame in 0..40 {
+        let dt = (1 + next() % 30) as f32 / 60.0;
+        clock += dt;
+        let id = (next() % 4) as i32;
+        let what = next() % 12;
+        let mut did = "-";
+        if what < 3 {
+            playing.add(id, Some(Rc::clone(&animation)), what == 0);
+            did = "add";
+        } else if what == 3 {
+            let speed = (1 + next() % 4) as f32 / 2.0;
+            did = if playing.stop(id, speed) { "stop" } else { "stop?" };
+        } else if what == 4 {
+            playing.remove(id);
+            did = "remove";
+        } else if what == 5 {
+            let factor = (next() % 5) as f32 / 4.0;
+            let speed = (1 + next() % 6) as f32;
+            did = if playing.set_desired_factor(id, factor, speed) { "wish" } else { "wish?" };
+        } else if what == 6 {
+            let factor = (next() % 5) as f32 / 4.0;
+            did = if playing.set_current_factor(id, factor) { "set" } else { "set?" };
+        } else if what == 7 {
+            playing.add(id, None, true);
+            did = "none";
+        }
+        let now = playing.update(clock, dt).clone();
+        out.extend_from_slice(format!("frame {frame} {did} {id} playing {}{}", playing.count(), if playing.has(id) { "+" } else { "-" }).as_bytes());
+        dump_post_process_info(&now, out);
+    }
+}
+
+fn dump_post_process(path: &str) -> Vec<u8> {
+    let file = std::fs::read(path).unwrap_or_default();
+    let state = Cell::new(file.len() as u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut out = Vec::new();
+    dump_post_process_bytes(&file, &next, &mut out);
+    out
+}
+
+fn dump_post_process_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let file: RefCell<Vec<u8>> = RefCell::new(Vec::new());
+    let u8 = |v: u32| file.borrow_mut().push(v as u8);
+    let u16 = |v: u32| file.borrow_mut().extend_from_slice(&(v as u16).to_le_bytes());
+    let f32 = |v: f32| file.borrow_mut().extend_from_slice(&v.to_le_bytes());
+    // An envelope of up to six keys of every shape, their times going up (now and then not).
+    let envelope = || {
+        u8(next() % 7);
+        u8(next() % 7);
+        let count = if next() % 3 == 0 { 0 } else { 1 + next() % 6 };
+        u16(count);
+        let mut time = (next() % 8) as f32 / 4.0;
+        for _ in 0..count {
+            f32(((next() % 401) as i32 - 200) as f32 / 100.0);
+            f32(time);
+            let shape = next() % 7;
+            u8(shape);
+            if shape != 4 {
+                for _ in 0..7 {
+                    u16(if next() % 16 == 0 { next() } else { 32768 + next() % 2048 - 1024 });
+                }
+            }
+            if next() % 10 != 0 {
+                time += (1 + next() % 12) as f32 / 8.0;
+            }
+        }
+    };
+    let versions = next() % 8;
+    let version: u32 = match versions {
+        0 => 1,
+        1 => 0,
+        2 => 17,
+        _ => 2,
+    };
+    for k in 0..4 {
+        u8(version >> (8 * k));
+    }
+    for _ in 0..3 {
+        f32((next() % 3) as f32);
+        for _ in 0..3 {
+            envelope();
+        }
+    }
+    for _ in 0..7 {
+        envelope();
+    }
+    if version >= 2 {
+        envelope();
+        const MAPS: [&[u8]; 3] = [b"", b"fx\\cm_night", b"cm_\xf2\xe5\xf1\xf2"];
+        for &c in MAPS[(next() % 3) as usize] {
+            u8(u32::from(c));
+        }
+        if next() % 4 != 0 {
+            u8(0);
+        }
+    }
+    let mut file = file.into_inner();
+    if next() % 12 == 0 {
+        let cut = (next() % file.len() as u32) as usize;
+        file.truncate(file.len() - cut);
+    }
+
+    // The first of the envelopes on its own, at times all round its keys.
+    let mut out = Vec::new();
+    let mut alone = Envelope::default();
+    let mut pos = 8usize;
+    let read = file.len() > 8 && alone.load(&file, &mut pos);
+    out.extend_from_slice(
+        format!("envelope {}{} {}{} {}\n", if read { "read " } else { "not read " }, alone.keys.len(), alone.behavior[0], alone.behavior[1], num(alone.length())).as_bytes(),
+    );
+    for key in &alone.keys {
+        out.extend_from_slice(
+            format!(
+                " key {} {} {} {} {} {} {} {} {} {}\n",
+                num(key.value),
+                num(key.time),
+                key.shape,
+                num(key.tension),
+                num(key.continuity),
+                num(key.bias),
+                num(key.param[0]),
+                num(key.param[1]),
+                num(key.param[2]),
+                num(key.param[3])
+            )
+            .as_bytes(),
+        );
+    }
+    out.extend_from_slice(b" values");
+    for k in -24..=96 {
+        out.extend_from_slice(format!(" {}", num(alone.evaluate(k as f32 / 8.0))).as_bytes());
+    }
+    out.push(b'\n');
+    dump_post_process_bytes(&file, &next, &mut out);
+    out
+}
+
 fn add_u32(to: &mut Vec<u8>, v: u32) {
     to.extend_from_slice(&v.to_le_bytes());
 }
@@ -6137,6 +6348,8 @@ fn main() {
         (Some("detector"), Some(seed)) => dump_detector_seed(seed),
         (Some("combats"), Some(folder)) => dump_combats(folder),
         (Some("combat"), Some(seed)) => dump_combat_seed(seed),
+        (Some("ppe"), Some(path)) => dump_post_process(path),
+        (Some("envelope"), Some(seed)) => dump_post_process_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {
