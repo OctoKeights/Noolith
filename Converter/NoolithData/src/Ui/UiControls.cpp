@@ -282,6 +282,9 @@ void ScrollView::AddWindow(Window* w, bool deleteWithView)
 
 void ScrollView::RemoveWindow(Window* w)
 {
+    // (A removed window may be deleted here: it can't stay the selected one.)
+    if (selected == w)
+        selected = nullptr;
     if (pad)
         pad->DetachChild(w);
     needRecalc = true;
