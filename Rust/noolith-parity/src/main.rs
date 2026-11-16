@@ -132,6 +132,11 @@
 //!   noolith-parity zone <seed>         six made-up states, each written as its classes write it
 //!                                      for a packet version on one side of a change of the
 //!                                      format (or cut short, or noise), read the same way
+//!   noolith-parity walks <level.ai>    ten walks on a level's graph: from a vertex to one some
+//!                                      links away (or anywhere), the way found and its corners,
+//!                                      then step by step at a made-up speed
+//!   noolith-parity walk <seed>         the same on a made-up grid of cells (holes, links
+//!                                      missing, the ground at several heights)
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -144,6 +149,7 @@ use noolith_data::game::all_spawn::AllSpawn;
 use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name, random_float, random_int, seed_game_random, Armor, ArmorFormula, BoneDamage, BoneProtections, Difficulty, EntityCondition, Hit, HitType, Immunities, DIFFICULTY_COUNT, HIT_TYPE_COUNT};
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::ItemCatalogue;
+use noolith_data::game::level_walker::LevelWalker;
 use noolith_data::game::post_process::{Envelope, PostProcessAnimation, PostProcessEffectors, PostProcessInfo};
 use noolith_data::game::server_entities::{read_alife_object_state, read_shapes, read_zone_spawn_state, AlifeObjectState, SpawnShapeType, ZoneEntity, ZoneSpawnState};
 use noolith_data::chunks::ByteReader;
@@ -151,7 +157,7 @@ use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRAD
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
 use noolith_data::ini::NoFiles;
 use noolith_data::action_planner::{ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState};
-use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph};
+use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph, INVALID_VERTEX};
 use noolith_data::animation::{read_motions, write_nanim};
 use noolith_data::archive::Archive;
 use noolith_data::ogf::{read_ogf, read_ogf_physics};
@@ -5034,6 +5040,172 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
 
 // --- the weather
 
+// --- walking on a level (game::level_walker)
+
+/// Ten walks on a level graph: from a vertex to one some links away (or anywhere), by the way
+/// found and its corners, step by step at a made-up speed.
+fn dump_walk_on(graph: &LevelGraph, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
+    let count = graph.vertex_count();
+    out.extend_from_slice(format!("vertices {count}\n").as_bytes());
+    if count == 0 {
+        return;
+    }
+    // A little off a cell's centre.
+    let offset = || ((next() % 9) as i32 - 4) as f32 * graph.cell_size() / 16.0;
+    for _ in 0..10 {
+        let from = next() % count;
+        let mut at = graph.position(from);
+        at[0] += offset();
+        at[2] += offset();
+        let heading = (next() % 64) as f32 / 10.0 - 3.2;
+        let mut walker = LevelWalker::default();
+        walker.place(graph, &at, heading);
+        let mut to = from;
+        if next() % 5 == 0 {
+            to = next() % count;
+        } else {
+            let steps = 1 + next() % 120;
+            for _ in 0..steps {
+                let link = graph.vertices()[to as usize].links[(next() % 4) as usize];
+                if graph.valid_vertex_id(link) {
+                    to = link;
+                }
+            }
+        }
+        let mut target = graph.position(to);
+        target[0] += offset();
+        target[2] += offset();
+        let given = next() % 2 == 0;
+        let straight = LevelWalker::straight(graph, walker.vertex(), walker.position(), &target);
+        let found = walker.go_to(graph, if given { to } else { INVALID_VERTEX }, &target, 20000);
+        out.extend_from_slice(
+            format!(
+                "walk from {from} ({}) to {to}{}{}{}\n",
+                walker.vertex(),
+                if straight { " straight" } else { " round" },
+                if found { " found " } else { " none " },
+                walker.corners_left()
+            )
+            .as_bytes(),
+        );
+        let speed = (1 + next() % 40) as f32 / 8.0;
+        let turn = (1 + next() % 32) as f32 / 4.0;
+        for _ in 0..40 {
+            if !walker.moving() {
+                break;
+            }
+            let seconds = (1 + next() % 20) as f32 / 20.0;
+            walker.update(graph, seconds, speed, turn);
+            let p = walker.position();
+            out.extend_from_slice(format!(" {} {} {} {} {} {}\n", num(p[0]), num(p[1]), num(p[2]), num(walker.heading()), walker.vertex(), walker.corners_left()).as_bytes());
+        }
+        if next() % 4 == 0 {
+            walker.stop();
+            walker.update(graph, 0.5, speed, turn);
+            let p = walker.position();
+            out.extend_from_slice(
+                format!(" stopped {} {} {} {} {}{}", num(p[0]), num(p[1]), num(p[2]), num(walker.heading()), walker.vertex(), if walker.moving() { " moving\n" } else { " still\n" })
+                    .as_bytes(),
+            );
+        }
+    }
+}
+
+fn dump_walk(path: &str) -> Vec<u8> {
+    let graph = match LevelGraph::read(&std::fs::read(path).unwrap_or_default()) {
+        Ok(graph) => graph,
+        Err(error) => return format!("not a level graph: {error}\n").into_bytes(),
+    };
+    let state = Cell::new(777u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut out = Vec::new();
+    dump_walk_on(&graph, &next, &mut out);
+    out
+}
+
+fn dump_walk_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    // A level graph (version 10) of a grid of cells: some of them holes, some links missing,
+    // the ground at several heights with a step too high here and there.
+    let width = 4 + next() % 7;
+    let depth = 4 + next() % 7;
+    let cell = 0.7f32;
+    let mut index = vec![-1i32; (width * depth) as usize];
+    let mut count = 0u32;
+    for i in &mut index {
+        if next() % 6 != 0 {
+            *i = count as i32;
+            count += 1;
+        }
+    }
+    let mut file = Vec::new();
+    add_u32(&mut file, 10);
+    add_u32(&mut file, count);
+    add_f32(&mut file, cell);
+    add_f32(&mut file, 4.0);
+    for v in [0.0, 0.0, 0.0, (width - 1) as f32 * cell, 4.0, (depth - 1) as f32 * cell] {
+        add_f32(&mut file, v);
+    }
+    file.extend_from_slice(&[0; 16]);
+    const NONE: u32 = 0x7F_FFFF;
+    for x in 0..width {
+        for z in 0..depth {
+            if index[(x * depth + z) as usize] < 0 {
+                continue;
+            }
+            let mut links = [NONE; 4];
+            for (slot, (dx, dz)) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)].into_iter().enumerate() {
+                let (lx, lz) = (x as i32 + dx, z as i32 + dz);
+                if lx < 0 || lz < 0 || lx >= width as i32 || lz >= depth as i32 {
+                    continue;
+                }
+                let there = index[lx as usize * depth as usize + lz as usize];
+                if there >= 0 && next() % 10 != 0 {
+                    links[slot] = there as u32;
+                }
+            }
+            // Four 23-bit links packed into 12 bytes.
+            let mut packed = [0u8; 12];
+            for (l, link) in links.iter().enumerate() {
+                for bit in 0..23 {
+                    if link & (1 << bit) != 0 {
+                        let at = l * 23 + bit;
+                        packed[at / 8] |= 1 << (at % 8);
+                    }
+                }
+            }
+            file.extend_from_slice(&packed);
+            file.extend_from_slice(&[0; 4]); // covers
+            file.extend_from_slice(&[126, 0]); // the plane's normal, straight up
+            let xz = x * depth + z;
+            file.extend_from_slice(&[xz as u8, (xz >> 8) as u8, 0]);
+            let level = next() % 8;
+            let y = if level < 5 {
+                level * 2000
+            } else if level == 5 {
+                30000
+            } else {
+                0
+            };
+            file.extend_from_slice(&(y as u16).to_le_bytes());
+        }
+    }
+    let graph = match LevelGraph::read(&file) {
+        Ok(graph) => graph,
+        Err(error) => return format!("not a level graph: {error}\n").into_bytes(),
+    };
+    let mut out = Vec::new();
+    dump_walk_on(&graph, &next, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -6594,6 +6766,8 @@ fn main() {
         (Some("envelope"), Some(seed)) => dump_post_process_seed(seed),
         (Some("zones"), Some(path)) => dump_server_entities(path),
         (Some("zone"), Some(seed)) => dump_server_entity_seed(seed),
+        (Some("walks"), Some(path)) => dump_walk(path),
+        (Some("walk"), Some(seed)) => dump_walk_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

@@ -994,7 +994,7 @@ impl AiGraphs {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn u16(b: &mut Vec<u8>, v: u16) {
@@ -1013,7 +1013,7 @@ mod tests {
 
     /// A level graph (version 10): 3 x 3 cells of a metre on flat ground, the middle one not
     /// linked (a hole to walk round), the others linked to their neighbours.
-    fn level_file() -> Vec<u8> {
+    pub(crate) fn level_file() -> Vec<u8> {
         let mut b = Vec::new();
         const NONE: u32 = 0x7F_FFFF;
         u32(&mut b, 10);

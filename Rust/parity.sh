@@ -24,6 +24,9 @@
 #   details   a level's level.details: its objects, every slot and the grass put in it
 #   levelai   every level.ai: the level's AI graph, and what it answers to made-up questions
 #             (the vertex at a position and near it, heights, distances, ways between vertices)
+#   walks     every level.ai: ten walks on the level's graph (from a vertex to one some links
+#             away or anywhere, the way found and its corners, then step by step at a made-up
+#             speed, on the ground's height)
 #   gct       every level.gct: a level's cross table
 #   gamegraph every game.graph and all.spawn: the game graph's levels, vertices, edges, death
 #             points and cross tables, and ways between vertices
@@ -95,6 +98,8 @@
 #   zone      six made-up spawn states, each written as its classes write it for a packet
 #             version on one side of a change of the format (or cut short, or noise) and read
 #             the same ways, 50 times (needs no files)
+#   walk      ten walks on a made-up grid of cells (holes, links missing, the ground at several
+#             heights with a step too high here and there), 50 times (needs no files)
 #   envelope  a made-up envelope (keys of every shape, every way of going on before the first
 #             and after the last) at 121 times, and a made-up .ppe through what "ppe" does, 50
 #             times (needs no files)
@@ -179,6 +184,7 @@ run ogf -iname '*.ogf'
 run motions -iname '*.omf' -o -iname '*.ogf'
 run details -iname 'level.details'
 run levelai -iname 'level.ai'
+run walks -iname 'level.ai'
 run gct -iname 'level.gct'
 run gamegraph -iname 'game.graph' -o -iname 'all.spawn'
 run particles -iname 'particles.xr'
@@ -232,6 +238,7 @@ seeded detector 50
 seeded combat 50
 seeded envelope 50
 seeded zone 50
+seeded walk 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {

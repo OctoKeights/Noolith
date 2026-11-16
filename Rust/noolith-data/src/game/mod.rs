@@ -8,3 +8,4 @@ pub mod upgrades;
 pub mod combat;
 pub mod post_process;
 pub mod server_entities;
+pub mod level_walker;

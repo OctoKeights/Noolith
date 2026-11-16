@@ -130,6 +130,11 @@
 //   NoolithParityDump zone <seed>         six made-up states, each written as its classes write
 //                                         it for a packet version on one side of a change of
 //                                         the format (or cut short, or noise), read the same way
+//   NoolithParityDump walks <level.ai>    ten walks on a level's graph: from a vertex to one
+//                                         some links away (or anywhere), the way found and its
+//                                         corners, then step by step at a made-up speed
+//   NoolithParityDump walk <seed>         the same on a made-up grid of cells (holes, links
+//                                         missing, the ground at several heights)
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -149,6 +154,7 @@
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Detector.h"
 #include "NoolithData/Game/Items.h"
+#include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/Game/Trade.h"
@@ -5213,6 +5219,158 @@ std::string DumpAiGraphSeed(const std::string& seedText)
 
 // --- the weather
 
+// --- walking on a level (Game/LevelWalker)
+
+// Ten walks on a level graph: from a vertex to one some links away (or anywhere), by the way
+// found and its corners, step by step at a made-up speed.
+void DumpWalkOn(const noolith::ai::LevelGraph& graph, const Next& next, std::string& out)
+{
+    using noolith::game::LevelWalker;
+    const std::uint32_t count = graph.VertexCount();
+    out += "vertices " + std::to_string(count) + "\n";
+    if (count == 0)
+        return;
+    // A little off a cell's centre.
+    const auto offset = [&next, &graph] { return static_cast<float>(static_cast<int>(next() % 9) - 4) * graph.CellSize() / 16.0f; };
+    for (int walk = 0; walk < 10; ++walk)
+    {
+        const std::uint32_t from = next() % count;
+        float at[3];
+        graph.Position(from, at);
+        at[0] += offset();
+        at[2] += offset();
+        const float heading = static_cast<float>(next() % 64) / 10.0f - 3.2f;
+        LevelWalker walker;
+        walker.Place(graph, at, heading);
+        std::uint32_t to = from;
+        if (next() % 5 == 0)
+            to = next() % count;
+        else
+        {
+            const std::uint32_t steps = 1 + next() % 120;
+            for (std::uint32_t s = 0; s < steps; ++s)
+            {
+                const std::uint32_t link = graph.Vertices()[to].links[next() % 4];
+                if (graph.ValidVertexId(link))
+                    to = link;
+            }
+        }
+        float target[3];
+        graph.Position(to, target);
+        target[0] += offset();
+        target[2] += offset();
+        const bool given = next() % 2 == 0;
+        const bool straight = LevelWalker::Straight(graph, walker.Vertex(), walker.Position(), target);
+        const bool found = walker.GoTo(graph, given ? to : noolith::ai::kInvalidVertex, target, 20000);
+        out += "walk from " + std::to_string(from) + " (" + std::to_string(walker.Vertex()) + ") to " + std::to_string(to) + (straight ? " straight" : " round")
+            + (found ? " found " : " none ") + std::to_string(walker.CornersLeft()) + "\n";
+        const float speed = static_cast<float>(1 + next() % 40) / 8.0f;
+        const float turn = static_cast<float>(1 + next() % 32) / 4.0f;
+        for (int step = 0; step < 40 && walker.Moving(); ++step)
+        {
+            const float seconds = static_cast<float>(1 + next() % 20) / 20.0f;
+            walker.Update(graph, seconds, speed, turn);
+            const float* p = walker.Position();
+            out += " " + Num(p[0]) + " " + Num(p[1]) + " " + Num(p[2]) + " " + Num(walker.Heading()) + " " + std::to_string(walker.Vertex()) + " "
+                + std::to_string(walker.CornersLeft()) + "\n";
+        }
+        if (next() % 4 == 0)
+        {
+            walker.Stop();
+            walker.Update(graph, 0.5f, speed, turn);
+            const float* p = walker.Position();
+            out += " stopped " + Num(p[0]) + " " + Num(p[1]) + " " + Num(p[2]) + " " + Num(walker.Heading()) + " " + std::to_string(walker.Vertex()) + (walker.Moving() ? " moving\n" : " still\n");
+        }
+    }
+}
+
+std::string DumpWalk(const std::string& path)
+{
+    noolith::ai::LevelGraph graph;
+    std::string error, out;
+    if (!graph.Read(ReadBytes(path), &error))
+        return "not a level graph: " + error + "\n";
+    std::uint32_t state = 777;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    DumpWalkOn(graph, next, out);
+    return out;
+}
+
+std::string DumpWalkSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    // A level graph (version 10) of a grid of cells: some of them holes, some links missing,
+    // the ground at several heights with a step too high here and there.
+    const std::uint32_t width = 4 + next() % 7;
+    const std::uint32_t depth = 4 + next() % 7;
+    const float cell = 0.7f;
+    std::vector<int> index(width * depth, -1);
+    std::uint32_t count = 0;
+    for (int& i : index)
+        if (next() % 6 != 0)
+            i = static_cast<int>(count++);
+    noolith::Bytes file;
+    AddU32(file, 10);
+    AddU32(file, count);
+    AddF32(file, cell);
+    AddF32(file, 4.0f);
+    for (const float v : {0.0f, 0.0f, 0.0f, static_cast<float>(width - 1) * cell, 4.0f, static_cast<float>(depth - 1) * cell})
+        AddF32(file, v);
+    file.insert(file.end(), 16, 0);
+    const std::uint32_t none = 0x7FFFFFu;
+    for (std::uint32_t x = 0; x < width; ++x)
+        for (std::uint32_t z = 0; z < depth; ++z)
+        {
+            if (index[x * depth + z] < 0)
+                continue;
+            std::uint32_t links[4] = {none, none, none, none};
+            static const int around[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (int slot = 0; slot < 4; ++slot)
+            {
+                const int lx = static_cast<int>(x) + around[slot][0], lz = static_cast<int>(z) + around[slot][1];
+                if (lx < 0 || lz < 0 || lx >= static_cast<int>(width) || lz >= static_cast<int>(depth))
+                    continue;
+                const int there = index[static_cast<std::size_t>(lx) * depth + static_cast<std::size_t>(lz)];
+                if (there >= 0 && next() % 10 != 0)
+                    links[slot] = static_cast<std::uint32_t>(there);
+            }
+            // Four 23-bit links packed into 12 bytes.
+            std::uint8_t packed[12] = {};
+            for (int l = 0; l < 4; ++l)
+                for (int bit = 0; bit < 23; ++bit)
+                    if (links[l] & (1u << bit))
+                    {
+                        const int at = l * 23 + bit;
+                        packed[at / 8] = static_cast<std::uint8_t>(packed[at / 8] | (1 << (at % 8)));
+                    }
+            file.insert(file.end(), packed, packed + 12);
+            file.insert(file.end(), 4, 0);   // covers
+            file.push_back(126);             // the plane's normal, straight up
+            file.push_back(0);
+            const std::uint32_t xz = x * depth + z;
+            file.push_back(static_cast<std::uint8_t>(xz));
+            file.push_back(static_cast<std::uint8_t>(xz >> 8));
+            file.push_back(0);
+            const std::uint32_t level = next() % 8;
+            const std::uint32_t y = level < 5 ? level * 2000 : level == 5 ? 30000 : 0;
+            file.push_back(static_cast<std::uint8_t>(y));
+            file.push_back(static_cast<std::uint8_t>(y >> 8));
+        }
+    noolith::ai::LevelGraph graph;
+    std::string error, out;
+    if (!graph.Read(file, &error))
+        return "not a level graph: " + error + "\n";
+    DumpWalkOn(graph, next, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -6674,6 +6832,10 @@ int main(int argc, char** argv)
         out = DumpServerEntities(argv[2]);
     else if (what == "zone" && argc > 2)
         out = DumpServerEntitySeed(argv[2]);
+    else if (what == "walks" && argc > 2)
+        out = DumpWalk(argv[2]);
+    else if (what == "walk" && argc > 2)
+        out = DumpWalkSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)
