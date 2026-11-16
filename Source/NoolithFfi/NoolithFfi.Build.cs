@@ -6,7 +6,9 @@ using UnrealBuildTool;
 // The game core in Rust (Rust/noolith-ffi): its C interface, include/noolith.h, and the static
 // library cargo builds. The library is built here, before the modules that use it are compiled:
 // cargo has to be installed (rustup, the MSVC toolchain on Windows). Set NOOLITH_SKIP_CARGO to
-// link the library as it is without running cargo.
+// link the library as it is without running cargo. The library calls LuaJIT without carrying it:
+// a module linking this one has to depend on NoolithScript, which compiles LuaJIT and exports its
+// API.
 public class NoolithFfi : ModuleRules
 {
 	public NoolithFfi(ReadOnlyTargetRules Target) : base(Target)
@@ -56,6 +58,9 @@ public class NoolithFfi : ModuleRules
 
 		ProcessStartInfo Start = new ProcessStartInfo(Cargo, "build --release -p noolith-ffi");
 		Start.WorkingDirectory = Rust;
+		// The script engine calls the LuaJIT the NoolithScript module compiles and exports: the
+		// library is built without one of its own.
+		Start.EnvironmentVariables["NOOLITH_LUAJIT_EXTERNAL"] = "1";
 		Start.UseShellExecute = false;
 		Start.RedirectStandardOutput = true;
 		Start.RedirectStandardError = true;
