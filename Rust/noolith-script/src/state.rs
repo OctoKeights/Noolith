@@ -59,6 +59,22 @@ impl Stack {
         }
     }
 
+    /// The string at `index` as luabind takes a `const char*` (`lua_tostring`): a number is its
+    /// text, anything else is no string.
+    pub fn string_lenient(&self, index: i32) -> String {
+        unsafe {
+            if lua_type(self.l, index) != LUA_TSTRING && lua_type(self.l, index) != LUA_TNUMBER {
+                return String::new();
+            }
+            lua_pushvalue(self.l, index);
+            let mut length = 0usize;
+            let text = lua_tolstring(self.l, -1, &mut length);
+            let result = if text.is_null() { String::new() } else { noolith_data::text::from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length)) };
+            lua_settop(self.l, -2);
+            result
+        }
+    }
+
     /// The number at `index`, or `fallback` if nothing (or nil) was passed there.
     pub fn number_or(&self, index: i32, fallback: f64) -> Result<f64, String> {
         match self.value(index) {

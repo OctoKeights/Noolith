@@ -138,7 +138,9 @@ pub fn register_all(lua: &mut Lua) -> Result<(), String> {
     crate::exports_ini::register_ini(lua)?;
     crate::factory::register_factory(lua)?;
     crate::exports_game::register_game(lua)?;
-    crate::exports_ai::register_ai(lua)
+    crate::exports_ai::register_ai(lua)?;
+    crate::net_packet::register_net_packet(lua)?;
+    crate::exports_server::register_server(lua)
 }
 
 /// The Lua error a C++ `std::runtime_error` thrown by an export becomes (luabind's exception

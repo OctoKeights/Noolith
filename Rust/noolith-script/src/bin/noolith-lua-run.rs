@@ -32,6 +32,8 @@ fn main() {
             if let Some(level) = std::env::args().nth(3) {
                 engine.set_level_name(&level);
             }
+            // (What starting a game does when it makes the simulator; until that is ported.)
+            engine.server_config.borrow_mut().ready = true;
             for line in lines.borrow().iter().filter(|l| l.0 == noolith_script::LogLevel::Error) {
                 eprintln!("the start: {}", line.1.lines().next().unwrap_or(""));
             }

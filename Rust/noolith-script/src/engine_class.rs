@@ -176,6 +176,21 @@ impl Stack {
         Ok(())
     }
 
+    /// Pushes a new object of engine class `C` that holds a `T` instead: a `T` that hands out
+    /// a `C` kept somewhere else (through `ScriptClass::base_ref`), as luabind's objects that
+    /// are references into another object (a server object's `position`).
+    pub fn push_object_as<C: ScriptClass, T: ScriptClass>(&mut self, value: T) -> Result<(), String> {
+        unsafe {
+            let Some(class) = shared(self.l).classes.get(&TypeId::of::<C>()).map(|r| r.class) else {
+                return Err(format!("the class of {} isn't registered", std::any::type_name::<C>()));
+            };
+            let holder = Box::new(Holder { value: UnsafeCell::new(Box::new(value)), borrow: Cell::new(0) });
+            let object = class::push_new_instance(self.l, class);
+            (*object).instance = Box::into_raw(holder).cast();
+        }
+        Ok(())
+    }
+
     /// Replaces the engine object at `index` with `value` (the other half of `get`).
     pub fn put<T: ScriptClass>(&mut self, index: i32, value: T) -> Result<(), String> {
         self.with_mut(index, |slot: &mut T| *slot = value)
@@ -329,6 +344,13 @@ impl<T: ScriptClass> ClassBuilder<'_, T> {
     /// value (read with `Stack::get`, written back with `Stack::put`).
     pub fn function(mut self, name: &str, function: RustFunction) -> Self {
         self.functions.push((name.to_string(), function, Place::Object));
+        self
+    }
+
+    /// A virtual method written as a plain function with its object at 1 (see
+    /// `virtual_method`): for objects shared with the engine, which a call may come back to.
+    pub fn virtual_function(mut self, name: &str, function: RustFunction) -> Self {
+        self.functions.push((name.to_string(), function, Place::Virtual));
         self
     }
 

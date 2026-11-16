@@ -25,10 +25,16 @@ pub mod exports_ini;
 #[cfg(has_luajit)]
 pub mod exports_math;
 #[cfg(has_luajit)]
+pub mod exports_server;
+#[cfg(has_luajit)]
 pub mod factory;
 #[cfg(has_luajit)]
 pub mod ffi;
 pub mod game_time;
+#[cfg(has_luajit)]
+pub mod net_packet;
+#[cfg(has_luajit)]
+pub mod server_objects;
 pub mod math;
 #[cfg(has_luajit)]
 pub mod state;

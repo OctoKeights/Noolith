@@ -1,0 +1,29 @@
+types: userdata | userdata
+empty: 0 | 0 | 0 | true
+returns: 0 | 0 | 0 | 0 | 0
+written: 76 | 0 | 76 | false
+begin: 4660
+ints: 200 | 60000 | -1234 | 4000000000 | -2000000000
+wide: 1234567890123 | -9876543210 | 1.5 | true | false
+vector: 1.2500 -2.5000 3.7500 | 49
+strings: stalker | [] | true | true | 0
+past the end: 0 | 0 | 0 | false | [] | 0.0000 0.0000 0.0000 | 76 | true
+cut: 2 | 255 | 1 | -25536 | 3 | 2 | 7 | 0 | 0 | false | true | 12 | true
+signed: -56
+packed size: 16
+q16: 0.50001 -3.00008 10.00000
+q8: 0.25098 1.00000
+angles: 0.99998 5.28321 0.71686 3.00607 5.79039
+dir size: 8
+dir: 0.0000 1.0000 0.0000 | 0.0000 5.0000 0.0000 | true
+chunks: 1 | 7 | 20
+chunk sizes: 9 | 5 | 1 | 2 | 3 | 11 | inside | 5 | true
+closing nothing: 20
+seek: 1 | 5 | 18
+seek past: 20 | true | 0
+advance: 6 | 2819
+advance past: 20 | true
+after the end: 1 | 4
+begun again: 2 | 0 | 3 | true
+zero inside: 6 | ab0cd | true
+apart: 4 | 1 | 1 | 2

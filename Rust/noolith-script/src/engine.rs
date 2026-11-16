@@ -152,6 +152,8 @@ pub struct Core {
     level_name: RefCell<String>,
     /// What the exports keep between calls, each its own.
     pub(crate) kept: crate::exports_game::Kept,
+    /// What the server objects' constructors read (set when the simulator is made).
+    pub server_config: RefCell<crate::server_objects::ServerConfig>,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -823,6 +825,7 @@ impl Engine {
             graphs: RefCell::new(noolith_data::ai_graph::AiGraphs::new(&data_dir_copy)),
             level_name: RefCell::new(String::new()),
             kept: Default::default(),
+            server_config: Default::default(),
         });
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());

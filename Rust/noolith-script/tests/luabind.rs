@@ -49,3 +49,13 @@ fn ini_file_behaves_as_the_cpp_engines() {
 fn the_game_time_class_behaves_as_the_cpp_engines() {
     same("exports_ctime");
 }
+
+#[test]
+fn net_packet_behaves_as_the_cpp_engines() {
+    same("exports_net_packet");
+}
+
+#[test]
+fn the_server_classes_behave_as_the_cpp_engines() {
+    same("exports_server");
+}
