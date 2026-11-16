@@ -972,6 +972,14 @@ impl AiGraphs {
         self.cross_loaded(&key)
     }
 
+    /// A level's graph and its cross table together (each as `level` and `cross` give them).
+    pub fn level_and_cross(&mut self, level: &str) -> (Option<&LevelGraph>, Option<&CrossTable>) {
+        let key = lower(level);
+        self.load_level(&key);
+        self.load_cross(&key);
+        (self.level_graphs.get(&key).and_then(Option::as_ref), self.cross_loaded(&key))
+    }
+
     /// The level's id in the game graph, or 0xFF.
     pub fn level_id(&mut self, level: &str) -> u8 {
         self.game().and_then(|game| game.find_level(level)).map_or(0xFF, |level| level.id)

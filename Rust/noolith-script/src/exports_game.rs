@@ -716,6 +716,16 @@ fn register_saved_games(lua: &mut Lua) -> Result<(), String> {
 
 /// The rest of `ExportGame` that needs no UI.
 pub(crate) fn register_game_rest(lua: &mut Lua) -> Result<(), String> {
+    // game.translate_string: the string table's text of an id (the id itself if it has none).
+    namespace_function(lua, "game", "translate_string", |s| {
+        let id = s.string_lenient(1);
+        let text = match s.core() {
+            Some(core) => core.ui_context().borrow().strings.translate(&id),
+            None => id,
+        };
+        s.push(&Value::Str(text));
+        Ok(1)
+    });
     register_sound_impl(lua);
     register_actor_stats(lua);
     register_console(lua)?;

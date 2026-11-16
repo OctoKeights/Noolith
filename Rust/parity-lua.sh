@@ -5,9 +5,12 @@
 #   Rust/parity-lua.sh <C++ harness> <converted game folder> <level> [--record]
 #
 # The harness is the C++ NoolithScriptHarness (Converter/ScriptHarness); the game and level are
-# only what it needs to start (the reports use no game data). NOOLITH_LUAJIT_LIB_DIR must be
-# set for the Rust build. With --record the C++ reports are written as <name>.expected, which
-# `cargo test` then holds the Rust engine to.
+# what it starts on. A report named game_* is about that game's data, and one named newgame_*
+# about the new game the engine makes of it: that one the harness runs as soon as its new game
+# is made (--new-game-lua), both engines with the same seed for the scripts' random numbers.
+# The others use no game data. NOOLITH_LUAJIT_LIB_DIR must be set for the Rust build. With
+# --record the C++ reports of the last kind are written as <name>.expected, which `cargo test`
+# then holds the Rust engine to.
 set -u
 if [ $# -lt 3 ]; then
     echo "usage: $0 <C++ harness> <converted game folder> <level> [--record]" >&2
@@ -25,12 +28,18 @@ trap 'rm -rf "$tmp"' EXIT
 bad=0
 for file in "$here"/noolith-script/tests/*.lua; do
     name=$(basename "$file" .lua)
-    NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 1 --quiet --assume-sounds --lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
-    # A report named game_* is about the game it is run on: the Rust engine is started on the
-    # game too, and its recorded report is not one `cargo test` can hold the engine to.
+    # A report named game_* or newgame_* is about the game it is run on: the Rust engine is
+    # started on the game too, and its report is not one `cargo test` can hold the engine to.
     case "$name" in
-        game_*) NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" "$game" "$level" > "$tmp/rust.log" 2>&1 ;;
-        *) NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" > "$tmp/rust.log" 2>&1 ;;
+        newgame_*)
+            NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 0 --quiet --assume-sounds --seed 12345 --new-game-lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
+            NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" "$game" "$level" 12345 > "$tmp/rust.log" 2>&1 ;;
+        game_*)
+            NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 1 --quiet --assume-sounds --lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
+            NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" "$game" "$level" > "$tmp/rust.log" 2>&1 ;;
+        *)
+            NOOLITH_LUA_REPORT="$tmp/cpp" "$harness" "$game" "$level" 1 --quiet --assume-sounds --lua "$(cat "$file")" > "$tmp/cpp.log" 2>&1
+            NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" > "$tmp/rust.log" 2>&1 ;;
     esac
     if [ ! -f "$tmp/cpp" ]; then
         echo "$name: the C++ engine made no report"
@@ -48,7 +57,7 @@ for file in "$here"/noolith-script/tests/*.lua; do
         bad=$((bad + 1))
     fi
     case "$name" in
-        game_*) ;;
+        game_* | newgame_*) ;;
         *) [ "$record" = "--record" ] && [ -f "$tmp/cpp" ] && cp "$tmp/cpp" "$here/noolith-script/tests/$name.expected" ;;
     esac
     rm -f "$tmp/cpp" "$tmp/rust"

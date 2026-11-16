@@ -2,7 +2,10 @@
 //! class system and the engine's exports so far) and prints what it returns. `Rust/parity-lua.sh` uses it to compare the Rust
 //! engine with the C++ one on the same file.
 //!
-//!   noolith-lua-run <file.lua> [game folder [level]]
+//!   noolith-lua-run <file.lua> [game folder [level [seed]]]
+//!
+//! With a game folder the engine is started on the game and a new game made, as the C++ harness
+//! does before its `--new-game-lua`; the seed is the harness's `--seed`.
 
 #[cfg(has_luajit)]
 fn main() {
@@ -26,15 +29,21 @@ fn main() {
     let lua: &mut Lua = match std::env::args().nth(2) {
         Some(game) => {
             let host = noolith_script::engine::DiskHost::default();
+            host.assume_sounds.set(true);
             let lines = host.lines.clone();
             engine = noolith_script::Engine::new(Box::new(host), &game);
             engine.start();
             if let Some(level) = std::env::args().nth(3) {
                 engine.set_level_name(&level);
             }
-            // (What starting a game does when it makes the simulator; until that is ported.)
-            engine.server_config.borrow_mut().ready = true;
-            for line in lines.borrow().iter().filter(|l| l.0 == noolith_script::LogLevel::Error) {
+            if let Some(seed) = std::env::args().nth(4).and_then(|seed| seed.parse::<u32>().ok()) {
+                let _ = engine.lua().run_str(&format!("math.randomseed({seed})"));
+            }
+            if let Err(error) = engine.start_game() {
+                eprintln!("the new game: {error}");
+            }
+            let all = std::env::var_os("NOOLITH_LUA_LOG").is_some();
+            for line in lines.borrow().iter().filter(|l| all || l.0 == noolith_script::LogLevel::Error) {
                 eprintln!("the start: {}", line.1.lines().next().unwrap_or(""));
             }
             engine.lua()

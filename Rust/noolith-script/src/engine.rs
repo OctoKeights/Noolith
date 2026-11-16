@@ -43,6 +43,10 @@ pub trait Host {
     fn game_time(&self) -> u64 {
         0
     }
+    /// The size of what the game is drawn on, in pixels.
+    fn frame_size(&self) -> (u32, u32) {
+        (1920, 1080)
+    }
     /// The player's saved console variables (user.ltx's lines).
     fn read_user_config(&self) -> Option<String> {
         None
@@ -63,11 +67,36 @@ pub trait Host {
     }
 }
 
-/// A host over a folder on disk: the files as they are, the log kept (and shown by whoever
-/// made it), the clock still.
-#[derive(Default)]
+/// A host over a folder on disk, as the script harness has (`Converter/ScriptHarness`): the
+/// files as they are, the log kept (and shown by whoever made it), and a clock whoever made it
+/// moves: the scripts' time from nought, the game's from nine in the morning of 1 June 2012.
 pub struct DiskHost {
     pub lines: Rc<RefCell<Vec<(LogLevel, String)>>>,
+    /// The scripts' clock, ms.
+    pub time_ms: Rc<Cell<u32>>,
+    /// The game's time of day, seconds.
+    pub time_of_day: Rc<Cell<f32>>,
+    /// Take a sound set the data hasn't got as present (its first file): the harness has no
+    /// sound archives.
+    pub assume_sounds: Cell<bool>,
+    /// How many sounds were taken as present.
+    pub assumed: Rc<Cell<u32>>,
+    last_base: RefCell<String>,
+    last_number: Cell<i32>,
+}
+
+impl Default for DiskHost {
+    fn default() -> DiskHost {
+        DiskHost {
+            lines: Rc::default(),
+            time_ms: Rc::default(),
+            time_of_day: Rc::new(Cell::new(9.0 * 3600.0)),
+            assume_sounds: Cell::new(false),
+            assumed: Rc::default(),
+            last_base: RefCell::new(String::new()),
+            last_number: Cell::new(0),
+        }
+    }
 }
 
 impl Host for DiskHost {
@@ -77,8 +106,49 @@ impl Host for DiskHost {
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
         std::fs::read(path).ok().or_else(|| std::fs::read(ignoring_case(path)?).ok())
     }
+    fn file_exists(&self, path: &str) -> bool {
+        let on_disk = |path: &str| if std::path::Path::new(path).exists() { Some(std::path::PathBuf::from(path)) } else { ignoring_case(path) };
+        if on_disk(path).is_some_and(|file| file.is_file()) {
+            return true;
+        }
+        if !self.assume_sounds.get() {
+            return false;
+        }
+        let l = lower(path);
+        if !l.contains("/sounds/") || l.len() < 5 || !l.ends_with(".ogg") {
+            return false;
+        }
+        // Only in folders the harness doesn't have at all: a folder that is here answers for itself.
+        let p = path.replace('\\', "/");
+        if let Some(slash) = p.rfind('/') {
+            if on_disk(&p[..slash]).is_some_and(|folder| folder.is_dir()) {
+                return false;
+            }
+        }
+        // A numbered set (name1, name2, ...) is asked for one after the other: its first file
+        // exists, the rest don't. Any other name asked for on its own exists.
+        let end = l.len() - 4;
+        let digits = l.as_bytes()[..end].iter().rev().take_while(|b| b.is_ascii_digit()).count();
+        let base = &l[..end - digits];
+        let n = if digits == 0 { 0 } else { crate::server_objects::atoi(&l[end - digits..end]) };
+        if n >= 2 && *self.last_base.borrow() == base && self.last_number.get() == n - 1 {
+            self.last_base.borrow_mut().clear();
+            return false;
+        }
+        *self.last_base.borrow_mut() = base.to_string();
+        self.last_number.set(n);
+        self.assumed.set(self.assumed.get() + 1);
+        true
+    }
+    fn time_global(&self) -> u32 {
+        self.time_ms.get()
+    }
+    fn game_time(&self) -> u64 {
+        crate::game_time::generate_time(2012, 6, 1, 0, 0, 0, 0) + (f64::from(self.time_of_day.get()) * 1000.0) as u64
+    }
     fn list_files(&self, folder: &str, mask: &str) -> Vec<String> {
         let ending = lower(mask.trim_start_matches('*'));
+        let folder = if std::path::Path::new(folder).is_dir() { std::path::PathBuf::from(folder) } else { ignoring_case(folder).unwrap_or_else(|| std::path::PathBuf::from(folder)) };
         let mut names: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|entry| entry.path().is_file()).filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| lower(name).ends_with(&ending)).collect();
         names.sort();
         names
@@ -124,7 +194,7 @@ const AUTO_LOAD_TABLE: &CStr = c"XRAY_AutoLoadMetaTable";
 
 /// The engine as the functions it gives the scripts see it.
 pub struct Core {
-    host: Box<dyn Host>,
+    host: Rc<dyn Host>,
     l: *mut lua_State,
     data_dir: String,
     scripts_dir: String,
@@ -154,6 +224,16 @@ pub struct Core {
     pub(crate) kept: crate::exports_game::Kept,
     /// What the server objects' constructors read (set when the simulator is made).
     pub server_config: RefCell<crate::server_objects::ServerConfig>,
+    /// The simulator of the game being played.
+    pub(crate) alife: RefCell<Option<Rc<crate::alife::ALife>>>,
+    /// The game's all.spawn.
+    pub(crate) all_spawn: RefCell<Option<Rc<noolith_data::game::all_spawn::AllSpawn>>>,
+    /// The people and monsters that came onto the level or left it, for the host to show.
+    pub alife_switches: RefCell<Vec<crate::alife::ALifeSwitch>>,
+    /// The objects whose level objects are to be made or dropped (id, online).
+    pub(crate) pending_level_objects: RefCell<Vec<(u16, bool)>>,
+    ui: RefCell<Option<Rc<RefCell<noolith_data::ui::core::Context>>>>,
+    pub(crate) map_spots: RefCell<crate::exports_level::MapSpots>,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -190,7 +270,7 @@ unsafe fn describe(l: *mut lua_State, index: c_int) -> String {
 }
 
 /// Error text with a traceback for the value on top of the stack (pcall's message handler).
-unsafe extern "C-unwind" fn traceback(l: *mut lua_State) -> c_int {
+pub(crate) unsafe extern "C-unwind" fn traceback(l: *mut lua_State) -> c_int {
     let mut message = lua_tolstring(l, 1, std::ptr::null_mut());
     if message.is_null() {
         lua_pushstring(l, c"(error object is not a string)".as_ptr());
@@ -334,6 +414,30 @@ impl Core {
             *self.game_ini.borrow_mut() = Some(ini.clone());
             ini
         })
+    }
+
+    /// The UI's context (its fonts, textures and string table), loaded when first needed.
+    pub fn ui_context(&self) -> Rc<RefCell<noolith_data::ui::core::Context>> {
+        if let Some(have) = self.ui.borrow().clone() {
+            return have;
+        }
+        // The UI asks for "configs/..."; Shadow of Chernobyl's folder is "config" (config_dir knows).
+        let (root, configs) = (self.data_dir.clone(), self.config_dir.clone());
+        let on_disk = move |path: &str| if path == "configs" || path.starts_with("configs/") { format!("{configs}{}", &path[7..]) } else { format!("{root}/{path}") };
+        let (read_host, list_host, list_path) = (self.host.clone(), self.host.clone(), on_disk.clone());
+        let fs = noolith_data::ui::core::FileSystem {
+            read: Rc::new(move |path: &str| read_host.read_file(&on_disk(path)).map(|bytes| from_game_bytes(&bytes))),
+            list: Rc::new(move |folder: &str, mask: &str| list_host.list_files(&list_path(folder), mask)),
+        };
+        let mut context = noolith_data::ui::core::Context::new();
+        let (width, height) = self.host.frame_size();
+        context.load(&fs, width as f32, height as f32);
+        for warning in context.warnings() {
+            self.host.log(LogLevel::Warning, &format!("UI: {warning}"));
+        }
+        let context = Rc::new(RefCell::new(context));
+        *self.ui.borrow_mut() = Some(context.clone());
+        context
     }
 
     /// An ini file from the configs folder ("misc\\smart_names.ltx").
@@ -803,7 +907,7 @@ impl Engine {
         let l = lua.raw();
         let data_dir_copy = data_dir.clone();
         let mut core = Box::new(Core {
-            host,
+            host: Rc::from(host),
             l,
             data_dir,
             scripts_dir,
@@ -826,6 +930,12 @@ impl Engine {
             level_name: RefCell::new(String::new()),
             kept: Default::default(),
             server_config: Default::default(),
+            alife: RefCell::new(None),
+            all_spawn: RefCell::new(None),
+            alife_switches: RefCell::new(Vec::new()),
+            pending_level_objects: RefCell::new(Vec::new()),
+            ui: RefCell::new(None),
+            map_spots: RefCell::new(BTreeMap::new()),
         });
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());
@@ -904,7 +1014,7 @@ impl std::ops::Deref for Engine {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -942,7 +1052,7 @@ mod tests {
         }
     }
 
-    fn engine(files: &[(&str, &str)]) -> (Engine, Rc<RefCell<Vec<String>>>) {
+    pub(crate) fn engine(files: &[(&str, &str)]) -> (Engine, Rc<RefCell<Vec<String>>>) {
         let log = Rc::new(RefCell::new(Vec::new()));
         let host = Files { files: files.iter().map(|(path, text)| (format!("game/{path}"), text.to_string())).collect(), log: log.clone() };
         (Engine::new(Box::new(host), "game\\"), log)

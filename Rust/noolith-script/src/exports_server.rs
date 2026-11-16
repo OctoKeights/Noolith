@@ -361,8 +361,64 @@ fn answers_nil(s: &mut Stack) -> Result<i32, String> {
 
 fn on_death<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     let Ok(o) = object(s, 1) else { return Ok(0) };
-    // (The simulator's clock; none before a game is started.)
-    o.borrow_mut().on_death(Kind::from_number(K), 0);
+    // (The simulator's clock, for an object of the simulator's.)
+    let in_simulator = o.borrow().in_simulator;
+    let time = s.core().filter(|_| in_simulator).and_then(|core| core.alife().map(|alife| alife.game_time(core))).unwrap_or(0);
+    o.borrow_mut().on_death(Kind::from_number(K), time);
+    Ok(0)
+}
+
+/// update: a monster's and a squad's are the simulator's (the zones' do nothing).
+fn update<const K: u16>(s: &mut Stack) -> Result<i32, String> {
+    let Ok(o) = object(s, 1) else { return Ok(0) };
+    let Some(core) = s.core() else { return Ok(0) };
+    let level = Kind::from_number(K);
+    let done = if level.is(Kind::Monster) {
+        match core.alife() {
+            Some(alife) => alife.monster_update(core, &o),
+            // (No simulator: only the question it asks first.)
+            None => core.virtual_bool(&o, "interactive").map(|_| ()),
+        }
+    } else if level.is(Kind::Group) {
+        core.alife().map_or(Ok(()), |alife| alife.group_update(core, &o))
+    } else {
+        Ok(())
+    };
+    done.map_err(crate::exports_alife::lua_error)?;
+    Ok(0)
+}
+
+/// on_unregister: a monster leaves its squad.
+fn on_unregister<const K: u16>(s: &mut Stack) -> Result<i32, String> {
+    let Ok(o) = object(s, 1) else { return Ok(0) };
+    if !Kind::from_number(K).is(Kind::Monster) {
+        return Ok(0);
+    }
+    let (id, group_id, in_simulator) = {
+        let o = o.borrow();
+        (o.id, o.group_id, o.in_simulator)
+    };
+    if group_id != 0xFFFF && in_simulator {
+        if let Some(alife) = s.core().and_then(|core| core.alife()) {
+            if let Some(squad) = alife.object(group_id).filter(|squad| squad.borrow().kind.is(Kind::Group)) {
+                alife.group_unregister_member(&squad, id);
+            }
+        }
+    }
+    Ok(0)
+}
+
+/// cse_alife_monster_abstract:force_set_goodwill(goodwill, to): RELATION_REGISTRY::ForceSetGoodwill,
+/// the personal goodwill set so the general one comes to goodwill.
+fn force_set_goodwill(s: &mut Stack) -> Result<i32, String> {
+    let o = object_of(s, 1, Kind::Monster)?;
+    let (goodwill, to) = (int(s, 2), int(s, 3) as u16);
+    let Some(core) = s.core() else { return Ok(0) };
+    let Some(alife) = core.alife() else { return Ok(0) };
+    let id = o.borrow().id;
+    let community = alife.community_of(id);
+    let relation = alife.with_communities(core, |table| table.relation(community, alife.community_of(to)));
+    alife.set_goodwill(core, id, to, goodwill.wrapping_sub(alife.community_goodwill(community, to)).wrapping_sub(relation));
     Ok(0)
 }
 
@@ -442,10 +498,15 @@ fn squad_members(stack: &mut Stack) -> Result<i32, String> {
     unsafe {
         let l = stack.l;
         lua_newtable(l);
+        let simulator = stack.core().and_then(|core| core.alife().map(|alife| (core, alife)));
         for (i, id) in members.iter().enumerate() {
             lua_newtable(l);
             lua_pushnumber(l, f64::from(*id));
             lua_setfield(l, -2, c"id".as_ptr());
+            if let Some((core, alife)) = &simulator {
+                alife.push_script_object(core, *id);
+                lua_setfield(l, -2, c"object".as_ptr());
+            }
             lua_rawseti(l, -2, i as c_int + 1);
         }
         lua_pushnumber(l, 1.0);
@@ -567,8 +628,7 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
                     s.push_object(BrainRef { object: o, human: false })?;
                     Ok(1)
                 }))
-                // RELATION_REGISTRY::ForceSetGoodwill: the simulator's.
-                .function("force_set_goodwill", nothing)
+                .function("force_set_goodwill", f!(force_set_goodwill))
                 .property(
                     "m_smart_terrain_id",
                     f!(|s| { let v = object_of(s, 1, Kind::Monster)?.borrow().smart_terrain_id; number(s, f64::from(v)) }),
@@ -613,16 +673,24 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
                 .function("register_member", f!(|s| {
                     let o = object_of(s, 1, Kind::Group)?;
                     let member = int(s, 2) as u16;
-                    let mut o = o.borrow_mut();
-                    if !o.members.contains(&member) {
-                        o.members.push(member);
+                    match s.core().and_then(|core| core.alife()) {
+                        Some(alife) => alife.group_register_member(&o, member),
+                        None => {
+                            let mut o = o.borrow_mut();
+                            if !o.members.contains(&member) {
+                                o.members.push(member);
+                            }
+                        }
                     }
                     Ok(0)
                 }))
                 .function("unregister_member", f!(|s| {
                     let o = object_of(s, 1, Kind::Group)?;
                     let member = int(s, 2) as u16;
-                    o.borrow_mut().members.retain(|m| *m != member);
+                    match s.core().and_then(|core| core.alife()) {
+                        Some(alife) => alife.group_unregister_member(&o, member),
+                        None => o.borrow_mut().members.retain(|m| *m != member),
+                    }
                     Ok(0)
                 }))
                 .function("commander_id", f!(|s| { let v = object_of(s, 1, Kind::Group)?.borrow().members.first().copied().unwrap_or(0xFFFF); number(s, f64::from(v)) }))
@@ -750,7 +818,7 @@ fn register_kind<const K: u16, const P: u16>(lua: &mut Lua) -> Result<(), String
             .virtual_function("on_spawn", nothing)
             .virtual_function("on_before_register", nothing)
             .virtual_function("on_register", nothing)
-            .virtual_function("on_unregister", nothing)
+            .virtual_function("on_unregister", on_unregister::<K>)
             .virtual_function("keep_saved_data_anyway", answers_false)
             .virtual_function("switch_online", nothing)
             .virtual_function("switch_offline", nothing);
@@ -759,12 +827,12 @@ fn register_kind<const K: u16, const P: u16>(lua: &mut Lua) -> Result<(), String
         Set::Creature | Set::Monster => {
             b = b.virtual_function("g_team", g_team::<K>).virtual_function("g_squad", g_squad::<K>).virtual_function("g_group", g_group::<K>).virtual_function("on_death", on_death::<K>);
             if set == Set::Monster {
-                b = b.virtual_function("update", nothing);
+                b = b.virtual_function("update", update::<K>);
             }
         }
         Set::Zone => {
             b = b
-                .virtual_function("update", nothing)
+                .virtual_function("update", update::<K>)
                 .virtual_function("smart_touch", nothing)
                 .virtual_function("enabled", answers_false)
                 .virtual_function("suitable", answers_zero)
@@ -774,7 +842,7 @@ fn register_kind<const K: u16, const P: u16>(lua: &mut Lua) -> Result<(), String
                 .virtual_function("detect_probability", answers_zero);
         }
         Set::Group => {
-            b = b.virtual_function("update", nothing).virtual_function("get_current_task", answers_nil);
+            b = b.virtual_function("update", update::<K>).virtual_function("get_current_task", answers_nil);
         }
         Set::Item => {
             b = b.virtual_function("bfUseful", answers_true);

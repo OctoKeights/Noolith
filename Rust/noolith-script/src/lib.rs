@@ -6,6 +6,8 @@
 //! Built only when LuaJIT is to hand (`NOOLITH_LUAJIT_LIB_DIR`, see `build.rs`).
 
 #[cfg(has_luajit)]
+pub mod alife;
+#[cfg(has_luajit)]
 pub mod catalogue;
 #[cfg(has_luajit)]
 pub mod class;
@@ -19,11 +21,17 @@ pub mod exports;
 #[cfg(has_luajit)]
 pub mod exports_ai;
 #[cfg(has_luajit)]
+pub mod exports_alife;
+#[cfg(has_luajit)]
 pub mod exports_game;
 #[cfg(has_luajit)]
 pub mod exports_ini;
 #[cfg(has_luajit)]
+pub mod exports_level;
+#[cfg(has_luajit)]
 pub mod exports_math;
+#[cfg(has_luajit)]
+pub mod exports_patrol;
 #[cfg(has_luajit)]
 pub mod exports_server;
 #[cfg(has_luajit)]
