@@ -138,6 +138,22 @@ for id = 0, 65534 do
 end
 say("map spots", #spots, table.concat(spots, " "))
 
+-- What iterate_objects makes of its function's answer: anything but false and nil stops it (no
+-- cast fails), and the function's error reaches the caller as the call's last argument, the
+-- function itself, not as its message.
+do
+    local seen = 0
+    local ok, what = pcall(function() alife():iterate_objects(function(o) seen = seen + 1 return 5 end) end)
+    say("iterate, a number", ok, type(what), seen)
+    seen = 0
+    ok, what = pcall(function() alife():iterate_objects(function(o) seen = seen + 1 return nil end) end)
+    say("iterate, nil", ok, type(what), seen > 5)
+    seen = 0
+    local failing = function(o) seen = seen + 1 error("stop it") end
+    ok, what = pcall(function() alife():iterate_objects(failing) end)
+    say("iterate, an error", ok, type(what), what == failing, seen)
+end
+
 local text = table.concat(out, "\n") .. "\n"
 local path = os.getenv("NOOLITH_LUA_REPORT")
 if path then

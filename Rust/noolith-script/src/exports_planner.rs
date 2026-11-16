@@ -9,6 +9,7 @@
 use crate::engine::{core_of, Core};
 use crate::engine_class::{ClassBuilder, ScriptClass};
 use crate::exports::{quiet, QUIET};
+use crate::exports_alife::script_error;
 use crate::exports_objects::ObjectHandle;
 use crate::ffi::*;
 use crate::game_object::ObjectRef;
@@ -80,11 +81,6 @@ impl ScriptClass for PlannerActionHandle {
             None
         }
     }
-}
-
-/// A script the planner called failed: see `SCRIPT_ERROR`.
-fn script_error(_: String) -> String {
-    crate::state::SCRIPT_ERROR.to_string()
 }
 
 fn q<T>(_: T) -> String {

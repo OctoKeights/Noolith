@@ -384,7 +384,7 @@ fn update<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     } else {
         Ok(())
     };
-    done.map_err(crate::exports_alife::lua_error)?;
+    done.map_err(crate::exports_alife::script_error)?;
     Ok(0)
 }
 

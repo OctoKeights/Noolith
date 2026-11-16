@@ -196,8 +196,6 @@ const ENGINE_SERVER_CLASSES: &[(&str, &str)] = &[
 /// SPAWN_VERSION of Call of Pripyat's xrServerEntities
 const SPAWN_VERSION: u16 = 128;
 
-/// luabind's cast_failed: a script's function returned something of another type than asked.
-pub const CAST_FAILED: &str = "unable to make cast";
 
 /// CALifeSimulatorBase::spawn_item: the section with the id, four digits at least.
 fn name_with_id(section: &str, id: u16) -> String {
@@ -341,14 +339,14 @@ impl Core {
     pub fn virtual_bool(&self, object: &ServerRef, name: &str) -> Result<bool, String> {
         match self.call_virtual(object, name, &[], Wanted::Bool)? {
             Given::Bool(value) => Ok(value),
-            _ => Err(CAST_FAILED.to_string()),
+            _ => Ok(false),
         }
     }
 
     pub fn virtual_task(&self, object: &ServerRef, name: &str, arguments: &[Arg]) -> Result<Option<SmartTerrainTask>, String> {
         match self.call_virtual(object, name, arguments, Wanted::Task)? {
             Given::Task(task) => Ok(task),
-            _ => Err(CAST_FAILED.to_string()),
+            _ => Ok(None),
         }
     }
 

@@ -451,7 +451,7 @@ fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let id = object.borrow().desc.id;
     let Some(server) = core.alife().and_then(|alife| alife.object(id)) else { return nil(stack) };
-    match core.call_virtual(&server, "spawn_ini", &[], Wanted::Kept).map_err(crate::exports_alife::lua_error)? {
+    match core.call_virtual(&server, "spawn_ini", &[], Wanted::Kept).map_err(crate::exports_alife::script_error)? {
         Given::Kept(kept) => unsafe {
             lua_rawgeti(stack.l, LUA_REGISTRYINDEX, kept);
             luaL_unref(stack.l, LUA_REGISTRYINDEX, kept);

@@ -2,7 +2,7 @@
 //! xrGame/alife_simulator_script.cpp): `alife()` and its `alife_simulator`, and
 //! `relation_registry`.
 
-use crate::alife::{ALife, Arg, CAST_FAILED};
+use crate::alife::{ALife, Arg};
 use crate::engine::Core;
 use crate::engine_class::ScriptClass;
 use crate::exports::QUIET;
@@ -20,13 +20,10 @@ pub struct ALifeHandle;
 
 impl ScriptClass for ALifeHandle {}
 
-/// An engine error on its way into a script: a failed cast is a C++ exception luabind words so.
-pub(crate) fn lua_error(error: String) -> String {
-    if error == CAST_FAILED {
-        format!("std::exception: '{CAST_FAILED}'")
-    } else {
-        error
-    }
+/// A script the engine called from inside one of its functions failed: what the function's
+/// caller gets is not the script's message (see `SCRIPT_ERROR`).
+pub(crate) fn script_error(_: String) -> String {
+    crate::state::SCRIPT_ERROR.to_string()
 }
 
 /// The simulator a method was called on (the object at 1 is the `alife()` handle).
@@ -153,7 +150,7 @@ fn kill_entity(stack: &mut Stack) -> Result<i32, String> {
             v.killer_id = v.id;
         }
     }
-    core.virtual_nothing(&victim, "on_death", &[Arg::Object(killer.as_ref())]).map_err(lua_error)?;
+    core.virtual_nothing(&victim, "on_death", &[Arg::Object(killer.as_ref())]).map_err(script_error)?;
     Ok(0)
 }
 
@@ -170,14 +167,10 @@ fn iterate_objects(stack: &mut Stack) -> Result<i32, String> {
             lua_pushvalue(l, 2);
             alife.push_script_object(core, id);
             if lua_pcall(l, 1, 1, top + 1) != 0 {
-                let message = stack.string_lenient(-1);
                 lua_settop(l, top);
-                return Err(message);
+                return Err(script_error(String::new()));
             }
-            if lua_type(l, -1) != LUA_TBOOLEAN {
-                lua_settop(l, top);
-                return Err(lua_error(CAST_FAILED.to_string()));
-            }
+            // (Whatever it gives is taken as a boolean: luabind's call fails no cast.)
             let stop = lua_toboolean(l, -1) != 0;
             lua_settop(l, top);
             if stop {
