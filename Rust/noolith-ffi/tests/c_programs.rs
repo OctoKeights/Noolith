@@ -26,7 +26,7 @@ fn luajit() -> Option<PathBuf> {
 /// Builds tests/c/<name>.c (or .cpp) with LuaJIT, which every program linking the library links
 /// (the library calls it and doesn't carry it); None (and why, printed) if it can't be built
 /// here.
-fn build(name: &str) -> Option<PathBuf> {
+fn build(name: &str) -> Option<Built> {
     let Some(lua) = luajit() else {
         eprintln!("skipped: NOOLITH_LUAJIT_LIB_DIR names no LuaJIT library");
         return None;
@@ -34,7 +34,24 @@ fn build(name: &str) -> Option<PathBuf> {
     build_with(name, &[lua])
 }
 
-fn build_with(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
+/// A program built for a test, removed again when the test is done with it (each is tens of
+/// megabytes).
+struct Built(PathBuf);
+
+impl std::ops::Deref for Built {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Built {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn build_with(name: &str, extra: &[PathBuf]) -> Option<Built> {
     static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = BUILT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let Some(lib) = library() else {
@@ -56,7 +73,7 @@ fn build_with(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
         .arg(&out)
         .status();
     match made {
-        Ok(status) if status.success() => Some(out),
+        Ok(status) if status.success() => Some(Built(out)),
         Ok(status) => panic!("{name}.c did not build: {status}"),
         Err(error) => {
             eprintln!("skipped: no C compiler ({error})");
