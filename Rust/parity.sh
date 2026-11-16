@@ -79,6 +79,11 @@
 #             one level: the reports, every file written, the indexes and the manifest
 #   oggs      the X-Ray parameters of every .ogg of an install
 #   sounds    every .ogg of an install decoded to samples
+#   converter the two converter programs (NoolithConverter, built by CMake and by cargo) given
+#             the same command lines: wrong ones, and for each game folder identify, archives,
+#             list, levels, verify, index, extract, textures and convert. What each prints to
+#             both outputs (but for the seconds a run took and the progress lines, which the
+#             threads tell in any order), how it ends, and every file it writes
 set -u
 if [ $# -lt 2 ]; then
     echo "usage: $0 <C++ build folder> <game folder>..." >&2
@@ -86,10 +91,12 @@ if [ $# -lt 2 ]; then
 fi
 here=$(cd "$(dirname "$0")" && pwd)
 cpp="$1/Tests/NoolithParityDump"
+cppconverter="$1/NoolithConverter/NoolithConverter"
 shift
 [ -x "$cpp" ] || { echo "no $cpp: build Converter with CMake first" >&2; exit 2; }
-(cd "$here" && cargo build --release -q -p noolith-parity) || exit 2
+(cd "$here" && cargo build --release -q -p noolith-parity -p noolith-converter) || exit 2
 rust="$here/target/release/noolith-parity"
+rustconverter="$here/target/release/NoolithConverter"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 bad=0
@@ -227,4 +234,73 @@ whole levels
 whole conversion
 whole oggs
 whole sounds
+
+# program <arguments...>: both converter programs with these arguments, each in a folder of its
+# own (so "out" in the arguments is each one's own folder). Compared: what they print, with the
+# seconds a run took and the progress lines taken out; how they end; the files in "out".
+tidy() {
+    sed -e 's/.*\r//' -e '/^  [a-z ]*: [0-9]*% ([0-9]*\/[0-9]*)$/d' -e 's/ in [0-9.]* s$/ in S s/' -e 's/"seconds": [^,]*,/"seconds": S,/' "$1"
+}
+program() {
+    rm -rf "$tmp/c" "$tmp/r"
+    mkdir -p "$tmp/c" "$tmp/r"
+    (cd "$tmp/c" && "$cppconverter" "$@" > ../c.out 2> ../c.err; echo "$?" >> ../c.err)
+    (cd "$tmp/r" && "$rustconverter" "$@" > ../r.out 2> ../r.err; echo "$?" >> ../r.err)
+    commands=$((commands + 1))
+    tidy "$tmp/c.out" > "$tmp/c.tidy"
+    tidy "$tmp/r.out" > "$tmp/r.tidy"
+    for manifest in "$tmp/c/out/manifest.json" "$tmp/r/out/manifest.json"; do
+        [ -f "$manifest" ] && tidy "$manifest" > "$manifest.tidy" && rm "$manifest"
+    done
+    if cmp -s "$tmp/c.tidy" "$tmp/r.tidy" && cmp -s "$tmp/c.err" "$tmp/r.err" && diff -r -q "$tmp/c" "$tmp/r" > /dev/null; then
+        return
+    fi
+    differ=$((differ + 1))
+    [ "$differ" -le 5 ] && echo "  differs: NoolithConverter $*"
+}
+
+if [ -x "$cppconverter" ]; then
+    commands=0
+    differ=0
+    program
+    program nothing
+    program identify
+    program identify "$tmp/nowhere"
+    program list "$tmp/nowhere" '*' more
+    program convert "$tmp/nowhere"
+    program convert "$tmp/nowhere" out --glb --no-enhance
+    program convert "$tmp/nowhere" out --threads
+    program convert "$tmp/nowhere" out --threads x
+    program convert "$tmp/nowhere" out --steps text,,bogus
+    program convert "$tmp/nowhere" out --pattern
+    program convert "$tmp/nowhere" out --what
+    program index out "$tmp/nowhere"
+    echo "converter  wrong command lines: $commands commands, $differ differ"
+    bad=$((bad + differ))
+    while IFS= read -r game; do
+        case "$game" in
+            /*) ;;
+            *) game="$PWD/$game" ;;
+        esac
+        commands=0
+        differ=0
+        program identify "$game"
+        program archives "$game"
+        program list "$game"
+        program list "$game" '*.ltx'
+        program levels "$game"
+        program verify "$game"
+        program verify "$game" 'configs\*.xml'
+        program index out "$game"
+        program extract "$game" '*.script' out
+        program extract "$game" 'no\such\*' out
+        program textures "$game" out 'textures\ui\ui_c*'
+        program convert "$game" out --steps models,animations,physics,text,copy --threads 1
+        program convert "$game" out --steps text,,copy --pattern 'configs\ui\*' --glb --no-enhance --threads 2
+        echo "converter  $game: $commands commands, $differ differ"
+        bad=$((bad + differ))
+    done < "$tmp/games"
+else
+    echo "converter: left out (no $cppconverter)"
+fi
 [ "$bad" -eq 0 ]
