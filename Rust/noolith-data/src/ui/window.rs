@@ -159,7 +159,7 @@ pub const MOUSE_3: i32 = 2;
 
 /// A window, shared.
 pub type Wnd = Rc<dyn Window>;
-type WeakWnd = Weak<dyn Window>;
+pub type WeakWnd = Weak<dyn Window>;
 
 /// What a callback is given: the sender and the message's data.
 pub type CallbackFunction = dyn Fn(Option<&dyn Window>, Option<&dyn Any>);
@@ -431,6 +431,24 @@ pub trait Window: 'static {
         true
     }
 
+    // CUICellItem's
+    /// Two items group when this says so.
+    fn equal_to(&self, other: Option<&dyn Window>) -> bool {
+        crate::ui::drag_drop::cell_item_equal_to(self.as_window(), other)
+    }
+    /// The count text ("x3"), or a type's own.
+    fn update_item_text(&self) {
+        crate::ui::drag_drop::cell_item_update_item_text(self.as_window())
+    }
+    /// The condition bar's fill (0..1), or a negative value for none.
+    fn condition_value(&self) -> f32 {
+        -1.0
+    }
+    /// Draws the icon at a rectangle (UI units), turned a quarter for vertical lists.
+    fn draw_icon(&self, rect: &Rect, turned: bool, color: Color) {
+        crate::ui::drag_drop::cell_item_draw_icon(self.as_window(), rect, turned, color)
+    }
+
     /// What the class's destructor does before CUIWindow's (see [`window_destroy`]).
     fn on_destroy(&self) {}
 }
@@ -611,6 +629,26 @@ macro_rules! window_override {
     (dispatch, $f:path) => {
         fn dispatch(&self, cmd: i32, param: i32) -> bool {
             $f(self, cmd, param)
+        }
+    };
+    (equal_to, $f:path) => {
+        fn equal_to(&self, other: Option<&dyn $crate::ui::window::Window>) -> bool {
+            $f(self, other)
+        }
+    };
+    (update_item_text, $f:path) => {
+        fn update_item_text(&self) {
+            $f(self)
+        }
+    };
+    (condition_value, $f:path) => {
+        fn condition_value(&self) -> f32 {
+            $f(self)
+        }
+    };
+    (draw_icon, $f:path) => {
+        fn draw_icon(&self, rect: &$crate::ui::core::Rect, turned: bool, color: $crate::ui::core::Color) {
+            $f(self, rect, turned, color)
         }
     };
     (on_destroy, $f:path) => {

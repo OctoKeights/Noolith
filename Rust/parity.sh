@@ -169,6 +169,11 @@
 #             ui_keybinding.xml and default bindings): the tree, every key shown, then 150
 #             made-up doings (keys clicked and pressed, saved, undone, the list scrolled)
 #   keybinding  the same over made-up files, 50 times (needs no files)
+#   dragdrops  the inventory lists of each game folder's layouts (the nodes with cell_width),
+#             made with UIHelper, then 80 made-up doings with a pool of items: put in, taken
+#             out, grouped, dragged from one list to another, the lists cleared and resized
+#   dragdrop  the same over made-up layouts, with UIHelper's other makers, 50 times (needs no
+#             files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -341,6 +346,7 @@ seeded window 50
 seeded control 50
 seeded uidialog 50
 seeded keybinding 50
+seeded dragdrop 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -383,6 +389,7 @@ folder bindings
 folder layouts
 folder messageboxes
 folder keybindings
+folder dragdrops
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

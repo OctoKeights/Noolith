@@ -225,6 +225,10 @@
 //                                         bindings), then 150 made-up doings: keys clicked and
 //                                         pressed, saved, undone
 //   NoolithParityDump keybinding <seed>   the same over made-up files
+//   NoolithParityDump dragdrops <folder>  the inventory lists of a game folder's layouts (the nodes
+//                                         with cell_width): made, then 80 made-up doings with a
+//                                         pool of items (put in, taken out, dragged, grouped)
+//   NoolithParityDump dragdrop <seed>     the same over made-up layouts
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -287,6 +291,7 @@
 #include "NoolithData/Ui/UiXmlInit.h"
 #include "NoolithData/Ui/UiDialog.h"
 #include "NoolithData/Ui/UiKeyBinding.h"
+#include "NoolithData/Ui/UiDragDrop.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -11166,6 +11171,547 @@ std::string DumpKeyBindingSeed(const std::string& seedText)
     return out;
 }
 
+// --- the inventory's lists (Ui/UiDragDrop, Ui/UiHelper)
+
+struct DumpCellItem : noolith::ui::CellItem
+{
+    float cond = -1.0f;
+    float ConditionValue() const override { return cond; }
+};
+
+// Whoever handles the lists (the actor menu): it gets their items' events, and passes none on.
+struct DumpListTarget : noolith::ui::Window
+{
+    std::string* out = nullptr;
+    explicit DumpListTarget(const char* name) : noolith::ui::Window(name) {}
+    void SendMessage(noolith::ui::Window* sender, int msg, void*) override { *out += "  msg " + (sender ? sender->WindowName() : std::string("-")) + " " + std::to_string(msg) + "\n"; }
+};
+
+// Lists made from nodes of a layout, and made-up doings with a pool of items: put in, taken out,
+// dragged from one to another, grouped, the lists cleared, compacted and resized.
+void DumpDragDropOf(noolith::ui::Context& ctx, const noolith::ui::XmlReader& xml, const std::vector<std::pair<std::string, int>>& paths, const Next& next, std::string& out, int steps)
+{
+    using namespace noolith::ui;
+    static int numbers[12] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    DumpListTarget* root = new DumpListTarget("root");
+    root->out = &out;
+    root->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+    std::vector<DragDropList*> lists;
+    std::vector<Static*> extras;
+    for (const auto& [path, index] : paths)
+    {
+        DragDropList* l = XmlInit::CreateDragDropList(xml, path, root, index);
+        if (!l)
+            continue;
+        l->SetWindowName("list" + std::to_string(lists.size()));
+        lists.push_back(l);
+        const std::uint32_t n = next();
+        const Vec2 cell(static_cast<float>(l->CellSize().x), static_cast<float>(l->CellSize().y));
+        const Vec2 apart(static_cast<float>(l->CellSize().x + l->CellsSpacing().x), static_cast<float>(l->CellSize().y + l->CellsSpacing().y));
+        if (n % 3 == 0)
+        {
+            Static* h = new Static("highlight");
+            h->InitTexture("box");
+            h->SetStretchTexture(true);
+            h->SetWndPos(Vec2(l->GetAbsoluteRect().x1, l->GetAbsoluteRect().y1));
+            h->SetWndSize(cell);
+            h->Show((n >> 4) % 2 == 0);
+            l->highlighter = h;
+            l->highlighterSpacing = apart;
+            extras.push_back(h);
+        }
+        if ((n >> 6) % 3 == 0)
+        {
+            Static* b = new Static("blocker");
+            b->InitTexture("chk_t");
+            b->SetStretchTexture(true);
+            b->SetWndPos(Vec2(l->GetAbsoluteRect().x1, l->GetAbsoluteRect().y1));
+            b->SetWndSize(cell);
+            l->blocker = b;
+            l->blockerSpacing = apart;
+            l->maxCapacity = Vec2i(l->CellsCapacity().x + static_cast<int>((n >> 9) % 3), l->CellsCapacity().y + static_cast<int>((n >> 12) % 2));
+            extras.push_back(b);
+        }
+        out += "list " + path + " " + std::to_string(index) + " " + RectText(l->GetAbsoluteRect()) + " cell " + std::to_string(l->CellSize().x) + "x" + std::to_string(l->CellSize().y) + " sp " +
+               std::to_string(l->CellsSpacing().x) + "x" + std::to_string(l->CellsSpacing().y) + " cap " + std::to_string(l->CellsCapacity().x) + "x" + std::to_string(l->CellsCapacity().y) + " flags " +
+               std::to_string(l->autoGrow) + std::to_string(l->grouping) + std::to_string(l->customPlacement) + std::to_string(l->verticalPlacement) + std::to_string(l->alwaysShowScroll) +
+               std::to_string(l->conditionBar) + std::to_string(l->virtualCells) + std::to_string(l->virtualAlignX) + std::to_string(l->virtualAlignY) + " " + std::to_string(l->backColor) + " " +
+               std::to_string(static_cast<int>(l->GetAlignment())) + "\n";
+    }
+    std::vector<DumpCellItem*> pool(12, nullptr);
+    const auto nameOf = [](const Window* w) { return w ? w->WindowName() : std::string("-"); };
+    // The list an item is in (its number), -2 for one grouped under an item that is in none, -1
+    // for one that is nowhere.
+    const auto where = [&](const CellItem* p) {
+        for (std::size_t i = 0; i < lists.size(); ++i)
+            if (lists[i]->IsOwner(p))
+                return static_cast<int>(i);
+        for (DumpCellItem* r : pool)
+            if (r && r->HasChild(p))
+                return -2;
+        return -1;
+    };
+    // An item out of its list with the ones it groups: they are in no list either.
+    const auto freed = [](CellItem* item) {
+        if (item)
+            for (CellItem* c : item->Childs())
+                c->SetOwnerList(nullptr);
+    };
+    const auto itemText = [&](CellItem* c) {
+        std::string text = nameOf(c) + " " + RectText(c->GetAbsoluteRect()) + " grid " + std::to_string(c->gridSize.x) + "x" + std::to_string(c->gridSize.y) + " data " +
+                           (c->data ? std::to_string(*static_cast<int*>(c->data)) : std::string("-")) + " owner " + nameOf(c->OwnerList()) + " " + std::to_string(c->selected) + std::to_string(c->mark) + " childs";
+        for (CellItem* g : c->Childs())
+            text += " " + nameOf(g);
+        for (Window* w : c->GetChildWndList())
+        {
+            text += " [" + w->WindowName() + " " + std::to_string(w->IsShown()) + " " + RectText(w->GetWndRect());
+            if (w->WindowName() == "Text")
+                text += " " + static_cast<Static*>(w)->GetText();
+            else
+                text += " " + Num(static_cast<ProgressBar*>(w)->GetProgressPos());
+            text += "]";
+        }
+        return text;
+    };
+    const auto report = [&] {
+        root->Update();
+        ctx.draw.Clear();
+        root->Draw();
+        DragDropList::DrawDragItem();
+        std::string tree;
+        DumpTreeOf(root, 0, tree);
+        out += " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " tree " + Crc(tree) + " drag " + nameOf(DragDropList::DragItem()) + " " +
+               nameOf(DragDropList::DragTarget()) + "\n";
+        for (DragDropList* l : lists)
+        {
+            const Vec2i pick = l->PickCell(ctx.cursor);
+            out += " " + nameOf(l) + " cap " + std::to_string(l->CellsCapacity().x) + "x" + std::to_string(l->CellsCapacity().y) + " items " + std::to_string(l->ItemsCount()) + " all " +
+                   std::to_string(l->AllItems().size()) + " pick " + std::to_string(pick.x) + "," + std::to_string(pick.y) + "\n";
+            for (std::size_t i = 0; i < l->ItemsCount(); ++i)
+                out += "  " + itemText(l->GetItemIdx(i)) + "\n";
+        }
+        for (DumpCellItem* p : pool)
+            if (p && where(p) < 0)
+                out += "  out " + std::to_string(where(p)) + " " + itemText(p) + "\n";
+    };
+    const auto drop = [&] {
+        CellItem* d = DragDropList::DragItem();
+        if (!d)
+            return;
+        DragDropList* t = DragDropList::DragTarget();
+        DragDropList* from = d->OwnerList();
+        out += " drop " + nameOf(d) + " " + nameOf(from) + " " + nameOf(t) + "\n";
+        if (t && from && t->CanSetItem(d))
+        {
+            CellItem* taken = from->RemoveItem(d, false);
+            DragDropList::EndDrag();
+            out += " taken " + nameOf(taken) + "\n";
+            if (taken)
+                t->SetItem(taken, ctx.cursor);
+        }
+        else
+            DragDropList::EndDrag();
+    };
+    report();
+    for (int step = 0; step < steps && !lists.empty(); ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 16;
+        const std::size_t slot = (n >> 4) % pool.size();
+        const std::size_t li = (n >> 8) % lists.size();
+        DragDropList* l = lists[li];
+        DumpCellItem* p = pool[slot];
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + " " + std::to_string(slot) + " " + std::to_string(li) + "\n";
+        if (what < 3)
+        {
+            if (!p)
+            {
+                p = new DumpCellItem();
+                p->SetWindowName("item" + std::to_string(slot));
+                p->gridSize = Vec2i(1 + static_cast<int>(m % 3), 1 + static_cast<int>((m >> 2) % 2));
+                if ((m >> 4) % 4 != 0)
+                    p->InitTexture((m >> 6) % 2 != 0 ? "btn_e" : "chk_e");
+                if ((m >> 7) % 3 != 0)
+                    p->InitDecorations();
+                p->cond = (m >> 9) % 4 == 0 ? -1.0f : static_cast<float>((m >> 11) % 11) / 10.0f;
+                p->data = &numbers[slot];
+                pool[slot] = p;
+                out += " made " + itemText(p) + "\n";
+            }
+            else
+            {
+                const int at = where(p);
+                if (at == -1)
+                {
+                    out += " can " + std::to_string(l->CanSetItem(p)) + "\n";
+                    if (m % 3 == 0)
+                    {
+                        const Rect r = l->GetAbsoluteRect();
+                        l->SetItem(p, Vec2(r.x1 + static_cast<float>((m >> 3) % 300) - 20.0f, r.y1 + static_cast<float>((m >> 12) % 300) - 20.0f));
+                    }
+                    else
+                        l->SetItem(p);
+                }
+                else if (at >= 0)
+                {
+                    CellItem* got = lists[static_cast<std::size_t>(at)]->RemoveItem(p, m % 2 == 0);
+                    freed(got);
+                    out += " removed " + nameOf(got) + "\n";
+                }
+                else
+                {
+                    for (DumpCellItem* r : pool)
+                        if (r && r->HasChild(p))
+                        {
+                            CellItem* got = r->PopChild(m % 2 == 0 ? p : nullptr);
+                            out += " popped " + nameOf(got) + " from " + nameOf(r) + "\n";
+                            break;
+                        }
+                }
+            }
+        }
+        else if (what == 3)
+        {
+            float x = static_cast<float>(m % 1024);
+            float y = static_cast<float>((m >> 10) % 768);
+            if ((n >> 12) % 3 != 0 && l->ItemsCount() > 0)
+            {
+                const Rect r = l->GetItemIdx((n >> 14) % l->ItemsCount())->GetAbsoluteRect();
+                x = (r.x1 + r.x2) / 2.0f;
+                y = (r.y1 + r.y2) / 2.0f;
+            }
+            ctx.cursor.set(x, y);
+            const bool handled = root->OnMouseAction(x, y, WINDOW_MOUSE_MOVE);
+            DragDropList::UpdateDrag(lists);
+            out += " move " + Num(x) + " " + Num(y) + " " + std::to_string(handled) + "\n";
+        }
+        else if (what == 4 || what == 5 || what == 7)
+        {
+            static const int others[4] = {WINDOW_RBUTTON_DOWN, WINDOW_MOUSE_WHEEL_UP, WINDOW_MOUSE_WHEEL_DOWN, WINDOW_LBUTTON_DB_CLICK};
+            const int action = what == 4 ? WINDOW_LBUTTON_DOWN : what == 5 ? WINDOW_LBUTTON_UP : others[m % 4];
+            if (action == WINDOW_LBUTTON_DOWN)
+                ctx.mouseDown[0] = true;
+            if (action == WINDOW_LBUTTON_UP)
+                ctx.mouseDown[0] = false;
+            const bool handled = root->OnMouseAction(ctx.cursor.x, ctx.cursor.y, action);
+            out += " mouse " + std::to_string(action) + " " + std::to_string(handled) + "\n";
+            if (action == WINDOW_LBUTTON_UP)
+                drop();
+        }
+        else if (what == 6)
+        {
+            // An item dragged: seen under the cursor, the button down on it (long enough after the
+            // last click to be one of its own), moved to a list and let go.
+            if (l->ItemsCount() > 0)
+            {
+                const Rect r = l->GetItemIdx((n >> 14) % l->ItemsCount())->GetAbsoluteRect();
+                float x = (r.x1 + r.x2) / 2.0f;
+                float y = (r.y1 + r.y2) / 2.0f;
+                ctx.cursor.set(x, y);
+                root->OnMouseAction(x, y, WINDOW_MOUSE_MOVE);
+                ctx.timeMs += 300;
+                root->Update();
+                ctx.mouseDown[0] = true;
+                const bool down = root->OnMouseAction(x, y, WINDOW_LBUTTON_DOWN);
+                const Rect to = lists[m % lists.size()]->GetAbsoluteRect();
+                x = to.x1 + static_cast<float>((m >> 4) % 200) - 10.0f;
+                y = to.y1 + static_cast<float>((m >> 12) % 200) - 10.0f;
+                ctx.cursor.set(x, y);
+                const bool moved = root->OnMouseAction(x, y, WINDOW_MOUSE_MOVE);
+                DragDropList::UpdateDrag(lists);
+                out += " dragged " + std::to_string(down) + std::to_string(moved) + " " + Num(x) + " " + Num(y) + " " + nameOf(DragDropList::DragItem()) + " " + nameOf(DragDropList::DragTarget()) + "\n";
+                ctx.draw.Clear();
+                root->Draw();
+                DragDropList::DrawDragItem();
+                out += " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + "\n";
+                ctx.mouseDown[0] = false;
+                const bool up = root->OnMouseAction(x, y, WINDOW_LBUTTON_UP);
+                out += " up " + std::to_string(up) + "\n";
+                drop();
+            }
+        }
+        else if (what == 8)
+            l->Compact();
+        else if (what == 9)
+        {
+            if (m % 3 == 0)
+            {
+                const bool destroy = (m >> 2) % 2 == 0;
+                std::vector<CellItem*> inside = l->AllItems();
+                if (destroy)
+                    for (DumpCellItem*& r : pool)
+                        if (r && std::find(inside.begin(), inside.end(), r) != inside.end())
+                            r = nullptr;
+                l->ClearAll(destroy);
+                if (!destroy)
+                    for (CellItem* c : inside)
+                        c->SetOwnerList(nullptr);
+                out += " cleared " + std::to_string(destroy) + " " + std::to_string(inside.size()) + "\n";
+            }
+            else
+            {
+                const Vec2 at(static_cast<float>((m >> 2) % 1024), static_cast<float>((m >> 12) % 768));
+                const Vec2i pick = l->PickCell(at);
+                out += " pick " + std::to_string(pick.x) + "," + std::to_string(pick.y) + " can " + std::to_string(l->CanSetItem(p)) + " owner " + std::to_string(p ? l->IsOwner(p) : false) + "\n";
+            }
+        }
+        else if (what == 10)
+        {
+            if ((n >> 12) % 2 == 0)
+                switch (m % 5)
+                {
+                case 0: l->SetCellsCapacity(Vec2i(static_cast<int>((m >> 3) % 8), static_cast<int>((m >> 6) % 7))); break;
+                case 1: l->SetStartCellsCapacity(Vec2i(static_cast<int>((m >> 3) % 8), static_cast<int>((m >> 6) % 7))); break;
+                case 2: l->SetCellSize(Vec2i(20 + static_cast<int>((m >> 3) % 40), 20 + static_cast<int>((m >> 9) % 40))); break;
+                case 3: l->SetCellsSpacing(Vec2i(static_cast<int>((m >> 3) % 4), static_cast<int>((m >> 5) % 4))); break;
+                default: l->maxCapacity = Vec2i(static_cast<int>((m >> 3) % 9), static_cast<int>((m >> 7) % 8)); break;
+                }
+        }
+        else if (what == 11)
+        {
+            const bool on = (m >> 4) % 2 == 0;
+            switch (m % 11)
+            {
+            case 0: l->autoGrow = on; break;
+            case 1: l->grouping = on; break;
+            case 2: l->customPlacement = on; break;
+            case 3: l->verticalPlacement = on; break;
+            case 4: l->alwaysShowScroll = on; break;
+            case 5: l->conditionBar = on; break;
+            case 6: l->virtualCells = on; break;
+            case 7:
+                l->virtualAlignX = static_cast<int>((m >> 5) % 3);
+                l->virtualAlignY = static_cast<int>((m >> 7) % 3);
+                break;
+            case 8: l->backColor = (m >> 5) % 3 == 0 ? 0x00FFFFFFu : (m >> 5) % 3 == 1 ? 0xFFFFFFFFu : 0x80FF0000u; break;
+            case 9:
+                if (l->highlighter)
+                    l->highlighter->Show(on);
+                break;
+            default: l->Show(on || (m >> 5) % 2 == 0); break;
+            }
+        }
+        else if (what == 12)
+        {
+            if (p)
+                switch (m % 5)
+                {
+                case 0: p->selected = !p->selected; break;
+                case 1: p->mark = !p->mark; break;
+                case 2: p->cond = (m >> 3) % 4 == 0 ? -1.0f : static_cast<float>((m >> 5) % 11) / 10.0f; break;
+                case 3: p->SetCountText((m >> 3) % 2 == 0 ? "" : "7/30"); break;
+                default: p->UpdateItemText(); break;
+                }
+        }
+        else if (what == 13)
+        {
+            if (p && where(p) == -1)
+            {
+                for (DumpCellItem*& r : pool)
+                    if (r && p->HasChild(r))
+                        r = nullptr;
+                out += " destroyed " + nameOf(p) + "\n";
+                delete p;
+                pool[slot] = nullptr;
+            }
+        }
+        else if (what == 14)
+            ctx.timeMs += m % 500;
+        else
+        {
+            switch (m % 5)
+            {
+            case 0: l->SendMessage(root, SCROLLBAR_VSCROLL); break;
+            case 1: l->SendMessage(p, DRAG_DROP_ITEM_DRAG); break;
+            case 2: l->SendMessage(p, 77); break;
+            case 3: DragDropList::EndDrag(); break;
+            default: DragDropList::UpdateDrag(lists); break;
+            }
+        }
+        report();
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    DragDropList::EndDrag();
+    std::vector<DumpCellItem*> loose;
+    for (DumpCellItem* p : pool)
+        if (p && where(p) == -1)
+            loose.push_back(p);
+    delete root;
+    for (DumpCellItem* p : loose)
+        delete p;
+    for (Static* s : extras)
+        delete s;
+}
+
+std::string DumpDragDrops(const std::string& folder)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    Context ctx;
+    const FileSystem fs = DumpGameFiles(folder);
+    ctx.Load(fs, 1024.0f, 768.0f);
+    std::string out;
+    for (const std::string& name : fs.list("configs/ui", "*.xml"))
+    {
+        XmlReader xml;
+        if (!ctx.LoadXml(xml, name) || !xml.Root())
+            continue;
+        // Every list under the root, and under the first node of each name there.
+        std::vector<std::pair<std::string, int>> paths;
+        std::vector<std::string> seen;
+        for (const auto& child : xml.Root()->children)
+        {
+            if (std::find(seen.begin(), seen.end(), child->name) != seen.end())
+                continue;
+            seen.push_back(child->name);
+            for (int i = 0; i < xml.Root()->ChildCount(child->name); ++i)
+                if (!xml.ReadAttrib(xml.NavigateToNode(child->name, i), "cell_width").empty())
+                    paths.emplace_back(child->name, i);
+            std::vector<std::string> under;
+            for (const auto& inner : child->children)
+            {
+                if (std::find(under.begin(), under.end(), inner->name) != under.end())
+                    continue;
+                under.push_back(inner->name);
+                for (int i = 0; i < child->ChildCount(inner->name); ++i)
+                    if (!xml.ReadAttrib(xml.NavigateToNode(child->name + ":" + inner->name, i), "cell_width").empty())
+                        paths.emplace_back(child->name + ":" + inner->name, i);
+            }
+        }
+        if (paths.empty())
+            continue;
+        out += "file " + name + " " + std::to_string(paths.size()) + "\n";
+        DumpDragDropOf(ctx, xml, paths, next, out, 80);
+    }
+    return out;
+}
+
+std::string DumpDragDropSeed(const std::string& seedText)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::map<std::string, std::string> more;
+    const std::uint32_t deco = next();
+    std::string item = "<w>";
+    if (deco % 7 != 0)
+        item += "<cell_item_text x=\"" + std::to_string((deco >> 3) % 20) + "\" y=\"2\" width=\"30\" height=\"16\"><text font=\"letterica16\" color=\"red\"/></cell_item_text>";
+    if ((deco >> 8) % 5 != 0)
+    {
+        const std::string tag = (deco >> 11) % 3 == 0 ? "condition_progess_bar" : "condition_progress_bar";
+        item += "<" + tag + " x=\"0\" y=\"0\" width=\"" + std::to_string(20 + (deco >> 13) % 30) + "\" height=\"" + std::to_string(3 + (deco >> 18) % 5) +
+                "\" horz=\"1\" min=\"0\" max=\"1\" pos=\"0\"><progress><texture>slider</texture></progress></" + tag + ">";
+    }
+    item += "</w>";
+    if ((deco >> 21) % 6 != 0)
+        more["configs/ui/actor_menu_item.xml"] = item;
+    std::string layout = "<w>";
+    const std::uint32_t count = 1 + next() % 3;
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        const std::uint32_t a = next();
+        const std::uint32_t b = next();
+        const std::uint32_t c = next();
+        layout += "<dragdrop x=\"" + std::to_string(20 + i * 330 + a % 40) + "\" y=\"" + std::to_string(30 + (a >> 6) % 200) + "\" width=\"" + std::to_string(100 + (a >> 14) % 220) + "\" height=\"" +
+                  std::to_string(60 + (a >> 19) % 300) + "\"";
+        layout += " cell_width=\"" + std::to_string(b % 13 == 0 ? 0 : 20 + b % 40) + "\" cell_height=\"" + std::to_string(20 + (b >> 6) % 40) + "\" cell_sp_x=\"" + std::to_string((b >> 12) % 4) +
+                  "\" cell_sp_y=\"" + std::to_string((b >> 14) % 4) + "\" cols_num=\"" + std::to_string((b >> 16) % 8) + "\" rows_num=\"" + std::to_string((b >> 19) % 7) + "\"";
+        if (c % 2 == 0)
+            layout += " unlimited=\"1\"";
+        if ((c >> 1) % 2 == 0)
+            layout += " group_similar=\"1\"";
+        if ((c >> 2) % 4 == 0)
+            layout += " custom_placement=\"0\"";
+        if ((c >> 4) % 4 == 0)
+            layout += " vertical_placement=\"1\"";
+        if ((c >> 6) % 3 == 0)
+            layout += " always_show_scroll=\"1\"";
+        if ((c >> 8) % 2 == 0)
+            layout += " condition_progress_bar=\"1\"";
+        if ((c >> 9) % 5 == 0)
+            layout += std::string(" virtual_cells=\"1\" vc_vert_align=\"") + ((c >> 12) % 3 == 0 ? "c" : (c >> 12) % 3 == 1 ? "b" : "t") + "\" vc_horiz_align=\"" +
+                      ((c >> 14) % 3 == 0 ? "c" : (c >> 14) % 3 == 1 ? "r" : "l") + "\"";
+        if ((c >> 16) % 4 == 0)
+            layout += (c >> 18) % 2 == 0 ? " color=\"green\"" : " a=\"0\" r=\"200\"";
+        if ((c >> 19) % 5 == 0)
+            layout += " alignment=\"c\"";
+        layout += "/>";
+    }
+    const std::uint32_t others = next();
+    if ((others >> 0) % 4 != 0)
+        layout += "<wnd x=\"1\" y=\"2\" width=\"30\" height=\"40\"/>";
+    if ((others >> 2) % 4 != 0)
+        layout += "<st x=\"5\" y=\"6\" width=\"80\" height=\"20\"><texture>btn_e</texture><text>st_ok</text></st>";
+    if ((others >> 4) % 4 != 0)
+        layout += "<bar x=\"7\" y=\"50\" width=\"90\" height=\"8\"><progress><texture>slider</texture></progress></bar>";
+    if ((others >> 6) % 4 != 0)
+        layout += "<btn x=\"9\" y=\"70\" width=\"40\" height=\"20\"><texture>btn</texture><text>st_ok</text></btn>";
+    if ((others >> 8) % 4 != 0)
+        layout += "<chk x=\"60\" y=\"70\" width=\"16\" height=\"16\"><texture>chk</texture></chk>";
+    if ((others >> 10) % 4 != 0)
+        layout += "<frame x=\"100\" y=\"10\" width=\"120\" height=\"90\"><texture>frm</texture></frame>";
+    if ((others >> 12) % 4 != 0)
+        layout += "<line x=\"100\" y=\"110\" width=\"120\" height=\"6\"><texture>ln</texture></line>";
+    if ((others >> 14) % 4 != 0)
+        layout += "<view x=\"230\" y=\"10\" width=\"150\" height=\"200\"/>";
+    layout += "</w>";
+    more["configs/ui/dd.xml"] = layout;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    if (next() % 3 == 0)
+        ctx.textureSize = [](const std::string& texture) { return texture == "ui\\ui_grid" ? Vec2(128.0f, 32.0f) : Vec2(); };
+    std::string out = "files " + Crc(item) + " " + Crc(layout) + "\n";
+    XmlReader xml;
+    out += "loaded " + std::to_string(ctx.LoadXml(xml, "dd.xml")) + "\n";
+    // UIHelper's makers over the same layout, some attached to a window and some to none.
+    {
+        const std::uint32_t par = next();
+        Window* holder = new Window("holder");
+        holder->SetWndRect(Rect(10.0f, 10.0f, 500.0f, 400.0f));
+        std::vector<Window*> made;
+        std::vector<Window*> orphans;
+        made.push_back(XmlInit::CreateWindow(xml, "wnd", (par >> 0) % 4 == 0 ? nullptr : holder));
+        made.push_back(XmlInit::CreateStatic(xml, "st", (par >> 2) % 4 == 0 ? nullptr : holder, 1));
+        made.push_back(XmlInit::CreateTextWnd(xml, "st", (par >> 4) % 4 == 0 ? nullptr : holder));
+        made.push_back(XmlInit::CreateProgressBar(xml, "bar", (par >> 6) % 4 == 0 ? nullptr : holder));
+        made.push_back(XmlInit::Create3tButton(xml, "btn", (par >> 8) % 4 == 0 ? nullptr : holder, 1));
+        made.push_back(XmlInit::CreateCheck(xml, "chk", (par >> 10) % 4 == 0 ? nullptr : holder));
+        made.push_back(XmlInit::CreateFrameWindow(xml, "frame", (par >> 12) % 4 == 0 ? nullptr : holder));
+        made.push_back(XmlInit::CreateFrameLine(xml, "line", (par >> 14) % 4 == 0 ? nullptr : holder));
+        made.push_back(XmlInit::CreateScrollView(xml, "view", (par >> 16) % 4 == 0 ? nullptr : holder));
+        made.push_back(XmlInit::CreateStatic(xml, "st", (par >> 18) % 4 == 0 ? nullptr : holder, 1));
+        for (std::size_t i = 0; i < made.size(); ++i)
+        {
+            out += "helper " + std::to_string(i) + " " + (made[i] ? made[i]->WindowName() + " " + std::to_string(made[i]->IsAutoDelete()) : std::string("-")) + "\n";
+            if (made[i] && !made[i]->GetParent())
+                orphans.push_back(made[i]);
+        }
+        std::string tree;
+        DumpTreeOf(holder, 0, tree);
+        for (Window* w : orphans)
+            DumpTreeOf(w, 0, tree);
+        out += tree;
+        for (Window* w : orphans)
+            delete w;
+        delete holder;
+    }
+    std::vector<std::pair<std::string, int>> paths;
+    for (std::uint32_t i = 0; i < count + 1; ++i)
+        paths.emplace_back("dragdrop", static_cast<int>(i));
+    DumpDragDropOf(ctx, xml, paths, next, out, 200);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -12695,6 +13241,10 @@ int main(int argc, char** argv)
         out = DumpKeyBindings(argv[2]);
     else if (what == "keybinding" && argc > 2)
         out = DumpKeyBindingSeed(argv[2]);
+    else if (what == "dragdrops" && argc > 2)
+        out = DumpDragDrops(argv[2]);
+    else if (what == "dragdrop" && argc > 2)
+        out = DumpDragDropSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

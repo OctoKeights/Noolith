@@ -225,6 +225,8 @@
 //!                                      bindings), then 150 made-up doings: keys clicked and
 //!                                      pressed, saved, undone
 //!   noolith-parity keybinding <seed>   the same over made-up files
+//!   noolith-parity dragdrops <folder>  the inventory lists of a game folder's layouts
+//!   noolith-parity dragdrop <seed>     the same over made-up layouts
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -293,6 +295,8 @@ use noolith_data::ui::xml_init;
 use noolith_data::ui::dialog::{current_dialog_holder, dialog_construct, dialog_on_destroy, dialog_on_keyboard_action, dialog_show, set_current_dialog_holder, DialogExt, DialogHolder, MessageBoxEx, MessageBoxExt, ScriptWnd, ScriptWndExt};
 use noolith_data::ui::core::UiRef;
 use noolith_data::ui::key_binding::{EditKeyBindExt, KeyBinding, KeyBindingExt, SharedBindings};
+use noolith_data::ui::drag_drop::{cell_item_construct, cell_item_draw, cell_item_on_destroy, cell_item_on_mouse_action, cell_item_update, drag_item, drag_target, draw_drag_item, end_drag, update_drag, CellItemData, CellItemExt, DragDropListExt, Vec2i};
+use noolith_data::ui::window::StaticData;
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -12040,6 +12044,649 @@ fn dump_key_binding_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
+// --- the inventory's lists (Ui/UiDragDrop, Ui/UiHelper)
+
+struct DumpCellData {
+    cond: Cell<f32>,
+}
+
+fn dump_cell_condition(this: &dyn Window) -> f32 {
+    window_data::<DumpCellData>(this).cond.get()
+}
+
+noolith_data::window_type! {
+    pub struct DumpCellItem { st: StaticData, ci: CellItemData, dump: DumpCellData }
+    draw => cell_item_draw,
+    update => cell_item_update,
+    on_mouse_action => cell_item_on_mouse_action,
+    on_destroy => cell_item_on_destroy,
+    condition_value => dump_cell_condition,
+}
+
+struct DumpListTargetData {
+    out: Rc<RefCell<Vec<u8>>>,
+}
+
+fn dump_list_target_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, _data: Option<&dyn std::any::Any>) {
+    window_data::<DumpListTargetData>(this).out.borrow_mut().extend_from_slice(format!("  msg {} {}\n", sender.map_or_else(|| "-".to_string(), |s| s.window_name()), msg).as_bytes());
+}
+
+noolith_data::window_type! {
+    /// Whoever handles the lists (the actor menu): it gets their items' events, and passes none
+    /// on.
+    pub struct DumpListTarget { target: DumpListTargetData }
+    send_message => dump_list_target_send_message,
+}
+
+fn dump_name_of(w: Option<&Wnd>) -> String {
+    w.map_or_else(|| "-".to_string(), |w| w.window_name())
+}
+
+/// The list an item is in (its number), -2 for one grouped under an item that is in none, -1
+/// for one that is nowhere.
+fn dump_where(lists: &[Wnd], pool: &[Option<Wnd>], p: &dyn Window) -> i32 {
+    for (i, l) in lists.iter().enumerate() {
+        if l.is_owner(p) {
+            return i as i32;
+        }
+    }
+    if pool.iter().flatten().any(|r| r.has_child(p)) {
+        return -2;
+    }
+    -1
+}
+
+fn dump_item_text(c: &Wnd) -> String {
+    let ci = c.ci();
+    let mut text = format!(
+        "{} {} grid {}x{} data {} owner {} {}{} childs",
+        c.window_name(),
+        rect_text(&c.get_absolute_rect()),
+        ci.grid_size.get().x,
+        ci.grid_size.get().y,
+        ci.data.borrow().as_ref().and_then(|d| d.downcast_ref::<i32>()).map_or_else(|| "-".to_string(), |d| d.to_string()),
+        dump_name_of(c.owner_list().as_ref()),
+        ci.selected.get() as i32,
+        ci.mark.get() as i32
+    );
+    for g in c.childs() {
+        text += &format!(" {}", g.window_name());
+    }
+    for w in c.children() {
+        text += &format!(" [{} {} {}", w.window_name(), w.is_shown() as i32, rect_text(&w.get_wnd_rect()));
+        if w.window_name() == "Text" {
+            text += &format!(" {}", w.get_text());
+        } else {
+            text += &format!(" {}", num(w.get_progress_pos()));
+        }
+        text += "]";
+    }
+    text
+}
+
+/// Lists made from nodes of a layout, and made-up doings with a pool of items: put in, taken
+/// out, dragged from one to another, grouped, the lists cleared, compacted and resized.
+fn dump_drag_drop_of(ctx: &UiRef, xml: &XmlReader, paths: &[(String, i32)], next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, steps: i32) {
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let root: Wnd = make_window(DumpListTarget { base: WindowBase::new("root"), target: DumpListTargetData { out: out.clone() } });
+    root.set_wnd_rect(UiRect::new(0.0, 0.0, 1024.0, 768.0));
+    let mut lists: Vec<Wnd> = Vec::new();
+    let mut extras: Vec<Wnd> = Vec::new();
+    for (path, index) in paths {
+        let Some(l) = xml_init::create_drag_drop_list(xml, path, Some(&*root), *index) else { continue };
+        l.set_window_name(&format!("list{}", lists.len()));
+        lists.push(l.clone());
+        let n = next();
+        let cell = UiVec2::new(l.cell_size().x as f32, l.cell_size().y as f32);
+        let apart = UiVec2::new((l.cell_size().x + l.cells_spacing().x) as f32, (l.cell_size().y + l.cells_spacing().y) as f32);
+        let d = l.ddl();
+        if n % 3 == 0 {
+            let h: Wnd = Static::new("highlight");
+            h.init_texture("box");
+            h.set_stretch_texture(true);
+            h.set_wnd_pos(UiVec2::new(l.get_absolute_rect().x1, l.get_absolute_rect().y1));
+            h.set_wnd_size(cell);
+            h.show((n >> 4) % 2 == 0);
+            *d.highlighter.borrow_mut() = Some(h.clone());
+            d.highlighter_spacing.set(apart);
+            extras.push(h);
+        }
+        if (n >> 6) % 3 == 0 {
+            let b: Wnd = Static::new("blocker");
+            b.init_texture("chk_t");
+            b.set_stretch_texture(true);
+            b.set_wnd_pos(UiVec2::new(l.get_absolute_rect().x1, l.get_absolute_rect().y1));
+            b.set_wnd_size(cell);
+            *d.blocker.borrow_mut() = Some(b.clone());
+            d.blocker_spacing.set(apart);
+            d.max_capacity.set(Vec2i::new(l.cells_capacity().x + ((n >> 9) % 3) as i32, l.cells_capacity().y + ((n >> 12) % 2) as i32));
+            extras.push(b);
+        }
+        say(&format!(
+            "list {} {} {} cell {}x{} sp {}x{} cap {}x{} flags {}{}{}{}{}{}{}{}{} {} {}\n",
+            path,
+            index,
+            rect_text(&l.get_absolute_rect()),
+            l.cell_size().x,
+            l.cell_size().y,
+            l.cells_spacing().x,
+            l.cells_spacing().y,
+            l.cells_capacity().x,
+            l.cells_capacity().y,
+            d.auto_grow.get() as i32,
+            d.grouping.get() as i32,
+            d.custom_placement.get() as i32,
+            d.vertical_placement.get() as i32,
+            d.always_show_scroll.get() as i32,
+            d.condition_bar.get() as i32,
+            d.virtual_cells.get() as i32,
+            d.virtual_align_x.get(),
+            d.virtual_align_y.get(),
+            d.back_color.get(),
+            l.get_alignment() as i32
+        ));
+    }
+    let mut pool: Vec<Option<Wnd>> = vec![None; 12];
+    // An item out of its list with the ones it groups: they are in no list either.
+    let freed = |item: Option<&Wnd>| {
+        if let Some(item) = item {
+            for c in item.childs() {
+                c.set_owner_list(None);
+            }
+        }
+    };
+    let report = |pool: &[Option<Wnd>]| {
+        root.update();
+        ctx.borrow_mut().draw.clear();
+        root.draw();
+        draw_drag_item();
+        let mut tree = String::new();
+        dump_tree_of(&*root, 0, &mut tree);
+        let (count, hash) = {
+            let ui = ctx.borrow();
+            (ui.draw.quads.len(), hash_quads(&ui.draw.quads))
+        };
+        say(&format!(" quads {} {} tree {:08x} drag {} {}\n", count, hash, crc32(&to_game_bytes(&tree)), dump_name_of(drag_item().as_ref()), dump_name_of(drag_target().as_ref())));
+        let cursor = ctx.borrow().cursor;
+        for l in &lists {
+            let pick = l.pick_cell(cursor);
+            say(&format!(" {} cap {}x{} items {} all {} pick {},{}\n", l.window_name(), l.cells_capacity().x, l.cells_capacity().y, l.items_count(), l.all_items().len(), pick.x, pick.y));
+            for i in 0..l.items_count() {
+                say(&format!("  {}\n", dump_item_text(&l.get_item_idx(i).unwrap())));
+            }
+        }
+        for p in pool.iter().flatten() {
+            if dump_where(&lists, pool, &**p) < 0 {
+                say(&format!("  out {} {}\n", dump_where(&lists, pool, &**p), dump_item_text(p)));
+            }
+        }
+    };
+    let drop_item = || {
+        let Some(d) = drag_item() else { return };
+        let t = drag_target();
+        let from = d.owner_list();
+        say(&format!(" drop {} {} {}\n", d.window_name(), dump_name_of(from.as_ref()), dump_name_of(t.as_ref())));
+        match (&t, &from) {
+            (Some(t), Some(from)) if t.can_set_item(Some(&*d)) => {
+                let taken = from.remove_cell_item(&*d, false);
+                end_drag();
+                say(&format!(" taken {}\n", dump_name_of(taken.as_ref())));
+                if let Some(taken) = taken {
+                    let cursor = ctx.borrow().cursor;
+                    t.set_cell_item_at(&taken, cursor);
+                }
+            }
+            _ => end_drag(),
+        }
+    };
+    report(&pool);
+    let mut step = 0;
+    while step < steps && !lists.is_empty() {
+        let n = next();
+        let m = next();
+        let what = n % 16;
+        let slot = (n >> 4) as usize % pool.len();
+        let li = (n >> 8) as usize % lists.len();
+        let l = lists[li].clone();
+        let d = l.ddl();
+        let p = pool[slot].clone();
+        say(&format!("step {} {} {} {}\n", step, what, slot, li));
+        if what < 3 {
+            match &p {
+                None => {
+                    let item = make_window(DumpCellItem { base: WindowBase::new("Cell Item"), st: StaticData::default(), ci: CellItemData::default(), dump: DumpCellData { cond: Cell::new(-1.0) } });
+                    cell_item_construct(&*item);
+                    item.set_window_name(&format!("item{}", slot));
+                    item.ci.grid_size.set(Vec2i::new(1 + (m % 3) as i32, 1 + ((m >> 2) % 2) as i32));
+                    if (m >> 4) % 4 != 0 {
+                        item.init_texture(if (m >> 6) % 2 != 0 { "btn_e" } else { "chk_e" });
+                    }
+                    if (m >> 7) % 3 != 0 {
+                        item.init_decorations();
+                    }
+                    item.dump.cond.set(if (m >> 9) % 4 == 0 { -1.0 } else { ((m >> 11) % 11) as f32 / 10.0 });
+                    *item.ci.data.borrow_mut() = Some(Rc::new(slot as i32));
+                    let item: Wnd = item;
+                    say(&format!(" made {}\n", dump_item_text(&item)));
+                    pool[slot] = Some(item);
+                }
+                Some(p) => {
+                    let at = dump_where(&lists, &pool, &**p);
+                    if at == -1 {
+                        say(&format!(" can {}\n", l.can_set_item(Some(&**p)) as i32));
+                        if m % 3 == 0 {
+                            let r = l.get_absolute_rect();
+                            l.set_cell_item_at(p, UiVec2::new(r.x1 + ((m >> 3) % 300) as f32 - 20.0, r.y1 + ((m >> 12) % 300) as f32 - 20.0));
+                        } else {
+                            l.set_cell_item(p);
+                        }
+                    } else if at >= 0 {
+                        let got = lists[at as usize].remove_cell_item(&**p, m % 2 == 0);
+                        freed(got.as_ref());
+                        say(&format!(" removed {}\n", dump_name_of(got.as_ref())));
+                    } else if let Some(r) = pool.iter().flatten().find(|r| r.has_child(&**p)) {
+                        let got = r.pop_child(if m % 2 == 0 { Some(&**p) } else { None });
+                        say(&format!(" popped {} from {}\n", dump_name_of(got.as_ref()), r.window_name()));
+                    }
+                }
+            }
+        } else if what == 3 {
+            let mut x = (m % 1024) as f32;
+            let mut y = ((m >> 10) % 768) as f32;
+            if (n >> 12) % 3 != 0 && l.items_count() > 0 {
+                let r = l.get_item_idx((n >> 14) as usize % l.items_count()).unwrap().get_absolute_rect();
+                x = (r.x1 + r.x2) / 2.0;
+                y = (r.y1 + r.y2) / 2.0;
+            }
+            ctx.borrow_mut().cursor = UiVec2::new(x, y);
+            let handled = root.on_mouse_action(x, y, ui_msg::WINDOW_MOUSE_MOVE);
+            update_drag(&lists);
+            say(&format!(" move {} {} {}\n", num(x), num(y), handled as i32));
+        } else if what == 4 || what == 5 || what == 7 {
+            let others = [ui_msg::WINDOW_RBUTTON_DOWN, ui_msg::WINDOW_MOUSE_WHEEL_UP, ui_msg::WINDOW_MOUSE_WHEEL_DOWN, ui_msg::WINDOW_LBUTTON_DB_CLICK];
+            let action = if what == 4 {
+                ui_msg::WINDOW_LBUTTON_DOWN
+            } else if what == 5 {
+                ui_msg::WINDOW_LBUTTON_UP
+            } else {
+                others[(m % 4) as usize]
+            };
+            if action == ui_msg::WINDOW_LBUTTON_DOWN {
+                ctx.borrow_mut().mouse_down[0] = true;
+            }
+            if action == ui_msg::WINDOW_LBUTTON_UP {
+                ctx.borrow_mut().mouse_down[0] = false;
+            }
+            let cursor = ctx.borrow().cursor;
+            let handled = root.on_mouse_action(cursor.x, cursor.y, action);
+            say(&format!(" mouse {} {}\n", action, handled as i32));
+            if action == ui_msg::WINDOW_LBUTTON_UP {
+                drop_item();
+            }
+        } else if what == 6 {
+            // An item dragged: seen under the cursor, the button down on it (long enough after
+            // the last click to be one of its own), moved to a list and let go.
+            if l.items_count() > 0 {
+                let r = l.get_item_idx((n >> 14) as usize % l.items_count()).unwrap().get_absolute_rect();
+                let mut x = (r.x1 + r.x2) / 2.0;
+                let mut y = (r.y1 + r.y2) / 2.0;
+                ctx.borrow_mut().cursor = UiVec2::new(x, y);
+                root.on_mouse_action(x, y, ui_msg::WINDOW_MOUSE_MOVE);
+                ctx.borrow_mut().time_ms += 300;
+                root.update();
+                ctx.borrow_mut().mouse_down[0] = true;
+                let down = root.on_mouse_action(x, y, ui_msg::WINDOW_LBUTTON_DOWN);
+                let to = lists[m as usize % lists.len()].get_absolute_rect();
+                x = to.x1 + ((m >> 4) % 200) as f32 - 10.0;
+                y = to.y1 + ((m >> 12) % 200) as f32 - 10.0;
+                ctx.borrow_mut().cursor = UiVec2::new(x, y);
+                let moved = root.on_mouse_action(x, y, ui_msg::WINDOW_MOUSE_MOVE);
+                update_drag(&lists);
+                say(&format!(" dragged {}{} {} {} {} {}\n", down as i32, moved as i32, num(x), num(y), dump_name_of(drag_item().as_ref()), dump_name_of(drag_target().as_ref())));
+                ctx.borrow_mut().draw.clear();
+                root.draw();
+                draw_drag_item();
+                let (count, hash) = {
+                    let ui = ctx.borrow();
+                    (ui.draw.quads.len(), hash_quads(&ui.draw.quads))
+                };
+                say(&format!(" quads {} {}\n", count, hash));
+                ctx.borrow_mut().mouse_down[0] = false;
+                let up = root.on_mouse_action(x, y, ui_msg::WINDOW_LBUTTON_UP);
+                say(&format!(" up {}\n", up as i32));
+                drop_item();
+            }
+        } else if what == 8 {
+            l.compact();
+        } else if what == 9 {
+            if m % 3 == 0 {
+                let destroy = (m >> 2) % 2 == 0;
+                let inside = l.all_items();
+                if destroy {
+                    for r in pool.iter_mut() {
+                        if r.as_ref().is_some_and(|r| inside.iter().any(|c| c.is(&**r))) {
+                            *r = None;
+                        }
+                    }
+                }
+                l.clear_all(destroy);
+                if !destroy {
+                    for c in &inside {
+                        c.set_owner_list(None);
+                    }
+                }
+                say(&format!(" cleared {} {}\n", destroy as i32, inside.len()));
+            } else {
+                let at = UiVec2::new(((m >> 2) % 1024) as f32, ((m >> 12) % 768) as f32);
+                let pick = l.pick_cell(at);
+                say(&format!(" pick {},{} can {} owner {}\n", pick.x, pick.y, l.can_set_item(p.as_deref()) as i32, p.as_ref().is_some_and(|p| l.is_owner(&**p)) as i32));
+            }
+        } else if what == 10 {
+            if (n >> 12) % 2 == 0 {
+                match m % 5 {
+                    0 => l.set_cells_capacity(Vec2i::new(((m >> 3) % 8) as i32, ((m >> 6) % 7) as i32)),
+                    1 => l.set_start_cells_capacity(Vec2i::new(((m >> 3) % 8) as i32, ((m >> 6) % 7) as i32)),
+                    2 => l.set_cell_size(Vec2i::new(20 + ((m >> 3) % 40) as i32, 20 + ((m >> 9) % 40) as i32)),
+                    3 => l.set_cells_spacing(Vec2i::new(((m >> 3) % 4) as i32, ((m >> 5) % 4) as i32)),
+                    _ => d.max_capacity.set(Vec2i::new(((m >> 3) % 9) as i32, ((m >> 7) % 8) as i32)),
+                }
+            }
+        } else if what == 11 {
+            let on = (m >> 4) % 2 == 0;
+            match m % 11 {
+                0 => d.auto_grow.set(on),
+                1 => d.grouping.set(on),
+                2 => d.custom_placement.set(on),
+                3 => d.vertical_placement.set(on),
+                4 => d.always_show_scroll.set(on),
+                5 => d.condition_bar.set(on),
+                6 => d.virtual_cells.set(on),
+                7 => {
+                    d.virtual_align_x.set(((m >> 5) % 3) as i32);
+                    d.virtual_align_y.set(((m >> 7) % 3) as i32);
+                }
+                8 => d.back_color.set(if (m >> 5) % 3 == 0 {
+                    0x00FF_FFFF
+                } else if (m >> 5) % 3 == 1 {
+                    0xFFFF_FFFF
+                } else {
+                    0x80FF_0000
+                }),
+                9 => {
+                    let highlighter = d.highlighter.borrow().clone();
+                    if let Some(h) = highlighter {
+                        h.show(on);
+                    }
+                }
+                _ => l.show(on || (m >> 5) % 2 == 0),
+            }
+        } else if what == 12 {
+            if let Some(p) = &p {
+                let ci = p.ci();
+                match m % 5 {
+                    0 => ci.selected.set(!ci.selected.get()),
+                    1 => ci.mark.set(!ci.mark.get()),
+                    2 => window_data::<DumpCellData>(&**p).cond.set(if (m >> 3) % 4 == 0 { -1.0 } else { ((m >> 5) % 11) as f32 / 10.0 }),
+                    3 => p.set_count_text(if (m >> 3) % 2 == 0 { "" } else { "7/30" }),
+                    _ => p.update_item_text(),
+                }
+            }
+        } else if what == 13 {
+            if let Some(p) = p.as_ref().filter(|p| dump_where(&lists, &pool, &***p) == -1) {
+                for r in pool.iter_mut() {
+                    if r.as_ref().is_some_and(|r| p.has_child(&**r)) {
+                        *r = None;
+                    }
+                }
+                say(&format!(" destroyed {}\n", p.window_name()));
+                window_destroy(&**p);
+                pool[slot] = None;
+            }
+        } else if what == 14 {
+            ctx.borrow_mut().time_ms += m % 500;
+        } else {
+            match m % 5 {
+                0 => l.send_message(Some(&*root), ui_msg::SCROLLBAR_VSCROLL, None),
+                1 => l.send_message(p.as_deref(), ui_msg::DRAG_DROP_ITEM_DRAG, None),
+                2 => l.send_message(p.as_deref(), 77, None),
+                3 => end_drag(),
+                _ => update_drag(&lists),
+            }
+        }
+        report(&pool);
+        step += 1;
+    }
+    let warnings: Vec<String> = ctx.borrow().warnings().to_vec();
+    for w in warnings {
+        say(&format!("warning {}\n", w));
+    }
+    end_drag();
+    let loose: Vec<Wnd> = pool.iter().flatten().filter(|p| dump_where(&lists, &pool, &***p) == -1).cloned().collect();
+    window_destroy(&*root);
+    for p in loose {
+        window_destroy(&*p);
+    }
+    for s in extras {
+        window_destroy(&*s);
+    }
+}
+
+fn dump_drag_drops(folder: &str) -> Vec<u8> {
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let ctx = UiContext::new_shared();
+    let fs = dump_game_files(folder);
+    load_ui(&ctx, &fs, 1024.0, 768.0);
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    for name in fs.list("configs/ui", "*.xml") {
+        let mut xml = XmlReader::new();
+        let loaded = ctx.borrow().load_xml(&mut xml, &name, "ui");
+        let Some(root) = xml.root().filter(|_| loaded) else { continue };
+        // Every list under the root, and under the first node of each name there.
+        let mut paths: Vec<(String, i32)> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        for child in &root.children {
+            if seen.contains(&child.name.as_str()) {
+                continue;
+            }
+            seen.push(&child.name);
+            for i in 0..root.child_count(&child.name) {
+                if !xml.read_attrib_of(xml.navigate_to_node(&child.name, i), "cell_width", "").is_empty() {
+                    paths.push((child.name.clone(), i));
+                }
+            }
+            let mut under: Vec<&str> = Vec::new();
+            for inner in &child.children {
+                if under.contains(&inner.name.as_str()) {
+                    continue;
+                }
+                under.push(&inner.name);
+                for i in 0..child.child_count(&inner.name) {
+                    let path = format!("{}:{}", child.name, inner.name);
+                    if !xml.read_attrib_of(xml.navigate_to_node(&path, i), "cell_width", "").is_empty() {
+                        paths.push((path, i));
+                    }
+                }
+            }
+        }
+        if paths.is_empty() {
+            continue;
+        }
+        out.borrow_mut().extend_from_slice(format!("file {} {}\n", name, paths.len()).as_bytes());
+        dump_drag_drop_of(&ctx, &xml, &paths, &next, &out, 80);
+    }
+    let text = out.borrow().clone();
+    text
+}
+
+fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    let deco = next();
+    let mut item = String::from("<w>");
+    if deco % 7 != 0 {
+        item += &format!("<cell_item_text x=\"{}\" y=\"2\" width=\"30\" height=\"16\"><text font=\"letterica16\" color=\"red\"/></cell_item_text>", (deco >> 3) % 20);
+    }
+    if (deco >> 8) % 5 != 0 {
+        let tag = if (deco >> 11) % 3 == 0 { "condition_progess_bar" } else { "condition_progress_bar" };
+        item += &format!(
+            "<{} x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" horz=\"1\" min=\"0\" max=\"1\" pos=\"0\"><progress><texture>slider</texture></progress></{}>",
+            tag,
+            20 + (deco >> 13) % 30,
+            3 + (deco >> 18) % 5,
+            tag
+        );
+    }
+    item += "</w>";
+    if (deco >> 21) % 6 != 0 {
+        more.insert("configs/ui/actor_menu_item.xml".to_string(), item.clone());
+    }
+    let mut layout = String::from("<w>");
+    let count = 1 + next() % 3;
+    for i in 0..count {
+        let a = next();
+        let b = next();
+        let c = next();
+        layout += &format!("<dragdrop x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"", 20 + i * 330 + a % 40, 30 + (a >> 6) % 200, 100 + (a >> 14) % 220, 60 + (a >> 19) % 300);
+        layout += &format!(
+            " cell_width=\"{}\" cell_height=\"{}\" cell_sp_x=\"{}\" cell_sp_y=\"{}\" cols_num=\"{}\" rows_num=\"{}\"",
+            if b % 13 == 0 { 0 } else { 20 + b % 40 },
+            20 + (b >> 6) % 40,
+            (b >> 12) % 4,
+            (b >> 14) % 4,
+            (b >> 16) % 8,
+            (b >> 19) % 7
+        );
+        if c % 2 == 0 {
+            layout += " unlimited=\"1\"";
+        }
+        if (c >> 1) % 2 == 0 {
+            layout += " group_similar=\"1\"";
+        }
+        if (c >> 2) % 4 == 0 {
+            layout += " custom_placement=\"0\"";
+        }
+        if (c >> 4) % 4 == 0 {
+            layout += " vertical_placement=\"1\"";
+        }
+        if (c >> 6) % 3 == 0 {
+            layout += " always_show_scroll=\"1\"";
+        }
+        if (c >> 8) % 2 == 0 {
+            layout += " condition_progress_bar=\"1\"";
+        }
+        if (c >> 9) % 5 == 0 {
+            layout += &format!(
+                " virtual_cells=\"1\" vc_vert_align=\"{}\" vc_horiz_align=\"{}\"",
+                if (c >> 12) % 3 == 0 {
+                    "c"
+                } else if (c >> 12) % 3 == 1 {
+                    "b"
+                } else {
+                    "t"
+                },
+                if (c >> 14) % 3 == 0 {
+                    "c"
+                } else if (c >> 14) % 3 == 1 {
+                    "r"
+                } else {
+                    "l"
+                }
+            );
+        }
+        if (c >> 16) % 4 == 0 {
+            layout += if (c >> 18) % 2 == 0 { " color=\"green\"" } else { " a=\"0\" r=\"200\"" };
+        }
+        if (c >> 19) % 5 == 0 {
+            layout += " alignment=\"c\"";
+        }
+        layout += "/>";
+    }
+    let others = next();
+    if (others >> 0) % 4 != 0 {
+        layout += "<wnd x=\"1\" y=\"2\" width=\"30\" height=\"40\"/>";
+    }
+    if (others >> 2) % 4 != 0 {
+        layout += "<st x=\"5\" y=\"6\" width=\"80\" height=\"20\"><texture>btn_e</texture><text>st_ok</text></st>";
+    }
+    if (others >> 4) % 4 != 0 {
+        layout += "<bar x=\"7\" y=\"50\" width=\"90\" height=\"8\"><progress><texture>slider</texture></progress></bar>";
+    }
+    if (others >> 6) % 4 != 0 {
+        layout += "<btn x=\"9\" y=\"70\" width=\"40\" height=\"20\"><texture>btn</texture><text>st_ok</text></btn>";
+    }
+    if (others >> 8) % 4 != 0 {
+        layout += "<chk x=\"60\" y=\"70\" width=\"16\" height=\"16\"><texture>chk</texture></chk>";
+    }
+    if (others >> 10) % 4 != 0 {
+        layout += "<frame x=\"100\" y=\"10\" width=\"120\" height=\"90\"><texture>frm</texture></frame>";
+    }
+    if (others >> 12) % 4 != 0 {
+        layout += "<line x=\"100\" y=\"110\" width=\"120\" height=\"6\"><texture>ln</texture></line>";
+    }
+    if (others >> 14) % 4 != 0 {
+        layout += "<view x=\"230\" y=\"10\" width=\"150\" height=\"200\"/>";
+    }
+    layout += "</w>";
+    more.insert("configs/ui/dd.xml".to_string(), layout.clone());
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    if next() % 3 == 0 {
+        ctx.borrow_mut().texture_size = Some(Box::new(|texture: &str| if texture == "ui\\ui_grid" { UiVec2::new(128.0, 32.0) } else { UiVec2::default() }));
+    }
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    out.borrow_mut().extend_from_slice(format!("files {:08x} {:08x}\n", crc32(&to_game_bytes(&item)), crc32(&to_game_bytes(&layout))).as_bytes());
+    let mut xml = XmlReader::new();
+    let loaded = ctx.borrow().load_xml(&mut xml, "dd.xml", "ui");
+    out.borrow_mut().extend_from_slice(format!("loaded {}\n", loaded as i32).as_bytes());
+    // UIHelper's makers over the same layout, some attached to a window and some to none.
+    {
+        let par = next();
+        let holder: Wnd = PlainWindow::new("holder");
+        holder.set_wnd_rect(UiRect::new(10.0, 10.0, 500.0, 400.0));
+        let mut made: Vec<Option<Wnd>> = Vec::new();
+        let mut orphans: Vec<Wnd> = Vec::new();
+        made.push(xml_init::create_window(&xml, "wnd", if (par >> 0) % 4 == 0 { None } else { Some(&*holder) }));
+        made.push(xml_init::create_static(&xml, "st", if (par >> 2) % 4 == 0 { None } else { Some(&*holder) }, 1));
+        made.push(xml_init::create_text_wnd(&xml, "st", if (par >> 4) % 4 == 0 { None } else { Some(&*holder) }));
+        made.push(xml_init::create_progress_bar(&xml, "bar", if (par >> 6) % 4 == 0 { None } else { Some(&*holder) }));
+        made.push(xml_init::create_3t_button(&xml, "btn", if (par >> 8) % 4 == 0 { None } else { Some(&*holder) }, 1));
+        made.push(xml_init::create_check(&xml, "chk", if (par >> 10) % 4 == 0 { None } else { Some(&*holder) }));
+        made.push(xml_init::create_frame_window(&xml, "frame", if (par >> 12) % 4 == 0 { None } else { Some(&*holder) }));
+        made.push(xml_init::create_frame_line(&xml, "line", if (par >> 14) % 4 == 0 { None } else { Some(&*holder) }));
+        made.push(xml_init::create_scroll_view(&xml, "view", if (par >> 16) % 4 == 0 { None } else { Some(&*holder) }));
+        made.push(xml_init::create_static(&xml, "st", if (par >> 18) % 4 == 0 { None } else { Some(&*holder) }, 1));
+        for (i, w) in made.iter().enumerate() {
+            out.borrow_mut().extend_from_slice(format!("helper {} {}\n", i, w.as_ref().map_or_else(|| "-".to_string(), |w| format!("{} {}", w.window_name(), w.is_auto_delete() as i32))).as_bytes());
+            if let Some(w) = w.as_ref().filter(|w| w.get_parent().is_none()) {
+                orphans.push(w.clone());
+            }
+        }
+        let mut tree = String::new();
+        dump_tree_of(&*holder, 0, &mut tree);
+        for w in &orphans {
+            dump_tree_of(&**w, 0, &mut tree);
+        }
+        out.borrow_mut().extend_from_slice(tree.as_bytes());
+        for w in &orphans {
+            window_destroy(&**w);
+        }
+        window_destroy(&*holder);
+    }
+    let paths: Vec<(String, i32)> = (0..count + 1).map(|i| ("dragdrop".to_string(), i as i32)).collect();
+    dump_drag_drop_of(&ctx, &xml, &paths, &next, &out, 200);
+    let text = out.borrow().clone();
+    text
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -13634,6 +14281,8 @@ fn main() {
         (Some("messageboxes"), Some(folder)) => dump_message_boxes(folder),
         (Some("keybindings"), Some(folder)) => dump_key_bindings(folder),
         (Some("keybinding"), Some(seed)) => dump_key_binding_seed(seed),
+        (Some("dragdrops"), Some(folder)) => dump_drag_drops(folder),
+        (Some("dragdrop"), Some(seed)) => dump_drag_drop_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

@@ -3,6 +3,8 @@
 pub mod controls;
 pub mod core;
 pub mod dialog;
+pub mod drag_drop;
+pub mod helper;
 pub mod input;
 pub mod key_binding;
 pub mod window;
