@@ -99,6 +99,14 @@
 #             made-up bones, through armour that wears) and the game's time going by, with the
 #             game's random numbers drawn from a seed
 #   combat    the same over made-up configs, 50 times (needs no files)
+#   anomalies each game folder's anomalies: every zone section's settings, then the zone set
+#             up from a made-up spawn (spheres, boxes, placed and turned, some switching on
+#             and off) and run for 90 frames with made-up objects moving in and out of it:
+#             its states, hits, pulls, lifts, effects, artefacts thrown out, wind, and what
+#             the front end asks of it (the flash, the idle light, the effector, its power,
+#             campfires lit and put out), with the game's random numbers drawn from a seed
+#   anomaly   the same over made-up zone sections (every class, values of every shape, lines
+#             left out, no shapes), 50 times (needs no files)
 #   zone      six made-up spawn states, each written as its classes write it for a packet
 #             version on one side of a change of the format (or cut short, or noise) and read
 #             the same ways, 50 times (needs no files)
@@ -248,6 +256,7 @@ seeded trade 50
 seeded upgrade 50
 seeded detector 50
 seeded combat 50
+seeded anomaly 50
 seeded envelope 50
 seeded zone 50
 seeded walk 50
@@ -276,6 +285,7 @@ folder trades
 folder upgrades
 folder detectors
 folder combats
+folder anomalies
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {

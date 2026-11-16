@@ -147,6 +147,13 @@
 //!                                      the game does, with its includes, narrow and wide
 //!   noolith-parity xmltext <seed>      made-up XML (attributes of every form, entities,
 //!                                      comments, CDATA, things left open) through the same
+//!   noolith-parity anomalies <folder>  a game folder's anomalies: each zone section's settings,
+//!                                      then the zone set up from a made-up spawn and run for
+//!                                      90 frames with made-up objects moving in and out of
+//!                                      it (hits, pulls, lifts, effects, artefacts), and what
+//!                                      the front end asks of it (lights, effector, power)
+//!   noolith-parity anomaly <seed>      the same over made-up zone sections (every class,
+//!                                      values of every shape, lines left out, no shapes)
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -156,6 +163,7 @@
 
 use noolith_data::details::DetailData;
 use noolith_data::game::all_spawn::AllSpawn;
+use noolith_data::game::anomaly::{zone_kind_of, Zone, ZoneFrame, ZoneKind, ZoneObject, ZoneSettings};
 use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name, random_float, random_int, seed_game_random, Armor, ArmorFormula, BoneDamage, BoneProtections, Difficulty, EntityCondition, Hit, HitType, Immunities, DIFFICULTY_COUNT, HIT_TYPE_COUNT};
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::ItemCatalogue;
@@ -163,7 +171,7 @@ use noolith_data::game::level_walker::LevelWalker;
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
 use noolith_data::game::shapes::RestrictorShapes;
 use noolith_data::game::post_process::{Envelope, PostProcessAnimation, PostProcessEffectors, PostProcessInfo};
-use noolith_data::game::server_entities::{read_alife_object_state, read_shapes, read_zone_spawn_state, AlifeObjectState, SpawnShapeType, ZoneEntity, ZoneSpawnState};
+use noolith_data::game::server_entities::{read_alife_object_state, read_shapes, read_zone_spawn_state, AlifeObjectState, SpawnShape, SpawnShapeType, ZoneEntity, ZoneSpawnState};
 use noolith_data::chunks::ByteReader;
 use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
@@ -5595,6 +5603,613 @@ fn dump_walk_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// --- anomalies (game::anomaly)
+
+/// A number with two decimals as a config writes it.
+fn fixed2(hundredths: u32) -> String {
+    format!("{}.{:02}", hundredths / 100, hundredths % 100)
+}
+
+fn num3(v: &[f32; 3]) -> String {
+    format!("{} {} {}", num(v[0]), num(v[1]), num(v[2]))
+}
+
+/// A time in ms. One too long to mean anything (above a thousand million: eleven days) prints
+/// as "huge": a config's whole number that fits no 32 bits is one thing in the C++ built for
+/// Windows and another built for Linux (docs/RUST_REWRITE.md, "Where C++ left it open"), and
+/// Clear Sky's minefield has one (accamulate_time 10000000000).
+fn ms(value: i64) -> String {
+    if value > 1_000_000_000 {
+        "huge".to_string()
+    } else {
+        value.to_string()
+    }
+}
+
+fn dump_zone_settings(s: &ZoneSettings, out: &mut Vec<u8>) {
+    fn text(out: &mut Vec<u8>, label: &str, value: &str) {
+        if value.is_empty() {
+            return;
+        }
+        out.extend_from_slice(format!(" {label}=").as_bytes());
+        escape(value, out);
+    }
+    out.extend_from_slice(
+        format!(
+            " settings kind {} hit {} disable {} {} {} scale {} radius {} ignore {}{}{} states {} {} {} {} once {}\n",
+            s.kind as i32,
+            s.hit_type as i32,
+            ms(i64::from(s.disable_hit_time)),
+            ms(i64::from(s.disable_hit_time_small)),
+            ms(i64::from(s.disable_idle_time)),
+            num(s.hit_impulse_scale),
+            num(s.effective_radius),
+            s.ignore_non_alive as i32,
+            s.ignore_small as i32,
+            s.ignore_artefacts as i32,
+            ms(i64::from(s.state_time[0])),
+            ms(i64::from(s.state_time[1])),
+            ms(i64::from(s.state_time[2])),
+            ms(i64::from(s.state_time[3])),
+            s.blowout_once as i32
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(b" names");
+    text(out, "section", &s.section);
+    text(out, "idle", &s.idle_sound);
+    text(out, "accum", &s.accum_sound);
+    text(out, "awake", &s.awake_sound);
+    text(out, "blowout", &s.blowout_sound);
+    text(out, "hit", &s.hit_sound);
+    text(out, "entrance", &s.entrance_sound);
+    text(out, "pidle", &s.idle_particles);
+    text(out, "pblowout", &s.blowout_particles);
+    text(out, "paccum", &s.accum_particles);
+    text(out, "pawake", &s.awake_particles);
+    text(out, "pentrance_s", &s.entrance_particles_small);
+    text(out, "pentrance_b", &s.entrance_particles_big);
+    text(out, "phit_s", &s.hit_particles_small);
+    text(out, "phit_b", &s.hit_particles_big);
+    text(out, "pobject_s", &s.idle_object_particles_small);
+    text(out, "pobject_b", &s.idle_object_particles_big);
+    text(out, "pbolt", &s.bolt_entrance_particles);
+    text(out, "pp", &s.postprocess);
+    text(out, "ppe", &s.postprocess_file);
+    text(out, "lanim", &s.idle_light_animation);
+    text(out, "partefact", &s.artefact_spawn_particles);
+    text(out, "born", &s.artefact_born_sound);
+    text(out, "ptele_s", &s.tele_particles_small);
+    text(out, "ptele_b", &s.tele_particles_big);
+    text(out, "ptearing", &s.tearing_particles);
+    text(out, "ptorn", &s.torn_particles);
+    text(out, "tearing", &s.tearing_sound);
+    text(out, "pdisabled", &s.disabled_particles);
+    text(out, "penabling", &s.enabling_particles);
+    text(out, "disabled", &s.disabled_sound);
+    out.push(b'\n');
+    out.extend_from_slice(
+        format!(
+            " blowout {} {} {} {} dontstop {} pp {} {} wind {} {} {} {} {}\n",
+            ms(i64::from(s.blowout_particles_time)),
+            ms(i64::from(s.blowout_light_time)),
+            ms(i64::from(s.blowout_sound_time)),
+            ms(i64::from(s.blowout_explosion_time)),
+            s.idle_object_particles_dont_stop as i32,
+            num(s.postprocess_radius_min),
+            num(s.postprocess_radius_max),
+            s.blowout_wind as i32,
+            ms(i64::from(s.wind_time_start)),
+            ms(i64::from(s.wind_time_peak)),
+            ms(i64::from(s.wind_time_end)),
+            num(s.wind_power)
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(
+        format!(
+            " light {} {} {} {} {} idle {} {} {} {} {}{}\n",
+            s.blowout_light as i32,
+            num3(&s.light_color),
+            num(s.light_range),
+            num(s.light_time),
+            num(s.light_height),
+            s.idle_light as i32,
+            num(s.idle_light_range),
+            num(s.idle_light_range_delta),
+            num(s.idle_light_height),
+            s.idle_light_shadow as i32,
+            s.idle_light_volumetric as i32
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(format!(" artefacts {} {} {} {}", s.spawn_artefacts as i32, num(s.artefact_spawn_probability), num(s.throw_out_power), num(s.artefact_spawn_height)).as_bytes());
+    for (name, probability) in &s.artefacts {
+        out.push(b' ');
+        escape(name, out);
+        out.extend_from_slice(format!("={}", num(*probability)).as_bytes());
+    }
+    out.push(b'\n');
+    out.extend_from_slice(
+        format!(
+            " power {} {} {} {} gravi {} {} {} {} {} {} {} {} {} visual {} {} {} {}\n",
+            s.secondary_hit as i32,
+            num(s.secondary_hit_power),
+            num(s.max_start_power),
+            num(s.attenuation),
+            num(s.throw_in_impulse),
+            num(s.throw_in_impulse_alive),
+            num(s.throw_in_atten),
+            num(s.blowout_radius_percent),
+            num(s.tele_height),
+            ms(i64::from(s.time_to_tele)),
+            ms(i64::from(s.tele_pause)),
+            num(s.throw_out_impulse),
+            num(s.actor_blowout_radius_percent),
+            num(s.min_speed_to_react),
+            ms(i64::from(s.attack_animation_start)),
+            ms(i64::from(s.attack_animation_end)),
+            num(s.max_velocity_in_zone)
+        )
+        .as_bytes(),
+    );
+}
+
+fn dump_zone_frame(f: &ZoneFrame, out: &mut Vec<u8>) {
+    for h in &f.hits {
+        out.extend_from_slice(format!(" hit {} {} {} {} {} ", h.id, h.hit.kind as i32, num(h.hit.power), num(h.hit.impulse), num3(&h.hit.direction)).as_bytes());
+        escape(&h.hit.bone, out);
+    }
+    for p in &f.pulls {
+        out.extend_from_slice(format!(" pull {} {} {} {}", p.id, num3(&p.direction), num(p.velocity), num(p.impulse)).as_bytes());
+    }
+    for l in &f.lifts {
+        out.extend_from_slice(format!(" lift {} {} {} {} {} {} {}", l.kind as i32, l.id, num3(&l.target), num(l.strength), l.time, num3(&l.direction), num(l.impulse)).as_bytes());
+    }
+    for e in &f.effects {
+        out.extend_from_slice(b" effect ");
+        escape(&e.particles, out);
+        out.push(b' ');
+        escape(&e.sound, out);
+        out.extend_from_slice(format!(" {} {}", num3(&e.position), e.object).as_bytes());
+    }
+    for p in &f.object_particles {
+        out.extend_from_slice(format!(" particles {} ", p.id).as_bytes());
+        escape(&p.particles, out);
+        out.extend_from_slice(format!(" {}", p.start as i32).as_bytes());
+    }
+    for a in &f.artefacts {
+        out.extend_from_slice(b" artefact ");
+        escape(&a.section, out);
+        out.extend_from_slice(format!(" {} {} {} ", num3(&a.position), num3(&a.direction), num(a.impulse)).as_bytes());
+        escape(&a.particles, out);
+        out.push(b' ');
+        escape(&a.sound, out);
+    }
+    for g in &f.gravity {
+        out.extend_from_slice(format!(" gravity {} {}", g.id, g.on as i32).as_bytes());
+    }
+    for l in &f.speed_limits {
+        out.extend_from_slice(format!(" limit {} {}", l.id, num(l.speed)).as_bytes());
+    }
+    for id in &f.entered {
+        out.extend_from_slice(format!(" in {id}").as_bytes());
+    }
+    for id in &f.left {
+        out.extend_from_slice(format!(" out {id}").as_bytes());
+    }
+    if !f.animation.is_empty() {
+        out.extend_from_slice(b" animation ");
+        escape(&f.animation, out);
+    }
+    if f.idle_changed {
+        out.extend_from_slice(b" idle");
+    }
+    if f.wind != -1.0 {
+        out.extend_from_slice(format!(" wind {}", num(f.wind)).as_bytes());
+    }
+    if f.wind_stopped {
+        out.extend_from_slice(b" calm");
+    }
+    if f.blowout_light_started {
+        out.extend_from_slice(b" flash");
+    }
+    if f.state_changed {
+        out.extend_from_slice(b" switched");
+    }
+}
+
+/// Every zone of a config: its settings, then the zone set up from a made-up spawn and run for
+/// some frames with made-up objects moving in and out of it, and what the front end asks of it.
+fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut Vec<u8>) {
+    const STEPS: [f32; 10] = [0.016, 0.016, 0.033, 0.033, 0.05, 0.1, 0.25, 0.7, 0.0, -1.0];
+    for section in system.sections() {
+        let Some(class) = system.read_string(&section.name, "class") else {
+            continue;
+        };
+        let Some((kind, entity)) = zone_kind_of(class) else {
+            if made_up {
+                out.extend_from_slice(b"other ");
+                escape(&section.name, out);
+                out.push(b'\n');
+            }
+            continue;
+        };
+        out.extend_from_slice(b"zone ");
+        escape(&section.name, out);
+        out.extend_from_slice(format!(" kind {} entity {}\n", kind as i32, entity as i32).as_bytes());
+        let mut settings = ZoneSettings::default();
+        let loaded = settings.load(system, &section.name, kind);
+        out.extend_from_slice(format!(" loaded {}\n", loaded as i32).as_bytes());
+        dump_zone_settings(&settings, out);
+
+        // The spawn: a sphere mostly, now and then more shapes or boxes.
+        let mut spawn = ZoneSpawnState::default();
+        let mut shape_count = 1;
+        if next() % 6 == 0 {
+            shape_count = 2 + next() % 2;
+        }
+        if made_up && next() % 25 == 0 {
+            shape_count = 0;
+        }
+        for i in 0..shape_count {
+            let mut shape = SpawnShape::default();
+            let form = next() % 4;
+            let mut size = (1 + next() % 12) as f32 * 0.5;
+            if made_up && next() % 12 == 0 {
+                size = 0.0;
+            }
+            let mut offset = [0.0f32; 3];
+            if i > 0 || next() % 4 == 0 {
+                for v in &mut offset {
+                    *v = ((next() % 9) as i32 - 4) as f32 * 0.5;
+                }
+            }
+            if form != 0 {
+                shape.kind = SpawnShapeType::Sphere;
+                shape.sphere = [offset[0], offset[1], offset[2], size];
+            } else {
+                shape.kind = SpawnShapeType::Box;
+                let height = (1 + next() % 6) as f32 * 0.5;
+                let depth = (1 + next() % 12) as f32 * 0.5;
+                let shear = if next() % 3 == 0 { (next() % 5) as f32 * 0.25 } else { 0.0 };
+                shape.box_matrix = [size * 2.0, 0.0, shear, 0.0, height, 0.0, -shear, 0.0, depth, offset[0], offset[1], offset[2]];
+            }
+            spawn.shapes.push(shape);
+        }
+        spawn.max_power = (next() % 300) as f32 * 0.01;
+        if next() % 5 == 0 {
+            spawn.enabled_time = 1 + next() % 3;
+            spawn.disabled_time = 1 + next() % 3;
+            spawn.start_time_shift = next() % 4;
+        }
+        spawn.startup_animation = "idle".to_string();
+        spawn.attack_animation = "attack".to_string();
+        let mut position = [0.0f32; 3];
+        let mut angles = [0.0f32; 3];
+        for v in &mut position {
+            *v = ((next() % 2001) as i32 - 1000) as f32 * 0.1;
+        }
+        if next() % 3 == 0 {
+            for v in &mut angles {
+                *v = ((next() % 629) as i32 - 314) as f32 * 0.01;
+            }
+        }
+
+        let mut zone = Zone::default();
+        let ok = zone.setup(system, &section.name, kind, &spawn, &position, &angles);
+        out.extend_from_slice(
+            format!(" setup {} shapes {} radius {} power {} centre {} at {}\n", ok as i32, zone.shapes().len(), num(zone.radius()), num(zone.max_power()), num3(&zone.centre()), num3(&zone.position()))
+                .as_bytes(),
+        );
+        if !ok {
+            continue;
+        }
+
+        let mut objects = vec![ZoneObject::default(); (1 + next() % 4) as usize];
+        for (i, o) in objects.iter_mut().enumerate() {
+            o.id = i as u32 + 1;
+            let bits = next();
+            if i == 0 && bits % 4 != 0 {
+                o.actor = true;
+                o.creature = true;
+                o.alive = true;
+                o.radius = 0.9;
+                o.mass = 80.0;
+            } else {
+                o.creature = bits & 1 != 0;
+                o.alive = o.creature && bits & 2 != 0;
+                o.artefact = !o.creature && bits & 4 != 0;
+                o.bolt = !o.creature && !o.artefact && bits & 8 != 0;
+                o.physics = bits & 48 != 0;
+                o.radius = (20 + next() % 100) as f32 * 0.01;
+                o.mass = (1 + next() % 120) as f32;
+            }
+        }
+        let reach = zone.radius() + 1.0;
+        let mut camera = position;
+        let mut frame = ZoneFrame::default();
+        for step in 0..90 {
+            let dt = STEPS[(next() % 10) as usize];
+            let mut nearby: Vec<ZoneObject> = Vec::new();
+            for o in &mut objects {
+                if step == 0 || next() % 4 == 0 {
+                    let mut offset = [0.0f32; 3];
+                    for v in &mut offset {
+                        *v = ((next() % 3001) as i32 - 1500) as f32 * 0.001 * reach;
+                    }
+                    offset[1] *= 0.3;
+                    for k in 0..3 {
+                        o.position[k] = position[k] + offset[k];
+                        o.centre[k] = o.position[k];
+                    }
+                    o.centre[1] += o.radius;
+                    o.speed = (next() % 500) as f32 * 0.01;
+                }
+                if o.alive && !o.actor && next() % 40 == 0 {
+                    o.alive = false;
+                }
+                if next() % 8 != 0 {
+                    nearby.push(*o);
+                }
+            }
+            if step == 0 || next() % 8 == 0 {
+                for k in 0..3 {
+                    camera[k] = position[k] + ((next() % 3001) as i32 - 1500) as f32 * 0.004 * reach;
+                }
+            }
+            zone.update(dt, &nearby, &camera, &mut frame);
+            out.extend_from_slice(format!(" f{} s{} {}", step, zone.state() as i32, num(zone.time())).as_bytes());
+            dump_zone_frame(&frame, out);
+            out.push(b'\n');
+
+            let probe = next() % 8;
+            if probe == 0 {
+                let mut point = [0.0f32; 3];
+                for v in &mut point {
+                    *v = ((next() % 201) as i32 - 100) as f32 * 0.1;
+                }
+                let mut shot = ZoneFrame::default();
+                zone.bullet_hit(&point, &mut shot);
+                out.extend_from_slice(b"  bullet");
+                dump_zone_frame(&shot, out);
+                out.push(b'\n');
+            } else if probe == 1 {
+                match zone.blowout_light() {
+                    Some((color, range)) => out.extend_from_slice(format!("  flash 1 {} {}\n", num3(&color), num(range)).as_bytes()),
+                    None => out.extend_from_slice(b"  flash 0\n"),
+                }
+            } else if probe == 2 {
+                match zone.idle_light() {
+                    Some((range, height)) => out.extend_from_slice(format!("  light 1 {} {}\n", num(range), num(height)).as_bytes()),
+                    None => out.extend_from_slice(b"  light 0\n"),
+                }
+            } else if probe == 3 {
+                let protection = (next() % 50) as f32 * 0.01;
+                out.extend_from_slice(format!("  effector {}\n", num(zone.effector_factor(&camera, protection))).as_bytes());
+            } else if probe == 4 {
+                let distance = (next() % 1000) as f32 * 0.01;
+                let (to, size) = zone.distance_to(&camera);
+                out.extend_from_slice(
+                    format!(
+                        "  power {} {} to {} {} touch {}{} centre {}\n",
+                        num(zone.power(distance, zone.radius())),
+                        num(zone.relative_power(distance, size)),
+                        num(to),
+                        num(size),
+                        zone.contact(&objects[0].centre, objects[0].radius) as i32,
+                        zone.contact(&camera, 0.0) as i32,
+                        num3(&zone.centre())
+                    )
+                    .as_bytes(),
+                );
+            } else if probe == 5 && kind == ZoneKind::Campfire {
+                let mut turned = ZoneFrame::default();
+                if zone.is_on() {
+                    zone.turn_off(&mut turned);
+                } else {
+                    zone.turn_on(&mut turned);
+                }
+                out.extend_from_slice(format!("  turned {} {}", zone.is_on() as i32, zone.enabled() as i32).as_bytes());
+                dump_zone_frame(&turned, out);
+                out.push(b'\n');
+            } else if probe == 6 && kind == ZoneKind::Campfire {
+                out.extend_from_slice(format!("  fade {}\n", num(zone.campfire_fade())).as_bytes());
+            }
+        }
+    }
+}
+
+fn dump_zones(folder: &str) -> Vec<u8> {
+    let system = Ini::load_file(&format!("{}/system.ltx", config_folder_of(folder)));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    seed_game_random(12345);
+    let mut out = Vec::new();
+    dump_zones_of(&system, &next, false, &mut out);
+    out
+}
+
+/// Made-up zones: sections of every class with most of a zone's lines, their values mostly of
+/// the line's kind (a time, a number, a switch, a name), now and then of any shape or missing.
+fn dump_zone_seed(seed_text: &str) -> Vec<u8> {
+    let seed = seed_text.parse::<u32>().unwrap_or(0);
+    let state = Cell::new(seed);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const LINES: [(&str, char); 85] = [
+        ("disable_time", 'd'),
+        ("disable_time_small", 'd'),
+        ("disable_idle_time", 'd'),
+        ("hit_impulse_scale", 'f'),
+        ("effective_radius", 'f'),
+        ("hit_type", 'h'),
+        ("ignore_nonalive", 'r'),
+        ("ignore_small", 'r'),
+        ("ignore_artefacts", 'b'),
+        ("awaking_time", 't'),
+        ("blowout_time", 't'),
+        ("accamulate_time", 't'),
+        ("idle_sound", 's'),
+        ("accum_sound", 's'),
+        ("awake_sound", 's'),
+        ("blowout_sound", 's'),
+        ("hit_sound", 's'),
+        ("entrance_sound", 's'),
+        ("idle_particles", 's'),
+        ("blowout_particles", 's'),
+        ("blowout_once", 'r'),
+        ("accum_particles", 's'),
+        ("awake_particles", 's'),
+        ("entrance_small_particles", 's'),
+        ("entrance_big_particles", 's'),
+        ("hit_small_particles", 's'),
+        ("hit_big_particles", 's'),
+        ("idle_small_particles", 's'),
+        ("idle_big_particles", 's'),
+        ("idle_particles_dont_stop", 'b'),
+        ("bolt_entrance_particles", 's'),
+        ("postprocess", 'e'),
+        ("blowout_particles_time", 't'),
+        ("blowout_light_time", 't'),
+        ("blowout_sound_time", 't'),
+        ("blowout_explosion_time", 't'),
+        ("blowout_wind", 'b'),
+        ("blowout_wind_time_start", '1'),
+        ("blowout_wind_time_peak", '2'),
+        ("blowout_wind_time_end", '3'),
+        ("blowout_wind_power", 'p'),
+        ("blowout_light", 'b'),
+        ("light_color", 'c'),
+        ("light_range", 'f'),
+        ("light_time", 'f'),
+        ("light_height", 'f'),
+        ("idle_light", 'b'),
+        ("idle_light_range", 'f'),
+        ("idle_light_range_delta", 'p'),
+        ("idle_light_anim", 's'),
+        ("idle_light_height", 'f'),
+        ("idle_light_volumetric", 'b'),
+        ("idle_light_shadow", 'b'),
+        ("spawn_blowout_artefacts", 'b'),
+        ("artefact_spawn_probability", 'p'),
+        ("artefact_spawn_particles", 's'),
+        ("artefact_born_sound", 's'),
+        ("throw_out_power", 'f'),
+        ("artefact_spawn_height", 'f'),
+        ("artefacts", 'a'),
+        ("use_secondary_hit", 'b'),
+        ("secondary_hit_power", 'p'),
+        ("max_start_power", 'f'),
+        ("attenuation", 'p'),
+        ("throw_in_impulse", 'F'),
+        ("throw_in_impulse_alive", 'F'),
+        ("throw_in_atten", 'f'),
+        ("blowout_radius_percent", 'p'),
+        ("tele_height", 'f'),
+        ("time_to_tele", 't'),
+        ("tele_pause", 't'),
+        ("tele_particles_small", 's'),
+        ("tele_particles_big", 's'),
+        ("tearing_particles", 's'),
+        ("torn_particles", 's'),
+        ("body_tearing_sound", 's'),
+        ("throw_out_impulse", 'F'),
+        ("actor_blowout_radius_percent", 'p'),
+        ("min_speed_to_react", 'f'),
+        ("attack_animation_start", 't'),
+        ("attack_animation_end", 't'),
+        ("max_velocity_in_zone", 'f'),
+        ("disabled_particles", 's'),
+        ("enabling_particles", 's'),
+        ("disabled_sound", 's'),
+    ];
+    const CLASSES: [&str; 16] =
+        ["Z_ZONE", "Z_MBALD", "ZS_MBALD", "Z_MINCER", "ZS_GALAN", "Z_RADIO", "ZS_RADIO", "Z_BFUZZ", "Z_RUSTYH", "Z_AMEBA", "ZS_AMEBA", "Z_TORRID", "Z_NOGRAV", "Z_CFIRE", " zs_mbald ", "O_PHYSIC"];
+    const HITS: [&str; 12] = ["burn", "shock", "strike", "wound", "radiation", "telepatic", "chemical_burn", "explosion", "fire_wound", "light_burn", "physic_strike", "nonsense"];
+    let mut text = String::new();
+    let effectors = next() % 3;
+    for i in 0..effectors {
+        text += &format!("[pp{i}]\n");
+        if next() % 3 != 0 {
+            text += &format!("pp_eff_name = eff{i}.ppe\n");
+        } else if next() % 2 == 0 {
+            text += &format!("ppe_file = old{i}.ppe\n");
+        }
+        text += &format!("radius_min = {}\n", fixed2(next() % 100));
+        text += &format!("radius_max = {}\n", fixed2(50 + next() % 300));
+    }
+    let zones = 2 + next() % 5;
+    for i in 0..zones {
+        text += &format!("[z{i}]");
+        if i > 0 && next() % 4 == 0 {
+            text += &format!(":z{}", next() % i);
+        }
+        text += "\n";
+        text += &format!("class = {}\n", CLASSES[(next() % 16) as usize]);
+        for (name, kind) in LINES {
+            let how = next() % 12;
+            if how == 0 {
+                continue;
+            }
+            text += name;
+            if how == 1 {
+                text += "\n";
+                continue;
+            }
+            text += " = ";
+            if how == 2 {
+                // Not the whole numbers that fit no 32 bits: the C++ leaves those to the
+                // platform (docs/RUST_REWRITE.md, "Where C++ left it open").
+                let mut v = (next() % MADE_UP_VALUES.len() as u32) as usize;
+                if v == 16 || v == 17 {
+                    v = 5;
+                }
+                text += MADE_UP_VALUES[v];
+                text += "\n";
+                continue;
+            }
+            let n = next();
+            match kind {
+                't' => text += &(n % 2000).to_string(),
+                'd' => text += &if n % 4 == 0 { "-1".to_string() } else { (n % 3000).to_string() },
+                'f' => text += &fixed2(n % 400),
+                'F' => text += &(n % 3000).to_string(),
+                'p' => text += &fixed2(n % 101),
+                'b' => text += if n % 2 == 0 { "on" } else { "off" },
+                'r' => text += if n % 8 == 0 { "true" } else { "false" },
+                's' => text += &if n % 7 == 0 { format!("\"q{}\"", n % 3) } else { format!("fx\\{}", n % 3) },
+                'h' => text += HITS[(n % 12) as usize],
+                'e' => text += &format!("pp{}", n % 3),
+                '1' => text += &(n % 300).to_string(),
+                '2' => text += &(300 + n % 300).to_string(),
+                '3' => text += &(700 + n % 1500).to_string(),
+                'c' => text += &format!("{},{}, {}", fixed2(n % 100), fixed2((n >> 8) % 100), fixed2((n >> 16) % 100)),
+                'a' => {
+                    let count = 1 + n % 3;
+                    for j in 0..count {
+                        text += &format!("{}{}, {}", if j != 0 { ", af_" } else { "af_" }, j, fixed2((n >> (4 * (j + 1))) % 100));
+                    }
+                    if n & 0x10_0000 != 0 {
+                        text += ", af_odd";
+                    }
+                }
+                _ => {}
+            }
+            text += "\n";
+        }
+    }
+    seed_game_random(seed);
+    let mut out = Vec::new();
+    dump_zones_of(&parse_made_up(&text), &next, true, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -7161,6 +7776,8 @@ fn main() {
         (Some("news"), Some(seed)) => dump_news_seed(seed),
         (Some("xml"), Some(path)) => dump_xml(path),
         (Some("xmltext"), Some(seed)) => dump_xml_seed(seed),
+        (Some("anomalies"), Some(folder)) => dump_zones(folder),
+        (Some("anomaly"), Some(seed)) => dump_zone_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

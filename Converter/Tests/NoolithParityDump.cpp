@@ -147,6 +147,13 @@
 //                                         and wide
 //   NoolithParityDump xmltext <seed>      made-up XML (attributes of every form, entities,
 //                                         comments, CDATA, things left open) through the same
+//   NoolithParityDump anomalies <folder>  a game folder's anomalies: each zone section's settings,
+//                                         then the zone set up from a made-up spawn and run for
+//                                         90 frames with made-up objects moving in and out of
+//                                         it (hits, pulls, lifts, effects, artefacts), and what
+//                                         the front end asks of it (lights, effector, power)
+//   NoolithParityDump anomaly <seed>      the same over made-up zone sections (every class,
+//                                         values of every shape, lines left out, no shapes)
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -163,6 +170,7 @@
 #include "NoolithData/Conversion.h"
 #include "NoolithData/Details.h"
 #include "NoolithData/Game/AllSpawn.h"
+#include "NoolithData/Game/Anomaly.h"
 #include "NoolithData/Game/Combat.h"
 #include "NoolithData/Game/Detector.h"
 #include "NoolithData/Game/Items.h"
@@ -5721,6 +5729,504 @@ std::string DumpWalkSeed(const std::string& seedText)
     return out;
 }
 
+// --- anomalies (Game/Anomaly)
+
+// A number with two decimals as a config writes it.
+std::string Fixed2(std::uint32_t hundredths)
+{
+    const std::uint32_t part = hundredths % 100;
+    return std::to_string(hundredths / 100) + "." + (part < 10 ? "0" : "") + std::to_string(part);
+}
+
+std::string Num3(const float* v)
+{
+    return Num(v[0]) + " " + Num(v[1]) + " " + Num(v[2]);
+}
+
+// A time in ms. One too long to mean anything (above a thousand million: eleven days) prints as
+// "huge": a config's whole number that fits no 32 bits is one thing in the C++ built for
+// Windows and another built for Linux (docs/RUST_REWRITE.md, "Where C++ left it open"), and
+// Clear Sky's minefield has one (accamulate_time 10000000000).
+std::string Ms(long long value)
+{
+    return value > 1000000000 ? "huge" : std::to_string(value);
+}
+
+void DumpZoneSettings(const noolith::game::ZoneSettings& s, std::string& out)
+{
+    const auto Text = [&out](const char* label, const std::string& value) {
+        if (value.empty())
+            return;
+        out += std::string(" ") + label + "=";
+        Escape(value, out);
+    };
+    out += " settings kind " + std::to_string(static_cast<int>(s.kind)) + " hit " + std::to_string(static_cast<int>(s.hitType)) + " disable "
+        + Ms(s.disableHitTime) + " " + Ms(s.disableHitTimeSmall) + " " + Ms(s.disableIdleTime) + " scale "
+        + Num(s.hitImpulseScale) + " radius " + Num(s.effectiveRadius) + " ignore " + std::to_string(s.ignoreNonAlive) + std::to_string(s.ignoreSmall)
+        + std::to_string(s.ignoreArtefacts) + " states " + Ms(s.stateTime[0]) + " " + Ms(s.stateTime[1]) + " "
+        + Ms(s.stateTime[2]) + " " + Ms(s.stateTime[3]) + " once " + std::to_string(s.blowoutOnce) + "\n";
+    out += " names";
+    Text("section", s.section);
+    Text("idle", s.idleSound);
+    Text("accum", s.accumSound);
+    Text("awake", s.awakeSound);
+    Text("blowout", s.blowoutSound);
+    Text("hit", s.hitSound);
+    Text("entrance", s.entranceSound);
+    Text("pidle", s.idleParticles);
+    Text("pblowout", s.blowoutParticles);
+    Text("paccum", s.accumParticles);
+    Text("pawake", s.awakeParticles);
+    Text("pentrance_s", s.entranceParticlesSmall);
+    Text("pentrance_b", s.entranceParticlesBig);
+    Text("phit_s", s.hitParticlesSmall);
+    Text("phit_b", s.hitParticlesBig);
+    Text("pobject_s", s.idleObjectParticlesSmall);
+    Text("pobject_b", s.idleObjectParticlesBig);
+    Text("pbolt", s.boltEntranceParticles);
+    Text("pp", s.postprocess);
+    Text("ppe", s.postprocessFile);
+    Text("lanim", s.idleLightAnimation);
+    Text("partefact", s.artefactSpawnParticles);
+    Text("born", s.artefactBornSound);
+    Text("ptele_s", s.teleParticlesSmall);
+    Text("ptele_b", s.teleParticlesBig);
+    Text("ptearing", s.tearingParticles);
+    Text("ptorn", s.tornParticles);
+    Text("tearing", s.tearingSound);
+    Text("pdisabled", s.disabledParticles);
+    Text("penabling", s.enablingParticles);
+    Text("disabled", s.disabledSound);
+    out += "\n";
+    out += " blowout " + Ms(s.blowoutParticlesTime) + " " + Ms(s.blowoutLightTime) + " " + Ms(s.blowoutSoundTime) + " "
+        + Ms(s.blowoutExplosionTime) + " dontstop " + std::to_string(s.idleObjectParticlesDontStop) + " pp " + Num(s.postprocessRadiusMin) + " "
+        + Num(s.postprocessRadiusMax) + " wind " + std::to_string(s.blowoutWind) + " " + Ms(s.windTimeStart) + " "
+        + Ms(s.windTimePeak) + " " + Ms(s.windTimeEnd) + " " + Num(s.windPower) + "\n";
+    out += " light " + std::to_string(s.blowoutLight) + " " + Num3(s.lightColor) + " " + Num(s.lightRange) + " " + Num(s.lightTime) + " " + Num(s.lightHeight)
+        + " idle " + std::to_string(s.idleLight) + " " + Num(s.idleLightRange) + " " + Num(s.idleLightRangeDelta) + " " + Num(s.idleLightHeight) + " "
+        + std::to_string(s.idleLightShadow) + std::to_string(s.idleLightVolumetric) + "\n";
+    out += " artefacts " + std::to_string(s.spawnArtefacts) + " " + Num(s.artefactSpawnProbability) + " " + Num(s.throwOutPower) + " "
+        + Num(s.artefactSpawnHeight);
+    for (const auto& [name, probability] : s.artefacts)
+    {
+        out += " ";
+        Escape(name, out);
+        out += "=" + Num(probability);
+    }
+    out += "\n";
+    out += " power " + std::to_string(s.secondaryHit) + " " + Num(s.secondaryHitPower) + " " + Num(s.maxStartPower) + " " + Num(s.attenuation) + " gravi "
+        + Num(s.throwInImpulse) + " " + Num(s.throwInImpulseAlive) + " " + Num(s.throwInAtten) + " " + Num(s.blowoutRadiusPercent) + " " + Num(s.teleHeight)
+        + " " + Ms(s.timeToTele) + " " + Ms(s.telePause) + " " + Num(s.throwOutImpulse) + " " + Num(s.actorBlowoutRadiusPercent)
+        + " visual " + Num(s.minSpeedToReact) + " " + Ms(s.attackAnimationStart) + " " + Ms(s.attackAnimationEnd) + " "
+        + Num(s.maxVelocityInZone) + "\n";
+}
+
+void DumpZoneFrame(const noolith::game::ZoneFrame& f, std::string& out)
+{
+    using noolith::game::ZoneFrame;
+    for (const ZoneFrame::ObjectHit& h : f.hits)
+    {
+        out += " hit " + std::to_string(h.id) + " " + std::to_string(static_cast<int>(h.hit.type)) + " " + Num(h.hit.power) + " " + Num(h.hit.impulse) + " "
+            + Num3(h.hit.direction) + " ";
+        Escape(h.hit.bone, out);
+    }
+    for (const ZoneFrame::Pull& p : f.pulls)
+        out += " pull " + std::to_string(p.id) + " " + Num3(p.direction) + " " + Num(p.velocity) + " " + Num(p.impulse);
+    for (const ZoneFrame::Lift& l : f.lifts)
+        out += " lift " + std::to_string(static_cast<int>(l.kind)) + " " + std::to_string(l.id) + " " + Num3(l.target) + " " + Num(l.strength) + " "
+            + std::to_string(l.time) + " " + Num3(l.direction) + " " + Num(l.impulse);
+    for (const ZoneFrame::Effect& e : f.effects)
+    {
+        out += " effect ";
+        Escape(e.particles, out);
+        out += " ";
+        Escape(e.sound, out);
+        out += " " + Num3(e.position) + " " + std::to_string(e.object);
+    }
+    for (const ZoneFrame::ObjectParticles& p : f.objectParticles)
+    {
+        out += " particles " + std::to_string(p.id) + " ";
+        Escape(p.particles, out);
+        out += " " + std::to_string(p.start);
+    }
+    for (const ZoneFrame::Artefact& a : f.artefacts)
+    {
+        out += " artefact ";
+        Escape(a.section, out);
+        out += " " + Num3(a.position) + " " + Num3(a.direction) + " " + Num(a.impulse) + " ";
+        Escape(a.particles, out);
+        out += " ";
+        Escape(a.sound, out);
+    }
+    for (const ZoneFrame::Gravity& g : f.gravity)
+        out += " gravity " + std::to_string(g.id) + " " + std::to_string(g.on);
+    for (const ZoneFrame::SpeedLimit& l : f.speedLimits)
+        out += " limit " + std::to_string(l.id) + " " + Num(l.speed);
+    for (std::uint32_t id : f.entered)
+        out += " in " + std::to_string(id);
+    for (std::uint32_t id : f.left)
+        out += " out " + std::to_string(id);
+    if (!f.animation.empty())
+    {
+        out += " animation ";
+        Escape(f.animation, out);
+    }
+    if (f.idleChanged)
+        out += " idle";
+    if (f.wind != -1.0f)
+        out += " wind " + Num(f.wind);
+    if (f.windStopped)
+        out += " calm";
+    if (f.blowoutLightStarted)
+        out += " flash";
+    if (f.stateChanged)
+        out += " switched";
+}
+
+// Every zone of a config: its settings, then the zone set up from a made-up spawn and run for
+// some frames with made-up objects moving in and out of it, and what the front end asks of it.
+void DumpZonesOf(const noolith::Ini& system, const Next& next, bool madeUp, std::string& out)
+{
+    using namespace noolith::game;
+    static const float steps[10] = {0.016f, 0.016f, 0.033f, 0.033f, 0.05f, 0.1f, 0.25f, 0.7f, 0.0f, -1.0f};
+    for (const auto& section : system.Sections())
+    {
+        const std::string* cls = system.ReadString(section->name, "class");
+        if (!cls)
+            continue;
+        ZoneKind kind = ZoneKind::Custom;
+        ZoneEntity entity = ZoneEntity::Custom;
+        if (!ZoneKindOf(*cls, kind, entity))
+        {
+            if (madeUp)
+            {
+                out += "other ";
+                Escape(section->name, out);
+                out += "\n";
+            }
+            continue;
+        }
+        out += "zone ";
+        Escape(section->name, out);
+        out += " kind " + std::to_string(static_cast<int>(kind)) + " entity " + std::to_string(static_cast<int>(entity)) + "\n";
+        ZoneSettings settings;
+        const bool loaded = settings.Load(system, section->name, kind);
+        out += " loaded " + std::to_string(loaded) + "\n";
+        DumpZoneSettings(settings, out);
+
+        // The spawn: a sphere mostly, now and then more shapes or boxes.
+        ZoneSpawnState spawn;
+        std::uint32_t shapeCount = 1;
+        if (next() % 6 == 0)
+            shapeCount = 2 + next() % 2;
+        if (madeUp && next() % 25 == 0)
+            shapeCount = 0;
+        for (std::uint32_t i = 0; i < shapeCount; ++i)
+        {
+            SpawnShape shape;
+            const std::uint32_t form = next() % 4;
+            float size = static_cast<float>(1 + next() % 12) * 0.5f;
+            if (madeUp && next() % 12 == 0)
+                size = 0.0f;
+            float offset[3] = {0.0f, 0.0f, 0.0f};
+            if (i > 0 || next() % 4 == 0)
+                for (float& v : offset)
+                    v = static_cast<float>(static_cast<int>(next() % 9) - 4) * 0.5f;
+            if (form != 0)
+            {
+                shape.type = SpawnShape::Type::Sphere;
+                std::copy(offset, offset + 3, shape.sphere);
+                shape.sphere[3] = size;
+            }
+            else
+            {
+                shape.type = SpawnShape::Type::Box;
+                const float height = static_cast<float>(1 + next() % 6) * 0.5f;
+                const float depth = static_cast<float>(1 + next() % 12) * 0.5f;
+                const float shear = next() % 3 == 0 ? static_cast<float>(next() % 5) * 0.25f : 0.0f;
+                const float axes[12] = {size * 2.0f, 0.0f, shear, 0.0f, height, 0.0f, -shear, 0.0f, depth, offset[0], offset[1], offset[2]};
+                std::copy(axes, axes + 12, shape.box);
+            }
+            spawn.shapes.push_back(shape);
+        }
+        spawn.maxPower = static_cast<float>(next() % 300) * 0.01f;
+        if (next() % 5 == 0)
+        {
+            spawn.enabledTime = 1 + next() % 3;
+            spawn.disabledTime = 1 + next() % 3;
+            spawn.startTimeShift = next() % 4;
+        }
+        spawn.startupAnimation = "idle";
+        spawn.attackAnimation = "attack";
+        float position[3], angles[3] = {0.0f, 0.0f, 0.0f};
+        for (float& v : position)
+            v = static_cast<float>(static_cast<int>(next() % 2001) - 1000) * 0.1f;
+        if (next() % 3 == 0)
+            for (float& v : angles)
+                v = static_cast<float>(static_cast<int>(next() % 629) - 314) * 0.01f;
+
+        Zone zone;
+        const bool ok = zone.Setup(system, section->name, kind, spawn, position, angles);
+        float centre[3];
+        zone.Centre(centre);
+        out += " setup " + std::to_string(ok) + " shapes " + std::to_string(zone.Shapes().size()) + " radius " + Num(zone.Radius()) + " power "
+            + Num(zone.MaxPower()) + " centre " + Num3(centre) + " at " + Num3(zone.Position()) + "\n";
+        if (!ok)
+            continue;
+
+        std::vector<ZoneObject> objects(1 + next() % 4);
+        for (std::size_t i = 0; i < objects.size(); ++i)
+        {
+            ZoneObject& o = objects[i];
+            o.id = static_cast<std::uint32_t>(i + 1);
+            const std::uint32_t bits = next();
+            if (i == 0 && bits % 4 != 0)
+            {
+                o.actor = o.creature = o.alive = true;
+                o.radius = 0.9f;
+                o.mass = 80.0f;
+            }
+            else
+            {
+                o.creature = (bits & 1) != 0;
+                o.alive = o.creature && (bits & 2) != 0;
+                o.artefact = !o.creature && (bits & 4) != 0;
+                o.bolt = !o.creature && !o.artefact && (bits & 8) != 0;
+                o.physics = (bits & 48) != 0;
+                o.radius = static_cast<float>(20 + next() % 100) * 0.01f;
+                o.mass = static_cast<float>(1 + next() % 120);
+            }
+        }
+        const float reach = zone.Radius() + 1.0f;
+        float camera[3] = {position[0], position[1], position[2]};
+        ZoneFrame frame;
+        for (int step = 0; step < 90; ++step)
+        {
+            const float dt = steps[next() % 10];
+            std::vector<ZoneObject> nearby;
+            for (ZoneObject& o : objects)
+            {
+                if (step == 0 || next() % 4 == 0)
+                {
+                    float offset[3];
+                    for (float& v : offset)
+                        v = static_cast<float>(static_cast<int>(next() % 3001) - 1500) * 0.001f * reach;
+                    offset[1] *= 0.3f;
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        o.position[k] = position[k] + offset[k];
+                        o.centre[k] = o.position[k];
+                    }
+                    o.centre[1] += o.radius;
+                    o.speed = static_cast<float>(next() % 500) * 0.01f;
+                }
+                if (o.alive && !o.actor && next() % 40 == 0)
+                    o.alive = false;
+                if (next() % 8 != 0)
+                    nearby.push_back(o);
+            }
+            if (step == 0 || next() % 8 == 0)
+                for (int k = 0; k < 3; ++k)
+                    camera[k] = position[k] + static_cast<float>(static_cast<int>(next() % 3001) - 1500) * 0.004f * reach;
+            zone.Update(dt, nearby, camera, frame);
+            out += " f" + std::to_string(step) + " s" + std::to_string(static_cast<int>(zone.State())) + " " + Num(zone.Time());
+            DumpZoneFrame(frame, out);
+            out += "\n";
+
+            const std::uint32_t probe = next() % 8;
+            if (probe == 0)
+            {
+                float point[3];
+                for (float& v : point)
+                    v = static_cast<float>(static_cast<int>(next() % 201) - 100) * 0.1f;
+                ZoneFrame shot;
+                zone.BulletHit(point, shot);
+                out += "  bullet";
+                DumpZoneFrame(shot, out);
+                out += "\n";
+            }
+            else if (probe == 1)
+            {
+                float color[3] = {0.0f, 0.0f, 0.0f}, range = 0.0f;
+                const bool lit = zone.BlowoutLight(color, range);
+                out += "  flash " + std::to_string(lit);
+                if (lit)
+                    out += " " + Num3(color) + " " + Num(range);
+                out += "\n";
+            }
+            else if (probe == 2)
+            {
+                float range = 0.0f, height = 0.0f;
+                const bool lit = zone.IdleLight(range, height);
+                out += "  light " + std::to_string(lit);
+                if (lit)
+                    out += " " + Num(range) + " " + Num(height);
+                out += "\n";
+            }
+            else if (probe == 3)
+            {
+                const float protection = static_cast<float>(next() % 50) * 0.01f;
+                out += "  effector " + Num(zone.EffectorFactor(camera, protection)) + "\n";
+            }
+            else if (probe == 4)
+            {
+                const float distance = static_cast<float>(next() % 1000) * 0.01f;
+                float to = 0.0f, size = 0.0f;
+                zone.DistanceTo(camera, to, size);
+                zone.Centre(centre);
+                out += "  power " + Num(zone.Power(distance, zone.Radius())) + " " + Num(zone.RelativePower(distance, size)) + " to " + Num(to) + " " + Num(size)
+                    + " touch " + std::to_string(zone.Contact(objects[0].centre, objects[0].radius)) + std::to_string(zone.Contact(camera, 0.0f)) + " centre "
+                    + Num3(centre) + "\n";
+            }
+            else if (probe == 5 && kind == ZoneKind::Campfire)
+            {
+                ZoneFrame turned;
+                if (zone.IsOn())
+                    zone.TurnOff(turned);
+                else
+                    zone.TurnOn(turned);
+                out += "  turned " + std::to_string(zone.IsOn()) + " " + std::to_string(zone.Enabled());
+                DumpZoneFrame(turned, out);
+                out += "\n";
+            }
+            else if (probe == 6 && kind == ZoneKind::Campfire)
+                out += "  fade " + Num(zone.CampfireFade()) + "\n";
+        }
+    }
+}
+
+std::string DumpZones(const std::string& folder)
+{
+    const noolith::Ini system = noolith::LoadIniFile(ConfigFolderOf(folder) + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::game::SeedGameRandom(12345);
+    std::string out;
+    DumpZonesOf(system, next, false, out);
+    return out;
+}
+
+// Made-up zones: sections of every class with most of a zone's lines, their values mostly of
+// the line's kind (a time, a number, a switch, a name), now and then of any shape or missing.
+std::string DumpZoneSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const std::uint32_t seed = state;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string>& values = MadeUpValues();
+    struct Line
+    {
+        const char* name;
+        char type;
+    };
+    static const Line lines[] = {{"disable_time", 'd'}, {"disable_time_small", 'd'}, {"disable_idle_time", 'd'}, {"hit_impulse_scale", 'f'},
+        {"effective_radius", 'f'}, {"hit_type", 'h'}, {"ignore_nonalive", 'r'}, {"ignore_small", 'r'}, {"ignore_artefacts", 'b'}, {"awaking_time", 't'},
+        {"blowout_time", 't'}, {"accamulate_time", 't'}, {"idle_sound", 's'}, {"accum_sound", 's'}, {"awake_sound", 's'}, {"blowout_sound", 's'},
+        {"hit_sound", 's'}, {"entrance_sound", 's'}, {"idle_particles", 's'}, {"blowout_particles", 's'}, {"blowout_once", 'r'}, {"accum_particles", 's'},
+        {"awake_particles", 's'}, {"entrance_small_particles", 's'}, {"entrance_big_particles", 's'}, {"hit_small_particles", 's'},
+        {"hit_big_particles", 's'}, {"idle_small_particles", 's'}, {"idle_big_particles", 's'}, {"idle_particles_dont_stop", 'b'},
+        {"bolt_entrance_particles", 's'}, {"postprocess", 'e'}, {"blowout_particles_time", 't'}, {"blowout_light_time", 't'}, {"blowout_sound_time", 't'},
+        {"blowout_explosion_time", 't'}, {"blowout_wind", 'b'}, {"blowout_wind_time_start", '1'}, {"blowout_wind_time_peak", '2'},
+        {"blowout_wind_time_end", '3'}, {"blowout_wind_power", 'p'}, {"blowout_light", 'b'}, {"light_color", 'c'}, {"light_range", 'f'}, {"light_time", 'f'},
+        {"light_height", 'f'}, {"idle_light", 'b'}, {"idle_light_range", 'f'}, {"idle_light_range_delta", 'p'}, {"idle_light_anim", 's'},
+        {"idle_light_height", 'f'}, {"idle_light_volumetric", 'b'}, {"idle_light_shadow", 'b'}, {"spawn_blowout_artefacts", 'b'},
+        {"artefact_spawn_probability", 'p'}, {"artefact_spawn_particles", 's'}, {"artefact_born_sound", 's'}, {"throw_out_power", 'f'},
+        {"artefact_spawn_height", 'f'}, {"artefacts", 'a'}, {"use_secondary_hit", 'b'}, {"secondary_hit_power", 'p'}, {"max_start_power", 'f'},
+        {"attenuation", 'p'}, {"throw_in_impulse", 'F'}, {"throw_in_impulse_alive", 'F'}, {"throw_in_atten", 'f'}, {"blowout_radius_percent", 'p'},
+        {"tele_height", 'f'}, {"time_to_tele", 't'}, {"tele_pause", 't'}, {"tele_particles_small", 's'}, {"tele_particles_big", 's'},
+        {"tearing_particles", 's'}, {"torn_particles", 's'}, {"body_tearing_sound", 's'}, {"throw_out_impulse", 'F'},
+        {"actor_blowout_radius_percent", 'p'}, {"min_speed_to_react", 'f'}, {"attack_animation_start", 't'}, {"attack_animation_end", 't'},
+        {"max_velocity_in_zone", 'f'}, {"disabled_particles", 's'}, {"enabling_particles", 's'}, {"disabled_sound", 's'}};
+    static const char* const classes[16] = {"Z_ZONE", "Z_MBALD", "ZS_MBALD", "Z_MINCER", "ZS_GALAN", "Z_RADIO", "ZS_RADIO", "Z_BFUZZ", "Z_RUSTYH", "Z_AMEBA",
+        "ZS_AMEBA", "Z_TORRID", "Z_NOGRAV", "Z_CFIRE", " zs_mbald ", "O_PHYSIC"};
+    static const char* const hits[12] = {"burn", "shock", "strike", "wound", "radiation", "telepatic", "chemical_burn", "explosion", "fire_wound",
+        "light_burn", "physic_strike", "nonsense"};
+    std::string text;
+    const std::uint32_t effectors = next() % 3;
+    for (std::uint32_t i = 0; i < effectors; ++i)
+    {
+        const std::string n = std::to_string(i);
+        text += "[pp" + n + "]\n";
+        if (next() % 3 != 0)
+            text += "pp_eff_name = eff" + n + ".ppe\n";
+        else if (next() % 2 == 0)
+            text += "ppe_file = old" + n + ".ppe\n";
+        text += "radius_min = " + Fixed2(next() % 100) + "\n";
+        text += "radius_max = " + Fixed2(50 + next() % 300) + "\n";
+    }
+    const std::uint32_t zones = 2 + next() % 5;
+    for (std::uint32_t i = 0; i < zones; ++i)
+    {
+        text += "[z" + std::to_string(i) + "]";
+        if (i > 0 && next() % 4 == 0)
+            text += ":z" + std::to_string(next() % i);
+        text += "\n";
+        text += std::string("class = ") + classes[next() % 16] + "\n";
+        for (const Line& line : lines)
+        {
+            const std::uint32_t how = next() % 12;
+            if (how == 0)
+                continue;
+            text += line.name;
+            if (how == 1)
+            {
+                text += "\n";
+                continue;
+            }
+            text += " = ";
+            if (how == 2)
+            {
+                // Not the whole numbers that fit no 32 bits: the C++ leaves those to the
+                // platform (docs/RUST_REWRITE.md, "Where C++ left it open").
+                std::uint32_t v = next() % static_cast<std::uint32_t>(values.size());
+                if (v == 16 || v == 17)
+                    v = 5;
+                text += values[v] + "\n";
+                continue;
+            }
+            const std::uint32_t n = next();
+            switch (line.type)
+            {
+            case 't': text += std::to_string(n % 2000); break;
+            case 'd': text += n % 4 == 0 ? std::string("-1") : std::to_string(n % 3000); break;
+            case 'f': text += Fixed2(n % 400); break;
+            case 'F': text += std::to_string(n % 3000); break;
+            case 'p': text += Fixed2(n % 101); break;
+            case 'b': text += n % 2 == 0 ? "on" : "off"; break;
+            case 'r': text += n % 8 == 0 ? "true" : "false"; break;
+            case 's': text += n % 7 == 0 ? "\"q" + std::to_string(n % 3) + "\"" : "fx\\" + std::to_string(n % 3); break;
+            case 'h': text += hits[n % 12]; break;
+            case 'e': text += "pp" + std::to_string(n % 3); break;
+            case '1': text += std::to_string(n % 300); break;
+            case '2': text += std::to_string(300 + n % 300); break;
+            case '3': text += std::to_string(700 + n % 1500); break;
+            case 'c': text += Fixed2(n % 100) + "," + Fixed2((n >> 8) % 100) + ", " + Fixed2((n >> 16) % 100); break;
+            case 'a':
+            {
+                const std::uint32_t count = 1 + n % 3;
+                for (std::uint32_t j = 0; j < count; ++j)
+                    text += (j ? ", af_" : "af_") + std::to_string(j) + ", " + Fixed2((n >> (4 * (j + 1))) % 100);
+                if ((n & 0x100000) != 0)
+                    text += ", af_odd";
+                break;
+            }
+            default: break;
+            }
+            text += "\n";
+        }
+    }
+    noolith::game::SeedGameRandom(seed);
+    std::string out;
+    DumpZonesOf(ParseMadeUp(text), next, true, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -7194,6 +7700,10 @@ int main(int argc, char** argv)
         out = DumpXml(argv[2]);
     else if (what == "xmltext" && argc > 2)
         out = DumpXmlSeed(argv[2]);
+    else if (what == "anomalies" && argc > 2)
+        out = DumpZones(argv[2]);
+    else if (what == "anomaly" && argc > 2)
+        out = DumpZoneSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)
