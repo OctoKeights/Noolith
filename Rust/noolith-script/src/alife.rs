@@ -209,12 +209,19 @@ fn distance(a: Fvector, b: Fvector) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-/// What a virtual function is given.
+/// What a script's function is given by the engine.
 pub enum Arg<'a> {
     /// A server object (a null pointer: nil).
     Object(Option<&'a ServerRef>),
     Packet(&'a ScriptPacket),
     Number(f64),
+    Text(&'a str),
+    Bool(bool),
+    /// An object of the level (a null pointer: nil).
+    GameObject(Option<&'a crate::game_object::ObjectRef>),
+    /// A value the engine holds in the state's registry.
+    Ref(c_int),
+    Nil,
 }
 
 /// What a virtual function is asked for.
@@ -242,6 +249,38 @@ impl Core {
     /// C++ classes goes through). The error is the Lua error with its traceback, or
     /// `CAST_FAILED`.
     pub fn call_virtual(&self, object: &ServerRef, name: &str, arguments: &[Arg], wanted: Wanted) -> Result<Given, String> {
+        self.call_member(&|| self.push_server_object(object), name, arguments, wanted).map_err(|error| if error.is_empty() { format!("the scripts no longer hold the server object {}", object.borrow().name_replace) } else { error })
+    }
+
+    /// Pushes what the engine gives a script's function.
+    pub(crate) fn push_argument(&self, argument: &Arg) {
+        unsafe {
+            let l = self.state();
+            match argument {
+                Arg::Object(Some(object)) => self.push_server_object(object),
+                Arg::Object(None) | Arg::GameObject(None) | Arg::Nil => lua_pushnil(l),
+                Arg::Packet(packet) => {
+                    let mut stack = Stack { l };
+                    if stack.push_object(ScriptPacket(packet.0.clone())).is_err() {
+                        lua_pushnil(l);
+                    }
+                }
+                Arg::Number(n) => lua_pushnumber(l, *n),
+                Arg::Text(text) => {
+                    let bytes = to_game_bytes(text);
+                    lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+                }
+                Arg::Bool(value) => lua_pushboolean(l, c_int::from(*value)),
+                Arg::GameObject(Some(object)) => self.push_game_object(object),
+                Arg::Ref(reference) => lua_rawgeti(l, LUA_REGISTRYINDEX, *reference),
+            }
+        }
+    }
+
+    /// `object:name(arguments)` for the script object `push` pushes (luabind's `call_member`).
+    /// The error is the Lua error with its traceback, `CAST_FAILED`, or empty if there is no
+    /// object.
+    pub fn call_member(&self, push: &dyn Fn(), name: &str, arguments: &[Arg], wanted: Wanted) -> Result<Given, String> {
         unsafe {
             let l = self.state();
             let top = lua_gettop(l);
@@ -258,25 +297,15 @@ impl Core {
                 lua_pushvalue(l, -1);
                 lua_setfield(l, LUA_REGISTRYINDEX, CALL_MEMBER.as_ptr());
             }
-            self.push_server_object(object);
+            push();
             if lua_isnil(l, -1) {
                 lua_settop(l, top);
-                return Err(format!("the scripts no longer hold the server object {}", object.borrow().name_replace));
+                return Err(String::new());
             }
             let bytes = to_game_bytes(name);
             lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
             for argument in arguments {
-                match argument {
-                    Arg::Object(Some(object)) => self.push_server_object(object),
-                    Arg::Object(None) => lua_pushnil(l),
-                    Arg::Packet(packet) => {
-                        let mut stack = Stack { l };
-                        if stack.push_object(ScriptPacket(packet.0.clone())).is_err() {
-                            lua_pushnil(l);
-                        }
-                    }
-                    Arg::Number(n) => lua_pushnumber(l, *n),
-                }
+                self.push_argument(argument);
             }
             let results = if wanted == Wanted::Nothing { 0 } else { 1 };
             if lua_pcall(l, 2 + arguments.len() as c_int, results, handler) != 0 {
@@ -1020,6 +1049,7 @@ impl ALife {
         if object.borrow().online {
             self.notify(core, object, false);
         }
+        core.level_object_gone(id); // an item's level object, if the scripts had asked for one
         let (story_id, parent_id) = {
             let o = object.borrow();
             (o.story_id, o.parent_id)
@@ -1952,6 +1982,7 @@ impl Core {
     pub fn update_alife(&self, delta_ms: u32) {
         if let Some(simulator) = self.alife() {
             simulator.update(self, delta_ms);
+            self.update_level_objects();
         }
     }
 
@@ -2024,6 +2055,7 @@ impl Core {
     /// and on_death count on one.
     pub fn alife_died(&self, id: u16, killer: u16) {
         let killer = if killer == 0xFFFF { id } else { killer };
+        self.level_object_died(id, killer);
         if let Some(simulator) = self.alife() {
             simulator.died(self, id, killer);
         }

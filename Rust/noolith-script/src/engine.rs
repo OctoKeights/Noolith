@@ -43,10 +43,26 @@ pub trait Host {
     fn game_time(&self) -> u64 {
         0
     }
-    /// The size of what the game is drawn on, in pixels.
-    fn frame_size(&self) -> (u32, u32) {
-        (1920, 1080)
+    /// The frame being drawn: its number and time, the camera, the picture's size.
+    fn frame(&self) -> FrameInfo {
+        FrameInfo::default()
     }
+    /// level.set_weather(name, now): the game's weather by its name ("default_clear"), at once
+    /// or blended on from the current hour as CEnvironment::SetWeather does; false if there's
+    /// none.
+    fn set_weather(&self, _name: &str, _now: bool) -> bool {
+        false
+    }
+    /// level.get_weather(): the current weather's name.
+    fn weather_name(&self) -> String {
+        String::new()
+    }
+    /// level.enable_input() / disable_input(): the player's controls (movement, look and the
+    /// game's keys; X-Ray's g_bDisableAllInput). The dialogs' and menu's own input stays.
+    fn set_input_enabled(&self, _enabled: bool) {}
+    /// level.add_pp_effector(file, id, loop) / remove_pp_effector(id): a post-process effector
+    /// (anims\<file>.ppe) by the scripts' id; file is empty when it's removed.
+    fn post_process_effector(&self, _id: i32, _file: &str, _cyclic: bool) {}
     /// The player's saved console variables (user.ltx's lines).
     fn read_user_config(&self) -> Option<String> {
         None
@@ -64,6 +80,30 @@ pub trait Host {
     /// Where the saved games are; empty for <game data>/saves.
     fn saves_dir(&self) -> String {
         String::new()
+    }
+}
+
+/// What the host knows of the frame being drawn (CRenderDevice as the scripts read it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameInfo {
+    pub frame: u32,
+    /// The game's time this frame moved on by (fTimeDelta, dwTimeDelta): the same delta
+    /// time_global() adds up and the binders' update gets.
+    pub delta_seconds: f32,
+    pub delta_ms: u32,
+    pub camera_position: [f32; 3],
+    pub camera_direction: [f32; 3],
+    pub camera_top: [f32; 3],
+    pub camera_right: [f32; 3],
+    /// vertical, in degrees (X-Ray's fFOV)
+    pub fov: f32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for FrameInfo {
+    fn default() -> FrameInfo {
+        FrameInfo { frame: 0, delta_seconds: 0.0, delta_ms: 0, camera_position: [0.0; 3], camera_direction: [0.0, 0.0, 1.0], camera_top: [0.0, 1.0, 0.0], camera_right: [1.0, 0.0, 0.0], fov: 67.5, width: 1920, height: 1080 }
     }
 }
 
@@ -234,6 +274,15 @@ pub struct Core {
     pub(crate) pending_level_objects: RefCell<Vec<(u16, bool)>>,
     ui: RefCell<Option<Rc<RefCell<noolith_data::ui::core::Context>>>>,
     pub(crate) map_spots: RefCell<crate::exports_level::MapSpots>,
+    /// The objects on the level, by id.
+    pub(crate) objects: RefCell<BTreeMap<u16, crate::game_object::ObjectRef>>,
+    /// Engine.Sheduler, for the people and monsters on the level (the actor's frame is its
+    /// host's).
+    pub(crate) level_scheduler: RefCell<noolith_data::scheduler::ObjectScheduler>,
+    pub(crate) hud_visible: Cell<bool>,
+    pub(crate) weapon_shown: Cell<bool>,
+    pub(crate) weapon_blocks: Cell<i32>,
+    pub(crate) post_effectors: RefCell<crate::game_object::PostEffectorStore>,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -430,7 +479,7 @@ impl Core {
             list: Rc::new(move |folder: &str, mask: &str| list_host.list_files(&list_path(folder), mask)),
         };
         let mut context = noolith_data::ui::core::Context::new();
-        let (width, height) = self.host.frame_size();
+        let FrameInfo { width, height, .. } = self.host.frame();
         context.load(&fs, width as f32, height as f32);
         for warning in context.warnings() {
             self.host.log(LogLevel::Warning, &format!("UI: {warning}"));
@@ -936,6 +985,12 @@ impl Engine {
             pending_level_objects: RefCell::new(Vec::new()),
             ui: RefCell::new(None),
             map_spots: RefCell::new(BTreeMap::new()),
+            objects: RefCell::new(BTreeMap::new()),
+            level_scheduler: RefCell::new(noolith_data::scheduler::ObjectScheduler::new()),
+            hud_visible: Cell::new(true),
+            weapon_shown: Cell::new(true),
+            weapon_blocks: Cell::new(0),
+            post_effectors: Default::default(),
         });
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());

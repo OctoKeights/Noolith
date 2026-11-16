@@ -31,6 +31,8 @@ pub mod exports_level;
 #[cfg(has_luajit)]
 pub mod exports_math;
 #[cfg(has_luajit)]
+pub mod exports_objects;
+#[cfg(has_luajit)]
 pub mod exports_patrol;
 #[cfg(has_luajit)]
 pub mod exports_server;
@@ -38,6 +40,8 @@ pub mod exports_server;
 pub mod factory;
 #[cfg(has_luajit)]
 pub mod ffi;
+#[cfg(has_luajit)]
+pub mod game_object;
 pub mod game_time;
 #[cfg(has_luajit)]
 pub mod net_packet;
