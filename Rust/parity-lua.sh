@@ -29,7 +29,7 @@ for file in "$here"/noolith-script/tests/*.lua; do
     # A report named game_* is about the game it is run on: the Rust engine is started on the
     # game too, and its recorded report is not one `cargo test` can hold the engine to.
     case "$name" in
-        game_*) NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" "$game" > "$tmp/rust.log" 2>&1 ;;
+        game_*) NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" "$game" "$level" > "$tmp/rust.log" 2>&1 ;;
         *) NOOLITH_LUA_REPORT="$tmp/rust" "$rust" "$file" > "$tmp/rust.log" 2>&1 ;;
     esac
     if [ ! -f "$tmp/cpp" ]; then

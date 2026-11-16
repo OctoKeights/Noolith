@@ -17,6 +17,8 @@ pub mod engine_class;
 #[cfg(has_luajit)]
 pub mod exports;
 #[cfg(has_luajit)]
+pub mod exports_ai;
+#[cfg(has_luajit)]
 pub mod exports_game;
 #[cfg(has_luajit)]
 pub mod exports_ini;

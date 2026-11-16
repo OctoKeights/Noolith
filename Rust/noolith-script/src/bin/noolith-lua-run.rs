@@ -2,7 +2,7 @@
 //! class system and the engine's exports so far) and prints what it returns. `Rust/parity-lua.sh` uses it to compare the Rust
 //! engine with the C++ one on the same file.
 //!
-//!   noolith-lua-run <file.lua> [game folder]
+//!   noolith-lua-run <file.lua> [game folder [level]]
 
 #[cfg(has_luajit)]
 fn main() {
@@ -29,6 +29,9 @@ fn main() {
             let lines = host.lines.clone();
             engine = noolith_script::Engine::new(Box::new(host), &game);
             engine.start();
+            if let Some(level) = std::env::args().nth(3) {
+                engine.set_level_name(&level);
+            }
             for line in lines.borrow().iter().filter(|l| l.0 == noolith_script::LogLevel::Error) {
                 eprintln!("the start: {}", line.1.lines().next().unwrap_or(""));
             }

@@ -129,6 +129,8 @@ pub struct Core {
     pub actor_statistics: RefCell<BTreeMap<String, BTreeMap<String, (i32, i32)>>>,
     /// The people in the PDA's ranking (add_human_to_top_list).
     pub ranking: RefCell<BTreeSet<u16>>,
+    graphs: RefCell<noolith_data::ai_graph::AiGraphs>,
+    level_name: RefCell<String>,
     /// What the exports keep between calls, each its own.
     pub(crate) kept: crate::exports_game::Kept,
 }
@@ -324,6 +326,20 @@ impl Core {
 
     pub(crate) fn state(&self) -> *mut lua_State {
         self.l
+    }
+
+    /// The AI graphs (game_graph(), level.vertex_position and the rest), read on first use.
+    pub fn graphs(&self) -> &RefCell<noolith_data::ai_graph::AiGraphs> {
+        &self.graphs
+    }
+
+    /// The level the objects are on (level.name()).
+    pub fn level_name(&self) -> String {
+        self.level_name.borrow().clone()
+    }
+
+    pub fn set_level_name(&self, name: &str) {
+        *self.level_name.borrow_mut() = name.to_string();
     }
 
     /// X-Ray's object factory: the engine's classes and the scripts'.
@@ -764,6 +780,7 @@ impl Engine {
         let game_difficulty = console.get_token_id("g_game_difficulty").max(0);
         let mut lua = Lua::new();
         let l = lua.raw();
+        let data_dir_copy = data_dir.clone();
         let mut core = Box::new(Core {
             host,
             l,
@@ -784,6 +801,8 @@ impl Engine {
             started: Cell::new(false),
             actor_statistics: RefCell::new(BTreeMap::new()),
             ranking: RefCell::new(BTreeSet::new()),
+            graphs: RefCell::new(noolith_data::ai_graph::AiGraphs::new(&data_dir_copy)),
+            level_name: RefCell::new(String::new()),
             kept: Default::default(),
         });
         unsafe {
