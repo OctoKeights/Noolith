@@ -12,9 +12,12 @@ The interface is plain C, so any front end can use it:
 - a failure reported by the return value, with `noolith_last_error()` saying why;
 - the host's side (files, the log, sounds and the like) as tables of function pointers.
 
-The header's opening comment has the details. Parts are added one at a time as the Unreal
+The library calls LuaJIT (OpenXRay's fork, for the script engine) and doesn't carry it, so a
+program linking the library links LuaJIT too; in the game, the NoolithScript module compiles
+LuaJIT and exports its API. The header's opening comment has the details. Parts are added one at a time as the Unreal
 modules move onto them; the order is in [docs/RUST_REWRITE.md](../../docs/RUST_REWRITE.md)
-("Stage 7: the C interface"). So far: `Ini`, X-Ray's config reader.
+("Stage 7: the C interface"). So far: `Ini`, X-Ray's config reader, and the script engine
+(`NoolithEngine`, with the host table it asks the front end through).
 
 ## Building
 
@@ -33,6 +36,10 @@ cargo test --release -p noolith-ffi
 ```
 
 The tests build the C and C++ programs in `tests/c` with the system's compiler against the
-library and check that what comes through the interface is what the Rust gives directly. With
+library and LuaJIT (`NOOLITH_LUAJIT_LIB_DIR`, as for the script engine's own tests), and check
+that what comes through the interface is what the Rust gives directly. With
 `NOOLITH_FFI_GAMES` set to a folder of converted games (several joined with `:`), every
-config in them is read both ways and compared too.
+config in them is read both ways and compared too; with `NOOLITH_FFI_HARNESS` set to
+`<converted game folder>=<level>` pairs (joined with `;`), the script harness written again
+over the interface (`tests/c/harness.cpp`) is run beside the Rust one
+(`cargo build --release -p noolith-script` first) and their outputs compared.

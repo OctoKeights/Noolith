@@ -24,6 +24,7 @@ name = "noolith-ffi"
 version = "0.1.0"
 dependencies = [
  "noolith-data",
+ "noolith-script",
 ]
 
 [[package]]

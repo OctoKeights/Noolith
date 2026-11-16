@@ -1,6 +1,6 @@
 [package]
 name = "noolith-script"
-description = "The games' script engine: LuaJIT through its C interface. The port of Source/NoolithScript/Private/Core, begun."
+description = "The games' script engine: LuaJIT through its C interface. The port of Source/NoolithScript/Private/Core."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

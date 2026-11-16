@@ -1,0 +1,61 @@
+log warning: No lua_help.script in the game's scripts: the engine functions not ported yet are missing.
+start 1 1
+run log('hello from the scripts') return 1, 'two', true, nil
+log info: hello from the scripts
+  = 1
+  = two
+  = true
+  = nil
+run return time_global()
+  = 1000
+run local t = game.get_game_time() return t:dateToString(game.CTime.DateToDay), t:timeToString(game.CTime.TimeToMinutes)
+  = 12.05.2012
+  = 10:30
+run return device().cam_pos.x, device().cam_pos.z, device().fov, device().width, device().height
+  = 1
+  = 3
+  = 55
+  = 800
+  = 600
+run get_console():execute('noolith_test 1 2')
+console noolith_test 1 2
+run level.set_weather('w_rain', true) return level.get_weather()
+set_weather w_rain 1
+  = w_clear
+run level.disable_input() level.enable_input()
+input 0
+input 1
+run level.add_pp_effector('blink.ppe', 2011, false) level.remove_pp_effector(2011)
+log warning: The post-process effector blink.ppe can't be read
+ppe 2011 'blink.ppe' 0
+run s = sound_object('ambient\\wind') s:attach_tail('ambient\\after') s:play_at_pos(nil, vector():set(4, 5, 6), 0.5) return s:playing(), s:length()
+start_sound ambient\wind positioned 1 at 4 5 6 looped 0 delay 0.5 volume 1 tails 1 ambient\after
+  = true
+  = 2500
+run s:stop()
+stop_sound 7 0
+run p = particles_object('anomaly\\spark') p:play_at_pos(vector():set(7, 8, 9)) p:stop_deffered() p = nil collectgarbage()
+start_particles anomaly\spark at 7 8 9
+stop_particles 9 1
+run error('boom')
+  failed: boom
+run this is not lua
+  failed: console:1: '=' expected near 'is'
+log info: net_spawn dummy_12
+spawn 1
+has 1 0 running 1
+log info: update 50
+update 1
+log info: update 50
+update 1
+log info: update 50
+update 1
+update missing 0
+log info: net_destroy dummy_12
+destroy 1 0
+log error: alife: no class for section actor
+new game 0: there is no function _G.start_game_callback
+alife 1 tasks 0 news 0 missing 0
+post-process 1 identity 1 noise_fps 10 playing 0
+null engine 0 'no engine'
+freed

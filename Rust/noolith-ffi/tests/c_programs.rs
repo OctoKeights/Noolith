@@ -1,6 +1,7 @@
 //! The C programs of tests/c, built with the system's C compiler against the static library and
 //! run: what they print through the interface has to be what the Rust gives directly.
-//! (Skipped, saying so, where there is no `cc` or no static library next to the tests.)
+//! (Skipped, saying so, where there is no `cc`, no static library next to the tests, or no
+//! LuaJIT named by NOOLITH_LUAJIT_LIB_DIR.)
 
 use noolith_data::ini::Ini;
 use noolith_data::text::to_game_bytes;
@@ -15,8 +16,25 @@ fn library() -> Option<PathBuf> {
     lib.exists().then_some(lib)
 }
 
-/// Builds tests/c/<name>.c; None (and why, printed) if it can't be built here.
+/// LuaJIT's static library, which a program using the script engine links itself (the library
+/// doesn't carry it): NOOLITH_LUAJIT_LIB_DIR's.
+fn luajit() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var("NOOLITH_LUAJIT_LIB_DIR").ok()?);
+    ["libluajit.a", "liblua51.a", "libluajit-5.1.a"].iter().map(|name| dir.join(name)).find(|path| path.exists())
+}
+
+/// Builds tests/c/<name>.c (or .cpp) with LuaJIT, which every program linking the library links
+/// (the library calls it and doesn't carry it); None (and why, printed) if it can't be built
+/// here.
 fn build(name: &str) -> Option<PathBuf> {
+    let Some(lua) = luajit() else {
+        eprintln!("skipped: NOOLITH_LUAJIT_LIB_DIR names no LuaJIT library");
+        return None;
+    };
+    build_with(name, &[lua])
+}
+
+fn build_with(name: &str, extra: &[PathBuf]) -> Option<PathBuf> {
     static BUILT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = BUILT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let Some(lib) = library() else {
@@ -33,6 +51,7 @@ fn build(name: &str) -> Option<PathBuf> {
         .arg(here.join("include"))
         .arg(source)
         .arg(&lib)
+        .args(extra)
         .args(["-lpthread", "-ldl", "-lm", "-o"])
         .arg(&out)
         .status();
@@ -151,4 +170,67 @@ fn the_header_from_cpp_as_unreal_uses_it() {
     let text = "#include \"models\\light.ltx\"\n[torch_definition]:light_base\ncolor_r2 = 0.9, 0.8, 0.7\nspot_texture = internal\\internal_light_attclip\n";
     let printed = String::from_utf8(run(&program, &[text, &dir.to_string_lossy()])).unwrap();
     assert_eq!(printed, "color_r2 = 0.9,0.8,0.7\ncolor = 1,0.5,0.25\nrange = 30\nspot_texture = internal\\internal_light_attclip\nmissing: none\n");
+}
+
+/// A small made-up game: a binder, a section using it, alife.ltx's start date.
+fn tiny_game() -> PathBuf {
+    folder(&[
+        ("configs/alife.ltx", b"[alife]\nstart_date = 12.05.2012\n"),
+        ("configs/system.ltx", b"[dummy]\nclass = O_DUMMY\nscript_binding = test.bind\n"),
+        ("scripts/_g.script", b"function printf(fmt, ...) log(string.format(fmt, ...)) end\n"),
+        (
+            "scripts/test.script",
+            b"class \"binder\" (object_binder)\n\
+function binder:__init(obj) super(obj) end\n\
+function binder:net_spawn(se) log(\"net_spawn \" .. self.object:name()) return object_binder.net_spawn(self, se) end\n\
+function binder:update(dt) log(\"update \" .. dt) object_binder.update(self, dt) end\n\
+function binder:net_destroy() log(\"net_destroy \" .. self.object:name()) object_binder.net_destroy(self) end\n\
+function bind(obj) obj:bind_object(binder(obj)) end\n",
+        ),
+    ])
+}
+
+#[test]
+fn the_script_engine_and_its_host_table() {
+    let Some(program) = build("engine") else { return };
+    let printed = String::from_utf8(run(&program, &[&tiny_game().to_string_lossy()])).unwrap();
+    let expected = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/c/engine.expected")).unwrap();
+    assert_eq!(printed, expected);
+}
+
+/// The harness over the interface against the Rust harness, on the games of NOOLITH_FFI_HARNESS
+/// ("<converted game folder>=<level>", several joined with ';'), timings cut. Name games that
+/// repeat themselves run to run (Shadow of Chernobyl): Clear Sky's and Call of Pripyat's
+/// scripts draw in an order LuaJIT's allocator decides, so neither harness repeats itself there.
+#[test]
+fn the_harness_over_the_interface_is_the_rust_one() {
+    let Ok(games) = std::env::var("NOOLITH_FFI_HARNESS") else {
+        eprintln!("skipped: NOOLITH_FFI_HARNESS names no games");
+        return;
+    };
+    let exe = std::env::current_exe().unwrap();
+    let rust = exe.parent().unwrap().parent().unwrap().join("noolith-script-harness");
+    if !rust.exists() {
+        eprintln!("skipped: no noolith-script-harness beside the tests (cargo build --release -p noolith-script)");
+        return;
+    }
+    let Some(program) = build("harness") else { return };
+    let cut = |bytes: Vec<u8>| -> String {
+        String::from_utf8_lossy(&bytes)
+            .lines()
+            .map(|line| match line.rfind(" (") {
+                Some(at) if line.ends_with(" s)") => line[..at].to_string(),
+                _ => line.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for game in games.split(';').filter(|g| !g.is_empty()) {
+        let (folder, level) = game.split_once('=').expect("<folder>=<level>");
+        let args = [folder, level, "2", "--quiet", "--assume-sounds", "--seed", "12345", "--lua", "return level.name(), #alife():actor():name()"];
+        let through = cut(run(&program, &args));
+        let direct = cut(run(&rust, &args));
+        assert_eq!(through, direct, "{game}");
+        eprintln!("{game}: {} lines the same", through.lines().count());
+    }
 }

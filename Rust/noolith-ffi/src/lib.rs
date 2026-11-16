@@ -11,6 +11,8 @@
 //!   why. No panic crosses into C.
 
 pub mod ini;
+#[cfg(has_luajit)]
+pub mod script;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
@@ -107,7 +109,7 @@ pub extern "C" fn noolith_version() -> u32 {
     VERSION
 }
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Runs a call of the interface: its error and any panic become the call's failure.
 pub(crate) fn guard<T>(failed: T, call: impl FnOnce() -> Result<T, String>) -> T {
