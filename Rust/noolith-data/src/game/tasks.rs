@@ -20,7 +20,7 @@
 
 use crate::text::{atof, strtol};
 use crate::ui::xml::{XmlNode, XmlReader};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -449,16 +449,21 @@ fn attribute_float(node: &XmlNode, name: &str) -> f32 {
 }
 
 /// CGameTaskManager: the actor's tasks.
+///
+/// What a task's functions do (the host's `check`, `call` and `state_changed`: the game's
+/// scripts) comes back to the manager that is asking them: a task completed gives the next one.
+/// So the manager is used through `&self`, with its parts behind cells that nothing holds while
+/// the host is asked.
 #[derive(Debug)]
 pub struct TaskManager {
-    definitions: Option<XmlReader>,
+    definitions: RefCell<Option<XmlReader>>,
     /// A task's id to its node among the root's children.
-    definition_nodes: BTreeMap<String, usize>,
-    tasks: Vec<TaskRef>,
-    active_task_id: [String; 3],
-    multiple_tasks: bool,
-    changed: bool,
-    pda_changed: bool,
+    definition_nodes: RefCell<BTreeMap<String, usize>>,
+    tasks: RefCell<Vec<TaskRef>>,
+    active_task_id: RefCell<[String; 3]>,
+    multiple_tasks: Cell<bool>,
+    changed: Cell<bool>,
+    pda_changed: Cell<bool>,
 }
 
 impl Default for TaskManager {
@@ -473,17 +478,26 @@ fn same_task(a: &Option<TaskRef>, b: &TaskRef) -> bool {
 
 impl TaskManager {
     pub fn new() -> TaskManager {
-        TaskManager { definitions: None, definition_nodes: BTreeMap::new(), tasks: Vec::new(), active_task_id: Default::default(), multiple_tasks: false, changed: true, pda_changed: false }
+        TaskManager {
+            definitions: RefCell::new(None),
+            definition_nodes: RefCell::new(BTreeMap::new()),
+            tasks: RefCell::new(Vec::new()),
+            active_task_id: RefCell::default(),
+            multiple_tasks: Cell::new(false),
+            changed: Cell::new(true),
+            pda_changed: Cell::new(false),
+        }
     }
 
     /// gameplay\game_tasks.xml (`read` reads a file relative to the configs folder); false if
     /// the game has none.
-    pub fn load_definitions(&mut self, read: &ReadConfig) -> bool {
-        self.definition_nodes.clear();
+    pub fn load_definitions(&self, read: &ReadConfig) -> bool {
+        let mut nodes = BTreeMap::new();
         let mut definitions = XmlReader::new();
         let xml_read = |path: &str| read(path.strip_prefix("configs/").unwrap_or(path));
         if !definitions.load(&xml_read, "gameplay", "game_tasks", false) {
-            self.definitions = None;
+            self.definition_nodes.borrow_mut().clear();
+            *self.definitions.borrow_mut() = None;
             return false;
         }
         if let Some(root) = definitions.root() {
@@ -491,31 +505,32 @@ impl TaskManager {
                 if node.name == "game_task" {
                     if let Some(id) = node.attribute("id") {
                         // the first with an id
-                        self.definition_nodes.entry(id.to_string()).or_insert(index);
+                        nodes.entry(id.to_string()).or_insert(index);
                     }
                 }
             }
         }
-        self.definitions = Some(definitions);
-        !self.definition_nodes.is_empty()
+        let any = !nodes.is_empty();
+        *self.definition_nodes.borrow_mut() = nodes;
+        *self.definitions.borrow_mut() = Some(definitions);
+        any
     }
 
     pub fn has_definition(&self, id: &str) -> bool {
-        self.definition_nodes.contains_key(id)
+        self.definition_nodes.borrow().contains_key(id)
     }
 
     pub fn definition_ids(&self) -> Vec<String> {
-        self.definition_nodes.keys().cloned().collect()
+        self.definition_nodes.borrow().keys().cloned().collect()
     }
 
     /// CGameTask::Load: fills the task from its definition; false if there is none.
     pub fn load_task(&self, host: &mut dyn TaskHost, task: &mut GameTask, id: &str) -> bool {
         task.id = id.to_string();
-        let node = self
-            .definition_nodes
-            .get(id)
-            .and_then(|&index| self.definitions.as_ref().and_then(|definitions| definitions.root()).and_then(|root| root.children.get(index)));
-        let Some(node) = node else {
+        // (A copy of its node: the host is asked while it is read.)
+        let index = self.definition_nodes.borrow().get(id).copied();
+        let node = index.and_then(|index| self.definitions.borrow().as_ref().and_then(|definitions| definitions.root()).and_then(|root| root.children.get(index)).cloned());
+        let Some(node) = &node else {
             host.error(&format!("there is no game task {id}"));
             return false;
         };
@@ -569,17 +584,18 @@ impl TaskManager {
     }
 
     /// The PDA shows a second, additional task beside the storyline one (its layout decides).
-    pub fn allow_multiple_tasks(&mut self, allow: bool) {
-        self.multiple_tasks = allow;
+    pub fn allow_multiple_tasks(&self, allow: bool) {
+        self.multiple_tasks.set(allow);
     }
 
-    fn sort(&mut self) {
-        self.tasks.sort_by_key(|task| std::cmp::Reverse(task.borrow().priority));
+    fn sort(&self) {
+        self.tasks.borrow_mut().sort_by_key(|task| std::cmp::Reverse(task.borrow().priority));
     }
 
     /// The first task with the id; `only_in_progress`: one still in progress.
     pub fn has(&self, id: &str, only_in_progress: bool) -> Option<TaskRef> {
         self.tasks
+            .borrow()
             .iter()
             .find(|task| {
                 let t = task.borrow();
@@ -590,7 +606,7 @@ impl TaskManager {
 
     /// GiveGameTaskToActor by id (from the definitions); `None` if the actor has had it
     /// already (`check_existing`).
-    pub fn give_by_id(&mut self, host: &mut dyn TaskHost, id: &str, time_to_complete_seconds: u32, check_existing: bool, timer_seconds: u32) -> Option<TaskRef> {
+    pub fn give_by_id(&self, host: &mut dyn TaskHost, id: &str, time_to_complete_seconds: u32, check_existing: bool, timer_seconds: u32) -> Option<TaskRef> {
         if check_existing && self.has(id, false).is_some() {
             return None;
         }
@@ -603,14 +619,14 @@ impl TaskManager {
 
     /// GiveGameTaskToActor: the manager keeps the task. `None` if one with its id is in
     /// progress.
-    pub fn give(&mut self, host: &mut dyn TaskHost, task: TaskRef, time_to_complete_seconds: u32, timer_seconds: u32) -> Option<TaskRef> {
+    pub fn give(&self, host: &mut dyn TaskHost, task: TaskRef, time_to_complete_seconds: u32, timer_seconds: u32) -> Option<TaskRef> {
         let id = task.borrow().id.clone();
         if self.has(&id, true).is_some() {
             host.error(&format!("task [{id}] already inprocess"));
             return None;
         }
-        self.changed = true;
-        self.tasks.push(task.clone());
+        self.changed.set(true);
+        self.tasks.borrow_mut().push(task.clone());
         let time = host.game_time();
         {
             let mut t = task.borrow_mut();
@@ -625,7 +641,7 @@ impl TaskManager {
             let t = task.borrow();
             (t.root.kind, t.priority)
         };
-        if !self.multiple_tasks {
+        if !self.multiple_tasks.get() {
             self.set_active_task(&task);
         } else if kind == TaskType::STORYLINE || kind == TaskType::ADDITIONAL {
             let active = self.active_task(kind);
@@ -633,14 +649,14 @@ impl TaskManager {
                 self.set_active_task(&task);
             }
         }
-        self.pda_changed = true;
+        self.pda_changed.set(true);
         GameTask::change_task_state_callback(&task, host);
         Some(task)
     }
 
-    pub fn set_state(&mut self, host: &mut dyn TaskHost, task: &TaskRef, state: TaskState, objective_idx: u16) {
-        self.changed = true;
-        let kind = if self.multiple_tasks { task.borrow().root.kind } else { TaskType::STORYLINE };
+    pub fn set_state(&self, host: &mut dyn TaskHost, task: &TaskRef, state: TaskState, objective_idx: u16) {
+        self.changed.set(true);
+        let kind = if self.multiple_tasks.get() { task.borrow().root.kind } else { TaskType::STORYLINE };
         GameTask::set_objective_state(task, host, state, objective_idx);
 
         let is_root = objective_idx == ROOT_OBJECTIVE;
@@ -649,15 +665,15 @@ impl TaskManager {
             (t.active_objective() == objective_idx, t.has_objective_in_progress(), t.objective_count(true))
         };
         if (is_root || !in_progress) && same_task(&self.active_task(TaskType::STORYLINE), task) {
-            self.active_task_id[type_index(kind)].clear();
+            self.active_task_id.borrow_mut()[type_index(kind)].clear();
         } else if !is_root && is_active_objective && objective_idx != last {
             // on to the next objective
             task.borrow_mut().set_active_objective(objective_idx.wrapping_add(1));
         }
-        self.pda_changed = true;
+        self.pda_changed.set(true);
     }
 
-    pub fn set_state_by_id(&mut self, host: &mut dyn TaskHost, id: &str, state: TaskState, objective_idx: u16) {
+    pub fn set_state_by_id(&self, host: &mut dyn TaskHost, id: &str, state: TaskState, objective_idx: u16) {
         let objective_specified = objective_idx != ROOT_OBJECTIVE;
         let Some(task) = self.has(id, objective_specified) else {
             host.error(&format!("actor does not has task [{id}]{}", if objective_specified { "" } else { " or it is completed" }));
@@ -672,12 +688,12 @@ impl TaskManager {
 
     /// UpdateTasks: every task and objective in progress is checked; the active tasks are
     /// chosen again if need be.
-    pub fn update(&mut self, host: &mut dyn TaskHost) {
-        if self.tasks.is_empty() {
+    pub fn update(&self, host: &mut dyn TaskHost) {
+        if self.tasks.borrow().is_empty() {
             return;
         }
         // A copy: what a task's completion does may give or sort tasks.
-        let current = self.tasks.clone();
+        let current = self.tasks.borrow().clone();
         for task in &current {
             if task.borrow().root.state != TaskState::IN_PROGRESS {
                 continue;
@@ -697,20 +713,21 @@ impl TaskManager {
                 i += 1;
             }
         }
-        if self.changed {
+        if self.changed.get() {
             self.update_active_task();
         }
     }
 
-    fn update_active_task(&mut self) {
+    fn update_active_task(&self) {
         self.sort();
         for i in 0..TaskType::COUNT {
             let kind = TaskType(i);
-            if self.active_task(kind).is_some() || (kind != TaskType::STORYLINE && !self.multiple_tasks) {
+            if self.active_task(kind).is_some() || (kind != TaskType::STORYLINE && !self.multiple_tasks.get()) {
                 continue;
             }
             let found = self
                 .tasks
+                .borrow()
                 .iter()
                 .find(|task| {
                     let t = task.borrow();
@@ -721,43 +738,43 @@ impl TaskManager {
                 self.set_active_task(&task);
             }
         }
-        self.changed = false;
+        self.changed.set(false);
     }
 
     pub fn active_task(&self, kind: TaskType) -> Option<TaskRef> {
-        if kind != TaskType::STORYLINE && !self.multiple_tasks {
+        if kind != TaskType::STORYLINE && !self.multiple_tasks.get() {
             return None;
         }
-        let id = &self.active_task_id[type_index(kind)];
+        let id = self.active_task_id.borrow()[type_index(kind)].clone();
         if id.is_empty() {
             None
         } else {
-            self.has(id, true)
+            self.has(&id, true)
         }
     }
 
-    pub fn set_active_task_objective(&mut self, task: &TaskRef, objective_idx: u16) {
+    pub fn set_active_task_objective(&self, task: &TaskRef, objective_idx: u16) {
         let mut t = task.borrow_mut();
-        let kind = if self.multiple_tasks { t.root.kind } else { TaskType::STORYLINE };
-        self.active_task_id[type_index(kind)] = t.id.clone();
+        let kind = if self.multiple_tasks.get() { t.root.kind } else { TaskType::STORYLINE };
+        self.active_task_id.borrow_mut()[type_index(kind)] = t.id.clone();
         t.set_active_objective(objective_idx);
-        self.changed = true;
+        self.changed.set(true);
         t.read = true;
     }
 
-    pub fn set_active_task(&mut self, task: &TaskRef) {
+    pub fn set_active_task(&self, task: &TaskRef) {
         let objective_idx = task.borrow().active_objective();
         self.set_active_task_objective(task, objective_idx);
     }
 
     /// The tasks, the highest priority value first.
-    pub fn tasks(&self) -> &[TaskRef] {
-        &self.tasks
+    pub fn tasks(&self) -> Vec<TaskRef> {
+        self.tasks.borrow().clone()
     }
 
     /// True once after anything the PDA shows changed.
-    pub fn take_pda_changed(&mut self) -> bool {
-        std::mem::take(&mut self.pda_changed)
+    pub fn take_pda_changed(&self) -> bool {
+        self.pda_changed.replace(false)
     }
 }
 
@@ -835,7 +852,7 @@ mod tests {
             <objective><text>take_it</text><function_complete>scripts.has_it</function_complete></objective>\
             </game_task></xml>";
         let mut host = Host { time: 1000, ..Host::default() };
-        let mut manager = TaskManager::new();
+        let manager = TaskManager::new();
         assert!(
             manager.load_definitions(&|path: &str| (path == "gameplay/game_tasks.xml").then(|| xml.to_string())) && manager.has_definition("find_thing") && !manager.has_definition("nope"),
             "the task definitions load"

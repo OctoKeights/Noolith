@@ -9281,7 +9281,7 @@ fn task_names(o: &TaskObjective, infos: &mut BTreeSet<String>, functions: &mut B
 
 fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) -> Vec<u8> {
     let mut host = DumpTaskHost { time: 1000, ..DumpTaskHost::default() };
-    let mut manager = TaskManager::new();
+    let manager = TaskManager::new();
     let loaded = manager.load_definitions(read);
     let ids = manager.definition_ids();
     host.say(&format!("definitions {} {}\n", loaded as i32, ids.len()));
@@ -9379,7 +9379,7 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
         built.push(Rc::new(RefCell::new(task)));
     }
 
-    let status = |manager: &mut TaskManager, host: &mut DumpTaskHost| {
+    let status = |manager: &TaskManager, host: &mut DumpTaskHost| {
         host.say(&format!(" pda {} active", manager.take_pda_changed() as i32));
         for t in 0..4u32 {
             host.say(" [");
@@ -9470,7 +9470,7 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
             host.time += u64::from(if m % 4 == 0 { 30000 } else { m % 3000 });
         }
         manager.update(&mut host);
-        status(&mut manager, &mut host);
+        status(&manager, &mut host);
     }
     host.say("at the end\n");
     for task in manager.tasks() {
