@@ -64,3 +64,8 @@ fn the_server_classes_behave_as_the_cpp_engines() {
 fn the_planners_classes_behave_as_the_cpp_engines() {
     same("exports_planner");
 }
+
+#[test]
+fn the_sounds_and_particle_effects_behave_as_the_cpp_engines() {
+    same("exports_effects");
+}

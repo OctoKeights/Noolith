@@ -15,6 +15,8 @@ pub mod clsid_table;
 #[cfg(has_luajit)]
 pub mod dialogs;
 #[cfg(has_luajit)]
+pub mod effects;
+#[cfg(has_luajit)]
 pub mod engine;
 #[cfg(has_luajit)]
 pub mod engine_class;

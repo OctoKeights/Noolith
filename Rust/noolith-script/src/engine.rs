@@ -76,6 +76,22 @@ pub trait Host {
     fn sound_length(&self, _name: &str) -> u32 {
         0
     }
+    /// The scripts' particle effects (particles_object): played at a place (X-Ray space),
+    /// moved, stopped (deferred: the particles already out live on), removed when the script
+    /// object goes.
+    fn start_particles(&self, _name: &str, _position: [f32; 3]) -> u32 {
+        0
+    }
+    fn move_particles(&self, _handle: u32, _position: [f32; 3]) {}
+    fn stop_particles(&self, _handle: u32, _deferred: bool) {}
+    fn remove_particles(&self, _handle: u32) {}
+    fn particles_playing(&self, _handle: u32) -> bool {
+        false
+    }
+    /// An effect or group with no time limit, which plays until it's stopped.
+    fn particles_looped(&self, _name: &str) -> bool {
+        false
+    }
     /// level.add_pp_effector(file, id, loop) / remove_pp_effector(id): a post-process effector
     /// (anims\<file>.ppe) by the scripts' id; file is empty when it's removed.
     fn post_process_effector(&self, _id: i32, _file: &str, _cyclic: bool) {}
@@ -409,6 +425,11 @@ impl Stack {
 impl Core {
     pub fn host(&self) -> &dyn Host {
         &*self.host
+    }
+
+    /// The host, for what outlives a call (a script's sound stops when its object goes).
+    pub(crate) fn host_shared(&self) -> Rc<dyn Host> {
+        self.host.clone()
     }
 
     pub fn data_dir(&self) -> &str {
@@ -1172,6 +1193,23 @@ pub(crate) mod tests {
     struct Files {
         files: BTreeMap<String, String>,
         log: Rc<RefCell<Vec<String>>>,
+        /// What the scripts' sounds and particle effects asked of the host; the handles count
+        /// up from 1, each playing until it is stopped.
+        effects: Rc<RefCell<Vec<String>>>,
+        handles: Cell<u32>,
+        stopped: RefCell<BTreeSet<u32>>,
+    }
+
+    impl Files {
+        fn effect(&self, text: String) {
+            self.effects.borrow_mut().push(text);
+        }
+
+        fn started(&self, text: String) -> u32 {
+            self.effect(text);
+            self.handles.set(self.handles.get() + 1);
+            self.handles.get()
+        }
     }
 
     impl Host for Files {
@@ -1188,12 +1226,54 @@ pub(crate) mod tests {
         fn time_global(&self) -> u32 {
             1234
         }
+        fn start_sound(&self, play: &SoundPlay) -> u32 {
+            let place = if play.positioned { format!("at {:?}", play.position) } else { "2D".to_string() };
+            self.started(format!("sound {} {place} delay {} volume {}{}{}", play.name, play.delay, play.volume, if play.looped { " looped" } else { "" }, if play.tails.is_empty() { String::new() } else { format!(" then {}", play.tails.join(", ")) }))
+        }
+        fn update_sound(&self, handle: u32, now: &SoundPlay) {
+            self.effect(format!("sound {handle} now at {:?} volume {} frequency {} from {} to {}", now.position, now.volume, now.frequency, now.min_distance, now.max_distance));
+        }
+        fn stop_sound(&self, handle: u32, deferred: bool) {
+            self.effect(format!("sound {handle} stops{}", if deferred { " softly" } else { "" }));
+            self.stopped.borrow_mut().insert(handle);
+        }
+        fn sound_playing(&self, handle: u32) -> bool {
+            !self.stopped.borrow().contains(&handle)
+        }
+        fn sound_length(&self, name: &str) -> u32 {
+            if name.is_empty() { 0 } else { 1000 + name.len() as u32 }
+        }
+        fn start_particles(&self, name: &str, position: [f32; 3]) -> u32 {
+            self.started(format!("particles {name} at {position:?}"))
+        }
+        fn move_particles(&self, handle: u32, position: [f32; 3]) {
+            self.effect(format!("particles {handle} to {position:?}"));
+        }
+        fn stop_particles(&self, handle: u32, deferred: bool) {
+            self.effect(format!("particles {handle} stop{}", if deferred { " softly" } else { "" }));
+            self.stopped.borrow_mut().insert(handle);
+        }
+        fn remove_particles(&self, handle: u32) {
+            self.effect(format!("particles {handle} removed"));
+        }
+        fn particles_playing(&self, handle: u32) -> bool {
+            !self.stopped.borrow().contains(&handle)
+        }
+        fn particles_looped(&self, name: &str) -> bool {
+            name.ends_with("_loop")
+        }
     }
 
     pub(crate) fn engine(files: &[(&str, &str)]) -> (Engine, Rc<RefCell<Vec<String>>>) {
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let host = Files { files: files.iter().map(|(path, text)| (format!("game/{path}"), text.to_string())).collect(), log: log.clone() };
-        (Engine::new(Box::new(host), "game\\"), log)
+        let (engine, log, _) = engine_with_effects(files);
+        (engine, log)
+    }
+
+    /// The same, with what the scripts' sounds and particle effects ask of the host.
+    pub(crate) fn engine_with_effects(files: &[(&str, &str)]) -> (Engine, Rc<RefCell<Vec<String>>>, Rc<RefCell<Vec<String>>>) {
+        let (log, effects) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
+        let host = Files { files: files.iter().map(|(path, text)| (format!("game/{path}"), text.to_string())).collect(), log: log.clone(), effects: effects.clone(), handles: Cell::new(0), stopped: RefCell::default() };
+        (Engine::new(Box::new(host), "game\\"), log, effects)
     }
 
     #[test]
