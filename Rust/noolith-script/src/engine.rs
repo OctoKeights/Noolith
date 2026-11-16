@@ -47,6 +47,20 @@ pub trait Host {
     fn read_user_config(&self) -> Option<String> {
         None
     }
+    fn write_user_config(&self, _text: &str) {}
+    fn file_exists(&self, path: &str) -> bool {
+        self.read_file(path).is_some()
+    }
+    /// A console command the engine doesn't answer itself; true if the host took it.
+    fn execute_console(&self, _command: &str) -> bool {
+        false
+    }
+    /// A console variable changed (by the scripts or the options).
+    fn console_variable_changed(&self, _name: &str, _value: &str) {}
+    /// Where the saved games are; empty for <game data>/saves.
+    fn saves_dir(&self) -> String {
+        String::new()
+    }
 }
 
 /// A host over a folder on disk: the files as they are, the log kept (and shown by whoever
@@ -110,6 +124,13 @@ pub struct Core {
     game_difficulty: Cell<i32>,
     factory: ObjectFactory,
     started: Cell<bool>,
+    /// The actor's statistics (CActorStatisticMgr, Shadow of Chernobyl's actor_stats): per
+    /// section and detail, the count and the points.
+    pub actor_statistics: RefCell<BTreeMap<String, BTreeMap<String, (i32, i32)>>>,
+    /// The people in the PDA's ranking (add_human_to_top_list).
+    pub ranking: RefCell<BTreeSet<u16>>,
+    /// What the exports keep between calls, each its own.
+    pub(crate) kept: crate::exports_game::Kept,
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
@@ -233,6 +254,43 @@ impl Core {
     /// The console's variables (CConsole), borrowed for the call.
     pub fn with_console<R>(&self, f: impl FnOnce(&mut Console) -> R) -> R {
         f(&mut self.console.borrow_mut())
+    }
+
+    /// The console as the scripts see it: the variables, the commands the engine answers
+    /// itself, then the host's.
+    pub fn execute_console(&self, command: &str) {
+        let text = command.trim_end_matches([' ', '\t', '\r', '\n']);
+        if text.is_empty() {
+            return;
+        }
+        // The console's variables ("snd_volume_eff 0.5"), then the commands the engine answers
+        // itself.
+        let before = self.console.borrow().variables().clone();
+        let done = self.console.borrow_mut().execute(text);
+        if done {
+            // (What changed is told to the host, and the difficulty kept, as the C++ console's
+            // onChanged does.)
+            let after = self.console.borrow().variables().clone();
+            for (name, value) in &after {
+                if before.get(name) != Some(value) {
+                    if name == "g_game_difficulty" {
+                        self.game_difficulty.set(self.console.borrow().get_token_id(name).max(0));
+                    }
+                    let shown = self.console.borrow().get_string(name);
+                    self.host.console_variable_changed(name, &shown);
+                }
+            }
+            return;
+        }
+        if text == "cfg_save" || text.starts_with("cfg_save ") {
+            let saved = self.console.borrow().save_text();
+            self.host.write_user_config(&saved);
+            return;
+        }
+        if self.host.execute_console(text) {
+            return;
+        }
+        self.host.log(LogLevel::Detail, &format!("console: {text}"));
     }
 
     /// X-Ray's pSettings (system.ltx).
@@ -724,6 +782,9 @@ impl Engine {
             game_difficulty: Cell::new(game_difficulty),
             factory: ObjectFactory::default(),
             started: Cell::new(false),
+            actor_statistics: RefCell::new(BTreeMap::new()),
+            ranking: RefCell::new(BTreeSet::new()),
+            kept: Default::default(),
         });
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());
