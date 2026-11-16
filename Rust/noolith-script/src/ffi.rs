@@ -102,6 +102,14 @@ extern "C-unwind" {
 
 extern "C" {
     /// `lua_pushfstring` (`%s`, `%d`, `%f`, `%p`, `%c`, `%%` only).
+    pub fn luaL_traceback(l: *mut lua_State, from: *mut lua_State, message: *const c_char, level: c_int);
+    pub fn luaL_newmetatable(l: *mut lua_State, name: *const c_char) -> c_int;
+    pub fn lua_typename(l: *mut lua_State, kind: c_int) -> *const c_char;
+    pub fn lua_topointer(l: *mut lua_State, index: c_int) -> *const c_void;
+    /// OpenXRay's LuaJIT: whether a backslash in a string starts an escape sequence (the games'
+    /// scripts are written for a Lua where it doesn't: `"gamedata\scripts"` and `"a\b"` alike).
+    pub fn lj_allow_escape_sequences(allow: c_int);
+
     pub fn lua_pushfstring(l: *mut lua_State, format: *const c_char, ...) -> *const c_char;
 }
 

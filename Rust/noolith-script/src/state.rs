@@ -185,6 +185,9 @@ impl Lua {
         unsafe {
             let l = luaL_newstate();
             assert!(!l.is_null(), "LuaJIT could not make a state (out of memory)");
+            // openxray.ltx [lua_scripting] allow_escape_sequences = false: the games' scripts are
+            // written for that (CScriptEngine::init).
+            lj_allow_escape_sequences(0);
             luaL_openlibs(l);
             crate::class::open(l);
             let mut shared = Box::<crate::engine_class::Shared>::default();

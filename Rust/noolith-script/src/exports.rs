@@ -4,6 +4,7 @@
 use crate::engine_class::ScriptClass;
 use crate::math::Fvector;
 use crate::state::{Lua, Stack, Value};
+use noolith_data::cpp::f64_to_int;
 
 impl ScriptClass for Fvector {}
 
@@ -131,7 +132,61 @@ fn one_vector(stack: &Stack, name: &str) -> Result<Fvector, String> {
 
 /// Gives a state everything the engine has for the scripts so far.
 pub fn register_all(lua: &mut Lua) -> Result<(), String> {
+    register_core(lua);
     register_vector(lua)
+}
+
+/// An integer argument as luabind converts it (a number cut to an int; anything else 0).
+fn int_arg(stack: &Stack, index: i32) -> i32 {
+    f64_to_int(stack.number_lenient(index))
+}
+
+fn log(stack: &mut Stack) -> Result<i32, String> {
+    let message = stack.string(1).unwrap_or_default();
+    if let Some(core) = stack.core() {
+        core.print(&message);
+    }
+    Ok(0)
+}
+
+/// The engine's own functions (`ExportCore` in ScriptExports.cpp; OpenXRay
+/// xrScriptEngine/ScriptEngineScript.cpp).
+pub fn register_core(lua: &mut Lua) {
+    lua.register("log", log);
+    lua.register("log1", log);
+    // ErrorLog: X-Ray logs the message and stops on R_ASSERT2. Here the script stops with a Lua
+    // error that keeps the message.
+    lua.register("error_log", |s| Err(s.string(1).unwrap_or_else(|_| "error_log".to_string())));
+    lua.register("flush", |_| Ok(0));
+    lua.register("flush1", |_| Ok(0));
+    lua.register("prefetch", |s| {
+        let file = s.string(1).unwrap_or_default();
+        if let Some(core) = s.core() {
+            core.process_file(&file, true);
+        }
+        Ok(0)
+    });
+    lua.register("bit_and", |s| { let v = int_arg(s, 1) & int_arg(s, 2); s.push_number(f64::from(v)); Ok(1) });
+    lua.register("bit_or", |s| { let v = int_arg(s, 1) | int_arg(s, 2); s.push_number(f64::from(v)); Ok(1) });
+    lua.register("bit_xor", |s| { let v = int_arg(s, 1) ^ int_arg(s, 2); s.push_number(f64::from(v)); Ok(1) });
+    lua.register("bit_not", |s| { let v = !int_arg(s, 1); s.push_number(f64::from(v)); Ok(1) });
+    lua.register("editor", |s| { s.push_bool(false); Ok(1) });
+    lua.register("user_name", |s| { s.push(&Value::Str("player".to_string())); Ok(1) });
+    lua.register("command_line", |s| { s.push(&Value::Str(String::new())); Ok(1) });
+    lua.register("app_ready", |s| { s.push_bool(true); Ok(1) });
+    lua.register("IsGameTypeSingle", |s| { s.push_bool(true); Ok(1) });
+    // The option to save at important moments (psActorFlags' AF_IMPORTANT_SAVE,
+    // g_important_save).
+    lua.register("IsImportantSave", |s| {
+        let on = s.core().is_some_and(|core| core.with_console(|console| console.get_bool("g_important_save")));
+        s.push_bool(on);
+        Ok(1)
+    });
+    lua.register("time_global", |s| {
+        let now = s.core().map_or(0, |core| core.host().time_global());
+        s.push_number(f64::from(now));
+        Ok(1)
+    });
 }
 
 /// Registers `vector` (`class_<Fvector>("vector")` in ScriptExports.cpp).

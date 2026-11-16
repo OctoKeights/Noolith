@@ -8,6 +8,8 @@
 #[cfg(has_luajit)]
 pub mod class;
 #[cfg(has_luajit)]
+pub mod engine;
+#[cfg(has_luajit)]
 pub mod engine_class;
 #[cfg(has_luajit)]
 pub mod exports;
@@ -17,6 +19,8 @@ pub mod math;
 #[cfg(has_luajit)]
 pub mod state;
 
+#[cfg(has_luajit)]
+pub use engine::{Core, Engine, Host, LogLevel};
 #[cfg(has_luajit)]
 pub use engine_class::{ClassBuilder, ScriptClass};
 #[cfg(has_luajit)]

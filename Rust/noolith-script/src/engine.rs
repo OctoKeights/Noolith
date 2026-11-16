@@ -1,0 +1,672 @@
+//! The script engine: the games' scripts found, loaded as X-Ray loads them and run (the port
+//! of `Source/NoolithScript/Private/Core/ScriptEngine.cpp`, begun; OpenXRay
+//! xrScriptEngine/script_engine.cpp). A script file is a namespace, loaded the first time
+//! something reads a global of its name.
+//!
+//! The engine's state is a `Core` the Lua state knows (through the registry, as the C++ keeps
+//! its `Engine*`): a function the scripts call reaches it with `Stack::core`. Such a function
+//! runs while the engine is itself in the middle of running a script, so everything in the
+//! core is changed through `&self` and borrowed for a statement at a time.
+
+use crate::ffi::*;
+use crate::state::{Lua, Stack, GLOBAL_NAMESPACE};
+use noolith_data::console::Console;
+use noolith_data::ini::{Ini, IniFiles};
+use noolith_data::text::{from_game_bytes, lower, to_game_bytes};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{c_int, c_void, CStr, CString};
+use std::rc::Rc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLevel {
+    /// only when asked for (the engine functions not ported yet, as they're met)
+    Detail,
+    Info,
+    Warning,
+    Error,
+}
+
+/// What the engine asks of whoever runs it: the files, the log, the clock. Text paths use '/'.
+pub trait Host {
+    fn log(&self, level: LogLevel, text: &str);
+    /// A file's bytes; `None` if there is none.
+    fn read_file(&self, path: &str) -> Option<Vec<u8>>;
+    /// The files of a folder matching a wildcard (`*.script`), names only.
+    fn list_files(&self, folder: &str, mask: &str) -> Vec<String>;
+    /// The scripts' clock (`time_global()`), ms.
+    fn time_global(&self) -> u32 {
+        0
+    }
+    /// The player's saved console variables (user.ltx's lines).
+    fn read_user_config(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The host's files as a config reads them.
+struct HostFiles<'a>(&'a dyn Host);
+
+impl IniFiles for HostFiles<'_> {
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.read_file(path).map(|bytes| from_game_bytes(&bytes))
+    }
+    fn list(&self, folder: &str, mask: &str) -> Vec<String> {
+        self.0.list_files(folder, mask)
+    }
+}
+
+/// A config the scripts and the engine share (X-Ray hands out pointers to its CInifile).
+pub type SharedIni = Rc<RefCell<Ini>>;
+
+const ENGINE_KEY: &CStr = c"noolith.engine";
+const AUTO_LOAD_TABLE: &CStr = c"XRAY_AutoLoadMetaTable";
+
+/// The engine as the functions it gives the scripts see it.
+pub struct Core {
+    host: Box<dyn Host>,
+    l: *mut lua_State,
+    data_dir: String,
+    scripts_dir: String,
+    config_dir: String,
+    /// lower-case name -> file
+    scripts: BTreeMap<String, String>,
+    missing_files: RefCell<BTreeSet<String>>,
+    reload_modules: Cell<bool>,
+    missing: RefCell<Vec<String>>,
+    unknown_globals: RefCell<BTreeSet<String>>,
+    /// Where print() and log() go (the host's log when unset).
+    pub print_handler: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    system_ini: RefCell<Option<SharedIni>>,
+    game_ini: RefCell<Option<SharedIni>>,
+    console: RefCell<Console>,
+    game_difficulty: Cell<i32>,
+}
+
+unsafe fn pop_string(l: *mut lua_State) -> String {
+    let mut length = 0usize;
+    let text = lua_tolstring(l, -1, &mut length);
+    let result = if text.is_null() { "(error object is not a string)".to_string() } else { from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length)) };
+    lua_settop(l, -2);
+    result
+}
+
+unsafe fn push_text(l: *mut lua_State, text: &str) {
+    let bytes = to_game_bytes(text);
+    lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+}
+
+/// A value as `tostring` gives it; where that fails (an object without `__tostring`), the type
+/// and the address, as Lua's own.
+unsafe fn describe(l: *mut lua_State, index: c_int) -> String {
+    let index = if index < 0 { lua_gettop(l) + index + 1 } else { index };
+    lua_getfield(l, LUA_GLOBALSINDEX, c"tostring".as_ptr());
+    lua_pushvalue(l, index);
+    if lua_pcall(l, 1, 1, 0) == 0 {
+        let mut length = 0usize;
+        let text = lua_tolstring(l, -1, &mut length);
+        if !text.is_null() {
+            let result = from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length));
+            lua_settop(l, -2);
+            return result;
+        }
+    }
+    lua_settop(l, -2);
+    let kind = CStr::from_ptr(lua_typename(l, lua_type(l, index))).to_string_lossy().into_owned();
+    format!("{}: {:p}", kind, lua_topointer(l, index))
+}
+
+/// Error text with a traceback for the value on top of the stack (pcall's message handler).
+unsafe extern "C-unwind" fn traceback(l: *mut lua_State) -> c_int {
+    let mut message = lua_tolstring(l, 1, std::ptr::null_mut());
+    if message.is_null() {
+        lua_pushstring(l, c"(error object is not a string)".as_ptr());
+        message = lua_tolstring(l, -1, std::ptr::null_mut());
+    }
+    luaL_traceback(l, l, message, 1);
+    1
+}
+
+/// The core the state belongs to.
+pub(crate) unsafe fn core_of<'a>(l: *mut lua_State) -> Option<&'a Core> {
+    lua_getfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
+    let core = lua_touserdata(l, -1).cast::<Core>();
+    lua_settop(l, -2);
+    core.as_ref()
+}
+
+impl Stack {
+    /// The engine this function was called from; `None` for a Lua state without one.
+    pub fn core(&self) -> Option<&Core> {
+        unsafe { core_of(self.l) }
+    }
+
+    /// The argument as `print` shows it.
+    pub fn describe(&mut self, index: i32) -> String {
+        unsafe { describe(self.l, index) }
+    }
+}
+
+impl Core {
+    pub fn host(&self) -> &dyn Host {
+        &*self.host
+    }
+
+    pub fn data_dir(&self) -> &str {
+        &self.data_dir
+    }
+
+    pub fn config_dir(&self) -> &str {
+        &self.config_dir
+    }
+
+    pub fn log(&self, level: LogLevel, text: &str) {
+        self.host.log(level, text);
+    }
+
+    pub fn print(&self, text: &str) {
+        let handler = self.print_handler.borrow().clone();
+        match handler {
+            Some(handler) => handler(text),
+            None => self.host.log(LogLevel::Info, text),
+        }
+    }
+
+    /// An engine function the scripts called that isn't ported yet.
+    pub fn report_missing(&self, name: &str) {
+        if !self.missing.borrow().iter().any(|m| m == name) {
+            self.missing.borrow_mut().push(name.to_string());
+            self.host.log(LogLevel::Detail, &format!("Script engine function not ported yet: {name}"));
+        }
+    }
+
+    /// Script engine functions the scripts called that aren't ported yet, in the order first
+    /// called.
+    pub fn missing_api(&self) -> Vec<String> {
+        self.missing.borrow().clone()
+    }
+
+    /// Globals the scripts read that nothing defines (X-Ray's auto-load found no script for
+    /// them).
+    pub fn unknown_globals(&self) -> BTreeSet<String> {
+        self.unknown_globals.borrow().clone()
+    }
+
+    /// level.get_game_difficulty() (game_difficulty: novice 0, stalker 1, veteran 2, master 3).
+    pub fn game_difficulty(&self) -> i32 {
+        self.game_difficulty.get()
+    }
+
+    pub fn set_game_difficulty(&self, difficulty: i32) {
+        self.game_difficulty.set(difficulty);
+    }
+
+    /// The console's variables (CConsole), borrowed for the call.
+    pub fn with_console<R>(&self, f: impl FnOnce(&mut Console) -> R) -> R {
+        f(&mut self.console.borrow_mut())
+    }
+
+    /// X-Ray's pSettings (system.ltx).
+    pub fn system_ini(&self) -> SharedIni {
+        let have = self.system_ini.borrow().clone();
+        have.unwrap_or_else(|| {
+            let ini = Rc::new(RefCell::new(self.open_config("system.ltx")));
+            *self.system_ini.borrow_mut() = Some(ini.clone());
+            ini
+        })
+    }
+
+    /// X-Ray's pGameIni (game.ltx).
+    pub fn game_ini(&self) -> SharedIni {
+        let have = self.game_ini.borrow().clone();
+        have.unwrap_or_else(|| {
+            let ini = Rc::new(RefCell::new(self.open_config("game.ltx")));
+            *self.game_ini.borrow_mut() = Some(ini.clone());
+            ini
+        })
+    }
+
+    /// An ini file from the configs folder ("misc\\smart_names.ltx").
+    pub fn open_config(&self, relative: &str) -> Ini {
+        Ini::load(&format!("{}/{}", self.config_dir, relative.replace('\\', "/")), &HostFiles(&*self.host))
+    }
+
+    pub fn parse_config(&self, text: &str) -> Ini {
+        Ini::parse(text, &format!("{}/", self.config_dir), &HostFiles(&*self.host))
+    }
+
+    pub fn script_exists(&self, name: &str) -> bool {
+        self.scripts.contains_key(&lower(name))
+    }
+
+    pub fn script_names(&self) -> Vec<String> {
+        self.scripts.keys().cloned().collect()
+    }
+
+    /// Runs the function under the arguments on the stack with a traceback for its errors.
+    unsafe fn call(&self, args: c_int, results: c_int) -> Result<(), String> {
+        let l = self.l;
+        let function = lua_gettop(l) - args;
+        lua_pushcclosure(l, traceback, 0);
+        lua_insert(l, function);
+        let result = lua_pcall(l, args, results, function);
+        let outcome = if result != 0 { Err(pop_string(l)) } else { Ok(()) };
+        lua_remove(l, function);
+        outcome
+    }
+
+    /// Compiles a script's text under its namespace's header; the chunk is left on the stack.
+    unsafe fn load_buffer(&self, text: &[u8], chunk: &str, namespace: &str) -> Result<(), String> {
+        let mut buffer: Vec<u8> = Vec::with_capacity(text.len() + 160);
+        if !namespace.is_empty() && namespace != GLOBAL_NAMESPACE {
+            // X-Ray's file_header_old (script_engine.cpp), on the script's first line so its
+            // line numbers stay: the namespace table "this", stored as <namespace>, the
+            // script's environment.
+            let (mut open, mut close) = (String::new(), String::new());
+            for (i, part) in namespace.split('.').enumerate() {
+                if part.is_empty() {
+                    return Err(format!("the namespace name {namespace} is incorrect"));
+                }
+                if i > 0 {
+                    open.push('{');
+                    close.push('}');
+                }
+                open.push_str(part);
+                open.push('=');
+            }
+            let header = format!("local function script_name() return \"{namespace}\" end local this = {{}} {open} this {close} setmetatable(this, {{__index = _G}}) setfenv(1, this) ");
+            buffer.extend_from_slice(&to_game_bytes(&header));
+        }
+        buffer.extend_from_slice(text);
+        let name = CString::new(to_game_bytes(chunk)).map_err(|_| "a chunk's name has a NUL in it".to_string())?;
+        if luaL_loadbuffer(self.l, buffer.as_ptr().cast(), buffer.len(), name.as_ptr()) != 0 {
+            return Err(pop_string(self.l));
+        }
+        Ok(())
+    }
+
+    fn chunk_name(file: &str) -> String {
+        format!("@scripts\\{}", &file[file.rfind('/').map_or(0, |at| at + 1)..])
+    }
+
+    fn do_file(&self, file: &str, namespace: &str) -> bool {
+        unsafe {
+            let top = lua_gettop(self.l);
+            let Some(text) = self.host.read_file(file) else {
+                self.host.log(LogLevel::Error, &format!("Cannot open file \"{file}\""));
+                return false;
+            };
+            let outcome = self.load_buffer(&text, &Self::chunk_name(file), namespace).and_then(|()| self.call(0, 0));
+            if let Err(error) = &outcome {
+                self.host.log(LogLevel::Error, error);
+            }
+            lua_settop(self.l, top);
+            outcome.is_ok()
+        }
+    }
+
+    pub fn load_global_namespace(&self) -> bool {
+        let save = self.reload_modules.replace(true);
+        let ok = self.process_file(GLOBAL_NAMESPACE, false);
+        self.reload_modules.set(save);
+        ok
+    }
+
+    /// CScriptEngine::process_file_if_exists: loads a namespace's script unless it's loaded.
+    pub fn process_file(&self, name: &str, warn_if_missing: bool) -> bool {
+        let key = lower(name);
+        if !warn_if_missing && self.missing_files.borrow().contains(&key) {
+            return false;
+        }
+        if self.reload_modules.get() || (!name.is_empty() && !self.namespace_loaded(name)) {
+            let Some(file) = self.scripts.get(if key.is_empty() { "_g" } else { key.as_str() }) else {
+                if warn_if_missing {
+                    self.host.log(LogLevel::Error, &format!("Cannot open file \"{name}.script\""));
+                } else {
+                    self.missing_files.borrow_mut().insert(key);
+                }
+                return false;
+            };
+            self.reload_modules.set(false);
+            return self.do_file(file, if name.is_empty() { GLOBAL_NAMESPACE } else { name });
+        }
+        true
+    }
+
+    pub fn namespace_loaded(&self, name: &str) -> bool {
+        unsafe {
+            let l = self.l;
+            let top = lua_gettop(l);
+            push_text(l, GLOBAL_NAMESPACE);
+            lua_rawget(l, LUA_GLOBALSINDEX);
+            let mut loaded = !name.is_empty();
+            for part in name.split('.') {
+                if part.is_empty() || lua_type(l, -1) != LUA_TTABLE {
+                    loaded = false;
+                    break;
+                }
+                push_text(l, part);
+                lua_rawget(l, -2);
+                lua_remove(l, -2);
+                if lua_type(l, -1) == LUA_TNIL {
+                    loaded = false;
+                    break;
+                }
+                if lua_type(l, -1) != LUA_TTABLE {
+                    self.host.log(LogLevel::Error, &format!("The namespace name {name} is already used by something that isn't a table."));
+                    loaded = false;
+                    break;
+                }
+            }
+            lua_settop(l, top);
+            loaded
+        }
+    }
+
+    fn script_text(&self, name: &str) -> Result<(&String, Vec<u8>), String> {
+        let file = self.scripts.get(&lower(name)).ok_or_else(|| format!("there is no script {name}"))?;
+        let text = self.host.read_file(file).ok_or_else(|| format!("cannot read {file}"))?;
+        Ok((file, text))
+    }
+
+    /// Compiles a script inside its namespace header without running it.
+    pub fn compile_script(&self, name: &str) -> Result<(), String> {
+        let (file, text) = self.script_text(name)?;
+        let namespace = if lower(name) == "_g" { GLOBAL_NAMESPACE } else { name };
+        unsafe {
+            self.load_buffer(&text, &Self::chunk_name(file), namespace)?;
+            lua_settop(self.l, -2);
+        }
+        Ok(())
+    }
+
+    /// Runs a script's namespace (its top level), even if it ran already.
+    pub fn run_script(&self, name: &str) -> Result<(), String> {
+        let (file, text) = self.script_text(name)?;
+        let namespace = if lower(name) == "_g" { GLOBAL_NAMESPACE } else { name };
+        unsafe {
+            let top = lua_gettop(self.l);
+            let outcome = self.load_buffer(&text, &Self::chunk_name(file), namespace).and_then(|()| self.call(0, 0));
+            lua_settop(self.l, top);
+            outcome
+        }
+    }
+
+    /// Runs a piece of Lua: an expression's values as `print` shows them, or statements.
+    pub fn run_string(&self, code: &str) -> Result<Vec<String>, String> {
+        unsafe {
+            let l = self.l;
+            let top = lua_gettop(l);
+            let expression = to_game_bytes(&format!("return {code}"));
+            if luaL_loadbuffer(l, expression.as_ptr().cast(), expression.len(), c"=console".as_ptr()) != 0 {
+                lua_settop(l, -2);
+                let statements = to_game_bytes(code);
+                if luaL_loadbuffer(l, statements.as_ptr().cast(), statements.len(), c"=console".as_ptr()) != 0 {
+                    let error = pop_string(l);
+                    lua_settop(l, top);
+                    return Err(error);
+                }
+            }
+            let outcome = self.call(0, LUA_MULTRET).map(|()| (top + 1..=lua_gettop(l)).map(|i| describe(l, i)).collect());
+            lua_settop(l, top);
+            outcome
+        }
+    }
+}
+
+fn auto_load(stack: &mut Stack) -> Result<i32, String> {
+    unsafe {
+        let l = stack.l;
+        if lua_gettop(l) < 2 || lua_type(l, 1) != LUA_TTABLE || !matches!(lua_type(l, 2), LUA_TSTRING | LUA_TNUMBER) {
+            lua_pushnil(l);
+            return Ok(1);
+        }
+        if let Some(core) = core_of(l) {
+            let name = stack.string(2)?;
+            if !core.process_file(&name, false) && !core.script_exists(&name) {
+                core.unknown_globals.borrow_mut().insert(name);
+            }
+        }
+        lua_settop(l, 2);
+        lua_rawget(l, 1);
+        Ok(1)
+    }
+}
+
+fn print_fn(stack: &mut Stack) -> Result<i32, String> {
+    let mut line = String::new();
+    for i in 1..=stack.top() {
+        if i > 1 {
+            line.push('\t');
+        }
+        line += &stack.describe(i);
+    }
+    if let Some(core) = stack.core() {
+        core.print(&line);
+    }
+    Ok(0)
+}
+
+fn missing_fn(stack: &mut Stack) -> Result<i32, String> {
+    if let (Some(core), Ok(name)) = (stack.core(), stack.string(1)) {
+        core.report_missing(&name);
+    }
+    Ok(0)
+}
+
+/// require("scripts.folder.file") -> <game data>/scripts/folder/file.script
+/// (gamedata_module_loader).
+fn require_loader(stack: &mut Stack) -> Result<i32, String> {
+    let (Some(core), Ok(module)) = (stack.core(), stack.string(1)) else { return Ok(0) };
+    let name = module.replace('.', "/");
+    // Anomaly's scripts require modules by their name alone (require("lua_extensions")), from
+    // the scripts folder: that's looked at after the game data's root.
+    let mut path = format!("{}/{}.script", core.data_dir, name);
+    let text = match core.host.read_file(&path) {
+        Some(text) => text,
+        None => {
+            let in_scripts = format!("{}/{}.script", core.scripts_dir, name);
+            match core.host.read_file(&in_scripts) {
+                Some(text) => {
+                    path = in_scripts;
+                    text
+                }
+                None => {
+                    unsafe { push_text(stack.l, &format!("\n\tno file '{path}' or '{in_scripts}' in the game data")) };
+                    return Ok(1);
+                }
+            }
+        }
+    };
+    let chunk = CString::new(to_game_bytes(&format!("@{path}"))).map_err(|_| "a module's path has a NUL in it".to_string())?;
+    unsafe {
+        if luaL_loadbuffer(stack.l, text.as_ptr().cast(), text.len(), chunk.as_ptr()) != 0 {
+            return Err(pop_string(stack.l));
+        }
+    }
+    Ok(1)
+}
+
+/// The script engine: a Lua state with the engine's exports, over a converted game's folder.
+pub struct Engine {
+    // (The state goes before the core its registry points at.)
+    lua: Lua,
+    core: Box<Core>,
+}
+
+impl Engine {
+    /// `data_dir`: a converted game's folder (scripts\ and configs\ inside it).
+    pub fn new(host: Box<dyn Host>, data_dir: &str) -> Engine {
+        let mut data_dir = data_dir.replace('\\', "/");
+        if data_dir.ends_with('/') {
+            data_dir.pop();
+        }
+        let scripts_dir = format!("{data_dir}/scripts");
+        let mut config_dir = format!("{data_dir}/configs");
+        if host.read_file(&format!("{config_dir}/system.ltx")).is_none() {
+            // the folder's name in some installs
+            config_dir = format!("{data_dir}/config");
+        }
+        let mut scripts = BTreeMap::new();
+        for file in host.list_files(&scripts_dir, "*.script") {
+            let stem = file.rfind('.').map_or(file.as_str(), |dot| &file[..dot]);
+            scripts.insert(lower(stem), format!("{scripts_dir}/{file}"));
+        }
+        // The console's variables: the player's saved ones over the defaults.
+        let mut console = Console::new();
+        if let Some(user_config) = host.read_user_config() {
+            console.load_text(&user_config);
+        }
+        let game_difficulty = console.get_token_id("g_game_difficulty").max(0);
+        let mut lua = Lua::new();
+        let l = lua.raw();
+        let mut core = Box::new(Core {
+            host,
+            l,
+            data_dir,
+            scripts_dir,
+            config_dir,
+            scripts,
+            missing_files: RefCell::new(BTreeSet::new()),
+            reload_modules: Cell::new(false),
+            missing: RefCell::new(Vec::new()),
+            unknown_globals: RefCell::new(BTreeSet::new()),
+            print_handler: RefCell::new(None),
+            system_ini: RefCell::new(None),
+            game_ini: RefCell::new(None),
+            console: RefCell::new(console),
+            game_difficulty: Cell::new(game_difficulty),
+        });
+        unsafe {
+            lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());
+            lua_setfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
+        }
+        let mut engine = Engine { lua, core };
+        if let Err(error) = crate::exports::register_all(&mut engine.lua) {
+            engine.core.host.log(LogLevel::Error, &format!("Script engine exports failed: {error}"));
+        }
+        engine.open_libraries();
+        engine
+    }
+
+    /// What the C++ engine does after its exports: print, the marker of what isn't ported, the
+    /// random seed, the loader of the game's modules and the loading of a script by its name.
+    fn open_libraries(&mut self) {
+        self.lua.register("print", print_fn);
+        self.lua.register("__noolith_missing", missing_fn);
+        // The scripts use math.random without seeding it: X-Ray seeds it.
+        let _ = self.lua.run_str("math.randomseed(os.time()) math.random() math.random() math.random()");
+        self.lua.register("__noolith_loader", require_loader);
+        // table.insert(package.loaders, 2, loader): after package.preload, before package.path.
+        let _ = self.lua.run_str("table.insert(package.loaders, 2, __noolith_loader) __noolith_loader = nil");
+        self.lua.register("__noolith_auto_load", auto_load);
+        unsafe {
+            let l = self.core.l;
+            luaL_newmetatable(l, AUTO_LOAD_TABLE.as_ptr());
+            lua_getfield(l, LUA_GLOBALSINDEX, c"__noolith_auto_load".as_ptr());
+            lua_setfield(l, -2, c"__index".as_ptr());
+            lua_setmetatable(l, LUA_GLOBALSINDEX);
+            lua_pushnil(l);
+            lua_setfield(l, LUA_GLOBALSINDEX, c"__noolith_auto_load".as_ptr());
+        }
+    }
+
+    pub fn core(&self) -> &Core {
+        &self.core
+    }
+
+    /// The Lua state, for registering more.
+    pub fn lua(&mut self) -> &mut Lua {
+        &mut self.lua
+    }
+}
+
+impl std::ops::Deref for Engine {
+    type Target = Core;
+    fn deref(&self) -> &Core {
+        &self.core
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A game's files in memory, and what was logged.
+    struct Files {
+        files: BTreeMap<String, String>,
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Host for Files {
+        fn log(&self, level: LogLevel, text: &str) {
+            self.log.borrow_mut().push(format!("{level:?}: {text}"));
+        }
+        fn read_file(&self, path: &str) -> Option<Vec<u8>> {
+            self.files.get(path).map(|text| to_game_bytes(text))
+        }
+        fn list_files(&self, folder: &str, mask: &str) -> Vec<String> {
+            let ending = &mask[1..];
+            self.files.keys().filter_map(|path| path.strip_prefix(&format!("{folder}/"))).filter(|name| !name.contains('/') && name.ends_with(ending)).map(str::to_string).collect()
+        }
+        fn time_global(&self) -> u32 {
+            1234
+        }
+    }
+
+    fn engine(files: &[(&str, &str)]) -> (Engine, Rc<RefCell<Vec<String>>>) {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let host = Files { files: files.iter().map(|(path, text)| (format!("game/{path}"), text.to_string())).collect(), log: log.clone() };
+        (Engine::new(Box::new(host), "game\\"), log)
+    }
+
+    #[test]
+    fn a_script_is_a_namespace_loaded_when_first_read() {
+        let (engine, log) = engine(&[
+            ("configs/system.ltx", "[actor]\nmoney = 5\n"),
+            ("scripts/_g.script", "loaded = {} function note(name) loaded[#loaded + 1] = name end"),
+            ("scripts/Alpha.script", "note(script_name()) value = 7 function double(x) return x * 2 end local path = \"a\\b\""),
+            ("scripts/beta.script", "note(\"beta\") function total() return alpha.value + alpha.double(4) end"),
+            ("scripts/broken.script", "this is not Lua"),
+            ("scripts/lib/tools.script", "return { answer = 42 }"),
+        ]);
+        assert!(engine.script_exists("ALPHA") && engine.script_names() == ["_g", "alpha", "beta", "broken"] && engine.config_dir() == "game/configs");
+        assert!(engine.load_global_namespace());
+        assert!(!engine.namespace_loaded("alpha"));
+        // Reading a global of a script's name loads the script; one script's functions reach
+        // another's the same way.
+        assert_eq!(engine.run_string("beta.total()").unwrap(), ["15"]);
+        assert!(engine.namespace_loaded("alpha") && engine.namespace_loaded("beta"));
+        assert_eq!(engine.run_string("#loaded, loaded[1], loaded[2], type(alpha), rawget(_G, \"value\")").unwrap(), ["2", "beta", "alpha", "table", "nil"]);
+        // Loaded once: prefetch and another read change nothing.
+        assert!(engine.run_string("prefetch(\"alpha\") return alpha.value, #loaded").unwrap() == ["7", "2"]);
+        // A name nothing defines is nil, and remembered; a script that doesn't compile is an
+        // error in the log, and its name stays nil.
+        assert_eq!(engine.run_string("nothing_at_all, broken").unwrap(), ["nil", "nil"]);
+        assert!(engine.unknown_globals().contains("nothing_at_all") && !engine.unknown_globals().contains("broken"));
+        assert!(log.borrow().iter().any(|line| line.starts_with("Error: scripts\\broken.script:1:")), "{:?}", log.borrow());
+        assert!(engine.compile_script("broken").is_err() && engine.compile_script("beta").is_ok() && engine.run_script("no_such").unwrap_err() == "there is no script no_such");
+        // An error comes back with where it happened.
+        let error = engine.run_string("alpha.double()").unwrap_err();
+        assert!(error.contains("attempt to perform arithmetic on local 'x'") && error.contains("stack traceback:"), "{error}");
+        // print and log go to the print handler when there is one, the host's log when not.
+        engine.run_string("print(1, \"two\", nil) log(\"three\")").unwrap();
+        assert!(log.borrow().ends_with(&["Info: 1\ttwo\tnil".to_string(), "Info: three".to_string()]));
+        let printed = Rc::new(RefCell::new(Vec::new()));
+        let lines = printed.clone();
+        *engine.print_handler.borrow_mut() = Some(Rc::new(move |text: &str| lines.borrow_mut().push(text.to_string())));
+        engine.run_string("print(alpha.value)").unwrap();
+        assert_eq!(*printed.borrow(), ["7"]);
+        // What isn't ported is listed once, in the order met.
+        engine.run_string("__noolith_missing(\"level.a\") __noolith_missing(\"level.b\") __noolith_missing(\"level.a\")").unwrap();
+        assert_eq!(engine.missing_api(), ["level.a", "level.b"]);
+        // The game's own modules.
+        assert_eq!(engine.run_string("require(\"scripts.lib.tools\").answer").unwrap(), ["42"]);
+        assert!(engine.run_string("require(\"no.such.module\")").unwrap_err().contains("no file 'game/no/such/module.script' or 'game/scripts/no/such/module.script' in the game data"));
+        // The engine's own functions and configs.
+        assert_eq!(engine.run_string("time_global(), bit_and(12, 10), bit_or(12, 10), bit_xor(12, 10), bit_not(0), editor(), user_name(), IsGameTypeSingle(), IsImportantSave()").unwrap(), ["1234", "8", "14", "6", "-1", "false", "player", "true", "true"]);
+        assert_eq!(engine.run_string("error_log(\"stop here\")").unwrap_err().lines().next().unwrap(), "stop here");
+        assert_eq!(engine.system_ini().borrow().read_string("actor", "money"), Some("5"));
+        assert!(Rc::ptr_eq(&engine.system_ini(), &engine.system_ini()));
+    }
+}
