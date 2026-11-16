@@ -118,6 +118,11 @@
 #             force, the velocity it leaves with), its blast on things around it behind more
 #             or less cover, and its fragments
 #   grenade   the same over made-up grenades, 50 times (needs no files)
+#   huds      each game folder's hands: their model and anchors, every item's hud section (its
+#             model, where the hands and the item go on each screen shape, its motions), then
+#             the hands through 200 made-up doings (items taken in hand and put away,
+#             reloads, shots, the clock, the walk) and 150 more following an actor
+#   hud       the same over made-up hud sections and items, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -280,6 +285,7 @@ seeded combat 50
 seeded anomaly 50
 seeded weapon 50
 seeded grenade 50
+seeded hud 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -313,6 +319,7 @@ folder combats
 folder anomalies
 folder weapons
 folder grenades
+folder huds
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

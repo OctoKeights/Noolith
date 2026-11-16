@@ -173,6 +173,10 @@
 //!                                      up and let go, its blast on things around it and its
 //!                                      fragments
 //!   noolith-parity grenade <seed>      the same over made-up grenades
+//!   noolith-parity huds <folder>       a game folder's hands: their model and anchors, every
+//!                                      item's hud section, then the hands through 200
+//!                                      made-up doings and 150 more following an actor
+//!   noolith-parity hud <seed>          the same over made-up hud sections and items
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -186,6 +190,8 @@ use noolith_data::game::anomaly::{zone_kind_of, Zone, ZoneFrame, ZoneKind, ZoneO
 use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name, random_float, random_int, seed_game_random, Armor, ArmorFormula, BoneDamage, BoneProtections, Difficulty, EntityCondition, Hit, HitType, Immunities, DIFFICULTY_COUNT, HIT_TYPE_COUNT};
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
 use noolith_data::game::items::{ItemCatalogue, ItemKind};
+use noolith_data::game::items::NO_SLOT;
+use noolith_data::game::player_hud::{HudItemDesc, PlayerHud};
 use noolith_data::game::grenade::{grenade_blast, grenade_fragments, grenade_velocity, GrenadeParams, GrenadeThrow};
 use noolith_data::game::level_walker::LevelWalker;
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
@@ -197,7 +203,7 @@ use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRAD
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
 use noolith_data::game::actor::{Actor, Item, ItemRef, Motion};
 use noolith_data::game::world::{World, WorldItem};
-use noolith_data::game::weapon::{actor_accuracy, ActorAccuracyParams, BallisticsConfig, Bullet, CameraRecoil, CartridgeParams, FireContext, Shot, ShooterState, Weapon, WeaponParams};
+use noolith_data::game::weapon::{actor_accuracy, WeaponFrame, ActorAccuracyParams, BallisticsConfig, Bullet, CameraRecoil, CartridgeParams, FireContext, Shot, ShooterState, Weapon, WeaponParams};
 use noolith_data::ini::NoFiles;
 use noolith_data::action_planner::{ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState};
 use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph, INVALID_VERTEX};
@@ -7809,6 +7815,229 @@ fn dump_grenade_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- the player's hands (game::player_hud)
+
+fn dump_hud_desc(d: &HudItemDesc, out: &mut Vec<u8>) {
+    escape(&d.section, out);
+    out.push(b' ');
+    escape(&d.visual, out);
+    // (An anchor's number that fits no 32 bits is the platform's business: see ms.)
+    out.extend_from_slice(format!(" {} {}", d.monolithic as i32, if d.attach_place < -1_000_000 { "huge".to_string() } else { ms(i64::from(d.attach_place)) }).as_bytes());
+    for m in &d.measures {
+        out.extend_from_slice(format!(" | {} {} {} {}", num3(&m.hands_position), num3(&m.hands_orientation), num3(&m.item_position), num3(&m.item_orientation)).as_bytes());
+    }
+    out.extend_from_slice(b" fire ");
+    escape(&d.fire_bone, out);
+    out.extend_from_slice(format!(" {} shell ", num3(&d.fire_point)).as_bytes());
+    escape(&d.shell_bone, out);
+    out.extend_from_slice(format!(" {}", num3(&d.shell_point)).as_bytes());
+    for (key, name) in &d.anims {
+        out.push(b' ');
+        escape(key, out);
+        out.push(b'=');
+        escape(name, out);
+    }
+    out.push(b'\n');
+}
+
+fn dump_hud_state(hud: &PlayerHud, out: &mut Vec<u8>) {
+    out.extend_from_slice(format!(" s{} ", hud.state() as i32).as_bytes());
+    escape(hud.motion(), out);
+    out.extend_from_slice(format!(" {} {}{}{} ", hud.motion_serial(), hud.ready() as i32, hud.visible() as i32, hud.motion_loops() as i32).as_bytes());
+    escape(hud.current().map_or("-", |current| current.section.as_str()), out);
+    out.push(b'\n');
+}
+
+/// The hands of a config: their model and anchors, every item's hud section described, then the
+/// hands through made-up doings (items taken in hand and put away, reloads, shots, the clock,
+/// the walk) on their own and following an actor.
+fn dump_huds_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
+    let catalogue = Rc::new(ItemCatalogue::new(Some(system.clone())));
+    let mut hud = PlayerHud::new(Some(system.clone()), "actor_hud");
+    out.extend_from_slice(b"hands ");
+    escape(hud.hands_visual(), out);
+    for anchor in hud.anchors() {
+        out.push(b' ');
+        escape(anchor, out);
+    }
+    out.push(b'\n');
+    let mut pool: Vec<String> = Vec::new();
+    for section in system.sections() {
+        if let Some(d) = hud.describe_item(&section.name) {
+            out.extend_from_slice(b"item ");
+            escape(&section.name, out);
+            out.push(b' ');
+            dump_hud_desc(&d, out);
+            if !hud.describe_item(&section.name).is_some_and(|again| Rc::ptr_eq(&again, &d)) {
+                out.extend_from_slice(b"read twice\n");
+            }
+        } else if section.name.contains("hud") {
+            if let Some(plain) = hud.describe(&section.name) {
+                out.extend_from_slice(b"hud ");
+                dump_hud_desc(&plain, out);
+            }
+        }
+        if catalogue.get(&section.name).is_some() && pool.len() < 400 {
+            pool.push(section.name.clone());
+        }
+    }
+    let none = hud.measures(true);
+    let variants = PlayerHud::motion_variants("a_b");
+    out.extend_from_slice(format!("none {} {} {}\n", num3(&none.hands_position), variants.len(), variants[8]).as_bytes());
+    if pool.is_empty() {
+        return;
+    }
+
+    dump_hud_state(&hud, out);
+    for _ in 0..200 {
+        let what = next() % 12;
+        let n = next();
+        out.extend_from_slice(format!(" op{what}").as_bytes());
+        if what == 0 || what == 1 {
+            hud.set_item(catalogue.get(&pool[(n % pool.len() as u32) as usize]).as_deref());
+        } else if what == 2 {
+            hud.set_item(None);
+        } else if what == 3 {
+            hud.reload();
+        } else if what == 4 {
+            hud.shoot(n & 1 != 0);
+        } else if what == 5 || what == 6 {
+            hud.set_motion_length((n % 30) as f32 * 0.1 - 0.2);
+        } else if what == 7 {
+            let m = hud.measures(n & 1 != 0);
+            out.extend_from_slice(format!(" measures {} {}", num3(&m.hands_position), num3(&m.item_orientation)).as_bytes());
+        } else {
+            hud.update((n % 20) as f32 * 0.1, n & 32 != 0, n & 64 != 0);
+        }
+        dump_hud_state(&hud, out);
+    }
+
+    // Following an actor with what the config's items give it.
+    let mut actor = Actor::default();
+    actor.new_game(&catalogue, None);
+    let mut i = 0;
+    while i < pool.len() && actor.inventory.count() < 12 {
+        let info = catalogue.get(&pool[(i * 7) % pool.len()]);
+        i += 1;
+        let Some(info) = info.filter(|info| info.slot != NO_SLOT && info.kind != ItemKind::Ammo) else {
+            continue;
+        };
+        actor.inventory.add(&info.section, true);
+        if let Some(ammo) = info.ammo_classes.first() {
+            actor.inventory.add_ammo(ammo, 40);
+        }
+    }
+    let mut hands = PlayerHud::new(Some(system.clone()), "actor_hud");
+    for _ in 0..150 {
+        let what = next() % 8;
+        let n = next();
+        let mut frame = WeaponFrame::default();
+        out.extend_from_slice(format!(" follow{what}").as_bytes());
+        if what == 0 {
+            actor.select_slot((n % 14) as i32);
+        } else if what == 1 {
+            out.extend_from_slice(format!(" start {}", actor.start_reload() as i32).as_bytes());
+        } else if what == 2 {
+            frame.shot_count = (n % 3) as i32;
+        } else if what == 3 {
+            frame.swing = true;
+            frame.swing_second = n & 1 != 0;
+        } else if what == 4 {
+            if let Some(active) = actor.active_item() {
+                active.borrow_mut().ammo = (n % 5) as i32;
+            }
+        }
+        hands.follow(&mut actor, &frame);
+        if what >= 5 {
+            hands.set_motion_length((n % 12) as f32 * 0.1);
+            hands.update(((n >> 4) % 15) as f32 * 0.1, n & 256 != 0, n & 512 != 0);
+        }
+        let ammo = actor.active_item().map_or(-1, |active| active.borrow().ammo);
+        out.extend_from_slice(format!(" slot {} {} {}", actor.active_slot, actor.reloading() as i32, ammo).as_bytes());
+        dump_hud_state(&hands, out);
+    }
+}
+
+fn dump_huds(folder: &str) -> Vec<u8> {
+    let system = Rc::new(Ini::load_file(&format!("{}/system.ltx", config_folder_of(folder))));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut out = Vec::new();
+    dump_huds_of(&system, &next, &mut out);
+    out
+}
+
+fn dump_hud_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const LINES: [&str; 13] = [
+        "attach_place_idx",
+        "hands_position",
+        "hands_orientation",
+        "item_position",
+        "item_orientation",
+        "hands_position_16x9",
+        "hands_orientation_16x9",
+        "position",
+        "orientation",
+        "fire_bone",
+        "fire_point",
+        "shell_bone",
+        "shell_point",
+    ];
+    const ANIMS: [&str; 10] = ["anm_show", "anm_hide", "anm_idle", "anm_idle_moving", "anm_idle_sprint", "anm_reload", "anm_shots", "anm_attack", "anm_attack2", "anm_bore"];
+    const CLASSES: [&str; 5] = ["WP_AK74", "WP_PM", "WP_KNIFE", "S_FOOD", "G_F1"];
+    let mut text = String::new();
+    if next() % 5 != 0 {
+        text += "[actor_hud]\n";
+        if next() % 4 != 0 {
+            text += &format!("visual = hands\\model{}\n", if next() % 2 == 0 { ".ogf" } else { "" });
+        }
+        let anchors = next() % 4;
+        for i in 0..anchors {
+            text += &format!("ancor_{} = bone{} ; which\n", if next() % 5 == 0 { i + 1 } else { i }, i);
+        }
+    }
+    let count = 3 + next() % 5;
+    text += &made_up_sections(&next, "h", count, &LINES, 2);
+    for i in 0..count {
+        text += &format!("[k{i}_hud]:h{i}\n");
+        let model = next() % 5;
+        if model < 3 {
+            text += &format!("item_visual = dynamics\\w.{}\\model{}\n", i, [".ogf", "", ".x\\y"][model as usize]);
+        } else if model == 3 {
+            text += &format!("visual = whole{i}.ogf\n");
+        }
+        for anim in ANIMS {
+            let how = next() % 5;
+            if how == 0 {
+                text += &format!("{} = m{}_{}, extra\n", anim, i, &anim[4..]);
+            } else if how < 3 {
+                text += &format!("{} = m{}_{}\n", anim, i, &anim[4..]);
+            }
+        }
+        text += &format!("[item{i}]\ninv_grid_x = 1\n");
+        text += &format!("class = {}\n", CLASSES[(next() % 5) as usize]);
+        text += &format!("slot = {}\nrpm = 600\nammo_mag_size = 10\nammo_class = rounds\n", next() % 4);
+        let link = next() % 6;
+        if link < 4 {
+            text += &format!("hud = k{}_hud\n", next() % count);
+        } else if link == 4 {
+            text += "hud = nothing_hud\n";
+        }
+    }
+    text += "[rounds]\nclass = AMMO_S\ninv_grid_x = 2\nbox_size = 30\n[inventory]\nmax_belt = 3\n";
+    let mut out = Vec::new();
+    dump_huds_of(&parse_made_up(&text), &next, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -9384,6 +9613,8 @@ fn main() {
         (Some("world"), Some(seed)) => dump_world_seed(seed),
         (Some("grenades"), Some(folder)) => dump_grenades(folder),
         (Some("grenade"), Some(seed)) => dump_grenade_seed(seed),
+        (Some("huds"), Some(folder)) => dump_huds(folder),
+        (Some("hud"), Some(seed)) => dump_hud_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

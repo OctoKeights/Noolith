@@ -11,6 +11,7 @@ pub mod upgrades;
 pub mod weapon;
 pub mod world;
 pub mod combat;
+pub mod player_hud;
 pub mod post_process;
 pub mod server_entities;
 pub mod level_walker;

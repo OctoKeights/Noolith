@@ -173,6 +173,10 @@
 //                                         up and let go, its blast on things around it and its
 //                                         fragments
 //   NoolithParityDump grenade <seed>      the same over made-up grenades
+//   NoolithParityDump huds <folder>       a game folder's hands: their model and anchors, every
+//                                         item's hud section, then the hands through 200
+//                                         made-up doings and 150 more following an actor
+//   NoolithParityDump hud <seed>          the same over made-up hud sections and items
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -197,6 +201,7 @@
 #include "NoolithData/Game/Items.h"
 #include "NoolithData/Game/LevelWalker.h"
 #include "NoolithData/Game/News.h"
+#include "NoolithData/Game/PlayerHud.h"
 #include "NoolithData/Game/PostProcess.h"
 #include "NoolithData/Game/ServerEntities.h"
 #include "NoolithData/Game/Shapes.h"
@@ -7384,6 +7389,226 @@ std::string DumpGrenadeSeed(const std::string& seedText)
     return out;
 }
 
+// --- the player's hands (Game/PlayerHud)
+
+void DumpHudDesc(const noolith::game::HudItemDesc& d, std::string& out)
+{
+    Escape(d.section, out);
+    out += " ";
+    Escape(d.visual, out);
+    // (An anchor's number that fits no 32 bits is the platform's business: see Ms.)
+    out += " " + std::to_string(d.monolithic) + " " + (d.attachPlace < -1000000 ? std::string("huge") : Ms(d.attachPlace));
+    for (const noolith::game::HudMeasures& m : d.measures)
+        out += " | " + Num3(m.handsPosition) + " " + Num3(m.handsOrientation) + " " + Num3(m.itemPosition) + " " + Num3(m.itemOrientation);
+    out += " fire ";
+    Escape(d.fireBone, out);
+    out += " " + Num3(d.firePoint) + " shell ";
+    Escape(d.shellBone, out);
+    out += " " + Num3(d.shellPoint);
+    for (const auto& [key, name] : d.anims)
+    {
+        out += " ";
+        Escape(key, out);
+        out += "=";
+        Escape(name, out);
+    }
+    out += "\n";
+}
+
+void DumpHudState(const noolith::game::PlayerHud& hud, std::string& out)
+{
+    out += " s" + std::to_string(static_cast<int>(hud.GetState())) + " ";
+    Escape(hud.Motion(), out);
+    out += " " + std::to_string(hud.MotionSerial()) + " " + std::to_string(hud.Ready()) + std::to_string(hud.Visible()) + std::to_string(hud.MotionLoops()) + " ";
+    Escape(hud.Current() ? hud.Current()->section : std::string("-"), out);
+    out += "\n";
+}
+
+// The hands of a config: their model and anchors, every item's hud section described, then the
+// hands through made-up doings (items taken in hand and put away, reloads, shots, the clock,
+// the walk) on their own and following an actor.
+void DumpHudsOf(const noolith::Ini& system, const Next& next, std::string& out)
+{
+    using namespace noolith::game;
+    ItemCatalogue catalogue(&system);
+    PlayerHud hud(&system);
+    out += "hands ";
+    Escape(hud.HandsVisual(), out);
+    for (const std::string& anchor : hud.Anchors())
+    {
+        out += " ";
+        Escape(anchor, out);
+    }
+    out += "\n";
+    std::vector<std::string> pool;
+    for (const auto& section : system.Sections())
+    {
+        if (const HudItemDesc* d = hud.DescribeItem(section->name))
+        {
+            out += "item ";
+            Escape(section->name, out);
+            out += " ";
+            DumpHudDesc(*d, out);
+            if (hud.DescribeItem(section->name) != d)
+                out += "read twice\n";
+        }
+        else if (section->name.find("hud") != std::string::npos)
+        {
+            if (const HudItemDesc* plain = hud.Describe(section->name))
+            {
+                out += "hud ";
+                DumpHudDesc(*plain, out);
+            }
+        }
+        if (catalogue.Get(section->name) && pool.size() < 400)
+            pool.push_back(section->name);
+    }
+    const HudMeasures& none = hud.Measures(true);
+    out += "none " + Num3(none.handsPosition) + " " + std::to_string(PlayerHud::MotionVariants("a_b").size()) + " " + PlayerHud::MotionVariants("a_b")[8] + "\n";
+    if (pool.empty())
+        return;
+
+    DumpHudState(hud, out);
+    for (int step = 0; step < 200; ++step)
+    {
+        const std::uint32_t what = next() % 12;
+        const std::uint32_t n = next();
+        out += " op" + std::to_string(what);
+        if (what == 0 || what == 1)
+            hud.SetItem(catalogue.Get(pool[n % pool.size()]));
+        else if (what == 2)
+            hud.SetItem(nullptr);
+        else if (what == 3)
+            hud.Reload();
+        else if (what == 4)
+            hud.Shoot((n & 1) != 0);
+        else if (what == 5 || what == 6)
+            hud.SetMotionLength(static_cast<float>(n % 30) * 0.1f - 0.2f);
+        else if (what == 7)
+        {
+            const HudMeasures& m = hud.Measures((n & 1) != 0);
+            out += " measures " + Num3(m.handsPosition) + " " + Num3(m.itemOrientation);
+        }
+        else
+            hud.Update(static_cast<float>(n % 20) * 0.1f, (n & 32) != 0, (n & 64) != 0);
+        DumpHudState(hud, out);
+    }
+
+    // Following an actor with what the config's items give it.
+    Actor actor;
+    actor.NewGame(catalogue, nullptr);
+    for (std::size_t i = 0; i < pool.size() && actor.inventory.Count() < 12; ++i)
+    {
+        const ItemInfo* info = catalogue.Get(pool[(i * 7) % pool.size()]);
+        if (!info || info->slot == NO_SLOT || info->kind == ItemKind::Ammo)
+            continue;
+        actor.inventory.Add(info->section);
+        if (!info->ammoClasses.empty())
+            actor.inventory.AddAmmo(info->ammoClasses[0], 40);
+    }
+    PlayerHud hands(&system);
+    for (int step = 0; step < 150; ++step)
+    {
+        const std::uint32_t what = next() % 8;
+        const std::uint32_t n = next();
+        Weapon::Frame frame;
+        out += " follow" + std::to_string(what);
+        if (what == 0)
+            actor.SelectSlot(static_cast<int>(n % 14));
+        else if (what == 1)
+            out += " start " + std::to_string(actor.StartReload());
+        else if (what == 2)
+            frame.shotCount = static_cast<int>(n % 3);
+        else if (what == 3)
+        {
+            frame.swing = true;
+            frame.swingSecond = (n & 1) != 0;
+        }
+        else if (what == 4)
+        {
+            if (Item* active = actor.ActiveItem())
+                active->ammo = static_cast<int>(n % 5);
+        }
+        hands.Follow(actor, frame);
+        if (what >= 5)
+        {
+            hands.SetMotionLength(static_cast<float>(n % 12) * 0.1f);
+            hands.Update(static_cast<float>((n >> 4) % 15) * 0.1f, (n & 256) != 0, (n & 512) != 0);
+        }
+        const Item* active = actor.ActiveItem();
+        out += " slot " + std::to_string(actor.activeSlot) + " " + std::to_string(actor.Reloading()) + " " + std::to_string(active ? active->ammo : -1);
+        DumpHudState(hands, out);
+    }
+}
+
+std::string DumpHuds(const std::string& folder)
+{
+    const noolith::Ini system = noolith::LoadIniFile(ConfigFolderOf(folder) + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::string out;
+    DumpHudsOf(system, next, out);
+    return out;
+}
+
+std::string DumpHudSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const std::vector<std::string> lines = {"attach_place_idx", "hands_position", "hands_orientation", "item_position", "item_orientation",
+        "hands_position_16x9", "hands_orientation_16x9", "position", "orientation", "fire_bone", "fire_point", "shell_bone", "shell_point"};
+    static const char* const anims[10] = {"anm_show", "anm_hide", "anm_idle", "anm_idle_moving", "anm_idle_sprint", "anm_reload", "anm_shots", "anm_attack",
+        "anm_attack2", "anm_bore"};
+    static const char* const classes[5] = {"WP_AK74", "WP_PM", "WP_KNIFE", "S_FOOD", "G_F1"};
+    std::string text;
+    if (next() % 5 != 0)
+    {
+        text += "[actor_hud]\n";
+        if (next() % 4 != 0)
+            text += std::string("visual = hands\\model") + (next() % 2 == 0 ? ".ogf" : "") + "\n";
+        const std::uint32_t anchors = next() % 4;
+        for (std::uint32_t i = 0; i < anchors; ++i)
+            text += "ancor_" + std::to_string(next() % 5 == 0 ? i + 1 : i) + " = bone" + std::to_string(i) + " ; which\n";
+    }
+    const std::uint32_t count = 3 + next() % 5;
+    text += MadeUpSections(next, "h", count, lines, 2);
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        text += "[k" + std::to_string(i) + "_hud]:h" + std::to_string(i) + "\n";
+        const std::uint32_t model = next() % 5;
+        if (model < 3)
+            text += std::string("item_visual = dynamics\\w.") + std::to_string(i) + "\\model" + (model == 0 ? ".ogf" : model == 1 ? "" : ".x\\y") + "\n";
+        else if (model == 3)
+            text += "visual = whole" + std::to_string(i) + ".ogf\n";
+        for (const char* anim : anims)
+        {
+            const std::uint32_t how = next() % 5;
+            if (how == 0)
+                text += std::string(anim) + " = m" + std::to_string(i) + "_" + (anim + 4) + ", extra\n";
+            else if (how < 3)
+                text += std::string(anim) + " = m" + std::to_string(i) + "_" + (anim + 4) + "\n";
+        }
+        text += "[item" + std::to_string(i) + "]\ninv_grid_x = 1\n";
+        text += std::string("class = ") + classes[next() % 5] + "\n";
+        text += "slot = " + std::to_string(next() % 4) + "\nrpm = 600\nammo_mag_size = 10\nammo_class = rounds\n";
+        const std::uint32_t link = next() % 6;
+        if (link < 4)
+            text += "hud = k" + std::to_string(next() % count) + "_hud\n";
+        else if (link == 4)
+            text += "hud = nothing_hud\n";
+    }
+    text += "[rounds]\nclass = AMMO_S\ninv_grid_x = 2\nbox_size = 30\n[inventory]\nmax_belt = 3\n";
+    std::string out;
+    DumpHudsOf(ParseMadeUp(text), next, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -8875,6 +9100,10 @@ int main(int argc, char** argv)
         out = DumpGrenades(argv[2]);
     else if (what == "grenade" && argc > 2)
         out = DumpGrenadeSeed(argv[2]);
+    else if (what == "huds" && argc > 2)
+        out = DumpHuds(argv[2]);
+    else if (what == "hud" && argc > 2)
+        out = DumpHudSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)
