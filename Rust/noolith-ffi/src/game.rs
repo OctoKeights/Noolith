@@ -1,0 +1,885 @@
+//! The player's game (`noolith_script::player::PlayerGame`) through the C interface:
+//! `NoolithGame`, which outlives each level's engine, and the engine's UI input. The functions
+//! that work with a level's engine take it as an argument, which may be null (between levels).
+
+use crate::script::NoolithEngine;
+use crate::{each_text, guard, Kept, NoolithEachStr, NoolithStr};
+use noolith_data::game::combat::{Difficulty, Hit, HitType};
+use noolith_data::text::to_game_bytes;
+use noolith_script::engine::Engine;
+use noolith_script::player::{ActorMotion, ActorStatus, PlayerGame, ShooterMotion, WeaponFrameOut};
+use std::cell::{Ref, RefCell};
+use std::ffi::c_void;
+use std::rc::Rc;
+
+/// The player's game, with what it last gave out.
+pub struct NoolithGame {
+    game: Rc<PlayerGame>,
+    kept: Kept,
+    /// the last weapon frame's sounds and shots, as handed out
+    frame: RefCell<(Vec<Vec<u8>>, Vec<NoolithWeaponSound>, Vec<NoolithShot>)>,
+}
+
+unsafe fn game<'a>(handle: *const NoolithGame) -> Result<&'a NoolithGame, String> {
+    handle.as_ref().ok_or_else(|| "no game".to_string())
+}
+
+/// The engine, if one is given and isn't in use.
+unsafe fn engine_of<'a>(engine: *const NoolithEngine) -> Result<Option<Ref<'a, Engine>>, String> {
+    match engine.as_ref() {
+        None => Ok(None),
+        Some(handle) => handle.engine.try_borrow().map(Some).map_err(|_| "the engine was called from inside itself".to_string()),
+    }
+}
+
+/// Runs `f` on the game and the engine (if given).
+unsafe fn with<T>(handle: *const NoolithGame, engine: *const NoolithEngine, failed: T, f: impl FnOnce(&NoolithGame, Option<&Engine>) -> Result<T, String>) -> T {
+    guard(failed, || {
+        let handle = game(handle)?;
+        let engine = engine_of(engine)?;
+        f(handle, engine.as_deref())
+    })
+}
+
+/// Runs `f` on an engine that must be given.
+unsafe fn with_engine<T>(engine: *const NoolithEngine, failed: T, f: impl FnOnce(&Engine) -> Result<T, String>) -> T {
+    guard(failed, || {
+        let engine = engine_of(engine)?.ok_or("no engine")?;
+        f(&engine)
+    })
+}
+
+/// The player of a converted game's data folder (UTF-8): its configs, catalogue, hands and
+/// ballistics. No actor yet.
+///
+/// # Safety
+/// Every pointer of the interface is either null or valid, as the header says.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_open(data_dir: NoolithStr) -> *mut NoolithGame {
+    guard(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(NoolithGame { game: PlayerGame::open(&data_dir.path()), kept: Kept::default(), frame: RefCell::default() }))))
+}
+
+/// # Safety
+/// `game` is null or a handle not yet freed.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_free(game: *mut NoolithGame) {
+    if !game.is_null() {
+        guard((), || {
+            drop(Box::from_raw(game));
+            Ok(())
+        });
+    }
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_has_actor(handle: *const NoolithGame) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.has_actor()))
+}
+
+/// The actor of a new game (the levels' items cleared), handed to the engine if one is given.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_new_actor(handle: *const NoolithGame, engine: *const NoolithEngine) -> bool {
+    with(handle, engine, false, |g, e| {
+        g.game.new_game_actor(e.map(|e| &**e));
+        Ok(true)
+    })
+}
+
+/// The actor handed to the engine (made for a new game if there's none): call it when a level's
+/// engine is made.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_attach(handle: *const NoolithGame, engine: *const NoolithEngine) -> bool {
+    with(handle, engine, false, |g, e| {
+        g.game.actor_for(e.map(|e| &**e));
+        Ok(true)
+    })
+}
+
+/// A saved actor (its JSON) over a new game's; false if it didn't read.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_set_actor_json(handle: *const NoolithGame, engine: *const NoolithEngine, json: NoolithStr) -> bool {
+    with(handle, engine, false, |g, e| Ok(g.game.set_actor_json(e.map(|e| &**e), &json.game())))
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_actor_json(handle: *const NoolithGame) -> NoolithStr {
+    with(handle, std::ptr::null(), NoolithStr::EMPTY, |g, _| Ok(g.kept.keep([&g.game.actor_json()])[0]))
+}
+
+/// How the player moves this frame.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NoolithActorMotion {
+    pub moving: bool,
+    pub running: bool,
+    pub sprinting: bool,
+    pub jumped: bool,
+}
+
+/// The actor's frame: where the player is and which way they face (X-Ray's heading, radians:
+/// atan2(x, z) of the forward direction), how they move.
+///
+/// # Safety
+/// As [`noolith_game_open`]; `position` points at three floats.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_update_actor(handle: *const NoolithGame, engine: *const NoolithEngine, delta_seconds: f32, position: *const f32, heading: f32, motion: *const NoolithActorMotion) -> bool {
+    with(handle, engine, false, |g, e| {
+        let position = *position.cast::<[f32; 3]>().as_ref().ok_or("no position")?;
+        let m = motion.as_ref().copied().unwrap_or(NoolithActorMotion { moving: false, running: false, sprinting: false, jumped: false });
+        g.game.update_actor(e.map(|e| &**e), delta_seconds, position, heading, ActorMotion { moving: m.moving, running: m.running, sprinting: m.sprinting, jumped: m.jumped });
+        Ok(true)
+    })
+}
+
+/// The shooter as the weapon's dispersion sees it.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NoolithShooter {
+    /// m/s
+    pub velocity: f32,
+    /// rad/s
+    pub angular_velocity: f32,
+    pub crouch: bool,
+    pub accelerated: bool,
+}
+
+/// A sound the weapon makes.
+#[repr(C)]
+pub struct NoolithWeaponSound {
+    pub file: NoolithStr,
+    pub volume: f32,
+    pub delay: f32,
+}
+
+/// A bullet fired (game::Shot): for the front end's ballistics.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct NoolithShot {
+    pub origin: [f32; 3],
+    pub direction: [f32; 3],
+    pub speed: f32,
+    pub power: f32,
+    pub impulse: f32,
+    pub max_distance: f32,
+    pub armor_piercing: f32,
+    /// Shadow of Chernobyl's k_pierce
+    pub pierce: f32,
+    pub air_resistance: f32,
+    /// NOOLITH_HIT_*
+    pub kind: i32,
+    pub tracer: bool,
+    pub ricochet: bool,
+    pub explosive: bool,
+    pub magnetic_beam: bool,
+    pub aim_bullet: bool,
+    pub wallmark_size: f32,
+    pub tracer_color: i32,
+    pub shot_number: i32,
+    pub who: u32,
+    pub weapon: u32,
+}
+
+/// What the weapon did this frame. The arrays and text live in the game until its next
+/// update_weapon.
+#[repr(C)]
+pub struct NoolithWeaponFrame {
+    pub sounds: *const NoolithWeaponSound,
+    pub sound_count: usize,
+    pub shots: *const NoolithShot,
+    pub shot_count: usize,
+    /// a shot was fired (not a knife's blow): the flash, smoke and shell below
+    pub shot: bool,
+    pub flame_particles: NoolithStr,
+    pub smoke_particles: NoolithStr,
+    pub shell_particles: NoolithStr,
+    pub light: bool,
+    pub light_color: [f32; 3],
+    pub light_range: f32,
+    pub light_time: f32,
+    /// the view turned by the recoil this frame, radians
+    pub recoil_pitch: f32,
+    pub recoil_yaw: f32,
+    pub zoomed: bool,
+    /// degrees, when zoomed (0: none)
+    pub zoom_fov: f32,
+    /// the scope's picture covers the screen: don't draw the hands
+    pub scope_shown: bool,
+}
+
+/// The weapon's frame. `view_fov`: the view's field of view in degrees, for the crosshair (0:
+/// unknown).
+///
+/// # Safety
+/// As [`noolith_game_open`]; `eye` and `direction` point at three floats; `out` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_update_weapon(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    delta_seconds: f32,
+    eye: *const f32,
+    direction: *const f32,
+    shooter: *const NoolithShooter,
+    view_fov: f32,
+    out: *mut NoolithWeaponFrame,
+) -> bool {
+    with(handle, engine, false, |g, e| {
+        let eye = *eye.cast::<[f32; 3]>().as_ref().ok_or("no eye")?;
+        let direction = *direction.cast::<[f32; 3]>().as_ref().ok_or("no direction")?;
+        let s = shooter.as_ref().copied().unwrap_or(NoolithShooter { velocity: 0.0, angular_velocity: 0.0, crouch: false, accelerated: false });
+        let frame: WeaponFrameOut = g.game.update_weapon(e.map(|e| &**e), delta_seconds, eye, direction, ShooterMotion { velocity: s.velocity, angular_velocity: s.angular_velocity, crouch: s.crouch, accelerated: s.accelerated }, view_fov);
+        let mut kept = g.frame.borrow_mut();
+        let (texts, sounds, shots) = &mut *kept;
+        texts.clear();
+        texts.extend([to_game_bytes(&frame.flame_particles), to_game_bytes(&frame.smoke_particles), to_game_bytes(&frame.shell_particles)]);
+        texts.extend(frame.sounds.iter().map(|s| to_game_bytes(&s.file)));
+        sounds.clear();
+        sounds.extend(frame.sounds.iter().enumerate().map(|(i, s)| NoolithWeaponSound { file: NoolithStr::of(&texts[3 + i]), volume: s.volume, delay: s.delay }));
+        shots.clear();
+        shots.extend(frame.shots.iter().map(|s| NoolithShot {
+            origin: s.origin,
+            direction: s.direction,
+            speed: s.speed,
+            power: s.power,
+            impulse: s.impulse,
+            max_distance: s.max_distance,
+            armor_piercing: s.armor_piercing,
+            pierce: s.pierce,
+            air_resistance: s.air_resistance,
+            kind: s.kind as i32,
+            tracer: s.tracer,
+            ricochet: s.ricochet,
+            explosive: s.explosive,
+            magnetic_beam: s.magnetic_beam,
+            aim_bullet: s.aim_bullet,
+            wallmark_size: s.wallmark_size,
+            tracer_color: s.tracer_color,
+            shot_number: s.shot_number,
+            who: s.who,
+            weapon: s.weapon,
+        }));
+        if let Some(out) = out.as_mut() {
+            *out = NoolithWeaponFrame {
+                sounds: sounds.as_ptr(),
+                sound_count: sounds.len(),
+                shots: shots.as_ptr(),
+                shot_count: shots.len(),
+                shot: frame.shot,
+                flame_particles: NoolithStr::of(&texts[0]),
+                smoke_particles: NoolithStr::of(&texts[1]),
+                shell_particles: NoolithStr::of(&texts[2]),
+                light: frame.light,
+                light_color: frame.light_color,
+                light_range: frame.light_range,
+                light_time: frame.light_time,
+                recoil_pitch: frame.recoil_pitch,
+                recoil_yaw: frame.recoil_yaw,
+                zoomed: frame.zoomed,
+                zoom_fov: frame.zoom_fov,
+                scope_shown: frame.scope_shown,
+            };
+        }
+        Ok(true)
+    })
+}
+
+/// The fire key let go.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_release_weapon(handle: *const NoolithGame, engine: *const NoolithEngine) {
+    with(handle, engine, (), |g, e| {
+        g.game.release_weapon(e.map(|e| &**e));
+        Ok(())
+    })
+}
+
+/// The player's condition.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct NoolithActorStatus {
+    pub health: f32,
+    pub power: f32,
+    pub radiation: f32,
+    pub weight: f32,
+    pub max_weight: f32,
+    pub cant_walk: bool,
+    pub cant_sprint: bool,
+    pub dead: bool,
+}
+
+fn status(s: ActorStatus) -> NoolithActorStatus {
+    NoolithActorStatus { health: s.health, power: s.power, radiation: s.radiation, weight: s.weight, max_weight: s.max_weight, cant_walk: s.cant_walk, cant_sprint: s.cant_sprint, dead: s.dead }
+}
+
+/// # Safety
+/// As [`noolith_game_open`]; `out` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_actor_status(handle: *const NoolithGame, out: *mut NoolithActorStatus) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| {
+        if let Some(out) = out.as_mut() {
+            *out = status(g.game.actor_status());
+        }
+        Ok(true)
+    })
+}
+
+/// A hit on the player (game::Hit).
+#[repr(C)]
+pub struct NoolithHit {
+    /// NOOLITH_HIT_*
+    pub kind: i32,
+    pub power: f32,
+    pub impulse: f32,
+    /// the bullet's k_ap
+    pub armor_piercing: f32,
+    /// the bone hit (lower case), empty for none (the whole body)
+    pub bone: NoolithStr,
+    pub direction: [f32; 3],
+    /// the hitter's object id (0xFFFF: none)
+    pub who: u32,
+    pub weapon: u32,
+    /// the first, aimed bullet
+    pub aim_bullet: bool,
+    pub add_wound: bool,
+}
+
+fn hit_type(kind: i32) -> HitType {
+    match kind {
+        0 => HitType::Burn,
+        1 => HitType::Shock,
+        2 => HitType::ChemicalBurn,
+        3 => HitType::Radiation,
+        4 => HitType::Telepatic,
+        5 => HitType::Wound,
+        7 => HitType::Strike,
+        8 => HitType::Explosion,
+        9 => HitType::Wound2,
+        10 => HitType::LightBurn,
+        11 => HitType::PhysicStrike,
+        _ => HitType::FireWound,
+    }
+}
+
+/// The player hit; their condition after it into `out`.
+///
+/// # Safety
+/// As [`noolith_game_open`]; `out` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_hit_actor(handle: *const NoolithGame, engine: *const NoolithEngine, hit: *const NoolithHit, out: *mut NoolithActorStatus) -> bool {
+    with(handle, engine, false, |g, e| {
+        let h = hit.as_ref().ok_or("no hit")?;
+        let hit = Hit {
+            kind: hit_type(h.kind),
+            power: h.power,
+            impulse: h.impulse,
+            armor_piercing: h.armor_piercing,
+            bone: h.bone.game(),
+            direction: h.direction,
+            who: h.who,
+            weapon: h.weapon,
+            aim_bullet: h.aim_bullet,
+            add_wound: h.add_wound,
+        };
+        let after = g.game.hit_actor(e.map(|e| &**e), &hit);
+        if let Some(out) = out.as_mut() {
+            *out = status(after);
+        }
+        Ok(true)
+    })
+}
+
+/// How likely a shot at the player is to hit (1 with no actor).
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_hit_probability(handle: *const NoolithGame) -> f32 {
+    with(handle, std::ptr::null(), 1.0, |g, _| Ok(g.game.hit_probability()))
+}
+
+/// The game's difficulty: 0 novice, 1 stalker, 2 veteran, 3 master.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_set_difficulty(handle: *const NoolithGame, difficulty: i32) {
+    with(handle, std::ptr::null(), (), |g, _| {
+        g.game.set_difficulty(match difficulty {
+            0 => Difficulty::Novice,
+            2 => Difficulty::Veteran,
+            3 => Difficulty::Master,
+            _ => Difficulty::Stalker,
+        });
+        Ok(())
+    })
+}
+
+/// The world's ballistics ([bullet_manager]).
+#[repr(C)]
+pub struct NoolithBallistics {
+    pub gravity: f32,
+    pub air_resistance_k: f32,
+    pub min_bullet_speed: f32,
+    pub collision_energy_min: f32,
+    pub collision_energy_max: f32,
+    pub hit_probability_max_dist: f32,
+    pub tracer_width: f32,
+    pub tracer_length_max: f32,
+    pub tracer_length_min: f32,
+    /// bullet_velocity_time_factor
+    pub time_factor: f32,
+    /// Shadow of Chernobyl's rule for materials' shoot factors
+    pub shadow_of_chernobyl: bool,
+}
+
+/// # Safety
+/// As [`noolith_game_open`]; `out` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_ballistics(handle: *const NoolithGame, out: *mut NoolithBallistics) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| {
+        let b = g.game.ballistics();
+        if let Some(out) = out.as_mut() {
+            *out = NoolithBallistics {
+                gravity: b.gravity,
+                air_resistance_k: b.air_resistance_k,
+                min_bullet_speed: b.min_bullet_speed,
+                collision_energy_min: b.collision_energy_min,
+                collision_energy_max: b.collision_energy_max,
+                hit_probability_max_dist: b.hit_probability_max_dist,
+                tracer_width: b.tracer_width,
+                tracer_length_max: b.tracer_length_max,
+                tracer_length_min: b.tracer_length_min,
+                time_factor: b.time_factor,
+                shadow_of_chernobyl: b.shadow_of_chernobyl,
+            };
+        }
+        Ok(true)
+    })
+}
+
+/// The game's system.ltx with the item configs (its own handle, a copy).
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_system_ini(handle: *const NoolithGame) -> *mut crate::ini::NoolithIni {
+    with(handle, std::ptr::null(), std::ptr::null_mut(), |g, _| Ok(crate::ini::NoolithIni::new((**g.game.system_ini()).clone())))
+}
+
+/// The hands may show the weapon (the scripts haven't hidden or blocked it). True with no
+/// engine.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_weapon_shown(engine: *const NoolithEngine) -> bool {
+    guard(true, || {
+        let engine = engine_of(engine)?;
+        Ok(PlayerGame::weapon_shown(engine.as_deref().map(|e| &**e)))
+    })
+}
+
+/// The game's UI on (the actor handed to it) or off (its dialogs closed).
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_set_ui_active(handle: *const NoolithGame, engine: *const NoolithEngine, active: bool) -> bool {
+    with(handle, engine, false, |g, e| {
+        let e = e.ok_or("no engine")?;
+        g.game.set_game_ui_active(e, active);
+        Ok(true)
+    })
+}
+
+/// A game key while a level is played (inventory, PDA, the weapon's keys); true if taken.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_key(handle: *const NoolithGame, engine: *const NoolithEngine, dik: i32, down: bool) -> bool {
+    with(handle, engine, false, |g, e| Ok(e.is_some_and(|e| g.game.game_ui_key(e, dik, down))))
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_game_dialog_open(engine: *const NoolithEngine) -> bool {
+    with_engine(engine, false, |e| Ok(PlayerGame::is_game_dialog_open(e)))
+}
+
+/// The inventory and the PDA closed.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_close_game_dialogs(engine: *const NoolithEngine) {
+    with_engine(engine, (), |e| {
+        PlayerGame::close_game_dialogs(e);
+        Ok(())
+    })
+}
+
+pub type NoolithEachId = Option<unsafe extern "C" fn(user: *mut c_void, id: u32)>;
+
+/// The world items thrown out of the inventory since the last call, for the front end to place;
+/// how many.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_take_dropped(handle: *const NoolithGame, each: NoolithEachId, user: *mut c_void) -> usize {
+    with(handle, std::ptr::null(), 0, |g, _| {
+        let dropped = g.game.take_dropped();
+        if let Some(each) = each {
+            for id in &dropped {
+                each(user, *id);
+            }
+        }
+        Ok(dropped.len())
+    })
+}
+
+/// The level whose items are lying about ("zaton").
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_set_world_level(handle: *const NoolithGame, level: NoolithStr) {
+    with(handle, std::ptr::null(), (), |g, _| {
+        g.game.set_world_level(&level.game());
+        Ok(())
+    })
+}
+
+pub type NoolithVisible = Option<unsafe extern "C" fn(user: *mut c_void, id: u32) -> bool>;
+
+/// The item the player could pick up now (0: none), among those `visible` says can be seen
+/// (null: all); the HUD's pick-up icon follows it.
+///
+/// # Safety
+/// As [`noolith_game_open`]; `feet`, `eye` and `direction` point at three floats.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_update_pickup(handle: *const NoolithGame, engine: *const NoolithEngine, feet: *const f32, eye: *const f32, direction: *const f32, visible: NoolithVisible, user: *mut c_void) -> u32 {
+    with(handle, engine, 0, |g, e| {
+        let three = |p: *const f32| p.cast::<[f32; 3]>().as_ref().copied().ok_or("no position");
+        let (feet, eye, direction) = (three(feet)?, three(eye)?, three(direction)?);
+        let seen = |id: u32| visible.is_none_or(|v| v(user, id));
+        Ok(g.game.update_pickup(e.map(|e| &**e), feet, eye, direction, &seen))
+    })
+}
+
+/// The use key was pressed (in the game's UI) since it was last taken.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_peek_use_request(handle: *const NoolithGame) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.peek_use_request()))
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_take_use_request(handle: *const NoolithGame) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.take_use_request()))
+}
+
+/// The HUD's tip for what the player looks at (65535: nothing), else the pick-up's.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_show_use_tip(handle: *const NoolithGame, engine: *const NoolithEngine, looked_at: u16) {
+    with(handle, engine, (), |g, e| {
+        if let Some(e) = e {
+            g.game.show_use_tip(e, looked_at);
+        }
+        Ok(())
+    })
+}
+
+/// A world item into the player's things; false if it can't be taken.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_pick_up(handle: *const NoolithGame, engine: *const NoolithEngine, id: u32) -> bool {
+    with(handle, engine, false, |g, e| Ok(g.game.pick_up(e.map(|e| &**e), id)))
+}
+
+/// The levels' items as saved.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_world_json(handle: *const NoolithGame) -> NoolithStr {
+    with(handle, std::ptr::null(), NoolithStr::EMPTY, |g, _| Ok(g.kept.keep([&g.game.world_json()])[0]))
+}
+
+/// The levels' items from a save (empty: none); false if it didn't read.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_set_world_json(handle: *const NoolithGame, json: NoolithStr) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.set_world_json(&json.game())))
+}
+
+// ---- the engine's talks, the main menu, the UI's frame and input --------------------------
+
+/// A talk with a person, as the use key starts one; false if they won't talk.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_start_talk(engine: *const NoolithEngine, id: u16) -> bool {
+    with_engine(engine, false, |e| Ok(e.start_talk(id)))
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_is_talking(engine: *const NoolithEngine) -> bool {
+    with_engine(engine, false, |e| Ok(e.talk_active()))
+}
+
+/// Searching a body or a box, as the use key does; false if there's nothing to search.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_start_search(engine: *const NoolithEngine, id: u16) -> bool {
+    with_engine(engine, false, |e| Ok(e.start_search(id)))
+}
+
+/// The main menu up or down; false if it can't be shown.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_show_main_menu(engine: *const NoolithEngine, show: bool) -> bool {
+    with_engine(engine, false, |e| Ok(e.activate_main_menu(show)))
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_is_main_menu_active(engine: *const NoolithEngine) -> bool {
+    with_engine(engine, false, |e| Ok(e.is_main_menu_active()))
+}
+
+/// The UI's frame (the windows' update, the sequences, the HUD) at the UI's clock.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_ui_frame(engine: *const NoolithEngine, time_ms: u32) {
+    with_engine(engine, (), |e| {
+        e.ui_frame(time_ms);
+        Ok(())
+    })
+}
+
+/// The UI's input: the main menu when it is up, else the game's dialogs. True if taken.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_ui_mouse_move(engine: *const NoolithEngine, x: f32, y: f32) -> bool {
+    with_engine(engine, false, |e| Ok(e.ui_mouse_move(x, y)))
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_ui_mouse_button(engine: *const NoolithEngine, button: i32, down: bool) -> bool {
+    with_engine(engine, false, |e| Ok(e.ui_mouse_button(button, down)))
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_ui_mouse_wheel(engine: *const NoolithEngine, delta: f32) -> bool {
+    with_engine(engine, false, |e| Ok(e.ui_mouse_wheel(delta)))
+}
+
+/// A key (DirectInput's code) down or up: a sequence playing sees it first.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_ui_key(engine: *const NoolithEngine, dik: i32, down: bool) -> bool {
+    with_engine(engine, false, |e| Ok(e.ui_key(dik, down)))
+}
+
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_ui_key_hold(engine: *const NoolithEngine, dik: i32) -> bool {
+    with_engine(engine, false, |e| Ok(e.ui_key_hold(dik)))
+}
+
+/// Typed text (UTF-8).
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_ui_text_input(engine: *const NoolithEngine, text: NoolithStr) -> bool {
+    with_engine(engine, false, |e| Ok(e.ui_text_input(&String::from_utf8_lossy(text.bytes()))))
+}
+
+/// The UI wants the mouse cursor (the main menu, or a game dialog open).
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_ui_needs_cursor(engine: *const NoolithEngine) -> bool {
+    with_engine(engine, false, |e| Ok(e.ui_needs_cursor()))
+}
+
+/// The main menu's music, each track through `each`; `random` whether they play in a random
+/// order. How many.
+///
+/// # Safety
+/// As [`noolith_game_open`]; `random` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_menu_music(engine: *const NoolithEngine, each: NoolithEachStr, user: *mut c_void, random: *mut bool) -> usize {
+    with_engine(engine, 0, |e| {
+        let (tracks, shuffled) = e.menu_music();
+        for t in &tracks {
+            each_text(each, user, t);
+        }
+        if let Some(random) = random.as_mut() {
+            *random = shuffled;
+        }
+        Ok(tracks.len())
+    })
+}
+
+/// X-Ray's game time now (game.get_game_time()), ms.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_game_time(engine: *const NoolithEngine) -> u64 {
+    with_engine(engine, 0, |e| Ok(e.host().game_time()))
+}
+
+/// A key's DirectInput code by its name ("kESCAPE", "kMOUSE1"); 0 if none.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_key_from_name(name: NoolithStr) -> i32 {
+    guard(0, || Ok(noolith_data::ui::input::key_code_from_name(&name.game())))
+}
+
+// ---- the hands (the player's HUD: game::PlayerHud) ---------------------------------------
+
+/// Where the hands and the item sit for a screen shape (X-Ray metres: x right, y up, z forward;
+/// heading, pitch, bank in degrees).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct NoolithHudMeasures {
+    pub hands_position: [f32; 3],
+    pub hands_orientation: [f32; 3],
+    pub item_position: [f32; 3],
+    pub item_orientation: [f32; 3],
+}
+
+/// The hands as the front end draws them this frame.
+#[repr(C)]
+pub struct NoolithHands {
+    /// something in the hands (else nothing is drawn)
+    pub visible: bool,
+    /// NOOLITH_HANDS_*
+    pub state: i32,
+    /// the motion playing (its name in the models), and a serial that changes with each new one
+    pub motion: NoolithStr,
+    pub motion_serial: i32,
+    pub motion_loops: bool,
+    /// [actor_hud]'s hands model (a game path, no extension)
+    pub hands_visual: NoolithStr,
+    /// the item shown: its hud section and model
+    pub has_item: bool,
+    pub section: NoolithStr,
+    pub visual: NoolithStr,
+    /// Shadow of Chernobyl's models with the hands inside
+    pub monolithic: bool,
+    /// the hands' bone the item hangs on (empty: none)
+    pub anchor: NoolithStr,
+    pub fire_bone: NoolithStr,
+    pub fire_point: [f32; 3],
+    pub shell_bone: NoolithStr,
+    pub shell_point: [f32; 3],
+    /// 4:3, then 16:9
+    pub measures: [NoolithHudMeasures; 2],
+}
+
+fn measures(m: &noolith_data::game::player_hud::HudMeasures) -> NoolithHudMeasures {
+    NoolithHudMeasures { hands_position: m.hands_position, hands_orientation: m.hands_orientation, item_position: m.item_position, item_orientation: m.item_orientation }
+}
+
+/// The hands now; the text lives in the game until its next call that gives text.
+///
+/// # Safety
+/// As [`noolith_game_open`]; `out` may be null.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_hands(handle: *const NoolithGame, out: *mut NoolithHands) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| {
+        let hud = g.game.hud().borrow();
+        let current = hud.current().cloned();
+        let anchor = current.as_ref().and_then(|c| usize::try_from(c.attach_place).ok()).and_then(|i| hud.anchors().get(i).cloned()).unwrap_or_default();
+        let (section, visual, fire_bone, shell_bone) = current.as_ref().map_or_else(Default::default, |c| (c.section.clone(), c.visual.clone(), c.fire_bone.clone(), c.shell_bone.clone()));
+        let [motion, hands, section, visual, anchor, fire_bone, shell_bone] = g.kept.keep([hud.motion(), hud.hands_visual(), &section, &visual, &anchor, &fire_bone, &shell_bone]);
+        if let Some(out) = out.as_mut() {
+            *out = NoolithHands {
+                visible: hud.visible(),
+                state: hud.state() as i32,
+                motion,
+                motion_serial: hud.motion_serial(),
+                motion_loops: hud.motion_loops(),
+                hands_visual: hands,
+                has_item: current.is_some(),
+                section,
+                visual,
+                monolithic: current.as_ref().is_some_and(|c| c.monolithic),
+                anchor,
+                fire_bone,
+                fire_point: current.as_ref().map_or([0.0; 3], |c| c.fire_point),
+                shell_bone,
+                shell_point: current.as_ref().map_or([0.0; 3], |c| c.shell_point),
+                measures: current.as_ref().map_or([NoolithHudMeasures::default(); 2], |c| [measures(&c.measures[0]), measures(&c.measures[1])]),
+            };
+        }
+        Ok(true)
+    })
+}
+
+/// The front end started the hands' motion: how long it runs (seconds; 0 when the model has
+/// no such motion, so it's over at once).
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_hands_motion_length(handle: *const NoolithGame, seconds: f32) {
+    with(handle, std::ptr::null(), (), |g, _| {
+        g.game.hud().borrow_mut().set_motion_length(seconds);
+        Ok(())
+    })
+}

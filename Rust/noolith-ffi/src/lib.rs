@@ -12,6 +12,8 @@
 
 pub mod ini;
 #[cfg(has_luajit)]
+pub mod game;
+#[cfg(has_luajit)]
 pub mod script;
 
 use std::cell::RefCell;

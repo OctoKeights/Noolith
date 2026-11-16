@@ -286,6 +286,271 @@ bool noolith_engine_is_profiling(const NoolithEngine* engine);
 void noolith_engine_drop_profile_gap(const NoolithEngine* engine);
 int32_t noolith_engine_stop_profile(const NoolithEngine* engine, size_t top, NoolithStr* summary, NoolithStr* folded);
 
+/* ---- the player's game ------------------------------------------------------------------ */
+
+/* The player of the game being played: the actor, the item catalogue, the hands, the items
+   lying in the levels, the ballistics. It outlives each level's engine; the functions that
+   work with the level take its engine, which may be null (between levels). Speeds are m/s,
+   angles radians. */
+typedef struct NoolithGame NoolithGame;
+
+NoolithGame* noolith_game_open(NoolithStr data_dir);
+void noolith_game_free(NoolithGame* game);
+bool noolith_game_has_actor(const NoolithGame* game);
+/* The actor of a new game (the levels' items cleared). */
+bool noolith_game_new_actor(const NoolithGame* game, const NoolithEngine* engine);
+/* The actor handed to a level's engine (made for a new game if there's none). */
+bool noolith_game_attach(const NoolithGame* game, const NoolithEngine* engine);
+/* A saved actor (JSON) over a new game's; false if it didn't read. */
+bool noolith_game_set_actor_json(const NoolithGame* game, const NoolithEngine* engine, NoolithStr json);
+NoolithStr noolith_game_actor_json(const NoolithGame* game);
+
+typedef struct NoolithActorMotion
+{
+    bool moving;
+    bool running;
+    bool sprinting;
+    bool jumped;  /* a jump started this frame */
+} NoolithActorMotion;
+/* The actor's frame: where the player is, their heading (atan2(x, z) of the forward
+   direction), how they move. */
+bool noolith_game_update_actor(const NoolithGame* game, const NoolithEngine* engine, float delta_seconds, const float position[3], float heading, const NoolithActorMotion* motion);
+
+typedef struct NoolithShooter
+{
+    float velocity;          /* m/s */
+    float angular_velocity;  /* rad/s */
+    bool crouch;
+    bool accelerated;
+} NoolithShooter;
+
+enum
+{
+    NOOLITH_HIT_BURN = 0,
+    NOOLITH_HIT_SHOCK,
+    NOOLITH_HIT_CHEMICAL_BURN,
+    NOOLITH_HIT_RADIATION,
+    NOOLITH_HIT_TELEPATIC,
+    NOOLITH_HIT_WOUND,
+    NOOLITH_HIT_FIRE_WOUND,
+    NOOLITH_HIT_STRIKE,
+    NOOLITH_HIT_EXPLOSION,
+    NOOLITH_HIT_WOUND_2,
+    NOOLITH_HIT_LIGHT_BURN,
+    NOOLITH_HIT_PHYSIC_STRIKE
+};
+
+typedef struct NoolithWeaponSound
+{
+    NoolithStr file;
+    float volume;
+    float delay;
+} NoolithWeaponSound;
+
+/* A bullet fired, for the front end's ballistics. */
+typedef struct NoolithShot
+{
+    float origin[3];
+    float direction[3];
+    float speed;
+    float power;
+    float impulse;
+    float max_distance;
+    float armor_piercing;
+    float pierce;          /* Shadow of Chernobyl's k_pierce */
+    float air_resistance;
+    int32_t kind;          /* NOOLITH_HIT_* */
+    bool tracer;
+    bool ricochet;
+    bool explosive;
+    bool magnetic_beam;
+    bool aim_bullet;
+    float wallmark_size;
+    int32_t tracer_color;
+    int32_t shot_number;
+    uint32_t who;
+    uint32_t weapon;
+} NoolithShot;
+
+/* What the weapon did this frame. The arrays and text live in the game until its next
+   update_weapon. */
+typedef struct NoolithWeaponFrame
+{
+    const NoolithWeaponSound* sounds;
+    size_t sound_count;
+    const NoolithShot* shots;
+    size_t shot_count;
+    bool shot;                 /* fired (not a knife's blow): the flash, smoke and shell below */
+    NoolithStr flame_particles;
+    NoolithStr smoke_particles;
+    NoolithStr shell_particles;
+    bool light;
+    float light_color[3];
+    float light_range;
+    float light_time;
+    float recoil_pitch;        /* the view turned by the recoil this frame, radians */
+    float recoil_yaw;
+    bool zoomed;
+    float zoom_fov;            /* degrees when zoomed; 0: none */
+    bool scope_shown;          /* the scope covers the screen: don't draw the hands */
+} NoolithWeaponFrame;
+/* The weapon's frame. view_fov: the view's field of view in degrees (0: unknown). out may be
+   null. */
+bool noolith_game_update_weapon(const NoolithGame* game, const NoolithEngine* engine, float delta_seconds, const float eye[3], const float direction[3], const NoolithShooter* shooter, float view_fov, NoolithWeaponFrame* out);
+/* The fire key let go. */
+void noolith_game_release_weapon(const NoolithGame* game, const NoolithEngine* engine);
+
+typedef struct NoolithActorStatus
+{
+    float health;
+    float power;
+    float radiation;
+    float weight;
+    float max_weight;
+    bool cant_walk;
+    bool cant_sprint;
+    bool dead;
+} NoolithActorStatus;
+bool noolith_game_actor_status(const NoolithGame* game, NoolithActorStatus* out);
+
+/* A hit on the player. */
+typedef struct NoolithHit
+{
+    int32_t kind;          /* NOOLITH_HIT_* */
+    float power;
+    float impulse;
+    float armor_piercing;  /* the bullet's k_ap */
+    NoolithStr bone;       /* lower case; empty: the whole body */
+    float direction[3];
+    uint32_t who;          /* 0xFFFF: none */
+    uint32_t weapon;
+    bool aim_bullet;
+    bool add_wound;
+} NoolithHit;
+/* The player hit; their condition after it into out (may be null). */
+bool noolith_game_hit_actor(const NoolithGame* game, const NoolithEngine* engine, const NoolithHit* hit, NoolithActorStatus* out);
+/* How likely a shot at the player is to hit (1 with no actor). */
+float noolith_game_hit_probability(const NoolithGame* game);
+/* 0 novice, 1 stalker, 2 veteran, 3 master. */
+void noolith_game_set_difficulty(const NoolithGame* game, int32_t difficulty);
+
+/* The world's ballistics ([bullet_manager]). */
+typedef struct NoolithBallistics
+{
+    float gravity;
+    float air_resistance_k;
+    float min_bullet_speed;
+    float collision_energy_min;
+    float collision_energy_max;
+    float hit_probability_max_dist;
+    float tracer_width;
+    float tracer_length_max;
+    float tracer_length_min;
+    float time_factor;          /* bullet_velocity_time_factor */
+    bool shadow_of_chernobyl;   /* its rule for the materials' shoot factors */
+} NoolithBallistics;
+bool noolith_game_ballistics(const NoolithGame* game, NoolithBallistics* out);
+/* The game's system.ltx with the item configs: a handle of its own (a copy). */
+NoolithIni* noolith_game_system_ini(const NoolithGame* game);
+
+/* The hands (the player's HUD) as the front end draws them: it plays motion when the serial
+   changes and says how long it runs, and only then does the motion run down (a draw, a
+   reload). Text lives in the game until its next call that gives text. */
+enum
+{
+    NOOLITH_HANDS_HIDDEN = 0,
+    NOOLITH_HANDS_SHOWING,
+    NOOLITH_HANDS_IDLE,
+    NOOLITH_HANDS_RELOADING,
+    NOOLITH_HANDS_SHOOTING,
+    NOOLITH_HANDS_HIDING
+};
+/* X-Ray metres (x right, y up, z forward); heading, pitch, bank in degrees. */
+typedef struct NoolithHudMeasures
+{
+    float hands_position[3];
+    float hands_orientation[3];
+    float item_position[3];
+    float item_orientation[3];
+} NoolithHudMeasures;
+typedef struct NoolithHands
+{
+    bool visible;              /* something in the hands */
+    int32_t state;             /* NOOLITH_HANDS_* */
+    NoolithStr motion;         /* its name in the models */
+    int32_t motion_serial;     /* changes with each new motion */
+    bool motion_loops;
+    NoolithStr hands_visual;   /* [actor_hud]'s model */
+    bool has_item;
+    NoolithStr section;        /* the item's hud section */
+    NoolithStr visual;         /* its model */
+    bool monolithic;           /* Shadow of Chernobyl's models with the hands inside */
+    NoolithStr anchor;         /* the hands' bone it hangs on; empty: none */
+    NoolithStr fire_bone;
+    float fire_point[3];
+    NoolithStr shell_bone;
+    float shell_point[3];
+    NoolithHudMeasures measures[2]; /* 4:3, then 16:9 */
+} NoolithHands;
+bool noolith_game_hands(const NoolithGame* game, NoolithHands* out);
+/* The motion started: how long it runs (seconds; 0: the model has none, over at once). */
+void noolith_game_hands_motion_length(const NoolithGame* game, float seconds);
+
+/* The game's UI on (the actor handed to it) or off (its dialogs closed). */
+bool noolith_game_set_ui_active(const NoolithGame* game, const NoolithEngine* engine, bool active);
+/* A game key while a level is played (inventory, PDA, the weapon's); true if taken. */
+bool noolith_game_key(const NoolithGame* game, const NoolithEngine* engine, int32_t dik, bool down);
+
+/* The items lying in the levels (their ids). */
+typedef void (*NoolithEachId)(void* user, uint32_t id);
+/* Thrown out of the inventory since the last call, for the front end to place; how many. */
+size_t noolith_game_take_dropped(const NoolithGame* game, NoolithEachId each, void* user);
+void noolith_game_set_world_level(const NoolithGame* game, NoolithStr level);
+/* The item the player could pick up now (0: none), among those visible says can be seen
+   (null: all); the HUD's icon follows it. */
+typedef bool (*NoolithVisible)(void* user, uint32_t id);
+uint32_t noolith_game_update_pickup(const NoolithGame* game, const NoolithEngine* engine, const float feet[3], const float eye[3], const float direction[3], NoolithVisible visible, void* user);
+bool noolith_game_pick_up(const NoolithGame* game, const NoolithEngine* engine, uint32_t id);
+NoolithStr noolith_game_world_json(const NoolithGame* game);
+/* From a save (empty: none); false if it didn't read. */
+bool noolith_game_set_world_json(const NoolithGame* game, NoolithStr json);
+/* The use key pressed in the game's UI since it was last taken. */
+bool noolith_game_peek_use_request(const NoolithGame* game);
+bool noolith_game_take_use_request(const NoolithGame* game);
+/* The HUD's tip for what the player looks at (65535: nothing), else the pick-up's. */
+void noolith_game_show_use_tip(const NoolithGame* game, const NoolithEngine* engine, uint16_t looked_at);
+
+/* ---- the level's talks, the main menu, the UI ------------------------------------------ */
+
+/* The hands may show the weapon (the scripts haven't hidden or blocked it); true with none. */
+bool noolith_engine_weapon_shown(const NoolithEngine* engine);
+bool noolith_engine_game_dialog_open(const NoolithEngine* engine);
+/* The inventory and the PDA closed. */
+void noolith_engine_close_game_dialogs(const NoolithEngine* engine);
+/* A talk or a search, as the use key starts them; false if there's none. */
+bool noolith_engine_start_talk(const NoolithEngine* engine, uint16_t id);
+bool noolith_engine_is_talking(const NoolithEngine* engine);
+bool noolith_engine_start_search(const NoolithEngine* engine, uint16_t id);
+bool noolith_engine_show_main_menu(const NoolithEngine* engine, bool show);
+bool noolith_engine_is_main_menu_active(const NoolithEngine* engine);
+/* The UI's frame at the UI's clock. */
+void noolith_engine_ui_frame(const NoolithEngine* engine, uint32_t time_ms);
+/* The UI's input (the main menu when it's up, else the game's dialogs); true if taken. Keys are
+   DirectInput's codes; a sequence playing sees a key first. Text is UTF-8. */
+bool noolith_engine_ui_mouse_move(const NoolithEngine* engine, float x, float y);
+bool noolith_engine_ui_mouse_button(const NoolithEngine* engine, int32_t button, bool down);
+bool noolith_engine_ui_mouse_wheel(const NoolithEngine* engine, float delta);
+bool noolith_engine_ui_key(const NoolithEngine* engine, int32_t dik, bool down);
+bool noolith_engine_ui_key_hold(const NoolithEngine* engine, int32_t dik);
+bool noolith_engine_ui_text_input(const NoolithEngine* engine, NoolithStr text);
+bool noolith_engine_ui_needs_cursor(const NoolithEngine* engine);
+/* The main menu's music; random: whether it plays in a random order (may be null). */
+size_t noolith_engine_menu_music(const NoolithEngine* engine, NoolithEachStr each, void* user, bool* random);
+/* X-Ray's game time now, ms. */
+uint64_t noolith_engine_game_time(const NoolithEngine* engine);
+/* A key's DirectInput code by its name ("kESCAPE"); 0 if none. */
+int32_t noolith_key_from_name(NoolithStr name);
+
 /* X-Ray's time of a date (generate_time), ms. */
 uint64_t noolith_xray_generate_time(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms);
 

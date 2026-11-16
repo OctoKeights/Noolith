@@ -234,3 +234,41 @@ fn the_harness_over_the_interface_is_the_rust_one() {
         eprintln!("{game}: {} lines the same", through.lines().count());
     }
 }
+
+/// The player's game through the interface (tests/c/player.cpp) on the games of
+/// NOOLITH_FFI_PLAYER ("<converted game folder>=<level>", joined with ';'): what every game has
+/// to give is checked; the numbers, which depend on the game, are printed.
+#[test]
+fn the_players_game_through_the_interface() {
+    let Ok(games) = std::env::var("NOOLITH_FFI_PLAYER") else {
+        eprintln!("skipped: NOOLITH_FFI_PLAYER names no games");
+        return;
+    };
+    let Some(program) = build("player") else { return };
+    for game in games.split(';').filter(|g| !g.is_empty()) {
+        let (folder, level) = game.split_once('=').expect("<folder>=<level>");
+        let printed = String::from_utf8_lossy(&run(&program, &[folder, level])).into_owned();
+        for wanted in [
+            "game open 1, actor before 0",
+            "system.ltx actor section 1",
+            "start 1, new game 1",
+            "actor 1",
+            "actor object 1",
+            ", read back 1, the same 1",
+            "world json read back 1",
+            "main menu 1 active 1 cursor 1 mouse taken 1",
+            "then active 0",
+            "key kESCAPE 1, game time 1",
+            "after the engine: actor 1",
+            "attached to the next 1",
+            "done",
+        ] {
+            assert!(printed.contains(wanted), "{game}: no \"{wanted}\" in:\n{printed}");
+        }
+        assert!(!printed.contains("lua failed"), "{game}:\n{printed}");
+        // A hit hurts.
+        let health = |line: &str| printed.lines().find(|l| l.starts_with(line)).and_then(|l| l.split("health ").nth(1)).and_then(|h| h.split(' ').next()).and_then(|h| h.parse::<f32>().ok());
+        assert!(health("hit:") < health("new game:"), "{game}:\n{printed}");
+        eprintln!("{game}:\n{printed}");
+    }
+}
