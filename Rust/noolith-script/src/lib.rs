@@ -17,6 +17,8 @@ pub mod engine_class;
 #[cfg(has_luajit)]
 pub mod exports;
 #[cfg(has_luajit)]
+pub mod exports_game;
+#[cfg(has_luajit)]
 pub mod exports_ini;
 #[cfg(has_luajit)]
 pub mod exports_math;
@@ -24,6 +26,7 @@ pub mod exports_math;
 pub mod factory;
 #[cfg(has_luajit)]
 pub mod ffi;
+pub mod game_time;
 pub mod math;
 #[cfg(has_luajit)]
 pub mod state;

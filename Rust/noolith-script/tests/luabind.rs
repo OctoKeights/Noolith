@@ -44,3 +44,8 @@ fn the_engines_functions_and_maths_classes_behave_as_the_cpp_engines() {
 fn ini_file_behaves_as_the_cpp_engines() {
     same("exports_ini");
 }
+
+#[test]
+fn the_game_time_class_behaves_as_the_cpp_engines() {
+    same("exports_ctime");
+}

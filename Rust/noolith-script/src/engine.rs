@@ -39,6 +39,10 @@ pub trait Host {
     fn time_global(&self) -> u32 {
         0
     }
+    /// X-Ray's game time, ms (`game.get_game_time()`).
+    fn game_time(&self) -> u64 {
+        0
+    }
     /// The player's saved console variables (user.ltx's lines).
     fn read_user_config(&self) -> Option<String> {
         None
