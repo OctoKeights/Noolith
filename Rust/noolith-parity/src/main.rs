@@ -205,6 +205,15 @@
 //!                                      buttons through 150 made-up doings (the mouse, keys,
 //!                                      time, captures, options, windows moved): every
 //!                                      message, each frame's quads and each window's state
+//!   noolith-parity control <seed>      one of each control made from a made-up layout (scroll
+//!                                      bars and view, frames, progress bar, tabs, list, edit
+//!                                      and combo boxes, track bar, check, statics, buttons),
+//!                                      then 220 made-up doings: every message, each frame's
+//!                                      quads, the tree and each control's state
+//!   noolith-parity layouts <folder>    a game folder's UI layouts: every node under each
+//!                                      file's root and under those nodes, made into each of
+//!                                      fifteen kinds of control, with the tree it came to and
+//!                                      what it draws
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -266,7 +275,10 @@ use noolith_data::text::{atof, cp1251_to_utf8, format_g, from_game_bytes, is_val
 use noolith_data::ui::core::{color_a, color_b, color_g, color_r, disk_file_system, Context as UiContext, DrawQuad, FileSystem as UiFileSystem, Rect as UiRect, StringTable, Vec2 as UiVec2};
 use noolith_data::ui::input::{all_keys, key_code_from_name, key_display_name, key_name_from_code, KeyBindings};
 use noolith_data::ui::core::load_ui;
-use noolith_data::ui::window::{data as window_data, make as make_window, msg as ui_msg, options_is_group_changed, options_save_backup_values, options_save_values, options_send_message_to_group, options_set_current_values, options_undo_group, window_send_message, with_text_of, Alignment, Button, Button3t, Button3tExt, ButtonExt, CheckButton, CheckButtonExt, PlainWindow, Static, StaticExt, TextAlign, VTextAlign, Window, WindowBase, WindowExt, WndCallback, Wnd, S_HIGHLIGHTED};
+use noolith_data::ui::window::{window_destroy, data as window_data, make as make_window, msg as ui_msg, options_is_group_changed, options_save_backup_values, options_save_values, options_send_message_to_group, options_set_current_values, options_undo_group, window_send_message, with_text_of, Alignment, Button, Button3t, Button3tExt, ButtonExt, CheckButton, CheckButtonExt, PlainWindow, Static, StaticExt, TextAlign, VTextAlign, Window, WindowBase, WindowExt, WndCallback, Wnd, S_HIGHLIGHTED};
+use noolith_data::console::ConsoleToken;
+use noolith_data::ui::controls::*;
+use noolith_data::ui::xml_init;
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -9933,6 +9945,11 @@ noolith_data::window_type! {
 
 /// The files every window dump has: two fonts, some texture descriptions, strings and colours.
 fn dump_window_files() -> UiFileSystem {
+    dump_window_files_with(BTreeMap::new())
+}
+
+/// The same with more files, or others in their place.
+fn dump_window_files_with(more: BTreeMap<String, String>) -> UiFileSystem {
     let mut files: BTreeMap<String, String> = BTreeMap::new();
     files.insert("configs/fonts.ltx".to_string(), "[ui_font_letterica16_russian]\ntexture = ui\\font_a\n[ui_font_graffiti22_russian]\ntexture = ui\\font_b\n".to_string());
     let mut table = String::from("[symbol_coords]\nheight = 16\n");
@@ -9954,6 +9971,7 @@ fn dump_window_files() -> UiFileSystem {
         "<string_table><string id=\"st_ok\"><text>OK</text></string><string id=\"st_long\"><text>A longer text that has to wrap over several lines of a narrow window</text></string></string_table>".to_string(),
     );
     files.insert("configs/ui/color_defs.xml".to_string(), "<colors><color name=\"red\" r=\"255\" g=\"0\" b=\"0\"/><color name=\"green\" a=\"128\" r=\"0\" g=\"255\" b=\"0\"/></colors>".to_string());
+    files.extend(more);
     let files = Rc::new(files);
     let list_files = files.clone();
     UiFileSystem {
@@ -10321,6 +10339,1001 @@ fn dump_window_seed(seed_text: &str) -> Vec<u8> {
     }
     let text = out.borrow().clone();
     text
+}
+
+// --- the controls and their XML (Ui/UiControls, Ui/UiXmlInit)
+
+/// The whole tree under a window, a line a window: what a layout came to.
+fn dump_tree_of(w: &dyn Window, depth: i32, text: &mut String) {
+    *text += &format!("{} {} {} {}{}{}{}\n", depth, w.window_name(), rect_text(&w.get_absolute_rect()), w.is_shown() as i32, w.is_enabled() as i32, w.is_auto_delete() as i32, w.get_alignment() as i32);
+    for child in w.children() {
+        dump_tree_of(&*child, depth + 1, text);
+    }
+}
+
+/// More texture descriptions for the controls' pieces.
+fn dump_control_textures() -> String {
+    let mut xml = String::from("<w><file name=\"ui\\controls\">");
+    const FRAME: [&str; 9] = ["_lt", "_t", "_rt", "_l", "_back", "_r", "_lb", "_b", "_rb"];
+    for (i, suffix) in FRAME.iter().enumerate() {
+        xml += &format!("<texture id=\"frm{}\" x=\"{}\" y=\"0\" width=\"{}\" height=\"{}\"/>", suffix, i * 10, 6 + i % 3, 5 + i / 3);
+    }
+    const OTHERS: [(&str, &str); 18] = [
+        ("ln_b", "6"),
+        ("ln_back", "4"),
+        ("ln_e", "7"),
+        ("ui_slider_e", "50"),
+        ("ui_slider_d", "50"),
+        ("ui_slider_button_e", "12"),
+        ("ui_slider_button_d", "12"),
+        ("ui_cb_listline_b", "4"),
+        ("ui_cb_listline_back", "4"),
+        ("ui_cb_listline_e", "4"),
+        ("ui_cb_linetext_e", "30"),
+        ("ui_listline_e", "20"),
+        ("ui_listline_h", "20"),
+        ("ui_scroll_btn_up_e", "15"),
+        ("ui_scroll_btn_down_e", "15"),
+        ("ui_scroll_back", "15"),
+        ("ui_scroll_box", "15"),
+        ("ui_checker_e", "14"),
+    ];
+    for (i, (id, width)) in OTHERS.iter().enumerate() {
+        xml += &format!("<texture id=\"{}\" x=\"{}\" y=\"40\" width=\"{}\" height=\"18\"/>", id, i * 20, width);
+    }
+    xml + "</file></w>"
+}
+
+fn dump_control_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let pick = |count: u32| next() % count;
+    let flag = |name: &str, one_in: u32| {
+        let n = next();
+        if n % one_in == 0 {
+            format!(" {}=\"{}\"", name, if (n >> 5) % 4 == 0 { "0" } else { "1" })
+        } else {
+            String::new()
+        }
+    };
+    let place = |row: u32| {
+        let n = next();
+        format!(" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"", 10 + (n % 3) * 330 + (n >> 4) % 20, 10 + row * 150 + (n >> 9) % 20, 60 + (n >> 13) % 240, 16 + (n >> 18) % 110)
+    };
+    const TEXT_FONTS: [&str; 4] = ["letterica16", "graffiti22", "nope", ""];
+    const TEXT_COLORS: [&str; 5] = [" color=\"red\"", " r=\"10\" g=\"200\"", " a=\"128\"", " color=\"nope\" b=\"7\"", ""];
+    let text = |tag: &str| {
+        let n = next();
+        const TEXTS: [&str; 5] = ["st_ok", "st_long", "Hello there", "%c[red]two\\nlines", ""];
+        const ALIGNS: [&str; 4] = ["", " align=\"c\"", " align=\"r\" vert_align=\"b\"", " vert_align=\"c\" align=\"x\""];
+        let font = TEXT_FONTS[((n >> 2) % 4) as usize];
+        format!(
+            "<{}{}{}{}{}{}>{}</{}>",
+            tag,
+            ALIGNS[(n % 4) as usize],
+            if font.is_empty() { String::new() } else { format!(" font=\"{font}\"") },
+            TEXT_COLORS[((n >> 4) % 5) as usize],
+            if (n >> 7) % 3 == 0 { " complex_mode=\"1\"" } else { "" },
+            if (n >> 9) % 4 == 0 { " x=\"3\" y=\"-2\"" } else { "" },
+            TEXTS[((n >> 11) % 5) as usize],
+            tag
+        )
+    };
+    let state_colors = || {
+        let n = next();
+        if n % 3 == 0 {
+            return String::new();
+        }
+        format!(
+            "<text_color><e{}/>{}{}</text_color>",
+            TEXT_COLORS[((n >> 2) % 5) as usize],
+            if (n >> 5) % 2 == 0 { format!("<h{}/>", TEXT_COLORS[((n >> 6) % 5) as usize]) } else { String::new() },
+            if (n >> 9) % 2 == 0 { format!("<d{}/><t r=\"1\"/>", TEXT_COLORS[((n >> 10) % 5) as usize]) } else { String::new() }
+        )
+    };
+    const COLORS: [&str; 5] = [" color=\"red\"", " r=\"10\" g=\"200\"", " a=\"128\"", " color=\"nope\" b=\"7\"", ""];
+    const TEXTURES: [&str; 7] = ["box", "frm", "ln", "slider", "ui\\raw_tex", "btn", ""];
+    const MODES: [&str; 8] = ["", "horz", "back", "down", "from_center", "vert_from_center", "vert", "odd"];
+    const IDS: [&str; 4] = ["st_ok", "tok_b", "tok_c", "tok_b"];
+    const TABTEX: [&str; 3] = ["<texture>btn</texture>", "<texture_e>btn_e</texture_e><texture_h>btn_h</texture_h><texture_t>nothing</texture_t><texture_d></texture_d>", ""];
+    const FONTS: [&str; 4] = ["letterica16", "graffiti22", "nope", ""];
+    const OPTS: [&str; 2] = ["opt_f", "opt_i"];
+    const FORMATS: [&str; 6] = ["", " format=\"%.2f\"", " format=\"%5.1f|\"", " format=\"v=%+.3f%%\"", " format=\"%-7.1fx\"", " format=\"%08.2f\""];
+    const CHECKTEX: [&str; 4] = ["<texture>chk</texture>", "<texture></texture>", "", ""];
+    const MIRRORS: [&str; 5] = ["", " mirror=\"h\"", " mirror=\"v\"", " mirror=\"b\"", " mirror=\"x\""];
+    const ALIGNMENTS: [&str; 7] = ["", " alignment=\"c\"", " alignment=\"r\"", " alignment=\"t\"", " alignment=\"b\"", " alignment=\"l\"", " alignment=\"q\""];
+    const TEXRECT: [&str; 4] = [" x=\"2\" y=\"3\" width=\"20\" height=\"10\"", " width=\"5\"", "", ""];
+    let mut xml = String::new();
+    xml += "<w>\n";
+    xml += "<view";
+    xml += &place(0);
+    xml += &flag("right_ident", 3);
+    xml += &flag("left_ident", 3);
+    xml += &flag("top_indent", 3);
+    xml += &flag("bottom_indent", 3);
+    xml += " vert_interval=\"";
+    xml += &(0 + pick(5)).to_string();
+    xml += "\"";
+    xml += &flag("inverse_dir", 5);
+    xml += &flag("flip_vert", 4);
+    xml += &flag("always_show_scroll", 2);
+    xml += &flag("can_select", 2);
+    if pick(3) == 0 {
+        xml += " scroll_profile=\"other\"";
+    }
+    xml += ">";
+    let count1 = pick(4);
+    for _ in 0..count1 {
+        xml += &text("text");
+    }
+    xml += "</view>\n";
+    xml += "<frame";
+    xml += &place(0);
+    xml += ">";
+    if pick(4) != 0 {
+        xml += "<texture";
+        xml += COLORS[pick(5) as usize];
+        xml += ">";
+        xml += TEXTURES[pick(6) as usize];
+        xml += "</texture>";
+    }
+    xml += "</frame>\n";
+    xml += "<line";
+    xml += &place(0);
+    xml += &flag("vertical", 3);
+    xml += &flag("stretch", 2);
+    xml += ">";
+    if pick(5) != 0 {
+        xml += "<texture";
+        xml += COLORS[pick(5) as usize];
+        xml += ">";
+        xml += TEXTURES[pick(6) as usize];
+        xml += "</texture>";
+    }
+    if pick(2) == 0 {
+        xml += "<title x=\"2\" y=\"1\" width=\"50\" height=\"14\">";
+        xml += &text("text");
+        xml += "</title>";
+    }
+    xml += "</line>\n";
+    xml += "<bar";
+    xml += &place(1);
+    if pick(4) == 0 {
+        xml += " horz=\"1\"";
+    }
+    xml += " mode=\"";
+    xml += MODES[pick(8) as usize];
+    xml += "\" min=\"";
+    xml += &(0 + pick(3)).to_string();
+    xml += "\" max=\"";
+    xml += &(0 + pick(12)).to_string();
+    xml += "\" pos=\"";
+    xml += &(0 + pick(10)).to_string();
+    xml += "\"";
+    if pick(3) == 0 {
+        xml += " inertion=\"0.25\"";
+    }
+    xml += "><progress";
+    if pick(2) == 0 {
+        xml += " x=\"2\" y=\"3\" width=\"40\" height=\"10\"";
+    }
+    xml += &flag("stretch", 2);
+    xml += "><texture";
+    if pick(3) == 0 {
+        xml += " x=\"1\" y=\"2\" width=\"30\" height=\"8\"";
+    }
+    xml += ">";
+    xml += TEXTURES[pick(6) as usize];
+    xml += "</texture></progress>";
+    if pick(3) != 0 {
+        xml += "<background";
+        if pick(2) == 0 {
+            xml += " x=\"0\" y=\"0\" width=\"44\" height=\"12\"";
+        }
+        xml += ">";
+        if pick(4) != 0 {
+            xml += "<texture>box</texture>";
+        }
+        xml += "</background>";
+    }
+    if pick(2) == 0 {
+        xml += "<min_color";
+        xml += COLORS[pick(5) as usize];
+        xml += "/><middle_color r=\"0\" g=\"255\" b=\"0\"/><max_color";
+        xml += COLORS[pick(5) as usize];
+        xml += "/>";
+    }
+    xml += "</bar>\n";
+    xml += "<tabs";
+    xml += &place(1);
+    xml += &flag("radio", 2);
+    xml += ">";
+    if pick(4) != 0 {
+        xml += "<options_item entry=\"opt_tok\" group=\"grp\"/>";
+    }
+    let count1 = pick(5);
+    for i1 in 0..count1 {
+        xml += "<button id=\"";
+        xml += IDS[pick(4) as usize];
+        xml += "\" x=\"";
+        xml += &(i1 * 62).to_string();
+        xml += "\" y=\"0\" width=\"60\" height=\"22\"";
+        xml += &flag("frame_mode", 4);
+        xml += &flag("vertical", 4);
+        if pick(5) == 0 {
+            xml += " accel=\"kSPACE\" accel_ext=\"DIK_F5\" hint=\"st_ok\"";
+        }
+        xml += ">";
+        xml += TABTEX[pick(3) as usize];
+        if pick(2) == 0 {
+            xml += "<texture_offset x=\"1\" y=\"2\"/>";
+        }
+        xml += &text("text");
+        xml += &state_colors();
+        if pick(3) == 0 {
+            xml += "<sound_h>ui\\hover</sound_h><sound_t>ui\\click</sound_t>";
+        }
+        xml += "</button>";
+    }
+    xml += "</tabs>\n";
+    xml += "<list";
+    xml += &place(1);
+    xml += " item_height=\"";
+    xml += &(12 + pick(14)).to_string();
+    xml += "\"";
+    xml += &flag("always_show_scroll", 2);
+    xml += &flag("can_select", 4);
+    xml += ">";
+    if pick(3) != 0 {
+        xml += "<font font=\"";
+        xml += FONTS[pick(4) as usize];
+        xml += "\"";
+        xml += COLORS[pick(5) as usize];
+        xml += "/>";
+    }
+    xml += "</list>\n";
+    xml += "<edit";
+    xml += &place(2);
+    if pick(3) == 0 {
+        xml += " max_symb_count=\"";
+        xml += &(3 + pick(9)).to_string();
+        xml += "\"";
+    }
+    xml += &flag("num_only", 5);
+    xml += &flag("read_only", 7);
+    xml += &flag("file_name_mode", 4);
+    xml += &flag("password", 4);
+    xml += ">";
+    if pick(4) != 0 {
+        xml += "<texture>ln</texture>";
+    }
+    if pick(3) != 0 {
+        xml += &text("text");
+    }
+    xml += &state_colors();
+    xml += "</edit>\n";
+    xml += "<combo";
+    xml += &place(2);
+    if pick(2) == 0 {
+        xml += " list_length=\"";
+        xml += &(0 + pick(7)).to_string();
+        xml += "\"";
+    }
+    xml += ">";
+    if pick(4) != 0 {
+        xml += "<options_item entry=\"opt_tok\" group=\"grp\"/>";
+    }
+    if pick(2) == 0 {
+        xml += "<list_font font=\"";
+        xml += FONTS[pick(4) as usize];
+        xml += "\"";
+        xml += COLORS[pick(5) as usize];
+        xml += "/>";
+    }
+    xml += &state_colors();
+    xml += "</combo>\n";
+    xml += "<track";
+    xml += &place(2);
+    xml += &flag("is_integer", 3);
+    xml += &flag("invert", 3);
+    if pick(2) == 0 {
+        xml += " step=\"0.25\"";
+    }
+    if pick(2) == 0 {
+        xml += " min=\"";
+        xml += &(0 + pick(3)).to_string();
+        xml += "\" max=\"";
+        xml += &(0 + pick(6)).to_string();
+        xml += "\"";
+    }
+    xml += ">";
+    if pick(4) != 0 {
+        xml += "<options_item entry=\"";
+        xml += OPTS[pick(2) as usize];
+        xml += "\" group=\"grp\"/>";
+    }
+    if pick(3) != 0 {
+        xml += "<output_wnd x=\"5\" y=\"-16\" width=\"80\" height=\"14\"";
+        xml += FORMATS[pick(6) as usize];
+        xml += ">";
+        xml += &text("text");
+        xml += "</output_wnd>";
+    }
+    xml += "</track>\n";
+    xml += "<check";
+    xml += &place(3);
+    xml += ">";
+    xml += CHECKTEX[pick(4) as usize];
+    xml += &text("text");
+    xml += &state_colors();
+    if pick(4) != 0 {
+        xml += "<options_item entry=\"opt_a\" group=\"grp\"/>";
+    }
+    xml += "</check>\n";
+    xml += "<stat";
+    xml += &place(3);
+    xml += MIRRORS[pick(5) as usize];
+    if pick(4) == 0 {
+        xml += ALIGNMENTS[pick(7) as usize];
+    }
+    xml += &flag("heading", 4);
+    if pick(5) == 0 {
+        xml += " heading_angle=\"90\"";
+    }
+    xml += &flag("complex_mode", 3);
+    xml += &flag("stretch", 2);
+    if pick(4) == 0 {
+        xml += " hint=\"st_ok\"";
+    }
+    xml += ">";
+    if pick(4) != 0 {
+        xml += "<texture";
+        xml += TEXRECT[pick(4) as usize];
+        if pick(3) == 0 {
+            xml += " shader=\"hud\\add\"";
+        }
+        xml += COLORS[pick(5) as usize];
+        xml += ">";
+        xml += TEXTURES[pick(7) as usize];
+        xml += "</texture>";
+    }
+    if pick(3) == 0 {
+        xml += "<texture_offset x=\"4\" y=\"-1\"/>";
+    }
+    if pick(3) != 0 {
+        xml += &text("text");
+    }
+    if pick(4) == 0 {
+        xml += "<window_name>named</window_name>";
+    }
+    let count1 = pick(3);
+    for i1 in 0..count1 {
+        xml += "<auto_static x=\"";
+        xml += &(i1 * 9).to_string();
+        xml += "\" y=\"2\" width=\"30\" height=\"12\"><texture>box</texture>";
+        xml += &text("text");
+        xml += "<window_name>ignored</window_name></auto_static>";
+    }
+    if pick(4) == 0 {
+        xml += "<auto_frameline x=\"0\" y=\"20\" width=\"40\" height=\"6\"><texture>ln</texture></auto_frameline>";
+    }
+    xml += "</stat>\n";
+    xml += "<stat";
+    xml += &place(3);
+    xml += MIRRORS[pick(5) as usize];
+    if pick(4) == 0 {
+        xml += ALIGNMENTS[pick(7) as usize];
+    }
+    xml += &flag("heading", 4);
+    if pick(5) == 0 {
+        xml += " heading_angle=\"90\"";
+    }
+    xml += &flag("complex_mode", 3);
+    xml += &flag("stretch", 2);
+    if pick(4) == 0 {
+        xml += " hint=\"st_ok\"";
+    }
+    xml += ">";
+    if pick(4) != 0 {
+        xml += "<texture";
+        xml += TEXRECT[pick(4) as usize];
+        if pick(3) == 0 {
+            xml += " shader=\"hud\\add\"";
+        }
+        xml += COLORS[pick(5) as usize];
+        xml += ">";
+        xml += TEXTURES[pick(7) as usize];
+        xml += "</texture>";
+    }
+    if pick(3) == 0 {
+        xml += "<texture_offset x=\"4\" y=\"-1\"/>";
+    }
+    if pick(3) != 0 {
+        xml += &text("text");
+    }
+    if pick(4) == 0 {
+        xml += "<window_name>named</window_name>";
+    }
+    let count1 = pick(3);
+    for i1 in 0..count1 {
+        xml += "<auto_static x=\"";
+        xml += &(i1 * 9).to_string();
+        xml += "\" y=\"2\" width=\"30\" height=\"12\"><texture>box</texture>";
+        xml += &text("text");
+        xml += "<window_name>ignored</window_name></auto_static>";
+    }
+    if pick(4) == 0 {
+        xml += "<auto_frameline x=\"0\" y=\"20\" width=\"40\" height=\"6\"><texture>ln</texture></auto_frameline>";
+    }
+    xml += "</stat>\n";
+    xml += "<btn3";
+    xml += &place(3);
+    xml += " accel=\"kRETURN\"><texture>btn</texture>";
+    xml += &text("text");
+    xml += "</btn3>\n<btn";
+    xml += &place(3);
+    if pick(2) == 0 {
+        xml += " accel=\"kF5\" hint=\"st_long\"";
+    }
+    xml += ">";
+    xml += &text("text");
+    xml += "</btn>\n</w>";
+    let mut bars = String::new();
+    if pick(4) != 0 {
+        bars += "<w><default height=\"17\"";
+        if pick(3) != 0 {
+            bars += " height_v=\"16\"";
+        }
+        bars += "><left_arrow width=\"17\" height=\"17\"><texture>btn</texture></left_arrow><right_arrow width=\"17\" height=\"17\"><texture>btn</texture></right_arrow><up_arrow width=\"16\" height=\"12\"><texture>btn</texture></up_arrow><down_arrow";
+        if pick(2) == 0 {
+            bars += " width=\"16\" height=\"12\"";
+        }
+        bars += "><texture>btn</texture></down_arrow><back><texture>ln</texture></back><back_v><texture>ln</texture></back_v><box><texture>box</texture></box><box_v><texture>box</texture></box_v></default></w>";
+    }
+
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    more.insert("configs/ui/controls.xml".to_string(), xml.clone());
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+    if !bars.is_empty() {
+        more.insert("configs/ui/scroll_bar.xml".to_string(), bars);
+    }
+
+    let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    say(&format!("xml {:08x}\n", crc32(&to_game_bytes(&xml))));
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    let console = Rc::new(RefCell::new(Console::new()));
+    console.borrow_mut().register_bool("opt_a", true);
+    console.borrow_mut().register_float("opt_f", 0.3, 0.0, 2.0);
+    console.borrow_mut().register_int("opt_i", 3, 1, 9);
+    console.borrow_mut().register_token(
+        "opt_tok",
+        &[ConsoleToken { name: "st_ok".to_string(), id: 0 }, ConsoleToken { name: "tok_b".to_string(), id: 1 }, ConsoleToken { name: "tok_c".to_string(), id: 5 }],
+        1,
+    );
+    ctx.borrow_mut().console = Some(console.clone());
+    let sound_out = out.clone();
+    ctx.borrow_mut().play_sound = Some(Box::new(move |sound: &str| sound_out.borrow_mut().extend_from_slice(format!("  sound {sound}\n").as_bytes())));
+    ctx.borrow_mut().texture_size = Some(Box::new(|texture: &str| if texture.starts_with("ui\\raw") { UiVec2::new(64.0, 32.0) } else { UiVec2::new(0.0, 0.0) }));
+
+    let mut layout = XmlReader::new();
+    let loaded = ctx.borrow().load_xml(&mut layout, "controls.xml", "ui");
+    say(&format!("layout {}\n", loaded as i32));
+    let root_window = make_window(DumpLogWindow { base: WindowBase::new("root"), log: DumpLogData { out: out.clone(), callbacks: WndCallback::default() } });
+    let root: Wnd = root_window.clone();
+    root.set_wnd_rect(UiRect::new(0.0, 0.0, 1024.0, 768.0));
+    let sbar: Wnd = ScrollBar::new("CUIScrollBar");
+    let sbar_length = (80 + pick(200)) as f32;
+    let sbar_horizontal = pick(4) == 0;
+    let sbar_other = pick(3) == 0;
+    sbar.init_scroll_bar(UiVec2::new(980.0, 20.0), sbar_length, sbar_horizontal, if sbar_other { "other" } else { "" });
+    let hbar: Wnd = ScrollBar::new("hbar");
+    let hbar_length = (60 + pick(200)) as f32;
+    hbar.init_scroll_bar(UiVec2::new(700.0, 740.0), hbar_length, true, "default");
+    let view: Wnd = ScrollView::new("CUIScrollView");
+    let frame: Wnd = FrameWindow::new("CUIFrameWindow");
+    let line: Wnd = FrameLine::new("CUIFrameLineWnd");
+    let bar: Wnd = ProgressBar::new("CUIProgressBar");
+    let tabs: Wnd = TabControl::new("CUITabControl");
+    let list: Wnd = ListBox::new("CUIListBox");
+    let edit: Wnd = EditBox::new("CUIEditBox");
+    let combo: Wnd = ComboBox::new("CUIComboBox");
+    let track: Wnd = TrackBar::new("CUITrackBar");
+    let check: Wnd = CheckButton::new("CUICheckButton");
+    let stat0: Wnd = Static::new("stat0");
+    let stat1: Wnd = Static::new("stat1");
+    let btn3: Wnd = Button3t::new("CUI3tButton");
+    let btn: Wnd = Button::new("CUIButton");
+    let all: Vec<Wnd> = vec![sbar.clone(), hbar.clone(), view.clone(), frame.clone(), line.clone(), bar.clone(), tabs.clone(), list.clone(), edit.clone(), combo.clone(), track.clone(), check.clone(), stat0.clone(), stat1.clone(), btn3.clone(), btn.clone()];
+    let mut inits = String::new();
+    inits += &(xml_init::init_scroll_view(&layout, "view", 0, &*view) as i32).to_string();
+    inits += &(xml_init::init_frame_window(&layout, "frame", 0, &*frame) as i32).to_string();
+    inits += &(xml_init::init_frame_line(&layout, "line", 0, &*line) as i32).to_string();
+    inits += &(xml_init::init_progress_bar(&layout, "bar", 0, &*bar) as i32).to_string();
+    inits += &(xml_init::init_tab_control(&layout, "tabs", 0, &*tabs) as i32).to_string();
+    inits += &(xml_init::init_list_box(&layout, "list", 0, &*list) as i32).to_string();
+    inits += &(xml_init::init_edit_box(&layout, "edit", 0, &*edit) as i32).to_string();
+    inits += &(xml_init::init_combo_box(&layout, "combo", 0, &*combo) as i32).to_string();
+    inits += &(xml_init::init_track_bar(&layout, "track", 0, &*track) as i32).to_string();
+    inits += &(xml_init::init_check(&layout, "check", 0, &*check) as i32).to_string();
+    inits += &(xml_init::init_static(&layout, "stat", 0, &*stat0, true, false) as i32).to_string();
+    inits += &(xml_init::init_static(&layout, "stat", 1, &*stat1, false, true) as i32).to_string();
+    inits += &(xml_init::init_3t_button(&layout, "btn3", 0, &*btn3) as i32).to_string();
+    inits += &(xml_init::init_button(&layout, "btn", 0, &*btn) as i32).to_string();
+    inits += &(xml_init::init_static(&layout, "nowhere", 0, &*stat1, false, false) as i32).to_string();
+    inits += &(xml_init::init_window(&layout, "nowhere", 0, &*stat1, true) as i32).to_string();
+    inits += &(xml_init::init_alignment(&layout, "stat", 1, &*btn) as i32).to_string();
+    let (font_color, font) = xml_init::init_font(&layout, "list:font", 0);
+    inits += &(font.is_some() as i32).to_string();
+    say(&format!(
+        "inits {} {} {} {} {}\n",
+        inits,
+        font_color,
+        font.map_or_else(|| "-".to_string(), |f| f.name.clone()),
+        xml_init::get_color(&layout, "frame:texture", 0, 0x11223344),
+        xml_init::get_color(&layout, "nowhere", 0, 0x11223344)
+    ));
+    for w in &all {
+        root.attach_child(w);
+        w.set_message_target(Some(&*root));
+    }
+    let list_items = pick(6);
+    for i in 0..list_items {
+        list.add_text_item(&format!("item {i}"));
+    }
+    if pick(2) == 0 {
+        options_set_current_values("grp");
+    }
+    options_save_backup_values("grp");
+    for (control, message, words) in [(&tabs, ui_msg::TAB_CHANGED, "  tab changed\n"), (&list, ui_msg::LIST_ITEM_CLICKED, "  list clicked\n"), (&edit, ui_msg::EDIT_TEXT_COMMIT, "  committed\n")] {
+        let callback_out = out.clone();
+        root_window.log.callbacks.add_callback(Some(&**control), message, Some(Rc::new(move |_: Option<&dyn Window>, _: Option<&dyn std::any::Any>| callback_out.borrow_mut().extend_from_slice(words.as_bytes()))));
+    }
+
+    let report = || {
+        root.update();
+        ctx.borrow_mut().draw.clear();
+        root.draw();
+        let mut tree = String::new();
+        dump_tree_of(&*root, 0, &mut tree);
+        let view_selected = view.get_selected();
+        let list_selected = list.get_selected_item();
+        let pad_size = view.get_pad_size();
+        let quads = ctx.borrow().draw.quads.clone();
+        say(&format!(" quads {} {} tree {:08x}\n", quads.len(), hash_quads(&quads), crc32(&to_game_bytes(&tree))));
+        say(&format!(
+            " bars {}/{}/{}/{} {} view {} {} {} {} {} {}{} bar {} tabs {}/{} [{}] list {}/{} {} [{}]{} edit [",
+            sbar.get_scroll_pos(),
+            sbar.get_min_range(),
+            sbar.get_max_range(),
+            sbar.get_page_size(),
+            hbar.get_scroll_pos(),
+            view.get_current_scroll_pos(),
+            view.get_size(),
+            num(pad_size.x),
+            num(pad_size.y),
+            num(view.get_desired_child_width()),
+            view_selected.map_or_else(|| "-".to_string(), |w| w.window_name()),
+            view.view_is_empty() as i32,
+            num(bar.get_progress_pos()),
+            tabs.get_active_index(),
+            tabs.get_tabs_count(),
+            tabs.get_active_id(),
+            list.get_selected_index(),
+            list.get_size(),
+            list.get_current_scroll_pos(),
+            list.get_selected_text(),
+            list_selected.map_or(2, |item| item.is_item_selected() as i32)
+        ));
+        escape(&edit.get_edit_text(), &mut out.borrow_mut());
+        let changed = options_is_group_changed("grp");
+        say(&format!(
+            "] combo {} [{}] track {} {} check {} options {} [{}] {} {}{}\n",
+            combo.current_id(),
+            combo.get_combo_text(),
+            num(track.get_f_value()),
+            track.get_i_value(),
+            check.get_check() as i32,
+            changed as i32,
+            console.borrow().get_token("opt_tok"),
+            num(console.borrow().get_float("opt_f")),
+            console.borrow().get_int("opt_i"),
+            console.borrow().get_bool("opt_a") as i32
+        ));
+        let output = track.tb().output_window.borrow().clone();
+        if let Some(output) = output {
+            say(" shown [");
+            escape(&output.get_text(), &mut out.borrow_mut());
+            say("]\n");
+        }
+    };
+    let mut tree = String::new();
+    dump_tree_of(&*root, 0, &mut tree);
+    say(&tree);
+    for w in ctx.borrow().warnings() {
+        say(&format!("warning {w}\n"));
+    }
+    report();
+    let typed: [String; 6] = ["a".to_string(), "7".to_string(), "/".to_string(), from_game_bytes(b"\xD0\x96"), "ab".to_string(), "\x05".to_string()];
+    const DIKS: [i32; 6] = [0x0F, 0x1C, 0x0E, 0x01, 0x39, 0x9C];
+    for step in 0..220 {
+        let n = next();
+        let m = next();
+        let what = n % 20;
+        let w = all[(n >> 5) as usize % all.len()].clone();
+        say(&format!("step {} {} {}\n", step, what, (n >> 5) as usize % all.len()));
+        if what < 6 {
+            let r = w.get_absolute_rect();
+            let mut x = r.x1 + r.width() * (m % 11) as f32 / 10.0;
+            let mut y = r.y1 + r.height() * ((m >> 4) % 11) as f32 / 10.0;
+            if what == 5 {
+                x = (m % 1024) as f32;
+                y = ((m >> 11) % 768) as f32;
+            } else if (m >> 9) % 4 == 0 {
+                y += ((m >> 12) % 90) as f32;
+            }
+            ctx.borrow_mut().cursor = UiVec2::new(x, y);
+            let handled = root.on_mouse_action(x, y, ui_msg::WINDOW_MOUSE_MOVE);
+            say(&format!(" move {} {} {}\n", num(x), num(y), handled as i32));
+        } else if what < 10 {
+            let action = if what == 6 || what == 9 {
+                ui_msg::WINDOW_LBUTTON_DOWN
+            } else if what == 7 {
+                ui_msg::WINDOW_LBUTTON_UP
+            } else if m % 2 == 0 {
+                ui_msg::WINDOW_MOUSE_WHEEL_UP
+            } else {
+                ui_msg::WINDOW_MOUSE_WHEEL_DOWN
+            };
+            if action == ui_msg::WINDOW_LBUTTON_DOWN {
+                ctx.borrow_mut().mouse_down[0] = true;
+            }
+            if action == ui_msg::WINDOW_LBUTTON_UP {
+                ctx.borrow_mut().mouse_down[0] = false;
+            }
+            let cursor = ctx.borrow().cursor;
+            let handled = root.on_mouse_action(cursor.x, cursor.y, action);
+            say(&format!(" mouse {} {}\n", action, handled as i32));
+        } else if what == 10 {
+            let handled = root.on_keyboard_action(DIKS[(m % 6) as usize], if (m >> 3) % 5 == 0 { ui_msg::WINDOW_KEY_RELEASED } else { ui_msg::WINDOW_KEY_PRESSED });
+            say(&format!(" key {} {}\n", DIKS[(m % 6) as usize], handled as i32));
+        } else if what == 11 {
+            let handled = root.on_text_input(&typed[(m % 6) as usize]);
+            say(&format!(" typed {} {}\n", m % 6, handled as i32));
+        } else if what == 12 {
+            let time = ctx.borrow().time_ms.wrapping_add(m % 600);
+            ctx.borrow_mut().time_ms = time;
+        } else if what == 13 {
+            match m % 8 {
+                0 => options_set_current_values("grp"),
+                1 => options_save_backup_values("grp"),
+                2 => options_save_values("grp"),
+                3 => options_undo_group("grp"),
+                4 => {
+                    console.borrow_mut().execute(if (m >> 3) % 2 == 0 { "opt_tok tok_c" } else { "opt_tok st_ok" });
+                }
+                5 => {
+                    console.borrow_mut().execute(if (m >> 3) % 2 == 0 { "opt_f 1.5" } else { "opt_i 7" });
+                }
+                6 => {
+                    console.borrow_mut().execute("opt_a 0");
+                }
+                _ => options_send_message_to_group("grp", "hello"),
+            }
+        } else {
+            let k = (m >> 6) % 97;
+            match m % 44 {
+                0 => sbar.set_scroll_pos(k as i32 - 10),
+                1 => sbar.set_scroll_range((k % 7) as i32 - 3, (k * 5) as i32),
+                2 => sbar.try_scroll_inc(k % 2 == 0),
+                3 => {
+                    sbar.set_page_size((k % 50) as i32);
+                    sbar.set_step_size((1 + k % 9) as i32);
+                }
+                4 => {
+                    hbar.set_scroll_range(0, (k * 3) as i32);
+                    hbar.try_scroll_dec(false);
+                }
+                5 => sbar.set_height((40 + k * 2) as f32),
+                6..=8 => {
+                    let added: Wnd = Static::new(&format!("added{step}"));
+                    added.set_wnd_size(UiVec2::new(view.get_desired_child_width(), (8 + k % 40) as f32));
+                    added.set_text("Hello");
+                    if k % 3 == 0 {
+                        added.init_texture("box");
+                    }
+                    view.add_window(&added, true);
+                }
+                9 => {
+                    if let Some(first) = view.get_item((k % 3) as usize) {
+                        view.remove_window(&*first);
+                    }
+                }
+                10 => {
+                    if k % 4 == 0 {
+                        view.clear_view();
+                    }
+                }
+                11 => view.scroll_to_end(),
+                12 => view.scroll_to_begin(),
+                13 => {
+                    if let Some(item) = view.get_item((k % 5) as usize) {
+                        view.scroll_to_window(&*item);
+                    }
+                }
+                14 => view.set_current_scroll_pos((k * 3) as i32 - 20),
+                15 => view.set_selected(view.get_item((k % 4) as usize).as_deref()),
+                16 => {
+                    if let Some(item) = view.get_item((k % 4) as usize) {
+                        item.set_height((5 + k % 60) as f32);
+                        view.send_message(Some(&*item), ui_msg::CHILD_CHANGED_SIZE, None);
+                    }
+                }
+                17 => bar.set_progress_pos(k as f32 / 9.0 - 1.0),
+                18 => bar.set_progress_range((k % 5) as f32, (k % 13) as f32),
+                19 => tabs.set_active_tab(IDS[(k % 4) as usize]),
+                20 => tabs.set_active_tab_by_index((k % 7) as i32 - 1),
+                21 => {
+                    if let Some(button) = tabs.get_button_by_id(IDS[(k % 4) as usize]) {
+                        say(&format!(" tab button {} {}\n", button.window_name(), button.get_button_state() as i32));
+                    }
+                }
+                22 | 23 => {
+                    let item = list.add_text_item(&format!("more {step}"));
+                    if k % 3 == 0 {
+                        item.add_text_field("field", 30.0);
+                    }
+                    if k % 5 == 0 {
+                        item.add_text_field("second", 20.0);
+                    }
+                }
+                24 => {
+                    if let Some(item) = list.get_item_by_index((k % 6) as i32 - 1) {
+                        list.remove_item(&*item);
+                    }
+                }
+                25 => {
+                    if k % 5 == 0 {
+                        list.remove_all();
+                    }
+                }
+                26 => list.set_selected_index((k % 8) as i32 - 1),
+                27 => list.show_selected_item(k % 2 == 0),
+                28 => {
+                    if let Some(item) = list.get_item_by_index((k % 4) as i32) {
+                        item.set_item_text_color(0xFF00FF00u32.wrapping_add(k));
+                        list.scroll_to_window(&*item);
+                    }
+                }
+                29 => edit.set_edit_text(&match k % 3 {
+                    0 => String::new(),
+                    1 => "typed".to_string(),
+                    _ => from_game_bytes(b"\xD0\x96\xD1\x8F"),
+                }),
+                30 => edit.capture_focus(k % 3 != 0),
+                31 => {
+                    combo.add_combo_item(&format!("entry {k}"), (k % 5) as i32);
+                }
+                32 => {
+                    if k % 4 == 0 {
+                        combo.clear_list();
+                    }
+                }
+                33 => combo.set_item_idx((k % 6) as i32 - 1),
+                34 => combo.set_item_token((k % 7) as i32),
+                35 => combo.show_list(k % 3 != 0),
+                36 => combo.disable_id((k % 6) as i32),
+                37 => {
+                    combo.enable_id((k % 6) as i32);
+                    combo.set_combo_text_color(0xFF112233, 0xFF445566);
+                }
+                38 => track.set_f_value(k as f32 / 20.0 - 0.5),
+                39 => track.set_i_value((k % 12) as i32),
+                40 => {
+                    if k % 6 == 0 {
+                        track.set_opt_i_bounds((k % 4) as i32, (k % 11) as i32);
+                    } else {
+                        track.set_opt_f_bounds(0.5, (k % 5) as f32);
+                    }
+                }
+                41 => w.show(!w.is_shown()),
+                42 => w.enable(!w.is_enabled()),
+                _ => line.title().set_text(&format!("title {k}")),
+            }
+            say(&format!(" did {} {}\n", m % 44, k));
+        }
+        report();
+    }
+    for w in ctx.borrow().warnings() {
+        say(&format!("warning {w}\n"));
+    }
+    let text = out.borrow().clone();
+    text
+}
+
+// --- the games' layouts through the XML initialisation (Ui/UiXmlInit on real files)
+
+fn dump_layouts(folder: &str) -> Vec<u8> {
+    // The converted data of Shadow of Chernobyl keeps its configs in "config"; the workspace's
+    // converted data has no font tables, so every font gets a made-up one.
+    let configs = config_folder_of(folder);
+    let config_name = if configs.len() > folder.len() { configs[folder.len() + 1..].to_string() } else { "configs".to_string() };
+    let disk = disk_file_system(folder);
+    let place = move |path: &str| if path.starts_with("configs/") { format!("{}{}", config_name, &path[7..]) } else { path.to_string() };
+    let mut table = String::from("[symbol_coords]\nheight = 16\n");
+    for c in 32..256 {
+        table += &format!("{} = {}, {}, {}, 16\n", c, (c % 64) * 12, (c / 64) * 16, (c % 64) * 12 + 5 + c % 7);
+    }
+    let (read_disk, read_place) = (disk.clone(), place.clone());
+    let (list_disk, list_place) = (disk, place);
+    let fs = UiFileSystem {
+        read: Rc::new(move |path: &str| if path.starts_with("textures/") && path.len() > 4 && path.ends_with(".ini") { Some(table.clone()) } else { read_disk.read(&read_place(path)) }),
+        list: Rc::new(move |path: &str, mask: &str| list_disk.list(&list_place(path), mask)),
+    };
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &fs, 1024.0, 768.0);
+    ctx.borrow_mut().console = Some(Rc::new(RefCell::new(Console::new())));
+    let mut out: Vec<u8> = Vec::new();
+    let mut nodes = 0usize;
+    for name in fs.list("configs/ui", "*.xml") {
+        let mut xml = XmlReader::new();
+        let loaded = ctx.borrow().load_xml(&mut xml, &name, "ui");
+        let Some(root) = xml.root().filter(|_| loaded) else { continue };
+        // Every node under the root, and every node under the first of each name there.
+        let mut paths: Vec<(String, i32)> = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        for child in &root.children {
+            if seen.contains(&child.name.as_str()) {
+                continue;
+            }
+            seen.push(&child.name);
+            for i in 0..root.child_count(&child.name) {
+                paths.push((child.name.clone(), i));
+            }
+            let mut under: Vec<&str> = Vec::new();
+            for inner in &child.children {
+                if under.contains(&inner.name.as_str()) {
+                    continue;
+                }
+                under.push(&inner.name);
+                for i in 0..child.child_count(&inner.name) {
+                    paths.push((format!("{}:{}", child.name, inner.name), i));
+                }
+            }
+        }
+        out.extend_from_slice(format!("file {} {}\n", name, paths.len()).as_bytes());
+        for (path, index) in &paths {
+            let index = *index;
+            let mut oks = String::new();
+            let mut details = String::new();
+            for kind in 0..15 {
+                let (w, ok): (Wnd, bool) = match kind {
+                    0 => {
+                        let s: Wnd = Static::new("CUIStatic");
+                        let ok = xml_init::init_static(&xml, path, index, &*s, true, false);
+                        (s, ok)
+                    }
+                    1 => {
+                        let s: Wnd = Static::new("CUIStatic");
+                        let ok = xml_init::init_static(&xml, path, index, &*s, false, true);
+                        (s, ok)
+                    }
+                    2 => {
+                        let s: Wnd = Button::new("CUIButton");
+                        let ok = xml_init::init_button(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    3 => {
+                        let s: Wnd = Button3t::new("CUI3tButton");
+                        let ok = xml_init::init_3t_button(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    4 => {
+                        let s: Wnd = CheckButton::new("CUICheckButton");
+                        let ok = xml_init::init_check(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    5 => {
+                        let s: Wnd = FrameWindow::new("CUIFrameWindow");
+                        let ok = xml_init::init_frame_window(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    6 => {
+                        let s: Wnd = FrameLine::new("CUIFrameLineWnd");
+                        let ok = xml_init::init_frame_line(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    7 => {
+                        let s: Wnd = ProgressBar::new("CUIProgressBar");
+                        let ok = xml_init::init_progress_bar(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    8 => {
+                        let s: Wnd = ScrollView::new("CUIScrollView");
+                        let ok = xml_init::init_scroll_view(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    9 => {
+                        let s: Wnd = ListBox::new("CUIListBox");
+                        let ok = xml_init::init_list_box(&xml, path, index, &*s);
+                        // (A node with <text> children puts statics in the list, which the C++
+                        // list box takes for its items: nothing is selected there.)
+                        if s.get_size() == 0 {
+                            s.add_text_item("one");
+                            s.add_text_item("st_two").add_text_field("field", 40.0);
+                            s.set_selected_index(1);
+                        }
+                        (s, ok)
+                    }
+                    10 => {
+                        let s: Wnd = TabControl::new("CUITabControl");
+                        let ok = xml_init::init_tab_control(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    11 => {
+                        let s: Wnd = EditBox::new("CUIEditBox");
+                        let ok = xml_init::init_edit_box(&xml, path, index, &*s);
+                        (s, ok)
+                    }
+                    12 => {
+                        let s: Wnd = ComboBox::new("CUIComboBox");
+                        let ok = xml_init::init_combo_box(&xml, path, index, &*s);
+                        s.add_combo_item("first", 3);
+                        s.add_combo_item("second", 4);
+                        s.set_item_token(4);
+                        s.show_list(true);
+                        (s, ok)
+                    }
+                    13 => {
+                        let s: Wnd = TrackBar::new("CUITrackBar");
+                        let ok = xml_init::init_track_bar(&xml, path, index, &*s);
+                        s.set_f_value(0.5);
+                        (s, ok)
+                    }
+                    _ => {
+                        let s: Wnd = PlainWindow::new("");
+                        let ok = xml_init::init_window(&xml, path, index, &*s, true);
+                        (s, ok)
+                    }
+                };
+                oks += if ok { "1" } else { "0" };
+                w.update();
+                ctx.borrow_mut().draw.clear();
+                w.draw();
+                {
+                    let ui = ctx.borrow();
+                    details += &format!("{} {} {}\n", kind, ui.draw.quads.len(), hash_quads(&ui.draw.quads));
+                }
+                dump_tree_of(&*w, 0, &mut details);
+                if kind < 5 {
+                    details += &format!(
+                        "text [{}] {} {} {} {} [{}]\n",
+                        w.get_text(),
+                        w.get_text_color(),
+                        w.get_texture_color(),
+                        rect_text(&w.get_texture_rect()),
+                        w.get_stretch_texture() as i32,
+                        w.st().item.borrow().texture()
+                    );
+                }
+                window_destroy(&*w);
+            }
+            nodes += 1;
+            out.extend_from_slice(format!(" {} {} {} {:08x}\n", path, index, oks, crc32(&to_game_bytes(&details))).as_bytes());
+        }
+    }
+    let ui = ctx.borrow();
+    out.extend_from_slice(format!("nodes {} warnings {}\n", nodes, ui.warnings().len()).as_bytes());
+    for w in ui.warnings() {
+        out.push(b' ');
+        escape(w, &mut out);
+        out.push(b'\n');
+    }
+    out
 }
 
 fn v3(v: &WeatherVec3) -> String {
@@ -11911,6 +12924,8 @@ fn main() {
         (Some("bindings"), Some(folder)) => dump_bindings(folder),
         (Some("binding"), Some(seed)) => dump_binding_seed(seed),
         (Some("window"), Some(seed)) => dump_window_seed(seed),
+        (Some("control"), Some(seed)) => dump_control_seed(seed),
+        (Some("layouts"), Some(folder)) => dump_layouts(folder),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

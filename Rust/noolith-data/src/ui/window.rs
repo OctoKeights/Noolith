@@ -408,6 +408,11 @@ pub trait Window: 'static {
     fn on_click(&self) {
         button_on_click(self.as_window())
     }
+
+    // CUIScrollView's
+    fn set_selected(&self, w: Option<&dyn Window>) {
+        crate::ui::controls::scroll_view_set_selected(self.as_window(), w)
+    }
 }
 
 /// One overridden method of a window type: the method's name and the function it goes to.
@@ -556,6 +561,11 @@ macro_rules! window_override {
     (on_click, $f:path) => {
         fn on_click(&self) {
             $f(self)
+        }
+    };
+    (set_selected, $f:path) => {
+        fn set_selected(&self, w: Option<&dyn $crate::ui::window::Window>) {
+            $f(self, w)
         }
     };
 }

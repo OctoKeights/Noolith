@@ -205,6 +205,15 @@
 //                                         buttons through 150 made-up doings (the mouse, keys,
 //                                         time, captures, options, windows moved): every
 //                                         message, each frame's quads and each window's state
+//   NoolithParityDump control <seed>      one of each control made from a made-up layout (scroll
+//                                         bars and view, frames, progress bar, tabs, list, edit
+//                                         and combo boxes, track bar, check, statics, buttons),
+//                                         then 220 made-up doings: every message, each frame's
+//                                         quads, the tree and each control's state
+//   NoolithParityDump layouts <folder>    a game folder's UI layouts: every node under each
+//                                         file's root and under those nodes, made into each of
+//                                         fifteen kinds of control, with the tree it came to and
+//                                         what it draws
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -263,6 +272,8 @@
 #include "NoolithData/Ui/UiCore.h"
 #include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiWindow.h"
+#include "NoolithData/Ui/UiControls.h"
+#include "NoolithData/Ui/UiXmlInit.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -9328,7 +9339,7 @@ struct DumpLogWindow : noolith::ui::Window
 };
 
 // The files every window dump has: two fonts, some texture descriptions, strings and colours.
-noolith::ui::FileSystem DumpWindowFiles()
+noolith::ui::FileSystem DumpWindowFiles(const std::map<std::string, std::string>& more = {})
 {
     auto files = std::make_shared<std::map<std::string, std::string>>();
     (*files)["configs/fonts.ltx"] = "[ui_font_letterica16_russian]\ntexture = ui\\font_a\n[ui_font_graffiti22_russian]\ntexture = ui\\font_b\n";
@@ -9345,6 +9356,8 @@ noolith::ui::FileSystem DumpWindowFiles()
     (*files)["configs/text/eng/st.xml"] = "<string_table><string id=\"st_ok\"><text>OK</text></string>"
         "<string id=\"st_long\"><text>A longer text that has to wrap over several lines of a narrow window</text></string></string_table>";
     (*files)["configs/ui/color_defs.xml"] = "<colors><color name=\"red\" r=\"255\" g=\"0\" b=\"0\"/><color name=\"green\" a=\"128\" r=\"0\" g=\"255\" b=\"0\"/></colors>";
+    for (const auto& [path, text] : more)
+        (*files)[path] = text;
     noolith::ui::FileSystem fs;
     fs.read = [files](const std::string& path, std::string& text) {
         const auto it = files->find(path);
@@ -9677,6 +9690,890 @@ std::string DumpWindowSeed(const std::string& seedText)
     }
     for (std::size_t i = all.size(); i-- > 0;)
         delete all[i];
+    return out;
+}
+
+// --- the controls and their XML (Ui/UiControls, Ui/UiXmlInit)
+
+// The whole tree under a window, a line a window: what a layout came to.
+void DumpTreeOf(noolith::ui::Window* w, int depth, std::string& text)
+{
+    text += std::to_string(depth) + " " + w->WindowName() + " " + RectText(w->GetAbsoluteRect()) + " " + std::to_string(w->IsShown()) + std::to_string(w->IsEnabled()) +
+            std::to_string(w->IsAutoDelete()) + std::to_string(static_cast<int>(w->GetAlignment())) + "\n";
+    for (noolith::ui::Window* child : w->GetChildWndList())
+        DumpTreeOf(child, depth + 1, text);
+}
+
+// More texture descriptions for the controls' pieces.
+std::string DumpControlTextures()
+{
+    std::string xml = "<w><file name=\"ui\\controls\">";
+    static const char* const frame[9] = {"_lt", "_t", "_rt", "_l", "_back", "_r", "_lb", "_b", "_rb"};
+    for (int i = 0; i < 9; ++i)
+        xml += std::string("<texture id=\"frm") + frame[i] + "\" x=\"" + std::to_string(i * 10) + "\" y=\"0\" width=\"" + std::to_string(6 + i % 3) + "\" height=\"" + std::to_string(5 + i / 3) + "\"/>";
+    static const char* const others[18][2] = {{"ln_b", "6"}, {"ln_back", "4"}, {"ln_e", "7"}, {"ui_slider_e", "50"}, {"ui_slider_d", "50"}, {"ui_slider_button_e", "12"},
+        {"ui_slider_button_d", "12"}, {"ui_cb_listline_b", "4"}, {"ui_cb_listline_back", "4"}, {"ui_cb_listline_e", "4"}, {"ui_cb_linetext_e", "30"}, {"ui_listline_e", "20"},
+        {"ui_listline_h", "20"}, {"ui_scroll_btn_up_e", "15"}, {"ui_scroll_btn_down_e", "15"}, {"ui_scroll_back", "15"}, {"ui_scroll_box", "15"}, {"ui_checker_e", "14"}};
+    for (int i = 0; i < 18; ++i)
+        xml += std::string("<texture id=\"") + others[i][0] + "\" x=\"" + std::to_string(i * 20) + "\" y=\"40\" width=\"" + others[i][1] + "\" height=\"18\"/>";
+    return xml + "</file></w>";
+}
+
+std::string DumpControlSeed(const std::string& seedText)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const auto pick = [&next](std::uint32_t count) { return next() % count; };
+    const auto flag = [&next](const char* name, std::uint32_t oneIn) {
+        const std::uint32_t n = next();
+        return n % oneIn == 0 ? std::string(" ") + name + "=\"" + ((n >> 5) % 4 == 0 ? "0" : "1") + "\"" : std::string();
+    };
+    const auto place = [&next](int row) {
+        const std::uint32_t n = next();
+        return " x=\"" + std::to_string(10 + (n % 3) * 330 + (n >> 4) % 20) + "\" y=\"" + std::to_string(10 + row * 150 + (n >> 9) % 20) + "\" width=\"" + std::to_string(60 + (n >> 13) % 240) +
+               "\" height=\"" + std::to_string(16 + (n >> 18) % 110) + "\"";
+    };
+    static const char* const fonts[4] = {"letterica16", "graffiti22", "nope", ""};
+    static const char* const colors[5] = {" color=\"red\"", " r=\"10\" g=\"200\"", " a=\"128\"", " color=\"nope\" b=\"7\"", ""};
+    const auto text = [&](const char* tag) {
+        const std::uint32_t n = next();
+        static const char* const texts[5] = {"st_ok", "st_long", "Hello there", "%c[red]two\\nlines", ""};
+        static const char* const aligns[4] = {"", " align=\"c\"", " align=\"r\" vert_align=\"b\"", " vert_align=\"c\" align=\"x\""};
+        return std::string("<") + tag + aligns[n % 4] + (fonts[(n >> 2) % 4][0] ? std::string(" font=\"") + fonts[(n >> 2) % 4] + "\"" : std::string()) + colors[(n >> 4) % 5] +
+               ((n >> 7) % 3 == 0 ? " complex_mode=\"1\"" : "") + ((n >> 9) % 4 == 0 ? " x=\"3\" y=\"-2\"" : "") + ">" + texts[(n >> 11) % 5] + "</" + tag + ">";
+    };
+    const auto stateColors = [&] {
+        const std::uint32_t n = next();
+        if (n % 3 == 0)
+            return std::string();
+        return std::string("<text_color><e") + colors[(n >> 2) % 5] + "/>" + ((n >> 5) % 2 == 0 ? std::string("<h") + colors[(n >> 6) % 5] + "/>" : std::string()) +
+               ((n >> 9) % 2 == 0 ? std::string("<d") + colors[(n >> 10) % 5] + "/><t r=\"1\"/>" : std::string()) + "</text_color>";
+    };
+    static const char* const kCOLORS[5] = {" color=\"red\"", " r=\"10\" g=\"200\"", " a=\"128\"", " color=\"nope\" b=\"7\"", ""};
+    static const char* const kTEXTURES[7] = {"box", "frm", "ln", "slider", "ui\\raw_tex", "btn", ""};
+    static const char* const kMODES[8] = {"", "horz", "back", "down", "from_center", "vert_from_center", "vert", "odd"};
+    static const char* const kIDS[4] = {"st_ok", "tok_b", "tok_c", "tok_b"};
+    static const char* const kTABTEX[3] = {"<texture>btn</texture>", "<texture_e>btn_e</texture_e><texture_h>btn_h</texture_h><texture_t>nothing</texture_t><texture_d></texture_d>", ""};
+    static const char* const kFONTS[4] = {"letterica16", "graffiti22", "nope", ""};
+    static const char* const kOPTS[2] = {"opt_f", "opt_i"};
+    static const char* const kFORMATS[6] = {"", " format=\"%.2f\"", " format=\"%5.1f|\"", " format=\"v=%+.3f%%\"", " format=\"%-7.1fx\"", " format=\"%08.2f\""};
+    static const char* const kCHECKTEX[4] = {"<texture>chk</texture>", "<texture></texture>", "", ""};
+    static const char* const kMIRRORS[5] = {"", " mirror=\"h\"", " mirror=\"v\"", " mirror=\"b\"", " mirror=\"x\""};
+    static const char* const kALIGNMENTS[7] = {"", " alignment=\"c\"", " alignment=\"r\"", " alignment=\"t\"", " alignment=\"b\"", " alignment=\"l\"", " alignment=\"q\""};
+    static const char* const kTEXRECT[4] = {" x=\"2\" y=\"3\" width=\"20\" height=\"10\"", " width=\"5\"", "", ""};
+    std::string xml;
+    xml += "<w>\n";
+    xml += "<view";
+    xml += place(0);
+    xml += flag("right_ident", 3);
+    xml += flag("left_ident", 3);
+    xml += flag("top_indent", 3);
+    xml += flag("bottom_indent", 3);
+    xml += " vert_interval=\"";
+    xml += std::to_string(0u + pick(5));
+    xml += "\"";
+    xml += flag("inverse_dir", 5);
+    xml += flag("flip_vert", 4);
+    xml += flag("always_show_scroll", 2);
+    xml += flag("can_select", 2);
+    if (pick(3) == 0)
+    {
+        xml += " scroll_profile=\"other\"";
+    }
+    xml += ">";
+    for (std::uint32_t i1 = 0, count1 = pick(4); i1 < count1; ++i1)
+    {
+        xml += text("text");
+    }
+    xml += "</view>\n";
+    xml += "<frame";
+    xml += place(0);
+    xml += ">";
+    if (pick(4) != 0)
+    {
+        xml += "<texture";
+        xml += kCOLORS[pick(5)];
+        xml += ">";
+        xml += kTEXTURES[pick(6)];
+        xml += "</texture>";
+    }
+    xml += "</frame>\n";
+    xml += "<line";
+    xml += place(0);
+    xml += flag("vertical", 3);
+    xml += flag("stretch", 2);
+    xml += ">";
+    if (pick(5) != 0)
+    {
+        xml += "<texture";
+        xml += kCOLORS[pick(5)];
+        xml += ">";
+        xml += kTEXTURES[pick(6)];
+        xml += "</texture>";
+    }
+    if (pick(2) == 0)
+    {
+        xml += "<title x=\"2\" y=\"1\" width=\"50\" height=\"14\">";
+        xml += text("text");
+        xml += "</title>";
+    }
+    xml += "</line>\n";
+    xml += "<bar";
+    xml += place(1);
+    if (pick(4) == 0)
+    {
+        xml += " horz=\"1\"";
+    }
+    xml += " mode=\"";
+    xml += kMODES[pick(8)];
+    xml += "\" min=\"";
+    xml += std::to_string(0u + pick(3));
+    xml += "\" max=\"";
+    xml += std::to_string(0u + pick(12));
+    xml += "\" pos=\"";
+    xml += std::to_string(0u + pick(10));
+    xml += "\"";
+    if (pick(3) == 0)
+    {
+        xml += " inertion=\"0.25\"";
+    }
+    xml += "><progress";
+    if (pick(2) == 0)
+    {
+        xml += " x=\"2\" y=\"3\" width=\"40\" height=\"10\"";
+    }
+    xml += flag("stretch", 2);
+    xml += "><texture";
+    if (pick(3) == 0)
+    {
+        xml += " x=\"1\" y=\"2\" width=\"30\" height=\"8\"";
+    }
+    xml += ">";
+    xml += kTEXTURES[pick(6)];
+    xml += "</texture></progress>";
+    if (pick(3) != 0)
+    {
+        xml += "<background";
+        if (pick(2) == 0)
+        {
+            xml += " x=\"0\" y=\"0\" width=\"44\" height=\"12\"";
+        }
+        xml += ">";
+        if (pick(4) != 0)
+        {
+            xml += "<texture>box</texture>";
+        }
+        xml += "</background>";
+    }
+    if (pick(2) == 0)
+    {
+        xml += "<min_color";
+        xml += kCOLORS[pick(5)];
+        xml += "/><middle_color r=\"0\" g=\"255\" b=\"0\"/><max_color";
+        xml += kCOLORS[pick(5)];
+        xml += "/>";
+    }
+    xml += "</bar>\n";
+    xml += "<tabs";
+    xml += place(1);
+    xml += flag("radio", 2);
+    xml += ">";
+    if (pick(4) != 0)
+    {
+        xml += "<options_item entry=\"opt_tok\" group=\"grp\"/>";
+    }
+    for (std::uint32_t i1 = 0, count1 = pick(5); i1 < count1; ++i1)
+    {
+        xml += "<button id=\"";
+        xml += kIDS[pick(4)];
+        xml += "\" x=\"";
+        xml += std::to_string(i1 * 62u);
+        xml += "\" y=\"0\" width=\"60\" height=\"22\"";
+        xml += flag("frame_mode", 4);
+        xml += flag("vertical", 4);
+        if (pick(5) == 0)
+        {
+            xml += " accel=\"kSPACE\" accel_ext=\"DIK_F5\" hint=\"st_ok\"";
+        }
+        xml += ">";
+        xml += kTABTEX[pick(3)];
+        if (pick(2) == 0)
+        {
+            xml += "<texture_offset x=\"1\" y=\"2\"/>";
+        }
+        xml += text("text");
+        xml += stateColors();
+        if (pick(3) == 0)
+        {
+            xml += "<sound_h>ui\\hover</sound_h><sound_t>ui\\click</sound_t>";
+        }
+        xml += "</button>";
+    }
+    xml += "</tabs>\n";
+    xml += "<list";
+    xml += place(1);
+    xml += " item_height=\"";
+    xml += std::to_string(12u + pick(14));
+    xml += "\"";
+    xml += flag("always_show_scroll", 2);
+    xml += flag("can_select", 4);
+    xml += ">";
+    if (pick(3) != 0)
+    {
+        xml += "<font font=\"";
+        xml += kFONTS[pick(4)];
+        xml += "\"";
+        xml += kCOLORS[pick(5)];
+        xml += "/>";
+    }
+    xml += "</list>\n";
+    xml += "<edit";
+    xml += place(2);
+    if (pick(3) == 0)
+    {
+        xml += " max_symb_count=\"";
+        xml += std::to_string(3u + pick(9));
+        xml += "\"";
+    }
+    xml += flag("num_only", 5);
+    xml += flag("read_only", 7);
+    xml += flag("file_name_mode", 4);
+    xml += flag("password", 4);
+    xml += ">";
+    if (pick(4) != 0)
+    {
+        xml += "<texture>ln</texture>";
+    }
+    if (pick(3) != 0)
+    {
+        xml += text("text");
+    }
+    xml += stateColors();
+    xml += "</edit>\n";
+    xml += "<combo";
+    xml += place(2);
+    if (pick(2) == 0)
+    {
+        xml += " list_length=\"";
+        xml += std::to_string(0u + pick(7));
+        xml += "\"";
+    }
+    xml += ">";
+    if (pick(4) != 0)
+    {
+        xml += "<options_item entry=\"opt_tok\" group=\"grp\"/>";
+    }
+    if (pick(2) == 0)
+    {
+        xml += "<list_font font=\"";
+        xml += kFONTS[pick(4)];
+        xml += "\"";
+        xml += kCOLORS[pick(5)];
+        xml += "/>";
+    }
+    xml += stateColors();
+    xml += "</combo>\n";
+    xml += "<track";
+    xml += place(2);
+    xml += flag("is_integer", 3);
+    xml += flag("invert", 3);
+    if (pick(2) == 0)
+    {
+        xml += " step=\"0.25\"";
+    }
+    if (pick(2) == 0)
+    {
+        xml += " min=\"";
+        xml += std::to_string(0u + pick(3));
+        xml += "\" max=\"";
+        xml += std::to_string(0u + pick(6));
+        xml += "\"";
+    }
+    xml += ">";
+    if (pick(4) != 0)
+    {
+        xml += "<options_item entry=\"";
+        xml += kOPTS[pick(2)];
+        xml += "\" group=\"grp\"/>";
+    }
+    if (pick(3) != 0)
+    {
+        xml += "<output_wnd x=\"5\" y=\"-16\" width=\"80\" height=\"14\"";
+        xml += kFORMATS[pick(6)];
+        xml += ">";
+        xml += text("text");
+        xml += "</output_wnd>";
+    }
+    xml += "</track>\n";
+    xml += "<check";
+    xml += place(3);
+    xml += ">";
+    xml += kCHECKTEX[pick(4)];
+    xml += text("text");
+    xml += stateColors();
+    if (pick(4) != 0)
+    {
+        xml += "<options_item entry=\"opt_a\" group=\"grp\"/>";
+    }
+    xml += "</check>\n";
+    xml += "<stat";
+    xml += place(3);
+    xml += kMIRRORS[pick(5)];
+    if (pick(4) == 0)
+    {
+        xml += kALIGNMENTS[pick(7)];
+    }
+    xml += flag("heading", 4);
+    if (pick(5) == 0)
+    {
+        xml += " heading_angle=\"90\"";
+    }
+    xml += flag("complex_mode", 3);
+    xml += flag("stretch", 2);
+    if (pick(4) == 0)
+    {
+        xml += " hint=\"st_ok\"";
+    }
+    xml += ">";
+    if (pick(4) != 0)
+    {
+        xml += "<texture";
+        xml += kTEXRECT[pick(4)];
+        if (pick(3) == 0)
+        {
+            xml += " shader=\"hud\\add\"";
+        }
+        xml += kCOLORS[pick(5)];
+        xml += ">";
+        xml += kTEXTURES[pick(7)];
+        xml += "</texture>";
+    }
+    if (pick(3) == 0)
+    {
+        xml += "<texture_offset x=\"4\" y=\"-1\"/>";
+    }
+    if (pick(3) != 0)
+    {
+        xml += text("text");
+    }
+    if (pick(4) == 0)
+    {
+        xml += "<window_name>named</window_name>";
+    }
+    for (std::uint32_t i1 = 0, count1 = pick(3); i1 < count1; ++i1)
+    {
+        xml += "<auto_static x=\"";
+        xml += std::to_string(i1 * 9u);
+        xml += "\" y=\"2\" width=\"30\" height=\"12\"><texture>box</texture>";
+        xml += text("text");
+        xml += "<window_name>ignored</window_name></auto_static>";
+    }
+    if (pick(4) == 0)
+    {
+        xml += "<auto_frameline x=\"0\" y=\"20\" width=\"40\" height=\"6\"><texture>ln</texture></auto_frameline>";
+    }
+    xml += "</stat>\n";
+    xml += "<stat";
+    xml += place(3);
+    xml += kMIRRORS[pick(5)];
+    if (pick(4) == 0)
+    {
+        xml += kALIGNMENTS[pick(7)];
+    }
+    xml += flag("heading", 4);
+    if (pick(5) == 0)
+    {
+        xml += " heading_angle=\"90\"";
+    }
+    xml += flag("complex_mode", 3);
+    xml += flag("stretch", 2);
+    if (pick(4) == 0)
+    {
+        xml += " hint=\"st_ok\"";
+    }
+    xml += ">";
+    if (pick(4) != 0)
+    {
+        xml += "<texture";
+        xml += kTEXRECT[pick(4)];
+        if (pick(3) == 0)
+        {
+            xml += " shader=\"hud\\add\"";
+        }
+        xml += kCOLORS[pick(5)];
+        xml += ">";
+        xml += kTEXTURES[pick(7)];
+        xml += "</texture>";
+    }
+    if (pick(3) == 0)
+    {
+        xml += "<texture_offset x=\"4\" y=\"-1\"/>";
+    }
+    if (pick(3) != 0)
+    {
+        xml += text("text");
+    }
+    if (pick(4) == 0)
+    {
+        xml += "<window_name>named</window_name>";
+    }
+    for (std::uint32_t i1 = 0, count1 = pick(3); i1 < count1; ++i1)
+    {
+        xml += "<auto_static x=\"";
+        xml += std::to_string(i1 * 9u);
+        xml += "\" y=\"2\" width=\"30\" height=\"12\"><texture>box</texture>";
+        xml += text("text");
+        xml += "<window_name>ignored</window_name></auto_static>";
+    }
+    if (pick(4) == 0)
+    {
+        xml += "<auto_frameline x=\"0\" y=\"20\" width=\"40\" height=\"6\"><texture>ln</texture></auto_frameline>";
+    }
+    xml += "</stat>\n";
+    xml += "<btn3";
+    xml += place(3);
+    xml += " accel=\"kRETURN\"><texture>btn</texture>";
+    xml += text("text");
+    xml += "</btn3>\n<btn";
+    xml += place(3);
+    if (pick(2) == 0)
+    {
+        xml += " accel=\"kF5\" hint=\"st_long\"";
+    }
+    xml += ">";
+    xml += text("text");
+    xml += "</btn>\n</w>";
+    std::string bars;
+    if (pick(4) != 0)
+    {
+        bars += "<w><default height=\"17\"";
+        if (pick(3) != 0)
+        {
+            bars += " height_v=\"16\"";
+        }
+        bars += "><left_arrow width=\"17\" height=\"17\"><texture>btn</texture></left_arrow><right_arrow width=\"17\" height=\"17\"><texture>btn</texture></right_arrow><up_arrow width=\"16\" height=\"12\"><texture>btn</texture></up_arrow><down_arrow";
+        if (pick(2) == 0)
+        {
+            bars += " width=\"16\" height=\"12\"";
+        }
+        bars += "><texture>btn</texture></down_arrow><back><texture>ln</texture></back><back_v><texture>ln</texture></back_v><box><texture>box</texture></box><box_v><texture>box</texture></box_v></default></w>";
+    }
+
+    std::map<std::string, std::string> more;
+    more["configs/ui/controls.xml"] = xml;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    if (!bars.empty())
+        more["configs/ui/scroll_bar.xml"] = bars;
+
+    std::string out = "xml " + Crc(xml) + "\n";
+    Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    noolith::Console console;
+    console.RegisterBool("opt_a", true);
+    console.RegisterFloat("opt_f", 0.3f, 0.0f, 2.0f);
+    console.RegisterInt("opt_i", 3, 1, 9);
+    console.RegisterToken("opt_tok", {{"st_ok", 0}, {"tok_b", 1}, {"tok_c", 5}}, 1);
+    ctx.console = &console;
+    ctx.playSound = [&out](const std::string& sound) { out += "  sound " + sound + "\n"; };
+    ctx.textureSize = [](const std::string& texture) { return texture.rfind("ui\\raw", 0) == 0 ? Vec2(64.0f, 32.0f) : Vec2(0.0f, 0.0f); };
+
+    XmlReader layout;
+    out += "layout " + std::to_string(ctx.LoadXml(layout, "controls.xml")) + "\n";
+    DumpLogWindow* root = new DumpLogWindow("root");
+    root->out = &out;
+    root->SetWndRect(Rect(0.0f, 0.0f, 1024.0f, 768.0f));
+    ScrollBar* sbar = new ScrollBar();
+    const float sbarLength = static_cast<float>(80 + pick(200));
+    const bool sbarHorizontal = pick(4) == 0;
+    const bool sbarOther = pick(3) == 0;
+    sbar->InitScrollBar(Vec2(980.0f, 20.0f), sbarLength, sbarHorizontal, sbarOther ? "other" : "");
+    ScrollBar* hbar = new ScrollBar("hbar");
+    const float hbarLength = static_cast<float>(60 + pick(200));
+    hbar->InitScrollBar(Vec2(700.0f, 740.0f), hbarLength, true, "default");
+    ScrollView* view = new ScrollView();
+    FrameWindow* frame = new FrameWindow();
+    FrameLine* line = new FrameLine();
+    ProgressBar* bar = new ProgressBar();
+    TabControl* tabs = new TabControl();
+    ListBox* list = new ListBox();
+    EditBox* edit = new EditBox();
+    ComboBox* combo = new ComboBox();
+    TrackBar* track = new TrackBar();
+    CheckButton* check = new CheckButton();
+    Static* stat0 = new Static("stat0");
+    Static* stat1 = new Static("stat1");
+    Button3t* btn3 = new Button3t();
+    Button* btn = new Button();
+    std::vector<Window*> all = {sbar, hbar, view, frame, line, bar, tabs, list, edit, combo, track, check, stat0, stat1, btn3, btn};
+    std::string inits;
+    inits += std::to_string(XmlInit::InitScrollView(layout, "view", 0, view));
+    inits += std::to_string(XmlInit::InitFrameWindow(layout, "frame", 0, frame));
+    inits += std::to_string(XmlInit::InitFrameLine(layout, "line", 0, line));
+    inits += std::to_string(XmlInit::InitProgressBar(layout, "bar", 0, bar));
+    inits += std::to_string(XmlInit::InitTabControl(layout, "tabs", 0, tabs));
+    inits += std::to_string(XmlInit::InitListBox(layout, "list", 0, list));
+    inits += std::to_string(XmlInit::InitEditBox(layout, "edit", 0, edit));
+    inits += std::to_string(XmlInit::InitComboBox(layout, "combo", 0, combo));
+    inits += std::to_string(XmlInit::InitTrackBar(layout, "track", 0, track));
+    inits += std::to_string(XmlInit::InitCheck(layout, "check", 0, check));
+    inits += std::to_string(XmlInit::InitStatic(layout, "stat", 0, stat0));
+    inits += std::to_string(XmlInit::InitStatic(layout, "stat", 1, stat1, false, true));
+    inits += std::to_string(XmlInit::Init3tButton(layout, "btn3", 0, btn3));
+    inits += std::to_string(XmlInit::InitButton(layout, "btn", 0, btn));
+    inits += std::to_string(XmlInit::InitStatic(layout, "nowhere", 0, stat1, false));
+    inits += std::to_string(XmlInit::InitWindow(layout, "nowhere", 0, stat1));
+    inits += std::to_string(XmlInit::InitAlignment(layout, "stat", 1, btn));
+    Color fontColor = 0;
+    const Font* font = nullptr;
+    inits += std::to_string(XmlInit::InitFont(layout, "list:font", 0, fontColor, font));
+    out += "inits " + inits + " " + std::to_string(fontColor) + " " + (font ? font->name : std::string("-")) + " " + std::to_string(XmlInit::GetColor(layout, "frame:texture", 0, 0x11223344u)) + " " +
+           std::to_string(XmlInit::GetColor(layout, "nowhere", 0, 0x11223344u)) + "\n";
+    for (Window* w : all)
+    {
+        root->AttachChild(w);
+        w->SetMessageTarget(root);
+    }
+    const std::uint32_t listItems = pick(6);
+    for (std::uint32_t i = 0; i < listItems; ++i)
+        list->AddTextItem("item " + std::to_string(i));
+    if (pick(2) == 0)
+        ctx.options.SetCurrentValues("grp");
+    ctx.options.SaveBackupValues("grp");
+    root->callbacks.AddCallback(tabs, TAB_CHANGED, [&out](Window*, void*) { out += "  tab changed\n"; });
+    root->callbacks.AddCallback(list, LIST_ITEM_CLICKED, [&out](Window*, void*) { out += "  list clicked\n"; });
+    root->callbacks.AddCallback(edit, EDIT_TEXT_COMMIT, [&out](Window*, void*) { out += "  committed\n"; });
+
+    const auto report = [&] {
+        root->Update();
+        ctx.draw.Clear();
+        root->Draw();
+        std::string tree;
+        DumpTreeOf(root, 0, tree);
+        Window* viewSelected = view->GetSelected();
+        ListBoxItem* listSelected = list->GetSelectedItem();
+        const Vec2 padSize = view->GetPadSize();
+        out += " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " tree " + Crc(tree) + "\n";
+        out += " bars " + std::to_string(sbar->GetScrollPos()) + "/" + std::to_string(sbar->GetMinRange()) + "/" + std::to_string(sbar->GetMaxRange()) + "/" + std::to_string(sbar->GetPageSize()) + " " +
+               std::to_string(hbar->GetScrollPos()) + " view " + std::to_string(view->GetCurrentScrollPos()) + " " + std::to_string(view->GetSize()) + " " + Num(padSize.x) + " " + Num(padSize.y) + " " +
+               Num(view->GetDesiredChildWidth()) + " " + (viewSelected ? viewSelected->WindowName() : std::string("-")) + std::to_string(view->Empty()) + " bar " + Num(bar->GetProgressPos()) + " tabs " +
+               std::to_string(tabs->GetActiveIndex()) + "/" + std::to_string(tabs->GetTabsCount()) + " [" + tabs->GetActiveId() + "] list " + std::to_string(list->GetSelectedIndex()) + "/" + std::to_string(list->GetSize()) +
+               " " + std::to_string(list->GetCurrentScrollPos()) + " [" + list->GetSelectedText() + "]" + std::to_string(listSelected ? listSelected->IsSelected() : 2) + " edit [";
+        Escape(edit->GetText(), out);
+        out += "] combo " + std::to_string(combo->CurrentID()) + " [" + combo->GetText() + "] track " + Num(track->GetFValue()) + " " + std::to_string(track->GetIValue()) + " check " +
+               std::to_string(check->GetCheck()) + " options " + std::to_string(ctx.options.IsGroupChanged("grp")) + " [" + console.GetToken("opt_tok") + "] " + Num(console.GetFloat("opt_f")) + " " +
+               std::to_string(console.GetInt("opt_i")) + std::to_string(console.GetBool("opt_a")) + "\n";
+        if (track->outputWindow)
+        {
+            out += " shown [";
+            Escape(track->outputWindow->GetText(), out);
+            out += "]\n";
+        }
+    };
+    std::string tree;
+    DumpTreeOf(root, 0, tree);
+    out += tree;
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    report();
+    static const char* const typed[6] = {"a", "7", "/", "\xD0\x96", "ab", "\x05"};
+    static const int diks[6] = {0x0F, 0x1C, 0x0E, 0x01, 0x39, 0x9C};
+    for (int step = 0; step < 220; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t what = n % 20;
+        Window* w = all[(n >> 5) % all.size()];
+        out += "step " + std::to_string(step) + " " + std::to_string(what) + " " + std::to_string((n >> 5) % all.size()) + "\n";
+        if (what < 6)
+        {
+            const Rect r = w->GetAbsoluteRect();
+            float x = r.x1 + r.Width() * static_cast<float>(m % 11) / 10.0f;
+            float y = r.y1 + r.Height() * static_cast<float>((m >> 4) % 11) / 10.0f;
+            if (what == 5)
+            {
+                x = static_cast<float>(m % 1024);
+                y = static_cast<float>((m >> 11) % 768);
+            }
+            else if ((m >> 9) % 4 == 0)
+                y += static_cast<float>((m >> 12) % 90);
+            ctx.cursor.set(x, y);
+            const bool handled = root->OnMouseAction(x, y, WINDOW_MOUSE_MOVE);
+            out += " move " + Num(x) + " " + Num(y) + " " + std::to_string(handled) + "\n";
+        }
+        else if (what < 10)
+        {
+            const int action = what == 6 || what == 9 ? WINDOW_LBUTTON_DOWN : what == 7 ? WINDOW_LBUTTON_UP : m % 2 == 0 ? WINDOW_MOUSE_WHEEL_UP : WINDOW_MOUSE_WHEEL_DOWN;
+            if (action == WINDOW_LBUTTON_DOWN)
+                ctx.mouseDown[0] = true;
+            if (action == WINDOW_LBUTTON_UP)
+                ctx.mouseDown[0] = false;
+            const bool handled = root->OnMouseAction(ctx.cursor.x, ctx.cursor.y, action);
+            out += " mouse " + std::to_string(action) + " " + std::to_string(handled) + "\n";
+        }
+        else if (what == 10)
+        {
+            const bool handled = root->OnKeyboardAction(diks[m % 6], (m >> 3) % 5 == 0 ? WINDOW_KEY_RELEASED : WINDOW_KEY_PRESSED);
+            out += " key " + std::to_string(diks[m % 6]) + " " + std::to_string(handled) + "\n";
+        }
+        else if (what == 11)
+        {
+            const bool handled = root->OnTextInput(typed[m % 6]);
+            out += " typed " + std::to_string(m % 6) + " " + std::to_string(handled) + "\n";
+        }
+        else if (what == 12)
+            ctx.timeMs += m % 600;
+        else if (what == 13)
+        {
+            switch (m % 8)
+            {
+            case 0: ctx.options.SetCurrentValues("grp"); break;
+            case 1: ctx.options.SaveBackupValues("grp"); break;
+            case 2: ctx.options.SaveValues("grp"); break;
+            case 3: ctx.options.UndoGroup("grp"); break;
+            case 4: console.Execute((m >> 3) % 2 == 0 ? "opt_tok tok_c" : "opt_tok st_ok"); break;
+            case 5: console.Execute((m >> 3) % 2 == 0 ? "opt_f 1.5" : "opt_i 7"); break;
+            case 6: console.Execute("opt_a 0"); break;
+            default: ctx.options.SendMessage2Group("grp", "hello"); break;
+            }
+        }
+        else
+        {
+            const std::uint32_t k = (m >> 6) % 97;
+            switch (m % 44)
+            {
+            case 0: sbar->SetScrollPos(static_cast<int>(k) - 10); break;
+            case 1: sbar->SetRange(static_cast<int>(k % 7) - 3, static_cast<int>(k * 5)); break;
+            case 2: sbar->TryScrollInc(k % 2 == 0); break;
+            case 3: sbar->SetPageSize(static_cast<int>(k % 50)); sbar->SetStepSize(static_cast<int>(1 + k % 9)); break;
+            case 4: hbar->SetRange(0, static_cast<int>(k * 3)); hbar->TryScrollDec(false); break;
+            case 5: sbar->SetHeight(static_cast<float>(40 + k * 2)); break;
+            case 6:
+            case 7:
+            case 8:
+            {
+                Static* added = new Static(("added" + std::to_string(step)).c_str());
+                added->SetWndSize(Vec2(view->GetDesiredChildWidth(), static_cast<float>(8 + k % 40)));
+                added->SetText("Hello");
+                if (k % 3 == 0)
+                    added->InitTexture("box");
+                view->AddWindow(added, true);
+                break;
+            }
+            case 9:
+                if (Window* first = view->GetItem(k % 3))
+                    view->RemoveWindow(first);
+                break;
+            case 10: if (k % 4 == 0) view->Clear(); break;
+            case 11: view->ScrollToEnd(); break;
+            case 12: view->ScrollToBegin(); break;
+            case 13:
+                if (Window* item = view->GetItem(k % 5))
+                    view->ScrollToWindow(item);
+                break;
+            case 14: view->SetCurrentScrollPos(static_cast<int>(k * 3) - 20); break;
+            case 15: view->SetSelected(view->GetItem(k % 4)); break;
+            case 16:
+                if (Window* item = view->GetItem(k % 4))
+                {
+                    item->SetHeight(static_cast<float>(5 + k % 60));
+                    view->SendMessage(item, CHILD_CHANGED_SIZE);
+                }
+                break;
+            case 17: bar->SetProgressPos(static_cast<float>(k) / 9.0f - 1.0f); break;
+            case 18: bar->SetRange(static_cast<float>(k % 5), static_cast<float>(k % 13)); break;
+            case 19: tabs->SetActiveTab(kIDS[k % 4]); break;
+            case 20: tabs->SetActiveTabByIndex(static_cast<int>(k % 7) - 1); break;
+            case 21:
+                if (Button3t* button = tabs->GetButtonById(kIDS[k % 4]))
+                    out += " tab button " + button->WindowName() + " " + std::to_string(static_cast<int>(button->GetButtonState())) + "\n";
+                break;
+            case 22:
+            case 23:
+            {
+                ListBoxItem* item = list->AddTextItem("more " + std::to_string(step));
+                if (k % 3 == 0)
+                    item->AddTextField("field", 30.0f);
+                if (k % 5 == 0)
+                    item->AddTextField("second", 20.0f);
+                break;
+            }
+            case 24:
+                if (ListBoxItem* item = list->GetItemByIndex(static_cast<int>(k % 6) - 1))
+                    list->RemoveItem(item);
+                break;
+            case 25: if (k % 5 == 0) list->RemoveAll(); break;
+            case 26: list->SetSelectedIndex(static_cast<int>(k % 8) - 1); break;
+            case 27: list->ShowSelectedItem(k % 2 == 0); break;
+            case 28:
+                if (ListBoxItem* item = list->GetItemByIndex(static_cast<int>(k % 4)))
+                {
+                    item->SetTextColor(0xFF00FF00u + k);
+                    list->ScrollToWindow(item);
+                }
+                break;
+            case 29: edit->SetText(k % 3 == 0 ? "" : k % 3 == 1 ? "typed" : "\xD0\x96\xD1\x8F"); break;
+            case 30: edit->CaptureFocus(k % 3 != 0); break;
+            case 31: combo->AddItem("entry " + std::to_string(k), static_cast<int>(k % 5)); break;
+            case 32: if (k % 4 == 0) combo->ClearList(); break;
+            case 33: combo->SetItemIDX(static_cast<int>(k % 6) - 1); break;
+            case 34: combo->SetItemToken(static_cast<int>(k % 7)); break;
+            case 35: combo->ShowList(k % 3 != 0); break;
+            case 36: combo->DisableId(static_cast<int>(k % 6)); break;
+            case 37: combo->EnableId(static_cast<int>(k % 6)); combo->SetTextColor(0xFF112233u, 0xFF445566u); break;
+            case 38: track->SetFValue(static_cast<float>(k) / 20.0f - 0.5f); break;
+            case 39: track->SetIValue(static_cast<int>(k % 12)); break;
+            case 40: if (k % 6 == 0) track->SetOptIBounds(static_cast<int>(k % 4), static_cast<int>(k % 11)); else track->SetOptFBounds(0.5f, static_cast<float>(k % 5)); break;
+            case 41: w->Show(!w->IsShown()); break;
+            case 42: w->Enable(!w->IsEnabled()); break;
+            default: line->Title()->SetText("title " + std::to_string(k)); break;
+            }
+            out += " did " + std::to_string(m % 44) + " " + std::to_string(k) + "\n";
+        }
+        report();
+    }
+    for (const std::string& w : ctx.Warnings())
+        out += "warning " + w + "\n";
+    delete root;
+    for (Window* w : all)
+        delete w;
+    return out;
+}
+
+// --- the games' layouts through the XML initialisation (Ui/UiXmlInit on real files)
+
+std::string DumpLayouts(const std::string& folder)
+{
+    using namespace noolith::ui;
+    // The converted data of Shadow of Chernobyl keeps its configs in "config"; the workspace's
+    // converted data has no font tables, so every font gets a made-up one.
+    const std::string configs = ConfigFolderOf(folder);
+    const std::string configName = configs.size() > folder.size() ? configs.substr(folder.size() + 1) : std::string("configs");
+    const FileSystem disk = DiskFileSystem(folder);
+    const auto place = [configName](const std::string& path) { return path.rfind("configs/", 0) == 0 ? configName + path.substr(7) : path; };
+    std::string table = "[symbol_coords]\nheight = 16\n";
+    for (int c = 32; c < 256; ++c)
+        table += std::to_string(c) + " = " + std::to_string((c % 64) * 12) + ", " + std::to_string((c / 64) * 16) + ", " + std::to_string((c % 64) * 12 + 5 + c % 7) + ", 16\n";
+    FileSystem fs;
+    fs.read = [disk, place, table](const std::string& path, std::string& text) {
+        if (path.rfind("textures/", 0) == 0 && path.size() > 4 && path.compare(path.size() - 4, 4, ".ini") == 0)
+        {
+            text = table;
+            return true;
+        }
+        return disk.read(place(path), text);
+    };
+    fs.list = [disk, place](const std::string& path, const std::string& mask) { return disk.list(place(path), mask); };
+    Context ctx;
+    ctx.Load(fs, 1024.0f, 768.0f);
+    noolith::Console console;
+    ctx.console = &console;
+    std::string out;
+    std::size_t nodes = 0;
+    for (const std::string& name : fs.list("configs/ui", "*.xml"))
+    {
+        XmlReader xml;
+        if (!ctx.LoadXml(xml, name) || !xml.Root())
+            continue;
+        // Every node under the root, and every node under the first of each name there.
+        std::vector<std::pair<std::string, int>> paths;
+        std::vector<std::string> seen;
+        for (const auto& child : xml.Root()->children)
+        {
+            if (std::find(seen.begin(), seen.end(), child->name) != seen.end())
+                continue;
+            seen.push_back(child->name);
+            for (int i = 0; i < xml.Root()->ChildCount(child->name); ++i)
+                paths.emplace_back(child->name, i);
+            std::vector<std::string> under;
+            for (const auto& inner : child->children)
+            {
+                if (std::find(under.begin(), under.end(), inner->name) != under.end())
+                    continue;
+                under.push_back(inner->name);
+                for (int i = 0; i < child->ChildCount(inner->name); ++i)
+                    paths.emplace_back(child->name + ":" + inner->name, i);
+            }
+        }
+        out += "file " + name + " " + std::to_string(paths.size()) + "\n";
+        for (const auto& [path, index] : paths)
+        {
+            std::string oks;
+            std::string details;
+            for (int kind = 0; kind < 15; ++kind)
+            {
+                Window* w = nullptr;
+                bool ok = false;
+                switch (kind)
+                {
+                case 0: { Static* s = new Static(); w = s; ok = XmlInit::InitStatic(xml, path, index, s); break; }
+                case 1: { Static* s = new Static(); w = s; ok = XmlInit::InitStatic(xml, path, index, s, false, true); break; }
+                case 2: { Button* s = new Button(); w = s; ok = XmlInit::InitButton(xml, path, index, s); break; }
+                case 3: { Button3t* s = new Button3t(); w = s; ok = XmlInit::Init3tButton(xml, path, index, s); break; }
+                case 4: { CheckButton* s = new CheckButton(); w = s; ok = XmlInit::InitCheck(xml, path, index, s); break; }
+                case 5: { FrameWindow* s = new FrameWindow(); w = s; ok = XmlInit::InitFrameWindow(xml, path, index, s); break; }
+                case 6: { FrameLine* s = new FrameLine(); w = s; ok = XmlInit::InitFrameLine(xml, path, index, s); break; }
+                case 7: { ProgressBar* s = new ProgressBar(); w = s; ok = XmlInit::InitProgressBar(xml, path, index, s); break; }
+                case 8: { ScrollView* s = new ScrollView(); w = s; ok = XmlInit::InitScrollView(xml, path, index, s); break; }
+                case 9:
+                {
+                    ListBox* s = new ListBox();
+                    w = s;
+                    ok = XmlInit::InitListBox(xml, path, index, s);
+                    // (A node with <text> children puts statics in the list, which the list box
+                    // takes for its items: nothing is selected there.)
+                    if (s->GetSize() == 0)
+                    {
+                        s->AddTextItem("one");
+                        s->AddTextItem("st_two")->AddTextField("field", 40.0f);
+                        s->SetSelectedIndex(1);
+                    }
+                    break;
+                }
+                case 10: { TabControl* s = new TabControl(); w = s; ok = XmlInit::InitTabControl(xml, path, index, s); break; }
+                case 11: { EditBox* s = new EditBox(); w = s; ok = XmlInit::InitEditBox(xml, path, index, s); break; }
+                case 12:
+                {
+                    ComboBox* s = new ComboBox();
+                    w = s;
+                    ok = XmlInit::InitComboBox(xml, path, index, s);
+                    s->AddItem("first", 3);
+                    s->AddItem("second", 4);
+                    s->SetItemToken(4);
+                    s->ShowList(true);
+                    break;
+                }
+                case 13: { TrackBar* s = new TrackBar(); w = s; ok = XmlInit::InitTrackBar(xml, path, index, s); s->SetFValue(0.5f); break; }
+                default: w = new Window(); ok = XmlInit::InitWindow(xml, path, index, w); break;
+                }
+                oks += ok ? "1" : "0";
+                w->Update();
+                ctx.draw.Clear();
+                w->Draw();
+                details += std::to_string(kind) + " " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + "\n";
+                DumpTreeOf(w, 0, details);
+                if (kind != 14 && kind != 5 && kind != 6 && kind != 7 && kind != 8 && kind != 9 && kind != 10 && kind != 11 && kind != 12 && kind != 13)
+                {
+                    Static* s = static_cast<Static*>(w);
+                    details += "text [" + s->GetText() + "] " + std::to_string(s->GetTextColor()) + " " + std::to_string(s->GetTextureColor()) + " " + RectText(s->GetTextureRect()) + " " +
+                               std::to_string(s->GetStretchTexture()) + " [" + s->GetStaticItem().Texture() + "]\n";
+                }
+                delete w;
+            }
+            ++nodes;
+            out += " " + path + " " + std::to_string(index) + " " + oks + " " + Crc(details) + "\n";
+        }
+    }
+    out += "nodes " + std::to_string(nodes) + " warnings " + std::to_string(ctx.Warnings().size()) + "\n";
+    for (const std::string& w : ctx.Warnings())
+    {
+        out += " ";
+        Escape(w, out);
+        out += "\n";
+    }
     return out;
 }
 
@@ -11197,6 +12094,10 @@ int main(int argc, char** argv)
         out = DumpBindingSeed(argv[2]);
     else if (what == "window" && argc > 2)
         out = DumpWindowSeed(argv[2]);
+    else if (what == "control" && argc > 2)
+        out = DumpControlSeed(argv[2]);
+    else if (what == "layouts" && argc > 2)
+        out = DumpLayouts(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

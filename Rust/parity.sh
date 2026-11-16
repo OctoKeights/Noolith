@@ -151,6 +151,14 @@
 #             captures, the options' group, windows shown, sized and moved to other
 #             parents): every message, each frame's quads and each window's state, 50 times
 #             (needs no files)
+#   control   one of each control made from a made-up layout (scroll bars and view, frame
+#             window and line, progress bar, tabs, list, edit and combo boxes, track bar,
+#             check button, statics, buttons) with the options' console behind them, then
+#             220 made-up doings: every message, each frame's quads, the tree and each
+#             control's state, 50 times (needs no files)
+#   layouts   each game folder's UI layouts: every node under each file's root and under
+#             those nodes, made into each of fifteen kinds of control, with the tree it came
+#             to and what it draws
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -320,6 +328,7 @@ seeded task 50
 seeded uicore 50
 seeded binding 50
 seeded window 50
+seeded control 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -359,6 +368,7 @@ folder dialogs
 folder tasks
 folder uicores
 folder bindings
+folder layouts
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
