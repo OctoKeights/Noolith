@@ -143,6 +143,9 @@
 #             the colours, and 60 made-up scissors and quads
 #   uicore    the same over made-up files (character tables of every form), 50 times (needs
 #             no files)
+#   bindings  the keys and the actions by every name they go by, each game folder's
+#             default_controls.ltx as bound, and 120 made-up bind and unbind console lines
+#   binding   the same over a made-up default_controls.ltx, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -310,6 +313,7 @@ seeded character 50
 seeded dialog 50
 seeded task 50
 seeded uicore 50
+seeded binding 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -348,6 +352,7 @@ folder characters
 folder dialogs
 folder tasks
 folder uicores
+folder bindings
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.

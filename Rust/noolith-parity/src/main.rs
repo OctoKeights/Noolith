@@ -197,6 +197,10 @@
 //!                                      language translated, the colours, and made-up
 //!                                      scissors and quads
 //!   noolith-parity uicore <seed>       the same over made-up files
+//!   noolith-parity bindings <folder>   the keys and actions by every name, a game folder's
+//!                                      default_controls.ltx as bound, and 120 made-up bind
+//!                                      and unbind console lines
+//!   noolith-parity binding <seed>      the same over a made-up default_controls.ltx
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -256,6 +260,7 @@ use noolith_data::texture_conversion::{convert_textures, TextureConversionOption
 use noolith_data::weather::{direction_from_hp, dynamic_sun_direction, parse_game_time, pick_dynamic_weather, weather_hour_changed, weather_time_weight, WeatherConfigs, WeatherCycle, WeatherKey, WeatherMix, WeatherVec3};
 use noolith_data::text::{atof, cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, lower, to_game_bytes, to_utf8, utf8_to_cp1251};
 use noolith_data::ui::core::{color_a, color_b, color_g, color_r, disk_file_system, Context as UiContext, DrawQuad, FileSystem as UiFileSystem, Rect as UiRect, StringTable, Vec2 as UiVec2};
+use noolith_data::ui::input::{all_keys, key_code_from_name, key_display_name, key_name_from_code, KeyBindings};
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -9716,6 +9721,189 @@ fn dump_ui_core_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- keys and their bindings (Ui/UiInput)
+
+fn dump_bindings_of(fs: &UiFileSystem, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
+    let all = all_keys();
+    for (name, code) in &all {
+        out.extend_from_slice(
+            format!(
+                "key {} {} [{}] {} {} {} {} {} [{}]\n",
+                name,
+                code,
+                key_display_name(*code),
+                key_code_from_name(name),
+                key_code_from_name(&lower(name)),
+                key_code_from_name(&format!("k{}", &name[4..])),
+                key_code_from_name(&name[4..]),
+                key_code_from_name(&name[5..]),
+                key_name_from_code(code + 1)
+            )
+            .as_bytes(),
+        );
+    }
+    let binds = KeyBindings::action_bind_names();
+    for (i, bind) in binds.iter().enumerate() {
+        let name = KeyBindings::action_name(i as i32);
+        out.extend_from_slice(
+            format!("action {} {} {} {} {} {}\n", bind, name, KeyBindings::action_id(bind), KeyBindings::action_id(&name), KeyBindings::action_id(&format!("k{bind}")), KeyBindings::action_id(&lower(&name))).as_bytes(),
+        );
+    }
+    out.extend_from_slice(format!("no action [{}] [{}]\n", KeyBindings::action_name(-1), KeyBindings::action_name(binds.len() as i32)).as_bytes());
+
+    let mut keys = KeyBindings::default();
+    let state = |keys: &KeyBindings, out: &mut Vec<u8>| {
+        for bind in &binds {
+            let first = keys.key(bind, 0);
+            let second = keys.key(bind, 1);
+            if first != 0 || second != 0 {
+                out.extend_from_slice(
+                    format!(
+                        " {} {} {} {} {}{}{}{}{}\n",
+                        bind,
+                        first,
+                        second,
+                        keys.key_of_action(bind),
+                        keys.key(bind, 2),
+                        keys.key(bind, -1),
+                        keys.is_binded(bind, first) as i32,
+                        keys.is_binded(bind, second) as i32,
+                        keys.is_binded(bind, 0x58) as i32
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
+        for (name, code) in &all {
+            let bind = keys.bind_of_key(*code);
+            if !bind.is_empty() {
+                out.extend_from_slice(format!(" {} -> {} {}\n", name, bind, keys.action_of_key(*code)).as_bytes());
+            }
+        }
+        out.extend_from_slice(format!(" none [{}{}{}]\n", keys.bind_of_key(0), keys.action_of_key(0), keys.bind_of_key(0x999)).as_bytes());
+    };
+    keys.load(fs);
+    out.extend_from_slice(b"loaded\n");
+    escape(&keys.save_text(), out);
+    out.push(b'\n');
+    state(&keys, out);
+
+    const VERBS: [&str; 8] = ["bind", "bind_sec", "unbind", "unbind_sec", "unbindall", "say", "", "BIND"];
+    const ODD: [&str; 8] = ["kFooBar", "kx", "Kq", "k", "my_action", "kQUIT", "QUIT", "kFWD"];
+    const ODD_KEYS: [&str; 6] = ["nokey", "k", "dik_w", "W", "kmouse1", "DIK_"];
+    const GAPS: [&str; 4] = [" ", "\t", "  ", " \r"];
+    for step in 0..120 {
+        let n = next();
+        let m = next();
+        let verb = if n % 23 == 0 {
+            4
+        } else if n % 23 == 1 {
+            5 + (n >> 5) % 3
+        } else if n % 8 < 5 {
+            n % 2
+        } else {
+            2 + n % 2
+        };
+        let mut command = String::from(if (n >> 9) % 7 == 0 { GAPS[((n >> 12) % 4) as usize] } else { "" });
+        command += VERBS[verb as usize];
+        if (m >> 2) % 11 != 0 {
+            let a = ((m >> 6) % (binds.len() as u32 + 8)) as usize;
+            command += GAPS[((m >> 14) % 4) as usize];
+            if a < binds.len() {
+                command += &if (m >> 16) % 2 == 0 { binds[a].clone() } else { KeyBindings::action_name(a as i32) };
+            } else {
+                command += ODD[a - binds.len()];
+            }
+            if (m >> 17) % 9 != 0 {
+                let k = ((n >> 14) % (all.len() as u32 + 6)) as usize;
+                command += GAPS[((m >> 20) % 4) as usize];
+                if k < all.len() {
+                    command += &if (m >> 22) % 3 == 0 { all[k].0.clone() } else { format!("k{}", &all[k].0[4..]) };
+                } else {
+                    command += ODD_KEYS[k - all.len()];
+                }
+                if (m >> 24) % 5 == 0 {
+                    command += " extra";
+                }
+            }
+        }
+        let done = keys.execute(&command);
+        out.extend_from_slice(format!("step {step} [").as_bytes());
+        escape(&command, out);
+        out.extend_from_slice(format!("] {} {:08x}\n", done as i32, crc32(&to_game_bytes(&keys.save_text()))).as_bytes());
+        if step % 20 == 19 {
+            state(&keys, out);
+        }
+        if step == 60 {
+            keys.unbind(&binds[m as usize % binds.len()], -1);
+            keys.unbind("forward", 5);
+            keys.bind("forward", 0x11, 2);
+            keys.bind("forward", 0, 0);
+            keys.bind("kFWD", 0x11, 1);
+        }
+    }
+    escape(&keys.save_text(), out);
+    out.push(b'\n');
+    keys.unbind_all();
+    state(&keys, out);
+}
+
+fn dump_bindings(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let disk = disk_file_system(&configs);
+    let read_disk = disk.clone();
+    let fs = UiFileSystem { read: Rc::new(move |path: &str| read_disk.read(path.strip_prefix("configs/").unwrap_or(path))), list: disk.list.clone() };
+    let mut out = Vec::new();
+    dump_bindings_of(&fs, &next, &mut out);
+    out
+}
+
+fn dump_binding_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let binds = KeyBindings::action_bind_names();
+    let all = all_keys();
+    let mut text = String::new();
+    let lines = next() % 40;
+    for _ in 0..lines {
+        let n = next();
+        let m = next();
+        if n % 13 == 0 {
+            text += "; ";
+        }
+        text += match n % 5 {
+            0 => "bind_sec",
+            1 => "binds",
+            _ => "bind",
+        };
+        text += if (n >> 4) % 6 == 0 { "\t" } else { " " };
+        text += &binds[(n >> 7) as usize % binds.len()];
+        if (m >> 3) % 10 != 0 {
+            text += &format!(" k{}", &all[m as usize % all.len()].0[4..]);
+        }
+        if (m >> 9) % 6 == 0 {
+            text += " ; a note";
+        }
+        if (m >> 13) % 7 == 0 {
+            text += ";bind quit kF1";
+        }
+        text += if (m >> 17) % 5 == 0 { "\r\n" } else { "\n" };
+    }
+    let there = next() % 9 != 0;
+    let fs = UiFileSystem { read: Rc::new(move |path: &str| (there && path == "configs/default_controls.ltx").then(|| text.clone())), list: Rc::new(|_, _| Vec::new()) };
+    let mut out = Vec::new();
+    dump_bindings_of(&fs, &next, &mut out);
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -11301,6 +11489,8 @@ fn main() {
         (Some("task"), Some(seed)) => dump_task_seed(seed),
         (Some("uicores"), Some(folder)) => dump_ui_cores(folder),
         (Some("uicore"), Some(seed)) => dump_ui_core_seed(seed),
+        (Some("bindings"), Some(folder)) => dump_bindings(folder),
+        (Some("binding"), Some(seed)) => dump_binding_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

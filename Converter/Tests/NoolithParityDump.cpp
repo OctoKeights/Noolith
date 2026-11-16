@@ -197,6 +197,10 @@
 //                                         language translated, the colours, and made-up
 //                                         scissors and quads
 //   NoolithParityDump uicore <seed>       the same over made-up files
+//   NoolithParityDump bindings <folder>   the keys and actions by every name, a game folder's
+//                                         default_controls.ltx as bound, and 120 made-up bind
+//                                         and unbind console lines
+//   NoolithParityDump binding <seed>      the same over a made-up default_controls.ltx
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -253,6 +257,7 @@
 #include "NoolithData/TextureConversion.h"
 #include "NoolithData/TextureEnhance.h"
 #include "NoolithData/Ui/UiCore.h"
+#include "NoolithData/Ui/UiInput.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -9150,6 +9155,157 @@ std::string DumpUiCoreSeed(const std::string& seedText)
     return out;
 }
 
+// --- keys and their bindings (Ui/UiInput)
+
+void DumpBindingsOf(const noolith::ui::FileSystem& fs, const Next& next, std::string& out)
+{
+    using namespace noolith::ui;
+    for (const auto& [name, code] : AllKeys())
+    {
+        const std::string lower = noolith::Ini::Lower(name);
+        out += "key " + name + " " + std::to_string(code) + " [" + KeyDisplayName(code) + "] " + std::to_string(KeyCodeFromName(name)) + " " +
+               std::to_string(KeyCodeFromName(lower)) + " " + std::to_string(KeyCodeFromName("k" + name.substr(4))) + " " +
+               std::to_string(KeyCodeFromName(name.substr(4))) + " " + std::to_string(KeyCodeFromName(name.substr(5))) + " [" + KeyNameFromCode(code + 1) + "]\n";
+    }
+    const std::vector<std::string> binds = KeyBindings::ActionBindNames();
+    for (std::size_t i = 0; i < binds.size(); ++i)
+    {
+        const std::string name = KeyBindings::ActionName(static_cast<int>(i));
+        out += "action " + binds[i] + " " + name + " " + std::to_string(KeyBindings::ActionId(binds[i])) + " " + std::to_string(KeyBindings::ActionId(name)) + " " +
+               std::to_string(KeyBindings::ActionId("k" + binds[i])) + " " + std::to_string(KeyBindings::ActionId(noolith::Ini::Lower(name))) + "\n";
+    }
+    out += "no action [" + KeyBindings::ActionName(-1) + "] [" + KeyBindings::ActionName(static_cast<int>(binds.size())) + "]\n";
+
+    KeyBindings keys;
+    const auto state = [&] {
+        for (const std::string& bind : binds)
+        {
+            const int first = keys.Key(bind, 0);
+            const int second = keys.Key(bind, 1);
+            if (first != 0 || second != 0)
+                out += " " + bind + " " + std::to_string(first) + " " + std::to_string(second) + " " + std::to_string(keys.KeyOfAction(bind)) + " " +
+                       std::to_string(keys.Key(bind, 2)) + std::to_string(keys.Key(bind, -1)) + std::to_string(keys.IsBinded(bind, first)) +
+                       std::to_string(keys.IsBinded(bind, second)) + std::to_string(keys.IsBinded(bind, 0x58)) + "\n";
+        }
+        for (const auto& [name, code] : AllKeys())
+        {
+            const std::string bind = keys.BindOfKey(code);
+            if (!bind.empty())
+                out += " " + name + " -> " + bind + " " + keys.ActionOfKey(code) + "\n";
+        }
+        out += " none [" + keys.BindOfKey(0) + keys.ActionOfKey(0) + keys.BindOfKey(0x999) + "]\n";
+    };
+    keys.Load(fs);
+    out += "loaded\n";
+    Escape(keys.SaveText(), out);
+    out += "\n";
+    state();
+
+    static const char* const verbs[8] = {"bind", "bind_sec", "unbind", "unbind_sec", "unbindall", "say", "", "BIND"};
+    static const char* const odd[8] = {"kFooBar", "kx", "Kq", "k", "my_action", "kQUIT", "QUIT", "kFWD"};
+    static const char* const oddKeys[6] = {"nokey", "k", "dik_w", "W", "kmouse1", "DIK_"};
+    static const char* const gaps[4] = {" ", "\t", "  ", " \r"};
+    const std::vector<std::pair<std::string, int>>& all = AllKeys();
+    for (int step = 0; step < 120; ++step)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        const std::uint32_t verb = n % 23 == 0 ? 4 : n % 23 == 1 ? 5 + (n >> 5) % 3 : n % 8 < 5 ? n % 2 : 2 + n % 2;
+        std::string command = (n >> 9) % 7 == 0 ? gaps[(n >> 12) % 4] : "";
+        command += verbs[verb];
+        if ((m >> 2) % 11 != 0)
+        {
+            const std::uint32_t a = (m >> 6) % (static_cast<std::uint32_t>(binds.size()) + 8);
+            command += gaps[(m >> 14) % 4];
+            command += a < binds.size() ? ((m >> 16) % 2 == 0 ? binds[a] : KeyBindings::ActionName(static_cast<int>(a))) : std::string(odd[a - binds.size()]);
+            if ((m >> 17) % 9 != 0)
+            {
+                const std::uint32_t k = (n >> 14) % (static_cast<std::uint32_t>(all.size()) + 6);
+                command += gaps[(m >> 20) % 4];
+                command += k < all.size() ? ((m >> 22) % 3 == 0 ? all[k].first : "k" + all[k].first.substr(4)) : std::string(oddKeys[k - all.size()]);
+                if ((m >> 24) % 5 == 0)
+                    command += " extra";
+            }
+        }
+        const bool done = keys.Execute(command);
+        out += "step " + std::to_string(step) + " [";
+        Escape(command, out);
+        out += "] " + std::to_string(done) + " " + Crc(keys.SaveText()) + "\n";
+        if (step % 20 == 19)
+            state();
+        if (step == 60)
+        {
+            keys.Unbind(binds[m % binds.size()], -1);
+            keys.Unbind("forward", 5);
+            keys.Bind("forward", 0x11, 2);
+            keys.Bind("forward", 0, 0);
+            keys.Bind("kFWD", 0x11, 1);
+        }
+    }
+    Escape(keys.SaveText(), out);
+    out += "\n";
+    keys.UnbindAll();
+    state();
+}
+
+std::string DumpBindings(const std::string& folder)
+{
+    const std::string configs = ConfigFolderOf(folder);
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::ui::FileSystem fs = noolith::ui::DiskFileSystem(configs);
+    const noolith::ui::FileSystem disk = fs;
+    fs.read = [disk](const std::string& path, std::string& text) { return disk.read(path.rfind("configs/", 0) == 0 ? path.substr(8) : path, text); };
+    std::string out;
+    DumpBindingsOf(fs, next, out);
+    return out;
+}
+
+std::string DumpBindingSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string> binds = noolith::ui::KeyBindings::ActionBindNames();
+    const std::vector<std::pair<std::string, int>>& all = noolith::ui::AllKeys();
+    std::string text;
+    const std::uint32_t lines = next() % 40;
+    for (std::uint32_t i = 0; i < lines; ++i)
+    {
+        const std::uint32_t n = next();
+        const std::uint32_t m = next();
+        if (n % 13 == 0)
+            text += "; ";
+        text += n % 5 == 0 ? "bind_sec" : n % 5 == 1 ? "binds" : "bind";
+        text += (n >> 4) % 6 == 0 ? "\t" : " ";
+        text += binds[(n >> 7) % binds.size()];
+        if ((m >> 3) % 10 != 0)
+            text += " k" + all[m % all.size()].first.substr(4);
+        if ((m >> 9) % 6 == 0)
+            text += " ; a note";
+        if ((m >> 13) % 7 == 0)
+            text += ";bind quit kF1";
+        text += (m >> 17) % 5 == 0 ? "\r\n" : "\n";
+    }
+    const bool there = next() % 9 != 0;
+    noolith::ui::FileSystem fs;
+    fs.read = [&](const std::string& path, std::string& out) {
+        if (!there || path != "configs/default_controls.ltx")
+            return false;
+        out = text;
+        return true;
+    };
+    fs.list = [](const std::string&, const std::string&) { return std::vector<std::string>(); };
+    std::string out;
+    DumpBindingsOf(fs, next, out);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -10661,6 +10817,10 @@ int main(int argc, char** argv)
         out = DumpUiCores(argv[2]);
     else if (what == "uicore" && argc > 2)
         out = DumpUiCoreSeed(argv[2]);
+    else if (what == "bindings" && argc > 2)
+        out = DumpBindings(argv[2]);
+    else if (what == "binding" && argc > 2)
+        out = DumpBindingSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)
