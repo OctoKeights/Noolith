@@ -5,6 +5,7 @@ pub mod controls;
 pub mod core;
 pub mod dialog;
 pub mod drag_drop;
+pub mod game;
 pub mod helper;
 pub mod hud;
 pub mod input;

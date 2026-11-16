@@ -242,6 +242,9 @@
 //!   noolith-parity actormenus <folder> the inventory of a game folder over its items, with a body,
 //!                                      a box and a trader made up
 //!   noolith-parity actormenu <seed>    the same over made-up layouts and a made-up game
+//!   noolith-parity gameuis <folder>    the in-game UI of a game folder over its items, through
+//!                                      made-up doings
+//!   noolith-parity gameui <seed>       the same over made-up layouts and a made-up game
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -322,6 +325,8 @@ use noolith_data::ui::dialog::DialogWnd;
 use noolith_data::ui::sequencer::Sequencer;
 use noolith_data::ui::pda::{MapSpot, MapWndExt, PdaWnd, PdaWndExt, TaskView};
 use noolith_data::ui::actor_menu::{ActorMenu, ActorMenuExt, SearchPartner, TradePartner};
+use noolith_data::ui::game::GameUi;
+use noolith_data::ui::talk::TalkRef;
 use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
@@ -15646,6 +15651,453 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     bytes
 }
 
+// --- the in-game UI (ui/game)
+
+/// A talk that was never started, as the C++ dump's is: it says and asks nothing.
+struct DumpIdleTalk;
+
+impl TalkSession for DumpIdleTalk {
+    fn active(&self) -> bool {
+        false
+    }
+    fn update(&self) {}
+    fn ask(&self, _question_id: &str) {}
+    fn answers(&self) -> Vec<TalkAnswer> {
+        Vec::new()
+    }
+    fn questions(&self) -> Vec<TalkQuestion> {
+        Vec::new()
+    }
+}
+
+/// The HUD and the game's dialogs over a game's items and layouts, through made-up doings: the
+/// game's keys through the bindings, the windows shown and hidden, a talk, a search, a trade,
+/// news, the tasks, the HUD's messages, the scope, time.
+fn dump_game_ui_of(ctx: &UiRef, system: &Rc<Ini>, read_config: &dyn Fn(&str) -> Option<String>, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, steps: i32) {
+    let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
+    let actions = [
+        "inventory",
+        "active_jobs",
+        "map",
+        "contacts",
+        "scores",
+        "quick_use_1",
+        "quick_use_2",
+        "quick_use_3",
+        "quick_use_4",
+        "wpn_1",
+        "wpn_2",
+        "wpn_3",
+        "wpn_4",
+        "wpn_5",
+        "wpn_6",
+        "use",
+        "night_vision",
+        "wpn_reload",
+        "wpn_firemode_next",
+        "wpn_firemode_prev",
+        "wpn_fire",
+        "wpn_zoom",
+        "jump",
+        "quick_use_9",
+    ];
+    let statics = ["main_task", "secondary_task", "item_used", "gun_jammed", "cant_walk", "cant_walk_weight", "not_enough_money_mine", "not_enough_money_other", "no_such_static"];
+    let tabs = ["eptTasks", "eptRanking", "eptLogs", "nonsense"];
+    let texts = ["", "st_ok", "A task", "st_long"];
+    let catalogue = Rc::new(ItemCatalogue::new(Some(system.clone())));
+    let mut pool: Vec<String> = Vec::new();
+    for section in system.sections() {
+        if catalogue.get(&section.name).is_some() {
+            pool.push(section.name.clone());
+        }
+    }
+    let actor: ActorRef = Rc::new(RefCell::new(Actor::default()));
+    actor.borrow_mut().new_game(&catalogue, Some(read_config));
+    let next_id = Rc::new(Cell::new(9000u32));
+    let held = || DumpHeld { actor: actor.clone(), catalogue: catalogue.clone(), held: RefCell::new(Vec::new()), next_id: next_id.clone() };
+    let body = Rc::new(DumpBody { h: held(), takes: Cell::new(true), name: "st_ok", community: "", icon: "chk_e", person: true });
+    let chest = Rc::new(DumpBody { h: held(), takes: Cell::new(true), name: "", community: "", icon: "", person: false });
+    let trader = Rc::new(DumpTrader { h: held(), money: Cell::new(500), max_weight: Cell::new(30.0), refuse: Cell::new(3), out: out.clone() });
+    let start = next();
+    let mut i = 0u32;
+    while i < 6 + start % 8 && !pool.is_empty() {
+        let a = next();
+        let section = &pool[a as usize % pool.len()];
+        match (a >> 16) % 4 {
+            0 => body.h.hold(section),
+            1 => trader.h.hold(section),
+            2 => chest.h.hold(section),
+            _ => {
+                actor.borrow_mut().inventory.add(section, (a >> 18) % 2 != 0);
+            }
+        }
+        i += 1;
+    }
+    let bindings: SharedBindings = Rc::new(RefCell::new(KeyBindings::default()));
+    let fs = ctx.borrow().fs.clone();
+    bindings.borrow_mut().load(&fs);
+    for (i, action) in actions.iter().enumerate() {
+        let b = next();
+        if b % 4 != 0 {
+            bindings.borrow_mut().bind(action, 0x10 + i as i32, ((b >> 2) % 2) as i32);
+        }
+    }
+    let talk: TalkRef = Rc::new(DumpIdleTalk);
+    let sounds = out.clone();
+    ctx.borrow_mut().play_sound = Some(Box::new(move |sound: &str| sounds.borrow_mut().extend_from_slice(format!("  sound {}\n", sound).as_bytes())));
+    let mut time_global = 0u32;
+    let mut weapon_time = 0.0f32;
+    {
+        let game = GameUi::new();
+        let said = |text: &'static str| -> Option<Rc<dyn Fn()>> {
+            let out = out.clone();
+            Some(Rc::new(move || out.borrow_mut().extend_from_slice(text.as_bytes())))
+        };
+        let drops = out.clone();
+        *game.on_drop_item.borrow_mut() = Some(Rc::new(move |i: &Item| drops.borrow_mut().extend_from_slice(format!("  drop {}\n", i.section).as_bytes())));
+        *game.on_use.borrow_mut() = said("  use\n");
+        *game.on_night_vision.borrow_mut() = said("  night vision\n");
+        *game.on_search_closed.borrow_mut() = said("  search closed\n");
+        *game.on_trade_closed.borrow_mut() = said("  trade closed\n");
+        if (start >> 10) % 8 != 0 {
+            game.set_bindings(Some(bindings.clone()));
+        }
+        let ok = game.init();
+        game.set_actor(Some(actor.clone()));
+        say(&format!(
+            "init {} {}{}{}{}{} pool {} items {}\n",
+            ok as i32,
+            game.get_hud().is_some() as i32,
+            game.get_actor_menu().is_some() as i32,
+            game.get_pda().is_some() as i32,
+            game.get_talk_wnd().is_some() as i32,
+            game.get_messages().is_some() as i32,
+            pool.len(),
+            actor.borrow().inventory.all().len()
+        ));
+        let report = || {
+            game.on_frame();
+            ctx.borrow_mut().draw.clear();
+            game.render();
+            let mut shown = String::new();
+            for id in statics {
+                if let Some(s) = game.get_custom_static(id) {
+                    shown += &format!("{}={}@{};", id, s.wnd.get_text(), num(s.end_time.get()));
+                }
+            }
+            let (count, hash, cursor_visible) = {
+                let ui = ctx.borrow();
+                (ui.draw.quads.len(), hash_quads(&ui.draw.quads), ui.cursor_visible)
+            };
+            let actor = actor.borrow();
+            let mut inventory = String::new();
+            for i in actor.inventory.all() {
+                let i = i.borrow();
+                inventory += &format!("{} {} {} {} {} {}\n", i.id, i.section, i.place as i32, i.slot, i.ammo, i.portions);
+            }
+            say(&format!(
+                " open {} quads {} {} shown {}{}{}{}{}{}{}{} {} statics {} {:08x} inventory {} {:08x} held {:08x} money {} {} active {} {}{}\n",
+                game.holder.open_count(),
+                count,
+                hash,
+                game.is_inventory_shown() as i32,
+                game.is_pda_shown() as i32,
+                game.is_talk_shown() as i32,
+                game.is_search_shown() as i32,
+                game.is_trade_shown() as i32,
+                game.is_task_shown() as i32,
+                game.is_scope_shown() as i32,
+                game.any_dialog() as i32,
+                game.scope_texture(),
+                game.custom_static_count(),
+                crc32(&to_game_bytes(&shown)),
+                actor.inventory.all().len(),
+                crc32(&to_game_bytes(&inventory)),
+                crc32(&to_game_bytes(&format!("{}|{}|{}", body.h.text(), chest.h.text(), trader.h.text()))),
+                actor.money,
+                trader.money.get(),
+                actor.active_slot,
+                actor.weapon.zoomed() as i32,
+                cursor_visible as i32
+            ));
+        };
+        report();
+        for step in 0..steps {
+            let n = next();
+            let m = next();
+            let k = next();
+            let what = n % 20;
+            let all = actor.borrow().inventory.all();
+            say(&format!("step {} {} ", step, what));
+            // (Often with nothing open: the game's keys reach the game then.)
+            if (n >> 8) % 2 == 0 {
+                game.show_inventory(false);
+                game.show_pda(false, "eptTasks");
+                game.hide_talk();
+            }
+            if what < 2 {
+                let action = actions[(m % 24) as usize];
+                let mut dik = bindings.borrow().key(action, 0);
+                if dik == 0 {
+                    dik = 0x3B + ((m >> 5) % 4) as i32;
+                }
+                let took = game.on_game_key(dik, (m >> 8) % 4 != 0);
+                say(&format!("key {} {}", action, took as i32));
+            } else if what == 2 {
+                let diks = [0x01, 0x17, 0x0F, 0x1C];
+                let took = game.on_game_key(diks[(m % 4) as usize], (m >> 2) % 4 != 0);
+                say(&format!("raw {}", took as i32));
+            } else if what == 3 {
+                game.show_inventory(m % 3 != 0);
+            } else if what == 4 {
+                game.show_pda(m % 3 != 0, tabs[((m >> 2) % 4) as usize]);
+            } else if what == 5 {
+                if m % 3 == 0 {
+                    game.hide_talk();
+                } else {
+                    let shown = game.show_talk(if m % 7 == 0 { None } else { Some(talk.clone()) }, "Me", "Them", (m >> 3) % 2 != 0, (m >> 4) % 2 != 0);
+                    say(&format!("talk {}", shown as i32));
+                }
+            } else if what == 6 {
+                let partner: Option<Rc<dyn SearchPartner>> = if m % 5 == 0 {
+                    None
+                } else if m % 2 != 0 {
+                    Some(body.clone())
+                } else {
+                    Some(chest.clone())
+                };
+                game.show_search(partner);
+            } else if what == 7 {
+                game.show_trade(if m % 5 == 0 { None } else { Some(trader.clone()) });
+            } else if what == 8 {
+                let news = GameNews {
+                    caption: texts[(m % 4) as usize].to_string(),
+                    text: texts[((m >> 2) % 4) as usize].to_string(),
+                    texture: if (m >> 4) % 2 == 0 { "chk_e" } else { "" }.to_string(),
+                    show_time: ((m >> 5) % 4000) as i32,
+                    receive_time: k as u64 * 977,
+                    ..GameNews::default()
+                };
+                game.add_news(&news);
+            } else if what == 9 {
+                game.show_weapon_frame(m % 4 == 0, (m >> 2) % 2 == 0);
+            } else if what == 10 {
+                game.set_active_task_texts(texts[(m % 4) as usize], texts[((m >> 2) % 4) as usize], texts[((m >> 4) % 4) as usize], texts[((m >> 6) % 4) as usize]);
+            } else if what == 11 {
+                actor.borrow_mut().condition.power = if (m >> 2) % 3 == 0 { 0.0 } else { 1.0 };
+                game.show_move_attempt(m % 4 != 0);
+            } else if what == 12 || what == 13 {
+                time_global = time_global.wrapping_add(k % 2500);
+                game.set_time_global(time_global);
+                ctx.borrow_mut().time_ms += k % 2500;
+                game.set_game_time(m as u64 * 1000);
+                // The weapon in hand is the actor's as a frame of the game makes it.
+                let (eye, forward) = ([0.0f32, 1.6, 0.0], [0.0f32, 0.0, 1.0]);
+                let shooter = ShooterState::default();
+                weapon_time += 0.05;
+                let frame = actor.borrow_mut().update_weapon(0.05, &eye, &forward, &shooter, (m >> 3) % 4 != 0, weapon_time);
+                say(&format!("shots {}", frame.shots.len()));
+            } else if what == 14 {
+                let id = statics[((m >> 2) % 9) as usize];
+                if m % 3 != 0 {
+                    let s = game.add_custom_static(id, (m >> 6) % 2 != 0);
+                    say(&format!("static {} {} {:08x}", id, num(s.end_time.get()), crc32(&to_game_bytes(&s.wnd.get_text()))));
+                } else {
+                    game.remove_custom_static(id);
+                }
+            } else if what == 15 {
+                if m % 4 == 0 {
+                    if !pool.is_empty() && all.len() < 40 {
+                        actor.borrow_mut().inventory.add(&pool[(m >> 2) as usize % pool.len()], k & 1 != 0);
+                        if let Some(menu) = game.get_actor_menu() {
+                            menu.update_contents();
+                        }
+                    }
+                } else if m % 4 == 1 {
+                    actor.borrow_mut().select_slot(((m >> 2) % 14) as i32);
+                } else if m % 4 == 2 {
+                    actor.borrow_mut().weapon.set_zoomed((m >> 2) % 4 != 0);
+                } else {
+                    let quick = if k % 5 == 0 || pool.is_empty() {
+                        String::new()
+                    } else if !all.is_empty() && k % 2 != 0 {
+                        all[(k >> 3) as usize % all.len()].borrow().section.clone()
+                    } else {
+                        pool[(k >> 3) as usize % pool.len()].clone()
+                    };
+                    actor.borrow_mut().quick_slots[((m >> 2) % 4) as usize] = quick;
+                }
+            } else if what == 16 {
+                game.hud_visible.set(m % 3 != 0);
+            } else if what == 17 {
+                let moved = game.holder.on_mouse_move((m % 1024) as f32, ((m >> 10) % 768) as f32);
+                let down = game.holder.on_mouse_button(0, true);
+                let up = game.holder.on_mouse_button(0, false);
+                say(&format!("mouse {}{}{}", moved as i32, down as i32, up as i32));
+            } else if what == 18 {
+                let mut actor = actor.borrow_mut();
+                let c = &mut actor.condition;
+                c.health = if m % 9 == 0 { 0.0 } else { (1 + m % 100) as f32 / 100.0 };
+                c.bleeding = if k % 5 == 0 { 0.0 } else { ((k >> 3) % 100) as f32 / 100.0 };
+                c.radiation = if (k >> 10) % 4 == 0 { 0.0 } else { ((k >> 12) % 100) as f32 / 100.0 };
+                actor.money = ((m >> 8) % 3000) as i32;
+            } else {
+                match k % 8 {
+                    0 => {
+                        let again = game.init();
+                        say(&format!("init {}", again as i32));
+                    }
+                    1 => game.set_actor(None),
+                    2 => game.set_bindings(None),
+                    3 => game.release_weapon(),
+                    _ => {
+                        game.set_actor(Some(actor.clone()));
+                        game.set_bindings(Some(bindings.clone()));
+                    }
+                }
+            }
+            say("\n");
+            report();
+        }
+        for w in ctx.borrow().warnings() {
+            say(&format!("warning {}\n", w));
+        }
+    }
+    say("end\n");
+    ctx.borrow_mut().play_sound = None;
+}
+
+fn dump_game_uis(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let system = Rc::new(Ini::load_file(&format!("{configs}/system.ltx")));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    seed_game_random(12345);
+    let read_config = |path: &str| std::fs::read(format!("{configs}/{path}")).ok().map(|bytes| from_game_bytes(&bytes));
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
+    let out = Rc::new(RefCell::new(Vec::new()));
+    dump_game_ui_of(&ctx, &system, &read_config, &next, &out, 400);
+    let bytes = out.borrow().clone();
+    bytes
+}
+
+fn dump_game_ui_seed(seed_text: &str) -> Vec<u8> {
+    let seed = seed_text.parse::<u32>().unwrap_or(0);
+    let state = Cell::new(seed);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    let mut more: BTreeMap<String, String> = BTreeMap::new();
+    let gf = next();
+    let gm = next();
+    if (gf >> 0) % 4 != 0 {
+        more.insert("configs/ui/maingame.xml".to_string(), "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><indicator_bleeding x=\"20\" y=\"500\" width=\"32\" height=\"32\"/><quick_slot0 x=\"300\" y=\"700\" width=\"40\" height=\"40\"><counter x=\"20\" y=\"25\" width=\"20\" height=\"14\"/></quick_slot0><quick_slot0_text x=\"300\" y=\"745\" width=\"40\" height=\"14\"/><hud_states x=\"800\" y=\"600\" width=\"220\" height=\"160\"><progress_bar_health x=\"10\" y=\"10\" width=\"150\" height=\"10\" horz=\"1\" min=\"0\" max=\"100\"><progress><texture>slider</texture></progress></progress_bar_health><static_cur_ammo x=\"10\" y=\"50\" width=\"40\" height=\"22\"/><static_fire_mode x=\"10\" y=\"80\" width=\"30\" height=\"16\"/></hud_states><pick_up_item x=\"437\" y=\"400\" width=\"150\" height=\"100\"/><quick_info x=\"1\" y=\"650\" width=\"1022\" height=\"40\"/></w>".to_string());
+    }
+    if (gf >> 2) % 4 != 0 {
+        more.insert("configs/ui/actor_menu.xml".to_string(), "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><left_background x=\"0\" y=\"0\" width=\"330\" height=\"768\"><texture>box</texture></left_background><partner_money_static x=\"66\" y=\"75\" width=\"130\" height=\"22\"/><actor_money_static x=\"860\" y=\"95\" width=\"130\" height=\"20\"/><dragdrop_pistol x=\"360\" y=\"120\" width=\"90\" height=\"50\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"1\"/><dragdrop_trash x=\"0\" y=\"0\" width=\"340\" height=\"768\" cell_width=\"340\" cell_height=\"768\" rows_num=\"1\" cols_num=\"1\"/><dragdrop_quick_slots x=\"360\" y=\"420\" width=\"180\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"4\" rows_num=\"1\"/><dragdrop_bag x=\"702\" y=\"119\" width=\"306\" height=\"574\" rows_num=\"14\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_deadbody_bag x=\"20\" y=\"119\" width=\"306\" height=\"574\" rows_num=\"14\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_actor_trade x=\"703\" y=\"114\" width=\"306\" height=\"164\" rows_num=\"4\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_actor_trade_bag x=\"703\" y=\"340\" width=\"306\" height=\"369\" rows_num=\"9\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_partner_trade x=\"21\" y=\"114\" width=\"306\" height=\"164\" rows_num=\"4\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_partner_bag x=\"21\" y=\"340\" width=\"306\" height=\"369\" rows_num=\"9\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><trade_buy_button x=\"14\" y=\"295\" width=\"134\" height=\"26\"><texture>btn</texture></trade_buy_button><trade_sell_button x=\"697\" y=\"295\" width=\"134\" height=\"26\"><texture>btn</texture></trade_sell_button><takeall_button x=\"16\" y=\"695\" width=\"312\" height=\"24\"><texture>btn</texture></takeall_button><exit_button x=\"353\" y=\"736\" width=\"320\" height=\"24\"><texture>btn</texture></exit_button><action_sounds><snd_open>interface\\inv_open</snd_open><snd_close>interface\\inv_close</snd_close><snd_item_use>interface\\inv_use</snd_item_use></action_sounds></w>".to_string());
+    }
+    if (gf >> 4) % 4 != 0 {
+        more.insert("configs/ui/pda.xml".to_string(), "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><clock_wnd x=\"900\" y=\"20\" width=\"80\" height=\"16\"/><caption_static x=\"40\" y=\"20\" width=\"300\" height=\"22\"/><tab x=\"50\" y=\"50\" width=\"600\" height=\"24\"><button x=\"0\" y=\"0\" width=\"190\" height=\"24\" id=\"eptTasks\"/><button x=\"200\" y=\"0\" width=\"190\" height=\"24\" id=\"eptRanking\"/></tab></w>".to_string());
+    }
+    if (gf >> 6) % 4 != 0 {
+        more.insert("configs/ui/pda_tasks.xml".to_string(), "<w><main_wnd x=\"0\" y=\"80\" width=\"1024\" height=\"600\"/><map_wnd><main_wnd x=\"300\" y=\"0\" width=\"700\" height=\"600\"/><level_frame x=\"0\" y=\"0\" width=\"600\" height=\"500\"/></map_wnd></w>".to_string());
+    }
+    if (gf >> 8) % 4 != 0 {
+        more.insert("configs/ui/pda_ranking.xml".to_string(), "<w><main_wnd x=\"0\" y=\"80\" width=\"1024\" height=\"600\"/><money_value x=\"10\" y=\"10\" width=\"100\" height=\"20\"/></w>".to_string());
+    }
+    if (gf >> 10) % 4 != 0 {
+        more.insert("configs/ui/talk.xml".to_string(), "<w><main x=\"0\" y=\"0\" width=\"800\" height=\"600\"/><answers_list x=\"0\" y=\"0\" width=\"700\" height=\"300\"/><questions_list x=\"0\" y=\"320\" width=\"700\" height=\"200\"/><button_exit x=\"700\" y=\"560\" width=\"80\" height=\"20\"><texture>btn</texture></button_exit><actor_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><name_caption x=\"0\" y=\"0\" width=\"100\" height=\"16\"/><content_text x=\"110\" y=\"0\" width=\"300\" height=\"16\"/></actor_answer_item><other_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><name_caption x=\"0\" y=\"0\" width=\"100\" height=\"16\"/><content_text x=\"110\" y=\"0\" width=\"300\" height=\"16\"/></other_answer_item><question_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><num_text x=\"0\" y=\"0\" width=\"20\" height=\"16\"/><content_text x=\"25\" y=\"0\" width=\"300\" height=\"16\"/></question_item></w>".to_string());
+    }
+    if (gf >> 12) % 4 != 0 {
+        more.insert("configs/ui/messages_window.xml".to_string(), "<w><sp_log_list x=\"10\" y=\"300\" width=\"300\" height=\"200\"/></w>".to_string());
+    }
+    if (gf >> 14) % 4 != 0 {
+        more.insert("configs/ui/maingame_pda_msg.xml".to_string(), "<w><icon_static x=\"0\" y=\"0\" width=\"40\" height=\"30\"/><time_static x=\"50\" y=\"0\" width=\"40\" height=\"16\"/><caption_static x=\"100\" y=\"0\" width=\"150\" height=\"16\"/><msg_static x=\"50\" y=\"16\" width=\"200\" height=\"16\"/></w>".to_string());
+    }
+    let mut xml_msgs = String::from("<w>");
+    if (gm >> 0) % 4 != 0 {
+        xml_msgs += "<main_task x=\"200\" y=\"100\" width=\"600\" height=\"30\"><text font=\"graffiti22\" align=\"c\"/></main_task>";
+    }
+    if (gm >> 2) % 4 != 0 {
+        xml_msgs += "<secondary_task x=\"200\" y=\"140\" width=\"600\" height=\"20\"><text font=\"letterica16\"/></secondary_task>";
+    }
+    if (gm >> 4) % 4 != 0 {
+        xml_msgs += "<item_used x=\"300\" y=\"600\" width=\"400\" height=\"20\" ttl=\"2\"><text font=\"letterica16\"/></item_used>";
+    }
+    if (gm >> 6) % 4 != 0 {
+        xml_msgs += "<gun_jammed x=\"400\" y=\"400\" width=\"200\" height=\"20\" ttl=\"1.5\"><text font=\"letterica16\" r=\"255\" g=\"0\" b=\"0\">st_ok</text></gun_jammed>";
+    }
+    if (gm >> 8) % 4 != 0 {
+        xml_msgs += "<cant_walk x=\"300\" y=\"500\" width=\"400\" height=\"20\" ttl=\"0.5\"><text>st_long</text></cant_walk>";
+    }
+    if (gm >> 10) % 4 != 0 {
+        xml_msgs += "<cant_walk_weight x=\"300\" y=\"520\" width=\"400\" height=\"20\" ttl=\"3\"><text font=\"letterica16\"/></cant_walk_weight>";
+    }
+    if (gm >> 12) % 4 != 0 {
+        xml_msgs += "<not_enough_money_mine x=\"300\" y=\"300\" width=\"400\" height=\"20\"><text font=\"letterica16\"/></not_enough_money_mine>";
+    }
+    if (gm >> 14) % 4 != 0 {
+        xml_msgs += "<not_enough_money_other x=\"300\" y=\"320\" width=\"400\" height=\"20\" ttl=\"10\"><text font=\"letterica16\"/></not_enough_money_other>";
+    }
+    xml_msgs += "</w>";
+    if (gm >> 16) % 4 != 0 {
+        more.insert("configs/ui/ui_custom_msgs.xml".to_string(), xml_msgs.clone());
+    }
+    let mut xml_scopes = String::from("<w>");
+    if (gm >> 18) % 4 != 0 {
+        xml_scopes += "<scope_a x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><auto_static x=\"128\" y=\"0\" width=\"768\" height=\"768\" stretch=\"1\"><texture>box</texture></auto_static><auto_static x=\"0\" y=\"0\" width=\"128\" height=\"768\"><texture>slider</texture></auto_static></scope_a>";
+    }
+    if (gm >> 20) % 4 != 0 {
+        xml_scopes += "<scope_b x=\"100\" y=\"100\" width=\"800\" height=\"600\"/>";
+    }
+    xml_scopes += "</w>";
+    if (gm >> 22) % 2 != 0 {
+        more.insert("configs/ui/scopes.xml".to_string(), xml_scopes.clone());
+    }
+    more.insert("configs/ui/textures_descr/ctl.xml".to_string(), dump_control_textures());
+    more.insert(
+        "configs/text/eng/q.xml".to_string(),
+        "<string_table><string id=\"quick_use_str_1\"><text>F1, the first</text></string><string id=\"st_item_used\"><text>Used</text></string>\
+         <string id=\"st_no_active_task\"><text>Nothing to do</text></string><string id=\"med0\"><text>A tin of something</text></string></string_table>"
+            .to_string(),
+    );
+    // A small game: food, ammunition, two guns (one with a scope), an outfit and a knife.
+    let h = next();
+    let mut text = format!("[inventory]\nmax_belt = 5\nmax_weight = {}\n[actor]\nmoney = 100\n", 5 + h % 40);
+    text += &format!("[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\ncost = 30\neat_portions_num = {}\neat_satiety = 0.2\n", 1 + (h >> 6) % 3);
+    text += "[med1]\nclass = II_MEDKI\ninv_grid_x = 2\ninv_grid_y = 2\ninv_weight = 0.2\ncost = 150\neat_health = 0.3\n";
+    text += "[ammo0]\nclass = AMMO_S\ninv_grid_x = 3\ninv_grid_width = 2\ninv_weight = 0.3\ncost = 60\nbox_size = 20\n";
+    text += &format!(
+        "[gun0]\nclass = WP_PM\ninv_grid_x = 6\ninv_grid_width = 2\ninv_weight = 1\ncost = 400\nslot = 1\nrpm = 300\nammo_mag_size = 8\nhit_power = 0.3\nammo_class = ammo0\nfire_modes = 1, -1\nzoom_enabled = true\n{}zoom_rotate_time = 0.{}\n",
+        if (h >> 8) % 4 == 0 { "" } else { "scope_status = 1\nscope_texture = scope_a\n" },
+        (h >> 10) % 10
+    );
+    text += &format!(
+        "[gun1]\nclass = WP_AK74\ninv_grid_x = 8\ninv_grid_width = 5\ninv_grid_height = 2\ninv_weight = 3\ncost = 2500\nslot = 2\nrpm = 600\nammo_mag_size = 30\nhit_power = 0.5\nammo_class = ammo0\nzoom_enabled = true\nscope_status = 1\nscope_texture = {}\n",
+        match (h >> 14) % 3 {
+            0 => "scope_b",
+            1 => "wpn\\crosshair",
+            _ => "scope_a",
+        }
+    );
+    text += "[suit]\nclass = E_STLK\ninv_grid_x = 14\ninv_grid_width = 2\ninv_grid_height = 3\ninv_weight = 4\ncost = 3000\nslot = 6\n";
+    text += "[knife]\nclass = WP_KNIFE\ninv_grid_x = 17\nslot = 0\nrpm = 100\nhit_power = 1.0\nfire_distance = 2\nzoom_enabled = true\n";
+    text += "[heavy]\nclass = II_DOC\ninv_grid_x = 21\ninv_weight = 30\n";
+    let read_config = |_: &str| -> Option<String> { None };
+    seed_game_random(seed);
+    let ctx = UiContext::new_shared();
+    load_ui(&ctx, &dump_window_files_with(more), 1024.0, 768.0);
+    let out = Rc::new(RefCell::new(format!("files {:08x} {:08x} {} {}\n", crc32(&to_game_bytes(&format!("{}{}", xml_msgs, xml_scopes))), crc32(&to_game_bytes(&text)), gf, gm).into_bytes()));
+    dump_game_ui_of(&ctx, &parse_made_up(&text), &read_config, &next, &out, 300);
+    let bytes = out.borrow().clone();
+    bytes
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -17256,6 +17708,8 @@ fn main() {
         (Some("pda"), Some(seed)) => dump_pda_seed(seed),
         (Some("actormenus"), Some(folder)) => dump_actor_menus(folder),
         (Some("actormenu"), Some(seed)) => dump_actor_menu_seed(seed),
+        (Some("gameuis"), Some(folder)) => dump_game_uis(folder),
+        (Some("gameui"), Some(seed)) => dump_game_ui_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

@@ -257,6 +257,11 @@
 //                                         Chernobyl's three files) over its items, with a body, a box and
 //                                         a trader made up: items moved, used, dropped, sold and bought
 //   NoolithParityDump actormenu <seed>    the same over made-up layouts and a made-up game
+//   NoolithParityDump gameuis <folder>    the in-game UI of a game folder (the HUD, the inventory, the PDA,
+//                                         the talk window, the messages) over its items: the game's keys,
+//                                         the windows shown and hidden, a search, a trade, news, tasks,
+//                                         the HUD's messages, the scope, time
+//   NoolithParityDump gameui <seed>       the same over made-up layouts and a made-up game
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -327,6 +332,7 @@
 #include "NoolithData/Ui/UiSequencer.h"
 #include "NoolithData/Ui/UiPda.h"
 #include "NoolithData/Ui/UiActorMenu.h"
+#include "NoolithData/Ui/UiGame.h"
 #include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
@@ -14140,6 +14146,361 @@ std::string DumpActorMenuSeed(const std::string& seedText)
     return out;
 }
 
+// --- the in-game UI (Ui/UiGame)
+
+// The HUD and the game's dialogs over a game's items and layouts, through made-up doings: the
+// game's keys through the bindings, the windows shown and hidden, a talk, a search, a trade,
+// news, the tasks, the HUD's messages, the scope, time.
+void DumpGameUiOf(noolith::ui::Context& ctx, const noolith::Ini& system, const std::function<bool(const std::string&, std::string&)>& readConfig, const Next& next, std::string& out, int steps)
+{
+    using namespace noolith::game;
+    using namespace noolith::ui;
+    static const char* const actions[24] = {"inventory", "active_jobs", "map", "contacts", "scores", "quick_use_1", "quick_use_2", "quick_use_3", "quick_use_4", "wpn_1", "wpn_2", "wpn_3",
+        "wpn_4", "wpn_5", "wpn_6", "use", "night_vision", "wpn_reload", "wpn_firemode_next", "wpn_firemode_prev", "wpn_fire", "wpn_zoom", "jump", "quick_use_9"};
+    static const char* const statics[9] = {"main_task", "secondary_task", "item_used", "gun_jammed", "cant_walk", "cant_walk_weight", "not_enough_money_mine", "not_enough_money_other", "no_such_static"};
+    static const char* const tabs[4] = {"eptTasks", "eptRanking", "eptLogs", "nonsense"};
+    static const char* const texts[4] = {"", "st_ok", "A task", "st_long"};
+    ItemCatalogue catalogue(&system);
+    std::vector<std::string> pool;
+    for (const auto& section : system.Sections())
+        if (catalogue.Get(section->name))
+            pool.push_back(section->name);
+    Actor actor;
+    actor.NewGame(catalogue, readConfig);
+    std::uint32_t nextId = 9000;
+    DumpBody body, box;
+    DumpTrader trader;
+    for (DumpHeld* h : {&body.h, &box.h, &trader.h})
+    {
+        h->actor = &actor;
+        h->catalogue = &catalogue;
+        h->nextId = &nextId;
+    }
+    body.name = "st_ok";
+    body.icon = "chk_e";
+    box.person = false;
+    trader.name = "Sidorovich";
+    trader.community = "trader";
+    trader.icon = "btn_e";
+    trader.out = &out;
+    const std::uint32_t start = next();
+    for (std::uint32_t i = 0; i < 6 + start % 8 && !pool.empty(); ++i)
+    {
+        const std::uint32_t a = next();
+        const std::string& section = pool[a % pool.size()];
+        switch ((a >> 16) % 4)
+        {
+        case 0: body.h.Hold(section); break;
+        case 1: trader.h.Hold(section); break;
+        case 2: box.h.Hold(section); break;
+        default: actor.inventory.Add(section, (a >> 18) % 2 != 0); break;
+        }
+    }
+    KeyBindings bindings;
+    bindings.Load(ctx.fs);
+    for (int i = 0; i < 24; ++i)
+    {
+        const std::uint32_t b = next();
+        if (b % 4 != 0)
+            bindings.Bind(actions[i], 0x10 + i, static_cast<int>((b >> 2) % 2));
+    }
+    InfoPortionLibrary portions;
+    DumpDialogHost host(next, portions);
+    DialogLibrary library;
+    Talk talk(library, host);
+    ctx.playSound = [&out](const std::string& sound) { out += "  sound " + sound + "\n"; };
+    std::uint32_t timeGlobal = 0;
+    float weaponTime = 0.0f;
+    {
+        GameUi game;
+        game.onDropItem = [&out](const Item& i) { out += "  drop " + i.section + "\n"; };
+        game.onUse = [&out] { out += "  use\n"; };
+        game.onNightVision = [&out] { out += "  night vision\n"; };
+        game.onSearchClosed = [&out] { out += "  search closed\n"; };
+        game.onTradeClosed = [&out] { out += "  trade closed\n"; };
+        if ((start >> 10) % 8 != 0)
+            game.SetBindings(&bindings);
+        const bool ok = game.Init();
+        game.SetActor(&actor);
+        out += "init " + std::to_string(ok) + " " + std::to_string(game.GetHud() != nullptr) + std::to_string(game.GetActorMenu() != nullptr) + std::to_string(game.GetPda() != nullptr) +
+               std::to_string(game.GetTalkWnd() != nullptr) + std::to_string(game.GetMessages() != nullptr) + " pool " + std::to_string(pool.size()) + " items " + std::to_string(actor.inventory.All().size()) + "\n";
+        const auto report = [&] {
+            game.OnFrame();
+            ctx.draw.Clear();
+            game.Render();
+            std::string shown;
+            for (const char* id : statics)
+                if (const CustomStatic* s = game.GetCustomStatic(id))
+                    shown += std::string(id) + "=" + s->wnd->GetText() + "@" + Num(s->endTime) + ";";
+            std::string inventory;
+            for (const Item* i : actor.inventory.All())
+                inventory += std::to_string(i->id) + " " + i->section + " " + std::to_string(static_cast<int>(i->place)) + " " + std::to_string(i->slot) + " " + std::to_string(i->ammo) + " " + std::to_string(i->portions) + "\n";
+            out += " open " + std::to_string(game.OpenCount()) + " quads " + std::to_string(ctx.draw.quads.size()) + " " + std::to_string(HashQuads(ctx.draw)) + " shown " + std::to_string(game.IsInventoryShown()) +
+                   std::to_string(game.IsPdaShown()) + std::to_string(game.IsTalkShown()) + std::to_string(game.IsSearchShown()) + std::to_string(game.IsTradeShown()) + std::to_string(game.IsTaskShown()) +
+                   std::to_string(game.IsScopeShown()) + std::to_string(game.AnyDialog()) + " " + game.ScopeTexture() + " statics " + std::to_string(game.CustomStaticCount()) + " " + Crc(shown) + " inventory " +
+                   std::to_string(actor.inventory.All().size()) + " " + Crc(inventory) + " held " + Crc(body.h.Text() + "|" + box.h.Text() + "|" + trader.h.Text()) + " money " + std::to_string(actor.money) + " " +
+                   std::to_string(trader.money) + " active " + std::to_string(actor.activeSlot) + " " + std::to_string(actor.weapon.Zoomed()) + std::to_string(ctx.cursorVisible) + "\n";
+        };
+        report();
+        for (int step = 0; step < steps; ++step)
+        {
+            const std::uint32_t n = next();
+            const std::uint32_t m = next();
+            const std::uint32_t k = next();
+            const std::uint32_t what = n % 20;
+            const std::vector<Item*> all = actor.inventory.All();
+            out += "step " + std::to_string(step) + " " + std::to_string(what) + " ";
+            // (Often with nothing open: the game's keys reach the game then.)
+            if ((n >> 8) % 2 == 0)
+            {
+                game.ShowInventory(false);
+                game.ShowPda(false);
+                game.HideTalk();
+            }
+            if (what < 2)
+            {
+                const char* action = actions[m % 24];
+                int dik = bindings.Key(action, 0);
+                if (dik == 0)
+                    dik = 0x3B + static_cast<int>((m >> 5) % 4);
+                const bool took = game.OnGameKey(dik, (m >> 8) % 4 != 0);
+                out += std::string("key ") + action + " " + std::to_string(took);
+            }
+            else if (what == 2)
+            {
+                static const int diks[4] = {0x01, 0x17, 0x0F, 0x1C};
+                const bool took = game.OnGameKey(diks[m % 4], (m >> 2) % 4 != 0);
+                out += "raw " + std::to_string(took);
+            }
+            else if (what == 3)
+                game.ShowInventory(m % 3 != 0);
+            else if (what == 4)
+                game.ShowPda(m % 3 != 0, tabs[(m >> 2) % 4]);
+            else if (what == 5)
+            {
+                if (m % 3 == 0)
+                    game.HideTalk();
+                else
+                {
+                    const bool shown = game.ShowTalk(m % 7 == 0 ? nullptr : &talk, "Me", "Them", (m >> 3) % 2 != 0, (m >> 4) % 2 != 0);
+                    out += "talk " + std::to_string(shown);
+                }
+            }
+            else if (what == 6)
+                game.ShowSearch(m % 5 == 0 ? nullptr : m % 2 != 0 ? &body : &box);
+            else if (what == 7)
+                game.ShowTrade(m % 5 == 0 ? nullptr : &trader);
+            else if (what == 8)
+            {
+                GameNews news;
+                news.caption = texts[m % 4];
+                news.text = texts[(m >> 2) % 4];
+                news.texture = (m >> 4) % 2 == 0 ? "chk_e" : "";
+                news.showTime = static_cast<int>((m >> 5) % 4000);
+                news.receiveTime = static_cast<std::uint64_t>(k) * 977u;
+                game.AddNews(news);
+            }
+            else if (what == 9)
+                game.ShowWeaponFrame(m % 4 == 0, (m >> 2) % 2 == 0);
+            else if (what == 10)
+                game.SetActiveTaskTexts(texts[m % 4], texts[(m >> 2) % 4], texts[(m >> 4) % 4], texts[(m >> 6) % 4]);
+            else if (what == 11)
+            {
+                actor.condition.power = (m >> 2) % 3 == 0 ? 0.0f : 1.0f;
+                game.ShowMoveAttempt(m % 4 != 0);
+            }
+            else if (what == 12 || what == 13)
+            {
+                timeGlobal += k % 2500;
+                game.SetTimeGlobal(timeGlobal);
+                ctx.timeMs += k % 2500;
+                game.SetGameTime(static_cast<std::uint64_t>(m) * 1000u);
+                // The weapon in hand is the actor's as a frame of the game makes it.
+                const float eye[3] = {0.0f, 1.6f, 0.0f}, forward[3] = {0.0f, 0.0f, 1.0f};
+                ShooterState shooter;
+                weaponTime += 0.05f;
+                const Weapon::Frame frame = actor.UpdateWeapon(0.05f, eye, forward, shooter, (m >> 3) % 4 != 0, weaponTime);
+                out += "shots " + std::to_string(frame.shots.size());
+            }
+            else if (what == 14)
+            {
+                const char* id = statics[(m >> 2) % 9];
+                if (m % 3 != 0)
+                {
+                    const CustomStatic* s = game.AddCustomStatic(id, (m >> 6) % 2 != 0);
+                    out += std::string("static ") + id + " " + Num(s->endTime) + " " + Crc(s->wnd->GetText());
+                }
+                else
+                    game.RemoveCustomStatic(id);
+            }
+            else if (what == 15)
+            {
+                if (m % 4 == 0)
+                {
+                    if (!pool.empty() && all.size() < 40)
+                    {
+                        actor.inventory.Add(pool[(m >> 2) % pool.size()], (k & 1) != 0);
+                        if (game.GetActorMenu())
+                            game.GetActorMenu()->UpdateContents();
+                    }
+                }
+                else if (m % 4 == 1)
+                    actor.SelectSlot(static_cast<int>((m >> 2) % 14));
+                else if (m % 4 == 2)
+                    actor.weapon.SetZoomed((m >> 2) % 4 != 0);
+                else
+                    actor.quickSlots[(m >> 2) % 4] = k % 5 == 0 || pool.empty() ? std::string() : !all.empty() && k % 2 != 0 ? all[(k >> 3) % all.size()]->section : pool[(k >> 3) % pool.size()];
+            }
+            else if (what == 16)
+                game.hudVisible = m % 3 != 0;
+            else if (what == 17)
+            {
+                const bool moved = game.OnMouseMove(static_cast<float>(m % 1024), static_cast<float>((m >> 10) % 768));
+                const bool down = game.OnMouseButton(0, true);
+                const bool up = game.OnMouseButton(0, false);
+                out += "mouse " + std::to_string(moved) + std::to_string(down) + std::to_string(up);
+            }
+            else if (what == 18)
+            {
+                ActorCondition& c = actor.condition;
+                c.health = m % 9 == 0 ? 0.0f : static_cast<float>(1 + m % 100) / 100.0f;
+                c.bleeding = k % 5 == 0 ? 0.0f : static_cast<float>((k >> 3) % 100) / 100.0f;
+                c.radiation = (k >> 10) % 4 == 0 ? 0.0f : static_cast<float>((k >> 12) % 100) / 100.0f;
+                actor.money = static_cast<int>((m >> 8) % 3000);
+            }
+            else
+            {
+                switch (k % 8)
+                {
+                case 0:
+                {
+                    const bool again = game.Init();
+                    out += "init " + std::to_string(again);
+                    break;
+                }
+                case 1: game.SetActor(nullptr); break;
+                case 2: game.SetBindings(nullptr); break;
+                case 3: game.ReleaseWeapon(); break;
+                default:
+                    game.SetActor(&actor);
+                    game.SetBindings(&bindings);
+                    break;
+                }
+            }
+            out += "\n";
+            report();
+        }
+        for (const std::string& w : ctx.Warnings())
+            out += "warning " + w + "\n";
+    }
+    out += "end\n";
+    ctx.playSound = nullptr;
+}
+
+std::string DumpGameUis(const std::string& folder)
+{
+    const std::string configs = ConfigFolderOf(folder);
+    const noolith::Ini system = noolith::LoadIniFile(configs + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::game::SeedGameRandom(12345);
+    const auto readConfig = [&configs](const std::string& path, std::string& text) {
+        std::ifstream file(noolith::PathFromUtf8(configs + "/" + path), std::ios::binary);
+        if (!file)
+            return false;
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        return true;
+    };
+    noolith::ui::Context ctx;
+    ctx.Load(DumpGameFiles(folder), 1024.0f, 768.0f);
+    std::string out;
+    DumpGameUiOf(ctx, system, readConfig, next, out, 400);
+    return out;
+}
+
+std::string DumpGameUiSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const std::uint32_t seed = state;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    std::map<std::string, std::string> more;
+    const std::uint32_t gf = next();
+    const std::uint32_t gm = next();
+    if ((gf >> 0) % 4 != 0)
+        more["configs/ui/maingame.xml"] = "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><indicator_bleeding x=\"20\" y=\"500\" width=\"32\" height=\"32\"/><quick_slot0 x=\"300\" y=\"700\" width=\"40\" height=\"40\"><counter x=\"20\" y=\"25\" width=\"20\" height=\"14\"/></quick_slot0><quick_slot0_text x=\"300\" y=\"745\" width=\"40\" height=\"14\"/><hud_states x=\"800\" y=\"600\" width=\"220\" height=\"160\"><progress_bar_health x=\"10\" y=\"10\" width=\"150\" height=\"10\" horz=\"1\" min=\"0\" max=\"100\"><progress><texture>slider</texture></progress></progress_bar_health><static_cur_ammo x=\"10\" y=\"50\" width=\"40\" height=\"22\"/><static_fire_mode x=\"10\" y=\"80\" width=\"30\" height=\"16\"/></hud_states><pick_up_item x=\"437\" y=\"400\" width=\"150\" height=\"100\"/><quick_info x=\"1\" y=\"650\" width=\"1022\" height=\"40\"/></w>";
+    if ((gf >> 2) % 4 != 0)
+        more["configs/ui/actor_menu.xml"] = "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><left_background x=\"0\" y=\"0\" width=\"330\" height=\"768\"><texture>box</texture></left_background><partner_money_static x=\"66\" y=\"75\" width=\"130\" height=\"22\"/><actor_money_static x=\"860\" y=\"95\" width=\"130\" height=\"20\"/><dragdrop_pistol x=\"360\" y=\"120\" width=\"90\" height=\"50\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"1\"/><dragdrop_trash x=\"0\" y=\"0\" width=\"340\" height=\"768\" cell_width=\"340\" cell_height=\"768\" rows_num=\"1\" cols_num=\"1\"/><dragdrop_quick_slots x=\"360\" y=\"420\" width=\"180\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"4\" rows_num=\"1\"/><dragdrop_bag x=\"702\" y=\"119\" width=\"306\" height=\"574\" rows_num=\"14\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_deadbody_bag x=\"20\" y=\"119\" width=\"306\" height=\"574\" rows_num=\"14\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_actor_trade x=\"703\" y=\"114\" width=\"306\" height=\"164\" rows_num=\"4\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_actor_trade_bag x=\"703\" y=\"340\" width=\"306\" height=\"369\" rows_num=\"9\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_partner_trade x=\"21\" y=\"114\" width=\"306\" height=\"164\" rows_num=\"4\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><dragdrop_partner_bag x=\"21\" y=\"340\" width=\"306\" height=\"369\" rows_num=\"9\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" unlimited=\"1\" group_similar=\"1\"/><trade_buy_button x=\"14\" y=\"295\" width=\"134\" height=\"26\"><texture>btn</texture></trade_buy_button><trade_sell_button x=\"697\" y=\"295\" width=\"134\" height=\"26\"><texture>btn</texture></trade_sell_button><takeall_button x=\"16\" y=\"695\" width=\"312\" height=\"24\"><texture>btn</texture></takeall_button><exit_button x=\"353\" y=\"736\" width=\"320\" height=\"24\"><texture>btn</texture></exit_button><action_sounds><snd_open>interface\\inv_open</snd_open><snd_close>interface\\inv_close</snd_close><snd_item_use>interface\\inv_use</snd_item_use></action_sounds></w>";
+    if ((gf >> 4) % 4 != 0)
+        more["configs/ui/pda.xml"] = "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><clock_wnd x=\"900\" y=\"20\" width=\"80\" height=\"16\"/><caption_static x=\"40\" y=\"20\" width=\"300\" height=\"22\"/><tab x=\"50\" y=\"50\" width=\"600\" height=\"24\"><button x=\"0\" y=\"0\" width=\"190\" height=\"24\" id=\"eptTasks\"/><button x=\"200\" y=\"0\" width=\"190\" height=\"24\" id=\"eptRanking\"/></tab></w>";
+    if ((gf >> 6) % 4 != 0)
+        more["configs/ui/pda_tasks.xml"] = "<w><main_wnd x=\"0\" y=\"80\" width=\"1024\" height=\"600\"/><map_wnd><main_wnd x=\"300\" y=\"0\" width=\"700\" height=\"600\"/><level_frame x=\"0\" y=\"0\" width=\"600\" height=\"500\"/></map_wnd></w>";
+    if ((gf >> 8) % 4 != 0)
+        more["configs/ui/pda_ranking.xml"] = "<w><main_wnd x=\"0\" y=\"80\" width=\"1024\" height=\"600\"/><money_value x=\"10\" y=\"10\" width=\"100\" height=\"20\"/></w>";
+    if ((gf >> 10) % 4 != 0)
+        more["configs/ui/talk.xml"] = "<w><main x=\"0\" y=\"0\" width=\"800\" height=\"600\"/><answers_list x=\"0\" y=\"0\" width=\"700\" height=\"300\"/><questions_list x=\"0\" y=\"320\" width=\"700\" height=\"200\"/><button_exit x=\"700\" y=\"560\" width=\"80\" height=\"20\"><texture>btn</texture></button_exit><actor_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><name_caption x=\"0\" y=\"0\" width=\"100\" height=\"16\"/><content_text x=\"110\" y=\"0\" width=\"300\" height=\"16\"/></actor_answer_item><other_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><name_caption x=\"0\" y=\"0\" width=\"100\" height=\"16\"/><content_text x=\"110\" y=\"0\" width=\"300\" height=\"16\"/></other_answer_item><question_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><num_text x=\"0\" y=\"0\" width=\"20\" height=\"16\"/><content_text x=\"25\" y=\"0\" width=\"300\" height=\"16\"/></question_item></w>";
+    if ((gf >> 12) % 4 != 0)
+        more["configs/ui/messages_window.xml"] = "<w><sp_log_list x=\"10\" y=\"300\" width=\"300\" height=\"200\"/></w>";
+    if ((gf >> 14) % 4 != 0)
+        more["configs/ui/maingame_pda_msg.xml"] = "<w><icon_static x=\"0\" y=\"0\" width=\"40\" height=\"30\"/><time_static x=\"50\" y=\"0\" width=\"40\" height=\"16\"/><caption_static x=\"100\" y=\"0\" width=\"150\" height=\"16\"/><msg_static x=\"50\" y=\"16\" width=\"200\" height=\"16\"/></w>";
+    std::string xml_msgs = "<w>";
+    if ((gm >> 0) % 4 != 0)
+        xml_msgs += "<main_task x=\"200\" y=\"100\" width=\"600\" height=\"30\"><text font=\"graffiti22\" align=\"c\"/></main_task>";
+    if ((gm >> 2) % 4 != 0)
+        xml_msgs += "<secondary_task x=\"200\" y=\"140\" width=\"600\" height=\"20\"><text font=\"letterica16\"/></secondary_task>";
+    if ((gm >> 4) % 4 != 0)
+        xml_msgs += "<item_used x=\"300\" y=\"600\" width=\"400\" height=\"20\" ttl=\"2\"><text font=\"letterica16\"/></item_used>";
+    if ((gm >> 6) % 4 != 0)
+        xml_msgs += "<gun_jammed x=\"400\" y=\"400\" width=\"200\" height=\"20\" ttl=\"1.5\"><text font=\"letterica16\" r=\"255\" g=\"0\" b=\"0\">st_ok</text></gun_jammed>";
+    if ((gm >> 8) % 4 != 0)
+        xml_msgs += "<cant_walk x=\"300\" y=\"500\" width=\"400\" height=\"20\" ttl=\"0.5\"><text>st_long</text></cant_walk>";
+    if ((gm >> 10) % 4 != 0)
+        xml_msgs += "<cant_walk_weight x=\"300\" y=\"520\" width=\"400\" height=\"20\" ttl=\"3\"><text font=\"letterica16\"/></cant_walk_weight>";
+    if ((gm >> 12) % 4 != 0)
+        xml_msgs += "<not_enough_money_mine x=\"300\" y=\"300\" width=\"400\" height=\"20\"><text font=\"letterica16\"/></not_enough_money_mine>";
+    if ((gm >> 14) % 4 != 0)
+        xml_msgs += "<not_enough_money_other x=\"300\" y=\"320\" width=\"400\" height=\"20\" ttl=\"10\"><text font=\"letterica16\"/></not_enough_money_other>";
+    xml_msgs += "</w>";
+    if ((gm >> 16) % 4 != 0)
+        more["configs/ui/ui_custom_msgs.xml"] = xml_msgs;
+    std::string xml_scopes = "<w>";
+    if ((gm >> 18) % 4 != 0)
+        xml_scopes += "<scope_a x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><auto_static x=\"128\" y=\"0\" width=\"768\" height=\"768\" stretch=\"1\"><texture>box</texture></auto_static><auto_static x=\"0\" y=\"0\" width=\"128\" height=\"768\"><texture>slider</texture></auto_static></scope_a>";
+    if ((gm >> 20) % 4 != 0)
+        xml_scopes += "<scope_b x=\"100\" y=\"100\" width=\"800\" height=\"600\"/>";
+    xml_scopes += "</w>";
+    if ((gm >> 22) % 2 != 0)
+        more["configs/ui/scopes.xml"] = xml_scopes;
+    more["configs/ui/textures_descr/ctl.xml"] = DumpControlTextures();
+    more["configs/text/eng/q.xml"] = "<string_table><string id=\"quick_use_str_1\"><text>F1, the first</text></string><string id=\"st_item_used\"><text>Used</text></string>"
+        "<string id=\"st_no_active_task\"><text>Nothing to do</text></string><string id=\"med0\"><text>A tin of something</text></string></string_table>";
+    // A small game: food, ammunition, two guns (one with a scope), an outfit and a knife.
+    const std::uint32_t h = next();
+    std::string text = "[inventory]\nmax_belt = 5\nmax_weight = " + std::to_string(5 + h % 40) + "\n[actor]\nmoney = 100\n";
+    text += "[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\ncost = 30\neat_portions_num = " + std::to_string(1 + (h >> 6) % 3) + "\neat_satiety = 0.2\n";
+    text += "[med1]\nclass = II_MEDKI\ninv_grid_x = 2\ninv_grid_y = 2\ninv_weight = 0.2\ncost = 150\neat_health = 0.3\n";
+    text += "[ammo0]\nclass = AMMO_S\ninv_grid_x = 3\ninv_grid_width = 2\ninv_weight = 0.3\ncost = 60\nbox_size = 20\n";
+    text += std::string("[gun0]\nclass = WP_PM\ninv_grid_x = 6\ninv_grid_width = 2\ninv_weight = 1\ncost = 400\nslot = 1\nrpm = 300\nammo_mag_size = 8\nhit_power = 0.3\nammo_class = ammo0\nfire_modes = 1, -1\nzoom_enabled = true\n") +
+            ((h >> 8) % 4 == 0 ? "" : "scope_status = 1\nscope_texture = scope_a\n") + "zoom_rotate_time = 0." + std::to_string((h >> 10) % 10) + "\n";
+    text += std::string("[gun1]\nclass = WP_AK74\ninv_grid_x = 8\ninv_grid_width = 5\ninv_grid_height = 2\ninv_weight = 3\ncost = 2500\nslot = 2\nrpm = 600\nammo_mag_size = 30\nhit_power = 0.5\nammo_class = ammo0\nzoom_enabled = true\nscope_status = 1\n") +
+            "scope_texture = " + ((h >> 14) % 3 == 0 ? "scope_b" : (h >> 14) % 3 == 1 ? "wpn\\crosshair" : "scope_a") + "\n";
+    text += "[suit]\nclass = E_STLK\ninv_grid_x = 14\ninv_grid_width = 2\ninv_grid_height = 3\ninv_weight = 4\ncost = 3000\nslot = 6\n";
+    text += "[knife]\nclass = WP_KNIFE\ninv_grid_x = 17\nslot = 0\nrpm = 100\nhit_power = 1.0\nfire_distance = 2\nzoom_enabled = true\n";
+    text += "[heavy]\nclass = II_DOC\ninv_grid_x = 21\ninv_weight = 30\n";
+    const auto readConfig = [](const std::string&, std::string&) { return false; };
+    noolith::game::SeedGameRandom(seed);
+    noolith::ui::Context ctx;
+    ctx.Load(DumpWindowFiles(more), 1024.0f, 768.0f);
+    std::string out = "files " + Crc(xml_msgs + xml_scopes) + " " + Crc(text) + " " + std::to_string(gf) + " " + std::to_string(gm) + "\n";
+    DumpGameUiOf(ctx, ParseMadeUp(text), readConfig, next, out, 300);
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -15701,6 +16062,10 @@ int main(int argc, char** argv)
         out = DumpActorMenus(argv[2]);
     else if (what == "actormenu" && argc > 2)
         out = DumpActorMenuSeed(argv[2]);
+    else if (what == "gameuis" && argc > 2)
+        out = DumpGameUis(argv[2]);
+    else if (what == "gameui" && argc > 2)
+        out = DumpGameUiSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

@@ -218,6 +218,11 @@ impl DialogHolder {
         self.receivers.borrow().len()
     }
 
+    /// The open dialogs, the first opened first.
+    pub fn open_dialogs(&self) -> Vec<Wnd> {
+        self.receivers.borrow().clone()
+    }
+
     /// Whether the cursor should show: the top dialog wants one.
     pub fn need_cursor(&self) -> bool {
         self.top_input_receiver().is_some_and(|top| top.need_cursor())

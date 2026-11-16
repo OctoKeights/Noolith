@@ -201,6 +201,12 @@
 #             body, box and trader, through 300 made-up doings: items moved by double clicks
 #             and drags, the right click's menu, used, dropped, taken, given, sold and bought
 #   actormenu  the same over made-up layouts and a made-up game, 50 times (needs no files)
+#   gameuis   the in-game UI of each game folder (the HUD, the inventory, the PDA, the talk
+#             window and the messages, with ui_custom_msgs.xml and scopes.xml) over the game's
+#             items, through 400 made-up doings: the game's keys through the bindings, the
+#             windows shown and hidden, a search, a trade, news, the tasks, the HUD's messages,
+#             the scope, time
+#   gameui    the same over made-up layouts and a made-up game, 50 times (needs no files)
 #   actors    each game folder's actor: a new game (the inventory's limits, the condition's
 #             rates, the difficulty's settings, the character and the supplies it starts
 #             with), then 150 made-up doings: items taken, put in slots, on the belt and in
@@ -390,6 +396,7 @@ seeded mainmenu 50
 seeded sequence 50
 seeded pda 50
 seeded actormenu 50
+seeded gameui 50
 seeded actor 50
 seeded world 50
 seeded envelope 50
@@ -441,6 +448,7 @@ folder mainmenus
 folder sequences
 folder pdas
 folder actormenus
+folder gameuis
 folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
