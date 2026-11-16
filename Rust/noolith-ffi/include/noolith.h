@@ -11,7 +11,8 @@
  *   call.
  * - A function that can fail returns false or a null handle; noolith_last_error() says why
  *   (per thread).
- * - Positions are X-Ray's: left-handed, Y up, metres.
+ * - Positions are X-Ray's: left-handed, Y up, metres (the details, made for Unreal's meshes,
+ *   are in Unreal space: cm).
  * - The library calls LuaJIT (OpenXRay's fork) and doesn't carry it: a program linking the
  *   library links LuaJIT too, as Unreal's NoolithScript module does (it compiles LuaJIT and
  *   exports its API).
@@ -704,6 +705,64 @@ float noolith_creature_health(const NoolithCreature* creature);
 /* 0xFFFF: no one. */
 uint32_t noolith_creature_last_hitter(const NoolithCreature* creature);
 void noolith_creature_set_dead(const NoolithCreature* creature);
+
+/* ---- the details: grass, flowers, small stones ------------------------------------------ */
+
+/* A level's level.details. Unlike the rest of the interface these are in Unreal space (cm, X
+   forward, Y right, Z up), as the core makes them for Unreal's instanced meshes: slot (sx, sy)
+   covers Unreal X [sx * 200, sx * 200 + 200) cm and Y [sy * 200, ...). */
+typedef struct NoolithDetails NoolithDetails;
+typedef struct NoolithDetailObject
+{
+    NoolithStr shader;      /* "details\blend" */
+    NoolithStr texture;     /* the level's own (levels/<name>/<texture>) or textures/<texture> */
+    uint32_t flags;         /* 1: doesn't sway in the wind */
+    float min_scale, max_scale;
+    size_t vertex_count, index_count;
+} NoolithDetailObject;
+typedef struct NoolithDetailSlot
+{
+    int32_t xr_x, xr_z;     /* X-Ray's slot coordinates (sy, sx) */
+    float y_base, y_height; /* X-Ray metres */
+    uint8_t id[4];          /* each part's object, 0x3F: none */
+    float alpha[4][4];      /* each part's four corner densities, 0..255 */
+    float sun, hemi;
+} NoolithDetailSlot;
+typedef struct NoolithDetailInstance
+{
+    uint32_t object;
+    float position[3];      /* on the ground, Unreal cm */
+    float yaw;              /* radians about Unreal Z */
+    float scale;
+    float sun, hemi;        /* the slot's baked light, 0..1 */
+} NoolithDetailInstance;
+/* The ground under (x, y) between top and bottom (cm): true and its height in *z, or false if
+   there is none there that takes grass. */
+typedef bool (*NoolithDetailGround)(void* user, float x, float y, float top, float bottom, float* z);
+typedef void (*NoolithEachDetailInstance)(void* user, const NoolithDetailInstance* instance);
+/* Version 3; null (and why) on bad data. */
+NoolithDetails* noolith_details_load(NoolithStr bytes);
+void noolith_details_free(NoolithDetails* details);
+size_t noolith_details_object_count(const NoolithDetails* details);
+/* Its text lives in the handle until its next call that gives text. False: no such index. */
+bool noolith_details_object(const NoolithDetails* details, size_t index, NoolithDetailObject* out);
+/* An object as an .nmesh (two-sided, masked, with that texture) for Unreal's mesh loader;
+   lives in the handle until its next call that gives text. Empty: no such index. */
+NoolithStr noolith_details_object_nmesh(const NoolithDetails* details, size_t index, NoolithStr texture_key);
+/* min x, min y, max x, max y; false if there are no slots. */
+bool noolith_details_slot_range(const NoolithDetails* details, int32_t range[4]);
+bool noolith_details_slot_empty(const NoolithDetails* details, int32_t sx, int32_t sy);
+/* False outside the slots. */
+bool noolith_details_slot(const NoolithDetails* details, int32_t sx, int32_t sy, NoolithDetailSlot* out);
+/* cm; 0, 0 outside the slots. */
+void noolith_details_slot_height(const NoolithDetails* details, int32_t sx, int32_t sy, float* bottom, float* top);
+/* The 16 x 16 dither matrix the densities are compared against, [column][row]: 256 ints,
+   living as long as the details. */
+const int32_t* noolith_details_dither(const NoolithDetails* details);
+/* A slot's instances as the game places them, each handed to each; their number. density:
+   the spacing in metres (r__detail_density, 0.3 in the games); height_scale: r__detail_height
+   (1). */
+size_t noolith_details_generate_slot(const NoolithDetails* details, int32_t sx, int32_t sy, float density, float height_scale, NoolithDetailGround ground, void* ground_user, NoolithEachDetailInstance each, void* each_user);
 
 /* ---- videos and saved games ----------------------------------------------------------- */
 

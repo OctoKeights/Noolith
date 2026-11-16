@@ -805,6 +805,144 @@ fn sound_environments_through_the_interface_are_the_rusts() {
     eprintln!("{} sound environments the same through the interface", runs.len());
 }
 
+/// What tests/c/details.c prints of a level.details, done with the data crate directly.
+fn details_direct(file: &Path) -> String {
+    use noolith_data::details::DetailData;
+    use noolith_data::text::format_g;
+    use std::fmt::Write;
+    let g = |v: f32| format_g(f64::from(v), 9);
+    let fnv = |bytes: &[u8]| bytes.iter().fold(14695981039346656037u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(1099511628211));
+    let mut d = DetailData::default();
+    if let Err(error) = d.load(&std::fs::read(file).unwrap_or_default()) {
+        return format!("error: {error}\ndone\n");
+    }
+    let count = d.objects().len();
+    let mut out = format!("objects {count}\n");
+    for i in 0..=count {
+        let Some(o) = d.objects().get(i) else {
+            writeln!(out, "{i}: none").unwrap();
+            continue;
+        };
+        writeln!(out, "{i}: {} {} flags {} scale {}..{}, {} vertices {} indices", o.shader, o.texture, o.flags, g(o.min_scale), g(o.max_scale), o.vertices.len(), o.indices.len()).unwrap();
+        let nmesh = d.object_nmesh(i, "levels/test/build_details");
+        writeln!(out, "   nmesh {} {:016x}", nmesh.len(), fnv(&nmesh)).unwrap();
+    }
+    out += "no such nmesh 0\n";
+    let dither: Vec<i32> = d.dither_matrix().iter().flatten().copied().collect();
+    let sum: i64 = dither.iter().enumerate().map(|(i, &v)| i64::from(v) * (i as i64 + 1)).sum();
+    writeln!(out, "dither {} {} {} {sum}", dither[0], dither[1], dither[16]).unwrap();
+    let Some((min_x, min_y, max_x, max_y)) = d.slot_range() else { return out + "no slots\ndone\n" };
+    writeln!(out, "slots {min_x}..{max_x} x {min_y}..{max_y}").unwrap();
+    for sy in min_y - 1..=max_y + 1 {
+        for sx in min_x - 1..=max_x + 1 {
+            let slot = d.get_slot(sx, sy);
+            let (bottom, top) = d.slot_height(sx, sy);
+            write!(out, "slot {sx} {sy}: {} empty {} height {}..{}", slot.is_some() as i32, d.slot_empty(sx, sy) as i32, g(bottom), g(top)).unwrap();
+            if let Some(s) = slot {
+                write!(out, " xr {} {} y {} {} ids {} {} {} {} light {} {} alpha", s.xr_x, s.xr_z, g(s.y_base), g(s.y_height), s.id[0], s.id[1], s.id[2], s.id[3], g(s.sun), g(s.hemi)).unwrap();
+                for a in s.alpha.iter().flatten() {
+                    write!(out, " {}", g(*a)).unwrap();
+                }
+            }
+            out.push('\n');
+            for (density, height_scale) in [(0.3f32, 1.0f32), (1.0, 1.5)] {
+                let mut calls = 0;
+                let mut ground = |x: f32, _y: f32, top: f32, bottom: f32| {
+                    calls += 1;
+                    if (x / 100.0) as i32 % 7 == 0 {
+                        None
+                    } else {
+                        Some(bottom + (top - bottom) * 0.25 + x * 0.001)
+                    }
+                };
+                let mut instances = Vec::new();
+                d.generate_slot(sx, sy, density, height_scale, &mut ground, &mut instances);
+                for i in &instances {
+                    writeln!(out, "  {} at {} {} {} yaw {} scale {} light {} {}", i.object, g(i.position[0]), g(i.position[1]), g(i.position[2]), g(i.yaw), g(i.scale), g(i.sun), g(i.hemi)).unwrap();
+                }
+                writeln!(out, " density {}: {} placed, {calls} asked", g(density), instances.len()).unwrap();
+            }
+        }
+    }
+    out + "done\n"
+}
+
+/// A level's details through the interface are the data crate's, on a made-up level.details:
+/// three objects (and a slot naming a fourth), a 3 x 2 grid offset from the origin with empty,
+/// full and partly dense slots; and files that aren't one.
+#[test]
+fn details_through_the_interface_are_the_rusts() {
+    let Some(program) = build("details") else { return };
+    fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+    fn object(shader: &str, texture: &str, flags: u32, scale: (f32, f32)) -> Vec<u8> {
+        let mut o = Vec::new();
+        for text in [shader, texture] {
+            o.extend_from_slice(text.as_bytes());
+            o.push(0);
+        }
+        o.extend_from_slice(&flags.to_le_bytes());
+        o.extend_from_slice(&scale.0.to_le_bytes());
+        o.extend_from_slice(&scale.1.to_le_bytes());
+        let vertices: [[f32; 5]; 4] = [[-0.3, 0.0, 0.0, 0.0, 1.0], [0.3, 0.0, 0.0, 1.0, 1.0], [0.3, 0.6, 0.1, 1.0, 0.0], [-0.3, 0.6, 0.1, 0.0, 0.0]];
+        let indices: [u16; 6] = [0, 1, 2, 0, 2, 9];
+        o.extend_from_slice(&(vertices.len() as u32).to_le_bytes());
+        o.extend_from_slice(&(indices.len() as u32).to_le_bytes());
+        for v in vertices.iter().flatten() {
+            o.extend_from_slice(&v.to_le_bytes());
+        }
+        for i in indices {
+            o.extend_from_slice(&i.to_le_bytes());
+        }
+        o
+    }
+    // lo: y_base (12 bits, 0.2 m from -200), y_height (8 bits, 0.1 m), ids 0 and 1 (6 bits
+    // each); hi: ids 2 and 3, sun, hemi (4 bits each); then four 16-bit density palettes.
+    fn slot(y_base: u32, y_height: u32, ids: [u32; 4], light: (u32, u32), palette: [u16; 4]) -> Vec<u8> {
+        let lo = y_base | (y_height << 12) | (ids[0] << 20) | (ids[1] << 26);
+        let hi = ids[2] | (ids[3] << 6) | (light.0 << 12) | (light.1 << 16);
+        let mut s = lo.to_le_bytes().to_vec();
+        s.extend_from_slice(&hi.to_le_bytes());
+        for p in palette {
+            s.extend_from_slice(&p.to_le_bytes());
+        }
+        s
+    }
+    let mut header = Vec::new();
+    for value in [3u32, 3, 1, 2, 3, 2] {
+        header.extend_from_slice(&value.to_le_bytes()); // version, objects, offset x and z, size x and z
+    }
+    let objects = [chunk(0, &object("details\\blend", "build_details", 0, (0.5, 1.5))), chunk(1, &object("details\\set", "detail\\detail_grass", 1, (1.0, 1.0))), chunk(2, &object("details\\blend", "unused", 0, (1.0, 2.0)))].concat();
+    let slots = [
+        slot(1010, 20, [0, 1, 63, 63], (15, 8), [0xFFFF, 0x1234, 0, 0]),
+        slot(1000, 5, [63, 63, 63, 63], (0, 0), [0, 0, 0, 0]),
+        slot(1020, 30, [1, 0, 2, 63], (7, 15), [0x0F0F, 0xFFFF, 0x8888, 0xFFFF]),
+        slot(1005, 0, [0, 63, 63, 63], (3, 3), [0x00F0, 0, 0, 0]),
+        slot(990, 255, [5, 1, 63, 63], (15, 15), [0xFFFF, 0xF000, 0, 0]),
+        slot(1000, 10, [0, 0, 0, 0], (1, 2), [0x0001, 0x0010, 0x0100, 0x1000]),
+    ]
+    .concat();
+    let file = [chunk(0, &header), chunk(1, &objects), chunk(2, &slots)].concat();
+    let mut version_2 = file.clone();
+    version_2[8] = 2;
+    let dir = folder(&[("level.details", &file), ("cut.details", &file[..file.len() - 9]), ("version_2.details", &version_2), ("no_slots.details", &[chunk(0, &header), chunk(1, &objects)].concat())]);
+    for name in ["level.details", "cut.details", "version_2.details", "no_slots.details", "missing.details"] {
+        let path = dir.join(name);
+        let through = String::from_utf8_lossy(&run(&program, &[&path.to_string_lossy()])).into_owned();
+        assert_eq!(through, details_direct(&path), "{name}");
+        if name == "level.details" {
+            for wanted in ["objects 3\n", "3: none\n", "slots -2..-1 x -1..1\n", " placed, "] {
+                assert!(through.contains(wanted), "no \"{wanted}\" in:\n{through}");
+            }
+            assert!(through.lines().filter(|l| l.starts_with("  ")).count() > 50, "{through}");
+        }
+    }
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

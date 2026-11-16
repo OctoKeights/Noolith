@@ -11,6 +11,7 @@
 //!   why. No panic crosses into C.
 
 pub mod combat;
+pub mod details;
 pub mod ini;
 pub mod saved_game;
 pub mod sound;
@@ -145,6 +146,14 @@ impl Kept {
         kept.clear();
         kept.extend(texts.iter().map(|t| noolith_data::text::to_game_bytes(t)));
         std::array::from_fn(|i| NoolithStr::of(&kept[i]))
+    }
+
+    /// Keeps these bytes as they are (replacing what was kept) and gives them.
+    pub(crate) fn keep_bytes(&self, bytes: Vec<u8>) -> NoolithStr {
+        let mut kept = self.0.borrow_mut();
+        kept.clear();
+        kept.push(bytes);
+        NoolithStr::of(&kept[0])
     }
 }
 
