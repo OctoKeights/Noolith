@@ -17,6 +17,8 @@ pub type lua_Number = c_double;
 pub type lua_CFunction = unsafe extern "C-unwind" fn(l: *mut lua_State) -> c_int;
 
 pub const LUA_REGISTRYINDEX: c_int = -10000;
+pub const LUA_NOREF: c_int = -2;
+pub const LUA_GCCOLLECT: c_int = 2;
 pub const LUA_ENVIRONINDEX: c_int = -10001;
 pub const LUA_GLOBALSINDEX: c_int = -10002;
 
@@ -48,6 +50,7 @@ extern "C-unwind" {
 
     pub fn lua_gettop(l: *mut lua_State) -> c_int;
     pub fn lua_settop(l: *mut lua_State, index: c_int);
+    pub fn lua_gc(l: *mut lua_State, what: c_int, data: c_int) -> c_int;
     pub fn lua_pushvalue(l: *mut lua_State, index: c_int);
     pub fn lua_type(l: *mut lua_State, index: c_int) -> c_int;
 

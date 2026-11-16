@@ -45,6 +45,8 @@ pub mod exports_planner;
 #[cfg(has_luajit)]
 pub mod exports_server;
 #[cfg(has_luajit)]
+pub mod exports_ui;
+#[cfg(has_luajit)]
 pub mod factory;
 #[cfg(has_luajit)]
 pub mod ffi;
@@ -64,6 +66,8 @@ pub mod math;
 pub mod state;
 #[cfg(has_luajit)]
 pub mod tasks;
+#[cfg(has_luajit)]
+pub mod ui;
 #[cfg(has_luajit)]
 pub mod trade;
 

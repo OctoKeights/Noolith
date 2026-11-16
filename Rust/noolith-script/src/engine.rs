@@ -92,6 +92,23 @@ pub trait Host {
     fn particles_looped(&self, _name: &str) -> bool {
         false
     }
+    /// A UI sound ("ui\\ui_btn_click", a sound path without extension).
+    fn play_ui_sound(&self, _sound: &str) {}
+    /// The size in texels of a UI texture ("ui\\ui_common"), when known.
+    fn texture_size(&self, _texture: &str) -> Option<(f32, f32)> {
+        None
+    }
+    /// A film's length in seconds by its texture's name ("intro\\intro_back"), 0 if the host
+    /// can't play it (the sequences' video items then pass at once, or last as long as their
+    /// sound).
+    fn video_length(&self, _texture: &str) -> f32 {
+        0.0
+    }
+    /// The game's pause as the sequences ask for it (Device.Pause).
+    fn set_paused(&self, _paused: bool) {}
+    fn is_paused(&self) -> bool {
+        false
+    }
     /// level.add_pp_effector(file, id, loop) / remove_pp_effector(id): a post-process effector
     /// (anims\<file>.ppe) by the scripts' id; file is empty when it's removed.
     fn post_process_effector(&self, _id: i32, _file: &str, _cyclic: bool) {}
@@ -310,7 +327,8 @@ pub struct Core {
     pub print_handler: RefCell<Option<Rc<dyn Fn(&str)>>>,
     system_ini: RefCell<Option<SharedIni>>,
     game_ini: RefCell<Option<SharedIni>>,
-    console: RefCell<Console>,
+    /// (Shared with the UI's option controls.)
+    console: Rc<RefCell<Console>>,
     game_difficulty: Cell<i32>,
     factory: ObjectFactory,
     started: Cell<bool>,
@@ -333,7 +351,9 @@ pub struct Core {
     pub alife_switches: RefCell<Vec<crate::alife::ALifeSwitch>>,
     /// The objects whose level objects are to be made or dropped (id, online).
     pub(crate) pending_level_objects: RefCell<Vec<(u16, bool)>>,
-    ui: RefCell<Option<Rc<RefCell<noolith_data::ui::core::Context>>>>,
+    pub(crate) ui: RefCell<Option<Rc<RefCell<noolith_data::ui::core::Context>>>>,
+    /// The game's UI, the main menu, the key bindings and the sequences (`ui`).
+    pub(crate) ui_state: crate::ui::UiState,
     pub(crate) map_spots: RefCell<crate::exports_level::MapSpots>,
     /// The objects on the level, by id.
     pub(crate) objects: RefCell<BTreeMap<u16, crate::game_object::ObjectRef>>,
@@ -517,8 +537,12 @@ impl Core {
             return;
         }
         if text == "cfg_save" || text.starts_with("cfg_save ") {
-            let saved = self.console.borrow().save_text();
+            let saved = self.console.borrow().save_text() + &self.bindings_save_text();
             self.host.write_user_config(&saved);
+            return;
+        }
+        // The key bindings and the main menu.
+        if self.ui_console(text) {
             return;
         }
         if self.host.execute_console(text) {
@@ -569,13 +593,24 @@ impl Core {
             read: Rc::new(move |path: &str| read_host.read_file(&on_disk(path)).map(|bytes| from_game_bytes(&bytes))),
             list: Rc::new(move |folder: &str, mask: &str| list_host.list_files(&list_path(folder), mask)),
         };
-        let mut context = noolith_data::ui::core::Context::new();
+        // (The context the windows reach is the thread's current one, as the C++ library's
+        // single UI().)
+        let context = noolith_data::ui::core::Context::new_shared();
         let FrameInfo { width, height, .. } = self.host.frame();
-        context.load(&fs, width as f32, height as f32);
-        for warning in context.warnings() {
-            self.host.log(LogLevel::Warning, &format!("UI: {warning}"));
+        noolith_data::ui::core::load_ui(&context, &fs, width as f32, height as f32);
+        {
+            let mut c = context.borrow_mut();
+            c.console = Some(self.console.clone());
+            let (sound_host, texture_host) = (self.host.clone(), self.host.clone());
+            c.play_sound = Some(Box::new(move |sound: &str| sound_host.play_ui_sound(sound)));
+            c.texture_size = Some(Box::new(move |texture: &str| {
+                let (w, h) = texture_host.texture_size(texture).unwrap_or((0.0, 0.0));
+                noolith_data::ui::core::Vec2::new(w, h)
+            }));
+            for warning in c.warnings() {
+                self.host.log(LogLevel::Warning, &format!("UI: {warning}"));
+            }
         }
-        let context = Rc::new(RefCell::new(context));
         *self.ui.borrow_mut() = Some(context.clone());
         context
     }
@@ -1071,7 +1106,7 @@ impl Engine {
             print_handler: RefCell::new(None),
             system_ini: RefCell::new(None),
             game_ini: RefCell::new(None),
-            console: RefCell::new(console),
+            console: Rc::new(RefCell::new(console)),
             game_difficulty: Cell::new(game_difficulty),
             factory: ObjectFactory::default(),
             started: Cell::new(false),
@@ -1085,6 +1120,7 @@ impl Engine {
             all_spawn: RefCell::new(None),
             alife_switches: RefCell::new(Vec::new()),
             pending_level_objects: RefCell::new(Vec::new()),
+            ui_state: Default::default(),
             ui: RefCell::new(None),
             map_spots: RefCell::new(BTreeMap::new()),
             objects: RefCell::new(BTreeMap::new()),

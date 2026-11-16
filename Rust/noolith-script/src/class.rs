@@ -66,7 +66,6 @@ pub(crate) fn set_drop_instance(function: DropInstance) {
     let _ = DROP_INSTANCE.set(function);
 }
 
-const LUA_NOREF: c_int = -2;
 
 // The registry keys of the two metatables, and the mark of a property (their addresses are
 // what count). luabind tells its own functions by their addresses; Rust doesn't promise a

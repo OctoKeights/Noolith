@@ -726,6 +726,51 @@ impl Core {
         true
     }
 
+    /// CTorch::SwitchNightVision: the worn helmet's night vision, else the outfit's
+    /// (nightvision_sect, whose pp_eff_name is the effector); without one the key does
+    /// nothing. True if it switched.
+    pub fn switch_night_vision(&self) -> bool {
+        const NIGHT_VISION_EFFECTOR: i32 = 55; // effNightvision
+        if self.post_effectors.borrow().night_vision {
+            let mut effectors = self.post_effectors.borrow_mut();
+            effectors.night_vision = false;
+            effectors.playing.stop(NIGHT_VISION_EFFECTOR, 100000.0); // RemoveEffector: off at once
+            return true;
+        }
+        let Some(actor) = self.game_actor() else { return false };
+        let file = {
+            let actor = actor.borrow();
+            let Some(ini) = actor.inventory.catalogue().and_then(|catalogue| catalogue.ini().cloned()) else { return false };
+            if actor.condition.is_dead() {
+                return false;
+            }
+            let mut section = String::new();
+            for item in actor.inventory.all() {
+                let item = item.borrow();
+                let Some(kind) = item.info.as_ref().map(|info| info.kind) else { continue };
+                let worn = item.place == noolith_data::game::actor::Place::Slot && matches!(kind, noolith_data::game::items::ItemKind::Helmet | noolith_data::game::items::ItemKind::Outfit);
+                if !worn {
+                    continue;
+                }
+                if let Some(vision) = ini.read_string(&item.section, "nightvision_sect").filter(|vision| !vision.is_empty()) {
+                    if section.is_empty() || kind == noolith_data::game::items::ItemKind::Helmet {
+                        section = vision.to_string();
+                    }
+                }
+            }
+            if section.is_empty() {
+                return false;
+            }
+            let Some(file) = ini.read_string(&section, "pp_eff_name") else { return false };
+            file.to_string()
+        };
+        if !self.add_post_effector(NIGHT_VISION_EFFECTOR, &file, true) {
+            return false;
+        }
+        self.post_effectors.borrow_mut().night_vision = true;
+        true
+    }
+
     /// How many effectors are playing.
     pub fn post_effectors_playing(&self) -> usize {
         self.post_effectors.borrow().playing.count()
