@@ -64,6 +64,8 @@ pub mod math;
 pub mod state;
 #[cfg(has_luajit)]
 pub mod tasks;
+#[cfg(has_luajit)]
+pub mod trade;
 
 #[cfg(has_luajit)]
 pub use engine::{Core, Engine, Host, LogLevel};

@@ -348,6 +348,8 @@ pub struct Core {
     game_actor: RefCell<Option<Rc<RefCell<noolith_data::game::actor::Actor>>>>,
     /// What the people's exports keep between calls.
     pub(crate) people: crate::exports_people::Kept,
+    /// The traders' terms as the scripts set them.
+    pub(crate) trade: crate::trade::TradeTerms,
     /// The actor's tasks and the news.
     pub(crate) tasks: crate::tasks::Tasks,
     /// The dialogs, the info portions and the one talk there can be.
@@ -1093,6 +1095,7 @@ impl Engine {
             post_effectors: Default::default(),
             game_actor: RefCell::new(None),
             people: Default::default(),
+            trade: Default::default(),
             tasks: Default::default(),
             dialogs: Default::default(),
             actor_items: RefCell::default(),
