@@ -255,6 +255,7 @@ fn the_players_game_through_the_interface() {
             "actor 1",
             "actor object 1",
             ", read back 1, the same 1",
+            "world: own 1, taken 1, taken one again 0, thrown 1; lying medkit(test:1, ",
             "world json read back 1",
             "main menu 1 active 1 cursor 1 mouse taken 1",
             "then active 0",

@@ -801,3 +801,111 @@ pub unsafe extern "C" fn noolith_game_hands_motion_length(handle: *const Noolith
         Ok(())
     })
 }
+
+// ---- the items lying in the levels (game::World) -----------------------------------------
+
+/// An item lying in the level.
+#[repr(C)]
+pub struct NoolithWorldItem {
+    pub id: u32,
+    pub section: NoolithStr,
+    /// X-Ray space
+    pub position: [f32; 3],
+    pub condition: f32,
+    /// an ammo box's rounds, a weapon's magazine (-1: as the section has it)
+    pub ammo: i32,
+    pub ammo_type: i32,
+    /// food and medicine (-1: as the section has it)
+    pub portions: i32,
+    /// "zaton:1234" for one of level.spawn's; empty for one thrown out
+    pub spawn_key: NoolithStr,
+}
+
+pub type NoolithEachWorldItem = Option<unsafe extern "C" fn(user: *mut c_void, item: *const NoolithWorldItem)>;
+
+unsafe fn give_item(w: &noolith_data::game::world::WorldItem, each: unsafe extern "C" fn(*mut c_void, *const NoolithWorldItem), user: *mut c_void) {
+    let (section, key) = (to_game_bytes(&w.section), to_game_bytes(&w.spawn_key));
+    let item = NoolithWorldItem { id: w.id, section: NoolithStr::of(&section), position: w.position, condition: w.condition, ammo: w.ammo, ammo_type: w.ammo_type, portions: w.portions, spawn_key: NoolithStr::of(&key) };
+    each(user, &item);
+}
+
+/// The items lying in the world's level now, each through `each`; how many.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_world_items(handle: *const NoolithGame, each: NoolithEachWorldItem, user: *mut c_void) -> usize {
+    with(handle, std::ptr::null(), 0, |g, _| {
+        let world = g.game.world().borrow();
+        if let Some(each) = each {
+            for w in world.items() {
+                give_item(w, each, user);
+            }
+        }
+        Ok(world.items().len())
+    })
+}
+
+/// One item by its id, through `each`; false if there is none.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_world_item(handle: *const NoolithGame, id: u32, each: NoolithEachWorldItem, user: *mut c_void) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| {
+        let world = g.game.world().borrow();
+        let Some(w) = world.find(id) else { return Ok(false) };
+        if let Some(each) = each {
+            give_item(w, each, user);
+        }
+        Ok(true)
+    })
+}
+
+/// One of the level's own items (from its spawn; its key "level:number"): its id, or 0 if it was
+/// taken before.
+///
+/// # Safety
+/// As [`noolith_game_open`]; `position` points at three floats.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_world_add_spawned(handle: *const NoolithGame, section: NoolithStr, spawn_key: NoolithStr, position: *const f32) -> u32 {
+    with(handle, std::ptr::null(), 0, |g, _| {
+        let position = *position.cast::<[f32; 3]>().as_ref().ok_or("no position")?;
+        let item = noolith_data::game::world::WorldItem { section: section.game(), spawn_key: spawn_key.game(), position, ..Default::default() };
+        Ok(g.game.world().borrow_mut().add_spawned(&item))
+    })
+}
+
+/// A new item put into the level (thrown out by something other than the inventory): its id.
+///
+/// # Safety
+/// As [`noolith_game_open`]; `position` points at three floats.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_world_add_new(handle: *const NoolithGame, section: NoolithStr, position: *const f32) -> u32 {
+    with(handle, std::ptr::null(), 0, |g, _| {
+        let position = position.cast::<[f32; 3]>().as_ref().ok_or("no position")?;
+        Ok(g.game.world().borrow_mut().add_new(&section.game(), position))
+    })
+}
+
+/// An item gone from the level (taken, or not shown); false if there was none.
+///
+/// # Safety
+/// As [`noolith_game_open`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_world_take(handle: *const NoolithGame, id: u32) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.world().borrow_mut().take(id)))
+}
+
+/// Where an item lies now (it fell, rolled, was pushed).
+///
+/// # Safety
+/// As [`noolith_game_open`]; `position` points at three floats.
+#[no_mangle]
+pub unsafe extern "C" fn noolith_game_world_move(handle: *const NoolithGame, id: u32, position: *const f32) {
+    with(handle, std::ptr::null(), (), |g, _| {
+        let position = position.cast::<[f32; 3]>().as_ref().ok_or("no position")?;
+        g.game.world().borrow_mut().move_item(id, position);
+        Ok(())
+    })
+}

@@ -200,6 +200,21 @@ int main(int argc, char** argv)
     const bool read = noolith_game_set_actor_json(game, engine, noolith_str(json));
     const std::string again = Text(noolith_game_actor_json(game));
     std::printf("actor json %zu bytes, read back %d, the same %d\n", json.size(), read, json == again);
+    // The level's items: two of its own, one of them taken; one thrown out and moved.
+    const float here[3] = {position[0] + 1.0f, position[1], position[2]};
+    const uint32_t own = noolith_game_world_add_spawned(game, noolith_str("medkit"), noolith_str("test:1"), here);
+    const uint32_t other = noolith_game_world_add_spawned(game, noolith_str("bandage"), noolith_str("test:2"), here);
+    const uint32_t thrown = noolith_game_world_add_new(game, noolith_str("bread"), here);
+    const float fell[3] = {here[0], here[1] - 0.5f, here[2]};
+    noolith_game_world_move(game, thrown, fell);
+    const bool taken = noolith_game_world_take(game, other);
+    const uint32_t takenAgain = noolith_game_world_add_spawned(game, noolith_str("bandage"), noolith_str("test:2"), here);
+    std::string lying;
+    noolith_game_world_items(game, [](void* user, const NoolithWorldItem* item) {
+        char line[256];
+        std::snprintf(line, sizeof line, " %s(%s, y %+.1f)", Text(item->section).c_str(), Text(item->spawn_key).c_str(), item->position[1]);
+        *static_cast<std::string*>(user) += line; }, &lying);
+    std::printf("world: own %d, taken %d, taken one again %u, thrown %d; lying%s\n", own != 0, taken, takenAgain, thrown != 0, lying.c_str());
     const std::string world = Text(noolith_game_world_json(game));
     std::printf("world json read back %d\n", noolith_game_set_world_json(game, noolith_str(world)));
 

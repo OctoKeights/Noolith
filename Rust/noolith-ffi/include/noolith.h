@@ -514,6 +514,29 @@ bool noolith_game_pick_up(const NoolithGame* game, const NoolithEngine* engine, 
 NoolithStr noolith_game_world_json(const NoolithGame* game);
 /* From a save (empty: none); false if it didn't read. */
 bool noolith_game_set_world_json(const NoolithGame* game, NoolithStr json);
+/* An item lying in the level. Its text lives for the call it is handed to. */
+typedef struct NoolithWorldItem
+{
+    uint32_t id;
+    NoolithStr section;
+    float position[3];
+    float condition;
+    int32_t ammo;        /* rounds, a magazine; -1: as the section has it */
+    int32_t ammo_type;
+    int32_t portions;    /* food and medicine; -1: as the section has it */
+    NoolithStr spawn_key; /* "zaton:1234" for the level's own; empty for one thrown out */
+} NoolithWorldItem;
+typedef void (*NoolithEachWorldItem)(void* user, const NoolithWorldItem* item);
+/* The items lying in the world's level now; how many. */
+size_t noolith_game_world_items(const NoolithGame* game, NoolithEachWorldItem each, void* user);
+bool noolith_game_world_item(const NoolithGame* game, uint32_t id, NoolithEachWorldItem each, void* user);
+/* One of the level's own items: its id, or 0 if it was taken before. */
+uint32_t noolith_game_world_add_spawned(const NoolithGame* game, NoolithStr section, NoolithStr spawn_key, const float position[3]);
+/* A new item put into the level: its id. */
+uint32_t noolith_game_world_add_new(const NoolithGame* game, NoolithStr section, const float position[3]);
+bool noolith_game_world_take(const NoolithGame* game, uint32_t id);
+/* Where it lies now. */
+void noolith_game_world_move(const NoolithGame* game, uint32_t id, const float position[3]);
 /* The use key pressed in the game's UI since it was last taken. */
 bool noolith_game_peek_use_request(const NoolithGame* game);
 bool noolith_game_take_use_request(const NoolithGame* game);
