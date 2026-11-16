@@ -141,6 +141,12 @@
 //   NoolithParityDump news <seed>         the actor's news through 40 made-up steps: added,
 //                                         added later, the clock going on, taken by the HUD,
 //                                         cleared
+//   NoolithParityDump xml <file.xml>      an XML file as the UI reads it: its tree, what a
+//                                         reader answers about it, and (under a configs folder)
+//                                         loaded as the game does, with its includes, narrow
+//                                         and wide
+//   NoolithParityDump xmltext <seed>      made-up XML (attributes of every form, entities,
+//                                         comments, CDATA, things left open) through the same
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -187,6 +193,7 @@
 #include "NoolithData/Texture.h"
 #include "NoolithData/TextureConversion.h"
 #include "NoolithData/TextureEnhance.h"
+#include "NoolithData/Ui/UiXml.h"
 #include "NoolithData/VirtualFileSystem.h"
 #include "NoolithData/Weather.h"
 #include "NoolithData/Video.h"
@@ -4726,6 +4733,204 @@ std::string DumpNewsSeed(const std::string& seedText)
     return out;
 }
 
+// --- the UI's XML reader (Ui/UiXml)
+
+void DumpXmlNode(const noolith::ui::XmlNode& node, int depth, std::string& out)
+{
+    out.append(static_cast<std::size_t>(depth), ' ');
+    Escape(node.name, out);
+    for (const auto& [name, value] : node.attributes)
+    {
+        out += " ";
+        Escape(name, out);
+        out += "=[";
+        Escape(value, out);
+        out += "]";
+    }
+    out += " {";
+    Escape(node.text, out);
+    out += "}\n";
+    for (const auto& child : node.children)
+        DumpXmlNode(*child, depth + 1, out);
+}
+
+// What a reader answers about its file: each of the root's first children by its name and
+// index (its text as text and as numbers, its first attribute the same ways, how many of its
+// first child's name it has), a path two names deep, and the same from a local root.
+void DumpXmlQueries(noolith::ui::XmlReader& xml, std::string& out)
+{
+    using namespace noolith::ui;
+    const XmlNode* root = xml.Root();
+    if (!root)
+    {
+        out += "no root\n";
+        return;
+    }
+    out += "root ";
+    Escape(root->name, out);
+    out += " " + std::to_string(root->children.size()) + (xml.LocalRoot() == root ? " local" : " NOT local") + (xml.NavigateToNode("", 0) == root ? " found\n" : " NOT found\n");
+    for (std::size_t i = 0; i < root->children.size() && i < 6; ++i)
+    {
+        const XmlNode& child = *root->children[i];
+        int index = 0;
+        for (std::size_t k = 0; k < i; ++k)
+            index += root->children[k]->name == child.name ? 1 : 0;
+        const std::string& path = child.name;
+        const std::string tag = child.children.empty() ? "x" : child.children[0]->name;
+        out += " ";
+        Escape(path, out);
+        out += "#" + std::to_string(index) + (xml.NavigateToNode(path, index) == &child ? " found" : " NOT found") + (xml.NodeExist(path, index + 50) ? " more [" : " [");
+        Escape(xml.Read(path, index, "def"), out);
+        out += "] " + Num(xml.ReadFlt(path, index, -1.0f)) + " " + std::to_string(xml.ReadInt(path, index, -1)) + " " + std::to_string(xml.GetNodesNum(path, index, tag)) + " "
+            + std::to_string(root->ChildCount(path));
+        const std::string attribute = child.attributes.empty() ? "x" : child.attributes[0].first;
+        out += " [";
+        Escape(xml.ReadAttrib(path, index, attribute, "def"), out);
+        out += "] " + Num(xml.ReadAttribFlt(path, index, attribute, -1.0f)) + " " + std::to_string(xml.ReadAttribInt(path, index, attribute, -1)) + " [";
+        Escape(xml.ReadAttrib(path, index, "no_such_attribute"), out);
+        out += "]";
+        if (!child.children.empty())
+        {
+            const std::string deep = path + ":" + tag;
+            out += " deep [";
+            Escape(xml.Read(deep, 0, "def"), out);
+            out += "] " + std::to_string(xml.GetNodesNum(index == 0 ? path : "no_such_node", 0, tag));
+            xml.SetLocalRoot(&child);
+            out += " local [";
+            Escape(xml.Read(tag, 0, "def"), out);
+            out += std::string("]") + (xml.NodeExist(path, 0) ? "+" : "-") + (xml.LocalRoot() == &child ? "" : " NOT set");
+            xml.SetLocalRoot(nullptr);
+        }
+        out += "\n";
+    }
+}
+
+std::string DumpXml(const std::string& path)
+{
+    using namespace noolith::ui;
+    std::string text;
+    if (!noolith::IniReadDiskFile(path, text))
+        return "no file\n";
+    std::string out;
+    XmlReader xml;
+    out += xml.LoadText(text) ? "parsed\n" : "not parsed\n";
+    if (const XmlNode* root = xml.Root())
+        DumpXmlNode(*root, 0, out);
+    DumpXmlQueries(xml, out);
+    // As the game loads it: from its folder under configs, with what it includes, and the
+    // widescreen file when there is one.
+    std::string slashed = path;
+    std::replace(slashed.begin(), slashed.end(), '\\', '/');
+    const std::size_t configs = slashed.rfind("/configs/");
+    const std::size_t name = slashed.rfind('/');
+    if (configs != std::string::npos && name > configs + 8)
+    {
+        const std::string gameRoot = slashed.substr(0, configs);
+        const std::string folder = slashed.substr(configs + 9, name - configs - 9);
+        const std::string file = slashed.substr(name + 1);
+        const XmlReadFileFn read = [&gameRoot](const std::string& relative, std::string& into) { return noolith::IniReadDiskFile(gameRoot + "/" + relative, into); };
+        for (const bool widescreen : {false, true})
+        {
+            XmlReader loaded;
+            const bool ok = loaded.Load(read, folder, file, widescreen);
+            std::string tree;
+            if (const XmlNode* root = loaded.Root())
+                DumpXmlNode(*root, 0, tree);
+            out += std::string("loaded ") + (widescreen ? "wide " : "") + (ok ? "yes [" : "no [") + loaded.FileName() + "] " + std::to_string(std::count(tree.begin(), tree.end(), '\n'))
+                + " " + Crc(tree) + "\n";
+        }
+    }
+    return out;
+}
+
+std::string DumpXmlSeed(const std::string& seedText)
+{
+    using namespace noolith::ui;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    // XML from pieces: tags that open and close (not always in step), attributes of every
+    // form, entities, comments, CDATA, instructions, text, and now and then something broken.
+    static const char* const names[] = {"w", "text", "auto_static", "btn", "string", "a", "b"};
+    static const char* const values[] = {"", "1", "2.5", "-7", "ui\\\\back", "x&amp;y", "&lt;&#65;&#x42;&gt;", "&#1055;&#x44f;", "&unknown;", "&#-5;", "&toolongentityname;", "a'b",
+        "12abc", "&quot;q&apos;", "\xf2\xe5\xea\xf1\xf2", "0x10", " 3 "};
+    static const char* const pieces[] = {"<!-- a comment -->", "<![CDATA[<raw> & ]]>", "<?pi x?>", " some text ", "\n", "&amp;", "<!DOCTYPE w>", "<![CDATA[open", "<!-- open",
+        "</", "<", ">", "#include \"ui\\\\x.xml\"\n", "\t", "12.5", "&#x20AC;"};
+    std::string text;
+    if (next() % 6 == 0)
+        text += "\xEF\xBB\xBF";
+    if (next() % 3 == 0)
+        text += "<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n";
+    const std::uint32_t count = 4 + next() % 40;
+    std::vector<std::string> open;
+    for (std::uint32_t i = 0; i < count; ++i)
+    {
+        const std::uint32_t what = next() % 10;
+        if (what < 4)
+        {
+            const std::string name = names[next() % 7];
+            text += "<" + name;
+            const std::uint32_t attributes = next() % 4;
+            for (std::uint32_t a = 0; a < attributes; ++a)
+            {
+                if (next() % 8 != 0)
+                    text += " ";
+                text += names[next() % 7];
+                const std::uint32_t form = next() % 8;
+                const std::string value = values[next() % 17];
+                if (form < 4)
+                    text += "=\"" + value + "\"";
+                else if (form == 4)
+                    text += " = '" + value + "'";
+                else if (form == 5)
+                    text += "=" + value;
+                else if (form == 6)
+                    text += "=\"" + value;
+            }
+            const std::uint32_t end = next() % 8;
+            if (end < 2)
+                text += "/>";
+            else if (end < 7)
+            {
+                text += ">";
+                open.push_back(name);
+            }
+        }
+        else if (what < 6 && !open.empty())
+        {
+            text += "</" + (next() % 10 == 0 ? std::string("other") : open.back()) + ">";
+            open.pop_back();
+        }
+        else if (what < 8)
+            text += values[next() % 17];
+        else
+            text += pieces[next() % 16];
+    }
+    if (next() % 3 != 0)
+        while (!open.empty())
+        {
+            text += "</" + open.back() + ">";
+            open.pop_back();
+        }
+    std::string out = "text " + Crc(text) + "\n";
+    XmlReader xml;
+    out += xml.LoadText(text) ? "parsed\n" : "not parsed\n";
+    if (const XmlNode* root = xml.Root())
+        DumpXmlNode(*root, 0, out);
+    DumpXmlQueries(xml, out);
+    out += "names";
+    for (const char* file : {"menu", "menu.xml", "ui/a.b/menu", "a.b\\menu", ""})
+        for (const bool widescreen : {false, true})
+        {
+            const bool has = next() % 2 == 0;
+            out += " [" + CorrectXmlName(file, widescreen, [has](const std::string&) { return has; }) + "]";
+        }
+    out += "\n";
+    return out;
+}
+
 // --- the AI graphs
 
 void AddU32(noolith::Bytes& to, std::uint32_t v)
@@ -6985,6 +7190,10 @@ int main(int argc, char** argv)
         out = DumpShapeSeed(argv[2]);
     else if (what == "news" && argc > 2)
         out = DumpNewsSeed(argv[2]);
+    else if (what == "xml" && argc > 2)
+        out = DumpXml(argv[2]);
+    else if (what == "xmltext" && argc > 2)
+        out = DumpXmlSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

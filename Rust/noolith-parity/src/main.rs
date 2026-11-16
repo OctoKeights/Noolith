@@ -142,6 +142,11 @@
 //!                                      tolerance: which are inside
 //!   noolith-parity news <seed>         the actor's news through 40 made-up steps: added, added
 //!                                      later, the clock going on, taken by the HUD, cleared
+//!   noolith-parity xml <file.xml>      an XML file as the UI reads it: its tree, what a reader
+//!                                      answers about it, and (under a configs folder) loaded as
+//!                                      the game does, with its includes, narrow and wide
+//!   noolith-parity xmltext <seed>      made-up XML (attributes of every form, entities,
+//!                                      comments, CDATA, things left open) through the same
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -190,6 +195,7 @@ use noolith_data::texture_enhance::{decode_ntex, enhance_texture, GpuTextureJob,
 use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
 use noolith_data::weather::{direction_from_hp, dynamic_sun_direction, parse_game_time, pick_dynamic_weather, weather_hour_changed, weather_time_weight, WeatherConfigs, WeatherCycle, WeatherKey, WeatherMix, WeatherVec3};
 use noolith_data::text::{atof, cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, lower, to_game_bytes, to_utf8, utf8_to_cp1251};
+use noolith_data::ui::xml::{correct_xml_name, XmlNode, XmlReader};
 use noolith_data::video::TheoraVideo;
 use noolith_data::{identify_install, Ini, Vfs, VfsSource};
 use std::cell::{Cell, RefCell};
@@ -4591,6 +4597,246 @@ fn dump_news_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// --- the UI's XML reader (ui::xml)
+
+fn dump_xml_node(node: &XmlNode, depth: usize, out: &mut Vec<u8>) {
+    out.extend(std::iter::repeat_n(b' ', depth));
+    escape(&node.name, out);
+    for (name, value) in &node.attributes {
+        out.push(b' ');
+        escape(name, out);
+        out.extend_from_slice(b"=[");
+        escape(value, out);
+        out.push(b']');
+    }
+    out.extend_from_slice(b" {");
+    escape(&node.text, out);
+    out.extend_from_slice(b"}\n");
+    for child in &node.children {
+        dump_xml_node(child, depth + 1, out);
+    }
+}
+
+/// What a reader answers about its file: each of the root's first children by its name and
+/// index (its text as text and as numbers, its first attribute the same ways, how many of its
+/// first child's name it has), a path two names deep, and the same from a local root.
+fn dump_xml_queries(xml: &XmlReader, out: &mut Vec<u8>) {
+    let Some(root) = xml.root() else {
+        out.extend_from_slice(b"no root\n");
+        return;
+    };
+    let same = |a: Option<&XmlNode>, b: &XmlNode| a.is_some_and(|a| std::ptr::eq(a, b));
+    out.extend_from_slice(b"root ");
+    escape(&root.name, out);
+    out.extend_from_slice(
+        format!(" {}{}{}", root.children.len(), if same(xml.local_root(), root) { " local" } else { " NOT local" }, if same(xml.navigate_to_node("", 0), root) { " found\n" } else { " NOT found\n" })
+            .as_bytes(),
+    );
+    for (i, child) in root.children.iter().enumerate().take(6) {
+        let index = root.children[..i].iter().filter(|before| before.name == child.name).count() as i32;
+        let path = child.name.as_str();
+        let tag = child.children.first().map_or("x", |first| first.name.as_str());
+        out.push(b' ');
+        escape(path, out);
+        out.extend_from_slice(
+            format!("#{index}{}{}", if same(xml.navigate_to_node(path, index), child) { " found" } else { " NOT found" }, if xml.node_exist(path, index + 50) { " more [" } else { " [" }).as_bytes(),
+        );
+        escape(&xml.read(path, index, "def"), out);
+        out.extend_from_slice(
+            format!("] {} {} {} {}", num(xml.read_flt(path, index, -1.0)), xml.read_int(path, index, -1), xml.get_nodes_num(path, index, tag), root.child_count(path)).as_bytes(),
+        );
+        let attribute = child.attributes.first().map_or("x", |first| first.0.as_str());
+        out.extend_from_slice(b" [");
+        escape(&xml.read_attrib(path, index, attribute, "def"), out);
+        out.extend_from_slice(format!("] {} {} [", num(xml.read_attrib_flt(path, index, attribute, -1.0)), xml.read_attrib_int(path, index, attribute, -1)).as_bytes());
+        escape(&xml.read_attrib(path, index, "no_such_attribute", ""), out);
+        out.push(b']');
+        if !child.children.is_empty() {
+            let deep = format!("{path}:{tag}");
+            out.extend_from_slice(b" deep [");
+            escape(&xml.read(&deep, 0, "def"), out);
+            out.extend_from_slice(format!("] {}", xml.get_nodes_num(if index == 0 { path } else { "no_such_node" }, 0, tag)).as_bytes());
+            xml.set_local_root(Some(child));
+            out.extend_from_slice(b" local [");
+            escape(&xml.read(tag, 0, "def"), out);
+            out.extend_from_slice(format!("]{}{}", if xml.node_exist(path, 0) { "+" } else { "-" }, if same(xml.local_root(), child) { "" } else { " NOT set" }).as_bytes());
+            xml.set_local_root(None);
+        }
+        out.push(b'\n');
+    }
+}
+
+fn dump_xml(path: &str) -> Vec<u8> {
+    let Ok(bytes) = std::fs::read(path) else { return b"no file\n".to_vec() };
+    let text = from_game_bytes(&bytes);
+    let mut out = Vec::new();
+    let mut xml = XmlReader::new();
+    out.extend_from_slice(if xml.load_text(&text) { b"parsed\n".as_slice() } else { b"not parsed\n".as_slice() });
+    if let Some(root) = xml.root() {
+        dump_xml_node(root, 0, &mut out);
+    }
+    dump_xml_queries(&xml, &mut out);
+    // As the game loads it: from its folder under configs, with what it includes, and the
+    // widescreen file when there is one.
+    let slashed = path.replace('\\', "/");
+    if let (Some(configs), Some(name)) = (slashed.rfind("/configs/"), slashed.rfind('/')) {
+        if name > configs + 8 {
+            let game_root = &slashed[..configs];
+            let folder = &slashed[configs + 9..name];
+            let file = &slashed[name + 1..];
+            let read = |relative: &str| std::fs::read(format!("{game_root}/{relative}")).ok().map(|bytes| from_game_bytes(&bytes));
+            for widescreen in [false, true] {
+                let mut loaded = XmlReader::new();
+                let ok = loaded.load(&read, folder, file, widescreen);
+                let mut tree = Vec::new();
+                if let Some(root) = loaded.root() {
+                    dump_xml_node(root, 0, &mut tree);
+                }
+                out.extend_from_slice(
+                    format!(
+                        "loaded {}{}{}] {} {:08x}\n",
+                        if widescreen { "wide " } else { "" },
+                        if ok { "yes [" } else { "no [" },
+                        loaded.file_name(),
+                        tree.iter().filter(|&&b| b == b'\n').count(),
+                        crc32(&tree)
+                    )
+                    .as_bytes(),
+                );
+            }
+        }
+    }
+    out
+}
+
+fn dump_xml_seed(seed: &str) -> Vec<u8> {
+    let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    // XML from pieces: tags that open and close (not always in step), attributes of every
+    // form, entities, comments, CDATA, instructions, text, and now and then something broken.
+    const NAMES: [&[u8]; 7] = [b"w", b"text", b"auto_static", b"btn", b"string", b"a", b"b"];
+    const VALUES: [&[u8]; 17] = [
+        b"",
+        b"1",
+        b"2.5",
+        b"-7",
+        b"ui\\\\back",
+        b"x&amp;y",
+        b"&lt;&#65;&#x42;&gt;",
+        b"&#1055;&#x44f;",
+        b"&unknown;",
+        b"&#-5;",
+        b"&toolongentityname;",
+        b"a'b",
+        b"12abc",
+        b"&quot;q&apos;",
+        b"\xf2\xe5\xea\xf1\xf2",
+        b"0x10",
+        b" 3 ",
+    ];
+    const PIECES: [&[u8]; 16] = [
+        b"<!-- a comment -->",
+        b"<![CDATA[<raw> & ]]>",
+        b"<?pi x?>",
+        b" some text ",
+        b"\n",
+        b"&amp;",
+        b"<!DOCTYPE w>",
+        b"<![CDATA[open",
+        b"<!-- open",
+        b"</",
+        b"<",
+        b">",
+        b"#include \"ui\\\\x.xml\"\n",
+        b"\t",
+        b"12.5",
+        b"&#x20AC;",
+    ];
+    let mut text: Vec<u8> = Vec::new();
+    if next() % 6 == 0 {
+        text.extend_from_slice(b"\xEF\xBB\xBF");
+    }
+    if next() % 3 == 0 {
+        text.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"windows-1251\"?>\n");
+    }
+    let count = 4 + next() % 40;
+    let mut open: Vec<&[u8]> = Vec::new();
+    for _ in 0..count {
+        let what = next() % 10;
+        if what < 4 {
+            let name = NAMES[(next() % 7) as usize];
+            text.push(b'<');
+            text.extend_from_slice(name);
+            let attributes = next() % 4;
+            for _ in 0..attributes {
+                if next() % 8 != 0 {
+                    text.push(b' ');
+                }
+                text.extend_from_slice(NAMES[(next() % 7) as usize]);
+                let form = next() % 8;
+                let value = VALUES[(next() % 17) as usize];
+                if form < 4 {
+                    text.extend_from_slice(b"=\"");
+                    text.extend_from_slice(value);
+                    text.push(b'"');
+                } else if form == 4 {
+                    text.extend_from_slice(b" = '");
+                    text.extend_from_slice(value);
+                    text.push(b'\'');
+                } else if form == 5 {
+                    text.push(b'=');
+                    text.extend_from_slice(value);
+                } else if form == 6 {
+                    text.extend_from_slice(b"=\"");
+                    text.extend_from_slice(value);
+                }
+            }
+            let end = next() % 8;
+            if end < 2 {
+                text.extend_from_slice(b"/>");
+            } else if end < 7 {
+                text.push(b'>');
+                open.push(name);
+            }
+        } else if what < 6 && !open.is_empty() {
+            text.extend_from_slice(b"</");
+            text.extend_from_slice(if next() % 10 == 0 { b"other" } else { open[open.len() - 1] });
+            text.push(b'>');
+            open.pop();
+        } else if what < 8 {
+            text.extend_from_slice(VALUES[(next() % 17) as usize]);
+        } else {
+            text.extend_from_slice(PIECES[(next() % 16) as usize]);
+        }
+    }
+    if next() % 3 != 0 {
+        while let Some(name) = open.pop() {
+            text.extend_from_slice(b"</");
+            text.extend_from_slice(name);
+            text.push(b'>');
+        }
+    }
+    let mut out = format!("text {:08x}\n", crc32(&text)).into_bytes();
+    let mut xml = XmlReader::new();
+    out.extend_from_slice(if xml.load_text(&from_game_bytes(&text)) { b"parsed\n".as_slice() } else { b"not parsed\n".as_slice() });
+    if let Some(root) = xml.root() {
+        dump_xml_node(root, 0, &mut out);
+    }
+    dump_xml_queries(&xml, &mut out);
+    out.extend_from_slice(b"names");
+    for file in ["menu", "menu.xml", "ui/a.b/menu", "a.b\\menu", ""] {
+        for widescreen in [false, true] {
+            let has = next() % 2 == 0;
+            out.extend_from_slice(format!(" [{}]", correct_xml_name(file, widescreen, &|_| has)).as_bytes());
+        }
+    }
+    out.push(b'\n');
+    out
+}
+
 fn add_u32(to: &mut Vec<u8>, v: u32) {
     to.extend_from_slice(&v.to_le_bytes());
 }
@@ -6913,6 +7159,8 @@ fn main() {
         (Some("walk"), Some(seed)) => dump_walk_seed(seed),
         (Some("shape"), Some(seed)) => dump_shape_seed(seed),
         (Some("news"), Some(seed)) => dump_news_seed(seed),
+        (Some("xml"), Some(path)) => dump_xml(path),
+        (Some("xmltext"), Some(seed)) => dump_xml_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

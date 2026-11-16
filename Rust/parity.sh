@@ -10,6 +10,10 @@
 #   ini       every .ltx file loaded as a config
 #   text      every .ltx, .xml and .script file through the encodings and the minimal ltx reader
 #   json      every .json file through the JSON reader
+#   xml       every .xml file as the UI reads it: its tree, what a reader answers about it
+#             (nodes by path and index, text and attributes as text and numbers, a local
+#             root), and, under a configs folder, loaded as the game does with what it
+#             includes, narrow and widescreen
 #   console   every user.ltx as the console's commands
 #   save      every saved game (*.scop, *.sav) read and written again
 #   lanims    lanims.xr: the light animations
@@ -105,6 +109,8 @@
 #             files)
 #   news      the actor's news through 40 made-up steps (added, added later, the clock going
 #             on, taken by the HUD, cleared), 50 times (needs no files)
+#   xmltext   made-up XML (attributes of every form, entities, comments, CDATA, tags left open
+#             or closed out of step) through what "xml" does, 50 times (needs no files)
 #   envelope  a made-up envelope (keys of every shape, every way of going on before the first
 #             and after the last) at 121 times, and a made-up .ppe through what "ppe" does, 50
 #             times (needs no files)
@@ -178,6 +184,7 @@ run() {
 run ini -iname '*.ltx'
 run text -iname '*.ltx' -o -iname '*.xml' -o -iname '*.script'
 run json -iname '*.json'
+run xml -iname '*.xml'
 run console -iname 'user.ltx'
 run save -iname '*.scop' -o -iname '*.sav'
 run lanims -iname 'lanims.xr'
@@ -246,6 +253,7 @@ seeded zone 50
 seeded walk 50
 seeded shape 50
 seeded news 50
+seeded xmltext 50
 
 # folder <dump>: both programs' <dump> over each game folder, whatever it holds.
 folder() {
