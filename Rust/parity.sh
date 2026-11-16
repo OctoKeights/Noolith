@@ -114,6 +114,16 @@
 #             flown and stopped by made-up surfaces (through, off, stuck), with the game's
 #             random numbers drawn from a seed
 #   weapon    the same over made-up cartridges, scopes and weapons, 50 times (needs no files)
+#   actors    each game folder's actor: a new game (the inventory's limits, the condition's
+#             rates, the difficulty's settings, the character and the supplies it starts
+#             with), then 150 made-up doings: items taken, put in slots, on the belt and in
+#             the ruck, used, dropped and picked up, ammunition, reloading and shooting, hits
+#             through the outfit and helmet, time going by, the difficulty changed, and the
+#             actor saved and read back
+#   actor     the same over a made-up game and character, 50 times (needs no files)
+#   world     a world's items through 80 made-up doings (levels entered and left, the level's
+#             own items and dropped ones, taken, moved, the one to pick up, saved and read
+#             back), 50 times (needs no files)
 #   zone      six made-up spawn states, each written as its classes write it for a packet
 #             version on one side of a change of the format (or cut short, or noise) and read
 #             the same ways, 50 times (needs no files)
@@ -265,6 +275,8 @@ seeded detector 50
 seeded combat 50
 seeded anomaly 50
 seeded weapon 50
+seeded actor 50
+seeded world 50
 seeded envelope 50
 seeded zone 50
 seeded walk 50
@@ -295,6 +307,7 @@ folder detectors
 folder combats
 folder anomalies
 folder weapons
+folder actors
 
 # whole <dump>: both programs' <dump> over each game folder that is an install.
 whole() {

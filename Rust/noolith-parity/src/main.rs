@@ -161,6 +161,14 @@
 //!                                      shots, wear, spread and recoil, and some of its
 //!                                      bullets flown and stopped by made-up surfaces
 //!   noolith-parity weapon <seed>       the same over made-up cartridges, scopes and weapons
+//!   noolith-parity actors <folder>     a game folder's actor: a new game (the settings, the
+//!                                      character and its supplies), then 150 made-up doings
+//!                                      (items taken, moved, used, dropped, reloading,
+//!                                      shooting, hits, time going by, saved and read back)
+//!   noolith-parity actor <seed>        the same over a made-up game and character
+//!   noolith-parity world <seed>        a world's items through 80 made-up doings (levels,
+//!                                      items placed, dropped, taken, moved, the one to pick
+//!                                      up, saved and read back)
 //!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
 //!                                      through and past its length, whether it loads cut short,
 //!                                      and effectors playing it for 40 frames
@@ -173,7 +181,7 @@ use noolith_data::game::all_spawn::AllSpawn;
 use noolith_data::game::anomaly::{zone_kind_of, Zone, ZoneFrame, ZoneKind, ZoneObject, ZoneSettings};
 use noolith_data::game::combat::{bone_armor_hit, difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name, random_float, random_int, seed_game_random, Armor, ArmorFormula, BoneDamage, BoneProtections, Difficulty, EntityCondition, Hit, HitType, Immunities, DIFFICULTY_COUNT, HIT_TYPE_COUNT};
 use noolith_data::game::detector::{read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams};
-use noolith_data::game::items::ItemCatalogue;
+use noolith_data::game::items::{ItemCatalogue, ItemKind};
 use noolith_data::game::level_walker::LevelWalker;
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
 use noolith_data::game::shapes::RestrictorShapes;
@@ -182,7 +190,8 @@ use noolith_data::game::server_entities::{read_alife_object_state, read_shapes, 
 use noolith_data::chunks::ByteReader;
 use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
-use noolith_data::game::actor::Item;
+use noolith_data::game::actor::{Actor, Item, ItemRef, Motion};
+use noolith_data::game::world::{World, WorldItem};
 use noolith_data::game::weapon::{actor_accuracy, ActorAccuracyParams, BallisticsConfig, Bullet, CameraRecoil, CartridgeParams, FireContext, Shot, ShooterState, Weapon, WeaponParams};
 use noolith_data::ini::NoFiles;
 use noolith_data::action_planner::{ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState};
@@ -6931,6 +6940,701 @@ fn dump_weapon_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
+// --- the actor and the world's items (game::actor, game::world)
+
+fn dump_inventory(actor: &Actor, out: &mut Vec<u8>) {
+    for i in actor.inventory.all() {
+        let i = i.borrow();
+        out.extend_from_slice(format!("  item {} ", i.id).as_bytes());
+        escape(&i.section, out);
+        out.extend_from_slice(format!(" {} {} {} {} {} {} {} {} {}\n", i.place as i32, i.slot, i.ammo, i.ammo_type, i.portions, i.addons, num(i.condition), num(i.weight()), num(i.cost())).as_bytes());
+    }
+}
+
+fn dump_actor_state(actor: &Actor, out: &mut Vec<u8>) {
+    let c = &actor.condition;
+    out.extend_from_slice(
+        format!(
+            " n{} belt {} {} ruck {} w {} {} hp {} {} {} {} {} {} {} {} wounds {} boosts {} {}{}{}{}{}{} slot {} money {} who {}\n",
+            actor.inventory.count(),
+            actor.inventory.belt_width(),
+            actor.inventory.belt().len(),
+            actor.inventory.ruck().len(),
+            num(actor.inventory.total_weight()),
+            num(actor.max_carry_weight()),
+            num(c.health),
+            num(c.power),
+            num(c.max_power),
+            num(c.radiation),
+            num(c.satiety),
+            num(c.bleeding),
+            num(c.psy_health),
+            num(c.alcohol),
+            c.wounds.list.len(),
+            c.boosters.len(),
+            c.is_dead() as i32,
+            c.is_cant_walk() as i32,
+            c.is_cant_sprint() as i32,
+            c.is_limping() as i32,
+            actor.just_died as i32,
+            actor.reloading() as i32,
+            actor.active_slot,
+            actor.money,
+            c.last_hitter
+        )
+        .as_bytes(),
+    );
+}
+
+/// An actor of a config started as a new game, then put through made-up doings (items taken,
+/// moved, used and dropped, reloading, shooting, hits, time going by, saved and read back).
+fn dump_actor_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, read_config: &dyn Fn(&str) -> Option<String>, out: &mut Vec<u8>) {
+    let catalogue = Rc::new(ItemCatalogue::new(Some(system.clone())));
+    let mut pool: Vec<String> = Vec::new();
+    let mut ammo_pool: Vec<String> = Vec::new();
+    for section in system.sections() {
+        if let Some(info) = catalogue.get(&section.name) {
+            pool.push(section.name.clone());
+            if info.kind == ItemKind::Ammo {
+                ammo_pool.push(section.name.clone());
+            }
+        }
+    }
+    let mut actor = Actor::default();
+    let events = Rc::new(RefCell::new(String::new()));
+    let log = events.clone();
+    actor.on_item_event = Some(Box::new(move |item, what| *log.borrow_mut() += &format!(" event {} {}", what, item.id)));
+    actor.new_game(&catalogue, Some(read_config));
+    out.extend_from_slice(b"actor ");
+    escape(&actor.name, out);
+    out.push(b' ');
+    escape(&actor.icon, out);
+    out.push(b' ');
+    escape(&actor.community, out);
+    out.extend_from_slice(
+        format!(
+            " {} {} {} belt {} {} difficulty {} {} pool {}\n",
+            actor.rank,
+            actor.reputation,
+            actor.money,
+            actor.inventory.max_belt,
+            num(actor.inventory.max_weight),
+            actor.difficulty() as i32,
+            num(actor.hit_probability()),
+            pool.len()
+        )
+        .as_bytes(),
+    );
+    {
+        let c = &actor.condition;
+        let rates = [
+            c.satiety_v,
+            c.radiation_v,
+            c.satiety_power_v,
+            c.satiety_health_v,
+            c.satiety_critical,
+            c.radiation_health_v,
+            c.bleeding_v,
+            c.health_restore_v,
+            c.psy_health_v,
+            c.alcohol_v,
+            c.jump_power,
+            c.jump_weight_power,
+            c.overweight_jump_k,
+            c.stand_power,
+            c.walk_power,
+            c.walk_weight_power,
+            c.overweight_walk_k,
+            c.accel_k,
+            c.sprint_k,
+            c.power_leak_speed,
+            c.limping_begin,
+            c.limping_end,
+            c.cant_walk_begin,
+            c.cant_walk_end,
+            c.cant_sprint_begin,
+            c.cant_sprint_end,
+            c.max_walk_weight,
+            c.wound_incarnation_v,
+            c.rules.health_hit_part,
+            c.rules.power_hit_part,
+            c.rules.min_wound_size,
+            c.kill_hit_threshold,
+            c.last_chance_health,
+            c.invulnerable_time,
+        ];
+        out.extend_from_slice(b" rates");
+        for rate in rates {
+            out.extend_from_slice(format!(" {}", num(rate)).as_bytes());
+        }
+        out.push(b'\n');
+    }
+    out.extend_from_slice(b" quick");
+    for q in &actor.quick_slots {
+        out.push(b' ');
+        escape(q, out);
+    }
+    out.push(b'\n');
+    dump_actor_state(&actor, out);
+    dump_inventory(&actor, out);
+    if pool.is_empty() {
+        return;
+    }
+
+    const BONES: [&str; 4] = ["", "bip01_head", "bip01_spine", "bip01_l_finger0"];
+    const PROPERTIES: [&str; 4] = ["health_restore_speed", "burn_immunity", "additional_inventory_weight", "nothing"];
+    let (eye, forward) = ([0.0f32, 1.6, 0.0], [0.0f32, 0.0, 1.0]);
+    let mut time = 0.0f32;
+    let id_of = |item: &Option<ItemRef>| item.as_ref().map_or(0, |item| item.borrow().id);
+    for step in 0..150 {
+        let what = next() % 22;
+        let pick = next();
+        let r = next();
+        let all = actor.inventory.all();
+        let item: Option<ItemRef> = if all.is_empty() { None } else { Some(all[(pick % all.len() as u32) as usize].clone()) };
+        let section = &pool[(r % pool.len() as u32) as usize];
+        out.extend_from_slice(format!(" op{what}").as_bytes());
+        let same_as = |name: &str| all.iter().filter(|i| i.borrow().section == name).count();
+        if actor.condition.is_dead() && pick % 4 == 0 {
+            // Back on its feet, so the rest of the run has someone to happen to.
+            actor.condition.health = 0.5;
+            out.extend_from_slice(b" revived");
+        }
+        if what == 0 {
+            if catalogue.get(section).is_some_and(|info| info.kind != ItemKind::Ammo || same_as(section) < 4) && all.len() < 60 {
+                let added = actor.inventory.add(section, pick & 1 != 0);
+                out.extend_from_slice(format!(" add {}", id_of(&added)).as_bytes());
+            }
+        } else if what == 1 {
+            if !ammo_pool.is_empty() {
+                let ammo = &ammo_pool[(r % ammo_pool.len() as u32) as usize];
+                if same_as(ammo) < 4 {
+                    actor.inventory.add_ammo(ammo, (pick % 40) as i32);
+                }
+                out.extend_from_slice(format!(" ammo {}", actor.inventory.ammo_count(ammo)).as_bytes());
+            }
+        } else if what == 2 {
+            let slot = if r & 3 == 0 { (r % 15) as i32 - 1 } else { item.as_ref().and_then(|item| item.borrow().info.as_ref().map(|info| info.slot)).unwrap_or(0) };
+            out.extend_from_slice(format!(" can {}", actor.inventory.can_put_in_slot(item.as_ref(), slot) as i32).as_bytes());
+            out.extend_from_slice(format!(" slot {}", actor.inventory.to_slot(item.as_ref(), slot) as i32).as_bytes());
+        } else if what == 3 {
+            out.extend_from_slice(format!(" can {}", actor.inventory.can_put_in_belt(item.as_ref()) as i32).as_bytes());
+            out.extend_from_slice(format!(" belt {}", actor.inventory.to_belt(item.as_ref()) as i32).as_bytes());
+        } else if what == 4 {
+            out.extend_from_slice(format!(" ruck {}", actor.inventory.to_ruck(item.as_ref()) as i32).as_bytes());
+        } else if what == 5 {
+            out.extend_from_slice(format!(" use {}", actor.use_item(item.as_ref()) as i32).as_bytes());
+        } else if what == 6 {
+            let index = (r % 6) as i32 - 1;
+            out.extend_from_slice(format!(" quick {}", id_of(&actor.quick_slot_item(index))).as_bytes());
+            out.extend_from_slice(format!(" {}", actor.use_quick_slot(index) as i32).as_bytes());
+        } else if what == 7 {
+            if r % 3 == 0 {
+                out.extend_from_slice(format!(" drop {}", actor.drop_item(item.as_ref()) as i32).as_bytes());
+            }
+        } else if what == 8 {
+            actor.select_slot((r % 14) as i32);
+            out.extend_from_slice(format!(" select {}", id_of(&actor.active_item())).as_bytes());
+        } else if what == 9 {
+            out.extend_from_slice(format!(" start {}", actor.start_reload() as i32).as_bytes());
+        } else if what == 10 {
+            actor.finish_reload();
+            out.extend_from_slice(b" finish");
+        } else if what == 11 {
+            out.extend_from_slice(format!(" reload {}", actor.reload(item.as_ref()) as i32).as_bytes());
+        } else if what == 12 {
+            out.extend_from_slice(format!(" unload {}", actor.unload(item.as_ref()) as i32).as_bytes());
+        } else if what == 13 || what == 20 {
+            let hit = Hit {
+                kind: HitType::from_index((pick % 12) as i32).unwrap_or(HitType::Wound),
+                power: (r % 40) as f32 * 0.01,
+                armor_piercing: ((r >> 8) % 60) as f32 * 0.01,
+                bone: BONES[((pick >> 4) % 4) as usize].to_string(),
+                who: 40 + pick % 3,
+                aim_bullet: pick & 64 != 0,
+                ..Hit::default()
+            };
+            let e = actor.take_hit(&hit);
+            out.extend_from_slice(format!(" hit {} {} {} {} {}", num(e.health), num(e.power), num(e.radiation), num(e.psy_health), num(e.wound_size)).as_bytes());
+        } else if what == 14 || what == 21 {
+            let motion = Motion { moving: pick & 1 != 0, accelerated: pick & 2 != 0, sprinting: pick & 4 != 0, jumped: pick & 8 != 0 };
+            let real = (r % 300) as f32 * 0.01;
+            actor.update(real * (1 + (pick >> 4) % 10) as f32, real, &motion);
+            out.extend_from_slice(b" time");
+        } else if what == 15 {
+            if actor.active_item().is_none() {
+                actor.select_slot(2 + ((r >> 4) % 2) as i32);
+            }
+            actor.weapon.set_trigger(pick & 1 != 0);
+            let shooter = ShooterState { velocity: (r % 60) as f32 * 0.1, crouch: pick & 2 != 0, aiming: pick & 4 != 0, ..ShooterState::default() };
+            for _ in 0..3 {
+                time += 0.05;
+                let frame = actor.update_weapon(0.05, &eye, &forward, &shooter, pick & 24 != 0, time);
+                out.extend_from_slice(
+                    format!(" shots {} {}{}{} s{}", frame.shots.len(), frame.empty_click as i32, frame.misfire as i32, frame.want_reload as i32, actor.weapon.state() as i32).as_bytes(),
+                );
+                if let Some(shot) = frame.shots.first() {
+                    out.extend_from_slice(format!(" {} {}", num3(&shot.direction), num(shot.power)).as_bytes());
+                }
+            }
+        } else if what == 16 {
+            actor.set_difficulty(Difficulty::from_index((r % 4) as i32).unwrap_or(Difficulty::Stalker));
+            out.extend_from_slice(
+                format!(
+                    " difficulty {} {} {} {} {}",
+                    num(actor.hit_probability()),
+                    num(actor.condition.kill_hit_threshold),
+                    num(actor.condition.last_chance_health),
+                    num(actor.condition.invulnerable_time),
+                    num(actor.condition.rules.immunities.get(HitType::FireWound))
+                )
+                .as_bytes(),
+            );
+        } else if what == 17 {
+            if !ammo_pool.is_empty() {
+                let ammo = &ammo_pool[(r % ammo_pool.len() as u32) as usize];
+                out.extend_from_slice(format!(" take {}", actor.inventory.take_ammo(ammo, (pick % 40) as i32)).as_bytes());
+            }
+        } else if what == 18 {
+            if let Some(item) = &item {
+                actor.quick_slots[(pick % 4) as usize] = item.borrow().section.clone();
+            }
+            out.extend_from_slice(format!(" property {}", num(actor.belt_property(PROPERTIES[(r % 4) as usize]))).as_bytes());
+            out.extend_from_slice(format!(" {}", id_of(&actor.inventory.find_section(section))).as_bytes());
+            out.extend_from_slice(format!(" {}", id_of(&actor.inventory.find(pick % 40))).as_bytes());
+        } else if what == 19 {
+            let saved = actor.to_json();
+            let mut copy = Actor::default();
+            let read = copy.from_json(&saved, &catalogue);
+            let again = copy.to_json();
+            out.extend_from_slice(
+                format!(" saved {} {:08x} {:08x} {}", read as i32, crc32(&to_game_bytes(&saved)), crc32(&to_game_bytes(&again)), copy.from_json("[1]", &catalogue) as i32).as_bytes(),
+            );
+            let lying = WorldItem {
+                section: section.clone(),
+                condition: (pick % 101) as f32 * 0.01,
+                ammo: (pick % 7) as i32 - 1,
+                portions: (r % 4) as i32 - 1,
+                ammo_type: (r % 3) as i32,
+                ..WorldItem::default()
+            };
+            if all.len() < 60 && same_as(section) < 4 {
+                out.extend_from_slice(format!(" lying {}", actor.take_world_item(&lying) as i32).as_bytes());
+            }
+        }
+        out.extend_from_slice(&to_game_bytes(&events.borrow()));
+        out.push(b'\n');
+        events.borrow_mut().clear();
+        dump_actor_state(&actor, out);
+        if step % 10 == 9 {
+            dump_inventory(&actor, out);
+        }
+    }
+    out.extend_from_slice(&to_game_bytes(&actor.to_json()));
+    out.push(b'\n');
+}
+
+fn dump_actors(folder: &str) -> Vec<u8> {
+    let configs = config_folder_of(folder);
+    let system = Rc::new(Ini::load_file(&format!("{configs}/system.ltx")));
+    let state = Cell::new(12345u32);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    seed_game_random(12345);
+    let read_config = |path: &str| std::fs::read(format!("{configs}/{path}")).ok().map(|bytes| from_game_bytes(&bytes));
+    let mut out = Vec::new();
+    dump_actor_of(&system, &next, &read_config, &mut out);
+    out
+}
+
+/// A made-up game for the actor: the inventory's limits, the actor's settings by difficulty,
+/// food and medicine, ammunition, guns, outfits, helmets and artefacts, and a character with
+/// supplies.
+fn dump_actor_seed(seed_text: &str) -> Vec<u8> {
+    let seed = seed_text.parse::<u32>().unwrap_or(0);
+    let state = Cell::new(seed);
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    // A line's value, mostly: s a small rate (thousandths), f up to 4, p up to 1, n a whole
+    // number up to 60, b a switch, t one to three, m a signed part of one.
+    let lines = |lines: &[(&str, char)], text: &mut String| {
+        for (name, kind) in lines {
+            let how = next() % 10;
+            if how == 0 {
+                continue;
+            }
+            *text += name;
+            *text += " = ";
+            if how == 1 {
+                // Not the whole numbers that fit no 32 bits (docs/RUST_REWRITE.md, "Where C++ left it open").
+                let mut v = (next() % MADE_UP_VALUES.len() as u32) as usize;
+                if v == 16 || v == 17 {
+                    v = 5;
+                }
+                *text += MADE_UP_VALUES[v];
+                *text += "\n";
+                continue;
+            }
+            let n = next();
+            match kind {
+                's' => *text += &format!("0.0{}", n % 100),
+                'f' => *text += &fixed2(n % 400),
+                'p' => *text += &fixed2(n % 101),
+                'n' => *text += &(n % 60).to_string(),
+                'b' => *text += if n % 2 == 0 { "true" } else { "false" },
+                't' => *text += &(1 + n % 3).to_string(),
+                'm' => *text += &format!("{}{}", if n % 4 == 0 { "-" } else { "" }, fixed2((n >> 2) % 60)),
+                _ => {}
+            }
+            *text += "\n";
+        }
+    };
+    const CONDITION: [(&str, char); 31] = [
+        ("satiety_v", 's'),
+        ("radiation_v", 's'),
+        ("satiety_power_v", 's'),
+        ("satiety_health_v", 's'),
+        ("satiety_critical", 'p'),
+        ("radiation_health_v", 's'),
+        ("bleeding_v", 's'),
+        ("health_restore_v", 's'),
+        ("psy_health_v", 's'),
+        ("alcohol_v", 's'),
+        ("jump_power", 's'),
+        ("jump_weight_power", 's'),
+        ("overweight_jump_k", 'f'),
+        ("stand_power", 's'),
+        ("walk_power", 's'),
+        ("walk_weight_power", 's'),
+        ("overweight_walk_k", 'f'),
+        ("accel_k", 'f'),
+        ("sprint_k", 'n'),
+        ("max_power_leak_speed", 's'),
+        ("limping_power_begin", 'p'),
+        ("limping_power_end", 'p'),
+        ("cant_walk_power_begin", 's'),
+        ("cant_walk_power_end", 'p'),
+        ("cant_sprint_power_begin", 'p'),
+        ("cant_sprint_power_end", 'p'),
+        ("max_walk_weight", 'n'),
+        ("wound_incarnation_v", 's'),
+        ("health_hit_part", 'p'),
+        ("power_hit_part", 'p'),
+        ("min_wound_size", 's'),
+    ];
+    const IMMUNITIES: [(&str, char); 9] = [
+        ("burn_immunity", 'p'),
+        ("strike_immunity", 'p'),
+        ("shock_immunity", 'p'),
+        ("wound_immunity", 'p'),
+        ("radiation_immunity", 'p'),
+        ("telepatic_immunity", 'p'),
+        ("chemical_burn_immunity", 'p'),
+        ("explosion_immunity", 'p'),
+        ("fire_wound_immunity", 'p'),
+    ];
+    const THRESHOLD: [(&str, char); 3] = [("killing_hit_treshold", 'p'), ("last_chance_health", 'p'), ("invulnerable_time", 'n')];
+    const FOOD: [(&str, char); 19] = [
+        ("inv_weight", 'f'),
+        ("cost", 'n'),
+        ("eat_portions_num", 't'),
+        ("eat_health", 'm'),
+        ("eat_power", 'm'),
+        ("eat_max_power", 'm'),
+        ("eat_satiety", 'm'),
+        ("eat_radiation", 'm'),
+        ("eat_alcohol", 'm'),
+        ("wounds_heal_perc", 'p'),
+        ("boost_time", 'f'),
+        ("boost_health_restore", 's'),
+        ("boost_power_restore", 's'),
+        ("boost_radiation_restore", 's'),
+        ("boost_bleeding_restore", 's'),
+        ("boost_max_weight", 'n'),
+        ("boost_radiation_protection", 'p'),
+        ("boost_fire_wound_immunity", 'p'),
+        ("quest_item", 'b'),
+    ];
+    const AMMO: [(&str, char); 6] = [("inv_weight", 'f'), ("cost", 'n'), ("k_hit", 'f'), ("k_ap", 'p'), ("impair", 'f'), ("buck_shot", 't')];
+    const GUN: [(&str, char); 15] = [
+        ("inv_weight", 'f'),
+        ("cost", 'n'),
+        ("ammo_mag_size", 'n'),
+        ("ammo_elapsed", 'n'),
+        ("hit_power", 'p'),
+        ("hit_impulse", 'n'),
+        ("fire_distance", 'n'),
+        ("fire_dispersion_base", 'p'),
+        ("misfire_probability", 's'),
+        ("misfire_condition_k", 'p'),
+        ("condition_shot_dec", 's'),
+        ("cam_dispersion", 'f'),
+        ("cam_max_angle", 'n'),
+        ("PDM_disp_base", 'f'),
+        ("zoom_enabled", 'b'),
+    ];
+    const OUTFIT: [(&str, char); 17] = [
+        ("inv_weight", 'f'),
+        ("cost", 'n'),
+        ("artefact_count", 'n'),
+        ("additional_inventory_weight", 'n'),
+        ("default_to_ruck", 'b'),
+        ("helmet_avaliable", 'b'),
+        ("burn_protection", 'p'),
+        ("strike_protection", 'p'),
+        ("shock_protection", 'p'),
+        ("wound_protection", 'p'),
+        ("radiation_protection", 'p'),
+        ("telepatic_protection", 'p'),
+        ("chemical_burn_protection", 'p'),
+        ("explosion_protection", 'p'),
+        ("fire_wound_protection", 'p'),
+        ("hit_fraction_actor", 'p'),
+        ("power_loss", 'p'),
+    ];
+    const ARTEFACT: [(&str, char); 9] = [
+        ("inv_weight", 'f'),
+        ("cost", 'n'),
+        ("belt", 'b'),
+        ("health_restore_speed", 's'),
+        ("radiation_restore_speed", 's'),
+        ("satiety_restore_speed", 's'),
+        ("power_restore_speed", 's'),
+        ("bleeding_restore_speed", 's'),
+        ("additional_inventory_weight", 'n'),
+    ];
+    const DIFFICULTIES: [&str; 4] = ["gd_novice", "gd_stalker", "gd_veteran", "gd_master"];
+    let mut text = String::from("[inventory]\n");
+    if next() % 4 != 0 {
+        text += &format!("max_belt = {}\n", next() % 7);
+    }
+    if next() % 4 != 0 {
+        text += &format!("max_weight = {}\n", 20 + next() % 60);
+    }
+    text += &format!("[actor]\nmoney = {}\n", next() % 5000);
+    if next() % 4 != 0 {
+        text += "condition_sect = cond\n";
+    }
+    if next() % 4 != 0 {
+        text += "damage = dmg\n";
+    }
+    if next() % 3 == 0 {
+        text += "immunities_sect = imm_all\n";
+    }
+    for difficulty in DIFFICULTIES {
+        if next() % 3 != 0 {
+            text += &format!("hit_probability_{} = {}\n", difficulty, fixed2(next() % 101));
+        }
+    }
+    text += &format!("disp_base = {}\n", fixed2(next() % 300));
+    text += &format!("disp_vel_factor = {}\n", fixed2(next() % 300));
+    text += "[cond]\n";
+    lines(&CONDITION, &mut text);
+    text += "[actor_condition]\n";
+    lines(&CONDITION, &mut text);
+    text += &format!("[dmg]\ndefault = 1.0, -1, 1.0\nbip01_head = {}", fixed2(next() % 400));
+    text += &format!(", 0, {}\n", fixed2(next() % 200));
+    text += "bip01_l_finger0 = 0.0, 4, 0.0\n[imm_all]\n";
+    lines(&IMMUNITIES, &mut text);
+    for difficulty in DIFFICULTIES {
+        if next() % 3 != 0 {
+            text += &format!("[actor_immunities_{difficulty}]\n");
+            lines(&IMMUNITIES, &mut text);
+        }
+        if next() % 3 != 0 {
+            text += &format!("[actor_thd_{difficulty}]\n");
+            lines(&THRESHOLD, &mut text);
+        }
+    }
+    text += &format!("[bones]\nhit_fraction_actor = 0.1\ndefault = 0, 0.05, 0\nbip01_head = 0, {}, 0\n[wear]\n", fixed2(next() % 60));
+    lines(&IMMUNITIES, &mut text);
+    for i in 0..3 {
+        text += &format!("[med{}]\nclass = {}\ninv_grid_x = 1\n", i, if next() % 2 == 0 { "S_FOOD" } else { "II_MEDKI" });
+        lines(&FOOD, &mut text);
+        // Boxes of ten rounds or more, and few boxes of a kind below: which of two boxes as
+        // full gives its rounds first is std::sort's business past sixteen of them.
+        text += &format!("[ammo{i}]\nclass = AMMO_S\ninv_grid_x = 2\n");
+        text += &format!("box_size = {}\n", 10 + next() % 50);
+        lines(&AMMO, &mut text);
+        text += &format!("[gun{}]\nclass = {}\ninv_grid_x = 3\n", i, if next() % 2 == 0 { "WP_PM" } else { "WP_AK74" });
+        text += &format!("slot = {}\n", 1 + next() % 2);
+        text += &format!("rpm = {}\n", 60 + next() % 900);
+        let takes = next() % 4;
+        if takes != 0 {
+            text += &format!("ammo_class = ammo{}{}\n", next() % 3, if takes == 2 { ", ammo0" } else if takes == 3 { ", nothing, ammo2" } else { "" });
+        }
+        if next() % 2 == 0 {
+            text += "fire_modes = 1, -1\n";
+        }
+        lines(&GUN, &mut text);
+        text += &format!("[suit{i}]\nclass = E_STLK\ninv_grid_x = 4\nslot = 6\n");
+        if next() % 2 == 0 {
+            text += "bones_koeff_protection = bones\n";
+        }
+        if next() % 2 == 0 {
+            text += "immunities_sect = wear\n";
+        }
+        lines(&OUTFIT, &mut text);
+        text += &format!("[af{i}]\nclass = ARTEFACT\ninv_grid_x = 5\n");
+        if next() % 2 == 0 {
+            text += "hit_absorbation_sect = imm_all\n";
+        }
+        lines(&ARTEFACT, &mut text);
+    }
+    text += "[helm]\nclass = E_HLMET\ninv_grid_x = 6\nslot = 11\n";
+    lines(&OUTFIT, &mut text);
+    text += "[knife]\nclass = WP_KNIFE\ninv_grid_x = 7\nslot = 0\nrpm = 100\nhit_power = 1.0\nfire_distance = 2\n";
+
+    // The character: the actor's among others, its supplies as the games write them.
+    let mut xml = String::from("<xml>\n<specific_character id=\"stalker\"><name>other</name><supplies>[spawn] \\n knife</supplies></specific_character>\n");
+    let who = next() % 8;
+    if who != 0 {
+        xml += "<specific_character id=\"actor\" team_default=\"1\">\n";
+        if next() % 3 != 0 {
+            xml += &format!("<name>st_name_{}</name>\n", next() % 9);
+        }
+        if next() % 3 != 0 {
+            xml += &format!("<icon>ui_actor_{}</icon>\n", next() % 9);
+        }
+        if next() % 3 != 0 {
+            xml += "<community>actor_dolg</community>\n";
+        }
+        if next() % 2 == 0 {
+            xml += &format!("<rank>{}</rank>\n", next() % 900);
+        }
+        if next() % 2 == 0 {
+            xml += &format!("<reputation>-{}</reputation>\n", next() % 90);
+        }
+        if next() % 2 == 0 {
+            xml += &format!("<money min=\"{}\" max=\"1\" infinitive=\"0\"/>\n", next() % 9000);
+        }
+        if who != 1 {
+            const NAMES: [&str; 8] = ["med", "ammo", "gun", "suit", "af", "med", "gun", "nothing"];
+            xml += "<supplies>\n[spawn] \\n\n";
+            let count = next() % 12;
+            for _ in 0..count {
+                let n = next();
+                xml += &format!(" {}{}", NAMES[(n % 8) as usize], if n % 8 == 7 { String::new() } else { ((n >> 3) % 3).to_string() });
+                let form = (n >> 8) % 6;
+                if form == 1 {
+                    xml += &format!(" = {}", (n >> 12) % 4);
+                } else if form == 2 {
+                    xml += &format!(" = {}, cond={}", 1 + (n >> 12) % 3, fixed2((n >> 16) % 101));
+                } else if form == 3 {
+                    xml += " = cond=0.5, x, 2 ; a comment";
+                } else if form == 4 {
+                    xml += "=";
+                }
+                xml += " \\n\n";
+            }
+            xml += " helm \\n knife = 1</supplies>\n";
+        }
+        xml += "</specific_character>\n";
+    }
+    xml += "</xml>\n";
+    let general = next() % 6 != 0;
+    let read_config = |path: &str| (path == if general { "gameplay/character_desc_general.xml" } else { "gameplay/character_desc_escape.xml" }).then(|| xml.clone());
+    seed_game_random(seed);
+    let mut out = Vec::new();
+    dump_actor_of(&parse_made_up(&text), &next, &read_config, &mut out);
+    out
+}
+
+/// A world's items through made-up doings: levels entered and left, the level's own items and
+/// dropped ones, taken, moved, looked for, saved and read back.
+fn dump_world_seed(seed_text: &str) -> Vec<u8> {
+    let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
+    let next = || {
+        state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
+        state.get() >> 8
+    };
+    const LEVELS: [&str; 4] = ["zaton", "jupiter", "", "l01 \"escape\""];
+    const SECTIONS: [&str; 4] = ["medkit", "wpn_pm", "ammo_9x18", "af \\ odd"];
+    let mut world = World::default();
+    let mut out = Vec::new();
+    for _ in 0..80 {
+        let what = next() % 10;
+        let a = next();
+        let b = next();
+        let mut place = [0.0f32; 3];
+        for v in &mut place {
+            *v = ((next() % 61) as i32 - 30) as f32 * 0.1;
+        }
+        out.extend_from_slice(format!("op{what}").as_bytes());
+        if what == 0 {
+            world.set_level(LEVELS[(a % 4) as usize]);
+        } else if what == 1 || what == 2 {
+            let mut item = WorldItem {
+                section: SECTIONS[(a % 4) as usize].to_string(),
+                position: place,
+                condition: (b % 101) as f32 * 0.01,
+                ammo: (b % 9) as i32 - 1,
+                ammo_type: ((b >> 4) % 3) as i32,
+                portions: ((b >> 8) % 4) as i32 - 1,
+                ..WorldItem::default()
+            };
+            if (a >> 4) % 4 != 0 {
+                item.spawn_key = format!("{}:{}", world.level(), (a >> 8) % 6);
+            }
+            out.extend_from_slice(format!(" spawned {}", world.add_spawned(&item)).as_bytes());
+        } else if what == 3 {
+            let item = Item {
+                section: SECTIONS[(a % 4) as usize].to_string(),
+                condition: (b % 101) as f32 * 0.01,
+                ammo: (b % 30) as i32,
+                ammo_type: ((b >> 5) % 3) as i32,
+                portions: ((b >> 8) % 4) as i32,
+                ..Item::default()
+            };
+            out.extend_from_slice(format!(" dropped {}", world.add_dropped(&item, &place)).as_bytes());
+        } else if what == 4 {
+            out.extend_from_slice(format!(" new {}", world.add_new(SECTIONS[(a % 4) as usize], &place)).as_bytes());
+        } else if what == 5 {
+            out.extend_from_slice(format!(" take {}", world.take(a % 40) as i32).as_bytes());
+        } else if what == 6 {
+            world.move_item(a % 40, &place);
+            out.extend_from_slice(format!(" moved {}", world.find(a % 40).map_or(0, |w| w.id)).as_bytes());
+        } else if what == 7 || what == 8 {
+            let (actor, eye) = ([0.0f32; 3], [0.0f32, 1.6, 0.0]);
+            let mut direction = [place[0], place[1] - 1.6, place[2]];
+            let length = (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]).sqrt();
+            if length > 0.0 {
+                for v in &mut direction {
+                    *v /= length;
+                }
+            }
+            out.extend_from_slice(format!(" pick {}", world.pickup_candidate(&actor, &eye, &direction, None)).as_bytes());
+            out.extend_from_slice(format!(" {}", world.pickup_candidate(&actor, &eye, &direction, Some(&|w: &WorldItem| w.id.wrapping_add(a) % 2 == 0))).as_bytes());
+        } else {
+            let saved = world.to_json();
+            let mut copy = World::default();
+            let read = copy.from_json(&saved);
+            copy.set_level(world.level());
+            out.extend_from_slice(format!(" saved {} {} {}\n", read as i32, copy.items().len(), copy.from_json("7") as i32).as_bytes());
+            out.extend_from_slice(&to_game_bytes(&saved));
+            if a % 4 == 0 {
+                world = copy;
+                out.extend_from_slice(b"\n restored");
+            }
+        }
+        out.extend_from_slice(b"\n level ");
+        escape(world.level(), &mut out);
+        for w in world.items() {
+            out.extend_from_slice(format!(" [{} ", w.id).as_bytes());
+            escape(&w.section, &mut out);
+            out.extend_from_slice(format!(" {} {} {} {} {} ", num3(&w.position), num(w.condition), w.ammo, w.ammo_type, w.portions).as_bytes());
+            escape(&w.spawn_key, &mut out);
+            out.push(b']');
+        }
+        out.push(b'\n');
+    }
+    out
+}
+
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
 }
@@ -8501,6 +9205,9 @@ fn main() {
         (Some("anomaly"), Some(seed)) => dump_zone_seed(seed),
         (Some("weapons"), Some(folder)) => dump_weapons(folder),
         (Some("weapon"), Some(seed)) => dump_weapon_seed(seed),
+        (Some("actors"), Some(folder)) => dump_actors(folder),
+        (Some("actor"), Some(seed)) => dump_actor_seed(seed),
+        (Some("world"), Some(seed)) => dump_world_seed(seed),
         (Some("convert"), Some(seed)) => dump_convert_seed(seed),
         (Some("conversion"), Some(folder)) => dump_convert_install(folder),
         _ => {

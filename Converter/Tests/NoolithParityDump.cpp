@@ -161,6 +161,14 @@
 //                                         shots, wear, spread and recoil, and some of its
 //                                         bullets flown and stopped by made-up surfaces
 //   NoolithParityDump weapon <seed>       the same over made-up cartridges, scopes and weapons
+//   NoolithParityDump actors <folder>     a game folder's actor: a new game (the settings, the
+//                                         character and its supplies), then 150 made-up doings
+//                                         (items taken, moved, used, dropped, reloading,
+//                                         shooting, hits, time going by, saved and read back)
+//   NoolithParityDump actor <seed>        the same over a made-up game and character
+//   NoolithParityDump world <seed>        a world's items through 80 made-up doings (levels,
+//                                         items placed, dropped, taken, moved, the one to pick
+//                                         up, saved and read back)
 //   NoolithParityDump ppe <file.ppe>      a post-process effector: its curves at times before,
 //                                         through and past its length, whether it loads cut
 //                                         short, and effectors playing it for 40 frames
@@ -190,6 +198,7 @@
 #include "NoolithData/Game/Trade.h"
 #include "NoolithData/Game/Upgrades.h"
 #include "NoolithData/Game/Weapon.h"
+#include "NoolithData/Game/World.h"
 #include "NoolithData/GameInstall.h"
 #include "NoolithData/GameMaterials.h"
 #include "NoolithData/Ini.h"
@@ -6658,6 +6667,584 @@ std::string DumpWeaponSeed(const std::string& seedText)
     return out;
 }
 
+// --- the actor and the world's items (Game/Actor, Game/World)
+
+void DumpInventory(const noolith::game::Actor& actor, std::string& out)
+{
+    using namespace noolith::game;
+    for (const Item* i : actor.inventory.All())
+    {
+        out += "  item " + std::to_string(i->id) + " ";
+        Escape(i->section, out);
+        out += " " + std::to_string(static_cast<int>(i->place)) + " " + std::to_string(i->slot) + " " + std::to_string(i->ammo) + " " + std::to_string(i->ammoType)
+            + " " + std::to_string(i->portions) + " " + std::to_string(i->addons) + " " + Num(i->condition) + " " + Num(i->Weight()) + " " + Num(i->Cost()) + "\n";
+    }
+}
+
+void DumpActorState(const noolith::game::Actor& actor, std::string& out)
+{
+    const noolith::game::ActorCondition& c = actor.condition;
+    out += " n" + std::to_string(actor.inventory.Count()) + " belt " + std::to_string(actor.inventory.BeltWidth()) + " "
+        + std::to_string(actor.inventory.Belt().size()) + " ruck " + std::to_string(actor.inventory.Ruck().size()) + " w " + Num(actor.inventory.TotalWeight())
+        + " " + Num(actor.MaxCarryWeight()) + " hp " + Num(c.health) + " " + Num(c.power) + " " + Num(c.maxPower) + " " + Num(c.radiation) + " "
+        + Num(c.satiety) + " " + Num(c.bleeding) + " " + Num(c.psyHealth) + " " + Num(c.alcohol) + " wounds " + std::to_string(c.wounds.List().size())
+        + " boosts " + std::to_string(c.boosters.size()) + " " + std::to_string(c.IsDead()) + std::to_string(c.IsCantWalk()) + std::to_string(c.IsCantSprint())
+        + std::to_string(c.IsLimping()) + std::to_string(actor.justDied) + std::to_string(actor.Reloading()) + " slot " + std::to_string(actor.activeSlot)
+        + " money " + std::to_string(actor.money) + " who " + std::to_string(c.lastHitter) + "\n";
+}
+
+// An actor of a config started as a new game, then put through made-up doings (items taken,
+// moved, used and dropped, reloading, shooting, hits, time going by, saved and read back).
+void DumpActorOf(const noolith::Ini& system, const Next& next, const std::function<bool(const std::string&, std::string&)>& readConfig, std::string& out)
+{
+    using namespace noolith::game;
+    ItemCatalogue catalogue(&system);
+    std::vector<std::string> pool, ammoPool;
+    for (const auto& section : system.Sections())
+        if (const ItemInfo* info = catalogue.Get(section->name))
+        {
+            pool.push_back(section->name);
+            if (info->kind == ItemKind::Ammo)
+                ammoPool.push_back(section->name);
+        }
+    Actor actor;
+    std::string events;
+    actor.onItemEvent = [&events](const Item& item, const std::string& what) { events += " event " + what + " " + std::to_string(item.id); };
+    actor.NewGame(catalogue, readConfig);
+    out += "actor ";
+    Escape(actor.name, out);
+    out += " ";
+    Escape(actor.icon, out);
+    out += " ";
+    Escape(actor.community, out);
+    out += " " + std::to_string(actor.rank) + " " + std::to_string(actor.reputation) + " " + std::to_string(actor.money) + " belt "
+        + std::to_string(actor.inventory.maxBelt) + " " + Num(actor.inventory.maxWeight) + " difficulty " + std::to_string(static_cast<int>(actor.GetDifficulty()))
+        + " " + Num(actor.HitProbability()) + " pool " + std::to_string(pool.size()) + "\n";
+    const ActorCondition& c = actor.condition;
+    out += " rates " + Num(c.satietyV) + " " + Num(c.radiationV) + " " + Num(c.satietyPowerV) + " " + Num(c.satietyHealthV) + " " + Num(c.satietyCritical) + " "
+        + Num(c.radiationHealthV) + " " + Num(c.bleedingV) + " " + Num(c.healthRestoreV) + " " + Num(c.psyHealthV) + " " + Num(c.alcoholV) + " "
+        + Num(c.jumpPower) + " " + Num(c.jumpWeightPower) + " " + Num(c.overweightJumpK) + " " + Num(c.standPower) + " " + Num(c.walkPower) + " "
+        + Num(c.walkWeightPower) + " " + Num(c.overweightWalkK) + " " + Num(c.accelK) + " " + Num(c.sprintK) + " " + Num(c.powerLeakSpeed) + " "
+        + Num(c.limpingBegin) + " " + Num(c.limpingEnd) + " " + Num(c.cantWalkBegin) + " " + Num(c.cantWalkEnd) + " " + Num(c.cantSprintBegin) + " "
+        + Num(c.cantSprintEnd) + " " + Num(c.maxWalkWeight) + " " + Num(c.woundIncarnationV) + " " + Num(c.rules.healthHitPart) + " " + Num(c.rules.powerHitPart)
+        + " " + Num(c.rules.minWoundSize) + " " + Num(c.killHitThreshold) + " " + Num(c.lastChanceHealth) + " " + Num(c.invulnerableTime) + "\n";
+    out += " quick";
+    for (const std::string& q : actor.quickSlots)
+    {
+        out += " ";
+        Escape(q, out);
+    }
+    out += "\n";
+    DumpActorState(actor, out);
+    DumpInventory(actor, out);
+    if (pool.empty())
+        return;
+
+    static const char* const bones[4] = {"", "bip01_head", "bip01_spine", "bip01_l_finger0"};
+    static const char* const properties[4] = {"health_restore_speed", "burn_immunity", "additional_inventory_weight", "nothing"};
+    const float eye[3] = {0.0f, 1.6f, 0.0f}, forward[3] = {0.0f, 0.0f, 1.0f};
+    float time = 0.0f;
+    for (int step = 0; step < 150; ++step)
+    {
+        const std::uint32_t what = next() % 22;
+        const std::uint32_t pick = next();
+        const std::uint32_t r = next();
+        const std::vector<Item*> all = actor.inventory.All();
+        Item* item = all.empty() ? nullptr : all[pick % all.size()];
+        const std::string& section = pool[r % pool.size()];
+        out += " op" + std::to_string(what);
+        if (actor.condition.IsDead() && pick % 4 == 0)
+        {
+            // Back on its feet, so the rest of the run has someone to happen to.
+            actor.condition.health = 0.5f;
+            out += " revived";
+        }
+        if (what == 0)
+        {
+            const ItemInfo* info = catalogue.Get(section);
+            int same = 0;
+            for (const Item* i : all)
+                same += i->section == section ? 1 : 0;
+            if (info && (info->kind != ItemKind::Ammo || same < 4) && all.size() < 60)
+            {
+                Item* added = actor.inventory.Add(section, (pick & 1) != 0);
+                out += " add " + std::to_string(added ? added->id : 0);
+            }
+        }
+        else if (what == 1)
+        {
+            if (!ammoPool.empty())
+            {
+                const std::string& ammo = ammoPool[r % ammoPool.size()];
+                int same = 0;
+                for (const Item* i : all)
+                    same += i->section == ammo ? 1 : 0;
+                if (same < 4)
+                    actor.inventory.AddAmmo(ammo, static_cast<int>(pick % 40));
+                out += " ammo " + std::to_string(actor.inventory.AmmoCount(ammo));
+            }
+        }
+        else if (what == 2)
+        {
+            const int slot = (r & 3) == 0 ? static_cast<int>(r % 15) - 1 : item && item->info ? item->info->slot : 0;
+            out += " can " + std::to_string(actor.inventory.CanPutInSlot(item, slot));
+            out += " slot " + std::to_string(actor.inventory.ToSlot(item, slot));
+        }
+        else if (what == 3)
+        {
+            out += " can " + std::to_string(actor.inventory.CanPutInBelt(item));
+            out += " belt " + std::to_string(actor.inventory.ToBelt(item));
+        }
+        else if (what == 4)
+            out += " ruck " + std::to_string(actor.inventory.ToRuck(item));
+        else if (what == 5)
+            out += " use " + std::to_string(actor.Use(item));
+        else if (what == 6)
+        {
+            const int index = static_cast<int>(r % 6) - 1;
+            const Item* quick = actor.QuickSlotItem(index);
+            out += " quick " + std::to_string(quick ? quick->id : 0);
+            out += " " + std::to_string(actor.UseQuickSlot(index));
+        }
+        else if (what == 7)
+        {
+            if (r % 3 == 0)
+                out += " drop " + std::to_string(actor.Drop(item));
+        }
+        else if (what == 8)
+        {
+            actor.SelectSlot(static_cast<int>(r % 14));
+            const Item* active = actor.ActiveItem();
+            out += " select " + std::to_string(active ? active->id : 0);
+        }
+        else if (what == 9)
+            out += " start " + std::to_string(actor.StartReload());
+        else if (what == 10)
+        {
+            actor.FinishReload();
+            out += " finish";
+        }
+        else if (what == 11)
+            out += " reload " + std::to_string(actor.Reload(item));
+        else if (what == 12)
+            out += " unload " + std::to_string(actor.Unload(item));
+        else if (what == 13 || what == 20)
+        {
+            Hit hit;
+            hit.type = static_cast<HitType>(pick % 12);
+            hit.power = static_cast<float>(r % 40) * 0.01f;
+            hit.armorPiercing = static_cast<float>((r >> 8) % 60) * 0.01f;
+            hit.bone = bones[(pick >> 4) % 4];
+            hit.who = 40 + pick % 3;
+            hit.aimBullet = (pick & 64) != 0;
+            const HitEffect e = actor.TakeHit(hit);
+            out += " hit " + Num(e.health) + " " + Num(e.power) + " " + Num(e.radiation) + " " + Num(e.psyHealth) + " " + Num(e.woundSize);
+        }
+        else if (what == 14 || what == 21)
+        {
+            Motion motion;
+            motion.moving = (pick & 1) != 0;
+            motion.accelerated = (pick & 2) != 0;
+            motion.sprinting = (pick & 4) != 0;
+            motion.jumped = (pick & 8) != 0;
+            const float real = static_cast<float>(r % 300) * 0.01f;
+            actor.Update(real * static_cast<float>(1 + (pick >> 4) % 10), real, motion);
+            out += " time";
+        }
+        else if (what == 15)
+        {
+            if (!actor.ActiveItem())
+                actor.SelectSlot(2 + static_cast<int>((r >> 4) % 2));
+            actor.weapon.SetTrigger((pick & 1) != 0);
+            ShooterState shooter;
+            shooter.velocity = static_cast<float>(r % 60) * 0.1f;
+            shooter.crouch = (pick & 2) != 0;
+            shooter.aiming = (pick & 4) != 0;
+            for (int k = 0; k < 3; ++k)
+            {
+                time += 0.05f;
+                const Weapon::Frame frame = actor.UpdateWeapon(0.05f, eye, forward, shooter, (pick & 24) != 0, time);
+                out += " shots " + std::to_string(frame.shots.size()) + " " + std::to_string(frame.emptyClick) + std::to_string(frame.misfire)
+                    + std::to_string(frame.wantReload) + " s" + std::to_string(static_cast<int>(actor.weapon.GetState()));
+                if (!frame.shots.empty())
+                    out += " " + Num3(frame.shots[0].direction) + " " + Num(frame.shots[0].power);
+            }
+        }
+        else if (what == 16)
+        {
+            actor.SetDifficulty(static_cast<Difficulty>(r % 4));
+            out += " difficulty " + Num(actor.HitProbability()) + " " + Num(actor.condition.killHitThreshold) + " " + Num(actor.condition.lastChanceHealth) + " "
+                + Num(actor.condition.invulnerableTime) + " " + Num(actor.condition.rules.immunities[HitType::FireWound]);
+        }
+        else if (what == 17)
+        {
+            if (!ammoPool.empty())
+            {
+                const std::string& ammo = ammoPool[r % ammoPool.size()];
+                out += " take " + std::to_string(actor.inventory.TakeAmmo(ammo, static_cast<int>(pick % 40)));
+            }
+        }
+        else if (what == 18)
+        {
+            if (item)
+                actor.quickSlots[pick % 4] = item->section;
+            out += " property " + Num(actor.BeltProperty(properties[r % 4]));
+            const Item* found = actor.inventory.FindSection(section);
+            out += " " + std::to_string(found ? found->id : 0);
+            found = actor.inventory.Find(pick % 40);
+            out += " " + std::to_string(found ? found->id : 0);
+        }
+        else if (what == 19)
+        {
+            const std::string saved = actor.ToJson();
+            Actor copy;
+            const bool read = copy.FromJson(saved, catalogue);
+            out += " saved " + std::to_string(read) + " " + Crc(saved) + " " + Crc(copy.ToJson()) + " " + std::to_string(copy.FromJson("[1]", catalogue));
+            WorldItem lying;
+            lying.section = section;
+            lying.condition = static_cast<float>(pick % 101) * 0.01f;
+            lying.ammo = static_cast<int>(pick % 7) - 1;
+            lying.portions = static_cast<int>(r % 4) - 1;
+            lying.ammoType = static_cast<int>(r % 3);
+            int same = 0;
+            for (const Item* i : all)
+                same += i->section == section ? 1 : 0;
+            if (all.size() < 60 && same < 4)
+                out += " lying " + std::to_string(actor.TakeWorldItem(lying));
+        }
+        out += events + "\n";
+        events.clear();
+        DumpActorState(actor, out);
+        if (step % 10 == 9)
+            DumpInventory(actor, out);
+    }
+    out += actor.ToJson() + "\n";
+}
+
+std::string DumpActors(const std::string& folder)
+{
+    const std::string configs = ConfigFolderOf(folder);
+    const noolith::Ini system = noolith::LoadIniFile(configs + "/system.ltx");
+    std::uint32_t state = 12345;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    noolith::game::SeedGameRandom(12345);
+    const auto readConfig = [&configs](const std::string& path, std::string& text) {
+        std::ifstream file(noolith::PathFromUtf8(configs + "/" + path), std::ios::binary);
+        if (!file)
+            return false;
+        text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+        return true;
+    };
+    std::string out;
+    DumpActorOf(system, next, readConfig, out);
+    return out;
+}
+
+// A made-up game for the actor: the inventory's limits, the actor's settings by difficulty, food
+// and medicine, ammunition, guns, outfits, helmets and artefacts, and a character with supplies.
+std::string DumpActorSeed(const std::string& seedText)
+{
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const std::uint32_t seed = state;
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    const std::vector<std::string>& values = MadeUpValues();
+    struct Line
+    {
+        const char* name;
+        char type;
+    };
+    // A line's value, mostly: s a small rate (thousandths), f up to 4, p up to 1, n a whole
+    // number up to 60, b a switch, t one to three, m a signed part of one.
+    const auto Lines = [&](const Line* lines, std::size_t count, std::string& text) {
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const std::uint32_t how = next() % 10;
+            if (how == 0)
+                continue;
+            text += lines[i].name;
+            text += " = ";
+            if (how == 1)
+            {
+                // Not the whole numbers that fit no 32 bits (docs/RUST_REWRITE.md, "Where C++ left it open").
+                std::uint32_t v = next() % static_cast<std::uint32_t>(values.size());
+                if (v == 16 || v == 17)
+                    v = 5;
+                text += values[v] + "\n";
+                continue;
+            }
+            const std::uint32_t n = next();
+            switch (lines[i].type)
+            {
+            case 's': text += "0.0" + std::to_string(n % 100); break;
+            case 'f': text += Fixed2(n % 400); break;
+            case 'p': text += Fixed2(n % 101); break;
+            case 'n': text += std::to_string(n % 60); break;
+            case 'b': text += n % 2 == 0 ? "true" : "false"; break;
+            case 't': text += std::to_string(1 + n % 3); break;
+            case 'm': text += (n % 4 == 0 ? "-" : "") + Fixed2((n >> 2) % 60); break;
+            default: break;
+            }
+            text += "\n";
+        }
+    };
+    static const Line condition[] = {{"satiety_v", 's'}, {"radiation_v", 's'}, {"satiety_power_v", 's'}, {"satiety_health_v", 's'}, {"satiety_critical", 'p'},
+        {"radiation_health_v", 's'}, {"bleeding_v", 's'}, {"health_restore_v", 's'}, {"psy_health_v", 's'}, {"alcohol_v", 's'}, {"jump_power", 's'},
+        {"jump_weight_power", 's'}, {"overweight_jump_k", 'f'}, {"stand_power", 's'}, {"walk_power", 's'}, {"walk_weight_power", 's'},
+        {"overweight_walk_k", 'f'}, {"accel_k", 'f'}, {"sprint_k", 'n'}, {"max_power_leak_speed", 's'}, {"limping_power_begin", 'p'},
+        {"limping_power_end", 'p'}, {"cant_walk_power_begin", 's'}, {"cant_walk_power_end", 'p'}, {"cant_sprint_power_begin", 'p'},
+        {"cant_sprint_power_end", 'p'}, {"max_walk_weight", 'n'}, {"wound_incarnation_v", 's'}, {"health_hit_part", 'p'}, {"power_hit_part", 'p'},
+        {"min_wound_size", 's'}};
+    static const Line immunities[] = {{"burn_immunity", 'p'}, {"strike_immunity", 'p'}, {"shock_immunity", 'p'}, {"wound_immunity", 'p'},
+        {"radiation_immunity", 'p'}, {"telepatic_immunity", 'p'}, {"chemical_burn_immunity", 'p'}, {"explosion_immunity", 'p'}, {"fire_wound_immunity", 'p'}};
+    static const Line threshold[] = {{"killing_hit_treshold", 'p'}, {"last_chance_health", 'p'}, {"invulnerable_time", 'n'}};
+    static const Line food[] = {{"inv_weight", 'f'}, {"cost", 'n'}, {"eat_portions_num", 't'}, {"eat_health", 'm'}, {"eat_power", 'm'}, {"eat_max_power", 'm'},
+        {"eat_satiety", 'm'}, {"eat_radiation", 'm'}, {"eat_alcohol", 'm'}, {"wounds_heal_perc", 'p'}, {"boost_time", 'f'}, {"boost_health_restore", 's'},
+        {"boost_power_restore", 's'}, {"boost_radiation_restore", 's'}, {"boost_bleeding_restore", 's'}, {"boost_max_weight", 'n'},
+        {"boost_radiation_protection", 'p'}, {"boost_fire_wound_immunity", 'p'}, {"quest_item", 'b'}};
+    static const Line ammo[] = {{"inv_weight", 'f'}, {"cost", 'n'}, {"k_hit", 'f'}, {"k_ap", 'p'}, {"impair", 'f'}, {"buck_shot", 't'}};
+    static const Line gun[] = {{"inv_weight", 'f'}, {"cost", 'n'}, {"ammo_mag_size", 'n'}, {"ammo_elapsed", 'n'}, {"hit_power", 'p'}, {"hit_impulse", 'n'},
+        {"fire_distance", 'n'}, {"fire_dispersion_base", 'p'}, {"misfire_probability", 's'}, {"misfire_condition_k", 'p'}, {"condition_shot_dec", 's'},
+        {"cam_dispersion", 'f'}, {"cam_max_angle", 'n'}, {"PDM_disp_base", 'f'}, {"zoom_enabled", 'b'}};
+    static const Line outfit[] = {{"inv_weight", 'f'}, {"cost", 'n'}, {"artefact_count", 'n'}, {"additional_inventory_weight", 'n'}, {"default_to_ruck", 'b'},
+        {"helmet_avaliable", 'b'}, {"burn_protection", 'p'}, {"strike_protection", 'p'}, {"shock_protection", 'p'}, {"wound_protection", 'p'},
+        {"radiation_protection", 'p'}, {"telepatic_protection", 'p'}, {"chemical_burn_protection", 'p'}, {"explosion_protection", 'p'},
+        {"fire_wound_protection", 'p'}, {"hit_fraction_actor", 'p'}, {"power_loss", 'p'}};
+    static const Line artefact[] = {{"inv_weight", 'f'}, {"cost", 'n'}, {"belt", 'b'}, {"health_restore_speed", 's'}, {"radiation_restore_speed", 's'},
+        {"satiety_restore_speed", 's'}, {"power_restore_speed", 's'}, {"bleeding_restore_speed", 's'}, {"additional_inventory_weight", 'n'}};
+    static const char* const difficulties[4] = {"gd_novice", "gd_stalker", "gd_veteran", "gd_master"};
+    std::string text = "[inventory]\n";
+    if (next() % 4 != 0)
+        text += "max_belt = " + std::to_string(next() % 7) + "\n";
+    if (next() % 4 != 0)
+        text += "max_weight = " + std::to_string(20 + next() % 60) + "\n";
+    text += "[actor]\nmoney = " + std::to_string(next() % 5000) + "\n";
+    if (next() % 4 != 0)
+        text += "condition_sect = cond\n";
+    if (next() % 4 != 0)
+        text += "damage = dmg\n";
+    if (next() % 3 == 0)
+        text += "immunities_sect = imm_all\n";
+    for (const char* difficulty : difficulties)
+        if (next() % 3 != 0)
+            text += std::string("hit_probability_") + difficulty + " = " + Fixed2(next() % 101) + "\n";
+    text += "disp_base = " + Fixed2(next() % 300) + "\n";
+    text += "disp_vel_factor = " + Fixed2(next() % 300) + "\n";
+    text += "[cond]\n";
+    Lines(condition, std::size(condition), text);
+    text += "[actor_condition]\n";
+    Lines(condition, std::size(condition), text);
+    text += "[dmg]\ndefault = 1.0, -1, 1.0\nbip01_head = " + Fixed2(next() % 400);
+    text += ", 0, " + Fixed2(next() % 200) + "\n";
+    text += "bip01_l_finger0 = 0.0, 4, 0.0\n[imm_all]\n";
+    Lines(immunities, std::size(immunities), text);
+    for (const char* difficulty : difficulties)
+    {
+        if (next() % 3 != 0)
+        {
+            text += std::string("[actor_immunities_") + difficulty + "]\n";
+            Lines(immunities, std::size(immunities), text);
+        }
+        if (next() % 3 != 0)
+        {
+            text += std::string("[actor_thd_") + difficulty + "]\n";
+            Lines(threshold, std::size(threshold), text);
+        }
+    }
+    text += "[bones]\nhit_fraction_actor = 0.1\ndefault = 0, 0.05, 0\nbip01_head = 0, " + Fixed2(next() % 60) + ", 0\n[wear]\n";
+    Lines(immunities, std::size(immunities), text);
+    for (int i = 0; i < 3; ++i)
+    {
+        text += "[med" + std::to_string(i) + "]\nclass = " + (next() % 2 == 0 ? "S_FOOD" : "II_MEDKI") + "\ninv_grid_x = 1\n";
+        Lines(food, std::size(food), text);
+        // Boxes of ten rounds or more, and few boxes of a kind below: which of two boxes as full
+        // gives its rounds first is std::sort's business past sixteen of them.
+        text += "[ammo" + std::to_string(i) + "]\nclass = AMMO_S\ninv_grid_x = 2\n";
+        text += "box_size = " + std::to_string(10 + next() % 50) + "\n";
+        Lines(ammo, std::size(ammo), text);
+        text += "[gun" + std::to_string(i) + "]\nclass = " + (next() % 2 == 0 ? "WP_PM" : "WP_AK74") + "\ninv_grid_x = 3\n";
+        text += "slot = " + std::to_string(1 + next() % 2) + "\n";
+        text += "rpm = " + std::to_string(60 + next() % 900) + "\n";
+        const std::uint32_t takes = next() % 4;
+        if (takes != 0)
+            text += std::string("ammo_class = ammo") + std::to_string(next() % 3) + (takes == 2 ? ", ammo0" : takes == 3 ? ", nothing, ammo2" : "") + "\n";
+        if (next() % 2 == 0)
+            text += "fire_modes = 1, -1\n";
+        Lines(gun, std::size(gun), text);
+        text += "[suit" + std::to_string(i) + "]\nclass = E_STLK\ninv_grid_x = 4\nslot = 6\n";
+        if (next() % 2 == 0)
+            text += "bones_koeff_protection = bones\n";
+        if (next() % 2 == 0)
+            text += "immunities_sect = wear\n";
+        Lines(outfit, std::size(outfit), text);
+        text += "[af" + std::to_string(i) + "]\nclass = ARTEFACT\ninv_grid_x = 5\n";
+        if (next() % 2 == 0)
+            text += "hit_absorbation_sect = imm_all\n";
+        Lines(artefact, std::size(artefact), text);
+    }
+    text += "[helm]\nclass = E_HLMET\ninv_grid_x = 6\nslot = 11\n";
+    Lines(outfit, std::size(outfit), text);
+    text += "[knife]\nclass = WP_KNIFE\ninv_grid_x = 7\nslot = 0\nrpm = 100\nhit_power = 1.0\nfire_distance = 2\n";
+
+    // The character: the actor's among others, its supplies as the games write them.
+    std::string xml = "<xml>\n<specific_character id=\"stalker\"><name>other</name><supplies>[spawn] \\n knife</supplies></specific_character>\n";
+    const std::uint32_t who = next() % 8;
+    if (who != 0)
+    {
+        xml += "<specific_character id=\"actor\" team_default=\"1\">\n";
+        if (next() % 3 != 0)
+            xml += "<name>st_name_" + std::to_string(next() % 9) + "</name>\n";
+        if (next() % 3 != 0)
+            xml += "<icon>ui_actor_" + std::to_string(next() % 9) + "</icon>\n";
+        if (next() % 3 != 0)
+            xml += "<community>actor_dolg</community>\n";
+        if (next() % 2 == 0)
+            xml += "<rank>" + std::to_string(next() % 900) + "</rank>\n";
+        if (next() % 2 == 0)
+            xml += "<reputation>-" + std::to_string(next() % 90) + "</reputation>\n";
+        if (next() % 2 == 0)
+            xml += "<money min=\"" + std::to_string(next() % 9000) + "\" max=\"1\" infinitive=\"0\"/>\n";
+        if (who != 1)
+        {
+            static const char* const names[8] = {"med", "ammo", "gun", "suit", "af", "med", "gun", "nothing"};
+            xml += "<supplies>\n[spawn] \\n\n";
+            const std::uint32_t lines = next() % 12;
+            for (std::uint32_t i = 0; i < lines; ++i)
+            {
+                const std::uint32_t n = next();
+                xml += std::string(" ") + names[n % 8] + (n % 8 == 7 ? "" : std::to_string((n >> 3) % 3));
+                const std::uint32_t form = (n >> 8) % 6;
+                if (form == 1)
+                    xml += " = " + std::to_string((n >> 12) % 4);
+                else if (form == 2)
+                    xml += " = " + std::to_string(1 + (n >> 12) % 3) + ", cond=" + Fixed2((n >> 16) % 101);
+                else if (form == 3)
+                    xml += " = cond=0.5, x, 2 ; a comment";
+                else if (form == 4)
+                    xml += "=";
+                xml += " \\n\n";
+            }
+            xml += " helm \\n knife = 1</supplies>\n";
+        }
+        xml += "</specific_character>\n";
+    }
+    xml += "</xml>\n";
+    const bool general = next() % 6 != 0;
+    const auto readConfig = [&](const std::string& path, std::string& out) {
+        if (path != (general ? "gameplay/character_desc_general.xml" : "gameplay/character_desc_escape.xml"))
+            return false;
+        out = xml;
+        return true;
+    };
+    noolith::game::SeedGameRandom(seed);
+    std::string out;
+    DumpActorOf(ParseMadeUp(text), next, readConfig, out);
+    return out;
+}
+
+// A world's items through made-up doings: levels entered and left, the level's own items and
+// dropped ones, taken, moved, looked for, saved and read back.
+std::string DumpWorldSeed(const std::string& seedText)
+{
+    using namespace noolith::game;
+    std::uint32_t state = static_cast<std::uint32_t>(std::strtoul(seedText.c_str(), nullptr, 10));
+    const Next next = [&state] {
+        state = state * 1664525u + 1013904223u;
+        return state >> 8;
+    };
+    static const char* const levels[4] = {"zaton", "jupiter", "", "l01 \"escape\""};
+    static const char* const sections[4] = {"medkit", "wpn_pm", "ammo_9x18", "af \\ odd"};
+    World world;
+    std::string out;
+    for (int step = 0; step < 80; ++step)
+    {
+        const std::uint32_t what = next() % 10;
+        const std::uint32_t a = next();
+        const std::uint32_t b = next();
+        float place[3];
+        for (float& v : place)
+            v = static_cast<float>(static_cast<int>(next() % 61) - 30) * 0.1f;
+        out += "op" + std::to_string(what);
+        if (what == 0)
+            world.SetLevel(levels[a % 4]);
+        else if (what == 1 || what == 2)
+        {
+            WorldItem item;
+            item.section = sections[a % 4];
+            std::copy(place, place + 3, item.position);
+            item.condition = static_cast<float>(b % 101) * 0.01f;
+            item.ammo = static_cast<int>(b % 9) - 1;
+            item.ammoType = static_cast<int>((b >> 4) % 3);
+            item.portions = static_cast<int>((b >> 8) % 4) - 1;
+            if ((a >> 4) % 4 != 0)
+                item.spawnKey = world.Level() + ":" + std::to_string((a >> 8) % 6);
+            out += " spawned " + std::to_string(world.AddSpawned(item));
+        }
+        else if (what == 3)
+        {
+            Item item;
+            item.section = sections[a % 4];
+            item.condition = static_cast<float>(b % 101) * 0.01f;
+            item.ammo = static_cast<int>(b % 30);
+            item.ammoType = static_cast<int>((b >> 5) % 3);
+            item.portions = static_cast<int>((b >> 8) % 4);
+            out += " dropped " + std::to_string(world.AddDropped(item, place));
+        }
+        else if (what == 4)
+            out += " new " + std::to_string(world.AddNew(sections[a % 4], place));
+        else if (what == 5)
+            out += " take " + std::to_string(world.Take(a % 40));
+        else if (what == 6)
+        {
+            world.Move(a % 40, place);
+            const WorldItem* found = world.Find(a % 40);
+            out += " moved " + std::to_string(found ? found->id : 0);
+        }
+        else if (what == 7 || what == 8)
+        {
+            const float actor[3] = {0.0f, 0.0f, 0.0f}, eye[3] = {0.0f, 1.6f, 0.0f};
+            float direction[3] = {place[0], place[1] - 1.6f, place[2]};
+            const float length = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+            if (length > 0.0f)
+                for (float& v : direction)
+                    v /= length;
+            out += " pick " + std::to_string(world.PickupCandidate(actor, eye, direction, nullptr));
+            out += " " + std::to_string(world.PickupCandidate(actor, eye, direction, [&](const WorldItem& w) { return (w.id + a) % 2 == 0; }));
+        }
+        else
+        {
+            const std::string saved = world.ToJson();
+            World copy;
+            const bool read = copy.FromJson(saved);
+            copy.SetLevel(world.Level());
+            out += " saved " + std::to_string(read) + " " + std::to_string(copy.Items().size()) + " " + std::to_string(copy.FromJson("7")) + "\n" + saved;
+            if (a % 4 == 0)
+            {
+                world = copy;
+                out += "\n restored";
+            }
+        }
+        out += "\n level ";
+        Escape(world.Level(), out);
+        for (const WorldItem& w : world.Items())
+        {
+            out += " [" + std::to_string(w.id) + " ";
+            Escape(w.section, out);
+            out += " " + Num3(w.position) + " " + Num(w.condition) + " " + std::to_string(w.ammo) + " " + std::to_string(w.ammoType) + " "
+                + std::to_string(w.portions) + " ";
+            Escape(w.spawnKey, out);
+            out += "]";
+        }
+        out += "\n";
+    }
+    return out;
+}
+
 std::string V3(const noolith::WeatherVec3& v)
 {
     return Bits(v.x) + " " + Bits(v.y) + " " + Bits(v.z);
@@ -8139,6 +8726,12 @@ int main(int argc, char** argv)
         out = DumpWeapons(argv[2]);
     else if (what == "weapon" && argc > 2)
         out = DumpWeaponSeed(argv[2]);
+    else if (what == "actors" && argc > 2)
+        out = DumpActors(argv[2]);
+    else if (what == "actor" && argc > 2)
+        out = DumpActorSeed(argv[2]);
+    else if (what == "world" && argc > 2)
+        out = DumpWorldSeed(argv[2]);
     else if (what == "convert" && argc > 2)
         out = DumpConvertSeed(argv[2]);
     else if (what == "conversion" && argc > 2)

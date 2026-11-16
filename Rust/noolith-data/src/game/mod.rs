@@ -8,6 +8,7 @@ pub mod items;
 pub mod trade;
 pub mod upgrades;
 pub mod weapon;
+pub mod world;
 pub mod combat;
 pub mod post_process;
 pub mod server_entities;
