@@ -1,6 +1,7 @@
-//! The games' videos through the C interface: `NoolithVideo` (noolith_data::video's
-//! TheoraVideo: an .ogm, Ogg with a Theora stream, decoded into a BGRA surface), what
-//! Unreal's NoolithGameUi.cpp plays in place of a UI texture ("textures/<name>.ogm").
+//! The games' videos through the C interface: `NoolithVideo`
+//! (`noolith_data::video`'s `TheoraVideo`), an .ogm (Ogg with a Theora stream)
+//! decoded into a BGRA surface. Unreal's NoolithGameUi.cpp plays it in place of
+//! a UI texture ("textures/<name>.ogm").
 
 use crate::{guard, NoolithStr};
 use noolith_data::video::TheoraVideo;
@@ -10,8 +11,8 @@ pub struct NoolithVideo {
     video: TheoraVideo,
 }
 
-/// Opens a video from its file's bytes; null (and why) if it has no Theora stream. The first
-/// picture is decoded straight away.
+/// Opens a video from its file's bytes, and decodes the first picture straight
+/// away. Returns null, with the reason, if it has no Theora stream.
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
@@ -33,11 +34,12 @@ pub unsafe extern "C" fn noolith_video_free(video: *mut NoolithVideo) {
     }
 }
 
-/// The alpha video ("<name>#alpha.ogm"), whose brightness becomes the surface's alpha; false if
-/// it isn't a video of the same size (the video then plays without it).
+/// Opens the alpha video ("<name>#alpha.ogm"), whose brightness becomes the
+/// surface's alpha. Returns false if it isn't a video of the same size, and the
+/// video then plays without it.
 ///
 /// # Safety
-/// `video` a live handle; `bytes` as [`NoolithStr::bytes`].
+/// `video` is a live handle; `bytes` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_open_alpha(
     video: *mut NoolithVideo,
@@ -54,23 +56,23 @@ pub unsafe extern "C" fn noolith_video_open_alpha(
 }
 
 /// # Safety
-/// `video` a live handle or null.
+/// `video` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_width(video: *const NoolithVideo) -> i32 {
     guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.width())))
 }
 
 /// # Safety
-/// `video` a live handle or null.
+/// `video` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_height(video: *const NoolithVideo) -> i32 {
     guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.height())))
 }
 
-/// The surface's width: the next power of two from the video's.
+/// Returns the surface's width: the next power of two from the video's.
 ///
 /// # Safety
-/// `video` a live handle or null.
+/// `video` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_surface_width(video: *const NoolithVideo) -> i32 {
     guard(0, || {
@@ -79,7 +81,7 @@ pub unsafe extern "C" fn noolith_video_surface_width(video: *const NoolithVideo)
 }
 
 /// # Safety
-/// `video` a live handle or null.
+/// `video` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_surface_height(video: *const NoolithVideo) -> i32 {
     guard(0, || {
@@ -88,14 +90,14 @@ pub unsafe extern "C" fn noolith_video_surface_height(video: *const NoolithVideo
 }
 
 /// # Safety
-/// `video` a live handle or null.
+/// `video` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_fps(video: *const NoolithVideo) -> f64 {
     guard(0.0, || Ok(video.as_ref().map_or(0.0, |v| v.video.fps())))
 }
 
 /// # Safety
-/// `video` a live handle or null.
+/// `video` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_duration_ms(video: *const NoolithVideo) -> u32 {
     guard(0, || {
@@ -103,11 +105,12 @@ pub unsafe extern "C" fn noolith_video_duration_ms(video: *const NoolithVideo) -
     })
 }
 
-/// Brings the picture to the frame playing time_ms after the start (looping when looped, else
-/// holding the last frame); true if the picture changed.
+/// Brings the picture to the frame playing `time_ms` after the start, looping
+/// when looped and otherwise holding the last frame. Returns true if the
+/// picture changed.
 ///
 /// # Safety
-/// `video` a live handle.
+/// `video` is a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_update(
     video: *mut NoolithVideo,
@@ -121,11 +124,12 @@ pub unsafe extern "C" fn noolith_video_update(
     })
 }
 
-/// The surface: surface_width x surface_height BGRA bytes, rows top to bottom (the picture in
-/// its top left corner). Lives until the next update or open_alpha.
+/// Returns the surface: `surface_width` x `surface_height` BGRA bytes, rows top
+/// to bottom, with the picture in its top left corner. It lives until the next
+/// update or `open_alpha`.
 ///
 /// # Safety
-/// `video` a live handle; `size` null or writable.
+/// `video` is a live handle; `size` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_bgra(
     video: *const NoolithVideo,

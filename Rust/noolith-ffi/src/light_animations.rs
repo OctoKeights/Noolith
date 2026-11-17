@@ -1,6 +1,7 @@
 //! Light colour animations (lanims.xr) through the C interface
-//! (noolith_data::light_animations): named colour key frames that lamps, campfires and
-//! anomalies cycle through. What Unreal's NoolithAnomalies.cpp colours a zone's light with.
+//! (`noolith_data::light_animations`): named colour key frames that lamps,
+//! campfires and anomalies cycle through. Unreal's NoolithAnomalies.cpp colours
+//! a zone's light with them.
 
 use crate::{guard, Kept, NoolithStr};
 use noolith_data::light_animations::LightAnimationLibrary;
@@ -15,18 +16,18 @@ pub struct NoolithLightAnimations {
 /// One animation.
 #[repr(C)]
 pub struct NoolithLightAnimation {
-    /// lower case
+    /// Its name, in lower case.
     pub name: NoolithStr,
     pub fps: f32,
     pub frame_count: i32,
     pub key_count: usize,
 }
 
-/// A key: the frame and its colour, 0xAARRGGBB.
+/// A key: the frame and its colour, as 0xAARRGGBB.
 pub type NoolithEachLightKey =
     Option<unsafe extern "C" fn(user: *mut c_void, frame: i32, color: u32)>;
 
-/// Reads lanims.xr; null (and why) if it doesn't decode.
+/// Reads lanims.xr. Returns null, with the reason, if it doesn't decode.
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
@@ -47,7 +48,8 @@ pub unsafe extern "C" fn noolith_light_animations_load(
 }
 
 /// # Safety
-/// `animations` null or a handle from `noolith_light_animations_load`, not used again.
+/// `animations` is null or a handle from `noolith_light_animations_load`, not
+/// used again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_light_animations_free(animations: *mut NoolithLightAnimations) {
     if !animations.is_null() {
@@ -56,7 +58,7 @@ pub unsafe extern "C" fn noolith_light_animations_free(animations: *mut NoolithL
 }
 
 /// # Safety
-/// `animations` a live handle or null.
+/// `animations` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_light_animations_count(
     animations: *const NoolithLightAnimations,
@@ -66,10 +68,11 @@ pub unsafe extern "C" fn noolith_light_animations_count(
     })
 }
 
-/// An animation by name, any case; -1 if there is none.
+/// Returns the index of an animation by name, in any case, or -1 if there is
+/// none.
 ///
 /// # Safety
-/// `animations` a live handle or null; `name` as [`NoolithStr::bytes`].
+/// `animations` is a live handle or null; `name` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_light_animations_index_of(
     animations: *const NoolithLightAnimations,
@@ -90,11 +93,11 @@ pub unsafe extern "C" fn noolith_light_animations_index_of(
     })
 }
 
-/// An animation; its name lives in the handle until its next call that gives text. False if
-/// there is no such index.
+/// Gives an animation. Its name lives in the handle until the handle's next
+/// call that gives text. Returns false if there is no such index.
 ///
 /// # Safety
-/// `animations` a live handle; `out` writable.
+/// `animations` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_light_animations_get(
     animations: *const NoolithLightAnimations,
@@ -118,10 +121,11 @@ pub unsafe extern "C" fn noolith_light_animations_get(
     })
 }
 
-/// An animation's keys in frame order.
+/// Gives an animation's keys to `each` in frame order.
 ///
 /// # Safety
-/// `animations` a live handle or null; `each` null or callable with `user`.
+/// `animations` is a live handle or null; `each` is null or callable with
+/// `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_light_animations_each_key(
     animations: *const NoolithLightAnimations,
@@ -142,11 +146,11 @@ pub unsafe extern "C" fn noolith_light_animations_each_key(
     })
 }
 
-/// The colour at time t (s), looping (CLAItem::CalculateRGB): 0xAARRGGBB; white if there is no
-/// such index.
+/// Returns the colour at time t in seconds, looping (`CLAItem::CalculateRGB`),
+/// as 0xAARRGGBB. White if there is no such index.
 ///
 /// # Safety
-/// `animations` a live handle or null.
+/// `animations` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_light_animations_calculate(
     animations: *const NoolithLightAnimations,
@@ -161,10 +165,11 @@ pub unsafe extern "C" fn noolith_light_animations_calculate(
     })
 }
 
-/// The same as 0..1 red, green, blue, alpha; false (and white) if there is no such index.
+/// Gives the same colour as red, green, blue and alpha from 0 to 1. Returns
+/// false, with white, if there is no such index.
 ///
 /// # Safety
-/// `animations` a live handle or null; `rgba` four writable floats.
+/// `animations` is a live handle or null; `rgba` is four writable floats.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_light_animations_color(
     animations: *const NoolithLightAnimations,

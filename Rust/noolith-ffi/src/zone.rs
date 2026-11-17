@@ -1,6 +1,7 @@
-//! Anomalies and other zones through the C interface (noolith_data::game::anomaly's Zone: X-Ray's
-//! CCustomZone and its kinds), what Unreal's NoolithAnomalies.cpp and NoolithLevelActor.cpp
-//! place and run. X-Ray space.
+//! Anomalies and other zones through the C interface
+//! (`noolith_data::game::anomaly`'s `Zone`: X-Ray's `CCustomZone` and its
+//! kinds). Unreal's NoolithAnomalies.cpp and NoolithLevelActor.cpp place and
+//! run them. X-Ray space.
 
 use crate::combat::NoolithHit;
 use crate::ini::NoolithIni;
@@ -21,29 +22,31 @@ pub struct NoolithZone {
 /// What the zone gives about itself.
 #[repr(C)]
 pub struct NoolithZoneInfo {
-    /// NOOLITH_ZONE_KIND_*
+    /// One of `NOOLITH_ZONE_KIND_*`.
     pub kind: i32,
-    /// NOOLITH_ZONE_STATE_*
+    /// One of `NOOLITH_ZONE_STATE_*`.
     pub state: i32,
     pub enabled: bool,
     pub is_on: bool,
     pub position: [f32; 3],
-    /// its shapes' bounding sphere
+    /// Its shapes' bounding sphere.
     pub centre: [f32; 3],
     pub radius: f32,
     pub max_power: f32,
-    /// s since it was placed
+    /// Seconds since it was placed.
     pub time: f32,
-    /// a visual zone's model (burning fuzz, rusty hair), its idle and its blowout cycles
+    /// A visual zone's model (burning fuzz, rusty hair), with its idle and blowout
+    /// cycles.
     pub visual: NoolithStr,
     pub startup_animation: NoolithStr,
     pub attack_animation: NoolithStr,
-    /// what plays while it's on, and while it's off
+    /// What plays while it's on, and while it's off.
     pub idle_particles: NoolithStr,
     pub idle_sound: NoolithStr,
     pub disabled_particles: NoolithStr,
     pub disabled_sound: NoolithStr,
-    /// the idle light's animation (lanims.xr), and the lights' height above its position
+    /// The idle light's animation (lanims.xr), and the lights' height above its
+    /// position.
     pub idle_light_animation: NoolithStr,
     pub light_height: f32,
 }
@@ -62,7 +65,7 @@ pub struct NoolithZoneObject {
     pub actor: bool,
     pub artefact: bool,
     pub bolt: bool,
-    /// a body the physics moves
+    /// True for a body the physics moves.
     pub physics: bool,
 }
 
@@ -76,20 +79,20 @@ pub struct NoolithZoneHit {
 pub struct NoolithZonePull {
     pub id: u32,
     pub direction: [f32; 3],
-    /// m/s added to a living creature's own this frame
+    /// In m/s, added to a living creature's own this frame.
     pub velocity: f32,
-    /// a body's push
+    /// A body's push.
     pub impulse: f32,
 }
 
 #[repr(C)]
 pub struct NoolithZoneLift {
-    /// NOOLITH_ZONE_LIFT_*
+    /// One of `NOOLITH_ZONE_LIFT_*`.
     pub kind: i32,
     pub id: u32,
     pub target: [f32; 3],
     pub strength: f32,
-    /// ms
+    /// In ms.
     pub time: u32,
     pub direction: [f32; 3],
     pub impulse: f32,
@@ -100,7 +103,7 @@ pub struct NoolithZoneEffect {
     pub particles: NoolithStr,
     pub sound: NoolithStr,
     pub position: [f32; 3],
-    /// 0: at the place, else on that object
+    /// 0 for at the place, otherwise on that object.
     pub object: u32,
 }
 
@@ -108,7 +111,7 @@ pub struct NoolithZoneEffect {
 pub struct NoolithZoneObjectParticles {
     pub id: u32,
     pub particles: NoolithStr,
-    /// false: stop them
+    /// False to stop them.
     pub start: bool,
 }
 
@@ -131,11 +134,12 @@ pub struct NoolithZoneGravity {
 #[repr(C)]
 pub struct NoolithZoneSpeedLimit {
     pub id: u32,
-    /// m/s
+    /// In m/s.
     pub speed: f32,
 }
 
-/// What a zone did: lists that live in the zone until its next call that gives a frame.
+/// What a zone did: lists that live in the zone until its next call that gives
+/// a frame.
 #[repr(C)]
 pub struct NoolithZoneFrame {
     pub hits: *const NoolithZoneHit,
@@ -158,13 +162,14 @@ pub struct NoolithZoneFrame {
     pub entered_count: usize,
     pub left: *const u32,
     pub left_count: usize,
-    /// a visual zone's model: the cycle to play now (empty: as it is)
+    /// A visual zone's model: the cycle to play now (empty to leave it as it is).
     pub animation: NoolithStr,
-    /// switched on or off: its idle particles, sound and light follow `enabled`
+    /// True when it was switched on or off. Its idle particles, sound and light
+    /// follow `enabled`.
     pub idle_changed: bool,
-    /// the weather's wind while its blowout wind blows (-1: no change)
+    /// The weather's wind while its blowout wind blows (-1 for no change).
     pub wind: f32,
-    /// the wind goes back to what it was
+    /// True when the wind goes back to what it was.
     pub wind_stopped: bool,
     pub blowout_light_started: bool,
     pub state_changed: bool,
@@ -187,7 +192,7 @@ struct FrameStore {
 }
 
 impl FrameStore {
-    /// A game string kept (its bytes don't move when the list of them grows).
+    /// Keeps a game string. Its bytes don't move when the list of them grows.
     fn text(&mut self, text: &str) -> NoolithStr {
         self.text.push(to_game_bytes(text));
         NoolithStr::of(self.text.last().expect("just pushed"))
@@ -341,7 +346,7 @@ unsafe fn zone<'a>(handle: *const NoolithZone) -> Result<&'a NoolithZone, String
     handle.as_ref().ok_or_else(|| "no zone".to_string())
 }
 
-/// Runs something that makes a frame and hands it out.
+/// Runs something that makes a frame, and hands the frame out.
 unsafe fn with_frame(
     handle: *const NoolithZone,
     out: *mut NoolithZoneFrame,
@@ -356,15 +361,17 @@ unsafe fn with_frame(
     Ok(true)
 }
 
-/// A zone from a level.spawn object: its section in the game's system.ltx (whose class says
-/// whether it is one: anomalies, campfires, no-gravity zones), its spawn state and version (as
-/// `NoolithSpawnObject` has them) and where it is (X-Ray position and o_Angle). Null, and why,
-/// when the class isn't a zone's, the state doesn't decode or has no shapes, or the section
-/// isn't a zone the game can use.
+/// Makes a zone from a level.spawn object. It takes the object's section in the
+/// game's system.ltx (whose class says whether it is a zone: anomalies,
+/// campfires, no-gravity zones), its spawn state and version (as
+/// `NoolithSpawnObject` has them) and where it is (X-Ray position and
+/// `o_Angle`). Returns null, with the reason, when the class isn't a zone's,
+/// the state doesn't decode or has no shapes, or the section isn't a zone the
+/// game can use.
 ///
 /// # Safety
-/// `system_ini` a live handle; the strings as [`NoolithStr::bytes`]; `position` and `angles`
-/// three readable floats each.
+/// `system_ini` is a live handle; the strings as [`NoolithStr::bytes`];
+/// `position` and `angles` are three readable floats each.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_new(
     system_ini: *const NoolithIni,
@@ -408,8 +415,9 @@ pub unsafe extern "C" fn noolith_zone_new(
     })
 }
 
-/// The zone kind of a section's class ("ZS_MBALD", "Z_MINCER"; any case), as noolith_zone_new
-/// reads it: NOOLITH_ZONE_KIND_*, or -1 if the class isn't an anomaly's.
+/// Returns the zone kind of a section's class, as `noolith_zone_new` reads it:
+/// such as "ZS_MBALD" or "Z_MINCER", in any case. One of `NOOLITH_ZONE_KIND_*`,
+/// or -1 if the class isn't an anomaly's.
 ///
 /// # Safety
 /// `class_name` as [`NoolithStr::bytes`].
@@ -421,7 +429,7 @@ pub unsafe extern "C" fn noolith_zone_kind_of_class(class_name: NoolithStr) -> i
 }
 
 /// # Safety
-/// `zone` null or a handle from `noolith_zone_new`, not used again.
+/// `zone` is null or a handle from `noolith_zone_new`, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_free(zone: *mut NoolithZone) {
     if !zone.is_null() {
@@ -429,10 +437,11 @@ pub unsafe extern "C" fn noolith_zone_free(zone: *mut NoolithZone) {
     }
 }
 
-/// What the zone is now; its text lives in the zone until its next call that gives text.
+/// Writes what the zone is now. Its text lives in the zone until its next call
+/// that gives text.
 ///
 /// # Safety
-/// `zone` a live handle; `out` writable.
+/// `zone` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_info(
     handle: *const NoolithZone,
@@ -478,12 +487,13 @@ pub unsafe extern "C" fn noolith_zone_info(
     })
 }
 
-/// A frame of the zone: dt seconds, the objects near it (those touching it count) and the
-/// camera (for the wind and the effector). What it did goes into out.
+/// Runs a frame of the zone: `dt` seconds, the objects near it (those touching
+/// it count) and the camera (for the wind and the effector). What it did goes
+/// into `out`.
 ///
 /// # Safety
-/// `zone` a live handle; `nearby` `nearby_count` readable objects (or null for none);
-/// `camera` three readable floats; `out` null or writable.
+/// `zone` is a live handle; `nearby` is `nearby_count` readable objects, or
+/// null for none; `camera` is three readable floats; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_update(
     handle: *const NoolithZone,
@@ -528,10 +538,12 @@ pub unsafe extern "C" fn noolith_zone_update(
     })
 }
 
-/// A bullet went through it at a point: its entrance particles and sound there, into out.
+/// A bullet went through it at a point. Its entrance particles and sound there
+/// go into `out`.
 ///
 /// # Safety
-/// `zone` a live handle; `point` three readable floats; `out` null or writable.
+/// `zone` is a live handle; `point` is three readable floats; `out` is null or
+/// writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_bullet_hit(
     handle: *const NoolithZone,
@@ -549,10 +561,10 @@ pub unsafe extern "C" fn noolith_zone_bullet_hit(
     })
 }
 
-/// Switched on or off (by the scripts); what that does goes into out.
+/// Switches it on or off (as the scripts do). What that does goes into `out`.
 ///
 /// # Safety
-/// `zone` a live handle; `out` null or writable.
+/// `zone` is a live handle; `out` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_turn(
     handle: *const NoolithZone,
@@ -570,12 +582,12 @@ pub unsafe extern "C" fn noolith_zone_turn(
     })
 }
 
-/// The flash at a blowout: its colour (already faded) and range (m), at the position plus the
-/// light's height; false if it's out.
+/// Writes the flash at a blowout: its colour (already faded) and range in
+/// metres, at the position plus the light's height. Returns false if it's out.
 ///
 /// # Safety
-/// `zone` a live handle or null; `color` three writable floats or null; `range` null or
-/// writable.
+/// `zone` is a live handle or null; `color` is three writable floats or null;
+/// `range` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_blowout_light(
     handle: *const NoolithZone,
@@ -599,12 +611,12 @@ pub unsafe extern "C" fn noolith_zone_blowout_light(
     })
 }
 
-/// The idle light's range this frame (m; a new one is drawn each time it is asked for) and its
-/// height above the position; false if it has none or it's off. Its colour comes from its
-/// light animation.
+/// Writes the idle light's range this frame in metres (a new one is drawn each
+/// time it is asked for), and its height above the position. Returns false if
+/// it has none or it's off. Its colour comes from its light animation.
 ///
 /// # Safety
-/// `zone` a live handle or null; `range` and `height` null or writable.
+/// `zone` is a live handle or null; `range` and `height` are null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_idle_light(
     handle: *const NoolithZone,
@@ -628,11 +640,11 @@ pub unsafe extern "C" fn noolith_zone_idle_light(
     })
 }
 
-/// How much the camera's effector shows (0..1, 0: off), less the outfit's protection from
-/// the zone's hit type.
+/// Returns how much the camera's effector shows, from 0 (off) to 1, less the
+/// outfit's protection from the zone's hit type.
 ///
 /// # Safety
-/// `zone` a live handle or null; `camera` three readable floats.
+/// `zone` is a live handle or null; `camera` is three readable floats.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_effector_factor(
     handle: *const NoolithZone,
@@ -650,10 +662,11 @@ pub unsafe extern "C" fn noolith_zone_effector_factor(
     })
 }
 
-/// A campfire's fire, fading in over three seconds once lit (0..1).
+/// Returns a campfire's fire, from 0 to 1, fading in over three seconds once it
+/// is lit.
 ///
 /// # Safety
-/// `zone` a live handle or null.
+/// `zone` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_zone_campfire_fade(handle: *const NoolithZone) -> f32 {
     guard(0.0, || {

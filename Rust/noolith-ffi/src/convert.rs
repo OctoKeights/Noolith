@@ -1,7 +1,8 @@
-//! The converter through the C interface: finding and identifying the games' installs
-//! (noolith_data::game_install), converting one (noolith_data::conversion over its virtual file
-//! system), and the state of converted data (manifest.json). What Unreal's
-//! NoolithConversion.cpp and NoolithAssetSubsystem.cpp ask the converter. Paths are UTF-8.
+//! The converter through the C interface: finding and identifying the games'
+//! installs (`noolith_data::game_install`), converting one
+//! (`noolith_data::conversion` over its virtual file system) and the state of
+//! converted data (manifest.json). This is what Unreal's NoolithConversion.cpp
+//! and NoolithAssetSubsystem.cpp ask of the converter. Paths are UTF-8.
 
 use crate::{guard, NoolithStr};
 use noolith_data::conversion::{
@@ -18,26 +19,28 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::Arc;
 
-/// An install found (lives for the call it is handed to).
+/// An install found. It lives for the call it is handed to.
 #[repr(C)]
 pub struct NoolithGameInstall {
-    /// the folder
+    /// The install's folder.
     pub root: NoolithStr,
-    /// its converted data's folder name: "cop_original", "soc_ee", "anomaly"
+    /// Its converted data's folder name, such as "cop_original", "soc_ee" or
+    /// "anomaly".
     pub name: NoolithStr,
-    /// NOOLITH_GAME_*
+    /// One of `NOOLITH_GAME_*`.
     pub game: i32,
-    /// NOOLITH_EDITION_*
+    /// One of `NOOLITH_EDITION_*`.
     pub edition: i32,
-    /// NOOLITH_STORE_*
+    /// One of `NOOLITH_STORE_*`.
     pub store: i32,
-    /// "Call of Pripyat", "Enhanced Edition", "GOG"
+    /// Names such as "Call of Pripyat", "Enhanced Edition" and "GOG".
     pub game_name: NoolithStr,
     pub edition_name: NoolithStr,
     pub store_name: NoolithStr,
-    /// "1.6.02" (Anomaly "1.5.3") when the files say, else empty
+    /// The patch, such as "1.6.02" (Anomaly's "1.5.3"), when the files say.
+    /// Otherwise empty.
     pub patch: NoolithStr,
-    /// its fsgame.ltx
+    /// Its fsgame.ltx.
     pub fsgame: NoolithStr,
 }
 
@@ -77,10 +80,11 @@ unsafe fn hand_install(install: &GameInstall, each: NoolithEachInstall, user: *m
     each(user, &out);
 }
 
-/// The installs GOG, Steam and Epic know of (FindInstalls), each handed to `each`; how many.
+/// Gives each install that GOG, Steam and Epic know of to `each`
+/// (`FindInstalls`). Returns how many.
 ///
 /// # Safety
-/// `each` null or callable with `user`.
+/// `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_find_installs(
     each: NoolithEachInstall,
@@ -95,11 +99,11 @@ pub unsafe extern "C" fn noolith_find_installs(
     })
 }
 
-/// The game in a folder, handed to `each`; false if it isn't one Noolith knows (Shadow of
-/// Chernobyl, Clear Sky, Call of Pripyat or Anomaly).
+/// Gives the game in a folder to `each`. Returns false if it isn't one Noolith
+/// knows (Shadow of Chernobyl, Clear Sky, Call of Pripyat or Anomaly).
 ///
 /// # Safety
-/// `folder` as [`NoolithStr::bytes`]; `each` null or callable with `user`.
+/// `folder` as [`NoolithStr::bytes`]; `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_identify_install(
     folder: NoolithStr,
@@ -115,11 +119,11 @@ pub unsafe extern "C" fn noolith_identify_install(
     })
 }
 
-/// The install converted data was made from (manifest.json names it), if it is still there,
-/// handed to `each`; false if not.
+/// Gives the install that converted data was made from, as manifest.json names
+/// it, to `each` if it is still there. Returns false if not.
 ///
 /// # Safety
-/// `data_dir` as [`NoolithStr::bytes`]; `each` null or callable with `user`.
+/// `data_dir` as [`NoolithStr::bytes`]; `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_converted_from(
     data_dir: NoolithStr,
@@ -138,25 +142,26 @@ pub unsafe extern "C" fn noolith_converted_from(
 /// The state of converted data.
 #[repr(C)]
 pub struct NoolithDataStatus {
-    /// NOOLITH_DATA_*
+    /// One of `NOOLITH_DATA_*`.
     pub state: i32,
-    /// the required steps that need converting again (NOOLITH_STEP_*)
+    /// The required steps that need converting again (`NOOLITH_STEP_*`).
     pub outdated_steps: u32,
-    /// the version that made it, when it is complete (lives for the call)
+    /// The version that made it, when it is complete. It lives for the call.
     pub converter: NoolithStr,
-    /// a step was converted from the install as it was before a change
+    /// True if a step was converted from the install as it was before a change.
     pub source_changed: bool,
 }
 
 pub type NoolithEachDataStatus =
     Option<unsafe extern "C" fn(user: *mut c_void, status: *const NoolithDataStatus)>;
 
-/// Converted data's state (manifest.json): current only when every required step ran
-/// completely at a version this build accepts, and, with check_source, from the install as it
-/// is now (the one the manifest names, if it is still there). Handed to `each`.
+/// Gives converted data's state (manifest.json) to `each`. Data is current only
+/// when every required step ran completely at a version this build accepts.
+/// With `check_source`, it must also come from the install as it is now (the
+/// one the manifest names, if it is still there).
 ///
 /// # Safety
-/// `data_dir` as [`NoolithStr::bytes`]; `each` null or callable with `user`.
+/// `data_dir` as [`NoolithStr::bytes`]; `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_data_status(
     data_dir: NoolithStr,
@@ -192,13 +197,14 @@ pub unsafe extern "C" fn noolith_data_status(
     })
 }
 
-/// A step's name ("textures", "models", ...) for its bit; empty if it is none. Lives for ever.
+/// Returns a step's name ("textures", "models" and so on) for its bit, or an
+/// empty name. The text lives for ever.
 #[no_mangle]
 pub extern "C" fn noolith_step_name(step: u32) -> NoolithStr {
     step_name(step).map_or(NoolithStr::EMPTY, |name| NoolithStr::of(name.as_bytes()))
 }
 
-/// A step's bit for its name; 0 if it is none.
+/// Returns a step's bit for its name, or 0.
 ///
 /// # Safety
 /// `name` as [`NoolithStr::bytes`].
@@ -207,34 +213,37 @@ pub unsafe extern "C" fn noolith_step_from_name(name: NoolithStr) -> u32 {
     guard(0, || Ok(step_from_name(&name.game())))
 }
 
-/// The converter's version ("0.4.3"), which converted data records. Lives for ever.
+/// Returns the converter's version ("0.4.3"), which converted data records. The
+/// text lives for ever.
 #[no_mangle]
 pub extern "C" fn noolith_converter_version() -> NoolithStr {
     NoolithStr::of(CONVERTER_VERSION.as_bytes())
 }
 
-/// physics.json's version this build writes (older needs converting again).
+/// Returns the version of physics.json this build writes. Older files need
+/// converting again.
 #[no_mangle]
 pub extern "C" fn noolith_physics_version() -> i32 {
     PHYSICS_VERSION
 }
 
-/// A texture for the graphics card to enhance: its decoded top mip and what to make of it.
+/// A texture for the graphics card to enhance: its decoded top mip and what to
+/// make of it.
 #[repr(C)]
 pub struct NoolithGpuTextureJob {
     pub width: u32,
     pub height: u32,
-    /// width x height RGBA8 as stored (sRGB stays sRGB)
+    /// Width x height RGBA8 as stored. sRGB stays sRGB.
     pub rgba: *const u8,
-    /// integer upscale
+    /// The integer upscale.
     pub scale: u32,
-    /// sharpen and contrast apply (colour textures only)
+    /// True if sharpen and contrast apply (colour textures only).
     pub colour: bool,
     pub sharpen: f32,
     pub contrast: f32,
-    /// NOOLITH_PIXEL_BC1, _BC3, _BC4 or _BC5
+    /// `NOOLITH_PIXEL_BC1`, `_BC3`, `_BC4` or `_BC5`.
     pub format: u32,
-    /// mips to make, from the upscaled top down
+    /// The mips to make, from the upscaled top down.
     pub mip_count: u32,
 }
 
@@ -246,7 +255,7 @@ pub struct NoolithNtexMip {
     pub height: u32,
     pub depth: u32,
     pub reserved: u32,
-    /// bytes, all faces and slices
+    /// Its size in bytes, all faces and slices.
     pub data_size: u64,
 }
 
@@ -255,12 +264,12 @@ pub struct NoolithGpuTextureResult {
     result: GpuTextureResult,
 }
 
-/// The finished mip chain: the top mip's size, the mips, and their blocks (mip-major, as in
-/// .ntex), all copied.
+/// Sets the finished mip chain: the top mip's size, the mips and their blocks
+/// (mip-major, as in .ntex). Everything is copied.
 ///
 /// # Safety
-/// `result` the one the callback was given; `mips` `mip_count` readable; `data` as
-/// [`NoolithStr::bytes`].
+/// `result` is the one the callback was given; `mips` has `mip_count` readable
+/// entries; `data` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_texture_result_set(
     result: *mut NoolithGpuTextureResult,
@@ -294,18 +303,19 @@ pub unsafe extern "C" fn noolith_gpu_texture_result_set(
     }
 }
 
-/// The front end's side of a conversion: called from the converter's worker threads (progress
-/// one at a time; gpu_texture from several at once). A null entry means none.
+/// The front end's side of a conversion. The converter calls it from its worker
+/// threads: `progress` one call at a time, `gpu_texture` from several threads
+/// at once. A null entry means none.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NoolithConversionHost {
     pub user: *mut c_void,
-    /// a step's progress: done of total
+    /// A step's progress: done of total.
     pub progress: Option<
         unsafe extern "C" fn(user: *mut c_void, step: NoolithStr, done: usize, total: usize),
     >,
-    /// a texture enhanced on the graphics card: true with the result set, false for the CPU
-    /// to do it
+    /// Enhances a texture on the graphics card. Returns true with the result set,
+    /// or false to leave it to the CPU.
     pub gpu_texture: Option<
         unsafe extern "C" fn(
             user: *mut c_void,
@@ -315,7 +325,8 @@ pub struct NoolithConversionHost {
     >,
 }
 
-/// The host's table, which its user promises may be called from the converter's threads.
+/// The host's table, which its user promises may be called from the converter's
+/// threads.
 struct ThreadHost(NoolithConversionHost);
 unsafe impl Send for ThreadHost {}
 unsafe impl Sync for ThreadHost {}
@@ -323,25 +334,27 @@ unsafe impl Sync for ThreadHost {}
 /// What to convert.
 #[repr(C)]
 pub struct NoolithConversionOptions {
-    /// NOOLITH_STEP_* (NOOLITH_STEP_ALL)
+    /// `NOOLITH_STEP_*` flags (`NOOLITH_STEP_ALL` for everything).
     pub steps: u32,
-    /// models, animations, text and copying limited to matching game paths ("*": all)
+    /// Limits models, animations, text and copying to matching game paths ("*" for
+    /// all).
     pub pattern: NoolithStr,
-    /// only these levels (none: every level)
+    /// Only these levels (none for every level).
     pub levels: *const NoolithStr,
     pub level_count: usize,
-    /// .glb copies of models and level cells too
+    /// Also writes .glb copies of models and level cells.
     pub write_glb: bool,
-    /// textures upscaled twice with a subtle sharpen and contrast
+    /// Upscales textures twice with a subtle sharpen and contrast.
     pub enhance_textures: bool,
-    /// 0: as many as the machine has
+    /// The number of threads. 0 uses as many as the machine has.
     pub threads: u32,
 }
 
-/// The defaults: every step, every file and level, textures enhanced, no .glb.
+/// Writes the defaults: every step, every file and level, textures enhanced and
+/// no .glb.
 ///
 /// # Safety
-/// `options` null or writable.
+/// `options` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_conversion_options_init(options: *mut NoolithConversionOptions) {
     if let Some(o) = options.as_mut() {
@@ -364,10 +377,10 @@ pub struct NoolithConversionReport {
     vfs_warnings: Vec<String>,
 }
 
-/// One step's part of a report (lives for the call).
+/// One step's part of a report. It lives for the call.
 #[repr(C)]
 pub struct NoolithStepReport {
-    /// "textures", "models", ...
+    /// The step's name: "textures", "models" and so on.
     pub name: NoolithStr,
     pub converted: usize,
     pub failed: usize,
@@ -379,13 +392,15 @@ pub struct NoolithStepReport {
 pub type NoolithEachStepReport =
     Option<unsafe extern "C" fn(user: *mut c_void, step: *const NoolithStepReport)>;
 
-/// Converts the game in a folder into out_dir. What can't be converted of it is counted and
-/// named in its step's report; null (and why) when the whole run stops (no such game, or the
-/// output or an index that can't be written).
+/// Converts the game in a folder into `out_dir`. Anything that can't be
+/// converted is counted and named in its step's report. Returns null, with the
+/// reason, if the whole run stops: no such game, or an output or index that
+/// can't be written.
 ///
 /// # Safety
-/// `install_root` and `out_dir` as [`NoolithStr::bytes`]; `options` null (the defaults) or
-/// readable; `host` null or readable, its functions callable from other threads.
+/// `install_root` and `out_dir` as [`NoolithStr::bytes`]; `options` is null
+/// (the defaults) or readable; `host` is null or readable, with functions
+/// callable from other threads.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_convert(
     install_root: NoolithStr,
@@ -427,7 +442,7 @@ pub unsafe extern "C" fn noolith_convert(
         let progress_host = Arc::clone(&host);
         let progress = move |step: &str, done: usize, total: usize| {
             if let Some(progress) = progress_host.0.progress {
-                // (A callback can't unwind into the converter: it is C.)
+                // A callback can't unwind into the converter, as it is C.
                 unsafe {
                     progress(
                         progress_host.0.user,
@@ -480,10 +495,10 @@ pub unsafe extern "C" fn noolith_conversion_report_free(report: *mut NoolithConv
     }
 }
 
-/// How long it took, s.
+/// Returns how long it took, in seconds.
 ///
 /// # Safety
-/// `report` a live handle or null.
+/// `report` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_conversion_report_seconds(
     report: *const NoolithConversionReport,
@@ -493,10 +508,11 @@ pub unsafe extern "C" fn noolith_conversion_report_seconds(
     })
 }
 
-/// Each step that ran, by name; how many items failed in all.
+/// Gives each step that ran to `each`, by name. Returns how many items failed
+/// in all.
 ///
 /// # Safety
-/// `report` a live handle or null; `each` null or callable with `user`.
+/// `report` is a live handle or null; `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_conversion_report_each_step(
     report: *const NoolithConversionReport,
@@ -535,11 +551,12 @@ pub unsafe extern "C" fn noolith_conversion_report_each_step(
     })
 }
 
-/// The run's warnings (archived files whose CRC doesn't match, read anyway as the game does),
-/// after the file system's own (what it couldn't read of the install); how many.
+/// Gives the run's warnings to `each`: first the file system's own (what it
+/// couldn't read of the install), then archived files whose CRC doesn't match,
+/// which are read anyway as the game does. Returns how many.
 ///
 /// # Safety
-/// `report` a live handle or null; `each` null or callable with `user`.
+/// `report` is a live handle or null; `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_conversion_report_each_warning(
     report: *const NoolithConversionReport,

@@ -1,11 +1,13 @@
-//! The C programs of tests/c, built with the system's C compiler against the static library and
-//! run: what they print through the interface has to be what the Rust gives directly.
-//! (Skipped, saying so, where there is no `cc`, no static library next to the tests, or no
-//! LuaJIT named by NOOLITH_LUAJIT_LIB_DIR.)
+//! The C programs of tests/c, built with the system's C compiler against the
+//! static library and run. What they print through the interface has to be what
+//! the Rust gives directly. They are skipped, saying so, where there is no
+//! `cc`, no static library next to the tests, or no LuaJIT named by
+//! `NOOLITH_LUAJIT_LIB_DIR`.
 //!
-//! `cargo test` builds the crate as an rlib for the tests, not the static library, so the
-//! tests build that themselves first (`cargo build -p noolith-ffi`, in the tests' profile):
-//! otherwise they would link one left from an earlier build.
+//! `cargo test` builds the crate as an rlib for the tests, not as the static
+//! library, so the tests build that themselves first (`cargo build -p
+//! noolith-ffi`, in the tests' profile). Otherwise they would link one left
+//! from an earlier build.
 
 mod layout;
 
@@ -14,8 +16,9 @@ use noolith_data::text::to_game_bytes;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The static library beside this test (target/<profile>/libnoolith_ffi.a), built again first
-/// so it is the sources' (once for all the tests).
+/// Returns the static library beside this test
+/// (target/<profile>/libnoolith_ffi.a), built again first so that it is the
+/// sources' (once for all the tests).
 fn library() -> Option<PathBuf> {
     static BUILT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let exe = std::env::current_exe().ok()?;
@@ -44,8 +47,8 @@ fn library() -> Option<PathBuf> {
     (built && lib.exists()).then_some(lib)
 }
 
-/// LuaJIT's static library, which a program using the script engine links itself (the library
-/// doesn't carry it): NOOLITH_LUAJIT_LIB_DIR's.
+/// Returns `NOOLITH_LUAJIT_LIB_DIR`'s LuaJIT static library. A program using
+/// the script engine links it itself, as the library doesn't carry it.
 fn luajit() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var("NOOLITH_LUAJIT_LIB_DIR").ok()?);
     ["libluajit.a", "liblua51.a", "libluajit-5.1.a"]
@@ -54,9 +57,9 @@ fn luajit() -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
-/// Builds tests/c/<name>.c (or .cpp) with LuaJIT, which every program linking the library links
-/// (the library calls it and doesn't carry it); None (and why, printed) if it can't be built
-/// here.
+/// Builds tests/c/<name>.c (or .cpp) with LuaJIT, which every program linking
+/// the library links (the library calls it and doesn't carry it). Returns None,
+/// printing why, if it can't be built here.
 fn build(name: &str) -> Option<Built> {
     let Some(lua) = luajit() else {
         eprintln!("skipped: NOOLITH_LUAJIT_LIB_DIR names no LuaJIT library");
@@ -65,8 +68,8 @@ fn build(name: &str) -> Option<Built> {
     build_with(name, &[lua])
 }
 
-/// A program built for a test, removed again when the test is done with it (each is tens of
-/// megabytes).
+/// A program built for a test, removed again when the test is done with it
+/// (each is tens of megabytes).
 struct Built(PathBuf);
 
 impl std::ops::Deref for Built {
@@ -91,7 +94,8 @@ fn build_with(name: &str, extra: &[PathBuf]) -> Option<Built> {
     };
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = std::env::temp_dir().join(format!("noolith-ffi-{name}-{}-{n}", std::process::id()));
-    // A .c is built as C99, a .cpp as C++17 (the Unreal modules' use of the header).
+    // A .c is built as C99 and a .cpp as C++17, as the Unreal modules use the
+    // header.
     let cpp = here.join("tests/c").join(format!("{name}.cpp"));
     let (compiler, standard, source) = if cpp.exists() {
         ("c++", "-std=c++17", cpp)
@@ -134,7 +138,7 @@ fn run(program: &Path, args: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
-/// What `noolith-parity ini` prints of a file.
+/// Returns what `noolith-parity ini` prints of a file.
 fn dump(path: &str) -> Vec<u8> {
     fn escape(text: &str, out: &mut Vec<u8>) {
         for b in to_game_bytes(text) {
@@ -206,7 +210,8 @@ fn a_config_through_the_interface_is_the_rusts() {
         );
         assert_eq!(through, dump(&path), "{name}");
     }
-    // The games' own, where the workspace has them (NOOLITH_FFI_GAMES: folders to look in).
+    // The games' own, where the workspace has them (`NOOLITH_FFI_GAMES` names
+    // folders to look in).
     if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
         let mut count = 0;
         for game in games.split(':').filter(|g| !g.is_empty()) {
@@ -261,7 +266,8 @@ fn the_header_from_cpp_as_unreal_uses_it() {
     assert_eq!(printed, "color_r2 = 0.9,0.8,0.7\ncolor = 1,0.5,0.25\nrange = 30\nspot_texture = internal\\internal_light_attclip\nmissing: none\n");
 }
 
-/// A small made-up game: a binder, a section using it, alife.ltx's start date.
+/// Makes a small made-up game: a binder, a section using it and alife.ltx's
+/// start date.
 fn tiny_game() -> PathBuf {
     folder(&[
         ("configs/alife.ltx", b"[alife]\nstart_date = 12.05.2012\n"),
@@ -288,17 +294,21 @@ fn the_script_engine_and_its_host_table() {
     };
     let printed = String::from_utf8(run(&program, &[&tiny_game().to_string_lossy()])).unwrap();
     let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/c/engine.expected");
-    // NOOLITH_FFI_BLESS=1 writes what was printed as what's expected (read it before committing).
+    // `NOOLITH_FFI_BLESS=1` writes what was printed as what's expected. Please read
+    // it before committing.
     if std::env::var_os("NOOLITH_FFI_BLESS").is_some() {
         std::fs::write(&file, &printed).unwrap();
     }
     assert_eq!(printed, std::fs::read_to_string(&file).unwrap());
 }
 
-/// The harness over the interface against the Rust harness, on the games of NOOLITH_FFI_HARNESS
-/// ("<converted game folder>=<level>", several joined with ';'), timings cut. Name games that
-/// repeat themselves run to run (Shadow of Chernobyl): Clear Sky's and Call of Pripyat's
-/// scripts draw in an order LuaJIT's allocator decides, so neither harness repeats itself there.
+/// The harness over the interface against the Rust harness, on the games of
+/// `NOOLITH_FFI_HARNESS` ("<converted game folder>=<level>", several joined
+/// with ';'), with the timings cut.
+///
+/// Please name games that repeat themselves from run to run (Shadow of
+/// Chernobyl). Clear Sky's and Call of Pripyat's scripts draw in an order
+/// LuaJIT's allocator decides, so neither harness repeats itself there.
 #[test]
 fn the_harness_over_the_interface_is_the_rust_one() {
     let Ok(games) = std::env::var("NOOLITH_FFI_HARNESS") else {
@@ -350,8 +360,9 @@ fn the_harness_over_the_interface_is_the_rust_one() {
 }
 
 /// The player's game through the interface (tests/c/player.cpp) on the games of
-/// NOOLITH_FFI_PLAYER ("<converted game folder>=<level>", joined with ';'): what every game has
-/// to give is checked; the numbers, which depend on the game, are printed.
+/// `NOOLITH_FFI_PLAYER` ("<converted game folder>=<level>", joined with ';').
+/// What every game has to give is checked, and the numbers, which depend on the
+/// game, are printed.
 #[test]
 fn the_players_game_through_the_interface() {
     let Ok(games) = std::env::var("NOOLITH_FFI_PLAYER") else {
@@ -401,7 +412,7 @@ fn the_players_game_through_the_interface() {
     }
 }
 
-/// What tests/c/combat.c prints, done with the data crate directly.
+/// Returns what tests/c/combat.c prints, done with the data crate directly.
 fn combat_direct(system: &str, gamemtl: &str) -> String {
     use noolith_data::game::combat::{
         random_int, seed_game_random, ArmorFormula, BoneProtections, EntityCondition, HitType,
@@ -630,8 +641,9 @@ fn combat_direct(system: &str, gamemtl: &str) -> String {
     out
 }
 
-/// The materials, a bullet and a person's condition through the interface are the data crate's,
-/// on the games of NOOLITH_FFI_GAMES that have a gamemtl.xr.
+/// The materials, a bullet and a person's condition through the interface are
+/// the data crate's, on the games of `NOOLITH_FFI_GAMES` that have a
+/// gamemtl.xr.
 #[test]
 fn combat_through_the_interface_is_the_rusts() {
     let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") else {
@@ -680,7 +692,8 @@ fn combat_through_the_interface_is_the_rusts() {
     eprintln!("{compared} games' combat the same through the interface");
 }
 
-/// What tests/c/video.c prints of a video, done with the data crate directly.
+/// Returns what tests/c/video.c prints of a video, done with the data crate
+/// directly.
 fn video_direct(file: &Path, alpha: Option<&Path>) -> String {
     use noolith_data::video::TheoraVideo;
     use std::fmt::Write;
@@ -741,9 +754,9 @@ fn video_direct(file: &Path, alpha: Option<&Path>) -> String {
     out + "done\n"
 }
 
-/// Videos through the interface are the data crate's: theora-rs's test videos (each alone,
-/// each with itself as its alpha, and with one of another size), a file that isn't one, and
-/// the games' .ogm files under NOOLITH_FFI_GAMES.
+/// Videos through the interface are the data crate's: theora-rs's test videos
+/// (each alone, each with itself as its alpha, and with one of another size), a
+/// file that isn't one, and the games' .ogm files under `NOOLITH_FFI_GAMES`.
 #[test]
 fn videos_through_the_interface_are_the_rusts() {
     let Some(program) = build("video") else {
@@ -838,7 +851,8 @@ fn saved_games_through_the_interface() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What tests/c/weather.c prints of a game's config folder, done with the data crate directly.
+/// Returns what tests/c/weather.c prints of a game's config folder, done with
+/// the data crate directly.
 fn weather_direct(config_dir: &str) -> String {
     use noolith_data::text::format_g;
     use noolith_data::weather::{
@@ -999,8 +1013,8 @@ fn weather_direct(config_dir: &str) -> String {
     out + "done\n"
 }
 
-/// The weather through the interface is the data crate's, on a made-up game and the games of
-/// NOOLITH_FFI_GAMES.
+/// The weather through the interface is the data crate's, on a made-up game and
+/// the games of `NOOLITH_FFI_GAMES`.
 #[test]
 fn the_weather_through_the_interface_is_the_rusts() {
     let Some(program) = build("weather") else {
@@ -1051,7 +1065,8 @@ fn the_weather_through_the_interface_is_the_rusts() {
     );
 }
 
-/// What tests/c/sound.c prints decoding sounds, done with the data crate directly.
+/// Returns what tests/c/sound.c prints decoding sounds, done with the data
+/// crate directly.
 fn sounds_direct(files: &[PathBuf]) -> String {
     use noolith_data::sound::decode_ogg;
     use noolith_data::text::format_g;
@@ -1077,7 +1092,8 @@ fn sounds_direct(files: &[PathBuf]) -> String {
     out + "done\n"
 }
 
-/// What tests/c/sound.c prints of reverb presets and a level's geometry, done directly.
+/// Returns what tests/c/sound.c prints of reverb presets and a level's
+/// geometry, done directly.
 fn environments_direct(library_file: &Path, geometry_file: Option<&Path>) -> String {
     use noolith_data::mesh::to_unreal;
     use noolith_data::sound_environment::{
@@ -1167,9 +1183,10 @@ fn environments_direct(library_file: &Path, geometry_file: Option<&Path>) -> Str
     out + "done\n"
 }
 
-/// Sounds through the interface are the data crate's: tests/data/tone.ogg (ffmpeg's sine, 0.4
-/// s, stereo, libvorbis q0: no X-Ray comment), a file that isn't a sound, and one sound in a
-/// hundred of the games under NOOLITH_FFI_GAMES.
+/// Sounds through the interface are the data crate's: tests/data/tone.ogg
+/// (ffmpeg's sine, 0.4 s, stereo, libvorbis q0, with no X-Ray comment), a file
+/// that isn't a sound, and one sound in a hundred of the games under
+/// `NOOLITH_FFI_GAMES`.
 #[test]
 fn sounds_through_the_interface_are_the_rusts() {
     let Some(program) = build("sound") else {
@@ -1211,8 +1228,9 @@ fn sounds_through_the_interface_are_the_rusts() {
     eprintln!("{} sounds the same through the interface", files.len());
 }
 
-/// Reverb presets and a level's sound environment geometry through the interface are the data
-/// crate's: made-up ones, and senvironment.xr of the games under NOOLITH_FFI_GAMES.
+/// Reverb presets and a level's sound environment geometry through the
+/// interface are the data crate's: made-up ones, and senvironment.xr of the
+/// games under `NOOLITH_FFI_GAMES`.
 #[test]
 fn sound_environments_through_the_interface_are_the_rusts() {
     let Some(program) = build("sound") else {
@@ -1242,8 +1260,8 @@ fn sound_environments_through_the_interface_are_the_rusts() {
         chunk(3, &preset(4, "field", -3000.0, 50.0)),
     ]
     .concat();
-    // A floor 2 m up, 20 m square, cave above and field below, and a higher triangle over one
-    // corner facing down (as the data crate's own test).
+    // A floor 2 m up and 20 m square, with a cave above and a field below, and a
+    // higher triangle over one corner facing down, as in the data crate's own test.
     let vertices: [[f32; 3]; 7] = [
         [0.0, 2.0, 0.0],
         [20.0, 2.0, 0.0],
@@ -1326,8 +1344,8 @@ fn sound_environments_through_the_interface_are_the_rusts() {
             ] {
                 assert!(through.contains(wanted), "no \"{wanted}\" in:\n{through}");
             }
-            // The cave above the floor, the field never (nothing is below the floor), and the
-            // high triangle's back over its corner.
+            // The cave above the floor, the field never (nothing is below the floor), and
+            // the high triangle's back over its corner.
             let line = through
                 .lines()
                 .find(|l| l.starts_with("triangles"))
@@ -1344,7 +1362,8 @@ fn sound_environments_through_the_interface_are_the_rusts() {
     );
 }
 
-/// What tests/c/details.c prints of a level.details, done with the data crate directly.
+/// Returns what tests/c/details.c prints of a level.details, done with the data
+/// crate directly.
 fn details_direct(file: &Path) -> String {
     use noolith_data::details::DetailData;
     use noolith_data::text::format_g;
@@ -1472,9 +1491,10 @@ fn details_direct(file: &Path) -> String {
     out + "done\n"
 }
 
-/// A level's details through the interface are the data crate's, on a made-up level.details:
-/// three objects (and a slot naming a fourth), a 3 x 2 grid offset from the origin with empty,
-/// full and partly dense slots; and files that aren't one.
+/// A level's details through the interface are the data crate's. The made-up
+/// level.details has three objects (and a slot naming a fourth) and a 3 x 2
+/// grid offset from the origin, with empty, full and partly dense slots. Files
+/// that aren't one are tried too.
 #[test]
 fn details_through_the_interface_are_the_rusts() {
     let Some(program) = build("details") else {
@@ -1512,8 +1532,9 @@ fn details_through_the_interface_are_the_rusts() {
         }
         o
     }
-    // lo: y_base (12 bits, 0.2 m from -200), y_height (8 bits, 0.1 m), ids 0 and 1 (6 bits
-    // each); hi: ids 2 and 3, sun, hemi (4 bits each); then four 16-bit density palettes.
+    // lo: y_base (12 bits, 0.2 m from -200), y_height (8 bits, 0.1 m), and ids 0
+    // and 1 (6 bits each). hi: ids 2 and 3, sun and hemi (4 bits each). Then four
+    // 16-bit density palettes.
     fn slot(
         y_base: u32,
         y_height: u32,
@@ -1531,8 +1552,9 @@ fn details_through_the_interface_are_the_rusts() {
         s
     }
     let mut header = Vec::new();
+    // The version, the objects, the offset in x and z and the size in x and z.
     for value in [3u32, 3, 1, 2, 3, 2] {
-        header.extend_from_slice(&value.to_le_bytes()); // version, objects, offset x and z, size x and z
+        header.extend_from_slice(&value.to_le_bytes());
     }
     let objects = [
         chunk(0, &object("details\\blend", "build_details", 0, (0.5, 1.5))),
@@ -1604,7 +1626,8 @@ fn details_through_the_interface_are_the_rusts() {
     }
 }
 
-/// What tests/c/lanims.c prints: noolith-parity's lanims dump, and the checks after it.
+/// Returns what tests/c/lanims.c prints: noolith-parity's lanims dump, and the
+/// checks after it.
 fn lanims_direct(file: &Path) -> String {
     use noolith_data::light_animations::LightAnimationLibrary;
     use std::fmt::Write;
@@ -1642,13 +1665,14 @@ fn lanims_direct(file: &Path) -> String {
         )
         .unwrap();
     }
-    // Every name is found again, at its own index or an earlier one with the same name.
+    // Every name is found again, at its own index or at an earlier one with the
+    // same name.
     out + "none -1, out of range ffffffff 0 1\n"
 }
 
-/// Light animations through the interface are the data crate's: a made-up lanims.xr (an old
-/// one, whose colours are kept blue first, and a new one), a file that isn't one, and the
-/// games' under NOOLITH_FFI_GAMES.
+/// Light animations through the interface are the data crate's: a made-up
+/// lanims.xr (an old one, whose colours are kept blue first, and a new one), a
+/// file that isn't one, and the games' under `NOOLITH_FFI_GAMES`.
 #[test]
 fn light_animations_through_the_interface_are_the_rusts() {
     let Some(program) = build("lanims") else {
@@ -1723,9 +1747,9 @@ fn light_animations_through_the_interface_are_the_rusts() {
     );
 }
 
-/// .ntex textures through the interface decode as the data crate decodes them: each pixel
-/// format at an odd size with made-up data (so the block formats decode whatever their bits
-/// say), each role, and files that don't decode.
+/// .ntex textures through the interface decode as the data crate decodes them:
+/// each pixel format at an odd size with made-up data (so the block formats
+/// decode whatever their bits say), each role, and files that don't decode.
 #[test]
 fn textures_through_the_interface_are_the_rusts() {
     use noolith_data::texture::{write_ntex, NtexMip, PixelFormat, TextureImage, TextureRole};
@@ -1865,7 +1889,7 @@ fn textures_through_the_interface_are_the_rusts() {
     );
 }
 
-/// What tests/c/spawn.c prints, done with the data crate directly.
+/// Returns what tests/c/spawn.c prints, done with the data crate directly.
 fn spawn_direct(mode: &str, file: Option<&Path>) -> String {
     use noolith_data::level_spawn::{
         read_level_spawn, read_static_particles, xray_angles_to_unreal, xray_matrix_to_unreal,
@@ -1942,8 +1966,9 @@ fn spawn_direct(mode: &str, file: Option<&Path>) -> String {
     out + "done\n"
 }
 
-/// A level's spawn and static particles through the interface are the data crate's: X-Ray's
-/// angles as transforms, files that aren't either, and the levels under NOOLITH_FFI_GAMES.
+/// A level's spawn and static particles through the interface are the data
+/// crate's: X-Ray's angles as transforms, files that aren't either, and the
+/// levels under `NOOLITH_FFI_GAMES`.
 #[test]
 fn the_level_spawn_through_the_interface_is_the_rusts() {
     let Some(program) = build("spawn") else {
@@ -2000,7 +2025,7 @@ fn the_level_spawn_through_the_interface_is_the_rusts() {
     );
 }
 
-/// What tests/c/game_graph.c prints, done with the data crate directly.
+/// Returns what tests/c/game_graph.c prints, done with the data crate directly.
 fn game_graph_direct(file: &Path) -> String {
     use noolith_data::ai_graph::GameGraph;
     use noolith_data::text::format_g;
@@ -2054,8 +2079,8 @@ fn game_graph_direct(file: &Path) -> String {
     out + "done\n"
 }
 
-/// The game graph through the interface is the data crate's, on files that aren't one and the
-/// games' game.graph under NOOLITH_FFI_GAMES.
+/// The game graph through the interface is the data crate's, on files that
+/// aren't one and the games' game.graph under `NOOLITH_FFI_GAMES`.
 #[test]
 fn the_game_graph_through_the_interface_is_the_rusts() {
     let Some(program) = build("game_graph") else {
@@ -2120,8 +2145,9 @@ fn the_huds_motion_variants() {
     );
 }
 
-/// Each type of the header is one thing: no opaque handle has the name of a struct (C lets a
-/// struct's typedef be declared again, so the compiler wouldn't say).
+/// Each type of the header is one thing: no opaque handle has the name of a
+/// struct. C lets a struct's typedef be declared again, so the compiler
+/// wouldn't say.
 #[test]
 fn the_headers_types_have_names_of_their_own() {
     let header =
@@ -2152,7 +2178,8 @@ fn the_headers_types_have_names_of_their_own() {
     assert!(seen.len() > 40);
 }
 
-/// What tests/c/zone.c prints of a level's zones, done with the data crate directly.
+/// Returns what tests/c/zone.c prints of a level's zones, done with the data
+/// crate directly.
 fn zones_direct(system: &str, level_spawn: &Path) -> String {
     use noolith_data::game::anomaly::{zone_kind_of, Zone, ZoneFrame, ZoneLiftKind, ZoneObject};
     use noolith_data::game::combat::seed_game_random;
@@ -2416,9 +2443,10 @@ fn zones_direct(system: &str, level_spawn: &Path) -> String {
     out + "done\n"
 }
 
-/// The zones of the levels through the interface are the data crate's: placed from level.spawn
-/// with the game's system.ltx, run forty frames with made-up objects coming near, hit by a
-/// bullet, switched off and on, on the games' levels under NOOLITH_FFI_GAMES.
+/// The zones of the levels through the interface are the data crate's, on the
+/// games' levels under `NOOLITH_FFI_GAMES`: placed from level.spawn with the
+/// game's system.ltx, run forty frames with made-up objects coming near, hit by
+/// a bullet, and switched off and on.
 #[test]
 fn zones_through_the_interface_are_the_rusts() {
     let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") else {
@@ -2469,7 +2497,8 @@ fn zones_through_the_interface_are_the_rusts() {
     eprintln!("{levels} levels, {zones} zones the same through the interface");
 }
 
-/// What tests/c/particles.c prints of a particles.xr, done with the data crate directly.
+/// Returns what tests/c/particles.c prints of a particles.xr, done with the
+/// data crate directly.
 fn particles_direct(file: &Path) -> String {
     use noolith_data::particles::{
         PVec, ParticleEffectDef, ParticleLibrary, ParticlePlayer, ParticleRayPick,
@@ -2624,8 +2653,9 @@ fn particles_direct(file: &Path) -> String {
     out + "done\n"
 }
 
-/// Particle effects on the CPU through the interface are the data crate's: a file that isn't
-/// one, and the games' particles.xr under NOOLITH_FFI_GAMES, some of each played two seconds.
+/// Particle effects on the CPU through the interface are the data crate's: a
+/// file that isn't one, and the games' particles.xr under `NOOLITH_FFI_GAMES`,
+/// with some of each played for two seconds.
 #[test]
 fn particles_through_the_interface_are_the_rusts() {
     let Some(program) = build("particles") else {
@@ -2664,8 +2694,9 @@ fn particles_through_the_interface_are_the_rusts() {
     );
 }
 
-/// What tests/c/gpu.c prints, done with the data crate directly: the same scenario, with
-/// FNoolithGpuParticles's bookkeeping written out step by step.
+/// Returns what tests/c/gpu.c prints, done with the data crate directly: the
+/// same scenario, with `FNoolithGpuParticles`'s bookkeeping written out step by
+/// step.
 fn gpu_direct(file: &Path) -> String {
     use noolith_data::particles::{PVec, ParticleLibrary};
     use noolith_data::particles_gpu::*;
@@ -2840,7 +2871,7 @@ fn gpu_direct(file: &Path) -> String {
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, 0.5, -2.0, 1.0,
     ];
     let players: Vec<u32> = live.iter().map(|l| l.player).collect();
-    // First: every player commanded, regions for the second and the fourth.
+    // First: every player commanded, with regions for the second and the fourth.
     let mut f = Frame {
         frame: 2,
         ..Frame::default()
@@ -2887,8 +2918,8 @@ fn gpu_direct(file: &Path) -> String {
     f.writes = dedup(&writes);
     print("first", true, &f, &alloc, &mut out);
 
-    // Second: a frame for the first, a deferred stop and a frame for the third, the second
-    // destroyed (and its region), the fourth's region taken away.
+    // Second: a frame for the first, a deferred stop and a frame for the third, the
+    // second destroyed (and its region), and the fourth's region taken away.
     let mut f = Frame {
         frame: 3,
         ..Frame::default()
@@ -2974,8 +3005,9 @@ fn gpu_direct(file: &Path) -> String {
     out + "done\n"
 }
 
-/// The graphics card's particle players through the interface: the scenario of tests/c/gpu.c
-/// against the data crate, on the games' particles.xr under NOOLITH_FFI_GAMES.
+/// The graphics card's particle players through the interface: the scenario of
+/// tests/c/gpu.c against the data crate, on the games' particles.xr under
+/// `NOOLITH_FFI_GAMES`.
 #[test]
 fn gpu_particles_through_the_interface_are_the_rusts() {
     let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") else {
@@ -3006,7 +3038,8 @@ fn gpu_particles_through_the_interface_are_the_rusts() {
     eprintln!("{compared} games' GPU particle frames the same through the interface");
 }
 
-/// The header's NOOLITH_GPU_* numbers are the data crate's (the shader repeats them too).
+/// The header's `NOOLITH_GPU_*` numbers are the data crate's. The shader
+/// repeats them too.
 #[test]
 fn the_headers_gpu_numbers_are_the_data_crates() {
     use noolith_data::particles_gpu::*;
@@ -3055,7 +3088,7 @@ fn the_headers_gpu_numbers_are_the_data_crates() {
     }
 }
 
-/// What tests/c/convert.c prints, done with the data crate directly.
+/// Returns what tests/c/convert.c prints, done with the data crate directly.
 fn convert_direct(args: &[&str]) -> String {
     use noolith_data::conversion::{
         convert_install, converted_from, read_data_status, step_from_name, step_name,
@@ -3198,7 +3231,8 @@ fn convert_direct(args: &[&str]) -> String {
     out + "done\n"
 }
 
-/// The files of a folder, relative, with their bytes (manifest.json left out: it holds times).
+/// Returns the files of a folder, relative, with their bytes. manifest.json is
+/// left out, as it holds times.
 fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     let mut out = std::collections::BTreeMap::new();
     let mut stack = vec![root.to_path_buf()];
@@ -3221,10 +3255,10 @@ fn tree(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// The converter through the interface is the data crate's: made-up installs identified,
-/// the steps, the state of data that's missing, conversions that stop; and, with
-/// NOOLITH_FFI_INSTALLS (install folders joined with ';'), each one's text converted both ways
-/// into folders that come out the same.
+/// The converter through the interface is the data crate's: made-up installs
+/// identified, the steps, the state of data that's missing, and conversions
+/// that stop. With `NOOLITH_FFI_INSTALLS` (install folders joined with ';'),
+/// each one's text is converted both ways into folders that come out the same.
 #[test]
 fn the_converter_through_the_interface_is_the_rusts() {
     let Some(program) = build("convert") else {
@@ -3300,8 +3334,9 @@ fn the_converter_through_the_interface_is_the_rusts() {
     }
 }
 
-/// The header's structs are laid out by the C++ compiler as the Rust lays them out (only the
-/// script engine's and the player's game's where those are built: with LuaJIT).
+/// The header's structs are laid out by the C++ compiler as the Rust lays them
+/// out. The script engine's and the player's game's are checked only where
+/// those are built (with LuaJIT).
 #[test]
 fn the_headers_structs_are_laid_out_as_the_rusts() {
     let Some(program) = build("layout") else {
@@ -3338,8 +3373,8 @@ fn the_headers_structs_are_laid_out_as_the_rusts() {
     );
 }
 
-/// Every function the library exports is declared in the header, and every one the header
-/// declares is exported.
+/// Every function the library exports is declared in the header, and every one
+/// the header declares is exported.
 #[test]
 fn the_header_declares_what_the_library_exports() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));

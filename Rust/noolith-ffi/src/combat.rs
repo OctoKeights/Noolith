@@ -1,7 +1,10 @@
-//! The game materials, bullets and the conditions of people and monsters through the C
-//! interface: `NoolithMaterials` (gamemtl.xr, `noolith_data::game_materials`), `NoolithBullet`
-//! (game::Bullet: a shot's flight, which the front end ray casts) and `NoolithCreature`
-//! (game::EntityCondition with its bone armour: what Unreal's UNoolithHealthComponent kept).
+//! Game materials, bullets and the condition of people and monsters through the
+//! C interface.
+//!
+//! `NoolithMaterials` is gamemtl.xr (`noolith_data::game_materials`).
+//! `NoolithBullet` is `game::Bullet`, a shot's flight that the front end ray
+//! casts. `NoolithCreature` is `game::EntityCondition` with its bones' armour,
+//! what Unreal's `UNoolithHealthComponent` used to keep.
 
 use crate::ini::NoolithIni;
 use crate::{each_text, guard, Kept, NoolithEachStr, NoolithStr};
@@ -13,9 +16,9 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-// ---- shots, hits, the ballistics ----
+// ---- Shots, hits and the ballistics ----
 
-/// A bullet fired (game::Shot): for the front end's ballistics.
+/// A bullet fired (`game::Shot`), for the front end's ballistics.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NoolithShot {
@@ -26,10 +29,10 @@ pub struct NoolithShot {
     pub impulse: f32,
     pub max_distance: f32,
     pub armor_piercing: f32,
-    /// Shadow of Chernobyl's k_pierce
+    /// Shadow of Chernobyl's `k_pierce`.
     pub pierce: f32,
     pub air_resistance: f32,
-    /// NOOLITH_HIT_*
+    /// One of the `NOOLITH_HIT_*` kinds.
     pub kind: i32,
     pub tracer: bool,
     pub ricochet: bool,
@@ -43,27 +46,27 @@ pub struct NoolithShot {
     pub weapon: u32,
 }
 
-/// A hit (game::Hit): on the player, on a person or a monster.
+/// A hit (`game::Hit`) on the player, a person or a monster.
 #[repr(C)]
 pub struct NoolithHit {
-    /// NOOLITH_HIT_*
+    /// One of the `NOOLITH_HIT_*` kinds.
     pub kind: i32,
     pub power: f32,
     pub impulse: f32,
-    /// the bullet's k_ap
+    /// The bullet's `k_ap`.
     pub armor_piercing: f32,
-    /// the bone hit (lower case), empty for none (the whole body)
+    /// The bone hit, in lower case. Empty for the whole body.
     pub bone: NoolithStr,
     pub direction: [f32; 3],
-    /// the hitter's object id (0xFFFF: none)
+    /// The object id of whoever hit. 0xFFFF for no one.
     pub who: u32,
     pub weapon: u32,
-    /// the first, aimed bullet
+    /// True for the first, aimed bullet.
     pub aim_bullet: bool,
     pub add_wound: bool,
 }
 
-/// The world's ballistics ([bullet_manager]).
+/// The world's ballistics (`[bullet_manager]`).
 #[repr(C)]
 pub struct NoolithBallistics {
     pub gravity: f32,
@@ -75,13 +78,13 @@ pub struct NoolithBallistics {
     pub tracer_width: f32,
     pub tracer_length_max: f32,
     pub tracer_length_min: f32,
-    /// bullet_velocity_time_factor
+    /// `bullet_velocity_time_factor`.
     pub time_factor: f32,
-    /// Shadow of Chernobyl's rule for materials' shoot factors
+    /// Shadow of Chernobyl's rule for the materials' shoot factors.
     pub shadow_of_chernobyl: bool,
 }
 
-// ---- the game materials ------------------------------------------------------------------
+// ---- Game materials ----
 
 /// The game's materials (gamemtl.xr).
 pub struct NoolithMaterials {
@@ -93,23 +96,24 @@ pub struct NoolithMaterials {
 #[repr(C)]
 pub struct NoolithMaterial {
     pub id: u32,
-    /// "materials\\earth"
+    /// The material's name, such as "materials\\earth".
     pub name: NoolithStr,
-    /// NOOLITH_MATERIAL_*
+    /// `NOOLITH_MATERIAL_*` flags.
     pub flags: u32,
     pub friction: f32,
     pub damping: f32,
-    /// 1: no slow-down walking through it
+    /// 1 when walking through it doesn't slow anyone down.
     pub flotation: f32,
     pub sound_occlusion: f32,
-    /// the armour piercing a bullet needs to go through (0: shot through freely)
+    /// The armour piercing a bullet needs to go through it. 0 lets bullets through
+    /// freely.
     pub shoot_factor: f32,
     pub bounce_damage_factor: f32,
-    /// how much sight passes through
+    /// How much sight passes through it.
     pub vis_transparency: f32,
-    /// health lost a second standing in it
+    /// The health lost each second standing in it.
     pub injurious_speed: f32,
-    /// speed a bullet loses a metre inside it
+    /// The speed a bullet loses each metre inside it.
     pub density_factor: f32,
 }
 
@@ -117,7 +121,8 @@ unsafe fn materials<'a>(handle: *const NoolithMaterials) -> Result<&'a NoolithMa
     handle.as_ref().ok_or_else(|| "no materials".to_string())
 }
 
-/// The game materials from gamemtl.xr's bytes; null (and why) if they don't read.
+/// Reads the game materials from gamemtl.xr's bytes. Returns null, with the
+/// reason, if they don't read.
 ///
 /// # Safety
 /// Every pointer of the interface is either null or valid, as the header says.
@@ -133,7 +138,7 @@ pub unsafe extern "C" fn noolith_materials_load(bytes: NoolithStr) -> *mut Nooli
     })
 }
 
-/// The game materials from a gamemtl.xr on disk (UTF-8).
+/// Reads the game materials from a gamemtl.xr on disk (a UTF-8 path).
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -160,7 +165,8 @@ pub unsafe extern "C" fn noolith_materials_free(materials: *mut NoolithMaterials
     }
 }
 
-/// How many materials there are (their indices are 0 to count - 1, in the file's order).
+/// Returns how many materials there are. Their indices run from 0 to count - 1,
+/// in the file's order.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -169,8 +175,8 @@ pub unsafe extern "C" fn noolith_materials_count(handle: *const NoolithMaterials
     guard(0, || Ok(materials(handle)?.library.materials().len()))
 }
 
-/// A material by index; false if there is none. Its name lives in the handle until its next
-/// call that gives text.
+/// Gives the material at an index. Returns false if there is none. Its name
+/// lives in the handle until the handle's next call that gives text.
 ///
 /// # Safety
 /// As [`noolith_materials_load`]; `out` may be null.
@@ -206,7 +212,7 @@ pub unsafe extern "C" fn noolith_materials_get(
     })
 }
 
-/// The index of the material of that name (any case); -1 if none.
+/// Returns the index of the material with this name, in any case, or -1.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -223,7 +229,7 @@ pub unsafe extern "C" fn noolith_materials_index_of(
     })
 }
 
-/// The index of the material with that id; -1 if none.
+/// Returns the index of the material with this id, or -1.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -246,8 +252,9 @@ pub const NOOLITH_PAIR_COLLIDE_SOUNDS: i32 = 2;
 pub const NOOLITH_PAIR_COLLIDE_PARTICLES: i32 = 3;
 pub const NOOLITH_PAIR_COLLIDE_MARKS: i32 = 4;
 
-/// A list of the pair of two materials (by index), each name through `each`; how many (-1 if
-/// the two have no pair). `kind`: NOOLITH_PAIR_*.
+/// Gives each name of a list of two materials' pair (by index) to `each`.
+/// `kind` is one of `NOOLITH_PAIR_*`. Returns how many, or -1 if the two have
+/// no pair.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -283,7 +290,8 @@ pub unsafe extern "C" fn noolith_materials_pair_list(
     })
 }
 
-/// How many pairs there are, and the pair at an index: its two materials' ids.
+/// Returns how many pairs there are. `noolith_materials_pair_at` gives each
+/// pair's two material ids.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -315,14 +323,15 @@ pub unsafe extern "C" fn noolith_materials_pair_at(
     })
 }
 
-/// A number from the game's own generator, 0 to n - 1 (X-Ray's ::Random.randI): how X-Ray
-/// picks an impact's sound or particles from a pair's list.
+/// Returns a number from 0 to n - 1 from the game's own generator (X-Ray's
+/// `::Random.randI`). X-Ray picks an impact's sound or particles from a pair's
+/// list this way.
 #[no_mangle]
 pub extern "C" fn noolith_random_int(n: i32) -> i32 {
     guard(0, || Ok(noolith_data::game::combat::random_int(n)))
 }
 
-// ---- bullets --------------------------------------------------------------------------------
+// ---- Bullets ----
 
 /// A bullet in flight.
 pub struct NoolithBullet {
@@ -334,16 +343,16 @@ pub struct NoolithBullet {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NoolithImpact {
-    /// the hit's power (for something alive or breakable)
+    /// The hit's power, for something alive or breakable.
     pub power: f32,
-    /// pushed into the object
+    /// How hard it pushed the object.
     pub impulse: f32,
     pub stopped: bool,
-    /// it flew off in a new direction
+    /// True if it flew off in a new direction.
     pub ricochet: bool,
-    /// it went through
+    /// True if it went through.
     pub pierced: bool,
-    /// the material doesn't stop bullets at all (bushes)
+    /// True if the material doesn't stop bullets at all, such as bushes.
     pub passed: bool,
 }
 
@@ -368,7 +377,7 @@ unsafe fn bullet<'a>(handle: *const NoolithBullet) -> Result<&'a NoolithBullet, 
     handle.as_ref().ok_or_else(|| "no bullet".to_string())
 }
 
-/// A bullet fired: a shot of the weapon's frame under the world's ballistics.
+/// Fires a bullet: a shot of the weapon's frame under the world's ballistics.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -431,8 +440,8 @@ pub unsafe extern "C" fn noolith_bullet_free(bullet: *mut NoolithBullet) {
     }
 }
 
-/// The bullet's flight over a frame: the stretch it covers, from and to (for the front end's
-/// ray cast); false when it has stopped flying.
+/// Moves the bullet on over a frame and gives the stretch it covers, for the
+/// front end's ray cast. Returns false once it has stopped flying.
 ///
 /// # Safety
 /// As [`noolith_materials_load`]; `from` and `to` point at three floats each.
@@ -455,7 +464,7 @@ pub unsafe extern "C" fn noolith_bullet_advance(
     })
 }
 
-/// It has stopped (spent, too slow or too far).
+/// Returns true once it has stopped: spent, too slow or too far.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -464,8 +473,9 @@ pub unsafe extern "C" fn noolith_bullet_done(handle: *const NoolithBullet) -> bo
     guard(true, || Ok(bullet(handle)?.bullet.borrow().done()))
 }
 
-/// Whether a bullet that reaches the player hits them (the difficulty's probability, the
-/// weapon's, the shooter's factor, the distance to the player in metres).
+/// Says whether a bullet that reaches the player hits them, from the
+/// difficulty's probability, the weapon's, the shooter's factor and the
+/// distance to the player in metres.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -487,11 +497,13 @@ pub unsafe extern "C" fn noolith_bullet_hits_actor(
     })
 }
 
-/// The bullet meets a surface (X-Ray space) of a game material (by index of `materials`; -1 or
-/// a null `materials`: none): what it does there, and it flies on from there accordingly.
+/// The bullet meets a surface (in X-Ray space) of a game material, given by its
+/// index in `materials` (-1 or a null `materials` for none). Gives what it does
+/// there, and the bullet flies on from there accordingly.
 ///
 /// # Safety
-/// As [`noolith_materials_load`]; `point` and `normal` point at three floats; `out` may be null.
+/// As [`noolith_materials_load`]; `point` and `normal` point at three floats;
+/// `out` may be null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_bullet_hit_surface(
     handle: *const NoolithBullet,
@@ -527,8 +539,8 @@ pub unsafe extern "C" fn noolith_bullet_hit_surface(
     })
 }
 
-/// The hit an impact makes on a bone (lower case; empty: the whole body). The bone's text lives
-/// in the bullet until its next make_hit.
+/// Gives the hit an impact makes on a bone (lower case; empty for the whole
+/// body). The bone's text lives in the bullet until its next `make_hit`.
 ///
 /// # Safety
 /// As [`noolith_materials_load`]; `out` may be null.
@@ -570,9 +582,10 @@ pub unsafe extern "C" fn noolith_bullet_make_hit(
     })
 }
 
-// ---- people and monsters ---------------------------------------------------------------
+// ---- People and monsters ----
 
-/// A person's or a monster's condition: health, wounds, immunities, the bones' armour.
+/// The condition of a person or a monster: health, wounds, immunities and the
+/// bones' armour.
 pub struct NoolithCreature {
     condition: RefCell<EntityCondition>,
     body_material: Vec<u8>,
@@ -582,8 +595,9 @@ unsafe fn creature<'a>(handle: *const NoolithCreature) -> Result<&'a NoolithCrea
     handle.as_ref().ok_or_else(|| "no creature".to_string())
 }
 
-/// The condition of a section of the game's system.ltx (null if there is no such section): its
-/// condition_sect, immunities, damage by bone, and bones_protection_sect.
+/// Makes the condition of a section of the game's system.ltx, from its
+/// `condition_sect`, immunities, damage by bone and `bones_protection_sect`.
+/// Returns null if there is no such section.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -600,8 +614,8 @@ pub unsafe extern "C" fn noolith_creature_new(
         }
         let mut condition = EntityCondition::default();
         condition.load(ini, &s);
-        // What its body is to a bullet: stalkers are human; monsters by their build (X-Ray's
-        // bones' materials).
+        // What its body is to a bullet: stalkers are human, and monsters go by their
+        // build (X-Ray's bones' materials).
         let stalker = ini
             .read_string(&s, "class")
             .is_some_and(|class| class == "AI_STL_S" || class == "AI_STL");
@@ -632,7 +646,8 @@ pub unsafe extern "C" fn noolith_creature_free(creature: *mut NoolithCreature) {
     }
 }
 
-/// The game material of its body ("creatures\\human", "creatures\\medium").
+/// Returns the game material of its body, such as "creatures\\human" or
+/// "creatures\\medium".
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -645,7 +660,7 @@ pub unsafe extern "C" fn noolith_creature_body_material(
     })
 }
 
-/// A hit; true if it killed them.
+/// Applies a hit. Returns true if it killed them.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -677,8 +692,8 @@ pub unsafe extern "C" fn noolith_creature_hit(
     })
 }
 
-/// Its condition goes on by game seconds (wounds bleed, health comes back); true if that
-/// killed them.
+/// Moves the condition on by game seconds: wounds bleed and health comes back.
+/// Returns true if that killed them.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -711,7 +726,7 @@ pub unsafe extern "C" fn noolith_creature_health(handle: *const NoolithCreature)
     guard(0.0, || Ok(creature(handle)?.condition.borrow().health))
 }
 
-/// Who hit them last (an object id; 0xFFFF: no one).
+/// Returns who hit them last, as an object id (0xFFFF for no one).
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -722,7 +737,7 @@ pub unsafe extern "C" fn noolith_creature_last_hitter(handle: *const NoolithCrea
     })
 }
 
-/// Dead without a hit (a body the level starts with).
+/// Makes them dead without a hit, for a body the level starts with.
 ///
 /// # Safety
 /// As [`noolith_materials_load`].
@@ -734,7 +749,7 @@ pub unsafe extern "C" fn noolith_creature_set_dead(handle: *const NoolithCreatur
     })
 }
 
-/// The game's generator seeded (tests and tools that compare runs).
+/// Seeds the game's generator, for tests and tools that compare runs.
 #[no_mangle]
 pub extern "C" fn noolith_seed_random(seed: u32) {
     guard((), || {

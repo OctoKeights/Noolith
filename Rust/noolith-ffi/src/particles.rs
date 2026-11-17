@@ -1,7 +1,9 @@
-//! Particle effects played on the CPU through the C interface (noolith_data::particles: X-Ray's
-//! particles.xr effects and groups, CParticlesObject), what Unreal's NoolithParticles.cpp draws
-//! as sprites and NoolithScriptEffects.cpp asks about. X-Ray space. (The graphics card's
-//! player, NoolithGpuParticles.cpp's, is another part.)
+//! Particle effects played on the CPU through the C interface:
+//! `noolith_data::particles`, with X-Ray's particles.xr effects and groups and
+//! `CParticlesObject`. Unreal's NoolithParticles.cpp draws them as sprites, and
+//! NoolithScriptEffects.cpp asks about them. X-Ray space.
+//!
+//! The graphics card's player (NoolithGpuParticles.cpp's) is another part.
 
 use crate::{guard, Kept, NoolithStr};
 use noolith_data::particles::{
@@ -21,21 +23,21 @@ pub struct NoolithParticleLibrary {
 /// An effect's definition, as the front end needs it to draw it.
 #[repr(C)]
 pub struct NoolithParticleEffectDef {
-    /// "zones\\zone_thermal_idle"
+    /// Its name, such as "zones\\zone_thermal_idle".
     pub name: NoolithStr,
-    /// "particles\\add", "particles\\blend", ...
+    /// Its shader, such as "particles\\add" or "particles\\blend".
     pub shader: NoolithStr,
-    /// "pfx\\pfx_smoke_01"
+    /// Its texture, such as "pfx\\pfx_smoke_01".
     pub texture: NoolithStr,
-    /// NOOLITH_PARTICLE_*
+    /// `NOOLITH_PARTICLE_*` flags.
     pub flags: u32,
     pub max_particles: u32,
-    /// s, when it has NOOLITH_PARTICLE_TIME_LIMIT
+    /// In seconds, when it has `NOOLITH_PARTICLE_TIME_LIMIT`.
     pub time_limit: f32,
 }
 
-/// Reads particles.xr (effects whose action lists don't decode are left out), so it always
-/// gives a handle.
+/// Reads particles.xr. Effects whose action lists don't decode are left out, so
+/// it always gives a handle.
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
@@ -52,7 +54,7 @@ pub unsafe extern "C" fn noolith_particles_load(bytes: NoolithStr) -> *mut Nooli
 }
 
 /// # Safety
-/// `library` null or a handle from `noolith_particles_load`, not used again.
+/// `library` is null or a handle from `noolith_particles_load`, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_free(library: *mut NoolithParticleLibrary) {
     if !library.is_null() {
@@ -61,7 +63,7 @@ pub unsafe extern "C" fn noolith_particles_free(library: *mut NoolithParticleLib
 }
 
 /// # Safety
-/// `library` a live handle or null.
+/// `library` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_effect_count(
     library: *const NoolithParticleLibrary,
@@ -72,7 +74,7 @@ pub unsafe extern "C" fn noolith_particles_effect_count(
 }
 
 /// # Safety
-/// `library` a live handle or null.
+/// `library` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_group_count(
     library: *const NoolithParticleLibrary,
@@ -82,10 +84,11 @@ pub unsafe extern "C" fn noolith_particles_group_count(
     })
 }
 
-/// An effect's index by name (any case, `\` or `/`); -1 if there is none.
+/// Returns an effect's index by name (in any case, with `\` or `/`), or -1 if
+/// there is none.
 ///
 /// # Safety
-/// `library` a live handle or null; `name` as [`NoolithStr::bytes`].
+/// `library` is a live handle or null; `name` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_find_effect(
     library: *const NoolithParticleLibrary,
@@ -99,10 +102,10 @@ pub unsafe extern "C" fn noolith_particles_find_effect(
     })
 }
 
-/// Whether the library has an effect or a group of that name.
+/// Returns true if the library has an effect or a group with this name.
 ///
 /// # Safety
-/// `library` a live handle or null; `name` as [`NoolithStr::bytes`].
+/// `library` is a live handle or null; `name` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_exists(
     library: *const NoolithParticleLibrary,
@@ -117,11 +120,12 @@ pub unsafe extern "C" fn noolith_particles_exists(
     })
 }
 
-/// An effect's definition by index; its text lives in the library until its next call that
-/// gives text. False if there is no such index.
+/// Gives an effect's definition by index. Its text lives in the library until
+/// the library's next call that gives text. Returns false if there is no such
+/// index.
 ///
 /// # Safety
-/// `library` a live handle; `out` writable.
+/// `library` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_effect(
     library: *const NoolithParticleLibrary,
@@ -148,11 +152,12 @@ pub unsafe extern "C" fn noolith_particles_effect(
     })
 }
 
-/// A group's name and time limit (s, 0 for none) by index; the name lives in the library until
-/// its next call that gives text. False if there is no such index.
+/// Gives a group's name and time limit in seconds (0 for none) by index. The
+/// name lives in the library until the library's next call that gives text.
+/// Returns false if there is no such index.
 ///
 /// # Safety
-/// `library` a live handle; `name` and `time_limit` null or writable.
+/// `library` is a live handle; `name` and `time_limit` are null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_group(
     library: *const NoolithParticleLibrary,
@@ -177,11 +182,11 @@ pub unsafe extern "C" fn noolith_particles_group(
     })
 }
 
-/// CParticleEffect::IsLooped for a name: an effect with no time limit, or a group with none;
-/// false if there is neither.
+/// `CParticleEffect::IsLooped` for a name: true for an effect, or a group, with
+/// no time limit. False if there is neither.
 ///
 /// # Safety
-/// `library` a live handle or null; `name` as [`NoolithStr::bytes`].
+/// `library` is a live handle or null; `name` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_looped(
     library: *const NoolithParticleLibrary,
@@ -201,11 +206,12 @@ pub unsafe extern "C" fn noolith_particles_looped(
     })
 }
 
-/// Whether an effect, or any effect of a group (its items and their children), collides with
-/// the level, and so wants a region (`noolith_particle_player_set_region`).
+/// Returns true if an effect, or any effect of a group (its items and their
+/// children), collides with the level and so wants a region
+/// (`noolith_particle_player_set_region`).
 ///
 /// # Safety
-/// `library` a live handle or null; `name` as [`NoolithStr::bytes`].
+/// `library` is a live handle or null; `name` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particles_collides(
     library: *const NoolithParticleLibrary,
@@ -244,10 +250,11 @@ pub struct NoolithParticlePlayer {
     player: RefCell<ParticlePlayer>,
 }
 
-/// One particle as CParticleEffect::ParticleRenderStream draws it: its corners are position +/-
-/// the two half axes. mode 0 faces the camera (t = the camera's up, r = its right), 1 goes along
-/// its path (t = its direction, r = normalize(t x the camera's direction)), 2 has fixed axes t
-/// and r.
+/// One particle as `CParticleEffect::ParticleRenderStream` draws it. Its
+/// corners are the position plus or minus the two half axes. Mode 0 faces the
+/// camera (t is the camera's up, r its right). Mode 1 goes along its path (t is
+/// its direction, r is normalize(t x the camera's direction)). Mode 2 has fixed
+/// axes t and r.
 #[repr(C)]
 pub struct NoolithParticleSprite {
     pub mode: i32,
@@ -259,19 +266,20 @@ pub struct NoolithParticleSprite {
     pub ry: f32,
     pub sina: f32,
     pub cosa: f32,
-    /// left top u, v, right bottom u, v
+    /// The left top u and v, then the right bottom u and v.
     pub uv: [f32; 4],
-    /// its colour, 0..1 as the game has it (gamma)
+    /// Its colour from 0 to 1, as the game has it (gamma).
     pub color: [f32; 4],
 }
 
-/// A sprite of the effect of that index in the library.
+/// A sprite of the effect with this index in the library.
 pub type NoolithEachParticleSprite = Option<
     unsafe extern "C" fn(user: *mut c_void, effect: usize, sprite: *const NoolithParticleSprite),
 >;
 
-/// The level's static triangles around an effect that collides: X-Ray metres, nine floats a
-/// triangle (the level's winding), over a grid from (min_x, min_z) of dim_x by dim_z cells.
+/// The level's static triangles around an effect that collides, in X-Ray
+/// metres. Nine floats make a triangle (in the level's winding), over a grid of
+/// dim_x by dim_z cells from (min_x, min_z).
 #[repr(C)]
 pub struct NoolithParticleRegion {
     pub min_x: f32,
@@ -295,11 +303,12 @@ unsafe fn player<'a>(
         .ok_or_else(|| "no particle player".to_string())
 }
 
-/// A player of the effect or group of that name (a group first, as CParticlesObject), its
-/// random sequences from the seed; null (and why) if the library has neither.
+/// Makes a player of the effect or group with this name, looking for a group
+/// first as `CParticlesObject` does. Its random sequences come from the seed.
+/// Returns null, with the reason, if the library has neither.
 ///
 /// # Safety
-/// `library` a live handle; `name` as [`NoolithStr::bytes`].
+/// `library` is a live handle; `name` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_new(
     library: *const NoolithParticleLibrary,
@@ -321,7 +330,8 @@ pub unsafe extern "C" fn noolith_particle_player_new(
 }
 
 /// # Safety
-/// `player` null or a handle from `noolith_particle_player_new`, not used again.
+/// `player` is null or a handle from `noolith_particle_player_new`, not used
+/// again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_free(player: *mut NoolithParticlePlayer) {
     if !player.is_null() {
@@ -329,10 +339,12 @@ pub unsafe extern "C" fn noolith_particle_player_free(player: *mut NoolithPartic
     }
 }
 
-/// Where it is: an X-Ray matrix (rows i, j, k, c; metres) and its velocity (m/s).
+/// Sets where it is: an X-Ray matrix (rows i, j, k and c, in metres) and its
+/// velocity in metres a second.
 ///
 /// # Safety
-/// `player` a live handle; `matrix` sixteen readable floats; `velocity` three or null.
+/// `player` is a live handle; `matrix` is sixteen readable floats; `velocity`
+/// is three readable floats or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_update_parent(
     handle: *const NoolithParticlePlayer,
@@ -357,10 +369,10 @@ pub unsafe extern "C" fn noolith_particle_player_update_parent(
     })
 }
 
-/// CParticlesObject::Play: starts it and runs its first 33 ms at once.
+/// `CParticlesObject::Play`: starts it and runs its first 33 ms at once.
 ///
 /// # Safety
-/// `player` a live handle or null.
+/// `player` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_play(handle: *const NoolithParticlePlayer) {
     guard((), || {
@@ -369,10 +381,10 @@ pub unsafe extern "C" fn noolith_particle_player_play(handle: *const NoolithPart
     })
 }
 
-/// Stops it: at once, or deferred (what is flying flies on).
+/// Stops it, at once or deferred (what is flying flies on).
 ///
 /// # Safety
-/// `player` a live handle or null.
+/// `player` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_stop(
     handle: *const NoolithParticlePlayer,
@@ -384,10 +396,10 @@ pub unsafe extern "C" fn noolith_particle_player_stop(
     })
 }
 
-/// A frame of whole milliseconds (X-Ray's Device.dwTimeDelta).
+/// Runs a frame of whole milliseconds (X-Ray's `Device.dwTimeDelta`).
 ///
 /// # Safety
-/// `player` a live handle or null.
+/// `player` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_on_frame(
     handle: *const NoolithParticlePlayer,
@@ -400,7 +412,7 @@ pub unsafe extern "C" fn noolith_particle_player_on_frame(
 }
 
 /// # Safety
-/// `player` a live handle or null.
+/// `player` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_is_playing(
     handle: *const NoolithParticlePlayer,
@@ -412,11 +424,12 @@ pub unsafe extern "C" fn noolith_particle_player_is_playing(
     })
 }
 
-/// The level around it, for its effects that collide (copied); null takes it away.
+/// Sets the level around it, copied, for its effects that collide. Null takes
+/// it away.
 ///
 /// # Safety
-/// `player` a live handle; `region` null or readable, its triangles `triangle_count` x 9
-/// readable floats.
+/// `player` is a live handle; `region` is null or readable, with
+/// `triangle_count` x 9 readable floats of triangles.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_set_region(
     handle: *const NoolithParticlePlayer,
@@ -452,11 +465,12 @@ pub unsafe extern "C" fn noolith_particle_player_set_region(
     })
 }
 
-/// Every particle of every effect playing (a group's items and their children), as a sprite,
-/// each with its effect's index in the library; how many.
+/// Gives every particle of every effect playing (a group's items and their
+/// children) to `each` as a sprite, with its effect's index in the library.
+/// Returns how many.
 ///
 /// # Safety
-/// `player` a live handle or null; `each` null or callable with `user`.
+/// `player` is a live handle or null; `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_particle_player_each_sprite(
     handle: *const NoolithParticlePlayer,

@@ -1,7 +1,12 @@
-//! The weather through the C interface (noolith_data::weather): `NoolithWeatherConfigs`, a
-//! game's weathers, ambient sounds, dynamic weather chances and clock, read once; and
-//! `NoolithWeatherCycle`, X-Ray's CEnvironment state that blends a weather's hours. What
-//! Unreal's NoolithEnvironment.cpp turns into lights, fog and sky. X-Ray space and units.
+//! The weather through the C interface (`noolith_data::weather`):
+//!
+//! - `NoolithWeatherConfigs`: a game's weathers, ambient sounds, dynamic
+//!   weather chances and clock, read once.
+//! - `NoolithWeatherCycle`: X-Ray's `CEnvironment` state, which blends a
+//!   weather's hours.
+//!
+//! Unreal's NoolithEnvironment.cpp turns these into lights, fog and sky. X-Ray
+//! space and units.
 
 use crate::{each_text, guard, Kept, NoolithEachStr, NoolithStr};
 use noolith_data::text::to_game_bytes;
@@ -23,9 +28,9 @@ pub struct NoolithWeatherConfigs {
 /// The game clock (alife.ltx \[alife\]).
 #[repr(C)]
 pub struct NoolithGameClock {
-    /// game seconds a real second
+    /// Game seconds a real second.
     pub time_factor: f32,
-    /// seconds since midnight
+    /// Seconds since midnight.
     pub start_time: f32,
 }
 
@@ -34,22 +39,23 @@ pub struct NoolithGameClock {
 pub struct NoolithAmbientChannel {
     pub sounds: *const NoolithStr,
     pub sound_count: usize,
-    /// metres
+    /// Metres.
     pub min_distance: f32,
     pub max_distance: f32,
-    /// ms: the first sound after \[0\]..\[1\], then every \[2\]..\[3\]
+    /// In ms: the first sound comes after \[0\]..\[1\], then one every
+    /// \[2\]..\[3\].
     pub period: [i32; 4],
 }
 
 pub type NoolithEachAmbientChannel =
     Option<unsafe extern "C" fn(user: *mut c_void, channel: *const NoolithAmbientChannel)>;
 
-/// The weather at a moment (CEnvDescriptorMixer after lerp).
+/// The weather at a moment (`CEnvDescriptorMixer` after `lerp`).
 #[repr(C)]
 pub struct NoolithWeatherMix {
     pub time: f32,
     pub sun_color: [f32; 3],
-    /// the way the sunlight goes (y < 0)
+    /// The way the sunlight goes (y < 0).
     pub sun_dir: [f32; 3],
     pub hemi_color: [f32; 3],
     pub ambient_color: [f32; 3],
@@ -81,8 +87,8 @@ fn vec3(v: WeatherVec3) -> [f32; 3] {
     [v.x, v.y, v.z]
 }
 
-/// Reads a game's weather configs from its config folder ("configs" or "config") on disk.
-/// A folder with none gives configs with no weathers.
+/// Reads a game's weather configs from its config folder on disk ("configs" or
+/// "config"). A folder with none gives configs with no weathers.
 ///
 /// # Safety
 /// `config_dir` as [`NoolithStr::bytes`].
@@ -102,7 +108,8 @@ pub unsafe extern "C" fn noolith_weather_configs_new(
 }
 
 /// # Safety
-/// `configs` null or a handle from `noolith_weather_configs_new`, not used again.
+/// `configs` is null or a handle from `noolith_weather_configs_new`, not used
+/// again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_configs_free(configs: *mut NoolithWeatherConfigs) {
     if !configs.is_null() {
@@ -110,10 +117,10 @@ pub unsafe extern "C" fn noolith_weather_configs_free(configs: *mut NoolithWeath
     }
 }
 
-/// The weathers' names, lower case, sorted.
+/// Gives the weathers' names to `each`, lower case and sorted.
 ///
 /// # Safety
-/// `configs` a live handle; `each` null or callable with `user`.
+/// `configs` is a live handle; `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_configs_each_name(
     configs: *const NoolithWeatherConfigs,
@@ -130,10 +137,11 @@ pub unsafe extern "C" fn noolith_weather_configs_each_name(
     })
 }
 
-/// The game clock of alife.ltx (10 game seconds a second from 9 in the morning if it has none).
+/// Writes the game clock of alife.ltx: 10 game seconds a second from 9 in the
+/// morning if it has none.
 ///
 /// # Safety
-/// `configs` a live handle; `out` writable.
+/// `configs` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_configs_clock(
     configs: *const NoolithWeatherConfigs,
@@ -151,12 +159,12 @@ pub unsafe extern "C" fn noolith_weather_configs_clock(
     })
 }
 
-/// The sound channels of an ambient set (a name the weather's hours give), one at a time; the
-/// channel and its text live for the call.
+/// Gives the sound channels of an ambient set (a name the weather's hours give)
+/// to `each`, one at a time. The channel and its text live for the call.
 ///
 /// # Safety
-/// `configs` a live handle; `ambient` as [`NoolithStr::bytes`]; `each` null or callable with
-/// `user`.
+/// `configs` is a live handle; `ambient` as [`NoolithStr::bytes`]; `each` is
+/// null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_configs_each_ambient_channel(
     configs: *const NoolithWeatherConfigs,
@@ -188,10 +196,10 @@ pub unsafe extern "C" fn noolith_weather_configs_each_ambient_channel(
     })
 }
 
-/// Whether the game has dynamic weather chances (Call of Pripyat).
+/// Returns whether the game has dynamic weather chances (Call of Pripyat).
 ///
 /// # Safety
-/// `configs` a live handle or null.
+/// `configs` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_configs_has_dynamic(
     configs: *const NoolithWeatherConfigs,
@@ -201,12 +209,12 @@ pub unsafe extern "C" fn noolith_weather_configs_has_dynamic(
     })
 }
 
-/// The next dynamic weather by the chances (level_weathers.script), for a random number 0..1;
-/// empty if the game has none. The text lives in the configs until their next call that gives
-/// text.
+/// Returns the next dynamic weather by the chances (level_weathers.script) for
+/// a random number from 0 to 1, or empty if the game has none. The text lives
+/// in the configs until their next call that gives text.
 ///
 /// # Safety
-/// `configs` a live handle or null.
+/// `configs` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_configs_pick_dynamic(
     configs: *const NoolithWeatherConfigs,
@@ -222,16 +230,18 @@ pub unsafe extern "C" fn noolith_weather_configs_pick_dynamic(
     })
 }
 
-/// A new game hour has begun between two times of day (when the dynamic weather picks again).
+/// Returns whether a new game hour has begun between two times of day, when the
+/// dynamic weather picks again.
 #[no_mangle]
 pub extern "C" fn noolith_weather_hour_changed(previous_time: f32, time: f32) -> bool {
     weather_hour_changed(previous_time, time)
 }
 
-/// "9:00:00" or "21:30" as seconds since midnight; false if it isn't a time.
+/// Reads "9:00:00" or "21:30" as seconds since midnight. Returns false if it
+/// isn't a time.
 ///
 /// # Safety
-/// `text` as [`NoolithStr::bytes`]; `seconds` null or writable.
+/// `text` as [`NoolithStr::bytes`]; `seconds` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_parse_time(text: NoolithStr, seconds: *mut f32) -> bool {
     guard(false, || {
@@ -245,7 +255,7 @@ pub unsafe extern "C" fn noolith_weather_parse_time(text: NoolithStr, seconds: *
     })
 }
 
-/// A weather cycle with no weather yet.
+/// Makes a weather cycle with no weather yet.
 #[no_mangle]
 pub extern "C" fn noolith_weather_cycle_new() -> *mut NoolithWeatherCycle {
     Box::into_raw(Box::new(NoolithWeatherCycle {
@@ -255,7 +265,8 @@ pub extern "C" fn noolith_weather_cycle_new() -> *mut NoolithWeatherCycle {
 }
 
 /// # Safety
-/// `cycle` null or a handle from `noolith_weather_cycle_new`, not used again.
+/// `cycle` is null or a handle from `noolith_weather_cycle_new`, not used
+/// again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_cycle_free(cycle: *mut NoolithWeatherCycle) {
     if !cycle.is_null() {
@@ -263,13 +274,14 @@ pub unsafe extern "C" fn noolith_weather_cycle_free(cycle: *mut NoolithWeatherCy
     }
 }
 
-/// CEnvironment::SetWeather with the weather's hours read from the configs (any case): at once
-/// when forced, else over to the new weather from its next hour. False (and why) if the game
-/// has no such weather; key_count (if not null) gets its number of hours.
+/// `CEnvironment::SetWeather`, with the weather's hours read from the configs
+/// (in any case): at once when forced, otherwise over to the new weather from
+/// its next hour. Returns false, with the reason, if the game has no such
+/// weather. `key_count`, if not null, gets its number of hours.
 ///
 /// # Safety
-/// `cycle` and `configs` live handles; `name` as [`NoolithStr::bytes`]; `key_count` null or
-/// writable.
+/// `cycle` and `configs` are live handles; `name` as [`NoolithStr::bytes`];
+/// `key_count` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_cycle_set(
     cycle: *const NoolithWeatherCycle,
@@ -294,10 +306,11 @@ pub unsafe extern "C" fn noolith_weather_cycle_set(
     })
 }
 
-/// CEnvironment::Invalidate: the hours to blend are chosen again (after the clock jumps).
+/// `CEnvironment::Invalidate`: chooses the hours to blend again, after the
+/// clock jumps.
 ///
 /// # Safety
-/// `cycle` a live handle or null.
+/// `cycle` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_cycle_invalidate(cycle: *const NoolithWeatherCycle) {
     guard((), || {
@@ -309,7 +322,7 @@ pub unsafe extern "C" fn noolith_weather_cycle_invalidate(cycle: *const NoolithW
 }
 
 /// # Safety
-/// `cycle` a live handle or null.
+/// `cycle` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_cycle_has_weather(
     cycle: *const NoolithWeatherCycle,
@@ -321,10 +334,11 @@ pub unsafe extern "C" fn noolith_weather_cycle_has_weather(
     })
 }
 
-/// The weather's name as it was set; lives in the cycle until its next call that gives text.
+/// Returns the weather's name as it was set. It lives in the cycle until its
+/// next call that gives text.
 ///
 /// # Safety
-/// `cycle` a live handle or null.
+/// `cycle` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_cycle_name(
     cycle: *const NoolithWeatherCycle,
@@ -339,11 +353,12 @@ pub unsafe extern "C" fn noolith_weather_cycle_name(
     })
 }
 
-/// The weather at a time of day (seconds since midnight); its text lives in the cycle until its
-/// next call that gives text. False if the cycle has no weather.
+/// Writes the weather at a time of day (seconds since midnight). Its text lives
+/// in the cycle until its next call that gives text. Returns false if the cycle
+/// has no weather.
 ///
 /// # Safety
-/// `cycle` a live handle; `out` writable.
+/// `cycle` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_cycle_evaluate(
     cycle: *const NoolithWeatherCycle,

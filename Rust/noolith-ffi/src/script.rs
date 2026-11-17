@@ -1,12 +1,16 @@
-//! The script engine (`noolith_script::Engine`) through the C interface: `NoolithEngine`, and the
-//! host table it asks Unreal through (`NoolithScriptHost`). What the C++ host
-//! (`Source/NoolithScript/Private/NoolithScriptEngine.cpp`'s FNoolithScriptHost) did in plain
-//! C++ is done here: the files from disk with the configs kept once read, the scripts' clock,
-//! the game's time from alife.ltx's start date, the films' lengths. The table has only what the
-//! front end answers: the log, the camera, sounds, particles, weather, the console and the like.
+//! The script engine (`noolith_script::Engine`) through the C interface:
+//! `NoolithEngine`, and the host table it asks Unreal through
+//! (`NoolithScriptHost`).
 //!
-//! The engine belongs to the thread that made it. The host's functions are called while the
-//! engine works and must not call the engine back.
+//! What the C++ host (`FNoolithScriptHost` in
+//! `Source/NoolithScript/Private/NoolithScriptEngine.cpp`) did in plain C++ is
+//! done here: reading files from disk with the configs kept once read, the
+//! scripts' clock, the game's time from alife.ltx's start date and the films'
+//! lengths. The table has only what the front end answers: the log, the camera,
+//! sounds, particles, weather, the console and the like.
+//!
+//! The engine belongs to the thread that made it. The host's functions are
+//! called while the engine works and must not call the engine back.
 
 use crate::{each_text, guard, Kept, NoolithBuffer, NoolithEachStr, NoolithStr};
 use noolith_data::text::{from_game_bytes, to_game_bytes};
@@ -22,11 +26,13 @@ pub const NOOLITH_LOG_INFO: i32 = 1;
 pub const NOOLITH_LOG_WARNING: i32 = 2;
 pub const NOOLITH_LOG_ERROR: i32 = 3;
 
-/// Take a sound the data hasn't got as present (its first file, for a numbered set): for tools
-/// run without the games' sound archives, as the script harnesses are.
+/// Takes a sound the data hasn't got as present (its first file, for a numbered
+/// set). This is for tools run without the games' sound archives, as the script
+/// harnesses are.
 pub const NOOLITH_ENGINE_ASSUME_SOUNDS: u32 = 1;
 
-/// The camera of the frame being drawn (X-Ray space, unit axes; fov vertical, degrees).
+/// The camera of the frame being drawn: X-Ray space, unit axes, and the
+/// vertical field of view in degrees.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NoolithCamera {
@@ -39,95 +45,105 @@ pub struct NoolithCamera {
     pub height: u32,
 }
 
-/// A sound the scripts play (sound_object).
+/// A sound the scripts play (`sound_object`).
 #[repr(C)]
 pub struct NoolithSound {
-    /// under sounds\, no extension ("anomaly\\teleport_incoming")
+    /// Its name under sounds\, without an extension, such as
+    /// "anomaly\\teleport_incoming".
     pub name: NoolithStr,
-    /// played one after another once it ends
+    /// Sounds played one after another once it ends.
     pub tails: *const NoolithStr,
     pub tail_count: usize,
-    /// at position, else 2D
+    /// True if it plays at a position. Otherwise it is 2D.
     pub positioned: bool,
     pub position: [f32; 3],
     pub looped: bool,
-    /// seconds before it starts
+    /// The seconds before it starts.
     pub delay: f32,
-    /// times the file's own
+    /// A factor of the file's own volume.
     pub volume: f32,
     pub frequency: f32,
-    /// metres; 0: the file's own
+    /// In metres, or 0 for the file's own.
     pub min_distance: f32,
     pub max_distance: f32,
 }
 
 type User = *mut c_void;
 
-/// What the engine asks the front end. Every function may be null: the engine then does
-/// without (the defaults are those of the C++ host, below each).
+/// What the engine asks the front end. Every function may be null, and the
+/// engine then does without. The defaults, those of the C++ host, are given
+/// below each.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NoolithScriptHost {
     pub user: User,
-    /// NOOLITH_LOG_*. (null: nothing is logged)
+    /// `NOOLITH_LOG_*`. Null: nothing is logged.
     pub log: Option<unsafe extern "C" fn(User, level: i32, text: NoolithStr)>,
-    /// The scripts' clock, ms. (null: the engine's own, moved by noolith_engine_advance)
+    /// The scripts' clock in ms. Null: the engine's own, moved by
+    /// `noolith_engine_advance`.
     pub time_global: Option<unsafe extern "C" fn(User) -> u32>,
-    /// X-Ray's game time, ms. (null: alife.ltx's start_date, the days gone by and time_of_day)
+    /// X-Ray's game time in ms. Null: alife.ltx's `start_date`, the days gone by
+    /// and the time of day.
     pub game_time: Option<unsafe extern "C" fn(User) -> u64>,
-    /// The game's time of day, seconds. (null: nine in the morning)
+    /// The game's time of day in seconds. Null: nine in the morning.
     pub time_of_day: Option<unsafe extern "C" fn(User) -> f32>,
-    /// The camera; false if there is none yet. (null: none)
+    /// The camera. Returns false if there is none yet. Null: none.
     pub camera: Option<unsafe extern "C" fn(User, out: *mut NoolithCamera) -> bool>,
-    /// A console command the engine doesn't answer itself; true if taken.
+    /// A console command the engine doesn't answer itself. Returns true if it was
+    /// taken.
     pub execute_console: Option<unsafe extern "C" fn(User, command: NoolithStr) -> bool>,
     pub console_variable_changed:
         Option<unsafe extern "C" fn(User, name: NoolithStr, value: NoolithStr)>,
-    /// The player's saved console variables (user.ltx's text) into out; false if none.
+    /// Writes the player's saved console variables (user.ltx's text) into `out`.
+    /// Returns false if there are none.
     pub read_user_config: Option<unsafe extern "C" fn(User, out: *mut NoolithBuffer) -> bool>,
     pub write_user_config: Option<unsafe extern "C" fn(User, text: NoolithStr)>,
-    /// Where the saved games are, into out (UTF-8). (null: <game data>/saves)
+    /// Writes where the saved games are into `out` (UTF-8). Null: the game
+    /// data's saves folder.
     pub saves_dir: Option<unsafe extern "C" fn(User, out: *mut NoolithBuffer) -> bool>,
-    /// A UI sound ("ui\\ui_btn_click").
+    /// Plays a UI sound, such as "ui\\ui_btn_click".
     pub play_ui_sound: Option<unsafe extern "C" fn(User, sound: NoolithStr)>,
-    /// A UI texture's size in texels; false if unknown.
+    /// Gives a UI texture's size in texels. Returns false if it is unknown.
     pub texture_size: Option<
         unsafe extern "C" fn(User, texture: NoolithStr, width: *mut f32, height: *mut f32) -> bool,
     >,
-    /// level.set_weather(name, now); false if there's no such weather.
+    /// `level.set_weather(name, now)`. Returns false if there is no such weather.
     pub set_weather: Option<unsafe extern "C" fn(User, name: NoolithStr, now: bool) -> bool>,
-    /// The current weather's name into out.
+    /// Writes the current weather's name into `out`.
     pub weather_name: Option<unsafe extern "C" fn(User, out: *mut NoolithBuffer) -> bool>,
-    /// The player's controls on or off (level.enable_input / disable_input).
+    /// Turns the player's controls on or off (`level.enable_input` and
+    /// `disable_input`).
     pub set_input_enabled: Option<unsafe extern "C" fn(User, enabled: bool)>,
-    /// A post-process effector (anims\<file>.ppe) by the scripts' id; file empty: removed.
+    /// A post-process effector (anims\<file>.ppe) by the scripts' id. An empty file
+    /// removes it.
     pub post_process_effector:
         Option<unsafe extern "C" fn(User, id: i32, file: NoolithStr, cyclic: bool)>,
-    /// The game's pause as the sequences ask for it.
+    /// Pauses the game as the sequences ask.
     pub set_paused: Option<unsafe extern "C" fn(User, paused: bool)>,
     pub is_paused: Option<unsafe extern "C" fn(User) -> bool>,
-    /// The scripts' sounds by the host's handle (0: none).
+    /// The scripts' sounds, by the host's handle (0 for none).
     pub start_sound: Option<unsafe extern "C" fn(User, sound: *const NoolithSound) -> u32>,
     pub update_sound: Option<unsafe extern "C" fn(User, handle: u32, sound: *const NoolithSound)>,
     pub stop_sound: Option<unsafe extern "C" fn(User, handle: u32, deferred: bool)>,
     pub sound_playing: Option<unsafe extern "C" fn(User, handle: u32) -> bool>,
-    /// A sound's length in ms, 0 if it isn't there.
+    /// Returns a sound's length in ms, or 0 if it isn't there.
     pub sound_length: Option<unsafe extern "C" fn(User, name: NoolithStr) -> u32>,
-    /// The scripts' particle effects by the host's handle (0: none), X-Ray space.
+    /// The scripts' particle effects, by the host's handle (0 for none). X-Ray
+    /// space.
     pub start_particles:
         Option<unsafe extern "C" fn(User, name: NoolithStr, position: *const f32) -> u32>,
     pub move_particles: Option<unsafe extern "C" fn(User, handle: u32, position: *const f32)>,
     pub stop_particles: Option<unsafe extern "C" fn(User, handle: u32, deferred: bool)>,
     pub remove_particles: Option<unsafe extern "C" fn(User, handle: u32)>,
     pub particles_playing: Option<unsafe extern "C" fn(User, handle: u32) -> bool>,
-    /// An effect with no time limit, which plays until stopped.
+    /// True for an effect with no time limit, which plays until it is stopped.
     pub particles_looped: Option<unsafe extern "C" fn(User, name: NoolithStr) -> bool>,
 }
 
 /// What the engine keeps of the host's side: the clock and the configs read.
 #[derive(Default)]
 struct HostState {
-    /// time_global(): the deltas' sum
+    /// `time_global()`: the deltas' sum.
     clock: Cell<u32>,
     delta_ms: Cell<u32>,
     delta_seconds: Cell<f32>,
@@ -137,7 +153,7 @@ struct HostState {
     start_date: Cell<u64>,
     days: Cell<u32>,
     last_seconds: Cell<f32>,
-    /// The configs read so far, by path (None: missing).
+    /// The configs read so far, by path. None for a missing one.
     configs: RefCell<HashMap<String, Option<Vec<u8>>>>,
 }
 
@@ -147,7 +163,7 @@ struct FfiHost {
     state: Rc<HostState>,
 }
 
-/// The Host trait's own answers, for the functions the table leaves out.
+/// The `Host` trait's own answers, for the functions the table leaves out.
 struct Defaults;
 
 impl Host for Defaults {
@@ -160,7 +176,7 @@ impl Host for Defaults {
     }
 }
 
-/// Text into a buffer by one of the table's functions; None if it gave none.
+/// Returns text from one of the table's functions, or None if it gave none.
 unsafe fn buffer_from(call: impl FnOnce(*mut NoolithBuffer) -> bool) -> Option<Vec<u8>> {
     let mut buffer = NoolithBuffer {
         bytes: Vec::new(),
@@ -173,7 +189,7 @@ fn game(text: &str) -> Vec<u8> {
     to_game_bytes(text)
 }
 
-/// A sound as the table takes it, with the text it points at.
+/// Gives a sound to `f` as the table takes it, with the text it points at.
 fn with_sound<R>(play: &SoundPlay, f: impl FnOnce(&NoolithSound) -> R) -> R {
     let name = game(&play.name);
     let tails: Vec<Vec<u8>> = play.tails.iter().map(|t| game(t)).collect();
@@ -194,13 +210,14 @@ fn with_sound<R>(play: &SoundPlay, f: impl FnOnce(&NoolithSound) -> R) -> R {
     f(&sound)
 }
 
-/// C's atoi (FCString::Atoi): the leading whole number, 0 if none.
+/// C's `atoi` (`FCString::Atoi`): the leading whole number, or 0 if there is
+/// none.
 fn atoi(text: &str) -> i32 {
     noolith_data::text::strtol(text).0
 }
 
 impl FfiHost {
-    /// alife.ltx's start date (dd.mm.yyyy), once.
+    /// Returns alife.ltx's start date (dd.mm.yyyy), read once.
     fn start_date(&self) -> u64 {
         if self.state.start_date.get() == 0 {
             let (mut day, mut month, mut year) = (1, 1, 2012);
@@ -256,9 +273,9 @@ impl Host for FfiHost {
     }
 
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-        // Configs are read again and again (every ini_file the scripts make, and their
-        // #includes): kept once read, missing ones too. Converted data doesn't change while the
-        // scripts run.
+        // Configs are read again and again (every `ini_file` the scripts make, and
+        // their #includes), so they are kept once read, missing ones too. Converted
+        // data doesn't change while the scripts run.
         let config = path.len() > 4
             && path.is_char_boundary(path.len() - 4)
             && path[path.len() - 4..].eq_ignore_ascii_case(".ltx");
@@ -303,7 +320,7 @@ impl Host for FfiHost {
             .max(0.0);
         let start = self.start_date();
         if seconds + 12.0 * 3600.0 < self.state.last_seconds.get() {
-            // past midnight
+            // Past midnight.
             self.state.days.set(self.state.days.get() + 1);
         }
         self.state.last_seconds.set(seconds);
@@ -532,13 +549,14 @@ impl Host for FfiHost {
     }
 }
 
-/// The script engine, with the host's side it keeps and the text it last gave out.
+/// The script engine, with the host's side it keeps and the text it last gave
+/// out.
 pub struct NoolithEngine {
     pub(crate) engine: RefCell<Engine>,
     state: Rc<HostState>,
     assumed: Rc<Cell<u32>>,
     kept: Kept,
-    /// the draw list as last handed out: its textures' names and its quads
+    /// The draw list as last handed out: its textures' names and its quads.
     draw: RefCell<(Vec<Vec<u8>>, Vec<NoolithDrawQuad>)>,
 }
 
@@ -546,7 +564,8 @@ unsafe fn engine<'a>(handle: *const NoolithEngine) -> Result<&'a NoolithEngine, 
     handle.as_ref().ok_or_else(|| "no engine".to_string())
 }
 
-/// Runs `f` on the engine (shared: the engine changes itself through cells).
+/// Runs `f` on the engine. The engine is shared, as it changes itself through
+/// cells.
 unsafe fn with<T>(
     handle: *const NoolithEngine,
     failed: T,
@@ -562,11 +581,12 @@ unsafe fn with<T>(
     })
 }
 
-/// A script engine over a converted game's data folder (UTF-8). `host` is copied; it may be
-/// null (nothing logged, no sounds, the engine's own clock). `flags`: NOOLITH_ENGINE_*.
+/// Makes a script engine over a converted game's data folder (UTF-8). `flags`
+/// are `NOOLITH_ENGINE_*`. `host` is copied, and may be null: then nothing is
+/// logged, there are no sounds and the engine keeps its own clock.
 ///
 /// # Safety
-/// Every pointer of the interface is either null or valid, as the header says.
+/// Every pointer of the interface is null or valid, as the header says.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_engine_new(
     data_dir: NoolithStr,
@@ -632,11 +652,12 @@ pub unsafe extern "C" fn noolith_engine_new(
     })
 }
 
-/// The engine goes: the scripts' objects are destroyed (their net_destroy runs, so the host's
-/// functions are still called), then the state closes.
+/// Closes the engine. The scripts' objects are destroyed first (their
+/// `net_destroy` runs, so the host's functions are still called), then the
+/// state closes.
 ///
 /// # Safety
-/// `engine` is null or a handle not yet freed, not in use.
+/// `engine` is null or a handle not yet freed, and not in use.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_engine_free(engine: *mut NoolithEngine) {
     if !engine.is_null() {
@@ -647,8 +668,9 @@ pub unsafe extern "C" fn noolith_engine_free(engine: *mut NoolithEngine) {
     }
 }
 
-/// Loads the scripts and runs the game's start (_g.script, the registrators, the class
-/// registry); false if a script failed (logged).
+/// Loads the scripts and runs the game's start (_g.script, the registrators and
+/// the class registry). Returns false, with the error logged, if a script
+/// failed.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -671,8 +693,8 @@ pub unsafe extern "C" fn noolith_engine_is_started(handle: *const NoolithEngine)
     with(handle, false, |_, e| Ok(e.is_started()))
 }
 
-/// The engine's own clock (time_global, when the host has none) and the frame's delta: the
-/// delta in whole milliseconds (rounded) added on, as CRenderDevice does.
+/// Moves the engine's own clock (`time_global`, when the host has none) on by
+/// the frame's delta, in whole milliseconds (rounded), as `CRenderDevice` does.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -689,7 +711,8 @@ pub unsafe extern "C" fn noolith_engine_advance(handle: *const NoolithEngine, de
     })
 }
 
-/// How many sounds were taken as present (NOOLITH_ENGINE_ASSUME_SOUNDS).
+/// Returns how many sounds were taken as present
+/// (`NOOLITH_ENGINE_ASSUME_SOUNDS`).
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -698,7 +721,8 @@ pub unsafe extern "C" fn noolith_engine_sounds_assumed(handle: *const NoolithEng
     with(handle, 0, |h, _| Ok(h.assumed.get()))
 }
 
-/// The level being played ("zaton"): level.name(), and where a new game's objects are online.
+/// Sets the level being played, such as "zaton": `level.name()`, and where a
+/// new game's objects are online.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -713,7 +737,8 @@ pub unsafe extern "C" fn noolith_engine_set_level_name(
     })
 }
 
-/// A new game: the simulation made from all.spawn. False (and why) if it couldn't be.
+/// Starts a new game: the simulation made from all.spawn. Returns false, with
+/// the reason, if it couldn't be made.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -729,8 +754,8 @@ pub unsafe extern "C" fn noolith_engine_has_alife(handle: *const NoolithEngine) 
     with(handle, false, |_, e| Ok(e.alife().is_some()))
 }
 
-/// The player as a new game makes them (the actor's things, money and condition from the
-/// game's configs), for the engine's inventory and HUD.
+/// Makes the player as a new game makes them (the actor's things, money and
+/// condition from the game's configs), for the engine's inventory and HUD.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -753,8 +778,8 @@ pub unsafe extern "C" fn noolith_engine_new_game_actor(handle: *const NoolithEng
     })
 }
 
-/// Runs Lua (as a chunk of the global namespace); what it returns, each as text, through
-/// `each`. False (and the error) if it failed.
+/// Runs Lua as a chunk of the global namespace, and gives what it returns to
+/// `each`, each as text. Returns false, with the error, if it failed.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -774,7 +799,8 @@ pub unsafe extern "C" fn noolith_engine_run_string(
     })
 }
 
-/// The game's scripts by name (lower case, sorted), as the engine found them.
+/// Gives the game's scripts to `each` by name (lower case, sorted), as the
+/// engine found them.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -792,8 +818,8 @@ pub unsafe extern "C" fn noolith_engine_each_script_name(
     })
 }
 
-/// Compiles a script in its namespace without running it; false (and the error) if it doesn't
-/// compile.
+/// Compiles a script in its namespace without running it. Returns false, with
+/// the error, if it doesn't compile.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -807,8 +833,8 @@ pub unsafe extern "C" fn noolith_engine_compile_script(
     })
 }
 
-/// Runs a script's top level in its namespace, even if it ran already; false (and the error)
-/// if it failed.
+/// Runs a script's top level in its namespace, even if it ran already. Returns
+/// false, with the error, if it failed.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -822,8 +848,8 @@ pub unsafe extern "C" fn noolith_engine_run_script(
     })
 }
 
-/// Calls a function by its full name ("xr_logic.foo") without arguments; false (and the error)
-/// if there is none or it failed.
+/// Calls a function by its full name, such as "xr_logic.foo", without
+/// arguments. Returns false, with the error, if there is none or it failed.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -837,8 +863,10 @@ pub unsafe extern "C" fn noolith_engine_call_function(
     })
 }
 
-/// Starts one of the UI's tutorials (game_tutorials.xml: "intro_game", which a new game opens
-/// with, as CGamePersistent::start_game_intro does); false if the game has no such one.
+/// Starts one of the UI's tutorials from game_tutorials.xml, such as
+/// "intro_game", which a new game opens with as
+/// `CGamePersistent::start_game_intro` does. Returns false if the game has no
+/// such tutorial.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -850,7 +878,8 @@ pub unsafe extern "C" fn noolith_engine_start_tutorial(
     with(handle, false, |_, e| Ok(e.start_tutorial(&name.game())))
 }
 
-/// A console command (the engine's own, the key bindings, else the host's).
+/// Runs a console command: the engine's own, the key bindings, or else the
+/// host's.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -865,21 +894,23 @@ pub unsafe extern "C" fn noolith_engine_execute_console(
     })
 }
 
-/// An object on the level (the actor, a person, an item) as the engine knows it.
+/// An object on the level (the actor, a person or an item) as the engine knows
+/// it.
 #[repr(C)]
 pub struct NoolithObjectSpawn {
     pub id: u16,
-    /// "actor", "zat_stalker_123"
+    /// Such as "actor" or "zat_stalker_123".
     pub name: NoolithStr,
-    /// its system.ltx section
+    /// Its system.ltx section.
     pub section: NoolithStr,
-    /// its script clsid; -1: from the section's class
+    /// Its script clsid, or -1 for the section's class.
     pub clsid: i32,
     pub position: [f32; 3],
     pub direction: [f32; 3],
 }
 
-/// Brings an object onto the level (its binder made, net_spawn run); false if refused.
+/// Brings an object onto the level: its binder is made and `net_spawn` runs.
+/// Returns false if it was refused.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -902,7 +933,8 @@ pub unsafe extern "C" fn noolith_engine_spawn_object(
     })
 }
 
-/// Where an object on the level is now; its binder's update runs when it is due.
+/// Sets where an object on the level is now. Its binder's update runs when it
+/// is due.
 ///
 /// # Safety
 /// As [`noolith_engine_new`]; `position` and `direction` point at three floats.
@@ -929,7 +961,7 @@ pub unsafe extern "C" fn noolith_engine_update_object(
     })
 }
 
-/// Takes an object off the level (net_destroy run).
+/// Takes an object off the level (`net_destroy` runs).
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -954,7 +986,8 @@ pub unsafe extern "C" fn noolith_engine_has_object(handle: *const NoolithEngine,
     with(handle, false, |_, e| Ok(e.find_object(id).is_some()))
 }
 
-/// Whether an object's scripts are running (it is on the level and its binder works).
+/// Returns whether an object's scripts are running: it is on the level and its
+/// binder works.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -969,7 +1002,7 @@ pub unsafe extern "C" fn noolith_engine_object_running(
     })
 }
 
-/// The simulation's frame (and the level's objects').
+/// Runs the simulation's frame, and the level's objects'.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -981,22 +1014,24 @@ pub unsafe extern "C" fn noolith_engine_update_alife(handle: *const NoolithEngin
     })
 }
 
-/// Where an online person or monster is this frame, walking the level (X-Ray space).
+/// Where an online person or monster is this frame, walking the level. X-Ray
+/// space.
 #[repr(C)]
 pub struct NoolithCreaturePose {
     pub id: u16,
     pub position: [f32; 3],
-    /// X-Ray's yaw (radians)
+    /// X-Ray's yaw in radians.
     pub heading: f32,
-    /// 0 standing, 1 walking, 2 running
+    /// 0 standing, 1 walking and 2 running.
     pub movement: u8,
 }
 
 pub type NoolithEachPose =
     Option<unsafe extern "C" fn(user: *mut c_void, pose: *const NoolithCreaturePose)>;
 
-/// The online people and monsters where they are this frame (Engine::CreaturePoses), by id;
-/// how many. None before a game has started.
+/// Gives the online people and monsters where they are this frame
+/// (`Engine::CreaturePoses`), by id, and returns how many. None before a game
+/// has started.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1031,24 +1066,25 @@ pub struct NoolithALifeSwitch {
     pub online: bool,
     pub name: NoolithStr,
     pub section: NoolithStr,
-    /// its model ("actors\\stalker_neutral\\stalker_neutral_2_mask")
+    /// Its model, such as "actors\\stalker_neutral\\stalker_neutral_2_mask".
     pub visual: NoolithStr,
-    /// X-Ray space
+    /// X-Ray space.
     pub position: [f32; 3],
-    /// radians: its torso's yaw
+    /// Its torso's yaw in radians.
     pub heading: f32,
     pub alive: bool,
-    /// a person (a trader too), else a monster
+    /// True for a person (a trader too), false for a monster.
     pub stalker: bool,
     pub squad: u16,
-    /// its place in the squad (0: the commander)
+    /// Its place in the squad (0 for the commander).
     pub squad_index: i32,
 }
 
 pub type NoolithEachSwitch =
     Option<unsafe extern "C" fn(user: *mut c_void, switch: *const NoolithALifeSwitch)>;
 
-/// The switches since the last call, in order, each through `each`; how many there were.
+/// Gives the switches since the last call to `each`, in order, and returns how
+/// many there were.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1083,7 +1119,7 @@ pub unsafe extern "C" fn noolith_engine_take_alife_switches(
     })
 }
 
-/// An object of the simulation died (killer: 65535 for none).
+/// Tells the simulation an object died. `killer` is 65535 for none.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1099,7 +1135,8 @@ pub unsafe extern "C" fn noolith_engine_alife_died(
     })
 }
 
-/// One line on the simulation (objects, online, on the level).
+/// Returns one line on the simulation: its objects, those online and those on
+/// the level.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1110,7 +1147,7 @@ pub unsafe extern "C" fn noolith_engine_describe_alife(handle: *const NoolithEng
     })
 }
 
-/// What the post-process effectors make of the picture this frame (SPPInfo).
+/// What the post-process effectors make of the picture this frame (`SPPInfo`).
 #[repr(C)]
 pub struct NoolithPostProcess {
     pub blur: f32,
@@ -1120,21 +1157,21 @@ pub struct NoolithPostProcess {
     pub noise_intensity: f32,
     pub noise_grain: f32,
     pub noise_fps: f32,
-    /// the picture x this x 2
+    /// The picture times this, times 2.
     pub color_base: [f32; 3],
-    /// the grey picture's weights
+    /// The grey picture's weights.
     pub color_gray: [f32; 3],
     pub color_add: [f32; 3],
     pub color_map1: NoolithStr,
     pub color_map2: NoolithStr,
     pub color_map_influence: f32,
     pub color_map_interpolate: f32,
-    /// nothing to apply
+    /// True when there is nothing to apply.
     pub identity: bool,
 }
 
-/// The effectors moved on by a frame, and what they make of the picture (`out`'s text lives in
-/// the engine until its next call that gives text).
+/// Moves the effectors on by a frame and writes what they make of the picture.
+/// `out`'s text lives in the engine until its next call that gives text.
 ///
 /// # Safety
 /// As [`noolith_engine_new`]; `out` may be null.
@@ -1182,7 +1219,8 @@ pub unsafe extern "C" fn noolith_engine_post_effectors_playing(
 pub type NoolithEachTask =
     Option<unsafe extern "C" fn(user: *mut c_void, id: NoolithStr, state: i32)>;
 
-/// The actor's tasks in order: id and state (0 in progress, 1 failed, 2 completed, ...).
+/// Gives the actor's tasks in order: id and state (0 in progress, 1 failed, 2
+/// completed, ...).
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1208,7 +1246,7 @@ pub unsafe extern "C" fn noolith_engine_each_task(
 pub type NoolithEachNews =
     Option<unsafe extern "C" fn(user: *mut c_void, caption: NoolithStr, text: NoolithStr)>;
 
-/// The actor's news so far, oldest first.
+/// Gives the actor's news so far, oldest first.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1230,7 +1268,8 @@ pub unsafe extern "C" fn noolith_engine_each_news(
     })
 }
 
-/// The engine functions the scripts asked for that aren't ported, in order.
+/// Gives the engine functions the scripts asked for that aren't ported, in
+/// order.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1249,7 +1288,8 @@ pub unsafe extern "C" fn noolith_engine_each_missing_api(
     })
 }
 
-/// The scripts' sampling profiler: the call stack every interval_ms.
+/// Starts the scripts' sampling profiler, which takes the call stack every
+/// `interval_ms`.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1271,7 +1311,8 @@ pub unsafe extern "C" fn noolith_engine_is_profiling(handle: *const NoolithEngin
     with(handle, false, |_, e| Ok(e.is_profiling()))
 }
 
-/// Drops the ticks gathered while no script ran (call it before the scripts' frame).
+/// Drops the ticks gathered while no script ran. Please call it before the
+/// scripts' frame.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1283,8 +1324,8 @@ pub unsafe extern "C" fn noolith_engine_drop_profile_gap(handle: *const NoolithE
     })
 }
 
-/// Stops the profiler: the samples taken, the summary (the busiest `top` functions and lines)
-/// and the folded stacks for flame graph tools.
+/// Stops the profiler, and gives the samples taken, the summary (the busiest
+/// `top` functions and lines) and the folded stacks for flame graph tools.
 ///
 /// # Safety
 /// As [`noolith_engine_new`]; `summary` and `folded` may be null.
@@ -1308,7 +1349,7 @@ pub unsafe extern "C" fn noolith_engine_stop_profile(
     })
 }
 
-/// X-Ray's time of a date (generate_time), ms.
+/// Returns X-Ray's time of a date in ms (`generate_time`).
 #[no_mangle]
 pub extern "C" fn noolith_xray_generate_time(
     year: u32,
@@ -1326,7 +1367,8 @@ pub extern "C" fn noolith_xray_generate_time(
     })
 }
 
-/// The game's UI on (the HUD, the dialogs the scripts open go to it) or off.
+/// Turns the game's UI on or off. While it is on, the HUD and the dialogs the
+/// scripts open go to it.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1341,7 +1383,7 @@ pub unsafe extern "C" fn noolith_engine_set_game_ui_active(
     })
 }
 
-/// Whether the game's UI is on (a level being played).
+/// Returns whether the game's UI is on (a level is being played).
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
@@ -1350,7 +1392,7 @@ pub unsafe extern "C" fn noolith_engine_game_ui_active(handle: *const NoolithEng
     with(handle, false, |_, e| Ok(e.is_game_ui_active()))
 }
 
-/// A rectangle (x1, y1 the top left; x2, y2 the bottom right).
+/// A rectangle: x1, y1 the top left and x2, y2 the bottom right.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct NoolithRect {
@@ -1363,22 +1405,24 @@ pub struct NoolithRect {
 /// One textured rectangle of the UI's frame.
 #[repr(C)]
 pub struct NoolithDrawQuad {
-    /// "ui\\ui_common" (under textures\, no extension); the fonts are textures too
+    /// Such as "ui\\ui_common", under textures\ without an extension. The fonts are
+    /// textures too.
     pub texture: NoolithStr,
-    /// UI units (1024 x 768)
+    /// In UI units (1024 x 768).
     pub screen: NoolithRect,
-    /// the texture's rectangle in texels (the front end divides by the texture's size)
+    /// The texture's rectangle in texels. The front end divides by the texture's
+    /// size.
     pub texels: NoolithRect,
-    /// 0xAARRGGBB
+    /// 0xAARRGGBB.
     pub color: u32,
-    /// hud\\add-alpha
+    /// hud\\add-alpha.
     pub additive: bool,
-    /// UI units; only when clipped
+    /// In UI units, and only when clipped.
     pub scissor: NoolithRect,
     pub clipped: bool,
-    /// quarter turns clockwise of the texture in the rectangle
+    /// Quarter turns clockwise of the texture in the rectangle.
     pub turn: i32,
-    /// radians clockwise, the rectangle turned about its centre
+    /// Radians clockwise, the rectangle turned about its centre.
     pub angle: f32,
 }
 
@@ -1391,8 +1435,9 @@ fn rect(r: &noolith_data::ui::core::Rect) -> NoolithRect {
     }
 }
 
-/// What the UI's last frame draws, back to front (the main menu, the HUD, the dialogs, the
-/// sequences): the quads and how many. They live in the engine until its next draw_list.
+/// Gives what the UI's last frame draws, back to front (the main menu, the HUD,
+/// the dialogs and the sequences): the quads, and how many. They live in the
+/// engine until its next `draw_list`.
 ///
 /// # Safety
 /// As [`noolith_engine_new`]; `count` may be null.
