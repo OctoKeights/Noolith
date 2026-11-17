@@ -39,65 +39,59 @@ pub fn lower(text: &str) -> String {
     text.to_ascii_lowercase()
 }
 
-/// The Unicode code points for Windows-1251 bytes 0x80-0xBF (0xC0-0xFF map to
-/// U+0410-U+044F).
-const CP1251_HIGH: [u16; 64] = [
-    0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021, 0x20AC, 0x2030, 0x0409, 0x2039,
-    0x040A, 0x040C, 0x040B, 0x040F, 0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-    0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F, 0x00A0, 0x040E, 0x045E, 0x0408,
-    0x00A4, 0x0490, 0x00A6, 0x00A7, 0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
-    0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7, 0x0451, 0x2116, 0x0454, 0x00BB,
-    0x0458, 0x0405, 0x0455, 0x0457,
+/// The characters of Windows-1251 bytes 0x80-0xBF (0xC0-0xFF are
+/// U+0410-U+044F). Byte 0x98, which the code page leaves empty, is U+FFFD.
+const CP1251_HIGH: [char; 64] = [
+    '\u{0402}', '\u{0403}', '\u{201A}', '\u{0453}', '\u{201E}', '\u{2026}', '\u{2020}', '\u{2021}',
+    '\u{20AC}', '\u{2030}', '\u{0409}', '\u{2039}', '\u{040A}', '\u{040C}', '\u{040B}', '\u{040F}',
+    '\u{0452}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}', '\u{2022}', '\u{2013}', '\u{2014}',
+    '\u{FFFD}', '\u{2122}', '\u{0459}', '\u{203A}', '\u{045A}', '\u{045C}', '\u{045B}', '\u{045F}',
+    '\u{00A0}', '\u{040E}', '\u{045E}', '\u{0408}', '\u{00A4}', '\u{0490}', '\u{00A6}', '\u{00A7}',
+    '\u{0401}', '\u{00A9}', '\u{0404}', '\u{00AB}', '\u{00AC}', '\u{00AD}', '\u{00AE}', '\u{0407}',
+    '\u{00B0}', '\u{00B1}', '\u{0406}', '\u{0456}', '\u{0491}', '\u{00B5}', '\u{00B6}', '\u{00B7}',
+    '\u{0451}', '\u{2116}', '\u{0454}', '\u{00BB}', '\u{0458}', '\u{0405}', '\u{0455}', '\u{0457}',
 ];
+
+/// Returns the character of a Windows-1251 byte.
+fn cp1251_char(byte: u8) -> char {
+    match byte {
+        0x00..=0x7F => char::from(byte),
+        0x80..=0xBF => CP1251_HIGH[usize::from(byte - 0x80)],
+        0xC0..=0xFF => {
+            char::from_u32(0x0410 + u32::from(byte - 0xC0)).expect("U+0410..U+044F are characters")
+        }
+    }
+}
+
+/// Returns the Windows-1251 byte of a code point, or '?' if the code page lacks
+/// it.
+fn cp1251_byte(code: u32) -> u8 {
+    match code {
+        0x00..=0x7F => u8::try_from(code).ok(),
+        0x0410..=0x044F => u8::try_from(code - 0x0410).ok().map(|offset| 0xC0 + offset),
+        _ => (0x80..=0xBF)
+            .zip(CP1251_HIGH)
+            .find_map(|(byte, high)| (u32::from(high) == code).then_some(byte)),
+    }
+    .unwrap_or(b'?')
+}
 
 /// Converts Windows-1251 (the original games' encoding) to Unicode. The port of
 /// `Cp1251ToUtf8` in `Converter/NoolithData/src/Text.cpp`, as are the functions
 /// below it.
 pub fn cp1251_to_utf8(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &c in bytes {
-        let code = match c {
-            0..=0x7F => u32::from(c),
-            0xC0..=0xFF => 0x0410 + u32::from(c - 0xC0),
-            _ => u32::from(CP1251_HIGH[usize::from(c - 0x80)]),
-        };
-        out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
-    }
-    out
+    bytes.iter().copied().map(cp1251_char).collect()
 }
 
-/// C's `strtoul(text, nullptr, 10)` as the games' platform has it (a 32-bit
-/// `unsigned long`): white space, a sign, and the digits there are (none for
-/// 0). A number with a minus wraps round, and one too large is the largest
-/// there is.
-pub fn strtoul(text: &str) -> u32 {
-    let bytes = text.as_bytes();
-    let mut pos = 0;
-    while pos < bytes.len() && is_space(bytes[pos] as char) {
-        pos += 1;
-    }
-    let negative = bytes.get(pos) == Some(&b'-');
-    if matches!(bytes.get(pos), Some(b'-' | b'+')) {
-        pos += 1;
-    }
-    let mut value = 0u32;
-    let mut overflow = false;
-    while let Some(digit) = bytes.get(pos).filter(|c| c.is_ascii_digit()) {
-        match value
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(u32::from(digit - b'0')))
-        {
-            Some(v) => value = v,
-            None => overflow = true,
-        }
-        pos += 1;
-    }
-    if overflow {
-        u32::MAX
-    } else if negative {
-        value.wrapping_neg()
-    } else {
-        value
+/// How many continuation bytes follow a UTF-8 lead byte, or `None` if the byte
+/// can't start a character.
+fn continuation_count(lead: u8) -> Option<usize> {
+    match lead {
+        0x00..=0x7F => Some(0),
+        0xC0..=0xDF => Some(1),
+        0xE0..=0xEF => Some(2),
+        0xF0..=0xF7 => Some(3),
+        _ => None,
     }
 }
 
@@ -108,34 +102,25 @@ pub fn strtoul(text: &str) -> u32 {
 /// sequence, or a character past the three-byte range, is one unknown character
 /// (which comes out as 0x98, the byte the code page leaves empty).
 pub fn utf8_to_cp1251(text: &[u8]) -> Vec<u8> {
+    const UNKNOWN: u32 = 0xFFFD;
+    let low_bits = |byte: &u8, mask: u8| u32::from(byte & mask);
     let mut out = Vec::with_capacity(text.len());
-    let mut i = 0;
-    while i < text.len() {
-        let c = text[i];
-        let at = |k: usize| u32::from(text[i + k]);
-        let (code, length) = if c < 0x80 {
-            (u32::from(c), 1)
-        } else if (c >> 5) == 0x6 && i + 1 < text.len() {
-            (((u32::from(c) & 0x1F) << 6) | (at(1) & 0x3F), 2)
-        } else if (c >> 4) == 0xE && i + 2 < text.len() {
-            (
-                ((u32::from(c) & 0x0F) << 12) | ((at(1) & 0x3F) << 6) | (at(2) & 0x3F),
-                3,
-            )
-        } else if (c >> 3) == 0x1E && i + 3 < text.len() {
-            (0xFFFD, 4)
-        } else {
-            (0xFFFD, 1)
+    let mut rest = text;
+    while let [lead, tail @ ..] = rest {
+        let (code, used) = match (continuation_count(*lead), tail) {
+            (Some(0), _) => (u32::from(*lead), 0),
+            (Some(1), [second, ..]) => ((low_bits(lead, 0x1F) << 6) | low_bits(second, 0x3F), 1),
+            (Some(2), [second, third, ..]) => (
+                (low_bits(lead, 0x0F) << 12)
+                    | (low_bits(second, 0x3F) << 6)
+                    | low_bits(third, 0x3F),
+                2,
+            ),
+            (Some(3), [_, _, _, ..]) => (UNKNOWN, 3),
+            _ => (UNKNOWN, 0),
         };
-        i += length;
-        if code < 0x80 {
-            out.push(code as u8);
-        } else if (0x0410..=0x044F).contains(&code) {
-            out.push((0xC0 + (code - 0x0410)) as u8);
-        } else {
-            let found = CP1251_HIGH.iter().position(|&high| u32::from(high) == code);
-            out.push(found.map(|k| 0x80 + k as u8).unwrap_or(b'?'));
-        }
+        out.push(cp1251_byte(code));
+        rest = &tail[used..];
     }
     out
 }
@@ -144,27 +129,17 @@ pub fn utf8_to_cp1251(text: &[u8]) -> Vec<u8> {
 /// UTF-8). It is the C++'s test: lead bytes and continuation bytes in the right
 /// places, nothing more.
 pub fn is_valid_utf8(text: &[u8]) -> bool {
-    let mut i = 0;
-    while i < text.len() {
-        let c = text[i];
-        let more = if c < 0x80 {
-            0
-        } else if (c >> 5) == 0x6 {
-            1
-        } else if (c >> 4) == 0xE {
-            2
-        } else if (c >> 3) == 0x1E {
-            3
-        } else {
+    let mut rest = text;
+    while let [lead, tail @ ..] = rest {
+        let Some((continuation, after)) =
+            continuation_count(*lead).and_then(|count| tail.split_at_checked(count))
+        else {
             return false;
         };
-        if more > 0 && i + more >= text.len() {
+        if !continuation.iter().all(|byte| byte >> 6 == 0b10) {
             return false;
         }
-        if (1..=more).any(|k| (text[i + k] >> 6) != 0x2) {
-            return false;
-        }
-        i += more + 1;
+        rest = after;
     }
     true
 }
@@ -174,13 +149,196 @@ pub fn is_valid_utf8(text: &[u8]) -> bool {
 /// Windows-1251. Bytes shaped like UTF-8 that still aren't it, which the C++
 /// passed on as they were, have the wrong part replaced.
 pub fn to_utf8(text: &[u8]) -> String {
-    if text.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return String::from_utf8_lossy(&text[3..]).into_owned();
-    }
-    if is_valid_utf8(text) {
+    if let Some(body) = text.strip_prefix(b"\xEF\xBB\xBF") {
+        String::from_utf8_lossy(body).into_owned()
+    } else if is_valid_utf8(text) {
         String::from_utf8_lossy(text).into_owned()
     } else {
         cp1251_to_utf8(text)
+    }
+}
+
+/// Reads a number's text the way C's conversions do: a byte at a time, from
+/// after the white space it starts with. Lookahead is a copy of the scanner
+/// that is kept if what it read was part of the number.
+#[derive(Clone, Copy)]
+struct Scanner<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Scanner<'a> {
+    /// Starts after the text's leading white space.
+    fn new(text: &'a str) -> Scanner<'a> {
+        let bytes = text.as_bytes();
+        let position = bytes
+            .iter()
+            .position(|&byte| !is_space(char::from(byte)))
+            .unwrap_or(bytes.len());
+        Scanner { bytes, position }
+    }
+
+    fn rest(&self) -> &'a [u8] {
+        &self.bytes[self.position..]
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.rest().first().copied()
+    }
+
+    /// Takes the next byte if it is `byte`, in either case.
+    fn take(&mut self, byte: u8) -> bool {
+        let found = self
+            .peek()
+            .is_some_and(|next| next.eq_ignore_ascii_case(&byte));
+        if found {
+            self.position += 1;
+        }
+        found
+    }
+
+    /// Takes `word` if the text goes on with it, in either case.
+    fn take_word(&mut self, word: &[u8]) -> bool {
+        let found = self
+            .rest()
+            .get(..word.len())
+            .is_some_and(|next| next.eq_ignore_ascii_case(word));
+        if found {
+            self.position += word.len();
+        }
+        found
+    }
+
+    /// Takes the bytes for which `wanted` holds, and returns them.
+    fn take_while(&mut self, wanted: impl Fn(u8) -> bool) -> &'a [u8] {
+        let rest = self.rest();
+        let length = rest
+            .iter()
+            .position(|&byte| !wanted(byte))
+            .unwrap_or(rest.len());
+        self.position += length;
+        &rest[..length]
+    }
+
+    fn take_digits(&mut self) -> &'a [u8] {
+        self.take_while(|byte| byte.is_ascii_digit())
+    }
+
+    /// Takes a '+' or a '-', and returns whether it was a minus.
+    fn take_sign(&mut self) -> bool {
+        if self.take(b'-') {
+            true
+        } else {
+            self.take(b'+');
+            false
+        }
+    }
+
+    /// Takes "inf", "infinity", "nan" or "nan(characters)".
+    fn take_special(&mut self) -> Option<f64> {
+        if self.take_word(b"infinity") || self.take_word(b"inf") {
+            return Some(f64::INFINITY);
+        }
+        if !self.take_word(b"nan") {
+            return None;
+        }
+        let mut characters = *self;
+        if characters.take(b'(') {
+            characters.take_while(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            if characters.take(b')') {
+                *self = characters;
+            }
+        }
+        Some(f64::NAN)
+    }
+
+    /// Takes an exponent (`marker`, a sign and at least one digit), and returns
+    /// its value, held at the ends of an `i32`.
+    fn take_exponent(&mut self, marker: u8) -> Option<i32> {
+        let mut exponent = *self;
+        if !exponent.take(marker) {
+            return None;
+        }
+        let negative = exponent.take_sign();
+        let digits = exponent.take_digits();
+        if digits.is_empty() {
+            return None;
+        }
+        *self = exponent;
+        let power = digits.iter().fold(0i32, |power, digit| {
+            power
+                .saturating_mul(10)
+                .saturating_add(i32::from(digit - b'0'))
+        });
+        Some(if negative { -power } else { power })
+    }
+
+    /// Takes a hexadecimal number (0x1F, 0x1.8p3) and returns its value.
+    fn take_hexadecimal(&mut self) -> Option<f64> {
+        let starts = match self.rest() {
+            [b'0', b'x' | b'X', b'.', next, ..] | [b'0', b'x' | b'X', next, ..] => {
+                next.is_ascii_hexdigit()
+            }
+            _ => false,
+        };
+        if !starts {
+            return None;
+        }
+        self.position += 2;
+        let mut value = 0.0f64;
+        let mut exponent = 0i32;
+        let mut seen_point = false;
+        while let Some(next) = self.peek() {
+            if let Some(digit) = char::from(next).to_digit(16) {
+                value = value * 16.0 + f64::from(digit);
+                if seen_point {
+                    exponent -= 4;
+                }
+            } else if next == b'.' && !seen_point {
+                seen_point = true;
+            } else {
+                break;
+            }
+            self.position += 1;
+        }
+        if let Some(power) = self.take_exponent(b'p') {
+            exponent = exponent.saturating_add(power);
+        }
+        Some(value * 2f64.powi(exponent.clamp(-100_000, 100_000)))
+    }
+
+    /// Takes a decimal number (digits, a point and digits, at least one digit in
+    /// all, and an exponent), and returns whether there was one.
+    fn take_decimal(&mut self) -> bool {
+        let whole = self.take_digits().len();
+        let mut fraction = *self;
+        let has_point = fraction.take(b'.');
+        let fraction_digits = fraction.take_digits().len();
+        if whole + fraction_digits == 0 {
+            return false;
+        }
+        if has_point {
+            *self = fraction;
+        }
+        self.take_exponent(b'e');
+        true
+    }
+}
+
+/// C's `strtoul(text, nullptr, 10)` as the games' platform has it (a 32-bit
+/// `unsigned long`): white space, a sign, and the digits there are (none for
+/// 0). A number with a minus wraps round, and one too large is the largest
+/// there is.
+pub fn strtoul(text: &str) -> u32 {
+    let mut scanner = Scanner::new(text);
+    let negative = scanner.take_sign();
+    let value = scanner.take_digits().iter().try_fold(0u32, |value, digit| {
+        value.checked_mul(10)?.checked_add(u32::from(digit - b'0'))
+    });
+    match value {
+        None => u32::MAX,
+        Some(value) if negative => value.wrapping_neg(),
+        Some(value) => value,
     }
 }
 
@@ -189,132 +347,21 @@ pub fn to_utf8(text: &[u8]) -> String {
 /// there is no number. This is what X-Ray's `atof` and the converter's readers
 /// parse numbers with, so "1.5f", "12abc" and "0x10" give what they gave there.
 pub fn strtod(text: &str) -> (f64, usize) {
-    let bytes = text.as_bytes();
-    let mut pos = 0;
-    while pos < bytes.len() && is_space(bytes[pos] as char) {
-        pos += 1;
-    }
-    let mut negative = false;
-    if pos < bytes.len() && (bytes[pos] == b'+' || bytes[pos] == b'-') {
-        negative = bytes[pos] == b'-';
-        pos += 1;
-    }
+    let mut scanner = Scanner::new(text);
+    let negative = scanner.take_sign();
     let signed = |value: f64| if negative { -value } else { value };
-    let word = |from: usize, word: &[u8]| {
-        bytes.len() >= from + word.len()
-            && bytes[from..from + word.len()].eq_ignore_ascii_case(word)
-    };
-    if word(pos, b"infinity") {
-        return (signed(f64::INFINITY), pos + 8);
-    }
-    if word(pos, b"inf") {
-        return (signed(f64::INFINITY), pos + 3);
-    }
-    if word(pos, b"nan") {
-        let mut end = pos + 3;
-        // nan(characters).
-        if bytes.get(end) == Some(&b'(') {
-            let mut close = end + 1;
-            while close < bytes.len()
-                && (bytes[close].is_ascii_alphanumeric() || bytes[close] == b'_')
-            {
-                close += 1;
-            }
-            if bytes.get(close) == Some(&b')') {
-                end = close + 1;
-            }
-        }
-        return (signed(f64::NAN), end);
-    }
-    let digit_at = |at: usize, hex: bool| {
-        bytes.get(at).is_some_and(|c| {
-            if hex {
-                c.is_ascii_hexdigit()
-            } else {
-                c.is_ascii_digit()
-            }
-        })
-    };
-
-    // A hexadecimal number: 0x1F, 0x1.8p3.
-    if bytes.get(pos) == Some(&b'0')
-        && matches!(bytes.get(pos + 1), Some(b'x' | b'X'))
-        && (digit_at(pos + 2, true)
-            || (bytes.get(pos + 2) == Some(&b'.') && digit_at(pos + 3, true)))
+    if let Some(value) = scanner
+        .take_special()
+        .or_else(|| scanner.take_hexadecimal())
     {
-        let mut at = pos + 2;
-        let mut value = 0.0f64;
-        let mut exponent = 0i32;
-        let mut seen_point = false;
-        loop {
-            match bytes.get(at) {
-                Some(c) if c.is_ascii_hexdigit() => {
-                    value = value * 16.0 + f64::from((*c as char).to_digit(16).unwrap_or(0));
-                    if seen_point {
-                        exponent -= 4;
-                    }
-                }
-                Some(b'.') if !seen_point => seen_point = true,
-                _ => break,
-            }
-            at += 1;
-        }
-        if matches!(bytes.get(at), Some(b'p' | b'P')) {
-            let mut digits = at + 1;
-            let minus = bytes.get(digits) == Some(&b'-');
-            if matches!(bytes.get(digits), Some(b'+' | b'-')) {
-                digits += 1;
-            }
-            if digit_at(digits, false) {
-                let mut power = 0i32;
-                while digit_at(digits, false) {
-                    power = power
-                        .saturating_mul(10)
-                        .saturating_add(i32::from(bytes[digits] - b'0'));
-                    digits += 1;
-                }
-                exponent = exponent.saturating_add(if minus { -power } else { power });
-                at = digits;
-            }
-        }
-        return (
-            signed(value * 2f64.powi(exponent.clamp(-100_000, 100_000))),
-            at,
-        );
+        return (signed(value), scanner.position);
     }
-
-    let start = pos;
-    while digit_at(pos, false) {
-        pos += 1;
-    }
-    let mut digits = pos - start;
-    if bytes.get(pos) == Some(&b'.') {
-        let fraction = pos + 1;
-        let mut end = fraction;
-        while digit_at(end, false) {
-            end += 1;
-        }
-        digits += end - fraction;
-        if digits > 0 {
-            pos = end;
-        }
-    }
-    if digits == 0 {
+    let start = scanner.position;
+    if !scanner.take_decimal() {
         return (0.0, 0);
     }
-    if matches!(bytes.get(pos), Some(b'e' | b'E')) {
-        let mut end = pos + 1;
-        if matches!(bytes.get(end), Some(b'+' | b'-')) {
-            end += 1;
-        }
-        if digit_at(end, false) {
-            while digit_at(end, false) {
-                end += 1;
-            }
-            pos = end;
-        }
-    }
-    (signed(text[start..pos].parse::<f64>().unwrap_or(0.0)), pos)
+    let value = text[start..scanner.position].parse().unwrap_or(0.0);
+    (signed(value), scanner.position)
 }
 
 /// C's `atof`.
@@ -329,14 +376,13 @@ pub fn strtof(text: &str) -> (f32, usize) {
         return (0.0, 0);
     }
     let number = text[..length].trim_start_matches(is_space);
-    let (negative, digits) = match number.as_bytes().first() {
-        Some(b'-') => (true, &number[1..]),
-        Some(b'+') => (false, &number[1..]),
-        _ => (false, number),
+    let (negative, digits) = match number.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, number.strip_prefix('+').unwrap_or(number)),
     };
     let decimal = digits
         .bytes()
-        .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'));
+        .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b'e' | b'E' | b'+' | b'-'));
     match digits.parse::<f32>() {
         Ok(parsed) if decimal => (if negative { -parsed } else { parsed }, length),
         _ => (value as f32, length),
@@ -348,32 +394,30 @@ pub fn strtof(text: &str) -> (f32, usize) {
 /// space) and how many bytes it took, or `(0, 0)` if there is none. A number
 /// too large is the largest there is.
 pub fn strtol(text: &str) -> (i32, usize) {
-    let bytes = text.as_bytes();
-    let mut pos = 0;
-    while pos < bytes.len() && is_space(bytes[pos] as char) {
-        pos += 1;
-    }
-    let mut negative = false;
-    if pos < bytes.len() && (bytes[pos] == b'+' || bytes[pos] == b'-') {
-        negative = bytes[pos] == b'-';
-        pos += 1;
-    }
-    let start = pos;
-    let mut value = 0i64;
-    while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-        value = value
-            .saturating_mul(10)
-            .saturating_add(i64::from(bytes[pos] - b'0'));
-        pos += 1;
-    }
-    if pos == start {
+    let mut scanner = Scanner::new(text);
+    let negative = scanner.take_sign();
+    let digits = scanner.take_digits();
+    if digits.is_empty() {
         return (0, 0);
     }
-    let value = if negative { -value } else { value };
-    (
-        value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
-        pos,
-    )
+    let magnitude = digits.iter().fold(0i64, |value, digit| {
+        value
+            .saturating_mul(10)
+            .saturating_add(i64::from(digit - b'0'))
+    });
+    let value = if negative { -magnitude } else { magnitude };
+    let held = i32::try_from(value).unwrap_or(if negative { i32::MIN } else { i32::MAX });
+    (held, scanner.position)
+}
+
+/// Removes the zeros at the end of a number's fraction, and the point if
+/// nothing is left after it.
+fn strip_fraction_zeros(digits: &str) -> &str {
+    if digits.contains('.') {
+        digits.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        digits
+    }
 }
 
 /// C's `printf("%.<precision>g")`: the shortest of fixed and exponent form at
@@ -382,15 +426,12 @@ pub fn strtol(text: &str) -> (i32, usize) {
 /// writes.
 pub fn format_g(value: f64, precision: usize) -> String {
     if value.is_nan() {
-        return if value.is_sign_negative() {
-            "-nan"
-        } else {
-            "nan"
-        }
-        .to_string();
+        let sign = if value.is_sign_negative() { "-" } else { "" };
+        return format!("{sign}nan");
     }
     if value.is_infinite() {
-        return if value < 0.0 { "-inf" } else { "inf" }.to_string();
+        let sign = if value < 0.0 { "-" } else { "" };
+        return format!("{sign}inf");
     }
     let precision = precision.max(1);
     let exponent_form = format!("{:.*e}", precision - 1, value);
@@ -398,29 +439,17 @@ pub fn format_g(value: f64, precision: usize) -> String {
         .split_once('e')
         .unwrap_or((&exponent_form, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
-    let strip = |digits: &str| {
-        if digits.contains('.') {
-            digits
-                .trim_end_matches('0')
-                .trim_end_matches('.')
-                .to_string()
-        } else {
-            digits.to_string()
-        }
-    };
-    if exponent < -4 || exponent >= precision as i32 {
+    let digits = i32::try_from(precision).unwrap_or(i32::MAX);
+    if exponent < -4 || exponent >= digits {
+        let sign = if exponent < 0 { '-' } else { '+' };
         format!(
-            "{}e{}{:02}",
-            strip(mantissa),
-            if exponent < 0 { '-' } else { '+' },
-            exponent.abs()
+            "{}e{sign}{:02}",
+            strip_fraction_zeros(mantissa),
+            exponent.unsigned_abs()
         )
     } else {
-        strip(&format!(
-            "{:.*}",
-            (precision as i32 - 1 - exponent) as usize,
-            value
-        ))
+        let decimals = usize::try_from(digits - 1 - exponent).unwrap_or(0);
+        strip_fraction_zeros(&format!("{value:.decimals$}")).to_string()
     }
 }
 
