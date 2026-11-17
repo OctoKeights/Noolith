@@ -33,7 +33,7 @@ use noolith_data::ini::get_item;
 use noolith_data::text::{atof, from_game_bytes, to_game_bytes};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::ffi::{c_int, CStr};
+use std::ffi::{CStr, c_int};
 use std::ops::Bound;
 use std::rc::Rc;
 
@@ -934,12 +934,12 @@ impl ALife {
         if story_id != 0xFFFF_FFFF {
             self.stories.borrow_mut().insert(story_id, id);
         }
-        if parent_id != 0xFFFF {
-            if let Some(parent) = self.object(parent_id) {
-                let mut parent = parent.borrow_mut();
-                if !parent.children.contains(&id) {
-                    parent.children.push(id);
-                }
+        if parent_id != 0xFFFF
+            && let Some(parent) = self.object(parent_id)
+        {
+            let mut parent = parent.borrow_mut();
+            if !parent.children.contains(&id) {
+                parent.children.push(id);
             }
         }
         if self.can_register.get() {
@@ -1078,16 +1078,16 @@ impl ALife {
         self.can_register.set(true);
 
         for id in self.ids() {
-            if let Some(object) = self.object(id) {
-                if let Err(error) = core.virtual_nothing(&object, "on_register", &[]) {
-                    core.log(
-                        LogLevel::Error,
-                        &format!(
-                            "The server object {}: {error}",
-                            object.borrow().name_replace
-                        ),
-                    );
-                }
+            if let Some(object) = self.object(id)
+                && let Err(error) = core.virtual_nothing(&object, "on_register", &[])
+            {
+                core.log(
+                    LogLevel::Error,
+                    &format!(
+                        "The server object {}: {error}",
+                        object.borrow().name_replace
+                    ),
+                );
             }
         }
         self.spawned.set(made > 0);
@@ -1242,8 +1242,8 @@ impl ALife {
         if is_trader {
             // `CSE_ALifeTraderAbstract::spawn_supplies`: their PDA, then their character's
             // supplies.
-            if core.system_ini().borrow().section_exist("device_pda") {
-                if let Some(pda) = self.spawn_item(
+            if core.system_ini().borrow().section_exist("device_pda")
+                && let Some(pda) = self.spawn_item(
                     core,
                     "device_pda",
                     SpawnPlace {
@@ -1253,12 +1253,12 @@ impl ALife {
                     },
                     owner,
                     true,
-                ) {
-                    let mut pda = pda.borrow_mut();
-                    if pda.kind.is(Kind::Pda) {
-                        pda.original_owner = owner;
-                        pda.pda_character = character.clone();
-                    }
+                )
+            {
+                let mut pda = pda.borrow_mut();
+                if pda.kind.is(Kind::Pda) {
+                    pda.original_owner = owner;
+                    pda.pda_character = character.clone();
                 }
             }
             if !character.is_empty() && own_supplies {
@@ -1367,10 +1367,10 @@ impl ALife {
         if story_id != 0xFFFF_FFFF {
             self.stories.borrow_mut().remove(&story_id);
         }
-        if parent_id != 0xFFFF {
-            if let Some(parent) = self.object(parent_id) {
-                parent.borrow_mut().children.retain(|child| *child != id);
-            }
+        if parent_id != 0xFFFF
+            && let Some(parent) = self.object(parent_id)
+        {
+            parent.borrow_mut().children.retain(|child| *child != id);
         }
         let entry = self.objects.borrow_mut().remove(&id);
         if let Some(entry) = entry {
@@ -1412,20 +1412,19 @@ impl ALife {
         };
         self.on_group_member(group_id, member, true);
         // The first member gives the squad its place and pace.
-        if first_member {
-            if let Some(first) = self
+        if first_member
+            && let Some(first) = self
                 .object(member)
                 .filter(|first| !Rc::ptr_eq(first, group))
-            {
-                let first = first.borrow();
-                if first.kind.is(Kind::Monster) {
-                    let mut g = group.borrow_mut();
-                    g.position = first.position;
-                    g.level_vertex_id = first.level_vertex_id;
-                    g.game_vertex_id = first.game_vertex_id;
-                    g.going_speed = first.travel_speed;
-                    g.level_going_speed = first.level_travel_speed;
-                }
+        {
+            let first = first.borrow();
+            if first.kind.is(Kind::Monster) {
+                let mut g = group.borrow_mut();
+                g.position = first.position;
+                g.level_vertex_id = first.level_vertex_id;
+                g.game_vertex_id = first.game_vertex_id;
+                g.going_speed = first.travel_speed;
+                g.level_going_speed = first.level_travel_speed;
             }
         }
     }
@@ -1574,19 +1573,17 @@ impl ALife {
                     lua_settop(l, top);
                 }
             }
-            if smart_id != 0xFFFF {
-                if let Some(smart) = self.object(smart_id) {
-                    if let Some(task) =
-                        core.virtual_task(&smart, "task", &[Arg::Object(Some(monster))])?
-                    {
-                        return Ok(Some(task));
-                    }
-                }
+            if smart_id != 0xFFFF
+                && let Some(smart) = self.object(smart_id)
+                && let Some(task) =
+                    core.virtual_task(&smart, "task", &[Arg::Object(Some(monster))])?
+            {
+                return Ok(Some(task));
             }
-            if group_id != 0xFFFF {
-                if let Some(squad) = self.object(group_id) {
-                    return core.virtual_task(&squad, "get_current_task", &[]);
-                }
+            if group_id != 0xFFFF
+                && let Some(squad) = self.object(group_id)
+            {
+                return core.virtual_task(&squad, "get_current_task", &[]);
             }
             Ok(None)
         })();
@@ -1774,11 +1771,7 @@ impl ALife {
                     position: Fvector::new(p[0], p[1], p[2]),
                     heading: c.walker.heading(),
                     movement: if c.walker.moving() {
-                        if c.running {
-                            2
-                        } else {
-                            1
-                        }
+                        if c.running { 2 } else { 1 }
                     } else {
                         0
                     },
@@ -2169,10 +2162,10 @@ impl ALife {
             (m.smart_terrain_id, m.travel_speed, m.level_travel_speed)
         };
         let mut task = None;
-        if smart_id != 0xFFFF {
-            if let Some(smart) = self.object(smart_id) {
-                task = core.virtual_task(&smart, "task", &[Arg::Object(Some(monster))])?;
-            }
+        if smart_id != 0xFFFF
+            && let Some(smart) = self.object(smart_id)
+        {
+            task = core.virtual_task(&smart, "task", &[Arg::Object(Some(monster))])?;
         }
         self.move_offline(
             core,
@@ -2204,10 +2197,8 @@ impl ALife {
             to.game_vertex_id = from.game_vertex_id;
         };
         // Online, the squad is where its commander is.
-        if online {
-            if let Some(commander) = members.first().and_then(|first| self.object(*first)) {
-                place(&commander, group);
-            }
+        if online && let Some(commander) = members.first().and_then(|first| self.object(*first)) {
+            place(&commander, group);
         }
         if online || members.is_empty() {
             return Ok(()); // bfActive
@@ -2458,8 +2449,12 @@ fn clamp(value: i32, low: i32, high: i32) -> i32 {
 
 /// `object[name]` for a protected call.
 unsafe extern "C-unwind" fn protected_index(l: *mut lua_State) -> c_int {
-    lua_gettable(l, 1);
-    1
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        lua_gettable(l, 1);
+        1
+    }
 }
 
 impl Core {
@@ -2541,10 +2536,10 @@ impl Core {
                 }
             }
         }
-        if simulator.actor().is_none() {
-            if let Some(actor) = simulator.create(self, "actor", 0, "actor") {
-                simulator.register(self, &actor);
-            }
+        if simulator.actor().is_none()
+            && let Some(actor) = simulator.create(self, "actor", 0, "actor")
+        {
+            simulator.register(self, &actor);
         }
         self.alife_switches.borrow_mut().clear();
         self.pending_level_objects.borrow_mut().clear();
@@ -2717,8 +2712,22 @@ mod tests {
         );
         // The simulator was there for the scripts' callback, and the actor is the
         // scripts' too.
-        assert_eq!(run(&mut engine, "return log[1], alife():actor():name(), rawequal(alife():actor(), alife():object(0)), alife():object(1)"), vec![Value::Str("callback userdata".into()), Value::Str("actor".into()), Value::Bool(true), Value::Nil]);
-        assert_eq!(engine.describe_alife(), "1 objects: 0 squads, 0 people and monsters (0 online), 0 smart terrains; the actor on no level at (0.0, 0.0, 0.0), game vertex 65535; 0 people and monsters on its level");
+        assert_eq!(
+            run(
+                &mut engine,
+                "return log[1], alife():actor():name(), rawequal(alife():actor(), alife():object(0)), alife():object(1)"
+            ),
+            vec![
+                Value::Str("callback userdata".into()),
+                Value::Str("actor".into()),
+                Value::Bool(true),
+                Value::Nil
+            ]
+        );
+        assert_eq!(
+            engine.describe_alife(),
+            "1 objects: 0 squads, 0 people and monsters (0 online), 0 smart terrains; the actor on no level at (0.0, 0.0, 0.0), game vertex 65535; 0 people and monsters on its level"
+        );
     }
 
     #[test]
@@ -2758,7 +2767,13 @@ mod tests {
             (4, vec![2, 3])
         );
         // Released with its children, and the ids are free again.
-        assert_eq!(run(&mut engine, "local a = alife() a:release(a:object(1), true) return a:object(1), a:object(2), a:create('bread', vector(), 0, 0).id"), vec![Value::Nil, Value::Nil, Value::Number(1.0)]);
+        assert_eq!(
+            run(
+                &mut engine,
+                "local a = alife() a:release(a:object(1), true) return a:object(1), a:object(2), a:create('bread', vector(), 0, 0).id"
+            ),
+            vec![Value::Nil, Value::Nil, Value::Number(1.0)]
+        );
         assert_eq!(alife.object_count(), 2);
     }
 
@@ -2767,9 +2782,15 @@ mod tests {
         let (mut engine, log) = engine(&[
             ("configs/system.ltx", SYSTEM),
             ("configs/alife.ltx", "[alife]\n"),
-            ("configs/script.ltx", "[common]\nclass_registrators = registrator.register\n"),
+            (
+                "configs/script.ltx",
+                "[common]\nclass_registrators = registrator.register\n",
+            ),
             ("scripts/_g.script", SCRIPTS),
-            ("scripts/registrator.script", "function register(factory) factory:register('vector', '_G.se_dog', 'SM_DOG_S', 'dog_s') end"),
+            (
+                "scripts/registrator.script",
+                "function register(factory) factory:register('vector', '_G.se_dog', 'SM_DOG_S', 'dog_s') end",
+            ),
         ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());

@@ -16,8 +16,8 @@
 use crate::alife::Arg;
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::{ClassBuilder, ScriptClass};
-use crate::exports::{quiet, QUIET};
-use crate::exports_objects::{this, ObjectHandle};
+use crate::exports::{QUIET, quiet};
+use crate::exports_objects::{ObjectHandle, this};
 use crate::exports_planner::core;
 use crate::ffi::*;
 use crate::math::Frect;
@@ -25,8 +25,8 @@ use crate::state::{Lua, Stack, Value};
 use noolith_data::cpp::{f64_to_int, f64_to_u32};
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
 use noolith_data::game::tasks::{
-    GameTask, TaskHost, TaskManager, TaskObjective, TaskRef, TaskState, TaskType, NO_TASK_OBJECT,
-    ROOT_OBJECTIVE,
+    GameTask, NO_TASK_OBJECT, ROOT_OBJECTIVE, TaskHost, TaskManager, TaskObjective, TaskRef,
+    TaskState, TaskType,
 };
 use noolith_data::text::from_game_bytes;
 use noolith_data::ui::pda::{MapSpot, MapWndExt, PdaWndExt, TaskView};
@@ -354,8 +354,12 @@ impl TaskHost for ScriptHost<'_> {
 
 /// `table[name]` for a protected call.
 unsafe extern "C-unwind" fn field_of(l: *mut lua_State) -> std::ffi::c_int {
-    lua_gettable(l, 1);
-    1
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        lua_gettable(l, 1);
+        1
+    }
 }
 
 fn push_or_nil<T: ScriptClass>(core: &Core, value: T) {
@@ -518,7 +522,7 @@ fn text(stack: &mut Stack, value: String) -> Result<i32, String> {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -1062,7 +1066,10 @@ mod tests {
     fn a_task_of_the_games_is_given_followed_and_completed() {
         let (mut engine, log) = game();
         // Shadow of Chernobyl's way in: an info portion gives the task.
-        let seen = run(&mut engine, "actor:give_info_portion('start') local t = actor:get_task('find_thing', true) return t:get_id(), t:get_title(), t:get_objectives_cnt(), t:get_objectives_cnt(true), t:get_state(), actor:is_active_task(t), actor:get_task_state('find_thing'), actor:get_task_state('find_thing', 1), actor:get_task_state('find_thing', 5), actor:get_task_state('nope'), actor:get_task('nope', false)");
+        let seen = run(
+            &mut engine,
+            "actor:give_info_portion('start') local t = actor:get_task('find_thing', true) return t:get_id(), t:get_title(), t:get_objectives_cnt(), t:get_objectives_cnt(true), t:get_state(), actor:is_active_task(t), actor:get_task_state('find_thing'), actor:get_task_state('find_thing', 1), actor:get_task_state('find_thing', 5), actor:get_task_state('nope'), actor:get_task('nope', false)",
+        );
         assert_eq!(
             seen,
             vec![
@@ -1101,7 +1108,10 @@ mod tests {
             took(&mut engine),
             "reward find_thing 65535; task next 1; task find_thing objective 0 2"
         );
-        let seen = run(&mut engine, "local next = actor:get_task('next', true) return actor:get_task('find_thing', true), actor:get_task('find_thing', false):get_state(), next:get_type(), next:get_title(), task.completed, task.additional");
+        let seen = run(
+            &mut engine,
+            "local next = actor:get_task('next', true) return actor:get_task('find_thing', true), actor:get_task('find_thing', false):get_state(), next:get_type(), next:get_title(), task.completed, task.additional",
+        );
         assert_eq!(
             seen,
             vec![
@@ -1169,7 +1179,10 @@ mod tests {
             .get(&0)
             .map(|spots| spots.keys().cloned().collect())
             .unwrap_or_default();
-        run(&mut engine, "local got = actor:get_task('built', true) got:get_objective(1):change_map_location('red_location', 0) got:remove_map_locations(false)");
+        run(
+            &mut engine,
+            "local got = actor:get_task('built', true) got:get_objective(1):change_map_location('red_location', 0) got:remove_map_locations(false)",
+        );
         let after: Vec<String> = engine
             .core()
             .map_spots()

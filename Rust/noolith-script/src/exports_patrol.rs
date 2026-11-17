@@ -5,7 +5,7 @@
 
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ScriptClass;
-use crate::exports::{quiet, QUIET};
+use crate::exports::{QUIET, quiet};
 use crate::exports_game::namespace_function;
 use crate::math::{Flags32, Fvector};
 use crate::state::{Lua, Stack, Value};
@@ -55,7 +55,7 @@ fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -82,13 +82,13 @@ pub fn register_patrol(lua: &mut Lua) -> Result<(), String> {
             let name = stack.string_lenient(2);
             let spawn = stack.core().and_then(Core::spawn);
             let patrol = ScriptPatrol { spawn, name };
-            if patrol.path().is_none() {
-                if let Some(core) = stack.core() {
-                    core.log(
-                        LogLevel::Error,
-                        &format!("There is no patrol path {}", patrol.name),
-                    );
-                }
+            if patrol.path().is_none()
+                && let Some(core) = stack.core()
+            {
+                core.log(
+                    LogLevel::Error,
+                    &format!("There is no patrol path {}", patrol.name),
+                );
             }
             Ok(patrol)
         })

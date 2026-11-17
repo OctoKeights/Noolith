@@ -17,8 +17,8 @@
 use crate::alife::Arg;
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::{ClassBuilder, ScriptClass};
-use crate::exports::{quiet, QUIET};
-use crate::exports_objects::{this, ObjectHandle};
+use crate::exports::{QUIET, quiet};
+use crate::exports_objects::{ObjectHandle, this};
 use crate::exports_planner::core;
 use crate::ffi::*;
 use crate::game_object::ObjectRef;
@@ -143,15 +143,19 @@ impl ScriptHost<'_> {
 
 /// Returns a function's answer as text: a string, or else nothing.
 unsafe fn text_on_top(l: *mut lua_State) -> String {
-    if lua_type(l, -1) != LUA_TSTRING {
-        return String::new();
-    }
-    let mut length = 0usize;
-    let text = lua_tolstring(l, -1, &mut length);
-    if text.is_null() {
-        String::new()
-    } else {
-        from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length))
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        if lua_type(l, -1) != LUA_TSTRING {
+            return String::new();
+        }
+        let mut length = 0usize;
+        let text = lua_tolstring(l, -1, &mut length);
+        if text.is_null() {
+            String::new()
+        } else {
+            from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length))
+        }
     }
 }
 
@@ -761,7 +765,7 @@ fn talk_message(
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -1027,12 +1031,18 @@ mod tests {
         let (mut engine, log) = engine(&[
             ("configs/system.ltx", SYSTEM),
             ("configs/alife.ltx", "[alife]\n"),
-            ("configs/script.ltx", "[common]\nclass_registrators = registrator.register\n"),
+            (
+                "configs/script.ltx",
+                "[common]\nclass_registrators = registrator.register\n",
+            ),
             ("configs/gameplay/infos.xml", INFOS),
             ("configs/gameplay/talks.xml", TALKS),
             ("scripts/_g.script", GLOBALS),
             ("scripts/talk.script", TALK),
-            ("scripts/registrator.script", "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end"),
+            (
+                "scripts/registrator.script",
+                "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end",
+            ),
         ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
@@ -1115,7 +1125,13 @@ mod tests {
             ]
         );
         assert_eq!(took(&mut engine), "heard actor nil");
-        assert!(log.borrow().iter().any(|line| line.contains("Cannot find info portion action [talk.nowhere] for phrase [knows_job] of dialog []")), "{:?}", log.borrow());
+        assert!(
+            log.borrow().iter().any(|line| line.contains(
+                "Cannot find info portion action [talk.nowhere] for phrase [knows_job] of dialog []"
+            )),
+            "{:?}",
+            log.borrow()
+        );
     }
 
     #[test]
@@ -1129,7 +1145,10 @@ mod tests {
                 && !engine.core().start_talk(0)
                 && !engine.core().start_talk(9)
         );
-        let seen = run(&mut engine, "wolf:enable_talk() wolf:set_start_dialog('hello_dialog') return wolf:get_start_dialog(), actor:get_start_dialog(), wolf:is_talking()");
+        let seen = run(
+            &mut engine,
+            "wolf:enable_talk() wolf:set_start_dialog('hello_dialog') return wolf:get_start_dialog(), actor:get_start_dialog(), wolf:is_talking()",
+        );
         assert_eq!(
             seen,
             vec![

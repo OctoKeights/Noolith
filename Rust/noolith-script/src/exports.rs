@@ -57,7 +57,7 @@ fn this(stack: &Stack) -> Result<Fvector, String> {
 }
 
 macro_rules! method {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))

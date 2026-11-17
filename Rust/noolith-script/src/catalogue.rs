@@ -212,7 +212,12 @@ impl Writer<'_> {
                 self.lua += &format!("  __noolith_add_constant(c, {}, {})\n", quote(name), value);
             }
             for m in methods {
-                self.lua += &format!("  if not __noolith_has_member(c, {}) then c[{}] = function(self, ...) missing({}) end end\n", quote(m), quote(m), quote(&format!("{}:{}", c.name, m)));
+                self.lua += &format!(
+                    "  if not __noolith_has_member(c, {}) then c[{}] = function(self, ...) missing({}) end end\n",
+                    quote(m),
+                    quote(m),
+                    quote(&format!("{}:{}", c.name, m))
+                );
             }
             self.lua += "end\n";
             return;
@@ -247,7 +252,12 @@ impl Writer<'_> {
         for m in methods {
             // Members the base has already (copied into the class) stay.
             if m != "__init" {
-                self.lua += &format!("  if not __noolith_has_member(c, {}) then c[{}] = function(self, ...) missing({}) end end\n", quote(m), quote(m), quote(&format!("{}:{}", c.name, m)));
+                self.lua += &format!(
+                    "  if not __noolith_has_member(c, {}) then c[{}] = function(self, ...) missing({}) end end\n",
+                    quote(m),
+                    quote(m),
+                    quote(&format!("{}:{}", c.name, m))
+                );
             }
         }
         self.lua += "end\n";
@@ -318,7 +328,12 @@ impl Core {
                 if ns.is_empty() && (self.global_defined(f) || self.script_exists(f)) {
                     continue;
                 }
-                lua += &format!("  if rawget(t, {}) == nil then rawset(t, {}, function(...) missing({}) end) end\n", quote(f), quote(f), quote(&full));
+                lua += &format!(
+                    "  if rawget(t, {}) == nil then rawset(t, {}, function(...) missing({}) end) end\n",
+                    quote(f),
+                    quote(f),
+                    quote(&full)
+                );
             }
             lua += "end\n";
         }
@@ -374,7 +389,9 @@ mod tests {
                 && catalogue.namespaces["level"] == ["name", "iterate_sounds"]
         );
         // Anomaly's form.
-        let anomaly = parse("class Fbox {\n    property max;\n    function __init();\n}\nglobal {\n    function bit_and(number, number);\n}\nnamespace game {\n    function time();\n}\n");
+        let anomaly = parse(
+            "class Fbox {\n    property max;\n    function __init();\n}\nglobal {\n    function bit_and(number, number);\n}\nnamespace game {\n    function time();\n}\n",
+        );
         assert!(
             anomaly.classes.len() == 1
                 && anomaly.classes[0].methods == ["__init"]

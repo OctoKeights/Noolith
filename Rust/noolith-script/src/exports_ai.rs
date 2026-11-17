@@ -9,7 +9,7 @@ use crate::exports_game::namespace_function;
 use crate::ffi::*;
 use crate::math::Fvector;
 use crate::state::{Lua, Stack, Value};
-use noolith_data::ai_graph::{GameGraph, LevelGraph, INVALID_VERTEX};
+use noolith_data::ai_graph::{GameGraph, INVALID_VERTEX, LevelGraph};
 
 /// `CGameGraph` as a handle: the engine's graphs.
 pub struct GameGraphRef;

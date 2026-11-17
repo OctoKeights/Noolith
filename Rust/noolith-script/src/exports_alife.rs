@@ -60,7 +60,7 @@ fn server_object(stack: &Stack, index: i32) -> Option<ServerRef> {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             crate::exports::quiet(body(s))
@@ -409,24 +409,24 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
         number(s, f64::from(value))
     });
     namespace_function(lua, "relation_registry", "set_community_goodwill", |s| {
-        if let Some((core, alife)) = relations(s) {
-            if let Some(index) = community(core, &alife, s, 1) {
-                alife.set_community_goodwill(core, index, id_arg(s, 2), int(s, 3));
-            }
+        if let Some((core, alife)) = relations(s)
+            && let Some(index) = community(core, &alife, s, 1)
+        {
+            alife.set_community_goodwill(core, index, id_arg(s, 2), int(s, 3));
         }
         Ok(0)
     });
     namespace_function(lua, "relation_registry", "change_community_goodwill", |s| {
-        if let Some((core, alife)) = relations(s) {
-            if let Some(index) = community(core, &alife, s, 1) {
-                let to = id_arg(s, 2);
-                alife.set_community_goodwill(
-                    core,
-                    index,
-                    to,
-                    alife.community_goodwill(index, to).wrapping_add(int(s, 3)),
-                );
-            }
+        if let Some((core, alife)) = relations(s)
+            && let Some(index) = community(core, &alife, s, 1)
+        {
+            let to = id_arg(s, 2);
+            alife.set_community_goodwill(
+                core,
+                index,
+                to,
+                alife.community_goodwill(index, to).wrapping_add(int(s, 3)),
+            );
         }
         Ok(0)
     });
@@ -443,13 +443,12 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
         number(s, f64::from(value))
     });
     namespace_function(lua, "relation_registry", "set_community_relation", |s| {
-        if let Some((core, alife)) = relations(s) {
-            if let (Some(from), Some(to)) =
+        if let Some((core, alife)) = relations(s)
+            && let (Some(from), Some(to)) =
                 (community(core, &alife, s, 1), community(core, &alife, s, 2))
-            {
-                let value = int(s, 3);
-                alife.with_communities(core, |table| table.set_relation(from, to, value));
-            }
+        {
+            let value = int(s, 3);
+            alife.with_communities(core, |table| table.set_relation(from, to, value));
         }
         Ok(0)
     });

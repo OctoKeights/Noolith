@@ -40,7 +40,7 @@ pub const fn lua_upvalueindex(i: c_int) -> c_int {
     LUA_GLOBALSINDEX - i
 }
 
-extern "C-unwind" {
+unsafe extern "C-unwind" {
     pub fn luaL_newstate() -> *mut lua_State;
     pub fn luaL_openlibs(l: *mut lua_State);
     pub fn lua_close(l: *mut lua_State);
@@ -122,7 +122,7 @@ extern "C-unwind" {
     pub fn luaL_unref(l: *mut lua_State, table: c_int, reference: c_int);
 }
 
-extern "C" {
+unsafe extern "C" {
     /// `lua_pushfstring` (`%s`, `%d`, `%f`, `%p`, `%c`, `%%` only).
     pub fn luaL_traceback(
         l: *mut lua_State,
@@ -167,7 +167,8 @@ pub struct lua_Debug {
 ///
 /// `l` is a live Lua state with at least `n` values on its stack.
 pub unsafe fn lua_pop(l: *mut lua_State, n: c_int) {
-    lua_settop(l, -n - 1)
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { lua_settop(l, -n - 1) }
 }
 /// Pushes a new, empty table.
 ///
@@ -175,7 +176,8 @@ pub unsafe fn lua_pop(l: *mut lua_State, n: c_int) {
 ///
 /// `l` is a live Lua state with room on its stack.
 pub unsafe fn lua_newtable(l: *mut lua_State) {
-    lua_createtable(l, 0, 0)
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { lua_createtable(l, 0, 0) }
 }
 /// True if the value at `index` is nil.
 ///
@@ -183,7 +185,8 @@ pub unsafe fn lua_newtable(l: *mut lua_State) {
 ///
 /// `l` is a live Lua state, and `index` an acceptable index of its stack.
 pub unsafe fn lua_isnil(l: *mut lua_State, index: c_int) -> bool {
-    lua_type(l, index) == LUA_TNIL
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { lua_type(l, index) == LUA_TNIL }
 }
 /// True if the value at `index` is a table.
 ///
@@ -191,7 +194,8 @@ pub unsafe fn lua_isnil(l: *mut lua_State, index: c_int) -> bool {
 ///
 /// `l` is a live Lua state, and `index` an acceptable index of its stack.
 pub unsafe fn lua_istable(l: *mut lua_State, index: c_int) -> bool {
-    lua_type(l, index) == LUA_TTABLE
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { lua_type(l, index) == LUA_TTABLE }
 }
 /// True if the value at `index` is a function.
 ///
@@ -199,7 +203,8 @@ pub unsafe fn lua_istable(l: *mut lua_State, index: c_int) -> bool {
 ///
 /// `l` is a live Lua state, and `index` an acceptable index of its stack.
 pub unsafe fn lua_isfunction(l: *mut lua_State, index: c_int) -> bool {
-    lua_type(l, index) == LUA_TFUNCTION
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { lua_type(l, index) == LUA_TFUNCTION }
 }
 /// Pops a value and sets it as the global `name`.
 ///
@@ -208,7 +213,8 @@ pub unsafe fn lua_isfunction(l: *mut lua_State, index: c_int) -> bool {
 /// `l` is a live Lua state with a value on its stack, and `name` a
 /// NUL-terminated string.
 pub unsafe fn lua_setglobal(l: *mut lua_State, name: *const c_char) {
-    lua_setfield(l, LUA_GLOBALSINDEX, name)
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { lua_setfield(l, LUA_GLOBALSINDEX, name) }
 }
 /// Pushes the global `name`.
 ///
@@ -217,5 +223,6 @@ pub unsafe fn lua_setglobal(l: *mut lua_State, name: *const c_char) {
 /// `l` is a live Lua state with room on its stack, and `name` a
 /// NUL-terminated string.
 pub unsafe fn lua_getglobal(l: *mut lua_State, name: *const c_char) {
-    lua_getfield(l, LUA_GLOBALSINDEX, name)
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { lua_getfield(l, LUA_GLOBALSINDEX, name) }
 }

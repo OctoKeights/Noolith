@@ -16,13 +16,13 @@
 
 use crate::class::{self, ClassRep};
 use crate::ffi::*;
-use crate::state::{finish, Lua, RustFunction, Stack};
+use crate::state::{Lua, RustFunction, Stack, finish};
 use noolith_data::text::to_game_bytes;
 use std::any::{Any, TypeId};
 use std::cell::{Cell, UnsafeCell};
 use std::collections::HashMap;
-use std::ffi::{c_int, c_void, CString};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::ffi::{CString, c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// A Rust type whose values the scripts hold as objects.
 ///
@@ -47,10 +47,13 @@ struct Holder {
 }
 
 unsafe fn drop_holder(instance: *mut c_void) {
-    // A value's own Drop must not unwind into Lua's collector.
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        drop(Box::from_raw(instance.cast::<Holder>()))
-    }));
+    // SAFETY: Lua's collector hands back a holder this module made, once.
+    unsafe {
+        // A value's own Drop must not unwind into Lua's collector.
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            drop(Box::from_raw(instance.cast::<Holder>()))
+        }));
+    }
 }
 
 /// What a state knows of its engine classes. It is owned by the `Lua`, and
@@ -68,18 +71,26 @@ struct Registered {
 static SHARED_KEY: u8 = 4;
 
 pub(crate) unsafe fn install_shared(l: *mut lua_State, shared: *mut Shared) {
-    class::set_drop_instance(drop_holder);
-    lua_pushlightuserdata(l, &SHARED_KEY as *const u8 as *mut c_void);
-    lua_pushlightuserdata(l, shared.cast());
-    lua_rawset(l, LUA_REGISTRYINDEX);
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        class::set_drop_instance(drop_holder);
+        lua_pushlightuserdata(l, &SHARED_KEY as *const u8 as *mut c_void);
+        lua_pushlightuserdata(l, shared.cast());
+        lua_rawset(l, LUA_REGISTRYINDEX);
+    }
 }
 
 unsafe fn shared<'a>(l: *mut lua_State) -> &'a mut Shared {
-    lua_pushlightuserdata(l, &SHARED_KEY as *const u8 as *mut c_void);
-    lua_rawget(l, LUA_REGISTRYINDEX);
-    let pointer = lua_touserdata(l, -1).cast::<Shared>();
-    lua_pop(l, 1);
-    &mut *pointer
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        lua_pushlightuserdata(l, &SHARED_KEY as *const u8 as *mut c_void);
+        lua_rawget(l, LUA_REGISTRYINDEX);
+        let pointer = lua_touserdata(l, -1).cast::<Shared>();
+        lua_pop(l, 1);
+        &mut *pointer
+    }
 }
 
 fn class_name<T: 'static>(l: *mut lua_State) -> String {
@@ -95,14 +106,18 @@ fn class_name<T: 'static>(l: *mut lua_State) -> String {
 
 /// Returns the holder of the object at `index`, or why there is none.
 unsafe fn holder_at<'a, T: 'static>(l: *mut lua_State, index: c_int) -> Result<&'a Holder, String> {
-    let object = class::get_instance(l, index);
-    if object.is_null() || (*object).instance.is_null() {
-        return Err(format!(
-            "argument {index}: a {} expected",
-            class_name::<T>(l)
-        ));
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let object = class::get_instance(l, index);
+        if object.is_null() || (*object).instance.is_null() {
+            return Err(format!(
+                "argument {index}: a {} expected",
+                class_name::<T>(l)
+            ));
+        }
+        Ok(&*(*object).instance.cast::<Holder>())
     }
-    Ok(&*(*object).instance.cast::<Holder>())
 }
 
 /// Resets a holder's borrow when the use of it ends, however it ends.
@@ -119,29 +134,33 @@ unsafe fn with_ref<T: ScriptClass, R>(
     index: c_int,
     f: impl FnOnce(&T) -> R,
 ) -> Result<R, String> {
-    let holder = holder_at::<T>(l, index)?;
-    if holder.borrow.get() < 0 {
-        return Err(format!(
-            "argument {index}: the {} is in use by the call it was passed to",
-            class_name::<T>(l)
-        ));
-    }
-    holder.borrow.set(holder.borrow.get() + 1);
-    let _release = Release(&holder.borrow, 1);
-    let value: &dyn ScriptClass = (*holder.value.get()).as_ref();
-    let any: &dyn Any = value;
-    let found = match any.downcast_ref::<T>() {
-        Some(t) => Some(t),
-        None => value
-            .base_ref(TypeId::of::<T>())
-            .and_then(|base| base.downcast_ref::<T>()),
-    };
-    match found {
-        Some(t) => Ok(f(t)),
-        None => Err(format!(
-            "argument {index}: a {} expected",
-            class_name::<T>(l)
-        )),
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let holder = holder_at::<T>(l, index)?;
+        if holder.borrow.get() < 0 {
+            return Err(format!(
+                "argument {index}: the {} is in use by the call it was passed to",
+                class_name::<T>(l)
+            ));
+        }
+        holder.borrow.set(holder.borrow.get() + 1);
+        let _release = Release(&holder.borrow, 1);
+        let value: &dyn ScriptClass = (*holder.value.get()).as_ref();
+        let any: &dyn Any = value;
+        let found = match any.downcast_ref::<T>() {
+            Some(t) => Some(t),
+            None => value
+                .base_ref(TypeId::of::<T>())
+                .and_then(|base| base.downcast_ref::<T>()),
+        };
+        match found {
+            Some(t) => Ok(f(t)),
+            None => Err(format!(
+                "argument {index}: a {} expected",
+                class_name::<T>(l)
+            )),
+        }
     }
 }
 
@@ -150,36 +169,40 @@ unsafe fn with_mut<T: ScriptClass, R>(
     index: c_int,
     f: impl FnOnce(&mut T) -> R,
 ) -> Result<R, String> {
-    let holder = holder_at::<T>(l, index)?;
-    if holder.borrow.get() != 0 {
-        return Err(format!(
-            "argument {index}: the {} is in use by the call it was passed to",
-            class_name::<T>(l)
-        ));
-    }
-    holder.borrow.set(-1);
-    let _release = Release(&holder.borrow, -1);
-    let value: &mut dyn ScriptClass = (*holder.value.get()).as_mut();
-    // Looked up twice, so that the borrow of the first try has ended before the
-    // second.
-    let direct = {
-        let any: &mut dyn Any = &mut *value;
-        any.is::<T>()
-    };
-    let found = if direct {
-        let any: &mut dyn Any = value;
-        any.downcast_mut::<T>()
-    } else {
-        value
-            .base_mut(TypeId::of::<T>())
-            .and_then(|base| base.downcast_mut::<T>())
-    };
-    match found {
-        Some(t) => Ok(f(t)),
-        None => Err(format!(
-            "argument {index}: a {} expected",
-            class_name::<T>(l)
-        )),
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let holder = holder_at::<T>(l, index)?;
+        if holder.borrow.get() != 0 {
+            return Err(format!(
+                "argument {index}: the {} is in use by the call it was passed to",
+                class_name::<T>(l)
+            ));
+        }
+        holder.borrow.set(-1);
+        let _release = Release(&holder.borrow, -1);
+        let value: &mut dyn ScriptClass = (*holder.value.get()).as_mut();
+        // Looked up twice, so that the borrow of the first try has ended before the
+        // second.
+        let direct = {
+            let any: &mut dyn Any = &mut *value;
+            any.is::<T>()
+        };
+        let found = if direct {
+            let any: &mut dyn Any = value;
+            any.downcast_mut::<T>()
+        } else {
+            value
+                .base_mut(TypeId::of::<T>())
+                .and_then(|base| base.downcast_mut::<T>())
+        };
+        match found {
+            Some(t) => Ok(f(t)),
+            None => Err(format!(
+                "argument {index}: a {} expected",
+                class_name::<T>(l)
+            )),
+        }
     }
 }
 
@@ -293,55 +316,64 @@ pub type Method<T> = fn(this: &mut T, stack: &mut Stack) -> Result<i32, String>;
 pub type Constructor<T> = fn(stack: &mut Stack) -> Result<T, String>;
 
 unsafe extern "C-unwind" fn method_trampoline<T: ScriptClass>(l: *mut lua_State) -> c_int {
-    let function: Method<T> =
-        std::mem::transmute::<*mut c_void, Method<T>>(lua_touserdata(l, lua_upvalueindex(1)));
-    let outcome: Result<c_int, Vec<u8>> = {
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            // The object is borrowed for as long as the method runs.
-            let mut stack = Stack { l };
-            with_mut::<T, Result<i32, String>>(l, 1, |this| function(this, &mut stack))
-                .and_then(|r| r)
-        }));
-        match result {
-            Ok(Ok(results)) => Ok(results),
-            Ok(Err(message)) => Err(to_game_bytes(&message)),
-            Err(_) => Err(b"a Rust function panicked".to_vec()),
-        }
-    };
-    finish(l, outcome)
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let function: Method<T> =
+            std::mem::transmute::<*mut c_void, Method<T>>(lua_touserdata(l, lua_upvalueindex(1)));
+        let outcome: Result<c_int, Vec<u8>> = {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                // The object is borrowed for as long as the method runs.
+                let mut stack = Stack { l };
+                with_mut::<T, Result<i32, String>>(l, 1, |this| function(this, &mut stack))
+                    .and_then(|r| r)
+            }));
+            match result {
+                Ok(Ok(results)) => Ok(results),
+                Ok(Err(message)) => Err(to_game_bytes(&message)),
+                Err(_) => Err(b"a Rust function panicked".to_vec()),
+            }
+        };
+        finish(l, outcome)
+    }
 }
 
 unsafe extern "C-unwind" fn constructor_trampoline<T: ScriptClass>(l: *mut lua_State) -> c_int {
-    let function: Constructor<T> =
-        std::mem::transmute::<*mut c_void, Constructor<T>>(lua_touserdata(l, lua_upvalueindex(1)));
-    let outcome: Result<c_int, Vec<u8>> = {
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let object = class::get_instance(l, 1);
-            if object.is_null() {
-                return Err(format!(
-                    "{}'s constructor called without the object to make",
-                    class_name::<T>(l)
-                ));
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let function: Constructor<T> = std::mem::transmute::<*mut c_void, Constructor<T>>(
+            lua_touserdata(l, lua_upvalueindex(1)),
+        );
+        let outcome: Result<c_int, Vec<u8>> = {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                let object = class::get_instance(l, 1);
+                if object.is_null() {
+                    return Err(format!(
+                        "{}'s constructor called without the object to make",
+                        class_name::<T>(l)
+                    ));
+                }
+                let mut stack = Stack { l };
+                let value = function(&mut stack)?;
+                let holder = Box::new(Holder {
+                    value: UnsafeCell::new(Box::new(value)),
+                    borrow: Cell::new(0),
+                });
+                if !(*object).instance.is_null() {
+                    drop_holder((*object).instance);
+                }
+                (*object).instance = Box::into_raw(holder).cast();
+                Ok(0)
+            }));
+            match result {
+                Ok(Ok(results)) => Ok(results),
+                Ok(Err(message)) => Err(to_game_bytes(&message)),
+                Err(_) => Err(b"a Rust function panicked".to_vec()),
             }
-            let mut stack = Stack { l };
-            let value = function(&mut stack)?;
-            let holder = Box::new(Holder {
-                value: UnsafeCell::new(Box::new(value)),
-                borrow: Cell::new(0),
-            });
-            if !(*object).instance.is_null() {
-                drop_holder((*object).instance);
-            }
-            (*object).instance = Box::into_raw(holder).cast();
-            Ok(0)
-        }));
-        match result {
-            Ok(Ok(results)) => Ok(results),
-            Ok(Err(message)) => Err(to_game_bytes(&message)),
-            Err(_) => Err(b"a Rust function panicked".to_vec()),
-        }
-    };
-    finish(l, outcome)
+        };
+        finish(l, outcome)
+    }
 }
 
 impl Lua {
@@ -380,10 +412,14 @@ unsafe fn place_member(
     name: &std::ffi::CStr,
     place: Place,
 ) {
-    match place {
-        Place::Object => class::set_object_member(l, class, name),
-        Place::Virtual => class::set_member(l, class, name),
-        Place::Static => class::set_static_member(l, class, name),
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        match place {
+            Place::Object => class::set_object_member(l, class, name),
+            Place::Virtual => class::set_member(l, class, name),
+            Place::Static => class::set_static_member(l, class, name),
+        }
     }
 }
 
@@ -706,19 +742,21 @@ mod tests {
         assert_eq!(numbers(lua.run_str("local b = binder() b:update() b:update(5) return b.updates, binder.MAX, binder.make().updates").unwrap()), vec![6.0, 64.0, 100.0]);
         // An ordinary method isn't reachable through the class, but a virtual one and a
         // static one are.
-        assert!(lua
-            .run_str("return binder.update")
-            .unwrap_err()
-            .contains("no static 'update' in class 'binder'"));
+        assert!(
+            lua.run_str("return binder.update")
+                .unwrap_err()
+                .contains("no static 'update' in class 'binder'")
+        );
         assert_eq!(
             lua.run_str("return type(binder.net_spawn), type(binder.make), type(binder().make)")
                 .unwrap()[2],
             Value::Str("nil".into())
         );
-        assert!(lua
-            .run_str("binder().updates = 3")
-            .unwrap_err()
-            .contains("property 'updates' is read only"));
+        assert!(
+            lua.run_str("binder().updates = 3")
+                .unwrap_err()
+                .contains("property 'updates' is read only")
+        );
         assert!(lua.run_str("binder.update({})").is_err());
     }
 
@@ -766,10 +804,11 @@ mod tests {
         let mut lua = engine();
         // The base's methods work on it, and it passes where the base is expected.
         assert_eq!(numbers(lua.run_str("local d = dog() d:lose_leg() return d:legs(), d:tricks(), legs_of(d), legs_of(animal()), dog.KINGDOM").unwrap()), vec![3.0, 2.0, 3.0, 4.0, 1.0]);
-        assert!(lua
-            .run_str("return legs_of(binder())")
-            .unwrap_err()
-            .contains("argument 1: a animal expected"));
+        assert!(
+            lua.run_str("return legs_of(binder())")
+                .unwrap_err()
+                .contains("argument 1: a animal expected")
+        );
         assert!(lua.run_str("return animal().tricks").unwrap()[0] == Value::Nil);
     }
 

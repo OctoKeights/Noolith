@@ -9,7 +9,7 @@
 
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ScriptClass;
-use crate::exports::{quiet, QUIET};
+use crate::exports::{QUIET, quiet};
 use crate::exports_game::namespace_function;
 use crate::game_object::{GameObject, ObjectRef};
 use crate::math::Fvector;
@@ -78,7 +78,7 @@ fn nothing(_: &mut Stack) -> Result<i32, String> {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -522,13 +522,13 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
     // otherwise blended on).
     namespace_function(lua, "level", "set_weather", |s| {
         let name = s.string_lenient(1);
-        if let Some(core) = s.core() {
-            if !core.host().set_weather(&name, s.boolean(2)) {
-                core.log(
-                    LogLevel::Warning,
-                    &format!("level.set_weather: no weather {name} in this game"),
-                );
-            }
+        if let Some(core) = s.core()
+            && !core.host().set_weather(&name, s.boolean(2))
+        {
+            core.log(
+                LogLevel::Warning,
+                &format!("level.set_weather: no weather {name} in this game"),
+            );
         }
         Ok(0)
     });

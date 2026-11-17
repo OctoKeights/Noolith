@@ -4,8 +4,8 @@
 //! `Frect`, `fcolor`, `flags8`, `flags16` and `flags32`.
 
 use crate::engine_class::ScriptClass;
-use crate::exports::{quiet, QUIET};
-use crate::math::{Fbox, Fcolor, Flags16, Flags32, Flags8, Frect, Fvector, Fvector2};
+use crate::exports::{QUIET, quiet};
+use crate::math::{Fbox, Fcolor, Flags8, Flags16, Flags32, Frect, Fvector, Fvector2};
 use crate::state::{Lua, Stack, Value};
 
 impl ScriptClass for Fvector2 {}
@@ -43,7 +43,7 @@ fn changed<T: ScriptClass>(stack: &mut Stack, value: T) -> Result<i32, String> {
 
 /// A float field of a class: read, and written with whatever number is given.
 macro_rules! field {
-    ($builder:expr, $ty:ty, $name:literal, $field:ident) => {
+    ($builder:expr_2021, $ty:ty, $name:literal, $field:ident) => {
         $builder.property(
             $name,
             |s: &mut Stack| {
@@ -64,7 +64,7 @@ macro_rules! field {
 
 /// A flags class of one width.
 macro_rules! flags_class {
-    ($lua:expr, $ty:ident, $int:ty, $name:literal) => {{
+    ($lua:expr_2021, $ty:ident, $int:ty, $name:literal) => {{
         // Returns a number as luabind hands it to a method taking the width's integer.
         fn mask(stack: &Stack, index: i32) -> $int {
             (stack.number_lenient(index) as i64) as $int

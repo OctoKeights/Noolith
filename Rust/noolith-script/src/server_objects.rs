@@ -16,7 +16,7 @@
 use crate::factory::make_clsid;
 use crate::math::Fvector;
 use crate::net_packet::NetPacket;
-use noolith_data::ini::{get_item, item_count, Ini};
+use noolith_data::ini::{Ini, get_item, item_count};
 use noolith_data::text::{atof, strtoul};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -699,19 +699,19 @@ impl ServerObject {
         }
         // The section's `custom_data` file is the object's own until its spawn says
         // otherwise.
-        if let Some(file) = line("custom_data") {
-            if let Some(text) = read_config(&unquote(file)) {
-                o.custom_data = text;
-            }
+        if let Some(file) = line("custom_data")
+            && let Some(text) = read_config(&unquote(file))
+        {
+            o.custom_data = text;
         }
         if !kind.is(Kind::ALifeObject) {
             // `CSE_Abstract` has no flags, and the field's default is `CSE_ALifeObject`'s.
             return o;
         }
-        if kind.is(Kind::DynamicVisual) {
-            if let Some(visual) = line("visual") {
-                o.visual_name = unquote(visual);
-            }
+        if kind.is(Kind::DynamicVisual)
+            && let Some(visual) = line("visual")
+        {
+            o.visual_name = unquote(visual);
         }
         if kind.is(Kind::Monster) {
             // `CSE_ALifeMonsterAbstract`'s constructor.
@@ -761,15 +761,15 @@ impl ServerObject {
         if kind.is(Kind::Restrictor) || kind.is(Kind::Bolt) {
             o.flags &= !(USE_SWITCHES | SWITCH_OFFLINE);
         }
-        if kind.is(Kind::Weapon) {
-            if let Some(size) = line("ammo_mag_size") {
-                o.magazine_size = atoi(size) as u16;
-            }
+        if kind.is(Kind::Weapon)
+            && let Some(size) = line("ammo_mag_size")
+        {
+            o.magazine_size = atoi(size) as u16;
         }
-        if kind.is(Kind::Ammo) {
-            if let Some(size) = line("box_size") {
-                o.ammo_left = atoi(size) as u16;
-            }
+        if kind.is(Kind::Ammo)
+            && let Some(size) = line("box_size")
+        {
+            o.ammo_left = atoi(size) as u16;
         }
         o
     }
