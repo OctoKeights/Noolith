@@ -533,7 +533,7 @@ fn dump_archive(path: &str) -> Vec<u8> {
     out.extend_from_slice(b"header ");
     escape(archive.header_text(), &mut out);
     out.extend_from_slice(b"\nentry_point ");
-    escape(&archive.entry_point(), &mut out);
+    escape(archive.entry_point(), &mut out);
     out.extend_from_slice(format!("\nauto_load {}\n", archive.auto_load() as u8).as_bytes());
     out.extend_from_slice(format!("entries {}\n", archive.entries().len()).as_bytes());
     for entry in archive.entries() {
@@ -546,8 +546,9 @@ fn dump_archive(path: &str) -> Vec<u8> {
             .as_bytes(),
         );
         match archive.read(entry) {
-            Ok((data, matches)) => out
-                .extend_from_slice(format!("{:08x} {}\n", crc32(&data), matches as u8).as_bytes()),
+            Ok(read) => out.extend_from_slice(
+                format!("{:08x} {}\n", crc32(&read.data), u8::from(read.crc_matches)).as_bytes(),
+            ),
             Err(_) => out.extend_from_slice(b"unreadable\n"),
         }
     }
@@ -2606,7 +2607,7 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
             }
             Err(error) => {
                 out.extend_from_slice(b"no game data: ");
-                escape(&error, &mut out);
+                escape(&error.to_string(), &mut out);
                 out.push(b'\n');
             }
         },
@@ -3185,7 +3186,7 @@ fn dump_level_seed(seed: &str) -> Vec<u8> {
             }
             Err(error) => {
                 out.extend_from_slice(b"no game data: ");
-                escape(&error, &mut out);
+                escape(&error.to_string(), &mut out);
                 out.push(b'\n');
             }
         },

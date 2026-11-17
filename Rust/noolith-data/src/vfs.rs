@@ -8,7 +8,7 @@
 //! folders (within a folder, in plain suffix order), then loose files. Later
 //! mounts override earlier ones.
 
-use crate::archive::{Archive, ArchiveEntry, is_archive_file_name};
+use crate::archive::{Archive, ArchiveEntry, ArchiveError, FileData, is_archive_file_name};
 use crate::file_io::{for_each_directory_entry, is_directory, is_regular_file, message};
 use crate::game_install::GameInstall;
 use crate::paths::{
@@ -16,9 +16,63 @@ use crate::paths::{
 };
 use crate::text::{from_game_bytes, lower, to_game_bytes};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
+use std::fmt;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
+
+/// Why an install could not be mounted, or a file in it read. The messages are
+/// the C++'s.
+#[derive(Debug)]
+pub enum VfsError {
+    /// The install has no archives and no loose files. The path is its root.
+    NoGameData(PathBuf),
+    /// A file in an archive could not be read.
+    Archive(ArchiveError),
+    /// A file's archive or table entry is not among the mounted ones. The path
+    /// is the file's.
+    MissingEntry(String),
+    /// A loose file could not be opened.
+    Open { path: PathBuf, source: io::Error },
+    /// A loose file could not be read, or is shorter than it was when the
+    /// install was mounted.
+    Read { path: PathBuf, source: io::Error },
+}
+
+impl fmt::Display for VfsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            VfsError::NoGameData(root) => write!(f, "no game data found in {}", root.display()),
+            VfsError::Archive(error) => error.fmt(f),
+            VfsError::MissingEntry(path) => write!(f, "read error: {path}"),
+            VfsError::Open { path, .. } => write!(f, "cannot open {}", path.display()),
+            VfsError::Read { path, .. } => write!(f, "cannot read {}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for VfsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            VfsError::Archive(error) => Some(error),
+            VfsError::Open { source, .. } | VfsError::Read { source, .. } => Some(source),
+            VfsError::NoGameData(_) | VfsError::MissingEntry(_) => None,
+        }
+    }
+}
+
+impl From<ArchiveError> for VfsError {
+    fn from(error: ArchiveError) -> VfsError {
+        VfsError::Archive(error)
+    }
+}
+
+/// For the callers that still report errors as text.
+impl From<VfsError> for String {
+    fn from(error: VfsError) -> String {
+        error.to_string()
+    }
+}
 
 /// Where a file's bytes are.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +83,7 @@ pub enum VfsSource {
     Loose(PathBuf),
 }
 
+/// A file of the install, as the game sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VfsFile {
     /// Normalized, and relative to gamedata\.
@@ -37,36 +92,44 @@ pub struct VfsFile {
     pub size: u64,
 }
 
-/// Returns the sort key for archive suffixes: db0 < db9 < dba (Shadow of
-/// Chernobyl, hex-style) and db9 < db10 (Enhanced Editions).
-fn archive_sort_key(path: &Path) -> (String, i64) {
-    let name = lower(
-        &path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    );
-    let dot = name.rfind('.').unwrap_or(0);
-    let stem = &name[..dot];
-    let extension = &name[dot + 1..];
-    let kind = if extension.starts_with('x') { 3 } else { 2 };
-    let suffix = extension.get(kind..).unwrap_or("");
-    let mut order = -1i64; // plain ".db" first
-    if !suffix.is_empty() {
-        if suffix.bytes().all(|c| c.is_ascii_digit()) {
-            order = suffix.parse().unwrap_or(1000);
-        } else if suffix.len() == 1 {
-            order = 10 + (i64::from(suffix.as_bytes()[0]) - i64::from(b'a'));
-        } else {
-            order = 1000;
-        }
-    }
-    (
-        format!("{stem}.{}", extension.get(..kind).unwrap_or(extension)),
-        order,
-    )
+/// The order archives with the same name are mounted in: the name with its
+/// suffix replaced by "db" or "xdb", then the suffix's place.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ArchiveOrder {
+    name: String,
+    suffix: i64,
 }
 
+/// Returns where an archive goes among those of its folder: db0 < db9 < dba
+/// (Shadow of Chernobyl, hex-style) and db9 < db10 (Enhanced Editions).
+fn archive_order(path: &Path) -> ArchiveOrder {
+    let name = lower(&path.file_name().unwrap_or_default().to_string_lossy());
+    let (stem, extension) = name
+        .rsplit_once('.')
+        .unwrap_or(("", name.get(1..).unwrap_or_default()));
+    let kind_length = if extension.starts_with('x') { 3 } else { 2 };
+    let (kind, suffix) = extension
+        .split_at_checked(kind_length)
+        .unwrap_or((extension, ""));
+    let order = match suffix.as_bytes() {
+        [] => -1, // plain ".db" first
+        digits if digits.iter().all(u8::is_ascii_digit) => suffix.parse().unwrap_or(1000),
+        &[letter] => 10 + (i64::from(letter) - i64::from(b'a')),
+        _ => 1000,
+    };
+    ArchiveOrder {
+        name: format!("{stem}.{kind}"),
+        suffix: order,
+    }
+}
+
+/// Returns the folder a file is in (empty for a bare name).
+fn folder_of(path: &Path) -> &Path {
+    path.parent().unwrap_or(Path::new(""))
+}
+
+/// Returns the archives in a folder (and its subfolders, if `recursive`), in
+/// the order the game mounts them: by folder, then by [`archive_order`].
 fn archives_in(dir: &Path, recursive: bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
     if !is_directory(dir) {
@@ -78,11 +141,9 @@ fn archives_in(dir: &Path, recursive: bool) -> Vec<PathBuf> {
             found.push(path.to_path_buf());
         }
     });
-    let parent = |p: &Path| p.parent().map(Path::to_path_buf).unwrap_or_default();
-    found.sort_by(|a, b| {
-        compare_paths(&parent(a), &parent(b))
-            .then_with(|| archive_sort_key(a).cmp(&archive_sort_key(b)))
-    });
+    // By suffix, then (keeping that order within a folder) by folder.
+    found.sort_by_cached_key(|path| archive_order(path));
+    found.sort_by(|a, b| compare_paths(folder_of(a), folder_of(b)));
     found
 }
 
@@ -94,17 +155,20 @@ fn entry_point_prefix(entry_point: &str) -> String {
     if entry_point == "gamedata" || entry_point == "gamedata\\" {
         return String::new();
     }
-    for alias in ["$fs_root$\\gamedata\\", "$game_data$\\", "$fs_root$\\"] {
-        if let Some(rest) = entry_point.strip_prefix(alias) {
-            return rest.to_string();
-        }
+    if let Some(rest) = ["$fs_root$\\gamedata\\", "$game_data$\\", "$fs_root$\\"]
+        .into_iter()
+        .find_map(|alias| entry_point.strip_prefix(alias))
+    {
+        return rest.to_string();
     }
-    if let Some(rest) = entry_point.strip_prefix("$game_levels$\\") {
-        return format!("levels\\{rest}");
+    match entry_point.strip_prefix("$game_levels$\\") {
+        Some(rest) => format!("levels\\{rest}"),
+        None => entry_point,
     }
-    entry_point
 }
 
+/// A folder fsgame.ltx names.
+#[derive(Clone, Debug)]
 struct FsgamePath {
     /// Such as "$arch_dir_levels$".
     alias: String,
@@ -113,7 +177,7 @@ struct FsgamePath {
 }
 
 fn trim_fsgame(text: &str) -> &str {
-    text.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+    text.trim_matches([' ', '\t', '\r', '\n'])
 }
 
 /// `CLocatorAPI::_initialize`: fsgame.ltx's lines "$alias$ = recurse | notify |
@@ -127,46 +191,39 @@ fn read_fsgame(install: &GameInstall) -> Vec<FsgamePath> {
         return paths;
     }
     let text = from_game_bytes(&std::fs::read(&install.fsgame).unwrap_or_default());
-    let mut resolved: BTreeMap<String, PathBuf> = BTreeMap::new();
-    resolved.insert(
-        "$fs_root$".to_string(),
-        install
-            .fsgame
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default(),
-    );
+    let fs_root = install.fsgame.parent().unwrap_or(Path::new(""));
+    let mut resolved = BTreeMap::from([("$fs_root$".to_string(), fs_root.to_path_buf())]);
     for line in text.split('\n') {
-        if line.is_empty() || line.starts_with(';') {
+        if line.starts_with(';') {
             continue;
         }
-        let Some(eq) = line.find('=') else { continue };
-        let alias = lower(trim_fsgame(&line[..eq]));
-        let mut rest = &line[eq + 1..];
-        if let Some(comment) = rest.find(';') {
-            rest = &rest[..comment];
-        }
-        let fields: Vec<&str> = rest.split('|').map(trim_fsgame).collect();
-        if alias.is_empty() || fields.len() < 3 {
+        let Some((alias, fields)) = line.split_once('=') else {
+            continue;
+        };
+        let alias = lower(trim_fsgame(alias));
+        let fields = fields.split_once(';').map_or(fields, |(fields, _)| fields);
+        let fields: Vec<&str> = fields.split('|').map(trim_fsgame).collect();
+        let [recurse, _notify, root, add @ ..] = fields.as_slice() else {
+            continue;
+        };
+        if alias.is_empty() {
             continue;
         }
         // A root that isn't an alias X-Ray would treat as a literal folder, which is
         // not something an install has.
-        let Some(root) = resolved.get(&lower(fields[2])) else {
+        let Some(root) = resolved.get(&lower(root)) else {
             continue;
         };
-        let mut add = fields.get(3).copied().unwrap_or("").replace('\\', "/");
-        while add.ends_with('/') {
-            add.pop(); // "gamedata\" names the folder itself
-        }
-        // The file's bytes are the folder's name in UTF-8.
-        let add = String::from_utf8_lossy(&to_game_bytes(&add)).into_owned();
+        // "gamedata\" names the folder itself. The file's bytes are the folder's name
+        // in UTF-8.
+        let add = add.first().copied().unwrap_or_default().replace('\\', "/");
+        let add = String::from_utf8_lossy(&to_game_bytes(add.trim_end_matches('/'))).into_owned();
         let path = if add.is_empty() {
             root.clone()
         } else {
             root.join(add)
         };
-        let recurse = matches!(lower(fields[0]).as_str(), "true" | "yes" | "on" | "1");
+        let recurse = matches!(lower(recurse).as_str(), "true" | "yes" | "on" | "1");
         resolved
             .entry(alias.clone())
             .or_insert_with(|| path.clone());
@@ -209,7 +266,61 @@ fn file_time_count(data: &std::fs::Metadata) -> Option<String> {
     }
 }
 
+/// FNV-1a over a list of texts, each ended by a separator byte so that "ab"
+/// then "c" and "a" then "bc" differ.
+struct Fingerprint(u64);
+
+impl Fingerprint {
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    const SEPARATOR: u8 = 0xff;
+
+    fn new() -> Fingerprint {
+        Fingerprint(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn add_byte(&mut self, byte: u8) {
+        self.0 ^= u64::from(byte);
+        self.0 = self.0.wrapping_mul(Fingerprint::PRIME);
+    }
+
+    fn add(&mut self, text: &str) {
+        text.bytes().for_each(|byte| self.add_byte(byte));
+        self.add_byte(Fingerprint::SEPARATOR);
+    }
+
+    /// Adds a file by name, size and modification time ("-" for what can't be
+    /// had).
+    fn add_file(&mut self, path: &Path, name: &str) {
+        let data = std::fs::metadata(path).ok();
+        let size = data
+            .as_ref()
+            .filter(|data| data.is_file())
+            .map(|data| data.len().to_string());
+        let time = data.as_ref().and_then(file_time_count);
+        self.add(name);
+        self.add(size.as_deref().unwrap_or("-"));
+        self.add(time.as_deref().unwrap_or("-"));
+    }
+}
+
 /// The mounted files of one install.
+///
+/// ```no_run
+/// use noolith_data::game_install::identify_install;
+/// use noolith_data::vfs::Vfs;
+/// use std::path::Path;
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// let root = Path::new("C:/Games/S.T.A.L.K.E.R.");
+/// let install = identify_install(root).ok_or("not a game Noolith knows")?;
+/// let vfs = Vfs::new(&install)?;
+/// if let Some(file) = vfs.find("config\\system.ltx") {
+///     let data = vfs.read(file)?;
+///     println!("{} bytes", data.len());
+/// }
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug)]
 pub struct Vfs {
     install: GameInstall,
     archives: Vec<Archive>,
@@ -220,7 +331,7 @@ pub struct Vfs {
 
 impl Vfs {
     /// Mounts the install. Returns an error if it has no game data at all.
-    pub fn new(install: &GameInstall) -> Result<Vfs, String> {
+    pub fn new(install: &GameInstall) -> Result<Vfs, VfsError> {
         let mut vfs = Vfs {
             install: install.clone(),
             archives: Vec::new(),
@@ -229,85 +340,82 @@ impl Vfs {
             crc_mismatches: Mutex::new(BTreeSet::new()),
         };
         for path in Vfs::archives_in_mount_order(install) {
-            let archive = match Archive::open(&path) {
-                Ok(archive) => archive,
-                Err(error) => {
-                    vfs.warnings.push(error);
-                    continue;
-                }
-            };
-            if !archive.auto_load() {
-                continue; // e.g. multiplayer map packs; the game only loads them on demand
+            match Archive::open(&path) {
+                Ok(archive) => vfs.mount_archive(archive),
+                Err(error) => vfs.warnings.push(error.to_string()),
             }
-            let prefix = entry_point_prefix(&archive.entry_point());
-            let index = vfs.archives.len();
-            for (entry_index, entry) in archive.entries().iter().enumerate() {
-                if entry.is_directory() {
-                    continue;
-                }
-                let name = format!("{prefix}{}", entry.name);
-                let file = VfsFile {
-                    path: name.clone(),
-                    source: VfsSource::Archive {
-                        archive: index,
-                        entry: entry_index,
-                    },
-                    size: u64::from(entry.size_real),
-                };
-                vfs.files.insert(name, file);
-            }
-            vfs.archives.push(archive);
         }
-
         // Loose files in gamedata\ override archives, which is how mods and the
         // Enhanced Editions' videos are shipped.
-        let gamedata = Vfs::game_data_folder(install);
-        if is_directory(&gamedata) {
-            let base = std::fs::canonicalize(&gamedata);
-            let files = &mut vfs.files;
-            let listed = for_each_directory_entry(&gamedata, true, &mut |path| {
-                if !is_regular_file(path) {
-                    return;
-                }
-                // `std::filesystem::relative`: both are resolved first, so a link is named by
-                // where it leads.
-                let (Ok(full), Ok(base)) = (std::fs::canonicalize(path), base.as_ref()) else {
-                    return;
-                };
-                let relative = lexically_relative(&full, base);
-                if relative.as_os_str().is_empty() {
-                    return;
-                }
-                let name =
-                    normalize_game_path(&from_game_bytes(path_to_utf8(&relative).as_bytes()));
-                let size = std::fs::metadata(path)
-                    .map(|data| data.len())
-                    .unwrap_or(u64::MAX);
-                files.insert(
-                    name.clone(),
-                    VfsFile {
-                        path: name,
-                        source: VfsSource::Loose(path.to_path_buf()),
-                        size,
-                    },
-                );
-            });
-            if let Err(error) = listed {
-                vfs.warnings.push(format!(
-                    "cannot list all of {}: {}",
-                    path_to_utf8(&gamedata),
-                    message(&error)
-                ));
-            }
-        }
-
+        vfs.mount_loose_files(&Vfs::game_data_folder(install));
         if vfs.archives.is_empty() && vfs.files.is_empty() {
-            return Err(format!(
-                "no game data found in {}",
-                path_to_utf8(&install.root)
-            ));
+            return Err(VfsError::NoGameData(install.root.clone()));
         }
         Ok(vfs)
+    }
+
+    /// Adds an archive's files over those mounted before it.
+    fn mount_archive(&mut self, archive: Archive) {
+        if !archive.auto_load() {
+            return; // e.g. multiplayer map packs; the game only loads them on demand
+        }
+        let prefix = entry_point_prefix(archive.entry_point());
+        let index = self.archives.len();
+        let files = archive
+            .entries()
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.is_directory())
+            .map(|(entry_index, entry)| VfsFile {
+                path: format!("{prefix}{}", entry.name),
+                source: VfsSource::Archive {
+                    archive: index,
+                    entry: entry_index,
+                },
+                size: u64::from(entry.size_real),
+            });
+        for file in files {
+            self.files.insert(file.path.clone(), file);
+        }
+        self.archives.push(archive);
+    }
+
+    /// Adds the loose files in `gamedata` over the archives' files.
+    fn mount_loose_files(&mut self, gamedata: &Path) {
+        if !is_directory(gamedata) {
+            return;
+        }
+        let base = std::fs::canonicalize(gamedata).ok();
+        let files = &mut self.files;
+        let listed = for_each_directory_entry(gamedata, true, &mut |path| {
+            if !is_regular_file(path) {
+                return;
+            }
+            // `std::filesystem::relative`: both are resolved first, so a link is named by
+            // where it leads.
+            let (Ok(full), Some(base)) = (std::fs::canonicalize(path), &base) else {
+                return;
+            };
+            let relative = lexically_relative(&full, base);
+            if relative.as_os_str().is_empty() {
+                return;
+            }
+            let name = normalize_game_path(&from_game_bytes(path_to_utf8(&relative).as_bytes()));
+            let size = std::fs::metadata(path).map_or(u64::MAX, |data| data.len());
+            let file = VfsFile {
+                path: name.clone(),
+                source: VfsSource::Loose(path.to_path_buf()),
+                size,
+            };
+            files.insert(name, file);
+        });
+        if let Err(error) = listed {
+            self.warnings.push(format!(
+                "cannot list all of {}: {}",
+                path_to_utf8(gamedata),
+                message(&error)
+            ));
+        }
     }
 
     pub fn install(&self) -> &GameInstall {
@@ -330,6 +438,7 @@ impl Vfs {
         &self.files
     }
 
+    /// Returns the file at a game path, in any case and with either separator.
     pub fn find(&self, path: &str) -> Option<&VfsFile> {
         self.files.get(&normalize_game_path(path))
     }
@@ -347,12 +456,12 @@ impl Vfs {
 
     /// Reads a file. A file whose data does not match its archive's CRC is still
     /// returned, and its path is recorded for [`Vfs::crc_mismatches`].
-    pub fn read(&self, file: &VfsFile) -> Result<Vec<u8>, String> {
-        let (data, matches) = self.read_checked(file)?;
-        if !matches {
+    pub fn read(&self, file: &VfsFile) -> Result<Vec<u8>, VfsError> {
+        let FileData { data, crc_matches } = self.read_checked(file)?;
+        if !crc_matches {
             self.crc_mismatches
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .unwrap_or_else(PoisonError::into_inner)
                 .insert(file.path.clone());
         }
         Ok(data)
@@ -360,25 +469,19 @@ impl Vfs {
 
     /// Reads a file, and tells whether its data matches its archive's CRC (always,
     /// for a loose file). Nothing is recorded.
-    pub fn read_checked(&self, file: &VfsFile) -> Result<(Vec<u8>, bool), String> {
-        let loose = match &file.source {
+    pub fn read_checked(&self, file: &VfsFile) -> Result<FileData, VfsError> {
+        match &file.source {
             VfsSource::Archive { .. } => {
                 let (archive, entry) = self
                     .archive_entry(file)
-                    .ok_or_else(|| format!("read error: {}", file.path))?;
-                return archive.read(entry);
+                    .ok_or_else(|| VfsError::MissingEntry(file.path.clone()))?;
+                Ok(archive.read(entry)?)
             }
-            VfsSource::Loose(path) => path,
-        };
-        let opened = std::fs::File::open(loose)
-            .map_err(|_| format!("cannot open {}", path_to_utf8(loose)))?;
-        // The size is the one the file had when the install was mounted.
-        let mut data = Vec::new();
-        let read = opened.take(file.size).read_to_end(&mut data);
-        if read.is_err() || data.len() as u64 != file.size {
-            return Err(format!("cannot read {}", path_to_utf8(loose)));
+            VfsSource::Loose(path) => Ok(FileData {
+                data: read_loose(path, file.size)?,
+                crc_matches: true,
+            }),
         }
-        Ok((data, true))
     }
 
     /// Returns the paths of the files read so far whose data did not match their
@@ -386,7 +489,7 @@ impl Vfs {
     pub fn crc_mismatches(&self) -> Vec<String> {
         self.crc_mismatches
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .cloned()
             .collect()
@@ -397,48 +500,42 @@ impl Vfs {
     /// ...), in its order, each searched as its line says (with or without
     /// subfolders).
     pub fn archives_in_mount_order(install: &GameInstall) -> Vec<PathBuf> {
-        let mut order = Vec::new();
-        // An archive is registered once (`CLocatorAPI::ProcessArchive`).
-        let mut seen = BTreeSet::new();
-        let mut append = |found: Vec<PathBuf>| {
-            for path in found {
-                if seen.insert(lower(&path_to_utf8(&lexically_normal(&path)))) {
-                    order.push(path);
-                }
-            }
-        };
         let root = &install.root;
         // The root's own archives first, as Shadow of Chernobyl's engine scans it
         // whatever fsgame.ltx says.
-        append(archives_in(root, false));
-        let paths = read_fsgame(install);
-        if !paths.is_empty() {
-            for path in &paths {
-                append(archives_in(&path.path, path.recurse));
-            }
-        } else {
+        let mut folders = vec![(root.clone(), false)];
+        let fsgame = read_fsgame(install);
+        if fsgame.is_empty() {
             // With no fsgame.ltx to follow, the three games' folders in their fsgame.ltx
             // order. Clear Sky's languages folder holds alternative localisations, and
             // isn't mounted by the game.
-            for dir in ["mp", "levels", "resources", "localization", "patches"] {
-                append(archives_in(&root.join(dir), false));
-            }
+            folders.extend(
+                ["mp", "levels", "resources", "localization", "patches"]
+                    .map(|folder| (root.join(folder), false)),
+            );
+        } else {
+            folders.extend(fsgame.into_iter().map(|path| (path.path, path.recurse)));
         }
         // Noolith's own place for extra archives, last so that they override the
         // game's.
-        append(archives_in(&root.join("mods"), true));
-        order
+        folders.push((root.join("mods"), true));
+
+        // An archive is registered once (`CLocatorAPI::ProcessArchive`).
+        let mut seen = BTreeSet::new();
+        folders
+            .iter()
+            .flat_map(|(folder, recursive)| archives_in(folder, *recursive))
+            .filter(|path| seen.insert(lower(&path_to_utf8(&lexically_normal(path)))))
+            .collect()
     }
 
     /// Returns the folder the install's loose files are in: fsgame.ltx's
     /// $game_data$ (gamedata\).
     pub fn game_data_folder(install: &GameInstall) -> PathBuf {
-        for path in read_fsgame(install) {
-            if path.alias == "$game_data$" {
-                return path.path;
-            }
-        }
-        install.root.join("gamedata")
+        read_fsgame(install)
+            .into_iter()
+            .find(|path| path.alias == "$game_data$")
+            .map_or_else(|| install.root.join("gamedata"), |path| path.path)
     }
 
     /// Returns a fingerprint of everything the converter reads from an install: its
@@ -447,38 +544,15 @@ impl Vfs {
     /// mod is added or removed, or a file is edited, and it does not depend on
     /// where the install is. Returns empty if the install cannot be read.
     pub fn source_fingerprint(install: &GameInstall) -> String {
-        // FNV-1a over each source file's name, size and modification time. Names are
-        // relative to the install (lower-case), so the same files give the same
-        // fingerprint wherever they are found.
-        let mut hash = 0xcbf2_9ce4_8422_2325u64;
-        let mut add = |text: &str| {
-            for &byte in text.as_bytes() {
-                hash ^= u64::from(byte);
-                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-            }
-            hash ^= 0xff; // separator: "ab"+"c" and "a"+"bc" differ
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        };
-        let mut add_file = |path: &Path, name: &str| {
-            let data = std::fs::metadata(path).ok();
-            add(name);
-            add(&data
-                .as_ref()
-                .filter(|data| data.is_file())
-                .map(|data| data.len().to_string())
-                .unwrap_or_else(|| "-".to_string()));
-            add(&data
-                .as_ref()
-                .and_then(file_time_count)
-                .unwrap_or_else(|| "-".to_string()));
-        };
+        // Names are relative to the install (lower-case), so the same files give the
+        // same fingerprint wherever they are found.
         let relative = |path: &Path| lower(&path_to_utf8(&lexically_relative(path, &install.root)));
-
+        let mut fingerprint = Fingerprint::new();
         if !install.fsgame.as_os_str().is_empty() {
-            add_file(&install.fsgame, &relative(&install.fsgame));
+            fingerprint.add_file(&install.fsgame, &relative(&install.fsgame));
         }
         for archive in Vfs::archives_in_mount_order(install) {
-            add_file(&archive, &relative(&archive));
+            fingerprint.add_file(&archive, &relative(&archive));
         }
         let gamedata = Vfs::game_data_folder(install);
         if is_directory(&gamedata) {
@@ -498,11 +572,33 @@ impl Vfs {
                     .then_with(|| compare_paths(&a.1, &b.1))
             });
             for (name, path) in &loose {
-                add_file(path, name);
+                fingerprint.add_file(path, name);
             }
         }
-        format!("{hash:016x}")
+        format!("{:016x}", fingerprint.0)
     }
+}
+
+/// Reads a loose file, which has to have at least the size it had when the
+/// install was mounted. Only that much of it is read.
+fn read_loose(path: &Path, size: u64) -> Result<Vec<u8>, VfsError> {
+    let opened = std::fs::File::open(path).map_err(|source| VfsError::Open {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut data = Vec::new();
+    let read = opened.take(size).read_to_end(&mut data).and_then(|_| {
+        if data.len() as u64 == size {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::UnexpectedEof.into())
+        }
+    });
+    read.map_err(|source| VfsError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(data)
 }
 
 #[cfg(test)]
@@ -555,12 +651,18 @@ mod tests {
 
     #[test]
     fn archive_suffix_order() {
-        let key = |name: &str| archive_sort_key(Path::new(name));
+        let key = |name: &str| archive_order(Path::new(name));
         assert!(
             key("gamedata.db") < key("gamedata.db0") && key("gamedata.db9") < key("gamedata.dba")
         );
         assert!(key("resources.db9") < key("resources.db10") && key("x.xdb1") < key("x.xdb2"));
-        assert_eq!(key("Gamedata.DBB"), ("gamedata.db".to_string(), 11));
+        assert_eq!(
+            key("Gamedata.DBB"),
+            ArchiveOrder {
+                name: "gamedata.db".to_string(),
+                suffix: 11
+            }
+        );
     }
 
     #[test]
@@ -597,7 +699,10 @@ mod tests {
         assert_eq!(vfs.archives()[0].entry_point(), "gamedata");
         assert_eq!(
             vfs.read_checked(file).unwrap(),
-            (content.as_bytes().to_vec(), false)
+            FileData {
+                data: content.as_bytes().to_vec(),
+                crc_matches: false
+            }
         );
         assert!(vfs.crc_mismatches().is_empty());
         assert_eq!(vfs.read(file).unwrap(), content.as_bytes());
@@ -681,7 +786,13 @@ mod tests {
                 && file.size == 5
                 && vfs.archive_entry(file).is_none()
         );
-        assert_eq!(vfs.read_checked(file).unwrap(), (b"loose".to_vec(), true));
+        assert_eq!(
+            vfs.read_checked(file).unwrap(),
+            FileData {
+                data: b"loose".to_vec(),
+                crc_matches: true
+            }
+        );
         assert_eq!(
             vfs.read(vfs.find("files\\y.txt").unwrap()).unwrap(),
             b"modded"
@@ -697,11 +808,10 @@ mod tests {
             root: root.clone(),
             ..GameInstall::default()
         };
+        let error = Vfs::new(&install).unwrap_err();
         assert!(
-            Vfs::new(&install)
-                .err()
-                .unwrap()
-                .starts_with("no game data found in ")
+            matches!(&error, VfsError::NoGameData(found) if *found == root)
+                && error.to_string().starts_with("no game data found in ")
         );
         // Without an fsgame.ltx, the games' own folders. An archive that can't be read
         // is a warning, and the rest are mounted.

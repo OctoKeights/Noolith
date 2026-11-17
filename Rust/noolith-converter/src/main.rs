@@ -227,7 +227,7 @@ fn cmd_archives(folder: &str) -> Result<i32, String> {
                     .g(if entry_point.is_empty() {
                         "(no header)"
                     } else {
-                        &entry_point
+                        entry_point
                     })
                     .s(if a.auto_load() {
                         "\n"
@@ -235,7 +235,10 @@ fn cmd_archives(folder: &str) -> Result<i32, String> {
                         "  [not auto-loaded]\n"
                     }));
             }
-            Err(error) => out(Text::new().s(&format!("  {rel} ERROR: ")).m(&error).s("\n")),
+            Err(error) => out(Text::new()
+                .s(&format!("  {rel} ERROR: "))
+                .m(&error.to_string())
+                .s("\n")),
         }
     }
     Ok(0)
@@ -317,14 +320,17 @@ fn cmd_verify(folder: &str, pattern: &str) -> Result<i32, String> {
         if !pattern.is_empty() && !wildcard_match(pattern, path) {
             continue;
         }
-        let read = vfs.read_checked(f).and_then(|(data, crc_matches)| {
-            bytes += data.len() as u64;
-            if crc_matches {
-                Ok(())
-            } else {
-                Err("CRC mismatch (the game reads it anyway)".to_string())
+        let read = match vfs.read_checked(f) {
+            Ok(read) => {
+                bytes += read.data.len() as u64;
+                if read.crc_matches {
+                    Ok(())
+                } else {
+                    Err("CRC mismatch (the game reads it anyway)".to_string())
+                }
             }
-        });
+            Err(error) => Err(error.to_string()),
+        };
         match read {
             Ok(()) => ok += 1,
             Err(error) => {
