@@ -6,14 +6,11 @@
 #include "NoolithItems.h"
 #include "NoolithParticles.h"
 #include "NoolithPhysics.h"
-#include "NoolithPopulation.h"
 #include "NoolithScriptEngine.h"
 #include "NoolithScripting.h"
 #include "NoolithSkeletal.h"
 #include "NoolithSound.h"
-
-#include "NoolithData/Ini.h"
-#include "NoolithData/LightAnimations.h"
+#include "NoolithText.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/AudioComponent.h"
@@ -47,9 +44,9 @@ namespace
 		Out[2] = static_cast<float>(V.X) * 0.01f;
 	}
 
-	FString ZoneText(const std::string& S)
+	FString ZoneText(NoolithStr S)
 	{
-		return UTF8_TO_TCHAR(S.c_str());
+		return NoolithToString(S);
 	}
 
 	/** Same scale as the level's lamps (noolith.LampIntensity: Unreal intensity of game colour 1). */
@@ -123,14 +120,40 @@ ANoolithZone::ANoolithZone()
 	RootComponent = Root;
 }
 
-bool ANoolithZone::Setup(const FNoolithLevelZone& Spawn, const noolith::Ini& Ini)
+bool NoolithMakeLevelZone(const NoolithIni* Ini, const FString& Section, NoolithStr State, uint16 Version,
+	const FTransform& Where, const float Angles[3], FNoolithLevelZone& Out)
 {
-	float Position[3];
-	ZoneToXray(Spawn.Where.GetLocation(), Position);
-	if (!Zone.Setup(Ini, TCHAR_TO_UTF8(*Spawn.Section), Spawn.Kind, Spawn.State, Position, Spawn.Angles))
+	if (!Ini || State.size == 0)
 	{
 		return false;
 	}
+	float Position[3];
+	ZoneToXray(Where.GetLocation(), Position);
+	const FNoolithUtf8 SectionText(Section);
+	NoolithZone* Handle = noolith_zone_new(Ini, SectionText.Str(), State, Version, Position, Angles);
+	NoolithZoneInfo Info;
+	if (!Handle || !noolith_zone_info(Handle, &Info))
+	{
+		noolith_zone_free(Handle);
+		return false;
+	}
+	Out.Section = Section;
+	Out.Zone = std::shared_ptr<NoolithZone>(Handle, &noolith_zone_free);
+	Out.Where = Where;
+	Out.Visual = ZoneText(Info.visual);
+	Out.Model.Reset();
+	return true;
+}
+
+bool ANoolithZone::Setup(const FNoolithLevelZone& Spawn)
+{
+	NoolithZoneInfo Info;
+	if (!Spawn.Zone || !noolith_zone_info(Spawn.Zone.get(), &Info))
+	{
+		return false;
+	}
+	Zone = Spawn.Zone;
+	const FString Startup = ZoneText(Info.startup_animation);
 	Section = Spawn.Section;
 #if WITH_EDITOR
 	SetActorLabel(FString::Printf(TEXT("zone_%s"), *Section));
@@ -143,7 +166,7 @@ bool ANoolithZone::Setup(const FNoolithLevelZone& Spawn, const noolith::Ini& Ini
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		Model = GetWorld()->SpawnActor<ANoolithAnimatedModel>(ANoolithAnimatedModel::StaticClass(), Spawn.Where, Params);
-		if (Model && !Model->Setup(Spawn.Model, ZoneText(Zone.StartupAnimation())))
+		if (Model && !Model->Setup(Spawn.Model, Startup))
 		{
 			Model->Destroy();
 			Model = nullptr;
@@ -155,8 +178,12 @@ bool ANoolithZone::Setup(const FNoolithLevelZone& Spawn, const noolith::Ini& Ini
 
 void ANoolithZone::ShowIdle()
 {
-	const noolith::game::ZoneSettings& S = Zone.Settings();
-	const int32 Want = Zone.Enabled() ? 1 : (S.kind == noolith::game::ZoneKind::Campfire ? 0 : -1);
+	NoolithZoneInfo S;
+	if (!Zone || !noolith_zone_info(Zone.get(), &S))
+	{
+		return;
+	}
+	const int32 Want = S.enabled ? 1 : (S.kind == NOOLITH_ZONE_KIND_CAMPFIRE ? 0 : -1);
 	if (Want == IdleShown)
 	{
 		return;
@@ -167,8 +194,8 @@ void ANoolithZone::ShowIdle()
 	{
 		return;
 	}
-	const FString Particles = ZoneText(Want == 1 ? S.idleParticles : S.disabledParticles);
-	const FString Sound = ZoneText(Want == 1 ? S.idleSound : S.disabledSound);
+	const FString Particles = ZoneText(Want == 1 ? S.idle_particles : S.disabled_particles);
+	const FString Sound = ZoneText(Want == 1 ? S.idle_sound : S.disabled_sound);
 	IdleParticles = PlayZoneParticles(GetWorld(), Particles, GetActorTransform(), this);
 	if (!Sound.IsEmpty())
 	{
@@ -194,16 +221,20 @@ void ANoolithZone::StopIdle()
 	}
 }
 
-void ANoolithZone::UpdateLights(const noolith::LightAnimationLibrary* Library)
+void ANoolithZone::UpdateLights(const NoolithLightAnimations* Library)
 {
-	const noolith::game::ZoneSettings& S = Zone.Settings();
-	const FVector Base = ZoneFromXray(Zone.Position());
+	NoolithZoneInfo S;
+	if (!Zone || !noolith_zone_info(Zone.get(), &S))
+	{
+		return;
+	}
+	const FVector Base = ZoneFromXray(S.position);
 
 	float Colour[3];
 	float Range = 0.0f;
-	if (BlowoutLight && Zone.BlowoutLight(Colour, Range))
+	if (BlowoutLight && noolith_zone_blowout_light(Zone.get(), Colour, &Range))
 	{
-		SetZoneLight(BlowoutLight, Base + FVector(0.0f, 0.0f, S.lightHeight * 100.0f), FLinearColor(Colour[0], Colour[1], Colour[2]), Range * 100.0f);
+		SetZoneLight(BlowoutLight, Base + FVector(0.0f, 0.0f, S.light_height * 100.0f), FLinearColor(Colour[0], Colour[1], Colour[2]), Range * 100.0f);
 	}
 	else if (BlowoutLight && BlowoutLight->IsVisible())
 	{
@@ -211,19 +242,19 @@ void ANoolithZone::UpdateLights(const noolith::LightAnimationLibrary* Library)
 	}
 
 	float Height = 0.0f;
-	if (IdleLight && Zone.IdleLight(Range, Height))
+	if (IdleLight && noolith_zone_idle_light(Zone.get(), &Range, &Height))
 	{
 		if (!bIdleAnimationLooked && Library)
 		{
 			bIdleAnimationLooked = true;
-			IdleAnimation = Library->Find(S.idleLightAnimation);
+			IdleAnimation = S.idle_light_animation.size > 0 ? noolith_light_animations_index_of(Library, S.idle_light_animation) : INDEX_NONE;
 		}
 		float Rgba[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-		if (IdleAnimation)
+		if (Library && IdleAnimation >= 0)
 		{
-			IdleAnimation->Color(Zone.Time(), Rgba);
+			noolith_light_animations_color(Library, static_cast<size_t>(IdleAnimation), S.time, Rgba);
 		}
-		const float Fade = S.kind == noolith::game::ZoneKind::Campfire ? Zone.CampfireFade() : 1.0f;
+		const float Fade = S.kind == NOOLITH_ZONE_KIND_CAMPFIRE ? noolith_zone_campfire_fade(Zone.get()) : 1.0f;
 		SetZoneLight(IdleLight, Base + FVector(0.0f, 0.0f, Height * 100.0f), FLinearColor(Rgba[0] * Fade, Rgba[1] * Fade, Rgba[2] * Fade), Range * 100.0f);
 	}
 	else if (IdleLight && IdleLight->IsVisible())
@@ -278,10 +309,7 @@ void UNoolithAnomalySubsystem::AddLevelZones(TArray<FNoolithLevelZone> Spawns)
 {
 	ClearLevel();
 	UWorld* World = GetWorld();
-	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World);
-	const TSharedPtr<const FNoolithGameConfig> Config = Assets ? FNoolithGameConfig::Get(Assets->GetGameDataDir()) : nullptr;
-	const noolith::Ini* Ini = Config ? Config->GetIni() : nullptr;
-	if (!World || !Ini)
+	if (!World)
 	{
 		return;
 	}
@@ -294,7 +322,7 @@ void UNoolithAnomalySubsystem::AddLevelZones(TArray<FNoolithLevelZone> Spawns)
 		{
 			continue;
 		}
-		if (!Zone->Setup(Spawn, *Ini))
+		if (!Zone->Setup(Spawn))
 		{
 			Zone->Destroy();
 			continue;
@@ -355,7 +383,7 @@ void UNoolithAnomalySubsystem::Gather(ANoolithCharacter* Player)
 {
 	Candidates.Reset();
 	CandidateIndex.Reset();
-	auto Add = [this](AActor* Actor, UPrimitiveComponent* Body, noolith::game::ZoneObject& Object) {
+	auto Add = [this](AActor* Actor, UPrimitiveComponent* Body, NoolithZoneObject& Object) {
 		Object.id = Actor->GetUniqueID();
 		CandidateIndex.Add(Object.id, Candidates.Num());
 		FCandidate& C = Candidates.AddDefaulted_GetRef();
@@ -366,7 +394,7 @@ void UNoolithAnomalySubsystem::Gather(ANoolithCharacter* Player)
 
 	if (Player)
 	{
-		noolith::game::ZoneObject O;
+		NoolithZoneObject O = {};
 		FVector Feet = Player->GetActorLocation();
 		Feet.Z -= Player->GetSimpleCollisionHalfHeight();
 		ZoneToXray(Feet, O.position);
@@ -388,7 +416,7 @@ void UNoolithAnomalySubsystem::Gather(ANoolithCharacter* Player)
 		{
 			continue;
 		}
-		noolith::game::ZoneObject O;
+		NoolithZoneObject O = {};
 		UPrimitiveComponent* Body = nullptr;
 		if (const ANoolithAnimatedModel* Creature = Cast<ANoolithAnimatedModel>(Actor))
 		{
@@ -448,11 +476,7 @@ void UNoolithAnomalySubsystem::Tick(float DeltaTime)
 			TArray<uint8> Bytes;
 			if (FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(Assets->GetGameDataDir(), TEXT("lanims.xr")), FILEREAD_Silent))
 			{
-				auto Library = std::make_shared<noolith::LightAnimationLibrary>();
-				if (Library->Load(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num())))
-				{
-					LightAnimations = Library;
-				}
+				LightAnimations.reset(noolith_light_animations_load(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}));
 			}
 		}
 	}
@@ -490,20 +514,28 @@ void UNoolithAnomalySubsystem::Tick(float DeltaTime)
 		{
 			continue;
 		}
-		noolith::game::Zone& Z = Zone->GetZone();
-		float Centre[3];
-		Z.Centre(Centre);
-		Nearby.clear();
+		const NoolithZone* Z = Zone->GetZone();
+		NoolithZoneInfo Info;
+		if (!Z || !noolith_zone_info(Z, &Info))
+		{
+			continue;
+		}
+		const float* Centre = Info.centre;
+		Nearby.Reset();
 		for (const FCandidate& C : Candidates)
 		{
-			const float Reach = Z.Radius() + C.Object.radius + 1.0f;
+			const float Reach = Info.radius + C.Object.radius + 1.0f;
 			const float Dx = C.Object.centre[0] - Centre[0], Dy = C.Object.centre[1] - Centre[1], Dz = C.Object.centre[2] - Centre[2];
 			if (Dx * Dx + Dy * Dy + Dz * Dz <= Reach * Reach)
 			{
-				Nearby.push_back(C.Object);
+				Nearby.Add(C.Object);
 			}
 		}
-		Z.Update(DeltaTime, Nearby, Camera, Frame);
+		NoolithZoneFrame Frame;
+		if (!noolith_zone_update(Z, DeltaTime, Nearby.GetData(), static_cast<size_t>(Nearby.Num()), Camera, &Frame))
+		{
+			continue;
+		}
 		Apply(Zone, Frame, Player, DeltaTime);
 		Zone->UpdateLights(LightAnimations.get());
 	}
@@ -533,28 +565,30 @@ void UNoolithAnomalySubsystem::PushBody(UPrimitiveComponent* Body, const FVector
 	Body->AddImpulse(Change, NAME_None, true);
 }
 
-void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::ZoneFrame& Out, ANoolithCharacter* Player, float DeltaTime)
+void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const NoolithZoneFrame& Out, ANoolithCharacter* Player, float DeltaTime)
 {
 	UWorld* World = GetWorld();
+	// The frame's lists live in the zone until its next frame (its info doesn't touch them).
+	const FString Animation = ZoneText(Out.animation);
 	Zone->ShowIdle();
-	if (!Out.animation.empty())
+	if (!Animation.IsEmpty())
 	{
-		Zone->PlayAnimation(ZoneText(Out.animation));
+		Zone->PlayAnimation(Animation);
 	}
 
 	UNoolithSoundSubsystem* Sounds = UNoolithSoundSubsystem::Get(World);
-	for (const noolith::game::ZoneFrame::Effect& E : Out.effects)
+	for (const NoolithZoneEffect& E : MakeArrayView(Out.effects, static_cast<int32>(Out.effect_count)))
 	{
 		const FVector Where = ZoneFromXray(E.position);
 		const FCandidate* On = E.object ? Find(E.object) : nullptr;
 		PlayZoneParticles(World, ZoneText(E.particles), FTransform(Zone->GetActorRotation(), Where), On ? On->Actor.Get() : nullptr);
-		if (Sounds && !E.sound.empty())
+		if (Sounds && E.sound.size > 0)
 		{
 			Sounds->Play(ZoneText(E.sound), &Where);
 		}
 	}
 
-	for (const noolith::game::ZoneFrame::ObjectParticles& P : Out.objectParticles)
+	for (const NoolithZoneObjectParticles& P : MakeArrayView(Out.object_particles, static_cast<int32>(Out.object_particle_count)))
 	{
 		const FString Key = FString::Printf(TEXT("%u:%u:%s"), Zone->GetUniqueID(), P.id, *ZoneText(P.particles));
 		if (!P.start)
@@ -582,7 +616,7 @@ void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::Zo
 	{
 		Engine = Scripts->GetEngine();
 	}
-	for (const noolith::game::ZoneFrame::ObjectHit& H : Out.hits)
+	for (const NoolithZoneHit& H : MakeArrayView(Out.hits, static_cast<int32>(Out.hit_count)))
 	{
 		const FCandidate* C = Find(H.id);
 		AActor* Actor = C ? C->Actor.Get() : nullptr;
@@ -610,7 +644,7 @@ void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::Zo
 		PushBody(C->Body.Get(), Direction, H.hit.impulse, C->Object.mass);
 	}
 
-	for (const noolith::game::ZoneFrame::Pull& P : Out.pulls)
+	for (const NoolithZonePull& P : MakeArrayView(Out.pulls, static_cast<int32>(Out.pull_count)))
 	{
 		const FCandidate* C = Find(P.id);
 		if (!C)
@@ -629,10 +663,9 @@ void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::Zo
 	}
 
 	const double Now = World->GetTimeSeconds();
-	for (const noolith::game::ZoneFrame::Lift& L : Out.lifts)
+	for (const NoolithZoneLift& L : MakeArrayView(Out.lifts, static_cast<int32>(Out.lift_count)))
 	{
-		using Kind = noolith::game::ZoneFrame::Lift::Kind;
-		if (L.kind == Kind::Raise)
+		if (L.kind == NOOLITH_ZONE_LIFT_RAISE)
 		{
 			FLift& Lift = Lifts.FindOrAdd(L.id);
 			Lift.Target = ZoneFromXray(L.target);
@@ -641,7 +674,7 @@ void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::Zo
 			continue;
 		}
 		Lifts.Remove(L.id);
-		if (L.kind == Kind::Throw)
+		if (L.kind == NOOLITH_ZONE_LIFT_THROW)
 		{
 			if (const FCandidate* C = Find(L.id))
 			{
@@ -650,7 +683,7 @@ void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::Zo
 		}
 	}
 
-	for (const noolith::game::ZoneFrame::Gravity& G : Out.gravity)
+	for (const NoolithZoneGravity& G : MakeArrayView(Out.gravity, static_cast<int32>(Out.gravity_count)))
 	{
 		const FCandidate* C = Find(G.id);
 		if (!C)
@@ -675,7 +708,7 @@ void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::Zo
 		}
 	}
 
-	for (const noolith::game::ZoneFrame::SpeedLimit& L : Out.speedLimits)
+	for (const NoolithZoneSpeedLimit& L : MakeArrayView(Out.speed_limits, static_cast<int32>(Out.speed_limit_count)))
 	{
 		const FCandidate* C = Find(L.id);
 		if (C && C->Object.actor && Player)
@@ -685,10 +718,10 @@ void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::Zo
 		}
 	}
 
-	if (!Out.artefacts.empty())
+	if (Out.artefact_count > 0)
 	{
 		UNoolithItemSubsystem* Items = UNoolithItemSubsystem::Get(World);
-		for (const noolith::game::ZoneFrame::Artefact& A : Out.artefacts)
+		for (const NoolithZoneArtefact& A : MakeArrayView(Out.artefacts, static_cast<int32>(Out.artefact_count)))
 		{
 			const FVector Where = ZoneFromXray(A.position);
 			if (Items)
@@ -696,7 +729,7 @@ void UNoolithAnomalySubsystem::Apply(ANoolithZone* Zone, const noolith::game::Zo
 				Items->ThrowOut(ZoneText(A.section), Where, ZoneDirFromXray(A.direction) * A.impulse);
 			}
 			PlayZoneParticles(World, ZoneText(A.particles), FTransform(Where), nullptr);
-			if (Sounds && !A.sound.empty())
+			if (Sounds && A.sound.size > 0)
 			{
 				Sounds->Play(ZoneText(A.sound), &Where);
 			}

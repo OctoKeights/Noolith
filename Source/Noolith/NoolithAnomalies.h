@@ -6,7 +6,7 @@
 #include "NoolithParticles.h"
 #include "Subsystems/WorldSubsystem.h"
 
-#include "NoolithData/Game/Anomaly.h"
+#include "noolith.h"
 
 #include <memory>
 
@@ -17,26 +17,26 @@ class ANoolithCharacter;
 class UAudioComponent;
 class UPointLightComponent;
 
-namespace noolith
-{
-class Ini;
-class LightAnimationLibrary;
-struct LightAnimation;
-}
-
 /** One of a level's anomalies (level.spawn), before it's placed. */
 struct FNoolithLevelZone
 {
 	FString Section; // "zone_mine_electric_weak"
-	noolith::game::ZoneKind Kind = noolith::game::ZoneKind::Custom;
-	noolith::game::ZoneSpawnState State;
-	FTransform Where;                   // Unreal
-	float Angles[3] = {0.0f, 0.0f, 0.0f}; // X-Ray o_Angle
-	FString Model;                      // a visual zone's converted model ("meshes/dynamics/anomaly/topolinypuh")
+	std::shared_ptr<NoolithZone> Zone; // the core's zone, read from its spawn state
+	FTransform Where;                  // Unreal
+	FString Visual;                    // a visual zone's model as the game names it
+	FString Model;                     // and converted ("meshes/dynamics/anomaly/topolinypuh"), found by the level
 };
 
 /**
- * An anomaly in the level (X-Ray's CCustomZone object): the library's zone (NoolithData/Game/Anomaly.h)
+ * A level.spawn object as an anomaly (noolith_zone_new): false if its section isn't a zone the
+ * game can use. State and Version are the spawn object's, Angles its o_Angle; Out.Model is left
+ * for the caller to find from Out.Visual.
+ */
+NOOLITH_API bool NoolithMakeLevelZone(const NoolithIni* Ini, const FString& Section, NoolithStr State, uint16 Version,
+	const FTransform& Where, const float Angles[3], FNoolithLevelZone& Out);
+
+/**
+ * An anomaly in the level (X-Ray's CCustomZone object): the core's zone (NoolithZone)
  * and how it looks: its idle particles, sound and light while it's on, the flash of its blowouts, a
  * visual zone's model.
  */
@@ -48,15 +48,14 @@ class NOOLITH_API ANoolithZone : public AActor
 public:
 	ANoolithZone();
 
-	bool Setup(const FNoolithLevelZone& Spawn, const noolith::Ini& Ini);
-	noolith::game::Zone& GetZone() { return Zone; }
-	const noolith::game::Zone& GetZone() const { return Zone; }
+	bool Setup(const FNoolithLevelZone& Spawn);
+	const NoolithZone* GetZone() const { return Zone.get(); }
 	const FString& GetSection() const { return Section; }
 
 	/** Its idle look (particles, sound, light; a campfire's embers when it's out) following whether it's on. */
 	void ShowIdle();
 	/** This frame's lights: the blowout's flash, the idle light in its light animation's colour (lanims.xr). */
-	void UpdateLights(const noolith::LightAnimationLibrary* Library);
+	void UpdateLights(const NoolithLightAnimations* Library);
 	/** A visual zone's model plays a cycle. */
 	void PlayAnimation(const FString& Name);
 
@@ -65,7 +64,7 @@ public:
 private:
 	void StopIdle();
 
-	noolith::game::Zone Zone;
+	std::shared_ptr<NoolithZone> Zone;
 	FString Section;
 
 	UPROPERTY(Transient)
@@ -83,7 +82,7 @@ private:
 
 	/** What the idle look shows now: 1 on, 0 a campfire's embers, -1 nothing. */
 	int32 IdleShown = -2;
-	const noolith::LightAnimation* IdleAnimation = nullptr;
+	int32 IdleAnimation = INDEX_NONE; // in lanims.xr
 	bool bIdleAnimationLooked = false;
 };
 
@@ -116,7 +115,7 @@ private:
 	{
 		TWeakObjectPtr<AActor> Actor;
 		TWeakObjectPtr<UPrimitiveComponent> Body; // what's pushed (none for the player)
-		noolith::game::ZoneObject Object;
+		NoolithZoneObject Object = {};
 	};
 	struct FLift
 	{
@@ -126,7 +125,7 @@ private:
 	};
 
 	void Gather(ANoolithCharacter* Player);
-	void Apply(ANoolithZone* Zone, const noolith::game::ZoneFrame& Frame, ANoolithCharacter* Player, float DeltaTime);
+	void Apply(ANoolithZone* Zone, const NoolithZoneFrame& Out, ANoolithCharacter* Player, float DeltaTime);
 	void UpdateLifts(float DeltaTime);
 	void PushBody(UPrimitiveComponent* Body, const FVector& Direction, float Impulse, float Mass);
 	const FCandidate* Find(uint32 Id) const;
@@ -140,12 +139,11 @@ private:
 	/** This frame's candidates, by their zone object id. */
 	TArray<FCandidate> Candidates;
 	TMap<uint32, int32> CandidateIndex;
-	std::vector<noolith::game::ZoneObject> Nearby;
-	noolith::game::ZoneFrame Frame;
+	TArray<NoolithZoneObject> Nearby;
 
 	TMap<FString, TWeakObjectPtr<ANoolithParticles>> ObjectParticles; // "<zone>:<object>:<effect>"
 	TMap<uint32, FLift> Lifts;
 	TSet<uint32> NoGravity;
-	std::shared_ptr<noolith::LightAnimationLibrary> LightAnimations;
+	std::unique_ptr<NoolithLightAnimations, decltype(&noolith_light_animations_free)> LightAnimations{nullptr, &noolith_light_animations_free};
 	bool bLightAnimationsLooked = false;
 };
