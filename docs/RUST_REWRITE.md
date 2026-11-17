@@ -116,6 +116,15 @@ in Unreal; when nothing includes `NoolithData/` or `Core/` any more, the C++ cor
   NoolithScript module, which exports the `lua_*` functions the library calls (the library
   carries no LuaJIT of its own, so there is one copy). Any program linking the library links
   LuaJIT too.
+- **Threads**: the script engine and the player's game belong to the thread that made them,
+  and a host function must not call back into the engine. The converter calls its host
+  (progress, the graphics card's textures) from its own worker threads.
+- **One library in several modules**: in editor builds each Unreal module is a DLL, and each
+  that links the library has its own copy of the Rust. A handle can go from one module to
+  another (the copies are the same code, and allocate from the process's heap), but what the
+  core keeps for the whole process is kept per copy: the game's random sequence
+  (`noolith_seed_random`), and `noolith_last_error`, which is read through the module whose
+  call failed. Parts that share the random sequence are used from one module.
 - **Where the C++ host did plain work, the Rust does it**: the script engine reads the game's
   files from disk itself (configs kept once read), keeps the scripts' clock
   (`noolith_engine_advance`), works out the game time from `alife.ltx`'s start date and the
@@ -128,7 +137,10 @@ Each part comes with C or C++ programs in `Rust/noolith-ffi/tests` that the test
 the system's compiler and run against the library: what a part gives through the interface has
 to be what the Rust gives directly and what the C++ core gives (the parity check's dumps, the
 harnesses). The script engine is checked by the harness written again over the interface
-(`noolith-ffi/tests/harness.cpp`), whose output has to be the two harnesses' output. Unreal
+(`noolith-ffi/tests/harness.cpp`), whose output has to be the two harnesses' output. The
+programs build with `-Wall -Wextra -Wpedantic -Werror`, and the header's structs are held to
+the Rust's layout field by field (`tests/c/layout.cpp` against `offset_of!`, both written by
+`tests/layout/generate.py`). Unreal
 itself can't be built here: after a part is in, Sam builds the game on Windows, and the part is
 done when it runs as before.
 
