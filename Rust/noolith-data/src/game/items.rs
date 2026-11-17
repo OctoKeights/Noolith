@@ -7,7 +7,7 @@
 //! base slot, and what it does (a weapon's magazine, an ammo box, food and
 //! medicine with its boosters, an outfit's protections, an artefact's effects).
 
-use crate::cpp::to_int;
+use crate::cpp::f32_to_i32;
 use crate::ini::{Ini, get_item, item_count};
 use crate::text::strtof;
 use std::cell::RefCell;
@@ -331,7 +331,8 @@ impl ItemCatalogue {
         if !ini.section_exist(section) || !ini.line_exist(section, "inv_grid_x") {
             return None;
         }
-        let int = |line: &str, default_value: f32| to_int(self.float(section, line, default_value));
+        let int =
+            |line: &str, default_value: f32| f32_to_i32(self.float(section, line, default_value));
         let mut i = ItemInfo {
             section: section.to_string(),
             class_name: self.string(section, "class", ""),

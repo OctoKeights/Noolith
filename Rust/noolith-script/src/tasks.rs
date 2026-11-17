@@ -22,7 +22,7 @@ use crate::exports_planner::core;
 use crate::ffi::*;
 use crate::math::Frect;
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::{f64_to_int, f64_to_u32};
+use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
 use noolith_data::game::tasks::{
     GameTask, NO_TASK_OBJECT, ROOT_OBJECTIVE, TaskHost, TaskManager, TaskObjective, TaskRef,
@@ -336,7 +336,7 @@ impl TaskHost for ScriptHost<'_> {
                 lua_pushvalue(l, -2);
                 self.core.push_argument(&Arg::Text(story_name));
                 if lua_pcall(l, 2, 1, 0) == 0 && lua_type(l, -1) == LUA_TNUMBER {
-                    number = Some(f64_to_int(lua_tonumber(l, -1)) as u32);
+                    number = Some(f64_to_i32(lua_tonumber(l, -1)) as u32);
                 }
             }
             lua_settop(l, top);
@@ -594,7 +594,7 @@ fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder
         .function(
             "set_type",
             f!(|s| {
-                let kind = f64_to_int(s.number_lenient(2)) as u32;
+                let kind = f64_to_i32(s.number_lenient(2)) as u32;
                 objective_of(s)?.write(|o| o.kind = TaskType(kind));
                 Ok(0)
             }),
@@ -612,7 +612,7 @@ fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder
         .function(
             "set_map_object_id",
             f!(|s| {
-                let id = f64_to_int(s.number_lenient(2)) as u16;
+                let id = f64_to_i32(s.number_lenient(2)) as u16;
                 objective_of(s)?.write(|o| o.map_object_id = id);
                 Ok(0)
             }),
@@ -621,7 +621,7 @@ fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder
         .function(
             "set_object_id",
             f!(|s| {
-                let id = f64_to_int(s.number_lenient(2)) as u16;
+                let id = f64_to_i32(s.number_lenient(2)) as u16;
                 objective_of(s)?.write(|o| o.map_object_id = id);
                 Ok(0)
             }),
@@ -658,7 +658,7 @@ fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder
                 objective.change_map_location(
                     &mut ScriptHost { core },
                     &s.string_lenient(2),
-                    f64_to_int(s.number_lenient(3)) as u16,
+                    f64_to_i32(s.number_lenient(3)) as u16,
                 );
                 Ok(0)
             }),
@@ -700,7 +700,7 @@ pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
             .constructor(|s| {
                 let parent = s.with(2, |h: &TaskHandle| h.task.clone()).ok();
                 Ok(ObjectiveHandle::Own {
-                    objective: Rc::new(RefCell::new(TaskObjective::new(f64_to_int(
+                    objective: Rc::new(RefCell::new(TaskObjective::new(f64_to_i32(
                         s.number_lenient(3),
                     )))),
                     parent,
@@ -752,7 +752,7 @@ pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
     .function(
         "set_priority",
         f!(|s| {
-            let v = f64_to_int(s.number_lenient(2)) as u32;
+            let v = f64_to_i32(s.number_lenient(2)) as u32;
             task_of(s, 1)?.try_borrow_mut().map_err(q)?.priority = v;
             Ok(0)
         }),
@@ -776,7 +776,7 @@ pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
             let task = task_of(s, 1)?;
             s.push_object(ObjectiveHandle::Of(
                 task,
-                f64_to_int(s.number_lenient(2)) as u16,
+                f64_to_i32(s.number_lenient(2)) as u16,
             ))?;
             Ok(1)
         }),
@@ -809,8 +809,8 @@ fn give_game_news(stack: &mut Stack) -> Result<i32, String> {
         news.texture = stack.string_lenient(3);
         news.texture_rect = [rect.x1, rect.y1, rect.x1 + rect.x2, rect.y1 + rect.y2];
         (delay, show_time, shadow_of_chernobyl) = (
-            f64_to_int(stack.number_lenient(5)),
-            f64_to_int(stack.number_lenient(6)),
+            f64_to_i32(stack.number_lenient(5)),
+            f64_to_i32(stack.number_lenient(6)),
             true,
         );
     } else {
@@ -818,11 +818,11 @@ fn give_game_news(stack: &mut Stack) -> Result<i32, String> {
         news.text = stack.string_lenient(3);
         news.texture = stack.string_lenient(4);
         (delay, show_time, shadow_of_chernobyl) = (
-            f64_to_int(stack.number_lenient(5)),
-            f64_to_int(stack.number_lenient(6)),
+            f64_to_i32(stack.number_lenient(5)),
+            f64_to_i32(stack.number_lenient(6)),
             false,
         );
-        if stack.top() >= 7 && f64_to_int(stack.number_lenient(7)) == 1 {
+        if stack.top() >= 7 && f64_to_i32(stack.number_lenient(7)) == 1 {
             news.kind = GameNewsType::Talk;
         }
     }
@@ -924,7 +924,7 @@ pub(crate) fn add_tasks(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
                 let (id, objective) = (
                     s.string_lenient(2),
                     if s.top() >= 3 {
-                        f64_to_int(s.number_lenient(3))
+                        f64_to_i32(s.number_lenient(3))
                     } else {
                         i32::from(ROOT_OBJECTIVE)
                     },
@@ -951,10 +951,10 @@ pub(crate) fn add_tasks(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
                 let core = core(s)?;
                 this(s)?;
                 let (state, id, objective) = (
-                    f64_to_int(s.number_lenient(2)) as u32,
+                    f64_to_i32(s.number_lenient(2)) as u32,
                     s.string_lenient(3),
                     if s.top() >= 4 {
-                        f64_to_int(s.number_lenient(4)) as u16
+                        f64_to_i32(s.number_lenient(4)) as u16
                     } else {
                         ROOT_OBJECTIVE
                     },

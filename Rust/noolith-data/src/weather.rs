@@ -27,9 +27,9 @@
 //!
 //! Names and values out of the configs are game strings, as the ini has them.
 
-use crate::cpp::to_int;
+use crate::cpp::{clamp_f32, f32_to_i32};
 use crate::ini::{DiskFiles, Ini, IniFiles, Section, get_item, item_count};
-use crate::text::{atof, clamp_f32, from_game_bytes, lower, strtof, strtol};
+use crate::text::{atof, from_game_bytes, lower, strtof, strtol};
 
 /// X-Ray's `DAY_LENGTH` (Environment.h).
 pub const WEATHER_DAY_LENGTH: f32 = 86400.0;
@@ -1043,7 +1043,7 @@ pub fn pick_dynamic_weather(graph: &[(String, f32)], random: f32) -> Option<&str
 /// `WeatherManager:update`: returns whether a new game hour has begun between
 /// two times, when the dynamic weather picks again.
 pub fn weather_hour_changed(previous_time: f32, time: f32) -> bool {
-    to_int((previous_time / 3600.0).floor()) != to_int((time / 3600.0).floor())
+    f32_to_i32((previous_time / 3600.0).floor()) != f32_to_i32((time / 3600.0).floor())
 }
 
 #[cfg(test)]

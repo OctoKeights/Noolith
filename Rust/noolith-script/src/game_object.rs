@@ -458,7 +458,7 @@ impl Core {
                 let bytes = noolith_data::text::to_game_bytes(name);
                 lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
                 if lua_pcall(l, 2, 1, 0) == 0 && lua_type(l, -1) == LUA_TNUMBER {
-                    id = noolith_data::cpp::f64_to_int(lua_tonumber(l, -1));
+                    id = noolith_data::cpp::f64_to_i32(lua_tonumber(l, -1));
                 }
             }
             lua_settop(l, top);

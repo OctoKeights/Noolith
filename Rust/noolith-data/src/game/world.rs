@@ -8,7 +8,7 @@
 //! the level), and which one the player looks at. The front end shows the
 //! items, and says which ones it can see.
 
-use crate::cpp::f64_to_int;
+use crate::cpp::f64_to_i32;
 use crate::game::actor::Item;
 use crate::json::{Json, JsonValue, json_escape, parse_json};
 use crate::text::format_g;
@@ -83,9 +83,9 @@ fn read_item(v: &JsonValue) -> WorldItem {
         }
     }
     w.condition = v.number_or("condition", 1.0) as f32;
-    w.ammo = f64_to_int(v.number_or("ammo", -1.0));
-    w.ammo_type = f64_to_int(v.number_or("ammoType", 0.0));
-    w.portions = f64_to_int(v.number_or("portions", -1.0));
+    w.ammo = f64_to_i32(v.number_or("ammo", -1.0));
+    w.ammo_type = f64_to_i32(v.number_or("ammoType", 0.0));
+    w.portions = f64_to_i32(v.number_or("portions", -1.0));
     w
 }
 

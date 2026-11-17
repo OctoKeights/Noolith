@@ -6,7 +6,7 @@
 use crate::engine_class::ScriptClass;
 use crate::math::Fvector;
 use crate::state::{Lua, Stack};
-use noolith_data::cpp::{f64_to_int, f64_to_u64};
+use noolith_data::cpp::{f64_to_i32, f64_to_u64};
 use noolith_data::text::{from_game_bytes, to_game_bytes};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -290,7 +290,7 @@ pub struct ScriptPacket(pub Rc<RefCell<NetPacket>>);
 impl ScriptClass for ScriptPacket {}
 
 fn int(stack: &Stack, index: i32) -> i32 {
-    f64_to_int(stack.number_lenient(index))
+    f64_to_i32(stack.number_lenient(index))
 }
 
 fn float(stack: &Stack, index: i32) -> f32 {

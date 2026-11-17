@@ -15,7 +15,7 @@ use crate::game_object::{GameObject, ObjectRef};
 use crate::math::Fvector;
 use crate::server_objects::Kind;
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::f64_to_int;
+use noolith_data::cpp::f64_to_i32;
 use noolith_data::game::shapes::RestrictorShapes;
 
 /// `game_object`: an object of the level.
@@ -50,7 +50,7 @@ pub(crate) fn this_core(stack: &Stack) -> Result<(&Core, ObjectRef), String> {
 }
 
 fn int(stack: &Stack, index: i32) -> i32 {
-    f64_to_int(stack.number_lenient(index))
+    f64_to_i32(stack.number_lenient(index))
 }
 
 fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {

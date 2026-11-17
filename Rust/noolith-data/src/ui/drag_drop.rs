@@ -18,7 +18,7 @@
 //! `send_message`), the list among them, and the list lets an event it is
 //! passing on stop there when it comes back.
 
-use crate::cpp::{max_f32, to_int};
+use crate::cpp::{f32_to_i32, max_f32};
 use crate::ui::controls::*;
 use crate::ui::core::{Color, DrawQuad, Rect, UiRef, Vec2, WHITE, current_ui, has_ui, with_ui};
 use crate::ui::window::*;
@@ -507,8 +507,8 @@ fn reinit_scroll(this: &dyn Window) {
     let d = data::<DragDropListData>(this);
     let over = d.container.get_height() - this.get_height();
     d.scroll.show(d.always_show_scroll.get() || over > 0.0);
-    d.scroll.set_scroll_range(0, to_int(over.ceil()).max(0));
-    d.scroll.set_page_size(to_int(this.get_height()));
+    d.scroll.set_scroll_range(0, f32_to_i32(over.ceil()).max(0));
+    d.scroll.set_page_size(f32_to_i32(this.get_height()));
     if d.scroll.get_scroll_pos() > d.scroll.get_max_range() {
         d.scroll.set_scroll_pos(d.scroll.get_max_range());
     }
@@ -884,12 +884,12 @@ pub trait DragDropListExt: Window {
             return Vec2i::new(-1, -1);
         }
         let res = Vec2i::new(
-            to_int(
+            f32_to_i32(
                 (px / (size.x as f32
                     + spacing.x.wrapping_mul(capacity.x - 1) as f32 / capacity.x as f32))
                     .floor(),
             ),
-            to_int(
+            f32_to_i32(
                 (py / (size.y as f32
                     + spacing.y.wrapping_mul(capacity.y - 1) as f32 / capacity.y as f32))
                     .floor(),

@@ -9,10 +9,10 @@
 //! ranking tab shows the actor (name, portrait, money), and the logs tab the
 //! news (none yet).
 
-use crate::cpp::max_f32;
+use crate::cpp::{clamp_f32, max_f32};
 use crate::game::actor::ActorRef;
 use crate::ini::Ini;
-use crate::text::{atof, clamp_f32, strtof};
+use crate::text::{atof, strtof};
 use crate::ui::controls::*;
 use crate::ui::core::{Color, DrawQuad, Rect, Vec2, WHITE, with_ui};
 use crate::ui::dialog::*;

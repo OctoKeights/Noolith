@@ -5,7 +5,7 @@ use crate::engine_class::ScriptClass;
 use crate::exports::{QUIET, quiet};
 use crate::game_time::{generate_time, split_time};
 use crate::state::{Lua, RustFunction, Stack, Value};
-use noolith_data::cpp::f64_to_int;
+use noolith_data::cpp::f64_to_i32;
 
 /// `xrTime` (`game.CTime`): a game time in ms.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,7 +47,7 @@ impl XrTime {
 /// Returns an int argument as luabind hands it to a function taking one, then
 /// as the unsigned number the time's arithmetic makes of it.
 fn part(stack: &Stack, index: i32) -> u32 {
-    f64_to_int(stack.number_lenient(index)) as u32
+    f64_to_i32(stack.number_lenient(index)) as u32
 }
 
 fn this(stack: &Stack) -> Result<XrTime, String> {
@@ -186,14 +186,14 @@ pub fn register_game(lua: &mut Lua) -> Result<(), String> {
         })
         .function("dateToString", |s| {
             quiet((|s: &mut Stack| {
-                let text = this(s)?.date_to_string(f64_to_int(s.number_lenient(2)));
+                let text = this(s)?.date_to_string(f64_to_i32(s.number_lenient(2)));
                 s.push(&Value::Str(text));
                 Ok(1)
             })(s))
         })
         .function("timeToString", |s| {
             quiet((|s: &mut Stack| {
-                let text = this(s)?.time_to_string(f64_to_int(s.number_lenient(2)));
+                let text = this(s)?.time_to_string(f64_to_i32(s.number_lenient(2)));
                 s.push(&Value::Str(text));
                 Ok(1)
             })(s))
@@ -245,7 +245,7 @@ fn text(stack: &Stack, index: i32) -> Option<String> {
 }
 
 fn int(stack: &Stack, index: i32) -> i32 {
-    f64_to_int(stack.number_lenient(index))
+    f64_to_i32(stack.number_lenient(index))
 }
 
 fn unsigned(stack: &Stack, index: i32) -> u32 {
@@ -317,10 +317,10 @@ fn register_actor_stats(lua: &mut Lua) {
 /// `lua_isnumber` and `lua_tointeger` of a person's id.
 fn person(stack: &Stack, index: i32) -> Option<u16> {
     match stack.value(index) {
-        Value::Number(n) => Some(f64_to_int(n) as u16),
+        Value::Number(n) => Some(f64_to_i32(n) as u16),
         Value::Str(_) => {
             let n = stack.number_lenient(index);
-            (n != 0.0).then(|| f64_to_int(n) as u16)
+            (n != 0.0).then(|| f64_to_i32(n) as u16)
         }
         _ => None,
     }

@@ -6,11 +6,11 @@
 //! what its blast and fragments do. The host flies the grenade, tests what
 //! stands in the blast's way, and flies the fragments as bullets.
 
-use crate::cpp::{max_f32, to_int, to_u32};
+use crate::cpp::{clamp_f32, f32_to_i32, f32_to_u32, max_f32};
 use crate::game::combat::{HitType, hit_type_from_name, random_float};
 use crate::game::weapon::Shot;
 use crate::ini::{Ini, get_item};
-use crate::text::{atof, clamp_f32, is_space, strtof};
+use crate::text::{atof, is_space, strtof};
 use std::f32::consts::PI;
 
 fn grenade_float(ini: &Ini, section: &str, line: &str, fallback: f32) -> f32 {
@@ -120,14 +120,14 @@ impl GrenadeParams {
             force_const: grenade_float(system, section, "force_const", 25.0),
             force_max: grenade_float(system, section, "force_max", 30.0),
             force_grow_speed: grenade_float(system, section, "force_grow_speed", 20.0),
-            destroy_time_ms: to_u32(max_f32(
+            destroy_time_ms: f32_to_u32(max_f32(
                 grenade_float(system, section, "destroy_time", 2500.0),
                 0.0,
             )),
             blast: grenade_float(system, section, "blast", 0.0),
             blast_radius: grenade_float(system, section, "blast_r", 0.0),
             blast_impulse: grenade_float(system, section, "blast_impulse", 0.0),
-            frags: to_int(grenade_float(system, section, "frags", 0.0)),
+            frags: f32_to_i32(grenade_float(system, section, "frags", 0.0)),
             frags_radius: grenade_float(system, section, "frags_r", 0.0),
             frag_hit: grenade_float(system, section, "frag_hit", 0.0),
             frag_impulse: grenade_float(system, section, "frag_hit_impulse", 0.0),

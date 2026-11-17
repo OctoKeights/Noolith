@@ -15,13 +15,12 @@
 //! Their methods and the menu's callbacks are called with nothing of the menu
 //! or the actor borrowed, so they may change the actor's things.
 
-use crate::cpp::{max_f32, to_int, to_u32};
+use crate::cpp::{clamp_f32, f32_to_i32, f32_to_u32, max_f32};
 use crate::game::actor::{ActorRef, Item, ItemRef, Place};
 use crate::game::items::{
     DETECTOR_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemKind, NO_SLOT, OUTFIT_SLOT,
 };
 use crate::ini::Ini;
-use crate::text::clamp_f32;
 use crate::ui::controls::*;
 use crate::ui::core::{BASE_HEIGHT, BASE_WIDTH, Color, Font, Rect, Vec2, color_argb, with_ui};
 use crate::ui::dialog::*;
@@ -363,7 +362,7 @@ pub fn properties_box_on_mouse_action(
     this.base().cursor_pos.set(Vec2::new(x, y));
     let over = x >= 0.0 && y >= 0.0 && x < this.get_width() && y < this.get_height();
     let index = if over {
-        to_int(((y - d.top.get()) / d.item_height.get()).floor())
+        f32_to_i32(((y - d.top.get()) / d.item_height.get()).floor())
     } else {
         -1
     };
@@ -1685,7 +1684,7 @@ fn quick_slot_at(d: &ActorMenuData, abs_pos: Vec2) -> i32 {
     };
     let r = quick.get_absolute_rect();
     let step = quick.cell_size().x.wrapping_add(quick.cells_spacing().x) as f32;
-    let index = to_int(((abs_pos.x - r.x1) / max_f32(1.0, step)).floor());
+    let index = f32_to_i32(((abs_pos.x - r.x1) / max_f32(1.0, step)).floor());
     if (0..4).contains(&index) { index } else { -1 }
 }
 
@@ -2843,7 +2842,7 @@ pub fn actor_menu_update(this: &dyn Window) {
                 drag_item().is_none()
                     && !part(&d.properties).is_some_and(|p| p.is_shown())
                     && time.wrapping_sub(d.focus_time.get())
-                        > to_u32(data::<ItemInfoData>(&*item_info).delay_ms.get())
+                        > f32_to_u32(data::<ItemInfoData>(&*item_info).delay_ms.get())
                     && (partner_has(d, focused) || actor_has(actor, focused))
             }
             _ => false,
@@ -3016,7 +3015,7 @@ mod tests {
         }
         fn price(&self, item: &ItemRef, they_buy: bool) -> i32 {
             let cost = item.borrow().cost();
-            to_int(if they_buy { cost * 0.5 } else { cost * 2.0 })
+            f32_to_i32(if they_buy { cost * 0.5 } else { cost * 2.0 })
         }
         fn buys(&self, item: &ItemRef) -> bool {
             item.borrow().section != "bread"

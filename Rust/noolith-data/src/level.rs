@@ -23,7 +23,7 @@
 //! All positions are in Unreal space (cm, X forward, Y right, Z up).
 
 use crate::chunks::{ByteReader, ReadError};
-use crate::cpp::to_int;
+use crate::cpp::f32_to_i32;
 use crate::file_io::{message, write_file_atomic};
 use crate::json::json_escape;
 use crate::mesh::{
@@ -577,8 +577,8 @@ fn extract_mesh(
 
 fn cell_of(x: f32, y: f32, cell_size: f32) -> (i32, i32) {
     (
-        to_int((x / cell_size).floor()),
-        to_int((y / cell_size).floor()),
+        f32_to_i32((x / cell_size).floor()),
+        f32_to_i32((y / cell_size).floor()),
     )
 }
 

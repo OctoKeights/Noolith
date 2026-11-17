@@ -11,11 +11,11 @@
 //! particles, sounds, lights, artefacts thrown out). X-Ray space (metres, y up)
 //! throughout.
 
-use crate::cpp::{max_f32, min_f32, to_u32};
+use crate::cpp::{clamp_f32, f32_to_u32, max_f32, min_f32};
 use crate::game::combat::{Hit, HitType, hit_type_from_name, random_float};
 use crate::game::server_entities::{SpawnShape, SpawnShapeType, ZoneEntity, ZoneSpawnState};
 use crate::ini::{Ini, get_item, item_count};
-use crate::text::{atof, clamp_f32, strtol, strtoul};
+use crate::text::{atof, strtol, strtoul};
 
 /// `SMALL_OBJECT_RADIUS`.
 const SMALL_OBJECT_RADIUS: f32 = 0.6;
@@ -1248,7 +1248,7 @@ impl Zone {
     ) {
         out.clear();
         self.ms_remainder += max_f32(dt, 0.0) * 1000.0;
-        let dt_ms = to_u32(self.ms_remainder);
+        let dt_ms = f32_to_u32(self.ms_remainder);
         self.ms_remainder -= dt_ms as f32;
         self.time_global = self.time_global.wrapping_add(u64::from(dt_ms));
         self.frame_scale = dt_ms as f32 / REFERENCE_FRAME_MS;

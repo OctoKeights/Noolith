@@ -20,7 +20,7 @@ use crate::math::Fvector;
 use crate::net_packet::ScriptPacket;
 use crate::server_objects::*;
 use crate::state::{Lua, RustFunction, Stack, Value};
-use noolith_data::cpp::{f64_to_int, f64_to_u32};
+use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use noolith_data::text::{from_game_bytes, to_game_bytes};
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
@@ -242,7 +242,7 @@ fn packet(stack: &Stack, index: i32) -> Result<ScriptPacket, String> {
 }
 
 fn int(stack: &Stack, index: i32) -> i32 {
-    f64_to_int(stack.number_lenient(index))
+    f64_to_i32(stack.number_lenient(index))
 }
 
 fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {

@@ -10,9 +10,9 @@
 //! detector is within its visibility radius. The host gives the artefacts lying
 //! about, and plays the beeps, the lamp, the arrow and the screen's dots.
 
-use crate::cpp::{max_f32, to_int};
+use crate::cpp::{clamp_f32, f32_to_i32, max_f32};
 use crate::ini::{Ini, get_item, item_count};
-use crate::text::{atof, clamp_f32};
+use crate::text::atof;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -157,7 +157,7 @@ pub struct DetectedArtefact {
 /// Reads `af_rank` and `can_be_controlled` of an artefact's section.
 pub fn read_artefact_detection(system: &Ini, section: &str, out: &mut DetectedArtefact) {
     out.section = section.to_string();
-    out.rank = to_int(detector_float(system, section, "af_rank", 0.0));
+    out.rank = f32_to_i32(detector_float(system, section, "af_rank", 0.0));
     out.can_hide = system
         .read_string(section, "can_be_controlled")
         .is_some_and(Ini::is_bool);

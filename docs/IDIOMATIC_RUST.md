@@ -82,7 +82,7 @@ module named in it.
 | Crate | State |
 |---|---|
 | All | On the 2024 edition (Nov 2026) |
-| `noolith-data` | Begun: `chunks` (a typed `ReadError`, one iterator over chunks) and `compression`. Next: `text`, `cpp`, `archive`, `vfs` |
+| `noolith-data` | Begun: `chunks` (a typed `ReadError`, one iterator over chunks), `compression`, `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts, `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`, `FileData`). Next: `ini`, `ltx`, `json`, `paths`, `file_io`, `game_install` |
 | `noolith-script` | |
 | `noolith-ffi` | |
 | `noolith-converter` | |
@@ -100,4 +100,7 @@ Notes for the next session:
   chains). If CI fails after a push, its log lists everything at once.
 - The full parity check takes about 40 minutes on the four games, so batch two or three
   modules per run and commit each on its own afterwards.
+- A rewrite that keeps behaviour is easiest to trust when the old and new code are run side by
+  side: copy the module from `git show HEAD:...` into a scratch crate next to the new one and
+  compare them on random inputs (that is how `text` and `cpp` were checked, on 3 million cases).
 

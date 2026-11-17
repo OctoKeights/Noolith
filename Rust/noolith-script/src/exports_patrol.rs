@@ -9,7 +9,7 @@ use crate::exports::{QUIET, quiet};
 use crate::exports_game::namespace_function;
 use crate::math::{Flags32, Fvector};
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::{f64_to_int, f64_to_u32};
+use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use noolith_data::game::all_spawn::{AllSpawn, PatrolPath};
 use std::rc::Rc;
 
@@ -187,7 +187,7 @@ pub fn register_patrol(lua: &mut Lua) -> Result<(), String> {
         .function(
             "flag",
             f!(|s| {
-                let bit = f64_to_int(s.number_lenient(3)) as u8;
+                let bit = f64_to_i32(s.number_lenient(3)) as u8;
                 let set = point(s, |at| {
                     at.is_some_and(|(path, i)| bit < 32 && path.points[i].flags & (1 << bit) != 0)
                 })?;

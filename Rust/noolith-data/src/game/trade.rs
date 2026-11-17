@@ -7,9 +7,9 @@
 //! the lists their scripts read (the trade ltx files' buy, sell and supply
 //! sections), and the price of an item between a trader and the player.
 
-use crate::cpp::{max_f32, min_f32, to_int};
+use crate::cpp::{clamp_f32, f32_to_i32, max_f32, min_f32};
 use crate::ini::{Ini, get_item, item_count};
-use crate::text::{atof, clamp_f32};
+use crate::text::atof;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// `CTradeFactors`: the part of an item's cost paid at the best and at the
@@ -238,8 +238,8 @@ pub fn trade_price(
         min_f32(factors.enemy_factor, factors.friend_factor),
         max_f32(factors.enemy_factor, factors.friend_factor),
     );
-    let price = to_int((base_cost * condition_factor * action_factor).floor());
-    to_int((price as f32 * discount).floor())
+    let price = f32_to_i32((base_cost * condition_factor * action_factor).floor());
+    f32_to_i32((price as f32 * discount).floor())
 }
 
 #[cfg(test)]

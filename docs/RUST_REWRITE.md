@@ -216,7 +216,7 @@ done when it runs as before.
   made-up anomaly configs leave such numbers out. `std::clamp` with its range the wrong way
   round is another (GCC's library gives the upper end whatever the value; another library need
   not): the games' upgrade sections read as weapons have a spread below zero, which leads there,
-  so `text::clamp_f32` does what GCC's does and the parity check can compare it. The Rust does
+  so `cpp::clamp_f32` does what GCC's does and the parity check can compare it. The Rust does
   what the Windows build does where that is defined, and stops at the nearest number where it is
   not.
 - **What the converter prints.** The C++ program writes bytes: a game file's name as the game

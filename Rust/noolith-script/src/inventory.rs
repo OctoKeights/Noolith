@@ -22,7 +22,7 @@ use crate::math::Fvector;
 use crate::server_objects::{Kind, ServerObject};
 use crate::state::{Stack, Value};
 use crate::ui::CorePtr;
-use noolith_data::cpp::{f64_to_int, f64_to_u32};
+use noolith_data::cpp::{clamp_f32, f64_to_i32, f64_to_u32};
 use noolith_data::game::actor::Item;
 use noolith_data::game::actor::ItemRef;
 use noolith_data::game::characters::SpecificCharacter;
@@ -31,7 +31,6 @@ use noolith_data::game::items::{NO_SLOT, SLOT_COUNT};
 use noolith_data::game::trade::{TradeDeal, trade_price};
 use noolith_data::ini::Ini;
 use noolith_data::text::atof;
-use noolith_data::text::clamp_f32;
 use noolith_data::ui::actor_menu::{ActorMenuExt, SearchPartner, TradePartner};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -419,7 +418,7 @@ fn carried(stack: &mut Stack) -> Result<i32, String> {
     let id = id_of(&this)?;
     let found = match stack.value(2) {
         Value::Number(index) => {
-            let (index, items) = (f64_to_int(index), core.carried_items(id));
+            let (index, items) = (f64_to_i32(index), core.carried_items(id));
             if index >= 0 {
                 items.get(index as usize).copied()
             } else {
@@ -549,7 +548,7 @@ fn wallet(core: &Core, who: u16) -> Option<Wallet> {
 /// `transfer_money(amount, who)`: from the one it's called on to `who`.
 fn transfer_money(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
-    let amount = f64_to_int(stack.number_lenient(2));
+    let amount = f64_to_i32(stack.number_lenient(2));
     let Some(who) = object_at(stack, 3) else {
         core.log(LogLevel::Error, "cannot transfer money for NULL object");
         return Ok(0);
@@ -619,7 +618,7 @@ fn item_in_slot(stack: &mut Stack) -> Result<i32, String> {
     let item = player
         .borrow()
         .inventory
-        .item_from_slot(f64_to_int(stack.number_lenient(2)));
+        .item_from_slot(f64_to_i32(stack.number_lenient(2)));
     let object = core.player_item_object(item);
     push(stack, object)
 }

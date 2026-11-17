@@ -25,7 +25,7 @@ use crate::ffi::*;
 use crate::math::{Frect, Fvector2};
 use crate::state::{Lua, Stack, Value};
 use crate::ui::CorePtr;
-use noolith_data::cpp::{f64_to_int, f64_to_u32};
+use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use noolith_data::ui::controls::*;
 use noolith_data::ui::core::{Font, Rect, Vec2, color_argb, with_ui};
 use noolith_data::ui::dialog::*;
@@ -318,7 +318,7 @@ fn number_at(stack: &Stack, index: i32) -> f32 {
 }
 
 fn int_at(stack: &Stack, index: i32) -> i32 {
-    f64_to_int(stack.number_lenient(index))
+    f64_to_i32(stack.number_lenient(index))
 }
 
 fn color_at(stack: &Stack, index: i32) -> u32 {

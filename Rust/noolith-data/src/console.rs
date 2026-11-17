@@ -7,7 +7,8 @@
 //! for the ones the menus edit, and a user.ltx-like file to keep the player's
 //! choices. The host applies the ones it honours through the change callback.
 
-use crate::text::{atof, clamp_f32, format_g, lower, strtof, strtol};
+use crate::cpp::clamp_f32;
+use crate::text::{atof, format_g, lower, strtof, strtol};
 use std::collections::BTreeMap;
 
 /// One entry of a token variable's table (`xr_token`): a name the string table

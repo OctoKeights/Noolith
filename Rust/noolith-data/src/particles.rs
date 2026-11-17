@@ -33,7 +33,7 @@
 //! effect here tells a [`ParticleEvents`] it is handed.
 
 use crate::chunks::ByteReader;
-use crate::cpp::to_int;
+use crate::cpp::f32_to_i32;
 use crate::text::lower;
 use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Sub};
@@ -834,7 +834,7 @@ pub fn particle_noise3(vec_in: PVec) -> f32 {
     let vec = [vec_in.x, vec_in.y, vec_in.z];
     let setup = |n: usize| -> (usize, usize, f32, f32) {
         let t = vec[n] + 10000.0;
-        let tt = to_int(t); // _mm_cvtt_ss2si: truncation
+        let tt = f32_to_i32(t); // _mm_cvtt_ss2si: truncation
         let b0 = (tt & (B as i32 - 1)) as usize;
         let b1 = (b0 + 1) & (B - 1);
         let r0 = t - tt as f32;
@@ -886,7 +886,7 @@ pub fn particle_fractal_sum3(v: PVec, mut freq: f32, octaves: i32) -> f32 {
 
 /// `color_argb_f`: each channel floor(x * 255), clamped to 0..255.
 pub fn particle_color(a: f32, r: f32, g: f32, b: f32) -> u32 {
-    let c = |x: f32| to_int((x * 255.0).floor()).clamp(0, 255) as u32;
+    let c = |x: f32| f32_to_i32((x * 255.0).floor()).clamp(0, 255) as u32;
     (c(a) << 24) | (c(r) << 16) | (c(g) << 8) | c(b)
 }
 
@@ -1398,7 +1398,8 @@ impl ParticleEffect {
         };
         let flags = self.def.flags;
         if flags & ParticleEffectDef::RANDOM_FRAME != 0 {
-            p.frame = to_int((random.i_below(self.def.frame_count) as f32 * 255.0).floor()) as u16;
+            p.frame =
+                f32_to_i32((random.i_below(self.def.frame_count) as f32 * 255.0).floor()) as u16;
         }
         if flags & ParticleEffectDef::ANIMATED != 0
             && flags & ParticleEffectDef::RANDOM_PLAYBACK != 0
@@ -1437,7 +1438,7 @@ impl ParticleEffect {
             if f < 0.0 {
                 f += frame_count;
             }
-            m.frame = to_int((f * 255.0).floor()) as u16;
+            m.frame = f32_to_i32((f * 255.0).floor()) as u16;
         }
     }
 
@@ -1990,7 +1991,7 @@ impl ParticleEffect {
             PA_SOURCE => {
                 if a.flags & PAction::SILENT == 0 {
                     let max_particles = self.def.max_particles;
-                    let mut rate = to_int((a.f[1] * dt).floor());
+                    let mut rate = f32_to_i32((a.f[1] * dt).floor());
                     let mut dither = rnd(0xFFFF_FFFF);
                     if dither.f() < a.f[1] * dt - rate as f32 {
                         rate = rate.wrapping_add(1);
@@ -2138,7 +2139,7 @@ impl ParticleEffect {
             return [0.0, 0.0, 1.0, 1.0];
         }
         // `SFrame::CalculateTC(iFloor(frame / 255))`.
-        let frame = to_int((f32::from(p.frame) / 255.0).floor());
+        let frame = f32_to_i32((f32::from(p.frame) / 255.0).floor());
         let left = (frame % def.frame_dim_x) as f32 * def.frame_size[0];
         let top = (frame / def.frame_dim_x) as f32 * def.frame_size[1];
         [left, top, left + def.frame_size[0], top + def.frame_size[1]]

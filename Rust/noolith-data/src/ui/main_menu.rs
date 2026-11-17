@@ -4,7 +4,7 @@
 //! (`CMainMenu`), a dialog holder whose start dialog is the scripts'
 //! `main_menu` class, active until "main_menu off".
 
-use crate::cpp::{max_f32, to_u32};
+use crate::cpp::{f32_to_u32, max_f32};
 use crate::ui::controls::*;
 use crate::ui::core::{Vec2, with_ui};
 use crate::ui::dialog::*;
@@ -241,7 +241,7 @@ fn select_index(this: &dyn Window, index: i32) {
     d.destination
         .set(selected.get_wnd_pos().y - d.magnifier.get_wnd_pos().y + d.offset.get());
     let height = max_f32(2.0, this.get_height());
-    d.run_time.set(to_u32(
+    d.run_time.set(f32_to_u32(
         ((1.0 + (d.origin.get() - d.destination.get()).abs()).ln() / height.ln()) * 300.0,
     ));
     if d.run_time.get() < 100 {

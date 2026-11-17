@@ -498,7 +498,7 @@ impl ScriptAction {
                 ],
                 Wanted::Number,
             )? {
-                Given::Number(value) => Ok(noolith_data::cpp::f64_to_int(value) as u16),
+                Given::Number(value) => Ok(noolith_data::cpp::f64_to_i32(value) as u16),
                 _ => Ok(0),
             },
             None => Ok(self.weight_own()),

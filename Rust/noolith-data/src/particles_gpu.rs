@@ -10,7 +10,7 @@
 //! It is used by the Unreal side (Source/NoolithGpu), and by the tests that run
 //! the shader's code on the CPU and compare it with [`crate::particles`].
 
-use crate::cpp::to_int;
+use crate::cpp::f32_to_i32;
 use crate::particles::{
     PA_EXPLOSION, PA_RESTORE, PAction, PDomain, PVec, ParticleEffectDef, ParticleGroupItem,
     ParticleLibrary, particle_item_seed, particle_noise_gradients, particle_noise_permutation,
@@ -699,12 +699,12 @@ pub fn append_collision_region(
         out.tris.push([v[6], v[7], v[8], 0.0]);
         let (x0, x1) = (min3(v[0], v[3], v[6]), max3(v[0], v[3], v[6]));
         let (z0, z1) = (min3(v[2], v[5], v[8]), max3(v[2], v[5], v[8]));
-        let cx0 = to_int(((x0 - region.min_x) / region.cell_size).floor()).max(0);
-        let cx1 =
-            to_int(((x1 - region.min_x) / region.cell_size).floor()).min(region.dim_x as i32 - 1);
-        let cz0 = to_int(((z0 - region.min_z) / region.cell_size).floor()).max(0);
-        let cz1 =
-            to_int(((z1 - region.min_z) / region.cell_size).floor()).min(region.dim_z as i32 - 1);
+        let cx0 = f32_to_i32(((x0 - region.min_x) / region.cell_size).floor()).max(0);
+        let cx1 = f32_to_i32(((x1 - region.min_x) / region.cell_size).floor())
+            .min(region.dim_x as i32 - 1);
+        let cz0 = f32_to_i32(((z0 - region.min_z) / region.cell_size).floor()).max(0);
+        let cz1 = f32_to_i32(((z1 - region.min_z) / region.cell_size).floor())
+            .min(region.dim_z as i32 - 1);
         for z in cz0..=cz1 {
             for x in cx0..=cx1 {
                 cells[z as usize * region.dim_x as usize + x as usize].push(tri_first + t as u32);

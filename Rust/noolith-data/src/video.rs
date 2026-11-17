@@ -12,7 +12,7 @@
 //! give the same pictures. So where the C++ has a build without them in which
 //! no video opens, the Rust always has a decoder.
 
-use crate::cpp::{f64_to_int, f64_to_u32};
+use crate::cpp::{f64_to_i32, f64_to_u32};
 use ogg_rs::{Packet, StreamState, SyncState};
 use theora_rs::{Comment, DecCtx, Info, PixelFmt, SetupInfo, decode_headerin};
 
@@ -276,7 +276,7 @@ impl TheoraVideo {
         } else {
             time_ms.min(total - 1)
         };
-        let frame = f64_to_int((f64::from(t) * color.fps() / 1000.0).floor());
+        let frame = f64_to_i32((f64::from(t) * color.fps() / 1000.0).floor());
         let mut changed = color.seek(frame);
         if let Some(alpha) = self.alpha.as_mut() {
             changed |= alpha.seek(frame);
