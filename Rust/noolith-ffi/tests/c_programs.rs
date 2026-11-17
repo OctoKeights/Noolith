@@ -1579,6 +1579,226 @@ fn particles_through_the_interface_are_the_rusts() {
     eprintln!("{} particle libraries the same through the interface", files.len());
 }
 
+/// What tests/c/gpu.c prints, done with the data crate directly: the same scenario, with
+/// FNoolithGpuParticles's bookkeeping written out step by step.
+fn gpu_direct(file: &Path) -> String {
+    use noolith_data::particles::{ParticleLibrary, PVec};
+    use noolith_data::particles_gpu::*;
+    use std::fmt::Write;
+    fn fnv(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(14695981039346656037u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(1099511628211))
+    }
+    fn u32s(v: &[u32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+    fn f32s(v: &[f32]) -> Vec<u8> {
+        v.iter().flat_map(|x| x.to_le_bytes()).collect()
+    }
+    #[derive(Default)]
+    struct Frame {
+        frame: u64,
+        force: bool,
+        tables: Option<ParticleTables>,
+        regions: Option<ParticleCollisionTables>,
+        players: Vec<u32>,
+        effects: Vec<u32>,
+        children: Vec<u32>,
+        commands: Vec<[u32; 4]>,
+        writes: Vec<[u32; 4]>,
+    }
+    let print = |what: &str, ran: bool, f: &Frame, alloc: &ParticleAllocators, out: &mut String| {
+        let list = |name: &str, bytes: Vec<u8>, count: usize| format!(" {name} {count} {:016x}", fnv(&bytes));
+        let t = f.tables.clone().unwrap_or_default();
+        write!(out, "{what}: ran {} frame {} force {} tables {}", ran as i32, f.frame, f.force as i32, f.tables.is_some() as i32).unwrap();
+        *out += &list("defs", u32s(&t.defs), t.defs.len());
+        *out += &list("actions", u32s(&t.actions.concat()), t.actions.len());
+        *out += &list("perm", t.noise_perm.iter().flat_map(|x| x.to_le_bytes()).collect(), t.noise_perm.len());
+        *out += &list("grad", f32s(&t.noise_grad.concat()), t.noise_grad.len());
+        let r = f.regions.clone().unwrap_or_default();
+        write!(out, " regions {}", f.regions.is_some() as i32).unwrap();
+        *out += &list("regions", u32s(&r.regions), r.regions.len());
+        *out += &list("cells", u32s(&r.cells.concat()), r.cells.len());
+        *out += &list("cell_tris", u32s(&r.cell_tris), r.cell_tris.len());
+        *out += &list("tris", f32s(&r.tris.concat()), r.tris.len());
+        *out += "\n ";
+        *out += &list("players", u32s(&f.players), f.players.len());
+        *out += &list("effects", u32s(&f.effects), f.effects.len());
+        *out += &list("children", u32s(&f.children), f.children.len());
+        *out += &list("commands", u32s(&f.commands.concat()), f.commands.len());
+        *out += &list("writes", u32s(&f.writes.concat()), f.writes.len());
+        writeln!(out, "\n sizes {} {} {} {} {} {}", alloc.emitters.size(), alloc.action_states.size(), alloc.slots.size(), alloc.players.size(), alloc.items.size(), alloc.pools.size()).unwrap();
+    };
+    let dedup = |writes: &[[u32; 4]]| -> Vec<[u32; 4]> {
+        let mut last = std::collections::HashMap::new();
+        for (i, w) in writes.iter().enumerate() {
+            last.insert((w[0], w[1]), i);
+        }
+        writes.iter().enumerate().filter(|(i, w)| last[&(w[0], w[1])] == *i).map(|(_, w)| *w).collect()
+    };
+    let emitters_of = |l: &ParticlePlayerLayout, f: &mut Frame| {
+        for e in 0..l.emitter_count {
+            if e < l.main_emitters { &mut f.effects } else { &mut f.children }.push(l.emitter_first + e);
+        }
+    };
+    let mut library = ParticleLibrary::default();
+    library.load(&std::fs::read(file).unwrap_or_default());
+    let mut out = String::from("no library: 0\n");
+    let mut alloc = ParticleAllocators::default();
+    let tables = Frame { frame: 1, tables: Some(build_particle_tables(&library)), ..Frame::default() };
+    print("tables", true, &tables, &alloc, &mut out);
+
+    let mut names: Vec<String> = [5usize, 40, 300].iter().map(|&i| if i < library.effect_count() { library.effect_at(i).name.clone() } else { String::new() }).collect();
+    names.extend([3usize, 53].iter().map(|&i| if i < library.group_count() { library.group_at(i).name.clone() } else { String::new() }));
+    let mut writes: Vec<[u32; 4]> = Vec::new();
+    let mut live: Vec<ParticlePlayerLayout> = Vec::new();
+    for (i, name) in names.iter().enumerate() {
+        let mut w = Vec::new();
+        let Some(l) = build_particle_player(&library, name, 100 + i as u32, &mut alloc, &mut w) else {
+            writeln!(out, "{name}: none").unwrap();
+            continue;
+        };
+        writes.extend(w.iter().map(|w| [w.buffer, w.dword, w.value, 0]));
+        write!(out, "{name}: player {} emitters {}+{} main {} slots {}+{} collides {} batches {}:", l.player, l.emitter_first, l.emitter_count, l.main_emitters, l.slot_first, l.slot_count, l.collides as i32, l.batches.len()).unwrap();
+        for b in &l.batches {
+            write!(out, " ({} {} {} {} {})", b.def, b.slot_first, b.slots, b.item, b.kind).unwrap();
+        }
+        out += " created 2\n";
+        live.push(l);
+    }
+    out += "missing: 0\n";
+    let floor = vec![[-20.0, -1.0, -20.0, -20.0, -1.0, 20.0, 20.0, -1.0, 20.0], [-20.0, -1.0, -20.0, 20.0, -1.0, 20.0, 20.0, -1.0, -20.0]];
+    let region = ParticleCollisionRegion { min_x: -20.0, min_z: -20.0, cell_size: 2.0, dim_x: 20, dim_z: 20, triangles: floor };
+    let m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 3.0, 0.5, -2.0, 1.0];
+    let players: Vec<u32> = live.iter().map(|l| l.player).collect();
+    // First: every player commanded, regions for the second and the fourth.
+    let mut f = Frame { frame: 2, ..Frame::default() };
+    let mut regions = vec![(players[1], region.clone()), (players[3], region.clone())];
+    let mut t = ParticleCollisionTables::default();
+    for (index, (player, r)) in regions.iter().enumerate() {
+        append_collision_region(r, &mut t);
+        let l = live.iter().find(|l| l.player == *player).unwrap();
+        for e in 0..l.main_emitters {
+            writes.push([W_EMITTERS, (l.emitter_first + e) * EMITTER_DWORDS + E_REGION, index as u32, 0]);
+        }
+    }
+    for l in &live {
+        if l.collides && !regions.iter().any(|(p, _)| *p == l.player) {
+            for e in 0..l.main_emitters {
+                writes.push([W_EMITTERS, (l.emitter_first + e) * EMITTER_DWORDS + E_REGION, NONE, 0]);
+            }
+        }
+    }
+    f.regions = Some(t);
+    for l in &live {
+        pack_particle_command(l.player, CMD_UPDATE_PARENT | CMD_PLAY | CMD_ON_FRAME, 33, &m, PVec::new(1.0, 2.0, 3.0), &mut f.commands);
+        f.players.push(l.player);
+        emitters_of(l, &mut f);
+    }
+    f.writes = dedup(&writes);
+    print("first", true, &f, &alloc, &mut out);
+
+    // Second: a frame for the first, a deferred stop and a frame for the third, the second
+    // destroyed (and its region), the fourth's region taken away.
+    let mut f = Frame { frame: 3, ..Frame::default() };
+    let mut writes: Vec<[u32; 4]> = Vec::new();
+    let at = live.iter().position(|l| l.player == players[1]).unwrap();
+    let gone = live.remove(at);
+    free_particle_player(&mut alloc, &gone);
+    regions.clear();
+    for l in &live {
+        if l.collides {
+            for e in 0..l.main_emitters {
+                writes.push([W_EMITTERS, (l.emitter_first + e) * EMITTER_DWORDS + E_REGION, NONE, 0]);
+            }
+        }
+    }
+    f.regions = Some(ParticleCollisionTables::default());
+    let zero = [0.0f32; 16];
+    pack_particle_command(players[0], CMD_ON_FRAME, 16, &zero, PVec::default(), &mut f.commands);
+    pack_particle_command(players[2], CMD_STOP | CMD_STOP_DEFERRED | CMD_ON_FRAME, 20, &zero, PVec::default(), &mut f.commands);
+    for p in [players[0], players[2]] {
+        f.players.push(p);
+        emitters_of(live.iter().find(|l| l.player == p).unwrap(), &mut f);
+    }
+    f.writes = dedup(&writes);
+    print("second", true, &f, &alloc, &mut out);
+    writeln!(out, "destroyed created 0, slots {}", alloc.slots.size()).unwrap();
+
+    // A new player in the freed ranges, then everything drawn.
+    let mut w = Vec::new();
+    let again = build_particle_player(&library, &names[1], 9, &mut alloc, &mut w).unwrap();
+    writeln!(out, "again: player {} emitters {} slots {}", again.player, again.emitter_first, again.slot_first).unwrap();
+    let mut f = Frame { frame: 4, force: true, ..Frame::default() };
+    f.players.push(again.player);
+    live.push(again);
+    for l in &live {
+        emitters_of(l, &mut f);
+    }
+    f.writes = dedup(&w.iter().map(|w| [w.buffer, w.dword, w.value, 0]).collect::<Vec<_>>());
+    print("forced", true, &f, &alloc, &mut out);
+    print("nothing", false, &Frame { frame: 5, ..Frame::default() }, &alloc, &mut out);
+    out + "done\n"
+}
+
+/// The graphics card's particle players through the interface: the scenario of tests/c/gpu.c
+/// against the data crate, on the games' particles.xr under NOOLITH_FFI_GAMES.
+#[test]
+fn gpu_particles_through_the_interface_are_the_rusts() {
+    let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") else {
+        eprintln!("skipped: NOOLITH_FFI_GAMES names no games");
+        return;
+    };
+    let Some(program) = build("gpu") else { return };
+    let latin1 = |bytes: Vec<u8>| bytes.iter().map(|&b| b as char).collect::<String>();
+    let mut compared = 0;
+    for root in games.split(':').filter(|g| !g.is_empty()) {
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        folders.sort();
+        for file in folders.iter().map(|f| f.join("particles.xr")).filter(|f| f.exists()) {
+            let through = latin1(run(&program, &[&file.to_string_lossy()]));
+            assert_eq!(through, gpu_direct(&file), "{}", file.display());
+            compared += 1;
+        }
+    }
+    eprintln!("{compared} games' GPU particle frames the same through the interface");
+}
+
+/// The header's NOOLITH_GPU_* numbers are the data crate's (the shader repeats them too).
+#[test]
+fn the_headers_gpu_numbers_are_the_data_crates() {
+    use noolith_data::particles_gpu::*;
+    let header = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("include/noolith.h")).unwrap();
+    let value = |name: &str| -> u32 {
+        let line = header.lines().find(|l| l.starts_with(&format!("#define NOOLITH_GPU_{name} "))).unwrap_or_else(|| panic!("no NOOLITH_GPU_{name}"));
+        let v = line.split_whitespace().nth(2).unwrap().trim_end_matches('u');
+        if let Some(hex) = v.strip_prefix("0x") { u32::from_str_radix(hex, 16).unwrap() } else { v.parse().unwrap() }
+    };
+    for (name, v) in [
+        ("EMITTER_DWORDS", EMITTER_DWORDS),
+        ("PLAYER_DWORDS", PLAYER_DWORDS),
+        ("ITEM_DWORDS", ITEM_DWORDS),
+        ("POOL_DWORDS", POOL_DWORDS),
+        ("DEF_DWORDS", DEF_DWORDS),
+        ("ACTION_VECS", ACTION_VECS),
+        ("PARTICLE_VECS", PARTICLE_VECS),
+        ("RENDER_TEXELS", RENDER_TEXELS),
+        ("RENDER_WIDTH", RENDER_WIDTH),
+        ("NONE", NONE),
+        ("CMD_UPDATE_PARENT", CMD_UPDATE_PARENT),
+        ("CMD_STOP", CMD_STOP),
+        ("CMD_STOP_DEFERRED", CMD_STOP_DEFERRED),
+        ("CMD_PLAY", CMD_PLAY),
+        ("CMD_ON_FRAME", CMD_ON_FRAME),
+        ("W_EMITTERS", W_EMITTERS),
+        ("W_ACTION_STATES", W_ACTIONSTATES),
+        ("W_PLAYERS", W_PLAYERS),
+        ("W_ITEMS", W_ITEMS),
+        ("W_POOLS", W_POOLS),
+    ] {
+        assert_eq!(value(name), v, "NOOLITH_GPU_{name}");
+    }
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

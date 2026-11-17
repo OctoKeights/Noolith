@@ -936,6 +936,94 @@ bool noolith_particle_player_set_region(const NoolithParticlePlayer* player, con
 /* Every particle of every effect playing, as a sprite; how many. */
 size_t noolith_particle_player_each_sprite(const NoolithParticlePlayer* player, NoolithEachParticleSprite each, void* user);
 
+/* ---- particle effects on the graphics card ------------------------------------------------ */
+
+/* The records the shaders (Shaders/NoolithParticles.usf) work on: their sizes and the commands
+   (the shader repeats them). */
+#define NOOLITH_GPU_EMITTER_DWORDS 32u
+#define NOOLITH_GPU_PLAYER_DWORDS 16u
+#define NOOLITH_GPU_ITEM_DWORDS 16u
+#define NOOLITH_GPU_POOL_DWORDS 8u
+#define NOOLITH_GPU_DEF_DWORDS 32u
+#define NOOLITH_GPU_ACTION_VECS 31u
+#define NOOLITH_GPU_PARTICLE_VECS 5u
+#define NOOLITH_GPU_RENDER_TEXELS 6u
+#define NOOLITH_GPU_RENDER_WIDTH 4096u
+#define NOOLITH_GPU_NONE 0xFFFFFFFFu
+#define NOOLITH_GPU_CMD_UPDATE_PARENT 1u
+#define NOOLITH_GPU_CMD_STOP 2u
+#define NOOLITH_GPU_CMD_STOP_DEFERRED 4u
+#define NOOLITH_GPU_CMD_PLAY 8u
+#define NOOLITH_GPU_CMD_ON_FRAME 16u
+/* The buffers a write goes to. */
+#define NOOLITH_GPU_W_EMITTERS 0u
+#define NOOLITH_GPU_W_ACTION_STATES 1u
+#define NOOLITH_GPU_W_PLAYERS 2u
+#define NOOLITH_GPU_W_ITEMS 3u
+#define NOOLITH_GPU_W_POOLS 4u
+
+/* A level's particle players on the graphics card: what goes into the buffers each frame
+   (FNoolithGpuParticles's bookkeeping). The front end keeps the buffers and runs the shaders. */
+typedef struct NoolithGpuParticles NoolithGpuParticles;
+/* A run of particle slots drawn with one effect's sprites. */
+typedef struct NoolithGpuParticleBatch
+{
+    uint32_t def;           /* the effect's index in the library */
+    uint32_t slot_first, slots;
+    uint32_t item;          /* its group item (0 for an effect) */
+    uint32_t kind;          /* 0 the item's effect, 1 on-play children, 2 on-birth, 3 on-death */
+} NoolithGpuParticleBatch;
+typedef struct NoolithGpuParticlePlayer
+{
+    uint32_t player;
+    uint32_t emitter_first, emitter_count;
+    uint32_t main_emitters; /* the first ones: the items' (or the effect's) */
+    uint32_t slot_first, slot_count;
+    bool collides;          /* it wants a region */
+    const NoolithGpuParticleBatch* batches;     /* live until the next player made */
+    size_t batch_count;
+} NoolithGpuParticlePlayer;
+/* What to run this frame; the lists live in the handle until its next flush. */
+typedef struct NoolithGpuParticleFrame
+{
+    uint64_t frame;
+    bool force_render;
+    bool has_tables;        /* the library's, when it changed: */
+    const uint32_t* defs; size_t def_count;
+    const uint32_t* actions; size_t action_count;      /* four dwords each */
+    const int32_t* noise_perm; size_t noise_perm_count;
+    const float* noise_grad; size_t noise_grad_count;  /* four floats each */
+    bool has_regions;       /* the collision regions, when they changed: */
+    const uint32_t* regions; size_t region_count;
+    const uint32_t* cells; size_t cell_count;          /* two dwords each: first, count */
+    const uint32_t* cell_tris; size_t cell_tri_count;
+    const float* tris; size_t tri_count;               /* four floats each, three a triangle */
+    const uint32_t* players; size_t player_count;      /* the players to run */
+    const uint32_t* effects; size_t effect_count;      /* their main emitters */
+    const uint32_t* children; size_t child_count;      /* and their children's */
+    const uint32_t* commands; size_t command_count;    /* four dwords each, six a player */
+    const uint32_t* writes; size_t write_count;        /* buffer, dword, value, 0: one a dword */
+    uint32_t emitters, action_states, slots, player_records, items, pools;  /* the buffers' sizes */
+} NoolithGpuParticleFrame;
+NoolithGpuParticles* noolith_gpu_particles_new(void);
+void noolith_gpu_particles_free(NoolithGpuParticles* gpu);
+/* The library its players play (kept); its tables go with the next flush when it changed. */
+void noolith_gpu_particles_set_library(const NoolithGpuParticles* gpu, const NoolithParticleLibrary* library);
+/* A player for an effect or a group; false (and why) if there is none, or no library. */
+bool noolith_gpu_particles_create_player(const NoolithGpuParticles* gpu, NoolithStr name, uint32_t seed, NoolithGpuParticlePlayer* out);
+void noolith_gpu_particles_destroy_player(const NoolithGpuParticles* gpu, uint32_t player);
+/* A command this frame (NOOLITH_GPU_CMD_*, merged): ms with ON_FRAME, the X-Ray matrix and
+   velocity with UPDATE_PARENT. */
+void noolith_gpu_particles_command(const NoolithGpuParticles* gpu, uint32_t player, uint32_t ops, uint32_t ms, const float matrix[16], const float velocity[3]);
+/* The level around a player that collides (copied); null takes it away. */
+void noolith_gpu_particles_set_region(const NoolithGpuParticles* gpu, uint32_t player, const NoolithParticleRegion* region);
+/* The frame a player was made in (0: none): the card's report counts only from a later one. */
+uint64_t noolith_gpu_particles_created_frame(const NoolithGpuParticles* gpu, uint32_t player);
+/* The particle slots in use at most so far. */
+uint32_t noolith_gpu_particles_slot_count(const NoolithGpuParticles* gpu);
+/* This frame's work; false when there is nothing to run (only the report to read back). */
+bool noolith_gpu_particles_flush(const NoolithGpuParticles* gpu, bool force_render, NoolithGpuParticleFrame* out);
+
 /* ---- the details: grass, flowers, small stones ------------------------------------------ */
 
 /* A level's level.details. Unlike the rest of the interface these are in Unreal space (cm, X

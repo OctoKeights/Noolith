@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// A game's particles.xr.
 pub struct NoolithParticleLibrary {
-    library: Arc<ParticleLibrary>,
+    pub(crate) library: Arc<ParticleLibrary>,
     kept: Kept,
 }
 
