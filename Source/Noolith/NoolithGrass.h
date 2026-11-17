@@ -3,6 +3,8 @@
 #include "CoreMinimal.h"
 #include "Components/SceneComponent.h"
 
+#include "noolith.h"
+
 #include <memory>
 
 #include "NoolithGrass.generated.h"
@@ -11,11 +13,6 @@ class UInstancedStaticMeshComponent;
 class UMaterialInterface;
 class UStaticMesh;
 class FNoolithGrassRequest;
-
-namespace noolith
-{
-class DetailData;
-}
 
 /**
  * A level's grass and other detail objects (levels/<name>/level.details), placed around the camera
@@ -66,7 +63,7 @@ private:
 	void ClearBlocks();
 	UMaterialInterface* MakeMaterial(const FString& TextureKey, bool bSway);
 
-	std::shared_ptr<noolith::DetailData> Details;
+	std::unique_ptr<NoolithDetails, decltype(&noolith_details_free)> Details{nullptr, &noolith_details_free};
 
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<UStaticMesh>> Meshes; // one per detail object (null if it failed)

@@ -3,10 +3,9 @@
 #include "NoolithAssetSubsystem.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithSurfaces.h"
+#include "NoolithText.h"
 
 #include "NoolithGpu.h"
-
-#include "NoolithData/Details.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/InstancedStaticMeshComponent.h"
@@ -100,40 +99,46 @@ bool UNoolithGrassComponent::Setup(const FString& LevelDir, const FString& Level
 	{
 		return false;
 	}
-	try
+	Details.reset(noolith_details_load(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}));
+	if (!Details)
 	{
-		auto Data = std::make_shared<noolith::DetailData>();
-		Data->Load(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
-		Details = Data;
-	}
-	catch (const std::exception& E)
-	{
-		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s/level.details: %s"), *LevelName, UTF8_TO_TCHAR(E.what()));
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s/level.details: %s"), *LevelName, *NoolithToString(noolith_last_error()));
 		return false;
 	}
-	if (!Details->SlotRange(MinSlot.X, MinSlot.Y, MaxSlot.X, MaxSlot.Y))
+	int32 Range[4];
+	if (!noolith_details_slot_range(Details.get(), Range))
 	{
 		return false;
 	}
+	MinSlot = FIntPoint(Range[0], Range[1]);
+	MaxSlot = FIntPoint(Range[2], Range[3]);
 
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
 	const FString DataDir = Assets ? Assets->GetGameDataDir() : FString();
-	for (size_t i = 0; i < Details->Objects().size(); ++i)
+	const size_t ObjectCount = noolith_details_object_count(Details.get());
+	for (size_t i = 0; i < ObjectCount; ++i)
 	{
-		const noolith::DetailObject& Object = Details->Objects()[i];
+		NoolithDetailObject Object;
+		if (!noolith_details_object(Details.get(), i, &Object))
+		{
+			Meshes.Add(nullptr);
+			continue;
+		}
 		// The detail texture is usually the level's own (levels/<name>/build_details).
-		FString Texture = FString(UTF8_TO_TCHAR(Object.texture.c_str())).ToLower().Replace(TEXT("\\"), TEXT("/"));
+		FString Texture = NoolithToString(Object.texture).ToLower().Replace(TEXT("\\"), TEXT("/"));
 		const FString LevelTexture = FString::Printf(TEXT("levels/%s/%s"), *LevelName, *Texture);
 		const FString TextureKey = IFileManager::Get().FileExists(*FPaths::Combine(DataDir, LevelTexture + TEXT(".ntex")))
 			? LevelTexture : TEXT("textures/") + Texture;
 
-		const noolith::Bytes Nmesh = Details->ObjectNmesh(i, TCHAR_TO_UTF8(*TextureKey));
+		const uint32 Flags = Object.flags; // the object's text goes with the nmesh's call
+		const FNoolithUtf8 TextureKeyText(TextureKey);
+		const NoolithStr Nmesh = noolith_details_object_nmesh(Details.get(), i, TextureKeyText.Str());
 		FNoolithMeshData Data;
 		FString Error;
 		UStaticMesh* Mesh = nullptr;
-		if (Data.Parse(Nmesh.data(), static_cast<int64>(Nmesh.size()), Error) && Data.Indices.Num() > 0)
+		if (Data.Parse(reinterpret_cast<const uint8*>(Nmesh.data), static_cast<int64>(Nmesh.size), Error) && Data.Indices.Num() > 0)
 		{
-			UMaterialInterface* Material = MakeMaterial(TextureKey, (Object.flags & 1u) == 0);
+			UMaterialInterface* Material = MakeMaterial(TextureKey, (Flags & 1u) == 0);
 			Mesh = FNoolithMeshLoader::BuildStaticMesh(Data, {Material}, FString::Printf(TEXT("Detail_%s_%d"), *LevelName, static_cast<int32>(i)), this, Error);
 		}
 		if (!Mesh)
@@ -158,38 +163,38 @@ void UNoolithGrassComponent::BuildBlock(const FIntPoint& Block)
 		return;
 	}
 	const float Density = FMath::Clamp(CVarNoolithGrassDensity.GetValueOnGameThread(), 0.1f, 2.0f);
-	const noolith::DetailData::GroundFn Ground = [Surfaces](float X, float Y, float Top, float Bottom, float& OutZ)
+	// X-Ray drops each instance on the highest static surface in the slot that isn't passable.
+	const NoolithDetailGround Ground = [](void* User, float X, float Y, float Top, float Bottom, float* OutZ) -> bool
 	{
-		// X-Ray drops each instance on the highest static surface in the slot that isn't passable.
 		FNoolithSurfaceHit Hit;
-		if (!Surfaces->FindSurface(FVector(X, Y, Top), 0.0f, Top - Bottom, Hit, ENoolithSurfaceSkip::Passable) || Hit.bLiquid)
+		if (!static_cast<UNoolithSurfaceSubsystem*>(User)->FindSurface(FVector(X, Y, Top), 0.0f, Top - Bottom, Hit, ENoolithSurfaceSkip::Passable) ||
+			Hit.bLiquid)
 		{
 			return false;
 		}
-		OutZ = Hit.GroundZ;
+		*OutZ = Hit.GroundZ;
 		return true;
 	};
+	const NoolithEachDetailInstance Place = [](void* User, const NoolithDetailInstance* I)
+	{
+		TArray<TArray<FTransform>>& Out = *static_cast<TArray<TArray<FTransform>>*>(User);
+		if (Out.IsValidIndex(static_cast<int32>(I->object)))
+		{
+			Out[static_cast<int32>(I->object)].Add(FTransform(FRotator(0.0f, FMath::RadiansToDegrees(I->yaw), 0.0f),
+				FVector(I->position[0], I->position[1], I->position[2]), FVector(I->scale)));
+		}
+	};
 
-	std::vector<noolith::DetailInstance> Instances;
 	for (int32 SY = 0; SY < BlockSlots; ++SY)
 	{
 		for (int32 SX = 0; SX < BlockSlots; ++SX)
 		{
 			const int32 X = Block.X * BlockSlots + SX, Y = Block.Y * BlockSlots + SY;
-			if (Details->SlotEmpty(X, Y))
+			if (noolith_details_slot_empty(Details.get(), X, Y))
 			{
 				continue;
 			}
-			Instances.clear();
-			Details->GenerateSlot(X, Y, Density, 1.0f, Ground, Instances);
-			for (const noolith::DetailInstance& I : Instances)
-			{
-				if (PerObject.IsValidIndex(I.object))
-				{
-					PerObject[I.object].Add(FTransform(FRotator(0.0f, FMath::RadiansToDegrees(I.yaw), 0.0f),
-						FVector(I.position[0], I.position[1], I.position[2]), FVector(I.scale)));
-				}
-			}
+			noolith_details_generate_slot(Details.get(), X, Y, Density, 1.0f, Ground, Surfaces, Place, &PerObject);
 		}
 	}
 	AddBlock(Block, PerObject);
@@ -207,10 +212,13 @@ bool UNoolithGrassComponent::StartGpuBatch(const TArray<TPair<float, FIntPoint>>
 	Job.DSize = static_cast<uint32>(FMath::CeilToInt(2.0f / Density));
 	Job.Jitter = Density / 1.7f;
 	Job.HeightScale = 1.0f;
-	Job.Dither.Append(Details->DitherMatrix(), 256);
-	for (const noolith::DetailObject& Object : Details->Objects())
+	Job.Dither.Append(noolith_details_dither(Details.get()), 256);
+	const size_t ObjectCount = noolith_details_object_count(Details.get());
+	for (size_t i = 0; i < ObjectCount; ++i)
 	{
-		Job.Scales.Add(FVector2f(Object.minScale, Object.maxScale));
+		NoolithDetailObject Object;
+		const bool bObject = noolith_details_object(Details.get(), i, &Object);
+		Job.Scales.Add(bObject ? FVector2f(Object.min_scale, Object.max_scale) : FVector2f(1.0f, 1.0f));
 	}
 	const float Margin = Job.Jitter * 100.0f + 1.0f; // instances can be jittered out of their slot
 
@@ -230,20 +238,20 @@ bool UNoolithGrassComponent::StartGpuBatch(const TArray<TPair<float, FIntPoint>>
 			for (int32 SX = 0; SX < BlockSlots; ++SX)
 			{
 				const int32 X = W.Value.X * BlockSlots + SX, Y = W.Value.Y * BlockSlots + SY;
-				noolith::DetailData::SlotData S;
-				if (Details->SlotEmpty(X, Y) || !Details->GetSlot(X, Y, S))
+				NoolithDetailSlot S;
+				if (noolith_details_slot_empty(Details.get(), X, Y) || !noolith_details_slot(Details.get(), X, Y, &S))
 				{
 					continue;
 				}
 				// The slot's ground, in Unreal cm: X along X-Ray z, Y along X-Ray x.
-				const float MinX = S.xrZ * SlotSize - Margin, MaxX = (S.xrZ + 1) * SlotSize + Margin;
-				const float MinY = S.xrX * SlotSize - Margin, MaxY = (S.xrX + 1) * SlotSize + Margin;
-				const float Bottom = (S.yBase - 0.05f) * 100.0f, Top = (S.yBase + S.yHeight) * 100.0f;
+				const float MinX = S.xr_z * SlotSize - Margin, MaxX = (S.xr_z + 1) * SlotSize + Margin;
+				const float MinY = S.xr_x * SlotSize - Margin, MaxY = (S.xr_x + 1) * SlotSize + Margin;
+				const float Bottom = (S.y_base - 0.05f) * 100.0f, Top = (S.y_base + S.y_height) * 100.0f;
 				const uint32 FirstTriangle = static_cast<uint32>(Job.Triangles.Num() / 3);
 				const int32 Count = Surfaces->GatherTriangles(MinX, MinY, MaxX, MaxY, Bottom, Top, Job.Triangles);
 				const uint32 Ids = uint32(S.id[0]) | (uint32(S.id[1]) << 8) | (uint32(S.id[2]) << 16) | (uint32(S.id[3]) << 24);
-				const uint32 Seed = static_cast<uint32>(0x12071980 ^ (S.xrX * S.xrZ));
-				Job.Slots.Add(FUintVector4(GrassFloatBits(S.xrX * 2.0f), GrassFloatBits(S.xrZ * 2.0f), GrassFloatBits(S.yBase), GrassFloatBits(S.yHeight)));
+				const uint32 Seed = static_cast<uint32>(0x12071980 ^ (S.xr_x * S.xr_z));
+				Job.Slots.Add(FUintVector4(GrassFloatBits(S.xr_x * 2.0f), GrassFloatBits(S.xr_z * 2.0f), GrassFloatBits(S.y_base), GrassFloatBits(S.y_height)));
 				Job.Slots.Add(FUintVector4(Ids, FirstTriangle, static_cast<uint32>(Count), Seed));
 				for (int32 P = 0; P < 4; ++P)
 				{
