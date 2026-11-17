@@ -818,10 +818,7 @@ void ANoolithLevelActor::AddCollision(const FString& File)
 	// Bushes and grass are walk-through in the game: no collision for them.
 	if (UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld()))
 	{
-		if (const noolith::GameMaterialLibrary* Materials = Surfaces->GetMaterials())
-		{
-			NoolithRemovePassableTriangles(Data, *Materials);
-		}
+		NoolithRemovePassableTriangles(Data, Surfaces->GetMaterials());
 	}
 	if (Data.Indices.Num() == 0)
 	{

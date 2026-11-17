@@ -10,8 +10,6 @@
 #include "NoolithSurfaces.h"
 #include "NoolithTorch.h"
 
-#include "NoolithData/GameMaterials.h"
-
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/InputComponent.h"
@@ -278,23 +276,22 @@ void ANoolithCharacter::UpdateWading(float DeltaSeconds)
 	// surface is the highest one across the capsule's height, as the body touches the water's surface.
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld());
-	const noolith::GameMaterialLibrary* Library = Surfaces ? Surfaces->GetMaterials() : nullptr;
-	if (bFlying || !Library || DeltaSeconds <= 0.0f || !Move->IsMovingOnGround())
+	if (bFlying || !Surfaces || !Surfaces->GetMaterials() || DeltaSeconds <= 0.0f || !Move->IsMovingOnGround())
 	{
 		return;
 	}
 	const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 	FNoolithSurfaceHit Hit;
-	if (!Surfaces->FindSurface(GetActorLocation(), HalfHeight, HalfHeight, Hit) || Hit.MaterialIndex < 0 ||
-		Hit.MaterialIndex >= static_cast<int32>(Library->Materials().size()))
+	if (!Surfaces->FindSurface(GetActorLocation(), HalfHeight, HalfHeight, Hit))
 	{
 		return;
 	}
-	const noolith::GameMaterial& Material = Library->Materials()[Hit.MaterialIndex];
-	if ((Material.flags & noolith::GameMaterial::SlowDown) == 0)
+	const FNoolithGameMaterial* Found = Surfaces->GetMaterial(Hit.MaterialIndex);
+	if (!Found || (Found->Info.flags & NOOLITH_MATERIAL_SLOW_DOWN) == 0)
 	{
 		return;
 	}
+	const NoolithMaterial& Material = Found->Info;
 	constexpr float Mass = 80.0f;      // kg, the actor's ph_mass
 	constexpr float PhysicsStep = 0.02f; // s, X-Ray's fixed physics step
 	const float Effect = 10000.0f * (1.0f - Material.flotation) * (1.0f - Material.flotation);

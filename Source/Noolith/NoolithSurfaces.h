@@ -3,27 +3,33 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 
+#include "noolith.h"
+
 #include <memory>
 
 #include "NoolithSurfaces.generated.h"
 
-namespace noolith
-{
-class GameMaterialLibrary;
-struct GameMaterial;
-}
-
 struct FNoolithMeshData;
+
+/** A handle on the game's materials that frees itself. */
+using FNoolithMaterialsPtr = std::unique_ptr<NoolithMaterials, decltype(&noolith_materials_free)>;
+
+/** A game material of gamemtl.xr (X-Ray's SGameMtl), read out of the handle once. */
+struct FNoolithGameMaterial
+{
+	FString Name;              // "materials\\earth"
+	NoolithMaterial Info = {}; // flags (NOOLITH_MATERIAL_*), friction, flotation...; Info.name isn't kept: use Name
+};
 
 /**
  * Removes the triangles of walk-through game materials (bushes, grass: "passable" in gamemtl.xr)
  * from a collision cell, as X-Ray lets the player and NPCs walk through them. Sections name their
  * material "gamemtl:<id>". Returns the number of triangles removed.
  */
-NOOLITH_API int32 NoolithRemovePassableTriangles(FNoolithMeshData& Collision, const noolith::GameMaterialLibrary& Materials);
+NOOLITH_API int32 NoolithRemovePassableTriangles(FNoolithMeshData& Collision, const NoolithMaterials* Materials);
 
-/** Loads <game data>/gamemtl.xr; nullptr if missing. */
-NOOLITH_API TSharedPtr<noolith::GameMaterialLibrary> NoolithLoadGameMaterials(const FString& GameDataDir);
+/** Loads <game data>/gamemtl.xr; empty if it's missing or doesn't read. */
+NOOLITH_API FNoolithMaterialsPtr NoolithLoadGameMaterials(const FString& GameDataDir);
 
 /** Which surfaces FindSurface looks through. */
 enum class ENoolithSurfaceSkip : uint8
@@ -90,10 +96,19 @@ public:
 	bool FindMaterialAt(const FVector& Point, FNoolithSurfaceHit& Out, float Tolerance = 5.0f);
 
 	/** The game material at an index (nullptr if none). */
-	const noolith::GameMaterial* GetMaterial(int32 Index);
+	const FNoolithGameMaterial* GetMaterial(int32 Index);
+
+	/** The index of a game material by name ("objects\\bullet"); INDEX_NONE if there's none. */
+	int32 FindMaterial(const FString& Name);
+
+	/**
+	 * A list of the pair of two game materials (by index; Kind: NOOLITH_PAIR_*), replacing Out:
+	 * false if the two have no pair.
+	 */
+	bool GetPairList(int32 Index0, int32 Index1, int32 Kind, TArray<FString>& Out);
 
 	/** The game's materials (loaded with the first level); nullptr if gamemtl.xr is missing. */
-	const noolith::GameMaterialLibrary* GetMaterials();
+	const NoolithMaterials* GetMaterials();
 
 	/** True if the level's collision has per-triangle materials (converter 0.4 and later). */
 	bool HasMaterials() const { return bHasMaterials; }
@@ -118,5 +133,6 @@ private:
 	int32 DefaultMaterial = INDEX_NONE;
 
 	FString MaterialsFile;
-	std::shared_ptr<noolith::GameMaterialLibrary> Materials;
+	FNoolithMaterialsPtr Materials{nullptr, &noolith_materials_free};
+	TArray<FNoolithGameMaterial> MaterialList; // the handle's materials by index
 };

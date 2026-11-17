@@ -3,7 +3,7 @@
 #include "NoolithAssetSubsystem.h"
 #include "NoolithMeshLoader.h"
 
-#include "NoolithData/GameMaterials.h"
+#include "NoolithText.h"
 
 #include "Engine/World.h"
 #include "HAL/FileManager.h"
@@ -14,11 +14,20 @@ namespace
 {
 	constexpr float CellSize = 10000.0f; // the converter's 100 m level cells
 	constexpr float Bucket = 200.0f;     // 2 m lookup grid inside a cell
+
+	/** A pair's list of names, gathered. */
+	void AddSurfacePairText(void* User, NoolithStr Text)
+	{
+		static_cast<TArray<FString>*>(User)->Add(NoolithToString(Text));
+	}
 }
 
-int32 NoolithRemovePassableTriangles(FNoolithMeshData& Collision, const noolith::GameMaterialLibrary& Materials)
+int32 NoolithRemovePassableTriangles(FNoolithMeshData& Collision, const NoolithMaterials* Materials)
 {
-	const auto& List = Materials.Materials();
+	if (!Materials)
+	{
+		return 0;
+	}
 	TArray<uint32> Kept;
 	Kept.Reserve(Collision.Indices.Num());
 	TArray<FNoolithMeshSection> Sections;
@@ -32,8 +41,10 @@ int32 NoolithRemovePassableTriangles(FNoolithMeshData& Collision, const noolith:
 			if (Shader.StartsWith(TEXT("gamemtl:")))
 			{
 				// level.cform stores the material's id (CLevel::Load_GameSpecific_CFORM turns it into an index).
-				const int32 Index = Materials.IndexOfId(static_cast<std::uint32_t>(FCString::Atoi(*Shader.Mid(8))));
-				bPassable = Index >= 0 && Index < static_cast<int32>(List.size()) && (List[Index].flags & noolith::GameMaterial::Passable) != 0;
+				const int32 Index = noolith_materials_index_of_id(Materials, static_cast<uint32_t>(FCString::Atoi(*Shader.Mid(8))));
+				NoolithMaterial Material;
+				bPassable = Index >= 0 && noolith_materials_get(Materials, static_cast<size_t>(Index), &Material) &&
+					(Material.flags & NOOLITH_MATERIAL_PASSABLE) != 0;
 			}
 		}
 		const uint32 End = FMath::Min<uint32>(Section.FirstIndex + Section.IndexCount, static_cast<uint32>(Collision.Indices.Num()));
@@ -56,23 +67,16 @@ int32 NoolithRemovePassableTriangles(FNoolithMeshData& Collision, const noolith:
 	return Removed;
 }
 
-TSharedPtr<noolith::GameMaterialLibrary> NoolithLoadGameMaterials(const FString& GameDataDir)
+FNoolithMaterialsPtr NoolithLoadGameMaterials(const FString& GameDataDir)
 {
 	TArray<uint8> Bytes;
 	if (!FFileHelper::LoadFileToArray(Bytes, *FPaths::Combine(GameDataDir, TEXT("gamemtl.xr"))))
 	{
-		return nullptr;
+		return FNoolithMaterialsPtr(nullptr, &noolith_materials_free);
 	}
-	try
-	{
-		TSharedPtr<noolith::GameMaterialLibrary> Library = MakeShared<noolith::GameMaterialLibrary>();
-		Library->Load(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
-		return Library;
-	}
-	catch (const std::exception&)
-	{
-		return nullptr;
-	}
+	return FNoolithMaterialsPtr(
+		noolith_materials_load(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}),
+		&noolith_materials_free);
 }
 
 UNoolithSurfaceSubsystem* UNoolithSurfaceSubsystem::Get(const UWorld* World)
@@ -84,10 +88,11 @@ void UNoolithSurfaceSubsystem::Deinitialize()
 {
 	ClearLevel();
 	Materials.reset();
+	MaterialList.Reset();
 	Super::Deinitialize();
 }
 
-const noolith::GameMaterialLibrary* UNoolithSurfaceSubsystem::GetMaterials()
+const NoolithMaterials* UNoolithSurfaceSubsystem::GetMaterials()
 {
 	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
 	if (!Assets)
@@ -101,25 +106,35 @@ const noolith::GameMaterialLibrary* UNoolithSurfaceSubsystem::GetMaterials()
 	}
 	MaterialsFile = File;
 	Materials.reset();
+	MaterialList.Reset();
+	DefaultMaterial = INDEX_NONE;
 	TArray<uint8> Bytes;
 	if (!FFileHelper::LoadFileToArray(Bytes, *File))
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s not found; no surface materials (footsteps use one sound)."), *File);
 		return nullptr;
 	}
-	try
+	Materials.reset(noolith_materials_load(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}));
+	if (!Materials)
 	{
-		auto Library = std::make_shared<noolith::GameMaterialLibrary>();
-		Library->Load(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
-		Materials = Library;
-		DefaultMaterial = Library->IndexOf("default");
-		UE_LOG(LogNoolith, Log, TEXT("Noolith: %d game materials, %d material pairs"),
-			static_cast<int32>(Library->Materials().size()), static_cast<int32>(Library->Pairs().size()));
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: gamemtl.xr: %s"), *NoolithToString(noolith_last_error()));
+		return nullptr;
 	}
-	catch (const std::exception& E)
+	// Read out once: the lookups below run for every triangle they test.
+	const size_t Count = noolith_materials_count(Materials.get());
+	MaterialList.Reserve(static_cast<int32>(Count));
+	for (size_t Index = 0; Index < Count; ++Index)
 	{
-		UE_LOG(LogNoolith, Warning, TEXT("Noolith: gamemtl.xr: %s"), UTF8_TO_TCHAR(E.what()));
+		FNoolithGameMaterial& Material = MaterialList.AddDefaulted_GetRef();
+		if (noolith_materials_get(Materials.get(), Index, &Material.Info))
+		{
+			Material.Name = NoolithToString(Material.Info.name);
+		}
+		Material.Info.name = NoolithStr{};
 	}
+	DefaultMaterial = noolith_materials_index_of(Materials.get(), noolith_str("default"));
+	UE_LOG(LogNoolith, Log, TEXT("Noolith: %d game materials, %d material pairs"),
+		MaterialList.Num(), static_cast<int32>(noolith_materials_pair_count(Materials.get())));
 	return Materials.get();
 }
 
@@ -175,7 +190,7 @@ UNoolithSurfaceSubsystem::FCell* UNoolithSurfaceSubsystem::GetCell(int32 X, int3
 			if (Shader.StartsWith(TEXT("gamemtl:")))
 			{
 				// The material's id (CLevel::Load_GameSpecific_CFORM: ids are translated to indices on load).
-				const int32 Index = Materials ? Materials->IndexOfId(static_cast<std::uint32_t>(FCString::Atoi(*Shader.Mid(8)))) : INDEX_NONE;
+				const int32 Index = Materials ? noolith_materials_index_of_id(Materials.get(), static_cast<uint32_t>(FCString::Atoi(*Shader.Mid(8)))) : INDEX_NONE;
 				Material = Index >= 0 ? Index : DefaultMaterial;
 				bHasMaterials = true;
 			}
@@ -235,7 +250,6 @@ bool UNoolithSurfaceSubsystem::QueryCell(FCell& Cell, const FVector& Point, floa
 	{
 		return false;
 	}
-	const noolith::GameMaterialLibrary* Library = Materials.get();
 	bool bFound = false;
 	const float PX = static_cast<float>(Point.X), PY = static_cast<float>(Point.Y);
 	for (const int32 T : Cell.Grid[GY * Cell.SizeX + GX])
@@ -261,11 +275,10 @@ bool UNoolithSurfaceSubsystem::QueryCell(FCell& Cell, const FVector& Point, floa
 			continue;
 		}
 		const int32 Material = Cell.Materials.IsValidIndex(T) ? Cell.Materials[T] : DefaultMaterial;
-		const noolith::GameMaterial* M = Library && Material >= 0 && Material < static_cast<int32>(Library->Materials().size())
-			? &Library->Materials()[Material] : nullptr;
-		const bool bPassable = M && (M->flags & noolith::GameMaterial::Passable) != 0;
+		const FNoolithGameMaterial* M = MaterialList.IsValidIndex(Material) ? &MaterialList[Material] : nullptr;
+		const bool bPassable = M && (M->Info.flags & NOOLITH_MATERIAL_PASSABLE) != 0;
 		if ((Skip == ENoolithSurfaceSkip::Passable && bPassable) ||
-			(Skip == ENoolithSurfaceSkip::ActorObstacle && M && (M->flags & noolith::GameMaterial::ActorObstacle) != 0))
+			(Skip == ENoolithSurfaceSkip::ActorObstacle && M && (M->Info.flags & NOOLITH_MATERIAL_ACTOR_OBSTACLE) != 0))
 		{
 			continue;
 		}
@@ -273,16 +286,39 @@ bool UNoolithSurfaceSubsystem::QueryCell(FCell& Cell, const FVector& Point, floa
 		Out.GroundZ = Z;
 		Out.MaterialIndex = Material;
 		Out.bPassable = bPassable;
-		Out.bLiquid = M && (M->flags & noolith::GameMaterial::Liquid) != 0;
-		Out.MaterialName = M ? FString(UTF8_TO_TCHAR(M->name.c_str())) : FString();
+		Out.bLiquid = M && (M->Info.flags & NOOLITH_MATERIAL_LIQUID) != 0;
+		Out.MaterialName = M ? M->Name : FString();
 	}
 	return bFound;
 }
 
-const noolith::GameMaterial* UNoolithSurfaceSubsystem::GetMaterial(int32 Index)
+const FNoolithGameMaterial* UNoolithSurfaceSubsystem::GetMaterial(int32 Index)
 {
-	const noolith::GameMaterialLibrary* Library = GetMaterials();
-	return Library && Index >= 0 && Index < static_cast<int32>(Library->Materials().size()) ? &Library->Materials()[Index] : nullptr;
+	GetMaterials();
+	return MaterialList.IsValidIndex(Index) ? &MaterialList[Index] : nullptr;
+}
+
+int32 UNoolithSurfaceSubsystem::FindMaterial(const FString& Name)
+{
+	const NoolithMaterials* Library = GetMaterials();
+	if (!Library)
+	{
+		return INDEX_NONE;
+	}
+	const FNoolithUtf8 Text(Name);
+	const int32 Index = noolith_materials_index_of(Library, Text.Str());
+	return Index >= 0 ? Index : INDEX_NONE;
+}
+
+bool UNoolithSurfaceSubsystem::GetPairList(int32 Index0, int32 Index1, int32 Kind, TArray<FString>& Out)
+{
+	Out.Reset();
+	const NoolithMaterials* Library = GetMaterials();
+	if (!Library || Index0 < 0 || Index1 < 0)
+	{
+		return false;
+	}
+	return noolith_materials_pair_list(Library, Index0, Index1, Kind, &AddSurfacePairText, &Out) >= 0;
 }
 
 bool UNoolithSurfaceSubsystem::FindMaterialAt(const FVector& Point, FNoolithSurfaceHit& Out, float Tolerance)
@@ -335,14 +371,14 @@ bool UNoolithSurfaceSubsystem::FindMaterialAt(const FVector& Point, FNoolithSurf
 					continue;
 				}
 				const int32 Material = Cell->Materials.IsValidIndex(T) ? Cell->Materials[T] : DefaultMaterial;
-				const noolith::GameMaterial* M = GetMaterial(Material);
+				const FNoolithGameMaterial* M = GetMaterial(Material);
 				BestDistance = Dist;
 				bFound = true;
 				Out.GroundZ = Q.Z;
 				Out.MaterialIndex = Material;
-				Out.bPassable = M && (M->flags & noolith::GameMaterial::Passable) != 0;
-				Out.bLiquid = M && (M->flags & noolith::GameMaterial::Liquid) != 0;
-				Out.MaterialName = M ? FString(UTF8_TO_TCHAR(M->name.c_str())) : FString();
+				Out.bPassable = M && (M->Info.flags & NOOLITH_MATERIAL_PASSABLE) != 0;
+				Out.bLiquid = M && (M->Info.flags & NOOLITH_MATERIAL_LIQUID) != 0;
+				Out.MaterialName = M ? M->Name : FString();
 			}
 		}
 	}
@@ -390,8 +426,6 @@ bool UNoolithSurfaceSubsystem::FindSurface(const FVector& Point, float Up, float
 int32 UNoolithSurfaceSubsystem::GatherTriangles(float MinX, float MinY, float MaxX, float MaxY, float Bottom, float Top, TArray<FVector4f>& Out,
 	bool bSkipPassable)
 {
-	const noolith::GameMaterialLibrary* Library = Materials.get();
-	const int32 MaterialCount = Library ? static_cast<int32>(Library->Materials().size()) : 0;
 	// As FindSurface: triangles sit in the cell holding their centre, so look up to 30 m into the neighbours.
 	const int32 CX0 = FMath::FloorToInt((MinX - 3000.0f) / CellSize), CX1 = FMath::FloorToInt((MaxX + 3000.0f) / CellSize);
 	const int32 CY0 = FMath::FloorToInt((MinY - 3000.0f) / CellSize), CY1 = FMath::FloorToInt((MaxY + 3000.0f) / CellSize);
@@ -433,12 +467,12 @@ int32 UNoolithSurfaceSubsystem::GatherTriangles(float MinX, float MinY, float Ma
 							continue;
 						}
 						const int32 Material = Cell->Materials.IsValidIndex(T) ? Cell->Materials[T] : DefaultMaterial;
-						const noolith::GameMaterial* M = Material >= 0 && Material < MaterialCount ? &Library->Materials()[Material] : nullptr;
-						if (bSkipPassable && M && (M->flags & noolith::GameMaterial::Passable) != 0)
+						const FNoolithGameMaterial* M = MaterialList.IsValidIndex(Material) ? &MaterialList[Material] : nullptr;
+						if (bSkipPassable && M && (M->Info.flags & NOOLITH_MATERIAL_PASSABLE) != 0)
 						{
 							continue;
 						}
-						const float Liquid = M && (M->flags & noolith::GameMaterial::Liquid) != 0 ? 1.0f : 0.0f;
+						const float Liquid = M && (M->Info.flags & NOOLITH_MATERIAL_LIQUID) != 0 ? 1.0f : 0.0f;
 						Out.Add(FVector4f(A.Y * 0.01f, A.Z * 0.01f, A.X * 0.01f, Liquid));
 						Out.Add(FVector4f(B.Y * 0.01f, B.Z * 0.01f, B.X * 0.01f, 0.0f));
 						Out.Add(FVector4f(C.Y * 0.01f, C.Z * 0.01f, C.X * 0.01f, 0.0f));

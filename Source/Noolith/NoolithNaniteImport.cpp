@@ -23,7 +23,6 @@
 #include "NoolithMeshLoader.h"
 #include "NoolithProgress.h"
 #include "NoolithSurfaces.h"
-#include "NoolithData/GameMaterials.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Dom/JsonObject.h"
@@ -84,16 +83,13 @@ namespace NoolithNaniteImport
 		{
 			// Bushes and grass are walk-through in the game: leave them out of the collision.
 			static FString LoadedFor;
-			static TSharedPtr<noolith::GameMaterialLibrary> Materials;
+			static FNoolithMaterialsPtr Materials(nullptr, &noolith_materials_free);
 			if (LoadedFor != Game)
 			{
 				LoadedFor = Game;
 				Materials = NoolithLoadGameMaterials(GameDataDir(Game));
 			}
-			if (Materials)
-			{
-				NoolithRemovePassableTriangles(Data, *Materials);
-			}
+			NoolithRemovePassableTriangles(Data, Materials.get());
 			if (Data.Indices.Num() == 0)
 			{
 				return true; // nothing solid in this cell
