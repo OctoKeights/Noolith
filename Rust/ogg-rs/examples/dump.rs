@@ -1,8 +1,10 @@
 //! Prints what the port does with made-up input, for comparing with libogg
 //! (compare/dump.c prints the same from the C library). See compare/compare.sh.
 //!
-//!   dump bits <seed>      the bit packers, both bit orders: written, then read back
-//!   dump framing <seed>   packets into pages, then the bytes (some damaged) back into packets
+//!     dump bits <seed>      the bit packers, both bit orders: written, then
+//!                           read back
+//!     dump framing <seed>   packets into pages, then the bytes (some
+//!                           damaged) back into packets
 
 #![allow(clippy::manual_is_multiple_of, dead_code)]
 
@@ -378,7 +380,7 @@ fn main() {
     }
 }
 
-/// What `dump <what> <seed>` prints.
+/// Returns what `dump <what> <seed>` prints.
 pub fn run(what: &str, seed: u32) -> Option<String> {
     let mut random = Random(seed);
     let mut out = String::new();
@@ -390,7 +392,7 @@ pub fn run(what: &str, seed: u32) -> Option<String> {
     Some(out)
 }
 
-/// The hash the dumps use, for tests/golden.rs.
+/// Returns the hash the dumps use, for tests/golden.rs.
 pub fn hash_of(text: &str) -> u32 {
     hash(text.as_bytes())
 }

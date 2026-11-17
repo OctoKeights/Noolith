@@ -1,6 +1,7 @@
-//! The dumps of examples/dump.rs for seeds 1 to 40, against what libogg 1.3.5 printed for
-//! them (compare/dump.c, hashed): the port checked against the C library without it there.
-//! compare/compare.sh does the same against the library itself, for as many seeds as wanted.
+//! The dumps of examples/dump.rs for seeds 1 to 40, against what libogg 1.3.5
+//! printed for them (compare/dump.c, hashed): the port checked against the C
+//! library without it there. compare/compare.sh does the same against the
+//! library itself, for as many seeds as wanted.
 
 #[path = "../examples/dump.rs"]
 mod dump;
