@@ -1,0 +1,87 @@
+# Idiomatic Rust
+
+The port in `Rust/` was written close to the C++ it comes from, so that the two could be
+compared line by line while it was made. Now that it is checked against the C++ on the games'
+own data, its code no longer has to look like the C++: this pass makes it idiomatic Rust
+throughout, as long as what it produces stays the same.
+
+It follows Sam's Rust skill (the "rust" skill on his MCPmarket account: the conventions of the
+Rust Book, the Rust API Guidelines and RFC 430), as Noolith's rules below adapt it.
+
+## What stays fixed
+
+- **What the code produces.** Every change still has to pass `cargo test`, `Rust/parity.sh` on
+  all four games (no difference from the C++), and, for `ogg-rs` and `theora-rs`, their
+  `compare/compare.sh` against the C libraries and parity.sh's `video`.
+- **`noolith.h`.** The C interface Unreal links against does not change, so Unreal's C++
+  needs no change and no new build. The Rust APIs between the crates may change freely, with
+  the crates that use them changed in the same commit.
+- **Where each module comes from.** A module's docs still name the C++ file (and the OpenXRay
+  class or function) it is a port of, so that a difference found by the parity check can be
+  traced, but its code is shaped as Rust, not as the C++.
+- **The repository's rules** (`CLAUDE.md`): small commits, each pushed; nothing from the games;
+  quiet logs; `#![forbid(unsafe_code)]` everywhere but `noolith-ffi` and `noolith-script`.
+
+## Dependencies
+
+Sam allows a few well-known crates where they do the job better than code of our own, such as
+`thiserror` for error types and `rayon` for data parallelism. Cloud sessions can't reach
+crates.io so far (package installs are off in the account's network settings), so until one
+can, the code uses the standard library: error types written by hand (what `thiserror` would
+generate) and `std::thread::scope`. When a crate goes in, the "no third-party crates" rule in
+`CLAUDE.md` and `docs/RUST_REWRITE.md` changes with it.
+
+## What idiomatic means here
+
+1. **Errors.** Each crate has typed errors (an enum per area, implementing `Display` and
+   `std::error::Error`, with `From` for the errors it wraps) in place of `Result<_, String>`,
+   and `?` to pass them on. No `unwrap`, `expect` or `panic!` in library code but for an
+   invariant the code itself guarantees, and then `expect` says what it is.
+2. **Types.** Enums for closed sets that the C++ keeps as integers or flags (raw values stay at
+   the edges: the files' formats, `noolith.h`, the scripts). Newtypes where two ids or units
+   are easy to mix up. An enum or a small struct for a `bool` argument whose meaning isn't
+   clear at the call.
+3. **Ownership.** Borrow in arguments (`&str`, `&[T]`, `&Path`), no clones that are only there
+   to satisfy the borrow checker, iterators in place of index loops, and lazy iterators until a
+   collection is needed.
+4. **API.** Methods where a function has a clear receiver; private fields where a type has
+   invariants to keep (not as a rule for plain data); `Debug` on every public type, and
+   `Clone`, `PartialEq`, `Default`, `From` and `Display` where they make sense; builders for
+   types with many optional settings.
+5. **Structure.** Small functions with one job, and the largest files (the UI's controls,
+   windows and actor menu, the particles, the anomalies, the weapons) split into submodules
+   where that makes them easier to follow.
+6. **Unsafe.** Narrow `unsafe` blocks around the operations that need them, each with its
+   `SAFETY:` comment (the move to the 2024 edition wrapped whole function bodies in
+   `noolith-ffi` and `noolith-script`; this pass narrows them).
+7. **Docs.** Rustdoc on every public item, with an example on each crate's main entry points
+   (examples use `?`, not `unwrap`), and the comment style the crates already keep.
+8. **Tooling.** `cargo fmt`, Clippy with no warnings (CI's is pinned to 1.99.0), `cargo test`.
+
+## Order and process
+
+Straight through, crate by crate, starting where the others depend:
+
+1. `noolith-data`: the foundations (text, `cpp`, chunks, compression, archives, the virtual
+   file system, configs, JSON, paths, installs), then the formats (textures, meshes, OGF,
+   animations, levels, details, AI graphs, spawns, particles, weather, sounds, materials,
+   light animations, video), the converter, the game rules (`game/`) and the UI (`ui/`).
+2. `noolith-script`, then `noolith-ffi`, `noolith-converter` and `noolith-parity`.
+3. `ogg-rs` and `theora-rs`, which go to repositories of their own.
+
+Each module, or small group of modules, is one commit: rewritten, its users updated, the tests
+and Clippy clean, and the parity dumps that cover it unchanged; the full parity check runs at
+the end of each group before it is pushed.
+
+## Progress
+
+| Crate | State |
+|---|---|
+| All | On the 2024 edition (Nov 2026) |
+| `noolith-data` | |
+| `noolith-script` | |
+| `noolith-ffi` | |
+| `noolith-converter` | |
+| `noolith-parity` | |
+| `ogg-rs` | |
+| `theora-rs` | |
