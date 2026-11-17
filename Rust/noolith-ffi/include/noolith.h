@@ -545,6 +545,11 @@ bool noolith_game_take_use_request(const NoolithGame* game);
 /* The HUD's tip for what the player looks at (65535: nothing), else the pick-up's. */
 void noolith_game_show_use_tip(const NoolithGame* game, const NoolithEngine* engine, uint16_t looked_at);
 
+/* The names a hands motion may have in a model, as X-Ray looks them up: the name, then its
+   numbered variants name0 .. name7, of which X-Ray plays one the model has at random (else the
+   name). Needs no game. */
+void noolith_hud_each_motion_variant(NoolithStr motion, NoolithEachStr each, void* user);
+
 /* ---- the level's talks, the main menu, the UI ------------------------------------------ */
 
 /* The hands may show the weapon (the scripts haven't hidden or blocked it); true with none. */

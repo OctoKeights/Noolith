@@ -12,6 +12,7 @@
 
 pub mod combat;
 pub mod game_graph;
+pub mod hud;
 pub mod details;
 pub mod ini;
 pub mod level_spawn;

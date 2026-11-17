@@ -1242,6 +1242,18 @@ fn the_game_graph_through_the_interface_is_the_rusts() {
     eprintln!("{} game graphs the same through the interface", files.len());
 }
 
+/// The HUD's motion variants through the interface are the data crate's.
+#[test]
+fn the_huds_motion_variants() {
+    use noolith_data::game::player_hud::PlayerHud;
+    let Some(program) = build("hud") else { return };
+    let motions = ["anm_idle", "anm_shots", ""];
+    let through = String::from_utf8(run(&program, &motions)).unwrap();
+    let direct: String = motions.iter().map(|m| format!("{m}:{}\n", PlayerHud::motion_variants(m).iter().map(|v| format!(" {v}")).collect::<String>())).collect();
+    assert_eq!(through, direct);
+    assert!(through.starts_with("anm_idle: anm_idle anm_idle0 anm_idle1 "), "{through}");
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]
