@@ -12,11 +12,11 @@
 #include "NoolithSound.h"
 
 #include "NoolithScriptEngine.h"
-#include "NoolithData/Game/PlayerHud.h"
-#include "NoolithData/Paths.h"
-#include "NoolithData/SavedGame.h"
-#include "NoolithData/Ui/UiCore.h"
-#include "NoolithData/Video.h"
+#include "NoolithText.h"
+
+#include "noolith.h"
+
+#include <memory>
 
 #include "Components/AudioComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -155,14 +155,21 @@ public:
 	}
 
 	/** This frame's quads (copied: the engine's list changes every frame); the videos among them play on. */
-	void SetQuads(const std::vector<noolith::ui::DrawQuad>& InQuads)
+	void SetQuads(TConstArrayView<NoolithDrawQuad> InQuads)
 	{
-		Quads = InQuads;
+		Quads.Reset(InQuads.Num());
+		for (const NoolithDrawQuad& In : InQuads)
+		{
+			FQuad& Quad = Quads.AddDefaulted_GetRef();
+			Quad.Texture = NoolithToString(In.texture);
+			Quad.Draw = In;
+			Quad.Draw.texture = NoolithStr{};
+		}
 		const double Now = FPlatformTime::Seconds();
 		TSet<const FEntry*> Updated;
-		for (const noolith::ui::DrawQuad& Quad : Quads)
+		for (const FQuad& Quad : Quads)
 		{
-			const FEntry* Entry = Find(FString(UTF8_TO_TCHAR(Quad.texture.c_str())));
+			const FEntry* Entry = Find(Quad.Texture);
 			if (Entry && Entry->Video && !Updated.Contains(Entry))
 			{
 				Updated.Add(Entry);
@@ -189,15 +196,14 @@ public:
 	{
 		TMap<FString, int32> Counts;
 		TMap<FString, FBox2f> Bounds;
-		for (const noolith::ui::DrawQuad& Quad : Quads)
+		for (const FQuad& Quad : Quads)
 		{
-			const FString Texture(UTF8_TO_TCHAR(Quad.texture.c_str()));
-			++Counts.FindOrAdd(Texture);
-			FBox2f& Box = Bounds.FindOrAdd(Texture, FBox2f(ForceInit));
-			Box += FVector2f(Quad.screen.x1, Quad.screen.y1);
-			Box += FVector2f(Quad.screen.x2, Quad.screen.y2);
+			++Counts.FindOrAdd(Quad.Texture);
+			FBox2f& Box = Bounds.FindOrAdd(Quad.Texture, FBox2f(ForceInit));
+			Box += FVector2f(Quad.Draw.screen.x1, Quad.Draw.screen.y1);
+			Box += FVector2f(Quad.Draw.screen.x2, Quad.Draw.screen.y2);
 		}
-		UE_LOG(LogNoolith, Display, TEXT("UI: %d quads, %d textures"), static_cast<int32>(Quads.size()), Counts.Num());
+		UE_LOG(LogNoolith, Display, TEXT("UI: %d quads, %d textures"), Quads.Num(), Counts.Num());
 		for (const TPair<FString, int32>& It : Counts)
 		{
 			const FBox2f& Box = Bounds[It.Key];
@@ -215,7 +221,7 @@ public:
 		int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
 	{
 		const FVector2f Size = AllottedGeometry.GetLocalSize();
-		const FVector2f Scale(Size.X / noolith::ui::kBaseWidth, Size.Y / noolith::ui::kBaseHeight);
+		const FVector2f Scale(Size.X / NOOLITH_UI_WIDTH, Size.Y / NOOLITH_UI_HEIGHT);
 		const FSlateRenderTransform& Transform = AllottedGeometry.GetAccumulatedRenderTransform();
 
 		// Consecutive quads with the same texture and clipping go in one batch.
@@ -223,7 +229,7 @@ public:
 		TArray<SlateIndex> Indexes;
 		const FEntry* Batch = nullptr;
 		bool bClipped = false;
-		noolith::ui::Rect Clip;
+		NoolithRect Clip = {};
 		auto Flush = [&]()
 		{
 			if (Batch && Indexes.Num() > 0)
@@ -238,13 +244,14 @@ public:
 				bClipped = false;
 			}
 		};
-		for (const noolith::ui::DrawQuad& Quad : Quads)
+		for (const FQuad& Drawn : Quads)
 		{
-			const FEntry* Entry = Find(FString(UTF8_TO_TCHAR(Quad.texture.c_str())));
+			const FEntry* Entry = Find(Drawn.Texture);
 			if (!Entry)
 			{
 				continue;
 			}
+			const NoolithDrawQuad& Quad = Drawn.Draw;
 			const bool bSameClip = Quad.clipped == bClipped && (!bClipped || (Quad.scissor.x1 == Clip.x1 && Quad.scissor.y1 == Clip.y1 && Quad.scissor.x2 == Clip.x2 && Quad.scissor.y2 == Clip.y2));
 			if (Entry != Batch || !bSameClip)
 			{
@@ -258,7 +265,8 @@ public:
 					OutDrawElements.PushClip(FSlateClippingZone(AllottedGeometry.GetRenderBoundingRect(Local)));
 				}
 			}
-			const FColor Color(noolith::ui::ColorR(Quad.color), noolith::ui::ColorG(Quad.color), noolith::ui::ColorB(Quad.color), noolith::ui::ColorA(Quad.color));
+			// 0xAARRGGBB
+			const FColor Color(static_cast<uint8>(Quad.color >> 16), static_cast<uint8>(Quad.color >> 8), static_cast<uint8>(Quad.color), static_cast<uint8>(Quad.color >> 24));
 			// Texels 0,0,-1,-1: the whole texture.
 			const bool bWhole = Quad.texels.x2 < 0.0f && Quad.texels.y2 < 0.0f;
 			const float U1 = bWhole ? 0.0f : Quad.texels.x1 / Entry->Size.X, V1 = bWhole ? 0.0f : Quad.texels.y1 / Entry->Size.Y;
@@ -354,42 +362,51 @@ public:
 	}
 
 private:
+	using FVideoPtr = std::unique_ptr<NoolithVideo, decltype(&noolith_video_free)>;
+
+	/** A quad of the frame, its texture's name kept (the engine's text goes with its next list). */
+	struct FQuad
+	{
+		FString Texture;
+		NoolithDrawQuad Draw = {}; // Draw.texture isn't kept: use Texture
+	};
+
 	struct FEntry
 	{
 		TSharedPtr<FSlateBrush> Brush;
 		FSlateResourceHandle Handle;
 		FVector2f Size = FVector2f(1.0f, 1.0f);
 		// A video (X-Ray plays "<texture>.ogm" in place of the texture): decoded into its own texture.
-		TUniquePtr<noolith::TheoraVideo> Video;
+		FVideoPtr Video{nullptr, &noolith_video_free};
 		TStrongObjectPtr<UTexture2D> VideoTexture;
 		mutable double VideoStart = 0.0, VideoShown = 0.0;
 	};
 
 	/** The video for a texture name, if the game has "textures/<name>.ogm" (X-Ray looks for it first). */
-	static TUniquePtr<noolith::TheoraVideo> OpenVideo(const FString& DataDir, const FString& Texture)
+	static FVideoPtr OpenVideo(const FString& DataDir, const FString& Texture)
 	{
 		const FString Base = FPaths::Combine(DataDir, TEXT("textures"), Texture.Replace(TEXT("\\"), TEXT("/")).ToLower());
 		const FString File = Base + TEXT(".ogm");
-		if (DataDir.IsEmpty() || !noolith::TheoraVideo::Supported() || !IFileManager::Get().FileExists(*File))
+		FVideoPtr Video(nullptr, &noolith_video_free);
+		if (DataDir.IsEmpty() || !IFileManager::Get().FileExists(*File))
 		{
-			return nullptr;
+			return Video;
 		}
 		TArray<uint8> Bytes;
 		if (!FFileHelper::LoadFileToArray(Bytes, *File))
 		{
-			return nullptr;
+			return Video;
 		}
-		auto Video = MakeUnique<noolith::TheoraVideo>();
-		std::string Error;
-		if (!Video->Open(std::vector<std::uint8_t>(Bytes.GetData(), Bytes.GetData() + Bytes.Num()), &Error))
+		Video.reset(noolith_video_open(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}));
+		if (!Video)
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("UI: video %s: %s"), *File, UTF8_TO_TCHAR(Error.c_str()));
-			return nullptr;
+			UE_LOG(LogNoolith, Warning, TEXT("UI: video %s: %s"), *File, *NoolithToString(noolith_last_error()));
+			return Video;
 		}
 		TArray<uint8> Alpha;
 		if (FFileHelper::LoadFileToArray(Alpha, *(Base + TEXT("#alpha.ogm")), FILEREAD_Silent))
 		{
-			Video->OpenAlpha(std::vector<std::uint8_t>(Alpha.GetData(), Alpha.GetData() + Alpha.Num()));
+			noolith_video_open_alpha(Video.get(), NoolithStr{reinterpret_cast<const char*>(Alpha.GetData()), static_cast<size_t>(Alpha.Num())});
 		}
 		return Video;
 	}
@@ -414,9 +431,9 @@ private:
 		return Texture;
 	}
 
-	static UTexture2D* MakeVideoTexture(const noolith::TheoraVideo& Video)
+	static UTexture2D* MakeVideoTexture(const NoolithVideo* Video)
 	{
-		UTexture2D* Texture = UTexture2D::CreateTransient(Video.SurfaceWidth(), Video.SurfaceHeight(), PF_B8G8R8A8);
+		UTexture2D* Texture = UTexture2D::CreateTransient(noolith_video_surface_width(Video), noolith_video_surface_height(Video), PF_B8G8R8A8);
 		if (!Texture)
 		{
 			return nullptr;
@@ -426,8 +443,12 @@ private:
 		Texture->NeverStream = true;
 		FTexture2DMipMap& Mip = Texture->GetPlatformData()->Mips[0];
 		void* Data = Mip.BulkData.Lock(LOCK_READ_WRITE);
-		const std::vector<std::uint8_t>& Pixels = Video.Bgra();
-		FMemory::Memcpy(Data, Pixels.data(), FMath::Min<int64>(Pixels.size(), Mip.BulkData.GetBulkDataSize()));
+		size_t PixelBytes = 0;
+		const uint8_t* Pixels = noolith_video_bgra(Video, &PixelBytes);
+		if (Pixels)
+		{
+			FMemory::Memcpy(Data, Pixels, FMath::Min<int64>(static_cast<int64>(PixelBytes), Mip.BulkData.GetBulkDataSize()));
+		}
 		Mip.BulkData.Unlock();
 		Texture->UpdateResource();
 		return Texture;
@@ -436,7 +457,7 @@ private:
 	/** Brings a video to the time it has played since it was first shown, uploading a new picture. */
 	static void UpdateVideo(const FEntry& Entry, double Now)
 	{
-		noolith::TheoraVideo& Video = *Entry.Video;
+		NoolithVideo* Video = Entry.Video.get();
 		UTexture2D* Texture = Entry.VideoTexture.Get();
 		// Off screen for a while: it carries on where it stopped (no long decode to catch up).
 		if (Now - Entry.VideoShown > 0.5)
@@ -445,16 +466,21 @@ private:
 		}
 		Entry.VideoShown = Now;
 		const uint32 TimeMs = static_cast<uint32>(FMath::Max(0.0, Now - Entry.VideoStart) * 1000.0);
-		if (!Texture || !Video.Update(TimeMs, true))
+		if (!Texture || !Video || !noolith_video_update(Video, TimeMs, true))
 		{
 			return;
 		}
 		// The video's own rectangle (the rest of the surface stays black); the copy is the render thread's.
-		const uint32 Pitch = static_cast<uint32>(Video.SurfaceWidth()) * 4u;
-		const std::vector<std::uint8_t>& Pixels = Video.Bgra();
-		uint8* Copy = static_cast<uint8*>(FMemory::Malloc(Pixels.size()));
-		FMemory::Memcpy(Copy, Pixels.data(), Pixels.size());
-		FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, static_cast<uint32>(Video.Width()), static_cast<uint32>(Video.Height()));
+		const uint32 Pitch = static_cast<uint32>(noolith_video_surface_width(Video)) * 4u;
+		size_t PixelBytes = 0;
+		const uint8_t* Pixels = noolith_video_bgra(Video, &PixelBytes);
+		if (!Pixels || PixelBytes == 0)
+		{
+			return;
+		}
+		uint8* Copy = static_cast<uint8*>(FMemory::Malloc(PixelBytes));
+		FMemory::Memcpy(Copy, Pixels, PixelBytes);
+		FUpdateTextureRegion2D* Region = new FUpdateTextureRegion2D(0, 0, 0, 0, static_cast<uint32>(noolith_video_width(Video)), static_cast<uint32>(noolith_video_height(Video)));
 		Texture->UpdateTextureRegions(0, 1, Region, Pitch, 4, Copy, [](uint8* Data, const FUpdateTextureRegion2D* Regions)
 		{
 			FMemory::Free(Data);
@@ -474,8 +500,8 @@ private:
 		FString Error;
 		// "$white": plain colour (the crosshair's lines, X-Ray's hud\crosshair shader).
 		UTexture2D* White = Texture == TEXT("$white") ? MakeWhiteTexture() : nullptr;
-		TUniquePtr<noolith::TheoraVideo> Video = !White && AssetSubsystem ? OpenVideo(AssetSubsystem->GetGameDataDir(), Texture) : nullptr;
-		UTexture2D* VideoTexture = Video ? MakeVideoTexture(*Video) : nullptr;
+		FVideoPtr Video = !White && AssetSubsystem ? OpenVideo(AssetSubsystem->GetGameDataDir(), Texture) : FVideoPtr(nullptr, &noolith_video_free);
+		UTexture2D* VideoTexture = Video ? MakeVideoTexture(Video.get()) : nullptr;
 		UTexture* Loaded = White ? White : VideoTexture ? VideoTexture
 			: AssetSubsystem ? AssetSubsystem->TryLoadTexture(TEXT("textures/") + Texture.Replace(TEXT("\\"), TEXT("/")), Error) : nullptr;
 		if (UTexture2D* Texture2D = Cast<UTexture2D>(Loaded))
@@ -517,7 +543,7 @@ private:
 	{
 		const FVector2f Local = Geometry.AbsoluteToLocal(Event.GetScreenSpacePosition());
 		const FVector2f Size = Geometry.GetLocalSize();
-		return FVector2f(Local.X * noolith::ui::kBaseWidth / FMath::Max(1.0f, Size.X), Local.Y * noolith::ui::kBaseHeight / FMath::Max(1.0f, Size.Y));
+		return FVector2f(Local.X * NOOLITH_UI_WIDTH / FMath::Max(1.0f, Size.X), Local.Y * NOOLITH_UI_HEIGHT / FMath::Max(1.0f, Size.Y));
 	}
 
 	FReply MouseButton(const FGeometry& Geometry, const FPointerEvent& Event, bool bDown)
@@ -553,7 +579,7 @@ private:
 
 	TWeakObjectPtr<UNoolithGameUiSubsystem> Owner;
 	TWeakObjectPtr<UNoolithAssetSubsystem> Assets;
-	std::vector<noolith::ui::DrawQuad> Quads;
+	TArray<FQuad> Quads;
 	mutable TMap<FString, TUniquePtr<FEntry>> Textures;
 };
 
@@ -883,7 +909,8 @@ FString UNoolithGameUiSubsystem::SaveFile(const FString& Name) const
 	{
 		return FString();
 	}
-	return FPaths::Combine(Engine->GetSavesDir(), Name + UTF8_TO_TCHAR(noolith::SavedGameExtension(TCHAR_TO_UTF8(*GameOf(GetWorld()))).c_str()));
+	const FNoolithUtf8 GameText(GameOf(GetWorld()));
+	return FPaths::Combine(Engine->GetSavesDir(), Name + NoolithToString(noolith_saved_game_extension(GameText.Str())));
 }
 
 void UNoolithGameUiSubsystem::SaveGame(const FString& Name)
@@ -905,9 +932,12 @@ void UNoolithGameUiSubsystem::SaveGame(const FString& Name)
 		UE_LOG(LogNoolith, Warning, TEXT("Noolith: nothing to save (no level running)."));
 		return;
 	}
-	noolith::SavedGame Save;
-	Save.game = TCHAR_TO_UTF8(*GameOf(World));
-	Save.level = TCHAR_TO_UTF8(*Level);
+	// The text the save points at lives here until it's written.
+	NoolithSavedGame Save;
+	noolith_saved_game_init(&Save);
+	const FNoolithUtf8 GameText(GameOf(World)), LevelText(Level);
+	Save.game = GameText.Str();
+	Save.level = LevelText.Str();
 	FVector Feet = Player->GetActorLocation();
 	if (const UCapsuleComponent* Capsule = Player->GetCapsuleComponent())
 	{
@@ -919,29 +949,36 @@ void UNoolithGameUiSubsystem::SaveGame(const FString& Name)
 	const FRotator View = PC->GetControlRotation();
 	Save.yaw = View.Yaw;
 	Save.pitch = FRotator::NormalizeAxis(View.Pitch);
+	FString Weather, ActorJson, WorldJson;
 	if (const UNoolithEnvironmentSubsystem* Environment = UNoolithEnvironmentSubsystem::Get(World))
 	{
-		Save.timeOfDay = Environment->GetTimeOfDay();
-		Save.weather = TCHAR_TO_UTF8(*Environment->GetWeatherName());
+		Save.time_of_day = Environment->GetTimeOfDay();
+		Weather = Environment->GetWeatherName();
 	}
 	if (const FNoolithScriptEngine* Engine = Scripts(false))
 	{
-		Save.gameTime = Engine->GetGameTime();
+		Save.game_time = Engine->GetGameTime();
 		if (Engine->HasActor())
 		{
-			Save.actor = TCHAR_TO_UTF8(*Engine->GetActorJson());
-			Save.actorHealth = Engine->GetActorStatus().Health;
-			Save.world = TCHAR_TO_UTF8(*Engine->GetWorldJson());
+			ActorJson = Engine->GetActorJson();
+			Save.actor_health = Engine->GetActorStatus().Health;
+			WorldJson = Engine->GetWorldJson();
 		}
 	}
-	Save.realTime = TCHAR_TO_UTF8(*FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S")));
-	if (Save.Write(noolith::PathFromUtf8(TCHAR_TO_UTF8(*File))))
+	const FNoolithUtf8 WeatherText(Weather), ActorText(ActorJson), WorldText(WorldJson);
+	const FNoolithUtf8 RealTimeText(FDateTime::Now().ToString(TEXT("%Y-%m-%d %H:%M:%S")));
+	Save.weather = WeatherText.Str();
+	Save.actor = ActorText.Str();
+	Save.world = WorldText.Str();
+	Save.real_time = RealTimeText.Str();
+	const FNoolithUtf8 Path(File);
+	if (noolith_saved_game_write(Path.Str(), &Save))
 	{
 		UE_LOG(LogNoolith, Display, TEXT("Noolith: saved %s (%s)"), *Name, *Level);
 	}
 	else
 	{
-		UE_LOG(LogNoolith, Warning, TEXT("Noolith: couldn't write %s"), *File);
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: couldn't write %s: %s"), *File, *NoolithToString(noolith_last_error()));
 	}
 }
 
@@ -949,30 +986,33 @@ void UNoolithGameUiSubsystem::LoadGame(const FString& Name)
 {
 	UWorld* World = GetWorld();
 	const FString File = SaveFile(Name);
-	noolith::SavedGame Save;
-	if (File.IsEmpty() || !Save.Read(noolith::PathFromUtf8(TCHAR_TO_UTF8(*File))))
+	NoolithSavedGame Save;
+	const FNoolithUtf8 Path(File);
+	const std::unique_ptr<NoolithSavedGameText, decltype(&noolith_saved_game_text_free)> SaveText(
+		File.IsEmpty() ? nullptr : noolith_saved_game_read(Path.Str(), &Save), &noolith_saved_game_text_free);
+	if (!SaveText)
 	{
 		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s isn't a saved game Noolith can load."), *Name);
 		return;
 	}
-	const FString Game = UTF8_TO_TCHAR(Save.game.c_str());
-	const FString Level = UTF8_TO_TCHAR(Save.level.c_str());
+	const FString Game = NoolithToString(Save.game);
+	const FString Level = NoolithToString(Save.level);
 	if (UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(World))
 	{
 		Assets->SetNextStart(FVector(Save.position[0], Save.position[1], Save.position[2]),
 			FRotator(static_cast<float>(Save.pitch), static_cast<float>(Save.yaw), 0.0f),
-			static_cast<float>(Save.timeOfDay), UTF8_TO_TCHAR(Save.weather.c_str()));
+			static_cast<float>(Save.time_of_day), NoolithToString(Save.weather));
 	}
 	UE_LOG(LogNoolith, Display, TEXT("Noolith: loading %s (%s)"), *Name, *Level);
 	if (FNoolithScriptEngine* Engine = Scripts(false))
 	{
 		// The player as saved (a save from before the inventory was kept: a new game's player).
-		if (Save.actor.empty() || !Engine->SetActorJson(UTF8_TO_TCHAR(Save.actor.c_str())))
+		if (Save.actor.size == 0 || !Engine->SetActorJson(NoolithToString(Save.actor)))
 		{
 			Engine->NewGameActor();
 		}
 		// The items lying in the levels (what was dropped, what was taken).
-		Engine->SetWorldJson(UTF8_TO_TCHAR(Save.world.c_str()));
+		Engine->SetWorldJson(NoolithToString(Save.world));
 	}
 	CloseMainMenu();
 	if (GEngine)
@@ -1011,15 +1051,19 @@ void UNoolithGameUiSubsystem::RunPending()
 		{
 			FNoolithScriptEngine* Engine = Scripts(false);
 			const FString Dir = Engine ? Engine->GetSavesDir() : FString();
-			const std::string Last = noolith::LastSavedGame(noolith::PathFromUtf8(TCHAR_TO_UTF8(*Dir)),
-				noolith::SavedGameExtension(TCHAR_TO_UTF8(*GameOf(World))));
-			if (Last.empty())
+			const FNoolithUtf8 DirText(Dir), GameText(GameOf(World));
+			FString Last;
+			noolith_saved_game_last(DirText.Str(), noolith_saved_game_extension(GameText.Str()), [](void* User, NoolithStr Text)
+			{
+				*static_cast<FString*>(User) = NoolithToString(Text);
+			}, &Last);
+			if (Last.IsEmpty())
 			{
 				UE_LOG(LogNoolith, Display, TEXT("Noolith: no saved game to load."));
 			}
 			else
 			{
-				LoadGame(UTF8_TO_TCHAR(Last.c_str()));
+				LoadGame(Last);
 			}
 		}
 		else if (Command.StartsWith(TEXT("load ")))
@@ -1111,10 +1155,7 @@ void UNoolithGameUiSubsystem::Tick(float DeltaTime)
 	}
 	if (Widget.IsValid())
 	{
-		if (const noolith::ui::DrawList* List = Engine->GetUiDrawList())
-		{
-			Widget->SetQuads(List->quads);
-		}
+		Widget->SetQuads(Engine->GetUiDrawList());
 		if (APlayerController* PC = World->GetFirstPlayerController())
 		{
 			PC->SetShowMouseCursor(Engine->UiNeedsCursor());
@@ -1144,10 +1185,7 @@ void UNoolithGameUiSubsystem::TickGame(FNoolithScriptEngine* Engine, float Delta
 		Engine->UiFrame(static_cast<uint32>(FPlatformTime::Seconds() * 1000.0));
 		if (Widget.IsValid())
 		{
-			if (const noolith::ui::DrawList* List = Engine->GetUiDrawList())
-			{
-				Widget->SetQuads(List->quads);
-			}
+			Widget->SetQuads(Engine->GetUiDrawList());
 		}
 	}
 	// Items thrown out of the inventory: into the world, where they fall.
@@ -1296,9 +1334,9 @@ void UNoolithGameUiSubsystem::UpdateActor(FNoolithScriptEngine* Engine, float De
 				Hands->Hide();
 			}
 		}
-		else if (noolith::game::PlayerHud* Hud = Engine->GetPlayerHud())
+		else
 		{
-			Hands->Sync(*Hud);
+			Hands->Sync(*Engine);
 		}
 		Hands->ShowShot(Frame);
 	}

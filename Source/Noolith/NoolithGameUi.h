@@ -9,7 +9,7 @@ class SNoolithGameUi;
 class UAudioComponent;
 
 /**
- * The games' own user interface, drawn by Unreal: the UI core (Converter/NoolithData/Ui, X-Ray's
+ * The games' own user interface, drawn by Unreal: the UI core (the Rust core's ui, X-Ray's
  * window classes laid out in the games' 1024x768 space from their ui\*.xml) produces a list of
  * textured quads each frame, which one Slate widget draws over the view with the games' UI
  * textures and fonts; the widget's mouse and keys go back to the core.
@@ -23,7 +23,7 @@ class UAudioComponent;
  * In a level it draws the game's HUD (health, stamina, ammo, the warning icons, the quick slots)
  * and opens the inventory and the PDA with the player's keys (I, P, F1..F4, 1..6, R by default);
  * with one open the mouse works the UI and the player stops. The player's inventory and condition
- * (NoolithData/Game, kept by the script engine's side across levels) are worked out every frame
+ * (the core's game, kept by the script engine's side across levels) are worked out every frame
  * from what the character does, and the character is held back when exhausted or overweight.
  */
 UCLASS()
