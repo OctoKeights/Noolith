@@ -636,7 +636,7 @@ impl State {
         let mut dst = frag_buf_off;
         if mb_mode == OC_MODE_INTRA {
             // oc_frag_recon_intra_c
-            for row in dct_coeffs.chunks_exact(8) {
+            for row in dct_coeffs.as_chunks::<8>().0 {
                 let out = &mut frame[dst as usize..dst as usize + 8];
                 for j in 0..8 {
                     out[j] = clamp255(i32::from(row[j]) + 128);
@@ -652,7 +652,7 @@ impl State {
             if let Some(offset1) = offset1 {
                 // oc_frag_recon_inter2_c
                 let mut src2 = frag_buf_off + offset1;
-                for row in dct_coeffs.chunks_exact(8) {
+                for row in dct_coeffs.as_chunks::<8>().0 {
                     let out = &mut frame[dst as usize..dst as usize + 8];
                     let a = &reference[src1 as usize..src1 as usize + 8];
                     let b = &reference[src2 as usize..src2 as usize + 8];
@@ -667,7 +667,7 @@ impl State {
                 }
             } else {
                 // oc_frag_recon_inter_c
-                for row in dct_coeffs.chunks_exact(8) {
+                for row in dct_coeffs.as_chunks::<8>().0 {
                     let out = &mut frame[dst as usize..dst as usize + 8];
                     let a = &reference[src1 as usize..src1 as usize + 8];
                     for j in 0..8 {

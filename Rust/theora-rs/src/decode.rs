@@ -702,19 +702,18 @@ impl DecCtx {
                         for bi in 0..4 {
                             let fragi = state.sb_maps[sbi][quadi][bi];
                             if fragi >= 0 {
-                                let coded;
-                                if state.sb_flags[sbi].coded_fully {
-                                    coded = true;
+                                let coded = if state.sb_flags[sbi].coded_fully {
+                                    true
                                 } else if !state.sb_flags[sbi].coded_partially {
-                                    coded = false;
+                                    false
                                 } else {
                                     if run_count <= 0 {
                                         run_count = block_run_unpack(opb);
                                         flag = !flag;
                                     }
                                     run_count -= 1;
-                                    coded = flag;
-                                }
+                                    flag
+                                };
                                 if coded {
                                     state.coded_fragis[ncoded_fragis as usize] = fragi;
                                     ncoded_fragis += 1;
