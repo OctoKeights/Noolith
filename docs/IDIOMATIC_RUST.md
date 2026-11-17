@@ -75,13 +75,29 @@ the end of each group before it is pushed.
 
 ## Progress
 
+A session that picks this up: please read the notes below the table first, then take the next
+module named in it.
+
+
 | Crate | State |
 |---|---|
 | All | On the 2024 edition (Nov 2026) |
-| `noolith-data` | |
+| `noolith-data` | Begun: `chunks` (a typed `ReadError`, one iterator over chunks) and `compression`. Next: `text`, `cpp`, `archive`, `vfs` |
 | `noolith-script` | |
 | `noolith-ffi` | |
 | `noolith-converter` | |
 | `noolith-parity` | |
 | `ogg-rs` | |
 | `theora-rs` | |
+
+Notes for the next session:
+
+- Errors move module by module: a module gets its own error enum, and `From<TheError> for
+  String` keeps its callers that still report text compiling until they move too (as
+  `ReadError` does). The `Display` text has to stay the C++'s message, as the parity dumps
+  print errors.
+- `cargo clippy` here is 1.97; CI's is 1.99, which asks for a little more (`as_chunks`, let
+  chains). If CI fails after a push, its log lists everything at once.
+- The full parity check takes about 40 minutes on the four games, so batch two or three
+  modules per run and commit each on its own afterwards.
+
