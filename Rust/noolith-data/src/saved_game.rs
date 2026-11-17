@@ -150,13 +150,12 @@ impl SavedGame {
         self.actor_health = root.number_or("actorHealth", 1.0);
         self.real_time = root.string_or("realTime", "");
         // The actor's object as it was written (its text, for `game::Actor`'s reader).
-        let object_text = |name: &str| match root.find(name) {
-            Some(value)
-                if value.is_object() && value.end > value.begin && value.end <= text.len() =>
-            {
-                text[value.begin..value.end].to_string()
-            }
-            _ => String::new(),
+        let object_text = |name: &str| {
+            root.find(name)
+                .filter(|value| value.is_object())
+                .and_then(|value| text.get(value.span.clone()))
+                .unwrap_or_default()
+                .to_string()
         };
         self.actor = object_text("actor");
         self.world = object_text("world");

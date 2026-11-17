@@ -6,6 +6,8 @@
 
 use crate::text::strtod;
 use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::ops::Range;
 use std::path::Path;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,42 +25,63 @@ pub enum Json {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct JsonValue {
     pub value: Json,
-    /// The value is `[begin, end)` of the parsed text.
-    pub begin: usize,
-    pub end: usize,
+    /// Where the value is in the parsed text.
+    pub span: Range<usize>,
 }
 
 impl JsonValue {
     /// Returns a member of an object by name (the first of that name).
     pub fn find(&self, key: &str) -> Option<&JsonValue> {
+        self.members()
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    /// Returns the text of a string.
+    pub fn as_str(&self) -> Option<&str> {
         match &self.value {
-            Json::Object(members) => members
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, value)| value),
+            Json::String(text) => Some(text),
             _ => None,
         }
     }
 
+    /// Returns a number.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self.value {
+            Json::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    /// Returns a boolean.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self.value {
+            Json::Bool(boolean) => Some(boolean),
+            _ => None,
+        }
+    }
+
+    /// Returns the string member `key`, or `fallback` if there is none.
     pub fn string_or(&self, key: &str, fallback: &str) -> String {
-        match self.find(key).map(|member| &member.value) {
-            Some(Json::String(text)) => text.clone(),
-            _ => fallback.to_string(),
-        }
+        self.find(key)
+            .and_then(JsonValue::as_str)
+            .unwrap_or(fallback)
+            .to_string()
     }
 
+    /// Returns the number member `key`, or `fallback` if there is none.
     pub fn number_or(&self, key: &str, fallback: f64) -> f64 {
-        match self.find(key).map(|member| &member.value) {
-            Some(Json::Number(number)) => *number,
-            _ => fallback,
-        }
+        self.find(key)
+            .and_then(JsonValue::as_f64)
+            .unwrap_or(fallback)
     }
 
+    /// Returns the boolean member `key`, or `fallback` if there is none.
     pub fn bool_or(&self, key: &str, fallback: bool) -> bool {
-        match self.find(key).map(|member| &member.value) {
-            Some(Json::Bool(boolean)) => *boolean,
-            _ => fallback,
-        }
+        self.find(key)
+            .and_then(JsonValue::as_bool)
+            .unwrap_or(fallback)
     }
 
     pub fn is_object(&self) -> bool {
@@ -83,202 +106,197 @@ impl JsonValue {
 
     /// Returns the text of a string (empty for anything else).
     pub fn text(&self) -> &str {
-        match &self.value {
-            Json::String(text) => text,
-            _ => "",
-        }
+        self.as_str().unwrap_or_default()
     }
 }
+
+/// How deep arrays and objects may nest.
+const MAX_DEPTH: u32 = 64;
 
 struct Parser<'a> {
     text: &'a str,
-    bytes: &'a [u8],
-    pos: usize,
+    position: usize,
 }
 
-impl Parser<'_> {
+impl<'a> Parser<'a> {
+    fn rest(&self) -> &'a [u8] {
+        &self.text.as_bytes()[self.position..]
+    }
+
     fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
+        self.rest().first().copied()
     }
 
-    fn space(&mut self) {
-        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.pos += 1;
+    /// Takes the next byte, whatever it is.
+    fn next_byte(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.position += 1;
+        Some(byte)
+    }
+
+    /// Takes the next byte if it is `byte`.
+    fn take(&mut self, byte: u8) -> bool {
+        let found = self.peek() == Some(byte);
+        if found {
+            self.position += 1;
         }
+        found
     }
 
-    fn literal(&mut self, word: &str) -> bool {
-        if !self.bytes[self.pos..].starts_with(word.as_bytes()) {
-            return false;
+    /// Takes `word` if the text goes on with it.
+    fn take_word(&mut self, word: &str) -> bool {
+        let found = self.rest().starts_with(word.as_bytes());
+        if found {
+            self.position += word.len();
         }
-        self.pos += word.len();
-        true
+        found
     }
 
+    fn skip_space(&mut self) {
+        let spaces = self
+            .rest()
+            .iter()
+            .take_while(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
+            .count();
+        self.position += spaces;
+    }
+
+    /// Reads the four hexadecimal digits of a `\u` escape.
     fn hex4(&mut self) -> Option<u32> {
-        if self.pos + 4 > self.bytes.len() {
-            return None;
-        }
-        let mut value = 0;
-        for _ in 0..4 {
-            let digit = (self.bytes[self.pos] as char).to_digit(16);
-            self.pos += 1;
-            value = (value << 4) | digit?;
-        }
-        Some(value)
+        let digits = self.rest().get(..4)?;
+        self.position += 4;
+        digits.iter().try_fold(0, |value, &digit| {
+            Some((value << 4) | char::from(digit).to_digit(16)?)
+        })
+    }
+
+    /// Reads the code point of a `\u` escape (after the "\u"), with the low half
+    /// of a surrogate pair if one follows.
+    fn unicode_escape(&mut self) -> Option<char> {
+        let high = self.hex4()?;
+        let code = if (0xD800..0xDC00).contains(&high) && self.take_word("\\u") {
+            let low = self.hex4()?;
+            if !(0xDC00..0xE000).contains(&low) {
+                return None;
+            }
+            0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00)
+        } else {
+            high
+        };
+        // Half of a pair alone is no character. The C++ wrote its bytes anyway.
+        Some(char::from_u32(code).unwrap_or('\u{FFFD}'))
     }
 
     fn string(&mut self) -> Option<String> {
-        if self.peek() != Some(b'"') {
+        if !self.take(b'"') {
             return None;
         }
-        self.pos += 1;
         let mut out: Vec<u8> = Vec::new();
-        while self.pos < self.bytes.len() {
-            let c = self.bytes[self.pos];
-            self.pos += 1;
-            if c == b'"' {
+        loop {
+            match self.next_byte()? {
                 // The text was UTF-8 and only whole escapes were replaced, so this is too.
-                return Some(String::from_utf8_lossy(&out).into_owned());
-            }
-            if c != b'\\' {
-                out.push(c);
-                continue;
-            }
-            let escape = self.peek()?;
-            self.pos += 1;
-            match escape {
-                b'"' => out.push(b'"'),
-                b'\\' => out.push(b'\\'),
-                b'/' => out.push(b'/'),
-                b'b' => out.push(0x08),
-                b'f' => out.push(0x0C),
-                b'n' => out.push(b'\n'),
-                b'r' => out.push(b'\r'),
-                b't' => out.push(b'\t'),
-                b'u' => {
-                    let mut code = self.hex4()?;
-                    if (0xD800..0xDC00).contains(&code)
-                        && self.bytes[self.pos..].starts_with(b"\\u")
-                    {
-                        self.pos += 2;
-                        let low = self.hex4()?;
-                        if !(0xDC00..0xE000).contains(&low) {
-                            return None;
-                        }
-                        code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-                    }
-                    // Half of a pair alone is no character. The C++ wrote its bytes anyway.
-                    let mut buffer = [0u8; 4];
-                    out.extend_from_slice(
-                        char::from_u32(code)
-                            .unwrap_or('\u{FFFD}')
-                            .encode_utf8(&mut buffer)
-                            .as_bytes(),
-                    );
+                b'"' => return Some(String::from_utf8_lossy(&out).into_owned()),
+                b'\\' => {
+                    let unescaped = match self.next_byte()? {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{C}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => self.unicode_escape()?,
+                        _ => return None,
+                    };
+                    out.extend_from_slice(unescaped.encode_utf8(&mut [0; 4]).as_bytes());
                 }
-                _ => return None,
+                byte => out.push(byte),
             }
         }
-        None
+    }
+
+    /// Reads the items of an array or the members of an object, up to `close`,
+    /// with `item` reading each. The opening bracket has been taken.
+    fn sequence(&mut self, close: u8, mut item: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
+        self.skip_space();
+        if self.take(close) {
+            return Some(());
+        }
+        loop {
+            item(self)?;
+            self.skip_space();
+            if !self.take(b',') {
+                return (self.next_byte()? == close).then_some(());
+            }
+        }
     }
 
     fn value(&mut self, depth: u32) -> Option<JsonValue> {
-        if depth > 64 {
+        if depth > MAX_DEPTH {
             return None;
         }
-        self.space();
-        let begin = self.pos;
+        self.skip_space();
+        let begin = self.position;
         let value = match self.peek()? {
             b'{' => {
-                self.pos += 1;
-                self.space();
+                self.position += 1;
                 let mut members = Vec::new();
-                if self.peek() == Some(b'}') {
-                    self.pos += 1;
-                } else {
-                    loop {
-                        self.space();
-                        let key = self.string()?;
-                        self.space();
-                        let colon = self.peek()?;
-                        self.pos += 1;
-                        if colon != b':' {
-                            return None;
-                        }
-                        let member = self.value(depth + 1)?;
-                        members.push((key, member));
-                        self.space();
-                        if self.peek() == Some(b',') {
-                            self.pos += 1;
-                            continue;
-                        }
-                        let close = self.peek()?;
-                        self.pos += 1;
-                        if close != b'}' {
-                            return None;
-                        }
-                        break;
+                self.sequence(b'}', |parser| {
+                    parser.skip_space();
+                    let key = parser.string()?;
+                    parser.skip_space();
+                    if parser.next_byte()? != b':' {
+                        return None;
                     }
-                }
+                    members.push((key, parser.value(depth + 1)?));
+                    Some(())
+                })?;
                 Json::Object(members)
             }
             b'[' => {
-                self.pos += 1;
-                self.space();
+                self.position += 1;
                 let mut items = Vec::new();
-                if self.peek() == Some(b']') {
-                    self.pos += 1;
-                } else {
-                    loop {
-                        items.push(self.value(depth + 1)?);
-                        self.space();
-                        if self.peek() == Some(b',') {
-                            self.pos += 1;
-                            continue;
-                        }
-                        let close = self.peek()?;
-                        self.pos += 1;
-                        if close != b']' {
-                            return None;
-                        }
-                        break;
-                    }
-                }
+                self.sequence(b']', |parser| {
+                    items.push(parser.value(depth + 1)?);
+                    Some(())
+                })?;
                 Json::Array(items)
             }
             b'"' => Json::String(self.string()?),
-            b't' => self.literal("true").then_some(Json::Bool(true))?,
-            b'f' => self.literal("false").then_some(Json::Bool(false))?,
-            b'n' => self.literal("null").then_some(Json::Null)?,
+            b't' => self.take_word("true").then_some(Json::Bool(true))?,
+            b'f' => self.take_word("false").then_some(Json::Bool(false))?,
+            b'n' => self.take_word("null").then_some(Json::Null)?,
             _ => {
                 // A number never starts inside a character, so the cut is a valid one.
-                let (number, length) = strtod(self.text.get(self.pos..)?);
+                let (number, length) = strtod(self.text.get(self.position..)?);
                 if length == 0 {
                     return None;
                 }
-                self.pos += length;
+                self.position += length;
                 Json::Number(number)
             }
         };
         Some(JsonValue {
             value,
-            begin,
-            end: self.pos,
+            span: begin..self.position,
         })
     }
 }
 
 /// Parses text. Returns nothing if it isn't valid JSON.
+///
+/// ```
+/// use noolith_data::json::parse_json;
+/// let root = parse_json(r#"{"format": "models", "version": 2}"#).unwrap();
+/// assert_eq!(root.string_or("format", ""), "models");
+/// assert_eq!(root.number_or("version", 0.0), 2.0);
+/// ```
 pub fn parse_json(text: &str) -> Option<JsonValue> {
-    let mut parser = Parser {
-        text,
-        bytes: text.as_bytes(),
-        pos: 0,
-    };
+    let mut parser = Parser { text, position: 0 };
     let value = parser.value(0)?;
-    parser.space();
-    (parser.pos == text.len()).then_some(value)
+    parser.skip_space();
+    (parser.position == text.len()).then_some(value)
 }
 
 /// Reads a whole file as text. Returns empty if it can't be read.
@@ -319,7 +337,7 @@ pub fn merge_index_entries(
         // This keeps this run's entries.
         entries
             .entry(name.clone())
-            .or_insert_with(|| text[value.begin..value.end].to_string());
+            .or_insert_with(|| text[value.span.clone()].to_string());
     }
 }
 
@@ -333,7 +351,9 @@ pub fn json_escape(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if c < ' ' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
             c => out.push(c),
         }
     }
@@ -360,7 +380,7 @@ mod tests {
                 && json.find("d").unwrap().value == Json::Null
         );
         assert!(parse_json("{\"a\": }").is_none());
-        assert_eq!((a.begin, a.end), (6, 25));
+        assert_eq!(a.span, 6..25);
         assert_eq!(json.string_or("missing", "fallback"), "fallback");
         assert_eq!(json.number_or("a", 7.0), 7.0); // not a number
 
