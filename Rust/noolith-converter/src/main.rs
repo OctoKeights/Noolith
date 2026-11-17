@@ -30,16 +30,16 @@
 
 use noolith_data::archive::Archive;
 use noolith_data::conversion::{
-    convert_install, ConversionOptions, STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS,
-    STEP_PHYSICS, STEP_TEXT, STEP_TEXTURES,
+    ConversionOptions, STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS, STEP_PHYSICS,
+    STEP_TEXT, STEP_TEXTURES, convert_install,
 };
 use noolith_data::file_io::{message, write_file_atomic};
 use noolith_data::level::list_levels;
 use noolith_data::paths::{lexically_relative, path_from_utf8, path_to_utf8, wildcard_match};
 use noolith_data::text::{from_game_bytes, is_space, to_game_bytes};
-use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
+use noolith_data::texture_conversion::{TextureConversionOptions, convert_textures};
 use noolith_data::{
-    find_installs, identify_install, Game, GameInstall, Store, Vfs, VfsFile, VfsSource,
+    Game, GameInstall, Store, Vfs, VfsFile, VfsSource, find_installs, identify_install,
 };
 use std::io::Write;
 use std::path::{Path, PathBuf};
