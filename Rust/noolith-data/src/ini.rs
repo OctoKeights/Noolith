@@ -1,8 +1,10 @@
-//! X-Ray's `CInifile` (the port of `Converter/NoolithData/src/Ini.cpp`; OpenXRay
-//! `xrCore/xr_ini.cpp`): the same parsing (comments, `#include` with wildcards,
-//! `[section]:parent` inheritance, quoted values over several lines) and the same order of
-//! lines (sorted by name, as `r_line` and `line_count` see them). The one reader of the games'
-//! `.ltx` configs, for the script engine and the game alike.
+//! X-Ray's `CInifile`, ported from `Converter/NoolithData/src/Ini.cpp`
+//! (OpenXRay `xrCore/xr_ini.cpp`).
+//!
+//! It parses as X-Ray does: comments, `#include` with wildcards,
+//! `[section]:parent` inheritance and quoted values over several lines. Lines
+//! are kept sorted by name, the order `r_line` and `line_count` see. This is
+//! the one reader of the games' `.ltx` configs, for the scripts and the game.
 //!
 //! Text is a game string (see [`crate::text`]).
 
@@ -14,7 +16,8 @@ use crate::text::{from_game_bytes, is_space, lower, trim};
 pub struct Item {
     pub name: String,
     pub value: String,
-    /// False for `name` alone, or `name =` with nothing after it: no value (nil to the scripts).
+    /// False for `name` alone or `name =` with nothing after it. The scripts
+    /// see such a line as nil.
     pub has_value: bool,
 }
 
@@ -26,7 +29,7 @@ pub struct Section {
 }
 
 impl Section {
-    /// The line of that name (names are case-sensitive).
+    /// Returns the line with this name. Names are case-sensitive.
     pub fn find(&self, line: &str) -> Option<&Item> {
         self.data
             .binary_search_by(|item| item.name.as_str().cmp(line))
@@ -45,16 +48,17 @@ impl Section {
     }
 }
 
-/// Where an ini's files come from: the disk, a game's archives, a test's map.
+/// The source of an ini's files: the disk, a game's archives or a test's map.
 pub trait IniFiles {
-    /// A file's text as a game string; `None` if there is none. Paths use '/'.
+    /// Returns a file's text as a game string, or `None` if there is no such
+    /// file. Paths use '/'.
     fn read(&self, path: &str) -> Option<String>;
-    /// The files in a folder matching a wildcard (`*.ltx`), names only, as X-Ray's
-    /// `FS.file_list`.
+    /// Returns the names of the files in a folder that match a wildcard
+    /// (`*.ltx`), as X-Ray's `FS.file_list` does.
     fn list(&self, folder: &str, mask: &str) -> Vec<String>;
 }
 
-/// No files: `#include` finds nothing.
+/// No files at all, so an `#include` finds nothing.
 pub struct NoFiles;
 
 impl IniFiles for NoFiles {
@@ -66,8 +70,8 @@ impl IniFiles for NoFiles {
     }
 }
 
-/// Files on disk (UTF-8 paths, '/' or '\\'); names match a wildcard case-insensitively, as the
-/// games' file names.
+/// Files on disk, with UTF-8 paths using '/' or '\\'. Names match a wildcard
+/// in any case, as the games' file names do.
 pub struct DiskFiles;
 
 impl IniFiles for DiskFiles {
@@ -80,7 +84,7 @@ impl IniFiles for DiskFiles {
         let mut names = Vec::new();
         if let Ok(entries) = std::fs::read_dir(folder) {
             for entry in entries.flatten() {
-                // (A link to a file counts, as std::filesystem's is_regular_file follows it.)
+                // A link to a file counts, as `is_regular_file` follows links.
                 if !entry.path().is_file() {
                     continue;
                 }
@@ -96,7 +100,7 @@ impl IniFiles for DiskFiles {
     }
 }
 
-/// An ini: its sections sorted by name (lower case).
+/// An ini file, with its sections sorted by their lower-case names.
 #[derive(Clone, Debug, Default)]
 pub struct Ini {
     file_name: String,
@@ -114,7 +118,8 @@ fn folder_of(path: &str) -> &str {
     }
 }
 
-/// X-Ray's `_parse`: whitespace outside quotes is dropped; true if a quote is left open.
+/// X-Ray's `_parse`: drops whitespace outside quotes. Returns true if a quote
+/// is left open.
 fn parse(dest: &mut String, src: &str) -> bool {
     let mut inside = false;
     dest.clear();
@@ -133,7 +138,7 @@ fn parse(dest: &mut String, src: &str) -> bool {
     inside
 }
 
-/// `IReader::r_string`: one line from `pos`, the line break skipped.
+/// `IReader::r_string`: reads one line from `pos` and skips its line break.
 fn next_line<'a>(text: &'a str, pos: &mut usize) -> Option<&'a str> {
     if *pos >= text.len() {
         return None;
@@ -161,12 +166,13 @@ fn next_line<'a>(text: &'a str, pos: &mut usize) -> Option<&'a str> {
 }
 
 impl Ini {
-    /// An empty ini.
+    /// Creates an empty ini.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Loads a file (a missing file gives an empty ini, as X-Ray). Paths use '/' or '\\'.
+    /// Loads a file. A missing file gives an empty ini, as in X-Ray. Paths use
+    /// '/' or '\\'.
     pub fn load(file: &str, files: &dyn IniFiles) -> Self {
         let mut ini = Ini {
             file_name: normalize(file),
@@ -190,7 +196,7 @@ impl Ini {
         ini
     }
 
-    /// An ini file on disk (`<configs>/system.ltx`).
+    /// Loads an ini file from disk, such as `<configs>/system.ltx`.
     pub fn load_file(path: &str) -> Self {
         Self::load(path, &DiskFiles)
     }
@@ -205,7 +211,7 @@ impl Ini {
             .binary_search_by(|s| s.name.as_str().cmp(key.as_str()))
     }
 
-    /// The section of that name (any case); `None` if there is none.
+    /// Returns the section with this name, in any case, or `None`.
     pub fn find_section(&self, section: &str) -> Option<&Section> {
         self.index_of(section).ok().map(|i| &self.sections[i])
     }
@@ -232,13 +238,14 @@ impl Ini {
         &self.sections
     }
 
-    /// The value; `None` if the line is missing or has no value.
+    /// Returns a line's value, or `None` if the line is missing or has none.
     pub fn read_string(&self, section: &str, line: &str) -> Option<&str> {
         let item = self.find_section(section)?.find(line)?;
         item.has_value.then_some(item.value.as_str())
     }
 
-    /// `r_line`: the line by index (in name order); `None` past the end.
+    /// `r_line`: returns the line at an index in name order, or `None` past
+    /// the end.
     pub fn read_line(&self, section: &str, index: i32) -> Option<&Item> {
         let s = self.find_section(section)?;
         if index < 0 {
@@ -277,7 +284,7 @@ impl Ini {
         }
     }
 
-    /// X-Ray's `IsBOOL`: on, yes, true, 1 (any case).
+    /// X-Ray's `IsBOOL`: true for "on", "yes", "true" and "1", in any case.
     pub fn is_bool(value: &str) -> bool {
         ["on", "yes", "true", "1"]
             .iter()
@@ -285,7 +292,7 @@ impl Ini {
     }
 
     fn insert_section(&mut self, section: Section) {
-        // X-Ray stops with "Duplicate section"; the first one is kept here.
+        // X-Ray stops with "Duplicate section". Here the first one is kept.
         if let Err(i) = self
             .sections
             .binary_search_by(|s| s.name.as_str().cmp(section.name.as_str()))
@@ -300,7 +307,7 @@ impl Ini {
         while let Some(raw) = next_line(text, &mut pos) {
             let mut line = trim(raw);
 
-            // Comments: ';' or "//", unless inside a quoted value.
+            // Comments start with ';' or "//", unless inside a quoted value.
             let mut comment = line.find(';');
             if let Some(slashes) = line.find("//") {
                 if comment.map_or(true, |c| slashes < c) {
@@ -345,9 +352,9 @@ impl Ini {
                         }
                     }
                 } else if let Some(inc_text) = files.read(&full) {
-                    // The included file is loaded on its own: its sections join this ini, and
-                    // the section this file was in the middle of stays open (and can't be
-                    // inherited from yet), as in X-Ray.
+                    // The included file is loaded on its own and its sections
+                    // join this ini. As in X-Ray, the section this file was in
+                    // stays open and can't be inherited from yet.
                     self.load_text(&inc_text, &inc_folder, files);
                 }
             } else if line.starts_with('[') {
@@ -419,7 +426,7 @@ impl Ini {
     }
 }
 
-/// X-Ray's `_GetItemCount`: how many `separator`-separated items a list has.
+/// X-Ray's `_GetItemCount`: counts the items of a list split by `separator`.
 pub fn item_count(list: &str, separator: char) -> u32 {
     if list.is_empty() {
         return 0;
@@ -443,7 +450,8 @@ pub fn item_count(list: &str, separator: char) -> u32 {
     count
 }
 
-/// X-Ray's `_GetItem`: the item at `index`, trimmed; empty past the end.
+/// X-Ray's `_GetItem`: returns the item at `index`, trimmed, or an empty
+/// string past the end.
 pub fn get_item(list: &str, index: u32, separator: char) -> String {
     let mut start = 0usize;
     for _ in 0..index {
@@ -462,7 +470,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    /// `#include`s come from these files instead of the disk; wildcards list them.
+    /// Files for `#include` in place of the disk. Wildcards list them too.
     struct MapFiles(BTreeMap<&'static str, &'static str>);
 
     impl IniFiles for MapFiles {
@@ -482,7 +490,7 @@ mod tests {
         }
     }
 
-    // The C++ TestIni, check for check.
+    // The C++ `TestIni`, check for check.
     #[test]
     fn the_cpp_ini_tests() {
         let files = MapFiles(BTreeMap::from([
@@ -505,35 +513,35 @@ mod tests {
                     zeta = 9\n";
         let ini = Ini::parse(text, "cfg", &files);
 
-        // ini: section names in lower case
+        // Section names are kept in lower case.
         assert!(ini.section_exist("MAIN"));
         assert_eq!(ini.find_section("main").unwrap().name, "main");
-        // ini: lines sorted by name, a repeated name once
+        // Lines are sorted by name, and a repeated name appears once.
         assert_eq!(ini.line_count("main"), 6);
         assert_eq!(ini.read_line("main", 0).unwrap().name, "alpha");
         assert_eq!(ini.read_line("main", 5).unwrap().name, "zeta");
         assert!(ini.read_line("main", 6).is_none());
-        // ini: a repeated name keeps its last value
+        // A repeated name keeps its last value.
         assert_eq!(ini.read_string("main", "alpha"), Some("5"));
-        // ini: ';' and '//' comments
+        // Both ';' and '//' start a comment.
         assert_eq!(ini.read_string("main", "zeta"), Some("1"));
-        // ini: lines without a value
+        // Lines without a value.
         assert!(ini.line_exist("main", "flag"));
         assert_eq!(ini.read_string("main", "flag"), None);
         assert_eq!(ini.read_string("main", "empty"), None);
-        // ini: quoted value over two lines
+        // A quoted value over two lines.
         assert_eq!(ini.read_string("main", "text"), Some("\"two\r\nlines\""));
-        // ini: [s]:parents inheritance, the later parent wins
+        // Inheritance from `[s]:parents`, where the later parent wins.
         assert_eq!(ini.read_string("child", "zeta"), Some("9"));
         assert!(ini.read_string("child", "health").is_some());
         assert_eq!(ini.read_string("child", "name"), Some("base"));
-        // ini: #include with a wildcard
+        // An `#include` with a wildcard.
         assert!(ini.read_string("item_a", "health").is_some());
         assert_eq!(ini.read_string("item_a", "name"), Some("a"));
         assert!(ini.section_exist("item_b"));
-        // ini: line names are case-sensitive
+        // Line names are case-sensitive.
         assert_eq!(ini.read_string("main", "ALPHA"), None);
-        // ini: _GetItemCount / _GetItem
+        // `_GetItemCount` and `_GetItem`.
         assert_eq!(item_count("a, b,c", ','), 3);
         assert_eq!(get_item("a, b,c", 1, ','), "b");
     }
@@ -566,8 +574,8 @@ mod tests {
 
     #[test]
     fn a_quote_left_open_takes_the_first_line_only() {
-        // The value's quote never closes before the next section: X-Ray gives up and keeps
-        // the first line without its quote.
+        // The quote never closes before the next section, so X-Ray gives up
+        // and keeps the first line without its quote.
         let ini = Ini::parse("[a]\nx = \"open\ny = 2\n[b]\nz = 1\n", "", &NoFiles);
         assert_eq!(ini.read_string("a", "x"), Some("open"));
         assert_eq!(ini.read_string("a", "y"), Some("2"));
