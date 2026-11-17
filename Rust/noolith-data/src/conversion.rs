@@ -342,7 +342,7 @@ fn write_index(
         first = false;
     }
     json += "\n  }\n}\n";
-    write_file_atomic(path, json.as_bytes())
+    write_file_atomic(path, json.as_bytes()).map_err(String::from)
 }
 
 fn blend_name(m: &MeshMaterial) -> &'static str {
@@ -539,7 +539,7 @@ fn write_manifest(
         first = false;
     }
     json += "\n  }\n}\n";
-    write_file_atomic(&out_root.join("manifest.json"), json.as_bytes())
+    write_file_atomic(&out_root.join("manifest.json"), json.as_bytes()).map_err(String::from)
 }
 
 /// Reads `<out_root>/manifest.json`. Manifests from before per-step versions
