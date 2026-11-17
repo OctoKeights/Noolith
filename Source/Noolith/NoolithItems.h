@@ -31,7 +31,7 @@ public:
 };
 
 /**
- * Items lying in the levels (NoolithData/Game/World.h, kept by the game with the player): a level's
+ * Items lying in the levels (the core's game::world, kept by the game with the player): a level's
  * own items from level.spawn (unless the player took them before), the items the player threw out,
  * each with its model and physics; the one the player looks at shows on the HUD and the use key
  * picks it up (X-Ray's COD pick-up mode).

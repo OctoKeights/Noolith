@@ -15,7 +15,8 @@
 #include "NoolithScripting.h"
 #include "NoolithSettings.h"
 #include "NoolithTextureLoader.h"
-#include "NoolithData/Conversion.h"
+
+#include "noolith.h"
 
 #include "Components/StaticMeshComponent.h"
 #include "Containers/Ticker.h"
@@ -1014,7 +1015,7 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithLoadLevel(
 			{
 				Steps.Add(TEXT("animations"));
 			}
-			if (JsonVersion(TEXT("models.json")) >= 0.0 && JsonVersion(TEXT("physics.json")) < noolith::kPhysicsVersion)
+			if (JsonVersion(TEXT("models.json")) >= 0.0 && JsonVersion(TEXT("physics.json")) < noolith_physics_version())
 			{
 				Steps.Add(TEXT("physics"));
 			}

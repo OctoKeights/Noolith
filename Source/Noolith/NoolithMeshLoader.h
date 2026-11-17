@@ -36,7 +36,7 @@ struct FNoolithSkinWeight
 	uint8 Weights[4] = {255, 0, 0, 0}; // sum 255
 };
 
-/** A parsed .nmesh file (layout in Converter/NoolithData/include/NoolithData/Mesh.h). */
+/** A parsed .nmesh file (layout in Rust/noolith-data/src/mesh.rs). */
 struct NOOLITH_API FNoolithMeshData
 {
 	uint32 Flags = 0;
