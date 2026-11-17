@@ -16,6 +16,7 @@ pub mod ini;
 pub mod light_animations;
 pub mod saved_game;
 pub mod sound;
+pub mod texture;
 pub mod video;
 pub mod weather;
 #[cfg(has_luajit)]

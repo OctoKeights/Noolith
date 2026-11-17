@@ -924,6 +924,35 @@ size_t noolith_sound_environment_geometry_triangle_count(const NoolithSoundEnvir
    down. -1 if nothing is below. */
 int32_t noolith_sound_environment_geometry_query(const NoolithSoundEnvironmentGeometry* geometry, const float position[3]);
 
+/* ---- textures ---------------------------------------------------------------------------- */
+
+/* How a texture is used (it decides sRGB). */
+#define NOOLITH_TEXTURE_ROLE_DIFFUSE 0      /* colour (sRGB) */
+#define NOOLITH_TEXTURE_ROLE_BUMP 1         /* X-Ray's *_bump: packed normal and specular */
+#define NOOLITH_TEXTURE_ROLE_BUMP_ERROR 2   /* *_bump#: normal error correction and height */
+#define NOOLITH_TEXTURE_ROLE_LIGHTMAP 3
+#define NOOLITH_TEXTURE_ROLE_MASK 4         /* terrain masks and other data */
+#define NOOLITH_TEXTURE_ROLE_DETAIL 5       /* detail textures (sRGB) */
+#define NOOLITH_TEXTURE_ROLE_SKY 6          /* sky cube maps (sRGB) */
+#define NOOLITH_TEXTURE_ROLE_UI 7           /* interface (sRGB) */
+#define NOOLITH_TEXTURE_ROLE_NORMAL 8       /* tangent-space normal maps, e.g. water */
+
+/* An .ntex's top mip, decoded to 8-bit BGRA. */
+typedef struct NoolithTexture NoolithTexture;
+typedef struct NoolithTextureInfo
+{
+    uint32_t width, height;
+    int32_t role;       /* NOOLITH_TEXTURE_ROLE_* */
+    bool srgb;
+    bool has_alpha;
+} NoolithTextureInfo;
+/* Null (and why) for cube maps, volumes and what doesn't decode. */
+NoolithTexture* noolith_texture_decode_ntex(NoolithStr ntex);
+void noolith_texture_free(NoolithTexture* texture);
+bool noolith_texture_info(const NoolithTexture* texture, NoolithTextureInfo* out);
+/* width x height BGRA bytes, rows top to bottom; they live as long as the texture. */
+const uint8_t* noolith_texture_bgra(const NoolithTexture* texture, size_t* size);
+
 /* ---- the weather ------------------------------------------------------------------------ */
 
 /* X-Ray's day (DAY_LENGTH), s. Times of day are seconds since midnight. */

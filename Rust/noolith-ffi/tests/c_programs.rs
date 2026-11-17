@@ -1036,6 +1036,74 @@ fn light_animations_through_the_interface_are_the_rusts() {
     eprintln!("{} light animation files the same through the interface", files.len());
 }
 
+/// .ntex textures through the interface decode as the data crate decodes them: each pixel
+/// format at an odd size with made-up data (so the block formats decode whatever their bits
+/// say), each role, and files that don't decode.
+#[test]
+fn textures_through_the_interface_are_the_rusts() {
+    use noolith_data::texture::{write_ntex, NtexMip, PixelFormat, TextureImage, TextureRole};
+    use noolith_data::texture_enhance::decode_ntex;
+    let Some(program) = build("texture") else { return };
+    let mut state = 0x9E37_79B9u32;
+    let mut noise = |n: usize| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            })
+            .collect()
+    };
+    let roles = [TextureRole::Diffuse, TextureRole::Bump, TextureRole::BumpError, TextureRole::Lightmap, TextureRole::Mask, TextureRole::Detail, TextureRole::Sky, TextureRole::Ui, TextureRole::Normal];
+    let formats = [(PixelFormat::Bc1, 8), (PixelFormat::Bc2, 16), (PixelFormat::Bc3, 16), (PixelFormat::Bc4, 8), (PixelFormat::Bc5, 16), (PixelFormat::Bc7, 16), (PixelFormat::Bgra8, 4), (PixelFormat::Rgba8, 4), (PixelFormat::G8, 1), (PixelFormat::Rgba16F, 8)];
+    let (width, height) = (13u32, 6u32);
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for (i, (format, unit)) in formats.iter().enumerate() {
+        let blocks = matches!(format, PixelFormat::Bc1 | PixelFormat::Bc2 | PixelFormat::Bc3 | PixelFormat::Bc4 | PixelFormat::Bc5 | PixelFormat::Bc7);
+        let size = if blocks { width.div_ceil(4) * height.div_ceil(4) * unit } else { width * height * unit } as usize;
+        let mut data = noise(size);
+        if *format == PixelFormat::Rgba16F {
+            // Halves that are numbers: 0..1 and a few beyond.
+            for half in data.chunks_exact_mut(2) {
+                half[1] &= 0x3F;
+            }
+        }
+        let image = TextureImage { format: *format, width, height, mips: vec![NtexMip { width, height, depth: 1, reserved: 0, data_size: size as u64 }], data, has_alpha: i % 2 == 0, ..TextureImage::default() };
+        files.push((format!("{format:?}.ntex"), write_ntex(&image, roles[i % roles.len()])));
+    }
+    let good = files[6].1.clone();
+    let with = |at: usize, value: u32| {
+        let mut bad = good.clone();
+        bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        bad
+    };
+    files.push(("short.ntex".into(), good[..63].to_vec()));
+    files.push(("magic.ntex".into(), with(0, 1)));
+    files.push(("cube.ntex".into(), with(12, 1)));
+    files.push(("no_mips.ntex".into(), with(32, 0)));
+    files.push(("truncated.ntex".into(), good[..good.len() - 1].to_vec()));
+    files.push(("role.ntex".into(), with(40, 99)));
+    let dir = folder(&files.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect::<Vec<_>>());
+    let paths: Vec<String> = files.iter().map(|(name, _)| dir.join(name).to_string_lossy().into_owned()).collect();
+    let args: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let through = String::from_utf8_lossy(&run(&program, &args)).into_owned();
+    let mut direct = String::new();
+    for (_, bytes) in &files {
+        match decode_ntex(bytes) {
+            Err(error) => direct += &format!("error: {error}\n"),
+            Ok(t) => {
+                let hash = t.bgra.iter().fold(14695981039346656037u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(1099511628211));
+                direct += &format!("{} x {} role {} srgb {} alpha {}, {} bytes {hash:016x}\n", t.width, t.height, t.role as i32, t.srgb as i32, t.has_alpha as i32, t.bgra.len());
+            }
+        }
+    }
+    direct += "done\n";
+    assert_eq!(through, direct);
+    // All but the half floats, which aren't decoded to 8 bits.
+    assert_eq!(through.matches("13 x 6 role").count(), formats.len() - 1, "{through}");
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]
