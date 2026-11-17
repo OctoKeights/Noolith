@@ -1909,7 +1909,7 @@ fn spawn_direct(mode: &str, file: Option<&Path>) -> String {
             [0.0, 0.0, 0.0],
             [0.5, 1.25, -0.75],
             [-1.5, 3.0, 0.1],
-            [3.141_592_65, -2.0, 6.0],
+            [std::f32::consts::PI, -2.0, 6.0],
             [0.0001, -0.0002, 0.0003],
         ];
         let positions: [[f32; 3]; 2] = [[0.0, 0.0, 0.0], [12.5, -3.25, 100.0]];
@@ -2160,10 +2160,10 @@ fn the_headers_types_have_names_of_their_own() {
             .filter(|r| r.ends_with(';'))
         {
             rest.split(' ').next().map(str::to_string)
-        } else if let Some(rest) = line.strip_prefix("} ").filter(|r| r.ends_with(';')) {
-            Some(rest.trim_end_matches(';').to_string())
         } else {
-            None
+            line.strip_prefix("} ")
+                .filter(|r| r.ends_with(';'))
+                .map(|rest| rest.trim_end_matches(';').to_string())
         };
         if let Some(name) = name {
             *seen.entry(name).or_default() += 1;

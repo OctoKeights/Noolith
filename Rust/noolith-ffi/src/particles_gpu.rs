@@ -17,6 +17,7 @@ use noolith_data::particles_gpu::{
     CMD_UPDATE_PARENT, EMITTER_DWORDS, E_REGION, NONE, W_EMITTERS,
 };
 use std::cell::RefCell;
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -341,11 +342,13 @@ pub unsafe extern "C" fn noolith_gpu_particles_command(
     guard((), || {
         let mut s = gpu(handle)?.state.borrow_mut();
         let s = &mut *s;
-        if !s.commands.contains_key(&player) {
-            s.commands.insert(player, Command::default());
-            s.command_order.push(player);
-        }
-        let c = s.commands.get_mut(&player).expect("just made");
+        let c = match s.commands.entry(player) {
+            Entry::Occupied(c) => c.into_mut(),
+            Entry::Vacant(c) => {
+                s.command_order.push(player);
+                c.insert(Command::default())
+            }
+        };
         c.ops |= ops;
         if ops & CMD_ON_FRAME != 0 {
             c.ms = ms;

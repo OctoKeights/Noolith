@@ -14,12 +14,16 @@ use std::cell::{Ref, RefCell};
 use std::ffi::c_void;
 use std::rc::Rc;
 
+/// A weapon frame's sounds (their names, NUL-terminated, and the sounds) and
+/// shots, kept while the caller reads them.
+type WeaponFrame = (Vec<Vec<u8>>, Vec<NoolithWeaponSound>, Vec<NoolithShot>);
+
 /// The player's game, with what it last gave out.
 pub struct NoolithGame {
     game: Rc<PlayerGame>,
     kept: Kept,
     /// The last weapon frame's sounds and shots, as handed out.
-    frame: RefCell<(Vec<Vec<u8>>, Vec<NoolithWeaponSound>, Vec<NoolithShot>)>,
+    frame: RefCell<WeaponFrame>,
 }
 
 unsafe fn game<'a>(handle: *const NoolithGame) -> Result<&'a NoolithGame, String> {
