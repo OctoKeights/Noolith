@@ -2,18 +2,42 @@
 //! run: what they print through the interface has to be what the Rust gives directly.
 //! (Skipped, saying so, where there is no `cc`, no static library next to the tests, or no
 //! LuaJIT named by NOOLITH_LUAJIT_LIB_DIR.)
+//!
+//! `cargo test` builds the crate as an rlib for the tests, not the static library, so the
+//! tests build that themselves first (`cargo build -p noolith-ffi`, in the tests' profile):
+//! otherwise they would link one left from an earlier build.
 
 use noolith_data::ini::Ini;
 use noolith_data::text::to_game_bytes;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The static library cargo built beside this test (target/<profile>/libnoolith_ffi.a).
+/// The static library beside this test (target/<profile>/libnoolith_ffi.a), built again first
+/// so it is the sources' (once for all the tests).
 fn library() -> Option<PathBuf> {
+    static BUILT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let exe = std::env::current_exe().ok()?;
     let profile = exe.parent()?.parent()?;
+    let built = *BUILT.get_or_init(|| {
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo.args(["build", "-q", "-p", "noolith-ffi", "--lib"]).current_dir(env!("CARGO_MANIFEST_DIR"));
+        if profile.file_name().is_some_and(|name| name == "release") {
+            cargo.arg("--release");
+        }
+        if let Some(target) = profile.parent() {
+            cargo.env("CARGO_TARGET_DIR", target);
+        }
+        match cargo.status() {
+            Ok(status) if status.success() => true,
+            Ok(status) => panic!("cargo build -p noolith-ffi failed: {status}"),
+            Err(error) => {
+                eprintln!("skipped: cargo didn't run ({error})");
+                false
+            }
+        }
+    });
     let lib = profile.join("libnoolith_ffi.a");
-    lib.exists().then_some(lib)
+    (built && lib.exists()).then_some(lib)
 }
 
 /// LuaJIT's static library, which a program using the script engine links itself (the library
