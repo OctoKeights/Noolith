@@ -4,9 +4,7 @@
 #include "NoolithGpu.h"
 #include "NoolithMeshLoader.h"
 #include "NoolithSurfaces.h"
-
-#include "NoolithData/Particles.h"
-#include "NoolithData/ParticlesGpu.h"
+#include "NoolithText.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/StaticMeshComponent.h"
@@ -29,7 +27,7 @@ static TAutoConsoleVariable<float> CVarNoolithParticleDistance(
 namespace
 {
 	FString GParticleLibraryFile;
-	std::shared_ptr<noolith::ParticleLibrary> GParticleLibrary;
+	std::shared_ptr<NoolithParticleLibrary> GParticleLibrary;
 
 	constexpr float RegionHalfSize = 2000.0f; // cm: the level's triangles 20 m around an effect that collides
 	constexpr float RegionRefresh = 1000.0f;  // gathered again when it moves this far
@@ -42,7 +40,9 @@ namespace
 		Out[2] = static_cast<float>(V.X) * Scale;
 	}
 
-	FVector ParticleFromXray(const noolith::PVec& P, float Scale) { return FVector(P.z, P.x, P.y) * Scale; }
+	FVector ParticleFromXray(const float P[3], float Scale) { return FVector(P[2], P[0], P[1]) * Scale; }
+
+	const float ParticleStill[3] = {0.0f, 0.0f, 0.0f}; // no velocity
 }
 
 // ---- Subsystem ----------------------------------------------------------------------------------
@@ -56,6 +56,8 @@ UNoolithParticleSubsystem* UNoolithParticleSubsystem::Get(const UObject* WorldCo
 void UNoolithParticleSubsystem::Deinitialize()
 {
 	Gpu.Reset();
+	Bookkeeping.reset();
+	Library.reset();
 	DataTexture = nullptr;
 	QuadMeshes.Reset();
 	Super::Deinitialize();
@@ -66,15 +68,15 @@ TStatId UNoolithParticleSubsystem::GetStatId() const
 	RETURN_QUICK_DECLARE_CYCLE_STAT(UNoolithParticleSubsystem, STATGROUP_Tickables);
 }
 
-std::shared_ptr<noolith::ParticleLibrary> UNoolithParticleSubsystem::GetLibrary()
+std::shared_ptr<NoolithParticleLibrary> UNoolithParticleSubsystem::GetLibrary()
 {
 	return ANoolithParticles::GetLibrary(this);
 }
 
-FNoolithGpuParticles* UNoolithParticleSubsystem::GetGpu(bool bForNewEffect)
+NoolithGpuParticles* UNoolithParticleSubsystem::GetGpu(bool bForNewEffect)
 {
 	const UWorld* World = GetWorld();
-	if (!Gpu && (!World || !World->IsGameWorld() || !NoolithGpuParticlesAvailable()))
+	if (!Bookkeeping && (!World || !World->IsGameWorld() || !NoolithGpuParticlesAvailable()))
 	{
 		return nullptr;
 	}
@@ -82,23 +84,30 @@ FNoolithGpuParticles* UNoolithParticleSubsystem::GetGpu(bool bForNewEffect)
 	{
 		return nullptr;
 	}
-	const bool bNew = !Gpu;
+	const bool bNew = !Bookkeeping;
 	if (bNew)
 	{
+		Bookkeeping.reset(noolith_gpu_particles_new());
 		Gpu = MakeShared<FNoolithGpuParticles>();
 	}
 	if (bNew || bForNewEffect)
 	{
 		// Only a new effect can need another game's library: the running ones don't look it up each frame.
-		Gpu->SetLibrary(GetLibrary());
+		Library = GetLibrary();
+		noolith_gpu_particles_set_library(Bookkeeping.get(), Library.get());
 	}
-	return Gpu.Get();
+	return Bookkeeping.get();
+}
+
+bool UNoolithParticleSubsystem::IsGpuPlayerPlaying(uint32 Player) const
+{
+	return Bookkeeping && Gpu && Gpu->IsPlaying(Player, noolith_gpu_particles_created_frame(Bookkeeping.get(), Player));
 }
 
 void UNoolithParticleSubsystem::EnsureDataTexture()
 {
-	const uint32 Texels = FMath::Max(1u, Gpu->SlotCount()) * noolith::gpu::RenderTexels;
-	const uint32 Rows = FMath::RoundUpToPowerOfTwo(FMath::Max(64u, FMath::DivideAndRoundUp(Texels, noolith::gpu::RenderWidth)));
+	const uint32 Texels = FMath::Max(1u, noolith_gpu_particles_slot_count(Bookkeeping.get())) * NOOLITH_GPU_RENDER_TEXELS;
+	const uint32 Rows = FMath::RoundUpToPowerOfTwo(FMath::Max(64u, FMath::DivideAndRoundUp(Texels, NOOLITH_GPU_RENDER_WIDTH)));
 	if (DataTexture && static_cast<uint32>(DataTexture->SizeY) >= Rows)
 	{
 		return;
@@ -112,19 +121,28 @@ void UNoolithParticleSubsystem::EnsureDataTexture()
 	Texture->bAutoGenerateMips = false;
 	Texture->Filter = TF_Nearest;
 	Texture->ClearColor = FLinearColor(0.0f, 0.0f, 0.0f, -1.0f); // every sprite hidden to start with
-	Texture->InitCustomFormat(noolith::gpu::RenderWidth, Rows, PF_A32B32G32R32F, true);
+	Texture->InitCustomFormat(NOOLITH_GPU_RENDER_WIDTH, Rows, PF_A32B32G32R32F, true);
 	Texture->UpdateResourceImmediate(true);
 	DataTexture = Texture;
 }
 
 void UNoolithParticleSubsystem::Tick(float DeltaTime)
 {
-	if (!Gpu)
+	if (!Bookkeeping || !Gpu)
 	{
 		return;
 	}
 	EnsureDataTexture();
-	Gpu->Flush(DataTexture ? DataTexture->GameThread_GetRenderTargetResource() : nullptr, bForceRender);
+	// The frame's work from the core's bookkeeping, to the graphics card (or only its report read).
+	NoolithGpuParticleFrame Frame;
+	if (noolith_gpu_particles_flush(Bookkeeping.get(), bForceRender, &Frame))
+	{
+		Gpu->Run(Frame, DataTexture ? DataTexture->GameThread_GetRenderTargetResource() : nullptr);
+	}
+	else
+	{
+		Gpu->Poll();
+	}
 	bForceRender = false;
 }
 
@@ -177,7 +195,7 @@ UMaterialInterface* UNoolithParticleSubsystem::GetSpriteMaterial(bool bAdditive)
 		nullptr, LOAD_NoWarn | LOAD_Quiet);
 }
 
-bool UNoolithParticleSubsystem::GatherRegion(const FVector& Centre, noolith::gpu::ParticleCollisionRegion& Out)
+bool UNoolithParticleSubsystem::GatherRegion(const FVector& Centre, FNoolithParticleRegion& Out)
 {
 	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(GetWorld());
 	if (!Surfaces)
@@ -189,17 +207,18 @@ bool UNoolithParticleSubsystem::GatherRegion(const FVector& Centre, noolith::gpu
 	// every static triangle, bushes too (CObjectSpace::RayPick against the whole static model)
 	Surfaces->GatherTriangles(CX - RegionHalfSize, CY - RegionHalfSize, CX + RegionHalfSize, CY + RegionHalfSize,
 		CZ - RegionHalfSize * 1.5f, CZ + RegionHalfSize * 1.5f, Tris, false);
-	Out = noolith::gpu::ParticleCollisionRegion{};
-	Out.minX = (CY - RegionHalfSize) * 0.01f; // X-Ray x = Unreal Y
-	Out.minZ = (CX - RegionHalfSize) * 0.01f; // X-Ray z = Unreal X
-	Out.cellSize = 2.0f;
-	Out.dimX = Out.dimZ = static_cast<uint32>(FMath::CeilToInt(RegionHalfSize * 2.0f * 0.01f / Out.cellSize));
+	Out = FNoolithParticleRegion();
+	Out.MinX = (CY - RegionHalfSize) * 0.01f; // X-Ray x = Unreal Y
+	Out.MinZ = (CX - RegionHalfSize) * 0.01f; // X-Ray z = Unreal X
+	Out.CellSize = 2.0f;
+	Out.DimX = Out.DimZ = static_cast<uint32>(FMath::CeilToInt(RegionHalfSize * 2.0f * 0.01f / Out.CellSize));
+	Out.Triangles.Reserve(Tris.Num() / 3 * 9);
 	for (int32 T = 0; T + 2 < Tris.Num(); T += 3)
 	{
 		const FVector4f& A = Tris[T];
 		const FVector4f& B = Tris[T + 1];
 		const FVector4f& C = Tris[T + 2];
-		Out.triangles.push_back({A.X, A.Y, A.Z, B.X, B.Y, B.Z, C.X, C.Y, C.Z});
+		Out.Triangles.Append({A.X, A.Y, A.Z, B.X, B.Y, B.Z, C.X, C.Y, C.Z});
 	}
 	return true;
 }
@@ -213,7 +232,7 @@ ANoolithParticles::ANoolithParticles()
 	SetRootComponent(Root);
 }
 
-std::shared_ptr<noolith::ParticleLibrary> ANoolithParticles::GetLibrary(const UObject* WorldContext)
+std::shared_ptr<NoolithParticleLibrary> ANoolithParticles::GetLibrary(const UObject* WorldContext)
 {
 	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(WorldContext);
 	if (!Assets)
@@ -233,9 +252,9 @@ std::shared_ptr<noolith::ParticleLibrary> ANoolithParticles::GetLibrary(const UO
 		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s not found; no particle effects."), *File);
 		return nullptr;
 	}
-	auto NewLibrary = std::make_shared<noolith::ParticleLibrary>();
-	NewLibrary->Load(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
-	GParticleLibrary = NewLibrary;
+	// (Effects whose actions don't decode are left out: it always gives a library.)
+	GParticleLibrary = std::shared_ptr<NoolithParticleLibrary>(
+		noolith_particles_load(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}), &noolith_particles_free);
 	return GParticleLibrary;
 }
 
@@ -280,11 +299,16 @@ void ANoolithParticles::SetSpritesHidden(bool bHide)
 	}
 }
 
-UMaterialInstanceDynamic* ANoolithParticles::MakeSpriteMaterial(const noolith::ParticleEffectDef& Def, bool bGpu)
+UMaterialInstanceDynamic* ANoolithParticles::MakeSpriteMaterial(size_t Effect, bool bGpu)
 {
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
-	const FString Shader = FString(UTF8_TO_TCHAR(Def.shader.c_str())).ToLower();
-	const FString Texture = FString(UTF8_TO_TCHAR(Def.texture.c_str())).ToLower();
+	NoolithParticleEffectDef Def;
+	if (!Library || !noolith_particles_effect(Library.get(), Effect, &Def))
+	{
+		return nullptr;
+	}
+	const FString Shader = NoolithToString(Def.shader).ToLower();
+	const FString Texture = NoolithToString(Def.texture).ToLower();
 	// Heat haze: X-Ray bends the picture behind these; there's no such pass here, so they're left out.
 	if (!Assets || Texture.IsEmpty() || Texture.Contains(TEXT("distort")) || Shader.Contains(TEXT("distort")))
 	{
@@ -341,27 +365,27 @@ bool ANoolithParticles::Play(const FString& EffectName, bool bInKeep)
 
 void ANoolithParticles::Stop(bool bDeferred)
 {
-	if (Layout)
+	if (GpuPlayer != NOOLITH_GPU_NONE)
 	{
 		UNoolithParticleSubsystem* Particles = UNoolithParticleSubsystem::Get(this);
-		if (FNoolithGpuParticles* Gpu = Particles ? Particles->GetGpu(false) : nullptr)
+		if (NoolithGpuParticles* Gpu = Particles ? Particles->GetGpu(false) : nullptr)
 		{
 			float M[16];
 			XrayTransform(M);
-			Gpu->Command(Layout->player, noolith::gpu::CMD_STOP | (bDeferred ? noolith::gpu::CMD_STOP_DEFERRED : 0u), 0, M,
-				FVector3f::ZeroVector);
+			noolith_gpu_particles_command(Gpu, GpuPlayer, NOOLITH_GPU_CMD_STOP | (bDeferred ? NOOLITH_GPU_CMD_STOP_DEFERRED : 0u), 0, M,
+				ParticleStill);
 		}
 	}
 	else if (Player)
 	{
-		Player->Stop(bDeferred);
+		noolith_particle_player_stop(Player.get(), bDeferred);
 	}
 }
 
 void ANoolithParticles::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-	if (Layout)
+	if (GpuPlayer != NOOLITH_GPU_NONE)
 	{
 		TickGpu(DeltaSeconds);
 	}
@@ -373,14 +397,14 @@ void ANoolithParticles::Tick(float DeltaSeconds)
 
 void ANoolithParticles::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
-	if (Layout)
+	if (GpuPlayer != NOOLITH_GPU_NONE)
 	{
 		UNoolithParticleSubsystem* Particles = UNoolithParticleSubsystem::Get(this);
-		if (FNoolithGpuParticles* Gpu = Particles ? Particles->GetGpu(false) : nullptr)
+		if (NoolithGpuParticles* Gpu = Particles ? Particles->GetGpu(false) : nullptr)
 		{
-			Gpu->DestroyPlayer(*Layout);
+			noolith_gpu_particles_destroy_player(Gpu, GpuPlayer);
 		}
-		Layout.reset();
+		GpuPlayer = NOOLITH_GPU_NONE;
 	}
 	Player.reset();
 	Super::EndPlay(EndPlayReason);
@@ -391,26 +415,29 @@ void ANoolithParticles::EndPlay(const EEndPlayReason::Type EndPlayReason)
 bool ANoolithParticles::PlayGpu(const FString& EffectName, uint32 Seed)
 {
 	UNoolithParticleSubsystem* Particles = UNoolithParticleSubsystem::Get(this);
-	FNoolithGpuParticles* Gpu = Particles ? Particles->GetGpu(true) : nullptr;
+	NoolithGpuParticles* Gpu = Particles ? Particles->GetGpu(true) : nullptr;
 	if (!Gpu || !Particles->GetSpriteMaterial(false) || !Particles->GetSpriteMaterial(true))
 	{
 		return false; // no sprite material yet (noolith.CreateBaseMaterials): on the CPU
 	}
-	auto NewLayout = std::make_shared<noolith::gpu::ParticlePlayerLayout>();
-	if (!Gpu->CreatePlayer(EffectName, Seed, *NewLayout))
+	const FNoolithUtf8 EffectText(EffectName);
+	NoolithGpuParticlePlayer Made;
+	if (!noolith_gpu_particles_create_player(Gpu, EffectText.Str(), Seed, &Made))
 	{
 		return false;
 	}
-	Layout = NewLayout;
-	for (const noolith::gpu::ParticleDrawBatch& Batch : Layout->batches)
+	GpuPlayer = Made.player;
+	bCollides = Made.collides;
+	// (The batches live in the bookkeeping until its next player.)
+	for (const NoolithGpuParticleBatch& Batch : MakeArrayView(Made.batches, static_cast<int32>(Made.batch_count)))
 	{
-		UMaterialInstanceDynamic* Material = MakeSpriteMaterial(Library->EffectAt(Batch.def), true);
+		UMaterialInstanceDynamic* Material = MakeSpriteMaterial(Batch.def, true);
 		UStaticMesh* Quads = Material ? Particles->GetQuadMesh(Batch.slots) : nullptr;
 		if (!Quads)
 		{
 			continue;
 		}
-		Material->SetScalarParameterValue(TEXT("SlotBase"), static_cast<float>(Batch.slotFirst));
+		Material->SetScalarParameterValue(TEXT("SlotBase"), static_cast<float>(Batch.slot_first));
 		UStaticMeshComponent* Component = NewObject<UStaticMeshComponent>(this);
 		Component->SetStaticMesh(Quads);
 		Component->SetMobility(EComponentMobility::Movable);
@@ -430,9 +457,9 @@ bool ANoolithParticles::PlayGpu(const FString& EffectName, uint32 Seed)
 	float M[16];
 	XrayTransform(M);
 	// CParticlesObject: UpdateParent, then Play, which runs the first 33 ms at once
-	Gpu->Command(Layout->player, noolith::gpu::CMD_UPDATE_PARENT | noolith::gpu::CMD_PLAY | noolith::gpu::CMD_ON_FRAME, 33, M,
-		FVector3f::ZeroVector);
-	if (Layout->collides)
+	noolith_gpu_particles_command(Gpu, GpuPlayer, NOOLITH_GPU_CMD_UPDATE_PARENT | NOOLITH_GPU_CMD_PLAY | NOOLITH_GPU_CMD_ON_FRAME, 33, M,
+		ParticleStill);
+	if (bCollides)
 	{
 		UpdateRegion();
 	}
@@ -447,26 +474,23 @@ void ANoolithParticles::UpdateRegion()
 		return;
 	}
 	RegionCentre = GetActorLocation();
-	noolith::gpu::ParticleCollisionRegion R;
+	FNoolithParticleRegion R;
 	if (!Particles->GatherRegion(RegionCentre, R))
 	{
 		return;
 	}
-	if (Layout)
+	// The core copies it.
+	const NoolithParticleRegion View = R.View();
+	if (GpuPlayer != NOOLITH_GPU_NONE)
 	{
-		if (FNoolithGpuParticles* Gpu = Particles->GetGpu(false))
+		if (NoolithGpuParticles* Gpu = Particles->GetGpu(false))
 		{
-			Gpu->SetRegion(*Layout, &R);
+			noolith_gpu_particles_set_region(Gpu, GpuPlayer, &View);
 		}
 	}
 	else if (Player)
 	{
-		CpuRegion = std::make_shared<noolith::gpu::ParticleCollisionRegion>(MoveTemp(R));
-		std::weak_ptr<noolith::gpu::ParticleCollisionRegion> Weak = CpuRegion;
-		Player->SetRayPick([Weak](const noolith::PVec& S, const noolith::PVec& D, float Range, float& Hit, noolith::PVec& N) {
-			const auto Region = Weak.lock();
-			return Region && noolith::gpu::RegionRayPick(*Region, S, D, Range, Hit, N);
-		});
+		noolith_particle_player_set_region(Player.get(), &View);
 	}
 }
 
@@ -474,7 +498,7 @@ void ANoolithParticles::TickGpu(float DeltaSeconds)
 {
 	UWorld* World = GetWorld();
 	UNoolithParticleSubsystem* Particles = UNoolithParticleSubsystem::Get(this);
-	FNoolithGpuParticles* Gpu = Particles ? Particles->GetGpu(false) : nullptr;
+	NoolithGpuParticles* Gpu = Particles ? Particles->GetGpu(false) : nullptr;
 	const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
 	if (!Gpu || !PC || !PC->PlayerCameraManager || bFinished)
 	{
@@ -498,29 +522,27 @@ void ANoolithParticles::TickGpu(float DeltaSeconds)
 		return; // nothing sent: it waits where it is
 	}
 	const uint32 MS = FrameMS(DeltaSeconds);
-	uint32 Ops = noolith::gpu::CMD_ON_FRAME;
+	uint32 Ops = NOOLITH_GPU_CMD_ON_FRAME;
 	float M[16];
-	FVector3f Velocity = FVector3f::ZeroVector;
+	float Velocity[3] = {0.0f, 0.0f, 0.0f};
 	const FTransform T = GetActorTransform();
 	if (!T.Equals(AppliedTransform, 0.01))
 	{
 		// UpdateParent with the emitter's velocity (X-Ray m/s), for sources that inherit it
 		if (DeltaSeconds > 0.0f)
 		{
-			float V[3];
-			ParticleToXray((T.GetLocation() - AppliedTransform.GetLocation()) / DeltaSeconds, 0.01f, V);
-			Velocity = FVector3f(V[0], V[1], V[2]);
+			ParticleToXray((T.GetLocation() - AppliedTransform.GetLocation()) / DeltaSeconds, 0.01f, Velocity);
 		}
 		AppliedTransform = T;
-		Ops |= noolith::gpu::CMD_UPDATE_PARENT;
+		Ops |= NOOLITH_GPU_CMD_UPDATE_PARENT;
 	}
 	XrayTransform(M);
-	Gpu->Command(Layout->player, Ops, MS, M, Velocity);
-	if (Layout->collides && FVector::DistSquared(GetActorLocation(), RegionCentre) > RegionRefresh * RegionRefresh)
+	noolith_gpu_particles_command(Gpu, GpuPlayer, Ops, MS, M, Velocity);
+	if (bCollides && FVector::DistSquared(GetActorLocation(), RegionCentre) > RegionRefresh * RegionRefresh)
 	{
 		UpdateRegion();
 	}
-	if (++FramesPlayed > 4 && !Gpu->IsPlaying(Layout->player))
+	if (++FramesPlayed > 4 && !Particles->IsGpuPlayerPlaying(GpuPlayer))
 	{
 		if (!bKeep)
 		{
@@ -536,12 +558,12 @@ void ANoolithParticles::TickGpu(float DeltaSeconds)
 
 bool ANoolithParticles::PlayCpu(const FString& EffectName, uint32 Seed)
 {
-	auto NewPlayer = std::make_shared<noolith::ParticlePlayer>();
-	if (!NewPlayer->Create(*Library, TCHAR_TO_UTF8(*EffectName), Seed))
+	const FNoolithUtf8 EffectText(EffectName);
+	Player.reset(noolith_particle_player_new(Library.get(), EffectText.Str(), Seed));
+	if (!Player)
 	{
 		return false;
 	}
-	Player = NewPlayer;
 	Mesh = NewObject<UProceduralMeshComponent>(this);
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetCastShadow(false);
@@ -551,33 +573,20 @@ bool ANoolithParticles::PlayCpu(const FString& EffectName, uint32 Seed)
 	Mesh->SetUsingAbsoluteScale(true);
 	Mesh->SetupAttachment(Root);
 	Mesh->RegisterComponent();
-	SectionDefs.Reset();
+	SectionEffects.Reset();
 	SectionMaterials.Reset();
 	SectionVertexCounts.Reset();
 
-	bool bCollides = false;
-	Player->ForEachEffect([&bCollides](const noolith::ParticleEffect& E, std::size_t) {
-		bCollides |= (E.Def().flags & noolith::ParticleEffectDef::Collision) != 0;
-	});
-	if (const noolith::ParticleGroupDef* Group = Library->FindGroup(TCHAR_TO_UTF8(*EffectName)))
-	{
-		for (const auto& Item : Group->items)
-		{
-			for (const std::string* Child : {&Item.onPlayChild, &Item.onBirthChild, &Item.onDeadChild})
-			{
-				const noolith::ParticleEffectDef* D = Child->empty() ? nullptr : Library->FindEffect(*Child);
-				bCollides |= D && (D->flags & noolith::ParticleEffectDef::Collision) != 0;
-			}
-		}
-	}
+	// An effect, or any of a group's (its items and their children), that collides.
+	bCollides = noolith_particles_collides(Library.get(), EffectText.Str());
 	if (bCollides)
 	{
 		UpdateRegion();
 	}
 	float M[16];
 	XrayTransform(M);
-	Player->UpdateParent(M, {});
-	Player->Play(); // runs the first 33 ms at once, as CParticlesObject::Play
+	noolith_particle_player_update_parent(Player.get(), M, ParticleStill);
+	noolith_particle_player_play(Player.get()); // runs the first 33 ms at once, as CParticlesObject::Play
 	DrawCpu();
 	return true;
 }
@@ -610,15 +619,15 @@ void ANoolithParticles::TickCpu(float DeltaSeconds)
 		AppliedTransform = T;
 		float M[16];
 		XrayTransform(M);
-		Player->UpdateParent(M, {V[0], V[1], V[2]});
-		if (CpuRegion && FVector::DistSquared(GetActorLocation(), RegionCentre) > RegionRefresh * RegionRefresh)
+		noolith_particle_player_update_parent(Player.get(), M, V);
+		if (bCollides && FVector::DistSquared(GetActorLocation(), RegionCentre) > RegionRefresh * RegionRefresh)
 		{
 			UpdateRegion();
 		}
 	}
-	Player->OnFrame(FrameMS(DeltaSeconds));
+	noolith_particle_player_on_frame(Player.get(), FrameMS(DeltaSeconds));
 	DrawCpu();
-	if (!Player->IsPlaying())
+	if (!noolith_particle_player_is_playing(Player.get()))
 	{
 		if (!bKeep)
 		{
@@ -649,29 +658,40 @@ void ANoolithParticles::DrawCpu()
 		TArray<FColor> Colors;
 	};
 	TArray<FSection> Sections;
-	Sections.SetNum(SectionDefs.Num());
-	Player->ForEachEffect([&](const noolith::ParticleEffect& E, std::size_t) {
-		int32 S = SectionDefs.IndexOfByKey(&E.Def());
+	Sections.SetNum(SectionEffects.Num());
+	// Every particle of every effect playing, as the core lays its sprite out.
+	struct FDrawn
+	{
+		size_t Effect;
+		NoolithParticleSprite Sprite;
+	};
+	TArray<FDrawn> Drawn;
+	noolith_particle_player_each_sprite(Player.get(), [](void* User, size_t Effect, const NoolithParticleSprite* Sprite)
+	{
+		static_cast<TArray<FDrawn>*>(User)->Add(FDrawn{Effect, *Sprite});
+	}, &Drawn);
+	for (const FDrawn& D : Drawn)
+	{
+		int32 S = SectionEffects.IndexOfByKey(D.Effect);
 		if (S == INDEX_NONE)
 		{
-			S = SectionDefs.Add(&E.Def());
-			SectionMaterials.Add(MakeSpriteMaterial(E.Def(), false));
+			S = SectionEffects.Add(D.Effect);
+			SectionMaterials.Add(MakeSpriteMaterial(D.Effect, false));
 			SectionVertexCounts.Add(-1);
 			Sections.AddDefaulted();
 		}
 		if (!SectionMaterials[S])
 		{
-			return;
+			continue;
 		}
 		FSection& Out = Sections[S];
-		for (const noolith::Particle& P : E.Particles())
 		{
 			// CParticleEffect::ParticleRenderStream / FillSprite
-			const noolith::ParticleSprite Sp = E.Sprite(P);
+			const NoolithParticleSprite& Sp = D.Sprite;
 			FVector TAxis = CamUp, RAxis = CamRight;
 			if (Sp.mode == 1)
 			{
-				TAxis = ParticleFromXray(Sp.T, 1.0f);
+				TAxis = ParticleFromXray(Sp.t, 1.0f);
 				RAxis = FVector::CrossProduct(TAxis, CamFwd);
 				const double L = RAxis.SizeSquared();
 				if (L > UE_SMALL_NUMBER * UE_SMALL_NUMBER)
@@ -681,27 +701,27 @@ void ANoolithParticles::DrawCpu()
 			}
 			else if (Sp.mode == 2)
 			{
-				TAxis = ParticleFromXray(Sp.T, 1.0f);
-				RAxis = ParticleFromXray(Sp.R, 1.0f);
+				TAxis = ParticleFromXray(Sp.t, 1.0f);
+				RAxis = ParticleFromXray(Sp.r, 1.0f);
 			}
 			const double R1 = Sp.rx * 100.0, R2 = Sp.ry * 100.0;
 			const FVector Vr = (TAxis * Sp.sina + RAxis * Sp.cosa) * R1;
 			const FVector Vt = (TAxis * Sp.cosa - RAxis * Sp.sina) * R2;
 			const FVector A = Vt - Vr, B = Vt + Vr;
-			const FVector Pos = ParticleFromXray(Sp.pos, 100.0f);
+			const FVector Pos = ParticleFromXray(Sp.position, 100.0f);
 			Out.Vertices.Add(Pos - B); Out.UVs.Add(FVector2D(Sp.uv[0], Sp.uv[3]));
 			Out.Vertices.Add(Pos + A); Out.UVs.Add(FVector2D(Sp.uv[0], Sp.uv[1]));
 			Out.Vertices.Add(Pos - A); Out.UVs.Add(FVector2D(Sp.uv[2], Sp.uv[3]));
 			Out.Vertices.Add(Pos + B); Out.UVs.Add(FVector2D(Sp.uv[2], Sp.uv[1]));
 			// The game's colours are in gamma space: into linear for Unreal.
 			const FColor C(
-				static_cast<uint8>(FMath::Clamp(FMath::Pow(P.R(), 2.2f), 0.0f, 1.0f) * 255.0f),
-				static_cast<uint8>(FMath::Clamp(FMath::Pow(P.G(), 2.2f), 0.0f, 1.0f) * 255.0f),
-				static_cast<uint8>(FMath::Clamp(FMath::Pow(P.B(), 2.2f), 0.0f, 1.0f) * 255.0f),
-				static_cast<uint8>(P.A() * 255.0f));
+				static_cast<uint8>(FMath::Clamp(FMath::Pow(Sp.color[0], 2.2f), 0.0f, 1.0f) * 255.0f),
+				static_cast<uint8>(FMath::Clamp(FMath::Pow(Sp.color[1], 2.2f), 0.0f, 1.0f) * 255.0f),
+				static_cast<uint8>(FMath::Clamp(FMath::Pow(Sp.color[2], 2.2f), 0.0f, 1.0f) * 255.0f),
+				static_cast<uint8>(Sp.color[3] * 255.0f));
 			Out.Colors.Append({C, C, C, C}); // (the quads' triangles are made with the section: X-Ray's QuadIB)
 		}
-	});
+	}
 	for (int32 S = 0; S < Sections.Num(); ++S)
 	{
 		FSection& Section = Sections[S];

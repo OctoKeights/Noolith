@@ -5,8 +5,9 @@
 #include "Noolith.h"
 #include "NoolithParticles.h"
 #include "NoolithSound.h"
+#include "NoolithText.h"
 
-#include "NoolithData/Particles.h"
+#include "noolith.h"
 
 FNoolithScriptEffects::FNoolithScriptEffects(UWorld* InWorld) : World(InWorld)
 {
@@ -310,19 +311,7 @@ bool FNoolithScriptEffects::AreParticlesPlaying(uint32 Handle)
 bool FNoolithScriptEffects::AreParticlesLooped(const FString& Name)
 {
 	// CParticleEffect::IsLooped: no time limit; a group, likewise.
-	const std::shared_ptr<noolith::ParticleLibrary> Library = ANoolithParticles::GetLibrary(World.Get());
-	if (!Library)
-	{
-		return false;
-	}
-	const std::string Key = TCHAR_TO_UTF8(*Name);
-	if (const noolith::ParticleEffectDef* Effect = Library->FindEffect(Key))
-	{
-		return (Effect->flags & noolith::ParticleEffectDef::TimeLimit) == 0;
-	}
-	if (const noolith::ParticleGroupDef* Group = Library->FindGroup(Key))
-	{
-		return Group->timeLimit <= 0.0f;
-	}
-	return false;
+	const std::shared_ptr<NoolithParticleLibrary> Library = ANoolithParticles::GetLibrary(World.Get());
+	const FNoolithUtf8 Key(Name);
+	return Library && noolith_particles_looped(Library.get(), Key.Str());
 }
