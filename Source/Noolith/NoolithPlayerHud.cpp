@@ -3,9 +3,7 @@
 #include "NoolithParticles.h"
 #include "NoolithScriptEngine.h"
 #include "NoolithSkeletal.h"
-
-#include "NoolithData/Game/PlayerHud.h"
-#include "NoolithData/LevelSpawn.h"
+#include "NoolithText.h"
 
 #include "Components/PointLightComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -16,9 +14,9 @@
 
 namespace
 {
-	FString ToF(const std::string& Text)
+	void AddHudMotionVariant(void* User, NoolithStr Name)
 	{
-		return FString(UTF8_TO_TCHAR(Text.c_str()));
+		static_cast<TArray<FString>*>(User)->Add(NoolithToString(Name));
 	}
 
 	/** X-Ray's position (metres) and heading, pitch, bank (degrees) in front of a parent -> the relative transform. */
@@ -26,7 +24,8 @@ namespace
 	{
 		// Fmatrix::setXYZ(x, y, z) is setHPB(y, x, z): the angles go in as pitch, heading, bank.
 		const float Angles[3] = {FMath::DegreesToRadians(Hpb[1]), FMath::DegreesToRadians(Hpb[0]), FMath::DegreesToRadians(Hpb[2])};
-		const std::array<float, 12> M = noolith::XrayAnglesToUnreal(Angles, Position);
+		float M[12];
+		noolith_xray_angles_to_unreal(Angles, Position, M);
 		const FVector AxisX(M[0], M[1], M[2]), AxisY(M[3], M[4], M[5]), AxisZ(M[6], M[7], M[8]), Origin(M[9], M[10], M[11]);
 		FMatrix Matrix = FMatrix::Identity;
 		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
@@ -60,13 +59,13 @@ void UNoolithPlayerHudComponent::TickComponent(float DeltaTime, ELevelTick TickT
 
 FVector UNoolithPlayerHudComponent::GetFirePoint() const
 {
-	if (Loaded && Item && Item->IsVisible() && !Loaded->fireBone.empty())
+	if (bLoaded && Item && Item->IsVisible() && !Loaded.FireBone.IsEmpty())
 	{
-		const FName Bone(UTF8_TO_TCHAR(Loaded->fireBone.c_str()));
+		const FName Bone(*Loaded.FireBone);
 		if (Item->GetBoneIndex(Bone) != INDEX_NONE)
 		{
 			// fire_point is in the bone's frame (X-Ray metres: x right, y up, z forward).
-			const float* P = Loaded->firePoint;
+			const float* P = Loaded.FirePoint;
 			return Item->GetSocketTransform(Bone).TransformPosition(FVector(P[2], P[0], P[1]) * 100.0f);
 		}
 	}
@@ -106,12 +105,12 @@ void UNoolithPlayerHudComponent::ShowShot(const FNoolithWeaponFrame& Frame)
 	Spawn(Frame.FlameParticles, Muzzle, Forward);
 	Spawn(Frame.SmokeParticles, Muzzle, Forward);
 	// The shells out of the side (the hud section's shell bone and point).
-	if (!Frame.ShellParticles.IsEmpty() && Loaded && Item && !Loaded->shellBone.empty())
+	if (!Frame.ShellParticles.IsEmpty() && bLoaded && Item && !Loaded.ShellBone.IsEmpty())
 	{
-		const FName Bone(UTF8_TO_TCHAR(Loaded->shellBone.c_str()));
+		const FName Bone(*Loaded.ShellBone);
 		if (Item->GetBoneIndex(Bone) != INDEX_NONE)
 		{
-			const float* P = Loaded->shellPoint;
+			const float* P = Loaded.ShellPoint;
 			const FVector Where = Item->GetSocketTransform(Bone).TransformPosition(FVector(P[2], P[0], P[1]) * 100.0f);
 			Spawn(Frame.ShellParticles, Where, CameraComponent->GetRightVector());
 		}
@@ -196,31 +195,47 @@ void UNoolithPlayerHudComponent::Hide()
 		Item->SetVisibility(false);
 	}
 	bShowing = false;
-	Loaded = nullptr;
+	bLoaded = false;
+	Loaded = FNoolithHudItem();
 	PlayedSerial = -1;
 }
 
-void UNoolithPlayerHudComponent::Sync(noolith::game::PlayerHud& Hud)
+void UNoolithPlayerHudComponent::Sync(FNoolithScriptEngine& Engine)
 {
 	if (!Hands || !Item)
 	{
 		return;
 	}
-	const noolith::game::HudItemDesc* Current = Hud.Visible() ? Hud.Current() : nullptr;
-	if (!Current)
+	// The hands' text lives in the game until its next call that gives text: copied out here.
+	NoolithHands Now;
+	if (!Engine.GetHands(Now) || !Now.visible || !Now.has_item)
 	{
-		if (bShowing || Loaded)
+		if (bShowing || bLoaded)
 		{
 			Hide();
 		}
 		return;
 	}
 	const bool bWide = IsWideScreen();
-	if (Current != Loaded)
+	const FString Section = NoolithToString(Now.section);
+	if (!bLoaded || Section != Loaded.Section)
 	{
-		Loaded = Current;
+		Loaded.Section = Section;
+		Loaded.Visual = NoolithToString(Now.visual);
+		Loaded.bMonolithic = Now.monolithic;
+		Loaded.Anchor = NoolithToString(Now.anchor);
+		Loaded.FireBone = NoolithToString(Now.fire_bone);
+		Loaded.ShellBone = NoolithToString(Now.shell_bone);
+		for (int32 I = 0; I < 3; ++I)
+		{
+			Loaded.FirePoint[I] = Now.fire_point[I];
+			Loaded.ShellPoint[I] = Now.shell_point[I];
+		}
+		Loaded.Measures[0] = Now.measures[0];
+		Loaded.Measures[1] = Now.measures[1];
+		bLoaded = true;
 		PlayedSerial = -1;
-		bShowing = LoadItem(Hud, *Current);
+		bShowing = LoadItem(NoolithToString(Now.hands_visual));
 		if (!bShowing)
 		{
 			Hands->SetVisibility(false);
@@ -228,45 +243,46 @@ void UNoolithPlayerHudComponent::Sync(noolith::game::PlayerHud& Hud)
 		}
 		else
 		{
-			Place(Hud, bWide);
+			Place(bWide);
 			bWideShown = bWide;
 		}
 	}
 	if (!bShowing)
 	{
-		// The models couldn't be loaded: the motions still run their course in the game's hud.
-		if (Hud.MotionSerial() != PlayedSerial)
+		// The models couldn't be loaded: the motions still run their course in the game's hands.
+		if (Now.motion_serial != PlayedSerial)
 		{
-			PlayedSerial = Hud.MotionSerial();
-			Hud.SetMotionLength(0.0f);
+			PlayedSerial = Now.motion_serial;
+			Engine.SetHandsMotionLength(0.0f);
 		}
 		return;
 	}
 	if (bWide != bWideShown)
 	{
-		Place(Hud, bWide);
+		Place(bWide);
 		bWideShown = bWide;
 	}
-	if (Hud.MotionSerial() != PlayedSerial)
+	if (Now.motion_serial != PlayedSerial)
 	{
-		PlayedSerial = Hud.MotionSerial();
-		PlayMotion(Hud);
+		PlayedSerial = Now.motion_serial;
+		Engine.SetHandsMotionLength(PlayMotion(NoolithToString(Now.motion), Now.motion_loops));
 	}
 }
 
-bool UNoolithPlayerHudComponent::LoadItem(noolith::game::PlayerHud& Hud, const noolith::game::HudItemDesc& Desc)
+bool UNoolithPlayerHudComponent::LoadItem(const FString& HandsVisual)
 {
+	const FNoolithHudItem& Desc = Loaded;
 	UNoolithSkeletalSubsystem* Skeletal = UNoolithSkeletalSubsystem::Get(this);
 	if (!Skeletal || !CameraComponent)
 	{
 		return false;
 	}
 	FString Error;
-	const FString ItemModel = ToF(Desc.visual);
+	const FString ItemModel = Desc.Visual;
 	USkeletalMesh* ItemMesh = Skeletal->LoadSkeletalMesh(ItemModel, Error);
 	if (!ItemMesh)
 	{
-		UE_LOG(LogNoolith, Warning, TEXT("Noolith: hud model %s of %s: %s"), *ItemModel, *ToF(Desc.section), *Error);
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: hud model %s of %s: %s"), *ItemModel, *Desc.Section, *Error);
 		return false;
 	}
 	const TArray<TSharedPtr<const FNoolithAnimSet>> ItemSets = Skeletal->LoadAnimSets(ItemModel);
@@ -278,7 +294,7 @@ bool UNoolithPlayerHudComponent::LoadItem(noolith::game::PlayerHud& Hud, const n
 		Anim->SetAnimSets(ItemSets);
 	}
 
-	if (Desc.monolithic)
+	if (Desc.bMonolithic)
 	{
 		// The hands are part of the model: it sits in front of the camera by itself.
 		Hands->SetVisibility(false);
@@ -286,7 +302,7 @@ bool UNoolithPlayerHudComponent::LoadItem(noolith::game::PlayerHud& Hud, const n
 	}
 	else
 	{
-		const FString HandsName = ToF(Hud.HandsVisual());
+		const FString HandsName = HandsVisual;
 		if (HandsName.IsEmpty())
 		{
 			UE_LOG(LogNoolith, Warning, TEXT("Noolith: the game has no [actor_hud] hands model"));
@@ -316,10 +332,9 @@ bool UNoolithPlayerHudComponent::LoadItem(noolith::game::PlayerHud& Hud, const n
 		Hands->SetVisibility(true);
 		// The item hangs on the hands' anchor bone (ancor_N) for its attach place.
 		FName Socket = NAME_None;
-		const std::vector<std::string>& Anchors = Hud.Anchors();
-		if (Desc.attachPlace >= 0 && Desc.attachPlace < static_cast<int>(Anchors.size()))
+		if (!Desc.Anchor.IsEmpty())
 		{
-			const FName Bone(*ToF(Anchors[static_cast<size_t>(Desc.attachPlace)]));
+			const FName Bone(*Desc.Anchor);
 			if (Hands->GetBoneIndex(Bone) != INDEX_NONE)
 			{
 				Socket = Bone;
@@ -335,42 +350,46 @@ bool UNoolithPlayerHudComponent::LoadItem(noolith::game::PlayerHud& Hud, const n
 	return true;
 }
 
-void UNoolithPlayerHudComponent::Place(noolith::game::PlayerHud& Hud, bool bWide)
+void UNoolithPlayerHudComponent::Place(bool bWide)
 {
-	if (!Loaded)
+	if (!bLoaded)
 	{
 		return;
 	}
-	const noolith::game::HudMeasures& M = Hud.Measures(bWide);
-	if (!Loaded->monolithic)
+	const NoolithHudMeasures& M = Loaded.Measures[bWide ? 1 : 0];
+	if (!Loaded.bMonolithic)
 	{
-		Hands->SetRelativeTransform(HudOffset(M.handsPosition, M.handsOrientation));
+		Hands->SetRelativeTransform(HudOffset(M.hands_position, M.hands_orientation));
 	}
-	Item->SetRelativeTransform(HudOffset(M.itemPosition, M.itemOrientation));
+	Item->SetRelativeTransform(HudOffset(M.item_position, M.item_orientation));
 }
 
-void UNoolithPlayerHudComponent::PlayMotion(noolith::game::PlayerHud& Hud)
+float UNoolithPlayerHudComponent::PlayMotion(const FString& Motion, bool bLoops)
 {
-	UNoolithAnimInstance* HandsA = Loaded && Loaded->monolithic ? nullptr : HandsAnim();
+	UNoolithAnimInstance* HandsA = bLoaded && Loaded.bMonolithic ? nullptr : HandsAnim();
 	UNoolithAnimInstance* ItemA = ItemAnim();
 	UNoolithAnimInstance* Lead = HandsA ? HandsA : ItemA;
-	if (Hud.Motion().empty() || !Lead)
+	if (Motion.IsEmpty() || !Lead)
 	{
-		Hud.SetMotionLength(0.0f);
-		return;
+		return 0.0f;
 	}
 	// player_hud_motion_container::load: the numbered variants when the model has them (one at random), else the name itself.
-	const std::vector<std::string> Variants = noolith::game::PlayerHud::MotionVariants(Hud.Motion());
-	TArray<FString> Numbered;
-	for (size_t I = 1; I < Variants.size(); ++I)
+	TArray<FString> Variants;
+	const FNoolithUtf8 MotionText(Motion);
+	noolith_hud_each_motion_variant(MotionText.Str(), &AddHudMotionVariant, &Variants);
+	if (Variants.Num() == 0)
 	{
-		const FString Name = ToF(Variants[I]);
-		if (Lead->MotionLength(Name) >= 0.0f)
+		Variants.Add(Motion);
+	}
+	TArray<FString> Numbered;
+	for (int32 I = 1; I < Variants.Num(); ++I)
+	{
+		if (Lead->MotionLength(Variants[I]) >= 0.0f)
 		{
-			Numbered.Add(Name);
+			Numbered.Add(Variants[I]);
 		}
 	}
-	const FString Chosen = Numbered.Num() > 0 ? Numbered[Random.RandRange(0, Numbered.Num() - 1)] : ToF(Variants[0]);
+	const FString Chosen = Numbered.Num() > 0 ? Numbered[Random.RandRange(0, Numbered.Num() - 1)] : Variants[0];
 	float Length = 0.0f;
 	if (HandsA && HandsA->Play(Chosen))
 	{
@@ -380,9 +399,9 @@ void UNoolithPlayerHudComponent::PlayMotion(noolith::game::PlayerHud& Hud)
 	{
 		Length = FMath::Max(Length, ItemA->MotionLength(Chosen));
 	}
-	if (Length <= 0.0f && !Hud.MotionLoops())
+	if (Length <= 0.0f && !bLoops)
 	{
-		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: no hud motion %s for %s"), *Chosen, Loaded ? *ToF(Loaded->section) : TEXT(""));
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: no hud motion %s for %s"), *Chosen, *Loaded.Section);
 	}
-	Hud.SetMotionLength(Length);
+	return Length;
 }
