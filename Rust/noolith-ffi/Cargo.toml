@@ -2,6 +2,7 @@
 name = "noolith-ffi"
 description = "The game core's C interface, which Unreal links: include/noolith.h."
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
 
