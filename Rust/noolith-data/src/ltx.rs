@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+/// A section's lines, as (lower-case name, value) in file order.
 pub type LtxSection = Vec<(String, String)>;
 
 #[derive(Clone, Debug, Default)]
@@ -13,20 +14,27 @@ pub struct Ltx {
 }
 
 fn trim(text: &str) -> &str {
-    text.trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
+    text.trim_matches([' ', '\t', '\r', '\n'])
+}
+
+/// Returns the text before `end`, or all of it if there is no `end`.
+fn before(text: &str, end: char) -> &str {
+    text.split_once(end).map_or(text, |(start, _)| start)
 }
 
 impl Ltx {
+    /// Parses a file's text. Lines before the first section, and `#` lines, are
+    /// skipped. A section that appears twice gets the lines of both.
     pub fn new(text: &str) -> Ltx {
         let mut sections: BTreeMap<String, LtxSection> = BTreeMap::new();
         let mut current: Option<String> = None;
         for line in text.split('\n') {
-            let line = trim(line.split(';').next().unwrap_or(""));
+            let line = trim(before(line, ';'));
             if line.is_empty() {
                 continue;
             }
             if let Some(rest) = line.strip_prefix('[') {
-                let name = trim(rest.split(']').next().unwrap_or("")).to_ascii_lowercase();
+                let name = trim(before(rest, ']')).to_ascii_lowercase();
                 sections.entry(name.clone()).or_default();
                 current = Some(name);
                 continue;
@@ -37,16 +45,15 @@ impl Ltx {
             if line.starts_with('#') {
                 continue;
             }
-            match line.split_once('=') {
-                None => section.push((line.to_ascii_lowercase(), String::new())),
-                Some((key, value)) => {
-                    section.push((trim(key).to_ascii_lowercase(), trim(value).to_string()))
-                }
-            }
+            section.push(match line.split_once('=') {
+                None => (line.to_ascii_lowercase(), String::new()),
+                Some((key, value)) => (trim(key).to_ascii_lowercase(), trim(value).to_string()),
+            });
         }
         Ltx { sections }
     }
 
+    /// Returns a section by its name, in any case.
     pub fn find(&self, section: &str) -> Option<&LtxSection> {
         self.sections.get(&section.to_ascii_lowercase())
     }
