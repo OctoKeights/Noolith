@@ -2,7 +2,7 @@
 //! (OpenXRay xrGame/alife_simulator_script.cpp): `alife()` and its
 //! `alife_simulator`, and `relation_registry`.
 
-use crate::alife::{ALife, Arg};
+use crate::alife::{ALife, Arg, SpawnPlace};
 use crate::engine::Core;
 use crate::engine_class::ScriptClass;
 use crate::exports::QUIET;
@@ -88,9 +88,11 @@ fn create(stack: &mut Stack) -> Result<i32, String> {
         5 => alife.spawn_item(
             core,
             &section,
-            position,
-            level_vertex,
-            game_vertex,
+            SpawnPlace {
+                position,
+                level_vertex,
+                game_vertex,
+            },
             0xFFFF,
             true,
         ),
@@ -103,9 +105,11 @@ fn create(stack: &mut Stack) -> Result<i32, String> {
                 alife.spawn_item(
                     core,
                     &section,
-                    position,
-                    level_vertex,
-                    game_vertex,
+                    SpawnPlace {
+                        position,
+                        level_vertex,
+                        game_vertex,
+                    },
                     parent,
                     registration,
                 )
@@ -134,9 +138,11 @@ fn create_ammo(stack: &mut Stack) -> Result<i32, String> {
         alife.spawn_item(
             core,
             &section,
-            position,
-            level_vertex,
-            game_vertex,
+            SpawnPlace {
+                position,
+                level_vertex,
+                game_vertex,
+            },
             parent,
             true,
         )

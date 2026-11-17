@@ -11,7 +11,7 @@ use noolith_data::text::{from_game_bytes, to_game_bytes};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const PI2: f32 = 6.283_185_307_18;
+use std::f32::consts::TAU as PI2;
 
 /// A packet: bytes written at the end and read from a position. A read past the
 /// end gives zeros and marks the packet failed.
@@ -273,13 +273,7 @@ impl NetPacket {
 
 /// `std::clamp(k, 0, 1)`: a NaN stays one.
 fn clamp01(k: f32) -> f32 {
-    if k < 0.0 {
-        0.0
-    } else if k > 1.0 {
-        1.0
-    } else {
-        k
-    }
+    k.clamp(0.0, 1.0)
 }
 
 /// C's `lround` (halves away from zero). A NaN is 0 here.

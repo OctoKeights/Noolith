@@ -10,7 +10,7 @@
 //! The search and trade windows are over these too (the C++ file's `HeldThings`
 //! and `TraderThings`), with the tip under the crosshair.
 
-use crate::alife::Arg;
+use crate::alife::{Arg, SpawnPlace};
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ClassBuilder;
 use crate::exports::{quiet, QUIET};
@@ -166,9 +166,11 @@ impl Core {
             let Some(object) = simulator.spawn_item(
                 self,
                 &section,
-                position,
-                level_vertex,
-                game_vertex,
+                SpawnPlace {
+                    position,
+                    level_vertex,
+                    game_vertex,
+                },
                 ACTOR,
                 true,
             ) else {
@@ -823,326 +825,6 @@ pub(crate) fn add_inventory(
                 boolean(s, enabled)
             }),
         )
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::engine::tests::engine;
-    use crate::game_object::ObjectSpawn;
-    use crate::state::Value;
-    use noolith_data::game::actor::Actor;
-    use noolith_data::game::items::ItemCatalogue;
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    const SYSTEM: &str = "[actor]\nclass = O_ACTOR\n[stalker]\nclass = AI_STL_S\n\
-        [item]\ninv_grid_x = 1\ninv_grid_y = 1\ninv_weight = 0.5\ncost = 100\n\
-        [medkit]:item\nclass = II_MEDKI\neat_health = 0.5\n\
-        [bread]:item\nclass = II_FOOD\neat_health = 0.1\n\
-        [ammo_9x18]:item\nclass = AMMO\nbox_size = 20\n\
-        [wpn_pm]:item\nclass = WP_PM\nslot = 1\nammo_mag_size = 8\nammo_class = ammo_9x18\n";
-    // A person's class is the scripts' own, as in the games: `AI_STL_S` isn't an
-    // engine class.
-    const GLOBALS: &str = "callback = { on_item_take = 5, on_item_drop = 6 } function start_game_callback() end
-        class 'se_stalker' (cse_alife_human_stalker) function se_stalker:__init(section) super(section) end
-        function make(section, owner) return alife():create(section, vector():set(1, 2, 3), 0, 0, owner).id end";
-
-    /// Makes the actor (0) and two people (1 and 2) on the level.
-    fn game() -> (crate::Engine, Rc<RefCell<Vec<String>>>) {
-        let (mut engine, log) = engine(&[
-            ("configs/system.ltx", SYSTEM),
-            ("configs/alife.ltx", "[alife]\n"),
-            ("configs/script.ltx", "[common]\nclass_registrators = registrator.register\n"),
-            ("scripts/_g.script", GLOBALS),
-            ("scripts/registrator.script", "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end"),
-        ]);
-        engine.start();
-        assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
-        let made = engine.lua().run_str("local a, b = alife():create('stalker', vector():set(3, 0, 4), 0, 0), alife():create('stalker', vector():set(5, 0, 6), 0, 0) return a and a.id, b and b.id").unwrap();
-        assert_eq!(
-            made,
-            vec![Value::Number(1.0), Value::Number(2.0)],
-            "{:?}",
-            log.borrow()
-        );
-        for (id, name, section) in [
-            (0, "actor", "actor"),
-            (1, "wolf", "stalker"),
-            (2, "fox", "stalker"),
-        ] {
-            engine
-                .spawn_object(ObjectSpawn {
-                    id,
-                    name: name.into(),
-                    section: section.into(),
-                    ..ObjectSpawn::default()
-                })
-                .unwrap();
-        }
-        (engine, log)
-    }
-
-    fn run(engine: &mut crate::Engine, code: &str) -> Vec<Value> {
-        engine.lua().run_str(&format!("local actor, wolf, fox = level.object_by_id(0), level.object_by_id(1), level.object_by_id(2) {code}")).unwrap()
-    }
-
-    fn n(value: f64) -> Value {
-        Value::Number(value)
-    }
-
-    fn text(value: &str) -> Value {
-        Value::Str(value.to_string())
-    }
-
-    #[test]
-    fn what_someone_carries_is_their_item_objects() {
-        let (mut engine, log) = game();
-        let seen = run(
-            &mut engine,
-            "first, loaf, second = make('medkit', 1), make('bread', 1), make('medkit', 1)
-             return wolf:object_count(), wolf:object('medkit'):id() == first, wolf:object(1):section(), wolf:object(2):id() == second, wolf:object(3), wolf:object(-1),
-                 wolf:object('nothing'), wolf:object(nil), wolf:object('bread'):parent():id(), fox:object_count(), wolf:parent()",
-        );
-        assert_eq!(
-            seen,
-            vec![
-                n(3.0),
-                Value::Bool(true),
-                text("bread"),
-                Value::Bool(true),
-                Value::Nil,
-                Value::Nil,
-                Value::Nil,
-                Value::Nil,
-                n(1.0),
-                n(0.0),
-                Value::Nil
-            ]
-        );
-        // Each item goes to a function until one says stop. A function that fails ends
-        // it, and is told.
-        let seen = run(
-            &mut engine,
-            "local all, some, with = {}, {}, nil
-             wolf:inventory_for_each(function(item) all[#all + 1] = item:section() end)
-             wolf:iterate_inventory(function(object, item) with = object some[#some + 1] = item:section() return item:section() == 'bread' end, 'given')
-             wolf:iterate_inventory(function(object, item) error('lost count') end, nil)
-             return table.concat(all, ' '), table.concat(some, ' '), with",
-        );
-        assert_eq!(
-            seen,
-            vec![
-                text("medkit bread medkit"),
-                text("medkit bread"),
-                text("given")
-            ]
-        );
-        assert!(
-            log.borrow()
-                .iter()
-                .any(|line| line.contains("iterate_inventory of wolf:")
-                    && line.contains("lost count")),
-            "{:?}",
-            log.borrow()
-        );
-        // An item changes hands, is dropped where its owner stands, and is eaten.
-        let seen = run(
-            &mut engine,
-            "wolf:transfer_item(wolf:object('bread'), fox)
-             local bread = fox:object('bread')
-             wolf:drop_item(wolf:object(0))
-             local dropped = level.object_by_id(first)
-             wolf:drop_item_and_teleport(wolf:object(0), vector():set(7, 8, 9))
-             local counts = { wolf:object_count(), fox:object_count(), bread:parent():id() }
-             fox:eat(bread)
-             return counts[1], counts[2], counts[3], dropped:parent(), alife():object(first).parent_id, alife():object(first).position.x,
-                 alife():object(second).position.z, fox:object_count(), alife():object(loaf)",
-        );
-        assert_eq!(
-            seen,
-            vec![
-                n(0.0),
-                n(1.0),
-                n(2.0),
-                Value::Nil,
-                n(65535.0),
-                n(3.0),
-                n(9.0),
-                n(0.0),
-                Value::Nil
-            ]
-        );
-        // What isn't an item, or isn't there, is told and left.
-        run(
-            &mut engine,
-            "wolf:transfer_item(nil, fox) wolf:transfer_item(fox, wolf) wolf:drop_item(fox)",
-        );
-        for told in [
-            "cannot transfer NULL item",
-            "Cannot transfer not CInventoryItem item",
-            "CScriptGameObject::DropItem non inventory object !!!",
-        ] {
-            assert!(
-                log.borrow().iter().any(|line| line.contains(told)),
-                "{told}: {:?}",
-                log.borrow()
-            );
-        }
-    }
-
-    #[test]
-    fn an_items_condition_its_marks_and_the_money() {
-        let (mut engine, log) = game();
-        let seen = run(
-            &mut engine,
-            "local item = level.object_by_id(make('medkit', 1)) or wolf:object(0)
-             local before = item:condition()
-             item:set_condition(0.25)
-             local set = item:condition()
-             item:set_condition(7)
-             wolf:mark_item_dropped(item)
-             item:enable_attachable_item(true)
-             local marks = { wolf:marked_dropped(item), wolf:marked_dropped(fox), wolf:marked_dropped(nil), item:attachable_item_enabled(), fox:attachable_item_enabled() }
-             item:enable_attachable_item(false)
-             wolf:activate_slot(3)
-             return before, set, item:condition(), wolf:condition(), marks[1], marks[2], marks[3], marks[4], marks[5], item:attachable_item_enabled(), wolf:active_slot(), fox:active_slot()",
-        );
-        assert_eq!(
-            seen,
-            vec![
-                n(1.0),
-                n(0.25),
-                n(1.0),
-                n(1.0),
-                Value::Bool(true),
-                Value::Bool(false),
-                Value::Bool(false),
-                Value::Bool(true),
-                Value::Bool(false),
-                Value::Bool(false),
-                n(3.0),
-                n(4294967295.0)
-            ]
-        );
-        // Money goes from one to the other: never more than there is, and only between
-        // those who have any.
-        let seen = run(&mut engine, "wolf:give_money(500) wolf:transfer_money(200, fox) fox:transfer_money(900, wolf) wolf:transfer_money(1, nil) return wolf:money(), fox:money()");
-        assert_eq!(seen, vec![n(300.0), n(200.0)]);
-        for told in [
-            "Character does not have enought money: fox",
-            "cannot transfer money for NULL object",
-        ] {
-            assert!(
-                log.borrow().iter().any(|line| line.contains(told)),
-                "{told}: {:?}",
-                log.borrow()
-            );
-        }
-    }
-
-    #[test]
-    fn the_players_inventory_and_the_actors_items_are_one_set() {
-        let (mut engine, _) = game();
-        let catalogue = Rc::new(ItemCatalogue::new(Some(Rc::new(
-            engine.system_ini().borrow().clone(),
-        ))));
-        let player = Rc::new(RefCell::new(Actor::default()));
-        player.borrow_mut().inventory.set_catalogue(Some(catalogue));
-        player.borrow_mut().money = 1000;
-        let pistol = player.borrow_mut().inventory.add("wpn_pm", true).unwrap();
-        pistol.borrow_mut().ammo = 6;
-        pistol.borrow_mut().condition = 0.5;
-        player.borrow_mut().inventory.add("medkit", true).unwrap();
-        engine.set_game_actor(Some(player.clone()));
-        run(&mut engine, "taken, dropped = {}, {} actor:set_callback(callback.on_item_take, function(item) taken[#taken + 1] = item:section() end) actor:set_callback(callback.on_item_drop, function(item) dropped[#dropped + 1] = item:section() end)");
-
-        // What the player has becomes the actor's item objects, with their wear and
-        // rounds.
-        let seen = run(
-            &mut engine,
-            "local gun = actor:object('wpn_pm')
-             pistol = gun:id()
-             return actor:object_count(), table.concat(taken, ' '), gun:condition(), gun:parent():id(),
-                 actor:item_in_slot(2):id() == gun:id(), actor:item_in_slot(3), actor:active_slot(), actor:active_item(), wolf:item_in_slot(2), wolf:active_item()",
-        );
-        assert_eq!(
-            seen,
-            vec![
-                n(2.0),
-                text("wpn_pm medkit"),
-                n(0.5),
-                n(0.0),
-                Value::Bool(true),
-                Value::Nil,
-                n(4294967295.0),
-                Value::Nil,
-                Value::Nil,
-                Value::Nil
-            ]
-        );
-        let Value::Number(gun) = run(&mut engine, "return pistol")[0] else {
-            panic!("the pistol's object")
-        };
-        assert_eq!(
-            engine
-                .alife()
-                .unwrap()
-                .object(gun as u16)
-                .unwrap()
-                .borrow()
-                .ammo_elapsed,
-            6
-        );
-        // The slot in the hands: one with something in it, or else none.
-        let seen = run(&mut engine, "actor:activate_slot(2) local held = { actor:active_slot(), actor:active_item():section() } actor:activate_slot(5) return held[1], held[2], actor:active_slot()");
-        assert_eq!(seen, vec![n(2.0), text("wpn_pm"), n(4294967295.0)]);
-
-        // What the scripts give the actor the player has, and what they take away the
-        // player loses.
-        let seen = run(
-            &mut engine,
-            "taken = {} local loaf = make('bread', 0) local got = actor:object('bread'):id() == loaf
-             actor:transfer_item(actor:object('medkit'), wolf)
-             return got, table.concat(taken, ' '), table.concat(dropped, ' '), actor:object_count(), wolf:object('medkit') ~= nil",
-        );
-        assert_eq!(
-            seen,
-            vec![
-                Value::Bool(true),
-                text("bread"),
-                text("medkit"),
-                n(2.0),
-                Value::Bool(true)
-            ]
-        );
-        assert!(
-            player.borrow().inventory.find_section("bread").is_some()
-                && player.borrow().inventory.find_section("medkit").is_none()
-        );
-        // Eating is the player's: the bread is gone from both, and it did them good.
-        player.borrow_mut().condition.health = 0.5;
-        let seen = run(&mut engine, "local loaf = actor:object('bread') local id = loaf:id() actor:eat(loaf) return actor:object('bread'), alife():object(id), actor:object_count()");
-        assert_eq!(seen, vec![Value::Nil, Value::Nil, n(1.0)]);
-        assert!(
-            player.borrow().inventory.find_section("bread").is_none()
-                && player.borrow().condition.health > 0.5
-        );
-        // What the player loses on their own side, the actor's object goes with.
-        player.borrow_mut().inventory.remove(&pistol);
-        engine.core().sync_actor_inventory();
-        let seen = run(
-            &mut engine,
-            "return alife():object(pistol), actor:object_count()",
-        );
-        assert_eq!(seen, vec![Value::Nil, n(0.0)]);
-        // The actor's money is the player's.
-        run(
-            &mut engine,
-            "actor:transfer_money(400, wolf) wolf:transfer_money(50, actor)",
-        );
-        assert_eq!(player.borrow().money, 650);
-        assert_eq!(run(&mut engine, "return wolf:money()"), vec![n(350.0)]);
-    }
 }
 
 // ---- The search and trade windows ----
@@ -1811,5 +1493,325 @@ impl Core {
             .borrow()
             .clone()
             .map(|s| s as Rc<dyn SearchPartner>)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::tests::engine;
+    use crate::game_object::ObjectSpawn;
+    use crate::state::Value;
+    use noolith_data::game::actor::Actor;
+    use noolith_data::game::items::ItemCatalogue;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    const SYSTEM: &str = "[actor]\nclass = O_ACTOR\n[stalker]\nclass = AI_STL_S\n\
+        [item]\ninv_grid_x = 1\ninv_grid_y = 1\ninv_weight = 0.5\ncost = 100\n\
+        [medkit]:item\nclass = II_MEDKI\neat_health = 0.5\n\
+        [bread]:item\nclass = II_FOOD\neat_health = 0.1\n\
+        [ammo_9x18]:item\nclass = AMMO\nbox_size = 20\n\
+        [wpn_pm]:item\nclass = WP_PM\nslot = 1\nammo_mag_size = 8\nammo_class = ammo_9x18\n";
+    // A person's class is the scripts' own, as in the games: `AI_STL_S` isn't an
+    // engine class.
+    const GLOBALS: &str = "callback = { on_item_take = 5, on_item_drop = 6 } function start_game_callback() end
+        class 'se_stalker' (cse_alife_human_stalker) function se_stalker:__init(section) super(section) end
+        function make(section, owner) return alife():create(section, vector():set(1, 2, 3), 0, 0, owner).id end";
+
+    /// Makes the actor (0) and two people (1 and 2) on the level.
+    fn game() -> (crate::Engine, Rc<RefCell<Vec<String>>>) {
+        let (mut engine, log) = engine(&[
+            ("configs/system.ltx", SYSTEM),
+            ("configs/alife.ltx", "[alife]\n"),
+            ("configs/script.ltx", "[common]\nclass_registrators = registrator.register\n"),
+            ("scripts/_g.script", GLOBALS),
+            ("scripts/registrator.script", "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end"),
+        ]);
+        engine.start();
+        assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
+        let made = engine.lua().run_str("local a, b = alife():create('stalker', vector():set(3, 0, 4), 0, 0), alife():create('stalker', vector():set(5, 0, 6), 0, 0) return a and a.id, b and b.id").unwrap();
+        assert_eq!(
+            made,
+            vec![Value::Number(1.0), Value::Number(2.0)],
+            "{:?}",
+            log.borrow()
+        );
+        for (id, name, section) in [
+            (0, "actor", "actor"),
+            (1, "wolf", "stalker"),
+            (2, "fox", "stalker"),
+        ] {
+            engine
+                .spawn_object(ObjectSpawn {
+                    id,
+                    name: name.into(),
+                    section: section.into(),
+                    ..ObjectSpawn::default()
+                })
+                .unwrap();
+        }
+        (engine, log)
+    }
+
+    fn run(engine: &mut crate::Engine, code: &str) -> Vec<Value> {
+        engine.lua().run_str(&format!("local actor, wolf, fox = level.object_by_id(0), level.object_by_id(1), level.object_by_id(2) {code}")).unwrap()
+    }
+
+    fn n(value: f64) -> Value {
+        Value::Number(value)
+    }
+
+    fn text(value: &str) -> Value {
+        Value::Str(value.to_string())
+    }
+
+    #[test]
+    fn what_someone_carries_is_their_item_objects() {
+        let (mut engine, log) = game();
+        let seen = run(
+            &mut engine,
+            "first, loaf, second = make('medkit', 1), make('bread', 1), make('medkit', 1)
+             return wolf:object_count(), wolf:object('medkit'):id() == first, wolf:object(1):section(), wolf:object(2):id() == second, wolf:object(3), wolf:object(-1),
+                 wolf:object('nothing'), wolf:object(nil), wolf:object('bread'):parent():id(), fox:object_count(), wolf:parent()",
+        );
+        assert_eq!(
+            seen,
+            vec![
+                n(3.0),
+                Value::Bool(true),
+                text("bread"),
+                Value::Bool(true),
+                Value::Nil,
+                Value::Nil,
+                Value::Nil,
+                Value::Nil,
+                n(1.0),
+                n(0.0),
+                Value::Nil
+            ]
+        );
+        // Each item goes to a function until one says stop. A function that fails ends
+        // it, and is told.
+        let seen = run(
+            &mut engine,
+            "local all, some, with = {}, {}, nil
+             wolf:inventory_for_each(function(item) all[#all + 1] = item:section() end)
+             wolf:iterate_inventory(function(object, item) with = object some[#some + 1] = item:section() return item:section() == 'bread' end, 'given')
+             wolf:iterate_inventory(function(object, item) error('lost count') end, nil)
+             return table.concat(all, ' '), table.concat(some, ' '), with",
+        );
+        assert_eq!(
+            seen,
+            vec![
+                text("medkit bread medkit"),
+                text("medkit bread"),
+                text("given")
+            ]
+        );
+        assert!(
+            log.borrow()
+                .iter()
+                .any(|line| line.contains("iterate_inventory of wolf:")
+                    && line.contains("lost count")),
+            "{:?}",
+            log.borrow()
+        );
+        // An item changes hands, is dropped where its owner stands, and is eaten.
+        let seen = run(
+            &mut engine,
+            "wolf:transfer_item(wolf:object('bread'), fox)
+             local bread = fox:object('bread')
+             wolf:drop_item(wolf:object(0))
+             local dropped = level.object_by_id(first)
+             wolf:drop_item_and_teleport(wolf:object(0), vector():set(7, 8, 9))
+             local counts = { wolf:object_count(), fox:object_count(), bread:parent():id() }
+             fox:eat(bread)
+             return counts[1], counts[2], counts[3], dropped:parent(), alife():object(first).parent_id, alife():object(first).position.x,
+                 alife():object(second).position.z, fox:object_count(), alife():object(loaf)",
+        );
+        assert_eq!(
+            seen,
+            vec![
+                n(0.0),
+                n(1.0),
+                n(2.0),
+                Value::Nil,
+                n(65535.0),
+                n(3.0),
+                n(9.0),
+                n(0.0),
+                Value::Nil
+            ]
+        );
+        // What isn't an item, or isn't there, is told and left.
+        run(
+            &mut engine,
+            "wolf:transfer_item(nil, fox) wolf:transfer_item(fox, wolf) wolf:drop_item(fox)",
+        );
+        for told in [
+            "cannot transfer NULL item",
+            "Cannot transfer not CInventoryItem item",
+            "CScriptGameObject::DropItem non inventory object !!!",
+        ] {
+            assert!(
+                log.borrow().iter().any(|line| line.contains(told)),
+                "{told}: {:?}",
+                log.borrow()
+            );
+        }
+    }
+
+    #[test]
+    fn an_items_condition_its_marks_and_the_money() {
+        let (mut engine, log) = game();
+        let seen = run(
+            &mut engine,
+            "local item = level.object_by_id(make('medkit', 1)) or wolf:object(0)
+             local before = item:condition()
+             item:set_condition(0.25)
+             local set = item:condition()
+             item:set_condition(7)
+             wolf:mark_item_dropped(item)
+             item:enable_attachable_item(true)
+             local marks = { wolf:marked_dropped(item), wolf:marked_dropped(fox), wolf:marked_dropped(nil), item:attachable_item_enabled(), fox:attachable_item_enabled() }
+             item:enable_attachable_item(false)
+             wolf:activate_slot(3)
+             return before, set, item:condition(), wolf:condition(), marks[1], marks[2], marks[3], marks[4], marks[5], item:attachable_item_enabled(), wolf:active_slot(), fox:active_slot()",
+        );
+        assert_eq!(
+            seen,
+            vec![
+                n(1.0),
+                n(0.25),
+                n(1.0),
+                n(1.0),
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Bool(false),
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Bool(false),
+                n(3.0),
+                n(4294967295.0)
+            ]
+        );
+        // Money goes from one to the other: never more than there is, and only between
+        // those who have any.
+        let seen = run(&mut engine, "wolf:give_money(500) wolf:transfer_money(200, fox) fox:transfer_money(900, wolf) wolf:transfer_money(1, nil) return wolf:money(), fox:money()");
+        assert_eq!(seen, vec![n(300.0), n(200.0)]);
+        for told in [
+            "Character does not have enought money: fox",
+            "cannot transfer money for NULL object",
+        ] {
+            assert!(
+                log.borrow().iter().any(|line| line.contains(told)),
+                "{told}: {:?}",
+                log.borrow()
+            );
+        }
+    }
+
+    #[test]
+    fn the_players_inventory_and_the_actors_items_are_one_set() {
+        let (mut engine, _) = game();
+        let catalogue = Rc::new(ItemCatalogue::new(Some(Rc::new(
+            engine.system_ini().borrow().clone(),
+        ))));
+        let player = Rc::new(RefCell::new(Actor::default()));
+        player.borrow_mut().inventory.set_catalogue(Some(catalogue));
+        player.borrow_mut().money = 1000;
+        let pistol = player.borrow_mut().inventory.add("wpn_pm", true).unwrap();
+        pistol.borrow_mut().ammo = 6;
+        pistol.borrow_mut().condition = 0.5;
+        player.borrow_mut().inventory.add("medkit", true).unwrap();
+        engine.set_game_actor(Some(player.clone()));
+        run(&mut engine, "taken, dropped = {}, {} actor:set_callback(callback.on_item_take, function(item) taken[#taken + 1] = item:section() end) actor:set_callback(callback.on_item_drop, function(item) dropped[#dropped + 1] = item:section() end)");
+
+        // What the player has becomes the actor's item objects, with their wear and
+        // rounds.
+        let seen = run(
+            &mut engine,
+            "local gun = actor:object('wpn_pm')
+             pistol = gun:id()
+             return actor:object_count(), table.concat(taken, ' '), gun:condition(), gun:parent():id(),
+                 actor:item_in_slot(2):id() == gun:id(), actor:item_in_slot(3), actor:active_slot(), actor:active_item(), wolf:item_in_slot(2), wolf:active_item()",
+        );
+        assert_eq!(
+            seen,
+            vec![
+                n(2.0),
+                text("wpn_pm medkit"),
+                n(0.5),
+                n(0.0),
+                Value::Bool(true),
+                Value::Nil,
+                n(4294967295.0),
+                Value::Nil,
+                Value::Nil,
+                Value::Nil
+            ]
+        );
+        let Value::Number(gun) = run(&mut engine, "return pistol")[0] else {
+            panic!("the pistol's object")
+        };
+        assert_eq!(
+            engine
+                .alife()
+                .unwrap()
+                .object(gun as u16)
+                .unwrap()
+                .borrow()
+                .ammo_elapsed,
+            6
+        );
+        // The slot in the hands: one with something in it, or else none.
+        let seen = run(&mut engine, "actor:activate_slot(2) local held = { actor:active_slot(), actor:active_item():section() } actor:activate_slot(5) return held[1], held[2], actor:active_slot()");
+        assert_eq!(seen, vec![n(2.0), text("wpn_pm"), n(4294967295.0)]);
+
+        // What the scripts give the actor the player has, and what they take away the
+        // player loses.
+        let seen = run(
+            &mut engine,
+            "taken = {} local loaf = make('bread', 0) local got = actor:object('bread'):id() == loaf
+             actor:transfer_item(actor:object('medkit'), wolf)
+             return got, table.concat(taken, ' '), table.concat(dropped, ' '), actor:object_count(), wolf:object('medkit') ~= nil",
+        );
+        assert_eq!(
+            seen,
+            vec![
+                Value::Bool(true),
+                text("bread"),
+                text("medkit"),
+                n(2.0),
+                Value::Bool(true)
+            ]
+        );
+        assert!(
+            player.borrow().inventory.find_section("bread").is_some()
+                && player.borrow().inventory.find_section("medkit").is_none()
+        );
+        // Eating is the player's: the bread is gone from both, and it did them good.
+        player.borrow_mut().condition.health = 0.5;
+        let seen = run(&mut engine, "local loaf = actor:object('bread') local id = loaf:id() actor:eat(loaf) return actor:object('bread'), alife():object(id), actor:object_count()");
+        assert_eq!(seen, vec![Value::Nil, Value::Nil, n(1.0)]);
+        assert!(
+            player.borrow().inventory.find_section("bread").is_none()
+                && player.borrow().condition.health > 0.5
+        );
+        // What the player loses on their own side, the actor's object goes with.
+        player.borrow_mut().inventory.remove(&pistol);
+        engine.core().sync_actor_inventory();
+        let seen = run(
+            &mut engine,
+            "return alife():object(pistol), actor:object_count()",
+        );
+        assert_eq!(seen, vec![Value::Nil, n(0.0)]);
+        // The actor's money is the player's.
+        run(
+            &mut engine,
+            "actor:transfer_money(400, wolf) wolf:transfer_money(50, actor)",
+        );
+        assert_eq!(player.borrow().money, 650);
+        assert_eq!(run(&mut engine, "return wolf:money()"), vec![n(350.0)]);
     }
 }

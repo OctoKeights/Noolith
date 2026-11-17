@@ -4,6 +4,7 @@
 //! games' `trade_manager` reads from a trader's ltx become the data crate's
 //! trading terms (`game::trade`), and its supplies the items the trader holds.
 
+use crate::alife::SpawnPlace;
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ClassBuilder;
 use crate::exports::{quiet, QUIET};
@@ -176,9 +177,11 @@ fn buy_supplies(stack: &mut Stack) -> Result<i32, String> {
             alife.spawn_item(
                 core,
                 &name,
-                position,
-                level_vertex,
-                game_vertex,
+                SpawnPlace {
+                    position,
+                    level_vertex,
+                    game_vertex,
+                },
                 trader,
                 true,
             );

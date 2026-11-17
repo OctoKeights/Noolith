@@ -411,6 +411,14 @@ impl Core {
     }
 }
 
+/// Where an object is made: its position, level vertex and game vertex.
+#[derive(Clone, Copy, Debug)]
+pub struct SpawnPlace {
+    pub position: Fvector,
+    pub level_vertex: u32,
+    pub game_vertex: u16,
+}
+
 /// A person or monster that came onto the level or left it, for the host to
 /// show.
 #[derive(Clone, Debug, PartialEq)]
@@ -1144,9 +1152,11 @@ impl ALife {
                 if let Some(item) = self.spawn_item(
                     core,
                     &line.name,
-                    position,
-                    level_vertex,
-                    game_vertex,
+                    SpawnPlace {
+                        position,
+                        level_vertex,
+                        game_vertex,
+                    },
                     owner,
                     true,
                 ) {
@@ -1226,9 +1236,11 @@ impl ALife {
                 if let Some(pda) = self.spawn_item(
                     core,
                     "device_pda",
-                    position,
-                    level_vertex,
-                    game_vertex,
+                    SpawnPlace {
+                        position,
+                        level_vertex,
+                        game_vertex,
+                    },
                     owner,
                     true,
                 ) {
@@ -1262,12 +1274,15 @@ impl ALife {
         &self,
         core: &Core,
         section: &str,
-        position: Fvector,
-        level_vertex: u32,
-        game_vertex: u16,
+        place: SpawnPlace,
         parent: u16,
         registration: bool,
     ) -> Option<ServerRef> {
+        let SpawnPlace {
+            position,
+            level_vertex,
+            game_vertex,
+        } = place;
         let (script, object) = self.create_entity(core, section)?;
         {
             let mut o = object.borrow_mut();

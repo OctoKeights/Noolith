@@ -220,6 +220,7 @@ use noolith_data::ini::Ini;
 use noolith_data::saved_game::{list_saved_games, saved_game_extension, SavedGame};
 use noolith_data::text::lower;
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -919,9 +920,9 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
                     .items
                     .sort_by(|a, b| b.name.as_bytes().cmp(a.name.as_bytes())),
                 2 => this.items.sort_by_key(|a| a.size),
-                3 => this.items.sort_by(|a, b| b.size.cmp(&a.size)),
+                3 => this.items.sort_by_key(|a| Reverse(a.size)),
                 4 => this.items.sort_by_key(|a| a.modif),
-                _ => this.items.sort_by(|a, b| b.modif.cmp(&a.modif)),
+                _ => this.items.sort_by_key(|a| Reverse(a.modif)),
             }
             Ok(0)
         })

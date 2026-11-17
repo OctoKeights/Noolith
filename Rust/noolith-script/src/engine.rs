@@ -383,6 +383,10 @@ impl IniFiles for HostFiles<'_> {
 /// A config the scripts and the engine share. X-Ray hands out pointers to its
 /// `CInifile`.
 pub type SharedIni = Rc<RefCell<Ini>>;
+/// Where `print()` and `log()` go.
+pub type PrintFn = Rc<dyn Fn(&str)>;
+/// The actor's statistics: the count and the points, per section and detail.
+pub type ActorStatistics = BTreeMap<String, BTreeMap<String, (i32, i32)>>;
 
 const ENGINE_KEY: &CStr = c"noolith.engine";
 const AUTO_LOAD_TABLE: &CStr = c"XRAY_AutoLoadMetaTable";
@@ -401,7 +405,7 @@ pub struct Core {
     missing: RefCell<Vec<String>>,
     unknown_globals: RefCell<BTreeSet<String>>,
     /// Where `print()` and `log()` go (the host's log when unset).
-    pub print_handler: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    pub print_handler: RefCell<Option<PrintFn>>,
     system_ini: RefCell<Option<SharedIni>>,
     game_ini: RefCell<Option<SharedIni>>,
     /// Shared with the UI's option controls.
@@ -411,7 +415,7 @@ pub struct Core {
     started: Cell<bool>,
     /// The actor's statistics (`CActorStatisticMgr`, Shadow of Chernobyl's
     /// `actor_stats`): the count and the points, per section and detail.
-    pub actor_statistics: RefCell<BTreeMap<String, BTreeMap<String, (i32, i32)>>>,
+    pub actor_statistics: RefCell<ActorStatistics>,
     /// The people in the PDA's ranking (`add_human_to_top_list`).
     pub ranking: RefCell<BTreeSet<u16>>,
     graphs: RefCell<noolith_data::ai_graph::AiGraphs>,
@@ -1451,6 +1455,9 @@ impl std::ops::Deref for Engine {
 pub(crate) mod tests {
     use super::*;
 
+    /// Lines a test engine wrote, shared with the test.
+    pub(crate) type Lines = Rc<RefCell<Vec<String>>>;
+
     #[test]
     fn the_disk_host_finds_a_file_whatever_the_case_of_its_name() {
         let folder = std::env::temp_dir().join(format!("noolith-case-{}", std::process::id()));
@@ -1590,9 +1597,7 @@ pub(crate) mod tests {
 
     /// The same, with what the scripts' sounds and particle effects ask of the
     /// host.
-    pub(crate) fn engine_with_effects(
-        files: &[(&str, &str)],
-    ) -> (Engine, Rc<RefCell<Vec<String>>>, Rc<RefCell<Vec<String>>>) {
+    pub(crate) fn engine_with_effects(files: &[(&str, &str)]) -> (Engine, Lines, Lines) {
         let (log, effects) = (
             Rc::new(RefCell::new(Vec::new())),
             Rc::new(RefCell::new(Vec::new())),

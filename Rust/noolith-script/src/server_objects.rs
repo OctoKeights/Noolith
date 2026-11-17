@@ -588,7 +588,7 @@ impl ServerObject {
             distance: 0.0,
             direct_control: true,
             level_vertex_id: 0xFFFF_FFFF,
-            flags: 0xFFFF_FFFF & !OFFLINE_NO_MOVE,
+            flags: !OFFLINE_NO_MOVE,
             story_id: 0xFFFF_FFFF,
             spawn_story_id: 0xFFFF_FFFF,
             in_simulator: false,

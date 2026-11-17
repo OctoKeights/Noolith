@@ -495,8 +495,7 @@ mod harness {
                         .inventory
                         .all()
                         .into_iter()
-                        .filter(|i| i.borrow().section == section)
-                        .last();
+                        .rfind(|i| i.borrow().section == section);
                     let gave = mine.is_some_and(|mine| body.give(&mine));
                     println!(
                         "    took {section}: the actor {had} -> {after_take}, the body {} -> {left}; gave it back: {}, the actor {}, the body {}",

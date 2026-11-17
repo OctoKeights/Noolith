@@ -325,9 +325,9 @@ fn relation(stack: &mut Stack) -> Result<i32, String> {
 }
 
 /// The NPC sound player (`CSoundPlayer`): `sound_prefix` and `add_sound`. A
-/// sound collection is the files prefix.ogg and prefix0.ogg .. prefix<max_count
-/// - 1>.ogg under $game_sounds$, after the player's own prefix, for each of the
-/// comma-separated prefixes (`CSoundCollection`).
+/// sound collection is the files `prefix.ogg` and `prefix0.ogg` to
+/// `prefix<max_count - 1>.ogg` under `$game_sounds$`, after the player's own
+/// prefix, for each of the comma-separated prefixes (`CSoundCollection`).
 fn sound_collection(
     core: &Core,
     player_prefix: &str,
