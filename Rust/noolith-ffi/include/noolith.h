@@ -951,8 +951,9 @@ bool noolith_saved_game_last(NoolithStr folder, NoolithStr extension, NoolithEac
 
 /* ---- sounds and reverb -------------------------------------------------------------------- */
 
-/* A sound decoded: a whole .ogg (Ogg Vorbis) as 16-bit samples. */
-typedef struct NoolithSound NoolithSound;
+/* A sound decoded: a whole .ogg (Ogg Vorbis) as 16-bit samples. (NoolithSound is a sound the
+   script engine plays, above.) */
+typedef struct NoolithDecodedSound NoolithDecodedSound;
 /* What X-Ray keeps in a sound file's first Vorbis comment. */
 typedef struct NoolithSoundParams
 {
@@ -971,11 +972,11 @@ typedef struct NoolithSoundInfo
     NoolithSoundParams params;
 } NoolithSoundInfo;
 /* Null (and why) if it isn't Ogg Vorbis or has no audio. */
-NoolithSound* noolith_sound_decode(NoolithStr ogg);
-void noolith_sound_free(NoolithSound* sound);
-bool noolith_sound_info(const NoolithSound* sound, NoolithSoundInfo* out);
+NoolithDecodedSound* noolith_sound_decode(NoolithStr ogg);
+void noolith_sound_free(NoolithDecodedSound* sound);
+bool noolith_sound_info(const NoolithDecodedSound* sound, NoolithSoundInfo* out);
 /* The samples, the channels interleaved; they live as long as the sound. */
-const int16_t* noolith_sound_samples(const NoolithSound* sound, size_t* count);
+const int16_t* noolith_sound_samples(const NoolithDecodedSound* sound, size_t* count);
 
 /* A game's reverb presets (senvironment.xr). */
 typedef struct NoolithSoundEnvironments NoolithSoundEnvironments;

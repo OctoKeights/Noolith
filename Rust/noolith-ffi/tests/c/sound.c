@@ -42,7 +42,7 @@ static void decode(const char* path)
     size_t size = 0;
     unsigned char* bytes = read_file(path, &size);
     NoolithStr ogg = {(const char*)bytes, size};
-    NoolithSound* sound = noolith_sound_decode(ogg);
+    NoolithDecodedSound* sound = noolith_sound_decode(ogg);
     if (!sound)
     {
         print_error();

@@ -1,4 +1,4 @@
-//! The games' sounds through the C interface: `NoolithSound` (noolith_data::sound: an .ogg
+//! The games' sounds through the C interface: `NoolithDecodedSound` (noolith_data::sound: an .ogg
 //! decoded to 16-bit samples, with the distances and volume X-Ray keeps in its comment),
 //! `NoolithSoundEnvironments` (senvironment.xr's reverb presets) and
 //! `NoolithSoundEnvironmentGeometry` (a level's level.snd_env, which says which preset is
@@ -10,7 +10,7 @@ use noolith_data::sound::{decode_ogg, DecodedSound, SoundParams};
 use noolith_data::sound_environment::{to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary};
 
 /// A sound decoded.
-pub struct NoolithSound {
+pub struct NoolithDecodedSound {
     sound: DecodedSound,
 }
 
@@ -47,14 +47,14 @@ fn params(p: &SoundParams) -> NoolithSoundParams {
 /// # Safety
 /// `ogg` as [`NoolithStr::bytes`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_sound_decode(ogg: NoolithStr) -> *mut NoolithSound {
-    guard(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(NoolithSound { sound: decode_ogg(ogg.bytes())? }))))
+pub unsafe extern "C" fn noolith_sound_decode(ogg: NoolithStr) -> *mut NoolithDecodedSound {
+    guard(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(NoolithDecodedSound { sound: decode_ogg(ogg.bytes())? }))))
 }
 
 /// # Safety
 /// `sound` null or a handle from `noolith_sound_decode`, not used again.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_sound_free(sound: *mut NoolithSound) {
+pub unsafe extern "C" fn noolith_sound_free(sound: *mut NoolithDecodedSound) {
     if !sound.is_null() {
         drop(Box::from_raw(sound));
     }
@@ -63,7 +63,7 @@ pub unsafe extern "C" fn noolith_sound_free(sound: *mut NoolithSound) {
 /// # Safety
 /// `sound` a live handle; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_sound_info(sound: *const NoolithSound, out: *mut NoolithSoundInfo) -> bool {
+pub unsafe extern "C" fn noolith_sound_info(sound: *const NoolithDecodedSound, out: *mut NoolithSoundInfo) -> bool {
     guard(false, || {
         let s = &sound.as_ref().ok_or("no sound")?.sound;
         let out = out.as_mut().ok_or("nowhere to put the sound's format")?;
@@ -77,7 +77,7 @@ pub unsafe extern "C" fn noolith_sound_info(sound: *const NoolithSound, out: *mu
 /// # Safety
 /// `sound` a live handle; `count` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_sound_samples(sound: *const NoolithSound, count: *mut usize) -> *const i16 {
+pub unsafe extern "C" fn noolith_sound_samples(sound: *const NoolithDecodedSound, count: *mut usize) -> *const i16 {
     let samples = guard(&[][..], || Ok(sound.as_ref().map_or(&[][..], |s| &s.sound.samples[..])));
     if let Some(count) = count.as_mut() {
         *count = samples.len();

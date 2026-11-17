@@ -1255,6 +1255,29 @@ fn the_huds_motion_variants() {
     assert!(through.starts_with("anm_idle: anm_idle anm_idle0 anm_idle1 "), "{through}");
 }
 
+/// Each type of the header is one thing: no opaque handle has the name of a struct (C lets a
+/// struct's typedef be declared again, so the compiler wouldn't say).
+#[test]
+fn the_headers_types_have_names_of_their_own() {
+    let header = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("include/noolith.h")).unwrap();
+    let mut seen = std::collections::BTreeMap::<String, usize>::new();
+    for line in header.lines().map(str::trim) {
+        let name = if let Some(rest) = line.strip_prefix("typedef struct ").filter(|r| r.ends_with(';')) {
+            rest.split(' ').next().map(str::to_string)
+        } else if let Some(rest) = line.strip_prefix("} ").filter(|r| r.ends_with(';')) {
+            Some(rest.trim_end_matches(';').to_string())
+        } else {
+            None
+        };
+        if let Some(name) = name {
+            *seen.entry(name).or_default() += 1;
+        }
+    }
+    let twice: Vec<_> = seen.iter().filter(|(_, &n)| n > 1).map(|(name, _)| name.clone()).collect();
+    assert!(twice.is_empty(), "declared twice: {twice:?}");
+    assert!(seen.len() > 40);
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]
