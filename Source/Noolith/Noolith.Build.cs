@@ -6,9 +6,6 @@ public class Noolith : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		// The converter library reports errors with C++ exceptions.
-		bEnableExceptions = true;
-
 		PublicDependencyModuleNames.AddRange(new string[]
 		{
 			"Core",
@@ -22,9 +19,8 @@ public class Noolith : ModuleRules
 
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"NoolithData",             // the converter library (converts game installs in-engine)
 			"NoolithFfi",              // the game core in Rust, through its C interface (noolith.h)
-			"NoolithGpu",              // texture enhance pass on the graphics card while converting
+			"NoolithGpu",              // the graphics card's work: grass, particles, the converter's texture pass
 			"NoolithScript",           // the game's Lua scripts (LuaJIT, X-Ray's script engine)
 			"Json",                    // converted data manifests
 			"MeshDescription",         // building static meshes at runtime
