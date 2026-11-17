@@ -19,7 +19,11 @@ use crate::chunks::ByteReader;
 use crate::cpp::to_int;
 use crate::file_io::{message, write_file_atomic};
 use crate::json::json_escape;
-use crate::mesh::{compute_bounds, to_unreal, to_unreal_dir, write_glb, write_nmesh, Mesh, MeshMaterial, NmeshSection, NmeshVertex, Vec3, NMESH_FLAG_COLLISION_ONLY, NMESH_FLAG_LIGHTMAP_UV, NMESH_FLAG_VERTEX_COLOR};
+use crate::mesh::{
+    compute_bounds, to_unreal, to_unreal_dir, write_glb, write_nmesh, Mesh, MeshMaterial,
+    NmeshSection, NmeshVertex, Vec3, NMESH_FLAG_COLLISION_ONLY, NMESH_FLAG_LIGHTMAP_UV,
+    NMESH_FLAG_VERTEX_COLOR,
+};
 use crate::ogf::{make_material, OgfType};
 use crate::parallel::parallel_for;
 use crate::paths::{normalize_game_path, path_from_utf8, path_to_utf8, wildcard_match};
@@ -47,7 +51,14 @@ pub struct LevelLight {
 
 impl Default for LevelLight {
     fn default() -> LevelLight {
-        LevelLight { light_type: 1, color: [1.0; 3], position: [0.0; 3], direction: [0.0; 3], range: 0.0, controller: 0 }
+        LevelLight {
+            light_type: 1,
+            color: [1.0; 3],
+            position: [0.0; 3],
+            direction: [0.0; 3],
+            range: 0.0,
+            controller: 0,
+        }
     }
 }
 
@@ -210,7 +221,14 @@ fn read_element(p: &[u8], kind: u8, out: &mut [f32; 4]) {
             }
         }
         // ARGB dword -> (R, G, B, A)
-        T_D3DCOLOR => *out = [f32::from(p[2]) / 255.0, f32::from(p[1]) / 255.0, f32::from(p[0]) / 255.0, f32::from(p[3]) / 255.0],
+        T_D3DCOLOR => {
+            *out = [
+                f32::from(p[2]) / 255.0,
+                f32::from(p[1]) / 255.0,
+                f32::from(p[0]) / 255.0,
+                f32::from(p[3]) / 255.0,
+            ]
+        }
         T_UBYTE4 => {
             for i in 0..4 {
                 out[i] = f32::from(p[i]);
@@ -282,9 +300,15 @@ fn color_byte(f: f32) -> u8 {
 
 fn decode_vertex(vb: &VertexBuffer, index: u32, tree: bool) -> NmeshVertex {
     let base = &vb.data[index as usize * vb.stride as usize..];
-    let (mut pos, mut nrm, mut tan, mut bin) = ([0.0, 0.0, 0.0, 1.0f32], [0.5, 1.0, 0.5, 1.0f32], [1.0, 0.5, 0.5, 0.0f32], [0.5, 0.5, 1.0, 0.0f32]);
+    let (mut pos, mut nrm, mut tan, mut bin) = (
+        [0.0, 0.0, 0.0, 1.0f32],
+        [0.5, 1.0, 0.5, 1.0f32],
+        [1.0, 0.5, 0.5, 0.0f32],
+        [0.5, 0.5, 1.0, 0.0f32],
+    );
     let (mut tc0, mut tc1, mut col) = ([0.0f32; 4], [0.0f32; 4], [1.0f32; 4]);
-    let (mut tc0_type, mut tc1_type, mut n_type, mut t_type) = (T_UNUSED, T_UNUSED, T_UNUSED, T_UNUSED);
+    let (mut tc0_type, mut tc1_type, mut n_type, mut t_type) =
+        (T_UNUSED, T_UNUSED, T_UNUSED, T_UNUSED);
     let (mut has_tc1, mut has_color) = (false, false);
     for e in &vb.decl {
         let p = &base[usize::from(e.offset)..];
@@ -329,9 +353,30 @@ fn decode_vertex(vb: &VertexBuffer, index: u32, tree: bool) -> NmeshVertex {
         normalize3(&mut out);
         out
     };
-    let n = unpack_dir(&nrm, if n_type == T_UNUSED { T_D3DCOLOR } else { n_type });
-    let t = unpack_dir(&tan, if t_type == T_UNUSED { T_D3DCOLOR } else { t_type });
-    let b = unpack_dir(&bin, if t_type == T_UNUSED { T_D3DCOLOR } else { t_type });
+    let n = unpack_dir(
+        &nrm,
+        if n_type == T_UNUSED {
+            T_D3DCOLOR
+        } else {
+            n_type
+        },
+    );
+    let t = unpack_dir(
+        &tan,
+        if t_type == T_UNUSED {
+            T_D3DCOLOR
+        } else {
+            t_type
+        },
+    );
+    let b = unpack_dir(
+        &bin,
+        if t_type == T_UNUSED {
+            T_D3DCOLOR
+        } else {
+            t_type
+        },
+    );
 
     let (u, v);
     if tree && (tc0_type == T_SHORT4 || tc0_type == T_SHORT2) {
@@ -363,11 +408,24 @@ fn decode_vertex(vb: &VertexBuffer, index: u32, tree: bool) -> NmeshVertex {
     let n = to_unreal_dir(n[0], n[1], n[2]);
     let t = to_unreal_dir(t[0], t[1], t[2]);
     let b = to_unreal_dir(b[0], b[1], b[2]);
-    let c = [n.y * t.z - n.z * t.y, n.z * t.x - n.x * t.z, n.x * t.y - n.y * t.x];
+    let c = [
+        n.y * t.z - n.z * t.y,
+        n.z * t.x - n.x * t.z,
+        n.x * t.y - n.y * t.x,
+    ];
     NmeshVertex {
         position: [p.x, p.y, p.z],
         normal: [n.x, n.y, n.z],
-        tangent: [t.x, t.y, t.z, if (c[0] * b.x + c[1] * b.y + c[2] * b.z) < 0.0 { -1.0 } else { 1.0 }],
+        tangent: [
+            t.x,
+            t.y,
+            t.z,
+            if (c[0] * b.x + c[1] * b.y + c[2] * b.z) < 0.0 {
+                -1.0
+            } else {
+                1.0
+            },
+        ],
         uv0: [u, v],
         uv1: [lu, lv],
         color: [
@@ -375,7 +433,11 @@ fn decode_vertex(vb: &VertexBuffer, index: u32, tree: bool) -> NmeshVertex {
             if has_color { color_byte(col[1]) } else { 255 },
             if has_color { color_byte(col[2]) } else { 255 },
             // hemi occlusion
-            if n_type == T_D3DCOLOR { color_byte(nrm[3]) } else { 255 },
+            if n_type == T_D3DCOLOR {
+                color_byte(nrm[3])
+            } else {
+                255
+            },
         ],
     }
 }
@@ -406,7 +468,12 @@ fn load_geometry(file: &[u8]) -> Result<Geometry<'_>, String> {
                 if stream == 0xFF || kind == T_UNUSED {
                     break;
                 }
-                vb.decl.push(Element { offset, kind, usage, usage_index });
+                vb.decl.push(Element {
+                    offset,
+                    kind,
+                    usage,
+                    usage_index,
+                });
                 vb.stride = vb.stride.max(u32::from(offset) + type_size(kind));
             }
             vb.count = r.u32()?;
@@ -426,7 +493,10 @@ fn load_geometry(file: &[u8]) -> Result<Geometry<'_>, String> {
             let size = count as usize * 2;
             let data = r.rest();
             r.skip(size)?;
-            g.ibs.push(IndexBuffer { count, data: &data[..size] });
+            g.ibs.push(IndexBuffer {
+                count,
+                data: &data[..size],
+            });
         }
     }
     if let Some(mut r) = root.chunk(FSL_SWIS) {
@@ -457,13 +527,25 @@ fn index_at(ib: &IndexBuffer, i: u32) -> u16 {
 /// Extracts vertices [v_base, v_base + v_count) and triangles [i_start, i_start + tri_count * 3)
 /// as a mesh.
 #[allow(clippy::too_many_arguments)]
-fn extract_mesh(g: &Geometry, vb_id: u32, v_base: u32, v_count: u32, ib_id: u32, i_start: u32, tri_count: u32, tree: bool, material: &MeshMaterial) -> Result<Mesh, String> {
+fn extract_mesh(
+    g: &Geometry,
+    vb_id: u32,
+    v_base: u32,
+    v_count: u32,
+    ib_id: u32,
+    i_start: u32,
+    tri_count: u32,
+    tree: bool,
+    material: &MeshMaterial,
+) -> Result<Mesh, String> {
     if vb_id as usize >= g.vbs.len() || ib_id as usize >= g.ibs.len() {
         return Err("geometry container out of range".to_string());
     }
     let vb = &g.vbs[vb_id as usize];
     let ib = &g.ibs[ib_id as usize];
-    if u64::from(v_base) + u64::from(v_count) > u64::from(vb.count) || u64::from(i_start) + u64::from(tri_count) * 3 > u64::from(ib.count) {
+    if u64::from(v_base) + u64::from(v_count) > u64::from(vb.count)
+        || u64::from(i_start) + u64::from(tri_count) * 3 > u64::from(ib.count)
+    {
         return Err("geometry range out of bounds".to_string());
     }
 
@@ -480,18 +562,28 @@ fn extract_mesh(g: &Geometry, vb_id: u32, v_base: u32, v_count: u32, ib_id: u32,
         }
         m.indices.push(u32::from(idx));
     }
-    m.sections.push(NmeshSection { first_index: 0, index_count: m.indices.len() as u32, material_index: 0 });
+    m.sections.push(NmeshSection {
+        first_index: 0,
+        index_count: m.indices.len() as u32,
+        material_index: 0,
+    });
     m.materials.push(material.clone());
     m.flags = NMESH_FLAG_LIGHTMAP_UV | NMESH_FLAG_VERTEX_COLOR;
     Ok(m)
 }
 
 fn cell_of(x: f32, y: f32, cell_size: f32) -> (i32, i32) {
-    (to_int((x / cell_size).floor()), to_int((y / cell_size).floor()))
+    (
+        to_int((x / cell_size).floor()),
+        to_int((y / cell_size).floor()),
+    )
 }
 
 fn float_list(v: &[f32]) -> String {
-    v.iter().map(|&f| format_g(f64::from(f), 6)).collect::<Vec<_>>().join(",")
+    v.iter()
+        .map(|&f| format_g(f64::from(f), 6))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn write_file(path: &Path, data: &[u8], report: &mut LevelWriteReport) -> Result<(), String> {
@@ -524,7 +616,8 @@ fn numbered_chunks<'a>(list: &ByteReader<'a>) -> HashMap<u32, &'a [u8]> {
     let mut p = 0usize;
     while p + 8 <= data.len() {
         let id = u32::from_le_bytes([data[p], data[p + 1], data[p + 2], data[p + 3]]) & 0x7FFF_FFFF;
-        let size = u32::from_le_bytes([data[p + 4], data[p + 5], data[p + 6], data[p + 7]]) as usize;
+        let size =
+            u32::from_le_bytes([data[p + 4], data[p + 5], data[p + 6], data[p + 7]]) as usize;
         p += 8;
         if size > data.len() - p {
             break;
@@ -537,12 +630,26 @@ fn numbered_chunks<'a>(list: &ByteReader<'a>) -> HashMap<u32, &'a [u8]> {
 
 /// Reads a level. `cell_size` in cm (the converter's is 100 m: 10000); `threads`: how many to
 /// use (0 = one per core).
-pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -> Result<LevelData, String> {
-    let mut level = LevelData { name: normalize_game_path(level_name), ..Default::default() };
+pub fn read_level(
+    vfs: &Vfs,
+    level_name: &str,
+    cell_size: f32,
+    threads: usize,
+) -> Result<LevelData, String> {
+    let mut level = LevelData {
+        name: normalize_game_path(level_name),
+        ..Default::default()
+    };
     let dir = format!("levels\\{}\\", level.name);
 
-    let (Some(level_file), Some(geom_file)) = (vfs.find(&format!("{dir}level")), vfs.find(&format!("{dir}level.geom"))) else {
-        return Err(format!("level {} is missing its level or level.geom file", level.name));
+    let (Some(level_file), Some(geom_file)) = (
+        vfs.find(&format!("{dir}level")),
+        vfs.find(&format!("{dir}level.geom")),
+    ) else {
+        return Err(format!(
+            "level {} is missing its level or level.geom file",
+            level.name
+        ));
     };
 
     let level_bytes = vfs.read(level_file)?;
@@ -566,11 +673,15 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
             let mut textures = String::new();
             let mut start = slash + 1;
             while start <= entry.len() {
-                let comma = entry[start..].find(',').map_or(entry.len(), |comma| start + comma);
+                let comma = entry[start..]
+                    .find(',')
+                    .map_or(entry.len(), |comma| start + comma);
                 let mut t = entry[start..comma].to_string();
                 if !t.is_empty() {
                     let lower = normalize_game_path(&t);
-                    if vfs.find(&format!("{dir}{lower}.dds")).is_some() || lower.starts_with("lmap#") {
+                    if vfs.find(&format!("{dir}{lower}.dds")).is_some()
+                        || lower.starts_with("lmap#")
+                    {
                         t = format!("{dir}{lower}");
                     }
                     if !textures.is_empty() {
@@ -594,7 +705,9 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
     let visual_chunks = numbered_chunks(&visuals);
     let no_material = MeshMaterial::default();
     for id in 0u32.. {
-        let Some(&chunk) = visual_chunks.get(&id) else { break };
+        let Some(&chunk) = visual_chunks.get(&id) else {
+            break;
+        };
         let v = ByteReader::new(chunk);
         level.visuals_total += 1;
         let mut visual = || -> Result<(), String> {
@@ -602,7 +715,11 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
             h.u8()?;
             let kind = OgfType(h.u8()?);
             let shader_id = h.u16()?;
-            if kind != OgfType::NORMAL && kind != OgfType::PROGRESSIVE && kind != OgfType::TREE_ST && kind != OgfType::TREE_PM {
+            if kind != OgfType::NORMAL
+                && kind != OgfType::PROGRESSIVE
+                && kind != OgfType::TREE_ST
+                && kind != OgfType::TREE_PM
+            {
                 if kind != OgfType::HIERARCHY && kind != OgfType::LOD {
                     level.visuals_skipped += 1;
                 }
@@ -647,10 +764,15 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
                 let group = match tree_index.get(&key) {
                     Some(&group) => group,
                     None => {
-                        let mut mesh = extract_mesh(&geom, vb_id, v_base, v_count, ib_id, i_start, tris, true, material)?;
+                        let mut mesh = extract_mesh(
+                            &geom, vb_id, v_base, v_count, ib_id, i_start, tris, true, material,
+                        )?;
                         mesh.flags &= !NMESH_FLAG_LIGHTMAP_UV;
                         tree_index.insert(key, level.trees.len());
-                        level.trees.push(LevelTreeGroup { mesh, instances: Vec::new() });
+                        level.trees.push(LevelTreeGroup {
+                            mesh,
+                            instances: Vec::new(),
+                        });
                         level.trees.len() - 1
                     }
                 };
@@ -658,11 +780,22 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
                 // Y = perm(i), Z = perm(j)
                 let perm = |o: usize, s: f32| [m[o + 2] * s, m[o] * s, m[o + 1] * s];
                 let (x, y, z, t) = (perm(8, 1.0), perm(0, 1.0), perm(4, 1.0), perm(12, 100.0));
-                level.trees[group].instances.push([x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2], t[0], t[1], t[2]]);
+                level.trees[group].instances.push([
+                    x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2], t[0], t[1], t[2],
+                ]);
             } else {
-                let part = extract_mesh(&geom, vb_id, v_base, v_count, ib_id, i_start, tris, false, material)?;
+                let part = extract_mesh(
+                    &geom, vb_id, v_base, v_count, ib_id, i_start, tris, false, material,
+                )?;
                 let (mn, mx) = compute_bounds(&part);
-                cells.entry(cell_of((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, cell_size)).or_default().append(&part);
+                cells
+                    .entry(cell_of(
+                        (mn[0] + mx[0]) * 0.5,
+                        (mn[1] + mx[1]) * 0.5,
+                        cell_size,
+                    ))
+                    .or_default()
+                    .append(&part);
             }
             Ok(())
         };
@@ -679,7 +812,11 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
     {
         let slots: Vec<Mutex<&mut LevelCell>> = level.cells.iter_mut().map(Mutex::new).collect();
         parallel_for(slots.len(), threads, |i| {
-            slots[i].lock().unwrap_or_else(|poisoned| poisoned.into_inner()).mesh.merge_sections();
+            slots[i]
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .mesh
+                .merge_sections();
             Ok(())
         })?;
     }
@@ -715,21 +852,35 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
             if tri[0] >= vcount || tri[1] >= vcount || tri[2] >= vcount {
                 continue;
             }
-            let (a, b, c) = (verts[tri[0] as usize], verts[tri[1] as usize], verts[tri[2] as usize]);
+            let (a, b, c) = (
+                verts[tri[0] as usize],
+                verts[tri[1] as usize],
+                verts[tri[2] as usize],
+            );
             let cx = (a.x + b.x + c.x) / 3.0;
             let cy = (a.y + b.y + c.y) / 3.0;
-            let cell = collision_cells.entry(cell_of(cx, cy, cell_size)).or_default();
+            let cell = collision_cells
+                .entry(cell_of(cx, cy, cell_size))
+                .or_default();
             for &corner in &tri[..3] {
                 let next = cell.mesh.vertices.len() as u32;
                 let index = *cell.remap.entry(corner).or_insert_with(|| {
                     let p = verts[corner as usize];
-                    cell.mesh.vertices.push(NmeshVertex { position: [p.x, p.y, p.z], normal: [0.0, 0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0], ..Default::default() });
+                    cell.mesh.vertices.push(NmeshVertex {
+                        position: [p.x, p.y, p.z],
+                        normal: [0.0, 0.0, 1.0],
+                        tangent: [1.0, 0.0, 0.0, 1.0],
+                        ..Default::default()
+                    });
                     next
                 });
                 // CDB::TRI: material:14 (the game material id; the game turns it into an index
                 // on load, CLevel::Load_GameSpecific_CFORM), suppress_shadows:1, suppress_wm:1,
                 // sector:16
-                cell.by_material.entry(tri[3] & 0x3FFF).or_default().push(index);
+                cell.by_material
+                    .entry(tri[3] & 0x3FFF)
+                    .or_default()
+                    .push(index);
             }
         }
         // One section per game material ("gamemtl:<id>"), so footsteps and detail placement can
@@ -739,10 +890,21 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
             for (mtl, indices) in &cell.by_material {
                 let first = cell.mesh.indices.len() as u32;
                 cell.mesh.indices.extend_from_slice(indices);
-                cell.mesh.sections.push(NmeshSection { first_index: first, index_count: indices.len() as u32, material_index: cell.mesh.materials.len() as u32 });
-                cell.mesh.materials.push(MeshMaterial { shader: format!("gamemtl:{mtl}"), ..Default::default() });
+                cell.mesh.sections.push(NmeshSection {
+                    first_index: first,
+                    index_count: indices.len() as u32,
+                    material_index: cell.mesh.materials.len() as u32,
+                });
+                cell.mesh.materials.push(MeshMaterial {
+                    shader: format!("gamemtl:{mtl}"),
+                    ..Default::default()
+                });
             }
-            level.collision.push(LevelCell { x, y, mesh: cell.mesh });
+            level.collision.push(LevelCell {
+                x,
+                y,
+                mesh: cell.mesh,
+            });
         }
     }
 
@@ -761,7 +923,14 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
             let range = e.f32()? * 100.0;
             let p = to_unreal(pos[0], pos[1], pos[2]);
             let d = to_unreal_dir(direction[0], direction[1], direction[2]);
-            level.lights.push(LevelLight { light_type, color: [diffuse[0], diffuse[1], diffuse[2]], position: [p.x, p.y, p.z], direction: [d.x, d.y, d.z], range, controller });
+            level.lights.push(LevelLight {
+                light_type,
+                color: [diffuse[0], diffuse[1], diffuse[2]],
+                position: [p.x, p.y, p.z],
+                direction: [d.x, d.y, d.z],
+                range,
+                controller,
+            });
         }
     }
     Ok(level)
@@ -769,18 +938,34 @@ pub fn read_level(vfs: &Vfs, level_name: &str, cell_size: f32, threads: usize) -
 
 /// Writes level.json and the .nmesh files to `<out_root>/levels/<name>/` (plus .glb copies if
 /// asked), encoding them on `threads` threads (0 = one per core). level.json is written last.
-pub fn write_level(level: &LevelData, out_root: &Path, write_glb_too: bool, threads: usize) -> Result<LevelWriteReport, String> {
+pub fn write_level(
+    level: &LevelData,
+    out_root: &Path,
+    write_glb_too: bool,
+    threads: usize,
+) -> Result<LevelWriteReport, String> {
     let mut report = LevelWriteReport::default();
     let dir = out_root.join("levels").join(path_from_utf8(&level.name));
-    std::fs::create_dir_all(&dir).map_err(|error| format!("cannot create {}: {}", path_to_utf8(&dir), message(&error)))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("cannot create {}: {}", path_to_utf8(&dir), message(&error)))?;
 
     // Encode every file on all cores; the writing below stays in order.
     let (n_cells, n_trees) = (level.cells.len(), level.trees.len());
-    let slots = |count: usize| -> Vec<Mutex<Vec<u8>>> { (0..count).map(|_| Mutex::new(Vec::new())).collect() };
-    let (cell_files, cell_glbs) = (slots(n_cells), slots(if write_glb_too { n_cells } else { 0 }));
-    let (tree_files, tree_glbs) = (slots(n_trees), slots(if write_glb_too { n_trees } else { 0 }));
+    let slots = |count: usize| -> Vec<Mutex<Vec<u8>>> {
+        (0..count).map(|_| Mutex::new(Vec::new())).collect()
+    };
+    let (cell_files, cell_glbs) = (
+        slots(n_cells),
+        slots(if write_glb_too { n_cells } else { 0 }),
+    );
+    let (tree_files, tree_glbs) = (
+        slots(n_trees),
+        slots(if write_glb_too { n_trees } else { 0 }),
+    );
     let collision_files = slots(level.collision.len());
-    let put = |slot: &Mutex<Vec<u8>>, data: Vec<u8>| *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = data;
+    let put = |slot: &Mutex<Vec<u8>>, data: Vec<u8>| {
+        *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = data
+    };
     parallel_for(n_cells + n_trees + level.collision.len(), threads, |i| {
         if i < n_cells {
             put(&cell_files[i], write_nmesh(&level.cells[i].mesh));
@@ -788,30 +973,66 @@ pub fn write_level(level: &LevelData, out_root: &Path, write_glb_too: bool, thre
                 put(&cell_glbs[i], write_glb(&level.cells[i].mesh));
             }
         } else if i < n_cells + n_trees {
-            put(&tree_files[i - n_cells], write_nmesh(&level.trees[i - n_cells].mesh));
+            put(
+                &tree_files[i - n_cells],
+                write_nmesh(&level.trees[i - n_cells].mesh),
+            );
             if write_glb_too {
-                put(&tree_glbs[i - n_cells], write_glb(&level.trees[i - n_cells].mesh));
+                put(
+                    &tree_glbs[i - n_cells],
+                    write_glb(&level.trees[i - n_cells].mesh),
+                );
             }
         } else {
-            put(&collision_files[i - n_cells - n_trees], write_nmesh(&level.collision[i - n_cells - n_trees].mesh));
+            put(
+                &collision_files[i - n_cells - n_trees],
+                write_nmesh(&level.collision[i - n_cells - n_trees].mesh),
+            );
         }
         Ok(())
     })?;
-    let take = |files: Vec<Mutex<Vec<u8>>>| -> Vec<Vec<u8>> { files.into_iter().map(|slot| slot.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner())).collect() };
-    let (cell_files, cell_glbs, tree_files, tree_glbs, collision_files) = (take(cell_files), take(cell_glbs), take(tree_files), take(tree_glbs), take(collision_files));
+    let take = |files: Vec<Mutex<Vec<u8>>>| -> Vec<Vec<u8>> {
+        files
+            .into_iter()
+            .map(|slot| {
+                slot.into_inner()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+            })
+            .collect()
+    };
+    let (cell_files, cell_glbs, tree_files, tree_glbs, collision_files) = (
+        take(cell_files),
+        take(cell_glbs),
+        take(tree_files),
+        take(tree_glbs),
+        take(collision_files),
+    );
 
     // (The level's name is a game string: the text is one too, and written as its bytes.)
     let mut json = format!("{{\n  \"format\": \"noolith-level\",\n  \"version\": 1,\n  \"name\": \"{}\",\n  \"xrlcVersion\": {},\n  \"cells\": [", json_escape(&level.name), level.xrlc_version);
     let mut first = true;
     for (ci, c) in level.cells.iter().enumerate() {
         let name = format!("cell_{}_{}", c.x, c.y);
-        write_file(&dir.join(format!("{name}.nmesh")), &cell_files[ci], &mut report)?;
+        write_file(
+            &dir.join(format!("{name}.nmesh")),
+            &cell_files[ci],
+            &mut report,
+        )?;
         if write_glb_too {
-            write_file(&dir.join(format!("{name}.glb")), &cell_glbs[ci], &mut report)?;
+            write_file(
+                &dir.join(format!("{name}.glb")),
+                &cell_glbs[ci],
+                &mut report,
+            )?;
         }
         let (mn, mx) = compute_bounds(&c.mesh);
         json += if first { "\n" } else { ",\n" };
-        json += &format!("    {{\"mesh\": \"{name}.nmesh\", \"triangles\": {}, \"min\": [{}], \"max\": [{}]}}", c.mesh.triangle_count(), float_list(&mn), float_list(&mx));
+        json += &format!(
+            "    {{\"mesh\": \"{name}.nmesh\", \"triangles\": {}, \"min\": [{}], \"max\": [{}]}}",
+            c.mesh.triangle_count(),
+            float_list(&mn),
+            float_list(&mx)
+        );
         report.triangles += c.mesh.triangle_count();
         first = false;
     }
@@ -819,7 +1040,11 @@ pub fn write_level(level: &LevelData, out_root: &Path, write_glb_too: bool, thre
     first = true;
     for (i, t) in level.trees.iter().enumerate() {
         let name = format!("tree_{i}");
-        write_file(&dir.join(format!("{name}.nmesh")), &tree_files[i], &mut report)?;
+        write_file(
+            &dir.join(format!("{name}.nmesh")),
+            &tree_files[i],
+            &mut report,
+        )?;
         if write_glb_too {
             write_file(&dir.join(format!("{name}.glb")), &tree_glbs[i], &mut report)?;
         }
@@ -838,7 +1063,11 @@ pub fn write_level(level: &LevelData, out_root: &Path, write_glb_too: bool, thre
     first = true;
     for (ci, c) in level.collision.iter().enumerate() {
         let name = format!("collision_{}_{}", c.x, c.y);
-        write_file(&dir.join(format!("{name}.nmesh")), &collision_files[ci], &mut report)?;
+        write_file(
+            &dir.join(format!("{name}.nmesh")),
+            &collision_files[ci],
+            &mut report,
+        )?;
         json += if first { "" } else { "," };
         json += &format!("\n    \"{name}.nmesh\"");
         report.collision_triangles += c.mesh.triangle_count();
@@ -887,7 +1116,16 @@ mod tests {
 
     #[test]
     fn bytes_and_cells() {
-        assert_eq!((color_byte(0.5), color_byte(-1.0), color_byte(2.0), color_byte(f32::NAN), color_byte(f32::INFINITY)), (128, 0, 255, 0, 0));
+        assert_eq!(
+            (
+                color_byte(0.5),
+                color_byte(-1.0),
+                color_byte(2.0),
+                color_byte(f32::NAN),
+                color_byte(f32::INFINITY)
+            ),
+            (128, 0, 255, 0, 0)
+        );
         assert_eq!(cell_of(-0.5, 19999.0, 10000.0), (-1, 1));
         assert_eq!(cell_of(f32::NAN, 1e30, 10000.0), (i32::MIN, i32::MIN));
         assert_eq!(float_list(&[1.0, -0.5, 1e-7]), "1,-0.5,1e-07");
@@ -906,7 +1144,14 @@ mod tests {
         data.extend_from_slice(&100u32.to_le_bytes());
         let reader = ByteReader::new(&data);
         let found = numbered_chunks(&reader);
-        assert_eq!((found.get(&0).copied(), found.get(&1).copied(), found.get(&2)), (Some(&b"a"[..]), Some(&b"bc"[..]), None));
+        assert_eq!(
+            (
+                found.get(&0).copied(),
+                found.get(&1).copied(),
+                found.get(&2)
+            ),
+            (Some(&b"a"[..]), Some(&b"bc"[..]), None)
+        );
         assert_eq!(reader.chunk(1).map(|chunk| chunk.data()), Some(&b"bc"[..]));
     }
 }

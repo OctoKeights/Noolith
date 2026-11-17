@@ -41,16 +41,23 @@ fn listed_files(system: &Ini, section: &str, line: &str) -> Vec<String> {
 }
 
 fn child_text(node: &XmlNode, name: &str) -> String {
-    node.child(name, 0).map_or_else(String::new, |child| child.text.clone())
+    node.child(name, 0)
+        .map_or_else(String::new, |child| child.text.clone())
 }
 
 fn child_int(node: &XmlNode, name: &str, fallback: i32) -> i32 {
-    node.child(name, 0).filter(|child| !child.text.is_empty()).map_or(fallback, |child| strtol(&child.text).0)
+    node.child(name, 0)
+        .filter(|child| !child.text.is_empty())
+        .map_or(fallback, |child| strtol(&child.text).0)
 }
 
 /// LoadSequence: every child of that name's text, in file order.
 fn load_sequence(node: &XmlNode, name: &str) -> Vec<String> {
-    node.children.iter().filter(|child| child.name == name).map(|child| child.text.clone()).collect()
+    node.children
+        .iter()
+        .filter(|child| child.name == name)
+        .map(|child| child.text.clone())
+        .collect()
 }
 
 /// CInfoPortion: what an info portion brings besides being known.
@@ -95,7 +102,10 @@ impl InfoPortionLibrary {
                 if node.name != "info_portion" {
                     continue;
                 }
-                let Some(id) = node.attribute("id").filter(|id| !id.is_empty() && !self.by_id.contains_key(*id)) else {
+                let Some(id) = node
+                    .attribute("id")
+                    .filter(|id| !id.is_empty() && !self.by_id.contains_key(*id))
+                else {
                     continue;
                 };
                 // CInfoPortion::load_shared
@@ -198,7 +208,15 @@ pub struct Phrase {
 
 impl Default for Phrase {
     fn default() -> Self {
-        Phrase { id: String::new(), text: String::new(), script_text_id: String::new(), goodwill: NO_GOODWILL, finalizer: false, script: DialogScript::default(), next: Vec::new() }
+        Phrase {
+            id: String::new(),
+            text: String::new(),
+            script_text_id: String::new(),
+            goodwill: NO_GOODWILL,
+            finalizer: false,
+            script: DialogScript::default(),
+            next: Vec::new(),
+        }
     }
 }
 
@@ -225,12 +243,23 @@ impl DialogData {
     /// CPhraseDialog::AddPhrase: adds the phrase (`None` if one with this id is there already:
     /// the first stays) and, either way, the link from the previous phrase to it ("" for no
     /// previous phrase).
-    pub fn add_phrase(&mut self, text: &str, phrase_id: &str, previous_id: &str, goodwill_level: i32) -> Option<&mut Phrase> {
+    pub fn add_phrase(
+        &mut self,
+        text: &str,
+        phrase_id: &str,
+        previous_id: &str,
+        goodwill_level: i32,
+    ) -> Option<&mut Phrase> {
         let mut added = None;
         if !self.by_id.contains_key(phrase_id) {
             added = Some(self.phrases.len());
             self.by_id.insert(phrase_id.to_string(), self.phrases.len());
-            self.phrases.push(Phrase { id: phrase_id.to_string(), text: text.to_string(), goodwill: goodwill_level, ..Phrase::default() });
+            self.phrases.push(Phrase {
+                id: phrase_id.to_string(),
+                text: text.to_string(),
+                goodwill: goodwill_level,
+                ..Phrase::default()
+            });
         }
         if !previous_id.is_empty() {
             if let Some(previous) = self.find_mut(previous_id) {
@@ -247,7 +276,9 @@ impl DialogData {
     }
 
     pub fn find_mut(&mut self, phrase_id: &str) -> Option<&mut Phrase> {
-        self.by_id.get(phrase_id).map(|&index| &mut self.phrases[index])
+        self.by_id
+            .get(phrase_id)
+            .map(|&index| &mut self.phrases[index])
     }
 
     fn index_of(&self, phrase_id: &str) -> Option<usize> {
@@ -271,14 +302,29 @@ pub trait DialogHost {
     fn transfer_info(&mut self, info: &str, give: bool);
     /// A condition function(speaker1, speaker2, dialog, phrase, next). One that can't be found
     /// holds.
-    fn precondition(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str, next: &str) -> bool;
+    fn precondition(
+        &mut self,
+        function: &str,
+        speaker1: u16,
+        speaker2: u16,
+        dialog: &str,
+        phrase: &str,
+        next: &str,
+    ) -> bool;
     /// An action function(speaker1, speaker2, dialog, phrase).
     fn action(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str);
     /// A phrase's <script_text> function(speaker, dialog, phrase): speaker is the one who isn't
     /// the actor.
     fn phrase_text(&mut self, function: &str, speaker: u16, dialog: &str, phrase: &str) -> String;
     /// A phrase script's SetScriptText function(speaker1, speaker2, dialog, phrase).
-    fn script_text(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str) -> String;
+    fn script_text(
+        &mut self,
+        function: &str,
+        speaker1: u16,
+        speaker2: u16,
+        dialog: &str,
+        phrase: &str,
+    ) -> String;
     /// A dialog's <init_func>(dialog): the scripts add its phrases.
     fn init_dialog(&mut self, function: &str, dialog: &mut DialogData);
     /// The dialogs the actor's known info portions open, in the order they became known.
@@ -293,7 +339,15 @@ pub trait DialogHost {
 
 /// CDialogScriptHelper::Precondition (the two speakers' form): the info portions, then every
 /// function.
-fn holds(script: &DialogScript, host: &mut dyn DialogHost, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str, next: &str) -> bool {
+fn holds(
+    script: &DialogScript,
+    host: &mut dyn DialogHost,
+    speaker1: u16,
+    speaker2: u16,
+    dialog: &str,
+    phrase: &str,
+    next: &str,
+) -> bool {
     for info in &script.has_info {
         if !host.has_info(info) {
             return false;
@@ -317,7 +371,14 @@ fn holds(script: &DialogScript, host: &mut dyn DialogHost, speaker1: u16, speake
 
 /// CDialogScriptHelper::Action (the two speakers' form): the info portions first, then the
 /// functions.
-fn act(script: &DialogScript, host: &mut dyn DialogHost, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str) {
+fn act(
+    script: &DialogScript,
+    host: &mut dyn DialogHost,
+    speaker1: u16,
+    speaker2: u16,
+    dialog: &str,
+    phrase: &str,
+) {
     for info in &script.give_info {
         host.transfer_info(info, true);
     }
@@ -332,8 +393,20 @@ fn act(script: &DialogScript, host: &mut dyn DialogHost, speaker1: u16, speaker2
 }
 
 /// CPhraseDialog::AddPhrase (from the file): the phrase, then the ones linked from it.
-fn add_phrase_from_xml(data: &mut DialogData, nodes: &BTreeMap<&str, &XmlNode>, node: &XmlNode, phrase_id: &str, previous_id: &str, host: &mut dyn DialogHost) {
-    let Some(phrase) = data.add_phrase(&child_text(node, "text"), phrase_id, previous_id, child_int(node, "goodwill", NO_GOODWILL)) else {
+fn add_phrase_from_xml(
+    data: &mut DialogData,
+    nodes: &BTreeMap<&str, &XmlNode>,
+    node: &XmlNode,
+    phrase_id: &str,
+    previous_id: &str,
+    host: &mut dyn DialogHost,
+) {
+    let Some(phrase) = data.add_phrase(
+        &child_text(node, "text"),
+        phrase_id,
+        previous_id,
+        child_int(node, "goodwill", NO_GOODWILL),
+    ) else {
         return; // there already: only the link was added
     };
     phrase.finalizer = child_int(node, "is_final", 0) == 1;
@@ -345,7 +418,10 @@ fn add_phrase_from_xml(data: &mut DialogData, nodes: &BTreeMap<&str, &XmlNode>, 
         }
         let next_id = trim(&child.text);
         let Some(next) = nodes.get(next_id) else {
-            host.error(&format!("dialog {}: phrase {} leads to phrase {}, which isn't there", data.id, phrase_id, next_id));
+            host.error(&format!(
+                "dialog {}: phrase {} leads to phrase {}, which isn't there",
+                data.id, phrase_id, next_id
+            ));
             continue;
         };
         add_phrase_from_xml(data, nodes, next, next_id, phrase_id, host);
@@ -376,7 +452,10 @@ impl DialogLibrary {
         self.built.clear();
         let xml_read = |path: &str| read(path.strip_prefix("configs/").unwrap_or(path));
         for name in listed_files(system, "dialogs", "files") {
-            let mut file = DialogFile { xml: XmlReader::new(), dialogs: Vec::new() };
+            let mut file = DialogFile {
+                xml: XmlReader::new(),
+                dialogs: Vec::new(),
+            };
             if !file.xml.load(&xml_read, "gameplay", &name, false) {
                 continue;
             }
@@ -387,8 +466,12 @@ impl DialogLibrary {
                 if node.name != "dialog" {
                     continue;
                 }
-                if let Some(id) = node.attribute("id").filter(|id| !id.is_empty() && !self.index.contains_key(*id)) {
-                    self.index.insert(id.to_string(), (self.files.len(), file.dialogs.len()));
+                if let Some(id) = node
+                    .attribute("id")
+                    .filter(|id| !id.is_empty() && !self.index.contains_key(*id))
+                {
+                    self.index
+                        .insert(id.to_string(), (self.files.len(), file.dialogs.len()));
                     self.order.push(id.to_string());
                 }
                 file.dialogs.push(at);
@@ -425,7 +508,10 @@ impl DialogLibrary {
         let file = &self.files[file];
         let node = &file.xml.root()?.children[file.dialogs[dialog]];
 
-        let mut data = DialogData { id: id.to_string(), ..DialogData::default() };
+        let mut data = DialogData {
+            id: id.to_string(),
+            ..DialogData::default()
+        };
         if let Some(priority) = node.attribute("priority") {
             data.priority = strtol(priority).0;
         }
@@ -438,7 +524,9 @@ impl DialogLibrary {
             // No phrases in the file: the scripts add them.
             let function = child_text(node, "init_func");
             if function.is_empty() {
-                host.error(&format!("dialog {id} has neither phrases nor an init function"));
+                host.error(&format!(
+                    "dialog {id} has neither phrases nor an init function"
+                ));
             } else {
                 host.init_dialog(&function, &mut data.borrow_mut());
             }
@@ -477,7 +565,15 @@ pub struct PhraseDialog {
 
 impl PhraseDialog {
     pub fn new(data: Rc<RefCell<DialogData>>) -> PhraseDialog {
-        PhraseDialog { data, said_phrase: String::new(), phrase_list: Vec::new(), first: NO_SPEAKER, second: NO_SPEAKER, first_is_speaking: true, finished: false }
+        PhraseDialog {
+            data,
+            said_phrase: String::new(),
+            phrase_list: Vec::new(),
+            first: NO_SPEAKER,
+            second: NO_SPEAKER,
+            first_is_speaking: true,
+            finished: false,
+        }
     }
 
     pub fn id(&self) -> String {
@@ -525,8 +621,16 @@ impl PhraseDialog {
         let first_was_speaking = self.first_is_speaking;
         self.first_is_speaking = !self.first_is_speaking;
         // The one saying the phrase, then the one hearing it.
-        let speaker = if first_was_speaking { self.first } else { self.second };
-        let listener = if first_was_speaking { self.second } else { self.first };
+        let speaker = if first_was_speaking {
+            self.first
+        } else {
+            self.second
+        };
+        let listener = if first_was_speaking {
+            self.second
+        } else {
+            self.first
+        };
 
         self.phrase_list.clear();
         let (dialog, said) = {
@@ -549,17 +653,27 @@ impl PhraseDialog {
         for next_id in &said.next {
             let next = {
                 let data = self.data.borrow();
-                data.index_of(next_id).map(|index| (index, data.phrases[index].script.clone(), data.phrases[index].goodwill))
+                data.index_of(next_id).map(|index| {
+                    (
+                        index,
+                        data.phrases[index].script.clone(),
+                        data.phrases[index].goodwill,
+                    )
+                })
             };
             if let Some((index, script, goodwill)) = next {
-                if holds(&script, host, listener, speaker, &dialog, phrase_id, next_id) {
+                if holds(
+                    &script, host, listener, speaker, &dialog, phrase_id, next_id,
+                ) {
                     answers.push((index, goodwill));
                 }
             }
         }
         if answers.is_empty() {
             // X-Ray stops the game here ("No available phrase to say"); the dialog just ends.
-            host.error(&format!("No available phrase to say, dialog[{dialog}] after phrase {phrase_id}"));
+            host.error(&format!(
+                "No available phrase to say, dialog[{dialog}] after phrase {phrase_id}"
+            ));
             self.finished = true;
             return false;
         }
@@ -580,12 +694,27 @@ impl PhraseDialog {
             return String::new();
         };
         if !phrase.script_text_id.is_empty() {
-            return host.phrase_text(&phrase.script_text_id, if self.first == actor { self.second } else { self.first }, &dialog, phrase_id);
+            return host.phrase_text(
+                &phrase.script_text_id,
+                if self.first == actor {
+                    self.second
+                } else {
+                    self.first
+                },
+                &dialog,
+                phrase_id,
+            );
         }
         if phrase.script.script_text.is_empty() {
             return phrase.text;
         }
-        host.script_text(&phrase.script.script_text, self.first, self.second, &dialog, phrase_id)
+        host.script_text(
+            &phrase.script.script_text,
+            self.first,
+            self.second,
+            &dialog,
+            phrase_id,
+        )
     }
 
     /// The caption, else phrase "0"'s text.
@@ -601,12 +730,17 @@ impl PhraseDialog {
     /// The phrases that can be said now.
     pub fn phrase_list(&self) -> Vec<Phrase> {
         let data = self.data.borrow();
-        self.phrase_list.iter().map(|&index| data.phrases[index].clone()).collect()
+        self.phrase_list
+            .iter()
+            .map(|&index| data.phrases[index].clone())
+            .collect()
     }
 
     pub fn all_is_dummy(&self) -> bool {
         let data = self.data.borrow();
-        self.phrase_list.iter().all(|&index| data.phrases[index].is_dummy())
+        self.phrase_list
+            .iter()
+            .all(|&index| data.phrases[index].is_dummy())
     }
 
     pub fn is_finished(&self) -> bool {
@@ -661,7 +795,16 @@ pub struct Answer {
 
 impl Default for Answer {
     fn default() -> Self {
-        Answer { text: String::new(), speaker: NO_SPEAKER, actor: false, iconed: false, caption: String::new(), texture: String::new(), template_name: String::new(), texture_rect: [0.0; 4] }
+        Answer {
+            text: String::new(),
+            speaker: NO_SPEAKER,
+            actor: false,
+            iconed: false,
+            caption: String::new(),
+            texture: String::new(),
+            template_name: String::new(),
+            texture_rect: [0.0; 4],
+        }
     }
 }
 
@@ -673,7 +816,13 @@ pub enum TalkSignal {
     /// Talk::need_update_questions
     NeedUpdateQuestions,
     /// Talk::add_iconed_message
-    IconedMessage { caption: String, text: String, texture: String, texture_rect: Option<[f32; 4]>, template_name: String },
+    IconedMessage {
+        caption: String,
+        text: String,
+        texture: String,
+        texture_rect: Option<[f32; 4]>,
+        template_name: String,
+    },
 }
 
 pub type TalkSignals = Rc<RefCell<Vec<TalkSignal>>>;
@@ -735,7 +884,19 @@ impl Talk {
             match signal {
                 TalkSignal::Stop => self.stop(),
                 TalkSignal::NeedUpdateQuestions => self.need_update = true,
-                TalkSignal::IconedMessage { caption, text, texture, texture_rect, template_name } => self.add_iconed_message(&caption, &text, &texture, texture_rect.as_ref(), &template_name),
+                TalkSignal::IconedMessage {
+                    caption,
+                    text,
+                    texture,
+                    texture_rect,
+                    template_name,
+                } => self.add_iconed_message(
+                    &caption,
+                    &text,
+                    &texture,
+                    texture_rect.as_ref(),
+                    &template_name,
+                ),
             }
         }
     }
@@ -779,12 +940,24 @@ impl Talk {
         if text.is_empty() {
             return; // nothing is shown for an empty phrase
         }
-        self.answers.push(Answer { text, speaker, actor: speaker == self.actor, ..Answer::default() });
+        self.answers.push(Answer {
+            text,
+            speaker,
+            actor: speaker == self.actor,
+            ..Answer::default()
+        });
     }
 
     /// CUITalkWnd::AddIconedMessage; nothing when no talk is on. An empty template is
     /// "iconed_answer_item".
-    pub fn add_iconed_message(&mut self, caption: &str, text: &str, texture: &str, texture_rect: Option<&[f32; 4]>, template_name: &str) {
+    pub fn add_iconed_message(
+        &mut self,
+        caption: &str,
+        text: &str,
+        texture: &str,
+        texture_rect: Option<&[f32; 4]>,
+        template_name: &str,
+    ) {
         if !self.active {
             return;
         }
@@ -793,14 +966,27 @@ impl Talk {
             iconed: true,
             caption: caption.to_string(),
             texture: texture.to_string(),
-            template_name: if template_name.is_empty() { "iconed_answer_item" } else { template_name }.to_string(),
+            template_name: if template_name.is_empty() {
+                "iconed_answer_item"
+            } else {
+                template_name
+            }
+            .to_string(),
             texture_rect: texture_rect.copied().unwrap_or([0.0; 4]),
             ..Answer::default()
         });
     }
 
     /// CPhraseDialogManager::AddAvailableDialog
-    fn add_available(library: &mut DialogLibrary, host: &mut dyn DialogHost, list: &mut Vec<SharedDialog>, checked: &mut Vec<String>, id: &str, owner: u16, other: u16) {
+    fn add_available(
+        library: &mut DialogLibrary,
+        host: &mut dyn DialogHost,
+        list: &mut Vec<SharedDialog>,
+        checked: &mut Vec<String>,
+        id: &str,
+        owner: u16,
+        other: u16,
+    ) {
         if id.is_empty() || checked.iter().any(|done| done == id) {
             return;
         }
@@ -818,21 +1004,58 @@ impl Talk {
         }
     }
 
-    fn update_available(&mut self, library: &mut DialogLibrary, host: &mut dyn DialogHost, for_actor: bool) {
+    fn update_available(
+        &mut self,
+        library: &mut DialogLibrary,
+        host: &mut dyn DialogHost,
+        for_actor: bool,
+    ) {
         let mut checked: Vec<String> = Vec::new();
         let mut list: Vec<SharedDialog> = Vec::new();
         if for_actor {
             // CActor::UpdateAvailableDialogs
             for id in host.actor_info_dialogs() {
-                Self::add_available(library, host, &mut list, &mut checked, &id, self.actor, self.partner);
+                Self::add_available(
+                    library,
+                    host,
+                    &mut list,
+                    &mut checked,
+                    &id,
+                    self.actor,
+                    self.partner,
+                );
             }
             for id in &self.partner_actor_dialogs {
-                Self::add_available(library, host, &mut list, &mut checked, id, self.actor, self.partner);
+                Self::add_available(
+                    library,
+                    host,
+                    &mut list,
+                    &mut checked,
+                    id,
+                    self.actor,
+                    self.partner,
+                );
             }
         } else {
             // CAI_PhraseDialogManager::UpdateAvailableDialogs
-            Self::add_available(library, host, &mut list, &mut checked, &self.partner_start_dialog, self.partner, self.actor);
-            Self::add_available(library, host, &mut list, &mut checked, "hello_dialog", self.partner, self.actor);
+            Self::add_available(
+                library,
+                host,
+                &mut list,
+                &mut checked,
+                &self.partner_start_dialog,
+                self.partner,
+                self.actor,
+            );
+            Self::add_available(
+                library,
+                host,
+                &mut list,
+                &mut checked,
+                "hello_dialog",
+                self.partner,
+                self.actor,
+            );
         }
         list.sort_by(|a, b| b.borrow().priority().cmp(&a.borrow().priority()));
         self.take_signals();
@@ -847,7 +1070,15 @@ impl Talk {
     /// CUITalkWnd::InitTalkDialog. start_dialog: the person's (as the scripts set it, else
     /// their character's; may be empty), tried before "hello_dialog". actor_dialogs: their
     /// character's.
-    pub fn start(&mut self, library: &mut DialogLibrary, host: &mut dyn DialogHost, actor_id: u16, partner_id: u16, start_dialog: &str, actor_dialogs: Vec<String>) {
+    pub fn start(
+        &mut self,
+        library: &mut DialogLibrary,
+        host: &mut dyn DialogHost,
+        actor_id: u16,
+        partner_id: u16,
+        start_dialog: &str,
+        actor_dialogs: Vec<String>,
+    ) {
         self.stop();
         self.active = true;
         self.actor = actor_id;
@@ -945,7 +1176,12 @@ impl Talk {
         if !self.active {
             return;
         }
-        if self.current.as_ref().is_some_and(|current| Rc::ptr_eq(current, &dialog)) && dialog.borrow().is_finished() {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| Rc::ptr_eq(current, &dialog))
+            && dialog.borrow().is_finished()
+        {
             self.current = None;
         }
     }
@@ -960,7 +1196,12 @@ impl Talk {
         }
         let mut phrase_id = question_id.to_string();
         if self.topic_mode() {
-            let Some(topic) = self.actor_available.iter().find(|d| d.borrow().id() == question_id).cloned() else {
+            let Some(topic) = self
+                .actor_available
+                .iter()
+                .find(|d| d.borrow().id() == question_id)
+                .cloned()
+            else {
                 return false;
             };
             topic.borrow_mut().init(self.actor, self.partner);
@@ -975,7 +1216,12 @@ impl Talk {
     }
 
     /// CUITalkWnd::UpdateQuestions
-    fn update_questions(&mut self, library: &mut DialogLibrary, host: &mut dyn DialogHost, depth: i32) {
+    fn update_questions(
+        &mut self,
+        library: &mut DialogLibrary,
+        host: &mut dyn DialogHost,
+        depth: i32,
+    ) {
         self.questions.clear();
         match self.current.clone() {
             None => {
@@ -985,12 +1231,22 @@ impl Talk {
                 }
                 let mut number = 0;
                 for dialog in self.actor_available.clone() {
-                    let finalizer = dialog.borrow().data().borrow().find("0").is_some_and(|start| start.finalizer);
+                    let finalizer = dialog
+                        .borrow()
+                        .data()
+                        .borrow()
+                        .find("0")
+                        .is_some_and(|start| start.finalizer);
                     let text = dialog.borrow().caption(host, self.actor);
                     self.take_signals();
                     if !text.is_empty() {
                         let id = dialog.borrow().id();
-                        self.questions.push(Question { id, text, number, finalizer });
+                        self.questions.push(Question {
+                            id,
+                            text,
+                            number,
+                            finalizer,
+                        });
                     }
                     number += 1;
                 }
@@ -999,7 +1255,10 @@ impl Talk {
                 // Only phrases with nothing to show: one is said without asking the player.
                 let list = current.borrow().phrase_list();
                 if !list.is_empty() && current.borrow().all_is_dummy() {
-                    let pick = host.random(list.len() as i32).max(0).min(list.len() as i32 - 1);
+                    let pick = host
+                        .random(list.len() as i32)
+                        .max(0)
+                        .min(list.len() as i32 - 1);
                     let phrase_id = list[pick as usize].id.clone();
                     self.say(host, &phrase_id);
                     if !self.active {
@@ -1013,13 +1272,21 @@ impl Talk {
                             let text = current.borrow().phrase_text(host, &phrase.id, self.actor);
                             self.take_signals();
                             if !text.is_empty() {
-                                self.questions.push(Question { id: phrase.id.clone(), text, number, finalizer: phrase.finalizer });
+                                self.questions.push(Question {
+                                    id: phrase.id.clone(),
+                                    text,
+                                    number,
+                                    finalizer: phrase.finalizer,
+                                });
                             }
                             number += 1;
                         }
                     }
                     current => {
-                        if depth < 64 && current.is_none_or(|current| !current.borrow().phrase_list.is_empty()) {
+                        if depth < 64
+                            && current
+                                .is_none_or(|current| !current.borrow().phrase_list.is_empty())
+                        {
                             self.update_questions(library, host, depth + 1);
                             return;
                         }
@@ -1060,7 +1327,15 @@ mod tests {
             }
         }
 
-        fn precondition(&mut self, function: &str, _: u16, _: u16, _: &str, _: &str, _: &str) -> bool {
+        fn precondition(
+            &mut self,
+            function: &str,
+            _: u16,
+            _: u16,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> bool {
             if function == "scripts.is_trader" {
                 self.trader
             } else {
@@ -1068,8 +1343,17 @@ mod tests {
             }
         }
 
-        fn action(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str) {
-            self.log.push(format!("{function} {speaker1} {speaker2} {dialog} {phrase}"));
+        fn action(
+            &mut self,
+            function: &str,
+            speaker1: u16,
+            speaker2: u16,
+            dialog: &str,
+            phrase: &str,
+        ) {
+            self.log.push(format!(
+                "{function} {speaker1} {speaker2} {dialog} {phrase}"
+            ));
             if let Some(signals) = &self.stop_on_action {
                 signals.borrow_mut().push(TalkSignal::Stop);
             }
@@ -1142,67 +1426,170 @@ mod tests {
         .into_iter()
         .collect();
         let read = |path: &str| files.get(path).map(|text| text.to_string());
-        let system = Ini::parse("[dialogs]\nfiles = talks\n[info_portions]\nfiles = infos\n", "", &NoFiles);
+        let system = Ini::parse(
+            "[dialogs]\nfiles = talks\n[info_portions]\nfiles = infos\n",
+            "",
+            &NoFiles,
+        );
 
         let mut infos = InfoPortionLibrary::default();
-        assert!(infos.load(&system, &read) && infos.count() == 2, "the info portions load");
+        assert!(
+            infos.load(&system, &read) && infos.count() == 2,
+            "the info portions load"
+        );
         let job = infos.find("knows_job").expect("an info portion");
-        assert!(job.dialogs == ["job_dialog"] && job.disables == ["old_news"] && job.tasks == ["t1"] && infos.find("nobody_wrote_this").is_none(), "an info portion's dialogs, disabled portions and tasks");
+        assert!(
+            job.dialogs == ["job_dialog"]
+                && job.disables == ["old_news"]
+                && job.tasks == ["t1"]
+                && infos.find("nobody_wrote_this").is_none(),
+            "an info portion's dialogs, disabled portions and tasks"
+        );
 
-        let mut host = Host { known: BTreeSet::new(), log: Vec::new(), portions: infos, stop_on_action: None, inits: 0, trader: false };
+        let mut host = Host {
+            known: BTreeSet::new(),
+            log: Vec::new(),
+            portions: infos,
+            stop_on_action: None,
+            inits: 0,
+            trader: false,
+        };
         let mut library = DialogLibrary::default();
-        assert!(library.load(&system, &read) && library.count() == 5 && library.has("chat") && !library.has("nope"), "the dialog files load");
+        assert!(
+            library.load(&system, &read)
+                && library.count() == 5
+                && library.has("chat")
+                && !library.has("nope"),
+            "the dialog files load"
+        );
         let chat = library.get("chat", &mut host).expect("a dialog");
-        assert!(chat.borrow().phrase_count() == 2 && chat.borrow().find("1").is_some_and(|p| p.next == ["0"]), "phrases that lead back to an earlier one are read once");
+        assert!(
+            chat.borrow().phrase_count() == 2
+                && chat.borrow().find("1").is_some_and(|p| p.next == ["0"]),
+            "phrases that lead back to an earlier one are read once"
+        );
         let scripted = library.get("scripted", &mut host).expect("a dialog");
         library.get("scripted", &mut host);
         assert!(
-            host.inits == 1 && scripted.borrow().phrase_count() == 2 && scripted.borrow().find("0").is_some_and(|p| p.next.len() == 1) && scripted.borrow().find("1").is_some_and(|p| p.script.has_info == ["plain"]),
+            host.inits == 1
+                && scripted.borrow().phrase_count() == 2
+                && scripted
+                    .borrow()
+                    .find("0")
+                    .is_some_and(|p| p.next.len() == 1)
+                && scripted
+                    .borrow()
+                    .find("1")
+                    .is_some_and(|p| p.script.has_info == ["plain"]),
             "a dialog without phrases is filled by its init function, once"
         );
-        assert!(library.get("nope", &mut host).is_none(), "no dialog for an unknown id");
+        assert!(
+            library.get("nope", &mut host).is_none(),
+            "no dialog for an unknown id"
+        );
 
         let (actor, person) = (0u16, 7u16);
         let mut talk = Talk::new();
-        talk.start(&mut library, &mut host, actor, person, "trader_start", vec!["chat".to_string(), "job_dialog".to_string()]);
+        talk.start(
+            &mut library,
+            &mut host,
+            actor,
+            person,
+            "trader_start",
+            vec!["chat".to_string(), "job_dialog".to_string()],
+        );
         assert!(
             talk.active() && talk.topic_mode() && talk.answers().len() == 1 && talk.answers()[0].text == "hello_0" && talk.answers()[0].speaker == person && !talk.answers()[0].actor,
             "the person opens with hello_dialog when their start dialog's condition fails, and an empty reply is said by itself"
         );
-        assert!(talk.questions().len() == 1 && talk.questions()[0].id == "chat" && talk.questions()[0].text == "chat_0", "the topics are the dialogs whose conditions hold, by their first phrase");
+        assert!(
+            talk.questions().len() == 1
+                && talk.questions()[0].id == "chat"
+                && talk.questions()[0].text == "chat_0",
+            "the topics are the dialogs whose conditions hold, by their first phrase"
+        );
 
         host.known.insert("knows_job".to_string());
         talk.need_update_questions();
-        assert!(!talk.ask(&mut host, "chat"), "nothing can be asked while the questions are stale");
+        assert!(
+            !talk.ask(&mut host, "chat"),
+            "nothing can be asked while the questions are stale"
+        );
         talk.update(&mut library, &mut host);
-        assert!(talk.questions().len() == 2 && talk.questions()[0].id == "job_dialog" && talk.questions()[1].id == "chat", "an info portion opens a dialog, the higher priority first, listed once");
+        assert!(
+            talk.questions().len() == 2
+                && talk.questions()[0].id == "job_dialog"
+                && talk.questions()[1].id == "chat",
+            "an info portion opens a dialog, the higher priority first, listed once"
+        );
 
-        assert!(talk.ask(&mut host, "job_dialog") && !talk.topic_mode(), "picking a topic starts its dialog");
+        assert!(
+            talk.ask(&mut host, "job_dialog") && !talk.topic_mode(),
+            "picking a topic starts its dialog"
+        );
         talk.update(&mut library, &mut host);
         assert!(
             host.known.contains("job_offered") && talk.questions().len() == 2 && talk.questions()[0].id == "2" && !talk.questions()[0].finalizer && talk.questions()[1].id == "3" && talk.questions()[1].finalizer,
             "the person answers by themselves, their phrase gives its info portion, and the actor's phrases are those whose conditions hold"
         );
-        assert!(!talk.ask(&mut host, "4"), "a phrase that isn't offered can't be said");
+        assert!(
+            !talk.ask(&mut host, "4"),
+            "a phrase that isn't offered can't be said"
+        );
         assert!(talk.ask(&mut host, "2"), "a phrase is said");
         talk.update(&mut library, &mut host);
-        assert_eq!(host.log.last().map(String::as_str), Some("scripts.take_job 0 7 job_dialog 2"), "a phrase's action gets the speaker, the listener, the dialog and the phrase");
+        assert_eq!(
+            host.log.last().map(String::as_str),
+            Some("scripts.take_job 0 7 job_dialog 2"),
+            "a phrase's action gets the speaker, the listener, the dialog and the phrase"
+        );
         assert!(
             talk.topic_mode() && talk.answers().len() == 5 && talk.answers()[3].text == "job_2_yes" && talk.answers()[3].actor && talk.answers()[4].text == "scripts.thanks:7:5",
             "a phrase's text function is asked for the person's words, and the dialog's end goes back to the topics"
         );
 
-        talk.add_iconed_message("", "st_item_given", "ui_icon", Some(&[1.0, 2.0, 3.0, 4.0]), "");
-        assert!(talk.answers().len() == 6 && talk.answers()[5].iconed && talk.answers()[5].template_name == "iconed_answer_item" && talk.answers()[5].texture_rect[2] == 3.0, "a script's message joins the talk with its icon");
+        talk.add_iconed_message(
+            "",
+            "st_item_given",
+            "ui_icon",
+            Some(&[1.0, 2.0, 3.0, 4.0]),
+            "",
+        );
+        assert!(
+            talk.answers().len() == 6
+                && talk.answers()[5].iconed
+                && talk.answers()[5].template_name == "iconed_answer_item"
+                && talk.answers()[5].texture_rect[2] == 3.0,
+            "a script's message joins the talk with its icon"
+        );
         host.stop_on_action = Some(talk.signals());
-        assert!(talk.ask(&mut host, "job_dialog"), "the topic can be picked again");
+        assert!(
+            talk.ask(&mut host, "job_dialog"),
+            "the topic can be picked again"
+        );
         talk.update(&mut library, &mut host);
-        assert!(talk.ask(&mut host, "2") && !talk.active() && talk.questions().is_empty(), "an action may end the talk");
+        assert!(
+            talk.ask(&mut host, "2") && !talk.active() && talk.questions().is_empty(),
+            "an action may end the talk"
+        );
         host.stop_on_action = None;
 
         host.trader = true;
-        talk.start(&mut library, &mut host, actor, person, "trader_start", Vec::new());
-        assert!(talk.answers().len() == 1 && talk.answers()[0].text == "trader_0" && talk.topic_mode(), "the person's start dialog is said when its condition holds");
-        assert!(talk.questions().len() == 1 && talk.questions()[0].id == "job_dialog", "the actor's info portions open their dialogs with anyone");
+        talk.start(
+            &mut library,
+            &mut host,
+            actor,
+            person,
+            "trader_start",
+            Vec::new(),
+        );
+        assert!(
+            talk.answers().len() == 1 && talk.answers()[0].text == "trader_0" && talk.topic_mode(),
+            "the person's start dialog is said when its condition holds"
+        );
+        assert!(
+            talk.questions().len() == 1 && talk.questions()[0].id == "job_dialog",
+            "the actor's info portions open their dialogs with anyone"
+        );
     }
 }

@@ -12,7 +12,8 @@ use crate::text::{atof, clamp_f32, is_space, strtof};
 use std::f32::consts::PI;
 
 fn grenade_float(ini: &Ini, section: &str, line: &str, fallback: f32) -> f32 {
-    ini.read_string(section, line).map_or(fallback, |text| atof(text) as f32)
+    ini.read_string(section, line)
+        .map_or(fallback, |text| atof(text) as f32)
 }
 
 /// exp_dist_extinction_factor: at the blast radius the wave is this many times weaker.
@@ -114,7 +115,10 @@ impl GrenadeParams {
             force_const: grenade_float(system, section, "force_const", 25.0),
             force_max: grenade_float(system, section, "force_max", 30.0),
             force_grow_speed: grenade_float(system, section, "force_grow_speed", 20.0),
-            destroy_time_ms: to_u32(max_f32(grenade_float(system, section, "destroy_time", 2500.0), 0.0)),
+            destroy_time_ms: to_u32(max_f32(
+                grenade_float(system, section, "destroy_time", 2500.0),
+                0.0,
+            )),
             blast: grenade_float(system, section, "blast", 0.0),
             blast_radius: grenade_float(system, section, "blast_r", 0.0),
             blast_impulse: grenade_float(system, section, "blast_impulse", 0.0),
@@ -161,7 +165,12 @@ pub struct GrenadeThrow {
 
 impl GrenadeThrow {
     pub fn new(params: &GrenadeParams) -> GrenadeThrow {
-        GrenadeThrow { params: params.clone(), force: params.force_min, active: false, constant: false }
+        GrenadeThrow {
+            params: params.clone(),
+            force: params.force_min,
+            active: false,
+            constant: false,
+        }
     }
 
     /// kWPN_FIRE pressed (constant force) or kWPN_ZOOM pressed (winding up). False if a throw is
@@ -181,13 +190,21 @@ impl GrenadeThrow {
         if !self.active || self.constant {
             return;
         }
-        self.force = clamp_f32(self.force + self.params.force_grow_speed * dt, self.params.force_min, self.params.force_max);
+        self.force = clamp_f32(
+            self.force + self.params.force_grow_speed * dt,
+            self.params.force_min,
+            self.params.force_max,
+        );
     }
 
     /// The key let go, or the fire key's throw: the force the grenade leaves with; the hand is
     /// free again.
     pub fn release(&mut self) -> f32 {
-        let thrown = if self.constant { self.params.force_const } else { self.force };
+        let thrown = if self.constant {
+            self.params.force_const
+        } else {
+            self.force
+        };
         self.active = false;
         self.force = self.params.force_min;
         thrown
@@ -209,11 +226,21 @@ impl GrenadeThrow {
 }
 
 /// CMissile::activate_physic_shell: the grenade's first velocity, the thrower's own added.
-pub fn grenade_velocity(direction: &[f32; 3], force: f32, thrower_velocity: Option<&[f32; 3]>) -> [f32; 3] {
-    let length = (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]).sqrt();
+pub fn grenade_velocity(
+    direction: &[f32; 3],
+    force: f32,
+    thrower_velocity: Option<&[f32; 3]>,
+) -> [f32; 3] {
+    let length =
+        (direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2])
+            .sqrt();
     let mut out = [0.0f32; 3];
     for i in 0..3 {
-        out[i] = (if length > 1e-6 { direction[i] / length * force } else { 0.0 }) + thrower_velocity.map_or(0.0, |v| v[i]);
+        out[i] = (if length > 1e-6 {
+            direction[i] / length * force
+        } else {
+            0.0
+        }) + thrower_velocity.map_or(0.0, |v| v[i]);
     }
     out
 }
@@ -230,7 +257,12 @@ pub struct BlastHit {
 
 impl Default for BlastHit {
     fn default() -> Self {
-        BlastHit { power: 0.0, impulse: 0.0, direction: [0.0, 1.0, 0.0], kind: HitType::Explosion }
+        BlastHit {
+            power: 0.0,
+            impulse: 0.0,
+            direction: [0.0, 1.0, 0.0],
+            kind: HitType::Explosion,
+        }
     }
 }
 
@@ -244,16 +276,32 @@ impl BlastHit {
 /// part of the blast that reaches it past what stands between (1: nothing in the way; the
 /// host's ray test, CExplosive's shoot factor). X-Ray averages five rays to random points of the
 /// thing's box; this takes its middle.
-pub fn grenade_blast(params: &GrenadeParams, centre: &[f32; 3], target: &[f32; 3], cover: f32) -> BlastHit {
-    let mut hit = BlastHit { kind: params.blast_type, ..BlastHit::default() };
-    let mut dir = [target[0] - centre[0], target[1] - centre[1], target[2] - centre[2]];
+pub fn grenade_blast(
+    params: &GrenadeParams,
+    centre: &[f32; 3],
+    target: &[f32; 3],
+    cover: f32,
+) -> BlastHit {
+    let mut hit = BlastHit {
+        kind: params.blast_type,
+        ..BlastHit::default()
+    };
+    let mut dir = [
+        target[0] - centre[0],
+        target[1] - centre[1],
+        target[2] - centre[2],
+    ];
     let range = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
     // CExplosive::TestPassEffect: the wave's falloff with the distance, times what gets past the cover.
     let radius_sq = params.blast_radius * params.blast_radius;
     let mut effect = 1.0f32;
     if range > 1e-4 {
         let denominator = range * range * (BLAST_EXTINCTION - 1.0) + radius_sq;
-        effect = (if denominator > 0.0 { radius_sq / denominator } else { 0.0 }) * clamp_f32(cover, 0.0, 1.0);
+        effect = (if denominator > 0.0 {
+            radius_sq / denominator
+        } else {
+            0.0
+        }) * clamp_f32(cover, 0.0, 1.0);
         for d in &mut dir {
             *d /= range;
         }
@@ -267,7 +315,10 @@ pub fn grenade_blast(params: &GrenadeParams, centre: &[f32; 3], target: &[f32; 3
     hit.power = params.blast * effect;
     hit.impulse = params.blast_impulse * effect;
     // ExplodeWaveProcessObject: the push is lifted by up_throw_factor and made a unit again.
-    let lifted = (params.up_throw_factor * params.up_throw_factor + 1.0 + 2.0 * params.up_throw_factor * dir[1]).sqrt();
+    let lifted = (params.up_throw_factor * params.up_throw_factor
+        + 1.0
+        + 2.0 * params.up_throw_factor * dir[1])
+        .sqrt();
     dir[1] += params.up_throw_factor;
     for i in 0..3 {
         hit.direction[i] = if lifted > 1e-6 {
@@ -282,7 +333,12 @@ pub fn grenade_blast(params: &GrenadeParams, centre: &[f32; 3], target: &[f32; 3
 }
 
 /// CExplosive::Explode's fragments: `frags` bullets in random directions from the explosion.
-pub fn grenade_fragments(params: &GrenadeParams, centre: &[f32; 3], who: u32, grenade: u32) -> Vec<Shot> {
+pub fn grenade_fragments(
+    params: &GrenadeParams,
+    centre: &[f32; 3],
+    who: u32,
+    grenade: u32,
+) -> Vec<Shot> {
     let mut out = Vec::new();
     for _ in 0..params.frags {
         // Fvector::random_dir: even over the sphere.
@@ -327,34 +383,72 @@ mod tests {
         );
         let f1 = GrenadeParams::load(&system, "grenade_f1").expect("a grenade");
         assert!(
-            GrenadeParams::load(&system, "medkit").is_none() && f1.destroy_time_ms == 2500 && f1.frags == 12 && f1.blast_type == HitType::Explosion && f1.frag_type == HitType::FireWound && (f1.light_color[1] - 1.4).abs() < 1e-5,
+            GrenadeParams::load(&system, "medkit").is_none()
+                && f1.destroy_time_ms == 2500
+                && f1.frags == 12
+                && f1.blast_type == HitType::Explosion
+                && f1.frag_type == HitType::FireWound
+                && (f1.light_color[1] - 1.4).abs() < 1e-5,
             "a section's throw, blast and fragments"
         );
 
         let mut hand = GrenadeThrow::new(&f1);
-        assert!(hand.start(true) && !hand.start(false) && hand.active(), "one throw at a time");
+        assert!(
+            hand.start(true) && !hand.start(false) && hand.active(),
+            "one throw at a time"
+        );
         hand.hold(1.0);
-        assert!(hand.release() == 25.0 && !hand.active(), "the fire key throws at the constant force");
+        assert!(
+            hand.release() == 25.0 && !hand.active(),
+            "the fire key throws at the constant force"
+        );
         hand.start(false);
         hand.hold(0.5);
-        assert!((hand.factor() - 0.5).abs() < 1e-5, "the other key winds the throw up while it's held");
+        assert!(
+            (hand.factor() - 0.5).abs() < 1e-5,
+            "the other key winds the throw up while it's held"
+        );
         hand.hold(5.0);
         assert!(hand.release() == 30.0, "... up to the greatest force");
         let velocity = grenade_velocity(&[0.0, 0.0, 2.0], 25.0, Some(&[1.0, 0.0, 0.0]));
-        assert!(velocity[0] == 1.0 && velocity[2] == 25.0, "leaves with its force along the throw and the thrower's own speed");
+        assert!(
+            velocity[0] == 1.0 && velocity[2] == 25.0,
+            "leaves with its force along the throw and the thrower's own speed"
+        );
 
         let (centre, near, far) = ([0.0f32; 3], [5.0f32, 0.0, 0.0], [6.0f32, 0.0, 0.0]);
-        assert!(grenade_blast(&f1, &centre, &centre, 1.0).power == 3.0, "the whole blast at its middle");
+        assert!(
+            grenade_blast(&f1, &centre, &centre, 1.0).power == 3.0,
+            "the whole blast at its middle"
+        );
         let edge = grenade_blast(&f1, &centre, &near, 1.0);
-        assert!((edge.power - 1.0).abs() < 1e-5 && (edge.impulse - 50.0).abs() < 1e-4, "a third of it at the blast radius");
+        assert!(
+            (edge.power - 1.0).abs() < 1e-5 && (edge.impulse - 50.0).abs() < 1e-4,
+            "a third of it at the blast radius"
+        );
         let lifted = (1.2f32 * 1.2 + 1.0).sqrt();
-        assert!((edge.direction[0] - 1.0 / lifted).abs() < 1e-5 && (edge.direction[1] - 1.2 / lifted).abs() < 1e-5, "the push is thrown upwards");
-        assert!((grenade_blast(&f1, &centre, &near, 0.5).power - 0.5).abs() < 1e-5 && !grenade_blast(&f1, &centre, &far, 1.0).any(), "less behind cover, nothing past the radius");
+        assert!(
+            (edge.direction[0] - 1.0 / lifted).abs() < 1e-5
+                && (edge.direction[1] - 1.2 / lifted).abs() < 1e-5,
+            "the push is thrown upwards"
+        );
+        assert!(
+            (grenade_blast(&f1, &centre, &near, 0.5).power - 0.5).abs() < 1e-5
+                && !grenade_blast(&f1, &centre, &far, 1.0).any(),
+            "less behind cover, nothing past the radius"
+        );
         let frags = grenade_fragments(&f1, &centre, 0, 7);
         assert_eq!(frags.len(), 12);
         for s in &frags {
             let d = &s.direction;
-            assert!((d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - 1.0).abs() < 1e-4 && s.max_distance == 20.0 && s.power == 0.3 && s.kind == HitType::FireWound && s.weapon == 7, "its fragments fly every way as bullets");
+            assert!(
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - 1.0).abs() < 1e-4
+                    && s.max_distance == 20.0
+                    && s.power == 0.3
+                    && s.kind == HitType::FireWound
+                    && s.weapon == 7,
+                "its fragments fly every way as bullets"
+            );
         }
     }
 

@@ -42,7 +42,8 @@ pub struct WorldState {
 
 impl WorldState {
     fn position(&self, condition: u32) -> Result<usize, usize> {
-        self.properties.binary_search_by(|p| p.condition.cmp(&condition))
+        self.properties
+            .binary_search_by(|p| p.condition.cmp(&condition))
     }
 
     /// Adds the property (or sets its value when its id is there already).
@@ -70,7 +71,10 @@ impl WorldState {
 
     /// Every property of `other` is here with the same value.
     pub fn includes(&self, other: &WorldState) -> bool {
-        other.properties.iter().all(|p| self.property(p.condition).is_some_and(|mine| mine.value == p.value))
+        other.properties.iter().all(|p| {
+            self.property(p.condition)
+                .is_some_and(|mine| mine.value == p.value)
+        })
     }
 
     pub fn properties(&self) -> &[WorldProperty] {
@@ -98,7 +102,10 @@ impl PropertyStorage {
 
     /// The value set; false if none was.
     pub fn get(&self, condition: u32) -> bool {
-        self.values.iter().find(|p| p.condition == condition).is_some_and(|p| p.value)
+        self.values
+            .iter()
+            .find(|p| p.condition == condition)
+            .is_some_and(|p| p.value)
     }
 
     pub fn has(&self, condition: u32) -> bool {
@@ -158,7 +165,12 @@ impl Default for PlannerAction {
 impl PlannerAction {
     /// An action with no preconditions or effects yet, of weight 1.
     pub fn new(behaviour: Box<dyn ActionBehaviour>) -> PlannerAction {
-        PlannerAction { conditions: WorldState::default(), effects: WorldState::default(), weight: 1, behaviour }
+        PlannerAction {
+            conditions: WorldState::default(),
+            effects: WorldState::default(),
+            weight: 1,
+            behaviour,
+        }
     }
 
     pub fn conditions(&self) -> &WorldState {
@@ -198,7 +210,12 @@ impl PlannerAction {
 
 /// The world's value of a property, evaluated the first time a search asks for it. A property no
 /// evaluator gives counts as false, and `missing` hears of it.
-fn world_value(current: &mut WorldState, evaluators: &mut BTreeMap<u32, Box<dyn PlannerEvaluator>>, missing: &mut Option<Box<dyn FnMut(u32)>>, condition: u32) -> Result<bool, String> {
+fn world_value(
+    current: &mut WorldState,
+    evaluators: &mut BTreeMap<u32, Box<dyn PlannerEvaluator>>,
+    missing: &mut Option<Box<dyn FnMut(u32)>>,
+    condition: u32,
+) -> Result<bool, String> {
     if let Some(known) = current.property(condition) {
         return Ok(known.value);
     }
@@ -218,7 +235,15 @@ fn world_value(current: &mut WorldState, evaluators: &mut BTreeMap<u32, Box<dyn 
 /// CProblemSolver::estimate_edge_weight: the goal's properties the state doesn't give as the goal
 /// wants them (one it says nothing of counts too).
 fn estimate(target: &WorldState, state: &WorldState) -> u32 {
-    target.properties().iter().filter(|p| state.property(p.condition).is_none_or(|mine| mine.value != p.value)).count() as u32
+    target
+        .properties()
+        .iter()
+        .filter(|p| {
+            state
+                .property(p.condition)
+                .is_none_or(|mine| mine.value != p.value)
+        })
+        .count() as u32
 }
 
 /// What a search needs of an action: its id, its preconditions and its effects.
@@ -248,14 +273,24 @@ pub fn find_plan(
     }
     const NO_PARENT: usize = usize::MAX;
     // A state's value of a property: the world's where the state says nothing.
-    fn value(state: &WorldState, condition: u32, world: &mut dyn FnMut(u32) -> Result<bool, String>) -> Result<bool, String> {
+    fn value(
+        state: &WorldState,
+        condition: u32,
+        world: &mut dyn FnMut(u32) -> Result<bool, String>,
+    ) -> Result<bool, String> {
         match state.property(condition) {
             Some(p) => Ok(p.value),
             None => world(condition),
         }
     }
 
-    let mut nodes: Vec<Node> = vec![Node { state: WorldState::default(), g: 0, parent: NO_PARENT, action: ActionPlanner::NO_ACTION, closed: false }];
+    let mut nodes: Vec<Node> = vec![Node {
+        state: WorldState::default(),
+        g: 0,
+        parent: NO_PARENT,
+        action: ActionPlanner::NO_ACTION,
+        closed: false,
+    }];
     let mut index: BTreeMap<WorldState, usize> = BTreeMap::new();
     index.insert(WorldState::default(), 0);
     // (f, order, node), the lowest first. No two entries are alike, so the order they come
@@ -320,7 +355,13 @@ pub fn find_plan(
                     let added = nodes.len();
                     let h = estimate(target, &next);
                     index.insert(next.clone(), added);
-                    nodes.push(Node { state: next, g, parent: n, action: action.id, closed: false });
+                    nodes.push(Node {
+                        state: next,
+                        g,
+                        parent: n,
+                        action: action.id,
+                        closed: false,
+                    });
                     open.push(Reverse((g + h, order, added)));
                     order += 1;
                 }
@@ -328,7 +369,11 @@ pub fn find_plan(
                     nodes[known].g = g;
                     nodes[known].parent = n;
                     nodes[known].action = action.id;
-                    open.push(Reverse((g + estimate(target, &nodes[known].state), order, known)));
+                    open.push(Reverse((
+                        g + estimate(target, &nodes[known].state),
+                        order,
+                        known,
+                    )));
                     order += 1;
                 }
                 Some(_) => {}
@@ -425,7 +470,11 @@ impl ActionPlanner {
     }
 
     /// Adds an evaluator. If the id is taken nothing is added, and the evaluator comes back.
-    pub fn add_evaluator(&mut self, id: u32, evaluator: Box<dyn PlannerEvaluator>) -> Result<(), Box<dyn PlannerEvaluator>> {
+    pub fn add_evaluator(
+        &mut self,
+        id: u32,
+        evaluator: Box<dyn PlannerEvaluator>,
+    ) -> Result<(), Box<dyn PlannerEvaluator>> {
         if self.evaluators.contains_key(&id) {
             return Err(evaluator);
         }
@@ -444,7 +493,9 @@ impl ActionPlanner {
     }
 
     pub fn evaluator_mut(&mut self, id: u32) -> Option<&mut (dyn PlannerEvaluator + 'static)> {
-        self.evaluators.get_mut(&id).map(|evaluator| evaluator.as_mut())
+        self.evaluators
+            .get_mut(&id)
+            .map(|evaluator| evaluator.as_mut())
     }
 
     /// Every action and evaluator removed (CProblemSolver::clear: the last ones first).
@@ -491,7 +542,9 @@ impl ActionPlanner {
             return Ok(false);
         }
         for p in self.current.properties() {
-            let Some(evaluator) = self.evaluators.get_mut(&p.condition) else { return Ok(false) };
+            let Some(evaluator) = self.evaluators.get_mut(&p.condition) else {
+                return Ok(false);
+            };
             if evaluator.evaluate()? != p.value {
                 return Ok(false);
             }
@@ -525,10 +578,28 @@ impl ActionPlanner {
     /// The search for a plan from the world as it is to the goal (`find_plan`), the plan kept
     /// when one is found.
     fn search(&mut self) -> Result<bool, String> {
-        let ActionPlanner { actions, evaluators, missing_evaluator, target, current, solution, .. } = self;
-        let list: Vec<SearchAction> = actions.iter().map(|(&id, action)| SearchAction { id, conditions: action.conditions(), effects: action.effects() }).collect();
-        let mut world = |condition: u32| world_value(current, evaluators, missing_evaluator, condition);
-        let mut weight = |id: u32, to: &WorldState, from: &WorldState| Ok(actions.get(&id).map_or(0, |action| action.weight(to, from)));
+        let ActionPlanner {
+            actions,
+            evaluators,
+            missing_evaluator,
+            target,
+            current,
+            solution,
+            ..
+        } = self;
+        let list: Vec<SearchAction> = actions
+            .iter()
+            .map(|(&id, action)| SearchAction {
+                id,
+                conditions: action.conditions(),
+                effects: action.effects(),
+            })
+            .collect();
+        let mut world =
+            |condition: u32| world_value(current, evaluators, missing_evaluator, condition);
+        let mut weight = |id: u32, to: &WorldState, from: &WorldState| {
+            Ok(actions.get(&id).map_or(0, |action| action.weight(to, from)))
+        };
         match find_plan(&list, target, &mut world, &mut weight)? {
             Some(path) => {
                 *solution = path;
@@ -564,7 +635,9 @@ impl ActionPlanner {
     /// executed.
     pub fn update(&mut self) -> Result<(), String> {
         self.solve()?;
-        let Some(&first) = self.solution.first() else { return Ok(()) };
+        let Some(&first) = self.solution.first() else {
+            return Ok(());
+        };
         if !self.actions.contains_key(&first) {
             return Ok(());
         }
@@ -642,11 +715,18 @@ mod tests {
         const LOADED: u32 = 2;
         const ENEMY_DEAD: u32 = 3;
         const MISSING: u32 = 9;
-        let (has_weapon, loaded, enemy_dead) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let (has_weapon, loaded, enemy_dead) = (
+            Rc::new(Cell::new(false)),
+            Rc::new(Cell::new(false)),
+            Rc::new(Cell::new(false)),
+        );
         let calls = Rc::new(Cell::new(0));
         let log = Rc::new(RefCell::new(String::new()));
         let make = |name: char, conditions: &[(u32, bool)], effects: &[(u32, bool)]| {
-            let mut step = PlannerAction::new(Box::new(Step { log: log.clone(), name }));
+            let mut step = PlannerAction::new(Box::new(Step {
+                log: log.clone(),
+                name,
+            }));
             for &(condition, value) in conditions {
                 step.add_condition(WorldProperty::new(condition, value));
             }
@@ -658,12 +738,47 @@ mod tests {
 
         let mut planner = ActionPlanner::new();
         planner.reset();
-        for (id, value) in [(HAS_WEAPON, &has_weapon), (LOADED, &loaded), (ENEMY_DEAD, &enemy_dead)] {
-            assert!(planner.add_evaluator(id, Box::new(Flag { value: value.clone(), calls: calls.clone() })).is_ok());
+        for (id, value) in [
+            (HAS_WEAPON, &has_weapon),
+            (LOADED, &loaded),
+            (ENEMY_DEAD, &enemy_dead),
+        ] {
+            assert!(planner
+                .add_evaluator(
+                    id,
+                    Box::new(Flag {
+                        value: value.clone(),
+                        calls: calls.clone()
+                    })
+                )
+                .is_ok());
         }
-        assert!(planner.add_action('p' as u32, make('p', &[(HAS_WEAPON, false)], &[(HAS_WEAPON, true)])).is_ok());
-        assert!(planner.add_action('r' as u32, make('r', &[(HAS_WEAPON, true), (LOADED, false)], &[(LOADED, true)])).is_ok());
-        assert!(planner.add_action('s' as u32, make('s', &[(HAS_WEAPON, true), (LOADED, true)], &[(ENEMY_DEAD, true)])).is_ok());
+        assert!(planner
+            .add_action(
+                'p' as u32,
+                make('p', &[(HAS_WEAPON, false)], &[(HAS_WEAPON, true)])
+            )
+            .is_ok());
+        assert!(planner
+            .add_action(
+                'r' as u32,
+                make(
+                    'r',
+                    &[(HAS_WEAPON, true), (LOADED, false)],
+                    &[(LOADED, true)]
+                )
+            )
+            .is_ok());
+        assert!(planner
+            .add_action(
+                's' as u32,
+                make(
+                    's',
+                    &[(HAS_WEAPON, true), (LOADED, true)],
+                    &[(ENEMY_DEAD, true)]
+                )
+            )
+            .is_ok());
         // An action's id is taken once.
         assert!(planner.add_action('s' as u32, make('x', &[], &[])).is_err());
         let mut goal = WorldState::default();
@@ -678,7 +793,10 @@ mod tests {
         let before = calls.get();
         planner.update().unwrap();
         assert!(!planner.solution_changed() && *log.borrow() == "+ppp");
-        assert_eq!((calls.get() - before) as usize, planner.current().properties().len());
+        assert_eq!(
+            (calls.get() - before) as usize,
+            planner.current().properties().len()
+        );
 
         // A property changed, a new plan: the old action finalized, the new one initialized.
         has_weapon.set(true);
@@ -718,7 +836,10 @@ mod tests {
         a.add(WorldProperty::new(1, false));
         a.add(WorldProperty::new(2, false));
         b.add(WorldProperty::new(1, false));
-        assert_eq!(a.properties(), [WorldProperty::new(1, false), WorldProperty::new(2, false)]);
+        assert_eq!(
+            a.properties(),
+            [WorldProperty::new(1, false), WorldProperty::new(2, false)]
+        );
         assert!(a.includes(&b) && !b.includes(&a) && a.property(7).is_none());
         let mut storage = PropertyStorage::default();
         storage.set(4, true);

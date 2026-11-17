@@ -40,7 +40,8 @@ fn id_arg(stack: &Stack, index: i32) -> u16 {
 
 /// A `const char*` argument: nothing where no string was given (a null pointer).
 fn text(stack: &Stack, index: i32) -> Option<String> {
-    matches!(stack.value(index), Value::Str(_) | Value::Number(_)).then(|| stack.string_lenient(index))
+    matches!(stack.value(index), Value::Str(_) | Value::Number(_))
+        .then(|| stack.string_lenient(index))
 }
 
 fn add_map_spot(stack: &mut Stack, serializable: bool) -> Result<i32, String> {
@@ -91,8 +92,12 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
     });
     // The map's object spots (CMapManager: AddMapLocation adds a reference to a spot already
     // there, RemoveMapLocation takes one away, HasMapLocation is the count).
-    namespace_function(lua, "level", "map_add_object_spot", |s| add_map_spot(s, false));
-    namespace_function(lua, "level", "map_add_object_spot_ser", |s| add_map_spot(s, true));
+    namespace_function(lua, "level", "map_add_object_spot", |s| {
+        add_map_spot(s, false)
+    });
+    namespace_function(lua, "level", "map_add_object_spot_ser", |s| {
+        add_map_spot(s, true)
+    });
     namespace_function(lua, "level", "map_remove_object_spot", |s| {
         let (id, kind) = (id_arg(s, 1), text(s, 2));
         if let (Some(core), Some(kind)) = (s.core(), kind) {
@@ -114,7 +119,12 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
     namespace_function(lua, "level", "map_has_object_spot", |s| {
         let (id, kind) = (id_arg(s, 1), text(s, 2));
         let count = match (s.core(), kind) {
-            (Some(core), Some(kind)) => core.map_spots().borrow().get(&id).and_then(|object| object.get(&kind)).map_or(0, |spot| spot.count),
+            (Some(core), Some(kind)) => core
+                .map_spots()
+                .borrow()
+                .get(&id)
+                .and_then(|object| object.get(&kind))
+                .map_or(0, |spot| spot.count),
             _ => 0,
         };
         push_number(s, f64::from(count))
@@ -122,7 +132,12 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
     namespace_function(lua, "level", "map_change_spot_hint", |s| {
         let (id, kind, hint) = (id_arg(s, 1), text(s, 2), text(s, 3));
         if let (Some(core), Some(kind)) = (s.core(), kind) {
-            if let Some(spot) = core.map_spots().borrow_mut().get_mut(&id).and_then(|object| object.get_mut(&kind)) {
+            if let Some(spot) = core
+                .map_spots()
+                .borrow_mut()
+                .get_mut(&id)
+                .and_then(|object| object.get_mut(&kind))
+            {
                 spot.hint = hint.unwrap_or_default();
             }
         }

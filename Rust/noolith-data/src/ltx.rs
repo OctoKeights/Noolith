@@ -31,13 +31,17 @@ impl Ltx {
                 current = Some(name);
                 continue;
             }
-            let Some(section) = current.as_ref().and_then(|name| sections.get_mut(name)) else { continue };
+            let Some(section) = current.as_ref().and_then(|name| sections.get_mut(name)) else {
+                continue;
+            };
             if line.starts_with('#') {
                 continue;
             }
             match line.split_once('=') {
                 None => section.push((line.to_ascii_lowercase(), String::new())),
-                Some((key, value)) => section.push((trim(key).to_ascii_lowercase(), trim(value).to_string())),
+                Some((key, value)) => {
+                    section.push((trim(key).to_ascii_lowercase(), trim(value).to_string()))
+                }
             }
         }
         Ltx { sections }
@@ -61,10 +65,27 @@ mod tests {
         let ltx = Ltx::new("[specification]\nwood\\wood_board1 = bump_mode[use:wood\\wood_board1_bump], material[2.00] ; comment\n");
         let spec = ltx.find("Specification").unwrap();
         assert_eq!(spec.len(), 1);
-        assert_eq!(spec[0], ("wood\\wood_board1".to_string(), "bump_mode[use:wood\\wood_board1_bump], material[2.00]".to_string()));
+        assert_eq!(
+            spec[0],
+            (
+                "wood\\wood_board1".to_string(),
+                "bump_mode[use:wood\\wood_board1_bump], material[2.00]".to_string()
+            )
+        );
 
         let ltx = Ltx::new("before = lost\r\n[ A ]:parent\r\nKey = Value = more\r\n#include \"x\"\r\nBare\r\n[b\n[a]\nk2=\n");
-        assert_eq!(ltx.find("a").unwrap(), &[("key".to_string(), "Value = more".to_string()), ("bare".to_string(), String::new()), ("k2".to_string(), String::new())]);
-        assert!(ltx.find("b").unwrap().is_empty() && ltx.sections().len() == 2 && ltx.find("c").is_none());
+        assert_eq!(
+            ltx.find("a").unwrap(),
+            &[
+                ("key".to_string(), "Value = more".to_string()),
+                ("bare".to_string(), String::new()),
+                ("k2".to_string(), String::new())
+            ]
+        );
+        assert!(
+            ltx.find("b").unwrap().is_empty()
+                && ltx.sections().len() == 2
+                && ltx.find("c").is_none()
+        );
     }
 }

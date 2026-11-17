@@ -116,7 +116,11 @@ pub trait CellItemExt: Window {
     }
 
     fn owner_list(&self) -> Option<Wnd> {
-        self.ci().owner_list.borrow().as_ref().and_then(Weak::upgrade)
+        self.ci()
+            .owner_list
+            .borrow()
+            .as_ref()
+            .and_then(Weak::upgrade)
     }
 
     fn set_owner_list(&self, list: Option<&dyn Window>) {
@@ -165,7 +169,9 @@ pub trait CellItemExt: Window {
 
     /// Shows a text in the count's place (empty hides it).
     fn set_count_text(&self, text: &str) {
-        let Some(count) = self.ci().count_text.borrow().clone() else { return };
+        let Some(count) = self.ci().count_text.borrow().clone() else {
+            return;
+        };
         count.set_text(text);
         count.show(!text.is_empty());
     }
@@ -225,7 +231,9 @@ pub fn cell_item_equal_to(this: &dyn Window, other: Option<&dyn Window>) -> bool
 
 pub fn cell_item_update_item_text(this: &dyn Window) {
     let ci = data::<CellItemData>(this);
-    let Some(count) = ci.count_text.borrow().clone() else { return };
+    let Some(count) = ci.count_text.borrow().clone() else {
+        return;
+    };
     let childs = ci.childs.borrow().len();
     if childs != 0 {
         count.set_text(&format!("x{}", childs + 1));
@@ -248,7 +256,10 @@ pub fn cell_item_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action
             return true;
         }
         msg::WINDOW_MOUSE_MOVE => {
-            if held(&DRAG_ITEM).is_none() && holds(&MOUSE_SELECTED, this) && with_ui(|ui| ui.mouse_down[0]).unwrap_or(false) {
+            if held(&DRAG_ITEM).is_none()
+                && holds(&MOUSE_SELECTED, this)
+                && with_ui(|ui| ui.mouse_down[0]).unwrap_or(false)
+            {
                 if let Some(target) = &target {
                     target.send_message(Some(this), msg::DRAG_DROP_ITEM_DRAG, None);
                     return true;
@@ -293,16 +304,30 @@ pub fn cell_item_update(this: &dyn Window) {
     // The message's handler may have moved the item.
     let owner = this.owner_list();
     let ci = data::<CellItemData>(this);
-    let Some(bar) = ci.condition_bar.borrow().clone() else { return };
-    let c = if owner.as_ref().is_some_and(|o| o.ddl().condition_bar.get()) { this.condition_value() } else { -1.0 };
+    let Some(bar) = ci.condition_bar.borrow().clone() else {
+        return;
+    };
+    let c = if owner.as_ref().is_some_and(|o| o.ddl().condition_bar.get()) {
+        this.condition_value()
+    } else {
+        -1.0
+    };
     if c >= 0.0 {
         // Under the item, as CUICellItem::UpdateConditionProgressBar places it.
         let mut cells = ci.grid_size.get();
-        if owner.as_ref().is_some_and(|o| o.ddl().vertical_placement.get()) {
+        if owner
+            .as_ref()
+            .is_some_and(|o| o.ddl().vertical_placement.get())
+        {
             std::mem::swap(&mut cells.x, &mut cells.y);
         }
-        let cell_h = owner.as_ref().map_or(41.0, |o| o.cell_size().y.wrapping_add(o.cells_spacing().y) as f32);
-        bar.set_wnd_pos(Vec2::new(1.0, cells.y as f32 * cell_h - bar.get_height() - 2.0));
+        let cell_h = owner.as_ref().map_or(41.0, |o| {
+            o.cell_size().y.wrapping_add(o.cells_spacing().y) as f32
+        });
+        bar.set_wnd_pos(Vec2::new(
+            1.0,
+            cells.y as f32 * cell_h - bar.get_height() - 2.0,
+        ));
         bar.set_progress_pos((c * 13.0).ceil() / 13.0);
         bar.show(true);
     } else {
@@ -318,14 +343,23 @@ pub fn cell_item_draw_icon(this: &dyn Window, rect: &Rect, turned: bool, color: 
     let quad = {
         let item = st.item.borrow();
         // CUICellItem: heading 90 degrees about the bottom left: the top of the icon to the left
-        DrawQuad { texture: item.texture().to_string(), texels: item.texture_rect(), screen: *rect, color, turn: if turned { 3 } else { 0 }, ..DrawQuad::default() }
+        DrawQuad {
+            texture: item.texture().to_string(),
+            texels: item.texture_rect(),
+            screen: *rect,
+            color,
+            turn: if turned { 3 } else { 0 },
+            ..DrawQuad::default()
+        }
     };
     with_ui(|ui| ui.add_quad(quad));
 }
 
 pub fn cell_item_draw(this: &dyn Window) {
     let r = this.get_absolute_rect();
-    let turned = this.owner_list().is_some_and(|o| o.ddl().vertical_placement.get());
+    let turned = this
+        .owner_list()
+        .is_some_and(|o| o.ddl().vertical_placement.get());
     this.draw_icon(&r, turned, data::<StaticData>(this).texture_color.get());
     window_draw(this);
 }
@@ -341,7 +375,11 @@ window_type! {
 
 impl CellItem {
     pub fn new() -> Rc<CellItem> {
-        let item = make(CellItem { base: WindowBase::new("Cell Item"), st: StaticData::default(), ci: CellItemData::default() });
+        let item = make(CellItem {
+            base: WindowBase::new("Cell Item"),
+            st: StaticData::default(),
+            ci: CellItemData::default(),
+        });
         cell_item_construct(&*item);
         item
     }
@@ -410,7 +448,9 @@ impl DragDropListData {
             blocker: RefCell::new(None),
             blocker_spacing: Cell::new(Vec2::default()),
             max_capacity: Cell::new(Vec2i::new(0, 0)),
-            container: make(CellContainer { base: WindowBase::new("CUICellContainer") }),
+            container: make(CellContainer {
+                base: WindowBase::new("CUICellContainer"),
+            }),
             scroll: ScrollBar::new("CUIScrollBar"),
             cell_size: Cell::new(Vec2i::new(41, 41)),
             cell_spacing: Cell::new(Vec2i::new(0, 0)),
@@ -466,9 +506,18 @@ fn reinit_scroll(this: &dyn Window) {
 fn reinit_size(this: &dyn Window) {
     let d = data::<DragDropListData>(this);
     let (size, spacing, capacity) = (d.cell_size.get(), d.cell_spacing.get(), d.capacity.get());
-    let w = size.x.wrapping_add(spacing.x).wrapping_mul(capacity.x).wrapping_sub(spacing.x) as f32;
-    let h = size.y.wrapping_add(spacing.y).wrapping_mul(capacity.y).wrapping_sub(spacing.y) as f32;
-    d.container.set_wnd_size(Vec2::new(max_f32(0.0, w), max_f32(0.0, h)));
+    let w = size
+        .x
+        .wrapping_add(spacing.x)
+        .wrapping_mul(capacity.x)
+        .wrapping_sub(spacing.x) as f32;
+    let h = size
+        .y
+        .wrapping_add(spacing.y)
+        .wrapping_mul(capacity.y)
+        .wrapping_sub(spacing.y) as f32;
+    d.container
+        .set_wnd_size(Vec2::new(max_f32(0.0, w), max_f32(0.0, h)));
     reinit_scroll(this);
 }
 
@@ -560,9 +609,15 @@ fn place_item_at_pos(this: &dyn Window, item: &Wnd, pos: Vec2i) {
         }
     }
     let (size, spacing) = (d.cell_size.get(), d.cell_spacing.get());
-    item.set_wnd_size(Vec2::new(size.x.wrapping_mul(cs.x) as f32, size.y.wrapping_mul(cs.y) as f32));
+    item.set_wnd_size(Vec2::new(
+        size.x.wrapping_mul(cs.x) as f32,
+        size.y.wrapping_mul(cs.y) as f32,
+    ));
     if !d.virtual_cells.get() {
-        item.set_wnd_pos(Vec2::new(spacing.x.wrapping_add(size.x).wrapping_mul(pos.x) as f32, spacing.y.wrapping_add(size.y).wrapping_mul(pos.y) as f32));
+        item.set_wnd_pos(Vec2::new(
+            spacing.x.wrapping_add(size.x).wrapping_mul(pos.x) as f32,
+            spacing.y.wrapping_add(size.y).wrapping_mul(pos.y) as f32,
+        ));
     } else {
         let mut p = Vec2::default();
         let w = cs.x.wrapping_mul(spacing.x.wrapping_add(size.x)) as f32;
@@ -588,7 +643,10 @@ fn place_item_at_pos(this: &dyn Window, item: &Wnd, pos: Vec2i) {
 }
 
 fn find_similar(d: &DragDropListData, item: &dyn Window) -> Option<Wnd> {
-    d.container.children().into_iter().find(|c| !c.is(item) && c.equal_to(Some(item)))
+    d.container
+        .children()
+        .into_iter()
+        .find(|c| !c.is(item) && c.equal_to(Some(item)))
 }
 
 /// CUIDragDropListEx's methods that are not virtual.
@@ -602,8 +660,10 @@ pub trait DragDropListExt: Window {
         let d = self.ddl();
         self.set_wnd_pos(pos);
         self.set_wnd_size(size);
-        d.scroll.init_scroll_bar(Vec2::new(size.x, 0.0), size.y, false, "default");
-        d.scroll.set_wnd_pos(Vec2::new(size.x - d.scroll.get_width(), 0.0));
+        d.scroll
+            .init_scroll_bar(Vec2::new(size.x, 0.0), size.y, false, "default");
+        d.scroll
+            .set_wnd_pos(Vec2::new(size.x - d.scroll.get_width(), 0.0));
         d.scroll.set_step_size(d.cell_size.get().y);
         d.scroll.show(false);
     }
@@ -737,7 +797,9 @@ pub trait DragDropListExt: Window {
         let d = self.ddl();
         d.cells.borrow_mut().iter_mut().for_each(|c| *c = None);
         loop {
-            let Some(c) = d.container.children().last().cloned() else { break };
+            let Some(c) = d.container.children().last().cloned() else {
+                break;
+            };
             d.container.detach_child(&*c);
             if holds(&DRAG_ITEM, &*c) {
                 end_drag();
@@ -763,7 +825,11 @@ pub trait DragDropListExt: Window {
 
     /// The item or a group holding it is in this list.
     fn is_owner(&self, item: &dyn Window) -> bool {
-        self.ddl().container.children().iter().any(|c| c.is(item) || c.has_child(item))
+        self.ddl()
+            .container
+            .children()
+            .iter()
+            .any(|c| c.is(item) || c.has_child(item))
     }
 
     /// Every item in the list, groups opened up.
@@ -803,8 +869,16 @@ pub trait DragDropListExt: Window {
             return Vec2i::new(-1, -1);
         }
         let res = Vec2i::new(
-            to_int((px / (size.x as f32 + spacing.x.wrapping_mul(capacity.x - 1) as f32 / capacity.x as f32)).floor()),
-            to_int((py / (size.y as f32 + spacing.y.wrapping_mul(capacity.y - 1) as f32 / capacity.y as f32)).floor()),
+            to_int(
+                (px / (size.x as f32
+                    + spacing.x.wrapping_mul(capacity.x - 1) as f32 / capacity.x as f32))
+                    .floor(),
+            ),
+            to_int(
+                (py / (size.y as f32
+                    + spacing.y.wrapping_mul(capacity.y - 1) as f32 / capacity.y as f32))
+                    .floor(),
+            ),
         );
         if valid_cell(d, res) {
             res
@@ -835,7 +909,10 @@ fn draw_per_cell(d: &DragDropListData, s: &Wnd, spacing: Vec2, x1: i32, x2: i32,
     let old = s.get_wnd_pos();
     for x in x1..x2 {
         for y in y1..y2 {
-            s.set_wnd_pos(Vec2::new(old.x + spacing.x * x as f32, old.y + spacing.y * y as f32));
+            s.set_wnd_pos(Vec2::new(
+                old.x + spacing.x * x as f32,
+                old.y + spacing.y * y as f32,
+            ));
             s.draw();
         }
     }
@@ -851,14 +928,28 @@ pub fn drag_drop_list_draw(this: &dyn Window) {
     let capacity = d.capacity.get();
     let highlighter = d.highlighter.borrow().clone();
     if let Some(highlighter) = highlighter.filter(|h| h.is_shown()) {
-        draw_per_cell(d, &highlighter, d.highlighter_spacing.get(), 0, capacity.x.max(1), 0, capacity.y.max(1));
+        draw_per_cell(
+            d,
+            &highlighter,
+            d.highlighter_spacing.get(),
+            0,
+            capacity.x.max(1),
+            0,
+            capacity.y.max(1),
+        );
     }
 
     // The cells (ui\ui_grid: four states side by side), the selected item's lighter.
     let back_color = d.back_color.get();
     if (back_color >> 24) > 0 && capacity.x > 0 && capacity.y > 0 {
         let cr = d.container.get_absolute_rect();
-        let mut grid_size = with_ui(|ui| ui.texture_size.as_ref().map(|texture_size| texture_size("ui\\ui_grid"))).flatten().unwrap_or_default();
+        let mut grid_size = with_ui(|ui| {
+            ui.texture_size
+                .as_ref()
+                .map(|texture_size| texture_size("ui\\ui_grid"))
+        })
+        .flatten()
+        .unwrap_or_default();
         if grid_size.x <= 0.0 || grid_size.y <= 0.0 {
             grid_size = Vec2::new(256.0, 64.0);
         }
@@ -885,7 +976,12 @@ pub fn drag_drop_list_draw(this: &dyn Window) {
                 let quad = DrawQuad {
                     texture: "ui\\ui_grid".to_string(),
                     screen,
-                    texels: Rect::new(grid_size.x * 0.25 * mode as f32, 0.0, grid_size.x * 0.25 * (mode + 1) as f32, grid_size.y),
+                    texels: Rect::new(
+                        grid_size.x * 0.25 * mode as f32,
+                        0.0,
+                        grid_size.x * 0.25 * (mode + 1) as f32,
+                        grid_size.y,
+                    ),
                     color: back_color,
                     ..DrawQuad::default()
                 };
@@ -904,7 +1000,9 @@ pub fn drag_drop_list_draw(this: &dyn Window) {
     with_ui(|ui| ui.pop_scissor());
     let max_capacity = d.max_capacity.get();
     let blocker = d.blocker.borrow().clone();
-    if let Some(blocker) = blocker.filter(|_| max_capacity.x > capacity.x || max_capacity.y > capacity.y) {
+    if let Some(blocker) =
+        blocker.filter(|_| max_capacity.x > capacity.x || max_capacity.y > capacity.y)
+    {
         if d.virtual_cells.get() {
             blocker.draw();
         } else {
@@ -912,9 +1010,17 @@ pub fn drag_drop_list_draw(this: &dyn Window) {
                 d,
                 &blocker,
                 d.blocker_spacing.get(),
-                if max_capacity.x > capacity.x { capacity.x } else { max_capacity.x - 1 },
+                if max_capacity.x > capacity.x {
+                    capacity.x
+                } else {
+                    max_capacity.x - 1
+                },
                 max_capacity.x,
-                if max_capacity.y > capacity.y { capacity.y } else { max_capacity.y - 1 },
+                if max_capacity.y > capacity.y {
+                    capacity.y
+                } else {
+                    max_capacity.y - 1
+                },
                 max_capacity.y,
             );
         }
@@ -924,9 +1030,16 @@ pub fn drag_drop_list_draw(this: &dyn Window) {
     }
 }
 
-pub fn drag_drop_list_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i32) -> bool {
+pub fn drag_drop_list_on_mouse_action(
+    this: &dyn Window,
+    x: f32,
+    y: f32,
+    mouse_action: i32,
+) -> bool {
     let d = data::<DragDropListData>(this);
-    if (mouse_action == msg::WINDOW_MOUSE_WHEEL_DOWN || mouse_action == msg::WINDOW_MOUSE_WHEEL_UP) && d.scroll.is_shown() {
+    if (mouse_action == msg::WINDOW_MOUSE_WHEEL_DOWN || mouse_action == msg::WINDOW_MOUSE_WHEEL_UP)
+        && d.scroll.is_shown()
+    {
         if mouse_action == msg::WINDOW_MOUSE_WHEEL_DOWN {
             d.scroll.try_scroll_inc(true);
         } else {
@@ -938,7 +1051,12 @@ pub fn drag_drop_list_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_a
     window_on_mouse_action(this, x, y, mouse_action)
 }
 
-pub fn drag_drop_list_send_message(this: &dyn Window, sender: Option<&dyn Window>, message: i32, data_of: Option<&dyn Any>) {
+pub fn drag_drop_list_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    message: i32,
+    data_of: Option<&dyn Any>,
+) {
     let d = data::<DragDropListData>(this);
     if message == msg::DRAG_DROP_ITEM_DRAG {
         start_drag(sender);
@@ -950,7 +1068,9 @@ pub fn drag_drop_list_send_message(this: &dyn Window, sender: Option<&dyn Window
     }
     // Its items' events go to whoever handles the list (the actor menu), with the item as
     // sender; anything else is CUIWindow's broadcast to the children.
-    if sender.is_some_and(|s| try_data::<CellItemData>(s).is_some() && s.owner_list().is_some_and(|o| o.is(this))) {
+    if sender.is_some_and(|s| {
+        try_data::<CellItemData>(s).is_some() && s.owner_list().is_some_and(|o| o.is(this))
+    }) {
         // Handed back while it is being passed on (a target that doesn't take it sends it on to
         // its children, this list among them): it stops here, or it would go round without end.
         if d.forwarding.get() {
@@ -978,7 +1098,10 @@ window_type! {
 
 impl DragDropList {
     pub fn new(window_name: &str) -> Rc<DragDropList> {
-        let list = make(DragDropList { base: WindowBase::new(window_name), ddl: DragDropListData::new() });
+        let list = make(DragDropList {
+            base: WindowBase::new(window_name),
+            ddl: DragDropListData::new(),
+        });
         drag_drop_list_construct(&*list);
         list
     }
@@ -996,7 +1119,10 @@ pub fn drag_target() -> Option<Wnd> {
 
 pub fn start_drag(item: Option<&dyn Window>) {
     hold(&DRAG_ITEM, item);
-    hold(&DRAG_TARGET, item.and_then(|item| item.owner_list()).as_deref());
+    hold(
+        &DRAG_TARGET,
+        item.and_then(|item| item.owner_list()).as_deref(),
+    );
 }
 
 pub fn end_drag() {
@@ -1010,7 +1136,9 @@ pub fn update_drag(candidates: &[Wnd]) {
     if held(&DRAG_ITEM).is_none() {
         return;
     }
-    let Some(cursor) = with_ui(|ui| ui.cursor) else { return };
+    let Some(cursor) = with_ui(|ui| ui.cursor) else {
+        return;
+    };
     hold(&DRAG_TARGET, None);
     for l in candidates {
         if l.is_shown() && l.get_absolute_rect().contains_point(&cursor) {
@@ -1022,34 +1150,71 @@ pub fn update_drag(candidates: &[Wnd]) {
 /// Draws the dragged item at the cursor.
 pub fn draw_drag_item() {
     let Some(item) = held(&DRAG_ITEM) else { return };
-    let Some(cursor) = with_ui(|ui| ui.cursor) else { return };
+    let Some(cursor) = with_ui(|ui| ui.cursor) else {
+        return;
+    };
     // CUIDragItem: the icon at the cursor, the way it was grabbed, a little see-through.
-    let turned = item.owner_list().is_some_and(|from| from.ddl().vertical_placement.get());
+    let turned = item
+        .owner_list()
+        .is_some_and(|from| from.ddl().vertical_placement.get());
     let size = item.get_wnd_size();
     let grab = DRAG_GRAB.with(|g| g.get());
-    let r = Rect::new(cursor.x - grab.x, cursor.y - grab.y, cursor.x - grab.x + size.x, cursor.y - grab.y + size.y);
-    item.draw_icon(&r, turned, (item.get_texture_color() & 0x00FF_FFFF) | 0xDC00_0000);
+    let r = Rect::new(
+        cursor.x - grab.x,
+        cursor.y - grab.y,
+        cursor.x - grab.x + size.x,
+        cursor.y - grab.y + size.y,
+    );
+    item.draw_icon(
+        &r,
+        turned,
+        (item.get_texture_color() & 0x00FF_FFFF) | 0xDC00_0000,
+    );
 }
 
 /// CUIXmlInit::InitDragDropListEx (`xml_init::init_drag_drop_list`).
 pub fn init_drag_drop_list(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     let node = Some(node);
-    let pos = Vec2::new(xml.read_attrib_flt_of(node, "x", 0.0), xml.read_attrib_flt_of(node, "y", 0.0));
-    let size = Vec2::new(xml.read_attrib_flt_of(node, "width", 0.0), xml.read_attrib_flt_of(node, "height", 0.0));
-    w.set_cell_size(Vec2i::new(xml.read_attrib_int_of(node, "cell_width", 0), xml.read_attrib_int_of(node, "cell_height", 0)));
-    w.set_cells_spacing(Vec2i::new(xml.read_attrib_int_of(node, "cell_sp_x", 0), xml.read_attrib_int_of(node, "cell_sp_y", 0)));
+    let pos = Vec2::new(
+        xml.read_attrib_flt_of(node, "x", 0.0),
+        xml.read_attrib_flt_of(node, "y", 0.0),
+    );
+    let size = Vec2::new(
+        xml.read_attrib_flt_of(node, "width", 0.0),
+        xml.read_attrib_flt_of(node, "height", 0.0),
+    );
+    w.set_cell_size(Vec2i::new(
+        xml.read_attrib_int_of(node, "cell_width", 0),
+        xml.read_attrib_int_of(node, "cell_height", 0),
+    ));
+    w.set_cells_spacing(Vec2i::new(
+        xml.read_attrib_int_of(node, "cell_sp_x", 0),
+        xml.read_attrib_int_of(node, "cell_sp_y", 0),
+    ));
     w.init_drag_drop_list(pos, size);
     xml_init::init_alignment(xml, path, index, w);
-    w.set_start_cells_capacity(Vec2i::new(xml.read_attrib_int_of(node, "cols_num", 0), xml.read_attrib_int_of(node, "rows_num", 0)));
+    w.set_start_cells_capacity(Vec2i::new(
+        xml.read_attrib_int_of(node, "cols_num", 0),
+        xml.read_attrib_int_of(node, "rows_num", 0),
+    ));
     let d = w.ddl();
-    d.auto_grow.set(xml.read_attrib_int_of(node, "unlimited", 0) != 0);
-    d.grouping.set(xml.read_attrib_int_of(node, "group_similar", 0) != 0);
-    d.custom_placement.set(xml.read_attrib_int_of(node, "custom_placement", 1) != 0);
-    d.vertical_placement.set(xml.read_attrib_int_of(node, "vertical_placement", 0) != 0);
-    d.always_show_scroll.set(xml.read_attrib_int_of(node, "always_show_scroll", 0) != 0);
-    d.condition_bar.set(xml.read_attrib_int_of(node, "condition_progress_bar", 0) != 0);
-    d.virtual_cells.set(xml.read_attrib_int_of(node, "virtual_cells", 0) != 0);
+    d.auto_grow
+        .set(xml.read_attrib_int_of(node, "unlimited", 0) != 0);
+    d.grouping
+        .set(xml.read_attrib_int_of(node, "group_similar", 0) != 0);
+    d.custom_placement
+        .set(xml.read_attrib_int_of(node, "custom_placement", 1) != 0);
+    d.vertical_placement
+        .set(xml.read_attrib_int_of(node, "vertical_placement", 0) != 0);
+    d.always_show_scroll
+        .set(xml.read_attrib_int_of(node, "always_show_scroll", 0) != 0);
+    d.condition_bar
+        .set(xml.read_attrib_int_of(node, "condition_progress_bar", 0) != 0);
+    d.virtual_cells
+        .set(xml.read_attrib_int_of(node, "virtual_cells", 0) != 0);
     if d.virtual_cells.get() {
         let align = |a: &str, vertical: bool| {
             if a == "c" {
@@ -1060,8 +1225,12 @@ pub fn init_drag_drop_list(xml: &XmlReader, path: &str, index: i32, w: &dyn Wind
                 0
             }
         };
-        d.virtual_align_y.set(align(&xml.read_attrib_of(node, "vc_vert_align", ""), true));
-        d.virtual_align_x.set(align(&xml.read_attrib_of(node, "vc_horiz_align", ""), false));
+        d.virtual_align_y
+            .set(align(&xml.read_attrib_of(node, "vc_vert_align", ""), true));
+        d.virtual_align_x.set(align(
+            &xml.read_attrib_of(node, "vc_horiz_align", ""),
+            false,
+        ));
     }
     d.back_color.set(xml_init::get_color_of(xml, node, WHITE));
     // the scroll, now the size and flags are known
@@ -1077,7 +1246,8 @@ mod tests {
     #[test]
     fn items_are_placed_grouped_and_dragged() {
         let fs = FileSystem {
-            read: Rc::new(|path: &str| match path {
+            read: Rc::new(|path: &str| {
+                match path {
                 "configs/ui/actor_menu_item.xml" => Some("<w><cell_item_text x=\"0\" y=\"0\" width=\"30\" height=\"16\"/></w>".to_string()),
                 "configs/ui/lists.xml" => Some(
                     "<w><bag x=\"10\" y=\"20\" width=\"200\" height=\"100\" cell_width=\"40\" cell_height=\"40\" cols_num=\"4\" rows_num=\"2\" unlimited=\"1\" group_similar=\"1\"/>\
@@ -1085,6 +1255,7 @@ mod tests {
                         .to_string(),
                 ),
                 _ => None,
+            }
             }),
             list: Rc::new(|_, _| Vec::new()),
         };
@@ -1094,14 +1265,31 @@ mod tests {
         assert!(ctx.borrow().load_xml(&mut xml, "lists.xml", "ui"));
         let root: Wnd = PlainWindow::new("root");
         root.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
-        let bag = xml_init::create_drag_drop_list(&xml, "bag", Some(&*root), 0).expect("the bag's node is there");
-        let slot = xml_init::create_drag_drop_list(&xml, "slot", Some(&*root), 0).expect("the slot's node is there");
-        assert!(xml_init::create_drag_drop_list(&xml, "nothing", Some(&*root), 0).is_none() && xml_init::create_static(&xml, "st", Some(&*root), 1).is_none(), "no node, no control");
+        let bag = xml_init::create_drag_drop_list(&xml, "bag", Some(&*root), 0)
+            .expect("the bag's node is there");
+        let slot = xml_init::create_drag_drop_list(&xml, "slot", Some(&*root), 0)
+            .expect("the slot's node is there");
+        assert!(
+            xml_init::create_drag_drop_list(&xml, "nothing", Some(&*root), 0).is_none()
+                && xml_init::create_static(&xml, "st", Some(&*root), 1).is_none(),
+            "no node, no control"
+        );
         let st = xml_init::create_static(&xml, "st", None, 0).expect("the static's node is there");
-        assert!(st.get_parent().is_none() && !st.is_auto_delete() && bag.is_auto_delete() && bag.get_parent().is_some_and(|p| p.is(&*root)), "a control is its parent's to delete when it has one");
+        assert!(
+            st.get_parent().is_none()
+                && !st.is_auto_delete()
+                && bag.is_auto_delete()
+                && bag.get_parent().is_some_and(|p| p.is(&*root)),
+            "a control is its parent's to delete when it has one"
+        );
         // (The lists' events go to the root, a plain window, which hands them back down: the
         // lists stop them there.)
-        assert!(bag.ddl().auto_grow.get() && bag.ddl().grouping.get() && bag.cells_capacity() == Vec2i::new(4, 2) && !slot.ddl().auto_grow.get());
+        assert!(
+            bag.ddl().auto_grow.get()
+                && bag.ddl().grouping.get()
+                && bag.cells_capacity() == Vec2i::new(4, 2)
+                && !slot.ddl().auto_grow.get()
+        );
 
         let item = |w: i32, h: i32, number: i32| -> Wnd {
             let item = CellItem::new();
@@ -1110,39 +1298,84 @@ mod tests {
             item.init_decorations();
             item
         };
-        let number = |w: &Wnd| *w.ci().data.borrow().as_ref().unwrap().downcast_ref::<i32>().unwrap();
+        let number = |w: &Wnd| {
+            *w.ci()
+                .data
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .downcast_ref::<i32>()
+                .unwrap()
+        };
         let (a, b, c, wide) = (item(1, 1, 1), item(1, 1, 2), item(1, 1, 3), item(3, 2, 4));
         bag.set_cell_item(&a);
         bag.set_cell_item(&wide);
-        assert_eq!((a.get_wnd_pos(), wide.get_wnd_pos(), wide.get_wnd_size()), (Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), Vec2::new(120.0, 80.0)), "each in the first room that is free");
+        assert_eq!(
+            (a.get_wnd_pos(), wide.get_wnd_pos(), wide.get_wnd_size()),
+            (
+                Vec2::new(0.0, 0.0),
+                Vec2::new(40.0, 0.0),
+                Vec2::new(120.0, 80.0)
+            ),
+            "each in the first room that is free"
+        );
         bag.set_cell_item(&b);
         bag.set_cell_item(&c);
-        assert!(bag.items_count() == 2 && bag.all_items().len() == 4 && a.childs_count() == 2 && b.owner_list().is_some_and(|o| o.is(&*bag)), "the same size groups under the first");
+        assert!(
+            bag.items_count() == 2
+                && bag.all_items().len() == 4
+                && a.childs_count() == 2
+                && b.owner_list().is_some_and(|o| o.is(&*bag)),
+            "the same size groups under the first"
+        );
         let count = a.children()[0].clone();
         assert!(count.is_shown() && count.get_text() == "x3");
 
         // One of the group taken out: the one asked for comes out as the last child, with the
         // data swapped so that it is still the one asked for.
         let got = bag.remove_cell_item(&*b, false).unwrap();
-        assert!(got.is(&*c) && number(&got) == 2 && number(&b) == 3 && got.owner_list().is_none() && count.get_text() == "x2");
+        assert!(
+            got.is(&*c)
+                && number(&got) == 2
+                && number(&b) == 3
+                && got.owner_list().is_none()
+                && count.get_text() == "x2"
+        );
         // The root asked for without force: a child comes out standing for it.
         let got = bag.remove_cell_item(&*a, false).unwrap();
         assert!(got.is(&*b) && number(&got) == 1 && number(&a) == 3 && !count.is_shown());
 
         // The slot has room for four cells: the wide one doesn't fit, a small one does.
-        assert!(!slot.can_set_item(Some(&*wide)) && slot.can_set_item(Some(&*b)) && bag.can_set_item(Some(&*wide)) && !slot.can_set_item(None));
+        assert!(
+            !slot.can_set_item(Some(&*wide))
+                && slot.can_set_item(Some(&*b))
+                && bag.can_set_item(Some(&*wide))
+                && !slot.can_set_item(None)
+        );
         slot.set_cell_item_at(&b, Vec2::new(300.0 + 45.0, 20.0 + 45.0));
-        assert_eq!((b.get_wnd_pos(), slot.pick_cell(Vec2::new(345.0, 65.0)), slot.pick_cell(Vec2::new(10.0, 10.0))), (Vec2::new(40.0, 40.0), Vec2i::new(1, 1), Vec2i::new(-1, -1)), "placed where it was dropped");
+        assert_eq!(
+            (
+                b.get_wnd_pos(),
+                slot.pick_cell(Vec2::new(345.0, 65.0)),
+                slot.pick_cell(Vec2::new(10.0, 10.0))
+            ),
+            (Vec2::new(40.0, 40.0), Vec2i::new(1, 1), Vec2i::new(-1, -1)),
+            "placed where it was dropped"
+        );
 
         // Dragged: the button down on the item, the mouse moved with it down, and the list under
         // the cursor is the target.
         root.update();
         ctx.borrow_mut().cursor = Vec2::new(350.0, 70.0);
         ctx.borrow_mut().mouse_down[0] = true;
-        assert!(root.on_mouse_action(350.0, 70.0, msg::WINDOW_LBUTTON_DOWN) && drag_item().is_none());
+        assert!(
+            root.on_mouse_action(350.0, 70.0, msg::WINDOW_LBUTTON_DOWN) && drag_item().is_none()
+        );
         ctx.borrow_mut().cursor = Vec2::new(30.0, 40.0);
         assert!(root.on_mouse_action(352.0, 72.0, msg::WINDOW_MOUSE_MOVE));
-        assert!(drag_item().is_some_and(|d| d.is(&*b)) && drag_target().is_some_and(|t| t.is(&*slot)));
+        assert!(
+            drag_item().is_some_and(|d| d.is(&*b)) && drag_target().is_some_and(|t| t.is(&*slot))
+        );
         update_drag(&[bag.clone(), slot.clone()]);
         assert!(drag_target().is_some_and(|t| t.is(&*bag)));
         ctx.borrow_mut().draw.clear();
@@ -1151,7 +1384,13 @@ mod tests {
         let taken = slot.remove_cell_item(&*b, false).unwrap();
         end_drag();
         bag.set_cell_item(&taken);
-        assert!(drag_item().is_none() && slot.items_count() == 0 && a.has_child(&*b) && bag.is_owner(&*b), "dropped on the bag, it groups with the one there");
+        assert!(
+            drag_item().is_none()
+                && slot.items_count() == 0
+                && a.has_child(&*b)
+                && bag.is_owner(&*b),
+            "dropped on the bag, it groups with the one there"
+        );
 
         // A list destroyed takes its items with it; a group's root takes its children.
         bag.clear_all(true);

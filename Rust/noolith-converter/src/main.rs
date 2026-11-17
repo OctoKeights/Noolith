@@ -18,14 +18,17 @@
 
 use noolith_data::archive::Archive;
 use noolith_data::conversion::{
-    convert_install, ConversionOptions, STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS, STEP_PHYSICS, STEP_TEXT, STEP_TEXTURES,
+    convert_install, ConversionOptions, STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS,
+    STEP_PHYSICS, STEP_TEXT, STEP_TEXTURES,
 };
 use noolith_data::file_io::{message, write_file_atomic};
 use noolith_data::level::list_levels;
 use noolith_data::paths::{lexically_relative, path_from_utf8, path_to_utf8, wildcard_match};
 use noolith_data::text::{from_game_bytes, is_space, to_game_bytes};
 use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
-use noolith_data::{find_installs, identify_install, Game, GameInstall, Store, Vfs, VfsFile, VfsSource};
+use noolith_data::{
+    find_installs, identify_install, Game, GameInstall, Store, Vfs, VfsFile, VfsSource,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
@@ -66,10 +69,13 @@ impl Text {
 }
 
 /// The standard output, kept in a buffer (lists run to hundreds of thousands of lines).
-static OUT: LazyLock<Mutex<std::io::BufWriter<std::io::Stdout>>> = LazyLock::new(|| Mutex::new(std::io::BufWriter::new(std::io::stdout())));
+static OUT: LazyLock<Mutex<std::io::BufWriter<std::io::Stdout>>> =
+    LazyLock::new(|| Mutex::new(std::io::BufWriter::new(std::io::stdout())));
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn out(text: Text) {
@@ -116,7 +122,11 @@ Patterns use * and ?, e.g. \"levels\\zaton\\*\" or \"*.ogf\". Matching ignores c
 }
 
 fn describe(g: &GameInstall) -> String {
-    let mut s = if g.game == Game::Anomaly { g.game.as_str().to_string() } else { format!("{} - {}", g.game.as_str(), g.edition.as_str()) };
+    let mut s = if g.game == Game::Anomaly {
+        g.game.as_str().to_string()
+    } else {
+        format!("{} - {}", g.game.as_str(), g.edition.as_str())
+    };
     if !g.patch.is_empty() {
         s += &format!(" {}", g.patch);
     }
@@ -128,7 +138,8 @@ fn describe(g: &GameInstall) -> String {
 }
 
 fn require_install(folder: &str) -> Result<GameInstall, String> {
-    identify_install(&path_from_utf8(folder)).ok_or_else(|| format!("not a recognised S.T.A.L.K.E.R. install: {folder}"))
+    identify_install(&path_from_utf8(folder))
+        .ok_or_else(|| format!("not a recognised S.T.A.L.K.E.R. install: {folder}"))
 }
 
 /// `std::filesystem::relative`: `path` as seen from `base`, both resolved first (a link is
@@ -151,8 +162,12 @@ fn source_of(vfs: &Vfs, f: &VfsFile) -> String {
 
 /// A file's line in a list: its path, size, CRC (archives have one) and source.
 fn file_line(vfs: &Vfs, path: &str, f: &VfsFile) -> Text {
-    let crc = vfs.archive_entry(f).map_or("-".to_string(), |(_, entry)| format!("{:08x}", entry.crc));
-    Text::new().g(path).s(&format!("\t{}\t{crc}\t{}\n", f.size, source_of(vfs, f)))
+    let crc = vfs
+        .archive_entry(f)
+        .map_or("-".to_string(), |(_, entry)| format!("{:08x}", entry.crc));
+    Text::new()
+        .g(path)
+        .s(&format!("\t{}\t{crc}\t{}\n", f.size, source_of(vfs, f)))
 }
 
 fn print_warnings(vfs: &Vfs) {
@@ -189,9 +204,20 @@ fn cmd_archives(folder: &str) -> Result<i32, String> {
                 let files = a.entries().iter().filter(|e| !e.is_directory()).count();
                 let entry_point = a.entry_point();
                 out(Text::new()
-                    .s(&format!("  {rel} {files:>7} files  {} ", left(a.encoding().as_str(), 26)))
-                    .g(if entry_point.is_empty() { "(no header)" } else { &entry_point })
-                    .s(if a.auto_load() { "\n" } else { "  [not auto-loaded]\n" }));
+                    .s(&format!(
+                        "  {rel} {files:>7} files  {} ",
+                        left(a.encoding().as_str(), 26)
+                    ))
+                    .g(if entry_point.is_empty() {
+                        "(no header)"
+                    } else {
+                        &entry_point
+                    })
+                    .s(if a.auto_load() {
+                        "\n"
+                    } else {
+                        "  [not auto-loaded]\n"
+                    }));
             }
             Err(error) => out(Text::new().s(&format!("  {rel} ERROR: ")).m(&error).s("\n")),
         }
@@ -225,7 +251,8 @@ fn cmd_index(out_dir: &str, folders: &[String]) -> Result<i32, String> {
     }
 
     let out_dir = path_from_utf8(out_dir);
-    std::fs::create_dir_all(&out_dir).map_err(|error| format!("{}: {}", path_to_utf8(&out_dir), message(&error)))?;
+    std::fs::create_dir_all(&out_dir)
+        .map_err(|error| format!("{}: {}", path_to_utf8(&out_dir), message(&error)))?;
     for g in &installs {
         let vfs = Vfs::new(g)?;
         print_warnings(&vfs);
@@ -235,7 +262,13 @@ fn cmd_index(out_dir: &str, folders: &[String]) -> Result<i32, String> {
             tsv.0.extend_from_slice(&file_line(&vfs, path, f).0);
         }
         write_file_atomic(&file, &tsv.0)?;
-        out(Text::new().s(&format!("{}: {} files from {} archives -> {}\n", describe(g), vfs.files().len(), vfs.archives().len(), path_to_utf8(&file))));
+        out(Text::new().s(&format!(
+            "{}: {} files from {} archives -> {}\n",
+            describe(g),
+            vfs.files().len(),
+            vfs.archives().len(),
+            path_to_utf8(&file)
+        )));
     }
     Ok(0)
 }
@@ -252,7 +285,10 @@ fn cmd_extract(folder: &str, pattern: &str, out_dir: &str) -> Result<i32, String
         write_file_atomic(&file, &vfs.read(f)?)?;
         count += 1;
     }
-    out(Text::new().s(&format!("Extracted {count} files to ")).g(out_dir).s("\n"));
+    out(Text::new()
+        .s(&format!("Extracted {count} files to "))
+        .g(out_dir)
+        .s("\n"));
     Ok(if count != 0 { 0 } else { 1 })
 }
 
@@ -282,7 +318,10 @@ fn cmd_verify(folder: &str, pattern: &str) -> Result<i32, String> {
         }
     }
     let secs = start.elapsed().as_secs_f64();
-    out(Text::new().s(&format!("{ok} files OK, {failed} failed, {:.1} MB in {secs:.1} s\n", megabytes(bytes))));
+    out(Text::new().s(&format!(
+        "{ok} files OK, {failed} failed, {:.1} MB in {secs:.1} s\n",
+        megabytes(bytes)
+    )));
     Ok(if failed != 0 { 1 } else { 0 })
 }
 
@@ -297,11 +336,16 @@ fn cmd_textures(folder: &str, out_dir: &str, pattern: &str) -> Result<i32, Strin
         let mut last = lock(&last_percent);
         if percent != *last {
             *last = percent;
-            out(Text::new().s(&format!("\r  converting textures: {percent}% ({done}/{total})")));
+            out(Text::new().s(&format!(
+                "\r  converting textures: {percent}% ({done}/{total})"
+            )));
             flush();
         }
     };
-    let mut options = TextureConversionOptions { progress: Some(&progress), ..TextureConversionOptions::default() };
+    let mut options = TextureConversionOptions {
+        progress: Some(&progress),
+        ..TextureConversionOptions::default()
+    };
     if !pattern.is_empty() {
         options.pattern = pattern.to_string();
     }
@@ -311,8 +355,17 @@ fn cmd_textures(folder: &str, out_dir: &str, pattern: &str) -> Result<i32, Strin
     let secs = start.elapsed().as_secs_f64();
 
     out(Text::new().s("\n"));
-    out(Text::new().s(&format!("  {} converted, {} failed, {:.1} MB -> {:.1} MB in {secs:.1} s\n", r.converted, r.failed, megabytes(r.bytes_in), megabytes(r.bytes_out))));
-    out(Text::new().s(&format!("  texture parameters: {} from textures.ltx, {} from .thm files\n", r.params_from_ltx, r.params_from_thm)));
+    out(Text::new().s(&format!(
+        "  {} converted, {} failed, {:.1} MB -> {:.1} MB in {secs:.1} s\n",
+        r.converted,
+        r.failed,
+        megabytes(r.bytes_in),
+        megabytes(r.bytes_out)
+    )));
+    out(Text::new().s(&format!(
+        "  texture parameters: {} from textures.ltx, {} from .thm files\n",
+        r.params_from_ltx, r.params_from_thm
+    )));
     let mut line = Text::new().s("  source formats:");
     for (name, n) in &r.source_formats {
         line = line.s(&format!(" {name}={n}"));
@@ -358,7 +411,10 @@ fn stoul(text: &str) -> Result<u64, String> {
     let mut digits = 0;
     let mut too_large = false;
     while let Some(digit) = chars.peek().and_then(|c| c.to_digit(10)) {
-        match value.checked_mul(10).and_then(|v| v.checked_add(u64::from(digit))) {
+        match value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u64::from(digit)))
+        {
             Some(v) => value = v,
             None => too_large = true,
         }
@@ -368,7 +424,11 @@ fn stoul(text: &str) -> Result<u64, String> {
     if digits == 0 || too_large {
         return Err("stoul".to_string());
     }
-    Ok(if negative { value.wrapping_neg() } else { value })
+    Ok(if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    })
 }
 
 fn cmd_convert(args: &[String]) -> Result<i32, String> {
@@ -415,7 +475,11 @@ fn cmd_convert(args: &[String]) -> Result<i32, String> {
 
     let vfs = Vfs::new(&require_install(&args[1])?)?;
     print_warnings(&vfs);
-    out(Text::new().s(&describe(vfs.install())).s(" -> ").g(&args[2]).s("\n"));
+    out(Text::new()
+        .s(&describe(vfs.install()))
+        .s(" -> ")
+        .g(&args[2])
+        .s("\n"));
 
     // The step being told of, and the last percentage printed for it.
     let told: Mutex<(String, i32)> = Mutex::new((String::new(), -1));
@@ -441,7 +505,13 @@ fn cmd_convert(args: &[String]) -> Result<i32, String> {
     out(Text::new().s("\n"));
     let mut failed = 0usize;
     for (name, s) in &report.steps {
-        out(Text::new().s(&format!("  {} {:>6} converted, {:>4} failed, {:>8.1} MB\n", left(name, 11), s.converted, s.failed, megabytes(s.bytes_out))));
+        out(Text::new().s(&format!(
+            "  {} {:>6} converted, {:>4} failed, {:>8.1} MB\n",
+            left(name, 11),
+            s.converted,
+            s.failed,
+            megabytes(s.bytes_out)
+        )));
         for error in s.errors.iter().take(10) {
             err(Text::new().s("    ").m(error).s("\n"));
         }
@@ -451,14 +521,19 @@ fn cmd_convert(args: &[String]) -> Result<i32, String> {
         failed += s.failed;
     }
     for file in &report.warnings {
-        err(Text::new().s("  warning: CRC mismatch (used anyway, as the game does): ").g(file).s("\n"));
+        err(Text::new()
+            .s("  warning: CRC mismatch (used anyway, as the game does): ")
+            .g(file)
+            .s("\n"));
     }
     out(Text::new().s(&format!("  done in {:.1} s\n", report.seconds)));
     Ok(if failed != 0 { 1 } else { 0 })
 }
 
 fn run(args: &[String]) -> Result<i32, String> {
-    let Some(cmd) = args.first() else { return Ok(usage()) };
+    let Some(cmd) = args.first() else {
+        return Ok(usage());
+    };
     let arg = |i: usize| args.get(i).map_or("", String::as_str);
 
     match (cmd.as_str(), args.len()) {
@@ -482,11 +557,17 @@ fn arguments() -> Vec<String> {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        std::env::args_os().skip(1).map(|a| from_game_bytes(a.as_bytes())).collect()
+        std::env::args_os()
+            .skip(1)
+            .map(|a| from_game_bytes(a.as_bytes()))
+            .collect()
     }
     #[cfg(not(unix))]
     {
-        std::env::args_os().skip(1).map(|a| from_game_bytes(a.to_string_lossy().as_bytes())).collect()
+        std::env::args_os()
+            .skip(1)
+            .map(|a| from_game_bytes(a.to_string_lossy().as_bytes()))
+            .collect()
     }
 }
 
@@ -537,11 +618,18 @@ mod tests {
 
     #[test]
     fn what_an_install_is_called() {
-        let mut g = GameInstall { game: Game::Anomaly, patch: "1.5.3".to_string(), ..GameInstall::default() };
+        let mut g = GameInstall {
+            game: Game::Anomaly,
+            patch: "1.5.3".to_string(),
+            ..GameInstall::default()
+        };
         assert_eq!(describe(&g), "Anomaly 1.5.3");
         g.game = Game::CallOfPripyat;
         g.patch.clear();
-        assert_eq!(describe(&g), format!("{} - {}", g.game.as_str(), g.edition.as_str()));
+        assert_eq!(
+            describe(&g),
+            format!("{} - {}", g.game.as_str(), g.edition.as_str())
+        );
         assert_eq!(left("ab", 5), "ab   ");
         assert_eq!(left("abcdef", 5), "abcdef");
     }

@@ -50,7 +50,11 @@ pub struct WeatherVec4 {
 }
 
 /// Towards the ground.
-const DOWN: WeatherVec3 = WeatherVec3 { x: 0.0, y: -1.0, z: 0.0 };
+const DOWN: WeatherVec3 = WeatherVec3 {
+    x: 0.0,
+    y: -1.0,
+    z: 0.0,
+};
 
 /// One hour of a weather: CEnvDescriptor, as CEnvDescriptor::load reads it. Lines the game
 /// requires but a config lacks are left at the defaults.
@@ -139,7 +143,12 @@ pub struct WeatherSoundChannel {
 
 impl Default for WeatherSoundChannel {
     fn default() -> WeatherSoundChannel {
-        WeatherSoundChannel { sounds: Vec::new(), min_distance: 10.0, max_distance: 50.0, period: [0; 4] }
+        WeatherSoundChannel {
+            sounds: Vec::new(),
+            min_distance: 10.0,
+            max_distance: 50.0,
+            period: [0; 4],
+        }
     }
 }
 
@@ -157,7 +166,10 @@ pub struct GameClock {
 
 impl Default for GameClock {
     fn default() -> GameClock {
-        GameClock { time_factor: 10.0, start_time: 9.0 * 3600.0 }
+        GameClock {
+            time_factor: 10.0,
+            start_time: 9.0 * 3600.0,
+        }
     }
 }
 
@@ -166,7 +178,9 @@ fn deg_to_rad(degrees: f32) -> f32 {
 }
 
 fn value<'a>(s: &'a Section, line: &str) -> Option<&'a str> {
-    s.find(line).filter(|item| item.has_value).map(|item| item.value.as_str())
+    s.find(line)
+        .filter(|item| item.has_value)
+        .map(|item| item.value.as_str())
 }
 
 fn has(s: &Section, line: &str) -> bool {
@@ -229,7 +243,11 @@ fn float(s: &Section, line: &str, fallback: f32) -> f32 {
 fn vec3(s: &Section, line: &str) -> WeatherVec3 {
     let mut v = [0.0f32; 3];
     scan_floats(value(s, line), &mut v);
-    WeatherVec3 { x: v[0], y: v[1], z: v[2] }
+    WeatherVec3 {
+        x: v[0],
+        y: v[1],
+        z: v[2],
+    }
 }
 
 fn string(s: &Section, line: &str) -> String {
@@ -237,11 +255,20 @@ fn string(s: &Section, line: &str) -> String {
 }
 
 fn lerp3(a: &WeatherVec3, b: &WeatherVec3, f: f32) -> WeatherVec3 {
-    WeatherVec3 { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f }
+    WeatherVec3 {
+        x: a.x + (b.x - a.x) * f,
+        y: a.y + (b.y - a.y) * f,
+        z: a.z + (b.z - a.z) * f,
+    }
 }
 
 fn lerp4(a: &WeatherVec4, b: &WeatherVec4, f: f32) -> WeatherVec4 {
-    WeatherVec4 { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f, w: a.w + (b.w - a.w) * f }
+    WeatherVec4 {
+        x: a.x + (b.x - a.x) * f,
+        y: a.y + (b.y - a.y) * f,
+        z: a.z + (b.z - a.z) * f,
+        w: a.w + (b.w - a.w) * f,
+    }
 }
 
 fn lerp(a: f32, b: f32, f: f32) -> f32 {
@@ -251,7 +278,11 @@ fn lerp(a: f32, b: f32, f: f32) -> f32 {
 fn normalize(v: WeatherVec3) -> WeatherVec3 {
     let length = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
     if length > 1e-12 {
-        WeatherVec3 { x: v.x / length, y: v.y / length, z: v.z / length }
+        WeatherVec3 {
+            x: v.x / length,
+            y: v.y / length,
+            z: v.z / length,
+        }
     } else {
         DOWN
     }
@@ -260,14 +291,24 @@ fn normalize(v: WeatherVec3) -> WeatherVec3 {
 /// CEnvDescriptor::load. `old_style`: a ShoC/CS hour section (section given), with the older
 /// names.
 fn make_key(time: f32, s: &Section, old_style: bool) -> WeatherKey {
-    let mut key = WeatherKey { time, sky_texture: string(s, "sky_texture"), clouds_texture: string(s, "clouds_texture"), ..Default::default() };
+    let mut key = WeatherKey {
+        time,
+        sky_texture: string(s, "sky_texture"),
+        clouds_texture: string(s, "clouds_texture"),
+        ..Default::default()
+    };
 
     // clouds_color = r, g, b, a[, multiplier]: rgb x 0.5 x multiplier (sscanf leaves a missing
     // multiplier at 0: four values give black clouds).
     if let Some(clouds) = value(s, "clouds_color") {
         let mut v = [1.0f32, 1.0, 1.0, 1.0, 0.0];
         scan_floats(Some(clouds), &mut v);
-        key.clouds_color = WeatherVec4 { x: v[0] * 0.5 * v[4], y: v[1] * 0.5 * v[4], z: v[2] * 0.5 * v[4], w: v[3] };
+        key.clouds_color = WeatherVec4 {
+            x: v[0] * 0.5 * v[4],
+            y: v[1] * 0.5 * v[4],
+            z: v[2] * 0.5 * v[4],
+            w: v[3],
+        };
     }
 
     key.sky_color = vec3(s, "sky_color");
@@ -276,8 +317,16 @@ fn make_key(time: f32, s: &Section, old_style: bool) -> WeatherKey {
         key.sky_color.y *= 0.5;
         key.sky_color.z *= 0.5;
     }
-    key.sky_rotation = if has(s, "sky_rotation") { deg_to_rad(float(s, "sky_rotation", 0.0)) } else { 0.0 };
-    key.clouds_rotation = if has(s, "clouds_rotation") { deg_to_rad(float(s, "clouds_rotation", 0.0)) } else { key.sky_rotation };
+    key.sky_rotation = if has(s, "sky_rotation") {
+        deg_to_rad(float(s, "sky_rotation", 0.0))
+    } else {
+        0.0
+    };
+    key.clouds_rotation = if has(s, "clouds_rotation") {
+        deg_to_rad(float(s, "clouds_rotation", 0.0))
+    } else {
+        key.sky_rotation
+    };
 
     key.far_plane = float(s, "far_plane", key.far_plane);
     key.fog_color = vec3(s, "fog_color");
@@ -285,10 +334,24 @@ fn make_key(time: f32, s: &Section, old_style: bool) -> WeatherKey {
     key.fog_distance = float(s, "fog_distance", key.fog_distance);
     key.rain_density = clamp_f32(float(s, "rain_density", 0.0), 0.0, 1.0);
 
-    key.hemi_color = if has(s, "hemisphere_color") { vec3(s, "hemisphere_color") } else { vec3(s, "hemi_color") };
+    key.hemi_color = if has(s, "hemisphere_color") {
+        vec3(s, "hemisphere_color")
+    } else {
+        vec3(s, "hemi_color")
+    };
     key.sun_color = vec3(s, "sun_color");
-    key.ambient_color = vec3(s, if old_style { "ambient" } else { "ambient_color" });
-    key.ambient = lower(&string(s, if old_style { "env_ambient" } else { "ambient" }));
+    key.ambient_color = vec3(
+        s,
+        if old_style {
+            "ambient"
+        } else {
+            "ambient_color"
+        },
+    );
+    key.ambient = lower(&string(
+        s,
+        if old_style { "env_ambient" } else { "ambient" },
+    ));
 
     // sun_dir = pitch, heading (degrees): the hour's own sun; otherwise sun_altitude and
     // sun_longitude, as sun_dir.setHP(deg2rad(y), deg2rad(x)).
@@ -311,7 +374,11 @@ fn make_key(time: f32, s: &Section, old_style: bool) -> WeatherKey {
 
 fn sort_keys(keys: &mut [WeatherKey]) {
     // (A stable sort, as std::stable_sort: hours of one time stay in the order they were read.)
-    keys.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    keys.sort_by(|a, b| {
+        a.time
+            .partial_cmp(&b.time)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 }
 
 fn is_digits(s: &str) -> bool {
@@ -338,16 +405,32 @@ pub fn parse_game_time(text: &str) -> Option<f32> {
             return None; // more than three parts
         }
     }
-    if count < 2 || !is_digits(parts[0]) || !is_digits(parts[1]) || (count == 3 && !is_digits(parts[2])) {
+    if count < 2
+        || !is_digits(parts[0])
+        || !is_digits(parts[1])
+        || (count == 3 && !is_digits(parts[2]))
+    {
         return None;
     }
-    Some(atoi(parts[0]) as f32 * 3600.0 + atoi(parts[1]) as f32 * 60.0 + if count == 3 { atoi(parts[2]) as f32 } else { 0.0 })
+    Some(
+        atoi(parts[0]) as f32 * 3600.0
+            + atoi(parts[1]) as f32 * 60.0
+            + if count == 3 {
+                atoi(parts[2]) as f32
+            } else {
+                0.0
+            },
+    )
 }
 
 /// Fvector::setHP(heading, pitch): the direction with that heading and pitch (radians).
 pub fn direction_from_hp(heading: f32, pitch: f32) -> WeatherVec3 {
     let (ch, cp, sh, sp) = (heading.cos(), pitch.cos(), heading.sin(), pitch.sin());
-    WeatherVec3 { x: -cp * sh, y: sp, z: cp * ch }
+    WeatherVec3 {
+        x: -cp * sh,
+        y: sp,
+        z: cp * ch,
+    }
 }
 
 /// CEnvDescriptorMixer::calculate_dynamic_sun_dir: the sun's real position at the game time
@@ -357,10 +440,16 @@ pub fn dynamic_sun_direction(game_time: f32, azimuth: f32) -> (WeatherVec3, f32)
     let g = deg_to_rad((360.0 / 365.25) * (180.0 + game_time / WEATHER_DAY_LENGTH));
 
     // Declination
-    let d = 0.396372 - 22.91327 * g.cos() + 4.02543 * g.sin() - 0.387205 * (2.0 * g).cos() + 0.051967 * (2.0 * g).sin() - 0.154527 * (3.0 * g).cos() + 0.084798 * (3.0 * g).sin();
+    let d = 0.396372 - 22.91327 * g.cos() + 4.02543 * g.sin() - 0.387205 * (2.0 * g).cos()
+        + 0.051967 * (2.0 * g).sin()
+        - 0.154527 * (3.0 * g).cos()
+        + 0.084798 * (3.0 * g).sin();
 
     // The time correction for the solar angle
-    let tc = 0.004297 + 0.107029 * g.cos() - 1.837877 * g.sin() - 0.837378 * (2.0 * g).cos() - 2.340475 * (2.0 * g).sin();
+    let tc = 0.004297 + 0.107029 * g.cos()
+        - 1.837877 * g.sin()
+        - 0.837378 * (2.0 * g).cos()
+        - 2.340475 * (2.0 * g).sin();
 
     let longitude: f32 = -30.4; // degrees
     let mut sha = (game_time / (WEATHER_DAY_LENGTH / 24.0) - 12.0) * 15.0 + longitude + tc;
@@ -372,7 +461,12 @@ pub fn dynamic_sun_direction(game_time: f32, azimuth: f32) -> (WeatherVec3, f32)
     }
 
     let latitude_r = deg_to_rad(50.27);
-    let cos_sza = clamp_f32(latitude_r.sin() * deg_to_rad(d).sin() + latitude_r.cos() * deg_to_rad(d).cos() * deg_to_rad(sha).cos(), -1.0, 1.0);
+    let cos_sza = clamp_f32(
+        latitude_r.sin() * deg_to_rad(d).sin()
+            + latitude_r.cos() * deg_to_rad(d).cos() * deg_to_rad(sha).cos(),
+        -1.0,
+        1.0,
+    );
     let sza = cos_sza.acos();
     let mut sea = PI / 2.0 - sza;
 
@@ -389,7 +483,11 @@ pub fn dynamic_sun_direction(game_time: f32, azimuth: f32) -> (WeatherVec3, f32)
     if sea < min_elevation {
         sea = min_elevation;
     }
-    let blend = clamp_f32((sea - min_elevation) / (full_elevation - min_elevation), 0.0, 1.0);
+    let blend = clamp_f32(
+        (sea - min_elevation) / (full_elevation - min_elevation),
+        0.0,
+        1.0,
+    );
     sea = -sea;
     if sha < 0.0 {
         az = 2.0 * PI - az;
@@ -401,7 +499,13 @@ pub fn dynamic_sun_direction(game_time: f32, azimuth: f32) -> (WeatherVec3, f32)
 /// wrapping at midnight); 0 outside.
 pub fn weather_time_weight(val: f32, min_time: f32, max_time: f32) -> f32 {
     // TimeDiff: from prev to cur, through midnight if need be.
-    let time_diff = |prev: f32, cur: f32| if prev > cur { (WEATHER_DAY_LENGTH - prev) + cur } else { cur - prev };
+    let time_diff = |prev: f32, cur: f32| {
+        if prev > cur {
+            (WEATHER_DAY_LENGTH - prev) + cur
+        } else {
+            cur - prev
+        }
+    };
     let mut weight = 0.0f32;
     let length = time_diff(min_time, max_time);
     if length.abs() >= EPS {
@@ -533,7 +637,10 @@ impl WeatherCycle {
             if at == keys.len() {
                 self.current = [keys[keys.len() - 1].clone(), keys[0].clone()];
             } else {
-                self.current = [keys[if at == 0 { keys.len() - 1 } else { at - 1 }].clone(), keys[at].clone()];
+                self.current = [
+                    keys[if at == 0 { keys.len() - 1 } else { at - 1 }].clone(),
+                    keys[at].clone(),
+                ];
             }
             self.selected = true;
             return;
@@ -541,7 +648,8 @@ impl WeatherCycle {
         // Past the hour being blended to: it becomes the one blended from, and the next comes
         // from the (possibly new) weather.
         let next = if self.current[0].time > self.current[1].time {
-            game_time > self.current[1].time && game_time < self.current[0].time // across midnight
+            game_time > self.current[1].time && game_time < self.current[0].time
+        // across midnight
         } else {
             game_time > self.current[1].time
         };
@@ -559,7 +667,10 @@ impl WeatherCycle {
     /// otherwise the dynamic sun (Call of Pripyat, OpenXRay's dynamic_sun_dir). Without a
     /// weather: the defaults.
     pub fn evaluate(&mut self, game_time: f32) -> WeatherMix {
-        let mut m = WeatherMix { time: game_time, ..Default::default() };
+        let mut m = WeatherMix {
+            time: game_time,
+            ..Default::default()
+        };
         if self.keys.is_empty() {
             return m;
         }
@@ -596,7 +707,11 @@ impl WeatherCycle {
             m.sun_color.z *= blend;
         }
 
-        m.ambient = if f < 0.5 { a.ambient.clone() } else { b.ambient.clone() };
+        m.ambient = if f < 0.5 {
+            a.ambient.clone()
+        } else {
+            b.ambient.clone()
+        };
         m.blend = f;
         let pair = |x: &str, y: &str| -> [String; 2] {
             if !x.is_empty() && !y.is_empty() {
@@ -634,7 +749,8 @@ impl WeatherConfigs {
             config_dir.pop();
         }
         let ambients = Ini::load_file(&format!("{config_dir}/environment/ambients.ltx"));
-        let sound_channels = Ini::load_file(&format!("{config_dir}/environment/sound_channels.ltx"));
+        let sound_channels =
+            Ini::load_file(&format!("{config_dir}/environment/sound_channels.ltx"));
         let new_style_files: Vec<(String, String)> = DiskFiles
             .list(&format!("{config_dir}/environment/weathers"), "*.ltx")
             .into_iter()
@@ -647,14 +763,27 @@ impl WeatherConfigs {
         // system.ltx doesn't include it and CEnvironment reads only $game_weathers$: with
         // weathers there, the old list (whose "default" names a sky Call of Pripyat doesn't
         // have) isn't read.
-        let old_style = if new_style_files.is_empty() { Ini::load_file(&format!("{config_dir}/weathers/environment.ltx")) } else { Ini::default() };
-        WeatherConfigs { config_dir, old_style, ambients, sound_channels, new_style_files }
+        let old_style = if new_style_files.is_empty() {
+            Ini::load_file(&format!("{config_dir}/weathers/environment.ltx"))
+        } else {
+            Ini::default()
+        };
+        WeatherConfigs {
+            config_dir,
+            old_style,
+            ambients,
+            sound_channels,
+            new_style_files,
+        }
     }
 
     /// The file of a CoP-style weather, if there is one.
     fn new_style_file(&self, weather: &str) -> Option<String> {
         let wanted = format!("{}.ltx", lower(weather));
-        self.new_style_files.iter().find(|(_, game)| lower(game) == wanted).map(|(file, _)| format!("{}/environment/weathers/{file}", self.config_dir))
+        self.new_style_files
+            .iter()
+            .find(|(_, game)| lower(game) == wanted)
+            .map(|(file, _)| format!("{}/environment/weathers/{file}", self.config_dir))
     }
 
     /// The weathers of both formats, lower case, sorted (CEnvironment::WeatherCycles is a map).
@@ -683,11 +812,20 @@ impl WeatherConfigs {
 
         // ShoC style: [weathers] name = cycle section; its lines: hh:mm:ss = hour section.
         if let Some(list) = self.old_style.find_section("weathers") {
-            if let Some(item) = list.data.iter().find(|item| lower(&item.name) == wanted && item.has_value) {
+            if let Some(item) = list
+                .data
+                .iter()
+                .find(|item| lower(&item.name) == wanted && item.has_value)
+            {
                 if let Some(cycle) = self.old_style.find_section(&item.value) {
                     for hour in &cycle.data {
-                        let section = if hour.has_value { self.old_style.find_section(&hour.value) } else { None };
-                        if let (Some(section), Some(time)) = (section, parse_game_time(&hour.name)) {
+                        let section = if hour.has_value {
+                            self.old_style.find_section(&hour.value)
+                        } else {
+                            None
+                        };
+                        if let (Some(section), Some(time)) = (section, parse_game_time(&hour.name))
+                        {
                             keys.push(make_key(time, section, true));
                         }
                     }
@@ -717,13 +855,27 @@ impl WeatherConfigs {
     /// older games.
     pub fn dynamic_weather_graph(&self) -> WeatherChances {
         let mut graph = WeatherChances::new();
-        let graphs = Ini::load_file(&format!("{}/environment/dynamic_weather_graphs.ltx", self.config_dir));
+        let graphs = Ini::load_file(&format!(
+            "{}/environment/dynamic_weather_graphs.ltx",
+            self.config_dir
+        ));
         if let Some(states) = graphs.find_section("dynamic_default") {
             for state in &states.data {
                 let with_default = format!("default_{}", state.name);
-                let weather = if self.new_style_file(&with_default).is_some() { with_default } else { state.name.clone() };
+                let weather = if self.new_style_file(&with_default).is_some() {
+                    with_default
+                } else {
+                    state.name.clone()
+                };
                 if self.new_style_file(&weather).is_some() {
-                    graph.push((lower(&weather), if state.has_value { atof(&state.value) as f32 } else { 0.0 }));
+                    graph.push((
+                        lower(&weather),
+                        if state.has_value {
+                            atof(&state.value) as f32
+                        } else {
+                            0.0
+                        },
+                    ));
                 }
             }
         }
@@ -737,8 +889,18 @@ impl WeatherConfigs {
         let mut channels = Vec::new();
         // CoP: ambients.ltx names channels of sound_channels.ltx; the older games keep both in
         // the weathers' configs (X-Ray: pSettings).
-        let Some(set) = self.ambients.find_section(ambient).or_else(|| self.old_style.find_section(ambient)) else { return channels };
-        let find_channel = |name: &str| [&self.sound_channels, &self.old_style, &self.ambients].into_iter().find_map(|ini| ini.find_section(name));
+        let Some(set) = self
+            .ambients
+            .find_section(ambient)
+            .or_else(|| self.old_style.find_section(ambient))
+        else {
+            return channels;
+        };
+        let find_channel = |name: &str| {
+            [&self.sound_channels, &self.old_style, &self.ambients]
+                .into_iter()
+                .find_map(|ini| ini.find_section(name))
+        };
 
         // SSndChannel::load
         let read_channel = |s: &Section| -> Option<WeatherSoundChannel> {
@@ -758,7 +920,10 @@ impl WeatherConfigs {
             // later); both then period0..3 (seconds) over them. Call of Pripyat: period0..3 in
             // ms.
             let period_lines = |p: &mut [i32; 4]| {
-                for (i, line) in ["period0", "period1", "period2", "period3"].into_iter().enumerate() {
+                for (i, line) in ["period0", "period1", "period2", "period3"]
+                    .into_iter()
+                    .enumerate()
+                {
                     if has(s, line) {
                         p[i] = atoi(&string(s, line));
                     }
@@ -794,11 +959,16 @@ impl WeatherConfigs {
 
         // CEnvAmbient::load: sound_channels (CoP), else snd_channels (pre Clear Sky), else the
         // ambient section is the channel itself (Shadow of Chernobyl: it has "sounds").
-        let list = if has(set, "sound_channels") { value(set, "sound_channels") } else { value(set, "snd_channels") };
+        let list = if has(set, "sound_channels") {
+            value(set, "sound_channels")
+        } else {
+            value(set, "snd_channels")
+        };
         if has(set, "sound_channels") || has(set, "snd_channels") {
             let names = list.unwrap_or_default();
             for i in 0..item_count(names, ',') {
-                if let Some(channel) = find_channel(&get_item(names, i, ',')).and_then(read_channel) {
+                if let Some(channel) = find_channel(&get_item(names, i, ',')).and_then(read_channel)
+                {
                     channels.push(channel);
                 }
             }
@@ -866,7 +1036,11 @@ mod tests {
         WeatherKey {
             time: hours * 3600.0,
             fog_distance: fog,
-            sun_color: WeatherVec3 { x: fog / 1000.0, y: 0.0, z: 0.0 },
+            sun_color: WeatherVec3 {
+                x: fog / 1000.0,
+                y: 0.0,
+                z: 0.0,
+            },
             sky_texture: sky.to_string(),
             ambient: ambient.to_string(),
             own_sun_dir: true,
@@ -878,17 +1052,48 @@ mod tests {
     #[test]
     fn blending() {
         // hh:mm:ss times.
-        assert_eq!((parse_game_time("9:00:00"), parse_game_time("21:30"), parse_game_time("sky"), parse_game_time("1:2:3:4")), (Some(32400.0), Some(77400.0), None, None));
+        assert_eq!(
+            (
+                parse_game_time("9:00:00"),
+                parse_game_time("21:30"),
+                parse_game_time("sky"),
+                parse_game_time("1:2:3:4")
+            ),
+            (Some(32400.0), Some(77400.0), None, None)
+        );
         // TimeWeight across midnight, 0 outside.
-        assert!(near(weather_time_weight(23.5 * 3600.0, 23.0 * 3600.0, 0.0), 0.5) && near(weather_time_weight(6.0 * 3600.0, 9.0 * 3600.0, 10.0 * 3600.0), 0.0));
+        assert!(
+            near(weather_time_weight(23.5 * 3600.0, 23.0 * 3600.0, 0.0), 0.5)
+                && near(
+                    weather_time_weight(6.0 * 3600.0, 9.0 * 3600.0, 10.0 * 3600.0),
+                    0.0
+                )
+        );
 
         let mut cycle = WeatherCycle::default();
-        cycle.set_weather("test", vec![test_key(0.0, 100.0, "sky0", "night"), test_key(12.0, 300.0, "sky12", "day"), test_key(23.0, 500.0, "", "late")], true);
+        cycle.set_weather(
+            "test",
+            vec![
+                test_key(0.0, 100.0, "sky0", "night"),
+                test_key(12.0, 300.0, "sky12", "day"),
+                test_key(23.0, 500.0, "", "late"),
+            ],
+            true,
+        );
         // Hours blended linearly, both skies.
         let m = cycle.evaluate(3.0 * 3600.0);
-        assert!(near(m.fog_distance, 150.0) && near(m.blend, 0.25) && m.sky_texture == ["sky0", "sky12"] && m.ambient == "night");
+        assert!(
+            near(m.fog_distance, 150.0)
+                && near(m.blend, 0.25)
+                && m.sky_texture == ["sky0", "sky12"]
+                && m.ambient == "night"
+        );
         // fog_near / fog_far, own sun keeps its colour; both hours' own sun_dir.
-        assert!(near(m.fog_near, 0.85 * 150.0) && near(m.fog_far, 0.99 * 150.0) && near(m.sun_color.x, 0.15));
+        assert!(
+            near(m.fog_near, 0.85 * 150.0)
+                && near(m.fog_far, 0.99 * 150.0)
+                && near(m.sun_color.x, 0.15)
+        );
         assert!(near_vec(m.sun_dir, 0.0, (-1.0f32).sin(), (-1.0f32).cos()));
         // The nearer hour's ambient.
         assert_eq!(cycle.evaluate(9.0 * 3600.0).ambient, "day");
@@ -896,31 +1101,65 @@ mod tests {
         // Across midnight; one sky missing gives the nearer hour's in both.
         cycle.invalidate();
         let m = cycle.evaluate(23.5 * 3600.0);
-        assert!(near(m.fog_distance, 300.0) && near(m.blend, 0.5) && m.sky_texture == ["sky0", "sky0"]);
+        assert!(
+            near(m.fog_distance, 300.0) && near(m.blend, 0.5) && m.sky_texture == ["sky0", "sky0"]
+        );
 
         // A gradual change keeps the hour being blended to; the new weather's follow from there.
         cycle.invalidate();
         cycle.evaluate(6.0 * 3600.0); // blending 00:00 -> 12:00
-        cycle.set_weather("other", vec![test_key(0.0, 2000.0, "o0", "o"), test_key(18.0, 4000.0, "o18", "o")], false);
+        cycle.set_weather(
+            "other",
+            vec![
+                test_key(0.0, 2000.0, "o0", "o"),
+                test_key(18.0, 4000.0, "o18", "o"),
+            ],
+            false,
+        );
         let m = cycle.evaluate(9.0 * 3600.0);
         assert!(near(m.fog_distance, 100.0 + 200.0 * 0.75) && m.sky_texture[1] == "sky12");
         let m = cycle.evaluate(15.0 * 3600.0);
-        assert!(near(m.fog_distance, 300.0 + (4000.0 - 300.0) * 0.5) && m.sky_texture == ["sky12", "o18"]);
+        assert!(
+            near(m.fog_distance, 300.0 + (4000.0 - 300.0) * 0.5)
+                && m.sky_texture == ["sky12", "o18"]
+        );
         // A forced change at once.
         let keys = cycle.keys().to_vec();
         cycle.set_weather("other", keys, true);
-        assert!(near(cycle.evaluate(15.0 * 3600.0).fog_distance, 2000.0 + 2000.0 * (15.0 / 18.0)));
+        assert!(near(
+            cycle.evaluate(15.0 * 3600.0).fog_distance,
+            2000.0 + 2000.0 * (15.0 / 18.0)
+        ));
 
         // get_next_state by chance.
-        let graph: WeatherChances = vec![("a".to_string(), 0.4), ("b".to_string(), 0.4), ("c".to_string(), 0.2)];
-        assert_eq!((pick_dynamic_weather(&graph, 0.0), pick_dynamic_weather(&graph, 0.5), pick_dynamic_weather(&graph, 0.99), pick_dynamic_weather(&[], 0.5)), (Some("a"), Some("b"), Some("c"), None));
-        assert!(weather_hour_changed(3599.0, 3601.0) && !weather_hour_changed(3601.0, 7199.0) && weather_hour_changed(86399.0, 1.0));
+        let graph: WeatherChances = vec![
+            ("a".to_string(), 0.4),
+            ("b".to_string(), 0.4),
+            ("c".to_string(), 0.2),
+        ];
+        assert_eq!(
+            (
+                pick_dynamic_weather(&graph, 0.0),
+                pick_dynamic_weather(&graph, 0.5),
+                pick_dynamic_weather(&graph, 0.99),
+                pick_dynamic_weather(&[], 0.5)
+            ),
+            (Some("a"), Some("b"), Some("c"), None)
+        );
+        assert!(
+            weather_hour_changed(3599.0, 3601.0)
+                && !weather_hour_changed(3601.0, 7199.0)
+                && weather_hour_changed(86399.0, 1.0)
+        );
     }
 
     #[test]
     fn sun_direction() {
         // Fvector::setHP: heading 90 degrees turns forward (+z) to -x.
-        assert!(near_vec(direction_from_hp(1.5707963, 0.0), -1.0, 0.0, 0.0) && near_vec(direction_from_hp(0.0, -1.5707963), 0.0, -1.0, 0.0));
+        assert!(
+            near_vec(direction_from_hp(1.5707963, 0.0), -1.0, 0.0, 0.0)
+                && near_vec(direction_from_hp(0.0, -1.5707963), 0.0, -1.0, 0.0)
+        );
 
         // Worked out from calculate_dynamic_sun_dir in double precision (latitude 50.27,
         // longitude -30.4).
@@ -932,12 +1171,20 @@ mod tests {
         let (d, blend) = dynamic_sun_direction(3.0 * 3600.0, 0.0);
         assert!(near_vec(d, 0.227169, -0.017452, 0.973699) && near(blend, 0.0));
         // sun_azimuth turns it.
-        assert!(near_vec(dynamic_sun_direction(12.0 * 3600.0, 1.5707963).0, -0.352410, -0.805422, -0.476552));
+        assert!(near_vec(
+            dynamic_sun_direction(12.0 * 3600.0, 1.5707963).0,
+            -0.352410,
+            -0.805422,
+            -0.476552
+        ));
 
         // Without their own sun_dir (Call of Pripyat), the hours use the dynamic sun, its colour
         // faded.
         let mut cycle = WeatherCycle::default();
-        let hour = |hours| WeatherKey { own_sun_dir: false, ..test_key(hours, 1000.0, "", "") };
+        let hour = |hours| WeatherKey {
+            own_sun_dir: false,
+            ..test_key(hours, 1000.0, "", "")
+        };
         cycle.set_weather("cop", vec![hour(0.0), hour(12.0)], true);
         let m = cycle.evaluate(3.0 * 3600.0);
         assert!(near_vec(m.sun_dir, 0.227169, -0.017452, 0.973699) && near(m.sun_color.x, 0.0));
@@ -947,7 +1194,8 @@ mod tests {
     fn configs() {
         // Shadow of Chernobyl style, written here.
         let root = test_folder("weather");
-        let write = |name: &str, text: &str| write_file_atomic(&root.join(name), text.as_bytes()).unwrap();
+        let write =
+            |name: &str, text: &str| write_file_atomic(&root.join(name), text.as_bytes()).unwrap();
         write(
             "config/weathers/environment.ltx",
             "#include \"weather_default.ltx\"\n[weathers]\nDefault = sect_default\n[amb_day]\nsounds = ambient\\a1, ambient\\a2\nsound_dist = 50, 20\nsound_period = 3, 6\n",
@@ -960,26 +1208,48 @@ mod tests {
              [w0]:w_base\nenv_ambient = Amb_Day\nsun_color = 0, 0, 0\n\
              [w12]:w_base\nenv_ambient = amb_day\nsun_color = 1, 1, 1\nsky_rotation = 90\n",
         );
-        write("config/alife.ltx", "[alife]\ntime_factor = 12 ; faster\nstart_time = 06:30:00\n");
+        write(
+            "config/alife.ltx",
+            "[alife]\ntime_factor = 12 ; faster\nstart_time = 06:30:00\n",
+        );
         let soc = WeatherConfigs::new(&format!("{}/config", root.to_string_lossy()));
         let keys = soc.load("DEFAULT");
         // [weathers] cycle, hours sorted.
         assert_eq!(soc.names(), ["default"]);
-        assert_eq!(keys.iter().map(|key| key.time).collect::<Vec<_>>(), [0.0, 43200.0]);
+        assert_eq!(
+            keys.iter().map(|key| key.time).collect::<Vec<_>>(),
+            [0.0, 43200.0]
+        );
         // Hour values, inherited, sky_color halved.
         let k = &keys[1];
-        assert!(near(k.sky_color.x, 0.5) && near(k.sky_color.z, 0.3) && k.sky_texture == "sky\\sky_1" && near(k.hemi_color.y, 0.3));
-        assert!(near(k.sky_rotation, 1.5707963) && near(k.fog_distance, 400.0) && k.ambient == "amb_day" && keys[0].ambient == "amb_day");
+        assert!(
+            near(k.sky_color.x, 0.5)
+                && near(k.sky_color.z, 0.3)
+                && k.sky_texture == "sky\\sky_1"
+                && near(k.hemi_color.y, 0.3)
+        );
+        assert!(
+            near(k.sky_rotation, 1.5707963)
+                && near(k.fog_distance, 400.0)
+                && k.ambient == "amb_day"
+                && keys[0].ambient == "amb_day"
+        );
         // clouds_color x 0.5 x multiplier.
         assert!(near(k.clouds_color.x, 1.0) && near(k.clouds_color.w, 0.5));
         // sun_dir = pitch, heading.
         let (p, h) = (-30.0 * 3.14159265f32 / 180.0, 45.0 * 3.14159265f32 / 180.0);
-        assert!(k.own_sun_dir && near_vec(k.sun_dir, -p.cos() * h.sin(), p.sin(), p.cos() * h.cos()));
+        assert!(
+            k.own_sun_dir && near_vec(k.sun_dir, -p.cos() * h.sin(), p.sin(), p.cos() * h.cos())
+        );
         // The set is its channel, two-value period in seconds.
         let channels = soc.ambient_channels("amb_day");
         assert_eq!(channels.len(), 1);
         assert_eq!(channels[0].sounds, ["ambient\\a1", "ambient\\a2"]);
-        assert!(near(channels[0].min_distance, 20.0) && near(channels[0].max_distance, 50.0) && channels[0].period == [3000, 6000, 3000, 6000]);
+        assert!(
+            near(channels[0].min_distance, 20.0)
+                && near(channels[0].max_distance, 50.0)
+                && channels[0].period == [3000, 6000, 3000, 6000]
+        );
         // alife.ltx: time_factor, start_time; no dynamic weather.
         let clock = soc.clock();
         assert!(near(clock.time_factor, 12.0) && near(clock.start_time, 6.5 * 3600.0));

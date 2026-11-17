@@ -145,7 +145,9 @@ impl Info {
     /// `TH_VERSION_CHECK`: the stream is of this version or a later one.
     pub(crate) fn version_check(&self, maj: u8, min: u8, sub: u8) -> bool {
         self.version_major > maj
-            || self.version_major == maj && (self.version_minor > min || self.version_minor == min && self.version_subminor >= sub)
+            || self.version_major == maj
+                && (self.version_minor > min
+                    || self.version_minor == min && self.version_subminor >= sub)
     }
 }
 
@@ -216,7 +218,10 @@ impl Comment {
     /// `th_comment_query_count`: how many comments have this tag.
     pub fn query_count(&self, tag: &[u8]) -> i32 {
         let tag = c_str(tag);
-        self.user_comments.iter().filter(|comment| !tagcompare(comment, tag)).count() as i32
+        self.user_comments
+            .iter()
+            .filter(|comment| !tagcompare(comment, tag))
+            .count() as i32
     }
 
     /// `th_comment_clear`.
@@ -261,7 +266,9 @@ fn info_unpack(opb: &mut PackBuf, info: &mut Info) -> i32 {
     info.version_subminor = opb.read(8) as u8;
     // Verify we can parse this bitstream version. We accept earlier minors and all
     // subminors, by spec.
-    if info.version_major > TH_VERSION_MAJOR || info.version_major == TH_VERSION_MAJOR && info.version_minor > TH_VERSION_MINOR {
+    if info.version_major > TH_VERSION_MAJOR
+        || info.version_major == TH_VERSION_MAJOR && info.version_minor > TH_VERSION_MINOR
+    {
         return TH_EVERSION;
     }
     // Read the encoded frame description.
@@ -347,7 +354,12 @@ fn setup_unpack(opb: &mut PackBuf) -> Result<SetupInfo, i32> {
 /// on error: [`TH_EBADHEADER`](crate::TH_EBADHEADER) for a bad header or one out of order,
 /// [`TH_EVERSION`](crate::TH_EVERSION) for a stream of a later version,
 /// [`TH_ENOTFORMAT`](crate::TH_ENOTFORMAT) for a packet that is not a Theora header.
-pub fn decode_headerin(info: &mut Info, tc: &mut Comment, setup: &mut Option<SetupInfo>, op: &Packet) -> i32 {
+pub fn decode_headerin(
+    info: &mut Info,
+    tc: &mut Comment,
+    setup: &mut Option<SetupInfo>,
+    op: &Packet,
+) -> i32 {
     let mut opb = PackBuf::new(op.packet);
     let packtype = opb.read(8) as i32;
     // If we're at a data packet and we have received all three headers, we're done.
@@ -417,7 +429,9 @@ pub fn version_string() -> &'static str {
 /// `th_version_number`: the version of the bitstream this decodes, as
 /// `major << 16 | minor << 8 | subminor`.
 pub fn version_number() -> u32 {
-    (u32::from(TH_VERSION_MAJOR) << 16) + (u32::from(TH_VERSION_MINOR) << 8) + u32::from(TH_VERSION_SUB)
+    (u32::from(TH_VERSION_MAJOR) << 16)
+        + (u32::from(TH_VERSION_MINOR) << 8)
+        + u32::from(TH_VERSION_SUB)
 }
 
 /// `th_packet_isheader`: 1 for a header packet, 0 for a data packet (an empty packet is a
@@ -466,27 +480,71 @@ mod tests {
         let mut tc = Comment::new();
         let mut setup = None;
         // Not a Theora packet at all.
-        let op = Packet { packet: b"\x80vorbis\0", b_o_s: 1, ..Packet::default() };
-        assert_eq!(decode_headerin(&mut info, &mut tc, &mut setup, &op), TH_ENOTFORMAT);
+        let op = Packet {
+            packet: b"\x80vorbis\0",
+            b_o_s: 1,
+            ..Packet::default()
+        };
+        assert_eq!(
+            decode_headerin(&mut info, &mut tc, &mut setup, &op),
+            TH_ENOTFORMAT
+        );
         // A comment header before the info header.
-        let op = Packet { packet: b"\x81theora\0\0\0\0\0\0\0\0", ..Packet::default() };
-        assert_eq!(decode_headerin(&mut info, &mut tc, &mut setup, &op), TH_EBADHEADER);
+        let op = Packet {
+            packet: b"\x81theora\0\0\0\0\0\0\0\0",
+            ..Packet::default()
+        };
+        assert_eq!(
+            decode_headerin(&mut info, &mut tc, &mut setup, &op),
+            TH_EBADHEADER
+        );
         // An info header of a later version.
-        let op = Packet { packet: b"\x80theora\x04\0\0", b_o_s: 1, ..Packet::default() };
-        assert_eq!(decode_headerin(&mut info, &mut tc, &mut setup, &op), TH_EVERSION);
+        let op = Packet {
+            packet: b"\x80theora\x04\0\0",
+            b_o_s: 1,
+            ..Packet::default()
+        };
+        assert_eq!(
+            decode_headerin(&mut info, &mut tc, &mut setup, &op),
+            TH_EVERSION
+        );
         assert_eq!(info.frame_width, 0);
         // A header of a kind there is none of.
-        let op = Packet { packet: b"\x83theora", ..Packet::default() };
-        assert_eq!(decode_headerin(&mut info, &mut tc, &mut setup, &op), TH_EBADHEADER);
+        let op = Packet {
+            packet: b"\x83theora",
+            ..Packet::default()
+        };
+        assert_eq!(
+            decode_headerin(&mut info, &mut tc, &mut setup, &op),
+            TH_EBADHEADER
+        );
     }
 
     #[test]
     fn what_a_packet_is() {
-        let p = |bytes: &'static [u8]| Packet { packet: bytes, ..Packet::default() };
-        assert_eq!((packet_isheader(&p(b"\x80theora")), packet_iskeyframe(&p(b"\x80theora"))), (1, -1));
-        assert_eq!((packet_isheader(&p(b"\x00")), packet_iskeyframe(&p(b"\x00"))), (0, 1));
-        assert_eq!((packet_isheader(&p(b"\x40")), packet_iskeyframe(&p(b"\x40"))), (0, 0));
-        assert_eq!((packet_isheader(&p(b"")), packet_iskeyframe(&p(b""))), (0, 0));
+        let p = |bytes: &'static [u8]| Packet {
+            packet: bytes,
+            ..Packet::default()
+        };
+        assert_eq!(
+            (
+                packet_isheader(&p(b"\x80theora")),
+                packet_iskeyframe(&p(b"\x80theora"))
+            ),
+            (1, -1)
+        );
+        assert_eq!(
+            (packet_isheader(&p(b"\x00")), packet_iskeyframe(&p(b"\x00"))),
+            (0, 1)
+        );
+        assert_eq!(
+            (packet_isheader(&p(b"\x40")), packet_iskeyframe(&p(b"\x40"))),
+            (0, 0)
+        );
+        assert_eq!(
+            (packet_isheader(&p(b"")), packet_iskeyframe(&p(b""))),
+            (0, 0)
+        );
         assert_eq!(version_number(), 0x030201);
     }
 }

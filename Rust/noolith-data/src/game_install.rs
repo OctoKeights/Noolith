@@ -96,12 +96,25 @@ impl GameInstall {
         if self.game == Game::Anomaly {
             return self.game.short().to_string();
         }
-        format!("{}{}", self.game.short(), if self.edition == Edition::Enhanced { "_ee" } else { "_original" })
+        format!(
+            "{}{}",
+            self.game.short(),
+            if self.edition == Edition::Enhanced {
+                "_ee"
+            } else {
+                "_original"
+            }
+        )
     }
 }
 
 fn file_name_lower(path: &Path) -> String {
-    lower(&path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default())
+    lower(
+        &path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    )
 }
 
 fn detect_store(root: &Path) -> Store {
@@ -113,7 +126,8 @@ fn detect_store(root: &Path) -> Store {
         }
         if name.starts_with("goggame-") || name == "galaxyconfig.json" {
             found = Store::Gog;
-        } else if name == "steam_api.dll" || name == "steam_api64.dll" || name == "steam_appid.txt" {
+        } else if name == "steam_api.dll" || name == "steam_api64.dll" || name == "steam_appid.txt"
+        {
             found = Store::Steam;
         } else if name == ".egstore" {
             found = Store::Epic;
@@ -128,7 +142,9 @@ fn detect_store(root: &Path) -> Store {
     // Steam installs live under ...\steamapps\common\<game>
     let parent = root.parent();
     let grandparent = parent.and_then(Path::parent);
-    if parent.map(file_name_lower).as_deref() == Some("common") && grandparent.map(file_name_lower).as_deref() == Some("steamapps") {
+    if parent.map(file_name_lower).as_deref() == Some("common")
+        && grandparent.map(file_name_lower).as_deref() == Some("steamapps")
+    {
         return Store::Steam;
     }
     Store::Unknown
@@ -138,12 +154,16 @@ fn detect_store(root: &Path) -> Store {
 fn anomaly_version(root: &Path) -> String {
     let mut best = String::new();
     let mut best_number = -1i32;
-    let Ok(entries) = std::fs::read_dir(root) else { return best };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return best;
+    };
     for entry in entries {
         let Ok(entry) = entry else { break };
         let name = entry.file_name().to_string_lossy().into_owned();
         let name = name.as_bytes();
-        let Some(to) = name.windows(2).position(|pair| pair == b"to") else { continue };
+        let Some(to) = name.windows(2).position(|pair| pair == b"to") else {
+            continue;
+        };
         if !name.starts_with(b"changes") || name.len() < to + 2 + 3 + 4 {
             continue;
         }
@@ -151,10 +171,15 @@ fn anomaly_version(root: &Path) -> String {
         if !digits.iter().all(u8::is_ascii_digit) {
             continue;
         }
-        let number = digits.iter().fold(0i32, |sum, digit| sum * 10 + i32::from(digit - b'0'));
+        let number = digits
+            .iter()
+            .fold(0i32, |sum, digit| sum * 10 + i32::from(digit - b'0'));
         if number > best_number {
             best_number = number;
-            best = format!("{}.{}.{}", digits[0] as char, digits[1] as char, digits[2] as char);
+            best = format!(
+                "{}.{}.{}",
+                digits[0] as char, digits[1] as char, digits[2] as char
+            );
         }
     }
     best
@@ -163,7 +188,9 @@ fn anomaly_version(root: &Path) -> String {
 /// `std::filesystem::weakly_canonical` for a folder that exists: its absolute path with links
 /// followed, in the form the player would write it.
 fn canonical(path: &Path) -> PathBuf {
-    let Ok(full) = std::fs::canonicalize(path) else { return path.to_path_buf() };
+    let Ok(full) = std::fs::canonicalize(path) else {
+        return path.to_path_buf();
+    };
     plain_windows_path(full)
 }
 
@@ -195,11 +222,23 @@ pub fn identify_install(root_in: &Path) -> Option<GameInstall> {
         return None;
     }
     let root = canonical(root_in);
-    let exists = |parts: &[&str]| parts.iter().fold(root.clone(), |path, part| path.join(part)).exists();
-    let mut install = GameInstall { root: root.clone(), ..GameInstall::default() };
+    let exists = |parts: &[&str]| {
+        parts
+            .iter()
+            .fold(root.clone(), |path, part| path.join(part))
+            .exists()
+    };
+    let mut install = GameInstall {
+        root: root.clone(),
+        ..GameInstall::default()
+    };
 
     // Enhanced Editions: 64-bit xrEngine.exe in the root, with a per-game fsgame_<id>.ltx.
-    if exists(&["xrEngine.exe"]) || exists(&["fsgame_soc.ltx"]) || exists(&["fsgame_cs.ltx"]) || exists(&["fsgame_cop.ltx"]) {
+    if exists(&["xrEngine.exe"])
+        || exists(&["fsgame_soc.ltx"])
+        || exists(&["fsgame_cs.ltx"])
+        || exists(&["fsgame_cop.ltx"])
+    {
         install.edition = Edition::Enhanced;
         if exists(&["fsgame_soc.ltx"]) {
             install.game = Game::ShadowOfChernobyl;
@@ -223,7 +262,11 @@ pub fn identify_install(root_in: &Path) -> Option<GameInstall> {
 
     // Anomaly: its launcher, or its engine builds in bin\ (AnomalyDX11.exe and the others). Its
     // version is the newest of the changes<from>to<to>.txt notes shipped in the root ("1.5.3").
-    if exists(&["AnomalyLauncher.exe"]) || exists(&["bin", "AnomalyDX11.exe"]) || exists(&["bin", "AnomalyDX11AVX.exe"]) || exists(&["bin", "AnomalyDX9.exe"]) {
+    if exists(&["AnomalyLauncher.exe"])
+        || exists(&["bin", "AnomalyDX11.exe"])
+        || exists(&["bin", "AnomalyDX11AVX.exe"])
+        || exists(&["bin", "AnomalyDX9.exe"])
+    {
         install.game = Game::Anomaly;
         install.patch = anomaly_version(&root);
         install.store = detect_store(&root);
@@ -238,7 +281,11 @@ pub fn identify_install(root_in: &Path) -> Option<GameInstall> {
         }
     }
     // CoP original: Stalker-COP.exe launcher or DX11 renderer; CS shipped without either.
-    else if exists(&["Stalker-COP.exe"]) || exists(&["bin", "xrRender_R4.dll"]) || exists(&["patches", "xpatch_02.db"]) || exists(&["patches", "xpatch_01.db"]) {
+    else if exists(&["Stalker-COP.exe"])
+        || exists(&["bin", "xrRender_R4.dll"])
+        || exists(&["patches", "xpatch_02.db"])
+        || exists(&["patches", "xpatch_01.db"])
+    {
         install.game = Game::CallOfPripyat;
         if exists(&["patches", "xpatch_02.db"]) {
             install.patch = "1.6.02".to_string();
@@ -265,7 +312,10 @@ fn quoted_value(text: &[u8], key: &str, colon: bool, from: usize) -> Option<(Vec
     let space = |c: u8| matches!(c, b' ' | b'\t' | b'\n' | b'\x0B' | b'\x0C' | b'\r');
     let mut start = from;
     while start + quoted.len() <= text.len() {
-        let at = start + text[start..].windows(quoted.len()).position(|part| part == quoted)?;
+        let at = start
+            + text[start..]
+                .windows(quoted.len())
+                .position(|part| part == quoted)?;
         let mut pos = at + quoted.len();
         let skip = |pos: &mut usize| {
             while *pos < text.len() && space(text[*pos]) {
@@ -331,9 +381,32 @@ mod stores {
 
     #[link(name = "advapi32")]
     extern "system" {
-        fn RegOpenKeyExW(key: Hkey, sub_key: *const u16, options: u32, access: u32, result: *mut Hkey) -> i32;
-        fn RegEnumKeyExW(key: Hkey, index: u32, name: *mut u16, name_length: *mut u32, reserved: *mut u32, class: *mut u16, class_length: *mut u32, last_write: *mut c_void) -> i32;
-        fn RegGetValueW(key: Hkey, sub_key: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut c_void, data_size: *mut u32) -> i32;
+        fn RegOpenKeyExW(
+            key: Hkey,
+            sub_key: *const u16,
+            options: u32,
+            access: u32,
+            result: *mut Hkey,
+        ) -> i32;
+        fn RegEnumKeyExW(
+            key: Hkey,
+            index: u32,
+            name: *mut u16,
+            name_length: *mut u32,
+            reserved: *mut u32,
+            class: *mut u16,
+            class_length: *mut u32,
+            last_write: *mut c_void,
+        ) -> i32;
+        fn RegGetValueW(
+            key: Hkey,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut c_void,
+            data_size: *mut u32,
+        ) -> i32;
         fn RegCloseKey(key: Hkey) -> i32;
     }
 
@@ -348,11 +421,30 @@ mod stores {
         // SAFETY: the names are NUL-terminated and outlive the calls; the first call only asks
         // for the size, the second is given a buffer of that many bytes.
         unsafe {
-            if RegGetValueW(key, sub_key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) != ERROR_SUCCESS || size == 0 {
+            if RegGetValueW(
+                key,
+                sub_key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut size,
+            ) != ERROR_SUCCESS
+                || size == 0
+            {
                 return String::new();
             }
             let mut text = vec![0u16; (size as usize).div_ceil(2)];
-            if RegGetValueW(key, sub_key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut size) != ERROR_SUCCESS {
+            if RegGetValueW(
+                key,
+                sub_key.as_ptr(),
+                value.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                text.as_mut_ptr().cast(),
+                &mut size,
+            ) != ERROR_SUCCESS
+            {
                 return String::new();
             }
             let length = text.iter().position(|&c| c == 0).unwrap_or(text.len());
@@ -368,11 +460,16 @@ mod stores {
 
     /// GOG Galaxy: HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>\path
     pub fn find_gog(out: &mut Vec<PathBuf>) {
-        for root in ["SOFTWARE\\WOW6432Node\\GOG.com\\Games", "SOFTWARE\\GOG.com\\Games"] {
+        for root in [
+            "SOFTWARE\\WOW6432Node\\GOG.com\\Games",
+            "SOFTWARE\\GOG.com\\Games",
+        ] {
             let root = wide(root);
             let mut games: Hkey = 0;
             // SAFETY: the key name is NUL-terminated; `games` is closed below once opened.
-            if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, root.as_ptr(), 0, KEY_READ, &mut games) } != ERROR_SUCCESS {
+            if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, root.as_ptr(), 0, KEY_READ, &mut games) }
+                != ERROR_SUCCESS
+            {
                 continue;
             }
             let mut name = [0u16; 256];
@@ -380,7 +477,16 @@ mod stores {
                 let mut length = 256u32;
                 // SAFETY: `name` has room for the 256 characters `length` says it has.
                 let result = unsafe {
-                    RegEnumKeyExW(games, index, name.as_mut_ptr(), &mut length, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut())
+                    RegEnumKeyExW(
+                        games,
+                        index,
+                        name.as_mut_ptr(),
+                        &mut length,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    )
                 };
                 if result != ERROR_SUCCESS {
                     break;
@@ -396,32 +502,54 @@ mod stores {
 
     /// Steam: every library in libraryfolders.vdf, every folder under steamapps\common.
     pub fn find_steam(out: &mut Vec<PathBuf>) {
-        let mut steam = reg_string(HKEY_CURRENT_USER, &wide("Software\\Valve\\Steam"), "SteamPath");
+        let mut steam = reg_string(
+            HKEY_CURRENT_USER,
+            &wide("Software\\Valve\\Steam"),
+            "SteamPath",
+        );
         if steam.is_empty() {
-            steam = reg_string(HKEY_LOCAL_MACHINE, &wide("SOFTWARE\\WOW6432Node\\Valve\\Steam"), "InstallPath");
+            steam = reg_string(
+                HKEY_LOCAL_MACHINE,
+                &wide("SOFTWARE\\WOW6432Node\\Valve\\Steam"),
+                "InstallPath",
+            );
         }
         if steam.is_empty() {
             return;
         }
         let steam = PathBuf::from(steam);
-        let vdf = std::fs::read(steam.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();
+        let vdf =
+            std::fs::read(steam.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();
         let mut libraries = vec![steam];
         libraries.extend(steam_libraries(&vdf));
         for library in libraries {
-            let _ = for_each_directory_entry(&library.join("steamapps").join("common"), false, &mut |path| {
-                if is_directory(path) {
-                    add_candidate(out, path.to_path_buf());
-                }
-            });
+            let _ = for_each_directory_entry(
+                &library.join("steamapps").join("common"),
+                false,
+                &mut |path| {
+                    if is_directory(path) {
+                        add_candidate(out, path.to_path_buf());
+                    }
+                },
+            );
         }
     }
 
     /// Epic: %ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item (JSON with InstallLocation).
     pub fn find_epic(out: &mut Vec<PathBuf>) {
-        let Some(program_data) = std::env::var_os("ProgramData") else { return };
-        let manifests = PathBuf::from(program_data).join("Epic").join("EpicGamesLauncher").join("Data").join("Manifests");
+        let Some(program_data) = std::env::var_os("ProgramData") else {
+            return;
+        };
+        let manifests = PathBuf::from(program_data)
+            .join("Epic")
+            .join("EpicGamesLauncher")
+            .join("Data")
+            .join("Manifests");
         let _ = for_each_directory_entry(&manifests, false, &mut |path| {
-            let extension = path.extension().map(|e| lower(&e.to_string_lossy())).unwrap_or_default();
+            let extension = path
+                .extension()
+                .map(|e| lower(&e.to_string_lossy()))
+                .unwrap_or_default();
             if extension != "item" {
                 return;
             }
@@ -440,13 +568,19 @@ pub fn find_installs() -> Vec<GameInstall> {
     let mut result = Vec::new();
     #[cfg(windows)]
     {
-        let sources: [(Store, fn(&mut Vec<PathBuf>)); 3] = [(Store::Gog, stores::find_gog), (Store::Steam, stores::find_steam), (Store::Epic, stores::find_epic)];
+        let sources: [(Store, fn(&mut Vec<PathBuf>)); 3] = [
+            (Store::Gog, stores::find_gog),
+            (Store::Steam, stores::find_steam),
+            (Store::Epic, stores::find_epic),
+        ];
         let mut seen = std::collections::BTreeSet::new();
         for (store, find) in sources {
             let mut candidates = Vec::new();
             find(&mut candidates);
             for candidate in candidates {
-                let Some(mut install) = identify_install(&candidate) else { continue };
+                let Some(mut install) = identify_install(&candidate) else {
+                    continue;
+                };
                 if !seen.insert(lower(&crate::paths::path_to_utf8(&install.root))) {
                     continue;
                 }
@@ -475,7 +609,11 @@ mod tests {
         write_file_atomic(&soc.join("gamedata.db0"), b"").unwrap();
         write_file_atomic(&soc.join("gamedata.dbd"), b"").unwrap();
         let install = identify_install(&soc).unwrap();
-        assert!(install.game == Game::ShadowOfChernobyl && install.patch == "1.0006" && install.name() == "soc_original");
+        assert!(
+            install.game == Game::ShadowOfChernobyl
+                && install.patch == "1.0006"
+                && install.name() == "soc_original"
+        );
         assert!(install.fsgame.ends_with("fsgame.ltx") && install.store == Store::Unknown);
 
         let cs = root.join("steamapps").join("common").join("cs");
@@ -483,7 +621,12 @@ mod tests {
         write_file_atomic(&cs.join("resources").join("configs.db"), b"").unwrap();
         write_file_atomic(&cs.join("patches").join("xpatch_10.db"), b"").unwrap();
         let install = identify_install(&cs).unwrap();
-        assert!(install.game == Game::ClearSky && install.patch == "1.5.10" && install.store == Store::Steam && install.name() == "cs_original");
+        assert!(
+            install.game == Game::ClearSky
+                && install.patch == "1.5.10"
+                && install.store == Store::Steam
+                && install.name() == "cs_original"
+        );
 
         let cop = root.join("cop");
         write_file_atomic(&cop.join("fsgame.ltx"), b"").unwrap();
@@ -491,8 +634,19 @@ mod tests {
         write_file_atomic(&cop.join("patches").join("xpatch_02.db"), b"").unwrap();
         write_file_atomic(&cop.join("goggame-1207660573.info"), b"").unwrap();
         let install = identify_install(&cop).unwrap();
-        assert!(install.game == Game::CallOfPripyat && install.patch == "1.6.02" && install.store == Store::Gog);
-        assert_eq!((install.game.as_str(), install.edition.as_str(), install.store.as_str()), ("Call of Pripyat", "Original", "GOG"));
+        assert!(
+            install.game == Game::CallOfPripyat
+                && install.patch == "1.6.02"
+                && install.store == Store::Gog
+        );
+        assert_eq!(
+            (
+                install.game.as_str(),
+                install.edition.as_str(),
+                install.store.as_str()
+            ),
+            ("Call of Pripyat", "Original", "GOG")
+        );
 
         let ee = root.join("ee");
         write_file_atomic(&ee.join("xrEngine.exe"), b"").unwrap();
@@ -500,7 +654,11 @@ mod tests {
         write_file_atomic(&ee.join("fsgame_cs.ltx"), b"").unwrap();
         write_file_atomic(&ee.join(".egstore").join("x"), b"").unwrap();
         let install = identify_install(&ee).unwrap();
-        assert!(install.game == Game::ClearSky && install.edition == Edition::Enhanced && install.store == Store::Epic);
+        assert!(
+            install.game == Game::ClearSky
+                && install.edition == Edition::Enhanced
+                && install.store == Store::Epic
+        );
         assert!(install.name() == "cs_ee" && install.fsgame.ends_with("fsgame_cs.ltx"));
 
         // Anomaly: recognised by its launcher, its version from the update notes.
@@ -511,16 +669,32 @@ mod tests {
         write_file_atomic(&anomaly.join("changes152to153.txt"), b"").unwrap();
         write_file_atomic(&anomaly.join("changes.txt"), b"").unwrap();
         let install = identify_install(&anomaly).unwrap();
-        assert!(install.game == Game::Anomaly && install.patch == "1.5.3" && install.name() == "anomaly");
+        assert!(
+            install.game == Game::Anomaly
+                && install.patch == "1.5.3"
+                && install.name() == "anomaly"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn the_launchers_files() {
         let vdf = b"\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n\t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\Games\"\n\t}\n\t\"path\" 5 \"path\"\"\"\n}\n";
-        assert_eq!(steam_libraries(vdf), [PathBuf::from("C:\\Program Files (x86)\\Steam"), PathBuf::from("D:\\Games")]);
+        assert_eq!(
+            steam_libraries(vdf),
+            [
+                PathBuf::from("C:\\Program Files (x86)\\Steam"),
+                PathBuf::from("D:\\Games")
+            ]
+        );
         let item = b"{\n\t\"AppName\": \"x\",\n\t\"InstallLocation\" : \"E:\\\\Epic\\\\Stalker\",\n\t\"InstallLocation\": \"second\"\n}";
-        assert_eq!(epic_install_location(item), Some(PathBuf::from("E:\\Epic\\Stalker")));
-        assert_eq!(epic_install_location(b"{\"InstallLocation\" \"no colon\"}"), None);
+        assert_eq!(
+            epic_install_location(item),
+            Some(PathBuf::from("E:\\Epic\\Stalker"))
+        );
+        assert_eq!(
+            epic_install_location(b"{\"InstallLocation\" \"no colon\"}"),
+            None
+        );
     }
 }

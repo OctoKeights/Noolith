@@ -126,7 +126,10 @@ pub unsafe extern "C" fn noolith_materials_load(bytes: NoolithStr) -> *mut Nooli
     guard(std::ptr::null_mut(), || {
         let mut library = GameMaterialLibrary::default();
         library.load(bytes.bytes())?;
-        Ok(Box::into_raw(Box::new(NoolithMaterials { library: Rc::new(library), kept: Kept::default() })))
+        Ok(Box::into_raw(Box::new(NoolithMaterials {
+            library: Rc::new(library),
+            kept: Kept::default(),
+        })))
     })
 }
 
@@ -141,7 +144,10 @@ pub unsafe extern "C" fn noolith_materials_open(path: NoolithStr) -> *mut Noolit
         let bytes = std::fs::read(&path).map_err(|error| format!("{path}: {error}"))?;
         let mut library = GameMaterialLibrary::default();
         library.load(&bytes)?;
-        Ok(Box::into_raw(Box::new(NoolithMaterials { library: Rc::new(library), kept: Kept::default() })))
+        Ok(Box::into_raw(Box::new(NoolithMaterials {
+            library: Rc::new(library),
+            kept: Kept::default(),
+        })))
     })
 }
 
@@ -169,10 +175,16 @@ pub unsafe extern "C" fn noolith_materials_count(handle: *const NoolithMaterials
 /// # Safety
 /// As [`noolith_materials_load`]; `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_materials_get(handle: *const NoolithMaterials, index: usize, out: *mut NoolithMaterial) -> bool {
+pub unsafe extern "C" fn noolith_materials_get(
+    handle: *const NoolithMaterials,
+    index: usize,
+    out: *mut NoolithMaterial,
+) -> bool {
     guard(false, || {
         let handle = materials(handle)?;
-        let Some(m) = handle.library.materials().get(index) else { return Ok(false) };
+        let Some(m) = handle.library.materials().get(index) else {
+            return Ok(false);
+        };
         let [name] = handle.kept.keep([&m.name]);
         if let Some(out) = out.as_mut() {
             *out = NoolithMaterial {
@@ -199,8 +211,16 @@ pub unsafe extern "C" fn noolith_materials_get(handle: *const NoolithMaterials, 
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_materials_index_of(handle: *const NoolithMaterials, name: NoolithStr) -> i32 {
-    guard(-1, || Ok(materials(handle)?.library.index_of(&name.game()).map_or(-1, |i| i as i32)))
+pub unsafe extern "C" fn noolith_materials_index_of(
+    handle: *const NoolithMaterials,
+    name: NoolithStr,
+) -> i32 {
+    guard(-1, || {
+        Ok(materials(handle)?
+            .library
+            .index_of(&name.game())
+            .map_or(-1, |i| i as i32))
+    })
 }
 
 /// The index of the material with that id; -1 if none.
@@ -208,8 +228,16 @@ pub unsafe extern "C" fn noolith_materials_index_of(handle: *const NoolithMateri
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_materials_index_of_id(handle: *const NoolithMaterials, id: u32) -> i32 {
-    guard(-1, || Ok(materials(handle)?.library.index_of_id(id).map_or(-1, |i| i as i32)))
+pub unsafe extern "C" fn noolith_materials_index_of_id(
+    handle: *const NoolithMaterials,
+    id: u32,
+) -> i32 {
+    guard(-1, || {
+        Ok(materials(handle)?
+            .library
+            .index_of_id(id)
+            .map_or(-1, |i| i as i32))
+    })
 }
 
 pub const NOOLITH_PAIR_STEP_SOUNDS: i32 = 0;
@@ -224,11 +252,22 @@ pub const NOOLITH_PAIR_COLLIDE_MARKS: i32 = 4;
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_materials_pair_list(handle: *const NoolithMaterials, index0: i32, index1: i32, kind: i32, each: NoolithEachStr, user: *mut c_void) -> i32 {
+pub unsafe extern "C" fn noolith_materials_pair_list(
+    handle: *const NoolithMaterials,
+    index0: i32,
+    index1: i32,
+    kind: i32,
+    each: NoolithEachStr,
+    user: *mut c_void,
+) -> i32 {
     guard(-1, || {
         let handle = materials(handle)?;
-        let (Ok(a), Ok(b)) = (usize::try_from(index0), usize::try_from(index1)) else { return Ok(-1) };
-        let Some(pair) = handle.library.pair(a, b) else { return Ok(-1) };
+        let (Ok(a), Ok(b)) = (usize::try_from(index0), usize::try_from(index1)) else {
+            return Ok(-1);
+        };
+        let Some(pair) = handle.library.pair(a, b) else {
+            return Ok(-1);
+        };
         let list = match kind {
             NOOLITH_PAIR_STEP_SOUNDS => &pair.step_sounds,
             NOOLITH_PAIR_BREAKING_SOUNDS => &pair.breaking_sounds,
@@ -256,9 +295,16 @@ pub unsafe extern "C" fn noolith_materials_pair_count(handle: *const NoolithMate
 /// # Safety
 /// As [`noolith_materials_load`]; the out pointers may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_materials_pair_at(handle: *const NoolithMaterials, index: usize, id0: *mut u32, id1: *mut u32) -> bool {
+pub unsafe extern "C" fn noolith_materials_pair_at(
+    handle: *const NoolithMaterials,
+    index: usize,
+    id0: *mut u32,
+    id1: *mut u32,
+) -> bool {
     guard(false, || {
-        let Some(pair) = materials(handle)?.library.pairs().get(index) else { return Ok(false) };
+        let Some(pair) = materials(handle)?.library.pairs().get(index) else {
+            return Ok(false);
+        };
         if let Some(id0) = id0.as_mut() {
             *id0 = pair.mtl0;
         }
@@ -327,7 +373,10 @@ unsafe fn bullet<'a>(handle: *const NoolithBullet) -> Result<&'a NoolithBullet, 
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_bullet_new(shot: *const NoolithShot, ballistics: *const NoolithBallistics) -> *mut NoolithBullet {
+pub unsafe extern "C" fn noolith_bullet_new(
+    shot: *const NoolithShot,
+    ballistics: *const NoolithBallistics,
+) -> *mut NoolithBullet {
     guard(std::ptr::null_mut(), || {
         let s = shot.as_ref().ok_or("no shot")?;
         let b = ballistics.as_ref().ok_or("no ballistics")?;
@@ -366,7 +415,10 @@ pub unsafe extern "C" fn noolith_bullet_new(shot: *const NoolithShot, ballistics
             time_factor: b.time_factor,
             shadow_of_chernobyl: b.shadow_of_chernobyl,
         };
-        Ok(Box::into_raw(Box::new(NoolithBullet { bullet: RefCell::new(Bullet::new(&shot, &config)), kept: Kept::default() })))
+        Ok(Box::into_raw(Box::new(NoolithBullet {
+            bullet: RefCell::new(Bullet::new(&shot, &config)),
+            kept: Kept::default(),
+        })))
     })
 }
 
@@ -385,7 +437,12 @@ pub unsafe extern "C" fn noolith_bullet_free(bullet: *mut NoolithBullet) {
 /// # Safety
 /// As [`noolith_materials_load`]; `from` and `to` point at three floats each.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_bullet_advance(handle: *const NoolithBullet, delta_seconds: f32, from: *mut f32, to: *mut f32) -> bool {
+pub unsafe extern "C" fn noolith_bullet_advance(
+    handle: *const NoolithBullet,
+    delta_seconds: f32,
+    from: *mut f32,
+    to: *mut f32,
+) -> bool {
     guard(false, || {
         let (flying, a, b) = bullet(handle)?.bullet.borrow_mut().advance(delta_seconds);
         if let Some(from) = from.cast::<[f32; 3]>().as_mut() {
@@ -413,8 +470,21 @@ pub unsafe extern "C" fn noolith_bullet_done(handle: *const NoolithBullet) -> bo
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_bullet_hits_actor(handle: *const NoolithBullet, actor_probability: f32, weapon_probability: f32, shooter_factor: f32, distance: f32) -> bool {
-    guard(true, || Ok(bullet(handle)?.bullet.borrow().hits_actor(actor_probability, weapon_probability, shooter_factor, distance)))
+pub unsafe extern "C" fn noolith_bullet_hits_actor(
+    handle: *const NoolithBullet,
+    actor_probability: f32,
+    weapon_probability: f32,
+    shooter_factor: f32,
+    distance: f32,
+) -> bool {
+    guard(true, || {
+        Ok(bullet(handle)?.bullet.borrow().hits_actor(
+            actor_probability,
+            weapon_probability,
+            shooter_factor,
+            distance,
+        ))
+    })
 }
 
 /// The bullet meets a surface (X-Ray space) of a game material (by index of `materials`; -1 or
@@ -423,14 +493,35 @@ pub unsafe extern "C" fn noolith_bullet_hits_actor(handle: *const NoolithBullet,
 /// # Safety
 /// As [`noolith_materials_load`]; `point` and `normal` point at three floats; `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_bullet_hit_surface(handle: *const NoolithBullet, point: *const f32, normal: *const f32, materials: *const NoolithMaterials, material: i32, out: *mut NoolithImpact) -> bool {
+pub unsafe extern "C" fn noolith_bullet_hit_surface(
+    handle: *const NoolithBullet,
+    point: *const f32,
+    normal: *const f32,
+    materials: *const NoolithMaterials,
+    material: i32,
+    out: *mut NoolithImpact,
+) -> bool {
     guard(false, || {
         let point = point.cast::<[f32; 3]>().as_ref().ok_or("no point")?;
         let normal = normal.cast::<[f32; 3]>().as_ref().ok_or("no normal")?;
-        let found: Option<&GameMaterial> = materials.as_ref().and_then(|m| usize::try_from(material).ok().and_then(|i| m.library.materials().get(i)));
-        let impact: Impact = bullet(handle)?.bullet.borrow_mut().hit_surface(point, normal, found);
+        let found: Option<&GameMaterial> = materials.as_ref().and_then(|m| {
+            usize::try_from(material)
+                .ok()
+                .and_then(|i| m.library.materials().get(i))
+        });
+        let impact: Impact = bullet(handle)?
+            .bullet
+            .borrow_mut()
+            .hit_surface(point, normal, found);
         if let Some(out) = out.as_mut() {
-            *out = NoolithImpact { power: impact.power, impulse: impact.impulse, stopped: impact.stopped, ricochet: impact.ricochet, pierced: impact.pierced, passed: impact.passed };
+            *out = NoolithImpact {
+                power: impact.power,
+                impulse: impact.impulse,
+                stopped: impact.stopped,
+                ricochet: impact.ricochet,
+                pierced: impact.pierced,
+                passed: impact.passed,
+            };
         }
         Ok(true)
     })
@@ -442,11 +533,23 @@ pub unsafe extern "C" fn noolith_bullet_hit_surface(handle: *const NoolithBullet
 /// # Safety
 /// As [`noolith_materials_load`]; `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_bullet_make_hit(handle: *const NoolithBullet, impact: *const NoolithImpact, bone: NoolithStr, out: *mut NoolithHit) -> bool {
+pub unsafe extern "C" fn noolith_bullet_make_hit(
+    handle: *const NoolithBullet,
+    impact: *const NoolithImpact,
+    bone: NoolithStr,
+    out: *mut NoolithHit,
+) -> bool {
     guard(false, || {
         let handle = bullet(handle)?;
         let i = impact.as_ref().ok_or("no impact")?;
-        let impact = Impact { power: i.power, impulse: i.impulse, stopped: i.stopped, ricochet: i.ricochet, pierced: i.pierced, passed: i.passed };
+        let impact = Impact {
+            power: i.power,
+            impulse: i.impulse,
+            stopped: i.stopped,
+            ricochet: i.ricochet,
+            pierced: i.pierced,
+            passed: i.passed,
+        };
         let hit = handle.bullet.borrow().make_hit(&impact, &bone.game());
         let [bone] = handle.kept.keep([&hit.bone]);
         if let Some(out) = out.as_mut() {
@@ -485,7 +588,10 @@ unsafe fn creature<'a>(handle: *const NoolithCreature) -> Result<&'a NoolithCrea
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_creature_new(ini: *const NoolithIni, section: NoolithStr) -> *mut NoolithCreature {
+pub unsafe extern "C" fn noolith_creature_new(
+    ini: *const NoolithIni,
+    section: NoolithStr,
+) -> *mut NoolithCreature {
     guard(std::ptr::null_mut(), || {
         let ini = &ini.as_ref().ok_or("no ini")?.ini;
         let s = noolith_data::text::lower(&section.game());
@@ -496,15 +602,24 @@ pub unsafe extern "C" fn noolith_creature_new(ini: *const NoolithIni, section: N
         condition.load(ini, &s);
         // What its body is to a bullet: stalkers are human; monsters by their build (X-Ray's
         // bones' materials).
-        let stalker = ini.read_string(&s, "class").is_some_and(|class| class == "AI_STL_S" || class == "AI_STL");
+        let stalker = ini
+            .read_string(&s, "class")
+            .is_some_and(|class| class == "AI_STL_S" || class == "AI_STL");
         if let Some(bones) = ini.read_string(&s, "bones_protection_sect") {
             let mut armor = BoneProtections::default();
             armor.formula = ArmorFormula::Npc;
             armor.load(ini, bones);
             condition.bone_armor = Some(Rc::new(armor));
         }
-        let body_material = to_game_bytes(if stalker { "creatures\\human" } else { "creatures\\medium" });
-        Ok(Box::into_raw(Box::new(NoolithCreature { condition: RefCell::new(condition), body_material })))
+        let body_material = to_game_bytes(if stalker {
+            "creatures\\human"
+        } else {
+            "creatures\\medium"
+        });
+        Ok(Box::into_raw(Box::new(NoolithCreature {
+            condition: RefCell::new(condition),
+            body_material,
+        })))
     })
 }
 
@@ -522,8 +637,12 @@ pub unsafe extern "C" fn noolith_creature_free(creature: *mut NoolithCreature) {
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_creature_body_material(handle: *const NoolithCreature) -> NoolithStr {
-    guard(NoolithStr::EMPTY, || Ok(NoolithStr::of(&creature(handle)?.body_material)))
+pub unsafe extern "C" fn noolith_creature_body_material(
+    handle: *const NoolithCreature,
+) -> NoolithStr {
+    guard(NoolithStr::EMPTY, || {
+        Ok(NoolithStr::of(&creature(handle)?.body_material))
+    })
 }
 
 /// A hit; true if it killed them.
@@ -531,7 +650,10 @@ pub unsafe extern "C" fn noolith_creature_body_material(handle: *const NoolithCr
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_creature_hit(handle: *const NoolithCreature, hit: *const NoolithHit) -> bool {
+pub unsafe extern "C" fn noolith_creature_hit(
+    handle: *const NoolithCreature,
+    hit: *const NoolithHit,
+) -> bool {
     guard(false, || {
         let h = hit.as_ref().ok_or("no hit")?;
         let hit = Hit {
@@ -561,7 +683,10 @@ pub unsafe extern "C" fn noolith_creature_hit(handle: *const NoolithCreature, hi
 /// # Safety
 /// As [`noolith_materials_load`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_creature_update(handle: *const NoolithCreature, game_seconds: f32) -> bool {
+pub unsafe extern "C" fn noolith_creature_update(
+    handle: *const NoolithCreature,
+    game_seconds: f32,
+) -> bool {
     guard(false, || {
         let mut c = creature(handle)?.condition.borrow_mut();
         if !c.alive() {
@@ -592,7 +717,9 @@ pub unsafe extern "C" fn noolith_creature_health(handle: *const NoolithCreature)
 /// As [`noolith_materials_load`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_creature_last_hitter(handle: *const NoolithCreature) -> u32 {
-    guard(0xFFFF, || Ok(creature(handle)?.condition.borrow().last_hitter))
+    guard(0xFFFF, || {
+        Ok(creature(handle)?.condition.borrow().last_hitter)
+    })
 }
 
 /// Dead without a hit (a body the level starts with).

@@ -20,7 +20,13 @@ pub(crate) struct PackBuf<'a> {
 impl<'a> PackBuf<'a> {
     /// `oc_pack_readinit`.
     pub(crate) fn new(data: &'a [u8]) -> Self {
-        Self { window: 0, data, ptr: 0, bits: 0, eof: false }
+        Self {
+            window: 0,
+            data,
+            ptr: 0,
+            bits: 0,
+            eof: false,
+        }
     }
 
     fn refill(&mut self, bits: i32) -> u64 {

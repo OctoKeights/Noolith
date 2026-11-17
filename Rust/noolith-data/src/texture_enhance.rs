@@ -11,7 +11,10 @@
 //! bc7enc_rdo.
 
 use crate::text::clamp_f32;
-use crate::texture::{mip_data_size, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, NTEX_FLAG_HAS_ALPHA, NTEX_FLAG_SRGB, NTEX_HEADER_SIZE, NTEX_MAGIC, NTEX_MIP_SIZE, NTEX_VERSION};
+use crate::texture::{
+    mip_data_size, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole,
+    NTEX_FLAG_HAS_ALPHA, NTEX_FLAG_SRGB, NTEX_HEADER_SIZE, NTEX_MAGIC, NTEX_MIP_SIZE, NTEX_VERSION,
+};
 use rustbcx::bc7decomp;
 use rustbcx::bc7enc::{Bc7Enc, CompressBlockParams};
 use rustbcx::rgbcx::{self, Bc1ApproxMode, Rgbcx};
@@ -69,7 +72,14 @@ pub struct TextureEnhanceOptions {
 
 impl Default for TextureEnhanceOptions {
     fn default() -> TextureEnhanceOptions {
-        TextureEnhanceOptions { enabled: true, scale: 2, sharpen: 0.5, contrast: 1.05, max_size: 4096, gpu: None }
+        TextureEnhanceOptions {
+            enabled: true,
+            scale: 2,
+            sharpen: 0.5,
+            contrast: 1.05,
+            max_size: 4096,
+            gpu: None,
+        }
     }
 }
 
@@ -83,7 +93,11 @@ struct Rgba {
 
 impl Rgba {
     fn new(width: u32, height: u32, fill: f32) -> Rgba {
-        Rgba { width, height, px: vec![fill; width as usize * height as usize * 4] }
+        Rgba {
+            width,
+            height,
+            px: vec![fill; width as usize * height as usize * 4],
+        }
     }
 
     fn index(&self, x: u32, y: u32) -> usize {
@@ -109,11 +123,22 @@ struct Encoders {
 
 fn encoders() -> &'static Encoders {
     static ENCODERS: OnceLock<Encoders> = OnceLock::new();
-    ENCODERS.get_or_init(|| Encoders { rgbcx: Rgbcx::new(Bc1ApproxMode::Ideal), bc7: Bc7Enc::new() })
+    ENCODERS.get_or_init(|| Encoders {
+        rgbcx: Rgbcx::new(Bc1ApproxMode::Ideal),
+        bc7: Bc7Enc::new(),
+    })
 }
 
 fn is_block(format: PixelFormat) -> bool {
-    matches!(format, PixelFormat::Bc1 | PixelFormat::Bc2 | PixelFormat::Bc3 | PixelFormat::Bc4 | PixelFormat::Bc5 | PixelFormat::Bc7)
+    matches!(
+        format,
+        PixelFormat::Bc1
+            | PixelFormat::Bc2
+            | PixelFormat::Bc3
+            | PixelFormat::Bc4
+            | PixelFormat::Bc5
+            | PixelFormat::Bc7
+    )
 }
 
 fn block_bytes(format: PixelFormat) -> usize {
@@ -145,18 +170,31 @@ fn unpack_bc2(block: &[u8], out: &mut [[u8; 4]; 16]) {
 fn decode(image: &TextureImage) -> Result<Rgba, String> {
     // Checked before allocating: the size comes from the file for a decoded .ntex.
     let available = image.mips.first().map_or(0, |mip| mip.data_size);
-    if image.width == 0 || image.height == 0 || available > image.data.len() as u64 || available < mip_data_size(image.format, image.width, image.height) {
+    if image.width == 0
+        || image.height == 0
+        || available > image.data.len() as u64
+        || available < mip_data_size(image.format, image.width, image.height)
+    {
         return Err("enhance: truncated mip 0".to_string());
     }
     // (The C++ finds this out at the first pixel.)
-    if !is_block(image.format) && !matches!(image.format, PixelFormat::Bgra8 | PixelFormat::Rgba8 | PixelFormat::G8) {
+    if !is_block(image.format)
+        && !matches!(
+            image.format,
+            PixelFormat::Bgra8 | PixelFormat::Rgba8 | PixelFormat::G8
+        )
+    {
         return Err("enhance: unsupported format".to_string());
     }
     let mut img = Rgba::new(image.width, image.height, 1.0);
     let src = &image.data;
 
     if is_block(image.format) {
-        let (bw, bh, bytes) = (img.width.div_ceil(4), img.height.div_ceil(4), block_bytes(image.format));
+        let (bw, bh, bytes) = (
+            img.width.div_ceil(4),
+            img.height.div_ceil(4),
+            block_bytes(image.format),
+        );
         for by in 0..bh {
             for bx in 0..bw {
                 let b = &src[(by as usize * bw as usize + bx as usize) * bytes..][..bytes];
@@ -170,7 +208,9 @@ fn decode(image: &TextureImage) -> Result<Rgba, String> {
                         rgbcx::unpack_bc3(first16(b), &mut block, Bc1ApproxMode::Ideal);
                     }
                     PixelFormat::Bc4 => rgbcx::unpack_bc4(first8(b), block.as_flattened_mut(), 4),
-                    PixelFormat::Bc5 => rgbcx::unpack_bc5(first16(b), block.as_flattened_mut(), 0, 1, 4),
+                    PixelFormat::Bc5 => {
+                        rgbcx::unpack_bc5(first16(b), block.as_flattened_mut(), 0, 1, 4)
+                    }
                     PixelFormat::Bc7 => {
                         bc7decomp::unpack_bc7(first16(b), &mut block);
                     }
@@ -227,11 +267,20 @@ fn decode(image: &TextureImage) -> Result<Rgba, String> {
 fn cubic_weights(t: f32) -> [f32; 4] {
     let t2 = t * t;
     let t3 = t2 * t;
-    [-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2]
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
 }
 
 fn upscale(input: &Rgba, scale: u32) -> Rgba {
-    let mut out = Rgba::new(input.width.wrapping_mul(scale), input.height.wrapping_mul(scale), 0.0);
+    let mut out = Rgba::new(
+        input.width.wrapping_mul(scale),
+        input.height.wrapping_mul(scale),
+        0.0,
+    );
     let wrap = |v: i32, n: i32| ((v % n) + n) % n;
     for y in 0..out.height {
         let sy = (y as f32 + 0.5) / scale as f32 - 0.5;
@@ -246,7 +295,10 @@ fn upscale(input: &Rgba, scale: u32) -> Rgba {
                 let yy = wrap(iy - 1 + j as i32, input.height as i32);
                 for (i, weight_x) in wx.iter().enumerate() {
                     let w = weight_x * weight_y;
-                    let s = input.at(wrap(ix - 1 + i as i32, input.width as i32) as u32, yy as u32);
+                    let s = input.at(
+                        wrap(ix - 1 + i as i32, input.width as i32) as u32,
+                        yy as u32,
+                    );
                     for c in 0..4 {
                         acc[c] += w * s[c];
                     }
@@ -301,7 +353,10 @@ fn downsample(input: &Rgba) -> Rgba {
             let mut n = 0;
             for j in 0..2 {
                 for i in 0..2 {
-                    let (xx, yy) = ((input.width - 1).min(x * 2 + i), (input.height - 1).min(y * 2 + j));
+                    let (xx, yy) = (
+                        (input.width - 1).min(x * 2 + i),
+                        (input.height - 1).min(y * 2 + j),
+                    );
                     let s = input.at(xx, yy);
                     for c in 0..4 {
                         acc[c] += s[c];
@@ -328,8 +383,18 @@ fn encode(img: &Rgba, format: PixelFormat, out: &mut Vec<u8>) -> Result<(), Stri
             for x in 0..img.width {
                 let s = img.at(x, y);
                 match format {
-                    PixelFormat::Bgra8 => out.extend_from_slice(&[to_byte(s[2]), to_byte(s[1]), to_byte(s[0]), to_byte(s[3])]),
-                    PixelFormat::Rgba8 => out.extend_from_slice(&[to_byte(s[0]), to_byte(s[1]), to_byte(s[2]), to_byte(s[3])]),
+                    PixelFormat::Bgra8 => out.extend_from_slice(&[
+                        to_byte(s[2]),
+                        to_byte(s[1]),
+                        to_byte(s[0]),
+                        to_byte(s[3]),
+                    ]),
+                    PixelFormat::Rgba8 => out.extend_from_slice(&[
+                        to_byte(s[0]),
+                        to_byte(s[1]),
+                        to_byte(s[2]),
+                        to_byte(s[3]),
+                    ]),
                     PixelFormat::G8 => out.push(to_byte(s[0])),
                     _ => return Err("enhance: unsupported format".to_string()),
                 }
@@ -340,14 +405,21 @@ fn encode(img: &Rgba, format: PixelFormat, out: &mut Vec<u8>) -> Result<(), Stri
 
     let encoders = encoders();
     let bc7 = CompressBlockParams::new();
-    let (bw, bh, bytes) = (img.width.div_ceil(4), img.height.div_ceil(4), block_bytes(format));
+    let (bw, bh, bytes) = (
+        img.width.div_ceil(4),
+        img.height.div_ceil(4),
+        block_bytes(format),
+    );
     for by in 0..bh {
         for bx in 0..bw {
             let mut block = [[0u8; 4]; 16];
             for py in 0..4u32 {
                 for pxl in 0..4u32 {
                     // Small mips: repeat edge pixels into the block.
-                    let (x, y) = ((img.width - 1).min(bx * 4 + pxl), (img.height - 1).min(by * 4 + py));
+                    let (x, y) = (
+                        (img.width - 1).min(bx * 4 + pxl),
+                        (img.height - 1).min(by * 4 + py),
+                    );
                     let s = img.at(x, y);
                     for c in 0..4 {
                         block[(py * 4 + pxl) as usize][c] = to_byte(s[c]);
@@ -357,7 +429,9 @@ fn encode(img: &Rgba, format: PixelFormat, out: &mut Vec<u8>) -> Result<(), Stri
             let mut small = [0u8; 8];
             let mut encoded = [0u8; 16];
             match format {
-                PixelFormat::Bc1 => encoders.rgbcx.encode_bc1(10, &mut small, &block, false, false, None),
+                PixelFormat::Bc1 => encoders
+                    .rgbcx
+                    .encode_bc1(10, &mut small, &block, false, false, None),
                 PixelFormat::Bc3 => encoders.rgbcx.encode_bc3(10, &mut encoded, &block),
                 PixelFormat::Bc4 => rgbcx::encode_bc4(&mut small, block.as_flattened(), 4),
                 PixelFormat::Bc5 => rgbcx::encode_bc5(&mut encoded, block.as_flattened(), 0, 1, 4),
@@ -379,16 +453,25 @@ struct BigJobs {
     changed: Condvar,
 }
 
-static BIG_JOBS: BigJobs = BigJobs { running: Mutex::new(0), changed: Condvar::new() };
+static BIG_JOBS: BigJobs = BigJobs {
+    running: Mutex::new(0),
+    changed: Condvar::new(),
+};
 
 /// A big job's place among the two that may run; given back when it is dropped.
 struct BigJob;
 
 impl BigJob {
     fn acquire() -> BigJob {
-        let mut running = BIG_JOBS.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut running = BIG_JOBS
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         while *running >= 2 {
-            running = BIG_JOBS.changed.wait(running).unwrap_or_else(|poisoned| poisoned.into_inner());
+            running = BIG_JOBS
+                .changed
+                .wait(running)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         *running += 1;
         BigJob
@@ -397,7 +480,10 @@ impl BigJob {
 
 impl Drop for BigJob {
     fn drop(&mut self) {
-        *BIG_JOBS.running.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
+        *BIG_JOBS
+            .running
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
         BIG_JOBS.changed.notify_one();
     }
 }
@@ -411,11 +497,19 @@ fn is_colour_role(role: TextureRole) -> bool {
 }
 
 fn is_upscale_role(role: TextureRole) -> bool {
-    is_colour_role(role) || matches!(role, TextureRole::Bump | TextureRole::BumpError | TextureRole::Normal)
+    is_colour_role(role)
+        || matches!(
+            role,
+            TextureRole::Bump | TextureRole::BumpError | TextureRole::Normal
+        )
 }
 
 /// Returns true if the image was changed. Fails on undecodable data.
-pub fn enhance_texture(image: &mut TextureImage, role: TextureRole, options: &TextureEnhanceOptions) -> Result<bool, String> {
+pub fn enhance_texture(
+    image: &mut TextureImage,
+    role: TextureRole,
+    options: &TextureEnhanceOptions,
+) -> Result<bool, String> {
     if !options.enabled
         || image.kind != TextureKind::Texture2D
         || image.faces != 1
@@ -428,11 +522,17 @@ pub fn enhance_texture(image: &mut TextureImage, role: TextureRole, options: &Te
         return Ok(false);
     }
     let scale = options.scale.max(1);
-    if image.width.wrapping_mul(scale) > options.max_size || image.height.wrapping_mul(scale) > options.max_size || image.width < 4 || image.height < 4 {
+    if image.width.wrapping_mul(scale) > options.max_size
+        || image.height.wrapping_mul(scale) > options.max_size
+        || image.width < 4
+        || image.height < 4
+    {
         return Ok(false);
     }
 
-    let big = u64::from(image.width) * u64::from(image.height) * u64::from(scale) * u64::from(scale) > 2048 * 2048;
+    let big =
+        u64::from(image.width) * u64::from(image.height) * u64::from(scale) * u64::from(scale)
+            > 2048 * 2048;
     let _big_job = big.then(BigJob::acquire);
 
     let mut top = decode(image)?;
@@ -449,7 +549,10 @@ pub fn enhance_texture(image: &mut TextureImage, role: TextureRole, options: &Te
 
     // On the graphics card when there is one: upscale, sharpen, mips and block compression.
     if let Some(gpu) = &options.gpu {
-        if matches!(format, PixelFormat::Bc1 | PixelFormat::Bc3 | PixelFormat::Bc4 | PixelFormat::Bc5) {
+        if matches!(
+            format,
+            PixelFormat::Bc1 | PixelFormat::Bc3 | PixelFormat::Bc4 | PixelFormat::Bc5
+        ) {
             let job = GpuTextureJob {
                 width: image.width,
                 height: image.height,
@@ -489,7 +592,13 @@ pub fn enhance_texture(image: &mut TextureImage, role: TextureRole, options: &Te
         }
         let before = data.len();
         encode(&level, format, &mut data)?;
-        mips.push(NtexMip { width: level.width, height: level.height, depth: 1, reserved: 0, data_size: (data.len() - before) as u64 });
+        mips.push(NtexMip {
+            width: level.width,
+            height: level.height,
+            depth: 1,
+            reserved: 0,
+            data_size: (data.len() - before) as u64,
+        });
         if level.width == 1 && level.height == 1 {
             break;
         }
@@ -524,8 +633,20 @@ pub fn decode_ntex(ntex: &[u8]) -> Result<DecodedTexture, String> {
     if ntex.len() < NTEX_HEADER_SIZE {
         return Err("not an .ntex file".to_string());
     }
-    let field = |index: usize| u32::from_le_bytes(ntex[index * 4..index * 4 + 4].try_into().expect("4 bytes"));
-    let (magic, version, format, kind, width, height, mip_count, flags, role) = (field(0), field(1), field(2), field(3), field(4), field(5), field(8), field(9), field(10));
+    let field = |index: usize| {
+        u32::from_le_bytes(ntex[index * 4..index * 4 + 4].try_into().expect("4 bytes"))
+    };
+    let (magic, version, format, kind, width, height, mip_count, flags, role) = (
+        field(0),
+        field(1),
+        field(2),
+        field(3),
+        field(4),
+        field(5),
+        field(8),
+        field(9),
+        field(10),
+    );
     if magic != NTEX_MAGIC || version != NTEX_VERSION {
         return Err("not an .ntex file (or another version)".to_string());
     }
@@ -546,8 +667,16 @@ pub fn decode_ntex(ntex: &[u8]) -> Result<DecodedTexture, String> {
         ..TextureImage::default()
     };
     for entry in ntex[NTEX_HEADER_SIZE..mip_table].chunks_exact(NTEX_MIP_SIZE) {
-        let field = |index: usize| u32::from_le_bytes(entry[index * 4..index * 4 + 4].try_into().expect("4 bytes"));
-        image.mips.push(NtexMip { width: field(0), height: field(1), depth: field(2), reserved: field(3), data_size: u64::from_le_bytes(entry[16..24].try_into().expect("8 bytes")) });
+        let field = |index: usize| {
+            u32::from_le_bytes(entry[index * 4..index * 4 + 4].try_into().expect("4 bytes"))
+        };
+        image.mips.push(NtexMip {
+            width: field(0),
+            height: field(1),
+            depth: field(2),
+            reserved: field(3),
+            data_size: u64::from_le_bytes(entry[16..24].try_into().expect("8 bytes")),
+        });
     }
     image.data = ntex[mip_table..].to_vec();
     let rgba = decode(&image)?;
@@ -557,7 +686,14 @@ pub fn decode_ntex(ntex: &[u8]) -> Result<DecodedTexture, String> {
     for p in rgba.px.chunks_exact(4) {
         bgra.extend_from_slice(&[q(p[2]), q(p[1]), q(p[0]), q(p[3])]);
     }
-    Ok(DecodedTexture { width: rgba.width, height: rgba.height, bgra, role, srgb: flags & NTEX_FLAG_SRGB != 0, has_alpha: flags & NTEX_FLAG_HAS_ALPHA != 0 })
+    Ok(DecodedTexture {
+        width: rgba.width,
+        height: rgba.height,
+        bgra,
+        role,
+        srgb: flags & NTEX_FLAG_SRGB != 0,
+        has_alpha: flags & NTEX_FLAG_HAS_ALPHA != 0,
+    })
 }
 
 #[cfg(test)]
@@ -567,8 +703,26 @@ mod tests {
 
     /// A texture of one mip, every pixel the same.
     fn solid(format: PixelFormat, width: u32, height: u32, pixel: &[u8]) -> TextureImage {
-        let data: Vec<u8> = pixel.iter().copied().cycle().take(pixel.len() * (width * height) as usize).collect();
-        TextureImage { format, width, height, mips: vec![NtexMip { width, height, depth: 1, reserved: 0, data_size: data.len() as u64 }], data, ..TextureImage::default() }
+        let data: Vec<u8> = pixel
+            .iter()
+            .copied()
+            .cycle()
+            .take(pixel.len() * (width * height) as usize)
+            .collect();
+        TextureImage {
+            format,
+            width,
+            height,
+            mips: vec![NtexMip {
+                width,
+                height,
+                depth: 1,
+                reserved: 0,
+                data_size: data.len() as u64,
+            }],
+            data,
+            ..TextureImage::default()
+        }
     }
 
     #[test]
@@ -576,7 +730,12 @@ mod tests {
         let options = TextureEnhanceOptions::default();
         let image = solid(PixelFormat::Rgba8, 8, 8, &[10, 20, 30, 255]);
 
-        for role in [TextureRole::Lightmap, TextureRole::Mask, TextureRole::Sky, TextureRole::Ui] {
+        for role in [
+            TextureRole::Lightmap,
+            TextureRole::Mask,
+            TextureRole::Sky,
+            TextureRole::Ui,
+        ] {
             let mut same = image.clone();
             assert_eq!(enhance_texture(&mut same, role, &options), Ok(false));
             assert_eq!(same, image);
@@ -592,33 +751,67 @@ mod tests {
         assert_eq!(changes(&|_, _| {}), Ok(true));
         assert_eq!(changes(&|_, options| options.enabled = false), Ok(false));
         assert_eq!(changes(&|_, options| options.max_size = 15), Ok(false));
-        assert_eq!(changes(&|image, _| image.kind = TextureKind::Cube), Ok(false));
+        assert_eq!(
+            changes(&|image, _| image.kind = TextureKind::Cube),
+            Ok(false)
+        );
         assert_eq!(changes(&|image, _| image.faces = 6), Ok(false));
         assert_eq!(changes(&|image, _| image.depth = 2), Ok(false));
         assert_eq!(changes(&|image, _| image.width = 3), Ok(false));
-        assert_eq!(changes(&|image, _| image.format = PixelFormat::Rgba16F), Ok(false));
+        assert_eq!(
+            changes(&|image, _| image.format = PixelFormat::Rgba16F),
+            Ok(false)
+        );
         assert_eq!(changes(&|image, _| image.mips.clear()), Ok(false));
         // Data that isn't all there is an error, and the image stays as it was.
-        assert_eq!(changes(&|image, _| image.data.truncate(100)), Err("enhance: truncated mip 0".to_string()));
+        assert_eq!(
+            changes(&|image, _| image.data.truncate(100)),
+            Err("enhance: truncated mip 0".to_string())
+        );
     }
 
     #[test]
     fn a_normal_map_of_one_colour_is_twice_the_size_and_the_same_colour() {
         let mut image = solid(PixelFormat::Bgra8, 4, 8, &[30, 20, 10, 200]);
-        assert_eq!(enhance_texture(&mut image, TextureRole::Normal, &TextureEnhanceOptions::default()), Ok(true));
-        assert_eq!((image.format, image.width, image.height), (PixelFormat::Bgra8, 8, 16));
+        assert_eq!(
+            enhance_texture(
+                &mut image,
+                TextureRole::Normal,
+                &TextureEnhanceOptions::default()
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            (image.format, image.width, image.height),
+            (PixelFormat::Bgra8, 8, 16)
+        );
         // One more mip than before: the new top and the old size under it.
-        let sizes: Vec<(u32, u32, u64)> = image.mips.iter().map(|mip| (mip.width, mip.height, mip.data_size)).collect();
+        let sizes: Vec<(u32, u32, u64)> = image
+            .mips
+            .iter()
+            .map(|mip| (mip.width, mip.height, mip.data_size))
+            .collect();
         assert_eq!(sizes, [(8, 16, 8 * 16 * 4), (4, 8, 4 * 8 * 4)]);
-        assert!(image.data.chunks_exact(4).all(|pixel| pixel == [30, 20, 10, 200]));
+        assert!(image
+            .data
+            .chunks_exact(4)
+            .all(|pixel| pixel == [30, 20, 10, 200]));
         assert!(!image.has_alpha);
     }
 
     #[test]
     fn colour_textures_get_more_contrast_and_scale_1_keeps_the_size() {
-        let options = TextureEnhanceOptions { scale: 1, sharpen: 0.0, contrast: 2.0, ..TextureEnhanceOptions::default() };
+        let options = TextureEnhanceOptions {
+            scale: 1,
+            sharpen: 0.0,
+            contrast: 2.0,
+            ..TextureEnhanceOptions::default()
+        };
         let mut image = solid(PixelFormat::G8, 4, 4, &[191]);
-        assert_eq!(enhance_texture(&mut image, TextureRole::Diffuse, &options), Ok(true));
+        assert_eq!(
+            enhance_texture(&mut image, TextureRole::Diffuse, &options),
+            Ok(true)
+        );
         assert_eq!((image.width, image.height, image.mips.len()), (4, 4, 1));
         // 191/255 is a quarter above mid grey; twice the contrast makes that a half: white.
         assert_eq!(image.data, [255; 16]);
@@ -628,20 +821,42 @@ mod tests {
     fn bc1_stays_bc1_unless_it_has_see_through_pixels() {
         let options = TextureEnhanceOptions::default();
         // Colour 0 above colour 1 and every pixel colour 0: four opaque colours.
-        let mut opaque = solid(PixelFormat::Bc1, 4, 4, &[0xFF, 0xFF, 0x00, 0x00, 0, 0, 0, 0]);
-        assert_eq!(enhance_texture(&mut opaque, TextureRole::Normal, &options), Ok(true));
-        assert_eq!((opaque.format, opaque.width, opaque.has_alpha), (PixelFormat::Bc1, 8, false));
+        let mut opaque = solid(
+            PixelFormat::Bc1,
+            4,
+            4,
+            &[0xFF, 0xFF, 0x00, 0x00, 0, 0, 0, 0],
+        );
+        assert_eq!(
+            enhance_texture(&mut opaque, TextureRole::Normal, &options),
+            Ok(true)
+        );
+        assert_eq!(
+            (opaque.format, opaque.width, opaque.has_alpha),
+            (PixelFormat::Bc1, 8, false)
+        );
         assert_eq!(opaque.data.len(), 4 * 8 + 8);
 
         // Colour 0 not above colour 1 and every pixel the fourth: all see-through.
-        let mut clear = solid(PixelFormat::Bc1, 4, 4, &[0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
-        assert_eq!(enhance_texture(&mut clear, TextureRole::Normal, &options), Ok(true));
+        let mut clear = solid(
+            PixelFormat::Bc1,
+            4,
+            4,
+            &[0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF],
+        );
+        assert_eq!(
+            enhance_texture(&mut clear, TextureRole::Normal, &options),
+            Ok(true)
+        );
         assert_eq!((clear.format, clear.has_alpha), (PixelFormat::Bc3, true));
         assert_eq!(clear.data.len(), 4 * 16 + 16);
 
         // BC2 has no encoder and comes out as BC3.
         let mut bc2 = solid(PixelFormat::Bc2, 4, 4, &[0xFF; 16]);
-        assert_eq!(enhance_texture(&mut bc2, TextureRole::Bump, &options), Ok(true));
+        assert_eq!(
+            enhance_texture(&mut bc2, TextureRole::Bump, &options),
+            Ok(true)
+        );
         assert_eq!((bc2.format, bc2.has_alpha), (PixelFormat::Bc3, false));
     }
 
@@ -650,27 +865,75 @@ mod tests {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&asked);
         let gpu: Arc<GpuTextureFn> = Arc::new(move |job: &GpuTextureJob| {
-            record.lock().unwrap().push((job.format, job.width, job.height, job.scale, job.colour, job.mip_count, job.rgba.len()));
-            (job.format == PixelFormat::Bc4).then(|| GpuTextureResult { width: 80, height: 40, mips: vec![NtexMip { width: 80, height: 40, depth: 1, reserved: 0, data_size: 3 }], data: vec![1, 2, 3] })
+            record.lock().unwrap().push((
+                job.format,
+                job.width,
+                job.height,
+                job.scale,
+                job.colour,
+                job.mip_count,
+                job.rgba.len(),
+            ));
+            (job.format == PixelFormat::Bc4).then(|| GpuTextureResult {
+                width: 80,
+                height: 40,
+                mips: vec![NtexMip {
+                    width: 80,
+                    height: 40,
+                    depth: 1,
+                    reserved: 0,
+                    data_size: 3,
+                }],
+                data: vec![1, 2, 3],
+            })
         });
-        let options = TextureEnhanceOptions { gpu: Some(gpu), ..TextureEnhanceOptions::default() };
+        let options = TextureEnhanceOptions {
+            gpu: Some(gpu),
+            ..TextureEnhanceOptions::default()
+        };
 
         // It does BC4 here: what it hands back is the texture.
         let mut bc4 = solid(PixelFormat::Bc4, 8, 4, &[9; 8]);
-        assert_eq!(enhance_texture(&mut bc4, TextureRole::Detail, &options), Ok(true));
-        assert_eq!((bc4.width, bc4.height, bc4.data.as_slice()), (80, 40, &[1u8, 2, 3][..]));
+        assert_eq!(
+            enhance_texture(&mut bc4, TextureRole::Detail, &options),
+            Ok(true)
+        );
+        assert_eq!(
+            (bc4.width, bc4.height, bc4.data.as_slice()),
+            (80, 40, &[1u8, 2, 3][..])
+        );
         // It fails BC5: the CPU does it.
         let mut bc5 = solid(PixelFormat::Bc5, 4, 4, &[9; 16]);
-        assert_eq!(enhance_texture(&mut bc5, TextureRole::Normal, &options), Ok(true));
+        assert_eq!(
+            enhance_texture(&mut bc5, TextureRole::Normal, &options),
+            Ok(true)
+        );
         assert_eq!((bc5.width, bc5.data.len()), (8, 4 * 16 + 16));
         // It is not asked for BC7 or plain pixels.
-        let mut bc7 = solid(PixelFormat::Bc7, 4, 4, &[0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(enhance_texture(&mut bc7, TextureRole::Normal, &options), Ok(true));
+        let mut bc7 = solid(
+            PixelFormat::Bc7,
+            4,
+            4,
+            &[0x40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        );
+        assert_eq!(
+            enhance_texture(&mut bc7, TextureRole::Normal, &options),
+            Ok(true)
+        );
         assert_eq!((bc7.format, bc7.width), (PixelFormat::Bc7, 8));
         let mut plain = solid(PixelFormat::Rgba8, 4, 4, &[1, 2, 3, 4]);
-        assert_eq!(enhance_texture(&mut plain, TextureRole::Normal, &options), Ok(true));
+        assert_eq!(
+            enhance_texture(&mut plain, TextureRole::Normal, &options),
+            Ok(true)
+        );
 
-        assert_eq!(*asked.lock().unwrap(), [(PixelFormat::Bc4, 8, 4, 2, true, 2, 8 * 4 * 4), (PixelFormat::Bc5, 4, 4, 2, false, 2, 4 * 4 * 4)]);
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                (PixelFormat::Bc4, 8, 4, 2, true, 2, 8 * 4 * 4),
+                (PixelFormat::Bc5, 4, 4, 2, false, 2, 4 * 4 * 4)
+            ]
+        );
     }
 
     #[test]
@@ -679,11 +942,23 @@ mod tests {
         image.has_alpha = true;
         let ntex = write_ntex(&image, TextureRole::Detail);
         let decoded = decode_ntex(&ntex).unwrap();
-        assert_eq!((decoded.width, decoded.height, decoded.role, decoded.srgb, decoded.has_alpha), (2, 3, TextureRole::Detail, true, true));
+        assert_eq!(
+            (
+                decoded.width,
+                decoded.height,
+                decoded.role,
+                decoded.srgb,
+                decoded.has_alpha
+            ),
+            (2, 3, TextureRole::Detail, true, true)
+        );
         assert_eq!(decoded.bgra, [30, 20, 10, 40].repeat(6));
 
         // A block format: BC4's one channel is red, the rest white.
-        let ntex = write_ntex(&solid(PixelFormat::Bc4, 4, 4, &[77, 77, 0, 0, 0, 0, 0, 0]), TextureRole::Mask);
+        let ntex = write_ntex(
+            &solid(PixelFormat::Bc4, 4, 4, &[77, 77, 0, 0, 0, 0, 0, 0]),
+            TextureRole::Mask,
+        );
         let decoded = decode_ntex(&ntex).unwrap();
         assert_eq!((decoded.srgb, decoded.has_alpha), (false, false));
         assert_eq!(decoded.bgra, [255, 255, 77, 255].repeat(16));
@@ -693,19 +968,37 @@ mod tests {
     fn what_does_not_decode() {
         let image = solid(PixelFormat::G8, 4, 4, &[5]);
         let ntex = write_ntex(&image, TextureRole::Diffuse);
-        assert_eq!(decode_ntex(&ntex[..63]), Err("not an .ntex file".to_string()));
+        assert_eq!(
+            decode_ntex(&ntex[..63]),
+            Err("not an .ntex file".to_string())
+        );
         let with = |at: usize, value: u32| {
             let mut bad = ntex.clone();
             bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
             decode_ntex(&bad).map(|_| ())
         };
-        assert_eq!(with(0, 1), Err("not an .ntex file (or another version)".to_string()));
-        assert_eq!(with(4, 2), Err("not an .ntex file (or another version)".to_string()));
-        assert_eq!(with(12, TextureKind::Cube as u32), Err("only 2D textures can be decoded".to_string()));
-        assert_eq!(with(32, 0), Err("only 2D textures can be decoded".to_string()));
+        assert_eq!(
+            with(0, 1),
+            Err("not an .ntex file (or another version)".to_string())
+        );
+        assert_eq!(
+            with(4, 2),
+            Err("not an .ntex file (or another version)".to_string())
+        );
+        assert_eq!(
+            with(12, TextureKind::Cube as u32),
+            Err("only 2D textures can be decoded".to_string())
+        );
+        assert_eq!(
+            with(32, 0),
+            Err("only 2D textures can be decoded".to_string())
+        );
         assert_eq!(with(32, u32::MAX), Err("truncated .ntex".to_string()));
         assert_eq!(with(16, 5), Err("enhance: truncated mip 0".to_string()));
-        assert_eq!(with(8, PixelFormat::Rgba16F as u32), Err("enhance: truncated mip 0".to_string()));
+        assert_eq!(
+            with(8, PixelFormat::Rgba16F as u32),
+            Err("enhance: truncated mip 0".to_string())
+        );
         assert_eq!(with(8, 99), Err("enhance: unsupported format".to_string()));
         assert_eq!(with(40, 99), Err("unknown texture role".to_string()));
         assert_eq!(with(40, TextureRole::Normal as u32), Ok(()));

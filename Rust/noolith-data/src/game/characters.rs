@@ -83,16 +83,26 @@ pub struct CharacterProfile {
 
 impl Default for CharacterProfile {
     fn default() -> Self {
-        CharacterProfile { id: String::new(), specific_character: String::new(), character_class: String::new(), rank: NO_RANK, reputation: NO_REPUTATION }
+        CharacterProfile {
+            id: String::new(),
+            specific_character: String::new(),
+            character_class: String::new(),
+            rank: NO_RANK,
+            reputation: NO_REPUTATION,
+        }
     }
 }
 
 fn child_text(node: &XmlNode, name: &str, fallback: &str) -> String {
-    node.child(name, 0).map_or(fallback, |child| child.text.as_str()).to_string()
+    node.child(name, 0)
+        .map_or(fallback, |child| child.text.as_str())
+        .to_string()
 }
 
 fn child_int(node: &XmlNode, name: &str, fallback: i32) -> i32 {
-    node.child(name, 0).filter(|child| !child.text.is_empty()).map_or(fallback, |child| strtol(&child.text).0)
+    node.child(name, 0)
+        .filter(|child| !child.text.is_empty())
+        .map_or(fallback, |child| strtol(&child.text).0)
 }
 
 fn attribute_int(node: &XmlNode, name: &str, fallback: i32) -> i32 {
@@ -141,7 +151,10 @@ impl CharacterLibrary {
                 if node.name != "specific_character" {
                     continue;
                 }
-                let mut c = SpecificCharacter { id: node.attribute("id").unwrap_or("").to_string(), ..SpecificCharacter::default() };
+                let mut c = SpecificCharacter {
+                    id: node.attribute("id").unwrap_or("").to_string(),
+                    ..SpecificCharacter::default()
+                };
                 if c.id.is_empty() || self.by_id.contains_key(&c.id) {
                     continue;
                 }
@@ -190,7 +203,10 @@ impl CharacterLibrary {
                 if node.name != "character" {
                     continue;
                 }
-                let mut p = CharacterProfile { id: node.attribute("id").unwrap_or("").to_string(), ..CharacterProfile::default() };
+                let mut p = CharacterProfile {
+                    id: node.attribute("id").unwrap_or("").to_string(),
+                    ..CharacterProfile::default()
+                };
                 if p.id.is_empty() {
                     continue;
                 }
@@ -223,9 +239,18 @@ impl CharacterLibrary {
     /// characters of its class near its rank and reputation that isn't taken yet (taken:
     /// already given to someone), else one of its class's community defaults. random(n) gives
     /// 0..n-1.
-    pub fn pick(&self, profile_id: &str, taken: Option<&dyn Fn(&str) -> bool>, random: Option<&dyn Fn(i32) -> i32>) -> String {
+    pub fn pick(
+        &self,
+        profile_id: &str,
+        taken: Option<&dyn Fn(&str) -> bool>,
+        random: Option<&dyn Fn(i32) -> i32>,
+    ) -> String {
         let Some(profile) = self.profile(profile_id) else {
-            return if self.find(profile_id).is_some() { profile_id.to_string() } else { String::new() };
+            return if self.find(profile_id).is_some() {
+                profile_id.to_string()
+            } else {
+                String::new()
+            };
         };
         if !profile.specific_character.is_empty() {
             return profile.specific_character.clone();
@@ -243,22 +268,32 @@ impl CharacterLibrary {
             if c.default_for_community {
                 defaults.push(c);
             }
-            if profile.rank != NO_RANK && c.rank.wrapping_sub(profile.rank).wrapping_abs() >= RANK_DELTA {
+            if profile.rank != NO_RANK
+                && c.rank.wrapping_sub(profile.rank).wrapping_abs() >= RANK_DELTA
+            {
                 continue;
             }
-            if profile.reputation != NO_REPUTATION && c.reputation.wrapping_sub(profile.reputation).wrapping_abs() >= REPUTATION_DELTA {
+            if profile.reputation != NO_REPUTATION
+                && c.reputation.wrapping_sub(profile.reputation).wrapping_abs() >= REPUTATION_DELTA
+            {
                 continue;
             }
             if !taken.is_some_and(|taken| taken(&c.id)) {
                 checked.push(c);
             }
         }
-        let from = if checked.is_empty() { &defaults } else { &checked };
+        let from = if checked.is_empty() {
+            &defaults
+        } else {
+            &checked
+        };
         if from.is_empty() {
             return String::new();
         }
         let pick = random.map_or(0, |random| random(from.len() as i32));
-        from[pick.max(0).min(from.len() as i32 - 1) as usize].id.clone()
+        from[pick.max(0).min(from.len() as i32 - 1) as usize]
+            .id
+            .clone()
     }
 }
 
@@ -280,14 +315,20 @@ impl Communities {
         let n = item_count(text, ',');
         let mut i = 0;
         while i + 1 < n {
-            self.list.push((lower(trim(&get_item(text, i, ','))), strtol(&get_item(text, i + 1, ',')).0));
+            self.list.push((
+                lower(trim(&get_item(text, i, ','))),
+                strtol(&get_item(text, i + 1, ',')).0,
+            ));
             i += 2;
         }
         // [communities_relations]: a line per community, a value per community in the list's order.
         for (name, index) in &self.list {
             if let Some(row) = system.read_string("communities_relations", name) {
                 for j in 0..item_count(row, ',').min(self.list.len() as u32) {
-                    self.relations.insert((*index, self.list[j as usize].1), strtol(&get_item(row, j, ',')).0);
+                    self.relations.insert(
+                        (*index, self.list[j as usize].1),
+                        strtol(&get_item(row, j, ',')).0,
+                    );
                 }
             }
         }
@@ -297,12 +338,18 @@ impl Communities {
     /// The community's index (its number in [game_relations] communities); -1 if none.
     pub fn index(&self, name: &str) -> i32 {
         let n = lower(name);
-        self.list.iter().find(|(community, _)| *community == n).map_or(-1, |(_, index)| *index)
+        self.list
+            .iter()
+            .find(|(community, _)| *community == n)
+            .map_or(-1, |(_, index)| *index)
     }
 
     /// The community of an index; "" if none.
     pub fn name(&self, index: i32) -> &str {
-        self.list.iter().find(|(_, i)| *i == index).map_or("", |(community, _)| community.as_str())
+        self.list
+            .iter()
+            .find(|(_, i)| *i == index)
+            .map_or("", |(community, _)| community.as_str())
     }
 
     /// [communities_relations]: how a community stands toward another.
@@ -351,20 +398,62 @@ mod tests {
         );
 
         let mut library = CharacterLibrary::default();
-        assert!(library.load(&system, &|path| files.get(path).map(|text| text.to_string())) && library.count() == 5, "the specific characters load");
+        assert!(
+            library.load(&system, &|path| files
+                .get(path)
+                .map(|text| text.to_string()))
+                && library.count() == 5,
+            "the specific characters load"
+        );
         let a = library.find("novice_a").expect("a character");
-        assert!(a.community == "stalker" && a.visual == "actors\\a" && a.name == "st_a" && a.rank == 10, "a character's fields");
-        assert!(a.money_min == 50 && a.money_max == 50, "money's max is at least its min");
+        assert!(
+            a.community == "stalker" && a.visual == "actors\\a" && a.name == "st_a" && a.rank == 10,
+            "a character's fields"
+        );
+        assert!(
+            a.money_min == 50 && a.money_max == 50,
+            "money's max is at least its min"
+        );
         let first = |_: i32| 0;
-        assert_eq!(library.pick("novice", Some(&|_| false), Some(&first)), "novice_a", "a profile picks a character of its class near its rank");
-        assert_eq!(library.pick("novice", Some(&|id| id == "novice_a"), Some(&first)), "novice_b", "one that isn't taken");
-        assert_eq!(library.pick("novice", Some(&|id| id != "fallback"), Some(&first)), "fallback", "all taken, a community default");
-        assert_eq!(library.pick("named", None, Some(&first)), "veteran", "a profile's own character");
-        assert!(library.pick("novice_b", None, None) == "novice_b" && library.pick("nobody", None, None).is_empty(), "a character id, and none");
+        assert_eq!(
+            library.pick("novice", Some(&|_| false), Some(&first)),
+            "novice_a",
+            "a profile picks a character of its class near its rank"
+        );
+        assert_eq!(
+            library.pick("novice", Some(&|id| id == "novice_a"), Some(&first)),
+            "novice_b",
+            "one that isn't taken"
+        );
+        assert_eq!(
+            library.pick("novice", Some(&|id| id != "fallback"), Some(&first)),
+            "fallback",
+            "all taken, a community default"
+        );
+        assert_eq!(
+            library.pick("named", None, Some(&first)),
+            "veteran",
+            "a profile's own character"
+        );
+        assert!(
+            library.pick("novice_b", None, None) == "novice_b"
+                && library.pick("nobody", None, None).is_empty(),
+            "a character id, and none"
+        );
 
         let mut communities = Communities::default();
-        assert!(communities.load(&system) && communities.index("Bandit") == 1 && communities.name(0) == "stalker" && communities.index("x") == -1 && communities.name(9).is_empty());
-        assert!(communities.relation(0, 1) == -1000 && communities.relation(1, 1) == 50 && communities.relation(1, 7) == 0);
+        assert!(
+            communities.load(&system)
+                && communities.index("Bandit") == 1
+                && communities.name(0) == "stalker"
+                && communities.index("x") == -1
+                && communities.name(9).is_empty()
+        );
+        assert!(
+            communities.relation(0, 1) == -1000
+                && communities.relation(1, 1) == 50
+                && communities.relation(1, 7) == 0
+        );
         communities.set_relation(0, 1, 250);
         assert_eq!(communities.relation(0, 1), 250);
     }

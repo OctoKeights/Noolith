@@ -19,10 +19,19 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 fn is_on(s: &str, word: &str) -> bool {
-    s.chars().count() == word.len() && s.chars().zip(word.chars()).all(|(a, b)| a.to_ascii_lowercase() == b)
+    s.chars().count() == word.len()
+        && s.chars()
+            .zip(word.chars())
+            .all(|(a, b)| a.to_ascii_lowercase() == b)
 }
 
-fn read_child(xml: &XmlReader, node: Option<&XmlNode>, tag: &str, index: i32, fallback: &str) -> String {
+fn read_child(
+    xml: &XmlReader,
+    node: Option<&XmlNode>,
+    tag: &str,
+    index: i32,
+    fallback: &str,
+) -> String {
     match node.and_then(|node| node.child(tag, index)) {
         Some(child) => xml.read_of(Some(child), fallback),
         None => fallback.to_string(),
@@ -168,14 +177,22 @@ fn stop_sounds(v: &mut VideoItem, env: &Env) {
 impl Item {
     fn load(xml: &XmlReader, node: &XmlNode, video: bool) -> Item {
         let n = Some(node);
-        let texts = |tag: &str| (0..node.child_count(tag)).map(|i| read_child(xml, n, tag, i, "")).collect::<Vec<String>>();
+        let texts = |tag: &str| {
+            (0..node.child_count(tag))
+                .map(|i| read_child(xml, n, tag, i, ""))
+                .collect::<Vec<String>>()
+        };
         let disabled_actions = texts("disabled_key");
         let start_functions = texts("function_on_start");
         let stop_functions = texts("function_on_stop");
         let check_function = read_child(xml, n, "function_check_start", 0, "");
         let frame_function = read_child(xml, n, "function_on_frame", 0, "");
         let pause = read_child(xml, n, "pause_state", 0, "ignore");
-        let (kind, can_be_stopped, grab_input) = if video { Item::load_video(xml, node) } else { Item::load_simple(xml, node) };
+        let (kind, can_be_stopped, grab_input) = if video {
+            Item::load_video(xml, node)
+        } else {
+            Item::load_simple(xml, node)
+        };
         Item {
             grab_input,
             check_function,
@@ -195,7 +212,9 @@ impl Item {
     fn load_simple(xml: &XmlReader, node: &XmlNode) -> (Kind, bool, bool) {
         let n = Some(node);
         let sound = read_child(xml, n, "sound", 0, "");
-        let time_length = node.child("length_sec", 0).map_or(0.0, |length| xml.read_flt_of(Some(length), 0.0));
+        let time_length = node
+            .child("length_sec", 0)
+            .map_or(0.0, |length| xml.read_flt_of(Some(length), 0.0));
         let pda_section = read_child(xml, n, "pda_section", 0, "");
         // guard_key: the item waits for that action's key ("any": for any key).
         let guard = read_child(xml, n, "guard_key", 0, "");
@@ -205,7 +224,11 @@ impl Item {
         let mut actions = Vec::new();
         for i in 0..node.child_count("action") {
             let a = node.child("action", i);
-            actions.push(Action { id: xml.read_attrib_of(a, "id", ""), finalize: xml.read_attrib_int_of(a, "finalize", 0) != 0, function: xml.read_of(a, "") });
+            actions.push(Action {
+                id: xml.read_attrib_of(a, "id", ""),
+                finalize: xml.read_attrib_int_of(a, "finalize", 0) != 0,
+                function: xml.read_of(a, ""),
+            });
         }
 
         let wnd: Wnd = PlainWindow::new("Window");
@@ -215,15 +238,44 @@ impl Item {
             xml_init::init_window(xml, "main_wnd", 0, &*wnd, false);
             let main_wnd = node.child("main_wnd", 0);
             for i in 0..main_wnd.map_or(0, |m| m.child_count("auto_static")) {
-                let Some(st) = wnd.find_child(&format!("auto_static_{}", i)).filter(|st| try_data::<StaticData>(&**st).is_some()) else { continue };
+                let Some(st) = wnd
+                    .find_child(&format!("auto_static_{}", i))
+                    .filter(|st| try_data::<StaticData>(&**st).is_some())
+                else {
+                    continue;
+                };
                 let a = main_wnd.and_then(|m| m.child("auto_static", i));
-                let (start, length) = (xml.read_attrib_flt_of(a, "start_time", 0.0), xml.read_attrib_flt_of(a, "length_sec", 0.0));
+                let (start, length) = (
+                    xml.read_attrib_flt_of(a, "start_time", 0.0),
+                    xml.read_attrib_flt_of(a, "length_sec", 0.0),
+                );
                 st.set_text_complex_mode(true);
                 st.show(false);
-                sub_items.push(SubItem { wnd: st, start, length, visible: false });
+                sub_items.push(SubItem {
+                    wnd: st,
+                    start,
+                    length,
+                    visible: false,
+                });
             }
         }
-        (Kind::Simple(SimpleItem { wnd, sub_items, actions, sound, pda_section, guard, time_start: -1.0, time_length, sound_playing: false, pda_opened: false, finalized: false }), can_be_stopped, grab_input)
+        (
+            Kind::Simple(SimpleItem {
+                wnd,
+                sub_items,
+                actions,
+                sound,
+                pda_section,
+                guard,
+                time_start: -1.0,
+                time_length,
+                sound_playing: false,
+                pda_opened: false,
+                finalized: false,
+            }),
+            can_be_stopped,
+            grab_input,
+        )
     }
 
     /// A video item's own part, whether it can be stopped and whether it grabs the input.
@@ -259,7 +311,11 @@ impl Item {
         if video.is_some() && xml.read_attrib_int_of(video, "fullscreen", 0) != 1 {
             // Not full screen: across the screen's width at the film's own shape, in the middle.
             let coords = v.wnd.get_texture_rect();
-            let (w, h) = if coords.width() > 0.0 { (coords.width(), coords.height()) } else { (1024.0, 768.0) };
+            let (w, h) = if coords.width() > 0.0 {
+                (coords.width(), coords.height())
+            } else {
+                (1024.0, 768.0)
+            };
             let mut size = Vec2::new(1024.0, h * (1024.0 / w));
             if with_ui(|ui| ui.widescreen).unwrap_or(false) {
                 size.y *= 1.2;
@@ -399,7 +455,8 @@ impl Item {
             Kind::Simple(s) => {
                 let now = env.time;
                 for sub in &mut s.sub_items {
-                    let playing = now > s.time_start + sub.start - 1e-5 && now < s.time_start + sub.start + sub.length + 1e-5;
+                    let playing = now > s.time_start + sub.start - 1e-5
+                        && now < s.time_start + sub.start + sub.length + 1e-5;
                     if playing != sub.visible {
                         sub.wnd.show(playing);
                         sub.visible = playing;
@@ -446,8 +503,16 @@ impl Item {
                             }
                         }
                     }
-                    let video_length = env.host.video_length.as_ref().map_or(0.0, |video_length| video_length(&v.texture));
-                    v.length = if sound_length > 0.0 { sound_length } else { video_length };
+                    let video_length = env
+                        .host
+                        .video_length
+                        .as_ref()
+                        .map_or(0.0, |video_length| video_length(&v.texture));
+                    v.length = if sound_length > 0.0 {
+                        sound_length
+                    } else {
+                        video_length
+                    };
                     v.has_video = video_length > 0.0;
                 }
                 if env.time >= v.time_start + v.length {
@@ -458,9 +523,15 @@ impl Item {
     }
 
     fn on_key_press(&mut self, env: &Env, dik: i32) {
-        let Kind::Simple(s) = &mut self.kind else { return };
-        let binded = |action: &str| env.bindings.is_some_and(|b| b.borrow().is_binded(action, dik));
-        if !self.can_be_stopped && (s.guard == "any" || env.bindings.is_none() || binded(&s.guard)) {
+        let Kind::Simple(s) = &mut self.kind else {
+            return;
+        };
+        let binded = |action: &str| {
+            env.bindings
+                .is_some_and(|b| b.borrow().is_binded(action, dik))
+        };
+        if !self.can_be_stopped && (s.guard == "any" || env.bindings.is_none() || binded(&s.guard))
+        {
             self.can_be_stopped = true;
         }
         for a in &s.actions {
@@ -493,7 +564,9 @@ impl Item {
     }
 
     fn allow_key(&self, env: &Env, dik: i32) -> bool {
-        let action = env.bindings.map_or_else(String::new, |b| b.borrow().bind_of_key(dik));
+        let action = env
+            .bindings
+            .map_or_else(String::new, |b| b.borrow().bind_of_key(dik));
         !self.disabled_actions.contains(&action)
     }
 
@@ -540,7 +613,12 @@ pub struct Sequencer {
 
 macro_rules! env {
     ($s:ident) => {
-        Env { host: &$s.host, bindings: $s.bindings.as_ref(), time: $s.time, main_wnd: $s.window.as_ref() }
+        Env {
+            host: &$s.host,
+            bindings: $s.bindings.as_ref(),
+            time: $s.time,
+            main_wnd: $s.window.as_ref(),
+        }
     };
 }
 
@@ -565,7 +643,12 @@ impl Sequencer {
     /// there is an item to play at the front.
     fn next_item(&mut self) -> bool {
         while let Some(item) = self.items.front() {
-            let passes = item.check_function.is_empty() || self.host.check.as_ref().is_none_or(|check| check(&item.check_function));
+            let passes = item.check_function.is_empty()
+                || self
+                    .host
+                    .check
+                    .as_ref()
+                    .is_none_or(|check| check(&item.check_function));
             if passes {
                 return true;
             }
@@ -587,8 +670,16 @@ impl Sequencer {
             self.destroy();
         }
         let mut xml = XmlReader::new();
-        let Some(widescreen) = with_ui(|ui| ui.load_xml(&mut xml, "game_tutorials.xml", "ui").then_some(ui.widescreen)).flatten() else { return false };
-        let Some(root) = xml.navigate_to_node(sequence_name, 0) else { return false };
+        let Some(widescreen) = with_ui(|ui| {
+            ui.load_xml(&mut xml, "game_tutorials.xml", "ui")
+                .then_some(ui.widescreen)
+        })
+        .flatten() else {
+            return false;
+        };
+        let Some(root) = xml.navigate_to_node(sequence_name, 0) else {
+            return false;
+        };
         let count = root.child_count("item");
         if count <= 0 {
             return false;
@@ -602,7 +693,13 @@ impl Sequencer {
         self.persistent = root.child("persistent", 0).is_some();
         self.over_main_menu = root.child("over_main_menu", 0).is_some();
         let wide = widescreen && root.child("global_wnd_16", 0).is_some();
-        xml_init::init_window(&xml, if wide { "global_wnd_16" } else { "global_wnd" }, 0, &*window, false);
+        xml_init::init_window(
+            &xml,
+            if wide { "global_wnd_16" } else { "global_wnd" },
+            0,
+            &*window,
+            false,
+        );
         self.window = Some(window);
         let global = root.child("global_wnd", 0);
         let pause = read_child(&xml, global, "pause_state", 0, "ignore");
@@ -613,7 +710,9 @@ impl Sequencer {
         self.stop_function = read_child(&xml, global, "function_on_stop", 0, "");
 
         for i in 0..count {
-            let Some(node) = root.child("item", i) else { continue };
+            let Some(node) = root.child("item", i) else {
+                continue;
+            };
             let video = is_on(&xml.read_attrib_of(Some(node), "type", ""), "video");
             self.items.push_back(Item::load(&xml, node, video));
         }
@@ -683,7 +782,9 @@ impl Sequencer {
 
     pub fn next(&mut self) {
         let env = env!(self);
-        let Some(item) = self.items.front_mut() else { return };
+        let Some(item) = self.items.front_mut() else {
+            return;
+        };
         if !item.stop(&env, false) {
             return;
         }
@@ -741,7 +842,12 @@ impl Sequencer {
             allowed = item.allow_key(&env, dik);
         }
         // Escape leaves the sequence (unless the item disables it).
-        if allowed && self.bindings.as_ref().is_some_and(|b| b.borrow().is_binded("quit", dik)) {
+        if allowed
+            && self
+                .bindings
+                .as_ref()
+                .is_some_and(|b| b.borrow().is_binded("quit", dik))
+        {
             self.stop();
             return true;
         }
@@ -775,7 +881,12 @@ impl Sequencer {
 
     /// The film playing now (its texture), empty for none.
     pub fn playing_video(&self) -> String {
-        match self.items.front().filter(|_| self.active).map(|item| &item.kind) {
+        match self
+            .items
+            .front()
+            .filter(|_| self.active)
+            .map(|item| &item.kind)
+        {
             Some(Kind::Video(v)) if v.started && v.playing && v.has_video => v.texture.clone(),
             _ => String::new(),
         }
@@ -783,7 +894,12 @@ impl Sequencer {
 
     /// How long the film has played.
     pub fn playing_video_time(&self) -> f32 {
-        match self.items.front().filter(|_| self.active).map(|item| &item.kind) {
+        match self
+            .items
+            .front()
+            .filter(|_| self.active)
+            .map(|item| &item.kind)
+        {
             Some(Kind::Video(v)) if v.started => self.time - v.time_start,
             _ => 0.0,
         }
@@ -813,7 +929,8 @@ mod tests {
     #[test]
     fn a_sequence_plays_its_items_in_turn() {
         let fs = FileSystem {
-            read: Rc::new(|path: &str| match path {
+            read: Rc::new(|path: &str| {
+                match path {
                 "configs/default_controls.ltx" => Some("bind quit kESCAPE\nbind use kF\n".to_string()),
                 "configs/ui/game_tutorials.xml" => Some(
                     "<window><intro><global_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><function_on_stop>fx.end</function_on_stop></global_wnd>\
@@ -824,6 +941,7 @@ mod tests {
                         .to_string(),
                 ),
                 _ => None,
+            }
             }),
             list: Rc::new(|_, _| Vec::new()),
         };
@@ -835,7 +953,9 @@ mod tests {
         let mut seq = Sequencer::new();
         seq.bindings = Some(bindings);
         let l = log.clone();
-        seq.host.call = Some(Rc::new(move |f: &str| l.borrow_mut().push(format!("call {}", f))));
+        seq.host.call = Some(Rc::new(move |f: &str| {
+            l.borrow_mut().push(format!("call {}", f))
+        }));
         seq.host.check = Some(Rc::new(|f: &str| f != "fx.never"));
         let l = log.clone();
         seq.host.play_sound = Some(Rc::new(move |s: &str| {
@@ -847,17 +967,38 @@ mod tests {
             }
         }));
         let l = log.clone();
-        seq.host.stop_sound = Some(Rc::new(move |s: &str| l.borrow_mut().push(format!("stop {}", s))));
+        seq.host.stop_sound = Some(Rc::new(move |s: &str| {
+            l.borrow_mut().push(format!("stop {}", s))
+        }));
         seq.host.video_length = Some(Rc::new(|_: &str| 3.0));
 
-        assert!(!seq.start("no_such", 0.0) && seq.start("intro", 10.0) && seq.is_active() && seq.items_left() == 3 && seq.grabs_input());
+        assert!(
+            !seq.start("no_such", 0.0)
+                && seq.start("intro", 10.0)
+                && seq.is_active()
+                && seq.items_left() == 3
+                && seq.grabs_input()
+        );
         seq.on_frame(10.5);
-        assert!(seq.playing_video() == "film" && seq.playing_video_time() == 0.5, "the film runs with its sound, found as its left side");
-        assert_eq!(*log.borrow(), ["play film_snd", "play film_snd_l", "play film_snd_r"]);
+        assert!(
+            seq.playing_video() == "film" && seq.playing_video_time() == 0.5,
+            "the film runs with its sound, found as its left side"
+        );
+        assert_eq!(
+            *log.borrow(),
+            ["play film_snd", "play film_snd_l", "play film_snd_r"]
+        );
         seq.on_frame(14.0);
-        assert!(seq.playing_video().is_empty() && seq.items_left() == 3, "the film is over; the next frame moves on");
+        assert!(
+            seq.playing_video().is_empty() && seq.items_left() == 3,
+            "the film is over; the next frame moves on"
+        );
         seq.on_frame(14.1);
-        assert!(seq.items_left() == 2 && log.borrow().contains(&"stop film_snd_l".to_string()) && log.borrow().last().unwrap() == "call fx.tip");
+        assert!(
+            seq.items_left() == 2
+                && log.borrow().contains(&"stop film_snd_l".to_string())
+                && log.borrow().last().unwrap() == "call fx.tip"
+        );
         // The tip shows its static from one second in, and waits for the use key past its two.
         let tip = seq.main_wnd().unwrap().find_child("auto_static_0").unwrap();
         assert!(!tip.is_shown());
@@ -865,9 +1006,15 @@ mod tests {
         assert!(tip.is_shown());
         seq.on_frame(17.0);
         assert_eq!(seq.items_left(), 2, "its time is over, but it is guarded");
-        assert!(seq.on_key_press(0x21), "F, the use key: the sequence grabs it");
+        assert!(
+            seq.on_key_press(0x21),
+            "F, the use key: the sequence grabs it"
+        );
         seq.on_frame(17.1);
-        assert!(!seq.is_active() && log.borrow().last().unwrap() == "call fx.end", "the last item's check says no: the sequence is over");
+        assert!(
+            !seq.is_active() && log.borrow().last().unwrap() == "call fx.end",
+            "the last item's check says no: the sequence is over"
+        );
         // Escape leaves a sequence.
         assert!(seq.start("intro", 0.0) && seq.on_key_press(0x01) && !seq.is_active());
     }

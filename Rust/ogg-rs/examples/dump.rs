@@ -172,7 +172,9 @@ fn dump_framing(random: &mut Random, out: &mut String) {
             _ => random.next() % 600,
         } as usize;
         let fill = random.next();
-        let data: Vec<u8> = (0..size as u32).map(|j| (fill.wrapping_add(j * 7).wrapping_add(j >> 8) & 255) as u8).collect();
+        let data: Vec<u8> = (0..size as u32)
+            .map(|j| (fill.wrapping_add(j * 7).wrapping_add(j >> 8) & 255) as u8)
+            .collect();
         granules[s] += i64::from(random.next() % 1000);
         let mut granule = granules[s];
         if random.next() % 9 == 0 {
@@ -185,14 +187,36 @@ fn dump_framing(random: &mut Random, out: &mut String) {
             continue;
         }
         let result = if how == 0 {
-            streams[s].iovecin(&[&data[..size / 3], &data[size / 3..size / 2], &data[size / 2..]], eos, granule)
+            streams[s].iovecin(
+                &[
+                    &data[..size / 3],
+                    &data[size / 3..size / 2],
+                    &data[size / 2..],
+                ],
+                eos,
+                granule,
+            )
         } else {
-            streams[s].packetin(&Packet { packet: &data, e_o_s: i64::from(eos), granulepos: granule, ..Packet::default() })
+            streams[s].packetin(&Packet {
+                packet: &data,
+                e_o_s: i64::from(eos),
+                granulepos: granule,
+                ..Packet::default()
+            })
         };
         if eos {
             ended[s] = true;
         }
-        writeln!(out, "in {} {} {} {} {}", s, size, i32::from(eos), granule, result).unwrap();
+        writeln!(
+            out,
+            "in {} {} {} {} {}",
+            s,
+            size,
+            i32::from(eos),
+            granule,
+            result
+        )
+        .unwrap();
         if how_out < 6 {
             while let Some(page) = streams[s].pageout() {
                 print_page("pageout", &page, &mut file, out);
@@ -219,7 +243,13 @@ fn dump_framing(random: &mut Random, out: &mut String) {
         }
         writeln!(out, "eos {}", i32::from(stream.eos())).unwrap();
         stream.clear();
-        writeln!(out, "cleared {} {}", stream.check(), i32::from(stream.eos())).unwrap();
+        writeln!(
+            out,
+            "cleared {} {}",
+            stream.check(),
+            i32::from(stream.eos())
+        )
+        .unwrap();
     }
 
     // Damage.
@@ -253,7 +283,10 @@ fn dump_framing(random: &mut Random, out: &mut String) {
     }
 
     // The bytes back into packets.
-    let mut streams: Vec<StreamState> = serials[..count].iter().map(|&serial| StreamState::new(serial)).collect();
+    let mut streams: Vec<StreamState> = serials[..count]
+        .iter()
+        .map(|&serial| StreamState::new(serial))
+        .collect();
     let mut sync = SyncState::new();
     let mut position = 0;
     while position < file.len() {
@@ -270,7 +303,12 @@ fn dump_framing(random: &mut Random, out: &mut String) {
         } else if odd == 1 {
             writeln!(out, "sync reset {}", sync.reset()).unwrap();
         } else if odd == 2 {
-            writeln!(out, "serial reset {}", streams[0].reset_serialno(serials[0])).unwrap();
+            writeln!(
+                out,
+                "serial reset {}",
+                streams[0].reset_serialno(serials[0])
+            )
+            .unwrap();
         }
         loop {
             let (got, page) = if random.next() % 8 == 0 {
@@ -302,7 +340,10 @@ fn dump_framing(random: &mut Random, out: &mut String) {
                 hash(page.body)
             )
             .unwrap();
-            let Some(found) = serials[..known].iter().rposition(|&serial| serial == page.serialno()) else {
+            let Some(found) = serials[..known]
+                .iter()
+                .rposition(|&serial| serial == page.serialno())
+            else {
                 writeln!(out, "pagein other {}", streams[0].pagein(&page)).unwrap();
                 continue;
             };

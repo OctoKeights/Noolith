@@ -12,7 +12,9 @@ use crate::math::Fvector;
 use crate::server_objects::Kind;
 use crate::state::Stack;
 use noolith_data::ai_graph::{INVALID_GAME_VERTEX, INVALID_VERTEX};
-use noolith_data::game::post_process::{PostProcessAnimation, PostProcessEffectors, PostProcessInfo};
+use noolith_data::game::post_process::{
+    PostProcessAnimation, PostProcessEffectors, PostProcessInfo,
+};
 use noolith_data::scheduler::Scheduled;
 use noolith_data::text::lower;
 use std::cell::RefCell;
@@ -37,7 +39,14 @@ pub struct ObjectSpawn {
 
 impl Default for ObjectSpawn {
     fn default() -> ObjectSpawn {
-        ObjectSpawn { id: 0, name: String::new(), section: String::new(), clsid: -1, position: [0.0; 3], direction: [0.0, 0.0, 1.0] }
+        ObjectSpawn {
+            id: 0,
+            name: String::new(),
+            section: String::new(),
+            clsid: -1,
+            position: [0.0; 3],
+            direction: [0.0, 0.0, 1.0],
+        }
     }
 }
 
@@ -218,11 +227,19 @@ impl GameObject {
     }
 
     pub fn position(&self) -> Fvector {
-        Fvector::new(self.desc.position[0], self.desc.position[1], self.desc.position[2])
+        Fvector::new(
+            self.desc.position[0],
+            self.desc.position[1],
+            self.desc.position[2],
+        )
     }
 
     pub fn direction(&self) -> Fvector {
-        Fvector::new(self.desc.direction[0], self.desc.direction[1], self.desc.direction[2])
+        Fvector::new(
+            self.desc.direction[0],
+            self.desc.direction[1],
+            self.desc.direction[2],
+        )
     }
 
     pub fn has_binder(&self) -> bool {
@@ -249,7 +266,10 @@ impl Core {
     /// Pushes a level object for the scripts (a `game_object`).
     pub fn push_game_object(&self, object: &ObjectRef) {
         let mut stack = Stack { l: self.state() };
-        if stack.push_object(crate::exports_objects::ObjectHandle(object.clone())).is_err() {
+        if stack
+            .push_object(crate::exports_objects::ObjectHandle(object.clone()))
+            .is_err()
+        {
             unsafe { lua_pushnil(self.state()) };
         }
     }
@@ -264,7 +284,10 @@ impl Core {
         if object.dead {
             return false;
         }
-        let creature = self.alife().filter(|_| object.desc.id != 0).and_then(|alife| alife.object(object.desc.id));
+        let creature = self
+            .alife()
+            .filter(|_| object.desc.id != 0)
+            .and_then(|alife| alife.object(object.desc.id));
         creature.is_none_or(|creature| {
             let c = creature.borrow();
             !c.kind.is(Kind::Creature) || c.health > 0.0
@@ -276,7 +299,12 @@ impl Core {
         if level.is_empty() {
             return INVALID_VERTEX;
         }
-        self.graphs().borrow_mut().level(&level).map_or(INVALID_VERTEX, |graph| graph.vertex_near(&object.desc.position))
+        self.graphs()
+            .borrow_mut()
+            .level(&level)
+            .map_or(INVALID_VERTEX, |graph| {
+                graph.vertex_near(&object.desc.position)
+            })
     }
 
     pub fn object_game_vertex(&self, object: &GameObject) -> u16 {
@@ -284,7 +312,9 @@ impl Core {
         if level.is_empty() {
             return INVALID_GAME_VERTEX;
         }
-        self.graphs().borrow_mut().game_vertex_at(&level, &object.desc.position)
+        self.graphs()
+            .borrow_mut()
+            .game_vertex_at(&level, &object.desc.position)
     }
 
     /// game_object:bind_object: the binder at `index` of the stack is the object's from now on.
@@ -358,7 +388,9 @@ impl Core {
     /// Calls an object's callback of a kind, if the scripts set one. An error is logged.
     pub fn object_callback(&self, object: &ObjectRef, kind: i32, arguments: &[Arg]) {
         // (Copies: the callback may well set or take off callbacks itself.)
-        let Some(callback) = object.borrow().callbacks.get(&kind).copied() else { return };
+        let Some(callback) = object.borrow().callbacks.get(&kind).copied() else {
+            return;
+        };
         let l = self.state();
         let failed = unsafe {
             let top = lua_gettop(l);
@@ -372,12 +404,22 @@ impl Core {
             for argument in arguments {
                 self.push_argument(argument);
             }
-            let failed = if lua_pcall(l, count, 0, top + 1) != 0 { Some(Stack { l }.string_lenient(-1)) } else { None };
+            let failed = if lua_pcall(l, count, 0, top + 1) != 0 {
+                Some(Stack { l }.string_lenient(-1))
+            } else {
+                None
+            };
             lua_settop(l, top);
             failed
         };
         if let Some(error) = failed {
-            self.log(LogLevel::Error, &format!("The callback {kind} of {}: {error}", object.borrow().desc.name));
+            self.log(
+                LogLevel::Error,
+                &format!(
+                    "The callback {kind} of {}: {error}",
+                    object.borrow().desc.name
+                ),
+            );
         }
     }
 
@@ -406,9 +448,22 @@ impl Core {
     }
 
     /// A member of the object's binder called by name (the script's version or the engine's).
-    fn call_binder(&self, object: &ObjectRef, name: &str, arguments: &[Arg], wanted: Wanted) -> Result<Given, String> {
-        let Some(binder) = object.borrow().binder else { return Ok(Given::Nothing) };
-        self.call_member(&|| unsafe { lua_rawgeti(self.state(), LUA_REGISTRYINDEX, binder) }, name, arguments, wanted)
+    fn call_binder(
+        &self,
+        object: &ObjectRef,
+        name: &str,
+        arguments: &[Arg],
+        wanted: Wanted,
+    ) -> Result<Given, String> {
+        let Some(binder) = object.borrow().binder else {
+            return Ok(Given::Nothing);
+        };
+        self.call_member(
+            &|| unsafe { lua_rawgeti(self.state(), LUA_REGISTRYINDEX, binder) },
+            name,
+            arguments,
+            wanted,
+        )
     }
 
     /// An object comes into the level: CScriptBinder binds it to its section's script_binding
@@ -418,7 +473,15 @@ impl Core {
     pub fn spawn_object(&self, spawn: ObjectSpawn) -> Option<ObjectRef> {
         // An id that's taken stops X-Ray; here the object that has it stays and this one doesn't come in.
         if let Some(existing) = self.find_object(spawn.id) {
-            self.log(LogLevel::Error, &format!("Object {} can't come in: its id {} is {}'s", spawn.name, spawn.id, existing.borrow().desc.name));
+            self.log(
+                LogLevel::Error,
+                &format!(
+                    "Object {} can't come in: its id {} is {}'s",
+                    spawn.name,
+                    spawn.id,
+                    existing.borrow().desc.name
+                ),
+            );
             return None;
         }
         let (id, name, section) = (spawn.id, spawn.name.clone(), spawn.section.clone());
@@ -426,18 +489,28 @@ impl Core {
         self.objects.borrow_mut().insert(id, object.clone());
         // CGameObject::net_Spawn: shedule_register (the actor's frame is its host's, every frame).
         if id != 0 {
-            self.level_scheduler.borrow_mut().register(u32::from(id), self.host().time_global());
+            self.level_scheduler
+                .borrow_mut()
+                .register(u32::from(id), self.host().time_global());
         }
         self.prepare_person(&object);
         // CAI_Stalker::reload: a person's brain is set up first, its binder's reinit adds to it.
         if self.is_stalker_section(&section) {
             match self.stalker_planner(&object) {
                 Ok(planner) => object.borrow_mut().motivation = Some(planner),
-                Err(error) => self.log(LogLevel::Error, &format!("The logic of {name} stopped: {error}")),
+                Err(error) => self.log(
+                    LogLevel::Error,
+                    &format!("The logic of {name} stopped: {error}"),
+                ),
             }
         }
         // CScriptBinder::reload: the section's script_binding function, called with the object.
-        let Some(binding) = self.system_ini().borrow().read_string(&section, "script_binding").map(str::to_string) else {
+        let Some(binding) = self
+            .system_ini()
+            .borrow()
+            .read_string(&section, "script_binding")
+            .map(str::to_string)
+        else {
             return Some(object);
         };
         let l = self.state();
@@ -445,7 +518,10 @@ impl Core {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);
             if !self.function_object(&binding, LUA_TFUNCTION) {
-                self.log(LogLevel::Error, &format!("Cannot find the script binding {binding} of {name}"));
+                self.log(
+                    LogLevel::Error,
+                    &format!("Cannot find the script binding {binding} of {name}"),
+                );
                 lua_settop(l, top);
                 return Some(object);
             }
@@ -467,7 +543,12 @@ impl Core {
             self.call_binder(&object, "reinit", &[], Wanted::Nothing)?;
             // net_spawn gets the object's server object (the actor's se_actor), as from the simulator.
             let server = self.alife().and_then(|alife| alife.object(id));
-            match self.call_binder(&object, "net_spawn", &[Arg::Object(server.as_ref())], Wanted::Bool)? {
+            match self.call_binder(
+                &object,
+                "net_spawn",
+                &[Arg::Object(server.as_ref())],
+                Wanted::Bool,
+            )? {
                 Given::Bool(spawned) => Ok(spawned),
                 _ => Ok(true),
             }
@@ -479,7 +560,10 @@ impl Core {
         });
         if !spawned {
             // CLevel::g_sv_Spawn: an object that refuses to spawn is destroyed (its net_destroy first).
-            self.log(LogLevel::Warning, &format!("The script of {name} refused to spawn it."));
+            self.log(
+                LogLevel::Warning,
+                &format!("The script of {name} refused to spawn it."),
+            );
             self.destroy_object(&object);
             return None;
         }
@@ -491,15 +575,32 @@ impl Core {
         if !object.borrow().has_binder() || object.borrow().binder_failed {
             return;
         }
-        if let Err(error) = self.call_binder(object, "update", &[Arg::Number(f64::from(delta_ms))], Wanted::Nothing) {
-            self.log(LogLevel::Error, &format!("The script of {} stopped: {error}", object.borrow().desc.name));
+        if let Err(error) = self.call_binder(
+            object,
+            "update",
+            &[Arg::Number(f64::from(delta_ms))],
+            Wanted::Nothing,
+        ) {
+            self.log(
+                LogLevel::Error,
+                &format!(
+                    "The script of {} stopped: {error}",
+                    object.borrow().desc.name
+                ),
+            );
             object.borrow_mut().binder_failed = true; // X-Ray would stop here; the level goes on without it
         }
     }
 
     /// A frame of the object (its binder's update, X-Ray's shedule_Update); delta_ms: the
     /// frame's, so the scripts' timers and time_global() agree.
-    pub fn update_object(&self, object: &ObjectRef, delta_ms: u32, position: [f32; 3], direction: [f32; 3]) {
+    pub fn update_object(
+        &self,
+        object: &ObjectRef,
+        delta_ms: u32,
+        position: [f32; 3],
+        direction: [f32; 3],
+    ) {
         let id = {
             let mut o = object.borrow_mut();
             o.desc.position = position;
@@ -516,20 +617,36 @@ impl Core {
     pub fn destroy_object(&self, object: &ObjectRef) {
         let (id, has_binder, failed, name) = {
             let o = object.borrow();
-            (o.desc.id, o.has_binder(), o.binder_failed, o.desc.name.clone())
+            (
+                o.desc.id,
+                o.has_binder(),
+                o.binder_failed,
+                o.desc.name.clone(),
+            )
         };
         if has_binder {
             // Even after an error stopped the script: net_destroy is where the scripts let go of
             // the object (db.actor, db.storage), which is about to be gone.
             if let Err(error) = self.call_binder(object, "net_destroy", &[], Wanted::Nothing) {
                 // A script stopped already may well fail here too; its first error is in the log.
-                self.log(if failed { LogLevel::Detail } else { LogLevel::Error }, &format!("The script of {name}: {error}"));
+                self.log(
+                    if failed {
+                        LogLevel::Detail
+                    } else {
+                        LogLevel::Error
+                    },
+                    &format!("The script of {name}: {error}"),
+                );
             }
         }
         self.level_scheduler.borrow_mut().unregister(u32::from(id)); // CGameObject::net_Destroy: shedule_unregister
         self.stop_sounds(&object.borrow()); // what it says goes with it
         object.borrow_mut().playing_sounds.clear();
-        let held = self.objects.borrow().get(&id).is_some_and(|held| Rc::ptr_eq(held, object));
+        let held = self
+            .objects
+            .borrow()
+            .get(&id)
+            .is_some_and(|held| Rc::ptr_eq(held, object));
         if held {
             self.objects.borrow_mut().remove(&id);
         }
@@ -544,7 +661,9 @@ impl Core {
     pub fn destroy_all_objects(&self) {
         // The actor last (id 0): the people's net_destroy still finds it (db.actor).
         loop {
-            let Some(last) = self.objects.borrow().values().next_back().cloned() else { break };
+            let Some(last) = self.objects.borrow().values().next_back().cloned() else {
+                break;
+            };
             self.destroy_object(&last);
         }
     }
@@ -585,7 +704,11 @@ impl Core {
                             section: s.section_name.clone(),
                             clsid: s.script_clsid,
                             position: [s.position.x, s.position.y, s.position.z],
-                            direction: if s.kind.is(Kind::Creature) { facing(s.torso.x) } else { [0.0, 0.0, 1.0] },
+                            direction: if s.kind.is(Kind::Creature) {
+                                facing(s.torso.x)
+                            } else {
+                                [0.0, 0.0, 1.0]
+                            },
                         }
                     };
                     self.spawn_object(spawn);
@@ -598,10 +721,17 @@ impl Core {
             }
         }
         // Every frame (UpdateCL): they are where the simulator walked them.
-        let objects: Vec<(u16, ObjectRef)> = self.objects.borrow().iter().map(|(id, object)| (*id, object.clone())).collect();
+        let objects: Vec<(u16, ObjectRef)> = self
+            .objects
+            .borrow()
+            .iter()
+            .map(|(id, object)| (*id, object.clone()))
+            .collect();
         for (id, object) in &objects {
             // (The actor's frame is its host's.)
-            let Some(server) = alife.object(*id).filter(|_| *id != 0) else { continue };
+            let Some(server) = alife.object(*id).filter(|_| *id != 0) else {
+                continue;
+            };
             let s = server.borrow();
             let mut o = object.borrow_mut();
             o.desc.position = [s.position.x, s.position.y, s.position.z];
@@ -613,22 +743,37 @@ impl Core {
         // not every frame but every 100 ms for a person or monster at the camera to every 625 ms
         // from 200 m away, the longest overdue first, for as long as the frame's time allows.
         let frame = self.host().frame();
-        let camera = Fvector::new(frame.camera_position[0], frame.camera_position[1], frame.camera_position[2]);
+        let camera = Fvector::new(
+            frame.camera_position[0],
+            frame.camera_position[1],
+            frame.camera_position[2],
+        );
         let mut query = |id: u32, scheduled: &mut Scheduled| {
             // CGameObject::shedule_Needed
-            let Some(object) = self.find_object(id as u16) else { return false };
+            let Some(object) = self.find_object(id as u16) else {
+                return false;
+            };
             let o = object.borrow();
             // CCustomMonster::net_Spawn: shedule.t_min = 100, t_max = 250 (anything else keeps ScheduledBase's).
-            if alife.object(o.desc.id).is_some_and(|server| server.borrow().kind.is(Kind::Creature)) {
+            if alife
+                .object(o.desc.id)
+                .is_some_and(|server| server.borrow().kind.is(Kind::Creature))
+            {
                 scheduled.t_min = 100;
                 scheduled.t_max = 250;
             }
             // CGameObject::shedule_Scale: the distance to the camera over 200 m; CAI_Stalker's: 0
             // while its scripts ask for the sniper's update rate.
-            scheduled.scale = if o.sniper_update_rate { 0.0 } else { o.position().distance_to(camera) / 200.0 };
+            scheduled.scale = if o.sniper_update_rate {
+                0.0
+            } else {
+                o.position().distance_to(camera) / 200.0
+            };
             true
         };
-        self.level_scheduler.borrow_mut().begin_step(self.host().time_global());
+        self.level_scheduler
+            .borrow_mut()
+            .begin_step(self.host().time_global());
         loop {
             let due = self.level_scheduler.borrow_mut().next_due(&mut query);
             let Some((id, dt)) = due else { break };
@@ -640,7 +785,9 @@ impl Core {
     /// An online person's or monster's turn in the scheduler: CGameObject::shedule_Update (its
     /// binder's update).
     pub(crate) fn scheduled_update(&self, id: u16, dt: u32) {
-        let Some(object) = self.find_object(id) else { return };
+        let Some(object) = self.find_object(id) else {
+            return;
+        };
         if self.alife().and_then(|alife| alife.object(id)).is_none() {
             return;
         }
@@ -648,13 +795,22 @@ impl Core {
         // (Its own update may have taken it off the level.)
         let planner = {
             let o = object.borrow();
-            let here = self.find_object(id).is_some_and(|found| Rc::ptr_eq(&found, &object));
-            if here && !o.planner_failed && self.object_running(&o) { o.motivation.clone() } else { None }
+            let here = self
+                .find_object(id)
+                .is_some_and(|found| Rc::ptr_eq(&found, &object));
+            if here && !o.planner_failed && self.object_running(&o) {
+                o.motivation.clone()
+            } else {
+                None
+            }
         };
         let Some(planner) = planner else { return };
         if let Err(error) = planner.update(self) {
             let name = object.borrow().desc.name.clone();
-            self.log(LogLevel::Error, &format!("The logic of {name} stopped: {error}"));
+            self.log(
+                LogLevel::Error,
+                &format!("The logic of {name} stopped: {error}"),
+            );
             object.borrow_mut().planner_failed = true; // X-Ray would stop here; the level goes on without it
         }
     }
@@ -662,14 +818,27 @@ impl Core {
     /// CEntity::Die: the object's death callback (callback.death) with its killer, before the
     /// server hears of it; from then on it's dead to the scripts.
     pub(crate) fn level_object_died(&self, id: u16, killer: u16) {
-        let Some(object) = self.find_object(id).filter(|object| !object.borrow().dead) else { return };
+        let Some(object) = self.find_object(id).filter(|object| !object.borrow().dead) else {
+            return;
+        };
         object.borrow_mut().dead = true;
         let death = self.script_callback_id("death");
         if death < 0 || !object.borrow().has_callback(death) {
             return;
         }
-        let who = if killer == 0xFFFF { None } else { self.find_object(killer) };
-        self.object_callback(&object, death, &[Arg::GameObject(Some(&object)), Arg::GameObject(who.as_ref())]);
+        let who = if killer == 0xFFFF {
+            None
+        } else {
+            self.find_object(killer)
+        };
+        self.object_callback(
+            &object,
+            death,
+            &[
+                Arg::GameObject(Some(&object)),
+                Arg::GameObject(who.as_ref()),
+            ],
+        );
     }
 
     // ---- the HUD's switches -----------------------------------------------------------------
@@ -696,7 +865,11 @@ impl Core {
     /// takes it back (a no-weapon zone, a cutscene).
     pub fn block_weapon(&self, block: bool) {
         let blocks = self.weapon_blocks.get();
-        self.weapon_blocks.set(if block { blocks + 1 } else { (blocks - 1).max(0) });
+        self.weapon_blocks.set(if block {
+            blocks + 1
+        } else {
+            (blocks - 1).max(0)
+        });
     }
 
     pub fn weapon_blocked(&self) -> bool {
@@ -711,18 +884,32 @@ impl Core {
         let key = lower(&file.replace('\\', "/"));
         let known = self.post_effectors.borrow().files.get(&key).cloned();
         let animation = known.unwrap_or_else(|| {
-            let animation = self.host().read_file(&format!("{}/anims/{key}", self.data_dir())).and_then(|bytes| {
-                let mut animation = PostProcessAnimation::default();
-                animation.load(&bytes).then(|| Rc::new(animation))
-            });
+            let animation = self
+                .host()
+                .read_file(&format!("{}/anims/{key}", self.data_dir()))
+                .and_then(|bytes| {
+                    let mut animation = PostProcessAnimation::default();
+                    animation.load(&bytes).then(|| Rc::new(animation))
+                });
             if animation.is_none() {
-                self.log(LogLevel::Warning, &format!("The post-process effector {file} can't be read"));
+                self.log(
+                    LogLevel::Warning,
+                    &format!("The post-process effector {file} can't be read"),
+                );
             }
-            self.post_effectors.borrow_mut().files.insert(key, animation.clone());
+            self.post_effectors
+                .borrow_mut()
+                .files
+                .insert(key, animation.clone());
             animation
         });
-        let Some(animation) = animation else { return false };
-        self.post_effectors.borrow_mut().playing.add(id, Some(animation), cyclic);
+        let Some(animation) = animation else {
+            return false;
+        };
+        self.post_effectors
+            .borrow_mut()
+            .playing
+            .add(id, Some(animation), cyclic);
         true
     }
 
@@ -737,22 +924,40 @@ impl Core {
             effectors.playing.stop(NIGHT_VISION_EFFECTOR, 100000.0); // RemoveEffector: off at once
             return true;
         }
-        let Some(actor) = self.game_actor() else { return false };
+        let Some(actor) = self.game_actor() else {
+            return false;
+        };
         let file = {
             let actor = actor.borrow();
-            let Some(ini) = actor.inventory.catalogue().and_then(|catalogue| catalogue.ini().cloned()) else { return false };
+            let Some(ini) = actor
+                .inventory
+                .catalogue()
+                .and_then(|catalogue| catalogue.ini().cloned())
+            else {
+                return false;
+            };
             if actor.condition.is_dead() {
                 return false;
             }
             let mut section = String::new();
             for item in actor.inventory.all() {
                 let item = item.borrow();
-                let Some(kind) = item.info.as_ref().map(|info| info.kind) else { continue };
-                let worn = item.place == noolith_data::game::actor::Place::Slot && matches!(kind, noolith_data::game::items::ItemKind::Helmet | noolith_data::game::items::ItemKind::Outfit);
+                let Some(kind) = item.info.as_ref().map(|info| info.kind) else {
+                    continue;
+                };
+                let worn = item.place == noolith_data::game::actor::Place::Slot
+                    && matches!(
+                        kind,
+                        noolith_data::game::items::ItemKind::Helmet
+                            | noolith_data::game::items::ItemKind::Outfit
+                    );
                 if !worn {
                     continue;
                 }
-                if let Some(vision) = ini.read_string(&item.section, "nightvision_sect").filter(|vision| !vision.is_empty()) {
+                if let Some(vision) = ini
+                    .read_string(&item.section, "nightvision_sect")
+                    .filter(|vision| !vision.is_empty())
+                {
                     if section.is_empty() || kind == noolith_data::game::items::ItemKind::Helmet {
                         section = vision.to_string();
                     }
@@ -761,7 +966,9 @@ impl Core {
             if section.is_empty() {
                 return false;
             }
-            let Some(file) = ini.read_string(&section, "pp_eff_name") else { return false };
+            let Some(file) = ini.read_string(&section, "pp_eff_name") else {
+                return false;
+            };
             file.to_string()
         };
         if !self.add_post_effector(NIGHT_VISION_EFFECTOR, &file, true) {
@@ -815,18 +1022,36 @@ mod tests {
         function shy(object) object:bind_object(shy_binder(object)) end";
 
     fn game() -> (crate::Engine, Rc<RefCell<Vec<String>>>) {
-        let (mut engine, log) = engine(&[("configs/system.ltx", SYSTEM), ("configs/alife.ltx", "[alife]\n"), ("scripts/_g.script", "callback = { death = 8, use = 9 } function start_game_callback() end"), ("scripts/binder.script", BINDER)]);
+        let (mut engine, log) = engine(&[
+            ("configs/system.ltx", SYSTEM),
+            ("configs/alife.ltx", "[alife]\n"),
+            (
+                "scripts/_g.script",
+                "callback = { death = 8, use = 9 } function start_game_callback() end",
+            ),
+            ("scripts/binder.script", BINDER),
+        ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
         (engine, log)
     }
 
     fn spawn(id: u16, name: &str, section: &str) -> ObjectSpawn {
-        ObjectSpawn { id, name: name.to_string(), section: section.to_string(), position: [1.0, 2.0, 3.0], ..ObjectSpawn::default() }
+        ObjectSpawn {
+            id,
+            name: name.to_string(),
+            section: section.to_string(),
+            position: [1.0, 2.0, 3.0],
+            ..ObjectSpawn::default()
+        }
     }
 
     fn script_log(engine: &mut crate::Engine) -> String {
-        match &engine.lua().run_str("return table.concat(binder.log, '; ')").unwrap()[0] {
+        match &engine
+            .lua()
+            .run_str("return table.concat(binder.log, '; ')")
+            .unwrap()[0]
+        {
             Value::Str(text) => text.clone(),
             other => panic!("{other:?}"),
         }
@@ -838,22 +1063,59 @@ mod tests {
         let actor = engine.spawn_object(spawn(0, "actor", "actor")).unwrap();
         assert!(actor.borrow().has_binder() && engine.object_running(&actor.borrow()));
         // The actor's server object is what its net_spawn gets.
-        assert_eq!(script_log(&mut engine), "reload actor; reinit actor; spawn userdata");
+        assert_eq!(
+            script_log(&mut engine),
+            "reload actor; reinit actor; spawn userdata"
+        );
         engine.update_object(&actor, 33, [4.0, 5.0, 6.0], [1.0, 0.0, 0.0]);
-        assert_eq!(engine.alife().unwrap().actor().unwrap().borrow().position, Fvector::new(4.0, 5.0, 6.0));
+        assert_eq!(
+            engine.alife().unwrap().actor().unwrap().borrow().position,
+            Fvector::new(4.0, 5.0, 6.0)
+        );
         let seen = engine.lua().run_str("local o = level.object_by_id(0) return o:id(), o:name(), o:section(), o:position().y, o:direction().x, o:alive(), level.object_by_id(7), o:story_id()").unwrap();
-        assert_eq!(seen, vec![Value::Number(0.0), Value::Str("actor".into()), Value::Str("actor".into()), Value::Number(5.0), Value::Number(1.0), Value::Bool(true), Value::Nil, Value::Number(4294967295.0)]);
+        assert_eq!(
+            seen,
+            vec![
+                Value::Number(0.0),
+                Value::Str("actor".into()),
+                Value::Str("actor".into()),
+                Value::Number(5.0),
+                Value::Number(1.0),
+                Value::Bool(true),
+                Value::Nil,
+                Value::Number(4294967295.0)
+            ]
+        );
         // An id that is taken stays its holder's.
         assert!(engine.spawn_object(spawn(0, "again", "actor")).is_none());
         // One without a binding, and one whose binding isn't there, come in unbound.
-        assert!(!engine.spawn_object(spawn(5, "plain", "plain")).unwrap().borrow().has_binder());
-        assert!(!engine.spawn_object(spawn(6, "lost", "lost")).unwrap().borrow().has_binder());
+        assert!(!engine
+            .spawn_object(spawn(5, "plain", "plain"))
+            .unwrap()
+            .borrow()
+            .has_binder());
+        assert!(!engine
+            .spawn_object(spawn(6, "lost", "lost"))
+            .unwrap()
+            .borrow()
+            .has_binder());
         engine.destroy_all_objects();
         assert!(engine.find_object(0).is_none() && engine.objects.borrow().is_empty());
-        assert_eq!(script_log(&mut engine), "reload actor; reinit actor; spawn userdata; update 33; destroy actor");
-        let errors: Vec<String> = log.borrow().iter().filter(|line| line.starts_with("Error")).cloned().collect();
+        assert_eq!(
+            script_log(&mut engine),
+            "reload actor; reinit actor; spawn userdata; update 33; destroy actor"
+        );
+        let errors: Vec<String> = log
+            .borrow()
+            .iter()
+            .filter(|line| line.starts_with("Error"))
+            .cloned()
+            .collect();
         assert_eq!(errors.len(), 2, "{errors:?}");
-        assert!(errors[0].contains("can't come in: its id 0 is actor's") && errors[1].contains("Cannot find the script binding binder.nowhere of lost"));
+        assert!(
+            errors[0].contains("can't come in: its id 0 is actor's")
+                && errors[1].contains("Cannot find the script binding binder.nowhere of lost")
+        );
     }
 
     #[test]
@@ -868,9 +1130,15 @@ mod tests {
         // Stopped for good: no more updates; its net_destroy still runs.
         engine.update_object(&broken, 10, [0.0; 3], [0.0, 0.0, 1.0]);
         engine.destroy_object(&broken);
-        assert_eq!(script_log(&mut engine), "shy destroyed; reload box; reinit breaks; spawn nil; update 10; destroy breaks");
-        assert!(log.borrow().iter().any(|line| line.starts_with("Warning") && line.contains("The script of shy refused to spawn it.")));
-        assert!(log.borrow().iter().any(|line| line.starts_with("Error") && line.contains("The script of breaks stopped:") && line.contains("broken")));
+        assert_eq!(
+            script_log(&mut engine),
+            "shy destroyed; reload box; reinit breaks; spawn nil; update 10; destroy breaks"
+        );
+        assert!(log.borrow().iter().any(|line| line.starts_with("Warning")
+            && line.contains("The script of shy refused to spawn it.")));
+        assert!(log.borrow().iter().any(|line| line.starts_with("Error")
+            && line.contains("The script of breaks stopped:")
+            && line.contains("broken")));
     }
 
     #[test]
@@ -889,15 +1157,32 @@ mod tests {
                  o:hide_weapon()",
             )
             .unwrap();
-        assert!(engine.weapon_blocked() && engine.script_callback_id("death") == 8 && engine.script_callback_id("no_such") == -1);
+        assert!(
+            engine.weapon_blocked()
+                && engine.script_callback_id("death") == 8
+                && engine.script_callback_id("no_such") == -1
+        );
         engine.object_callback(&actor, 9, &[Arg::Number(5.0), Arg::Bool(true)]);
         // The actor dies: its death callback, once; the simulator hears of it too.
         engine.alife_died(0, 0xFFFF);
         engine.alife_died(0, 0xFFFF);
-        let seen = engine.lua().run_str("return seen[1], seen[2], #seen, level.object_by_id(0):alive()").unwrap();
+        let seen = engine
+            .lua()
+            .run_str("return seen[1], seen[2], #seen, level.object_by_id(0):alive()")
+            .unwrap();
         // (Nobody else hit it: its killer is itself, as X-Ray's hits always have an initiator.)
-        assert_eq!(seen, vec![Value::Str("used 5 true".into()), Value::Str("keeper actor actor".into()), Value::Number(2.0), Value::Bool(false)]);
-        assert!(log.borrow().iter().any(|line| line.starts_with("Error") && line.contains("The callback 9 of actor:") && line.contains("oops")));
+        assert_eq!(
+            seen,
+            vec![
+                Value::Str("used 5 true".into()),
+                Value::Str("keeper actor actor".into()),
+                Value::Number(2.0),
+                Value::Bool(false)
+            ]
+        );
+        assert!(log.borrow().iter().any(|line| line.starts_with("Error")
+            && line.contains("The callback 9 of actor:")
+            && line.contains("oops")));
         // Taken off: nothing is called.
         engine.lua().run_str("level.object_by_id(0):set_callback(callback.use) level.object_by_id(0):restore_weapon()").unwrap();
         engine.object_callback(&actor, 9, &[]);

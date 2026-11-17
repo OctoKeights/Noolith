@@ -27,7 +27,11 @@ pub struct NoolithTextureInfo {
 /// `ntex` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_texture_decode_ntex(ntex: NoolithStr) -> *mut NoolithTexture {
-    guard(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(NoolithTexture { texture: decode_ntex(ntex.bytes())? }))))
+    guard(std::ptr::null_mut(), || {
+        Ok(Box::into_raw(Box::new(NoolithTexture {
+            texture: decode_ntex(ntex.bytes())?,
+        })))
+    })
 }
 
 /// # Safety
@@ -42,11 +46,20 @@ pub unsafe extern "C" fn noolith_texture_free(texture: *mut NoolithTexture) {
 /// # Safety
 /// `texture` a live handle; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_texture_info(texture: *const NoolithTexture, out: *mut NoolithTextureInfo) -> bool {
+pub unsafe extern "C" fn noolith_texture_info(
+    texture: *const NoolithTexture,
+    out: *mut NoolithTextureInfo,
+) -> bool {
     guard(false, || {
         let t = &texture.as_ref().ok_or("no texture")?.texture;
         let out = out.as_mut().ok_or("nowhere to put the texture's size")?;
-        *out = NoolithTextureInfo { width: t.width, height: t.height, role: t.role as i32, srgb: t.srgb, has_alpha: t.has_alpha };
+        *out = NoolithTextureInfo {
+            width: t.width,
+            height: t.height,
+            role: t.role as i32,
+            srgb: t.srgb,
+            has_alpha: t.has_alpha,
+        };
         Ok(true)
     })
 }
@@ -56,8 +69,13 @@ pub unsafe extern "C" fn noolith_texture_info(texture: *const NoolithTexture, ou
 /// # Safety
 /// `texture` a live handle; `size` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_texture_bgra(texture: *const NoolithTexture, size: *mut usize) -> *const u8 {
-    let pixels = guard(&[][..], || Ok(texture.as_ref().map_or(&[][..], |t| &t.texture.bgra[..])));
+pub unsafe extern "C" fn noolith_texture_bgra(
+    texture: *const NoolithTexture,
+    size: *mut usize,
+) -> *const u8 {
+    let pixels = guard(&[][..], || {
+        Ok(texture.as_ref().map_or(&[][..], |t| &t.texture.bgra[..]))
+    });
     if let Some(size) = size.as_mut() {
         *size = pixels.len();
     }

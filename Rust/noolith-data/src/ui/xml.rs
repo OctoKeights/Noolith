@@ -21,16 +21,27 @@ pub struct XmlNode {
 
 impl XmlNode {
     pub fn attribute(&self, attribute: &str) -> Option<&str> {
-        self.attributes.iter().find(|(name, _)| name == attribute).map(|(_, value)| value.as_str())
+        self.attributes
+            .iter()
+            .find(|(name, _)| name == attribute)
+            .map(|(_, value)| value.as_str())
     }
 
     /// The child of that name, the `index`th of them.
     pub fn child(&self, child_name: &str, index: i32) -> Option<&XmlNode> {
-        usize::try_from(index).ok().and_then(|index| self.children.iter().filter(|c| c.name == child_name).nth(index))
+        usize::try_from(index).ok().and_then(|index| {
+            self.children
+                .iter()
+                .filter(|c| c.name == child_name)
+                .nth(index)
+        })
     }
 
     pub fn child_count(&self, child_name: &str) -> i32 {
-        self.children.iter().filter(|c| c.name == child_name).count() as i32
+        self.children
+            .iter()
+            .filter(|c| c.name == child_name)
+            .count() as i32
     }
 }
 
@@ -39,7 +50,9 @@ fn is_blank(c: u8) -> bool {
 }
 
 fn trim(s: &[u8]) -> &[u8] {
-    let Some(a) = s.iter().position(|&c| !is_blank(c)) else { return &[] };
+    let Some(a) = s.iter().position(|&c| !is_blank(c)) else {
+        return &[];
+    };
     let b = s.iter().rposition(|&c| !is_blank(c)).unwrap_or(a);
     &s[a..=b]
 }
@@ -48,7 +61,10 @@ fn find(text: &[u8], what: &[u8], from: usize) -> Option<usize> {
     if from > text.len() {
         return None;
     }
-    text[from..].windows(what.len()).position(|window| window == what).map(|at| from + at)
+    text[from..]
+        .windows(what.len())
+        .position(|window| window == what)
+        .map(|at| from + at)
 }
 
 fn append_utf8(out: &mut Vec<u8>, cp: u64) {
@@ -80,13 +96,23 @@ fn strtoul(text: &[u8], base: u64) -> u64 {
     if matches!(text.get(pos), Some(b'-' | b'+')) {
         pos += 1;
     }
-    if base == 16 && text.get(pos) == Some(&b'0') && matches!(text.get(pos + 1), Some(b'x' | b'X')) && text.get(pos + 2).is_some_and(u8::is_ascii_hexdigit) {
+    if base == 16
+        && text.get(pos) == Some(&b'0')
+        && matches!(text.get(pos + 1), Some(b'x' | b'X'))
+        && text.get(pos + 2).is_some_and(u8::is_ascii_hexdigit)
+    {
         pos += 2;
     }
     let mut value = 0u64;
     let mut overflow = false;
-    while let Some(digit) = text.get(pos).and_then(|&c| (c as char).to_digit(base as u32)) {
-        match value.checked_mul(base).and_then(|v| v.checked_add(u64::from(digit))) {
+    while let Some(digit) = text
+        .get(pos)
+        .and_then(|&c| (c as char).to_digit(base as u32))
+    {
+        match value
+            .checked_mul(base)
+            .and_then(|v| v.checked_add(u64::from(digit)))
+        {
             Some(v) => value = v,
             None => overflow = true,
         }
@@ -127,7 +153,14 @@ fn decode_entities(s: &[u8]) -> Vec<u8> {
             b"apos" => out.push(b'\''),
             [b'#', number @ ..] => {
                 let hex = matches!(number.first(), Some(b'x' | b'X'));
-                append_utf8(&mut out, if hex { strtoul(&number[1..], 16) } else { strtoul(number, 10) });
+                append_utf8(
+                    &mut out,
+                    if hex {
+                        strtoul(&number[1..], 16)
+                    } else {
+                        strtoul(number, 10)
+                    },
+                );
             }
             _ => out.extend_from_slice(&s[i..=end]),
         }
@@ -202,7 +235,10 @@ impl Parser<'_> {
 
     fn element(&mut self) -> Option<XmlNode> {
         self.pos += 1; // '<'
-        let mut node = XmlNode { name: from_game_bytes(self.name()), ..XmlNode::default() };
+        let mut node = XmlNode {
+            name: from_game_bytes(self.name()),
+            ..XmlNode::default()
+        };
         if node.name.is_empty() {
             self.pos = self.text.len();
             return None;
@@ -244,7 +280,8 @@ impl Parser<'_> {
                     value = &text[start..self.pos];
                 }
             }
-            node.attributes.push((attribute, from_game_bytes(&decode_entities(value))));
+            node.attributes
+                .push((attribute, from_game_bytes(&decode_entities(value))));
         }
         // content
         let mut content = Vec::new();
@@ -340,8 +377,16 @@ fn resolve_includes(text: &str, read: &XmlReadFile, widescreen: bool, depth: i32
                     Some(slash) => (&file[..slash], &file[slash + 1..]),
                     None => ("", file.as_str()),
                 };
-                let in_folder = |n: &str| if folder.is_empty() { n.to_string() } else { format!("{folder}/{n}") };
-                let corrected = correct_xml_name(name, widescreen && folder == "ui", &|n| read(&format!("configs/{}", in_folder(n))).is_some());
+                let in_folder = |n: &str| {
+                    if folder.is_empty() {
+                        n.to_string()
+                    } else {
+                        format!("{folder}/{n}")
+                    }
+                };
+                let corrected = correct_xml_name(name, widescreen && folder == "ui", &|n| {
+                    read(&format!("configs/{}", in_folder(n))).is_some()
+                });
                 if let Some(included) = read(&format!("configs/{}", in_folder(&corrected))) {
                     out += &resolve_includes(&included, read, widescreen, depth + 1);
                 }
@@ -395,8 +440,12 @@ impl XmlReader {
     /// not found.
     pub fn load(&mut self, read: &XmlReadFile, folder: &str, file: &str, widescreen: bool) -> bool {
         let dir = format!("configs/{}/", slashes(folder));
-        let name = correct_xml_name(&slashes(file), widescreen, &|n| read(&format!("{dir}{n}")).is_some());
-        let Some(text) = read(&format!("{dir}{name}")) else { return false };
+        let name = correct_xml_name(&slashes(file), widescreen, &|n| {
+            read(&format!("{dir}{n}")).is_some()
+        });
+        let Some(text) = read(&format!("{dir}{name}")) else {
+            return false;
+        };
         self.file_name = name;
         self.root = parse_xml(&resolve_includes(&text, read, widescreen, 0));
         self.local_root.borrow_mut().clear();
@@ -419,7 +468,10 @@ impl XmlReader {
     }
 
     pub fn local_root(&self) -> Option<&XmlNode> {
-        self.local_root.borrow().iter().try_fold(self.root.as_ref()?, |node, &index| node.children.get(index))
+        self.local_root
+            .borrow()
+            .iter()
+            .try_fold(self.root.as_ref()?, |node, &index| node.children.get(index))
     }
 
     /// The node paths start from: a node of this file, or `None` for its root (as is a node
@@ -435,7 +487,12 @@ impl XmlReader {
     }
 
     /// The node at `path` from `from`, or `None`. An empty path is `from` itself.
-    pub fn navigate_from<'a>(&self, from: Option<&'a XmlNode>, path: &str, index: i32) -> Option<&'a XmlNode> {
+    pub fn navigate_from<'a>(
+        &self,
+        from: Option<&'a XmlNode>,
+        path: &str,
+        index: i32,
+    ) -> Option<&'a XmlNode> {
         let mut node = from?;
         if path.is_empty() {
             return Some(node);
@@ -469,7 +526,8 @@ impl XmlReader {
     }
 
     pub fn read_of(&self, node: Option<&XmlNode>, default_value: &str) -> String {
-        node.map_or(default_value, |node| node.text.as_str()).to_string()
+        node.map_or(default_value, |node| node.text.as_str())
+            .to_string()
     }
 
     pub fn read_flt(&self, path: &str, index: i32, default_value: f32) -> f32 {
@@ -477,35 +535,77 @@ impl XmlReader {
     }
 
     pub fn read_flt_of(&self, node: Option<&XmlNode>, default_value: f32) -> f32 {
-        node.filter(|node| !node.text.is_empty()).map_or(default_value, |node| atof(&node.text) as f32)
+        node.filter(|node| !node.text.is_empty())
+            .map_or(default_value, |node| atof(&node.text) as f32)
     }
 
     pub fn read_int(&self, path: &str, index: i32, default_value: i32) -> i32 {
-        self.navigate_to_node(path, index).filter(|node| !node.text.is_empty()).map_or(default_value, |node| strtol(&node.text).0)
+        self.navigate_to_node(path, index)
+            .filter(|node| !node.text.is_empty())
+            .map_or(default_value, |node| strtol(&node.text).0)
     }
 
-    pub fn read_attrib(&self, path: &str, index: i32, attribute: &str, default_value: &str) -> String {
+    pub fn read_attrib(
+        &self,
+        path: &str,
+        index: i32,
+        attribute: &str,
+        default_value: &str,
+    ) -> String {
         self.read_attrib_of(self.navigate_to_node(path, index), attribute, default_value)
     }
 
-    pub fn read_attrib_of(&self, node: Option<&XmlNode>, attribute: &str, default_value: &str) -> String {
-        node.and_then(|node| node.attribute(attribute)).unwrap_or(default_value).to_string()
+    pub fn read_attrib_of(
+        &self,
+        node: Option<&XmlNode>,
+        attribute: &str,
+        default_value: &str,
+    ) -> String {
+        node.and_then(|node| node.attribute(attribute))
+            .unwrap_or(default_value)
+            .to_string()
     }
 
-    pub fn read_attrib_flt(&self, path: &str, index: i32, attribute: &str, default_value: f32) -> f32 {
+    pub fn read_attrib_flt(
+        &self,
+        path: &str,
+        index: i32,
+        attribute: &str,
+        default_value: f32,
+    ) -> f32 {
         self.read_attrib_flt_of(self.navigate_to_node(path, index), attribute, default_value)
     }
 
-    pub fn read_attrib_flt_of(&self, node: Option<&XmlNode>, attribute: &str, default_value: f32) -> f32 {
-        node.and_then(|node| node.attribute(attribute)).filter(|value| !value.is_empty()).map_or(default_value, |value| atof(value) as f32)
+    pub fn read_attrib_flt_of(
+        &self,
+        node: Option<&XmlNode>,
+        attribute: &str,
+        default_value: f32,
+    ) -> f32 {
+        node.and_then(|node| node.attribute(attribute))
+            .filter(|value| !value.is_empty())
+            .map_or(default_value, |value| atof(value) as f32)
     }
 
-    pub fn read_attrib_int(&self, path: &str, index: i32, attribute: &str, default_value: i32) -> i32 {
+    pub fn read_attrib_int(
+        &self,
+        path: &str,
+        index: i32,
+        attribute: &str,
+        default_value: i32,
+    ) -> i32 {
         self.read_attrib_int_of(self.navigate_to_node(path, index), attribute, default_value)
     }
 
-    pub fn read_attrib_int_of(&self, node: Option<&XmlNode>, attribute: &str, default_value: i32) -> i32 {
-        node.and_then(|node| node.attribute(attribute)).filter(|value| !value.is_empty()).map_or(default_value, |value| strtol(value).0)
+    pub fn read_attrib_int_of(
+        &self,
+        node: Option<&XmlNode>,
+        attribute: &str,
+        default_value: i32,
+    ) -> i32 {
+        node.and_then(|node| node.attribute(attribute))
+            .filter(|value| !value.is_empty())
+            .map_or(default_value, |value| strtol(value).0)
     }
 }
 
@@ -525,15 +625,30 @@ mod tests {
         assert!(xml.read("b", 1, "") == "t2" && xml.read_attrib_flt("b", 1, "y", 0.0) == 2.5);
         assert!(xml.read("c:d", 0, "") == "deep" && xml.get_nodes_num("", 0, "b") == 2);
         assert_eq!(xml.read_attrib("missing", 0, "x", "def"), "def");
-        assert!(xml.node_exist("c:d", 0) && !xml.node_exist("c:d", 1) && !xml.node_exist("c:e", 0) && !xml.node_exist("b", -1));
-        assert!(xml.read_int("c:d", 0, 7) == 0 && xml.read_int("c", 0, 7) == 7 && xml.read_flt("b", 5, 1.5) == 1.5);
+        assert!(
+            xml.node_exist("c:d", 0)
+                && !xml.node_exist("c:d", 1)
+                && !xml.node_exist("c:e", 0)
+                && !xml.node_exist("b", -1)
+        );
+        assert!(
+            xml.read_int("c:d", 0, 7) == 0
+                && xml.read_int("c", 0, 7) == 7
+                && xml.read_flt("b", 5, 1.5) == 1.5
+        );
 
         // A local root: paths start from it; a node of another file is the root.
         let copy = xml.navigate_to_node("c", 0).cloned();
         xml.set_local_root(xml.navigate_to_node("c", 0));
-        assert!(xml.local_root().is_some_and(|node| node.name == "c") && xml.read("d", 0, "") == "deep" && !xml.node_exist("b", 0));
+        assert!(
+            xml.local_root().is_some_and(|node| node.name == "c")
+                && xml.read("d", 0, "") == "deep"
+                && !xml.node_exist("b", 0)
+        );
         xml.set_local_root(xml.navigate_to_node("d", 0));
-        assert!(xml.local_root().is_some_and(|node| node.name == "d") && xml.read("", 0, "") == "deep");
+        assert!(
+            xml.local_root().is_some_and(|node| node.name == "d") && xml.read("", 0, "") == "deep"
+        );
         xml.set_local_root(copy.as_ref());
         assert!(xml.local_root().is_some_and(|node| node.name == "a") && xml.node_exist("b", 0));
         xml.set_local_root(xml.navigate_to_node("c", 0));
@@ -546,12 +661,33 @@ mod tests {
         let text = "\u{ef}\u{bb}\u{bf}<?xml version=\"1.0\"?>\n<!DOCTYPE w>\n<!-- c --> stray\n<w a = 'x&amp;y' b=bare c d=\"&lt;&#65;&#x42;&unknown;&#1055;\">\n  one <![CDATA[<two>]]> <!-- gone --> <?pi?>\n  <e/><e k=\"v\" />three &gt;\n</w><second/>";
         let root = parse_xml(text).unwrap();
         assert_eq!(root.name, "w");
-        assert_eq!(root.attributes, [("a", "x&y"), ("b", "bare"), ("c", ""), ("d", "<AB&unknown;\u{d0}\u{9f}")].map(|(n, v)| (n.to_string(), v.to_string())));
+        assert_eq!(
+            root.attributes,
+            [
+                ("a", "x&y"),
+                ("b", "bare"),
+                ("c", ""),
+                ("d", "<AB&unknown;\u{d0}\u{9f}")
+            ]
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+        );
         assert_eq!(root.text, "one <two>  \n  three >");
-        assert!(root.children.len() == 2 && root.child_count("e") == 2 && root.child("e", 1).unwrap().attribute("k") == Some("v") && root.child("e", 2).is_none());
+        assert!(
+            root.children.len() == 2
+                && root.child_count("e") == 2
+                && root.child("e", 1).unwrap().attribute("k") == Some("v")
+                && root.child("e", 2).is_none()
+        );
         // What is cut short gives the part parsed so far; nothing gives nothing.
-        assert_eq!(parse_xml("<a><b x=\"1").unwrap().children[0].attributes, [("x".to_string(), "1".to_string())]);
-        assert!(parse_xml("").is_none() && parse_xml("  text only ").is_none() && parse_xml("< >").is_none());
+        assert_eq!(
+            parse_xml("<a><b x=\"1").unwrap().children[0].attributes,
+            [("x".to_string(), "1".to_string())]
+        );
+        assert!(
+            parse_xml("").is_none()
+                && parse_xml("  text only ").is_none()
+                && parse_xml("< >").is_none()
+        );
     }
 
     #[test]
@@ -567,17 +703,31 @@ mod tests {
         .into_iter()
         .collect();
         let read = |path: &str| files.get(path).map(|text| text.to_string());
-        let names = |xml: &XmlReader| xml.root().unwrap().children.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let names = |xml: &XmlReader| {
+            xml.root()
+                .unwrap()
+                .children
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        };
 
         // ".xml" is added; includes come from configs; a line that names no file is dropped.
         let mut xml = XmlReader::new();
         assert!(xml.load(&read, "ui", "menu", false) && xml.file_name() == "menu.xml");
         assert_eq!(names(&xml), ["part", "other", "end"]);
         // Widescreen: the "_16" file when there is one, and for the UI folder's includes only.
-        assert!(xml.load(&read, "ui", "menu.xml", true) && xml.file_name() == "menu_16.xml" && xml.root().unwrap().name == "wide");
+        assert!(
+            xml.load(&read, "ui", "menu.xml", true)
+                && xml.file_name() == "menu_16.xml"
+                && xml.root().unwrap().name == "wide"
+        );
         assert!(xml.load(&read, "ui", "part", true) && xml.file_name() == "part_16.xml");
         assert!(!xml.load(&read, "ui", "nothing", true));
-        assert_eq!(correct_xml_name("a.b/c", true, &|name| name == "a.b/c_16.xml"), "a.b/c_16.xml");
+        assert_eq!(
+            correct_xml_name("a.b/c", true, &|name| name == "a.b/c_16.xml"),
+            "a.b/c_16.xml"
+        );
         assert_eq!(correct_xml_name("c.xml", true, &|_| false), "c.xml");
     }
 }

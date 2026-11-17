@@ -47,7 +47,10 @@ impl Stack {
     pub fn number(&self, index: i32) -> Result<f64, String> {
         match self.value(index) {
             Value::Number(n) => Ok(n),
-            other => Err(format!("argument {index}: a number expected, got {}", type_name(&other))),
+            other => Err(format!(
+                "argument {index}: a number expected, got {}",
+                type_name(&other)
+            )),
         }
     }
 
@@ -55,7 +58,10 @@ impl Stack {
     pub fn string(&self, index: i32) -> Result<String, String> {
         match self.value(index) {
             Value::Str(s) => Ok(s),
-            other => Err(format!("argument {index}: a string expected, got {}", type_name(&other))),
+            other => Err(format!(
+                "argument {index}: a string expected, got {}",
+                type_name(&other)
+            )),
         }
     }
 
@@ -69,7 +75,14 @@ impl Stack {
             lua_pushvalue(self.l, index);
             let mut length = 0usize;
             let text = lua_tolstring(self.l, -1, &mut length);
-            let result = if text.is_null() { String::new() } else { noolith_data::text::from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length)) };
+            let result = if text.is_null() {
+                String::new()
+            } else {
+                noolith_data::text::from_game_bytes(std::slice::from_raw_parts(
+                    text.cast::<u8>(),
+                    length,
+                ))
+            };
             lua_settop(self.l, -2);
             result
         }
@@ -125,7 +138,10 @@ unsafe fn value_at(l: *mut lua_State, index: c_int) -> Value {
         LUA_TSTRING => {
             let mut length = 0usize;
             let text = lua_tolstring(l, index, &mut length);
-            Value::Str(from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length)))
+            Value::Str(from_game_bytes(std::slice::from_raw_parts(
+                text.cast::<u8>(),
+                length,
+            )))
         }
         LUA_TTABLE => Value::Other("table"),
         LUA_TFUNCTION => Value::Other("function"),
@@ -217,7 +233,10 @@ impl Lua {
     pub fn new() -> Self {
         unsafe {
             let l = luaL_newstate();
-            assert!(!l.is_null(), "LuaJIT could not make a state (out of memory)");
+            assert!(
+                !l.is_null(),
+                "LuaJIT could not make a state (out of memory)"
+            );
             // openxray.ltx [lua_scripting] allow_escape_sequences = false: the games' scripts are
             // written for that (CScriptEngine::init).
             lj_allow_escape_sequences(0);
@@ -252,7 +271,9 @@ impl Lua {
                 lua_settop(self.l, 0);
                 return Err(error);
             }
-            let values = (1..=lua_gettop(self.l)).map(|i| value_at(self.l, i)).collect();
+            let values = (1..=lua_gettop(self.l))
+                .map(|i| value_at(self.l, i))
+                .collect();
             lua_settop(self.l, 0);
             Ok(values)
         }
@@ -334,7 +355,12 @@ impl Lua {
     /// Calls an object's member by name, `object:name(arguments)`: how the engine reaches a
     /// method a script class may have overridden (luabind's `call_member`). The script's version
     /// is found if there is one, the engine's own if not.
-    pub fn call_member(&mut self, object: &LuaRef, name: &str, arguments: &[Value]) -> Result<Vec<Value>, String> {
+    pub fn call_member(
+        &mut self,
+        object: &LuaRef,
+        name: &str,
+        arguments: &[Value],
+    ) -> Result<Vec<Value>, String> {
         unsafe {
             lua_settop(self.l, 0);
             // The lookup can raise an error too, so it happens inside the protected call.
@@ -352,7 +378,9 @@ impl Lua {
                 lua_settop(self.l, 0);
                 return Err(error);
             }
-            let values = (1..=lua_gettop(self.l)).map(|i| value_at(self.l, i)).collect();
+            let values = (1..=lua_gettop(self.l))
+                .map(|i| value_at(self.l, i))
+                .collect();
             lua_settop(self.l, 0);
             Ok(values)
         }
@@ -403,20 +431,42 @@ mod tests {
         let values = lua.run_str("local t = {} for i = 1, 10 do t[#t + 1] = i * i end return #t, t[10], 'ok', true, nil, t").unwrap();
         assert_eq!(
             values,
-            vec![Value::Number(10.0), Value::Number(100.0), Value::Str("ok".into()), Value::Bool(true), Value::Nil, Value::Other("table")]
+            vec![
+                Value::Number(10.0),
+                Value::Number(100.0),
+                Value::Str("ok".into()),
+                Value::Bool(true),
+                Value::Nil,
+                Value::Other("table")
+            ]
         );
         // It is LuaJIT: the jit and bit libraries are there.
-        assert_eq!(lua.run_str("return type(jit), bit.band(12, 10)").unwrap(), vec![Value::Str("table".into()), Value::Number(8.0)]);
+        assert_eq!(
+            lua.run_str("return type(jit), bit.band(12, 10)").unwrap(),
+            vec![Value::Str("table".into()), Value::Number(8.0)]
+        );
     }
 
     #[test]
     fn lua_errors_come_back_as_errors() {
         let mut lua = Lua::new();
-        assert!(lua.run_str("return 1 +").unwrap_err().contains("unexpected symbol"));
-        assert!(lua.run_str("error('broken here')").unwrap_err().contains("broken here"));
-        assert!(lua.run_str("local t = nil return t.x").unwrap_err().contains("attempt to index"));
+        assert!(lua
+            .run_str("return 1 +")
+            .unwrap_err()
+            .contains("unexpected symbol"));
+        assert!(lua
+            .run_str("error('broken here')")
+            .unwrap_err()
+            .contains("broken here"));
+        assert!(lua
+            .run_str("local t = nil return t.x")
+            .unwrap_err()
+            .contains("attempt to index"));
         // The state is still good afterwards.
-        assert_eq!(lua.run_str("return 2 + 2").unwrap(), vec![Value::Number(4.0)]);
+        assert_eq!(
+            lua.run_str("return 2 + 2").unwrap(),
+            vec![Value::Number(4.0)]
+        );
     }
 
     fn add(stack: &mut Stack) -> Result<i32, String> {
@@ -444,7 +494,10 @@ mod tests {
         let mut lua = Lua::new();
         lua.register("add", add);
         lua.register("shout", shout);
-        assert_eq!(lua.run_str("return add(2, 40), shout('zone')").unwrap(), vec![Value::Number(42.0), Value::Str("ZONE".into())]);
+        assert_eq!(
+            lua.run_str("return add(2, 40), shout('zone')").unwrap(),
+            vec![Value::Number(42.0), Value::Str("ZONE".into())]
+        );
     }
 
     #[test]
@@ -454,15 +507,25 @@ mod tests {
         lua.register("shout", shout);
         // Lua can catch it...
         assert_eq!(
-            lua.run_str("local ok, message = pcall(shout, '') return ok, message").unwrap(),
-            vec![Value::Bool(false), Value::Str("nothing to shout (1 arguments)".into())]
+            lua.run_str("local ok, message = pcall(shout, '') return ok, message")
+                .unwrap(),
+            vec![
+                Value::Bool(false),
+                Value::Str("nothing to shout (1 arguments)".into())
+            ]
         );
         // ... or it comes back out of the call, many times over without harm.
         for _ in 0..1000 {
             assert!(lua.run_str("return add(1, 'x' .. {})").is_err());
-            assert!(lua.run_str("return add(1)").unwrap_err().contains("argument 2: a number expected, got nil"));
+            assert!(lua
+                .run_str("return add(1)")
+                .unwrap_err()
+                .contains("argument 2: a number expected, got nil"));
         }
-        assert_eq!(lua.run_str("return add(1, 2)").unwrap(), vec![Value::Number(3.0)]);
+        assert_eq!(
+            lua.run_str("return add(1, 2)").unwrap(),
+            vec![Value::Number(3.0)]
+        );
     }
 
     #[test]
@@ -473,7 +536,13 @@ mod tests {
         std::panic::set_hook(Box::new(|_| {})); // keep the test's output quiet
         let result = lua.run_str("local ok, message = pcall(panics) return ok, message");
         std::panic::set_hook(hook);
-        assert_eq!(result.unwrap(), vec![Value::Bool(false), Value::Str("a Rust function panicked".into())]);
+        assert_eq!(
+            result.unwrap(),
+            vec![
+                Value::Bool(false),
+                Value::Str("a Rust function panicked".into())
+            ]
+        );
     }
 
     #[test]
@@ -487,15 +556,37 @@ mod tests {
             vec![Value::Number(5.0), Value::Number(8.0), Value::Nil, Value::Str("userdata".into()), Value::Str("nil".into()), Value::Str("first".into())]
         );
         // It reads the real globals, and other scripts through them.
-        lua.run_script(b"answer = first.double(math.floor(10.5)) + first.value", "@scripts\\second.script", "second").unwrap();
-        assert_eq!(lua.run_str("return second.answer").unwrap(), vec![Value::Number(25.0)]);
+        lua.run_script(
+            b"answer = first.double(math.floor(10.5)) + first.value",
+            "@scripts\\second.script",
+            "second",
+        )
+        .unwrap();
+        assert_eq!(
+            lua.run_str("return second.answer").unwrap(),
+            vec![Value::Number(25.0)]
+        );
         // A nested namespace, and the globals as one.
-        lua.run_script(b"x = 1", "@scripts\\c.script", "a.b").unwrap();
-        lua.run_script(b"plain_global = 2", "@scripts\\_g.script", "_G").unwrap();
-        assert_eq!(lua.run_str("return a.b.x, plain_global").unwrap(), vec![Value::Number(1.0), Value::Number(2.0)]);
-        assert!(lua.run_script(b"x = 1", "@x", "a..b").unwrap_err().contains("is incorrect"));
+        lua.run_script(b"x = 1", "@scripts\\c.script", "a.b")
+            .unwrap();
+        lua.run_script(b"plain_global = 2", "@scripts\\_g.script", "_G")
+            .unwrap();
+        assert_eq!(
+            lua.run_str("return a.b.x, plain_global").unwrap(),
+            vec![Value::Number(1.0), Value::Number(2.0)]
+        );
+        assert!(lua
+            .run_script(b"x = 1", "@x", "a..b")
+            .unwrap_err()
+            .contains("is incorrect"));
         // An error names the script and the script's own line.
-        let error = lua.run_script(b"local a = 1\nerror('on line two')", "@scripts\\bad.script", "bad").unwrap_err();
+        let error = lua
+            .run_script(
+                b"local a = 1\nerror('on line two')",
+                "@scripts\\bad.script",
+                "bad",
+            )
+            .unwrap_err();
         assert!(error.contains("bad.script:2: on line two"), "{error}");
     }
 
@@ -503,10 +594,19 @@ mod tests {
     fn game_text_keeps_its_bytes() {
         let mut lua = Lua::new();
         // A Windows-1251 word as the games' files have it: not UTF-8.
-        let code: Vec<u8> = [b"return '".as_slice(), &[0xC7, 0xEE, 0xED, 0xE0], b"', #'".as_slice(), &[0xC7, 0xEE, 0xED, 0xE0], b"'".as_slice()].concat();
+        let code: Vec<u8> = [
+            b"return '".as_slice(),
+            &[0xC7, 0xEE, 0xED, 0xE0],
+            b"', #'".as_slice(),
+            &[0xC7, 0xEE, 0xED, 0xE0],
+            b"'".as_slice(),
+        ]
+        .concat();
         let values = lua.run(&code, "=bytes").unwrap();
         assert_eq!(values[1], Value::Number(4.0));
-        let Value::Str(text) = &values[0] else { panic!("a string expected") };
+        let Value::Str(text) = &values[0] else {
+            panic!("a string expected")
+        };
         assert_eq!(to_game_bytes(text), vec![0xC7, 0xEE, 0xED, 0xE0]);
     }
 }

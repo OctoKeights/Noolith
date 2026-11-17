@@ -37,7 +37,14 @@ impl ScriptPatrol {
 /// The path of the patrol at 1 and the point the argument at 2 names, if the path has it.
 fn point<R>(stack: &Stack, f: impl FnOnce(Option<(&PatrolPath, usize)>) -> R) -> Result<R, String> {
     let index = f64_to_u32(stack.number_lenient(2)) as usize;
-    stack.with(1, |patrol: &ScriptPatrol| f(patrol.path().filter(|path| index < path.points.len()).map(|path| (path, index)))).map_err(|_| QUIET.to_string())
+    stack
+        .with(1, |patrol: &ScriptPatrol| {
+            f(patrol
+                .path()
+                .filter(|path| index < path.points.len())
+                .map(|path| (path, index)))
+        })
+        .map_err(|_| QUIET.to_string())
 }
 
 fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {
@@ -74,66 +81,144 @@ pub fn register_patrol(lua: &mut Lua) -> Result<(), String> {
             let patrol = ScriptPatrol { spawn, name };
             if patrol.path().is_none() {
                 if let Some(core) = stack.core() {
-                    core.log(LogLevel::Error, &format!("There is no patrol path {}", patrol.name));
+                    core.log(
+                        LogLevel::Error,
+                        &format!("There is no patrol path {}", patrol.name),
+                    );
                 }
             }
             Ok(patrol)
         })
-        .function("count", f!(|s| { let n = s.with(1, |p: &ScriptPatrol| p.path().map_or(0, |path| path.points.len())).map_err(|_| QUIET.to_string())?; number(s, n as f64) }))
-        .function("level_vertex_id", f!(|s| { let v = point(s, |at| at.map_or(0xFFFF_FFFF, |(path, i)| path.points[i].level_vertex))?; number(s, f64::from(v)) }))
-        .function("game_vertex_id", f!(|s| { let v = point(s, |at| at.map_or(0xFFFF, |(path, i)| path.points[i].game_vertex))?; number(s, f64::from(v)) }))
-        .function("point", f!(|s| {
-            let p = point(s, |at| at.map_or([0.0; 3], |(path, i)| path.points[i].position))?;
-            s.push_object(Fvector::new(p[0], p[1], p[2]))?;
-            Ok(1)
-        }))
-        .function("name", f!(|s| {
-            let name = point(s, |at| at.map_or_else(String::new, |(path, i)| path.points[i].name.clone()))?;
-            s.push(&Value::Str(name));
-            Ok(1)
-        }))
-        .function("index", f!(|s| {
-            let wanted = s.string_lenient(2);
-            let found = s.with(1, |p: &ScriptPatrol| p.path().and_then(|path| path.points.iter().position(|point| point.name == wanted))).map_err(|_| QUIET.to_string())?;
-            number(s, found.map_or(f64::from(0xFFFF_FFFFu32), |i| i as f64))
-        }))
-        .function("get_nearest", f!(|s| {
-            let at = s.get::<Fvector>(2).map_err(|_| QUIET.to_string())?;
-            let best = s
-                .with(1, |p: &ScriptPatrol| {
-                    let mut best = (0xFFFF_FFFFu32, 1e30f32);
-                    for (i, point) in p.path().map_or(&[][..], |path| &path.points[..]).iter().enumerate() {
-                        let (dx, dy, dz) = (point.position[0] - at.x, point.position[1] - at.y, point.position[2] - at.z);
-                        let far = dx * dx + dy * dy + dz * dz;
-                        if far < best.1 {
-                            best = (i as u32, far);
+        .function(
+            "count",
+            f!(|s| {
+                let n = s
+                    .with(1, |p: &ScriptPatrol| {
+                        p.path().map_or(0, |path| path.points.len())
+                    })
+                    .map_err(|_| QUIET.to_string())?;
+                number(s, n as f64)
+            }),
+        )
+        .function(
+            "level_vertex_id",
+            f!(|s| {
+                let v = point(s, |at| {
+                    at.map_or(0xFFFF_FFFF, |(path, i)| path.points[i].level_vertex)
+                })?;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "game_vertex_id",
+            f!(|s| {
+                let v = point(s, |at| {
+                    at.map_or(0xFFFF, |(path, i)| path.points[i].game_vertex)
+                })?;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "point",
+            f!(|s| {
+                let p = point(s, |at| {
+                    at.map_or([0.0; 3], |(path, i)| path.points[i].position)
+                })?;
+                s.push_object(Fvector::new(p[0], p[1], p[2]))?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "name",
+            f!(|s| {
+                let name = point(s, |at| {
+                    at.map_or_else(String::new, |(path, i)| path.points[i].name.clone())
+                })?;
+                s.push(&Value::Str(name));
+                Ok(1)
+            }),
+        )
+        .function(
+            "index",
+            f!(|s| {
+                let wanted = s.string_lenient(2);
+                let found = s
+                    .with(1, |p: &ScriptPatrol| {
+                        p.path().and_then(|path| {
+                            path.points.iter().position(|point| point.name == wanted)
+                        })
+                    })
+                    .map_err(|_| QUIET.to_string())?;
+                number(s, found.map_or(f64::from(0xFFFF_FFFFu32), |i| i as f64))
+            }),
+        )
+        .function(
+            "get_nearest",
+            f!(|s| {
+                let at = s.get::<Fvector>(2).map_err(|_| QUIET.to_string())?;
+                let best = s
+                    .with(1, |p: &ScriptPatrol| {
+                        let mut best = (0xFFFF_FFFFu32, 1e30f32);
+                        for (i, point) in p
+                            .path()
+                            .map_or(&[][..], |path| &path.points[..])
+                            .iter()
+                            .enumerate()
+                        {
+                            let (dx, dy, dz) = (
+                                point.position[0] - at.x,
+                                point.position[1] - at.y,
+                                point.position[2] - at.z,
+                            );
+                            let far = dx * dx + dy * dy + dz * dz;
+                            if far < best.1 {
+                                best = (i as u32, far);
+                            }
                         }
-                    }
-                    best.0
-                })
-                .map_err(|_| QUIET.to_string())?;
-            number(s, f64::from(best))
-        }))
-        .function("flag", f!(|s| {
-            let bit = f64_to_int(s.number_lenient(3)) as u8;
-            let set = point(s, |at| at.is_some_and(|(path, i)| bit < 32 && path.points[i].flags & (1 << bit) != 0))?;
-            s.push_bool(set);
-            Ok(1)
-        }))
-        .function("flags", f!(|s| {
-            let flags = point(s, |at| at.map_or(0, |(path, i)| path.points[i].flags))?;
-            s.push_object(Flags32(flags))?;
-            Ok(1)
-        }))
-        .function("terminal", f!(|s| {
-            let terminal = point(s, |at| at.is_none_or(|(path, i)| !path.links.iter().any(|link| link.from as usize == i)))?;
-            s.push_bool(terminal);
-            Ok(1)
-        }))
+                        best.0
+                    })
+                    .map_err(|_| QUIET.to_string())?;
+                number(s, f64::from(best))
+            }),
+        )
+        .function(
+            "flag",
+            f!(|s| {
+                let bit = f64_to_int(s.number_lenient(3)) as u8;
+                let set = point(s, |at| {
+                    at.is_some_and(|(path, i)| bit < 32 && path.points[i].flags & (1 << bit) != 0)
+                })?;
+                s.push_bool(set);
+                Ok(1)
+            }),
+        )
+        .function(
+            "flags",
+            f!(|s| {
+                let flags = point(s, |at| at.map_or(0, |(path, i)| path.points[i].flags))?;
+                s.push_object(Flags32(flags))?;
+                Ok(1)
+            }),
+        )
+        .function(
+            "terminal",
+            f!(|s| {
+                let terminal = point(s, |at| {
+                    at.is_none_or(|(path, i)| {
+                        !path.links.iter().any(|link| link.from as usize == i)
+                    })
+                })?;
+                s.push_bool(terminal);
+                Ok(1)
+            }),
+        )
         .register()?;
     namespace_function(lua, "level", "patrol_path_exists", |s| {
         let name = s.string_lenient(1);
-        let exists = s.core().and_then(Core::spawn).is_some_and(|spawn| spawn.patrols().contains_key(&name));
+        let exists = s
+            .core()
+            .and_then(Core::spawn)
+            .is_some_and(|spawn| spawn.patrols().contains_key(&name));
         s.push_bool(exists);
         Ok(1)
     });

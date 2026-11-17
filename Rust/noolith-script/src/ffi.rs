@@ -44,16 +44,31 @@ extern "C-unwind" {
     pub fn luaL_openlibs(l: *mut lua_State);
     pub fn lua_close(l: *mut lua_State);
 
-    pub fn luaL_loadbuffer(l: *mut lua_State, buffer: *const c_char, size: usize, name: *const c_char) -> c_int;
+    pub fn luaL_loadbuffer(
+        l: *mut lua_State,
+        buffer: *const c_char,
+        size: usize,
+        name: *const c_char,
+    ) -> c_int;
     pub fn lua_pcall(l: *mut lua_State, nargs: c_int, nresults: c_int, errfunc: c_int) -> c_int;
     pub fn lua_error(l: *mut lua_State) -> c_int;
 
     pub fn lua_gettop(l: *mut lua_State) -> c_int;
     pub fn lua_settop(l: *mut lua_State, index: c_int);
     pub fn lua_gc(l: *mut lua_State, what: c_int, data: c_int) -> c_int;
-    pub fn luaJIT_profile_start(l: *mut lua_State, mode: *const c_char, callback: unsafe extern "C" fn(*mut c_void, *mut lua_State, c_int, c_int), data: *mut c_void);
+    pub fn luaJIT_profile_start(
+        l: *mut lua_State,
+        mode: *const c_char,
+        callback: unsafe extern "C" fn(*mut c_void, *mut lua_State, c_int, c_int),
+        data: *mut c_void,
+    );
     pub fn luaJIT_profile_stop(l: *mut lua_State);
-    pub fn luaJIT_profile_dumpstack(l: *mut lua_State, format: *const c_char, depth: c_int, length: *mut usize) -> *const c_char;
+    pub fn luaJIT_profile_dumpstack(
+        l: *mut lua_State,
+        format: *const c_char,
+        depth: c_int,
+        length: *mut usize,
+    ) -> *const c_char;
     pub fn lua_pushvalue(l: *mut lua_State, index: c_int);
     pub fn lua_type(l: *mut lua_State, index: c_int) -> c_int;
 
@@ -108,7 +123,12 @@ extern "C-unwind" {
 
 extern "C" {
     /// `lua_pushfstring` (`%s`, `%d`, `%f`, `%p`, `%c`, `%%` only).
-    pub fn luaL_traceback(l: *mut lua_State, from: *mut lua_State, message: *const c_char, level: c_int);
+    pub fn luaL_traceback(
+        l: *mut lua_State,
+        from: *mut lua_State,
+        message: *const c_char,
+        level: c_int,
+    );
     pub fn luaL_newmetatable(l: *mut lua_State, name: *const c_char) -> c_int;
     pub fn lua_typename(l: *mut lua_State, kind: c_int) -> *const c_char;
     pub fn lua_topointer(l: *mut lua_State, index: c_int) -> *const c_void;

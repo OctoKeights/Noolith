@@ -5,7 +5,10 @@
 //! positions and transforms are in Unreal space (cm), as the data crate makes them.
 
 use crate::{each_text, guard, Kept, NoolithEachStr, NoolithStr};
-use noolith_data::level_spawn::{read_level_spawn, read_static_particles, xray_angles_to_unreal, xray_matrix_to_unreal, SpawnObject, StaticParticle};
+use noolith_data::level_spawn::{
+    read_level_spawn, read_static_particles, xray_angles_to_unreal, xray_matrix_to_unreal,
+    SpawnObject, StaticParticle,
+};
 use noolith_data::text::to_game_bytes;
 use std::ffi::c_void;
 
@@ -45,7 +48,12 @@ pub struct NoolithSpawnObject {
 /// `bytes` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_level_spawn_read(bytes: NoolithStr) -> *mut NoolithLevelSpawn {
-    guard(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(NoolithLevelSpawn { objects: read_level_spawn(bytes.bytes()), kept: Kept::default() }))))
+    guard(std::ptr::null_mut(), || {
+        Ok(Box::into_raw(Box::new(NoolithLevelSpawn {
+            objects: read_level_spawn(bytes.bytes()),
+            kept: Kept::default(),
+        })))
+    })
 }
 
 /// # Safety
@@ -70,12 +78,22 @@ pub unsafe extern "C" fn noolith_level_spawn_count(spawn: *const NoolithLevelSpa
 /// # Safety
 /// `spawn` a live handle; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_level_spawn_get(spawn: *const NoolithLevelSpawn, index: usize, out: *mut NoolithSpawnObject) -> bool {
+pub unsafe extern "C" fn noolith_level_spawn_get(
+    spawn: *const NoolithLevelSpawn,
+    index: usize,
+    out: *mut NoolithSpawnObject,
+) -> bool {
     guard(false, || {
         let spawn = spawn.as_ref().ok_or("no level spawn")?;
         let out = out.as_mut().ok_or("nowhere to put the object")?;
-        let Some(o) = spawn.objects.get(index) else { return Ok(false) };
-        let [section, name, state] = spawn.kept.keep_all([to_game_bytes(&o.section), to_game_bytes(&o.name), o.state.clone()]);
+        let Some(o) = spawn.objects.get(index) else {
+            return Ok(false);
+        };
+        let [section, name, state] = spawn.kept.keep_all([
+            to_game_bytes(&o.section),
+            to_game_bytes(&o.name),
+            o.state.clone(),
+        ]);
         *out = NoolithSpawnObject {
             section,
             name,
@@ -98,7 +116,12 @@ pub unsafe extern "C" fn noolith_level_spawn_get(spawn: *const NoolithLevelSpawn
 /// # Safety
 /// `spawn` a live handle or null; `each` null or callable with `user`.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_level_spawn_each_string(spawn: *const NoolithLevelSpawn, index: usize, each: NoolithEachStr, user: *mut c_void) {
+pub unsafe extern "C" fn noolith_level_spawn_each_string(
+    spawn: *const NoolithLevelSpawn,
+    index: usize,
+    each: NoolithEachStr,
+    user: *mut c_void,
+) {
     guard((), || {
         if let Some(o) = spawn.as_ref().and_then(|s| s.objects.get(index)) {
             for text in &o.strings {
@@ -120,8 +143,15 @@ pub struct NoolithStaticParticles {
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_static_particles_read(bytes: NoolithStr) -> *mut NoolithStaticParticles {
-    guard(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(NoolithStaticParticles { particles: read_static_particles(bytes.bytes()), kept: Kept::default() }))))
+pub unsafe extern "C" fn noolith_static_particles_read(
+    bytes: NoolithStr,
+) -> *mut NoolithStaticParticles {
+    guard(std::ptr::null_mut(), || {
+        Ok(Box::into_raw(Box::new(NoolithStaticParticles {
+            particles: read_static_particles(bytes.bytes()),
+            kept: Kept::default(),
+        })))
+    })
 }
 
 /// # Safety
@@ -136,8 +166,12 @@ pub unsafe extern "C" fn noolith_static_particles_free(particles: *mut NoolithSt
 /// # Safety
 /// `particles` a live handle or null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_static_particles_count(particles: *const NoolithStaticParticles) -> usize {
-    guard(0, || Ok(particles.as_ref().map_or(0, |p| p.particles.len())))
+pub unsafe extern "C" fn noolith_static_particles_count(
+    particles: *const NoolithStaticParticles,
+) -> usize {
+    guard(0, || {
+        Ok(particles.as_ref().map_or(0, |p| p.particles.len()))
+    })
 }
 
 /// An effect ("zones\\zone_thermal_idle", living in the handle until its next call that gives
@@ -148,10 +182,17 @@ pub unsafe extern "C" fn noolith_static_particles_count(particles: *const Noolit
 /// `particles` a live handle; `effect` null or writable; `transform` null or twelve writable
 /// floats.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_static_particles_get(particles: *const NoolithStaticParticles, index: usize, effect: *mut NoolithStr, transform: *mut f32) -> bool {
+pub unsafe extern "C" fn noolith_static_particles_get(
+    particles: *const NoolithStaticParticles,
+    index: usize,
+    effect: *mut NoolithStr,
+    transform: *mut f32,
+) -> bool {
     guard(false, || {
         let particles = particles.as_ref().ok_or("no static particles")?;
-        let Some(p) = particles.particles.get(index) else { return Ok(false) };
+        let Some(p) = particles.particles.get(index) else {
+            return Ok(false);
+        };
         let [name] = particles.kept.keep([&p.effect]);
         if let Some(effect) = effect.as_mut() {
             *effect = name;
@@ -169,12 +210,20 @@ pub unsafe extern "C" fn noolith_static_particles_get(particles: *const NoolithS
 /// # Safety
 /// `angles` and `position` three readable floats each; `out` twelve writable floats.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_xray_angles_to_unreal(angles: *const f32, position: *const f32, out: *mut f32) {
+pub unsafe extern "C" fn noolith_xray_angles_to_unreal(
+    angles: *const f32,
+    position: *const f32,
+    out: *mut f32,
+) {
     if angles.is_null() || position.is_null() || out.is_null() {
         return;
     }
-    let a: [f32; 3] = std::slice::from_raw_parts(angles, 3).try_into().expect("three");
-    let p: [f32; 3] = std::slice::from_raw_parts(position, 3).try_into().expect("three");
+    let a: [f32; 3] = std::slice::from_raw_parts(angles, 3)
+        .try_into()
+        .expect("three");
+    let p: [f32; 3] = std::slice::from_raw_parts(position, 3)
+        .try_into()
+        .expect("three");
     std::slice::from_raw_parts_mut(out, 12).copy_from_slice(&xray_angles_to_unreal(&a, &p));
 }
 
@@ -187,6 +236,8 @@ pub unsafe extern "C" fn noolith_xray_matrix_to_unreal(matrix: *const f32, out: 
     if matrix.is_null() || out.is_null() {
         return;
     }
-    let m: [f32; 16] = std::slice::from_raw_parts(matrix, 16).try_into().expect("sixteen");
+    let m: [f32; 16] = std::slice::from_raw_parts(matrix, 16)
+        .try_into()
+        .expect("sixteen");
     std::slice::from_raw_parts_mut(out, 12).copy_from_slice(&xray_matrix_to_unreal(&m));
 }

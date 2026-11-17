@@ -115,6 +115,10 @@ fn the_same_as_libtheora() {
         let path = format!("{}/tests/data/{name}", env!("CARGO_MANIFEST_DIR"));
         let bytes = std::fs::read(&path).unwrap();
         let text = dump::run(&bytes, level, seed);
-        assert_eq!(dump::hash_of(&text), expected, "{name} at level {level} with seed {seed}");
+        assert_eq!(
+            dump::hash_of(&text),
+            expected,
+            "{name} at level {level} with seed {seed}"
+        );
     }
 }

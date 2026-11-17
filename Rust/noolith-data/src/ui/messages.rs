@@ -28,7 +28,9 @@ pub trait MessagesWndExt: Window {
     fn init_messages(&self) -> bool {
         let this = self.as_window();
         let mut xml = XmlReader::new();
-        if !with_ui(|ui| ui.load_xml(&mut xml, "messages_window.xml", "ui")).unwrap_or(false) || !xml.node_exist("sp_log_list", 0) {
+        if !with_ui(|ui| ui.load_xml(&mut xml, "messages_window.xml", "ui")).unwrap_or(false)
+            || !xml.node_exist("sp_log_list", 0)
+        {
             return false;
         }
         this.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
@@ -43,7 +45,9 @@ pub trait MessagesWndExt: Window {
     /// CUIMessagesWindow::AddIconedPdaMessage: the news joins the list for its show time.
     fn add_news(&self, news: &GameNews) {
         let d = data::<MessagesWndData>(self.as_window());
-        let Some(log) = d.log.borrow().clone() else { return };
+        let Some(log) = d.log.borrow().clone() else {
+            return;
+        };
         if !has_ui() {
             return;
         }
@@ -64,11 +68,18 @@ pub trait MessagesWndExt: Window {
 
         // CUIMessagesWindow::AddIconedPdaMessage
         if let Some(time) = &time {
-            time.set_text(&format!("{:02}:{:02}", (news.receive_time / 3_600_000) % 24, (news.receive_time / 60_000) % 60));
+            time.set_text(&format!(
+                "{:02}:{:02}",
+                (news.receive_time / 3_600_000) % 24,
+                (news.receive_time / 60_000) % 60
+            ));
             // The caption starts right after the time, however wide that is.
             time.adjust_width_to_text();
             if let Some(caption) = &caption {
-                caption.set_wnd_pos(Vec2::new(time.get_wnd_pos().x + time.get_width() + 3.0, caption.get_wnd_pos().y));
+                caption.set_wnd_pos(Vec2::new(
+                    time.get_wnd_pos().x + time.get_width() + 3.0,
+                    caption.get_wnd_pos().y,
+                ));
             }
         }
         if let Some(caption) = &caption {
@@ -98,12 +109,17 @@ pub trait MessagesWndExt: Window {
         item.set_height(height + 3.0);
         log.add_window(&item, true);
         log.scroll_to_end();
-        let end = with_ui(|ui| ui.time_ms).unwrap_or(0).wrapping_add(news.show_time.max(0) as u32);
+        let end = with_ui(|ui| ui.time_ms)
+            .unwrap_or(0)
+            .wrapping_add(news.show_time.max(0) as u32);
         d.shown.borrow_mut().push((item, end));
     }
 
     fn messages_count(&self) -> usize {
-        data::<MessagesWndData>(self.as_window()).shown.borrow().len()
+        data::<MessagesWndData>(self.as_window())
+            .shown
+            .borrow()
+            .len()
     }
 }
 
@@ -113,14 +129,20 @@ impl<T: Window + ?Sized> MessagesWndExt for T {}
 pub fn messages_wnd_update(this: &dyn Window) {
     window_update(this);
     let d = data::<MessagesWndData>(this);
-    let Some(log) = d.log.borrow().clone() else { return };
-    let Some(now) = with_ui(|ui| ui.time_ms) else { return };
+    let Some(log) = d.log.borrow().clone() else {
+        return;
+    };
+    let Some(now) = with_ui(|ui| ui.time_ms) else {
+        return;
+    };
     // CUIGameLog::Update: a message whose time has run out leaves the list. (X-Ray fades it out
     // over that time with the ui_main_msgs_short colour animation; here it is shown, then
     // gone.)
     let mut at = 0;
     loop {
-        let Some((item, end)) = d.shown.borrow().get(at).cloned() else { break };
+        let Some((item, end)) = d.shown.borrow().get(at).cloned() else {
+            break;
+        };
         if now < end {
             at += 1;
             continue;
@@ -138,7 +160,10 @@ window_type! {
 
 impl MessagesWnd {
     pub fn new() -> Rc<MessagesWnd> {
-        make(MessagesWnd { base: WindowBase::new("CUIMessagesWindow"), messages: MessagesWndData::default() })
+        make(MessagesWnd {
+            base: WindowBase::new("CUIMessagesWindow"),
+            messages: MessagesWndData::default(),
+        })
     }
 }
 
@@ -150,7 +175,8 @@ mod tests {
     #[test]
     fn news_is_shown_for_its_time() {
         let fs = FileSystem {
-            read: Rc::new(|path: &str| match path {
+            read: Rc::new(|path: &str| {
+                match path {
                 "configs/ui/messages_window.xml" => Some("<w><sp_log_list x=\"10\" y=\"300\" width=\"300\" height=\"200\"/></w>".to_string()),
                 "configs/ui/maingame_pda_msg.xml" => Some(
                     "<w><icon_static x=\"0\" y=\"0\" width=\"40\" height=\"30\"/><time_static x=\"50\" y=\"0\" width=\"40\" height=\"16\"/>\
@@ -158,6 +184,7 @@ mod tests {
                         .to_string(),
                 ),
                 _ => None,
+            }
             }),
             list: Rc::new(|_, _| Vec::new()),
         };
@@ -165,7 +192,13 @@ mod tests {
         load_ui(&ctx, &fs, 1024.0, 768.0);
         let wnd: Wnd = MessagesWnd::new();
         assert!(wnd.init_messages());
-        let news = |caption: &str, show_time: i32| GameNews { caption: caption.to_string(), text: "Come and see me.".to_string(), show_time, receive_time: 13 * 3_600_000 + 5 * 60_000 + 59_000, ..GameNews::default() };
+        let news = |caption: &str, show_time: i32| GameNews {
+            caption: caption.to_string(),
+            text: "Come and see me.".to_string(),
+            show_time,
+            receive_time: 13 * 3_600_000 + 5 * 60_000 + 59_000,
+            ..GameNews::default()
+        };
         wnd.add_news(&news("Sidorovich", 3000));
         wnd.add_news(&news("Wolf", 1000));
         wnd.update();
@@ -173,11 +206,26 @@ mod tests {
         assert!(wnd.messages_count() == 2 && log.get_size() == 2);
         let item = log.get_item(0).unwrap();
         let parts = item.children();
-        assert!(parts.len() == 4 && parts[1].get_text() == "13:05" && parts[2].get_text() == "Sidorovich" && parts[3].get_text() == "Come and see me.", "the time it came, its caption and its text");
-        assert_eq!(item.get_height(), 33.0, "as high as its icon, and three more");
+        assert!(
+            parts.len() == 4
+                && parts[1].get_text() == "13:05"
+                && parts[2].get_text() == "Sidorovich"
+                && parts[3].get_text() == "Come and see me.",
+            "the time it came, its caption and its text"
+        );
+        assert_eq!(
+            item.get_height(),
+            33.0,
+            "as high as its icon, and three more"
+        );
         ctx.borrow_mut().time_ms += 1000;
         wnd.update();
-        assert!(wnd.messages_count() == 1 && log.get_size() == 1 && log.get_item(0).unwrap().children()[2].get_text() == "Sidorovich", "the one whose time is over goes");
+        assert!(
+            wnd.messages_count() == 1
+                && log.get_size() == 1
+                && log.get_item(0).unwrap().children()[2].get_text() == "Sidorovich",
+            "the one whose time is over goes"
+        );
         ctx.borrow_mut().time_ms += 2000;
         wnd.update();
         assert!(wnd.messages_count() == 0 && log.get_size() == 0);

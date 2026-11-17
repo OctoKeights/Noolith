@@ -35,7 +35,8 @@ fn trim(s: &str) -> &str {
 
 fn is_identifier(s: &str) -> bool {
     let mut chars = s.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_') && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// The name of a `function name(...)` line.
@@ -105,7 +106,9 @@ pub fn parse(text: &str) -> Catalogue {
                         value = without;
                     }
                     if is_identifier(name) {
-                        class.constants.push((name.to_string(), trim(value).to_string()));
+                        class
+                            .constants
+                            .push((name.to_string(), trim(value).to_string()));
                     }
                 }
             } else if t.starts_with("function ") {
@@ -118,7 +121,12 @@ pub fn parse(text: &str) -> Catalogue {
         }
         if in_namespaces && t.starts_with("function ") && !ns_stack.is_empty() {
             let name = function_name(t);
-            let ns = ns_stack.iter().filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(".");
+            let ns = ns_stack
+                .iter()
+                .filter(|part| !part.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(".");
             if is_identifier(name) {
                 out.namespaces.entry(ns).or_default().push(name.to_string());
             }
@@ -217,7 +225,10 @@ impl Writer<'_> {
         self.lua += &format!("\ndo local c = {}\n", c.name);
         // The constructor isn't ported; the base's runs (so an engine base, such as the server
         // objects' cse_alife_dynamic_object, is made with the arguments).
-        self.lua += &format!("  function c:__init(...) missing({})", quote(&format!("{}()", c.name)));
+        self.lua += &format!(
+            "  function c:__init(...) missing({})",
+            quote(&format!("{}()", c.name))
+        );
         if !base.is_empty() {
             self.lua += &format!(" {base}.__init(self, ...)");
         }
@@ -239,17 +250,37 @@ impl Core {
     /// Engine::RegisterCatalogue: the placeholders for what the game's lua_help.script lists
     /// and the engine doesn't have yet.
     pub fn register_catalogue(&self) {
-        let Some(text) = self.host().read_file(&format!("{}/lua_help.script", self.scripts_dir())) else {
+        let Some(text) = self
+            .host()
+            .read_file(&format!("{}/lua_help.script", self.scripts_dir()))
+        else {
             self.log(LogLevel::Warning, "No lua_help.script in the game's scripts: the engine functions not ported yet are missing.");
             return;
         };
         let mut catalogue = parse(&noolith_data::text::from_game_bytes(&text));
         for extra in SUPPLEMENT {
             if !catalogue.classes.iter().any(|c| c.name == extra[0]) {
-                catalogue.classes.push(CatalogueClass { name: extra[0].to_string(), bases: if extra[1].is_empty() { Vec::new() } else { vec![extra[1].to_string()] }, ..CatalogueClass::default() });
+                catalogue.classes.push(CatalogueClass {
+                    name: extra[0].to_string(),
+                    bases: if extra[1].is_empty() {
+                        Vec::new()
+                    } else {
+                        vec![extra[1].to_string()]
+                    },
+                    ..CatalogueClass::default()
+                });
             }
         }
-        let mut writer = Writer { core: self, by_name: catalogue.classes.iter().map(|c| (c.name.as_str(), c)).collect(), done: BTreeSet::new(), lua: String::from("local missing = __noolith_missing\n") };
+        let mut writer = Writer {
+            core: self,
+            by_name: catalogue
+                .classes
+                .iter()
+                .map(|c| (c.name.as_str(), c))
+                .collect(),
+            done: BTreeSet::new(),
+            lua: String::from("local missing = __noolith_missing\n"),
+        };
         for c in &catalogue.classes {
             writer.define(c);
         }
@@ -262,12 +293,20 @@ impl Core {
                 if self.script_exists(root) {
                     continue;
                 }
-                lua += &format!("rawset(_G, {}, rawget(_G, {}) or {{}})\n", quote(ns), quote(ns));
+                lua += &format!(
+                    "rawset(_G, {}, rawget(_G, {}) or {{}})\n",
+                    quote(ns),
+                    quote(ns)
+                );
                 table = format!("rawget(_G, {})", quote(ns));
             }
             lua += &format!("do local t = {table}\n");
             for f in functions {
-                let full = if ns.is_empty() { f.clone() } else { format!("{ns}.{f}") };
+                let full = if ns.is_empty() {
+                    f.clone()
+                } else {
+                    format!("{ns}.{f}")
+                };
                 if ns.is_empty() && (self.global_defined(f) || self.script_exists(f)) {
                     continue;
                 }
@@ -276,7 +315,10 @@ impl Core {
             lua += "end\n";
         }
         if let Err(error) = self.run_chunk(&noolith_data::text::to_game_bytes(&lua), "=lua_help") {
-            self.log(LogLevel::Error, &format!("Engine function placeholders: {error}"));
+            self.log(
+                LogLevel::Error,
+                &format!("Engine function placeholders: {error}"),
+            );
         }
     }
 }
@@ -294,12 +336,42 @@ mod tests {
              List of the namespaces exported to LUA\r\n\r\nnamespace  {\r\n    function log(string);\r\n    namespace level {\r\n        function name();\r\n        function iterate_sounds(string, number, function<void>);\r\n    };\r\n    namespace ActorMenu {\r\n        function get_pda_menu();\r\n    };\r\n    function time_global();\r\n};\r\n",
         );
         assert_eq!(catalogue.classes.len(), 2);
-        assert_eq!(catalogue.classes[0], CatalogueClass { name: "CSightParams".to_string(), bases: Vec::new(), constants: vec![("eSightTypeAnimationDirection".to_string(), "11".to_string()), ("eSightTypeCurrentDirection".to_string(), "0".to_string())], methods: Vec::new() });
-        assert!(catalogue.classes[1].name == "cse_alife_trader" && catalogue.classes[1].bases == ["cse_alife_dynamic_object_visual", "cse_alife_trader_abstract"] && catalogue.classes[1].methods == ["clsid", "can_switch_online"]);
-        assert_eq!(catalogue.namespaces.keys().collect::<Vec<_>>(), ["", "ActorMenu", "level"]);
-        assert!(catalogue.namespaces[""] == ["log", "time_global"] && catalogue.namespaces["level"] == ["name", "iterate_sounds"]);
+        assert_eq!(
+            catalogue.classes[0],
+            CatalogueClass {
+                name: "CSightParams".to_string(),
+                bases: Vec::new(),
+                constants: vec![
+                    ("eSightTypeAnimationDirection".to_string(), "11".to_string()),
+                    ("eSightTypeCurrentDirection".to_string(), "0".to_string())
+                ],
+                methods: Vec::new()
+            }
+        );
+        assert!(
+            catalogue.classes[1].name == "cse_alife_trader"
+                && catalogue.classes[1].bases
+                    == [
+                        "cse_alife_dynamic_object_visual",
+                        "cse_alife_trader_abstract"
+                    ]
+                && catalogue.classes[1].methods == ["clsid", "can_switch_online"]
+        );
+        assert_eq!(
+            catalogue.namespaces.keys().collect::<Vec<_>>(),
+            ["", "ActorMenu", "level"]
+        );
+        assert!(
+            catalogue.namespaces[""] == ["log", "time_global"]
+                && catalogue.namespaces["level"] == ["name", "iterate_sounds"]
+        );
         // Anomaly's form.
         let anomaly = parse("class Fbox {\n    property max;\n    function __init();\n}\nglobal {\n    function bit_and(number, number);\n}\nnamespace game {\n    function time();\n}\n");
-        assert!(anomaly.classes.len() == 1 && anomaly.classes[0].methods == ["__init"] && anomaly.namespaces[""] == ["bit_and"] && anomaly.namespaces["game"] == ["time"]);
+        assert!(
+            anomaly.classes.len() == 1
+                && anomaly.classes[0].methods == ["__init"]
+                && anomaly.namespaces[""] == ["bit_and"]
+                && anomaly.namespaces["game"] == ["time"]
+        );
     }
 }

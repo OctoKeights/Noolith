@@ -178,8 +178,12 @@ impl PlayerHud {
         let hud = match self.hud_of_item.get(item_section) {
             Some(hud) => hud.clone(),
             None => {
-                let hud = ini.read_string(item_section, "hud").unwrap_or("").to_string();
-                self.hud_of_item.insert(item_section.to_string(), hud.clone());
+                let hud = ini
+                    .read_string(item_section, "hud")
+                    .unwrap_or("")
+                    .to_string();
+                self.hud_of_item
+                    .insert(item_section.to_string(), hud.clone());
                 hud
             }
         };
@@ -199,7 +203,10 @@ impl PlayerHud {
             return Some(known.clone());
         }
 
-        let mut d = HudItemDesc { section: hud_section.to_string(), ..HudItemDesc::default() };
+        let mut d = HudItemDesc {
+            section: hud_section.to_string(),
+            ..HudItemDesc::default()
+        };
         if let Some(visual) = ini.read_string(hud_section, "item_visual") {
             d.visual = model_path(visual);
         } else if let Some(whole) = ini.read_string(hud_section, "visual") {
@@ -214,17 +221,52 @@ impl PlayerHud {
         if d.monolithic {
             // The whole model sits in front of the camera (hud_item_measures::load_monolithic).
             read_vec3(&ini, hud_section, "position", &mut normal.item_position);
-            read_vec3(&ini, hud_section, "orientation", &mut normal.item_orientation);
+            read_vec3(
+                &ini,
+                hud_section,
+                "orientation",
+                &mut normal.item_orientation,
+            );
             d.measures = [normal, normal];
         } else {
-            read_vec3(&ini, hud_section, "hands_position", &mut normal.hands_position);
-            read_vec3(&ini, hud_section, "hands_orientation", &mut normal.hands_orientation);
-            read_vec3(&ini, hud_section, "item_position", &mut normal.item_position);
-            read_vec3(&ini, hud_section, "item_orientation", &mut normal.item_orientation);
+            read_vec3(
+                &ini,
+                hud_section,
+                "hands_position",
+                &mut normal.hands_position,
+            );
+            read_vec3(
+                &ini,
+                hud_section,
+                "hands_orientation",
+                &mut normal.hands_orientation,
+            );
+            read_vec3(
+                &ini,
+                hud_section,
+                "item_position",
+                &mut normal.item_position,
+            );
+            read_vec3(
+                &ini,
+                hud_section,
+                "item_orientation",
+                &mut normal.item_orientation,
+            );
             let mut wide = normal;
             if ini.line_exist(hud_section, "hands_position_16x9") {
-                read_vec3(&ini, hud_section, "hands_position_16x9", &mut wide.hands_position);
-                read_vec3(&ini, hud_section, "hands_orientation_16x9", &mut wide.hands_orientation);
+                read_vec3(
+                    &ini,
+                    hud_section,
+                    "hands_position_16x9",
+                    &mut wide.hands_position,
+                );
+                read_vec3(
+                    &ini,
+                    hud_section,
+                    "hands_orientation_16x9",
+                    &mut wide.hands_orientation,
+                );
             }
             d.measures = [normal, wide];
         }
@@ -240,13 +282,21 @@ impl PlayerHud {
         if let Some(section) = ini.find_section(hud_section) {
             for item in &section.data {
                 if item.has_value && item.name.starts_with("anm_") {
-                    d.anims.insert(item.name.clone(), get_item(&item.value, 0, ',')); // "ak74_draw" (a comment may follow)
+                    d.anims
+                        .insert(item.name.clone(), get_item(&item.value, 0, ','));
+                    // "ak74_draw" (a comment may follow)
                 }
             }
         }
         if d.anims.is_empty() {
             // Shadow of Chernobyl: the motions in the model have fixed names (CWeapon::animGet).
-            for (key, name) in [("anm_show", "draw"), ("anm_hide", "holster"), ("anm_idle", "idle"), ("anm_reload", "reload"), ("anm_shots", "shoot")] {
+            for (key, name) in [
+                ("anm_show", "draw"),
+                ("anm_hide", "holster"),
+                ("anm_idle", "idle"),
+                ("anm_reload", "reload"),
+                ("anm_shots", "shoot"),
+            ] {
                 d.anims.insert(key.to_string(), name.to_string());
             }
         }
@@ -283,7 +333,9 @@ impl PlayerHud {
     }
 
     fn has(&self, key: &str) -> bool {
-        self.current.as_ref().is_some_and(|current| current.anim(key).is_some())
+        self.current
+            .as_ref()
+            .is_some_and(|current| current.anim(key).is_some())
     }
 
     /// Plays the reload when idle.
@@ -296,7 +348,9 @@ impl PlayerHud {
     /// Plays the shot (a knife: its swing, the second attack's when second) when idle or
     /// shooting.
     pub fn shoot(&mut self, second: bool) {
-        if (self.state != HudState::Idle && self.state != HudState::Shooting) || self.current.is_none() {
+        if (self.state != HudState::Idle && self.state != HudState::Shooting)
+            || self.current.is_none()
+        {
             return;
         }
         // Firearms: anm_shots each shot. The knife swings: anm_attack, anm_attack2 (CWeaponKnife::switch2_Attacking).
@@ -319,7 +373,9 @@ impl PlayerHud {
     /// played when the actor starts one, and the actor's reload finished when the hands are
     /// done with it.
     pub fn follow(&mut self, actor: &mut Actor, frame: &WeaponFrame) {
-        let info = actor.active_item().and_then(|item| item.borrow().info.clone());
+        let info = actor
+            .active_item()
+            .and_then(|item| item.borrow().info.clone());
         self.set_item(info.as_deref());
         if frame.swing {
             self.shoot(frame.swing_second);
@@ -400,7 +456,11 @@ impl PlayerHud {
 
     /// The current item's measures for the screen's shape.
     pub fn measures(&self, wide_screen: bool) -> HudMeasures {
-        self.current.as_ref().map_or_else(HudMeasures::default, |current| current.measures[usize::from(wide_screen)])
+        self.current
+            .as_ref()
+            .map_or_else(HudMeasures::default, |current| {
+                current.measures[usize::from(wide_screen)]
+            })
     }
 
     /// The names a motion may have in a model: the name, then its numbered variants
@@ -439,7 +499,12 @@ impl PlayerHud {
 
     fn play(&mut self, next_state: HudState, key: &str, fallback_key: Option<&str>) {
         self.state = next_state;
-        let name = self.current.as_ref().and_then(|current| current.anim(key).or_else(|| fallback_key.and_then(|key| current.anim(key))).or_else(|| current.anim("anm_idle")));
+        let name = self.current.as_ref().and_then(|current| {
+            current
+                .anim(key)
+                .or_else(|| fallback_key.and_then(|key| current.anim(key)))
+                .or_else(|| current.anim("anm_idle"))
+        });
         self.motion = name.unwrap_or("").to_string();
         self.motion_serial = self.motion_serial.wrapping_add(1);
         self.motion_left = 0.0;
@@ -486,29 +551,74 @@ mod tests {
         ));
         let catalogue = ItemCatalogue::new(Some(ini.clone()));
         let mut hud = PlayerHud::new(Some(ini), "actor_hud");
-        assert!(hud.hands_visual() == "dynamics\\weapons\\wpn_hand\\wpn_hand_01" && hud.anchors().len() == 2 && hud.anchors()[0] == "lead_gun", "the hands and their anchors");
+        assert!(
+            hud.hands_visual() == "dynamics\\weapons\\wpn_hand\\wpn_hand_01"
+                && hud.anchors().len() == 2
+                && hud.anchors()[0] == "lead_gun",
+            "the hands and their anchors"
+        );
         let ak = hud.describe_item("wpn_ak74").expect("the rifle's hud");
-        assert!(ak.visual == "dynamics\\weapons\\wpn_ak74\\wpn_ak74_hud" && !ak.monolithic && ak.attach_place == 0, "the rifle's hud section and model");
-        assert!(ak.measures[0].hands_position[0] == -0.12 && ak.measures[1].hands_orientation[1] == 1.7 && ak.measures[1].item_orientation[2] == 367.2, "measures for both screen shapes");
-        assert!(ak.fire_bone == "wpn_body" && ak.fire_point[2] == 0.684, "the fire point");
-        assert!(ak.anim("anm_reload") == Some("ak74_reload") && ak.anim("anm_bore").is_none(), "motions by purpose, comments dropped");
+        assert!(
+            ak.visual == "dynamics\\weapons\\wpn_ak74\\wpn_ak74_hud"
+                && !ak.monolithic
+                && ak.attach_place == 0,
+            "the rifle's hud section and model"
+        );
+        assert!(
+            ak.measures[0].hands_position[0] == -0.12
+                && ak.measures[1].hands_orientation[1] == 1.7
+                && ak.measures[1].item_orientation[2] == 367.2,
+            "measures for both screen shapes"
+        );
+        assert!(
+            ak.fire_bone == "wpn_body" && ak.fire_point[2] == 0.684,
+            "the fire point"
+        );
+        assert!(
+            ak.anim("anm_reload") == Some("ak74_reload") && ak.anim("anm_bore").is_none(),
+            "motions by purpose, comments dropped"
+        );
         let knife = hud.describe_item("wpn_knife").expect("the knife's hud");
-        assert!(knife.monolithic && knife.anim("anm_show") == Some("draw"), "a model with the hands inside, Shadow of Chernobyl's motion names");
-        assert!(hud.describe_item("medkit").is_none() && hud.describe("nothing").is_none(), "items without a hud");
+        assert!(
+            knife.monolithic && knife.anim("anm_show") == Some("draw"),
+            "a model with the hands inside, Shadow of Chernobyl's motion names"
+        );
+        assert!(
+            hud.describe_item("medkit").is_none() && hud.describe("nothing").is_none(),
+            "items without a hud"
+        );
 
         // Drawing, idling with the walk, reloading, switching, holstering.
-        assert!(hud.state() == HudState::Hidden && !hud.visible() && hud.motion().is_empty(), "starts hidden");
+        assert!(
+            hud.state() == HudState::Hidden && !hud.visible() && hud.motion().is_empty(),
+            "starts hidden"
+        );
         let mut serial = hud.motion_serial();
         hud.set_item(catalogue.get("wpn_ak74").as_deref());
-        assert!(hud.state() == HudState::Showing && hud.motion() == "ak74_draw" && hud.motion_serial() != serial && hud.current().is_some_and(|c| Rc::ptr_eq(c, &ak)), "taking the rifle draws it");
+        assert!(
+            hud.state() == HudState::Showing
+                && hud.motion() == "ak74_draw"
+                && hud.motion_serial() != serial
+                && hud.current().is_some_and(|c| Rc::ptr_eq(c, &ak)),
+            "taking the rifle draws it"
+        );
         serial = hud.motion_serial();
         hud.update(5.0, false, false);
-        assert!(hud.state() == HudState::Showing && hud.motion_serial() == serial, "the draw waits until the front end plays it");
+        assert!(
+            hud.state() == HudState::Showing && hud.motion_serial() == serial,
+            "the draw waits until the front end plays it"
+        );
         hud.set_motion_length(1.0);
         hud.update(0.5, false, false);
-        assert!(hud.state() == HudState::Showing, "half way through the draw");
+        assert!(
+            hud.state() == HudState::Showing,
+            "half way through the draw"
+        );
         hud.update(0.6, false, false);
-        assert!(hud.state() == HudState::Idle && hud.motion() == "ak74_idle" && hud.motion_loops(), "then idle");
+        assert!(
+            hud.state() == HudState::Idle && hud.motion() == "ak74_idle" && hud.motion_loops(),
+            "then idle"
+        );
         hud.update(0.1, true, false);
         assert_eq!(hud.motion(), "ak74_idle_moving", "walking idle");
         hud.update(0.1, true, true);
@@ -517,31 +627,66 @@ mod tests {
         hud.update(10.0, true, true);
         assert_eq!(hud.motion_serial(), serial, "an idle loops without a clock");
         hud.reload();
-        assert!(hud.state() == HudState::Reloading && hud.motion() == "ak74_reload", "reloading");
+        assert!(
+            hud.state() == HudState::Reloading && hud.motion() == "ak74_reload",
+            "reloading"
+        );
         hud.set_motion_length(2.0);
         hud.update(2.5, false, false);
-        assert!(hud.state() == HudState::Idle && hud.motion() == "ak74_idle", "idle after the reload");
+        assert!(
+            hud.state() == HudState::Idle && hud.motion() == "ak74_idle",
+            "idle after the reload"
+        );
         hud.shoot(false);
-        assert!(hud.state() == HudState::Shooting && hud.motion() == "ak74_shoot", "a shot");
+        assert!(
+            hud.state() == HudState::Shooting && hud.motion() == "ak74_shoot",
+            "a shot"
+        );
         hud.set_motion_length(0.1);
         hud.set_item(catalogue.get("wpn_knife").as_deref());
-        assert!(hud.state() == HudState::Shooting, "the switch waits for the shot");
+        assert!(
+            hud.state() == HudState::Shooting,
+            "the switch waits for the shot"
+        );
         hud.update(0.2, false, false);
-        assert!(hud.state() == HudState::Hiding && hud.motion() == "ak74_holster", "then the rifle holsters");
+        assert!(
+            hud.state() == HudState::Hiding && hud.motion() == "ak74_holster",
+            "then the rifle holsters"
+        );
         hud.set_motion_length(1.0);
         hud.update(1.1, false, false);
-        assert!(hud.state() == HudState::Showing && hud.current().is_some_and(|c| Rc::ptr_eq(c, &knife)) && hud.motion() == "draw", "and the knife comes out");
+        assert!(
+            hud.state() == HudState::Showing
+                && hud.current().is_some_and(|c| Rc::ptr_eq(c, &knife))
+                && hud.motion() == "draw",
+            "and the knife comes out"
+        );
         hud.set_motion_length(0.5);
         hud.update(0.6, false, false);
         hud.set_item(None);
-        assert!(hud.state() == HudState::Hiding && hud.motion() == "holster", "empty hands holster the knife");
+        assert!(
+            hud.state() == HudState::Hiding && hud.motion() == "holster",
+            "empty hands holster the knife"
+        );
         hud.set_motion_length(0.5);
         hud.update(0.6, false, false);
-        assert!(hud.state() == HudState::Hidden && hud.current().is_none() && hud.motion().is_empty(), "hidden again");
+        assert!(
+            hud.state() == HudState::Hidden && hud.current().is_none() && hud.motion().is_empty(),
+            "hidden again"
+        );
         hud.set_item(catalogue.get("medkit").as_deref());
-        assert!(hud.state() == HudState::Hidden, "an item without a hud shows nothing");
+        assert!(
+            hud.state() == HudState::Hidden,
+            "an item without a hud shows nothing"
+        );
         let variants = PlayerHud::motion_variants("ak74_shoot");
-        assert!(variants.len() == 9 && variants[0] == "ak74_shoot" && variants[1] == "ak74_shoot0" && variants[8] == "ak74_shoot7", "a motion's numbered variants");
+        assert!(
+            variants.len() == 9
+                && variants[0] == "ak74_shoot"
+                && variants[1] == "ak74_shoot0"
+                && variants[8] == "ak74_shoot7",
+            "a motion's numbered variants"
+        );
     }
 
     /// The hands' part of the C++ TestCombat: draw, then the reload plays and the magazine goes
@@ -569,21 +714,41 @@ mod tests {
         let mut hands = PlayerHud::new(Some(ini), "actor_hud");
         let none = WeaponFrame::default();
         hands.follow(&mut gunner, &none);
-        assert!(hands.state() == HudState::Showing && hands.motion() == "ak_draw" && !hands.ready(), "the rifle is drawn");
+        assert!(
+            hands.state() == HudState::Showing && hands.motion() == "ak_draw" && !hands.ready(),
+            "the rifle is drawn"
+        );
         hands.set_motion_length(0.5);
         hands.update(0.6, false, false);
-        assert!(gunner.start_reload() && hands.ready(), "ready, the reload starts");
+        assert!(
+            gunner.start_reload() && hands.ready(),
+            "ready, the reload starts"
+        );
         hands.follow(&mut gunner, &none);
-        assert!(hands.state() == HudState::Reloading && hands.motion() == "ak_reload" && gun.borrow().ammo == 5, "the reload plays, the magazine not in yet");
+        assert!(
+            hands.state() == HudState::Reloading
+                && hands.motion() == "ak_reload"
+                && gun.borrow().ammo == 5,
+            "the reload plays, the magazine not in yet"
+        );
         hands.set_motion_length(2.0);
         hands.update(1.0, false, false);
         hands.follow(&mut gunner, &none);
         assert!(gunner.reloading() && gun.borrow().ammo == 5, "half way");
         hands.update(1.5, false, false);
         hands.follow(&mut gunner, &none);
-        assert!(!gunner.reloading() && gun.borrow().ammo == 30 && hands.state() == HudState::Idle, "done, loaded");
-        let shot_frame = WeaponFrame { shot_count: 1, ..WeaponFrame::default() };
+        assert!(
+            !gunner.reloading() && gun.borrow().ammo == 30 && hands.state() == HudState::Idle,
+            "done, loaded"
+        );
+        let shot_frame = WeaponFrame {
+            shot_count: 1,
+            ..WeaponFrame::default()
+        };
         hands.follow(&mut gunner, &shot_frame);
-        assert!(hands.state() == HudState::Shooting && hands.motion() == "ak_shoot", "a shot plays anm_shots");
+        assert!(
+            hands.state() == HudState::Shooting && hands.motion() == "ak_shoot",
+            "a shot plays anm_shots"
+        );
     }
 }

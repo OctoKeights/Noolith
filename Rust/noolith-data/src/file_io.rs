@@ -13,7 +13,9 @@ pub fn write_file_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| format!("cannot write {}: {}", path_to_utf8(path), message(&error)))?;
+            fs::create_dir_all(parent).map_err(|error| {
+                format!("cannot write {}: {}", path_to_utf8(path), message(&error))
+            })?;
         }
     }
     let mut temp = path.as_os_str().to_os_string();
@@ -26,7 +28,11 @@ pub fn write_file_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     // (Replaces an existing file.)
     if let Err(error) = fs::rename(&temp, path) {
         let _ = fs::remove_file(&temp);
-        return Err(format!("cannot write {}: {}", path_to_utf8(path), message(&error)));
+        return Err(format!(
+            "cannot write {}: {}",
+            path_to_utf8(path),
+            message(&error)
+        ));
     }
     Ok(())
 }
@@ -45,7 +51,11 @@ pub fn message(error: &io::Error) -> String {
 /// is given before what is in it; a link to a folder is given but not followed) and skipping
 /// folders that may not be read. `Err` if the listing stopped early. A missing `dir` lists
 /// nothing and is an error.
-pub fn for_each_directory_entry(dir: &Path, recursive: bool, f: &mut dyn FnMut(&Path)) -> Result<(), io::Error> {
+pub fn for_each_directory_entry(
+    dir: &Path,
+    recursive: bool,
+    f: &mut dyn FnMut(&Path),
+) -> Result<(), io::Error> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(()),
@@ -64,12 +74,16 @@ pub fn for_each_directory_entry(dir: &Path, recursive: bool, f: &mut dyn FnMut(&
 
 /// True if the path is a file (through a link too).
 pub fn is_regular_file(path: &Path) -> bool {
-    fs::metadata(path).map(|data| data.is_file()).unwrap_or(false)
+    fs::metadata(path)
+        .map(|data| data.is_file())
+        .unwrap_or(false)
 }
 
 /// True if the path is a folder (through a link too).
 pub fn is_directory(path: &Path) -> bool {
-    fs::metadata(path).map(|data| data.is_dir()).unwrap_or(false)
+    fs::metadata(path)
+        .map(|data| data.is_dir())
+        .unwrap_or(false)
 }
 
 /// A new, empty folder for a test, under the system's temporary folder.
@@ -94,19 +108,32 @@ mod tests {
         assert_eq!(fs::read(root.join("a").join("b.txt")).unwrap(), b"two");
 
         let mut flat = Vec::new();
-        for_each_directory_entry(&root, false, &mut |path| flat.push(path.file_name().unwrap().to_string_lossy().into_owned())).unwrap();
+        for_each_directory_entry(&root, false, &mut |path| {
+            flat.push(path.file_name().unwrap().to_string_lossy().into_owned())
+        })
+        .unwrap();
         flat.sort();
         assert_eq!(flat, ["a", "c.txt"]); // no temporary files left behind
 
         let mut deep = Vec::new();
-        for_each_directory_entry(&root, true, &mut |path| deep.push(path.strip_prefix(&root).unwrap().to_path_buf())).unwrap();
+        for_each_directory_entry(&root, true, &mut |path| {
+            deep.push(path.strip_prefix(&root).unwrap().to_path_buf())
+        })
+        .unwrap();
         // A folder comes before what's in it.
         let folder = deep.iter().position(|p| p == Path::new("a")).unwrap();
-        let inside = deep.iter().position(|p| p == &Path::new("a").join("b.txt")).unwrap();
+        let inside = deep
+            .iter()
+            .position(|p| p == &Path::new("a").join("b.txt"))
+            .unwrap();
         assert!(deep.len() == 3 && folder < inside);
 
         assert!(for_each_directory_entry(&root.join("missing"), true, &mut |_| ()).is_err());
-        assert!(is_regular_file(&root.join("c.txt")) && is_directory(&root.join("a")) && !is_regular_file(&root.join("a")));
+        assert!(
+            is_regular_file(&root.join("c.txt"))
+                && is_directory(&root.join("a"))
+                && !is_regular_file(&root.join("a"))
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -28,11 +28,17 @@ pub struct Section {
 impl Section {
     /// The line of that name (names are case-sensitive).
     pub fn find(&self, line: &str) -> Option<&Item> {
-        self.data.binary_search_by(|item| item.name.as_str().cmp(line)).ok().map(|i| &self.data[i])
+        self.data
+            .binary_search_by(|item| item.name.as_str().cmp(line))
+            .ok()
+            .map(|i| &self.data[i])
     }
 
     fn insert(&mut self, item: Item) {
-        match self.data.binary_search_by(|have| have.name.as_str().cmp(item.name.as_str())) {
+        match self
+            .data
+            .binary_search_by(|have| have.name.as_str().cmp(item.name.as_str()))
+        {
             Ok(i) => self.data[i] = item,
             Err(i) => self.data.insert(i, item),
         }
@@ -66,7 +72,9 @@ pub struct DiskFiles;
 
 impl IniFiles for DiskFiles {
     fn read(&self, path: &str) -> Option<String> {
-        std::fs::read(path).ok().map(|bytes| from_game_bytes(&bytes))
+        std::fs::read(path)
+            .ok()
+            .map(|bytes| from_game_bytes(&bytes))
     }
     fn list(&self, folder: &str, mask: &str) -> Vec<String> {
         let mut names = Vec::new();
@@ -160,7 +168,10 @@ impl Ini {
 
     /// Loads a file (a missing file gives an empty ini, as X-Ray). Paths use '/' or '\\'.
     pub fn load(file: &str, files: &dyn IniFiles) -> Self {
-        let mut ini = Ini { file_name: normalize(file), sections: Vec::new() };
+        let mut ini = Ini {
+            file_name: normalize(file),
+            sections: Vec::new(),
+        };
         if let Some(text) = files.read(&ini.file_name) {
             let folder = folder_of(&ini.file_name).to_string();
             ini.load_text(&text, &folder, files);
@@ -190,7 +201,8 @@ impl Ini {
 
     fn index_of(&self, section: &str) -> Result<usize, usize> {
         let key = lower(section);
-        self.sections.binary_search_by(|s| s.name.as_str().cmp(key.as_str()))
+        self.sections
+            .binary_search_by(|s| s.name.as_str().cmp(key.as_str()))
     }
 
     /// The section of that name (any case); `None` if there is none.
@@ -203,11 +215,13 @@ impl Ini {
     }
 
     pub fn line_exist(&self, section: &str, line: &str) -> bool {
-        self.find_section(section).is_some_and(|s| s.find(line).is_some())
+        self.find_section(section)
+            .is_some_and(|s| s.find(line).is_some())
     }
 
     pub fn line_count(&self, section: &str) -> u32 {
-        self.find_section(section).map_or(0, |s| s.data.len() as u32)
+        self.find_section(section)
+            .map_or(0, |s| s.data.len() as u32)
     }
 
     pub fn section_count(&self) -> u32 {
@@ -237,11 +251,21 @@ impl Ini {
         let index = match self.index_of(section) {
             Ok(i) => i,
             Err(i) => {
-                self.sections.insert(i, Section { name: lower(section), data: Vec::new() });
+                self.sections.insert(
+                    i,
+                    Section {
+                        name: lower(section),
+                        data: Vec::new(),
+                    },
+                );
                 i
             }
         };
-        self.sections[index].insert(Item { name: line.to_string(), value: value.to_string(), has_value: !value.is_empty() });
+        self.sections[index].insert(Item {
+            name: line.to_string(),
+            value: value.to_string(),
+            has_value: !value.is_empty(),
+        });
     }
 
     pub fn remove_line(&mut self, section: &str, line: &str) {
@@ -255,12 +279,17 @@ impl Ini {
 
     /// X-Ray's `IsBOOL`: on, yes, true, 1 (any case).
     pub fn is_bool(value: &str) -> bool {
-        ["on", "yes", "true", "1"].iter().any(|word| value.eq_ignore_ascii_case(word))
+        ["on", "yes", "true", "1"]
+            .iter()
+            .any(|word| value.eq_ignore_ascii_case(word))
     }
 
     fn insert_section(&mut self, section: Section) {
         // X-Ray stops with "Duplicate section"; the first one is kept here.
-        if let Err(i) = self.sections.binary_search_by(|s| s.name.as_str().cmp(section.name.as_str())) {
+        if let Err(i) = self
+            .sections
+            .binary_search_by(|s| s.name.as_str().cmp(section.name.as_str()))
+        {
             self.sections.insert(i, section);
         }
     }
@@ -296,7 +325,9 @@ impl Ini {
 
             if line.starts_with('#') && line.contains("#include") {
                 let Some(a) = line.find('"') else { continue };
-                let Some(b) = line[a + 1..].find('"').map(|i| i + a + 1) else { continue };
+                let Some(b) = line[a + 1..].find('"').map(|i| i + a + 1) else {
+                    continue;
+                };
                 let inc_name = normalize(&line[a + 1..b]);
                 let full = format!("{folder}{inc_name}");
                 let inc_folder = folder_of(&full).to_string();
@@ -441,7 +472,11 @@ mod tests {
         fn list(&self, folder: &str, mask: &str) -> Vec<String> {
             self.0
                 .keys()
-                .filter(|path| path.starts_with(folder) && !path[folder.len()..].contains('/') && wildcard_match(mask, &path[folder.len()..]))
+                .filter(|path| {
+                    path.starts_with(folder)
+                        && !path[folder.len()..].contains('/')
+                        && wildcard_match(mask, &path[folder.len()..])
+                })
                 .map(|path| path[folder.len()..].to_string())
                 .collect()
         }
@@ -518,7 +553,9 @@ mod tests {
 
     #[test]
     fn bools_and_lists() {
-        assert!(Ini::is_bool("on") && Ini::is_bool("TRUE") && Ini::is_bool("1") && Ini::is_bool("Yes"));
+        assert!(
+            Ini::is_bool("on") && Ini::is_bool("TRUE") && Ini::is_bool("1") && Ini::is_bool("Yes")
+        );
         assert!(!Ini::is_bool("off") && !Ini::is_bool("") && !Ini::is_bool("true "));
         assert_eq!(item_count("", ','), 0);
         assert_eq!(item_count("a,", ','), 1);

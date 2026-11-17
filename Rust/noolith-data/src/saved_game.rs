@@ -73,7 +73,12 @@ impl SavedGame {
         o += &format!("  \"noolithSave\": {},\n", self.version);
         o += &format!("  \"game\": \"{}\",\n", json_escape(&self.game));
         o += &format!("  \"level\": \"{}\",\n", json_escape(&self.level));
-        o += &format!("  \"position\": [{}, {}, {}],\n", number(self.position[0]), number(self.position[1]), number(self.position[2]));
+        o += &format!(
+            "  \"position\": [{}, {}, {}],\n",
+            number(self.position[0]),
+            number(self.position[1]),
+            number(self.position[2])
+        );
         o += &format!("  \"yaw\": {},\n", number(self.yaw));
         o += &format!("  \"pitch\": {},\n", number(self.pitch));
         o += &format!("  \"gameTime\": {},\n", self.game_time);
@@ -81,9 +86,21 @@ impl SavedGame {
         o += &format!("  \"weather\": \"{}\",\n", json_escape(&self.weather));
         o += &format!("  \"difficulty\": {},\n", self.difficulty);
         o += &format!("  \"actorHealth\": {},\n", number(self.actor_health));
-        o += &format!("  \"realTime\": \"{}\"{}", json_escape(&self.real_time), if self.actor.is_empty() && self.world.is_empty() { "\n" } else { ",\n" });
+        o += &format!(
+            "  \"realTime\": \"{}\"{}",
+            json_escape(&self.real_time),
+            if self.actor.is_empty() && self.world.is_empty() {
+                "\n"
+            } else {
+                ",\n"
+            }
+        );
         if !self.actor.is_empty() {
-            o += &format!("  \"actor\": {}{}", self.actor, if self.world.is_empty() { "\n" } else { ",\n" });
+            o += &format!(
+                "  \"actor\": {}{}",
+                self.actor,
+                if self.world.is_empty() { "\n" } else { ",\n" }
+            );
         }
         if !self.world.is_empty() {
             o += &format!("  \"world\": {}\n", self.world);
@@ -94,7 +111,9 @@ impl SavedGame {
 
     /// False if the text isn't a saved game (or one from a newer Noolith).
     pub fn from_json(&mut self, text: &str) -> bool {
-        let Some(root) = parse_json(text).filter(|root| root.is_object()) else { return false };
+        let Some(root) = parse_json(text).filter(|root| root.is_object()) else {
+            return false;
+        };
         let version = root.number_or("noolithSave", 0.0) as i32;
         if version != 1 {
             return false;
@@ -102,9 +121,17 @@ impl SavedGame {
         self.version = version;
         self.game = root.string_or("game", "");
         self.level = root.string_or("level", "");
-        if let Some(position) = root.find("position").map(|p| p.array()).filter(|items| items.len() == 3) {
+        if let Some(position) = root
+            .find("position")
+            .map(|p| p.array())
+            .filter(|items| items.len() == 3)
+        {
             for (i, item) in position.iter().enumerate() {
-                self.position[i] = if let Json::Number(n) = item.value { n } else { 0.0 };
+                self.position[i] = if let Json::Number(n) = item.value {
+                    n
+                } else {
+                    0.0
+                };
             }
         }
         self.yaw = root.number_or("yaw", 0.0);
@@ -118,7 +145,11 @@ impl SavedGame {
         self.real_time = root.string_or("realTime", "");
         // The actor's object as it was written (its text, for game::Actor's reader).
         let object_text = |name: &str| match root.find(name) {
-            Some(value) if value.is_object() && value.end > value.begin && value.end <= text.len() => text[value.begin..value.end].to_string(),
+            Some(value)
+                if value.is_object() && value.end > value.begin && value.end <= text.len() =>
+            {
+                text[value.begin..value.end].to_string()
+            }
             _ => String::new(),
         };
         self.actor = object_text("actor");
@@ -160,33 +191,53 @@ pub fn saved_game_extension(game: &str) -> &'static str {
 /// The files in a folder matching a mask ("*.scop", "name.dds", "*"), newest first.
 pub fn list_saved_games(folder: &Path, mask: &str) -> Vec<SavedGameFile> {
     let mut files = Vec::new();
-    let Ok(entries) = std::fs::read_dir(folder) else { return files };
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return files;
+    };
     for entry in entries {
         let Ok(entry) = entry else { break };
-        let Ok(data) = std::fs::metadata(entry.path()) else { continue };
+        let Ok(data) = std::fs::metadata(entry.path()) else {
+            continue;
+        };
         if !data.is_file() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         // (The mask is matched against the name's bytes, as the C++ had them.)
-        if !mask.is_empty() && mask != "*" && !wildcard_match(mask, &from_game_bytes(name.as_bytes())) {
+        if !mask.is_empty()
+            && mask != "*"
+            && !wildcard_match(mask, &from_game_bytes(name.as_bytes()))
+        {
             continue;
         }
-        let modified = match data.modified().map(|time| time.duration_since(std::time::UNIX_EPOCH)) {
+        let modified = match data
+            .modified()
+            .map(|time| time.duration_since(std::time::UNIX_EPOCH))
+        {
             Ok(Ok(since)) => since.as_secs() as i64,
             Ok(Err(before)) => -(before.duration().as_secs_f64().ceil() as i64),
             Err(_) => 0,
         };
-        files.push(SavedGameFile { name, size: data.len(), modified });
+        files.push(SavedGameFile {
+            name,
+            size: data.len(),
+            modified,
+        });
     }
-    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.as_bytes().cmp(b.name.as_bytes())));
+    files.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.name.as_bytes().cmp(b.name.as_bytes()))
+    });
     files
 }
 
 /// The newest saved game's name (no extension) for an extension, or "".
 pub fn last_saved_game(folder: &Path, extension: &str) -> String {
     let files = list_saved_games(folder, &format!("*{extension}"));
-    let Some(first) = files.first() else { return String::new() };
+    let Some(first) = files.first() else {
+        return String::new();
+    };
     let length = first.name.len().saturating_sub(extension.len());
     String::from_utf8_lossy(&first.name.as_bytes()[..length]).into_owned()
 }
@@ -200,7 +251,11 @@ mod tests {
     #[test]
     fn saved_games() {
         let dir = test_folder("saves");
-        let mut save = SavedGame { game: "cop_original".into(), level: "jupiter".into(), ..SavedGame::default() };
+        let mut save = SavedGame {
+            game: "cop_original".into(),
+            level: "jupiter".into(),
+            ..SavedGame::default()
+        };
         save.position[0] = 1.5;
         save.position[2] = -300.25;
         save.yaw = 90.0;
@@ -209,21 +264,36 @@ mod tests {
         save.weather = "default_rain".into();
         save.actor = "{\"money\": 2500, \"items\": [{\"section\": \"medkit\"}]}".into();
         // Extensions as the games name them.
-        assert_eq!((saved_game_extension("cop_original"), saved_game_extension("soc_ee"), saved_game_extension("anomaly")), (".scop", ".sav", ".scop"));
+        assert_eq!(
+            (
+                saved_game_extension("cop_original"),
+                saved_game_extension("soc_ee"),
+                saved_game_extension("anomaly")
+            ),
+            (".scop", ".sav", ".scop")
+        );
         assert!(save.write(&dir.join("first.scop")));
         let mut read = SavedGame::default();
         assert!(read.read(&dir.join("first.scop")));
         assert_eq!(read, save); // read back as written, the actor's part too
-        assert!(!read.from_json("{\"other\": 1}") && !read.from_json("[]") && !read.from_json("{\"noolithSave\": 2, \"level\": \"x\"}"));
+        assert!(
+            !read.from_json("{\"other\": 1}")
+                && !read.from_json("[]")
+                && !read.from_json("{\"noolithSave\": 2, \"level\": \"x\"}")
+        );
         assert!(!SavedGame::default().from_json("{\"noolithSave\": 1}")); // no level
 
         // The text is the C++'s, number for number.
         let expected = "{\n  \"noolithSave\": 1,\n  \"game\": \"cop_original\",\n  \"level\": \"jupiter\",\n  \"position\": [1.5, 0, -300.25],\n  \"yaw\": 90,\n  \"pitch\": 0,\n  \"gameTime\": 63478627200123,\n  \"timeOfDay\": 77400,\n  \"weather\": \"default_rain\",\n  \"difficulty\": 1,\n  \"actorHealth\": 1,\n  \"realTime\": \"\",\n  \"actor\": {\"money\": 2500, \"items\": [{\"section\": \"medkit\"}]}\n}\n";
         assert_eq!(save.to_json(), expected);
         save.world = "{\"items\": []}".into();
-        assert!(save.to_json().ends_with("\"medkit\"}]},\n  \"world\": {\"items\": []}\n}\n"));
+        assert!(save
+            .to_json()
+            .ends_with("\"medkit\"}]},\n  \"world\": {\"items\": []}\n}\n"));
         save.actor.clear();
-        assert!(save.to_json().ends_with("\"realTime\": \"\",\n  \"world\": {\"items\": []}\n}\n"));
+        assert!(save
+            .to_json()
+            .ends_with("\"realTime\": \"\",\n  \"world\": {\"items\": []}\n}\n"));
         save.world.clear();
         assert!(save.to_json().ends_with("\"realTime\": \"\"\n}\n"));
 
@@ -231,10 +301,23 @@ mod tests {
         save.level = "zaton".into();
         assert!(save.write(&dir.join("second.scop")));
         // The newest by time written (set it, so the test doesn't depend on the clock's resolution).
-        let second = std::fs::metadata(dir.join("second.scop")).unwrap().modified().unwrap();
-        std::fs::File::options().write(true).open(dir.join("first.scop")).unwrap().set_modified(second - Duration::from_secs(3600)).unwrap();
+        let second = std::fs::metadata(dir.join("second.scop"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("first.scop"))
+            .unwrap()
+            .set_modified(second - Duration::from_secs(3600))
+            .unwrap();
         let files = list_saved_games(&dir, "*.SCOP");
-        assert!(files.len() == 2 && files[0].name == "second.scop" && files[0].modified - files[1].modified == 3600 && files[1].size > 100);
+        assert!(
+            files.len() == 2
+                && files[0].name == "second.scop"
+                && files[0].modified - files[1].modified == 3600
+                && files[1].size > 100
+        );
         assert_eq!(list_saved_games(&dir, "*").len(), 3);
         assert_eq!(list_saved_games(&dir, "first.*").len(), 1);
         assert_eq!(last_saved_game(&dir, ".scop"), "second"); // the last one by name

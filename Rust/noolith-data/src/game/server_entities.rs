@@ -22,13 +22,25 @@ pub struct AlifeObjectState {
 
 impl Default for AlifeObjectState {
     fn default() -> Self {
-        AlifeObjectState { graph_id: 0xFFFF, distance: 0.0, node_id: 0xFFFF_FFFF, flags: 0, custom_data: String::new(), story_id: 0xFFFF_FFFF, spawn_story_id: 0xFFFF_FFFF }
+        AlifeObjectState {
+            graph_id: 0xFFFF,
+            distance: 0.0,
+            node_id: 0xFFFF_FFFF,
+            flags: 0,
+            custom_data: String::new(),
+            story_id: 0xFFFF_FFFF,
+            spawn_story_id: 0xFFFF_FFFF,
+        }
     }
 }
 
 /// CSE_ALifeObject::STATE_Read (xrServer_Objects_ALife.cpp). An error on data that ends too
 /// early (with what was read before it kept).
-pub fn read_alife_object_state(r: &mut ByteReader, version: u16, out: &mut AlifeObjectState) -> Result<(), String> {
+pub fn read_alife_object_state(
+    r: &mut ByteReader,
+    version: u16,
+    out: &mut AlifeObjectState,
+) -> Result<(), String> {
     if version >= 1 {
         if version > 24 {
             if version < 83 {
@@ -93,7 +105,11 @@ pub struct SpawnShape {
 
 impl Default for SpawnShape {
     fn default() -> Self {
-        SpawnShape { kind: SpawnShapeType::Sphere, sphere: [0.0, 0.0, 0.0, 1.0], box_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] }
+        SpawnShape {
+            kind: SpawnShapeType::Sphere,
+            sphere: [0.0, 0.0, 0.0, 1.0],
+            box_matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        }
     }
 }
 
@@ -185,7 +201,12 @@ impl Default for ZoneSpawnState {
 
 /// The state of a zone of the given server class. False if it doesn't decode (with what was
 /// read before the data ended kept).
-pub fn read_zone_spawn_state(data: &[u8], version: u16, entity: ZoneEntity, out: &mut ZoneSpawnState) -> bool {
+pub fn read_zone_spawn_state(
+    data: &[u8],
+    version: u16,
+    entity: ZoneEntity,
+    out: &mut ZoneSpawnState,
+) -> bool {
     let mut read = || -> Result<(), String> {
         let mut r = ByteReader::new(data);
         // CSE_ALifeSpaceRestrictor: the object, its shapes and its restrictor type.
@@ -309,22 +330,71 @@ mod tests {
         data.extend_from_slice(b"dynamics\\fuzz\0\x01idle\0blowout\0");
 
         let mut zone = ZoneSpawnState::default();
-        assert!(read_zone_spawn_state(&data, 128, ZoneEntity::Visual, &mut zone));
-        assert!(zone.object.graph_id == 7 && zone.object.distance == 1.5 && zone.object.node_id == 1234 && zone.object.flags == 0x20);
-        assert!(zone.object.custom_data == "[logic]" && zone.object.story_id == 55 && zone.object.spawn_story_id == 66);
-        assert!(zone.shapes.len() == 2 && zone.shapes[0].kind == SpawnShapeType::Sphere && zone.shapes[0].sphere == [1.0, 2.0, 3.0, 4.5]);
-        assert!(zone.shapes[1].kind == SpawnShapeType::Box && zone.shapes[1].box_matrix[11] == 11.0 && zone.restrictor_type == 3);
-        assert!(zone.max_power == 0.75 && (zone.owner_id, zone.enabled_time, zone.disabled_time, zone.start_time_shift) == (9, 10, 20, 5));
-        assert!(zone.offline_radius == 30.0 && zone.artefact_spawn_count == 2 && zone.artefact_position_offset == 77);
-        assert!(zone.visual == "dynamics\\fuzz" && zone.startup_animation == "idle" && zone.attack_animation == "blowout");
+        assert!(read_zone_spawn_state(
+            &data,
+            128,
+            ZoneEntity::Visual,
+            &mut zone
+        ));
+        assert!(
+            zone.object.graph_id == 7
+                && zone.object.distance == 1.5
+                && zone.object.node_id == 1234
+                && zone.object.flags == 0x20
+        );
+        assert!(
+            zone.object.custom_data == "[logic]"
+                && zone.object.story_id == 55
+                && zone.object.spawn_story_id == 66
+        );
+        assert!(
+            zone.shapes.len() == 2
+                && zone.shapes[0].kind == SpawnShapeType::Sphere
+                && zone.shapes[0].sphere == [1.0, 2.0, 3.0, 4.5]
+        );
+        assert!(
+            zone.shapes[1].kind == SpawnShapeType::Box
+                && zone.shapes[1].box_matrix[11] == 11.0
+                && zone.restrictor_type == 3
+        );
+        assert!(
+            zone.max_power == 0.75
+                && (
+                    zone.owner_id,
+                    zone.enabled_time,
+                    zone.disabled_time,
+                    zone.start_time_shift
+                ) == (9, 10, 20, 5)
+        );
+        assert!(
+            zone.offline_radius == 30.0
+                && zone.artefact_spawn_count == 2
+                && zone.artefact_position_offset == 77
+        );
+        assert!(
+            zone.visual == "dynamics\\fuzz"
+                && zone.startup_animation == "idle"
+                && zone.attack_animation == "blowout"
+        );
 
         // The same data as the plain zone it begins with; cut short, it doesn't decode.
         let mut custom = ZoneSpawnState::default();
-        assert!(read_zone_spawn_state(&data[..custom_end], 128, ZoneEntity::Custom, &mut custom) && custom.start_time_shift == 5 && custom.visual.is_empty());
+        assert!(
+            read_zone_spawn_state(&data[..custom_end], 128, ZoneEntity::Custom, &mut custom)
+                && custom.start_time_shift == 5
+                && custom.visual.is_empty()
+        );
         let mut cut = ZoneSpawnState::default();
-        assert!(!read_zone_spawn_state(&data[..custom_end - 2], 128, ZoneEntity::Custom, &mut cut) && cut.disabled_time == 20 && cut.start_time_shift == 0);
+        assert!(
+            !read_zone_spawn_state(&data[..custom_end - 2], 128, ZoneEntity::Custom, &mut cut)
+                && cut.disabled_time == 20
+                && cut.start_time_shift == 0
+        );
         // A shape that is neither a sphere nor a box.
-        assert_eq!(read_shapes(&mut ByteReader::new(&[1, 2])).err(), Some("unknown shape type".to_string()));
+        assert_eq!(
+            read_shapes(&mut ByteReader::new(&[1, 2])).err(),
+            Some("unknown shape type".to_string())
+        );
         assert!(read_shapes(&mut ByteReader::new(&[0])).unwrap().is_empty());
     }
 }

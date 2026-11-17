@@ -56,7 +56,9 @@ impl Fvector {
         Fvector::new(self.x.abs(), self.y.abs(), self.z.abs())
     }
     pub fn similar(self, o: Fvector, epsilon: f32) -> bool {
-        (self.x - o.x).abs() < epsilon && (self.y - o.y).abs() < epsilon && (self.z - o.z).abs() < epsilon
+        (self.x - o.x).abs() < epsilon
+            && (self.y - o.y).abs() < epsilon
+            && (self.z - o.z).abs() < epsilon
     }
     pub fn square_magnitude(self) -> f32 {
         self.x * self.x + self.y * self.y + self.z * self.z
@@ -126,39 +128,73 @@ impl Fvector {
     }
     /// Each component held within plus and minus `limit`'s.
     pub fn clamp(self, limit: Fvector) -> Fvector {
-        Fvector::new((-limit.x).max(limit.x.min(self.x)), (-limit.y).max(limit.y.min(self.y)), (-limit.z).max(limit.z.min(self.z)))
+        Fvector::new(
+            (-limit.x).max(limit.x.min(self.x)),
+            (-limit.y).max(limit.y.min(self.y)),
+            (-limit.z).max(limit.z.min(self.z)),
+        )
     }
     pub fn clamp_between(self, lo: Fvector, hi: Fvector) -> Fvector {
-        Fvector::new(lo.x.max(hi.x.min(self.x)), lo.y.max(hi.y.min(self.y)), lo.z.max(hi.z.min(self.z)))
+        Fvector::new(
+            lo.x.max(hi.x.min(self.x)),
+            lo.y.max(hi.y.min(self.y)),
+            lo.z.max(hi.z.min(self.z)),
+        )
     }
     pub fn inertion(self, p: Fvector, v: f32) -> Fvector {
         let inv = 1.0 - v;
-        Fvector::new(v * self.x + inv * p.x, v * self.y + inv * p.y, v * self.z + inv * p.z)
+        Fvector::new(
+            v * self.x + inv * p.x,
+            v * self.y + inv * p.y,
+            v * self.z + inv * p.z,
+        )
     }
     pub fn average(self, o: Fvector) -> Fvector {
-        Fvector::new((self.x + o.x) * 0.5, (self.y + o.y) * 0.5, (self.z + o.z) * 0.5)
+        Fvector::new(
+            (self.x + o.x) * 0.5,
+            (self.y + o.y) * 0.5,
+            (self.z + o.z) * 0.5,
+        )
     }
     pub fn lerp(a: Fvector, b: Fvector, t: f32) -> Fvector {
-        Fvector::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+        Fvector::new(
+            a.x + (b.x - a.x) * t,
+            a.y + (b.y - a.y) * t,
+            a.z + (b.z - a.z) * t,
+        )
     }
     /// `self + direction * scale`.
     pub fn mad(self, direction: Fvector, scale: f32) -> Fvector {
-        Fvector::new(self.x + direction.x * scale, self.y + direction.y * scale, self.z + direction.z * scale)
+        Fvector::new(
+            self.x + direction.x * scale,
+            self.y + direction.y * scale,
+            self.z + direction.z * scale,
+        )
     }
     pub fn mad_vector(self, direction: Fvector, scale: Fvector) -> Fvector {
-        Fvector::new(self.x + direction.x * scale.x, self.y + direction.y * scale.y, self.z + direction.z * scale.z)
+        Fvector::new(
+            self.x + direction.x * scale.x,
+            self.y + direction.y * scale.y,
+            self.z + direction.z * scale.z,
+        )
     }
     pub fn dotproduct(self, o: Fvector) -> f32 {
         self.x * o.x + self.y * o.y + self.z * o.z
     }
     pub fn crossproduct(a: Fvector, b: Fvector) -> Fvector {
-        Fvector::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        Fvector::new(
+            a.y * b.z - a.z * b.y,
+            a.z * b.x - a.x * b.z,
+            a.x * b.y - a.y * b.x,
+        )
     }
     pub fn distance_to_xz(self, o: Fvector) -> f32 {
         ((self.x - o.x) * (self.x - o.x) + (self.z - o.z) * (self.z - o.z)).sqrt()
     }
     pub fn distance_to_sqr(self, o: Fvector) -> f32 {
-        (self.x - o.x) * (self.x - o.x) + (self.y - o.y) * (self.y - o.y) + (self.z - o.z) * (self.z - o.z)
+        (self.x - o.x) * (self.x - o.x)
+            + (self.y - o.y) * (self.y - o.y)
+            + (self.z - o.z) * (self.z - o.z)
     }
     pub fn distance_to(self, o: Fvector) -> f32 {
         self.distance_to_sqr(o).sqrt()
@@ -173,7 +209,11 @@ impl Fvector {
     /// The pitch of the direction.
     pub fn get_p(self) -> f32 {
         if self.x.abs() < 1e-7 && self.z.abs() < 1e-7 {
-            return if self.y > 0.0 { 1.570_796_3 } else { -1.570_796_3 };
+            return if self.y > 0.0 {
+                1.570_796_3
+            } else {
+                -1.570_796_3
+            };
         }
         let hyp = (self.x * self.x + self.z * self.z).sqrt();
         self.y.atan2(hyp)
@@ -184,11 +224,19 @@ impl Fvector {
     }
     pub fn reflect(direction: Fvector, normal: Fvector) -> Fvector {
         let d = 2.0 * direction.dotproduct(normal);
-        Fvector::new(direction.x - normal.x * d, direction.y - normal.y * d, direction.z - normal.z * d)
+        Fvector::new(
+            direction.x - normal.x * d,
+            direction.y - normal.y * d,
+            direction.z - normal.z * d,
+        )
     }
     pub fn slide(direction: Fvector, normal: Fvector) -> Fvector {
         let d = direction.dotproduct(normal);
-        Fvector::new(direction.x - normal.x * d, direction.y - normal.y * d, direction.z - normal.z * d)
+        Fvector::new(
+            direction.x - normal.x * d,
+            direction.y - normal.y * d,
+            direction.z - normal.z * d,
+        )
     }
 }
 
@@ -197,10 +245,17 @@ mod tests {
     #[test]
     fn random_directions_are_the_cpp_ones() {
         // What GCC's build of the C++ draws first (seed 0x5eed, the last argument first).
-        let want = [[0.630119801f32, 0.529392719, -0.56806016], [-0.954360545, -0.2866126, 0.0839588046], [-0.790191174, 0.461983591, 0.402702332]];
+        let want = [
+            [0.630119801f32, 0.529392719, -0.56806016],
+            [-0.954360545, -0.2866126, 0.0839588046],
+            [-0.790191174, 0.461983591, 0.402702332],
+        ];
         for w in want {
             let v = super::Fvector::random_dir();
-            assert!((v.x - w[0]).abs() < 1e-6 && (v.y - w[1]).abs() < 1e-6 && (v.z - w[2]).abs() < 1e-6, "{v:?} {w:?}");
+            assert!(
+                (v.x - w[0]).abs() < 1e-6 && (v.y - w[1]).abs() < 1e-6 && (v.z - w[2]).abs() < 1e-6,
+                "{v:?} {w:?}"
+            );
         }
     }
 
@@ -212,9 +267,18 @@ mod tests {
         assert_eq!(v.magnitude(), 5.0);
         assert_eq!(v.normalize(), Fvector::new(0.6, 0.0, 0.8));
         assert_eq!(Fvector::default().normalize(), Fvector::default());
-        assert_eq!(Fvector::crossproduct(Fvector::new(1.0, 0.0, 0.0), Fvector::new(0.0, 1.0, 0.0)), Fvector::new(0.0, 0.0, 1.0));
-        assert_eq!(Fvector::new(0.2, -5.0, 1.0).align(), Fvector::new(0.0, -1.0, 0.0));
-        assert_eq!(Fvector::new(5.0, -5.0, 0.5).clamp(Fvector::new(1.0, 2.0, 3.0)), Fvector::new(1.0, -2.0, 0.5));
+        assert_eq!(
+            Fvector::crossproduct(Fvector::new(1.0, 0.0, 0.0), Fvector::new(0.0, 1.0, 0.0)),
+            Fvector::new(0.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            Fvector::new(0.2, -5.0, 1.0).align(),
+            Fvector::new(0.0, -1.0, 0.0)
+        );
+        assert_eq!(
+            Fvector::new(5.0, -5.0, 0.5).clamp(Fvector::new(1.0, 2.0, 3.0)),
+            Fvector::new(1.0, -2.0, 0.5)
+        );
         let mut n = Fvector::new(0.0, 2.0, 0.0);
         assert_eq!(n.normalize_magnitude(), 2.0);
         assert_eq!(n, Fvector::new(0.0, 1.0, 0.0));
@@ -257,7 +321,12 @@ pub struct Fcolor {
 
 impl Fcolor {
     pub fn from_argb(argb: u32) -> Fcolor {
-        Fcolor { r: ((argb >> 16) & 0xFF) as f32 / 255.0, g: ((argb >> 8) & 0xFF) as f32 / 255.0, b: (argb & 0xFF) as f32 / 255.0, a: ((argb >> 24) & 0xFF) as f32 / 255.0 }
+        Fcolor {
+            r: ((argb >> 16) & 0xFF) as f32 / 255.0,
+            g: ((argb >> 8) & 0xFF) as f32 / 255.0,
+            b: (argb & 0xFF) as f32 / 255.0,
+            a: ((argb >> 24) & 0xFF) as f32 / 255.0,
+        }
     }
 }
 

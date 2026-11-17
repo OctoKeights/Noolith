@@ -23,10 +23,13 @@ use crate::game_object::ObjectRef;
 use crate::math::Frect;
 use crate::state::{Lua, Stack, Value};
 use crate::ui::CorePtr;
-use noolith_data::ui::talk::{TalkRef, TalkSession, TalkWnd, TalkWndExt};
 use noolith_data::cpp::f64_to_int;
-use noolith_data::game::dialog::{Answer, DialogData, DialogHost, DialogLibrary, InfoPortionLibrary, Question, Talk, TalkSignal, TalkSignals};
+use noolith_data::game::dialog::{
+    Answer, DialogData, DialogHost, DialogLibrary, InfoPortionLibrary, Question, Talk, TalkSignal,
+    TalkSignals,
+};
 use noolith_data::text::from_game_bytes;
+use noolith_data::ui::talk::{TalkRef, TalkSession, TalkWnd, TalkWndExt};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -91,14 +94,27 @@ impl ScriptHost<'_> {
     /// The function "namespace.name" (its script loaded if need be) called with the arguments;
     /// `read` is given the stack with its one result on top. `None` if there is no such
     /// function or it failed, both told to the log.
-    fn call<R>(&self, name: &str, what: &str, dialog: &str, phrase: &str, arguments: &[Arg], read: impl FnOnce(*mut lua_State) -> R) -> Option<R> {
+    fn call<R>(
+        &self,
+        name: &str,
+        what: &str,
+        dialog: &str,
+        phrase: &str,
+        arguments: &[Arg],
+        read: impl FnOnce(*mut lua_State) -> R,
+    ) -> Option<R> {
         let core = self.core;
         let l = core.state();
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);
             if !core.function_object(name, LUA_TFUNCTION) {
-                core.log(LogLevel::Error, &format!("Cannot find {what} [{name}] for phrase [{phrase}] of dialog [{dialog}]"));
+                core.log(
+                    LogLevel::Error,
+                    &format!(
+                        "Cannot find {what} [{name}] for phrase [{phrase}] of dialog [{dialog}]"
+                    ),
+                );
                 lua_settop(l, top);
                 return None;
             }
@@ -108,7 +124,10 @@ impl ScriptHost<'_> {
             if lua_pcall(l, arguments.len() as i32, 1, top + 1) != 0 {
                 let message = Stack { l }.string_lenient(-1);
                 lua_settop(l, top);
-                core.log(LogLevel::Error, &format!("{name} (dialog [{dialog}], phrase [{phrase}]): {message}"));
+                core.log(
+                    LogLevel::Error,
+                    &format!("{name} (dialog [{dialog}], phrase [{phrase}]): {message}"),
+                );
                 return None;
             }
             let result = read(l);
@@ -134,15 +153,28 @@ unsafe fn text_on_top(l: *mut lua_State) -> String {
 
 impl DialogHost for ScriptHost<'_> {
     fn has_info(&mut self, info: &str) -> bool {
-        self.core.alife().is_some_and(|alife| alife.has_info(ACTOR, info))
+        self.core
+            .alife()
+            .is_some_and(|alife| alife.has_info(ACTOR, info))
     }
 
     fn transfer_info(&mut self, info: &str, give: bool) {
         self.core.transfer_info_portion(ACTOR, info, give);
     }
 
-    fn precondition(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str, next: &str) -> bool {
-        let (first, second) = (self.core.find_object(speaker1), self.core.find_object(speaker2));
+    fn precondition(
+        &mut self,
+        function: &str,
+        speaker1: u16,
+        speaker2: u16,
+        dialog: &str,
+        phrase: &str,
+        next: &str,
+    ) -> bool {
+        let (first, second) = (
+            self.core.find_object(speaker1),
+            self.core.find_object(speaker2),
+        );
         let l = self.core.state();
         if !self.core.function_object(function, LUA_TFUNCTION) {
             // as X-Ray: a condition that can't be found doesn't stand in the way
@@ -150,31 +182,94 @@ impl DialogHost for ScriptHost<'_> {
             return true;
         }
         unsafe { lua_pop(l, 1) };
-        let arguments = [Arg::GameObject(first.as_ref()), Arg::GameObject(second.as_ref()), Arg::Text(dialog), Arg::Text(phrase), Arg::Text(next)];
+        let arguments = [
+            Arg::GameObject(first.as_ref()),
+            Arg::GameObject(second.as_ref()),
+            Arg::Text(dialog),
+            Arg::Text(phrase),
+            Arg::Text(next),
+        ];
         // Nothing: no; anything but a boolean: yes.
-        self.call(function, "phrase precondition", dialog, phrase, &arguments, |l| unsafe {
-            match lua_type(l, -1) {
-                LUA_TNIL => false,
-                LUA_TBOOLEAN => lua_toboolean(l, -1) != 0,
-                _ => true,
-            }
-        })
+        self.call(
+            function,
+            "phrase precondition",
+            dialog,
+            phrase,
+            &arguments,
+            |l| unsafe {
+                match lua_type(l, -1) {
+                    LUA_TNIL => false,
+                    LUA_TBOOLEAN => lua_toboolean(l, -1) != 0,
+                    _ => true,
+                }
+            },
+        )
         .unwrap_or(false)
     }
 
     fn action(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str) {
-        let (first, second) = (self.core.find_object(speaker1), self.core.find_object(speaker2));
-        self.call(function, "action function", dialog, phrase, &[Arg::GameObject(first.as_ref()), Arg::GameObject(second.as_ref()), Arg::Text(dialog), Arg::Text(phrase)], |_| ());
+        let (first, second) = (
+            self.core.find_object(speaker1),
+            self.core.find_object(speaker2),
+        );
+        self.call(
+            function,
+            "action function",
+            dialog,
+            phrase,
+            &[
+                Arg::GameObject(first.as_ref()),
+                Arg::GameObject(second.as_ref()),
+                Arg::Text(dialog),
+                Arg::Text(phrase),
+            ],
+            |_| (),
+        );
     }
 
     fn phrase_text(&mut self, function: &str, speaker: u16, dialog: &str, phrase: &str) -> String {
         let speaker = self.core.find_object(speaker);
-        self.call(function, "phrase text function", dialog, phrase, &[Arg::GameObject(speaker.as_ref()), Arg::Text(dialog), Arg::Text(phrase)], |l| unsafe { text_on_top(l) }).unwrap_or_default()
+        self.call(
+            function,
+            "phrase text function",
+            dialog,
+            phrase,
+            &[
+                Arg::GameObject(speaker.as_ref()),
+                Arg::Text(dialog),
+                Arg::Text(phrase),
+            ],
+            |l| unsafe { text_on_top(l) },
+        )
+        .unwrap_or_default()
     }
 
-    fn script_text(&mut self, function: &str, speaker1: u16, speaker2: u16, dialog: &str, phrase: &str) -> String {
-        let (first, second) = (self.core.find_object(speaker1), self.core.find_object(speaker2));
-        self.call(function, "phrase script text", dialog, phrase, &[Arg::GameObject(first.as_ref()), Arg::GameObject(second.as_ref()), Arg::Text(dialog), Arg::Text(phrase)], |l| unsafe { text_on_top(l) }).unwrap_or_default()
+    fn script_text(
+        &mut self,
+        function: &str,
+        speaker1: u16,
+        speaker2: u16,
+        dialog: &str,
+        phrase: &str,
+    ) -> String {
+        let (first, second) = (
+            self.core.find_object(speaker1),
+            self.core.find_object(speaker2),
+        );
+        self.call(
+            function,
+            "phrase script text",
+            dialog,
+            phrase,
+            &[
+                Arg::GameObject(first.as_ref()),
+                Arg::GameObject(second.as_ref()),
+                Arg::Text(dialog),
+                Arg::Text(phrase),
+            ],
+            |l| unsafe { text_on_top(l) },
+        )
+        .unwrap_or_default()
     }
 
     fn init_dialog(&mut self, function: &str, dialog: &mut DialogData) {
@@ -188,25 +283,46 @@ impl DialogHost for ScriptHost<'_> {
                 unsafe { lua_pushnil(core.state()) };
             }
         };
-        self.call(function, "init function", &id, "", &[Arg::Push(&push)], |_| ());
+        self.call(
+            function,
+            "init function",
+            &id,
+            "",
+            &[Arg::Push(&push)],
+            |_| (),
+        );
         *dialog = shared.take();
     }
 
     fn actor_info_dialogs(&mut self) -> Vec<String> {
-        let known = self.core.alife().and_then(|alife| alife.known_infos(ACTOR)).unwrap_or_default();
+        let known = self
+            .core
+            .alife()
+            .and_then(|alife| alife.known_infos(ACTOR))
+            .unwrap_or_default();
         let infos = self.core.dialogs.infos.borrow();
-        known.iter().filter_map(|info| infos.find(info)).flat_map(|portion| portion.dialogs.iter().cloned()).collect()
+        known
+            .iter()
+            .filter_map(|info| infos.find(info))
+            .flat_map(|portion| portion.dialogs.iter().cloned())
+            .collect()
     }
 
     fn attitude(&mut self, from: u16, to: u16) -> i32 {
-        self.core.alife().map_or(0, |alife| alife.general_goodwill(self.core, from, to))
+        self.core
+            .alife()
+            .map_or(0, |alife| alife.general_goodwill(self.core, from, to))
     }
 
     fn random(&mut self, n: i32) -> i32 {
         // Park-Miller, as the simulator's own: the talk's choices repeat from one run to the next.
         let random = &self.core.dialogs.random;
         random.set(((u64::from(random.get()) * 48271) % 2_147_483_647) as u32);
-        if n > 0 { (random.get() % n as u32) as i32 } else { 0 }
+        if n > 0 {
+            (random.get() % n as u32) as i32
+        } else {
+            0
+        }
     }
 
     fn error(&mut self, message: &str) {
@@ -222,7 +338,15 @@ impl Core {
             return;
         }
         let system = self.system_ini();
-        let read = |file: &str| self.host().read_file(&format!("{}/{}", self.config_dir(), file.replace('\\', "/"))).map(|bytes| from_game_bytes(&bytes));
+        let read = |file: &str| {
+            self.host()
+                .read_file(&format!(
+                    "{}/{}",
+                    self.config_dir(),
+                    file.replace('\\', "/")
+                ))
+                .map(|bytes| from_game_bytes(&bytes))
+        };
         dialogs.infos.borrow_mut().load(&system.borrow(), &read);
         dialogs.library.borrow_mut().load(&system.borrow(), &read);
     }
@@ -234,17 +358,39 @@ impl Core {
             match signal {
                 TalkSignal::Stop => talk.stop(),
                 TalkSignal::NeedUpdateQuestions => talk.need_update_questions(),
-                TalkSignal::IconedMessage { caption, text, texture, texture_rect, template_name } => talk.add_iconed_message(&caption, &text, &texture, texture_rect.as_ref(), &template_name),
+                TalkSignal::IconedMessage {
+                    caption,
+                    text,
+                    texture,
+                    texture_rect,
+                    template_name,
+                } => talk.add_iconed_message(
+                    &caption,
+                    &text,
+                    &texture,
+                    texture_rect.as_ref(),
+                    &template_name,
+                ),
             }
         }
-        self.dialogs.seen.set((talk.active(), talk.actor(), talk.partner()));
+        self.dialogs
+            .seen
+            .set((talk.active(), talk.actor(), talk.partner()));
     }
 
     /// The talk at work with the dialogs and the scripts; `None` if it is at work already (a
     /// script asking from inside one of the talk's own questions).
-    fn with_talk<R>(&self, work: impl FnOnce(&mut Talk, &mut DialogLibrary, &mut dyn DialogHost) -> R) -> Option<R> {
+    fn with_talk<R>(
+        &self,
+        work: impl FnOnce(&mut Talk, &mut DialogLibrary, &mut dyn DialogHost) -> R,
+    ) -> Option<R> {
         self.load_dialogs();
-        let (Ok(mut talk), Ok(mut library)) = (self.dialogs.talk.try_borrow_mut(), self.dialogs.library.try_borrow_mut()) else { return None };
+        let (Ok(mut talk), Ok(mut library)) = (
+            self.dialogs.talk.try_borrow_mut(),
+            self.dialogs.library.try_borrow_mut(),
+        ) else {
+            return None;
+        };
         let mut host = ScriptHost { core: self };
         let result = work(&mut talk, &mut library, &mut host);
         self.settle_talk(&mut talk);
@@ -287,12 +433,20 @@ impl Core {
 
     /// The questions the actor may pick from (Talk::questions).
     pub fn talk_questions(&self) -> Vec<Question> {
-        self.dialogs.talk.try_borrow().map(|talk| talk.questions().to_vec()).unwrap_or_default()
+        self.dialogs
+            .talk
+            .try_borrow()
+            .map(|talk| talk.questions().to_vec())
+            .unwrap_or_default()
     }
 
     /// What was said so far (Talk::answers).
     pub fn talk_answers(&self) -> Vec<Answer> {
-        self.dialogs.talk.try_borrow().map(|talk| talk.answers().to_vec()).unwrap_or_default()
+        self.dialogs
+            .talk
+            .try_borrow()
+            .map(|talk| talk.answers().to_vec())
+            .unwrap_or_default()
     }
 
     /// Talk::update: the questions found again if something changed.
@@ -302,7 +456,8 @@ impl Core {
 
     /// Talk::ask: the actor picks a question by its id.
     pub fn talk_ask(&self, question: &str) -> bool {
-        self.with_talk(|talk, _, host| talk.ask(host, question)).unwrap_or(false)
+        self.with_talk(|talk, _, host| talk.ask(host, question))
+            .unwrap_or(false)
     }
 
     /// The person's scripts don't let the actor walk away from this talk.
@@ -313,7 +468,9 @@ impl Core {
     /// An info portion given to or taken from someone (CInventoryOwner::OnReceiveInfo,
     /// OnDisableInfo); false if nothing changed.
     pub fn transfer_info_portion(&self, id: u16, info: &str, give: bool) -> bool {
-        let Some(alife) = self.alife().filter(|_| !info.is_empty()) else { return false };
+        let Some(alife) = self.alife().filter(|_| !info.is_empty()) else {
+            return false;
+        };
         self.load_dialogs();
         if !give {
             if !alife.has_info(id, info) {
@@ -352,7 +509,11 @@ impl Core {
             if let Some(object) = &object {
                 let callback = self.script_callback_id("inventory_info");
                 if callback >= 0 {
-                    self.object_callback(object, callback, &[Arg::GameObject(Some(object)), Arg::Text(info)]);
+                    self.object_callback(
+                        object,
+                        callback,
+                        &[Arg::GameObject(Some(object)), Arg::Text(info)],
+                    );
                 }
             }
             self.tell_talk(TalkSignal::NeedUpdateQuestions);
@@ -374,7 +535,10 @@ impl Core {
             lua_pushnil(l);
             if lua_pcall(l, 2, 0, top + 1) != 0 {
                 let message = Stack { l }.string_lenient(-1);
-                self.log(LogLevel::Error, &format!("{action} (info portion {info}): {message}"));
+                self.log(
+                    LogLevel::Error,
+                    &format!("{action} (info portion {info}): {message}"),
+                );
             }
             lua_settop(l, top);
         }
@@ -382,19 +546,39 @@ impl Core {
 
     /// CAI_PhraseDialogManager's start dialog: the one the scripts set, else the character's.
     pub fn start_dialog_of(&self, id: u16) -> String {
-        if let Some(set) = self.find_object(id).map(|object| object.borrow().start_dialog.clone()).filter(|set| !set.is_empty()) {
+        if let Some(set) = self
+            .find_object(id)
+            .map(|object| object.borrow().start_dialog.clone())
+            .filter(|set| !set.is_empty())
+        {
             return set;
         }
-        let Some(alife) = self.alife() else { return String::new() };
-        let character = alife.object(id).filter(|object| object.borrow().kind.is_trader()).map(|trader| trader.borrow().trader.specific_character.clone()).filter(|character| !character.is_empty());
-        character.and_then(|character| alife.characters(self).find(&character).map(|character| character.start_dialog.clone())).unwrap_or_default()
+        let Some(alife) = self.alife() else {
+            return String::new();
+        };
+        let character = alife
+            .object(id)
+            .filter(|object| object.borrow().kind.is_trader())
+            .map(|trader| trader.borrow().trader.specific_character.clone())
+            .filter(|character| !character.is_empty());
+        character
+            .and_then(|character| {
+                alife
+                    .characters(self)
+                    .find(&character)
+                    .map(|character| character.start_dialog.clone())
+            })
+            .unwrap_or_default()
     }
 
     /// CActor::RunTalkDialog: the person is asked (CInventoryOwner::OfferTalk: talking allowed,
     /// both alive), then the talk's start (CUITalkWnd::InitTalkDialog). False if there is no
     /// talk.
     pub fn start_talk(&self, partner_id: u16) -> bool {
-        let (Some(actor), Some(partner)) = (self.find_object(ACTOR), self.find_object(partner_id)) else { return false };
+        let (Some(actor), Some(partner)) = (self.find_object(ACTOR), self.find_object(partner_id))
+        else {
+            return false;
+        };
         if partner_id == ACTOR {
             return false;
         }
@@ -402,23 +586,45 @@ impl Core {
             let p = partner.borrow();
             (p.talk_enabled, p.break_talk_allowed)
         };
-        if !talk_enabled || !self.object_alive(&partner.borrow()) || !self.object_alive(&actor.borrow()) {
+        if !talk_enabled
+            || !self.object_alive(&partner.borrow())
+            || !self.object_alive(&actor.borrow())
+        {
             return false;
         }
         self.load_dialogs();
-        if self.dialogs.library.try_borrow().map_or(true, |library| library.count() == 0) {
+        if self
+            .dialogs
+            .library
+            .try_borrow()
+            .map_or(true, |library| library.count() == 0)
+        {
             return false;
         }
         let actor_dialogs = self.alife().and_then(|alife| {
-            let character = alife.object(partner_id).filter(|object| object.borrow().kind.is_trader()).map(|trader| trader.borrow().trader.specific_character.clone()).filter(|character| !character.is_empty())?;
-            alife.characters(self).find(&character).map(|character| character.actor_dialogs.clone())
+            let character = alife
+                .object(partner_id)
+                .filter(|object| object.borrow().kind.is_trader())
+                .map(|trader| trader.borrow().trader.specific_character.clone())
+                .filter(|character| !character.is_empty())?;
+            alife
+                .characters(self)
+                .find(&character)
+                .map(|character| character.actor_dialogs.clone())
         });
         self.dialogs.break_disabled.set(!break_allowed);
         let start_dialog = self.start_dialog_of(partner_id);
         // (What the scripts see of the talk while it starts.)
         let before = self.dialogs.seen.replace((true, ACTOR, partner_id));
         let started = self.with_talk(|talk, library, host| {
-            talk.start(library, host, ACTOR, partner_id, &start_dialog, actor_dialogs.unwrap_or_default());
+            talk.start(
+                library,
+                host,
+                ACTOR,
+                partner_id,
+                &start_dialog,
+                actor_dialogs.unwrap_or_default(),
+            );
             talk.active()
         });
         if started.is_none() {
@@ -434,14 +640,21 @@ impl Core {
                 let talk_wnd = window.as_any().downcast_ref::<TalkWnd>();
                 if let Some(talk_wnd) = talk_wnd {
                     let core = CorePtr::new(self);
-                    *talk_wnd.tw().on_stop.borrow_mut() = Some(Rc::new(move || core.get().stop_talk()));
+                    *talk_wnd.tw().on_stop.borrow_mut() =
+                        Some(Rc::new(move || core.get().stop_talk()));
                     *talk_wnd.tw().on_trade.borrow_mut() = Some(Rc::new(move || {
                         core.get().start_trade(partner_id);
                     }));
                 }
                 let trade = partner.borrow().trade_enabled;
                 let session: TalkRef = Rc::new(TalkOfCore(CorePtr::new(self)));
-                game.show_talk(Some(session), &self.speaker_name(ACTOR), &self.speaker_name(partner_id), self.dialogs.break_disabled.get(), trade);
+                game.show_talk(
+                    Some(session),
+                    &self.speaker_name(ACTOR),
+                    &self.speaker_name(partner_id),
+                    self.dialogs.break_disabled.get(),
+                    trade,
+                );
             }
         }
         true
@@ -459,7 +672,12 @@ impl Core {
     /// A speaker's name as the talk window shows it (SpeakerName: the trader's character name,
     /// translated).
     fn speaker_name(&self, id: u16) -> String {
-        let name = self.alife().and_then(|alife| alife.object(id)).filter(|object| object.borrow().kind.is_trader()).map(|trader| trader.borrow().trader.character_name.clone()).unwrap_or_default();
+        let name = self
+            .alife()
+            .and_then(|alife| alife.object(id))
+            .filter(|object| object.borrow().kind.is_trader())
+            .map(|trader| trader.borrow().trader.character_name.clone())
+            .unwrap_or_default();
         if self.ui.borrow().is_some() {
             self.ui_context().borrow().strings.translate(&name)
         } else {
@@ -507,8 +725,21 @@ fn is_talking(core: &Core, object: &ObjectRef) -> Result<bool, String> {
 /// give_talk_message's forms: (text, texture, rect, template) with the icon's rectangle as x, y,
 /// width, height (Shadow of Chernobyl's) or (text, texture, template); give_talk_message2 has a
 /// caption first.
-fn talk_message(core: &Core, caption: &str, text: &str, texture: &str, rect: Option<[f32; 4]>, template_name: &str) {
-    core.tell_talk(TalkSignal::IconedMessage { caption: caption.to_string(), text: text.to_string(), texture: texture.to_string(), texture_rect: rect, template_name: template_name.to_string() });
+fn talk_message(
+    core: &Core,
+    caption: &str,
+    text: &str,
+    texture: &str,
+    rect: Option<[f32; 4]>,
+    template_name: &str,
+) {
+    core.tell_talk(TalkSignal::IconedMessage {
+        caption: caption.to_string(),
+        text: text.to_string(),
+        texture: texture.to_string(),
+        texture_rect: rect,
+        template_name: template_name.to_string(),
+    });
 }
 
 macro_rules! f {
@@ -521,11 +752,16 @@ macro_rules! f {
 }
 
 fn script_of(stack: &Stack) -> Result<(Rc<RefCell<DialogData>>, String), String> {
-    stack.with(1, |h: &PhraseScriptHandle| (h.dialog.clone(), h.id.clone())).map_err(q)
+    stack
+        .with(1, |h: &PhraseScriptHandle| (h.dialog.clone(), h.id.clone()))
+        .map_err(q)
 }
 
 /// One of CPhraseScript's adders: the text at 2 handed to the phrase's script.
-fn add_to_script(stack: &mut Stack, add: fn(&mut noolith_data::game::dialog::DialogScript, &str)) -> Result<i32, String> {
+fn add_to_script(
+    stack: &mut Stack,
+    add: fn(&mut noolith_data::game::dialog::DialogScript, &str),
+) -> Result<i32, String> {
     let (dialog, id) = script_of(stack)?;
     let text = stack.string_lenient(2);
     if let Some(phrase) = dialog.try_borrow_mut().map_err(q)?.find_mut(&id) {
@@ -538,34 +774,72 @@ fn add_to_script(stack: &mut Stack, add: fn(&mut noolith_data::game::dialog::Dia
 pub fn register_dialogs(lua: &mut Lua) -> Result<(), String> {
     use noolith_data::game::dialog::DialogScript;
     lua.class::<PhraseScriptHandle>("CPhraseScript")
-        .function("AddPrecondition", f!(|s| add_to_script(s, DialogScript::add_precondition)))
-        .function("AddAction", f!(|s| add_to_script(s, DialogScript::add_action)))
-        .function("AddHasInfo", f!(|s| add_to_script(s, DialogScript::add_has_info)))
-        .function("AddDontHasInfo", f!(|s| add_to_script(s, DialogScript::add_dont_has_info)))
-        .function("AddGiveInfo", f!(|s| add_to_script(s, DialogScript::add_give_info)))
-        .function("AddDisableInfo", f!(|s| add_to_script(s, DialogScript::add_disable_info)))
-        .function("SetScriptText", f!(|s| add_to_script(s, DialogScript::set_script_text)))
+        .function(
+            "AddPrecondition",
+            f!(|s| add_to_script(s, DialogScript::add_precondition)),
+        )
+        .function(
+            "AddAction",
+            f!(|s| add_to_script(s, DialogScript::add_action)),
+        )
+        .function(
+            "AddHasInfo",
+            f!(|s| add_to_script(s, DialogScript::add_has_info)),
+        )
+        .function(
+            "AddDontHasInfo",
+            f!(|s| add_to_script(s, DialogScript::add_dont_has_info)),
+        )
+        .function(
+            "AddGiveInfo",
+            f!(|s| add_to_script(s, DialogScript::add_give_info)),
+        )
+        .function(
+            "AddDisableInfo",
+            f!(|s| add_to_script(s, DialogScript::add_disable_info)),
+        )
+        .function(
+            "SetScriptText",
+            f!(|s| add_to_script(s, DialogScript::set_script_text)),
+        )
         .register()?;
     lua.class::<PhraseHandle>("CPhrase")
-        .function("GetPhraseScript", f!(|s| {
-            let (dialog, id) = s.with(1, |h: &PhraseHandle| (h.dialog.clone(), h.id.clone())).map_err(q)?;
-            s.push_object(PhraseScriptHandle { dialog, id })?;
-            Ok(1)
-        }))
+        .function(
+            "GetPhraseScript",
+            f!(|s| {
+                let (dialog, id) = s
+                    .with(1, |h: &PhraseHandle| (h.dialog.clone(), h.id.clone()))
+                    .map_err(q)?;
+                s.push_object(PhraseScriptHandle { dialog, id })?;
+                Ok(1)
+            }),
+        )
         .register()?;
     lua.class::<DialogHandle>("CPhraseDialog")
         // CPhraseDialog::AddPhrase: the new phrase, nil when its id is there already.
-        .function("AddPhrase", f!(|s| {
-            let dialog = s.with(1, |h: &DialogHandle| h.0.clone()).map_err(q)?;
-            let (text, id, previous, goodwill) = (s.string_lenient(2), s.string_lenient(3), s.string_lenient(4), f64_to_int(s.number_lenient(5)));
-            let added = dialog.try_borrow_mut().map_err(q)?.add_phrase(&text, &id, &previous, goodwill).is_some();
-            if added {
-                s.push_object(PhraseHandle { dialog, id })?;
-            } else {
-                s.push(&Value::Nil);
-            }
-            Ok(1)
-        }))
+        .function(
+            "AddPhrase",
+            f!(|s| {
+                let dialog = s.with(1, |h: &DialogHandle| h.0.clone()).map_err(q)?;
+                let (text, id, previous, goodwill) = (
+                    s.string_lenient(2),
+                    s.string_lenient(3),
+                    s.string_lenient(4),
+                    f64_to_int(s.number_lenient(5)),
+                );
+                let added = dialog
+                    .try_borrow_mut()
+                    .map_err(q)?
+                    .add_phrase(&text, &id, &previous, goodwill)
+                    .is_some();
+                if added {
+                    s.push_object(PhraseHandle { dialog, id })?;
+                } else {
+                    s.push(&Value::Nil);
+                }
+                Ok(1)
+            }),
+        )
         .register()
 }
 
@@ -573,72 +847,116 @@ pub fn register_dialogs(lua: &mut Lua) -> Result<(), String> {
 /// ScriptObjects.cpp's give_info_portion and disable_info_portion).
 pub(crate) fn add_dialogs(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, ObjectHandle> {
     class
-        .function("give_info_portion", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let id = this.try_borrow().map_err(q)?.desc.id;
-            let changed = core.transfer_info_portion(id, &s.string_lenient(2), true);
-            boolean(s, changed)
-        }))
-        .function("disable_info_portion", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let id = this.try_borrow().map_err(q)?.desc.id;
-            let changed = core.transfer_info_portion(id, &s.string_lenient(2), false);
-            boolean(s, changed)
-        }))
-        .function("is_talking", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let talking = is_talking(core, &this)?;
-            boolean(s, talking)
-        }))
-        .function("stop_talk", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            if is_talking(core, &this)? {
-                core.stop_talk();
-            }
-            Ok(0)
-        }))
+        .function(
+            "give_info_portion",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let id = this.try_borrow().map_err(q)?.desc.id;
+                let changed = core.transfer_info_portion(id, &s.string_lenient(2), true);
+                boolean(s, changed)
+            }),
+        )
+        .function(
+            "disable_info_portion",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let id = this.try_borrow().map_err(q)?.desc.id;
+                let changed = core.transfer_info_portion(id, &s.string_lenient(2), false);
+                boolean(s, changed)
+            }),
+        )
+        .function(
+            "is_talking",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let talking = is_talking(core, &this)?;
+                boolean(s, talking)
+            }),
+        )
+        .function(
+            "stop_talk",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                if is_talking(core, &this)? {
+                    core.stop_talk();
+                }
+                Ok(0)
+            }),
+        )
         // CScriptGameObject::RunTalkDialog: the actor starts a talk with someone, whether they
         // offered or not.
-        .function("run_talk_dialog", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            if this.try_borrow().map_err(q)?.desc.id != ACTOR {
-                core.log(LogLevel::Error, "run_talk_dialog applicable only for actor");
-                return Ok(0);
-            }
-            let partner = s.with(2, |h: &ObjectHandle| h.0.clone()).ok();
-            let disable_break = s.top() >= 3 && s.boolean(3);
-            if let Some(partner) = partner {
-                let id = partner.try_borrow().map_err(q)?.desc.id;
-                if core.start_talk(id) {
-                    core.dialogs.break_disabled.set(disable_break);
+        .function(
+            "run_talk_dialog",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                if this.try_borrow().map_err(q)?.desc.id != ACTOR {
+                    core.log(LogLevel::Error, "run_talk_dialog applicable only for actor");
+                    return Ok(0);
                 }
-            }
-            Ok(0)
-        }))
+                let partner = s.with(2, |h: &ObjectHandle| h.0.clone()).ok();
+                let disable_break = s.top() >= 3 && s.boolean(3);
+                if let Some(partner) = partner {
+                    let id = partner.try_borrow().map_err(q)?.desc.id;
+                    if core.start_talk(id) {
+                        core.dialogs.break_disabled.set(disable_break);
+                    }
+                }
+                Ok(0)
+            }),
+        )
         // (X-Ray's does nothing either.)
-        .function("switch_to_talk", f!(|s| { this(s)?; Ok(0) }))
-        .function("get_start_dialog", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let dialog = core.start_dialog_of(this.try_borrow().map_err(q)?.desc.id);
-            s.push(&Value::Str(dialog));
-            Ok(1)
-        }))
-        .function("give_talk_message", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            let (text, texture) = (s.string_lenient(2), s.string_lenient(3));
-            match s.get::<Frect>(4) {
-                Ok(rect) => talk_message(core, "", &text, &texture, Some([rect.x1, rect.y1, rect.x1 + rect.x2, rect.y1 + rect.y2]), &s.string_lenient(5)),
-                Err(_) => talk_message(core, "", &text, &texture, None, &s.string_lenient(4)),
-            }
-            Ok(0)
-        }))
-        .function("give_talk_message2", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            talk_message(core, &s.string_lenient(2), &s.string_lenient(3), &s.string_lenient(4), None, &s.string_lenient(5));
-            Ok(0)
-        }))
+        .function(
+            "switch_to_talk",
+            f!(|s| {
+                this(s)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "get_start_dialog",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let dialog = core.start_dialog_of(this.try_borrow().map_err(q)?.desc.id);
+                s.push(&Value::Str(dialog));
+                Ok(1)
+            }),
+        )
+        .function(
+            "give_talk_message",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                let (text, texture) = (s.string_lenient(2), s.string_lenient(3));
+                match s.get::<Frect>(4) {
+                    Ok(rect) => talk_message(
+                        core,
+                        "",
+                        &text,
+                        &texture,
+                        Some([rect.x1, rect.y1, rect.x1 + rect.x2, rect.y1 + rect.y2]),
+                        &s.string_lenient(5),
+                    ),
+                    Err(_) => talk_message(core, "", &text, &texture, None, &s.string_lenient(4)),
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "give_talk_message2",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                talk_message(
+                    core,
+                    &s.string_lenient(2),
+                    &s.string_lenient(3),
+                    &s.string_lenient(4),
+                    None,
+                    &s.string_lenient(5),
+                );
+                Ok(0)
+            }),
+        )
 }
 
 #[cfg(test)]
@@ -697,18 +1015,47 @@ mod tests {
         ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
-        assert_eq!(engine.lua().run_str("return alife():create('stalker', vector():set(3, 0, 4), 0, 0).id").unwrap(), vec![Value::Number(1.0)]);
-        engine.spawn_object(ObjectSpawn { id: 0, name: "actor".into(), section: "actor".into(), ..ObjectSpawn::default() }).unwrap();
-        engine.spawn_object(ObjectSpawn { id: 1, name: "wolf".into(), section: "stalker".into(), ..ObjectSpawn::default() }).unwrap();
+        assert_eq!(
+            engine
+                .lua()
+                .run_str("return alife():create('stalker', vector():set(3, 0, 4), 0, 0).id")
+                .unwrap(),
+            vec![Value::Number(1.0)]
+        );
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 0,
+                name: "actor".into(),
+                section: "actor".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 1,
+                name: "wolf".into(),
+                section: "stalker".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
         (engine, log)
     }
 
     fn run(engine: &mut crate::Engine, code: &str) -> Vec<Value> {
-        engine.lua().run_str(&format!("local actor, wolf = level.object_by_id(0), level.object_by_id(1) {code}")).unwrap()
+        engine
+            .lua()
+            .run_str(&format!(
+                "local actor, wolf = level.object_by_id(0), level.object_by_id(1) {code}"
+            ))
+            .unwrap()
     }
 
     fn took(engine: &mut crate::Engine) -> String {
-        match &engine.lua().run_str("local text = table.concat(talk.log, '; ') talk.log = {} return text").unwrap()[0] {
+        match &engine
+            .lua()
+            .run_str("local text = table.concat(talk.log, '; ') talk.log = {} return text")
+            .unwrap()[0]
+        {
             Value::Str(text) => text.clone(),
             other => panic!("{other:?}"),
         }
@@ -726,7 +1073,26 @@ mod tests {
                  actor:disable_info_portion('knows_job'), actor:disable_info_portion('knows_job'), actor:has_info('knows_job'), wolf:give_info_portion('made_up'), wolf:has_info('made_up')",
         );
         let (yes, no) = (Value::Bool(true), Value::Bool(false));
-        assert_eq!(seen, vec![yes.clone(), yes.clone(), yes.clone(), no.clone(), no.clone(), no.clone(), yes.clone(), no.clone(), yes.clone(), Value::Str("actor old_news; actor knows_job".into()), yes.clone(), no.clone(), no, yes.clone(), yes]);
+        assert_eq!(
+            seen,
+            vec![
+                yes.clone(),
+                yes.clone(),
+                yes.clone(),
+                no.clone(),
+                no.clone(),
+                no.clone(),
+                yes.clone(),
+                no.clone(),
+                yes.clone(),
+                Value::Str("actor old_news; actor knows_job".into()),
+                yes.clone(),
+                no.clone(),
+                no,
+                yes.clone(),
+                yes
+            ]
+        );
         assert_eq!(took(&mut engine), "heard actor nil");
         assert!(log.borrow().iter().any(|line| line.contains("Cannot find info portion action [talk.nowhere] for phrase [knows_job] of dialog []")), "{:?}", log.borrow());
     }
@@ -736,33 +1102,80 @@ mod tests {
         let (mut engine, _) = game();
         // Nobody talks to someone who won't; then the person opens with their start dialog.
         run(&mut engine, "wolf:disable_talk()");
-        assert!(!engine.core().start_talk(1) && !engine.core().start_talk(0) && !engine.core().start_talk(9));
+        assert!(
+            !engine.core().start_talk(1)
+                && !engine.core().start_talk(0)
+                && !engine.core().start_talk(9)
+        );
         let seen = run(&mut engine, "wolf:enable_talk() wolf:set_start_dialog('hello_dialog') return wolf:get_start_dialog(), actor:get_start_dialog(), wolf:is_talking()");
-        assert_eq!(seen, vec![Value::Str("hello_dialog".into()), Value::Str(String::new()), Value::Bool(false)]);
+        assert_eq!(
+            seen,
+            vec![
+                Value::Str("hello_dialog".into()),
+                Value::Str(String::new()),
+                Value::Bool(false)
+            ]
+        );
         assert!(engine.core().start_talk(1) && engine.core().talk_active());
-        assert_eq!(run(&mut engine, "return wolf:is_talking(), actor:is_talking()"), vec![Value::Bool(true), Value::Bool(true)]);
-        let said: Vec<String> = engine.core().talk_answers().iter().map(|answer| answer.text.clone()).collect();
+        assert_eq!(
+            run(&mut engine, "return wolf:is_talking(), actor:is_talking()"),
+            vec![Value::Bool(true), Value::Bool(true)]
+        );
+        let said: Vec<String> = engine
+            .core()
+            .talk_answers()
+            .iter()
+            .map(|answer| answer.text.clone())
+            .collect();
         assert_eq!(said, ["hello_0"]);
         assert!(engine.core().talk_questions().is_empty());
         // An info portion the actor gets while talking opens its dialog at the talk's next look.
         run(&mut engine, "actor:give_info_portion('knows_job')");
         engine.core().talk_update();
-        let topics: Vec<String> = engine.core().talk_questions().iter().map(|question| question.id.clone()).collect();
+        let topics: Vec<String> = engine
+            .core()
+            .talk_questions()
+            .iter()
+            .map(|question| question.id.clone())
+            .collect();
         assert_eq!(topics, ["job_dialog"]);
         took(&mut engine);
         // The person's answer runs its action, which asks who is talking and adds a message.
         assert!(engine.core().talk_ask("job_dialog"));
         engine.core().talk_update();
-        assert_eq!(took(&mut engine), "offered wolf actor job_dialog 1 true true; willing 1>2");
-        let said: Vec<String> = engine.core().talk_answers().iter().map(|answer| answer.text.clone()).collect();
+        assert_eq!(
+            took(&mut engine),
+            "offered wolf actor job_dialog 1 true true; willing 1>2"
+        );
+        let said: Vec<String> = engine
+            .core()
+            .talk_answers()
+            .iter()
+            .map(|answer| answer.text.clone())
+            .collect();
         assert_eq!(said, ["hello_0", "job_0", "job_1", "st_given"]);
-        let offers: Vec<String> = engine.core().talk_questions().iter().map(|question| question.id.clone()).collect();
+        let offers: Vec<String> = engine
+            .core()
+            .talk_questions()
+            .iter()
+            .map(|question| question.id.clone())
+            .collect();
         assert_eq!(offers, ["2", "3"]);
         // A phrase gives its info portion; the person's text is a function's.
         assert!(engine.core().talk_ask("2"));
         engine.core().talk_update();
-        assert_eq!(run(&mut engine, "return actor:has_info('plain')"), vec![Value::Bool(true)]);
-        assert_eq!(engine.core().talk_answers().last().map(|answer| answer.text.clone()), Some("thanks from wolf".to_string()));
+        assert_eq!(
+            run(&mut engine, "return actor:has_info('plain')"),
+            vec![Value::Bool(true)]
+        );
+        assert_eq!(
+            engine
+                .core()
+                .talk_answers()
+                .last()
+                .map(|answer| answer.text.clone()),
+            Some("thanks from wolf".to_string())
+        );
         // An action may end the talk from inside it.
         took(&mut engine);
         assert!(engine.core().talk_ask("job_dialog"));
@@ -770,9 +1183,15 @@ mod tests {
         assert!(engine.core().talk_ask("3"));
         assert!(took(&mut engine).ends_with("left false"));
         assert!(!engine.core().talk_active());
-        assert_eq!(run(&mut engine, "return wolf:is_talking(), actor:is_talking()"), vec![Value::Bool(false), Value::Bool(false)]);
+        assert_eq!(
+            run(&mut engine, "return wolf:is_talking(), actor:is_talking()"),
+            vec![Value::Bool(false), Value::Bool(false)]
+        );
         // The scripts start one and stop it.
-        run(&mut engine, "wolf:run_talk_dialog(actor) actor:run_talk_dialog(wolf, true)");
+        run(
+            &mut engine,
+            "wolf:run_talk_dialog(actor) actor:run_talk_dialog(wolf, true)",
+        );
         assert!(engine.core().talk_active() && engine.core().talk_break_disabled());
         run(&mut engine, "wolf:stop_talk()");
         assert!(!engine.core().talk_active());
@@ -781,14 +1200,30 @@ mod tests {
     #[test]
     fn a_dialog_without_phrases_is_built_by_its_function() {
         let (mut engine, _) = game();
-        run(&mut engine, "wolf:enable_talk() wolf:set_start_dialog('built')");
+        run(
+            &mut engine,
+            "wolf:enable_talk() wolf:set_start_dialog('built')",
+        );
         assert!(engine.core().start_talk(1));
         assert_eq!(took(&mut engine), "built nil");
-        let said: Vec<String> = engine.core().talk_answers().iter().map(|answer| answer.text.clone()).collect();
+        let said: Vec<String> = engine
+            .core()
+            .talk_answers()
+            .iter()
+            .map(|answer| answer.text.clone())
+            .collect();
         assert_eq!(said, ["built_0"]);
-        let offers: Vec<String> = engine.core().talk_questions().iter().map(|question| question.text.clone()).collect();
+        let offers: Vec<String> = engine
+            .core()
+            .talk_questions()
+            .iter()
+            .map(|question| question.text.clone())
+            .collect();
         assert_eq!(offers, ["built_1"]);
         assert!(engine.core().talk_ask("1"));
-        assert_eq!(run(&mut engine, "return actor:has_info('old_news')"), vec![Value::Bool(true)]);
+        assert_eq!(
+            run(&mut engine, "return actor:has_info('old_news')"),
+            vec![Value::Bool(true)]
+        );
     }
 }

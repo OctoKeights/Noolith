@@ -23,7 +23,12 @@ pub fn create_window(xml: &XmlReader, path: &str, parent: Option<&dyn Window>) -
     Some(attach(w, parent))
 }
 
-pub fn create_static(xml: &XmlReader, path: &str, parent: Option<&dyn Window>, index: i32) -> Option<Wnd> {
+pub fn create_static(
+    xml: &XmlReader,
+    path: &str,
+    parent: Option<&dyn Window>,
+    index: i32,
+) -> Option<Wnd> {
     xml.navigate_to_node(path, index)?;
     let w: Wnd = Static::new(path);
     init_static(xml, path, index, &*w, false, false);
@@ -37,14 +42,23 @@ pub fn create_text_wnd(xml: &XmlReader, path: &str, parent: Option<&dyn Window>)
     Some(attach(w, parent))
 }
 
-pub fn create_progress_bar(xml: &XmlReader, path: &str, parent: Option<&dyn Window>) -> Option<Wnd> {
+pub fn create_progress_bar(
+    xml: &XmlReader,
+    path: &str,
+    parent: Option<&dyn Window>,
+) -> Option<Wnd> {
     xml.navigate_to_node(path, 0)?;
     let w: Wnd = ProgressBar::new(path);
     init_progress_bar(xml, path, 0, &*w);
     Some(attach(w, parent))
 }
 
-pub fn create_3t_button(xml: &XmlReader, path: &str, parent: Option<&dyn Window>, index: i32) -> Option<Wnd> {
+pub fn create_3t_button(
+    xml: &XmlReader,
+    path: &str,
+    parent: Option<&dyn Window>,
+    index: i32,
+) -> Option<Wnd> {
     xml.navigate_to_node(path, index)?;
     let w: Wnd = Button3t::new(path);
     init_3t_button(xml, path, index, &*w);
@@ -58,7 +72,11 @@ pub fn create_check(xml: &XmlReader, path: &str, parent: Option<&dyn Window>) ->
     Some(attach(w, parent))
 }
 
-pub fn create_frame_window(xml: &XmlReader, path: &str, parent: Option<&dyn Window>) -> Option<Wnd> {
+pub fn create_frame_window(
+    xml: &XmlReader,
+    path: &str,
+    parent: Option<&dyn Window>,
+) -> Option<Wnd> {
     xml.navigate_to_node(path, 0)?;
     let w: Wnd = FrameWindow::new(path);
     init_frame_window(xml, path, 0, &*w);
@@ -79,7 +97,12 @@ pub fn create_scroll_view(xml: &XmlReader, path: &str, parent: Option<&dyn Windo
     Some(attach(w, parent))
 }
 
-pub fn create_drag_drop_list(xml: &XmlReader, path: &str, parent: Option<&dyn Window>, index: i32) -> Option<Wnd> {
+pub fn create_drag_drop_list(
+    xml: &XmlReader,
+    path: &str,
+    parent: Option<&dyn Window>,
+    index: i32,
+) -> Option<Wnd> {
     xml.navigate_to_node(path, index)?;
     let w: Wnd = DragDropList::new(path);
     init_drag_drop_list(xml, path, index, &*w);

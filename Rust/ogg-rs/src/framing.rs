@@ -21,7 +21,8 @@ const CRC_LOOKUP: [[u32; 256]; 8] = {
     while i < 256 {
         let mut j = 1;
         while j < 8 {
-            table[j][i] = table[0][((table[j - 1][i] >> 24) & 0xFF) as usize] ^ (table[j - 1][i] << 8);
+            table[j][i] =
+                table[0][((table[j - 1][i] >> 24) & 0xFF) as usize] ^ (table[j - 1][i] << 8);
             j += 1;
         }
         i += 1;
@@ -31,7 +32,10 @@ const CRC_LOOKUP: [[u32; 256]; 8] = {
 
 fn update_crc(mut crc: u32, mut buffer: &[u8]) -> u32 {
     while buffer.len() >= 8 {
-        crc ^= u32::from(buffer[0]) << 24 | u32::from(buffer[1]) << 16 | u32::from(buffer[2]) << 8 | u32::from(buffer[3]);
+        crc ^= u32::from(buffer[0]) << 24
+            | u32::from(buffer[1]) << 16
+            | u32::from(buffer[2]) << 8
+            | u32::from(buffer[3]);
         crc = CRC_LOOKUP[7][(crc >> 24) as usize]
             ^ CRC_LOOKUP[6][((crc >> 16) & 0xFF) as usize]
             ^ CRC_LOOKUP[5][((crc >> 8) & 0xFF) as usize]
@@ -131,7 +135,10 @@ impl Page<'_> {
     /// counts; one that goes on to the next does not).
     pub fn packets(&self) -> i32 {
         let n = usize::from(self.header[26]);
-        self.header[27..27 + n].iter().filter(|&&lacing| lacing < 255).count() as i32
+        self.header[27..27 + n]
+            .iter()
+            .filter(|&&lacing| lacing < 255)
+            .count() as i32
     }
 }
 
@@ -232,7 +239,8 @@ impl StreamState {
 
     fn body_expand(&mut self, needed: usize) {
         if self.body_data.len() as i64 - needed as i64 <= self.body_fill as i64 {
-            self.body_data.resize(self.body_data.len() + needed + 1024, 0);
+            self.body_data
+                .resize(self.body_data.len() + needed + 1024, 0);
         }
     }
 
@@ -257,7 +265,8 @@ impl StreamState {
             // around to return a pointer into the buffer last call.
             self.body_fill -= self.body_returned;
             if self.body_fill != 0 {
-                self.body_data.copy_within(self.body_returned..self.body_returned + self.body_fill, 0);
+                self.body_data
+                    .copy_within(self.body_returned..self.body_returned + self.body_fill, 0);
             }
             self.body_returned = 0;
         }
@@ -411,15 +420,23 @@ impl StreamState {
 
         // Advance the lacing data and set the body_returned pointer.
         self.lacing_fill -= vals;
-        self.lacing_vals.copy_within(vals..vals + self.lacing_fill, 0);
-        self.granule_vals.copy_within(vals..vals + self.lacing_fill, 0);
+        self.lacing_vals
+            .copy_within(vals..vals + self.lacing_fill, 0);
+        self.granule_vals
+            .copy_within(vals..vals + self.lacing_fill, 0);
         self.body_returned += bytes;
 
         // Calculate the checksum.
         let header_fill = self.header_fill;
-        page_checksum_set(&mut self.header[..header_fill], &self.body_data[body_at..body_at + bytes]);
+        page_checksum_set(
+            &mut self.header[..header_fill],
+            &self.body_data[body_at..body_at + bytes],
+        );
 
-        Some(Page { header: &self.header[..header_fill], body: &self.body_data[body_at..body_at + bytes] })
+        Some(Page {
+            header: &self.header[..header_fill],
+            body: &self.body_data[body_at..body_at + bytes],
+        })
     }
 
     /// `ogg_stream_flush`: a page of what is buffered, even an undersized one; `None` when
@@ -490,7 +507,13 @@ impl StreamState {
         // (A page from a `SyncState` or a `StreamState` is always whole. One put together
         // by hand whose lengths disagree with its segment table is not taken; the C
         // library reads past its end.)
-        if header.len() < 27 + segments || body.len() != header[27..27 + segments].iter().map(|&v| usize::from(v)).sum::<usize>() {
+        if header.len() < 27 + segments
+            || body.len()
+                != header[27..27 + segments]
+                    .iter()
+                    .map(|&v| usize::from(v))
+                    .sum::<usize>()
+        {
             return -1;
         }
 
@@ -691,7 +714,13 @@ impl StreamState {
             self.lacing_returned = ptr + 1;
             self.packetno += 1;
         }
-        (1, Some(Packet { packet: &self.body_data[at..at + bytes], ..packet }))
+        (
+            1,
+            Some(Packet {
+                packet: &self.body_data[at..at + bytes],
+                ..packet
+            }),
+        )
     }
 
     /// `ogg_stream_packetout`: the next packet. 1 with a packet; 0 when there is not a whole
@@ -754,7 +783,8 @@ impl SyncState {
         if self.returned != 0 {
             self.fill -= self.returned;
             if self.fill > 0 {
-                self.data.copy_within(self.returned..self.returned + self.fill, 0);
+                self.data
+                    .copy_within(self.returned..self.returned + self.fill, 0);
             }
             self.returned = 0;
         }
@@ -795,7 +825,10 @@ impl SyncState {
 
     fn page(&self) -> Page<'_> {
         let header_end = self.page_at + self.page_header;
-        Page { header: &self.data[self.page_at..header_end], body: &self.data[header_end..header_end + self.page_body] }
+        Page {
+            header: &self.data[self.page_at..header_end],
+            body: &self.data[header_end..header_end + self.page_body],
+        }
     }
 
     fn pageseek_i(&mut self) -> i64 {
@@ -831,7 +864,8 @@ impl SyncState {
 
             // The whole test page is buffered. Verify the checksum.
             let header = &self.data[page..page + self.headerbytes];
-            let body = &self.data[page + self.headerbytes..page + self.headerbytes + self.bodybytes];
+            let body =
+                &self.data[page + self.headerbytes..page + self.headerbytes + self.bodybytes];
             let stored = u32::from_le_bytes([header[22], header[23], header[24], header[25]]);
             // A mismatch: a corrupt page (or a miscapture and not a page at all). Lose sync.
             page_crc(header, body) == stored
@@ -855,7 +889,10 @@ impl SyncState {
         self.bodybytes = 0;
 
         // Search for possible capture.
-        let next = match self.data[page + 1..page + bytes].iter().position(|&byte| byte == b'O') {
+        let next = match self.data[page + 1..page + bytes]
+            .iter()
+            .position(|&byte| byte == b'O')
+        {
             Some(found) => page + 1 + found,
             None => self.fill,
         };
@@ -921,7 +958,10 @@ mod tests {
     /// The first values of libogg's crctable.h.
     #[test]
     fn crc_table() {
-        assert_eq!(&CRC_LOOKUP[0][..4], &[0x00000000, 0x04c11db7, 0x09823b6e, 0x0d4326d9]);
+        assert_eq!(
+            &CRC_LOOKUP[0][..4],
+            &[0x00000000, 0x04c11db7, 0x09823b6e, 0x0d4326d9]
+        );
         assert_eq!(CRC_LOOKUP[0][255], 0xb1f740b4);
         assert_eq!(&CRC_LOOKUP[1][..3], &[0x00000000, 0xd219c1dc, 0xa0f29e0f]);
         assert_eq!(CRC_LOOKUP[7][255], 0x6760d264);
@@ -930,10 +970,18 @@ mod tests {
     #[test]
     fn packets_through_pages() {
         let mut writer = StreamState::new(0x1234);
-        let packets: Vec<Vec<u8>> = [0usize, 1, 254, 255, 256, 70000, 17].iter().map(|&n| (0..n).map(|i| i as u8).collect()).collect();
+        let packets: Vec<Vec<u8>> = [0usize, 1, 254, 255, 256, 70000, 17]
+            .iter()
+            .map(|&n| (0..n).map(|i| i as u8).collect())
+            .collect();
         let mut file = Vec::new();
         for (i, packet) in packets.iter().enumerate() {
-            let op = Packet { packet, e_o_s: i64::from(i + 1 == packets.len()), granulepos: i as i64, ..Packet::default() };
+            let op = Packet {
+                packet,
+                e_o_s: i64::from(i + 1 == packets.len()),
+                granulepos: i as i64,
+                ..Packet::default()
+            };
             assert_eq!(writer.packetin(&op), 0);
             while let Some(page) = writer.pageout() {
                 file.extend_from_slice(page.header);
@@ -965,7 +1013,11 @@ mod tests {
         let mut writer = StreamState::new(1);
         let mut pages = Vec::new();
         for i in 0..6 {
-            writer.packetin(&Packet { packet: &[i; 100], granulepos: i64::from(i), ..Packet::default() });
+            writer.packetin(&Packet {
+                packet: &[i; 100],
+                granulepos: i64::from(i),
+                ..Packet::default()
+            });
             while let Some(page) = writer.flush() {
                 pages.push([page.header, page.body].concat());
             }

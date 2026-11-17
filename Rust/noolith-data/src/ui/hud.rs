@@ -13,7 +13,9 @@ use crate::game::items::{ItemInfo, ItemKind, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3
 use crate::ini::get_item;
 use crate::text::{atof, clamp_f32, strtol};
 use crate::ui::controls::*;
-use crate::ui::core::{color_argb, has_ui, with_ui, Color, DrawQuad, Rect, BASE_HEIGHT, BASE_WIDTH, WHITE};
+use crate::ui::core::{
+    color_argb, has_ui, with_ui, Color, DrawQuad, Rect, BASE_HEIGHT, BASE_WIDTH, WHITE,
+};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
 use crate::ui::xml_init::{self, XmlScope};
@@ -25,7 +27,12 @@ use std::rc::Rc;
 const ICON_CELL: f32 = 50.0;
 
 fn icon_rect(info: &ItemInfo) -> Rect {
-    Rect::new(info.grid_x as f32 * ICON_CELL, info.grid_y as f32 * ICON_CELL, info.grid_x.wrapping_add(info.grid_width) as f32 * ICON_CELL, info.grid_y.wrapping_add(info.grid_height) as f32 * ICON_CELL)
+    Rect::new(
+        info.grid_x as f32 * ICON_CELL,
+        info.grid_y as f32 * ICON_CELL,
+        info.grid_x.wrapping_add(info.grid_width) as f32 * ICON_CELL,
+        info.grid_y.wrapping_add(info.grid_height) as f32 * ICON_CELL,
+    )
 }
 
 type Part = RefCell<Option<Wnd>>;
@@ -108,7 +115,9 @@ fn get(part: &Part) -> Option<Wnd> {
 
 /// 0 hidden, 1 green, 2 yellow, 3 red
 fn set_level(indicator: &Part, base: &str, level: i32) {
-    let Some(indicator) = get(indicator) else { return };
+    let Some(indicator) = get(indicator) else {
+        return;
+    };
     if level <= 0 {
         indicator.show(false);
         return;
@@ -134,9 +143,22 @@ fn update_indicators(d: &HudData, actor: &ActorRef) {
             3
         }
     };
-    set_level(&d.bleeding, "ui_inGame2_circle_bloodloose", level3(c.bleeding));
-    set_level(&d.radiation, "ui_inGame2_circle_radiation", level3(c.radiation));
-    let satiety_k = (c.satiety - c.satiety_critical) / if c.satiety >= c.satiety_critical { 1.0 - c.satiety_critical } else { c.satiety_critical };
+    set_level(
+        &d.bleeding,
+        "ui_inGame2_circle_bloodloose",
+        level3(c.bleeding),
+    );
+    set_level(
+        &d.radiation,
+        "ui_inGame2_circle_radiation",
+        level3(c.radiation),
+    );
+    let satiety_k = (c.satiety - c.satiety_critical)
+        / if c.satiety >= c.satiety_critical {
+            1.0 - c.satiety_critical
+        } else {
+            c.satiety_critical
+        };
     set_level(
         &d.starvation,
         "ui_inGame2_circle_hunger",
@@ -163,10 +185,26 @@ fn update_indicators(d: &HudData, actor: &ActorRef) {
             3
         }
     };
-    set_level(&d.outfit_broken, "ui_inGame2_circle_Armorbroken", worn(actor.inventory.item_from_slot(OUTFIT_SLOT)));
-    set_level(&d.helmet_broken, "ui_inGame2_circle_Helmetbroken", worn(actor.inventory.item_from_slot(HELMET_SLOT)));
-    let weapon = if actor.active_slot == INV_SLOT_2 || actor.active_slot == INV_SLOT_3 { actor.active_item() } else { None };
-    set_level(&d.weapon_broken, "ui_inGame2_circle_Gunbroken", worn(weapon));
+    set_level(
+        &d.outfit_broken,
+        "ui_inGame2_circle_Armorbroken",
+        worn(actor.inventory.item_from_slot(OUTFIT_SLOT)),
+    );
+    set_level(
+        &d.helmet_broken,
+        "ui_inGame2_circle_Helmetbroken",
+        worn(actor.inventory.item_from_slot(HELMET_SLOT)),
+    );
+    let weapon = if actor.active_slot == INV_SLOT_2 || actor.active_slot == INV_SLOT_3 {
+        actor.active_item()
+    } else {
+        None
+    };
+    set_level(
+        &d.weapon_broken,
+        "ui_inGame2_circle_Gunbroken",
+        worn(weapon),
+    );
     let (weight, max_weight) = (actor.inventory.total_weight(), actor.max_carry_weight());
     set_level(
         &d.overweight,
@@ -185,7 +223,16 @@ fn update_indicators(d: &HudData, actor: &ActorRef) {
 
 fn update_boosters(d: &HudData, actor: &ActorRef) {
     // CUIMainIngameWnd::UpdateBoosterIndicators, in the order of maingame.xml.
-    const TYPES: [&str; 8] = ["telepat_protection", "radiation_protection", "chemburn_protection", "bleeding_restore", "max_weight", "health_restore", "power_restore", "radiation_restore"];
+    const TYPES: [&str; 8] = [
+        "telepat_protection",
+        "radiation_protection",
+        "chemburn_protection",
+        "bleeding_restore",
+        "max_weight",
+        "health_restore",
+        "power_restore",
+        "radiation_restore",
+    ];
     let actor = actor.borrow();
     for (booster, kind) in d.boosters.iter().zip(TYPES) {
         if let Some(booster) = get(booster) {
@@ -199,10 +246,24 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
     let actor = actor.borrow();
     let item = actor.active_item();
     let info = item.as_ref().and_then(|item| item.borrow().info.clone());
-    let weapon = info.as_ref().is_some_and(|info| info.kind == ItemKind::Weapon && !info.ammo_classes.is_empty());
-    let grenades = info.as_ref().is_some_and(|info| info.kind == ItemKind::Grenade);
-    let (cur_ammo, fmj_ammo, ap_ammo, weapon_icon) = (get(&d.cur_ammo), get(&d.fmj_ammo), get(&d.ap_ammo), get(&d.weapon_icon));
-    for (s, is_ap) in [(&cur_ammo, false), (&fmj_ammo, false), (&ap_ammo, true), (&weapon_icon, false)] {
+    let weapon = info
+        .as_ref()
+        .is_some_and(|info| info.kind == ItemKind::Weapon && !info.ammo_classes.is_empty());
+    let grenades = info
+        .as_ref()
+        .is_some_and(|info| info.kind == ItemKind::Grenade);
+    let (cur_ammo, fmj_ammo, ap_ammo, weapon_icon) = (
+        get(&d.cur_ammo),
+        get(&d.fmj_ammo),
+        get(&d.ap_ammo),
+        get(&d.weapon_icon),
+    );
+    for (s, is_ap) in [
+        (&cur_ammo, false),
+        (&fmj_ammo, false),
+        (&ap_ammo, true),
+        (&weapon_icon, false),
+    ] {
         if let Some(s) = s {
             s.show(weapon || (grenades && !is_ap));
         }
@@ -214,7 +275,9 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
     if let Some(grenade) = get(&d.grenade) {
         grenade.show(false);
     }
-    let (Some(item), Some(info)) = (item, info) else { return };
+    let (Some(item), Some(info)) = (item, info) else {
+        return;
+    };
     if !weapon && !grenades {
         return;
     }
@@ -223,7 +286,11 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
         let mut n = 0;
         for i in actor.inventory.all() {
             let i = i.borrow();
-            if i.info.as_ref().is_some_and(|info| info.kind == ItemKind::Grenade) && i.section == section {
+            if i.info
+                .as_ref()
+                .is_some_and(|info| info.kind == ItemKind::Grenade)
+                && i.section == section
+            {
                 n += 1;
             }
         }
@@ -248,7 +315,11 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
         fmj_ammo.set_text(&actor.inventory.ammo_count(&classes[0]).to_string());
     }
     if let Some(ap_ammo) = &ap_ammo {
-        ap_ammo.set_text(&if classes.len() > 1 { actor.inventory.ammo_count(&classes[1]).to_string() } else { String::new() });
+        ap_ammo.set_text(&if classes.len() > 1 {
+            actor.inventory.ammo_count(&classes[1]).to_string()
+        } else {
+            String::new()
+        });
     }
     if let Some(fire_mode) = &fire_mode {
         // The weapon's current queue size; -1 is automatic ("A"). Before it's in hand: its
@@ -257,13 +328,24 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
         if info.fire_modes.is_empty() {
             mode = -1;
         }
-        if actor.weapon.bound_item().is_some_and(|bound| Rc::ptr_eq(bound, &item)) {
+        if actor
+            .weapon
+            .bound_item()
+            .is_some_and(|bound| Rc::ptr_eq(bound, &item))
+        {
             mode = actor.weapon.fire_mode();
         }
-        fire_mode.set_text(&if mode < 0 { "A".to_string() } else { mode.to_string() });
+        fire_mode.set_text(&if mode < 0 {
+            "A".to_string()
+        } else {
+            mode.to_string()
+        });
     }
     let kind = item.borrow().ammo_type.clamp(0, classes.len() as i32 - 1);
-    let ammo = actor.inventory.catalogue().and_then(|catalogue| catalogue.get(&classes[kind as usize]));
+    let ammo = actor
+        .inventory
+        .catalogue()
+        .and_then(|catalogue| catalogue.get(&classes[kind as usize]));
     if let (Some(ammo), Some(weapon_icon)) = (ammo, &weapon_icon) {
         weapon_icon.init_texture("ui\\ui_icon_equipment");
         weapon_icon.set_texture_rect(icon_rect(&ammo));
@@ -273,14 +355,20 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
 
 fn draw_crosshair(d: &HudData) {
     // CHUDCrosshair: four lines around the screen's centre, apart by the weapon's spread.
-    let Some(actor) = d.actor.borrow().clone() else { return };
+    let Some(actor) = d.actor.borrow().clone() else {
+        return;
+    };
     let actor = actor.borrow();
     if actor.condition.is_dead() || actor.weapon.params().is_none() || actor.weapon.zoomed() {
         return;
     }
     if !d.crosshair_loaded.get() {
         d.crosshair_loaded.set(true);
-        if let Some(ini) = actor.inventory.catalogue().and_then(|catalogue| catalogue.ini()) {
+        if let Some(ini) = actor
+            .inventory
+            .catalogue()
+            .and_then(|catalogue| catalogue.ini())
+        {
             let f = |line: &str, v: &Cell<f32>| {
                 if let Some(t) = ini.read_string("hud_cursor", line) {
                     v.set(atof(t) as f32);
@@ -299,17 +387,25 @@ fn draw_crosshair(d: &HudData) {
                     }
                 };
                 let b = |v: f32| to_u32(clamp_f32(v, 0.0, 1.0) * 255.0 + 0.5);
-                d.cross_color.set((b(part(3, 1.0)) << 24) | (b(part(0, 0.7)) << 16) | (b(part(1, 0.7)) << 8) | b(part(2, 0.7)));
+                d.cross_color.set(
+                    (b(part(3, 1.0)) << 24)
+                        | (b(part(0, 0.7)) << 16)
+                        | (b(part(1, 0.7)) << 8)
+                        | b(part(2, 0.7)),
+                );
             }
         }
     }
-    let Some(view_fov) = with_ui(|ui| ui.view_fov) else { return };
+    let Some(view_fov) = with_ui(|ui| ui.view_fov) else {
+        return;
+    };
     let (width, height) = (BASE_WIDTH, BASE_HEIGHT);
     let (cx, cy) = (width * 0.5, height * 0.5);
     // SetDispersion: the spread at the near plane (0.2 m) through the projection, in screen
     // widths.
     let tan_half = (clamp_f32(view_fov, 10.0, 170.0) * 3.14159265 / 360.0).tan();
-    let radius_pixels = (0.2 * actor.weapon.current_dispersion().sin() / tan_half).abs() * width * 0.5;
+    let radius_pixels =
+        (0.2 * actor.weapon.current_dispersion().sin() / tan_half).abs() * width * 0.5;
     let (min_radius, max_radius) = (d.min_radius.get(), d.max_radius.get());
     let length = d.cross_length.get() * width;
     let r = clamp_f32(radius_pixels, min_radius * width, max_radius * width) + min_radius * width;
@@ -318,7 +414,12 @@ fn draw_crosshair(d: &HudData) {
     let line = |x1: f32, y1: f32, x2: f32, y2: f32| {
         let quad = DrawQuad {
             texture: "$white".to_string(),
-            screen: Rect::new(min_f32(x1, x2), min_f32(y1, y2), max_f32(x1, x2) + if x1 == x2 { thick } else { 0.0 }, max_f32(y1, y2) + if y1 == y2 { thick } else { 0.0 }),
+            screen: Rect::new(
+                min_f32(x1, x2),
+                min_f32(y1, y2),
+                max_f32(x1, x2) + if x1 == x2 { thick } else { 0.0 },
+                max_f32(y1, y2) + if y1 == y2 { thick } else { 0.0 },
+            ),
             texels: Rect::new(0.0, 0.0, -1.0, -1.0),
             color,
             ..DrawQuad::default()
@@ -349,14 +450,29 @@ pub trait HudExt: Window {
         xml_init::init_window(&xml, "main", 0, this, true);
 
         // The warning circles (CUIMainIngameWnd::Init): their textures come with the level.
-        *d.starvation.borrow_mut() = xml_init::create_static(&xml, "indicator_starvation", Some(this), 0);
-        *d.helmet_broken.borrow_mut() = xml_init::create_static(&xml, "indicator_helmet_broken", Some(this), 0);
-        *d.outfit_broken.borrow_mut() = xml_init::create_static(&xml, "indicator_outfit_broken", Some(this), 0);
-        *d.weapon_broken.borrow_mut() = xml_init::create_static(&xml, "indicator_weapon_broken", Some(this), 0);
-        *d.overweight.borrow_mut() = xml_init::create_static(&xml, "indicator_overweight", Some(this), 0);
-        *d.radiation.borrow_mut() = xml_init::create_static(&xml, "indicator_radiation", Some(this), 0);
-        *d.bleeding.borrow_mut() = xml_init::create_static(&xml, "indicator_bleeding", Some(this), 0);
-        for part in [&d.starvation, &d.helmet_broken, &d.outfit_broken, &d.weapon_broken, &d.overweight, &d.radiation, &d.bleeding] {
+        *d.starvation.borrow_mut() =
+            xml_init::create_static(&xml, "indicator_starvation", Some(this), 0);
+        *d.helmet_broken.borrow_mut() =
+            xml_init::create_static(&xml, "indicator_helmet_broken", Some(this), 0);
+        *d.outfit_broken.borrow_mut() =
+            xml_init::create_static(&xml, "indicator_outfit_broken", Some(this), 0);
+        *d.weapon_broken.borrow_mut() =
+            xml_init::create_static(&xml, "indicator_weapon_broken", Some(this), 0);
+        *d.overweight.borrow_mut() =
+            xml_init::create_static(&xml, "indicator_overweight", Some(this), 0);
+        *d.radiation.borrow_mut() =
+            xml_init::create_static(&xml, "indicator_radiation", Some(this), 0);
+        *d.bleeding.borrow_mut() =
+            xml_init::create_static(&xml, "indicator_bleeding", Some(this), 0);
+        for part in [
+            &d.starvation,
+            &d.helmet_broken,
+            &d.outfit_broken,
+            &d.weapon_broken,
+            &d.overweight,
+            &d.radiation,
+            &d.bleeding,
+        ] {
             if let Some(s) = get(part) {
                 s.set_stretch_texture(true);
                 s.show(false);
@@ -386,10 +502,12 @@ pub trait HudExt: Window {
             let icon = xml_init::create_static(&xml, &slot, Some(this), 0);
             if let Some(icon) = &icon {
                 icon.set_stretch_texture(true);
-                *d.quick_counters[i].borrow_mut() = xml_init::create_static(&xml, &format!("{}:counter", slot), Some(&**icon), 0);
+                *d.quick_counters[i].borrow_mut() =
+                    xml_init::create_static(&xml, &format!("{}:counter", slot), Some(&**icon), 0);
             }
             *d.quick_icons[i].borrow_mut() = icon;
-            *d.quick_texts[i].borrow_mut() = xml_init::create_static(&xml, &format!("{}_text", slot), Some(this), 0);
+            *d.quick_texts[i].borrow_mut() =
+                xml_init::create_static(&xml, &format!("{}_text", slot), Some(this), 0);
         }
 
         // CUIHudStatesWnd: the panel in the bottom right.
@@ -397,14 +515,18 @@ pub trait HudExt: Window {
             let _scope = XmlScope::new(&xml, xml.navigate_to_node("hud_states", 0));
             let states = Some(&*states);
             xml_init::create_static(&xml, "back", states, 0);
-            *d.health.borrow_mut() = xml_init::create_progress_bar(&xml, "progress_bar_health", states);
-            *d.stamina.borrow_mut() = xml_init::create_progress_bar(&xml, "progress_bar_stamina", states);
+            *d.health.borrow_mut() =
+                xml_init::create_progress_bar(&xml, "progress_bar_health", states);
+            *d.stamina.borrow_mut() =
+                xml_init::create_progress_bar(&xml, "progress_bar_stamina", states);
             *d.cur_ammo.borrow_mut() = xml_init::create_static(&xml, "static_cur_ammo", states, 0);
             *d.fmj_ammo.borrow_mut() = xml_init::create_static(&xml, "static_fmj_ammo", states, 0);
             *d.ap_ammo.borrow_mut() = xml_init::create_static(&xml, "static_ap_ammo", states, 0);
             *d.grenade.borrow_mut() = xml_init::create_static(&xml, "static_grenade", states, 0);
-            *d.weapon_icon.borrow_mut() = xml_init::create_static(&xml, "static_wpn_icon", states, 0);
-            *d.fire_mode.borrow_mut() = xml_init::create_static(&xml, "static_fire_mode", states, 0);
+            *d.weapon_icon.borrow_mut() =
+                xml_init::create_static(&xml, "static_wpn_icon", states, 0);
+            *d.fire_mode.borrow_mut() =
+                xml_init::create_static(&xml, "static_fire_mode", states, 0);
             if let Some(weapon_icon) = get(&d.weapon_icon) {
                 weapon_icon.set_stretch_texture(true);
             }
@@ -436,21 +558,36 @@ pub trait HudExt: Window {
         // UpdatePickUpItem: the icon scaled down (never up) to fit the static's size, centred
         // in it, a little faded.
         let d = self.hud();
-        let Some(icon) = get(&d.pickup_icon) else { return };
+        let Some(icon) = get(&d.pickup_icon) else {
+            return;
+        };
         let Some(info) = info else {
             icon.show(false);
             return;
         };
         let rect = d.pickup_rect.get();
-        let (w, h) = (info.grid_width as f32 * ICON_CELL, info.grid_height as f32 * ICON_CELL);
-        let scale = min_f32(min_f32(rect.width() / w, 1.0), min_f32(rect.height() / h, 1.0));
+        let (w, h) = (
+            info.grid_width as f32 * ICON_CELL,
+            info.grid_height as f32 * ICON_CELL,
+        );
+        let scale = min_f32(
+            min_f32(rect.width() / w, 1.0),
+            min_f32(rect.height() / h, 1.0),
+        );
         // get_current_kx: 4:3 widths on a 16:9 screen
-        let kx = if with_ui(|ui| ui.widescreen).unwrap_or(false) { 0.8 } else { 1.0 };
+        let kx = if with_ui(|ui| ui.widescreen).unwrap_or(false) {
+            0.8
+        } else {
+            1.0
+        };
         let (iw, ih) = (w * scale * kx, h * scale);
         icon.init_texture("ui\\ui_icon_equipment");
         icon.set_texture_rect(icon_rect(info));
         icon.set_stretch_texture(true);
-        let (x, y) = (rect.x1 + (rect.width() - iw) / 2.0, rect.y1 + (rect.height() - ih) / 2.0);
+        let (x, y) = (
+            rect.x1 + (rect.width() - iw) / 2.0,
+            rect.y1 + (rect.height() - ih) / 2.0,
+        );
         icon.set_wnd_rect(Rect::new(x, y, x + iw, y + ih));
         icon.set_texture_color(0xC0FF_FFFF);
         icon.show(true);
@@ -466,10 +603,15 @@ pub trait HudExt: Window {
             return;
         }
         *d.use_tip.borrow_mut() = string_id.to_string();
-        let Some(quick_info) = get(&d.quick_info) else { return };
+        let Some(quick_info) = get(&d.quick_info) else {
+            return;
+        };
         quick_info.show(!string_id.is_empty());
         if !string_id.is_empty() {
-            quick_info.set_text(&with_ui(|ui| ui.strings.translate(string_id)).unwrap_or_else(|| string_id.to_string()));
+            quick_info.set_text(
+                &with_ui(|ui| ui.strings.translate(string_id))
+                    .unwrap_or_else(|| string_id.to_string()),
+            );
         }
     }
 
@@ -486,18 +628,32 @@ pub trait HudExt: Window {
                 continue;
             }
             // The key's name, three letters at most ("F1,": up to the comma).
-            let mut key: String = with_ui(|ui| ui.strings.translate(&format!("quick_use_str_{}", i + 1))).unwrap_or_default().chars().take(3).collect();
+            let mut key: String =
+                with_ui(|ui| ui.strings.translate(&format!("quick_use_str_{}", i + 1)))
+                    .unwrap_or_default()
+                    .chars()
+                    .take(3)
+                    .collect();
             if key.chars().count() == 3 && key.ends_with(',') {
                 key.pop();
             }
             text.set_text(&key);
         }
-        let Some(actor) = d.actor.borrow().clone() else { return };
+        let Some(actor) = d.actor.borrow().clone() else {
+            return;
+        };
         let actor = actor.borrow();
         for (i, slot) in d.quick_icons.iter().enumerate() {
             let Some(slot) = get(slot) else { continue };
             let section = &actor.quick_slots[i];
-            let info = if section.is_empty() { None } else { actor.inventory.catalogue().and_then(|catalogue| catalogue.get(section)) };
+            let info = if section.is_empty() {
+                None
+            } else {
+                actor
+                    .inventory
+                    .catalogue()
+                    .and_then(|catalogue| catalogue.get(section))
+            };
             let counter = get(&d.quick_counters[i]);
             let Some(info) = info else {
                 slot.texture_off();
@@ -517,12 +673,24 @@ pub trait HudExt: Window {
             slot.set_texture_rect(icon_rect(&info));
             slot.set_stretch_texture(true);
             slot.texture_on();
-            slot.set_texture_color(if count != 0 { WHITE } else { color_argb(100, 255, 255, 255) });
+            slot.set_texture_color(if count != 0 {
+                WHITE
+            } else {
+                color_argb(100, 255, 255, 255)
+            });
             if let Some(counter) = counter {
                 counter.set_text(&format!("x{}", count));
                 counter.show(true);
-                counter.set_texture_color(if count != 0 { WHITE } else { color_argb(0, 255, 255, 255) });
-                counter.set_text_color(if count != 0 { WHITE } else { color_argb(0, 255, 255, 255) });
+                counter.set_texture_color(if count != 0 {
+                    WHITE
+                } else {
+                    color_argb(0, 255, 255, 255)
+                });
+                counter.set_text_color(if count != 0 {
+                    WHITE
+                } else {
+                    color_argb(0, 255, 255, 255)
+                });
             }
         }
     }
@@ -567,7 +735,10 @@ window_type! {
 
 impl Hud {
     pub fn new() -> Rc<Hud> {
-        make(Hud { base: WindowBase::new("CUIMainIngameWnd"), hud: HudData::default() })
+        make(Hud {
+            base: WindowBase::new("CUIMainIngameWnd"),
+            hud: HudData::default(),
+        })
     }
 }
 
@@ -583,7 +754,8 @@ mod tests {
     #[test]
     fn the_hud_shows_the_actor() {
         let fs = FileSystem {
-            read: Rc::new(|path: &str| match path {
+            read: Rc::new(|path: &str| {
+                match path {
                 "configs/ui/maingame.xml" => Some(
                     "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><indicator_bleeding x=\"20\" y=\"500\" width=\"32\" height=\"32\"/>\
                      <indicator_weapon_broken x=\"60\" y=\"500\" width=\"32\" height=\"32\"/>\
@@ -596,8 +768,15 @@ mod tests {
                 ),
                 "configs/text/eng/st.xml" => Some("<string_table><string id=\"quick_use_str_1\"><text>F1, first</text></string><string id=\"character_use\"><text>Speak (F)</text></string></string_table>".to_string()),
                 _ => None,
+            }
             }),
-            list: Rc::new(|folder: &str, _| if folder == "configs/text/eng" { vec!["st.xml".to_string()] } else { Vec::new() }),
+            list: Rc::new(|folder: &str, _| {
+                if folder == "configs/text/eng" {
+                    vec!["st.xml".to_string()]
+                } else {
+                    Vec::new()
+                }
+            }),
         };
         let ctx = Context::new_shared();
         load_ui(&ctx, &fs, 1024.0, 768.0);
@@ -617,7 +796,12 @@ mod tests {
         let part = |part: &Part| get(part).unwrap();
 
         hud.update();
-        assert!(!part(&d.bleeding).is_shown() && !part(&d.cur_ammo).is_shown() && part(&d.quick_texts[0]).get_text() == "F1", "nothing in hand, nothing wrong; the key up to its comma");
+        assert!(
+            !part(&d.bleeding).is_shown()
+                && !part(&d.cur_ammo).is_shown()
+                && part(&d.quick_texts[0]).get_text() == "F1",
+            "nothing in hand, nothing wrong; the key up to its comma"
+        );
 
         {
             let mut actor = actor.borrow_mut();
@@ -632,21 +816,45 @@ mod tests {
             actor.condition.health = 0.5;
         }
         hud.update();
-        assert!(part(&d.cur_ammo).is_shown() && part(&d.cur_ammo).get_text() == "5" && part(&d.fmj_ammo).get_text() == "42" && part(&d.fire_mode).get_text() == "1", "the gun's rounds, the rounds carried, its first fire mode");
-        assert!(part(&d.bleeding).is_shown() && part(&d.bleeding).st().item.borrow().texture() == "ui_inGame2_circle_bloodloose_yellow");
-        assert_eq!(part(&d.weapon_broken).st().item.borrow().texture(), "ui_inGame2_circle_Gunbroken_yellow");
+        assert!(
+            part(&d.cur_ammo).is_shown()
+                && part(&d.cur_ammo).get_text() == "5"
+                && part(&d.fmj_ammo).get_text() == "42"
+                && part(&d.fire_mode).get_text() == "1",
+            "the gun's rounds, the rounds carried, its first fire mode"
+        );
+        assert!(
+            part(&d.bleeding).is_shown()
+                && part(&d.bleeding).st().item.borrow().texture()
+                    == "ui_inGame2_circle_bloodloose_yellow"
+        );
+        assert_eq!(
+            part(&d.weapon_broken).st().item.borrow().texture(),
+            "ui_inGame2_circle_Gunbroken_yellow"
+        );
         assert!((part(&d.health).get_progress_pos() - 50.0).abs() < 0.03);
-        assert!(part(&d.quick_counters[0]).get_text() == "x2" && part(&d.quick_icons[0]).get_texture_rect() == Rect::new(50.0, 0.0, 100.0, 50.0), "two portions of the quick slot's food, with its icon");
+        assert!(
+            part(&d.quick_counters[0]).get_text() == "x2"
+                && part(&d.quick_icons[0]).get_texture_rect() == Rect::new(50.0, 0.0, 100.0, 50.0),
+            "two portions of the quick slot's food, with its icon"
+        );
 
         hud.set_use_tip("character_use");
-        assert!(part(&d.quick_info).is_shown() && part(&d.quick_info).get_text() == "Speak (F)" && hud.use_tip() == "character_use");
+        assert!(
+            part(&d.quick_info).is_shown()
+                && part(&d.quick_info).get_text() == "Speak (F)"
+                && hud.use_tip() == "character_use"
+        );
         hud.set_use_tip("");
         assert!(!part(&d.quick_info).is_shown());
 
         // The icon of what can be picked up: 100 x 50 texels, fitted into 150 x 100 unscaled.
         let info = catalogue.get("gun").unwrap();
         hud.set_pickup_item(Some(&info));
-        assert_eq!(part(&d.pickup_icon).get_wnd_rect(), Rect::new(462.0, 425.0, 562.0, 475.0));
+        assert_eq!(
+            part(&d.pickup_icon).get_wnd_rect(),
+            Rect::new(462.0, 425.0, 562.0, 475.0)
+        );
         hud.set_pickup_item(None);
         assert!(!part(&d.pickup_icon).is_shown());
         window_destroy(&*hud);

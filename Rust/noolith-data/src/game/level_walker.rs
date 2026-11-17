@@ -22,7 +22,10 @@ fn adjacent(graph: &LevelGraph, a: u32, b: u32) -> bool {
     if a == b || linked(graph, a, b) {
         return true;
     }
-    graph.vertices()[a as usize].links.iter().any(|&link| graph.valid_vertex_id(link) && linked(graph, link, b))
+    graph.vertices()[a as usize]
+        .links
+        .iter()
+        .any(|&link| graph.valid_vertex_id(link) && linked(graph, link, b))
 }
 
 /// The vertex under a point at about the height y (the floor below a metre over it).
@@ -53,7 +56,13 @@ pub struct LevelWalker {
 
 impl Default for LevelWalker {
     fn default() -> Self {
-        LevelWalker { points: Vec::new(), next: 0, position: [0.0; 3], heading: 0.0, vertex: INVALID_VERTEX }
+        LevelWalker {
+            points: Vec::new(),
+            next: 0,
+            position: [0.0; 3],
+            heading: 0.0,
+            vertex: INVALID_VERTEX,
+        }
     }
 }
 
@@ -103,7 +112,13 @@ impl LevelWalker {
     /// The way to a point (with its level vertex, `INVALID_VERTEX` to look it up). False if
     /// there is none within `max_visited` cells (60,000 is the usual bound; it stays where it
     /// is). A target where it stands already is reached.
-    pub fn go_to(&mut self, graph: &LevelGraph, mut target_vertex: u32, target: &[f32; 3], max_visited: u32) -> bool {
+    pub fn go_to(
+        &mut self,
+        graph: &LevelGraph,
+        mut target_vertex: u32,
+        target: &[f32; 3],
+        max_visited: u32,
+    ) -> bool {
         self.points.clear();
         self.next = 0;
         if !graph.valid_vertex_id(self.vertex) {
@@ -128,7 +143,11 @@ impl LevelWalker {
             centres.push(graph.position(id));
             centre_vertices.push(id);
         }
-        centres.push([target[0], graph.plane_y(target_vertex, target[0], target[2]), target[2]]);
+        centres.push([
+            target[0],
+            graph.plane_y(target_vertex, target[0], target[2]),
+            target[2],
+        ]);
         centre_vertices.push(target_vertex);
 
         let mut from = self.position;
@@ -224,13 +243,26 @@ mod tests {
     #[test]
     fn walking() {
         let level = LevelGraph::read(&crate::ai_graph::tests::level_file()).unwrap();
-        let (a, b, from, to) = ([0.0f32, 0.0, 0.0], [0.0f32, 0.0, 2.0], [1.0f32, 0.0, 0.0], [1.0f32, 0.0, 2.0]);
+        let (a, b, from, to) = (
+            [0.0f32, 0.0, 0.0],
+            [0.0f32, 0.0, 2.0],
+            [1.0f32, 0.0, 0.0],
+            [1.0f32, 0.0, 2.0],
+        );
         assert!(LevelWalker::straight(&level, 0, &a, &b));
-        assert!(!LevelWalker::straight(&level, 3, &from, &to) && !LevelWalker::straight(&level, INVALID_VERTEX, &a, &b));
+        assert!(
+            !LevelWalker::straight(&level, 3, &from, &to)
+                && !LevelWalker::straight(&level, INVALID_VERTEX, &a, &b)
+        );
         // A way round the hole, with corners.
         let mut walker = LevelWalker::default();
         walker.place(&level, &from, 0.0);
-        assert!(walker.vertex() == 3 && walker.go_to(&level, INVALID_VERTEX, &to, 60000) && walker.moving() && walker.corners_left() >= 2);
+        assert!(
+            walker.vertex() == 3
+                && walker.go_to(&level, INVALID_VERTEX, &to, 60000)
+                && walker.moving()
+                && walker.corners_left() >= 2
+        );
         // It gets there, facing the way it last went.
         for _ in 0..100 {
             if !walker.moving() {
@@ -239,7 +271,12 @@ mod tests {
             walker.update(&level, 0.1, 1.0, 4.0);
         }
         let at = walker.position();
-        assert!(!walker.moving() && (at[0] - 1.0).abs() < 1e-3 && (at[2] - 2.0).abs() < 1e-3 && walker.vertex() == 5);
+        assert!(
+            !walker.moving()
+                && (at[0] - 1.0).abs() < 1e-3
+                && (at[2] - 2.0).abs() < 1e-3
+                && walker.vertex() == 5
+        );
         assert!((walker.heading().abs() - 1.570_796_3).abs() < 0.05);
         // A target where it stands.
         assert!(walker.go_to(&level, 5, &[1.0, 0.0, 2.0], 60000) && walker.corners_left() == 1);

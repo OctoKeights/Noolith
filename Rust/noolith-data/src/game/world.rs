@@ -29,7 +29,16 @@ pub struct WorldItem {
 
 impl Default for WorldItem {
     fn default() -> Self {
-        WorldItem { id: 0, section: String::new(), position: [0.0; 3], condition: 1.0, ammo: -1, ammo_type: 0, portions: -1, spawn_key: String::new() }
+        WorldItem {
+            id: 0,
+            section: String::new(),
+            position: [0.0; 3],
+            condition: 1.0,
+            ammo: -1,
+            ammo_type: 0,
+            portions: -1,
+            spawn_key: String::new(),
+        }
     }
 }
 
@@ -60,7 +69,10 @@ fn write_item(o: &mut String, w: &WorldItem) {
 }
 
 fn read_item(v: &JsonValue) -> WorldItem {
-    let mut w = WorldItem { section: v.string_or("section", ""), ..WorldItem::default() };
+    let mut w = WorldItem {
+        section: v.string_or("section", ""),
+        ..WorldItem::default()
+    };
     if let Some(Json::Array(p)) = v.find("position").map(|p| &p.value) {
         for (i, x) in p.iter().take(3).enumerate() {
             w.position[i] = number_of(x) as f32;
@@ -87,7 +99,13 @@ pub struct World {
 
 impl Default for World {
     fn default() -> Self {
-        World { level: String::new(), items: Vec::new(), taken: BTreeSet::new(), dropped: BTreeMap::new(), next_id: 1 }
+        World {
+            level: String::new(),
+            items: Vec::new(),
+            taken: BTreeSet::new(),
+            dropped: BTreeMap::new(),
+            next_id: 1,
+        }
     }
 }
 
@@ -103,7 +121,12 @@ impl World {
         if self.level.is_empty() {
             return;
         }
-        let keep: Vec<WorldItem> = self.items.iter().filter(|w| w.spawn_key.is_empty()).cloned().collect();
+        let keep: Vec<WorldItem> = self
+            .items
+            .iter()
+            .filter(|w| w.spawn_key.is_empty())
+            .cloned()
+            .collect();
         self.dropped.insert(self.level.clone(), keep);
     }
 
@@ -162,7 +185,12 @@ impl World {
     /// Returns its id.
     pub fn add_new(&mut self, section: &str, position: &[f32; 3]) -> u32 {
         let id = self.new_id();
-        self.items.push(WorldItem { id, section: section.to_string(), position: *position, ..WorldItem::default() });
+        self.items.push(WorldItem {
+            id,
+            section: section.to_string(),
+            position: *position,
+            ..WorldItem::default()
+        });
         id
     }
 
@@ -199,7 +227,13 @@ impl World {
     /// CActor::PickupModeUpdate_COD: the item the player can pick up, if any: within 2 m of the
     /// actor, its centre within a metre of the view's line, the nearest to that line, and one
     /// the front end can see (visible: nothing in the way). Returns its id, 0 if none.
-    pub fn pickup_candidate(&self, actor: &[f32; 3], eye: &[f32; 3], direction: &[f32; 3], visible: Option<&dyn Fn(&WorldItem) -> bool>) -> u32 {
+    pub fn pickup_candidate(
+        &self,
+        actor: &[f32; 3],
+        eye: &[f32; 3],
+        direction: &[f32; 3],
+        visible: Option<&dyn Fn(&WorldItem) -> bool>,
+    ) -> u32 {
         let mut best = 1000.0f32;
         let mut nearest: Option<&WorldItem> = None;
         for w in &self.items {
@@ -248,14 +282,25 @@ impl World {
         // The level being played: its items as they are now.
         let mut all = self.dropped.clone();
         if !self.level.is_empty() {
-            all.insert(self.level.clone(), self.items.iter().filter(|w| w.spawn_key.is_empty()).cloned().collect());
+            all.insert(
+                self.level.clone(),
+                self.items
+                    .iter()
+                    .filter(|w| w.spawn_key.is_empty())
+                    .cloned()
+                    .collect(),
+            );
         }
         first = true;
         for (level, list) in &all {
             if list.is_empty() {
                 continue;
             }
-            o += &format!("{}\"{}\": [", if first { "" } else { ", " }, json_escape(level));
+            o += &format!(
+                "{}\"{}\": [",
+                if first { "" } else { ", " },
+                json_escape(level)
+            );
             for (i, w) in list.iter().enumerate() {
                 if i != 0 {
                     o += ", ";
@@ -284,7 +329,10 @@ impl World {
             for (name, value) in levels {
                 if let Json::Array(list) = &value.value {
                     for v in list {
-                        self.dropped.entry(name.clone()).or_default().push(read_item(v));
+                        self.dropped
+                            .entry(name.clone())
+                            .or_default()
+                            .push(read_item(v));
                     }
                 }
             }

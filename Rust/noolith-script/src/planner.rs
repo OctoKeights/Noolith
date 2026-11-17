@@ -22,7 +22,9 @@ use crate::ffi::*;
 use crate::game_object::{GameObject, ObjectRef};
 use crate::server_objects::Kind;
 use crate::state::Stack;
-use noolith_data::action_planner::{find_plan, PropertyStorage, SearchAction, WorldProperty, WorldState};
+use noolith_data::action_planner::{
+    find_plan, PropertyStorage, SearchAction, WorldProperty, WorldState,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_int;
@@ -153,7 +155,13 @@ impl Drop for ScriptPlanner {
 
 impl ScriptEvaluator {
     pub fn new(object: Option<ObjectRef>, name: &str, kind: EvaluatorKind) -> Rc<ScriptEvaluator> {
-        Rc::new(ScriptEvaluator { object: RefCell::new(weak(object.as_ref())), storage: RefCell::new(None), name: name.to_string(), kind, script: Cell::new(None) })
+        Rc::new(ScriptEvaluator {
+            object: RefCell::new(weak(object.as_ref())),
+            storage: RefCell::new(None),
+            name: name.to_string(),
+            kind,
+            script: Cell::new(None),
+        })
     }
 
     pub fn object(&self) -> Option<ObjectRef> {
@@ -181,23 +189,45 @@ impl ScriptEvaluator {
         match self.kind {
             EvaluatorKind::Base => false,
             EvaluatorKind::Const(value) => value,
-            EvaluatorKind::Alive => self.object().is_some_and(|object| core.object_alive(&object.borrow())),
+            EvaluatorKind::Alive => self
+                .object()
+                .is_some_and(|object| core.object_alive(&object.borrow())),
             EvaluatorKind::ALife => self.object().is_some() && core.alife().is_some(),
             EvaluatorKind::SmartTerrainTask => {
                 let id = self.object().map(|object| object.borrow().desc.id);
-                id.and_then(|id| core.alife()?.object(id)).is_some_and(|server| {
-                    let s = server.borrow();
-                    s.kind.is(Kind::Monster) && s.smart_terrain_id != 0xFFFF
-                })
+                id.and_then(|id| core.alife()?.object(id))
+                    .is_some_and(|server| {
+                        let s = server.borrow();
+                        s.kind.is(Kind::Monster) && s.smart_terrain_id != 0xFFFF
+                    })
             }
-            EvaluatorKind::Storage(property) => self.storage.borrow().as_ref().is_some_and(|storage| storage.borrow().get(property)),
+            EvaluatorKind::Storage(property) => self
+                .storage
+                .borrow()
+                .as_ref()
+                .is_some_and(|storage| storage.borrow().get(property)),
         }
     }
 
     /// setup as the planner calls it: the script's, if a script made the evaluator.
-    fn setup(&self, core: &Core, object: Option<&ObjectRef>, storage: &StorageRef) -> Result<(), String> {
+    fn setup(
+        &self,
+        core: &Core,
+        object: Option<&ObjectRef>,
+        storage: &StorageRef,
+    ) -> Result<(), String> {
         match self.script.get() {
-            Some(script) => core.call_member(&|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) }, "setup", &[Arg::GameObject(object), Arg::Push(&|| core.push_storage(storage))], Wanted::Nothing).map(|_| ()),
+            Some(script) => core
+                .call_member(
+                    &|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) },
+                    "setup",
+                    &[
+                        Arg::GameObject(object),
+                        Arg::Push(&|| core.push_storage(storage)),
+                    ],
+                    Wanted::Nothing,
+                )
+                .map(|_| ()),
             None => {
                 self.setup_own(object.cloned(), Some(storage.clone()));
                 Ok(())
@@ -208,7 +238,12 @@ impl ScriptEvaluator {
     /// evaluate as the planner calls it.
     pub fn evaluate(&self, core: &Core) -> Result<bool, String> {
         match self.script.get() {
-            Some(script) => match core.call_member(&|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) }, "evaluate", &[], Wanted::Bool)? {
+            Some(script) => match core.call_member(
+                &|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) },
+                "evaluate",
+                &[],
+                Wanted::Bool,
+            )? {
                 Given::Bool(value) => Ok(value),
                 _ => Ok(false),
             },
@@ -218,7 +253,12 @@ impl ScriptEvaluator {
 }
 
 impl ScriptAction {
-    pub fn new(object: Option<ObjectRef>, name: &str, kind: ActionKind, planner: Option<Rc<ScriptPlanner>>) -> Rc<ScriptAction> {
+    pub fn new(
+        object: Option<ObjectRef>,
+        name: &str,
+        kind: ActionKind,
+        planner: Option<Rc<ScriptPlanner>>,
+    ) -> Rc<ScriptAction> {
         Rc::new(ScriptAction {
             object: RefCell::new(weak(object.as_ref())),
             storage: RefCell::new(None),
@@ -235,7 +275,11 @@ impl ScriptAction {
     }
 
     /// An action a script makes (action_base's constructors; with a planner, planner_action's).
-    pub fn scripted(object: Option<ObjectRef>, name: &str, planner: Option<Rc<ScriptPlanner>>) -> Rc<ScriptAction> {
+    pub fn scripted(
+        object: Option<ObjectRef>,
+        name: &str,
+        planner: Option<Rc<ScriptPlanner>>,
+    ) -> Rc<ScriptAction> {
         let mut action = ScriptAction::new(object, name, ActionKind::Base, planner);
         if let Some(action) = Rc::get_mut(&mut action) {
             action.wrapped = true;
@@ -275,11 +319,15 @@ impl ScriptAction {
     }
 
     pub fn condition(&self, property: u32, value: bool) {
-        self.conditions.borrow_mut().add(WorldProperty::new(property, value));
+        self.conditions
+            .borrow_mut()
+            .add(WorldProperty::new(property, value));
     }
 
     pub fn effect(&self, property: u32, value: bool) {
-        self.effects.borrow_mut().add(WorldProperty::new(property, value));
+        self.effects
+            .borrow_mut()
+            .add(WorldProperty::new(property, value));
     }
 
     /// The class the object's own functions are: a planner_action's, else an action's.
@@ -292,7 +340,13 @@ impl ScriptAction {
     }
 
     /// setup, the engine's, as the class `level` has it.
-    pub fn setup_at(&self, core: &Core, level: Level, object: Option<ObjectRef>, storage: Option<StorageRef>) -> Result<(), String> {
+    pub fn setup_at(
+        &self,
+        core: &Core,
+        level: Level,
+        object: Option<ObjectRef>,
+        storage: Option<StorageRef>,
+    ) -> Result<(), String> {
         let own = level == Level::Own;
         if let (Level::PlannerAction, Some(planner)) = (self.own(level), &self.planner) {
             // CScriptActionPlannerAction::setup: the planner's, the action's, and the goal is
@@ -344,20 +398,50 @@ impl ScriptAction {
         self.weight.get()
     }
 
-    fn call(&self, core: &Core, script: c_int, name: &str, arguments: &[Arg], wanted: Wanted) -> Result<Given, String> {
-        core.call_member(&|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) }, name, arguments, wanted)
+    fn call(
+        &self,
+        core: &Core,
+        script: c_int,
+        name: &str,
+        arguments: &[Arg],
+        wanted: Wanted,
+    ) -> Result<Given, String> {
+        core.call_member(
+            &|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) },
+            name,
+            arguments,
+            wanted,
+        )
     }
 
-    fn setup(&self, core: &Core, object: Option<&ObjectRef>, storage: &StorageRef) -> Result<(), String> {
+    fn setup(
+        &self,
+        core: &Core,
+        object: Option<&ObjectRef>,
+        storage: &StorageRef,
+    ) -> Result<(), String> {
         match self.script.get() {
-            Some(script) => self.call(core, script, "setup", &[Arg::GameObject(object), Arg::Push(&|| core.push_storage(storage))], Wanted::Nothing).map(|_| ()),
+            Some(script) => self
+                .call(
+                    core,
+                    script,
+                    "setup",
+                    &[
+                        Arg::GameObject(object),
+                        Arg::Push(&|| core.push_storage(storage)),
+                    ],
+                    Wanted::Nothing,
+                )
+                .map(|_| ()),
             None => self.setup_at(core, Level::Own, object.cloned(), Some(storage.clone())),
         }
     }
 
     fn initialize(&self, core: &Core) -> Result<(), String> {
         match self.script.get() {
-            Some(script) => self.call(core, script, "initialize", &[], Wanted::Nothing).map(|_| ()),
+            Some(script) => self
+                .call(core, script, "initialize", &[], Wanted::Nothing)
+                .map(|_| ()),
             None => {
                 self.initialize_at(Level::Own);
                 Ok(())
@@ -367,21 +451,34 @@ impl ScriptAction {
 
     fn execute(&self, core: &Core) -> Result<(), String> {
         match self.script.get() {
-            Some(script) => self.call(core, script, "execute", &[], Wanted::Nothing).map(|_| ()),
+            Some(script) => self
+                .call(core, script, "execute", &[], Wanted::Nothing)
+                .map(|_| ()),
             None => self.execute_at(core, Level::Own),
         }
     }
 
     fn finalize(&self, core: &Core) -> Result<(), String> {
         match self.script.get() {
-            Some(script) => self.call(core, script, "finalize", &[], Wanted::Nothing).map(|_| ()),
+            Some(script) => self
+                .call(core, script, "finalize", &[], Wanted::Nothing)
+                .map(|_| ()),
             None => self.finalize_at(core, Level::Own),
         }
     }
 
     fn weight(&self, core: &Core, to: &WorldState, from: &WorldState) -> Result<u16, String> {
         match self.script.get() {
-            Some(script) => match self.call(core, script, "weight", &[Arg::Push(&|| core.push_world_state(to)), Arg::Push(&|| core.push_world_state(from))], Wanted::Number)? {
+            Some(script) => match self.call(
+                core,
+                script,
+                "weight",
+                &[
+                    Arg::Push(&|| core.push_world_state(to)),
+                    Arg::Push(&|| core.push_world_state(from)),
+                ],
+                Wanted::Number,
+            )? {
                 Given::Number(value) => Ok(noolith_data::cpp::f64_to_int(value) as u16),
                 _ => Ok(0),
             },
@@ -469,10 +566,22 @@ impl ScriptPlanner {
 
     /// add_action: adopted (`script`: its script object, for a script's), then set up with the
     /// planner's object and storage. An id that is taken is refused.
-    pub fn add_action(&self, core: &Core, id: u32, action: Rc<ScriptAction>, script: Option<c_int>) -> Result<(), String> {
+    pub fn add_action(
+        &self,
+        core: &Core,
+        id: u32,
+        action: Rc<ScriptAction>,
+        script: Option<c_int>,
+    ) -> Result<(), String> {
         self.state.set(core.state());
         if self.actions.borrow().contains_key(&id) {
-            core.log(LogLevel::Error, &format!("action_planner:add_action: the id {id} is taken ({})", action.name));
+            core.log(
+                LogLevel::Error,
+                &format!(
+                    "action_planner:add_action: the id {id} is taken ({})",
+                    action.name
+                ),
+            );
             self.release(core, script);
             return Ok(());
         }
@@ -483,10 +592,22 @@ impl ScriptPlanner {
         action.setup(core, object.as_ref(), &self.storage)
     }
 
-    pub fn add_evaluator(&self, core: &Core, id: u32, evaluator: Rc<ScriptEvaluator>, script: Option<c_int>) -> Result<(), String> {
+    pub fn add_evaluator(
+        &self,
+        core: &Core,
+        id: u32,
+        evaluator: Rc<ScriptEvaluator>,
+        script: Option<c_int>,
+    ) -> Result<(), String> {
         self.state.set(core.state());
         if self.evaluators.borrow().contains_key(&id) {
-            core.log(LogLevel::Error, &format!("action_planner:add_evaluator: the id {id} is taken ({})", evaluator.name));
+            core.log(
+                LogLevel::Error,
+                &format!(
+                    "action_planner:add_evaluator: the id {id} is taken ({})",
+                    evaluator.name
+                ),
+            );
             self.release(core, script);
             return Ok(());
         }
@@ -515,11 +636,15 @@ impl ScriptPlanner {
     /// Every action and evaluator removed (CProblemSolver::clear: the last ones first).
     pub fn clear(&self, core: &Core) {
         loop {
-            let Some(id) = self.actions.borrow().keys().next_back().copied() else { break };
+            let Some(id) = self.actions.borrow().keys().next_back().copied() else {
+                break;
+            };
             self.remove_action(core, id);
         }
         loop {
-            let Some(id) = self.evaluators.borrow().keys().next_back().copied() else { break };
+            let Some(id) = self.evaluators.borrow().keys().next_back().copied() else {
+                break;
+            };
             self.remove_evaluator(core, id);
         }
     }
@@ -536,12 +661,17 @@ impl ScriptPlanner {
                 // X-Ray stops at a property no evaluator gives (a script's mistake); here it
                 // counts as false.
                 if core.planner_missing.borrow_mut().insert(condition) {
-                    core.log(LogLevel::Detail, &format!("action_planner: no evaluator for the property {condition}"));
+                    core.log(
+                        LogLevel::Detail,
+                        &format!("action_planner: no evaluator for the property {condition}"),
+                    );
                 }
                 false
             }
         };
-        self.current.borrow_mut().add(WorldProperty::new(condition, value));
+        self.current
+            .borrow_mut()
+            .add(WorldProperty::new(condition, value));
         Ok(value)
     }
 
@@ -553,7 +683,9 @@ impl ScriptPlanner {
         }
         let properties: Vec<WorldProperty> = self.current.borrow().properties().to_vec();
         for p in properties {
-            let Some(evaluator) = self.evaluator(p.condition) else { return Ok(false) };
+            let Some(evaluator) = self.evaluator(p.condition) else {
+                return Ok(false);
+            };
             if evaluator.evaluate(core)? != p.value {
                 return Ok(false);
             }
@@ -571,11 +703,33 @@ impl ScriptPlanner {
         self.solution_changed.set(true);
         self.current.borrow_mut().clear();
         // The actions as they are now: a script may change the planner while it is asked.
-        let actions: Vec<(u32, Rc<ScriptAction>, WorldState, WorldState)> = self.actions.borrow().iter().map(|(id, action)| (*id, action.clone(), action.conditions.borrow().clone(), action.effects.borrow().clone())).collect();
-        let list: Vec<SearchAction> = actions.iter().map(|(id, _, conditions, effects)| SearchAction { id: *id, conditions, effects }).collect();
+        let actions: Vec<(u32, Rc<ScriptAction>, WorldState, WorldState)> = self
+            .actions
+            .borrow()
+            .iter()
+            .map(|(id, action)| {
+                (
+                    *id,
+                    action.clone(),
+                    action.conditions.borrow().clone(),
+                    action.effects.borrow().clone(),
+                )
+            })
+            .collect();
+        let list: Vec<SearchAction> = actions
+            .iter()
+            .map(|(id, _, conditions, effects)| SearchAction {
+                id: *id,
+                conditions,
+                effects,
+            })
+            .collect();
         let target = self.target.borrow().clone();
         let mut world = |condition: u32| self.world_value(core, condition);
-        let mut weight = |id: u32, to: &WorldState, from: &WorldState| match actions.iter().find(|(have, ..)| *have == id) {
+        let mut weight = |id: u32, to: &WorldState, from: &WorldState| match actions
+            .iter()
+            .find(|(have, ..)| *have == id)
+        {
             Some((_, action, ..)) => action.weight(core, to, from),
             None => Ok(0),
         };
@@ -601,8 +755,12 @@ impl ScriptPlanner {
     /// executed.
     pub fn update(&self, core: &Core) -> Result<(), String> {
         self.solve(core)?;
-        let Some(first) = self.solution.borrow().first().copied() else { return Ok(()) };
-        let Some(action) = self.action(first) else { return Ok(()) };
+        let Some(first) = self.solution.borrow().first().copied() else {
+            return Ok(());
+        };
+        let Some(action) = self.action(first) else {
+            return Ok(());
+        };
         if !self.initialized.get() || self.current_action.get() != first {
             if self.initialized.get() {
                 if let Some(before) = self.action(self.current_action.get()) {
@@ -720,10 +878,13 @@ impl Core {
         let ids = StalkerIds {
             property_alive: self.stalker_id("property_alive", d.property_alive),
             property_dead: self.stalker_id("property_dead", d.property_dead),
-            property_already_dead: self.stalker_id("property_already_dead", d.property_already_dead),
+            property_already_dead: self
+                .stalker_id("property_already_dead", d.property_already_dead),
             property_alife: self.stalker_id("property_alife", d.property_alife),
-            property_puzzle_solved: self.stalker_id("property_puzzle_solved", d.property_puzzle_solved),
-            property_smart_terrain_task: self.stalker_id("property_smart_terrain_task", d.property_smart_terrain_task),
+            property_puzzle_solved: self
+                .stalker_id("property_puzzle_solved", d.property_puzzle_solved),
+            property_smart_terrain_task: self
+                .stalker_id("property_smart_terrain_task", d.property_smart_terrain_task),
             property_items: self.stalker_id("property_items", d.property_items),
             property_enemy: self.stalker_id("property_enemy", d.property_enemy),
             property_danger: self.stalker_id("property_danger", d.property_danger),
@@ -732,13 +893,18 @@ impl Core {
             action_dying: self.stalker_id("action_dying", d.action_dying),
             action_gather_items: self.stalker_id("action_gather_items", d.action_gather_items),
             action_no_alife: self.stalker_id("action_no_alife", d.action_no_alife),
-            action_smart_terrain_task: self.stalker_id("action_smart_terrain_task", d.action_smart_terrain_task),
-            action_solve_zone_puzzle: self.stalker_id("action_solve_zone_puzzle", d.action_solve_zone_puzzle),
+            action_smart_terrain_task: self
+                .stalker_id("action_smart_terrain_task", d.action_smart_terrain_task),
+            action_solve_zone_puzzle: self
+                .stalker_id("action_solve_zone_puzzle", d.action_solve_zone_puzzle),
             action_death_planner: self.stalker_id("action_death_planner", d.action_death_planner),
             action_alife_planner: self.stalker_id("action_alife_planner", d.action_alife_planner),
-            action_combat_planner: self.stalker_id("action_combat_planner", d.action_combat_planner),
-            action_anomaly_planner: self.stalker_id("action_anomaly_planner", d.action_anomaly_planner),
-            action_danger_planner: self.stalker_id("action_danger_planner", d.action_danger_planner),
+            action_combat_planner: self
+                .stalker_id("action_combat_planner", d.action_combat_planner),
+            action_anomaly_planner: self
+                .stalker_id("action_anomaly_planner", d.action_anomaly_planner),
+            action_danger_planner: self
+                .stalker_id("action_danger_planner", d.action_danger_planner),
         };
         self.stalker_ids.set(Some(ids));
         ids
@@ -761,18 +927,33 @@ impl Core {
         let constant = |value: bool| ScriptEvaluator::new(None, "", EvaluatorKind::Const(value));
         planner.add_evaluator(self, ids.property_already_dead, constant(false), None)?;
         planner.add_evaluator(self, ids.property_puzzle_solved, constant(false), None)?;
-        planner.add_evaluator(self, ids.property_alive, ScriptEvaluator::new(who.clone(), "is_alive", EvaluatorKind::Alive), None)?;
+        planner.add_evaluator(
+            self,
+            ids.property_alive,
+            ScriptEvaluator::new(who.clone(), "is_alive", EvaluatorKind::Alive),
+            None,
+        )?;
         planner.add_evaluator(self, ids.property_enemy, constant(false), None)?; // no memory of enemies yet
         planner.add_evaluator(self, ids.property_danger, constant(false), None)?; // nor of dangers
         planner.add_evaluator(self, ids.property_anomaly, constant(false), None)?; // nor anomalies near
         planner.add_evaluator(self, ids.property_items, constant(false), None)?; // nor items to pick up
-        // add_actions
-        let action = ScriptAction::new(who.clone(), "death_planner", ActionKind::Death, Some(ScriptPlanner::new()));
+                                                                                 // add_actions
+        let action = ScriptAction::new(
+            who.clone(),
+            "death_planner",
+            ActionKind::Death,
+            Some(ScriptPlanner::new()),
+        );
         action.condition(ids.property_alive, false);
         action.condition(ids.property_puzzle_solved, false);
         action.effect(ids.property_puzzle_solved, true);
         planner.add_action(self, ids.action_death_planner, action, None)?;
-        let action = ScriptAction::new(who.clone(), "alife_planner", ActionKind::ALife, Some(ScriptPlanner::new()));
+        let action = ScriptAction::new(
+            who.clone(),
+            "alife_planner",
+            ActionKind::ALife,
+            Some(ScriptPlanner::new()),
+        );
         action.condition(ids.property_alive, true);
         action.condition(ids.property_enemy, false);
         action.condition(ids.property_anomaly, false);
@@ -783,20 +964,35 @@ impl Core {
         planner.add_action(self, ids.action_alife_planner, action, None)?;
         // The combat, danger and anomaly planners: the scripts add their actions and evaluators
         // to them; the engine's own aren't ported.
-        let action = ScriptAction::new(who.clone(), "combat_planner", ActionKind::Base, Some(ScriptPlanner::new()));
+        let action = ScriptAction::new(
+            who.clone(),
+            "combat_planner",
+            ActionKind::Base,
+            Some(ScriptPlanner::new()),
+        );
         action.condition(ids.property_alive, true);
         action.condition(ids.property_anomaly, false);
         action.condition(ids.property_enemy, true);
         action.effect(ids.property_enemy, false);
         planner.add_action(self, ids.action_combat_planner, action, None)?;
-        let action = ScriptAction::new(who.clone(), "danger_planner", ActionKind::Base, Some(ScriptPlanner::new()));
+        let action = ScriptAction::new(
+            who.clone(),
+            "danger_planner",
+            ActionKind::Base,
+            Some(ScriptPlanner::new()),
+        );
         action.condition(ids.property_alive, true);
         action.condition(ids.property_enemy, false);
         action.condition(ids.property_anomaly, false);
         action.condition(ids.property_danger, true);
         action.effect(ids.property_danger, false);
         planner.add_action(self, ids.action_danger_planner, action, None)?;
-        let action = ScriptAction::new(who.clone(), "anomaly_planner", ActionKind::Base, Some(ScriptPlanner::new()));
+        let action = ScriptAction::new(
+            who.clone(),
+            "anomaly_planner",
+            ActionKind::Base,
+            Some(ScriptPlanner::new()),
+        );
         action.condition(ids.property_alive, true);
         action.condition(ids.property_anomaly, true);
         action.effect(ids.property_anomaly, false);
@@ -817,12 +1013,31 @@ impl Core {
 }
 
 /// CStalkerDeathPlanner's own setup.
-fn death_planner(core: &Core, planner: &Rc<ScriptPlanner>, object: Option<&ObjectRef>) -> Result<(), String> {
+fn death_planner(
+    core: &Core,
+    planner: &Rc<ScriptPlanner>,
+    object: Option<&ObjectRef>,
+) -> Result<(), String> {
     let ids = core.stalker_ids();
     planner.clear(core);
-    planner.add_evaluator(core, ids.property_puzzle_solved, ScriptEvaluator::new(None, "", EvaluatorKind::Const(false)), None)?;
-    planner.add_evaluator(core, ids.property_dead, ScriptEvaluator::new(None, "is_dead", EvaluatorKind::Storage(ids.property_dead)), None)?;
-    let dying = ScriptAction::new(object.cloned(), "dying", ActionKind::Dying(ids.property_dead), None);
+    planner.add_evaluator(
+        core,
+        ids.property_puzzle_solved,
+        ScriptEvaluator::new(None, "", EvaluatorKind::Const(false)),
+        None,
+    )?;
+    planner.add_evaluator(
+        core,
+        ids.property_dead,
+        ScriptEvaluator::new(None, "is_dead", EvaluatorKind::Storage(ids.property_dead)),
+        None,
+    )?;
+    let dying = ScriptAction::new(
+        object.cloned(),
+        "dying",
+        ActionKind::Dying(ids.property_dead),
+        None,
+    );
     dying.condition(ids.property_dead, false);
     dying.effect(ids.property_dead, true);
     planner.add_action(core, ids.action_dying, dying, None)?;
@@ -834,18 +1049,46 @@ fn death_planner(core: &Core, planner: &Rc<ScriptPlanner>, object: Option<&Objec
 
 /// CStalkerALifePlanner's own setup. Its actions don't move the person yet: the simulator walks
 /// it to its smart terrain's job until the scripts' logic takes it over.
-fn alife_planner(core: &Core, planner: &Rc<ScriptPlanner>, object: Option<&ObjectRef>) -> Result<(), String> {
+fn alife_planner(
+    core: &Core,
+    planner: &Rc<ScriptPlanner>,
+    object: Option<&ObjectRef>,
+) -> Result<(), String> {
     let ids = core.stalker_ids();
     planner.clear(core);
-    planner.add_evaluator(core, ids.property_puzzle_solved, ScriptEvaluator::new(None, "", EvaluatorKind::Const(false)), None)?;
-    planner.add_evaluator(core, ids.property_smart_terrain_task, ScriptEvaluator::new(object.cloned(), "under smart terrain", EvaluatorKind::SmartTerrainTask), None)?;
-    planner.add_evaluator(core, ids.property_alife, ScriptEvaluator::new(object.cloned(), "ALife Simulator", EvaluatorKind::ALife), None)?;
+    planner.add_evaluator(
+        core,
+        ids.property_puzzle_solved,
+        ScriptEvaluator::new(None, "", EvaluatorKind::Const(false)),
+        None,
+    )?;
+    planner.add_evaluator(
+        core,
+        ids.property_smart_terrain_task,
+        ScriptEvaluator::new(
+            object.cloned(),
+            "under smart terrain",
+            EvaluatorKind::SmartTerrainTask,
+        ),
+        None,
+    )?;
+    planner.add_evaluator(
+        core,
+        ids.property_alife,
+        ScriptEvaluator::new(object.cloned(), "ALife Simulator", EvaluatorKind::ALife),
+        None,
+    )?;
     let action = ScriptAction::new(object.cloned(), "free_no_alife", ActionKind::Base, None);
     action.condition(ids.property_alife, false);
     action.condition(ids.property_puzzle_solved, false);
     action.effect(ids.property_puzzle_solved, true);
     planner.add_action(core, ids.action_no_alife, action, None)?;
-    let action = ScriptAction::new(object.cloned(), "smart terrain : get task location", ActionKind::Base, None);
+    let action = ScriptAction::new(
+        object.cloned(),
+        "smart terrain : get task location",
+        ActionKind::Base,
+        None,
+    );
     action.condition(ids.property_alife, true);
     action.condition(ids.property_smart_terrain_task, true);
     action.effect(ids.property_smart_terrain_task, false);
@@ -862,7 +1105,10 @@ impl Core {
     /// Pushes a planner's storage for the scripts (a `property_storage`).
     pub(crate) fn push_storage(&self, storage: &StorageRef) {
         let mut stack = Stack { l: self.state() };
-        if stack.push_object(crate::exports_planner::StorageHandle(storage.clone())).is_err() {
+        if stack
+            .push_object(crate::exports_planner::StorageHandle(storage.clone()))
+            .is_err()
+        {
             unsafe { lua_pushnil(self.state()) };
         }
     }
@@ -930,9 +1176,30 @@ mod tests {
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
         let made = engine.lua().run_str("return alife():create('stalker', vector():set(3, 0, 4), 0, 0).id, alife():create('dog', vector():set(3, 0, 4), 0, 0).id").unwrap();
         assert_eq!(made, vec![Value::Number(1.0), Value::Number(2.0)]);
-        engine.spawn_object(ObjectSpawn { id: 0, name: "actor".into(), section: "actor".into(), ..ObjectSpawn::default() }).unwrap();
-        engine.spawn_object(ObjectSpawn { id: 1, name: "wolf".into(), section: "stalker".into(), ..ObjectSpawn::default() }).unwrap();
-        engine.spawn_object(ObjectSpawn { id: 2, name: "rex".into(), section: "dog".into(), ..ObjectSpawn::default() }).unwrap();
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 0,
+                name: "actor".into(),
+                section: "actor".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 1,
+                name: "wolf".into(),
+                section: "stalker".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 2,
+                name: "rex".into(),
+                section: "dog".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
         (engine, log)
     }
 
@@ -941,11 +1208,24 @@ mod tests {
     }
 
     fn numbers(values: Vec<Value>) -> Vec<f64> {
-        values.into_iter().map(|v| if let Value::Number(n) = v { n } else { f64::NAN }).collect()
+        values
+            .into_iter()
+            .map(|v| {
+                if let Value::Number(n) = v {
+                    n
+                } else {
+                    f64::NAN
+                }
+            })
+            .collect()
     }
 
     fn took(engine: &mut crate::Engine) -> String {
-        match &engine.lua().run_str("local text = table.concat(logic.trace, '; ') logic.trace = {} return text").unwrap()[0] {
+        match &engine
+            .lua()
+            .run_str("local text = table.concat(logic.trace, '; ') logic.trace = {} return text")
+            .unwrap()[0]
+        {
             Value::Str(text) => text.clone(),
             other => panic!("{other:?}"),
         }
@@ -956,7 +1236,16 @@ mod tests {
         let (mut engine, _) = game();
         // A person has one, set up for it and not run yet; a monster and the actor have none.
         let seen = run(&mut engine, "return manager.object:id(), manager:initialized(), manager:current_action_id(), level.object_by_id(2):motivation_action_manager(), level.object_by_id(0):motivation_action_manager()");
-        assert_eq!(seen, vec![Value::Number(1.0), Value::Bool(false), Value::Number(4294967295.0), Value::Nil, Value::Nil]);
+        assert_eq!(
+            seen,
+            vec![
+                Value::Number(1.0),
+                Value::Bool(false),
+                Value::Number(4294967295.0),
+                Value::Nil,
+                Value::Nil
+            ]
+        );
         // The engine's actions by the game's numbers, each the class luabind finds for it: the
         // death and ALife planners are action_base to the scripts and planners when cast, the
         // combat planner a planner_action.
@@ -967,7 +1256,22 @@ mod tests {
                  combat.set_goal_world_state ~= nil, combat.add_precondition ~= nil, cast_planner(combat) ~= nil, cast_planner(items),
                  manager:evaluator(0):evaluate(), manager:evaluator(4):evaluate(), alife.object:id()",
         );
-        assert_eq!(seen, vec![Value::Nil, Value::Nil, Value::Bool(true), Value::Nil, Value::Bool(true), Value::Bool(true), Value::Bool(true), Value::Nil, Value::Bool(true), Value::Bool(false), Value::Number(1.0)]);
+        assert_eq!(
+            seen,
+            vec![
+                Value::Nil,
+                Value::Nil,
+                Value::Bool(true),
+                Value::Nil,
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Bool(true),
+                Value::Nil,
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Number(1.0)
+            ]
+        );
     }
 
     #[test]
@@ -993,7 +1297,11 @@ mod tests {
         assert_eq!(numbers(run(&mut engine, "return manager:current_action_id(), cast_planner(manager:action(87)):current_action_id()")), vec![87.0, 1.0]);
         engine.core().scheduled_update(1, 100);
         assert_eq!(numbers(run(&mut engine, "return manager:current_action_id(), cast_planner(manager:action(87)):current_action_id()")), vec![87.0, 0.0]);
-        assert!(log.borrow().iter().all(|line| !line.contains("stopped")), "{:?}", log.borrow());
+        assert!(
+            log.borrow().iter().all(|line| !line.contains("stopped")),
+            "{:?}",
+            log.borrow()
+        );
     }
 
     #[test]

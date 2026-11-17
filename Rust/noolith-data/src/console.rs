@@ -38,7 +38,13 @@ pub struct Variable {
 
 impl Default for Variable {
     fn default() -> Variable {
-        Variable { kind: VariableType::String, value: String::new(), min: 0.0, max: 1.0, tokens: Vec::new() }
+        Variable {
+            kind: VariableType::String,
+            value: String::new(),
+            min: 0.0,
+            max: 1.0,
+            tokens: Vec::new(),
+        }
     }
 }
 
@@ -57,7 +63,14 @@ fn float_text(value: f32) -> String {
 }
 
 fn tokens(names: &[&str]) -> Vec<ConsoleToken> {
-    names.iter().enumerate().map(|(id, name)| ConsoleToken { name: (*name).to_string(), id: id as i32 }).collect()
+    names
+        .iter()
+        .enumerate()
+        .map(|(id, name)| ConsoleToken {
+            name: (*name).to_string(),
+            id: id as i32,
+        })
+        .collect()
 }
 
 fn truthy(text: &str) -> bool {
@@ -73,11 +86,43 @@ impl Default for Console {
 impl Console {
     /// Registers the variables the games' option dialogs edit, with X-Ray's defaults.
     pub fn new() -> Console {
-        let mut c = Console { variables: BTreeMap::new(), on_changed: None };
+        let mut c = Console {
+            variables: BTreeMap::new(),
+            on_changed: None,
+        };
         // Video (xrEngine/xr_ioc_cmd.cpp, Layers/xrRender/xrRender_console.cpp), with X-Ray's defaults.
-        c.register_token("renderer", &tokens(&["renderer_r1", "renderer_r2a", "renderer_r2", "renderer_r2.5", "renderer_r3", "renderer_r4"]), 2);
-        c.register_token("_preset", &tokens(&["Minimum", "Low", "Default", "High", "Extreme"]), 2);
-        c.register_token("vid_mode", &tokens(&["1024x768", "1280x720", "1280x800", "1366x768", "1600x900", "1680x1050", "1920x1080", "2560x1440", "3840x2160"]), 6);
+        c.register_token(
+            "renderer",
+            &tokens(&[
+                "renderer_r1",
+                "renderer_r2a",
+                "renderer_r2",
+                "renderer_r2.5",
+                "renderer_r3",
+                "renderer_r4",
+            ]),
+            2,
+        );
+        c.register_token(
+            "_preset",
+            &tokens(&["Minimum", "Low", "Default", "High", "Extreme"]),
+            2,
+        );
+        c.register_token(
+            "vid_mode",
+            &tokens(&[
+                "1024x768",
+                "1280x720",
+                "1280x800",
+                "1366x768",
+                "1600x900",
+                "1680x1050",
+                "1920x1080",
+                "2560x1440",
+                "3840x2160",
+            ]),
+            6,
+        );
         c.register_bool("rs_fullscreen", true);
         c.register_float("rs_c_gamma", 1.0, 0.5, 1.5);
         c.register_float("rs_c_brightness", 1.0, 0.5, 1.5);
@@ -89,13 +134,49 @@ impl Console {
         c.register_int("r__tf_aniso", 4, 1, 16);
         c.register_int("r__supersample", 1, 1, 4);
         c.register_token("r3_msaa", &tokens(&["st_opt_off", "2x", "4x", "8x"]), 0);
-        c.register_token("r3_msaa_alphatest", &tokens(&["st_opt_off", "st_opt_atest_msaa_dx10_0", "st_opt_atest_msaa_dx10_1"]), 0);
+        c.register_token(
+            "r3_msaa_alphatest",
+            &tokens(&[
+                "st_opt_off",
+                "st_opt_atest_msaa_dx10_0",
+                "st_opt_atest_msaa_dx10_1",
+            ]),
+            0,
+        );
         c.register_bool("r3_msaa_opt", false);
         c.register_bool("r2_sun", true);
-        c.register_token("r2_sun_quality", &tokens(&["st_opt_low", "st_opt_medium", "st_opt_high", "st_opt_ultra", "st_opt_extreme"]), 1);
-        c.register_token("r2_sun_shafts", &tokens(&["st_opt_off", "st_opt_low", "st_opt_medium", "st_opt_high"]), 2);
-        c.register_token("r2_ssao_mode", &tokens(&["disabled", "default", "hdao", "hbao"]), 1);
-        c.register_token("r2_ssao", &tokens(&["st_opt_off", "st_opt_low", "st_opt_medium", "st_opt_high", "st_opt_ultra"]), 3);
+        c.register_token(
+            "r2_sun_quality",
+            &tokens(&[
+                "st_opt_low",
+                "st_opt_medium",
+                "st_opt_high",
+                "st_opt_ultra",
+                "st_opt_extreme",
+            ]),
+            1,
+        );
+        c.register_token(
+            "r2_sun_shafts",
+            &tokens(&["st_opt_off", "st_opt_low", "st_opt_medium", "st_opt_high"]),
+            2,
+        );
+        c.register_token(
+            "r2_ssao_mode",
+            &tokens(&["disabled", "default", "hdao", "hbao"]),
+            1,
+        );
+        c.register_token(
+            "r2_ssao",
+            &tokens(&[
+                "st_opt_off",
+                "st_opt_low",
+                "st_opt_medium",
+                "st_opt_high",
+                "st_opt_ultra",
+            ]),
+            3,
+        );
         c.register_bool("r1_detail_textures", true);
         c.register_bool("r2_detail_bump", true);
         c.register_bool("r2_steep_parallax", false);
@@ -118,8 +199,12 @@ impl Console {
         c.register_bool("snd_efx", true);
         c.register_bool("g_dynamic_music", false);
         c.register_float("snd_volume_dyn_music", 1.0, 0.0, 1.0); // Clear Sky Enhanced Edition's dynamic music volume (xrs_dyn_music)
-        // Gameplay (xrGame/console_commands.cpp)
-        c.register_token("g_game_difficulty", &tokens(&["gd_novice", "gd_stalker", "gd_veteran", "gd_master"]), 1);
+                                                                 // Gameplay (xrGame/console_commands.cpp)
+        c.register_token(
+            "g_game_difficulty",
+            &tokens(&["gd_novice", "gd_stalker", "gd_veteran", "gd_master"]),
+            1,
+        );
         c.register_bool("hud_crosshair", true);
         c.register_bool("cl_dynamiccrosshair", true);
         c.register_bool("hud_weapon", true);
@@ -152,7 +237,14 @@ impl Console {
         v.kind = VariableType::Int;
         v.min = min as f32;
         v.max = max as f32;
-        v.value = (if value < min { min } else if max < value { max } else { value }).to_string();
+        v.value = (if value < min {
+            min
+        } else if max < value {
+            max
+        } else {
+            value
+        })
+        .to_string();
     }
 
     pub fn register_float(&mut self, name: &str, value: f32, min: f32, max: f32) {
@@ -193,7 +285,10 @@ impl Console {
         v.kind = VariableType::Token;
         v.tokens = tokens.to_vec();
         if !tokens.iter().any(|token| token.name == v.value) {
-            v.value = tokens.first().map(|token| token.name.clone()).unwrap_or_default();
+            v.value = tokens
+                .first()
+                .map(|token| token.name.clone())
+                .unwrap_or_default();
         }
     }
 
@@ -208,8 +303,14 @@ impl Console {
     /// A variable's value as a number, with its range: `(value, min, max)`. A token variable's
     /// value is its token's id.
     pub fn float_range(&self, name: &str) -> (f32, f32, f32) {
-        let Some(v) = self.find(name) else { return (0.0, 0.0, 1.0) };
-        let value = if v.kind == VariableType::Token { self.get_token_id(name) as f32 } else { atof(&v.value) as f32 };
+        let Some(v) = self.find(name) else {
+            return (0.0, 0.0, 1.0);
+        };
+        let value = if v.kind == VariableType::Token {
+            self.get_token_id(name) as f32
+        } else {
+            atof(&v.value) as f32
+        };
         (value, v.min, v.max)
     }
 
@@ -242,16 +343,24 @@ impl Console {
 
     pub fn get_token_id(&self, name: &str) -> i32 {
         let Some(v) = self.find(name) else { return -1 };
-        v.tokens.iter().find(|token| token.name == v.value).map(|token| token.id).unwrap_or(-1)
+        v.tokens
+            .iter()
+            .find(|token| token.name == v.value)
+            .map(|token| token.id)
+            .unwrap_or(-1)
     }
 
     pub fn get_tokens(&self, name: &str) -> Option<&[ConsoleToken]> {
-        self.find(name).filter(|v| v.kind == VariableType::Token).map(|v| v.tokens.as_slice())
+        self.find(name)
+            .filter(|v| v.kind == VariableType::Token)
+            .map(|v| v.tokens.as_slice())
     }
 
     /// Sets a variable by name and text; false if there's no such variable.
     pub fn set(&mut self, name: &str, raw_value: &str) -> bool {
-        let Some(v) = self.variables.get_mut(name) else { return false };
+        let Some(v) = self.variables.get_mut(name) else {
+            return false;
+        };
         let value = trim(raw_value);
         let accepted = match v.kind {
             VariableType::Bool => match lower(value).as_str() {
@@ -265,7 +374,14 @@ impl Console {
                     return true;
                 }
                 let (min, max) = (v.min as i32, v.max as i32);
-                (if number < min { min } else if max < number { max } else { number }).to_string()
+                (if number < min {
+                    min
+                } else if max < number {
+                    max
+                } else {
+                    number
+                })
+                .to_string()
             }
             VariableType::Float => {
                 let (number, length) = strtof(value);
@@ -276,12 +392,24 @@ impl Console {
             }
             VariableType::String => value.to_string(),
             VariableType::Token => {
-                let mut accepted = v.tokens.iter().rev().find(|token| token.name == value).map(|token| token.name.clone()).unwrap_or_default();
+                let mut accepted = v
+                    .tokens
+                    .iter()
+                    .rev()
+                    .find(|token| token.name == value)
+                    .map(|token| token.name.clone())
+                    .unwrap_or_default();
                 if accepted.is_empty() {
                     // By id too ("g_game_difficulty 2"), as the console takes it.
                     let (id, length) = strtol(value);
                     if length != 0 && length == value.len() {
-                        accepted = v.tokens.iter().rev().find(|token| token.id == id).map(|token| token.name.clone()).unwrap_or_default();
+                        accepted = v
+                            .tokens
+                            .iter()
+                            .rev()
+                            .find(|token| token.id == id)
+                            .map(|token| token.name.clone())
+                            .unwrap_or_default();
                     }
                 }
                 if accepted.is_empty() {
@@ -320,7 +448,10 @@ impl Console {
 
     /// user.ltx: one "name value" per line, the variables that aren't at their defaults too.
     pub fn save_text(&self) -> String {
-        self.variables.iter().map(|(name, v)| format!("{name} {}\n", v.value)).collect()
+        self.variables
+            .iter()
+            .map(|(name, v)| format!("{name} {}\n", v.value))
+            .collect()
     }
 
     pub fn load_text(&mut self, text: &str) {
@@ -349,16 +480,31 @@ mod tests {
         let mut console = Console::new();
         let changed = Rc::new(RefCell::new(Vec::new()));
         let log = changed.clone();
-        console.on_changed = Some(Box::new(move |name| log.borrow_mut().push(name.to_string())));
+        console.on_changed = Some(Box::new(move |name| {
+            log.borrow_mut().push(name.to_string())
+        }));
 
         // X-Ray's defaults, in their types.
         assert_eq!(console.float_range("mouse_sens"), (0.12, 0.001, 0.6));
         assert_eq!(console.int_range("r__tf_aniso"), (4, 1, 16));
-        assert!(console.get_bool("rs_fullscreen") && !console.get_bool("mouse_invert") && !console.get_bool("no_such"));
-        assert_eq!((console.get_token("g_game_difficulty").as_str(), console.get_token_id("g_game_difficulty")), ("gd_stalker", 1));
+        assert!(
+            console.get_bool("rs_fullscreen")
+                && !console.get_bool("mouse_invert")
+                && !console.get_bool("no_such")
+        );
+        assert_eq!(
+            (
+                console.get_token("g_game_difficulty").as_str(),
+                console.get_token_id("g_game_difficulty")
+            ),
+            ("gd_stalker", 1)
+        );
         assert_eq!(console.get_float("g_game_difficulty"), 1.0);
         assert_eq!(console.float_range("no_such"), (0.0, 0.0, 1.0));
-        assert!(console.get_tokens("vid_mode").unwrap().len() == 9 && console.get_tokens("mouse_sens").is_none());
+        assert!(
+            console.get_tokens("vid_mode").unwrap().len() == 9
+                && console.get_tokens("mouse_sens").is_none()
+        );
 
         // Commands: numbers clamped, bools by word, tokens by name or id.
         assert!(console.execute("  mouse_sens 5 "));
@@ -366,31 +512,80 @@ mod tests {
         assert!(console.execute("r__tf_aniso\t8.9x") && console.get_int("r__tf_aniso") == 8);
         assert!(console.execute("mouse_invert ON") && console.get_bool("mouse_invert"));
         assert!(console.execute("mouse_invert maybe") && console.get_bool("mouse_invert")); // invalid: the value stays
-        assert!(console.execute("g_game_difficulty gd_master") && console.get_token_id("g_game_difficulty") == 3);
-        assert!(console.execute("g_game_difficulty 0") && console.get_token("g_game_difficulty") == "gd_novice");
-        assert!(console.execute("g_game_difficulty 7") && console.execute("g_game_difficulty 1x") && console.get_token_id("g_game_difficulty") == 0);
-        assert!(console.execute("rs_c_gamma") && console.execute("rs_c_gamma abc") && console.get_float("rs_c_gamma") == 1.0);
+        assert!(
+            console.execute("g_game_difficulty gd_master")
+                && console.get_token_id("g_game_difficulty") == 3
+        );
+        assert!(
+            console.execute("g_game_difficulty 0")
+                && console.get_token("g_game_difficulty") == "gd_novice"
+        );
+        assert!(
+            console.execute("g_game_difficulty 7")
+                && console.execute("g_game_difficulty 1x")
+                && console.get_token_id("g_game_difficulty") == 0
+        );
+        assert!(
+            console.execute("rs_c_gamma")
+                && console.execute("rs_c_gamma abc")
+                && console.get_float("rs_c_gamma") == 1.0
+        );
         assert!(!console.execute("quit") && !console.execute("") && !console.set("no_such", "1"));
         assert!(console.execute("mouse_sens 0.6")); // no change, no call
-        assert_eq!(*changed.borrow(), ["mouse_sens", "r__tf_aniso", "mouse_invert", "g_game_difficulty", "g_game_difficulty"]);
+        assert_eq!(
+            *changed.borrow(),
+            [
+                "mouse_sens",
+                "r__tf_aniso",
+                "mouse_invert",
+                "g_game_difficulty",
+                "g_game_difficulty"
+            ]
+        );
 
         // The host's own token table: the value is kept if it is still there.
-        let modes = [ConsoleToken { name: "800x600".into(), id: 0 }, ConsoleToken { name: "1920x1080".into(), id: 1 }];
+        let modes = [
+            ConsoleToken {
+                name: "800x600".into(),
+                id: 0,
+            },
+            ConsoleToken {
+                name: "1920x1080".into(),
+                id: 1,
+            },
+        ];
         console.set_tokens("vid_mode", &modes);
-        assert_eq!((console.get_token("vid_mode").as_str(), console.get_token_id("vid_mode")), ("1920x1080", 1));
+        assert_eq!(
+            (
+                console.get_token("vid_mode").as_str(),
+                console.get_token_id("vid_mode")
+            ),
+            ("1920x1080", 1)
+        );
         console.set_tokens("vid_mode", &modes[..1]);
         assert_eq!(console.get_token("vid_mode"), "800x600");
         console.register_string("user_name", "Strelok");
-        assert!(console.execute("user_name  Marked One ") && console.get_string("user_name") == "Marked One");
+        assert!(
+            console.execute("user_name  Marked One ")
+                && console.get_string("user_name") == "Marked One"
+        );
     }
 
     #[test]
     fn user_ltx() {
         let mut console = Console::new();
         console.load_text("; comment\r\n// another\r\nsnd_volume_music 0.25\r\n\r\nrs_v_sync on\nunknown_command 1\ntexture_lod 9\n");
-        assert!(console.get_float("snd_volume_music") == 0.25 && console.get_bool("rs_v_sync") && console.get_int("texture_lod") == 4);
+        assert!(
+            console.get_float("snd_volume_music") == 0.25
+                && console.get_bool("rs_v_sync")
+                && console.get_int("texture_lod") == 4
+        );
         let saved = console.save_text();
-        assert!(saved.contains("snd_volume_music 0.25\n") && saved.contains("g_game_difficulty gd_stalker\n") && saved.contains("r__geometry_lod 1.2\n"));
+        assert!(
+            saved.contains("snd_volume_music 0.25\n")
+                && saved.contains("g_game_difficulty gd_stalker\n")
+                && saved.contains("r__geometry_lod 1.2\n")
+        );
         assert_eq!(saved.lines().count(), console.variables().len());
         // What was saved loads into the same values.
         let mut other = Console::new();

@@ -65,7 +65,12 @@ fn set(stack: &mut Stack, value: XrTime) -> Result<i32, String> {
 
 /// Makes a function a member of a table of the globals (luabind's `module(L, "game")`), the
 /// table made if it isn't there.
-pub(crate) fn namespace_function(lua: &mut Lua, namespace: &str, name: &str, function: RustFunction) {
+pub(crate) fn namespace_function(
+    lua: &mut Lua,
+    namespace: &str,
+    name: &str,
+    function: RustFunction,
+) {
     lua.register("__noolith_new", function);
     move_into_namespace(lua, namespace, "__noolith_new", name);
 }
@@ -87,31 +92,111 @@ pub fn register_game(lua: &mut Lua) -> Result<(), String> {
         .constant("TimeToMilisecs", 3.0)
         // CTime() and CTime(another)
         .constructor(|s| Ok(s.get::<XrTime>(2).unwrap_or_default()))
-        .function("__lt", |s| quiet((|s: &mut Stack| { let (a, b) = (this(s)?, other(s)?); s.push_bool(a < b); Ok(1) })(s)))
-        .function("__le", |s| quiet((|s: &mut Stack| { let (a, b) = (this(s)?, other(s)?); s.push_bool(a <= b); Ok(1) })(s)))
-        .function("__eq", |s| quiet((|s: &mut Stack| { let (a, b) = (this(s)?, other(s)?); s.push_bool(a == b); Ok(1) })(s)))
-        .function("__add", |s| quiet((|s: &mut Stack| { let (a, b) = (this(s)?, other(s)?); s.push_object(XrTime(a.0.wrapping_add(b.0))).map(|()| 1) })(s)))
-        .function("__sub", |s| quiet((|s: &mut Stack| { let (a, b) = (this(s)?, other(s)?); s.push_object(XrTime(a.0.saturating_sub(b.0))).map(|()| 1) })(s)))
-        .function("diffSec", |s| quiet((|s: &mut Stack| { let (a, b) = (this(s)?, other(s)?); s.push_number(f64::from(a.diff_sec(b))); Ok(1) })(s)))
-        .function("add", |s| quiet((|s: &mut Stack| { let (a, b) = (this(s)?, other(s)?); set(s, XrTime(a.0.wrapping_add(b.0))) })(s)))
-        .function("sub", |s| quiet((|s: &mut Stack| { let (a, b) = (this(s)?, other(s)?); set(s, XrTime(a.0.saturating_sub(b.0))) })(s)))
-        .function("setHMS", |s| quiet((|s: &mut Stack| { this(s)?; let time = generate_time(1, 1, 1, part(s, 2), part(s, 3), part(s, 4), 0); set(s, XrTime(time)) })(s)))
-        .function("setHMSms", |s| quiet((|s: &mut Stack| { this(s)?; let time = generate_time(1, 1, 1, part(s, 2), part(s, 3), part(s, 4), part(s, 5)); set(s, XrTime(time)) })(s)))
-        .function("set", |s| quiet((|s: &mut Stack| {
-            this(s)?;
-            let time = generate_time(part(s, 2), part(s, 3), part(s, 4), part(s, 5), part(s, 6), part(s, 7), part(s, 8));
-            set(s, XrTime(time))
-        })(s)))
-        .function("get", |s| quiet((|s: &mut Stack| {
-            // (year, month, day, hours, minutes, seconds, ms) come back, whatever was passed
-            let (y, mo, d, h, mi, sec, ms) = split_time(this(s)?.0);
-            for value in [y, mo, d, h, mi, sec, ms] {
-                s.push_number(f64::from(value));
-            }
-            Ok(7)
-        })(s)))
-        .function("dateToString", |s| quiet((|s: &mut Stack| { let text = this(s)?.date_to_string(f64_to_int(s.number_lenient(2))); s.push(&Value::Str(text)); Ok(1) })(s)))
-        .function("timeToString", |s| quiet((|s: &mut Stack| { let text = this(s)?.time_to_string(f64_to_int(s.number_lenient(2))); s.push(&Value::Str(text)); Ok(1) })(s)))
+        .function("__lt", |s| {
+            quiet((|s: &mut Stack| {
+                let (a, b) = (this(s)?, other(s)?);
+                s.push_bool(a < b);
+                Ok(1)
+            })(s))
+        })
+        .function("__le", |s| {
+            quiet((|s: &mut Stack| {
+                let (a, b) = (this(s)?, other(s)?);
+                s.push_bool(a <= b);
+                Ok(1)
+            })(s))
+        })
+        .function("__eq", |s| {
+            quiet((|s: &mut Stack| {
+                let (a, b) = (this(s)?, other(s)?);
+                s.push_bool(a == b);
+                Ok(1)
+            })(s))
+        })
+        .function("__add", |s| {
+            quiet((|s: &mut Stack| {
+                let (a, b) = (this(s)?, other(s)?);
+                s.push_object(XrTime(a.0.wrapping_add(b.0))).map(|()| 1)
+            })(s))
+        })
+        .function("__sub", |s| {
+            quiet((|s: &mut Stack| {
+                let (a, b) = (this(s)?, other(s)?);
+                s.push_object(XrTime(a.0.saturating_sub(b.0))).map(|()| 1)
+            })(s))
+        })
+        .function("diffSec", |s| {
+            quiet((|s: &mut Stack| {
+                let (a, b) = (this(s)?, other(s)?);
+                s.push_number(f64::from(a.diff_sec(b)));
+                Ok(1)
+            })(s))
+        })
+        .function("add", |s| {
+            quiet((|s: &mut Stack| {
+                let (a, b) = (this(s)?, other(s)?);
+                set(s, XrTime(a.0.wrapping_add(b.0)))
+            })(s))
+        })
+        .function("sub", |s| {
+            quiet((|s: &mut Stack| {
+                let (a, b) = (this(s)?, other(s)?);
+                set(s, XrTime(a.0.saturating_sub(b.0)))
+            })(s))
+        })
+        .function("setHMS", |s| {
+            quiet((|s: &mut Stack| {
+                this(s)?;
+                let time = generate_time(1, 1, 1, part(s, 2), part(s, 3), part(s, 4), 0);
+                set(s, XrTime(time))
+            })(s))
+        })
+        .function("setHMSms", |s| {
+            quiet((|s: &mut Stack| {
+                this(s)?;
+                let time = generate_time(1, 1, 1, part(s, 2), part(s, 3), part(s, 4), part(s, 5));
+                set(s, XrTime(time))
+            })(s))
+        })
+        .function("set", |s| {
+            quiet((|s: &mut Stack| {
+                this(s)?;
+                let time = generate_time(
+                    part(s, 2),
+                    part(s, 3),
+                    part(s, 4),
+                    part(s, 5),
+                    part(s, 6),
+                    part(s, 7),
+                    part(s, 8),
+                );
+                set(s, XrTime(time))
+            })(s))
+        })
+        .function("get", |s| {
+            quiet((|s: &mut Stack| {
+                // (year, month, day, hours, minutes, seconds, ms) come back, whatever was passed
+                let (y, mo, d, h, mi, sec, ms) = split_time(this(s)?.0);
+                for value in [y, mo, d, h, mi, sec, ms] {
+                    s.push_number(f64::from(value));
+                }
+                Ok(7)
+            })(s))
+        })
+        .function("dateToString", |s| {
+            quiet((|s: &mut Stack| {
+                let text = this(s)?.date_to_string(f64_to_int(s.number_lenient(2)));
+                s.push(&Value::Str(text));
+                Ok(1)
+            })(s))
+        })
+        .function("timeToString", |s| {
+            quiet((|s: &mut Stack| {
+                let text = this(s)?.time_to_string(f64_to_int(s.number_lenient(2)));
+                s.push(&Value::Str(text));
+                Ok(1)
+            })(s))
+        })
         .register()?;
     move_into_namespace(lua, "game", "CTime", "CTime");
     namespace_function(lua, "game", "time", |s| {
@@ -174,11 +259,20 @@ fn register_actor_stats(lua: &mut Lua) {
     // Shadow of Chernobyl's actor_stats (CActorStatisticMgr; add_human_to_top_list for the
     // ranking).
     namespace_function(lua, "actor_stats", "add_points", |s| {
-        let (section, detail, count, points) = (text(s, 1).unwrap_or_default(), text(s, 2).unwrap_or_default(), int(s, 3), int(s, 4));
+        let (section, detail, count, points) = (
+            text(s, 1).unwrap_or_default(),
+            text(s, 2).unwrap_or_default(),
+            int(s, 3),
+            int(s, 4),
+        );
         if let Some(core) = s.core() {
             // SStatSectionData::AddData: the count, and its points at the price given.
             let mut statistics = core.actor_statistics.borrow_mut();
-            let d = statistics.entry(section).or_default().entry(detail).or_default();
+            let d = statistics
+                .entry(section)
+                .or_default()
+                .entry(detail)
+                .or_default();
             d.0 = d.0.wrapping_add(count);
             d.1 = d.1.wrapping_add(count.wrapping_mul(points));
         }
@@ -283,7 +377,8 @@ fn register_sound_impl(lua: &mut Lua) {
         };
         let exists = s.core().is_some_and(|core| {
             if !core.kept.sound_themes_read.replace(true) {
-                *core.kept.sound_themes.borrow_mut() = Some(core.open_config("misc\\script_sound.ltx"));
+                *core.kept.sound_themes.borrow_mut() =
+                    Some(core.open_config("misc\\script_sound.ltx"));
             }
             let themes = core.kept.sound_themes.borrow();
             matches!((&*themes, &name), (Some(themes), Some(name)) if themes.section_exist(name))
@@ -345,36 +440,63 @@ fn register_console(lua: &mut Lua) -> Result<(), String> {
         .function("hide", |_| Ok(0))
         .function("get_float", |s| {
             let name = text(s, 2);
-            let value = s.core().filter(|core| known(core, name.as_deref())).map_or(0.0, |core| core.with_console(|console| console.get_float(name.as_deref().unwrap_or(""))));
+            let value = s
+                .core()
+                .filter(|core| known(core, name.as_deref()))
+                .map_or(0.0, |core| {
+                    core.with_console(|console| console.get_float(name.as_deref().unwrap_or("")))
+                });
             s.push_number(f64::from(value));
             Ok(1)
         })
         .function("get_integer", |s| {
             let name = text(s, 2);
-            let value = s.core().filter(|core| known(core, name.as_deref())).map_or(0, |core| core.with_console(|console| console.get_int(name.as_deref().unwrap_or(""))));
+            let value = s
+                .core()
+                .filter(|core| known(core, name.as_deref()))
+                .map_or(0, |core| {
+                    core.with_console(|console| console.get_int(name.as_deref().unwrap_or("")))
+                });
             s.push_number(f64::from(value));
             Ok(1)
         })
         .function("get_bool", |s| {
             let name = text(s, 2);
-            let value = s.core().filter(|core| known(core, name.as_deref())).is_some_and(|core| core.with_console(|console| console.get_bool(name.as_deref().unwrap_or(""))));
+            let value = s
+                .core()
+                .filter(|core| known(core, name.as_deref()))
+                .is_some_and(|core| {
+                    core.with_console(|console| console.get_bool(name.as_deref().unwrap_or("")))
+                });
             s.push_bool(value);
             Ok(1)
         })
         .function("get_string", |s| {
             let name = text(s, 2);
-            let value = s.core().filter(|core| known(core, name.as_deref())).map_or_else(String::new, |core| core.with_console(|console| console.get_string(name.as_deref().unwrap_or(""))));
+            let value = s
+                .core()
+                .filter(|core| known(core, name.as_deref()))
+                .map_or_else(String::new, |core| {
+                    core.with_console(|console| console.get_string(name.as_deref().unwrap_or("")))
+                });
             push_text(s, &value)
         })
         .function("get_token", |s| {
             let name = text(s, 2);
-            let value = s.core().filter(|core| known(core, name.as_deref())).map_or_else(String::new, |core| core.with_console(|console| console.get_token(name.as_deref().unwrap_or(""))));
+            let value = s
+                .core()
+                .filter(|core| known(core, name.as_deref()))
+                .map_or_else(String::new, |core| {
+                    core.with_console(|console| console.get_token(name.as_deref().unwrap_or("")))
+                });
             push_text(s, &value)
         })
         .register()?;
     // IsDynamicMusic: the g_dynamic_music option (psActorFlags' AF_DYNAMIC_MUSIC).
     lua.register("IsDynamicMusic", |s| {
-        let on = s.core().is_some_and(|core| core.with_console(|console| console.get_bool("g_dynamic_music")));
+        let on = s
+            .core()
+            .is_some_and(|core| core.with_console(|console| console.get_bool("g_dynamic_music")));
         s.push_bool(on);
         Ok(1)
     });
@@ -459,14 +581,37 @@ impl FsItem {
     /// std::asctime's text.
     fn modif_text(&self) -> String {
         const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        local_time(self.modif).map_or_else(String::new, |(sec, min, hour, mday, mon, year, wday)| {
-            format!("{} {} {:2} {:02}:{:02}:{:02} {}\n", DAYS[wday.rem_euclid(7) as usize], MONTHS[mon.rem_euclid(12) as usize], mday, hour, min, sec, 1900 + year)
-        })
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        local_time(self.modif).map_or_else(
+            String::new,
+            |(sec, min, hour, mday, mon, year, wday)| {
+                format!(
+                    "{} {} {:2} {:02}:{:02}:{:02} {}\n",
+                    DAYS[wday.rem_euclid(7) as usize],
+                    MONTHS[mon.rem_euclid(12) as usize],
+                    mday,
+                    hour,
+                    min,
+                    sec,
+                    1900 + year
+                )
+            },
+        )
     }
 
     fn modif_digits(&self) -> String {
-        local_time(self.modif).map_or_else(String::new, |(_, min, hour, mday, mon, year, _)| format!("{:02}/{:02}/{:4} {:02}:{:02}", mday, mon + 1, year + 1900, hour, min))
+        local_time(self.modif).map_or_else(String::new, |(_, min, hour, mday, mon, year, _)| {
+            format!(
+                "{:02}/{:02}/{:4} {:02}:{:02}",
+                mday,
+                mon + 1,
+                year + 1900,
+                hour,
+                min
+            )
+        })
     }
 }
 
@@ -510,8 +655,14 @@ impl Core {
         if !self.host().file_exists(&converted) {
             return None;
         }
-        let file = FsFile { name: name.unwrap_or("").to_string(), ..FsFile::default() };
-        self.kept.fs_files.borrow_mut().insert(converted, file.clone());
+        let file = FsFile {
+            name: name.unwrap_or("").to_string(),
+            ..FsFile::default()
+        };
+        self.kept
+            .fs_files
+            .borrow_mut()
+            .insert(converted, file.clone());
         Some(file)
     }
 
@@ -521,8 +672,16 @@ impl Core {
             return None;
         }
         let dir = self.data_dir().trim_end_matches(['/', '\\']);
-        let game = Path::new(dir).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let file = format!("{}{}{}", self.saves_root(), name, saved_game_extension(&game));
+        let game = Path::new(dir)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file = format!(
+            "{}{}{}",
+            self.saves_root(),
+            name,
+            saved_game_extension(&game)
+        );
         let mut save = SavedGame::default();
         save.read(Path::new(&file)).then_some(save)
     }
@@ -536,12 +695,17 @@ fn join(root: &str, file: Option<&str>) -> String {
 /// ".../textures/act/act_body.ntex").
 pub fn converted_name(path: &str) -> String {
     const RENAMED: [(&str, &str); 3] = [(".dds", ".ntex"), (".ogf", ".nmesh"), (".omf", ".nanim")];
-    let Some(dot) = path.rfind('.') else { return path.to_string() };
+    let Some(dot) = path.rfind('.') else {
+        return path.to_string();
+    };
     if path[dot..].contains('/') {
         return path.to_string();
     }
     let extension = lower(&path[dot..]);
-    RENAMED.iter().find(|r| r.0 == extension).map_or_else(|| path.to_string(), |r| format!("{}{}", &path[..dot], r.1))
+    RENAMED
+        .iter()
+        .find(|r| r.0 == extension)
+        .map_or_else(|| path.to_string(), |r| format!("{}{}", &path[..dot], r.1))
 }
 
 fn without_extension(name: &str) -> String {
@@ -550,10 +714,41 @@ fn without_extension(name: &str) -> String {
 
 fn register_file_system(lua: &mut Lua) -> Result<(), String> {
     lua.class::<FsFile>("fs_file")
-        .property("name", |s| { let v = s.with(1, |f: &FsFile| f.name.clone())?; push_text(s, &v) }, None)
-        .property("size_real", |s| { let v = s.with(1, |f: &FsFile| f.size_real)?; s.push_number(f64::from(v)); Ok(1) }, None)
-        .property("size_compressed", |s| { let v = s.with(1, |f: &FsFile| f.size_compressed)?; s.push_number(f64::from(v)); Ok(1) }, None)
-        .property("modif", |s| { let v = s.with(1, |f: &FsFile| f.modif)?; s.push_number(f64::from(v)); Ok(1) }, None)
+        .property(
+            "name",
+            |s| {
+                let v = s.with(1, |f: &FsFile| f.name.clone())?;
+                push_text(s, &v)
+            },
+            None,
+        )
+        .property(
+            "size_real",
+            |s| {
+                let v = s.with(1, |f: &FsFile| f.size_real)?;
+                s.push_number(f64::from(v));
+                Ok(1)
+            },
+            None,
+        )
+        .property(
+            "size_compressed",
+            |s| {
+                let v = s.with(1, |f: &FsFile| f.size_compressed)?;
+                s.push_number(f64::from(v));
+                Ok(1)
+            },
+            None,
+        )
+        .property(
+            "modif",
+            |s| {
+                let v = s.with(1, |f: &FsFile| f.modif)?;
+                s.push_number(f64::from(v));
+                Ok(1)
+            },
+            None,
+        )
         .register()?;
     lua.class::<FsHandle>("FS")
         .constant("FS_sort_by_name_up", 0.0)
@@ -573,14 +768,20 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
                 let (alias, file) = (text(s, 2), text(s, 3));
                 let root = core.fs_root(alias.as_deref());
                 if root.is_empty() {
-                    core.report_missing(&format!("FS path alias {}", alias.as_deref().unwrap_or("?")));
+                    core.report_missing(&format!(
+                        "FS path alias {}",
+                        alias.as_deref().unwrap_or("?")
+                    ));
                     None
                 } else {
                     core.fs_find(&join(&root, file.as_deref()), file.as_deref())
                 }
             } else {
                 let path = text(s, 2);
-                core.fs_find(&path.as_deref().unwrap_or("").replace('\\', "/"), path.as_deref())
+                core.fs_find(
+                    &path.as_deref().unwrap_or("").replace('\\', "/"),
+                    path.as_deref(),
+                )
             };
             match found {
                 Some(file) => s.push_object(file).map(|()| 1),
@@ -607,7 +808,15 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
             let root = core.fs_root(alias.as_deref());
             if !root.is_empty() && flags & 1 != 0 {
                 for f in list_saved_games(Path::new(&root), mask.as_deref().unwrap_or("*")) {
-                    list.items.push(FsItem { name: if flags & 4 != 0 { without_extension(&f.name) } else { f.name.clone() }, size: f.size as u32, modif: f.modified as u32 });
+                    list.items.push(FsItem {
+                        name: if flags & 4 != 0 {
+                            without_extension(&f.name)
+                        } else {
+                            f.name.clone()
+                        },
+                        size: f.size as u32,
+                        modif: f.modified as u32,
+                    });
                 }
             }
             s.push_object(list).map(|()| 1)
@@ -616,7 +825,11 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
             // file_list_open(alias, flags) or file_list_open(alias, folder, flags)
             let Some(core) = s.core() else { return Ok(0) };
             let alias = text(s, 2);
-            let (folder, flags) = if s.top() >= 4 { (text(s, 3), unsigned(s, 4)) } else { (None, unsigned(s, 3)) };
+            let (folder, flags) = if s.top() >= 4 {
+                (text(s, 3), unsigned(s, 4))
+            } else {
+                (None, unsigned(s, 3))
+            };
             let mut list = FsFileList::default();
             let mut root = core.fs_root(alias.as_deref());
             if !root.is_empty() && flags & 1 != 0 {
@@ -624,7 +837,11 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
                     root = format!("{}/", join(&root, Some(&folder)));
                 }
                 for f in list_saved_games(Path::new(&root), "*") {
-                    list.names.push(if flags & 4 != 0 { without_extension(&f.name) } else { f.name });
+                    list.names.push(if flags & 4 != 0 {
+                        without_extension(&f.name)
+                    } else {
+                        f.name
+                    });
                 }
             }
             s.push_object(list).map(|()| 1)
@@ -655,20 +872,36 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
     lua.class::<FsItem>("FS_item")
         .method("NameFull", |this, s| push_text(s, &this.name))
         .method("NameShort", |this, s| push_text(s, &this.name))
-        .method("Size", |this, s| { s.push_number(f64::from(this.size)); Ok(1) })
-        .method("ModifDigitOnly", |this, s| push_text(s, &this.modif_digits()))
+        .method("Size", |this, s| {
+            s.push_number(f64::from(this.size));
+            Ok(1)
+        })
+        .method("ModifDigitOnly", |this, s| {
+            push_text(s, &this.modif_digits())
+        })
         .method("Modif", |this, s| push_text(s, &this.modif_text()))
         .register()?;
     lua.class::<FsFileListEx>("FS_file_list_ex")
-        .method("Size", |this, s| { s.push_number(this.items.len() as f64); Ok(1) })
+        .method("Size", |this, s| {
+            s.push_number(this.items.len() as f64);
+            Ok(1)
+        })
         .method("GetAt", |this, s| {
-            let item = this.items.get(unsigned(s, 2) as usize).cloned().unwrap_or_default();
+            let item = this
+                .items
+                .get(unsigned(s, 2) as usize)
+                .cloned()
+                .unwrap_or_default();
             s.push_object(item).map(|()| 1)
         })
         .method("Sort", |this, s| {
             match unsigned(s, 2) {
-                0 => this.items.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes())),
-                1 => this.items.sort_by(|a, b| b.name.as_bytes().cmp(a.name.as_bytes())),
+                0 => this
+                    .items
+                    .sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes())),
+                1 => this
+                    .items
+                    .sort_by(|a, b| b.name.as_bytes().cmp(a.name.as_bytes())),
                 2 => this.items.sort_by_key(|a| a.size),
                 3 => this.items.sort_by(|a, b| b.size.cmp(&a.size)),
                 4 => this.items.sort_by_key(|a| a.modif),
@@ -678,9 +911,22 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
         })
         .register()?;
     lua.class::<FsFileList>("FS_file_list")
-        .method("Size", |this, s| { s.push_number(this.names.len() as f64); Ok(1) })
-        .method("GetAt", |this, s| { let name = this.names.get(unsigned(s, 2) as usize).cloned().unwrap_or_default(); push_text(s, &name) })
-        .method("Free", |this, _| { this.names.clear(); Ok(0) })
+        .method("Size", |this, s| {
+            s.push_number(this.names.len() as f64);
+            Ok(1)
+        })
+        .method("GetAt", |this, s| {
+            let name = this
+                .names
+                .get(unsigned(s, 2) as usize)
+                .cloned()
+                .unwrap_or_default();
+            push_text(s, &name)
+        })
+        .method("Free", |this, _| {
+            this.names.clear();
+            Ok(0)
+        })
         .register()?;
     lua.register("getFS", |s| s.push_object(FsHandle).map(|()| 1));
     Ok(())
@@ -698,16 +944,31 @@ fn register_saved_games(lua: &mut Lua) -> Result<(), String> {
     lua.class::<SavedGameWrapper>("CSavedGameWrapper")
         .constructor(|s| {
             let name = text(s, 2).unwrap_or_default();
-            Ok(SavedGameWrapper { save: s.core().and_then(|core| core.read_saved_game(&name)).unwrap_or_default() })
+            Ok(SavedGameWrapper {
+                save: s
+                    .core()
+                    .and_then(|core| core.read_saved_game(&name))
+                    .unwrap_or_default(),
+            })
         })
-        .method("game_time", |this, s| s.push_object(XrTime(this.save.game_time)).map(|()| 1))
-        .method("level_id", |_, s| { s.push_number(0.0); Ok(1) })
+        .method("game_time", |this, s| {
+            s.push_object(XrTime(this.save.game_time)).map(|()| 1)
+        })
+        .method("level_id", |_, s| {
+            s.push_number(0.0);
+            Ok(1)
+        })
         .method("level_name", |this, s| push_text(s, &this.save.level))
-        .method("actor_health", |this, s| { s.push_number(f64::from(this.save.actor_health as f32)); Ok(1) })
+        .method("actor_health", |this, s| {
+            s.push_number(f64::from(this.save.actor_health as f32));
+            Ok(1)
+        })
         .register()?;
     lua.register("valid_saved_game", |s| {
         let name = text(s, 1).unwrap_or_default();
-        let valid = s.core().is_some_and(|core| core.read_saved_game(&name).is_some());
+        let valid = s
+            .core()
+            .is_some_and(|core| core.read_saved_game(&name).is_some());
         s.push_bool(valid);
         Ok(1)
     });

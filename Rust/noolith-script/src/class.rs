@@ -66,7 +66,6 @@ pub(crate) fn set_drop_instance(function: DropInstance) {
     let _ = DROP_INSTANCE.set(function);
 }
 
-
 // The registry keys of the two metatables, and the mark of a property (their addresses are
 // what count). luabind tells its own functions by their addresses; Rust doesn't promise a
 // function one address, so a property is told by this mark and an object by its metatable.
@@ -75,7 +74,19 @@ static INSTANCE_METATABLE_KEY: u8 = 2;
 static PROPERTY_MARK: u8 = 3;
 
 const OPERATORS: [&CStr; 14] = [
-    c"__add", c"__sub", c"__mul", c"__div", c"__mod", c"__pow", c"__lt", c"__le", c"__eq", c"__call", c"__unm", c"__tostring", c"__concat",
+    c"__add",
+    c"__sub",
+    c"__mul",
+    c"__div",
+    c"__mod",
+    c"__pow",
+    c"__lt",
+    c"__le",
+    c"__eq",
+    c"__call",
+    c"__unm",
+    c"__tostring",
+    c"__concat",
     c"__len",
 ];
 
@@ -94,7 +105,10 @@ unsafe fn get_default_table(l: *mut lua_State, class: *mut ClassRep) {
 
 /// `property_tag`: a property is a closure of this function over its get and set functions.
 unsafe extern "C-unwind" fn property_tag(l: *mut lua_State) -> c_int {
-    lua_pushstring(l, c"luabind: property_tag function can't be called".as_ptr());
+    lua_pushstring(
+        l,
+        c"luabind: property_tag function can't be called".as_ptr(),
+    );
     lua_error(l)
 }
 
@@ -102,7 +116,10 @@ unsafe extern "C-unwind" fn property_tag(l: *mut lua_State) -> c_int {
 unsafe extern "C-unwind" fn make_property(l: *mut lua_State) -> c_int {
     let args = lua_gettop(l);
     if args == 0 || args > 2 {
-        lua_pushstring(l, c"make_property() called with wrong number of arguments.".as_ptr());
+        lua_pushstring(
+            l,
+            c"make_property() called with wrong number of arguments.".as_ptr(),
+        );
         lua_error(l);
     }
     if args == 1 {
@@ -118,7 +135,8 @@ unsafe fn is_property(l: *mut lua_State) -> bool {
     if lua_tocfunction(l, -1).is_none() || lua_getupvalue(l, -1, 3).is_null() {
         return false;
     }
-    let mark = lua_type(l, -1) == LUA_TLIGHTUSERDATA && lua_touserdata(l, -1) == &PROPERTY_MARK as *const u8 as *mut c_void;
+    let mark = lua_type(l, -1) == LUA_TLIGHTUSERDATA
+        && lua_touserdata(l, -1) == &PROPERTY_MARK as *const u8 as *mut c_void;
     lua_pop(l, 1);
     mark
 }
@@ -239,7 +257,10 @@ unsafe extern "C-unwind" fn create_class_stage1(l: *mut lua_State) -> c_int {
     }
     let name = lua_tolstring(l, 1, std::ptr::null_mut());
     if CStr::from_ptr(name).to_bytes().len() != lua_objlen(l, 1) {
-        lua_pushstring(l, c"luabind does not support class names with extra nulls".as_ptr());
+        lua_pushstring(
+            l,
+            c"luabind does not support class names with extra nulls".as_ptr(),
+        );
         lua_error(l);
     }
 
@@ -371,9 +392,17 @@ unsafe extern "C-unwind" fn constructor_dispatcher(l: *mut lua_State) -> c_int {
     let made = lua_touserdata(l, -1).cast::<ObjectRep>();
     if !made.is_null() && needs_instance(class) && (*made).instance.is_null() {
         if !(*class).lua_class {
-            lua_pushfstring(l, c"no constructor of %s takes these arguments".as_ptr(), (*class).name);
+            lua_pushfstring(
+                l,
+                c"no constructor of %s takes these arguments".as_ptr(),
+                (*class).name,
+            );
         } else {
-            lua_pushfstring(l, c"%s was made without its C++ base (its __init didn't construct it)".as_ptr(), (*class).name);
+            lua_pushfstring(
+                l,
+                c"%s was made without its C++ base (its __init didn't construct it)".as_ptr(),
+                (*class).name,
+            );
         }
         lua_error(l);
     }
@@ -440,7 +469,12 @@ unsafe extern "C-unwind" fn class_gettable(l: *mut lua_State) -> c_int {
         }
         lua_pop(l, 2);
     }
-    lua_pushfstring(l, c"no static '%s' in class '%s'".as_ptr(), key, (*class).name);
+    lua_pushfstring(
+        l,
+        c"no static '%s' in class '%s'".as_ptr(),
+        key,
+        (*class).name,
+    );
     lua_error(l)
 }
 
@@ -483,7 +517,11 @@ unsafe extern "C-unwind" fn set_instance_value(l: *mut lua_State) -> c_int {
         // this member is a property, extract the "set" function and call it.
         lua_getupvalue(l, -1, 2);
         if lua_isnil(l, -1) {
-            lua_pushfstring(l, c"property '%s' is read only".as_ptr(), lua_tolstring(l, 2, std::ptr::null_mut()));
+            lua_pushfstring(
+                l,
+                c"property '%s' is read only".as_ptr(),
+                lua_tolstring(l, 2, std::ptr::null_mut()),
+            );
             lua_error(l);
         }
         lua_pushvalue(l, 1);
@@ -714,7 +752,12 @@ pub(crate) unsafe fn derive_engine(l: *mut lua_State, class: *mut ClassRep, base
 }
 
 /// Gives an engine class a named number (an enum's value).
-pub(crate) unsafe fn set_constant(l: *mut lua_State, class: *mut ClassRep, name: &CStr, value: f64) {
+pub(crate) unsafe fn set_constant(
+    l: *mut lua_State,
+    class: *mut ClassRep,
+    name: &CStr,
+    value: f64,
+) {
     if (*class).constants == LUA_NOREF {
         lua_newtable(l);
         (*class).constants = luaL_ref(l, LUA_REGISTRYINDEX);

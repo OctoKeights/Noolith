@@ -23,7 +23,11 @@ pub struct NetPacket {
 
 impl NetPacket {
     pub fn new(data: Vec<u8>) -> NetPacket {
-        NetPacket { data, read_pos: 0, failed: false }
+        NetPacket {
+            data,
+            read_pos: 0,
+            failed: false,
+        }
     }
 
     fn get<const N: usize>(&mut self) -> [u8; N] {
@@ -319,7 +323,9 @@ macro_rules! writer {
 
 /// Registers `net_packet`.
 pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
-    let mut b = lua.class::<ScriptPacket>("net_packet").constructor(|_| Ok(ScriptPacket::default()));
+    let mut b = lua
+        .class::<ScriptPacket>("net_packet")
+        .constructor(|_| Ok(ScriptPacket::default()));
     writer!(b, "w_begin", w_begin, |s| int(s, 2) as u16);
     reader!(b, "w_tell", w_tell);
     b = b.method("w_vec3", |this, stack| {
@@ -330,18 +336,24 @@ pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
     writer!(b, "w_float", w_float, |s| float(s, 2));
     writer!(b, "w_u64", w_u64, |s| f64_to_u64(s.number_lenient(2)));
     writer!(b, "w_s64", w_s64, |s| s.number_lenient(2) as i64);
-    writer!(b, "w_u32", w_u32, |s| noolith_data::cpp::f64_to_u32(s.number_lenient(2)));
+    writer!(b, "w_u32", w_u32, |s| noolith_data::cpp::f64_to_u32(
+        s.number_lenient(2)
+    ));
     writer!(b, "w_s32", w_s32, |s| int(s, 2));
     writer!(b, "w_u16", w_u16, |s| int(s, 2) as u16);
     writer!(b, "w_s16", w_s16, |s| int(s, 2) as i16);
     writer!(b, "w_u8", w_u8, |s| int(s, 2) as u8);
     writer!(b, "w_bool", w_bool, |s| s.boolean(2));
     b = b.method("w_float_q16", |this, stack| {
-        this.0.borrow_mut().w_float_q16(float(stack, 2), float(stack, 3), float(stack, 4));
+        this.0
+            .borrow_mut()
+            .w_float_q16(float(stack, 2), float(stack, 3), float(stack, 4));
         Ok(0)
     });
     b = b.method("w_float_q8", |this, stack| {
-        this.0.borrow_mut().w_float_q8(float(stack, 2), float(stack, 3), float(stack, 4));
+        this.0
+            .borrow_mut()
+            .w_float_q8(float(stack, 2), float(stack, 3), float(stack, 4));
         Ok(0)
     });
     writer!(b, "w_angle16", w_angle16, |s| float(s, 2));
@@ -363,10 +375,16 @@ pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
     });
     // (out_value: the position comes back.)
     reader!(b, "w_chunk_open8", w_chunk_open8);
-    writer!(b, "w_chunk_close8", w_chunk_close8, |s| noolith_data::cpp::f64_to_u32(s.number_lenient(2)));
+    writer!(b, "w_chunk_close8", w_chunk_close8, |s| {
+        noolith_data::cpp::f64_to_u32(s.number_lenient(2))
+    });
     reader!(b, "w_chunk_open16", w_chunk_open16);
-    writer!(b, "w_chunk_close16", w_chunk_close16, |s| noolith_data::cpp::f64_to_u32(s.number_lenient(2)));
-    writer!(b, "r_seek", r_seek, |s| noolith_data::cpp::f64_to_u32(s.number_lenient(2)));
+    writer!(b, "w_chunk_close16", w_chunk_close16, |s| {
+        noolith_data::cpp::f64_to_u32(s.number_lenient(2))
+    });
+    writer!(b, "r_seek", r_seek, |s| noolith_data::cpp::f64_to_u32(
+        s.number_lenient(2)
+    ));
     reader!(b, "r_tell", r_tell);
     b = b.method("r_vec3", |this, stack| {
         let v = this.0.borrow_mut().r_vec3();
@@ -388,12 +406,18 @@ pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
     reader!(b, "r_u8", r_u8);
     reader!(b, "r_s8", r_s8);
     b = b.method("r_float_q16", |this, stack| {
-        let v = this.0.borrow_mut().r_float_q16(float(stack, 2), float(stack, 3));
+        let v = this
+            .0
+            .borrow_mut()
+            .r_float_q16(float(stack, 2), float(stack, 3));
         stack.push_number(v as f64);
         Ok(1)
     });
     b = b.method("r_float_q8", |this, stack| {
-        let v = this.0.borrow_mut().r_float_q8(float(stack, 2), float(stack, 3));
+        let v = this
+            .0
+            .borrow_mut()
+            .r_float_q8(float(stack, 2), float(stack, 3));
         stack.push_number(v as f64);
         Ok(1)
     });
@@ -415,7 +439,12 @@ pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
         Ok(1)
     });
     reader!(b, "r_elapsed", r_elapsed);
-    writer!(b, "r_advance", r_skip, |s| noolith_data::cpp::f64_to_u32(s.number_lenient(2)) as usize);
+    writer!(
+        b,
+        "r_advance",
+        r_skip,
+        |s| noolith_data::cpp::f64_to_u32(s.number_lenient(2)) as usize
+    );
     b = b.method("r_eof", |this, stack| {
         let v = this.0.borrow().r_eof();
         stack.push_bool(v);

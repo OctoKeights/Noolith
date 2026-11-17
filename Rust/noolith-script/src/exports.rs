@@ -82,7 +82,12 @@ fn vector_new(stack: &mut Stack) -> Result<Fvector, String> {
 
 /// The four forms `add`, `sub`, `mul` and `div` share: (number), (vector), (vector, vector),
 /// (vector, number).
-fn arithmetic(stack: &mut Stack, name: &str, with_vector: fn(Fvector, Fvector) -> Fvector, with_scalar: fn(Fvector, f32) -> Fvector) -> Result<i32, String> {
+fn arithmetic(
+    stack: &mut Stack,
+    name: &str,
+    with_vector: fn(Fvector, Fvector) -> Fvector,
+    with_scalar: fn(Fvector, f32) -> Fvector,
+) -> Result<i32, String> {
     let this = this(stack)?;
     let result = match (arg(stack, 2), arg(stack, 3)) {
         (Arg::Number(s), Arg::None) => with_scalar(this, s),
@@ -95,7 +100,11 @@ fn arithmetic(stack: &mut Stack, name: &str, with_vector: fn(Fvector, Fvector) -
 }
 
 /// The two forms `min`, `max`, `average` share: (vector) with this one, or (vector, vector).
-fn pairwise(stack: &mut Stack, name: &str, f: fn(Fvector, Fvector) -> Fvector) -> Result<i32, String> {
+fn pairwise(
+    stack: &mut Stack,
+    name: &str,
+    f: fn(Fvector, Fvector) -> Fvector,
+) -> Result<i32, String> {
     let this = this(stack)?;
     let result = match (arg(stack, 2), arg(stack, 3)) {
         (Arg::Vector(v), Arg::None) => f(this, v),
@@ -178,7 +187,11 @@ pub fn register_core(lua: &mut Lua) {
     lua.register("log1", log);
     // ErrorLog: X-Ray logs the message and stops on R_ASSERT2. Here the script stops with a Lua
     // error that keeps the message.
-    lua.register("error_log", |s| Err(runtime_error(&s.string(1).unwrap_or_else(|_| "error_log".to_string()))));
+    lua.register("error_log", |s| {
+        Err(runtime_error(
+            &s.string(1).unwrap_or_else(|_| "error_log".to_string()),
+        ))
+    });
     lua.register("flush", |_| Ok(0));
     lua.register("flush1", |_| Ok(0));
     lua.register("prefetch", |s| {
@@ -188,19 +201,52 @@ pub fn register_core(lua: &mut Lua) {
         }
         Ok(0)
     });
-    lua.register("bit_and", |s| { let v = int_arg(s, 1) & int_arg(s, 2); s.push_number(f64::from(v)); Ok(1) });
-    lua.register("bit_or", |s| { let v = int_arg(s, 1) | int_arg(s, 2); s.push_number(f64::from(v)); Ok(1) });
-    lua.register("bit_xor", |s| { let v = int_arg(s, 1) ^ int_arg(s, 2); s.push_number(f64::from(v)); Ok(1) });
-    lua.register("bit_not", |s| { let v = !int_arg(s, 1); s.push_number(f64::from(v)); Ok(1) });
-    lua.register("editor", |s| { s.push_bool(false); Ok(1) });
-    lua.register("user_name", |s| { s.push(&Value::Str("player".to_string())); Ok(1) });
-    lua.register("command_line", |s| { s.push(&Value::Str(String::new())); Ok(1) });
-    lua.register("app_ready", |s| { s.push_bool(true); Ok(1) });
-    lua.register("IsGameTypeSingle", |s| { s.push_bool(true); Ok(1) });
+    lua.register("bit_and", |s| {
+        let v = int_arg(s, 1) & int_arg(s, 2);
+        s.push_number(f64::from(v));
+        Ok(1)
+    });
+    lua.register("bit_or", |s| {
+        let v = int_arg(s, 1) | int_arg(s, 2);
+        s.push_number(f64::from(v));
+        Ok(1)
+    });
+    lua.register("bit_xor", |s| {
+        let v = int_arg(s, 1) ^ int_arg(s, 2);
+        s.push_number(f64::from(v));
+        Ok(1)
+    });
+    lua.register("bit_not", |s| {
+        let v = !int_arg(s, 1);
+        s.push_number(f64::from(v));
+        Ok(1)
+    });
+    lua.register("editor", |s| {
+        s.push_bool(false);
+        Ok(1)
+    });
+    lua.register("user_name", |s| {
+        s.push(&Value::Str("player".to_string()));
+        Ok(1)
+    });
+    lua.register("command_line", |s| {
+        s.push(&Value::Str(String::new()));
+        Ok(1)
+    });
+    lua.register("app_ready", |s| {
+        s.push_bool(true);
+        Ok(1)
+    });
+    lua.register("IsGameTypeSingle", |s| {
+        s.push_bool(true);
+        Ok(1)
+    });
     // The option to save at important moments (psActorFlags' AF_IMPORTANT_SAVE,
     // g_important_save).
     lua.register("IsImportantSave", |s| {
-        let on = s.core().is_some_and(|core| core.with_console(|console| console.get_bool("g_important_save")));
+        let on = s
+            .core()
+            .is_some_and(|core| core.with_console(|console| console.get_bool("g_important_save")));
         s.push_bool(on);
         Ok(1)
     });
@@ -215,86 +261,271 @@ pub fn register_core(lua: &mut Lua) {
 pub fn register_vector(lua: &mut Lua) -> Result<(), String> {
     lua.class::<Fvector>("vector")
         .constructor(vector_new)
-        .property("x", method!(|s| { let v = this(s)?; number(s, v.x) }), Some(|s| { let n = s.number_lenient(2) as f32; let _ = s.with_mut(1, |v: &mut Fvector| v.x = n); Ok(0) }))
-        .property("y", method!(|s| { let v = this(s)?; number(s, v.y) }), Some(|s| { let n = s.number_lenient(2) as f32; let _ = s.with_mut(1, |v: &mut Fvector| v.y = n); Ok(0) }))
-        .property("z", method!(|s| { let v = this(s)?; number(s, v.z) }), Some(|s| { let n = s.number_lenient(2) as f32; let _ = s.with_mut(1, |v: &mut Fvector| v.z = n); Ok(0) }))
-        .function("set", method!(|s| {
-            let value = match (arg(s, 2), arg(s, 3), arg(s, 4)) {
-                (Arg::Number(x), Arg::Number(y), Arg::Number(z)) => Fvector::new(x, y, z),
-                (Arg::Vector(v), Arg::None, Arg::None) => v,
-                _ => return Err(mismatch("set")),
-            };
-            changed(s, value)
-        }))
-        .function("add", method!(|s| arithmetic(s, "add", Fvector::add, Fvector::add_scalar)))
-        .function("sub", method!(|s| arithmetic(s, "sub", Fvector::sub, Fvector::sub_scalar)))
-        .function("mul", method!(|s| arithmetic(s, "mul", Fvector::mul, Fvector::mul_scalar)))
-        .function("div", method!(|s| arithmetic(s, "div", Fvector::div, Fvector::div_scalar)))
+        .property(
+            "x",
+            method!(|s| {
+                let v = this(s)?;
+                number(s, v.x)
+            }),
+            Some(|s| {
+                let n = s.number_lenient(2) as f32;
+                let _ = s.with_mut(1, |v: &mut Fvector| v.x = n);
+                Ok(0)
+            }),
+        )
+        .property(
+            "y",
+            method!(|s| {
+                let v = this(s)?;
+                number(s, v.y)
+            }),
+            Some(|s| {
+                let n = s.number_lenient(2) as f32;
+                let _ = s.with_mut(1, |v: &mut Fvector| v.y = n);
+                Ok(0)
+            }),
+        )
+        .property(
+            "z",
+            method!(|s| {
+                let v = this(s)?;
+                number(s, v.z)
+            }),
+            Some(|s| {
+                let n = s.number_lenient(2) as f32;
+                let _ = s.with_mut(1, |v: &mut Fvector| v.z = n);
+                Ok(0)
+            }),
+        )
+        .function(
+            "set",
+            method!(|s| {
+                let value = match (arg(s, 2), arg(s, 3), arg(s, 4)) {
+                    (Arg::Number(x), Arg::Number(y), Arg::Number(z)) => Fvector::new(x, y, z),
+                    (Arg::Vector(v), Arg::None, Arg::None) => v,
+                    _ => return Err(mismatch("set")),
+                };
+                changed(s, value)
+            }),
+        )
+        .function(
+            "add",
+            method!(|s| arithmetic(s, "add", Fvector::add, Fvector::add_scalar)),
+        )
+        .function(
+            "sub",
+            method!(|s| arithmetic(s, "sub", Fvector::sub, Fvector::sub_scalar)),
+        )
+        .function(
+            "mul",
+            method!(|s| arithmetic(s, "mul", Fvector::mul, Fvector::mul_scalar)),
+        )
+        .function(
+            "div",
+            method!(|s| arithmetic(s, "div", Fvector::div, Fvector::div_scalar)),
+        )
         .function("invert", method!(|s| unary(s, "invert", Fvector::invert)))
         .function("min", method!(|s| pairwise(s, "min", Fvector::min)))
         .function("max", method!(|s| pairwise(s, "max", Fvector::max)))
-        .function("abs", method!(|s| { let v = one_vector(s, "abs")?; changed(s, v.abs()) }))
-        .function("similar", method!(|s| {
-            let this = this(s)?;
-            let Arg::Vector(v) = arg(s, 2) else { return Err(mismatch("similar")) };
-            let e = s.number_lenient(3) as f32;
-            s.push_bool(this.similar(v, e));
-            Ok(1)
-        }))
-        .function("set_length", method!(|s| { let this = this(s)?; let l = s.number_lenient(2) as f32; changed(s, this.set_length(l)) }))
-        .function("align", method!(|s| { let this = this(s)?; changed(s, this.align()) }))
-        .function("clamp", method!(|s| {
-            let this = this(s)?;
-            let value = match (arg(s, 2), arg(s, 3)) {
-                (Arg::Vector(limit), Arg::None) => this.clamp(limit),
-                (Arg::Vector(lo), Arg::Vector(hi)) => this.clamp_between(lo, hi),
-                _ => return Err(mismatch("clamp")),
-            };
-            changed(s, value)
-        }))
-        .function("inertion", method!(|s| {
-            let this = this(s)?;
-            let Arg::Vector(p) = arg(s, 2) else { return Err(mismatch("inertion")) };
-            let v = s.number_lenient(3) as f32;
-            changed(s, this.inertion(p, v))
-        }))
-        .function("average", method!(|s| pairwise(s, "average", Fvector::average)))
-        .function("lerp", method!(|s| {
-            let (Arg::Vector(a), Arg::Vector(b)) = (arg(s, 2), arg(s, 3)) else { return Err(mismatch("lerp")) };
-            let t = s.number_lenient(4) as f32;
-            changed(s, Fvector::lerp(a, b, t))
-        }))
-        .function("mad", method!(|s| {
-            let this = this(s)?;
-            let value = match (arg(s, 2), arg(s, 3), arg(s, 4)) {
-                (Arg::Vector(d), Arg::Number(m), Arg::None) => this.mad(d, m),
-                (Arg::Vector(p), Arg::Vector(d), Arg::Number(m)) => p.mad(d, m),
-                (Arg::Vector(d), Arg::Vector(scale), Arg::None) => this.mad_vector(d, scale),
-                (Arg::Vector(p), Arg::Vector(d), Arg::Vector(scale)) => p.mad_vector(d, scale),
-                _ => return Err(mismatch("mad")),
-            };
-            changed(s, value)
-        }))
-        .function("square_magnitude", method!(|s| { let this = this(s)?; number(s, this.square_magnitude()) }))
-        .function("magnitude", method!(|s| { let this = this(s)?; number(s, this.magnitude()) }))
-        .function("normalize_magnitude", method!(|s| {
-            let mut this = this(s)?;
-            let length = this.normalize_magnitude();
-            s.put(1, this).map_err(|_| QUIET.to_string())?;
-            number(s, length)
-        }))
-        .function("normalize", method!(|s| unary(s, "normalize", Fvector::normalize)))
-        .function("normalize_safe", method!(|s| unary(s, "normalize_safe", Fvector::normalize_safe)))
-        .function("dotproduct", method!(|s| { let this = this(s)?; let v = one_vector(s, "dotproduct")?; number(s, this.dotproduct(v)) }))
-        .function("crossproduct", method!(|s| { let (a, b) = two_vectors(s, "crossproduct")?; changed(s, Fvector::crossproduct(a, b)) }))
-        .function("distance_to_xz", method!(|s| { let this = this(s)?; let v = one_vector(s, "distance_to_xz")?; number(s, this.distance_to_xz(v)) }))
-        .function("distance_to_sqr", method!(|s| { let this = this(s)?; let v = one_vector(s, "distance_to_sqr")?; number(s, this.distance_to_sqr(v)) }))
-        .function("distance_to", method!(|s| { let this = this(s)?; let v = one_vector(s, "distance_to")?; number(s, this.distance_to(v)) }))
-        .function("getH", method!(|s| { let this = this(s)?; number(s, this.get_h()) }))
-        .function("getP", method!(|s| { let this = this(s)?; number(s, this.get_p()) }))
-        .function("setHP", method!(|s| { let (h, p) = (s.number_lenient(2) as f32, s.number_lenient(3) as f32); this(s)?; changed(s, Fvector::from_hp(h, p)) }))
-        .function("random_dir", method!(|s| { this(s)?; changed(s, Fvector::random_dir()) }))
-        .function("reflect", method!(|s| { let (d, n) = two_vectors(s, "reflect")?; this(s)?; changed(s, Fvector::reflect(d, n)) }))
-        .function("slide", method!(|s| { let (d, n) = two_vectors(s, "slide")?; this(s)?; changed(s, Fvector::slide(d, n)) }))
+        .function(
+            "abs",
+            method!(|s| {
+                let v = one_vector(s, "abs")?;
+                changed(s, v.abs())
+            }),
+        )
+        .function(
+            "similar",
+            method!(|s| {
+                let this = this(s)?;
+                let Arg::Vector(v) = arg(s, 2) else {
+                    return Err(mismatch("similar"));
+                };
+                let e = s.number_lenient(3) as f32;
+                s.push_bool(this.similar(v, e));
+                Ok(1)
+            }),
+        )
+        .function(
+            "set_length",
+            method!(|s| {
+                let this = this(s)?;
+                let l = s.number_lenient(2) as f32;
+                changed(s, this.set_length(l))
+            }),
+        )
+        .function(
+            "align",
+            method!(|s| {
+                let this = this(s)?;
+                changed(s, this.align())
+            }),
+        )
+        .function(
+            "clamp",
+            method!(|s| {
+                let this = this(s)?;
+                let value = match (arg(s, 2), arg(s, 3)) {
+                    (Arg::Vector(limit), Arg::None) => this.clamp(limit),
+                    (Arg::Vector(lo), Arg::Vector(hi)) => this.clamp_between(lo, hi),
+                    _ => return Err(mismatch("clamp")),
+                };
+                changed(s, value)
+            }),
+        )
+        .function(
+            "inertion",
+            method!(|s| {
+                let this = this(s)?;
+                let Arg::Vector(p) = arg(s, 2) else {
+                    return Err(mismatch("inertion"));
+                };
+                let v = s.number_lenient(3) as f32;
+                changed(s, this.inertion(p, v))
+            }),
+        )
+        .function(
+            "average",
+            method!(|s| pairwise(s, "average", Fvector::average)),
+        )
+        .function(
+            "lerp",
+            method!(|s| {
+                let (Arg::Vector(a), Arg::Vector(b)) = (arg(s, 2), arg(s, 3)) else {
+                    return Err(mismatch("lerp"));
+                };
+                let t = s.number_lenient(4) as f32;
+                changed(s, Fvector::lerp(a, b, t))
+            }),
+        )
+        .function(
+            "mad",
+            method!(|s| {
+                let this = this(s)?;
+                let value = match (arg(s, 2), arg(s, 3), arg(s, 4)) {
+                    (Arg::Vector(d), Arg::Number(m), Arg::None) => this.mad(d, m),
+                    (Arg::Vector(p), Arg::Vector(d), Arg::Number(m)) => p.mad(d, m),
+                    (Arg::Vector(d), Arg::Vector(scale), Arg::None) => this.mad_vector(d, scale),
+                    (Arg::Vector(p), Arg::Vector(d), Arg::Vector(scale)) => p.mad_vector(d, scale),
+                    _ => return Err(mismatch("mad")),
+                };
+                changed(s, value)
+            }),
+        )
+        .function(
+            "square_magnitude",
+            method!(|s| {
+                let this = this(s)?;
+                number(s, this.square_magnitude())
+            }),
+        )
+        .function(
+            "magnitude",
+            method!(|s| {
+                let this = this(s)?;
+                number(s, this.magnitude())
+            }),
+        )
+        .function(
+            "normalize_magnitude",
+            method!(|s| {
+                let mut this = this(s)?;
+                let length = this.normalize_magnitude();
+                s.put(1, this).map_err(|_| QUIET.to_string())?;
+                number(s, length)
+            }),
+        )
+        .function(
+            "normalize",
+            method!(|s| unary(s, "normalize", Fvector::normalize)),
+        )
+        .function(
+            "normalize_safe",
+            method!(|s| unary(s, "normalize_safe", Fvector::normalize_safe)),
+        )
+        .function(
+            "dotproduct",
+            method!(|s| {
+                let this = this(s)?;
+                let v = one_vector(s, "dotproduct")?;
+                number(s, this.dotproduct(v))
+            }),
+        )
+        .function(
+            "crossproduct",
+            method!(|s| {
+                let (a, b) = two_vectors(s, "crossproduct")?;
+                changed(s, Fvector::crossproduct(a, b))
+            }),
+        )
+        .function(
+            "distance_to_xz",
+            method!(|s| {
+                let this = this(s)?;
+                let v = one_vector(s, "distance_to_xz")?;
+                number(s, this.distance_to_xz(v))
+            }),
+        )
+        .function(
+            "distance_to_sqr",
+            method!(|s| {
+                let this = this(s)?;
+                let v = one_vector(s, "distance_to_sqr")?;
+                number(s, this.distance_to_sqr(v))
+            }),
+        )
+        .function(
+            "distance_to",
+            method!(|s| {
+                let this = this(s)?;
+                let v = one_vector(s, "distance_to")?;
+                number(s, this.distance_to(v))
+            }),
+        )
+        .function(
+            "getH",
+            method!(|s| {
+                let this = this(s)?;
+                number(s, this.get_h())
+            }),
+        )
+        .function(
+            "getP",
+            method!(|s| {
+                let this = this(s)?;
+                number(s, this.get_p())
+            }),
+        )
+        .function(
+            "setHP",
+            method!(|s| {
+                let (h, p) = (s.number_lenient(2) as f32, s.number_lenient(3) as f32);
+                this(s)?;
+                changed(s, Fvector::from_hp(h, p))
+            }),
+        )
+        .function(
+            "random_dir",
+            method!(|s| {
+                this(s)?;
+                changed(s, Fvector::random_dir())
+            }),
+        )
+        .function(
+            "reflect",
+            method!(|s| {
+                let (d, n) = two_vectors(s, "reflect")?;
+                this(s)?;
+                changed(s, Fvector::reflect(d, n))
+            }),
+        )
+        .function(
+            "slide",
+            method!(|s| {
+                let (d, n) = two_vectors(s, "slide")?;
+                this(s)?;
+                changed(s, Fvector::slide(d, n))
+            }),
+        )
         .register()
 }

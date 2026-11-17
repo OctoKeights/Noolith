@@ -49,13 +49,28 @@ const HIT_TYPES: [HitType; HIT_TYPE_COUNT] = [
     HitType::PhysicStrike,
 ];
 
-const HIT_TYPE_NAMES: [&str; HIT_TYPE_COUNT] =
-    ["burn", "shock", "chemical_burn", "radiation", "telepatic", "wound", "fire_wound", "strike", "explosion", "wound_2", "light_burn", "physic_strike"];
+const HIT_TYPE_NAMES: [&str; HIT_TYPE_COUNT] = [
+    "burn",
+    "shock",
+    "chemical_burn",
+    "radiation",
+    "telepatic",
+    "wound",
+    "fire_wound",
+    "strike",
+    "explosion",
+    "wound_2",
+    "light_burn",
+    "physic_strike",
+];
 
 impl HitType {
     /// The hit type of a number (a save's, a script's); `None` out of range.
     pub fn from_index(index: i32) -> Option<HitType> {
-        usize::try_from(index).ok().and_then(|i| HIT_TYPES.get(i)).copied()
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| HIT_TYPES.get(i))
+            .copied()
     }
 
     pub fn index(self) -> usize {
@@ -71,7 +86,10 @@ pub fn hit_type_name(kind: HitType) -> &'static str {
 /// g_tfString2HitType; Wound for a name it doesn't know.
 pub fn hit_type_from_name(name: &str) -> HitType {
     let n = lower(name);
-    HIT_TYPE_NAMES.iter().position(|&known| known == n).map_or(HitType::Wound, |i| HIT_TYPES[i])
+    HIT_TYPE_NAMES
+        .iter()
+        .position(|&known| known == n)
+        .map_or(HitType::Wound, |i| HIT_TYPES[i])
 }
 
 /// The game's difficulty (egdNovice .. egdMaster), for hit powers, immunities and hit
@@ -87,12 +105,21 @@ pub enum Difficulty {
 }
 
 pub const DIFFICULTY_COUNT: usize = 4;
-const DIFFICULTIES: [Difficulty; DIFFICULTY_COUNT] = [Difficulty::Novice, Difficulty::Stalker, Difficulty::Veteran, Difficulty::Master];
-const DIFFICULTY_NAMES: [&str; DIFFICULTY_COUNT] = ["gd_novice", "gd_stalker", "gd_veteran", "gd_master"];
+const DIFFICULTIES: [Difficulty; DIFFICULTY_COUNT] = [
+    Difficulty::Novice,
+    Difficulty::Stalker,
+    Difficulty::Veteran,
+    Difficulty::Master,
+];
+const DIFFICULTY_NAMES: [&str; DIFFICULTY_COUNT] =
+    ["gd_novice", "gd_stalker", "gd_veteran", "gd_master"];
 
 impl Difficulty {
     pub fn from_index(index: i32) -> Option<Difficulty> {
-        usize::try_from(index).ok().and_then(|i| DIFFICULTIES.get(i)).copied()
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| DIFFICULTIES.get(i))
+            .copied()
     }
 
     pub fn index(self) -> usize {
@@ -108,14 +135,19 @@ pub fn difficulty_name(d: Difficulty) -> &'static str {
 /// Stalker for a name it doesn't know.
 pub fn difficulty_from_name(name: &str) -> Difficulty {
     let n = lower(name);
-    DIFFICULTY_NAMES.iter().position(|&known| known == n).map_or(Difficulty::Stalker, |i| DIFFICULTIES[i])
+    DIFFICULTY_NAMES
+        .iter()
+        .position(|&known| known == n)
+        .map_or(Difficulty::Stalker, |i| DIFFICULTIES[i])
 }
 
 /// The game's random numbers (X-Ray's ::Random): one stream, seedable for tests.
 static GAME_RANDOM: Mutex<Option<Mt19937>> = Mutex::new(None);
 
 fn with_game_random<T>(draw: impl FnOnce(&mut Mt19937) -> T) -> T {
-    let mut random = GAME_RANDOM.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut random = GAME_RANDOM
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     draw(random.get_or_insert_with(|| Mt19937::new(0x5EED_1234)))
 }
 
@@ -209,7 +241,9 @@ pub struct Immunities {
 
 impl Default for Immunities {
     fn default() -> Self {
-        Immunities { k: [1.0; HIT_TYPE_COUNT] }
+        Immunities {
+            k: [1.0; HIT_TYPE_COUNT],
+        }
     }
 }
 
@@ -264,14 +298,20 @@ pub struct BoneDamage {
 
 impl Default for BoneDamage {
     fn default() -> Self {
-        BoneDamage { default_hit: 1.0, default_wound: 1.0, bones: BTreeMap::new() }
+        BoneDamage {
+            default_hit: 1.0,
+            default_wound: 1.0,
+            bones: BTreeMap::new(),
+        }
     }
 }
 
 impl BoneDamage {
     pub fn load(&mut self, ini: &Ini, section: &str) {
         *self = BoneDamage::default();
-        let Some(s) = ini.find_section(section) else { return };
+        let Some(s) = ini.find_section(section) else {
+            return;
+        };
         if let Some(d) = s.find("default") {
             self.default_hit = number(&get_item(&d.value, 0, ','));
             self.default_wound = number(&get_item(&d.value, 2, ','));
@@ -285,7 +325,11 @@ impl BoneDamage {
                 hit,
                 anim: strtol(&get_item(&line.value, 1, ',')).0,
                 wound: number(&get_item(&line.value, 2, ',')),
-                aim: if item_count(&line.value, ',') >= 4 { number(&get_item(&line.value, 3, ',')) } else { hit },
+                aim: if item_count(&line.value, ',') >= 4 {
+                    number(&get_item(&line.value, 3, ','))
+                } else {
+                    hit
+                },
             };
             self.bones.insert(lower(&line.name), bone);
         }
@@ -294,7 +338,9 @@ impl BoneDamage {
     /// HitScale: the hit and wound scales of a bone ("" for none).
     pub fn scale(&self, bone: &str, aim_bullet: bool) -> (f32, f32) {
         // init_bones: a bone the section doesn't list has the defaults.
-        let Some(known) = self.bones.get(&lower(bone)).filter(|_| !bone.is_empty()) else { return (self.default_hit, self.default_wound) };
+        let Some(known) = self.bones.get(&lower(bone)).filter(|_| !bone.is_empty()) else {
+            return (self.default_hit, self.default_wound);
+        };
         let mut scale = if aim_bullet { known.aim } else { 0.0 };
         if !aim_bullet || scale == 0.0 {
             scale = known.hit;
@@ -331,7 +377,11 @@ struct ProtectedBone {
 
 impl Default for ProtectedBone {
     fn default() -> Self {
-        ProtectedBone { koeff: 1.0, armor: 0.0, pass_bullet: false }
+        ProtectedBone {
+            koeff: 1.0,
+            armor: 0.0,
+            pass_bullet: false,
+        }
     }
 }
 
@@ -346,7 +396,12 @@ pub struct BoneProtections {
 
 impl Default for BoneProtections {
     fn default() -> Self {
-        BoneProtections { hit_fraction: 0.1, formula: ArmorFormula::Plain, defaults: ProtectedBone::default(), bones: BTreeMap::new() }
+        BoneProtections {
+            hit_fraction: 0.1,
+            formula: ArmorFormula::Plain,
+            defaults: ProtectedBone::default(),
+            bones: BTreeMap::new(),
+        }
     }
 }
 
@@ -354,7 +409,9 @@ impl BoneProtections {
     pub fn load(&mut self, ini: &Ini, section: &str) {
         self.defaults = ProtectedBone::default();
         self.bones.clear();
-        let Some(s) = ini.find_section(section) else { return };
+        let Some(s) = ini.find_section(section) else {
+            return;
+        };
         if self.formula != ArmorFormula::ActorCop && self.formula != ArmorFormula::ActorCs {
             if let Some(f) = s.find("hit_fraction_npc") {
                 self.formula = ArmorFormula::Npc;
@@ -402,7 +459,13 @@ impl BoneProtections {
 /// A bullet against a bone's armour where the armour is the body's own (a stalker's visual's
 /// bones_protection_sect, CAI_Stalker::Hit): Call of Pripyat's hit_fraction_npc rule, else
 /// Clear Sky's.
-pub fn bone_armor_hit(bones: &BoneProtections, hit_power: f32, bone: &str, ap: f32, add_wound: &mut bool) -> f32 {
+pub fn bone_armor_hit(
+    bones: &BoneProtections,
+    hit_power: f32,
+    bone: &str,
+    ap: f32,
+    add_wound: &mut bool,
+) -> f32 {
     let bone_armor = bones.armor(bone);
     if bones.formula == ArmorFormula::Npc {
         // Call of Pripyat (CAI_Stalker::Hit): bones without armour take the whole hit.
@@ -437,7 +500,14 @@ pub struct Armor {
 
 impl Default for Armor {
     fn default() -> Self {
-        Armor { section: String::new(), protection: [0.0; HIT_TYPE_COUNT], bones: BoneProtections::default(), condition: 1.0, power_loss: 1.0, wear: Immunities::default() }
+        Armor {
+            section: String::new(),
+            protection: [0.0; HIT_TYPE_COUNT],
+            bones: BoneProtections::default(),
+            condition: 1.0,
+            power_loss: 1.0,
+            wear: Immunities::default(),
+        }
     }
 }
 
@@ -459,7 +529,12 @@ impl Armor {
         ] {
             self.protection[kind.index()] = read_float(ini, s, line, 0.0);
         }
-        self.protection[HitType::PhysicStrike.index()] = read_float(ini, s, "physic_strike_protection", self.protection[HitType::Strike.index()]);
+        self.protection[HitType::PhysicStrike.index()] = read_float(
+            ini,
+            s,
+            "physic_strike_protection",
+            self.protection[HitType::Strike.index()],
+        );
         self.protection[HitType::LightBurn.index()] = self.protection[HitType::Burn.index()];
         self.protection[HitType::Wound2.index()] = self.protection[HitType::Wound.index()];
 
@@ -468,7 +543,11 @@ impl Armor {
             self.bones.hit_fraction = number(fraction);
             // Clear Sky's outfits have fire_wound_protection too; Call of Pripyat's don't
             // (CCustomOutfit::Load).
-            self.bones.formula = if ini.line_exist(s, "fire_wound_protection") { ArmorFormula::ActorCs } else { ArmorFormula::ActorCop };
+            self.bones.formula = if ini.line_exist(s, "fire_wound_protection") {
+                ArmorFormula::ActorCs
+            } else {
+                ArmorFormula::ActorCop
+            };
         }
         if let Some(bones_section) = ini.read_string(s, "bones_koeff_protection") {
             self.bones.load(ini, bones_section);
@@ -482,7 +561,14 @@ impl Armor {
 
     /// HitThroughArmor: what gets through; wounds stop when a bullet doesn't. The armour wears
     /// (condition).
-    pub fn hit_through(&mut self, hit_power: f32, bone: &str, ap: f32, add_wound: &mut bool, kind: HitType) -> f32 {
+    pub fn hit_through(
+        &mut self,
+        hit_power: f32,
+        bone: &str,
+        ap: f32,
+        add_wound: &mut bool,
+        kind: HitType,
+    ) -> f32 {
         let mut result = hit_power;
         let protection = self.protection[kind.index()] * self.condition;
         match self.bones.formula {
@@ -521,7 +607,14 @@ impl Armor {
                         *add_wound = false;
                     }
                 } else {
-                    let one = if matches!(kind, HitType::Strike | HitType::Wound | HitType::Wound2 | HitType::Explosion) { 1.0 } else { 0.1 };
+                    let one = if matches!(
+                        kind,
+                        HitType::Strike | HitType::Wound | HitType::Wound2 | HitType::Explosion
+                    ) {
+                        1.0
+                    } else {
+                        0.1
+                    };
                     result = max_f32(0.0, result - protection * one);
                 }
             }
@@ -564,7 +657,10 @@ impl Wounds {
         let at = match self.list.iter().position(|w| w.bone == b) {
             Some(at) => at,
             None => {
-                self.list.push(Wound { bone: b, size: [0.0; HIT_TYPE_COUNT] });
+                self.list.push(Wound {
+                    bone: b,
+                    size: [0.0; HIT_TYPE_COUNT],
+                });
                 self.list.len() - 1
             }
         };
@@ -626,7 +722,15 @@ pub struct HitEffect {
 
 impl Default for HitEffect {
     fn default() -> Self {
-        HitEffect { health: 0.0, power: 0.0, radiation: 0.0, psy_health: 0.0, wound_size: 0.0, hit_scale: 1.0, wound_scale: 1.0 }
+        HitEffect {
+            health: 0.0,
+            power: 0.0,
+            radiation: 0.0,
+            psy_health: 0.0,
+            wound_size: 0.0,
+            hit_scale: 1.0,
+            wound_scale: 1.0,
+        }
     }
 }
 
@@ -658,9 +762,20 @@ impl Default for ConditionRules {
 /// CEntityAlive::Hit + CEntityCondition::ConditionHit: the bone's scales, the armour (outfit
 /// then helmet, either may be missing), the immunities, what goes to health, stamina,
 /// radiation and psy health, and the wound. `alive`: wounds only open on the living.
-pub fn compute_hit(hit: &Hit, rules: &ConditionRules, bones: Option<&BoneDamage>, outfit: Option<&mut Armor>, helmet: Option<&mut Armor>, alive: bool) -> HitEffect {
+pub fn compute_hit(
+    hit: &Hit,
+    rules: &ConditionRules,
+    bones: Option<&BoneDamage>,
+    outfit: Option<&mut Armor>,
+    helmet: Option<&mut Armor>,
+    alive: bool,
+) -> HitEffect {
     let mut e = HitEffect::default();
-    let kind = if hit.kind == HitType::Wound2 { HitType::Wound } else { hit.kind }; // CEntityAlive::Hit
+    let kind = if hit.kind == HitType::Wound2 {
+        HitType::Wound
+    } else {
+        hit.kind
+    }; // CEntityAlive::Hit
     if let Some(bones) = bones {
         (e.hit_scale, e.wound_scale) = bones.scale(&hit.bone, hit.aim_bullet);
     }
@@ -795,7 +910,9 @@ impl EntityCondition {
     /// From the entity's section: its condition_sect (rates, hit parts), immunities_sect,
     /// damage (bone scales).
     pub fn load(&mut self, ini: &Ini, entity_section: &str) {
-        let section = ini.read_string(entity_section, "condition_sect").unwrap_or(entity_section);
+        let section = ini
+            .read_string(entity_section, "condition_sect")
+            .unwrap_or(entity_section);
         self.rules = ConditionRules::default();
         self.rules.health_hit_part = read_float(ini, section, "health_hit_part", 1.0);
         self.rules.power_hit_part = read_float(ini, section, "power_hit_part", 0.5);
@@ -833,12 +950,27 @@ impl EntityCondition {
     }
 
     /// A hit (with what it wears, either may be missing). Returns what it did.
-    pub fn apply_hit(&mut self, hit: &Hit, outfit: Option<&mut Armor>, helmet: Option<&mut Armor>) -> HitEffect {
+    pub fn apply_hit(
+        &mut self,
+        hit: &Hit,
+        outfit: Option<&mut Armor>,
+        helmet: Option<&mut Armor>,
+    ) -> HitEffect {
         let alive = self.alive();
         let mut h = hit.clone();
         h.power *= self.rank_immunity;
-        if let Some(bone_armor) = self.bone_armor.as_ref().filter(|_| h.kind == HitType::FireWound) {
-            h.power = bone_armor_hit(bone_armor, h.power, &h.bone, h.armor_piercing, &mut h.add_wound);
+        if let Some(bone_armor) = self
+            .bone_armor
+            .as_ref()
+            .filter(|_| h.kind == HitType::FireWound)
+        {
+            h.power = bone_armor_hit(
+                bone_armor,
+                h.power,
+                &h.bone,
+                h.armor_piercing,
+                &mut h.add_wound,
+            );
         }
         let e = compute_hit(&h, &self.rules, Some(&self.bones), outfit, helmet, alive);
         if !alive {
@@ -846,12 +978,23 @@ impl EntityCondition {
         }
         self.last_hitter = hit.who;
         if e.wound_size > 0.0 {
-            self.wounds.add(e.wound_size, if hit.kind == HitType::Wound2 { HitType::Wound } else { hit.kind }, &hit.bone);
+            self.wounds.add(
+                e.wound_size,
+                if hit.kind == HitType::Wound2 {
+                    HitType::Wound
+                } else {
+                    hit.kind
+                },
+                &hit.bone,
+            );
         }
         // UpdateCondition's two-hits death: a killing hit from above the threshold leaves the
         // last chance.
         if self.invulnerable_left <= 0.0 {
-            if self.health > self.kill_hit_threshold && self.health - e.health < 0.0 && self.kill_hit_threshold > 0.0 {
+            if self.health > self.kill_hit_threshold
+                && self.health - e.health < 0.0
+                && self.kill_hit_threshold > 0.0
+            {
                 self.health = self.last_chance_health;
                 self.invulnerable_left = self.invulnerable_time;
             } else {
@@ -875,8 +1018,10 @@ impl EntityCondition {
         }
         self.invulnerable_left = max_f32(0.0, self.invulnerable_left - dt);
         // UpdateHealth: bleeding, restoring, wounds closing.
-        let mut delta_health = -self.wounds.bleeding_speed() * dt * self.bleeding_v + dt * self.health_restore_v;
-        self.wounds.heal(self.wound_incarnation_v * dt, self.rules.min_wound_size);
+        let mut delta_health =
+            -self.wounds.bleeding_speed() * dt * self.bleeding_v + dt * self.health_restore_v;
+        self.wounds
+            .heal(self.wound_incarnation_v * dt, self.rules.min_wound_size);
         // UpdateRadiation
         if self.radiation > 0.0 {
             self.radiation -= self.radiation_v * dt;
@@ -916,13 +1061,29 @@ mod tests {
         );
 
         // Hit type names.
-        assert!(hit_type_from_name("fire_wound") == HitType::FireWound && hit_type_name(HitType::ChemicalBurn) == "chemical_burn" && hit_type_from_name("wound_2") == HitType::Wound2);
-        assert!(hit_type_from_name("nothing") == HitType::Wound && HitType::from_index(11) == Some(HitType::PhysicStrike) && HitType::from_index(12).is_none());
-        assert!(difficulty_from_name("GD_MASTER") == Difficulty::Master && difficulty_name(Difficulty::Novice) == "gd_novice" && difficulty_from_name("x") == Difficulty::Stalker);
+        assert!(
+            hit_type_from_name("fire_wound") == HitType::FireWound
+                && hit_type_name(HitType::ChemicalBurn) == "chemical_burn"
+                && hit_type_from_name("wound_2") == HitType::Wound2
+        );
+        assert!(
+            hit_type_from_name("nothing") == HitType::Wound
+                && HitType::from_index(11) == Some(HitType::PhysicStrike)
+                && HitType::from_index(12).is_none()
+        );
+        assert!(
+            difficulty_from_name("GD_MASTER") == Difficulty::Master
+                && difficulty_name(Difficulty::Novice) == "gd_novice"
+                && difficulty_from_name("x") == Difficulty::Stalker
+        );
         // Immunities (light burn as burn; physic strike optional).
         let mut imm = Immunities::default();
         imm.load(&ini, "actor_immunities_gd_stalker", false);
-        assert!(imm.get(HitType::FireWound) == 0.5 && imm.get(HitType::LightBurn) == 0.7 && imm.get(HitType::PhysicStrike) == 1.0);
+        assert!(
+            imm.get(HitType::FireWound) == 0.5
+                && imm.get(HitType::LightBurn) == 0.7
+                && imm.get(HitType::PhysicStrike) == 1.0
+        );
 
         // A head shot counts four times; the aimed first bullet uses the bone's aim scale;
         // other bones the defaults.
@@ -930,43 +1091,71 @@ mod tests {
         bones.load(&ini, "stalker_damage");
         assert_eq!(bones.scale("bip01_head", false), (4.0, 1.0));
         assert_eq!(bones.scale("bip01_head", true).0, 3.0);
-        assert!(bones.scale("bip01_spine", false) == (1.0, 1.0) && bones.anim_index("bip01_head") == 0 && bones.anim_index("bip01_spine") == -1);
+        assert!(
+            bones.scale("bip01_spine", false) == (1.0, 1.0)
+                && bones.anim_index("bip01_head") == 0
+                && bones.anim_index("bip01_spine") == -1
+        );
 
         // Wounds per bone, and they close.
         let mut w = Wounds::default();
         w.add(0.2, HitType::FireWound, "bip01_spine");
         w.add(0.2, HitType::FireWound, "BIP01_SPINE");
         w.add(0.1, HitType::Wound, "bip01_head");
-        assert!(w.list.len() == 2 && w.bleeding_speed() > 0.0 && w.list[0].blood() == w.list[0].total());
+        assert!(
+            w.list.len() == 2 && w.bleeding_speed() > 0.0 && w.list[0].blood() == w.list[0].total()
+        );
         w.heal(10.0, 0.0256);
         assert!(w.is_empty() && w.bleeding_speed() == 0.0);
 
         // A stalker hit in the head by a rifle bullet: health hit part 1, head x4. A second one
         // kills.
         let mut npc = EntityCondition::default();
-        npc.rules.immunities.load(&ini, "actor_immunities_gd_stalker", false);
+        npc.rules
+            .immunities
+            .load(&ini, "actor_immunities_gd_stalker", false);
         npc.bones = bones;
-        let head = Hit { kind: HitType::FireWound, power: 0.31, bone: "bip01_head".to_string(), ..Hit::default() };
+        let head = Hit {
+            kind: HitType::FireWound,
+            power: 0.31,
+            bone: "bip01_head".to_string(),
+            ..Hit::default()
+        };
         let e = npc.apply_hit(&head, None, None);
-        assert!((e.health - 0.31 * 0.5 * 4.0).abs() < 1e-4 && npc.health < 0.4 && !npc.wounds.is_empty());
+        assert!(
+            (e.health - 0.31 * 0.5 * 4.0).abs() < 1e-4
+                && npc.health < 0.4
+                && !npc.wounds.is_empty()
+        );
         npc.apply_hit(&head, None, None);
         assert!(!npc.alive() && npc.last_hitter == 0xFFFF);
         // Bone armour (hit_fraction_npc): no bone armour, the whole hit.
-        let armour = BoneProtections { formula: ArmorFormula::Npc, hit_fraction: 0.1, ..BoneProtections::default() };
+        let armour = BoneProtections {
+            formula: ArmorFormula::Npc,
+            hit_fraction: 0.1,
+            ..BoneProtections::default()
+        };
         let mut wound = true;
         assert!(bone_armor_hit(&armour, 1.0, "bip01_spine", 0.5, &mut wound) == 1.0 && wound);
 
         // Armour: Call of Pripyat's actor outfit.
         let mut outfit = Armor::default();
         outfit.load(&ini, "stalker_outfit");
-        assert!(outfit.bones.formula == ArmorFormula::ActorCop && outfit.bones.hit_fraction == 0.1 && outfit.power_loss == 0.5);
+        assert!(
+            outfit.bones.formula == ArmorFormula::ActorCop
+                && outfit.bones.hit_fraction == 0.1
+                && outfit.power_loss == 0.5
+        );
         // A bullet the armour stops does a tenth, no wound, the outfit wears.
         let mut add = true;
         let stopped = outfit.hit_through(1.0, "bip01_spine", 0.01, &mut add, HitType::FireWound);
         assert!((stopped - 0.1).abs() < 1e-5 && !add && outfit.condition < 1.0);
         // A piercing bullet goes through whole.
         add = true;
-        assert!(outfit.hit_through(1.0, "bip01_spine", 0.45, &mut add, HitType::FireWound) == 1.0 && add);
+        assert!(
+            outfit.hit_through(1.0, "bip01_spine", 0.45, &mut add, HitType::FireWound) == 1.0
+                && add
+        );
         // Protection takes a blow's part off.
         let struck = outfit.hit_through(1.0, "bip01_spine", 0.0, &mut add, HitType::Strike);
         assert!(struck < 1.0 && struck > 0.7);

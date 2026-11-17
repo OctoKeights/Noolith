@@ -18,22 +18,22 @@ use crate::ffi::*;
 use crate::game_object::{ObjectRef, ObjectSpawn};
 use crate::math::Fvector;
 use crate::server_objects::{Kind, ServerObject};
+use crate::state::{Stack, Value};
 use crate::ui::CorePtr;
+use noolith_data::cpp::{f64_to_int, f64_to_u32};
 use noolith_data::game::actor::Item;
+use noolith_data::game::actor::ItemRef;
 use noolith_data::game::characters::SpecificCharacter;
 use noolith_data::game::items::ItemInfo;
+use noolith_data::game::items::{NO_SLOT, SLOT_COUNT};
 use noolith_data::game::trade::{trade_price, TradeDeal};
 use noolith_data::ini::Ini;
 use noolith_data::text::atof;
+use noolith_data::text::clamp_f32;
 use noolith_data::ui::actor_menu::{ActorMenuExt, SearchPartner, TradePartner};
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-use crate::state::{Stack, Value};
-use noolith_data::cpp::{f64_to_int, f64_to_u32};
-use noolith_data::text::clamp_f32;
-use noolith_data::game::actor::ItemRef;
-use noolith_data::game::items::{NO_SLOT, SLOT_COUNT};
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 const ACTOR: u16 = 0;
 const NO_OWNER: u16 = 0xFFFF;
@@ -64,13 +64,22 @@ impl Core {
         let item = self.alife()?.object(id)?;
         let spawn = {
             let i = item.borrow();
-            ObjectSpawn { id, name: i.name_replace.clone(), section: i.section_name.clone(), clsid: i.script_clsid, position: [i.position.x, i.position.y, i.position.z], ..ObjectSpawn::default() }
+            ObjectSpawn {
+                id,
+                name: i.name_replace.clone(),
+                section: i.section_name.clone(),
+                clsid: i.script_clsid,
+                position: [i.position.x, i.position.y, i.position.z],
+                ..ObjectSpawn::default()
+            }
         };
         self.spawn_object(spawn)
     }
 
     fn fire_item_callback(&self, name: &str, item: u16) {
-        let Some(actor) = self.find_object(ACTOR) else { return };
+        let Some(actor) = self.find_object(ACTOR) else {
+            return;
+        };
         let callback = self.script_callback_id(name);
         if callback < 0 || !actor.borrow().has_callback(callback) {
             return;
@@ -85,10 +94,21 @@ impl Core {
         if owner == ACTOR {
             self.sync_actor_inventory();
         }
-        let Some(alife) = self.alife() else { return Vec::new() };
-        let Some(holder) = alife.object(owner) else { return Vec::new() };
+        let Some(alife) = self.alife() else {
+            return Vec::new();
+        };
+        let Some(holder) = alife.object(owner) else {
+            return Vec::new();
+        };
         let children = holder.borrow().children.clone();
-        children.into_iter().filter(|id| alife.object(*id).is_some_and(|item| item.borrow().kind.is(Kind::Item))).collect()
+        children
+            .into_iter()
+            .filter(|id| {
+                alife
+                    .object(*id)
+                    .is_some_and(|item| item.borrow().kind.is(Kind::Item))
+            })
+            .collect()
     }
 
     /// The player's item an object of the actor's stands for; none for anyone else's.
@@ -109,8 +129,12 @@ impl Core {
     /// that the simulation doesn't know becomes an object, what either lost the other loses,
     /// what the scripts gave the actor the player gets. Then the actor's item callbacks.
     pub fn sync_actor_inventory(&self) {
-        let (Some(simulator), Some(player)) = (self.alife(), self.game_actor()) else { return };
-        let Some(actor) = simulator.object(ACTOR) else { return };
+        let (Some(simulator), Some(player)) = (self.alife(), self.game_actor()) else {
+            return;
+        };
+        let Some(actor) = simulator.object(ACTOR) else {
+            return;
+        };
         if self.actor_items.borrow().syncing {
             return;
         }
@@ -132,8 +156,19 @@ impl Core {
                 let a = actor.borrow();
                 (a.position, a.level_vertex_id, a.game_vertex_id)
             };
-            let Some(object) = simulator.spawn_item(self, &section, position, level_vertex, game_vertex, ACTOR, true) else {
-                self.actor_items.borrow_mut().server_of.insert(item_id, NO_OWNER); // no object for it: not asked again
+            let Some(object) = simulator.spawn_item(
+                self,
+                &section,
+                position,
+                level_vertex,
+                game_vertex,
+                ACTOR,
+                true,
+            ) else {
+                self.actor_items
+                    .borrow_mut()
+                    .server_of
+                    .insert(item_id, NO_OWNER); // no object for it: not asked again
                 continue;
             };
             let object_id = {
@@ -166,7 +201,9 @@ impl Core {
                 continue;
             }
             let object = simulator.object(object_id);
-            let held = object.as_ref().is_some_and(|object| object.borrow().parent_id == ACTOR);
+            let held = object
+                .as_ref()
+                .is_some_and(|object| object.borrow().parent_id == ACTOR);
             if item.is_some() && held {
                 continue;
             }
@@ -187,7 +224,12 @@ impl Core {
         // What the scripts gave the actor that the player doesn't have yet.
         let children = actor.borrow().children.clone();
         for id in children {
-            let Some(object) = simulator.object(id).filter(|object| object.borrow().kind.is(Kind::Item)) else { continue };
+            let Some(object) = simulator
+                .object(id)
+                .filter(|object| object.borrow().kind.is(Kind::Item))
+            else {
+                continue;
+            };
             {
                 let items = self.actor_items.borrow();
                 if items.item_of.contains_key(&id) || items.unknown.contains(&id) {
@@ -235,7 +277,9 @@ impl Core {
 
     /// Someone goes offline: the level objects of what they carry go with them.
     pub fn destroy_item_objects_of(&self, owner: u16) {
-        let Some(holder) = self.alife().and_then(|alife| alife.object(owner)) else { return };
+        let Some(holder) = self.alife().and_then(|alife| alife.object(owner)) else {
+            return;
+        };
         let children = holder.borrow().children.clone();
         for id in children {
             self.actor_items.borrow_mut().attached.remove(&id);
@@ -273,7 +317,12 @@ fn boolean(stack: &mut Stack, value: bool) -> Result<i32, String> {
 
 /// The function at `function` called with `arguments` values pushed by `push_arguments`; its
 /// one result is left on the stack above `top`. The error is the Lua error with its traceback.
-unsafe fn call_function(l: *mut lua_State, function: i32, arguments: i32, push_arguments: &dyn Fn()) -> Result<(), String> {
+unsafe fn call_function(
+    l: *mut lua_State,
+    function: i32,
+    arguments: i32,
+    push_arguments: &dyn Fn(),
+) -> Result<(), String> {
     let top = lua_gettop(l);
     lua_pushcclosure(l, crate::engine::traceback, 0);
     lua_pushvalue(l, function);
@@ -294,7 +343,9 @@ fn iterate_inventory(stack: &mut Stack) -> Result<i32, String> {
     let (id, name) = (id_of(&this)?, this.borrow().desc.name.clone());
     let l = stack.l;
     for item in core.carried_items(id) {
-        let Some(item) = core.carried_object(item) else { continue };
+        let Some(item) = core.carried_object(item) else {
+            continue;
+        };
         unsafe {
             let top = lua_gettop(l);
             let called = call_function(l, 2, 2, &|| {
@@ -302,7 +353,10 @@ fn iterate_inventory(stack: &mut Stack) -> Result<i32, String> {
                 core.push_game_object(&item);
             });
             if let Err(error) = called {
-                core.log(LogLevel::Error, &format!("iterate_inventory of {name}: {error}"));
+                core.log(
+                    LogLevel::Error,
+                    &format!("iterate_inventory of {name}: {error}"),
+                );
                 return Ok(0);
             }
             let stop = lua_type(l, -1) == LUA_TBOOLEAN && lua_toboolean(l, -1) != 0;
@@ -321,13 +375,18 @@ fn inventory_for_each(stack: &mut Stack) -> Result<i32, String> {
     let (id, name) = (id_of(&this)?, this.borrow().desc.name.clone());
     let l = stack.l;
     for item in core.carried_items(id) {
-        let Some(item) = core.carried_object(item) else { continue };
+        let Some(item) = core.carried_object(item) else {
+            continue;
+        };
         unsafe {
             let top = lua_gettop(l);
             let called = call_function(l, 2, 1, &|| core.push_game_object(&item));
             lua_settop(l, top);
             if let Err(error) = called {
-                core.log(LogLevel::Error, &format!("inventory_for_each of {name}: {error}"));
+                core.log(
+                    LogLevel::Error,
+                    &format!("inventory_for_each of {name}: {error}"),
+                );
                 return Ok(0);
             }
         }
@@ -342,11 +401,21 @@ fn carried(stack: &mut Stack) -> Result<i32, String> {
     let found = match stack.value(2) {
         Value::Number(index) => {
             let (index, items) = (f64_to_int(index), core.carried_items(id));
-            if index >= 0 { items.get(index as usize).copied() } else { None }
+            if index >= 0 {
+                items.get(index as usize).copied()
+            } else {
+                None
+            }
         }
         Value::Str(section) => {
-            let Some(alife) = core.alife() else { return push(stack, None) };
-            core.carried_items(id).into_iter().find(|item| alife.object(*item).is_some_and(|object| object.borrow().section_name == section))
+            let Some(alife) = core.alife() else {
+                return push(stack, None);
+            };
+            core.carried_items(id).into_iter().find(|item| {
+                alife
+                    .object(*item)
+                    .is_some_and(|object| object.borrow().section_name == section)
+            })
         }
         Value::Nil => None,
         _ => return Err(QUIET.to_string()),
@@ -363,8 +432,13 @@ fn transfer_item(stack: &mut Stack) -> Result<i32, String> {
         core.log(LogLevel::Error, "cannot transfer NULL item");
         return Ok(0);
     };
-    let object = core.alife().and_then(|alife| alife.object(item.borrow().desc.id).map(|object| (alife, object)));
-    let Some((alife, object)) = object.filter(|(_, object)| object.borrow().kind.is(Kind::Item)) else {
+    let object = core.alife().and_then(|alife| {
+        alife
+            .object(item.borrow().desc.id)
+            .map(|object| (alife, object))
+    });
+    let Some((alife, object)) = object.filter(|(_, object)| object.borrow().kind.is(Kind::Item))
+    else {
         core.log(LogLevel::Error, "Cannot transfer not CInventoryItem item");
         return Ok(0);
     };
@@ -375,10 +449,26 @@ fn transfer_item(stack: &mut Stack) -> Result<i32, String> {
 }
 
 /// The item object an item of the level is, if it is one; else the log is told.
-fn item_to_drop(core: &Core, item: Option<&ObjectRef>) -> Option<(std::rc::Rc<crate::alife::ALife>, crate::server_objects::ServerRef)> {
-    let found = core.alife().and_then(|alife| alife.object(item?.borrow().desc.id).map(|object| (alife, object))).filter(|(_, object)| object.borrow().kind.is(Kind::Item));
+fn item_to_drop(
+    core: &Core,
+    item: Option<&ObjectRef>,
+) -> Option<(
+    std::rc::Rc<crate::alife::ALife>,
+    crate::server_objects::ServerRef,
+)> {
+    let found = core
+        .alife()
+        .and_then(|alife| {
+            alife
+                .object(item?.borrow().desc.id)
+                .map(|object| (alife, object))
+        })
+        .filter(|(_, object)| object.borrow().kind.is(Kind::Item));
     if found.is_none() {
-        core.log(LogLevel::Error, "CScriptGameObject::DropItem non inventory object !!!");
+        core.log(
+            LogLevel::Error,
+            "CScriptGameObject::DropItem non inventory object !!!",
+        );
     }
     found
 }
@@ -387,7 +477,9 @@ fn item_to_drop(core: &Core, item: Option<&ObjectRef>) -> Option<(std::rc::Rc<cr
 fn drop_item(stack: &mut Stack) -> Result<i32, String> {
     let core = core(stack)?;
     this(stack)?;
-    let Some((alife, object)) = item_to_drop(core, object_at(stack, 2).as_ref()) else { return Ok(0) };
+    let Some((alife, object)) = item_to_drop(core, object_at(stack, 2).as_ref()) else {
+        return Ok(0);
+    };
     core.sync_actor_inventory();
     alife.move_item(&object, NO_OWNER);
     core.sync_actor_inventory();
@@ -404,7 +496,10 @@ fn drop_item_and_teleport(stack: &mut Stack) -> Result<i32, String> {
         alife.move_item(&object, NO_OWNER);
         core.sync_actor_inventory();
     }
-    let object = core.alife().zip(item).and_then(|(alife, item)| alife.object(item.borrow().desc.id));
+    let object = core
+        .alife()
+        .zip(item)
+        .and_then(|(alife, item)| alife.object(item.borrow().desc.id));
     if let Some(object) = object.filter(|object| object.borrow().parent_id == NO_OWNER) {
         object.borrow_mut().position = position;
     }
@@ -423,7 +518,10 @@ fn wallet(core: &Core, who: u16) -> Option<Wallet> {
             return Some(Wallet::Player(player));
         }
     }
-    core.alife()?.object(who).filter(|object| object.borrow().kind.is_trader()).map(Wallet::Trader)
+    core.alife()?
+        .object(who)
+        .filter(|object| object.borrow().kind.is_trader())
+        .map(Wallet::Trader)
 }
 
 /// transfer_money(amount, who): from the one it's called on to who.
@@ -435,7 +533,10 @@ fn transfer_money(stack: &mut Stack) -> Result<i32, String> {
         return Ok(0);
     };
     let (Some(from), Some(to)) = (wallet(core, id_of(&this)?), wallet(core, id_of(&who)?)) else {
-        core.log(LogLevel::Error, "TransferMoney: the object is not an inventory owner");
+        core.log(
+            LogLevel::Error,
+            "TransferMoney: the object is not an inventory owner",
+        );
         return Ok(0);
     };
     let has = match &from {
@@ -443,7 +544,13 @@ fn transfer_money(stack: &mut Stack) -> Result<i32, String> {
         Wallet::Trader(trader) => trader.borrow().trader.money as i32,
     };
     if has.wrapping_sub(amount) < 0 {
-        core.log(LogLevel::Error, &format!("Character does not have enought money: {}", this.borrow().desc.name));
+        core.log(
+            LogLevel::Error,
+            &format!(
+                "Character does not have enought money: {}",
+                this.borrow().desc.name
+            ),
+        );
         return Ok(0);
     }
     match &from {
@@ -451,7 +558,9 @@ fn transfer_money(stack: &mut Stack) -> Result<i32, String> {
             let mut p = player.borrow_mut();
             p.money = p.money.wrapping_sub(amount);
         }
-        Wallet::Trader(trader) => trader.borrow_mut().trader.money = has.wrapping_sub(amount) as u32,
+        Wallet::Trader(trader) => {
+            trader.borrow_mut().trader.money = has.wrapping_sub(amount) as u32
+        }
     }
     match &to {
         Wallet::Player(player) => {
@@ -467,24 +576,36 @@ fn transfer_money(stack: &mut Stack) -> Result<i32, String> {
 }
 
 /// The player, if the object is the actor and the game has one.
-fn player_of(core: &Core, object: &ObjectRef) -> Result<Option<noolith_data::game::actor::ActorRef>, String> {
-    Ok(core.game_actor().filter(|_| object.try_borrow().is_ok_and(|o| o.desc.id == ACTOR)))
+fn player_of(
+    core: &Core,
+    object: &ObjectRef,
+) -> Result<Option<noolith_data::game::actor::ActorRef>, String> {
+    Ok(core
+        .game_actor()
+        .filter(|_| object.try_borrow().is_ok_and(|o| o.desc.id == ACTOR)))
 }
 
 // item_in_slot, active_item, active_slot, activate_slot: the actor's, from the player's
 // inventory. (People's slots and the weapon in their hands come with their combat.)
 fn item_in_slot(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
-    let Some(player) = player_of(core, &this)? else { return push(stack, None) };
+    let Some(player) = player_of(core, &this)? else {
+        return push(stack, None);
+    };
     core.sync_actor_inventory();
-    let item = player.borrow().inventory.item_from_slot(f64_to_int(stack.number_lenient(2)));
+    let item = player
+        .borrow()
+        .inventory
+        .item_from_slot(f64_to_int(stack.number_lenient(2)));
     let object = core.player_item_object(item);
     push(stack, object)
 }
 
 fn active_item(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
-    let Some(player) = player_of(core, &this)? else { return push(stack, None) };
+    let Some(player) = player_of(core, &this)? else {
+        return push(stack, None);
+    };
     core.sync_actor_inventory();
     let item = player.borrow().active_item();
     let object = core.player_item_object(item);
@@ -498,7 +619,11 @@ fn active_slot(stack: &mut Stack) -> Result<i32, String> {
         None => this.try_borrow().map_err(q)?.person.active_slot,
         Some(player) => {
             let slot = player.borrow().active_slot;
-            if slot != NO_SLOT { slot as u32 } else { 0xFFFF_FFFF } // NO_ACTIVE_SLOT
+            if slot != NO_SLOT {
+                slot as u32
+            } else {
+                0xFFFF_FFFF
+            } // NO_ACTIVE_SLOT
         }
     };
     stack.push_number(f64::from(slot));
@@ -512,7 +637,12 @@ fn activate_slot(stack: &mut Stack) -> Result<i32, String> {
         None => this.try_borrow_mut().map_err(q)?.person.active_slot = slot,
         Some(player) => {
             let mut p = player.borrow_mut();
-            p.active_slot = if slot < SLOT_COUNT as u32 && p.inventory.item_from_slot(slot as i32).is_some() { slot as i32 } else { NO_SLOT };
+            p.active_slot =
+                if slot < SLOT_COUNT as u32 && p.inventory.item_from_slot(slot as i32).is_some() {
+                    slot as i32
+                } else {
+                    NO_SLOT
+                };
         }
     }
     Ok(0)
@@ -521,7 +651,11 @@ fn activate_slot(stack: &mut Stack) -> Result<i32, String> {
 // An item's owner (parent), its condition, and eating it.
 fn parent(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
-    let owner = core.alife().and_then(|alife| alife.object(this.borrow().desc.id)).map(|object| object.borrow().parent_id).filter(|owner| *owner != NO_OWNER);
+    let owner = core
+        .alife()
+        .and_then(|alife| alife.object(this.borrow().desc.id))
+        .map(|object| object.borrow().parent_id)
+        .filter(|owner| *owner != NO_OWNER);
     let object = owner.and_then(|owner| core.find_object(owner));
     push(stack, object)
 }
@@ -531,7 +665,11 @@ fn condition(stack: &mut Stack) -> Result<i32, String> {
     let id = id_of(&this)?;
     let value = match core.player_item(id) {
         Some(carried) => carried.borrow().condition,
-        None => core.alife().and_then(|alife| alife.object(id)).filter(|object| object.borrow().kind.is(Kind::Item)).map_or(1.0, |item| item.borrow().condition),
+        None => core
+            .alife()
+            .and_then(|alife| alife.object(id))
+            .filter(|object| object.borrow().kind.is(Kind::Item))
+            .map_or(1.0, |item| item.borrow().condition),
     };
     stack.push_number(f64::from(value));
     Ok(1)
@@ -539,8 +677,15 @@ fn condition(stack: &mut Stack) -> Result<i32, String> {
 
 fn set_condition(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
-    let (id, value) = (id_of(&this)?, clamp_f32(stack.number_lenient(2) as f32, 0.0, 1.0));
-    if let Some(item) = core.alife().and_then(|alife| alife.object(id)).filter(|object| object.borrow().kind.is(Kind::Item)) {
+    let (id, value) = (
+        id_of(&this)?,
+        clamp_f32(stack.number_lenient(2) as f32, 0.0, 1.0),
+    );
+    if let Some(item) = core
+        .alife()
+        .and_then(|alife| alife.object(id))
+        .filter(|object| object.borrow().kind.is(Kind::Item))
+    {
         item.borrow_mut().condition = value;
     }
     if let Some(carried) = core.player_item(id) {
@@ -551,7 +696,9 @@ fn set_condition(stack: &mut Stack) -> Result<i32, String> {
 
 fn eat(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
-    let (Some(alife), Some(item)) = (core.alife(), object_at(stack, 2)) else { return Ok(0) };
+    let (Some(alife), Some(item)) = (core.alife(), object_at(stack, 2)) else {
+        return Ok(0);
+    };
     let (id, item) = (id_of(&this)?, id_of(&item)?);
     if id == ACTOR {
         core.sync_actor_inventory();
@@ -562,7 +709,10 @@ fn eat(stack: &mut Stack) -> Result<i32, String> {
         return Ok(0);
     }
     // Someone else's is simply gone (its effect on them comes with their condition).
-    if let Some(object) = alife.object(item).filter(|object| object.borrow().parent_id == id) {
+    if let Some(object) = alife
+        .object(item)
+        .filter(|object| object.borrow().parent_id == id)
+    {
         alife.release(core, &object);
     }
     Ok(0)
@@ -578,17 +728,22 @@ macro_rules! f {
 }
 
 /// Adds the inventory's functions to `game_object` (`ExportInventory`).
-pub(crate) fn add_inventory(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, ObjectHandle> {
+pub(crate) fn add_inventory(
+    class: ClassBuilder<'_, ObjectHandle>,
+) -> ClassBuilder<'_, ObjectHandle> {
     class
         .function("iterate_inventory", f!(iterate_inventory))
         .function("inventory_for_each", f!(inventory_for_each))
         .function("object", f!(carried))
-        .function("object_count", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let count = core.carried_items(id_of(&this)?).len();
-            s.push_number(count as f64);
-            Ok(1)
-        }))
+        .function(
+            "object_count",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let count = core.carried_items(id_of(&this)?).len();
+                s.push_number(count as f64);
+                Ok(1)
+            }),
+        )
         .function("transfer_item", f!(transfer_item))
         .function("transfer_money", f!(transfer_money))
         .function("drop_item", f!(drop_item))
@@ -604,39 +759,55 @@ pub(crate) fn add_inventory(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuild
         // mark_item_dropped / marked_dropped (CInventoryItem's drop-by-hand flag), and an item's
         // enable_attachable_item / attachable_item_enabled (shown attached to its owner; drawing
         // it comes with the people's animations).
-        .function("mark_item_dropped", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            if let Some(item) = object_at(s, 2) {
-                let id = id_of(&item)?;
-                core.actor_items.borrow_mut().marked_dropped.insert(id);
-            }
-            Ok(0)
-        }))
-        .function("marked_dropped", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            let marked = match object_at(s, 2) {
-                Some(item) => core.actor_items.borrow().marked_dropped.contains(&id_of(&item)?),
-                None => false,
-            };
-            boolean(s, marked)
-        }))
-        .function("enable_attachable_item", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let id = id_of(&this)?;
-            if s.boolean(2) {
-                core.actor_items.borrow_mut().attached.insert(id);
-            } else {
-                core.actor_items.borrow_mut().attached.remove(&id);
-            }
-            Ok(0)
-        }))
-        .function("attachable_item_enabled", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let enabled = core.actor_items.borrow().attached.contains(&id_of(&this)?);
-            boolean(s, enabled)
-        }))
+        .function(
+            "mark_item_dropped",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                if let Some(item) = object_at(s, 2) {
+                    let id = id_of(&item)?;
+                    core.actor_items.borrow_mut().marked_dropped.insert(id);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "marked_dropped",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                let marked = match object_at(s, 2) {
+                    Some(item) => core
+                        .actor_items
+                        .borrow()
+                        .marked_dropped
+                        .contains(&id_of(&item)?),
+                    None => false,
+                };
+                boolean(s, marked)
+            }),
+        )
+        .function(
+            "enable_attachable_item",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let id = id_of(&this)?;
+                if s.boolean(2) {
+                    core.actor_items.borrow_mut().attached.insert(id);
+                } else {
+                    core.actor_items.borrow_mut().attached.remove(&id);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "attachable_item_enabled",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let enabled = core.actor_items.borrow().attached.contains(&id_of(&this)?);
+                boolean(s, enabled)
+            }),
+        )
 }
 
 #[cfg(test)]
@@ -672,9 +843,25 @@ mod tests {
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
         let made = engine.lua().run_str("local a, b = alife():create('stalker', vector():set(3, 0, 4), 0, 0), alife():create('stalker', vector():set(5, 0, 6), 0, 0) return a and a.id, b and b.id").unwrap();
-        assert_eq!(made, vec![Value::Number(1.0), Value::Number(2.0)], "{:?}", log.borrow());
-        for (id, name, section) in [(0, "actor", "actor"), (1, "wolf", "stalker"), (2, "fox", "stalker")] {
-            engine.spawn_object(ObjectSpawn { id, name: name.into(), section: section.into(), ..ObjectSpawn::default() }).unwrap();
+        assert_eq!(
+            made,
+            vec![Value::Number(1.0), Value::Number(2.0)],
+            "{:?}",
+            log.borrow()
+        );
+        for (id, name, section) in [
+            (0, "actor", "actor"),
+            (1, "wolf", "stalker"),
+            (2, "fox", "stalker"),
+        ] {
+            engine
+                .spawn_object(ObjectSpawn {
+                    id,
+                    name: name.into(),
+                    section: section.into(),
+                    ..ObjectSpawn::default()
+                })
+                .unwrap();
         }
         (engine, log)
     }
@@ -700,7 +887,22 @@ mod tests {
              return wolf:object_count(), wolf:object('medkit'):id() == first, wolf:object(1):section(), wolf:object(2):id() == second, wolf:object(3), wolf:object(-1),
                  wolf:object('nothing'), wolf:object(nil), wolf:object('bread'):parent():id(), fox:object_count(), wolf:parent()",
         );
-        assert_eq!(seen, vec![n(3.0), Value::Bool(true), text("bread"), Value::Bool(true), Value::Nil, Value::Nil, Value::Nil, Value::Nil, n(1.0), n(0.0), Value::Nil]);
+        assert_eq!(
+            seen,
+            vec![
+                n(3.0),
+                Value::Bool(true),
+                text("bread"),
+                Value::Bool(true),
+                Value::Nil,
+                Value::Nil,
+                Value::Nil,
+                Value::Nil,
+                n(1.0),
+                n(0.0),
+                Value::Nil
+            ]
+        );
         // Each item to a function, until one says stop; a function that fails ends it and is told.
         let seen = run(
             &mut engine,
@@ -710,8 +912,22 @@ mod tests {
              wolf:iterate_inventory(function(object, item) error('lost count') end, nil)
              return table.concat(all, ' '), table.concat(some, ' '), with",
         );
-        assert_eq!(seen, vec![text("medkit bread medkit"), text("medkit bread"), text("given")]);
-        assert!(log.borrow().iter().any(|line| line.contains("iterate_inventory of wolf:") && line.contains("lost count")), "{:?}", log.borrow());
+        assert_eq!(
+            seen,
+            vec![
+                text("medkit bread medkit"),
+                text("medkit bread"),
+                text("given")
+            ]
+        );
+        assert!(
+            log.borrow()
+                .iter()
+                .any(|line| line.contains("iterate_inventory of wolf:")
+                    && line.contains("lost count")),
+            "{:?}",
+            log.borrow()
+        );
         // An item changes hands, is dropped where its owner stands, is eaten.
         let seen = run(
             &mut engine,
@@ -725,11 +941,35 @@ mod tests {
              return counts[1], counts[2], counts[3], dropped:parent(), alife():object(first).parent_id, alife():object(first).position.x,
                  alife():object(second).position.z, fox:object_count(), alife():object(loaf)",
         );
-        assert_eq!(seen, vec![n(0.0), n(1.0), n(2.0), Value::Nil, n(65535.0), n(3.0), n(9.0), n(0.0), Value::Nil]);
+        assert_eq!(
+            seen,
+            vec![
+                n(0.0),
+                n(1.0),
+                n(2.0),
+                Value::Nil,
+                n(65535.0),
+                n(3.0),
+                n(9.0),
+                n(0.0),
+                Value::Nil
+            ]
+        );
         // What isn't an item, or isn't there, is told and left.
-        run(&mut engine, "wolf:transfer_item(nil, fox) wolf:transfer_item(fox, wolf) wolf:drop_item(fox)");
-        for told in ["cannot transfer NULL item", "Cannot transfer not CInventoryItem item", "CScriptGameObject::DropItem non inventory object !!!"] {
-            assert!(log.borrow().iter().any(|line| line.contains(told)), "{told}: {:?}", log.borrow());
+        run(
+            &mut engine,
+            "wolf:transfer_item(nil, fox) wolf:transfer_item(fox, wolf) wolf:drop_item(fox)",
+        );
+        for told in [
+            "cannot transfer NULL item",
+            "Cannot transfer not CInventoryItem item",
+            "CScriptGameObject::DropItem non inventory object !!!",
+        ] {
+            assert!(
+                log.borrow().iter().any(|line| line.contains(told)),
+                "{told}: {:?}",
+                log.borrow()
+            );
         }
     }
 
@@ -750,19 +990,44 @@ mod tests {
              wolf:activate_slot(3)
              return before, set, item:condition(), wolf:condition(), marks[1], marks[2], marks[3], marks[4], marks[5], item:attachable_item_enabled(), wolf:active_slot(), fox:active_slot()",
         );
-        assert_eq!(seen, vec![n(1.0), n(0.25), n(1.0), n(1.0), Value::Bool(true), Value::Bool(false), Value::Bool(false), Value::Bool(true), Value::Bool(false), Value::Bool(false), n(3.0), n(4294967295.0)]);
+        assert_eq!(
+            seen,
+            vec![
+                n(1.0),
+                n(0.25),
+                n(1.0),
+                n(1.0),
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Bool(false),
+                Value::Bool(true),
+                Value::Bool(false),
+                Value::Bool(false),
+                n(3.0),
+                n(4294967295.0)
+            ]
+        );
         // Money from one to the other; never more than there is; only between those who have any.
         let seen = run(&mut engine, "wolf:give_money(500) wolf:transfer_money(200, fox) fox:transfer_money(900, wolf) wolf:transfer_money(1, nil) return wolf:money(), fox:money()");
         assert_eq!(seen, vec![n(300.0), n(200.0)]);
-        for told in ["Character does not have enought money: fox", "cannot transfer money for NULL object"] {
-            assert!(log.borrow().iter().any(|line| line.contains(told)), "{told}: {:?}", log.borrow());
+        for told in [
+            "Character does not have enought money: fox",
+            "cannot transfer money for NULL object",
+        ] {
+            assert!(
+                log.borrow().iter().any(|line| line.contains(told)),
+                "{told}: {:?}",
+                log.borrow()
+            );
         }
     }
 
     #[test]
     fn the_players_inventory_and_the_actors_items_are_one_set() {
         let (mut engine, _) = game();
-        let catalogue = Rc::new(ItemCatalogue::new(Some(Rc::new(engine.system_ini().borrow().clone()))));
+        let catalogue = Rc::new(ItemCatalogue::new(Some(Rc::new(
+            engine.system_ini().borrow().clone(),
+        ))));
         let player = Rc::new(RefCell::new(Actor::default()));
         player.borrow_mut().inventory.set_catalogue(Some(catalogue));
         player.borrow_mut().money = 1000;
@@ -781,9 +1046,34 @@ mod tests {
              return actor:object_count(), table.concat(taken, ' '), gun:condition(), gun:parent():id(),
                  actor:item_in_slot(2):id() == gun:id(), actor:item_in_slot(3), actor:active_slot(), actor:active_item(), wolf:item_in_slot(2), wolf:active_item()",
         );
-        assert_eq!(seen, vec![n(2.0), text("wpn_pm medkit"), n(0.5), n(0.0), Value::Bool(true), Value::Nil, n(4294967295.0), Value::Nil, Value::Nil, Value::Nil]);
-        let Value::Number(gun) = run(&mut engine, "return pistol")[0] else { panic!("the pistol's object") };
-        assert_eq!(engine.alife().unwrap().object(gun as u16).unwrap().borrow().ammo_elapsed, 6);
+        assert_eq!(
+            seen,
+            vec![
+                n(2.0),
+                text("wpn_pm medkit"),
+                n(0.5),
+                n(0.0),
+                Value::Bool(true),
+                Value::Nil,
+                n(4294967295.0),
+                Value::Nil,
+                Value::Nil,
+                Value::Nil
+            ]
+        );
+        let Value::Number(gun) = run(&mut engine, "return pistol")[0] else {
+            panic!("the pistol's object")
+        };
+        assert_eq!(
+            engine
+                .alife()
+                .unwrap()
+                .object(gun as u16)
+                .unwrap()
+                .borrow()
+                .ammo_elapsed,
+            6
+        );
         // The slot in the hands: one with something in it, else none.
         let seen = run(&mut engine, "actor:activate_slot(2) local held = { actor:active_slot(), actor:active_item():section() } actor:activate_slot(5) return held[1], held[2], actor:active_slot()");
         assert_eq!(seen, vec![n(2.0), text("wpn_pm"), n(4294967295.0)]);
@@ -795,20 +1085,41 @@ mod tests {
              actor:transfer_item(actor:object('medkit'), wolf)
              return got, table.concat(taken, ' '), table.concat(dropped, ' '), actor:object_count(), wolf:object('medkit') ~= nil",
         );
-        assert_eq!(seen, vec![Value::Bool(true), text("bread"), text("medkit"), n(2.0), Value::Bool(true)]);
-        assert!(player.borrow().inventory.find_section("bread").is_some() && player.borrow().inventory.find_section("medkit").is_none());
+        assert_eq!(
+            seen,
+            vec![
+                Value::Bool(true),
+                text("bread"),
+                text("medkit"),
+                n(2.0),
+                Value::Bool(true)
+            ]
+        );
+        assert!(
+            player.borrow().inventory.find_section("bread").is_some()
+                && player.borrow().inventory.find_section("medkit").is_none()
+        );
         // Eating is the player's: the bread is gone from both, and it did them good.
         player.borrow_mut().condition.health = 0.5;
         let seen = run(&mut engine, "local loaf = actor:object('bread') local id = loaf:id() actor:eat(loaf) return actor:object('bread'), alife():object(id), actor:object_count()");
         assert_eq!(seen, vec![Value::Nil, Value::Nil, n(1.0)]);
-        assert!(player.borrow().inventory.find_section("bread").is_none() && player.borrow().condition.health > 0.5);
+        assert!(
+            player.borrow().inventory.find_section("bread").is_none()
+                && player.borrow().condition.health > 0.5
+        );
         // What the player loses on their own side, the actor's object goes with.
         player.borrow_mut().inventory.remove(&pistol);
         engine.core().sync_actor_inventory();
-        let seen = run(&mut engine, "return alife():object(pistol), actor:object_count()");
+        let seen = run(
+            &mut engine,
+            "return alife():object(pistol), actor:object_count()",
+        );
         assert_eq!(seen, vec![Value::Nil, n(0.0)]);
         // The actor's money is the player's.
-        run(&mut engine, "actor:transfer_money(400, wolf) wolf:transfer_money(50, actor)");
+        run(
+            &mut engine,
+            "actor:transfer_money(400, wolf) wolf:transfer_money(50, actor)",
+        );
         assert_eq!(player.borrow().money, 650);
         assert_eq!(run(&mut engine, "return wolf:money()"), vec![n(350.0)]);
     }
@@ -820,7 +1131,12 @@ mod tests {
 /// object's item kept the same while it is shown, with its condition and rounds as they are.
 fn item_for(object: &ServerObject, kept: Option<ItemRef>, info: &Rc<ItemInfo>, id: u16) -> ItemRef {
     let item = kept.unwrap_or_else(|| {
-        Rc::new(RefCell::new(Item { id: 0x8000_0000 | u32::from(id), section: object.section_name.clone(), info: Some(info.clone()), ..Item::default() }))
+        Rc::new(RefCell::new(Item {
+            id: 0x8000_0000 | u32::from(id),
+            section: object.section_name.clone(),
+            info: Some(info.clone()),
+            ..Item::default()
+        }))
     });
     {
         let mut i = item.borrow_mut();
@@ -869,7 +1185,9 @@ impl SearchPartner for HeldThings {
     fn items(&self) -> Vec<ItemRef> {
         // The items they hold now; the ones shown before stay the same items.
         let core = self.core.get();
-        let catalogue = core.game_actor().and_then(|player| player.borrow().inventory.catalogue().cloned());
+        let catalogue = core
+            .game_actor()
+            .and_then(|player| player.borrow().inventory.catalogue().cloned());
         let (Some(alife), Some(catalogue)) = (core.alife(), catalogue) else {
             self.shown.borrow_mut().clear();
             return Vec::new();
@@ -878,11 +1196,15 @@ impl SearchPartner for HeldThings {
         let mut now = BTreeMap::new();
         let mut shown = std::mem::take(&mut *self.shown.borrow_mut());
         for id in core.carried_items(self.owner) {
-            let Some(object) = alife.object(id) else { continue };
+            let Some(object) = alife.object(id) else {
+                continue;
+            };
             let object = object.borrow();
             // What has no place in an inventory's grid isn't shown (CInventory::AddAvailableItems
             // leaves out what can't be taken).
-            let Some(info) = catalogue.get(&object.section_name) else { continue };
+            let Some(info) = catalogue.get(&object.section_name) else {
+                continue;
+            };
             let item = item_for(&object, shown.remove(&id), &info, id);
             out.push(item.clone());
             now.insert(id, item);
@@ -893,9 +1215,17 @@ impl SearchPartner for HeldThings {
 
     fn take(&self, item: &ItemRef) {
         let core = self.core.get();
-        let found = self.shown.borrow().iter().find(|(_, held)| Rc::ptr_eq(held, item)).map(|(id, _)| *id);
+        let found = self
+            .shown
+            .borrow()
+            .iter()
+            .find(|(_, held)| Rc::ptr_eq(held, item))
+            .map(|(id, _)| *id);
         let Some(id) = found else { return };
-        if let Some((alife, object)) = core.alife().and_then(|alife| alife.object(id).map(|object| (alife, object))) {
+        if let Some((alife, object)) = core
+            .alife()
+            .and_then(|alife| alife.object(id).map(|object| (alife, object)))
+        {
             core.sync_actor_inventory();
             alife.move_item(&object, ACTOR);
             core.sync_actor_inventory();
@@ -904,10 +1234,20 @@ impl SearchPartner for HeldThings {
 
     fn give(&self, item: &ItemRef) -> bool {
         let core = self.core.get();
-        let Some(alife) = core.alife().filter(|_| self.can_take) else { return false };
+        let Some(alife) = core.alife().filter(|_| self.can_take) else {
+            return false;
+        };
         core.sync_actor_inventory();
-        let paired = core.actor_items.borrow().server_of.get(&item.borrow().id).copied().filter(|id| *id != NO_OWNER);
-        let Some(object) = paired.and_then(|id| alife.object(id)) else { return false };
+        let paired = core
+            .actor_items
+            .borrow()
+            .server_of
+            .get(&item.borrow().id)
+            .copied()
+            .filter(|id| *id != NO_OWNER);
+        let Some(object) = paired.and_then(|id| alife.object(id)) else {
+            return false;
+        };
         alife.move_item(&object, self.owner);
         core.sync_actor_inventory();
         true
@@ -935,7 +1275,6 @@ pub(crate) struct TraderThings {
 }
 
 impl TraderThings {
-
     /// can_trade of the item's section (FCanTrade), and not a quest item.
     fn can_trade(&self, info: &ItemInfo) -> bool {
         if info.quest_item {
@@ -943,7 +1282,9 @@ impl TraderThings {
         }
         let system = self.core.get().system_ini();
         let system = system.borrow();
-        system.read_string(&info.section, "can_trade").is_none_or(Ini::is_bool)
+        system
+            .read_string(&info.section, "can_trade")
+            .is_none_or(Ini::is_bool)
     }
 
     /// trade_manager.get_buy_discount / get_sell_discount (the games' scripts; 1 where there's
@@ -974,7 +1315,9 @@ impl TradePartner for TraderThings {
 
     fn items(&self) -> Vec<ItemRef> {
         let core = self.core.get();
-        let catalogue = core.game_actor().and_then(|player| player.borrow().inventory.catalogue().cloned());
+        let catalogue = core
+            .game_actor()
+            .and_then(|player| player.borrow().inventory.catalogue().cloned());
         let mut out = Vec::new();
         let mut shown = std::mem::take(&mut *self.shown.borrow_mut());
         let mut hidden = std::mem::take(&mut *self.hidden.borrow_mut());
@@ -982,16 +1325,22 @@ impl TradePartner for TraderThings {
         let mut carried = 0.0f32;
         if let (Some(alife), Some(catalogue)) = (core.alife(), catalogue) {
             for id in core.carried_items(self.owner) {
-                let Some(object) = alife.object(id) else { continue };
+                let Some(object) = alife.object(id) else {
+                    continue;
+                };
                 let object = object.borrow();
-                let Some(info) = catalogue.get(&object.section_name) else { continue };
+                let Some(info) = catalogue.get(&object.section_name) else {
+                    continue;
+                };
                 let kept = shown.remove(&id).or_else(|| hidden.remove(&id));
                 let item = item_for(&object, kept, &info, id);
                 carried += item.borrow().weight();
                 // CInventoryItem::CanTrade for theirs: they sell its kind (AllowItemToTrade), it
                 // can be traded and isn't a quest item; show_condition hides the rest of what they
                 // hold.
-                let offered = core.with_trade_terms(self.owner, |terms| terms.enabled(TradeDeal::Sell, &info.section) && terms.shown(&info.section)) && self.can_trade(&info);
+                let offered = core.with_trade_terms(self.owner, |terms| {
+                    terms.enabled(TradeDeal::Sell, &info.section) && terms.shown(&info.section)
+                }) && self.can_trade(&info);
                 if offered {
                     out.push(item.clone());
                     offered_now.insert(id, item);
@@ -1008,7 +1357,10 @@ impl TradePartner for TraderThings {
 
     fn money(&self) -> i32 {
         let core = self.core.get();
-        let trader = core.alife().and_then(|alife| alife.object(self.owner)).filter(|object| object.borrow().kind.is_trader());
+        let trader = core
+            .alife()
+            .and_then(|alife| alife.object(self.owner))
+            .filter(|object| object.borrow().kind.is_trader());
         match trader {
             Some(trader) if !self.infinite_money => trader.borrow().trader.money as i32,
             _ => -1,
@@ -1022,17 +1374,41 @@ impl TradePartner for TraderThings {
         if i.info.is_none() {
             return 0;
         }
-        let deal = if they_buy { TradeDeal::Buy } else { TradeDeal::Sell };
+        let deal = if they_buy {
+            TradeDeal::Buy
+        } else {
+            TradeDeal::Sell
+        };
         let attitude = alife.general_goodwill(core, self.owner, ACTOR);
-        let discount = if they_buy { self.buy_discount.get() } else { self.sell_discount.get() };
-        core.with_trade_terms(self.owner, |terms| trade_price(terms, deal, &i.section, i.cost(), i.condition, attitude, discount))
+        let discount = if they_buy {
+            self.buy_discount.get()
+        } else {
+            self.sell_discount.get()
+        };
+        core.with_trade_terms(self.owner, |terms| {
+            trade_price(
+                terms,
+                deal,
+                &i.section,
+                i.cost(),
+                i.condition,
+                attitude,
+                discount,
+            )
+        })
     }
 
     fn buys(&self, item: &ItemRef) -> bool {
         let core = self.core.get();
         let i = item.borrow();
-        let Some(info) = i.info.clone() else { return false };
-        self.can_trade(&info) && core.with_trade_terms(self.owner, |terms| terms.enabled(TradeDeal::Buy, &i.section)) && i.condition >= core.trader_buy_condition_factor(self.owner)
+        let Some(info) = i.info.clone() else {
+            return false;
+        };
+        self.can_trade(&info)
+            && core.with_trade_terms(self.owner, |terms| {
+                terms.enabled(TradeDeal::Buy, &i.section)
+            })
+            && i.condition >= core.trader_buy_condition_factor(self.owner)
     }
 
     fn weight(&self) -> f32 {
@@ -1043,22 +1419,47 @@ impl TradePartner for TraderThings {
         self.max_weight
     }
 
-    fn perform(&self, from_actor: &[ItemRef], to_actor: &[ItemRef], actor_gets: i32, actor_pays: i32) {
+    fn perform(
+        &self,
+        from_actor: &[ItemRef],
+        to_actor: &[ItemRef],
+        actor_gets: i32,
+        actor_pays: i32,
+    ) {
         let core = self.core.get();
-        let (Some(alife), Some(player)) = (core.alife(), core.game_actor()) else { return };
-        let Some(trader) = alife.object(self.owner).filter(|object| object.borrow().kind.is_trader()) else { return };
+        let (Some(alife), Some(player)) = (core.alife(), core.game_actor()) else {
+            return;
+        };
+        let Some(trader) = alife
+            .object(self.owner)
+            .filter(|object| object.borrow().kind.is_trader())
+        else {
+            return;
+        };
         core.sync_actor_inventory();
         // What each thing goes for, and the objects, before anything moves: (object, price, to
         // the trader).
         let mut moves: Vec<(u16, i32, bool)> = Vec::new();
         for item in from_actor {
-            let paired = core.actor_items.borrow().server_of.get(&item.borrow().id).copied().filter(|id| *id != NO_OWNER);
+            let paired = core
+                .actor_items
+                .borrow()
+                .server_of
+                .get(&item.borrow().id)
+                .copied()
+                .filter(|id| *id != NO_OWNER);
             if let Some(object) = paired {
                 moves.push((object, self.price(item, true), true));
             }
         }
         for item in to_actor {
-            let held: Vec<u16> = self.shown.borrow().iter().filter(|(_, held)| Rc::ptr_eq(held, item)).map(|(id, _)| *id).collect();
+            let held: Vec<u16> = self
+                .shown
+                .borrow()
+                .iter()
+                .filter(|(_, held)| Rc::ptr_eq(held, item))
+                .map(|(id, _)| *id)
+                .collect();
             for id in held {
                 moves.push((id, self.price(item, false), false));
             }
@@ -1087,7 +1488,16 @@ impl TradePartner for TraderThings {
                 let partner = core.find_object(self.owner);
                 for &(object, price, to_trader) in &moves {
                     if let Some(item) = core.carried_object(object) {
-                        core.object_callback(&actor, callback, &[Arg::GameObject(Some(&item)), Arg::Bool(to_trader), Arg::Number(f64::from(price)), Arg::GameObject(partner.as_ref())]);
+                        core.object_callback(
+                            &actor,
+                            callback,
+                            &[
+                                Arg::GameObject(Some(&item)),
+                                Arg::Bool(to_trader),
+                                Arg::Number(f64::from(price)),
+                                Arg::GameObject(partner.as_ref()),
+                            ],
+                        );
                     }
                 }
             }
@@ -1099,31 +1509,68 @@ impl TradePartner for TraderThings {
 impl Core {
     /// A person's name, community and portrait for a window (translated, if the UI is up).
     fn character_of(&self, id: u16) -> (String, String, String, Option<SpecificCharacter>) {
-        let Some(alife) = self.alife() else { return Default::default() };
-        let Some(person) = alife.object(id).filter(|object| object.borrow().kind.is_trader()) else { return Default::default() };
+        let Some(alife) = self.alife() else {
+            return Default::default();
+        };
+        let Some(person) = alife
+            .object(id)
+            .filter(|object| object.borrow().kind.is_trader())
+        else {
+            return Default::default();
+        };
         let (name, icon, specific) = {
             let p = person.borrow();
-            (p.trader.character_name.clone(), p.trader.character_icon.clone(), p.trader.specific_character.clone())
+            (
+                p.trader.character_name.clone(),
+                p.trader.character_icon.clone(),
+                p.trader.specific_character.clone(),
+            )
         };
-        let name = if self.ui.borrow().is_some() { self.ui_context().borrow().strings.translate(&name) } else { name };
+        let name = if self.ui.borrow().is_some() {
+            self.ui_context().borrow().strings.translate(&name)
+        } else {
+            name
+        };
         let community = alife.community_of(id);
-        let community = if community >= 0 { alife.with_communities(self, |table| table.name(community).to_string()) } else { String::new() };
+        let community = if community >= 0 {
+            alife.with_communities(self, |table| table.name(community).to_string())
+        } else {
+            String::new()
+        };
         let character = alife.characters(self).find(&specific).cloned();
-        let icon = if icon.is_empty() { character.as_ref().map(|c| c.icon.clone()).unwrap_or_default() } else { icon };
+        let icon = if icon.is_empty() {
+            character
+                .as_ref()
+                .map(|c| c.icon.clone())
+                .unwrap_or_default()
+        } else {
+            icon
+        };
         (name, community, icon, character)
     }
 
     /// Trading with a person, as the talk window's Trade button does (CUIGameSP::StartTrade):
     /// false if they don't trade.
     pub fn start_trade(&self, partner_id: u16) -> bool {
-        let Some(alife) = self.alife() else { return false };
-        let Some(object) = alife.object(partner_id).filter(|_| partner_id != ACTOR) else { return false };
+        let Some(alife) = self.alife() else {
+            return false;
+        };
+        let Some(object) = alife.object(partner_id).filter(|_| partner_id != ACTOR) else {
+            return false;
+        };
         let (person, dead, section, exact_trader) = {
             let o = object.borrow();
-            (o.kind.is_trader(), o.kind.is(Kind::Creature) && !o.alive(), o.section_name.clone(), o.kind == Kind::Trader)
+            (
+                o.kind.is_trader(),
+                o.kind.is(Kind::Creature) && !o.alive(),
+                o.section_name.clone(),
+                o.kind == Kind::Trader,
+            )
         };
         // CInventoryOwner::IsTradeEnabled (the scripts' enable_trade), and alive.
-        let disabled = self.find_object(partner_id).is_some_and(|level| !level.borrow().trade_enabled);
+        let disabled = self
+            .find_object(partner_id)
+            .is_some_and(|level| !level.borrow().trade_enabled);
         if !person || self.game_actor().is_none() || dead || disabled {
             return false;
         }
@@ -1135,7 +1582,11 @@ impl Core {
         let max_weight = {
             let system = self.system_ini();
             let system = system.borrow();
-            let number = |section: &str, line: &str, fallback: f32| system.read_string(section, line).map_or(fallback, |text| atof(text) as f32);
+            let number = |section: &str, line: &str, fallback: f32| {
+                system
+                    .read_string(section, line)
+                    .map_or(fallback, |text| atof(text) as f32)
+            };
             let mut weight = number("inventory", "max_weight", 50.0);
             weight = number(&section, "inv_max_weight", weight);
             if exact_trader && system.read_string(&section, "max_item_mass").is_some() {
@@ -1194,15 +1645,28 @@ impl Core {
 
     /// The trader of the trade on, if one is.
     pub fn trade(&self) -> Option<Rc<dyn TradePartner>> {
-        self.ui_state.trade.borrow().clone().map(|t| t as Rc<dyn TradePartner>)
+        self.ui_state
+            .trade
+            .borrow()
+            .clone()
+            .map(|t| t as Rc<dyn TradePartner>)
     }
 
     /// What the HUD says under the crosshair for an object (CActor::shedule_Update): the usable
     /// object's tip text first, then by what it is.
     pub fn use_tip_of(&self, id: u16) -> String {
-        let Some(object) = self.alife().and_then(|alife| alife.object(id)).filter(|_| id != ACTOR) else { return String::new() };
+        let Some(object) = self
+            .alife()
+            .and_then(|alife| alife.object(id))
+            .filter(|_| id != ACTOR)
+        else {
+            return String::new();
+        };
         let level = self.find_object(id);
-        let level_tip = level.as_ref().map(|level| level.borrow().tip_text.clone()).filter(|tip| !tip.is_empty());
+        let level_tip = level
+            .as_ref()
+            .map(|level| level.borrow().tip_text.clone())
+            .filter(|tip| !tip.is_empty());
         let o = object.borrow();
         if o.kind.is(Kind::InventoryBox) {
             return level_tip.unwrap_or_else(|| o.tip_text.clone());
@@ -1216,11 +1680,19 @@ impl Core {
         let person = o.kind.is_trader();
         if o.alive() {
             let talks = level.is_some_and(|level| level.borrow().talk_enabled);
-            return if person && talks { "character_use".to_string() } else { String::new() };
+            return if person && talks {
+                "character_use".to_string()
+            } else {
+                String::new()
+            };
         }
         if person {
             // (a closed body's "dont_use" has no string)
-            return if o.trader.dead_body_closed { String::new() } else { "dead_character_use".to_string() };
+            return if o.trader.dead_body_closed {
+                String::new()
+            } else {
+                "dead_character_use".to_string()
+            };
         }
         String::new()
     }
@@ -1228,14 +1700,24 @@ impl Core {
     /// Searching a body or a box, as the use key does (CActor::ActorUse, CUIGameSP::StartCarBody):
     /// false if there's nothing to search.
     pub fn start_search(&self, partner_id: u16) -> bool {
-        let Some(alife) = self.alife() else { return false };
-        let Some(object) = alife.object(partner_id).filter(|_| partner_id != ACTOR) else { return false };
+        let Some(alife) = self.alife() else {
+            return false;
+        };
+        let Some(object) = alife.object(partner_id).filter(|_| partner_id != ACTOR) else {
+            return false;
+        };
         if self.game_actor().is_none() {
             return false;
         }
         let (person, dead, is_box, closed, can_take) = {
             let o = object.borrow();
-            (o.kind.is_trader(), o.kind.is(Kind::Creature) && !o.alive(), o.kind.is(Kind::InventoryBox), o.trader.dead_body_closed, o.trader.dead_body_can_take)
+            (
+                o.kind.is_trader(),
+                o.kind.is(Kind::Creature) && !o.alive(),
+                o.kind.is(Kind::InventoryBox),
+                o.trader.dead_body_closed,
+                o.trader.dead_body_can_take,
+            )
         };
         // A box; or someone dead whose body isn't closed (deadbody_closed_status).
         if !is_box && !dead {
@@ -1259,7 +1741,16 @@ impl Core {
         } else {
             Default::default()
         };
-        let things = Rc::new(HeldThings { core: CorePtr::new(self), owner: partner_id, can_take: !person || can_take, person, name, community, icon, shown: RefCell::default() });
+        let things = Rc::new(HeldThings {
+            core: CorePtr::new(self),
+            owner: partner_id,
+            can_take: !person || can_take,
+            person,
+            name,
+            community,
+            icon,
+            shown: RefCell::default(),
+        });
         *self.ui_state.search.borrow_mut() = Some(things.clone());
         if self.is_game_ui_active() {
             let game = self.game_ui();
@@ -1290,6 +1781,10 @@ impl Core {
 
     /// What is being searched, if anything is.
     pub fn search(&self) -> Option<Rc<dyn SearchPartner>> {
-        self.ui_state.search.borrow().clone().map(|s| s as Rc<dyn SearchPartner>)
+        self.ui_state
+            .search
+            .borrow()
+            .clone()
+            .map(|s| s as Rc<dyn SearchPartner>)
     }
 }

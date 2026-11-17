@@ -149,12 +149,26 @@ impl Kind {
             Kind::TorridZone => Kind::CustomZone,
             Kind::Group => Kind::Dynamic,
             Kind::SmartCover => Kind::Dynamic,
-            Kind::Physic | Kind::Lamp | Kind::Helicopter | Kind::Car | Kind::InventoryBox | Kind::Breakable => Kind::DynamicVisual,
+            Kind::Physic
+            | Kind::Lamp
+            | Kind::Helicopter
+            | Kind::Car
+            | Kind::InventoryBox
+            | Kind::Breakable => Kind::DynamicVisual,
             Kind::Climable => Kind::Dynamic,
             Kind::Item => Kind::DynamicVisual,
             Kind::Torch => Kind::Item,
             Kind::Detector => Kind::Torch,
-            Kind::Artefact | Kind::Pda | Kind::Document | Kind::Grenade | Kind::Explosive | Kind::Bolt | Kind::Outfit | Kind::Helmet | Kind::Ammo | Kind::Weapon => Kind::Item,
+            Kind::Artefact
+            | Kind::Pda
+            | Kind::Document
+            | Kind::Grenade
+            | Kind::Explosive
+            | Kind::Bolt
+            | Kind::Outfit
+            | Kind::Helmet
+            | Kind::Ammo
+            | Kind::Weapon => Kind::Item,
             Kind::Magazined => Kind::Weapon,
             Kind::MagazinedWGL => Kind::Magazined,
             Kind::Shotgun => Kind::Weapon,
@@ -528,7 +542,12 @@ pub struct ServerObject {
 impl ServerObject {
     /// The constructors of the class and of what it is built on. `system` is system.ltx once
     /// the simulator is made; `read_config` reads a config file's text.
-    pub fn new(kind: Kind, section: &str, system: Option<&Ini>, read_config: &dyn Fn(&str) -> Option<String>) -> ServerObject {
+    pub fn new(
+        kind: Kind,
+        section: &str,
+        system: Option<&Ini>,
+        read_config: &dyn Fn(&str) -> Option<String>,
+    ) -> ServerObject {
         let mut o = ServerObject {
             kind,
             id: 0xFFFF,
@@ -591,7 +610,11 @@ impl ServerObject {
             level_travel_speed: 1.0,
             monster_rank: 0,
             terrain: Vec::new(),
-            movement: GraphMovement { target_game_vertex: 0xFFFF, target_level_vertex: 0xFFFF_FFFF, ..GraphMovement::default() },
+            movement: GraphMovement {
+                target_game_vertex: 0xFFFF,
+                target_level_vertex: 0xFFFF_FFFF,
+                ..GraphMovement::default()
+            },
             brain_can_choose_tasks: true,
             human_brain_can_choose_tasks: true,
             start_dialog: String::new(),
@@ -689,7 +712,10 @@ impl ServerObject {
             if let Some(terrain) = line("terrain") {
                 // setup_location_types: a section of masks, else the masks themselves.
                 let name = unquote(terrain);
-                match system.and_then(|ini| ini.find_section(&name)).filter(|masks| !masks.data.is_empty()) {
+                match system
+                    .and_then(|ini| ini.find_section(&name))
+                    .filter(|masks| !masks.data.is_empty())
+                {
                     Some(masks) => {
                         // setup_location_types_section: the lines' names of four numbers each.
                         for item in &masks.data {
@@ -713,7 +739,8 @@ impl ServerObject {
             if let Some(money) = line("money") {
                 o.trader.money = strtoul(money);
             }
-            o.trader.character_profile = line("character_profile").map_or_else(|| "default".to_string(), unquote);
+            o.trader.character_profile =
+                line("character_profile").map_or_else(|| "default".to_string(), unquote);
         }
         if kind.is(Kind::Restrictor) || kind.is(Kind::Bolt) {
             o.flags &= !(USE_SWITCHES | SWITCH_OFFLINE);
@@ -732,13 +759,28 @@ impl ServerObject {
     }
 
     pub fn set_flag(&mut self, flag: u32, value: bool) {
-        self.flags = if value { self.flags | flag } else { self.flags & !flag };
+        self.flags = if value {
+            self.flags | flag
+        } else {
+            self.flags & !flag
+        };
     }
 
     // ---- what the classes answer differently ------------------------------------------------
 
     pub fn used_ai_locations(&self, level: Kind) -> bool {
-        if [Kind::Crow, Kind::Restrictor, Kind::SmartCover, Kind::Helicopter, Kind::Car, Kind::Climable, Kind::Bolt].iter().any(|k| level.is(*k)) {
+        if [
+            Kind::Crow,
+            Kind::Restrictor,
+            Kind::SmartCover,
+            Kind::Helicopter,
+            Kind::Car,
+            Kind::Climable,
+            Kind::Bolt,
+        ]
+        .iter()
+        .any(|k| level.is(*k))
+        {
             false
         } else if level.is(Kind::ALifeObject) {
             self.flags & USED_AI_LOCATIONS != 0
@@ -766,7 +808,18 @@ impl ServerObject {
     }
 
     pub fn can_switch_offline(&self, level: Kind) -> bool {
-        if [Kind::Actor, Kind::Restrictor, Kind::Physic, Kind::Lamp, Kind::Helicopter, Kind::Breakable, Kind::Climable].iter().any(|k| level.is(*k)) {
+        if [
+            Kind::Actor,
+            Kind::Restrictor,
+            Kind::Physic,
+            Kind::Lamp,
+            Kind::Helicopter,
+            Kind::Breakable,
+            Kind::Climable,
+        ]
+        .iter()
+        .any(|k| level.is(*k))
+        {
             false
         } else if level.is(Kind::Creature) {
             self.flags & SWITCH_OFFLINE != 0 && self.health > 0.0
@@ -858,7 +911,11 @@ impl ServerObject {
         self.shapes.clear();
         let mut count = p.r_u8();
         while count != 0 && !p.failed {
-            let mut s = Shape { kind: p.r_u8(), sphere: [0.0, 0.0, 0.0, 1.0], obb: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] };
+            let mut s = Shape {
+                kind: p.r_u8(),
+                sphere: [0.0, 0.0, 0.0, 1.0],
+                obb: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            };
             if s.kind == 0 {
                 for f in &mut s.sphere {
                     *f = p.r_float();
@@ -1391,7 +1448,20 @@ impl ServerObject {
                 }
             }
             // The classes without a STATE_Read of their own.
-            Kind::Dynamic | Kind::Crow | Kind::SmartZone | Kind::Detector | Kind::Artefact | Kind::Grenade | Kind::Explosive | Kind::Bolt | Kind::Outfit | Kind::Helmet | Kind::Magazined | Kind::MagazinedWGL | Kind::Shotgun | Kind::AutoShotgun => {
+            Kind::Dynamic
+            | Kind::Crow
+            | Kind::SmartZone
+            | Kind::Detector
+            | Kind::Artefact
+            | Kind::Grenade
+            | Kind::Explosive
+            | Kind::Bolt
+            | Kind::Outfit
+            | Kind::Helmet
+            | Kind::Magazined
+            | Kind::MagazinedWGL
+            | Kind::Shotgun
+            | Kind::AutoShotgun => {
                 if let Some(parent) = level.parent() {
                     self.state_read(parent, p);
                 }
@@ -1462,8 +1532,14 @@ mod tests {
             // A base comes before what is built on it.
             assert!(kind.parent().is_none_or(|p| (p as usize) < i), "{kind:?}");
         }
-        assert!(Kind::AutoShotgun.is(Kind::Item) && Kind::AutoShotgun.is(Kind::Abstract) && !Kind::AutoShotgun.is(Kind::Magazined));
-        assert!(Kind::Stalker.is_trader() && Kind::Actor.is_trader() && !Kind::MonsterBase.is_trader());
+        assert!(
+            Kind::AutoShotgun.is(Kind::Item)
+                && Kind::AutoShotgun.is(Kind::Abstract)
+                && !Kind::AutoShotgun.is(Kind::Magazined)
+        );
+        assert!(
+            Kind::Stalker.is_trader() && Kind::Actor.is_trader() && !Kind::MonsterBase.is_trader()
+        );
     }
 
     #[test]
@@ -1472,12 +1548,25 @@ mod tests {
         assert!(stalker.can_switch_offline(Kind::Stalker));
         stalker.health = 0.0;
         // A dead creature stays; asked as a plain object, its flag says it may go.
-        assert!(!stalker.can_switch_offline(Kind::Stalker) && stalker.can_switch_offline(Kind::DynamicVisual));
+        assert!(
+            !stalker.can_switch_offline(Kind::Stalker)
+                && stalker.can_switch_offline(Kind::DynamicVisual)
+        );
         let actor = object(Kind::Actor);
-        assert!(actor.can_switch_online(Kind::Actor) && !actor.can_switch_offline(Kind::Actor) && actor.flags & SWITCH_OFFLINE == 0);
+        assert!(
+            actor.can_switch_online(Kind::Actor)
+                && !actor.can_switch_offline(Kind::Actor)
+                && actor.flags & SWITCH_OFFLINE == 0
+        );
         let zone = object(Kind::AnomalousZone);
-        assert!(!zone.used_ai_locations(Kind::AnomalousZone) && zone.used_ai_locations(Kind::Dynamic) && zone.flags & USE_SWITCHES == 0);
-        assert!(!object(Kind::Bolt).can_save(Kind::Bolt) && object(Kind::Item).can_save(Kind::Item));
+        assert!(
+            !zone.used_ai_locations(Kind::AnomalousZone)
+                && zone.used_ai_locations(Kind::Dynamic)
+                && zone.flags & USE_SWITCHES == 0
+        );
+        assert!(
+            !object(Kind::Bolt).can_save(Kind::Bolt) && object(Kind::Item).can_save(Kind::Item)
+        );
     }
 
     #[test]
@@ -1500,8 +1589,23 @@ mod tests {
         read.version = 128;
         read.state_read(Kind::Ammo, &mut p);
         assert!(!p.failed && p.r_eof());
-        assert_eq!((read.game_vertex_id, read.level_vertex_id, read.story_id, read.ammo_left), (12, 3456, 77, 30));
-        assert_eq!((read.custom_data.as_str(), read.visual_name.as_str(), read.condition), ("[spawn]\nx = 1", "ammo.ogf", 0.5));
+        assert_eq!(
+            (
+                read.game_vertex_id,
+                read.level_vertex_id,
+                read.story_id,
+                read.ammo_left
+            ),
+            (12, 3456, 77, 30)
+        );
+        assert_eq!(
+            (
+                read.custom_data.as_str(),
+                read.visual_name.as_str(),
+                read.condition
+            ),
+            ("[spawn]\nx = 1", "ammo.ogf", 0.5)
+        );
         assert!(read.has_upgrade("up_a") && read.spawn_ini_stale);
     }
 

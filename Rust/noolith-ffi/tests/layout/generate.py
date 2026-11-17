@@ -5,6 +5,7 @@ Rust/noolith-ffi when a struct of the header changes (the_headers_structs_are_la
 says so when it isn't run)."""
 import os
 import re
+import subprocess
 
 GATED = {"script", "game"}  # built with LuaJIT only
 
@@ -66,4 +67,6 @@ cpp += ["    return 0;", "}"]
 rust += ["    out", "}"]
 open("tests/c/layout.cpp", "w").write("\n".join(cpp) + "\n")
 open("tests/layout/mod.rs", "w").write("\n".join(rust) + "\n")
+# Formatted as rustfmt formats it, so that `cargo fmt --check` passes.
+subprocess.run(["rustfmt", "--edition", "2021", "tests/layout/mod.rs"], check=True)
 print(f"{len(structs)} structs")

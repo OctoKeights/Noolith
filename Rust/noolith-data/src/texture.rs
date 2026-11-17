@@ -91,7 +91,13 @@ pub struct NtexMip {
 
 impl Default for NtexMip {
     fn default() -> NtexMip {
-        NtexMip { width: 0, height: 0, depth: 1, reserved: 0, data_size: 0 }
+        NtexMip {
+            width: 0,
+            height: 0,
+            depth: 1,
+            reserved: 0,
+            data_size: 0,
+        }
     }
 }
 
@@ -255,7 +261,9 @@ pub fn mip_data_size(format: PixelFormat, width: u32, height: u32) -> u64 {
     let h = u64::from(height.max(1));
     match format {
         PixelFormat::Bc1 | PixelFormat::Bc4 => w.div_ceil(4) * h.div_ceil(4) * 8,
-        PixelFormat::Bc2 | PixelFormat::Bc3 | PixelFormat::Bc5 | PixelFormat::Bc7 => w.div_ceil(4) * h.div_ceil(4) * 16,
+        PixelFormat::Bc2 | PixelFormat::Bc3 | PixelFormat::Bc5 | PixelFormat::Bc7 => {
+            w.div_ceil(4) * h.div_ceil(4) * 16
+        }
         PixelFormat::Bgra8 | PixelFormat::Rgba8 => w * h * 4,
         PixelFormat::G8 => w * h,
         PixelFormat::Rgba16F => w * h * 8,
@@ -286,14 +294,23 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
     }
 
     let flags = u32_at(header, 4);
-    let mut img = TextureImage { height: u32_at(header, 8), width: u32_at(header, 12), ..TextureImage::default() };
+    let mut img = TextureImage {
+        height: u32_at(header, 8),
+        width: u32_at(header, 12),
+        ..TextureImage::default()
+    };
     let header_depth = u32_at(header, 20);
     let header_mips = u32_at(header, 24);
     let pf = &header[72..];
     let pf_flags = u32_at(pf, 4);
     let code = u32_at(pf, 8);
     let bits = u32_at(pf, 12);
-    let (r_mask, g_mask, b_mask, a_mask) = (u32_at(pf, 16), u32_at(pf, 20), u32_at(pf, 24), u32_at(pf, 28));
+    let (r_mask, g_mask, b_mask, a_mask) = (
+        u32_at(pf, 16),
+        u32_at(pf, 20),
+        u32_at(pf, 24),
+        u32_at(pf, 28),
+    );
     let caps2 = u32_at(header, 108);
     let mut data_offset = 128usize;
 
@@ -367,16 +384,37 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
             }
             _ => {
                 // (The four characters, up to the first that is zero, as C reads them.)
-                let name = if code < 256 { code.to_string() } else { from_game_bytes(code.to_le_bytes().split(|&c| c == 0).next().unwrap_or_default()) };
+                let name = if code < 256 {
+                    code.to_string()
+                } else {
+                    from_game_bytes(
+                        code.to_le_bytes()
+                            .split(|&c| c == 0)
+                            .next()
+                            .unwrap_or_default(),
+                    )
+                };
                 return Err(format!("unsupported FourCC {name}"));
             }
         }
-    } else if bits == 32 && r_mask == 0x00FF_0000 && g_mask == 0x0000_FF00 && b_mask == 0x0000_00FF {
+    } else if bits == 32 && r_mask == 0x00FF_0000 && g_mask == 0x0000_FF00 && b_mask == 0x0000_00FF
+    {
         let alpha = pf_flags & DDPF_ALPHAPIXELS != 0 && a_mask == 0xFF00_0000;
-        set(&mut img, PixelFormat::Bgra8, if alpha { "A8R8G8B8" } else { "X8R8G8B8" }, alpha);
+        set(
+            &mut img,
+            PixelFormat::Bgra8,
+            if alpha { "A8R8G8B8" } else { "X8R8G8B8" },
+            alpha,
+        );
         legacy = if alpha { Legacy::None } else { Legacy::Bgrx8 };
-    } else if bits == 32 && r_mask == 0x0000_00FF && g_mask == 0x0000_FF00 && b_mask == 0x00FF_0000 {
-        set(&mut img, PixelFormat::Rgba8, "A8B8G8R8", pf_flags & DDPF_ALPHAPIXELS != 0);
+    } else if bits == 32 && r_mask == 0x0000_00FF && g_mask == 0x0000_FF00 && b_mask == 0x00FF_0000
+    {
+        set(
+            &mut img,
+            PixelFormat::Rgba8,
+            "A8B8G8R8",
+            pf_flags & DDPF_ALPHAPIXELS != 0,
+        );
         legacy = Legacy::Rgba8Masks;
     } else if pf_flags & DDPF_RGB != 0 && bits == 24 {
         set(&mut img, PixelFormat::Bgra8, "R8G8B8", false);
@@ -404,7 +442,11 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
     }
 
     // Mip chain. Also cap at the full chain length for the largest dimension.
-    let mut mip_count = if flags & DDSD_MIPMAPCOUNT != 0 && header_mips > 0 { header_mips } else { 1 };
+    let mut mip_count = if flags & DDSD_MIPMAPCOUNT != 0 && header_mips > 0 {
+        header_mips
+    } else {
+        1
+    };
     let mut full_chain = 1u32;
     let mut d = img.width.max(img.height).max(img.depth);
     while d > 1 {
@@ -423,14 +465,32 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
     for m in 0..mip_count {
         let w = (img.width >> m).max(1);
         let h = (img.height >> m).max(1);
-        let d = if img.kind == TextureKind::Volume { (img.depth >> m).max(1) } else { 1 };
+        let d = if img.kind == TextureKind::Volume {
+            (img.depth >> m).max(1)
+        } else {
+            1
+        };
         let target_size = mip_data_size(img.format, w, h).wrapping_mul(u64::from(d));
-        let source_size = if expands { (u64::from(w) * u64::from(h)).wrapping_mul(u64::from(d)).wrapping_mul(u64::from(bytes_per_pixel_of_source(legacy))) } else { target_size };
-        if (data_offset as u64).wrapping_add(per_face.wrapping_add(source_size).wrapping_mul(faces)) > file.len() as u64 {
+        let source_size = if expands {
+            (u64::from(w) * u64::from(h))
+                .wrapping_mul(u64::from(d))
+                .wrapping_mul(u64::from(bytes_per_pixel_of_source(legacy)))
+        } else {
+            target_size
+        };
+        if (data_offset as u64).wrapping_add(per_face.wrapping_add(source_size).wrapping_mul(faces))
+            > file.len() as u64
+        {
             break; // truncated chain: keep the complete mips
         }
         per_face += source_size;
-        levels.push(Level { w, h, d, source_size, target_size });
+        levels.push(Level {
+            w,
+            h,
+            d,
+            source_size,
+            target_size,
+        });
     }
     if levels.is_empty() {
         return Err("DDS has no complete mip level".to_string());
@@ -442,7 +502,13 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
     let mut out = 0usize;
     let mut mip_source_offset = 0usize;
     for l in &levels {
-        img.mips.push(NtexMip { width: l.w, height: l.h, depth: l.d, reserved: 0, data_size: l.target_size * faces });
+        img.mips.push(NtexMip {
+            width: l.w,
+            height: l.h,
+            depth: l.d,
+            reserved: 0,
+            data_size: l.target_size * faces,
+        });
         let target_size = l.target_size as usize;
         for face in 0..img.faces as usize {
             let from = data_offset + face * per_face as usize + mip_source_offset;
@@ -519,7 +585,11 @@ pub fn read_thm(file: &[u8]) -> Option<TextureParams> {
 
 /// Decides the role from the texture's game path (e.g. "textures\wood\wood_board1_bump") and
 /// THM type.
-pub fn guess_texture_role(game_path: &str, params: Option<&TextureParams>, kind: TextureKind) -> TextureRole {
+pub fn guess_texture_role(
+    game_path: &str,
+    params: Option<&TextureParams>,
+    kind: TextureKind,
+) -> TextureRole {
     let mut p = lower(game_path).replace('/', "\\");
     if let Some(dot) = p.rfind('.') {
         if !p[dot..].contains('\\') {
@@ -535,7 +605,11 @@ pub fn guess_texture_role(game_path: &str, params: Option<&TextureParams>, kind:
     if p.ends_with("_bump") || thm_type == Some(2) {
         return TextureRole::Bump;
     }
-    if thm_type == Some(3) || file.contains("normal") || file.contains("_nmap") || file.contains("bump") {
+    if thm_type == Some(3)
+        || file.contains("normal")
+        || file.contains("_nmap")
+        || file.contains("bump")
+    {
         return TextureRole::Normal;
     }
     if p.starts_with("levels\\") && file.starts_with("lmap#") {
@@ -558,13 +632,25 @@ pub fn guess_texture_role(game_path: &str, params: Option<&TextureParams>, kind:
 
 /// sRGB decoding applies to colour roles only.
 pub fn is_srgb_role(role: TextureRole) -> bool {
-    matches!(role, TextureRole::Diffuse | TextureRole::Detail | TextureRole::Sky | TextureRole::Ui)
+    matches!(
+        role,
+        TextureRole::Diffuse | TextureRole::Detail | TextureRole::Sky | TextureRole::Ui
+    )
 }
 
 /// The image as a `.ntex` file.
 pub fn write_ntex(image: &TextureImage, role: TextureRole) -> Vec<u8> {
-    let flags = if is_srgb_role(role) { NTEX_FLAG_SRGB } else { 0 } | if image.has_alpha { NTEX_FLAG_HAS_ALPHA } else { 0 };
-    let mut out = Vec::with_capacity(NTEX_HEADER_SIZE + image.mips.len() * NTEX_MIP_SIZE + image.data.len());
+    let flags = if is_srgb_role(role) {
+        NTEX_FLAG_SRGB
+    } else {
+        0
+    } | if image.has_alpha {
+        NTEX_FLAG_HAS_ALPHA
+    } else {
+        0
+    };
+    let mut out =
+        Vec::with_capacity(NTEX_HEADER_SIZE + image.mips.len() * NTEX_MIP_SIZE + image.data.len());
     let header = [
         NTEX_MAGIC,
         NTEX_VERSION,
@@ -600,7 +686,11 @@ impl PixelFormat {
     /// The format a `.ntex` file's number stands for, if it is one.
     pub fn from_u32(value: u32) -> Option<PixelFormat> {
         use PixelFormat::*;
-        [Unknown, Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Bgra8, Rgba8, G8, Rgba16F].into_iter().find(|format| *format as u32 == value)
+        [
+            Unknown, Bc1, Bc2, Bc3, Bc4, Bc5, Bc7, Bgra8, Rgba8, G8, Rgba16F,
+        ]
+        .into_iter()
+        .find(|format| *format as u32 == value)
     }
 
     /// `ToString(PixelFormat)`
@@ -636,7 +726,11 @@ impl TextureRole {
     /// The role a `.ntex` file's number stands for, if it is one.
     pub fn from_u32(value: u32) -> Option<TextureRole> {
         use TextureRole::*;
-        [Diffuse, Bump, BumpError, Lightmap, Mask, Detail, Sky, Ui, Normal].into_iter().find(|role| *role as u32 == value)
+        [
+            Diffuse, Bump, BumpError, Lightmap, Mask, Detail, Sky, Ui, Normal,
+        ]
+        .into_iter()
+        .find(|role| *role as u32 == value)
     }
 
     /// `ToString(TextureRole)`
@@ -681,9 +775,23 @@ mod tests {
     }
 
     /// The same file with its pixel format said by flags, bit count and masks, not a FourCC.
-    fn make_legacy(w: u32, h: u32, flags: u32, bits: u32, masks: [u32; 4], payload: usize) -> Vec<u8> {
+    fn make_legacy(
+        w: u32,
+        h: u32,
+        flags: u32,
+        bits: u32,
+        masks: [u32; 4],
+        payload: usize,
+    ) -> Vec<u8> {
         let mut f = make_dds(w, h, 1, &[0; 4], 0, payload);
-        for (o, v) in [(80, flags), (88, bits), (92, masks[0]), (96, masks[1]), (100, masks[2]), (104, masks[3])] {
+        for (o, v) in [
+            (80, flags),
+            (88, bits),
+            (92, masks[0]),
+            (96, masks[1]),
+            (100, masks[2]),
+            (104, masks[3]),
+        ] {
             f[o..o + 4].copy_from_slice(&v.to_le_bytes());
         }
         f
@@ -693,7 +801,14 @@ mod tests {
     fn dds() {
         // 8x8 DXT1 with 4 mips: 32 + 8 + 8 + 8 bytes
         let a = read_dds(&make_dds(8, 8, 4, b"DXT1", 0, 56)).unwrap();
-        assert!(a.format == PixelFormat::Bc1 && a.mips.len() == 4 && a.mips[1].width == 4 && a.mips[3].width == 1 && a.data.len() == 56, "DDS: DXT1 mip chain");
+        assert!(
+            a.format == PixelFormat::Bc1
+                && a.mips.len() == 4
+                && a.mips[1].width == 4
+                && a.mips[3].width == 1
+                && a.data.len() == 56,
+            "DDS: DXT1 mip chain"
+        );
 
         // Truncated chain keeps complete mips only
         let b = read_dds(&make_dds(8, 8, 4, b"DXT1", 0, 45)).unwrap();
@@ -703,27 +818,59 @@ mod tests {
         // per face). Mip 1 of face 0 starts at source offset 16; in the output it follows the
         // six mip-0 faces.
         let c = read_dds(&make_dds(4, 4, 2, b"DXT5", 0x200 | 0xFC00, 6 * 32)).unwrap();
-        assert!(c.kind == TextureKind::Cube && c.faces == 6 && c.data.len() == 192 && c.data[96] == 16 && c.data[16] == 32, "DDS: cube map mip-major layout");
+        assert!(
+            c.kind == TextureKind::Cube
+                && c.faces == 6
+                && c.data.len() == 192
+                && c.data[96] == 16
+                && c.data[16] == 32,
+            "DDS: cube map mip-major layout"
+        );
 
         // An 8-bit luminance image is kept as it is (G8): 4x4 with one more mip, 16 + 4 bytes.
         let mut luminance = make_dds(4, 4, 2, &[0; 4], 0, 20);
         luminance[80..84].copy_from_slice(&0x20000u32.to_le_bytes());
         luminance[88..92].copy_from_slice(&8u32.to_le_bytes());
         let l = read_dds(&luminance).unwrap();
-        assert!(l.format == PixelFormat::G8 && l.source_format == "L8" && l.mips.len() == 2 && l.data.len() == 20 && l.data[0] == 0 && l.data[5] == 5 && l.data[19] == 19, "DDS: L8 is passed through as G8");
+        assert!(
+            l.format == PixelFormat::G8
+                && l.source_format == "L8"
+                && l.mips.len() == 2
+                && l.data.len() == 20
+                && l.data[0] == 0
+                && l.data[5] == 5
+                && l.data[19] == 19,
+            "DDS: L8 is passed through as G8"
+        );
 
         let ntex = write_ntex(&a, TextureRole::Diffuse);
         assert_eq!(u32_at(&ntex, 0), NTEX_MAGIC);
         assert_eq!(u32_at(&ntex, 32), 4, "NTEX: mip count");
         assert!(u32_at(&ntex, 36) & NTEX_FLAG_SRGB != 0);
-        assert_eq!(ntex.len(), NTEX_HEADER_SIZE + 4 * NTEX_MIP_SIZE + 56, "NTEX: header and size");
+        assert_eq!(
+            ntex.len(),
+            NTEX_HEADER_SIZE + 4 * NTEX_MIP_SIZE + 56,
+            "NTEX: header and size"
+        );
         // The second mip's entry: 4x4, depth 1, 8 bytes.
-        assert_eq!(&ntex[NTEX_HEADER_SIZE + NTEX_MIP_SIZE..NTEX_HEADER_SIZE + 2 * NTEX_MIP_SIZE], &[4, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            &ntex[NTEX_HEADER_SIZE + NTEX_MIP_SIZE..NTEX_HEADER_SIZE + 2 * NTEX_MIP_SIZE],
+            &[4, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0]
+        );
 
         assert!(
-            guess_texture_role("textures\\wood\\wood_board1_bump.dds", None, TextureKind::Texture2D) == TextureRole::Bump
-                && guess_texture_role("textures\\wood\\wood_board1_bump#.dds", None, TextureKind::Texture2D) == TextureRole::BumpError
-                && guess_texture_role("levels\\zaton\\lmap#1_1.dds", None, TextureKind::Texture2D) == TextureRole::Lightmap,
+            guess_texture_role(
+                "textures\\wood\\wood_board1_bump.dds",
+                None,
+                TextureKind::Texture2D
+            ) == TextureRole::Bump
+                && guess_texture_role(
+                    "textures\\wood\\wood_board1_bump#.dds",
+                    None,
+                    TextureKind::Texture2D
+                ) == TextureRole::BumpError
+                && guess_texture_role("levels\\zaton\\lmap#1_1.dds", None, TextureKind::Texture2D)
+                    == TextureRole::Lightmap,
             "texture roles from names"
         );
     }
@@ -734,12 +881,30 @@ mod tests {
         let mut bad = make_dds(4, 4, 1, b"DXT1", 0, 8);
         bad[4] = 100;
         assert_eq!(read_dds(&bad), Err("bad DDS header size".to_string()));
-        assert_eq!(read_dds(&make_dds(0, 4, 1, b"DXT1", 0, 8)), Err("bad DDS dimensions".to_string()));
-        assert_eq!(read_dds(&make_dds(4, 4, 1, b"DXT1", 0, 7)), Err("DDS has no complete mip level".to_string()));
-        assert_eq!(read_dds(&make_dds(4, 4, 1, b"XYZW", 0, 8)), Err("unsupported FourCC XYZW".to_string()));
-        assert_eq!(read_dds(&make_dds(4, 4, 1, &[36, 0, 0, 0], 0, 8)), Err("unsupported FourCC 36".to_string()));
-        assert_eq!(read_dds(&make_dds(4, 4, 1, b"DX10", 0, 8)), Err("truncated DX10 header".to_string()));
-        assert_eq!(read_dds(&make_legacy(4, 4, 0x40, 8, [0; 4], 64)), Err("unsupported uncompressed DDS layout (8 bpp)".to_string()));
+        assert_eq!(
+            read_dds(&make_dds(0, 4, 1, b"DXT1", 0, 8)),
+            Err("bad DDS dimensions".to_string())
+        );
+        assert_eq!(
+            read_dds(&make_dds(4, 4, 1, b"DXT1", 0, 7)),
+            Err("DDS has no complete mip level".to_string())
+        );
+        assert_eq!(
+            read_dds(&make_dds(4, 4, 1, b"XYZW", 0, 8)),
+            Err("unsupported FourCC XYZW".to_string())
+        );
+        assert_eq!(
+            read_dds(&make_dds(4, 4, 1, &[36, 0, 0, 0], 0, 8)),
+            Err("unsupported FourCC 36".to_string())
+        );
+        assert_eq!(
+            read_dds(&make_dds(4, 4, 1, b"DX10", 0, 8)),
+            Err("truncated DX10 header".to_string())
+        );
+        assert_eq!(
+            read_dds(&make_legacy(4, 4, 0x40, 8, [0; 4], 64)),
+            Err("unsupported uncompressed DDS layout (8 bpp)".to_string())
+        );
     }
 
     #[test]
@@ -748,7 +913,11 @@ mod tests {
         let mut file = make_legacy(2, 1, 0x40, 16, [0xF800, 0x07E0, 0x001F, 0], 4);
         file[128..132].copy_from_slice(&[0x00, 0xF8, 0x1F, 0x00]);
         let image = read_dds(&file).unwrap();
-        assert!(image.format == PixelFormat::Bgra8 && image.source_format == "R5G6B5" && !image.has_alpha);
+        assert!(
+            image.format == PixelFormat::Bgra8
+                && image.source_format == "R5G6B5"
+                && !image.has_alpha
+        );
         assert_eq!(image.data, [0, 0, 255, 255, 255, 0, 0, 255]);
 
         // 4:4:4:4 expands each nibble to a byte.
@@ -759,7 +928,14 @@ mod tests {
         assert_eq!(image.data, [170, 85, 0, 255]);
 
         // 32 bits without alpha: the fourth byte is not kept.
-        let file = make_legacy(1, 1, 0x40, 32, [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0], 4);
+        let file = make_legacy(
+            1,
+            1,
+            0x40,
+            32,
+            [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
+            4,
+        );
         let image = read_dds(&file).unwrap();
         assert!(image.source_format == "X8R8G8B8" && !image.has_alpha);
         assert_eq!(image.data, [0, 1, 2, 255]);
@@ -781,16 +957,37 @@ mod tests {
         };
         chunk(0x0812, &[0; 32]);
         chunk(0x0814, &2u32.to_le_bytes());
-        chunk(0x0815, &[b"detail\\detail_grnd\0".as_slice(), &4.5f32.to_le_bytes()].concat());
-        chunk(0x0816, &[3u32.to_le_bytes(), 0.25f32.to_le_bytes()].concat());
-        chunk(0x0817, &[&0.05f32.to_le_bytes(), &2u32.to_le_bytes(), b"wood\\wood_bump\0".as_slice()].concat());
+        chunk(
+            0x0815,
+            &[b"detail\\detail_grnd\0".as_slice(), &4.5f32.to_le_bytes()].concat(),
+        );
+        chunk(
+            0x0816,
+            &[3u32.to_le_bytes(), 0.25f32.to_le_bytes()].concat(),
+        );
+        chunk(
+            0x0817,
+            &[
+                &0.05f32.to_le_bytes(),
+                &2u32.to_le_bytes(),
+                b"wood\\wood_bump\0".as_slice(),
+            ]
+            .concat(),
+        );
         let params = read_thm(&file).unwrap();
         assert_eq!(params.thm_type, Some(2));
         assert_eq!(params.detail_name, "detail\\detail_grnd");
         assert_eq!(params.detail_scale, 4.5);
         assert_eq!(params.material, Some(3.25));
         assert_eq!(params.bump_name, "wood\\wood_bump");
-        assert_eq!(guess_texture_role("textures\\wood\\wood", Some(&params), TextureKind::Texture2D), TextureRole::Bump);
+        assert_eq!(
+            guess_texture_role(
+                "textures\\wood\\wood",
+                Some(&params),
+                TextureKind::Texture2D
+            ),
+            TextureRole::Bump
+        );
 
         // Without the parameters chunk it is not a THM; nor is a file whose chunk runs past
         // its end.
@@ -802,14 +999,48 @@ mod tests {
     #[test]
     fn roles() {
         let role = |path: &str, kind: TextureKind| guess_texture_role(path, None, kind);
-        assert_eq!(role("Textures/Sky/sky_1_cube.dds", TextureKind::Texture2D), TextureRole::Sky);
-        assert_eq!(role("textures\\act\\act_face", TextureKind::Cube), TextureRole::Sky);
-        assert_eq!(role("textures\\ui\\ui_common", TextureKind::Texture2D), TextureRole::Ui);
-        assert_eq!(role("textures\\detail\\detail_grnd_grass", TextureKind::Texture2D), TextureRole::Detail);
-        assert_eq!(role("textures\\terrain\\terrain_zaton_mask", TextureKind::Texture2D), TextureRole::Mask);
-        assert_eq!(role("textures\\water\\water_normal", TextureKind::Texture2D), TextureRole::Normal);
-        assert_eq!(role("textures\\a.b\\wood", TextureKind::Texture2D), TextureRole::Diffuse);
+        assert_eq!(
+            role("Textures/Sky/sky_1_cube.dds", TextureKind::Texture2D),
+            TextureRole::Sky
+        );
+        assert_eq!(
+            role("textures\\act\\act_face", TextureKind::Cube),
+            TextureRole::Sky
+        );
+        assert_eq!(
+            role("textures\\ui\\ui_common", TextureKind::Texture2D),
+            TextureRole::Ui
+        );
+        assert_eq!(
+            role(
+                "textures\\detail\\detail_grnd_grass",
+                TextureKind::Texture2D
+            ),
+            TextureRole::Detail
+        );
+        assert_eq!(
+            role(
+                "textures\\terrain\\terrain_zaton_mask",
+                TextureKind::Texture2D
+            ),
+            TextureRole::Mask
+        );
+        assert_eq!(
+            role("textures\\water\\water_normal", TextureKind::Texture2D),
+            TextureRole::Normal
+        );
+        assert_eq!(
+            role("textures\\a.b\\wood", TextureKind::Texture2D),
+            TextureRole::Diffuse
+        );
         assert!(is_srgb_role(TextureRole::Ui) && !is_srgb_role(TextureRole::Bump));
-        assert_eq!((PixelFormat::Rgba16F.name(), TextureKind::Volume.name(), TextureRole::BumpError.name()), ("RGBA16F", "volume", "bump_error"));
+        assert_eq!(
+            (
+                PixelFormat::Rgba16F.name(),
+                TextureKind::Volume.name(),
+                TextureRole::BumpError.name()
+            ),
+            ("RGBA16F", "volume", "bump_error")
+        );
     }
 }

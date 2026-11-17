@@ -62,7 +62,9 @@ impl Mt19937 {
         let mut state = [0u32; 624];
         state[0] = seed;
         for i in 1..624 {
-            state[i] = 1_812_433_253u32.wrapping_mul(state[i - 1] ^ (state[i - 1] >> 30)).wrapping_add(i as u32);
+            state[i] = 1_812_433_253u32
+                .wrapping_mul(state[i - 1] ^ (state[i - 1] >> 30))
+                .wrapping_add(i as u32);
         }
         Mt19937 { state, index: 624 }
     }
@@ -75,7 +77,9 @@ impl Mt19937 {
         if self.index >= 624 {
             for i in 0..624 {
                 let y = (self.state[i] & 0x8000_0000) | (self.state[(i + 1) % 624] & 0x7FFF_FFFF);
-                self.state[i] = self.state[(i + 397) % 624] ^ (y >> 1) ^ if y & 1 != 0 { 0x9908_B0DF } else { 0 };
+                self.state[i] = self.state[(i + 397) % 624]
+                    ^ (y >> 1)
+                    ^ if y & 1 != 0 { 0x9908_B0DF } else { 0 };
             }
             self.index = 0;
         }
@@ -200,19 +204,75 @@ mod tests {
 
     #[test]
     fn conversions() {
-        assert_eq!((to_int(-1.9), to_int(2.5), to_int(3e9), to_int(-3e9), to_int(f32::NAN)), (-1, 2, i32::MIN, i32::MIN, i32::MIN));
-        assert_eq!((to_u32(7.9), to_u32(-1.0), to_u32(4_294_967_296.0), to_u32(1e30), to_u32(f32::NAN)), (7, u32::MAX, 0, 0, 0));
-        assert_eq!((f64_to_u32(7.9), f64_to_u32(-1.0), f64_to_u32(4_294_967_297.0), f64_to_u32(1e30), f64_to_u32(f64::INFINITY)), (7, u32::MAX, 1, 0, 0));
+        assert_eq!(
+            (
+                to_int(-1.9),
+                to_int(2.5),
+                to_int(3e9),
+                to_int(-3e9),
+                to_int(f32::NAN)
+            ),
+            (-1, 2, i32::MIN, i32::MIN, i32::MIN)
+        );
+        assert_eq!(
+            (
+                to_u32(7.9),
+                to_u32(-1.0),
+                to_u32(4_294_967_296.0),
+                to_u32(1e30),
+                to_u32(f32::NAN)
+            ),
+            (7, u32::MAX, 0, 0, 0)
+        );
+        assert_eq!(
+            (
+                f64_to_u32(7.9),
+                f64_to_u32(-1.0),
+                f64_to_u32(4_294_967_297.0),
+                f64_to_u32(1e30),
+                f64_to_u32(f64::INFINITY)
+            ),
+            (7, u32::MAX, 1, 0, 0)
+        );
         // The C++ standard's own check of mt19937: its 10,000th number from the default seed.
         let mut random = Mt19937::new(5489);
-        assert_eq!((0..10_000).map(|_| random.next_u32()).last(), Some(4_123_659_995));
+        assert_eq!(
+            (0..10_000).map(|_| random.next_u32()).last(),
+            Some(4_123_659_995)
+        );
         let mut random = Mt19937::new(1);
         let drawn: Vec<u32> = (0..2000).map(|_| random.uniform_below(6)).collect();
         assert!(drawn.iter().all(|&n| n < 6) && (0..6).all(|n| drawn.contains(&n)));
-        assert!((0..2000).map(|_| random.uniform_f32(0.5, 1.5)).all(|v| (0.5..1.5).contains(&v)));
-        assert!(min_f32(1.0, 2.0) == 1.0 && min_f32(f32::NAN, 2.0).is_nan() && min_f32(2.0, f32::NAN) == 2.0 && max_f32(1.0, 2.0) == 2.0 && max_f32(2.0, f32::NAN) == 2.0);
-        assert_eq!((f64_to_u64(7.9), f64_to_u64(-1.0), f64_to_u64(1e19), f64_to_u64(1e30), f64_to_u64(f64::NAN)), (7, u64::MAX, 10_000_000_000_000_000_000, 0, 1 << 63));
-        assert_eq!((f64_to_int(-1.9), f64_to_int(2_147_483_647.5), f64_to_int(3e9), f64_to_int(-3e9), f64_to_int(f64::NAN)), (-1, i32::MAX, i32::MIN, i32::MIN, i32::MIN));
+        assert!((0..2000)
+            .map(|_| random.uniform_f32(0.5, 1.5))
+            .all(|v| (0.5..1.5).contains(&v)));
+        assert!(
+            min_f32(1.0, 2.0) == 1.0
+                && min_f32(f32::NAN, 2.0).is_nan()
+                && min_f32(2.0, f32::NAN) == 2.0
+                && max_f32(1.0, 2.0) == 2.0
+                && max_f32(2.0, f32::NAN) == 2.0
+        );
+        assert_eq!(
+            (
+                f64_to_u64(7.9),
+                f64_to_u64(-1.0),
+                f64_to_u64(1e19),
+                f64_to_u64(1e30),
+                f64_to_u64(f64::NAN)
+            ),
+            (7, u64::MAX, 10_000_000_000_000_000_000, 0, 1 << 63)
+        );
+        assert_eq!(
+            (
+                f64_to_int(-1.9),
+                f64_to_int(2_147_483_647.5),
+                f64_to_int(3e9),
+                f64_to_int(-3e9),
+                f64_to_int(f64::NAN)
+            ),
+            (-1, i32::MAX, i32::MIN, i32::MIN, i32::MIN)
+        );
     }
 
     #[test]

@@ -20,7 +20,10 @@ use crate::math::Frect;
 use crate::state::{Lua, Stack, Value};
 use noolith_data::cpp::{f64_to_int, f64_to_u32};
 use noolith_data::game::news::{GameNews, GameNewsType, NewsLog};
-use noolith_data::game::tasks::{GameTask, TaskHost, TaskManager, TaskObjective, TaskRef, TaskState, TaskType, NO_TASK_OBJECT, ROOT_OBJECTIVE};
+use noolith_data::game::tasks::{
+    GameTask, TaskHost, TaskManager, TaskObjective, TaskRef, TaskState, TaskType, NO_TASK_OBJECT,
+    ROOT_OBJECTIVE,
+};
 use noolith_data::text::from_game_bytes;
 use noolith_data::ui::pda::{MapSpot, MapWndExt, PdaWndExt, TaskView};
 use std::any::{Any, TypeId};
@@ -41,7 +44,10 @@ pub struct Tasks {
 /// location), or one of a task's (the task itself is its own first).
 #[derive(Clone)]
 pub enum ObjectiveHandle {
-    Own { objective: Rc<RefCell<TaskObjective>>, parent: Option<TaskRef> },
+    Own {
+        objective: Rc<RefCell<TaskObjective>>,
+        parent: Option<TaskRef>,
+    },
     Of(TaskRef, u16),
 }
 
@@ -55,7 +61,10 @@ pub struct TaskHandle {
 
 impl TaskHandle {
     fn new(task: TaskRef) -> TaskHandle {
-        TaskHandle { root: ObjectiveHandle::Of(task.clone(), ROOT_OBJECTIVE), task }
+        TaskHandle {
+            root: ObjectiveHandle::Of(task.clone(), ROOT_OBJECTIVE),
+            task,
+        }
     }
 }
 
@@ -99,8 +108,13 @@ impl ObjectiveHandle {
     /// The id of the task it is of (what a map location is told).
     fn task_id(&self) -> String {
         match self {
-            ObjectiveHandle::Own { parent, .. } => parent.as_ref().and_then(|task| task.try_borrow().ok().map(|t| t.id.clone())).unwrap_or_default(),
-            ObjectiveHandle::Of(task, _) => task.try_borrow().map(|t| t.id.clone()).unwrap_or_default(),
+            ObjectiveHandle::Own { parent, .. } => parent
+                .as_ref()
+                .and_then(|task| task.try_borrow().ok().map(|t| t.id.clone()))
+                .unwrap_or_default(),
+            ObjectiveHandle::Of(task, _) => {
+                task.try_borrow().map(|t| t.id.clone()).unwrap_or_default()
+            }
         }
     }
 
@@ -109,7 +123,11 @@ impl ObjectiveHandle {
         if let ObjectiveHandle::Of(task, idx) = self {
             return GameTask::create_map_location(task, *idx, host, on_load);
         }
-        let Some((location, object_id, hint)) = self.read(|o| (o.map_location.clone(), o.map_object_id, o.map_hint.clone())) else { return };
+        let Some((location, object_id, hint)) =
+            self.read(|o| (o.map_location.clone(), o.map_object_id, o.map_hint.clone()))
+        else {
+            return;
+        };
         if object_id == NO_TASK_OBJECT || location.is_empty() {
             return;
         }
@@ -124,7 +142,11 @@ impl ObjectiveHandle {
         if let ObjectiveHandle::Of(task, idx) = self {
             return GameTask::remove_map_locations(task, *idx, host, notify);
         }
-        let Some((on_map, location, object_id)) = self.read(|o| (o.on_map, o.map_location.clone(), o.map_object_id)) else { return };
+        let Some((on_map, location, object_id)) =
+            self.read(|o| (o.on_map, o.map_location.clone(), o.map_object_id))
+        else {
+            return;
+        };
         if on_map && !notify {
             host.remove_map_location(&location, object_id);
         }
@@ -158,14 +180,22 @@ struct ScriptHost<'a> {
 impl ScriptHost<'_> {
     /// The function "namespace.name"(task id); `read` is given the stack with its one result on
     /// top. `None` if there is no such function or it failed, both told to the log.
-    fn call_function<R>(&self, name: &str, task_id: &str, read: impl FnOnce(*mut lua_State) -> R) -> Option<R> {
+    fn call_function<R>(
+        &self,
+        name: &str,
+        task_id: &str,
+        read: impl FnOnce(*mut lua_State) -> R,
+    ) -> Option<R> {
         let core = self.core;
         let l = core.state();
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);
             if !core.function_object(name, LUA_TFUNCTION) {
-                core.log(LogLevel::Error, &format!("Cannot find script function [{name}] described in task [{task_id}]"));
+                core.log(
+                    LogLevel::Error,
+                    &format!("Cannot find script function [{name}] described in task [{task_id}]"),
+                );
                 lua_settop(l, top);
                 return None;
             }
@@ -173,7 +203,10 @@ impl ScriptHost<'_> {
             if lua_pcall(l, 1, 1, top + 1) != 0 {
                 let message = Stack { l }.string_lenient(-1);
                 lua_settop(l, top);
-                core.log(LogLevel::Error, &format!("{name} (task [{task_id}]): {message}"));
+                core.log(
+                    LogLevel::Error,
+                    &format!("{name} (task [{task_id}]): {message}"),
+                );
                 return None;
             }
             let result = read(l);
@@ -189,7 +222,9 @@ impl TaskHost for ScriptHost<'_> {
     }
 
     fn has_info(&mut self, info: &str) -> bool {
-        self.core.alife().is_some_and(|alife| alife.has_info(ACTOR, info))
+        self.core
+            .alife()
+            .is_some_and(|alife| alife.has_info(ACTOR, info))
     }
 
     fn give_info(&mut self, info: &str) {
@@ -214,7 +249,11 @@ impl TaskHost for ScriptHost<'_> {
 
     fn add_map_location(&mut self, kind: &str, object_id: u16, hint: &str, _task_id: &str) {
         let mut spots = self.core.map_spots().borrow_mut();
-        let spot = spots.entry(object_id).or_default().entry(kind.to_string()).or_default();
+        let spot = spots
+            .entry(object_id)
+            .or_default()
+            .entry(kind.to_string())
+            .or_default();
         spot.count = spot.count.wrapping_add(1);
         if !hint.is_empty() {
             spot.hint = hint.to_string();
@@ -224,8 +263,12 @@ impl TaskHost for ScriptHost<'_> {
 
     fn remove_map_location(&mut self, kind: &str, object_id: u16) {
         let mut spots = self.core.map_spots().borrow_mut();
-        let Some(object) = spots.get_mut(&object_id) else { return };
-        let Some(spot) = object.get_mut(kind) else { return };
+        let Some(object) = spots.get_mut(&object_id) else {
+            return;
+        };
+        let Some(spot) = object.get_mut(kind) else {
+            return;
+        };
         if spot.count <= 1 {
             object.remove(kind);
         } else {
@@ -238,7 +281,9 @@ impl TaskHost for ScriptHost<'_> {
 
     fn state_changed(&mut self, task: &TaskRef, objective: Option<u16>, state: TaskState) {
         let core = self.core;
-        let Some(actor) = core.find_object(ACTOR) else { return };
+        let Some(actor) = core.find_object(ACTOR) else {
+            return;
+        };
         let callback = core.script_callback_id("task_state");
         if callback < 0 {
             return;
@@ -247,15 +292,29 @@ impl TaskHost for ScriptHost<'_> {
         match objective {
             Some(place) => {
                 let push_objective = || push_or_nil(core, ObjectiveHandle::Of(task.clone(), place));
-                core.object_callback(&actor, callback, &[Arg::Push(&push_task), Arg::Push(&push_objective), Arg::Number(f64::from(state.0))]);
+                core.object_callback(
+                    &actor,
+                    callback,
+                    &[
+                        Arg::Push(&push_task),
+                        Arg::Push(&push_objective),
+                        Arg::Number(f64::from(state.0)),
+                    ],
+                );
             }
-            None => core.object_callback(&actor, callback, &[Arg::Push(&push_task), Arg::Number(f64::from(state.0))]),
+            None => core.object_callback(
+                &actor,
+                callback,
+                &[Arg::Push(&push_task), Arg::Number(f64::from(state.0))],
+            ),
         }
     }
 
     fn story_object(&mut self, story_name: &str) -> u16 {
         // The scripts' story_ids table gives the number, the simulator the object.
-        let Some(alife) = self.core.alife() else { return NO_TASK_OBJECT };
+        let Some(alife) = self.core.alife() else {
+            return NO_TASK_OBJECT;
+        };
         let l = self.core.state();
         let number = unsafe {
             let top = lua_gettop(l);
@@ -273,7 +332,9 @@ impl TaskHost for ScriptHost<'_> {
             lua_settop(l, top);
             number
         };
-        number.and_then(|number| alife.story_object(number)).map_or(NO_TASK_OBJECT, |object| object.borrow().id)
+        number
+            .and_then(|number| alife.story_object(number))
+            .map_or(NO_TASK_OBJECT, |object| object.borrow().id)
     }
 
     fn error(&mut self, message: &str) {
@@ -298,7 +359,15 @@ impl Core {
     /// The actor's tasks (CGameTaskManager), their definitions read when first needed.
     pub fn tasks(&self) -> &TaskManager {
         if !self.tasks.loaded.replace(true) {
-            let read = |file: &str| self.host().read_file(&format!("{}/{}", self.config_dir(), file.replace('\\', "/"))).map(|bytes| from_game_bytes(&bytes));
+            let read = |file: &str| {
+                self.host()
+                    .read_file(&format!(
+                        "{}/{}",
+                        self.config_dir(),
+                        file.replace('\\', "/")
+                    ))
+                    .map(|bytes| from_game_bytes(&bytes))
+            };
             self.tasks.manager.load_definitions(&read);
         }
         &self.tasks.manager
@@ -307,7 +376,15 @@ impl Core {
     /// A task of the game's definitions given to the actor (CActor::AddGameTask); false if
     /// there is none or the actor has had it.
     pub fn give_task(&self, id: &str, time_to_complete_seconds: u32) -> bool {
-        self.tasks().give_by_id(&mut ScriptHost { core: self }, id, time_to_complete_seconds, true, 0).is_some()
+        self.tasks()
+            .give_by_id(
+                &mut ScriptHost { core: self },
+                id,
+                time_to_complete_seconds,
+                true,
+                0,
+            )
+            .is_some()
     }
 
     /// The frame of the tasks: every one in progress is checked.
@@ -316,12 +393,24 @@ impl Core {
         manager.update(&mut ScriptHost { core: self });
 
         // The PDA's task page: the active tasks, and the map's locations where their objects are.
-        let Some(game) = self.active_game_ui().filter(|_| self.has_game_ui()) else { return };
+        let Some(game) = self.active_game_ui().filter(|_| self.has_game_ui()) else {
+            return;
+        };
         let Some(pda) = game.get_pda() else { return };
         manager.allow_multiple_tasks(pda.has_secondary_task_item());
         {
             // The key that shows the active tasks over the screen.
-            let text = |kind: TaskType| manager.active_task(kind).map(|task| (task.borrow().root.title.clone(), task.borrow().root.description.clone())).unwrap_or_default();
+            let text = |kind: TaskType| {
+                manager
+                    .active_task(kind)
+                    .map(|task| {
+                        (
+                            task.borrow().root.title.clone(),
+                            task.borrow().root.description.clone(),
+                        )
+                    })
+                    .unwrap_or_default()
+            };
             let (story, extra) = (text(TaskType::STORYLINE), text(TaskType::ADDITIONAL));
             game.set_active_task_texts(&story.0, &story.1, &extra.0, &extra.1);
         }
@@ -331,15 +420,23 @@ impl Core {
         let view = |kind: TaskType| match manager.active_task(kind) {
             Some(task) => {
                 let t = task.borrow();
-                TaskView { has: true, title: t.root.title.clone(), icon: t.root.icon_texture.clone() }
+                TaskView {
+                    has: true,
+                    title: t.root.title.clone(),
+                    icon: t.root.icon_texture.clone(),
+                }
             }
             None => TaskView::default(),
         };
         pda.set_active_tasks(&view(TaskType::STORYLINE), &view(TaskType::ADDITIONAL));
-        let (Some(map), Some(simulator)) = (pda.get_map(), self.alife()) else { return };
+        let (Some(map), Some(simulator)) = (pda.get_map(), self.alife()) else {
+            return;
+        };
         let mut spots = Vec::new();
         for (id, kinds) in self.map_spots().borrow().iter() {
-            let Some(object) = simulator.object(*id) else { continue };
+            let Some(object) = simulator.object(*id) else {
+                continue;
+            };
             let (vertex, x, z) = {
                 let o = object.borrow();
                 (o.game_vertex_id, o.position.x, o.position.z)
@@ -349,7 +446,13 @@ impl Core {
                 continue;
             }
             for (kind, spot) in kinds {
-                spots.push(MapSpot { kind: kind.clone(), level: level.clone(), x, z, hint: spot.hint.clone() });
+                spots.push(MapSpot {
+                    kind: kind.clone(),
+                    level: level.clone(),
+                    x,
+                    z,
+                    hint: spot.hint.clone(),
+                });
             }
         }
         map.set_spots(spots);
@@ -384,7 +487,9 @@ fn objective_of(stack: &Stack) -> Result<ObjectiveHandle, String> {
 }
 
 fn task_of(stack: &Stack, index: i32) -> Result<TaskRef, String> {
-    stack.with(index, |h: &TaskHandle| h.task.clone()).map_err(q)
+    stack
+        .with(index, |h: &TaskHandle| h.task.clone())
+        .map_err(q)
 }
 
 fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {
@@ -438,7 +543,13 @@ macro_rules! adds {
 /// SGameTaskObjective's members, which CGameTask has too.
 fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder<'_, T> {
     class
-        .function("get_idx", f!(|s| { let v = objective_of(s)?.read(|o| o.idx).ok_or(QUIET)?; number(s, f64::from(v)) }))
+        .function(
+            "get_idx",
+            f!(|s| {
+                let v = objective_of(s)?.read(|o| o.idx).ok_or(QUIET)?;
+                number(s, f64::from(v))
+            }),
+        )
         .function("get_title", reads!(title))
         .function("set_title", sets!(title))
         .function("get_description", reads!(description))
@@ -447,39 +558,101 @@ fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder
         .function("set_article_key", sets!(article_key))
         .function("get_icon_name", reads!(icon_texture))
         .function("set_icon_name", sets!(icon_texture))
-        .function("get_state", f!(|s| { let v = objective_of(s)?.read(|o| o.state.0 as i32).ok_or(QUIET)?; number(s, f64::from(v)) }))
-        .function("get_type", f!(|s| { let v = objective_of(s)?.read(|o| o.kind.0 as i32).ok_or(QUIET)?; number(s, f64::from(v)) }))
-        .function("set_type", f!(|s| { let kind = f64_to_int(s.number_lenient(2)) as u32; objective_of(s)?.write(|o| o.kind = TaskType(kind)); Ok(0) }))
+        .function(
+            "get_state",
+            f!(|s| {
+                let v = objective_of(s)?.read(|o| o.state.0 as i32).ok_or(QUIET)?;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "get_type",
+            f!(|s| {
+                let v = objective_of(s)?.read(|o| o.kind.0 as i32).ok_or(QUIET)?;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "set_type",
+            f!(|s| {
+                let kind = f64_to_int(s.number_lenient(2)) as u32;
+                objective_of(s)?.write(|o| o.kind = TaskType(kind));
+                Ok(0)
+            }),
+        )
         .function("get_map_location", reads!(map_location))
-        .function("get_map_object_id", f!(|s| { let v = objective_of(s)?.read(|o| o.map_object_id).ok_or(QUIET)?; number(s, f64::from(v)) }))
+        .function(
+            "get_map_object_id",
+            f!(|s| {
+                let v = objective_of(s)?.read(|o| o.map_object_id).ok_or(QUIET)?;
+                number(s, f64::from(v))
+            }),
+        )
         .function("set_map_hint", sets!(map_hint))
         .function("set_map_location", sets!(map_location))
-        .function("set_map_object_id", f!(|s| { let id = f64_to_int(s.number_lenient(2)) as u16; objective_of(s)?.write(|o| o.map_object_id = id); Ok(0) }))
+        .function(
+            "set_map_object_id",
+            f!(|s| {
+                let id = f64_to_int(s.number_lenient(2)) as u16;
+                objective_of(s)?.write(|o| o.map_object_id = id);
+                Ok(0)
+            }),
+        )
         // Shadow of Chernobyl's name for it
-        .function("set_object_id", f!(|s| { let id = f64_to_int(s.number_lenient(2)) as u16; objective_of(s)?.write(|o| o.map_object_id = id); Ok(0) }))
+        .function(
+            "set_object_id",
+            f!(|s| {
+                let id = f64_to_int(s.number_lenient(2)) as u16;
+                objective_of(s)?.write(|o| o.map_object_id = id);
+                Ok(0)
+            }),
+        )
         .property(
             "def_ml_enabled",
-            f!(|s| { let v = objective_of(s)?.read(|o| o.def_location_enabled).ok_or(QUIET)?; s.push_bool(v); Ok(1) }),
-            Some(f!(|s| { let v = s.boolean(2); objective_of(s)?.write(|o| o.def_location_enabled = v); Ok(0) })),
+            f!(|s| {
+                let v = objective_of(s)?
+                    .read(|o| o.def_location_enabled)
+                    .ok_or(QUIET)?;
+                s.push_bool(v);
+                Ok(1)
+            }),
+            Some(f!(|s| {
+                let v = s.boolean(2);
+                objective_of(s)?.write(|o| o.def_location_enabled = v);
+                Ok(0)
+            })),
         )
-        .function("remove_map_locations", f!(|s| {
-            let (core, objective) = (core(s)?, objective_of(s)?);
-            core.tasks();
-            objective.remove_map_locations(&mut ScriptHost { core }, s.boolean(2));
-            Ok(0)
-        }))
-        .function("change_map_location", f!(|s| {
-            let (core, objective) = (core(s)?, objective_of(s)?);
-            core.tasks();
-            objective.change_map_location(&mut ScriptHost { core }, &s.string_lenient(2), f64_to_int(s.number_lenient(3)) as u16);
-            Ok(0)
-        }))
-        .function("create_map_location", f!(|s| {
-            let (core, objective) = (core(s)?, objective_of(s)?);
-            core.tasks();
-            objective.create_map_location(&mut ScriptHost { core }, s.boolean(2));
-            Ok(0)
-        }))
+        .function(
+            "remove_map_locations",
+            f!(|s| {
+                let (core, objective) = (core(s)?, objective_of(s)?);
+                core.tasks();
+                objective.remove_map_locations(&mut ScriptHost { core }, s.boolean(2));
+                Ok(0)
+            }),
+        )
+        .function(
+            "change_map_location",
+            f!(|s| {
+                let (core, objective) = (core(s)?, objective_of(s)?);
+                core.tasks();
+                objective.change_map_location(
+                    &mut ScriptHost { core },
+                    &s.string_lenient(2),
+                    f64_to_int(s.number_lenient(3)) as u16,
+                );
+                Ok(0)
+            }),
+        )
+        .function(
+            "create_map_location",
+            f!(|s| {
+                let (core, objective) = (core(s)?, objective_of(s)?);
+                core.tasks();
+                objective.create_map_location(&mut ScriptHost { core }, s.boolean(2));
+                Ok(0)
+            }),
+        )
         .function("add_complete_info", adds!(complete_infos))
         .function("add_complete_func", adds!(complete_functions))
         .function("add_on_complete_info", adds!(infos_on_complete))
@@ -502,45 +675,104 @@ pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
         .constant("insignificant", f64::from(TaskType::INSIGNIFICANT.0))
         .register()?;
     // SGameTaskObjective(task, idx)
-    objective_members(lua.class::<ObjectiveHandle>("SGameTaskObjective").constructor(|s| {
-        let parent = s.with(2, |h: &TaskHandle| h.task.clone()).ok();
-        Ok(ObjectiveHandle::Own { objective: Rc::new(RefCell::new(TaskObjective::new(f64_to_int(s.number_lenient(3))))), parent })
-    }))
+    objective_members(
+        lua.class::<ObjectiveHandle>("SGameTaskObjective")
+            .constructor(|s| {
+                let parent = s.with(2, |h: &TaskHandle| h.task.clone()).ok();
+                Ok(ObjectiveHandle::Own {
+                    objective: Rc::new(RefCell::new(TaskObjective::new(f64_to_int(
+                        s.number_lenient(3),
+                    )))),
+                    parent,
+                })
+            }),
+    )
     .register()?;
-    objective_members(lua.class::<TaskHandle>("CGameTask").base::<ObjectiveHandle>().constructor(|_| Ok(TaskHandle::new(GameTask::new_ref()))))
-        // CGameTask::Load: filled from the game's definitions.
-        .function("load", f!(|s| {
+    objective_members(
+        lua.class::<TaskHandle>("CGameTask")
+            .base::<ObjectiveHandle>()
+            .constructor(|_| Ok(TaskHandle::new(GameTask::new_ref()))),
+    )
+    // CGameTask::Load: filled from the game's definitions.
+    .function(
+        "load",
+        f!(|s| {
             let (core, task) = (core(s)?, task_of(s, 1)?);
             let id = s.string_lenient(2);
             // (A copy while it is read: the host is asked.)
             let mut loaded = task.try_borrow().map_err(q)?.clone();
-            core.tasks().load_task(&mut ScriptHost { core }, &mut loaded, &id);
+            core.tasks()
+                .load_task(&mut ScriptHost { core }, &mut loaded, &id);
             *task.try_borrow_mut().map_err(q)? = loaded;
             Ok(0)
-        }))
-        .function("get_id", f!(|s| { let id = task_of(s, 1)?.try_borrow().map_err(q)?.id.clone(); text(s, id) }))
-        .function("set_id", f!(|s| { let id = s.string_lenient(2); task_of(s, 1)?.try_borrow_mut().map_err(q)?.id = id; Ok(0) }))
-        .function("get_priority", f!(|s| { let v = task_of(s, 1)?.try_borrow().map_err(q)?.priority as i32; number(s, f64::from(v)) }))
-        .function("set_priority", f!(|s| { let v = f64_to_int(s.number_lenient(2)) as u32; task_of(s, 1)?.try_borrow_mut().map_err(q)?.priority = v; Ok(0) }))
-        .function("add_objective", f!(|s| {
+        }),
+    )
+    .function(
+        "get_id",
+        f!(|s| {
+            let id = task_of(s, 1)?.try_borrow().map_err(q)?.id.clone();
+            text(s, id)
+        }),
+    )
+    .function(
+        "set_id",
+        f!(|s| {
+            let id = s.string_lenient(2);
+            task_of(s, 1)?.try_borrow_mut().map_err(q)?.id = id;
+            Ok(0)
+        }),
+    )
+    .function(
+        "get_priority",
+        f!(|s| {
+            let v = task_of(s, 1)?.try_borrow().map_err(q)?.priority as i32;
+            number(s, f64::from(v))
+        }),
+    )
+    .function(
+        "set_priority",
+        f!(|s| {
+            let v = f64_to_int(s.number_lenient(2)) as u32;
+            task_of(s, 1)?.try_borrow_mut().map_err(q)?.priority = v;
+            Ok(0)
+        }),
+    )
+    .function(
+        "add_objective",
+        f!(|s| {
             let task = task_of(s, 1)?;
-            let Ok(objective) = s.with(2, ObjectiveHandle::clone) else { return Ok(0) };
+            let Ok(objective) = s.with(2, ObjectiveHandle::clone) else {
+                return Ok(0);
+            };
             if let Some(copy) = objective.read(TaskObjective::clone) {
                 task.try_borrow_mut().map_err(q)?.add_objective(&copy);
             }
             Ok(0)
-        }))
-        .function("get_objective", f!(|s| {
+        }),
+    )
+    .function(
+        "get_objective",
+        f!(|s| {
             let task = task_of(s, 1)?;
-            s.push_object(ObjectiveHandle::Of(task, f64_to_int(s.number_lenient(2)) as u16))?;
+            s.push_object(ObjectiveHandle::Of(
+                task,
+                f64_to_int(s.number_lenient(2)) as u16,
+            ))?;
             Ok(1)
-        }))
-        // get_objectives_cnt([without the task itself])
-        .function("get_objectives_cnt", f!(|s| {
-            let count = task_of(s, 1)?.try_borrow().map_err(q)?.objective_count(s.top() >= 2 && s.boolean(2));
+        }),
+    )
+    // get_objectives_cnt([without the task itself])
+    .function(
+        "get_objectives_cnt",
+        f!(|s| {
+            let count = task_of(s, 1)?
+                .try_borrow()
+                .map_err(q)?
+                .objective_count(s.top() >= 2 && s.boolean(2));
             number(s, f64::from(count))
-        }))
-        .register()
+        }),
+    )
+    .register()
 }
 
 /// give_game_news's forms: Shadow of Chernobyl's (text, texture, rect, delay, show time) with
@@ -555,12 +787,20 @@ fn give_game_news(stack: &mut Stack) -> Result<i32, String> {
         news.text = stack.string_lenient(2);
         news.texture = stack.string_lenient(3);
         news.texture_rect = [rect.x1, rect.y1, rect.x1 + rect.x2, rect.y1 + rect.y2];
-        (delay, show_time, shadow_of_chernobyl) = (f64_to_int(stack.number_lenient(5)), f64_to_int(stack.number_lenient(6)), true);
+        (delay, show_time, shadow_of_chernobyl) = (
+            f64_to_int(stack.number_lenient(5)),
+            f64_to_int(stack.number_lenient(6)),
+            true,
+        );
     } else {
         news.caption = stack.string_lenient(2);
         news.text = stack.string_lenient(3);
         news.texture = stack.string_lenient(4);
-        (delay, show_time, shadow_of_chernobyl) = (f64_to_int(stack.number_lenient(5)), f64_to_int(stack.number_lenient(6)), false);
+        (delay, show_time, shadow_of_chernobyl) = (
+            f64_to_int(stack.number_lenient(5)),
+            f64_to_int(stack.number_lenient(6)),
+            false,
+        );
         if stack.top() >= 7 && f64_to_int(stack.number_lenient(7)) == 1 {
             news.kind = GameNewsType::Talk;
         }
@@ -571,7 +811,9 @@ fn give_game_news(stack: &mut Stack) -> Result<i32, String> {
     if delay == 0 {
         core.news().borrow_mut().add(news, core.host().game_time());
     } else {
-        core.news().borrow_mut().add_deferred(news, delay as u32, core.host().time_global());
+        core.news()
+            .borrow_mut()
+            .add_deferred(news, delay as u32, core.host().time_global());
     }
     if shadow_of_chernobyl {
         stack.push_bool(true);
@@ -585,72 +827,135 @@ pub(crate) fn add_tasks(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
     class
         // give_task(task, time to complete, check existing[, timer]): the task the scripts made
         // is the manager's from here on (they go on using it).
-        .function("give_task", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            let Ok(task) = task_of(s, 2) else { return Ok(0) };
-            let (time_to_complete, timer) = (f64_to_u32(s.number_lenient(3)), if s.top() >= 5 { f64_to_u32(s.number_lenient(5)) } else { 0 });
-            core.tasks().give(&mut ScriptHost { core }, task, time_to_complete, timer);
-            Ok(0)
-        }))
-        .function("get_task", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            match core.tasks().has(&s.string_lenient(2), s.boolean(3)) {
-                Some(task) => s.push_object(TaskHandle::new(task))?,
-                None => s.push(&Value::Nil),
-            }
-            Ok(1)
-        }))
-        .function("set_active_task", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            if let Ok(task) = task_of(s, 2) {
-                core.tasks().set_active_task(&task);
-            }
-            Ok(0)
-        }))
-        .function("is_active_task", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            let active = task_of(s, 2).is_ok_and(|task| [TaskType::STORYLINE, TaskType::ADDITIONAL, TaskType::INSIGNIFICANT].into_iter().any(|kind| core.tasks().active_task(kind).is_some_and(|active| Rc::ptr_eq(&active, &task))));
-            s.push_bool(active);
-            Ok(1)
-        }))
-        // get_task_state(id[, objective])
-        .function("get_task_state", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            let (id, objective) = (s.string_lenient(2), if s.top() >= 3 { f64_to_int(s.number_lenient(3)) } else { i32::from(ROOT_OBJECTIVE) });
-            let state = match core.tasks().has(&id, true) {
-                None => TaskState::DUMMY,
-                Some(task) => {
-                    let t = task.try_borrow().map_err(q)?;
-                    if objective < 0 || objective >= i32::from(t.objective_count(false)) {
-                        core.log(LogLevel::Error, &format!("wrong objective num {id}"));
-                        TaskState::DUMMY
+        .function(
+            "give_task",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                let Ok(task) = task_of(s, 2) else {
+                    return Ok(0);
+                };
+                let (time_to_complete, timer) = (
+                    f64_to_u32(s.number_lenient(3)),
+                    if s.top() >= 5 {
+                        f64_to_u32(s.number_lenient(5))
                     } else {
-                        t.objective(objective as u16).state
-                    }
+                        0
+                    },
+                );
+                core.tasks()
+                    .give(&mut ScriptHost { core }, task, time_to_complete, timer);
+                Ok(0)
+            }),
+        )
+        .function(
+            "get_task",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                match core.tasks().has(&s.string_lenient(2), s.boolean(3)) {
+                    Some(task) => s.push_object(TaskHandle::new(task))?,
+                    None => s.push(&Value::Nil),
                 }
-            };
-            number(s, f64::from(state.0 as i32))
-        }))
+                Ok(1)
+            }),
+        )
+        .function(
+            "set_active_task",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                if let Ok(task) = task_of(s, 2) {
+                    core.tasks().set_active_task(&task);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "is_active_task",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                let active = task_of(s, 2).is_ok_and(|task| {
+                    [
+                        TaskType::STORYLINE,
+                        TaskType::ADDITIONAL,
+                        TaskType::INSIGNIFICANT,
+                    ]
+                    .into_iter()
+                    .any(|kind| {
+                        core.tasks()
+                            .active_task(kind)
+                            .is_some_and(|active| Rc::ptr_eq(&active, &task))
+                    })
+                });
+                s.push_bool(active);
+                Ok(1)
+            }),
+        )
+        // get_task_state(id[, objective])
+        .function(
+            "get_task_state",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                let (id, objective) = (
+                    s.string_lenient(2),
+                    if s.top() >= 3 {
+                        f64_to_int(s.number_lenient(3))
+                    } else {
+                        i32::from(ROOT_OBJECTIVE)
+                    },
+                );
+                let state = match core.tasks().has(&id, true) {
+                    None => TaskState::DUMMY,
+                    Some(task) => {
+                        let t = task.try_borrow().map_err(q)?;
+                        if objective < 0 || objective >= i32::from(t.objective_count(false)) {
+                            core.log(LogLevel::Error, &format!("wrong objective num {id}"));
+                            TaskState::DUMMY
+                        } else {
+                            t.objective(objective as u16).state
+                        }
+                    }
+                };
+                number(s, f64::from(state.0 as i32))
+            }),
+        )
         // set_task_state(state, id[, objective])
-        .function("set_task_state", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            let (state, id, objective) = (f64_to_int(s.number_lenient(2)) as u32, s.string_lenient(3), if s.top() >= 4 { f64_to_int(s.number_lenient(4)) as u16 } else { ROOT_OBJECTIVE });
-            core.tasks().set_state_by_id(&mut ScriptHost { core }, &id, TaskState(state), objective);
-            Ok(0)
-        }))
+        .function(
+            "set_task_state",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                let (state, id, objective) = (
+                    f64_to_int(s.number_lenient(2)) as u32,
+                    s.string_lenient(3),
+                    if s.top() >= 4 {
+                        f64_to_int(s.number_lenient(4)) as u16
+                    } else {
+                        ROOT_OBJECTIVE
+                    },
+                );
+                core.tasks().set_state_by_id(
+                    &mut ScriptHost { core },
+                    &id,
+                    TaskState(state),
+                    objective,
+                );
+                Ok(0)
+            }),
+        )
         .function("give_game_news", f!(give_game_news))
-        .function("clear_game_news", f!(|s| {
-            let core = core(s)?;
-            this(s)?;
-            core.news().borrow_mut().clear();
-            Ok(0)
-        }))
+        .function(
+            "clear_game_news",
+            f!(|s| {
+                let core = core(s)?;
+                this(s)?;
+                core.news().borrow_mut().clear();
+                Ok(0)
+            }),
+        )
 }
 
 #[cfg(test)]
@@ -698,17 +1003,34 @@ mod tests {
         ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
-        engine.spawn_object(ObjectSpawn { id: 0, name: "actor".into(), section: "actor".into(), ..ObjectSpawn::default() }).unwrap();
-        engine.lua().run_str("level.object_by_id(0):set_callback(callback.task_state, jobs.changed)").unwrap();
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 0,
+                name: "actor".into(),
+                section: "actor".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        engine
+            .lua()
+            .run_str("level.object_by_id(0):set_callback(callback.task_state, jobs.changed)")
+            .unwrap();
         (engine, log)
     }
 
     fn run(engine: &mut crate::Engine, code: &str) -> Vec<Value> {
-        engine.lua().run_str(&format!("local actor = level.object_by_id(0) {code}")).unwrap()
+        engine
+            .lua()
+            .run_str(&format!("local actor = level.object_by_id(0) {code}"))
+            .unwrap()
     }
 
     fn took(engine: &mut crate::Engine) -> String {
-        match &engine.lua().run_str("local text = table.concat(jobs.log, '; ') jobs.log = {} return text").unwrap()[0] {
+        match &engine
+            .lua()
+            .run_str("local text = table.concat(jobs.log, '; ') jobs.log = {} return text")
+            .unwrap()[0]
+        {
             Value::Str(text) => text.clone(),
             other => panic!("{other:?}"),
         }
@@ -723,9 +1045,30 @@ mod tests {
         let (mut engine, log) = game();
         // Shadow of Chernobyl's way in: an info portion gives the task.
         let seen = run(&mut engine, "actor:give_info_portion('start') local t = actor:get_task('find_thing', true) return t:get_id(), t:get_title(), t:get_objectives_cnt(), t:get_objectives_cnt(true), t:get_state(), actor:is_active_task(t), actor:get_task_state('find_thing'), actor:get_task_state('find_thing', 1), actor:get_task_state('find_thing', 5), actor:get_task_state('nope'), actor:get_task('nope', false)");
-        assert_eq!(seen, vec![Value::Str("find_thing".into()), Value::Str("find_title".into()), n(2.0), n(1.0), n(1.0), Value::Bool(true), n(1.0), n(1.0), n(65535.0), n(65535.0), Value::Nil]);
+        assert_eq!(
+            seen,
+            vec![
+                Value::Str("find_thing".into()),
+                Value::Str("find_title".into()),
+                n(2.0),
+                n(1.0),
+                n(1.0),
+                Value::Bool(true),
+                n(1.0),
+                n(1.0),
+                n(65535.0),
+                n(65535.0),
+                Value::Nil
+            ]
+        );
         assert_eq!(took(&mut engine), "task find_thing objective 0 1");
-        assert!(log.borrow().iter().any(|line| line.contains("wrong objective num find_thing")), "{:?}", log.borrow());
+        assert!(
+            log.borrow()
+                .iter()
+                .any(|line| line.contains("wrong objective num find_thing")),
+            "{:?}",
+            log.borrow()
+        );
         // Its objective's function is asked each frame; then the objective is done.
         engine.core().update_tasks();
         assert_eq!(took(&mut engine), "");
@@ -736,13 +1079,32 @@ mod tests {
         // inside the manager's call.
         run(&mut engine, "actor:give_info_portion('thing_done')");
         engine.core().update_tasks();
-        assert_eq!(took(&mut engine), "reward find_thing 65535; task next 1; task find_thing objective 0 2");
+        assert_eq!(
+            took(&mut engine),
+            "reward find_thing 65535; task next 1; task find_thing objective 0 2"
+        );
         let seen = run(&mut engine, "local next = actor:get_task('next', true) return actor:get_task('find_thing', true), actor:get_task('find_thing', false):get_state(), next:get_type(), next:get_title(), task.completed, task.additional");
-        assert_eq!(seen, vec![Value::Nil, n(2.0), n(1.0), Value::Str("next_title".into()), n(2.0), n(1.0)]);
+        assert_eq!(
+            seen,
+            vec![
+                Value::Nil,
+                n(2.0),
+                n(1.0),
+                Value::Str("next_title".into()),
+                n(2.0),
+                n(1.0)
+            ]
+        );
         // The scripts set a state themselves.
         run(&mut engine, "actor:set_task_state(task.fail, 'next')");
         assert_eq!(took(&mut engine), "task next 0");
-        let ids: Vec<String> = engine.core().tasks().tasks().iter().map(|task| task.borrow().id.clone()).collect();
+        let ids: Vec<String> = engine
+            .core()
+            .tasks()
+            .tasks()
+            .iter()
+            .map(|task| task.borrow().id.clone())
+            .collect();
         assert_eq!(ids.len(), 2);
     }
 
@@ -764,14 +1126,46 @@ mod tests {
              return got:get_priority(), got:get_description(), got:get_icon_name(), got:get_map_location(), got:get_map_object_id(), got:get_idx(), second:get_idx(), second:get_description(),
                  second:get_state(), second:get_map_location(), level.map_has_object_spot(0, 'blue_location'), level.map_has_object_spot(0, 'green_location'), made.def_ml_enabled",
         );
-        assert_eq!(seen[..10], [n(7.0), Value::Str("built_text".into()), Value::Str("ui_icon".into()), Value::Str("blue_location".into()), n(0.0), n(0.0), n(1.0), Value::Str("part_text".into()), n(1.0), Value::Str("green_location".into())]);
+        assert_eq!(
+            seen[..10],
+            [
+                n(7.0),
+                Value::Str("built_text".into()),
+                Value::Str("ui_icon".into()),
+                Value::Str("blue_location".into()),
+                n(0.0),
+                n(0.0),
+                n(1.0),
+                Value::Str("part_text".into()),
+                n(1.0),
+                Value::Str("green_location".into())
+            ]
+        );
         assert_eq!(took(&mut engine), "task built objective 0 1");
         // The task's own place is on the map; the scripts move an objective's there and take
         // the task's off.
-        let before: Vec<String> = engine.core().map_spots().borrow().get(&0).map(|spots| spots.keys().cloned().collect()).unwrap_or_default();
+        let before: Vec<String> = engine
+            .core()
+            .map_spots()
+            .borrow()
+            .get(&0)
+            .map(|spots| spots.keys().cloned().collect())
+            .unwrap_or_default();
         run(&mut engine, "local got = actor:get_task('built', true) got:get_objective(1):change_map_location('red_location', 0) got:remove_map_locations(false)");
-        let after: Vec<String> = engine.core().map_spots().borrow().get(&0).map(|spots| spots.keys().cloned().collect()).unwrap_or_default();
-        assert_eq!((before, after), (vec!["blue_location".to_string()], vec!["red_location".to_string()]));
+        let after: Vec<String> = engine
+            .core()
+            .map_spots()
+            .borrow()
+            .get(&0)
+            .map(|spots| spots.keys().cloned().collect())
+            .unwrap_or_default();
+        assert_eq!(
+            (before, after),
+            (
+                vec!["blue_location".to_string()],
+                vec!["red_location".to_string()]
+            )
+        );
     }
 
     #[test]
@@ -787,8 +1181,17 @@ mod tests {
             let news = engine.core().news().borrow();
             let all = news.all();
             assert_eq!(all.len(), 2);
-            assert!(all[0].text == "sent" && all[0].caption.is_empty() && all[0].texture_rect == [1.0, 2.0, 31.0, 42.0] && all[0].show_time == 3000);
-            assert!(all[1].caption == "caption" && all[1].text == "text" && all[1].show_time == noolith_data::game::news::DEFAULT_NEWS_SHOW_TIME);
+            assert!(
+                all[0].text == "sent"
+                    && all[0].caption.is_empty()
+                    && all[0].texture_rect == [1.0, 2.0, 31.0, 42.0]
+                    && all[0].show_time == 3000
+            );
+            assert!(
+                all[1].caption == "caption"
+                    && all[1].text == "text"
+                    && all[1].show_time == noolith_data::game::news::DEFAULT_NEWS_SHOW_TIME
+            );
             assert_eq!(news.deferred_count(), 1);
         }
         run(&mut engine, "actor:clear_game_news()");

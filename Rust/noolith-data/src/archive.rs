@@ -103,7 +103,9 @@ fn parse_table(table: &[u8], archive_size: u64) -> Option<Vec<ArchiveEntry>> {
             name: lower(&from_game_bytes(&r[12..12 + name_length])).replace('/', "\\"),
             offset: read_u32(&r[12 + name_length..]),
         };
-        if !entry.is_directory() && entry.offset as u64 + entry.size_compressed as u64 > archive_size {
+        if !entry.is_directory()
+            && entry.offset as u64 + entry.size_compressed as u64 > archive_size
+        {
             return None;
         }
         entries.push(entry);
@@ -125,7 +127,10 @@ impl Archive {
     pub fn open(path: &Path) -> Result<Archive, String> {
         let shown = path.display();
         let mut file = File::open(path).map_err(|_| format!("cannot open {shown}"))?;
-        let size = file.metadata().map_err(|_| format!("cannot open {shown}"))?.len();
+        let size = file
+            .metadata()
+            .map_err(|_| format!("cannot open {shown}"))?
+            .len();
 
         // Like open_chunk (xrCore/LocatorAPI.cpp), find each chunk from the start of the file, so
         // the header counts wherever it is.
@@ -143,7 +148,12 @@ impl Archive {
             if pos + chunk_size as u64 > size {
                 break;
             }
-            let chunk = Found { found: true, compressed: kind & COMPRESSED_FLAG != 0, offset: pos, size: chunk_size };
+            let chunk = Found {
+                found: true,
+                compressed: kind & COMPRESSED_FLAG != 0,
+                offset: pos,
+                size: chunk_size,
+            };
             if id == HEADER_CHUNK && !header.found {
                 header = chunk;
             } else if id == TABLE_CHUNK && !table.found {
@@ -157,15 +167,25 @@ impl Archive {
 
         let mut read_chunk = |chunk: &Found| -> Result<Vec<u8>, String> {
             let mut raw = vec![0u8; chunk.size as usize];
-            file.seek(SeekFrom::Start(chunk.offset)).and_then(|_| file.read_exact(&mut raw)).map_err(|_| format!("read error in {shown}"))?;
+            file.seek(SeekFrom::Start(chunk.offset))
+                .and_then(|_| file.read_exact(&mut raw))
+                .map_err(|_| format!("read error in {shown}"))?;
             Ok(raw)
         };
-        let header_text = if header.found { from_game_bytes(&read_chunk(&header)?) } else { String::new() };
+        let header_text = if header.found {
+            from_game_bytes(&read_chunk(&header)?)
+        } else {
+            String::new()
+        };
         let raw = read_chunk(&table)?;
 
         // Shadow of Chernobyl's original archives have no header and a scrambled table.
         let may_be_encrypted = header_text.is_empty();
-        for attempt in [TableEncoding::Plain, TableEncoding::EncryptedWorldwide, TableEncoding::EncryptedRussian] {
+        for attempt in [
+            TableEncoding::Plain,
+            TableEncoding::EncryptedWorldwide,
+            TableEncoding::EncryptedRussian,
+        ] {
             if attempt != TableEncoding::Plain && !may_be_encrypted {
                 break;
             }
@@ -183,7 +203,14 @@ impl Archive {
                 }
             }
             if let Some(entries) = parse_table(&data, size) {
-                return Ok(Archive { path: path.to_path_buf(), file: Mutex::new(file), size, header: header_text, encoding: attempt, entries });
+                return Ok(Archive {
+                    path: path.to_path_buf(),
+                    file: Mutex::new(file),
+                    size,
+                    header: header_text,
+                    encoding: attempt,
+                    entries,
+                });
             }
         }
         Err(format!("cannot read the file table of {shown}"))
@@ -240,13 +267,19 @@ impl Archive {
         }
         let mut stored = vec![0u8; entry.size_compressed as usize];
         {
-            let mut file = self.file.lock().map_err(|_| format!("read error: {}", entry.name))?;
-            file.seek(SeekFrom::Start(entry.offset as u64)).and_then(|_| file.read_exact(&mut stored)).map_err(|_| format!("read error: {}", entry.name))?;
+            let mut file = self
+                .file
+                .lock()
+                .map_err(|_| format!("read error: {}", entry.name))?;
+            file.seek(SeekFrom::Start(entry.offset as u64))
+                .and_then(|_| file.read_exact(&mut stored))
+                .map_err(|_| format!("read error: {}", entry.name))?;
         }
         let data = if entry.size_compressed == entry.size_real {
             stored
         } else {
-            lzo1x_decompress(&stored, entry.size_real as usize).ok_or_else(|| format!("decompression failed: {}", entry.name))?
+            lzo1x_decompress(&stored, entry.size_real as usize)
+                .ok_or_else(|| format!("decompression failed: {}", entry.name))?
         };
         let matches = crc32(&data) == entry.crc;
         Ok((data, matches))
@@ -256,11 +289,15 @@ impl Archive {
 /// True for file names X-Ray treats as archives (`*.db*`, `*.xdb*`), excluding Windows thumbnail
 /// caches.
 pub fn is_archive_file_name(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()).map(lower) else { return false };
+    let Some(name) = path.file_name().and_then(|n| n.to_str()).map(lower) else {
+        return false;
+    };
     if name == "thumbs.db" || name.len() < 3 {
         return false;
     }
-    let Some(dot) = name.rfind('.') else { return false };
+    let Some(dot) = name.rfind('.') else {
+        return false;
+    };
     let extension = &name[dot + 1..];
     // db, db0..db9, dba..dbz, db10..; xdb, xdb0..
     let suffix_ok = |s: &str| s.len() <= 2 && s.bytes().all(|c| c.is_ascii_alphanumeric());
@@ -279,10 +316,24 @@ mod tests {
 
     #[test]
     fn archive_file_names() {
-        for yes in ["gamedata.db0", "gamedata.dbb", "resources.db10", "mp_map.xdb", "x.xdb2", "PATCHES.DB"] {
+        for yes in [
+            "gamedata.db0",
+            "gamedata.dbb",
+            "resources.db10",
+            "mp_map.xdb",
+            "x.xdb2",
+            "PATCHES.DB",
+        ] {
             assert!(is_archive_file_name(Path::new(yes)), "{yes}");
         }
-        for no in ["Thumbs.db", "gamedata.dbxyz", "readme.txt", "db", "a.xdbabc", "noext"] {
+        for no in [
+            "Thumbs.db",
+            "gamedata.dbxyz",
+            "readme.txt",
+            "db",
+            "a.xdbabc",
+            "noext",
+        ] {
             assert!(!is_archive_file_name(Path::new(no)), "{no}");
         }
     }
@@ -303,7 +354,16 @@ mod tests {
         record(b"config\\", 0, 0, 0, 0);
         let entries = parse_table(&table, 1000).unwrap();
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0], ArchiveEntry { name: "config\\system.ltx".into(), size_real: 100, size_compressed: 40, crc: 0xDEAD_BEEF, offset: 8 });
+        assert_eq!(
+            entries[0],
+            ArchiveEntry {
+                name: "config\\system.ltx".into(),
+                size_real: 100,
+                size_compressed: 40,
+                crc: 0xDEAD_BEEF,
+                offset: 8
+            }
+        );
         assert!(entries[1].is_directory() && !entries[0].is_directory());
         // A file past the end of the archive, a cut record and an empty table aren't tables.
         assert!(parse_table(&table, 40).is_none());

@@ -39,7 +39,10 @@ pub unsafe extern "C" fn noolith_video_free(video: *mut NoolithVideo) {
 /// # Safety
 /// `video` a live handle; `bytes` as [`NoolithStr::bytes`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_video_open_alpha(video: *mut NoolithVideo, bytes: NoolithStr) -> bool {
+pub unsafe extern "C" fn noolith_video_open_alpha(
+    video: *mut NoolithVideo,
+    bytes: NoolithStr,
+) -> bool {
     guard(false, || {
         let video = video.as_mut().ok_or("no video")?;
         if video.video.open_alpha(bytes.bytes()) {
@@ -70,14 +73,18 @@ pub unsafe extern "C" fn noolith_video_height(video: *const NoolithVideo) -> i32
 /// `video` a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_surface_width(video: *const NoolithVideo) -> i32 {
-    guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.surface_width())))
+    guard(0, || {
+        Ok(video.as_ref().map_or(0, |v| v.video.surface_width()))
+    })
 }
 
 /// # Safety
 /// `video` a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_surface_height(video: *const NoolithVideo) -> i32 {
-    guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.surface_height())))
+    guard(0, || {
+        Ok(video.as_ref().map_or(0, |v| v.video.surface_height()))
+    })
 }
 
 /// # Safety
@@ -91,7 +98,9 @@ pub unsafe extern "C" fn noolith_video_fps(video: *const NoolithVideo) -> f64 {
 /// `video` a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_video_duration_ms(video: *const NoolithVideo) -> u32 {
-    guard(0, || Ok(video.as_ref().map_or(0, |v| v.video.duration_ms())))
+    guard(0, || {
+        Ok(video.as_ref().map_or(0, |v| v.video.duration_ms()))
+    })
 }
 
 /// Brings the picture to the frame playing time_ms after the start (looping when looped, else
@@ -100,8 +109,16 @@ pub unsafe extern "C" fn noolith_video_duration_ms(video: *const NoolithVideo) -
 /// # Safety
 /// `video` a live handle.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_video_update(video: *mut NoolithVideo, time_ms: u32, looped: bool) -> bool {
-    guard(false, || Ok(video.as_mut().is_some_and(|v| v.video.update(time_ms, looped))))
+pub unsafe extern "C" fn noolith_video_update(
+    video: *mut NoolithVideo,
+    time_ms: u32,
+    looped: bool,
+) -> bool {
+    guard(false, || {
+        Ok(video
+            .as_mut()
+            .is_some_and(|v| v.video.update(time_ms, looped)))
+    })
 }
 
 /// The surface: surface_width x surface_height BGRA bytes, rows top to bottom (the picture in
@@ -110,8 +127,13 @@ pub unsafe extern "C" fn noolith_video_update(video: *mut NoolithVideo, time_ms:
 /// # Safety
 /// `video` a live handle; `size` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_video_bgra(video: *const NoolithVideo, size: *mut usize) -> *const u8 {
-    let pixels = guard(&[][..], || Ok(video.as_ref().map_or(&[][..], |v| v.video.bgra())));
+pub unsafe extern "C" fn noolith_video_bgra(
+    video: *const NoolithVideo,
+    size: *mut usize,
+) -> *const u8 {
+    let pixels = guard(&[][..], || {
+        Ok(video.as_ref().map_or(&[][..], |v| v.video.bgra()))
+    });
     if let Some(size) = size.as_mut() {
         *size = pixels.len();
     }

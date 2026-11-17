@@ -39,7 +39,8 @@ pub struct NoolithGameVertex {
     pub death_point_count: u8,
 }
 
-pub type NoolithEachGameLevel = Option<unsafe extern "C" fn(user: *mut c_void, level: *const NoolithGameLevel)>;
+pub type NoolithEachGameLevel =
+    Option<unsafe extern "C" fn(user: *mut c_void, level: *const NoolithGameLevel)>;
 
 /// Reads game.graph; null (and why) on bad data.
 ///
@@ -47,7 +48,11 @@ pub type NoolithEachGameLevel = Option<unsafe extern "C" fn(user: *mut c_void, l
 /// `bytes` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_graph_read(bytes: NoolithStr) -> *mut NoolithGameGraph {
-    guard(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(NoolithGameGraph { graph: GameGraph::read(bytes.bytes())? }))))
+    guard(std::ptr::null_mut(), || {
+        Ok(Box::into_raw(Box::new(NoolithGameGraph {
+            graph: GameGraph::read(bytes.bytes())?,
+        })))
+    })
 }
 
 /// # Safety
@@ -71,12 +76,23 @@ pub unsafe extern "C" fn noolith_game_graph_version(graph: *const NoolithGameGra
 /// # Safety
 /// `graph` a live handle or null; `each` null or callable with `user`.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_graph_each_level(graph: *const NoolithGameGraph, each: NoolithEachGameLevel, user: *mut c_void) {
+pub unsafe extern "C" fn noolith_game_graph_each_level(
+    graph: *const NoolithGameGraph,
+    each: NoolithEachGameLevel,
+    user: *mut c_void,
+) {
     guard((), || {
-        let (Some(graph), Some(each)) = (graph.as_ref(), each) else { return Ok(()) };
+        let (Some(graph), Some(each)) = (graph.as_ref(), each) else {
+            return Ok(());
+        };
         for level in graph.graph.levels().values() {
             let (name, section) = (to_game_bytes(&level.name), to_game_bytes(&level.section));
-            let out = NoolithGameLevel { id: level.id, name: NoolithStr::of(&name), section: NoolithStr::of(&section), offset: level.offset };
+            let out = NoolithGameLevel {
+                id: level.id,
+                name: NoolithStr::of(&name),
+                section: NoolithStr::of(&section),
+                offset: level.offset,
+            };
             each(user, &out);
         }
         Ok(())
@@ -87,7 +103,9 @@ pub unsafe extern "C" fn noolith_game_graph_each_level(graph: *const NoolithGame
 /// `graph` a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_graph_vertex_count(graph: *const NoolithGameGraph) -> u32 {
-    guard(0, || Ok(graph.as_ref().map_or(0, |g| g.graph.vertex_count())))
+    guard(0, || {
+        Ok(graph.as_ref().map_or(0, |g| g.graph.vertex_count()))
+    })
 }
 
 /// A vertex; false if there is no such one.
@@ -95,11 +113,17 @@ pub unsafe extern "C" fn noolith_game_graph_vertex_count(graph: *const NoolithGa
 /// # Safety
 /// `graph` a live handle; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_graph_vertex(graph: *const NoolithGameGraph, index: u32, out: *mut NoolithGameVertex) -> bool {
+pub unsafe extern "C" fn noolith_game_graph_vertex(
+    graph: *const NoolithGameGraph,
+    index: u32,
+    out: *mut NoolithGameVertex,
+) -> bool {
     guard(false, || {
         let graph = graph.as_ref().ok_or("no game graph")?;
         let out = out.as_mut().ok_or("nowhere to put the vertex")?;
-        let Some(v) = graph.graph.vertices().get(index as usize) else { return Ok(false) };
+        let Some(v) = graph.graph.vertices().get(index as usize) else {
+            return Ok(false);
+        };
         *out = NoolithGameVertex {
             level_point: v.level_point,
             game_point: v.game_point,

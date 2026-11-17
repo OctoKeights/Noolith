@@ -187,13 +187,18 @@ impl TaskObjective {
     /// task's id (empty for an objective of no task).
     pub fn update_state(&self, host: &mut dyn TaskHost, task_id: &str) -> TaskState {
         // A task with a time limit fails when it runs out.
-        if self.idx == ROOT_OBJECTIVE && self.receive_time != self.time_to_complete && host.game_time() > self.time_to_complete {
+        if self.idx == ROOT_OBJECTIVE
+            && self.receive_time != self.time_to_complete
+            && host.game_time() > self.time_to_complete
+        {
             return TaskState::FAIL;
         }
         if knows_all(host, &self.fail_infos) || all_hold(host, &self.fail_functions, task_id) {
             return TaskState::FAIL;
         }
-        if knows_all(host, &self.complete_infos) || all_hold(host, &self.complete_functions, task_id) {
+        if knows_all(host, &self.complete_infos)
+            || all_hold(host, &self.complete_functions, task_id)
+        {
             return TaskState::COMPLETED;
         }
         self.state
@@ -220,7 +225,14 @@ impl Default for GameTask {
 
 impl GameTask {
     pub fn new() -> GameTask {
-        GameTask { root: TaskObjective::new(i32::from(ROOT_OBJECTIVE)), id: String::new(), priority: 0, read: false, objectives: Vec::new(), active_objective: ROOT_OBJECTIVE }
+        GameTask {
+            root: TaskObjective::new(i32::from(ROOT_OBJECTIVE)),
+            id: String::new(),
+            priority: 0,
+            read: false,
+            objectives: Vec::new(),
+            active_objective: ROOT_OBJECTIVE,
+        }
     }
 
     /// A new task, shared as the manager and the scripts hold it.
@@ -262,11 +274,17 @@ impl GameTask {
     }
 
     pub fn set_active_objective(&mut self, objective_idx: u16) {
-        self.active_objective = if objective_idx == ROOT_OBJECTIVE && !self.objectives.is_empty() { 1 } else { objective_idx };
+        self.active_objective = if objective_idx == ROOT_OBJECTIVE && !self.objectives.is_empty() {
+            1
+        } else {
+            objective_idx
+        };
     }
 
     pub fn has_objective_in_progress(&self) -> bool {
-        self.objectives.iter().any(|objective| objective.state == TaskState::IN_PROGRESS)
+        self.objectives
+            .iter()
+            .any(|objective| objective.state == TaskState::IN_PROGRESS)
     }
 
     /// The objective whose map location the task points at: the active one's.
@@ -296,14 +314,26 @@ impl GameTask {
     pub fn change_task_state_callback(task: &TaskRef, host: &mut dyn TaskHost) {
         let (objective, state) = {
             let t = task.borrow();
-            (if t.objectives.is_empty() { None } else { Some(ROOT_OBJECTIVE) }, t.root.state)
+            (
+                if t.objectives.is_empty() {
+                    None
+                } else {
+                    Some(ROOT_OBJECTIVE)
+                },
+                t.root.state,
+            )
         };
         host.state_changed(task, objective, state);
     }
 
     /// TaskObjective::SetTaskState: completing or failing takes its map location off, gives
     /// its info portions and calls its functions.
-    pub fn set_task_state(task: &TaskRef, objective_idx: u16, host: &mut dyn TaskHost, new_state: TaskState) {
+    pub fn set_task_state(
+        task: &TaskRef,
+        objective_idx: u16,
+        host: &mut dyn TaskHost,
+        new_state: TaskState,
+    ) {
         let place = task.borrow().place(objective_idx);
         task.borrow_mut().objective_mut(place).state = new_state;
         if new_state == TaskState::FAIL || new_state == TaskState::COMPLETED {
@@ -316,9 +346,17 @@ impl GameTask {
                 let objective = t.objective_mut(place);
                 objective.finish_time = time;
                 if objective.state == TaskState::FAIL {
-                    (task_id, objective.infos_on_fail.clone(), objective.functions_on_fail.clone())
+                    (
+                        task_id,
+                        objective.infos_on_fail.clone(),
+                        objective.functions_on_fail.clone(),
+                    )
                 } else {
-                    (task_id, objective.infos_on_complete.clone(), objective.functions_on_complete.clone())
+                    (
+                        task_id,
+                        objective.infos_on_complete.clone(),
+                        objective.functions_on_complete.clone(),
+                    )
                 }
             };
             for info in &infos {
@@ -332,12 +370,23 @@ impl GameTask {
     }
 
     /// TaskObjective::CreateMapLocation.
-    pub fn create_map_location(task: &TaskRef, objective_idx: u16, host: &mut dyn TaskHost, on_load: bool) {
+    pub fn create_map_location(
+        task: &TaskRef,
+        objective_idx: u16,
+        host: &mut dyn TaskHost,
+        on_load: bool,
+    ) {
         let (place, location, object_id, hint, task_id) = {
             let t = task.borrow();
             let place = t.place(objective_idx);
             let objective = t.objective(place);
-            (place, objective.map_location.clone(), objective.map_object_id, objective.map_hint.clone(), t.id.clone())
+            (
+                place,
+                objective.map_location.clone(),
+                objective.map_object_id,
+                objective.map_hint.clone(),
+                t.id.clone(),
+            )
         };
         if object_id == NO_TASK_OBJECT || location.is_empty() {
             return;
@@ -349,12 +398,22 @@ impl GameTask {
     }
 
     /// TaskObjective::RemoveMapLocations.
-    pub fn remove_map_locations(task: &TaskRef, objective_idx: u16, host: &mut dyn TaskHost, notify: bool) {
+    pub fn remove_map_locations(
+        task: &TaskRef,
+        objective_idx: u16,
+        host: &mut dyn TaskHost,
+        notify: bool,
+    ) {
         let (place, on_map, location, object_id) = {
             let t = task.borrow();
             let place = t.place(objective_idx);
             let objective = t.objective(place);
-            (place, objective.on_map, objective.map_location.clone(), objective.map_object_id)
+            (
+                place,
+                objective.on_map,
+                objective.map_location.clone(),
+                objective.map_object_id,
+            )
         };
         if on_map && !notify {
             host.remove_map_location(&location, object_id);
@@ -367,7 +426,13 @@ impl GameTask {
     }
 
     /// TaskObjective::ChangeMapLocation.
-    pub fn change_map_location(task: &TaskRef, objective_idx: u16, host: &mut dyn TaskHost, new_location: &str, new_object_id: u16) {
+    pub fn change_map_location(
+        task: &TaskRef,
+        objective_idx: u16,
+        host: &mut dyn TaskHost,
+        new_location: &str,
+        new_object_id: u16,
+    ) {
         let place = task.borrow().place(objective_idx);
         GameTask::remove_map_locations(task, place, host, false);
         {
@@ -382,7 +447,12 @@ impl GameTask {
 
     /// The objective's state; the task's own state also goes to its objectives still in
     /// progress.
-    pub fn set_objective_state(task: &TaskRef, host: &mut dyn TaskHost, new_state: TaskState, objective_idx: u16) {
+    pub fn set_objective_state(
+        task: &TaskRef,
+        host: &mut dyn TaskHost,
+        new_state: TaskState,
+        objective_idx: u16,
+    ) {
         GameTask::set_task_state(task, objective_idx, host, new_state);
         if objective_idx == ROOT_OBJECTIVE {
             // by index: the callbacks may add objectives
@@ -437,11 +507,16 @@ impl GameTask {
 }
 
 fn child_text(node: &XmlNode, name: &str) -> String {
-    node.child(name, 0).map_or_else(String::new, |child| child.text.clone())
+    node.child(name, 0)
+        .map_or_else(String::new, |child| child.text.clone())
 }
 
 fn sequence(node: &XmlNode, name: &str) -> Vec<String> {
-    node.children.iter().filter(|child| child.name == name).map(|child| child.text.clone()).collect()
+    node.children
+        .iter()
+        .filter(|child| child.name == name)
+        .map(|child| child.text.clone())
+        .collect()
 }
 
 fn attribute_float(node: &XmlNode, name: &str) -> f32 {
@@ -529,18 +604,35 @@ impl TaskManager {
         task.id = id.to_string();
         // (A copy of its node: the host is asked while it is read.)
         let index = self.definition_nodes.borrow().get(id).copied();
-        let node = index.and_then(|index| self.definitions.borrow().as_ref().and_then(|definitions| definitions.root()).and_then(|root| root.children.get(index)).cloned());
+        let node = index.and_then(|index| {
+            self.definitions
+                .borrow()
+                .as_ref()
+                .and_then(|definitions| definitions.root())
+                .and_then(|root| root.children.get(index))
+                .cloned()
+        });
         let Some(node) = &node else {
             host.error(&format!("there is no game task {id}"));
             return false;
         };
         task.root.title = child_text(node, "title");
-        task.priority = node.attribute("prio").map_or(0xFFFF_FFFF, |prio| strtol(prio).0 as u32);
+        task.priority = node
+            .attribute("prio")
+            .map_or(0xFFFF_FFFF, |prio| strtol(prio).0 as u32);
 
         let mut number = 0;
-        for o in node.children.iter().filter(|child| child.name == "objective") {
+        for o in node
+            .children
+            .iter()
+            .filter(|child| child.name == "objective")
+        {
             let mut made = TaskObjective::new(number);
-            let objective = if number == 0 { &mut task.root } else { &mut made };
+            let objective = if number == 0 {
+                &mut task.root
+            } else {
+                &mut made
+            };
             objective.description = child_text(o, "text");
             let article = child_text(o, "article");
             if !article.is_empty() {
@@ -553,15 +645,27 @@ impl TaskManager {
                 objective.icon_texture = child_text(o, "icon");
                 // An icon cut from the tasks' icon sheet names its rectangle; any other is a
                 // texture of its own.
-                if let Some(icon) = o.child("icon", 0).filter(|_| objective.icon_texture.eq_ignore_ascii_case("ui\\ui_icons_task")) {
-                    objective.icon_rect = [attribute_float(icon, "x"), attribute_float(icon, "y"), attribute_float(icon, "width"), attribute_float(icon, "height")];
+                if let Some(icon) = o.child("icon", 0).filter(|_| {
+                    objective
+                        .icon_texture
+                        .eq_ignore_ascii_case("ui\\ui_icons_task")
+                }) {
+                    objective.icon_rect = [
+                        attribute_float(icon, "x"),
+                        attribute_float(icon, "y"),
+                        attribute_float(icon, "width"),
+                        attribute_float(icon, "height"),
+                    ];
                 }
             }
             objective.map_location = child_text(o, "map_location_type");
             let story_name = child_text(o, "object_story_id");
             objective.def_location_enabled = strtol(&child_text(o, "map_location_hidden")).0 == 0;
             objective.map_object_id = NO_TASK_OBJECT;
-            if let Some(hint) = o.child("map_location_type", 0).and_then(|location| location.attribute("hint")) {
+            if let Some(hint) = o
+                .child("map_location_type", 0)
+                .and_then(|location| location.attribute("hint"))
+            {
                 objective.map_hint = hint.to_string();
             }
             if !story_name.is_empty() {
@@ -589,7 +693,9 @@ impl TaskManager {
     }
 
     fn sort(&self) {
-        self.tasks.borrow_mut().sort_by_key(|task| std::cmp::Reverse(task.borrow().priority));
+        self.tasks
+            .borrow_mut()
+            .sort_by_key(|task| std::cmp::Reverse(task.borrow().priority));
     }
 
     /// The first task with the id; `only_in_progress`: one still in progress.
@@ -606,7 +712,14 @@ impl TaskManager {
 
     /// GiveGameTaskToActor by id (from the definitions); `None` if the actor has had it
     /// already (`check_existing`).
-    pub fn give_by_id(&self, host: &mut dyn TaskHost, id: &str, time_to_complete_seconds: u32, check_existing: bool, timer_seconds: u32) -> Option<TaskRef> {
+    pub fn give_by_id(
+        &self,
+        host: &mut dyn TaskHost,
+        id: &str,
+        time_to_complete_seconds: u32,
+        check_existing: bool,
+        timer_seconds: u32,
+    ) -> Option<TaskRef> {
         if check_existing && self.has(id, false).is_some() {
             return None;
         }
@@ -614,12 +727,23 @@ impl TaskManager {
         if !self.load_task(host, &mut task, id) {
             return None;
         }
-        self.give(host, Rc::new(RefCell::new(task)), time_to_complete_seconds, timer_seconds)
+        self.give(
+            host,
+            Rc::new(RefCell::new(task)),
+            time_to_complete_seconds,
+            timer_seconds,
+        )
     }
 
     /// GiveGameTaskToActor: the manager keeps the task. `None` if one with its id is in
     /// progress.
-    pub fn give(&self, host: &mut dyn TaskHost, task: TaskRef, time_to_complete_seconds: u32, timer_seconds: u32) -> Option<TaskRef> {
+    pub fn give(
+        &self,
+        host: &mut dyn TaskHost,
+        task: TaskRef,
+        time_to_complete_seconds: u32,
+        timer_seconds: u32,
+    ) -> Option<TaskRef> {
         let id = task.borrow().id.clone();
         if self.has(&id, true).is_some() {
             host.error(&format!("task [{id}] already inprocess"));
@@ -654,29 +778,57 @@ impl TaskManager {
         Some(task)
     }
 
-    pub fn set_state(&self, host: &mut dyn TaskHost, task: &TaskRef, state: TaskState, objective_idx: u16) {
+    pub fn set_state(
+        &self,
+        host: &mut dyn TaskHost,
+        task: &TaskRef,
+        state: TaskState,
+        objective_idx: u16,
+    ) {
         self.changed.set(true);
-        let kind = if self.multiple_tasks.get() { task.borrow().root.kind } else { TaskType::STORYLINE };
+        let kind = if self.multiple_tasks.get() {
+            task.borrow().root.kind
+        } else {
+            TaskType::STORYLINE
+        };
         GameTask::set_objective_state(task, host, state, objective_idx);
 
         let is_root = objective_idx == ROOT_OBJECTIVE;
         let (is_active_objective, in_progress, last) = {
             let t = task.borrow();
-            (t.active_objective() == objective_idx, t.has_objective_in_progress(), t.objective_count(true))
+            (
+                t.active_objective() == objective_idx,
+                t.has_objective_in_progress(),
+                t.objective_count(true),
+            )
         };
         if (is_root || !in_progress) && same_task(&self.active_task(TaskType::STORYLINE), task) {
             self.active_task_id.borrow_mut()[type_index(kind)].clear();
         } else if !is_root && is_active_objective && objective_idx != last {
             // on to the next objective
-            task.borrow_mut().set_active_objective(objective_idx.wrapping_add(1));
+            task.borrow_mut()
+                .set_active_objective(objective_idx.wrapping_add(1));
         }
         self.pda_changed.set(true);
     }
 
-    pub fn set_state_by_id(&self, host: &mut dyn TaskHost, id: &str, state: TaskState, objective_idx: u16) {
+    pub fn set_state_by_id(
+        &self,
+        host: &mut dyn TaskHost,
+        id: &str,
+        state: TaskState,
+        objective_idx: u16,
+    ) {
         let objective_specified = objective_idx != ROOT_OBJECTIVE;
         let Some(task) = self.has(id, objective_specified) else {
-            host.error(&format!("actor does not has task [{id}]{}", if objective_specified { "" } else { " or it is completed" }));
+            host.error(&format!(
+                "actor does not has task [{id}]{}",
+                if objective_specified {
+                    ""
+                } else {
+                    " or it is completed"
+                }
+            ));
             return;
         };
         if objective_idx >= task.borrow().objective_count(false) {
@@ -722,7 +874,9 @@ impl TaskManager {
         self.sort();
         for i in 0..TaskType::COUNT {
             let kind = TaskType(i);
-            if self.active_task(kind).is_some() || (kind != TaskType::STORYLINE && !self.multiple_tasks.get()) {
+            if self.active_task(kind).is_some()
+                || (kind != TaskType::STORYLINE && !self.multiple_tasks.get())
+            {
                 continue;
             }
             let found = self
@@ -755,7 +909,11 @@ impl TaskManager {
 
     pub fn set_active_task_objective(&self, task: &TaskRef, objective_idx: u16) {
         let mut t = task.borrow_mut();
-        let kind = if self.multiple_tasks.get() { t.root.kind } else { TaskType::STORYLINE };
+        let kind = if self.multiple_tasks.get() {
+            t.root.kind
+        } else {
+            TaskType::STORYLINE
+        };
         self.active_task_id.borrow_mut()[type_index(kind)] = t.id.clone();
         t.set_active_objective(objective_idx);
         self.changed.set(true);
@@ -810,7 +968,8 @@ mod tests {
         }
         fn add_map_location(&mut self, kind: &str, object_id: u16, hint: &str, task_id: &str) {
             self.locations.push(format!("{kind} {object_id}"));
-            self.log.push(format!("location {kind} {object_id} {hint} {task_id}"));
+            self.log
+                .push(format!("location {kind} {object_id} {hint} {task_id}"));
         }
         fn remove_map_location(&mut self, kind: &str, object_id: u16) {
             let name = format!("{kind} {object_id}");
@@ -820,8 +979,10 @@ mod tests {
         }
         fn state_changed(&mut self, task: &TaskRef, objective: Option<u16>, state: TaskState) {
             let t = task.borrow();
-            let objective = objective.map_or_else(|| "-".to_string(), |o| t.objective(o).idx.to_string());
-            self.log.push(format!("state {} {} {}", t.id, objective, state.0));
+            let objective =
+                objective.map_or_else(|| "-".to_string(), |o| t.objective(o).idx.to_string());
+            self.log
+                .push(format!("state {} {} {}", t.id, objective, state.0));
         }
         fn story_object(&mut self, story_name: &str) -> u16 {
             if story_name == "the_place" {
@@ -851,22 +1012,38 @@ mod tests {
             <object_story_id>the_place</object_story_id><infoportion_complete>been_there</infoportion_complete></objective>\
             <objective><text>take_it</text><function_complete>scripts.has_it</function_complete></objective>\
             </game_task></xml>";
-        let mut host = Host { time: 1000, ..Host::default() };
+        let mut host = Host {
+            time: 1000,
+            ..Host::default()
+        };
         let manager = TaskManager::new();
         assert!(
-            manager.load_definitions(&|path: &str| (path == "gameplay/game_tasks.xml").then(|| xml.to_string())) && manager.has_definition("find_thing") && !manager.has_definition("nope"),
+            manager.load_definitions(
+                &|path: &str| (path == "gameplay/game_tasks.xml").then(|| xml.to_string())
+            ) && manager.has_definition("find_thing")
+                && !manager.has_definition("nope"),
             "the task definitions load"
         );
 
-        let task = manager.give_by_id(&mut host, "find_thing", 0, true, 0).expect("a task given by its id");
+        let task = manager
+            .give_by_id(&mut host, "find_thing", 0, true, 0)
+            .expect("a task given by its id");
         {
             let t = task.borrow();
             assert!(
-                t.root.state == TaskState::IN_PROGRESS && t.root.title == "find_title" && t.root.description == "find_text" && t.priority == 2 && t.objective_count(false) == 3 && t.root.icon_rect[3] == 60.0,
+                t.root.state == TaskState::IN_PROGRESS
+                    && t.root.title == "find_title"
+                    && t.root.description == "find_text"
+                    && t.priority == 2
+                    && t.objective_count(false) == 3
+                    && t.root.icon_rect[3] == 60.0,
                 "a task given by its id comes from its definition, in progress"
             );
             assert!(
-                t.objective(1).map_object_id == 42 && t.objective(1).on_map && host.located("blue_location 42") == 1 && host.log[0] == "location blue_location 42 there_hint find_thing",
+                t.objective(1).map_object_id == 42
+                    && t.objective(1).on_map
+                    && host.located("blue_location 42") == 1
+                    && host.log[0] == "location blue_location 42 there_hint find_thing",
                 "an objective's map location is put on the map, on the object its story id names"
             );
             assert!(
@@ -874,7 +1051,12 @@ mod tests {
                 "the new task is the active one, on its first objective, and the actor's task callback hears of it"
             );
         }
-        assert!(manager.give_by_id(&mut host, "find_thing", 0, true, 0).is_none(), "a task the actor has had isn't given again");
+        assert!(
+            manager
+                .give_by_id(&mut host, "find_thing", 0, true, 0)
+                .is_none(),
+            "a task the actor has had isn't given again"
+        );
 
         host.known.insert("been_there".to_string());
         manager.update(&mut host);
@@ -896,7 +1078,10 @@ mod tests {
         assert!(
             task.borrow().root.state == TaskState::COMPLETED
                 && host.known.contains("thing_reported")
-                && host.log.iter().any(|l| l == "call scripts.reward find_thing")
+                && host
+                    .log
+                    .iter()
+                    .any(|l| l == "call scripts.reward find_thing")
                 && manager.active_task(TaskType::STORYLINE).is_none()
                 && task.borrow().root.finish_time == 1000,
             "completing a task gives its info portions and calls its functions"
@@ -920,14 +1105,25 @@ mod tests {
         let twin = GameTask::new_ref();
         twin.borrow_mut().id = "timed".to_string();
         assert!(
-            manager.give(&mut host, twin, 0, 0).is_none() && host.log.last().unwrap().starts_with("error task [timed] already inprocess"),
+            manager.give(&mut host, twin, 0, 0).is_none()
+                && host
+                    .log
+                    .last()
+                    .unwrap()
+                    .starts_with("error task [timed] already inprocess"),
             "a task whose id is in progress is refused"
         );
         GameTask::change_map_location(&timed, ROOT_OBJECTIVE, &mut host, "red_location", 9);
-        assert!(host.located("green_location 7") == 0 && host.located("red_location 9") == 1, "a task's map location can be moved");
+        assert!(
+            host.located("green_location 7") == 0 && host.located("red_location 9") == 1,
+            "a task's map location can be moved"
+        );
         host.time += 10001;
         manager.update(&mut host);
-        assert!(timed.borrow().root.state == TaskState::FAIL && host.locations.is_empty(), "a task with a time limit fails when it runs out");
+        assert!(
+            timed.borrow().root.state == TaskState::FAIL && host.locations.is_empty(),
+            "a task with a time limit fails when it runs out"
+        );
 
         manager.allow_multiple_tasks(true);
         let story = GameTask::new_ref();
@@ -939,13 +1135,20 @@ mod tests {
         manager.give(&mut host, story.clone(), 0, 0);
         manager.give(&mut host, side.clone(), 0, 0);
         assert!(
-            same_task(&manager.active_task(TaskType::STORYLINE), &story) && same_task(&manager.active_task(TaskType::ADDITIONAL), &side),
+            same_task(&manager.active_task(TaskType::STORYLINE), &story)
+                && same_task(&manager.active_task(TaskType::ADDITIONAL), &side),
             "with two task slots, a storyline and an additional task are active side by side"
         );
         manager.set_state_by_id(&mut host, "side", TaskState::COMPLETED, ROOT_OBJECTIVE);
         manager.set_state_by_id(&mut host, "nope", TaskState::COMPLETED, ROOT_OBJECTIVE);
         assert!(
-            side.borrow().root.state == TaskState::COMPLETED && manager.active_task(TaskType::ADDITIONAL).is_none() && host.log.last().unwrap().starts_with("error actor does not has task [nope]"),
+            side.borrow().root.state == TaskState::COMPLETED
+                && manager.active_task(TaskType::ADDITIONAL).is_none()
+                && host
+                    .log
+                    .last()
+                    .unwrap()
+                    .starts_with("error actor does not has task [nope]"),
             "the scripts set a task's state by its id"
         );
     }

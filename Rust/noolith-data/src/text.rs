@@ -15,7 +15,9 @@ pub fn from_game_bytes(bytes: &[u8]) -> String {
 /// The bytes of a game string, as the file had them. A char past U+00FF (not from a game file)
 /// becomes '?'.
 pub fn to_game_bytes(text: &str) -> Vec<u8> {
-    text.chars().map(|c| if (c as u32) < 256 { c as u8 } else { b'?' }).collect()
+    text.chars()
+        .map(|c| if (c as u32) < 256 { c as u8 } else { b'?' })
+        .collect()
 }
 
 /// C's `isspace` in the "C" locale, which X-Ray's parsing uses: space, tab, line feed,
@@ -37,10 +39,12 @@ pub fn lower(text: &str) -> String {
 
 /// Unicode code points for Windows-1251 bytes 0x80-0xBF (0xC0-0xFF map to U+0410-U+044F).
 const CP1251_HIGH: [u16; 64] = [
-    0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021, 0x20AC, 0x2030, 0x0409, 0x2039, 0x040A, 0x040C, 0x040B, 0x040F,
-    0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F,
-    0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7, 0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
-    0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7, 0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457,
+    0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021, 0x20AC, 0x2030, 0x0409, 0x2039,
+    0x040A, 0x040C, 0x040B, 0x040F, 0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0xFFFD, 0x2122, 0x0459, 0x203A, 0x045A, 0x045C, 0x045B, 0x045F, 0x00A0, 0x040E, 0x045E, 0x0408,
+    0x00A4, 0x0490, 0x00A6, 0x00A7, 0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
+    0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7, 0x0451, 0x2116, 0x0454, 0x00BB,
+    0x0458, 0x0405, 0x0455, 0x0457,
 ];
 
 /// Converts Windows-1251 (the original games' encoding) to Unicode (the port of
@@ -74,7 +78,10 @@ pub fn strtoul(text: &str) -> u32 {
     let mut value = 0u32;
     let mut overflow = false;
     while let Some(digit) = bytes.get(pos).filter(|c| c.is_ascii_digit()) {
-        match value.checked_mul(10).and_then(|v| v.checked_add(u32::from(digit - b'0'))) {
+        match value
+            .checked_mul(10)
+            .and_then(|v| v.checked_add(u32::from(digit - b'0')))
+        {
             Some(v) => value = v,
             None => overflow = true,
         }
@@ -104,7 +111,10 @@ pub fn utf8_to_cp1251(text: &[u8]) -> Vec<u8> {
         } else if (c >> 5) == 0x6 && i + 1 < text.len() {
             (((u32::from(c) & 0x1F) << 6) | (at(1) & 0x3F), 2)
         } else if (c >> 4) == 0xE && i + 2 < text.len() {
-            (((u32::from(c) & 0x0F) << 12) | ((at(1) & 0x3F) << 6) | (at(2) & 0x3F), 3)
+            (
+                ((u32::from(c) & 0x0F) << 12) | ((at(1) & 0x3F) << 6) | (at(2) & 0x3F),
+                3,
+            )
         } else if (c >> 3) == 0x1E && i + 3 < text.len() {
             (0xFFFD, 4)
         } else {
@@ -181,7 +191,10 @@ pub fn strtod(text: &str) -> (f64, usize) {
         pos += 1;
     }
     let signed = |value: f64| if negative { -value } else { value };
-    let word = |from: usize, word: &[u8]| bytes.len() >= from + word.len() && bytes[from..from + word.len()].eq_ignore_ascii_case(word);
+    let word = |from: usize, word: &[u8]| {
+        bytes.len() >= from + word.len()
+            && bytes[from..from + word.len()].eq_ignore_ascii_case(word)
+    };
     if word(pos, b"infinity") {
         return (signed(f64::INFINITY), pos + 8);
     }
@@ -193,7 +206,9 @@ pub fn strtod(text: &str) -> (f64, usize) {
         // nan(characters)
         if bytes.get(end) == Some(&b'(') {
             let mut close = end + 1;
-            while close < bytes.len() && (bytes[close].is_ascii_alphanumeric() || bytes[close] == b'_') {
+            while close < bytes.len()
+                && (bytes[close].is_ascii_alphanumeric() || bytes[close] == b'_')
+            {
                 close += 1;
             }
             if bytes.get(close) == Some(&b')') {
@@ -202,10 +217,22 @@ pub fn strtod(text: &str) -> (f64, usize) {
         }
         return (signed(f64::NAN), end);
     }
-    let digit_at = |at: usize, hex: bool| bytes.get(at).is_some_and(|c| if hex { c.is_ascii_hexdigit() } else { c.is_ascii_digit() });
+    let digit_at = |at: usize, hex: bool| {
+        bytes.get(at).is_some_and(|c| {
+            if hex {
+                c.is_ascii_hexdigit()
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+    };
 
     // A hexadecimal number: 0x1F, 0x1.8p3.
-    if bytes.get(pos) == Some(&b'0') && matches!(bytes.get(pos + 1), Some(b'x' | b'X')) && (digit_at(pos + 2, true) || (bytes.get(pos + 2) == Some(&b'.') && digit_at(pos + 3, true))) {
+    if bytes.get(pos) == Some(&b'0')
+        && matches!(bytes.get(pos + 1), Some(b'x' | b'X'))
+        && (digit_at(pos + 2, true)
+            || (bytes.get(pos + 2) == Some(&b'.') && digit_at(pos + 3, true)))
+    {
         let mut at = pos + 2;
         let mut value = 0.0f64;
         let mut exponent = 0i32;
@@ -232,14 +259,19 @@ pub fn strtod(text: &str) -> (f64, usize) {
             if digit_at(digits, false) {
                 let mut power = 0i32;
                 while digit_at(digits, false) {
-                    power = power.saturating_mul(10).saturating_add(i32::from(bytes[digits] - b'0'));
+                    power = power
+                        .saturating_mul(10)
+                        .saturating_add(i32::from(bytes[digits] - b'0'));
                     digits += 1;
                 }
                 exponent = exponent.saturating_add(if minus { -power } else { power });
                 at = digits;
             }
         }
-        return (signed(value * 2f64.powi(exponent.clamp(-100_000, 100_000))), at);
+        return (
+            signed(value * 2f64.powi(exponent.clamp(-100_000, 100_000))),
+            at,
+        );
     }
 
     let start = pos;
@@ -293,7 +325,9 @@ pub fn strtof(text: &str) -> (f32, usize) {
         Some(b'+') => (false, &number[1..]),
         _ => (false, number),
     };
-    let decimal = digits.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'));
+    let decimal = digits
+        .bytes()
+        .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'e' | b'E' | b'+' | b'-'));
     match digits.parse::<f32>() {
         Ok(parsed) if decimal => (if negative { -parsed } else { parsed }, length),
         _ => (value as f32, length),
@@ -317,14 +351,19 @@ pub fn strtol(text: &str) -> (i32, usize) {
     let start = pos;
     let mut value = 0i64;
     while pos < bytes.len() && bytes[pos].is_ascii_digit() {
-        value = value.saturating_mul(10).saturating_add(i64::from(bytes[pos] - b'0'));
+        value = value
+            .saturating_mul(10)
+            .saturating_add(i64::from(bytes[pos] - b'0'));
         pos += 1;
     }
     if pos == start {
         return (0, 0);
     }
     let value = if negative { -value } else { value };
-    (value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32, pos)
+    (
+        value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+        pos,
+    )
 }
 
 /// `std::clamp` for floats as GCC's library makes it (`std::min(std::max(value, low), high)`):
@@ -344,26 +383,45 @@ pub fn clamp_f32(value: f32, low: f32, high: f32) -> f32 {
 /// `format_g(v, 17)` is what a C++ stream at `precision(17)` writes.
 pub fn format_g(value: f64, precision: usize) -> String {
     if value.is_nan() {
-        return if value.is_sign_negative() { "-nan" } else { "nan" }.to_string();
+        return if value.is_sign_negative() {
+            "-nan"
+        } else {
+            "nan"
+        }
+        .to_string();
     }
     if value.is_infinite() {
         return if value < 0.0 { "-inf" } else { "inf" }.to_string();
     }
     let precision = precision.max(1);
     let exponent_form = format!("{:.*e}", precision - 1, value);
-    let (mantissa, exponent) = exponent_form.split_once('e').unwrap_or((&exponent_form, "0"));
+    let (mantissa, exponent) = exponent_form
+        .split_once('e')
+        .unwrap_or((&exponent_form, "0"));
     let exponent: i32 = exponent.parse().unwrap_or(0);
     let strip = |digits: &str| {
         if digits.contains('.') {
-            digits.trim_end_matches('0').trim_end_matches('.').to_string()
+            digits
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
         } else {
             digits.to_string()
         }
     };
     if exponent < -4 || exponent >= precision as i32 {
-        format!("{}e{}{:02}", strip(mantissa), if exponent < 0 { '-' } else { '+' }, exponent.abs())
+        format!(
+            "{}e{}{:02}",
+            strip(mantissa),
+            if exponent < 0 { '-' } else { '+' },
+            exponent.abs()
+        )
     } else {
-        strip(&format!("{:.*}", (precision as i32 - 1 - exponent) as usize, value))
+        strip(&format!(
+            "{:.*}",
+            (precision as i32 - 1 - exponent) as usize,
+            value
+        ))
     }
 }
 
@@ -375,7 +433,10 @@ mod tests {
     fn code_pages() {
         // Windows-1251 -> UTF-8 (Pripyat in Cyrillic), and back.
         let pripyat = b"\xCF\xF0\xE8\xEF\xFF\xF2\xFC";
-        assert_eq!(cp1251_to_utf8(pripyat), "\u{41F}\u{440}\u{438}\u{43F}\u{44F}\u{442}\u{44C}");
+        assert_eq!(
+            cp1251_to_utf8(pripyat),
+            "\u{41F}\u{440}\u{438}\u{43F}\u{44F}\u{442}\u{44C}"
+        );
         assert_eq!(utf8_to_cp1251(cp1251_to_utf8(pripyat).as_bytes()), pripyat);
         assert_eq!(to_utf8(b"plain ascii"), "plain ascii"); // ASCII stays as is
         assert_eq!(to_utf8(pripyat), cp1251_to_utf8(pripyat));
@@ -386,9 +447,18 @@ mod tests {
         assert_eq!(utf8_to_cp1251(cp1251_to_utf8(&all).as_bytes()), all);
         // A character the code page lacks is '?'; one outside the three-byte range, or a broken
         // one, comes out as the code page's one empty byte (0x98), as it did in the C++.
-        assert_eq!(utf8_to_cp1251("a\u{4E2D}\u{1F600}\u{E9}".as_bytes()), b"a?\x98?");
+        assert_eq!(
+            utf8_to_cp1251("a\u{4E2D}\u{1F600}\u{E9}".as_bytes()),
+            b"a?\x98?"
+        );
         assert_eq!(utf8_to_cp1251(b"x\xC3"), b"x\x98"); // cut short
-        assert!(is_valid_utf8(b"") && is_valid_utf8("\u{44F}".as_bytes()) && !is_valid_utf8(b"\xD1") && !is_valid_utf8(b"\xFF") && !is_valid_utf8(b"\x80"));
+        assert!(
+            is_valid_utf8(b"")
+                && is_valid_utf8("\u{44F}".as_bytes())
+                && !is_valid_utf8(b"\xD1")
+                && !is_valid_utf8(b"\xFF")
+                && !is_valid_utf8(b"\x80")
+        );
     }
 
     #[test]
@@ -423,8 +493,16 @@ mod tests {
         assert_eq!(strtol("-"), (0, 0));
         assert_eq!(strtol("99999999999999999999"), (i32::MAX, 20));
         assert_eq!(strtol("-99999999999"), (i32::MIN, 12));
-        assert!(clamp_f32(5.0, 0.0, 1.0) == 1.0 && clamp_f32(-5.0, 0.0, 1.0) == 0.0 && clamp_f32(f32::NAN, 0.0, 1.0).is_nan());
-        assert!(clamp_f32(-5.0, 1.0, 0.0) == 0.0 && clamp_f32(0.5, 1.0, 0.0) == 0.0 && clamp_f32(5.0, 1.0, 0.0) == 0.0);
+        assert!(
+            clamp_f32(5.0, 0.0, 1.0) == 1.0
+                && clamp_f32(-5.0, 0.0, 1.0) == 0.0
+                && clamp_f32(f32::NAN, 0.0, 1.0).is_nan()
+        );
+        assert!(
+            clamp_f32(-5.0, 1.0, 0.0) == 0.0
+                && clamp_f32(0.5, 1.0, 0.0) == 0.0
+                && clamp_f32(5.0, 1.0, 0.0) == 0.0
+        );
     }
 
     #[test]

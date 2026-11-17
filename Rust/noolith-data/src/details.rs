@@ -12,7 +12,10 @@
 //! Everything here is in Unreal space (cm, X forward, Y right, Z up).
 
 use crate::chunks::ByteReader;
-use crate::mesh::{to_unreal, write_nmesh, BlendMode, Mesh, MeshMaterial, NmeshSection, NmeshVertex, MATERIAL_TWO_SIDED};
+use crate::mesh::{
+    to_unreal, write_nmesh, BlendMode, Mesh, MeshMaterial, NmeshSection, NmeshVertex,
+    MATERIAL_TWO_SIDED,
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailObject {
@@ -31,7 +34,15 @@ pub struct DetailObject {
 
 impl Default for DetailObject {
     fn default() -> DetailObject {
-        DetailObject { shader: String::new(), texture: String::new(), flags: 0, min_scale: 1.0, max_scale: 1.0, vertices: Vec::new(), indices: Vec::new() }
+        DetailObject {
+            shader: String::new(),
+            texture: String::new(),
+            flags: 0,
+            min_scale: 1.0,
+            max_scale: 1.0,
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        }
     }
 }
 
@@ -112,7 +123,10 @@ fn bw_dither_map() -> [[i32; 16]; 16] {
         for j in 0..4 {
             for k in 0..4 {
                 for l in 0..4 {
-                    magic[4 * k + i][4 * l + j] = (0.5 + f64::from(MAGIC_4X4[i][j] as f32 * magic_fact) + (f64::from(MAGIC_4X4[k][l]) / 16.0) * f64::from(magic_fact)) as i32;
+                    magic[4 * k + i][4 * l + j] = (0.5
+                        + f64::from(MAGIC_4X4[i][j] as f32 * magic_fact)
+                        + (f64::from(MAGIC_4X4[k][l]) / 16.0) * f64::from(magic_fact))
+                        as i32;
                 }
             }
         }
@@ -133,7 +147,15 @@ fn interpolate(base: &[f32; 4], x: u32, y: u32, size: u32) -> f32 {
     (cx + cy) / 2.0
 }
 
-fn interpolate_and_dither(alpha255: &[f32; 4], x: u32, y: u32, sx: u32, sy: u32, size: u32, dither: &[[i32; 16]; 16]) -> bool {
+fn interpolate_and_dither(
+    alpha255: &[f32; 4],
+    x: u32,
+    y: u32,
+    sx: u32,
+    sy: u32,
+    size: u32,
+    dither: &[[i32; 16]; 16],
+) -> bool {
     let x = x.min(size.wrapping_sub(1));
     let y = y.min(size.wrapping_sub(1));
     let c = ((interpolate(alpha255, x, y, size) + 0.5).floor() as i32).clamp(0, 255);
@@ -167,7 +189,15 @@ pub struct DetailData {
 
 impl Default for DetailData {
     fn default() -> DetailData {
-        DetailData { objects: Vec::new(), slots: Vec::new(), offs_x: 0, offs_z: 0, size_x: 0, size_z: 0, dither: [[0; 16]; 16] }
+        DetailData {
+            objects: Vec::new(),
+            slots: Vec::new(),
+            offs_x: 0,
+            offs_z: 0,
+            size_x: 0,
+            size_z: 0,
+            dither: [[0; 16]; 16],
+        }
     }
 }
 
@@ -195,7 +225,14 @@ impl DetailData {
                 self.objects.push(DetailObject::default());
                 continue;
             };
-            let mut o = DetailObject { shader: c.string_z(), texture: c.string_z(), flags: c.u32()?, min_scale: c.f32()?, max_scale: c.f32()?, ..DetailObject::default() };
+            let mut o = DetailObject {
+                shader: c.string_z(),
+                texture: c.string_z(),
+                flags: c.u32()?,
+                min_scale: c.f32()?,
+                max_scale: c.f32()?,
+                ..DetailObject::default()
+            };
             let vertex_count = c.u32()? as usize;
             let index_count = c.u32()? as usize;
             c.need_items(vertex_count, 20)?; // fvfVertexIn
@@ -215,7 +252,9 @@ impl DetailData {
         }
 
         let mut slots = root.require_chunk(2, "details slots")?;
-        let Some(count) = (self.size_x as usize).checked_mul(self.size_z as usize) else { return Err("level.details: bad slot grid".to_string()) };
+        let Some(count) = (self.size_x as usize).checked_mul(self.size_z as usize) else {
+            return Err("level.details: bad slot grid".to_string());
+        };
         slots.need_items(count, 16)?; // DetailSlot
         self.slots.reserve(count);
         for _ in 0..count {
@@ -224,7 +263,12 @@ impl DetailData {
             let mut s = Slot {
                 y_base: (lo & 0xFFF) as f32 * 0.2 - 200.0,
                 y_height: ((lo >> 12) & 0xFF) as f32 * 0.1,
-                id: [((lo >> 20) & 0x3F) as u8, ((lo >> 26) & 0x3F) as u8, (hi & 0x3F) as u8, ((hi >> 6) & 0x3F) as u8],
+                id: [
+                    ((lo >> 20) & 0x3F) as u8,
+                    ((lo >> 26) & 0x3F) as u8,
+                    (hi & 0x3F) as u8,
+                    ((hi >> 6) & 0x3F) as u8,
+                ],
                 sun: ((hi >> 12) & 0xF) as f32 / 15.0,
                 hemi: ((hi >> 16) & 0xF) as f32 / 15.0,
                 alpha: [[0.0; 4]; 4],
@@ -255,15 +299,29 @@ impl DetailData {
     fn at(&self, sx: i32, sy: i32) -> Option<&Slot> {
         let db_x = i64::from(sy) + i64::from(self.offs_x);
         let db_z = i64::from(sx) + i64::from(self.offs_z);
-        if db_x < 0 || db_z < 0 || db_x >= i64::from(self.size_x as i32) || db_z >= i64::from(self.size_z as i32) {
+        if db_x < 0
+            || db_z < 0
+            || db_x >= i64::from(self.size_x as i32)
+            || db_z >= i64::from(self.size_z as i32)
+        {
             return None;
         }
-        self.slots.get(db_z as usize * self.size_x as usize + db_x as usize)
+        self.slots
+            .get(db_z as usize * self.size_x as usize + db_x as usize)
     }
 
     pub fn get_slot(&self, sx: i32, sy: i32) -> Option<SlotData> {
         let s = self.at(sx, sy)?;
-        Some(SlotData { xr_x: sy, xr_z: sx, y_base: s.y_base, y_height: s.y_height, id: s.id, alpha: s.alpha, sun: s.sun, hemi: s.hemi })
+        Some(SlotData {
+            xr_x: sy,
+            xr_z: sx,
+            y_base: s.y_base,
+            y_height: s.y_height,
+            id: s.id,
+            alpha: s.alpha,
+            sun: s.sun,
+            hemi: s.hemi,
+        })
     }
 
     /// Slot grid: `(min_x, min_y, max_x, max_y)`. Slot (sx, sy) covers Unreal X [sx*200,
@@ -272,7 +330,16 @@ impl DetailData {
         if self.slots.is_empty() {
             return None;
         }
-        Some((self.offs_z.wrapping_neg(), self.offs_x.wrapping_neg(), (self.size_z as i32).wrapping_sub(self.offs_z).wrapping_sub(1), (self.size_x as i32).wrapping_sub(self.offs_x).wrapping_sub(1)))
+        Some((
+            self.offs_z.wrapping_neg(),
+            self.offs_x.wrapping_neg(),
+            (self.size_z as i32)
+                .wrapping_sub(self.offs_z)
+                .wrapping_sub(1),
+            (self.size_x as i32)
+                .wrapping_sub(self.offs_x)
+                .wrapping_sub(1),
+        ))
     }
 
     pub fn slot_empty(&self, sx: i32, sy: i32) -> bool {
@@ -292,7 +359,15 @@ impl DetailData {
     /// r__detail_height (1). `ground(x, y, top, bottom)` gives the ground height under (x, y)
     /// between top and bottom (cm), or nothing if there is none (or the ground there shouldn't
     /// get grass, e.g. a passable material).
-    pub fn generate_slot(&self, sx: i32, sy: i32, density: f32, height_scale: f32, ground: &mut dyn FnMut(f32, f32, f32, f32) -> Option<f32>, out: &mut Vec<DetailInstance>) {
+    pub fn generate_slot(
+        &self,
+        sx: i32,
+        sy: i32,
+        density: f32,
+        height_scale: f32,
+        ground: &mut dyn FnMut(f32, f32, f32, f32) -> Option<f32>,
+        out: &mut Vec<DetailInstance>,
+    ) {
         let Some(slot) = self.at(sx, sy) else { return };
         if self.slot_empty(sx, sy) || density <= 0.0 {
             return;
@@ -304,7 +379,12 @@ impl DetailData {
         let jitter = density / 1.7;
         let d_size = (SLOT_SIZE / density).ceil() as u32;
         let seed = 0x1207_1980 ^ xr_x.wrapping_mul(xr_z);
-        let (mut r_selection, mut r_jitter, mut r_yaw, mut r_scale) = (XrRandom::new(seed), XrRandom::new(seed), XrRandom::new(seed), XrRandom::new(seed));
+        let (mut r_selection, mut r_jitter, mut r_yaw, mut r_scale) = (
+            XrRandom::new(seed),
+            XrRandom::new(seed),
+            XrRandom::new(seed),
+            XrRandom::new(seed),
+        );
         for z in 0..=d_size {
             for x in 0..=d_size {
                 let shift_x = r_jitter.below(16) as u32;
@@ -312,7 +392,17 @@ impl DetailData {
                 let mut selected = [0usize; 4];
                 let mut n = 0;
                 for p in 0..4 {
-                    if slot.id[p] != EMPTY && interpolate_and_dither(&slot.alpha[p], x, z, shift_x, shift_z, d_size, &self.dither) {
+                    if slot.id[p] != EMPTY
+                        && interpolate_and_dither(
+                            &slot.alpha[p],
+                            x,
+                            z,
+                            shift_x,
+                            shift_z,
+                            d_size,
+                            &self.dither,
+                        )
+                    {
                         selected[n] = p;
                         n += 1;
                     }
@@ -320,7 +410,11 @@ impl DetailData {
                 if n == 0 {
                     continue;
                 }
-                let part = if n == 1 { selected[0] } else { selected[r_selection.below(n as i32) as usize] };
+                let part = if n == 1 {
+                    selected[0]
+                } else {
+                    selected[r_selection.below(n as i32) as usize]
+                };
                 let object = &self.objects[usize::from(slot.id[part])];
                 let rx = (x as f32 / d_size as f32) * SLOT_SIZE + min_x;
                 let rz = (z as f32 / d_size as f32) * SLOT_SIZE + min_z;
@@ -329,13 +423,28 @@ impl DetailData {
                 let jx = r_jitter.signed(jitter);
                 let (px, pz) = (rx + jx, rz + jz);
                 // Unreal: X = X-Ray z, Y = X-Ray x
-                let Some(ground_z) = ground(pz * 100.0, px * 100.0, max_y * 100.0, (min_y - 0.05) * 100.0) else { continue };
+                let Some(ground_z) = ground(
+                    pz * 100.0,
+                    px * 100.0,
+                    max_y * 100.0,
+                    (min_y - 0.05) * 100.0,
+                ) else {
+                    continue;
+                };
                 if ground_z < min_y * 100.0 {
                     continue;
                 }
-                let scale = r_scale.between(object.min_scale * 0.5, object.max_scale * 0.9) * height_scale;
+                let scale =
+                    r_scale.between(object.min_scale * 0.5, object.max_scale * 0.9) * height_scale;
                 let yaw = r_yaw.between(0.0, 2.0 * 3.141_592_65_f32);
-                out.push(DetailInstance { object: slot.id[part], position: [pz * 100.0, px * 100.0, ground_z], yaw, scale, sun: slot.sun, hemi: slot.hemi });
+                out.push(DetailInstance {
+                    object: slot.id[part],
+                    position: [pz * 100.0, px * 100.0, ground_z],
+                    yaw,
+                    scale,
+                    sun: slot.sun,
+                    hemi: slot.hemi,
+                });
             }
         }
     }
@@ -349,7 +458,9 @@ impl DetailData {
     /// loader.
     pub fn object_nmesh(&self, object: usize, texture_key: &str) -> Vec<u8> {
         let mut mesh = Mesh::default();
-        let Some(o) = self.objects.get(object) else { return write_nmesh(&mesh) };
+        let Some(o) = self.objects.get(object) else {
+            return write_nmesh(&mesh);
+        };
         for v in &o.vertices {
             mesh.vertices.push(NmeshVertex {
                 position: [v[0], v[1], v[2]],
@@ -361,8 +472,17 @@ impl DetailData {
             });
         }
         mesh.indices = o.indices.iter().map(|&index| u32::from(index)).collect();
-        mesh.materials.push(MeshMaterial { shader: o.shader.clone(), textures: texture_key.to_string(), blend: BlendMode::Masked, flags: MATERIAL_TWO_SIDED });
-        mesh.sections.push(NmeshSection { first_index: 0, index_count: mesh.indices.len() as u32, material_index: 0 });
+        mesh.materials.push(MeshMaterial {
+            shader: o.shader.clone(),
+            textures: texture_key.to_string(),
+            blend: BlendMode::Masked,
+            flags: MATERIAL_TWO_SIDED,
+        });
+        mesh.sections.push(NmeshSection {
+            first_index: 0,
+            index_count: mesh.indices.len() as u32,
+            material_index: 0,
+        });
         write_nmesh(&mesh)
     }
 }
@@ -387,7 +507,11 @@ mod tests {
         out.extend_from_slice(&1.5f32.to_le_bytes());
         out.extend_from_slice(&3u32.to_le_bytes());
         out.extend_from_slice(&3u32.to_le_bytes());
-        for vertex in [[0.0f32, 0.0, 0.0, 0.0, 1.0], [0.1, 0.0, 0.0, 1.0, 1.0], [0.0, 0.5, 0.0, 0.0, 0.0]] {
+        for vertex in [
+            [0.0f32, 0.0, 0.0, 0.0, 1.0],
+            [0.1, 0.0, 0.0, 1.0, 1.0],
+            [0.0, 0.5, 0.0, 0.0, 0.0],
+        ] {
             for value in vertex {
                 out.extend_from_slice(&value.to_le_bytes());
             }
@@ -417,8 +541,18 @@ mod tests {
         for value in [3u32, 2, 1, 1, 2, 2] {
             header.extend_from_slice(&value.to_le_bytes());
         }
-        let objects = [chunk(0, &object("build_details")), chunk(1, &object("grass2"))].concat();
-        let slots = [slot(1000, 20, [0, 63, 63, 63], [0xFFFF, 0, 0, 0]), slot(1000, 20, [0, 1, 63, 63], [0xFFFF, 0xFFFF, 0, 0]), slot(1000, 20, [63, 63, 63, 63], [0; 4]), slot(1005, 10, [7, 0, 63, 63], [0xFFFF, 0, 0, 0])].concat();
+        let objects = [
+            chunk(0, &object("build_details")),
+            chunk(1, &object("grass2")),
+        ]
+        .concat();
+        let slots = [
+            slot(1000, 20, [0, 63, 63, 63], [0xFFFF, 0, 0, 0]),
+            slot(1000, 20, [0, 1, 63, 63], [0xFFFF, 0xFFFF, 0, 0]),
+            slot(1000, 20, [63, 63, 63, 63], [0; 4]),
+            slot(1005, 10, [7, 0, 63, 63], [0xFFFF, 0, 0, 0]),
+        ]
+        .concat();
         [chunk(0, &header), chunk(1, &objects), chunk(2, &slots)].concat()
     }
 
@@ -428,24 +562,56 @@ mod tests {
         details.load(&file()).unwrap();
         assert_eq!(details.objects().len(), 2);
         let grass = &details.objects()[0];
-        assert!(grass.shader == "details\\blend" && grass.texture == "build_details" && grass.flags == 1 && grass.min_scale == 0.5 && grass.max_scale == 1.5);
+        assert!(
+            grass.shader == "details\\blend"
+                && grass.texture == "build_details"
+                && grass.flags == 1
+                && grass.min_scale == 0.5
+                && grass.max_scale == 1.5
+        );
         assert_eq!(grass.vertices[2], [0.0, 0.0, 50.0, 0.0, 0.0]); // X-Ray y 0.5 m up
         assert_eq!(grass.indices, [0, 1, 0]); // an index past the vertices becomes 0
 
         assert_eq!(details.slot_range(), Some((-1, -1, 0, 0)));
-        assert!(!details.slot_empty(-1, -1) && !details.slot_empty(-1, 0) && details.slot_empty(0, -1) && details.slot_empty(0, 0) && details.slot_empty(5, 5));
+        assert!(
+            !details.slot_empty(-1, -1)
+                && !details.slot_empty(-1, 0)
+                && details.slot_empty(0, -1)
+                && details.slot_empty(0, 0)
+                && details.slot_empty(5, 5)
+        );
         assert_eq!(details.slot_height(-1, -1), (0.0, 200.0));
         let data = details.get_slot(-1, 0).unwrap();
-        assert!(data.xr_x == 0 && data.xr_z == -1 && data.id == [0, 1, 63, 63] && data.alpha[1] == [255.0; 4] && data.sun == 1.0 && (data.hemi - 1.0 / 3.0).abs() < 1e-6);
+        assert!(
+            data.xr_x == 0
+                && data.xr_z == -1
+                && data.id == [0, 1, 63, 63]
+                && data.alpha[1] == [255.0; 4]
+                && data.sun == 1.0
+                && (data.hemi - 1.0 / 3.0).abs() < 1e-6
+        );
         assert!(details.get_slot(2, 2).is_none());
         // The dither matrix: every level 0..=254 appears, in X-Ray's order.
-        assert!(details.dither_matrix()[0][0] == 0 && details.dither_matrix().iter().flatten().all(|&level| (0..255).contains(&level)));
+        assert!(
+            details.dither_matrix()[0][0] == 0
+                && details
+                    .dither_matrix()
+                    .iter()
+                    .flatten()
+                    .all(|&level| (0..255).contains(&level))
+        );
 
         let nmesh = details.object_nmesh(0, "levels/l/build_details");
         assert!(&nmesh[..4] == b"NMSH" && details.object_nmesh(9, "x").len() == 64);
 
-        assert_eq!(DetailData::default().load(&chunk(0, &2u32.to_le_bytes())), Err("unsupported level.details version 2".to_string()));
-        assert!(DetailData::default().load(b"").is_err() && DetailData::default().slot_range().is_none());
+        assert_eq!(
+            DetailData::default().load(&chunk(0, &2u32.to_le_bytes())),
+            Err("unsupported level.details version 2".to_string())
+        );
+        assert!(
+            DetailData::default().load(b"").is_err()
+                && DetailData::default().slot_range().is_none()
+        );
     }
 
     #[test]
@@ -462,19 +628,36 @@ mod tests {
         details.generate_slot(-1, -1, 0.3, 1.0, &mut flat, &mut again);
         assert_eq!(first, again);
         for instance in &first {
-            assert!(instance.object == 0 && instance.sun == 1.0 && (0.0..=6.3).contains(&instance.yaw));
+            assert!(
+                instance.object == 0 && instance.sun == 1.0 && (0.0..=6.3).contains(&instance.yaw)
+            );
             assert!((0.25..=1.35).contains(&instance.scale)); // 0.5 * min .. 0.9 * max
-            // Inside the slot (2 m square at -2 m), give or take the jitter.
-            assert!((-220.0..=20.0).contains(&instance.position[0]) && (-220.0..=20.0).contains(&instance.position[1]) && instance.position[2] == 5.0);
+                                                              // Inside the slot (2 m square at -2 m), give or take the jitter.
+            assert!(
+                (-220.0..=20.0).contains(&instance.position[0])
+                    && (-220.0..=20.0).contains(&instance.position[1])
+                    && instance.position[2] == 5.0
+            );
         }
         // Two objects in a slot: both appear.
         let mut two = Vec::new();
         details.generate_slot(-1, 0, 0.3, 2.0, &mut flat, &mut two);
-        assert!(two.iter().any(|i| i.object == 0) && two.iter().any(|i| i.object == 1) && two.len() == 64);
+        assert!(
+            two.iter().any(|i| i.object == 0)
+                && two.iter().any(|i| i.object == 1)
+                && two.len() == 64
+        );
         // No ground, ground under the slot, an empty slot, no density: nothing.
         let mut none = Vec::new();
         details.generate_slot(-1, -1, 0.3, 1.0, &mut |_, _, _, _| None, &mut none);
-        details.generate_slot(-1, -1, 0.3, 1.0, &mut |_, _, _, bottom| Some(bottom - 1.0), &mut none);
+        details.generate_slot(
+            -1,
+            -1,
+            0.3,
+            1.0,
+            &mut |_, _, _, bottom| Some(bottom - 1.0),
+            &mut none,
+        );
         details.generate_slot(0, -1, 0.3, 1.0, &mut flat, &mut none);
         details.generate_slot(-1, -1, 0.0, 1.0, &mut flat, &mut none);
         assert!(none.is_empty());

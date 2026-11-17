@@ -44,7 +44,9 @@ struct Holder {
 
 unsafe fn drop_holder(instance: *mut c_void) {
     // A value's own Drop must not unwind into Lua's collector.
-    let _ = catch_unwind(AssertUnwindSafe(|| drop(Box::from_raw(instance.cast::<Holder>()))));
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        drop(Box::from_raw(instance.cast::<Holder>()))
+    }));
 }
 
 /// What a state knows of its engine classes. Owned by the `Lua`, found from a `lua_State` through
@@ -77,14 +79,23 @@ unsafe fn shared<'a>(l: *mut lua_State) -> &'a mut Shared {
 }
 
 fn class_name<T: 'static>(l: *mut lua_State) -> String {
-    unsafe { shared(l).classes.get(&TypeId::of::<T>()).map(|r| r.name.clone()) }.unwrap_or_else(|| std::any::type_name::<T>().to_string())
+    unsafe {
+        shared(l)
+            .classes
+            .get(&TypeId::of::<T>())
+            .map(|r| r.name.clone())
+    }
+    .unwrap_or_else(|| std::any::type_name::<T>().to_string())
 }
 
 /// The holder of the object at `index`, or why there is none.
 unsafe fn holder_at<'a, T: 'static>(l: *mut lua_State, index: c_int) -> Result<&'a Holder, String> {
     let object = class::get_instance(l, index);
     if object.is_null() || (*object).instance.is_null() {
-        return Err(format!("argument {index}: a {} expected", class_name::<T>(l)));
+        return Err(format!(
+            "argument {index}: a {} expected",
+            class_name::<T>(l)
+        ));
     }
     Ok(&*(*object).instance.cast::<Holder>())
 }
@@ -98,10 +109,17 @@ impl Drop for Release<'_> {
     }
 }
 
-unsafe fn with_ref<T: ScriptClass, R>(l: *mut lua_State, index: c_int, f: impl FnOnce(&T) -> R) -> Result<R, String> {
+unsafe fn with_ref<T: ScriptClass, R>(
+    l: *mut lua_State,
+    index: c_int,
+    f: impl FnOnce(&T) -> R,
+) -> Result<R, String> {
     let holder = holder_at::<T>(l, index)?;
     if holder.borrow.get() < 0 {
-        return Err(format!("argument {index}: the {} is in use by the call it was passed to", class_name::<T>(l)));
+        return Err(format!(
+            "argument {index}: the {} is in use by the call it was passed to",
+            class_name::<T>(l)
+        ));
     }
     holder.borrow.set(holder.borrow.get() + 1);
     let _release = Release(&holder.borrow, 1);
@@ -109,18 +127,30 @@ unsafe fn with_ref<T: ScriptClass, R>(l: *mut lua_State, index: c_int, f: impl F
     let any: &dyn Any = value;
     let found = match any.downcast_ref::<T>() {
         Some(t) => Some(t),
-        None => value.base_ref(TypeId::of::<T>()).and_then(|base| base.downcast_ref::<T>()),
+        None => value
+            .base_ref(TypeId::of::<T>())
+            .and_then(|base| base.downcast_ref::<T>()),
     };
     match found {
         Some(t) => Ok(f(t)),
-        None => Err(format!("argument {index}: a {} expected", class_name::<T>(l))),
+        None => Err(format!(
+            "argument {index}: a {} expected",
+            class_name::<T>(l)
+        )),
     }
 }
 
-unsafe fn with_mut<T: ScriptClass, R>(l: *mut lua_State, index: c_int, f: impl FnOnce(&mut T) -> R) -> Result<R, String> {
+unsafe fn with_mut<T: ScriptClass, R>(
+    l: *mut lua_State,
+    index: c_int,
+    f: impl FnOnce(&mut T) -> R,
+) -> Result<R, String> {
     let holder = holder_at::<T>(l, index)?;
     if holder.borrow.get() != 0 {
-        return Err(format!("argument {index}: the {} is in use by the call it was passed to", class_name::<T>(l)));
+        return Err(format!(
+            "argument {index}: the {} is in use by the call it was passed to",
+            class_name::<T>(l)
+        ));
     }
     holder.borrow.set(-1);
     let _release = Release(&holder.borrow, -1);
@@ -134,11 +164,16 @@ unsafe fn with_mut<T: ScriptClass, R>(l: *mut lua_State, index: c_int, f: impl F
         let any: &mut dyn Any = value;
         any.downcast_mut::<T>()
     } else {
-        value.base_mut(TypeId::of::<T>()).and_then(|base| base.downcast_mut::<T>())
+        value
+            .base_mut(TypeId::of::<T>())
+            .and_then(|base| base.downcast_mut::<T>())
     };
     match found {
         Some(t) => Ok(f(t)),
-        None => Err(format!("argument {index}: a {} expected", class_name::<T>(l))),
+        None => Err(format!(
+            "argument {index}: a {} expected",
+            class_name::<T>(l)
+        )),
     }
 }
 
@@ -149,12 +184,20 @@ impl Stack {
     }
 
     /// Reads the engine object at `index`.
-    pub fn with<T: ScriptClass, R>(&self, index: i32, f: impl FnOnce(&T) -> R) -> Result<R, String> {
+    pub fn with<T: ScriptClass, R>(
+        &self,
+        index: i32,
+        f: impl FnOnce(&T) -> R,
+    ) -> Result<R, String> {
         unsafe { with_ref(self.l, index, f) }
     }
 
     /// Changes the engine object at `index`.
-    pub fn with_mut<T: ScriptClass, R>(&mut self, index: i32, f: impl FnOnce(&mut T) -> R) -> Result<R, String> {
+    pub fn with_mut<T: ScriptClass, R>(
+        &mut self,
+        index: i32,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Result<R, String> {
         unsafe { with_mut(self.l, index, f) }
     }
 
@@ -166,10 +209,20 @@ impl Stack {
     /// Pushes a new object of engine class `T` holding `value`.
     pub fn push_object<T: ScriptClass>(&mut self, value: T) -> Result<(), String> {
         unsafe {
-            let Some(class) = shared(self.l).classes.get(&TypeId::of::<T>()).map(|r| r.class) else {
-                return Err(format!("the class of {} isn't registered", std::any::type_name::<T>()));
+            let Some(class) = shared(self.l)
+                .classes
+                .get(&TypeId::of::<T>())
+                .map(|r| r.class)
+            else {
+                return Err(format!(
+                    "the class of {} isn't registered",
+                    std::any::type_name::<T>()
+                ));
             };
-            let holder = Box::new(Holder { value: UnsafeCell::new(Box::new(value)), borrow: Cell::new(0) });
+            let holder = Box::new(Holder {
+                value: UnsafeCell::new(Box::new(value)),
+                borrow: Cell::new(0),
+            });
             let object = class::push_new_instance(self.l, class);
             (*object).instance = Box::into_raw(holder).cast();
         }
@@ -179,12 +232,25 @@ impl Stack {
     /// Pushes a new object of engine class `C` that holds a `T` instead: a `T` that hands out
     /// a `C` kept somewhere else (through `ScriptClass::base_ref`), as luabind's objects that
     /// are references into another object (a server object's `position`).
-    pub fn push_object_as<C: ScriptClass, T: ScriptClass>(&mut self, value: T) -> Result<(), String> {
+    pub fn push_object_as<C: ScriptClass, T: ScriptClass>(
+        &mut self,
+        value: T,
+    ) -> Result<(), String> {
         unsafe {
-            let Some(class) = shared(self.l).classes.get(&TypeId::of::<C>()).map(|r| r.class) else {
-                return Err(format!("the class of {} isn't registered", std::any::type_name::<C>()));
+            let Some(class) = shared(self.l)
+                .classes
+                .get(&TypeId::of::<C>())
+                .map(|r| r.class)
+            else {
+                return Err(format!(
+                    "the class of {} isn't registered",
+                    std::any::type_name::<C>()
+                ));
             };
-            let holder = Box::new(Holder { value: UnsafeCell::new(Box::new(value)), borrow: Cell::new(0) });
+            let holder = Box::new(Holder {
+                value: UnsafeCell::new(Box::new(value)),
+                borrow: Cell::new(0),
+            });
             let object = class::push_new_instance(self.l, class);
             (*object).instance = Box::into_raw(holder).cast();
         }
@@ -209,12 +275,14 @@ pub type Method<T> = fn(this: &mut T, stack: &mut Stack) -> Result<i32, String>;
 pub type Constructor<T> = fn(stack: &mut Stack) -> Result<T, String>;
 
 unsafe extern "C-unwind" fn method_trampoline<T: ScriptClass>(l: *mut lua_State) -> c_int {
-    let function: Method<T> = std::mem::transmute::<*mut c_void, Method<T>>(lua_touserdata(l, lua_upvalueindex(1)));
+    let function: Method<T> =
+        std::mem::transmute::<*mut c_void, Method<T>>(lua_touserdata(l, lua_upvalueindex(1)));
     let outcome: Result<c_int, Vec<u8>> = {
         let result = catch_unwind(AssertUnwindSafe(|| {
             // The object is borrowed for as long as the method runs.
             let mut stack = Stack { l };
-            with_mut::<T, Result<i32, String>>(l, 1, |this| function(this, &mut stack)).and_then(|r| r)
+            with_mut::<T, Result<i32, String>>(l, 1, |this| function(this, &mut stack))
+                .and_then(|r| r)
         }));
         match result {
             Ok(Ok(results)) => Ok(results),
@@ -226,16 +294,23 @@ unsafe extern "C-unwind" fn method_trampoline<T: ScriptClass>(l: *mut lua_State)
 }
 
 unsafe extern "C-unwind" fn constructor_trampoline<T: ScriptClass>(l: *mut lua_State) -> c_int {
-    let function: Constructor<T> = std::mem::transmute::<*mut c_void, Constructor<T>>(lua_touserdata(l, lua_upvalueindex(1)));
+    let function: Constructor<T> =
+        std::mem::transmute::<*mut c_void, Constructor<T>>(lua_touserdata(l, lua_upvalueindex(1)));
     let outcome: Result<c_int, Vec<u8>> = {
         let result = catch_unwind(AssertUnwindSafe(|| {
             let object = class::get_instance(l, 1);
             if object.is_null() {
-                return Err(format!("{}'s constructor called without the object to make", class_name::<T>(l)));
+                return Err(format!(
+                    "{}'s constructor called without the object to make",
+                    class_name::<T>(l)
+                ));
             }
             let mut stack = Stack { l };
             let value = function(&mut stack)?;
-            let holder = Box::new(Holder { value: UnsafeCell::new(Box::new(value)), borrow: Cell::new(0) });
+            let holder = Box::new(Holder {
+                value: UnsafeCell::new(Box::new(value)),
+                borrow: Cell::new(0),
+            });
             if !(*object).instance.is_null() {
                 drop_holder((*object).instance);
             }
@@ -253,7 +328,11 @@ unsafe extern "C-unwind" fn constructor_trampoline<T: ScriptClass>(l: *mut lua_S
 
 impl Lua {
     /// Reads the engine object behind a kept script object.
-    pub fn with_object<T: ScriptClass, R>(&mut self, object: &crate::state::LuaRef, f: impl FnOnce(&T) -> R) -> Result<R, String> {
+    pub fn with_object<T: ScriptClass, R>(
+        &mut self,
+        object: &crate::state::LuaRef,
+        f: impl FnOnce(&T) -> R,
+    ) -> Result<R, String> {
         unsafe {
             self.push_ref(object);
             let l = self.raw();
@@ -276,7 +355,12 @@ enum Place {
     Static,
 }
 
-unsafe fn place_member(l: *mut lua_State, class: *mut ClassRep, name: &std::ffi::CStr, place: Place) {
+unsafe fn place_member(
+    l: *mut lua_State,
+    class: *mut ClassRep,
+    name: &std::ffi::CStr,
+    place: Place,
+) {
     match place {
         Place::Object => class::set_object_member(l, class, name),
         Place::Virtual => class::set_member(l, class, name),
@@ -328,7 +412,8 @@ impl<T: ScriptClass> ClassBuilder<'_, T> {
 
     /// A method that works on its object.
     pub fn method(mut self, name: &str, function: Method<T>) -> Self {
-        self.methods.push((name.to_string(), function, Place::Object));
+        self.methods
+            .push((name.to_string(), function, Place::Object));
         self
     }
 
@@ -336,27 +421,31 @@ impl<T: ScriptClass> ClassBuilder<'_, T> {
     /// by name, which finds the script's version if there is one and this one if not; a script's
     /// version reaches this one as `Class.name(self, ...)`.
     pub fn virtual_method(mut self, name: &str, function: Method<T>) -> Self {
-        self.methods.push((name.to_string(), function, Place::Virtual));
+        self.methods
+            .push((name.to_string(), function, Place::Virtual));
         self
     }
 
     /// A method written as a plain function with its object at 1: for small values taken by
     /// value (read with `Stack::get`, written back with `Stack::put`).
     pub fn function(mut self, name: &str, function: RustFunction) -> Self {
-        self.functions.push((name.to_string(), function, Place::Object));
+        self.functions
+            .push((name.to_string(), function, Place::Object));
         self
     }
 
     /// A virtual method written as a plain function with its object at 1 (see
     /// `virtual_method`): for objects shared with the engine, which a call may come back to.
     pub fn virtual_function(mut self, name: &str, function: RustFunction) -> Self {
-        self.functions.push((name.to_string(), function, Place::Virtual));
+        self.functions
+            .push((name.to_string(), function, Place::Virtual));
         self
     }
 
     /// A function of the class itself, `Class.name(...)`.
     pub fn static_function(mut self, name: &str, function: RustFunction) -> Self {
-        self.functions.push((name.to_string(), function, Place::Static));
+        self.functions
+            .push((name.to_string(), function, Place::Static));
         self
     }
 
@@ -376,12 +465,22 @@ impl<T: ScriptClass> ClassBuilder<'_, T> {
     /// Makes the class a global of its name.
     pub fn register(self) -> Result<(), String> {
         let l = self.lua.raw();
-        let c_name = CString::new(self.name.clone()).map_err(|_| "a class name has no NUL in it".to_string())?;
-        let cstring = |name: &str| CString::new(name).map_err(|_| format!("{}: a member's name has no NUL in it", self.name));
+        let c_name = CString::new(self.name.clone())
+            .map_err(|_| "a class name has no NUL in it".to_string())?;
+        let cstring = |name: &str| {
+            CString::new(name)
+                .map_err(|_| format!("{}: a member's name has no NUL in it", self.name))
+        };
         unsafe {
             let base = match self.base {
                 None => None,
-                Some(id) => Some(shared(l).classes.get(&id).map(|r| r.class).ok_or_else(|| format!("{}: its base isn't registered", self.name))?),
+                Some(id) => Some(
+                    shared(l)
+                        .classes
+                        .get(&id)
+                        .map(|r| r.class)
+                        .ok_or_else(|| format!("{}: its base isn't registered", self.name))?,
+                ),
             };
             // (The names are checked before anything is made.)
             let mut methods = Vec::new();
@@ -432,7 +531,13 @@ impl<T: ScriptClass> ClassBuilder<'_, T> {
             if let Some(base) = base {
                 class::derive_engine(l, class, base);
             }
-            shared(l).classes.insert(TypeId::of::<T>(), Registered { class, name: self.name.clone() });
+            shared(l).classes.insert(
+                TypeId::of::<T>(),
+                Registered {
+                    class,
+                    name: self.name.clone(),
+                },
+            );
         }
         Ok(())
     }
@@ -500,30 +605,71 @@ mod tests {
                 this.updates += stack.with(2, |other: &Binder| other.updates)?;
                 Ok(0)
             })
-            .property("updates", |s| { let n = s.with(1, |b: &Binder| b.updates)?; s.push_number(n as f64); Ok(1) }, None)
-            .static_function("make", |s| { s.push_object(Binder { spawns: 0, updates: 100 })?; Ok(1) })
+            .property(
+                "updates",
+                |s| {
+                    let n = s.with(1, |b: &Binder| b.updates)?;
+                    s.push_number(n as f64);
+                    Ok(1)
+                },
+                None,
+            )
+            .static_function("make", |s| {
+                s.push_object(Binder {
+                    spawns: 0,
+                    updates: 100,
+                })?;
+                Ok(1)
+            })
             .constant("MAX", 64.0)
             .register()
             .unwrap();
         lua.class::<Animal>("animal")
             .constructor(|_| Ok(Animal { legs: 4 }))
-            .method("legs", |this, s| { s.push_number(this.legs as f64); Ok(1) })
-            .method("lose_leg", |this, _| { this.legs -= 1; Ok(0) })
+            .method("legs", |this, s| {
+                s.push_number(this.legs as f64);
+                Ok(1)
+            })
+            .method("lose_leg", |this, _| {
+                this.legs -= 1;
+                Ok(0)
+            })
             .constant("KINGDOM", 1.0)
             .register()
             .unwrap();
         lua.class::<Dog>("dog")
             .base::<Animal>()
-            .constructor(|_| Ok(Dog { animal: Animal { legs: 4 }, tricks: 2 }))
-            .method("tricks", |this, s| { s.push_number(this.tricks as f64); Ok(1) })
+            .constructor(|_| {
+                Ok(Dog {
+                    animal: Animal { legs: 4 },
+                    tricks: 2,
+                })
+            })
+            .method("tricks", |this, s| {
+                s.push_number(this.tricks as f64);
+                Ok(1)
+            })
             .register()
             .unwrap();
-        lua.register("legs_of", |s| { let n = s.with(1, |a: &Animal| a.legs)?; s.push_number(n as f64); Ok(1) });
+        lua.register("legs_of", |s| {
+            let n = s.with(1, |a: &Animal| a.legs)?;
+            s.push_number(n as f64);
+            Ok(1)
+        });
         lua
     }
 
     fn numbers(values: Vec<Value>) -> Vec<f64> {
-        values.into_iter().map(|v| if let Value::Number(n) = v { n } else { f64::NAN }).collect()
+        values
+            .into_iter()
+            .map(|v| {
+                if let Value::Number(n) = v {
+                    n
+                } else {
+                    f64::NAN
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -531,9 +677,19 @@ mod tests {
         let mut lua = engine();
         assert_eq!(numbers(lua.run_str("local b = binder() b:update() b:update(5) return b.updates, binder.MAX, binder.make().updates").unwrap()), vec![6.0, 64.0, 100.0]);
         // An ordinary method isn't reachable through the class, a virtual one and a static are.
-        assert!(lua.run_str("return binder.update").unwrap_err().contains("no static 'update' in class 'binder'"));
-        assert_eq!(lua.run_str("return type(binder.net_spawn), type(binder.make), type(binder().make)").unwrap()[2], Value::Str("nil".into()));
-        assert!(lua.run_str("binder().updates = 3").unwrap_err().contains("property 'updates' is read only"));
+        assert!(lua
+            .run_str("return binder.update")
+            .unwrap_err()
+            .contains("no static 'update' in class 'binder'"));
+        assert_eq!(
+            lua.run_str("return type(binder.net_spawn), type(binder.make), type(binder().make)")
+                .unwrap()[2],
+            Value::Str("nil".into())
+        );
+        assert!(lua
+            .run_str("binder().updates = 3")
+            .unwrap_err()
+            .contains("property 'updates' is read only"));
         assert!(lua.run_str("binder.update({})").is_err());
     }
 
@@ -554,13 +710,23 @@ mod tests {
         let mine = lua.run_ref("return my_binder()").unwrap();
         let plain = lua.run_ref("return plain_binder()").unwrap();
         // The script's version runs, and calls the engine's own through the class.
-        assert_eq!(lua.call_member(&mine, "net_spawn", &[Value::Str("packet".into())]).unwrap(), vec![Value::Bool(true)]);
+        assert_eq!(
+            lua.call_member(&mine, "net_spawn", &[Value::Str("packet".into())])
+                .unwrap(),
+            vec![Value::Bool(true)]
+        );
         assert_eq!(lua.with_object(&mine, |b: &Binder| b.spawns).unwrap(), 1);
         // A class that didn't override it gets the engine's.
-        assert_eq!(lua.call_member(&plain, "net_spawn", &[Value::Nil]).unwrap(), vec![Value::Bool(true)]);
+        assert_eq!(
+            lua.call_member(&plain, "net_spawn", &[Value::Nil]).unwrap(),
+            vec![Value::Bool(true)]
+        );
         assert_eq!(lua.with_object(&plain, |b: &Binder| b.spawns).unwrap(), 1);
         // The script's constants come with the class it built on.
-        assert_eq!(numbers(lua.run_str("return my_binder.MAX").unwrap()), vec![64.0]);
+        assert_eq!(
+            numbers(lua.run_str("return my_binder.MAX").unwrap()),
+            vec![64.0]
+        );
         assert!(lua.call_member(&mine, "no_such_member", &[]).is_err());
         lua.release(mine);
         lua.release(plain);
@@ -571,18 +737,42 @@ mod tests {
         let mut lua = engine();
         // The base's methods work on it, and it passes where the base is expected.
         assert_eq!(numbers(lua.run_str("local d = dog() d:lose_leg() return d:legs(), d:tricks(), legs_of(d), legs_of(animal()), dog.KINGDOM").unwrap()), vec![3.0, 2.0, 3.0, 4.0, 1.0]);
-        assert!(lua.run_str("return legs_of(binder())").unwrap_err().contains("argument 1: a animal expected"));
+        assert!(lua
+            .run_str("return legs_of(binder())")
+            .unwrap_err()
+            .contains("argument 1: a animal expected"));
         assert!(lua.run_str("return animal().tricks").unwrap()[0] == Value::Nil);
     }
 
     #[test]
     fn an_object_in_use_cant_be_used_again() {
         let mut lua = engine();
-        assert_eq!(numbers(lua.run_str("local a, b = binder.make(), binder.make() a:merge(b) return a.updates").unwrap()), vec![200.0]);
-        let error = lua.run_str("local a = binder.make() a:merge(a)").unwrap_err();
-        assert!(error.contains("is in use by the call it was passed to"), "{error}");
+        assert_eq!(
+            numbers(
+                lua.run_str(
+                    "local a, b = binder.make(), binder.make() a:merge(b) return a.updates"
+                )
+                .unwrap()
+            ),
+            vec![200.0]
+        );
+        let error = lua
+            .run_str("local a = binder.make() a:merge(a)")
+            .unwrap_err();
+        assert!(
+            error.contains("is in use by the call it was passed to"),
+            "{error}"
+        );
         // The refusal leaves the object usable.
-        assert_eq!(numbers(lua.run_str("local a = binder.make() pcall(a.merge, a, a) a:update(1) return a.updates").unwrap()), vec![101.0]);
+        assert_eq!(
+            numbers(
+                lua.run_str(
+                    "local a = binder.make() pcall(a.merge, a, a) a:update(1) return a.updates"
+                )
+                .unwrap()
+            ),
+            vec![101.0]
+        );
     }
 
     #[test]
