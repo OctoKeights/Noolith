@@ -30,7 +30,16 @@ pub struct RestrictorShapes {
 
 impl Default for RestrictorShapes {
     fn default() -> Self {
-        RestrictorShapes { rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, 0.0]], spheres: Vec::new(), boxes: Vec::new() }
+        RestrictorShapes {
+            rows: [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+            ],
+            spheres: Vec::new(),
+            boxes: Vec::new(),
+        }
     }
 }
 
@@ -54,32 +63,64 @@ impl RestrictorShapes {
 
     /// A sphere of the spawn data: its centre in the object's space.
     pub fn add_sphere(&mut self, center: &[f32; 3], radius: f32) {
-        self.spheres.push(Sphere { center: transform(&self.rows, center), radius });
+        self.spheres.push(Sphere {
+            center: transform(&self.rows, center),
+            radius,
+        });
     }
 
     /// A box of the spawn data: the matrix (rows i, j, k, c) that places the unit cube in the
     /// object's space.
     pub fn add_box(&mut self, matrix: &[f32; 12]) {
-        let box_rows = [[matrix[0], matrix[1], matrix[2]], [matrix[3], matrix[4], matrix[5]], [matrix[6], matrix[7], matrix[8]], [matrix[9], matrix[10], matrix[11]]];
-        const CORNERS: [[f32; 3]; 8] =
-            [[-0.5, -0.5, -0.5], [-0.5, -0.5, 0.5], [-0.5, 0.5, 0.5], [-0.5, 0.5, -0.5], [0.5, 0.5, 0.5], [0.5, 0.5, -0.5], [0.5, -0.5, 0.5], [0.5, -0.5, -0.5]];
+        let box_rows = [
+            [matrix[0], matrix[1], matrix[2]],
+            [matrix[3], matrix[4], matrix[5]],
+            [matrix[6], matrix[7], matrix[8]],
+            [matrix[9], matrix[10], matrix[11]],
+        ];
+        const CORNERS: [[f32; 3]; 8] = [
+            [-0.5, -0.5, -0.5],
+            [-0.5, -0.5, 0.5],
+            [-0.5, 0.5, 0.5],
+            [-0.5, 0.5, -0.5],
+            [0.5, 0.5, 0.5],
+            [0.5, 0.5, -0.5],
+            [0.5, -0.5, 0.5],
+            [0.5, -0.5, -0.5],
+        ];
         let b = CORNERS.map(|corner| transform(&self.rows, &transform(&box_rows, &corner)));
         // The six faces, their normals pointing out (the corners each plane is built from, as
         // X-Ray's).
-        const FACES: [[usize; 3]; 6] = [[0, 3, 5], [1, 2, 3], [6, 5, 4], [4, 2, 1], [3, 2, 4], [1, 0, 6]];
+        const FACES: [[usize; 3]; 6] = [
+            [0, 3, 5],
+            [1, 2, 3],
+            [6, 5, 4],
+            [4, 2, 1],
+            [3, 2, 4],
+            [1, 0, 6],
+        ];
         let mut made = [[0.0f32; 4]; 6];
         for (f, face) in FACES.iter().enumerate() {
             let (v1, v2, v3) = (b[face[0]], b[face[1]], b[face[2]]);
             let t1 = [v1[0] - v2[0], v1[1] - v2[1], v1[2] - v2[2]];
             let t2 = [v1[0] - v3[0], v1[1] - v3[1], v1[2] - v3[2]];
-            let mut n = [t1[1] * t2[2] - t1[2] * t2[1], t1[2] * t2[0] - t1[0] * t2[2], t1[0] * t2[1] - t1[1] * t2[0]];
+            let mut n = [
+                t1[1] * t2[2] - t1[2] * t2[1],
+                t1[2] * t2[0] - t1[0] * t2[2],
+                t1[0] * t2[1] - t1[1] * t2[0],
+            ];
             let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
             if length > 0.0 {
                 for c in &mut n {
                     *c /= length;
                 }
             }
-            made[f] = [n[0], n[1], n[2], -(n[0] * v1[0] + n[1] * v1[1] + n[2] * v1[2])];
+            made[f] = [
+                n[0],
+                n[1],
+                n[2],
+                -(n[0] * v1[0] + n[1] * v1[1] + n[2] * v1[2]),
+            ];
         }
         self.boxes.push(made);
     }
@@ -88,14 +129,22 @@ impl RestrictorShapes {
     /// 0.001.
     pub fn inside(&self, point: &[f32; 3], radius: f32) -> bool {
         for s in &self.spheres {
-            let (dx, dy, dz) = (point[0] - s.center[0], point[1] - s.center[1], point[2] - s.center[2]);
+            let (dx, dy, dz) = (
+                point[0] - s.center[0],
+                point[1] - s.center[1],
+                point[2] - s.center[2],
+            );
             let reach = s.radius + radius;
             if dx * dx + dy * dy + dz * dz <= reach * reach {
                 return true;
             }
         }
         // (Not "at most the radius": a distance that is not a number is inside.)
-        self.boxes.iter().any(|planes| !planes.iter().any(|plane| plane[0] * point[0] + plane[1] * point[1] + plane[2] * point[2] + plane[3] > radius))
+        self.boxes.iter().any(|planes| {
+            !planes.iter().any(|plane| {
+                plane[0] * point[0] + plane[1] * point[1] + plane[2] * point[2] + plane[3] > radius
+            })
+        })
     }
 
     pub fn is_empty(&self) -> bool {

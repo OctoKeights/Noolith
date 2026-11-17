@@ -166,7 +166,11 @@ impl ItemInfo {
 
     /// A property's value (properties or boosts), 0 when missing.
     pub fn property(&self, name: &str) -> f32 {
-        self.properties.get(name).or_else(|| self.boosts.get(name)).copied().unwrap_or(0.0)
+        self.properties
+            .get(name)
+            .or_else(|| self.boosts.get(name))
+            .copied()
+            .unwrap_or(0.0)
     }
 }
 
@@ -181,7 +185,10 @@ fn to_float(s: &str, default_value: f32) -> f32 {
 }
 
 fn split_list(list: &str) -> Vec<String> {
-    (0..item_count(list, ',')).map(|i| get_item(list, i, ',')).filter(|item| !item.is_empty()).collect()
+    (0..item_count(list, ','))
+        .map(|i| get_item(list, i, ','))
+        .filter(|item| !item.is_empty())
+        .collect()
 }
 
 /// The kind for an X-Ray class name ("WP_AK74" -> Weapon).
@@ -216,7 +223,10 @@ pub fn item_kind_of_class(c: &str) -> ItemKind {
     if c == "ARTEFACT" || c == "SCRPTART" || c.starts_with("AF_") {
         return ItemKind::Artefact;
     }
-    if matches!(c, "S_FOOD" | "II_FOOD" | "II_BOTTL" | "II_MEDKI" | "II_ANTIR" | "II_BANDG" | "II_EATBL") {
+    if matches!(
+        c,
+        "S_FOOD" | "II_FOOD" | "II_BOTTL" | "II_MEDKI" | "II_ANTIR" | "II_BANDG" | "II_EATBL"
+    ) {
         return ItemKind::Eatable;
     }
     if c.starts_with("DET_") || c == "D_SIMDET" || c == "D_DET" {
@@ -270,7 +280,10 @@ pub struct ItemCatalogue {
 
 impl ItemCatalogue {
     pub fn new(system_ini: Option<Rc<Ini>>) -> ItemCatalogue {
-        ItemCatalogue { ini: system_ini, items: RefCell::new(BTreeMap::new()) }
+        ItemCatalogue {
+            ini: system_ini,
+            items: RefCell::new(BTreeMap::new()),
+        }
     }
 
     pub fn set_ini(&mut self, system_ini: Option<Rc<Ini>>) {
@@ -283,12 +296,19 @@ impl ItemCatalogue {
 
     /// Reads a number of any section (the ini's), with a default.
     pub fn float(&self, section: &str, line: &str, default_value: f32) -> f32 {
-        self.ini.as_ref().and_then(|ini| ini.read_string(section, line)).map_or(default_value, |v| to_float(v, default_value))
+        self.ini
+            .as_ref()
+            .and_then(|ini| ini.read_string(section, line))
+            .map_or(default_value, |v| to_float(v, default_value))
     }
 
     /// Reads a value of any section (the ini's), with a default.
     pub fn string(&self, section: &str, line: &str, default_value: &str) -> String {
-        self.ini.as_ref().and_then(|ini| ini.read_string(section, line)).unwrap_or(default_value).to_string()
+        self.ini
+            .as_ref()
+            .and_then(|ini| ini.read_string(section, line))
+            .unwrap_or(default_value)
+            .to_string()
     }
 
     /// The item for a section, or `None` when the section isn't an inventory item.
@@ -297,7 +317,9 @@ impl ItemCatalogue {
             return known.clone();
         }
         let info = self.read(section).map(Rc::new);
-        self.items.borrow_mut().insert(section.to_string(), info.clone());
+        self.items
+            .borrow_mut()
+            .insert(section.to_string(), info.clone());
         info
     }
 
@@ -307,7 +329,11 @@ impl ItemCatalogue {
             return None;
         }
         let int = |line: &str, default_value: f32| to_int(self.float(section, line, default_value));
-        let mut i = ItemInfo { section: section.to_string(), class_name: self.string(section, "class", ""), ..ItemInfo::default() };
+        let mut i = ItemInfo {
+            section: section.to_string(),
+            class_name: self.string(section, "class", ""),
+            ..ItemInfo::default()
+        };
         i.kind = item_kind_of_class(&i.class_name);
         i.name = self.string(section, "inv_name", section);
         i.name_short = self.string(section, "inv_name_short", &i.name);
@@ -321,12 +347,20 @@ impl ItemCatalogue {
         // CInventoryItem::Load: "slot" counts from 0, the slots from 1.
         if ini.line_exist(section, "slot") {
             let s = int("slot", -1.0);
-            i.slot = if s >= 0 && s + 1 < SLOT_COUNT { s + 1 } else { NO_SLOT };
+            i.slot = if s >= 0 && s + 1 < SLOT_COUNT {
+                s + 1
+            } else {
+                NO_SLOT
+            };
         }
-        i.belt = Ini::is_bool(&self.string(section, "belt", "false")) || i.kind == ItemKind::Artefact;
+        i.belt =
+            Ini::is_bool(&self.string(section, "belt", "false")) || i.kind == ItemKind::Artefact;
         i.quest_item = Ini::is_bool(&self.string(section, "quest_item", "false"));
         i.default_to_ruck = Ini::is_bool(&self.string(section, "default_to_ruck", "true"));
-        i.using_condition = matches!(i.kind, ItemKind::Weapon | ItemKind::Knife | ItemKind::Outfit | ItemKind::Helmet) || Ini::is_bool(&self.string(section, "use_condition", "false"));
+        i.using_condition = matches!(
+            i.kind,
+            ItemKind::Weapon | ItemKind::Knife | ItemKind::Outfit | ItemKind::Helmet
+        ) || Ini::is_bool(&self.string(section, "use_condition", "false"));
 
         match i.kind {
             ItemKind::Weapon => {
@@ -350,7 +384,11 @@ impl ItemCatalogue {
                 i.use_sound = self.string(section, "use_sound", "");
                 if let Some(s) = ini.find_section(section) {
                     for line in &s.data {
-                        if let Some(boost) = line.name.strip_prefix("boost_").filter(|_| line.name != "boost_time") {
+                        if let Some(boost) = line
+                            .name
+                            .strip_prefix("boost_")
+                            .filter(|_| line.name != "boost_time")
+                        {
                             let v = to_float(&line.value, 0.0);
                             if v != 0.0 {
                                 i.boosts.insert(boost.to_string(), v);
@@ -376,7 +414,11 @@ impl ItemCatalogue {
                         }
                     }
                 }
-                i.additional_weight = self.float(section, "additional_inventory_weight2", self.float(section, "additional_inventory_weight", 0.0));
+                i.additional_weight = self.float(
+                    section,
+                    "additional_inventory_weight2",
+                    self.float(section, "additional_inventory_weight", 0.0),
+                );
                 i.artefact_count = int("artefact_count", 0.0);
                 i.power_loss = self.float(section, "power_loss", 0.0);
             }
@@ -417,28 +459,77 @@ mod tests {
         assert!(catalogue.get("not_an_item").is_none() && catalogue.get("nowhere").is_none());
 
         let pm = catalogue.get("wpn_pm").unwrap();
-        assert!(pm.kind == ItemKind::Weapon && pm.is_weapon() && pm.class_name == "WP_PM" && pm.name == "st_pm" && pm.name_short == "st_pm");
-        assert!((pm.grid_x, pm.grid_y, pm.grid_width, pm.grid_height) == (2, 3, 2, 1) && pm.weight == 0.5 && pm.cost == 100.0);
-        assert!(pm.slot == INV_SLOT_2 && pm.mag_size == 8 && pm.ammo_elapsed == 8 && pm.ammo_classes == ["ammo_9x18_fmj", "ammo_9x18_pmm"] && pm.fire_modes == "1" && pm.using_condition);
+        assert!(
+            pm.kind == ItemKind::Weapon
+                && pm.is_weapon()
+                && pm.class_name == "WP_PM"
+                && pm.name == "st_pm"
+                && pm.name_short == "st_pm"
+        );
+        assert!(
+            (pm.grid_x, pm.grid_y, pm.grid_width, pm.grid_height) == (2, 3, 2, 1)
+                && pm.weight == 0.5
+                && pm.cost == 100.0
+        );
+        assert!(
+            pm.slot == INV_SLOT_2
+                && pm.mag_size == 8
+                && pm.ammo_elapsed == 8
+                && pm.ammo_classes == ["ammo_9x18_fmj", "ammo_9x18_pmm"]
+                && pm.fire_modes == "1"
+                && pm.using_condition
+        );
         // The same one the second time.
         assert!(Rc::ptr_eq(&pm, &catalogue.get("wpn_pm").unwrap()));
 
         let ammo = catalogue.get("ammo_9x18_fmj").unwrap();
-        assert!(ammo.kind == ItemKind::Ammo && ammo.box_size == 1 && ammo.slot == NO_SLOT && ammo.name == "ammo_9x18_fmj" && !ammo.using_condition);
+        assert!(
+            ammo.kind == ItemKind::Ammo
+                && ammo.box_size == 1
+                && ammo.slot == NO_SLOT
+                && ammo.name == "ammo_9x18_fmj"
+                && !ammo.using_condition
+        );
 
         let medkit = catalogue.get("medkit").unwrap();
-        assert!(medkit.kind == ItemKind::Eatable && medkit.eat_health == 0.5 && medkit.boost_time == 3.0 && medkit.belt && medkit.quest_item && medkit.portions == 1);
-        assert!(medkit.boosts.len() == 1 && medkit.property("health_restore") == 0.02 && medkit.property("nothing") == 0.0);
+        assert!(
+            medkit.kind == ItemKind::Eatable
+                && medkit.eat_health == 0.5
+                && medkit.boost_time == 3.0
+                && medkit.belt
+                && medkit.quest_item
+                && medkit.portions == 1
+        );
+        assert!(
+            medkit.boosts.len() == 1
+                && medkit.property("health_restore") == 0.02
+                && medkit.property("nothing") == 0.0
+        );
 
         let artefact = catalogue.get("af_x").unwrap();
-        assert!(artefact.belt && artefact.property("burn_immunity") == 0.2 && artefact.property("radiation_restore_speed") == 0.001 && artefact.additional_weight == 5.0);
+        assert!(
+            artefact.belt
+                && artefact.property("burn_immunity") == 0.2
+                && artefact.property("radiation_restore_speed") == 0.001
+                && artefact.additional_weight == 5.0
+        );
         let outfit = catalogue.get("stalker_outfit").unwrap();
-        assert!(outfit.kind == ItemKind::Outfit && !outfit.default_to_ruck && outfit.additional_weight == 10.0 && outfit.property("burn_protection") == 0.3 && outfit.using_condition);
+        assert!(
+            outfit.kind == ItemKind::Outfit
+                && !outfit.default_to_ruck
+                && outfit.additional_weight == 10.0
+                && outfit.property("burn_protection") == 0.3
+                && outfit.using_condition
+        );
 
         assert_eq!(catalogue.float("wpn_pm", "cost", 1.0), 100.0);
         assert_eq!(catalogue.float("wpn_pm", "class", 1.5), 1.5);
         assert_eq!(catalogue.string("wpn_pm", "nothing", "x"), "x");
         let none = ItemCatalogue::default();
-        assert!(none.get("wpn_pm").is_none() && none.float("a", "b", 2.0) == 2.0 && none.string("a", "b", "c") == "c");
+        assert!(
+            none.get("wpn_pm").is_none()
+                && none.float("a", "b", 2.0) == 2.0
+                && none.string("a", "b", "c") == "c"
+        );
     }
 }

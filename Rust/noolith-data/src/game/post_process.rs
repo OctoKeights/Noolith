@@ -45,7 +45,10 @@ pub struct Envelope {
 
 impl Default for Envelope {
     fn default() -> Self {
-        Envelope { keys: Vec::new(), behavior: [BEHAVIOR_CONSTANT, BEHAVIOR_CONSTANT] }
+        Envelope {
+            keys: Vec::new(),
+            behavior: [BEHAVIOR_CONSTANT, BEHAVIOR_CONSTANT],
+        }
     }
 }
 
@@ -61,7 +64,8 @@ fn read_f32(data: &[u8], pos: &mut usize) -> Option<f32> {
 
 /// IReader::r_float_q16.
 fn read_q16(data: &[u8], pos: &mut usize, lo: f32, hi: f32) -> Option<f32> {
-    read_bytes(data, pos).map(|bytes| f32::from(u16::from_le_bytes(bytes)) * (hi - lo) / 65535.0 + lo)
+    read_bytes(data, pos)
+        .map(|bytes| f32::from(u16::from_le_bytes(bytes)) * (hi - lo) / 65535.0 + lo)
 }
 
 // interp.cpp
@@ -73,7 +77,10 @@ fn range(v: f32, lo: f32, hi: f32) -> (f32, i32) {
         return (lo, 0);
     }
     let v2 = lo + v - r * (v / r).floor();
-    (v2, to_int((v2 - v) / r + if v2 > v { 0.5 } else { -0.5 }).wrapping_neg())
+    (
+        v2,
+        to_int((v2 - v) / r + if v2 > v { 0.5 } else { -0.5 }).wrapping_neg(),
+    )
 }
 
 fn hermite_coefficients(t: f32) -> (f32, f32, f32, f32) {
@@ -115,9 +122,25 @@ fn bezier2_time(x0: f32, x1: f32, x2: f32, x3: f32, time: f32, mut t0: f32, mut 
 }
 
 fn bezier2_value(key0: &EnvelopeKey, key1: &EnvelopeKey, time: f32) -> f32 {
-    let x = if key0.shape == SHAPE_BEZIER2 { key0.time + key0.param[2] } else { key0.time + (key1.time - key0.time) / 3.0 };
-    let t = bezier2_time(key0.time, x, key1.time + key1.param[0], key1.time, time, 0.0, 1.0);
-    let y = if key0.shape == SHAPE_BEZIER2 { key0.value + key0.param[3] } else { key0.value + key0.param[1] / 3.0 };
+    let x = if key0.shape == SHAPE_BEZIER2 {
+        key0.time + key0.param[2]
+    } else {
+        key0.time + (key1.time - key0.time) / 3.0
+    };
+    let t = bezier2_time(
+        key0.time,
+        x,
+        key1.time + key1.param[0],
+        key1.time,
+        time,
+        0.0,
+        1.0,
+    );
+    let y = if key0.shape == SHAPE_BEZIER2 {
+        key0.value + key0.param[3]
+    } else {
+        key0.value + key0.param[1] / 3.0
+    };
     bezier_value(key0.value, y, key1.param[1] + key1.value, key1.value, t)
 }
 
@@ -128,14 +151,20 @@ fn outgoing(key0p: Option<&EnvelopeKey>, key0: &EnvelopeKey, key1: &EnvelopeKey)
             let b = (1.0 - key0.tension) * (1.0 - key0.continuity) * (1.0 - key0.bias);
             let d = key1.value - key0.value;
             match key0p {
-                Some(key0p) => (key1.time - key0.time) / (key1.time - key0p.time) * (a * (key0.value - key0p.value) + b * d),
+                Some(key0p) => {
+                    (key1.time - key0.time) / (key1.time - key0p.time)
+                        * (a * (key0.value - key0p.value) + b * d)
+                }
                 None => b * d,
             }
         }
         SHAPE_LINE => {
             let d = key1.value - key0.value;
             match key0p {
-                Some(key0p) => (key1.time - key0.time) / (key1.time - key0p.time) * (key0.value - key0p.value + d),
+                Some(key0p) => {
+                    (key1.time - key0.time) / (key1.time - key0p.time)
+                        * (key0.value - key0p.value + d)
+                }
                 None => d,
             }
         }
@@ -163,7 +192,10 @@ fn incoming(key0: &EnvelopeKey, key1: &EnvelopeKey, key1n: Option<&EnvelopeKey>)
         SHAPE_LINE => {
             let d = key1.value - key0.value;
             match key1n {
-                Some(key1n) => (key1.time - key0.time) / (key1n.time - key0.time) * (key1n.value - key1.value + d),
+                Some(key1n) => {
+                    (key1.time - key0.time) / (key1n.time - key0.time)
+                        * (key1n.value - key1.value + d)
+                }
                 None => d,
             }
         }
@@ -172,7 +204,10 @@ fn incoming(key0: &EnvelopeKey, key1: &EnvelopeKey, key1n: Option<&EnvelopeKey>)
             let b = (1.0 - key1.tension) * (1.0 + key1.continuity) * (1.0 - key1.bias);
             let d = key1.value - key0.value;
             match key1n {
-                Some(key1n) => (key1.time - key0.time) / (key1n.time - key0.time) * (b * (key1n.value - key1.value) + a * d),
+                Some(key1n) => {
+                    (key1.time - key0.time) / (key1n.time - key0.time)
+                        * (b * (key1n.value - key1.value) + a * d)
+                }
                 None => a * d,
             }
         }
@@ -200,22 +235,39 @@ impl Envelope {
     /// (with the keys there was room for read).
     pub fn load(&mut self, data: &[u8], pos: &mut usize) -> bool {
         self.keys.clear();
-        let Some([pre]) = read_bytes::<1>(data, pos) else { return false };
-        let Some([post]) = read_bytes::<1>(data, pos) else { return false };
-        let Some(count) = read_bytes::<2>(data, pos) else { return false };
+        let Some([pre]) = read_bytes::<1>(data, pos) else {
+            return false;
+        };
+        let Some([post]) = read_bytes::<1>(data, pos) else {
+            return false;
+        };
+        let Some(count) = read_bytes::<2>(data, pos) else {
+            return false;
+        };
         self.behavior = [i32::from(pre), i32::from(post)];
         self.keys = vec![EnvelopeKey::default(); usize::from(u16::from_le_bytes(count))];
         for k in &mut self.keys {
             // st_Key::Load_2
-            let Some(value) = read_f32(data, pos) else { return false };
+            let Some(value) = read_f32(data, pos) else {
+                return false;
+            };
             k.value = value;
-            let Some(time) = read_f32(data, pos) else { return false };
+            let Some(time) = read_f32(data, pos) else {
+                return false;
+            };
             k.time = time;
-            let Some([shape]) = read_bytes::<1>(data, pos) else { return false };
+            let Some([shape]) = read_bytes::<1>(data, pos) else {
+                return false;
+            };
             k.shape = shape;
             if k.shape != SHAPE_STEP {
-                for packed in [&mut k.tension, &mut k.continuity, &mut k.bias].into_iter().chain(k.param.iter_mut()) {
-                    let Some(v) = read_q16(data, pos, -32.0, 32.0) else { return false };
+                for packed in [&mut k.tension, &mut k.continuity, &mut k.bias]
+                    .into_iter()
+                    .chain(k.param.iter_mut())
+                {
+                    let Some(v) = read_q16(data, pos, -32.0, 32.0) else {
+                        return false;
+                    };
                     *packed = v;
                 }
             }
@@ -264,9 +316,13 @@ impl Envelope {
                 }
                 BEHAVIOR_LINEAR => {
                     return if before {
-                        outgoing(None, first, &keys[1]) / (keys[1].time - first.time) * (time - first.time) + first.value
+                        outgoing(None, first, &keys[1]) / (keys[1].time - first.time)
+                            * (time - first.time)
+                            + first.value
                     } else {
-                        incoming(&keys[count - 2], last, None) / (last.time - keys[count - 2].time) * (time - last.time) + last.value
+                        incoming(&keys[count - 2], last, None) / (last.time - keys[count - 2].time)
+                            * (time - last.time)
+                            + last.value
                     };
                 }
                 _ => {}
@@ -352,7 +408,10 @@ impl PostProcessInfo {
         let identity = PostProcessInfo::default();
         let same = |a: f32, b: f32| (a - b).abs() <= epsilon;
         for i in 0..3 {
-            if !same(self.color_base[i], identity.color_base[i]) || !same(self.color_gray[i], identity.color_gray[i]) || !same(self.color_add[i], identity.color_add[i]) {
+            if !same(self.color_base[i], identity.color_base[i])
+                || !same(self.color_gray[i], identity.color_gray[i])
+                || !same(self.color_add[i], identity.color_add[i])
+            {
                 return false;
             }
         }
@@ -390,7 +449,9 @@ impl PostProcessAnimation {
         // float and three envelopes each), then the seven values; from version 2 the colour
         // map's too.
         let mut pos = 0usize;
-        let Some(version) = read_bytes(data, &mut pos).map(u32::from_le_bytes) else { return false };
+        let Some(version) = read_bytes(data, &mut pos).map(u32::from_le_bytes) else {
+            return false;
+        };
         if version == 0 || version > 16 {
             return false;
         }
@@ -404,7 +465,15 @@ impl PostProcessAnimation {
                 }
             }
         }
-        for envelope in [&mut self.gray, &mut self.blur, &mut self.duality_h, &mut self.duality_v, &mut self.noise_intensity, &mut self.noise_grain, &mut self.noise_fps] {
+        for envelope in [
+            &mut self.gray,
+            &mut self.blur,
+            &mut self.duality_h,
+            &mut self.duality_v,
+            &mut self.noise_intensity,
+            &mut self.noise_grain,
+            &mut self.noise_fps,
+        ] {
             if !envelope.load(data, &mut pos) {
                 return false;
             }
@@ -416,19 +485,26 @@ impl PostProcessAnimation {
                 return false;
             }
             let name = &data[pos..];
-            self.color_map = from_game_bytes(&name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())]);
+            self.color_map =
+                from_game_bytes(&name[..name.iter().position(|&b| b == 0).unwrap_or(name.len())]);
         }
         self.length = 0.0;
-        for envelope in self.base.iter().chain(&self.add).chain(&self.gray_color).chain([
-            &self.gray,
-            &self.blur,
-            &self.duality_h,
-            &self.duality_v,
-            &self.noise_intensity,
-            &self.noise_grain,
-            &self.noise_fps,
-            &self.color_map_influence,
-        ]) {
+        for envelope in self
+            .base
+            .iter()
+            .chain(&self.add)
+            .chain(&self.gray_color)
+            .chain([
+                &self.gray,
+                &self.blur,
+                &self.duality_h,
+                &self.duality_v,
+                &self.noise_intensity,
+                &self.noise_grain,
+                &self.noise_fps,
+                &self.color_map_influence,
+            ])
+        {
             self.length = max_f32(self.length, envelope.length());
         }
         true
@@ -453,9 +529,21 @@ impl PostProcessAnimation {
         out.blur = self.blur.evaluate(time);
         out.duality_h = self.duality_h.evaluate(time);
         out.duality_v = self.duality_v.evaluate(time);
-        out.noise_intensity = if self.noise_intensity.keys.is_empty() { identity.noise_intensity } else { self.noise_intensity.evaluate(time) };
-        out.noise_grain = if self.noise_grain.keys.is_empty() { identity.noise_grain } else { self.noise_grain.evaluate(time) };
-        out.noise_fps = if self.noise_fps.keys.is_empty() { identity.noise_fps } else { self.noise_fps.evaluate(time) * 100.0 };
+        out.noise_intensity = if self.noise_intensity.keys.is_empty() {
+            identity.noise_intensity
+        } else {
+            self.noise_intensity.evaluate(time)
+        };
+        out.noise_grain = if self.noise_grain.keys.is_empty() {
+            identity.noise_grain
+        } else {
+            self.noise_grain.evaluate(time)
+        };
+        out.noise_fps = if self.noise_fps.keys.is_empty() {
+            identity.noise_fps
+        } else {
+            self.noise_fps.evaluate(time) * 100.0
+        };
         out.color_map1 = self.color_map.clone();
         out.color_map_influence = self.color_map_influence.evaluate(time);
         out
@@ -504,7 +592,9 @@ impl PostProcessEffectors {
     /// level.remove_pp_effector: it fades out at the speed, a second at 1
     /// (CPostprocessAnimator::Stop(1)). False if there's none.
     pub fn stop(&mut self, id: i32, speed: f32) -> bool {
-        let Some(e) = self.find_mut(id) else { return false };
+        let Some(e) = self.find_mut(id) else {
+            return false;
+        };
         if !e.stopping {
             e.stopping = true;
             e.factor_speed = speed;
@@ -519,7 +609,9 @@ impl PostProcessEffectors {
 
     /// level.set_pp_effector_factor(id, f, speed): towards f at the speed (SetDesiredFactor).
     pub fn set_desired_factor(&mut self, id: i32, factor: f32, speed: f32) -> bool {
-        let Some(e) = self.find_mut(id) else { return false };
+        let Some(e) = self.find_mut(id) else {
+            return false;
+        };
         e.dest_factor = factor;
         e.factor_speed = speed;
         true
@@ -527,7 +619,9 @@ impl PostProcessEffectors {
 
     /// level.set_pp_effector_factor(id, f): f at once (SetCurrentFactor).
     pub fn set_current_factor(&mut self, id: i32, factor: f32) -> bool {
-        let Some(e) = self.find_mut(id) else { return false };
+        let Some(e) = self.find_mut(id) else {
+            return false;
+        };
         e.factor = factor;
         e.dest_factor = factor;
         true
@@ -588,8 +682,16 @@ impl PostProcessEffectors {
                 sum.gray += to.gray * f;
                 sum.blur += to.blur * f;
                 sum.noise_intensity = max_f32(sum.noise_intensity, to.noise_intensity);
-                sum.noise_grain = if any { max_f32(sum.noise_grain, to.noise_grain) } else { to.noise_grain };
-                sum.noise_fps = if any { max_f32(sum.noise_fps, to.noise_fps) } else { to.noise_fps };
+                sum.noise_grain = if any {
+                    max_f32(sum.noise_grain, to.noise_grain)
+                } else {
+                    to.noise_grain
+                };
+                sum.noise_fps = if any {
+                    max_f32(sum.noise_fps, to.noise_fps)
+                } else {
+                    to.noise_fps
+                };
                 for i in 0..3 {
                     sum.color_base[i] += (to.color_base[i] - identity.color_base[i]) * f;
                     sum.color_gray[i] += (to.color_gray[i] - identity.color_gray[i]) * f;
@@ -600,7 +702,11 @@ impl PostProcessEffectors {
                     if !sum.color_map1.is_empty() {
                         sum.color_map2 = to.color_map1;
                         let total = sum.color_map_influence + influence;
-                        sum.color_map_interpolate = if total > 0.0 { 1.0 - sum.color_map_influence / total } else { 0.0 };
+                        sum.color_map_interpolate = if total > 0.0 {
+                            1.0 - sum.color_map_influence / total
+                        } else {
+                            0.0
+                        };
                     } else {
                         sum.color_map1 = to.color_map1;
                         sum.color_map_interpolate = 0.0;
@@ -667,19 +773,40 @@ mod tests {
         // A .ppe file loads, its length is its longest curve's; a cut file doesn't load.
         let mut animation = PostProcessAnimation::default();
         assert!(animation.load(&file) && animation.length() == 2.0);
-        assert!(!PostProcessAnimation::default().load(&file[..20]) && !PostProcessAnimation::default().load(&[]));
+        assert!(
+            !PostProcessAnimation::default().load(&file[..20])
+                && !PostProcessAnimation::default().load(&[])
+        );
         let animation = Rc::new(animation);
         // The curves at a time, the identity for those without keys.
         let half = animation.evaluate(1.0);
-        assert!((half.color_add[0] - 0.25).abs() < 1e-3 && (half.gray - 0.5).abs() < 1e-3 && half.color_base[1] == 0.5 && (half.duality_h - 0.02).abs() < 1e-3);
+        assert!(
+            (half.color_add[0] - 0.25).abs() < 1e-3
+                && (half.gray - 0.5).abs() < 1e-3
+                && half.color_base[1] == 0.5
+                && (half.duality_h - 0.02).abs() < 1e-3
+        );
         assert!(half.noise_grain == 1.0 && half.noise_fps == 10.0);
         // The identity changes nothing.
         assert!(PostProcessInfo::default().is_identity(1e-4) && !half.is_identity(1e-4));
 
         // A TCB envelope curves through its keys and holds its ends; a repeating one wraps.
-        let key = |value: f32, time: f32| EnvelopeKey { value, time, shape: SHAPE_TCB, ..EnvelopeKey::default() };
-        let mut tcb = Envelope { keys: vec![key(0.0, 0.0), key(1.0, 1.0), key(0.0, 2.0)], ..Envelope::default() };
-        assert!(tcb.evaluate(1.0) == 1.0 && tcb.evaluate(0.5) > 0.5 && tcb.evaluate(0.5) < 1.0 && tcb.evaluate(5.0) == 0.0);
+        let key = |value: f32, time: f32| EnvelopeKey {
+            value,
+            time,
+            shape: SHAPE_TCB,
+            ..EnvelopeKey::default()
+        };
+        let mut tcb = Envelope {
+            keys: vec![key(0.0, 0.0), key(1.0, 1.0), key(0.0, 2.0)],
+            ..Envelope::default()
+        };
+        assert!(
+            tcb.evaluate(1.0) == 1.0
+                && tcb.evaluate(0.5) > 0.5
+                && tcb.evaluate(0.5) < 1.0
+                && tcb.evaluate(5.0) == 0.0
+        );
         tcb.behavior[1] = BEHAVIOR_REPEAT;
         assert!((tcb.evaluate(3.0) - 1.0).abs() < 1e-4);
 
@@ -712,7 +839,11 @@ mod tests {
         playing.update(20.0, 0.5);
         let rising = playing.current().duality_h;
         playing.update(20.5, 0.5);
-        assert!(rising > 0.005 && playing.current().duality_h > rising && playing.current().duality_h < 0.02);
+        assert!(
+            rising > 0.005
+                && playing.current().duality_h > rising
+                && playing.current().duality_h < 0.02
+        );
         playing.add(9, None, true);
         assert_eq!(playing.count(), 0);
     }

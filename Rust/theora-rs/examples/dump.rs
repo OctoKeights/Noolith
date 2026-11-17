@@ -12,7 +12,9 @@ use ogg_rs::{StreamState, SyncState};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use theora_rs::{decode_headerin, packet_isheader, packet_iskeyframe, Comment, DecCtx, Info, Packet, YCbCrBuffer};
+use theora_rs::{
+    decode_headerin, packet_isheader, packet_iskeyframe, Comment, DecCtx, Info, Packet, YCbCrBuffer,
+};
 
 struct Random(u32);
 
@@ -132,7 +134,13 @@ pub fn run(bytes: &[u8], pp_level: i32, seed: u32) -> String {
     let mut first_data = packets.len();
     let mut ret = 0;
     for (i, bytes) in packets.iter().enumerate() {
-        let p = Packet { packet: bytes, b_o_s: i64::from(i == 0), granulepos: -1, packetno: i as i64, ..Packet::default() };
+        let p = Packet {
+            packet: bytes,
+            b_o_s: i64::from(i == 0),
+            granulepos: -1,
+            packetno: i as i64,
+            ..Packet::default()
+        };
         writeln!(out, "is {} {}", packet_isheader(&p), packet_iskeyframe(&p)).unwrap();
         ret = decode_headerin(&mut info, &mut comment, &mut setup, &p);
         writeln!(out, "headerin {ret}").unwrap();
@@ -172,7 +180,8 @@ pub fn run(bytes: &[u8], pp_level: i32, seed: u32) -> String {
     }
     {
         // The functions a program makes comments of its own with.
-        let text = |bytes: Option<&[u8]>| String::from_utf8_lossy(bytes.unwrap_or(b"(null)")).into_owned();
+        let text =
+            |bytes: Option<&[u8]>| String::from_utf8_lossy(bytes.unwrap_or(b"(null)")).into_owned();
         let mut made = Comment::new();
         made.add(b"TITLE=first");
         made.add_tag(b"Artist", b"someone");
@@ -190,7 +199,13 @@ pub fn run(bytes: &[u8], pp_level: i32, seed: u32) -> String {
             text(Some(&made.user_comments[1]))
         )
         .unwrap();
-        writeln!(out, "version {} {:06x}", theora_rs::version_string(), theora_rs::version_number()).unwrap();
+        writeln!(
+            out,
+            "version {} {:06x}",
+            theora_rs::version_string(),
+            theora_rs::version_number()
+        )
+        .unwrap();
     }
     writeln!(out, "encoders {}", comment.query_count(b"ENCODER")).unwrap();
     if let Some(encoder) = comment.query(b"encoder", 0) {
@@ -210,30 +225,50 @@ pub fn run(bytes: &[u8], pp_level: i32, seed: u32) -> String {
         out.push_str("no decoder\n");
         return out;
     };
-    writeln!(out, "pplevel max {} set {} bad {}", decoder.pplevel_max(), decoder.set_pplevel(pp_level), decoder.set_pplevel(8)).unwrap();
+    writeln!(
+        out,
+        "pplevel max {} set {} bad {}",
+        decoder.pplevel_max(),
+        decoder.set_pplevel(pp_level),
+        decoder.set_pplevel(8)
+    )
+    .unwrap();
     let stripes = Arc::new(AtomicU32::new(2166136261));
     let stripes_seen = stripes.clone();
-    decoder.set_stripe_cb(Some(Box::new(move |buffer: &YCbCrBuffer, y0: i32, yend: i32| {
-        let mut h = stripes_seen.load(Ordering::Relaxed);
-        h = (h ^ y0 as u32).wrapping_mul(16777619);
-        h = (h ^ yend as u32).wrapping_mul(16777619);
-        // The rows the callback is told are ready, of the luma plane.
-        let mut row = y0 * 8;
-        while row < yend * 8 && row < buffer[0].height {
-            let at = row as usize * buffer[0].stride as usize;
-            h = hash_bytes(h, &buffer[0].data[at..at + buffer[0].width as usize]);
-            row += 1;
-        }
-        stripes_seen.store(h, Ordering::Relaxed);
-    })));
+    decoder.set_stripe_cb(Some(Box::new(
+        move |buffer: &YCbCrBuffer, y0: i32, yend: i32| {
+            let mut h = stripes_seen.load(Ordering::Relaxed);
+            h = (h ^ y0 as u32).wrapping_mul(16777619);
+            h = (h ^ yend as u32).wrapping_mul(16777619);
+            // The rows the callback is told are ready, of the luma plane.
+            let mut row = y0 * 8;
+            while row < yend * 8 && row < buffer[0].height {
+                let at = row as usize * buffer[0].stride as usize;
+                h = hash_bytes(h, &buffer[0].data[at..at + buffer[0].width as usize]);
+                row += 1;
+            }
+            stripes_seen.store(h, Ordering::Relaxed);
+        },
+    )));
     for (frame, bytes) in packets[first_data..].iter().enumerate() {
-        let p = Packet { packet: bytes, granulepos: -1, packetno: (first_data + frame) as i64, ..Packet::default() };
+        let p = Packet {
+            packet: bytes,
+            granulepos: -1,
+            packetno: (first_data + frame) as i64,
+            ..Packet::default()
+        };
         let mut granpos = -7;
         if frame == 20 {
             // The post-processing level changed on the way, and the position set as after a
             // seek.
             let to = (3i64 << info.keyframe_granule_shift) + 2;
-            writeln!(out, "ctl {} {}", decoder.set_pplevel((pp_level + 3) % 8), decoder.set_granpos(to)).unwrap();
+            writeln!(
+                out,
+                "ctl {} {}",
+                decoder.set_pplevel((pp_level + 3) % 8),
+                decoder.set_granpos(to)
+            )
+            .unwrap();
         }
         let ret = decoder.packetin(&p, Some(&mut granpos));
         write!(
@@ -274,7 +309,9 @@ fn main() {
         eprintln!("usage: dump <file> <post-processing level> [seed]");
         std::process::exit(2);
     }
-    let Ok(bytes) = std::fs::read(&args[1]) else { std::process::exit(2) };
+    let Ok(bytes) = std::fs::read(&args[1]) else {
+        std::process::exit(2)
+    };
     let pp_level = args[2].parse().unwrap_or(0);
     let seed = args.get(3).and_then(|seed| seed.parse().ok()).unwrap_or(0);
     print!("{}", run(&bytes, pp_level, seed));

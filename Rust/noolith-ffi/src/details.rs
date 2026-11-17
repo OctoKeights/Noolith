@@ -64,8 +64,18 @@ pub struct NoolithDetailInstance {
 
 /// The ground under (x, y) between top and bottom (Unreal cm): true and its height, or false
 /// if there is none there that takes grass.
-pub type NoolithDetailGround = Option<unsafe extern "C" fn(user: *mut c_void, x: f32, y: f32, top: f32, bottom: f32, z: *mut f32) -> bool>;
-pub type NoolithEachDetailInstance = Option<unsafe extern "C" fn(user: *mut c_void, instance: *const NoolithDetailInstance)>;
+pub type NoolithDetailGround = Option<
+    unsafe extern "C" fn(
+        user: *mut c_void,
+        x: f32,
+        y: f32,
+        top: f32,
+        bottom: f32,
+        z: *mut f32,
+    ) -> bool,
+>;
+pub type NoolithEachDetailInstance =
+    Option<unsafe extern "C" fn(user: *mut c_void, instance: *const NoolithDetailInstance)>;
 
 /// Reads level.details (version 3); null (and why) on bad data.
 ///
@@ -76,7 +86,10 @@ pub unsafe extern "C" fn noolith_details_load(bytes: NoolithStr) -> *mut Noolith
     guard(std::ptr::null_mut(), || {
         let mut details = DetailData::default();
         details.load(bytes.bytes())?;
-        Ok(Box::into_raw(Box::new(NoolithDetails { details, kept: Kept::default() })))
+        Ok(Box::into_raw(Box::new(NoolithDetails {
+            details,
+            kept: Kept::default(),
+        })))
     })
 }
 
@@ -93,7 +106,9 @@ pub unsafe extern "C" fn noolith_details_free(details: *mut NoolithDetails) {
 /// `details` a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_object_count(details: *const NoolithDetails) -> usize {
-    guard(0, || Ok(details.as_ref().map_or(0, |d| d.details.objects().len())))
+    guard(0, || {
+        Ok(details.as_ref().map_or(0, |d| d.details.objects().len()))
+    })
 }
 
 /// An object; its text lives in the handle until its next call that gives text. False if there
@@ -102,13 +117,27 @@ pub unsafe extern "C" fn noolith_details_object_count(details: *const NoolithDet
 /// # Safety
 /// `details` a live handle; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_details_object(details: *const NoolithDetails, index: usize, out: *mut NoolithDetailObject) -> bool {
+pub unsafe extern "C" fn noolith_details_object(
+    details: *const NoolithDetails,
+    index: usize,
+    out: *mut NoolithDetailObject,
+) -> bool {
     guard(false, || {
         let details = details.as_ref().ok_or("no details")?;
         let out = out.as_mut().ok_or("nowhere to put the object")?;
-        let Some(o) = details.details.objects().get(index) else { return Ok(false) };
+        let Some(o) = details.details.objects().get(index) else {
+            return Ok(false);
+        };
         let [shader, texture] = details.kept.keep([&o.shader, &o.texture]);
-        *out = NoolithDetailObject { shader, texture, flags: o.flags, min_scale: o.min_scale, max_scale: o.max_scale, vertex_count: o.vertices.len(), index_count: o.indices.len() };
+        *out = NoolithDetailObject {
+            shader,
+            texture,
+            flags: o.flags,
+            min_scale: o.min_scale,
+            max_scale: o.max_scale,
+            vertex_count: o.vertices.len(),
+            index_count: o.indices.len(),
+        };
         Ok(true)
     })
 }
@@ -120,9 +149,15 @@ pub unsafe extern "C" fn noolith_details_object(details: *const NoolithDetails, 
 /// # Safety
 /// `details` a live handle or null; `texture_key` as [`NoolithStr::bytes`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_details_object_nmesh(details: *const NoolithDetails, index: usize, texture_key: NoolithStr) -> NoolithStr {
+pub unsafe extern "C" fn noolith_details_object_nmesh(
+    details: *const NoolithDetails,
+    index: usize,
+    texture_key: NoolithStr,
+) -> NoolithStr {
     guard(NoolithStr::EMPTY, || {
-        let Some(details) = details.as_ref() else { return Ok(NoolithStr::EMPTY) };
+        let Some(details) = details.as_ref() else {
+            return Ok(NoolithStr::EMPTY);
+        };
         if index >= details.details.objects().len() {
             return Ok(NoolithStr::EMPTY);
         }
@@ -136,9 +171,16 @@ pub unsafe extern "C" fn noolith_details_object_nmesh(details: *const NoolithDet
 /// # Safety
 /// `details` a live handle or null; `range` four writable ints.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_details_slot_range(details: *const NoolithDetails, range: *mut i32) -> bool {
+pub unsafe extern "C" fn noolith_details_slot_range(
+    details: *const NoolithDetails,
+    range: *mut i32,
+) -> bool {
     guard(false, || {
-        let Some((min_x, min_y, max_x, max_y)) = details.as_ref().and_then(|d| d.details.slot_range()) else { return Ok(false) };
+        let Some((min_x, min_y, max_x, max_y)) =
+            details.as_ref().and_then(|d| d.details.slot_range())
+        else {
+            return Ok(false);
+        };
         if !range.is_null() {
             std::slice::from_raw_parts_mut(range, 4).copy_from_slice(&[min_x, min_y, max_x, max_y]);
         }
@@ -149,8 +191,16 @@ pub unsafe extern "C" fn noolith_details_slot_range(details: *const NoolithDetai
 /// # Safety
 /// `details` a live handle or null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_details_slot_empty(details: *const NoolithDetails, sx: i32, sy: i32) -> bool {
-    guard(true, || Ok(details.as_ref().is_none_or(|d| d.details.slot_empty(sx, sy))))
+pub unsafe extern "C" fn noolith_details_slot_empty(
+    details: *const NoolithDetails,
+    sx: i32,
+    sy: i32,
+) -> bool {
+    guard(true, || {
+        Ok(details
+            .as_ref()
+            .is_none_or(|d| d.details.slot_empty(sx, sy)))
+    })
 }
 
 /// A slot's data; false outside the slots.
@@ -158,12 +208,28 @@ pub unsafe extern "C" fn noolith_details_slot_empty(details: *const NoolithDetai
 /// # Safety
 /// `details` a live handle; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_details_slot(details: *const NoolithDetails, sx: i32, sy: i32, out: *mut NoolithDetailSlot) -> bool {
+pub unsafe extern "C" fn noolith_details_slot(
+    details: *const NoolithDetails,
+    sx: i32,
+    sy: i32,
+    out: *mut NoolithDetailSlot,
+) -> bool {
     guard(false, || {
         let details = details.as_ref().ok_or("no details")?;
         let out = out.as_mut().ok_or("nowhere to put the slot")?;
-        let Some(s) = details.details.get_slot(sx, sy) else { return Ok(false) };
-        *out = NoolithDetailSlot { xr_x: s.xr_x, xr_z: s.xr_z, y_base: s.y_base, y_height: s.y_height, id: s.id, alpha: s.alpha, sun: s.sun, hemi: s.hemi };
+        let Some(s) = details.details.get_slot(sx, sy) else {
+            return Ok(false);
+        };
+        *out = NoolithDetailSlot {
+            xr_x: s.xr_x,
+            xr_z: s.xr_z,
+            y_base: s.y_base,
+            y_height: s.y_height,
+            id: s.id,
+            alpha: s.alpha,
+            sun: s.sun,
+            hemi: s.hemi,
+        };
         Ok(true)
     })
 }
@@ -173,9 +239,17 @@ pub unsafe extern "C" fn noolith_details_slot(details: *const NoolithDetails, sx
 /// # Safety
 /// `details` a live handle or null; `bottom` and `top` null or writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_details_slot_height(details: *const NoolithDetails, sx: i32, sy: i32, bottom: *mut f32, top: *mut f32) {
+pub unsafe extern "C" fn noolith_details_slot_height(
+    details: *const NoolithDetails,
+    sx: i32,
+    sy: i32,
+    bottom: *mut f32,
+    top: *mut f32,
+) {
     guard((), || {
-        let (b, t) = details.as_ref().map_or((0.0, 0.0), |d| d.details.slot_height(sx, sy));
+        let (b, t) = details
+            .as_ref()
+            .map_or((0.0, 0.0), |d| d.details.slot_height(sx, sy));
         if let Some(bottom) = bottom.as_mut() {
             *bottom = b;
         }
@@ -193,7 +267,11 @@ pub unsafe extern "C" fn noolith_details_slot_height(details: *const NoolithDeta
 /// `details` a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_dither(details: *const NoolithDetails) -> *const i32 {
-    guard(std::ptr::null(), || Ok(details.as_ref().map_or(std::ptr::null(), |d| d.details.dither_matrix().as_ptr().cast())))
+    guard(std::ptr::null(), || {
+        Ok(details.as_ref().map_or(std::ptr::null(), |d| {
+            d.details.dither_matrix().as_ptr().cast()
+        }))
+    })
 }
 
 /// A slot's instances as the game places them (cache_Decompress, with its random sequences),
@@ -204,18 +282,44 @@ pub unsafe extern "C" fn noolith_details_dither(details: *const NoolithDetails) 
 /// # Safety
 /// `details` a live handle or null; `ground` and `each` null or callable with their users.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_details_generate_slot(details: *const NoolithDetails, sx: i32, sy: i32, density: f32, height_scale: f32, ground: NoolithDetailGround, ground_user: *mut c_void, each: NoolithEachDetailInstance, each_user: *mut c_void) -> usize {
+pub unsafe extern "C" fn noolith_details_generate_slot(
+    details: *const NoolithDetails,
+    sx: i32,
+    sy: i32,
+    density: f32,
+    height_scale: f32,
+    ground: NoolithDetailGround,
+    ground_user: *mut c_void,
+    each: NoolithEachDetailInstance,
+    each_user: *mut c_void,
+) -> usize {
     guard(0, || {
-        let (Some(details), Some(ground)) = (details.as_ref(), ground) else { return Ok(0) };
+        let (Some(details), Some(ground)) = (details.as_ref(), ground) else {
+            return Ok(0);
+        };
         let mut on_ground = |x: f32, y: f32, top: f32, bottom: f32| {
             let mut z = 0.0f32;
             ground(ground_user, x, y, top, bottom, &mut z).then_some(z)
         };
         let mut instances: Vec<DetailInstance> = Vec::new();
-        details.details.generate_slot(sx, sy, density, height_scale, &mut on_ground, &mut instances);
+        details.details.generate_slot(
+            sx,
+            sy,
+            density,
+            height_scale,
+            &mut on_ground,
+            &mut instances,
+        );
         if let Some(each) = each {
             for i in &instances {
-                let out = NoolithDetailInstance { object: u32::from(i.object), position: i.position, yaw: i.yaw, scale: i.scale, sun: i.sun, hemi: i.hemi };
+                let out = NoolithDetailInstance {
+                    object: u32::from(i.object),
+                    position: i.position,
+                    yaw: i.yaw,
+                    scale: i.scale,
+                    sun: i.sun,
+                    hemi: i.hemi,
+                };
                 each(each_user, &out);
             }
         }

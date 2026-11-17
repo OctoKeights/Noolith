@@ -31,7 +31,10 @@ impl JsonValue {
     /// A member of an object, by name (the first of that name).
     pub fn find(&self, key: &str) -> Option<&JsonValue> {
         match &self.value {
-            Json::Object(members) => members.iter().find(|(name, _)| name == key).map(|(_, value)| value),
+            Json::Object(members) => members
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value),
             _ => None,
         }
     }
@@ -154,7 +157,9 @@ impl Parser<'_> {
                 b't' => out.push(b'\t'),
                 b'u' => {
                     let mut code = self.hex4()?;
-                    if (0xD800..0xDC00).contains(&code) && self.bytes[self.pos..].starts_with(b"\\u") {
+                    if (0xD800..0xDC00).contains(&code)
+                        && self.bytes[self.pos..].starts_with(b"\\u")
+                    {
                         self.pos += 2;
                         let low = self.hex4()?;
                         if !(0xDC00..0xE000).contains(&low) {
@@ -164,7 +169,12 @@ impl Parser<'_> {
                     }
                     // (Half of a pair alone is no character; the C++ wrote its bytes anyway.)
                     let mut buffer = [0u8; 4];
-                    out.extend_from_slice(char::from_u32(code).unwrap_or('\u{FFFD}').encode_utf8(&mut buffer).as_bytes());
+                    out.extend_from_slice(
+                        char::from_u32(code)
+                            .unwrap_or('\u{FFFD}')
+                            .encode_utf8(&mut buffer)
+                            .as_bytes(),
+                    );
                 }
                 _ => return None,
             }
@@ -250,13 +260,21 @@ impl Parser<'_> {
                 Json::Number(number)
             }
         };
-        Some(JsonValue { value, begin, end: self.pos })
+        Some(JsonValue {
+            value,
+            begin,
+            end: self.pos,
+        })
     }
 }
 
 /// Parses text; nothing if it isn't valid JSON.
 pub fn parse_json(text: &str) -> Option<JsonValue> {
-    let mut parser = Parser { text, bytes: text.as_bytes(), pos: 0 };
+    let mut parser = Parser {
+        text,
+        bytes: text.as_bytes(),
+        pos: 0,
+    };
     let value = parser.value(0)?;
     parser.space();
     (parser.pos == text.len()).then_some(value)
@@ -264,25 +282,42 @@ pub fn parse_json(text: &str) -> Option<JsonValue> {
 
 /// Reads a whole file as text; empty if it can't be read.
 pub fn read_text_file(path: &Path) -> String {
-    std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
+    std::fs::read(path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default()
 }
 
 /// For a run limited to some files: adds to `entries` the members of object `member` in the
 /// index file `path` that this run didn't make, as their JSON text, if that file is in the same
 /// format and version (a file in an older layout is left out, not mixed in).
-pub fn merge_index_entries(path: &Path, format: &str, version: f64, member: &str, entries: &mut BTreeMap<String, String>) {
+pub fn merge_index_entries(
+    path: &Path,
+    format: &str,
+    version: f64,
+    member: &str,
+    entries: &mut BTreeMap<String, String>,
+) {
     let text = read_text_file(path);
     if text.is_empty() {
         return;
     }
-    let Some(root) = parse_json(&text) else { return };
-    if !root.is_object() || root.string_or("format", "") != format || root.number_or("version", -1.0) != version {
+    let Some(root) = parse_json(&text) else {
+        return;
+    };
+    if !root.is_object()
+        || root.string_or("format", "") != format
+        || root.number_or("version", -1.0) != version
+    {
         return;
     }
-    let Some(items) = root.find(member).filter(|items| items.is_object()) else { return };
+    let Some(items) = root.find(member).filter(|items| items.is_object()) else {
+        return;
+    };
     for (name, value) in items.members() {
         // (Keeps this run's entries.)
-        entries.entry(name.clone()).or_insert_with(|| text[value.begin..value.end].to_string());
+        entries
+            .entry(name.clone())
+            .or_insert_with(|| text[value.begin..value.end].to_string());
     }
 }
 
@@ -310,19 +345,44 @@ mod tests {
 
     #[test]
     fn json_reader() {
-        let json = parse_json("{\"a\": [1, 2.5, \"x\\u00e9\"], \"b\": {\"c\": true}, \"d\": null}").unwrap();
+        let json = parse_json("{\"a\": [1, 2.5, \"x\\u00e9\"], \"b\": {\"c\": true}, \"d\": null}")
+            .unwrap();
         let a = json.find("a").unwrap();
-        assert!(a.array().len() == 3 && a.array()[2].text() == "x\u{e9}" && a.array()[1].value == Json::Number(2.5));
-        assert!(json.find("b").unwrap().bool_or("c", false) && json.find("d").unwrap().value == Json::Null);
+        assert!(
+            a.array().len() == 3
+                && a.array()[2].text() == "x\u{e9}"
+                && a.array()[1].value == Json::Number(2.5)
+        );
+        assert!(
+            json.find("b").unwrap().bool_or("c", false)
+                && json.find("d").unwrap().value == Json::Null
+        );
         assert!(parse_json("{\"a\": }").is_none());
         assert_eq!((a.begin, a.end), (6, 25));
         assert_eq!(json.string_or("missing", "fallback"), "fallback");
         assert_eq!(json.number_or("a", 7.0), 7.0); // not a number
 
-        assert!(parse_json(" [ ] ").unwrap().array().is_empty() && parse_json("{}").unwrap().members().is_empty());
-        assert_eq!(parse_json("\"\\ud83d\\ude00\\n\\/\"").unwrap().text(), "\u{1F600}\n/");
+        assert!(
+            parse_json(" [ ] ").unwrap().array().is_empty()
+                && parse_json("{}").unwrap().members().is_empty()
+        );
+        assert_eq!(
+            parse_json("\"\\ud83d\\ude00\\n\\/\"").unwrap().text(),
+            "\u{1F600}\n/"
+        );
         assert_eq!(parse_json("-1.5e2").unwrap().value, Json::Number(-150.0));
-        for bad in ["", "[1,]", "[1 2]", "{\"a\" 1}", "tru", "\"open", "\"\\x\"", "1 2", "{\"a\":1,}", "\"\\ud83d\\u0041\""] {
+        for bad in [
+            "",
+            "[1,]",
+            "[1 2]",
+            "{\"a\" 1}",
+            "tru",
+            "\"open",
+            "\"\\x\"",
+            "1 2",
+            "{\"a\":1,}",
+            "\"\\ud83d\\u0041\"",
+        ] {
             assert!(parse_json(bad).is_none(), "{bad}");
         }
         // No deeper than 64 levels.
@@ -332,7 +392,10 @@ mod tests {
 
     #[test]
     fn escaping_and_merging() {
-        assert_eq!(json_escape("a\"b\\c\n\r\t\u{1}\u{44F}"), "a\\\"b\\\\c\\n\\r\\t\\u0001\u{44F}");
+        assert_eq!(
+            json_escape("a\"b\\c\n\r\t\u{1}\u{44F}"),
+            "a\\\"b\\\\c\\n\\r\\t\\u0001\u{44F}"
+        );
 
         let root = test_folder("json");
         let file = root.join("models.json");
@@ -340,12 +403,21 @@ mod tests {
         let mut entries = BTreeMap::new();
         entries.insert("both".to_string(), "2".to_string());
         merge_index_entries(&file, "models", 2.0, "models", &mut entries);
-        assert_eq!(entries.get("old").map(String::as_str), Some("{\"x\": [1, 2]}"));
+        assert_eq!(
+            entries.get("old").map(String::as_str),
+            Some("{\"x\": [1, 2]}")
+        );
         assert_eq!(entries.get("both").map(String::as_str), Some("2")); // this run's entry is kept
         let mut none = BTreeMap::new();
         merge_index_entries(&file, "models", 3.0, "models", &mut none); // another version
         merge_index_entries(&file, "other", 2.0, "models", &mut none);
-        merge_index_entries(&root.join("missing.json"), "models", 2.0, "models", &mut none);
+        merge_index_entries(
+            &root.join("missing.json"),
+            "models",
+            2.0,
+            "models",
+            &mut none,
+        );
         assert!(none.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -106,7 +106,10 @@ fn upgrade_line(ini: &Ini, section: &str, line: &str) -> String {
 }
 
 fn upgrade_list(text: &str) -> Vec<String> {
-    (0..item_count(text, ',')).map(|i| get_item(text, i, ',')).filter(|item| !item.is_empty()).collect()
+    (0..item_count(text, ','))
+        .map(|i| get_item(text, i, ','))
+        .filter(|item| !item.is_empty())
+        .collect()
 }
 
 fn contains(list: &[String], value: &str) -> bool {
@@ -115,7 +118,14 @@ fn contains(list: &[String], value: &str) -> bool {
 
 impl UpgradeManager {
     pub fn new(system_ini: Rc<Ini>) -> UpgradeManager {
-        UpgradeManager { host: UpgradeHost::default(), clear_sky_rules: false, system: system_ini, roots: BTreeMap::new(), groups: BTreeMap::new(), upgrades: BTreeMap::new() }
+        UpgradeManager {
+            host: UpgradeHost::default(),
+            clear_sky_rules: false,
+            system: system_ini,
+            roots: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            upgrades: BTreeMap::new(),
+        }
     }
 
     /// Root::construct: the item's "upgrades" groups and its scheme, read the first time the
@@ -131,7 +141,10 @@ impl UpgradeManager {
         if list.is_empty() {
             return false;
         }
-        let mut root = Root { scheme: upgrade_line(&self.system, item_section, "upgrade_scheme"), upgrades: Vec::new() };
+        let mut root = Root {
+            scheme: upgrade_line(&self.system, item_section, "upgrade_scheme"),
+            upgrades: Vec::new(),
+        };
         for group in upgrade_list(&list) {
             self.add_group(&group, item_section, &mut root);
         }
@@ -142,7 +155,11 @@ impl UpgradeManager {
     fn add_group(&mut self, group_id: &str, parent: &str, root: &mut Root) {
         // Manager::add_group: a group met again only gains the new parent.
         let is_new = !self.groups.contains_key(group_id);
-        let elements = if is_new { upgrade_list(&upgrade_line(&self.system, group_id, "elements")) } else { Vec::new() };
+        let elements = if is_new {
+            upgrade_list(&upgrade_line(&self.system, group_id, "elements"))
+        } else {
+            Vec::new()
+        };
         let group = self.groups.entry(group_id.to_string()).or_default();
         if !contains(&group.parents, parent) {
             group.parents.push(parent.to_string());
@@ -186,8 +203,16 @@ impl UpgradeManager {
             prereq_parameter: line("prereq_params"),
             effects: upgrade_list(&line("effects")),
             properties: upgrade_list(&line("property")),
-            scheme_x: if cell { strtol(&get_item(&index, 0, ',')).0 } else { -1 },
-            scheme_y: if cell { strtol(&get_item(&index, 1, ',')).0 } else { -1 },
+            scheme_x: if cell {
+                strtol(&get_item(&index, 0, ',')).0
+            } else {
+                -1
+            },
+            scheme_y: if cell {
+                strtol(&get_item(&index, 1, ',')).0
+            } else {
+                -1
+            },
             known: !known.is_empty() && Ini::is_bool(&known),
         };
         let opened = u.effects.clone();
@@ -210,7 +235,11 @@ impl UpgradeManager {
         if !self.root_of(item_section) {
             return Vec::new();
         }
-        self.roots[item_section].upgrades.iter().filter_map(|id| self.upgrades.get(id)).collect()
+        self.roots[item_section]
+            .upgrades
+            .iter()
+            .filter_map(|id| self.upgrades.get(id))
+            .collect()
     }
 
     pub fn find(&self, upgrade_id: &str) -> Option<&Upgrade> {
@@ -218,20 +247,35 @@ impl UpgradeManager {
     }
 
     pub fn by_index(&mut self, item_section: &str, x: i32, y: i32) -> Option<&Upgrade> {
-        self.upgrades_of(item_section).into_iter().find(|u| u.scheme_x == x && u.scheme_y == y)
+        self.upgrades_of(item_section)
+            .into_iter()
+            .find(|u| u.scheme_x == x && u.scheme_y == y)
     }
 
     /// CInventoryItem::has_upgrade_group
     fn has_group(&self, installed: &[String], group_id: &str) -> bool {
-        installed.iter().any(|id| self.find(id).is_some_and(|u| u.group == group_id))
+        installed
+            .iter()
+            .any(|id| self.find(id).is_some_and(|u| u.group == group_id))
     }
 
     /// Upgrade::can_install on an item with those upgrades installed.
-    pub fn can_install(&mut self, item_section: &str, installed: &[String], upgrade_id: &str, loading: bool) -> UpgradeResult {
+    pub fn can_install(
+        &mut self,
+        item_section: &str,
+        installed: &[String],
+        upgrade_id: &str,
+        loading: bool,
+    ) -> UpgradeResult {
         if !self.root_of(item_section) {
             return UpgradeResult::NoSuch;
         }
-        let Some(upgrade) = self.find(upgrade_id).filter(|_| contains(&self.roots[item_section].upgrades, upgrade_id)) else { return UpgradeResult::NoSuch };
+        let Some(upgrade) = self
+            .find(upgrade_id)
+            .filter(|_| contains(&self.roots[item_section].upgrades, upgrade_id))
+        else {
+            return UpgradeResult::NoSuch;
+        };
         if loading {
             return UpgradeResult::Ok;
         }
@@ -248,19 +292,32 @@ impl UpgradeManager {
             for parent in &group.parents {
                 // (What isn't an upgrade is the root.)
                 let Some(p) = self.find(parent) else { continue };
-                let missing = if self.clear_sky_rules { !contains(installed, parent) } else { !self.has_group(installed, &p.group) };
+                let missing = if self.clear_sky_rules {
+                    !contains(installed, parent)
+                } else {
+                    !self.has_group(installed, &p.group)
+                };
                 if missing {
                     result = UpgradeResult::Parents;
                     break;
                 }
             }
-            if result == UpgradeResult::Ok && group.elements.iter().any(|other| other != upgrade_id && contains(installed, other)) {
+            if result == UpgradeResult::Ok
+                && group
+                    .elements
+                    .iter()
+                    .any(|other| other != upgrade_id && contains(installed, other))
+            {
                 result = UpgradeResult::Group;
             }
         }
         // Upgrade::can_install: the scripts' precondition.
         let script = match &self.host.precondition {
-            Some(precondition) if !upgrade.precondition_functor.is_empty() => precondition(&upgrade.precondition_functor, &upgrade.precondition_parameter, &upgrade.section),
+            Some(precondition) if !upgrade.precondition_functor.is_empty() => precondition(
+                &upgrade.precondition_functor,
+                &upgrade.precondition_parameter,
+                &upgrade.section,
+            ),
             _ => 0,
         };
         match script {
@@ -286,14 +343,35 @@ impl UpgradeManager {
 
     /// Manager::upgrade_install: on success the upgrade joins the list and its effect functor
     /// runs.
-    pub fn install(&mut self, item_section: &str, installed: &mut Vec<String>, upgrade_id: &str, loading: bool) -> bool {
+    pub fn install(
+        &mut self,
+        item_section: &str,
+        installed: &mut Vec<String>,
+        upgrade_id: &str,
+        loading: bool,
+    ) -> bool {
         if self.can_install(item_section, installed, upgrade_id, loading) != UpgradeResult::Ok {
             return false;
         }
         // (X-Ray stops on an upgrade whose settings section is missing or empty.)
-        let Some(upgrade) = self.find(upgrade_id).filter(|u| !u.section.is_empty() && self.system.section_exist(&u.section)) else { return false };
-        if let Some(effect) = self.host.effect.as_ref().filter(|_| !upgrade.effect_functor.is_empty()) {
-            effect(&upgrade.effect_functor, &upgrade.effect_parameter, &upgrade.section, loading);
+        let Some(upgrade) = self
+            .find(upgrade_id)
+            .filter(|u| !u.section.is_empty() && self.system.section_exist(&u.section))
+        else {
+            return false;
+        };
+        if let Some(effect) = self
+            .host
+            .effect
+            .as_ref()
+            .filter(|_| !upgrade.effect_functor.is_empty())
+        {
+            effect(
+                &upgrade.effect_functor,
+                &upgrade.effect_parameter,
+                &upgrade.section,
+                loading,
+            );
         }
         if !contains(installed, upgrade_id) {
             installed.push(upgrade_id.to_string());
@@ -306,7 +384,11 @@ impl UpgradeManager {
         if !self.root_of(item_section) {
             return;
         }
-        for id in upgrade_list(&upgrade_line(&self.system, item_section, "installed_upgrades")) {
+        for id in upgrade_list(&upgrade_line(
+            &self.system,
+            item_section,
+            "installed_upgrades",
+        )) {
             self.install(item_section, installed, &id, true);
         }
     }
@@ -329,20 +411,32 @@ impl UpgradeManager {
 
     pub fn prerequisites(&self, upgrade_id: &str) -> String {
         match (self.find(upgrade_id), &self.host.prerequisites) {
-            (Some(u), Some(prerequisites)) if !u.prereq_functor.is_empty() => prerequisites(&u.prereq_functor, &u.prereq_parameter, &u.section),
+            (Some(u), Some(prerequisites)) if !u.prereq_functor.is_empty() => {
+                prerequisites(&u.prereq_functor, &u.prereq_parameter, &u.section)
+            }
             _ => String::new(),
         }
     }
 
     /// A number of the item's settings with its upgrades: the item section's own value and what
     /// each installed upgrade's section adds (CInventoryItem::process_if_exists adds numbers).
-    pub fn value(&self, item_section: &str, installed: &[String], line: &str, fallback: f32) -> f32 {
+    pub fn value(
+        &self,
+        item_section: &str,
+        installed: &[String],
+        line: &str,
+        fallback: f32,
+    ) -> f32 {
         let mut value = match self.system.read_string(item_section, line) {
             Some(base) if !base.is_empty() => atof(base) as f32,
             _ => fallback,
         };
         for u in installed.iter().filter_map(|id| self.find(id)) {
-            if let Some(add) = self.system.read_string(&u.section, line).filter(|add| !add.is_empty()) {
+            if let Some(add) = self
+                .system
+                .read_string(&u.section, line)
+                .filter(|add| !add.is_empty())
+            {
                 value += atof(add) as f32;
             }
         }
@@ -351,10 +445,23 @@ impl UpgradeManager {
 
     /// A setting the upgrades replace (process_if_exists_set: flags and names); the last
     /// installed one that has it wins.
-    pub fn text(&self, item_section: &str, installed: &[String], line: &str, fallback: &str) -> String {
-        let mut value = self.system.read_string(item_section, line).unwrap_or(fallback);
+    pub fn text(
+        &self,
+        item_section: &str,
+        installed: &[String],
+        line: &str,
+        fallback: &str,
+    ) -> String {
+        let mut value = self
+            .system
+            .read_string(item_section, line)
+            .unwrap_or(fallback);
         for u in installed.iter().filter_map(|id| self.find(id)) {
-            if let Some(set) = self.system.read_string(&u.section, line).filter(|set| !set.is_empty()) {
+            if let Some(set) = self
+                .system
+                .read_string(&u.section, line)
+                .filter(|set| !set.is_empty())
+            {
                 value = set;
             }
         }
@@ -388,41 +495,113 @@ mod tests {
         let money = Rc::new(Cell::new(0));
         let effects: Rc<RefCell<Vec<String>>> = Rc::default();
         let purse = Rc::clone(&money);
-        manager.host.precondition = Some(Box::new(move |_, parameter, _| if parameter == "c" && purse.get() < 100 { 1 } else { 0 }));
+        manager.host.precondition = Some(Box::new(move |_, parameter, _| {
+            if parameter == "c" && purse.get() < 100 {
+                1
+            } else {
+                0
+            }
+        }));
         let done = Rc::clone(&effects);
-        manager.host.effect = Some(Box::new(move |functor, _, section, loading| done.borrow_mut().push(format!("{functor}:{section}{}", if loading { ":loading" } else { "" }))));
-        manager.host.prerequisites = Some(Box::new(|functor, parameter, section| format!("{functor}({parameter}) for {section}")));
+        manager.host.effect = Some(Box::new(move |functor, _, section, loading| {
+            done.borrow_mut().push(format!(
+                "{functor}:{section}{}",
+                if loading { ":loading" } else { "" }
+            ))
+        }));
+        manager.host.prerequisites = Some(Box::new(|functor, parameter, section| {
+            format!("{functor}({parameter}) for {section}")
+        }));
 
         // An item's tree, its scheme and the cells.
-        assert!(manager.scheme("wpn") == "scheme_1" && manager.scheme("plain").is_empty() && manager.scheme("nowhere").is_empty());
-        assert_eq!(manager.upgrades_of("wpn").iter().map(|u| u.id.as_str()).collect::<Vec<_>>(), ["up_a", "up_c", "up_d", "up_b"]);
-        assert!(manager.by_index("wpn", 1, 1).is_some_and(|u| u.id == "up_d") && manager.by_index("wpn", 5, 5).is_none());
-        assert!(manager.find("up_a").unwrap().properties == ["prop_recoil"] && manager.find("up_a").unwrap().group == "gr_a" && manager.find("up_c").unwrap().group == "gr_cd");
-        assert!(manager.prerequisites("up_a") == "f.req() for sect_a" && manager.prerequisites("up_b").is_empty());
+        assert!(
+            manager.scheme("wpn") == "scheme_1"
+                && manager.scheme("plain").is_empty()
+                && manager.scheme("nowhere").is_empty()
+        );
+        assert_eq!(
+            manager
+                .upgrades_of("wpn")
+                .iter()
+                .map(|u| u.id.as_str())
+                .collect::<Vec<_>>(),
+            ["up_a", "up_c", "up_d", "up_b"]
+        );
+        assert!(
+            manager
+                .by_index("wpn", 1, 1)
+                .is_some_and(|u| u.id == "up_d")
+                && manager.by_index("wpn", 5, 5).is_none()
+        );
+        assert!(
+            manager.find("up_a").unwrap().properties == ["prop_recoil"]
+                && manager.find("up_a").unwrap().group == "gr_a"
+                && manager.find("up_c").unwrap().group == "gr_cd"
+        );
+        assert!(
+            manager.prerequisites("up_a") == "f.req() for sect_a"
+                && manager.prerequisites("up_b").is_empty()
+        );
 
         // An item comes with its installed upgrades.
         let mut installed = Vec::new();
         manager.init_install("wpn", &mut installed);
-        assert!(installed == ["up_b"] && effects.borrow().is_empty() && manager.text("wpn", &installed, "scope_status", "") == "1");
+        assert!(
+            installed == ["up_b"]
+                && effects.borrow().is_empty()
+                && manager.text("wpn", &installed, "scope_status", "") == "1"
+        );
         // Not before what it builds on, not unknown ones, not twice.
         money.set(1000);
-        assert_eq!(manager.can_install("wpn", &installed, "up_c", false), UpgradeResult::Parents);
+        assert_eq!(
+            manager.can_install("wpn", &installed, "up_c", false),
+            UpgradeResult::Parents
+        );
         money.set(0);
-        assert_eq!(manager.can_install("wpn", &installed, "up_d", false), UpgradeResult::Unknown);
-        assert_eq!(manager.can_install("wpn", &installed, "up_b", false), UpgradeResult::Installed);
-        assert_eq!(manager.can_install("plain", &installed, "up_a", false), UpgradeResult::NoSuch);
+        assert_eq!(
+            manager.can_install("wpn", &installed, "up_d", false),
+            UpgradeResult::Unknown
+        );
+        assert_eq!(
+            manager.can_install("wpn", &installed, "up_b", false),
+            UpgradeResult::Installed
+        );
+        assert_eq!(
+            manager.can_install("plain", &installed, "up_a", false),
+            UpgradeResult::NoSuch
+        );
         // An installed upgrade adds its numbers to the item's.
         assert!(manager.install("wpn", &mut installed, "up_a", false) && installed.len() == 2);
-        assert!((manager.value("wpn", &installed, "cam_dispersion", 0.0) - 0.34).abs() < 1e-5 && effects.borrow().last().unwrap() == "f.eff:sect_a");
+        assert!(
+            (manager.value("wpn", &installed, "cam_dispersion", 0.0) - 0.34).abs() < 1e-5
+                && effects.borrow().last().unwrap() == "f.eff:sect_a"
+        );
         // The scripts' precondition can refuse (no money).
-        assert_eq!(manager.can_install("wpn", &installed, "up_c", false), UpgradeResult::CantDo);
+        assert_eq!(
+            manager.can_install("wpn", &installed, "up_c", false),
+            UpgradeResult::CantDo
+        );
         manager.clear_sky_rules = true;
-        assert_eq!(manager.can_install("wpn", &installed, "up_c", false), UpgradeResult::PreconditionMoney);
+        assert_eq!(
+            manager.can_install("wpn", &installed, "up_c", false),
+            UpgradeResult::PreconditionMoney
+        );
         manager.clear_sky_rules = false;
         // One of a group shuts out the others.
         money.set(1000);
-        assert!(manager.make_known("up_d") && manager.is_known("up_d") && !manager.make_known("nothing") && manager.install("wpn", &mut installed, "up_c", false));
-        assert_eq!(manager.can_install("wpn", &installed, "up_d", false), UpgradeResult::Group);
-        assert!((manager.value("wpn", &installed, "inv_weight", 0.0) - 2.5).abs() < 1e-5 && manager.value("wpn", &installed, "nothing", 7.0) == 7.0);
+        assert!(
+            manager.make_known("up_d")
+                && manager.is_known("up_d")
+                && !manager.make_known("nothing")
+                && manager.install("wpn", &mut installed, "up_c", false)
+        );
+        assert_eq!(
+            manager.can_install("wpn", &installed, "up_d", false),
+            UpgradeResult::Group
+        );
+        assert!(
+            (manager.value("wpn", &installed, "inv_weight", 0.0) - 2.5).abs() < 1e-5
+                && manager.value("wpn", &installed, "nothing", 7.0) == 7.0
+        );
     }
 }

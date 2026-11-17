@@ -11,7 +11,9 @@
 
 use crate::cpp::{max_f32, min_f32, to_int};
 use crate::game::actor::ItemRef;
-use crate::game::combat::{difficulty_name, hit_type_from_name, random_float, random_int, Difficulty, Hit, HitType};
+use crate::game::combat::{
+    difficulty_name, hit_type_from_name, random_float, random_int, Difficulty, Hit, HitType,
+};
 use crate::game::items::ItemCatalogue;
 use crate::game_materials::GameMaterial;
 use crate::ini::{get_item, item_count, Ini};
@@ -56,7 +58,11 @@ fn read_text(ini: &Ini, s: &str, line: &str) -> String {
 /// (CShootingObject::LoadFireParams); missing ones repeat master.
 fn hit_powers(list: &str) -> [f32; 4] {
     let n = item_count(list, ',');
-    let master = if n > 0 { number(&get_item(list, 0, ',')) } else { 0.0 };
+    let master = if n > 0 {
+        number(&get_item(list, 0, ','))
+    } else {
+        0.0
+    };
     let mut out = [master; 4];
     if n > 1 {
         out[Difficulty::Veteran.index()] = number(&get_item(list, 1, ','));
@@ -97,7 +103,11 @@ fn orthonormal_basis(dir: &[f32; 3]) -> ([f32; 3], [f32; 3]) {
         let inv = 1.0 / (dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
         [0.0, dir[2] * inv, -dir[1] * inv]
     };
-    let right = [dir[1] * up[2] - dir[2] * up[1], dir[2] * up[0] - dir[0] * up[2], dir[0] * up[1] - dir[1] * up[0]];
+    let right = [
+        dir[1] * up[2] - dir[2] * up[1],
+        dir[2] * up[0] - dir[0] * up[2],
+        dir[0] * up[1] - dir[1] * up[0],
+    ];
     (up, right)
 }
 
@@ -148,7 +158,11 @@ fn cartridge_of(ini: &Rc<Ini>, section: &str) -> Rc<CartridgeParams> {
     CARTRIDGES.with(|cache| {
         cache.borrow_mut().get(ini, section, || {
             let mut c = CartridgeParams::default();
-            c.load(ini, section, read_float(ini, "bullet_manager", "air_resistance_k", 1.0));
+            c.load(
+                ini,
+                section,
+                read_float(ini, "bullet_manager", "air_resistance_k", 1.0),
+            );
             Rc::new(c)
         })
     })
@@ -271,9 +285,16 @@ impl BallisticsConfig {
         self.gravity = read_float(ini, s, "gravity_const", self.gravity);
         self.air_resistance_k = read_float(ini, s, "air_resistance_k", self.air_resistance_k);
         self.min_bullet_speed = read_float(ini, s, "min_bullet_speed", self.min_bullet_speed);
-        self.collision_energy_min = read_float(ini, s, "collision_energy_min", self.collision_energy_min);
-        self.collision_energy_max = read_float(ini, s, "collision_energy_max", self.collision_energy_max);
-        self.hit_probability_max_dist = read_float(ini, s, "hit_probability_max_dist", self.hit_probability_max_dist);
+        self.collision_energy_min =
+            read_float(ini, s, "collision_energy_min", self.collision_energy_min);
+        self.collision_energy_max =
+            read_float(ini, s, "collision_energy_max", self.collision_energy_max);
+        self.hit_probability_max_dist = read_float(
+            ini,
+            s,
+            "hit_probability_max_dist",
+            self.hit_probability_max_dist,
+        );
         self.tracer_width = read_float(ini, s, "tracer_width", self.tracer_width);
         self.tracer_length_max = read_float(ini, s, "tracer_length_max", self.tracer_length_max);
         self.tracer_length_min = read_float(ini, s, "tracer_length_min", self.tracer_length_min);
@@ -324,7 +345,11 @@ pub struct WeaponSound {
 
 impl Default for WeaponSound {
     fn default() -> Self {
-        WeaponSound { file: String::new(), volume: 1.0, delay: 0.0 }
+        WeaponSound {
+            file: String::new(),
+            volume: 1.0,
+            delay: 0.0,
+        }
     }
 }
 
@@ -538,7 +563,9 @@ impl WeaponParams {
             self.hud_section = h.to_string();
         }
         self.knife = self.class_name == "WP_KNIFE";
-        self.shotgun = self.class_name == "WP_BM16" || self.class_name == "WP_SHOTG" || self.class_name == "WP_ASHTG";
+        self.shotgun = self.class_name == "WP_BM16"
+            || self.class_name == "WP_SHOTG"
+            || self.class_name == "WP_ASHTG";
         self.magazined = !self.knife;
 
         // CShootingObject::Load
@@ -585,8 +612,13 @@ impl WeaponParams {
                 self.ammo_classes.push(get_item(ammo, i, ','));
             }
         }
-        self.condition_dispersion_factor = read_float(ini, s, "fire_dispersion_condition_factor", 0.0);
-        if ini.line_exist(s, "misfire_start_condition") || ini.line_exist(s, "misfire_end_condition") || ini.line_exist(s, "misfire_start_prob") || ini.line_exist(s, "misfire_end_prob") {
+        self.condition_dispersion_factor =
+            read_float(ini, s, "fire_dispersion_condition_factor", 0.0);
+        if ini.line_exist(s, "misfire_start_condition")
+            || ini.line_exist(s, "misfire_end_condition")
+            || ini.line_exist(s, "misfire_start_prob")
+            || ini.line_exist(s, "misfire_end_prob")
+        {
             self.misfire_start_condition = read_float(ini, s, "misfire_start_condition", 0.0);
             self.misfire_end_condition = read_float(ini, s, "misfire_end_condition", 0.0);
             self.misfire_start_probability = read_float(ini, s, "misfire_start_prob", 0.0);
@@ -598,10 +630,12 @@ impl WeaponParams {
             self.misfire_start_condition = 0.95;
             self.misfire_end_condition = 0.0;
             self.misfire_start_probability = self.misfire_probability;
-            self.misfire_end_probability = (self.misfire_probability + self.misfire_condition_k) * 0.25;
+            self.misfire_end_probability =
+                (self.misfire_probability + self.misfire_condition_k) * 0.25;
         }
         self.condition_shot_dec = read_float(ini, s, "condition_shot_dec", 0.0);
-        self.condition_queue_shot_dec = read_float(ini, s, "condition_queue_shot_dec", self.condition_shot_dec);
+        self.condition_queue_shot_dec =
+            read_float(ini, s, "condition_queue_shot_dec", self.condition_shot_dec);
         self.zoom_enabled = read_bool(ini, s, "zoom_enabled", false);
         self.zoom_rotate_time = read_float(ini, s, "zoom_rotate_time", self.zoom_rotate_time);
         self.scope_zoom_factor = read_float(ini, s, "scope_zoom_factor", 0.0);
@@ -612,7 +646,11 @@ impl WeaponParams {
         // scopes_sect in Call of Pripyat, else the weapon's scope_name).
         self.scopes.clear();
         if self.scope_status == 1 {
-            self.scopes.push(WeaponScope { item: String::new(), texture: read_text(ini, s, "scope_texture"), zoom_factor: self.scope_zoom_factor });
+            self.scopes.push(WeaponScope {
+                item: String::new(),
+                texture: read_text(ini, s, "scope_texture"),
+                zoom_factor: self.scope_zoom_factor,
+            });
         } else if self.scope_status == 2 {
             let mut items: Vec<String> = Vec::new();
             if let Some(list) = ini.read_string(s, "scopes_sect") {
@@ -630,7 +668,11 @@ impl WeaponParams {
             for item in items {
                 let texture = read_text(ini, &item, "scope_texture");
                 let zoom_factor = read_float(ini, &item, "scope_zoom_factor", 0.0);
-                self.scopes.push(WeaponScope { item, texture, zoom_factor });
+                self.scopes.push(WeaponScope {
+                    item,
+                    texture,
+                    zoom_factor,
+                });
             }
         }
         self.has_tracers = read_bool(ini, s, "tracers", true);
@@ -642,7 +684,8 @@ impl WeaponParams {
         self.pdm_crouch_no_acc = read_float(ini, s, "PDM_disp_crouch_no_acc", 1.0);
         for d in 0..4 {
             let name = Difficulty::from_index(d).map_or("", difficulty_name);
-            self.hit_probability[d as usize] = read_float(ini, s, &format!("hit_probability_{name}"), 1.0);
+            self.hit_probability[d as usize] =
+                read_float(ini, s, &format!("hit_probability_{name}"), 1.0);
         }
 
         // Recoil (CWeapon::Load and LoadFireParams)
@@ -650,9 +693,19 @@ impl WeaponParams {
         r.return_mode = read_float(ini, s, "cam_return", 1.0) == 1.0;
         r.stop_return = read_float(ini, s, "cam_return_stop", 0.0) == 1.0;
         r.relax_speed = max_f32(deg(read_float(ini, s, "cam_relax_speed", 0.0)).abs(), 1e-4);
-        r.relax_speed_ai = if ini.line_exist(s, "cam_relax_speed_ai") { max_f32(deg(read_float(ini, s, "cam_relax_speed_ai", 0.0)).abs(), 1e-4) } else { r.relax_speed };
+        r.relax_speed_ai = if ini.line_exist(s, "cam_relax_speed_ai") {
+            max_f32(
+                deg(read_float(ini, s, "cam_relax_speed_ai", 0.0)).abs(),
+                1e-4,
+            )
+        } else {
+            r.relax_speed
+        };
         r.max_angle_vert = max_f32(deg(read_float(ini, s, "cam_max_angle", 0.0)).abs(), EPS);
-        r.max_angle_horz = max_f32(deg(read_float(ini, s, "cam_max_angle_horz", 0.0)).abs(), EPS);
+        r.max_angle_horz = max_f32(
+            deg(read_float(ini, s, "cam_max_angle_horz", 0.0)).abs(),
+            EPS,
+        );
         r.step_angle_horz = deg(read_float(ini, s, "cam_step_angle_horz", 0.0));
         r.dispersion_frac = read_float(ini, s, "cam_dispersion_frac", 0.7).abs();
         r.dispersion = deg(read_float(ini, s, "cam_dispersion", 0.0));
@@ -661,7 +714,11 @@ impl WeaponParams {
         let mut z = r;
         let zoom_deg = |line: &str, v: &mut f32, absolute: bool| {
             if let Some(t) = ini.read_string(s, line) {
-                *v = if absolute { max_f32(deg(number(t)).abs(), EPS) } else { deg(number(t)) };
+                *v = if absolute {
+                    max_f32(deg(number(t)).abs(), EPS)
+                } else {
+                    deg(number(t))
+                };
             }
         };
         zoom_deg("zoom_cam_relax_speed", &mut z.relax_speed, true);
@@ -677,7 +734,8 @@ impl WeaponParams {
         self.zoom_recoil = z;
 
         // CWeaponMagazined::Load
-        self.base_dispersioned_bullets = to_int(read_float(ini, s, "base_dispersioned_bullets_count", 0.0));
+        self.base_dispersioned_bullets =
+            to_int(read_float(ini, s, "base_dispersioned_bullets_count", 0.0));
         if let Some(modes) = ini.read_string(s, "fire_modes") {
             for i in 0..item_count(modes, ',') {
                 self.fire_modes.push(strtol(&get_item(modes, i, ',')).0);
@@ -706,7 +764,10 @@ impl WeaponParams {
         if let Some(section) = ini.find_section(s) {
             for line in &section.data {
                 if line.has_value && line.name.starts_with("snd_") {
-                    let mut snd = WeaponSound { file: get_item(&line.value, 0, ','), ..WeaponSound::default() };
+                    let mut snd = WeaponSound {
+                        file: get_item(&line.value, 0, ','),
+                        ..WeaponSound::default()
+                    };
                     if item_count(&line.value, ',') > 1 {
                         snd.volume = number(&get_item(&line.value, 1, ','));
                     }
@@ -757,8 +818,15 @@ impl WeaponParams {
             if condition < self.misfire_end_condition {
                 return self.misfire_end_probability;
             }
-            let span = if self.misfire_start_condition == self.misfire_end_condition { self.misfire_start_condition } else { self.misfire_start_condition - self.misfire_end_condition };
-            self.misfire_start_probability + (self.misfire_start_condition - condition) * (self.misfire_end_probability - self.misfire_start_probability) / span
+            let span = if self.misfire_start_condition == self.misfire_end_condition {
+                self.misfire_start_condition
+            } else {
+                self.misfire_start_condition - self.misfire_end_condition
+            };
+            self.misfire_start_probability
+                + (self.misfire_start_condition - condition)
+                    * (self.misfire_end_probability - self.misfire_start_probability)
+                    / span
         };
         clamp_f32(mis, 0.0, 0.99)
     }
@@ -785,7 +853,13 @@ pub struct ShooterState {
 
 impl Default for ShooterState {
     fn default() -> Self {
-        ShooterState { velocity: 0.0, angular_velocity: 0.0, crouch: false, accelerated: true, aiming: false }
+        ShooterState {
+            velocity: 0.0,
+            angular_velocity: 0.0,
+            crouch: false,
+            accelerated: true,
+            aiming: false,
+        }
     }
 }
 
@@ -815,7 +889,11 @@ impl ActorAccuracyParams {
 }
 
 /// CActor::GetWeaponAccuracy: the spread the actor adds to the weapon's (radians).
-pub fn actor_accuracy(a: &ActorAccuracyParams, w: Option<&WeaponParams>, state: &ShooterState) -> f32 {
+pub fn actor_accuracy(
+    a: &ActorAccuracyParams,
+    w: Option<&WeaponParams>,
+    state: &ShooterState,
+) -> f32 {
     const VEL_MAX: f32 = 10.0;
     const VEL_A_MAX: f32 = 10.0;
     if state.aiming {
@@ -874,7 +952,18 @@ pub struct ShotRecoil {
 
 impl Default for ShotRecoil {
     fn default() -> Self {
-        ShotRecoil { recoil: CameraRecoil::default(), angle_vert: 0.0, angle_horz: 0.0, prev_vert: 0.0, prev_horz: 0.0, delta_vert: 0.0, delta_horz: 0.0, active: false, single_shot: false, shot_end: true }
+        ShotRecoil {
+            recoil: CameraRecoil::default(),
+            angle_vert: 0.0,
+            angle_horz: 0.0,
+            prev_vert: 0.0,
+            prev_horz: 0.0,
+            delta_vert: 0.0,
+            delta_horz: 0.0,
+            active: false,
+            single_shot: false,
+            shot_end: true,
+        }
     }
 }
 
@@ -910,12 +999,14 @@ impl ShotRecoil {
         self.single_shot = single;
         let r = self.recoil;
         let angle = r.dispersion + r.dispersion_inc * n.max(0) as f32;
-        self.angle_vert += angle * (r.dispersion_frac + random_float(-1.0, 1.0) * (1.0 - r.dispersion_frac));
+        self.angle_vert +=
+            angle * (r.dispersion_frac + random_float(-1.0, 1.0) * (1.0 - r.dispersion_frac));
         self.angle_vert = clamp_f32(self.angle_vert, -r.max_angle_vert, r.max_angle_vert);
         if (self.angle_vert - r.max_angle_vert).abs() < EPS {
             self.angle_vert *= random_float(0.96, 1.04);
         }
-        self.angle_horz += (self.angle_vert / r.max_angle_vert) * random_float(-1.0, 1.0) * r.step_angle_horz;
+        self.angle_horz +=
+            (self.angle_vert / r.max_angle_vert) * random_float(-1.0, 1.0) * r.step_angle_horz;
         self.angle_horz = clamp_f32(self.angle_horz, -r.max_angle_horz, r.max_angle_horz);
         self.active = true;
         self.shot_end = false;
@@ -929,7 +1020,11 @@ impl ShotRecoil {
         if self.active && self.recoil.return_mode {
             // Relax: back to where the view was, horizontally in the same time as vertically.
             let time_to_relax = self.angle_vert.abs() / self.recoil.relax_speed;
-            let relax_horz = if time_to_relax < EPS { 0.0 } else { self.angle_horz.abs() / time_to_relax };
+            let relax_horz = if time_to_relax < EPS {
+                0.0
+            } else {
+                self.angle_horz.abs() / time_to_relax
+            };
             self.angle_horz += (if self.angle_horz >= 0.0 { -1.0 } else { 1.0 }) * relax_horz * dt;
             if self.angle_vert >= 0.0 {
                 self.angle_vert -= self.recoil.relax_speed * dt;
@@ -1086,7 +1181,17 @@ pub struct FireContext {
 
 impl Default for FireContext {
     fn default() -> Self {
-        FireContext { origin: [0.0; 3], direction: [0.0, 0.0, 1.0], owner_accuracy: 0.0, difficulty: Difficulty::Stalker, actor: true, ready: true, time: 0.0, who: 0xFFFF, weapon_id: 0xFFFF }
+        FireContext {
+            origin: [0.0; 3],
+            direction: [0.0, 0.0, 1.0],
+            owner_accuracy: 0.0,
+            difficulty: Difficulty::Stalker,
+            actor: true,
+            ready: true,
+            time: 0.0,
+            who: 0xFFFF,
+            weapon_id: 0xFFFF,
+        }
     }
 }
 
@@ -1163,7 +1268,12 @@ fn same<T>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
 
 impl Weapon {
     /// The item taken in hand (`None`: none).
-    pub fn bind(&mut self, item: Option<ItemRef>, params: Option<Rc<WeaponParams>>, catalogue: Option<Rc<ItemCatalogue>>) {
+    pub fn bind(
+        &mut self,
+        item: Option<ItemRef>,
+        params: Option<Rc<WeaponParams>>,
+        catalogue: Option<Rc<ItemCatalogue>>,
+    ) {
         if same(&item, &self.item) && same(&params, &self.params) {
             return;
         }
@@ -1320,7 +1430,8 @@ impl Weapon {
             return owner_accuracy;
         };
         let k = self.cartridge(ammo_type).map_or(1.0, |c| c.k_disp);
-        params.fire_dispersion_base * k * params.condition_dispersion_factor(condition) + owner_accuracy
+        params.fire_dispersion_base * k * params.condition_dispersion_factor(condition)
+            + owner_accuracy
     }
 
     /// GetFireDispersion: without smoothing.
@@ -1335,16 +1446,22 @@ impl Weapon {
     fn update_dispersion(&mut self, dt: f32, target: f32) {
         // CFireDispertionController: the crosshair moves to the new spread at the weapon's inertia.
         if (target - self.disp_end).abs() > 1e-5 {
-            self.disp_start = if self.disp_start == 0.0 { target } else { self.current_disp };
+            self.disp_start = if self.disp_start == 0.0 {
+                target
+            } else {
+                self.current_disp
+            };
             self.disp_end = target;
             self.disp_time = 0.0;
-            self.disp_duration = self.params.as_ref().map_or(5.91, |p| p.crosshair_inertion) * (self.disp_end - self.disp_start).abs();
+            self.disp_duration = self.params.as_ref().map_or(5.91, |p| p.crosshair_inertion)
+                * (self.disp_end - self.disp_start).abs();
         }
         self.disp_time += dt;
         if self.disp_duration <= 0.0 || self.disp_time >= self.disp_duration {
             self.current_disp = self.disp_end;
         } else {
-            self.current_disp = self.disp_start + (self.disp_end - self.disp_start) * (self.disp_time / self.disp_duration);
+            self.current_disp = self.disp_start
+                + (self.disp_end - self.disp_start) * (self.disp_time / self.disp_duration);
         }
     }
 
@@ -1362,12 +1479,18 @@ impl Weapon {
         impulse: f32,
         distance: f32,
     ) {
-        let c = if params.knife { None } else { self.cartridge(item.ammo_type) };
+        let c = if params.knife {
+            None
+        } else {
+            self.cartridge(item.ammo_type)
+        };
         let c = c.as_deref();
         let dispersion = if params.knife { 0.0 } else { self.current_disp };
         let pellets = c.map_or(1, |c| c.buck_shot);
         // FireBullet: the aim bullet (the first after a pause, for weapons that have one).
-        let aim_bullet = params.use_aim_bullet && (self.last_shot_time < -999.0 || ctx.time - self.last_shot_time >= params.time_to_aim);
+        let aim_bullet = params.use_aim_bullet
+            && (self.last_shot_time < -999.0
+                || ctx.time - self.last_shot_time >= params.time_to_aim);
         self.last_shot_time = ctx.time;
         for _ in 0..pellets {
             frame.shots.push(Shot {
@@ -1381,7 +1504,11 @@ impl Weapon {
                 pierce: c.map_or(1.0, |c| c.k_pierce),
                 air_resistance: c.map_or(1.0, |c| c.k_air_res) * params.air_resistance_factor,
                 kind,
-                tracer: c.is_some_and(|c| c.tracer && params.has_tracers && (!c.four_to_one_tracer || self.shot_num % 5 == 0)),
+                tracer: c.is_some_and(|c| {
+                    c.tracer
+                        && params.has_tracers
+                        && (!c.four_to_one_tracer || self.shot_num % 5 == 0)
+                }),
                 ricochet: c.is_some_and(|c| c.ricochet),
                 explosive: c.is_some_and(|c| c.explosive),
                 magnetic_beam: c.is_some_and(|c| c.magnetic_beam),
@@ -1395,8 +1522,13 @@ impl Weapon {
         }
         // ChangeCondition(-deterioration * impair): queue shots wear the weapon a little more.
         if !params.knife {
-            let dec = if self.shot_num > 1 { params.condition_queue_shot_dec } else { params.condition_shot_dec };
-            item.condition = clamp_f32(item.condition - dec * c.map_or(1.0, |c| c.impair), 0.0, 1.0);
+            let dec = if self.shot_num > 1 {
+                params.condition_queue_shot_dec
+            } else {
+                params.condition_shot_dec
+            };
+            item.condition =
+                clamp_f32(item.condition - dec * c.map_or(1.0, |c| c.impair), 0.0, 1.0);
         }
         frame.shot_sound = true;
         frame.shot_count += 1;
@@ -1414,9 +1546,18 @@ impl Weapon {
 
         let target = self.dispersion_of(item.ammo_type, item.condition, ctx.owner_accuracy);
         self.update_dispersion(dt, target);
-        self.recoil.set_params(if self.zoomed { &params.zoom_recoil } else { &params.recoil });
+        self.recoil.set_params(if self.zoomed {
+            &params.zoom_recoil
+        } else {
+            &params.recoil
+        });
 
-        let difficulty = if ctx.actor { ctx.difficulty } else { Difficulty::Master }.index();
+        let difficulty = if ctx.actor {
+            ctx.difficulty
+        } else {
+            Difficulty::Master
+        }
+        .index();
 
         // The knife: an attack is a swing; its blow lands a little after it starts.
         if params.knife {
@@ -1432,9 +1573,21 @@ impl Weapon {
                         &ctx.origin,
                         &ctx.direction,
                         &mut frame,
-                        if second { params.hit_type2 } else { params.hit_type },
-                        if second { params.hit_power2[difficulty] } else { params.hit_power[difficulty] },
-                        if second { params.hit_impulse2 } else { params.hit_impulse },
+                        if second {
+                            params.hit_type2
+                        } else {
+                            params.hit_type
+                        },
+                        if second {
+                            params.hit_power2[difficulty]
+                        } else {
+                            params.hit_power[difficulty]
+                        },
+                        if second {
+                            params.hit_impulse2
+                        } else {
+                            params.hit_impulse
+                        },
                         params.fire_distance,
                     );
                     self.state = WeaponState::Idle;
@@ -1442,9 +1595,16 @@ impl Weapon {
                 return frame;
             }
             self.shot_timer -= dt;
-            if ctx.ready && self.shot_timer <= 0.0 && (self.trigger_down || self.trigger2_down || self.single_shot_pending) {
+            if ctx.ready
+                && self.shot_timer <= 0.0
+                && (self.trigger_down || self.trigger2_down || self.single_shot_pending)
+            {
                 self.knife_second = self.trigger2_down && !self.trigger_down;
-                self.state = if self.knife_second { WeaponState::Fire2 } else { WeaponState::Fire };
+                self.state = if self.knife_second {
+                    WeaponState::Fire2
+                } else {
+                    WeaponState::Fire
+                };
                 self.knife_strike_in = 0.2;
                 self.shot_timer = params.one_shot_time;
                 self.single_shot_pending = false;
@@ -1500,7 +1660,10 @@ impl Weapon {
         }
 
         // state_Fire: as many shots as the rate of fire allows this frame, up to the queue's size.
-        while item.ammo > 0 && self.shot_timer <= 0.0 && (self.queue_size < 0 || self.shot_num < self.queue_size) {
+        while item.ammo > 0
+            && self.shot_timer <= 0.0
+            && (self.queue_size < 0 || self.shot_num < self.queue_size)
+        {
             if random_float(0.0, 1.0) < params.misfire_probability(item.condition) {
                 self.state = WeaponState::Misfire;
                 frame.misfire = true;
@@ -1511,13 +1674,36 @@ impl Weapon {
             }
             self.single_shot_pending = false;
             let mode_two = self.queue_size == 2 || (params.cycle_down && self.shot_num <= 1);
-            self.shot_timer += if mode_two { params.mode_shot_time } else { params.one_shot_time };
+            self.shot_timer += if mode_two {
+                params.mode_shot_time
+            } else {
+                params.one_shot_time
+            };
             self.shot_num = self.shot_num.wrapping_add(1);
             // The first base_dispersioned_bullets_count shots go where the queue started.
             let from_start = self.shot_num <= params.base_dispersioned_bullets;
-            let origin = if from_start { self.start_origin } else { ctx.origin };
-            let dir = if from_start { self.start_dir } else { ctx.direction };
-            self.fire_one(params, item, ctx, &origin, &dir, &mut frame, params.hit_type, params.hit_power[difficulty], params.hit_impulse, params.fire_distance);
+            let origin = if from_start {
+                self.start_origin
+            } else {
+                ctx.origin
+            };
+            let dir = if from_start {
+                self.start_dir
+            } else {
+                ctx.direction
+            };
+            self.fire_one(
+                params,
+                item,
+                ctx,
+                &origin,
+                &dir,
+                &mut frame,
+                params.hit_type,
+                params.hit_power[difficulty],
+                params.hit_impulse,
+                params.fire_distance,
+            );
             self.recoil.shot(self.shot_num, self.queue_size == 1);
             item.ammo -= 1;
         }
@@ -1593,7 +1779,11 @@ impl Bullet {
             shot: *s,
             config: *c,
             start_position: s.origin,
-            start_velocity: [direction[0] * speed, direction[1] * speed, direction[2] * speed],
+            start_velocity: [
+                direction[0] * speed,
+                direction[1] * speed,
+                direction[2] * speed,
+            ],
             position: s.origin,
             direction,
             speed,
@@ -1653,7 +1843,11 @@ impl Bullet {
             }
             o
         };
-        let parabolic_time = if ar > 0.0 { max_f32(0.0, 1.0 / ar - AIR_RESISTANCE_EPSILON) } else { 1e9 };
+        let parabolic_time = if ar > 0.0 {
+            max_f32(0.0, 1.0 / ar - AIR_RESISTANCE_EPSILON)
+        } else {
+            1e9
+        };
         let fall_time = t - parabolic_time;
         let mut out = [0.0f32; 3];
         if fall_time < 0.0 {
@@ -1698,7 +1892,11 @@ impl Bullet {
         // trajectory_velocity at the end of the stretch: the speed (and the power) the air has left.
         let g = [0.0, -self.config.gravity, 0.0];
         let ar = self.air_resistance;
-        let parabolic_time = if ar > 0.0 { max_f32(0.0, 2.0 / ar - AIR_RESISTANCE_EPSILON) } else { 1e9 };
+        let parabolic_time = if ar > 0.0 {
+            max_f32(0.0, 2.0 / ar - AIR_RESISTANCE_EPSILON)
+        } else {
+            1e9
+        };
         let mut vel = [0.0f32; 3];
         if t1 < parabolic_time {
             for i in 0..3 {
@@ -1706,7 +1904,9 @@ impl Bullet {
             }
         } else {
             for i in 0..3 {
-                vel[i] = self.start_velocity[i] * max_f32(0.0, 1.0 - ar * parabolic_time) + g[i] * parabolic_time + g[i] * (t1 - parabolic_time);
+                vel[i] = self.start_velocity[i] * max_f32(0.0, 1.0 - ar * parabolic_time)
+                    + g[i] * parabolic_time
+                    + g[i] * (t1 - parabolic_time);
             }
         }
         self.speed = dot(&vel, &vel).sqrt();
@@ -1733,7 +1933,12 @@ impl Bullet {
     /// The bullet met a surface at point (the stretch's hit), with the surface's normal and its
     /// game material (`None`: an ordinary hard surface). The bullet carries on from there
     /// (ricochet or pierce) or stops; the next advance continues the flight.
-    pub fn hit_surface(&mut self, point: &[f32; 3], normal: &[f32; 3], material: Option<&GameMaterial>) -> Impact {
+    pub fn hit_surface(
+        &mut self,
+        point: &[f32; 3],
+        normal: &[f32; 3],
+        material: Option<&GameMaterial>,
+    ) -> Impact {
         let mut r = Impact::default();
         // The part of the stretch it didn't fly (the front end stopped it at the point).
         let back = distance(&self.position, point);
@@ -1744,7 +1949,10 @@ impl Bullet {
         normalize(&mut n);
         // Inside a material with density (Clear Sky on), the bullet slowed by the metres it went through.
         if self.density_mode {
-            self.speed = max_f32(0.0, self.speed - distance(&self.density_start, point) * self.density);
+            self.speed = max_f32(
+                0.0,
+                self.speed - distance(&self.density_start, point) * self.density,
+            );
             self.density_mode = false;
         }
         if dot(&n, &self.direction) < 0.0 {
@@ -1759,7 +1967,14 @@ impl Bullet {
         let speed_factor = self.speed / self.max_speed;
         r.power = self.power * speed_factor;
 
-        let mtl_ap = material.map_or(if self.config.shadow_of_chernobyl { 0.0 } else { 1.0 }, |m| m.shoot_factor);
+        let mtl_ap = material.map_or(
+            if self.config.shadow_of_chernobyl {
+                0.0
+            } else {
+                1.0
+            },
+            |m| m.shoot_factor,
+        );
         let mut shoot_factor = 0.0f32;
         if self.config.shadow_of_chernobyl {
             shoot_factor = mtl_ap * self.shot.pierce; // how much gets through (the original game's firetrace)
@@ -1793,7 +2008,11 @@ impl Bullet {
         let speed_scale;
         if f < ricochet_factor && !no_ricochet && self.ricochet_allowed {
             self.ricochet_allowed = false;
-            speed_scale = clamp_f32(1.0 - dot(&self.direction, &n).abs() * self.config.collision_energy_min, 0.0, self.config.collision_energy_max);
+            speed_scale = clamp_f32(
+                1.0 - dot(&self.direction, &n).abs() * self.config.collision_energy_min,
+                0.0,
+                self.config.collision_energy_max,
+            );
             self.direction = target;
             self.ricochet_was = true;
             r.ricochet = true;
@@ -1811,7 +2030,11 @@ impl Bullet {
             r.pierced = true;
         }
         self.speed *= speed_scale;
-        let energy_lost = if old_speed > 0.0 { 1.0 - self.speed / old_speed } else { 1.0 };
+        let energy_lost = if old_speed > 0.0 {
+            1.0 - self.speed / old_speed
+        } else {
+            1.0
+        };
         r.impulse = self.impulse * speed_factor * energy_lost;
         if r.stopped || self.speed < max_f32(self.config.min_bullet_speed, 1.0) {
             self.done = true;
@@ -1842,10 +2065,19 @@ impl Bullet {
     /// Whether a bullet flying at the actor hits it (the hit probability test): the weapon's
     /// probability for the difficulty, counting fully from hit_probability_max_dist. (The
     /// actor's own probability is not used, as in the C++.)
-    pub fn hits_actor(&self, _actor_hit_probability: f32, weapon_hit_probability: f32, shooter_factor: f32, distance_to_actor: f32) -> bool {
+    pub fn hits_actor(
+        &self,
+        _actor_hit_probability: f32,
+        weapon_hit_probability: f32,
+        shooter_factor: f32,
+        distance_to_actor: f32,
+    ) -> bool {
         // Level_bullet_manager_firetrace: the weapon's probability counts more the farther the bullet flew.
         let flown = self.fly_distance + distance_to_actor;
-        let dist_factor = min_f32(1.0, flown / max_f32(self.config.hit_probability_max_dist, 1e-3));
+        let dist_factor = min_f32(
+            1.0,
+            flown / max_f32(self.config.hit_probability_max_dist, 1e-3),
+        );
         let ahp = dist_factor * weapon_hit_probability + (1.0 - dist_factor);
         random_float(0.0, 1.0) <= ahp * shooter_factor
     }
@@ -1881,91 +2113,199 @@ mod tests {
         let catalogue = Rc::new(ItemCatalogue::new(Some(ini.clone())));
 
         let ak = WeaponParams::get(&ini, "wpn_ak").expect("a weapon");
-        assert!((ak.one_shot_time - 0.1).abs() < 1e-5 && ak.fire_modes.len() == 2 && ak.mag_size == 30, "rpm, fire modes, magazine");
-        assert!(ak.hit_power[Difficulty::Master.index()] == 0.31 && ak.hit_power[Difficulty::Novice.index()] == 0.34, "hit power by difficulty (master first)");
         assert!(
-            (ak.recoil.dispersion - 1.0 * 3.141_592_7 / 180.0).abs() < 1e-5 && !ak.recoil.return_mode && (ak.zoom_recoil.dispersion - 0.9 * 3.141_592_7 / 180.0).abs() < 1e-5,
+            (ak.one_shot_time - 0.1).abs() < 1e-5 && ak.fire_modes.len() == 2 && ak.mag_size == 30,
+            "rpm, fire modes, magazine"
+        );
+        assert!(
+            ak.hit_power[Difficulty::Master.index()] == 0.31
+                && ak.hit_power[Difficulty::Novice.index()] == 0.34,
+            "hit power by difficulty (master first)"
+        );
+        assert!(
+            (ak.recoil.dispersion - 1.0 * 3.141_592_7 / 180.0).abs() < 1e-5
+                && !ak.recoil.return_mode
+                && (ak.zoom_recoil.dispersion - 0.9 * 3.141_592_7 / 180.0).abs() < 1e-5,
             "camera recoil and its zoom variant"
         );
-        assert!(ak.sound("snd_empty").is_some_and(|s| s.volume == 0.5) && ak.sound("snd_shoot").is_some_and(|s| s.file == "weapons\\ak74_shot"), "sounds with volumes");
-        assert!((ak.misfire_probability(0.5) - (0.003 + 0.1 * 0.04 / 0.5)).abs() < 1e-5 && ak.misfire_probability(0.9) == 0.0, "misfire probability by condition");
-        assert!(WeaponParams::get(&ini, "medkit").is_none() && WeaponParams::get(&ini, "ammo_545").is_none(), "not every section is a weapon");
-        assert!(Rc::ptr_eq(&ak, &WeaponParams::get(&ini, "wpn_ak").expect("a weapon")), "read once per config");
+        assert!(
+            ak.sound("snd_empty").is_some_and(|s| s.volume == 0.5)
+                && ak
+                    .sound("snd_shoot")
+                    .is_some_and(|s| s.file == "weapons\\ak74_shot"),
+            "sounds with volumes"
+        );
+        assert!(
+            (ak.misfire_probability(0.5) - (0.003 + 0.1 * 0.04 / 0.5)).abs() < 1e-5
+                && ak.misfire_probability(0.9) == 0.0,
+            "misfire probability by condition"
+        );
+        assert!(
+            WeaponParams::get(&ini, "medkit").is_none()
+                && WeaponParams::get(&ini, "ammo_545").is_none(),
+            "not every section is a weapon"
+        );
+        assert!(
+            Rc::ptr_eq(&ak, &WeaponParams::get(&ini, "wpn_ak").expect("a weapon")),
+            "read once per config"
+        );
         let again = Rc::new(Ini::parse(LTX, "", &NoFiles));
-        assert!(!Rc::ptr_eq(&ak, &WeaponParams::get(&again, "wpn_ak").expect("a weapon")), "and once for another config");
+        assert!(
+            !Rc::ptr_eq(&ak, &WeaponParams::get(&again, "wpn_ak").expect("a weapon")),
+            "and once for another config"
+        );
 
         // The knife: a swing, the blow a moment later.
         let mut knife = Weapon::default();
-        let knife_item = Rc::new(RefCell::new(Item { section: "wpn_knife".to_string(), ..Item::default() }));
-        knife.bind(Some(knife_item), WeaponParams::get(&ini, "wpn_knife"), Some(catalogue.clone()));
+        let knife_item = Rc::new(RefCell::new(Item {
+            section: "wpn_knife".to_string(),
+            ..Item::default()
+        }));
+        knife.bind(
+            Some(knife_item),
+            WeaponParams::get(&ini, "wpn_knife"),
+            Some(catalogue.clone()),
+        );
         knife.set_trigger2(true);
         let kc = FireContext::default();
         let k1 = knife.update(0.1, &kc);
         let k2 = knife.update(0.25, &kc);
         assert!(
-            k1.shots.is_empty() && k1.swing && k1.swing_second && k2.shots.len() == 1 && k2.shots[0].power == 1.5 && k2.shots[0].max_distance == 1.8 && k2.shots[0].kind == HitType::Wound,
+            k1.shots.is_empty()
+                && k1.swing
+                && k1.swing_second
+                && k2.shots.len() == 1
+                && k2.shots[0].power == 1.5
+                && k2.shots[0].max_distance == 1.8
+                && k2.shots[0].kind == HitType::Wound,
             "the knife's second attack lands after the swing"
         );
 
         // A rifle in hand without an actor: ten shots a second, the magazine and the wear.
         let mut rifle = Weapon::default();
-        let rifle_item = Rc::new(RefCell::new(Item { section: "wpn_ak".to_string(), ammo: 30, ..Item::default() }));
+        let rifle_item = Rc::new(RefCell::new(Item {
+            section: "wpn_ak".to_string(),
+            ammo: 30,
+            ..Item::default()
+        }));
         rifle.bind(Some(rifle_item.clone()), Some(ak.clone()), Some(catalogue));
-        assert!(rifle.fire_mode() == -1 && rifle.params().is_some_and(|p| Rc::ptr_eq(p, &ak)), "automatic");
+        assert!(
+            rifle.fire_mode() == -1 && rifle.params().is_some_and(|p| Rc::ptr_eq(p, &ak)),
+            "automatic"
+        );
         rifle.set_trigger(true);
         let mut shots = 0;
         for i in 0..60 {
-            let ctx = FireContext { time: i as f32 / 60.0, ..FireContext::default() };
+            let ctx = FireContext {
+                time: i as f32 / 60.0,
+                ..FireContext::default()
+            };
             shots += rifle.update(1.0 / 60.0, &ctx).shots.len() as i32;
         }
         rifle.set_trigger(false);
-        rifle.update(0.2, &FireContext { time: 1.2, ..FireContext::default() });
-        assert!((9..=11).contains(&shots) && rifle_item.borrow().ammo == 30 - shots, "600 rpm is ten a second");
-        assert!(rifle_item.borrow().condition < 1.0 && rifle_item.borrow().condition > 0.98, "shooting wears it");
+        rifle.update(
+            0.2,
+            &FireContext {
+                time: 1.2,
+                ..FireContext::default()
+            },
+        );
+        assert!(
+            (9..=11).contains(&shots) && rifle_item.borrow().ammo == 30 - shots,
+            "600 rpm is ten a second"
+        );
+        assert!(
+            rifle_item.borrow().condition < 1.0 && rifle_item.borrow().condition > 0.98,
+            "shooting wears it"
+        );
         assert!(rifle.recoil().pitch().abs() > 0.0, "the barrel climbs");
         rifle.prev_fire_mode();
         assert_eq!(rifle.fire_mode(), 1, "single shots");
         rifle.set_trigger(true);
         shots = 0;
         for i in 0..60 {
-            let ctx = FireContext { time: 2.0 + i as f32 / 60.0, ..FireContext::default() };
+            let ctx = FireContext {
+                time: 2.0 + i as f32 / 60.0,
+                ..FireContext::default()
+            };
             shots += rifle.update(1.0 / 60.0, &ctx).shots.len() as i32;
         }
         rifle.set_trigger(false);
         assert_eq!(shots, 1, "one press, one shot");
         rifle_item.borrow_mut().ammo = 0;
         rifle.set_trigger(true);
-        let f = rifle.update(0.2, &FireContext { time: 3.0, ..FireContext::default() });
+        let f = rifle.update(
+            0.2,
+            &FireContext {
+                time: 3.0,
+                ..FireContext::default()
+            },
+        );
         rifle.set_trigger(false);
-        assert!(f.empty_click && f.want_reload && f.shots.is_empty(), "empty, it clicks");
+        assert!(
+            f.empty_click && f.want_reload && f.shots.is_empty(),
+            "empty, it clicks"
+        );
 
         // Bullets
         let mut ballistics = BallisticsConfig::default();
         ballistics.load(&ini, "bullet_manager");
-        let mut shot = Shot { speed: 550.0, power: 0.31, impulse: 100.0, max_distance: 200.0, armor_piercing: 0.45, ..Shot::default() };
+        let mut shot = Shot {
+            speed: 550.0,
+            power: 0.31,
+            impulse: 100.0,
+            max_distance: 200.0,
+            armor_piercing: 0.45,
+            ..Shot::default()
+        };
         shot.origin[1] = 1.0;
         let mut b = Bullet::new(&shot, &ballistics);
         let (flying, _, to) = b.advance(0.1);
-        assert!(flying && to[2] > 45.0 && to[2] < 55.0 && to[1] < 1.0, "slows in the air and drops");
+        assert!(
+            flying && to[2] > 45.0 && to[2] < 55.0 && to[1] < 1.0,
+            "slows in the air and drops"
+        );
         let speed = b.speed();
         assert!(speed < 550.0 && speed > 400.0, "the air takes its speed");
-        let wood = GameMaterial { shoot_factor: 0.1, ..GameMaterial::default() };
+        let wood = GameMaterial {
+            shoot_factor: 0.1,
+            ..GameMaterial::default()
+        };
         let facing = [0.0f32, 0.0, -1.0];
         seed_game_random(7);
         let wooden = b.hit_surface(&to, &facing, Some(&wood));
-        assert!((wooden.pierced || wooden.ricochet) && !b.done() && wooden.power > 0.0 && wooden.power < 0.31, "through thin wood, the power left by its speed");
-        let steel = GameMaterial { shoot_factor: 5.0, flags: GameMaterial::NO_RICOCHET, ..GameMaterial::default() };
+        assert!(
+            (wooden.pierced || wooden.ricochet)
+                && !b.done()
+                && wooden.power > 0.0
+                && wooden.power < 0.31,
+            "through thin wood, the power left by its speed"
+        );
+        let steel = GameMaterial {
+            shoot_factor: 5.0,
+            flags: GameMaterial::NO_RICOCHET,
+            ..GameMaterial::default()
+        };
         let mut b2 = Bullet::new(&shot, &ballistics);
         let (_, _, to2) = b2.advance(0.05);
         let stuck = b2.hit_surface(&to2, &facing, Some(&steel));
-        assert!(stuck.stopped && b2.done() && stuck.impulse > 0.0, "stops in steel, pushing it");
+        assert!(
+            stuck.stopped && b2.done() && stuck.impulse > 0.0,
+            "stops in steel, pushing it"
+        );
         let mut b3 = Bullet::new(&shot, &ballistics);
         let mut stretches = 0;
         while b3.advance(0.05).0 && stretches < 100 {
             stretches += 1;
         }
-        assert!(b3.done() && (b3.fly_distance() - 200.0).abs() < 0.5, "done at its range");
+        assert!(
+            b3.done() && (b3.fly_distance() - 200.0).abs() < 0.5,
+            "done at its range"
+        );
         let h = b.make_hit(&wooden, "bip01_spine");
-        assert!(h.kind == HitType::FireWound && h.bone == "bip01_spine" && h.armor_piercing == 0.45, "the hit it makes");
+        assert!(
+            h.kind == HitType::FireWound && h.bone == "bip01_spine" && h.armor_piercing == 0.45,
+            "the hit it makes"
+        );
     }
 }

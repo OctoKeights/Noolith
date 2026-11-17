@@ -6,7 +6,13 @@ use std::sync::Mutex;
 
 /// Threads to use for `requested` (0 = one per core), never fewer than 1.
 pub fn thread_count(requested: usize) -> usize {
-    let count = if requested != 0 { requested } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) };
+    let count = if requested != 0 {
+        requested
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+    };
     count.max(1)
 }
 
@@ -29,7 +35,10 @@ where
             break;
         }
         if let Err(failure) = f(i) {
-            error.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_or_insert(failure);
+            error
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get_or_insert(failure);
             next.store(count, Ordering::SeqCst); // hand out no more work
             break;
         }
@@ -41,7 +50,10 @@ where
         }
         worker();
     });
-    match error.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()) {
+    match error
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+    {
         Some(failure) => Err(failure),
         None => Ok(()),
     }
@@ -72,6 +84,10 @@ mod tests {
             }
         });
         assert!(result == Err("worker failure".to_string()) && ran.load(Ordering::SeqCst) > 0);
-        assert!(parallel_for(0, 0, |_| Err("never".to_string())).is_ok() && thread_count(0) >= 1 && thread_count(3) == 3);
+        assert!(
+            parallel_for(0, 0, |_| Err("never".to_string())).is_ok()
+                && thread_count(0) >= 1
+                && thread_count(3) == 3
+        );
     }
 }

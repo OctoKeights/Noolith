@@ -12,24 +12,24 @@
 
 pub mod combat;
 pub mod convert;
+pub mod details;
+#[cfg(has_luajit)]
+pub mod game;
 pub mod game_graph;
 pub mod hud;
-pub mod details;
 pub mod ini;
 pub mod level_spawn;
 pub mod light_animations;
 pub mod particles;
 pub mod particles_gpu;
 pub mod saved_game;
+#[cfg(has_luajit)]
+pub mod script;
 pub mod sound;
 pub mod texture;
 pub mod video;
 pub mod weather;
 pub mod zone;
-#[cfg(has_luajit)]
-pub mod game;
-#[cfg(has_luajit)]
-pub mod script;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
@@ -44,10 +44,16 @@ pub struct NoolithStr {
 }
 
 impl NoolithStr {
-    pub const EMPTY: NoolithStr = NoolithStr { data: std::ptr::null(), size: 0 };
+    pub const EMPTY: NoolithStr = NoolithStr {
+        data: std::ptr::null(),
+        size: 0,
+    };
 
     pub fn of(bytes: &[u8]) -> NoolithStr {
-        NoolithStr { data: bytes.as_ptr().cast(), size: bytes.len() }
+        NoolithStr {
+            data: bytes.as_ptr().cast(),
+            size: bytes.len(),
+        }
     }
 
     /// The bytes (none for a null pointer).
@@ -137,7 +143,11 @@ pub(crate) fn guard<T>(failed: T, call: impl FnOnce() -> Result<T, String>) -> T
             failed
         }
         Err(panic) => {
-            let text = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_else(|| "a panic".to_string());
+            let text = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "a panic".to_string());
             set_error(&format!("internal error: {text}"));
             failed
         }

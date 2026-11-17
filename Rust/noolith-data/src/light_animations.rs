@@ -23,7 +23,12 @@ pub struct LightAnimation {
 
 impl Default for LightAnimation {
     fn default() -> LightAnimation {
-        LightAnimation { name: String::new(), fps: 15.0, frame_count: 1, keys: BTreeMap::new() }
+        LightAnimation {
+            name: String::new(),
+            fps: 15.0,
+            frame_count: 1,
+            keys: BTreeMap::new(),
+        }
     }
 }
 
@@ -59,14 +64,17 @@ impl LightAnimation {
         let previous = self.keys.range(..frame).next_back();
         match (previous, next) {
             (Some((_, &color)), None) | (None, Some((_, &color))) => color,
-            (Some((&from, &a)), Some((&to, &b))) => lerp(a, b, (frame - from) as f32 / (to - from) as f32),
+            (Some((&from, &a)), Some((&to, &b))) => {
+                lerp(a, b, (frame - from) as f32 / (to - from) as f32)
+            }
             (None, None) => 0xFFFF_FFFF,
         }
     }
 
     /// CLAItem::CalculateRGB: the colour at time t (s), looping.
     pub fn calculate(&self, t: f32) -> u32 {
-        let length = self.frame_count.max(1) as f32 / (if self.fps > 0.0 { self.fps } else { 15.0 });
+        let length =
+            self.frame_count.max(1) as f32 / (if self.fps > 0.0 { self.fps } else { 15.0 });
         let time = if t < 0.0 { 0.0 } else { t };
         let frame = ((time % length) * self.fps).floor() as i32;
         self.interpolate(frame.min(self.frame_count))
@@ -75,7 +83,12 @@ impl LightAnimation {
     /// The same, as 0..1 red, green, blue, alpha.
     pub fn color(&self, t: f32) -> [f32; 4] {
         let c = self.calculate(t);
-        [((c >> 16) & 0xFF) as f32 / 255.0, ((c >> 8) & 0xFF) as f32 / 255.0, (c & 0xFF) as f32 / 255.0, ((c >> 24) & 0xFF) as f32 / 255.0]
+        [
+            ((c >> 16) & 0xFF) as f32 / 255.0,
+            ((c >> 8) & 0xFF) as f32 / 255.0,
+            (c & 0xFF) as f32 / 255.0,
+            ((c >> 24) & 0xFF) as f32 / 255.0,
+        ]
     }
 }
 
@@ -105,7 +118,9 @@ impl LightAnimationLibrary {
         if let Some(mut chunk) = file.chunk(CHUNK_VERSION) {
             version = chunk.u16()?;
         }
-        let Some(list) = file.chunk(CHUNK_ITEM_LIST) else { return Ok(None) };
+        let Some(list) = file.chunk(CHUNK_ITEM_LIST) else {
+            return Ok(None);
+        };
         let mut items = Vec::new();
         let mut id = 0u32;
         while let Some(item) = list.chunk(id) {
@@ -123,7 +138,8 @@ impl LightAnimationLibrary {
                     let mut color = keys.u32()?;
                     if version == 0 {
                         // subst_alpha(bgr2rgb(c), alpha(c)): the old files kept blue in the low byte.
-                        color = (color & 0xFF00_FF00) | ((color >> 16) & 0xFF) | ((color & 0xFF) << 16);
+                        color =
+                            (color & 0xFF00_FF00) | ((color >> 16) & 0xFF) | ((color & 0xFF) << 16);
                     }
                     animation.keys.insert(frame, color);
                 }
@@ -165,7 +181,11 @@ mod tests {
             keys.extend_from_slice(&frame.to_le_bytes());
             keys.extend_from_slice(&color.to_le_bytes());
         }
-        let item = [chunk(CHUNK_ITEM_COMMON, &common), chunk(CHUNK_ITEM_KEYS, &keys)].concat();
+        let item = [
+            chunk(CHUNK_ITEM_COMMON, &common),
+            chunk(CHUNK_ITEM_KEYS, &keys),
+        ]
+        .concat();
         let list = chunk(CHUNK_ITEM_LIST, &chunk(0, &item));
         match version {
             Some(v) => [chunk(CHUNK_VERSION, &v.to_le_bytes()), list].concat(),
@@ -178,7 +198,12 @@ mod tests {
         let mut lanims = LightAnimationLibrary::default();
         assert!(lanims.load(&library(Some(1))));
         let fire = lanims.find("FIRE\\red").unwrap();
-        assert!(fire.fps == 10.0 && fire.frame_count == 20 && fire.keys.len() == 2 && lanims.items().len() == 1);
+        assert!(
+            fire.fps == 10.0
+                && fire.frame_count == 20
+                && fire.keys.len() == 2
+                && lanims.items().len() == 1
+        );
         assert_eq!(fire.interpolate(0), 0xFF10_2030);
         assert_eq!(fire.interpolate(5), 0xFF20_3040); // half way
         assert_eq!(fire.interpolate(15), 0xFF30_4050); // past the last key
@@ -186,7 +211,10 @@ mod tests {
         assert_eq!(fire.calculate(0.5), 0xFF20_3040);
         assert_eq!(fire.calculate(2.5), 0xFF20_3040); // loops every 2 s
         assert_eq!(fire.calculate(-1.0), 0xFF10_2030);
-        assert_eq!(fire.color(0.0), [16.0 / 255.0, 32.0 / 255.0, 48.0 / 255.0, 1.0]);
+        assert_eq!(
+            fire.color(0.0),
+            [16.0 / 255.0, 32.0 / 255.0, 48.0 / 255.0, 1.0]
+        );
         assert_eq!(LightAnimation::default().calculate(1.0), 0xFFFF_FFFF);
 
         // The old files kept blue in the low byte.

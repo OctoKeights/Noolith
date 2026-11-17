@@ -96,7 +96,11 @@ fn dot(a: PVec, b: PVec) -> f32 {
 
 /// pVector ^ pVector
 fn cross(a: PVec, b: PVec) -> PVec {
-    PVec::new(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    PVec::new(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
 }
 
 fn length2(a: PVec) -> f32 {
@@ -123,11 +127,19 @@ fn normalize(a: PVec) -> PVec {
 
 /// Fmatrix (row vectors): p' = p.x * i + p.y * j + p.z * k + c
 fn transform_tiny(m: &[f32; 16], p: PVec) -> PVec {
-    PVec::new(p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12], p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13], p.x * m[2] + p.y * m[6] + p.z * m[10] + m[14])
+    PVec::new(
+        p.x * m[0] + p.y * m[4] + p.z * m[8] + m[12],
+        p.x * m[1] + p.y * m[5] + p.z * m[9] + m[13],
+        p.x * m[2] + p.y * m[6] + p.z * m[10] + m[14],
+    )
 }
 
 fn transform_dir(m: &[f32; 16], p: PVec) -> PVec {
-    PVec::new(p.x * m[0] + p.y * m[4] + p.z * m[8], p.x * m[1] + p.y * m[5] + p.z * m[9], p.x * m[2] + p.y * m[6] + p.z * m[10])
+    PVec::new(
+        p.x * m[0] + p.y * m[4] + p.z * m[8],
+        p.x * m[1] + p.y * m[5] + p.z * m[9],
+        p.x * m[2] + p.y * m[6] + p.z * m[10],
+    )
 }
 
 // psystem.h: PDomainType
@@ -315,13 +327,29 @@ fn transform_domain(input: &PDomain, m: &[f32; 16]) -> PDomain {
     match input.kind {
         PD_BOX => {
             // Fbox::xform: the transformed min corner, grown by the three transformed edges
-            let edges = [PVec::new(m[0], m[1], m[2]) * (input.p2.x - input.p1.x), PVec::new(m[4], m[5], m[6]) * (input.p2.y - input.p1.y), PVec::new(m[8], m[9], m[10]) * (input.p2.z - input.p1.z)];
+            let edges = [
+                PVec::new(m[0], m[1], m[2]) * (input.p2.x - input.p1.x),
+                PVec::new(m[4], m[5], m[6]) * (input.p2.y - input.p1.y),
+                PVec::new(m[8], m[9], m[10]) * (input.p2.z - input.p1.z),
+            ];
             let mut mn = transform_tiny(m, input.p1);
             let mut mx = mn;
             for e in edges {
-                *(if e.x.is_sign_negative() { &mut mn.x } else { &mut mx.x }) += e.x;
-                *(if e.y.is_sign_negative() { &mut mn.y } else { &mut mx.y }) += e.y;
-                *(if e.z.is_sign_negative() { &mut mn.z } else { &mut mx.z }) += e.z;
+                *(if e.x.is_sign_negative() {
+                    &mut mn.x
+                } else {
+                    &mut mx.x
+                }) += e.x;
+                *(if e.y.is_sign_negative() {
+                    &mut mn.y
+                } else {
+                    &mut mx.y
+                }) += e.y;
+                *(if e.z.is_sign_negative() {
+                    &mut mn.z
+                } else {
+                    &mut mx.z
+                }) += e.z;
             }
             out.p1 = mn;
             out.p2 = mx;
@@ -376,7 +404,11 @@ pub struct ParticleRandom {
 
 impl ParticleRandom {
     pub fn new(seed: u32, step: u32, action: u32, index: u32) -> ParticleRandom {
-        ParticleRandom { hold: particle_hash(seed ^ particle_hash(step ^ particle_hash(action ^ particle_hash(index)))) }
+        ParticleRandom {
+            hold: particle_hash(
+                seed ^ particle_hash(step ^ particle_hash(action ^ particle_hash(index))),
+            ),
+        }
     }
 
     pub fn i(&mut self) -> i32 {
@@ -397,7 +429,13 @@ impl ParticleRandom {
 /// Seed of a child effect started by particle `index` of an effect (kind: 0 on birth, 1 on
 /// play, 2 on death).
 pub fn particle_child_seed(parent_seed: u32, step: u32, kind: u32, index: u32) -> u32 {
-    particle_hash(parent_seed ^ particle_hash(0xC41D_0000u32.wrapping_add(kind) ^ particle_hash(step ^ particle_hash(index.wrapping_add(0x51_ED27)))))
+    particle_hash(
+        parent_seed
+            ^ particle_hash(
+                0xC41D_0000u32.wrapping_add(kind)
+                    ^ particle_hash(step ^ particle_hash(index.wrapping_add(0x51_ED27))),
+            ),
+    )
 }
 
 /// Seed of a group item's effect.
@@ -501,7 +539,14 @@ fn generate(d: &PDomain, r: &mut ParticleRandom) -> PVec {
 /// pDomain::Within
 fn within(d: &PDomain, pos: PVec, r: &mut ParticleRandom) -> bool {
     match d.kind {
-        PD_BOX => !(pos.x < d.p1.x || pos.x > d.p2.x || pos.y < d.p1.y || pos.y > d.p2.y || pos.z < d.p1.z || pos.z > d.p2.z),
+        PD_BOX => {
+            !(pos.x < d.p1.x
+                || pos.x > d.p2.x
+                || pos.y < d.p1.y
+                || pos.y > d.p2.y
+                || pos.z < d.p1.z
+                || pos.z > d.p2.z)
+        }
         PD_PLANE => dot(pos, d.p2) >= -d.radius1,
         PD_SPHERE => {
             let r_sqr = length2(pos - d.p1);
@@ -516,7 +561,8 @@ fn within(d: &PDomain, pos: PVec, r: &mut ParticleRandom) -> bool {
             let xrad = x - d.p2 * dist;
             let r_sqr = length2(xrad);
             if d.kind == PD_CONE {
-                r_sqr <= (dist * d.radius1) * (dist * d.radius1) && r_sqr >= (dist * d.radius2) * (dist * d.radius2)
+                r_sqr <= (dist * d.radius1) * (dist * d.radius1)
+                    && r_sqr >= (dist * d.radius2) * (dist * d.radius2)
             } else {
                 r_sqr <= d.radius1_sqr && r_sqr >= d.radius2 * d.radius2
             }
@@ -537,7 +583,17 @@ fn read_vec(r: &mut ByteReader) -> Result<PVec, String> {
 }
 
 fn read_domain(r: &mut ByteReader) -> Result<PDomain, String> {
-    Ok(PDomain { kind: r.u32()?, p1: read_vec(r)?, p2: read_vec(r)?, u: read_vec(r)?, v: read_vec(r)?, radius1: r.f32()?, radius2: r.f32()?, radius1_sqr: r.f32()?, radius2_sqr: r.f32()? })
+    Ok(PDomain {
+        kind: r.u32()?,
+        p1: read_vec(r)?,
+        p2: read_vec(r)?,
+        u: read_vec(r)?,
+        v: read_vec(r)?,
+        radius1: r.f32()?,
+        radius2: r.f32()?,
+        radius1_sqr: r.f32()?,
+        radius2_sqr: r.f32()?,
+    })
 }
 
 /// particle_actions_collection_io.cpp. `soc_target_color`: Shadow of Chernobyl's PATargetColor
@@ -552,7 +608,11 @@ fn read_actions(mut r: ByteReader, soc_target_color: bool) -> Result<Option<Vec<
         return Ok(None);
     }
     for _ in 0..count {
-        let mut a = PAction { kind: r.u32()?, flags: r.u32()?, ..Default::default() };
+        let mut a = PAction {
+            kind: r.u32()?,
+            flags: r.u32()?,
+            ..Default::default()
+        };
         r.u32()?; // type again
         match a.kind {
             // Avoid: position; look_ahead, magnitude, epsilon
@@ -614,7 +674,9 @@ fn read_actions(mut r: ByteReader, soc_target_color: bool) -> Result<Option<Vec<
                     a.f[i] = r.f32()?;
                 }
             }
-            PA_RANDOM_ACCEL | PA_RANDOM_DISPLACE | PA_RANDOM_VELOCITY => a.domain[0] = read_domain(&mut r)?,
+            PA_RANDOM_ACCEL | PA_RANDOM_DISPLACE | PA_RANDOM_VELOCITY => {
+                a.domain[0] = read_domain(&mut r)?
+            }
             PA_RESTORE => a.f[0] = r.f32()?, // time_left
             // kill_inside; position / velocity
             PA_SINK | PA_SINK_VELOCITY => {
@@ -691,7 +753,10 @@ impl NoiseTables {
     fn new() -> NoiseTables {
         // noise3Init, with MSVC's rand() after srand(1). (The tables start as zeros, as the
         // game's statics do: the shuffle reads one entry past those it has filled.)
-        let mut t = NoiseTables { p: [0; B + B + 2], g: [[0.0; 3]; B + B + 2] };
+        let mut t = NoiseTables {
+            p: [0; B + B + 2],
+            g: [[0.0; 3]; B + B + 2],
+        };
         let mut holdrand = 1u32;
         let mut rnd = || {
             holdrand = holdrand.wrapping_mul(214_013).wrapping_add(2_531_011);
@@ -824,7 +889,9 @@ pub struct ParticleLibrary {
 /// decode; an error for one cut short.
 fn read_effect(c: &ByteReader) -> Result<Option<ParticleEffectDef>, String> {
     let mut e = ParticleEffectDef::default();
-    let Some(mut version) = c.chunk(1) else { return Ok(None) };
+    let Some(mut version) = c.chunk(1) else {
+        return Ok(None);
+    };
     if version.u16()? != 1 {
         return Ok(None);
     }
@@ -835,7 +902,11 @@ fn read_effect(c: &ByteReader) -> Result<Option<ParticleEffectDef>, String> {
     }
     let actions = c.require_chunk(4, "action list")?;
     // Call of Pripyat / Clear Sky layout first, then Shadow of Chernobyl's
-    let try_read = |soc: bool| read_actions(ByteReader::new(actions.data()), soc).ok().flatten();
+    let try_read = |soc: bool| {
+        read_actions(ByteReader::new(actions.data()), soc)
+            .ok()
+            .flatten()
+    };
     match try_read(false).or_else(|| try_read(true)) {
         Some(read) => e.actions = read,
         None => return Ok(None),
@@ -855,7 +926,9 @@ fn read_effect(c: &ByteReader) -> Result<Option<ParticleEffectDef>, String> {
             e.frame_count = f.u32()? as i32;
             e.frame_speed = f.f32()?;
             if e.frame_dim_x <= 0 || e.frame_count <= 0 {
-                e.flags &= !(ParticleEffectDef::FRAMED | ParticleEffectDef::ANIMATED | ParticleEffectDef::RANDOM_FRAME);
+                e.flags &= !(ParticleEffectDef::FRAMED
+                    | ParticleEffectDef::ANIMATED
+                    | ParticleEffectDef::RANDOM_FRAME);
             }
         }
     }
@@ -888,11 +961,16 @@ fn read_effect(c: &ByteReader) -> Result<Option<ParticleEffectDef>, String> {
 
 /// CPGDef::Load.
 fn read_group(c: &ByteReader) -> Result<Option<ParticleGroupDef>, String> {
-    let Some(mut version) = c.chunk(1) else { return Ok(None) };
+    let Some(mut version) = c.chunk(1) else {
+        return Ok(None);
+    };
     if version.u16()? != 3 {
         return Ok(None);
     }
-    let mut g = ParticleGroupDef { name: key(&c.require_chunk(2, "group name")?.string_z()), ..Default::default() };
+    let mut g = ParticleGroupDef {
+        name: key(&c.require_chunk(2, "group name")?.string_z()),
+        ..Default::default()
+    };
     if let Some(mut f) = c.chunk(3).filter(|f| f.size() >= 4) {
         g.flags = f.u32()?;
     }
@@ -989,7 +1067,9 @@ impl ParticleLibrary {
 
     /// Index of one of this library's definitions in [`ParticleLibrary::effect_at`]'s order.
     pub fn index_of(&self, def: &ParticleEffectDef) -> Option<usize> {
-        self.effects.iter().position(|e| std::ptr::eq(Arc::as_ptr(e), def))
+        self.effects
+            .iter()
+            .position(|e| std::ptr::eq(Arc::as_ptr(e), def))
     }
 }
 
@@ -1053,7 +1133,18 @@ pub struct ParticleSprite {
 
 impl Default for ParticleSprite {
     fn default() -> ParticleSprite {
-        ParticleSprite { mode: 0, pos: PVec::default(), dir: PVec::default(), t: PVec::default(), r: PVec::default(), rx: 0.0, ry: 0.0, sina: 0.0, cosa: 1.0, uv: [0.0, 0.0, 1.0, 1.0] }
+        ParticleSprite {
+            mode: 0,
+            pos: PVec::default(),
+            dir: PVec::default(),
+            t: PVec::default(),
+            r: PVec::default(),
+            rx: 0.0,
+            ry: 0.0,
+            sina: 0.0,
+            cosa: 1.0,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        }
     }
 }
 
@@ -1099,7 +1190,11 @@ impl ParticleEffect {
             step: 0,
             mem_dt: 0,
             // CParticleEffect::Compile
-            elapsed_limit: if def.flags & ParticleEffectDef::TIME_LIMIT != 0 { def.time_limit } else { 0.0 },
+            elapsed_limit: if def.flags & ParticleEffectDef::TIME_LIMIT != 0 {
+                def.time_limit
+            } else {
+                0.0
+            },
             playing: false,
             deferred_stop: false,
             ray_pick: None,
@@ -1154,12 +1249,21 @@ impl ParticleEffect {
     /// transform, the rest only its translation; each action's Transform() rebuilds its world
     /// copy from the stored (local) one.)
     pub fn update_parent(&mut self, full: &[f32; 16], vel: PVec) {
-        let translation = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, full[12], full[13], full[14], 1.0];
+        let translation = [
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, full[12], full[13],
+            full[14], 1.0,
+        ];
         for (a, l) in self.actions.iter_mut().zip(&self.def.actions) {
-            let m = if a.flags & PAction::ALLOW_ROTATE != 0 { full } else { &translation };
+            let m = if a.flags & PAction::ALLOW_ROTATE != 0 {
+                full
+            } else {
+                &translation
+            };
             match a.kind {
                 PA_AVOID | PA_BOUNCE | PA_SINK => a.domain[0] = transform_domain(&l.domain[0], m),
-                PA_EXPLOSION | PA_ORBIT_POINT | PA_SCATTER => a.vec[0] = transform_tiny(m, l.vec[0]),
+                PA_EXPLOSION | PA_ORBIT_POINT | PA_SCATTER => {
+                    a.vec[0] = transform_tiny(m, l.vec[0])
+                }
                 PA_JET => {
                     a.vec[0] = transform_tiny(m, l.vec[0]);
                     a.domain[0] = transform_domain_dir(&l.domain[0], m);
@@ -1168,7 +1272,9 @@ impl ParticleEffect {
                     a.vec[0] = transform_tiny(m, l.vec[0]);
                     a.vec[1] = transform_dir(m, l.vec[1]);
                 }
-                PA_RANDOM_ACCEL | PA_RANDOM_DISPLACE | PA_RANDOM_VELOCITY | PA_SINK_VELOCITY => a.domain[0] = transform_domain_dir(&l.domain[0], m),
+                PA_RANDOM_ACCEL | PA_RANDOM_DISPLACE | PA_RANDOM_VELOCITY | PA_SINK_VELOCITY => {
+                    a.domain[0] = transform_domain_dir(&l.domain[0], m)
+                }
                 PA_SOURCE => {
                     a.domain[0] = transform_domain(&l.domain[0], m);
                     a.domain[1] = transform_domain_dir(&l.domain[1], m);
@@ -1242,16 +1348,40 @@ impl ParticleEffect {
 
     /// ParticleEffect::Add (and the birth callbacks: OnEffectParticleBirth, then the group's)
     #[allow(clippy::too_many_arguments)]
-    fn add(&mut self, pos: PVec, pos_b: PVec, size: PVec, rot: PVec, vel: PVec, color: u32, age: f32, random: &mut ParticleRandom, events: &mut dyn ParticleEvents) {
+    fn add(
+        &mut self,
+        pos: PVec,
+        pos_b: PVec,
+        size: PVec,
+        rot: PVec,
+        vel: PVec,
+        color: u32,
+        age: f32,
+        random: &mut ParticleRandom,
+        events: &mut dyn ParticleEvents,
+    ) {
         if self.particles.len() >= self.def.max_particles as usize {
             return;
         }
-        let mut p = Particle { pos, pos_b, size, rot: rot.x, vel, color, age, frame: 0, flags: 0 };
+        let mut p = Particle {
+            pos,
+            pos_b,
+            size,
+            rot: rot.x,
+            vel,
+            color,
+            age,
+            frame: 0,
+            flags: 0,
+        };
         let flags = self.def.flags;
         if flags & ParticleEffectDef::RANDOM_FRAME != 0 {
             p.frame = to_int((random.i_below(self.def.frame_count) as f32 * 255.0).floor()) as u16;
         }
-        if flags & ParticleEffectDef::ANIMATED != 0 && flags & ParticleEffectDef::RANDOM_PLAYBACK != 0 && random.i_below(2) != 0 {
+        if flags & ParticleEffectDef::ANIMATED != 0
+            && flags & ParticleEffectDef::RANDOM_PLAYBACK != 0
+            && random.i_below(2) != 0
+        {
             p.flags |= Particle::ANIMATE_CCW;
         }
         events.birth(self.seed, self.step, &mut p, self.particles.len() as u32);
@@ -1273,7 +1403,12 @@ impl ParticleEffect {
         let frame_count = self.def.frame_count as f32;
         let speed_fac = self.def.frame_speed * dt;
         for m in &mut self.particles {
-            let mut f = f32::from(m.frame) / 255.0 + (if m.flags & Particle::ANIMATE_CCW != 0 { -1.0 } else { 1.0 }) * speed_fac;
+            let mut f = f32::from(m.frame) / 255.0
+                + (if m.flags & Particle::ANIMATE_CCW != 0 {
+                    -1.0
+                } else {
+                    1.0
+                }) * speed_fac;
             if f > frame_count {
                 f -= frame_count;
             }
@@ -1286,7 +1421,9 @@ impl ParticleEffect {
 
     /// CPEDef::ExecuteCollision (static geometry only)
     fn collide(&mut self, dt: f32, events: &mut dyn ParticleEvents) {
-        let Some(ray_pick) = self.ray_pick.clone() else { return };
+        let Some(ray_pick) = self.ray_pick.clone() else {
+            return;
+        };
         let def = self.def.clone();
         let mut i = self.particles.len() as i32 - 1;
         while i >= 0 {
@@ -1311,7 +1448,8 @@ impl ParticleEffect {
                             if length2(vt) <= def.collide_sqr_cutoff {
                                 m.vel = vt - vn * def.collide_resilience;
                             } else {
-                                m.vel = vt * def.collide_one_minus_friction - vn * def.collide_resilience;
+                                m.vel = vt * def.collide_one_minus_friction
+                                    - vn * def.collide_resilience;
                             }
                             m.pos = m.pos_b + m.vel * dt;
                             pick_needed = true;
@@ -1360,9 +1498,20 @@ impl ParticleEffect {
                         let wx = u.y * v.z - u.z * v.y;
                         let wy = u.z * v.x - u.x * v.z;
                         let wz = u.x * v.y - u.y * v.x;
-                        let det = 1.0 / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy + v.z * wx * u.y + u.z * v.x * wy);
-                        let s1 = PVec::new(v.y * wz - v.z * wy, v.z * wx - v.x * wz, v.x * wy - v.y * wx) * det;
-                        let s2 = PVec::new(u.y * wz - u.z * wy, u.z * wx - u.x * wz, u.x * wy - u.y * wx) * -det;
+                        let det = 1.0
+                            / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
+                                + v.z * wx * u.y
+                                + u.z * v.x * wy);
+                        let s1 = PVec::new(
+                            v.y * wz - v.z * wy,
+                            v.z * wx - v.x * wz,
+                            v.x * wy - v.y * wx,
+                        ) * det;
+                        let s2 = PVec::new(
+                            u.y * wz - u.z * wy,
+                            u.z * wx - u.x * wz,
+                            u.x * wy - u.y * wx,
+                        ) * -det;
                         for m in &mut self.particles {
                             let pnext = m.pos + m.vel * dt * look_ahead;
                             let distold = dot(m.pos, position.p2) + position.radius1;
@@ -1390,7 +1539,10 @@ impl ParticleEffect {
                                 let fdist_sqr = length2(fofs);
                                 let gofs = (un * dot(un, foffset)) - foffset; // (sic: un, as in the game)
                                 let gdist_sqr = length2(gofs);
-                                if udist_sqr <= vdist_sqr && udist_sqr <= fdist_sqr && udist_sqr <= gdist_sqr {
+                                if udist_sqr <= vdist_sqr
+                                    && udist_sqr <= fdist_sqr
+                                    && udist_sqr <= gdist_sqr
+                                {
                                     s = uofs;
                                 } else if vdist_sqr <= fdist_sqr && vdist_sqr <= gdist_sqr {
                                     s = vofs;
@@ -1491,9 +1643,20 @@ impl ParticleEffect {
                         let wx = u.y * v.z - u.z * v.y;
                         let wy = u.z * v.x - u.x * v.z;
                         let wz = u.x * v.y - u.y * v.x;
-                        let det = 1.0 / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy + v.z * wx * u.y + u.z * v.x * wy);
-                        let s1 = PVec::new(v.y * wz - v.z * wy, v.z * wx - v.x * wz, v.x * wy - v.y * wx) * det;
-                        let s2 = PVec::new(u.y * wz - u.z * wy, u.z * wx - u.x * wz, u.x * wy - u.y * wx) * -det;
+                        let det = 1.0
+                            / (wz * u.x * v.y - wz * u.y * v.x - u.z * wx * v.y - u.x * v.z * wy
+                                + v.z * wx * u.y
+                                + u.z * v.x * wy);
+                        let s1 = PVec::new(
+                            v.y * wz - v.z * wy,
+                            v.z * wx - v.x * wz,
+                            v.x * wy - v.y * wx,
+                        ) * det;
+                        let s2 = PVec::new(
+                            u.y * wz - u.z * wy,
+                            u.z * wx - u.x * wz,
+                            u.x * wy - u.y * wx,
+                        ) * -det;
                         for m in &mut self.particles {
                             let pnext = m.pos + m.vel * dt;
                             let distold = dot(m.pos, position.p2) + position.radius1;
@@ -1507,11 +1670,19 @@ impl ParticleEffect {
                             let offset = phit - position.p1;
                             let upos = dot(offset, s1);
                             let vpos = dot(offset, s2);
-                            let outside = if position.kind == PD_TRIANGLE { upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0 } else { upos < 0.0 || upos > 1.0 || vpos < 0.0 || vpos > 1.0 };
+                            let outside = if position.kind == PD_TRIANGLE {
+                                upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0
+                            } else {
+                                upos < 0.0 || upos > 1.0 || vpos < 0.0 || vpos > 1.0
+                            };
                             if outside {
                                 continue;
                             }
-                            let nmag = if position.kind == PD_TRIANGLE { nv } else { dot(m.vel, position.p2) };
+                            let nmag = if position.kind == PD_TRIANGLE {
+                                nv
+                            } else {
+                                dot(m.vel, position.p2)
+                            };
                             respond(m, position.p2 * nmag);
                         }
                     }
@@ -1582,7 +1753,11 @@ impl ParticleEffect {
                 }
             }
             PA_DAMPING => {
-                let scale = PVec::new(1.0 - (1.0 - a.vec[0].x) * dt, 1.0 - (1.0 - a.vec[0].y) * dt, 1.0 - (1.0 - a.vec[0].z) * dt);
+                let scale = PVec::new(
+                    1.0 - (1.0 - a.vec[0].x) * dt,
+                    1.0 - (1.0 - a.vec[0].y) * dt,
+                    1.0 - (1.0 - a.vec[0].z) * dt,
+                );
                 for m in &mut self.particles {
                     let v_sqr = length2(m.vel);
                     if v_sqr >= a.f[0] && v_sqr <= a.f[1] {
@@ -1618,7 +1793,8 @@ impl ParticleEffect {
                         continue;
                     }
                     let m = &mut self.particles[i];
-                    m.vel = m.vel + tohim * (magdt / (tohimlen_sqr.sqrt() * (tohimlen_sqr + epsilon)));
+                    m.vel =
+                        m.vel + tohim * (magdt / (tohimlen_sqr.sqrt() * (tohimlen_sqr + epsilon)));
                 }
             }
             PA_GRAVITATE | PA_MATCH_VELOCITY => {
@@ -1633,7 +1809,11 @@ impl ParticleEffect {
                         if max_radius_sqr < P_MAXFLOAT && !(tohimlen_sqr < max_radius_sqr) {
                             continue;
                         }
-                        let acc = if a.kind == PA_GRAVITATE { tohim * (magdt / (tohimlen_sqr.sqrt() * (tohimlen_sqr + epsilon))) } else { self.particles[j].vel * (magdt / (tohimlen_sqr + epsilon)) };
+                        let acc = if a.kind == PA_GRAVITATE {
+                            tohim * (magdt / (tohimlen_sqr.sqrt() * (tohimlen_sqr + epsilon)))
+                        } else {
+                            self.particles[j].vel * (magdt / (tohimlen_sqr + epsilon))
+                        };
                         self.particles[i].vel = self.particles[i].vel + acc;
                         self.particles[j].vel = self.particles[j].vel - acc;
                     }
@@ -1744,14 +1924,18 @@ impl ParticleEffect {
                     let t_sqr_inv_2dt = dt * 2.0 / (t * t);
                     let t_cub_inv_3dt_sqr = dt_sqr * 3.0 / (t * t * t);
                     for m in &mut self.particles {
-                        let mut b = (-2.0 * t * m.vel.x + 3.0 * m.pos_b.x - 3.0 * m.pos.x) * t_sqr_inv_2dt;
-                        let mut c = (t * m.vel.x - m.pos_b.x - m.pos_b.x + m.pos.x + m.pos.x) * t_cub_inv_3dt_sqr;
+                        let mut b =
+                            (-2.0 * t * m.vel.x + 3.0 * m.pos_b.x - 3.0 * m.pos.x) * t_sqr_inv_2dt;
+                        let mut c = (t * m.vel.x - m.pos_b.x - m.pos_b.x + m.pos.x + m.pos.x)
+                            * t_cub_inv_3dt_sqr;
                         m.vel.x += c + b;
                         b = (-2.0 * t * m.vel.y + 3.0 * m.pos_b.y - 3.0 * m.pos.y) * t_sqr_inv_2dt;
-                        c = (t * m.vel.y - m.pos_b.y - m.pos_b.y + m.pos.y + m.pos.y) * t_cub_inv_3dt_sqr;
+                        c = (t * m.vel.y - m.pos_b.y - m.pos_b.y + m.pos.y + m.pos.y)
+                            * t_cub_inv_3dt_sqr;
                         m.vel.y += c + b;
                         b = (-2.0 * t * m.vel.z + 3.0 * m.pos_b.z - 3.0 * m.pos.z) * t_sqr_inv_2dt;
-                        c = (t * m.vel.z - m.pos_b.z - m.pos_b.z + m.pos.z + m.pos.z) * t_cub_inv_3dt_sqr;
+                        c = (t * m.vel.z - m.pos_b.z - m.pos_b.z + m.pos.z + m.pos.z)
+                            * t_cub_inv_3dt_sqr;
                         m.vel.z += c + b;
                     }
                 }
@@ -1762,7 +1946,12 @@ impl ParticleEffect {
                 while i >= 0 {
                     let mut r = rnd(i as u32);
                     let m = &self.particles[i as usize];
-                    if within(&a.domain[0], if a.kind == PA_SINK { m.pos } else { m.vel }, &mut r) == (a.u != 0) {
+                    if within(
+                        &a.domain[0],
+                        if a.kind == PA_SINK { m.pos } else { m.vel },
+                        &mut r,
+                    ) == (a.u != 0)
+                    {
                         self.remove(i as u32, events);
                     }
                     i -= 1;
@@ -1792,8 +1981,22 @@ impl ParticleEffect {
                         let ag = a.f[2] + n_rand(a.f[3], &mut r);
                         // (posB is an uninitialised local in the game when it doesn't track the
                         // position)
-                        let pos_b = if a.flags & PAction::VERTEX_B_TRACKS != 0 { pos } else { PVec::default() };
-                        self.add(pos, pos_b, siz, rt, vel, particle_color(a.f[0], col.x, col.y, col.z), ag, &mut r, events);
+                        let pos_b = if a.flags & PAction::VERTEX_B_TRACKS != 0 {
+                            pos
+                        } else {
+                            PVec::default()
+                        };
+                        self.add(
+                            pos,
+                            pos_b,
+                            siz,
+                            rt,
+                            vel,
+                            particle_color(a.f[0], col.x, col.y, col.z),
+                            ag,
+                            &mut r,
+                            events,
+                        );
                     }
                 }
             }
@@ -1816,7 +2019,12 @@ impl ParticleEffect {
                         continue;
                     }
                     let (r, g, b, al) = (m.r(), m.g(), m.b(), m.a()); // Fcolor::set(u32)
-                    m.color = particle_color(al + (a.f[0] - al) * scale_fac, r + (a.vec[0].x - r) * scale_fac, g + (a.vec[0].y - g) * scale_fac, b + (a.vec[0].z - b) * scale_fac);
+                    m.color = particle_color(
+                        al + (a.f[0] - al) * scale_fac,
+                        r + (a.vec[0].x - r) * scale_fac,
+                        g + (a.vec[0].y - g) * scale_fac,
+                        b + (a.vec[0].z - b) * scale_fac,
+                    );
                 }
             }
             PA_TARGET_SIZE => {
@@ -1908,7 +2116,15 @@ impl ParticleEffect {
     /// CParticleEffect::ParticleRenderStream (without bXFORM, which Noolith doesn't use)
     pub fn sprite(&self, m: &Particle) -> ParticleSprite {
         let def = &self.def;
-        let mut s = ParticleSprite { pos: m.pos, sina: m.rot.sin(), cosa: m.rot.cos(), uv: self.frame_uv(m), rx: m.size.x * 0.5, ry: m.size.y * 0.5, ..Default::default() };
+        let mut s = ParticleSprite {
+            pos: m.pos,
+            sina: m.rot.sin(),
+            cosa: m.rot.cos(),
+            uv: self.frame_uv(m),
+            rx: m.size.x * 0.5,
+            ry: m.size.y * 0.5,
+            ..Default::default()
+        };
         let mut speed = 0.0f32;
         let mut speed_calculated = false;
         let flags = def.flags;
@@ -1926,7 +2142,8 @@ impl ParticleEffect {
             if speed < EPS_S && flags & ParticleEffectDef::WORLD_ALIGN != 0 {
                 // M.setXYZ(ap) = setHPB(ap.y, ap.x, ap.z): T = M.k, R = M.i
                 let (h, p, b) = (ap[1], ap[0], ap[2]);
-                let (sh, ch, sp, cp, sb, cb) = (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
+                let (sh, ch, sp, cp, sb, cb) =
+                    (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
                 let (cc, cs, sc, ss) = (ch * cb, ch * sb, sh * cb, sh * sb);
                 s.mode = 2;
                 s.r = PVec::new(cc - sp * ss, -cp * sb, sp * cs + sc);
@@ -1976,9 +2193,20 @@ pub struct ParticleGroupItemState {
 
 /// SItem::StartFreeChild / StartRelatedChild: Play, then UpdateParent at the particle (moving
 /// with it).
-fn make_child(def: &Option<Arc<ParticleEffectDef>>, ray_pick: &Option<ParticleRayPick>, parent_seed: u32, parent_step: u32, m: &Particle, kind: u32, index: u32) -> Option<ParticleEffect> {
+fn make_child(
+    def: &Option<Arc<ParticleEffectDef>>,
+    ray_pick: &Option<ParticleRayPick>,
+    parent_seed: u32,
+    parent_step: u32,
+    m: &Particle,
+    kind: u32,
+    index: u32,
+) -> Option<ParticleEffect> {
     let def = def.as_ref()?;
-    let mut c = ParticleEffect::new(def, particle_child_seed(parent_seed, parent_step, kind, index));
+    let mut c = ParticleEffect::new(
+        def,
+        particle_child_seed(parent_seed, parent_step, kind, index),
+    );
     c.ray_pick = ray_pick.clone();
     let vel = div(m.pos - m.pos_b, DT_STEP);
     c.play();
@@ -1988,7 +2216,9 @@ fn make_child(def: &Option<Arc<ParticleEffectDef>>, ray_pick: &Option<ParticleRa
 
 /// The matrix that only moves to a point.
 fn at(pos: PVec) -> [f32; 16] {
-    [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, pos.x, pos.y, pos.z, 1.0]
+    [
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, pos.x, pos.y, pos.z, 1.0,
+    ]
 }
 
 /// OnGroupParticleBirth / OnGroupParticleDead for one item, while its effect runs.
@@ -2006,19 +2236,25 @@ impl ParticleEvents for ItemEvents<'_> {
     fn birth(&mut self, seed: u32, step: u32, m: &mut Particle, index: u32) {
         let it = self.item;
         if it.flags & ParticleGroupItem::ON_BIRTH_CHILD != 0 && !it.on_birth_child.is_empty() {
-            if let Some(c) = make_child(self.on_birth_child, self.ray_pick, seed, step, m, 0, index) {
+            if let Some(c) = make_child(self.on_birth_child, self.ray_pick, seed, step, m, 0, index)
+            {
                 self.free.push(c);
             }
         }
         if it.flags & ParticleGroupItem::ON_PLAY_CHILD != 0 {
-            let child = if it.on_play_child.is_empty() { None } else { make_child(self.on_play_child, self.ray_pick, seed, step, m, 1, index) };
+            let child = if it.on_play_child.is_empty() {
+                None
+            } else {
+                make_child(self.on_play_child, self.ray_pick, seed, step, m, 1, index)
+            };
             self.related.push(child);
         }
     }
 
     fn dead(&mut self, seed: u32, step: u32, m: &mut Particle, index: u32) {
         let it = self.item;
-        if it.flags & ParticleGroupItem::ON_PLAY_CHILD != 0 && (index as usize) < self.related.len() {
+        if it.flags & ParticleGroupItem::ON_PLAY_CHILD != 0 && (index as usize) < self.related.len()
+        {
             // StopRelatedChild: stops it, moves it to the free list, last takes its place
             if let Some(mut c) = self.related.swap_remove(index as usize) {
                 c.stop(true);
@@ -2026,7 +2262,8 @@ impl ParticleEvents for ItemEvents<'_> {
             }
         }
         if it.flags & ParticleGroupItem::ON_DEAD_CHILD != 0 && !it.on_dead_child.is_empty() {
-            if let Some(c) = make_child(self.on_dead_child, self.ray_pick, seed, step, m, 2, index) {
+            if let Some(c) = make_child(self.on_dead_child, self.ray_pick, seed, step, m, 2, index)
+            {
                 self.free.push(c);
             }
         }
@@ -2063,7 +2300,14 @@ impl ParticleGroup {
                 },
             })
             .collect();
-        ParticleGroup { def: def.clone(), items, ray_pick: None, time: 0.0, playing: false, deferred_stop: false }
+        ParticleGroup {
+            def: def.clone(),
+            items,
+            ray_pick: None,
+            time: 0.0,
+            playing: false,
+            deferred_stop: false,
+        }
     }
 
     pub fn def(&self) -> &Arc<ParticleGroupDef> {
@@ -2101,7 +2345,12 @@ impl ParticleGroup {
 
     pub fn set_ray_pick(&mut self, pick: Option<ParticleRayPick>) {
         for s in &mut self.items {
-            for effect in s.effect.iter_mut().chain(s.related.iter_mut().flatten()).chain(s.free.iter_mut()) {
+            for effect in s
+                .effect
+                .iter_mut()
+                .chain(s.related.iter_mut().flatten())
+                .chain(s.free.iter_mut())
+            {
                 effect.ray_pick = pick.clone();
             }
         }
@@ -2115,12 +2364,32 @@ impl ParticleGroup {
     /// CParticleGroup::SItem::OnFrame
     fn item_on_frame(&mut self, i: usize, ms: u32, playing: &mut bool) {
         let def = &self.def.items[i];
-        let ParticleGroupItemState { effect, related, free, on_play_child, on_birth_child, on_dead_child } = &mut self.items[i];
+        let ParticleGroupItemState {
+            effect,
+            related,
+            free,
+            on_play_child,
+            on_birth_child,
+            on_dead_child,
+        } = &mut self.items[i];
         if let Some(effect) = effect {
-            effect.on_frame_with(ms, &mut ItemEvents { item: def, related, free, on_play_child, on_birth_child, on_dead_child, ray_pick: &self.ray_pick });
+            effect.on_frame_with(
+                ms,
+                &mut ItemEvents {
+                    item: def,
+                    related,
+                    free,
+                    on_play_child,
+                    on_birth_child,
+                    on_dead_child,
+                    ray_pick: &self.ray_pick,
+                },
+            );
             if effect.is_playing() {
                 *playing = true;
-                if def.flags & ParticleGroupItem::ON_PLAY_CHILD != 0 && !def.on_play_child.is_empty() {
+                if def.flags & ParticleGroupItem::ON_PLAY_CHILD != 0
+                    && !def.on_play_child.is_empty()
+                {
                     for (m, child) in effect.particles().iter().zip(related.iter_mut()) {
                         if let Some(child) = child {
                             child.update_parent(&at(m.pos), div(m.pos - m.pos_b, DT_STEP));
@@ -2186,7 +2455,12 @@ impl ParticleGroup {
 }
 
 fn item_stop(s: &mut ParticleGroupItemState, deferred: bool) {
-    for effect in s.effect.iter_mut().chain(s.related.iter_mut().flatten()).chain(s.free.iter_mut()) {
+    for effect in s
+        .effect
+        .iter_mut()
+        .chain(s.related.iter_mut().flatten())
+        .chain(s.free.iter_mut())
+    {
         effect.stop(deferred);
     }
     if !deferred {
@@ -2289,7 +2563,12 @@ impl ParticlePlayer {
         }
         if let Some(group) = &self.group {
             for (i, s) in group.items().iter().enumerate() {
-                for effect in s.effect.iter().chain(s.related.iter().flatten()).chain(s.free.iter()) {
+                for effect in s
+                    .effect
+                    .iter()
+                    .chain(s.related.iter().flatten())
+                    .chain(s.free.iter())
+                {
                     f(effect, i);
                 }
             }
@@ -2367,7 +2646,10 @@ mod tests {
         items.extend_from_slice(b"zones\\steam\0\0\0fx\\spark\0");
         f32(&mut items, 0.0);
         f32(&mut items, 10.0);
-        u32(&mut items, ParticleGroupItem::ENABLED | ParticleGroupItem::ON_DEAD_CHILD);
+        u32(
+            &mut items,
+            ParticleGroupItem::ENABLED | ParticleGroupItem::ON_DEAD_CHILD,
+        );
         let mut group = Vec::new();
         chunk(&mut group, 1, &3u16.to_le_bytes());
         chunk(&mut group, 2, b"zones\\steam_group\0");
@@ -2393,9 +2675,14 @@ mod tests {
         // starts one entry past the 256 it filled, so the table is not quite a permutation.)
         let (p, g) = (particle_noise_permutation(), particle_noise_gradients());
         assert_eq!((p.len(), g.len()), (514, 514));
-        assert!(p[256..].iter().zip(p).all(|(a, b)| a == b) && g[256..].iter().zip(g).all(|(a, b)| a == b));
+        assert!(
+            p[256..].iter().zip(p).all(|(a, b)| a == b)
+                && g[256..].iter().zip(g).all(|(a, b)| a == b)
+        );
         assert!(p.iter().all(|v| (0..256).contains(v)));
-        assert!(g[..256].iter().all(|v| ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() < 1e-5));
+        assert!(g[..256]
+            .iter()
+            .all(|v| ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() < 1e-5));
         assert_eq!(particle_noise3(PVec::new(3.0, -7.0, 12.0)), 0.0);
         assert!(particle_noise3(PVec::new(0.3, 0.6, 0.9)).abs() < 1.5);
     }
@@ -2407,9 +2694,22 @@ mod tests {
         // Sorted by name; found whatever the case or the slash.
         assert_eq!(lib.effect_at(0).name, "fx\\spark");
         let steam = lib.find_effect("ZONES\\steam").unwrap();
-        assert_eq!((steam.max_particles, steam.actions.len(), steam.shader.as_str()), (40, 3, "particles\\add"));
-        assert_eq!((lib.find_effect_index("zones/steam"), lib.index_of(steam)), (Some(1), Some(1)));
-        assert!(lib.find_effect("zones\\smoke").is_none() && lib.find_group("zones/steam_group").is_some());
+        assert_eq!(
+            (
+                steam.max_particles,
+                steam.actions.len(),
+                steam.shader.as_str()
+            ),
+            (40, 3, "particles\\add")
+        );
+        assert_eq!(
+            (lib.find_effect_index("zones/steam"), lib.index_of(steam)),
+            (Some(1), Some(1))
+        );
+        assert!(
+            lib.find_effect("zones\\smoke").is_none()
+                && lib.find_group("zones/steam_group").is_some()
+        );
 
         // 33 ms steps: two or three particles the first step (90 a second is 2.97 a step, the
         // fraction a matter of chance), at most three steps a frame.
@@ -2420,14 +2720,21 @@ mod tests {
         effect.on_frame(33);
         assert!((2..=3).contains(&effect.particles().len()) && effect.step_count() == 1);
         let p = effect.particles()[0];
-        assert!((p.pos.y - DT_STEP).abs() < 1e-6 && p.color == 0xFFFF_7F3F && p.size == PVec::new(0.5, 0.5, 0.5));
+        assert!(
+            (p.pos.y - DT_STEP).abs() < 1e-6
+                && p.color == 0xFFFF_7F3F
+                && p.size == PVec::new(0.5, 0.5, 0.5)
+        );
         effect.on_frame(1000);
         assert_eq!(effect.step_count(), 4);
         // No more than its 40, the oldest gone after half a second.
         for _ in 0..30 {
             effect.on_frame(33);
         }
-        assert!(effect.particles().len() <= 40 && effect.particles().iter().all(|p| p.age < 0.5 + DT_STEP));
+        assert!(
+            effect.particles().len() <= 40
+                && effect.particles().iter().all(|p| p.age < 0.5 + DT_STEP)
+        );
         // A deferred stop lets the particles there are die, then the effect has stopped.
         effect.stop(true);
         for _ in 0..20 {
@@ -2455,12 +2762,23 @@ mod tests {
         }
         // Half a second has not passed: no particle has died, so no spark has started.
         let item = &player.group().unwrap().items()[0];
-        assert!(item.effect.as_ref().is_some_and(|effect| !effect.particles().is_empty()) && item.free.is_empty());
+        assert!(
+            item.effect
+                .as_ref()
+                .is_some_and(|effect| !effect.particles().is_empty())
+                && item.free.is_empty()
+        );
         for _ in 0..12 {
             player.on_frame(33);
         }
         let item = &player.group().unwrap().items()[0];
-        assert!(!item.free.is_empty() && item.free.iter().all(|spark| spark.def().name == "fx\\spark"));
+        assert!(
+            !item.free.is_empty()
+                && item
+                    .free
+                    .iter()
+                    .all(|spark| spark.def().name == "fx\\spark")
+        );
         let mut effects = 0;
         player.for_each_effect(&mut |_, item| {
             assert_eq!(item, 0);

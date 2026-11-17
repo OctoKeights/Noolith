@@ -27,7 +27,11 @@ pub struct TradeTerms {
 
 impl Default for TradeTerms {
     fn default() -> TradeTerms {
-        TradeTerms { traders: RefCell::default(), buy_condition_factor: RefCell::default(), random: Cell::new(0x51ED_270B) }
+        TradeTerms {
+            traders: RefCell::default(),
+            buy_condition_factor: RefCell::default(),
+            random: Cell::new(0x51ED_270B),
+        }
     }
 }
 
@@ -47,7 +51,12 @@ impl Core {
 
     /// buy_item_condition_factor of a trader: they buy nothing in a worse condition.
     pub fn trader_buy_condition_factor(&self, id: u16) -> f32 {
-        self.trade.buy_condition_factor.borrow().get(&id).copied().unwrap_or(0.0)
+        self.trade
+            .buy_condition_factor
+            .borrow()
+            .get(&id)
+            .copied()
+            .unwrap_or(0.0)
     }
 }
 
@@ -68,14 +77,23 @@ fn condition(stack: &mut Stack, deal: TradeDeal) -> Result<i32, String> {
         core.with_trade_terms(id, |terms| terms.set_defaults(deal, friend as f32, enemy));
         return Ok(0);
     }
-    let Ok(ini) = stack.get::<ScriptIni>(2) else { return Ok(0) };
-    let Value::Str(section) = stack.value(3) else { return Ok(0) };
+    let Ok(ini) = stack.get::<ScriptIni>(2) else {
+        return Ok(0);
+    };
+    let Value::Str(section) = stack.value(3) else {
+        return Ok(0);
+    };
     if !ini.ini.borrow().section_exist(&section) {
-        core.log(LogLevel::Error, &format!("cannot find section {section} (the trade terms of {name})"));
+        core.log(
+            LogLevel::Error,
+            &format!("cannot find section {section} (the trade terms of {name})"),
+        );
         return Ok(0);
     }
     let system = core.system_ini();
-    core.with_trade_terms(id, |terms| terms.process(deal, &ini.ini.borrow(), &section, &system.borrow()));
+    core.with_trade_terms(id, |terms| {
+        terms.process(deal, &ini.ini.borrow(), &section, &system.borrow())
+    });
     Ok(0)
 }
 
@@ -85,19 +103,29 @@ fn condition(stack: &mut Stack, deal: TradeDeal) -> Result<i32, String> {
 fn buy_supplies(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let trader = this.try_borrow().map_err(q)?.desc.id;
-    let Some(alife) = core.alife() else { return Ok(0) };
-    let Ok(ini) = stack.get::<ScriptIni>(2) else { return Ok(0) };
-    let Value::Str(section) = stack.value(3) else { return Ok(0) };
+    let Some(alife) = core.alife() else {
+        return Ok(0);
+    };
+    let Ok(ini) = stack.get::<ScriptIni>(2) else {
+        return Ok(0);
+    };
+    let Value::Str(section) = stack.value(3) else {
+        return Ok(0);
+    };
     if !ini.ini.borrow().section_exist(&section) {
         return Ok(0);
     }
     if let Some(holder) = alife.object(trader) {
         let held = holder.borrow().children.clone();
         for id in held {
-            let Some(item) = alife.object(id) else { continue };
+            let Some(item) = alife.object(id) else {
+                continue;
+            };
             let keep = {
                 let i = item.borrow();
-                !i.kind.is(Kind::Item) || i.section_name == "bolt" || (i.kind.is(Kind::Pda) && i.original_owner == trader)
+                !i.kind.is(Kind::Item)
+                    || i.section_name == "bolt"
+                    || (i.kind.is(Kind::Pda) && i.original_owner == trader)
             };
             if !keep {
                 alife.release(core, &item);
@@ -107,7 +135,12 @@ fn buy_supplies(stack: &mut Stack) -> Result<i32, String> {
     // (The lines are read first: making an item runs the scripts.)
     let lines: Vec<(String, String)> = {
         let list = ini.ini.borrow();
-        (0..list.line_count(&section) as i32).filter_map(|k| list.read_line(&section, k).map(|line| (line.name.clone(), line.value.clone()))).collect()
+        (0..list.line_count(&section) as i32)
+            .filter_map(|k| {
+                list.read_line(&section, k)
+                    .map(|line| (line.name.clone(), line.value.clone()))
+            })
+            .collect()
     };
     let random = &core.trade.random;
     for (name, value) in lines {
@@ -115,18 +148,37 @@ fn buy_supplies(stack: &mut Stack) -> Result<i32, String> {
             continue;
         }
         let count = atoi(&get_item(&value, 0, ','));
-        let probability = if item_count(&value, ',') >= 2 { atof(&get_item(&value, 1, ',')) as f32 } else { 1.0 };
+        let probability = if item_count(&value, ',') >= 2 {
+            atof(&get_item(&value, 1, ',')) as f32
+        } else {
+            1.0
+        };
         for _ in 0..count.max(0) {
-            random.set(random.get().wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+            random.set(
+                random
+                    .get()
+                    .wrapping_mul(1_664_525)
+                    .wrapping_add(1_013_904_223),
+            );
             if ((random.get() >> 8) & 0xFFFF) as f32 / 65536.0 > probability {
                 continue;
             }
-            let Some(holder) = alife.object(trader) else { return Ok(0) };
+            let Some(holder) = alife.object(trader) else {
+                return Ok(0);
+            };
             let (position, level_vertex, game_vertex) = {
                 let h = holder.borrow();
                 (h.position, h.level_vertex_id, h.game_vertex_id)
             };
-            alife.spawn_item(core, &name, position, level_vertex, game_vertex, trader, true);
+            alife.spawn_item(
+                core,
+                &name,
+                position,
+                level_vertex,
+                game_vertex,
+                trader,
+                true,
+            );
         }
     }
     Ok(0)
@@ -146,21 +198,34 @@ pub(crate) fn add_trade(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
     class
         .function("buy_condition", f!(|s| condition(s, TradeDeal::Buy)))
         .function("sell_condition", f!(|s| condition(s, TradeDeal::Sell)))
-        .function("show_condition", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let id = this.try_borrow().map_err(q)?.desc.id;
-            let Ok(ini) = s.get::<ScriptIni>(2) else { return Ok(0) };
-            let Value::Str(section) = s.value(3) else { return Ok(0) };
-            core.with_trade_terms(id, |terms| terms.process_show(&ini.ini.borrow(), &section));
-            Ok(0)
-        }))
+        .function(
+            "show_condition",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let id = this.try_borrow().map_err(q)?.desc.id;
+                let Ok(ini) = s.get::<ScriptIni>(2) else {
+                    return Ok(0);
+                };
+                let Value::Str(section) = s.value(3) else {
+                    return Ok(0);
+                };
+                core.with_trade_terms(id, |terms| terms.process_show(&ini.ini.borrow(), &section));
+                Ok(0)
+            }),
+        )
         .function("buy_supplies", f!(buy_supplies))
-        .function("buy_item_condition_factor", f!(|s| {
-            let (core, this) = (core(s)?, this(s)?);
-            let id = this.try_borrow().map_err(q)?.desc.id;
-            core.trade.buy_condition_factor.borrow_mut().insert(id, s.number_lenient(2) as f32);
-            Ok(0)
-        }))
+        .function(
+            "buy_item_condition_factor",
+            f!(|s| {
+                let (core, this) = (core(s)?, this(s)?);
+                let id = this.try_borrow().map_err(q)?.desc.id;
+                core.trade
+                    .buy_condition_factor
+                    .borrow_mut()
+                    .insert(id, s.number_lenient(2) as f32);
+                Ok(0)
+            }),
+        )
 }
 
 #[cfg(test)]
@@ -187,13 +252,37 @@ mod tests {
         ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
-        assert_eq!(engine.lua().run_str("return alife():create('stalker', vector():set(3, 0, 4), 0, 0).id").unwrap(), vec![Value::Number(1.0)]);
-        engine.spawn_object(ObjectSpawn { id: 1, name: "sid".into(), section: "stalker".into(), ..ObjectSpawn::default() }).unwrap();
-        let run = |engine: &mut crate::Engine, code: &str| engine.lua().run_str(&format!("local sid = level.object_by_id(1) {code}")).unwrap();
+        assert_eq!(
+            engine
+                .lua()
+                .run_str("return alife():create('stalker', vector():set(3, 0, 4), 0, 0).id")
+                .unwrap(),
+            vec![Value::Number(1.0)]
+        );
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 1,
+                name: "sid".into(),
+                section: "stalker".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        let run = |engine: &mut crate::Engine, code: &str| {
+            engine
+                .lua()
+                .run_str(&format!("local sid = level.object_by_id(1) {code}"))
+                .unwrap()
+        };
 
         // Before the scripts say anything: the game's factors, everything dealt in.
         let core = engine.core();
-        assert_eq!(core.with_trade_terms(1, |terms| (terms.factors(TradeDeal::Buy, "medkit").friend_factor, terms.factors(TradeDeal::Buy, "medkit").enemy_factor)), (0.3, 0.6));
+        assert_eq!(
+            core.with_trade_terms(1, |terms| (
+                terms.factors(TradeDeal::Buy, "medkit").friend_factor,
+                terms.factors(TradeDeal::Buy, "medkit").enemy_factor
+            )),
+            (0.3, 0.6)
+        );
         assert_eq!(core.trader_buy_condition_factor(1), 0.0);
         run(&mut engine, "sid:buy_condition(terms, 'buy') sid:sell_condition(terms, 'sell') sid:show_condition(terms, 'show') sid:sell_condition(1.5, 2.5) sid:buy_item_condition_factor(0.4) sid:buy_condition(terms, 'nowhere')");
         let core = engine.core();
@@ -210,7 +299,13 @@ mod tests {
         });
         assert_eq!(seen, (true, false, 0.7, 2.0, 2.5, false, true));
         assert_eq!(core.trader_buy_condition_factor(1), 0.4);
-        assert!(log.borrow().iter().any(|line| line.contains("cannot find section nowhere (the trade terms of sid)")), "{:?}", log.borrow());
+        assert!(
+            log.borrow()
+                .iter()
+                .any(|line| line.contains("cannot find section nowhere (the trade terms of sid)")),
+            "{:?}",
+            log.borrow()
+        );
 
         // The supplies: what they had goes but the bolt; what the list gives comes.
         let seen = run(

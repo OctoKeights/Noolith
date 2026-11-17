@@ -145,7 +145,15 @@ impl Core {
         }
         let system = self.system_ini();
         let system = system.borrow();
-        let read = |file: &str| self.host().read_file(&format!("{}/{}", self.config_dir(), file.replace('\\', "/"))).map(|bytes| from_game_bytes(&bytes));
+        let read = |file: &str| {
+            self.host()
+                .read_file(&format!(
+                    "{}/{}",
+                    self.config_dir(),
+                    file.replace('\\', "/")
+                ))
+                .map(|bytes| from_game_bytes(&bytes))
+        };
         ServerObject::new(kind, section, Some(&system), &read)
     }
 
@@ -154,15 +162,29 @@ impl Core {
     pub fn vertex_position(&self, game_vertex: u16, level_vertex: u32) -> Fvector {
         let level_name = self.level_name();
         let mut graphs = self.graphs().borrow_mut();
-        let Some((point, on_level)) = graphs.game().filter(|graph| graph.valid_vertex_id(u32::from(game_vertex))).map(|graph| {
-            let v = &graph.vertices()[game_vertex as usize];
-            let current = if level_name.is_empty() { None } else { graph.find_level(&level_name) };
-            (v.level_point, current.is_some_and(|level| level.id == v.level_id))
-        }) else {
+        let Some((point, on_level)) = graphs
+            .game()
+            .filter(|graph| graph.valid_vertex_id(u32::from(game_vertex)))
+            .map(|graph| {
+                let v = &graph.vertices()[game_vertex as usize];
+                let current = if level_name.is_empty() {
+                    None
+                } else {
+                    graph.find_level(&level_name)
+                };
+                (
+                    v.level_point,
+                    current.is_some_and(|level| level.id == v.level_id),
+                )
+            })
+        else {
             return Fvector::default();
         };
         if on_level {
-            if let Some(level) = graphs.level(&level_name).filter(|level| level.valid_vertex_id(level_vertex)) {
+            if let Some(level) = graphs
+                .level(&level_name)
+                .filter(|level| level.valid_vertex_id(level_vertex))
+            {
                 let p = level.position(level_vertex);
                 return Fvector::new(p[0], p[1], p[2]);
             }
@@ -184,7 +206,9 @@ impl Core {
 
 /// The server object at `index`; anything else makes the call quiet.
 fn object(stack: &Stack, index: i32) -> Result<ServerRef, String> {
-    stack.with(index, |h: &ServerHandle| h.0.clone()).map_err(|_| QUIET.to_string())
+    stack
+        .with(index, |h: &ServerHandle| h.0.clone())
+        .map_err(|_| QUIET.to_string())
 }
 
 /// The server object at `index` if its class is `kind` or built on it.
@@ -209,7 +233,9 @@ fn trader(stack: &Stack) -> Result<ServerRef, String> {
 }
 
 fn packet(stack: &Stack, index: i32) -> Result<ScriptPacket, String> {
-    stack.with(index, |p: &ScriptPacket| p.clone()).map_err(|_| QUIET.to_string())
+    stack
+        .with(index, |p: &ScriptPacket| p.clone())
+        .map_err(|_| QUIET.to_string())
 }
 
 fn int(stack: &Stack, index: i32) -> i32 {
@@ -264,7 +290,9 @@ fn construct<const K: u16>(stack: &mut Stack) -> Result<Cse<K>, String> {
         lua_rawset(l, -3);
         lua_pop(l, 1);
     }
-    Ok(Cse { handle: ServerHandle(made) })
+    Ok(Cse {
+        handle: ServerHandle(made),
+    })
 }
 
 fn state_read<const K: u16>(s: &mut Stack) -> Result<i32, String> {
@@ -330,7 +358,13 @@ macro_rules! switch {
 switch!(can_switch_online, SWITCH_ONLINE, can_switch_online);
 switch!(can_switch_offline, SWITCH_OFFLINE, can_switch_offline);
 asks!(interactive, o, level, o.interactive(level), boolean);
-asks!(used_ai_locations, o, level, o.used_ai_locations(level), boolean);
+asks!(
+    used_ai_locations,
+    o,
+    level,
+    o.used_ai_locations(level),
+    boolean
+);
 asks!(can_save, o, level, o.can_save(level), boolean);
 asks!(g_team, o, level, f64::from(o.g_team(level)), number);
 asks!(g_squad, o, level, f64::from(o.g_squad(level)), number);
@@ -363,7 +397,11 @@ fn on_death<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     let Ok(o) = object(s, 1) else { return Ok(0) };
     // (The simulator's clock, for an object of the simulator's.)
     let in_simulator = o.borrow().in_simulator;
-    let time = s.core().filter(|_| in_simulator).and_then(|core| core.alife().map(|alife| alife.game_time(core))).unwrap_or(0);
+    let time = s
+        .core()
+        .filter(|_| in_simulator)
+        .and_then(|core| core.alife().map(|alife| alife.game_time(core)))
+        .unwrap_or(0);
     o.borrow_mut().on_death(Kind::from_number(K), time);
     Ok(0)
 }
@@ -380,7 +418,8 @@ fn update<const K: u16>(s: &mut Stack) -> Result<i32, String> {
             None => core.virtual_bool(&o, "interactive").map(|_| ()),
         }
     } else if level.is(Kind::Group) {
-        core.alife().map_or(Ok(()), |alife| alife.group_update(core, &o))
+        core.alife()
+            .map_or(Ok(()), |alife| alife.group_update(core, &o))
     } else {
         Ok(())
     };
@@ -400,7 +439,10 @@ fn on_unregister<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     };
     if group_id != 0xFFFF && in_simulator {
         if let Some(alife) = s.core().and_then(|core| core.alife()) {
-            if let Some(squad) = alife.object(group_id).filter(|squad| squad.borrow().kind.is(Kind::Group)) {
+            if let Some(squad) = alife
+                .object(group_id)
+                .filter(|squad| squad.borrow().kind.is(Kind::Group))
+            {
                 alife.group_unregister_member(&squad, id);
             }
         }
@@ -414,11 +456,22 @@ fn force_set_goodwill(s: &mut Stack) -> Result<i32, String> {
     let o = object_of(s, 1, Kind::Monster)?;
     let (goodwill, to) = (int(s, 2), int(s, 3) as u16);
     let Some(core) = s.core() else { return Ok(0) };
-    let Some(alife) = core.alife() else { return Ok(0) };
+    let Some(alife) = core.alife() else {
+        return Ok(0);
+    };
     let id = o.borrow().id;
     let community = alife.community_of(id);
-    let relation = alife.with_communities(core, |table| table.relation(community, alife.community_of(to)));
-    alife.set_goodwill(core, id, to, goodwill.wrapping_sub(alife.community_goodwill(community, to)).wrapping_sub(relation));
+    let relation = alife.with_communities(core, |table| {
+        table.relation(community, alife.community_of(to))
+    });
+    alife.set_goodwill(
+        core,
+        id,
+        to,
+        goodwill
+            .wrapping_sub(alife.community_goodwill(community, to))
+            .wrapping_sub(relation),
+    );
     Ok(0)
 }
 
@@ -469,7 +522,11 @@ fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
         if lua_pcall(l, 1, 1, 0) != 0 {
             let mut length = 0usize;
             let message = lua_tolstring(l, -1, &mut length);
-            let message = if message.is_null() { String::new() } else { from_game_bytes(std::slice::from_raw_parts(message.cast::<u8>(), length)) };
+            let message = if message.is_null() {
+                String::new()
+            } else {
+                from_game_bytes(std::slice::from_raw_parts(message.cast::<u8>(), length))
+            };
             lua_pop(l, 2);
             return Err(message);
         }
@@ -498,7 +555,9 @@ fn squad_members(stack: &mut Stack) -> Result<i32, String> {
     unsafe {
         let l = stack.l;
         lua_newtable(l);
-        let simulator = stack.core().and_then(|core| core.alife().map(|alife| (core, alife)));
+        let simulator = stack
+            .core()
+            .and_then(|core| core.alife().map(|alife| (core, alife)));
         for (i, id) in members.iter().enumerate() {
             lua_newtable(l);
             lua_pushnumber(l, f64::from(*id));
@@ -528,7 +587,10 @@ fn set_available_loopholes(stack: &mut Stack) -> Result<i32, String> {
                 if lua_type(l, -2) == LUA_TSTRING {
                     let mut length = 0usize;
                     let name = lua_tolstring(l, -2, &mut length);
-                    loopholes.push((from_game_bytes(std::slice::from_raw_parts(name.cast::<u8>(), length)), lua_toboolean(l, -1) != 0));
+                    loopholes.push((
+                        from_game_bytes(std::slice::from_raw_parts(name.cast::<u8>(), length)),
+                        lua_toboolean(l, -1) != 0,
+                    ));
                 }
                 lua_pop(l, 1);
             }
@@ -545,175 +607,443 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
     match kind {
         Kind::Abstract => {
             b = b
-                .property("id", f!(|s| { let v = object(s, 1)?.borrow().id; number(s, f64::from(v)) }), None)
-                .property("parent_id", f!(|s| { let v = object(s, 1)?.borrow().parent_id; number(s, f64::from(v)) }), None)
-                .property("script_version", f!(|s| { let v = object(s, 1)?.borrow().script_version; number(s, f64::from(v)) }), None)
-                .property("position", f!(|s| vector_property(s, Kind::Abstract, VectorField::Position)), Some(f!(|s| set_vector_property(s, Kind::Abstract, VectorField::Position))))
-                .property("angle", f!(|s| vector_property(s, Kind::Abstract, VectorField::Angle)), Some(f!(|s| set_vector_property(s, Kind::Abstract, VectorField::Angle))))
-                .function("name", f!(|s| { let v = object(s, 1)?.borrow().name_replace.clone(); text(s, &v) }))
-                .function("section_name", f!(|s| { let v = object(s, 1)?.borrow().section_name.clone(); text(s, &v) }))
-                .function("clsid", f!(|s| { let v = object(s, 1)?.borrow().script_clsid; number(s, f64::from(v)) }))
+                .property(
+                    "id",
+                    f!(|s| {
+                        let v = object(s, 1)?.borrow().id;
+                        number(s, f64::from(v))
+                    }),
+                    None,
+                )
+                .property(
+                    "parent_id",
+                    f!(|s| {
+                        let v = object(s, 1)?.borrow().parent_id;
+                        number(s, f64::from(v))
+                    }),
+                    None,
+                )
+                .property(
+                    "script_version",
+                    f!(|s| {
+                        let v = object(s, 1)?.borrow().script_version;
+                        number(s, f64::from(v))
+                    }),
+                    None,
+                )
+                .property(
+                    "position",
+                    f!(|s| vector_property(s, Kind::Abstract, VectorField::Position)),
+                    Some(f!(|s| set_vector_property(
+                        s,
+                        Kind::Abstract,
+                        VectorField::Position
+                    ))),
+                )
+                .property(
+                    "angle",
+                    f!(|s| vector_property(s, Kind::Abstract, VectorField::Angle)),
+                    Some(f!(|s| set_vector_property(
+                        s,
+                        Kind::Abstract,
+                        VectorField::Angle
+                    ))),
+                )
+                .function(
+                    "name",
+                    f!(|s| {
+                        let v = object(s, 1)?.borrow().name_replace.clone();
+                        text(s, &v)
+                    }),
+                )
+                .function(
+                    "section_name",
+                    f!(|s| {
+                        let v = object(s, 1)?.borrow().section_name.clone();
+                        text(s, &v)
+                    }),
+                )
+                .function(
+                    "clsid",
+                    f!(|s| {
+                        let v = object(s, 1)?.borrow().script_clsid;
+                        number(s, f64::from(v))
+                    }),
+                )
                 .function("spawn_ini", f!(spawn_ini))
                 // (The member is virtual: the object's own class reads.)
-                .function("UPDATE_Read", f!(|s| {
-                    let o = object(s, 1)?;
-                    let p = packet(s, 2)?;
-                    let mut o = o.try_borrow_mut().map_err(|_| QUIET.to_string())?;
-                    let mut p = p.0.try_borrow_mut().map_err(|_| QUIET.to_string())?;
-                    let kind = o.kind;
-                    o.update_read(kind, &mut p);
-                    Ok(0)
-                }))
+                .function(
+                    "UPDATE_Read",
+                    f!(|s| {
+                        let o = object(s, 1)?;
+                        let p = packet(s, 2)?;
+                        let mut o = o.try_borrow_mut().map_err(|_| QUIET.to_string())?;
+                        let mut p = p.0.try_borrow_mut().map_err(|_| QUIET.to_string())?;
+                        let kind = o.kind;
+                        o.update_read(kind, &mut p);
+                        Ok(0)
+                    }),
+                )
                 .function("UPDATE_Write", nothing);
         }
         Kind::ALifeObject => {
             b = b
-                .property("online", f!(|s| { let v = object_of(s, 1, Kind::ALifeObject)?.borrow().online; boolean(s, v) }), None)
+                .property(
+                    "online",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::ALifeObject)?.borrow().online;
+                        boolean(s, v)
+                    }),
+                    None,
+                )
                 .property(
                     "m_level_vertex_id",
-                    f!(|s| { let v = object_of(s, 1, Kind::ALifeObject)?.borrow().level_vertex_id; number(s, f64::from(v)) }),
-                    Some(f!(|s| { object_of(s, 1, Kind::ALifeObject)?.borrow_mut().level_vertex_id = f64_to_u32(s.number_lenient(2)); Ok(0) })),
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::ALifeObject)?.borrow().level_vertex_id;
+                        number(s, f64::from(v))
+                    }),
+                    Some(f!(|s| {
+                        object_of(s, 1, Kind::ALifeObject)?
+                            .borrow_mut()
+                            .level_vertex_id = f64_to_u32(s.number_lenient(2));
+                        Ok(0)
+                    })),
                 )
                 .property(
                     "m_game_vertex_id",
-                    f!(|s| { let v = object_of(s, 1, Kind::ALifeObject)?.borrow().game_vertex_id; number(s, f64::from(v)) }),
-                    Some(f!(|s| { object_of(s, 1, Kind::ALifeObject)?.borrow_mut().game_vertex_id = int(s, 2) as u16; Ok(0) })),
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::ALifeObject)?.borrow().game_vertex_id;
+                        number(s, f64::from(v))
+                    }),
+                    Some(f!(|s| {
+                        object_of(s, 1, Kind::ALifeObject)?
+                            .borrow_mut()
+                            .game_vertex_id = int(s, 2) as u16;
+                        Ok(0)
+                    })),
                 )
-                .property("m_story_id", f!(|s| { let v = object_of(s, 1, Kind::ALifeObject)?.borrow().story_id; number(s, f64::from(v)) }), None)
-                .function("use_ai_locations", f!(|s| { object_of(s, 1, Kind::ALifeObject)?.borrow_mut().set_flag(USED_AI_LOCATIONS, s.boolean(2)); Ok(0) }))
-                .function("move_offline", f!(|s| {
-                    let o = object_of(s, 1, Kind::ALifeObject)?;
-                    if let Value::Bool(value) = s.value(2) {
-                        o.borrow_mut().set_flag(OFFLINE_NO_MOVE, !value);
-                        return Ok(0);
-                    }
-                    let v = o.borrow().flags & OFFLINE_NO_MOVE == 0;
-                    boolean(s, v)
-                }))
-                .function("visible_for_map", f!(|s| {
-                    let o = object_of(s, 1, Kind::ALifeObject)?;
-                    if let Value::Bool(value) = s.value(2) {
-                        o.borrow_mut().set_flag(VISIBLE_FOR_MAP, value);
-                        return Ok(0);
-                    }
-                    let v = o.borrow().flags & VISIBLE_FOR_MAP != 0;
-                    boolean(s, v)
-                }));
+                .property(
+                    "m_story_id",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::ALifeObject)?.borrow().story_id;
+                        number(s, f64::from(v))
+                    }),
+                    None,
+                )
+                .function(
+                    "use_ai_locations",
+                    f!(|s| {
+                        object_of(s, 1, Kind::ALifeObject)?
+                            .borrow_mut()
+                            .set_flag(USED_AI_LOCATIONS, s.boolean(2));
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "move_offline",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::ALifeObject)?;
+                        if let Value::Bool(value) = s.value(2) {
+                            o.borrow_mut().set_flag(OFFLINE_NO_MOVE, !value);
+                            return Ok(0);
+                        }
+                        let v = o.borrow().flags & OFFLINE_NO_MOVE == 0;
+                        boolean(s, v)
+                    }),
+                )
+                .function(
+                    "visible_for_map",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::ALifeObject)?;
+                        if let Value::Bool(value) = s.value(2) {
+                            o.borrow_mut().set_flag(VISIBLE_FOR_MAP, value);
+                            return Ok(0);
+                        }
+                        let v = o.borrow().flags & VISIBLE_FOR_MAP != 0;
+                        boolean(s, v)
+                    }),
+                );
         }
         Kind::Creature => {
             b = b
-                .function("health", f!(|s| { let v = object_of(s, 1, Kind::Creature)?.borrow().health; number(s, f64::from(v)) }))
-                .function("alive", f!(|s| { let v = object_of(s, 1, Kind::Creature)?.borrow().alive(); boolean(s, v) }))
+                .function(
+                    "health",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Creature)?.borrow().health;
+                        number(s, f64::from(v))
+                    }),
+                )
+                .function(
+                    "alive",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Creature)?.borrow().alive();
+                        boolean(s, v)
+                    }),
+                )
                 .property(
                     "team",
-                    f!(|s| { let v = object_of(s, 1, Kind::Creature)?.borrow().team; number(s, f64::from(v)) }),
-                    Some(f!(|s| { object_of(s, 1, Kind::Creature)?.borrow_mut().team = int(s, 2) as u8; Ok(0) })),
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Creature)?.borrow().team;
+                        number(s, f64::from(v))
+                    }),
+                    Some(f!(|s| {
+                        object_of(s, 1, Kind::Creature)?.borrow_mut().team = int(s, 2) as u8;
+                        Ok(0)
+                    })),
                 )
                 .property(
                     "squad",
-                    f!(|s| { let v = object_of(s, 1, Kind::Creature)?.borrow().squad; number(s, f64::from(v)) }),
-                    Some(f!(|s| { object_of(s, 1, Kind::Creature)?.borrow_mut().squad = int(s, 2) as u8; Ok(0) })),
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Creature)?.borrow().squad;
+                        number(s, f64::from(v))
+                    }),
+                    Some(f!(|s| {
+                        object_of(s, 1, Kind::Creature)?.borrow_mut().squad = int(s, 2) as u8;
+                        Ok(0)
+                    })),
                 )
                 .property(
                     "group",
-                    f!(|s| { let v = object_of(s, 1, Kind::Creature)?.borrow().group; number(s, f64::from(v)) }),
-                    Some(f!(|s| { object_of(s, 1, Kind::Creature)?.borrow_mut().group = int(s, 2) as u8; Ok(0) })),
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Creature)?.borrow().group;
+                        number(s, f64::from(v))
+                    }),
+                    Some(f!(|s| {
+                        object_of(s, 1, Kind::Creature)?.borrow_mut().group = int(s, 2) as u8;
+                        Ok(0)
+                    })),
                 )
-                .property("o_torso", f!(|s| vector_property(s, Kind::Creature, VectorField::Torso)), Some(f!(|s| set_vector_property(s, Kind::Creature, VectorField::Torso))));
+                .property(
+                    "o_torso",
+                    f!(|s| vector_property(s, Kind::Creature, VectorField::Torso)),
+                    Some(f!(|s| set_vector_property(
+                        s,
+                        Kind::Creature,
+                        VectorField::Torso
+                    ))),
+                );
         }
         Kind::Monster => {
             b = b
-                .function("brain", f!(|s| {
-                    let o = object_of(s, 1, Kind::Monster)?;
-                    s.push_object(BrainRef { object: o, human: false })?;
-                    Ok(1)
-                }))
+                .function(
+                    "brain",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::Monster)?;
+                        s.push_object(BrainRef {
+                            object: o,
+                            human: false,
+                        })?;
+                        Ok(1)
+                    }),
+                )
                 .function("force_set_goodwill", f!(force_set_goodwill))
                 .property(
                     "m_smart_terrain_id",
-                    f!(|s| { let v = object_of(s, 1, Kind::Monster)?.borrow().smart_terrain_id; number(s, f64::from(v)) }),
-                    Some(f!(|s| { object_of(s, 1, Kind::Monster)?.borrow_mut().smart_terrain_id = int(s, 2) as u16; Ok(0) })),
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Monster)?.borrow().smart_terrain_id;
+                        number(s, f64::from(v))
+                    }),
+                    Some(f!(|s| {
+                        object_of(s, 1, Kind::Monster)?
+                            .borrow_mut()
+                            .smart_terrain_id = int(s, 2) as u16;
+                        Ok(0)
+                    })),
                 )
-                .function("smart_terrain_id", f!(|s| { let v = object_of(s, 1, Kind::Monster)?.borrow().smart_terrain_id; number(s, f64::from(v)) }))
-                .function("clear_smart_terrain", f!(|s| { object_of(s, 1, Kind::Monster)?.borrow_mut().smart_terrain_id = 0xFFFF; Ok(0) }))
-                .property("group_id", f!(|s| { let v = object_of(s, 1, Kind::Monster)?.borrow().group_id; number(s, f64::from(v)) }), None)
-                .function("kill", f!(|s| { object_of(s, 1, Kind::Monster)?.borrow_mut().health = 0.0; Ok(0) }))
-                .function("has_detector", f!(|s| { object_of(s, 1, Kind::Monster)?; boolean(s, false) }))
-                .function("smart_terrain_task_activate", f!(|s| { object_of(s, 1, Kind::Monster)?.borrow_mut().task_active = true; Ok(0) }))
-                .function("smart_terrain_task_deactivate", f!(|s| { object_of(s, 1, Kind::Monster)?.borrow_mut().task_active = false; Ok(0) }))
-                .function("rank", f!(|s| { let v = object_of(s, 1, Kind::Monster)?.borrow().monster_rank; number(s, f64::from(v)) }))
-                .function("travel_speed", f!(|s| {
-                    let o = object_of(s, 1, Kind::Monster)?;
-                    if let Value::Number(value) = s.value(2) {
-                        o.borrow_mut().travel_speed = value as f32;
-                        return Ok(0);
-                    }
-                    let v = o.borrow().travel_speed;
-                    number(s, f64::from(v))
-                }))
-                .function("current_level_travel_speed", f!(|s| {
-                    let o = object_of(s, 1, Kind::Monster)?;
-                    if let Value::Number(value) = s.value(2) {
-                        o.borrow_mut().level_travel_speed = value as f32;
-                        return Ok(0);
-                    }
-                    let v = o.borrow().level_travel_speed;
-                    number(s, f64::from(v))
-                }));
+                .function(
+                    "smart_terrain_id",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Monster)?.borrow().smart_terrain_id;
+                        number(s, f64::from(v))
+                    }),
+                )
+                .function(
+                    "clear_smart_terrain",
+                    f!(|s| {
+                        object_of(s, 1, Kind::Monster)?
+                            .borrow_mut()
+                            .smart_terrain_id = 0xFFFF;
+                        Ok(0)
+                    }),
+                )
+                .property(
+                    "group_id",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Monster)?.borrow().group_id;
+                        number(s, f64::from(v))
+                    }),
+                    None,
+                )
+                .function(
+                    "kill",
+                    f!(|s| {
+                        object_of(s, 1, Kind::Monster)?.borrow_mut().health = 0.0;
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "has_detector",
+                    f!(|s| {
+                        object_of(s, 1, Kind::Monster)?;
+                        boolean(s, false)
+                    }),
+                )
+                .function(
+                    "smart_terrain_task_activate",
+                    f!(|s| {
+                        object_of(s, 1, Kind::Monster)?.borrow_mut().task_active = true;
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "smart_terrain_task_deactivate",
+                    f!(|s| {
+                        object_of(s, 1, Kind::Monster)?.borrow_mut().task_active = false;
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "rank",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Monster)?.borrow().monster_rank;
+                        number(s, f64::from(v))
+                    }),
+                )
+                .function(
+                    "travel_speed",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::Monster)?;
+                        if let Value::Number(value) = s.value(2) {
+                            o.borrow_mut().travel_speed = value as f32;
+                            return Ok(0);
+                        }
+                        let v = o.borrow().travel_speed;
+                        number(s, f64::from(v))
+                    }),
+                )
+                .function(
+                    "current_level_travel_speed",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::Monster)?;
+                        if let Value::Number(value) = s.value(2) {
+                            o.borrow_mut().level_travel_speed = value as f32;
+                            return Ok(0);
+                        }
+                        let v = o.borrow().level_travel_speed;
+                        number(s, f64::from(v))
+                    }),
+                );
         }
         Kind::Human => {
-            b = b.function("brain", f!(|s| {
-                let o = object_of(s, 1, Kind::Human)?;
-                s.push_object(HumanBrainRef(BrainRef { object: o, human: true }))?;
-                Ok(1)
-            }));
+            b = b.function(
+                "brain",
+                f!(|s| {
+                    let o = object_of(s, 1, Kind::Human)?;
+                    s.push_object(HumanBrainRef(BrainRef {
+                        object: o,
+                        human: true,
+                    }))?;
+                    Ok(1)
+                }),
+            );
         }
         Kind::Group => {
             b = b
-                .function("register_member", f!(|s| {
-                    let o = object_of(s, 1, Kind::Group)?;
-                    let member = int(s, 2) as u16;
-                    match s.core().and_then(|core| core.alife()) {
-                        Some(alife) => alife.group_register_member(&o, member),
-                        None => {
-                            let mut o = o.borrow_mut();
-                            if !o.members.contains(&member) {
-                                o.members.push(member);
+                .function(
+                    "register_member",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::Group)?;
+                        let member = int(s, 2) as u16;
+                        match s.core().and_then(|core| core.alife()) {
+                            Some(alife) => alife.group_register_member(&o, member),
+                            None => {
+                                let mut o = o.borrow_mut();
+                                if !o.members.contains(&member) {
+                                    o.members.push(member);
+                                }
                             }
                         }
-                    }
-                    Ok(0)
-                }))
-                .function("unregister_member", f!(|s| {
-                    let o = object_of(s, 1, Kind::Group)?;
-                    let member = int(s, 2) as u16;
-                    match s.core().and_then(|core| core.alife()) {
-                        Some(alife) => alife.group_unregister_member(&o, member),
-                        None => o.borrow_mut().members.retain(|m| *m != member),
-                    }
-                    Ok(0)
-                }))
-                .function("commander_id", f!(|s| { let v = object_of(s, 1, Kind::Group)?.borrow().members.first().copied().unwrap_or(0xFFFF); number(s, f64::from(v)) }))
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "unregister_member",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::Group)?;
+                        let member = int(s, 2) as u16;
+                        match s.core().and_then(|core| core.alife()) {
+                            Some(alife) => alife.group_unregister_member(&o, member),
+                            None => o.borrow_mut().members.retain(|m| *m != member),
+                        }
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "commander_id",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Group)?
+                            .borrow()
+                            .members
+                            .first()
+                            .copied()
+                            .unwrap_or(0xFFFF);
+                        number(s, f64::from(v))
+                    }),
+                )
                 .function("squad_members", f!(squad_members))
-                .function("npc_count", f!(|s| { let v = object_of(s, 1, Kind::Group)?.borrow().members.len(); number(s, v as f64) }))
-                .function("add_location_type", f!(|s| {
-                    let o = object_of(s, 1, Kind::Group)?;
-                    let mask = s.string_lenient(2);
-                    add_terrain_masks(&mut o.borrow_mut().terrain, &mask);
-                    Ok(0)
-                }))
-                .function("clear_location_types", f!(|s| { object_of(s, 1, Kind::Group)?.borrow_mut().terrain.clear(); Ok(0) }))
-                .function("force_change_position", f!(|s| {
-                    let o = object_of(s, 1, Kind::Group)?;
-                    let position = s.get::<Fvector>(2).map_err(|_| QUIET.to_string())?;
-                    o.borrow_mut().position = position;
-                    Ok(0)
-                }))
-                .function("force_change_game_vertex_id", f!(|s| { object_of(s, 1, Kind::Group)?.borrow_mut().game_vertex_id = int(s, 2) as u16; Ok(0) }));
+                .function(
+                    "npc_count",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Group)?.borrow().members.len();
+                        number(s, v as f64)
+                    }),
+                )
+                .function(
+                    "add_location_type",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::Group)?;
+                        let mask = s.string_lenient(2);
+                        add_terrain_masks(&mut o.borrow_mut().terrain, &mask);
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "clear_location_types",
+                    f!(|s| {
+                        object_of(s, 1, Kind::Group)?.borrow_mut().terrain.clear();
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "force_change_position",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::Group)?;
+                        let position = s.get::<Fvector>(2).map_err(|_| QUIET.to_string())?;
+                        o.borrow_mut().position = position;
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "force_change_game_vertex_id",
+                    f!(|s| {
+                        object_of(s, 1, Kind::Group)?.borrow_mut().game_vertex_id =
+                            int(s, 2) as u16;
+                        Ok(0)
+                    }),
+                );
         }
         Kind::SmartCover => {
             b = b
-                .function("description", f!(|s| { let v = object_of(s, 1, Kind::SmartCover)?.borrow().cover_description.clone(); text(s, &v) }))
+                .function(
+                    "description",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::SmartCover)?
+                            .borrow()
+                            .cover_description
+                            .clone();
+                        text(s, &v)
+                    }),
+                )
                 .function("set_available_loopholes", f!(set_available_loopholes));
         }
         Kind::Item => {
@@ -733,17 +1063,38 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
         }
         Kind::Weapon => {
             b = b
-                .function("clone_addons", f!(|s| {
-                    let o = object_of(s, 1, Kind::Weapon)?;
-                    if let Ok(other) = object_of(s, 2, Kind::Weapon) {
-                        let flags = other.borrow().addon_flags;
-                        o.borrow_mut().addon_flags = flags;
-                    }
-                    Ok(0)
-                }))
-                .function("set_ammo_elapsed", f!(|s| { object_of(s, 1, Kind::Weapon)?.borrow_mut().ammo_elapsed = int(s, 2) as u16; Ok(0) }))
-                .function("get_ammo_elapsed", f!(|s| { let v = object_of(s, 1, Kind::Weapon)?.borrow().ammo_elapsed; number(s, f64::from(v)) }))
-                .function("get_ammo_magsize", f!(|s| { let v = object_of(s, 1, Kind::Weapon)?.borrow().magazine_size; number(s, f64::from(v)) }));
+                .function(
+                    "clone_addons",
+                    f!(|s| {
+                        let o = object_of(s, 1, Kind::Weapon)?;
+                        if let Ok(other) = object_of(s, 2, Kind::Weapon) {
+                            let flags = other.borrow().addon_flags;
+                            o.borrow_mut().addon_flags = flags;
+                        }
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "set_ammo_elapsed",
+                    f!(|s| {
+                        object_of(s, 1, Kind::Weapon)?.borrow_mut().ammo_elapsed = int(s, 2) as u16;
+                        Ok(0)
+                    }),
+                )
+                .function(
+                    "get_ammo_elapsed",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Weapon)?.borrow().ammo_elapsed;
+                        number(s, f64::from(v))
+                    }),
+                )
+                .function(
+                    "get_ammo_magsize",
+                    f!(|s| {
+                        let v = object_of(s, 1, Kind::Weapon)?.borrow().magazine_size;
+                        number(s, f64::from(v))
+                    }),
+                );
         }
         _ => {}
     }
@@ -758,15 +1109,69 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
 }
 
 const TRADER_FUNCTIONS: &[(&str, RustFunction)] = &[
-    ("community", f!(|s| { let v = trader(s)?.borrow().trader.community_index; number(s, f64::from(v)) })),
-    ("profile_name", f!(|s| { let v = trader(s)?.borrow().trader.character_profile.clone(); text(s, &v) })),
-    ("set_profile_name", f!(|s| { trader(s)?.borrow_mut().trader.character_profile = s.string_lenient(2); Ok(0) })),
-    ("character_name", f!(|s| { let v = trader(s)?.borrow().trader.character_name.clone(); text(s, &v) })),
-    ("set_character_name", f!(|s| { trader(s)?.borrow_mut().trader.character_name = s.string_lenient(2); Ok(0) })),
-    ("rank", f!(|s| { let v = trader(s)?.borrow().trader.rank; number(s, f64::from(v)) })),
-    ("set_rank", f!(|s| { trader(s)?.borrow_mut().trader.rank = int(s, 2); Ok(0) })),
-    ("reputation", f!(|s| { let v = trader(s)?.borrow().trader.reputation; number(s, f64::from(v)) })),
-    ("character_icon", f!(|s| { let v = trader(s)?.borrow().trader.character_icon.clone(); text(s, &v) })),
+    (
+        "community",
+        f!(|s| {
+            let v = trader(s)?.borrow().trader.community_index;
+            number(s, f64::from(v))
+        }),
+    ),
+    (
+        "profile_name",
+        f!(|s| {
+            let v = trader(s)?.borrow().trader.character_profile.clone();
+            text(s, &v)
+        }),
+    ),
+    (
+        "set_profile_name",
+        f!(|s| {
+            trader(s)?.borrow_mut().trader.character_profile = s.string_lenient(2);
+            Ok(0)
+        }),
+    ),
+    (
+        "character_name",
+        f!(|s| {
+            let v = trader(s)?.borrow().trader.character_name.clone();
+            text(s, &v)
+        }),
+    ),
+    (
+        "set_character_name",
+        f!(|s| {
+            trader(s)?.borrow_mut().trader.character_name = s.string_lenient(2);
+            Ok(0)
+        }),
+    ),
+    (
+        "rank",
+        f!(|s| {
+            let v = trader(s)?.borrow().trader.rank;
+            number(s, f64::from(v))
+        }),
+    ),
+    (
+        "set_rank",
+        f!(|s| {
+            trader(s)?.borrow_mut().trader.rank = int(s, 2);
+            Ok(0)
+        }),
+    ),
+    (
+        "reputation",
+        f!(|s| {
+            let v = trader(s)?.borrow().trader.reputation;
+            number(s, f64::from(v))
+        }),
+    ),
+    (
+        "character_icon",
+        f!(|s| {
+            let v = trader(s)?.borrow().trader.character_icon.clone();
+            text(s, &v)
+        }),
+    ),
 ];
 
 /// The sets of virtual functions of xrServer_script_macroses.h.
@@ -788,7 +1193,11 @@ fn set_of(kind: Kind) -> Set {
         Kind::ALifeObject => Set::ALife,
         Kind::Creature | Kind::Actor | Kind::Crow => Set::Creature,
         Kind::Monster | Kind::Human | Kind::Stalker | Kind::MonsterBase => Set::Monster,
-        Kind::SmartZone | Kind::AnomalousZone | Kind::ZoneVisual | Kind::TorridZone | Kind::SmartCover => Set::Zone,
+        Kind::SmartZone
+        | Kind::AnomalousZone
+        | Kind::ZoneVisual
+        | Kind::TorridZone
+        | Kind::SmartCover => Set::Zone,
         Kind::Group => Set::Group,
         _ if kind.is(Kind::Item) => Set::Item,
         _ => Set::Dynamic,
@@ -800,11 +1209,16 @@ fn register_kind<const K: u16, const P: u16>(lua: &mut Lua) -> Result<(), String
     let kind = Kind::from_number(K);
     debug_assert_eq!(kind.parent().map_or(K, |p| p as u16), P);
     let set = set_of(kind);
-    let mut b = lua.class::<Cse<K>>(kind.lua_name()).constructor(construct::<K>);
+    let mut b = lua
+        .class::<Cse<K>>(kind.lua_name())
+        .constructor(construct::<K>);
     if P != K {
         b = b.base::<Cse<P>>();
     }
-    b = b.virtual_function("STATE_Read", state_read::<K>).virtual_function("STATE_Write", state_write::<K>).virtual_function("init", init::<K>);
+    b = b
+        .virtual_function("STATE_Read", state_read::<K>)
+        .virtual_function("STATE_Write", state_write::<K>)
+        .virtual_function("init", init::<K>);
     if set != Set::Abstract {
         b = b
             .virtual_function("can_switch_online", can_switch_online::<K>)
@@ -825,7 +1239,11 @@ fn register_kind<const K: u16, const P: u16>(lua: &mut Lua) -> Result<(), String
     }
     match set {
         Set::Creature | Set::Monster => {
-            b = b.virtual_function("g_team", g_team::<K>).virtual_function("g_squad", g_squad::<K>).virtual_function("g_group", g_group::<K>).virtual_function("on_death", on_death::<K>);
+            b = b
+                .virtual_function("g_team", g_team::<K>)
+                .virtual_function("g_squad", g_squad::<K>)
+                .virtual_function("g_group", g_group::<K>)
+                .virtual_function("on_death", on_death::<K>);
             if set == Set::Monster {
                 b = b.virtual_function("update", update::<K>);
             }
@@ -842,7 +1260,9 @@ fn register_kind<const K: u16, const P: u16>(lua: &mut Lua) -> Result<(), String
                 .virtual_function("detect_probability", answers_zero);
         }
         Set::Group => {
-            b = b.virtual_function("update", update::<K>).virtual_function("get_current_task", answers_nil);
+            b = b
+                .virtual_function("update", update::<K>)
+                .virtual_function("get_current_task", answers_nil);
         }
         Set::Item => {
             b = b.virtual_function("bfUseful", answers_true);
@@ -853,13 +1273,23 @@ fn register_kind<const K: u16, const P: u16>(lua: &mut Lua) -> Result<(), String
 }
 
 fn task_of(stack: &Stack, core: Option<&Core>) -> SmartTerrainTask {
-    let mut task = SmartTerrainTask { game_vertex_id: 0xFFFF, level_vertex_id: 0xFFFF_FFFF, task_position: Fvector::default(), patrol: String::new(), patrol_point: 0 };
+    let mut task = SmartTerrainTask {
+        game_vertex_id: 0xFFFF,
+        level_vertex_id: 0xFFFF_FFFF,
+        task_position: Fvector::default(),
+        patrol: String::new(),
+        patrol_point: 0,
+    };
     match stack.value(2) {
         Value::Str(patrol) => {
             task.patrol = patrol;
             task.patrol_point = f64_to_u32(stack.number_lenient(3));
             let patrols = core.and_then(|core| core.server_config.borrow().patrols.clone());
-            if let Some((game_vertex, level_vertex, position)) = patrols.as_ref().and_then(|patrols| patrols.get(&task.patrol)).and_then(|points| points.get(task.patrol_point as usize)) {
+            if let Some((game_vertex, level_vertex, position)) = patrols
+                .as_ref()
+                .and_then(|patrols| patrols.get(&task.patrol))
+                .and_then(|points| points.get(task.patrol_point as usize))
+            {
                 task.game_vertex_id = *game_vertex;
                 task.level_vertex_id = *level_vertex;
                 task.task_position = Fvector::new(position[0], position[1], position[2]);
@@ -885,34 +1315,65 @@ macro_rules! register {
 /// Registers the server classes (`ExportServerObjects`, but for `net_packet`).
 pub fn register_server(lua: &mut Lua) -> Result<(), String> {
     lua.class::<BrainRef>("CALifeMonsterBrain")
-        .function("can_choose_alife_tasks", f!(|s| {
-            let (object, human) = s.with(1, |b: &BrainRef| (b.object.clone(), b.human)).map_err(|_| QUIET.to_string())?;
-            let value = s.boolean(2);
-            let mut object = object.borrow_mut();
-            if human {
-                object.human_brain_can_choose_tasks = value;
-            } else {
-                object.brain_can_choose_tasks = value;
-            }
-            Ok(0)
-        }))
+        .function(
+            "can_choose_alife_tasks",
+            f!(|s| {
+                let (object, human) = s
+                    .with(1, |b: &BrainRef| (b.object.clone(), b.human))
+                    .map_err(|_| QUIET.to_string())?;
+                let value = s.boolean(2);
+                let mut object = object.borrow_mut();
+                if human {
+                    object.human_brain_can_choose_tasks = value;
+                } else {
+                    object.brain_can_choose_tasks = value;
+                }
+                Ok(0)
+            }),
+        )
         .function("update", nothing)
         .register()?;
-    lua.class::<HumanBrainRef>("CALifeHumanBrain").base::<BrainRef>().register()?;
+    lua.class::<HumanBrainRef>("CALifeHumanBrain")
+        .base::<BrainRef>()
+        .register()?;
     lua.class::<SmartTerrainTask>("CALifeSmartTerrainTask")
         .constructor(|stack| Ok(task_of(stack, stack.core())))
-        .function("game_vertex_id", f!(|s| { let v = s.with(1, |t: &SmartTerrainTask| t.game_vertex_id).map_err(|_| QUIET.to_string())?; number(s, f64::from(v)) }))
-        .function("level_vertex_id", f!(|s| { let v = s.with(1, |t: &SmartTerrainTask| t.level_vertex_id).map_err(|_| QUIET.to_string())?; number(s, f64::from(v)) }))
-        .function("position", f!(|s| {
-            let task = s.get::<SmartTerrainTask>(1).map_err(|_| QUIET.to_string())?;
-            // A patrol point's own place; else the vertex's, once the simulator is there to say.
-            let position = match s.core().filter(|core| task.patrol.is_empty() && core.server_config.borrow().ready) {
-                Some(core) => core.vertex_position(task.game_vertex_id, task.level_vertex_id),
-                None => task.task_position,
-            };
-            s.push_object(position)?;
-            Ok(1)
-        }))
+        .function(
+            "game_vertex_id",
+            f!(|s| {
+                let v = s
+                    .with(1, |t: &SmartTerrainTask| t.game_vertex_id)
+                    .map_err(|_| QUIET.to_string())?;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "level_vertex_id",
+            f!(|s| {
+                let v = s
+                    .with(1, |t: &SmartTerrainTask| t.level_vertex_id)
+                    .map_err(|_| QUIET.to_string())?;
+                number(s, f64::from(v))
+            }),
+        )
+        .function(
+            "position",
+            f!(|s| {
+                let task = s
+                    .get::<SmartTerrainTask>(1)
+                    .map_err(|_| QUIET.to_string())?;
+                // A patrol point's own place; else the vertex's, once the simulator is there to say.
+                let position = match s
+                    .core()
+                    .filter(|core| task.patrol.is_empty() && core.server_config.borrow().ready)
+                {
+                    Some(core) => core.vertex_position(task.game_vertex_id, task.level_vertex_id),
+                    None => task.task_position,
+                };
+                s.push_object(position)?;
+                Ok(1)
+            }),
+        )
         .register()?;
 
     register!(lua, Abstract);

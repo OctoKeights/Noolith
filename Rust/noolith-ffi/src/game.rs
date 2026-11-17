@@ -2,9 +2,9 @@
 //! `NoolithGame`, which outlives each level's engine, and the engine's UI input. The functions
 //! that work with a level's engine take it as an argument, which may be null (between levels).
 
+use crate::combat::{hit_type, NoolithBallistics, NoolithHit, NoolithShot};
 use crate::script::NoolithEngine;
 use crate::{each_text, guard, Kept, NoolithEachStr, NoolithStr};
-use crate::combat::{hit_type, NoolithBallistics, NoolithHit, NoolithShot};
 use noolith_data::game::combat::{Difficulty, Hit};
 use noolith_data::text::to_game_bytes;
 use noolith_script::engine::Engine;
@@ -29,12 +29,21 @@ unsafe fn game<'a>(handle: *const NoolithGame) -> Result<&'a NoolithGame, String
 unsafe fn engine_of<'a>(engine: *const NoolithEngine) -> Result<Option<Ref<'a, Engine>>, String> {
     match engine.as_ref() {
         None => Ok(None),
-        Some(handle) => handle.engine.try_borrow().map(Some).map_err(|_| "the engine was called from inside itself".to_string()),
+        Some(handle) => handle
+            .engine
+            .try_borrow()
+            .map(Some)
+            .map_err(|_| "the engine was called from inside itself".to_string()),
     }
 }
 
 /// Runs `f` on the game and the engine (if given).
-unsafe fn with<T>(handle: *const NoolithGame, engine: *const NoolithEngine, failed: T, f: impl FnOnce(&NoolithGame, Option<&Engine>) -> Result<T, String>) -> T {
+unsafe fn with<T>(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    failed: T,
+    f: impl FnOnce(&NoolithGame, Option<&Engine>) -> Result<T, String>,
+) -> T {
     guard(failed, || {
         let handle = game(handle)?;
         let engine = engine_of(engine)?;
@@ -43,7 +52,11 @@ unsafe fn with<T>(handle: *const NoolithGame, engine: *const NoolithEngine, fail
 }
 
 /// Runs `f` on an engine that must be given.
-unsafe fn with_engine<T>(engine: *const NoolithEngine, failed: T, f: impl FnOnce(&Engine) -> Result<T, String>) -> T {
+unsafe fn with_engine<T>(
+    engine: *const NoolithEngine,
+    failed: T,
+    f: impl FnOnce(&Engine) -> Result<T, String>,
+) -> T {
     guard(failed, || {
         let engine = engine_of(engine)?.ok_or("no engine")?;
         f(&engine)
@@ -57,7 +70,13 @@ unsafe fn with_engine<T>(engine: *const NoolithEngine, failed: T, f: impl FnOnce
 /// Every pointer of the interface is either null or valid, as the header says.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_open(data_dir: NoolithStr) -> *mut NoolithGame {
-    guard(std::ptr::null_mut(), || Ok(Box::into_raw(Box::new(NoolithGame { game: PlayerGame::open(&data_dir.path()), kept: Kept::default(), frame: RefCell::default() }))))
+    guard(std::ptr::null_mut(), || {
+        Ok(Box::into_raw(Box::new(NoolithGame {
+            game: PlayerGame::open(&data_dir.path()),
+            kept: Kept::default(),
+            frame: RefCell::default(),
+        })))
+    })
 }
 
 /// # Safety
@@ -76,7 +95,9 @@ pub unsafe extern "C" fn noolith_game_free(game: *mut NoolithGame) {
 /// As [`noolith_game_open`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_has_actor(handle: *const NoolithGame) -> bool {
-    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.has_actor()))
+    with(handle, std::ptr::null(), false, |g, _| {
+        Ok(g.game.has_actor())
+    })
 }
 
 /// The actor of a new game (the levels' items cleared), handed to the engine if one is given.
@@ -84,7 +105,10 @@ pub unsafe extern "C" fn noolith_game_has_actor(handle: *const NoolithGame) -> b
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_new_actor(handle: *const NoolithGame, engine: *const NoolithEngine) -> bool {
+pub unsafe extern "C" fn noolith_game_new_actor(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+) -> bool {
     with(handle, engine, false, |g, e| {
         g.game.new_game_actor(e.map(|e| &**e));
         Ok(true)
@@ -97,7 +121,10 @@ pub unsafe extern "C" fn noolith_game_new_actor(handle: *const NoolithGame, engi
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_attach(handle: *const NoolithGame, engine: *const NoolithEngine) -> bool {
+pub unsafe extern "C" fn noolith_game_attach(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+) -> bool {
     with(handle, engine, false, |g, e| {
         g.game.actor_for(e.map(|e| &**e));
         Ok(true)
@@ -109,15 +136,23 @@ pub unsafe extern "C" fn noolith_game_attach(handle: *const NoolithGame, engine:
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_set_actor_json(handle: *const NoolithGame, engine: *const NoolithEngine, json: NoolithStr) -> bool {
-    with(handle, engine, false, |g, e| Ok(g.game.set_actor_json(e.map(|e| &**e), &json.game())))
+pub unsafe extern "C" fn noolith_game_set_actor_json(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    json: NoolithStr,
+) -> bool {
+    with(handle, engine, false, |g, e| {
+        Ok(g.game.set_actor_json(e.map(|e| &**e), &json.game()))
+    })
 }
 
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_actor_json(handle: *const NoolithGame) -> NoolithStr {
-    with(handle, std::ptr::null(), NoolithStr::EMPTY, |g, _| Ok(g.kept.keep([&g.game.actor_json()])[0]))
+    with(handle, std::ptr::null(), NoolithStr::EMPTY, |g, _| {
+        Ok(g.kept.keep([&g.game.actor_json()])[0])
+    })
 }
 
 /// How the player moves this frame.
@@ -136,11 +171,34 @@ pub struct NoolithActorMotion {
 /// # Safety
 /// As [`noolith_game_open`]; `position` points at three floats.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_update_actor(handle: *const NoolithGame, engine: *const NoolithEngine, delta_seconds: f32, position: *const f32, heading: f32, motion: *const NoolithActorMotion) -> bool {
+pub unsafe extern "C" fn noolith_game_update_actor(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    delta_seconds: f32,
+    position: *const f32,
+    heading: f32,
+    motion: *const NoolithActorMotion,
+) -> bool {
     with(handle, engine, false, |g, e| {
         let position = *position.cast::<[f32; 3]>().as_ref().ok_or("no position")?;
-        let m = motion.as_ref().copied().unwrap_or(NoolithActorMotion { moving: false, running: false, sprinting: false, jumped: false });
-        g.game.update_actor(e.map(|e| &**e), delta_seconds, position, heading, ActorMotion { moving: m.moving, running: m.running, sprinting: m.sprinting, jumped: m.jumped });
+        let m = motion.as_ref().copied().unwrap_or(NoolithActorMotion {
+            moving: false,
+            running: false,
+            sprinting: false,
+            jumped: false,
+        });
+        g.game.update_actor(
+            e.map(|e| &**e),
+            delta_seconds,
+            position,
+            heading,
+            ActorMotion {
+                moving: m.moving,
+                running: m.running,
+                sprinting: m.sprinting,
+                jumped: m.jumped,
+            },
+        );
         Ok(true)
     })
 }
@@ -210,16 +268,50 @@ pub unsafe extern "C" fn noolith_game_update_weapon(
 ) -> bool {
     with(handle, engine, false, |g, e| {
         let eye = *eye.cast::<[f32; 3]>().as_ref().ok_or("no eye")?;
-        let direction = *direction.cast::<[f32; 3]>().as_ref().ok_or("no direction")?;
-        let s = shooter.as_ref().copied().unwrap_or(NoolithShooter { velocity: 0.0, angular_velocity: 0.0, crouch: false, accelerated: false });
-        let frame: WeaponFrameOut = g.game.update_weapon(e.map(|e| &**e), delta_seconds, eye, direction, ShooterMotion { velocity: s.velocity, angular_velocity: s.angular_velocity, crouch: s.crouch, accelerated: s.accelerated }, view_fov);
+        let direction = *direction
+            .cast::<[f32; 3]>()
+            .as_ref()
+            .ok_or("no direction")?;
+        let s = shooter.as_ref().copied().unwrap_or(NoolithShooter {
+            velocity: 0.0,
+            angular_velocity: 0.0,
+            crouch: false,
+            accelerated: false,
+        });
+        let frame: WeaponFrameOut = g.game.update_weapon(
+            e.map(|e| &**e),
+            delta_seconds,
+            eye,
+            direction,
+            ShooterMotion {
+                velocity: s.velocity,
+                angular_velocity: s.angular_velocity,
+                crouch: s.crouch,
+                accelerated: s.accelerated,
+            },
+            view_fov,
+        );
         let mut kept = g.frame.borrow_mut();
         let (texts, sounds, shots) = &mut *kept;
         texts.clear();
-        texts.extend([to_game_bytes(&frame.flame_particles), to_game_bytes(&frame.smoke_particles), to_game_bytes(&frame.shell_particles)]);
+        texts.extend([
+            to_game_bytes(&frame.flame_particles),
+            to_game_bytes(&frame.smoke_particles),
+            to_game_bytes(&frame.shell_particles),
+        ]);
         texts.extend(frame.sounds.iter().map(|s| to_game_bytes(&s.file)));
         sounds.clear();
-        sounds.extend(frame.sounds.iter().enumerate().map(|(i, s)| NoolithWeaponSound { file: NoolithStr::of(&texts[3 + i]), volume: s.volume, delay: s.delay }));
+        sounds.extend(
+            frame
+                .sounds
+                .iter()
+                .enumerate()
+                .map(|(i, s)| NoolithWeaponSound {
+                    file: NoolithStr::of(&texts[3 + i]),
+                    volume: s.volume,
+                    delay: s.delay,
+                }),
+        );
         shots.clear();
         shots.extend(frame.shots.iter().map(|s| NoolithShot {
             origin: s.origin,
@@ -273,7 +365,10 @@ pub unsafe extern "C" fn noolith_game_update_weapon(
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_release_weapon(handle: *const NoolithGame, engine: *const NoolithEngine) {
+pub unsafe extern "C" fn noolith_game_release_weapon(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+) {
     with(handle, engine, (), |g, e| {
         g.game.release_weapon(e.map(|e| &**e));
         Ok(())
@@ -295,13 +390,25 @@ pub struct NoolithActorStatus {
 }
 
 fn status(s: ActorStatus) -> NoolithActorStatus {
-    NoolithActorStatus { health: s.health, power: s.power, radiation: s.radiation, weight: s.weight, max_weight: s.max_weight, cant_walk: s.cant_walk, cant_sprint: s.cant_sprint, dead: s.dead }
+    NoolithActorStatus {
+        health: s.health,
+        power: s.power,
+        radiation: s.radiation,
+        weight: s.weight,
+        max_weight: s.max_weight,
+        cant_walk: s.cant_walk,
+        cant_sprint: s.cant_sprint,
+        dead: s.dead,
+    }
 }
 
 /// # Safety
 /// As [`noolith_game_open`]; `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_actor_status(handle: *const NoolithGame, out: *mut NoolithActorStatus) -> bool {
+pub unsafe extern "C" fn noolith_game_actor_status(
+    handle: *const NoolithGame,
+    out: *mut NoolithActorStatus,
+) -> bool {
     with(handle, std::ptr::null(), false, |g, _| {
         if let Some(out) = out.as_mut() {
             *out = status(g.game.actor_status());
@@ -315,7 +422,12 @@ pub unsafe extern "C" fn noolith_game_actor_status(handle: *const NoolithGame, o
 /// # Safety
 /// As [`noolith_game_open`]; `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_hit_actor(handle: *const NoolithGame, engine: *const NoolithEngine, hit: *const NoolithHit, out: *mut NoolithActorStatus) -> bool {
+pub unsafe extern "C" fn noolith_game_hit_actor(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    hit: *const NoolithHit,
+    out: *mut NoolithActorStatus,
+) -> bool {
     with(handle, engine, false, |g, e| {
         let h = hit.as_ref().ok_or("no hit")?;
         let hit = Hit {
@@ -344,7 +456,9 @@ pub unsafe extern "C" fn noolith_game_hit_actor(handle: *const NoolithGame, engi
 /// As [`noolith_game_open`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_hit_probability(handle: *const NoolithGame) -> f32 {
-    with(handle, std::ptr::null(), 1.0, |g, _| Ok(g.game.hit_probability()))
+    with(handle, std::ptr::null(), 1.0, |g, _| {
+        Ok(g.game.hit_probability())
+    })
 }
 
 /// The game's difficulty: 0 novice, 1 stalker, 2 veteran, 3 master.
@@ -367,7 +481,10 @@ pub unsafe extern "C" fn noolith_game_set_difficulty(handle: *const NoolithGame,
 /// # Safety
 /// As [`noolith_game_open`]; `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_ballistics(handle: *const NoolithGame, out: *mut NoolithBallistics) -> bool {
+pub unsafe extern "C" fn noolith_game_ballistics(
+    handle: *const NoolithGame,
+    out: *mut NoolithBallistics,
+) -> bool {
     with(handle, std::ptr::null(), false, |g, _| {
         let b = g.game.ballistics();
         if let Some(out) = out.as_mut() {
@@ -394,8 +511,12 @@ pub unsafe extern "C" fn noolith_game_ballistics(handle: *const NoolithGame, out
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_system_ini(handle: *const NoolithGame) -> *mut crate::ini::NoolithIni {
-    with(handle, std::ptr::null(), std::ptr::null_mut(), |g, _| Ok(crate::ini::NoolithIni::new((**g.game.system_ini()).clone())))
+pub unsafe extern "C" fn noolith_game_system_ini(
+    handle: *const NoolithGame,
+) -> *mut crate::ini::NoolithIni {
+    with(handle, std::ptr::null(), std::ptr::null_mut(), |g, _| {
+        Ok(crate::ini::NoolithIni::new((**g.game.system_ini()).clone()))
+    })
 }
 
 /// The hands may show the weapon (the scripts haven't hidden or blocked it). True with no
@@ -416,7 +537,11 @@ pub unsafe extern "C" fn noolith_engine_weapon_shown(engine: *const NoolithEngin
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_set_ui_active(handle: *const NoolithGame, engine: *const NoolithEngine, active: bool) -> bool {
+pub unsafe extern "C" fn noolith_game_set_ui_active(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    active: bool,
+) -> bool {
     with(handle, engine, false, |g, e| {
         let e = e.ok_or("no engine")?;
         g.game.set_game_ui_active(e, active);
@@ -429,8 +554,15 @@ pub unsafe extern "C" fn noolith_game_set_ui_active(handle: *const NoolithGame, 
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_key(handle: *const NoolithGame, engine: *const NoolithEngine, dik: i32, down: bool) -> bool {
-    with(handle, engine, false, |g, e| Ok(e.is_some_and(|e| g.game.game_ui_key(e, dik, down))))
+pub unsafe extern "C" fn noolith_game_key(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    dik: i32,
+    down: bool,
+) -> bool {
+    with(handle, engine, false, |g, e| {
+        Ok(e.is_some_and(|e| g.game.game_ui_key(e, dik, down)))
+    })
 }
 
 /// # Safety
@@ -460,7 +592,11 @@ pub type NoolithEachId = Option<unsafe extern "C" fn(user: *mut c_void, id: u32)
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_take_dropped(handle: *const NoolithGame, each: NoolithEachId, user: *mut c_void) -> usize {
+pub unsafe extern "C" fn noolith_game_take_dropped(
+    handle: *const NoolithGame,
+    each: NoolithEachId,
+    user: *mut c_void,
+) -> usize {
     with(handle, std::ptr::null(), 0, |g, _| {
         let dropped = g.game.take_dropped();
         if let Some(each) = each {
@@ -477,7 +613,10 @@ pub unsafe extern "C" fn noolith_game_take_dropped(handle: *const NoolithGame, e
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_set_world_level(handle: *const NoolithGame, level: NoolithStr) {
+pub unsafe extern "C" fn noolith_game_set_world_level(
+    handle: *const NoolithGame,
+    level: NoolithStr,
+) {
     with(handle, std::ptr::null(), (), |g, _| {
         g.game.set_world_level(&level.game());
         Ok(())
@@ -492,12 +631,21 @@ pub type NoolithVisible = Option<unsafe extern "C" fn(user: *mut c_void, id: u32
 /// # Safety
 /// As [`noolith_game_open`]; `feet`, `eye` and `direction` point at three floats.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_update_pickup(handle: *const NoolithGame, engine: *const NoolithEngine, feet: *const f32, eye: *const f32, direction: *const f32, visible: NoolithVisible, user: *mut c_void) -> u32 {
+pub unsafe extern "C" fn noolith_game_update_pickup(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    feet: *const f32,
+    eye: *const f32,
+    direction: *const f32,
+    visible: NoolithVisible,
+    user: *mut c_void,
+) -> u32 {
     with(handle, engine, 0, |g, e| {
         let three = |p: *const f32| p.cast::<[f32; 3]>().as_ref().copied().ok_or("no position");
         let (feet, eye, direction) = (three(feet)?, three(eye)?, three(direction)?);
         let seen = |id: u32| visible.is_none_or(|v| v(user, id));
-        Ok(g.game.update_pickup(e.map(|e| &**e), feet, eye, direction, &seen))
+        Ok(g.game
+            .update_pickup(e.map(|e| &**e), feet, eye, direction, &seen))
     })
 }
 
@@ -507,14 +655,18 @@ pub unsafe extern "C" fn noolith_game_update_pickup(handle: *const NoolithGame, 
 /// As [`noolith_game_open`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_peek_use_request(handle: *const NoolithGame) -> bool {
-    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.peek_use_request()))
+    with(handle, std::ptr::null(), false, |g, _| {
+        Ok(g.game.peek_use_request())
+    })
 }
 
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_take_use_request(handle: *const NoolithGame) -> bool {
-    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.take_use_request()))
+    with(handle, std::ptr::null(), false, |g, _| {
+        Ok(g.game.take_use_request())
+    })
 }
 
 /// The HUD's tip for what the player looks at (65535: nothing), else the pick-up's.
@@ -522,7 +674,11 @@ pub unsafe extern "C" fn noolith_game_take_use_request(handle: *const NoolithGam
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_show_use_tip(handle: *const NoolithGame, engine: *const NoolithEngine, looked_at: u16) {
+pub unsafe extern "C" fn noolith_game_show_use_tip(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    looked_at: u16,
+) {
     with(handle, engine, (), |g, e| {
         if let Some(e) = e {
             g.game.show_use_tip(e, looked_at);
@@ -536,8 +692,14 @@ pub unsafe extern "C" fn noolith_game_show_use_tip(handle: *const NoolithGame, e
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_pick_up(handle: *const NoolithGame, engine: *const NoolithEngine, id: u32) -> bool {
-    with(handle, engine, false, |g, e| Ok(g.game.pick_up(e.map(|e| &**e), id)))
+pub unsafe extern "C" fn noolith_game_pick_up(
+    handle: *const NoolithGame,
+    engine: *const NoolithEngine,
+    id: u32,
+) -> bool {
+    with(handle, engine, false, |g, e| {
+        Ok(g.game.pick_up(e.map(|e| &**e), id))
+    })
 }
 
 /// The levels' items as saved.
@@ -546,7 +708,9 @@ pub unsafe extern "C" fn noolith_game_pick_up(handle: *const NoolithGame, engine
 /// As [`noolith_game_open`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_world_json(handle: *const NoolithGame) -> NoolithStr {
-    with(handle, std::ptr::null(), NoolithStr::EMPTY, |g, _| Ok(g.kept.keep([&g.game.world_json()])[0]))
+    with(handle, std::ptr::null(), NoolithStr::EMPTY, |g, _| {
+        Ok(g.kept.keep([&g.game.world_json()])[0])
+    })
 }
 
 /// The levels' items from a save (empty: none); false if it didn't read.
@@ -554,8 +718,13 @@ pub unsafe extern "C" fn noolith_game_world_json(handle: *const NoolithGame) -> 
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_set_world_json(handle: *const NoolithGame, json: NoolithStr) -> bool {
-    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.set_world_json(&json.game())))
+pub unsafe extern "C" fn noolith_game_set_world_json(
+    handle: *const NoolithGame,
+    json: NoolithStr,
+) -> bool {
+    with(handle, std::ptr::null(), false, |g, _| {
+        Ok(g.game.set_world_json(&json.game()))
+    })
 }
 
 // ---- the engine's talks, the main menu, the UI's frame and input --------------------------
@@ -581,7 +750,10 @@ pub unsafe extern "C" fn noolith_engine_is_talking(engine: *const NoolithEngine)
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_start_search(engine: *const NoolithEngine, id: u16) -> bool {
+pub unsafe extern "C" fn noolith_engine_start_search(
+    engine: *const NoolithEngine,
+    id: u16,
+) -> bool {
     with_engine(engine, false, |e| Ok(e.start_search(id)))
 }
 
@@ -590,7 +762,10 @@ pub unsafe extern "C" fn noolith_engine_start_search(engine: *const NoolithEngin
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_show_main_menu(engine: *const NoolithEngine, show: bool) -> bool {
+pub unsafe extern "C" fn noolith_engine_show_main_menu(
+    engine: *const NoolithEngine,
+    show: bool,
+) -> bool {
     with_engine(engine, false, |e| Ok(e.activate_main_menu(show)))
 }
 
@@ -618,21 +793,32 @@ pub unsafe extern "C" fn noolith_engine_ui_frame(engine: *const NoolithEngine, t
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_ui_mouse_move(engine: *const NoolithEngine, x: f32, y: f32) -> bool {
+pub unsafe extern "C" fn noolith_engine_ui_mouse_move(
+    engine: *const NoolithEngine,
+    x: f32,
+    y: f32,
+) -> bool {
     with_engine(engine, false, |e| Ok(e.ui_mouse_move(x, y)))
 }
 
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_ui_mouse_button(engine: *const NoolithEngine, button: i32, down: bool) -> bool {
+pub unsafe extern "C" fn noolith_engine_ui_mouse_button(
+    engine: *const NoolithEngine,
+    button: i32,
+    down: bool,
+) -> bool {
     with_engine(engine, false, |e| Ok(e.ui_mouse_button(button, down)))
 }
 
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_ui_mouse_wheel(engine: *const NoolithEngine, delta: f32) -> bool {
+pub unsafe extern "C" fn noolith_engine_ui_mouse_wheel(
+    engine: *const NoolithEngine,
+    delta: f32,
+) -> bool {
     with_engine(engine, false, |e| Ok(e.ui_mouse_wheel(delta)))
 }
 
@@ -641,14 +827,21 @@ pub unsafe extern "C" fn noolith_engine_ui_mouse_wheel(engine: *const NoolithEng
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_ui_key(engine: *const NoolithEngine, dik: i32, down: bool) -> bool {
+pub unsafe extern "C" fn noolith_engine_ui_key(
+    engine: *const NoolithEngine,
+    dik: i32,
+    down: bool,
+) -> bool {
     with_engine(engine, false, |e| Ok(e.ui_key(dik, down)))
 }
 
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_ui_key_hold(engine: *const NoolithEngine, dik: i32) -> bool {
+pub unsafe extern "C" fn noolith_engine_ui_key_hold(
+    engine: *const NoolithEngine,
+    dik: i32,
+) -> bool {
     with_engine(engine, false, |e| Ok(e.ui_key_hold(dik)))
 }
 
@@ -657,8 +850,13 @@ pub unsafe extern "C" fn noolith_engine_ui_key_hold(engine: *const NoolithEngine
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_ui_text_input(engine: *const NoolithEngine, text: NoolithStr) -> bool {
-    with_engine(engine, false, |e| Ok(e.ui_text_input(&String::from_utf8_lossy(text.bytes()))))
+pub unsafe extern "C" fn noolith_engine_ui_text_input(
+    engine: *const NoolithEngine,
+    text: NoolithStr,
+) -> bool {
+    with_engine(engine, false, |e| {
+        Ok(e.ui_text_input(&String::from_utf8_lossy(text.bytes())))
+    })
 }
 
 /// The UI wants the mouse cursor (the main menu, or a game dialog open).
@@ -676,7 +874,12 @@ pub unsafe extern "C" fn noolith_engine_ui_needs_cursor(engine: *const NoolithEn
 /// # Safety
 /// As [`noolith_game_open`]; `random` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_menu_music(engine: *const NoolithEngine, each: NoolithEachStr, user: *mut c_void, random: *mut bool) -> usize {
+pub unsafe extern "C" fn noolith_engine_menu_music(
+    engine: *const NoolithEngine,
+    each: NoolithEachStr,
+    user: *mut c_void,
+    random: *mut bool,
+) -> usize {
     with_engine(engine, 0, |e| {
         let (tracks, shuffled) = e.menu_music();
         for t in &tracks {
@@ -704,7 +907,9 @@ pub unsafe extern "C" fn noolith_engine_game_time(engine: *const NoolithEngine) 
 /// As [`noolith_game_open`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_key_from_name(name: NoolithStr) -> i32 {
-    guard(0, || Ok(noolith_data::ui::input::key_code_from_name(&name.game())))
+    guard(0, || {
+        Ok(noolith_data::ui::input::key_code_from_name(&name.game()))
+    })
 }
 
 // ---- the hands (the player's HUD: game::PlayerHud) ---------------------------------------
@@ -750,7 +955,12 @@ pub struct NoolithHands {
 }
 
 fn measures(m: &noolith_data::game::player_hud::HudMeasures) -> NoolithHudMeasures {
-    NoolithHudMeasures { hands_position: m.hands_position, hands_orientation: m.hands_orientation, item_position: m.item_position, item_orientation: m.item_orientation }
+    NoolithHudMeasures {
+        hands_position: m.hands_position,
+        hands_orientation: m.hands_orientation,
+        item_position: m.item_position,
+        item_orientation: m.item_orientation,
+    }
 }
 
 /// The hands now; the text lives in the game until its next call that gives text.
@@ -758,13 +968,36 @@ fn measures(m: &noolith_data::game::player_hud::HudMeasures) -> NoolithHudMeasur
 /// # Safety
 /// As [`noolith_game_open`]; `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_hands(handle: *const NoolithGame, out: *mut NoolithHands) -> bool {
+pub unsafe extern "C" fn noolith_game_hands(
+    handle: *const NoolithGame,
+    out: *mut NoolithHands,
+) -> bool {
     with(handle, std::ptr::null(), false, |g, _| {
         let hud = g.game.hud().borrow();
         let current = hud.current().cloned();
-        let anchor = current.as_ref().and_then(|c| usize::try_from(c.attach_place).ok()).and_then(|i| hud.anchors().get(i).cloned()).unwrap_or_default();
-        let (section, visual, fire_bone, shell_bone) = current.as_ref().map_or_else(Default::default, |c| (c.section.clone(), c.visual.clone(), c.fire_bone.clone(), c.shell_bone.clone()));
-        let [motion, hands, section, visual, anchor, fire_bone, shell_bone] = g.kept.keep([hud.motion(), hud.hands_visual(), &section, &visual, &anchor, &fire_bone, &shell_bone]);
+        let anchor = current
+            .as_ref()
+            .and_then(|c| usize::try_from(c.attach_place).ok())
+            .and_then(|i| hud.anchors().get(i).cloned())
+            .unwrap_or_default();
+        let (section, visual, fire_bone, shell_bone) =
+            current.as_ref().map_or_else(Default::default, |c| {
+                (
+                    c.section.clone(),
+                    c.visual.clone(),
+                    c.fire_bone.clone(),
+                    c.shell_bone.clone(),
+                )
+            });
+        let [motion, hands, section, visual, anchor, fire_bone, shell_bone] = g.kept.keep([
+            hud.motion(),
+            hud.hands_visual(),
+            &section,
+            &visual,
+            &anchor,
+            &fire_bone,
+            &shell_bone,
+        ]);
         if let Some(out) = out.as_mut() {
             *out = NoolithHands {
                 visible: hud.visible(),
@@ -782,7 +1015,11 @@ pub unsafe extern "C" fn noolith_game_hands(handle: *const NoolithGame, out: *mu
                 fire_point: current.as_ref().map_or([0.0; 3], |c| c.fire_point),
                 shell_bone,
                 shell_point: current.as_ref().map_or([0.0; 3], |c| c.shell_point),
-                measures: current.as_ref().map_or([NoolithHudMeasures::default(); 2], |c| [measures(&c.measures[0]), measures(&c.measures[1])]),
+                measures: current
+                    .as_ref()
+                    .map_or([NoolithHudMeasures::default(); 2], |c| {
+                        [measures(&c.measures[0]), measures(&c.measures[1])]
+                    }),
             };
         }
         Ok(true)
@@ -795,7 +1032,10 @@ pub unsafe extern "C" fn noolith_game_hands(handle: *const NoolithGame, out: *mu
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_hands_motion_length(handle: *const NoolithGame, seconds: f32) {
+pub unsafe extern "C" fn noolith_game_hands_motion_length(
+    handle: *const NoolithGame,
+    seconds: f32,
+) {
     with(handle, std::ptr::null(), (), |g, _| {
         g.game.hud().borrow_mut().set_motion_length(seconds);
         Ok(())
@@ -821,11 +1061,25 @@ pub struct NoolithWorldItem {
     pub spawn_key: NoolithStr,
 }
 
-pub type NoolithEachWorldItem = Option<unsafe extern "C" fn(user: *mut c_void, item: *const NoolithWorldItem)>;
+pub type NoolithEachWorldItem =
+    Option<unsafe extern "C" fn(user: *mut c_void, item: *const NoolithWorldItem)>;
 
-unsafe fn give_item(w: &noolith_data::game::world::WorldItem, each: unsafe extern "C" fn(*mut c_void, *const NoolithWorldItem), user: *mut c_void) {
+unsafe fn give_item(
+    w: &noolith_data::game::world::WorldItem,
+    each: unsafe extern "C" fn(*mut c_void, *const NoolithWorldItem),
+    user: *mut c_void,
+) {
     let (section, key) = (to_game_bytes(&w.section), to_game_bytes(&w.spawn_key));
-    let item = NoolithWorldItem { id: w.id, section: NoolithStr::of(&section), position: w.position, condition: w.condition, ammo: w.ammo, ammo_type: w.ammo_type, portions: w.portions, spawn_key: NoolithStr::of(&key) };
+    let item = NoolithWorldItem {
+        id: w.id,
+        section: NoolithStr::of(&section),
+        position: w.position,
+        condition: w.condition,
+        ammo: w.ammo,
+        ammo_type: w.ammo_type,
+        portions: w.portions,
+        spawn_key: NoolithStr::of(&key),
+    };
     each(user, &item);
 }
 
@@ -834,7 +1088,11 @@ unsafe fn give_item(w: &noolith_data::game::world::WorldItem, each: unsafe exter
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_world_items(handle: *const NoolithGame, each: NoolithEachWorldItem, user: *mut c_void) -> usize {
+pub unsafe extern "C" fn noolith_game_world_items(
+    handle: *const NoolithGame,
+    each: NoolithEachWorldItem,
+    user: *mut c_void,
+) -> usize {
     with(handle, std::ptr::null(), 0, |g, _| {
         let world = g.game.world().borrow();
         if let Some(each) = each {
@@ -851,10 +1109,17 @@ pub unsafe extern "C" fn noolith_game_world_items(handle: *const NoolithGame, ea
 /// # Safety
 /// As [`noolith_game_open`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_world_item(handle: *const NoolithGame, id: u32, each: NoolithEachWorldItem, user: *mut c_void) -> bool {
+pub unsafe extern "C" fn noolith_game_world_item(
+    handle: *const NoolithGame,
+    id: u32,
+    each: NoolithEachWorldItem,
+    user: *mut c_void,
+) -> bool {
     with(handle, std::ptr::null(), false, |g, _| {
         let world = g.game.world().borrow();
-        let Some(w) = world.find(id) else { return Ok(false) };
+        let Some(w) = world.find(id) else {
+            return Ok(false);
+        };
         if let Some(each) = each {
             give_item(w, each, user);
         }
@@ -868,10 +1133,20 @@ pub unsafe extern "C" fn noolith_game_world_item(handle: *const NoolithGame, id:
 /// # Safety
 /// As [`noolith_game_open`]; `position` points at three floats.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_world_add_spawned(handle: *const NoolithGame, section: NoolithStr, spawn_key: NoolithStr, position: *const f32) -> u32 {
+pub unsafe extern "C" fn noolith_game_world_add_spawned(
+    handle: *const NoolithGame,
+    section: NoolithStr,
+    spawn_key: NoolithStr,
+    position: *const f32,
+) -> u32 {
     with(handle, std::ptr::null(), 0, |g, _| {
         let position = *position.cast::<[f32; 3]>().as_ref().ok_or("no position")?;
-        let item = noolith_data::game::world::WorldItem { section: section.game(), spawn_key: spawn_key.game(), position, ..Default::default() };
+        let item = noolith_data::game::world::WorldItem {
+            section: section.game(),
+            spawn_key: spawn_key.game(),
+            position,
+            ..Default::default()
+        };
         Ok(g.game.world().borrow_mut().add_spawned(&item))
     })
 }
@@ -881,10 +1156,17 @@ pub unsafe extern "C" fn noolith_game_world_add_spawned(handle: *const NoolithGa
 /// # Safety
 /// As [`noolith_game_open`]; `position` points at three floats.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_world_add_new(handle: *const NoolithGame, section: NoolithStr, position: *const f32) -> u32 {
+pub unsafe extern "C" fn noolith_game_world_add_new(
+    handle: *const NoolithGame,
+    section: NoolithStr,
+    position: *const f32,
+) -> u32 {
     with(handle, std::ptr::null(), 0, |g, _| {
         let position = position.cast::<[f32; 3]>().as_ref().ok_or("no position")?;
-        Ok(g.game.world().borrow_mut().add_new(&section.game(), position))
+        Ok(g.game
+            .world()
+            .borrow_mut()
+            .add_new(&section.game(), position))
     })
 }
 
@@ -894,7 +1176,9 @@ pub unsafe extern "C" fn noolith_game_world_add_new(handle: *const NoolithGame, 
 /// As [`noolith_game_open`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_world_take(handle: *const NoolithGame, id: u32) -> bool {
-    with(handle, std::ptr::null(), false, |g, _| Ok(g.game.world().borrow_mut().take(id)))
+    with(handle, std::ptr::null(), false, |g, _| {
+        Ok(g.game.world().borrow_mut().take(id))
+    })
 }
 
 /// Where an item lies now (it fell, rolled, was pushed).
@@ -902,7 +1186,11 @@ pub unsafe extern "C" fn noolith_game_world_take(handle: *const NoolithGame, id:
 /// # Safety
 /// As [`noolith_game_open`]; `position` points at three floats.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_game_world_move(handle: *const NoolithGame, id: u32, position: *const f32) {
+pub unsafe extern "C" fn noolith_game_world_move(
+    handle: *const NoolithGame,
+    id: u32,
+    position: *const f32,
+) {
     with(handle, std::ptr::null(), (), |g, _| {
         let position = position.cast::<[f32; 3]>().as_ref().ok_or("no position")?;
         g.game.world().borrow_mut().move_item(id, position);

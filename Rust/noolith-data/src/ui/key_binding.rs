@@ -38,7 +38,15 @@ pub struct EditKeyBindData {
 
 impl EditKeyBindData {
     fn new(primary: bool) -> EditKeyBindData {
-        EditKeyBindData { bindings: RefCell::new(None), action: RefCell::new(String::new()), primary: Cell::new(primary), edit_mode: Cell::new(false), key: Cell::new(0), backup_key: Cell::new(0), normal_color: Cell::new(WHITE) }
+        EditKeyBindData {
+            bindings: RefCell::new(None),
+            action: RefCell::new(String::new()),
+            primary: Cell::new(primary),
+            edit_mode: Cell::new(false),
+            key: Cell::new(0),
+            backup_key: Cell::new(0),
+            normal_color: Cell::new(WHITE),
+        }
     }
 
     fn slot(&self) -> i32 {
@@ -64,7 +72,11 @@ fn edit_key_bind_set_edit_mode(this: &dyn Window, edit: bool) {
 
 fn edit_key_bind_set_value(this: &dyn Window) {
     let key = data::<EditKeyBindData>(this).key.get();
-    this.set_text(&if key != 0 { key_display_name(key) } else { "---".to_string() });
+    this.set_text(&if key != 0 {
+        key_display_name(key)
+    } else {
+        "---".to_string()
+    });
 }
 
 fn edit_key_bind_take(this: &dyn Window, dik: i32) {
@@ -76,7 +88,10 @@ fn edit_key_bind_take(this: &dyn Window, dik: i32) {
     // drops it.
     let group = this.option_group();
     if has_ui() && !group.is_empty() {
-        options_send_message_to_group(&group, &format!("{}={}", kb.action.borrow(), key_name_from_code(dik)));
+        options_send_message_to_group(
+            &group,
+            &format!("{}={}", kb.action.borrow(), key_name_from_code(dik)),
+        );
     }
 }
 
@@ -92,7 +107,11 @@ pub trait EditKeyBindExt: Window {
         this.set_wnd_size(size);
         // The line's texture: Call of Pripyat's, then Shadow of Chernobyl's, then Clear Sky's.
         if has_ui() {
-            for name in ["ui_listline2", "ui_options_string", "ui_options_string_back"] {
+            for name in [
+                "ui_listline2",
+                "ui_options_string",
+                "ui_options_string_back",
+            ] {
                 if with_ui(|ui| ui.textures.find(name).is_some()).unwrap_or(false) {
                     this.init_texture(name);
                     break;
@@ -169,14 +188,19 @@ pub fn edit_key_bind_update(this: &dyn Window) {
             // Blinking text while a key is awaited (X-Ray's ui_map_area_anim on the text's
             // alpha).
             let phase = (time / 250) % 2;
-            this.set_text_color((kb.normal_color.get() & 0x00FF_FFFF) | if phase != 0 { 0xFF00_0000 } else { 0x6000_0000 });
+            this.set_text_color(
+                (kb.normal_color.get() & 0x00FF_FFFF)
+                    | if phase != 0 { 0xFF00_0000 } else { 0x6000_0000 },
+            );
         }
     }
 }
 
 pub fn edit_key_bind_set_current_opt_value(this: &dyn Window) {
     let kb = data::<EditKeyBindData>(this);
-    let key = kb.bindings.borrow().as_ref().map_or(0, |bindings| bindings.borrow().key(&kb.action.borrow(), kb.slot()));
+    let key = kb.bindings.borrow().as_ref().map_or(0, |bindings| {
+        bindings.borrow().key(&kb.action.borrow(), kb.slot())
+    });
     kb.key.set(key);
     edit_key_bind_set_value(this);
 }
@@ -189,7 +213,9 @@ pub fn edit_key_bind_save_back_up_opt_value(this: &dyn Window) {
 /// "bind <action> <key>" / "bind_sec ...", as CUIEditKeyBind::BindAction2Key runs them.
 pub fn edit_key_bind_save_opt_value(this: &dyn Window) {
     let kb = data::<EditKeyBindData>(this);
-    let Some(bindings) = kb.bindings.borrow().clone() else { return };
+    let Some(bindings) = kb.bindings.borrow().clone() else {
+        return;
+    };
     let action = kb.action.borrow().clone();
     if kb.key.get() != 0 {
         bindings.borrow_mut().bind(&action, kb.key.get(), kb.slot());
@@ -212,8 +238,11 @@ pub fn edit_key_bind_is_changed_opt_value(this: &dyn Window) -> bool {
 /// "<action>=<key>": another control took this key.
 pub fn edit_key_bind_on_options_message(this: &dyn Window, message: &str) {
     let kb = data::<EditKeyBindData>(this);
-    let Some((other, key)) = message.split_once('=') else { return };
-    if kb.key.get() == 0 || other == *kb.action.borrow() || key_name_from_code(kb.key.get()) != key {
+    let Some((other, key)) = message.split_once('=') else {
+        return;
+    };
+    if kb.key.get() == 0 || other == *kb.action.borrow() || key_name_from_code(kb.key.get()) != key
+    {
         return;
     }
     // X-Ray keeps a key shared between actions of different groups (e.g. a weapon slot and a
@@ -241,7 +270,11 @@ window_type! {
 
 impl EditKeyBind {
     pub fn new(primary: bool) -> Rc<EditKeyBind> {
-        let edit = make(EditKeyBind { base: WindowBase::new("CUIEditKeyBind"), st: StaticData::default(), kb: EditKeyBindData::new(primary) });
+        let edit = make(EditKeyBind {
+            base: WindowBase::new("CUIEditKeyBind"),
+            st: StaticData::default(),
+            kb: EditKeyBindData::new(primary),
+        });
         edit.set_text_complex_mode(false);
         edit
     }
@@ -258,22 +291,40 @@ pub struct KeyBindingData {
     edits: RefCell<Vec<Wnd>>,
 }
 
-fn key_binding_fill_up_list(this: &dyn Window, xml_ui: &XmlReader, path_ui: &str, bindings: Option<&SharedBindings>) {
+fn key_binding_fill_up_list(
+    this: &dyn Window,
+    xml_ui: &XmlReader,
+    path_ui: &str,
+    bindings: Option<&SharedBindings>,
+) {
     let kbd = data::<KeyBindingData>(this);
     let mut xml = XmlReader::new();
-    let Some(loaded) = with_ui(|ui| ui.load_xml(&mut xml, "ui_keybinding.xml", "ui")) else { return };
+    let Some(loaded) = with_ui(|ui| ui.load_xml(&mut xml, "ui_keybinding.xml", "ui")) else {
+        return;
+    };
     if !loaded {
         with_ui(|ui| ui.warn("ui_keybinding.xml not found"));
         return;
     }
     let Some(root) = xml.root() else { return };
-    let Some(scroll) = kbd.scroll.borrow().clone() else { return };
+    let Some(scroll) = kbd.scroll.borrow().clone() else {
+        return;
+    };
     let headers = kbd.headers.borrow().clone();
     for g in 0..root.child_count("group") {
-        let Some(group) = root.child("group", g) else { continue };
+        let Some(group) = root.child("group", g) else {
+            continue;
+        };
         let group_name = xml.read_attrib_of(Some(group), "name", "");
         let title: Wnd = Static::new(&group_name);
-        xml_init::init_static(xml_ui, &format!("{path_ui}:scroll_view:item_group"), 0, &*title, true, false);
+        xml_init::init_static(
+            xml_ui,
+            &format!("{path_ui}:scroll_view:item_group"),
+            0,
+            &*title,
+            true,
+            false,
+        );
         title.set_text_st(&group_name);
         scroll.add_window(&title, true);
 
@@ -282,7 +333,14 @@ fn key_binding_fill_up_list(this: &dyn Window, xml_ui: &XmlReader, path_ui: &str
             let id = xml.read_attrib_of(command, "id", "");
             let exe = xml.read_attrib_of(command, "exe", "");
             let item: Wnd = Static::new(&id);
-            xml_init::init_static(xml_ui, &format!("{path_ui}:scroll_view:item_key"), 0, &*item, true, false);
+            xml_init::init_static(
+                xml_ui,
+                &format!("{path_ui}:scroll_view:item_key"),
+                0,
+                &*item,
+                true,
+                false,
+            );
             item.set_text_st(&id);
             scroll.add_window(&item, true);
 
@@ -291,7 +349,10 @@ fn key_binding_fill_up_list(this: &dyn Window, xml_ui: &XmlReader, path_ui: &str
                 let edit: Wnd = EditKeyBind::new(slot == 0);
                 edit.set_auto_delete(true);
                 *edit.kb().bindings.borrow_mut() = bindings.cloned();
-                edit.init_key_bind(Vec2::new(header.get_wnd_pos().x, 0.0), Vec2::new(header.get_width() - 3.0, item.get_wnd_size().y));
+                edit.init_key_bind(
+                    Vec2::new(header.get_wnd_pos().x, 0.0),
+                    Vec2::new(header.get_width() - 3.0, item.get_wnd_size().y),
+                );
                 edit.assign_key_props(&exe, "key_binding");
                 item.attach_child(&edit);
                 kbd.edits.borrow_mut().push(edit);
@@ -303,7 +364,12 @@ fn key_binding_fill_up_list(this: &dyn Window, xml_ui: &XmlReader, path_ui: &str
 /// CUIKeyBinding's methods that are not virtual.
 pub trait KeyBindingExt: Window {
     /// From the dialog's XML (ui_mm_opt.xml's key_binding node) and ui_keybinding.xml.
-    fn init_key_binding_from_xml(&self, xml: &XmlReader, path: &str, bindings: Option<&SharedBindings>) {
+    fn init_key_binding_from_xml(
+        &self,
+        xml: &XmlReader,
+        path: &str,
+        bindings: Option<&SharedBindings>,
+    ) {
         let this = self.as_window();
         let kbd = data::<KeyBindingData>(this);
         xml_init::init_window(xml, path, 0, this, true);
@@ -331,7 +397,10 @@ pub trait KeyBindingExt: Window {
 
     /// The controls, two an action.
     fn key_edits(&self) -> Vec<Wnd> {
-        data::<KeyBindingData>(self.as_window()).edits.borrow().clone()
+        data::<KeyBindingData>(self.as_window())
+            .edits
+            .borrow()
+            .clone()
     }
 }
 
@@ -344,8 +413,15 @@ window_type! {
 
 impl KeyBinding {
     pub fn new() -> Rc<KeyBinding> {
-        let list = make(KeyBinding { base: WindowBase::new("CUIKeyBinding"), kbd: KeyBindingData::default() });
-        for name in ["Game actions header", "Primary bindings header", "Secondary bindings header"] {
+        let list = make(KeyBinding {
+            base: WindowBase::new("CUIKeyBinding"),
+            kbd: KeyBindingData::default(),
+        });
+        for name in [
+            "Game actions header",
+            "Primary bindings header",
+            "Secondary bindings header",
+        ] {
             let header: Wnd = FrameLine::new(name);
             header.set_auto_delete(true);
             list.attach_child(&header);
@@ -367,7 +443,8 @@ mod tests {
     #[test]
     fn keys_are_rebound_in_the_list() {
         let fs = FileSystem {
-            read: Rc::new(|path: &str| match path {
+            read: Rc::new(|path: &str| {
+                match path {
                 "configs/default_controls.ltx" => Some("bind forward kW\nbind back kS\nbind_sec back kDOWN\n".to_string()),
                 "configs/ui/ui_keybinding.xml" => Some("<keybinding><group name=\"movement\"><command id=\"kb_forward\" exe=\"forward\"/><command id=\"kb_back\" exe=\"back\"/></group></keybinding>".to_string()),
                 "configs/ui/ui_mm_opt.xml" => Some(
@@ -377,6 +454,7 @@ mod tests {
                         .to_string(),
                 ),
                 _ => None,
+            }
             }),
             list: Rc::new(|_, _| Vec::new()),
         };
@@ -394,8 +472,19 @@ mod tests {
         options_set_current_values("key_binding");
         options_save_backup_values("key_binding");
         let edits = list.key_edits();
-        assert!(edits.len() == 4 && edits[0].key_action() == "forward" && edits[0].get_text() == "W" && edits[1].get_text() == "---" && edits[3].get_text() == "Down", "every action has its two keys, from the bindings");
-        assert_eq!(edits[0].get_wnd_size(), Vec2::new(100.0, 20.0), "a key is as wide as its header, less three, and as high as its line");
+        assert!(
+            edits.len() == 4
+                && edits[0].key_action() == "forward"
+                && edits[0].get_text() == "W"
+                && edits[1].get_text() == "---"
+                && edits[3].get_text() == "Down",
+            "every action has its two keys, from the bindings"
+        );
+        assert_eq!(
+            edits[0].get_wnd_size(),
+            Vec2::new(100.0, 20.0),
+            "a key is as wide as its header, less three, and as high as its line"
+        );
         root.update();
 
         // Click "forward"'s first key, then press S, which "back" has.
@@ -405,12 +494,30 @@ mod tests {
         root.on_mouse_action(x, y, msg::WINDOW_MOUSE_MOVE);
         root.update();
         root.on_mouse_action(x, y, msg::WINDOW_LBUTTON_DOWN);
-        assert!(edits[0].is_edit_mode(), "a click on a key waits for the new one");
-        assert!(root.on_keyboard_action(0x1F, msg::WINDOW_KEY_PRESSED) && !edits[0].is_edit_mode() && edits[0].get_text() == "S" && edits[2].get_text() == "---", "the key pressed is taken, and from the action that had it");
-        assert!(options_is_group_changed("key_binding") && bindings.borrow().key("forward", 0) == 0x11, "nothing is bound until it is saved");
+        assert!(
+            edits[0].is_edit_mode(),
+            "a click on a key waits for the new one"
+        );
+        assert!(
+            root.on_keyboard_action(0x1F, msg::WINDOW_KEY_PRESSED)
+                && !edits[0].is_edit_mode()
+                && edits[0].get_text() == "S"
+                && edits[2].get_text() == "---",
+            "the key pressed is taken, and from the action that had it"
+        );
+        assert!(
+            options_is_group_changed("key_binding") && bindings.borrow().key("forward", 0) == 0x11,
+            "nothing is bound until it is saved"
+        );
         options_save_values("key_binding");
-        assert_eq!(bindings.borrow().save_text(), "bind_sec back kDOWN\nbind forward kS\n");
+        assert_eq!(
+            bindings.borrow().save_text(),
+            "bind_sec back kDOWN\nbind forward kS\n"
+        );
         options_undo_group("key_binding");
-        assert!(edits[0].get_text() == "W" && edits[2].get_text() == "S", "undoing shows the kept keys again");
+        assert!(
+            edits[0].get_text() == "W" && edits[2].get_text() == "S",
+            "undoing shows the kept keys again"
+        );
     }
 }

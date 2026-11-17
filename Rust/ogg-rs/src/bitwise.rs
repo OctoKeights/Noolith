@@ -9,10 +9,11 @@
 const BUFFER_INCREMENT: usize = 256;
 
 const MASK: [u64; 33] = [
-    0x00000000, 0x00000001, 0x00000003, 0x00000007, 0x0000000f, 0x0000001f, 0x0000003f, 0x0000007f, 0x000000ff,
-    0x000001ff, 0x000003ff, 0x000007ff, 0x00000fff, 0x00001fff, 0x00003fff, 0x00007fff, 0x0000ffff, 0x0001ffff,
-    0x0003ffff, 0x0007ffff, 0x000fffff, 0x001fffff, 0x003fffff, 0x007fffff, 0x00ffffff, 0x01ffffff, 0x03ffffff,
-    0x07ffffff, 0x0fffffff, 0x1fffffff, 0x3fffffff, 0x7fffffff, 0xffffffff,
+    0x00000000, 0x00000001, 0x00000003, 0x00000007, 0x0000000f, 0x0000001f, 0x0000003f, 0x0000007f,
+    0x000000ff, 0x000001ff, 0x000003ff, 0x000007ff, 0x00000fff, 0x00001fff, 0x00003fff, 0x00007fff,
+    0x0000ffff, 0x0001ffff, 0x0003ffff, 0x0007ffff, 0x000fffff, 0x001fffff, 0x003fffff, 0x007fffff,
+    0x00ffffff, 0x01ffffff, 0x03ffffff, 0x07ffffff, 0x0fffffff, 0x1fffffff, 0x3fffffff, 0x7fffffff,
+    0xffffffff,
 ];
 
 const MASK8B: [u8; 9] = [0x00, 0x80, 0xc0, 0xe0, 0xf0, 0xf8, 0xfc, 0xfe, 0xff];
@@ -45,7 +46,11 @@ impl<const MSB: bool> Default for PackWriterOf<MSB> {
 impl<const MSB: bool> PackWriterOf<MSB> {
     /// `oggpack_writeinit`.
     pub fn new() -> Self {
-        Self { buffer: vec![0; BUFFER_INCREMENT], endbyte: 0, endbit: 0 }
+        Self {
+            buffer: vec![0; BUFFER_INCREMENT],
+            endbyte: 0,
+            endbit: 0,
+        }
     }
 
     /// `oggpack_writecheck`: 0 while the writer is good, -1 once it has been cleared.
@@ -101,7 +106,11 @@ impl<const MSB: bool> PackWriterOf<MSB> {
                     if total >= 24 {
                         self.buffer[at + 3] = (value >> endbit) as u8;
                         if total >= 32 {
-                            self.buffer[at + 4] = if endbit != 0 { (value << (8 - endbit)) as u8 } else { 0 };
+                            self.buffer[at + 4] = if endbit != 0 {
+                                (value << (8 - endbit)) as u8
+                            } else {
+                                0
+                            };
                         }
                     }
                 }
@@ -116,7 +125,11 @@ impl<const MSB: bool> PackWriterOf<MSB> {
                     if total >= 24 {
                         self.buffer[at + 3] = (value >> (24 - endbit)) as u8;
                         if total >= 32 {
-                            self.buffer[at + 4] = if endbit != 0 { (value >> (32 - endbit)) as u8 } else { 0 };
+                            self.buffer[at + 4] = if endbit != 0 {
+                                (value >> (32 - endbit)) as u8
+                            } else {
+                                0
+                            };
                         }
                     }
                 }
@@ -150,7 +163,8 @@ impl<const MSB: bool> PackWriterOf<MSB> {
                 self.writeclear();
                 return;
             }
-            self.buffer.resize(self.endbyte + pbytes + BUFFER_INCREMENT, 0);
+            self.buffer
+                .resize(self.endbyte + pbytes + BUFFER_INCREMENT, 0);
         }
         // Copy whole octets.
         if self.endbit != 0 {
@@ -227,7 +241,11 @@ pub type PackReaderB<'a> = PackReaderOf<'a, true>;
 impl<'a, const MSB: bool> PackReaderOf<'a, MSB> {
     /// `oggpack_readinit`.
     pub fn new(buffer: &'a [u8]) -> Self {
-        Self { buffer, endbyte: 0, endbit: 0 }
+        Self {
+            buffer,
+            endbyte: 0,
+            endbit: 0,
+        }
     }
 
     fn storage(&self) -> i64 {

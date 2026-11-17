@@ -22,14 +22,27 @@ impl ScriptClass for ScriptIni {}
 
 impl ScriptIni {
     pub fn new(ini: Ini) -> ScriptIni {
-        ScriptIni { ini: Rc::new(RefCell::new(ini)) }
+        ScriptIni {
+            ini: Rc::new(RefCell::new(ini)),
+        }
     }
 
     /// The value of a line that has to be there.
     fn value(&self, section: Option<&str>, line: Option<&str>) -> Result<Option<String>, String> {
         let ini = self.ini.borrow();
-        let Some(section) = section.filter(|s| ini.section_exist(s)) else { return Err(runtime_error(&format!("Cannot find section {}", section.unwrap_or("(nil)")))) };
-        let Some(line) = line.filter(|l| ini.line_exist(section, l)) else { return Err(runtime_error(&format!("Cannot find line {} in [{}]", line.unwrap_or("(nil)"), section))) };
+        let Some(section) = section.filter(|s| ini.section_exist(s)) else {
+            return Err(runtime_error(&format!(
+                "Cannot find section {}",
+                section.unwrap_or("(nil)")
+            )));
+        };
+        let Some(line) = line.filter(|l| ini.line_exist(section, l)) else {
+            return Err(runtime_error(&format!(
+                "Cannot find line {} in [{}]",
+                line.unwrap_or("(nil)"),
+                section
+            )));
+        };
         Ok(ini.read_string(section, line).map(str::to_string))
     }
 }
@@ -57,8 +70,17 @@ fn read(this: &mut ScriptIni, stack: &mut Stack) -> Result<Option<String>, Strin
 fn open(stack: &mut Stack) -> Result<ScriptIni, String> {
     // ini_file("misc\\file.ltx"): from the configs folder ($game_config$);
     // ini_file("$game_config$", "misc\\file.ltx") the same.
-    let file = if stack.top() >= 3 { text(stack, 3) } else { text(stack, 2) }.unwrap_or_default();
-    Ok(ScriptIni::new(stack.core().map_or_else(Ini::new, |core| core.open_config(&file))))
+    let file = if stack.top() >= 3 {
+        text(stack, 3)
+    } else {
+        text(stack, 2)
+    }
+    .unwrap_or_default();
+    Ok(ScriptIni::new(
+        stack
+            .core()
+            .map_or_else(Ini::new, |core| core.open_config(&file)),
+    ))
 }
 
 /// Registers `ini_file`, `system_ini`, `game_ini` and `create_ini_file`.
@@ -124,16 +146,23 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
         })
         .register()?;
     lua.register("system_ini", |s| {
-        let Some(ini) = s.core().map(|core| core.system_ini()) else { return Ok(0) };
+        let Some(ini) = s.core().map(|core| core.system_ini()) else {
+            return Ok(0);
+        };
         s.push_object(ScriptIni { ini }).map(|()| 1)
     });
     lua.register("game_ini", |s| {
-        let Some(ini) = s.core().map(|core| core.game_ini()) else { return Ok(0) };
+        let Some(ini) = s.core().map(|core| core.game_ini()) else {
+            return Ok(0);
+        };
         s.push_object(ScriptIni { ini }).map(|()| 1)
     });
     lua.register("create_ini_file", |s| {
         let source = text(s, 1).unwrap_or_default();
-        let ini = s.core().map_or_else(|| Ini::parse(&source, "", &noolith_data::ini::NoFiles), |core| core.parse_config(&source));
+        let ini = s.core().map_or_else(
+            || Ini::parse(&source, "", &noolith_data::ini::NoFiles),
+            |core| core.parse_config(&source),
+        );
         s.push_object(ScriptIni::new(ini)).map(|()| 1)
     });
     Ok(())

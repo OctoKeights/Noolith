@@ -231,7 +231,10 @@ impl GameUi {
     }
 
     fn is_open(&self, dialog: &RefCell<Option<Wnd>>) -> bool {
-        dialog.borrow().as_ref().is_some_and(|d| self.holder.is_dialog_open(&**d))
+        dialog
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| self.holder.is_dialog_open(&**d))
     }
 
     pub fn is_inventory_shown(&self) -> bool {
@@ -255,8 +258,17 @@ impl GameUi {
 
     /// The talk window over a talk the game runs (CUIGameSP::StartTalk): the other dialogs
     /// close, the weapon lets go. False if the game has no talk window. `hide_talk` closes it.
-    pub fn show_talk(&self, talk: Option<TalkRef>, our_name: &str, others_name: &str, break_disabled: bool, trade: bool) -> bool {
-        let (Some(talk_wnd), Some(talk)) = (self.get_talk_wnd(), talk) else { return false };
+    pub fn show_talk(
+        &self,
+        talk: Option<TalkRef>,
+        our_name: &str,
+        others_name: &str,
+        break_disabled: bool,
+        trade: bool,
+    ) -> bool {
+        let (Some(talk_wnd), Some(talk)) = (self.get_talk_wnd(), talk) else {
+            return false;
+        };
         self.release_weapon();
         if self.is_inventory_shown() {
             self.stop(&self.actor_menu);
@@ -280,7 +292,9 @@ impl GameUi {
     }
 
     pub fn hide_talk(&self) {
-        let Some(talk_wnd) = self.get_talk_wnd() else { return };
+        let Some(talk_wnd) = self.get_talk_wnd() else {
+            return;
+        };
         if self.is_talk_shown() {
             self.holder.stop_dialog(&*talk_wnd);
         }
@@ -291,7 +305,9 @@ impl GameUi {
     pub fn release_weapon(&self) {
         // A dialog over the game takes the keys: the trigger and the zoom let go (X-Ray's
         // IR_OnDeactivate).
-        let Some(actor) = self.get_actor() else { return };
+        let Some(actor) = self.get_actor() else {
+            return;
+        };
         let mut actor = actor.borrow_mut();
         actor.weapon.set_trigger(false);
         actor.weapon.set_trigger2(false);
@@ -299,11 +315,17 @@ impl GameUi {
     }
 
     pub fn is_search_shown(&self) -> bool {
-        self.is_inventory_shown() && self.get_actor_menu().is_some_and(|m| m.search_partner().is_some())
+        self.is_inventory_shown()
+            && self
+                .get_actor_menu()
+                .is_some_and(|m| m.search_partner().is_some())
     }
 
     pub fn is_trade_shown(&self) -> bool {
-        self.is_inventory_shown() && self.get_actor_menu().is_some_and(|m| m.trade_partner().is_some())
+        self.is_inventory_shown()
+            && self
+                .get_actor_menu()
+                .is_some_and(|m| m.trade_partner().is_some())
     }
 
     fn inventory_key(&self) -> Option<i32> {
@@ -314,7 +336,9 @@ impl GameUi {
     /// The trade window with a trader (CUIGameSP::StartTrade, the talk window's Trade button):
     /// over the talk when one is on, which is there again when the trade closes.
     pub fn show_trade(&self, partner: Option<Rc<dyn TradePartner>>) {
-        let (Some(actor_menu), Some(partner)) = (self.get_actor_menu(), partner) else { return };
+        let (Some(actor_menu), Some(partner)) = (self.get_actor_menu(), partner) else {
+            return;
+        };
         if self.is_inventory_shown() {
             self.holder.stop_dialog(&*actor_menu);
         }
@@ -330,11 +354,12 @@ impl GameUi {
         // A deal that can't be made says so on the HUD for two seconds
         // (CUIActorMenu::ShowMessage).
         let this = self.this.clone();
-        *actor_menu.am().show_message.borrow_mut() = Some(Rc::new(move |_: &str, custom_static: &str| {
-            let Some(this) = this.upgrade() else { return };
-            let message = this.add_custom_static(custom_static, true);
-            message.end_time.set(this.time_global_seconds() + 2.0);
-        }));
+        *actor_menu.am().show_message.borrow_mut() =
+            Some(Rc::new(move |_: &str, custom_static: &str| {
+                let Some(this) = this.upgrade() else { return };
+                let message = this.add_custom_static(custom_static, true);
+                message.end_time.set(this.time_global_seconds() + 2.0);
+            }));
         if let Some(key) = self.inventory_key() {
             actor_menu.am().inventory_key.set(key);
         }
@@ -344,7 +369,9 @@ impl GameUi {
 
     /// The search window on a body or a box (CUIGameSP::StartCarBody).
     pub fn show_search(&self, partner: Option<Rc<dyn SearchPartner>>) {
-        let (Some(actor_menu), Some(partner)) = (self.get_actor_menu(), partner) else { return };
+        let (Some(actor_menu), Some(partner)) = (self.get_actor_menu(), partner) else {
+            return;
+        };
         if self.is_inventory_shown() {
             self.show_inventory(false);
         }
@@ -357,7 +384,9 @@ impl GameUi {
     }
 
     pub fn show_inventory(&self, show: bool) {
-        let Some(actor_menu) = self.get_actor_menu() else { return };
+        let Some(actor_menu) = self.get_actor_menu() else {
+            return;
+        };
         if show == self.is_inventory_shown() {
             return;
         }
@@ -416,7 +445,9 @@ impl GameUi {
             self.holder.on_key(dik, down);
             return true;
         }
-        let Some(bindings) = self.bindings.borrow().clone() else { return false };
+        let Some(bindings) = self.bindings.borrow().clone() else {
+            return false;
+        };
         let action = bindings.borrow().bind_of_key(dik);
         let actor = self.get_actor();
         // The weapon's keys work held (CActor::IR_OnKeyboardPress / Release: kWPN_FIRE,
@@ -459,13 +490,23 @@ impl GameUi {
             if (0..4).contains(&index) {
                 // CActor::IR_OnKeyboardPress: what was used, on the HUD ("Item used: ...").
                 let item = actor.borrow().quick_slot_item(index);
-                let name = item.and_then(|item| item.borrow().info.as_ref().map(|info| info.name.clone())).unwrap_or_default();
+                let name = item
+                    .and_then(|item| item.borrow().info.as_ref().map(|info| info.name.clone()))
+                    .unwrap_or_default();
                 let used = actor.borrow_mut().use_quick_slot(index);
                 if used {
                     let message = self.add_custom_static("item_used", true);
                     let strings = has_ui();
-                    let text = |id: &str| if strings { translate(id) } else { id.to_string() };
-                    message.wnd.set_text(&format!("{}: {}", text("st_item_used"), text(&name)));
+                    let text = |id: &str| {
+                        if strings {
+                            translate(id)
+                        } else {
+                            id.to_string()
+                        }
+                    };
+                    message
+                        .wnd
+                        .set_text(&format!("{}: {}", text("st_item_used"), text(&name)));
                     if message.end_time.get() < 0.0 {
                         // (the older games' layout gives it no ttl)
                         message.end_time.set(self.time_global_seconds() + 3.0);
@@ -534,7 +575,9 @@ impl GameUi {
             if s.is_actual(now) {
                 s.wnd.update();
             } else {
-                self.custom_statics.borrow_mut().retain(|other| !Rc::ptr_eq(other, &s));
+                self.custom_statics
+                    .borrow_mut()
+                    .retain(|other| !Rc::ptr_eq(other, &s));
                 window_destroy(&*s.wnd);
             }
         }
@@ -552,7 +595,9 @@ impl GameUi {
         // CUIGameCustom::Render: the item in hand's UI (the scope), under the indicators, which
         // a scope hides.
         let scope_wnd = self.scope_wnd.borrow().clone();
-        if let (true, Some(scope_wnd), false) = (self.scope_shown.get(), scope_wnd, self.any_dialog()) {
+        if let (true, Some(scope_wnd), false) =
+            (self.scope_shown.get(), scope_wnd, self.any_dialog())
+        {
             scope_wnd.draw();
         }
         if let Some(hud) = self.get_hud() {
@@ -582,9 +627,18 @@ impl GameUi {
     /// CUIGameSP::IR_UIOnKeyboardPress): the storyline task's title as "main_task" and the
     /// additional one's as "secondary_task"; with only one, its description is the second line.
     /// String table ids or texts; empty for none.
-    pub fn set_active_task_texts(&self, storyline_title: &str, storyline_description: &str, additional_title: &str, additional_description: &str) {
+    pub fn set_active_task_texts(
+        &self,
+        storyline_title: &str,
+        storyline_description: &str,
+        additional_title: &str,
+        additional_description: &str,
+    ) {
         *self.task_title.borrow_mut() = [storyline_title.to_string(), additional_title.to_string()];
-        *self.task_description.borrow_mut() = [storyline_description.to_string(), additional_description.to_string()];
+        *self.task_description.borrow_mut() = [
+            storyline_description.to_string(),
+            additional_description.to_string(),
+        ];
         if self.task_shown.get() {
             self.show_task(true);
         }
@@ -603,9 +657,18 @@ impl GameUi {
         if !show {
             return;
         }
-        let text = |id: &str| if has_ui() { translate(id) } else { id.to_string() };
+        let text = |id: &str| {
+            if has_ui() {
+                translate(id)
+            } else {
+                id.to_string()
+            }
+        };
         let first = self.add_custom_static("main_task", true);
-        let (title, description) = (self.task_title.borrow().clone(), self.task_description.borrow().clone());
+        let (title, description) = (
+            self.task_title.borrow().clone(),
+            self.task_description.borrow().clone(),
+        );
         let (one, two) = (!title[0].is_empty(), !title[1].is_empty());
         if !one && !two {
             first.wnd.set_text(&text("st_no_active_task"));
@@ -614,19 +677,28 @@ impl GameUi {
         let shown = if one { 0 } else { 1 };
         first.wnd.set_text(&text(&title[shown]));
         let second = self.add_custom_static("secondary_task", true);
-        second.wnd.set_text(&text(if one && two { &title[1] } else { &description[shown] }));
+        second.wnd.set_text(&text(if one && two {
+            &title[1]
+        } else {
+            &description[shown]
+        }));
     }
 
     /// The actor tries to move this frame: when exhausted or carrying too much to walk, the HUD
     /// says so ("cant_walk", "cant_walk_weight"; CActor::CanMove).
     pub fn show_move_attempt(&self, wants_to_move: bool) {
-        let Some(actor) = self.get_actor() else { return };
+        let Some(actor) = self.get_actor() else {
+            return;
+        };
         let (cant_walk, too_heavy) = {
             let actor = actor.borrow();
             if !wants_to_move || actor.condition.is_dead() {
                 return;
             }
-            (actor.condition.is_cant_walk(), actor.inventory.total_weight() > actor.max_carry_weight())
+            (
+                actor.condition.is_cant_walk(),
+                actor.inventory.total_weight() > actor.max_carry_weight(),
+            )
         };
         if cant_walk {
             self.add_custom_static("cant_walk", true);
@@ -656,7 +728,12 @@ impl GameUi {
                 return None;
             }
             let item = actor.active_item()?;
-            let params = actor.weapon.params().filter(|_| actor.weapon.bound_item().is_some_and(|bound| Rc::ptr_eq(bound, &item)))?;
+            let params = actor.weapon.params().filter(|_| {
+                actor
+                    .weapon
+                    .bound_item()
+                    .is_some_and(|bound| Rc::ptr_eq(bound, &item))
+            })?;
             if !actor.weapon.zoomed() {
                 return None;
             }
@@ -664,7 +741,9 @@ impl GameUi {
             let scope = params.attached_scope(addons)?;
             Some((scope.texture.clone(), params.zoom_rotate_time))
         });
-        let Some((texture, zoom_rotate_time)) = scope.filter(|scope| !scope.0.is_empty() && !self.any_dialog()) else {
+        let Some((texture, zoom_rotate_time)) =
+            scope.filter(|scope| !scope.0.is_empty() && !self.any_dialog())
+        else {
             self.scope_shown.set(false);
             self.zoomed_since.set(-1.0);
             return;
@@ -688,7 +767,10 @@ impl GameUi {
                 }
             }
             let scopes_xml = self.scopes_xml.borrow();
-            match scopes_xml.as_ref().filter(|xml| xml.navigate_to_node(&texture, 0).is_some()) {
+            match scopes_xml
+                .as_ref()
+                .filter(|xml| xml.navigate_to_node(&texture, 0).is_some())
+            {
                 Some(xml) => {
                     // CWeapon::LoadScope: the window and its statics as scopes.xml lays them
                     // out.
@@ -708,7 +790,8 @@ impl GameUi {
                 }
             }
         }
-        self.scope_shown.set(now - self.zoomed_since.get() >= zoom_rotate_time);
+        self.scope_shown
+            .set(now - self.zoomed_since.get() >= zoom_rotate_time);
         if self.scope_shown.get() {
             let scope_wnd = self.scope_wnd.borrow().clone();
             if let Some(scope_wnd) = scope_wnd {
@@ -721,7 +804,12 @@ impl GameUi {
     /// jammed weapon, shows ui_custom_msgs.xml's "gun_jammed" for its ttl, once at a time
     /// (CWeaponMagazined::FireStart and FireEnd).
     pub fn show_weapon_frame(&self, misfire: bool, empty_click: bool) {
-        if misfire || (empty_click && self.get_actor().is_some_and(|actor| actor.borrow().weapon.is_misfire())) {
+        if misfire
+            || (empty_click
+                && self
+                    .get_actor()
+                    .is_some_and(|actor| actor.borrow().weapon.is_misfire()))
+        {
             self.add_custom_static("gun_jammed", true);
         }
     }
@@ -744,8 +832,17 @@ impl GameUi {
         }
         let wnd: Wnd = Static::new("CUIStatic");
         wnd.set_window_name(id);
-        let s = Rc::new(CustomStatic { id: id.to_string(), wnd, end_time: Cell::new(-1.0) });
-        if let Some(xml) = self.messages_xml.borrow().as_ref().filter(|xml| xml.navigate_to_node(id, 0).is_some()) {
+        let s = Rc::new(CustomStatic {
+            id: id.to_string(),
+            wnd,
+            end_time: Cell::new(-1.0),
+        });
+        if let Some(xml) = self
+            .messages_xml
+            .borrow()
+            .as_ref()
+            .filter(|xml| xml.navigate_to_node(id, 0).is_some())
+        {
             xml_init::init_static(xml, id, 0, &*s.wnd, false, false);
             let ttl = xml.read_attrib_flt(id, 0, "ttl", -1.0);
             if ttl > 0.0 {
@@ -758,7 +855,11 @@ impl GameUi {
 
     /// The first static shown under the id.
     pub fn get_custom_static(&self, id: &str) -> Option<Rc<CustomStatic>> {
-        self.custom_statics.borrow().iter().find(|s| s.id == id).cloned()
+        self.custom_statics
+            .borrow()
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
     }
 
     /// Takes the first static shown under the id off the HUD.
@@ -782,7 +883,14 @@ impl Drop for GameUi {
             self.holder.stop_dialog(&*d);
         }
         // Then what the C++ members' destructors take, in their order.
-        for slot in [&self.messages, &self.talk_wnd, &self.pda, &self.actor_menu, &self.hud, &self.scope_wnd] {
+        for slot in [
+            &self.messages,
+            &self.talk_wnd,
+            &self.pda,
+            &self.actor_menu,
+            &self.hud,
+            &self.scope_wnd,
+        ] {
             if let Some(w) = slot.borrow_mut().take() {
                 window_destroy(&*w);
             }
@@ -804,14 +912,21 @@ mod tests {
     use crate::ui::input::KeyBindings;
 
     fn ui_with(files: &'static [(&'static str, &'static str)]) -> UiRef {
-        let fs = FileSystem { read: Rc::new(move |path: &str| files.iter().find(|f| f.0 == path).map(|f| f.1.to_string())), list: Rc::new(|_, _| Vec::new()) };
+        let fs = FileSystem {
+            read: Rc::new(move |path: &str| {
+                files.iter().find(|f| f.0 == path).map(|f| f.1.to_string())
+            }),
+            list: Rc::new(|_, _| Vec::new()),
+        };
         let ctx = Context::new_shared();
         load_ui(&ctx, &fs, 1024.0, 768.0);
         ctx
     }
 
     fn actor_of(ltx: &str) -> ActorRef {
-        let catalogue = Rc::new(ItemCatalogue::new(Some(Rc::new(Ini::parse(ltx, "", &NoFiles)))));
+        let catalogue = Rc::new(ItemCatalogue::new(Some(Rc::new(Ini::parse(
+            ltx, "", &NoFiles,
+        )))));
         let actor: ActorRef = Rc::new(RefCell::new(Actor::default()));
         actor.borrow_mut().new_game(&catalogue, None);
         actor
@@ -830,37 +945,104 @@ mod tests {
         let game = GameUi::new();
         game.set_time_global(10000);
         let danger = game.add_custom_static("cs_radiation_danger", true);
-        assert!(danger.wnd.get_wnd_pos().x == 10.0 && danger.end_time.get() == 13.0, "a custom static from ui_custom_msgs.xml ends at its ttl");
-        assert!(Rc::ptr_eq(&game.add_custom_static("cs_radiation_danger", true), &danger) && Rc::ptr_eq(&game.get_custom_static("cs_radiation_danger").unwrap(), &danger), "a single-instance custom static is shown once");
+        assert!(
+            danger.wnd.get_wnd_pos().x == 10.0 && danger.end_time.get() == 13.0,
+            "a custom static from ui_custom_msgs.xml ends at its ttl"
+        );
+        assert!(
+            Rc::ptr_eq(
+                &game.add_custom_static("cs_radiation_danger", true),
+                &danger
+            ) && Rc::ptr_eq(
+                &game.get_custom_static("cs_radiation_danger").unwrap(),
+                &danger
+            ),
+            "a single-instance custom static is shown once"
+        );
         let task = game.add_custom_static("main_task", false);
-        assert!(task.end_time.get() < 0.0 && game.custom_static_count() == 2, "a custom static without a ttl stays");
+        assert!(
+            task.end_time.get() < 0.0 && game.custom_static_count() == 2,
+            "a custom static without a ttl stays"
+        );
         game.set_time_global(13500);
         game.on_frame();
-        assert!(game.get_custom_static("cs_radiation_danger").is_none() && Rc::ptr_eq(&game.get_custom_static("main_task").unwrap(), &task), "a custom static past its end time goes");
+        assert!(
+            game.get_custom_static("cs_radiation_danger").is_none()
+                && Rc::ptr_eq(&game.get_custom_static("main_task").unwrap(), &task),
+            "a custom static past its end time goes"
+        );
         game.remove_custom_static("main_task");
-        assert_eq!(game.custom_static_count(), 0, "RemoveCustomStatic takes it off");
+        assert_eq!(
+            game.custom_static_count(),
+            0,
+            "RemoveCustomStatic takes it off"
+        );
 
         // The tasks' key: the storyline task and the additional one while it's held.
         let keys: SharedBindings = Rc::new(RefCell::new(KeyBindings::default()));
         keys.borrow_mut().bind("scores", 0x0F, 0);
         game.set_bindings(Some(keys));
-        game.set_active_task_texts("Find the helicopters", "Three of them fell on Zaton", "", "");
-        assert!(game.on_game_key(0x0F, true) && game.is_task_shown(), "the tasks' key shows the active task");
-        assert!(game.get_custom_static("main_task").unwrap().wnd.get_text() == "Find the helicopters" && game.get_custom_static("secondary_task").unwrap().wnd.get_text() == "Three of them fell on Zaton", "... and its description");
+        game.set_active_task_texts(
+            "Find the helicopters",
+            "Three of them fell on Zaton",
+            "",
+            "",
+        );
+        assert!(
+            game.on_game_key(0x0F, true) && game.is_task_shown(),
+            "the tasks' key shows the active task"
+        );
+        assert!(
+            game.get_custom_static("main_task").unwrap().wnd.get_text() == "Find the helicopters"
+                && game
+                    .get_custom_static("secondary_task")
+                    .unwrap()
+                    .wnd
+                    .get_text()
+                    == "Three of them fell on Zaton",
+            "... and its description"
+        );
         game.set_active_task_texts("Find the helicopters", "", "Find Tremor", "");
-        assert_eq!(game.get_custom_static("secondary_task").unwrap().wnd.get_text(), "Find Tremor", "with two tasks the second line is the additional one");
-        assert!(game.on_game_key(0x0F, false) && !game.is_task_shown() && game.custom_static_count() == 0, "letting the key go takes the task off");
-        assert!(!game.on_game_key(0x1E, true), "a key bound to nothing is not the UI's");
+        assert_eq!(
+            game.get_custom_static("secondary_task")
+                .unwrap()
+                .wnd
+                .get_text(),
+            "Find Tremor",
+            "with two tasks the second line is the additional one"
+        );
+        assert!(
+            game.on_game_key(0x0F, false)
+                && !game.is_task_shown()
+                && game.custom_static_count() == 0,
+            "letting the key go takes the task off"
+        );
+        assert!(
+            !game.on_game_key(0x1E, true),
+            "a key bound to nothing is not the UI's"
+        );
         game.set_bindings(None);
         assert!(!game.on_game_key(0x0F, true), "without bindings no key is");
 
         // The actor's weapon jamming says so for the message's ttl; a plain empty click doesn't.
         game.show_weapon_frame(false, true);
-        assert_eq!(game.custom_static_count(), 0, "an empty click without a jam shows nothing");
+        assert_eq!(
+            game.custom_static_count(),
+            0,
+            "an empty click without a jam shows nothing"
+        );
         game.show_weapon_frame(true, false);
-        assert_eq!(game.get_custom_static("gun_jammed").unwrap().end_time.get(), 16.5, "a jam shows gun_jammed for its ttl");
+        assert_eq!(
+            game.get_custom_static("gun_jammed").unwrap().end_time.get(),
+            16.5,
+            "a jam shows gun_jammed for its ttl"
+        );
         game.show_weapon_frame(true, false);
-        assert_eq!(game.custom_static_count(), 1, "gun_jammed is shown once at a time");
+        assert_eq!(
+            game.custom_static_count(),
+            1,
+            "gun_jammed is shown once at a time"
+        );
         game.set_time_global(17000);
         game.on_frame();
         assert_eq!(game.custom_static_count(), 0, "gun_jammed goes at its ttl");
@@ -881,26 +1063,52 @@ mod tests {
         let rifle = actor.borrow_mut().inventory.add("wpn_ak", true).unwrap();
         let slot = rifle.borrow().slot;
         actor.borrow_mut().select_slot(slot);
-        actor.borrow_mut().update_weapon(0.016, &[0.0, 1.6, 0.0], &[0.0, 0.0, 1.0], &ShooterState::default(), true, 0.0);
+        actor.borrow_mut().update_weapon(
+            0.016,
+            &[0.0, 1.6, 0.0],
+            &[0.0, 0.0, 1.0],
+            &ShooterState::default(),
+            true,
+            0.0,
+        );
         let game = GameUi::new();
         game.init();
         game.set_actor(Some(actor.clone()));
         game.set_time_global(1000);
         actor.borrow_mut().weapon.set_zoomed(true);
         game.on_frame();
-        assert!(!game.is_scope_shown(), "no picture without a scope on the weapon");
+        assert!(
+            !game.is_scope_shown(),
+            "no picture without a scope on the weapon"
+        );
         rifle.borrow_mut().addons = 1;
         game.on_frame();
-        assert!(!game.is_scope_shown() && game.scope_texture() == "wpn_crosshair", "the picture waits for the weapon to come up to the eye");
+        assert!(
+            !game.is_scope_shown() && game.scope_texture() == "wpn_crosshair",
+            "the picture waits for the weapon to come up to the eye"
+        );
         game.set_time_global(1300);
         game.on_frame();
-        assert!(game.is_scope_shown(), "aiming a scoped weapon shows the scope's picture");
+        assert!(
+            game.is_scope_shown(),
+            "aiming a scoped weapon shows the scope's picture"
+        );
         ctx.borrow_mut().draw.clear();
         game.render();
-        assert!(ctx.borrow().draw.quads.iter().any(|q| q.texture.contains("wpn_crosshair")), "scopes.xml's static is drawn");
+        assert!(
+            ctx.borrow()
+                .draw
+                .quads
+                .iter()
+                .any(|q| q.texture.contains("wpn_crosshair")),
+            "scopes.xml's static is drawn"
+        );
         actor.borrow_mut().weapon.set_zoomed(false);
         game.on_frame();
-        assert!(!game.is_scope_shown(), "lowering the weapon takes the picture off");
+        assert!(
+            !game.is_scope_shown(),
+            "lowering the weapon takes the picture off"
+        );
     }
 
     struct Nobody;
@@ -955,7 +1163,14 @@ mod tests {
         fn max_weight(&self) -> f32 {
             0.0
         }
-        fn perform(&self, _from_actor: &[ItemRef], _to_actor: &[ItemRef], _actor_gets: i32, _actor_pays: i32) {}
+        fn perform(
+            &self,
+            _from_actor: &[ItemRef],
+            _to_actor: &[ItemRef],
+            _actor_gets: i32,
+            _actor_pays: i32,
+        ) {
+        }
     }
 
     #[test]
@@ -969,45 +1184,119 @@ mod tests {
         actor.borrow_mut().inventory.add("bread", false);
         actor.borrow_mut().quick_slots[1] = "bread".to_string();
         let keys: SharedBindings = Rc::new(RefCell::new(KeyBindings::default()));
-        for (action, dik) in [("inventory", 0x17), ("active_jobs", 0x19), ("quick_use_2", 0x3C), ("wpn_2", 0x03), ("use", 0x21), ("wpn_zoom", 0x2C)] {
+        for (action, dik) in [
+            ("inventory", 0x17),
+            ("active_jobs", 0x19),
+            ("quick_use_2", 0x3C),
+            ("wpn_2", 0x03),
+            ("use", 0x21),
+            ("wpn_zoom", 0x2C),
+        ] {
             keys.borrow_mut().bind(action, dik, 0);
         }
         let game = GameUi::new();
-        assert!(!game.init(), "no maingame.xml: no HUD, but the dialogs there are layouts for");
-        assert!(game.get_hud().is_some() && game.get_actor_menu().is_some() && game.get_pda().is_some() && game.get_talk_wnd().is_none() && game.get_messages().is_none());
+        assert!(
+            !game.init(),
+            "no maingame.xml: no HUD, but the dialogs there are layouts for"
+        );
+        assert!(
+            game.get_hud().is_some()
+                && game.get_actor_menu().is_some()
+                && game.get_pda().is_some()
+                && game.get_talk_wnd().is_none()
+                && game.get_messages().is_none()
+        );
         game.set_actor(Some(actor.clone()));
         game.set_bindings(Some(keys));
         let closed = Rc::new(Cell::new((0, 0)));
         let (search_closed, trade_closed) = (closed.clone(), closed.clone());
-        *game.on_search_closed.borrow_mut() = Some(Rc::new(move || search_closed.set((search_closed.get().0 + 1, search_closed.get().1))));
-        *game.on_trade_closed.borrow_mut() = Some(Rc::new(move || trade_closed.set((trade_closed.get().0, trade_closed.get().1 + 1))));
+        *game.on_search_closed.borrow_mut() = Some(Rc::new(move || {
+            search_closed.set((search_closed.get().0 + 1, search_closed.get().1))
+        }));
+        *game.on_trade_closed.borrow_mut() = Some(Rc::new(move || {
+            trade_closed.set((trade_closed.get().0, trade_closed.get().1 + 1))
+        }));
         let used = Rc::new(Cell::new(0));
         let uses = used.clone();
         *game.on_use.borrow_mut() = Some(Rc::new(move || uses.set(uses.get() + 1)));
 
         // With nothing open the keys are the game's.
-        assert!(game.on_game_key(0x21, true) && used.get() == 1 && !game.on_game_key(0x21, false), "the use key, when pressed");
-        assert!(game.on_game_key(0x3C, true) && actor.borrow().inventory.count() == 0, "a quick slot's key uses its item");
-        assert_eq!(game.get_custom_static("item_used").unwrap().wnd.get_text(), "st_item_used: bread", "... and the HUD says which");
-        assert_eq!(game.get_custom_static("item_used").unwrap().end_time.get(), 3.0, "for three seconds where the layout gives no time");
+        assert!(
+            game.on_game_key(0x21, true) && used.get() == 1 && !game.on_game_key(0x21, false),
+            "the use key, when pressed"
+        );
+        assert!(
+            game.on_game_key(0x3C, true) && actor.borrow().inventory.count() == 0,
+            "a quick slot's key uses its item"
+        );
+        assert_eq!(
+            game.get_custom_static("item_used").unwrap().wnd.get_text(),
+            "st_item_used: bread",
+            "... and the HUD says which"
+        );
+        assert_eq!(
+            game.get_custom_static("item_used").unwrap().end_time.get(),
+            3.0,
+            "for three seconds where the layout gives no time"
+        );
         let gun = actor.borrow_mut().inventory.add("wpn_pm", true).unwrap();
-        assert!(game.on_game_key(0x03, true) && actor.borrow().active_slot == gun.borrow().slot, "a weapon's key takes it in hand");
-        actor.borrow_mut().update_weapon(0.016, &[0.0, 1.6, 0.0], &[0.0, 0.0, 1.0], &ShooterState::default(), true, 0.0);
-        assert!(game.on_game_key(0x2C, true) && actor.borrow().weapon.zoomed() && game.on_game_key(0x2C, false) && !actor.borrow().weapon.zoomed(), "the zoom key works held");
+        assert!(
+            game.on_game_key(0x03, true) && actor.borrow().active_slot == gun.borrow().slot,
+            "a weapon's key takes it in hand"
+        );
+        actor.borrow_mut().update_weapon(
+            0.016,
+            &[0.0, 1.6, 0.0],
+            &[0.0, 0.0, 1.0],
+            &ShooterState::default(),
+            true,
+            0.0,
+        );
+        assert!(
+            game.on_game_key(0x2C, true)
+                && actor.borrow().weapon.zoomed()
+                && game.on_game_key(0x2C, false)
+                && !actor.borrow().weapon.zoomed(),
+            "the zoom key works held"
+        );
 
         // The inventory's key opens it; open, it takes every key, and its own closes it.
         actor.borrow_mut().weapon.set_zoomed(true);
-        assert!(game.on_game_key(0x17, true) && game.is_inventory_shown() && game.any_dialog() && !actor.borrow().weapon.zoomed(), "the inventory opens and the weapon lets go");
-        assert!(game.on_game_key(0x21, true) && used.get() == 1, "an open dialog takes the keys");
-        assert!(game.on_game_key(0x17, true) && !game.is_inventory_shown(), "its key closes it");
+        assert!(
+            game.on_game_key(0x17, true)
+                && game.is_inventory_shown()
+                && game.any_dialog()
+                && !actor.borrow().weapon.zoomed(),
+            "the inventory opens and the weapon lets go"
+        );
+        assert!(
+            game.on_game_key(0x21, true) && used.get() == 1,
+            "an open dialog takes the keys"
+        );
+        assert!(
+            game.on_game_key(0x17, true) && !game.is_inventory_shown(),
+            "its key closes it"
+        );
         // The PDA closes the inventory, and its own keys close it.
         game.show_inventory(true);
-        assert!(game.on_game_key(0x01, true) && !game.any_dialog(), "Escape closes the inventory");
+        assert!(
+            game.on_game_key(0x01, true) && !game.any_dialog(),
+            "Escape closes the inventory"
+        );
         assert!(game.on_game_key(0x19, true) && game.is_pda_shown());
         game.show_inventory(true);
-        assert!(game.is_inventory_shown() && !game.is_pda_shown(), "one of the two at a time");
+        assert!(
+            game.is_inventory_shown() && !game.is_pda_shown(),
+            "one of the two at a time"
+        );
         game.show_pda(true, "eptTasks");
-        assert!(game.is_pda_shown() && !game.is_inventory_shown() && game.on_game_key(0x19, true) && !game.is_pda_shown(), "the PDA's key closes it");
+        assert!(
+            game.is_pda_shown()
+                && !game.is_inventory_shown()
+                && game.on_game_key(0x19, true)
+                && !game.is_pda_shown(),
+            "the PDA's key closes it"
+        );
 
         // A search closes however, and the host hears of it once.
         let nobody = Rc::new(Nobody);
@@ -1017,15 +1306,26 @@ mod tests {
         game.show_inventory(false);
         game.on_frame();
         game.on_frame();
-        assert!(closed.get() == (1, 0) && !game.is_search_shown() && game.get_actor_menu().unwrap().search_partner().is_none(), "closing ends the search, told once");
+        assert!(
+            closed.get() == (1, 0)
+                && !game.is_search_shown()
+                && game.get_actor_menu().unwrap().search_partner().is_none(),
+            "closing ends the search, told once"
+        );
         game.show_inventory(true);
-        assert!(game.is_inventory_shown() && !game.is_search_shown(), "the next opening is the inventory");
+        assert!(
+            game.is_inventory_shown() && !game.is_search_shown(),
+            "the next opening is the inventory"
+        );
         // A trade takes the search's place.
         game.show_search(Some(nobody.clone()));
         game.show_trade(Some(nobody.clone()));
         assert!(game.is_trade_shown() && !game.is_search_shown() && closed.get() == (2, 0));
         game.on_game_key(0x01, true);
         game.on_frame();
-        assert!(closed.get() == (2, 1) && !game.any_dialog(), "closing ends the trade, told once");
+        assert!(
+            closed.get() == (2, 1) && !game.any_dialog(),
+            "closing ends the trade, told once"
+        );
     }
 }

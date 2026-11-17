@@ -46,7 +46,12 @@
 
 #![forbid(unsafe_code)]
 // Loops over several tables by one index, and arithmetic, are kept as the C library has them.
-#![allow(clippy::needless_range_loop, clippy::too_many_arguments, clippy::manual_range_contains, clippy::explicit_counter_loop)]
+#![allow(
+    clippy::needless_range_loop,
+    clippy::too_many_arguments,
+    clippy::manual_range_contains,
+    clippy::explicit_counter_loop
+)]
 
 mod bitpack;
 mod decode;
@@ -59,8 +64,9 @@ mod state;
 
 pub use decode::{DecCtx, StripeCallback};
 pub use info::{
-    decode_headerin, packet_isheader, packet_iskeyframe, version_number, version_string, Comment, Info, PixelFmt, SetupInfo, TH_CS_ITU_REC_470BG,
-    TH_CS_ITU_REC_470M, TH_CS_NSPACES, TH_CS_UNSPECIFIED,
+    decode_headerin, packet_isheader, packet_iskeyframe, version_number, version_string, Comment,
+    Info, PixelFmt, SetupInfo, TH_CS_ITU_REC_470BG, TH_CS_ITU_REC_470M, TH_CS_NSPACES,
+    TH_CS_UNSPECIFIED,
 };
 pub use ogg_rs::Packet;
 pub use quant::{QuantInfo, QuantRanges};

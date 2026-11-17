@@ -29,7 +29,11 @@ pub struct Scheduled {
 
 impl Default for Scheduled {
     fn default() -> Scheduled {
-        Scheduled { t_min: 20, t_max: 1000, scale: 0.0 }
+        Scheduled {
+            t_min: 20,
+            t_max: 1000,
+            scale: 0.0,
+        }
     }
 }
 
@@ -129,7 +133,9 @@ impl ObjectScheduler {
 
     /// `std::pop_heap` and `pop_back`.
     fn pop(&mut self) {
-        let Some(value) = self.items.pop() else { return };
+        let Some(value) = self.items.pop() else {
+            return;
+        };
         let length = self.items.len();
         if length == 0 {
             return;
@@ -159,7 +165,12 @@ impl ObjectScheduler {
     pub fn register(&mut self, id: u32, time_global: u32) {
         // CSheduler::internal_Register: due from now on, so on the next step (a step takes what
         // was due before its own time).
-        self.push(Item { time_for_execute: time_global, time_of_last_execute: time_global, id, gone: false });
+        self.push(Item {
+            time_for_execute: time_global,
+            time_of_last_execute: time_global,
+            id,
+            gone: false,
+        });
     }
 
     /// CSheduler::Unregister, also during an update (the object's own or another's).
@@ -178,7 +189,9 @@ impl ObjectScheduler {
 
     pub fn registered(&self, id: u32) -> bool {
         let has = |list: &[Item]| list.iter().any(|item| item.id == id && !item.gone);
-        has(&self.items) || has(&self.processed) || (self.processing && self.current_id == id && !self.current_gone)
+        has(&self.items)
+            || has(&self.processed)
+            || (self.processing && self.current_id == id && !self.current_gone)
     }
 
     pub fn clear(&mut self) {
@@ -234,7 +247,9 @@ impl ObjectScheduler {
     /// What ProcessStep does after an object's update: back into the queue unless the update
     /// unregistered it, and after every third, a look at the clock.
     fn finish_pending(&mut self) {
-        let Some((mut item, interval)) = self.pending.take() else { return };
+        let Some((mut item, interval)) = self.pending.take() else {
+            return;
+        };
         if !self.current_gone {
             item.time_for_execute = self.step_time.wrapping_add(interval);
             item.time_of_last_execute = self.step_time;
@@ -253,7 +268,10 @@ impl ObjectScheduler {
     /// its last update in ms. `None` when nothing more is due or the frame's time is used.
     /// `query` is false for an object that is gone or needs no more updates (shedule_Needed):
     /// it leaves the scheduler.
-    pub fn next_due(&mut self, query: &mut dyn FnMut(u32, &mut Scheduled) -> bool) -> Option<(u32, u32)> {
+    pub fn next_due(
+        &mut self,
+        query: &mut dyn FnMut(u32, &mut Scheduled) -> bool,
+    ) -> Option<(u32, u32)> {
         self.finish_pending();
         if self.step_stopped || !self.processing {
             return None;
@@ -300,7 +318,12 @@ impl ObjectScheduler {
     /// first, until the frame's time is used. `update` is shedule_Update, given the scheduler
     /// (to unregister with), the object's id and the time since its last update, ms. Returns
     /// how many were made.
-    pub fn update(&mut self, time_global: u32, query: &mut dyn FnMut(u32, &mut Scheduled) -> bool, update: &mut dyn FnMut(&mut ObjectScheduler, u32, u32)) -> u32 {
+    pub fn update(
+        &mut self,
+        time_global: u32,
+        query: &mut dyn FnMut(u32, &mut Scheduled) -> bool,
+        update: &mut dyn FnMut(&mut ObjectScheduler, u32, u32),
+    ) -> u32 {
         self.begin_step(time_global);
         while let Some((id, dt)) = self.next_due(query) {
             update(self, id, dt);
@@ -319,16 +342,33 @@ mod tests {
     #[test]
     fn intervals() {
         // CSheduler's intervals: a person or monster (CCustomMonster: t_min 100, t_max 250).
-        let mut monster = Scheduled { t_min: 100, t_max: 250, scale: 0.0 };
+        let mut monster = Scheduled {
+            t_min: 100,
+            t_max: 250,
+            scale: 0.0,
+        };
         assert_eq!(ObjectScheduler::interval(&monster), 100); // at the camera every 100 ms
         monster.scale = 0.5; // 100 m away
         assert_eq!(ObjectScheduler::interval(&monster), 362);
         monster.scale = 5.0; // 1 km away
         assert_eq!(ObjectScheduler::interval(&monster), 625); // (1000 + t_max) / 2
-        // CActor: t_min = t_max = 1: never more often than every 30 ms.
-        assert_eq!(ObjectScheduler::interval(&Scheduled { t_min: 1, t_max: 1, scale: 0.0 }), 30);
+                                                              // CActor: t_min = t_max = 1: never more often than every 30 ms.
+        assert_eq!(
+            ObjectScheduler::interval(&Scheduled {
+                t_min: 1,
+                t_max: 1,
+                scale: 0.0
+            }),
+            30
+        );
         // ScheduledBase: 20 .. 1000: a plain object at 200 m every second.
-        assert_eq!(ObjectScheduler::interval(&Scheduled { scale: 1.0, ..Scheduled::default() }), 1000);
+        assert_eq!(
+            ObjectScheduler::interval(&Scheduled {
+                scale: 1.0,
+                ..Scheduled::default()
+            }),
+            1000
+        );
     }
 
     #[test]
@@ -339,21 +379,32 @@ mod tests {
         let mut deltas: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         let scales = [0.0f32, 0.5, 1.0];
         let mut query = |id: u32, s: &mut Scheduled| {
-            *s = Scheduled { t_min: 100, t_max: 250, scale: scales[id as usize] };
+            *s = Scheduled {
+                t_min: 100,
+                t_max: 250,
+                scale: scales[id as usize],
+            };
             true
         };
         for id in 0..3 {
             scheduler.register(id, 1000);
         }
-        let mut record = |_: &mut ObjectScheduler, id: u32, dt: u32| deltas.entry(id).or_default().push(dt);
+        let mut record =
+            |_: &mut ObjectScheduler, id: u32, dt: u32| deltas.entry(id).or_default().push(dt);
         assert_eq!(scheduler.update(1000, &mut query, &mut record), 0); // nothing on the step it registered in
         for time in (1016..=3000).step_by(16) {
             scheduler.update(time, &mut query, &mut record);
         }
         // The nearer, the more often.
-        assert_eq!((deltas[&0].len(), deltas[&1].len(), deltas[&2].len()), (18, 6, 4));
+        assert_eq!(
+            (deltas[&0].len(), deltas[&1].len(), deltas[&2].len()),
+            (18, 6, 4)
+        );
         // dt is the time since the object's last update.
-        assert_eq!((deltas[&0][0], deltas[&0][1], deltas[&1][1], deltas[&2][1]), (16, 112, 368, 640));
+        assert_eq!(
+            (deltas[&0][0], deltas[&0][1], deltas[&1][1], deltas[&2][1]),
+            (16, 112, 368, 640)
+        );
         assert!(scheduler.registered(1) && scheduler.count() == 3);
 
         // An object that unregisters another, and one that unregisters itself, in their updates.
@@ -388,10 +439,15 @@ mod tests {
             busy.register(id, 0);
         }
         let mut near = |_: u32, s: &mut Scheduled| {
-            *s = Scheduled { t_min: 100, t_max: 250, scale: 0.0 };
+            *s = Scheduled {
+                t_min: 100,
+                t_max: 250,
+                scale: 0.0,
+            };
             true
         };
-        let mut slow = |_: &mut ObjectScheduler, _: u32, _: u32| fake_clock.set(fake_clock.get() + 4.0);
+        let mut slow =
+            |_: &mut ObjectScheduler, _: u32, _: u32| fake_clock.set(fake_clock.get() + 4.0);
         let first = busy.update(16, &mut near, &mut slow);
         let load_after_one = busy.load();
         let mut total = first;

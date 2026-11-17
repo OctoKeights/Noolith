@@ -104,7 +104,11 @@ pub fn to_reverb(e: &SoundEnvironment) -> ReverbSettings {
     ReverbSettings {
         silent: e.room <= -9999.0,
         // EAX environment size drives EFX density (size^3 / 16, capped at 1)
-        density: clamp(e.environment_size * e.environment_size * e.environment_size / 16.0, 0.0, 1.0),
+        density: clamp(
+            e.environment_size * e.environment_size * e.environment_size / 16.0,
+            0.0,
+            1.0,
+        ),
         diffusion: clamp(e.environment_diffusion, 0.0, 1.0),
         gain: clamp(mb_to_gain(e.room), 0.0, 1.0),
         gain_hf: clamp(mb_to_gain(e.room_hf), 0.0, 1.0),
@@ -254,7 +258,9 @@ impl SoundEnvironmentGeometry {
             tri.max_y = max3(tri.v[0][1], tri.v[1][1], tri.v[2][1]);
             self.tris.push(tri);
         }
-        let Some(first) = self.tris.first() else { return Ok(()) };
+        let Some(first) = self.tris.first() else {
+            return Ok(());
+        };
         let (mut max_x, mut max_y) = (first.max_x, first.max_y);
         self.min_x = first.min_x;
         self.min_y = first.min_y;
@@ -272,12 +278,22 @@ impl SoundEnvironmentGeometry {
                 max_y = t.max_y;
             }
         }
-        self.size_x = (((max_x - self.min_x) / CELL) as i32).saturating_add(1).max(1);
-        self.size_y = (((max_y - self.min_y) / CELL) as i32).saturating_add(1).max(1);
+        self.size_x = (((max_x - self.min_x) / CELL) as i32)
+            .saturating_add(1)
+            .max(1);
+        self.size_y = (((max_y - self.min_y) / CELL) as i32)
+            .saturating_add(1)
+            .max(1);
         self.grid = vec![Vec::new(); self.size_x as usize * self.size_y as usize];
         for (i, t) in self.tris.iter().enumerate() {
-            let (x0, x1) = (((t.min_x - self.min_x) / CELL) as i32, ((t.max_x - self.min_x) / CELL) as i32);
-            let (y0, y1) = (((t.min_y - self.min_y) / CELL) as i32, ((t.max_y - self.min_y) / CELL) as i32);
+            let (x0, x1) = (
+                ((t.min_x - self.min_x) / CELL) as i32,
+                ((t.max_x - self.min_x) / CELL) as i32,
+            );
+            let (y0, y1) = (
+                ((t.min_y - self.min_y) / CELL) as i32,
+                ((t.max_y - self.min_y) / CELL) as i32,
+            );
             let mut y = y0;
             while y <= y1 && y < self.size_y {
                 let mut x = x0;
@@ -361,14 +377,22 @@ mod tests {
         let mut out = version.to_le_bytes().to_vec();
         out.extend_from_slice(name.as_bytes());
         out.push(0);
-        for value in [room, -500.0, 0.0, 2.0, 0.5, -1000.0, 0.02, 100.0, 0.03, size, 0.9, -5.0] {
+        for value in [
+            room, -500.0, 0.0, 2.0, 0.5, -1000.0, 0.02, 100.0, 0.03, size, 0.9, -5.0,
+        ] {
             out.extend_from_slice(&f32::to_le_bytes(value));
         }
         out
     }
 
     fn library() -> SoundEnvironmentLibrary {
-        let file = [chunk(0, &preset(4, "identity", -10000.0, 7.5)), chunk(1, &preset(2, "too_old", 0.0, 1.0)), chunk(2, &preset(4, "Cave", -1000.0, 2.0)), chunk(3, &preset(4, "field", -3000.0, 50.0))].concat();
+        let file = [
+            chunk(0, &preset(4, "identity", -10000.0, 7.5)),
+            chunk(1, &preset(2, "too_old", 0.0, 1.0)),
+            chunk(2, &preset(4, "Cave", -1000.0, 2.0)),
+            chunk(3, &preset(4, "field", -3000.0, 50.0)),
+        ]
+        .concat();
         let mut library = SoundEnvironmentLibrary::default();
         library.load(&file).unwrap();
         library
@@ -378,16 +402,32 @@ mod tests {
     fn presets_and_reverb() {
         let library = library();
         assert_eq!(library.environments().len(), 3); // the old-version one is left out
-        assert_eq!((library.index_of("CAVE"), library.index_of("too_old")), (Some(1), None));
+        assert_eq!(
+            (library.index_of("CAVE"), library.index_of("too_old")),
+            (Some(1), None)
+        );
         let cave = to_reverb(&library.environments()[1]);
-        assert!(!cave.silent && cave.density == 0.5 && cave.diffusion == 0.9 && cave.decay_time == 2.0);
-        assert!((cave.gain - 0.316_227_8).abs() < 1e-6 && (cave.late_gain - 1.122_018_5).abs() < 1e-6);
-        assert!((cave.air_absorption_gain_hf - 0.994_26).abs() < 1e-5 && cave.late_delay == 0.03 && cave.reflections_delay == 0.02);
-        assert!(to_reverb(&library.environments()[0]).silent && to_reverb(&library.environments()[2]).density == 1.0);
+        assert!(
+            !cave.silent && cave.density == 0.5 && cave.diffusion == 0.9 && cave.decay_time == 2.0
+        );
+        assert!(
+            (cave.gain - 0.316_227_8).abs() < 1e-6 && (cave.late_gain - 1.122_018_5).abs() < 1e-6
+        );
+        assert!(
+            (cave.air_absorption_gain_hf - 0.994_26).abs() < 1e-5
+                && cave.late_delay == 0.03
+                && cave.reflections_delay == 0.02
+        );
+        assert!(
+            to_reverb(&library.environments()[0]).silent
+                && to_reverb(&library.environments()[2]).density == 1.0
+        );
         assert_eq!(clamp(f32::NAN, 0.25, 1.0), 0.25);
         // A preset cut short is an error.
         let mut broken = SoundEnvironmentLibrary::default();
-        assert!(broken.load(&chunk(0, &preset(4, "cut", 0.0, 1.0)[..20])).is_err());
+        assert!(broken
+            .load(&chunk(0, &preset(4, "cut", 0.0, 1.0)[..20]))
+            .is_err());
     }
 
     #[test]
@@ -396,8 +436,21 @@ mod tests {
         // A floor of two triangles 2 m up (X-Ray y), 20 m square, cave above and field below,
         // and a higher triangle over one corner, facing down.
         let names = b"cave\0field\0unknown\0".to_vec();
-        let vertices: [[f32; 3]; 7] = [[0.0, 2.0, 0.0], [20.0, 2.0, 0.0], [20.0, 2.0, 20.0], [0.0, 2.0, 20.0], [0.0, 6.0, 0.0], [5.0, 6.0, 0.0], [0.0, 6.0, 5.0]];
-        let triangles: [[u32; 4]; 4] = [[0, 2, 1, 1 << 16], [0, 3, 2, 1 << 16], [4, 5, 6, 1 << 16], [0, 1, 99, 0]];
+        let vertices: [[f32; 3]; 7] = [
+            [0.0, 2.0, 0.0],
+            [20.0, 2.0, 0.0],
+            [20.0, 2.0, 20.0],
+            [0.0, 2.0, 20.0],
+            [0.0, 6.0, 0.0],
+            [5.0, 6.0, 0.0],
+            [0.0, 6.0, 5.0],
+        ];
+        let triangles: [[u32; 4]; 4] = [
+            [0, 2, 1, 1 << 16],
+            [0, 3, 2, 1 << 16],
+            [4, 5, 6, 1 << 16],
+            [0, 1, 99, 0],
+        ];
         let mut geometry = Vec::new();
         for value in [4u32, vertices.len() as u32, triangles.len() as u32] {
             geometry.extend_from_slice(&value.to_le_bytes());
@@ -423,6 +476,8 @@ mod tests {
         assert_eq!(level.query([-10.0, 1000.0, 300.0]), None);
 
         assert!(level.load(&chunk(0, &names), &library).is_err()); // no geometry chunk
-        assert!(SoundEnvironmentGeometry::default().query([0.0, 0.0, 0.0]).is_none());
+        assert!(SoundEnvironmentGeometry::default()
+            .query([0.0, 0.0, 0.0])
+            .is_none());
     }
 }

@@ -30,7 +30,12 @@ pub struct QuantInfo {
 
 impl Default for QuantInfo {
     fn default() -> Self {
-        Self { dc_scale: [0; 64], ac_scale: [0; 64], loop_filter_limits: [0; 64], qi_ranges: Default::default() }
+        Self {
+            dc_scale: [0; 64],
+            ac_scale: [0; 64],
+            loop_filter_limits: [0; 64],
+            qi_ranges: Default::default(),
+        }
     }
 }
 
@@ -109,7 +114,11 @@ pub(crate) fn quant_params_unpack(opb: &mut PackBuf) -> Result<QuantInfo, i32> {
             }
             at -= 1;
         }
-        qinfo.qi_ranges[qti][pli] = QuantRanges { nranges: qri as i32, sizes: sizes[..qri].to_vec(), base_matrices: qrbms };
+        qinfo.qi_ranges[qti][pli] = QuantRanges {
+            nranges: qri as i32,
+            sizes: sizes[..qri].to_vec(),
+            base_matrices: qrbms,
+        };
     }
     Ok(qinfo)
 }
@@ -128,7 +137,11 @@ pub(crate) fn dequant_index(qi: usize, pli: usize, qti: usize) -> usize {
 
 /// `oc_dequant_tables_init`: the dequantisation tables, stored in zig-zag order, from a set of
 /// quantizer info; and the DC scales post-processing goes by.
-pub(crate) fn dequant_tables_init(dequant: &mut [[u16; 64]], pp_dc_scale: &mut [i32; 64], qinfo: &QuantInfo) {
+pub(crate) fn dequant_tables_init(
+    dequant: &mut [[u16; 64]],
+    pp_dc_scale: &mut [i32; 64],
+    qinfo: &QuantInfo,
+) {
     // Coding mode: intra or inter.
     for qti in 0..2 {
         // Y', C_b, C_r.
@@ -140,7 +153,11 @@ pub(crate) fn dequant_tables_init(dequant: &mut [[u16; 64]], pp_dc_scale: &mut [
             for qri in 0..=ranges.nranges as usize {
                 let mut base = ranges.base_matrices[qri];
                 let qi_start = qi;
-                let qi_end = if qri as i32 == ranges.nranges { qi + 1 } else { qi + ranges.sizes[qri] };
+                let qi_end = if qri as i32 == ranges.nranges {
+                    qi + 1
+                } else {
+                    qi + ranges.sizes[qri]
+                };
                 // Iterate over quality indices in this range.
                 loop {
                     let table = &mut dequant[dequant_index(qi as usize, pli, qti)];
@@ -152,7 +169,10 @@ pub(crate) fn dequant_tables_init(dequant: &mut [[u16; 64]], pp_dc_scale: &mut [
                     table[0] = q.min(OC_QUANT_MAX).max(OC_DC_QUANT_MIN[qti]) as u16;
                     // Now scale AC coefficients from the proper table.
                     for zzi in 1..64 {
-                        let q = (u32::from(qinfo.ac_scale[qi as usize]) * u32::from(base[usize::from(OC_FZIG_ZAG[zzi])]) / 100) << 2;
+                        let q = (u32::from(qinfo.ac_scale[qi as usize])
+                            * u32::from(base[usize::from(OC_FZIG_ZAG[zzi])])
+                            / 100)
+                            << 2;
                         table[zzi] = q.min(OC_QUANT_MAX).max(OC_AC_QUANT_MIN[qti]) as u16;
                     }
                     // (The C library points duplicate tables at one copy here, for the

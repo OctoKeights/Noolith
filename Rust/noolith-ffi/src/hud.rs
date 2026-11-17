@@ -12,7 +12,11 @@ use std::ffi::c_void;
 /// # Safety
 /// `motion` as [`NoolithStr::bytes`]; `each` null or callable with `user`.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_hud_each_motion_variant(motion: NoolithStr, each: NoolithEachStr, user: *mut c_void) {
+pub unsafe extern "C" fn noolith_hud_each_motion_variant(
+    motion: NoolithStr,
+    each: NoolithEachStr,
+    user: *mut c_void,
+) {
     guard((), || {
         for name in PlayerHud::motion_variants(&motion.game()) {
             each_text(each, user, &name);

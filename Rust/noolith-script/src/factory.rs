@@ -15,12 +15,16 @@ use std::rc::Rc;
 /// TEXT2CLSID: 8 characters, padded with spaces.
 pub fn make_clsid(text: &str) -> u64 {
     let bytes = to_game_bytes(text);
-    (0..8).fold(0u64, |id, i| (id << 8) | u64::from(bytes.get(i).copied().unwrap_or(b' ')))
+    (0..8).fold(0u64, |id, i| {
+        (id << 8) | u64::from(bytes.get(i).copied().unwrap_or(b' '))
+    })
 }
 
 pub fn clsid_text(clsid: u64) -> String {
     let bytes: Vec<u8> = (0..8).map(|i| (clsid >> (8 * (7 - i))) as u8).collect();
-    noolith_data::text::from_game_bytes(&bytes).trim_end_matches(' ').to_string()
+    noolith_data::text::from_game_bytes(&bytes)
+        .trim_end_matches(' ')
+        .to_string()
 }
 
 #[derive(Clone, Default)]
@@ -45,8 +49,18 @@ pub struct ObjectFactory {
 impl Default for ObjectFactory {
     fn default() -> ObjectFactory {
         // CObjectFactory::register_classes
-        let items = ENGINE_CLASSES.iter().map(|(clsid, script)| FactoryItem { clsid: make_clsid(clsid), script_clsid: script.to_string(), ..FactoryItem::default() }).collect();
-        ObjectFactory { items: RefCell::new(items), actual: Cell::new(false) }
+        let items = ENGINE_CLASSES
+            .iter()
+            .map(|(clsid, script)| FactoryItem {
+                clsid: make_clsid(clsid),
+                script_clsid: script.to_string(),
+                ..FactoryItem::default()
+            })
+            .collect();
+        ObjectFactory {
+            items: RefCell::new(items),
+            actual: Cell::new(false),
+        }
     }
 }
 
@@ -94,7 +108,13 @@ impl Core {
             let l = self.state();
             let top = lua_gettop(l);
             if !self.function_object(name, LUA_TUSERDATA) {
-                self.log(LogLevel::Error, &format!("Cannot register class {}", if name.is_empty() { "?" } else { name }));
+                self.log(
+                    LogLevel::Error,
+                    &format!(
+                        "Cannot register class {}",
+                        if name.is_empty() { "?" } else { name }
+                    ),
+                );
                 lua_settop(l, top);
                 return None;
             }
@@ -105,9 +125,19 @@ impl Core {
     }
 
     /// object_factory:register(client class, server class, clsid, script clsid).
-    pub fn register_script_class(&self, client_class: &str, server_class: &str, clsid: &str, script_clsid: &str) {
-        let Some(client) = self.class_object(client_class) else { return };
-        let Some(server) = self.class_object(server_class) else { return };
+    pub fn register_script_class(
+        &self,
+        client_class: &str,
+        server_class: &str,
+        clsid: &str,
+        script_clsid: &str,
+    ) {
+        let Some(client) = self.class_object(client_class) else {
+            return;
+        };
+        let Some(server) = self.class_object(server_class) else {
+            return;
+        };
         self.factory().add(FactoryItem {
             clsid: make_clsid(clsid),
             script_clsid: script_clsid.to_string(),
@@ -121,7 +151,9 @@ impl Core {
 
     /// object_factory:register(class, clsid, script clsid): one class for both sides.
     pub fn register_unknown_class(&self, unknown_class: &str, clsid: &str, script_clsid: &str) {
-        let Some(class) = self.class_object(unknown_class) else { return };
+        let Some(class) = self.class_object(unknown_class) else {
+            return;
+        };
         self.factory().add(FactoryItem {
             clsid: make_clsid(clsid),
             script_clsid: script_clsid.to_string(),
@@ -183,12 +215,23 @@ mod tests {
     fn class_ids_and_their_order() {
         assert_eq!(make_clsid("AI_STL_S"), 0x4149_5F53_544C_5F53);
         assert_eq!(make_clsid("O_ACTOR"), 0x4F5F_4143_544F_5220);
-        assert!(clsid_text(make_clsid("O_ACTOR")) == "O_ACTOR" && clsid_text(make_clsid("SV_SINGL")) == "SV_SINGL" && make_clsid("LONGER_THAN_8") == make_clsid("LONGER_T"));
+        assert!(
+            clsid_text(make_clsid("O_ACTOR")) == "O_ACTOR"
+                && clsid_text(make_clsid("SV_SINGL")) == "SV_SINGL"
+                && make_clsid("LONGER_THAN_8") == make_clsid("LONGER_T")
+        );
         let factory = ObjectFactory::default();
         let items = factory.items();
-        assert!(items.len() == ENGINE_CLASSES.len() && items.windows(2).all(|pair| pair[0].clsid <= pair[1].clsid));
+        assert!(
+            items.len() == ENGINE_CLASSES.len()
+                && items.windows(2).all(|pair| pair[0].clsid <= pair[1].clsid)
+        );
         let actor = factory.script_clsid(make_clsid("O_ACTOR"));
-        assert!(actor >= 0 && items[actor as usize].script_clsid == "actor" && factory.find(make_clsid("O_ACTOR")).unwrap().script_clsid == "actor");
+        assert!(
+            actor >= 0
+                && items[actor as usize].script_clsid == "actor"
+                && factory.find(make_clsid("O_ACTOR")).unwrap().script_clsid == "actor"
+        );
         assert!(factory.script_clsid(make_clsid("NO_SUCH")) == -1 && factory.find(0).is_none());
     }
 }

@@ -59,7 +59,17 @@ pub struct AnimationMotion {
 
 impl Default for AnimationMotion {
     fn default() -> AnimationMotion {
-        AnimationMotion { name: String::new(), frames: 0, flags: 0, speed: 1.0, power: 1.0, accrue: 2.0, falloff: 2.0, part_or_bone: 0, tracks: Vec::new() }
+        AnimationMotion {
+            name: String::new(),
+            frames: 0,
+            flags: 0,
+            speed: 1.0,
+            power: 1.0,
+            accrue: 2.0,
+            falloff: 2.0,
+            part_or_bone: 0,
+            tracks: Vec::new(),
+        }
     }
 }
 
@@ -91,8 +101,22 @@ pub fn xray_quat_to_unreal(q: &[f32; 4]) -> [f32; 4] {
     let length = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
     let s = if length > 1e-12 { 1.0 / length } else { 1.0 };
     let (x, y, z, w) = (q[0] * s, q[1] * s, q[2] * s, q[3] * s);
-    let (xx, yy, zz, xy, xz, yz, wx, wy, wz) = (x * x, y * y, z * z, x * y, x * z, y * z, w * x, w * y, w * z);
-    let rows = [[1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)], [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)], [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)]];
+    let (xx, yy, zz, xy, xz, yz, wx, wy, wz) = (
+        x * x,
+        y * y,
+        z * z,
+        x * y,
+        x * z,
+        y * z,
+        w * x,
+        w * y,
+        w * z,
+    );
+    let rows = [
+        [1.0 - 2.0 * (yy + zz), 2.0 * (xy - wz), 2.0 * (xz + wy)],
+        [2.0 * (xy + wz), 1.0 - 2.0 * (xx + zz), 2.0 * (yz - wx)],
+        [2.0 * (xz - wy), 2.0 * (yz + wx), 1.0 - 2.0 * (xx + yy)],
+    ];
     xray_rotation_to_unreal_quat(&rows)
 }
 
@@ -111,7 +135,10 @@ struct Def {
 pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
     let mut set = AnimationSet::default();
     let root = ByteReader::new(file);
-    let (Some(mut params), Some(motions)) = (root.chunk(OGF_S_SMPARAMS), root.chunk(OGF_S_MOTIONS)) else { return Ok(set) };
+    let (Some(mut params), Some(motions)) = (root.chunk(OGF_S_SMPARAMS), root.chunk(OGF_S_MOTIONS))
+    else {
+        return Ok(set);
+    };
 
     // Partitions: bone names with their track index in the motion data.
     let version = params.u16()?;
@@ -121,7 +148,10 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
     let part_count = params.u16()?;
     let mut track_names: BTreeMap<u32, String> = BTreeMap::new();
     for _ in 0..part_count {
-        let mut part = AnimationPart { name: lower(&params.string_z()), bones: Vec::new() };
+        let mut part = AnimationPart {
+            name: lower(&params.string_z()),
+            bones: Vec::new(),
+        };
         let bone_count = params.u16()?;
         for _ in 0..bone_count {
             let bone = lower(&params.string_z());
@@ -131,7 +161,14 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
         }
         set.parts.push(part);
     }
-    set.tracks = vec![String::new(); track_names.keys().next_back().map(|&last| last as usize + 1).unwrap_or(0)];
+    set.tracks = vec![
+        String::new();
+        track_names
+            .keys()
+            .next_back()
+            .map(|&last| last as usize + 1)
+            .unwrap_or(0)
+    ];
     for (index, name) in track_names {
         set.tracks[index as usize] = name;
     }
@@ -144,7 +181,14 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
         let flags = params.u32()?;
         let part_or_bone = params.u16()?;
         params.u16()?; // motion index
-        let def = Def { flags, part_or_bone, speed: params.f32()?, power: params.f32()?, accrue: params.f32()?, falloff: params.f32()? };
+        let def = Def {
+            flags,
+            part_or_bone,
+            speed: params.f32()?,
+            power: params.f32()?,
+            accrue: params.f32()?,
+            falloff: params.f32()?,
+        };
         if version >= 4 {
             let marks = params.u32()?;
             for _ in 0..marks {
@@ -163,7 +207,11 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
     }
     for m in 0..motion_count {
         let mut r = motions.require_chunk(m + 1, "motion")?;
-        let mut motion = AnimationMotion { name: lower(&r.string_z()), frames: r.u32()?, ..AnimationMotion::default() };
+        let mut motion = AnimationMotion {
+            name: lower(&r.string_z()),
+            frames: r.u32()?,
+            ..AnimationMotion::default()
+        };
         if let Some(def) = defs.get(&motion.name) {
             motion.flags = def.flags;
             motion.part_or_bone = def.part_or_bone;
@@ -176,14 +224,23 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
         for _ in 0..set.tracks.len() {
             let mut track = AnimationTrack::default();
             let flags = r.u8()?;
-            let rotation_keys = if flags & FL_R_KEY_ABSENT != 0 { 1 } else { frames };
+            let rotation_keys = if flags & FL_R_KEY_ABSENT != 0 {
+                1
+            } else {
+                frames
+            };
             if flags & FL_R_KEY_ABSENT == 0 {
                 r.u32()?; // crc
             }
             r.need_items(rotation_keys, 8)?; // CKeyQR
             track.rotations.reserve(rotation_keys);
             for _ in 0..rotation_keys {
-                let q = [f32::from(r.s16()?) * KEY_QUANT_I, f32::from(r.s16()?) * KEY_QUANT_I, f32::from(r.s16()?) * KEY_QUANT_I, f32::from(r.s16()?) * KEY_QUANT_I];
+                let q = [
+                    f32::from(r.s16()?) * KEY_QUANT_I,
+                    f32::from(r.s16()?) * KEY_QUANT_I,
+                    f32::from(r.s16()?) * KEY_QUANT_I,
+                    f32::from(r.s16()?) * KEY_QUANT_I,
+                ];
                 track.rotations.push(xray_quat_to_unreal(&q));
             }
             if flags & FL_T_KEY_PRESENT != 0 {
@@ -193,16 +250,28 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
                 let mut raw: Vec<[f32; 3]> = Vec::with_capacity(frames);
                 for _ in 0..frames {
                     if wide {
-                        raw.push([f32::from(r.s16()?), f32::from(r.s16()?), f32::from(r.s16()?)]);
+                        raw.push([
+                            f32::from(r.s16()?),
+                            f32::from(r.s16()?),
+                            f32::from(r.s16()?),
+                        ]);
                     } else {
-                        raw.push([f32::from(r.u8()? as i8), f32::from(r.u8()? as i8), f32::from(r.u8()? as i8)]);
+                        raw.push([
+                            f32::from(r.u8()? as i8),
+                            f32::from(r.u8()? as i8),
+                            f32::from(r.u8()? as i8),
+                        ]);
                     }
                 }
                 let size: [f32; 3] = r.get()?;
                 let init: [f32; 3] = r.get()?;
                 track.translations.reserve(raw.len());
                 for t in &raw {
-                    let v = to_unreal(t[0] * size[0] + init[0], t[1] * size[1] + init[1], t[2] * size[2] + init[2]);
+                    let v = to_unreal(
+                        t[0] * size[0] + init[0],
+                        t[1] * size[1] + init[1],
+                        t[2] * size[2] + init[2],
+                    );
                     track.translations.push([v.x, v.y, v.z]);
                 }
             } else {
@@ -233,7 +302,12 @@ pub fn write_nanim(set: &AnimationSet) -> Vec<u8> {
     put_u32(&mut out, set.parts.len() as u32);
     for part in &set.parts {
         put_string(&mut out, &part.name);
-        let tracks: Vec<u32> = part.bones.iter().filter_map(|bone| set.tracks.iter().position(|track| track == bone)).map(|t| t as u32).collect();
+        let tracks: Vec<u32> = part
+            .bones
+            .iter()
+            .filter_map(|bone| set.tracks.iter().position(|track| track == bone))
+            .map(|t| t as u32)
+            .collect();
         put_u32(&mut out, tracks.len() as u32);
         for track in tracks {
             put_u32(&mut out, track);
@@ -315,29 +389,68 @@ mod tests {
         motion.extend_from_slice(&[0, 0, 0, 10, 0, 0xF6]);
         motion.extend_from_slice(&floats(&[0.01, 0.01, 0.01, 0.5, 0.0, 0.0]));
         let motions = [chunk(0, &1u32.to_le_bytes()), chunk(1, &motion)].concat();
-        [chunk(OGF_S_SMPARAMS, &params), chunk(OGF_S_MOTIONS, &motions)].concat()
+        [
+            chunk(OGF_S_SMPARAMS, &params),
+            chunk(OGF_S_MOTIONS, &motions),
+        ]
+        .concat()
     }
 
     #[test]
     fn motions() {
         let set = read_motions(&omf()).unwrap();
         assert_eq!(set.tracks, ["root", "arm"]);
-        assert_eq!(set.parts, [AnimationPart { name: "body".into(), bones: vec!["root".into(), "arm".into()] }]);
+        assert_eq!(
+            set.parts,
+            [AnimationPart {
+                name: "body".into(),
+                bones: vec!["root".into(), "arm".into()]
+            }]
+        );
         let idle = &set.motions[0];
-        assert!(idle.name == "idle_0" && idle.frames == 2 && idle.flags == MOTION_IDLE | MOTION_STOP_AT_END);
-        assert_eq!((idle.speed, idle.power, idle.accrue, idle.falloff, idle.part_or_bone), (1.5, 1.0, 3.0, 4.0, 0));
+        assert!(
+            idle.name == "idle_0"
+                && idle.frames == 2
+                && idle.flags == MOTION_IDLE | MOTION_STOP_AT_END
+        );
+        assert_eq!(
+            (
+                idle.speed,
+                idle.power,
+                idle.accrue,
+                idle.falloff,
+                idle.part_or_bone
+            ),
+            (1.5, 1.0, 3.0, 4.0, 0)
+        );
         // The root: one rotation, one position (X-Ray y 1 m is Unreal Z 100 cm).
-        assert!(idle.tracks[0].rotations.len() == 1 && idle.tracks[0].translations == [[0.0, 0.0, 100.0]]);
+        assert!(
+            idle.tracks[0].rotations.len() == 1
+                && idle.tracks[0].translations == [[0.0, 0.0, 100.0]]
+        );
         // The arm: a key per frame; the second is X-Ray's -90 degrees about Y.
         let arm = &idle.tracks[1];
         assert!(arm.rotations.len() == 2 && arm.translations.len() == 2);
-        assert!((arm.rotations[1][2].abs() - 0.707_106_8).abs() < 1e-4 && (arm.rotations[1][3].abs() - 0.707_106_8).abs() < 1e-4);
-        assert!((arm.translations[0][1] - 50.0).abs() < 1e-4 && (arm.translations[1][1] - 60.0).abs() < 1e-3 && (arm.translations[1][0] + 10.0).abs() < 1e-3);
+        assert!(
+            (arm.rotations[1][2].abs() - 0.707_106_8).abs() < 1e-4
+                && (arm.rotations[1][3].abs() - 0.707_106_8).abs() < 1e-4
+        );
+        assert!(
+            (arm.translations[0][1] - 50.0).abs() < 1e-4
+                && (arm.translations[1][1] - 60.0).abs() < 1e-3
+                && (arm.translations[1][0] + 10.0).abs() < 1e-3
+        );
 
-        assert!(read_motions(b"").unwrap().motions.is_empty() && read_motions(&omf()[..40]).unwrap().tracks.is_empty());
+        assert!(
+            read_motions(b"").unwrap().motions.is_empty()
+                && read_motions(&omf()[..40]).unwrap().tracks.is_empty()
+        );
         let mut newer = omf();
         newer[8] = 5;
-        assert_eq!(read_motions(&newer).err(), Some("unsupported motion parameter version 5".to_string()));
+        assert_eq!(
+            read_motions(&newer).err(),
+            Some("unsupported motion parameter version 5".to_string())
+        );
     }
 
     #[test]
@@ -357,7 +470,9 @@ mod tests {
     fn quaternions() {
         // The same rotation as an X-Ray quaternion (about +Y by 90 degrees in X-Ray's convention).
         let q = xray_quat_to_unreal(&[0.0, -0.707_106_77, 0.0, 0.707_106_77]);
-        assert!((q[2].abs() - 0.707_106_77).abs() < 1e-4 && (q[3].abs() - 0.707_106_77).abs() < 1e-4);
+        assert!(
+            (q[2].abs() - 0.707_106_77).abs() < 1e-4 && (q[3].abs() - 0.707_106_77).abs() < 1e-4
+        );
         // A zero quaternion is not divided by its length.
         assert!(xray_quat_to_unreal(&[0.0; 4]).iter().all(|c| c.is_finite()));
     }

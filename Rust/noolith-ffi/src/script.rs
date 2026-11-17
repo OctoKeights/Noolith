@@ -81,7 +81,8 @@ pub struct NoolithScriptHost {
     pub camera: Option<unsafe extern "C" fn(User, out: *mut NoolithCamera) -> bool>,
     /// A console command the engine doesn't answer itself; true if taken.
     pub execute_console: Option<unsafe extern "C" fn(User, command: NoolithStr) -> bool>,
-    pub console_variable_changed: Option<unsafe extern "C" fn(User, name: NoolithStr, value: NoolithStr)>,
+    pub console_variable_changed:
+        Option<unsafe extern "C" fn(User, name: NoolithStr, value: NoolithStr)>,
     /// The player's saved console variables (user.ltx's text) into out; false if none.
     pub read_user_config: Option<unsafe extern "C" fn(User, out: *mut NoolithBuffer) -> bool>,
     pub write_user_config: Option<unsafe extern "C" fn(User, text: NoolithStr)>,
@@ -90,7 +91,9 @@ pub struct NoolithScriptHost {
     /// A UI sound ("ui\\ui_btn_click").
     pub play_ui_sound: Option<unsafe extern "C" fn(User, sound: NoolithStr)>,
     /// A UI texture's size in texels; false if unknown.
-    pub texture_size: Option<unsafe extern "C" fn(User, texture: NoolithStr, width: *mut f32, height: *mut f32) -> bool>,
+    pub texture_size: Option<
+        unsafe extern "C" fn(User, texture: NoolithStr, width: *mut f32, height: *mut f32) -> bool,
+    >,
     /// level.set_weather(name, now); false if there's no such weather.
     pub set_weather: Option<unsafe extern "C" fn(User, name: NoolithStr, now: bool) -> bool>,
     /// The current weather's name into out.
@@ -98,7 +101,8 @@ pub struct NoolithScriptHost {
     /// The player's controls on or off (level.enable_input / disable_input).
     pub set_input_enabled: Option<unsafe extern "C" fn(User, enabled: bool)>,
     /// A post-process effector (anims\<file>.ppe) by the scripts' id; file empty: removed.
-    pub post_process_effector: Option<unsafe extern "C" fn(User, id: i32, file: NoolithStr, cyclic: bool)>,
+    pub post_process_effector:
+        Option<unsafe extern "C" fn(User, id: i32, file: NoolithStr, cyclic: bool)>,
     /// The game's pause as the sequences ask for it.
     pub set_paused: Option<unsafe extern "C" fn(User, paused: bool)>,
     pub is_paused: Option<unsafe extern "C" fn(User) -> bool>,
@@ -110,7 +114,8 @@ pub struct NoolithScriptHost {
     /// A sound's length in ms, 0 if it isn't there.
     pub sound_length: Option<unsafe extern "C" fn(User, name: NoolithStr) -> u32>,
     /// The scripts' particle effects by the host's handle (0: none), X-Ray space.
-    pub start_particles: Option<unsafe extern "C" fn(User, name: NoolithStr, position: *const f32) -> u32>,
+    pub start_particles:
+        Option<unsafe extern "C" fn(User, name: NoolithStr, position: *const f32) -> u32>,
     pub move_particles: Option<unsafe extern "C" fn(User, handle: u32, position: *const f32)>,
     pub stop_particles: Option<unsafe extern "C" fn(User, handle: u32, deferred: bool)>,
     pub remove_particles: Option<unsafe extern "C" fn(User, handle: u32)>,
@@ -157,7 +162,10 @@ impl Host for Defaults {
 
 /// Text into a buffer by one of the table's functions; None if it gave none.
 unsafe fn buffer_from(call: impl FnOnce(*mut NoolithBuffer) -> bool) -> Option<Vec<u8>> {
-    let mut buffer = NoolithBuffer { bytes: Vec::new(), set: false };
+    let mut buffer = NoolithBuffer {
+        bytes: Vec::new(),
+        set: false,
+    };
     (call(&mut buffer) && buffer.set).then_some(buffer.bytes)
 }
 
@@ -206,7 +214,17 @@ impl FfiHost {
                     year = atoi(parts[2]);
                 }
             }
-            self.state.start_date.set(noolith_script::game_time::generate_time(year as u32, month as u32, day as u32, 0, 0, 0, 0));
+            self.state
+                .start_date
+                .set(noolith_script::game_time::generate_time(
+                    year as u32,
+                    month as u32,
+                    day as u32,
+                    0,
+                    0,
+                    0,
+                    0,
+                ));
         }
         self.state.start_date.get()
     }
@@ -241,7 +259,9 @@ impl Host for FfiHost {
         // Configs are read again and again (every ini_file the scripts make, and their
         // #includes): kept once read, missing ones too. Converted data doesn't change while the
         // scripts run.
-        let config = path.len() > 4 && path.is_char_boundary(path.len() - 4) && path[path.len() - 4..].eq_ignore_ascii_case(".ltx");
+        let config = path.len() > 4
+            && path.is_char_boundary(path.len() - 4)
+            && path[path.len() - 4..].eq_ignore_ascii_case(".ltx");
         if config {
             if let Some(kept) = self.state.configs.borrow().get(path) {
                 return kept.clone();
@@ -249,7 +269,10 @@ impl Host for FfiHost {
         }
         let read = self.disk.read_file(path);
         if config {
-            self.state.configs.borrow_mut().insert(path.to_string(), read.clone());
+            self.state
+                .configs
+                .borrow_mut()
+                .insert(path.to_string(), read.clone());
         }
         read
     }
@@ -273,7 +296,11 @@ impl Host for FfiHost {
         if let Some(f) = self.table.game_time {
             return unsafe { f(self.table.user) };
         }
-        let seconds = self.table.time_of_day.map_or(9.0 * 3600.0, |f| unsafe { f(self.table.user) }).max(0.0);
+        let seconds = self
+            .table
+            .time_of_day
+            .map_or(9.0 * 3600.0, |f| unsafe { f(self.table.user) })
+            .max(0.0);
         let start = self.start_date();
         if seconds + 12.0 * 3600.0 < self.state.last_seconds.get() {
             // past midnight
@@ -284,9 +311,22 @@ impl Host for FfiHost {
     }
 
     fn frame(&self) -> FrameInfo {
-        let mut info = FrameInfo { frame: self.state.frame.get(), delta_seconds: self.state.delta_seconds.get(), delta_ms: self.state.delta_ms.get(), ..FrameInfo::default() };
+        let mut info = FrameInfo {
+            frame: self.state.frame.get(),
+            delta_seconds: self.state.delta_seconds.get(),
+            delta_ms: self.state.delta_ms.get(),
+            ..FrameInfo::default()
+        };
         if let Some(camera) = self.table.camera {
-            let mut c = NoolithCamera { position: info.camera_position, direction: info.camera_direction, top: info.camera_top, right: info.camera_right, fov: info.fov, width: info.width, height: info.height };
+            let mut c = NoolithCamera {
+                position: info.camera_position,
+                direction: info.camera_direction,
+                top: info.camera_top,
+                right: info.camera_right,
+                fov: info.fov,
+                width: info.width,
+                height: info.height,
+            };
             if unsafe { camera(self.table.user, &mut c) } {
                 info.camera_position = c.position;
                 info.camera_direction = c.direction;
@@ -304,12 +344,16 @@ impl Host for FfiHost {
 
     fn set_weather(&self, name: &str, now: bool) -> bool {
         let bytes = game(name);
-        self.table.set_weather.is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes), now) })
+        self.table
+            .set_weather
+            .is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes), now) })
     }
 
     fn weather_name(&self) -> String {
         match self.table.weather_name {
-            Some(f) => unsafe { buffer_from(|out| f(self.table.user, out)) }.map(|b| from_game_bytes(&b)).unwrap_or_default(),
+            Some(f) => unsafe { buffer_from(|out| f(self.table.user, out)) }
+                .map(|b| from_game_bytes(&b))
+                .unwrap_or_default(),
             None => String::new(),
         }
     }
@@ -340,17 +384,23 @@ impl Host for FfiHost {
     }
 
     fn sound_playing(&self, handle: u32) -> bool {
-        self.table.sound_playing.is_some_and(|f| unsafe { f(self.table.user, handle) })
+        self.table
+            .sound_playing
+            .is_some_and(|f| unsafe { f(self.table.user, handle) })
     }
 
     fn sound_length(&self, name: &str) -> u32 {
         let bytes = game(name);
-        self.table.sound_length.map_or(0, |f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
+        self.table
+            .sound_length
+            .map_or(0, |f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
     }
 
     fn start_particles(&self, name: &str, position: [f32; 3]) -> u32 {
         let bytes = game(name);
-        self.table.start_particles.map_or(0, |f| unsafe { f(self.table.user, NoolithStr::of(&bytes), position.as_ptr()) })
+        self.table.start_particles.map_or(0, |f| unsafe {
+            f(self.table.user, NoolithStr::of(&bytes), position.as_ptr())
+        })
     }
 
     fn move_particles(&self, handle: u32, position: [f32; 3]) {
@@ -372,12 +422,16 @@ impl Host for FfiHost {
     }
 
     fn particles_playing(&self, handle: u32) -> bool {
-        self.table.particles_playing.is_some_and(|f| unsafe { f(self.table.user, handle) })
+        self.table
+            .particles_playing
+            .is_some_and(|f| unsafe { f(self.table.user, handle) })
     }
 
     fn particles_looped(&self, name: &str) -> bool {
         let bytes = game(name);
-        self.table.particles_looped.is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
+        self.table
+            .particles_looped
+            .is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
     }
 
     fn play_ui_sound(&self, sound: &str) {
@@ -391,13 +445,27 @@ impl Host for FfiHost {
         let f = self.table.texture_size?;
         let bytes = game(texture);
         let (mut width, mut height) = (0.0f32, 0.0f32);
-        unsafe { f(self.table.user, NoolithStr::of(&bytes), &mut width, &mut height) }.then_some((width, height))
+        unsafe {
+            f(
+                self.table.user,
+                NoolithStr::of(&bytes),
+                &mut width,
+                &mut height,
+            )
+        }
+        .then_some((width, height))
     }
 
     fn video_length(&self, texture: &str) -> f32 {
         // The film next to the textures ("textures/<name>.ogm"), by its own length.
-        let file = format!("{}/textures/{}.ogm", self.state.data_dir, noolith_data::text::lower(&texture.replace('\\', "/")));
-        let Some(bytes) = self.disk.read_file(&file) else { return 0.0 };
+        let file = format!(
+            "{}/textures/{}.ogm",
+            self.state.data_dir,
+            noolith_data::text::lower(&texture.replace('\\', "/"))
+        );
+        let Some(bytes) = self.disk.read_file(&file) else {
+            return 0.0;
+        };
         let mut video = noolith_data::video::TheoraVideo::default();
         if !noolith_data::video::TheoraVideo::supported() || video.open(&bytes).is_err() {
             return 0.0;
@@ -412,7 +480,9 @@ impl Host for FfiHost {
     }
 
     fn is_paused(&self) -> bool {
-        self.table.is_paused.is_some_and(|f| unsafe { f(self.table.user) })
+        self.table
+            .is_paused
+            .is_some_and(|f| unsafe { f(self.table.user) })
     }
 
     fn post_process_effector(&self, id: i32, file: &str, cyclic: bool) {
@@ -424,7 +494,9 @@ impl Host for FfiHost {
 
     fn read_user_config(&self) -> Option<String> {
         match self.table.read_user_config {
-            Some(f) => unsafe { buffer_from(|out| f(self.table.user, out)) }.map(|b| from_game_bytes(&b)),
+            Some(f) => {
+                unsafe { buffer_from(|out| f(self.table.user, out)) }.map(|b| from_game_bytes(&b))
+            }
             None => Defaults.read_user_config(),
         }
     }
@@ -438,7 +510,9 @@ impl Host for FfiHost {
 
     fn execute_console(&self, command: &str) -> bool {
         let bytes = game(command);
-        self.table.execute_console.is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
+        self.table
+            .execute_console
+            .is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
     }
 
     fn console_variable_changed(&self, name: &str, value: &str) {
@@ -450,7 +524,9 @@ impl Host for FfiHost {
 
     fn saves_dir(&self) -> String {
         match self.table.saves_dir {
-            Some(f) => unsafe { buffer_from(|out| f(self.table.user, out)) }.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(),
+            Some(f) => unsafe { buffer_from(|out| f(self.table.user, out)) }
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default(),
             None => Defaults.saves_dir(),
         }
     }
@@ -471,10 +547,17 @@ unsafe fn engine<'a>(handle: *const NoolithEngine) -> Result<&'a NoolithEngine, 
 }
 
 /// Runs `f` on the engine (shared: the engine changes itself through cells).
-unsafe fn with<T>(handle: *const NoolithEngine, failed: T, f: impl FnOnce(&NoolithEngine, &Engine) -> Result<T, String>) -> T {
+unsafe fn with<T>(
+    handle: *const NoolithEngine,
+    failed: T,
+    f: impl FnOnce(&NoolithEngine, &Engine) -> Result<T, String>,
+) -> T {
     guard(failed, || {
         let handle = engine(handle)?;
-        let engine = handle.engine.try_borrow().map_err(|_| "the engine was called from inside itself".to_string())?;
+        let engine = handle
+            .engine
+            .try_borrow()
+            .map_err(|_| "the engine was called from inside itself".to_string())?;
         f(handle, &engine)
     })
 }
@@ -485,7 +568,11 @@ unsafe fn with<T>(handle: *const NoolithEngine, failed: T, f: impl FnOnce(&Nooli
 /// # Safety
 /// Every pointer of the interface is either null or valid, as the header says.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_new(data_dir: NoolithStr, host: *const NoolithScriptHost, flags: u32) -> *mut NoolithEngine {
+pub unsafe extern "C" fn noolith_engine_new(
+    data_dir: NoolithStr,
+    host: *const NoolithScriptHost,
+    flags: u32,
+) -> *mut NoolithEngine {
     guard(std::ptr::null_mut(), || {
         let table = host.as_ref().copied().unwrap_or(NoolithScriptHost {
             user: std::ptr::null_mut(),
@@ -520,14 +607,28 @@ pub unsafe extern "C" fn noolith_engine_new(data_dir: NoolithStr, host: *const N
             particles_looped: None,
         });
         let data_dir = data_dir.path();
-        let state = Rc::new(HostState { data_dir: data_dir.clone(), ..HostState::default() });
+        let state = Rc::new(HostState {
+            data_dir: data_dir.clone(),
+            ..HostState::default()
+        });
         let disk = DiskHost::default();
-        disk.assume_sounds.set(flags & NOOLITH_ENGINE_ASSUME_SOUNDS != 0);
+        disk.assume_sounds
+            .set(flags & NOOLITH_ENGINE_ASSUME_SOUNDS != 0);
         let assumed = disk.assumed.clone();
-        let host = FfiHost { table, disk, state: state.clone() };
+        let host = FfiHost {
+            table,
+            disk,
+            state: state.clone(),
+        };
         let engine = Engine::new(Box::new(host), &data_dir);
         *state.config_dir.borrow_mut() = engine.config_dir().to_string();
-        Ok(Box::into_raw(Box::new(NoolithEngine { engine: RefCell::new(engine), state, assumed, kept: Kept::default(), draw: RefCell::default() })))
+        Ok(Box::into_raw(Box::new(NoolithEngine {
+            engine: RefCell::new(engine),
+            state,
+            assumed,
+            kept: Kept::default(),
+            draw: RefCell::default(),
+        })))
     })
 }
 
@@ -555,7 +656,10 @@ pub unsafe extern "C" fn noolith_engine_free(engine: *mut NoolithEngine) {
 pub unsafe extern "C" fn noolith_engine_start(handle: *mut NoolithEngine) -> bool {
     guard(false, || {
         let handle = engine(handle)?;
-        let mut engine = handle.engine.try_borrow_mut().map_err(|_| "the engine was called from inside itself".to_string())?;
+        let mut engine = handle
+            .engine
+            .try_borrow_mut()
+            .map_err(|_| "the engine was called from inside itself".to_string())?;
         Ok(engine.start())
     })
 }
@@ -599,7 +703,10 @@ pub unsafe extern "C" fn noolith_engine_sounds_assumed(handle: *const NoolithEng
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_set_level_name(handle: *const NoolithEngine, level: NoolithStr) {
+pub unsafe extern "C" fn noolith_engine_set_level_name(
+    handle: *const NoolithEngine,
+    level: NoolithStr,
+) {
     with(handle, (), |_, e| {
         e.set_level_name(&level.game());
         Ok(())
@@ -634,7 +741,11 @@ pub unsafe extern "C" fn noolith_engine_new_game_actor(handle: *const NoolithEng
         let catalogue = Rc::new(noolith_data::game::items::ItemCatalogue::new(Some(system)));
         let actor = Rc::new(RefCell::new(noolith_data::game::actor::Actor::default()));
         {
-            let read = |path: &str| e.host().read_file(&format!("{}/{}", e.config_dir(), path.replace('\\', "/"))).map(|bytes| from_game_bytes(&bytes));
+            let read = |path: &str| {
+                e.host()
+                    .read_file(&format!("{}/{}", e.config_dir(), path.replace('\\', "/")))
+                    .map(|bytes| from_game_bytes(&bytes))
+            };
             actor.borrow_mut().new_game(&catalogue, Some(&read));
         }
         e.set_game_actor(Some(actor));
@@ -648,7 +759,12 @@ pub unsafe extern "C" fn noolith_engine_new_game_actor(handle: *const NoolithEng
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_run_string(handle: *const NoolithEngine, code: NoolithStr, each: NoolithEachStr, user: *mut c_void) -> bool {
+pub unsafe extern "C" fn noolith_engine_run_string(
+    handle: *const NoolithEngine,
+    code: NoolithStr,
+    each: NoolithEachStr,
+    user: *mut c_void,
+) -> bool {
     with(handle, false, |_, e| {
         let results = e.run_string(&code.game())?;
         for r in &results {
@@ -663,7 +779,11 @@ pub unsafe extern "C" fn noolith_engine_run_string(handle: *const NoolithEngine,
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_each_script_name(handle: *const NoolithEngine, each: NoolithEachStr, user: *mut c_void) {
+pub unsafe extern "C" fn noolith_engine_each_script_name(
+    handle: *const NoolithEngine,
+    each: NoolithEachStr,
+    user: *mut c_void,
+) {
     with(handle, (), |_, e| {
         for name in e.script_names() {
             each_text(each, user, &name);
@@ -678,8 +798,13 @@ pub unsafe extern "C" fn noolith_engine_each_script_name(handle: *const NoolithE
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_compile_script(handle: *const NoolithEngine, name: NoolithStr) -> bool {
-    with(handle, false, |_, e| e.compile_script(&name.game()).map(|()| true))
+pub unsafe extern "C" fn noolith_engine_compile_script(
+    handle: *const NoolithEngine,
+    name: NoolithStr,
+) -> bool {
+    with(handle, false, |_, e| {
+        e.compile_script(&name.game()).map(|()| true)
+    })
 }
 
 /// Runs a script's top level in its namespace, even if it ran already; false (and the error)
@@ -688,8 +813,13 @@ pub unsafe extern "C" fn noolith_engine_compile_script(handle: *const NoolithEng
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_run_script(handle: *const NoolithEngine, name: NoolithStr) -> bool {
-    with(handle, false, |_, e| e.run_script(&name.game()).map(|()| true))
+pub unsafe extern "C" fn noolith_engine_run_script(
+    handle: *const NoolithEngine,
+    name: NoolithStr,
+) -> bool {
+    with(handle, false, |_, e| {
+        e.run_script(&name.game()).map(|()| true)
+    })
 }
 
 /// Calls a function by its full name ("xr_logic.foo") without arguments; false (and the error)
@@ -698,8 +828,13 @@ pub unsafe extern "C" fn noolith_engine_run_script(handle: *const NoolithEngine,
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_call_function(handle: *const NoolithEngine, name: NoolithStr) -> bool {
-    with(handle, false, |_, e| e.call_function(&name.game()).map(|()| true))
+pub unsafe extern "C" fn noolith_engine_call_function(
+    handle: *const NoolithEngine,
+    name: NoolithStr,
+) -> bool {
+    with(handle, false, |_, e| {
+        e.call_function(&name.game()).map(|()| true)
+    })
 }
 
 /// Starts one of the UI's tutorials (game_tutorials.xml: "intro_game", which a new game opens
@@ -708,7 +843,10 @@ pub unsafe extern "C" fn noolith_engine_call_function(handle: *const NoolithEngi
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_start_tutorial(handle: *const NoolithEngine, name: NoolithStr) -> bool {
+pub unsafe extern "C" fn noolith_engine_start_tutorial(
+    handle: *const NoolithEngine,
+    name: NoolithStr,
+) -> bool {
     with(handle, false, |_, e| Ok(e.start_tutorial(&name.game())))
 }
 
@@ -717,7 +855,10 @@ pub unsafe extern "C" fn noolith_engine_start_tutorial(handle: *const NoolithEng
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_execute_console(handle: *const NoolithEngine, command: NoolithStr) {
+pub unsafe extern "C" fn noolith_engine_execute_console(
+    handle: *const NoolithEngine,
+    command: NoolithStr,
+) {
     with(handle, (), |_, e| {
         e.execute_console(&command.game());
         Ok(())
@@ -743,10 +884,20 @@ pub struct NoolithObjectSpawn {
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_spawn_object(handle: *const NoolithEngine, spawn: *const NoolithObjectSpawn) -> bool {
+pub unsafe extern "C" fn noolith_engine_spawn_object(
+    handle: *const NoolithEngine,
+    spawn: *const NoolithObjectSpawn,
+) -> bool {
     with(handle, false, |_, e| {
         let spawn = spawn.as_ref().ok_or("no spawn")?;
-        let made = e.spawn_object(ObjectSpawn { id: spawn.id, name: spawn.name.game(), section: spawn.section.game(), clsid: spawn.clsid, position: spawn.position, direction: spawn.direction });
+        let made = e.spawn_object(ObjectSpawn {
+            id: spawn.id,
+            name: spawn.name.game(),
+            section: spawn.section.game(),
+            clsid: spawn.clsid,
+            position: spawn.position,
+            direction: spawn.direction,
+        });
         Ok(made.is_some())
     })
 }
@@ -756,10 +907,23 @@ pub unsafe extern "C" fn noolith_engine_spawn_object(handle: *const NoolithEngin
 /// # Safety
 /// As [`noolith_engine_new`]; `position` and `direction` point at three floats.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_update_object(handle: *const NoolithEngine, id: u16, delta_ms: u32, position: *const f32, direction: *const f32) -> bool {
+pub unsafe extern "C" fn noolith_engine_update_object(
+    handle: *const NoolithEngine,
+    id: u16,
+    delta_ms: u32,
+    position: *const f32,
+    direction: *const f32,
+) -> bool {
     with(handle, false, |_, e| {
-        let (Some(position), Some(direction)) = (position.cast::<[f32; 3]>().as_ref(), direction.cast::<[f32; 3]>().as_ref()) else { return Err("no position".to_string()) };
-        let Some(object) = e.find_object(id) else { return Ok(false) };
+        let (Some(position), Some(direction)) = (
+            position.cast::<[f32; 3]>().as_ref(),
+            direction.cast::<[f32; 3]>().as_ref(),
+        ) else {
+            return Err("no position".to_string());
+        };
+        let Some(object) = e.find_object(id) else {
+            return Ok(false);
+        };
         e.update_object(&object, delta_ms, *position, *direction);
         Ok(true)
     })
@@ -770,9 +934,14 @@ pub unsafe extern "C" fn noolith_engine_update_object(handle: *const NoolithEngi
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_destroy_object(handle: *const NoolithEngine, id: u16) -> bool {
+pub unsafe extern "C" fn noolith_engine_destroy_object(
+    handle: *const NoolithEngine,
+    id: u16,
+) -> bool {
     with(handle, false, |_, e| {
-        let Some(object) = e.find_object(id) else { return Ok(false) };
+        let Some(object) = e.find_object(id) else {
+            return Ok(false);
+        };
         e.destroy_object(&object);
         Ok(true)
     })
@@ -790,8 +959,14 @@ pub unsafe extern "C" fn noolith_engine_has_object(handle: *const NoolithEngine,
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_object_running(handle: *const NoolithEngine, id: u16) -> bool {
-    with(handle, false, |_, e| Ok(e.find_object(id).is_some_and(|object| e.object_running(&object.borrow()))))
+pub unsafe extern "C" fn noolith_engine_object_running(
+    handle: *const NoolithEngine,
+    id: u16,
+) -> bool {
+    with(handle, false, |_, e| {
+        Ok(e.find_object(id)
+            .is_some_and(|object| e.object_running(&object.borrow())))
+    })
 }
 
 /// The simulation's frame (and the level's objects').
@@ -817,7 +992,8 @@ pub struct NoolithCreaturePose {
     pub movement: u8,
 }
 
-pub type NoolithEachPose = Option<unsafe extern "C" fn(user: *mut c_void, pose: *const NoolithCreaturePose)>;
+pub type NoolithEachPose =
+    Option<unsafe extern "C" fn(user: *mut c_void, pose: *const NoolithCreaturePose)>;
 
 /// The online people and monsters where they are this frame (Engine::CreaturePoses), by id;
 /// how many. None before a game has started.
@@ -825,13 +1001,22 @@ pub type NoolithEachPose = Option<unsafe extern "C" fn(user: *mut c_void, pose: 
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_each_creature_pose(handle: *const NoolithEngine, each: NoolithEachPose, user: *mut c_void) -> usize {
+pub unsafe extern "C" fn noolith_engine_each_creature_pose(
+    handle: *const NoolithEngine,
+    each: NoolithEachPose,
+    user: *mut c_void,
+) -> usize {
     with(handle, 0, |_, e| {
         let Some(alife) = e.alife() else { return Ok(0) };
         let poses = alife.online_poses();
         if let Some(each) = each {
             for p in &poses {
-                let pose = NoolithCreaturePose { id: p.id, position: [p.position.x, p.position.y, p.position.z], heading: p.heading, movement: p.movement };
+                let pose = NoolithCreaturePose {
+                    id: p.id,
+                    position: [p.position.x, p.position.y, p.position.z],
+                    heading: p.heading,
+                    movement: p.movement,
+                };
                 each(user, &pose);
             }
         }
@@ -860,14 +1045,19 @@ pub struct NoolithALifeSwitch {
     pub squad_index: i32,
 }
 
-pub type NoolithEachSwitch = Option<unsafe extern "C" fn(user: *mut c_void, switch: *const NoolithALifeSwitch)>;
+pub type NoolithEachSwitch =
+    Option<unsafe extern "C" fn(user: *mut c_void, switch: *const NoolithALifeSwitch)>;
 
 /// The switches since the last call, in order, each through `each`; how many there were.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_take_alife_switches(handle: *const NoolithEngine, each: NoolithEachSwitch, user: *mut c_void) -> usize {
+pub unsafe extern "C" fn noolith_engine_take_alife_switches(
+    handle: *const NoolithEngine,
+    each: NoolithEachSwitch,
+    user: *mut c_void,
+) -> usize {
     with(handle, 0, |_, e| {
         let switches: Vec<_> = e.alife_switches.borrow_mut().drain(..).collect();
         if let Some(each) = each {
@@ -898,7 +1088,11 @@ pub unsafe extern "C" fn noolith_engine_take_alife_switches(handle: *const Nooli
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_alife_died(handle: *const NoolithEngine, id: u16, killer: u16) {
+pub unsafe extern "C" fn noolith_engine_alife_died(
+    handle: *const NoolithEngine,
+    id: u16,
+    killer: u16,
+) {
     with(handle, (), |_, e| {
         e.alife_died(id, killer);
         Ok(())
@@ -911,7 +1105,9 @@ pub unsafe extern "C" fn noolith_engine_alife_died(handle: *const NoolithEngine,
 /// As [`noolith_engine_new`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_engine_describe_alife(handle: *const NoolithEngine) -> NoolithStr {
-    with(handle, NoolithStr::EMPTY, |h, e| Ok(h.kept.keep([&e.describe_alife()])[0]))
+    with(handle, NoolithStr::EMPTY, |h, e| {
+        Ok(h.kept.keep([&e.describe_alife()])[0])
+    })
 }
 
 /// What the post-process effectors make of the picture this frame (SPPInfo).
@@ -943,7 +1139,11 @@ pub struct NoolithPostProcess {
 /// # Safety
 /// As [`noolith_engine_new`]; `out` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_update_post_effectors(handle: *const NoolithEngine, delta_seconds: f32, out: *mut NoolithPostProcess) -> bool {
+pub unsafe extern "C" fn noolith_engine_update_post_effectors(
+    handle: *const NoolithEngine,
+    delta_seconds: f32,
+    out: *mut NoolithPostProcess,
+) -> bool {
     with(handle, false, |h, e| {
         let now = e.update_post_effectors(delta_seconds);
         if let Some(out) = out.as_mut() {
@@ -973,18 +1173,25 @@ pub unsafe extern "C" fn noolith_engine_update_post_effectors(handle: *const Noo
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_post_effectors_playing(handle: *const NoolithEngine) -> usize {
+pub unsafe extern "C" fn noolith_engine_post_effectors_playing(
+    handle: *const NoolithEngine,
+) -> usize {
     with(handle, 0, |_, e| Ok(e.post_effectors_playing()))
 }
 
-pub type NoolithEachTask = Option<unsafe extern "C" fn(user: *mut c_void, id: NoolithStr, state: i32)>;
+pub type NoolithEachTask =
+    Option<unsafe extern "C" fn(user: *mut c_void, id: NoolithStr, state: i32)>;
 
 /// The actor's tasks in order: id and state (0 in progress, 1 failed, 2 completed, ...).
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_each_task(handle: *const NoolithEngine, each: NoolithEachTask, user: *mut c_void) -> usize {
+pub unsafe extern "C" fn noolith_engine_each_task(
+    handle: *const NoolithEngine,
+    each: NoolithEachTask,
+    user: *mut c_void,
+) -> usize {
     with(handle, 0, |_, e| {
         let tasks = e.tasks().tasks();
         if let Some(each) = each {
@@ -998,14 +1205,19 @@ pub unsafe extern "C" fn noolith_engine_each_task(handle: *const NoolithEngine, 
     })
 }
 
-pub type NoolithEachNews = Option<unsafe extern "C" fn(user: *mut c_void, caption: NoolithStr, text: NoolithStr)>;
+pub type NoolithEachNews =
+    Option<unsafe extern "C" fn(user: *mut c_void, caption: NoolithStr, text: NoolithStr)>;
 
 /// The actor's news so far, oldest first.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_each_news(handle: *const NoolithEngine, each: NoolithEachNews, user: *mut c_void) -> usize {
+pub unsafe extern "C" fn noolith_engine_each_news(
+    handle: *const NoolithEngine,
+    each: NoolithEachNews,
+    user: *mut c_void,
+) -> usize {
     with(handle, 0, |_, e| {
         let news = e.news().borrow().all().to_vec();
         if let Some(each) = each {
@@ -1023,7 +1235,11 @@ pub unsafe extern "C" fn noolith_engine_each_news(handle: *const NoolithEngine, 
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_each_missing_api(handle: *const NoolithEngine, each: NoolithEachStr, user: *mut c_void) -> usize {
+pub unsafe extern "C" fn noolith_engine_each_missing_api(
+    handle: *const NoolithEngine,
+    each: NoolithEachStr,
+    user: *mut c_void,
+) -> usize {
     with(handle, 0, |_, e| {
         let missing = e.missing_api();
         for m in &missing {
@@ -1038,7 +1254,10 @@ pub unsafe extern "C" fn noolith_engine_each_missing_api(handle: *const NoolithE
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_start_profile(handle: *const NoolithEngine, interval_ms: i32) {
+pub unsafe extern "C" fn noolith_engine_start_profile(
+    handle: *const NoolithEngine,
+    interval_ms: i32,
+) {
     with(handle, (), |_, e| {
         e.start_profile(interval_ms);
         Ok(())
@@ -1070,7 +1289,12 @@ pub unsafe extern "C" fn noolith_engine_drop_profile_gap(handle: *const NoolithE
 /// # Safety
 /// As [`noolith_engine_new`]; `summary` and `folded` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_stop_profile(handle: *const NoolithEngine, top: usize, summary: *mut NoolithStr, folded: *mut NoolithStr) -> i32 {
+pub unsafe extern "C" fn noolith_engine_stop_profile(
+    handle: *const NoolithEngine,
+    top: usize,
+    summary: *mut NoolithStr,
+    folded: *mut NoolithStr,
+) -> i32 {
     with(handle, 0, |h, e| {
         let report = e.stop_profile(top);
         let [s, f] = h.kept.keep([&report.summary, &report.folded]);
@@ -1086,17 +1310,31 @@ pub unsafe extern "C" fn noolith_engine_stop_profile(handle: *const NoolithEngin
 
 /// X-Ray's time of a date (generate_time), ms.
 #[no_mangle]
-pub extern "C" fn noolith_xray_generate_time(year: u32, month: u32, day: u32, hour: u32, minute: u32, second: u32, ms: u32) -> u64 {
-    guard(0, || Ok(noolith_script::game_time::generate_time(year, month, day, hour, minute, second, ms)))
+pub extern "C" fn noolith_xray_generate_time(
+    year: u32,
+    month: u32,
+    day: u32,
+    hour: u32,
+    minute: u32,
+    second: u32,
+    ms: u32,
+) -> u64 {
+    guard(0, || {
+        Ok(noolith_script::game_time::generate_time(
+            year, month, day, hour, minute, second, ms,
+        ))
+    })
 }
-
 
 /// The game's UI on (the HUD, the dialogs the scripts open go to it) or off.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_set_game_ui_active(handle: *const NoolithEngine, active: bool) {
+pub unsafe extern "C" fn noolith_engine_set_game_ui_active(
+    handle: *const NoolithEngine,
+    active: bool,
+) {
     with(handle, (), |_, e| {
         e.set_game_ui_active(active);
         Ok(())
@@ -1145,7 +1383,12 @@ pub struct NoolithDrawQuad {
 }
 
 fn rect(r: &noolith_data::ui::core::Rect) -> NoolithRect {
-    NoolithRect { x1: r.x1, y1: r.y1, x2: r.x2, y2: r.y2 }
+    NoolithRect {
+        x1: r.x1,
+        y1: r.y1,
+        x2: r.x2,
+        y2: r.y2,
+    }
 }
 
 /// What the UI's last frame draws, back to front (the main menu, the HUD, the dialogs, the
@@ -1154,7 +1397,10 @@ fn rect(r: &noolith_data::ui::core::Rect) -> NoolithRect {
 /// # Safety
 /// As [`noolith_engine_new`]; `count` may be null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_engine_draw_list(handle: *const NoolithEngine, count: *mut usize) -> *const NoolithDrawQuad {
+pub unsafe extern "C" fn noolith_engine_draw_list(
+    handle: *const NoolithEngine,
+    count: *mut usize,
+) -> *const NoolithDrawQuad {
     with(handle, std::ptr::null(), |h, e| {
         let mut kept = h.draw.borrow_mut();
         let (names, quads) = &mut *kept;
@@ -1164,17 +1410,23 @@ pub unsafe extern "C" fn noolith_engine_draw_list(handle: *const NoolithEngine, 
             let context = e.ui_context();
             let c = context.borrow();
             names.extend(c.draw.quads.iter().map(|q| game(&q.texture)));
-            quads.extend(c.draw.quads.iter().zip(names.iter()).map(|(q, name)| NoolithDrawQuad {
-                texture: NoolithStr::of(name),
-                screen: rect(&q.screen),
-                texels: rect(&q.texels),
-                color: q.color,
-                additive: q.additive,
-                scissor: rect(&q.scissor),
-                clipped: q.clipped,
-                turn: q.turn,
-                angle: q.angle,
-            }));
+            quads.extend(
+                c.draw
+                    .quads
+                    .iter()
+                    .zip(names.iter())
+                    .map(|(q, name)| NoolithDrawQuad {
+                        texture: NoolithStr::of(name),
+                        screen: rect(&q.screen),
+                        texels: rect(&q.texels),
+                        color: q.color,
+                        additive: q.additive,
+                        scissor: rect(&q.scissor),
+                        clipped: q.clipped,
+                        turn: q.turn,
+                        angle: q.angle,
+                    }),
+            );
         }
         if let Some(count) = count.as_mut() {
             *count = quads.len();

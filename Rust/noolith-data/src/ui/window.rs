@@ -25,7 +25,9 @@
 
 use crate::cpp::max_f32;
 use crate::text::{from_game_bytes, strtol, to_game_bytes};
-use crate::ui::core::{color_argb, has_ui, with_ui, Color, DrawQuad, Font, Rect, Vec2, BASE_HEIGHT, BASE_WIDTH, WHITE};
+use crate::ui::core::{
+    color_argb, has_ui, with_ui, Color, DrawQuad, Font, Rect, Vec2, BASE_HEIGHT, BASE_WIDTH, WHITE,
+};
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -179,12 +181,27 @@ pub struct WndCallback {
 }
 
 impl WndCallback {
-    pub fn add_callback(&self, control: Option<&dyn Window>, msg: i32, f: Option<Rc<CallbackFunction>>) {
-        self.callbacks.borrow_mut().push(Callback { control: control.map(|c| c.base().id()), control_name: control.map_or_else(String::new, |c| c.window_name()), msg, function: f });
+    pub fn add_callback(
+        &self,
+        control: Option<&dyn Window>,
+        msg: i32,
+        f: Option<Rc<CallbackFunction>>,
+    ) {
+        self.callbacks.borrow_mut().push(Callback {
+            control: control.map(|c| c.base().id()),
+            control_name: control.map_or_else(String::new, |c| c.window_name()),
+            msg,
+            function: f,
+        });
     }
 
     pub fn add_callback_str(&self, control_name: &str, msg: i32, f: Option<Rc<CallbackFunction>>) {
-        self.callbacks.borrow_mut().push(Callback { control: None, control_name: control_name.to_string(), msg, function: f });
+        self.callbacks.borrow_mut().push(Callback {
+            control: None,
+            control_name: control_name.to_string(),
+            msg,
+            function: f,
+        });
     }
 
     /// True if a callback matched: the first one for the event and the control (by the
@@ -300,12 +317,21 @@ pub fn make<T: Window>(window: T) -> Rc<T> {
 /// The data a class keeps in every window of it; panics for a window that is not of the class
 /// (the C++ would not compile).
 pub fn data<T: 'static>(this: &dyn Window) -> &T {
-    this.class_data(TypeId::of::<T>()).and_then(|d| d.downcast_ref()).unwrap_or_else(|| panic!("the window {} has no {}", this.window_name(), std::any::type_name::<T>()))
+    this.class_data(TypeId::of::<T>())
+        .and_then(|d| d.downcast_ref())
+        .unwrap_or_else(|| {
+            panic!(
+                "the window {} has no {}",
+                this.window_name(),
+                std::any::type_name::<T>()
+            )
+        })
 }
 
 /// The class's data if the window is of the class.
 pub fn try_data<T: 'static>(this: &dyn Window) -> Option<&T> {
-    this.class_data(TypeId::of::<T>()).and_then(|d| d.downcast_ref())
+    this.class_data(TypeId::of::<T>())
+        .and_then(|d| d.downcast_ref())
 }
 
 /// CUIWindow and what derives from it: the virtual methods, each doing what CUIWindow does
@@ -582,7 +608,12 @@ macro_rules! window_override {
         }
     };
     (send_message, $f:path) => {
-        fn send_message(&self, sender: Option<&dyn $crate::ui::window::Window>, msg: i32, data: Option<&dyn std::any::Any>) {
+        fn send_message(
+            &self,
+            sender: Option<&dyn $crate::ui::window::Window>,
+            msg: i32,
+            data: Option<&dyn std::any::Any>,
+        ) {
             $f(self, sender, msg, data)
         }
     };
@@ -647,7 +678,12 @@ macro_rules! window_override {
         }
     };
     (draw_icon, $f:path) => {
-        fn draw_icon(&self, rect: &$crate::ui::core::Rect, turned: bool, color: $crate::ui::core::Color) {
+        fn draw_icon(
+            &self,
+            rect: &$crate::ui::core::Rect,
+            turned: bool,
+            color: $crate::ui::core::Color,
+        ) {
             $f(self, rect, turned, color)
         }
     };
@@ -729,7 +765,14 @@ pub trait WindowExt: Window {
         if same(&upgrade(&b.keyboard_capturer), child) {
             self.set_keyboard_capture(Some(child), false);
         }
-        let Some(at) = b.children.borrow().iter().position(|c| c.base().id == child.base().id) else { return };
+        let Some(at) = b
+            .children
+            .borrow()
+            .iter()
+            .position(|c| c.base().id == child.base().id)
+        else {
+            return;
+        };
         let child = b.children.borrow_mut().remove(at);
         child.set_parent(None);
         if child.is_auto_delete() {
@@ -739,13 +782,19 @@ pub trait WindowExt: Window {
 
     fn detach_all(&self) {
         loop {
-            let Some(last) = self.base().children.borrow().last().cloned() else { break };
+            let Some(last) = self.base().children.borrow().last().cloned() else {
+                break;
+            };
             self.detach_child(&*last);
         }
     }
 
     fn is_child(&self, child: &dyn Window) -> bool {
-        self.base().children.borrow().iter().any(|c| c.base().id == child.base().id)
+        self.base()
+            .children
+            .borrow()
+            .iter()
+            .any(|c| c.base().id == child.base().id)
     }
 
     /// This window or the first under it of that name.
@@ -798,20 +847,34 @@ pub trait WindowExt: Window {
     fn get_wnd_rect(&self) -> Rect {
         let (pos, size) = (self.get_wnd_pos(), self.get_wnd_size());
         match self.base().alignment.get() {
-            Alignment::Center => Rect::new(pos.x - size.x / 2.0, pos.y - size.y / 2.0, pos.x + size.x / 2.0, pos.y + size.y / 2.0),
+            Alignment::Center => Rect::new(
+                pos.x - size.x / 2.0,
+                pos.y - size.y / 2.0,
+                pos.x + size.x / 2.0,
+                pos.y + size.y / 2.0,
+            ),
             Alignment::Right => Rect::new(BASE_WIDTH - size.x, pos.y, BASE_WIDTH, pos.y + size.y),
             Alignment::Top => Rect::new(pos.x, 0.0, pos.x + size.x, size.y),
-            Alignment::Bottom => Rect::new(pos.x, BASE_HEIGHT - size.y, pos.x + size.x, BASE_HEIGHT),
+            Alignment::Bottom => {
+                Rect::new(pos.x, BASE_HEIGHT - size.y, pos.x + size.x, BASE_HEIGHT)
+            }
             _ => Rect::new(pos.x, pos.y, pos.x + size.x, pos.y + size.y),
         }
     }
 
     fn get_absolute_rect(&self) -> Rect {
         let local = self.get_wnd_rect();
-        let Some(parent) = self.get_parent() else { return local };
+        let Some(parent) = self.get_parent() else {
+            return local;
+        };
         let p = parent.get_absolute_rect();
         let size = self.get_wnd_size();
-        Rect::new(p.x1 + local.x1, p.y1 + local.y1, p.x1 + local.x1 + size.x, p.y1 + local.y1 + size.y)
+        Rect::new(
+            p.x1 + local.x1,
+            p.y1 + local.y1,
+            p.x1 + local.x1 + size.x,
+            p.y1 + local.y1 + size.y,
+        )
     }
 
     fn set_alignment(&self, a: Alignment) {
@@ -897,7 +960,9 @@ pub trait WindowExt: Window {
     /// The value with its least and greatest.
     fn get_opt_float_value(&self) -> (f32, f32, f32) {
         let entry = self.option_entry();
-        ui_console().map_or((0.0, 0.0, 1.0), |console| console.borrow().float_range(&entry))
+        ui_console().map_or((0.0, 0.0, 1.0), |console| {
+            console.borrow().float_range(&entry)
+        })
     }
 
     fn get_opt_integer_value(&self) -> (i32, i32, i32) {
@@ -1007,7 +1072,9 @@ pub trait WindowExt: Window {
             }
             let r = w.get_wnd_rect();
             if r.contains_point(&cursor) {
-                w.base().cursor_pos.set(Vec2::new(cursor.x - r.x1, cursor.y - r.y1));
+                w.base()
+                    .cursor_pos
+                    .set(Vec2::new(cursor.x - r.x1, cursor.y - r.y1));
                 return Some(w.get_child_mouse_handler().unwrap_or_else(|| w.clone()));
             }
         }
@@ -1158,7 +1225,10 @@ pub fn window_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i
             continue;
         }
         let r = w.get_wnd_rect();
-        if (r.contains_point(&cursor) || w.cursor_over_window()) && w.is_enabled() && w.on_mouse_action(cursor.x - r.x1, cursor.y - r.y1, action) {
+        if (r.contains_point(&cursor) || w.cursor_over_window())
+            && w.is_enabled()
+            && w.on_mouse_action(cursor.x - r.x1, cursor.y - r.y1, action)
+        {
             return true;
         }
     }
@@ -1166,17 +1236,29 @@ pub fn window_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i
 }
 
 pub fn window_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_action: i32) -> bool {
-    if this.keyboard_capturer().is_some_and(|capturer| capturer.on_keyboard_action(dik, keyboard_action)) {
+    if this
+        .keyboard_capturer()
+        .is_some_and(|capturer| capturer.on_keyboard_action(dik, keyboard_action))
+    {
         return true;
     }
-    this.children().iter().rev().any(|w| w.is_enabled() && w.is_shown() && w.on_keyboard_action(dik, keyboard_action))
+    this.children()
+        .iter()
+        .rev()
+        .any(|w| w.is_enabled() && w.is_shown() && w.on_keyboard_action(dik, keyboard_action))
 }
 
 pub fn window_on_text_input(this: &dyn Window, utf8: &str) -> bool {
-    if this.keyboard_capturer().is_some_and(|capturer| capturer.on_text_input(utf8)) {
+    if this
+        .keyboard_capturer()
+        .is_some_and(|capturer| capturer.on_text_input(utf8))
+    {
         return true;
     }
-    this.children().iter().rev().any(|w| w.is_enabled() && w.is_shown() && w.on_text_input(utf8))
+    this.children()
+        .iter()
+        .rev()
+        .any(|w| w.is_enabled() && w.is_shown() && w.on_text_input(utf8))
 }
 
 pub fn window_on_db_click(this: &dyn Window) -> bool {
@@ -1186,7 +1268,9 @@ pub fn window_on_db_click(this: &dyn Window) -> bool {
 
 pub fn window_on_focus_receive(this: &dyn Window) {
     this.base().cursor_over_window.set(true);
-    this.base().focus_receive_time.set(with_ui(|ui| ui.time_ms).unwrap_or(0));
+    this.base()
+        .focus_receive_time
+        .set(with_ui(|ui| ui.time_ms).unwrap_or(0));
     this.notify(msg::WINDOW_FOCUS_RECEIVED);
 }
 
@@ -1196,7 +1280,12 @@ pub fn window_on_focus_lost(this: &dyn Window) {
 }
 
 /// CUIWindow::SendMessage: to every enabled child, recursively.
-pub fn window_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data: Option<&dyn Any>) {
+pub fn window_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    msg: i32,
+    data: Option<&dyn Any>,
+) {
     for c in this.children() {
         if c.is_enabled() {
             c.send_message(sender, msg, data);
@@ -1211,7 +1300,9 @@ window_type! {
 
 impl PlainWindow {
     pub fn new(window_name: &str) -> Rc<PlainWindow> {
-        make(PlainWindow { base: WindowBase::new(window_name) })
+        make(PlainWindow {
+            base: WindowBase::new(window_name),
+        })
     }
 }
 
@@ -1229,7 +1320,10 @@ pub struct OptionsManager {
 impl OptionsManager {
     pub fn register_item(&mut self, item: &Wnd, group: &str) {
         let items = self.groups.entry(group.to_string()).or_default();
-        if !items.iter().any(|w| w.upgrade().is_some_and(|w| w.base().id == item.base().id)) {
+        if !items
+            .iter()
+            .any(|w| w.upgrade().is_some_and(|w| w.base().id == item.base().id))
+        {
             items.push(Rc::downgrade(item));
         }
     }
@@ -1243,7 +1337,9 @@ impl OptionsManager {
 
     /// The group's controls.
     pub fn items(&self, group: &str) -> Vec<Wnd> {
-        self.groups.get(group).map_or_else(Vec::new, |items| items.iter().filter_map(Weak::upgrade).collect())
+        self.groups.get(group).map_or_else(Vec::new, |items| {
+            items.iter().filter_map(Weak::upgrade).collect()
+        })
     }
 
     pub fn options_post_accept(&mut self) {
@@ -1296,7 +1392,9 @@ pub fn options_send_message_to_group(group: &str, message: &str) {
 }
 
 pub fn options_is_group_changed(group: &str) -> bool {
-    options_items(group).iter().any(|w| w.is_changed_opt_value())
+    options_items(group)
+        .iter()
+        .any(|w| w.is_changed_opt_value())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1358,7 +1456,13 @@ impl StaticItem {
         if self.texture.is_empty() {
             return Vec2::default();
         }
-        with_ui(|ui| ui.texture_size.as_ref().map(|texture_size| texture_size(&self.texture))).flatten().unwrap_or_default()
+        with_ui(|ui| {
+            ui.texture_size
+                .as_ref()
+                .map(|texture_size| texture_size(&self.texture))
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     pub fn has_texture(&self) -> bool {
@@ -1371,14 +1475,25 @@ impl StaticItem {
             return;
         }
         // The whole texture: the front end fills in the size (texels of 0,0,-1,-1 say "all").
-        let mut texels = if self.valid_texture_rect { self.texture_rect } else { Rect::new(0.0, 0.0, -1.0, -1.0) };
+        let mut texels = if self.valid_texture_rect {
+            self.texture_rect
+        } else {
+            Rect::new(0.0, 0.0, -1.0, -1.0)
+        };
         if matches!(self.mirror, Mirror::Horizontal | Mirror::Both) {
             std::mem::swap(&mut texels.x1, &mut texels.x2);
         }
         if matches!(self.mirror, Mirror::Vertical | Mirror::Both) {
             std::mem::swap(&mut texels.y1, &mut texels.y2);
         }
-        let quad = DrawQuad { texture: self.texture.clone(), color, additive: self.additive, texels, screen: Rect::new(pos.x, pos.y, pos.x + size.x, pos.y + size.y), ..DrawQuad::default() };
+        let quad = DrawQuad {
+            texture: self.texture.clone(),
+            color,
+            additive: self.additive,
+            texels,
+            screen: Rect::new(pos.x, pos.y, pos.x + size.x, pos.y + size.y),
+            ..DrawQuad::default()
+        };
         with_ui(|ui| ui.add_quad(quad));
     }
 }
@@ -1532,14 +1647,21 @@ impl TextLines {
         let mut current: Vec<u8> = Vec::new();
         fn flush(out: &mut [Line], current: &mut Vec<u8>, color: Color) {
             if !current.is_empty() {
-                out.last_mut().unwrap().parts.push(SubLine { text: from_game_bytes(current), color });
+                out.last_mut().unwrap().parts.push(SubLine {
+                    text: from_game_bytes(current),
+                    color,
+                });
                 current.clear();
             }
         }
         let mut i = 0;
         while i < s.len() {
             if s[i..].starts_with(b"%c[") {
-                if let Some(end) = s[i + 3..].iter().position(|&c| c == b']').map(|p| p + i + 3) {
+                if let Some(end) = s[i + 3..]
+                    .iter()
+                    .position(|&c| c == b']')
+                    .map(|p| p + i + 3)
+                {
                     flush(&mut out, &mut current, color);
                     let spec = from_game_bytes(&s[i + 3..end]);
                     if spec == "default" {
@@ -1549,7 +1671,10 @@ impl TextLines {
                     } else {
                         let pieces: Vec<&str> = spec.split(',').collect();
                         if pieces.len() >= 4 {
-                            let v: Vec<u32> = pieces[..4].iter().map(|piece| strtol(piece).0 as u32 & 0xFF).collect();
+                            let v: Vec<u32> = pieces[..4]
+                                .iter()
+                                .map(|piece| strtol(piece).0 as u32 & 0xFF)
+                                .collect();
                             color = color_argb(v[0], v[1], v[2], v[3]);
                         }
                     }
@@ -1582,7 +1707,9 @@ impl TextLines {
         }
         self.need_reparse = false;
         self.lines.clear();
-        let Some(font) = self.font.clone() else { return };
+        let Some(font) = self.font.clone() else {
+            return;
+        };
         let raw = self.parse_colors(&self.text);
         if !self.complex_mode {
             // One line: the whole text (new lines are still recognised).
@@ -1598,16 +1725,29 @@ impl TextLines {
                 let mut start = 0;
                 while start < part.text.len() {
                     // The next word with its trailing space.
-                    let end = part.text[start..].find(' ').map_or(part.text.len(), |p| p + start + 1);
+                    let end = part.text[start..]
+                        .find(' ')
+                        .map_or(part.text.len(), |p| p + start + 1);
                     let word = &part.text[start..end];
                     let w = font.width(word);
-                    if current_width > 0.0 && max_width > 0.0 && current_width + font.width(word.strip_suffix(' ').unwrap_or(word)) > max_width {
+                    if current_width > 0.0
+                        && max_width > 0.0
+                        && current_width + font.width(word.strip_suffix(' ').unwrap_or(word))
+                            > max_width
+                    {
                         self.lines.push(std::mem::take(&mut current));
                         current_width = 0.0;
                     }
-                    match current.parts.last_mut().filter(|last| last.color == part.color) {
+                    match current
+                        .parts
+                        .last_mut()
+                        .filter(|last| last.color == part.color)
+                    {
                         Some(last) => last.text += word,
-                        None => current.parts.push(SubLine { text: word.to_string(), color: part.color }),
+                        None => current.parts.push(SubLine {
+                            text: word.to_string(),
+                            color: part.color,
+                        }),
                     }
                     current_width += w;
                     start = end;
@@ -1618,7 +1758,9 @@ impl TextLines {
     }
 
     pub fn get_visible_height(&mut self) -> f32 {
-        let Some(font) = self.font.clone() else { return 0.0 };
+        let Some(font) = self.font.clone() else {
+            return 0.0;
+        };
         self.parse_text(false);
         let h = font.ui_height();
         if self.complex_mode {
@@ -1629,7 +1771,9 @@ impl TextLines {
     }
 
     pub fn get_text_width(&mut self) -> f32 {
-        let Some(font) = self.font.clone() else { return 0.0 };
+        let Some(font) = self.font.clone() else {
+            return 0.0;
+        };
         self.parse_text(false);
         let mut w = 0.0f32;
         for l in &self.lines {
@@ -1639,13 +1783,19 @@ impl TextLines {
     }
 
     pub fn draw(&mut self, abs_x: f32, abs_y: f32) {
-        let Some(font) = self.font.clone() else { return };
+        let Some(font) = self.font.clone() else {
+            return;
+        };
         if self.text.is_empty() {
             return;
         }
         self.parse_text(false);
         let line_height = font.ui_height();
-        let visible_height = if self.complex_mode { line_height * self.lines.len() as f32 } else { line_height };
+        let visible_height = if self.complex_mode {
+            line_height * self.lines.len() as f32
+        } else {
+            line_height
+        };
         let mut x = abs_x + self.text_offset.x;
         let mut y = abs_y + self.text_offset.y;
         match self.align {
@@ -1668,7 +1818,14 @@ impl TextLines {
             };
             for part in &line.parts {
                 if self.password {
-                    draw_text(&font, &"*".repeat(part.text.chars().count()), px, y, part.color, TextAlign::Left);
+                    draw_text(
+                        &font,
+                        &"*".repeat(part.text.chars().count()),
+                        px,
+                        y,
+                        part.color,
+                        TextAlign::Left,
+                    );
                 } else {
                     draw_text(&font, &part.text, px, y, part.color, TextAlign::Left);
                 }
@@ -1687,7 +1844,11 @@ pub fn draw_text(font: &Font, utf8: &str, x: f32, y: f32, color: Color, align: T
     if !has_ui() || font.texture.is_empty() {
         return;
     }
-    let width = if align == TextAlign::Left { 0.0 } else { font.width(utf8) };
+    let width = if align == TextAlign::Left {
+        0.0
+    } else {
+        font.width(utf8)
+    };
     let mut px = match align {
         TextAlign::Center => x - width / 2.0,
         TextAlign::Right => x - width,
@@ -1699,7 +1860,13 @@ pub fn draw_text(font: &Font, utf8: &str, x: f32, y: f32, color: Color, align: T
         let Some(g) = font.glyph(code) else { continue };
         let w = g.width * font.scale;
         if w > 0.0 && code != u32::from(b' ') {
-            quads.push(DrawQuad { texture: font.texture.clone(), color, texels: Rect::new(g.x, g.y, g.x + g.width, g.y + font.height), screen: Rect::new(px, y, px + w, y + h), ..DrawQuad::default() });
+            quads.push(DrawQuad {
+                texture: font.texture.clone(),
+                color,
+                texels: Rect::new(g.x, g.y, g.x + g.width, g.y + font.height),
+                screen: Rect::new(px, y, px + w, y + h),
+                ..DrawQuad::default()
+            });
         }
         px += w * font.interval;
     }
@@ -1810,12 +1977,17 @@ pub trait StaticExt: Window {
 
     /// translated
     fn set_text_st(&self, string_id: &str) {
-        let text = with_ui(|ui| ui.strings.translate(string_id)).unwrap_or_else(|| string_id.to_string());
+        let text =
+            with_ui(|ui| ui.strings.translate(string_id)).unwrap_or_else(|| string_id.to_string());
         self.set_text(&text);
     }
 
     fn get_text(&self) -> String {
-        self.st().text_control.borrow().as_ref().map_or_else(String::new, |t| t.get_text().to_string())
+        self.st()
+            .text_control
+            .borrow()
+            .as_ref()
+            .map_or_else(String::new, |t| t.get_text().to_string())
     }
 
     fn set_font(&self, f: Option<Rc<Font>>) {
@@ -1823,7 +1995,11 @@ pub trait StaticExt: Window {
     }
 
     fn get_font(&self) -> Option<Rc<Font>> {
-        self.st().text_control.borrow().as_ref().and_then(|t| t.get_font())
+        self.st()
+            .text_control
+            .borrow()
+            .as_ref()
+            .and_then(|t| t.get_font())
     }
 
     fn set_text_color(&self, c: Color) {
@@ -1831,7 +2007,11 @@ pub trait StaticExt: Window {
     }
 
     fn get_text_color(&self) -> Color {
-        self.st().text_control.borrow().as_ref().map_or(WHITE, |t| t.get_text_color())
+        self.st()
+            .text_control
+            .borrow()
+            .as_ref()
+            .map_or(WHITE, |t| t.get_text_color())
     }
 
     fn set_text_alignment(&self, a: TextAlign) {
@@ -1855,14 +2035,24 @@ pub trait StaticExt: Window {
     }
 
     fn adjust_height_to_text(&self) {
-        let height = self.st().text_control.borrow_mut().as_mut().map(|t| t.get_visible_height());
+        let height = self
+            .st()
+            .text_control
+            .borrow_mut()
+            .as_mut()
+            .map(|t| t.get_visible_height());
         if let Some(height) = height {
             self.set_height(height);
         }
     }
 
     fn adjust_width_to_text(&self) {
-        let width = self.st().text_control.borrow_mut().as_mut().map(|t| t.get_text_width());
+        let width = self
+            .st()
+            .text_control
+            .borrow_mut()
+            .as_mut()
+            .map(|t| t.get_text_width());
         if let Some(width) = width {
             self.set_width(width);
         }
@@ -1907,7 +2097,9 @@ pub fn static_draw(this: &dyn Window) {
 }
 
 pub fn static_draw_texture(this: &dyn Window) {
-    let Some(st) = try_data::<StaticData>(this) else { return };
+    let Some(st) = try_data::<StaticData>(this) else {
+        return;
+    };
     if !st.texture_enable.get() || !st.item.borrow().has_texture() {
         return;
     }
@@ -1928,7 +2120,9 @@ pub fn static_draw_texture(this: &dyn Window) {
 }
 
 pub fn static_draw_text(this: &dyn Window) {
-    let Some(st) = try_data::<StaticData>(this) else { return };
+    let Some(st) = try_data::<StaticData>(this) else {
+        return;
+    };
     let r = this.get_absolute_rect();
     let size = this.get_wnd_size();
     if let Some(text) = st.text_control.borrow_mut().as_mut() {
@@ -1945,7 +2139,10 @@ window_type! {
 
 impl Static {
     pub fn new(window_name: &str) -> Rc<Static> {
-        make(Static { base: WindowBase::new(window_name), st: StaticData::default() })
+        make(Static {
+            base: WindowBase::new(window_name),
+            st: StaticData::default(),
+        })
     }
 }
 
@@ -2013,7 +2210,9 @@ pub fn button_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i
     let btn = data::<ButtonData>(this);
     match btn.button_state.get() {
         ButtonState::Normal => {
-            if mouse_action == msg::WINDOW_LBUTTON_DOWN || mouse_action == msg::WINDOW_LBUTTON_DB_CLICK {
+            if mouse_action == msg::WINDOW_LBUTTON_DOWN
+                || mouse_action == msg::WINDOW_LBUTTON_DB_CLICK
+            {
                 btn.button_state.set(ButtonState::Pushed);
                 this.notify(msg::BUTTON_DOWN);
                 return true;
@@ -2029,7 +2228,10 @@ pub fn button_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i
                 }
                 return true;
             }
-            if mouse_action == msg::WINDOW_MOUSE_MOVE && !this.cursor_over_window() && !btn.is_switch.get() {
+            if mouse_action == msg::WINDOW_MOUSE_MOVE
+                && !this.cursor_over_window()
+                && !btn.is_switch.get()
+            {
                 btn.button_state.set(ButtonState::Up);
             }
         }
@@ -2048,7 +2250,12 @@ pub fn button_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_action: i
     if window_on_keyboard_action(this, dik, keyboard_action) {
         return true;
     }
-    if keyboard_action == msg::WINDOW_KEY_PRESSED && data::<ButtonData>(this).accelerators.borrow().contains(&dik) {
+    if keyboard_action == msg::WINDOW_KEY_PRESSED
+        && data::<ButtonData>(this)
+            .accelerators
+            .borrow()
+            .contains(&dik)
+    {
         this.on_click();
         return true;
     }
@@ -2058,7 +2265,10 @@ pub fn button_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_action: i
 pub fn button_on_focus_lost(this: &dyn Window) {
     window_on_focus_lost(this);
     let btn = data::<ButtonData>(this);
-    if btn.button_state.get() == ButtonState::Pushed && with_ui(|ui| ui.mouse_down[MOUSE_1 as usize]).unwrap_or(false) && !btn.is_switch.get() {
+    if btn.button_state.get() == ButtonState::Pushed
+        && with_ui(|ui| ui.mouse_down[MOUSE_1 as usize]).unwrap_or(false)
+        && !btn.is_switch.get()
+    {
         btn.button_state.set(ButtonState::Normal);
     }
 }
@@ -2072,10 +2282,12 @@ pub fn button_draw_texture(this: &dyn Window) {
     if data::<ButtonData>(this).button_state.get() == ButtonState::Pushed {
         let st = data::<StaticData>(this);
         let offset = st.texture_offset.get();
-        st.texture_offset.set(Vec2::new(offset.x + 1.0, offset.y + 1.0));
+        st.texture_offset
+            .set(Vec2::new(offset.x + 1.0, offset.y + 1.0));
         static_draw_texture(this);
         let offset = st.texture_offset.get();
-        st.texture_offset.set(Vec2::new(offset.x - 1.0, offset.y - 1.0));
+        st.texture_offset
+            .set(Vec2::new(offset.x - 1.0, offset.y - 1.0));
     } else {
         static_draw_texture(this);
     }
@@ -2093,7 +2305,11 @@ window_type! {
 
 impl Button {
     pub fn new(window_name: &str) -> Rc<Button> {
-        let button = make(Button { base: WindowBase::new(window_name), st: StaticData::default(), btn: ButtonData::default() });
+        let button = make(Button {
+            base: WindowBase::new(window_name),
+            st: StaticData::default(),
+            btn: ButtonData::default(),
+        });
         button_construct(&*button);
         button
     }
@@ -2153,7 +2369,9 @@ pub trait Button3tExt: Window {
 
     /// Only description ids count: a missing state falls back to the enabled one.
     fn init_state_texture(&self, state: usize, texture_name: &str) {
-        if with_ui(|ui| ui.textures.find(texture_name).is_some()).unwrap_or(false) || state == S_ENABLED {
+        if with_ui(|ui| ui.textures.find(texture_name).is_some()).unwrap_or(false)
+            || state == S_ENABLED
+        {
             let b3 = self.b3();
             b3.states.borrow_mut()[state].init(texture_name, "hud\\default");
             let mut has = b3.has_state.get();
@@ -2205,7 +2423,11 @@ pub fn button3t_update(this: &dyn Window) {
     };
     b3.current.set(current);
     if let Some(text) = this.st().text_control.borrow_mut().as_mut() {
-        let color_state = if b3.use_state_text_color.get()[current] { current } else { S_ENABLED };
+        let color_state = if b3.use_state_text_color.get()[current] {
+            current
+        } else {
+            S_ENABLED
+        };
         text.set_text_color(b3.state_text_color.get()[color_state]);
     }
 }
@@ -2213,15 +2435,25 @@ pub fn button3t_update(this: &dyn Window) {
 /// The state whose texture is drawn: the current one, or the enabled one when it has none.
 fn button3t_drawn_state(b3: &Button3tData) -> Option<usize> {
     let has = b3.has_state.get();
-    let s = if has[b3.current.get()] { b3.current.get() } else { S_ENABLED };
+    let s = if has[b3.current.get()] {
+        b3.current.get()
+    } else {
+        S_ENABLED
+    };
     has[s].then_some(s)
 }
 
 pub fn button3t_draw_texture(this: &dyn Window) {
     let b3 = data::<Button3tData>(this);
-    let Some(s) = button3t_drawn_state(b3) else { return };
+    let Some(s) = button3t_drawn_state(b3) else {
+        return;
+    };
     let r = this.get_absolute_rect();
-    b3.states.borrow()[s].render(Vec2::new(r.x1, r.y1), this.get_wnd_size(), this.get_texture_color());
+    b3.states.borrow()[s].render(
+        Vec2::new(r.x1, r.y1),
+        this.get_wnd_size(),
+        this.get_texture_color(),
+    );
 }
 
 fn play_ui_sound(sound: &str) {
@@ -2262,7 +2494,12 @@ window_type! {
 
 impl Button3t {
     pub fn new(window_name: &str) -> Rc<Button3t> {
-        let button = make(Button3t { base: WindowBase::new(window_name), st: StaticData::default(), btn: ButtonData::default(), b3: Button3tData::default() });
+        let button = make(Button3t {
+            base: WindowBase::new(window_name),
+            st: StaticData::default(),
+            btn: ButtonData::default(),
+            b3: Button3tData::default(),
+        });
         button_construct(&*button);
         button
     }
@@ -2290,12 +2527,18 @@ pub trait CheckButtonExt: Window {
     }
 
     fn set_check(&self, check: bool) {
-        self.set_button_state(if check { ButtonState::Pushed } else { ButtonState::Normal });
+        self.set_button_state(if check {
+            ButtonState::Pushed
+        } else {
+            ButtonState::Normal
+        });
     }
 
     /// The control that is enabled while the box is checked.
     fn set_depend_control(&self, w: Option<&dyn Window>) {
-        *data::<CheckButtonData>(self.as_window()).depend_control.borrow_mut() = w.map(|w| Rc::downgrade(&w.rc()));
+        *data::<CheckButtonData>(self.as_window())
+            .depend_control
+            .borrow_mut() = w.map(|w| Rc::downgrade(&w.rc()));
     }
 }
 
@@ -2313,7 +2556,15 @@ pub fn check_button_on_mouse_down(this: &dyn Window, mouse_button: i32) -> bool 
     }
     this.set_check(!this.get_check());
     if let Some(target) = this.get_message_target() {
-        target.send_message(Some(this), if this.get_check() { msg::CHECK_BUTTON_SET } else { msg::CHECK_BUTTON_RESET }, None);
+        target.send_message(
+            Some(this),
+            if this.get_check() {
+                msg::CHECK_BUTTON_SET
+            } else {
+                msg::CHECK_BUTTON_RESET
+            },
+            None,
+        );
         target.send_message(Some(this), msg::BUTTON_CLICKED, None);
     }
     true
@@ -2329,14 +2580,20 @@ pub fn check_button_update(this: &dyn Window) {
 /// The box at its own size, not stretched to the whole control.
 pub fn check_button_draw_texture(this: &dyn Window) {
     let b3 = data::<Button3tData>(this);
-    let Some(s) = button3t_drawn_state(b3) else { return };
+    let Some(s) = button3t_drawn_state(b3) else {
+        return;
+    };
     let r = this.get_absolute_rect();
     let wnd_size = this.get_wnd_size();
     let mut size = b3.states.borrow()[s].native_size();
     if size.x <= 0.0 {
         size = Vec2::new(wnd_size.y, wnd_size.y);
     }
-    b3.states.borrow()[s].render(Vec2::new(r.x1, r.y1 + (wnd_size.y - size.y) / 2.0), size, this.get_texture_color());
+    b3.states.borrow()[s].render(
+        Vec2::new(r.x1, r.y1 + (wnd_size.y - size.y) / 2.0),
+        size,
+        this.get_texture_color(),
+    );
 }
 
 pub fn check_button_set_current_opt_value(this: &dyn Window) {
@@ -2344,7 +2601,9 @@ pub fn check_button_set_current_opt_value(this: &dyn Window) {
 }
 
 pub fn check_button_save_back_up_opt_value(this: &dyn Window) {
-    data::<CheckButtonData>(this).backup_check.set(this.get_check());
+    data::<CheckButtonData>(this)
+        .backup_check
+        .set(this.get_check());
 }
 
 pub fn check_button_save_opt_value(this: &dyn Window) {
@@ -2380,7 +2639,13 @@ window_type! {
 
 impl CheckButton {
     pub fn new(window_name: &str) -> Rc<CheckButton> {
-        let button = make(CheckButton { base: WindowBase::new(window_name), st: StaticData::default(), btn: ButtonData::default(), b3: Button3tData::default(), check: CheckButtonData::default() });
+        let button = make(CheckButton {
+            base: WindowBase::new(window_name),
+            st: StaticData::default(),
+            btn: ButtonData::default(),
+            b3: Button3tData::default(),
+            check: CheckButtonData::default(),
+        });
         button_construct(&*button);
         check_button_construct(&*button);
         button
@@ -2398,9 +2663,18 @@ mod tests {
         callbacks: WndCallback,
     }
 
-    fn log_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data: Option<&dyn Any>) {
+    fn log_send_message(
+        this: &dyn Window,
+        sender: Option<&dyn Window>,
+        msg: i32,
+        data: Option<&dyn Any>,
+    ) {
         let log = super::data::<LogData>(this);
-        log.log.borrow_mut().push(format!("{} {}", sender.map_or_else(String::new, |s| s.window_name()), msg));
+        log.log.borrow_mut().push(format!(
+            "{} {}",
+            sender.map_or_else(String::new, |s| s.window_name()),
+            msg
+        ));
         log.callbacks.on_event(sender, msg, data);
         window_send_message(this, sender, msg, data);
     }
@@ -2417,7 +2691,8 @@ mod tests {
             table += &format!("{} = {}, 0, {}, 16\n", c, (c - 32) * 8, (c - 32) * 8 + 8);
         }
         let fs = FileSystem {
-            read: Rc::new(move |path: &str| match path {
+            read: Rc::new(move |path: &str| {
+                match path {
                 "configs/fonts.ltx" => Some("[ui_font_letterica16_russian]\ntexture = ui\\font\n".to_string()),
                 "textures/ui/font.ini" => Some(table.clone()),
                 "configs/ui/textures_descr/t.xml" => Some(
@@ -2425,8 +2700,15 @@ mod tests {
                 ),
                 "configs/ui/color_defs.xml" => Some("<colors><color name=\"red\" r=\"255\" g=\"0\" b=\"0\"/></colors>".to_string()),
                 _ => None,
+            }
             }),
-            list: Rc::new(|folder: &str, _| if folder == "configs/ui/textures_descr" { vec!["t.xml".to_string()] } else { Vec::new() }),
+            list: Rc::new(|folder: &str, _| {
+                if folder == "configs/ui/textures_descr" {
+                    vec!["t.xml".to_string()]
+                } else {
+                    Vec::new()
+                }
+            }),
         };
         let ctx = Context::new_shared();
         load_ui(&ctx, &fs, 1024.0, 768.0);
@@ -2434,7 +2716,13 @@ mod tests {
     }
 
     fn root() -> Rc<LogWindow> {
-        let root = make(LogWindow { base: WindowBase::new("root"), log: LogData { log: RefCell::new(Vec::new()), callbacks: WndCallback::default() } });
+        let root = make(LogWindow {
+            base: WindowBase::new("root"),
+            log: LogData {
+                log: RefCell::new(Vec::new()),
+                callbacks: WndCallback::default(),
+            },
+        });
         root.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
         root
     }
@@ -2457,24 +2745,51 @@ mod tests {
         root.attach_child(&panel);
         root.attach_child(&panel);
         panel.attach_child(&label);
-        assert!(root.children().len() == 1 && root.is_child(&*panel) && label.get_parent().is_some_and(|p| p.is(&*panel)), "a child is attached once and knows its parent");
-        assert_eq!(label.get_absolute_rect(), Rect::new(110.0, 70.0, 210.0, 90.0), "a window's place is within its parent's");
-        assert!(root.find_child("label").is_some_and(|w| w.is(&*label)) && root.find_child("nope").is_none());
+        assert!(
+            root.children().len() == 1
+                && root.is_child(&*panel)
+                && label.get_parent().is_some_and(|p| p.is(&*panel)),
+            "a child is attached once and knows its parent"
+        );
+        assert_eq!(
+            label.get_absolute_rect(),
+            Rect::new(110.0, 70.0, 210.0, 90.0),
+            "a window's place is within its parent's"
+        );
+        assert!(
+            root.find_child("label").is_some_and(|w| w.is(&*label))
+                && root.find_child("nope").is_none()
+        );
         label.set_alignment(Alignment::Center);
-        assert_eq!(label.get_wnd_rect(), Rect::new(-40.0, 10.0, 60.0, 30.0), "a centred window is placed by its middle");
+        assert_eq!(
+            label.get_wnd_rect(),
+            Rect::new(-40.0, 10.0, 60.0, 30.0),
+            "a centred window is placed by its middle"
+        );
         label.set_alignment(Alignment::None);
 
         let inner: Wnd = PlainWindow::new("inner");
         label.attach_child(&inner);
         panel.set_capture(Some(&*label), true);
-        assert!(root.mouse_capturer().is_some_and(|w| w.is(&*panel)) && panel.mouse_capturer().is_some_and(|w| w.is(&*label)), "a capture is routed down from the root");
+        assert!(
+            root.mouse_capturer().is_some_and(|w| w.is(&*panel))
+                && panel.mouse_capturer().is_some_and(|w| w.is(&*label)),
+            "a capture is routed down from the root"
+        );
         panel.detach_child(&*label);
         assert!(
-            panel.children().is_empty() && panel.mouse_capturer().is_none() && label.get_parent().is_none() && label.children().is_empty() && inner.get_parent().is_none(),
+            panel.children().is_empty()
+                && panel.mouse_capturer().is_none()
+                && label.get_parent().is_none()
+                && label.children().is_empty()
+                && inner.get_parent().is_none(),
             "a detached auto-delete child is destroyed: it lets its own children go"
         );
         window_destroy(&*panel);
-        assert!(root.children().is_empty() && panel.get_parent().is_none(), "a destroyed window leaves its parent");
+        assert!(
+            root.children().is_empty() && panel.get_parent().is_none(),
+            "a destroyed window leaves its parent"
+        );
     }
 
     #[test]
@@ -2491,32 +2806,74 @@ mod tests {
         root.attach_child(&as_window);
         let sounds = Rc::new(RefCell::new(Vec::new()));
         let heard = sounds.clone();
-        ctx.borrow_mut().play_sound = Some(Box::new(move |sound: &str| heard.borrow_mut().push(sound.to_string())));
+        ctx.borrow_mut().play_sound = Some(Box::new(move |sound: &str| {
+            heard.borrow_mut().push(sound.to_string())
+        }));
         let clicks = Rc::new(Cell::new(0));
         let counted = clicks.clone();
-        root.log.callbacks.add_callback(Some(&*button), msg::BUTTON_CLICKED, Some(Rc::new(move |_: Option<&dyn Window>, _: Option<&dyn Any>| counted.set(counted.get() + 1))));
+        root.log.callbacks.add_callback(
+            Some(&*button),
+            msg::BUTTON_CLICKED,
+            Some(Rc::new(
+                move |_: Option<&dyn Window>, _: Option<&dyn Any>| counted.set(counted.get() + 1),
+            )),
+        );
 
         move_to(&ctx, &*root, 120.0, 110.0);
-        assert!(button.cursor_over_window() && button.b3.current.get() == S_HIGHLIGHTED && root.log.log.borrow().last().unwrap() == &format!("ok {}", msg::WINDOW_FOCUS_RECEIVED), "the cursor over a button highlights it");
-        assert!(root.on_mouse_action(120.0, 110.0, msg::WINDOW_LBUTTON_DOWN) && button.get_button_state() == ButtonState::Pushed);
+        assert!(
+            button.cursor_over_window()
+                && button.b3.current.get() == S_HIGHLIGHTED
+                && root.log.log.borrow().last().unwrap()
+                    == &format!("ok {}", msg::WINDOW_FOCUS_RECEIVED),
+            "the cursor over a button highlights it"
+        );
+        assert!(
+            root.on_mouse_action(120.0, 110.0, msg::WINDOW_LBUTTON_DOWN)
+                && button.get_button_state() == ButtonState::Pushed
+        );
         root.update();
         ctx.borrow_mut().draw.clear();
         root.draw();
         {
             let ui = ctx.borrow();
             let quads = &ui.draw.quads;
-            assert!(quads[0].texture == "ui\\atlas" && quads[0].texels == Rect::new(40.0, 0.0, 80.0, 20.0) && quads[0].screen == Rect::new(100.0, 100.0, 180.0, 130.0), "a pushed button draws its touched texture over its whole rectangle");
+            assert!(
+                quads[0].texture == "ui\\atlas"
+                    && quads[0].texels == Rect::new(40.0, 0.0, 80.0, 20.0)
+                    && quads[0].screen == Rect::new(100.0, 100.0, 180.0, 130.0),
+                "a pushed button draws its touched texture over its whole rectangle"
+            );
             // "OK": two glyphs 8 wide, centred in 80 by 30.
-            assert!(quads.len() == 3 && quads[1].texture == "ui\\font" && quads[1].screen == Rect::new(132.0, 107.0, 140.0, 123.0) && quads[2].screen.x1 == 140.0, "a button's text is drawn in its middle, glyph by glyph");
+            assert!(
+                quads.len() == 3
+                    && quads[1].texture == "ui\\font"
+                    && quads[1].screen == Rect::new(132.0, 107.0, 140.0, 123.0)
+                    && quads[2].screen.x1 == 140.0,
+                "a button's text is drawn in its middle, glyph by glyph"
+            );
         }
-        assert!(root.on_mouse_action(120.0, 110.0, msg::WINDOW_LBUTTON_UP) && clicks.get() == 1 && button.get_button_state() == ButtonState::Normal && *sounds.borrow() == ["ui\\click"], "released over it, the button clicks");
-        assert!(root.on_keyboard_action(0x1C, msg::WINDOW_KEY_PRESSED) && clicks.get() == 2 && !root.on_keyboard_action(0x39, msg::WINDOW_KEY_PRESSED), "its accelerator clicks it");
+        assert!(
+            root.on_mouse_action(120.0, 110.0, msg::WINDOW_LBUTTON_UP)
+                && clicks.get() == 1
+                && button.get_button_state() == ButtonState::Normal
+                && *sounds.borrow() == ["ui\\click"],
+            "released over it, the button clicks"
+        );
+        assert!(
+            root.on_keyboard_action(0x1C, msg::WINDOW_KEY_PRESSED)
+                && clicks.get() == 2
+                && !root.on_keyboard_action(0x39, msg::WINDOW_KEY_PRESSED),
+            "its accelerator clicks it"
+        );
 
         root.on_mouse_action(120.0, 110.0, msg::WINDOW_LBUTTON_DOWN);
         move_to(&ctx, &*root, 500.0, 500.0);
         assert!(!button.cursor_over_window(), "the cursor leaves");
         root.on_mouse_action(500.0, 500.0, msg::WINDOW_LBUTTON_UP);
-        assert!(clicks.get() == 2, "released off it, the button doesn't click");
+        assert!(
+            clicks.get() == 2,
+            "released off it, the button doesn't click"
+        );
 
         // Two presses within a quarter of a second are a double click.
         let plain: Wnd = PlainWindow::new("plain");
@@ -2526,7 +2883,13 @@ mod tests {
         root.on_mouse_action(350.0, 350.0, msg::WINDOW_LBUTTON_DOWN);
         ctx.borrow_mut().time_ms = 1100;
         root.on_mouse_action(350.0, 350.0, msg::WINDOW_LBUTTON_DOWN);
-        assert!(root.log.log.borrow().contains(&format!("plain {}", msg::WINDOW_LBUTTON_DB_CLICK)), "a double click is told to the message target");
+        assert!(
+            root.log
+                .log
+                .borrow()
+                .contains(&format!("plain {}", msg::WINDOW_LBUTTON_DB_CLICK)),
+            "a double click is told to the message target"
+        );
         assert!(root.get_current_mouse_handler().is(&*plain));
     }
 
@@ -2548,20 +2911,41 @@ mod tests {
 
         options_set_current_values("sound");
         options_save_backup_values("sound");
-        assert!(check.get_check() && !options_is_group_changed("sound"), "the control shows the console's value");
-        assert!(root.on_mouse_action(20.0, 20.0, msg::WINDOW_LBUTTON_DOWN) && !check.get_check(), "a click toggles the box at once");
-        assert!(root.log.log.borrow().ends_with(&[format!("check {}", msg::CHECK_BUTTON_RESET), format!("check {}", msg::BUTTON_CLICKED)]));
+        assert!(
+            check.get_check() && !options_is_group_changed("sound"),
+            "the control shows the console's value"
+        );
+        assert!(
+            root.on_mouse_action(20.0, 20.0, msg::WINDOW_LBUTTON_DOWN) && !check.get_check(),
+            "a click toggles the box at once"
+        );
+        assert!(root.log.log.borrow().ends_with(&[
+            format!("check {}", msg::CHECK_BUTTON_RESET),
+            format!("check {}", msg::BUTTON_CLICKED)
+        ]));
         root.update();
-        assert!(!depend.is_enabled() && options_is_group_changed("sound"), "the dependent control follows the box");
+        assert!(
+            !depend.is_enabled() && options_is_group_changed("sound"),
+            "the dependent control follows the box"
+        );
         options_save_values("sound");
-        assert!(!console.borrow().get_bool("opt_sound"), "saving writes the changed value to the console");
+        assert!(
+            !console.borrow().get_bool("opt_sound"),
+            "saving writes the changed value to the console"
+        );
         options_undo_group("sound");
         assert!(check.get_check(), "undoing puts the kept value back");
         ctx.borrow_mut().draw.clear();
         root.draw();
-        assert!(ctx.borrow().draw.quads[0].screen == Rect::new(10.0, 12.0, 26.0, 28.0), "the box is drawn at its own size, in the middle of the control's height");
+        assert!(
+            ctx.borrow().draw.quads[0].screen == Rect::new(10.0, 12.0, 26.0, 28.0),
+            "the box is drawn at its own size, in the middle of the control's height"
+        );
         window_destroy(&*check);
-        assert!(ctx.borrow().options.items("sound").is_empty(), "a destroyed control leaves the options");
+        assert!(
+            ctx.borrow().options.items("sound").is_empty(),
+            "a destroyed control leaves the options"
+        );
     }
 
     #[test]
@@ -2570,15 +2954,33 @@ mod tests {
         let label = Static::new("label");
         label.set_wnd_rect(Rect::new(0.0, 0.0, 80.0, 100.0));
         label.set_text("one two %c[red]three four\\nfive");
-        assert!(label.with_text(|t| t.get_visible_height()) == 16.0 && label.with_text(|t| t.get_text_width()) == 8.0 * 18.0, "plain text is one line for its height, the widest line for its width");
+        assert!(
+            label.with_text(|t| t.get_visible_height()) == 16.0
+                && label.with_text(|t| t.get_text_width()) == 8.0 * 18.0,
+            "plain text is one line for its height, the widest line for its width"
+        );
         label.set_text_complex_mode(true);
         // 80 wide: "one two " / "three four" (just fits) / "five".
-        assert_eq!(label.with_text(|t| t.get_visible_height()), 48.0, "complex text wraps at the window's width");
+        assert_eq!(
+            label.with_text(|t| t.get_visible_height()),
+            48.0,
+            "complex text wraps at the window's width"
+        );
         label.adjust_height_to_text();
         assert_eq!(label.get_height(), 48.0);
         label.draw();
         let ui = ctx.borrow();
-        let reds = ui.draw.quads.iter().filter(|q| q.color == 0xFFFF_0000).count();
-        assert!(ui.draw.quads.len() == 19 && reds == 13 && ui.draw.quads[6].screen == Rect::new(0.0, 16.0, 8.0, 32.0), "a colour runs from its %c to the end, over the lines");
+        let reds = ui
+            .draw
+            .quads
+            .iter()
+            .filter(|q| q.color == 0xFFFF_0000)
+            .count();
+        assert!(
+            ui.draw.quads.len() == 19
+                && reds == 13
+                && ui.draw.quads[6].screen == Rect::new(0.0, 16.0, 8.0, 32.0),
+            "a colour runs from its %c to the end, over the lines"
+        );
     }
 }

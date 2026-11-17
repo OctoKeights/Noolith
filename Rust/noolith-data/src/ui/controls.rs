@@ -96,10 +96,20 @@ impl Default for ScrollBarData {
 
 fn scroll_bar_update_box(this: &dyn Window) {
     let sb = data::<ScrollBarData>(this);
-    let (Some(box_), Some(back)) = (part(&sb.box_), part(&sb.back)) else { return };
+    let (Some(box_), Some(back)) = (part(&sb.box_), part(&sb.back)) else {
+        return;
+    };
     let horizontal = sb.horizontal.get();
-    let track = if horizontal { back.get_width() } else { back.get_height() };
-    let start = if horizontal { back.get_wnd_pos().x } else { back.get_wnd_pos().y };
+    let track = if horizontal {
+        back.get_width()
+    } else {
+        back.get_height()
+    };
+    let start = if horizontal {
+        back.get_wnd_pos().x
+    } else {
+        back.get_wnd_pos().y
+    };
     let range = sb.max_range.get().wrapping_sub(sb.min_range.get());
     let page = sb.page_size.get();
     let mut box_length = track;
@@ -108,7 +118,8 @@ fn scroll_bar_update_box(this: &dyn Window) {
         box_length = max_f32(8.0, track * page as f32 / range as f32);
         let travel = track - box_length;
         let top = range.wrapping_sub(page).max(1);
-        box_pos = start + travel * sb.scroll_pos.get().wrapping_sub(sb.min_range.get()) as f32 / top as f32;
+        box_pos = start
+            + travel * sb.scroll_pos.get().wrapping_sub(sb.min_range.get()) as f32 / top as f32;
     }
     let thickness = sb.thickness.get();
     if horizontal {
@@ -125,7 +136,11 @@ fn scroll_bar_scroll_by(this: &dyn Window, delta: i32) {
     let before = sb.scroll_pos.get();
     this.set_scroll_pos(before.wrapping_add(delta));
     if sb.scroll_pos.get() != before {
-        this.notify(if sb.horizontal.get() { msg::SCROLLBAR_HSCROLL } else { msg::SCROLLBAR_VSCROLL });
+        this.notify(if sb.horizontal.get() {
+            msg::SCROLLBAR_HSCROLL
+        } else {
+            msg::SCROLLBAR_VSCROLL
+        });
     }
 }
 
@@ -155,20 +170,69 @@ pub trait ScrollBarExt: Window {
         *sb.back.borrow_mut() = Some(back.clone());
         let mut xml = XmlReader::new();
         let loaded = with_ui(|ui| ui.load_xml(&mut xml, "scroll_bar.xml", "ui")).unwrap_or(false);
-        let p = if profile.is_empty() { "default" } else { profile };
+        let p = if profile.is_empty() {
+            "default"
+        } else {
+            profile
+        };
         if loaded && xml.node_exist(p, 0) {
-            let mut thickness = xml.read_attrib_flt(p, 0, if horizontal { "height" } else { "height_v" }, 15.0);
+            let mut thickness =
+                xml.read_attrib_flt(p, 0, if horizontal { "height" } else { "height_v" }, 15.0);
             if thickness <= 0.0 {
                 thickness = 15.0;
             }
             sb.thickness.set(thickness);
-            xml_init::init_3t_button(&xml, &format!("{p}{}", if horizontal { ":left_arrow" } else { ":up_arrow" }), 0, &*dec);
-            xml_init::init_3t_button(&xml, &format!("{p}{}", if horizontal { ":right_arrow" } else { ":down_arrow" }), 0, &*inc);
-            xml_init::init_frame_line(&xml, &format!("{p}{}", if horizontal { ":back" } else { ":back_v" }), 0, &*back);
-            xml_init::init_static(&xml, &format!("{p}{}", if horizontal { ":box" } else { ":box_v" }), 0, &*box_, false, false);
+            xml_init::init_3t_button(
+                &xml,
+                &format!(
+                    "{p}{}",
+                    if horizontal {
+                        ":left_arrow"
+                    } else {
+                        ":up_arrow"
+                    }
+                ),
+                0,
+                &*dec,
+            );
+            xml_init::init_3t_button(
+                &xml,
+                &format!(
+                    "{p}{}",
+                    if horizontal {
+                        ":right_arrow"
+                    } else {
+                        ":down_arrow"
+                    }
+                ),
+                0,
+                &*inc,
+            );
+            xml_init::init_frame_line(
+                &xml,
+                &format!("{p}{}", if horizontal { ":back" } else { ":back_v" }),
+                0,
+                &*back,
+            );
+            xml_init::init_static(
+                &xml,
+                &format!("{p}{}", if horizontal { ":box" } else { ":box_v" }),
+                0,
+                &*box_,
+                false,
+                false,
+            );
         } else {
-            dec.init_3t_texture(if horizontal { "ui_scroll_btn_left" } else { "ui_scroll_btn_up" });
-            inc.init_3t_texture(if horizontal { "ui_scroll_btn_right" } else { "ui_scroll_btn_down" });
+            dec.init_3t_texture(if horizontal {
+                "ui_scroll_btn_left"
+            } else {
+                "ui_scroll_btn_up"
+            });
+            inc.init_3t_texture(if horizontal {
+                "ui_scroll_btn_right"
+            } else {
+                "ui_scroll_btn_down"
+            });
             back.init_line_texture("ui_scroll_back");
             box_.init_texture("ui_scroll_box");
         }
@@ -193,7 +257,10 @@ pub trait ScrollBarExt: Window {
 
     fn set_scroll_pos(&self, pos: i32) {
         let sb = self.sb();
-        let top = sb.min_range.get().max(sb.max_range.get().wrapping_sub(sb.page_size.get()));
+        let top = sb
+            .min_range
+            .get()
+            .max(sb.max_range.get().wrapping_sub(sb.page_size.get()));
         sb.scroll_pos.set(pos.max(sb.min_range.get()).min(top));
         scroll_bar_update_box(self.as_window());
     }
@@ -224,12 +291,27 @@ pub trait ScrollBarExt: Window {
 
     fn try_scroll_inc(&self, by_step: bool) {
         let sb = self.sb();
-        scroll_bar_scroll_by(self.as_window(), if by_step { sb.step_size.get() } else { sb.page_size.get() });
+        scroll_bar_scroll_by(
+            self.as_window(),
+            if by_step {
+                sb.step_size.get()
+            } else {
+                sb.page_size.get()
+            },
+        );
     }
 
     fn try_scroll_dec(&self, by_step: bool) {
         let sb = self.sb();
-        scroll_bar_scroll_by(self.as_window(), (if by_step { sb.step_size.get() } else { sb.page_size.get() }).wrapping_neg());
+        scroll_bar_scroll_by(
+            self.as_window(),
+            (if by_step {
+                sb.step_size.get()
+            } else {
+                sb.page_size.get()
+            })
+            .wrapping_neg(),
+        );
     }
 
     fn is_horizontal(&self) -> bool {
@@ -251,8 +333,17 @@ pub fn scroll_bar_set_height(this: &dyn Window, height: f32) {
     let size = this.get_wnd_size();
     let length = if horizontal { size.x } else { size.y };
     let dec = part(&sb.dec_button);
-    let arrow = max_f32(1.0, if horizontal { dec.as_ref().map_or(thickness, |d| d.get_width()) } else { dec.as_ref().map_or(thickness, |d| d.get_height()) });
-    if let (Some(dec), Some(inc), Some(back), Some(_)) = (dec, part(&sb.inc_button), part(&sb.back), part(&sb.box_)) {
+    let arrow = max_f32(
+        1.0,
+        if horizontal {
+            dec.as_ref().map_or(thickness, |d| d.get_width())
+        } else {
+            dec.as_ref().map_or(thickness, |d| d.get_height())
+        },
+    );
+    if let (Some(dec), Some(inc), Some(back), Some(_)) =
+        (dec, part(&sb.inc_button), part(&sb.back), part(&sb.box_))
+    {
         if horizontal {
             dec.set_wnd_pos(Vec2::new(0.0, 0.0));
             if dec.get_width() <= 0.0 {
@@ -305,25 +396,49 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
     let sb = data::<ScrollBarData>(this);
     this.base().cursor_pos.set(Vec2::new(x, y));
     let horizontal = sb.horizontal.get();
-    let (dec, inc, box_, back) = (part(&sb.dec_button), part(&sb.inc_button), part(&sb.box_), part(&sb.back));
+    let (dec, inc, box_, back) = (
+        part(&sb.dec_button),
+        part(&sb.inc_button),
+        part(&sb.box_),
+        part(&sb.back),
+    );
     let along = if horizontal { x } else { y };
     if mouse_action == msg::WINDOW_LBUTTON_DOWN {
-        if dec.as_ref().is_some_and(|w| w.get_wnd_rect().contains(x, y)) {
+        if dec
+            .as_ref()
+            .is_some_and(|w| w.get_wnd_rect().contains(x, y))
+        {
             this.try_scroll_dec(true);
             return true;
         }
-        if inc.as_ref().is_some_and(|w| w.get_wnd_rect().contains(x, y)) {
+        if inc
+            .as_ref()
+            .is_some_and(|w| w.get_wnd_rect().contains(x, y))
+        {
             this.try_scroll_inc(true);
             return true;
         }
         if let Some(box_) = box_.as_ref().filter(|w| w.get_wnd_rect().contains(x, y)) {
             sb.dragging.set(true);
-            sb.drag_offset.set(if horizontal { x - box_.get_wnd_pos().x } else { y - box_.get_wnd_pos().y });
+            sb.drag_offset.set(if horizontal {
+                x - box_.get_wnd_pos().x
+            } else {
+                y - box_.get_wnd_pos().y
+            });
             return true;
         }
-        if back.as_ref().is_some_and(|w| w.get_wnd_rect().contains(x, y)) {
+        if back
+            .as_ref()
+            .is_some_and(|w| w.get_wnd_rect().contains(x, y))
+        {
             // (The C++ reads the box here without asking whether there is one: there always is.)
-            let box_start = box_.as_ref().map_or(0.0, |b| if horizontal { b.get_wnd_pos().x } else { b.get_wnd_pos().y });
+            let box_start = box_.as_ref().map_or(0.0, |b| {
+                if horizontal {
+                    b.get_wnd_pos().x
+                } else {
+                    b.get_wnd_pos().y
+                }
+            });
             if along < box_start {
                 this.try_scroll_dec(false);
             } else {
@@ -333,18 +448,47 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
         }
     } else if mouse_action == msg::WINDOW_LBUTTON_UP {
         sb.dragging.set(false);
-    } else if mouse_action == msg::WINDOW_MOUSE_MOVE && sb.dragging.get() && box_.is_some() && back.is_some() {
+    } else if mouse_action == msg::WINDOW_MOUSE_MOVE
+        && sb.dragging.get()
+        && box_.is_some()
+        && back.is_some()
+    {
         let (box_, back) = (box_.unwrap(), back.unwrap());
-        let track = if horizontal { back.get_width() } else { back.get_height() };
-        let start = if horizontal { back.get_wnd_pos().x } else { back.get_wnd_pos().y };
-        let box_length = if horizontal { box_.get_width() } else { box_.get_height() };
+        let track = if horizontal {
+            back.get_width()
+        } else {
+            back.get_height()
+        };
+        let start = if horizontal {
+            back.get_wnd_pos().x
+        } else {
+            back.get_wnd_pos().y
+        };
+        let box_length = if horizontal {
+            box_.get_width()
+        } else {
+            box_.get_height()
+        };
         let travel = max_f32(1.0, track - box_length);
         let place = along - sb.drag_offset.get() - start;
-        let range = sb.max_range.get().wrapping_sub(sb.min_range.get()).wrapping_sub(sb.page_size.get()).max(1);
+        let range = sb
+            .max_range
+            .get()
+            .wrapping_sub(sb.min_range.get())
+            .wrapping_sub(sb.page_size.get())
+            .max(1);
         let before = sb.scroll_pos.get();
-        this.set_scroll_pos(sb.min_range.get().wrapping_add(floor(place / travel * range as f32 + 0.5)));
+        this.set_scroll_pos(
+            sb.min_range
+                .get()
+                .wrapping_add(floor(place / travel * range as f32 + 0.5)),
+        );
         if sb.scroll_pos.get() != before {
-            this.notify(if horizontal { msg::SCROLLBAR_HSCROLL } else { msg::SCROLLBAR_VSCROLL });
+            this.notify(if horizontal {
+                msg::SCROLLBAR_HSCROLL
+            } else {
+                msg::SCROLLBAR_VSCROLL
+            });
         }
         return true;
     } else if mouse_action == msg::WINDOW_MOUSE_WHEEL_UP {
@@ -354,7 +498,8 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
         this.try_scroll_inc(true);
         return true;
     }
-    window_on_mouse_action(this, x, y, mouse_action) || back.is_some_and(|w| w.get_wnd_rect().contains(x, y))
+    window_on_mouse_action(this, x, y, mouse_action)
+        || back.is_some_and(|w| w.get_wnd_rect().contains(x, y))
 }
 
 window_type! {
@@ -369,7 +514,10 @@ window_type! {
 
 impl ScrollBar {
     pub fn new(window_name: &str) -> Rc<ScrollBar> {
-        make(ScrollBar { base: WindowBase::new(window_name), sb: ScrollBarData::default() })
+        make(ScrollBar {
+            base: WindowBase::new(window_name),
+            sb: ScrollBarData::default(),
+        })
     }
 }
 
@@ -418,7 +566,8 @@ impl Default for ScrollViewData {
 
 fn scroll_view_need_show_scroll_bar(this: &dyn Window) -> bool {
     let sv = data::<ScrollViewData>(this);
-    sv.fixed_scroll_bar.get() || part(&sv.pad).is_some_and(|pad| this.get_height() < pad.get_height())
+    sv.fixed_scroll_bar.get()
+        || part(&sv.pad).is_some_and(|pad| this.get_height() < pad.get_height())
 }
 
 fn scroll_view_recalc_size(this: &dyn Window) {
@@ -428,7 +577,10 @@ fn scroll_view_recalc_size(this: &dyn Window) {
     }
     let Some(pad) = part(&sv.pad) else { return };
     let mut pad_size = Vec2::new(0.0, sv.up_indent.get() + sv.down_indent.get());
-    let mut item_pos = Vec2::new(sv.left_indent.get(), sv.vert_interval.get() + sv.up_indent.get());
+    let mut item_pos = Vec2::new(
+        sv.left_indent.get(),
+        sv.vert_interval.get() + sv.up_indent.get(),
+    );
     let mut items = pad.children();
     if sv.vert_flip.get() {
         items.reverse();
@@ -441,7 +593,10 @@ fn scroll_view_recalc_size(this: &dyn Window) {
     }
     pad.set_wnd_size(pad_size);
     if sv.inverse_dir.get() {
-        pad.set_wnd_pos(Vec2::new(pad.get_wnd_pos().x, this.get_height() - pad.get_height()));
+        pad.set_wnd_pos(Vec2::new(
+            pad.get_wnd_pos().x,
+            this.get_height() - pad.get_height(),
+        ));
     }
     scroll_view_update_scroll(this);
     sv.need_recalc.set(false);
@@ -449,7 +604,9 @@ fn scroll_view_recalc_size(this: &dyn Window) {
 
 fn scroll_view_update_scroll(this: &dyn Window) {
     let sv = data::<ScrollViewData>(this);
-    let (Some(scroll_bar), Some(pad)) = (part(&sv.scroll_bar), part(&sv.pad)) else { return };
+    let (Some(scroll_bar), Some(pad)) = (part(&sv.scroll_bar), part(&sv.pad)) else {
+        return;
+    };
     scroll_bar.set_height(this.get_height());
     let h = max_f32(1.0, scroll_bar.get_height());
     let scroll2view = (h + sv.up_indent.get() + sv.down_indent.get()) / h;
@@ -459,8 +616,13 @@ fn scroll_view_update_scroll(this: &dyn Window) {
 
 fn scroll_view_on_scroll_v(this: &dyn Window) {
     let sv = data::<ScrollViewData>(this);
-    let (Some(scroll_bar), Some(pad)) = (part(&sv.scroll_bar), part(&sv.pad)) else { return };
-    pad.set_wnd_pos(Vec2::new(pad.get_wnd_pos().x, scroll_bar.get_scroll_pos().wrapping_neg() as f32));
+    let (Some(scroll_bar), Some(pad)) = (part(&sv.scroll_bar), part(&sv.pad)) else {
+        return;
+    };
+    pad.set_wnd_pos(Vec2::new(
+        pad.get_wnd_pos().x,
+        scroll_bar.get_scroll_pos().wrapping_neg() as f32,
+    ));
 }
 
 /// CUIScrollView's methods that are not virtual (a list box has them too).
@@ -495,7 +657,10 @@ pub trait ScrollViewExt: Window {
         let size = this.get_wnd_size();
         let profile = sv.scroll_bar_profile.borrow().clone();
         scroll_bar.init_scroll_bar(Vec2::new(size.x, 0.0), size.y, false, &profile);
-        scroll_bar.set_wnd_pos(Vec2::new(scroll_bar.get_wnd_pos().x - scroll_bar.get_width(), scroll_bar.get_wnd_pos().y));
+        scroll_bar.set_wnd_pos(Vec2::new(
+            scroll_bar.get_wnd_pos().x - scroll_bar.get_width(),
+            scroll_bar.get_wnd_pos().y,
+        ));
         scroll_bar.set_step_size(floor(this.get_height() / 10.0).max(1));
         scroll_bar.set_page_size(floor(this.get_height()));
         sv.need_recalc.set(true);
@@ -547,7 +712,10 @@ pub trait ScrollViewExt: Window {
         let sv = self.sv();
         if scroll_view_need_show_scroll_bar(self.as_window()) {
             if let Some(scroll_bar) = part(&sv.scroll_bar) {
-                return self.get_width() - scroll_bar.get_width() - sv.right_indent.get() - sv.left_indent.get();
+                return self.get_width()
+                    - scroll_bar.get_width()
+                    - sv.right_indent.get()
+                    - sv.left_indent.get();
             }
         }
         self.get_width() - sv.right_indent.get() - sv.left_indent.get()
@@ -584,7 +752,9 @@ pub trait ScrollViewExt: Window {
         if part(&sv.pad).is_none() {
             return;
         }
-        let Some(scroll_bar) = part(&sv.scroll_bar) else { return };
+        let Some(scroll_bar) = part(&sv.scroll_bar) else {
+            return;
+        };
         if sv.need_recalc.get() {
             scroll_view_recalc_size(self.as_window());
         }
@@ -652,13 +822,20 @@ fn set_view_selected(sv: &ScrollViewData, w: Option<&dyn Window>) {
 }
 
 pub fn scroll_view_set_selected(this: &dyn Window, w: Option<&dyn Window>) {
-    let Some(sv) = try_data::<ScrollViewData>(this) else { return };
+    let Some(sv) = try_data::<ScrollViewData>(this) else {
+        return;
+    };
     if sv.items_selectable.get() {
         set_view_selected(sv, w);
     }
 }
 
-pub fn scroll_view_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data_: Option<&dyn Any>) {
+pub fn scroll_view_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    msg: i32,
+    data_: Option<&dyn Any>,
+) {
     let sv = data::<ScrollViewData>(this);
     if is_part(&sv.scroll_bar, sender) && msg == msg::SCROLLBAR_VSCROLL {
         scroll_view_on_scroll_v(this);
@@ -704,7 +881,9 @@ pub fn scroll_view_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_acti
     if window_on_mouse_action(this, x, y, mouse_action) {
         return true;
     }
-    let Some(scroll_bar) = part(&data::<ScrollViewData>(this).scroll_bar) else { return false };
+    let Some(scroll_bar) = part(&data::<ScrollViewData>(this).scroll_bar) else {
+        return false;
+    };
     if mouse_action == msg::WINDOW_MOUSE_WHEEL_UP {
         scroll_bar.try_scroll_dec(true);
         scroll_view_on_scroll_v(this);
@@ -729,7 +908,10 @@ window_type! {
 
 impl ScrollView {
     pub fn new(window_name: &str) -> Rc<ScrollView> {
-        make(ScrollView { base: WindowBase::new(window_name), sv: ScrollViewData::default() })
+        make(ScrollView {
+            base: WindowBase::new(window_name),
+            sv: ScrollViewData::default(),
+        })
     }
 }
 
@@ -744,7 +926,11 @@ pub struct FrameWindowData {
 
 impl Default for FrameWindowData {
     fn default() -> FrameWindowData {
-        FrameWindowData { pieces: RefCell::new(Default::default()), has_pieces: Cell::new(false), color: Cell::new(WHITE) }
+        FrameWindowData {
+            pieces: RefCell::new(Default::default()),
+            has_pieces: Cell::new(false),
+            color: Cell::new(WHITE),
+        }
     }
 }
 
@@ -798,15 +984,31 @@ pub fn frame_window_draw(this: &dyn Window) {
             // corners
             pieces[0].render(Vec2::new(r.x1, r.y1), lt, color);
             pieces[2].render(Vec2::new(r.x2 - right, r.y1), Vec2::new(right, top), color);
-            pieces[6].render(Vec2::new(r.x1, r.y2 - bottom), Vec2::new(left, bottom), color);
+            pieces[6].render(
+                Vec2::new(r.x1, r.y2 - bottom),
+                Vec2::new(left, bottom),
+                color,
+            );
             pieces[8].render(Vec2::new(r.x2 - right, r.y2 - bottom), rb, color);
             // edges and the middle, stretched (the originals tile; stretching the thin pieces
             // looks the same)
             pieces[1].render(Vec2::new(r.x1 + left, r.y1), Vec2::new(inner_w, top), color);
-            pieces[7].render(Vec2::new(r.x1 + left, r.y2 - bottom), Vec2::new(inner_w, bottom), color);
+            pieces[7].render(
+                Vec2::new(r.x1 + left, r.y2 - bottom),
+                Vec2::new(inner_w, bottom),
+                color,
+            );
             pieces[3].render(Vec2::new(r.x1, r.y1 + top), Vec2::new(left, inner_h), color);
-            pieces[5].render(Vec2::new(r.x2 - right, r.y1 + top), Vec2::new(right, inner_h), color);
-            pieces[4].render(Vec2::new(r.x1 + left, r.y1 + top), Vec2::new(inner_w, inner_h), color);
+            pieces[5].render(
+                Vec2::new(r.x2 - right, r.y1 + top),
+                Vec2::new(right, inner_h),
+                color,
+            );
+            pieces[4].render(
+                Vec2::new(r.x1 + left, r.y1 + top),
+                Vec2::new(inner_w, inner_h),
+                color,
+            );
         }
     }
     window_draw(this);
@@ -821,7 +1023,10 @@ window_type! {
 
 impl FrameWindow {
     pub fn new(window_name: &str) -> Rc<FrameWindow> {
-        make(FrameWindow { base: WindowBase::new(window_name), fw: FrameWindowData::default() })
+        make(FrameWindow {
+            base: WindowBase::new(window_name),
+            fw: FrameWindowData::default(),
+        })
     }
 }
 
@@ -864,9 +1069,15 @@ pub trait FrameLineExt: Window {
     fn init_line_texture(&self, base_name: &str) {
         let fl = self.fl();
         if has_texture(&format!("{base_name}_back")) {
-            fl.begin.borrow_mut().init(&format!("{base_name}_b"), "hud\\default");
-            fl.back.borrow_mut().init(&format!("{base_name}_back"), "hud\\default");
-            fl.end.borrow_mut().init(&format!("{base_name}_e"), "hud\\default");
+            fl.begin
+                .borrow_mut()
+                .init(&format!("{base_name}_b"), "hud\\default");
+            fl.back
+                .borrow_mut()
+                .init(&format!("{base_name}_back"), "hud\\default");
+            fl.end
+                .borrow_mut()
+                .init(&format!("{base_name}_e"), "hud\\default");
         } else {
             fl.back.borrow_mut().init(base_name, "hud\\default");
             *fl.begin.borrow_mut() = StaticItem::default();
@@ -912,7 +1123,11 @@ pub fn frame_line_draw(this: &dyn Window) {
         let (begin, back, end) = (fl.begin.borrow(), fl.back.borrow(), fl.end.borrow());
         let (b, e) = (begin.native_size(), end.native_size());
         if !fl.vertical.get() {
-            let h = if fl.stretch.get() { wnd_size.y } else { max_f32(b.y, back.native_size().y) };
+            let h = if fl.stretch.get() {
+                wnd_size.y
+            } else {
+                max_f32(b.y, back.native_size().y)
+            };
             let mut x = r.x1;
             if begin.has_texture() && b.x > 0.0 {
                 begin.render(Vec2::new(x, r.y1), Vec2::new(b.x, h), color);
@@ -924,10 +1139,18 @@ pub fn frame_line_draw(this: &dyn Window) {
                 back.render(Vec2::new(x, r.y1), Vec2::new(middle, h), color);
             }
             if end.has_texture() && end_width > 0.0 {
-                end.render(Vec2::new(r.x2 - end_width, r.y1), Vec2::new(end_width, h), color);
+                end.render(
+                    Vec2::new(r.x2 - end_width, r.y1),
+                    Vec2::new(end_width, h),
+                    color,
+                );
             }
         } else {
-            let w = if fl.stretch.get() { wnd_size.x } else { max_f32(b.x, back.native_size().x) };
+            let w = if fl.stretch.get() {
+                wnd_size.x
+            } else {
+                max_f32(b.x, back.native_size().x)
+            };
             let mut y = r.y1;
             if begin.has_texture() && b.y > 0.0 {
                 begin.render(Vec2::new(r.x1, y), Vec2::new(w, b.y), color);
@@ -939,7 +1162,11 @@ pub fn frame_line_draw(this: &dyn Window) {
                 back.render(Vec2::new(r.x1, y), Vec2::new(w, middle), color);
             }
             if end.has_texture() && end_height > 0.0 {
-                end.render(Vec2::new(r.x1, r.y2 - end_height), Vec2::new(w, end_height), color);
+                end.render(
+                    Vec2::new(r.x1, r.y2 - end_height),
+                    Vec2::new(w, end_height),
+                    color,
+                );
             }
         }
     }
@@ -955,7 +1182,10 @@ window_type! {
 
 impl FrameLine {
     pub fn new(window_name: &str) -> Rc<FrameLine> {
-        make(FrameLine { base: WindowBase::new(window_name), fl: FrameLineData::default() })
+        make(FrameLine {
+            base: WindowBase::new(window_name),
+            fl: FrameLineData::default(),
+        })
     }
 }
 
@@ -1024,7 +1254,8 @@ pub trait ProgressBarExt: Window {
 
     fn set_progress_pos(&self, pos: f32) {
         let pb = self.pb();
-        pb.progress_pos.set(clamp_f32(pos, pb.min_pos.get(), pb.max_pos.get()));
+        pb.progress_pos
+            .set(clamp_f32(pos, pb.min_pos.get(), pb.max_pos.get()));
         if pb.inertion.get() <= 0.0 {
             pb.shown_pos.set(pb.progress_pos.get());
         }
@@ -1076,7 +1307,8 @@ pub fn progress_bar_update(this: &dyn Window) {
     let pb = data::<ProgressBarData>(this);
     if pb.inertion.get() > 0.0 {
         let d = pb.progress_pos.get() - pb.shown_pos.get();
-        pb.shown_pos.set(pb.shown_pos.get() + d * min_f32(1.0, pb.inertion.get()));
+        pb.shown_pos
+            .set(pb.shown_pos.get() + d * min_f32(1.0, pb.inertion.get()));
     } else {
         pb.shown_pos.set(pb.progress_pos.get());
     }
@@ -1099,9 +1331,17 @@ pub fn progress_bar_draw(this: &dyn Window) {
         background.draw();
     }
     let range = pb.max_pos.get() - pb.min_pos.get();
-    let t = if range > 0.0 { clamp_f32((pb.shown_pos.get() - pb.min_pos.get()) / range, 0.0, 1.0) } else { 0.0 };
+    let t = if range > 0.0 {
+        clamp_f32((pb.shown_pos.get() - pb.min_pos.get()) / range, 0.0, 1.0)
+    } else {
+        0.0
+    };
     if pb.use_color.get() {
-        progress.set_texture_color(if t < 0.5 { lerp_color(pb.min_color.get(), pb.middle_color.get(), t * 2.0) } else { lerp_color(pb.middle_color.get(), pb.max_color.get(), (t - 0.5) * 2.0) });
+        progress.set_texture_color(if t < 0.5 {
+            lerp_color(pb.min_color.get(), pb.middle_color.get(), t * 2.0)
+        } else {
+            lerp_color(pb.middle_color.get(), pb.max_color.get(), (t - 0.5) * 2.0)
+        });
     }
     let progress_size = pb.progress_size.get();
     let mut size = progress_size;
@@ -1142,7 +1382,11 @@ pub fn progress_bar_draw(this: &dyn Window) {
         if full.width() > 0.0 {
             item.set_texture_rect(texels);
         }
-        item.render(Vec2::new(r.x1 + pos.x, r.y1 + pos.y), size, progress.get_texture_color());
+        item.render(
+            Vec2::new(r.x1 + pos.x, r.y1 + pos.y),
+            size,
+            progress.get_texture_color(),
+        );
     }
     for c in this.children() {
         if !c.is(&*progress) && !c.is(&*background) && c.is_shown() {
@@ -1160,7 +1404,10 @@ window_type! {
 
 impl ProgressBar {
     pub fn new(window_name: &str) -> Rc<ProgressBar> {
-        let bar = make(ProgressBar { base: WindowBase::new(window_name), pb: ProgressBarData::default() });
+        let bar = make(ProgressBar {
+            base: WindowBase::new(window_name),
+            pb: ProgressBarData::default(),
+        });
         progress_bar_construct(&*bar);
         bar
     }
@@ -1178,7 +1425,12 @@ pub struct TabControlData {
 
 impl Default for TabControlData {
     fn default() -> TabControlData {
-        TabControlData { radio: Cell::new(false), tabs: RefCell::new(Vec::new()), active: Cell::new(-1), backup_id: RefCell::new(String::new()) }
+        TabControlData {
+            radio: Cell::new(false),
+            tabs: RefCell::new(Vec::new()),
+            active: Cell::new(-1),
+            backup_id: RefCell::new(String::new()),
+        }
     }
 }
 
@@ -1196,14 +1448,22 @@ pub trait TabControlExt: Window {
         button.set_window_name(id);
         this.attach_child(button);
         button.set_message_target(Some(this));
-        self.tab().tabs.borrow_mut().push((button.clone(), id.to_string()));
+        self.tab()
+            .tabs
+            .borrow_mut()
+            .push((button.clone(), id.to_string()));
         if self.tab().active.get() < 0 {
             self.set_active_tab_by_index(0);
         }
     }
 
     fn set_active_tab(&self, id: &str) {
-        let index = self.tab().tabs.borrow().iter().position(|(_, tab_id)| tab_id == id);
+        let index = self
+            .tab()
+            .tabs
+            .borrow()
+            .iter()
+            .position(|(_, tab_id)| tab_id == id);
         if let Some(index) = index {
             self.set_active_tab_by_index(index as i32);
         }
@@ -1211,7 +1471,10 @@ pub trait TabControlExt: Window {
 
     fn get_active_id(&self) -> String {
         let tab = self.tab();
-        usize::try_from(tab.active.get()).ok().and_then(|active| tab.tabs.borrow().get(active).map(|(_, id)| id.clone())).unwrap_or_default()
+        usize::try_from(tab.active.get())
+            .ok()
+            .and_then(|active| tab.tabs.borrow().get(active).map(|(_, id)| id.clone()))
+            .unwrap_or_default()
     }
 
     fn get_active_index(&self) -> i32 {
@@ -1226,13 +1489,22 @@ pub trait TabControlExt: Window {
         }
         tab.active.set(index);
         for (i, (button, _)) in tabs.iter().enumerate() {
-            button.set_button_state(if i as i32 == index { ButtonState::Pushed } else { ButtonState::Normal });
+            button.set_button_state(if i as i32 == index {
+                ButtonState::Pushed
+            } else {
+                ButtonState::Normal
+            });
         }
         self.notify(msg::TAB_CHANGED);
     }
 
     fn get_button_by_id(&self, id: &str) -> Option<Wnd> {
-        self.tab().tabs.borrow().iter().find(|(_, tab_id)| tab_id == id).map(|(button, _)| button.clone())
+        self.tab()
+            .tabs
+            .borrow()
+            .iter()
+            .find(|(_, tab_id)| tab_id == id)
+            .map(|(button, _)| button.clone())
     }
 
     fn get_tabs_count(&self) -> i32 {
@@ -1242,9 +1514,20 @@ pub trait TabControlExt: Window {
 
 impl<T: Window + ?Sized> TabControlExt for T {}
 
-pub fn tab_control_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data_: Option<&dyn Any>) {
+pub fn tab_control_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    msg: i32,
+    data_: Option<&dyn Any>,
+) {
     if msg == msg::BUTTON_CLICKED {
-        let index = sender.and_then(|s| data::<TabControlData>(this).tabs.borrow().iter().position(|(button, _)| button.is(s)));
+        let index = sender.and_then(|s| {
+            data::<TabControlData>(this)
+                .tabs
+                .borrow()
+                .iter()
+                .position(|(button, _)| button.is(s))
+        });
         if let Some(index) = index {
             this.set_active_tab_by_index(index as i32);
             return;
@@ -1303,7 +1586,10 @@ window_type! {
 
 impl TabControl {
     pub fn new(window_name: &str) -> Rc<TabControl> {
-        make(TabControl { base: WindowBase::new(window_name), tab: TabControlData::default() })
+        make(TabControl {
+            base: WindowBase::new(window_name),
+            tab: TabControlData::default(),
+        })
     }
 }
 
@@ -1322,7 +1608,14 @@ pub struct ListBoxItemData {
 
 impl Default for ListBoxItemData {
     fn default() -> ListBoxItemData {
-        ListBoxItemData { tag: Cell::new(0), text_item: RefCell::new(None), fields: RefCell::new(Vec::new()), field_x: Cell::new(0.0), selected: Cell::new(false), text_color: Cell::new(WHITE) }
+        ListBoxItemData {
+            tag: Cell::new(0),
+            text_item: RefCell::new(None),
+            fields: RefCell::new(Vec::new()),
+            field_x: Cell::new(0.0),
+            selected: Cell::new(false),
+            text_color: Cell::new(WHITE),
+        }
     }
 }
 
@@ -1429,7 +1722,13 @@ window_type! {
 
 impl ListBoxItem {
     pub fn new(height: f32) -> Rc<ListBoxItem> {
-        let item = make(ListBoxItem { base: WindowBase::new("CUIListBoxItem"), st: StaticData::default(), btn: ButtonData::default(), b3: Button3tData::default(), li: ListBoxItemData::default() });
+        let item = make(ListBoxItem {
+            base: WindowBase::new("CUIListBoxItem"),
+            st: StaticData::default(),
+            btn: ButtonData::default(),
+            b3: Button3tData::default(),
+            li: ListBoxItemData::default(),
+        });
         button_construct(&*item);
         item.set_wnd_size(Vec2::new(0.0, height));
         item.set_switch(false);
@@ -1460,7 +1759,13 @@ pub struct ListBoxData {
 
 impl Default for ListBoxData {
     fn default() -> ListBoxData {
-        ListBoxData { item_height: Cell::new(20.0), font: RefCell::new(None), text_color: Cell::new(WHITE), show_selected: Cell::new(true), item_texture: RefCell::new("ui_listline".to_string()) }
+        ListBoxData {
+            item_height: Cell::new(20.0),
+            font: RefCell::new(None),
+            text_color: Cell::new(WHITE),
+            show_selected: Cell::new(true),
+            item_texture: RefCell::new("ui_listline".to_string()),
+        }
     }
 }
 
@@ -1473,7 +1778,11 @@ pub trait ListBoxExt: Window {
     fn add_text_item(&self, text: &str) -> Wnd {
         let lb = self.lb();
         let item: Wnd = ListBoxItem::new(lb.item_height.get());
-        let font = lb.font.borrow().clone().or_else(|| with_ui(|ui| ui.fonts.default_font().cloned()).flatten());
+        let font = lb
+            .font
+            .borrow()
+            .clone()
+            .or_else(|| with_ui(|ui| ui.fonts.default_font().cloned()).flatten());
         item.get_text_item().set_font(font);
         item.get_text_item().set_text(text);
         item.set_item_text_color(lb.text_color.get());
@@ -1500,7 +1809,10 @@ pub trait ListBoxExt: Window {
     }
 
     fn remove_item(&self, item: &dyn Window) {
-        if self.get_selected().is_some_and(|selected| selected.is(item)) {
+        if self
+            .get_selected()
+            .is_some_and(|selected| selected.is(item))
+        {
             set_view_selected(self.sv(), None);
         }
         self.remove_window(item);
@@ -1513,12 +1825,18 @@ pub trait ListBoxExt: Window {
     /// The selected item. (The C++ takes whatever is selected for an item; a window in the
     /// list that isn't one is not given here.)
     fn get_selected_item(&self) -> Option<Wnd> {
-        self.get_selected().filter(|w| try_data::<ListBoxItemData>(&**w).is_some())
+        self.get_selected()
+            .filter(|w| try_data::<ListBoxItemData>(&**w).is_some())
     }
 
     fn get_selected_index(&self) -> i32 {
-        let (Some(pad), Some(selected)) = (self.pad(), self.get_selected()) else { return -1 };
-        pad.children().iter().position(|it| it.is(&*selected)).map_or(-1, |i| i as i32)
+        let (Some(pad), Some(selected)) = (self.pad(), self.get_selected()) else {
+            return -1;
+        };
+        pad.children()
+            .iter()
+            .position(|it| it.is(&*selected))
+            .map_or(-1, |i| i as i32)
     }
 
     fn set_selected_index(&self, index: i32) {
@@ -1527,11 +1845,13 @@ pub trait ListBoxExt: Window {
     }
 
     fn get_item_by_index(&self, index: i32) -> Option<Wnd> {
-        self.get_item(index.max(0) as usize).filter(|w| try_data::<ListBoxItemData>(&**w).is_some())
+        self.get_item(index.max(0) as usize)
+            .filter(|w| try_data::<ListBoxItemData>(&**w).is_some())
     }
 
     fn get_selected_text(&self) -> String {
-        self.get_selected_item().map_or_else(String::new, |item| item.get_text_item().get_text())
+        self.get_selected_item()
+            .map_or_else(String::new, |item| item.get_text_item().get_text())
     }
 
     fn show_selected_item(&self, show: bool) {
@@ -1553,7 +1873,12 @@ pub fn list_box_set_selected(this: &dyn Window, w: Option<&dyn Window>) {
     set_view_selected(this.sv(), w);
 }
 
-pub fn list_box_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data_: Option<&dyn Any>) {
+pub fn list_box_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    msg: i32,
+    data_: Option<&dyn Any>,
+) {
     let from_item = sender.is_some_and(|s| this.is_added(s));
     if msg == msg::LIST_ITEM_SELECT && from_item {
         this.set_selected(sender);
@@ -1582,7 +1907,11 @@ window_type! {
 
 impl ListBox {
     pub fn new(window_name: &str) -> Rc<ListBox> {
-        let list = make(ListBox { base: WindowBase::new(window_name), sv: ScrollViewData::default(), lb: ListBoxData::default() });
+        let list = make(ListBox {
+            base: WindowBase::new(window_name),
+            sv: ScrollViewData::default(),
+            lb: ListBoxData::default(),
+        });
         list.sv.items_selectable.set(true);
         list
     }
@@ -1640,7 +1969,8 @@ pub trait EditBoxExt: Window {
         if let Some(parent) = self.get_parent() {
             parent.set_keyboard_capture(Some(self.as_window()), capture);
         }
-        eb.cursor_blink_start.set(with_ui(|ui| ui.time_ms).unwrap_or(0));
+        eb.cursor_blink_start
+            .set(with_ui(|ui| ui.time_ms).unwrap_or(0));
     }
 
     fn edit_is_focused(&self) -> bool {
@@ -1708,12 +2038,17 @@ pub fn edit_box_on_text_input(this: &dyn Window, utf8: &str) -> bool {
     }
     let typed = to_game_bytes(utf8);
     for &c in &typed {
-        if c < 0x20 || (eb.numbers_only.get() && !c.is_ascii_digit()) || (eb.file_name_mode.get() && b"\\/:*?\"<>|".contains(&c)) {
+        if c < 0x20
+            || (eb.numbers_only.get() && !c.is_ascii_digit())
+            || (eb.file_name_mode.get() && b"\\/:*?\"<>|".contains(&c))
+        {
             return true;
         }
     }
     let t = this.get_edit_text();
-    if eb.max_symbols.get() > 0 && (to_game_bytes(&t).len() as i32).wrapping_add(typed.len() as i32) > eb.max_symbols.get() {
+    if eb.max_symbols.get() > 0
+        && (to_game_bytes(&t).len() as i32).wrapping_add(typed.len() as i32) > eb.max_symbols.get()
+    {
         return true;
     }
     this.set_edit_text(&format!("{t}{utf8}"));
@@ -1731,7 +2066,9 @@ pub fn edit_box_update(this: &dyn Window) {
     with_text_of(&*text, |t| t.set_password_mode(password));
     // A click anywhere else drops the focus.
     if eb.focused.get() {
-        if let Some(cursor) = with_ui(|ui| ui.mouse_down[MOUSE_1 as usize].then_some(ui.cursor)).flatten() {
+        if let Some(cursor) =
+            with_ui(|ui| ui.mouse_down[MOUSE_1 as usize].then_some(ui.cursor)).flatten()
+        {
             if !this.get_absolute_rect().contains_point(&cursor) {
                 this.capture_focus(false);
             }
@@ -1743,7 +2080,9 @@ pub fn edit_box_draw(this: &dyn Window) {
     frame_line_draw(this);
     let eb = data::<EditBoxData>(this);
     let text = this.text_static();
-    let (Some(font), Some(now)) = (text.get_font(), with_ui(|ui| ui.time_ms)) else { return };
+    let (Some(font), Some(now)) = (text.get_font(), with_ui(|ui| ui.time_ms)) else {
+        return;
+    };
     if eb.focused.get() {
         // A blinking cursor after the text.
         let t = now.wrapping_sub(eb.cursor_blink_start.get());
@@ -1752,7 +2091,14 @@ pub fn edit_box_draw(this: &dyn Window) {
             let w = font.width(&text.get_text());
             let h = font.ui_height();
             let offset = with_text_of(&*text, |t| t.get_text_offset());
-            draw_text(&font, "_", r.x1 + offset.x + w, r.y1 + (text.get_height() - h) / 2.0, text.get_text_color(), TextAlign::Left);
+            draw_text(
+                &font,
+                "_",
+                r.x1 + offset.x + w,
+                r.y1 + (text.get_height() - h) / 2.0,
+                text.get_text_color(),
+                TextAlign::Left,
+            );
         }
     }
 }
@@ -1769,7 +2115,11 @@ window_type! {
 
 impl EditBox {
     pub fn new(window_name: &str) -> Rc<EditBox> {
-        let edit = make(EditBox { base: WindowBase::new(window_name), fl: FrameLineData::default(), eb: EditBoxData::default() });
+        let edit = make(EditBox {
+            base: WindowBase::new(window_name),
+            fl: FrameLineData::default(),
+            eb: EditBoxData::default(),
+        });
         edit_box_construct(&*edit);
         edit
     }
@@ -1852,7 +2202,12 @@ pub trait ComboBoxExt: Window {
             *cb.frame.borrow_mut() = Some(frame);
             *cb.list.borrow_mut() = Some(list);
         }
-        let (line_frame, line, frame, list) = (part(&cb.line_frame).unwrap(), part(&cb.line).unwrap(), part(&cb.frame).unwrap(), part(&cb.list).unwrap());
+        let (line_frame, line, frame, list) = (
+            part(&cb.line_frame).unwrap(),
+            part(&cb.line).unwrap(),
+            part(&cb.frame).unwrap(),
+            part(&cb.list).unwrap(),
+        );
         // CUIComboBox::InitComboBox: the line is a frame line (Call of Pripyat's names first,
         // then Shadow of Chernobyl's and Clear Sky's); the list's rows are as high as its line
         // texture.
@@ -1860,19 +2215,47 @@ pub trait ComboBoxExt: Window {
         let line_size = Vec2::new(width, 20.0);
         this.set_wnd_size(line_size);
         let in_game2 = has_texture("ui_inGame2_combobox_linetext_back");
-        line_frame.init_line_texture(if in_game2 { "ui_inGame2_combobox_linetext" } else { "ui_cb_linetext_e" });
+        line_frame.init_line_texture(if in_game2 {
+            "ui_inGame2_combobox_linetext"
+        } else {
+            "ui_cb_linetext_e"
+        });
         line_frame.set_wnd_pos(Vec2::new(0.0, 0.0));
         line_frame.set_wnd_size(line_size);
         line.set_wnd_pos(Vec2::new(5.0, 0.0));
         line.set_wnd_size(Vec2::new(width - 5.0, line_size.y));
-        let font = cb.list_font.borrow().clone().or_else(|| with_ui(|ui| ui.fonts.default_font().cloned()).flatten());
+        let font = cb
+            .list_font
+            .borrow()
+            .clone()
+            .or_else(|| with_ui(|ui| ui.fonts.default_font().cloned()).flatten());
         line.set_font(font);
-        let item_height = with_ui(|ui| ui.textures.find("ui_inGame2_combobox_line_b").or_else(|| ui.textures.find("ui_cb_listline_b")).map(|row| row.rect.height())).flatten().unwrap_or(0.0);
-        frame.init_frame_texture(if in_game2 { "ui_inGame2_combobox" } else { "ui_cb_listbox" });
+        let item_height = with_ui(|ui| {
+            ui.textures
+                .find("ui_inGame2_combobox_line_b")
+                .or_else(|| ui.textures.find("ui_cb_listline_b"))
+                .map(|row| row.rect.height())
+        })
+        .flatten()
+        .unwrap_or(0.0);
+        frame.init_frame_texture(if in_game2 {
+            "ui_inGame2_combobox"
+        } else {
+            "ui_cb_listbox"
+        });
         frame.set_wnd_pos(Vec2::new(0.0, line_size.y));
         list.set_wnd_pos(Vec2::new(5.0, line_size.y));
-        list.lb().item_height.set(if item_height > 0.0 { item_height } else { line_size.y });
-        *list.lb().item_texture.borrow_mut() = if in_game2 { "ui_inGame2_combobox_line" } else { "ui_cb_listline" }.to_string();
+        list.lb().item_height.set(if item_height > 0.0 {
+            item_height
+        } else {
+            line_size.y
+        });
+        *list.lb().item_texture.borrow_mut() = if in_game2 {
+            "ui_inGame2_combobox_line"
+        } else {
+            "ui_cb_listline"
+        }
+        .to_string();
         *list.lb().font.borrow_mut() = line.get_font();
         list.sv().fixed_scroll_bar.set(true);
         self.show_list(false);
@@ -1881,7 +2264,11 @@ pub trait ComboBoxExt: Window {
     /// CUIComboBox::AddItem.
     fn add_combo_item(&self, text: &str, tag: i32) -> Wnd {
         let cb = self.cb();
-        cb.entries.borrow_mut().push(ComboEntry { text: text.to_string(), tag, enabled: true });
+        cb.entries.borrow_mut().push(ComboEntry {
+            text: text.to_string(),
+            tag,
+            enabled: true,
+        });
         if part(&cb.list).is_none() {
             self.init_combo_box(self.get_wnd_pos(), self.get_wnd_size().x);
         }
@@ -1907,11 +2294,20 @@ pub trait ComboBoxExt: Window {
 
     fn set_item_idx(&self, index: i32) {
         let cb = self.cb();
-        let Some(entry) = usize::try_from(index).ok().and_then(|i| cb.entries.borrow().get(i).cloned()) else { return };
+        let Some(entry) = usize::try_from(index)
+            .ok()
+            .and_then(|i| cb.entries.borrow().get(i).cloned())
+        else {
+            return;
+        };
         cb.current.set(index);
         if let Some(line) = part(&cb.line) {
             line.set_text(&entry.text);
-            line.set_text_color(if entry.enabled { cb.text_enabled.get() } else { cb.text_disabled.get() });
+            line.set_text_color(if entry.enabled {
+                cb.text_enabled.get()
+            } else {
+                cb.text_disabled.get()
+            });
         }
         if let Some(list) = part(&cb.list) {
             list.set_selected_index(index);
@@ -1927,19 +2323,27 @@ pub trait ComboBoxExt: Window {
 
     fn current_id(&self) -> i32 {
         let cb = self.cb();
-        usize::try_from(cb.current.get()).ok().and_then(|i| cb.entries.borrow().get(i).map(|e| e.tag)).unwrap_or(-1)
+        usize::try_from(cb.current.get())
+            .ok()
+            .and_then(|i| cb.entries.borrow().get(i).map(|e| e.tag))
+            .unwrap_or(-1)
     }
 
     /// CUIComboBox::GetText.
     fn get_combo_text(&self) -> String {
         let cb = self.cb();
-        usize::try_from(cb.current.get()).ok().and_then(|i| cb.entries.borrow().get(i).map(|e| e.text.clone())).unwrap_or_default()
+        usize::try_from(cb.current.get())
+            .ok()
+            .and_then(|i| cb.entries.borrow().get(i).map(|e| e.text.clone()))
+            .unwrap_or_default()
     }
 
     fn show_list(&self, show: bool) {
         let cb = self.cb();
         cb.list_shown.set(show);
-        let (Some(list), Some(frame)) = (part(&cb.list), part(&cb.frame)) else { return };
+        let (Some(list), Some(frame)) = (part(&cb.list), part(&cb.frame)) else {
+            return;
+        };
         let rows = cb.list_length.get().max(1);
         let h = rows as f32 * list.lb().item_height.get();
         let width = self.get_wnd_size().x;
@@ -1958,13 +2362,25 @@ pub trait ComboBoxExt: Window {
     }
 
     fn enable_id(&self, tag: i32) {
-        for e in self.cb().entries.borrow_mut().iter_mut().filter(|e| e.tag == tag) {
+        for e in self
+            .cb()
+            .entries
+            .borrow_mut()
+            .iter_mut()
+            .filter(|e| e.tag == tag)
+        {
             e.enabled = true;
         }
     }
 
     fn disable_id(&self, tag: i32) {
-        for e in self.cb().entries.borrow_mut().iter_mut().filter(|e| e.tag == tag) {
+        for e in self
+            .cb()
+            .entries
+            .borrow_mut()
+            .iter_mut()
+            .filter(|e| e.tag == tag)
+        {
             e.enabled = false;
         }
     }
@@ -1992,18 +2408,28 @@ pub fn combo_box_on_mouse_down(this: &dyn Window, mouse_button: i32) -> bool {
         this.show_list(!cb.list_shown.get());
         return true;
     }
-    if cb.list_shown.get() && part(&cb.list).is_some_and(|w| !w.get_wnd_rect().contains_point(&cursor)) {
+    if cb.list_shown.get()
+        && part(&cb.list).is_some_and(|w| !w.get_wnd_rect().contains_point(&cursor))
+    {
         this.show_list(false);
         return true;
     }
     false
 }
 
-pub fn combo_box_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data_: Option<&dyn Any>) {
+pub fn combo_box_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    msg: i32,
+    data_: Option<&dyn Any>,
+) {
     let cb = data::<ComboBoxData>(this);
     if is_part(&cb.list, sender) && msg == msg::LIST_ITEM_SELECT {
         let index = part(&cb.list).map_or(-1, |list| list.get_selected_index());
-        let enabled = usize::try_from(index).ok().and_then(|i| cb.entries.borrow().get(i).map(|e| e.enabled)).unwrap_or(false);
+        let enabled = usize::try_from(index)
+            .ok()
+            .and_then(|i| cb.entries.borrow().get(i).map(|e| e.enabled))
+            .unwrap_or(false);
         if enabled {
             this.set_item_idx(index);
             this.show_list(false);
@@ -2049,7 +2475,9 @@ pub fn combo_box_set_current_opt_value(this: &dyn Window) {
         let text = with_ui(|ui| ui.strings.translate(&t.name)).unwrap_or_else(|| t.name.clone());
         this.add_combo_item(&text, t.id);
     }
-    let id = with_ui(|ui| ui.console.clone()).flatten().map_or(-1, |console| console.borrow().get_token_id(&entry));
+    let id = with_ui(|ui| ui.console.clone())
+        .flatten()
+        .map_or(-1, |console| console.borrow().get_token_id(&entry));
     this.set_item_token(id);
 }
 
@@ -2058,7 +2486,9 @@ pub fn combo_box_save_back_up_opt_value(this: &dyn Window) {
 }
 
 pub fn combo_box_save_opt_value(this: &dyn Window) {
-    let Some(tokens) = option_tokens(&this.option_entry()) else { return };
+    let Some(tokens) = option_tokens(&this.option_entry()) else {
+        return;
+    };
     let id = this.current_id();
     for t in tokens.iter().filter(|t| t.id == id) {
         this.save_opt_string_value(&t.name);
@@ -2089,7 +2519,10 @@ window_type! {
 
 impl ComboBox {
     pub fn new(window_name: &str) -> Rc<ComboBox> {
-        make(ComboBox { base: WindowBase::new(window_name), cb: ComboBoxData::default() })
+        make(ComboBox {
+            base: WindowBase::new(window_name),
+            cb: ComboBoxData::default(),
+        })
     }
 }
 
@@ -2137,7 +2570,12 @@ impl Default for TrackBarData {
 /// C's "%f" of a number: `precision` decimals.
 fn fixed(value: f64, precision: usize) -> String {
     if value.is_nan() {
-        return if value.is_sign_negative() { "-nan" } else { "nan" }.to_string();
+        return if value.is_sign_negative() {
+            "-nan"
+        } else {
+            "nan"
+        }
+        .to_string();
     }
     if value.is_infinite() {
         return if value < 0.0 { "-inf" } else { "inf" }.to_string();
@@ -2178,7 +2616,9 @@ pub fn format_float(format: &str, value: f32) -> String {
         }
         let mut width = 0usize;
         while let Some(d) = bytes.get(i).filter(|c| c.is_ascii_digit()) {
-            width = width.saturating_mul(10).saturating_add(usize::from(d - b'0'));
+            width = width
+                .saturating_mul(10)
+                .saturating_add(usize::from(d - b'0'));
             i += 1;
         }
         let mut precision = 6usize;
@@ -2186,7 +2626,9 @@ pub fn format_float(format: &str, value: f32) -> String {
             i += 1;
             precision = 0;
             while let Some(d) = bytes.get(i).filter(|c| c.is_ascii_digit()) {
-                precision = precision.saturating_mul(10).saturating_add(usize::from(d - b'0'));
+                precision = precision
+                    .saturating_mul(10)
+                    .saturating_add(usize::from(d - b'0'));
                 i += 1;
             }
         }
@@ -2233,9 +2675,15 @@ pub fn format_float(format: &str, value: f32) -> String {
 
 fn track_bar_update_pos(this: &dyn Window) {
     let tb = data::<TrackBarData>(this);
-    let Some(slider) = part(&tb.slider) else { return };
+    let Some(slider) = part(&tb.slider) else {
+        return;
+    };
     let range = tb.max_value.get() - tb.min_value.get();
-    let mut t = if range > 0.0 { (tb.value.get() - tb.min_value.get()) / range } else { 0.0 };
+    let mut t = if range > 0.0 {
+        (tb.value.get() - tb.min_value.get()) / range
+    } else {
+        0.0
+    };
     if tb.invert.get() {
         t = 1.0 - t;
     }
@@ -2243,14 +2691,20 @@ fn track_bar_update_pos(this: &dyn Window) {
     let travel = max_f32(0.0, size.x - slider.get_width());
     slider.set_wnd_pos(Vec2::new(travel * t, (size.y - slider.get_height()) / 2.0));
     if let Some(output) = part(&tb.output_window) {
-        let text = if tb.is_integer.get() { this.get_i_value().to_string() } else { format_float(&tb.output_format.borrow(), tb.value.get()) };
+        let text = if tb.is_integer.get() {
+            this.get_i_value().to_string()
+        } else {
+            format_float(&tb.output_format.borrow(), tb.value.get())
+        };
         output.set_text(&text);
     }
 }
 
 fn track_bar_value_from_cursor(this: &dyn Window, local_x: f32) {
     let tb = data::<TrackBarData>(this);
-    let Some(slider) = part(&tb.slider) else { return };
+    let Some(slider) = part(&tb.slider) else {
+        return;
+    };
     let travel = max_f32(1.0, this.get_wnd_size().x - slider.get_width());
     let mut t = clamp_f32((local_x - slider.get_width() / 2.0) / travel, 0.0, 1.0);
     if tb.invert.get() {
@@ -2374,9 +2828,17 @@ pub fn track_bar_update(this: &dyn Window) {
     let want_enabled = this.is_enabled();
     if want_enabled != tb.enabled_texture.get() {
         tb.enabled_texture.set(want_enabled);
-        this.init_line_texture(if want_enabled { "ui_slider_e" } else { "ui_slider_d" });
+        this.init_line_texture(if want_enabled {
+            "ui_slider_e"
+        } else {
+            "ui_slider_d"
+        });
         if let Some(slider) = part(&tb.slider) {
-            slider.init_texture(if want_enabled { "ui_slider_button_e" } else { "ui_slider_button_d" });
+            slider.init_texture(if want_enabled {
+                "ui_slider_button_e"
+            } else {
+                "ui_slider_button_d"
+            });
         }
     }
 }
@@ -2400,7 +2862,11 @@ pub fn track_bar_save_back_up_opt_value(this: &dyn Window) {
 
 pub fn track_bar_save_opt_value(this: &dyn Window) {
     let tb = data::<TrackBarData>(this);
-    let text = if tb.is_integer.get() { this.get_i_value().to_string() } else { fixed(f64::from(tb.value.get()), 6) };
+    let text = if tb.is_integer.get() {
+        this.get_i_value().to_string()
+    } else {
+        fixed(f64::from(tb.value.get()), 6)
+    };
     this.save_opt_string_value(&text);
 }
 
@@ -2432,7 +2898,11 @@ window_type! {
 
 impl TrackBar {
     pub fn new(window_name: &str) -> Rc<TrackBar> {
-        make(TrackBar { base: WindowBase::new(window_name), fl: FrameLineData::default(), tb: TrackBarData::default() })
+        make(TrackBar {
+            base: WindowBase::new(window_name),
+            fl: FrameLineData::default(),
+            tb: TrackBarData::default(),
+        })
     }
 }
 
@@ -2462,20 +2932,41 @@ mod tests {
             table += &format!("{} = {}, 0, {}, 16\n", c, (c - 32) * 8, (c - 32) * 8 + 8);
         }
         let fs = FileSystem {
-            read: Rc::new(move |path: &str| match path {
+            read: Rc::new(move |path: &str| {
+                match path {
                 "configs/fonts.ltx" => Some("[ui_font_letterica16_russian]\ntexture = ui\\font\n".to_string()),
                 "textures/ui/font.ini" => Some(table.clone()),
                 "configs/ui/textures_descr/t.xml" => Some("<w><file name=\"ui\\atlas\"><texture id=\"box\" x=\"0\" y=\"0\" width=\"40\" height=\"20\"/><texture id=\"ui_slider_button_e\" x=\"0\" y=\"0\" width=\"12\" height=\"20\"/></file></w>".to_string()),
                 "configs/ui/color_defs.xml" => Some("<colors><color name=\"red\" r=\"255\" g=\"0\" b=\"0\"/></colors>".to_string()),
                 "configs/ui/layout.xml" => Some(LAYOUT.to_string()),
                 _ => None,
+            }
             }),
-            list: Rc::new(|folder: &str, _| if folder == "configs/ui/textures_descr" { vec!["t.xml".to_string()] } else { Vec::new() }),
+            list: Rc::new(|folder: &str, _| {
+                if folder == "configs/ui/textures_descr" {
+                    vec!["t.xml".to_string()]
+                } else {
+                    Vec::new()
+                }
+            }),
         };
         let ctx = Context::new_shared();
         load_ui(&ctx, &fs, 1024.0, 768.0);
         let console = Rc::new(RefCell::new(Console::new()));
-        console.borrow_mut().register_token("quality", &[ConsoleToken { name: "low".to_string(), id: 0 }, ConsoleToken { name: "high".to_string(), id: 2 }], 2);
+        console.borrow_mut().register_token(
+            "quality",
+            &[
+                ConsoleToken {
+                    name: "low".to_string(),
+                    id: 0,
+                },
+                ConsoleToken {
+                    name: "high".to_string(),
+                    id: 2,
+                },
+            ],
+            2,
+        );
         console.borrow_mut().register_float("volume", 1.0, 0.0, 1.0);
         ctx.borrow_mut().console = Some(console.clone());
         (ctx, console)
@@ -2494,27 +2985,69 @@ mod tests {
         let root: Wnd = PlainWindow::new("root");
         root.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
         let list: Wnd = ListBox::new("list");
-        assert!(xml_init::init_list_box(&xml, "list", 0, &*list) && !xml_init::init_list_box(&xml, "nope", 0, &*list));
+        assert!(
+            xml_init::init_list_box(&xml, "list", 0, &*list)
+                && !xml_init::init_list_box(&xml, "nope", 0, &*list)
+        );
         root.attach_child(&list);
         for i in 0..5 {
             list.add_text_item(&format!("item {i}"));
         }
-        assert!(list.get_size() == 5 && list.get_item_by_index(1).unwrap().get_text_item().get_text_color() == 0xFFFF_0000, "items take the list's font colour");
-        assert_eq!(list.get_pad_size().y, 100.0, "the pad is as high as its items");
+        assert!(
+            list.get_size() == 5
+                && list
+                    .get_item_by_index(1)
+                    .unwrap()
+                    .get_text_item()
+                    .get_text_color()
+                    == 0xFFFF_0000,
+            "items take the list's font colour"
+        );
+        assert_eq!(
+            list.get_pad_size().y,
+            100.0,
+            "the pad is as high as its items"
+        );
         // The second row is at 30..50 of the list at 10,10.
         ctx.borrow_mut().cursor = Vec2::new(50.0, 45.0);
         assert!(root.on_mouse_action(50.0, 45.0, msg::WINDOW_LBUTTON_DOWN));
-        assert!(list.get_selected_index() == 1 && list.get_selected_text() == "item 1" && list.get_item_by_index(1).unwrap().is_item_selected(), "a click selects the row under it");
-        assert!(root.on_mouse_action(50.0, 45.0, msg::WINDOW_MOUSE_WHEEL_DOWN) && list.get_current_scroll_pos() == 6, "the wheel scrolls by a tenth of the view");
+        assert!(
+            list.get_selected_index() == 1
+                && list.get_selected_text() == "item 1"
+                && list.get_item_by_index(1).unwrap().is_item_selected(),
+            "a click selects the row under it"
+        );
+        assert!(
+            root.on_mouse_action(50.0, 45.0, msg::WINDOW_MOUSE_WHEEL_DOWN)
+                && list.get_current_scroll_pos() == 6,
+            "the wheel scrolls by a tenth of the view"
+        );
         list.scroll_to_end();
-        assert_eq!(list.get_current_scroll_pos(), 40, "the end is the pad's height less the view's");
+        assert_eq!(
+            list.get_current_scroll_pos(),
+            40,
+            "the end is the pad's height less the view's"
+        );
         root.update();
         ctx.borrow_mut().draw.clear();
         root.draw();
-        assert!(ctx.borrow().draw.quads.iter().filter(|q| q.texture == "ui\\font").all(|q| q.clipped && q.scissor == Rect::new(10.0, 10.0, 210.0, 70.0)), "a list's rows are cut to the list");
+        assert!(
+            ctx.borrow()
+                .draw
+                .quads
+                .iter()
+                .filter(|q| q.texture == "ui\\font")
+                .all(|q| q.clipped && q.scissor == Rect::new(10.0, 10.0, 210.0, 70.0)),
+            "a list's rows are cut to the list"
+        );
         let second = list.get_item_by_index(1).unwrap();
         list.remove_item(&*second);
-        assert!(list.get_size() == 4 && list.get_selected_item().is_none() && second.get_parent().is_none(), "a removed item is the selected one no more");
+        assert!(
+            list.get_size() == 4
+                && list.get_selected_item().is_none()
+                && second.get_parent().is_none(),
+            "a removed item is the selected one no more"
+        );
         list.remove_all();
         assert!(list.view_is_empty() && list.get_current_scroll_pos() == 0);
     }
@@ -2528,37 +3061,90 @@ mod tests {
         let tabs: Wnd = TabControl::new("tabs");
         assert!(xml_init::init_tab_control(&xml, "tabs", 0, &*tabs));
         root.attach_child(&tabs);
-        assert!(tabs.get_tabs_count() == 2 && tabs.get_active_id() == "one" && tabs.get_button_by_id("two").is_some_and(|b| b.get_text() == "Two" && b.get_wnd_pos().x == 60.0), "a tab's second button has its own text and place");
+        assert!(
+            tabs.get_tabs_count() == 2
+                && tabs.get_active_id() == "one"
+                && tabs
+                    .get_button_by_id("two")
+                    .is_some_and(|b| b.get_text() == "Two" && b.get_wnd_pos().x == 60.0),
+            "a tab's second button has its own text and place"
+        );
         ctx.borrow_mut().cursor = Vec2::new(70.0, 105.0);
         root.on_mouse_action(70.0, 105.0, msg::WINDOW_MOUSE_MOVE);
         root.update();
         root.on_mouse_action(70.0, 105.0, msg::WINDOW_LBUTTON_DOWN);
         root.on_mouse_action(70.0, 105.0, msg::WINDOW_LBUTTON_UP);
-        assert_eq!(tabs.get_active_id(), "two", "a click on a tab makes it the active one");
-        assert!(root.on_keyboard_action(DIK_TAB, msg::WINDOW_KEY_PRESSED) && tabs.get_active_index() == 0, "the tab key goes round");
+        assert_eq!(
+            tabs.get_active_id(),
+            "two",
+            "a click on a tab makes it the active one"
+        );
+        assert!(
+            root.on_keyboard_action(DIK_TAB, msg::WINDOW_KEY_PRESSED)
+                && tabs.get_active_index() == 0,
+            "the tab key goes round"
+        );
 
         let edit: Wnd = EditBox::new("edit");
         assert!(xml_init::init_edit_box(&xml, "edit", 0, &*edit) && edit.get_edit_text() == "ab");
         root.attach_child(&edit);
-        assert!(!root.on_text_input("c"), "an edit box takes no text until it is clicked");
+        assert!(
+            !root.on_text_input("c"),
+            "an edit box takes no text until it is clicked"
+        );
         root.on_mouse_action(10.0, 210.0, msg::WINDOW_LBUTTON_DOWN);
-        assert!(edit.edit_is_focused() && root.on_text_input("c") && root.on_text_input("d") && root.on_text_input("e") && edit.get_edit_text() == "abcd", "typing stops at the most symbols");
-        assert!(root.on_keyboard_action(DIK_BACK, msg::WINDOW_KEY_PRESSED) && edit.get_edit_text() == "abc");
-        assert!(root.on_keyboard_action(DIK_RETURN, msg::WINDOW_KEY_PRESSED) && !edit.edit_is_focused(), "enter commits and lets the focus go");
+        assert!(
+            edit.edit_is_focused()
+                && root.on_text_input("c")
+                && root.on_text_input("d")
+                && root.on_text_input("e")
+                && edit.get_edit_text() == "abcd",
+            "typing stops at the most symbols"
+        );
+        assert!(
+            root.on_keyboard_action(DIK_BACK, msg::WINDOW_KEY_PRESSED)
+                && edit.get_edit_text() == "abc"
+        );
+        assert!(
+            root.on_keyboard_action(DIK_RETURN, msg::WINDOW_KEY_PRESSED) && !edit.edit_is_focused(),
+            "enter commits and lets the focus go"
+        );
 
         let bar: Wnd = ProgressBar::new("bar");
-        assert!(xml_init::init_progress_bar(&xml, "bar", 0, &*bar) && bar.get_progress_pos() == 1.0 && bar.progress().get_wnd_size() == Vec2::new(100.0, 10.0), "the bar's piece is the bar's size unless it says otherwise");
+        assert!(
+            xml_init::init_progress_bar(&xml, "bar", 0, &*bar)
+                && bar.get_progress_pos() == 1.0
+                && bar.progress().get_wnd_size() == Vec2::new(100.0, 10.0),
+            "the bar's piece is the bar's size unless it says otherwise"
+        );
         ctx.borrow_mut().draw.clear();
         bar.draw();
-        assert!(ctx.borrow().draw.quads[0].screen == Rect::new(0.0, 300.0, 25.0, 310.0) && ctx.borrow().draw.quads[0].texels == Rect::new(0.0, 0.0, 10.0, 20.0), "a quarter of the bar and of its texture");
+        assert!(
+            ctx.borrow().draw.quads[0].screen == Rect::new(0.0, 300.0, 25.0, 310.0)
+                && ctx.borrow().draw.quads[0].texels == Rect::new(0.0, 0.0, 10.0, 20.0),
+            "a quarter of the bar and of its texture"
+        );
         bar.set_progress_pos(9.0);
         assert_eq!(bar.get_progress_pos(), 4.0);
 
         let panel: Wnd = PlainWindow::new("panel");
-        assert!(xml_init::init_window(&xml, "panel", 0, &*panel, true) && panel.window_name() == "the panel" && panel.get_alignment() == Alignment::Center);
+        assert!(
+            xml_init::init_window(&xml, "panel", 0, &*panel, true)
+                && panel.window_name() == "the panel"
+                && panel.get_alignment() == Alignment::Center
+        );
         let auto = panel.find_child("auto_static_0").expect("an auto static");
-        assert!(auto.get_wnd_size() == Vec2::new(3.0, 4.0) && auto.get_text() == "hello" && auto.get_text_color() == 0xFFFF_0000 && auto.is_auto_delete(), "auto statics, with a text colour by name");
-        assert!(!xml_init::init_window(&xml, "nope", 0, &*panel, true) && ctx.borrow().warnings() == ["XML node nope not found in layout.xml"]);
+        assert!(
+            auto.get_wnd_size() == Vec2::new(3.0, 4.0)
+                && auto.get_text() == "hello"
+                && auto.get_text_color() == 0xFFFF_0000
+                && auto.is_auto_delete(),
+            "auto statics, with a text colour by name"
+        );
+        assert!(
+            !xml_init::init_window(&xml, "nope", 0, &*panel, true)
+                && ctx.borrow().warnings() == ["XML node nope not found in layout.xml"]
+        );
     }
 
     #[test]
@@ -2569,27 +3155,61 @@ mod tests {
         root.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
         let combo: Wnd = ComboBox::new("combo");
         let track: Wnd = TrackBar::new("track");
-        assert!(xml_init::init_combo_box(&xml, "combo", 0, &*combo) && xml_init::init_track_bar(&xml, "track", 0, &*track));
+        assert!(
+            xml_init::init_combo_box(&xml, "combo", 0, &*combo)
+                && xml_init::init_track_bar(&xml, "track", 0, &*track)
+        );
         root.attach_child(&combo);
         root.attach_child(&track);
         options_set_current_values("video");
         options_save_backup_values("video");
-        assert!(combo.get_combo_text() == "high" && combo.current_id() == 2 && track.get_f_value() == 1.0, "the controls show the console's values");
+        assert!(
+            combo.get_combo_text() == "high"
+                && combo.current_id() == 2
+                && track.get_f_value() == 1.0,
+            "the controls show the console's values"
+        );
         // The combo's line, then the first row of its list (20 below, rows 20 high).
         root.on_mouse_action(310.0, 15.0, msg::WINDOW_LBUTTON_DOWN);
-        assert!(combo.list_is_shown() && root.mouse_capturer().is_some_and(|w| w.is(&*combo)), "a click on the line drops the list, which captures the mouse");
+        assert!(
+            combo.list_is_shown() && root.mouse_capturer().is_some_and(|w| w.is(&*combo)),
+            "a click on the line drops the list, which captures the mouse"
+        );
         // (The list lays its rows out at the next update.)
         root.update();
         root.on_mouse_action(320.0, 35.0, msg::WINDOW_LBUTTON_DOWN);
-        assert!(!combo.list_is_shown() && combo.get_combo_text() == "low" && root.mouse_capturer().is_none(), "a click on a row chooses it and folds the list");
+        assert!(
+            !combo.list_is_shown()
+                && combo.get_combo_text() == "low"
+                && root.mouse_capturer().is_none(),
+            "a click on a row chooses it and folds the list"
+        );
         // The track is 112 wide with a knob of 12: 0..2 over 100, in steps of a half.
         root.on_mouse_action(300.0 + 6.0 + 77.0, 210.0, msg::WINDOW_LBUTTON_DOWN);
-        assert!(track.get_f_value() == 1.5 && track.tb().output_window.borrow().as_ref().unwrap().get_text() == "1.5", "the value under the cursor, by the step, shown beside");
+        assert!(
+            track.get_f_value() == 1.5
+                && track
+                    .tb()
+                    .output_window
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .get_text()
+                    == "1.5",
+            "the value under the cursor, by the step, shown beside"
+        );
         assert!(options_is_group_changed("video"));
         options_save_values("video");
-        assert!(console.borrow().get_token("quality") == "low" && console.borrow().get_float("volume") == 1.0, "saving writes them to the console (which keeps to its own range)");
+        assert!(
+            console.borrow().get_token("quality") == "low"
+                && console.borrow().get_float("volume") == 1.0,
+            "saving writes them to the console (which keeps to its own range)"
+        );
         options_undo_group("video");
         assert!(combo.current_id() == 2 && track.get_f_value() == 1.0);
-        assert_eq!(format_float("v=%+06.2f%% %-5.1f|", -1.5), "v=-01.50% 0.0  |");
+        assert_eq!(
+            format_float("v=%+06.2f%% %-5.1f|", -1.5),
+            "v=-01.50% 0.0  |"
+        );
     }
 }

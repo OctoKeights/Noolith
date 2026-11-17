@@ -19,7 +19,7 @@ use noolith_data::ui::input::KeyBindings;
 use noolith_data::ui::key_binding::SharedBindings;
 use noolith_data::ui::main_menu::MainMenu;
 use noolith_data::ui::sequencer::{Sequencer, SequencerHost};
-use noolith_data::ui::window::{try_data, Wnd, WindowExt};
+use noolith_data::ui::window::{try_data, WindowExt, Wnd};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_int;
@@ -153,7 +153,9 @@ impl Core {
         let bindings: SharedBindings = Rc::new(RefCell::new(keys));
         let weak = Rc::downgrade(&bindings);
         context.borrow_mut().strings.action_key = Some(Box::new(move |action: &str| {
-            let dik = weak.upgrade().map_or(0, |keys| keys.try_borrow().map_or(0, |keys| keys.key(action, 0)));
+            let dik = weak.upgrade().map_or(0, |keys| {
+                keys.try_borrow().map_or(0, |keys| keys.key(action, 0))
+            });
             if dik != 0 {
                 noolith_data::ui::input::key_display_name(dik)
             } else {
@@ -172,7 +174,8 @@ impl Core {
         self.ui_context();
         let menu = Rc::new(MainMenu::new());
         let core = CorePtr::new(self);
-        *menu.create_start_dialog.borrow_mut() = Some(Rc::new(move || core.get().make_start_dialog()));
+        *menu.create_start_dialog.borrow_mut() =
+            Some(Rc::new(move || core.get().make_start_dialog()));
         *menu.destroy_start_dialog.borrow_mut() = Some(Rc::new(move |_: &Wnd| {
             let core = core.get();
             if let Some(kept) = core.ui_state.start_dialog.take() {
@@ -188,12 +191,22 @@ impl Core {
 
     /// CMainMenu::ReloadUI: NEW_INSTANCE(MAIN_MNU), the scripts' main_menu class.
     fn make_start_dialog(&self) -> Option<Wnd> {
-        let item = self.factory().find(crate::factory::make_clsid("MAIN_MNU")).filter(|item| item.script && item.client.is_some());
+        let item = self
+            .factory()
+            .find(crate::factory::make_clsid("MAIN_MNU"))
+            .filter(|item| item.script && item.client.is_some());
         let Some(item) = item else {
-            self.log(LogLevel::Error, "Main menu: no MAIN_MNU class registered (class_registrator)");
+            self.log(
+                LogLevel::Error,
+                "Main menu: no MAIN_MNU class registered (class_registrator)",
+            );
             return None;
         };
-        let class = item.client.as_ref().map(|client| client.0).unwrap_or(LUA_NOREF);
+        let class = item
+            .client
+            .as_ref()
+            .map(|client| client.0)
+            .unwrap_or(LUA_NOREF);
         let l = self.state();
         unsafe {
             let top = lua_gettop(l);
@@ -202,13 +215,22 @@ impl Core {
             if lua_pcall(l, 0, 1, top + 1) != 0 {
                 let message = Stack { l }.string_lenient(-1);
                 lua_settop(l, top);
-                self.log(LogLevel::Error, &format!("Main menu: {}: {message}", item.client_class));
+                self.log(
+                    LogLevel::Error,
+                    &format!("Main menu: {}: {message}", item.client_class),
+                );
                 return None;
             }
-            let window = Stack { l }.with(-1, |h: &crate::exports_ui::WndHandle| h.0.clone()).ok().filter(|w| try_data::<ScriptWndData>(&**w).is_some());
+            let window = Stack { l }
+                .with(-1, |h: &crate::exports_ui::WndHandle| h.0.clone())
+                .ok()
+                .filter(|w| try_data::<ScriptWndData>(&**w).is_some());
             let Some(window) = window else {
                 lua_settop(l, top);
-                self.log(LogLevel::Error, &format!("Main menu: {} isn't a CUIScriptWnd", item.client_class));
+                self.log(
+                    LogLevel::Error,
+                    &format!("Main menu: {} isn't a CUIScriptWnd", item.client_class),
+                );
                 return None;
             };
             let kept = luaL_ref(l, LUA_REGISTRYINDEX);
@@ -242,19 +264,30 @@ impl Core {
     }
 
     pub fn is_main_menu_active(&self) -> bool {
-        self.ui_state.main_menu.borrow().as_ref().is_some_and(|menu| menu.is_active())
+        self.ui_state
+            .main_menu
+            .borrow()
+            .as_ref()
+            .is_some_and(|menu| menu.is_active())
     }
 
     /// The UI's frame: the main menu, or the game's UI over the level, then the sequence
     /// playing; all drawn into the UI context's draw list.
     pub fn ui_frame(&self, time_ms: u32) {
-        let Some(context) = self.ui.borrow().clone() else { return };
+        let Some(context) = self.ui.borrow().clone() else {
+            return;
+        };
         {
             let mut c = context.borrow_mut();
             c.time_ms = time_ms;
             c.draw.clear();
         }
-        let menu = self.ui_state.main_menu.borrow().clone().filter(|menu| menu.is_active());
+        let menu = self
+            .ui_state
+            .main_menu
+            .borrow()
+            .clone()
+            .filter(|menu| menu.is_active());
         if let Some(menu) = &menu {
             menu.on_frame();
             menu.on_render();
@@ -294,12 +327,21 @@ impl Core {
     /// The sequencer at work; then what the scripts asked of it meanwhile.
     fn with_tutorial(&self, work: impl FnOnce(&mut Sequencer)) {
         {
-            let Ok(mut slot) = self.ui_state.tutorial.try_borrow_mut() else { return };
-            let Some(tutorial) = slot.as_mut() else { return };
+            let Ok(mut slot) = self.ui_state.tutorial.try_borrow_mut() else {
+                return;
+            };
+            let Some(tutorial) = slot.as_mut() else {
+                return;
+            };
             work(tutorial);
             self.ui_state.tutorial_active.set(tutorial.is_active());
         }
-        let requests: Vec<TutorialRequest> = self.ui_state.tutorial_requests.borrow_mut().drain(..).collect();
+        let requests: Vec<TutorialRequest> = self
+            .ui_state
+            .tutorial_requests
+            .borrow_mut()
+            .drain(..)
+            .collect();
         for request in requests {
             match request {
                 TutorialRequest::Start(name) => {
@@ -316,10 +358,13 @@ impl Core {
         tutorial.host = SequencerHost {
             call: Some(Rc::new(move |function: &str| {
                 if let Err(error) = core.get().call_function(function) {
-                    core.get().log(LogLevel::Error, &format!("sequence: {error}"));
+                    core.get()
+                        .log(LogLevel::Error, &format!("sequence: {error}"));
                 }
             })),
-            check: Some(Rc::new(move |function: &str| core.get().check_function(function))),
+            check: Some(Rc::new(move |function: &str| {
+                core.get().check_function(function)
+            })),
             frame: Some(Rc::new(move |function: &str, factor: f32| {
                 let core = core.get();
                 let l = core.state();
@@ -336,9 +381,15 @@ impl Core {
             play_sound: Some(Rc::new(move |sound: &str| {
                 let core = core.get();
                 let length = core.host().sound_length(sound);
-                let handle = core.host().start_sound(&SoundPlay { name: sound.to_string(), ..SoundPlay::default() });
+                let handle = core.host().start_sound(&SoundPlay {
+                    name: sound.to_string(),
+                    ..SoundPlay::default()
+                });
                 if handle != 0 {
-                    core.ui_state.tutorial_sounds.borrow_mut().insert(sound.to_string(), handle);
+                    core.ui_state
+                        .tutorial_sounds
+                        .borrow_mut()
+                        .insert(sound.to_string(), handle);
                 }
                 length as f32 / 1000.0
             })),
@@ -349,16 +400,34 @@ impl Core {
                     core.host().stop_sound(handle, false);
                 }
             })),
-            video_length: Some(Rc::new(move |texture: &str| core.get().host().video_length(texture))),
-            pause: Some(Rc::new(move |paused: bool| core.get().host().set_paused(paused))),
+            video_length: Some(Rc::new(move |texture: &str| {
+                core.get().host().video_length(texture)
+            })),
+            pause: Some(Rc::new(move |paused: bool| {
+                core.get().host().set_paused(paused)
+            })),
             paused: Some(Rc::new(move || core.get().host().is_paused())),
             game_window_shown: Some(Rc::new(move || {
                 let core = core.get();
-                core.is_game_ui_active() && core.ui_state.game_ui.borrow().as_ref().is_some_and(|game| game.any_dialog())
+                core.is_game_ui_active()
+                    && core
+                        .ui_state
+                        .game_ui
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|game| game.any_dialog())
             })),
             show_pda: Some(Rc::new(move |section: &str| {
                 let core = core.get();
-                let Some(game) = core.ui_state.game_ui.borrow().clone().filter(|_| core.is_game_ui_active()) else { return };
+                let Some(game) = core
+                    .ui_state
+                    .game_ui
+                    .borrow()
+                    .clone()
+                    .filter(|_| core.is_game_ui_active())
+                else {
+                    return;
+                };
                 // pda_map, pda_tasks, ...: the PDA opens on that page; no section closes it.
                 if section.is_empty() {
                     if game.is_pda_shown() {
@@ -395,7 +464,10 @@ impl Core {
             return false;
         }
         if self.ui_state.tutorial.try_borrow_mut().is_err() {
-            self.ui_state.tutorial_requests.borrow_mut().push(TutorialRequest::Start(name.to_string()));
+            self.ui_state
+                .tutorial_requests
+                .borrow_mut()
+                .push(TutorialRequest::Start(name.to_string()));
             return true;
         }
         let bindings = self.bindings();
@@ -414,7 +486,10 @@ impl Core {
             started = tutorial.start(name, now);
         });
         if !started {
-            self.log(LogLevel::Warning, &format!("sequence: game_tutorials.xml has no \"{name}\""));
+            self.log(
+                LogLevel::Warning,
+                &format!("sequence: game_tutorials.xml has no \"{name}\""),
+            );
         }
         started
     }
@@ -422,7 +497,10 @@ impl Core {
     pub fn stop_tutorial(&self) {
         if self.ui_state.tutorial.try_borrow_mut().is_err() {
             self.ui_state.tutorial_active.set(false);
-            self.ui_state.tutorial_requests.borrow_mut().push(TutorialRequest::Stop);
+            self.ui_state
+                .tutorial_requests
+                .borrow_mut()
+                .push(TutorialRequest::Stop);
             return;
         }
         self.with_tutorial(|tutorial| {
@@ -449,13 +527,20 @@ impl Core {
     /// The sequence playing: how many items are left, and the film it shows.
     pub fn tutorial_progress(&self) -> Option<(usize, String)> {
         let tutorial = self.ui_state.tutorial.try_borrow().ok()?;
-        tutorial.as_ref().filter(|t| t.is_active()).map(|t| (t.items_left(), t.playing_video()))
+        tutorial
+            .as_ref()
+            .filter(|t| t.is_active())
+            .map(|t| (t.items_left(), t.playing_video()))
     }
 
     /// The console commands that are the UI's (the key bindings, the main menu); true if it was
     /// one.
     pub(crate) fn ui_console(&self, text: &str) -> bool {
-        if text.starts_with("bind ") || text.starts_with("bind_sec ") || text.starts_with("unbind ") || text == "unbindall" {
+        if text.starts_with("bind ")
+            || text.starts_with("bind_sec ")
+            || text.starts_with("unbind ")
+            || text == "unbindall"
+        {
             self.bindings().borrow_mut().execute(text);
             return true;
         }
@@ -469,7 +554,11 @@ impl Core {
         }
         if text == "main_menu" || text.starts_with("main_menu ") {
             let argument = text.get(10..).unwrap_or("");
-            let on = if argument.is_empty() { !self.is_main_menu_active() } else { argument == "on" || argument == "1" };
+            let on = if argument.is_empty() {
+                !self.is_main_menu_active()
+            } else {
+                argument == "on" || argument == "1"
+            };
             self.activate_main_menu(on);
             return true;
         }
@@ -478,7 +567,12 @@ impl Core {
 
     /// The bindings as saved ("cfg_save"), if they were ever read.
     pub(crate) fn bindings_save_text(&self) -> String {
-        self.ui_state.bindings.borrow().as_ref().map(|keys| keys.borrow().save_text()).unwrap_or_default()
+        self.ui_state
+            .bindings
+            .borrow()
+            .as_ref()
+            .map(|keys| keys.borrow().save_text())
+            .unwrap_or_default()
     }
 
     /// The game's UI's cursor is wanted (a dialog over the game wants it).

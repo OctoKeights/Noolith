@@ -33,7 +33,8 @@ pub fn current_dialog_holder() -> Option<Rc<DialogHolder>> {
 }
 
 pub fn set_current_dialog_holder(holder: Option<&Rc<DialogHolder>>) {
-    CURRENT_HOLDER.with(|current| *current.borrow_mut() = holder.map_or_else(Weak::new, Rc::downgrade));
+    CURRENT_HOLDER
+        .with(|current| *current.borrow_mut() = holder.map_or_else(Weak::new, Rc::downgrade));
 }
 
 // --- DialogWnd ---------------------------------------------------------------------------------
@@ -126,7 +127,10 @@ window_type! {
 
 impl DialogWnd {
     pub fn new(window_name: &str) -> Rc<DialogWnd> {
-        let dialog = make(DialogWnd { base: WindowBase::new(window_name), dlg: DialogWndData::default() });
+        let dialog = make(DialogWnd {
+            base: WindowBase::new(window_name),
+            dlg: DialogWndData::default(),
+        });
         dialog_construct(&*dialog);
         dialog
     }
@@ -193,7 +197,9 @@ impl DialogHolder {
                 receivers.remove(at);
             }
         }
-        self.to_render.borrow_mut().retain(|item| !item.0.is(dialog));
+        self.to_render
+            .borrow_mut()
+            .retain(|item| !item.0.is(dialog));
         if destroyed {
             dialog_show(dialog, false);
             window_enable(dialog, false);
@@ -225,11 +231,17 @@ impl DialogHolder {
 
     /// Whether the cursor should show: the top dialog wants one.
     pub fn need_cursor(&self) -> bool {
-        self.top_input_receiver().is_some_and(|top| top.need_cursor())
+        self.top_input_receiver()
+            .is_some_and(|top| top.need_cursor())
     }
 
     fn shown_dialogs(&self) -> Vec<Wnd> {
-        self.to_render.borrow().iter().filter(|item| item.1).map(|item| item.0.clone()).collect()
+        self.to_render
+            .borrow()
+            .iter()
+            .filter(|item| item.1)
+            .map(|item| item.0.clone())
+            .collect()
     }
 
     /// Each frame: updates the dialogs. Every shown dialog is updated (the top one twice, as
@@ -262,7 +274,9 @@ impl DialogHolder {
     // Input from the host, in UI units / DIK codes; true if a dialog took it.
     pub fn on_mouse_move(&self, x: f32, y: f32) -> bool {
         with_ui(|ui| ui.cursor = Vec2::new(x, y));
-        let Some(top) = self.top_enabled() else { return false };
+        let Some(top) = self.top_enabled() else {
+            return false;
+        };
         top.on_mouse_action(x, y, msg::WINDOW_MOUSE_MOVE) || top.stop_any_move()
     }
 
@@ -270,7 +284,9 @@ impl DialogHolder {
         if (0..3).contains(&mouse_button) {
             with_ui(|ui| ui.mouse_down[mouse_button as usize] = down);
         }
-        let Some(top) = self.top_enabled() else { return false };
+        let Some(top) = self.top_enabled() else {
+            return false;
+        };
         let cp = with_ui(|ui| ui.cursor).unwrap_or_default();
         let action = match (down, mouse_button) {
             (true, MOUSE_1) => msg::WINDOW_LBUTTON_DOWN,
@@ -285,30 +301,60 @@ impl DialogHolder {
         }
         // A mouse button is a key too (MOUSE1 = 0x100).
         let dik = 0x100i32.wrapping_add(mouse_button);
-        if top.on_keyboard_action(dik, if down { msg::WINDOW_KEY_PRESSED } else { msg::WINDOW_KEY_RELEASED }) {
+        if top.on_keyboard_action(
+            dik,
+            if down {
+                msg::WINDOW_KEY_PRESSED
+            } else {
+                msg::WINDOW_KEY_RELEASED
+            },
+        ) {
             return true;
         }
         top.stop_any_move()
     }
 
     pub fn on_mouse_wheel(&self, delta_y: f32) -> bool {
-        let Some(top) = self.top_enabled() else { return false };
+        let Some(top) = self.top_enabled() else {
+            return false;
+        };
         let cp = with_ui(|ui| ui.cursor).unwrap_or_default();
-        top.on_mouse_action(cp.x, cp.y, if delta_y > 0.0 { msg::WINDOW_MOUSE_WHEEL_UP } else { msg::WINDOW_MOUSE_WHEEL_DOWN }) || top.stop_any_move()
+        top.on_mouse_action(
+            cp.x,
+            cp.y,
+            if delta_y > 0.0 {
+                msg::WINDOW_MOUSE_WHEEL_UP
+            } else {
+                msg::WINDOW_MOUSE_WHEEL_DOWN
+            },
+        ) || top.stop_any_move()
     }
 
     pub fn on_key(&self, dik: i32, down: bool) -> bool {
-        let Some(top) = self.top_enabled() else { return false };
-        top.on_keyboard_action(dik, if down { msg::WINDOW_KEY_PRESSED } else { msg::WINDOW_KEY_RELEASED }) || top.stop_any_move()
+        let Some(top) = self.top_enabled() else {
+            return false;
+        };
+        top.on_keyboard_action(
+            dik,
+            if down {
+                msg::WINDOW_KEY_PRESSED
+            } else {
+                msg::WINDOW_KEY_RELEASED
+            },
+        ) || top.stop_any_move()
     }
 
     pub fn on_key_hold(&self, dik: i32) -> bool {
-        let Some(top) = self.top_enabled() else { return false };
+        let Some(top) = self.top_enabled() else {
+            return false;
+        };
         top.on_keyboard_action(dik, msg::WINDOW_KEY_HOLD) || top.stop_any_move()
     }
 
     pub fn on_text_input(&self, utf8: &str) -> bool {
-        let Some(top) = self.top_enabled() else { return false };
+        let Some(top) = self.top_enabled() else {
+            return false;
+        };
         top.on_text_input(utf8)
     }
 }
@@ -372,11 +418,24 @@ pub trait MessageBoxExt: Window {
         let mb = self.mb();
         // Clear
         this.detach_all();
-        for p in [&mb.picture, &mb.message_text, &mb.button_yes_ok, &mb.button_no, &mb.button_cancel, &mb.button_copy, &mb.edit_host, &mb.edit_password, &mb.edit_user_password, &mb.edit_login] {
+        for p in [
+            &mb.picture,
+            &mb.message_text,
+            &mb.button_yes_ok,
+            &mb.button_no,
+            &mb.button_cancel,
+            &mb.button_copy,
+            &mb.edit_host,
+            &mb.edit_password,
+            &mb.edit_user_password,
+            &mb.edit_login,
+        ] {
             *p.borrow_mut() = None;
         }
         let mut xml = XmlReader::new();
-        let Some(loaded) = with_ui(|ui| ui.load_xml(&mut xml, "message_box.xml", "ui")) else { return false };
+        let Some(loaded) = with_ui(|ui| ui.load_xml(&mut xml, "message_box.xml", "ui")) else {
+            return false;
+        };
         if !loaded {
             with_ui(|ui| ui.warn("message_box.xml not found"));
             return false;
@@ -409,7 +468,11 @@ pub trait MessageBoxExt: Window {
             "quit_windows" => mb.style.set(MessageBoxStyle::QuitWindows),
             "quit_game" => mb.style.set(MessageBoxStyle::QuitGame),
             _ => {
-                with_ui(|ui| ui.warn(&format!("message_box.xml template {template_name} has an unknown type {kind}")));
+                with_ui(|ui| {
+                    ui.warn(&format!(
+                        "message_box.xml template {template_name} has an unknown type {kind}"
+                    ))
+                });
             }
         }
 
@@ -444,7 +507,9 @@ pub trait MessageBoxExt: Window {
             Some(e)
         };
         match mb.style.get() {
-            MessageBoxStyle::Ok | MessageBoxStyle::Info => *mb.button_yes_ok.borrow_mut() = make_button("button_ok"),
+            MessageBoxStyle::Ok | MessageBoxStyle::Info => {
+                *mb.button_yes_ok.borrow_mut() = make_button("button_ok")
+            }
             MessageBoxStyle::YesNo | MessageBoxStyle::QuitWindows | MessageBoxStyle::QuitGame => {
                 *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
                 *mb.button_no.borrow_mut() = make_button("button_no");
@@ -468,7 +533,8 @@ pub trait MessageBoxExt: Window {
             MessageBoxStyle::RaLogin => {
                 *mb.button_yes_ok.borrow_mut() = make_button("button_yes");
                 *mb.button_no.borrow_mut() = make_button("button_no");
-                *mb.edit_user_password.borrow_mut() = make_edit("edit_user_password", "cap_user_password");
+                *mb.edit_user_password.borrow_mut() =
+                    make_edit("edit_user_password", "cap_user_password");
                 *mb.edit_login.borrow_mut() = make_edit("edit_login", "cap_login");
             }
             MessageBoxStyle::Password => {
@@ -478,7 +544,11 @@ pub trait MessageBoxExt: Window {
             }
         }
         // Keys: Enter for yes/ok, Escape for no/cancel (or ok alone).
-        let (yes_ok, no, cancel) = (part(&mb.button_yes_ok), part(&mb.button_no), part(&mb.button_cancel));
+        let (yes_ok, no, cancel) = (
+            part(&mb.button_yes_ok),
+            part(&mb.button_no),
+            part(&mb.button_cancel),
+        );
         if let Some(yes_ok) = &yes_ok {
             yes_ok.add_accelerator(DIK_RETURN);
             yes_ok.add_accelerator(DIK_NUMPADENTER);
@@ -512,7 +582,9 @@ pub trait MessageBoxExt: Window {
 
     /// CUIMessageBox::GetHost: "ip:port" becomes "ip/port=port".
     fn get_message_host(&self) -> String {
-        let Some(edit) = part(&self.mb().edit_host) else { return String::new() };
+        let Some(edit) = part(&self.mb().edit_host) else {
+            return String::new();
+        };
         let host = edit.get_edit_text();
         match host.split_once(':') {
             Some((ip, port)) => format!("{ip}/port={port}"),
@@ -522,7 +594,9 @@ pub trait MessageBoxExt: Window {
 
     fn get_message_password(&self) -> String {
         let mb = self.mb();
-        part(&mb.edit_user_password).or_else(|| part(&mb.edit_password)).map_or_else(String::new, |edit| edit.get_edit_text())
+        part(&mb.edit_user_password)
+            .or_else(|| part(&mb.edit_password))
+            .map_or_else(String::new, |edit| edit.get_edit_text())
     }
 
     fn set_message_host(&self, host: &str) {
@@ -543,7 +617,12 @@ pub trait MessageBoxExt: Window {
 
 impl<T: Window + ?Sized> MessageBoxExt for T {}
 
-pub fn message_box_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data_: Option<&dyn Any>) {
+pub fn message_box_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    msg: i32,
+    data_: Option<&dyn Any>,
+) {
     let mb = data::<MessageBoxData>(this);
     if msg == msg::BUTTON_CLICKED {
         let target = this.get_message_target();
@@ -561,7 +640,11 @@ pub fn message_box_send_message(this: &dyn Window, sender: Option<&dyn Window>, 
             return;
         }
         if let Some(target) = target {
-            for (p, msg) in [(&mb.button_no, msg::MESSAGE_BOX_NO_CLICKED), (&mb.button_cancel, msg::MESSAGE_BOX_CANCEL_CLICKED), (&mb.button_copy, msg::MESSAGE_BOX_COPY_CLICKED)] {
+            for (p, msg) in [
+                (&mb.button_no, msg::MESSAGE_BOX_NO_CLICKED),
+                (&mb.button_cancel, msg::MESSAGE_BOX_CANCEL_CLICKED),
+                (&mb.button_copy, msg::MESSAGE_BOX_COPY_CLICKED),
+            ] {
                 if is_part(p, sender) {
                     target.send_message(sender, msg, None);
                     target.send_message(Some(this), msg, None);
@@ -582,7 +665,11 @@ window_type! {
 
 impl MessageBox {
     pub fn new() -> Rc<MessageBox> {
-        make(MessageBox { base: WindowBase::new("CUIMessageBox"), st: StaticData::default(), mb: MessageBoxData::default() })
+        make(MessageBox {
+            base: WindowBase::new("CUIMessageBox"),
+            st: StaticData::default(),
+            mb: MessageBoxData::default(),
+        })
     }
 }
 
@@ -603,11 +690,19 @@ fn message_box_ex_never_centers(_this: &dyn Window) -> bool {
     false
 }
 
-pub fn message_box_ex_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data_: Option<&dyn Any>) {
+pub fn message_box_ex_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    msg: i32,
+    data_: Option<&dyn Any>,
+) {
     let mbx = data::<MessageBoxExData>(this);
     if is_part(&mbx.box_, sender) {
         let answer = match msg {
-            msg::MESSAGE_BOX_OK_CLICKED | msg::MESSAGE_BOX_YES_CLICKED | msg::MESSAGE_BOX_QUIT_WIN_CLICKED | msg::MESSAGE_BOX_QUIT_GAME_CLICKED => Some(mbx.on_ok.borrow().clone()),
+            msg::MESSAGE_BOX_OK_CLICKED
+            | msg::MESSAGE_BOX_YES_CLICKED
+            | msg::MESSAGE_BOX_QUIT_WIN_CLICKED
+            | msg::MESSAGE_BOX_QUIT_GAME_CLICKED => Some(mbx.on_ok.borrow().clone()),
             msg::MESSAGE_BOX_NO_CLICKED => Some(mbx.on_no.borrow().clone()),
             msg::MESSAGE_BOX_CANCEL_CLICKED | msg::MESSAGE_BOX_COPY_CLICKED => Some(None),
             _ => None,
@@ -637,7 +732,11 @@ window_type! {
 
 impl MessageBoxEx {
     pub fn new() -> Rc<MessageBoxEx> {
-        let dialog = make(MessageBoxEx { base: WindowBase::new("CUIMessageBoxEx"), dlg: DialogWndData::default(), mbx: MessageBoxExData::default() });
+        let dialog = make(MessageBoxEx {
+            base: WindowBase::new("CUIMessageBoxEx"),
+            dlg: DialogWndData::default(),
+            mbx: MessageBoxExData::default(),
+        });
         dialog_construct(&*dialog);
         let box_: Wnd = MessageBox::new();
         box_.set_auto_delete(true);
@@ -734,13 +833,21 @@ pub trait ScriptWndExt: Window {
 
     /// AddCallback(name, event, function).
     fn add_script_callback(&self, control_name: &str, msg: i32, f: Option<Rc<ScriptCallback>>) {
-        self.sw().callbacks.borrow_mut().push(ScriptEntry { control_name: control_name.to_string(), msg, function: f });
+        self.sw().callbacks.borrow_mut().push(ScriptEntry {
+            control_name: control_name.to_string(),
+            msg,
+            function: f,
+        });
     }
 
     /// The sender of the callback being run (the scripts don't get it, but the engine side
     /// may).
     fn last_sender(&self) -> Option<Wnd> {
-        self.sw().last_sender.borrow().as_ref().and_then(Weak::upgrade)
+        self.sw()
+            .last_sender
+            .borrow()
+            .as_ref()
+            .and_then(Weak::upgrade)
     }
 
     /// CUIScriptWnd::Load.
@@ -766,11 +873,21 @@ pub trait ScriptWndExt: Window {
 impl<T: Window + ?Sized> ScriptWndExt for T {}
 
 /// CUIDialogWndEx::SendMessage: the first callback for (sender's name, msg) takes it.
-pub fn script_wnd_send_message(this: &dyn Window, sender: Option<&dyn Window>, msg: i32, data_: Option<&dyn Any>) {
+pub fn script_wnd_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    msg: i32,
+    data_: Option<&dyn Any>,
+) {
     let sw = data::<ScriptWndData>(this);
     if let Some(sender) = sender {
         let name = sender.window_name();
-        let found = sw.callbacks.borrow().iter().find(|e| e.msg == msg && e.control_name == name).map(|e| e.function.clone());
+        let found = sw
+            .callbacks
+            .borrow()
+            .iter()
+            .find(|e| e.msg == msg && e.control_name == name)
+            .map(|e| e.function.clone());
         if let Some(function) = found {
             *sw.last_sender.borrow_mut() = Some(Rc::downgrade(&sender.rc()));
             if let Some(function) = function {
@@ -822,7 +939,11 @@ window_type! {
 
 impl ScriptWnd {
     pub fn new() -> Rc<ScriptWnd> {
-        let dialog = make(ScriptWnd { base: WindowBase::new("CUIScriptWnd"), dlg: DialogWndData::default(), sw: ScriptWndData::default() });
+        let dialog = make(ScriptWnd {
+            base: WindowBase::new("CUIScriptWnd"),
+            dlg: DialogWndData::default(),
+            sw: ScriptWndData::default(),
+        });
         dialog_construct(&*dialog);
         dialog
     }
@@ -839,7 +960,8 @@ mod tests {
             table += &format!("{} = {}, 0, {}, 16\n", c, (c - 32) * 8, (c - 32) * 8 + 8);
         }
         let fs = FileSystem {
-            read: Rc::new(move |path: &str| match path {
+            read: Rc::new(move |path: &str| {
+                match path {
                 "configs/fonts.ltx" => Some("[ui_font_letterica18_russian]\ntexture = ui\\font\n".to_string()),
                 "textures/ui/font.ini" => Some(table.clone()),
                 "configs/ui/textures_descr/t.xml" => Some("<w><file name=\"ui\\atlas\"><texture id=\"ui_box\" x=\"0\" y=\"100\" width=\"200\" height=\"100\"/><texture id=\"ui_btn_e\" x=\"0\" y=\"0\" width=\"40\" height=\"20\"/></file></w>".to_string()),
@@ -853,6 +975,7 @@ mod tests {
                         .to_string(),
                 ),
                 _ => None,
+            }
             }),
             list: Rc::new(|folder: &str, _| match folder {
                 "configs/ui/textures_descr" => vec!["t.xml".to_string()],
@@ -870,44 +993,87 @@ mod tests {
         let ctx = test_ui();
         set_current_dialog_holder(None);
         let holder = DialogHolder::new();
-        assert!(current_dialog_holder().is_some_and(|h| Rc::ptr_eq(&h, &holder)), "the first holder is the current one");
+        assert!(
+            current_dialog_holder().is_some_and(|h| Rc::ptr_eq(&h, &holder)),
+            "the first holder is the current one"
+        );
         let under = DialogWnd::new("under");
         under.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
         under.show_dialog(true);
-        assert!(under.is_shown() && holder.open_count() == 1 && ctx.borrow().cursor == Vec2::new(512.0, 384.0), "a dialog is shown on the current holder, the cursor put in the middle");
+        assert!(
+            under.is_shown()
+                && holder.open_count() == 1
+                && ctx.borrow().cursor == Vec2::new(512.0, 384.0),
+            "a dialog is shown on the current holder, the cursor put in the middle"
+        );
 
         let answers = Rc::new(Cell::new(0));
         let dialog = MessageBoxEx::new();
         dialog.init_message_box("message_box_quit");
         assert!(
-            dialog.message_box().message_box_style() == MessageBoxStyle::QuitWindows && dialog.get_text() == "Really quit?" && dialog.get_wnd_pos() == Vec2::new(173.0, 256.0) && dialog.message_box().get_wnd_pos() == Vec2::default(),
+            dialog.message_box().message_box_style() == MessageBoxStyle::QuitWindows
+                && dialog.get_text() == "Really quit?"
+                && dialog.get_wnd_pos() == Vec2::new(173.0, 256.0)
+                && dialog.message_box().get_wnd_pos() == Vec2::default(),
             "message box template and text: the dialog takes the box's place"
         );
         let counted = answers.clone();
         dialog.set_on_ok(Some(Rc::new(move || counted.set(counted.get() + 1))));
         ctx.borrow_mut().cursor = Vec2::new(1.0, 2.0);
         dialog.show_dialog(true);
-        assert!(holder.top_input_receiver().is_some_and(|top| top.is(&*dialog)) && ctx.borrow().cursor == Vec2::new(1.0, 2.0), "the message box is the top dialog, and leaves the cursor where it is");
+        assert!(
+            holder
+                .top_input_receiver()
+                .is_some_and(|top| top.is(&*dialog))
+                && ctx.borrow().cursor == Vec2::new(1.0, 2.0),
+            "the message box is the top dialog, and leaves the cursor where it is"
+        );
         holder.on_frame();
         ctx.borrow_mut().draw.clear();
         holder.do_render_dialogs();
         {
             let ui = ctx.borrow();
-            assert!(ui.draw.quads[0].texture == "ui\\atlas" && ui.draw.quads[0].screen == Rect::new(173.0, 256.0, 850.0, 511.0), "the frame draws quads");
-            assert!(ui.draw.quads.iter().any(|q| q.texture == "ui\\font"), "text draws from the font texture");
+            assert!(
+                ui.draw.quads[0].texture == "ui\\atlas"
+                    && ui.draw.quads[0].screen == Rect::new(173.0, 256.0, 850.0, 511.0),
+                "the frame draws quads"
+            );
+            assert!(
+                ui.draw.quads.iter().any(|q| q.texture == "ui\\font"),
+                "text draws from the font texture"
+            );
         }
         // Onto "yes" (209..336, 212..240 in the box), pressed and released.
         assert!(holder.on_mouse_move(173.0 + 250.0, 256.0 + 225.0));
         holder.on_frame();
         assert!(holder.on_mouse_button(MOUSE_1, true) && holder.on_mouse_button(MOUSE_1, false));
-        assert!(answers.get() == 1 && !dialog.is_shown() && holder.open_count() == 1 && dialog.get_holder().is_none(), "yes closes the box and reaches the callback");
+        assert!(
+            answers.get() == 1
+                && !dialog.is_shown()
+                && holder.open_count() == 1
+                && dialog.get_holder().is_none(),
+            "yes closes the box and reaches the callback"
+        );
 
         dialog.show_dialog(true);
-        assert!(holder.on_key(DIK_ESCAPE, true) && !dialog.is_shown() && answers.get() == 1, "escape is no");
+        assert!(
+            holder.on_key(DIK_ESCAPE, true) && !dialog.is_shown() && answers.get() == 1,
+            "escape is no"
+        );
         dialog.show_dialog(true);
         window_destroy(&*dialog);
-        assert!(holder.open_count() == 1 && holder.top_input_receiver().is_some_and(|top| top.is(&*under)), "a destroyed dialog leaves its holder");
-        assert!(!MessageBoxExt::init_message_box(&*dialog.message_box(), "nope") && ctx.borrow().warnings().last().unwrap() == "message_box.xml has no template nope");
+        assert!(
+            holder.open_count() == 1
+                && holder
+                    .top_input_receiver()
+                    .is_some_and(|top| top.is(&*under)),
+            "a destroyed dialog leaves its holder"
+        );
+        assert!(
+            !MessageBoxExt::init_message_box(&*dialog.message_box(), "nope")
+                && ctx.borrow().warnings().last().unwrap()
+                    == "message_box.xml has no template nope"
+        );
     }
 
     #[test]
@@ -929,19 +1095,30 @@ mod tests {
             msg::BUTTON_CLICKED,
             Some(Rc::new(move || {
                 let dialog = weak.upgrade().unwrap();
-                went.borrow_mut().push(format!("go {}", dialog.last_sender().unwrap().window_name()));
+                went.borrow_mut().push(format!(
+                    "go {}",
+                    dialog.last_sender().unwrap().window_name()
+                ));
                 dialog.hide_dialog();
             })),
         );
         dialog.show_dialog(true);
-        assert!(holder.on_key(DIK_RETURN, true) && *log.borrow() == ["go btn_go"] && !dialog.is_shown(), "a callback by the control's name, which may close the dialog it is in");
+        assert!(
+            holder.on_key(DIK_RETURN, true) && *log.borrow() == ["go btn_go"] && !dialog.is_shown(),
+            "a callback by the control's name, which may close the dialog it is in"
+        );
         dialog.show_dialog(true);
         let keys = log.clone();
         *dialog.sw.on_keyboard.borrow_mut() = Some(Rc::new(move |dik: i32, _: i32| {
             keys.borrow_mut().push(format!("key {dik}"));
             false
         }));
-        assert!(holder.on_key(DIK_RETURN, true) && log.borrow().last().unwrap() == "key 28" && log.borrow().len() == 2, "the script's key hook stands in for the dialog's own; the holder still stops the key");
+        assert!(
+            holder.on_key(DIK_RETURN, true)
+                && log.borrow().last().unwrap() == "key 28"
+                && log.borrow().len() == 2,
+            "the script's key hook stands in for the dialog's own; the holder still stops the key"
+        );
         assert!(dialog.dispatch(1, 2) && !dialog.work_in_pause());
     }
 }

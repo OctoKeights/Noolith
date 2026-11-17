@@ -72,7 +72,10 @@ pub unsafe extern "C" fn noolith_saved_game_init(save: *mut NoolithSavedGame) {
 /// # Safety
 /// `path` and the save's text as [`NoolithStr::bytes`]; `save` readable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_saved_game_write(path: NoolithStr, save: *const NoolithSavedGame) -> bool {
+pub unsafe extern "C" fn noolith_saved_game_write(
+    path: NoolithStr,
+    save: *const NoolithSavedGame,
+) -> bool {
     guard(false, || {
         let s = save.as_ref().ok_or("no saved game")?;
         let file = path.path();
@@ -106,7 +109,10 @@ pub unsafe extern "C" fn noolith_saved_game_write(path: NoolithStr, save: *const
 /// # Safety
 /// `path` as [`NoolithStr::bytes`]; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_saved_game_read(path: NoolithStr, out: *mut NoolithSavedGame) -> *mut NoolithSavedGameText {
+pub unsafe extern "C" fn noolith_saved_game_read(
+    path: NoolithStr,
+    out: *mut NoolithSavedGame,
+) -> *mut NoolithSavedGameText {
     guard(std::ptr::null_mut(), || {
         let out = out.as_mut().ok_or("nowhere to read into")?;
         let file = path.path();
@@ -114,8 +120,17 @@ pub unsafe extern "C" fn noolith_saved_game_read(path: NoolithStr, out: *mut Noo
         if !save.read(Path::new(&file)) {
             return Err(format!("{file} isn't a saved game Noolith can load"));
         }
-        let text = Box::new(NoolithSavedGameText { kept: Kept::default() });
-        let [game, level, weather, real_time, actor, world] = text.kept.keep([&save.game, &save.level, &save.weather, &save.real_time, &save.actor, &save.world]);
+        let text = Box::new(NoolithSavedGameText {
+            kept: Kept::default(),
+        });
+        let [game, level, weather, real_time, actor, world] = text.kept.keep([
+            &save.game,
+            &save.level,
+            &save.weather,
+            &save.real_time,
+            &save.actor,
+            &save.world,
+        ]);
         *out = NoolithSavedGame {
             version: save.version,
             game,
@@ -152,7 +167,11 @@ pub unsafe extern "C" fn noolith_saved_game_text_free(text: *mut NoolithSavedGam
 /// `game` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_saved_game_extension(game: NoolithStr) -> NoolithStr {
-    guard(NoolithStr::EMPTY, || Ok(NoolithStr::of(saved_game_extension(&game.game()).as_bytes())))
+    guard(NoolithStr::EMPTY, || {
+        Ok(NoolithStr::of(
+            saved_game_extension(&game.game()).as_bytes(),
+        ))
+    })
 }
 
 /// The newest saved game in a folder with an extension: its name without the extension, as on
@@ -161,7 +180,12 @@ pub unsafe extern "C" fn noolith_saved_game_extension(game: NoolithStr) -> Nooli
 /// # Safety
 /// `folder` and `extension` as [`NoolithStr::bytes`]; `each` null or callable with `user`.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_saved_game_last(folder: NoolithStr, extension: NoolithStr, each: NoolithEachStr, user: *mut c_void) -> bool {
+pub unsafe extern "C" fn noolith_saved_game_last(
+    folder: NoolithStr,
+    extension: NoolithStr,
+    each: NoolithEachStr,
+    user: *mut c_void,
+) -> bool {
     guard(false, || {
         let name = last_saved_game(Path::new(&folder.path()), &extension.game());
         if name.is_empty() {

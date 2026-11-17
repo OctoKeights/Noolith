@@ -6,10 +6,22 @@ fn leap(years: u32) -> u64 {
 }
 
 /// date_time.cpp's generate_time. The arithmetic is the C++'s, in unsigned 64 bits.
-pub fn generate_time(years: u32, months: u32, days: u32, hours: u32, minutes: u32, seconds: u32, ms: u32) -> u64 {
+pub fn generate_time(
+    years: u32,
+    months: u32,
+    days: u32,
+    hours: u32,
+    minutes: u32,
+    seconds: u32,
+    ms: u32,
+) -> u64 {
     let extra = leap(years);
     let y1 = u64::from(years).wrapping_sub(1);
-    let mut r = y1.wrapping_mul(365).wrapping_add(y1 / 4).wrapping_sub(y1 / 100).wrapping_add(y1 / 400);
+    let mut r = y1
+        .wrapping_mul(365)
+        .wrapping_add(y1 / 4)
+        .wrapping_sub(y1 / 100)
+        .wrapping_add(y1 / 400);
     const MONTH_DAYS: [u64; 11] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30];
     let mut m = 1u32;
     while m < months && m <= 11 {
@@ -64,12 +76,25 @@ mod tests {
     fn a_date_and_back() {
         assert_eq!(generate_time(1, 1, 1, 0, 0, 0, 0), 0);
         assert_eq!(generate_time(1, 1, 1, 1, 2, 3, 4), 3_723_004);
-        for date in [(2012, 5, 1, 5, 30, 0, 0), (2012, 2, 29, 23, 59, 59, 999), (2011, 12, 31, 0, 0, 0, 1), (2000, 3, 1, 12, 0, 0, 0), (1900, 3, 1, 0, 0, 0, 0), (1, 1, 1, 0, 0, 0, 0)] {
+        for date in [
+            (2012, 5, 1, 5, 30, 0, 0),
+            (2012, 2, 29, 23, 59, 59, 999),
+            (2011, 12, 31, 0, 0, 0, 1),
+            (2000, 3, 1, 12, 0, 0, 0),
+            (1900, 3, 1, 0, 0, 0, 0),
+            (1, 1, 1, 0, 0, 0, 0),
+        ] {
             let time = generate_time(date.0, date.1, date.2, date.3, date.4, date.5, date.6);
             assert_eq!(split_time(time), date);
         }
         // A day past February in a leap year and in a plain one.
-        assert_eq!(generate_time(2012, 3, 1, 0, 0, 0, 0) - generate_time(2012, 2, 28, 0, 0, 0, 0), 2 * 86_400_000);
-        assert_eq!(generate_time(2011, 3, 1, 0, 0, 0, 0) - generate_time(2011, 2, 28, 0, 0, 0, 0), 86_400_000);
+        assert_eq!(
+            generate_time(2012, 3, 1, 0, 0, 0, 0) - generate_time(2012, 2, 28, 0, 0, 0, 0),
+            2 * 86_400_000
+        );
+        assert_eq!(
+            generate_time(2011, 3, 1, 0, 0, 0, 0) - generate_time(2011, 2, 28, 0, 0, 0, 0),
+            86_400_000
+        );
     }
 }

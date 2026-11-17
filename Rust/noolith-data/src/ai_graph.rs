@@ -49,7 +49,11 @@ pub fn decompress_normal(m: u16) -> [f32; 3] {
     let (x, y, z) = (xbits as f32, ybits as f32, (126 - xbits - ybits) as f32);
     let len = (x * x + y * y + z * z).sqrt();
     let adj = if len > 0.0 { 1.0 / len } else { 0.0 };
-    [adj * x * if m & 0x8000 != 0 { -1.0 } else { 1.0 }, adj * y * if m & 0x4000 != 0 { -1.0 } else { 1.0 }, adj * z * if m & 0x2000 != 0 { -1.0 } else { 1.0 }]
+    [
+        adj * x * if m & 0x8000 != 0 { -1.0 } else { 1.0 },
+        adj * y * if m & 0x4000 != 0 { -1.0 } else { 1.0 },
+        adj * z * if m & 0x2000 != 0 { -1.0 } else { 1.0 },
+    ]
 }
 
 // --- LevelGraph --------------------------------------------------------------------------------
@@ -85,7 +89,16 @@ pub struct LevelGraph {
 
 impl Default for LevelGraph {
     fn default() -> LevelGraph {
-        LevelGraph { version: 0, cell_size: 0.7, factor_y: 1.0, box_min: [0.0; 3], box_max: [0.0; 3], row_length: 1, column_length: 1, vertices: Vec::new() }
+        LevelGraph {
+            version: 0,
+            cell_size: 0.7,
+            factor_y: 1.0,
+            box_min: [0.0; 3],
+            box_max: [0.0; 3],
+            row_length: 1,
+            column_length: 1,
+            vertices: Vec::new(),
+        }
     }
 }
 
@@ -143,7 +156,12 @@ impl LevelGraph {
         if data.len() < 56 {
             return fail("too short for a level graph");
         }
-        let mut graph = LevelGraph { version: read_u32(data), cell_size: read_f32(&data[8..]), factor_y: read_f32(&data[12..]), ..Default::default() };
+        let mut graph = LevelGraph {
+            version: read_u32(data),
+            cell_size: read_f32(&data[8..]),
+            factor_y: read_f32(&data[12..]),
+            ..Default::default()
+        };
         let count = read_u32(&data[4..]);
         for i in 0..3 {
             graph.box_min[i] = read_f32(&data[16 + i * 4..]);
@@ -160,13 +178,17 @@ impl LevelGraph {
             8 | 9 => 21, // NodeCompressed7: links 12, cover 2, plane 2, position 5
             10 => 23,    // NodeCompressed10: links 12, high 2, low 2, plane 2, position 5
             11 => 24,    // NodeCompressed11: links 13 (25-bit), high, low, plane, position 5
-            _ => 25,     // NodeCompressed12 and 13: links 13 (26-bit in 13), high, low, plane, position 6
+            _ => 25, // NodeCompressed12 and 13: links 13 (26-bit in 13), high, low, plane, position 6
         };
         if count as usize > (data.len() - 56) / node_size {
             return fail("vertex count larger than the file");
         }
-        graph.row_length = to_u32(((graph.box_max[2] - graph.box_min[2]) / graph.cell_size + 0.0001 + 1.5).floor());
-        graph.column_length = to_u32(((graph.box_max[0] - graph.box_min[0]) / graph.cell_size + 0.0001 + 1.5).floor());
+        graph.row_length = to_u32(
+            ((graph.box_max[2] - graph.box_min[2]) / graph.cell_size + 0.0001 + 1.5).floor(),
+        );
+        graph.column_length = to_u32(
+            ((graph.box_max[0] - graph.box_min[0]) / graph.cell_size + 0.0001 + 1.5).floor(),
+        );
         if graph.row_length == 0 || graph.column_length == 0 {
             return fail("bad bounding box");
         }
@@ -176,13 +198,28 @@ impl LevelGraph {
             let mut v = LevelVertex::default();
             let mut q = p;
             if version <= 10 {
-                v.links = [read_u32(q) & LINK_MASK_23, (read_u32(&q[2..]) >> 7) & LINK_MASK_23, (read_u32(&q[5..]) >> 6) & LINK_MASK_23, (read_u32(&q[8..]) >> 5) & LINK_MASK_23];
+                v.links = [
+                    read_u32(q) & LINK_MASK_23,
+                    (read_u32(&q[2..]) >> 7) & LINK_MASK_23,
+                    (read_u32(&q[5..]) >> 6) & LINK_MASK_23,
+                    (read_u32(&q[8..]) >> 5) & LINK_MASK_23,
+                ];
                 q = &q[12..];
             } else if version <= 12 {
-                v.links = [read_u32(q) & LINK_MASK_25, (read_u32(&q[3..]) >> 1) & LINK_MASK_25, (read_u32(&q[6..]) >> 2) & LINK_MASK_25, (read_u32(&q[9..]) >> 3) & LINK_MASK_25];
+                v.links = [
+                    read_u32(q) & LINK_MASK_25,
+                    (read_u32(&q[3..]) >> 1) & LINK_MASK_25,
+                    (read_u32(&q[6..]) >> 2) & LINK_MASK_25,
+                    (read_u32(&q[9..]) >> 3) & LINK_MASK_25,
+                ];
                 q = &q[13..];
             } else {
-                v.links = [read_u32(q) & LINK_MASK_26, (read_u32(&q[3..]) >> 2) & LINK_MASK_26, (read_u32(&q[6..]) >> 4) & LINK_MASK_26, (read_u32(&q[9..]) >> 6) & LINK_MASK_26];
+                v.links = [
+                    read_u32(q) & LINK_MASK_26,
+                    (read_u32(&q[3..]) >> 2) & LINK_MASK_26,
+                    (read_u32(&q[6..]) >> 4) & LINK_MASK_26,
+                    (read_u32(&q[9..]) >> 6) & LINK_MASK_26,
+                ];
                 q = &q[13..];
             }
             v.high_cover = read_u16(q);
@@ -241,7 +278,10 @@ impl LevelGraph {
     }
 
     fn unpack_xz(&self, xz: u32) -> (f32, f32) {
-        ((xz / self.row_length) as f32 * self.cell_size + self.box_min[0], (xz % self.row_length) as f32 * self.cell_size + self.box_min[2])
+        (
+            (xz / self.row_length) as f32 * self.cell_size + self.box_min[0],
+            (xz % self.row_length) as f32 * self.cell_size + self.box_min[2],
+        )
     }
 
     fn pack_xz(&self, position: &[f32; 3]) -> Option<u32> {
@@ -250,7 +290,11 @@ impl LevelGraph {
         if cx < 0 || cz < 0 || cz >= self.row_length as i32 || cx >= self.column_length as i32 {
             return None;
         }
-        Some((cx as u32).wrapping_mul(self.row_length).wrapping_add(cz as u32))
+        Some(
+            (cx as u32)
+                .wrapping_mul(self.row_length)
+                .wrapping_add(cz as u32),
+        )
     }
 
     /// The first vertex of a cell and those after it (the vertices are sorted by cell).
@@ -260,9 +304,15 @@ impl LevelGraph {
 
     /// The vertex's position (its cell's centre on its ground plane), X-Ray metres.
     pub fn position(&self, id: u32) -> [f32; 3] {
-        let Some(v) = self.vertices.get(id as usize) else { return [0.0; 3] };
+        let Some(v) = self.vertices.get(id as usize) else {
+            return [0.0; 3];
+        };
         let (x, z) = self.unpack_xz(v.xz);
-        [x, (f32::from(v.y) / 65535.0) * self.factor_y + self.box_min[1], z]
+        [
+            x,
+            (f32::from(v.y) / 65535.0) * self.factor_y + self.box_min[1],
+            z,
+        ]
     }
 
     /// The ground plane's normal.
@@ -287,7 +337,10 @@ impl LevelGraph {
     }
 
     pub fn inside_box(&self, position: &[f32; 3]) -> bool {
-        position[0] >= self.box_min[0] && position[0] <= self.box_max[0] && position[2] >= self.box_min[2] && position[2] <= self.box_max[2]
+        position[0] >= self.box_min[0]
+            && position[0] <= self.box_max[0]
+            && position[2] >= self.box_min[2]
+            && position[2] <= self.box_max[2]
     }
 
     /// CLevelGraph::vertex_id: the vertex whose cell holds the position (the one nearest in
@@ -296,7 +349,9 @@ impl LevelGraph {
         if self.vertices.is_empty() {
             return INVALID_VERTEX;
         }
-        let Some(xz) = self.pack_xz(position) else { return INVALID_VERTEX };
+        let Some(xz) = self.pack_xz(position) else {
+            return INVALID_VERTEX;
+        };
         let first = self.first_of_cell(xz);
         if first == self.vertices.len() || self.vertices[first].xz != xz {
             return INVALID_VERTEX;
@@ -369,14 +424,21 @@ impl LevelGraph {
                     if dx.abs().max(dz.abs()) != radius {
                         continue;
                     }
-                    let probe = [position[0] + dx as f32 * self.cell_size, position[1], position[2] + dz as f32 * self.cell_size];
-                    let Some(xz) = self.pack_xz(&probe) else { continue };
+                    let probe = [
+                        position[0] + dx as f32 * self.cell_size,
+                        position[1],
+                        position[2] + dz as f32 * self.cell_size,
+                    ];
+                    let Some(xz) = self.pack_xz(&probe) else {
+                        continue;
+                    };
                     for id in self.first_of_cell(xz)..self.vertices.len() {
                         if self.vertices[id].xz != xz {
                             break;
                         }
                         let p = self.position(id as u32);
-                        let (ex, ey, ez) = (p[0] - position[0], p[1] - position[1], p[2] - position[2]);
+                        let (ex, ey, ez) =
+                            (p[0] - position[0], p[1] - position[1], p[2] - position[2]);
                         let d = ex * ex + ey * ey + ez * ez;
                         if d < best_dist {
                             best_dist = d;
@@ -417,7 +479,10 @@ impl LevelGraph {
             storage.begin(self.vertices.len());
             let mut open: Vec<Node> = Vec::with_capacity(256);
             storage.set(from, 0.0, INVALID_VERTEX);
-            open.push(Node { f: self.distance(from, to), id: from });
+            open.push(Node {
+                f: self.distance(from, to),
+                id: from,
+            });
             push_heap(&mut open, greater);
             let mut visited = 0u32;
             while let Some(n) = pop_heap(&mut open, greater) {
@@ -447,7 +512,10 @@ impl LevelGraph {
                     let ng = gn + self.distance(n.id, link);
                     if ng < storage.g(link) {
                         storage.set(link, ng, n.id);
-                        open.push(Node { f: ng + self.distance(link, to), id: link });
+                        open.push(Node {
+                            f: ng + self.distance(link, to),
+                            id: link,
+                        });
                         push_heap(&mut open, greater);
                     }
                 }
@@ -506,8 +574,17 @@ impl CrossTable {
         if count > cell_data.len() / 6 {
             return fail("cross table shorter than its count");
         }
-        let cells = (0..count).map(|i| CrossCell { game_vertex: read_u16(&cell_data[i * 6..]), distance: read_f32(&cell_data[i * 6 + 2..]) }).collect();
-        Ok(CrossTable { version, game_vertex_count, cells })
+        let cells = (0..count)
+            .map(|i| CrossCell {
+                game_vertex: read_u16(&cell_data[i * 6..]),
+                distance: read_f32(&cell_data[i * 6 + 2..]),
+            })
+            .collect();
+        Ok(CrossTable {
+            version,
+            game_vertex_count,
+            cells,
+        })
     }
 
     pub fn version(&self) -> u32 {
@@ -524,7 +601,13 @@ impl CrossTable {
 
     /// The cell of a level vertex; [`INVALID_GAME_VERTEX`] and 0 past the end.
     pub fn vertex(&self, level_vertex: u32) -> CrossCell {
-        self.cells.get(level_vertex as usize).copied().unwrap_or(CrossCell { game_vertex: INVALID_GAME_VERTEX, distance: 0.0 })
+        self.cells
+            .get(level_vertex as usize)
+            .copied()
+            .unwrap_or(CrossCell {
+                game_vertex: INVALID_GAME_VERTEX,
+                distance: 0.0,
+            })
     }
 }
 
@@ -585,7 +668,11 @@ pub struct GameGraph {
 fn floats3(r: &mut ByteReader) -> Result<[f32; 3], String> {
     // (All twelve bytes or none, as the C++ reads them.)
     let bytes = r.read(12)?;
-    Ok([read_f32(bytes), read_f32(&bytes[4..]), read_f32(&bytes[8..])])
+    Ok([
+        read_f32(bytes),
+        read_f32(&bytes[4..]),
+        read_f32(&bytes[8..]),
+    ])
 }
 
 fn bytes16(r: &mut ByteReader) -> Result<[u8; 16], String> {
@@ -630,7 +717,16 @@ impl GameGraph {
             let id = r.u8()?;
             let section = r.string_z();
             let guid = bytes16(&mut r)?;
-            graph.levels.insert(id, GameLevel { name, offset, id, section, guid });
+            graph.levels.insert(
+                id,
+                GameLevel {
+                    name,
+                    offset,
+                    id,
+                    section,
+                    guid,
+                },
+            );
         }
         // CGameVertex (packed 1): 12 + 12 + 4 + 4 + 4 + 4 + 1 + 1 = 42 bytes.
         r.need_items(vertex_count as usize, 42)?;
@@ -657,23 +753,41 @@ impl GameGraph {
         r.need_items(edge_count as usize, 6)?;
         graph.edges.reserve(edge_count as usize);
         for _ in 0..edge_count {
-            graph.edges.push(GameEdge { vertex: r.u16()?, distance: r.f32()? });
+            graph.edges.push(GameEdge {
+                vertex: r.u16()?,
+                distance: r.f32()?,
+            });
         }
         r.need_items(death_point_count as usize, 20)?;
         graph.death_points.reserve(death_point_count as usize);
         for _ in 0..death_point_count {
-            graph.death_points.push(DeathPoint { point: floats3(&mut r)?, level_vertex_id: r.u32()?, distance: r.f32()? });
+            graph.death_points.push(DeathPoint {
+                point: floats3(&mut r)?,
+                level_vertex_id: r.u32()?,
+                distance: r.f32()?,
+            });
         }
         // Offsets to indexes.
         let edges_start = u64::from(vertex_count) * 42;
         let points_start = edges_start + u64::from(edge_count) * 6;
         for v in &mut graph.vertices {
-            v.edge_offset = if u64::from(v.edge_offset) >= edges_start { ((u64::from(v.edge_offset) - edges_start) / 6) as u32 } else { 0 };
-            v.death_point_offset = if u64::from(v.death_point_offset) >= points_start { ((u64::from(v.death_point_offset) - points_start) / 20) as u32 } else { 0 };
+            v.edge_offset = if u64::from(v.edge_offset) >= edges_start {
+                ((u64::from(v.edge_offset) - edges_start) / 6) as u32
+            } else {
+                0
+            };
+            v.death_point_offset = if u64::from(v.death_point_offset) >= points_start {
+                ((u64::from(v.death_point_offset) - points_start) / 20) as u32
+            } else {
+                0
+            };
             if v.edge_offset.wrapping_add(u32::from(v.edge_count)) > edge_count {
                 v.edge_count = 0;
             }
-            if v.death_point_offset.wrapping_add(u32::from(v.death_point_count)) > death_point_count {
+            if v.death_point_offset
+                .wrapping_add(u32::from(v.death_point_count))
+                > death_point_count
+            {
                 v.death_point_count = 0;
             }
         }
@@ -721,14 +835,20 @@ impl GameGraph {
     /// The edges out of a vertex.
     pub fn edges(&self, vertex: u32) -> &[GameEdge] {
         match self.vertices.get(vertex as usize) {
-            Some(v) if v.edge_count != 0 => &self.edges[v.edge_offset as usize..v.edge_offset as usize + usize::from(v.edge_count)],
+            Some(v) if v.edge_count != 0 => {
+                &self.edges
+                    [v.edge_offset as usize..v.edge_offset as usize + usize::from(v.edge_count)]
+            }
             _ => &[],
         }
     }
 
     pub fn death_points(&self, vertex: u32) -> &[DeathPoint] {
         match self.vertices.get(vertex as usize) {
-            Some(v) if v.death_point_count != 0 => &self.death_points[v.death_point_offset as usize..v.death_point_offset as usize + usize::from(v.death_point_count)],
+            Some(v) if v.death_point_count != 0 => {
+                &self.death_points[v.death_point_offset as usize
+                    ..v.death_point_offset as usize + usize::from(v.death_point_count)]
+            }
             _ => &[],
         }
     }
@@ -736,13 +856,18 @@ impl GameGraph {
     /// CGameGraph::distance: the edge's length between neighbours, or a negative number when
     /// they're not.
     pub fn edge_distance(&self, from: u32, to: u32) -> f32 {
-        self.edges(from).iter().find(|e| u32::from(e.vertex) == to).map_or(-1.0, |e| e.distance)
+        self.edges(from)
+            .iter()
+            .find(|e| u32::from(e.vertex) == to)
+            .map_or(-1.0, |e| e.distance)
     }
 
     /// The level with a name (lower-case compare).
     pub fn find_level(&self, name: &str) -> Option<&GameLevel> {
         let name = lower(name);
-        self.levels.values().find(|level| lower(&level.name) == name)
+        self.levels
+            .values()
+            .find(|level| lower(&level.name) == name)
     }
 
     pub fn level_by_id(&self, id: u8) -> Option<&GameLevel> {
@@ -752,7 +877,10 @@ impl GameGraph {
     /// The first vertex on a level (CGameGraph::m_current_level_some_vertex_id), or
     /// [`INVALID_VERTEX`].
     pub fn some_vertex_of_level(&self, level_id: u8) -> u32 {
-        self.vertices.iter().position(|v| v.level_id == level_id).map_or(INVALID_VERTEX, |i| i as u32)
+        self.vertices
+            .iter()
+            .position(|v| v.level_id == level_id)
+            .map_or(INVALID_VERTEX, |i| i as u32)
     }
 
     /// The vertex of a level nearest a point in the level's own space, or [`INVALID_VERTEX`].
@@ -763,7 +891,11 @@ impl GameGraph {
             if v.level_id != level_id {
                 continue;
             }
-            let (dx, dy, dz) = (v.level_point[0] - p[0], v.level_point[1] - p[1], v.level_point[2] - p[2]);
+            let (dx, dy, dz) = (
+                v.level_point[0] - p[0],
+                v.level_point[1] - p[1],
+                v.level_point[2] - p[2],
+            );
             let d = dx * dx + dy * dy + dz * dz;
             if d < best_dist {
                 best_dist = d;
@@ -787,7 +919,12 @@ impl GameGraph {
 
     /// The same through the vertices `accessible(vertex)` lets in (SGameVertex: a creature's
     /// location types); empty if none.
-    pub fn find_path_through(&self, from: u32, to: u32, accessible: Option<&dyn Fn(u32) -> bool>) -> Vec<u32> {
+    pub fn find_path_through(
+        &self,
+        from: u32,
+        to: u32,
+        accessible: Option<&dyn Fn(u32) -> bool>,
+    ) -> Vec<u32> {
         let mut path = Vec::new();
         if !self.valid_vertex_id(from) || !self.valid_vertex_id(to) {
             return path;
@@ -822,7 +959,9 @@ impl GameGraph {
             }
             for e in self.edges(n.id) {
                 let next = u32::from(e.vertex);
-                if !self.valid_vertex_id(next) || accessible.is_some_and(|accessible| !accessible(next)) {
+                if !self.valid_vertex_id(next)
+                    || accessible.is_some_and(|accessible| !accessible(next))
+                {
                     continue;
                 }
                 let nd = n.d + e.distance;
@@ -859,7 +998,10 @@ fn read_whole_file(path: &str) -> Option<Vec<u8>> {
 
 impl AiGraphs {
     pub fn new(data_dir: &str) -> AiGraphs {
-        AiGraphs { data_dir: data_dir.trim_end_matches(['/', '\\']).to_string(), ..Default::default() }
+        AiGraphs {
+            data_dir: data_dir.trim_end_matches(['/', '\\']).to_string(),
+            ..Default::default()
+        }
     }
 
     pub fn data_dir(&self) -> &str {
@@ -884,7 +1026,9 @@ impl AiGraphs {
                         self.game = Some(graph);
                         return;
                     }
-                    Err(error) => self.warnings.push(format!("all.spawn's game graph: {error}")),
+                    Err(error) => self
+                        .warnings
+                        .push(format!("all.spawn's game graph: {error}")),
                 }
             }
         }
@@ -899,7 +1043,8 @@ impl AiGraphs {
                 }
             }
         }
-        self.warnings.push("no game graph (all.spawn chunk 4 or game.graph)".to_string());
+        self.warnings
+            .push("no game graph (all.spawn chunk 4 or game.graph)".to_string());
     }
 
     fn load_level(&mut self, key: &str) {
@@ -934,13 +1079,15 @@ impl AiGraphs {
         if self.cross_in_game(key).is_some() || self.cross_tables.contains_key(key) {
             return;
         }
-        let table = read_whole_file(&format!("{}/levels/{key}/level.gct", self.data_dir)).and_then(|bytes| match CrossTable::read(&bytes, true) {
-            Ok(table) => Some(table),
-            Err(error) => {
-                self.warnings.push(format!("{key}/level.gct: {error}"));
-                None
-            }
-        });
+        let table = read_whole_file(&format!("{}/levels/{key}/level.gct", self.data_dir)).and_then(
+            |bytes| match CrossTable::read(&bytes, true) {
+                Ok(table) => Some(table),
+                Err(error) => {
+                    self.warnings.push(format!("{key}/level.gct: {error}"));
+                    None
+                }
+            },
+        );
         self.cross_tables.insert(key.to_string(), table);
     }
 
@@ -977,12 +1124,17 @@ impl AiGraphs {
         let key = lower(level);
         self.load_level(&key);
         self.load_cross(&key);
-        (self.level_graphs.get(&key).and_then(Option::as_ref), self.cross_loaded(&key))
+        (
+            self.level_graphs.get(&key).and_then(Option::as_ref),
+            self.cross_loaded(&key),
+        )
     }
 
     /// The level's id in the game graph, or 0xFF.
     pub fn level_id(&mut self, level: &str) -> u8 {
-        self.game().and_then(|game| game.find_level(level)).map_or(0xFF, |level| level.id)
+        self.game()
+            .and_then(|game| game.find_level(level))
+            .map_or(0xFF, |level| level.id)
     }
 
     /// The game vertex a level position belongs to (through the level's graph and cross
@@ -991,7 +1143,11 @@ impl AiGraphs {
         let key = lower(level);
         self.load_level(&key);
         self.load_cross(&key);
-        let (Some(Some(graph)), Some(table)) = (self.level_graphs.get(&key), self.cross_loaded(&key)) else { return INVALID_GAME_VERTEX };
+        let (Some(Some(graph)), Some(table)) =
+            (self.level_graphs.get(&key), self.cross_loaded(&key))
+        else {
+            return INVALID_GAME_VERTEX;
+        };
         let id = graph.vertex_near(position);
         if id == INVALID_VERTEX {
             INVALID_GAME_VERTEX
@@ -1035,7 +1191,10 @@ pub(crate) mod tests {
         for xz in 0..9i32 {
             let (x, z) = (xz / 3, xz % 3);
             let mut links = [NONE; 4];
-            for (slot, (lx, lz)) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)].into_iter().enumerate() {
+            for (slot, (lx, lz)) in [(x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)]
+                .into_iter()
+                .enumerate()
+            {
                 if !(xz == 4 || lx < 0 || lz < 0 || lx > 2 || lz > 2 || (lx == 1 && lz == 1)) {
                     links[slot] = (lx * 3 + lz) as u32;
                 }
@@ -1135,9 +1294,15 @@ pub(crate) mod tests {
         assert!((level.normal(4)[1] - 1.0).abs() < 1e-4);
         assert_eq!(level.vertex_id(&[1.2, 0.1, 0.9]), 4);
         let far_off = [10.0, 0.0, -5.0];
-        assert_eq!((level.vertex_id(&far_off), level.vertex_near(&far_off)), (INVALID_VERTEX, 6));
+        assert_eq!(
+            (level.vertex_id(&far_off), level.vertex_near(&far_off)),
+            (INVALID_VERTEX, 6)
+        );
         // Links unpacked (the middle cell isn't linked).
-        assert_eq!(level.vertices()[3].links, [0, 6, INVALID_VERTEX, INVALID_VERTEX]);
+        assert_eq!(
+            level.vertices()[3].links,
+            [0, 6, INVALID_VERTEX, INVALID_VERTEX]
+        );
         // A* walks round the hole.
         let path = level.find_path(3, 5, 0);
         assert!(path.len() == 5 && path[0] == 3 && path[4] == 5 && !path.contains(&4));
@@ -1149,8 +1314,18 @@ pub(crate) mod tests {
     #[test]
     fn cross_table() {
         let table = CrossTable::read(&cross_file(), false).unwrap();
-        assert_eq!((table.level_vertex_count(), table.game_vertex_count()), (9, 2));
-        assert_eq!((table.vertex(7).game_vertex, table.vertex(2).game_vertex, table.vertex(99).game_vertex), (1, 0, INVALID_GAME_VERTEX));
+        assert_eq!(
+            (table.level_vertex_count(), table.game_vertex_count()),
+            (9, 2)
+        );
+        assert_eq!(
+            (
+                table.vertex(7).game_vertex,
+                table.vertex(2).game_vertex,
+                table.vertex(99).game_vertex
+            ),
+            (1, 0, INVALID_GAME_VERTEX)
+        );
     }
 
     #[test]
@@ -1158,24 +1333,47 @@ pub(crate) mod tests {
         for variant in 0..3 {
             let soc = variant != 0;
             let graph = GameGraph::read(&game_file(soc, variant == 1)).unwrap();
-            assert_eq!((graph.version(), graph.vertex_count(), graph.levels().len()), (if soc { 8 } else { 10 }, 2, 1));
+            assert_eq!(
+                (graph.version(), graph.vertex_count(), graph.levels().len()),
+                (if soc { 8 } else { 10 }, 2, 1)
+            );
             // The level by name, lower case.
             let found = graph.find_level("test_level").unwrap();
-            assert_eq!((found.id, found.section.as_str(), found.offset[0]), (7, "level7", 100.0));
+            assert_eq!(
+                (found.id, found.section.as_str(), found.offset[0]),
+                (7, "level7", 100.0)
+            );
             assert_eq!(graph.level_by_id(7), Some(found));
             let v = graph.vertices()[1];
-            assert_eq!((v.level_id, v.level_vertex_id, v.game_point[0]), (7, 8, 102.0));
+            assert_eq!(
+                (v.level_id, v.level_vertex_id, v.game_point[0]),
+                (7, 8, 102.0)
+            );
             // Edges by their byte offsets.
-            assert_eq!(graph.edges(0), [GameEdge { vertex: 1, distance: 2.5 }]);
+            assert_eq!(
+                graph.edges(0),
+                [GameEdge {
+                    vertex: 1,
+                    distance: 2.5
+                }]
+            );
             assert!(graph.edge_distance(1, 0) == 2.5 && graph.edge_distance(0, 0) < 0.0);
             assert_eq!(graph.find_path(0, 1), [0, 1]);
-            assert!(graph.find_path_through(0, 1, Some(&|vertex| vertex != 1)).is_empty());
-            assert_eq!((graph.some_vertex_of_level(7), graph.some_vertex_of_level(3)), (0, INVALID_VERTEX));
+            assert!(graph
+                .find_path_through(0, 1, Some(&|vertex| vertex != 1))
+                .is_empty());
+            assert_eq!(
+                (graph.some_vertex_of_level(7), graph.some_vertex_of_level(3)),
+                (0, INVALID_VERTEX)
+            );
             assert_eq!(graph.nearest_vertex_on_level(7, &[1.9, 0.0, 1.0]), 1);
             // Shadow of Chernobyl keeps the cross tables in level.gct.
             match graph.cross_table_of(7) {
                 None => assert!(soc),
-                Some(embedded) => assert!(!soc && embedded.level_vertex_count() == 9 && embedded.vertex(8).game_vertex == 1),
+                Some(embedded) => assert!(
+                    !soc && embedded.level_vertex_count() == 9
+                        && embedded.vertex(8).game_vertex == 1
+                ),
             }
         }
         assert!(GameGraph::read(&[0x11; 40]).is_err());

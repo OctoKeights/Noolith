@@ -196,7 +196,6 @@ const ENGINE_SERVER_CLASSES: &[(&str, &str)] = &[
 /// SPAWN_VERSION of Call of Pripyat's xrServerEntities
 const SPAWN_VERSION: u16 = 128;
 
-
 /// CALifeSimulatorBase::spawn_item: the section with the id, four digits at least.
 fn name_with_id(section: &str, id: u16) -> String {
     format!("{section}{id:04}")
@@ -250,8 +249,24 @@ impl Core {
     /// Calls a server object's function by name on its script object, which finds the script's
     /// own version or the engine's (luabind's `call_member`, what every virtual function of the
     /// C++ classes goes through). The error is the Lua error with its traceback.
-    pub fn call_virtual(&self, object: &ServerRef, name: &str, arguments: &[Arg], wanted: Wanted) -> Result<Given, String> {
-        self.call_member(&|| self.push_server_object(object), name, arguments, wanted).map_err(|error| if error.is_empty() { format!("the scripts no longer hold the server object {}", object.borrow().name_replace) } else { error })
+    pub fn call_virtual(
+        &self,
+        object: &ServerRef,
+        name: &str,
+        arguments: &[Arg],
+        wanted: Wanted,
+    ) -> Result<Given, String> {
+        self.call_member(&|| self.push_server_object(object), name, arguments, wanted)
+            .map_err(|error| {
+                if error.is_empty() {
+                    format!(
+                        "the scripts no longer hold the server object {}",
+                        object.borrow().name_replace
+                    )
+                } else {
+                    error
+                }
+            })
     }
 
     /// Pushes what the engine gives a script's function.
@@ -282,7 +297,13 @@ impl Core {
 
     /// `object:name(arguments)` for the script object `push` pushes (luabind's `call_member`).
     /// The error is the Lua error with its traceback, or empty if there is no object.
-    pub fn call_member(&self, push: &dyn Fn(), name: &str, arguments: &[Arg], wanted: Wanted) -> Result<Given, String> {
+    pub fn call_member(
+        &self,
+        push: &dyn Fn(),
+        name: &str,
+        arguments: &[Arg],
+        wanted: Wanted,
+    ) -> Result<Given, String> {
         unsafe {
             let l = self.state();
             let top = lua_gettop(l);
@@ -292,7 +313,13 @@ impl Core {
             if !lua_isfunction(l, -1) {
                 lua_pop(l, 1);
                 let code = b"local object, name = ... return object[name](object, select(3, ...))";
-                if luaL_loadbuffer(l, code.as_ptr().cast(), code.len(), c"=call_member".as_ptr()) != 0 {
+                if luaL_loadbuffer(
+                    l,
+                    code.as_ptr().cast(),
+                    code.len(),
+                    c"=call_member".as_ptr(),
+                ) != 0
+                {
                     lua_settop(l, top);
                     return Err("the member call didn't compile".to_string());
                 }
@@ -313,7 +340,11 @@ impl Core {
             if lua_pcall(l, 2 + arguments.len() as c_int, results, handler) != 0 {
                 let mut length = 0usize;
                 let message = lua_tolstring(l, -1, &mut length);
-                let message = if message.is_null() { String::new() } else { from_game_bytes(std::slice::from_raw_parts(message.cast::<u8>(), length)) };
+                let message = if message.is_null() {
+                    String::new()
+                } else {
+                    from_game_bytes(std::slice::from_raw_parts(message.cast::<u8>(), length))
+                };
                 lua_settop(l, top);
                 return Err(message);
             }
@@ -325,15 +356,23 @@ impl Core {
                 Wanted::Bool => Ok(Given::Bool(lua_toboolean(l, -1) != 0)),
                 Wanted::Number => Ok(Given::Number(lua_tonumber(l, -1))),
                 Wanted::Kept => Ok(Given::Kept(luaL_ref(l, LUA_REGISTRYINDEX))),
-                Wanted::Task => Ok(Given::Task(Stack { l }.get::<SmartTerrainTask>(lua_gettop(l)).ok())),
+                Wanted::Task => Ok(Given::Task(
+                    Stack { l }.get::<SmartTerrainTask>(lua_gettop(l)).ok(),
+                )),
             };
             lua_settop(l, top);
             given
         }
     }
 
-    pub fn virtual_nothing(&self, object: &ServerRef, name: &str, arguments: &[Arg]) -> Result<(), String> {
-        self.call_virtual(object, name, arguments, Wanted::Nothing).map(|_| ())
+    pub fn virtual_nothing(
+        &self,
+        object: &ServerRef,
+        name: &str,
+        arguments: &[Arg],
+    ) -> Result<(), String> {
+        self.call_virtual(object, name, arguments, Wanted::Nothing)
+            .map(|_| ())
     }
 
     pub fn virtual_bool(&self, object: &ServerRef, name: &str) -> Result<bool, String> {
@@ -343,7 +382,12 @@ impl Core {
         }
     }
 
-    pub fn virtual_task(&self, object: &ServerRef, name: &str, arguments: &[Arg]) -> Result<Option<SmartTerrainTask>, String> {
+    pub fn virtual_task(
+        &self,
+        object: &ServerRef,
+        name: &str,
+        arguments: &[Arg],
+    ) -> Result<Option<SmartTerrainTask>, String> {
         match self.call_virtual(object, name, arguments, Wanted::Task)? {
             Given::Task(task) => Ok(task),
             _ => Ok(None),
@@ -407,7 +451,15 @@ struct OnlineCreature {
 
 impl Default for OnlineCreature {
     fn default() -> OnlineCreature {
-        OnlineCreature { walker: LevelWalker::default(), placed: false, running: false, next_think: 0, target_vertex: 0xFFFF_FFFF, walk_speed: 1.1, run_speed: 3.0 }
+        OnlineCreature {
+            walker: LevelWalker::default(),
+            placed: false,
+            running: false,
+            next_think: 0,
+            target_vertex: 0xFFFF_FFFF,
+            walk_speed: 1.1,
+            run_speed: 3.0,
+        }
     }
 }
 
@@ -462,7 +514,11 @@ impl ALife {
             switch_distance: Cell::new(number("switch_distance").map_or(150.0, |v| v as f32)),
             switch_factor: number("switch_factor").map_or(0.1, |v| v as f32),
             time_factor: number("time_factor").map_or(10.0, |v| (v as f32).max(0.001)),
-            objects_per_update: Cell::new(alife.read_string("alife", "objects_per_update").map_or(10, |v| atoi(v).max(1) as u32)),
+            objects_per_update: Cell::new(
+                alife
+                    .read_string("alife", "objects_per_update")
+                    .map_or(10, |v| atoi(v).max(1) as u32),
+            ),
             schedule_cursor: Cell::new(0),
             switchables: RefCell::new(Vec::new()),
             switchables_dirty: Cell::new(true),
@@ -494,7 +550,11 @@ impl ALife {
 
     /// The simulator's own random numbers (a linear congruential generator).
     fn random(&self) -> u32 {
-        let state = self.random_state.get().wrapping_mul(1664525).wrapping_add(1013904223);
+        let state = self
+            .random_state
+            .get()
+            .wrapping_mul(1664525)
+            .wrapping_add(1013904223);
         self.random_state.set(state);
         state
     }
@@ -527,7 +587,10 @@ impl ALife {
     }
 
     pub fn object(&self, id: u16) -> Option<ServerRef> {
-        self.objects.borrow().get(&id).map(|entry| entry.object.clone())
+        self.objects
+            .borrow()
+            .get(&id)
+            .map(|entry| entry.object.clone())
     }
 
     pub fn actor(&self) -> Option<ServerRef> {
@@ -535,7 +598,11 @@ impl ALife {
     }
 
     pub fn object_by_name(&self, name: &str) -> Option<ServerRef> {
-        self.objects.borrow().values().find(|entry| entry.object.borrow().name_replace == name).map(|entry| entry.object.clone())
+        self.objects
+            .borrow()
+            .values()
+            .find(|entry| entry.object.borrow().name_replace == name)
+            .map(|entry| entry.object.clone())
     }
 
     pub fn story_object(&self, story_id: u32) -> Option<ServerRef> {
@@ -544,7 +611,11 @@ impl ALife {
     }
 
     pub fn spawn_id_of(&self, spawn_story_id: u32) -> u16 {
-        self.spawn_stories.borrow().get(&spawn_story_id).copied().unwrap_or(0xFFFF)
+        self.spawn_stories
+            .borrow()
+            .get(&spawn_story_id)
+            .copied()
+            .unwrap_or(0xFFFF)
     }
 
     /// Pushes the object as the scripts hold it (its script class instance); nil if none.
@@ -588,8 +659,16 @@ impl ALife {
     fn create_entity(&self, core: &Core, section: &str) -> Option<(c_int, ServerRef)> {
         // CObjectFactory::server_object: the script server class registered for the section's
         // class, else the engine's class for it.
-        let Some(class_text) = core.system_ini().borrow().read_string(section, "class").map(str::to_string) else {
-            core.log(LogLevel::Error, &format!("alife: no class for section {section}"));
+        let Some(class_text) = core
+            .system_ini()
+            .borrow()
+            .read_string(section, "class")
+            .map(str::to_string)
+        else {
+            core.log(
+                LogLevel::Error,
+                &format!("alife: no class for section {section}"),
+            );
             return None;
         };
         let clsid = make_clsid(&class_text);
@@ -599,7 +678,15 @@ impl ALife {
             lua_pushcclosure(l, crate::engine::traceback, 0);
             let handler = lua_gettop(l);
             let mut class_name = String::new();
-            match core.factory().find(clsid).filter(|item| item.script).and_then(|item| item.server.clone().map(|server| (server, item.server_class.clone()))) {
+            match core
+                .factory()
+                .find(clsid)
+                .filter(|item| item.script)
+                .and_then(|item| {
+                    item.server
+                        .clone()
+                        .map(|server| (server, item.server_class.clone()))
+                }) {
                 Some((server, name)) => {
                     lua_rawgeti(l, LUA_REGISTRYINDEX, server.0);
                     class_name = name;
@@ -628,15 +715,28 @@ impl ALife {
             if lua_pcall(l, 1, 1, handler) != 0 {
                 let mut length = 0usize;
                 let message = lua_tolstring(l, -1, &mut length);
-                let message = if message.is_null() { String::new() } else { from_game_bytes(std::slice::from_raw_parts(message.cast::<u8>(), length)) };
+                let message = if message.is_null() {
+                    String::new()
+                } else {
+                    from_game_bytes(std::slice::from_raw_parts(message.cast::<u8>(), length))
+                };
                 lua_settop(l, top);
-                core.log(LogLevel::Error, &format!("alife: {class_name}({section}): {message}"));
+                core.log(
+                    LogLevel::Error,
+                    &format!("alife: {class_name}({section}): {message}"),
+                );
                 return None;
             }
-            let object = Stack { l }.with(-1, |handle: &ServerHandle| handle.0.clone()).ok().filter(|object| object.borrow().kind.is(Kind::Dynamic));
+            let object = Stack { l }
+                .with(-1, |handle: &ServerHandle| handle.0.clone())
+                .ok()
+                .filter(|object| object.borrow().kind.is(Kind::Dynamic));
             let Some(object) = object else {
                 lua_settop(l, top);
-                core.log(LogLevel::Error, &format!("alife: {class_name} isn't a cse_alife_dynamic_object"));
+                core.log(
+                    LogLevel::Error,
+                    &format!("alife: {class_name} isn't a cse_alife_dynamic_object"),
+                );
                 return None;
             };
             {
@@ -653,7 +753,13 @@ impl ALife {
 
     fn adopt(&self, core: &Core, script: c_int, object: &ServerRef) {
         let id = object.borrow().id;
-        if let Some(old) = self.objects.borrow_mut().insert(id, Entry { script, object: object.clone() }) {
+        if let Some(old) = self.objects.borrow_mut().insert(
+            id,
+            Entry {
+                script,
+                object: object.clone(),
+            },
+        ) {
             unsafe { luaL_unref(core.state(), LUA_REGISTRYINDEX, old.script) };
         }
         if id != 0xFFFF {
@@ -663,7 +769,13 @@ impl ALife {
 
     /// A server object of the section's class with an id and name, in the registry (the actor's
     /// when there's no all.spawn).
-    pub fn create(&self, core: &Core, section: &str, id: u16, name_replace: &str) -> Option<ServerRef> {
+    pub fn create(
+        &self,
+        core: &Core,
+        section: &str,
+        id: u16,
+        name_replace: &str,
+    ) -> Option<ServerRef> {
         let (script, object) = self.create_entity(core, section)?;
         {
             let mut o = object.borrow_mut();
@@ -685,7 +797,9 @@ impl ALife {
         let p = object.borrow().position;
         let position = [p.x, p.y, p.z];
         let mut graphs = core.graphs().borrow_mut();
-        let level_vertex = graphs.level(&level_name).map(|level| level.vertex_near(&position));
+        let level_vertex = graphs
+            .level(&level_name)
+            .map(|level| level.vertex_near(&position));
         let game_vertex = graphs.game_vertex_at(&level_name, &position);
         let mut o = object.borrow_mut();
         if let Some(level_vertex) = level_vertex {
@@ -697,20 +811,27 @@ impl ALife {
     /// CScriptGameObject::set_npc_position: an online person or monster put down at a point of
     /// the level (on the level graph's ground), its walk starting again from there.
     pub fn teleport(&self, core: &Core, id: u16, position: Fvector) {
-        let Some(object) = self.object(id) else { return };
+        let Some(object) = self.object(id) else {
+            return;
+        };
         object.borrow_mut().position = position;
         let level_name = core.level_name();
         if level_name.is_empty() {
             return;
         }
         let mut graphs = core.graphs().borrow_mut();
-        let (Some(graph), cross) = graphs.level_and_cross(&level_name) else { return };
+        let (Some(graph), cross) = graphs.level_and_cross(&level_name) else {
+            return;
+        };
         let at = [position.x, position.y, position.z];
         let vertex = graph.vertex_near(&at);
         if graph.valid_vertex_id(vertex) {
             let mut o = object.borrow_mut();
             o.level_vertex_id = vertex;
-            if let Some(game_vertex) = cross.map(|cross| cross.vertex(vertex).game_vertex).filter(|gv| *gv != INVALID_GAME_VERTEX) {
+            if let Some(game_vertex) = cross
+                .map(|cross| cross.vertex(vertex).game_vertex)
+                .filter(|gv| *gv != INVALID_GAME_VERTEX)
+            {
                 o.game_vertex_id = game_vertex;
             }
         }
@@ -738,18 +859,28 @@ impl ALife {
         if !(0..256).contains(&level_id) {
             return String::new();
         }
-        core.with_game_graph(|graph| graph.and_then(|graph| graph.level_by_id(level_id as u8)).map_or_else(String::new, |level| level.name.clone()))
+        core.with_game_graph(|graph| {
+            graph
+                .and_then(|graph| graph.level_by_id(level_id as u8))
+                .map_or_else(String::new, |level| level.name.clone())
+        })
     }
 
     /// The id of a level's name (0xFF if none).
     pub fn level_id(&self, core: &Core, name: &str) -> i32 {
-        core.with_game_graph(|graph| graph.and_then(|graph| graph.find_level(name)).map_or(0xFF, |level| i32::from(level.id)))
+        core.with_game_graph(|graph| {
+            graph
+                .and_then(|graph| graph.find_level(name))
+                .map_or(0xFF, |level| i32::from(level.id))
+        })
     }
 
     /// The level of a game vertex (0xFF if none).
     pub fn level_of_vertex(&self, core: &Core, game_vertex: u16) -> i32 {
         core.with_game_graph(|graph| match graph {
-            Some(graph) if u32::from(game_vertex) < graph.vertex_count() => i32::from(graph.vertices()[game_vertex as usize].level_id),
+            Some(graph) if u32::from(game_vertex) < graph.vertex_count() => {
+                i32::from(graph.vertices()[game_vertex as usize].level_id)
+            }
             _ => 0xFF,
         })
     }
@@ -787,10 +918,19 @@ impl ALife {
     /// register_object then on_spawn (the actor's when there's no all.spawn).
     pub fn register(&self, core: &Core, object: &ServerRef) -> bool {
         self.place_on_graphs(core, object);
-        match self.register_object(core, object).and_then(|()| core.virtual_nothing(object, "on_spawn", &[])) {
+        match self
+            .register_object(core, object)
+            .and_then(|()| core.virtual_nothing(object, "on_spawn", &[]))
+        {
             Ok(()) => true,
             Err(error) => {
-                core.log(LogLevel::Error, &format!("The server object {}: {error}", object.borrow().name_replace));
+                core.log(
+                    LogLevel::Error,
+                    &format!(
+                        "The server object {}: {error}",
+                        object.borrow().name_replace
+                    ),
+                );
                 false
             }
         }
@@ -805,13 +945,27 @@ impl ALife {
         let mut random = Mt19937::new(0x5EED);
         let spawn_ids = spawn.new_game_spawns(&mut |n| random.uniform_f32(0.0, n));
         // Patrol points for the smart terrains' tasks.
-        let patrols: PatrolPoints = spawn.patrols().iter().map(|(name, path)| (name.clone(), path.points.iter().map(|p| (p.game_vertex, p.level_vertex, p.position)).collect())).collect();
+        let patrols: PatrolPoints = spawn
+            .patrols()
+            .iter()
+            .map(|(name, path)| {
+                (
+                    name.clone(),
+                    path.points
+                        .iter()
+                        .map(|p| (p.game_vertex, p.level_vertex, p.position))
+                        .collect(),
+                )
+            })
+            .collect();
         core.server_config.borrow_mut().patrols = Some(Rc::new(patrols));
 
         self.can_register.set(false);
         let (mut made, mut failed) = (0, 0);
         for spawn_id in spawn_ids {
-            let Some(s) = spawn.find(spawn_id) else { continue };
+            let Some(s) = spawn.find(spawn_id) else {
+                continue;
+            };
             let e = &s.entity;
             let Some((script, object)) = self.create_entity(core, &e.section) else {
                 failed += 1;
@@ -835,7 +989,14 @@ impl ALife {
                 o.spawn_id = s.id;
             }
             let state = ScriptPacket(Rc::new(RefCell::new(NetPacket::new(e.state.clone()))));
-            let mut read = core.virtual_nothing(&object, "STATE_Read", &[Arg::Packet(&state), Arg::Number(f64::from((e.state.len() + 2) as u16))]);
+            let mut read = core.virtual_nothing(
+                &object,
+                "STATE_Read",
+                &[
+                    Arg::Packet(&state),
+                    Arg::Number(f64::from((e.state.len() + 2) as u16)),
+                ],
+            );
             if read.is_ok() && !e.update.is_empty() {
                 // (UPDATE_Read isn't one of the functions the scripts override.)
                 let mut update = NetPacket::new(e.update.clone());
@@ -848,7 +1009,10 @@ impl ALife {
                 }
             }
             if let Err(error) = read {
-                core.log(LogLevel::Error, &format!("alife: {} ({}): {error}", e.name, e.section));
+                core.log(
+                    LogLevel::Error,
+                    &format!("alife: {} ({}): {error}", e.name, e.section),
+                );
                 unsafe { luaL_unref(core.state(), LUA_REGISTRYINDEX, script) };
                 failed += 1;
                 continue;
@@ -857,11 +1021,21 @@ impl ALife {
             if spawn_story_id != 0xFFFF_FFFF {
                 self.spawn_stories.borrow_mut().insert(spawn_story_id, s.id);
             }
-            let id = if object.borrow().kind.is(Kind::Actor) && self.object(0).is_none() { 0 } else { self.new_id() };
+            let id = if object.borrow().kind.is(Kind::Actor) && self.object(0).is_none() {
+                0
+            } else {
+                self.new_id()
+            };
             object.borrow_mut().id = id;
             self.adopt(core, script, &object);
-            if let Err(error) = self.register_object(core, &object).and_then(|()| self.spawn_supplies(core, &object)) {
-                core.log(LogLevel::Error, &format!("alife: registering {}: {error}", e.name));
+            if let Err(error) = self
+                .register_object(core, &object)
+                .and_then(|()| self.spawn_supplies(core, &object))
+            {
+                core.log(
+                    LogLevel::Error,
+                    &format!("alife: registering {}: {error}", e.name),
+                );
             }
             made += 1;
         }
@@ -870,13 +1044,29 @@ impl ALife {
         for id in self.ids() {
             if let Some(object) = self.object(id) {
                 if let Err(error) = core.virtual_nothing(&object, "on_register", &[]) {
-                    core.log(LogLevel::Error, &format!("The server object {}: {error}", object.borrow().name_replace));
+                    core.log(
+                        LogLevel::Error,
+                        &format!(
+                            "The server object {}: {error}",
+                            object.borrow().name_replace
+                        ),
+                    );
                 }
             }
         }
         self.spawned.set(made > 0);
-        let left_out = if failed != 0 { format!(" ({failed} left out)") } else { String::new() };
-        core.log(LogLevel::Info, &format!("alife: a new game with {} objects{left_out}", self.object_count()));
+        let left_out = if failed != 0 {
+            format!(" ({failed} left out)")
+        } else {
+            String::new()
+        };
+        core.log(
+            LogLevel::Info,
+            &format!(
+                "alife: a new game with {} objects{left_out}",
+                self.object_count()
+            ),
+        );
         if made > 0 {
             Ok(())
         } else {
@@ -886,7 +1076,12 @@ impl ALife {
 
     /// CSE_ALifeObject::spawn_supplies(ini_string): "[spawn]" lines "section = count, scope,
     /// silencer, launcher, prob=0.5, cond=0.8".
-    pub fn spawn_supplies_from(&self, core: &Core, object: &ServerRef, ini_text: &str) -> Result<(), String> {
+    pub fn spawn_supplies_from(
+        &self,
+        core: &Core,
+        object: &ServerRef,
+        ini_text: &str,
+    ) -> Result<(), String> {
         if ini_text.is_empty() || !ini_text.contains("spawn") {
             return Ok(());
         }
@@ -896,31 +1091,52 @@ impl ALife {
         }
         let owner = object.borrow().id;
         for k in 0..ini.line_count("spawn") as i32 {
-            let Some(line) = ini.read_line("spawn", k) else { continue };
+            let Some(line) = ini.read_line("spawn", k) else {
+                continue;
+            };
             if line.name.is_empty() || !core.system_ini().borrow().section_exist(&line.name) {
                 continue;
             }
             let value = line.value.as_str();
             let count = atoi(&get_item(value, 0, ',')).max(1);
-            let after = |what: &str, fallback: f32| value.find(what).map_or(fallback, |at| atof(&value[at + what.len()..]) as f32);
+            let after = |what: &str, fallback: f32| {
+                value
+                    .find(what)
+                    .map_or(fallback, |at| atof(&value[at + what.len()..]) as f32)
+            };
             let (probability, condition) = (after("prob=", 1.0), after("cond=", 1.0));
-            let (scope, silencer, launcher) = (value.contains("scope"), value.contains("silencer"), value.contains("launcher"));
+            let (scope, silencer, launcher) = (
+                value.contains("scope"),
+                value.contains("silencer"),
+                value.contains("launcher"),
+            );
             for _ in 0..count {
                 if ((self.random() >> 8) & 0xFFFF) as f32 / 65536.0 >= probability {
                     continue;
                 }
                 // (The owner may be gone by now only if a script released it from an item's on_register.)
-                let Some(holder) = self.object(owner) else { return Ok(()) };
+                let Some(holder) = self.object(owner) else {
+                    return Ok(());
+                };
                 let (position, level_vertex, game_vertex) = {
                     let h = holder.borrow();
                     (h.position, h.level_vertex_id, h.game_vertex_id)
                 };
-                if let Some(item) = self.spawn_item(core, &line.name, position, level_vertex, game_vertex, owner, true) {
+                if let Some(item) = self.spawn_item(
+                    core,
+                    &line.name,
+                    position,
+                    level_vertex,
+                    game_vertex,
+                    owner,
+                    true,
+                ) {
                     let mut item = item.borrow_mut();
                     if item.kind.is(Kind::Weapon) {
                         // eWeaponAddonScope 1, eWeaponAddonGrenadeLauncher 2, eWeaponAddonSilencer 4.
                         // (X-Ray sets them only on weapons the addon attaches to; a fixed or missing one ignores the flag.)
-                        item.addon_flags = u8::from(scope) | (u8::from(launcher) << 1) | (u8::from(silencer) << 2);
+                        item.addon_flags =
+                            u8::from(scope) | (u8::from(launcher) << 1) | (u8::from(silencer) << 2);
                     }
                     if item.kind.is(Kind::Item) {
                         item.condition = condition;
@@ -968,7 +1184,15 @@ impl ALife {
     pub fn spawn_supplies(&self, core: &Core, object: &ServerRef) -> Result<(), String> {
         let (owner, is_trader, character, position, level_vertex, game_vertex, own_supplies) = {
             let o = object.borrow();
-            (o.id, o.kind.is_trader(), o.trader.specific_character.clone(), o.position, o.level_vertex_id, o.game_vertex_id, !o.custom_data.contains("dont_spawn_character_supplies"))
+            (
+                o.id,
+                o.kind.is_trader(),
+                o.trader.specific_character.clone(),
+                o.position,
+                o.level_vertex_id,
+                o.game_vertex_id,
+                !o.custom_data.contains("dont_spawn_character_supplies"),
+            )
         };
         if owner == 0 {
             return Ok(());
@@ -976,7 +1200,15 @@ impl ALife {
         if is_trader {
             // CSE_ALifeTraderAbstract::spawn_supplies: their PDA, then their character's supplies.
             if core.system_ini().borrow().section_exist("device_pda") {
-                if let Some(pda) = self.spawn_item(core, "device_pda", position, level_vertex, game_vertex, owner, true) {
+                if let Some(pda) = self.spawn_item(
+                    core,
+                    "device_pda",
+                    position,
+                    level_vertex,
+                    game_vertex,
+                    owner,
+                    true,
+                ) {
                     let mut pda = pda.borrow_mut();
                     if pda.kind.is(Kind::Pda) {
                         pda.original_owner = owner;
@@ -985,7 +1217,10 @@ impl ALife {
                 }
             }
             if !character.is_empty() && own_supplies {
-                let supplies = self.characters(core).find(&character).map(|description| description.supplies.clone());
+                let supplies = self
+                    .characters(core)
+                    .find(&character)
+                    .map(|description| description.supplies.clone());
                 if let Some(supplies) = supplies {
                     self.spawn_supplies_from(core, object, &supplies)?;
                 }
@@ -1000,7 +1235,16 @@ impl ALife {
 
     /// CALifeSimulatorBase::spawn_item: alife():create(section, position, level vertex, game
     /// vertex[, parent]).
-    pub fn spawn_item(&self, core: &Core, section: &str, position: Fvector, level_vertex: u32, game_vertex: u16, parent: u16, registration: bool) -> Option<ServerRef> {
+    pub fn spawn_item(
+        &self,
+        core: &Core,
+        section: &str,
+        position: Fvector,
+        level_vertex: u32,
+        game_vertex: u16,
+        parent: u16,
+        registration: bool,
+    ) -> Option<ServerRef> {
         let (script, object) = self.create_entity(core, section)?;
         {
             let mut o = object.borrow_mut();
@@ -1028,9 +1272,19 @@ impl ALife {
             o.game_vertex_id = owner.game_vertex_id;
         }
         self.adopt(core, script, &object);
-        let registered = if registration { self.register_object(core, &object) } else { Ok(()) };
-        if let Err(error) = registered.and_then(|()| self.spawn_supplies(core, &object)).and_then(|()| core.virtual_nothing(&object, "on_spawn", &[])) {
-            core.log(LogLevel::Error, &format!("alife: creating {}: {error}", object.borrow().name_replace));
+        let registered = if registration {
+            self.register_object(core, &object)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = registered
+            .and_then(|()| self.spawn_supplies(core, &object))
+            .and_then(|()| core.virtual_nothing(&object, "on_spawn", &[]))
+        {
+            core.log(
+                LogLevel::Error,
+                &format!("alife: creating {}: {error}", object.borrow().name_replace),
+            );
         }
         Some(object)
     }
@@ -1048,7 +1302,10 @@ impl ALife {
             }
         }
         if let Err(error) = core.virtual_nothing(object, "on_unregister", &[]) {
-            core.log(LogLevel::Error, &format!("alife: releasing {}: {error}", object.borrow().name_replace));
+            core.log(
+                LogLevel::Error,
+                &format!("alife: releasing {}: {error}", object.borrow().name_replace),
+            );
         }
         if object.borrow().online {
             self.notify(core, object, false);
@@ -1105,7 +1362,10 @@ impl ALife {
         self.on_group_member(group_id, member, true);
         // The first member gives the squad its place and pace.
         if first_member {
-            if let Some(first) = self.object(member).filter(|first| !Rc::ptr_eq(first, group)) {
+            if let Some(first) = self
+                .object(member)
+                .filter(|first| !Rc::ptr_eq(first, group))
+            {
                 let first = first.borrow();
                 if first.kind.is(Kind::Monster) {
                     let mut g = group.borrow_mut();
@@ -1140,7 +1400,10 @@ impl ALife {
         } else if object.kind.is(Kind::Group) {
             !object.online
         } else if object.kind.is(Kind::Monster) {
-            object.direct_control && !object.online && object.group_id == 0xFFFF && object.health > 0.001
+            object.direct_control
+                && !object.online
+                && object.group_id == 0xFFFF
+                && object.health > 0.001
         } else {
             false
         }
@@ -1149,7 +1412,12 @@ impl ALife {
     /// The objects that switch by themselves: people and monsters out of squads, and the squads.
     fn switchables(&self, core: &Core) -> Vec<u16> {
         if self.switchables_dirty.replace(false) {
-            let candidates: Vec<(u16, ServerRef)> = self.objects.borrow().iter().map(|(id, entry)| (*id, entry.object.clone())).collect();
+            let candidates: Vec<(u16, ServerRef)> = self
+                .objects
+                .borrow()
+                .iter()
+                .map(|(id, entry)| (*id, entry.object.clone()))
+                .collect();
             let mut switchables = Vec::new();
             for (id, object) in candidates {
                 let (parent_id, kind, group_id) = {
@@ -1179,14 +1447,24 @@ impl ALife {
     /// objects.
     pub fn is_script_zone(&self, core: &Core, object: &ServerObject) -> bool {
         // Not the classes built on the space restrictor (smart terrains, anomalies, level changers).
-        if !object.kind.is(Kind::Restrictor) || object.kind.is(Kind::SmartZone) || object.kind.is(Kind::LevelChanger) || object.kind.is(Kind::CustomZone) {
+        if !object.kind.is(Kind::Restrictor)
+            || object.kind.is(Kind::SmartZone)
+            || object.kind.is(Kind::LevelChanger)
+            || object.kind.is(Kind::CustomZone)
+        {
             return false;
         }
         if let Some(known) = self.script_zone_sections.borrow().get(&object.section_name) {
             return *known;
         }
-        let zone = core.system_ini().borrow().read_string(&object.section_name, "script_binding") == Some("bind_restrictor.bind");
-        self.script_zone_sections.borrow_mut().insert(object.section_name.clone(), zone);
+        let zone = core
+            .system_ini()
+            .borrow()
+            .read_string(&object.section_name, "script_binding")
+            == Some("bind_restrictor.bind");
+        self.script_zone_sections
+            .borrow_mut()
+            .insert(object.section_name.clone(), zone);
         zone
     }
 
@@ -1240,7 +1518,9 @@ impl ALife {
             }
             if smart_id != 0xFFFF {
                 if let Some(smart) = self.object(smart_id) {
-                    if let Some(task) = core.virtual_task(&smart, "task", &[Arg::Object(Some(monster))])? {
+                    if let Some(task) =
+                        core.virtual_task(&smart, "task", &[Arg::Object(Some(monster))])?
+                    {
                         return Ok(Some(task));
                     }
                 }
@@ -1282,9 +1562,13 @@ impl ALife {
             // Coming onto the level; and whether it is time to think.
             let think = {
                 let mut graphs = core.graphs().borrow_mut();
-                let Some(graph) = graphs.level(&level_name) else { return };
+                let Some(graph) = graphs.level(&level_name) else {
+                    return;
+                };
                 let mut creatures = self.online_creatures.borrow_mut();
-                let Some(c) = creatures.get_mut(&id) else { continue };
+                let Some(c) = creatures.get_mut(&id) else {
+                    continue;
+                };
                 if !c.placed {
                     c.placed = true;
                     c.next_think = clock.wrapping_add(u32::from(id % 16) * 60); // not all at once
@@ -1294,12 +1578,25 @@ impl ALife {
                     if let Some(group) = self.object(m.group_id).filter(|_| m.group_id != 0xFFFF) {
                         let group = group.borrow();
                         if group.kind.is(Kind::Group) {
-                            let index = group.members.iter().position(|member| *member == id).unwrap_or(0) as i32;
+                            let index = group
+                                .members
+                                .iter()
+                                .position(|member| *member == id)
+                                .unwrap_or(0) as i32;
                             if index > 0 {
-                                let angle = index as f32 * 2.39996 + f32::from(group.id % 100) * 0.0628;
+                                let angle =
+                                    index as f32 * 2.39996 + f32::from(group.id % 100) * 0.0628;
                                 let radius = 1.2 + 0.4 * (index / 6) as f32;
-                                let spread = Fvector::new(at.x + angle.cos() * radius, at.y, at.z + angle.sin() * radius);
-                                if graph.valid_vertex_id(graph.vertex_id(&[spread.x, spread.y + 1.0, spread.z])) {
+                                let spread = Fvector::new(
+                                    at.x + angle.cos() * radius,
+                                    at.y,
+                                    at.z + angle.sin() * radius,
+                                );
+                                if graph.valid_vertex_id(graph.vertex_id(&[
+                                    spread.x,
+                                    spread.y + 1.0,
+                                    spread.z,
+                                ])) {
                                     at = spread;
                                 }
                             }
@@ -1310,7 +1607,11 @@ impl ALife {
                     let system = core.system_ini();
                     let system = system.borrow();
                     let number = |section: &str, line: &str, out: &mut f32| {
-                        if let Some(f) = system.read_string(section, line).map(|v| atof(v) as f32).filter(|f| *f > 0.0) {
+                        if let Some(f) = system
+                            .read_string(section, line)
+                            .map(|v| atof(v) as f32)
+                            .filter(|f| *f > 0.0)
+                        {
                             *out = f;
                         }
                     };
@@ -1333,21 +1634,39 @@ impl ALife {
                 think
             };
             // Now and then: where its logic sends it.
-            let task = if think { self.task_of(core, &monster) } else { None };
-            let task = task.filter(|task| self.level_of_vertex(core, task.game_vertex_id) == level).map(|task| {
-                let position = if task.patrol.is_empty() { core.vertex_position(task.game_vertex_id, task.level_vertex_id) } else { task.task_position };
-                (task.level_vertex_id, position)
-            });
+            let task = if think {
+                self.task_of(core, &monster)
+            } else {
+                None
+            };
+            let task = task
+                .filter(|task| self.level_of_vertex(core, task.game_vertex_id) == level)
+                .map(|task| {
+                    let position = if task.patrol.is_empty() {
+                        core.vertex_position(task.game_vertex_id, task.level_vertex_id)
+                    } else {
+                        task.task_position
+                    };
+                    (task.level_vertex_id, position)
+                });
 
             let mut graphs = core.graphs().borrow_mut();
-            let (Some(graph), cross) = graphs.level_and_cross(&level_name) else { return };
+            let (Some(graph), cross) = graphs.level_and_cross(&level_name) else {
+                return;
+            };
             let mut creatures = self.online_creatures.borrow_mut();
-            let Some(c) = creatures.get_mut(&id) else { continue };
+            let Some(c) = creatures.get_mut(&id) else {
+                continue;
+            };
             if let Some((task_vertex, p)) = task {
                 let here = *c.walker.position();
                 let (dx, dz) = (p.x - here[0], p.z - here[2]);
                 let far = (dx * dx + dz * dz).sqrt();
-                let target = if graph.valid_vertex_id(task_vertex) { task_vertex } else { graph.vertex_near(&[p.x, p.y, p.z]) };
+                let target = if graph.valid_vertex_id(task_vertex) {
+                    task_vertex
+                } else {
+                    graph.vertex_near(&[p.x, p.y, p.z])
+                };
                 if far > 1.0 && (target != c.target_vertex || !c.walker.moving()) {
                     paths_left -= 1;
                     c.target_vertex = target;
@@ -1358,7 +1677,12 @@ impl ALife {
                 }
             }
             let last_vertex = c.walker.vertex();
-            c.walker.update(graph, delta_ms as f32 / 1000.0, if c.running { c.run_speed } else { c.walk_speed }, 4.0);
+            c.walker.update(
+                graph,
+                delta_ms as f32 / 1000.0,
+                if c.running { c.run_speed } else { c.walk_speed },
+                4.0,
+            );
             // Back to the server object: where it is on the level and on the game graph.
             let p = *c.walker.position();
             let mut m = monster.borrow_mut();
@@ -1366,7 +1690,10 @@ impl ALife {
             m.torso.x = c.walker.heading();
             if c.walker.vertex() != last_vertex && graph.valid_vertex_id(c.walker.vertex()) {
                 m.level_vertex_id = c.walker.vertex();
-                if let Some(game_vertex) = cross.map(|cross| cross.vertex(c.walker.vertex()).game_vertex).filter(|gv| *gv != INVALID_GAME_VERTEX) {
+                if let Some(game_vertex) = cross
+                    .map(|cross| cross.vertex(c.walker.vertex()).game_vertex)
+                    .filter(|gv| *gv != INVALID_GAME_VERTEX)
+                {
                     m.game_vertex_id = game_vertex;
                 }
             }
@@ -1381,7 +1708,20 @@ impl ALife {
             .filter(|(_, c)| c.placed)
             .map(|(id, c)| {
                 let p = c.walker.position();
-                OnlinePose { id: *id, position: Fvector::new(p[0], p[1], p[2]), heading: c.walker.heading(), movement: if c.walker.moving() { if c.running { 2 } else { 1 } } else { 0 } }
+                OnlinePose {
+                    id: *id,
+                    position: Fvector::new(p[0], p[1], p[2]),
+                    heading: c.walker.heading(),
+                    movement: if c.walker.moving() {
+                        if c.running {
+                            2
+                        } else {
+                            1
+                        }
+                    } else {
+                        0
+                    },
+                }
             })
             .collect()
     }
@@ -1420,7 +1760,11 @@ impl ALife {
                 Vec::new()
             }
         };
-        if let Some(first) = members.first().and_then(|first| self.object(*first)).filter(|first| !Rc::ptr_eq(first, object)) {
+        if let Some(first) = members
+            .first()
+            .and_then(|first| self.object(*first))
+            .filter(|first| !Rc::ptr_eq(first, object))
+        {
             let first = first.borrow();
             let mut group = object.borrow_mut();
             group.position = first.position;
@@ -1443,14 +1787,32 @@ impl ALife {
     /// CSE_ALifeOnlineOfflineGroup's): online within the online distance, offline past the
     /// offline distance (the switch factor's margin between them), a squad by the nearest of its
     /// members.
-    fn try_switch(&self, core: &Core, object: &ServerRef, actor: Fvector, actor_level: i32) -> Result<(), String> {
+    fn try_switch(
+        &self,
+        core: &Core,
+        object: &ServerRef,
+        actor: Fvector,
+        actor_level: i32,
+    ) -> Result<(), String> {
         let online_distance = self.switch_distance.get() * (1.0 - self.switch_factor);
         let offline_distance = self.switch_distance.get() * (1.0 + self.switch_factor);
-        let near = |o: &ServerObject, far: f32| actor_level != 0xFF && self.level_of_vertex(core, o.game_vertex_id) == actor_level && distance(o.position, actor) <= far;
+        let near = |o: &ServerObject, far: f32| {
+            actor_level != 0xFF
+                && self.level_of_vertex(core, o.game_vertex_id) == actor_level
+                && distance(o.position, actor) <= far
+        };
         let any_near = |far: f32| {
             let o = object.borrow();
             if o.kind.is(Kind::Group) {
-                o.members.iter().any(|id| self.object(*id).is_some_and(|member| if Rc::ptr_eq(&member, object) { near(&o, far) } else { near(&member.borrow(), far) }))
+                o.members.iter().any(|id| {
+                    self.object(*id).is_some_and(|member| {
+                        if Rc::ptr_eq(&member, object) {
+                            near(&o, far)
+                        } else {
+                            near(&member.borrow(), far)
+                        }
+                    })
+                })
             } else {
                 near(&o, far)
             }
@@ -1491,7 +1853,9 @@ impl ALife {
         let level_name = core.level_name();
         if !level_name.is_empty() {
             let game_vertex = actor.borrow().game_vertex_id;
-            if game_vertex == 0xFFFF || self.level_of_vertex(core, game_vertex) != self.level_id(core, &level_name) {
+            if game_vertex == 0xFFFF
+                || self.level_of_vertex(core, game_vertex) != self.level_id(core, &level_name)
+            {
                 actor.borrow_mut().game_vertex_id = 0xFFFF;
                 self.place_on_graphs(core, &actor);
             }
@@ -1500,10 +1864,18 @@ impl ALife {
         // update_switch: the people and monsters and the squads (the rest of the level's objects
         // are the level's own for now).
         for id in self.switchables(core) {
-            let Some(object) = self.object(id).filter(|object| object.borrow().parent_id == 0xFFFF) else { continue };
+            let Some(object) = self
+                .object(id)
+                .filter(|object| object.borrow().parent_id == 0xFFFF)
+            else {
+                continue;
+            };
             let actor_position = actor.borrow().position;
             if let Err(error) = self.try_switch(core, &object, actor_position, actor_level) {
-                core.log(LogLevel::Error, &format!("alife: switching {}: {error}", object.borrow().name_replace));
+                core.log(
+                    LogLevel::Error,
+                    &format!("alife: switching {}: {error}", object.borrow().name_replace),
+                );
             }
         }
         // The online people and monsters walk.
@@ -1518,8 +1890,17 @@ impl ALife {
             let cursor = self.schedule_cursor.get();
             let (object, next) = {
                 let objects = self.objects.borrow();
-                let Some((id, entry)) = objects.range(cursor..).next().or_else(|| objects.iter().next()) else { break };
-                let next = objects.range((Bound::Excluded(*id), Bound::Unbounded)).next().map_or(0, |(next, _)| *next);
+                let Some((id, entry)) = objects
+                    .range(cursor..)
+                    .next()
+                    .or_else(|| objects.iter().next())
+                else {
+                    break;
+                };
+                let next = objects
+                    .range((Bound::Excluded(*id), Bound::Unbounded))
+                    .next()
+                    .map_or(0, |(next, _)| *next);
                 (entry.object.clone(), next)
             };
             self.schedule_cursor.set(next);
@@ -1528,7 +1909,10 @@ impl ALife {
             }
             done += 1;
             if let Err(error) = core.virtual_nothing(&object, "update", &[]) {
-                core.log(LogLevel::Error, &format!("alife: {}:update: {error}", object.borrow().name_replace));
+                core.log(
+                    LogLevel::Error,
+                    &format!("alife: {}:update: {error}", object.borrow().name_replace),
+                );
             }
         }
     }
@@ -1544,9 +1928,21 @@ impl ALife {
             return;
         };
         creature.borrow_mut().killer_id = killer;
-        let killer = if killer == 0xFFFF { None } else { self.object(killer) };
-        if let Err(error) = core.virtual_nothing(&creature, "on_death", &[Arg::Object(killer.as_ref())]) {
-            core.log(LogLevel::Error, &format!("alife: {}:on_death: {error}", creature.borrow().name_replace));
+        let killer = if killer == 0xFFFF {
+            None
+        } else {
+            self.object(killer)
+        };
+        if let Err(error) =
+            core.virtual_nothing(&creature, "on_death", &[Arg::Object(killer.as_ref())])
+        {
+            core.log(
+                LogLevel::Error,
+                &format!(
+                    "alife: {}:on_death: {error}",
+                    creature.borrow().name_replace
+                ),
+            );
         }
         let group_id = {
             let mut c = creature.borrow_mut();
@@ -1560,8 +1956,11 @@ impl ALife {
             }
         };
         self.online_creatures.borrow_mut().remove(&id); // a body stays where it fell
-        // CSE_ALifeOnlineOfflineGroup::notify_on_member_death, unless the scripts took it out already.
-        if let Some(group) = self.object(group_id).filter(|group| group_id != 0xFFFF && group.borrow().kind.is(Kind::Group)) {
+                                                        // CSE_ALifeOnlineOfflineGroup::notify_on_member_death, unless the scripts took it out already.
+        if let Some(group) = self
+            .object(group_id)
+            .filter(|group| group_id != 0xFFFF && group.borrow().kind.is(Kind::Group))
+        {
             self.group_unregister_member(&group, id);
         }
         self.switchables_dirty.set(true);
@@ -1575,16 +1974,29 @@ impl ALife {
     /// CALifeMonsterDetailPathManager::target and update: an offline creature or squad on its
     /// way along the game graph to the task (none: it stays), through the vertices its terrain
     /// masks allow, at its going speed (the current level's on the actor's level) in real time.
-    pub fn move_offline(&self, core: &Core, object: &ServerRef, task: Option<&SmartTerrainTask>, going_speed: f32, level_going_speed: f32) {
+    pub fn move_offline(
+        &self,
+        core: &Core,
+        object: &ServerRef,
+        task: Option<&SmartTerrainTask>,
+        going_speed: f32,
+        level_going_speed: f32,
+    ) {
         let Some(task) = task else { return };
         // (A task's place is asked of the graphs before they are held here.)
-        let task_position = if task.patrol.is_empty() { core.vertex_position(task.game_vertex_id, task.level_vertex_id) } else { task.task_position };
+        let task_position = if task.patrol.is_empty() {
+            core.vertex_position(task.game_vertex_id, task.level_vertex_id)
+        } else {
+            task.task_position
+        };
         let now = self.game_time(core);
         let current_level = self.level_id(core, &core.level_name());
         let mut graphs = core.graphs().borrow_mut();
         let Some(graph) = graphs.game() else { return };
         let mut o = object.borrow_mut();
-        if !graph.valid_vertex_id(u32::from(task.game_vertex_id)) || !graph.valid_vertex_id(u32::from(o.game_vertex_id)) {
+        if !graph.valid_vertex_id(u32::from(task.game_vertex_id))
+            || !graph.valid_vertex_id(u32::from(o.game_vertex_id))
+        {
             return; // ePathTypeNoPath
         }
         // target
@@ -1602,7 +2014,9 @@ impl ALife {
             return;
         }
         // completed
-        if o.movement.target_game_vertex == o.game_vertex_id && o.movement.target_level_vertex == o.level_vertex_id {
+        if o.movement.target_game_vertex == o.game_vertex_id
+            && o.movement.target_level_vertex == o.level_vertex_id
+        {
             return;
         }
         // actual, else actualize: the path through the vertices its masks allow.
@@ -1611,9 +2025,15 @@ impl ALife {
             let terrain = o.terrain.clone();
             let accessible = |vertex: u32| {
                 let types = graph.vertices()[vertex as usize].vertex_types;
-                terrain.iter().any(|mask| (0..4).all(|i| mask[i] == 255 || mask[i] == types[i]))
+                terrain
+                    .iter()
+                    .any(|mask| (0..4).all(|i| mask[i] == 255 || mask[i] == types[i]))
             };
-            let found = graph.find_path_through(u32::from(o.game_vertex_id), u32::from(o.movement.target_game_vertex), Some(&accessible));
+            let found = graph.find_path_through(
+                u32::from(o.game_vertex_id),
+                u32::from(o.movement.target_game_vertex),
+                Some(&accessible),
+            );
             if found.is_empty() {
                 return;
             }
@@ -1633,10 +2053,21 @@ impl ALife {
             o.position = o.movement.target_position;
             return;
         }
-        let level_of = |vertex: u16| if u32::from(vertex) < graph.vertex_count() { i32::from(graph.vertices()[vertex as usize].level_id) } else { 0xFF };
+        let level_of = |vertex: u16| {
+            if u32::from(vertex) < graph.vertex_count() {
+                i32::from(graph.vertices()[vertex as usize].level_id)
+            } else {
+                0xFF
+            }
+        };
         let mut seconds = delta as f32 / 1000.0;
         while o.movement.path.len() > 1 {
-            let speed = (if level_of(o.game_vertex_id) == current_level { level_going_speed } else { going_speed }).max(0.01);
+            let speed = (if level_of(o.game_vertex_id) == current_level {
+                level_going_speed
+            } else {
+                going_speed
+            })
+            .max(0.01);
             let mut far = seconds / self.time_factor * speed;
             let next = o.movement.path[o.movement.path.len() - 2];
             let between = graph.edge_distance(u32::from(o.game_vertex_id), u32::from(next));
@@ -1676,7 +2107,13 @@ impl ALife {
                 task = core.virtual_task(&smart, "task", &[Arg::Object(Some(monster))])?;
             }
         }
-        self.move_offline(core, monster, task.as_ref(), travel_speed, level_travel_speed);
+        self.move_offline(
+            core,
+            monster,
+            task.as_ref(),
+            travel_speed,
+            level_travel_speed,
+        );
         Ok(())
     }
 
@@ -1726,12 +2163,19 @@ impl ALife {
 
     /// Info portions an object knows (actor: what has happened in the game).
     pub fn has_info(&self, id: u16, info: &str) -> bool {
-        self.infos.borrow().get(&id).is_some_and(|infos| infos.iter().any(|i| i == info))
+        self.infos
+            .borrow()
+            .get(&id)
+            .is_some_and(|infos| infos.iter().any(|i| i == info))
     }
 
     pub fn give_info(&self, id: u16, info: &str) {
         if !self.has_info(id, info) {
-            self.infos.borrow_mut().entry(id).or_default().push(info.to_string());
+            self.infos
+                .borrow_mut()
+                .entry(id)
+                .or_default()
+                .push(info.to_string());
         }
     }
 
@@ -1754,7 +2198,15 @@ impl ALife {
             return have;
         }
         let mut library = CharacterLibrary::default();
-        let read = |file: &str| core.host().read_file(&format!("{}/{}", core.config_dir(), file.replace('\\', "/"))).map(|bytes| from_game_bytes(&bytes));
+        let read = |file: &str| {
+            core.host()
+                .read_file(&format!(
+                    "{}/{}",
+                    core.config_dir(),
+                    file.replace('\\', "/")
+                ))
+                .map(|bytes| from_game_bytes(&bytes))
+        };
         library.load(&core.system_ini().borrow(), &read);
         let library = Rc::new(library);
         *self.characters.borrow_mut() = Some(library.clone());
@@ -1795,9 +2247,19 @@ impl ALife {
         let taken = |c: &str| self.taken_characters.borrow().contains_key(c);
         let random = |n: i32| self.random_below(n);
         let id = library.pick(&profile, Some(&taken), Some(&random));
-        let Some(c) = (if id.is_empty() { None } else { library.find(&id) }) else { return };
+        let Some(c) = (if id.is_empty() {
+            None
+        } else {
+            library.find(&id)
+        }) else {
+            return;
+        };
         // CSE_ALifeTraderAbstract::set_specific_character
-        *self.taken_characters.borrow_mut().entry(id.clone()).or_insert(0) += 1;
+        *self
+            .taken_characters
+            .borrow_mut()
+            .entry(id.clone())
+            .or_insert(0) += 1;
         let community = self.with_communities(core, |table| table.index(&c.community));
         let mut name = c.name.clone();
         // GENERATE_NAME_<set>: a first and a last name of the set's, picked at random from the string
@@ -1809,7 +2271,10 @@ impl ALife {
             let counts = {
                 let system = core.system_ini();
                 let system = system.borrow();
-                system.read_string(&section, "name_cnt").map(atoi).zip(system.read_string(&section, "last_name_cnt").map(atoi))
+                system
+                    .read_string(&section, "name_cnt")
+                    .map(atoi)
+                    .zip(system.read_string(&section, "last_name_cnt").map(atoi))
             };
             if let Some((names, last_names)) = counts {
                 let first = format!("name_{subset}_{}", self.random_below(names));
@@ -1842,29 +2307,43 @@ impl ALife {
 
     /// RELATION_REGISTRY: personal goodwill (from -> to).
     pub fn goodwill(&self, from: u16, to: u16) -> i32 {
-        self.personal_goodwill.borrow().get(&(from, to)).copied().unwrap_or(0)
+        self.personal_goodwill
+            .borrow()
+            .get(&(from, to))
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn set_goodwill(&self, core: &Core, from: u16, to: u16, goodwill: i32) {
         self.with_communities(core, |_| ());
         let [low, high] = self.personal_limits.get();
-        self.personal_goodwill.borrow_mut().insert((from, to), clamp(goodwill, low, high));
+        self.personal_goodwill
+            .borrow_mut()
+            .insert((from, to), clamp(goodwill, low, high));
     }
 
     /// RELATION_REGISTRY::ClearRelations: forgets this one's personal goodwill toward everyone.
     pub fn clear_relations(&self, from: u16) {
-        self.personal_goodwill.borrow_mut().retain(|(f, _), _| *f != from);
+        self.personal_goodwill
+            .borrow_mut()
+            .retain(|(f, _), _| *f != from);
     }
 
     /// A community's goodwill toward someone.
     pub fn community_goodwill(&self, community: i32, to: u16) -> i32 {
-        self.community_goodwill.borrow().get(&(community, to)).copied().unwrap_or(0)
+        self.community_goodwill
+            .borrow()
+            .get(&(community, to))
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn set_community_goodwill(&self, core: &Core, community: i32, to: u16, goodwill: i32) {
         self.with_communities(core, |_| ());
         let [low, high] = self.community_limits.get();
-        self.community_goodwill.borrow_mut().insert((community, to), clamp(goodwill, low, high));
+        self.community_goodwill
+            .borrow_mut()
+            .insert((community, to), clamp(goodwill, low, high));
     }
 
     pub fn community_of(&self, id: u16) -> i32 {
@@ -1882,10 +2361,16 @@ impl ALife {
     /// community to community.
     pub fn general_goodwill(&self, core: &Core, from: u16, to: u16) -> i32 {
         let (from_community, to_community) = (self.community_of(from), self.community_of(to));
-        if from_community == -1 && !self.object(from).is_some_and(|object| object.borrow().kind.is_trader()) {
+        if from_community == -1
+            && !self
+                .object(from)
+                .is_some_and(|object| object.borrow().kind.is_trader())
+        {
             return 0;
         }
-        self.goodwill(from, to) + self.community_goodwill(from_community, to) + self.with_communities(core, |table| table.relation(from_community, to_community))
+        self.goodwill(from, to)
+            + self.community_goodwill(from_community, to)
+            + self.with_communities(core, |table| table.relation(from_community, to_community))
     }
 }
 
@@ -1938,7 +2423,11 @@ impl Core {
             if let Some(group) = simulator.object(o.group_id) {
                 let group = group.borrow();
                 if group.kind.is(Kind::Group) {
-                    s.squad_index = group.members.iter().position(|member| *member == o.id).unwrap_or(0) as i32;
+                    s.squad_index = group
+                        .members
+                        .iter()
+                        .position(|member| *member == o.id)
+                        .unwrap_or(0) as i32;
                 }
             }
         }
@@ -1959,10 +2448,16 @@ impl Core {
         let simulator = Rc::new(ALife::new(self));
         *self.alife.borrow_mut() = Some(simulator.clone());
 
-        let callback = self.open_config("alife.ltx").read_string("alife", "start_game_callback").map_or_else(|| "_G.start_game_callback".to_string(), str::to_string);
+        let callback = self
+            .open_config("alife.ltx")
+            .read_string("alife", "start_game_callback")
+            .map_or_else(|| "_G.start_game_callback".to_string(), str::to_string);
         let called = self.call_function(&callback);
 
-        if let Some(bytes) = self.host().read_file(&format!("{}/spawns/all.spawn", self.data_dir())) {
+        if let Some(bytes) = self
+            .host()
+            .read_file(&format!("{}/spawns/all.spawn", self.data_dir()))
+        {
             let mut spawn = AllSpawn::default();
             if spawn.read(&bytes) {
                 let spawn = Rc::new(spawn);
@@ -1999,9 +2494,15 @@ impl Core {
 
     /// The simulator in a line, for the log.
     pub fn describe_alife(&self) -> String {
-        let Some(alife) = self.alife() else { return "no game started".to_string() };
+        let Some(alife) = self.alife() else {
+            return "no game started".to_string();
+        };
         let (mut squads, mut creatures, mut online, mut smarts) = (0, 0, 0, 0);
-        let objects: Vec<ServerRef> = alife.ids().into_iter().filter_map(|id| alife.object(id)).collect();
+        let objects: Vec<ServerRef> = alife
+            .ids()
+            .into_iter()
+            .filter_map(|id| alife.object(id))
+            .collect();
         for object in &objects {
             let o = object.borrow();
             if o.kind.is(Kind::Group) {
@@ -2014,7 +2515,12 @@ impl Core {
             }
         }
         let actor = alife.actor();
-        let level = actor.as_ref().map_or_else(String::new, |actor| alife.level_name(self, alife.level_of_vertex(self, actor.borrow().game_vertex_id)));
+        let level = actor.as_ref().map_or_else(String::new, |actor| {
+            alife.level_name(
+                self,
+                alife.level_of_vertex(self, actor.borrow().game_vertex_id),
+            )
+        });
         let mut text = format!(
             "{} objects: {squads} squads, {creatures} people and monsters ({online} online), {smarts} smart terrains; the actor on {}",
             alife.object_count(),
@@ -2026,31 +2532,46 @@ impl Core {
             let a = actor.borrow();
             (a.position, a.game_vertex_id)
         };
-        text += &format!(" at ({:.1}, {:.1}, {:.1}), game vertex {}", actor_position.x, actor_position.y, actor_position.z, actor_vertex);
+        text += &format!(
+            " at ({:.1}, {:.1}, {:.1}), game vertex {}",
+            actor_position.x, actor_position.y, actor_position.z, actor_vertex
+        );
         let actor_level = alife.level_of_vertex(self, actor_vertex);
         let mut nearest: Option<(ServerRef, f32)> = None;
         let mut on_level = 0;
         for object in &objects {
             let o = object.borrow();
-            if o.id == 0 || !o.kind.is(Kind::Creature) || alife.level_of_vertex(self, o.game_vertex_id) != actor_level {
+            if o.id == 0
+                || !o.kind.is(Kind::Creature)
+                || alife.level_of_vertex(self, o.game_vertex_id) != actor_level
+            {
                 continue;
             }
             on_level += 1;
             let far = distance(o.position, actor_position);
-            if nearest.as_ref().is_none_or(|(_, nearest_far)| far < *nearest_far) {
+            if nearest
+                .as_ref()
+                .is_none_or(|(_, nearest_far)| far < *nearest_far)
+            {
                 nearest = Some((object.clone(), far));
             }
         }
         text += &format!("; {on_level} people and monsters on its level");
         if let Some((nearest, far)) = nearest {
-            let can_switch_online = self.virtual_bool(&nearest, "can_switch_online").unwrap_or(false);
+            let can_switch_online = self
+                .virtual_bool(&nearest, "can_switch_online")
+                .unwrap_or(false);
             let n = nearest.borrow();
             text += &format!(
                 ", the nearest {far:.0} m away (switch distance {:.0} m): {}{}{}{}",
                 alife.switch_distance(),
                 n.name_replace,
                 if n.online { " (online)" } else { "" },
-                if can_switch_online { "" } else { " (can't switch online)" },
+                if can_switch_online {
+                    ""
+                } else {
+                    " (can't switch online)"
+                },
                 if n.parent_id != 0xFFFF { " (held)" } else { "" }
             );
         }
@@ -2085,7 +2606,14 @@ mod tests {
         function se_dog:can_switch_online() return self.allowed == true end";
 
     fn game() -> crate::Engine {
-        let (mut engine, log) = engine(&[("configs/system.ltx", SYSTEM), ("configs/alife.ltx", "[alife]\nswitch_distance = 100\nobjects_per_update = 3\n"), ("scripts/_g.script", SCRIPTS)]);
+        let (mut engine, log) = engine(&[
+            ("configs/system.ltx", SYSTEM),
+            (
+                "configs/alife.ltx",
+                "[alife]\nswitch_distance = 100\nobjects_per_update = 3\n",
+            ),
+            ("scripts/_g.script", SCRIPTS),
+        ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
         engine
@@ -2099,9 +2627,18 @@ mod tests {
     fn a_game_without_a_spawn_has_its_actor() {
         let mut engine = game();
         let alife = engine.alife().unwrap();
-        assert!(!alife.has_spawn() && alife.object_count() == 1 && alife.switch_distance() == 100.0);
+        assert!(
+            !alife.has_spawn() && alife.object_count() == 1 && alife.switch_distance() == 100.0
+        );
         let actor = alife.actor().unwrap();
-        assert_eq!((actor.borrow().id, actor.borrow().name_replace.as_str(), actor.borrow().version), (0, "actor", 128));
+        assert_eq!(
+            (
+                actor.borrow().id,
+                actor.borrow().name_replace.as_str(),
+                actor.borrow().version
+            ),
+            (0, "actor", 128)
+        );
         // The simulator was there for the scripts' callback, and the actor is the scripts' too.
         assert_eq!(run(&mut engine, "return log[1], alife():actor():name(), rawequal(alife():actor(), alife():object(0)), alife():object(1)"), vec![Value::Str("callback userdata".into()), Value::Str("actor".into()), Value::Bool(true), Value::Nil]);
         assert_eq!(engine.describe_alife(), "1 objects: 0 squads, 0 people and monsters (0 online), 0 smart terrains; the actor on no level at (0.0, 0.0, 0.0), game vertex 65535; 0 people and monsters on its level");
@@ -2119,9 +2656,29 @@ mod tests {
              return rifle.id, rifle:name(), rifle:get_ammo_elapsed(), bread.id, bread.parent_id, bread.position.x, bread.m_game_vertex_id, a:create('bread', vector(), 0, 0, 500), a:create('nothing', vector(), 0, 0), a:create('no_such_section', vector(), 0, 0)",
         );
         // The lowest free ids; a weapon comes loaded; what is carried is where its owner is.
-        assert_eq!(made, vec![Value::Number(1.0), Value::Str("rifle0001".into()), Value::Number(30.0), Value::Number(2.0), Value::Number(1.0), Value::Number(1.0), Value::Number(20.0), Value::Nil, Value::Nil, Value::Nil]);
+        assert_eq!(
+            made,
+            vec![
+                Value::Number(1.0),
+                Value::Str("rifle0001".into()),
+                Value::Number(30.0),
+                Value::Number(2.0),
+                Value::Number(1.0),
+                Value::Number(1.0),
+                Value::Number(20.0),
+                Value::Nil,
+                Value::Nil,
+                Value::Nil
+            ]
+        );
         let alife = engine.alife().unwrap();
-        assert_eq!((alife.object_count(), alife.object(1).unwrap().borrow().children.clone()), (4, vec![2, 3]));
+        assert_eq!(
+            (
+                alife.object_count(),
+                alife.object(1).unwrap().borrow().children.clone()
+            ),
+            (4, vec![2, 3])
+        );
         // Released with its children; the ids are free again.
         assert_eq!(run(&mut engine, "local a = alife() a:release(a:object(1), true) return a:object(1), a:object(2), a:create('bread', vector(), 0, 0).id"), vec![Value::Nil, Value::Nil, Value::Number(1.0)]);
         assert_eq!(alife.object_count(), 2);
@@ -2148,17 +2705,47 @@ mod tests {
              for member in squad:squad_members() do members[#members + 1] = member.id .. tostring(rawequal(member.object, dog)) end
              return dog.id, dog.group_id, squad:commander_id(), squad.position.x, table.concat(members), log[2], dog:clsid() == clsid.dog_s, dog:can_switch_online()",
         );
-        assert_eq!(made, vec![Value::Number(2.0), Value::Number(1.0), Value::Number(2.0), Value::Number(9.0), Value::Str("2true".into()), Value::Str("registered dog0002".into()), Value::Bool(true), Value::Bool(false)]);
+        assert_eq!(
+            made,
+            vec![
+                Value::Number(2.0),
+                Value::Number(1.0),
+                Value::Number(2.0),
+                Value::Number(9.0),
+                Value::Str("2true".into()),
+                Value::Str("registered dog0002".into()),
+                Value::Bool(true),
+                Value::Bool(false)
+            ]
+        );
         // A death is told to the object (the engine's own on_death under the script class), and
         // takes it out of its squad; released, the script's on_unregister runs.
         engine.alife_died(2, 0xFFFF);
         let alife = engine.alife().unwrap();
         let dog = alife.object(2).unwrap();
-        assert_eq!((dog.borrow().health, dog.borrow().killer_id, dog.borrow().group_id, alife.object(1).unwrap().borrow().members.len()), (-1.0, 2, 0xFFFF, 0));
-        assert_eq!(run(&mut engine, "alife():release(alife():object(2)) return log[#log], alife():object(2)"), vec![Value::Str("unregistered dog0002".into()), Value::Nil]);
+        assert_eq!(
+            (
+                dog.borrow().health,
+                dog.borrow().killer_id,
+                dog.borrow().group_id,
+                alife.object(1).unwrap().borrow().members.len()
+            ),
+            (-1.0, 2, 0xFFFF, 0)
+        );
+        assert_eq!(
+            run(
+                &mut engine,
+                "alife():release(alife():object(2)) return log[#log], alife():object(2)"
+            ),
+            vec![Value::Str("unregistered dog0002".into()), Value::Nil]
+        );
         // The scheduler and the switches run with nothing to do.
         engine.update_alife(33);
-        assert!(log.borrow().iter().all(|line| !line.starts_with("Error")), "{:?}", log.borrow());
+        assert!(
+            log.borrow().iter().all(|line| !line.starts_with("Error")),
+            "{:?}",
+            log.borrow()
+        );
     }
 
     #[test]
@@ -2167,12 +2754,23 @@ mod tests {
         let alife = engine.alife().unwrap();
         alife.give_info(0, "met_someone");
         alife.give_info(0, "met_someone");
-        assert!(alife.has_info(0, "met_someone") && !alife.has_info(1, "met_someone") && alife.known_infos(0).unwrap().len() == 1);
+        assert!(
+            alife.has_info(0, "met_someone")
+                && !alife.has_info(1, "met_someone")
+                && alife.known_infos(0).unwrap().len() == 1
+        );
         alife.disable_info(0, "met_someone");
         assert!(!alife.has_info(0, "met_someone"));
         alife.set_goodwill(&engine, 3, 0, 5000);
         alife.set_goodwill(&engine, 3, 4, -9000);
-        assert_eq!((alife.goodwill(3, 0), alife.goodwill(3, 4), alife.goodwill(0, 3)), (1000, -3000, 0));
+        assert_eq!(
+            (
+                alife.goodwill(3, 0),
+                alife.goodwill(3, 4),
+                alife.goodwill(0, 3)
+            ),
+            (1000, -3000, 0)
+        );
         alife.clear_relations(3);
         assert_eq!(alife.goodwill(3, 0), 0);
     }

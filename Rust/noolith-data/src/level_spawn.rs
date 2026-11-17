@@ -42,7 +42,18 @@ pub struct SpawnObject {
 
 impl Default for SpawnObject {
     fn default() -> SpawnObject {
-        SpawnObject { section: String::new(), name: String::new(), position: [0.0; 3], angles: [0.0; 3], transform: [0.0; 12], version: 0, id: 0xFFFF, parent: 0xFFFF, strings: Vec::new(), state: Vec::new() }
+        SpawnObject {
+            section: String::new(),
+            name: String::new(),
+            position: [0.0; 3],
+            angles: [0.0; 3],
+            transform: [0.0; 12],
+            version: 0,
+            id: 0xFFFF,
+            parent: 0xFFFF,
+            strings: Vec::new(),
+            state: Vec::new(),
+        }
     }
 }
 
@@ -76,7 +87,9 @@ pub fn xray_matrix_to_unreal(m: &[f32; 16]) -> [f32; 12] {
     // X-Ray rows i (0-2), j (4-6), k (8-10), c (12-14); Unreal rows X = perm(k), Y = perm(i), Z = perm(j)
     let perm = |o: usize, s: f32| [m[o + 2] * s, m[o] * s, m[o + 1] * s];
     let (x, y, z, t) = (perm(8, 1.0), perm(0, 1.0), perm(4, 1.0), perm(12, 100.0));
-    [x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2], t[0], t[1], t[2]]
+    [
+        x[0], x[1], x[2], y[0], y[1], y[2], z[0], z[1], z[2], t[0], t[1], t[2],
+    ]
 }
 
 /// X-Ray Fmatrix::setXYZ(angles) with translation (X-Ray metres) -> 12-float Unreal transform.
@@ -105,7 +118,11 @@ fn read_state(r: &mut ByteReader, version: u16) -> Result<Vec<u8>, String> {
         r.u16()?;
     }
     if version > 70 {
-        let client_data = if version > 93 { usize::from(r.u16()?) } else { usize::from(r.u8()?) };
+        let client_data = if version > 93 {
+            usize::from(r.u16()?)
+        } else {
+            usize::from(r.u8()?)
+        };
         r.skip(client_data)?;
     }
     if version > 79 {
@@ -132,7 +149,11 @@ fn read_object(mut r: ByteReader) -> Result<Option<SpawnObject>, String> {
     if r.u16()? != M_SPAWN {
         return Ok(None);
     }
-    let mut o = SpawnObject { section: r.string_z(), name: r.string_z(), ..SpawnObject::default() };
+    let mut o = SpawnObject {
+        section: r.string_z(),
+        name: r.string_z(),
+        ..SpawnObject::default()
+    };
     r.u8()?; // game id
     r.u8()?; // RP
     let position: [f32; 3] = r.get()?;
@@ -164,7 +185,11 @@ fn read_object(mut r: ByteReader) -> Result<Option<SpawnObject>, String> {
 /// Parses level.spawn. Packets that don't decode are skipped.
 pub fn read_level_spawn(data: &[u8]) -> Vec<SpawnObject> {
     // (A truncated packet is an error: skipped.)
-    ByteReader::new(data).chunks_with_ids().into_iter().filter_map(|(_, chunk)| read_object(chunk).ok().flatten()).collect()
+    ByteReader::new(data)
+        .chunks_with_ids()
+        .into_iter()
+        .filter_map(|(_, chunk)| read_object(chunk).ok().flatten())
+        .collect()
 }
 
 pub fn read_static_particles(data: &[u8]) -> Vec<StaticParticle> {
@@ -184,7 +209,10 @@ pub fn read_static_particles(data: &[u8]) -> Vec<StaticParticle> {
             let effect = r.string_z();
             let mut m: [f32; 16] = r.get()?;
             m[13] += 0.01; // as the game does
-            Ok(StaticParticle { effect, transform: xray_matrix_to_unreal(&m) })
+            Ok(StaticParticle {
+                effect,
+                transform: xray_matrix_to_unreal(&m),
+            })
         };
         if let Ok(particle) = read() {
             out.push(particle);
@@ -205,7 +233,13 @@ mod tests {
     }
 
     /// A spawn packet of version 128 (Call of Pripyat's), with an entity state.
-    fn packet(section: &str, name: &str, position: [f32; 3], angles: [f32; 3], state: &[u8]) -> Vec<u8> {
+    fn packet(
+        section: &str,
+        name: &str,
+        position: [f32; 3],
+        angles: [f32; 3],
+        state: &[u8],
+    ) -> Vec<u8> {
         let mut out = M_SPAWN.to_le_bytes().to_vec();
         out.extend_from_slice(section.as_bytes());
         out.push(0);
@@ -227,31 +261,65 @@ mod tests {
     fn transforms() {
         // Identity rotation at X-Ray (1, 2, 3) m.
         let t = xray_angles_to_unreal(&[0.0; 3], &[1.0, 2.0, 3.0]);
-        assert_eq!(t, [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 300.0, 100.0, 200.0]);
+        assert_eq!(
+            t,
+            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 300.0, 100.0, 200.0]
+        );
         // A yaw of 90 degrees: X-Ray's x axis (Unreal Y) turns to +z (Unreal X, forward).
         let t = xray_angles_to_unreal(&[0.0, std::f32::consts::FRAC_PI_2, 0.0], &[0.0; 3]);
-        assert!((t[3] - 1.0).abs() < 1e-6 && t[4].abs() < 1e-6 && (t[1] + 1.0).abs() < 1e-6 && (t[8] - 1.0).abs() < 1e-6);
+        assert!(
+            (t[3] - 1.0).abs() < 1e-6
+                && t[4].abs() < 1e-6
+                && (t[1] + 1.0).abs() < 1e-6
+                && (t[8] - 1.0).abs() < 1e-6
+        );
     }
 
     #[test]
     fn level_spawn_packets() {
         let state = b"\x05\0dynamics\\box\\box_1a\0\x01\x02ab\0sound\\x\0";
         let file = [
-            chunk(0, &packet("physic_object", "zat_box_01", [1.0, 2.0, 3.0], [0.0; 3], state)),
-            chunk(1, &[9, 9, 9]),                                                    // not a spawn packet
-            chunk(2, &packet("medkit", "", [0.0; 3], [0.0; 3], b"")[..20]),          // cut short
-            chunk(0x8000_0003, &packet("x", "y", [0.0; 3], [0.0; 3], b"")),          // flagged compressed
-            chunk(4, &packet("medkit", "", [4.0, 5.0, 6.0], [0.1, 0.2, 0.3], b"\x01")),
+            chunk(
+                0,
+                &packet(
+                    "physic_object",
+                    "zat_box_01",
+                    [1.0, 2.0, 3.0],
+                    [0.0; 3],
+                    state,
+                ),
+            ),
+            chunk(1, &[9, 9, 9]), // not a spawn packet
+            chunk(2, &packet("medkit", "", [0.0; 3], [0.0; 3], b"")[..20]), // cut short
+            chunk(0x8000_0003, &packet("x", "y", [0.0; 3], [0.0; 3], b"")), // flagged compressed
+            chunk(
+                4,
+                &packet("medkit", "", [4.0, 5.0, 6.0], [0.1, 0.2, 0.3], b"\x01"),
+            ),
         ]
         .concat();
         let objects = read_level_spawn(&file);
         assert_eq!(objects.len(), 2);
         let box_ = &objects[0];
-        assert!(box_.section == "physic_object" && box_.name == "zat_box_01" && box_.version == 128 && box_.id == 7 && box_.parent == 0xFFFF);
+        assert!(
+            box_.section == "physic_object"
+                && box_.name == "zat_box_01"
+                && box_.version == 128
+                && box_.id == 7
+                && box_.parent == 0xFFFF
+        );
         assert_eq!(box_.position, [300.0, 100.0, 200.0]);
-        assert_eq!(box_.strings, ["zat_box_01", "dynamics\\box\\box_1a", "sound\\x"]);
+        assert_eq!(
+            box_.strings,
+            ["zat_box_01", "dynamics\\box\\box_1a", "sound\\x"]
+        );
         assert_eq!(box_.state, state);
-        assert!(objects[1].section == "medkit" && objects[1].strings.is_empty() && objects[1].state == [1] && objects[1].angles == [0.1, 0.2, 0.3]);
+        assert!(
+            objects[1].section == "medkit"
+                && objects[1].strings.is_empty()
+                && objects[1].state == [1]
+                && objects[1].angles == [0.1, 0.2, 0.3]
+        );
         assert!(read_level_spawn(b"junk").is_empty());
     }
 
@@ -267,8 +335,22 @@ mod tests {
         let particles = read_static_particles(&[chunk(0, &old), chunk(1, &old[..30])].concat());
         assert_eq!(particles.len(), 1);
         assert_eq!(particles[0].effect, "zones\\zone_thermal_idle");
-        assert_eq!(particles[0].transform[9..], [300.0, 100.0, (2.0f32 + 0.01) * 100.0]);
-        let particles = read_static_particles(&[chunk(0, &1u32.to_le_bytes()), chunk(1, &new), chunk(2, &new)].concat());
-        assert!(particles.len() == 2 && particles[1].effect == "zones\\zone_thermal_idle" && particles[1].transform[..3] == [1.0, 0.0, 0.0]);
+        assert_eq!(
+            particles[0].transform[9..],
+            [300.0, 100.0, (2.0f32 + 0.01) * 100.0]
+        );
+        let particles = read_static_particles(
+            &[
+                chunk(0, &1u32.to_le_bytes()),
+                chunk(1, &new),
+                chunk(2, &new),
+            ]
+            .concat(),
+        );
+        assert!(
+            particles.len() == 2
+                && particles[1].effect == "zones\\zone_thermal_idle"
+                && particles[1].transform[..3] == [1.0, 0.0, 0.0]
+        );
     }
 }

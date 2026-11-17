@@ -93,7 +93,10 @@ const OC_DCT_CW_MAG_SHIFT: i32 = 21;
 
 /// Pack the given fields into a code word.
 const fn cw(eobs: i32, rlen: i32, mag: i32, flip: i32) -> i32 {
-    eobs << OC_DCT_CW_EOB_SHIFT | rlen << OC_DCT_CW_RLEN_SHIFT | flip << OC_DCT_CW_FLIP_BIT | (mag - flip) << OC_DCT_CW_MAG_SHIFT
+    eobs << OC_DCT_CW_EOB_SHIFT
+        | rlen << OC_DCT_CW_RLEN_SHIFT
+        | flip << OC_DCT_CW_FLIP_BIT
+        | (mag - flip) << OC_DCT_CW_MAG_SHIFT
 }
 
 /// A special code word value that signals the end of the frame (a long EOB run of zero).
@@ -441,7 +444,11 @@ impl DecCtx {
                     // [qi][pli][qti], and so adds up other tables than it means to: the ones
                     // of quality indices 0 to 12. The same tables are added up here.)
                     let table = &state.dequant_tables[qti * 6 + pli * 2 + qi];
-                    qsum += (i32::from(table[12]) + i32::from(table[17]) + i32::from(table[18]) + i32::from(table[24])) << i32::from(pli == 0);
+                    qsum += (i32::from(table[12])
+                        + i32::from(table[17])
+                        + i32::from(table[18])
+                        + i32::from(table[24]))
+                        << i32::from(pli == 0);
                 }
             }
             pp_sharp_mod[qi] = -(qsum >> 11);
@@ -663,7 +670,11 @@ impl DecCtx {
         if npartial < self.state.nsbs {
             self.coded_sb_flags_unpack(opb);
         }
-        let mut flag = if npartial > 0 { opb.read1() == 0 } else { false };
+        let mut flag = if npartial > 0 {
+            opb.read1() == 0
+        } else {
+            false
+        };
         let state = &mut self.state;
         let mut sbi = 0usize;
         let mut nsbs = 0usize;
@@ -698,7 +709,8 @@ impl DecCtx {
                                     ncoded_fragis += 1;
                                 } else {
                                     nuncoded_fragis += 1;
-                                    state.coded_fragis[(uncoded_fragis - nuncoded_fragis) as usize] = fragi;
+                                    state.coded_fragis
+                                        [(uncoded_fragis - nuncoded_fragis) as usize] = fragi;
                                 }
                                 state.frags[fragi as usize].coded = coded;
                             }
@@ -736,7 +748,11 @@ impl DecCtx {
                 let coded = (0..4).any(|bi| state.frags[state.mb_maps[mbi][0][bi] as usize].coded);
                 if coded {
                     // We found one, decode a mode.
-                    let mode = if mode_scheme == 7 { clc_mode_unpack(opb) } else { vlc_mode_unpack(opb) };
+                    let mode = if mode_scheme == 7 {
+                        clc_mode_unpack(opb)
+                    } else {
+                        vlc_mode_unpack(opb)
+                    };
                     state.mb_modes[mbi] = alphabet[mode] as i8;
                 } else {
                     // There were none: INTER_NOMV is forced.
@@ -753,7 +769,11 @@ impl DecCtx {
         let pixel_fmt = state.pixel_fmt;
         let clc = opb.read1() != 0;
         let mv_comp_unpack = |opb: &mut PackBuf| -> i8 {
-            (if clc { clc_mv_comp_unpack(opb) } else { vlc_mv_comp_unpack(opb) }) as i8
+            (if clc {
+                clc_mv_comp_unpack(opb)
+            } else {
+                vlc_mv_comp_unpack(opb)
+            }) as i8
         };
         let map_idxs = &OC_MB_MAP_IDXS[pixel_fmt];
         let map_nidxs = OC_MB_MAP_NIDXS[pixel_fmt];
@@ -945,7 +965,12 @@ impl DecCtx {
     /// `ntoks_left` is the number of tokens left to be decoded in each color plane for each
     /// coefficient, updated as EOB tokens and zero run tokens are decoded. Returns the length
     /// of any outstanding EOB run.
-    fn dc_coeff_unpack(&mut self, opb: &mut PackBuf, huff_idxs: [usize; 2], ntoks_left: &mut [[isize; 64]; 3]) -> isize {
+    fn dc_coeff_unpack(
+        &mut self,
+        opb: &mut PackBuf,
+        huff_idxs: [usize; 2],
+        ntoks_left: &mut [[isize; 64]; 3],
+    ) -> isize {
         let mut ncoded_fragis = 0isize;
         let mut fragii = 0isize;
         let mut eobs = 0isize;
@@ -1017,7 +1042,14 @@ impl DecCtx {
     /// while unpacking, and so is somewhat simpler than unpacking the DC coefficient tokens.
     /// `eobs` is the length of any outstanding EOB run from previous coefficients; returns
     /// the length of any outstanding EOB run.
-    fn ac_coeff_unpack(&mut self, opb: &mut PackBuf, zzi: usize, huff_idxs: [usize; 2], ntoks_left: &mut [[isize; 64]; 3], mut eobs: isize) -> isize {
+    fn ac_coeff_unpack(
+        &mut self,
+        opb: &mut PackBuf,
+        zzi: usize,
+        huff_idxs: [usize; 2],
+        ntoks_left: &mut [[isize; 64]; 3],
+        mut eobs: isize,
+    ) -> isize {
         let mut ti = self.dct_tokens_count;
         for pli in 0..3 {
             let mut run_counts = [0isize; 64];
@@ -1056,7 +1088,8 @@ impl DecCtx {
             // Finally, subtract off the number of coefficients that have been accounted for
             // by runs started in this coefficient.
             for rli in (0..64 - zzi).rev() {
-                ntoks_left[pli][zzi + rli] = ntoks_left[pli][zzi + rli].wrapping_sub(run_counts[rli]);
+                ntoks_left[pli][zzi + rli] =
+                    ntoks_left[pli][zzi + rli].wrapping_sub(run_counts[rli]);
             }
         }
         self.dct_tokens_count = ti;
@@ -1118,7 +1151,9 @@ impl DecCtx {
             }
             Some(dc_qis) => {
                 // Update the DC quantization index of each coded block.
-                let ncoded_fragis = (state.ncoded_fragis[0] + state.ncoded_fragis[1] + state.ncoded_fragis[2]) as usize;
+                let ncoded_fragis = (state.ncoded_fragis[0]
+                    + state.ncoded_fragis[1]
+                    + state.ncoded_fragis[2]) as usize;
                 let qi0 = state.qis[0];
                 for &fragi in &state.coded_fragis[..ncoded_fragis] {
                     dc_qis[fragi as usize] = qi0;
@@ -1159,13 +1194,35 @@ impl DecCtx {
             if !chroma {
                 // If chroma processing is disabled, just use the PP luma plane.
                 let stride = -frame_width;
-                self.pp_frame_buf[0] =
-                    ImgGeom { width: frame_width, height: frame_height, stride, data: (1 - frame_height) as isize * stride as isize };
+                self.pp_frame_buf[0] = ImgGeom {
+                    width: frame_width,
+                    height: frame_height,
+                    stride,
+                    data: (1 - frame_height) as isize * stride as isize,
+                };
             } else {
                 // Otherwise, set up pointers to all three PP planes.
-                self.pp_frame_buf[0] = ImgGeom { width: frame_width, height: frame_height, stride: frame_width, data: 0 }.flip();
-                self.pp_frame_buf[1] = ImgGeom { width: c_w, height: c_h, stride: c_w, data: y_sz as isize }.flip();
-                self.pp_frame_buf[2] = ImgGeom { width: c_w, height: c_h, stride: c_w, data: (y_sz + c_sz) as isize }.flip();
+                self.pp_frame_buf[0] = ImgGeom {
+                    width: frame_width,
+                    height: frame_height,
+                    stride: frame_width,
+                    data: 0,
+                }
+                .flip();
+                self.pp_frame_buf[1] = ImgGeom {
+                    width: c_w,
+                    height: c_h,
+                    stride: c_w,
+                    data: y_sz as isize,
+                }
+                .flip();
+                self.pp_frame_buf[2] = ImgGeom {
+                    width: c_w,
+                    height: c_h,
+                    stride: c_w,
+                    data: (y_sz + c_sz) as isize,
+                }
+                .flip();
                 self.pp_frame_src[1] = PlaneBuf::Pp;
                 self.pp_frame_src[2] = PlaneBuf::Pp;
             }
@@ -1220,7 +1277,8 @@ impl DecCtx {
         for pli in 0..3 {
             for qii in 0..usize::from(self.state.nqis) {
                 for qti in 0..2 {
-                    pipe.dequant[pli][qii][qti] = dequant_index(usize::from(self.state.qis[qii]), pli, qti);
+                    pipe.dequant[pli][qii][qti] =
+                        dequant_index(usize::from(self.state.qis[qii]), pli, qti);
                 }
             }
         }
@@ -1235,7 +1293,8 @@ impl DecCtx {
             // the user-requested level.
             pipe.pp_level = OC_PP_LEVEL_DISABLED;
             self.pp_frame_buf = self.state.ref_frame_bufs;
-            self.pp_frame_src = [PlaneBuf::Ref(self.state.ref_frame_idx[OC_FRAME_SELF] as usize); 3];
+            self.pp_frame_src =
+                [PlaneBuf::Ref(self.state.ref_frame_idx[OC_FRAME_SELF] as usize); 3];
         }
         pipe
     }
@@ -1281,7 +1340,11 @@ impl DecCtx {
                 let mut ul_ref = -1;
                 let mut u_ref = ref_of(frags, up(fragi));
                 for fragx in 0..nhfrags {
-                    let ur_ref = if fragx + 1 >= nhfrags { -1 } else { ref_of(frags, up(fragi) + 1) };
+                    let ur_ref = if fragx + 1 >= nhfrags {
+                        -1
+                    } else {
+                        ref_of(frags, up(fragi) + 1)
+                    };
                     if frags[fragi].coded {
                         let reference = OC_FRAME_FOR_MODE[usize::from(frags[fragi].mb_mode)] as i32;
                         let dc = |fragi: usize| i32::from(frags[fragi].dc);
@@ -1299,7 +1362,10 @@ impl DecCtx {
                             8 => dc(up(fragi) + 1),
                             9 | 11 | 13 => (75 * dc(fragi - 1) + 53 * dc(up(fragi) + 1)) / 128,
                             10 => (dc(up(fragi) - 1) + dc(up(fragi) + 1)) / 2,
-                            14 => (3 * (dc(up(fragi) - 1) + dc(up(fragi) + 1)) + 10 * dc(up(fragi))) / 16,
+                            14 => {
+                                (3 * (dc(up(fragi) - 1) + dc(up(fragi) + 1)) + 10 * dc(up(fragi)))
+                                    / 16
+                            }
                             7 | 15 => {
                                 let p0 = dc(fragi - 1);
                                 let p1 = dc(up(fragi) - 1);
@@ -1333,7 +1399,8 @@ impl DecCtx {
         }
         pipe.ncoded_fragis[pli] = ncoded_fragis;
         // Also save the number of uncoded fragments so we know how many to copy.
-        pipe.nuncoded_fragis[pli] = (fragy_end - fragy0) as isize * nhfrags as isize - ncoded_fragis;
+        pipe.nuncoded_fragis[pli] =
+            (fragy_end - fragy0) as isize * nhfrags as isize - ncoded_fragis;
     }
 
     /// Reconstructs all coded fragments in a single MCU (one or two super block rows). This
@@ -1349,12 +1416,16 @@ impl DecCtx {
         let ncoded_fragis = pipe.ncoded_fragis[pli] as usize;
         let ti = &mut pipe.ti[pli];
         let eob_runs = &mut pipe.eob_runs[pli];
-        let dc_quant = [state.dequant_tables[pipe.dequant[pli][0][0]][0], state.dequant_tables[pipe.dequant[pli][0][1]][0]];
+        let dc_quant = [
+            state.dequant_tables[pipe.dequant[pli][0][0]][0],
+            state.dequant_tables[pipe.dequant[pli][0][1]][0],
+        ];
         for &fragi in &state.coded_fragis[coded_fragis..coded_fragis + ncoded_fragis] {
             let fragi = fragi as usize;
             let mut dct_coeffs = [0i16; 64];
             let qti = usize::from(state.frags[fragi].mb_mode != INTRA);
-            let ac_quant = &state.dequant_tables[pipe.dequant[pli][usize::from(state.frags[fragi].qii)][qti]];
+            let ac_quant =
+                &state.dequant_tables[pipe.dequant[pli][usize::from(state.frags[fragi].qii)][qti]];
             // Decode the AC coefficients.
             let mut last_zzi = 0;
             let mut zzi = 0usize;
@@ -1391,19 +1462,32 @@ impl DecCtx {
                 // (The C library's zig-zag table sends an index past the end of the block,
                 // which a corrupt stream can make, to a dumping ground.)
                 if zzi < 64 {
-                    dct_coeffs[usize::from(OC_FZIG_ZAG[zzi])] = (coeff * i32::from(ac_quant[zzi])) as i16;
+                    dct_coeffs[usize::from(OC_FZIG_ZAG[zzi])] =
+                        (coeff * i32::from(ac_quant[zzi])) as i16;
                 }
                 zzi += usize::from(eob == 0);
             }
             dct_coeffs[0] = state.frags[fragi].dc;
-            state.frag_recon(frame, fragi, pli, &mut dct_coeffs, last_zzi as i32, dc_quant[qti]);
+            state.frag_recon(
+                frame,
+                fragi,
+                pli,
+                &mut dct_coeffs,
+                last_zzi as i32,
+                dc_quant[qti],
+            );
         }
         pipe.coded_fragis[pli] += ncoded_fragis as isize;
         // Right now the reconstructed MCU has only the coded blocks in it. Copy the uncoded
         // blocks from the previous reference frame.
         pipe.uncoded_fragis[pli] -= pipe.nuncoded_fragis[pli];
         let from = pipe.uncoded_fragis[pli] as usize;
-        state.frag_copy_list(frame, &state.coded_fragis[from..from + pipe.nuncoded_fragis[pli] as usize], OC_FRAME_PREV, pli);
+        state.frag_copy_list(
+            frame,
+            &state.coded_fragis[from..from + pipe.nuncoded_fragis[pli] as usize],
+            OC_FRAME_PREV,
+            pli,
+        );
     }
 
     /// The out-of-loop deblocking filter, on the fragment rows from `fragy0` up to
@@ -1412,7 +1496,11 @@ impl DecCtx {
         let dst_plane = self.pp_frame_buf[pli];
         let src_plane = self.state.ref_frame_bufs[pli];
         let fplane = self.state.fplanes[pli];
-        let (Some(pp), Some(variances), Some(dc_qis)) = (self.pp_frame_data.as_mut(), self.variances.as_mut(), self.dc_qis.as_ref()) else {
+        let (Some(pp), Some(variances), Some(dc_qis)) = (
+            self.pp_frame_data.as_mut(),
+            self.variances.as_mut(),
+            self.dc_qis.as_ref(),
+        ) else {
             return;
         };
         let nhfrags = fplane.nhfrags as usize;
@@ -1433,7 +1521,8 @@ impl DecCtx {
         let mut src = src_plane.data + y as isize * src_ystride;
         let width = dst_plane.width as usize;
         while y < 4 {
-            pp[dst as usize..dst as usize + width].copy_from_slice(&frame[src as usize..src as usize + width]);
+            pp[dst as usize..dst as usize + width]
+                .copy_from_slice(&frame[src as usize..src as usize + width]);
             dst += dst_ystride;
             src += src_ystride;
             y += 1;
@@ -1443,7 +1532,19 @@ impl DecCtx {
         while y < y_end {
             let qstep = self.pp_dc_scale[usize::from(dc_qis[dc_qi])];
             let flimit = (qstep * 3) >> 2;
-            filter_hedge(pp, dst, dst_ystride, frame, src - src_ystride, src_ystride, qstep, flimit, variances, variance, variance + nhfrags);
+            filter_hedge(
+                pp,
+                dst,
+                dst_ystride,
+                frame,
+                src - src_ystride,
+                src_ystride,
+                qstep,
+                flimit,
+                variances,
+                variance,
+                variance + nhfrags,
+            );
             variance += 1;
             dc_qi += 1;
             let mut x = 8;
@@ -1463,7 +1564,15 @@ impl DecCtx {
                     variance,
                     variance + nhfrags,
                 );
-                filter_vedge(pp, dst + x as isize - (dst_ystride << 2) - 4, dst_ystride, qstep, flimit, variances, variance - 1);
+                filter_vedge(
+                    pp,
+                    dst + x as isize - (dst_ystride << 2) - 4,
+                    dst_ystride,
+                    qstep,
+                    flimit,
+                    variances,
+                    variance - 1,
+                );
                 variance += 1;
                 dc_qi += 1;
                 x += 8;
@@ -1476,7 +1585,8 @@ impl DecCtx {
         if notdone == 0 {
             let height = dst_plane.height;
             while y < height {
-                pp[dst as usize..dst as usize + width].copy_from_slice(&frame[src as usize..src as usize + width]);
+                pp[dst as usize..dst as usize + width]
+                    .copy_from_slice(&frame[src as usize..src as usize + width]);
                 dst += dst_ystride;
                 src += src_ystride;
                 y += 1;
@@ -1488,7 +1598,15 @@ impl DecCtx {
                 let qstep = self.pp_dc_scale[usize::from(dc_qis[dc_qi])];
                 dc_qi += 1;
                 let flimit = (qstep * 3) >> 2;
-                filter_vedge(pp, dst + x as isize - (dst_ystride << 3) - 4, dst_ystride, qstep, flimit, variances, variance);
+                filter_vedge(
+                    pp,
+                    dst + x as isize - (dst_ystride << 3) - 4,
+                    dst_ystride,
+                    qstep,
+                    flimit,
+                    variances,
+                    variance,
+                );
                 variance += 1;
                 x += 8;
             }
@@ -1500,15 +1618,25 @@ impl DecCtx {
     fn dering_frag_rows(&mut self, pli: usize, fragy0: i32, fragy_end: i32) {
         let iplane = self.pp_frame_buf[pli];
         let fplane = self.state.fplanes[pli];
-        let (Some(pp), Some(variances)) = (self.pp_frame_data.as_mut(), self.variances.as_ref()) else {
+        let (Some(pp), Some(variances)) = (self.pp_frame_data.as_mut(), self.variances.as_ref())
+        else {
             return;
         };
         let nhfrags = fplane.nhfrags as usize;
         let froffset = fplane.froffset as usize + fragy0 as usize * nhfrags;
         let mut variance = froffset;
         let mut frag = froffset;
-        let strong = self.pp_level >= if pli != 0 { OC_PP_LEVEL_SDERINGC } else { OC_PP_LEVEL_SDERINGY };
-        let sthresh = if pli != 0 { OC_DERING_THRESH4 } else { OC_DERING_THRESH3 };
+        let strong = self.pp_level
+            >= if pli != 0 {
+                OC_PP_LEVEL_SDERINGC
+            } else {
+                OC_PP_LEVEL_SDERINGY
+            };
+        let sthresh = if pli != 0 {
+            OC_DERING_THRESH4
+        } else {
+            OC_DERING_THRESH3
+        };
         let mut y = fragy0 << 3;
         let ystride = iplane.stride as isize;
         let mut idata = iplane.data + y as isize * ystride;
@@ -1520,7 +1648,10 @@ impl DecCtx {
             while x < width {
                 let qi = usize::from(self.state.qis[usize::from(self.state.frags[frag].qii)]);
                 let var = variances[variance];
-                let b = i32::from(x <= 0) | i32::from(x + 8 >= width) << 1 | i32::from(y <= 0) << 2 | i32::from(y + 8 >= height) << 3;
+                let b = i32::from(x <= 0)
+                    | i32::from(x + 8 >= width) << 1
+                    | i32::from(y <= 0) << 2
+                    | i32::from(y + 8 >= height) << 3;
                 let dc_scale = self.pp_dc_scale[qi];
                 let sharp_mod = self.pp_sharp_mod[qi];
                 let at = idata + x as isize;
@@ -1560,7 +1691,8 @@ impl DecCtx {
 
     fn granpos_update(&mut self, granpos: Option<&mut i64>) {
         let state = &mut self.state;
-        state.granpos = ((state.keyframe_num + i64::from(state.granpos_bias)) << state.info.keyframe_granule_shift)
+        state.granpos = ((state.keyframe_num + i64::from(state.granpos_bias))
+            << state.info.keyframe_granule_shift)
             + (state.curframe_num - state.keyframe_num);
         state.curframe_num += 1;
         if let Some(granpos) = granpos {
@@ -1584,7 +1716,9 @@ impl DecCtx {
         // A completely empty packet indicates a dropped frame and is treated exactly like an
         // inter frame with no coded blocks. Only proceed if we have a non-empty packet.
         if op.packet.is_empty() {
-            if self.state.ref_frame_idx[OC_FRAME_GOLD] < 0 || self.state.ref_frame_idx[OC_FRAME_PREV] < 0 {
+            if self.state.ref_frame_idx[OC_FRAME_GOLD] < 0
+                || self.state.ref_frame_idx[OC_FRAME_PREV] < 0
+            {
                 // No reference frames yet!
                 self.init_dummy_frame();
                 let refi = self.state.ref_frame_idx[OC_FRAME_PREV];
@@ -1604,14 +1738,17 @@ impl DecCtx {
         // Select a free buffer to use for the reconstructed version of this frame.
         let refi;
         if self.state.frame_type != OC_INTRA_FRAME
-            && (self.state.ref_frame_idx[OC_FRAME_GOLD] < 0 || self.state.ref_frame_idx[OC_FRAME_PREV] < 0)
+            && (self.state.ref_frame_idx[OC_FRAME_GOLD] < 0
+                || self.state.ref_frame_idx[OC_FRAME_PREV] < 0)
         {
             // No reference frames yet!
             self.init_dummy_frame();
             refi = self.state.ref_frame_idx[OC_FRAME_SELF];
         } else {
             let mut free = 0;
-            while free == self.state.ref_frame_idx[OC_FRAME_GOLD] || free == self.state.ref_frame_idx[OC_FRAME_PREV] {
+            while free == self.state.ref_frame_idx[OC_FRAME_GOLD]
+                || free == self.state.ref_frame_idx[OC_FRAME_PREV]
+            {
                 free += 1;
             }
             refi = free;
@@ -1660,7 +1797,9 @@ impl DecCtx {
                 // Compute the first and last fragment row of the current MCU for this plane.
                 let frag_shift = i32::from(pli != 0 && self.state.pixel_fmt & 2 == 0);
                 pipe.fragy0[pli] = stripe_fragy >> frag_shift;
-                pipe.fragy_end[pli] = fplane.nvfrags.min(pipe.fragy0[pli] + (pipe.mcu_nvfrags >> frag_shift));
+                pipe.fragy_end[pli] = fplane
+                    .nvfrags
+                    .min(pipe.fragy0[pli] + (pipe.mcu_nvfrags >> frag_shift));
                 self.dc_unpredict_mcu_plane(&mut pipe, pli);
                 self.frags_recon_mcu_plane(&mut frame, &mut pipe, pli);
                 let mut sdelay = 0;
@@ -1668,7 +1807,13 @@ impl DecCtx {
                 if pipe.loop_filter {
                     sdelay += notstart;
                     edelay += i32::from(notdone);
-                    self.state.loop_filter_frag_rows(&mut frame, &pipe.bounding_values, pli, pipe.fragy0[pli] - sdelay, pipe.fragy_end[pli] - edelay);
+                    self.state.loop_filter_frag_rows(
+                        &mut frame,
+                        &pipe.bounding_values,
+                        pli,
+                        pipe.fragy0[pli] - sdelay,
+                        pipe.fragy_end[pli] - edelay,
+                    );
                 }
                 // To fill the borders, we have an additional two pixel delay, since a fragment
                 // in the next row could filter its top edge, using two pixels from a fragment
@@ -1685,12 +1830,21 @@ impl DecCtx {
                     // Perform de-blocking in one plane.
                     sdelay += notstart;
                     edelay += i32::from(notdone);
-                    self.deblock_frag_rows(&frame, pli, pipe.fragy0[pli] - sdelay, pipe.fragy_end[pli] - edelay);
+                    self.deblock_frag_rows(
+                        &frame,
+                        pli,
+                        pipe.fragy0[pli] - sdelay,
+                        pipe.fragy_end[pli] - edelay,
+                    );
                     if pipe.pp_level >= OC_PP_LEVEL_DERINGY + pp_offset {
                         // Perform de-ringing in one plane.
                         sdelay += notstart;
                         edelay += i32::from(notdone);
-                        self.dering_frag_rows(pli, pipe.fragy0[pli] - sdelay, pipe.fragy_end[pli] - edelay);
+                        self.dering_frag_rows(
+                            pli,
+                            pipe.fragy0[pli] - sdelay,
+                            pipe.fragy_end[pli] - edelay,
+                        );
                     }
                 } else if pipe.loop_filter {
                     // If no post-processing is done, we still need to delay a row for the loop
@@ -1709,7 +1863,11 @@ impl DecCtx {
                 // Make the callback, ensuring we flip the sense of the "start" and "end" of
                 // the available region upside down.
                 self.state.ref_frame_data[refi] = frame;
-                callback(&self.ycbcr_out(), nvfrags - avail_fragy_end, nvfrags - avail_fragy0);
+                callback(
+                    &self.ycbcr_out(),
+                    nvfrags - avail_fragy_end,
+                    nvfrags - avail_fragy0,
+                );
                 frame = std::mem::take(&mut self.state.ref_frame_data[refi]);
                 self.stripe_cb = Some(callback);
             }
@@ -1748,7 +1906,12 @@ impl DecCtx {
             };
             let start = geom.data as usize;
             let len = (geom.height as usize - 1) * geom.stride as usize + geom.width as usize;
-            ImgPlane { width: geom.width, height: geom.height, stride: geom.stride, data: &buffer[start..start + len] }
+            ImgPlane {
+                width: geom.width,
+                height: geom.height,
+                stride: geom.stride,
+                data: &buffer[start..start + len],
+            }
         };
         [plane(0), plane(1), plane(2)]
     }
@@ -1793,11 +1956,28 @@ fn filter_hedge(
         };
         if sum0 < flimit && sum1 < flimit && r[5] - r[4] < qstep && r[4] - r[5] < qstep {
             put((r[0] * 3 + r[1] * 2 + r[2] + r[3] + r[4] + 4) >> 3, false);
-            put((r[0] * 2 + r[1] + r[2] * 2 + r[3] + r[4] + r[5] + 4) >> 3, false);
+            put(
+                (r[0] * 2 + r[1] + r[2] * 2 + r[3] + r[4] + r[5] + 4) >> 3,
+                false,
+            );
             for by in 0..4 {
-                put((r[by] + r[by + 1] + r[by + 2] + r[by + 3] * 2 + r[by + 4] + r[by + 5] + r[by + 6] + 4) >> 3, false);
+                put(
+                    (r[by]
+                        + r[by + 1]
+                        + r[by + 2]
+                        + r[by + 3] * 2
+                        + r[by + 4]
+                        + r[by + 5]
+                        + r[by + 6]
+                        + 4)
+                        >> 3,
+                    false,
+                );
             }
-            put((r[4] + r[5] + r[6] + r[7] * 2 + r[8] + r[9] * 2 + 4) >> 3, false);
+            put(
+                (r[4] + r[5] + r[6] + r[7] * 2 + r[8] + r[9] * 2 + 4) >> 3,
+                false,
+            );
             put((r[5] + r[6] + r[7] + r[8] * 2 + r[9] * 3 + 4) >> 3, true);
         } else {
             for by in 1..=8 {
@@ -1808,7 +1988,15 @@ fn filter_hedge(
 }
 
 /// Filter a vertical block edge.
-fn filter_vedge(dst_buf: &mut [u8], dst: isize, dst_ystride: isize, qstep: i32, flimit: i32, variances: &mut [i32], variance: usize) {
+fn filter_vedge(
+    dst_buf: &mut [u8],
+    dst: isize,
+    dst_ystride: isize,
+    qstep: i32,
+    flimit: i32,
+    variances: &mut [i32],
+    variance: usize,
+) {
     let mut r = [0i32; 10];
     let mut cdst = dst;
     for _ in 0..8 {
@@ -1829,7 +2017,15 @@ fn filter_vedge(dst_buf: &mut [u8], dst: isize, dst_ystride: isize, qstep: i32, 
             out[0] = ((r[0] * 3 + r[1] * 2 + r[2] + r[3] + r[4] + 4) >> 3) as u8;
             out[1] = ((r[0] * 2 + r[1] + r[2] * 2 + r[3] + r[4] + r[5] + 4) >> 3) as u8;
             for bx in 0..4 {
-                out[2 + bx] = ((r[bx] + r[bx + 1] + r[bx + 2] + r[bx + 3] * 2 + r[bx + 4] + r[bx + 5] + r[bx + 6] + 4) >> 3) as u8;
+                out[2 + bx] = ((r[bx]
+                    + r[bx + 1]
+                    + r[bx + 2]
+                    + r[bx + 3] * 2
+                    + r[bx + 4]
+                    + r[bx + 5]
+                    + r[bx + 6]
+                    + 4)
+                    >> 3) as u8;
             }
             out[6] = ((r[4] + r[5] + r[6] + r[7] * 2 + r[8] + r[9] * 2 + 4) >> 3) as u8;
             out[7] = ((r[5] + r[6] + r[7] + r[8] * 2 + r[9] * 3 + 4) >> 3) as u8;
@@ -1845,7 +2041,15 @@ const OC_DERING_THRESH4: i32 = 10 * OC_DERING_THRESH1;
 
 /// Dering one block in place. `b` says which of its sides are at the picture's edge (1 left,
 /// 2 right, 4 top, 8 bottom), where there is no neighbour to weigh.
-fn dering_block(buf: &mut [u8], idata: isize, ystride: isize, b: i32, dc_scale: i32, sharp_mod: i32, strong: usize) {
+fn dering_block(
+    buf: &mut [u8],
+    idata: isize,
+    ystride: isize,
+    b: i32,
+    dc_scale: i32,
+    sharp_mod: i32,
+    strong: usize,
+) {
     const OC_MOD_MAX: [i32; 2] = [24, 32];
     const OC_MOD_SHIFT: [i32; 2] = [1, 0];
     let mut vmod = [0i32; 72];

@@ -98,7 +98,11 @@ pub struct GameMaterialPair {
 
 /// Comma-separated list, as X-Ray's _GetItem splits it (spaces around items trimmed).
 fn split_list(text: &str) -> Vec<String> {
-    text.split(',').map(|item| item.trim_matches([' ', '\t'])).filter(|item| !item.is_empty()).map(str::to_string).collect()
+    text.split(',')
+        .map(|item| item.trim_matches([' ', '\t']))
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,7 +174,12 @@ impl GameMaterialLibrary {
         let count = self.materials.len();
         self.pair_table = vec![None; count * count];
         for i in 0..self.pairs.len() {
-            let (Some(a), Some(b)) = (self.index_of_id(self.pairs[i].mtl0), self.index_of_id(self.pairs[i].mtl1)) else { continue };
+            let (Some(a), Some(b)) = (
+                self.index_of_id(self.pairs[i].mtl0),
+                self.index_of_id(self.pairs[i].mtl1),
+            ) else {
+                continue;
+            };
             self.pair_table[a * count + b] = Some(i);
             self.pair_table[b * count + a] = Some(i);
         }
@@ -188,7 +197,9 @@ impl GameMaterialLibrary {
     /// Index (file order) of the material with this name (case-insensitive).
     pub fn index_of(&self, name: &str) -> Option<usize> {
         let key = lower(name);
-        self.materials.iter().position(|material| lower(&material.name) == key)
+        self.materials
+            .iter()
+            .position(|material| lower(&material.name) == key)
     }
 
     /// Index of the material with this id.
@@ -219,36 +230,113 @@ mod tests {
 
     fn material(id: u32, name: &str, flags: u32, shoot: f32) -> Vec<u8> {
         let main = [&id.to_le_bytes()[..], name.as_bytes(), &[0]].concat();
-        let factors: Vec<u8> = [shoot, 0.5, 0.25, 0.75].iter().flat_map(|f| f.to_le_bytes()).collect();
+        let factors: Vec<u8> = [shoot, 0.5, 0.25, 0.75]
+            .iter()
+            .flat_map(|f| f.to_le_bytes())
+            .collect();
         let physics: Vec<u8> = [0.8f32, 0.1].iter().flat_map(|f| f.to_le_bytes()).collect();
-        [chunk(GAMEMTL_CHUNK_MAIN, &main), chunk(GAMEMTL_CHUNK_FLAGS, &flags.to_le_bytes()), chunk(GAMEMTL_CHUNK_PHYSICS, &physics), chunk(GAMEMTL_CHUNK_FACTORS, &factors), chunk(GAMEMTL_CHUNK_FLOTATION, &0.4f32.to_le_bytes())].concat()
+        [
+            chunk(GAMEMTL_CHUNK_MAIN, &main),
+            chunk(GAMEMTL_CHUNK_FLAGS, &flags.to_le_bytes()),
+            chunk(GAMEMTL_CHUNK_PHYSICS, &physics),
+            chunk(GAMEMTL_CHUNK_FACTORS, &factors),
+            chunk(GAMEMTL_CHUNK_FLOTATION, &0.4f32.to_le_bytes()),
+        ]
+        .concat()
     }
 
     #[test]
     fn materials_and_their_pairs() {
-        let materials = [chunk(0, &material(7, "materials\\Earth", GameMaterial::BLOODMARK, 0.9)), chunk(1, &material(3, "default_object", GameMaterial::DYNAMIC | GameMaterial::SHOOTABLE, 0.0))].concat();
-        let head: Vec<u8> = [3u32, 7, 0, 0xFFFF_FFFF, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
-        let pair = [chunk(GAMEMTLPAIR_CHUNK_PAIR, &head), chunk(GAMEMTLPAIR_CHUNK_STEP, b"step\\a , step\\b,\0"), chunk(GAMEMTLPAIR_CHUNK_BREAKING, b"\0"), chunk(GAMEMTLPAIR_CHUNK_COLLIDE, b"hit\\1\0dust, sparks\0\0")].concat();
-        let file = [chunk(0x1000, &1u16.to_le_bytes()), chunk(GAMEMTLS_CHUNK_MTLS, &materials), chunk(GAMEMTLS_CHUNK_MTLS_PAIR, &chunk(0, &pair))].concat();
+        let materials = [
+            chunk(
+                0,
+                &material(7, "materials\\Earth", GameMaterial::BLOODMARK, 0.9),
+            ),
+            chunk(
+                1,
+                &material(
+                    3,
+                    "default_object",
+                    GameMaterial::DYNAMIC | GameMaterial::SHOOTABLE,
+                    0.0,
+                ),
+            ),
+        ]
+        .concat();
+        let head: Vec<u8> = [3u32, 7, 0, 0xFFFF_FFFF, 0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let pair = [
+            chunk(GAMEMTLPAIR_CHUNK_PAIR, &head),
+            chunk(GAMEMTLPAIR_CHUNK_STEP, b"step\\a , step\\b,\0"),
+            chunk(GAMEMTLPAIR_CHUNK_BREAKING, b"\0"),
+            chunk(GAMEMTLPAIR_CHUNK_COLLIDE, b"hit\\1\0dust, sparks\0\0"),
+        ]
+        .concat();
+        let file = [
+            chunk(0x1000, &1u16.to_le_bytes()),
+            chunk(GAMEMTLS_CHUNK_MTLS, &materials),
+            chunk(GAMEMTLS_CHUNK_MTLS_PAIR, &chunk(0, &pair)),
+        ]
+        .concat();
 
         let mut library = GameMaterialLibrary::default();
         library.load(&file).unwrap();
         assert_eq!(library.materials().len(), 2);
         let earth = &library.materials()[0];
-        assert!(earth.id == 7 && earth.name == "materials\\Earth" && earth.flags == GameMaterial::BLOODMARK);
-        assert_eq!((earth.friction, earth.damping, earth.shoot_factor, earth.bounce_damage_factor, earth.vis_transparency, earth.sound_occlusion, earth.flotation), (0.8, 0.1, 0.9, 0.5, 0.25, 0.75, 0.4));
+        assert!(
+            earth.id == 7
+                && earth.name == "materials\\Earth"
+                && earth.flags == GameMaterial::BLOODMARK
+        );
+        assert_eq!(
+            (
+                earth.friction,
+                earth.damping,
+                earth.shoot_factor,
+                earth.bounce_damage_factor,
+                earth.vis_transparency,
+                earth.sound_occlusion,
+                earth.flotation
+            ),
+            (0.8, 0.1, 0.9, 0.5, 0.25, 0.75, 0.4)
+        );
         assert_eq!((earth.injurious_speed, earth.density_factor), (0.0, 0.0)); // chunks the file doesn't have
-        assert_eq!((library.index_of("MATERIALS\\earth"), library.index_of("none"), library.index_of_id(3), library.index_of_id(9)), (Some(0), None, Some(1), None));
+        assert_eq!(
+            (
+                library.index_of("MATERIALS\\earth"),
+                library.index_of("none"),
+                library.index_of_id(3),
+                library.index_of_id(9)
+            ),
+            (Some(0), None, Some(1), None)
+        );
 
         // The pair is found from either side, by index.
         let pair = library.pair(0, 1).unwrap();
-        assert!(library.pair(1, 0) == Some(pair) && library.pair(0, 0).is_none() && library.pair(0, 2).is_none());
+        assert!(
+            library.pair(1, 0) == Some(pair)
+                && library.pair(0, 0).is_none()
+                && library.pair(0, 2).is_none()
+        );
         assert_eq!(pair.step_sounds, ["step\\a", "step\\b"]);
-        assert!(pair.breaking_sounds.is_empty() && pair.collide_sounds == ["hit\\1"] && pair.collide_particles == ["dust", "sparks"] && pair.collide_marks.is_empty());
+        assert!(
+            pair.breaking_sounds.is_empty()
+                && pair.collide_sounds == ["hit\\1"]
+                && pair.collide_particles == ["dust", "sparks"]
+                && pair.collide_marks.is_empty()
+        );
 
         // A material without its main chunk is an error.
-        let broken = chunk(GAMEMTLS_CHUNK_MTLS, &chunk(0, &chunk(GAMEMTL_CHUNK_FLAGS, &0u32.to_le_bytes())));
-        assert_eq!(library.load(&broken), Err("missing chunk: game material main".to_string()));
+        let broken = chunk(
+            GAMEMTLS_CHUNK_MTLS,
+            &chunk(0, &chunk(GAMEMTL_CHUNK_FLAGS, &0u32.to_le_bytes())),
+        );
+        assert_eq!(
+            library.load(&broken),
+            Err("missing chunk: game material main".to_string())
+        );
         library.load(b"").unwrap();
         assert!(library.materials().is_empty() && library.pairs().is_empty());
     }

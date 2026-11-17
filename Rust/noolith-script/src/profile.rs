@@ -35,14 +35,25 @@ pub struct ProfileReport {
 }
 
 fn percent(part: i32, whole: i32) -> String {
-    format!("{:5.1}%", if whole > 0 { 100.0 * f64::from(part) / f64::from(whole) } else { 0.0 })
+    format!(
+        "{:5.1}%",
+        if whole > 0 {
+            100.0 * f64::from(part) / f64::from(whole)
+        } else {
+            0.0
+        }
+    )
 }
 
 /// The entries with the most samples, as lines "  12.3%   456  name".
 fn top(counts: &BTreeMap<String, i32>, total: i32, top: usize) -> String {
     let mut sorted: Vec<(&String, &i32)> = counts.iter().collect();
     sorted.sort_by(|a, b| b.1.cmp(a.1));
-    sorted.iter().take(top).map(|(name, count)| format!("  {} {:6}  {name}\n", percent(**count, total), count)).collect()
+    sorted
+        .iter()
+        .take(top)
+        .map(|(name, count)| format!("  {} {:6}  {name}\n", percent(**count, total), count))
+        .collect()
 }
 
 /// A dumped stack's text.
@@ -90,7 +101,11 @@ unsafe extern "C" fn sample(data: *mut c_void, l: *mut lua_State, samples: c_int
         line = "[no Lua]".to_string();
     }
     *profile.lines.borrow_mut().entry(line).or_insert(0) += samples;
-    *profile.states.borrow_mut().entry(vmstate as u8).or_insert(0) += samples;
+    *profile
+        .states
+        .borrow_mut()
+        .entry(vmstate as u8)
+        .or_insert(0) += samples;
 }
 
 impl Core {
@@ -107,7 +122,14 @@ impl Core {
         profile.states.borrow_mut().clear();
         // line-level, every interval_ms
         let mode = std::ffi::CString::new(format!("li{}", interval_ms.max(1))).unwrap_or_default();
-        unsafe { luaJIT_profile_start(self.state(), mode.as_ptr(), sample, (self as *const Core).cast_mut().cast()) };
+        unsafe {
+            luaJIT_profile_start(
+                self.state(),
+                mode.as_ptr(),
+                sample,
+                (self as *const Core).cast_mut().cast(),
+            )
+        };
         profile.profiling.set(true);
     }
 
@@ -159,7 +181,13 @@ impl Core {
             }
         }
         let n = report.samples;
-        let names = [(b'N', "compiled Lua"), (b'I', "interpreted Lua"), (b'C', "C (engine functions, luabind)"), (b'G', "garbage collector"), (b'J', "JIT compiler")];
+        let names = [
+            (b'N', "compiled Lua"),
+            (b'I', "interpreted Lua"),
+            (b'C', "C (engine functions, luabind)"),
+            (b'G', "garbage collector"),
+            (b'J', "JIT compiler"),
+        ];
         let mut states = String::new();
         for (state, name) in names {
             if let Some(count) = profile.states.borrow().get(&state) {
@@ -182,14 +210,19 @@ impl Core {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use crate::engine::tests::engine;
 
     #[test]
     fn a_profile_counts_the_scripts_samples() {
-        let (engine, _) = engine(&[("configs/system.ltx", ""), ("scripts/busy.script", "function spin(n) local x = 0 for i = 1, n do x = x + math.sin(i) end return x end")]);
+        let (engine, _) = engine(&[
+            ("configs/system.ltx", ""),
+            (
+                "scripts/busy.script",
+                "function spin(n) local x = 0 for i = 1, n do x = x + math.sin(i) end return x end",
+            ),
+        ]);
         assert!(engine.stop_profile(10).samples == 0 && !engine.is_profiling());
         engine.start_profile(1);
         assert!(engine.is_profiling());
@@ -201,9 +234,26 @@ mod tests {
         let report = engine.stop_profile(5);
         assert!(!engine.is_profiling());
         assert!(report.samples > 0, "{report:?}");
-        assert!(report.summary.starts_with(&format!("{} samples: ", report.samples)), "{}", report.summary);
-        assert!(report.summary.contains("Functions by their own samples") && report.summary.contains("Lines (the Lua line running"), "{}", report.summary);
-        assert!(report.folded.lines().all(|line| line.rsplit_once(' ').is_some_and(|(_, count)| count.parse::<i32>().is_ok())), "{}", report.folded);
+        assert!(
+            report
+                .summary
+                .starts_with(&format!("{} samples: ", report.samples)),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.contains("Functions by their own samples")
+                && report.summary.contains("Lines (the Lua line running"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.folded.lines().all(|line| line
+                .rsplit_once(' ')
+                .is_some_and(|(_, count)| count.parse::<i32>().is_ok())),
+            "{}",
+            report.folded
+        );
         assert!(report.folded.contains("busy.script:"), "{}", report.folded);
         // A second profile starts afresh.
         engine.start_profile(1);

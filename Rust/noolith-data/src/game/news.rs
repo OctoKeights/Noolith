@@ -60,7 +60,8 @@ impl NewsLog {
 
     /// AddGameNews_deffered: added once `delay_ms` of the engine's clock have passed.
     pub fn add_deferred(&mut self, news: GameNews, delay_ms: u32, time_global_ms: u32) {
-        self.deferred.push((news, time_global_ms.wrapping_add(delay_ms)));
+        self.deferred
+            .push((news, time_global_ms.wrapping_add(delay_ms)));
     }
 
     /// UpdateDefferedMessages.
@@ -109,17 +110,39 @@ mod tests {
     #[test]
     fn news() {
         let mut log = NewsLog::default();
-        log.add(GameNews { text: "now".to_string(), ..GameNews::default() }, 5000);
-        log.add_deferred(GameNews { text: "later".to_string(), show_time: 3000, ..GameNews::default() }, 2000, 10000);
+        log.add(
+            GameNews {
+                text: "now".to_string(),
+                ..GameNews::default()
+            },
+            5000,
+        );
+        log.add_deferred(
+            GameNews {
+                text: "later".to_string(),
+                show_time: 3000,
+                ..GameNews::default()
+            },
+            2000,
+            10000,
+        );
         // Delayed news waits for its time.
         log.update(11999, 6000);
-        assert!(log.all().len() == 1 && log.all()[0].receive_time == 5000 && log.deferred_count() == 1);
+        assert!(
+            log.all().len() == 1 && log.all()[0].receive_time == 5000 && log.deferred_count() == 1
+        );
         // The HUD takes each news once.
         assert!(log.take_new().len() == 1 && log.take_new().is_empty());
         // Delayed news arrives stamped with the game time it arrived at.
         log.update(12000, 7000);
         let fresh = log.take_new();
-        assert!(log.all().len() == 2 && fresh.len() == 1 && fresh[0].text == "later" && fresh[0].receive_time == 7000 && fresh[0].show_time == 3000);
+        assert!(
+            log.all().len() == 2
+                && fresh.len() == 1
+                && fresh[0].text == "later"
+                && fresh[0].receive_time == 7000
+                && fresh[0].show_time == 3000
+        );
         // Clearing forgets everything.
         log.clear();
         assert!(log.all().is_empty() && log.deferred_count() == 0 && log.take_new().is_empty());

@@ -9,11 +9,20 @@ use noolith_script::Value;
 fn report(name: &str) -> (String, String) {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/");
     let code = std::fs::read(format!("{folder}{name}.lua")).expect("the report's Lua file");
-    let expected = std::fs::read_to_string(format!("{folder}{name}.expected")).expect("the report's expected file");
+    let expected = std::fs::read_to_string(format!("{folder}{name}.expected"))
+        .expect("the report's expected file");
     // The engine with no game under it: the reports use no game data.
-    let mut engine = noolith_script::Engine::new(Box::new(noolith_script::engine::DiskHost::default()), concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no game"));
-    let values = engine.lua().run(&code, "=console").expect("the report runs");
-    let Some(Value::Str(text)) = values.into_iter().next() else { panic!("the report returns its text") };
+    let mut engine = noolith_script::Engine::new(
+        Box::new(noolith_script::engine::DiskHost::default()),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no game"),
+    );
+    let values = engine
+        .lua()
+        .run(&code, "=console")
+        .expect("the report runs");
+    let Some(Value::Str(text)) = values.into_iter().next() else {
+        panic!("the report returns its text")
+    };
     (text, expected)
 }
 

@@ -5,7 +5,10 @@
 
 use crate::{each_text, guard, Kept, NoolithEachStr, NoolithStr};
 use noolith_data::text::to_game_bytes;
-use noolith_data::weather::{parse_game_time, pick_dynamic_weather, weather_hour_changed, WeatherChances, WeatherConfigs, WeatherCycle, WeatherVec3};
+use noolith_data::weather::{
+    parse_game_time, pick_dynamic_weather, weather_hour_changed, WeatherChances, WeatherConfigs,
+    WeatherCycle, WeatherVec3,
+};
 use std::cell::RefCell;
 use std::ffi::c_void;
 
@@ -38,7 +41,8 @@ pub struct NoolithAmbientChannel {
     pub period: [i32; 4],
 }
 
-pub type NoolithEachAmbientChannel = Option<unsafe extern "C" fn(user: *mut c_void, channel: *const NoolithAmbientChannel)>;
+pub type NoolithEachAmbientChannel =
+    Option<unsafe extern "C" fn(user: *mut c_void, channel: *const NoolithAmbientChannel)>;
 
 /// The weather at a moment (CEnvDescriptorMixer after lerp).
 #[repr(C)]
@@ -83,11 +87,17 @@ fn vec3(v: WeatherVec3) -> [f32; 3] {
 /// # Safety
 /// `config_dir` as [`NoolithStr::bytes`].
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_configs_new(config_dir: NoolithStr) -> *mut NoolithWeatherConfigs {
+pub unsafe extern "C" fn noolith_weather_configs_new(
+    config_dir: NoolithStr,
+) -> *mut NoolithWeatherConfigs {
     guard(std::ptr::null_mut(), || {
         let configs = WeatherConfigs::new(&config_dir.path());
         let graph = configs.dynamic_weather_graph();
-        Ok(Box::into_raw(Box::new(NoolithWeatherConfigs { configs, graph, kept: Kept::default() })))
+        Ok(Box::into_raw(Box::new(NoolithWeatherConfigs {
+            configs,
+            graph,
+            kept: Kept::default(),
+        })))
     })
 }
 
@@ -105,7 +115,11 @@ pub unsafe extern "C" fn noolith_weather_configs_free(configs: *mut NoolithWeath
 /// # Safety
 /// `configs` a live handle; `each` null or callable with `user`.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_configs_each_name(configs: *const NoolithWeatherConfigs, each: NoolithEachStr, user: *mut c_void) {
+pub unsafe extern "C" fn noolith_weather_configs_each_name(
+    configs: *const NoolithWeatherConfigs,
+    each: NoolithEachStr,
+    user: *mut c_void,
+) {
     guard((), || {
         if let Some(configs) = configs.as_ref() {
             for name in configs.configs.names() {
@@ -121,12 +135,18 @@ pub unsafe extern "C" fn noolith_weather_configs_each_name(configs: *const Nooli
 /// # Safety
 /// `configs` a live handle; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_configs_clock(configs: *const NoolithWeatherConfigs, out: *mut NoolithGameClock) -> bool {
+pub unsafe extern "C" fn noolith_weather_configs_clock(
+    configs: *const NoolithWeatherConfigs,
+    out: *mut NoolithGameClock,
+) -> bool {
     guard(false, || {
         let configs = configs.as_ref().ok_or("no weather configs")?;
         let out = out.as_mut().ok_or("nowhere to put the clock")?;
         let clock = configs.configs.clock();
-        *out = NoolithGameClock { time_factor: clock.time_factor, start_time: clock.start_time };
+        *out = NoolithGameClock {
+            time_factor: clock.time_factor,
+            start_time: clock.start_time,
+        };
         Ok(true)
     })
 }
@@ -138,14 +158,25 @@ pub unsafe extern "C" fn noolith_weather_configs_clock(configs: *const NoolithWe
 /// `configs` a live handle; `ambient` as [`NoolithStr::bytes`]; `each` null or callable with
 /// `user`.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_configs_each_ambient_channel(configs: *const NoolithWeatherConfigs, ambient: NoolithStr, each: NoolithEachAmbientChannel, user: *mut c_void) {
+pub unsafe extern "C" fn noolith_weather_configs_each_ambient_channel(
+    configs: *const NoolithWeatherConfigs,
+    ambient: NoolithStr,
+    each: NoolithEachAmbientChannel,
+    user: *mut c_void,
+) {
     guard((), || {
-        let (Some(configs), Some(each)) = (configs.as_ref(), each) else { return Ok(()) };
+        let (Some(configs), Some(each)) = (configs.as_ref(), each) else {
+            return Ok(());
+        };
         for channel in configs.configs.ambient_channels(&ambient.game()) {
             let bytes: Vec<Vec<u8>> = channel.sounds.iter().map(|s| to_game_bytes(s)).collect();
             let sounds: Vec<NoolithStr> = bytes.iter().map(|b| NoolithStr::of(b)).collect();
             let out = NoolithAmbientChannel {
-                sounds: if sounds.is_empty() { std::ptr::null() } else { sounds.as_ptr() },
+                sounds: if sounds.is_empty() {
+                    std::ptr::null()
+                } else {
+                    sounds.as_ptr()
+                },
                 sound_count: sounds.len(),
                 min_distance: channel.min_distance,
                 max_distance: channel.max_distance,
@@ -162,8 +193,12 @@ pub unsafe extern "C" fn noolith_weather_configs_each_ambient_channel(configs: *
 /// # Safety
 /// `configs` a live handle or null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_configs_has_dynamic(configs: *const NoolithWeatherConfigs) -> bool {
-    guard(false, || Ok(configs.as_ref().is_some_and(|c| !c.graph.is_empty())))
+pub unsafe extern "C" fn noolith_weather_configs_has_dynamic(
+    configs: *const NoolithWeatherConfigs,
+) -> bool {
+    guard(false, || {
+        Ok(configs.as_ref().is_some_and(|c| !c.graph.is_empty()))
+    })
 }
 
 /// The next dynamic weather by the chances (level_weathers.script), for a random number 0..1;
@@ -173,9 +208,14 @@ pub unsafe extern "C" fn noolith_weather_configs_has_dynamic(configs: *const Noo
 /// # Safety
 /// `configs` a live handle or null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_configs_pick_dynamic(configs: *const NoolithWeatherConfigs, random: f32) -> NoolithStr {
+pub unsafe extern "C" fn noolith_weather_configs_pick_dynamic(
+    configs: *const NoolithWeatherConfigs,
+    random: f32,
+) -> NoolithStr {
     guard(NoolithStr::EMPTY, || {
-        let Some(configs) = configs.as_ref() else { return Ok(NoolithStr::EMPTY) };
+        let Some(configs) = configs.as_ref() else {
+            return Ok(NoolithStr::EMPTY);
+        };
         let next = pick_dynamic_weather(&configs.graph, random).unwrap_or("");
         let [next] = configs.kept.keep([next]);
         Ok(next)
@@ -195,7 +235,9 @@ pub extern "C" fn noolith_weather_hour_changed(previous_time: f32, time: f32) ->
 #[no_mangle]
 pub unsafe extern "C" fn noolith_weather_parse_time(text: NoolithStr, seconds: *mut f32) -> bool {
     guard(false, || {
-        let Some(time) = parse_game_time(&text.game()) else { return Ok(false) };
+        let Some(time) = parse_game_time(&text.game()) else {
+            return Ok(false);
+        };
         if let Some(seconds) = seconds.as_mut() {
             *seconds = time;
         }
@@ -206,7 +248,10 @@ pub unsafe extern "C" fn noolith_weather_parse_time(text: NoolithStr, seconds: *
 /// A weather cycle with no weather yet.
 #[no_mangle]
 pub extern "C" fn noolith_weather_cycle_new() -> *mut NoolithWeatherCycle {
-    Box::into_raw(Box::new(NoolithWeatherCycle { cycle: RefCell::new(WeatherCycle::default()), kept: Kept::default() }))
+    Box::into_raw(Box::new(NoolithWeatherCycle {
+        cycle: RefCell::new(WeatherCycle::default()),
+        kept: Kept::default(),
+    }))
 }
 
 /// # Safety
@@ -226,7 +271,13 @@ pub unsafe extern "C" fn noolith_weather_cycle_free(cycle: *mut NoolithWeatherCy
 /// `cycle` and `configs` live handles; `name` as [`NoolithStr::bytes`]; `key_count` null or
 /// writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_cycle_set(cycle: *const NoolithWeatherCycle, configs: *const NoolithWeatherConfigs, name: NoolithStr, forced: bool, key_count: *mut usize) -> bool {
+pub unsafe extern "C" fn noolith_weather_cycle_set(
+    cycle: *const NoolithWeatherCycle,
+    configs: *const NoolithWeatherConfigs,
+    name: NoolithStr,
+    forced: bool,
+    key_count: *mut usize,
+) -> bool {
     guard(false, || {
         let cycle = cycle.as_ref().ok_or("no weather cycle")?;
         let configs = configs.as_ref().ok_or("no weather configs")?;
@@ -260,8 +311,14 @@ pub unsafe extern "C" fn noolith_weather_cycle_invalidate(cycle: *const NoolithW
 /// # Safety
 /// `cycle` a live handle or null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_cycle_has_weather(cycle: *const NoolithWeatherCycle) -> bool {
-    guard(false, || Ok(cycle.as_ref().is_some_and(|c| c.cycle.borrow().has_weather())))
+pub unsafe extern "C" fn noolith_weather_cycle_has_weather(
+    cycle: *const NoolithWeatherCycle,
+) -> bool {
+    guard(false, || {
+        Ok(cycle
+            .as_ref()
+            .is_some_and(|c| c.cycle.borrow().has_weather()))
+    })
 }
 
 /// The weather's name as it was set; lives in the cycle until its next call that gives text.
@@ -269,9 +326,13 @@ pub unsafe extern "C" fn noolith_weather_cycle_has_weather(cycle: *const Noolith
 /// # Safety
 /// `cycle` a live handle or null.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_cycle_name(cycle: *const NoolithWeatherCycle) -> NoolithStr {
+pub unsafe extern "C" fn noolith_weather_cycle_name(
+    cycle: *const NoolithWeatherCycle,
+) -> NoolithStr {
     guard(NoolithStr::EMPTY, || {
-        let Some(cycle) = cycle.as_ref() else { return Ok(NoolithStr::EMPTY) };
+        let Some(cycle) = cycle.as_ref() else {
+            return Ok(NoolithStr::EMPTY);
+        };
         let name = cycle.cycle.borrow().name().to_string();
         let [name] = cycle.kept.keep([&name]);
         Ok(name)
@@ -284,7 +345,11 @@ pub unsafe extern "C" fn noolith_weather_cycle_name(cycle: *const NoolithWeather
 /// # Safety
 /// `cycle` a live handle; `out` writable.
 #[no_mangle]
-pub unsafe extern "C" fn noolith_weather_cycle_evaluate(cycle: *const NoolithWeatherCycle, time_of_day: f32, out: *mut NoolithWeatherMix) -> bool {
+pub unsafe extern "C" fn noolith_weather_cycle_evaluate(
+    cycle: *const NoolithWeatherCycle,
+    time_of_day: f32,
+    out: *mut NoolithWeatherMix,
+) -> bool {
     guard(false, || {
         let cycle = cycle.as_ref().ok_or("no weather cycle")?;
         let out = out.as_mut().ok_or("nowhere to put the weather")?;
@@ -292,7 +357,13 @@ pub unsafe extern "C" fn noolith_weather_cycle_evaluate(cycle: *const NoolithWea
             return Ok(false);
         }
         let m = cycle.cycle.borrow_mut().evaluate(time_of_day);
-        let [sky0, sky1, clouds0, clouds1, ambient] = cycle.kept.keep([&m.sky_texture[0], &m.sky_texture[1], &m.clouds_texture[0], &m.clouds_texture[1], &m.ambient]);
+        let [sky0, sky1, clouds0, clouds1, ambient] = cycle.kept.keep([
+            &m.sky_texture[0],
+            &m.sky_texture[1],
+            &m.clouds_texture[0],
+            &m.clouds_texture[1],
+            &m.ambient,
+        ]);
         *out = NoolithWeatherMix {
             time: m.time,
             sun_color: vec3(m.sun_color),
@@ -309,7 +380,12 @@ pub unsafe extern "C" fn noolith_weather_cycle_evaluate(cycle: *const NoolithWea
             rain_density: m.rain_density,
             sky_rotation: m.sky_rotation,
             clouds_rotation: m.clouds_rotation,
-            clouds_color: [m.clouds_color.x, m.clouds_color.y, m.clouds_color.z, m.clouds_color.w],
+            clouds_color: [
+                m.clouds_color.x,
+                m.clouds_color.y,
+                m.clouds_color.z,
+                m.clouds_color.w,
+            ],
             sun_azimuth: m.sun_azimuth,
             sky_texture: [sky0, sky1],
             clouds_texture: [clouds0, clouds1],

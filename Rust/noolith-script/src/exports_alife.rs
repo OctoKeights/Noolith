@@ -78,18 +78,36 @@ fn object(stack: &mut Stack) -> Result<i32, String> {
 
 fn create(stack: &mut Stack) -> Result<i32, String> {
     let (core, alife) = simulator(stack)?;
-    let Value::Str(section) = stack.value(2) else { return Err(QUIET.to_string()) };
+    let Value::Str(section) = stack.value(2) else {
+        return Err(QUIET.to_string());
+    };
     let position = stack.get::<Fvector>(3).map_err(|_| QUIET.to_string())?;
     let (level_vertex, game_vertex) = (f64_to_u32(stack.number_lenient(4)), id_arg(stack, 5));
     let made = match stack.top() {
-        5 => alife.spawn_item(core, &section, position, level_vertex, game_vertex, 0xFFFF, true),
+        5 => alife.spawn_item(
+            core,
+            &section,
+            position,
+            level_vertex,
+            game_vertex,
+            0xFFFF,
+            true,
+        ),
         6 | 7 => {
             let parent = id_arg(stack, 6);
             let registration = stack.top() == 6 || stack.boolean(7);
             if parent != 0xFFFF && alife.object(parent).is_none() {
                 None // "! invalid parent id specified"
             } else {
-                alife.spawn_item(core, &section, position, level_vertex, game_vertex, parent, registration)
+                alife.spawn_item(
+                    core,
+                    &section,
+                    position,
+                    level_vertex,
+                    game_vertex,
+                    parent,
+                    registration,
+                )
             }
         }
         _ => return Err(QUIET.to_string()),
@@ -99,10 +117,29 @@ fn create(stack: &mut Stack) -> Result<i32, String> {
 
 fn create_ammo(stack: &mut Stack) -> Result<i32, String> {
     let (core, alife) = simulator(stack)?;
-    let Value::Str(section) = stack.value(2) else { return Err(QUIET.to_string()) };
+    let Value::Str(section) = stack.value(2) else {
+        return Err(QUIET.to_string());
+    };
     let position = stack.get::<Fvector>(3).map_err(|_| QUIET.to_string())?;
-    let (level_vertex, game_vertex, parent, count) = (f64_to_u32(stack.number_lenient(4)), id_arg(stack, 5), id_arg(stack, 6), int(stack, 7));
-    let made = if parent != 0xFFFF && alife.object(parent).is_none() { None } else { alife.spawn_item(core, &section, position, level_vertex, game_vertex, parent, true) };
+    let (level_vertex, game_vertex, parent, count) = (
+        f64_to_u32(stack.number_lenient(4)),
+        id_arg(stack, 5),
+        id_arg(stack, 6),
+        int(stack, 7),
+    );
+    let made = if parent != 0xFFFF && alife.object(parent).is_none() {
+        None
+    } else {
+        alife.spawn_item(
+            core,
+            &section,
+            position,
+            level_vertex,
+            game_vertex,
+            parent,
+            true,
+        )
+    };
     if let Some(ammo) = &made {
         let mut ammo = ammo.borrow_mut();
         if ammo.kind.is(Kind::Ammo) {
@@ -114,13 +151,19 @@ fn create_ammo(stack: &mut Stack) -> Result<i32, String> {
 
 fn release(stack: &mut Stack) -> Result<i32, String> {
     let (core, alife) = simulator(stack)?;
-    let Some(object) = server_object(stack, 2) else { return Ok(0) };
+    let Some(object) = server_object(stack, 2) else {
+        return Ok(0);
+    };
     let (id, dynamic) = {
         let o = object.borrow();
         (o.id, o.kind.is(Kind::Dynamic))
     };
     // (Only an object the simulator holds.)
-    if dynamic && alife.object(id).is_some_and(|held| Rc::ptr_eq(&held, &object)) {
+    if dynamic
+        && alife
+            .object(id)
+            .is_some_and(|held| Rc::ptr_eq(&held, &object))
+    {
         alife.release(core, &object);
     }
     Ok(0)
@@ -136,7 +179,9 @@ fn set_flag(stack: &mut Stack, flag: u32) -> Result<i32, String> {
 
 fn kill_entity(stack: &mut Stack) -> Result<i32, String> {
     let (core, _) = simulator(stack)?;
-    let Some(victim) = server_object(stack, 2) else { return Ok(0) };
+    let Some(victim) = server_object(stack, 2) else {
+        return Ok(0);
+    };
     let killer = server_object(stack, 4);
     {
         let mut v = victim.borrow_mut();
@@ -144,13 +189,17 @@ fn kill_entity(stack: &mut Stack) -> Result<i32, String> {
             return Ok(0);
         }
         v.health = 0.0;
-        if let Some(killer) = killer.as_ref().filter(|killer| !Rc::ptr_eq(killer, &victim)) {
+        if let Some(killer) = killer
+            .as_ref()
+            .filter(|killer| !Rc::ptr_eq(killer, &victim))
+        {
             v.killer_id = killer.borrow().id;
         } else if killer.is_some() {
             v.killer_id = v.id;
         }
     }
-    core.virtual_nothing(&victim, "on_death", &[Arg::Object(killer.as_ref())]).map_err(script_error)?;
+    core.virtual_nothing(&victim, "on_death", &[Arg::Object(killer.as_ref())])
+        .map_err(script_error)?;
     Ok(0)
 }
 
@@ -206,50 +255,131 @@ fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {
 /// Registers `alife_simulator`, `alife()` and `relation_registry` (`ExportALife`).
 pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
     lua.class::<ALifeHandle>("alife_simulator")
-        .function("actor", f!(|s| { let (core, alife) = simulator(s)?; push_object(core, alife.actor().as_ref()) }))
+        .function(
+            "actor",
+            f!(|s| {
+                let (core, alife) = simulator(s)?;
+                push_object(core, alife.actor().as_ref())
+            }),
+        )
         .function("object", f!(object))
-        .function("story_object", f!(|s| { let (core, alife) = simulator(s)?; push_object(core, alife.story_object(f64_to_u32(s.number_lenient(2))).as_ref()) }))
-        .function("spawn_id", f!(|s| { let (_, alife) = simulator(s)?; let id = alife.spawn_id_of(f64_to_u32(s.number_lenient(2))); number(s, f64::from(id)) }))
-        .function("valid_object_id", f!(|s| { simulator(s)?; let valid = id_arg(s, 2) != 0xFFFF; s.push_bool(valid); Ok(1) }))
-        .function("has_info", f!(|s| { let (_, alife) = simulator(s)?; let has = alife.has_info(id_arg(s, 2), &s.string_lenient(3)); s.push_bool(has); Ok(1) }))
-        .function("dont_has_info", f!(|s| { let (_, alife) = simulator(s)?; let has = alife.has_info(id_arg(s, 2), &s.string_lenient(3)); s.push_bool(!has); Ok(1) }))
+        .function(
+            "story_object",
+            f!(|s| {
+                let (core, alife) = simulator(s)?;
+                push_object(
+                    core,
+                    alife.story_object(f64_to_u32(s.number_lenient(2))).as_ref(),
+                )
+            }),
+        )
+        .function(
+            "spawn_id",
+            f!(|s| {
+                let (_, alife) = simulator(s)?;
+                let id = alife.spawn_id_of(f64_to_u32(s.number_lenient(2)));
+                number(s, f64::from(id))
+            }),
+        )
+        .function(
+            "valid_object_id",
+            f!(|s| {
+                simulator(s)?;
+                let valid = id_arg(s, 2) != 0xFFFF;
+                s.push_bool(valid);
+                Ok(1)
+            }),
+        )
+        .function(
+            "has_info",
+            f!(|s| {
+                let (_, alife) = simulator(s)?;
+                let has = alife.has_info(id_arg(s, 2), &s.string_lenient(3));
+                s.push_bool(has);
+                Ok(1)
+            }),
+        )
+        .function(
+            "dont_has_info",
+            f!(|s| {
+                let (_, alife) = simulator(s)?;
+                let has = alife.has_info(id_arg(s, 2), &s.string_lenient(3));
+                s.push_bool(!has);
+                Ok(1)
+            }),
+        )
         .function("create", f!(create))
         .function("create_ammo", f!(create_ammo))
         .function("release", f!(release))
         .function("set_switch_online", f!(|s| set_flag(s, SWITCH_ONLINE)))
         .function("set_switch_offline", f!(|s| set_flag(s, SWITCH_OFFLINE)))
         .function("set_interactive", f!(|s| set_flag(s, INTERACTIVE)))
-        .function("teleport_object", f!(|s| {
-            let (_, alife) = simulator(s)?;
-            let position = s.get::<Fvector>(5).map_err(|_| QUIET.to_string())?;
-            if let Some(object) = alife.object(id_arg(s, 2)) {
-                let mut o = object.borrow_mut();
-                o.game_vertex_id = id_arg(s, 3);
-                o.level_vertex_id = f64_to_u32(s.number_lenient(4));
-                o.position = position;
-            }
-            Ok(0)
-        }))
+        .function(
+            "teleport_object",
+            f!(|s| {
+                let (_, alife) = simulator(s)?;
+                let position = s.get::<Fvector>(5).map_err(|_| QUIET.to_string())?;
+                if let Some(object) = alife.object(id_arg(s, 2)) {
+                    let mut o = object.borrow_mut();
+                    o.game_vertex_id = id_arg(s, 3);
+                    o.level_vertex_id = f64_to_u32(s.number_lenient(4));
+                    o.position = position;
+                }
+                Ok(0)
+            }),
+        )
         .function("kill_entity", f!(kill_entity))
         .function("add_in_restriction", nothing)
         .function("add_out_restriction", nothing)
         .function("remove_in_restriction", nothing)
         .function("remove_out_restriction", nothing)
         .function("remove_all_restrictions", nothing)
-        .function("set_objects_per_update", f!(|s| { let (_, alife) = simulator(s)?; alife.set_objects_per_update(f64_to_u32(s.number_lenient(2))); Ok(0) }))
+        .function(
+            "set_objects_per_update",
+            f!(|s| {
+                let (_, alife) = simulator(s)?;
+                alife.set_objects_per_update(f64_to_u32(s.number_lenient(2)));
+                Ok(0)
+            }),
+        )
         .function("set_process_time", nothing)
         .function("iterate_objects", f!(iterate_objects))
-        .function("switch_distance", f!(|s| {
-            let (_, alife) = simulator(s)?;
-            if let Value::Number(distance) = s.value(2) {
-                alife.set_switch_distance(distance as f32);
-                return Ok(0);
-            }
-            number(s, f64::from(alife.switch_distance()))
-        }))
-        .function("set_switch_distance", f!(|s| { let (_, alife) = simulator(s)?; alife.set_switch_distance(s.number_lenient(2) as f32); Ok(0) }))
-        .function("level_name", f!(|s| { let (core, alife) = simulator(s)?; let name = alife.level_name(core, int(s, 2)); s.push(&Value::Str(name)); Ok(1) }))
-        .function("level_id", f!(|s| { let (core, alife) = simulator(s)?; let id = alife.level_id(core, &s.string_lenient(2)); number(s, f64::from(id)) }))
+        .function(
+            "switch_distance",
+            f!(|s| {
+                let (_, alife) = simulator(s)?;
+                if let Value::Number(distance) = s.value(2) {
+                    alife.set_switch_distance(distance as f32);
+                    return Ok(0);
+                }
+                number(s, f64::from(alife.switch_distance()))
+            }),
+        )
+        .function(
+            "set_switch_distance",
+            f!(|s| {
+                let (_, alife) = simulator(s)?;
+                alife.set_switch_distance(s.number_lenient(2) as f32);
+                Ok(0)
+            }),
+        )
+        .function(
+            "level_name",
+            f!(|s| {
+                let (core, alife) = simulator(s)?;
+                let name = alife.level_name(core, int(s, 2));
+                s.push(&Value::Str(name));
+                Ok(1)
+            }),
+        )
+        .function(
+            "level_id",
+            f!(|s| {
+                let (core, alife) = simulator(s)?;
+                let id = alife.level_id(core, &s.string_lenient(2));
+                number(s, f64::from(id))
+            }),
+        )
         .register()?;
     lua.register("alife", |s| {
         if s.core().is_some_and(|core| core.alife().is_some()) {
@@ -261,7 +391,11 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
     });
 
     namespace_function(lua, "relation_registry", "community_goodwill", |s| {
-        let value = relations(s).and_then(|(core, alife)| Some(alife.community_goodwill(community(core, &alife, s, 1)?, id_arg(s, 2)))).unwrap_or(0);
+        let value = relations(s)
+            .and_then(|(core, alife)| {
+                Some(alife.community_goodwill(community(core, &alife, s, 1)?, id_arg(s, 2)))
+            })
+            .unwrap_or(0);
         number(s, f64::from(value))
     });
     namespace_function(lua, "relation_registry", "set_community_goodwill", |s| {
@@ -276,7 +410,12 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
         if let Some((core, alife)) = relations(s) {
             if let Some(index) = community(core, &alife, s, 1) {
                 let to = id_arg(s, 2);
-                alife.set_community_goodwill(core, index, to, alife.community_goodwill(index, to).wrapping_add(int(s, 3)));
+                alife.set_community_goodwill(
+                    core,
+                    index,
+                    to,
+                    alife.community_goodwill(index, to).wrapping_add(int(s, 3)),
+                );
             }
         }
         Ok(0)
@@ -284,7 +423,10 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
     namespace_function(lua, "relation_registry", "community_relation", |s| {
         let value = relations(s)
             .and_then(|(core, alife)| {
-                let (from, to) = (community(core, &alife, s, 1)?, community(core, &alife, s, 2)?);
+                let (from, to) = (
+                    community(core, &alife, s, 1)?,
+                    community(core, &alife, s, 2)?,
+                );
                 Some(alife.with_communities(core, |table| table.relation(from, to)))
             })
             .unwrap_or(0);
@@ -292,16 +434,25 @@ pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
     });
     namespace_function(lua, "relation_registry", "set_community_relation", |s| {
         if let Some((core, alife)) = relations(s) {
-            if let (Some(from), Some(to)) = (community(core, &alife, s, 1), community(core, &alife, s, 2)) {
+            if let (Some(from), Some(to)) =
+                (community(core, &alife, s, 1), community(core, &alife, s, 2))
+            {
                 let value = int(s, 3);
                 alife.with_communities(core, |table| table.set_relation(from, to, value));
             }
         }
         Ok(0)
     });
-    namespace_function(lua, "relation_registry", "get_general_goodwill_between", |s| {
-        let value = relations(s).map_or(0, |(core, alife)| alife.general_goodwill(core, id_arg(s, 1), id_arg(s, 2)));
-        number(s, f64::from(value))
-    });
+    namespace_function(
+        lua,
+        "relation_registry",
+        "get_general_goodwill_between",
+        |s| {
+            let value = relations(s).map_or(0, |(core, alife)| {
+                alife.general_goodwill(core, id_arg(s, 1), id_arg(s, 2))
+            });
+            number(s, f64::from(value))
+        },
+    );
     Ok(())
 }

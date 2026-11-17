@@ -36,20 +36,30 @@ fn main() {
             if let Some(level) = std::env::args().nth(3) {
                 engine.set_level_name(&level);
             }
-            if let Some(seed) = std::env::args().nth(4).and_then(|seed| seed.parse::<u32>().ok()) {
+            if let Some(seed) = std::env::args()
+                .nth(4)
+                .and_then(|seed| seed.parse::<u32>().ok())
+            {
                 let _ = engine.lua().run_str(&format!("math.randomseed({seed})"));
             }
             if let Err(error) = engine.start_game() {
                 eprintln!("the new game: {error}");
             }
             let all = std::env::var_os("NOOLITH_LUA_LOG").is_some();
-            for line in lines.borrow().iter().filter(|l| all || l.0 == noolith_script::LogLevel::Error) {
+            for line in lines
+                .borrow()
+                .iter()
+                .filter(|l| all || l.0 == noolith_script::LogLevel::Error)
+            {
                 eprintln!("the start: {}", line.1.lines().next().unwrap_or(""));
             }
             engine.lua()
         }
         None => {
-            bare = noolith_script::Engine::new(Box::new(noolith_script::engine::DiskHost::default()), "no game");
+            bare = noolith_script::Engine::new(
+                Box::new(noolith_script::engine::DiskHost::default()),
+                "no game",
+            );
             bare.lua()
         }
     };

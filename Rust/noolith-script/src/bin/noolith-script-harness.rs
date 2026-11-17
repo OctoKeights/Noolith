@@ -20,10 +20,10 @@
 
 #[cfg(has_luajit)]
 mod harness {
+    use noolith_data::ui::hud::HudExt;
     use noolith_script::engine::{DiskHost, FrameInfo};
     use noolith_script::game_object::ObjectSpawn;
     use noolith_script::{Engine, Host, LogLevel};
-    use noolith_data::ui::hud::HudExt;
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::rc::Rc;
@@ -111,15 +111,26 @@ mod harness {
         let exponent = value.abs().log10().floor() as i32;
         let scientific = format!("{value:.5e}");
         // (The rounding may have carried into the next power of ten.)
-        let exponent = scientific.split('e').nth(1).and_then(|e| e.parse::<i32>().ok()).unwrap_or(exponent);
+        let exponent = scientific
+            .split('e')
+            .nth(1)
+            .and_then(|e| e.parse::<i32>().ok())
+            .unwrap_or(exponent);
         if !(-5..6).contains(&exponent) {
             let (mantissa, _) = scientific.split_once('e').unwrap_or((&scientific, ""));
             let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-            return format!("{mantissa}e{}{:02}", if exponent < 0 { '-' } else { '+' }, exponent.abs());
+            return format!(
+                "{mantissa}e{}{:02}",
+                if exponent < 0 { '-' } else { '+' },
+                exponent.abs()
+            );
         }
         let fixed = format!("{value:.*}", (5 - exponent).max(0) as usize);
         if fixed.contains('.') {
-            fixed.trim_end_matches('0').trim_end_matches('.').to_string()
+            fixed
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string()
         } else {
             fixed
         }
@@ -146,11 +157,16 @@ mod harness {
         }
         let (data_dir, level) = (args[1].clone(), args[2].clone());
         // (The seconds are the third argument, unless it is an option.)
-        let seconds = args.get(3).filter(|a| !a.starts_with('-')).map_or(10.0, |a| noolith_data::text::atof(a));
+        let seconds = args
+            .get(3)
+            .filter(|a| !a.starts_with('-'))
+            .map_or(10.0, |a| noolith_data::text::atof(a));
         let (mut lua, mut new_game_lua, mut seed) = (Vec::new(), Vec::new(), None);
         let disk = DiskHost::default();
-        let (mut quiet, mut talk, mut search, mut trade, mut tips, mut stub_marshal) = (false, false, false, false, false, false);
-        let (mut sequences, mut upgrade_items, mut at_object) = (Vec::new(), Vec::new(), String::new());
+        let (mut quiet, mut talk, mut search, mut trade, mut tips, mut stub_marshal) =
+            (false, false, false, false, false, false);
+        let (mut sequences, mut upgrade_items, mut at_object) =
+            (Vec::new(), Vec::new(), String::new());
         let mut i = 3;
         while i < args.len() {
             let a = args[i].as_str();
@@ -193,16 +209,35 @@ mod harness {
         let started_at = std::time::Instant::now();
         let elapsed = || g(started_at.elapsed().as_secs_f64());
 
-        let (clock, time_of_day, assumed) = (disk.time_ms.clone(), disk.time_of_day.clone(), disk.assumed.clone());
+        let (clock, time_of_day, assumed) = (
+            disk.time_ms.clone(),
+            disk.time_of_day.clone(),
+            disk.assumed.clone(),
+        );
         let assume_sounds = disk.assume_sounds.get();
         let counts = Rc::new(Counts::default());
-        let host = HarnessHost { disk, quiet, counts: counts.clone() };
+        let host = HarnessHost {
+            disk,
+            quiet,
+            counts: counts.clone(),
+        };
         let mut engine = Engine::new(Box::new(host), &data_dir);
         // The player as the persistent game makes them (MakeNewActor).
-        let catalogue = Rc::new(noolith_data::game::items::ItemCatalogue::new(Some(Rc::new(engine.system_ini().borrow().clone()))));
+        let catalogue = Rc::new(noolith_data::game::items::ItemCatalogue::new(Some(
+            Rc::new(engine.system_ini().borrow().clone()),
+        )));
         let actor = Rc::new(RefCell::new(noolith_data::game::actor::Actor::default()));
         {
-            let read = |path: &str| engine.host().read_file(&format!("{}/{}", engine.config_dir(), path.replace('\\', "/"))).map(|bytes| noolith_data::text::from_game_bytes(&bytes));
+            let read = |path: &str| {
+                engine
+                    .host()
+                    .read_file(&format!(
+                        "{}/{}",
+                        engine.config_dir(),
+                        path.replace('\\', "/")
+                    ))
+                    .map(|bytes| noolith_data::text::from_game_bytes(&bytes))
+            };
             actor.borrow_mut().new_game(&catalogue, Some(&read));
         }
         if stub_marshal {
@@ -211,23 +246,42 @@ mod harness {
             let _ = engine.run_string("package.preload.marshal = function() local function no() error('marshal is not ported') end return {encode = no, decode = no} end");
         }
         let started = engine.start();
-        println!("== start: {} ({} s)", if started { "ok" } else { "with errors" }, elapsed());
+        println!(
+            "== start: {} ({} s)",
+            if started { "ok" } else { "with errors" },
+            elapsed()
+        );
         engine.set_game_actor(Some(actor.clone()));
         engine.set_level_name(&level);
         if let Some(seed) = &seed {
-            if let Err(error) = engine.run_string(&format!("math.randomseed({})", noolith_data::text::strtoul(seed))) {
+            if let Err(error) = engine.run_string(&format!(
+                "math.randomseed({})",
+                noolith_data::text::strtoul(seed)
+            )) {
                 println!("--seed: {error}");
             }
         }
         let game = engine.start_game();
-        println!("== new game: {} ({} s)", game.as_ref().map_or_else(|error| format!("failed: {error}"), |()| "ok".to_string()), elapsed());
+        println!(
+            "== new game: {} ({} s)",
+            game.as_ref()
+                .map_or_else(|error| format!("failed: {error}"), |()| "ok".to_string()),
+            elapsed()
+        );
         for code in &new_game_lua {
             run_lua(&engine, code);
         }
 
         // The actor where the game puts it.
-        let mut spawn = ObjectSpawn { id: 0, name: "actor".to_string(), section: "actor".to_string(), ..ObjectSpawn::default() };
-        match engine.run_string("local a = alife():actor() local p = a.position return p.x, p.y, p.z") {
+        let mut spawn = ObjectSpawn {
+            id: 0,
+            name: "actor".to_string(),
+            section: "actor".to_string(),
+            ..ObjectSpawn::default()
+        };
+        match engine
+            .run_string("local a = alife():actor() local p = a.position return p.x, p.y, p.z")
+        {
             Ok(position) if position.len() == 3 => {
                 for (k, text) in position.iter().enumerate() {
                     spawn.position[k] = noolith_data::text::atof(text) as f32;
@@ -237,7 +291,9 @@ mod harness {
             Err(error) => println!("actor position: {error}"),
         }
         if !at_object.is_empty() {
-            match engine.run_string(&format!("local o = alife():object('{at_object}') local p = o.position return p.x, p.y, p.z")) {
+            match engine.run_string(&format!(
+                "local o = alife():object('{at_object}') local p = o.position return p.x, p.y, p.z"
+            )) {
                 Ok(position) if position.len() == 3 => {
                     for (k, text) in position.iter().enumerate() {
                         spawn.position[k] = noolith_data::text::atof(text) as f32;
@@ -248,10 +304,22 @@ mod harness {
             }
         }
         spawn.direction = [0.0, 0.0, 1.0];
-        println!("== actor at {} {} {}", g(f64::from(spawn.position[0])), g(f64::from(spawn.position[1])), g(f64::from(spawn.position[2])));
+        println!(
+            "== actor at {} {} {}",
+            g(f64::from(spawn.position[0])),
+            g(f64::from(spawn.position[1])),
+            g(f64::from(spawn.position[2]))
+        );
         let (position, direction) = (spawn.position, spawn.direction);
         let actor_object = engine.spawn_object(spawn);
-        println!("== actor object: {}", if actor_object.is_some() { "made" } else { "refused" });
+        println!(
+            "== actor object: {}",
+            if actor_object.is_some() {
+                "made"
+            } else {
+                "refused"
+            }
+        );
 
         let dt = 33u32;
         let frames = (seconds * 1000.0 / f64::from(dt)) as i32;
@@ -283,7 +351,11 @@ mod harness {
         let news = engine.news().borrow().all().to_vec();
         print!("\n== news: {}", news.len());
         for n in &news {
-            print!(" [{}: {}]", n.caption, n.text.chars().take(40).collect::<String>());
+            print!(
+                " [{}: {}]",
+                n.caption,
+                n.text.chars().take(40).collect::<String>()
+            );
         }
         println!();
 
@@ -300,8 +372,15 @@ mod harness {
                         if engine.start_talk(id.parse::<u16>().unwrap_or(0)) {
                             talks += 1;
                             engine.talk_update();
-                            let name = engine.run_string(&format!("return level.object_by_id({id}):name()")).ok().and_then(|names| names.into_iter().next());
-                            println!("  talk {}: {} questions", name.unwrap_or_else(|| id.to_string()), engine.talk_questions().len());
+                            let name = engine
+                                .run_string(&format!("return level.object_by_id({id}):name()"))
+                                .ok()
+                                .and_then(|names| names.into_iter().next());
+                            println!(
+                                "  talk {}: {} questions",
+                                name.unwrap_or_else(|| id.to_string()),
+                                engine.talk_questions().len()
+                            );
                             engine.stop_talk();
                         }
                     }
@@ -322,14 +401,26 @@ mod harness {
                     *counts.entry(tip).or_insert(0) += 1;
                 }
             }
-            let hud = if engine.has_game_ui() { engine.game_ui().get_hud() } else { None };
+            let hud = if engine.has_game_ui() {
+                engine.game_ui().get_hud()
+            } else {
+                None
+            };
             for (tip, count) in &counts {
                 if let Some(hud) = &hud {
                     hud.set_use_tip(tip);
                 }
-                let text = engine.ui_context().borrow().strings.translate(tip).replace('\n', "|");
+                let text = engine
+                    .ui_context()
+                    .borrow()
+                    .strings
+                    .translate(tip)
+                    .replace('\n', "|");
                 let shown = hud.as_ref().is_some_and(|hud| hud.use_tip() == *tip);
-                println!("  tip {tip} x{count}: \"{text}\"{}", if shown { "" } else { " (no HUD)" });
+                println!(
+                    "  tip {tip} x{count}: \"{text}\"{}",
+                    if shown { "" } else { " (no HUD)" }
+                );
             }
             if let Some(hud) = &hud {
                 hud.set_use_tip("");
@@ -361,7 +452,9 @@ mod harness {
                     continue;
                 }
                 searched += 1;
-                let Some(body) = engine.search() else { continue };
+                let Some(body) = engine.search() else {
+                    continue;
+                };
                 let things = body.items();
                 let mut weight = 0.0f32;
                 let mut list = String::new();
@@ -370,13 +463,27 @@ mod harness {
                     list += &format!(" {}", thing.borrow().section);
                 }
                 let window = engine.has_game_ui() && engine.game_ui().is_search_shown();
-                println!("  body {} ({}, {}): {} things, {} kg, window {}:{list}", body.name(), body.community(), body.icon(), things.len(), g(f64::from(weight)), if window { "open" } else { "not open" });
+                println!(
+                    "  body {} ({}, {}): {} things, {} kg, window {}:{list}",
+                    body.name(),
+                    body.community(),
+                    body.icon(),
+                    things.len(),
+                    g(f64::from(weight)),
+                    if window { "open" } else { "not open" }
+                );
                 if let Some(first) = things.first() {
                     let section = first.borrow().section.clone();
                     let had = actor.borrow().inventory.count();
                     body.take(first);
                     let (after_take, left) = (actor.borrow().inventory.count(), body.items().len());
-                    let mine = actor.borrow().inventory.all().into_iter().filter(|i| i.borrow().section == section).last();
+                    let mine = actor
+                        .borrow()
+                        .inventory
+                        .all()
+                        .into_iter()
+                        .filter(|i| i.borrow().section == section)
+                        .last();
                     let gave = mine.is_some_and(|mine| body.give(&mine));
                     println!(
                         "    took {section}: the actor {had} -> {after_take}, the body {} -> {left}; gave it back: {}, the actor {}, the body {}",
@@ -415,14 +522,18 @@ mod harness {
                 if !engine.start_trade(id.parse::<u16>().unwrap_or(0)) {
                     continue;
                 }
-                let Some(partner) = engine.trade() else { continue };
+                let Some(partner) = engine.trade() else {
+                    continue;
+                };
                 let mut stock = partner.items();
                 let mut buys = 0;
                 let mut to_sell = None;
                 for i in actor.borrow().inventory.all() {
                     if partner.buys(&i) && partner.price(&i, true) > 0 {
                         buys += 1;
-                        if to_sell.is_none() && i.borrow().place == noolith_data::game::actor::Place::Ruck {
+                        if to_sell.is_none()
+                            && i.borrow().place == noolith_data::game::actor::Place::Ruck
+                        {
                             to_sell = Some(i);
                         }
                     }
@@ -444,7 +555,11 @@ mod harness {
                     actor.borrow().inventory.count(),
                     if window { "open" } else { "not open" }
                 );
-                let sample: String = stock.iter().take(5).map(|i| format!(" {}={}", i.borrow().section, partner.price(i, false))).collect();
+                let sample: String = stock
+                    .iter()
+                    .take(5)
+                    .map(|i| format!(" {}={}", i.borrow().section, partner.price(i, false)))
+                    .collect();
                 if !sample.is_empty() {
                     println!("    asks:{sample}");
                 }
@@ -459,7 +574,12 @@ mod harness {
                 let mut to_buy: Option<noolith_data::game::actor::ItemRef> = None;
                 for i in &stock {
                     let price = partner.price(i, false);
-                    if price > 0 && price <= actor.borrow().money && to_buy.as_ref().is_none_or(|b| price < partner.price(b, false)) {
+                    if price > 0
+                        && price <= actor.borrow().money
+                        && to_buy
+                            .as_ref()
+                            .is_none_or(|b| price < partner.price(b, false))
+                    {
                         to_buy = Some(i.clone());
                     }
                 }
@@ -479,8 +599,16 @@ mod harness {
         for item in &upgrade_items {
             let system = Rc::new(engine.system_ini().borrow().clone());
             let mut manager = noolith_data::game::upgrades::UpgradeManager::new(system.clone());
-            let all: Vec<String> = manager.upgrades_of(item).iter().map(|u| u.id.clone()).collect();
-            println!("== upgrades of {item}: scheme {}, {} upgrades", manager.scheme(item), all.len());
+            let all: Vec<String> = manager
+                .upgrades_of(item)
+                .iter()
+                .map(|u| u.id.clone())
+                .collect();
+            println!(
+                "== upgrades of {item}: scheme {}, {} upgrades",
+                manager.scheme(item),
+                all.len()
+            );
             // Install whatever can be, round after round (every one made known, the scripts'
             // preconditions left out).
             let mut installed = Vec::new();
@@ -496,10 +624,24 @@ mod harness {
                     more = manager.install(item, &mut installed, u, false) || more;
                 }
             }
-            print!("  comes with {came}, {} installed in the end;", installed.len());
-            for line in ["cost", "inv_weight", "cam_dispersion", "fire_dispersion_base", "rpm", "ammo_mag_size"] {
+            print!(
+                "  comes with {came}, {} installed in the end;",
+                installed.len()
+            );
+            for line in [
+                "cost",
+                "inv_weight",
+                "cam_dispersion",
+                "fire_dispersion_base",
+                "rpm",
+                "ammo_mag_size",
+            ] {
                 if system.line_exist(item, line) {
-                    print!(" {line} {} -> {};", g(f64::from(manager.value(item, &[], line, 0.0))), g(f64::from(manager.value(item, &installed, line, 0.0))));
+                    print!(
+                        " {line} {} -> {};",
+                        g(f64::from(manager.value(item, &[], line, 0.0))),
+                        g(f64::from(manager.value(item, &installed, line, 0.0)))
+                    );
                 }
             }
             println!();
@@ -518,7 +660,9 @@ mod harness {
             let mut film = String::new();
             while engine.has_active_tutorial() && clock < 3600 * 1000 {
                 engine.ui_frame(clock);
-                let Some((items_left, playing)) = engine.tutorial_progress() else { break };
+                let Some((items_left, playing)) = engine.tutorial_progress() else {
+                    break;
+                };
                 if items_left != left {
                     left = items_left;
                     item_since = clock;
@@ -528,7 +672,10 @@ mod harness {
                     film = playing;
                     if !film.is_empty() {
                         films += 1;
-                        println!("  {} s: film {film}", g(f64::from((clock - 1000) as f32 / 1000.0)));
+                        println!(
+                            "  {} s: film {film}",
+                            g(f64::from((clock - 1000) as f32 / 1000.0))
+                        );
                     }
                 }
                 if clock - item_since > 60000 {
@@ -555,7 +702,10 @@ mod harness {
             for _ in 0..15 {
                 now = engine.update_post_effectors(dt as f32 / 1000.0);
             }
-            print!("== post-process: {} effectors playing", engine.post_effectors_playing());
+            print!(
+                "== post-process: {} effectors playing",
+                engine.post_effectors_playing()
+            );
             if !now.is_identity(1e-4) {
                 let f = |v: f32| g(f64::from(v));
                 print!(
@@ -579,9 +729,17 @@ mod harness {
         if assume_sounds {
             println!("== sounds assumed present: {}", assumed.get());
         }
-        println!("== script errors: {} ({} different), warnings: {}", counts.errors.get(), counts.seen.borrow().len(), counts.warnings.get());
+        println!(
+            "== script errors: {} ({} different), warnings: {}",
+            counts.errors.get(),
+            counts.seen.borrow().len(),
+            counts.warnings.get()
+        );
         let missing = engine.missing_api();
-        println!("== engine functions asked for that aren't ported: {}", missing.len());
+        println!(
+            "== engine functions asked for that aren't ported: {}",
+            missing.len()
+        );
         for m in missing {
             println!("  missing {m}");
         }

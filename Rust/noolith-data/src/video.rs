@@ -34,7 +34,13 @@ struct Stream {
 }
 
 fn packet(bytes: &[u8], number: i64, first: bool) -> Packet<'_> {
-    Packet { packet: bytes, b_o_s: i64::from(first), e_o_s: 0, granulepos: -1, packetno: number }
+    Packet {
+        packet: bytes,
+        b_o_s: i64::from(first),
+        e_o_s: 0,
+        granulepos: -1,
+        packetno: number,
+    }
 }
 
 impl Stream {
@@ -74,7 +80,9 @@ impl Stream {
                     stream.pagein(&page);
                 }
             }
-            let Some(stream) = stream.as_mut() else { continue };
+            let Some(stream) = stream.as_mut() else {
+                continue;
+            };
             while let (1, Some(packet)) = stream.packetout() {
                 let data = packet.packet.to_vec();
                 if headers.len() < 3 && !data.is_empty() && data[0] & 0x80 != 0 {
@@ -92,14 +100,27 @@ impl Stream {
         let mut comment = Comment::new();
         let mut setup = None;
         for (i, header) in headers.iter().enumerate() {
-            if decode_headerin(&mut info, &mut comment, &mut setup, &packet(header, i as i64, i == 0)) < 0 {
+            if decode_headerin(
+                &mut info,
+                &mut comment,
+                &mut setup,
+                &packet(header, i as i64, i == 0),
+            ) < 0
+            {
                 return Err("bad Theora headers".to_string());
             }
         }
         if frames.is_empty() || info.fps_numerator == 0 || info.fps_denominator == 0 {
             return Err("no frames".to_string());
         }
-        let mut stream = Stream { frames, info, setup, decoder: None, current: -1, has_picture: false };
+        let mut stream = Stream {
+            frames,
+            info,
+            setup,
+            decoder: None,
+            current: -1,
+            has_picture: false,
+        };
         // (Where no decoder can be made, the C++ fails without a reason given.)
         if !stream.restart() {
             return Err(String::new());
@@ -108,7 +129,10 @@ impl Stream {
     }
 
     fn restart(&mut self) -> bool {
-        self.decoder = self.setup.as_ref().and_then(|setup| DecCtx::alloc(&self.info, setup));
+        self.decoder = self
+            .setup
+            .as_ref()
+            .and_then(|setup| DecCtx::alloc(&self.info, setup));
         self.current = -1;
         self.decoder.is_some()
     }
@@ -127,11 +151,17 @@ impl Stream {
         if target < self.current && !self.restart() {
             return false;
         }
-        let Some(decoder) = self.decoder.as_mut() else { return false };
+        let Some(decoder) = self.decoder.as_mut() else {
+            return false;
+        };
         let mut changed = false;
         while self.current < target {
             self.current += 1;
-            let p = packet(&self.frames[self.current as usize], i64::from(self.current) + 3, false);
+            let p = packet(
+                &self.frames[self.current as usize],
+                i64::from(self.current) + 3,
+                false,
+            );
             let result = decoder.packetin(&p, None);
             if result == 0 {
                 changed = true; // a new picture (TH_DUPFRAME: the same one again)
@@ -168,16 +198,25 @@ impl TheoraVideo {
         self.color = Some(stream);
         self.alpha = None;
         self.pixels.clear();
-        self.pixels.resize(self.surface_width() as usize * self.surface_height() as usize * 4, 0);
+        self.pixels.resize(
+            self.surface_width() as usize * self.surface_height() as usize * 4,
+            0,
+        );
         self.update(0, true);
         Ok(())
     }
 
     /// The alpha video ("#alpha.ogm"): same size and length; its brightness becomes the alpha.
     pub fn open_alpha(&mut self, bytes: &[u8]) -> bool {
-        let Some(color) = &self.color else { return false };
-        let Ok(mut stream) = Stream::open(bytes) else { return false };
-        if stream.info.pic_width != color.info.pic_width || stream.info.pic_height != color.info.pic_height {
+        let Some(color) = &self.color else {
+            return false;
+        };
+        let Ok(mut stream) = Stream::open(bytes) else {
+            return false;
+        };
+        if stream.info.pic_width != color.info.pic_width
+            || stream.info.pic_height != color.info.pic_height
+        {
             return false;
         }
         stream.seek(color.current.max(0));
@@ -188,11 +227,15 @@ impl TheoraVideo {
 
     /// The video's own size, and the surface's (the next powers of two).
     pub fn width(&self) -> i32 {
-        self.color.as_ref().map_or(0, |color| color.info.pic_width as i32)
+        self.color
+            .as_ref()
+            .map_or(0, |color| color.info.pic_width as i32)
     }
 
     pub fn height(&self) -> i32 {
-        self.color.as_ref().map_or(0, |color| color.info.pic_height as i32)
+        self.color
+            .as_ref()
+            .map_or(0, |color| color.info.pic_height as i32)
     }
 
     pub fn surface_width(&self) -> i32 {
@@ -208,15 +251,23 @@ impl TheoraVideo {
     }
 
     pub fn duration_ms(&self) -> u32 {
-        self.color.as_ref().map_or(0, |color| f64_to_u32((color.frames.len() as f64 * 1000.0 / color.fps()).floor()))
+        self.color.as_ref().map_or(0, |color| {
+            f64_to_u32((color.frames.len() as f64 * 1000.0 / color.fps()).floor())
+        })
     }
 
     /// Brings the picture to the frame playing time_ms after the start (looping when looped,
     /// else holding the last frame). True if the picture changed.
     pub fn update(&mut self, time_ms: u32, looped: bool) -> bool {
         let total = self.duration_ms().max(1);
-        let Some(color) = self.color.as_mut() else { return false };
-        let t = if looped { time_ms % total } else { time_ms.min(total - 1) };
+        let Some(color) = self.color.as_mut() else {
+            return false;
+        };
+        let t = if looped {
+            time_ms % total
+        } else {
+            time_ms.min(total - 1)
+        };
         let frame = f64_to_int((f64::from(t) * color.fps() / 1000.0).floor());
         let mut changed = color.seek(frame);
         if let Some(alpha) = self.alpha.as_mut() {
@@ -238,11 +289,21 @@ impl TheoraVideo {
         if !color.has_picture {
             return;
         }
-        let Some(decoder) = &color.decoder else { return };
+        let Some(decoder) = &color.decoder else {
+            return;
+        };
         // YCbCr (BT.601, video range) to BGRA, the picture region only, as CTheoraSurface does it.
         let info = &color.info;
-        let x_shift = if info.pixel_fmt == PixelFmt::Pf444 { 0 } else { 1 };
-        let y_shift = if info.pixel_fmt == PixelFmt::Pf420 { 1 } else { 0 };
+        let x_shift = if info.pixel_fmt == PixelFmt::Pf444 {
+            0
+        } else {
+            1
+        };
+        let y_shift = if info.pixel_fmt == PixelFmt::Pf420 {
+            1
+        } else {
+            0
+        };
         let p = decoder.ycbcr_out();
         let width = info.pic_width as usize;
         let height = info.pic_height as usize;
@@ -269,7 +330,9 @@ impl TheoraVideo {
         if !alpha.has_picture {
             return;
         }
-        let Some(decoder) = &alpha.decoder else { return };
+        let Some(decoder) = &alpha.decoder else {
+            return;
+        };
         let a = decoder.ycbcr_out();
         let ax = alpha.info.pic_x as usize;
         let ay = alpha.info.pic_y as usize;
@@ -290,9 +353,20 @@ mod tests {
     #[test]
     fn not_a_video() {
         let mut video = TheoraVideo::new();
-        assert_eq!(video.open(b"not an Ogg file at all").unwrap_err(), "no Theora video stream");
+        assert_eq!(
+            video.open(b"not an Ogg file at all").unwrap_err(),
+            "no Theora video stream"
+        );
         assert_eq!(video.open(&[]).unwrap_err(), "no Theora video stream");
-        assert_eq!((video.width(), video.height(), video.surface_width(), video.surface_height()), (0, 0, 1, 1));
+        assert_eq!(
+            (
+                video.width(),
+                video.height(),
+                video.surface_width(),
+                video.surface_height()
+            ),
+            (0, 0, 1, 1)
+        );
         assert_eq!((video.fps(), video.duration_ms()), (0.0, 0));
         assert!(!video.update(100, true));
         assert!(!video.open_alpha(&[]));
@@ -302,7 +376,14 @@ mod tests {
 
     #[test]
     fn surface_sizes() {
-        for (size, surface) in [(1, 1), (2, 2), (3, 4), (640, 1024), (1024, 1024), (1025, 2048)] {
+        for (size, surface) in [
+            (1, 1),
+            (2, 2),
+            (3, 4),
+            (640, 1024),
+            (1024, 1024),
+            (1025, 2048),
+        ] {
             assert_eq!(next_pow2(size), surface);
         }
     }

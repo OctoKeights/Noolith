@@ -187,16 +187,25 @@ fn is_blank(c: char) -> bool {
 }
 
 fn words_of(line: &str) -> Vec<&str> {
-    line.split(is_blank).filter(|word| !word.is_empty()).collect()
+    line.split(is_blank)
+        .filter(|word| !word.is_empty())
+        .collect()
 }
 
 /// "kQUIT" / "quit" to the bind name "quit".
 fn action_bind_name(action: &str) -> String {
-    if let Some((bind, _)) = ACTIONS.iter().find(|(bind, name)| action == *name || action == *bind) {
+    if let Some((bind, _)) = ACTIONS
+        .iter()
+        .find(|(bind, name)| action == *name || action == *bind)
+    {
         return bind.to_string();
     }
     let bytes = action.as_bytes();
-    let lower = if bytes.len() > 1 && bytes[0] == b'k' && bytes[1].is_ascii_uppercase() { &action[1..] } else { action };
+    let lower = if bytes.len() > 1 && bytes[0] == b'k' && bytes[1].is_ascii_uppercase() {
+        &action[1..]
+    } else {
+        action
+    };
     lower.to_ascii_lowercase()
 }
 
@@ -218,17 +227,23 @@ pub fn key_code_from_name(name: &str) -> i32 {
     } else {
         &upper
     };
-    KEYS.iter().find(|(key, _)| n == *key).map_or(0, |(_, code)| *code)
+    KEYS.iter()
+        .find(|(key, _)| n == *key)
+        .map_or(0, |(_, code)| *code)
 }
 
 /// The "DIK_..." name of a code, or "" if unknown.
 pub fn key_name_from_code(dik: i32) -> String {
-    KEYS.iter().find(|(_, code)| *code == dik).map_or_else(String::new, |(key, _)| format!("DIK_{key}"))
+    KEYS.iter()
+        .find(|(_, code)| *code == dik)
+        .map_or_else(String::new, |(key, _)| format!("DIK_{key}"))
 }
 
 /// Every known key: name ("DIK_ESCAPE") and code.
 pub fn all_keys() -> Vec<(String, i32)> {
-    KEYS.iter().map(|(key, code)| (format!("DIK_{key}"), *code)).collect()
+    KEYS.iter()
+        .map(|(key, code)| (format!("DIK_{key}"), *code))
+        .collect()
 }
 
 /// The name a key shows in the Controls tab ("W", "Space", "Mouse 1").
@@ -258,13 +273,19 @@ pub struct KeyBindings {
 impl KeyBindings {
     pub fn load(&mut self, fs: &FileSystem) {
         self.bindings.clear();
-        let Some(text) = fs.read("configs/default_controls.ltx") else { return };
+        let Some(text) = fs.read("configs/default_controls.ltx") else {
+            return;
+        };
         for line in text.split('\n') {
             let line = line.split(';').next().unwrap_or("");
             // "bind <action> <key>"
             let words = words_of(line);
             if words.len() >= 3 && (words[0] == "bind" || words[0] == "bind_sec") {
-                self.bind(words[1], key_code_from_name(words[2]), if words[0] == "bind" { 0 } else { 1 });
+                self.bind(
+                    words[1],
+                    key_code_from_name(words[2]),
+                    if words[0] == "bind" { 0 } else { 1 },
+                );
             }
         }
     }
@@ -288,7 +309,9 @@ impl KeyBindings {
 
     /// Takes the key out of an action's slot; of both for a slot below 0.
     pub fn unbind(&mut self, action: &str, slot: i32) {
-        let Some(keys) = self.bindings.get_mut(&action_bind_name(action)) else { return };
+        let Some(keys) = self.bindings.get_mut(&action_bind_name(action)) else {
+            return;
+        };
         keys.resize(2, 0);
         if slot < 0 {
             keys[0] = 0;
@@ -306,7 +329,9 @@ impl KeyBindings {
     /// false if it's not one.
     pub fn execute(&mut self, command: &str) -> bool {
         let words = words_of(command);
-        let Some(&first) = words.first() else { return false };
+        let Some(&first) = words.first() else {
+            return false;
+        };
         match first {
             "unbindall" => self.unbind_all(),
             "unbind" | "unbind_sec" => {
@@ -316,7 +341,11 @@ impl KeyBindings {
             }
             "bind" | "bind_sec" => {
                 if words.len() >= 3 {
-                    self.bind(words[1], key_code_from_name(words[2]), if first == "bind" { 0 } else { 1 });
+                    self.bind(
+                        words[1],
+                        key_code_from_name(words[2]),
+                        if first == "bind" { 0 } else { 1 },
+                    );
                 }
             }
             _ => return false,
@@ -331,8 +360,15 @@ impl KeyBindings {
             for (slot, &dik) in keys.iter().take(2).enumerate() {
                 if dik != 0 {
                     let full = key_name_from_code(dik);
-                    let key = full.strip_prefix("DIK_").map_or_else(|| full.clone(), |rest| format!("k{rest}"));
-                    out += &format!("{} {} {}\n", if slot == 0 { "bind" } else { "bind_sec" }, name, key);
+                    let key = full
+                        .strip_prefix("DIK_")
+                        .map_or_else(|| full.clone(), |rest| format!("k{rest}"));
+                    out += &format!(
+                        "{} {} {}\n",
+                        if slot == 0 { "bind" } else { "bind_sec" },
+                        name,
+                        key
+                    );
                 }
             }
         }
@@ -342,11 +378,19 @@ impl KeyBindings {
     /// The key in an action's slot, or 0.
     pub fn key(&self, action: &str, slot: i32) -> i32 {
         let keys = self.bindings.get(&action_bind_name(action));
-        usize::try_from(slot).ok().and_then(|slot| keys.and_then(|keys| keys.get(slot))).copied().unwrap_or(0)
+        usize::try_from(slot)
+            .ok()
+            .and_then(|slot| keys.and_then(|keys| keys.get(slot)))
+            .copied()
+            .unwrap_or(0)
     }
 
     pub fn is_binded(&self, action: &str, dik: i32) -> bool {
-        dik != 0 && self.bindings.get(&action_bind_name(action)).is_some_and(|keys| keys.contains(&dik))
+        dik != 0
+            && self
+                .bindings
+                .get(&action_bind_name(action))
+                .is_some_and(|keys| keys.contains(&dik))
     }
 
     /// The action a key is bound to by its bind name ("inventory"), or empty.
@@ -354,7 +398,10 @@ impl KeyBindings {
         if dik == 0 {
             return String::new();
         }
-        self.bindings.iter().find(|(_, keys)| keys.contains(&dik)).map_or_else(String::new, |(action, _)| action.clone())
+        self.bindings
+            .iter()
+            .find(|(_, keys)| keys.contains(&dik))
+            .map_or_else(String::new, |(action, _)| action.clone())
     }
 
     /// The action bound to a key ("kQUIT"), or "" if none.
@@ -362,23 +409,35 @@ impl KeyBindings {
         if dik == 0 {
             return String::new();
         }
-        self.bindings.iter().find(|(_, keys)| keys.contains(&dik)).map_or_else(String::new, |(action, _)| action_enum_name(action))
+        self.bindings
+            .iter()
+            .find(|(_, keys)| keys.contains(&dik))
+            .map_or_else(String::new, |(action, _)| action_enum_name(action))
     }
 
     /// The first key bound to an action, or 0.
     pub fn key_of_action(&self, action: &str) -> i32 {
-        self.bindings.get(&action_bind_name(action)).and_then(|keys| keys.iter().copied().find(|&k| k != 0)).unwrap_or(0)
+        self.bindings
+            .get(&action_bind_name(action))
+            .and_then(|keys| keys.iter().copied().find(|&k| k != 0))
+            .unwrap_or(0)
     }
 
     /// The action's number as dik_to_bind returns it (the index in X-Ray's action table), or
     /// -1.
     pub fn action_id(action: &str) -> i32 {
         let name = action_bind_name(action);
-        ACTIONS.iter().position(|(bind, _)| name == *bind).map_or(-1, |i| i as i32)
+        ACTIONS
+            .iter()
+            .position(|(bind, _)| name == *bind)
+            .map_or(-1, |i| i as i32)
     }
 
     pub fn action_name(id: i32) -> String {
-        usize::try_from(id).ok().and_then(|id| ACTIONS.get(id)).map_or_else(String::new, |(_, name)| name.to_string())
+        usize::try_from(id)
+            .ok()
+            .and_then(|id| ACTIONS.get(id))
+            .map_or_else(String::new, |(_, name)| name.to_string())
     }
 
     /// Every action's bind name ("left", "forward", ...) in X-Ray's table order.
@@ -396,19 +455,61 @@ mod tests {
     #[test]
     fn key_bindings() {
         let fs = FileSystem {
-            read: Rc::new(|path: &str| (path == "configs/default_controls.ltx").then(|| "bind quit kESCAPE\nbind forward kW ; walk\n; bind back kS\nbind_sec forward kUP\n".to_string())),
+            read: Rc::new(|path: &str| {
+                (path == "configs/default_controls.ltx").then(|| "bind quit kESCAPE\nbind forward kW ; walk\n; bind back kS\nbind_sec forward kUP\n".to_string())
+            }),
             list: Rc::new(|_, _| Vec::new()),
         };
         let mut keys = KeyBindings::default();
         keys.load(&fs);
-        assert!(keys.is_binded("kQUIT", key_code_from_name("DIK_ESCAPE")) && keys.action_of_key(key_code_from_name("kW")) == "kFWD", "key bindings");
-        assert!(keys.key("forward", 1) == 0xC8 && keys.key("back", 0) == 0 && keys.key("forward", 2) == 0 && keys.key("forward", -1) == 0);
-        assert_eq!(keys.save_text(), "bind forward kW\nbind_sec forward kUP\nbind quit kESCAPE\n");
-        assert!(keys.execute("bind back kW") && keys.key("forward", 0) == 0 && keys.bind_of_key(0x11) == "back", "a key serves one action");
-        assert!(keys.execute("unbind_sec forward") && keys.key_of_action("forward") == 0 && !keys.execute("say hello") && !keys.execute("  "));
+        assert!(
+            keys.is_binded("kQUIT", key_code_from_name("DIK_ESCAPE"))
+                && keys.action_of_key(key_code_from_name("kW")) == "kFWD",
+            "key bindings"
+        );
+        assert!(
+            keys.key("forward", 1) == 0xC8
+                && keys.key("back", 0) == 0
+                && keys.key("forward", 2) == 0
+                && keys.key("forward", -1) == 0
+        );
+        assert_eq!(
+            keys.save_text(),
+            "bind forward kW\nbind_sec forward kUP\nbind quit kESCAPE\n"
+        );
+        assert!(
+            keys.execute("bind back kW")
+                && keys.key("forward", 0) == 0
+                && keys.bind_of_key(0x11) == "back",
+            "a key serves one action"
+        );
+        assert!(
+            keys.execute("unbind_sec forward")
+                && keys.key_of_action("forward") == 0
+                && !keys.execute("say hello")
+                && !keys.execute("  ")
+        );
         assert!(keys.execute("unbindall") && keys.save_text().is_empty());
-        assert!(KeyBindings::action_id("kFWD") == 6 && KeyBindings::action_id("nope") == -1 && KeyBindings::action_name(6) == "kFWD" && KeyBindings::action_name(-1).is_empty());
-        assert!(key_display_name(0x100) == "Mouse 1" && key_display_name(0x39) == "Space" && key_display_name(0x47) == "Numpad 7" && key_display_name(0x11) == "W" && key_display_name(0x999).is_empty());
-        assert!(key_code_from_name("escape") == 1 && key_code_from_name("k") == 0x25 && key_code_from_name("kk") == 0x25 && key_code_from_name("dik_") == 0 && key_name_from_code(0x999).is_empty() && all_keys().len() == KEYS.len());
+        assert!(
+            KeyBindings::action_id("kFWD") == 6
+                && KeyBindings::action_id("nope") == -1
+                && KeyBindings::action_name(6) == "kFWD"
+                && KeyBindings::action_name(-1).is_empty()
+        );
+        assert!(
+            key_display_name(0x100) == "Mouse 1"
+                && key_display_name(0x39) == "Space"
+                && key_display_name(0x47) == "Numpad 7"
+                && key_display_name(0x11) == "W"
+                && key_display_name(0x999).is_empty()
+        );
+        assert!(
+            key_code_from_name("escape") == 1
+                && key_code_from_name("k") == 0x25
+                && key_code_from_name("kk") == 0x25
+                && key_code_from_name("dik_") == 0
+                && key_name_from_code(0x999).is_empty()
+                && all_keys().len() == KEYS.len()
+        );
     }
 }

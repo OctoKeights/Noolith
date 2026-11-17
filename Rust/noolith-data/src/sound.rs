@@ -23,7 +23,14 @@ pub struct SoundParams {
 
 impl Default for SoundParams {
     fn default() -> SoundParams {
-        SoundParams { from_file: false, min_dist: 1.0, max_dist: 300.0, base_volume: 1.0, game_type: 0, max_ai_dist: 300.0 }
+        SoundParams {
+            from_file: false,
+            min_dist: 1.0,
+            max_dist: 300.0,
+            base_volume: 1.0,
+            game_type: 0,
+            max_ai_dist: 300.0,
+        }
     }
 }
 
@@ -94,11 +101,13 @@ pub fn decode_ogg(ogg: &[u8]) -> Result<DecodedSound, String> {
         return Err("empty or too large".to_string());
     }
     // (stb_vorbis with its own pi, in C++, as Sound.cpp builds it.)
-    let mut vorbis = Vorbis::open_with_pi(ogg, Pi::FloatCpp).map_err(|error| format!("not a valid Ogg Vorbis file ({})", error.code()))?;
+    let mut vorbis = Vorbis::open_with_pi(ogg, Pi::FloatCpp)
+        .map_err(|error| format!("not a valid Ogg Vorbis file ({})", error.code()))?;
     let info = vorbis.info();
     let length = vorbis.stream_length_in_samples();
     // (The C++ reserves the length the file claims; a broken file can claim anything.)
-    let mut samples = Vec::with_capacity((length as usize).saturating_mul(info.channels).min(1 << 24));
+    let mut samples =
+        Vec::with_capacity((length as usize).saturating_mul(info.channels).min(1 << 24));
     let mut buffer = vec![0i16; 4096 * info.channels];
     loop {
         let frames = vorbis.get_samples_short_interleaved(info.channels, &mut buffer);
@@ -110,13 +119,20 @@ pub fn decode_ogg(ogg: &[u8]) -> Result<DecodedSound, String> {
     if samples.is_empty() {
         return Err("no audio".to_string());
     }
-    Ok(DecodedSound { channels: info.channels as i32, sample_rate: info.sample_rate as i32, samples, params: read_ogg_params(ogg) })
+    Ok(DecodedSound {
+        channels: info.channels as i32,
+        sample_rate: info.sample_rate as i32,
+        samples,
+        params: read_ogg_params(ogg),
+    })
 }
 
 /// Reads the X-Ray parameters from an .ogg file's comment header.
 pub fn read_ogg_params(ogg: &[u8]) -> SoundParams {
     let mut params = SoundParams::default();
-    let Some(p) = read_comment_packet(ogg) else { return params };
+    let Some(p) = read_comment_packet(ogg) else {
+        return params;
+    };
     if p.len() < 7 + 4 || p[0] != 3 || &p[1..7] != b"vorbis" {
         return params;
     }
@@ -215,26 +231,73 @@ mod tests {
     #[test]
     fn xray_comments() {
         let identification = [1u8; 30];
-        let file = |comment: &[u8]| [page(&[&identification]), page(&[&comment_packet(comment), &[5u8; 300]])].concat();
+        let file = |comment: &[u8]| {
+            [
+                page(&[&identification]),
+                page(&[&comment_packet(comment), &[5u8; 300]]),
+            ]
+            .concat()
+        };
 
-        let v3 = read_ogg_params(&file(&xray_comment(3, &[2.0, 50.0, 0.8], 0x0800_0000, Some(120.0))));
-        assert_eq!(v3, SoundParams { from_file: true, min_dist: 2.0, max_dist: 50.0, base_volume: 0.8, game_type: 0x0800_0000, max_ai_dist: 120.0 });
+        let v3 = read_ogg_params(&file(&xray_comment(
+            3,
+            &[2.0, 50.0, 0.8],
+            0x0800_0000,
+            Some(120.0),
+        )));
+        assert_eq!(
+            v3,
+            SoundParams {
+                from_file: true,
+                min_dist: 2.0,
+                max_dist: 50.0,
+                base_volume: 0.8,
+                game_type: 0x0800_0000,
+                max_ai_dist: 120.0
+            }
+        );
         let v2 = read_ogg_params(&file(&xray_comment(2, &[2.0, 50.0, 0.5], 7, None)));
-        assert!(v2.from_file && v2.base_volume == 0.5 && v2.game_type == 7 && v2.max_ai_dist == 50.0);
+        assert!(
+            v2.from_file && v2.base_volume == 0.5 && v2.game_type == 7 && v2.max_ai_dist == 50.0
+        );
         let v1 = read_ogg_params(&file(&xray_comment(1, &[3.0, 40.0], 9, None)));
-        assert!(v1.from_file && v1.min_dist == 3.0 && v1.base_volume == 1.0 && v1.game_type == 9 && v1.max_ai_dist == 40.0);
+        assert!(
+            v1.from_file
+                && v1.min_dist == 3.0
+                && v1.base_volume == 1.0
+                && v1.game_type == 9
+                && v1.max_ai_dist == 40.0
+        );
         // A range that makes no sense, and no volume, fall back to the defaults.
         let odd = read_ogg_params(&file(&xray_comment(3, &[5.0, 5.0, 0.0], 1, Some(10.0))));
-        assert!(odd.from_file && odd.min_dist == 1.0 && odd.max_dist == 300.0 && odd.base_volume == 1.0 && odd.max_ai_dist == 10.0);
+        assert!(
+            odd.from_file
+                && odd.min_dist == 1.0
+                && odd.max_dist == 300.0
+                && odd.base_volume == 1.0
+                && odd.max_ai_dist == 10.0
+        );
 
         // No X-Ray comment, not a comment header, not an Ogg file, a file cut short.
         assert_eq!(read_ogg_params(&file(b"ab")), SoundParams::default());
-        assert_eq!(read_ogg_params(&[page(&[&identification]), page(&[b"\x05vorbis junk here"])].concat()), SoundParams::default());
+        assert_eq!(
+            read_ogg_params(&[page(&[&identification]), page(&[b"\x05vorbis junk here"])].concat()),
+            SoundParams::default()
+        );
         assert_eq!(read_ogg_params(b"RIFF...."), SoundParams::default());
         let whole = file(&xray_comment(3, &[2.0, 50.0, 0.8], 1, Some(120.0)));
-        assert_eq!(read_ogg_params(&whole[..whole.len() - 310]), SoundParams::default());
+        assert_eq!(
+            read_ogg_params(&whole[..whole.len() - 310]),
+            SoundParams::default()
+        );
         // A comment packet that spans two pages.
-        let long = comment_packet(&[xray_comment(3, &[2.0, 50.0, 0.8], 1, Some(120.0)), vec![0u8; 400]].concat());
+        let long = comment_packet(
+            &[
+                xray_comment(3, &[2.0, 50.0, 0.8], 1, Some(120.0)),
+                vec![0u8; 400],
+            ]
+            .concat(),
+        );
         let mut first = b"OggS".to_vec();
         first.extend_from_slice(&[0u8; 22]);
         first.extend_from_slice(&[1, 255]);
@@ -249,13 +312,19 @@ mod tests {
         // rustb-vorbis's tests/data/README.md, mono_tiny.ogg).
         let chirp = include_bytes!("../tests/data/chirp.ogg");
         let sound = decode_ogg(chirp).unwrap();
-        assert_eq!((sound.channels, sound.sample_rate, sound.samples.len()), (1, 44100, 441));
+        assert_eq!(
+            (sound.channels, sound.sample_rate, sound.samples.len()),
+            (1, 44100, 441)
+        );
         assert_eq!(sound.seconds(), 0.01);
         assert_eq!(sound.params, read_ogg_params(chirp));
         assert!(sound.samples.iter().any(|&sample| sample.abs() > 1000));
 
         assert_eq!(decode_ogg(&[]).err().as_deref(), Some("empty or too large"));
-        assert_eq!(decode_ogg(b"RIFF....WAVE").err().as_deref(), Some("not a valid Ogg Vorbis file (30)"));
+        assert_eq!(
+            decode_ogg(b"RIFF....WAVE").err().as_deref(),
+            Some("not a valid Ogg Vorbis file (30)")
+        );
         // Its headers alone: a sound, with nothing in it.
         let mut vorbis = Vorbis::open(chirp).unwrap();
         vorbis.seek_start().unwrap();

@@ -73,7 +73,11 @@ fn read_entity(data: &[u8]) -> Result<Option<SpawnEntity>, String> {
     if r.u16()? != SPAWN_MESSAGE {
         return Ok(None);
     }
-    let mut out = SpawnEntity { section: r.string_z(), name: r.string_z(), ..SpawnEntity::default() };
+    let mut out = SpawnEntity {
+        section: r.string_z(),
+        name: r.string_z(),
+        ..SpawnEntity::default()
+    };
     out.game_id = r.u8()?;
     out.rp = r.u8()?;
     out.position = r.get()?;
@@ -83,7 +87,11 @@ fn read_entity(data: &[u8]) -> Result<Option<SpawnEntity>, String> {
     out.parent = r.u16()?;
     out.phantom = r.u16()?;
     out.flags = r.u16()?;
-    out.version = if out.flags & SPAWN_VERSION_FLAG != 0 { r.u16()? } else { 0 };
+    out.version = if out.flags & SPAWN_VERSION_FLAG != 0 {
+        r.u16()?
+    } else {
+        0
+    };
     if out.version == 0 {
         return Ok(None);
     }
@@ -94,7 +102,11 @@ fn read_entity(data: &[u8]) -> Result<Option<SpawnEntity>, String> {
         out.script_version = r.u16()?;
     }
     if out.version > 70 {
-        let client_size = if out.version > 93 { usize::from(r.u16()?) } else { usize::from(r.u8()?) };
+        let client_size = if out.version > 93 {
+            usize::from(r.u16()?)
+        } else {
+            usize::from(r.u8()?)
+        };
         out.client_data = r.array(client_size)?;
     }
     if out.version > 79 {
@@ -201,21 +213,31 @@ impl AllSpawn {
     fn read_chunks(&mut self, data: &[u8]) -> Result<bool, String> {
         let file = ByteReader::new(data);
         // Chunk 0: CALifeSpawnHeader
-        let Some(mut h) = file.chunk(0) else { return Ok(false) };
+        let Some(mut h) = file.chunk(0) else {
+            return Ok(false);
+        };
         self.header.version = h.u32()?;
         self.header.guid = h.get()?;
         self.header.graph_guid = h.get()?;
         self.header.spawn_count = h.u32()?;
         self.header.level_count = h.u32()?;
         // Chunk 1: the spawn graph (CGraphAbstractSerialize: 0 = count, 1 = vertices, 2 = edges).
-        let Some(graph) = file.chunk(1) else { return Ok(false) };
+        let Some(graph) = file.chunk(1) else {
+            return Ok(false);
+        };
         if let Some(vertices) = graph.chunk(1) {
             for vertex in vertices.sub_chunks() {
-                let (Some(mut id_chunk), Some(wrapper)) = (vertex.chunk(0), vertex.chunk(1)) else { continue };
+                let (Some(mut id_chunk), Some(wrapper)) = (vertex.chunk(0), vertex.chunk(1)) else {
+                    continue;
+                };
                 let id = id_chunk.u16()?;
                 // CServerEntityWrapper::load: chunk 0 the spawn packet, chunk 1 the update packet.
-                let Some(spawn_chunk) = wrapper.chunk(0) else { continue };
-                let Some(mut entity) = read_spawn_entity(packet_in(spawn_chunk)?.data()) else { continue };
+                let Some(spawn_chunk) = wrapper.chunk(0) else {
+                    continue;
+                };
+                let Some(mut entity) = read_spawn_entity(packet_in(spawn_chunk)?.data()) else {
+                    continue;
+                };
                 if let Some(update_chunk) = wrapper.chunk(1) {
                     let mut update = packet_in(update_chunk)?;
                     if update.remaining() >= 2 && update.u16()? == UPDATE_MESSAGE {
@@ -223,7 +245,11 @@ impl AllSpawn {
                     }
                 }
                 self.by_id.insert(id, self.spawns.len());
-                self.spawns.push(Spawn { id, entity, children: Vec::new() });
+                self.spawns.push(Spawn {
+                    id,
+                    entity,
+                    children: Vec::new(),
+                });
             }
         }
         if let Some(mut e) = graph.chunk(2) {
@@ -249,14 +275,29 @@ impl AllSpawn {
         // with its name (chunk 0) and its graph of points (chunk 1: 1 = vertices, 2 = links).
         if let Some(paths) = file.chunk(3).and_then(|storage| storage.chunk(1)) {
             for path in paths.sub_chunks() {
-                let (Some(mut name_chunk), Some(points)) = (path.chunk(0), path.chunk(1)) else { continue };
-                let mut p = PatrolPath { name: name_chunk.string_z(), ..PatrolPath::default() };
+                let (Some(mut name_chunk), Some(points)) = (path.chunk(0), path.chunk(1)) else {
+                    continue;
+                };
+                let mut p = PatrolPath {
+                    name: name_chunk.string_z(),
+                    ..PatrolPath::default()
+                };
                 let mut index_of: BTreeMap<u32, u32> = BTreeMap::new();
                 if let Some(vertices) = points.chunk(1) {
                     for vertex in vertices.sub_chunks() {
-                        let (Some(mut id_chunk), Some(mut point_chunk)) = (vertex.chunk(0), vertex.chunk(1)) else { continue };
+                        let (Some(mut id_chunk), Some(mut point_chunk)) =
+                            (vertex.chunk(0), vertex.chunk(1))
+                        else {
+                            continue;
+                        };
                         let id = id_chunk.u32()?;
-                        let point = PatrolPoint { name: point_chunk.string_z(), position: point_chunk.get()?, flags: point_chunk.u32()?, level_vertex: point_chunk.u32()?, game_vertex: point_chunk.u16()? };
+                        let point = PatrolPoint {
+                            name: point_chunk.string_z(),
+                            position: point_chunk.get()?,
+                            flags: point_chunk.u32()?,
+                            level_vertex: point_chunk.u32()?,
+                            game_vertex: point_chunk.u16()?,
+                        };
                         index_of.insert(id, p.points.len() as u32);
                         p.points.push(point);
                     }
@@ -269,7 +310,10 @@ impl AllSpawn {
                         for _ in 0..count {
                             let to = l.u32()?;
                             let weight = l.f32()?;
-                            let (Some(&from), Some(&to)) = (index_of.get(&from), index_of.get(&to)) else { continue };
+                            let (Some(&from), Some(&to)) = (index_of.get(&from), index_of.get(&to))
+                            else {
+                                continue;
+                            };
                             p.links.push(PatrolLink { from, to, weight });
                         }
                     }
@@ -298,8 +342,16 @@ impl AllSpawn {
 
     /// CALifeSpawnRegistry::build_root_spawns: the vertices nothing leads to.
     pub fn roots(&self) -> Vec<u16> {
-        let children: BTreeSet<u16> = self.spawns.iter().flat_map(|s| s.children.iter().map(|c| c.0)).collect();
-        self.spawns.iter().filter(|s| !children.contains(&s.id)).map(|s| s.id).collect()
+        let children: BTreeSet<u16> = self
+            .spawns
+            .iter()
+            .flat_map(|s| s.children.iter().map(|c| c.0))
+            .collect();
+        self.spawns
+            .iter()
+            .filter(|s| !children.contains(&s.id))
+            .map(|s| s.id)
+            .collect()
     }
 
     /// CALifeSpawnRegistry::fill_new_spawns for a new game: the spawns that come in (a group
@@ -377,7 +429,16 @@ mod tests {
             out.extend_from_slice(&value.to_le_bytes());
         }
         // respawn, id, parent, phantom, flags, version, game type, script version
-        for value in [0u16, 0xFFFF, 0xFFFF, 0xFFFF, SPAWN_VERSION_FLAG | 1, 128, 1, 12] {
+        for value in [
+            0u16,
+            0xFFFF,
+            0xFFFF,
+            0xFFFF,
+            SPAWN_VERSION_FLAG | 1,
+            128,
+            1,
+            12,
+        ] {
             out.extend_from_slice(&value.to_le_bytes());
         }
         out.extend_from_slice(&with_length(b"cd")); // client data
@@ -391,10 +452,24 @@ mod tests {
     fn a_spawn_packet() {
         let packet = spawn_packet("stalker", "esc_wolf", b"state bytes");
         let entity = read_spawn_entity(&packet).unwrap();
-        assert!(entity.section == "stalker" && entity.name == "esc_wolf" && entity.version == 128 && entity.spawn_id == 77 && entity.script_version == 12);
-        assert!(entity.position == [1.0, 2.0, 3.0] && entity.angles == [0.0, 0.5, 0.0] && entity.client_data == b"cd" && entity.state == b"state bytes");
+        assert!(
+            entity.section == "stalker"
+                && entity.name == "esc_wolf"
+                && entity.version == 128
+                && entity.spawn_id == 77
+                && entity.script_version == 12
+        );
+        assert!(
+            entity.position == [1.0, 2.0, 3.0]
+                && entity.angles == [0.0, 0.5, 0.0]
+                && entity.client_data == b"cd"
+                && entity.state == b"state bytes"
+        );
         // A packet that ends early doesn't read; nor does another message.
-        assert!(read_spawn_entity(&packet[..20]).is_none() && read_spawn_entity(&[0, 0, 1, 2, 3]).is_none());
+        assert!(
+            read_spawn_entity(&packet[..20]).is_none()
+                && read_spawn_entity(&[0, 0, 1, 2, 3]).is_none()
+        );
         // A state said to be longer than the packet is what is left.
         let mut long = spawn_packet("a", "b", b"xy");
         let at = long.len() - 4;
@@ -409,18 +484,33 @@ mod tests {
         header.extend_from_slice(&4u32.to_le_bytes());
         header.extend_from_slice(&1u32.to_le_bytes());
         let vertex = |id: u16, name: &str, update: &[u8]| {
-            let wrapper = [chunk(0, &with_length(&spawn_packet("stalker", name, b"s"))), chunk(1, &with_length(update))].concat();
+            let wrapper = [
+                chunk(0, &with_length(&spawn_packet("stalker", name, b"s"))),
+                chunk(1, &with_length(update)),
+            ]
+            .concat();
             [chunk(0, &id.to_le_bytes()), chunk(1, &wrapper)].concat()
         };
         // 0 is a group of 1 (weight 1) and 2 (weight 3); 3 stands alone.
-        let vertices = [chunk(0, &vertex(0, "group", b"\0\0")), chunk(1, &vertex(1, "one", b"\0\0upd")), chunk(2, &vertex(2, "two", b"\x05\0no")), chunk(3, &vertex(3, "alone", b""))].concat();
+        let vertices = [
+            chunk(0, &vertex(0, "group", b"\0\0")),
+            chunk(1, &vertex(1, "one", b"\0\0upd")),
+            chunk(2, &vertex(2, "two", b"\x05\0no")),
+            chunk(3, &vertex(3, "alone", b"")),
+        ]
+        .concat();
         let mut edges = 0u16.to_le_bytes().to_vec();
         edges.extend_from_slice(&2u32.to_le_bytes());
         for (to, weight) in [(1u16, 1.0f32), (2, 3.0)] {
             edges.extend_from_slice(&to.to_le_bytes());
             edges.extend_from_slice(&weight.to_le_bytes());
         }
-        let graph = [chunk(0, &4u32.to_le_bytes()), chunk(1, &vertices), chunk(2, &edges)].concat();
+        let graph = [
+            chunk(0, &4u32.to_le_bytes()),
+            chunk(1, &vertices),
+            chunk(2, &edges),
+        ]
+        .concat();
 
         let point = |name: &str, x: f32| {
             let mut out = name.as_bytes().to_vec();
@@ -433,7 +523,19 @@ mod tests {
             out.extend_from_slice(&56u16.to_le_bytes());
             out
         };
-        let points: Vec<u8> = [(10u32, point("wp00", 0.0)), (20, point("wp01|a=idle", 10.0))].iter().enumerate().flat_map(|(i, (id, data))| chunk(i as u32, &[chunk(0, &id.to_le_bytes()), chunk(1, data)].concat())).collect();
+        let points: Vec<u8> = [
+            (10u32, point("wp00", 0.0)),
+            (20, point("wp01|a=idle", 10.0)),
+        ]
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (id, data))| {
+            chunk(
+                i as u32,
+                &[chunk(0, &id.to_le_bytes()), chunk(1, data)].concat(),
+            )
+        })
+        .collect();
         let mut links = Vec::new();
         for (from, to, weight) in [(10u32, 20u32, 1.0f32), (20, 10, 0.5), (20, 99, 1.0)] {
             links.extend_from_slice(&from.to_le_bytes());
@@ -441,20 +543,44 @@ mod tests {
             links.extend_from_slice(&to.to_le_bytes());
             links.extend_from_slice(&weight.to_le_bytes());
         }
-        let path = [chunk(0, b"esc_patrol\0"), chunk(1, &[chunk(1, &points), chunk(2, &links)].concat())].concat();
+        let path = [
+            chunk(0, b"esc_patrol\0"),
+            chunk(1, &[chunk(1, &points), chunk(2, &links)].concat()),
+        ]
+        .concat();
         let patrols = [chunk(0, &1u32.to_le_bytes()), chunk(1, &chunk(0, &path))].concat();
-        [chunk(0, &header), chunk(1, &graph), chunk(2, b"artefacts"), chunk(3, &patrols), chunk(4, b"graph")].concat()
+        [
+            chunk(0, &header),
+            chunk(1, &graph),
+            chunk(2, b"artefacts"),
+            chunk(3, &patrols),
+            chunk(4, b"graph"),
+        ]
+        .concat()
     }
 
     #[test]
     fn the_spawn_graph() {
         let mut spawn = AllSpawn::default();
         assert!(spawn.read(&file()));
-        assert_eq!(*spawn.header(), Header { version: 10, guid: [7; 16], graph_guid: [9; 16], spawn_count: 4, level_count: 1 });
+        assert_eq!(
+            *spawn.header(),
+            Header {
+                version: 10,
+                guid: [7; 16],
+                graph_guid: [9; 16],
+                spawn_count: 4,
+                level_count: 1
+            }
+        );
         assert_eq!(spawn.spawns().len(), 4);
         assert!(spawn.find(1).unwrap().entity.name == "one" && spawn.find(9).is_none());
         // The update packet without its M_UPDATE header; one that isn't an update is left out.
-        assert!(spawn.find(1).unwrap().entity.update == b"upd" && spawn.find(2).unwrap().entity.update.is_empty() && spawn.find(0).unwrap().entity.update.is_empty());
+        assert!(
+            spawn.find(1).unwrap().entity.update == b"upd"
+                && spawn.find(2).unwrap().entity.update.is_empty()
+                && spawn.find(0).unwrap().entity.update.is_empty()
+        );
         assert_eq!(spawn.find(0).unwrap().children, [(1, 1.0), (2, 3.0)]);
         assert_eq!(spawn.roots(), [0, 3]);
         // A new game: the group gives one child by weight (random(4) under 1: the first), and
@@ -464,10 +590,32 @@ mod tests {
         assert!(spawn.game_graph() == b"graph" && spawn.artefact_spawns() == b"artefacts");
 
         let path = &spawn.patrols()["esc_patrol"];
-        assert!(path.points.len() == 2 && path.points[1].name == "wp01|a=idle" && path.points[1].position == [10.0, 0.0, 0.0]);
-        assert!(path.points[0].flags == 1 && path.points[0].level_vertex == 1234 && path.points[0].game_vertex == 56);
+        assert!(
+            path.points.len() == 2
+                && path.points[1].name == "wp01|a=idle"
+                && path.points[1].position == [10.0, 0.0, 0.0]
+        );
+        assert!(
+            path.points[0].flags == 1
+                && path.points[0].level_vertex == 1234
+                && path.points[0].game_vertex == 56
+        );
         // Links are between points, not the file's ids; one to an id that isn't there is dropped.
-        assert_eq!(path.links, [PatrolLink { from: 0, to: 1, weight: 1.0 }, PatrolLink { from: 1, to: 0, weight: 0.5 }]);
+        assert_eq!(
+            path.links,
+            [
+                PatrolLink {
+                    from: 0,
+                    to: 1,
+                    weight: 1.0
+                },
+                PatrolLink {
+                    from: 1,
+                    to: 0,
+                    weight: 0.5
+                }
+            ]
+        );
 
         // Not a spawn file, and one without objects.
         assert!(!spawn.read(b"junk") && spawn.spawns().is_empty());

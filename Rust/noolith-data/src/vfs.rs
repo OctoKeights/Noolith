@@ -9,7 +9,9 @@
 use crate::archive::{is_archive_file_name, Archive, ArchiveEntry};
 use crate::file_io::{for_each_directory_entry, is_directory, is_regular_file, message};
 use crate::game_install::GameInstall;
-use crate::paths::{compare_paths, lexically_normal, lexically_relative, normalize_game_path, path_to_utf8};
+use crate::paths::{
+    compare_paths, lexically_normal, lexically_relative, normalize_game_path, path_to_utf8,
+};
 use crate::text::{from_game_bytes, lower, to_game_bytes};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -36,7 +38,12 @@ pub struct VfsFile {
 /// Sort key for archive suffixes: db0 < db9 < dba (SoC, hex-style) and db9 < db10 (Enhanced
 /// Editions).
 fn archive_sort_key(path: &Path) -> (String, i64) {
-    let name = lower(&path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let name = lower(
+        &path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
     let dot = name.rfind('.').unwrap_or(0);
     let stem = &name[..dot];
     let extension = &name[dot + 1..];
@@ -52,7 +59,10 @@ fn archive_sort_key(path: &Path) -> (String, i64) {
             order = 1000;
         }
     }
-    (format!("{stem}.{}", extension.get(..kind).unwrap_or(extension)), order)
+    (
+        format!("{stem}.{}", extension.get(..kind).unwrap_or(extension)),
+        order,
+    )
 }
 
 fn archives_in(dir: &Path, recursive: bool) -> Vec<PathBuf> {
@@ -67,7 +77,10 @@ fn archives_in(dir: &Path, recursive: bool) -> Vec<PathBuf> {
         }
     });
     let parent = |p: &Path| p.parent().map(Path::to_path_buf).unwrap_or_default();
-    found.sort_by(|a, b| compare_paths(&parent(a), &parent(b)).then_with(|| archive_sort_key(a).cmp(&archive_sort_key(b))));
+    found.sort_by(|a, b| {
+        compare_paths(&parent(a), &parent(b))
+            .then_with(|| archive_sort_key(a).cmp(&archive_sort_key(b)))
+    });
     found
 }
 
@@ -111,7 +124,14 @@ fn read_fsgame(install: &GameInstall) -> Vec<FsgamePath> {
     }
     let text = from_game_bytes(&std::fs::read(&install.fsgame).unwrap_or_default());
     let mut resolved: BTreeMap<String, PathBuf> = BTreeMap::new();
-    resolved.insert("$fs_root$".to_string(), install.fsgame.parent().map(Path::to_path_buf).unwrap_or_default());
+    resolved.insert(
+        "$fs_root$".to_string(),
+        install
+            .fsgame
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+    );
     for line in text.split('\n') {
         if line.is_empty() || line.starts_with(';') {
             continue;
@@ -128,17 +148,29 @@ fn read_fsgame(install: &GameInstall) -> Vec<FsgamePath> {
         }
         // (A root that isn't an alias X-Ray would treat as a literal folder: not something an
         // install has.)
-        let Some(root) = resolved.get(&lower(fields[2])) else { continue };
+        let Some(root) = resolved.get(&lower(fields[2])) else {
+            continue;
+        };
         let mut add = fields.get(3).copied().unwrap_or("").replace('\\', "/");
         while add.ends_with('/') {
             add.pop(); // "gamedata\" names the folder itself
         }
         // (The file's bytes are the folder's name in UTF-8.)
         let add = String::from_utf8_lossy(&to_game_bytes(&add)).into_owned();
-        let path = if add.is_empty() { root.clone() } else { root.join(add) };
+        let path = if add.is_empty() {
+            root.clone()
+        } else {
+            root.join(add)
+        };
         let recurse = matches!(lower(fields[0]).as_str(), "true" | "yes" | "on" | "1");
-        resolved.entry(alias.clone()).or_insert_with(|| path.clone());
-        paths.push(FsgamePath { alias, path, recurse });
+        resolved
+            .entry(alias.clone())
+            .or_insert_with(|| path.clone());
+        paths.push(FsgamePath {
+            alias,
+            path,
+            recurse,
+        });
     }
     paths
 }
@@ -162,7 +194,11 @@ fn file_time_count(data: &std::fs::Metadata) -> Option<String> {
     }
     #[cfg(not(any(windows, unix)))]
     {
-        let time = data.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let time = data
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
         Some(time.as_nanos().to_string())
     }
 }
@@ -179,7 +215,13 @@ pub struct Vfs {
 impl Vfs {
     /// Mounts the install. An error if it has no game data at all.
     pub fn new(install: &GameInstall) -> Result<Vfs, String> {
-        let mut vfs = Vfs { install: install.clone(), archives: Vec::new(), files: BTreeMap::new(), warnings: Vec::new(), crc_mismatches: Mutex::new(BTreeSet::new()) };
+        let mut vfs = Vfs {
+            install: install.clone(),
+            archives: Vec::new(),
+            files: BTreeMap::new(),
+            warnings: Vec::new(),
+            crc_mismatches: Mutex::new(BTreeSet::new()),
+        };
         for path in Vfs::archives_in_mount_order(install) {
             let archive = match Archive::open(&path) {
                 Ok(archive) => archive,
@@ -198,7 +240,14 @@ impl Vfs {
                     continue;
                 }
                 let name = format!("{prefix}{}", entry.name);
-                let file = VfsFile { path: name.clone(), source: VfsSource::Archive { archive: index, entry: entry_index }, size: u64::from(entry.size_real) };
+                let file = VfsFile {
+                    path: name.clone(),
+                    source: VfsSource::Archive {
+                        archive: index,
+                        entry: entry_index,
+                    },
+                    size: u64::from(entry.size_real),
+                };
                 vfs.files.insert(name, file);
             }
             vfs.archives.push(archive);
@@ -214,22 +263,41 @@ impl Vfs {
                     return;
                 }
                 // (std::filesystem::relative: both resolved first, so a link is named by where it leads.)
-                let (Ok(full), Ok(base)) = (std::fs::canonicalize(path), base.as_ref()) else { return };
+                let (Ok(full), Ok(base)) = (std::fs::canonicalize(path), base.as_ref()) else {
+                    return;
+                };
                 let relative = lexically_relative(&full, base);
                 if relative.as_os_str().is_empty() {
                     return;
                 }
-                let name = normalize_game_path(&from_game_bytes(path_to_utf8(&relative).as_bytes()));
-                let size = std::fs::metadata(path).map(|data| data.len()).unwrap_or(u64::MAX);
-                files.insert(name.clone(), VfsFile { path: name, source: VfsSource::Loose(path.to_path_buf()), size });
+                let name =
+                    normalize_game_path(&from_game_bytes(path_to_utf8(&relative).as_bytes()));
+                let size = std::fs::metadata(path)
+                    .map(|data| data.len())
+                    .unwrap_or(u64::MAX);
+                files.insert(
+                    name.clone(),
+                    VfsFile {
+                        path: name,
+                        source: VfsSource::Loose(path.to_path_buf()),
+                        size,
+                    },
+                );
             });
             if let Err(error) = listed {
-                vfs.warnings.push(format!("cannot list all of {}: {}", path_to_utf8(&gamedata), message(&error)));
+                vfs.warnings.push(format!(
+                    "cannot list all of {}: {}",
+                    path_to_utf8(&gamedata),
+                    message(&error)
+                ));
             }
         }
 
         if vfs.archives.is_empty() && vfs.files.is_empty() {
-            return Err(format!("no game data found in {}", path_to_utf8(&install.root)));
+            return Err(format!(
+                "no game data found in {}",
+                path_to_utf8(&install.root)
+            ));
         }
         Ok(vfs)
     }
@@ -273,7 +341,10 @@ impl Vfs {
     pub fn read(&self, file: &VfsFile) -> Result<Vec<u8>, String> {
         let (data, matches) = self.read_checked(file)?;
         if !matches {
-            self.crc_mismatches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(file.path.clone());
+            self.crc_mismatches
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(file.path.clone());
         }
         Ok(data)
     }
@@ -283,12 +354,15 @@ impl Vfs {
     pub fn read_checked(&self, file: &VfsFile) -> Result<(Vec<u8>, bool), String> {
         let loose = match &file.source {
             VfsSource::Archive { .. } => {
-                let (archive, entry) = self.archive_entry(file).ok_or_else(|| format!("read error: {}", file.path))?;
+                let (archive, entry) = self
+                    .archive_entry(file)
+                    .ok_or_else(|| format!("read error: {}", file.path))?;
                 return archive.read(entry);
             }
             VfsSource::Loose(path) => path,
         };
-        let opened = std::fs::File::open(loose).map_err(|_| format!("cannot open {}", path_to_utf8(loose)))?;
+        let opened = std::fs::File::open(loose)
+            .map_err(|_| format!("cannot open {}", path_to_utf8(loose)))?;
         // (The size is the one the file had when the install was mounted.)
         let mut data = Vec::new();
         let read = opened.take(file.size).read_to_end(&mut data);
@@ -300,7 +374,12 @@ impl Vfs {
 
     /// Paths of the files read so far whose data did not match their archive's CRC, sorted.
     pub fn crc_mismatches(&self) -> Vec<String> {
-        self.crc_mismatches.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().cloned().collect()
+        self.crc_mismatches
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .cloned()
+            .collect()
     }
 
     /// The install's archives in the order the game mounts them: the folders fsgame.ltx names
@@ -367,8 +446,15 @@ impl Vfs {
         let mut add_file = |path: &Path, name: &str| {
             let data = std::fs::metadata(path).ok();
             add(name);
-            add(&data.as_ref().filter(|data| data.is_file()).map(|data| data.len().to_string()).unwrap_or_else(|| "-".to_string()));
-            add(&data.as_ref().and_then(file_time_count).unwrap_or_else(|| "-".to_string()));
+            add(&data
+                .as_ref()
+                .filter(|data| data.is_file())
+                .map(|data| data.len().to_string())
+                .unwrap_or_else(|| "-".to_string()));
+            add(&data
+                .as_ref()
+                .and_then(file_time_count)
+                .unwrap_or_else(|| "-".to_string()));
         };
         let relative = |path: &Path| lower(&path_to_utf8(&lexically_relative(path, &install.root)));
 
@@ -389,7 +475,11 @@ impl Vfs {
             if listed.is_err() {
                 return String::new(); // a partial listing would give a fingerprint that changes by itself
             }
-            loose.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()).then_with(|| compare_paths(&a.1, &b.1)));
+            loose.sort_by(|a, b| {
+                a.0.as_bytes()
+                    .cmp(b.0.as_bytes())
+                    .then_with(|| compare_paths(&a.1, &b.1))
+            });
             for (name, path) in &loose {
                 add_file(path, name);
             }
@@ -407,7 +497,13 @@ mod tests {
 
     /// An archive holding one file (CLocatorAPI's layout: data, file table, header), with the
     /// header first or after the table.
-    fn test_archive(name: &str, content: &str, header: &str, header_first: bool, crc_xor: u32) -> Vec<u8> {
+    fn test_archive(
+        name: &str,
+        content: &str,
+        header: &str,
+        header_first: bool,
+        crc_xor: u32,
+    ) -> Vec<u8> {
         let mut db: Vec<u8> = Vec::new();
         let put_header = |db: &mut Vec<u8>| {
             db.extend_from_slice(&666u32.to_le_bytes());
@@ -443,7 +539,9 @@ mod tests {
     #[test]
     fn archive_suffix_order() {
         let key = |name: &str| archive_sort_key(Path::new(name));
-        assert!(key("gamedata.db") < key("gamedata.db0") && key("gamedata.db9") < key("gamedata.dba"));
+        assert!(
+            key("gamedata.db") < key("gamedata.db0") && key("gamedata.db9") < key("gamedata.dba")
+        );
         assert!(key("resources.db9") < key("resources.db10") && key("x.xdb1") < key("x.xdb2"));
         assert_eq!(key("Gamedata.DBB"), ("gamedata.db".to_string(), 11));
     }
@@ -453,7 +551,10 @@ mod tests {
         assert_eq!(entry_point_prefix("gamedata"), "");
         assert_eq!(entry_point_prefix("$fs_root$\\gamedata\\"), "");
         assert_eq!(entry_point_prefix("$game_data$\\Textures\\"), "textures\\");
-        assert_eq!(entry_point_prefix("$game_levels$/l01_escape/"), "levels\\l01_escape\\");
+        assert_eq!(
+            entry_point_prefix("$game_levels$/l01_escape/"),
+            "levels\\l01_escape\\"
+        );
         assert_eq!(entry_point_prefix("$fs_root$\\mp\\"), "mp\\");
     }
 
@@ -464,13 +565,23 @@ mod tests {
         let root = test_folder("vfs_archive");
         let content = "[a]\nb = c\n";
         let header = "[header]\nauto_load = true\nentry_point = gamedata\n";
-        write_file_atomic(&root.join("gamedata.db0"), &test_archive("configs\\x.ltx", content, header, false, 1)).unwrap();
+        write_file_atomic(
+            &root.join("gamedata.db0"),
+            &test_archive("configs\\x.ltx", content, header, false, 1),
+        )
+        .unwrap();
 
-        let install = GameInstall { root: root.clone(), ..GameInstall::default() };
+        let install = GameInstall {
+            root: root.clone(),
+            ..GameInstall::default()
+        };
         let vfs = Vfs::new(&install).unwrap();
         let file = vfs.find("configs\\x.ltx").unwrap();
         assert_eq!(vfs.archives()[0].entry_point(), "gamedata");
-        assert_eq!(vfs.read_checked(file).unwrap(), (content.as_bytes().to_vec(), false));
+        assert_eq!(
+            vfs.read_checked(file).unwrap(),
+            (content.as_bytes().to_vec(), false)
+        );
         assert!(vfs.crc_mismatches().is_empty());
         assert_eq!(vfs.read(file).unwrap(), content.as_bytes());
         assert_eq!(vfs.crc_mismatches(), ["configs\\x.ltx"]);
@@ -493,30 +604,70 @@ mod tests {
         write_file_atomic(&root.join("AnomalyLauncher.exe"), b"").unwrap();
         write_file_atomic(&root.join("changes151to152.txt"), b"").unwrap();
         write_file_atomic(&root.join("changes152to153.txt"), b"").unwrap();
-        write_test_archive(&root.join("db").join("configs").join("configs.db0"), "configs\\x.ltx", "base");
-        write_test_archive(&root.join("db").join("patches").join("fix.db0"), "configs\\x.ltx", "patched");
+        write_test_archive(
+            &root.join("db").join("configs").join("configs.db0"),
+            "configs\\x.ltx",
+            "base",
+        );
+        write_test_archive(
+            &root.join("db").join("patches").join("fix.db0"),
+            "configs\\x.ltx",
+            "patched",
+        );
         write_test_archive(&root.join("db").join("files.db0"), "files\\y.txt", "y");
-        write_test_archive(&root.join("db").join("unlisted").join("skip.db0"), "configs\\z.ltx", "z"); // no fsgame.ltx line
+        write_test_archive(
+            &root.join("db").join("unlisted").join("skip.db0"),
+            "configs\\z.ltx",
+            "z",
+        ); // no fsgame.ltx line
 
         let install = identify_install(&root).unwrap();
-        assert!(install.game == Game::Anomaly && install.patch == "1.5.3" && install.name() == "anomaly");
-        let order: Vec<String> = Vfs::archives_in_mount_order(&install).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert!(
+            install.game == Game::Anomaly
+                && install.patch == "1.5.3"
+                && install.name() == "anomaly"
+        );
+        let order: Vec<String> = Vfs::archives_in_mount_order(&install)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         // In fsgame.ltx order, folders it doesn't name left out.
         assert_eq!(order, ["files.db0", "configs.db0", "fix.db0"]);
         let vfs = Vfs::new(&install).unwrap();
         // A later archive (patches) overrides an earlier one.
-        assert_eq!(vfs.read(vfs.find("configs\\x.ltx").unwrap()).unwrap(), b"patched");
+        assert_eq!(
+            vfs.read(vfs.find("configs\\x.ltx").unwrap()).unwrap(),
+            b"patched"
+        );
         assert!(vfs.find("files/Y.TXT").is_some() && vfs.find("configs\\z.ltx").is_none());
-        assert_eq!(Vfs::game_data_folder(&install), install.root.join("gamedata"));
+        assert_eq!(
+            Vfs::game_data_folder(&install),
+            install.root.join("gamedata")
+        );
 
         // A loose file overrides them all, and extra archives in mods\ come after the game's.
-        write_file_atomic(&root.join("gamedata").join("Configs").join("X.ltx"), b"loose").unwrap();
-        write_test_archive(&root.join("mods").join("deep").join("mod.db"), "files\\y.txt", "modded");
+        write_file_atomic(
+            &root.join("gamedata").join("Configs").join("X.ltx"),
+            b"loose",
+        )
+        .unwrap();
+        write_test_archive(
+            &root.join("mods").join("deep").join("mod.db"),
+            "files\\y.txt",
+            "modded",
+        );
         let vfs = Vfs::new(&install).unwrap();
         let file = vfs.find("configs\\x.ltx").unwrap();
-        assert!(matches!(file.source, VfsSource::Loose(_)) && file.size == 5 && vfs.archive_entry(file).is_none());
+        assert!(
+            matches!(file.source, VfsSource::Loose(_))
+                && file.size == 5
+                && vfs.archive_entry(file).is_none()
+        );
         assert_eq!(vfs.read_checked(file).unwrap(), (b"loose".to_vec(), true));
-        assert_eq!(vfs.read(vfs.find("files\\y.txt").unwrap()).unwrap(), b"modded");
+        assert_eq!(
+            vfs.read(vfs.find("files\\y.txt").unwrap()).unwrap(),
+            b"modded"
+        );
         assert!(vfs.warnings().is_empty() && vfs.archives().len() == 4);
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -524,8 +675,14 @@ mod tests {
     #[test]
     fn no_data_and_a_broken_archive() {
         let root = test_folder("vfs_empty");
-        let install = GameInstall { root: root.clone(), ..GameInstall::default() };
-        assert!(Vfs::new(&install).err().unwrap().starts_with("no game data found in "));
+        let install = GameInstall {
+            root: root.clone(),
+            ..GameInstall::default()
+        };
+        assert!(Vfs::new(&install)
+            .err()
+            .unwrap()
+            .starts_with("no game data found in "));
         // Without an fsgame.ltx: the games' own folders. An archive that can't be read is a
         // warning, and the rest are mounted.
         write_file_atomic(&root.join("resources").join("broken.db"), b"not an archive").unwrap();
@@ -540,8 +697,15 @@ mod tests {
     #[test]
     fn fingerprint() {
         let root = test_folder("vfs_fingerprint");
-        let install = GameInstall { root: root.join("game"), ..GameInstall::default() };
-        let file = install.root.join("gamedata").join("configs").join("test.ltx");
+        let install = GameInstall {
+            root: root.join("game"),
+            ..GameInstall::default()
+        };
+        let file = install
+            .root
+            .join("gamedata")
+            .join("configs")
+            .join("test.ltx");
         write_file_atomic(&file, b"[section]\nkey = value\n").unwrap();
         let before = Vfs::source_fingerprint(&install);
         assert!(before.len() == 16 && before == Vfs::source_fingerprint(&install)); // 16 hex digits, the same twice
@@ -550,7 +714,10 @@ mod tests {
         assert!(!after.is_empty() && after != before); // an edited loose file changes it
 
         // The same files somewhere else give the same fingerprint.
-        let moved = GameInstall { root: root.join("moved"), ..GameInstall::default() };
+        let moved = GameInstall {
+            root: root.join("moved"),
+            ..GameInstall::default()
+        };
         std::fs::rename(&install.root, &moved.root).unwrap();
         assert_eq!(Vfs::source_fingerprint(&moved), after);
         let _ = std::fs::remove_dir_all(&root);

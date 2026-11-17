@@ -3,7 +3,10 @@
 //! FProgressive.cpp, FHierrarhyVisual.cpp, SkeletonX.cpp and SkeletonCustom.cpp).
 
 use crate::chunks::ByteReader;
-use crate::mesh::{compute_tangents, shader_blend_from_shader, to_unreal, to_unreal_dir, BlendMode, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex, MATERIAL_TWO_SIDED};
+use crate::mesh::{
+    compute_tangents, shader_blend_from_shader, to_unreal, to_unreal_dir, BlendMode, Mesh,
+    MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex, MATERIAL_TWO_SIDED,
+};
 use crate::paths::normalize_game_path;
 use crate::text::{from_game_bytes, lower};
 use crate::texture_conversion::texture_key;
@@ -83,7 +86,13 @@ fn is_skinned_format(format: u32) -> bool {
     format == FVF_1L || format == FVF_2L || format == FVF_3L || format == FVF_4L
 }
 
-fn set_vertex(p: [f32; 3], n: [f32; 3], tangents: Option<([f32; 3], [f32; 3])>, u: f32, v: f32) -> NmeshVertex {
+fn set_vertex(
+    p: [f32; 3],
+    n: [f32; 3],
+    tangents: Option<([f32; 3], [f32; 3])>,
+    u: f32,
+    v: f32,
+) -> NmeshVertex {
     let position = to_unreal(p[0], p[1], p[2]);
     let normal = to_unreal_dir(n[0], n[1], n[2]);
     let tangent = match tangents {
@@ -91,12 +100,32 @@ fn set_vertex(p: [f32; 3], n: [f32; 3], tangents: Option<([f32; 3], [f32; 3])>, 
             let t = to_unreal_dir(t[0], t[1], t[2]);
             let b = to_unreal_dir(b[0], b[1], b[2]);
             // sign: is B on the same side as cross(N, T)?
-            let c = [normal.y * t.z - normal.z * t.y, normal.z * t.x - normal.x * t.z, normal.x * t.y - normal.y * t.x];
-            [t.x, t.y, t.z, if (c[0] * b.x + c[1] * b.y + c[2] * b.z) < 0.0 { -1.0 } else { 1.0 }]
+            let c = [
+                normal.y * t.z - normal.z * t.y,
+                normal.z * t.x - normal.x * t.z,
+                normal.x * t.y - normal.y * t.x,
+            ];
+            [
+                t.x,
+                t.y,
+                t.z,
+                if (c[0] * b.x + c[1] * b.y + c[2] * b.z) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                },
+            ]
         }
         None => [0.0, 0.0, 0.0, 1.0],
     };
-    NmeshVertex { position: [position.x, position.y, position.z], normal: [normal.x, normal.y, normal.z], tangent, uv0: [u, v], uv1: [u, v], color: [255; 4] }
+    NmeshVertex {
+        position: [position.x, position.y, position.z],
+        normal: [normal.x, normal.y, normal.z],
+        tangent,
+        uv0: [u, v],
+        uv1: [u, v],
+        color: [255; 4],
+    }
 }
 
 fn to_weight(w: f32) -> u8 {
@@ -123,12 +152,20 @@ fn make_skin(bones: &[u16; 4], weights: &[f32; 4], count: usize) -> NmeshSkin {
 }
 
 /// Geometry leaf: vertices, indices and the first sliding window (highest detail) if present.
-fn read_leaf(r: &ByteReader, header: Header, out: &mut Mesh, material: &MeshMaterial) -> Result<(), String> {
+fn read_leaf(
+    r: &ByteReader,
+    header: Header,
+    out: &mut Mesh,
+    material: &MeshMaterial,
+) -> Result<(), String> {
     let mut vr = r.require_chunk(OGF_VERTICES, "OGF_VERTICES")?;
     let format = vr.u32()?;
     let count = vr.u32()? as usize;
     let mut part = Mesh::default();
-    let skinned = is_skinned_format(format) || ((1..=4).contains(&format) && (header.kind == OgfType::SKELETON_GEOM_PM || header.kind == OgfType::SKELETON_GEOM_ST));
+    let skinned = is_skinned_format(format)
+        || ((1..=4).contains(&format)
+            && (header.kind == OgfType::SKELETON_GEOM_PM
+                || header.kind == OgfType::SKELETON_GEOM_ST));
     if skinned {
         let links: usize = if format == FVF_2L || format == 2 {
             2
@@ -140,7 +177,11 @@ fn read_leaf(r: &ByteReader, header: Header, out: &mut Mesh, material: &MeshMate
             1
         };
         // vertBoned1W..4W (SkeletonX.cpp): bone indices, P, N, T, B, weights, uv
-        let stride = if links == 1 { 60 } else { 2 * links + 48 + 4 * (links - 1) + 8 };
+        let stride = if links == 1 {
+            60
+        } else {
+            2 * links + 48 + 4 * (links - 1) + 8
+        };
         vr.need_items(count, stride)?;
         part.vertices.reserve(count);
         part.skin.reserve(count);
@@ -172,7 +213,8 @@ fn read_leaf(r: &ByteReader, header: Header, out: &mut Mesh, material: &MeshMate
                 weights[links - 1] = last;
                 uv = vr.get()?;
             }
-            part.vertices.push(set_vertex(p, n, Some((t, b)), uv[0], uv[1]));
+            part.vertices
+                .push(set_vertex(p, n, Some((t, b)), uv[0], uv[1]));
             part.skin.push(make_skin(&bones, &weights, links));
         }
     } else {
@@ -182,7 +224,12 @@ fn read_leaf(r: &ByteReader, header: Header, out: &mut Mesh, material: &MeshMate
         }
         let has = |bit: u32| format & bit != 0;
         let tex_count = ((format >> 8) & 0xF) as usize;
-        let stride = 12 + if has(D3DFVF_NORMAL) { 12 } else { 0 } + if has(D3DFVF_PSIZE) { 4 } else { 0 } + if has(D3DFVF_DIFFUSE) { 4 } else { 0 } + if has(D3DFVF_SPECULAR) { 4 } else { 0 } + 8 * tex_count;
+        let stride = 12
+            + if has(D3DFVF_NORMAL) { 12 } else { 0 }
+            + if has(D3DFVF_PSIZE) { 4 } else { 0 }
+            + if has(D3DFVF_DIFFUSE) { 4 } else { 0 }
+            + if has(D3DFVF_SPECULAR) { 4 } else { 0 }
+            + 8 * tex_count;
         vr.need_items(count, stride)?;
         part.vertices.reserve(count);
         for _ in 0..count {
@@ -228,7 +275,11 @@ fn read_leaf(r: &ByteReader, header: Header, out: &mut Mesh, material: &MeshMate
         }
         part.indices.push(u32::from(index));
     }
-    part.sections.push(NmeshSection { first_index: 0, index_count: part.indices.len() as u32, material_index: 0 });
+    part.sections.push(NmeshSection {
+        first_index: 0,
+        index_count: part.indices.len() as u32,
+        material_index: 0,
+    });
     part.materials.push(material.clone());
     if !skinned {
         compute_tangents(&mut part);
@@ -241,18 +292,27 @@ fn read_leaf(r: &ByteReader, header: Header, out: &mut Mesh, material: &MeshMate
 fn hpb_rows(h: f32, p: f32, b: f32) -> [[f32; 3]; 3] {
     let (sh, ch, sp, cp, sb, cb) = (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
     let (cc, cs, sc, ss) = (ch * cb, ch * sb, sh * cb, sh * sb);
-    [[cc - sp * ss, -cp * sb, sp * cs + sc], [sp * sc + cs, cp * cb, ss - sp * cc], [-cp * sh, sp, cp * ch]]
+    [
+        [cc - sp * ss, -cp * sb, sp * cs + sc],
+        [sp * sc + cs, cp * cb, ss - sp * cc],
+        [-cp * sh, sp, cp * ch],
+    ]
 }
 
 fn read_skeleton(r: &ByteReader, out: &mut Mesh) -> Result<(), String> {
-    let Some(mut names) = r.chunk(OGF_S_BONE_NAMES) else { return Ok(()) };
+    let Some(mut names) = r.chunk(OGF_S_BONE_NAMES) else {
+        return Ok(());
+    };
     let count = names.u32()?;
     let mut parents = Vec::new();
     for _ in 0..count {
         let name = lower(&names.string_z());
         parents.push(lower(&names.string_z()));
         names.skip(60)?; // Fobb
-        out.bones.push(MeshBone { name, ..MeshBone::default() });
+        out.bones.push(MeshBone {
+            name,
+            ..MeshBone::default()
+        });
     }
     for i in 0..out.bones.len() {
         for j in 0..out.bones.len() {
@@ -274,7 +334,7 @@ fn read_skeleton(r: &ByteReader, out: &mut Mesh) -> Result<(), String> {
             let xyz: [f32; 3] = ik.get()?;
             let position: [f32; 3] = ik.get()?;
             ik.skip(4 + 12)?; // mass, centre of mass
-            // setXYZi(x, y, z) == setHPB(-y, -x, -z) (OpenXRay xrCore/_matrix.h, xrMiscMath/matrix.cpp)
+                              // setXYZi(x, y, z) == setHPB(-y, -x, -z) (OpenXRay xrCore/_matrix.h, xrMiscMath/matrix.cpp)
             bone.rotation = xray_rotation_to_unreal_quat(&hpb_rows(-xyz[1], -xyz[0], -xyz[2]));
             let t = to_unreal(position[0], position[1], position[2]);
             bone.position = [t.x, t.y, t.z];
@@ -283,7 +343,12 @@ fn read_skeleton(r: &ByteReader, out: &mut Mesh) -> Result<(), String> {
     Ok(())
 }
 
-fn read_visual(r: &ByteReader, out: &mut Mesh, info: &mut OgfModelInfo, depth: u32) -> Result<(), String> {
+fn read_visual(
+    r: &ByteReader,
+    out: &mut Mesh,
+    info: &mut OgfModelInfo,
+    depth: u32,
+) -> Result<(), String> {
     if depth > 8 {
         return Err("OGF nesting too deep".to_string());
     }
@@ -298,7 +363,10 @@ fn read_visual(r: &ByteReader, out: &mut Mesh, info: &mut OgfModelInfo, depth: u
         material = make_material(&shader, &texture);
     }
     match header.kind {
-        OgfType::NORMAL | OgfType::PROGRESSIVE | OgfType::SKELETON_GEOM_PM | OgfType::SKELETON_GEOM_ST => {
+        OgfType::NORMAL
+        | OgfType::PROGRESSIVE
+        | OgfType::SKELETON_GEOM_PM
+        | OgfType::SKELETON_GEOM_ST => {
             read_leaf(r, header, out, &material)?;
             info.parts += 1;
         }
@@ -321,7 +389,9 @@ fn read_visual(r: &ByteReader, out: &mut Mesh, info: &mut OgfModelInfo, depth: u
                     info.motion_refs = refs.string_z();
                 }
             }
-            let Some(children) = r.chunk(OGF_CHILDREN) else { return Ok(()) };
+            let Some(children) = r.chunk(OGF_CHILDREN) else {
+                return Ok(());
+            };
             let mut id = 0u32;
             while let Some(child) = children.chunk(id) {
                 read_visual(&child, out, info, depth + 1)?;
@@ -335,7 +405,10 @@ fn read_visual(r: &ByteReader, out: &mut Mesh, info: &mut OgfModelInfo, depth: u
 
 /// Material for an X-Ray shader + texture pair (texture: X-Ray name, e.g. "wood\wood_board1").
 pub fn make_material(shader: &str, texture_list: &str) -> MeshMaterial {
-    let mut m = MeshMaterial { shader: normalize_game_path(shader), ..MeshMaterial::default() };
+    let mut m = MeshMaterial {
+        shader: normalize_game_path(shader),
+        ..MeshMaterial::default()
+    };
     // "tex1,tex2" -> texture keys; level textures already include the level folder.
     let mut keys = String::new();
     for name in texture_list.split(',') {
@@ -491,13 +564,19 @@ pub fn read_ogf_physics(file: &[u8]) -> Result<Vec<BonePhysics>, String> {
     if header.kind != OgfType::SKELETON_ANIM && header.kind != OgfType::SKELETON_RIGID {
         return Ok(out);
     }
-    let (Some(mut names), Some(mut ik)) = (r.chunk(OGF_S_BONE_NAMES), r.chunk(OGF_S_IKDATA)) else { return Ok(out) };
+    let (Some(mut names), Some(mut ik)) = (r.chunk(OGF_S_BONE_NAMES), r.chunk(OGF_S_IKDATA)) else {
+        return Ok(out);
+    };
     let count = names.u32()?;
     for _ in 0..count {
         let name = lower(&names.string_z());
         let parent = lower(&names.string_z());
         names.skip(60)?; // Fobb
-        out.push(BonePhysics { name, parent, ..BonePhysics::default() });
+        out.push(BonePhysics {
+            name,
+            parent,
+            ..BonePhysics::default()
+        });
     }
     let unreal = |v: [f32; 3]| {
         let p = to_unreal(v[0], v[1], v[2]);
@@ -564,22 +643,41 @@ mod tests {
 
     #[test]
     fn rotations() {
-        let identity = xray_rotation_to_unreal_quat(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-        assert!(near(identity[0], 0.0) && near(identity[1], 0.0) && near(identity[2], 0.0) && near(identity[3], 1.0));
+        let identity =
+            xray_rotation_to_unreal_quat(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        assert!(
+            near(identity[0], 0.0)
+                && near(identity[1], 0.0)
+                && near(identity[2], 0.0)
+                && near(identity[3], 1.0)
+        );
         // X-Ray yaw of +90 degrees (setHPB(h)): x axis -> +z (forward). In Unreal: Y (right) -> X
         // (forward), a rotation about Z by -90 degrees: quaternion (0, 0, -sin 45, cos 45).
-        let yaw = xray_rotation_to_unreal_quat(&[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]);
-        assert!(near(yaw[0], 0.0) && near(yaw[1], 0.0) && near(yaw[2], -0.707_106_77) && near(yaw[3], 0.707_106_77));
+        let yaw =
+            xray_rotation_to_unreal_quat(&[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]);
+        assert!(
+            near(yaw[0], 0.0)
+                && near(yaw[1], 0.0)
+                && near(yaw[2], -0.707_106_77)
+                && near(yaw[3], 0.707_106_77)
+        );
         // A half turn (trace under zero) takes the other branch.
-        let half = xray_rotation_to_unreal_quat(&[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]);
+        let half =
+            xray_rotation_to_unreal_quat(&[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]);
         assert!(near(half[2].abs(), 1.0) && near(half[3], 0.0));
     }
 
     #[test]
     fn materials() {
-        let m = make_material("Def_Shaders/Def_Aref", "Wood\\Wood_Board1.dds,levels\\zaton\\lmap#1_1,,textures\\x");
+        let m = make_material(
+            "Def_Shaders/Def_Aref",
+            "Wood\\Wood_Board1.dds,levels\\zaton\\lmap#1_1,,textures\\x",
+        );
         assert_eq!(m.shader, "def_shaders\\def_aref");
-        assert_eq!(m.textures, "textures/wood/wood_board1,levels/zaton/lmap#1_1,textures/x");
+        assert_eq!(
+            m.textures,
+            "textures/wood/wood_board1,levels/zaton/lmap#1_1,textures/x"
+        );
         assert!(m.blend == BlendMode::Masked && m.flags == MATERIAL_TWO_SIDED);
         assert!(make_material("models\\model", "").textures.is_empty());
     }
@@ -589,7 +687,12 @@ mod tests {
     fn leaf(with_window: bool) -> Vec<u8> {
         let header = [4u8, 0, 0, 0];
         let mut vertices = [&0x112u32.to_le_bytes()[..], &4u32.to_le_bytes()[..]].concat();
-        for (p, uv) in [([0.0, 0.0, 0.0], [0.0, 0.0]), ([1.0, 0.0, 0.0], [1.0, 0.0]), ([1.0, 0.0, 1.0], [1.0, 1.0]), ([0.0, 0.0, 1.0], [0.0, 1.0])] {
+        for (p, uv) in [
+            ([0.0, 0.0, 0.0], [0.0, 0.0]),
+            ([1.0, 0.0, 0.0], [1.0, 0.0]),
+            ([1.0, 0.0, 1.0], [1.0, 1.0]),
+            ([0.0, 0.0, 1.0], [0.0, 1.0]),
+        ] {
             vertices.extend_from_slice(&floats(&p));
             vertices.extend_from_slice(&floats(&[0.0, 1.0, 0.0]));
             vertices.extend_from_slice(&floats(&uv));
@@ -598,7 +701,13 @@ mod tests {
         for index in [0u16, 1, 2, 0, 2, 3] {
             indices.extend_from_slice(&index.to_le_bytes());
         }
-        let mut file = [chunk(OGF_HEADER, &header), chunk(OGF_TEXTURE, b"wood\\board\0default\0"), chunk(OGF_VERTICES, &vertices), chunk(OGF_INDICES, &indices)].concat();
+        let mut file = [
+            chunk(OGF_HEADER, &header),
+            chunk(OGF_TEXTURE, b"wood\\board\0default\0"),
+            chunk(OGF_VERTICES, &vertices),
+            chunk(OGF_INDICES, &indices),
+        ]
+        .concat();
         if with_window {
             let mut swi = vec![0u8; 16];
             swi.extend_from_slice(&1u32.to_le_bytes());
@@ -614,23 +723,50 @@ mod tests {
     fn a_static_model() {
         let (mesh, info) = read_ogf(&leaf(false)).unwrap();
         assert!(info.kind == OgfType::NORMAL && info.parts == 1 && !info.skeleton);
-        assert!(mesh.vertices.len() == 4 && mesh.indices == [0, 1, 2, 0, 2, 3] && mesh.skin.is_empty());
+        assert!(
+            mesh.vertices.len() == 4 && mesh.indices == [0, 1, 2, 0, 2, 3] && mesh.skin.is_empty()
+        );
         // X-Ray (1, 0, 1) m is Unreal (100, 100, 0) cm; the normal +Y is Unreal +Z.
         assert_eq!(mesh.vertices[2].position, [100.0, 100.0, 0.0]);
         assert_eq!(mesh.vertices[0].normal, [0.0, 0.0, 1.0]);
         assert!(mesh.vertices[0].tangent[3].abs() == 1.0 && mesh.vertices[0].color == [255; 4]);
-        assert!(mesh.materials[0].shader == "default" && mesh.materials[0].textures == "textures/wood/board");
+        assert!(
+            mesh.materials[0].shader == "default"
+                && mesh.materials[0].textures == "textures/wood/board"
+        );
         // The highest detail's window only.
         assert_eq!(read_ogf(&leaf(true)).unwrap().0.indices, [0, 1, 2]);
 
         // A hierarchy of two leaves with the same material is drawn as one section.
         let children = [chunk(0, &leaf(false)), chunk(1, &leaf(true))].concat();
-        let (mesh, info) = read_ogf(&[chunk(OGF_HEADER, &[4, 1, 0, 0]), chunk(OGF_CHILDREN, &children)].concat()).unwrap();
-        assert!(info.kind == OgfType::HIERARCHY && info.parts == 2 && mesh.vertices.len() == 8 && mesh.sections.len() == 1 && mesh.indices.len() == 9);
+        let (mesh, info) = read_ogf(
+            &[
+                chunk(OGF_HEADER, &[4, 1, 0, 0]),
+                chunk(OGF_CHILDREN, &children),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        assert!(
+            info.kind == OgfType::HIERARCHY
+                && info.parts == 2
+                && mesh.vertices.len() == 8
+                && mesh.sections.len() == 1
+                && mesh.indices.len() == 9
+        );
 
-        assert_eq!(read_ogf(b"junk").err(), Some("missing chunk: OGF_HEADER".to_string()));
-        assert_eq!(read_ogf(&chunk(OGF_HEADER, &[2, 0, 0, 0])).err(), Some("unsupported OGF version 2".to_string()));
-        assert_eq!(read_ogf(&chunk(OGF_HEADER, &[4, 8, 0, 0])).err(), Some("unsupported OGF model type 8".to_string()));
+        assert_eq!(
+            read_ogf(b"junk").err(),
+            Some("missing chunk: OGF_HEADER".to_string())
+        );
+        assert_eq!(
+            read_ogf(&chunk(OGF_HEADER, &[2, 0, 0, 0])).err(),
+            Some("unsupported OGF version 2".to_string())
+        );
+        assert_eq!(
+            read_ogf(&chunk(OGF_HEADER, &[4, 8, 0, 0])).err(),
+            Some("unsupported OGF model type 8".to_string())
+        );
         assert!(read_ogf_physics(&leaf(false)).unwrap().is_empty());
     }
 
@@ -655,7 +791,9 @@ mod tests {
             ik.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 0.25])); // sphere
             ik.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.1])); // cylinder
             ik.extend_from_slice(&2u32.to_le_bytes()); // joint
-            ik.extend_from_slice(&floats(&[-1.0, 1.0, 0.5, 0.25, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0]));
+            ik.extend_from_slice(&floats(&[
+                -1.0, 1.0, 0.5, 0.25, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0,
+            ]));
             ik.extend_from_slice(&floats(&[3.0, 4.0]));
             ik.extend_from_slice(&1u32.to_le_bytes());
             ik.extend_from_slice(&floats(&[100.0, 200.0, 0.7])); // break force, torque, friction
@@ -663,7 +801,11 @@ mod tests {
             ik.extend_from_slice(&floats(&[mass, 0.0, 0.1, 0.0]));
         }
         let mut vertices = [&2u32.to_le_bytes()[..], &3u32.to_le_bytes()[..]].concat();
-        for (p, weight) in [([0.0f32, 0.0, 0.0], 0.0f32), ([1.0, 0.0, 0.0], 0.25), ([0.0, 1.0, 0.0], 1.0)] {
+        for (p, weight) in [
+            ([0.0f32, 0.0, 0.0], 0.0f32),
+            ([1.0, 0.0, 0.0], 0.25),
+            ([0.0, 1.0, 0.0], 1.0),
+        ] {
             vertices.extend_from_slice(&[0, 0, 1, 0]); // bones 0 and 1
             vertices.extend_from_slice(&floats(&p));
             vertices.extend_from_slice(&floats(&[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])); // N, T, B
@@ -673,32 +815,103 @@ mod tests {
         for index in [0u16, 1, 2] {
             indices.extend_from_slice(&index.to_le_bytes());
         }
-        let leaf = [chunk(OGF_HEADER, &[4, 5, 0, 0]), chunk(OGF_TEXTURE, b"act\\act_arm\0models\\model\0"), chunk(OGF_VERTICES, &vertices), chunk(OGF_INDICES, &indices)].concat();
+        let leaf = [
+            chunk(OGF_HEADER, &[4, 5, 0, 0]),
+            chunk(OGF_TEXTURE, b"act\\act_arm\0models\\model\0"),
+            chunk(OGF_VERTICES, &vertices),
+            chunk(OGF_INDICES, &indices),
+        ]
+        .concat();
         let mut refs = 2u32.to_le_bytes().to_vec();
         refs.extend_from_slice(b"actors\\a\0actors\\b\0");
-        let file = [chunk(OGF_HEADER, &[4, 3, 0, 0]), chunk(OGF_S_BONE_NAMES, &names), chunk(OGF_S_IKDATA, &ik), chunk(OGF_S_USERDATA, b"[x]\r\n"), chunk(OGF_S_MOTION_REFS2, &refs), chunk(OGF_CHILDREN, &chunk(0, &leaf))].concat();
+        let file = [
+            chunk(OGF_HEADER, &[4, 3, 0, 0]),
+            chunk(OGF_S_BONE_NAMES, &names),
+            chunk(OGF_S_IKDATA, &ik),
+            chunk(OGF_S_USERDATA, b"[x]\r\n"),
+            chunk(OGF_S_MOTION_REFS2, &refs),
+            chunk(OGF_CHILDREN, &chunk(0, &leaf)),
+        ]
+        .concat();
 
         let (mesh, info) = read_ogf(&file).unwrap();
-        assert!(info.kind == OgfType::SKELETON_ANIM && info.skeleton && info.parts == 1 && info.motion_refs == "actors\\a,actors\\b" && info.user_data == "[x]\r\n");
+        assert!(
+            info.kind == OgfType::SKELETON_ANIM
+                && info.skeleton
+                && info.parts == 1
+                && info.motion_refs == "actors\\a,actors\\b"
+                && info.user_data == "[x]\r\n"
+        );
         assert_eq!(mesh.bones.len(), 2);
-        assert!(mesh.bones[0].name == "root" && mesh.bones[0].parent == -1 && mesh.bones[1].name == "arm" && mesh.bones[1].parent == 0);
+        assert!(
+            mesh.bones[0].name == "root"
+                && mesh.bones[0].parent == -1
+                && mesh.bones[1].name == "arm"
+                && mesh.bones[1].parent == 0
+        );
         assert!(mesh.bones[1].position == [0.0, 50.0, 0.0] && near(mesh.bones[1].rotation[3], 1.0));
         // Weights add up to 255 on each vertex.
-        assert_eq!(mesh.skin.iter().map(|s| (s.bones[..2].to_vec(), s.weights[..2].to_vec())).collect::<Vec<_>>(), [(vec![0, 1], vec![255, 0]), (vec![0, 1], vec![191, 64]), (vec![0, 1], vec![0, 255])]);
+        assert_eq!(
+            mesh.skin
+                .iter()
+                .map(|s| (s.bones[..2].to_vec(), s.weights[..2].to_vec()))
+                .collect::<Vec<_>>(),
+            [
+                (vec![0, 1], vec![255, 0]),
+                (vec![0, 1], vec![191, 64]),
+                (vec![0, 1], vec![0, 255])
+            ]
+        );
         // The file's own tangents: T = X-Ray +x (Unreal +Y), B = +y, N = +z: left-handed, sign +.
         assert_eq!(mesh.vertices[0].tangent, [0.0, 1.0, 0.0, 1.0]);
 
         let physics = read_ogf_physics(&file).unwrap();
         assert_eq!(physics.len(), 2);
         let arm = &physics[1];
-        assert!(arm.name == "arm" && arm.parent == "root" && arm.material == "objects\\metal" && arm.shape_type == 1 && arm.shape_flags == 2);
-        assert!(arm.box_center == [0.0, 0.0, 10.0] && near(arm.box_half[0], 40.0) && near(arm.box_half[1], 20.0) && near(arm.box_half[2], 30.0) && arm.sphere_radius == 25.0);
-        assert!(arm.cylinder_direction == [0.0, 0.0, 1.0] && arm.cylinder_height == 50.0 && arm.cylinder_radius == 10.0);
-        assert!(arm.joint_type == 2 && arm.limits[0] == [-1.0, 1.0, 0.5, 0.25] && arm.spring == 3.0 && arm.damping == 4.0 && arm.ik_flags == 1);
-        assert!(arm.break_force == 100.0 && arm.break_torque == 200.0 && arm.friction == 0.7 && arm.mass == 2.0 && arm.center_of_mass == [0.0, 0.0, 10.0]);
+        assert!(
+            arm.name == "arm"
+                && arm.parent == "root"
+                && arm.material == "objects\\metal"
+                && arm.shape_type == 1
+                && arm.shape_flags == 2
+        );
+        assert!(
+            arm.box_center == [0.0, 0.0, 10.0]
+                && near(arm.box_half[0], 40.0)
+                && near(arm.box_half[1], 20.0)
+                && near(arm.box_half[2], 30.0)
+                && arm.sphere_radius == 25.0
+        );
+        assert!(
+            arm.cylinder_direction == [0.0, 0.0, 1.0]
+                && arm.cylinder_height == 50.0
+                && arm.cylinder_radius == 10.0
+        );
+        assert!(
+            arm.joint_type == 2
+                && arm.limits[0] == [-1.0, 1.0, 0.5, 0.25]
+                && arm.spring == 3.0
+                && arm.damping == 4.0
+                && arm.ik_flags == 1
+        );
+        assert!(
+            arm.break_force == 100.0
+                && arm.break_torque == 200.0
+                && arm.friction == 0.7
+                && arm.mass == 2.0
+                && arm.center_of_mass == [0.0, 0.0, 10.0]
+        );
         // Bone data cut short: an error, not a guess.
-        let cut = [chunk(OGF_HEADER, &[4, 3, 0, 0]), chunk(OGF_S_BONE_NAMES, &names), chunk(OGF_S_IKDATA, &ik[..ik.len() - 10])].concat();
-        assert_eq!(read_ogf_physics(&cut).err(), Some("unexpected end of data".to_string()));
+        let cut = [
+            chunk(OGF_HEADER, &[4, 3, 0, 0]),
+            chunk(OGF_S_BONE_NAMES, &names),
+            chunk(OGF_S_IKDATA, &ik[..ik.len() - 10]),
+        ]
+        .concat();
+        assert_eq!(
+            read_ogf_physics(&cut).err(),
+            Some("unexpected end of data".to_string())
+        );
         assert!(read_ogf(&cut).is_err());
     }
 }

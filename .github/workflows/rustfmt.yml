@@ -1,0 +1,28 @@
+# Checks that the Rust is formatted as the Rust style guide's default (rustfmt with no
+# configuration). If it fails, please run `cargo fmt --all` in Rust/ and commit the result.
+name: Rust formatting
+
+on:
+  push:
+    paths:
+      - "Rust/**"
+      - ".github/workflows/rustfmt.yml"
+  pull_request:
+    paths:
+      - "Rust/**"
+      - ".github/workflows/rustfmt.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  rustfmt:
+    name: cargo fmt --check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install rustfmt
+        run: rustup component add rustfmt
+      - name: Check formatting
+        working-directory: Rust
+        run: cargo fmt --all --check

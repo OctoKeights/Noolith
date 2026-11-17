@@ -55,6 +55,7 @@ pub mod game_object;
 pub mod game_time;
 #[cfg(has_luajit)]
 pub mod inventory;
+pub mod math;
 #[cfg(has_luajit)]
 pub mod net_packet;
 #[cfg(has_luajit)]
@@ -65,15 +66,14 @@ pub mod player;
 pub mod profile;
 #[cfg(has_luajit)]
 pub mod server_objects;
-pub mod math;
 #[cfg(has_luajit)]
 pub mod state;
 #[cfg(has_luajit)]
 pub mod tasks;
 #[cfg(has_luajit)]
-pub mod ui;
-#[cfg(has_luajit)]
 pub mod trade;
+#[cfg(has_luajit)]
+pub mod ui;
 
 #[cfg(has_luajit)]
 pub use engine::{Core, Engine, Host, LogLevel};

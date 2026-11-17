@@ -6,7 +6,9 @@
 //! (the C++ takes a pointer of that class).
 
 use crate::ui::controls::*;
-use crate::ui::core::{color_a, color_argb, color_b, color_g, color_r, with_ui, Color, Font, Rect, Vec2, WHITE};
+use crate::ui::core::{
+    color_a, color_argb, color_b, color_g, color_r, with_ui, Color, Font, Rect, Vec2, WHITE,
+};
 use crate::ui::input::key_code_from_name;
 use crate::ui::window::*;
 use crate::ui::xml::{XmlNode, XmlReader};
@@ -73,7 +75,13 @@ fn translate(id: &str) -> String {
 }
 
 fn warn_missing(xml: &XmlReader, path: &str) {
-    with_ui(|ui| ui.warn(&format!("XML node {} not found in {}", path, xml.file_name())));
+    with_ui(|ui| {
+        ui.warn(&format!(
+            "XML node {} not found in {}",
+            path,
+            xml.file_name()
+        ))
+    });
 }
 
 /// A node's colour: its `color` by name, or its a, r, g, b over the default's.
@@ -91,7 +99,12 @@ pub fn get_color_of(xml: &XmlReader, node: Option<&XmlNode>, def: Color) -> Colo
     let r = xml.read_attrib_int_of(node, "r", color_r(def) as i32);
     let g = xml.read_attrib_int_of(node, "g", color_g(def) as i32);
     let b = xml.read_attrib_int_of(node, "b", color_b(def) as i32);
-    color_argb(a as u32 & 0xFF, r as u32 & 0xFF, g as u32 & 0xFF, b as u32 & 0xFF)
+    color_argb(
+        a as u32 & 0xFF,
+        r as u32 & 0xFF,
+        g as u32 & 0xFF,
+        b as u32 & 0xFF,
+    )
 }
 
 pub fn get_color(xml: &XmlReader, path: &str, index: i32, def: Color) -> Color {
@@ -103,12 +116,21 @@ pub fn init_font(xml: &XmlReader, path: &str, index: i32) -> (Color, Option<Rc<F
     let node = xml.navigate_to_node(path, index);
     let color = get_color_of(xml, node, WHITE);
     let name = xml.read_attrib_of(node, "font", "");
-    let font = if name.is_empty() { None } else { with_ui(|ui| ui.font_by_name(&name)).flatten() };
+    let font = if name.is_empty() {
+        None
+    } else {
+        with_ui(|ui| ui.font_by_name(&name)).flatten()
+    };
     (color, font)
 }
 
 pub fn init_alignment(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    w.set_alignment(parse_alignment(&xml.read_attrib(path, index, "alignment", "")));
+    w.set_alignment(parse_alignment(&xml.read_attrib(
+        path,
+        index,
+        "alignment",
+        "",
+    )));
     true
 }
 
@@ -121,12 +143,20 @@ pub fn init_window(xml: &XmlReader, path: &str, index: i32, w: &dyn Window, fata
         return false;
     };
     let node = Some(node);
-    let (x, y) = (xml.read_attrib_flt_of(node, "x", 0.0), xml.read_attrib_flt_of(node, "y", 0.0));
-    let (width, height) = (xml.read_attrib_flt_of(node, "width", 0.0), xml.read_attrib_flt_of(node, "height", 0.0));
+    let (x, y) = (
+        xml.read_attrib_flt_of(node, "x", 0.0),
+        xml.read_attrib_flt_of(node, "y", 0.0),
+    );
+    let (width, height) = (
+        xml.read_attrib_flt_of(node, "width", 0.0),
+        xml.read_attrib_flt_of(node, "height", 0.0),
+    );
     w.set_wnd_pos(Vec2::new(x, y));
     w.set_wnd_size(Vec2::new(width, height));
     w.set_alignment(parse_alignment(&xml.read_attrib_of(node, "alignment", "")));
-    let name = node.and_then(|n| n.child("window_name", 0)).map_or_else(String::new, |n| xml.read_of(Some(n), ""));
+    let name = node
+        .and_then(|n| n.child("window_name", 0))
+        .map_or_else(String::new, |n| xml.read_of(Some(n), ""));
     if !name.is_empty() {
         w.set_window_name(&name);
     }
@@ -136,7 +166,9 @@ pub fn init_window(xml: &XmlReader, path: &str, index: i32, w: &dyn Window, fata
 
 /// Every <auto_static> and <auto_frameline> child as a static or frame line of w.
 pub fn init_auto_static_group(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     let (mut statics, mut lines) = (0, 0);
     let _scope = XmlScope::new(xml, Some(node));
     for child in &node.children {
@@ -160,7 +192,9 @@ pub fn init_auto_static_group(xml: &XmlReader, path: &str, index: i32, w: &dyn W
 }
 
 pub fn init_text(xml: &XmlReader, path: &str, index: i32, text: &mut TextLines) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     let (color, font) = init_font(xml, path, index);
     if font.is_some() {
         text.set_font(font);
@@ -169,11 +203,20 @@ pub fn init_text(xml: &XmlReader, path: &str, index: i32, text: &mut TextLines) 
     let n = Some(node);
     // Only given alignments change what the control set (a button's centred text stays
     // centred).
-    text.set_text_alignment(parse_text_align(&xml.read_attrib_of(n, "align", ""), text.get_text_alignment()));
-    text.set_v_text_alignment(parse_v_text_align(&xml.read_attrib_of(n, "vert_align", ""), text.get_v_text_alignment()));
+    text.set_text_alignment(parse_text_align(
+        &xml.read_attrib_of(n, "align", ""),
+        text.get_text_alignment(),
+    ));
+    text.set_v_text_alignment(parse_v_text_align(
+        &xml.read_attrib_of(n, "vert_align", ""),
+        text.get_v_text_alignment(),
+    ));
     text.set_text_complex_mode(xml.read_attrib_int_of(n, "complex_mode", 0) != 0);
     let offset = text.get_text_offset();
-    text.set_text_offset(Vec2::new(xml.read_attrib_flt_of(n, "x", offset.x), xml.read_attrib_flt_of(n, "y", offset.y)));
+    text.set_text_offset(Vec2::new(
+        xml.read_attrib_flt_of(n, "x", offset.x),
+        xml.read_attrib_flt_of(n, "y", offset.y),
+    ));
     if !node.text.is_empty() {
         text.set_text(&translate(&node.text));
     }
@@ -192,14 +235,22 @@ pub fn init_texture(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> 
     // The stretch setting holds with or without a texture in the layout (one may be given
     // later).
     w.set_stretch_texture(xml.read_attrib_int(path, index, "stretch", 0) != 0);
-    let Some(node) = xml.navigate_from(xml.navigate_to_node(path, index), "texture", 0) else { return false };
+    let Some(node) = xml.navigate_from(xml.navigate_to_node(path, index), "texture", 0) else {
+        return false;
+    };
     let n = Some(node);
     let shader = xml.read_attrib_of(n, "shader", "hud\\default");
     if !node.text.is_empty() {
         w.init_texture_ex(&node.text, &shader);
     }
-    let (x, y) = (xml.read_attrib_flt_of(n, "x", 0.0), xml.read_attrib_flt_of(n, "y", 0.0));
-    let (width, height) = (xml.read_attrib_flt_of(n, "width", 0.0), xml.read_attrib_flt_of(n, "height", 0.0));
+    let (x, y) = (
+        xml.read_attrib_flt_of(n, "x", 0.0),
+        xml.read_attrib_flt_of(n, "y", 0.0),
+    );
+    let (width, height) = (
+        xml.read_attrib_flt_of(n, "width", 0.0),
+        xml.read_attrib_flt_of(n, "height", 0.0),
+    );
     if width != 0.0 && height != 0.0 {
         w.set_texture_rect(Rect::new(x, y, x + width, y + height));
     }
@@ -213,16 +264,28 @@ pub fn init_texture_offset(xml: &XmlReader, path: &str, index: i32, w: &dyn Wind
     if node.is_none() {
         return false;
     }
-    w.set_texture_offset(xml.read_attrib_flt_of(node, "x", 0.0), xml.read_attrib_flt_of(node, "y", 0.0));
+    w.set_texture_offset(
+        xml.read_attrib_flt_of(node, "x", 0.0),
+        xml.read_attrib_flt_of(node, "y", 0.0),
+    );
     true
 }
 
 /// `text_wnd`: a text window, which has no texture.
-pub fn init_static(xml: &XmlReader, path: &str, index: i32, w: &dyn Window, fatal: bool, text_wnd: bool) -> bool {
+pub fn init_static(
+    xml: &XmlReader,
+    path: &str,
+    index: i32,
+    w: &dyn Window,
+    fatal: bool,
+    text_wnd: bool,
+) -> bool {
     if !init_window(xml, path, index, w, fatal) {
         return false;
     }
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     if !text_wnd {
         init_texture(xml, path, index, w);
         init_texture_offset(xml, path, index, w);
@@ -277,13 +340,23 @@ pub fn init_button(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> b
 
 /// The three button-state textures from <texture> (base + _e/_d/_t/_h) or <texture_e> etc.
 pub fn init_multi_texture(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
-    if let Some(base) = node.child("texture", 0).filter(|base| !base.text.is_empty()) {
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
+    if let Some(base) = node
+        .child("texture", 0)
+        .filter(|base| !base.text.is_empty())
+    {
         w.init_3t_texture(&base.text);
         return true;
     }
     let mut any = false;
-    for (name, state) in [("texture_e", S_ENABLED), ("texture_t", S_TOUCHED), ("texture_d", S_DISABLED), ("texture_h", S_HIGHLIGHTED)] {
+    for (name, state) in [
+        ("texture_e", S_ENABLED),
+        ("texture_t", S_TOUCHED),
+        ("texture_d", S_DISABLED),
+        ("texture_h", S_HIGHLIGHTED),
+    ] {
         if let Some(n) = node.child(name, 0).filter(|n| !n.text.is_empty()) {
             w.init_state_texture(state, &n.text);
             any = true;
@@ -294,7 +367,12 @@ pub fn init_multi_texture(xml: &XmlReader, path: &str, index: i32, w: &dyn Windo
 
 /// The per-state text colours of a node's <text_color>.
 fn init_state_text_colors(xml: &XmlReader, node: &XmlNode, w: &dyn Window) {
-    for (name, state) in [("e", S_ENABLED), ("d", S_DISABLED), ("t", S_TOUCHED), ("h", S_HIGHLIGHTED)] {
+    for (name, state) in [
+        ("e", S_ENABLED),
+        ("d", S_DISABLED),
+        ("t", S_TOUCHED),
+        ("h", S_HIGHLIGHTED),
+    ] {
         if let Some(n) = xml.navigate_from(Some(node), &format!("text_color:{name}"), 0) {
             w.set_state_text_color(state, get_color_of(xml, Some(n), WHITE));
         }
@@ -341,7 +419,10 @@ pub fn init_options_item(xml: &XmlReader, path: &str, index: i32, w: &dyn Window
     if node.is_none() {
         return false;
     }
-    w.assign_option_props(&xml.read_attrib_of(node, "entry", ""), &xml.read_attrib_of(node, "group", ""));
+    w.assign_option_props(
+        &xml.read_attrib_of(node, "entry", ""),
+        &xml.read_attrib_of(node, "group", ""),
+    );
     true
 }
 
@@ -350,7 +431,9 @@ pub fn init_check(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bo
         return false;
     }
     let node = xml.navigate_to_node(path, index);
-    let texture = node.and_then(|n| n.child("texture", 0)).filter(|t| !t.text.is_empty());
+    let texture = node
+        .and_then(|n| n.child("texture", 0))
+        .filter(|t| !t.text.is_empty());
     w.init_check_button(texture.map_or("ui_checker", |t| t.text.as_str()));
     if let Some(node) = node {
         init_state_text_colors(xml, node, w);
@@ -372,7 +455,9 @@ pub fn init_frame_window(xml: &XmlReader, path: &str, index: i32, w: &dyn Window
 }
 
 pub fn init_frame_line(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     let n = Some(node);
     w.set_line_vertical(xml.read_attrib_int_of(n, "vertical", 0) != 0);
     init_window(xml, path, index, w, true);
@@ -390,24 +475,31 @@ pub fn init_frame_line(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) 
 }
 
 pub fn init_progress_bar(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     let n = Some(node);
     init_window(xml, path, index, w, true);
     let mode = xml.read_attrib_of(n, "mode", "");
     let pb = w.pb();
-    pb.mode.set(if xml.read_attrib_int_of(n, "horz", 0) != 0 || mode == "horz" {
-        ProgressMode::Horizontal
-    } else {
-        match mode.as_str() {
-            "back" => ProgressMode::Back,
-            "down" => ProgressMode::Down,
-            "from_center" => ProgressMode::FromCenter,
-            "vert_from_center" => ProgressMode::VertFromCenter,
-            "vert" => ProgressMode::Vertical,
-            _ => ProgressMode::Horizontal,
-        }
-    });
-    w.set_progress_range(xml.read_attrib_flt_of(n, "min", 0.0), xml.read_attrib_flt_of(n, "max", 1.0));
+    pb.mode.set(
+        if xml.read_attrib_int_of(n, "horz", 0) != 0 || mode == "horz" {
+            ProgressMode::Horizontal
+        } else {
+            match mode.as_str() {
+                "back" => ProgressMode::Back,
+                "down" => ProgressMode::Down,
+                "from_center" => ProgressMode::FromCenter,
+                "vert_from_center" => ProgressMode::VertFromCenter,
+                "vert" => ProgressMode::Vertical,
+                _ => ProgressMode::Horizontal,
+            }
+        },
+    );
+    w.set_progress_range(
+        xml.read_attrib_flt_of(n, "min", 0.0),
+        xml.read_attrib_flt_of(n, "max", 1.0),
+    );
     pb.inertion.set(xml.read_attrib_flt_of(n, "inertion", 0.0));
     {
         let _scope = XmlScope::new(xml, n);
@@ -416,7 +508,10 @@ pub fn init_progress_bar(xml: &XmlReader, path: &str, index: i32, w: &dyn Window
         let progress = w.progress();
         init_static(xml, "progress", 0, &*progress, true, false);
         progress.set_stretch_texture(true);
-        if node.child("progress", 0).is_some_and(|p| p.attribute("width").is_none()) {
+        if node
+            .child("progress", 0)
+            .is_some_and(|p| p.attribute("width").is_none())
+        {
             progress.set_wnd_pos(Vec2::default());
             progress.set_wnd_size(w.get_wnd_size());
         }
@@ -432,7 +527,8 @@ pub fn init_progress_bar(xml: &XmlReader, path: &str, index: i32, w: &dyn Window
         if node.child("min_color", 0).is_some() {
             pb.use_color.set(true);
             pb.min_color.set(get_color(xml, "min_color", 0, WHITE));
-            pb.middle_color.set(get_color(xml, "middle_color", 0, WHITE));
+            pb.middle_color
+                .set(get_color(xml, "middle_color", 0, WHITE));
             pb.max_color.set(get_color(xml, "max_color", 0, WHITE));
         }
     }
@@ -448,17 +544,26 @@ pub fn init_scroll_view(xml: &XmlReader, path: &str, index: i32, w: &dyn Window)
     let n = Some(node);
     init_window(xml, path, index, w, true);
     let sv = w.sv();
-    sv.right_indent.set(xml.read_attrib_flt_of(n, "right_ident", 0.0));
-    sv.left_indent.set(xml.read_attrib_flt_of(n, "left_ident", 0.0));
-    sv.up_indent.set(xml.read_attrib_flt_of(n, "top_indent", 0.0));
-    sv.down_indent.set(xml.read_attrib_flt_of(n, "bottom_indent", 0.0));
-    sv.vert_interval.set(xml.read_attrib_flt_of(n, "vert_interval", 0.0));
-    sv.inverse_dir.set(xml.read_attrib_int_of(n, "inverse_dir", 0) != 0);
+    sv.right_indent
+        .set(xml.read_attrib_flt_of(n, "right_ident", 0.0));
+    sv.left_indent
+        .set(xml.read_attrib_flt_of(n, "left_ident", 0.0));
+    sv.up_indent
+        .set(xml.read_attrib_flt_of(n, "top_indent", 0.0));
+    sv.down_indent
+        .set(xml.read_attrib_flt_of(n, "bottom_indent", 0.0));
+    sv.vert_interval
+        .set(xml.read_attrib_flt_of(n, "vert_interval", 0.0));
+    sv.inverse_dir
+        .set(xml.read_attrib_int_of(n, "inverse_dir", 0) != 0);
     *sv.scroll_bar_profile.borrow_mut() = xml.read_attrib_of(n, "scroll_profile", "default");
-    sv.vert_flip.set(xml.read_attrib_int_of(n, "flip_vert", 0) != 0);
+    sv.vert_flip
+        .set(xml.read_attrib_int_of(n, "flip_vert", 0) != 0);
     let always = xml.read_attrib_of(n, "always_show_scroll", "1");
-    sv.fixed_scroll_bar.set(!(always == "0" || always == "false"));
-    sv.items_selectable.set(xml.read_attrib_int_of(n, "can_select", 0) != 0);
+    sv.fixed_scroll_bar
+        .set(!(always == "0" || always == "false"));
+    sv.items_selectable
+        .set(xml.read_attrib_int_of(n, "can_select", 0) != 0);
     w.init_scroll_view();
     // Child <text> nodes become statics in the view.
     let texts = node.child_count("text");
@@ -480,7 +585,8 @@ pub fn init_list_box(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) ->
     }
     let node = xml.navigate_to_node(path, index);
     let lb = w.lb();
-    lb.item_height.set(xml.read_attrib_flt_of(node, "item_height", 20.0));
+    lb.item_height
+        .set(xml.read_attrib_flt_of(node, "item_height", 20.0));
     if node.is_some_and(|n| n.child("font", 0).is_some()) {
         let _scope = XmlScope::new(xml, node);
         let (color, font) = init_font(xml, "font", 0);
@@ -491,10 +597,14 @@ pub fn init_list_box(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) ->
 }
 
 pub fn init_tab_control(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     init_window(xml, path, index, w, true);
     init_options_item(xml, path, index, w);
-    w.tab().radio.set(xml.read_attrib_int_of(Some(node), "radio", 0) != 0);
+    w.tab()
+        .radio
+        .set(xml.read_attrib_int_of(Some(node), "radio", 0) != 0);
     let buttons = node.child_count("button");
     let _scope = XmlScope::new(xml, Some(node));
     for i in 0..buttons {
@@ -506,7 +616,9 @@ pub fn init_tab_control(xml: &XmlReader, path: &str, index: i32, w: &dyn Window)
 }
 
 pub fn init_edit_box(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     let n = Some(node);
     init_window(xml, path, index, w, true);
     if let Some(texture) = node.child("texture", 0).filter(|t| !t.text.is_empty()) {
@@ -519,22 +631,32 @@ pub fn init_edit_box(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) ->
         w.set_edit_text_color(get_color_of(xml, Some(e), WHITE));
     }
     let eb = w.eb();
-    eb.max_symbols.set(xml.read_attrib_int_of(n, "max_symb_count", 0));
-    eb.numbers_only.set(xml.read_attrib_int_of(n, "num_only", 0) != 0);
-    eb.read_only.set(xml.read_attrib_int_of(n, "read_only", 0) != 0);
-    eb.file_name_mode.set(xml.read_attrib_int_of(n, "file_name_mode", 0) != 0);
-    eb.password.set(xml.read_attrib_int_of(n, "password", 0) != 0);
-    if (eb.numbers_only.get() || eb.read_only.get() || eb.file_name_mode.get() || eb.password.get()) && eb.max_symbols.get() == 0 {
+    eb.max_symbols
+        .set(xml.read_attrib_int_of(n, "max_symb_count", 0));
+    eb.numbers_only
+        .set(xml.read_attrib_int_of(n, "num_only", 0) != 0);
+    eb.read_only
+        .set(xml.read_attrib_int_of(n, "read_only", 0) != 0);
+    eb.file_name_mode
+        .set(xml.read_attrib_int_of(n, "file_name_mode", 0) != 0);
+    eb.password
+        .set(xml.read_attrib_int_of(n, "password", 0) != 0);
+    if (eb.numbers_only.get() || eb.read_only.get() || eb.file_name_mode.get() || eb.password.get())
+        && eb.max_symbols.get() == 0
+    {
         eb.max_symbols.set(32);
     }
     true
 }
 
 pub fn init_combo_box(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     let n = Some(node);
     let cb = w.cb();
-    cb.list_length.set(xml.read_attrib_int_of(n, "list_length", 4));
+    cb.list_length
+        .set(xml.read_attrib_int_of(n, "list_length", 4));
     init_window(xml, path, index, w, true);
     init_options_item(xml, path, index, w);
     if node.child("list_font", 0).is_some() {
@@ -556,16 +678,22 @@ pub fn init_combo_box(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -
 }
 
 pub fn init_track_bar(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    let Some(node) = xml.navigate_to_node(path, index) else { return false };
+    let Some(node) = xml.navigate_to_node(path, index) else {
+        return false;
+    };
     let n = Some(node);
     init_window(xml, path, index, w, true);
     w.init_track_bar(w.get_wnd_pos(), w.get_wnd_size());
     let tb = w.tb();
-    tb.is_integer.set(xml.read_attrib_int_of(n, "is_integer", 0) != 0);
+    tb.is_integer
+        .set(xml.read_attrib_int_of(n, "is_integer", 0) != 0);
     init_options_item(xml, path, index, w);
     tb.invert.set(xml.read_attrib_int_of(n, "invert", 0) != 0);
     tb.step.set(xml.read_attrib_flt_of(n, "step", 0.1));
-    let (min, max) = (xml.read_attrib_flt_of(n, "min", 0.0), xml.read_attrib_flt_of(n, "max", 0.0));
+    let (min, max) = (
+        xml.read_attrib_flt_of(n, "min", 0.0),
+        xml.read_attrib_flt_of(n, "max", 0.0),
+    );
     if max > min {
         w.set_opt_f_bounds(min, max);
     }

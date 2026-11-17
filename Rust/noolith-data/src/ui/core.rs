@@ -17,11 +17,11 @@
 //! What a host puts into the context to be called (`play_sound`, `texture_size`, the string
 //! table's `action_key`) is called with the context borrowed, so it must not reach for it.
 
+use crate::console::Console;
 use crate::cpp::{max_f32, min_f32};
 use crate::ini::{Ini, IniFiles};
 use crate::paths::{path_from_utf8, path_to_utf8};
 use crate::text::{atof, from_game_bytes, strtol, strtoul, to_game_bytes, utf8_to_cp1251};
-use crate::console::Console;
 use crate::ui::window::OptionsManager;
 use crate::ui::xml::{parse_xml, XmlNode, XmlReader};
 use std::cell::RefCell;
@@ -117,7 +117,10 @@ pub struct FileSystem {
 impl Default for FileSystem {
     /// One with no files.
     fn default() -> FileSystem {
-        FileSystem { read: Rc::new(|_| None), list: Rc::new(|_, _| Vec::new()) }
+        FileSystem {
+            read: Rc::new(|_| None),
+            list: Rc::new(|_, _| Vec::new()),
+        }
     }
 }
 
@@ -192,10 +195,15 @@ pub fn disk_file_system(root: &str) -> FileSystem {
     let base = path_from_utf8(root);
     let list_base = base.clone();
     FileSystem {
-        read: Rc::new(move |path: &str| std::fs::read(base.join(path_from_utf8(&slashes(path)))).ok().map(|bytes| from_game_bytes(&bytes))),
+        read: Rc::new(move |path: &str| {
+            std::fs::read(base.join(path_from_utf8(&slashes(path))))
+                .ok()
+                .map(|bytes| from_game_bytes(&bytes))
+        }),
         list: Rc::new(move |folder: &str, mask: &str| {
             let mut names = Vec::new();
-            if let Ok(entries) = std::fs::read_dir(list_base.join(path_from_utf8(&slashes(folder)))) {
+            if let Ok(entries) = std::fs::read_dir(list_base.join(path_from_utf8(&slashes(folder))))
+            {
                 for entry in entries.flatten() {
                     if !entry.path().is_file() {
                         continue;
@@ -232,10 +240,15 @@ impl TextureMaster {
     /// an id wins.
     fn add(&mut self, parent: &XmlNode, file_name: &str) {
         for t in parent.children.iter().filter(|t| t.name == "texture") {
-            let Some(id) = t.attribute("id") else { continue };
+            let Some(id) = t.attribute("id") else {
+                continue;
+            };
             let number = |a: &str| t.attribute(a).map_or(0.0, |v| atof(v) as f32);
             let (x, y) = (number("x"), number("y"));
-            let info = TextureInfo { file: file_name.to_string(), rect: Rect::new(x, y, x + number("width"), y + number("height")) };
+            let info = TextureInfo {
+                file: file_name.to_string(),
+                rect: Rect::new(x, y, x + number("width"), y + number("height")),
+            };
             self.textures.entry(id.to_string()).or_insert(info);
         }
     }
@@ -245,8 +258,12 @@ impl TextureMaster {
         // its textures.
         let mut any = false;
         for name in fs.list("configs/ui/textures_descr", "*.xml") {
-            let Some(text) = fs.read(&format!("configs/ui/textures_descr/{name}")) else { continue };
-            let Some(root) = parse_xml(&text) else { continue };
+            let Some(text) = fs.read(&format!("configs/ui/textures_descr/{name}")) else {
+                continue;
+            };
+            let Some(root) = parse_xml(&text) else {
+                continue;
+            };
             any = true;
             for file in root.children.iter().filter(|file| file.name == "file") {
                 if let Some(file_name) = file.attribute("name") {
@@ -262,9 +279,18 @@ impl TextureMaster {
         // the root, the form CUITextureMaster::ParseShTexInfo reads there. The game parses the
         // ones its windows name; all of them are taken here.
         for name in fs.list("configs/ui", "*.xml") {
-            let Some(text) = fs.read(&format!("configs/ui/{name}")).filter(|text| text.contains("<file_name>")) else { continue };
-            let Some(root) = parse_xml(&text) else { continue };
-            let Some(file_name) = root.child("file_name", 0) else { continue };
+            let Some(text) = fs
+                .read(&format!("configs/ui/{name}"))
+                .filter(|text| text.contains("<file_name>"))
+            else {
+                continue;
+            };
+            let Some(root) = parse_xml(&text) else {
+                continue;
+            };
+            let Some(file_name) = root.child("file_name", 0) else {
+                continue;
+            };
             let file = trim_blank(&file_name.text);
             if !file.is_empty() {
                 self.add(&root, file);
@@ -310,7 +336,15 @@ pub struct Font {
 
 impl Default for Font {
     fn default() -> Font {
-        Font { name: String::new(), texture: String::new(), height: 0.0, scale: 1.0, interval: 1.0, multibyte: false, glyphs: Vec::new() }
+        Font {
+            name: String::new(),
+            texture: String::new(),
+            height: 0.0,
+            scale: 1.0,
+            interval: 1.0,
+            multibyte: false,
+            glyphs: Vec::new(),
+        }
     }
 }
 
@@ -330,7 +364,9 @@ impl Font {
                     cp = ((c & 0x1F) << 6) | (u32::from(utf8[i + 1]) & 0x3F);
                     n = 2;
                 } else if (c >> 4) == 0xE && i + 2 < utf8.len() {
-                    cp = ((c & 0x0F) << 12) | ((u32::from(utf8[i + 1]) & 0x3F) << 6) | (u32::from(utf8[i + 2]) & 0x3F);
+                    cp = ((c & 0x0F) << 12)
+                        | ((u32::from(utf8[i + 1]) & 0x3F) << 6)
+                        | (u32::from(utf8[i + 2]) & 0x3F);
                     n = 3;
                 }
                 codes.push(cp & 0xFFFF);
@@ -388,8 +424,16 @@ const FONT_ENTRIES: [(&str, &str); 11] = [
 
 /// A character table's section of glyph rectangles ("code = x1, y1, x2, y2"); false if the
 /// table has no such section.
-fn read_glyph_table(table: &Ini, font: &mut Font, section: &str, count: usize, width_is_span: bool) -> bool {
-    let Some(s) = table.find_section(section) else { return false };
+fn read_glyph_table(
+    table: &Ini,
+    font: &mut Font,
+    section: &str,
+    count: usize,
+    width_is_span: bool,
+) -> bool {
+    let Some(s) = table.find_section(section) else {
+        return false;
+    };
     if let Some(h) = table.read_string(section, "height") {
         font.height = atof(h) as f32;
     }
@@ -410,7 +454,11 @@ fn read_glyph_table(table: &Ini, font: &mut Font, section: &str, count: usize, w
         g.x = atof(v[0]) as f32;
         g.y = atof(v[1]) as f32;
         let x2 = atof(v[2]) as f32;
-        g.width = if width_is_span { 1.0 + x2 - g.x } else { x2 - g.x };
+        g.width = if width_is_span {
+            1.0 + x2 - g.x
+        } else {
+            x2 - g.x
+        };
     }
     true
 }
@@ -422,7 +470,10 @@ impl FontManager {
         self.warnings.clear();
         let fonts_ltx = Ini::load("configs/fonts.ltx", fs);
         let localization = Ini::load("configs/localization.ltx", fs);
-        let prefix = localization.read_string("string_table", "font_prefix").unwrap_or("").to_string();
+        let prefix = localization
+            .read_string("string_table", "font_prefix")
+            .unwrap_or("")
+            .to_string();
 
         for (section, xml_name) in FONT_ENTRIES {
             if !fonts_ltx.section_exist(section) {
@@ -451,7 +502,10 @@ impl FontManager {
                 continue;
             }
             // The character table: <texture><prefix>.ini, or without the language prefix.
-            let mut font = Font { name: xml_name.to_string(), ..Font::default() };
+            let mut font = Font {
+                name: xml_name.to_string(),
+                ..Font::default()
+            };
             let mut chosen = None;
             for candidate in [format!("{texture_name}{prefix}"), texture_name.clone()] {
                 if let Some(text) = fs.read(&format!("textures/{}.ini", slashes(&candidate))) {
@@ -476,7 +530,9 @@ impl FontManager {
                 if let (false, Some(cell_width)) = (has_widths, cell_width) {
                     let w = atof(cell_width) as f32;
                     let per_line = table.read_string("font_size", "cpl").map_or(16, strtoul);
-                    font.height = table.read_string("font_size", "height").map_or(w, |h| atof(h) as f32);
+                    font.height = table
+                        .read_string("font_size", "height")
+                        .map_or(w, |h| atof(h) as f32);
                     if let Some(interval) = table.read_string("font_size", "interval") {
                         font.interval = atof(interval) as f32;
                     }
@@ -490,7 +546,9 @@ impl FontManager {
                         }
                     }
                 } else if !has_widths {
-                    self.warnings.push(format!("font {xml_name}: {chosen}.ini has no character table"));
+                    self.warnings.push(format!(
+                        "font {xml_name}: {chosen}.ini has no character table"
+                    ));
                     continue;
                 } else {
                     // [char widths]: a 16 by 16 grid of cells the font's height.
@@ -516,7 +574,11 @@ impl FontManager {
             }
             // X-Ray draws glyphs at their texel size in screen pixels; in UI units that is
             // texels scaled by the UI height over the screen height.
-            font.scale = if screen_height > 0.0 { BASE_HEIGHT / screen_height } else { 1.0 };
+            font.scale = if screen_height > 0.0 {
+                BASE_HEIGHT / screen_height
+            } else {
+                1.0
+            };
             self.fonts.insert(xml_name.to_string(), Rc::new(font));
         }
     }
@@ -528,7 +590,8 @@ impl FontManager {
 
     /// letterica16, or any.
     pub fn default_font(&self) -> Option<&Rc<Font>> {
-        self.get("letterica16").or_else(|| self.fonts.values().next())
+        self.get("letterica16")
+            .or_else(|| self.fonts.values().next())
     }
 
     pub fn warnings(&self) -> &[String] {
@@ -560,15 +623,25 @@ impl StringTable {
                 self.language = l.to_string();
             }
         }
-        if self.language.is_empty() || fs.list(&format!("configs/text/{}", self.language), "*.xml").is_empty() {
+        if self.language.is_empty()
+            || fs
+                .list(&format!("configs/text/{}", self.language), "*.xml")
+                .is_empty()
+        {
             self.language = "eng".to_string();
         }
         for name in fs.list(&format!("configs/text/{}", self.language), "*.xml") {
-            let Some(text) = fs.read(&format!("configs/text/{}/{}", self.language, name)) else { continue };
-            let Some(root) = parse_xml(&text) else { continue };
+            let Some(text) = fs.read(&format!("configs/text/{}/{}", self.language, name)) else {
+                continue;
+            };
+            let Some(root) = parse_xml(&text) else {
+                continue;
+            };
             for s in root.children.iter().filter(|s| s.name == "string") {
                 if let (Some(id), Some(t)) = (s.attribute("id"), s.child("text", 0)) {
-                    self.strings.entry(id.to_string()).or_insert_with(|| t.text.clone());
+                    self.strings
+                        .entry(id.to_string())
+                        .or_insert_with(|| t.text.clone());
                 }
             }
         }
@@ -576,7 +649,9 @@ impl StringTable {
 
     /// translate(id): the string for an id, or the id itself when there's none.
     pub fn translate(&self, id: &str) -> String {
-        let Some(text) = self.strings.get(id) else { return id.to_string() };
+        let Some(text) = self.strings.get(id) else {
+            return id.to_string();
+        };
         // "$$ACTION_quick_use_1$$": the key bound to the action.
         if !text.contains("$$ACTION_") {
             return text.clone();
@@ -591,7 +666,10 @@ impl StringTable {
                 break;
             };
             out += &text[pos..b];
-            let key = self.action_key.as_ref().map_or_else(String::new, |action_key| action_key(&text[b + 9..e]));
+            let key = self
+                .action_key
+                .as_ref()
+                .map_or_else(String::new, |action_key| action_key(&text[b + 9..e]));
             out += if key.is_empty() { "?" } else { &key };
             pos = e + 2;
         }
@@ -620,11 +698,21 @@ pub struct ColorDefs {
 impl ColorDefs {
     pub fn load(&mut self, fs: &FileSystem) {
         self.colors.clear();
-        let Some(root) = fs.read("configs/ui/color_defs.xml").and_then(|text| parse_xml(&text)) else { return };
+        let Some(root) = fs
+            .read("configs/ui/color_defs.xml")
+            .and_then(|text| parse_xml(&text))
+        else {
+            return;
+        };
         for c in root.children.iter().filter(|c| c.name == "color") {
-            let Some(name) = c.attribute("name") else { continue };
+            let Some(name) = c.attribute("name") else {
+                continue;
+            };
             let channel = |a: &str| c.attribute(a).map_or(255, |v| strtol(v).0 as u32 & 0xFF);
-            self.colors.insert(name.to_string(), color_argb(channel("a"), channel("r"), channel("g"), channel("b")));
+            self.colors.insert(
+                name.to_string(),
+                color_argb(channel("a"), channel("r"), channel("g"), channel("b")),
+            );
         }
     }
 
@@ -656,7 +744,17 @@ pub struct DrawQuad {
 
 impl Default for DrawQuad {
     fn default() -> DrawQuad {
-        DrawQuad { texture: String::new(), screen: Rect::default(), texels: Rect::default(), color: WHITE, additive: false, scissor: Rect::default(), clipped: false, turn: 0, angle: 0.0 }
+        DrawQuad {
+            texture: String::new(),
+            screen: Rect::default(),
+            texels: Rect::default(),
+            color: WHITE,
+            additive: false,
+            scissor: Rect::default(),
+            clipped: false,
+            turn: 0,
+            angle: 0.0,
+        }
     }
 }
 
@@ -755,7 +853,8 @@ impl Context {
         self.fs = fs.clone();
         self.screen_width = screen_width;
         self.screen_height = screen_height;
-        self.widescreen = screen_height > 0.0 && screen_width / screen_height > 4.0f32 / 3.0f32 + 0.01f32;
+        self.widescreen =
+            screen_height > 0.0 && screen_width / screen_height > 4.0f32 / 3.0f32 + 0.01f32;
         self.textures.load(fs);
         self.fonts.load(fs, screen_height);
         self.strings.load(fs, "");
@@ -895,13 +994,30 @@ mod tests {
             "<ui_texture>\n    <file_name>ui\\ui_iconsTotal</file_name>\n    <texture id=\"ui_iconsTotal_found_money\" x=\"0\" y=\"0\" width=\"83\" height=\"47\" />\n    <texture id=\"ui_iconsTotal_locations\" x=\"83\" y=\"47\" width=\"83\" height=\"47\" />\n</ui_texture>\n",
         );
         write(&root.join("configs/ui/ui_common.xml"), "<ui_texture><file_name>ui\\ui_common</file_name><texture id=\"ui_iconsTotal_found_money\" x=\"5\" y=\"5\" width=\"1\" height=\"1\"/></ui_texture>\n");
-        write(&root.join("configs/ui/inventory.xml"), "<w><texture id=\"not_a_description\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"/></w>\n");
+        write(
+            &root.join("configs/ui/inventory.xml"),
+            "<w><texture id=\"not_a_description\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"/></w>\n",
+        );
         let mut textures = TextureMaster::default();
         textures.load(&disk_file_system(&path_to_utf8(&root)));
-        let locations = textures.find("ui_iconsTotal_locations").expect("a description file of its own");
-        assert!(locations.file == "ui\\ui_iconsTotal" && locations.rect == Rect::new(83.0, 47.0, 166.0, 94.0), "a description file of its own, file and rectangle");
-        assert!(textures.find("ui_iconsTotal_found_money").is_some_and(|t| t.file == "ui\\ui_common"), "the first file by name keeps an id another file also has");
-        assert!(textures.find("not_a_description").is_none(), "a window layout is not a description");
+        let locations = textures
+            .find("ui_iconsTotal_locations")
+            .expect("a description file of its own");
+        assert!(
+            locations.file == "ui\\ui_iconsTotal"
+                && locations.rect == Rect::new(83.0, 47.0, 166.0, 94.0),
+            "a description file of its own, file and rectangle"
+        );
+        assert!(
+            textures
+                .find("ui_iconsTotal_found_money")
+                .is_some_and(|t| t.file == "ui\\ui_common"),
+            "the first file by name keeps an id another file also has"
+        );
+        assert!(
+            textures.find("not_a_description").is_none(),
+            "a window layout is not a description"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -910,14 +1026,20 @@ mod tests {
     fn core() {
         let root = std::env::temp_dir().join("noolith_rust_ui_core_test");
         let _ = std::fs::remove_dir_all(&root);
-        write(&root.join("configs/localization.ltx"), "[string_table]\nlanguage = eng\nfont_prefix =\n");
+        write(
+            &root.join("configs/localization.ltx"),
+            "[string_table]\nlanguage = eng\nfont_prefix =\n",
+        );
         write(
             &root.join("configs/fonts.ltx"),
             "[ui_font_graffiti22_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n[ui_font_letterica18_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n[stat_font]\nshader = hud\\font\ntexture = ui\\ui_font_grid\n",
         );
         // A grid font as Call of Pripyat's HUD fonts are: 8 by 8 cells, 16 to a line, three
         // quarters of a cell apart.
-        write(&root.join("textures/ui/ui_font_grid.ini"), "[font_size]\nheight = 8\nwidth = 8\ncpl = 16\ninterval = 0.75\n");
+        write(
+            &root.join("textures/ui/ui_font_grid.ini"),
+            "[font_size]\nheight = 8\nwidth = 8\ncpl = 16\ninterval = 0.75\n",
+        );
         // A 16-pixel font: every glyph 8 wide, in a row.
         let mut ini = String::from("[symbol_coords]\nheight = 16\n");
         for c in 32..128 {
@@ -932,44 +1054,120 @@ mod tests {
             &root.join("configs/text/eng/ui_st_mm.xml"),
             "<?xml version=\"1.0\" encoding=\"utf-8\"?><string_table><string id=\"ui_mm_newgame\"><text>New game</text></string><string id=\"ui_mm_quit\"><text>Quit</text></string><string id=\"use_it\"><text>Press $$ACTION_use$$ or $$ACTION_none$$ now</text></string></string_table>\n",
         );
-        write(&root.join("configs/ui/color_defs.xml"), "<colors><color name=\"ui_red\" r=\"255\" g=\"0\" b=\"0\"/></colors>\n");
-        write(&root.join("configs/ui/ui_mm_main.xml"), "<w><background width=\"1024\" height=\"768\"/></w>\n");
-        write(&root.join("configs/ui/ui_mm_main_16.xml"), "<w><background width=\"1280\" height=\"768\"/></w>\n");
+        write(
+            &root.join("configs/ui/color_defs.xml"),
+            "<colors><color name=\"ui_red\" r=\"255\" g=\"0\" b=\"0\"/></colors>\n",
+        );
+        write(
+            &root.join("configs/ui/ui_mm_main.xml"),
+            "<w><background width=\"1024\" height=\"768\"/></w>\n",
+        );
+        write(
+            &root.join("configs/ui/ui_mm_main_16.xml"),
+            "<w><background width=\"1280\" height=\"768\"/></w>\n",
+        );
 
         let mut ctx = Context::new();
         ctx.load(&disk_file_system(&path_to_utf8(&root)), 1024.0, 768.0);
         assert!(!ctx.widescreen, "1024x768 isn't widescreen");
-        assert!(ctx.textures.count() == 4 && ctx.textures.find("ui_slider").unwrap().rect.x2 == 110.0, "texture descriptions read");
+        assert!(
+            ctx.textures.count() == 4 && ctx.textures.find("ui_slider").unwrap().rect.x2 == 110.0,
+            "texture descriptions read"
+        );
         let font = ctx.fonts.get("graffiti22").expect("the font");
-        assert!(font.height == 16.0 && font.width("ab") == 16.0, "font table read, widths add up");
+        assert!(
+            font.height == 16.0 && font.width("ab") == 16.0,
+            "font table read, widths add up"
+        );
         let grid = ctx.fonts.get("small").expect("the grid font");
         // 65: row 4, column 1
-        assert!(grid.height == 8.0 && grid.glyph(u32::from(b'A')) == Some(&Glyph { x: 8.0, y: 32.0, width: 8.0 }), "grid font ([font_size]) cells");
-        assert!(grid.width("ab") == 12.0 * grid.scale, "grid font steps by its interval");
-        assert!(ctx.strings.translate("ui_mm_newgame") == "New game" && ctx.strings.translate("nope") == "nope", "string table");
+        assert!(
+            grid.height == 8.0
+                && grid.glyph(u32::from(b'A'))
+                    == Some(&Glyph {
+                        x: 8.0,
+                        y: 32.0,
+                        width: 8.0
+                    }),
+            "grid font ([font_size]) cells"
+        );
+        assert!(
+            grid.width("ab") == 12.0 * grid.scale,
+            "grid font steps by its interval"
+        );
+        assert!(
+            ctx.strings.translate("ui_mm_newgame") == "New game"
+                && ctx.strings.translate("nope") == "nope",
+            "string table"
+        );
         assert_eq!(ctx.strings.translate("use_it"), "Press ? or ? now");
-        ctx.strings.action_key = Some(Box::new(|action| if action == "use" { "F".to_string() } else { String::new() }));
-        assert_eq!(ctx.strings.translate("use_it"), "Press F or ? now", "an action's key stands in a text");
+        ctx.strings.action_key = Some(Box::new(|action| {
+            if action == "use" {
+                "F".to_string()
+            } else {
+                String::new()
+            }
+        }));
+        assert_eq!(
+            ctx.strings.translate("use_it"),
+            "Press F or ? now",
+            "an action's key stands in a text"
+        );
         assert_eq!(ctx.colors.find("ui_red"), Some(0xFFFF_0000), "colour names");
 
-        assert!(ctx.font_by_name("").is_none() && ctx.font_by_name("nope").is_some() && ctx.font_by_name("nope").is_some());
-        assert_eq!(ctx.warnings(), ["unknown font \"nope\""], "an unknown font is warned of once");
+        assert!(
+            ctx.font_by_name("").is_none()
+                && ctx.font_by_name("nope").is_some()
+                && ctx.font_by_name("nope").is_some()
+        );
+        assert_eq!(
+            ctx.warnings(),
+            ["unknown font \"nope\""],
+            "an unknown font is warned of once"
+        );
         let mut xml = XmlReader::new();
-        assert!(ctx.load_xml(&mut xml, "ui_mm_main.xml", "ui") && xml.read_attrib_int("background", 0, "width", 0) == 1024);
+        assert!(
+            ctx.load_xml(&mut xml, "ui_mm_main.xml", "ui")
+                && xml.read_attrib_int("background", 0, "width", 0) == 1024
+        );
         ctx.load(&disk_file_system(&path_to_utf8(&root)), 1920.0, 1080.0);
-        assert!(ctx.widescreen && ctx.load_xml(&mut xml, "ui_mm_main.xml", "ui") && xml.read_attrib_int("background", 0, "width", 0) == 1280, "a wide screen takes the _16 file");
+        assert!(
+            ctx.widescreen
+                && ctx.load_xml(&mut xml, "ui_mm_main.xml", "ui")
+                && xml.read_attrib_int("background", 0, "width", 0) == 1280,
+            "a wide screen takes the _16 file"
+        );
 
         ctx.push_scissor(&Rect::new(-10.0, 10.0, 500.0, 2000.0));
         ctx.push_scissor(&Rect::new(100.0, 0.0, 600.0, 300.0));
-        assert_eq!(ctx.current_scissor(), Some(Rect::new(100.0, 10.0, 500.0, 300.0)), "a scissor is cut by the one before it and by the screen");
-        ctx.add_quad(DrawQuad { screen: Rect::new(0.0, 0.0, 50.0, 50.0), ..DrawQuad::default() });
-        ctx.add_quad(DrawQuad { screen: Rect::new(50.0, 50.0, 150.0, 150.0), ..DrawQuad::default() });
-        assert!(ctx.draw.quads.len() == 1 && ctx.draw.quads[0].clipped && ctx.draw.quads[0].scissor.x1 == 100.0, "a quad outside the scissor isn't drawn");
+        assert_eq!(
+            ctx.current_scissor(),
+            Some(Rect::new(100.0, 10.0, 500.0, 300.0)),
+            "a scissor is cut by the one before it and by the screen"
+        );
+        ctx.add_quad(DrawQuad {
+            screen: Rect::new(0.0, 0.0, 50.0, 50.0),
+            ..DrawQuad::default()
+        });
+        ctx.add_quad(DrawQuad {
+            screen: Rect::new(50.0, 50.0, 150.0, 150.0),
+            ..DrawQuad::default()
+        });
+        assert!(
+            ctx.draw.quads.len() == 1
+                && ctx.draw.quads[0].clipped
+                && ctx.draw.quads[0].scissor.x1 == 100.0,
+            "a quad outside the scissor isn't drawn"
+        );
         ctx.pop_scissor();
         ctx.pop_scissor();
         ctx.pop_scissor();
         ctx.add_quad(DrawQuad::default());
-        assert!(ctx.current_scissor().is_none() && ctx.draw.quads.len() == 2 && !ctx.draw.quads[1].clipped);
+        assert!(
+            ctx.current_scissor().is_none()
+                && ctx.draw.quads.len() == 2
+                && !ctx.draw.quads[1].clipped
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

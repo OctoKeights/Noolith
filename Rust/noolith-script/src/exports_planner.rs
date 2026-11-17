@@ -13,7 +13,9 @@ use crate::exports_alife::script_error;
 use crate::exports_objects::ObjectHandle;
 use crate::ffi::*;
 use crate::game_object::ObjectRef;
-use crate::planner::{EvaluatorKind, Level, ScriptAction, ScriptEvaluator, ScriptPlanner, StorageRef};
+use crate::planner::{
+    EvaluatorKind, Level, ScriptAction, ScriptEvaluator, ScriptPlanner, StorageRef,
+};
 use crate::state::{Lua, Stack, Value};
 use noolith_data::action_planner::{PropertyStorage, WorldProperty, WorldState};
 use noolith_data::cpp::f64_to_u32;
@@ -142,8 +144,14 @@ fn planner_of(stack: &Stack) -> Result<Rc<ScriptPlanner>, String> {
 /// An action for the scripts: a script's own object if a script made it; the engine's as the
 /// class luabind finds for it (a planner_action, or an action_base; `as_planner`: the
 /// action_planner a death or ALife planner is).
-fn push_action(stack: &mut Stack, action: Option<Rc<ScriptAction>>, as_planner: bool) -> Result<i32, String> {
-    let Some(action) = action else { return nil(stack) };
+fn push_action(
+    stack: &mut Stack,
+    action: Option<Rc<ScriptAction>>,
+    as_planner: bool,
+) -> Result<i32, String> {
+    let Some(action) = action else {
+        return nil(stack);
+    };
     if as_planner && action.planner.is_none() {
         return nil(stack);
     }
@@ -152,15 +160,23 @@ fn push_action(stack: &mut Stack, action: Option<Rc<ScriptAction>>, as_planner: 
         return Ok(1);
     }
     match action.planner.clone() {
-        Some(planner) if action.plain() => stack.push_object(PlannerActionHandle { action: ActionHandle(action), planner: PlannerHandle(planner) })?,
+        Some(planner) if action.plain() => stack.push_object(PlannerActionHandle {
+            action: ActionHandle(action),
+            planner: PlannerHandle(planner),
+        })?,
         Some(planner) if as_planner => stack.push_object(PlannerHandle(planner))?,
         _ => stack.push_object(ActionHandle(action))?,
     }
     Ok(1)
 }
 
-fn push_evaluator(stack: &mut Stack, evaluator: Option<Rc<ScriptEvaluator>>) -> Result<i32, String> {
-    let Some(evaluator) = evaluator else { return nil(stack) };
+fn push_evaluator(
+    stack: &mut Stack,
+    evaluator: Option<Rc<ScriptEvaluator>>,
+) -> Result<i32, String> {
+    let Some(evaluator) = evaluator else {
+        return nil(stack);
+    };
     if let Some(script) = evaluator.script() {
         unsafe { lua_rawgeti(stack.l, LUA_REGISTRYINDEX, script) };
         return Ok(1);
@@ -194,7 +210,9 @@ fn action_setup(stack: &mut Stack, level: Level) -> Result<i32, String> {
     let action = action_of(stack)?;
     let core = core(stack)?;
     let storage = stack.with(3, |h: &StorageHandle| h.0.clone()).ok();
-    action.setup_at(core, action.asked(level), object_at(stack, 2), storage).map_err(script_error)?;
+    action
+        .setup_at(core, action.asked(level), object_at(stack, 2), storage)
+        .map_err(script_error)?;
     Ok(0)
 }
 
@@ -206,13 +224,17 @@ fn action_initialize(stack: &mut Stack, level: Level) -> Result<i32, String> {
 
 fn action_execute(stack: &mut Stack, level: Level) -> Result<i32, String> {
     let action = action_of(stack)?;
-    action.execute_at(core(stack)?, action.asked(level)).map_err(script_error)?;
+    action
+        .execute_at(core(stack)?, action.asked(level))
+        .map_err(script_error)?;
     Ok(0)
 }
 
 fn action_finalize(stack: &mut Stack, level: Level) -> Result<i32, String> {
     let action = action_of(stack)?;
-    action.finalize_at(core(stack)?, action.asked(level)).map_err(script_error)?;
+    action
+        .finalize_at(core(stack)?, action.asked(level))
+        .map_err(script_error)?;
     Ok(0)
 }
 
@@ -226,28 +248,43 @@ fn action_weight(stack: &mut Stack) -> Result<i32, String> {
 /// the classes here have one base, and its other one is action_planner).
 fn action_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder<'_, T> {
     class
-        .function("add_precondition", f!(|s| {
-            let (action, property) = (action_of(s)?, s.get::<WorldProperty>(2).map_err(q)?);
-            action.conditions.borrow_mut().add(property);
-            Ok(0)
-        }))
-        .function("add_effect", f!(|s| {
-            let (action, property) = (action_of(s)?, s.get::<WorldProperty>(2).map_err(q)?);
-            action.effects.borrow_mut().add(property);
-            Ok(0)
-        }))
-        .function("remove_precondition", f!(|s| {
-            action_of(s)?.conditions.borrow_mut().remove(uint(s, 2));
-            Ok(0)
-        }))
-        .function("remove_effect", f!(|s| {
-            action_of(s)?.effects.borrow_mut().remove(uint(s, 2));
-            Ok(0)
-        }))
-        .function("set_weight", f!(|s| {
-            action_of(s)?.set_weight(uint(s, 2) as u16);
-            Ok(0)
-        }))
+        .function(
+            "add_precondition",
+            f!(|s| {
+                let (action, property) = (action_of(s)?, s.get::<WorldProperty>(2).map_err(q)?);
+                action.conditions.borrow_mut().add(property);
+                Ok(0)
+            }),
+        )
+        .function(
+            "add_effect",
+            f!(|s| {
+                let (action, property) = (action_of(s)?, s.get::<WorldProperty>(2).map_err(q)?);
+                action.effects.borrow_mut().add(property);
+                Ok(0)
+            }),
+        )
+        .function(
+            "remove_precondition",
+            f!(|s| {
+                action_of(s)?.conditions.borrow_mut().remove(uint(s, 2));
+                Ok(0)
+            }),
+        )
+        .function(
+            "remove_effect",
+            f!(|s| {
+                action_of(s)?.effects.borrow_mut().remove(uint(s, 2));
+                Ok(0)
+            }),
+        )
+        .function(
+            "set_weight",
+            f!(|s| {
+                action_of(s)?.set_weight(uint(s, 2) as u16);
+                Ok(0)
+            }),
+        )
         .virtual_function("weight", f!(action_weight))
 }
 
@@ -257,7 +294,9 @@ fn planner_setup(stack: &mut Stack) -> Result<i32, String> {
 }
 
 fn planner_update(stack: &mut Stack) -> Result<i32, String> {
-    planner_of(stack)?.update(core(stack)?).map_err(script_error)?;
+    planner_of(stack)?
+        .update(core(stack)?)
+        .map_err(script_error)?;
     Ok(0)
 }
 
@@ -265,58 +304,223 @@ fn planner_update(stack: &mut Stack) -> Result<i32, String> {
 pub fn register_planner(lua: &mut Lua) -> Result<(), String> {
     lua.class::<WorldProperty>("world_property")
         .constructor(|s| Ok(WorldProperty::new(uint(s, 2), s.boolean(3))))
-        .function("condition", f!(|s| { let p = s.get::<WorldProperty>(1).map_err(q)?; s.push_number(f64::from(p.condition)); Ok(1) }))
-        .function("value", f!(|s| { let p = s.get::<WorldProperty>(1).map_err(q)?; boolean(s, p.value) }))
-        .function("__lt", f!(|s| { let (a, b) = (s.get::<WorldProperty>(1).map_err(q)?, s.get::<WorldProperty>(2).map_err(q)?); boolean(s, a < b) }))
-        .function("__eq", f!(|s| { let (a, b) = (s.get::<WorldProperty>(1).map_err(q)?, s.get::<WorldProperty>(2).map_err(q)?); boolean(s, a == b) }))
+        .function(
+            "condition",
+            f!(|s| {
+                let p = s.get::<WorldProperty>(1).map_err(q)?;
+                s.push_number(f64::from(p.condition));
+                Ok(1)
+            }),
+        )
+        .function(
+            "value",
+            f!(|s| {
+                let p = s.get::<WorldProperty>(1).map_err(q)?;
+                boolean(s, p.value)
+            }),
+        )
+        .function(
+            "__lt",
+            f!(|s| {
+                let (a, b) = (
+                    s.get::<WorldProperty>(1).map_err(q)?,
+                    s.get::<WorldProperty>(2).map_err(q)?,
+                );
+                boolean(s, a < b)
+            }),
+        )
+        .function(
+            "__eq",
+            f!(|s| {
+                let (a, b) = (
+                    s.get::<WorldProperty>(1).map_err(q)?,
+                    s.get::<WorldProperty>(2).map_err(q)?,
+                );
+                boolean(s, a == b)
+            }),
+        )
         .register()?;
 
     lua.class::<WorldState>("world_state")
         .constructor(|s| Ok(s.get::<WorldState>(2).unwrap_or_default()))
-        .function("add_property", f!(|s| { let p = s.get::<WorldProperty>(2).map_err(q)?; s.with_mut(1, |w: &mut WorldState| w.add(p)).map_err(q)?; Ok(0) }))
-        .function("remove_property", f!(|s| { let c = uint(s, 2); s.with_mut(1, |w: &mut WorldState| w.remove(c)).map_err(q)?; Ok(0) }))
-        .function("clear", f!(|s| { s.with_mut(1, WorldState::clear).map_err(q)?; Ok(0) }))
-        .function("includes", f!(|s| { let (a, b) = (s.get::<WorldState>(1).map_err(q)?, s.get::<WorldState>(2).map_err(q)?); boolean(s, a.includes(&b)) }))
-        .function("property", f!(|s| {
-            let c = uint(s, 2);
-            match s.with(1, |w: &WorldState| w.property(c).copied()).map_err(q)? {
-                Some(property) => s.push_object(property)?,
-                None => s.push(&Value::Nil),
-            }
-            Ok(1)
-        }))
-        .function("__lt", f!(|s| { let (a, b) = (s.get::<WorldState>(1).map_err(q)?, s.get::<WorldState>(2).map_err(q)?); boolean(s, a < b) }))
-        .function("__eq", f!(|s| { let (a, b) = (s.get::<WorldState>(1).map_err(q)?, s.get::<WorldState>(2).map_err(q)?); boolean(s, a == b) }))
+        .function(
+            "add_property",
+            f!(|s| {
+                let p = s.get::<WorldProperty>(2).map_err(q)?;
+                s.with_mut(1, |w: &mut WorldState| w.add(p)).map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "remove_property",
+            f!(|s| {
+                let c = uint(s, 2);
+                s.with_mut(1, |w: &mut WorldState| w.remove(c)).map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "clear",
+            f!(|s| {
+                s.with_mut(1, WorldState::clear).map_err(q)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "includes",
+            f!(|s| {
+                let (a, b) = (
+                    s.get::<WorldState>(1).map_err(q)?,
+                    s.get::<WorldState>(2).map_err(q)?,
+                );
+                boolean(s, a.includes(&b))
+            }),
+        )
+        .function(
+            "property",
+            f!(|s| {
+                let c = uint(s, 2);
+                match s
+                    .with(1, |w: &WorldState| w.property(c).copied())
+                    .map_err(q)?
+                {
+                    Some(property) => s.push_object(property)?,
+                    None => s.push(&Value::Nil),
+                }
+                Ok(1)
+            }),
+        )
+        .function(
+            "__lt",
+            f!(|s| {
+                let (a, b) = (
+                    s.get::<WorldState>(1).map_err(q)?,
+                    s.get::<WorldState>(2).map_err(q)?,
+                );
+                boolean(s, a < b)
+            }),
+        )
+        .function(
+            "__eq",
+            f!(|s| {
+                let (a, b) = (
+                    s.get::<WorldState>(1).map_err(q)?,
+                    s.get::<WorldState>(2).map_err(q)?,
+                );
+                boolean(s, a == b)
+            }),
+        )
         .register()?;
 
     lua.class::<StorageHandle>("property_storage")
-        .constructor(|_| Ok(StorageHandle(Rc::new(RefCell::new(PropertyStorage::default())))))
-        .function("set_property", f!(|s| { let storage = s.with(1, |h: &StorageHandle| h.0.clone()).map_err(q)?; storage.borrow_mut().set(uint(s, 2), s.boolean(3)); Ok(0) }))
-        .function("property", f!(|s| { let storage = s.with(1, |h: &StorageHandle| h.0.clone()).map_err(q)?; let v = storage.borrow().get(uint(s, 2)); boolean(s, v) }))
+        .constructor(|_| {
+            Ok(StorageHandle(Rc::new(RefCell::new(
+                PropertyStorage::default(),
+            ))))
+        })
+        .function(
+            "set_property",
+            f!(|s| {
+                let storage = s.with(1, |h: &StorageHandle| h.0.clone()).map_err(q)?;
+                storage.borrow_mut().set(uint(s, 2), s.boolean(3));
+                Ok(0)
+            }),
+        )
+        .function(
+            "property",
+            f!(|s| {
+                let storage = s.with(1, |h: &StorageHandle| h.0.clone()).map_err(q)?;
+                let v = storage.borrow().get(uint(s, 2));
+                boolean(s, v)
+            }),
+        )
         .register()?;
 
     lua.class::<EvaluatorHandle>("property_evaluator")
-        .property("object", f!(|s| { let o = evaluator_of(s)?.object(); push_object_or_nil(s, o) }), None)
-        .property("storage", f!(|s| { let st = evaluator_of(s)?.storage.borrow().clone(); push_storage_or_nil(s, st) }), None)
-        .constructor(|s| Ok(EvaluatorHandle(ScriptEvaluator::new(object_at(s, 2), &if s.top() >= 3 { s.string_lenient(3) } else { String::new() }, EvaluatorKind::Base))))
-        .virtual_function("setup", f!(|s| {
-            let storage = s.with(3, |h: &StorageHandle| h.0.clone()).ok();
-            evaluator_of(s)?.setup_own(object_at(s, 2), storage);
-            Ok(0)
-        }))
-        .virtual_function("evaluate", f!(|s| { let v = evaluator_of(s)?.evaluate_own(core(s)?); boolean(s, v) }))
+        .property(
+            "object",
+            f!(|s| {
+                let o = evaluator_of(s)?.object();
+                push_object_or_nil(s, o)
+            }),
+            None,
+        )
+        .property(
+            "storage",
+            f!(|s| {
+                let st = evaluator_of(s)?.storage.borrow().clone();
+                push_storage_or_nil(s, st)
+            }),
+            None,
+        )
+        .constructor(|s| {
+            Ok(EvaluatorHandle(ScriptEvaluator::new(
+                object_at(s, 2),
+                &if s.top() >= 3 {
+                    s.string_lenient(3)
+                } else {
+                    String::new()
+                },
+                EvaluatorKind::Base,
+            )))
+        })
+        .virtual_function(
+            "setup",
+            f!(|s| {
+                let storage = s.with(3, |h: &StorageHandle| h.0.clone()).ok();
+                evaluator_of(s)?.setup_own(object_at(s, 2), storage);
+                Ok(0)
+            }),
+        )
+        .virtual_function(
+            "evaluate",
+            f!(|s| {
+                let v = evaluator_of(s)?.evaluate_own(core(s)?);
+                boolean(s, v)
+            }),
+        )
         .register()?;
 
     lua.class::<ConstEvaluatorHandle>("property_evaluator_const")
         .base::<EvaluatorHandle>()
-        .constructor(|s| Ok(ConstEvaluatorHandle(EvaluatorHandle(ScriptEvaluator::new(None, "", EvaluatorKind::Const(s.boolean(2)))))))
+        .constructor(|s| {
+            Ok(ConstEvaluatorHandle(EvaluatorHandle(ScriptEvaluator::new(
+                None,
+                "",
+                EvaluatorKind::Const(s.boolean(2)),
+            ))))
+        })
         .register()?;
 
     action_members(
         lua.class::<ActionHandle>("action_base")
-            .property("object", f!(|s| { let o = action_of(s)?.object(); push_object_or_nil(s, o) }), None)
-            .property("storage", f!(|s| { let st = action_of(s)?.storage.borrow().clone(); push_storage_or_nil(s, st) }), None)
-            .constructor(|s| Ok(ActionHandle(ScriptAction::scripted(object_at(s, 2), &if s.top() >= 3 { s.string_lenient(3) } else { String::new() }, None)))),
+            .property(
+                "object",
+                f!(|s| {
+                    let o = action_of(s)?.object();
+                    push_object_or_nil(s, o)
+                }),
+                None,
+            )
+            .property(
+                "storage",
+                f!(|s| {
+                    let st = action_of(s)?.storage.borrow().clone();
+                    push_storage_or_nil(s, st)
+                }),
+                None,
+            )
+            .constructor(|s| {
+                Ok(ActionHandle(ScriptAction::scripted(
+                    object_at(s, 2),
+                    &if s.top() >= 3 {
+                        s.string_lenient(3)
+                    } else {
+                        String::new()
+                    },
+                    None,
+                )))
+            }),
     )
     .virtual_function("setup", f!(|s| action_setup(s, Level::Action)))
     .virtual_function("initialize", f!(|s| action_initialize(s, Level::Action)))
@@ -325,65 +529,189 @@ pub fn register_planner(lua: &mut Lua) -> Result<(), String> {
     .register()?;
 
     lua.class::<PlannerHandle>("action_planner")
-        .property("object", f!(|s| { let o = planner_of(s)?.object(); push_object_or_nil(s, o) }), None)
-        .property("storage", f!(|s| { let st = planner_of(s)?.storage.clone(); push_storage_or_nil(s, Some(st)) }), None)
+        .property(
+            "object",
+            f!(|s| {
+                let o = planner_of(s)?.object();
+                push_object_or_nil(s, o)
+            }),
+            None,
+        )
+        .property(
+            "storage",
+            f!(|s| {
+                let st = planner_of(s)?.storage.clone();
+                push_storage_or_nil(s, Some(st))
+            }),
+            None,
+        )
         .constructor(|_| Ok(PlannerHandle(ScriptPlanner::new())))
-        .function("actual", f!(|s| { let v = planner_of(s)?.actual(core(s)?).map_err(script_error)?; boolean(s, v) }))
+        .function(
+            "actual",
+            f!(|s| {
+                let v = planner_of(s)?.actual(core(s)?).map_err(script_error)?;
+                boolean(s, v)
+            }),
+        )
         .virtual_function("setup", f!(planner_setup))
         .virtual_function("update", f!(planner_update))
-        .function("add_action", f!(|s| {
-            // (adopt: the planner keeps the script's object.)
-            let planner = planner_of(s)?;
-            let action = s.with(3, |h: &ActionHandle| h.0.clone()).map_err(q)?;
-            planner.add_action(core(s)?, uint(s, 2), action, Some(keep(s, 3))).map_err(script_error)?;
-            Ok(0)
-        }))
-        .function("remove_action", f!(|s| { planner_of(s)?.remove_action(core(s)?, uint(s, 2)); Ok(0) }))
-        .function("action", f!(|s| { let a = planner_of(s)?.action(uint(s, 2)); push_action(s, a, false) }))
-        .function("add_evaluator", f!(|s| {
-            let planner = planner_of(s)?;
-            let evaluator = s.with(3, |h: &EvaluatorHandle| h.0.clone()).map_err(q)?;
-            planner.add_evaluator(core(s)?, uint(s, 2), evaluator, Some(keep(s, 3))).map_err(script_error)?;
-            Ok(0)
-        }))
-        .function("remove_evaluator", f!(|s| { planner_of(s)?.remove_evaluator(core(s)?, uint(s, 2)); Ok(0) }))
-        .function("evaluator", f!(|s| { let e = planner_of(s)?.evaluator(uint(s, 2)); push_evaluator(s, e) }))
-        .function("current_action_id", f!(|s| { let id = planner_of(s)?.current_action_id(); s.push_number(f64::from(id)); Ok(1) }))
-        .function("current_action", f!(|s| { let planner = planner_of(s)?; let a = planner.action(planner.current_action_id()); push_action(s, a, false) }))
-        .function("initialized", f!(|s| { let v = planner_of(s)?.initialized(); boolean(s, v) }))
-        .function("set_goal_world_state", f!(|s| {
-            let planner = planner_of(s)?;
-            if let Ok(state) = s.get::<WorldState>(2) {
-                planner.set_target(&state);
-            }
-            Ok(0)
-        }))
-        .function("clear", f!(|s| { planner_of(s)?.clear(core(s)?); Ok(0) }))
+        .function(
+            "add_action",
+            f!(|s| {
+                // (adopt: the planner keeps the script's object.)
+                let planner = planner_of(s)?;
+                let action = s.with(3, |h: &ActionHandle| h.0.clone()).map_err(q)?;
+                planner
+                    .add_action(core(s)?, uint(s, 2), action, Some(keep(s, 3)))
+                    .map_err(script_error)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "remove_action",
+            f!(|s| {
+                planner_of(s)?.remove_action(core(s)?, uint(s, 2));
+                Ok(0)
+            }),
+        )
+        .function(
+            "action",
+            f!(|s| {
+                let a = planner_of(s)?.action(uint(s, 2));
+                push_action(s, a, false)
+            }),
+        )
+        .function(
+            "add_evaluator",
+            f!(|s| {
+                let planner = planner_of(s)?;
+                let evaluator = s.with(3, |h: &EvaluatorHandle| h.0.clone()).map_err(q)?;
+                planner
+                    .add_evaluator(core(s)?, uint(s, 2), evaluator, Some(keep(s, 3)))
+                    .map_err(script_error)?;
+                Ok(0)
+            }),
+        )
+        .function(
+            "remove_evaluator",
+            f!(|s| {
+                planner_of(s)?.remove_evaluator(core(s)?, uint(s, 2));
+                Ok(0)
+            }),
+        )
+        .function(
+            "evaluator",
+            f!(|s| {
+                let e = planner_of(s)?.evaluator(uint(s, 2));
+                push_evaluator(s, e)
+            }),
+        )
+        .function(
+            "current_action_id",
+            f!(|s| {
+                let id = planner_of(s)?.current_action_id();
+                s.push_number(f64::from(id));
+                Ok(1)
+            }),
+        )
+        .function(
+            "current_action",
+            f!(|s| {
+                let planner = planner_of(s)?;
+                let a = planner.action(planner.current_action_id());
+                push_action(s, a, false)
+            }),
+        )
+        .function(
+            "initialized",
+            f!(|s| {
+                let v = planner_of(s)?.initialized();
+                boolean(s, v)
+            }),
+        )
+        .function(
+            "set_goal_world_state",
+            f!(|s| {
+                let planner = planner_of(s)?;
+                if let Ok(state) = s.get::<WorldState>(2) {
+                    planner.set_target(&state);
+                }
+                Ok(0)
+            }),
+        )
+        .function(
+            "clear",
+            f!(|s| {
+                planner_of(s)?.clear(core(s)?);
+                Ok(0)
+            }),
+        )
         // LOG_ACTION's debug listing
-        .function("show", f!(|s| { planner_of(s)?; Ok(0) }))
+        .function(
+            "show",
+            f!(|s| {
+                planner_of(s)?;
+                Ok(0)
+            }),
+        )
         .register()?;
 
-    action_members(lua.class::<PlannerActionHandle>("planner_action").base::<PlannerHandle>().constructor(|s| {
-        let planner = ScriptPlanner::new();
-        let action = ScriptAction::scripted(object_at(s, 2), &if s.top() >= 3 { s.string_lenient(3) } else { String::new() }, Some(planner.clone()));
-        Ok(PlannerActionHandle { action: ActionHandle(action), planner: PlannerHandle(planner) })
-    }))
-    .property("object", f!(|s| { let o = action_of(s)?.object(); push_object_or_nil(s, o) }), None)
+    action_members(
+        lua.class::<PlannerActionHandle>("planner_action")
+            .base::<PlannerHandle>()
+            .constructor(|s| {
+                let planner = ScriptPlanner::new();
+                let action = ScriptAction::scripted(
+                    object_at(s, 2),
+                    &if s.top() >= 3 {
+                        s.string_lenient(3)
+                    } else {
+                        String::new()
+                    },
+                    Some(planner.clone()),
+                );
+                Ok(PlannerActionHandle {
+                    action: ActionHandle(action),
+                    planner: PlannerHandle(planner),
+                })
+            }),
+    )
+    .property(
+        "object",
+        f!(|s| {
+            let o = action_of(s)?.object();
+            push_object_or_nil(s, o)
+        }),
+        None,
+    )
     // setup(object) is action_planner's, setup(object, storage) the action's.
-    .virtual_function("setup", f!(|s| if s.top() < 3 { planner_setup(s) } else { action_setup(s, Level::PlannerAction) }))
-    .virtual_function("initialize", f!(|s| action_initialize(s, Level::PlannerAction)))
+    .virtual_function(
+        "setup",
+        f!(|s| if s.top() < 3 {
+            planner_setup(s)
+        } else {
+            action_setup(s, Level::PlannerAction)
+        }),
+    )
+    .virtual_function(
+        "initialize",
+        f!(|s| action_initialize(s, Level::PlannerAction)),
+    )
     .virtual_function("execute", f!(|s| action_execute(s, Level::PlannerAction)))
     .virtual_function("finalize", f!(|s| action_finalize(s, Level::PlannerAction)))
     .register()?;
 
-    lua.register("cast_planner", f!(|s| {
-        if s.is::<PlannerHandle>(1) && s.is::<ActionHandle>(1) {
-            s.push_copy(1); // a planner_action is the planner it is asked for
-            return Ok(1);
-        }
-        let action = s.with(1, |h: &ActionHandle| h.0.clone()).ok();
-        push_action(s, action, true)
-    }));
+    lua.register(
+        "cast_planner",
+        f!(|s| {
+            if s.is::<PlannerHandle>(1) && s.is::<ActionHandle>(1) {
+                s.push_copy(1); // a planner_action is the planner it is asked for
+                return Ok(1);
+            }
+            let action = s.with(1, |h: &ActionHandle| h.0.clone()).ok();
+            push_action(s, action, true)
+        }),
+    );
     Ok(())
 }
 

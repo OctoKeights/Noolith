@@ -65,7 +65,11 @@ fn push_number(stack: &mut Stack, value: f64) -> Result<i32, String> {
 
 /// The entries `levels()` walks, as a table.
 fn levels_list(stack: &mut Stack) -> Result<i32, String> {
-    let ids: Vec<u8> = stack.core().map_or_else(Vec::new, |core| core.with_game_graph(|graph| graph.map_or_else(Vec::new, |graph| graph.levels().keys().copied().collect())));
+    let ids: Vec<u8> = stack.core().map_or_else(Vec::new, |core| {
+        core.with_game_graph(|graph| {
+            graph.map_or_else(Vec::new, |graph| graph.levels().keys().copied().collect())
+        })
+    });
     unsafe { lua_createtable(stack.l, ids.len() as i32, 0) };
     for (i, id) in ids.into_iter().enumerate() {
         stack.push_object(LevelEntry(id))?;
@@ -80,7 +84,8 @@ fn vertex_in_direction(g: &LevelGraph, id: u32, direction: Fvector, max_distance
     if !g.valid_vertex_id(id) {
         return id;
     }
-    let len = (direction.x * direction.x + direction.y * direction.y + direction.z * direction.z).sqrt();
+    let len =
+        (direction.x * direction.x + direction.y * direction.y + direction.z * direction.z).sqrt();
     if len < 1e-6 || max_distance <= 0.0 {
         return id;
     }
@@ -114,17 +119,29 @@ pub fn register_ai(lua: &mut Lua) -> Result<(), String> {
     lua.class::<GameGraphRef>("CGameGraph")
         .function("valid_vertex_id", |s| {
             let id = id_arg(s, 2);
-            let valid = s.core().is_some_and(|core| core.with_game_graph(|graph| graph.is_some_and(|graph| graph.valid_vertex_id(id))));
+            let valid = s.core().is_some_and(|core| {
+                core.with_game_graph(|graph| graph.is_some_and(|graph| graph.valid_vertex_id(id)))
+            });
             s.push_bool(valid);
             Ok(1)
         })
         .function("vertex", |s| {
             let id = id_arg(s, 2);
-            let valid = s.core().is_some_and(|core| core.with_game_graph(|graph| graph.is_some_and(|graph| graph.valid_vertex_id(id))));
-            s.push_object(GameVertexRef(valid.then_some(id))).map(|()| 1)
+            let valid = s.core().is_some_and(|core| {
+                core.with_game_graph(|graph| graph.is_some_and(|graph| graph.valid_vertex_id(id)))
+            });
+            s.push_object(GameVertexRef(valid.then_some(id)))
+                .map(|()| 1)
         })
         .function("vertex_id", |s| {
-            let id = s.get::<GameVertexRef>(2).ok().and_then(|v| v.0).filter(|_| s.core().is_some_and(|core| core.with_game_graph(|graph| graph.is_some())));
+            let id = s
+                .get::<GameVertexRef>(2)
+                .ok()
+                .and_then(|v| v.0)
+                .filter(|_| {
+                    s.core()
+                        .is_some_and(|core| core.with_game_graph(|graph| graph.is_some()))
+                });
             push_number(s, f64::from(id.unwrap_or(0xFFFF_FFFF)))
         })
         .function("accessible", |s| {
@@ -136,49 +153,119 @@ pub fn register_ai(lua: &mut Lua) -> Result<(), String> {
             Ok(1)
         })
         .register()?;
-    fn vertex_of<R>(s: &Stack, f: impl FnOnce(&noolith_data::ai_graph::GameVertex) -> R) -> Option<R> {
+    fn vertex_of<R>(
+        s: &Stack,
+        f: impl FnOnce(&noolith_data::ai_graph::GameVertex) -> R,
+    ) -> Option<R> {
         let id = s.get::<GameVertexRef>(1).ok()?.0?;
-        s.core()?.with_game_graph(|graph| graph.and_then(|graph| graph.vertices().get(id as usize)).map(f))
+        s.core()?.with_game_graph(|graph| {
+            graph
+                .and_then(|graph| graph.vertices().get(id as usize))
+                .map(f)
+        })
     }
     lua.class::<GameVertexRef>("GameGraph__CVertex")
-        .function("level_point", |s| { let p = vertex_of(s, |v| vector(v.level_point)).unwrap_or_default(); s.push_object(p).map(|()| 1) })
-        .function("game_point", |s| { let p = vertex_of(s, |v| vector(v.game_point)).unwrap_or_default(); s.push_object(p).map(|()| 1) })
-        .function("level_id", |s| { let id = vertex_of(s, |v| v.level_id).unwrap_or(0xFF); push_number(s, f64::from(id)) })
-        .function("level_vertex_id", |s| { let id = vertex_of(s, |v| v.level_vertex_id).unwrap_or(0xFFFF_FFFF); push_number(s, f64::from(id)) })
+        .function("level_point", |s| {
+            let p = vertex_of(s, |v| vector(v.level_point)).unwrap_or_default();
+            s.push_object(p).map(|()| 1)
+        })
+        .function("game_point", |s| {
+            let p = vertex_of(s, |v| vector(v.game_point)).unwrap_or_default();
+            s.push_object(p).map(|()| 1)
+        })
+        .function("level_id", |s| {
+            let id = vertex_of(s, |v| v.level_id).unwrap_or(0xFF);
+            push_number(s, f64::from(id))
+        })
+        .function("level_vertex_id", |s| {
+            let id = vertex_of(s, |v| v.level_vertex_id).unwrap_or(0xFFFF_FFFF);
+            push_number(s, f64::from(id))
+        })
         .register()?;
     lua.class::<LevelEntry>("GameGraph__LEVEL_MAP__value_type")
-        .property("id", |s| { let id = s.get::<LevelEntry>(1)?.0; push_number(s, f64::from(id)) }, None)
-        .property("level", |s| { let id = s.get::<LevelEntry>(1)?.0; s.push_object(LevelRef(Some(id))).map(|()| 1) }, None)
+        .property(
+            "id",
+            |s| {
+                let id = s.get::<LevelEntry>(1)?.0;
+                push_number(s, f64::from(id))
+            },
+            None,
+        )
+        .property(
+            "level",
+            |s| {
+                let id = s.get::<LevelEntry>(1)?.0;
+                s.push_object(LevelRef(Some(id))).map(|()| 1)
+            },
+            None,
+        )
         .register()?;
-    fn level_of<R>(s: &Stack, f: impl FnOnce(&noolith_data::ai_graph::GameLevel) -> R) -> Option<R> {
+    fn level_of<R>(
+        s: &Stack,
+        f: impl FnOnce(&noolith_data::ai_graph::GameLevel) -> R,
+    ) -> Option<R> {
         let id = s.get::<LevelRef>(1).ok()?.0?;
-        s.core()?.with_game_graph(|graph| graph.and_then(|graph| graph.levels().get(&id)).map(f))
+        s.core()?
+            .with_game_graph(|graph| graph.and_then(|graph| graph.levels().get(&id)).map(f))
     }
     lua.class::<LevelRef>("GameGraph__SLevel")
-        .function("name", |s| { let name = level_of(s, |l| l.name.clone()).unwrap_or_default(); s.push(&Value::Str(name)); Ok(1) })
-        .function("section", |s| { let section = level_of(s, |l| l.section.clone()).unwrap_or_default(); s.push(&Value::Str(section)); Ok(1) })
-        .function("id", |s| { let id = level_of(s, |l| l.id).unwrap_or(0xFF); push_number(s, f64::from(id)) })
-        .function("offset", |s| { let offset = level_of(s, |l| vector(l.offset)).unwrap_or_default(); s.push_object(offset).map(|()| 1) })
+        .function("name", |s| {
+            let name = level_of(s, |l| l.name.clone()).unwrap_or_default();
+            s.push(&Value::Str(name));
+            Ok(1)
+        })
+        .function("section", |s| {
+            let section = level_of(s, |l| l.section.clone()).unwrap_or_default();
+            s.push(&Value::Str(section));
+            Ok(1)
+        })
+        .function("id", |s| {
+            let id = level_of(s, |l| l.id).unwrap_or(0xFF);
+            push_number(s, f64::from(id))
+        })
+        .function("offset", |s| {
+            let offset = level_of(s, |l| vector(l.offset)).unwrap_or_default();
+            s.push_object(offset).map(|()| 1)
+        })
         .register()?;
     lua.register("game_graph", |s| s.push_object(GameGraphRef).map(|()| 1));
     lua.register("gg_vertex_level_id", |s| {
         let id = id_arg(s, 1);
-        let level = s.core().and_then(|core| core.with_game_graph(|graph| graph.and_then(|graph| graph.vertices().get(id as usize).map(|v| v.level_id)))).unwrap_or(0xFF);
+        let level = s
+            .core()
+            .and_then(|core| {
+                core.with_game_graph(|graph| {
+                    graph.and_then(|graph| graph.vertices().get(id as usize).map(|v| v.level_id))
+                })
+            })
+            .unwrap_or(0xFF);
         push_number(s, f64::from(level))
     });
     lua.register("gg_levels_count", |s| {
-        let count = s.core().map_or(0, |core| core.with_game_graph(|graph| graph.map_or(0, |graph| graph.levels().len())));
+        let count = s.core().map_or(0, |core| {
+            core.with_game_graph(|graph| graph.map_or(0, |graph| graph.levels().len()))
+        });
         push_number(s, count as f64)
     });
     lua.register("gg_distance", |s| {
         let (a, b) = (id_arg(s, 1), id_arg(s, 2));
         let distance = s.core().map_or(0.0, |core| {
-            core.with_game_graph(|graph| match graph.map(|graph| (graph.vertices().get(a as usize), graph.vertices().get(b as usize))) {
-                Some((Some(p), Some(q))) => {
-                    let (p, q) = (p.game_point, q.game_point);
-                    ((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])).sqrt()
+            core.with_game_graph(|graph| {
+                match graph.map(|graph| {
+                    (
+                        graph.vertices().get(a as usize),
+                        graph.vertices().get(b as usize),
+                    )
+                }) {
+                    Some((Some(p), Some(q))) => {
+                        let (p, q) = (p.game_point, q.game_point);
+                        ((p[0] - q[0]) * (p[0] - q[0])
+                            + (p[1] - q[1]) * (p[1] - q[1])
+                            + (p[2] - q[2]) * (p[2] - q[2]))
+                            .sqrt()
+                    }
+                    _ => 0.0f32,
                 }
-                _ => 0.0f32,
             })
         });
         push_number(s, f64::from(distance))
@@ -190,29 +277,45 @@ pub fn register_ai(lua: &mut Lua) -> Result<(), String> {
 
     namespace_function(lua, "level", "vertex_position", |s| {
         let id = id_arg(s, 1);
-        let p = s.core().map_or([0.0; 3], |core| core.with_level_graph(|g| g.map_or([0.0; 3], |g| g.position(id))));
+        let p = s.core().map_or([0.0; 3], |core| {
+            core.with_level_graph(|g| g.map_or([0.0; 3], |g| g.position(id)))
+        });
         s.push_object(vector(p)).map(|()| 1)
     });
     namespace_function(lua, "level", "vertex_id", |s| {
         let position = s.get::<Fvector>(1).unwrap_or_default();
-        let id = s.core().map_or(INVALID_VERTEX, |core| core.with_level_graph(|g| g.map_or(INVALID_VERTEX, |g| g.vertex_near(&[position.x, position.y, position.z]))));
+        let id = s.core().map_or(INVALID_VERTEX, |core| {
+            core.with_level_graph(|g| {
+                g.map_or(INVALID_VERTEX, |g| {
+                    g.vertex_near(&[position.x, position.y, position.z])
+                })
+            })
+        });
         push_number(s, f64::from(id))
     });
     namespace_function(lua, "level", "valid_vertex_id", |s| {
         let id = id_arg(s, 1);
-        let valid = s.core().is_some_and(|core| core.with_level_graph(|g| g.is_some_and(|g| g.valid_vertex_id(id))));
+        let valid = s.core().is_some_and(|core| {
+            core.with_level_graph(|g| g.is_some_and(|g| g.valid_vertex_id(id)))
+        });
         s.push_bool(valid);
         Ok(1)
     });
     namespace_function(lua, "level", "vertex_count", |s| {
-        let count = s.core().map_or(0, |core| core.with_level_graph(|g| g.map_or(0, |g| g.vertex_count())));
+        let count = s.core().map_or(0, |core| {
+            core.with_level_graph(|g| g.map_or(0, |g| g.vertex_count()))
+        });
         push_number(s, f64::from(count))
     });
     namespace_function(lua, "level", "vertex_in_direction", |s| {
         let id = id_arg(s, 1);
         let direction = s.get::<Fvector>(2).unwrap_or_default();
         let max_distance = s.number_lenient(3) as f32;
-        let found = s.core().map_or(id, |core| core.with_level_graph(|g| g.map_or(id, |g| vertex_in_direction(g, id, direction, max_distance))));
+        let found = s.core().map_or(id, |core| {
+            core.with_level_graph(|g| {
+                g.map_or(id, |g| vertex_in_direction(g, id, direction, max_distance))
+            })
+        });
         push_number(s, f64::from(found))
     });
     Ok(())

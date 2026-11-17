@@ -38,7 +38,11 @@ pub struct Kept {
 
 impl Default for Kept {
     fn default() -> Kept {
-        Kept { sound_collections: RefCell::default(), sound_folders: RefCell::default(), random: RefCell::new(Mt19937::new(0x50D)) }
+        Kept {
+            sound_collections: RefCell::default(),
+            sound_folders: RefCell::default(),
+            random: RefCell::new(Mt19937::new(0x50D)),
+        }
     }
 }
 
@@ -138,21 +142,31 @@ macro_rules! flag {
 /// A number of the person's state, read and set.
 macro_rules! state {
     (get $field:ident) => {
-        f!(|s| { let value = read(s, |o| o.person.$field)?; number(s, f64::from(value)) })
+        f!(|s| {
+            let value = read(s, |o| o.person.$field)?;
+            number(s, f64::from(value))
+        })
     };
     (set $field:ident) => {
-        f!(|s| { let value = int(s, 2); write(s, |o| o.person.$field = value) })
+        f!(|s| {
+            let value = int(s, 2);
+            write(s, |o| o.person.$field = value)
+        })
     };
 }
 
 /// The object's server object, if it is a class built on `kind`.
 fn server_of(core: &Core, id: u16, kind: Kind) -> Option<ServerRef> {
-    core.alife()?.object(id).filter(|server| server.borrow().kind.is(kind))
+    core.alife()?
+        .object(id)
+        .filter(|server| server.borrow().kind.is(kind))
 }
 
 /// The object's server object, if it has a trader's part (a person, a trader, the actor).
 fn trader_of(core: &Core, id: u16) -> Option<ServerRef> {
-    core.alife()?.object(id).filter(|server| server.borrow().kind.is_trader())
+    core.alife()?
+        .object(id)
+        .filter(|server| server.borrow().kind.is_trader())
 }
 
 fn clamp(value: f32, low: f32, high: f32) -> f32 {
@@ -189,7 +203,8 @@ fn condition(stack: &mut Stack, which: Condition) -> Result<i32, String> {
         (Some(player), Condition::Power) => player.borrow().condition.power,
         (Some(player), Condition::Radiation) => player.borrow().condition.radiation,
         (Some(player), Condition::Bleeding) => player.borrow().condition.bleeding,
-        (None, Condition::Health) => server_of(core, id, Kind::Creature).map_or(1.0, |creature| creature.borrow().health.max(0.0)),
+        (None, Condition::Health) => server_of(core, id, Kind::Creature)
+            .map_or(1.0, |creature| creature.borrow().health.max(0.0)),
         (None, Condition::PsyHealth) => object.borrow().psy_health,
         (None, Condition::Power) => object.borrow().power,
         (None, Condition::Radiation) => object.borrow().radiation,
@@ -258,13 +273,26 @@ fn change_condition(stack: &mut Stack, which: Condition) -> Result<i32, String> 
 /// communities aren't ported), and one of its own kind a friend.
 fn relation(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
-    let Some(who) = object_arg(stack, 2) else { return number(stack, -1.0) };
-    let Some(alife) = core.alife() else { return number(stack, 1.0) };
+    let Some(who) = object_arg(stack, 2) else {
+        return number(stack, -1.0);
+    };
+    let Some(alife) = core.alife() else {
+        return number(stack, 1.0);
+    };
     let (from_id, to_id) = (object.borrow().desc.id, who.borrow().desc.id);
     let (from, to) = (alife.object(from_id), alife.object(to_id));
-    let person = |server: &Option<ServerRef>| server.as_ref().is_some_and(|server| server.borrow().kind.is_trader());
+    let person = |server: &Option<ServerRef>| {
+        server
+            .as_ref()
+            .is_some_and(|server| server.borrow().kind.is_trader())
+    };
     let relation = if person(&from) && person(&to) {
-        let threshold = |line: &str, fallback: i32| core.system_ini().borrow().read_string("game_relations", line).map_or(fallback, atoi);
+        let threshold = |line: &str, fallback: i32| {
+            core.system_ini()
+                .borrow()
+                .read_string("game_relations", line)
+                .map_or(fallback, atoi)
+        };
         let neutral = threshold("attitude_neutal_threshold", -300); // sic, as X-Ray reads it
         let friendly = threshold("attitude_friend_threshold", 1000);
         let attitude = alife.general_goodwill(core, from_id, to_id);
@@ -277,7 +305,12 @@ fn relation(stack: &mut Stack) -> Result<i32, String> {
         }
     } else {
         match (&from, &to) {
-            (Some(from), Some(to)) if Rc::ptr_eq(from, to) || from.borrow().section_name == to.borrow().section_name => 0,
+            (Some(from), Some(to))
+                if Rc::ptr_eq(from, to)
+                    || from.borrow().section_name == to.borrow().section_name =>
+            {
+                0
+            }
             _ => 2,
         }
     };
@@ -287,7 +320,12 @@ fn relation(stack: &mut Stack) -> Result<i32, String> {
 /// The NPC sound player (CSoundPlayer): sound_prefix and add_sound. A sound collection is the
 /// files prefix.ogg and prefix0.ogg .. prefix<max_count - 1>.ogg under $game_sounds$, after the
 /// player's own prefix, for each of the comma-separated prefixes (CSoundCollection).
-fn sound_collection(core: &Core, player_prefix: &str, prefixes: &str, max_count: u32) -> Rc<Vec<String>> {
+fn sound_collection(
+    core: &Core,
+    player_prefix: &str,
+    prefixes: &str,
+    max_count: u32,
+) -> Rc<Vec<String>> {
     let key = format!("{player_prefix}|{prefixes}|{max_count}");
     if let Some(known) = core.people.sound_collections.borrow().get(&key) {
         return known.clone();
@@ -298,13 +336,25 @@ fn sound_collection(core: &Core, player_prefix: &str, prefixes: &str, max_count:
     // asking the disk for every name (thousands of times when people come online).
     let exists = |name: &str| {
         let name = lower(&name.replace('\\', "/"));
-        let (folder, file) = name.rsplit_once('/').map_or(("", name.as_str()), |(folder, file)| (folder, file));
+        let (folder, file) = name
+            .rsplit_once('/')
+            .map_or(("", name.as_str()), |(folder, file)| (folder, file));
         let mut folders = core.people.sound_folders.borrow_mut();
-        let names = folders.entry(folder.to_string()).or_insert_with(|| core.host().list_files(&format!("{root}{folder}"), "*.ogg").iter().map(|file| lower(file)).collect());
+        let names = folders.entry(folder.to_string()).or_insert_with(|| {
+            core.host()
+                .list_files(&format!("{root}{folder}"), "*.ogg")
+                .iter()
+                .map(|file| lower(file))
+                .collect()
+        });
         names.contains(&format!("{file}.ogg"))
     };
     let mut files = Vec::new();
-    for item in prefixes.split(',').map(|item| item.trim_matches([' ', '\t'])).filter(|item| !item.is_empty()) {
+    for item in prefixes
+        .split(',')
+        .map(|item| item.trim_matches([' ', '\t']))
+        .filter(|item| !item.is_empty())
+    {
         let name = format!("{player_prefix}{item}");
         if exists(&name) {
             files.push(name.clone());
@@ -316,14 +366,21 @@ fn sound_collection(core: &Core, player_prefix: &str, prefixes: &str, max_count:
         }
     }
     let files = Rc::new(files);
-    core.people.sound_collections.borrow_mut().insert(key, files.clone());
+    core.people
+        .sound_collections
+        .borrow_mut()
+        .insert(key, files.clone());
     files
 }
 
 /// add_sound: how many sounds the collection has; 0 if the internal type has one already.
 fn add_sound(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
-    let (prefix, max_count, internal_type) = (stack.string_lenient(2), unsigned(stack, 3), unsigned(stack, 7));
+    let (prefix, max_count, internal_type) = (
+        stack.string_lenient(2),
+        unsigned(stack, 3),
+        unsigned(stack, 7),
+    );
     if object.borrow().sounds.contains_key(&internal_type) {
         return number(stack, 0.0);
     }
@@ -341,23 +398,58 @@ fn add_sound(stack: &mut Stack) -> Result<i32, String> {
 fn play_sound(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let internal_type = unsigned(stack, 2);
-    let (max_start, min_start, max_stop, min_stop) = (unsigned(stack, 3), unsigned(stack, 4), unsigned(stack, 5), unsigned(stack, 6));
+    let (max_start, min_start, max_stop, min_stop) = (
+        unsigned(stack, 3),
+        unsigned(stack, 4),
+        unsigned(stack, 5),
+        unsigned(stack, 6),
+    );
     let id = if stack.top() >= 7 { int(stack, 7) } else { -1 };
-    let Some(files) = object.borrow().sounds.get(&internal_type).filter(|files| !files.is_empty()).cloned() else { return Ok(0) };
-    let between = |low: u32, high: u32| if high > low { low + core.people.random.borrow_mut().next_u32() % (high - low) } else { high };
-    let index = if id >= 0 && (id as usize) < files.len() { id as usize } else { core.people.random.borrow_mut().next_u32() as usize % files.len() };
+    let Some(files) = object
+        .borrow()
+        .sounds
+        .get(&internal_type)
+        .filter(|files| !files.is_empty())
+        .cloned()
+    else {
+        return Ok(0);
+    };
+    let between = |low: u32, high: u32| {
+        if high > low {
+            low + core.people.random.borrow_mut().next_u32() % (high - low)
+        } else {
+            high
+        }
+    };
+    let index = if id >= 0 && (id as usize) < files.len() {
+        id as usize
+    } else {
+        core.people.random.borrow_mut().next_u32() as usize % files.len()
+    };
     let now = core.host().time_global();
     let start = between(min_start, max_start);
     let at = object.borrow().position();
     // (About where the head is.)
-    let play = SoundPlay { name: files[index].clone(), positioned: true, position: [at.x, at.y + 1.7, at.z], delay: start as f32 / 1000.0, ..SoundPlay::default() };
+    let play = SoundPlay {
+        name: files[index].clone(),
+        positioned: true,
+        position: [at.x, at.y + 1.7, at.z],
+        delay: start as f32 / 1000.0,
+        ..SoundPlay::default()
+    };
     let handle = core.host().start_sound(&play);
     if handle == 0 {
         return Ok(0);
     }
     let start_time = now.wrapping_add(start);
-    let stop_time = start_time.wrapping_add(core.host().sound_length(&play.name)).wrapping_add(between(min_stop, max_stop));
-    object.borrow_mut().playing_sounds.push(PlayingSound { handle, stop_time, start_time });
+    let stop_time = start_time
+        .wrapping_add(core.host().sound_length(&play.name))
+        .wrapping_add(between(min_stop, max_stop));
+    object.borrow_mut().playing_sounds.push(PlayingSound {
+        handle,
+        stop_time,
+        start_time,
+    });
     Ok(0)
 }
 
@@ -369,7 +461,11 @@ fn active_sound_count(stack: &mut Stack) -> Result<i32, String> {
     let now = core.host().time_global();
     let mut o = object.borrow_mut();
     o.playing_sounds.retain(|sound| now < sound.stop_time);
-    let count = o.playing_sounds.iter().filter(|sound| !only_playing || now >= sound.start_time).count();
+    let count = o
+        .playing_sounds
+        .iter()
+        .filter(|sound| !only_playing || now >= sound.start_time)
+        .count();
     drop(o);
     number(stack, count as f64)
 }
@@ -379,7 +475,11 @@ fn active_sound_count(stack: &mut Stack) -> Result<i32, String> {
 /// their own paths).
 fn restriction_names(text: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
-    for name in text.split(',').map(|name| name.trim_matches([' ', '\t'])).filter(|name| !name.is_empty()) {
+    for name in text
+        .split(',')
+        .map(|name| name.trim_matches([' ', '\t']))
+        .filter(|name| !name.is_empty())
+    {
         if !names.iter().any(|have| have == name) {
             names.push(name.to_string());
         }
@@ -423,11 +523,22 @@ impl Core {
     pub(crate) fn prepare_person(&self, object: &ObjectRef) {
         let Some(alife) = self.alife() else { return };
         let id = object.borrow().desc.id;
-        let Some(server) = alife.object(id) else { return };
+        let Some(server) = alife.object(id) else {
+            return;
+        };
         // CRestrictedObject: the restrictions its server object came with.
         let (is_monster, out, inside, character) = {
             let s = server.borrow();
-            (s.kind.is(Kind::Monster), s.out_space_restrictors.clone(), s.in_space_restrictors.clone(), if s.kind.is_trader() { s.trader.specific_character.clone() } else { String::new() })
+            (
+                s.kind.is(Kind::Monster),
+                s.out_space_restrictors.clone(),
+                s.in_space_restrictors.clone(),
+                if s.kind.is_trader() {
+                    s.trader.specific_character.clone()
+                } else {
+                    String::new()
+                },
+            )
         };
         if is_monster {
             let mut o = object.borrow_mut();
@@ -450,8 +561,13 @@ impl Core {
 fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let id = object.borrow().desc.id;
-    let Some(server) = core.alife().and_then(|alife| alife.object(id)) else { return nil(stack) };
-    match core.call_virtual(&server, "spawn_ini", &[], Wanted::Kept).map_err(crate::exports_alife::script_error)? {
+    let Some(server) = core.alife().and_then(|alife| alife.object(id)) else {
+        return nil(stack);
+    };
+    match core
+        .call_virtual(&server, "spawn_ini", &[], Wanted::Kept)
+        .map_err(crate::exports_alife::script_error)?
+    {
         Given::Kept(kept) => unsafe {
             lua_rawgeti(stack.l, LUA_REGISTRYINDEX, kept);
             luaL_unref(stack.l, LUA_REGISTRYINDEX, kept);
@@ -478,7 +594,16 @@ fn goodwill(stack: &mut Stack, change: Option<bool>) -> Result<i32, String> {
         Some(relative) => {
             if let (Some(alife), Some(who)) = (&alife, object_arg(stack, 3)) {
                 let (who, value) = (who.borrow().desc.id, int(stack, 2));
-                alife.set_goodwill(core, id, who, if relative { alife.goodwill(id, who).wrapping_add(value) } else { value });
+                alife.set_goodwill(
+                    core,
+                    id,
+                    who,
+                    if relative {
+                        alife.goodwill(id, who).wrapping_add(value)
+                    } else {
+                        value
+                    },
+                );
             }
             Ok(0)
         }
@@ -503,7 +628,16 @@ fn community_goodwill(stack: &mut Stack, change: Option<bool>) -> Result<i32, St
         Some(relative) => {
             if let Some((alife, index)) = found {
                 let value = int(stack, 3);
-                alife.set_community_goodwill(core, index, id, if relative { alife.community_goodwill(index, id).wrapping_add(value) } else { value });
+                alife.set_community_goodwill(
+                    core,
+                    index,
+                    id,
+                    if relative {
+                        alife.community_goodwill(index, id).wrapping_add(value)
+                    } else {
+                        value
+                    },
+                );
             }
             Ok(0)
         }
@@ -562,7 +696,10 @@ fn no_memories(stack: &mut Stack) -> Result<i32, String> {
     Ok(1)
 }
 
-fn level_graph_has(core: &Core, f: impl FnOnce(&noolith_data::ai_graph::LevelGraph) -> bool) -> bool {
+fn level_graph_has(
+    core: &Core,
+    f: impl FnOnce(&noolith_data::ai_graph::LevelGraph) -> bool,
+) -> bool {
     let level = core.level_name();
     !level.is_empty() && core.graphs().borrow_mut().level(&level).is_some_and(f)
 }
@@ -578,7 +715,9 @@ fn accessible(stack: &mut Stack) -> Result<i32, String> {
         }
         _ => {
             let p = stack.get::<Fvector>(2).map_err(|_| QUIET.to_string())?;
-            level_graph_has(core, |graph| graph.valid_vertex_id(graph.vertex_id(&[p.x, p.y, p.z])))
+            level_graph_has(core, |graph| {
+                graph.valid_vertex_id(graph.vertex_id(&[p.x, p.y, p.z]))
+            })
         }
     };
     boolean(stack, found)
@@ -626,7 +765,9 @@ fn set_sight(stack: &mut Stack) -> Result<i32, String> {
             }
             // (type, vector, torso)
             (_, Value::Bool(torso)) => {
-                let Some(vector) = vector else { return Err(QUIET.to_string()) };
+                let Some(vector) = vector else {
+                    return Err(QUIET.to_string());
+                };
                 o.person.sight_type = sight_type;
                 o.person.sight_object = 0xFFFF;
                 o.person.sight_vector = vector;
@@ -661,7 +802,15 @@ fn sight_params(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let params = {
         let o = object.borrow();
-        SightParams { object: if o.person.sight_object != 0xFFFF { core.find_object(o.person.sight_object) } else { None }, vector: o.person.sight_vector, sight_type: o.person.sight_type }
+        SightParams {
+            object: if o.person.sight_object != 0xFFFF {
+                core.find_object(o.person.sight_object)
+            } else {
+                None
+            },
+            vector: o.person.sight_vector,
+            sight_type: o.person.sight_type,
+        }
     };
     stack.push_object(params)?;
     Ok(1)
@@ -674,7 +823,13 @@ fn add_animation(stack: &mut Stack) -> Result<i32, String> {
     // (name, hand_usage, use_movement_controller), or (name, hand_usage, position, rotation,
     // local): at a place, without the movement controller.
     let use_movement_controller = matches!(stack.value(4), Value::Bool(true));
-    write(stack, |o| o.person.animations.push(ScriptAnimation { name, hand_usage, use_movement_controller }))
+    write(stack, |o| {
+        o.person.animations.push(ScriptAnimation {
+            name,
+            hand_usage,
+            use_movement_controller,
+        })
+    })
 }
 
 /// CObjectHandler: what it's asked to do with an item. People have no inventory yet: no weapon,
@@ -690,42 +845,85 @@ fn set_item(stack: &mut Stack) -> Result<i32, String> {
 
 /// Adds a person's and a monster's functions to `game_object` (`ExportPeople`).
 pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, ObjectHandle> {
-    b.property("health", f!(|s| condition(s, Condition::Health)), Some(f!(|s| change_condition(s, Condition::Health))))
-        .property("psy_health", f!(|s| condition(s, Condition::PsyHealth)), Some(f!(|s| change_condition(s, Condition::PsyHealth))))
-        .property("power", f!(|s| condition(s, Condition::Power)), Some(f!(|s| change_condition(s, Condition::Power))))
-        .property("radiation", f!(|s| condition(s, Condition::Radiation)), Some(f!(|s| change_condition(s, Condition::Radiation))))
-        .property("bleeding", f!(|s| condition(s, Condition::Bleeding)), Some(f!(|s| change_condition(s, Condition::Bleeding))))
-        .property("morale", f!(|s| condition(s, Condition::Morale)), Some(f!(|s| change_condition(s, Condition::Morale))))
-        // character_community (CInventoryOwner::CharacterInfo().Community()): its community's name.
-        .function("character_community", f!(|s| {
+    b.property(
+        "health",
+        f!(|s| condition(s, Condition::Health)),
+        Some(f!(|s| change_condition(s, Condition::Health))),
+    )
+    .property(
+        "psy_health",
+        f!(|s| condition(s, Condition::PsyHealth)),
+        Some(f!(|s| change_condition(s, Condition::PsyHealth))),
+    )
+    .property(
+        "power",
+        f!(|s| condition(s, Condition::Power)),
+        Some(f!(|s| change_condition(s, Condition::Power))),
+    )
+    .property(
+        "radiation",
+        f!(|s| condition(s, Condition::Radiation)),
+        Some(f!(|s| change_condition(s, Condition::Radiation))),
+    )
+    .property(
+        "bleeding",
+        f!(|s| condition(s, Condition::Bleeding)),
+        Some(f!(|s| change_condition(s, Condition::Bleeding))),
+    )
+    .property(
+        "morale",
+        f!(|s| condition(s, Condition::Morale)),
+        Some(f!(|s| change_condition(s, Condition::Morale))),
+    )
+    // character_community (CInventoryOwner::CharacterInfo().Community()): its community's name.
+    .function(
+        "character_community",
+        f!(|s| {
             let (core, object) = this_core(s)?;
             let id = object.borrow().desc.id;
             let name = core.alife().map_or_else(String::new, |alife| {
                 let index = alife.community_of(id);
-                if index < 0 { String::new() } else { alife.with_communities(core, |table| table.name(index).to_string()) }
+                if index < 0 {
+                    String::new()
+                } else {
+                    alife.with_communities(core, |table| table.name(index).to_string())
+                }
             });
             text(s, &name)
-        }))
-        // character_rank and rank (CInventoryOwner::Rank, CAI_Stalker::GetRank): a person's rank,
-        // its server object's; 0 for anything else, as X-Ray gives.
-        .function("character_rank", f!(character_rank))
-        .function("rank", f!(character_rank))
-        .function("set_character_rank", f!(|s| {
+        }),
+    )
+    // character_rank and rank (CInventoryOwner::Rank, CAI_Stalker::GetRank): a person's rank,
+    // its server object's; 0 for anything else, as X-Ray gives.
+    .function("character_rank", f!(character_rank))
+    .function("rank", f!(character_rank))
+    .function(
+        "set_character_rank",
+        f!(|s| {
             let (core, object) = this_core(s)?;
             let id = object.borrow().desc.id;
             if let Some(trader) = trader_of(core, id) {
                 trader.borrow_mut().trader.rank = int(s, 2);
             }
             Ok(0)
-        }))
-        // get_monster_hit_info: hits on monsters aren't kept yet, so it says nobody has (who
-        // nil, time 0), as for a monster never hit.
-        .function("get_monster_hit_info", f!(|s| { this(s)?; s.push_object(MonsterHitInfo)?; Ok(1) }))
-        .function("spawn_ini", f!(spawn_ini))
-        .function("relation", f!(relation))
-        .function("invulnerable", flag!(invulnerable))
-        // set_npc_position: where it stands now (on the level graph's ground).
-        .function("set_npc_position", f!(|s| {
+        }),
+    )
+    // get_monster_hit_info: hits on monsters aren't kept yet, so it says nobody has (who
+    // nil, time 0), as for a monster never hit.
+    .function(
+        "get_monster_hit_info",
+        f!(|s| {
+            this(s)?;
+            s.push_object(MonsterHitInfo)?;
+            Ok(1)
+        }),
+    )
+    .function("spawn_ini", f!(spawn_ini))
+    .function("relation", f!(relation))
+    .function("invulnerable", flag!(invulnerable))
+    // set_npc_position: where it stands now (on the level graph's ground).
+    .function(
+        "set_npc_position",
+        f!(|s| {
             let (core, object) = this_core(s)?;
             let position = s.get::<Fvector>(2).map_err(|_| QUIET.to_string())?;
             let id = object.borrow().desc.id;
@@ -734,32 +932,49 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             }
             object.borrow_mut().desc.position = [position.x, position.y, position.z];
             Ok(0)
-        }))
-        // What isn't ported yet answers as X-Ray does with nothing going on: no sight (it sees
-        // nothing), no wounds, no talk; the callbacks for enemies and patrol points are kept for
-        // when they are.
-        .function("see", answers_false)
-        .function("critically_wounded", answers_false)
-        .function("set_enemy_callback", nothing)
-        .function("set_patrol_extrapolate_callback", nothing)
-        .function("apply_loophole_direction_distance", nothing)
-        .function("debug_planner", nothing)
-        .function("motivation_action_manager", f!(crate::exports_planner::motivation_action_manager))
-        .function("sound_prefix", f!(|s| {
+        }),
+    )
+    // What isn't ported yet answers as X-Ray does with nothing going on: no sight (it sees
+    // nothing), no wounds, no talk; the callbacks for enemies and patrol points are kept for
+    // when they are.
+    .function("see", answers_false)
+    .function("critically_wounded", answers_false)
+    .function("set_enemy_callback", nothing)
+    .function("set_patrol_extrapolate_callback", nothing)
+    .function("apply_loophole_direction_distance", nothing)
+    .function("debug_planner", nothing)
+    .function(
+        "motivation_action_manager",
+        f!(crate::exports_planner::motivation_action_manager),
+    )
+    .function(
+        "sound_prefix",
+        f!(|s| {
             if s.top() >= 2 {
                 let prefix = s.string_lenient(2);
                 return write(s, |o| o.sound_prefix = prefix);
             }
             let prefix = read(s, |o| o.sound_prefix.clone())?;
             text(s, &prefix)
-        }))
-        // sniper_update_rate (CAI_Stalker): the scheduler updates it at its shortest interval however far away.
-        .function("sniper_update_rate", flag!(sniper_update_rate))
-        .function("add_sound", f!(add_sound))
-        .function("add_combat_sound", f!(add_sound))
-        .function("remove_sound", f!(|s| { let kind = unsigned(s, 2); write(s, |o| { o.sounds.remove(&kind); }) }))
-        // set_sound_mask: -1 silences everything it says (the scripts' reset of a sound theme).
-        .function("set_sound_mask", f!(|s| {
+        }),
+    )
+    // sniper_update_rate (CAI_Stalker): the scheduler updates it at its shortest interval however far away.
+    .function("sniper_update_rate", flag!(sniper_update_rate))
+    .function("add_sound", f!(add_sound))
+    .function("add_combat_sound", f!(add_sound))
+    .function(
+        "remove_sound",
+        f!(|s| {
+            let kind = unsigned(s, 2);
+            write(s, |o| {
+                o.sounds.remove(&kind);
+            })
+        }),
+    )
+    // set_sound_mask: -1 silences everything it says (the scripts' reset of a sound theme).
+    .function(
+        "set_sound_mask",
+        f!(|s| {
             let (core, object) = this_core(s)?;
             let mask = unsigned(s, 2);
             let mut o = object.borrow_mut();
@@ -769,51 +984,95 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
                 o.playing_sounds.clear();
             }
             Ok(0)
-        }))
-        .function("active_sound_count", f!(active_sound_count))
-        .function("play_sound", f!(play_sound))
-        .function("death_sound_enabled", flag!(death_sound_enabled))
-        .function("out_restrictions", f!(|s| { let v = read(s, |o| o.out_restrictions.clone())?; text(s, &v) }))
-        .function("in_restrictions", f!(|s| { let v = read(s, |o| o.in_restrictions.clone())?; text(s, &v) }))
-        .function("base_out_restrictions", f!(|s| { let v = read(s, |o| o.base_out_restrictions.clone())?; text(s, &v) }))
-        .function("base_in_restrictions", f!(|s| { let v = read(s, |o| o.base_in_restrictions.clone())?; text(s, &v) }))
-        .function("add_restrictions", f!(|s| restrictions(s, true)))
-        .function("remove_restrictions", f!(|s| restrictions(s, false)))
-        // CRestrictedObject::remove_all_restrictions: back to the base ones.
-        .function("remove_all_restrictions", f!(|s| write(s, |o| {
+        }),
+    )
+    .function("active_sound_count", f!(active_sound_count))
+    .function("play_sound", f!(play_sound))
+    .function("death_sound_enabled", flag!(death_sound_enabled))
+    .function(
+        "out_restrictions",
+        f!(|s| {
+            let v = read(s, |o| o.out_restrictions.clone())?;
+            text(s, &v)
+        }),
+    )
+    .function(
+        "in_restrictions",
+        f!(|s| {
+            let v = read(s, |o| o.in_restrictions.clone())?;
+            text(s, &v)
+        }),
+    )
+    .function(
+        "base_out_restrictions",
+        f!(|s| {
+            let v = read(s, |o| o.base_out_restrictions.clone())?;
+            text(s, &v)
+        }),
+    )
+    .function(
+        "base_in_restrictions",
+        f!(|s| {
+            let v = read(s, |o| o.base_in_restrictions.clone())?;
+            text(s, &v)
+        }),
+    )
+    .function("add_restrictions", f!(|s| restrictions(s, true)))
+    .function("remove_restrictions", f!(|s| restrictions(s, false)))
+    // CRestrictedObject::remove_all_restrictions: back to the base ones.
+    .function(
+        "remove_all_restrictions",
+        f!(|s| write(s, |o| {
             o.out_restrictions = o.base_out_restrictions.clone();
             o.in_restrictions = o.base_in_restrictions.clone();
-        })))
-        // general_goodwill (RELATION_REGISTRY's): this one's goodwill toward the other.
-        .function("general_goodwill", f!(|s| {
+        })),
+    )
+    // general_goodwill (RELATION_REGISTRY's): this one's goodwill toward the other.
+    .function(
+        "general_goodwill",
+        f!(|s| {
             let (core, object) = this_core(s)?;
             let value = match (core.alife(), object_arg(s, 2)) {
-                (Some(alife), Some(who)) => alife.general_goodwill(core, object.borrow().desc.id, who.borrow().desc.id),
+                (Some(alife), Some(who)) => {
+                    alife.general_goodwill(core, object.borrow().desc.id, who.borrow().desc.id)
+                }
                 _ => 0,
             };
             number(s, f64::from(value))
-        }))
-        .function("goodwill", f!(|s| goodwill(s, None)))
-        .function("set_goodwill", f!(|s| goodwill(s, Some(false))))
-        .function("change_goodwill", f!(|s| goodwill(s, Some(true))))
-        // reset_goodwill (Clear Sky Enhanced Edition, for the dead: RELATION_REGISTRY::ClearRelations).
-        .function("reset_goodwill", f!(|s| {
+        }),
+    )
+    .function("goodwill", f!(|s| goodwill(s, None)))
+    .function("set_goodwill", f!(|s| goodwill(s, Some(false))))
+    .function("change_goodwill", f!(|s| goodwill(s, Some(true))))
+    // reset_goodwill (Clear Sky Enhanced Edition, for the dead: RELATION_REGISTRY::ClearRelations).
+    .function(
+        "reset_goodwill",
+        f!(|s| {
             let (core, object) = this_core(s)?;
             if let Some(alife) = core.alife() {
                 alife.clear_relations(object.borrow().desc.id);
             }
             Ok(0)
-        }))
-        // community_goodwill and its kin: the community's goodwill toward this one.
-        .function("community_goodwill", f!(|s| community_goodwill(s, None)))
-        .function("set_community_goodwill", f!(|s| community_goodwill(s, Some(false))))
-        .function("change_community_goodwill", f!(|s| community_goodwill(s, Some(true))))
-        .function("take_items_enabled", flag!(take_items_enabled))
-        .function("can_select_weapon", flag!(can_select_weapon))
-        .function("team", f!(|s| team_number(s, 0)))
-        .function("squad", f!(|s| team_number(s, 1)))
-        .function("group", f!(|s| team_number(s, 2)))
-        .function("change_team", f!(|s| {
+        }),
+    )
+    // community_goodwill and its kin: the community's goodwill toward this one.
+    .function("community_goodwill", f!(|s| community_goodwill(s, None)))
+    .function(
+        "set_community_goodwill",
+        f!(|s| community_goodwill(s, Some(false))),
+    )
+    .function(
+        "change_community_goodwill",
+        f!(|s| community_goodwill(s, Some(true))),
+    )
+    .function("take_items_enabled", flag!(take_items_enabled))
+    .function("can_select_weapon", flag!(can_select_weapon))
+    .function("team", f!(|s| team_number(s, 0)))
+    .function("squad", f!(|s| team_number(s, 1)))
+    .function("group", f!(|s| team_number(s, 2)))
+    .function(
+        "change_team",
+        f!(|s| {
             let (core, object) = this_core(s)?;
             let id = object.borrow().desc.id;
             if let Some(creature) = server_of(core, id, Kind::Creature) {
@@ -823,94 +1082,232 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
                 c.group = int(s, 4) as u8;
             }
             Ok(0)
-        }))
-        // info_add and info_clear: the debug text over its head (shown by X-Ray's debug builds only).
-        .function("info_add", nothing)
-        .function("info_clear", nothing)
-        .function("money", f!(money))
-        .function("give_money", f!(give_money))
-        // get_visual_name: its model (the server object's).
-        .function("get_visual_name", f!(|s| {
+        }),
+    )
+    // info_add and info_clear: the debug text over its head (shown by X-Ray's debug builds only).
+    .function("info_add", nothing)
+    .function("info_clear", nothing)
+    .function("money", f!(money))
+    .function("give_money", f!(give_money))
+    // get_visual_name: its model (the server object's).
+    .function(
+        "get_visual_name",
+        f!(|s| {
             let (core, object) = this_core(s)?;
             let id = object.borrow().desc.id;
-            let name = server_of(core, id, Kind::Creature).map_or_else(String::new, |creature| creature.borrow().visual_name.clone());
+            let name = server_of(core, id, Kind::Creature).map_or_else(String::new, |creature| {
+                creature.borrow().visual_name.clone()
+            });
             text(s, &name)
-        }))
-        // Talking and trading (CInventoryOwner, CAI_Trader): the flags and dialogs the scripts set.
-        .function("is_talk_enabled", f!(|s| { let v = read(s, |o| o.talk_enabled)?; boolean(s, v) }))
-        .function("enable_talk", f!(|s| write(s, |o| o.talk_enabled = true)))
-        .function("disable_talk", f!(|s| write(s, |o| o.talk_enabled = false)))
-        .function("allow_break_talk_dialog", f!(|s| { let value = s.boolean(2); write(s, |o| o.break_talk_allowed = value) }))
-        .function("enable_trade", f!(|s| write(s, |o| o.trade_enabled = true)))
-        .function("disable_trade", f!(|s| write(s, |o| o.trade_enabled = false)))
-        .function("is_trade_enabled", f!(|s| { let v = read(s, |o| o.trade_enabled)?; boolean(s, v) }))
-        .function("set_start_dialog", f!(|s| { let dialog = s.string_lenient(2); write(s, |o| o.start_dialog = dialog) }))
-        .function("restore_default_start_dialog", f!(|s| write(s, |o| o.start_dialog.clear())))
-        .function("set_tip_text", f!(|s| { let tip = s.string_lenient(2); write(s, |o| o.tip_text = tip) }))
-        .function("set_tip_text_default", f!(|s| write(s, |o| o.tip_text.clear())))
-        .function("memory_visible_objects", f!(no_memories))
-        .function("memory_sound_objects", f!(no_memories))
-        .function("memory_hit_objects", f!(no_memories))
-        // CStalkerMovementManager's script functions: the states asked for are the states it's in.
-        .function("set_body_state", state!(set body_state))
-        .function("set_movement_type", state!(set movement_type))
-        .function("set_mental_state", state!(set mental_state))
-        .function("body_state", state!(get body_state))
-        .function("target_body_state", state!(get body_state))
-        .function("movement_type", state!(get movement_type))
-        .function("target_movement_type", state!(get movement_type))
-        .function("mental_state", state!(get mental_state))
-        .function("target_mental_state", state!(get mental_state))
-        .function("set_path_type", state!(set path_type))
-        .function("path_type", state!(get path_type))
-        .function("set_detail_path_type", state!(set detail_path_type))
-        .function("detail_path_type", state!(get detail_path_type))
-        .function("set_dest_level_vertex_id", f!(|s| { let vertex = unsigned(s, 2); write(s, |o| o.person.dest_level_vertex = vertex) }))
-        .function("level_vertex_id_dest", f!(|s| { let v = read(s, |o| o.person.dest_level_vertex)?; number(s, f64::from(v)) }))
-        // (): none; (position or nil): there, or none.
-        .function("set_desired_position", f!(|s| { let position = s.get::<Fvector>(2).ok(); write(s, |o| o.person.desired_position = position) }))
-        .function("set_desired_direction", f!(|s| { let direction = s.get::<Fvector>(2).ok(); write(s, |o| o.person.desired_direction = direction) }))
-        .function("set_patrol_path", f!(|s| {
-            let (path, start, route, random) = (s.string_lenient(2), int(s, 3), int(s, 4), s.boolean(5));
+        }),
+    )
+    // Talking and trading (CInventoryOwner, CAI_Trader): the flags and dialogs the scripts set.
+    .function(
+        "is_talk_enabled",
+        f!(|s| {
+            let v = read(s, |o| o.talk_enabled)?;
+            boolean(s, v)
+        }),
+    )
+    .function("enable_talk", f!(|s| write(s, |o| o.talk_enabled = true)))
+    .function("disable_talk", f!(|s| write(s, |o| o.talk_enabled = false)))
+    .function(
+        "allow_break_talk_dialog",
+        f!(|s| {
+            let value = s.boolean(2);
+            write(s, |o| o.break_talk_allowed = value)
+        }),
+    )
+    .function("enable_trade", f!(|s| write(s, |o| o.trade_enabled = true)))
+    .function(
+        "disable_trade",
+        f!(|s| write(s, |o| o.trade_enabled = false)),
+    )
+    .function(
+        "is_trade_enabled",
+        f!(|s| {
+            let v = read(s, |o| o.trade_enabled)?;
+            boolean(s, v)
+        }),
+    )
+    .function(
+        "set_start_dialog",
+        f!(|s| {
+            let dialog = s.string_lenient(2);
+            write(s, |o| o.start_dialog = dialog)
+        }),
+    )
+    .function(
+        "restore_default_start_dialog",
+        f!(|s| write(s, |o| o.start_dialog.clear())),
+    )
+    .function(
+        "set_tip_text",
+        f!(|s| {
+            let tip = s.string_lenient(2);
+            write(s, |o| o.tip_text = tip)
+        }),
+    )
+    .function(
+        "set_tip_text_default",
+        f!(|s| write(s, |o| o.tip_text.clear())),
+    )
+    .function("memory_visible_objects", f!(no_memories))
+    .function("memory_sound_objects", f!(no_memories))
+    .function("memory_hit_objects", f!(no_memories))
+    // CStalkerMovementManager's script functions: the states asked for are the states it's in.
+    .function("set_body_state", state!(set body_state))
+    .function("set_movement_type", state!(set movement_type))
+    .function("set_mental_state", state!(set mental_state))
+    .function("body_state", state!(get body_state))
+    .function("target_body_state", state!(get body_state))
+    .function("movement_type", state!(get movement_type))
+    .function("target_movement_type", state!(get movement_type))
+    .function("mental_state", state!(get mental_state))
+    .function("target_mental_state", state!(get mental_state))
+    .function("set_path_type", state!(set path_type))
+    .function("path_type", state!(get path_type))
+    .function("set_detail_path_type", state!(set detail_path_type))
+    .function("detail_path_type", state!(get detail_path_type))
+    .function(
+        "set_dest_level_vertex_id",
+        f!(|s| {
+            let vertex = unsigned(s, 2);
+            write(s, |o| o.person.dest_level_vertex = vertex)
+        }),
+    )
+    .function(
+        "level_vertex_id_dest",
+        f!(|s| {
+            let v = read(s, |o| o.person.dest_level_vertex)?;
+            number(s, f64::from(v))
+        }),
+    )
+    // (): none; (position or nil): there, or none.
+    .function(
+        "set_desired_position",
+        f!(|s| {
+            let position = s.get::<Fvector>(2).ok();
+            write(s, |o| o.person.desired_position = position)
+        }),
+    )
+    .function(
+        "set_desired_direction",
+        f!(|s| {
+            let direction = s.get::<Fvector>(2).ok();
+            write(s, |o| o.person.desired_direction = direction)
+        }),
+    )
+    .function(
+        "set_patrol_path",
+        f!(|s| {
+            let (path, start, route, random) =
+                (s.string_lenient(2), int(s, 3), int(s, 4), s.boolean(5));
             write(s, |o| {
                 o.person.patrol_path = path;
                 o.person.patrol_start = start;
                 o.person.patrol_route = route;
                 o.person.patrol_random = random;
             })
-        }))
-        .function("patrol", f!(|s| { let v = read(s, |o| o.person.patrol_path.clone())?; text(s, &v) }))
-        // path_completed: no path is walked by the scripts' wishes yet, so none is ever under way.
-        .function("path_completed", f!(|s| { this(s)?; boolean(s, true) }))
-        .function("patrol_path_make_inactual", nothing)
-        .function("inactualize_patrol_path", nothing)
-        .function("set_dest_game_vertex_id", f!(|s| { let vertex = int(s, 2) as u16; write(s, |o| o.person.dest_game_vertex = vertex) }))
-        // is_there_items_to_pickup: no items are seen yet (CAI_Stalker's m_item_manager has none).
-        .function("is_there_items_to_pickup", answers_false)
-        .function("movement_enabled", flag!(person.movement_enabled))
-        .function("is_body_turning", answers_false)
-        .function("set_movement_selection_type", nothing)
-        // (special_danger_move(): false; special_danger_move(value): kept nowhere.)
-        .function("special_danger_move", f!(|s| if s.top() >= 2 { Ok(0) } else { boolean(s, false) }))
-        .function("group_throw_time_interval", nothing)
-        .function("accessible", f!(accessible))
-        .function("accessible_nearest", f!(accessible_nearest))
-        .function("set_sight", f!(set_sight))
-        .function("sight_params", f!(sight_params))
-        .function("add_animation", f!(add_animation))
-        .function("clear_animations", f!(|s| write(s, |o| o.person.animations.clear())))
-        .function("animation_count", f!(|s| { let v = read(s, |o| o.person.animations.len())?; number(s, v as f64) }))
-        .function("set_item", f!(set_item))
-        .function("best_weapon", f!(|s| { this(s)?; nil(s) }))
-        .function("weapon_strapped", answers_false)
-        .function("weapon_unstrapped", f!(|s| { this(s)?; boolean(s, true) }))
-        .function("is_weapon_going_to_be_strapped", answers_false)
-        // No memory or sight yet: no enemy, danger, or smart cover.
-        .function("best_enemy", f!(|s| { this(s)?; nil(s) }))
-        .function("best_danger", f!(|s| { this(s)?; nil(s) }))
-        .function("in_smart_cover", answers_false)
-        // (use_smart_covers_only(): false; use_smart_covers_only(value): kept nowhere.)
-        .function("use_smart_covers_only", f!(|s| if s.top() >= 2 { Ok(0) } else { boolean(s, false) }))
+        }),
+    )
+    .function(
+        "patrol",
+        f!(|s| {
+            let v = read(s, |o| o.person.patrol_path.clone())?;
+            text(s, &v)
+        }),
+    )
+    // path_completed: no path is walked by the scripts' wishes yet, so none is ever under way.
+    .function(
+        "path_completed",
+        f!(|s| {
+            this(s)?;
+            boolean(s, true)
+        }),
+    )
+    .function("patrol_path_make_inactual", nothing)
+    .function("inactualize_patrol_path", nothing)
+    .function(
+        "set_dest_game_vertex_id",
+        f!(|s| {
+            let vertex = int(s, 2) as u16;
+            write(s, |o| o.person.dest_game_vertex = vertex)
+        }),
+    )
+    // is_there_items_to_pickup: no items are seen yet (CAI_Stalker's m_item_manager has none).
+    .function("is_there_items_to_pickup", answers_false)
+    .function("movement_enabled", flag!(person.movement_enabled))
+    .function("is_body_turning", answers_false)
+    .function("set_movement_selection_type", nothing)
+    // (special_danger_move(): false; special_danger_move(value): kept nowhere.)
+    .function(
+        "special_danger_move",
+        f!(|s| if s.top() >= 2 {
+            Ok(0)
+        } else {
+            boolean(s, false)
+        }),
+    )
+    .function("group_throw_time_interval", nothing)
+    .function("accessible", f!(accessible))
+    .function("accessible_nearest", f!(accessible_nearest))
+    .function("set_sight", f!(set_sight))
+    .function("sight_params", f!(sight_params))
+    .function("add_animation", f!(add_animation))
+    .function(
+        "clear_animations",
+        f!(|s| write(s, |o| o.person.animations.clear())),
+    )
+    .function(
+        "animation_count",
+        f!(|s| {
+            let v = read(s, |o| o.person.animations.len())?;
+            number(s, v as f64)
+        }),
+    )
+    .function("set_item", f!(set_item))
+    .function(
+        "best_weapon",
+        f!(|s| {
+            this(s)?;
+            nil(s)
+        }),
+    )
+    .function("weapon_strapped", answers_false)
+    .function(
+        "weapon_unstrapped",
+        f!(|s| {
+            this(s)?;
+            boolean(s, true)
+        }),
+    )
+    .function("is_weapon_going_to_be_strapped", answers_false)
+    // No memory or sight yet: no enemy, danger, or smart cover.
+    .function(
+        "best_enemy",
+        f!(|s| {
+            this(s)?;
+            nil(s)
+        }),
+    )
+    .function(
+        "best_danger",
+        f!(|s| {
+            this(s)?;
+            nil(s)
+        }),
+    )
+    .function("in_smart_cover", answers_false)
+    // (use_smart_covers_only(): false; use_smart_covers_only(value): kept nowhere.)
+    .function(
+        "use_smart_covers_only",
+        f!(|s| if s.top() >= 2 {
+            Ok(0)
+        } else {
+            boolean(s, false)
+        }),
+    )
 }
 
 fn character_rank(stack: &mut Stack) -> Result<i32, String> {
@@ -927,7 +1324,9 @@ pub fn register_people(lua: &mut Lua) -> Result<(), String> {
         .property(
             "m_object",
             f!(|s| {
-                let object = s.with(1, |p: &SightParams| p.object.clone()).map_err(|_| QUIET.to_string())?;
+                let object = s
+                    .with(1, |p: &SightParams| p.object.clone())
+                    .map_err(|_| QUIET.to_string())?;
                 match object {
                     Some(object) => s.push_object(ObjectHandle(object))?,
                     None => s.push(&Value::Nil),
@@ -936,13 +1335,39 @@ pub fn register_people(lua: &mut Lua) -> Result<(), String> {
             }),
             None,
         )
-        .property("m_vector", f!(|s| { let v = s.with(1, |p: &SightParams| p.vector).map_err(|_| QUIET.to_string())?; s.push_object(v)?; Ok(1) }), None)
-        .property("m_sight_type", f!(|s| { let v = s.with(1, |p: &SightParams| p.sight_type).map_err(|_| QUIET.to_string())?; number(s, f64::from(v)) }), None)
+        .property(
+            "m_vector",
+            f!(|s| {
+                let v = s
+                    .with(1, |p: &SightParams| p.vector)
+                    .map_err(|_| QUIET.to_string())?;
+                s.push_object(v)?;
+                Ok(1)
+            }),
+            None,
+        )
+        .property(
+            "m_sight_type",
+            f!(|s| {
+                let v = s
+                    .with(1, |p: &SightParams| p.sight_type)
+                    .map_err(|_| QUIET.to_string())?;
+                number(s, f64::from(v))
+            }),
+            None,
+        )
         .register()?;
     lua.class::<MonsterHitInfo>("MonsterHitInfo")
         .property("who", nil, None)
         .property("time", |s| number(s, 0.0), None)
-        .property("direction", |s| { s.push_object(Fvector::default())?; Ok(1) }, None)
+        .property(
+            "direction",
+            |s| {
+                s.push_object(Fvector::default())?;
+                Ok(1)
+            },
+            None,
+        )
         .register()
 }
 
@@ -955,21 +1380,53 @@ mod tests {
     const SYSTEM: &str = "[actor]\nclass = O_ACTOR\n[dog]\nclass = AI_DOG_R\n[game_relations]\nattitude_neutal_threshold = -400\nattitude_friend_threshold = 500\n";
 
     fn game() -> crate::Engine {
-        let (mut engine, log) = engine(&[("configs/system.ltx", SYSTEM), ("configs/alife.ltx", "[alife]\n"), ("scripts/_g.script", "function start_game_callback() end")]);
+        let (mut engine, log) = engine(&[
+            ("configs/system.ltx", SYSTEM),
+            ("configs/alife.ltx", "[alife]\n"),
+            ("scripts/_g.script", "function start_game_callback() end"),
+        ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
         engine.lua().run_str("local dog = alife():create('dog', vector():set(3, 0, 4), 0, 0) dog.team = 5 dog.squad = 6 dog.group = 7").unwrap();
-        engine.spawn_object(ObjectSpawn { id: 0, name: "actor".into(), section: "actor".into(), ..ObjectSpawn::default() }).unwrap();
-        engine.spawn_object(ObjectSpawn { id: 1, name: "dog".into(), section: "dog".into(), ..ObjectSpawn::default() }).unwrap();
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 0,
+                name: "actor".into(),
+                section: "actor".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
+        engine
+            .spawn_object(ObjectSpawn {
+                id: 1,
+                name: "dog".into(),
+                section: "dog".into(),
+                ..ObjectSpawn::default()
+            })
+            .unwrap();
         engine
     }
 
     fn run(engine: &mut crate::Engine, code: &str) -> Vec<Value> {
-        engine.lua().run_str(&format!("local actor, dog = level.object_by_id(0), level.object_by_id(1) {code}")).unwrap()
+        engine
+            .lua()
+            .run_str(&format!(
+                "local actor, dog = level.object_by_id(0), level.object_by_id(1) {code}"
+            ))
+            .unwrap()
     }
 
     fn numbers(values: Vec<Value>) -> Vec<f64> {
-        values.into_iter().map(|v| if let Value::Number(n) = v { (n * 1000.0).round() / 1000.0 } else { f64::NAN }).collect()
+        values
+            .into_iter()
+            .map(|v| {
+                if let Value::Number(n) = v {
+                    (n * 1000.0).round() / 1000.0
+                } else {
+                    f64::NAN
+                }
+            })
+            .collect()
     }
 
     #[test]
@@ -977,12 +1434,18 @@ mod tests {
         let mut engine = game();
         // A monster's health is its server object's; the rest are the level object's own.
         assert_eq!(numbers(run(&mut engine, "dog.health = -0.25 dog.psy_health = -0.5 dog.radiation = 0.3 dog.morale = -2 dog.power = 5 return dog.health, dog.psy_health, dog.radiation, dog.morale, dog.power, dog.bleeding")), vec![0.75, 0.5, 0.3, 0.0, 1.0, 0.0]);
-        assert_eq!(engine.alife().unwrap().object(1).unwrap().borrow().health, 0.75);
+        assert_eq!(
+            engine.alife().unwrap().object(1).unwrap().borrow().health,
+            0.75
+        );
         // Without a player the actor's are its object's too, and its health is its server object's.
         assert_eq!(numbers(run(&mut engine, "actor.health = -0.5 return actor.health, dog:team(), dog:squad(), dog:group(), actor:money(), dog:rank()")), vec![0.5, 5.0, 6.0, 7.0, 0.0, 0.0]);
         run(&mut engine, "dog:change_team(1, 2, 3)");
         let dog = engine.alife().unwrap().object(1).unwrap();
-        assert_eq!((dog.borrow().team, dog.borrow().squad, dog.borrow().group), (1, 2, 3));
+        assert_eq!(
+            (dog.borrow().team, dog.borrow().squad, dog.borrow().group),
+            (1, 2, 3)
+        );
     }
 
     #[test]
@@ -1023,9 +1486,21 @@ mod tests {
         );
         // Looking at an object; back to the base restrictions; no memories to walk.
         let seen = run(&mut engine, "dog:set_sight(actor, true, true) dog:remove_all_restrictions() local n = 0 for _ in dog:memory_visible_objects() do n = n + 1 end local s = dog:sight_params() return s.m_sight_type, s.m_object:id(), dog:out_restrictions(), n");
-        assert_eq!(seen, vec![Value::Number(9.0), Value::Number(0.0), Value::Str(String::new()), Value::Number(0.0)]);
+        assert_eq!(
+            seen,
+            vec![
+                Value::Number(9.0),
+                Value::Number(0.0),
+                Value::Str(String::new()),
+                Value::Number(0.0)
+            ]
+        );
         let dog = engine.find_object(1).unwrap();
-        assert!(dog.borrow().person.desired_position.is_none() && dog.borrow().start_dialog == "hello" && dog.borrow().person.sight_torso);
+        assert!(
+            dog.borrow().person.desired_position.is_none()
+                && dog.borrow().start_dialog == "hello"
+                && dog.borrow().person.sight_torso
+        );
     }
 
     #[test]

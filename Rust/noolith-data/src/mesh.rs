@@ -46,7 +46,11 @@ pub fn to_unreal(x: f32, y: f32, z: f32) -> Vec3 {
 }
 
 pub fn to_unreal_scaled(x: f32, y: f32, z: f32, scale: f32) -> Vec3 {
-    Vec3 { x: z * scale, y: x * scale, z: y * scale }
+    Vec3 {
+        x: z * scale,
+        y: x * scale,
+        z: y * scale,
+    }
 }
 
 pub fn to_unreal_dir(x: f32, y: f32, z: f32) -> Vec3 {
@@ -128,7 +132,12 @@ pub struct MeshBone {
 
 impl Default for MeshBone {
     fn default() -> MeshBone {
-        MeshBone { name: String::new(), parent: -1, position: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] }
+        MeshBone {
+            name: String::new(),
+            parent: -1,
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }
     }
 }
 
@@ -160,7 +169,10 @@ impl Mesh {
         let index_base = self.indices.len() as u32;
         self.vertices.extend_from_slice(&other.vertices);
         if !other.skin.is_empty() || !self.skin.is_empty() {
-            let unskinned = NmeshSkin { bones: [0; 4], weights: [255, 0, 0, 0] };
+            let unskinned = NmeshSkin {
+                bones: [0; 4],
+                weights: [255, 0, 0, 0],
+            };
             self.skin.resize(vertex_base as usize, unskinned);
             if other.skin.is_empty() {
                 self.skin.resize(self.vertices.len(), unskinned);
@@ -168,11 +180,20 @@ impl Mesh {
                 self.skin.extend_from_slice(&other.skin);
             }
         }
-        self.indices.extend(other.indices.iter().map(|i| i.wrapping_add(vertex_base)));
+        self.indices
+            .extend(other.indices.iter().map(|i| i.wrapping_add(vertex_base)));
         for s in &other.sections {
-            let material = other.materials.get(s.material_index as usize).cloned().unwrap_or_default();
+            let material = other
+                .materials
+                .get(s.material_index as usize)
+                .cloned()
+                .unwrap_or_default();
             let material_index = self.add_material(&material);
-            self.sections.push(NmeshSection { first_index: s.first_index.wrapping_add(index_base), index_count: s.index_count, material_index });
+            self.sections.push(NmeshSection {
+                first_index: s.first_index.wrapping_add(index_base),
+                index_count: s.index_count,
+                material_index,
+            });
         }
         self.flags |= other.flags;
     }
@@ -182,13 +203,22 @@ impl Mesh {
         let mut by_material: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for s in &self.sections {
             let first = (s.first_index as usize).min(self.indices.len());
-            let end = first.saturating_add(s.index_count as usize).min(self.indices.len());
-            by_material.entry(s.material_index).or_default().extend_from_slice(&self.indices[first..end]);
+            let end = first
+                .saturating_add(s.index_count as usize)
+                .min(self.indices.len());
+            by_material
+                .entry(s.material_index)
+                .or_default()
+                .extend_from_slice(&self.indices[first..end]);
         }
         self.indices.clear();
         self.sections.clear();
         for (material, indices) in by_material {
-            self.sections.push(NmeshSection { first_index: self.indices.len() as u32, index_count: indices.len() as u32, material_index: material });
+            self.sections.push(NmeshSection {
+                first_index: self.indices.len() as u32,
+                index_count: indices.len() as u32,
+                material_index: material,
+            });
             self.indices.extend(indices);
         }
     }
@@ -214,14 +244,30 @@ pub fn compute_tangents(mesh: &mut Mesh) {
     let mut bit = vec![0.0f32; count * 3];
     let mut t = 0usize;
     while t + 2 < mesh.indices.len() {
-        let i = [mesh.indices[t] as usize, mesh.indices[t + 1] as usize, mesh.indices[t + 2] as usize];
+        let i = [
+            mesh.indices[t] as usize,
+            mesh.indices[t + 1] as usize,
+            mesh.indices[t + 2] as usize,
+        ];
         t += 3;
         if i.iter().any(|&index| index >= count) {
             continue;
         }
-        let (a, b, c) = (mesh.vertices[i[0]], mesh.vertices[i[1]], mesh.vertices[i[2]]);
-        let e1 = [b.position[0] - a.position[0], b.position[1] - a.position[1], b.position[2] - a.position[2]];
-        let e2 = [c.position[0] - a.position[0], c.position[1] - a.position[1], c.position[2] - a.position[2]];
+        let (a, b, c) = (
+            mesh.vertices[i[0]],
+            mesh.vertices[i[1]],
+            mesh.vertices[i[2]],
+        );
+        let e1 = [
+            b.position[0] - a.position[0],
+            b.position[1] - a.position[1],
+            b.position[2] - a.position[2],
+        ];
+        let e2 = [
+            c.position[0] - a.position[0],
+            c.position[1] - a.position[1],
+            c.position[2] - a.position[2],
+        ];
         let (du1, dv1) = (b.uv0[0] - a.uv0[0], b.uv0[1] - a.uv0[1]);
         let (du2, dv2) = (c.uv0[0] - a.uv0[0], c.uv0[1] - a.uv0[1]);
         let det = du1 * dv2 - du2 * dv1;
@@ -249,14 +295,26 @@ pub fn compute_tangents(mesh: &mut Mesh) {
         if t[0] * t[0] + t[1] * t[1] + t[2] * t[2] < 1e-12 {
             // Any vector perpendicular to the normal
             let flat = n[2].abs() < 0.9;
-            let up = [if flat { 0.0 } else { 1.0 }, 0.0, if flat { 1.0 } else { 0.0 }];
+            let up = [
+                if flat { 0.0 } else { 1.0 },
+                0.0,
+                if flat { 1.0 } else { 0.0 },
+            ];
             t[0] = up[1] * n[2] - up[2] * n[1];
             t[1] = up[2] * n[0] - up[0] * n[2];
             t[2] = up[0] * n[1] - up[1] * n[0];
         }
         normalize(&mut t);
-        let c = [n[1] * t[2] - n[2] * t[1], n[2] * t[0] - n[0] * t[2], n[0] * t[1] - n[1] * t[0]];
-        let sign = if (c[0] * bit[v * 3] + c[1] * bit[v * 3 + 1] + c[2] * bit[v * 3 + 2]) < 0.0 { -1.0 } else { 1.0 };
+        let c = [
+            n[1] * t[2] - n[2] * t[1],
+            n[2] * t[0] - n[0] * t[2],
+            n[0] * t[1] - n[1] * t[0],
+        ];
+        let sign = if (c[0] * bit[v * 3] + c[1] * bit[v * 3 + 1] + c[2] * bit[v * 3 + 2]) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
         vertex.tangent = [t[0], t[1], t[2], sign];
     }
 }
@@ -298,10 +356,28 @@ pub(crate) fn put_string(out: &mut Vec<u8>, text: &str) {
 }
 
 pub fn write_nmesh(mesh: &Mesh) -> Vec<u8> {
-    let flags = mesh.flags | if mesh.skin.is_empty() { 0 } else { NMESH_FLAG_SKINNED };
+    let flags = mesh.flags
+        | if mesh.skin.is_empty() {
+            0
+        } else {
+            NMESH_FLAG_SKINNED
+        };
     let (bounds_min, bounds_max) = compute_bounds(mesh);
-    let mut out = Vec::with_capacity(NMESH_HEADER_SIZE + mesh.vertices.len() * (NMESH_VERTEX_SIZE + NMESH_SKIN_SIZE) + mesh.indices.len() * 4);
-    for value in [NMESH_MAGIC, NMESH_VERSION, flags, mesh.vertices.len() as u32, mesh.indices.len() as u32, mesh.sections.len() as u32, mesh.materials.len() as u32, mesh.bones.len() as u32] {
+    let mut out = Vec::with_capacity(
+        NMESH_HEADER_SIZE
+            + mesh.vertices.len() * (NMESH_VERTEX_SIZE + NMESH_SKIN_SIZE)
+            + mesh.indices.len() * 4,
+    );
+    for value in [
+        NMESH_MAGIC,
+        NMESH_VERSION,
+        flags,
+        mesh.vertices.len() as u32,
+        mesh.indices.len() as u32,
+        mesh.sections.len() as u32,
+        mesh.materials.len() as u32,
+        mesh.bones.len() as u32,
+    ] {
         put_u32(&mut out, value);
     }
     put_floats(&mut out, &bounds_min);
@@ -444,18 +520,58 @@ pub fn shader_blend_from_shader(shader: &str) -> ShaderBlend {
     }
     // A shader the games don't have (mods): guess from the name.
     if s.contains("wallmark") || s.contains("wmark") {
-        return ShaderBlend { blend: TRANSLUCENT, flags: if s.contains("blend") { 0 } else { MATERIAL_MODULATE } };
+        return ShaderBlend {
+            blend: TRANSLUCENT,
+            flags: if s.contains("blend") {
+                0
+            } else {
+                MATERIAL_MODULATE
+            },
+        };
     }
-    if ["lightplane", "_add", "\\add", "xadd", "glow", "flare"].iter().any(|key| s.contains(key)) {
-        return ShaderBlend { blend: TRANSLUCENT, flags: MATERIAL_ADDITIVE };
+    if ["lightplane", "_add", "\\add", "xadd", "glow", "flare"]
+        .iter()
+        .any(|key| s.contains(key))
+    {
+        return ShaderBlend {
+            blend: TRANSLUCENT,
+            flags: MATERIAL_ADDITIVE,
+        };
     }
-    if ["glass", "window", "transparent", "water", "_trans", "translucent", "lens", "distort"].iter().any(|key| s.contains(key)) && !s.contains("aref") {
-        return ShaderBlend { blend: TRANSLUCENT, flags: 0 };
+    if [
+        "glass",
+        "window",
+        "transparent",
+        "water",
+        "_trans",
+        "translucent",
+        "lens",
+        "distort",
+    ]
+    .iter()
+    .any(|key| s.contains(key))
+        && !s.contains("aref")
+    {
+        return ShaderBlend {
+            blend: TRANSLUCENT,
+            flags: 0,
+        };
     }
-    if ["aref", "alpha", "branch", "leaf", "leaves", "grass", "tree", "fence", "detail"].iter().any(|key| s.contains(key)) {
-        return ShaderBlend { blend: MASKED, flags: 0 };
+    if [
+        "aref", "alpha", "branch", "leaf", "leaves", "grass", "tree", "fence", "detail",
+    ]
+    .iter()
+    .any(|key| s.contains(key))
+    {
+        return ShaderBlend {
+            blend: MASKED,
+            flags: 0,
+        };
     }
-    ShaderBlend { blend: OPAQUE, flags: 0 }
+    ShaderBlend {
+        blend: OPAQUE,
+        flags: 0,
+    }
 }
 
 pub fn blend_mode_from_shader(shader: &str) -> BlendMode {
@@ -473,7 +589,11 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
     let mut max = [f32::MIN; 3];
     for v in &mesh.vertices {
         // Unreal (cm, X fwd, Y right, Z up, left-handed) -> X-Ray -> glTF (m, Y up, right-handed: z negated)
-        let p = [v.position[1] / 100.0, v.position[2] / 100.0, -v.position[0] / 100.0];
+        let p = [
+            v.position[1] / 100.0,
+            v.position[2] / 100.0,
+            -v.position[0] / 100.0,
+        ];
         put_floats(&mut bin, &p);
         for k in 0..3 {
             if p[k] < min[k] {
@@ -495,7 +615,12 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
     let mut index_offsets = Vec::new();
     for s in &mesh.sections {
         index_offsets.push(bin.len());
-        let index = |at: u32| mesh.indices.get(s.first_index as usize + at as usize).copied().unwrap_or(0);
+        let index = |at: u32| {
+            mesh.indices
+                .get(s.first_index as usize + at as usize)
+                .copied()
+                .unwrap_or(0)
+        };
         let mut t = 0u32;
         while t + 2 < s.index_count {
             // Mirroring z flips handedness, so reverse winding.
@@ -530,7 +655,11 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
         count * 8
     );
     for (i, s) in mesh.sections.iter().enumerate() {
-        json += &format!(",{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34963}}", index_offsets[i], (s.index_count / 3) as usize * 12);
+        json += &format!(
+            ",{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34963}}",
+            index_offsets[i],
+            (s.index_count / 3) as usize * 12
+        );
     }
     json += "],\"accessors\":[";
     let g = |value: f32| format_g(f64::from(if count != 0 { value } else { 0.0 }), 6);
@@ -544,10 +673,17 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
         g(max[1]),
         g(max[2])
     );
-    json += &format!("{{\"bufferView\":1,\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}},");
-    json += &format!("{{\"bufferView\":2,\"componentType\":5126,\"count\":{count},\"type\":\"VEC2\"}}");
+    json += &format!(
+        "{{\"bufferView\":1,\"componentType\":5126,\"count\":{count},\"type\":\"VEC3\"}},"
+    );
+    json +=
+        &format!("{{\"bufferView\":2,\"componentType\":5126,\"count\":{count},\"type\":\"VEC2\"}}");
     for (i, s) in mesh.sections.iter().enumerate() {
-        json += &format!(",{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}", 3 + i, (s.index_count / 3) * 3);
+        json += &format!(
+            ",{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}",
+            3 + i,
+            (s.index_count / 3) * 3
+        );
     }
     json += "],\"materials\":[";
     for (i, m) in mesh.materials.iter().enumerate() {
@@ -557,7 +693,13 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
             BlendMode::Translucent => ",\"alphaMode\":\"BLEND\"",
             BlendMode::Opaque => "",
         };
-        json += &format!("{}{{\"name\":\"{}\",\"doubleSided\":{}{}}}", if i != 0 { "," } else { "" }, escape(&format!("{texture} | {}", m.shader)), m.flags & MATERIAL_TWO_SIDED != 0, alpha);
+        json += &format!(
+            "{}{{\"name\":\"{}\",\"doubleSided\":{}{}}}",
+            if i != 0 { "," } else { "" },
+            escape(&format!("{texture} | {}", m.shader)),
+            m.flags & MATERIAL_TWO_SIDED != 0,
+            alpha
+        );
     }
     if mesh.materials.is_empty() {
         json += "{\"name\":\"default\"}";
@@ -592,36 +734,102 @@ mod tests {
     #[test]
     fn position_xray_to_unreal() {
         // X-Ray (x right, y up, z forward, metres) -> Unreal (X forward, Y right, Z up, cm)
-        assert_eq!(to_unreal(1.0, 2.0, 3.0), Vec3 { x: 300.0, y: 100.0, z: 200.0 });
-        assert_eq!(to_unreal_dir(1.0, 2.0, 3.0), Vec3 { x: 3.0, y: 1.0, z: 2.0 });
+        assert_eq!(
+            to_unreal(1.0, 2.0, 3.0),
+            Vec3 {
+                x: 300.0,
+                y: 100.0,
+                z: 200.0
+            }
+        );
+        assert_eq!(
+            to_unreal_dir(1.0, 2.0, 3.0),
+            Vec3 {
+                x: 3.0,
+                y: 1.0,
+                z: 2.0
+            }
+        );
     }
 
     #[test]
     fn blend_modes_from_shader_names() {
-        assert_eq!(blend_mode_from_shader("def_shaders\\def_aref"), BlendMode::Masked);
-        assert_eq!(blend_mode_from_shader("models\\window"), BlendMode::Translucent);
+        assert_eq!(
+            blend_mode_from_shader("def_shaders\\def_aref"),
+            BlendMode::Masked
+        );
+        assert_eq!(
+            blend_mode_from_shader("models\\window"),
+            BlendMode::Translucent
+        );
         assert_eq!(blend_mode_from_shader("models\\model"), BlendMode::Opaque);
         let wallmark = shader_blend_from_shader("effects\\wallmarkmult");
         let lightplanes = shader_blend_from_shader("Effects/LightPlanes");
-        assert!(wallmark.blend == BlendMode::Translucent && wallmark.flags & MATERIAL_MODULATE != 0);
-        assert!(lightplanes.blend == BlendMode::Translucent && lightplanes.flags & MATERIAL_ADDITIVE != 0);
-        assert_eq!(shader_blend_from_shader("effects\\wallmarkblend"), ShaderBlend { blend: BlendMode::Translucent, flags: 0 });
+        assert!(
+            wallmark.blend == BlendMode::Translucent && wallmark.flags & MATERIAL_MODULATE != 0
+        );
+        assert!(
+            lightplanes.blend == BlendMode::Translucent
+                && lightplanes.flags & MATERIAL_ADDITIVE != 0
+        );
+        assert_eq!(
+            shader_blend_from_shader("effects\\wallmarkblend"),
+            ShaderBlend {
+                blend: BlendMode::Translucent,
+                flags: 0
+            }
+        );
         // Shaders the games don't have: a guess from the name.
-        assert_eq!(shader_blend_from_shader("mod\\my_wmark"), ShaderBlend { blend: BlendMode::Translucent, flags: MATERIAL_MODULATE });
-        assert_eq!(shader_blend_from_shader("mod\\big_glow"), ShaderBlend { blend: BlendMode::Translucent, flags: MATERIAL_ADDITIVE });
-        assert_eq!(blend_mode_from_shader("mod\\window_aref"), BlendMode::Masked);
-        assert_eq!(blend_mode_from_shader("mod\\new_glass"), BlendMode::Translucent);
+        assert_eq!(
+            shader_blend_from_shader("mod\\my_wmark"),
+            ShaderBlend {
+                blend: BlendMode::Translucent,
+                flags: MATERIAL_MODULATE
+            }
+        );
+        assert_eq!(
+            shader_blend_from_shader("mod\\big_glow"),
+            ShaderBlend {
+                blend: BlendMode::Translucent,
+                flags: MATERIAL_ADDITIVE
+            }
+        );
+        assert_eq!(
+            blend_mode_from_shader("mod\\window_aref"),
+            BlendMode::Masked
+        );
+        assert_eq!(
+            blend_mode_from_shader("mod\\new_glass"),
+            BlendMode::Translucent
+        );
         assert_eq!(blend_mode_from_shader("mod\\plain"), BlendMode::Opaque);
     }
 
     fn triangle(material: &str) -> Mesh {
         let mut mesh = Mesh::default();
-        for (position, uv) in [([0.0, 0.0, 0.0], [0.0, 0.0]), ([100.0, 0.0, 0.0], [1.0, 0.0]), ([0.0, 100.0, 0.0], [0.0, 1.0])] {
-            mesh.vertices.push(NmeshVertex { position, normal: [0.0, 0.0, 1.0], uv0: uv, ..NmeshVertex::default() });
+        for (position, uv) in [
+            ([0.0, 0.0, 0.0], [0.0, 0.0]),
+            ([100.0, 0.0, 0.0], [1.0, 0.0]),
+            ([0.0, 100.0, 0.0], [0.0, 1.0]),
+        ] {
+            mesh.vertices.push(NmeshVertex {
+                position,
+                normal: [0.0, 0.0, 1.0],
+                uv0: uv,
+                ..NmeshVertex::default()
+            });
         }
         mesh.indices = vec![0, 1, 2];
-        mesh.sections.push(NmeshSection { first_index: 0, index_count: 3, material_index: 0 });
-        mesh.materials.push(MeshMaterial { shader: material.to_string(), textures: "textures/a,textures/b".to_string(), ..MeshMaterial::default() });
+        mesh.sections.push(NmeshSection {
+            first_index: 0,
+            index_count: 3,
+            material_index: 0,
+        });
+        mesh.materials.push(MeshMaterial {
+            shader: material.to_string(),
+            textures: "textures/a,textures/b".to_string(),
+            ..MeshMaterial::default()
+        });
         mesh
     }
 
@@ -632,10 +840,13 @@ mod tests {
         // (The C++ test's mesh: a triangle, one section, one material with empty strings.)
         let mut plain = mesh.clone();
         plain.materials[0].textures.clear();
-        assert_eq!(write_nmesh(&plain).len(), NMESH_HEADER_SIZE + 3 * NMESH_VERTEX_SIZE + 12 + 12 + 2 + 2 + 4 + 4);
+        assert_eq!(
+            write_nmesh(&plain).len(),
+            NMESH_HEADER_SIZE + 3 * NMESH_VERTEX_SIZE + 12 + 12 + 2 + 2 + 4 + 4
+        );
         assert_eq!(&data[..4], b"NMSH");
         assert_eq!(u32::from_le_bytes(data[12..16].try_into().unwrap()), 3); // vertices
-        // Bounds: min (0, 0, 0), max (100, 100, 0).
+                                                                             // Bounds: min (0, 0, 0), max (100, 100, 0).
         assert_eq!(f32::from_le_bytes(data[44..48].try_into().unwrap()), 100.0);
         assert_eq!(compute_bounds(&Mesh::default()), ([0.0; 3], [0.0; 3]));
         assert_eq!(mesh.triangle_count(), 1);
@@ -645,17 +856,46 @@ mod tests {
     fn appending_merging_and_tangents() {
         let mut mesh = triangle("models\\model");
         let mut skinned = triangle("models\\model");
-        skinned.skin = vec![NmeshSkin { bones: [1, 0, 0, 0], weights: [255, 0, 0, 0] }; 3];
+        skinned.skin = vec![
+            NmeshSkin {
+                bones: [1, 0, 0, 0],
+                weights: [255, 0, 0, 0]
+            };
+            3
+        ];
         skinned.flags = NMESH_FLAG_VERTEX_COLOR;
         mesh.append(&skinned);
         mesh.append(&triangle("glass"));
         mesh.append(&triangle("models\\model"));
-        assert!(mesh.vertices.len() == 12 && mesh.skin.len() == 12 && mesh.materials.len() == 2 && mesh.sections.len() == 4);
-        assert!(mesh.skin[0].weights == [255, 0, 0, 0] && mesh.skin[3].bones[0] == 1 && mesh.flags == NMESH_FLAG_VERTEX_COLOR);
+        assert!(
+            mesh.vertices.len() == 12
+                && mesh.skin.len() == 12
+                && mesh.materials.len() == 2
+                && mesh.sections.len() == 4
+        );
+        assert!(
+            mesh.skin[0].weights == [255, 0, 0, 0]
+                && mesh.skin[3].bones[0] == 1
+                && mesh.flags == NMESH_FLAG_VERTEX_COLOR
+        );
         assert_eq!(mesh.indices[3..6], [3, 4, 5]);
         mesh.merge_sections();
         // Each material once: the three triangles of the first, then the glass.
-        assert_eq!(mesh.sections, [NmeshSection { first_index: 0, index_count: 9, material_index: 0 }, NmeshSection { first_index: 9, index_count: 3, material_index: 1 }]);
+        assert_eq!(
+            mesh.sections,
+            [
+                NmeshSection {
+                    first_index: 0,
+                    index_count: 9,
+                    material_index: 0
+                },
+                NmeshSection {
+                    first_index: 9,
+                    index_count: 3,
+                    material_index: 1
+                }
+            ]
+        );
         assert_eq!(mesh.indices, [0, 1, 2, 3, 4, 5, 9, 10, 11, 6, 7, 8]);
         assert!(write_nmesh(&mesh)[8] & 1 == 1); // skinned
 
@@ -664,20 +904,38 @@ mod tests {
         assert_eq!(mesh.vertices[0].tangent, [1.0, 0.0, 0.0, 1.0]);
         // A vertex no triangle uses still gets a tangent perpendicular to its normal.
         let mut lone = Mesh::default();
-        lone.vertices.push(NmeshVertex { normal: [0.0, 0.0, 1.0], ..NmeshVertex::default() });
+        lone.vertices.push(NmeshVertex {
+            normal: [0.0, 0.0, 1.0],
+            ..NmeshVertex::default()
+        });
         compute_tangents(&mut lone);
-        assert_eq!(lone.vertices[0].tangent[..3].iter().map(|t| t.abs()).sum::<f32>(), 1.0);
+        assert_eq!(
+            lone.vertices[0].tangent[..3]
+                .iter()
+                .map(|t| t.abs())
+                .sum::<f32>(),
+            1.0
+        );
     }
 
     #[test]
     fn glb() {
         let glb = write_glb(&triangle("def_shaders\\def_aref"));
         assert!(&glb[..4] == b"glTF" && glb.len() % 4 == 0);
-        assert_eq!(u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize, glb.len());
+        assert_eq!(
+            u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize,
+            glb.len()
+        );
         let json_length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
         let json = String::from_utf8_lossy(&glb[20..20 + json_length]).into_owned();
-        assert!(json.contains("\"name\":\"textures/a | def_shaders\\\\def_aref\"") && json.contains("\"min\":[0,0,-1],\"max\":[1,0,-0]"));
-        assert!(json.contains("\"count\":3,\"type\":\"SCALAR\"") && json.contains("\"doubleSided\":false"));
+        assert!(
+            json.contains("\"name\":\"textures/a | def_shaders\\\\def_aref\"")
+                && json.contains("\"min\":[0,0,-1],\"max\":[1,0,-0]")
+        );
+        assert!(
+            json.contains("\"count\":3,\"type\":\"SCALAR\"")
+                && json.contains("\"doubleSided\":false")
+        );
         assert!(write_glb(&Mesh::default()).len() > 100);
     }
 }

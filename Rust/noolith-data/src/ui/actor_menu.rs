@@ -13,7 +13,9 @@
 
 use crate::cpp::{max_f32, to_int, to_u32};
 use crate::game::actor::{ActorRef, Item, ItemRef, Place};
-use crate::game::items::{ItemKind, DETECTOR_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, NO_SLOT, OUTFIT_SLOT};
+use crate::game::items::{
+    ItemKind, DETECTOR_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, NO_SLOT, OUTFIT_SLOT,
+};
 use crate::ini::Ini;
 use crate::text::clamp_f32;
 use crate::ui::controls::*;
@@ -37,7 +39,13 @@ fn translate(id: &str) -> String {
 }
 
 fn currency() -> String {
-    with_ui(|ui| ui.strings.has("st_currency").then(|| ui.strings.translate("st_currency"))).flatten().unwrap_or_else(|| "RU".to_string())
+    with_ui(|ui| {
+        ui.strings
+            .has("st_currency")
+            .then(|| ui.strings.translate("st_currency"))
+    })
+    .flatten()
+    .unwrap_or_else(|| "RU".to_string())
 }
 
 fn same(a: &ItemRef, b: &ItemRef) -> bool {
@@ -80,13 +88,20 @@ pub fn inventory_cell_equal_to(this: &dyn Window, other: Option<&dyn Window>) ->
     let (o, mine) = (o.borrow(), mine.borrow());
     // CUIInventoryCellItem::EqualTo: the same section in about the same condition (food: the
     // same portions).
-    o.section == mine.section && (o.condition - mine.condition).abs() < 0.01 && o.portions == mine.portions && !mine.info.as_ref().is_some_and(|info| info.is_weapon())
+    o.section == mine.section
+        && (o.condition - mine.condition).abs() < 0.01
+        && o.portions == mine.portions
+        && !mine.info.as_ref().is_some_and(|info| info.is_weapon())
 }
 
 pub fn inventory_cell_update_item_text(this: &dyn Window) {
     if let Some(item) = cell_game_item(this) {
         let item = item.borrow();
-        if item.info.as_ref().is_some_and(|info| info.kind == ItemKind::Ammo) {
+        if item
+            .info
+            .as_ref()
+            .is_some_and(|info| info.kind == ItemKind::Ammo)
+        {
             // CUIAmmoCellItem: the rounds in all the boxes.
             let mut rounds = item.ammo;
             for c in this.childs() {
@@ -131,7 +146,12 @@ window_type! {
 
 impl InventoryCellItem {
     pub fn new(item: Option<&ItemRef>) -> Rc<InventoryCellItem> {
-        let cell = make(InventoryCellItem { base: WindowBase::new("Cell Item"), st: StaticData::default(), ci: CellItemData::default(), inv: InventoryCellData });
+        let cell = make(InventoryCellItem {
+            base: WindowBase::new("Cell Item"),
+            st: StaticData::default(),
+            ci: CellItemData::default(),
+            inv: InventoryCellData,
+        });
         cell_item_construct(&*cell);
         *cell.ci.data.borrow_mut() = item.map(|item| {
             let data: Rc<dyn Any> = item.clone();
@@ -140,7 +160,9 @@ impl InventoryCellItem {
         cell.init_decorations();
         let info = item.and_then(|item| item.borrow().info.clone());
         if let Some(info) = info {
-            cell.ci.grid_size.set(Vec2i::new(info.grid_width, info.grid_height));
+            cell.ci
+                .grid_size
+                .set(Vec2i::new(info.grid_width, info.grid_height));
             cell.init_texture("ui\\ui_icon_equipment");
             cell.set_texture_rect(Rect::new(
                 info.grid_x as f32 * ICON_CELL,
@@ -207,19 +229,30 @@ pub trait PropertiesBoxExt: Window {
     /// From actor_menu.xml's properties_box (texture, the list's fonts and item height).
     fn init_properties_box(&self, xml: &XmlReader) {
         let d = self.props();
-        let texture = xml.read("properties_box:texture", 0, "ui_inGame2_demo_player_info_window");
+        let texture = xml.read(
+            "properties_box:texture",
+            0,
+            "ui_inGame2_demo_player_info_window",
+        );
         self.init_frame_texture(&texture);
         let list = xml.navigate_to_node("properties_box:list", 0);
         if list.is_some() {
-            d.item_height.set(xml.read_attrib_flt_of(list, "item_height", 18.0));
+            d.item_height
+                .set(xml.read_attrib_flt_of(list, "item_height", 18.0));
             d.left.set(xml.read_attrib_flt_of(list, "left_ident", 20.0));
-            d.right.set(xml.read_attrib_flt_of(list, "right_ident", 10.0));
-            d.bottom.set(xml.read_attrib_flt_of(list, "bottom_indent", 10.0));
+            d.right
+                .set(xml.read_attrib_flt_of(list, "right_ident", 10.0));
+            d.bottom
+                .set(xml.read_attrib_flt_of(list, "bottom_indent", 10.0));
             let (color, font) = xml_init::init_font(xml, "properties_box:list:font", 0);
             d.color.set(color);
             *d.font.borrow_mut() = font;
-            if xml.navigate_to_node("properties_box:list:font_s", 0).is_some() {
-                d.color_selected.set(xml_init::init_font(xml, "properties_box:list:font_s", 0).0);
+            if xml
+                .navigate_to_node("properties_box:list:font_s", 0)
+                .is_some()
+            {
+                d.color_selected
+                    .set(xml_init::init_font(xml, "properties_box:list:font_s", 0).0);
             }
         }
         if d.font.borrow().is_none() {
@@ -236,7 +269,11 @@ pub trait PropertiesBoxExt: Window {
 
     fn add_property(&self, string_id: &str, tag: i32, data: usize) {
         let d = self.props();
-        d.items.borrow_mut().push(Entry { text: translate(string_id), tag, data });
+        d.items.borrow_mut().push(Entry {
+            text: translate(string_id),
+            tag,
+            data,
+        });
         // AutoUpdateSize: as wide as the longest text, as tall as the items.
         let font = d.font.borrow().clone();
         let mut w = 0.0f32;
@@ -244,7 +281,10 @@ pub trait PropertiesBoxExt: Window {
             w = max_f32(w, font.as_ref().map_or(100.0, |font| font.width(&e.text)));
         }
         let count = d.items.borrow().len();
-        self.set_wnd_size(Vec2::new(w + d.left.get() + d.right.get() + 10.0, count as f32 * d.item_height.get() + d.top.get() + d.bottom.get()));
+        self.set_wnd_size(Vec2::new(
+            w + d.left.get() + d.right.get() + 10.0,
+            count as f32 * d.item_height.get() + d.top.get() + d.bottom.get(),
+        ));
     }
 
     /// Shows it at a point (UI space), inside a rectangle.
@@ -304,14 +344,28 @@ pub trait PropertiesBoxExt: Window {
 
 impl<T: Window + ?Sized> PropertiesBoxExt for T {}
 
-pub fn properties_box_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i32) -> bool {
+pub fn properties_box_on_mouse_action(
+    this: &dyn Window,
+    x: f32,
+    y: f32,
+    mouse_action: i32,
+) -> bool {
     let d = data::<PropertiesBoxData>(this);
     this.base().cursor_pos.set(Vec2::new(x, y));
     let over = x >= 0.0 && y >= 0.0 && x < this.get_width() && y < this.get_height();
-    let index = if over { to_int(((y - d.top.get()) / d.item_height.get()).floor()) } else { -1 };
+    let index = if over {
+        to_int(((y - d.top.get()) / d.item_height.get()).floor())
+    } else {
+        -1
+    };
     let count = d.items.borrow().len() as i32;
-    d.hovered.set(if index >= 0 && index < count { index } else { -1 });
-    let down = mouse_action == msg::WINDOW_LBUTTON_DOWN || mouse_action == msg::WINDOW_LBUTTON_DB_CLICK;
+    d.hovered.set(if index >= 0 && index < count {
+        index
+    } else {
+        -1
+    });
+    let down =
+        mouse_action == msg::WINDOW_LBUTTON_DOWN || mouse_action == msg::WINDOW_LBUTTON_DB_CLICK;
     if (down || mouse_action == msg::WINDOW_RBUTTON_DOWN) && !over {
         this.hide_properties();
         return true;
@@ -331,7 +385,11 @@ pub fn properties_box_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_a
     true
 }
 
-pub fn properties_box_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_action: i32) -> bool {
+pub fn properties_box_on_keyboard_action(
+    this: &dyn Window,
+    dik: i32,
+    keyboard_action: i32,
+) -> bool {
     if keyboard_action == msg::WINDOW_KEY_PRESSED && dik == key_code_from_name("kESCAPE") {
         this.hide_properties();
     }
@@ -347,8 +405,22 @@ pub fn properties_box_draw(this: &dyn Window) {
     let r = this.get_absolute_rect();
     let texts: Vec<String> = d.items.borrow().iter().map(|e| e.text.clone()).collect();
     for (i, text) in texts.iter().enumerate() {
-        let y = r.y1 + d.top.get() + i as f32 * d.item_height.get() + (d.item_height.get() - font.ui_height()) / 2.0;
-        draw_text(&font, text, r.x1 + d.left.get(), y, if i as i32 == d.hovered.get() { d.color_selected.get() } else { d.color.get() }, TextAlign::Left);
+        let y = r.y1
+            + d.top.get()
+            + i as f32 * d.item_height.get()
+            + (d.item_height.get() - font.ui_height()) / 2.0;
+        draw_text(
+            &font,
+            text,
+            r.x1 + d.left.get(),
+            y,
+            if i as i32 == d.hovered.get() {
+                d.color_selected.get()
+            } else {
+                d.color.get()
+            },
+            TextAlign::Left,
+        );
     }
 }
 
@@ -362,7 +434,11 @@ window_type! {
 
 impl PropertiesBox {
     pub fn new() -> Rc<PropertiesBox> {
-        let b = make(PropertiesBox { base: WindowBase::new("property_box"), fw: FrameWindowData::default(), props: PropertiesBoxData::default() });
+        let b = make(PropertiesBox {
+            base: WindowBase::new("property_box"),
+            fw: FrameWindowData::default(),
+            props: PropertiesBoxData::default(),
+        });
         window_show(&*b, false);
         b
     }
@@ -409,7 +485,8 @@ pub trait ItemInfoExt: Window {
             return false;
         }
         xml_init::init_window(&xml, "main_frame", 0, this, true);
-        d.delay_ms.set(xml.read_attrib_flt("main_frame", 0, "delay", 810.0));
+        d.delay_ms
+            .set(xml.read_attrib_flt("main_frame", 0, "delay", 810.0));
         *d.frame.borrow_mut() = xml_init::create_frame_window(&xml, "background_frame", Some(this));
         *d.name.borrow_mut() = xml_init::create_static(&xml, "static_name", Some(this), 0);
         *d.weight.borrow_mut() = xml_init::create_static(&xml, "static_weight", Some(this), 0);
@@ -417,8 +494,12 @@ pub trait ItemInfoExt: Window {
         *d.line.borrow_mut() = xml_init::create_static(&xml, "description_line", Some(this), 0);
         let node = xml.navigate_to_node("descr_list", 0);
         if node.is_some() {
-            d.description_pos.set(Vec2::new(xml.read_attrib_flt_of(node, "x", 0.0), xml.read_attrib_flt_of(node, "y", 0.0)));
-            d.description_width.set(xml.read_attrib_flt_of(node, "width", 265.0));
+            d.description_pos.set(Vec2::new(
+                xml.read_attrib_flt_of(node, "x", 0.0),
+                xml.read_attrib_flt_of(node, "y", 0.0),
+            ));
+            d.description_width
+                .set(xml.read_attrib_flt_of(node, "width", 265.0));
             let description: Wnd = Static::new("description");
             description.set_auto_delete(true);
             this.attach_child(&description);
@@ -426,7 +507,8 @@ pub trait ItemInfoExt: Window {
             description.set_wnd_size(Vec2::new(d.description_width.get(), 20.0));
             description.set_text_complex_mode(true);
             let (c, f) = xml_init::init_font(&xml, "descr_list:font", 0);
-            description.set_font(f.or_else(|| with_ui(|ui| ui.fonts.default_font().cloned()).flatten()));
+            description
+                .set_font(f.or_else(|| with_ui(|ui| ui.fonts.default_font().cloned()).flatten()));
             description.set_text_color(c);
             *d.description.borrow_mut() = Some(description);
         }
@@ -439,7 +521,9 @@ pub trait ItemInfoExt: Window {
         let d = data::<ItemInfoData>(this);
         let shown = item.and_then(|item| {
             let item = item.borrow();
-            item.info.clone().map(|info| (info, item.weight(), item.cost()))
+            item.info
+                .clone()
+                .map(|info| (info, item.weight(), item.cost()))
         });
         let Some((info, item_weight, item_cost)) = shown else {
             this.show(false);
@@ -457,7 +541,11 @@ pub trait ItemInfoExt: Window {
             weight.set_wnd_pos(Vec2::new(weight.get_wnd_pos().x, y));
         }
         if let Some(cost) = part(&d.cost) {
-            cost.set_text(&format!("{:.0} {}", f64::from(item_cost.floor()), currency()));
+            cost.set_text(&format!(
+                "{:.0} {}",
+                f64::from(item_cost.floor()),
+                currency()
+            ));
             cost.set_wnd_pos(Vec2::new(cost.get_wnd_pos().x, y));
         }
         y += 20.0;
@@ -467,7 +555,11 @@ pub trait ItemInfoExt: Window {
         }
         if let Some(description) = part(&d.description) {
             description.set_wnd_pos(Vec2::new(d.description_pos.get().x, y));
-            description.set_text(&if info.description.is_empty() { String::new() } else { translate(&info.description) });
+            description.set_text(&if info.description.is_empty() {
+                String::new()
+            } else {
+                translate(&info.description)
+            });
             description.adjust_height_to_text();
             y += description.get_height();
         }
@@ -495,7 +587,10 @@ window_type! {
 
 impl ItemInfoWnd {
     pub fn new() -> Rc<ItemInfoWnd> {
-        make(ItemInfoWnd { base: WindowBase::new("CUIItemInfo"), info: ItemInfoData::default() })
+        make(ItemInfoWnd {
+            base: WindowBase::new("CUIItemInfo"),
+            info: ItemInfoData::default(),
+        })
     }
 }
 
@@ -543,7 +638,13 @@ pub trait TradePartner {
     fn max_weight(&self) -> f32;
     /// The deal (CTrade::TransferItem for each item, OnPerformTrade): the actor's items go to
     /// them, theirs to the actor, and the money with them (what the actor is paid and pays).
-    fn perform(&self, from_actor: &[ItemRef], to_actor: &[ItemRef], actor_gets: i32, actor_pays: i32);
+    fn perform(
+        &self,
+        from_actor: &[ItemRef],
+        to_actor: &[ItemRef],
+        actor_gets: i32,
+        actor_pays: i32,
+    );
 }
 
 fn same_partner<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
@@ -726,8 +827,18 @@ impl Default for ActorMenuData {
     }
 }
 
-const SOUNDS: [&str; 10] =
-    ["snd_open", "snd_close", "snd_item_to_slot", "snd_item_to_belt", "snd_item_to_ruck", "snd_properties", "snd_drop_item", "snd_attach_addon", "snd_detach_addon", "snd_item_use"];
+const SOUNDS: [&str; 10] = [
+    "snd_open",
+    "snd_close",
+    "snd_item_to_slot",
+    "snd_item_to_belt",
+    "snd_item_to_ruck",
+    "snd_properties",
+    "snd_drop_item",
+    "snd_attach_addon",
+    "snd_detach_addon",
+    "snd_item_use",
+];
 
 fn menu(this: &dyn Window) -> &ActorMenuData {
     data::<ActorMenuData>(this)
@@ -748,11 +859,26 @@ fn withdraw(offer: &RefCell<Vec<ItemRef>>, item: &ItemRef) {
 /// The actor's own item of that id is this one (`inventory.Find(item->id) == item`).
 fn actor_has(actor: &ActorRef, item: &ItemRef) -> bool {
     let id = item.borrow().id;
-    actor.borrow().inventory.find(id).is_some_and(|found| same(&found, item))
+    actor
+        .borrow()
+        .inventory
+        .find(id)
+        .is_some_and(|found| same(&found, item))
 }
 
 fn play_action_sound(this: &dyn Window, which: &str) {
-    const NAMES: [&str; 10] = ["open", "close", "slot", "belt", "ruck", "properties", "drop", "attach", "detach", "use"];
+    const NAMES: [&str; 10] = [
+        "open",
+        "close",
+        "slot",
+        "belt",
+        "ruck",
+        "properties",
+        "drop",
+        "attach",
+        "detach",
+        "use",
+    ];
     let d = menu(this);
     for (i, name) in NAMES.iter().enumerate() {
         let sound = d.sounds.borrow()[i].clone();
@@ -814,7 +940,9 @@ fn init_soc(this: &dyn Window) -> bool {
     let d = menu(this);
     let load = |file: &str| {
         let mut xml = XmlReader::new();
-        with_ui(|ui| ui.load_xml(&mut xml, file, "ui")).unwrap_or(false).then_some(xml)
+        with_ui(|ui| ui.load_xml(&mut xml, file, "ui"))
+            .unwrap_or(false)
+            .then_some(xml)
     };
     let Some(inventory) = load("inventory_new.xml") else {
         return false;
@@ -837,19 +965,21 @@ fn init_soc(this: &dyn Window) -> bool {
         l
     };
     // CUICharacterInfo from trade_character.xml inside a static_icon.
-    let character = |xml: &XmlReader, parent: &Option<Wnd>, name: &Part, community: &Part, icon: &Part| {
-        let Some(parent) = parent else { return };
-        let parent = Some(&**parent);
-        *icon.borrow_mut() = xml_init::create_static(xml, "icon_static", parent, 0);
-        if let Some(icon) = part(icon) {
-            icon.set_stretch_texture(true);
-        }
-        *name.borrow_mut() = xml_init::create_static(xml, "name_static", parent, 0);
-        xml_init::create_static(xml, "community_caption", parent, 0);
-        *community.borrow_mut() = xml_init::create_static(xml, "community_static", parent, 0);
-    };
+    let character =
+        |xml: &XmlReader, parent: &Option<Wnd>, name: &Part, community: &Part, icon: &Part| {
+            let Some(parent) = parent else { return };
+            let parent = Some(&**parent);
+            *icon.borrow_mut() = xml_init::create_static(xml, "icon_static", parent, 0);
+            if let Some(icon) = part(icon) {
+                icon.set_stretch_texture(true);
+            }
+            *name.borrow_mut() = xml_init::create_static(xml, "name_static", parent, 0);
+            xml_init::create_static(xml, "community_caption", parent, 0);
+            *community.borrow_mut() = xml_init::create_static(xml, "community_static", parent, 0);
+        };
     let character_xml = load("trade_character.xml");
-    let under = |parent: &Option<Wnd>, w: &Wnd| -> Wnd { parent.clone().unwrap_or_else(|| w.clone()) };
+    let under =
+        |parent: &Option<Wnd>, w: &Wnd| -> Wnd { parent.clone().unwrap_or_else(|| w.clone()) };
 
     // The inventory (CUIInventoryWnd::Init).
     {
@@ -864,21 +994,41 @@ fn init_soc(this: &dyn Window) -> bool {
         xml_init::create_static(&inventory, "descr_static", wp, 0);
         if let Some(progress) = xml_init::create_static(&inventory, "progress_background", wp, 0) {
             let progress = Some(&*progress);
-            *d.health_state.borrow_mut() = xml_init::create_progress_bar(&inventory, "progress_bar_health", progress);
-            *d.sensors[4].progress.borrow_mut() = xml_init::create_progress_bar(&inventory, "progress_bar_psy", progress);
-            *d.sensors[0].progress.borrow_mut() = xml_init::create_progress_bar(&inventory, "progress_bar_radiation", progress);
+            *d.health_state.borrow_mut() =
+                xml_init::create_progress_bar(&inventory, "progress_bar_health", progress);
+            *d.sensors[4].progress.borrow_mut() =
+                xml_init::create_progress_bar(&inventory, "progress_bar_psy", progress);
+            *d.sensors[0].progress.borrow_mut() =
+                xml_init::create_progress_bar(&inventory, "progress_bar_radiation", progress);
         }
-        let bag = xml_init::create_drag_drop_list(&inventory, "dragdrop_bag", Some(&*under(&bag_wnd, &w)), 0);
+        let bag = xml_init::create_drag_drop_list(
+            &inventory,
+            "dragdrop_bag",
+            Some(&*under(&bag_wnd, &w)),
+            0,
+        );
         if let Some(bag) = &bag {
             bag.set_message_target(Some(this));
         }
         *m.bag.borrow_mut() = bag;
-        if let Some(belt) = set_up(BELT_LIST, xml_init::create_drag_drop_list(&inventory, "dragdrop_belt", wp, 0)) {
+        if let Some(belt) = set_up(
+            BELT_LIST,
+            xml_init::create_drag_drop_list(&inventory, "dragdrop_belt", wp, 0),
+        ) {
             belt.ddl().max_capacity.set(belt.cells_capacity());
         }
-        set_up(OUTFIT_LIST, xml_init::create_drag_drop_list(&inventory, "dragdrop_outfit", wp, 0));
-        set_up(PISTOL_LIST, xml_init::create_drag_drop_list(&inventory, "dragdrop_pistol", wp, 0));
-        set_up(AUTOMATIC_LIST, xml_init::create_drag_drop_list(&inventory, "dragdrop_automatic", wp, 0));
+        set_up(
+            OUTFIT_LIST,
+            xml_init::create_drag_drop_list(&inventory, "dragdrop_outfit", wp, 0),
+        );
+        set_up(
+            PISTOL_LIST,
+            xml_init::create_drag_drop_list(&inventory, "dragdrop_pistol", wp, 0),
+        );
+        set_up(
+            AUTOMATIC_LIST,
+            xml_init::create_drag_drop_list(&inventory, "dragdrop_automatic", wp, 0),
+        );
         *m.exit.borrow_mut() = xml_init::create_3t_button(&inventory, "exit_button", wp, 0);
     }
     // The search of a body or a box (CUICarBodyWnd::Init): our things left, theirs right.
@@ -892,19 +1042,39 @@ fn init_soc(this: &dyn Window) -> bool {
         let theirs = xml_init::create_static(&carbody, "static_icon", wp, 1);
         if let Some(character_xml) = &character_xml {
             character(character_xml, &ours, &m.name, &m.community, &m.icon);
-            character(character_xml, &theirs, &m.partner_name, &m.partner_community, &m.partner_icon);
+            character(
+                character_xml,
+                &theirs,
+                &m.partner_name,
+                &m.partner_community,
+                &m.partner_icon,
+            );
         }
         *m.partner_info.borrow_mut() = theirs;
         let our_bag = xml_init::create_static(&carbody, "our_bag_static", wp, 0);
         let others_bag = xml_init::create_static(&carbody, "others_bag_static", wp, 0);
         xml_init::create_frame_window(&carbody, "frame_window", wp);
-        let bag = xml_init::create_drag_drop_list(&carbody, "dragdrop_list_our", Some(&*under(&our_bag, &w)), 0);
+        let bag = xml_init::create_drag_drop_list(
+            &carbody,
+            "dragdrop_list_our",
+            Some(&*under(&our_bag, &w)),
+            0,
+        );
         if let Some(bag) = &bag {
             bag.set_message_target(Some(this));
         }
         *m.bag.borrow_mut() = bag;
-        set_up(DEAD_BODY_LIST, xml_init::create_drag_drop_list(&carbody, "dragdrop_list_other", Some(&*under(&others_bag, &w)), 0));
-        *d.take_all_button.borrow_mut() = xml_init::create_3t_button(&carbody, "take_all_btn", wp, 0);
+        set_up(
+            DEAD_BODY_LIST,
+            xml_init::create_drag_drop_list(
+                &carbody,
+                "dragdrop_list_other",
+                Some(&*under(&others_bag, &w)),
+                0,
+            ),
+        );
+        *d.take_all_button.borrow_mut() =
+            xml_init::create_3t_button(&carbody, "take_all_btn", wp, 0);
     }
     // The trade (CUITradeWnd::Init): the two bags at the sides, the two offers in the middle,
     // one button that makes the whole deal and one that goes back to the talk.
@@ -918,19 +1088,67 @@ fn init_soc(this: &dyn Window) -> bool {
         let theirs = xml_init::create_static(&trade_xml, "static_icon", wp, 1);
         if let Some(character_xml) = &character_xml {
             character(character_xml, &ours, &m.name, &m.community, &m.icon);
-            character(character_xml, &theirs, &m.partner_name, &m.partner_community, &m.partner_icon);
+            character(
+                character_xml,
+                &theirs,
+                &m.partner_name,
+                &m.partner_community,
+                &m.partner_icon,
+            );
         }
         *m.partner_info.borrow_mut() = theirs;
         let our_bag = xml_init::create_static(&trade_xml, "our_bag_static", wp, 0);
         let others_bag = xml_init::create_static(&trade_xml, "others_bag_static", wp, 0);
         let our_trade = xml_init::create_static(&trade_xml, "static", wp, 0);
         let others_trade = xml_init::create_static(&trade_xml, "static", wp, 1);
-        *m.money.borrow_mut() = xml_init::create_static(&trade_xml, "our_money_static", Some(&*under(&our_bag, &w)), 0);
-        *d.partner_money.borrow_mut() = xml_init::create_static(&trade_xml, "other_money_static", Some(&*under(&others_bag, &w)), 0);
-        set_up(ACTOR_TRADE_BAG_LIST, xml_init::create_drag_drop_list(&trade_xml, "dragdrop_list", Some(&*under(&our_bag, &w)), 0));
-        set_up(PARTNER_BAG_LIST, xml_init::create_drag_drop_list(&trade_xml, "dragdrop_list", Some(&*under(&others_bag, &w)), 1));
-        set_up(ACTOR_TRADE_LIST, xml_init::create_drag_drop_list(&trade_xml, "dragdrop_list", Some(&*under(&our_trade, &w)), 2));
-        set_up(PARTNER_TRADE_LIST, xml_init::create_drag_drop_list(&trade_xml, "dragdrop_list", Some(&*under(&others_trade, &w)), 3));
+        *m.money.borrow_mut() = xml_init::create_static(
+            &trade_xml,
+            "our_money_static",
+            Some(&*under(&our_bag, &w)),
+            0,
+        );
+        *d.partner_money.borrow_mut() = xml_init::create_static(
+            &trade_xml,
+            "other_money_static",
+            Some(&*under(&others_bag, &w)),
+            0,
+        );
+        set_up(
+            ACTOR_TRADE_BAG_LIST,
+            xml_init::create_drag_drop_list(
+                &trade_xml,
+                "dragdrop_list",
+                Some(&*under(&our_bag, &w)),
+                0,
+            ),
+        );
+        set_up(
+            PARTNER_BAG_LIST,
+            xml_init::create_drag_drop_list(
+                &trade_xml,
+                "dragdrop_list",
+                Some(&*under(&others_bag, &w)),
+                1,
+            ),
+        );
+        set_up(
+            ACTOR_TRADE_LIST,
+            xml_init::create_drag_drop_list(
+                &trade_xml,
+                "dragdrop_list",
+                Some(&*under(&our_trade, &w)),
+                2,
+            ),
+        );
+        set_up(
+            PARTNER_TRADE_LIST,
+            xml_init::create_drag_drop_list(
+                &trade_xml,
+                "dragdrop_list",
+                Some(&*under(&others_trade, &w)),
+                3,
+            ),
+        );
         // The prices over the two offers (price_mt_static: "your items, price: N").
         let price = |parent: &Option<Wnd>, bar: &TradeBar| {
             let Some(parent) = parent else { return };
@@ -940,8 +1158,14 @@ fn init_soc(this: &dyn Window) -> bool {
             *bar.wnd.borrow_mut() = Some(parent.clone());
             let st: Wnd = Static::new("price");
             st.set_auto_delete(true);
-            let attr = |name: &str, def: f32| trade_xml.read_attrib_flt("price_mt_static", 0, name, def);
-            st.set_wnd_rect(Rect::new(attr("x", 0.0), attr("y", 0.0), attr("x", 0.0) + attr("width", 300.0), attr("y", 0.0) + attr("height", 40.0)));
+            let attr =
+                |name: &str, def: f32| trade_xml.read_attrib_flt("price_mt_static", 0, name, def);
+            st.set_wnd_rect(Rect::new(
+                attr("x", 0.0),
+                attr("y", 0.0),
+                attr("x", 0.0) + attr("width", 300.0),
+                attr("y", 0.0) + attr("height", 40.0),
+            ));
             if let Some(font) = with_ui(|ui| ui.fonts.get("graffiti22").cloned()).flatten() {
                 st.set_font(Some(font));
             }
@@ -1009,14 +1233,22 @@ fn apply_mode(this: &dyn Window) {
     show(&d.lists[DEAD_BODY_LIST], searching);
     show(&d.lists[TRASH_LIST], !searching && !trading);
     show(&d.lists[BAG_LIST], !trading);
-    for id in [ACTOR_TRADE_LIST, ACTOR_TRADE_BAG_LIST, PARTNER_TRADE_LIST, PARTNER_BAG_LIST] {
+    for id in [
+        ACTOR_TRADE_LIST,
+        ACTOR_TRADE_BAG_LIST,
+        PARTNER_TRADE_LIST,
+        PARTNER_BAG_LIST,
+    ] {
         show(&d.lists[id], trading);
     }
     show(&d.left_background, searching || trading);
     show(&d.partner_weight_caption, searching || trading);
     show(&d.partner_weight, searching || trading);
     show(&d.take_all_button, searching);
-    show(&d.partner_info, search.as_ref().is_some_and(|s| s.person()) || trading);
+    show(
+        &d.partner_info,
+        search.as_ref().is_some_and(|s| s.person()) || trading,
+    );
     show(&d.partner_money, trading);
     show(&d.actor_bar.wnd, trading);
     show(&d.partner_bar.wnd, trading);
@@ -1029,7 +1261,13 @@ fn can_move_to_partner(d: &ActorMenuData, item: Option<&ItemRef>) -> bool {
     let (Some(trade), Some(item)) = (d.trade.borrow().clone(), item) else {
         return false;
     };
-    if !item.borrow().info.as_ref().is_some_and(|info| !info.quest_item) || !trade.buys(item) {
+    if !item
+        .borrow()
+        .info
+        .as_ref()
+        .is_some_and(|info| !info.quest_item)
+        || !trade.buys(item)
+    {
         return false;
     }
     let (mut offered_weight, mut asked) = (0.0f32, 0.0f32);
@@ -1049,7 +1287,11 @@ fn to_actor_trade(this: &dyn Window, item: &ItemRef) -> bool {
     let Some(actor) = d.actor.borrow().clone() else {
         return false;
     };
-    if d.trade.borrow().is_none() || !actor_has(&actor, item) || offered(&d.actor_offer, item) || !can_move_to_partner(d, Some(item)) {
+    if d.trade.borrow().is_none()
+        || !actor_has(&actor, item)
+        || offered(&d.actor_offer, item)
+        || !can_move_to_partner(d, Some(item))
+    {
         return false;
     }
     if item.borrow().place != Place::Ruck {
@@ -1083,7 +1325,10 @@ fn update_prices(d: &ActorMenuData) {
         return;
     };
     let kg = translate("st_kg");
-    let (actor_offer, partner_offer) = (d.actor_offer.borrow().clone(), d.partner_offer.borrow().clone());
+    let (actor_offer, partner_offer) = (
+        d.actor_offer.borrow().clone(),
+        d.partner_offer.borrow().clone(),
+    );
     let (mut actor_price, mut partner_price) = (0i32, 0i32);
     let (mut actor_weight, mut partner_weight) = (0.0f32, 0.0f32);
     for i in &actor_offer {
@@ -1106,7 +1351,15 @@ fn update_prices(d: &ActorMenuData) {
     set(&d.partner_bar, partner_price, partner_weight);
     if let Some(partner_money) = part(&d.partner_money) {
         let theirs = trade.money();
-        partner_money.set_text(&format!("{} {}", if theirs < 0 { "---".to_string() } else { theirs.to_string() }, currency()));
+        partner_money.set_text(&format!(
+            "{} {}",
+            if theirs < 0 {
+                "---".to_string()
+            } else {
+                theirs.to_string()
+            },
+            currency()
+        ));
     }
 }
 
@@ -1117,8 +1370,16 @@ fn perform_trade(this: &dyn Window, buy: bool, sell: bool) {
     let (Some(trade), Some(actor)) = (d.trade.borrow().clone(), d.actor.borrow().clone()) else {
         return;
     };
-    let from_actor: Vec<ItemRef> = if sell { d.actor_offer.borrow().clone() } else { Vec::new() };
-    let to_actor: Vec<ItemRef> = if buy { d.partner_offer.borrow().clone() } else { Vec::new() };
+    let from_actor: Vec<ItemRef> = if sell {
+        d.actor_offer.borrow().clone()
+    } else {
+        Vec::new()
+    };
+    let to_actor: Vec<ItemRef> = if buy {
+        d.partner_offer.borrow().clone()
+    } else {
+        Vec::new()
+    };
     if from_actor.is_empty() && to_actor.is_empty() {
         return;
     }
@@ -1170,8 +1431,16 @@ fn forget(d: &ActorMenuData) {
         return;
     };
     let mine = actor.borrow().inventory.all();
-    d.actor_offer.borrow_mut().retain(|i| mine.iter().any(|m| same(m, i)));
-    let theirs: Vec<ItemRef> = d.partner_offer.borrow().iter().filter(|i| partner_has(d, i)).cloned().collect();
+    d.actor_offer
+        .borrow_mut()
+        .retain(|i| mine.iter().any(|m| same(m, i)));
+    let theirs: Vec<ItemRef> = d
+        .partner_offer
+        .borrow()
+        .iter()
+        .filter(|i| partner_has(d, i))
+        .cloned()
+        .collect();
     *d.partner_offer.borrow_mut() = theirs;
     let focused = d.focused.borrow().clone();
     if focused.is_some_and(|f| !known(d, &actor, &f)) {
@@ -1185,7 +1454,8 @@ fn forget(d: &ActorMenuData) {
 
 fn partner_has(d: &ActorMenuData, item: &ItemRef) -> bool {
     let (search, trade) = (d.search.borrow().clone(), d.trade.borrow().clone());
-    search.is_some_and(|s| s.items().iter().any(|i| same(i, item))) || trade.is_some_and(|t| t.items().iter().any(|i| same(i, item)))
+    search.is_some_and(|s| s.items().iter().any(|i| same(i, item)))
+        || trade.is_some_and(|t| t.items().iter().any(|i| same(i, item)))
 }
 
 /// ToBag for an item that isn't the actor's: move_item_from_to(partner, actor).
@@ -1210,7 +1480,13 @@ fn to_dead_body_bag(this: &dyn Window, item: &ItemRef) -> bool {
     let (Some(search), Some(actor)) = (d.search.borrow().clone(), d.actor.borrow().clone()) else {
         return false;
     };
-    if !item.borrow().info.as_ref().is_some_and(|info| !info.quest_item) || !actor_has(&actor, item) {
+    if !item
+        .borrow()
+        .info
+        .as_ref()
+        .is_some_and(|info| !info.quest_item)
+        || !actor_has(&actor, item)
+    {
         return false;
     }
     free_hands(&actor, item);
@@ -1269,13 +1545,18 @@ fn sort_by_room(items: &mut [ItemRef]) {
     items.sort_by(|a, b| {
         let (a, b) = (a.borrow(), b.borrow());
         let (ia, ib) = (a.info.as_ref().unwrap(), b.info.as_ref().unwrap());
-        ib.grid_width.cmp(&ia.grid_width).then(ib.grid_height.cmp(&ia.grid_height)).then_with(|| a.section.as_bytes().cmp(b.section.as_bytes()))
+        ib.grid_width
+            .cmp(&ia.grid_width)
+            .then(ib.grid_height.cmp(&ia.grid_height))
+            .then_with(|| a.section.as_bytes().cmp(b.section.as_bytes()))
     });
 }
 
 fn list_of(d: &ActorMenuData, l: Option<&Wnd>) -> usize {
     let Some(l) = l else { return LIST_COUNT };
-    (0..LIST_COUNT).find(|&i| list(d, i).is_some_and(|mine| mine.is(&**l))).unwrap_or(LIST_COUNT)
+    (0..LIST_COUNT)
+        .find(|&i| list(d, i).is_some_and(|mine| mine.is(&**l)))
+        .unwrap_or(LIST_COUNT)
 }
 
 fn to_slot(this: &dyn Window, item: &ItemRef, slot: i32) -> bool {
@@ -1576,7 +1857,11 @@ fn on_item_db_click(this: &dyn Window, cell: &dyn Window) {
 
 fn show_properties(this: &dyn Window, cell: &dyn Window) {
     let d = menu(this);
-    let (Some(actor), Some(item), Some(properties)) = (d.actor.borrow().clone(), cell_game_item(cell), part(&d.properties)) else {
+    let (Some(actor), Some(item), Some(properties)) = (
+        d.actor.borrow().clone(),
+        cell_game_item(cell),
+        part(&d.properties),
+    ) else {
         return;
     };
     if !known(d, &actor, &item) {
@@ -1591,13 +1876,36 @@ fn show_properties(this: &dyn Window, cell: &dyn Window) {
     }
     *d.properties_item.borrow_mut() = Some(item.clone());
     properties.remove_all_properties();
-    let (in_slot, on_belt) = (item.borrow().place == Place::Slot, item.borrow().place == Place::Belt);
+    let (in_slot, on_belt) = (
+        item.borrow().place == Place::Slot,
+        item.borrow().place == Place::Belt,
+    );
     // CUIActorMenu::ActivatePropertiesBox: the item's possible moves, use and drop.
-    let to_or_from = if in_slot { msg::INVENTORY_TO_BAG_ACTION } else { msg::INVENTORY_TO_SLOT_ACTION };
+    let to_or_from = if in_slot {
+        msg::INVENTORY_TO_BAG_ACTION
+    } else {
+        msg::INVENTORY_TO_SLOT_ACTION
+    };
     if info.kind == ItemKind::Outfit {
-        properties.add_property(if in_slot { "st_undress_outfit" } else { "st_dress_outfit" }, to_or_from, 0);
+        properties.add_property(
+            if in_slot {
+                "st_undress_outfit"
+            } else {
+                "st_dress_outfit"
+            },
+            to_or_from,
+            0,
+        );
     } else if info.kind == ItemKind::Helmet {
-        properties.add_property(if in_slot { "st_undress_helmet" } else { "st_dress_helmet" }, to_or_from, 0);
+        properties.add_property(
+            if in_slot {
+                "st_undress_helmet"
+            } else {
+                "st_dress_helmet"
+            },
+            to_or_from,
+            0,
+        );
     } else {
         if !in_slot && info.slot != NO_SLOT {
             properties.add_property("st_move_to_slot", msg::INVENTORY_TO_SLOT_ACTION, 0);
@@ -1640,7 +1948,9 @@ fn show_properties(this: &dyn Window, cell: &dyn Window) {
 fn on_property(this: &dyn Window) {
     let d = menu(this);
     let item = d.properties_item.borrow_mut().take();
-    let (Some(actor), Some(item), Some(properties)) = (d.actor.borrow().clone(), item, part(&d.properties)) else {
+    let (Some(actor), Some(item), Some(properties)) =
+        (d.actor.borrow().clone(), item, part(&d.properties))
+    else {
         return;
     };
     let id = item.borrow().id;
@@ -1649,7 +1959,11 @@ fn on_property(this: &dyn Window) {
     }
     match properties.clicked_tag() {
         msg::INVENTORY_TO_SLOT_ACTION => {
-            let slot = item.borrow().info.as_ref().map_or(NO_SLOT, |info| info.slot);
+            let slot = item
+                .borrow()
+                .info
+                .as_ref()
+                .map_or(NO_SLOT, |info| info.slot);
             to_slot(this, &item, slot);
         }
         msg::INVENTORY_TO_BELT_ACTION => {
@@ -1693,8 +2007,14 @@ fn update_info(this: &dyn Window) {
     };
     {
         let actor = actor_ref.borrow();
-        set(&d.weight, &format!("{:.1} {}", f64::from(actor.inventory.total_weight()), kg));
-        set(&d.weight_max, &format!("(max {:.1} {})", f64::from(actor.max_carry_weight()), kg));
+        set(
+            &d.weight,
+            &format!("{:.1} {}", f64::from(actor.inventory.total_weight()), kg),
+        );
+        set(
+            &d.weight_max,
+            &format!("(max {:.1} {})", f64::from(actor.max_carry_weight()), kg),
+        );
         set(&d.money, &format!("{} {}", actor.money, currency()));
     }
     let search = d.search.borrow().clone();
@@ -1704,7 +2024,10 @@ fn update_info(this: &dyn Window) {
         for i in search.items() {
             total += i.borrow().weight();
         }
-        set(&d.partner_weight, &format!("{:.1} {}", f64::from(total), kg));
+        set(
+            &d.partner_weight,
+            &format!("{:.1} {}", f64::from(total), kg),
+        );
         set(&d.partner_name, &translate(&search.name()));
         set(&d.partner_community, &translate(&search.community()));
         portrait(&d.partner_icon, &search.icon());
@@ -1721,7 +2044,10 @@ fn update_info(this: &dyn Window) {
                 total += i.borrow().weight();
             }
         }
-        set(&d.partner_weight, &format!("{:.1} {}", f64::from(total), kg));
+        set(
+            &d.partner_weight,
+            &format!("{:.1} {}", f64::from(total), kg),
+        );
         set(&d.partner_name, &translate(&trade.name()));
         set(&d.partner_community, &translate(&trade.community()));
         portrait(&d.partner_icon, &trade.icon());
@@ -1734,7 +2060,12 @@ fn update_info(this: &dyn Window) {
     set(&d.community, &translate(&actor.community));
     portrait(&d.icon, &actor.icon);
     let inv = &actor.inventory;
-    let slot_items = [inv.item_from_slot(INV_SLOT_2), inv.item_from_slot(INV_SLOT_3), inv.item_from_slot(OUTFIT_SLOT), inv.item_from_slot(HELMET_SLOT)];
+    let slot_items = [
+        inv.item_from_slot(INV_SLOT_2),
+        inv.item_from_slot(INV_SLOT_3),
+        inv.item_from_slot(OUTFIT_SLOT),
+        inv.item_from_slot(HELMET_SLOT),
+    ];
     for (bar, item) in d.slot_conditions.iter().zip(&slot_items) {
         if let Some(bar) = part(bar) {
             bar.show(item.is_some());
@@ -1745,7 +2076,10 @@ fn update_info(this: &dyn Window) {
     }
     for (i, text) in d.quick_texts.iter().enumerate() {
         if let Some(text) = part(text) {
-            let mut key: String = translate(&format!("quick_use_str_{}", i + 1)).chars().take(3).collect();
+            let mut key: String = translate(&format!("quick_use_str_{}", i + 1))
+                .chars()
+                .take(3)
+                .collect();
             if key.chars().count() == 3 && key.ends_with(',') {
                 key.pop();
             }
@@ -1776,7 +2110,10 @@ fn update_info(this: &dyn Window) {
     };
     levels(&d.bleeding_icons, c.bleeding);
     levels(&d.radiation_icons, c.radiation);
-    let worn = [inv.item_from_slot(OUTFIT_SLOT), inv.item_from_slot(HELMET_SLOT)];
+    let worn = [
+        inv.item_from_slot(OUTFIT_SLOT),
+        inv.item_from_slot(HELMET_SLOT),
+    ];
     let protection = |outfit_prop: &str, artefact_prop: &str| {
         let mut v = 0.0f32;
         for i in worn.iter().flatten() {
@@ -1787,19 +2124,48 @@ fn update_info(this: &dyn Window) {
         v + actor.belt_property(artefact_prop)
     };
     let cat = inv.catalogue();
-    let max_power = |line: &str, def: f32| cat.map_or(def, |cat| cat.float("actor_condition", line, def));
+    let max_power =
+        |line: &str, def: f32| cat.map_or(def, |cat| cat.float("actor_condition", line, def));
     let values: [[f32; 2]; 8] = [
-        [protection("radiation_protection", "radiation_immunity") + c.boost_value("radiation_protection"), max_power("radio_zone_max_power", 0.03)],
-        [protection("chemical_burn_protection", "chemical_burn_immunity") + c.boost_value("chemburn_protection"), max_power("acid_zone_max_power", 0.2)],
-        [protection("shock_protection", "shock_immunity"), max_power("electra_zone_max_power", 0.8)],
-        [protection("burn_protection", "burn_immunity"), max_power("fire_zone_max_power", 0.2)],
-        [protection("telepatic_protection", "telepatic_immunity") + c.boost_value("telepat_protection"), max_power("psi_zone_max_power", 0.1)],
-        [protection("wound_protection", "wound_immunity"), max_power("max_wound_protection", 0.5)],
-        [protection("fire_wound_protection", "fire_wound_immunity"), max_power("max_fire_wound_protection", 1.45)],
+        [
+            protection("radiation_protection", "radiation_immunity")
+                + c.boost_value("radiation_protection"),
+            max_power("radio_zone_max_power", 0.03),
+        ],
+        [
+            protection("chemical_burn_protection", "chemical_burn_immunity")
+                + c.boost_value("chemburn_protection"),
+            max_power("acid_zone_max_power", 0.2),
+        ],
+        [
+            protection("shock_protection", "shock_immunity"),
+            max_power("electra_zone_max_power", 0.8),
+        ],
+        [
+            protection("burn_protection", "burn_immunity"),
+            max_power("fire_zone_max_power", 0.2),
+        ],
+        [
+            protection("telepatic_protection", "telepatic_immunity")
+                + c.boost_value("telepat_protection"),
+            max_power("psi_zone_max_power", 0.1),
+        ],
+        [
+            protection("wound_protection", "wound_immunity"),
+            max_power("max_wound_protection", 0.5),
+        ],
+        [
+            protection("fire_wound_protection", "fire_wound_immunity"),
+            max_power("max_fire_wound_protection", 1.45),
+        ],
         [c.power, 1.0],
     ];
     for (sensor, value) in d.sensors.iter().zip(&values) {
-        let v = if value[1] > 0.0 { clamp_f32(value[0] / value[1], 0.0, 1.0) } else { 0.0 };
+        let v = if value[1] > 0.0 {
+            clamp_f32(value[0] / value[1], 0.0, 1.0)
+        } else {
+            0.0
+        };
         if let Some(progress) = part(&sensor.progress) {
             progress.set_progress_pos((v * 31.0).floor() / 31.0);
         }
@@ -1847,7 +2213,8 @@ pub trait ActorMenuExt: Window {
             let _scope = XmlScope::new(xml, xml.navigate_to_node("partner_ch_info", 0));
             let info = Some(&*info);
             *d.partner_name.borrow_mut() = xml_init::create_static(xml, "name_static", info, 0);
-            *d.partner_community.borrow_mut() = xml_init::create_static(xml, "community_static", info, 0);
+            *d.partner_community.borrow_mut() =
+                xml_init::create_static(xml, "community_static", info, 0);
             *d.partner_icon.borrow_mut() = xml_init::create_static(xml, "icon", info, 0);
             if let Some(icon) = part(&d.partner_icon) {
                 icon.set_stretch_texture(true);
@@ -1855,7 +2222,8 @@ pub trait ActorMenuExt: Window {
             // CUICharacterInfo: a dead person's portrait is tinted (icon:deadbody).
             if xml.navigate_to_node("icon:deadbody", 0).is_some() {
                 let c = |name: &str| xml.read_attrib_int("icon:deadbody", 0, name, 255) as u32;
-                d.partner_dead_color.set((c("a") << 24) | (c("r") << 16) | (c("g") << 8) | c("b"));
+                d.partner_dead_color
+                    .set((c("a") << 24) | (c("r") << 16) | (c("g") << 8) | c("b"));
             }
         }
 
@@ -1878,9 +2246,15 @@ pub trait ActorMenuExt: Window {
         }
 
         for (i, text) in d.quick_texts.iter().enumerate() {
-            *text.borrow_mut() = xml_init::create_static(xml, &format!("quick_slot{}_text", i + 1), me, 0);
+            *text.borrow_mut() =
+                xml_init::create_static(xml, &format!("quick_slot{}_text", i + 1), me, 0);
         }
-        for (bar, name) in d.slot_conditions.iter().zip(["progess_bar_weapon1", "progess_bar_weapon2", "progess_bar_outfit", "progess_bar_helmet"]) {
+        for (bar, name) in d.slot_conditions.iter().zip([
+            "progess_bar_weapon1",
+            "progess_bar_weapon2",
+            "progess_bar_outfit",
+            "progess_bar_helmet",
+        ]) {
             *bar.borrow_mut() = xml_init::create_progress_bar(xml, name, me);
         }
 
@@ -1914,13 +2288,18 @@ pub trait ActorMenuExt: Window {
             if let Some(l) = &l {
                 l.set_message_target(me);
                 *l.ddl().highlighter.borrow_mut() = highlights[i].clone();
-                l.ddl().highlighter_spacing.set(Vec2::new(highlight_dx[i], 0.0));
+                l.ddl()
+                    .highlighter_spacing
+                    .set(Vec2::new(highlight_dx[i], 0.0));
             }
             *d.lists[i].borrow_mut() = l;
         }
         if let Some(belt) = list(d, BELT_LIST) {
             *belt.ddl().blocker.borrow_mut() = belt_blocker;
-            belt.ddl().blocker_spacing.set(Vec2::new(xml.read_attrib_flt("belt_list_over", 0, "dx", 0.0), 0.0));
+            belt.ddl().blocker_spacing.set(Vec2::new(
+                xml.read_attrib_flt("belt_list_over", 0, "dx", 0.0),
+                0.0,
+            ));
             belt.ddl().max_capacity.set(belt.cells_capacity());
         }
         if let Some(helmet) = list(d, HELMET_LIST) {
@@ -1929,7 +2308,8 @@ pub trait ActorMenuExt: Window {
         }
 
         *d.exit_button.borrow_mut() = xml_init::create_3t_button(xml, "exit_button", me, 0);
-        *d.partner_weight_caption.borrow_mut() = xml_init::create_static(xml, "partner_weight_caption", me, 0);
+        *d.partner_weight_caption.borrow_mut() =
+            xml_init::create_static(xml, "partner_weight_caption", me, 0);
         *d.partner_weight.borrow_mut() = xml_init::create_static(xml, "partner_weight", me, 0);
         *d.take_all_button.borrow_mut() = xml_init::create_3t_button(xml, "takeall_button", me, 0);
         // The trade window: the partner's money, the two bars (CUITradeBar) and the buttons.
@@ -1954,7 +2334,8 @@ pub trait ActorMenuExt: Window {
             let state = Some(&*state);
             if let Some(h) = xml_init::create_window(xml, "health_state", state) {
                 let _s2 = XmlScope::new(xml, xml.navigate_to_node("health_state", 0));
-                *d.health_state.borrow_mut() = xml_init::create_progress_bar(xml, "state_progress", Some(&*h));
+                *d.health_state.borrow_mut() =
+                    xml_init::create_progress_bar(xml, "state_progress", Some(&*h));
             }
             let icons = |path: &str, out: &[Part; 3]| {
                 if let Some(w) = xml_init::create_window(xml, path, state) {
@@ -1971,13 +2352,25 @@ pub trait ActorMenuExt: Window {
             };
             icons("bleeding_state", &d.bleeding_icons);
             icons("radiation_state", &d.radiation_icons);
-            const SENSORS: [&str; 8] = ["radia_sensor", "acid_sensor", "shock_sensor", "fire_sensor", "psi_sensor", "wound_sensor", "fire_wound_sensor", "power_sensor"];
+            const SENSORS: [&str; 8] = [
+                "radia_sensor",
+                "acid_sensor",
+                "shock_sensor",
+                "fire_sensor",
+                "psi_sensor",
+                "wound_sensor",
+                "fire_wound_sensor",
+                "power_sensor",
+            ];
             for (sensor, name) in d.sensors.iter().zip(SENSORS) {
                 if let Some(w) = xml_init::create_window(xml, name, state) {
                     let _s2 = XmlScope::new(xml, xml.navigate_to_node(name, 0));
                     *sensor.icon.borrow_mut() = xml_init::create_static(xml, "icon", Some(&*w), 0);
-                    sensor.magnitude.set(xml.read_attrib_flt("icon", 0, "magnitude", 100.0));
-                    *sensor.progress.borrow_mut() = xml_init::create_progress_bar(xml, "state_progress", Some(&*w));
+                    sensor
+                        .magnitude
+                        .set(xml.read_attrib_flt("icon", 0, "magnitude", 100.0));
+                    *sensor.progress.borrow_mut() =
+                        xml_init::create_progress_bar(xml, "state_progress", Some(&*w));
                 }
             }
         }
@@ -2007,12 +2400,27 @@ pub trait ActorMenuExt: Window {
             let actor = actor_ref.borrow();
             let inv = &actor.inventory;
             (
-                [inv.item_from_slot(INV_SLOT_2), inv.item_from_slot(INV_SLOT_3), inv.item_from_slot(OUTFIT_SLOT), inv.item_from_slot(HELMET_SLOT), inv.item_from_slot(DETECTOR_SLOT)],
+                [
+                    inv.item_from_slot(INV_SLOT_2),
+                    inv.item_from_slot(INV_SLOT_3),
+                    inv.item_from_slot(OUTFIT_SLOT),
+                    inv.item_from_slot(HELMET_SLOT),
+                    inv.item_from_slot(DETECTOR_SLOT),
+                ],
                 inv.belt(),
                 inv.ruck(),
             )
         };
-        for (id, item) in [PISTOL_LIST, AUTOMATIC_LIST, OUTFIT_LIST, HELMET_LIST, DETECTOR_LIST].into_iter().zip(&slots) {
+        for (id, item) in [
+            PISTOL_LIST,
+            AUTOMATIC_LIST,
+            OUTFIT_LIST,
+            HELMET_LIST,
+            DETECTOR_LIST,
+        ]
+        .into_iter()
+        .zip(&slots)
+        {
             add_to_list(d, id, item.as_ref());
         }
         for i in &belt {
@@ -2025,21 +2433,52 @@ pub trait ActorMenuExt: Window {
         if let Some(trade) = trade {
             // InitTradeMode: the ruck in the trade's own list, what's offered on the table; what
             // they won't take is red (ColorizeItem).
-            d.actor_offer.borrow_mut().retain(|i| i.borrow().place == Place::Ruck);
+            d.actor_offer
+                .borrow_mut()
+                .retain(|i| i.borrow().place == Place::Ruck);
             for i in &ruck {
-                add_to_list(d, if offered(&d.actor_offer, i) { ACTOR_TRADE_LIST } else { ACTOR_TRADE_BAG_LIST }, Some(i));
+                add_to_list(
+                    d,
+                    if offered(&d.actor_offer, i) {
+                        ACTOR_TRADE_LIST
+                    } else {
+                        ACTOR_TRADE_BAG_LIST
+                    },
+                    Some(i),
+                );
             }
             // InitPartnerInventoryContents: their things, the bigger first, but for what's on
             // the table.
             let mut theirs = trade.items();
             theirs.retain(|i| i.borrow().info.is_some());
-            d.partner_offer.borrow_mut().retain(|i| theirs.iter().any(|t| same(t, i)));
+            d.partner_offer
+                .borrow_mut()
+                .retain(|i| theirs.iter().any(|t| same(t, i)));
             sort_by_room(&mut theirs);
             for i in &theirs {
-                add_to_list(d, if offered(&d.partner_offer, i) { PARTNER_TRADE_LIST } else { PARTNER_BAG_LIST }, Some(i));
+                add_to_list(
+                    d,
+                    if offered(&d.partner_offer, i) {
+                        PARTNER_TRADE_LIST
+                    } else {
+                        PARTNER_BAG_LIST
+                    },
+                    Some(i),
+                );
             }
-            let (red, white) = (color_argb(255, 255, 100, 100), color_argb(255, 255, 255, 255));
-            for id in [ACTOR_TRADE_BAG_LIST, PISTOL_LIST, AUTOMATIC_LIST, OUTFIT_LIST, HELMET_LIST, DETECTOR_LIST, BELT_LIST] {
+            let (red, white) = (
+                color_argb(255, 255, 100, 100),
+                color_argb(255, 255, 255, 255),
+            );
+            for id in [
+                ACTOR_TRADE_BAG_LIST,
+                PISTOL_LIST,
+                AUTOMATIC_LIST,
+                OUTFIT_LIST,
+                HELMET_LIST,
+                DETECTOR_LIST,
+                BELT_LIST,
+            ] {
                 if let Some(l) = list(d, id) {
                     for c in l.all_items() {
                         if try_data::<InventoryCellData>(&*c).is_some() {
@@ -2069,12 +2508,26 @@ pub trait ActorMenuExt: Window {
             let inv = &actor.inventory;
             // The belt's free cells: as many as the outfit holds.
             if let Some(belt) = list(d, BELT_LIST) {
-                belt.set_cells_capacity(Vec2i::new(inv.belt_width().clamp(0, belt.ddl().max_capacity.get().x.max(1)), 1));
+                belt.set_cells_capacity(Vec2i::new(
+                    inv.belt_width()
+                        .clamp(0, belt.ddl().max_capacity.get().x.max(1)),
+                    1,
+                ));
             }
             // An outfit with its own helmet locks the helmet's cell.
             if let (Some(helmet), Some(catalogue)) = (list(d, HELMET_LIST), inv.catalogue()) {
-                let locked = inv.item_from_slot(OUTFIT_SLOT).is_some_and(|outfit| !Ini::is_bool(&catalogue.string(&outfit.borrow().section, "helmet_avaliable", "true")));
-                helmet.set_cells_capacity(if locked { Vec2i::new(0, 0) } else { helmet.ddl().max_capacity.get() });
+                let locked = inv.item_from_slot(OUTFIT_SLOT).is_some_and(|outfit| {
+                    !Ini::is_bool(&catalogue.string(
+                        &outfit.borrow().section,
+                        "helmet_avaliable",
+                        "true",
+                    ))
+                });
+                helmet.set_cells_capacity(if locked {
+                    Vec2i::new(0, 0)
+                } else {
+                    helmet.ddl().max_capacity.get()
+                });
             }
             // The quick slots: one cell each, the first item of the section (its count shown).
             if let Some(quick) = list(d, QUICK_LIST) {
@@ -2084,7 +2537,16 @@ pub trait ActorMenuExt: Window {
                     };
                     let cell: Wnd = InventoryCellItem::new(Some(&item));
                     let r = quick.get_absolute_rect();
-                    quick.set_cell_item_at(&cell, Vec2::new(r.x1 + (q.wrapping_mul(quick.cell_size().x.wrapping_add(quick.cells_spacing().x))) as f32 + 1.0, r.y1 + 1.0));
+                    quick.set_cell_item_at(
+                        &cell,
+                        Vec2::new(
+                            r.x1 + (q.wrapping_mul(
+                                quick.cell_size().x.wrapping_add(quick.cells_spacing().x),
+                            )) as f32
+                                + 1.0,
+                            r.y1 + 1.0,
+                        ),
+                    );
                     let section = item.borrow().section.clone();
                     let mut count = 0i32;
                     for i in inv.all() {
@@ -2158,14 +2620,22 @@ pub fn actor_menu_on_destroy(this: &dyn Window) {
     dialog_on_destroy(this);
 }
 
-pub fn actor_menu_send_message(this: &dyn Window, sender: Option<&dyn Window>, message: i32, data_of: Option<&dyn Any>) {
+pub fn actor_menu_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    message: i32,
+    data_of: Option<&dyn Any>,
+) {
     let d = menu(this);
     let clicked = message == msg::BUTTON_CLICKED;
     if is_part(sender, &d.exit_button) && clicked {
         this.hide_dialog();
         return;
     }
-    let (buy, sell) = (is_part(sender, &d.buy_button), is_part(sender, &d.sell_button));
+    let (buy, sell) = (
+        is_part(sender, &d.buy_button),
+        is_part(sender, &d.sell_button),
+    );
     if (buy || sell) && clicked {
         // (Shadow of Chernobyl's one button makes the whole deal.)
         perform_trade(this, buy || d.soc_layout.get(), sell || d.soc_layout.get());
@@ -2239,7 +2709,12 @@ pub fn actor_menu_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
     // An item being dragged follows the mouse; let go, it lands on the list under it.
     if let Some(dragged) = drag_item() {
         // The lists of this mode only (the trash and their list lie over each other).
-        let candidates: Vec<Wnd> = d.lists.iter().filter_map(part).filter(|l| l.is_shown()).collect();
+        let candidates: Vec<Wnd> = d
+            .lists
+            .iter()
+            .filter_map(part)
+            .filter(|l| l.is_shown())
+            .collect();
         update_drag(&candidates);
         if mouse_action == msg::WINDOW_LBUTTON_UP {
             let target = drag_target();
@@ -2277,7 +2752,10 @@ pub fn actor_menu_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_actio
         return properties.on_keyboard_action(dik, keyboard_action);
     }
     // The inventory key or Escape closes it (CUIActorMenu::OnKeyboardAction).
-    if keyboard_action == msg::WINDOW_KEY_PRESSED && (dik == key_code_from_name("kESCAPE") || (d.inventory_key.get() != 0 && dik == d.inventory_key.get())) {
+    if keyboard_action == msg::WINDOW_KEY_PRESSED
+        && (dik == key_code_from_name("kESCAPE")
+            || (d.inventory_key.get() != 0 && dik == d.inventory_key.get()))
+    {
         this.hide_dialog();
         return true;
     }
@@ -2293,7 +2771,9 @@ pub fn actor_menu_update(this: &dyn Window) {
     }
     // The slots light up for an item dragged that can go in them.
     let actor = d.actor.borrow().clone();
-    let info = drag_item().and_then(|dragged| cell_game_item(&*dragged)).and_then(|item| item.borrow().info.clone());
+    let info = drag_item()
+        .and_then(|dragged| cell_game_item(&*dragged))
+        .and_then(|item| item.borrow().info.clone());
     let fits = |id: usize| {
         let (Some(info), Some(actor)) = (&info, &actor) else {
             return false;
@@ -2327,7 +2807,8 @@ pub fn actor_menu_update(this: &dyn Window) {
             (Some(focused), Some(actor), Some((time, _))) => {
                 drag_item().is_none()
                     && !part(&d.properties).is_some_and(|p| p.is_shown())
-                    && time.wrapping_sub(d.focus_time.get()) > to_u32(data::<ItemInfoData>(&*item_info).delay_ms.get())
+                    && time.wrapping_sub(d.focus_time.get())
+                        > to_u32(data::<ItemInfoData>(&*item_info).delay_ms.get())
                     && (partner_has(d, focused) || actor_has(actor, focused))
             }
             _ => false,
@@ -2374,7 +2855,11 @@ window_type! {
 
 impl ActorMenu {
     pub fn new() -> Rc<ActorMenu> {
-        let wnd = make(ActorMenu { base: WindowBase::new("CUIActorMenu"), dlg: DialogWndData::default(), am: ActorMenuData::default() });
+        let wnd = make(ActorMenu {
+            base: WindowBase::new("CUIActorMenu"),
+            dlg: DialogWndData::default(),
+            am: ActorMenuData::default(),
+        });
         dialog_construct(&*wnd);
         wnd
     }
@@ -2400,14 +2885,33 @@ mod tests {
 
     impl Held {
         fn new(actor: &ActorRef, catalogue: &Rc<ItemCatalogue>) -> Rc<Held> {
-            Rc::new(Held { actor: actor.clone(), catalogue: catalogue.clone(), held: RefCell::new(Vec::new()), takes: Cell::new(true), money: Cell::new(500), deals: Cell::new(0) })
+            Rc::new(Held {
+                actor: actor.clone(),
+                catalogue: catalogue.clone(),
+                held: RefCell::new(Vec::new()),
+                takes: Cell::new(true),
+                money: Cell::new(500),
+                deals: Cell::new(0),
+            })
         }
 
         fn hold(&self, section: &str) {
             let info = self.catalogue.get(section);
-            let ammo = info.as_ref().map_or(0, |info| if info.kind == ItemKind::Ammo { info.box_size } else { 0 });
+            let ammo = info.as_ref().map_or(0, |info| {
+                if info.kind == ItemKind::Ammo {
+                    info.box_size
+                } else {
+                    0
+                }
+            });
             let id = 9000 + self.held.borrow().len() as u32 + self.deals.get() as u32 * 100;
-            self.held.borrow_mut().push(Rc::new(RefCell::new(Item { id, section: section.to_string(), info, ammo, ..Item::default() })));
+            self.held.borrow_mut().push(Rc::new(RefCell::new(Item {
+                id,
+                section: section.to_string(),
+                info,
+                ammo,
+                ..Item::default()
+            })));
         }
 
         fn release(&self, item: &ItemRef) {
@@ -2420,7 +2924,11 @@ mod tests {
         }
 
         fn sections(&self) -> Vec<String> {
-            self.held.borrow().iter().map(|i| i.borrow().section.clone()).collect()
+            self.held
+                .borrow()
+                .iter()
+                .map(|i| i.borrow().section.clone())
+                .collect()
         }
     }
 
@@ -2484,7 +2992,13 @@ mod tests {
         fn max_weight(&self) -> f32 {
             100.0
         }
-        fn perform(&self, from_actor: &[ItemRef], to_actor: &[ItemRef], actor_gets: i32, actor_pays: i32) {
+        fn perform(
+            &self,
+            from_actor: &[ItemRef],
+            to_actor: &[ItemRef],
+            actor_gets: i32,
+            actor_pays: i32,
+        ) {
             self.deals.set(self.deals.get() + 1);
             for i in from_actor {
                 let section = i.borrow().section.clone();
@@ -2500,10 +3014,17 @@ mod tests {
     }
 
     fn set_up(layout: &'static str, ltx: &str) -> (UiRef, Rc<ItemCatalogue>, ActorRef) {
-        let fs = FileSystem { read: Rc::new(move |path: &str| (path == "configs/ui/actor_menu.xml").then(|| layout.to_string())), list: Rc::new(|_, _| Vec::new()) };
+        let fs = FileSystem {
+            read: Rc::new(move |path: &str| {
+                (path == "configs/ui/actor_menu.xml").then(|| layout.to_string())
+            }),
+            list: Rc::new(|_, _| Vec::new()),
+        };
         let ctx = Context::new_shared();
         load_ui(&ctx, &fs, 1024.0, 768.0);
-        let catalogue = Rc::new(ItemCatalogue::new(Some(Rc::new(Ini::parse(ltx, "", &NoFiles)))));
+        let catalogue = Rc::new(ItemCatalogue::new(Some(Rc::new(Ini::parse(
+            ltx, "", &NoFiles,
+        )))));
         let actor: ActorRef = Rc::new(RefCell::new(Actor::default()));
         actor.borrow_mut().new_game(&catalogue, None);
         (ctx, catalogue, actor)
@@ -2560,47 +3081,97 @@ mod tests {
         menu.update();
         let d = menu.am();
         assert!(
-            menu.search_partner().is_some() && part(&d.lists[DEAD_BODY_LIST]).unwrap().is_shown() && part(&d.take_all_button).unwrap().is_shown() && !part(&d.lists[TRASH_LIST]).unwrap().is_shown()
+            menu.search_partner().is_some()
+                && part(&d.lists[DEAD_BODY_LIST]).unwrap().is_shown()
+                && part(&d.take_all_button).unwrap().is_shown()
+                && !part(&d.lists[TRASH_LIST]).unwrap().is_shown()
         );
-        assert!(part(&d.partner_name).unwrap().get_text() == "Spartacus" && part(&d.partner_icon).unwrap().get_texture_color() == 0xCDFF_A0A0, "a dead person's name, the portrait tinted");
+        assert!(
+            part(&d.partner_name).unwrap().get_text() == "Spartacus"
+                && part(&d.partner_icon).unwrap().get_texture_color() == 0xCDFF_A0A0,
+            "a dead person's name, the portrait tinted"
+        );
         // Their list: the box of rounds first (by section), then the medkit; a double click
         // takes one.
         click(&ctx, &menu, 40.0, 139.0, true);
-        assert!(body.sections() == ["medkit"] && count() == before + 1 && has("ammo_9x18"), "a double click on their thing takes it");
+        assert!(
+            body.sections() == ["medkit"] && count() == before + 1 && has("ammo_9x18"),
+            "a double click on their thing takes it"
+        );
         // The actor's backpack: a double click gives it back.
         click(&ctx, &menu, 722.0, 139.0, true);
-        assert!(body.held.borrow().len() == 2 && count() == before && !has("ammo_9x18"), "a double click in the backpack gives it to them");
+        assert!(
+            body.held.borrow().len() == 2 && count() == before && !has("ammo_9x18"),
+            "a double click in the backpack gives it to them"
+        );
         // A quest item stays with the actor (ToDeadBodyBag).
         actor.borrow_mut().inventory.add("quest_papers", false);
         menu.update_contents();
         click(&ctx, &menu, 722.0, 139.0, true);
-        assert!(body.held.borrow().len() == 2 && has("quest_papers"), "a quest item can't be given");
+        assert!(
+            body.held.borrow().len() == 2 && has("quest_papers"),
+            "a quest item can't be given"
+        );
         // Take all.
         click(&ctx, &menu, 172.0, 707.0, false);
-        assert!(body.held.borrow().is_empty() && has("ammo_9x18") && has("medkit"), "Take all takes everything");
+        assert!(
+            body.held.borrow().is_empty() && has("ammo_9x18") && has("medkit"),
+            "Take all takes everything"
+        );
         // Someone who takes nothing.
         body.takes.set(false);
         let carried = count();
         click(&ctx, &menu, 722.0, 139.0, true);
-        assert!(body.held.borrow().is_empty() && count() == carried, "nothing goes to someone who takes nothing");
+        assert!(
+            body.held.borrow().is_empty() && count() == carried,
+            "nothing goes to someone who takes nothing"
+        );
         // Two events of one frame on one cell: the second finds its item gone and leaves it.
         body.takes.set(true);
         ctx.borrow_mut().cursor = Vec2::new(722.0, 139.0);
         menu.update();
         menu.on_mouse_action(722.0, 139.0, msg::WINDOW_LBUTTON_DB_CLICK);
         menu.on_mouse_action(722.0, 139.0, msg::WINDOW_LBUTTON_DB_CLICK);
-        assert!(body.held.borrow().len() == 1 && count() == carried - 1, "an item is given once");
+        assert!(
+            body.held.borrow().len() == 1 && count() == carried - 1,
+            "an item is given once"
+        );
         menu.set_search(None);
         menu.update();
-        assert!(menu.search_partner().is_none() && !part(&d.lists[DEAD_BODY_LIST]).unwrap().is_shown() && part(&d.lists[TRASH_LIST]).unwrap().is_shown(), "without a partner it is the inventory");
+        assert!(
+            menu.search_partner().is_none()
+                && !part(&d.lists[DEAD_BODY_LIST]).unwrap().is_shown()
+                && part(&d.lists[TRASH_LIST]).unwrap().is_shown(),
+            "without a partner it is the inventory"
+        );
         // The inventory: food is eaten by a double click.
-        let medkits = || actor.borrow().inventory.all().iter().filter(|i| i.borrow().section == "medkit").count();
+        let medkits = || {
+            actor
+                .borrow()
+                .inventory
+                .all()
+                .iter()
+                .filter(|i| i.borrow().section == "medkit")
+                .count()
+        };
         let (carried, eaten) = (count(), medkits());
-        let at = part(&d.lists[BAG_LIST]).unwrap().all_items().into_iter().find(|c| cell_game_item(&**c).is_some_and(|i| i.borrow().section == "medkit")).unwrap().get_absolute_rect();
+        let at = part(&d.lists[BAG_LIST])
+            .unwrap()
+            .all_items()
+            .into_iter()
+            .find(|c| cell_game_item(&**c).is_some_and(|i| i.borrow().section == "medkit"))
+            .unwrap()
+            .get_absolute_rect();
         click(&ctx, &menu, at.x1 + 5.0, at.y1 + 5.0, true);
-        assert!(count() == carried - 1 && medkits() == eaten - 1, "a medkit used is gone");
+        assert!(
+            count() == carried - 1 && medkits() == eaten - 1,
+            "a medkit used is gone"
+        );
         menu.on_keyboard_action(key_code_from_name("kESCAPE"), msg::WINDOW_KEY_PRESSED);
-        assert!(!menu.is_shown() && holder.open_count() == 0, "Escape closes it");
+        assert!(
+            !menu.is_shown() && holder.open_count() == 0,
+            "Escape closes it"
+        );
         window_destroy(&*menu);
     }
 
@@ -2641,34 +3212,68 @@ mod tests {
         menu.set_trade(Some(trader.clone()));
         let message = Rc::new(RefCell::new(String::new()));
         let told = message.clone();
-        *menu.am().show_message.borrow_mut() = Some(Rc::new(move |text: &str, _: &str| *told.borrow_mut() = text.to_string()));
+        *menu.am().show_message.borrow_mut() = Some(Rc::new(move |text: &str, _: &str| {
+            *told.borrow_mut() = text.to_string()
+        }));
         holder.start_dialog(&menu, true);
         menu.update();
         let d = menu.am();
         let has = |section: &str| actor.borrow().inventory.find_section(section).is_some();
         let money = || actor.borrow().money;
-        assert!(menu.trade_partner().is_some() && part(&d.lists[PARTNER_BAG_LIST]).unwrap().is_shown() && !part(&d.lists[BAG_LIST]).unwrap().is_shown(), "the trade opens");
+        assert!(
+            menu.trade_partner().is_some()
+                && part(&d.lists[PARTNER_BAG_LIST]).unwrap().is_shown()
+                && !part(&d.lists[BAG_LIST]).unwrap().is_shown(),
+            "the trade opens"
+        );
         assert_eq!(part(&d.partner_money).unwrap().get_text(), "500 RU");
         // Their box of rounds onto the table: 120 asked, the actor has 100.
         click(&ctx, &menu, 41.0, 360.0, true);
         assert_eq!(part(&d.partner_bar.price).unwrap().get_text(), "120 RU");
         click(&ctx, &menu, 80.0, 308.0, false);
-        assert!(trader.deals.get() == 0 && *message.borrow() == "not_enough_money_actor" && money() == 100, "no deal without the money, and it says so");
+        assert!(
+            trader.deals.get() == 0
+                && *message.borrow() == "not_enough_money_actor"
+                && money() == 100,
+            "no deal without the money, and it says so"
+        );
         // The actor's bread isn't bought; the medkit is, for 50.
         click(&ctx, &menu, 723.0, 360.0, true);
         click(&ctx, &menu, 760.0, 308.0, false);
-        assert_eq!(trader.deals.get(), 0, "what they don't buy doesn't go onto the table");
+        assert_eq!(
+            trader.deals.get(),
+            0,
+            "what they don't buy doesn't go onto the table"
+        );
         click(&ctx, &menu, 764.0, 360.0, true);
         click(&ctx, &menu, 760.0, 308.0, false);
-        assert!(trader.deals.get() == 1 && money() == 150 && trader.money.get() == 450 && !has("medkit") && has("bread"), "Sell sells what's on the actor's side of the table");
+        assert!(
+            trader.deals.get() == 1
+                && money() == 150
+                && trader.money.get() == 450
+                && !has("medkit")
+                && has("bread"),
+            "Sell sells what's on the actor's side of the table"
+        );
         // The rounds are still on the table: now there's the money.
         click(&ctx, &menu, 80.0, 308.0, false);
-        assert!(trader.deals.get() == 2 && money() == 30 && trader.money.get() == 570 && has("ammo_9x18") && trader.sections() == ["medkit"], "Buy buys what's on their side");
+        assert!(
+            trader.deals.get() == 2
+                && money() == 30
+                && trader.money.get() == 570
+                && has("ammo_9x18")
+                && trader.sections() == ["medkit"],
+            "Buy buys what's on their side"
+        );
         // Onto the table and back off it.
         click(&ctx, &menu, 41.0, 360.0, true);
         click(&ctx, &menu, 41.0, 134.0, true);
         click(&ctx, &menu, 80.0, 308.0, false);
-        assert_eq!(trader.deals.get(), 2, "a thing taken back off the table isn't bought");
+        assert_eq!(
+            trader.deals.get(),
+            2,
+            "a thing taken back off the table isn't bought"
+        );
         menu.hide_dialog();
         window_destroy(&*menu);
     }
@@ -2689,10 +3294,14 @@ mod tests {
         menu.set_menu_actor(Some(actor.clone()));
         let sounds = Rc::new(RefCell::new(Vec::<String>::new()));
         let played = sounds.clone();
-        *menu.am().play_sound.borrow_mut() = Some(Rc::new(move |sound: &str| played.borrow_mut().push(sound.to_string())));
+        *menu.am().play_sound.borrow_mut() = Some(Rc::new(move |sound: &str| {
+            played.borrow_mut().push(sound.to_string())
+        }));
         let dropped = Rc::new(RefCell::new(Vec::<String>::new()));
         let drops = dropped.clone();
-        *menu.am().on_drop.borrow_mut() = Some(Rc::new(move |item: &Item| drops.borrow_mut().push(item.section.clone())));
+        *menu.am().on_drop.borrow_mut() = Some(Rc::new(move |item: &Item| {
+            drops.borrow_mut().push(item.section.clone())
+        }));
         holder.start_dialog(&menu, true);
         menu.update();
         let d = menu.am();
@@ -2702,10 +3311,25 @@ mod tests {
         menu.update();
         menu.on_mouse_action(722.0, 139.0, msg::WINDOW_MOUSE_MOVE);
         menu.on_mouse_action(722.0, 139.0, msg::WINDOW_RBUTTON_DOWN);
-        assert!(properties.is_shown() && properties.props().items.borrow().iter().map(|e| e.tag).collect::<Vec<_>>() == [msg::INVENTORY_TO_SLOT_ACTION, msg::INVENTORY_DROP_ACTION]);
+        assert!(
+            properties.is_shown()
+                && properties
+                    .props()
+                    .items
+                    .borrow()
+                    .iter()
+                    .map(|e| e.tag)
+                    .collect::<Vec<_>>()
+                    == [msg::INVENTORY_TO_SLOT_ACTION, msg::INVENTORY_DROP_ACTION]
+        );
         let r = properties.get_absolute_rect();
         click(&ctx, &menu, r.x1 + 25.0, r.y1 + 15.0, false);
-        assert!(!properties.is_shown() && gun.borrow().place == Place::Slot && *sounds.borrow() == ["interface\\inv_slot"], "the first line puts it in its slot");
+        assert!(
+            !properties.is_shown()
+                && gun.borrow().place == Place::Slot
+                && *sounds.borrow() == ["interface\\inv_slot"],
+            "the first line puts it in its slot"
+        );
         assert_eq!(part(&d.lists[PISTOL_LIST]).unwrap().items_count(), 1);
         // Dragged from the slot onto the side: dropped.
         ctx.borrow_mut().cursor = Vec2::new(365.0, 125.0);
@@ -2721,7 +3345,12 @@ mod tests {
         ctx.borrow_mut().mouse_down[0] = false;
         menu.on_mouse_action(100.0, 400.0, msg::WINDOW_LBUTTON_UP);
         menu.update();
-        assert!(actor.borrow().inventory.count() == 0 && *dropped.borrow() == ["gun"] && sounds.borrow().last().unwrap() == "interface\\inv_drop", "let go over the side, it is dropped");
+        assert!(
+            actor.borrow().inventory.count() == 0
+                && *dropped.borrow() == ["gun"]
+                && sounds.borrow().last().unwrap() == "interface\\inv_drop",
+            "let go over the side, it is dropped"
+        );
         window_destroy(&*menu);
     }
 }

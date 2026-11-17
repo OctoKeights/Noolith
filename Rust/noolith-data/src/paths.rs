@@ -74,7 +74,10 @@ pub fn lexically_relative(path: &Path, base: &Path) -> PathBuf {
         Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_os_string()),
         _ => None,
     };
-    if prefix(path) != prefix(base) || path.is_absolute() != base.is_absolute() || (!path.has_root() && base.has_root()) {
+    if prefix(path) != prefix(base)
+        || path.is_absolute() != base.is_absolute()
+        || (!path.has_root() && base.has_root())
+    {
         return PathBuf::new();
     }
     let ours: Vec<Component> = path.components().collect();
@@ -170,11 +173,29 @@ mod tests {
         assert_eq!(compare_paths(Path::new("a"), Path::new("/a")), Less);
         assert_eq!(compare_paths(Path::new("x/-y"), Path::new("x/..")), Less);
         assert_eq!(compare_paths(Path::new("a//b/"), Path::new("a/b")), Equal);
-        assert_eq!(lexically_relative(Path::new("/a/b/c"), Path::new("/a")), Path::new("b/c"));
-        assert_eq!(lexically_relative(Path::new("/a/d"), Path::new("/a/b/c")), Path::new("../../d"));
-        assert_eq!(lexically_relative(Path::new("/a"), Path::new("/a")), Path::new("."));
-        assert_eq!(lexically_relative(Path::new("a"), Path::new("/a")), Path::new(""));
-        assert_eq!(lexically_relative(Path::new("a"), Path::new("../..")), Path::new(""));
-        assert_eq!(lexically_relative(Path::new("a"), Path::new("../b")), Path::new("a")); // as the standard has it
+        assert_eq!(
+            lexically_relative(Path::new("/a/b/c"), Path::new("/a")),
+            Path::new("b/c")
+        );
+        assert_eq!(
+            lexically_relative(Path::new("/a/d"), Path::new("/a/b/c")),
+            Path::new("../../d")
+        );
+        assert_eq!(
+            lexically_relative(Path::new("/a"), Path::new("/a")),
+            Path::new(".")
+        );
+        assert_eq!(
+            lexically_relative(Path::new("a"), Path::new("/a")),
+            Path::new("")
+        );
+        assert_eq!(
+            lexically_relative(Path::new("a"), Path::new("../..")),
+            Path::new("")
+        );
+        assert_eq!(
+            lexically_relative(Path::new("a"), Path::new("../b")),
+            Path::new("a")
+        ); // as the standard has it
     }
 }

@@ -11,7 +11,11 @@ pub fn crc32(data: &[u8]) -> u32 {
             let mut c = i as u32;
             let mut k = 0;
             while k < 8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
                 k += 1;
             }
             table[i] = c;
@@ -56,7 +60,8 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
             if !self.need(n) || self.out.len() + n > self.expected {
                 return false;
             }
-            self.out.extend_from_slice(&self.input[self.ip..self.ip + n]);
+            self.out
+                .extend_from_slice(&self.input[self.ip..self.ip + n]);
             self.ip += n;
             true
         }
@@ -95,7 +100,13 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
         }
     }
 
-    let mut d = Decoder { input, ip: 0, t: 0, out: Vec::with_capacity(expected_size), expected: expected_size };
+    let mut d = Decoder {
+        input,
+        ip: 0,
+        t: 0,
+        out: Vec::with_capacity(expected_size),
+        expected: expected_size,
+    };
     if !d.need(1) {
         return None;
     }
@@ -207,7 +218,11 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
             }
             State::MatchDone => {
                 d.t = d.byte(d.ip - 2) & 3;
-                state = if d.t == 0 { State::Loop } else { State::MatchNext };
+                state = if d.t == 0 {
+                    State::Loop
+                } else {
+                    State::MatchNext
+                };
             }
             State::MatchNext => {
                 if !d.copy_literals(d.t) || !d.need(1) {
@@ -439,7 +454,15 @@ impl LzHufDecoder<'_> {
 
 /// LZHuf. `None` if the stream is invalid or would decode to more than `max_output` bytes.
 pub fn lzhuf_decompress(data: &[u8], max_output: usize) -> Option<Vec<u8>> {
-    let mut decoder = LzHufDecoder { input: data, at: 0, bit_buf: 0, bit_len: 0, freq: [0; T + 1], parent: [0; T + N_CHAR], son: [0; T] };
+    let mut decoder = LzHufDecoder {
+        input: data,
+        at: 0,
+        bit_buf: 0,
+        bit_len: 0,
+        freq: [0; T + 1],
+        parent: [0; T + N_CHAR],
+        son: [0; T],
+    };
     let mut text_size = 0u32;
     for b in 0..4 {
         text_size |= decoder.read_byte_raw() << (8 * b);
@@ -500,15 +523,25 @@ struct KeyParams {
     encrypt_seed: u32,
 }
 
-const WORLDWIDE: KeyParams = KeyParams { table_iterations: 1024, table_seed: 6_011_979, encrypt_seed: 24_031_979 };
-const RUSSIAN: KeyParams = KeyParams { table_iterations: 2048, table_seed: 20_091_958, encrypt_seed: 20_031_955 };
+const WORLDWIDE: KeyParams = KeyParams {
+    table_iterations: 1024,
+    table_seed: 6_011_979,
+    encrypt_seed: 24_031_979,
+};
+const RUSSIAN: KeyParams = KeyParams {
+    table_iterations: 2048,
+    table_seed: 20_091_958,
+    encrypt_seed: 20_031_955,
+};
 
 fn reverse_alphabet(key: &KeyParams) -> [u8; 256] {
     let mut alphabet = [0u8; 256];
     for (i, slot) in alphabet.iter_mut().enumerate() {
         *slot = i as u8;
     }
-    let mut rng = Random32 { seed: key.table_seed };
+    let mut rng = Random32 {
+        seed: key.table_seed,
+    };
     for _ in 0..key.table_iterations {
         let j = rng.next(256);
         let mut k = rng.next(256);
@@ -527,9 +560,15 @@ fn reverse_alphabet(key: &KeyParams) -> [u8; 256] {
 /// The byte-substitution cipher protecting Shadow of Chernobyl's archive file tables, undone in
 /// place.
 pub fn trivial_decrypt(data: &mut [u8], key: XrKey) {
-    let params = if key == XrKey::Russian { &RUSSIAN } else { &WORLDWIDE };
+    let params = if key == XrKey::Russian {
+        &RUSSIAN
+    } else {
+        &WORLDWIDE
+    };
     let back = reverse_alphabet(params);
-    let mut rng = Random32 { seed: params.encrypt_seed };
+    let mut rng = Random32 {
+        seed: params.encrypt_seed,
+    };
     for byte in data {
         *byte = back[(*byte ^ (rng.next(256) & 0xFF) as u8) as usize];
     }
@@ -543,22 +582,37 @@ mod tests {
     fn crc32_is_zlibs() {
         assert_eq!(crc32(b""), 0);
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
-        assert_eq!(crc32(b"The quick brown fox jumps over the lazy dog"), 0x414F_A339);
+        assert_eq!(
+            crc32(b"The quick brown fox jumps over the lazy dog"),
+            0x414F_A339
+        );
     }
 
     #[test]
     fn lzo1x_literals_and_matches() {
         // A literal run of "abc" (first byte 17 + 3), then the end marker.
-        assert_eq!(lzo1x_decompress(&[20, b'a', b'b', b'c', 0x11, 0, 0], 3).as_deref(), Some(b"abc".as_slice()));
+        assert_eq!(
+            lzo1x_decompress(&[20, b'a', b'b', b'c', 0x11, 0, 0], 3).as_deref(),
+            Some(b"abc".as_slice())
+        );
         // The size must be the one expected, and a cut stream is refused.
-        assert_eq!(lzo1x_decompress(&[20, b'a', b'b', b'c', 0x11, 0, 0], 4), None);
+        assert_eq!(
+            lzo1x_decompress(&[20, b'a', b'b', b'c', 0x11, 0, 0], 4),
+            None
+        );
         assert_eq!(lzo1x_decompress(&[20, b'a', b'b'], 3), None);
         assert_eq!(lzo1x_decompress(&[], 0), None);
         // "abcabcabc": the literal run, then a match of 6 at distance 3 (0x20 | (6 - 2), the
         // distance as (3 - 1) << 2 over two bytes), then the end.
-        assert_eq!(lzo1x_decompress(&[20, b'a', b'b', b'c', 0x24, 0x08, 0x00, 0x11, 0, 0], 9).as_deref(), Some(b"abcabcabc".as_slice()));
+        assert_eq!(
+            lzo1x_decompress(&[20, b'a', b'b', b'c', 0x24, 0x08, 0x00, 0x11, 0, 0], 9).as_deref(),
+            Some(b"abcabcabc".as_slice())
+        );
         // A look-behind before the start is refused.
-        assert_eq!(lzo1x_decompress(&[20, b'a', b'b', b'c', 0x24, 0x40, 0x00, 0x11, 0, 0], 9), None);
+        assert_eq!(
+            lzo1x_decompress(&[20, b'a', b'b', b'c', 0x24, 0x40, 0x00, 0x11, 0, 0], 9),
+            None
+        );
     }
 
     #[test]
@@ -573,7 +627,11 @@ mod tests {
     fn the_scrambler_is_a_substitution() {
         // Every byte value maps to a different one, for both keys, and the keys differ.
         for key in [XrKey::Worldwide, XrKey::Russian] {
-            let back = reverse_alphabet(if key == XrKey::Russian { &RUSSIAN } else { &WORLDWIDE });
+            let back = reverse_alphabet(if key == XrKey::Russian {
+                &RUSSIAN
+            } else {
+                &WORLDWIDE
+            });
             let mut seen = [false; 256];
             for &b in &back {
                 seen[b as usize] = true;

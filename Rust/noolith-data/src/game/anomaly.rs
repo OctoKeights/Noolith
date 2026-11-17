@@ -89,23 +89,33 @@ impl Reader<'_> {
     }
 
     fn str(&self, line: &str) -> String {
-        self.ini.read_string(self.section, line).map_or_else(String::new, |v| trim(v).to_string())
+        self.ini
+            .read_string(self.section, line)
+            .map_or_else(String::new, |v| trim(v).to_string())
     }
 
     fn f(&self, line: &str, fallback: f32) -> f32 {
-        self.ini.read_string(self.section, line).map_or(fallback, |v| atof(v) as f32)
+        self.ini
+            .read_string(self.section, line)
+            .map_or(fallback, |v| atof(v) as f32)
     }
 
     fn i(&self, line: &str, fallback: i32) -> i32 {
-        self.ini.read_string(self.section, line).map_or(fallback, |v| strtol(v).0)
+        self.ini
+            .read_string(self.section, line)
+            .map_or(fallback, |v| strtol(v).0)
     }
 
     fn u(&self, line: &str, fallback: u32) -> u32 {
-        self.ini.read_string(self.section, line).map_or(fallback, strtoul)
+        self.ini
+            .read_string(self.section, line)
+            .map_or(fallback, strtoul)
     }
 
     fn b(&self, line: &str, fallback: bool) -> bool {
-        self.ini.read_string(self.section, line).map_or(fallback, |v| Ini::is_bool(trim(v)))
+        self.ini
+            .read_string(self.section, line)
+            .map_or(fallback, |v| Ini::is_bool(trim(v)))
     }
 }
 
@@ -154,7 +164,10 @@ fn by_size<'a>(small: &'a str, big: &'a str, radius: f32) -> &'a str {
 /// if it's not an anomaly.
 pub fn zone_kind_of(clsid: &str) -> Option<(ZoneKind, ZoneEntity)> {
     let c = trim(clsid).to_ascii_uppercase();
-    CLASSES.iter().find(|known| known.0 == c).map(|known| (known.1, known.2))
+    CLASSES
+        .iter()
+        .find(|known| known.0 == c)
+        .map(|known| (known.1, known.2))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -429,8 +442,15 @@ impl ZoneSettings {
 
         self.postprocess = r.str("postprocess");
         if !self.postprocess.is_empty() && ini.section_exist(&self.postprocess) {
-            let p = Reader { ini, section: &self.postprocess };
-            self.postprocess_file = if p.has("pp_eff_name") { p.str("pp_eff_name") } else { p.str("ppe_file") };
+            let p = Reader {
+                ini,
+                section: &self.postprocess,
+            };
+            self.postprocess_file = if p.has("pp_eff_name") {
+                p.str("pp_eff_name")
+            } else {
+                p.str("ppe_file")
+            };
             self.postprocess_radius_min = p.f("radius_min", 0.0);
             self.postprocess_radius_max = p.f("radius_max", 0.0);
         }
@@ -453,13 +473,18 @@ impl ZoneSettings {
         self.blowout_wind = r.b("blowout_wind", false);
         if self.blowout_wind {
             self.wind_time_start = r.u("blowout_wind_time_start", 0);
-            self.wind_time_peak = r.u("blowout_wind_time_peak", self.wind_time_start.wrapping_add(1));
+            self.wind_time_peak = r.u(
+                "blowout_wind_time_peak",
+                self.wind_time_start.wrapping_add(1),
+            );
             self.wind_time_end = r.u("blowout_wind_time_end", self.wind_time_peak.wrapping_add(1));
             if (self.wind_time_end as i32) < self.state_time[2] {
                 self.wind_time_end = self.state_time[2].saturating_sub(1).max(0) as u32;
             }
             self.wind_power = r.f("blowout_wind_power", 0.0);
-            if !(self.wind_time_start < self.wind_time_peak && self.wind_time_peak < self.wind_time_end) {
+            if !(self.wind_time_start < self.wind_time_peak
+                && self.wind_time_peak < self.wind_time_end)
+            {
                 self.blowout_wind = false;
             }
         }
@@ -515,8 +540,16 @@ impl ZoneSettings {
         }
 
         self.secondary_hit = r.b("use_secondary_hit", false);
-        self.secondary_hit_power = if self.secondary_hit { r.f("secondary_hit_power", 0.0) } else { 0.0 };
-        self.max_start_power = if r.has("max_start_power") { r.f("max_start_power", 0.0) } else { -1.0 };
+        self.secondary_hit_power = if self.secondary_hit {
+            r.f("secondary_hit_power", 0.0)
+        } else {
+            0.0
+        };
+        self.max_start_power = if r.has("max_start_power") {
+            r.f("max_start_power", 0.0)
+        } else {
+            -1.0
+        };
         self.attenuation = r.f("attenuation", 1.0);
 
         if kind == ZoneKind::Mincer {
@@ -764,8 +797,21 @@ struct Info {
     torn: bool,
 }
 
-fn add_hit(info: &Info, direction: &[f32; 3], power: f32, impulse: f32, kind: HitType, out: &mut ZoneFrame) {
-    let mut hit = Hit { kind, power, impulse, direction: *direction, ..Hit::default() };
+fn add_hit(
+    info: &Info,
+    direction: &[f32; 3],
+    power: f32,
+    impulse: f32,
+    kind: HitType,
+    out: &mut ZoneFrame,
+) {
+    let mut hit = Hit {
+        kind,
+        power,
+        impulse,
+        direction: *direction,
+        ..Hit::default()
+    };
     hit.bone.clear();
     out.hits.push(ZoneHit { id: info.id, hit });
 }
@@ -856,7 +902,15 @@ impl Zone {
     /// The zone of a spawn: its section's settings, the spawn's shapes and power, placed at
     /// position with angles (X-Ray o_Angle, radians). False if the section isn't a zone the game
     /// can use.
-    pub fn setup(&mut self, ini: &Ini, section: &str, kind: ZoneKind, spawn: &ZoneSpawnState, position: &[f32; 3], angles: &[f32; 3]) -> bool {
+    pub fn setup(
+        &mut self,
+        ini: &Ini,
+        section: &str,
+        kind: ZoneKind,
+        spawn: &ZoneSpawnState,
+        position: &[f32; 3],
+        angles: &[f32; 3],
+    ) -> bool {
         if !self.settings.load(ini, section, kind) || spawn.shapes.is_empty() {
             return false;
         }
@@ -885,7 +939,8 @@ impl Zone {
 
         // CCF_Shape::ComputeBounds: one sphere is its own bounds, anything else the sphere around their box.
         if self.shapes.len() == 1 && self.shapes[0].kind == SpawnShapeType::Sphere {
-            self.sphere_centre.copy_from_slice(&self.shapes[0].sphere[..3]);
+            self.sphere_centre
+                .copy_from_slice(&self.shapes[0].sphere[..3]);
             self.sphere_radius = self.shapes[0].sphere[3];
         } else {
             let mut lo = [1e30f32; 3];
@@ -898,8 +953,16 @@ impl Zone {
             };
             for s in &self.shapes {
                 if s.kind == SpawnShapeType::Sphere {
-                    add(&[s.sphere[0] - s.sphere[3], s.sphere[1] - s.sphere[3], s.sphere[2] - s.sphere[3]]);
-                    add(&[s.sphere[0] + s.sphere[3], s.sphere[1] + s.sphere[3], s.sphere[2] + s.sphere[3]]);
+                    add(&[
+                        s.sphere[0] - s.sphere[3],
+                        s.sphere[1] - s.sphere[3],
+                        s.sphere[2] - s.sphere[3],
+                    ]);
+                    add(&[
+                        s.sphere[0] + s.sphere[3],
+                        s.sphere[1] + s.sphere[3],
+                        s.sphere[2] + s.sphere[3],
+                    ]);
                     continue;
                 }
                 let m = &s.box_matrix;
@@ -922,7 +985,11 @@ impl Zone {
             self.sphere_radius = length(&d);
         }
 
-        self.max_power = if self.settings.max_start_power >= 0.0 { self.settings.max_start_power } else { spawn.max_power };
+        self.max_power = if self.settings.max_start_power >= 0.0 {
+            self.settings.max_start_power
+        } else {
+            spawn.max_power
+        };
         self.time_to_disable = spawn.disabled_time.wrapping_mul(1000);
         self.time_to_enable = spawn.enabled_time.wrapping_mul(1000);
         self.time_shift = spawn.start_time_shift.wrapping_mul(1000);
@@ -949,7 +1016,11 @@ impl Zone {
                 }
             }
             if self.prefetched.is_empty() {
-                self.prefetched.push(self.settings.artefacts[self.settings.artefacts.len() - 1].0.clone());
+                self.prefetched.push(
+                    self.settings.artefacts[self.settings.artefacts.len() - 1]
+                        .0
+                        .clone(),
+                );
             }
         }
         true
@@ -1038,7 +1109,9 @@ impl Zone {
             while a < 3 && !outside {
                 let mut axis = [0.0f32; 3];
                 for i in 0..3 {
-                    axis[i] = self.xform[i] * m[a * 3] + self.xform[3 + i] * m[a * 3 + 1] + self.xform[6 + i] * m[a * 3 + 2];
+                    axis[i] = self.xform[i] * m[a * 3]
+                        + self.xform[3 + i] * m[a * 3 + 1]
+                        + self.xform[6 + i] * m[a * 3 + 2];
                 }
                 let len = length(&axis);
                 if len <= 0.0 {
@@ -1065,7 +1138,11 @@ impl Zone {
     pub fn relative_power(&self, distance: f32, nearest_shape_radius: f32) -> f32 {
         let radius = nearest_shape_radius * self.settings.effective_radius;
         let k = distance / radius;
-        let power = if radius < distance { 0.0 } else { 1.0 - self.settings.attenuation * k * k };
+        let power = if radius < distance {
+            0.0
+        } else {
+            1.0 - self.settings.attenuation * k * k
+        };
         if power < 0.0 {
             0.0
         } else {
@@ -1086,7 +1163,11 @@ impl Zone {
         let mut nearest: Option<&SpawnShape> = None;
         let mut best = 1e30f32;
         for s in &self.shapes {
-            let c = self.to_world(if s.kind == SpawnShapeType::Sphere { &s.sphere[..] } else { &s.box_matrix[9..] });
+            let c = self.to_world(if s.kind == SpawnShapeType::Sphere {
+                &s.sphere[..]
+            } else {
+                &s.box_matrix[9..]
+            });
             let d = distance(point, &c);
             if d < best {
                 best = d;
@@ -1098,7 +1179,14 @@ impl Zone {
             return (distance(point, &self.position()), self.sphere_radius);
         };
         let m = &nearest.box_matrix;
-        let radius = if nearest.kind == SpawnShapeType::Sphere { nearest.sphere[3] } else { max_f32(max_f32(length(&m[0..3]), length(&m[3..6])), length(&m[6..9])) };
+        let radius = if nearest.kind == SpawnShapeType::Sphere {
+            nearest.sphere[3]
+        } else {
+            max_f32(
+                max_f32(length(&m[0..3]), length(&m[3..6])),
+                length(&m[6..9]),
+            )
+        };
         (best, radius)
     }
 
@@ -1135,7 +1223,13 @@ impl Zone {
 
     /// One frame: dt seconds, the objects near the zone (the ones touching it count), and the
     /// camera (for the wind and the effector). What happens goes into out (cleared first).
-    pub fn update(&mut self, dt: f32, nearby: &[ZoneObject], camera: &[f32; 3], out: &mut ZoneFrame) {
+    pub fn update(
+        &mut self,
+        dt: f32,
+        nearby: &[ZoneObject],
+        camera: &[f32; 3],
+        out: &mut ZoneFrame,
+    ) {
         out.clear();
         self.ms_remainder += max_f32(dt, 0.0) * 1000.0;
         let dt_ms = to_u32(self.ms_remainder);
@@ -1189,7 +1283,9 @@ impl Zone {
                     time_in_zone: 0,
                     small,
                     non_alive,
-                    ignore: (small && self.settings.ignore_small) || (non_alive && self.settings.ignore_non_alive) || (o.artefact && self.settings.ignore_artefacts),
+                    ignore: (small && self.settings.ignore_small)
+                        || (non_alive && self.settings.ignore_non_alive)
+                        || (o.artefact && self.settings.ignore_artefacts),
                     time_affected: self.time(),
                     tele: false,
                     torn: false,
@@ -1201,13 +1297,21 @@ impl Zone {
             for info in &mut inside {
                 info.time_in_zone = info.time_in_zone.wrapping_add(dt_ms);
                 let t = info.time_in_zone as i32;
-                if ((!info.small && self.settings.disable_hit_time != -1 && t > self.settings.disable_hit_time)
-                    || (info.small && self.settings.disable_hit_time_small != -1 && t > self.settings.disable_hit_time_small))
+                if ((!info.small
+                    && self.settings.disable_hit_time != -1
+                    && t > self.settings.disable_hit_time)
+                    || (info.small
+                        && self.settings.disable_hit_time_small != -1
+                        && t > self.settings.disable_hit_time_small))
                     && info.non_alive
                 {
                     info.ignore = true;
                 }
-                if self.settings.disable_idle_time != -1 && t > self.settings.disable_idle_time && t.wrapping_sub(dt_ms as i32) <= self.settings.disable_idle_time && info.non_alive {
+                if self.settings.disable_idle_time != -1
+                    && t > self.settings.disable_idle_time
+                    && t.wrapping_sub(dt_ms as i32) <= self.settings.disable_idle_time
+                    && info.non_alive
+                {
                     self.play_object_idle(info, false, out);
                 }
                 if !info.ignore {
@@ -1256,13 +1360,19 @@ impl Zone {
             let p = [camera[0], camera[1] - 0.9, camera[2]];
             self.distance_to_camera = self.distance_to(&p).0;
 
-            if self.settings.secondary_hit && self.state != ZoneState::Idle && self.state != ZoneState::Disabled {
+            if self.settings.secondary_hit
+                && self.state != ZoneState::Idle
+                && self.state != ZoneState::Disabled
+            {
                 self.update_secondary_hit(out);
             }
         }
 
         // CZoneCampfire::UpdateWorkload: the fade's end.
-        if self.settings.kind == ZoneKind::Campfire && self.turn_time != 0 && self.turn_time <= self.time_global {
+        if self.settings.kind == ZoneKind::Campfire
+            && self.turn_time != 0
+            && self.turn_time <= self.time_global
+        {
             self.turn_time = 0;
             out.idle_changed = true;
         }
@@ -1272,7 +1382,8 @@ impl Zone {
         if !self.use_on_off {
             return;
         }
-        let t = self.time_global.wrapping_add(u64::from(self.time_shift)) % (u64::from(self.time_to_enable) + u64::from(self.time_to_disable));
+        let t = self.time_global.wrapping_add(u64::from(self.time_shift))
+            % (u64::from(self.time_to_enable) + u64::from(self.time_to_disable));
         let on = t < u64::from(self.time_to_enable);
         if self.state == ZoneState::Disabled && on {
             self.switch(ZoneState::Idle, out); // GoEnabledState
@@ -1284,7 +1395,9 @@ impl Zone {
     fn check_for_awaking(&mut self, out: &mut ZoneFrame) {
         if self.settings.kind == ZoneKind::Hairs {
             // CHairsZone::CheckForAwaking: something alive moving fast enough.
-            if self.inside.iter().any(|info| info.object.creature && info.object.speed > self.settings.min_speed_to_react) {
+            if self.inside.iter().any(|info| {
+                info.object.creature && info.object.speed > self.settings.min_speed_to_react
+            }) {
                 self.switch(ZoneState::Awaking, out);
             }
             return;
@@ -1308,7 +1421,14 @@ impl Zone {
                 target[1] += self.settings.tele_height;
                 for info in &mut self.inside {
                     if info.object.physics {
-                        out.lifts.push(ZoneLift { kind: ZoneLiftKind::Raise, id: info.id, target, strength: self.settings.throw_in_impulse, time: 100_000, ..ZoneLift::default() });
+                        out.lifts.push(ZoneLift {
+                            kind: ZoneLiftKind::Raise,
+                            id: info.id,
+                            target,
+                            strength: self.settings.throw_in_impulse,
+                            time: 100_000,
+                            ..ZoneLift::default()
+                        });
                         info.tele = true;
                     }
                 }
@@ -1316,7 +1436,11 @@ impl Zone {
             if old == ZoneState::Blowout && new_state != ZoneState::Blowout {
                 for info in &mut self.inside {
                     if info.tele {
-                        out.lifts.push(ZoneLift { kind: ZoneLiftKind::Release, id: info.id, ..ZoneLift::default() });
+                        out.lifts.push(ZoneLift {
+                            kind: ZoneLiftKind::Release,
+                            id: info.id,
+                            ..ZoneLift::default()
+                        });
                         info.tele = false;
                     }
                 }
@@ -1335,11 +1459,25 @@ impl Zone {
         } else if new_state != ZoneState::Disabled && old == ZoneState::Disabled {
             out.idle_changed = true; // Enable: its idle particles and sound again
         }
-        if new_state == ZoneState::Accumulate && (!self.settings.accum_particles.is_empty() || !self.settings.accum_sound.is_empty()) {
-            out.effects.push(ZoneEffect { particles: self.settings.accum_particles.clone(), sound: self.settings.accum_sound.clone(), position: self.position(), object: 0 });
+        if new_state == ZoneState::Accumulate
+            && (!self.settings.accum_particles.is_empty() || !self.settings.accum_sound.is_empty())
+        {
+            out.effects.push(ZoneEffect {
+                particles: self.settings.accum_particles.clone(),
+                sound: self.settings.accum_sound.clone(),
+                position: self.position(),
+                object: 0,
+            });
         }
-        if new_state == ZoneState::Awaking && (!self.settings.awake_particles.is_empty() || !self.settings.awake_sound.is_empty()) {
-            out.effects.push(ZoneEffect { particles: self.settings.awake_particles.clone(), sound: self.settings.awake_sound.clone(), position: self.position(), object: 0 });
+        if new_state == ZoneState::Awaking
+            && (!self.settings.awake_particles.is_empty() || !self.settings.awake_sound.is_empty())
+        {
+            out.effects.push(ZoneEffect {
+                particles: self.settings.awake_particles.clone(),
+                sound: self.settings.awake_sound.clone(),
+                position: self.position(),
+                object: 0,
+            });
         }
         self.state = new_state;
         self.previous_state_time = 0;
@@ -1357,11 +1495,23 @@ impl Zone {
         if self.tele_time > settings.time_to_tele {
             for info in &mut self.inside {
                 if info.tele && info.object.physics {
-                    out.lifts.push(ZoneLift { kind: ZoneLiftKind::Release, id: info.id, ..ZoneLift::default() });
+                    out.lifts.push(ZoneLift {
+                        kind: ZoneLiftKind::Release,
+                        id: info.id,
+                        ..ZoneLift::default()
+                    });
                     info.tele = false;
-                    let p = by_size(&settings.tele_particles_small, &settings.tele_particles_big, info.object.radius);
+                    let p = by_size(
+                        &settings.tele_particles_small,
+                        &settings.tele_particles_big,
+                        info.object.radius,
+                    );
                     if !p.is_empty() {
-                        out.object_particles.push(ZoneObjectParticles { id: info.id, particles: p.to_string(), start: false });
+                        out.object_particles.push(ZoneObjectParticles {
+                            id: info.id,
+                            particles: p.to_string(),
+                            start: false,
+                        });
                     }
                 }
             }
@@ -1369,14 +1519,30 @@ impl Zone {
         if self.tele_time > settings.time_to_tele.wrapping_add(settings.tele_pause) {
             self.tele_time = 0;
             for info in &mut self.inside {
-                if !info.tele && info.object.physics && !(info.object.creature && info.object.alive) {
+                if !info.tele && info.object.physics && !(info.object.creature && info.object.alive)
+                {
                     let mut target = info.object.position;
                     target[1] += settings.tele_height;
-                    out.lifts.push(ZoneLift { kind: ZoneLiftKind::Raise, id: info.id, target, strength: 0.1, time: settings.time_to_tele, ..ZoneLift::default() });
+                    out.lifts.push(ZoneLift {
+                        kind: ZoneLiftKind::Raise,
+                        id: info.id,
+                        target,
+                        strength: 0.1,
+                        time: settings.time_to_tele,
+                        ..ZoneLift::default()
+                    });
                     info.tele = true;
-                    let p = by_size(&settings.tele_particles_small, &settings.tele_particles_big, info.object.radius);
+                    let p = by_size(
+                        &settings.tele_particles_small,
+                        &settings.tele_particles_big,
+                        info.object.radius,
+                    );
                     if !p.is_empty() {
-                        out.object_particles.push(ZoneObjectParticles { id: info.id, particles: p.to_string(), start: true });
+                        out.object_particles.push(ZoneObjectParticles {
+                            id: info.id,
+                            particles: p.to_string(),
+                            start: true,
+                        });
                     }
                 }
             }
@@ -1435,7 +1601,10 @@ impl Zone {
                             let dx = p[0] - info.object.position[0];
                             let d = (dx * dx + dx * dx).sqrt(); // (sic: CAmebaZone::distance_to_center)
                             if d < self.settings.effective_radius * self.settings.effective_radius {
-                                out.speed_limits.push(ZoneSpeedLimit { id: info.id, speed: self.settings.max_velocity_in_zone });
+                                out.speed_limits.push(ZoneSpeedLimit {
+                                    id: info.id,
+                                    speed: self.settings.max_velocity_in_zone,
+                                });
                             }
                         }
                     }
@@ -1452,7 +1621,11 @@ impl Zone {
                     let settings = &self.settings;
                     for info in &mut self.inside {
                         if info.tele {
-                            let mut d = [info.object.centre[0] - c[0], 0.0, info.object.centre[2] - c[2]];
+                            let mut d = [
+                                info.object.centre[0] - c[0],
+                                0.0,
+                                info.object.centre[2] - c[2],
+                            ];
                             let l = length(&d);
                             if l > 0.001 {
                                 for v in &mut d {
@@ -1462,14 +1635,25 @@ impl Zone {
                                 d = random_direction();
                             }
                             d[1] = 0.5;
-                            out.lifts.push(ZoneLift { kind: ZoneLiftKind::Throw, id: info.id, direction: d, impulse: settings.throw_out_impulse, ..ZoneLift::default() });
+                            out.lifts.push(ZoneLift {
+                                kind: ZoneLiftKind::Throw,
+                                id: info.id,
+                                direction: d,
+                                impulse: settings.throw_out_impulse,
+                                ..ZoneLift::default()
+                            });
                             info.tele = false;
                             // CMincer::NotificateDestroy: the body torn apart.
                             if info.object.creature && !info.object.alive && !info.torn {
                                 info.torn = true;
                                 let mut position = c;
                                 position[1] += settings.tele_height;
-                                out.effects.push(ZoneEffect { particles: settings.torn_particles.clone(), sound: settings.tearing_sound.clone(), position, object: info.id });
+                                out.effects.push(ZoneEffect {
+                                    particles: settings.torn_particles.clone(),
+                                    sound: settings.tearing_sound.clone(),
+                                    position,
+                                    object: info.id,
+                                });
                             }
                         }
                     }
@@ -1482,24 +1666,50 @@ impl Zone {
 
     fn accumulate_state(&mut self, out: &mut ZoneFrame) -> bool {
         if self.state_time >= self.settings.state_time[3] {
-            self.switch(if self.active { ZoneState::Blowout } else { ZoneState::Idle }, out);
+            self.switch(
+                if self.active {
+                    ZoneState::Blowout
+                } else {
+                    ZoneState::Idle
+                },
+                out,
+            );
             return true;
         }
         false
     }
 
     fn update_blowout(&mut self, out: &mut ZoneFrame) {
-        if self.crossed(self.settings.blowout_particles_time) && !self.settings.blowout_particles.is_empty() {
-            out.effects.push(ZoneEffect { particles: self.settings.blowout_particles.clone(), sound: String::new(), position: self.position(), object: 0 });
+        if self.crossed(self.settings.blowout_particles_time)
+            && !self.settings.blowout_particles.is_empty()
+        {
+            out.effects.push(ZoneEffect {
+                particles: self.settings.blowout_particles.clone(),
+                sound: String::new(),
+                position: self.position(),
+                object: 0,
+            });
         }
-        if self.crossed(self.settings.blowout_light_time) && self.settings.blowout_light && self.settings.light_time > 0.0 {
+        if self.crossed(self.settings.blowout_light_time)
+            && self.settings.blowout_light
+            && self.settings.light_time > 0.0
+        {
             self.light_time_left = self.time_global as f32 + self.settings.light_time * 1000.0;
             out.blowout_light_started = true;
         }
-        if self.crossed(self.settings.blowout_sound_time) && !self.settings.blowout_sound.is_empty() {
-            out.effects.push(ZoneEffect { particles: String::new(), sound: self.settings.blowout_sound.clone(), position: self.position(), object: 0 });
+        if self.crossed(self.settings.blowout_sound_time) && !self.settings.blowout_sound.is_empty()
+        {
+            out.effects.push(ZoneEffect {
+                particles: String::new(),
+                sound: self.settings.blowout_sound.clone(),
+                position: self.position(),
+                object: 0,
+            });
         }
-        if self.settings.blowout_wind && self.crossed(self.settings.wind_time_start) && self.distance_to_camera <= 4.0 * self.radius() {
+        if self.settings.blowout_wind
+            && self.crossed(self.settings.wind_time_start)
+            && self.distance_to_camera <= 4.0 * self.radius()
+        {
             self.wind_active = true;
         }
         self.update_wind(out);
@@ -1531,9 +1741,13 @@ impl Zone {
         }
         // How far the wind has gone from the weather's toward the blowout's power.
         if s.wind_time_peak > t {
-            out.wind = 1.0 - s.wind_time_peak.wrapping_sub(t.min(s.wind_time_peak)) as f32 / s.wind_time_peak.wrapping_sub(s.wind_time_start) as f32;
+            out.wind = 1.0
+                - s.wind_time_peak.wrapping_sub(t.min(s.wind_time_peak)) as f32
+                    / s.wind_time_peak.wrapping_sub(s.wind_time_start) as f32;
         } else {
-            out.wind = 1.0 - t.wrapping_sub(s.wind_time_peak) as f32 / s.wind_time_end.wrapping_sub(s.wind_time_peak) as f32;
+            out.wind = 1.0
+                - t.wrapping_sub(s.wind_time_peak) as f32
+                    / s.wind_time_end.wrapping_sub(s.wind_time_peak) as f32;
         }
         out.wind = clamp_f32(out.wind, 0.0, 1.0);
     }
@@ -1576,7 +1790,10 @@ impl Zone {
                     return;
                 }
                 info.time_affected = clamp_f32(info.time_affected, tg - one * 3.0, tg);
-                let power = self.power(distance(&info.object.position, &p), self.nearest_shape_radius());
+                let power = self.power(
+                    distance(&info.object.position, &p),
+                    self.nearest_shape_radius(),
+                );
                 if power < EPS {
                     info.time_affected = tg;
                     return;
@@ -1624,7 +1841,11 @@ impl Zone {
     /// CBaseGraviZone::Affect
     fn gravi_affect(&self, info: &Info, out: &mut ZoneFrame) {
         let centre = self.throw_in_centre();
-        let mut dir = [centre[0] - info.object.centre[0], centre[1] - info.object.centre[1], centre[2] - info.object.centre[2]];
+        let mut dir = [
+            centre[0] - info.object.centre[0],
+            centre[1] - info.object.centre[1],
+            centre[2] - info.object.centre[2],
+        ];
         let dist = length(&dir);
         let dist_to_radius = dist / self.radius();
         if dist > 0.000_001 {
@@ -1639,7 +1860,12 @@ impl Zone {
             return;
         }
         if !self.crossed(self.settings.blowout_explosion_time) {
-            self.gravi_pull(info, &dir, self.blowout_radius_percent(info) * self.radius(), out);
+            self.gravi_pull(
+                info,
+                &dir,
+                self.blowout_radius_percent(info) * self.radius(),
+                out,
+            );
             return;
         }
         // AffectThrow: the explosion.
@@ -1662,19 +1888,33 @@ impl Zone {
             }
             // CBaseGraviZone::AffectPullAlife
             let rel = self.relative_power(distance, self.radius());
-            out.pulls.push(ZonePull { id: info.id, direction: *direction, velocity: self.settings.throw_in_impulse_alive * rel * rel * rel * rel * rel, impulse: 0.0 });
+            out.pulls.push(ZonePull {
+                id: info.id,
+                direction: *direction,
+                velocity: self.settings.throw_in_impulse_alive * rel * rel * rel * rel * rel,
+                impulse: 0.0,
+            });
             return;
         }
         if !info.object.physics {
             return;
         }
         // AffectPullDead
-        out.pulls.push(ZonePull { id: info.id, direction: *direction, velocity: 0.0, impulse: distance * self.settings.throw_in_impulse * info.object.mass / 100.0 * self.frame_scale });
+        out.pulls.push(ZonePull {
+            id: info.id,
+            direction: *direction,
+            velocity: 0.0,
+            impulse: distance * self.settings.throw_in_impulse * info.object.mass / 100.0
+                * self.frame_scale,
+        });
     }
 
     fn update_secondary_hit(&self, out: &mut ZoneFrame) {
         let s = &self.settings;
-        if s.kind != ZoneKind::MosquitoBald && s.kind != ZoneKind::Torrid && s.kind != ZoneKind::Campfire {
+        if s.kind != ZoneKind::MosquitoBald
+            && s.kind != ZoneKind::Torrid
+            && s.kind != ZoneKind::Campfire
+        {
             return;
         }
         let p = self.to_world(&self.sphere_centre);
@@ -1684,11 +1924,20 @@ impl Zone {
             }
             let dir = random_hit_direction();
             let dist = distance(&info.object.position, &p) - info.object.radius;
-            let power = s.secondary_hit_power * self.relative_power(if dist > 0.0 { dist } else { 0.0 }, self.radius()) * self.frame_scale;
+            let power = s.secondary_hit_power
+                * self.relative_power(if dist > 0.0 { dist } else { 0.0 }, self.radius())
+                * self.frame_scale;
             if power < 0.0 {
                 return;
             }
-            add_hit(info, &dir, power, s.hit_impulse_scale * power * info.object.mass, s.hit_type, out);
+            add_hit(
+                info,
+                &dir,
+                power,
+                s.hit_impulse_scale * power * info.object.mass,
+                s.hit_type,
+                out,
+            );
         }
     }
 
@@ -1726,20 +1975,43 @@ impl Zone {
 
     fn play_hit(&self, info: &Info, out: &mut ZoneFrame) {
         let s = &self.settings;
-        let particles = by_size(&s.hit_particles_small, &s.hit_particles_big, info.object.radius);
+        let particles = by_size(
+            &s.hit_particles_small,
+            &s.hit_particles_big,
+            info.object.radius,
+        );
         if !s.hit_sound.is_empty() || !particles.is_empty() {
-            out.effects.push(ZoneEffect { particles: particles.to_string(), sound: s.hit_sound.clone(), position: info.object.centre, object: info.id });
+            out.effects.push(ZoneEffect {
+                particles: particles.to_string(),
+                sound: s.hit_sound.clone(),
+                position: info.object.centre,
+                object: info.id,
+            });
         }
     }
 
     fn play_entrance(&self, info: &Info, out: &mut ZoneFrame) {
         let s = &self.settings;
-        let particles = by_size(&s.entrance_particles_small, &s.entrance_particles_big, info.object.radius);
+        let particles = by_size(
+            &s.entrance_particles_small,
+            &s.entrance_particles_big,
+            info.object.radius,
+        );
         if !s.entrance_sound.is_empty() || !particles.is_empty() {
-            out.effects.push(ZoneEffect { particles: particles.to_string(), sound: s.entrance_sound.clone(), position: info.object.centre, object: info.id });
+            out.effects.push(ZoneEffect {
+                particles: particles.to_string(),
+                sound: s.entrance_sound.clone(),
+                position: info.object.centre,
+                object: info.id,
+            });
         }
         if info.object.bolt && !s.bolt_entrance_particles.is_empty() {
-            out.effects.push(ZoneEffect { particles: s.bolt_entrance_particles.clone(), sound: String::new(), position: self.to_world(&self.sphere_centre), object: 0 });
+            out.effects.push(ZoneEffect {
+                particles: s.bolt_entrance_particles.clone(),
+                sound: String::new(),
+                position: self.to_world(&self.sphere_centre),
+                object: 0,
+            });
         }
     }
 
@@ -1748,26 +2020,48 @@ impl Zone {
         if !start && s.idle_object_particles_dont_stop && !info.object.actor {
             return;
         }
-        let p = by_size(&s.idle_object_particles_small, &s.idle_object_particles_big, info.object.radius);
+        let p = by_size(
+            &s.idle_object_particles_small,
+            &s.idle_object_particles_big,
+            info.object.radius,
+        );
         if !p.is_empty() {
-            out.object_particles.push(ZoneObjectParticles { id: info.id, particles: p.to_string(), start });
+            out.object_particles.push(ZoneObjectParticles {
+                id: info.id,
+                particles: p.to_string(),
+                start,
+            });
         }
     }
 
     fn enter(&self, info: &mut Info, out: &mut ZoneFrame) {
         out.entered.push(info.id);
         if self.settings.kind == ZoneKind::NoGravity && info.object.physics {
-            out.gravity.push(ZoneGravity { id: info.id, on: false });
+            out.gravity.push(ZoneGravity {
+                id: info.id,
+                on: false,
+            });
         }
         if self.enabled() {
             self.play_entrance(info, out);
             self.play_object_idle(info, true, out);
         }
         // CMincer::feel_touch_new: caught up if it comes in during the blowout.
-        if self.settings.kind == ZoneKind::Mincer && self.state == ZoneState::Blowout && self.settings.blowout_explosion_time > self.state_time as u32 && info.object.physics {
+        if self.settings.kind == ZoneKind::Mincer
+            && self.state == ZoneState::Blowout
+            && self.settings.blowout_explosion_time > self.state_time as u32
+            && info.object.physics
+        {
             let mut target = self.centre();
             target[1] += self.settings.tele_height;
-            out.lifts.push(ZoneLift { kind: ZoneLiftKind::Raise, id: info.id, target, strength: self.settings.throw_in_impulse, time: 100_000, ..ZoneLift::default() });
+            out.lifts.push(ZoneLift {
+                kind: ZoneLiftKind::Raise,
+                id: info.id,
+                target,
+                strength: self.settings.throw_in_impulse,
+                time: 100_000,
+                ..ZoneLift::default()
+            });
             info.tele = true;
         }
     }
@@ -1776,10 +2070,17 @@ impl Zone {
         out.left.push(info.id);
         self.play_object_idle(info, false, out);
         if self.settings.kind == ZoneKind::NoGravity && info.object.physics {
-            out.gravity.push(ZoneGravity { id: info.id, on: true });
+            out.gravity.push(ZoneGravity {
+                id: info.id,
+                on: true,
+            });
         }
         if info.tele {
-            out.lifts.push(ZoneLift { kind: ZoneLiftKind::Release, id: info.id, ..ZoneLift::default() });
+            out.lifts.push(ZoneLift {
+                kind: ZoneLiftKind::Release,
+                id: info.id,
+                ..ZoneLift::default()
+            });
         }
     }
 
@@ -1791,7 +2092,12 @@ impl Zone {
         if s.entrance_sound.is_empty() && s.entrance_particles_small.is_empty() {
             return;
         }
-        out.effects.push(ZoneEffect { particles: s.entrance_particles_small.clone(), sound: s.entrance_sound.clone(), position: *point, object: 0 });
+        out.effects.push(ZoneEffect {
+            particles: s.entrance_particles_small.clone(),
+            sound: s.entrance_sound.clone(),
+            position: *point,
+            object: 0,
+        });
     }
 
     /// The flash at a blowout: colour (already faded) and range, at position() + its height.
@@ -1805,7 +2111,14 @@ impl Zone {
         let len = s.light_time * 1000.0;
         let left = clamp_f32(self.light_time_left - now, 0.0, len);
         let scale = (left / len + EPS_L).powf(0.15);
-        Some(([s.light_color[0] * scale, s.light_color[1] * scale, s.light_color[2] * scale], s.light_range * scale))
+        Some((
+            [
+                s.light_color[0] * scale,
+                s.light_color[1] * scale,
+                s.light_color[2] * scale,
+            ],
+            s.light_range * scale,
+        ))
     }
 
     /// The idle light's range this frame (its colour comes from its light animation) and its
@@ -1815,7 +2128,8 @@ impl Zone {
         if !s.idle_light {
             return None;
         }
-        let fading_out = s.kind == ZoneKind::Campfire && !self.turned_on && self.turn_time > self.time_global;
+        let fading_out =
+            s.kind == ZoneKind::Campfire && !self.turned_on && self.turn_time > self.time_global;
         if !self.enabled() && !fading_out {
             return None;
         }
@@ -1852,7 +2166,12 @@ impl Zone {
         self.turn_time = self.time_global.wrapping_add(u64::from(CAMPFIRE_FADE));
         self.turned_on = true;
         if !self.settings.enabling_particles.is_empty() {
-            out.effects.push(ZoneEffect { particles: self.settings.enabling_particles.clone(), sound: String::new(), position: self.position(), object: 0 });
+            out.effects.push(ZoneEffect {
+                particles: self.settings.enabling_particles.clone(),
+                sound: String::new(),
+                position: self.position(),
+                object: 0,
+            });
         }
         if self.state == ZoneState::Disabled {
             self.switch(ZoneState::Idle, out);
@@ -1925,8 +2244,10 @@ mod tests {
 
     /// An electric mine's state from Zaton's level.spawn (version 128).
     const MINE: [u8; 77] = [
-        0xff, 0xff, 0, 0, 0, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x3e, 0xff, 0xff, 0xff, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0x40, 3, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0x41, 0x20, 0, 0, 0, 0, 0, 0,
+        0xff, 0xff, 0, 0, 0, 0, 1, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0x3e, 0xff, 0xff, 0xff, 0,
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0x40, 3, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0xf0, 0x41, 0x20, 0, 0, 0, 0, 0, 0,
     ];
 
     fn place(o: &mut ZoneObject, x: f32, z: f32) {
@@ -1941,14 +2262,36 @@ mod tests {
         seed_game_random(7);
 
         let mut spawn = ZoneSpawnState::default();
-        assert!(read_zone_spawn_state(&MINE, 128, ZoneEntity::Anomalous, &mut spawn), "an anomaly's spawn state reads");
-        assert!(spawn.shapes.len() == 1 && spawn.shapes[0].kind == SpawnShapeType::Sphere && (spawn.shapes[0].sphere[3] - 2.0).abs() < 1e-6, "its shape (a sphere of 2 m)");
-        assert!(spawn.restrictor_type == 3 && (spawn.offline_radius - 30.0).abs() < 1e-6 && spawn.artefact_spawn_count == 32, "its restrictor type and anomaly fields");
+        assert!(
+            read_zone_spawn_state(&MINE, 128, ZoneEntity::Anomalous, &mut spawn),
+            "an anomaly's spawn state reads"
+        );
+        assert!(
+            spawn.shapes.len() == 1
+                && spawn.shapes[0].kind == SpawnShapeType::Sphere
+                && (spawn.shapes[0].sphere[3] - 2.0).abs() < 1e-6,
+            "its shape (a sphere of 2 m)"
+        );
+        assert!(
+            spawn.restrictor_type == 3
+                && (spawn.offline_radius - 30.0).abs() < 1e-6
+                && spawn.artefact_spawn_count == 32,
+            "its restrictor type and anomaly fields"
+        );
         let mut short_state = ZoneSpawnState::default();
-        assert!(!read_zone_spawn_state(&MINE[..30], 128, ZoneEntity::Anomalous, &mut short_state), "a state that ends early doesn't read");
+        assert!(
+            !read_zone_spawn_state(&MINE[..30], 128, ZoneEntity::Anomalous, &mut short_state),
+            "a state that ends early doesn't read"
+        );
 
-        assert_eq!(zone_kind_of("ZS_MBALD"), Some((ZoneKind::MosquitoBald, ZoneEntity::Anomalous)));
-        assert_eq!(zone_kind_of("Z_BFUZZ"), Some((ZoneKind::Hairs, ZoneEntity::Visual)));
+        assert_eq!(
+            zone_kind_of("ZS_MBALD"),
+            Some((ZoneKind::MosquitoBald, ZoneEntity::Anomalous))
+        );
+        assert_eq!(
+            zone_kind_of("Z_BFUZZ"),
+            Some((ZoneKind::Hairs, ZoneEntity::Visual))
+        );
         assert_eq!(zone_kind_of("O_PHYSIC"), None);
 
         let ini = Ini::parse(LTX, "", &NoFiles);
@@ -1956,18 +2299,45 @@ mod tests {
         let no_angles = [0.0f32; 3];
         let far = [100.0f32, 0.0, 0.0];
 
-        let mut actor = ZoneObject { id: 1, actor: true, creature: true, alive: true, radius: 0.9, mass: 80.0, ..ZoneObject::default() };
+        let mut actor = ZoneObject {
+            id: 1,
+            actor: true,
+            creature: true,
+            alive: true,
+            radius: 0.9,
+            mass: 80.0,
+            ..ZoneObject::default()
+        };
 
         // An electric mine: the actor walks in, it wakes, blows out (a shock at full power) and gathers itself again.
         let mut electra = Zone::default();
-        assert!(electra.setup(&ini, "zone_mine_electric", ZoneKind::MosquitoBald, &spawn, &origin, &no_angles), "an electric mine is set up");
-        assert!((electra.radius() - 2.0).abs() < 1e-6 && (electra.max_power() - 1.0).abs() < 1e-6, "its radius and power (max_start_power)");
+        assert!(
+            electra.setup(
+                &ini,
+                "zone_mine_electric",
+                ZoneKind::MosquitoBald,
+                &spawn,
+                &origin,
+                &no_angles
+            ),
+            "an electric mine is set up"
+        );
+        assert!(
+            (electra.radius() - 2.0).abs() < 1e-6 && (electra.max_power() - 1.0).abs() < 1e-6,
+            "its radius and power (max_start_power)"
+        );
         place(&mut actor, 0.0, 0.0);
         let mut frame = ZoneFrame::default();
         let mut nearby = vec![actor];
         electra.update(0.01, &nearby, &far, &mut frame);
-        assert!(frame.entered.len() == 1 && electra.state() == ZoneState::Awaking, "something alive inside wakes it");
-        assert!(!frame.effects.is_empty() && frame.effects[0].sound == "anomaly\\electra_hit", "the entrance sound");
+        assert!(
+            frame.entered.len() == 1 && electra.state() == ZoneState::Awaking,
+            "something alive inside wakes it"
+        );
+        assert!(
+            !frame.effects.is_empty() && frame.effects[0].sound == "anomaly\\electra_hit",
+            "the entrance sound"
+        );
         let mut shock = 0.0f32;
         let mut saw_blast = false;
         let mut saw_light = false;
@@ -1978,18 +2348,42 @@ mod tests {
                     shock += h.hit.power;
                 }
             }
-            saw_blast |= frame.effects.iter().any(|e| e.particles == "anomaly2\\electra2_blast");
+            saw_blast |= frame
+                .effects
+                .iter()
+                .any(|e| e.particles == "anomaly2\\electra2_blast");
             saw_light |= frame.blowout_light_started;
         }
-        assert!((shock - 1.0).abs() < 1e-4, "one blowout, one shock at full power for the actor at its middle");
-        assert!(saw_blast && saw_light && electra.state() == ZoneState::Accumulate, "the blast's particles and flash, then it gathers itself");
-        assert!(electra.blowout_light().is_some_and(|(_, range)| range > 0.0 && range <= 30.0), "the flash fading");
+        assert!(
+            (shock - 1.0).abs() < 1e-4,
+            "one blowout, one shock at full power for the actor at its middle"
+        );
+        assert!(
+            saw_blast && saw_light && electra.state() == ZoneState::Accumulate,
+            "the blast's particles and flash, then it gathers itself"
+        );
+        assert!(
+            electra
+                .blowout_light()
+                .is_some_and(|(_, range)| range > 0.0 && range <= 30.0),
+            "the flash fading"
+        );
         let camera = [0.0f32, 0.9 + 1.5, 0.0];
-        assert!(electra.effector_factor(&camera, 0.0) > 0.0, "the camera's effector near the mine");
-        assert!(electra.effector_factor(&far, 0.0) == 0.0, "and none far away");
+        assert!(
+            electra.effector_factor(&camera, 0.0) > 0.0,
+            "the camera's effector near the mine"
+        );
+        assert!(
+            electra.effector_factor(&far, 0.0) == 0.0,
+            "and none far away"
+        );
         // At the edge the power falls off.
         place(&mut actor, 1.9, 0.0);
-        assert!(electra.power(1.9 - 0.9, electra.radius()) < 1.0 && electra.power(3.0, electra.radius()) == 0.0, "power falls off to its radius");
+        assert!(
+            electra.power(1.9 - 0.9, electra.radius()) < 1.0
+                && electra.power(3.0, electra.radius()) == 0.0,
+            "power falls off to its radius"
+        );
         // Out of it: it's left alone and goes back to idle after the accumulation.
         place(&mut actor, 10.0, 0.0);
         nearby = vec![actor];
@@ -1998,15 +2392,32 @@ mod tests {
         for _ in 0..16 {
             electra.update(0.1, &nearby, &far, &mut frame);
         }
-        assert!(electra.state() == ZoneState::Idle, "nothing inside: idle again");
+        assert!(
+            electra.state() == ZoneState::Idle,
+            "nothing inside: idle again"
+        );
 
         // A radiation field: a steady dose, about its power each second at its middle.
         let mut field = spawn.clone();
         field.shapes[0].sphere[3] = 15.0;
         let mut radiation = Zone::default();
-        assert!(radiation.setup(&ini, "zone_field_radioactive", ZoneKind::Radioactive, &field, &origin, &no_angles), "a radiation field is set up");
+        assert!(
+            radiation.setup(
+                &ini,
+                "zone_field_radioactive",
+                ZoneKind::Radioactive,
+                &field,
+                &origin,
+                &no_angles
+            ),
+            "a radiation field is set up"
+        );
         place(&mut actor, 0.0, 0.0);
-        let mut crate_box = ZoneObject { id: 2, radius: 0.5, ..ZoneObject::default() };
+        let mut crate_box = ZoneObject {
+            id: 2,
+            radius: 0.5,
+            ..ZoneObject::default()
+        };
         place(&mut crate_box, 1.0, 1.0);
         nearby = vec![actor, crate_box];
         let mut dose = 0.0f32;
@@ -2020,14 +2431,27 @@ mod tests {
                 box_hit |= h.id == 2;
             }
         }
-        assert!(dose > 0.045 && dose < 0.065, "about 0.02 a second for 3 s in a radiation field");
+        assert!(
+            dose > 0.045 && dose < 0.065,
+            "about 0.02 a second for 3 s in a radiation field"
+        );
         assert!(!box_hit, "a radiation field touches only the actor");
 
         // A gravitational mine: pulls the actor in, and the explosion hits it.
         let mut gravi = Zone::default();
         let mut gravi_spawn = spawn.clone();
         gravi_spawn.shapes[0].sphere[3] = 4.0;
-        assert!(gravi.setup(&ini, "zone_mine_gravitational", ZoneKind::Mincer, &gravi_spawn, &origin, &no_angles), "a gravitational mine is set up");
+        assert!(
+            gravi.setup(
+                &ini,
+                "zone_mine_gravitational",
+                ZoneKind::Mincer,
+                &gravi_spawn,
+                &origin,
+                &no_angles
+            ),
+            "a gravitational mine is set up"
+        );
         place(&mut actor, 3.0, 0.0);
         nearby = vec![actor];
         let mut pulled = false;
@@ -2041,7 +2465,10 @@ mod tests {
                 }
             }
         }
-        assert!(gravi.state() == ZoneState::Blowout && pulled && inward, "the gravitational mine pulls the actor toward its middle");
+        assert!(
+            gravi.state() == ZoneState::Blowout && pulled && inward,
+            "the gravitational mine pulls the actor toward its middle"
+        );
         place(&mut actor, 0.5, 0.0);
         nearby = vec![actor];
         let mut strike = 0.0f32;
@@ -2053,21 +2480,37 @@ mod tests {
                 }
             }
         }
-        assert!(strike > 1.0, "the explosion strikes the actor near its middle");
+        assert!(
+            strike > 1.0,
+            "the explosion strikes the actor near its middle"
+        );
 
         // Burning fuzz: only something moving fast wakes it; then it lashes out (its attack cycle).
         let mut fuzz = Zone::default();
         let mut fuzz_spawn = spawn.clone();
         fuzz_spawn.startup_animation = "idle".to_string();
         fuzz_spawn.attack_animation = "attack".to_string();
-        assert!(fuzz.setup(&ini, "zone_burning_fuzz", ZoneKind::Hairs, &fuzz_spawn, &origin, &no_angles), "burning fuzz is set up");
+        assert!(
+            fuzz.setup(
+                &ini,
+                "zone_burning_fuzz",
+                ZoneKind::Hairs,
+                &fuzz_spawn,
+                &origin,
+                &no_angles
+            ),
+            "burning fuzz is set up"
+        );
         place(&mut actor, 0.5, 0.0);
         actor.speed = 1.0;
         nearby = vec![actor];
         for _ in 0..10 {
             fuzz.update(0.01, &nearby, &far, &mut frame);
         }
-        assert!(fuzz.state() == ZoneState::Idle, "burning fuzz sleeps while you creep");
+        assert!(
+            fuzz.state() == ZoneState::Idle,
+            "burning fuzz sleeps while you creep"
+        );
         actor.speed = 3.0;
         nearby = vec![actor];
         let mut animation = String::new();
@@ -2079,34 +2522,82 @@ mod tests {
                 animation += ";";
             }
             for h in &frame.hits {
-                burn += if h.hit.kind == HitType::ChemicalBurn { h.hit.power } else { 0.0 };
+                burn += if h.hit.kind == HitType::ChemicalBurn {
+                    h.hit.power
+                } else {
+                    0.0
+                };
             }
         }
-        assert_eq!(animation, "attack;idle;", "burning fuzz lashes out and settles");
+        assert_eq!(
+            animation, "attack;idle;",
+            "burning fuzz lashes out and settles"
+        );
         assert!(burn > 0.0, "and burns");
 
         // A box-shaped zone: inside the box and not beyond its faces.
         let mut box_spawn = spawn.clone();
         box_spawn.shapes[0].kind = SpawnShapeType::Box;
-        box_spawn.shapes[0].box_matrix = [4.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0];
+        box_spawn.shapes[0].box_matrix =
+            [4.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0, 1.0, 0.0];
         let mut box_zone = Zone::default();
-        box_zone.setup(&ini, "zone_mine_electric", ZoneKind::MosquitoBald, &box_spawn, &origin, &no_angles);
+        box_zone.setup(
+            &ini,
+            "zone_mine_electric",
+            ZoneKind::MosquitoBald,
+            &box_spawn,
+            &origin,
+            &no_angles,
+        );
         let (inside, outside, side) = ([1.8f32, 1.0, 0.0], [3.0f32, 1.0, 0.0], [0.0f32, 1.0, 1.5]);
-        assert!(box_zone.contact(&inside, 0.1) && !box_zone.contact(&outside, 0.5) && box_zone.contact(&side, 0.6) && !box_zone.contact(&side, 0.4), "a box shape's faces");
+        assert!(
+            box_zone.contact(&inside, 0.1)
+                && !box_zone.contact(&outside, 0.5)
+                && box_zone.contact(&side, 0.6)
+                && !box_zone.contact(&side, 0.4),
+            "a box shape's faces"
+        );
 
         // A campfire: lit, put out (its light fading over three seconds), lit again.
         let mut fire = Zone::default();
-        assert!(fire.setup(&ini, "campfire", ZoneKind::Campfire, &spawn, &origin, &no_angles), "a campfire is set up");
-        assert!(fire.is_on() && fire.idle_light().is_some_and(|(_, height)| (height - 0.7).abs() < 1e-6), "a campfire burns with its light");
+        assert!(
+            fire.setup(
+                &ini,
+                "campfire",
+                ZoneKind::Campfire,
+                &spawn,
+                &origin,
+                &no_angles
+            ),
+            "a campfire is set up"
+        );
+        assert!(
+            fire.is_on()
+                && fire
+                    .idle_light()
+                    .is_some_and(|(_, height)| (height - 0.7).abs() < 1e-6),
+            "a campfire burns with its light"
+        );
         fire.turn_off(&mut frame);
         assert!(!fire.enabled() && frame.idle_changed, "put out");
         let nobody: Vec<ZoneObject> = Vec::new();
         fire.update(1.5, &nobody, &far, &mut frame);
-        assert!((fire.campfire_fade() - 0.5).abs() < 0.01 && fire.idle_light().is_some(), "its light fades out");
+        assert!(
+            (fire.campfire_fade() - 0.5).abs() < 0.01 && fire.idle_light().is_some(),
+            "its light fades out"
+        );
         fire.update(2.0, &nobody, &far, &mut frame);
-        assert!(fire.campfire_fade() == 0.0 && fire.idle_light().is_none(), "and is gone");
+        assert!(
+            fire.campfire_fade() == 0.0 && fire.idle_light().is_none(),
+            "and is gone"
+        );
         fire.turn_on(&mut frame);
-        assert!(fire.enabled() && !frame.effects.is_empty() && frame.effects[0].particles == "explosions\\campfire_enabled", "lit again");
+        assert!(
+            fire.enabled()
+                && !frame.effects.is_empty()
+                && frame.effects[0].particles == "explosions\\campfire_enabled",
+            "lit again"
+        );
     }
 
     #[test]

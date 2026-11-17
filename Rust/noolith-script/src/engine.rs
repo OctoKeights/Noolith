@@ -157,7 +157,18 @@ pub struct SoundPlay {
 
 impl Default for SoundPlay {
     fn default() -> SoundPlay {
-        SoundPlay { name: String::new(), tails: Vec::new(), positioned: false, position: [0.0; 3], looped: false, delay: 0.0, volume: 1.0, frequency: 1.0, min_distance: 0.0, max_distance: 0.0 }
+        SoundPlay {
+            name: String::new(),
+            tails: Vec::new(),
+            positioned: false,
+            position: [0.0; 3],
+            looped: false,
+            delay: 0.0,
+            volume: 1.0,
+            frequency: 1.0,
+            min_distance: 0.0,
+            max_distance: 0.0,
+        }
     }
 }
 
@@ -181,7 +192,18 @@ pub struct FrameInfo {
 
 impl Default for FrameInfo {
     fn default() -> FrameInfo {
-        FrameInfo { frame: 0, delta_seconds: 0.0, delta_ms: 0, camera_position: [0.0; 3], camera_direction: [0.0, 0.0, 1.0], camera_top: [0.0, 1.0, 0.0], camera_right: [1.0, 0.0, 0.0], fov: 67.5, width: 1920, height: 1080 }
+        FrameInfo {
+            frame: 0,
+            delta_seconds: 0.0,
+            delta_ms: 0,
+            camera_position: [0.0; 3],
+            camera_direction: [0.0, 0.0, 1.0],
+            camera_top: [0.0, 1.0, 0.0],
+            camera_right: [1.0, 0.0, 0.0],
+            fov: 67.5,
+            width: 1920,
+            height: 1080,
+        }
     }
 }
 
@@ -222,10 +244,18 @@ impl Host for DiskHost {
         self.lines.borrow_mut().push((level, text.to_string()));
     }
     fn read_file(&self, path: &str) -> Option<Vec<u8>> {
-        std::fs::read(path).ok().or_else(|| std::fs::read(ignoring_case(path)?).ok())
+        std::fs::read(path)
+            .ok()
+            .or_else(|| std::fs::read(ignoring_case(path)?).ok())
     }
     fn file_exists(&self, path: &str) -> bool {
-        let on_disk = |path: &str| if std::path::Path::new(path).exists() { Some(std::path::PathBuf::from(path)) } else { ignoring_case(path) };
+        let on_disk = |path: &str| {
+            if std::path::Path::new(path).exists() {
+                Some(std::path::PathBuf::from(path))
+            } else {
+                ignoring_case(path)
+            }
+        };
         if on_disk(path).is_some_and(|file| file.is_file()) {
             return true;
         }
@@ -246,9 +276,17 @@ impl Host for DiskHost {
         // A numbered set (name1, name2, ...) is asked for one after the other: its first file
         // exists, the rest don't. Any other name asked for on its own exists.
         let end = l.len() - 4;
-        let digits = l.as_bytes()[..end].iter().rev().take_while(|b| b.is_ascii_digit()).count();
+        let digits = l.as_bytes()[..end]
+            .iter()
+            .rev()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
         let base = &l[..end - digits];
-        let n = if digits == 0 { 0 } else { crate::server_objects::atoi(&l[end - digits..end]) };
+        let n = if digits == 0 {
+            0
+        } else {
+            crate::server_objects::atoi(&l[end - digits..end])
+        };
         if n >= 2 && *self.last_base.borrow() == base && self.last_number.get() == n - 1 {
             self.last_base.borrow_mut().clear();
             return false;
@@ -262,12 +300,24 @@ impl Host for DiskHost {
         self.time_ms.get()
     }
     fn game_time(&self) -> u64 {
-        crate::game_time::generate_time(2012, 6, 1, 0, 0, 0, 0) + (f64::from(self.time_of_day.get()) * 1000.0) as u64
+        crate::game_time::generate_time(2012, 6, 1, 0, 0, 0, 0)
+            + (f64::from(self.time_of_day.get()) * 1000.0) as u64
     }
     fn list_files(&self, folder: &str, mask: &str) -> Vec<String> {
         let ending = lower(mask.trim_start_matches('*'));
-        let folder = if std::path::Path::new(folder).is_dir() { std::path::PathBuf::from(folder) } else { ignoring_case(folder).unwrap_or_else(|| std::path::PathBuf::from(folder)) };
-        let mut names: Vec<String> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|entry| entry.path().is_file()).filter_map(|entry| entry.file_name().into_string().ok()).filter(|name| lower(name).ends_with(&ending)).collect();
+        let folder = if std::path::Path::new(folder).is_dir() {
+            std::path::PathBuf::from(folder)
+        } else {
+            ignoring_case(folder).unwrap_or_else(|| std::path::PathBuf::from(folder))
+        };
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| lower(name).ends_with(&ending))
+            .collect();
         names.sort();
         names
     }
@@ -285,8 +335,16 @@ fn ignoring_case(path: &str) -> Option<std::path::PathBuf> {
             continue;
         }
         let wanted = lower(part);
-        let folder = if found.as_os_str().is_empty() { std::path::Path::new(".") } else { found.as_path() };
-        let name = std::fs::read_dir(folder).ok()?.flatten().filter_map(|entry| entry.file_name().into_string().ok()).find(|name| lower(name) == wanted)?;
+        let folder = if found.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            found.as_path()
+        };
+        let name = std::fs::read_dir(folder)
+            .ok()?
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .find(|name| lower(name) == wanted)?;
         found.push(name);
     }
     Some(found)
@@ -386,7 +444,11 @@ pub struct Core {
 unsafe fn pop_string(l: *mut lua_State) -> String {
     let mut length = 0usize;
     let text = lua_tolstring(l, -1, &mut length);
-    let result = if text.is_null() { "(error object is not a string)".to_string() } else { from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length)) };
+    let result = if text.is_null() {
+        "(error object is not a string)".to_string()
+    } else {
+        from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length))
+    };
     lua_settop(l, -2);
     result
 }
@@ -399,7 +461,11 @@ unsafe fn push_text(l: *mut lua_State, text: &str) {
 /// A value as `tostring` gives it; where that fails (an object without `__tostring`), the type
 /// and the address, as Lua's own.
 unsafe fn describe(l: *mut lua_State, index: c_int) -> String {
-    let index = if index < 0 { lua_gettop(l) + index + 1 } else { index };
+    let index = if index < 0 {
+        lua_gettop(l) + index + 1
+    } else {
+        index
+    };
     lua_getfield(l, LUA_GLOBALSINDEX, c"tostring".as_ptr());
     lua_pushvalue(l, index);
     if lua_pcall(l, 1, 1, 0) == 0 {
@@ -412,7 +478,9 @@ unsafe fn describe(l: *mut lua_State, index: c_int) -> String {
         }
     }
     lua_settop(l, -2);
-    let kind = CStr::from_ptr(lua_typename(l, lua_type(l, index))).to_string_lossy().into_owned();
+    let kind = CStr::from_ptr(lua_typename(l, lua_type(l, index)))
+        .to_string_lossy()
+        .into_owned();
     format!("{}: {:p}", kind, lua_topointer(l, index))
 }
 
@@ -481,7 +549,10 @@ impl Core {
     pub fn report_missing(&self, name: &str) {
         if !self.missing.borrow().iter().any(|m| m == name) {
             self.missing.borrow_mut().push(name.to_string());
-            self.host.log(LogLevel::Detail, &format!("Script engine function not ported yet: {name}"));
+            self.host.log(
+                LogLevel::Detail,
+                &format!("Script engine function not ported yet: {name}"),
+            );
         }
     }
 
@@ -529,7 +600,8 @@ impl Core {
             for (name, value) in &after {
                 if before.get(name) != Some(value) {
                     if name == "g_game_difficulty" {
-                        self.game_difficulty.set(self.console.borrow().get_token_id(name).max(0));
+                        self.game_difficulty
+                            .set(self.console.borrow().get_token_id(name).max(0));
                     }
                     let shown = self.console.borrow().get_string(name);
                     self.host.console_variable_changed(name, &shown);
@@ -593,11 +665,24 @@ impl Core {
         }
         // The UI asks for "configs/..."; Shadow of Chernobyl's folder is "config" (config_dir knows).
         let (root, configs) = (self.data_dir.clone(), self.config_dir.clone());
-        let on_disk = move |path: &str| if path == "configs" || path.starts_with("configs/") { format!("{configs}{}", &path[7..]) } else { format!("{root}/{path}") };
-        let (read_host, list_host, list_path) = (self.host.clone(), self.host.clone(), on_disk.clone());
+        let on_disk = move |path: &str| {
+            if path == "configs" || path.starts_with("configs/") {
+                format!("{configs}{}", &path[7..])
+            } else {
+                format!("{root}/{path}")
+            }
+        };
+        let (read_host, list_host, list_path) =
+            (self.host.clone(), self.host.clone(), on_disk.clone());
         let fs = noolith_data::ui::core::FileSystem {
-            read: Rc::new(move |path: &str| read_host.read_file(&on_disk(path)).map(|bytes| from_game_bytes(&bytes))),
-            list: Rc::new(move |folder: &str, mask: &str| list_host.list_files(&list_path(folder), mask)),
+            read: Rc::new(move |path: &str| {
+                read_host
+                    .read_file(&on_disk(path))
+                    .map(|bytes| from_game_bytes(&bytes))
+            }),
+            list: Rc::new(move |folder: &str, mask: &str| {
+                list_host.list_files(&list_path(folder), mask)
+            }),
         };
         // (The context the windows reach is the thread's current one, as the C++ library's
         // single UI().)
@@ -623,11 +708,18 @@ impl Core {
 
     /// An ini file from the configs folder ("misc\\smart_names.ltx").
     pub fn open_config(&self, relative: &str) -> Ini {
-        Ini::load(&format!("{}/{}", self.config_dir, relative.replace('\\', "/")), &HostFiles(&*self.host))
+        Ini::load(
+            &format!("{}/{}", self.config_dir, relative.replace('\\', "/")),
+            &HostFiles(&*self.host),
+        )
     }
 
     pub fn parse_config(&self, text: &str) -> Ini {
-        Ini::parse(text, &format!("{}/", self.config_dir), &HostFiles(&*self.host))
+        Ini::parse(
+            text,
+            &format!("{}/", self.config_dir),
+            &HostFiles(&*self.host),
+        )
     }
 
     pub(crate) fn state(&self) -> *mut lua_State {
@@ -727,13 +819,19 @@ impl Core {
         let script_ltx = self.open_config("script.ltx");
         let l = self.l;
         if script_ltx.section_exist("common") {
-            let list = script_ltx.read_string("common", "class_registrators").unwrap_or("").to_string();
+            let list = script_ltx
+                .read_string("common", "class_registrators")
+                .unwrap_or("")
+                .to_string();
             for i in 0..item_count(&list, ',') {
                 let name = get_item(&list, i, ',');
                 unsafe {
                     let top = lua_gettop(l);
                     if !self.function_object(&name, LUA_TFUNCTION) {
-                        self.host.log(LogLevel::Error, &format!("Cannot load class registrator {name}!"));
+                        self.host.log(
+                            LogLevel::Error,
+                            &format!("Cannot load class registrator {name}!"),
+                        );
                         ok = false;
                         lua_settop(l, top);
                         continue;
@@ -755,7 +853,10 @@ impl Core {
     fn load_common_scripts(&self) -> bool {
         let mut ok = true;
         let script_ltx = self.open_config("script.ltx");
-        let list = script_ltx.read_string("common", "script").unwrap_or("").to_string();
+        let list = script_ltx
+            .read_string("common", "script")
+            .unwrap_or("")
+            .to_string();
         for i in 0..item_count(&list, ',') {
             let name = get_item(&list, i, ',');
             if !self.process_file(&name, true) {
@@ -795,7 +896,9 @@ impl Core {
     pub(crate) fn run_chunk(&self, code: &[u8], chunk: &str) -> Result<(), String> {
         unsafe {
             let top = lua_gettop(self.l);
-            let outcome = self.load_buffer(code, chunk, "").and_then(|()| self.call(0, 0));
+            let outcome = self
+                .load_buffer(code, chunk, "")
+                .and_then(|()| self.call(0, 0));
             lua_settop(self.l, top);
             outcome
         }
@@ -816,7 +919,11 @@ impl Core {
         lua_pushcclosure(l, traceback, 0);
         lua_insert(l, function);
         let result = lua_pcall(l, args, results, function);
-        let outcome = if result != 0 { Err(pop_string(l)) } else { Ok(()) };
+        let outcome = if result != 0 {
+            Err(pop_string(l))
+        } else {
+            Ok(())
+        };
         lua_remove(l, function);
         outcome
     }
@@ -844,7 +951,8 @@ impl Core {
             buffer.extend_from_slice(&to_game_bytes(&header));
         }
         buffer.extend_from_slice(text);
-        let name = CString::new(to_game_bytes(chunk)).map_err(|_| "a chunk's name has a NUL in it".to_string())?;
+        let name = CString::new(to_game_bytes(chunk))
+            .map_err(|_| "a chunk's name has a NUL in it".to_string())?;
         if luaL_loadbuffer(self.l, buffer.as_ptr().cast(), buffer.len(), name.as_ptr()) != 0 {
             return Err(pop_string(self.l));
         }
@@ -852,17 +960,23 @@ impl Core {
     }
 
     fn chunk_name(file: &str) -> String {
-        format!("@scripts\\{}", &file[file.rfind('/').map_or(0, |at| at + 1)..])
+        format!(
+            "@scripts\\{}",
+            &file[file.rfind('/').map_or(0, |at| at + 1)..]
+        )
     }
 
     fn do_file(&self, file: &str, namespace: &str) -> bool {
         unsafe {
             let top = lua_gettop(self.l);
             let Some(text) = self.host.read_file(file) else {
-                self.host.log(LogLevel::Error, &format!("Cannot open file \"{file}\""));
+                self.host
+                    .log(LogLevel::Error, &format!("Cannot open file \"{file}\""));
                 return false;
             };
-            let outcome = self.load_buffer(&text, &Self::chunk_name(file), namespace).and_then(|()| self.call(0, 0));
+            let outcome = self
+                .load_buffer(&text, &Self::chunk_name(file), namespace)
+                .and_then(|()| self.call(0, 0));
             if let Err(error) = &outcome {
                 self.host.log(LogLevel::Error, error);
             }
@@ -885,16 +999,29 @@ impl Core {
             return false;
         }
         if self.reload_modules.get() || (!name.is_empty() && !self.namespace_loaded(name)) {
-            let Some(file) = self.scripts.get(if key.is_empty() { "_g" } else { key.as_str() }) else {
+            let Some(file) = self
+                .scripts
+                .get(if key.is_empty() { "_g" } else { key.as_str() })
+            else {
                 if warn_if_missing {
-                    self.host.log(LogLevel::Error, &format!("Cannot open file \"{name}.script\""));
+                    self.host.log(
+                        LogLevel::Error,
+                        &format!("Cannot open file \"{name}.script\""),
+                    );
                 } else {
                     self.missing_files.borrow_mut().insert(key);
                 }
                 return false;
             };
             self.reload_modules.set(false);
-            return self.do_file(file, if name.is_empty() { GLOBAL_NAMESPACE } else { name });
+            return self.do_file(
+                file,
+                if name.is_empty() {
+                    GLOBAL_NAMESPACE
+                } else {
+                    name
+                },
+            );
         }
         true
     }
@@ -930,15 +1057,25 @@ impl Core {
     }
 
     fn script_text(&self, name: &str) -> Result<(&String, Vec<u8>), String> {
-        let file = self.scripts.get(&lower(name)).ok_or_else(|| format!("there is no script {name}"))?;
-        let text = self.host.read_file(file).ok_or_else(|| format!("cannot read {file}"))?;
+        let file = self
+            .scripts
+            .get(&lower(name))
+            .ok_or_else(|| format!("there is no script {name}"))?;
+        let text = self
+            .host
+            .read_file(file)
+            .ok_or_else(|| format!("cannot read {file}"))?;
         Ok((file, text))
     }
 
     /// Compiles a script inside its namespace header without running it.
     pub fn compile_script(&self, name: &str) -> Result<(), String> {
         let (file, text) = self.script_text(name)?;
-        let namespace = if lower(name) == "_g" { GLOBAL_NAMESPACE } else { name };
+        let namespace = if lower(name) == "_g" {
+            GLOBAL_NAMESPACE
+        } else {
+            name
+        };
         unsafe {
             self.load_buffer(&text, &Self::chunk_name(file), namespace)?;
             lua_settop(self.l, -2);
@@ -949,10 +1086,16 @@ impl Core {
     /// Runs a script's namespace (its top level), even if it ran already.
     pub fn run_script(&self, name: &str) -> Result<(), String> {
         let (file, text) = self.script_text(name)?;
-        let namespace = if lower(name) == "_g" { GLOBAL_NAMESPACE } else { name };
+        let namespace = if lower(name) == "_g" {
+            GLOBAL_NAMESPACE
+        } else {
+            name
+        };
         unsafe {
             let top = lua_gettop(self.l);
-            let outcome = self.load_buffer(&text, &Self::chunk_name(file), namespace).and_then(|()| self.call(0, 0));
+            let outcome = self
+                .load_buffer(&text, &Self::chunk_name(file), namespace)
+                .and_then(|()| self.call(0, 0));
             lua_settop(self.l, top);
             outcome
         }
@@ -964,16 +1107,30 @@ impl Core {
             let l = self.l;
             let top = lua_gettop(l);
             let expression = to_game_bytes(&format!("return {code}"));
-            if luaL_loadbuffer(l, expression.as_ptr().cast(), expression.len(), c"=console".as_ptr()) != 0 {
+            if luaL_loadbuffer(
+                l,
+                expression.as_ptr().cast(),
+                expression.len(),
+                c"=console".as_ptr(),
+            ) != 0
+            {
                 lua_settop(l, -2);
                 let statements = to_game_bytes(code);
-                if luaL_loadbuffer(l, statements.as_ptr().cast(), statements.len(), c"=console".as_ptr()) != 0 {
+                if luaL_loadbuffer(
+                    l,
+                    statements.as_ptr().cast(),
+                    statements.len(),
+                    c"=console".as_ptr(),
+                ) != 0
+                {
                     let error = pop_string(l);
                     lua_settop(l, top);
                     return Err(error);
                 }
             }
-            let outcome = self.call(0, LUA_MULTRET).map(|()| (top + 1..=lua_gettop(l)).map(|i| describe(l, i)).collect());
+            let outcome = self
+                .call(0, LUA_MULTRET)
+                .map(|()| (top + 1..=lua_gettop(l)).map(|i| describe(l, i)).collect());
             lua_settop(l, top);
             outcome
         }
@@ -983,7 +1140,10 @@ impl Core {
 fn auto_load(stack: &mut Stack) -> Result<i32, String> {
     unsafe {
         let l = stack.l;
-        if lua_gettop(l) < 2 || lua_type(l, 1) != LUA_TTABLE || !matches!(lua_type(l, 2), LUA_TSTRING | LUA_TNUMBER) {
+        if lua_gettop(l) < 2
+            || lua_type(l, 1) != LUA_TTABLE
+            || !matches!(lua_type(l, 2), LUA_TSTRING | LUA_TNUMBER)
+        {
             lua_pushnil(l);
             return Ok(1);
         }
@@ -1023,7 +1183,9 @@ fn missing_fn(stack: &mut Stack) -> Result<i32, String> {
 /// require("scripts.folder.file") -> <game data>/scripts/folder/file.script
 /// (gamedata_module_loader).
 fn require_loader(stack: &mut Stack) -> Result<i32, String> {
-    let (Some(core), Ok(module)) = (stack.core(), stack.string(1)) else { return Ok(0) };
+    let (Some(core), Ok(module)) = (stack.core(), stack.string(1)) else {
+        return Ok(0);
+    };
     let name = module.replace('.', "/");
     // Anomaly's scripts require modules by their name alone (require("lua_extensions")), from
     // the scripts folder: that's looked at after the game data's root.
@@ -1038,13 +1200,19 @@ fn require_loader(stack: &mut Stack) -> Result<i32, String> {
                     text
                 }
                 None => {
-                    unsafe { push_text(stack.l, &format!("\n\tno file '{path}' or '{in_scripts}' in the game data")) };
+                    unsafe {
+                        push_text(
+                            stack.l,
+                            &format!("\n\tno file '{path}' or '{in_scripts}' in the game data"),
+                        )
+                    };
                     return Ok(1);
                 }
             }
         }
     };
-    let chunk = CString::new(to_game_bytes(&format!("@{path}"))).map_err(|_| "a module's path has a NUL in it".to_string())?;
+    let chunk = CString::new(to_game_bytes(&format!("@{path}")))
+        .map_err(|_| "a module's path has a NUL in it".to_string())?;
     unsafe {
         if luaL_loadbuffer(stack.l, text.as_ptr().cast(), text.len(), chunk.as_ptr()) != 0 {
             return Err(pop_string(stack.l));
@@ -1085,7 +1253,10 @@ impl Engine {
         }
         let scripts_dir = format!("{data_dir}/scripts");
         let mut config_dir = format!("{data_dir}/configs");
-        if host.read_file(&format!("{config_dir}/system.ltx")).is_none() {
+        if host
+            .read_file(&format!("{config_dir}/system.ltx"))
+            .is_none()
+        {
             // the folder's name in some installs
             config_dir = format!("{data_dir}/config");
         }
@@ -1156,7 +1327,10 @@ impl Engine {
         }
         let mut engine = Engine { lua, core };
         if let Err(error) = crate::exports::register_all(&mut engine.lua) {
-            engine.core.host.log(LogLevel::Error, &format!("Script engine exports failed: {error}"));
+            engine.core.host.log(
+                LogLevel::Error,
+                &format!("Script engine exports failed: {error}"),
+            );
         }
         engine.open_libraries();
         engine
@@ -1169,10 +1343,14 @@ impl Engine {
         self.lua.register("__noolith_missing", missing_fn);
         crate::catalogue::register_helpers(&mut self.lua);
         // The scripts use math.random without seeding it: X-Ray seeds it.
-        let _ = self.lua.run_str("math.randomseed(os.time()) math.random() math.random() math.random()");
+        let _ = self
+            .lua
+            .run_str("math.randomseed(os.time()) math.random() math.random() math.random()");
         self.lua.register("__noolith_loader", require_loader);
         // table.insert(package.loaders, 2, loader): after package.preload, before package.path.
-        let _ = self.lua.run_str("table.insert(package.loaders, 2, __noolith_loader) __noolith_loader = nil");
+        let _ = self
+            .lua
+            .run_str("table.insert(package.loaders, 2, __noolith_loader) __noolith_loader = nil");
         self.lua.register("__noolith_auto_load", auto_load);
         unsafe {
             let l = self.core.l;
@@ -1237,9 +1415,20 @@ pub(crate) mod tests {
         std::fs::write(folder.join("Configs/creatures/m_dog.ltx"), b"[dog]").unwrap();
         let host = DiskHost::default();
         let root = folder.to_str().unwrap();
-        assert_eq!(host.read_file(&format!("{root}/Configs/creatures/m_dog.ltx")).as_deref(), Some(&b"[dog]"[..]));
-        assert_eq!(host.read_file(&format!("{root}/configs/Creatures\\M_Dog.ltx")).as_deref(), Some(&b"[dog]"[..]));
-        assert_eq!(host.read_file(&format!("{root}/configs/creatures/m_cat.ltx")), None);
+        assert_eq!(
+            host.read_file(&format!("{root}/Configs/creatures/m_dog.ltx"))
+                .as_deref(),
+            Some(&b"[dog]"[..])
+        );
+        assert_eq!(
+            host.read_file(&format!("{root}/configs/Creatures\\M_Dog.ltx"))
+                .as_deref(),
+            Some(&b"[dog]"[..])
+        );
+        assert_eq!(
+            host.read_file(&format!("{root}/configs/creatures/m_cat.ltx")),
+            None
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1275,27 +1464,57 @@ pub(crate) mod tests {
         }
         fn list_files(&self, folder: &str, mask: &str) -> Vec<String> {
             let ending = &mask[1..];
-            self.files.keys().filter_map(|path| path.strip_prefix(&format!("{folder}/"))).filter(|name| !name.contains('/') && name.ends_with(ending)).map(str::to_string).collect()
+            self.files
+                .keys()
+                .filter_map(|path| path.strip_prefix(&format!("{folder}/")))
+                .filter(|name| !name.contains('/') && name.ends_with(ending))
+                .map(str::to_string)
+                .collect()
         }
         fn time_global(&self) -> u32 {
             1234
         }
         fn start_sound(&self, play: &SoundPlay) -> u32 {
-            let place = if play.positioned { format!("at {:?}", play.position) } else { "2D".to_string() };
-            self.started(format!("sound {} {place} delay {} volume {}{}{}", play.name, play.delay, play.volume, if play.looped { " looped" } else { "" }, if play.tails.is_empty() { String::new() } else { format!(" then {}", play.tails.join(", ")) }))
+            let place = if play.positioned {
+                format!("at {:?}", play.position)
+            } else {
+                "2D".to_string()
+            };
+            self.started(format!(
+                "sound {} {place} delay {} volume {}{}{}",
+                play.name,
+                play.delay,
+                play.volume,
+                if play.looped { " looped" } else { "" },
+                if play.tails.is_empty() {
+                    String::new()
+                } else {
+                    format!(" then {}", play.tails.join(", "))
+                }
+            ))
         }
         fn update_sound(&self, handle: u32, now: &SoundPlay) {
-            self.effect(format!("sound {handle} now at {:?} volume {} frequency {} from {} to {}", now.position, now.volume, now.frequency, now.min_distance, now.max_distance));
+            self.effect(format!(
+                "sound {handle} now at {:?} volume {} frequency {} from {} to {}",
+                now.position, now.volume, now.frequency, now.min_distance, now.max_distance
+            ));
         }
         fn stop_sound(&self, handle: u32, deferred: bool) {
-            self.effect(format!("sound {handle} stops{}", if deferred { " softly" } else { "" }));
+            self.effect(format!(
+                "sound {handle} stops{}",
+                if deferred { " softly" } else { "" }
+            ));
             self.stopped.borrow_mut().insert(handle);
         }
         fn sound_playing(&self, handle: u32) -> bool {
             !self.stopped.borrow().contains(&handle)
         }
         fn sound_length(&self, name: &str) -> u32 {
-            if name.is_empty() { 0 } else { 1000 + name.len() as u32 }
+            if name.is_empty() {
+                0
+            } else {
+                1000 + name.len() as u32
+            }
         }
         fn start_particles(&self, name: &str, position: [f32; 3]) -> u32 {
             self.started(format!("particles {name} at {position:?}"))
@@ -1304,7 +1523,10 @@ pub(crate) mod tests {
             self.effect(format!("particles {handle} to {position:?}"));
         }
         fn stop_particles(&self, handle: u32, deferred: bool) {
-            self.effect(format!("particles {handle} stop{}", if deferred { " softly" } else { "" }));
+            self.effect(format!(
+                "particles {handle} stop{}",
+                if deferred { " softly" } else { "" }
+            ));
             self.stopped.borrow_mut().insert(handle);
         }
         fn remove_particles(&self, handle: u32) {
@@ -1324,9 +1546,23 @@ pub(crate) mod tests {
     }
 
     /// The same, with what the scripts' sounds and particle effects ask of the host.
-    pub(crate) fn engine_with_effects(files: &[(&str, &str)]) -> (Engine, Rc<RefCell<Vec<String>>>, Rc<RefCell<Vec<String>>>) {
-        let (log, effects) = (Rc::new(RefCell::new(Vec::new())), Rc::new(RefCell::new(Vec::new())));
-        let host = Files { files: files.iter().map(|(path, text)| (format!("game/{path}"), text.to_string())).collect(), log: log.clone(), effects: effects.clone(), handles: Cell::new(0), stopped: RefCell::default() };
+    pub(crate) fn engine_with_effects(
+        files: &[(&str, &str)],
+    ) -> (Engine, Rc<RefCell<Vec<String>>>, Rc<RefCell<Vec<String>>>) {
+        let (log, effects) = (
+            Rc::new(RefCell::new(Vec::new())),
+            Rc::new(RefCell::new(Vec::new())),
+        );
+        let host = Files {
+            files: files
+                .iter()
+                .map(|(path, text)| (format!("game/{path}"), text.to_string()))
+                .collect(),
+            log: log.clone(),
+            effects: effects.clone(),
+            handles: Cell::new(0),
+            stopped: RefCell::default(),
+        };
         (Engine::new(Box::new(host), "game\\"), log, effects)
     }
 
@@ -1340,43 +1576,99 @@ pub(crate) mod tests {
             ("scripts/broken.script", "this is not Lua"),
             ("scripts/lib/tools.script", "return { answer = 42 }"),
         ]);
-        assert!(engine.script_exists("ALPHA") && engine.script_names() == ["_g", "alpha", "beta", "broken"] && engine.config_dir() == "game/configs");
+        assert!(
+            engine.script_exists("ALPHA")
+                && engine.script_names() == ["_g", "alpha", "beta", "broken"]
+                && engine.config_dir() == "game/configs"
+        );
         assert!(engine.load_global_namespace());
         assert!(!engine.namespace_loaded("alpha"));
         // Reading a global of a script's name loads the script; one script's functions reach
         // another's the same way.
         assert_eq!(engine.run_string("beta.total()").unwrap(), ["15"]);
         assert!(engine.namespace_loaded("alpha") && engine.namespace_loaded("beta"));
-        assert_eq!(engine.run_string("#loaded, loaded[1], loaded[2], type(alpha), rawget(_G, \"value\")").unwrap(), ["2", "beta", "alpha", "table", "nil"]);
+        assert_eq!(
+            engine
+                .run_string("#loaded, loaded[1], loaded[2], type(alpha), rawget(_G, \"value\")")
+                .unwrap(),
+            ["2", "beta", "alpha", "table", "nil"]
+        );
         // Loaded once: prefetch and another read change nothing.
-        assert!(engine.run_string("prefetch(\"alpha\") return alpha.value, #loaded").unwrap() == ["7", "2"]);
+        assert!(
+            engine
+                .run_string("prefetch(\"alpha\") return alpha.value, #loaded")
+                .unwrap()
+                == ["7", "2"]
+        );
         // A name nothing defines is nil, and remembered; a script that doesn't compile is an
         // error in the log, and its name stays nil.
-        assert_eq!(engine.run_string("nothing_at_all, broken").unwrap(), ["nil", "nil"]);
-        assert!(engine.unknown_globals().contains("nothing_at_all") && !engine.unknown_globals().contains("broken"));
-        assert!(log.borrow().iter().any(|line| line.starts_with("Error: scripts\\broken.script:1:")), "{:?}", log.borrow());
-        assert!(engine.compile_script("broken").is_err() && engine.compile_script("beta").is_ok() && engine.run_script("no_such").unwrap_err() == "there is no script no_such");
+        assert_eq!(
+            engine.run_string("nothing_at_all, broken").unwrap(),
+            ["nil", "nil"]
+        );
+        assert!(
+            engine.unknown_globals().contains("nothing_at_all")
+                && !engine.unknown_globals().contains("broken")
+        );
+        assert!(
+            log.borrow()
+                .iter()
+                .any(|line| line.starts_with("Error: scripts\\broken.script:1:")),
+            "{:?}",
+            log.borrow()
+        );
+        assert!(
+            engine.compile_script("broken").is_err()
+                && engine.compile_script("beta").is_ok()
+                && engine.run_script("no_such").unwrap_err() == "there is no script no_such"
+        );
         // An error comes back with where it happened.
         let error = engine.run_string("alpha.double()").unwrap_err();
-        assert!(error.contains("attempt to perform arithmetic on local 'x'") && error.contains("stack traceback:"), "{error}");
+        assert!(
+            error.contains("attempt to perform arithmetic on local 'x'")
+                && error.contains("stack traceback:"),
+            "{error}"
+        );
         // print and log go to the print handler when there is one, the host's log when not.
-        engine.run_string("print(1, \"two\", nil) log(\"three\")").unwrap();
-        assert!(log.borrow().ends_with(&["Info: 1\ttwo\tnil".to_string(), "Info: three".to_string()]));
+        engine
+            .run_string("print(1, \"two\", nil) log(\"three\")")
+            .unwrap();
+        assert!(log
+            .borrow()
+            .ends_with(&["Info: 1\ttwo\tnil".to_string(), "Info: three".to_string()]));
         let printed = Rc::new(RefCell::new(Vec::new()));
         let lines = printed.clone();
-        *engine.print_handler.borrow_mut() = Some(Rc::new(move |text: &str| lines.borrow_mut().push(text.to_string())));
+        *engine.print_handler.borrow_mut() = Some(Rc::new(move |text: &str| {
+            lines.borrow_mut().push(text.to_string())
+        }));
         engine.run_string("print(alpha.value)").unwrap();
         assert_eq!(*printed.borrow(), ["7"]);
         // What isn't ported is listed once, in the order met.
         engine.run_string("__noolith_missing(\"level.a\") __noolith_missing(\"level.b\") __noolith_missing(\"level.a\")").unwrap();
         assert_eq!(engine.missing_api(), ["level.a", "level.b"]);
         // The game's own modules.
-        assert_eq!(engine.run_string("require(\"scripts.lib.tools\").answer").unwrap(), ["42"]);
+        assert_eq!(
+            engine
+                .run_string("require(\"scripts.lib.tools\").answer")
+                .unwrap(),
+            ["42"]
+        );
         assert!(engine.run_string("require(\"no.such.module\")").unwrap_err().contains("no file 'game/no/such/module.script' or 'game/scripts/no/such/module.script' in the game data"));
         // The engine's own functions and configs.
         assert_eq!(engine.run_string("time_global(), bit_and(12, 10), bit_or(12, 10), bit_xor(12, 10), bit_not(0), editor(), user_name(), IsGameTypeSingle(), IsImportantSave()").unwrap(), ["1234", "8", "14", "6", "-1", "false", "player", "true", "true"]);
-        assert_eq!(engine.run_string("error_log(\"stop here\")").unwrap_err().lines().next().unwrap(), "std::runtime_error: 'stop here'");
-        assert_eq!(engine.system_ini().borrow().read_string("actor", "money"), Some("5"));
+        assert_eq!(
+            engine
+                .run_string("error_log(\"stop here\")")
+                .unwrap_err()
+                .lines()
+                .next()
+                .unwrap(),
+            "std::runtime_error: 'stop here'"
+        );
+        assert_eq!(
+            engine.system_ini().borrow().read_string("actor", "money"),
+            Some("5")
+        );
         assert!(Rc::ptr_eq(&engine.system_ini(), &engine.system_ini()));
     }
 }

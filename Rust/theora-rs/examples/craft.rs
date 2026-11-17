@@ -122,7 +122,10 @@ fn setup_with(setup: &[u8], ranges: Ranges) -> Vec<u8> {
         }
         // One range of the right length, from a matrix past the last.
         Ranges::NoSuchMatrix => {
-            assert!(nbase_mats < 1 << nbits, "every index the header can write is a matrix it has");
+            assert!(
+                nbase_mats < 1 << nbits,
+                "every index the header can write is a matrix it has"
+            );
             w.write(nbase_mats, nbits);
             w.write(62, 6);
             w.write(0, nbits);
@@ -144,14 +147,26 @@ fn write_file(path: &str, packets: &[Vec<u8>]) {
     let mut file = Vec::new();
     for (i, packet) in packets.iter().enumerate() {
         let last = i + 1 == packets.len();
-        stream.packetin(&Packet { packet, e_o_s: i64::from(last), granulepos: if i < 3 { 0 } else { i as i64 - 2 }, ..Packet::default() });
+        stream.packetin(&Packet {
+            packet,
+            e_o_s: i64::from(last),
+            granulepos: if i < 3 { 0 } else { i as i64 - 2 },
+            ..Packet::default()
+        });
         // Each header on a page of its own, as the format asks.
-        while let Some(page) = if i < 3 || last { stream.flush() } else { stream.pageout() } {
+        while let Some(page) = if i < 3 || last {
+            stream.flush()
+        } else {
+            stream.pageout()
+        } {
             file.extend_from_slice(page.header);
             file.extend_from_slice(page.body);
         }
     }
-    std::fs::File::create(path).unwrap().write_all(&file).unwrap();
+    std::fs::File::create(path)
+        .unwrap()
+        .write_all(&file)
+        .unwrap();
 }
 
 fn main() {
@@ -161,7 +176,10 @@ fn main() {
         std::process::exit(2);
     }
     let packets = dump::demux(&std::fs::read(&args[1]).unwrap());
-    assert!(packets.len() > 5, "the video needs its three headers and some frames");
+    assert!(
+        packets.len() > 5,
+        "the video needs its three headers and some frames"
+    );
     // 640 by 480 in 4:2:0: 80x60 luma blocks and twice 40x30 chroma blocks, in 20x15 and
     // twice 10x8 super blocks.
     const NFRAGS: u32 = 80 * 60 + 2 * 40 * 30;
@@ -231,7 +249,10 @@ fn main() {
     nokey.extend_from_slice(&packets[4..]);
     write_file(&args[4], &nokey);
 
-    for (out, ranges) in [(&args[5], Ranges::TooLong), (&args[6], Ranges::NoSuchMatrix)] {
+    for (out, ranges) in [
+        (&args[5], Ranges::TooLong),
+        (&args[6], Ranges::NoSuchMatrix),
+    ] {
         let mut bad = packets[..4].to_vec();
         bad[2] = setup_with(&packets[2], ranges);
         write_file(out, &bad);

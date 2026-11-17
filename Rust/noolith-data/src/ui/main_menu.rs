@@ -36,7 +36,12 @@ pub struct MenuGameState {
 
 impl Default for MenuGameState {
     fn default() -> MenuGameState {
-        MenuGameState { level_loaded: false, actor_alive: true, single_player: true, last_save_valid: false }
+        MenuGameState {
+            level_loaded: false,
+            actor_alive: true,
+            single_player: true,
+            last_save_valid: false,
+        }
     }
 }
 
@@ -133,12 +138,22 @@ fn play(sound: &RefCell<String>) {
     }
 }
 
-fn create_list(this: &dyn Window, list: &RefCell<Vec<Wnd>>, xml: &XmlReader, path: &str, required: bool) {
+fn create_list(
+    this: &dyn Window,
+    list: &RefCell<Vec<Wnd>>,
+    xml: &XmlReader,
+    path: &str,
+    required: bool,
+) {
     let d = data::<ShniagaData>(this);
     let old = std::mem::take(&mut *list.borrow_mut());
     for s in old {
         // (The entry the slider is on may be one of these, of a page since left: it is gone.)
-        if d.selected.borrow().as_ref().is_some_and(|selected| selected.is(&*s)) {
+        if d.selected
+            .borrow()
+            .as_ref()
+            .is_some_and(|selected| selected.is(&*s))
+        {
             *d.selected.borrow_mut() = None;
         }
         if s.get_parent().is_none() {
@@ -153,7 +168,13 @@ fn create_list(this: &dyn Window, list: &RefCell<Vec<Wnd>>, xml: &XmlReader, pat
     let (color, font) = xml_init::init_font(xml, path, 0);
     let (Some(font), Some(list_node)) = (font, xml.navigate_to_node(path, 0)) else {
         if required {
-            with_ui(|ui| ui.warn(&format!("main menu: no {} list in {}", path, xml.file_name())));
+            with_ui(|ui| {
+                ui.warn(&format!(
+                    "main menu: no {} list in {}",
+                    path,
+                    xml.file_name()
+                ))
+            });
         }
         return;
     };
@@ -190,13 +211,17 @@ fn show(this: &dyn Window, page: PageId) {
 }
 
 fn is_button(d: &ShniagaData, w: &dyn Window) -> bool {
-    [&d.buttons, &d.buttons_new, &d.buttons_new_network].iter().any(|list| list.borrow().iter().any(|s| s.is(w)))
+    [&d.buttons, &d.buttons_new, &d.buttons_new_network]
+        .iter()
+        .any(|list| list.borrow().iter().any(|s| s.is(w)))
 }
 
 fn select_index(this: &dyn Window, index: i32) {
     let d = data::<ShniagaData>(this);
     d.view.update();
-    let Some(list) = d.list(d.page.get()) else { return };
+    let Some(list) = d.list(d.page.get()) else {
+        return;
+    };
     if index < 0 || index >= list.borrow().len() as i32 {
         return;
     }
@@ -207,9 +232,12 @@ fn select_index(this: &dyn Window, index: i32) {
     play(&d.wheel_sound);
     d.start_time.set(with_ui(|ui| ui.time_ms).unwrap_or(0));
     d.origin.set(d.shniaga.get_wnd_pos().y);
-    d.destination.set(selected.get_wnd_pos().y - d.magnifier.get_wnd_pos().y + d.offset.get());
+    d.destination
+        .set(selected.get_wnd_pos().y - d.magnifier.get_wnd_pos().y + d.offset.get());
     let height = max_f32(2.0, this.get_height());
-    d.run_time.set(to_u32(((1.0 + (d.origin.get() - d.destination.get()).abs()).ln() / height.ln()) * 300.0));
+    d.run_time.set(to_u32(
+        ((1.0 + (d.origin.get() - d.destination.get()).abs()).ln() / height.ln()) * 300.0,
+    ));
     if d.run_time.get() < 100 {
         d.run_time.set(100);
     }
@@ -219,7 +247,9 @@ fn select_index(this: &dyn Window, index: i32) {
 
 fn select_button(this: &dyn Window, button: &dyn Window) {
     let d = data::<ShniagaData>(this);
-    let Some(list) = d.list(d.page.get()) else { return };
+    let Some(list) = d.list(d.page.get()) else {
+        return;
+    };
     let found = list.borrow().iter().position(|b| b.is(button));
     if let Some(i) = found {
         select_index(this, i as i32);
@@ -242,7 +272,9 @@ fn pos(d: &ShniagaData, x1: f32, x2: f32, t: u32) -> f32 {
 
 fn on_btn_click(this: &dyn Window) {
     let d = data::<ShniagaData>(this);
-    let Some(selected) = d.selected.borrow().clone() else { return };
+    let Some(selected) = d.selected.borrow().clone() else {
+        return;
+    };
     let name = selected.window_name();
     if name == "btn_new_game" {
         show(this, PageId::NewGame);
@@ -255,10 +287,19 @@ fn on_btn_click(this: &dyn Window) {
 
 fn step(this: &dyn Window, up: bool) {
     let d = data::<ShniagaData>(this);
-    let Some(list) = d.list(d.page.get()) else { return };
+    let Some(list) = d.list(d.page.get()) else {
+        return;
+    };
     let n = list.borrow().len() as i32;
     if n != 0 && d.moving_stopped.get() {
-        select_index(this, if up { (d.selected_index.get() + n - 1) % n } else { (d.selected_index.get() + 1) % n });
+        select_index(
+            this,
+            if up {
+                (d.selected_index.get() + n - 1) % n
+            } else {
+                (d.selected_index.get() + 1) % n
+            },
+        );
     }
 }
 
@@ -272,15 +313,34 @@ pub trait ShniagaExt: Window {
         let this = self.as_window();
         let d = self.sh();
         xml_init::init_window(xml, path, 0, this, true);
-        xml_init::init_static(xml, &format!("{}:shniaga:magnifire", path), 0, &*d.magnifier, true, false);
+        xml_init::init_static(
+            xml,
+            &format!("{}:shniaga:magnifire", path),
+            0,
+            &*d.magnifier,
+            true,
+            false,
+        );
         d.mag_pos.set(d.magnifier.get_wnd_pos().x);
         // The magnifier is a distortion map X-Ray draws through a post-process pass; without
         // that pass it stays unseen (as X-Ray with the pass off) and only marks where a click
         // selects.
         d.magnifier.set_visible(false);
-        xml_init::init_static(xml, &format!("{}:shniaga", path), 0, &*d.shniaga, true, false);
+        xml_init::init_static(
+            xml,
+            &format!("{}:shniaga", path),
+            0,
+            &*d.shniaga,
+            true,
+            false,
+        );
         // The optional wheels and gratings:
-        for (node, target) in [("left_anim", &d.anims[0]), ("right_anim", &d.anims[1]), ("left_grating", &d.gratings[0]), ("right_grating", &d.gratings[1])] {
+        for (node, target) in [
+            ("left_anim", &d.anims[0]),
+            ("right_anim", &d.anims[1]),
+            ("left_grating", &d.gratings[0]),
+            ("right_grating", &d.gratings[1]),
+        ] {
             let node_path = format!("{}:shniaga:{}", path, node);
             if !xml.node_exist(&node_path, 0) {
                 continue;
@@ -292,23 +352,51 @@ pub trait ShniagaExt: Window {
             *target.borrow_mut() = Some(s);
         }
         xml_init::init_scroll_view(xml, &format!("{}:buttons_region", path), 0, &*d.view);
-        d.offset.set(xml.read_flt(&format!("{}:shniaga:magnifire:y_offset", path), 0, 0.0));
+        d.offset
+            .set(xml.read_flt(&format!("{}:shniaga:magnifire:y_offset", path), 0, 0.0));
 
         if !state.level_loaded {
-            create_list(this, &d.buttons, xml, if state.last_save_valid { "menu_main_last_save" } else { "menu_main" }, true);
+            create_list(
+                this,
+                &d.buttons,
+                xml,
+                if state.last_save_valid {
+                    "menu_main_last_save"
+                } else {
+                    "menu_main"
+                },
+                true,
+            );
             create_list(this, &d.buttons_new, xml, "menu_new_game", true);
         } else if state.single_player {
-            create_list(this, &d.buttons, xml, if state.actor_alive { "menu_main_single" } else { "menu_main_single_dead" }, true);
+            create_list(
+                this,
+                &d.buttons,
+                xml,
+                if state.actor_alive {
+                    "menu_main_single"
+                } else {
+                    "menu_main_single_dead"
+                },
+                true,
+            );
         } else {
             create_list(this, &d.buttons, xml, "menu_main_mm", true);
         }
-        create_list(this, &d.buttons_new_network, xml, "menu_network_game", false);
+        create_list(
+            this,
+            &d.buttons_new_network,
+            xml,
+            "menu_network_game",
+            false,
+        );
         show(this, PageId::Main);
 
         // menu_sound
         d.music.borrow_mut().clear();
         if let Some(sound) = xml.navigate_to_node("menu_sound", 0) {
-            d.random_music.set(xml.read_attrib_int_of(Some(sound), "random", 0) != 0);
+            d.random_music
+                .set(xml.read_attrib_int_of(Some(sound), "random", 0) != 0);
             for c in &sound.children {
                 if c.name == "menu_music" && !c.text.is_empty() {
                     d.music.borrow_mut().push(c.text.clone());
@@ -384,7 +472,12 @@ pub fn shniaga_on_destroy(this: &dyn Window) {
     }
 }
 
-pub fn shniaga_send_message(this: &dyn Window, sender: Option<&dyn Window>, message: i32, data_of: Option<&dyn Any>) {
+pub fn shniaga_send_message(
+    this: &dyn Window,
+    sender: Option<&dyn Window>,
+    message: i32,
+    data_of: Option<&dyn Any>,
+) {
     window_send_message(this, sender, message, data_of);
     if let Some(sender) = sender {
         if message == msg::WINDOW_FOCUS_RECEIVED && is_button(data::<ShniagaData>(this), sender) {
@@ -445,7 +538,9 @@ pub fn shniaga_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_action: 
     }
     let d = data::<ShniagaData>(this);
     let is_binded = d.is_binded.borrow().clone();
-    let bound = |action: &str, fallback: i32| is_binded.as_ref().is_some_and(|f| f(action, dik)) || dik == fallback;
+    let bound = |action: &str, fallback: i32| {
+        is_binded.as_ref().is_some_and(|f| f(action, dik)) || dik == fallback
+    };
     let back = bound("kQUIT", DIK_ESCAPE) || bound("kUI_BACK", 0);
     let accept = bound("kUI_ACCEPT", DIK_RETURN) || dik == DIK_NUMPADENTER || bound("kENTER", 0);
     let up = bound("kUI_MOVE_UP", DIK_UP) || bound("kUP", 0);
@@ -487,7 +582,10 @@ window_type! {
 
 impl MMShniaga {
     pub fn new() -> Rc<MMShniaga> {
-        let shniaga = make(MMShniaga { base: WindowBase::new("CUIMMShniaga"), sh: ShniagaData::new() });
+        let shniaga = make(MMShniaga {
+            base: WindowBase::new("CUIMMShniaga"),
+            sh: ShniagaData::new(),
+        });
         shniaga_construct(&*shniaga);
         shniaga
     }
@@ -529,7 +627,9 @@ impl MainMenu {
     }
 
     fn clean_internals(&self) {
-        let Some(start) = self.start_dialog.borrow_mut().take() else { return };
+        let Some(start) = self.start_dialog.borrow_mut().take() else {
+            return;
+        };
         if start.is_shown() {
             start.hide_dialog();
         }
@@ -541,7 +641,9 @@ impl MainMenu {
 
     pub fn reload_ui(&self) -> bool {
         self.clean_internals();
-        let Some(create) = self.create_start_dialog.borrow().clone() else { return false };
+        let Some(create) = self.create_start_dialog.borrow().clone() else {
+            return false;
+        };
         let Some(start) = create() else { return false };
         *self.start_dialog.borrow_mut() = Some(start.clone());
         start.dlg().work_in_pause.set(true);
@@ -627,7 +729,8 @@ mod tests {
     #[test]
     fn the_main_menu_from_its_xml() {
         let fs = FileSystem {
-            read: Rc::new(|path: &str| match path {
+            read: Rc::new(|path: &str| {
+                match path {
                 "configs/fonts.ltx" => Some("[ui_font_graffiti22_russian]\ntexture = ui\\font_b\n".to_string()),
                 "textures/ui/font_b.ini" => Some("[font_size]\nheight = 22\nwidth = 14\ncpl = 16\ninterval = 0.75\n".to_string()),
                 "configs/ui/ui_mm_main.xml" => Some(
@@ -638,6 +741,7 @@ mod tests {
                         .to_string(),
                 ),
                 _ => None,
+            }
             }),
             list: Rc::new(|_, _| Vec::new()),
         };
@@ -655,7 +759,11 @@ mod tests {
         let clicked = Rc::new(RefCell::new(String::new()));
         for (button, what) in [("btn_quit", "quit"), ("btn_novice", "novice")] {
             let clicked = clicked.clone();
-            menu.add_script_callback(button, msg::BUTTON_CLICKED, Some(Rc::new(move || *clicked.borrow_mut() = what.to_string())));
+            menu.add_script_callback(
+                button,
+                msg::BUTTON_CLICKED,
+                Some(Rc::new(move || *clicked.borrow_mut() = what.to_string())),
+            );
         }
 
         let mm = MainMenu::new();
@@ -663,9 +771,22 @@ mod tests {
         *mm.create_start_dialog.borrow_mut() = Some(Rc::new(move || Some(start.clone())));
         *mm.destroy_start_dialog.borrow_mut() = Some(Rc::new(|_: &Wnd| {}));
         mm.activate(true);
-        assert!(mm.is_active() && menu.is_shown() && mm.holder.top_input_receiver().is_some_and(|top| top.is(&*menu)), "the start dialog is shown on the holder");
+        assert!(
+            mm.is_active()
+                && menu.is_shown()
+                && mm
+                    .holder
+                    .top_input_receiver()
+                    .is_some_and(|top| top.is(&*menu)),
+            "the start dialog is shown on the holder"
+        );
         let first = shniaga.selected_button().unwrap();
-        assert!(first.window_name() == "btn_new_game" && first.get_width() > 200.0 && first.get_height() == 25.0, "the first entry is selected; entries sized from the region and <button h>");
+        assert!(
+            first.window_name() == "btn_new_game"
+                && first.get_width() > 200.0
+                && first.get_height() == 25.0,
+            "the first entry is selected; entries sized from the region and <button h>"
+        );
         let frames = |from: u32| {
             for frame in 0..30 {
                 ctx.borrow_mut().time_ms = from + frame * 20;
@@ -678,19 +799,35 @@ mod tests {
         assert_eq!(shniaga.selected_button().unwrap().window_name(), "btn_quit");
         frames(2000);
         mm.holder.on_key(DIK_RETURN, true);
-        assert_eq!(*clicked.borrow(), "quit", "enter clicks the selected entry through the script callback");
+        assert_eq!(
+            *clicked.borrow(),
+            "quit",
+            "enter clicks the selected entry through the script callback"
+        );
         // btn_new_game shows the new game page inside the shniaga; back returns.
         mm.holder.on_key(DIK_UP, true);
         mm.holder.on_key(DIK_RETURN, true);
-        assert!(shniaga.get_shniaga_page() == PageId::NewGame && shniaga.selected_button().unwrap().window_name() == "btn_novice");
+        assert!(
+            shniaga.get_shniaga_page() == PageId::NewGame
+                && shniaga.selected_button().unwrap().window_name() == "btn_novice"
+        );
         mm.holder.on_key(DIK_ESCAPE, true);
-        assert_eq!(shniaga.get_shniaga_page(), PageId::Main, "escape goes back to the main page");
+        assert_eq!(
+            shniaga.get_shniaga_page(),
+            PageId::Main,
+            "escape goes back to the main page"
+        );
         // The mouse: hovering an entry selects it.
         let r = shniaga.find_child("btn_quit").unwrap().get_absolute_rect();
-        mm.holder.on_mouse_move((r.x1 + r.x2) / 2.0, (r.y1 + r.y2) / 2.0);
+        mm.holder
+            .on_mouse_move((r.x1 + r.x2) / 2.0, (r.y1 + r.y2) / 2.0);
         ctx.borrow_mut().time_ms = 3000;
         mm.on_frame();
-        assert_eq!(shniaga.selected_button().unwrap().window_name(), "btn_quit", "hovering selects");
+        assert_eq!(
+            shniaga.selected_button().unwrap().window_name(),
+            "btn_quit",
+            "hovering selects"
+        );
         mm.activate(false);
         assert!(!mm.is_active() && !menu.is_shown() && mm.start_dialog().is_none());
         window_destroy(&*menu);

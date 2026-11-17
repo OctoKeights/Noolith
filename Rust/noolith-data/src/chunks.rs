@@ -222,7 +222,8 @@ impl<'a> ByteReader<'a> {
     }
 
     pub fn require_chunk(&self, id: u32, what: &str) -> Result<ByteReader<'a>, String> {
-        self.chunk(id).ok_or_else(|| format!("missing chunk: {what}"))
+        self.chunk(id)
+            .ok_or_else(|| format!("missing chunk: {what}"))
     }
 }
 
@@ -254,18 +255,46 @@ mod tests {
         data.extend_from_slice(b"name\0x\r\n\r\ny");
         let reader = ByteReader::new(&data);
         assert_eq!(reader.chunk(7).unwrap().data(), b"abc");
-        assert!(reader.chunk(8).is_none() && reader.require_chunk(8, "eight").err() == Some("missing chunk: eight".to_string()));
+        assert!(
+            reader.chunk(8).is_none()
+                && reader.require_chunk(8, "eight").err()
+                    == Some("missing chunk: eight".to_string())
+        );
         let mut nine = reader.require_chunk(9, "nine").unwrap();
-        assert_eq!((nine.f32().unwrap(), nine.s16().unwrap(), nine.string_z()), (1.5, -2, "name".to_string()));
+        assert_eq!(
+            (nine.f32().unwrap(), nine.s16().unwrap(), nine.string_z()),
+            (1.5, -2, "name".to_string())
+        );
         assert_eq!(nine.line_string(), "x");
         assert_eq!(nine.line_string(), "y");
         assert!(nine.at_end() && nine.u8().is_err() && nine.string_z().is_empty());
         let mut sub = ByteReader::new(&data);
         assert!(sub.sub(4).unwrap().u32().unwrap() == 0x8000_0007 && sub.position() == 4);
-        assert!(sub.seek(data.len() + 1).is_err() && sub.skip(usize::MAX).is_err() && sub.seek(data.len()).is_ok());
-        assert_eq!(reader.sub_chunks().iter().map(|chunk| chunk.size()).collect::<Vec<_>>(), [3, 17]);
-        assert_eq!(ByteReader::new(&data[..data.len() - 1]).sub_chunks().len(), 1);
-        assert_eq!(reader.chunks_with_ids().iter().map(|(id, chunk)| (*id, chunk.size())).collect::<Vec<_>>(), [(9, 17)]);
+        assert!(
+            sub.seek(data.len() + 1).is_err()
+                && sub.skip(usize::MAX).is_err()
+                && sub.seek(data.len()).is_ok()
+        );
+        assert_eq!(
+            reader
+                .sub_chunks()
+                .iter()
+                .map(|chunk| chunk.size())
+                .collect::<Vec<_>>(),
+            [3, 17]
+        );
+        assert_eq!(
+            ByteReader::new(&data[..data.len() - 1]).sub_chunks().len(),
+            1
+        );
+        assert_eq!(
+            reader
+                .chunks_with_ids()
+                .iter()
+                .map(|(id, chunk)| (*id, chunk.size()))
+                .collect::<Vec<_>>(),
+            [(9, 17)]
+        );
         // A chunk that says it is longer than the data ends the search.
         assert!(ByteReader::new(&data[..10]).chunk(7).is_none());
     }

@@ -64,7 +64,12 @@ impl ImgGeom {
     /// `oc_ycbcr_buffer_flip`: the same image data with the opposite vertical orientation.
     pub(crate) fn flip(&self) -> ImgGeom {
         let stride = -self.stride;
-        ImgGeom { width: self.width, height: self.height, stride, data: self.data + (1 - self.height) as isize * stride as isize }
+        ImgGeom {
+            width: self.width,
+            height: self.height,
+            stride,
+            data: self.data + (1 - self.height) as isize * stride as isize,
+        }
     }
 }
 
@@ -134,11 +139,21 @@ pub(crate) fn try_vec<T: Clone>(n: usize, value: T) -> Result<Vec<T>, i32> {
 
 /// Fills in the mapping from block positions to fragment numbers for a single color plane,
 /// and the "valid" flag of each quadrant in the super block flags.
-fn sb_create_plane_mapping(sb_maps: &mut [[[isize; 4]; 4]], sb_flags: &mut [SbFlags], frag0: isize, hfrags: i32, vfrags: i32) {
+fn sb_create_plane_mapping(
+    sb_maps: &mut [[[isize; 4]; 4]],
+    sb_flags: &mut [SbFlags],
+    frag0: isize,
+    hfrags: i32,
+    vfrags: i32,
+) {
     // The (macro_block,block) indices for a 4x4 grid of fragments: a 4x4 Hilbert
     // space-filling curve, so that nearby blocks in the curve are also close spatially.
-    const SB_MAP: [[[usize; 2]; 4]; 4] =
-        [[[0, 0], [0, 1], [3, 2], [3, 3]], [[0, 3], [0, 2], [3, 1], [3, 0]], [[1, 0], [1, 3], [2, 0], [2, 3]], [[1, 1], [1, 2], [2, 1], [2, 2]]];
+    const SB_MAP: [[[usize; 2]; 4]; 4] = [
+        [[0, 0], [0, 1], [3, 2], [3, 3]],
+        [[0, 3], [0, 2], [3, 1], [3, 0]],
+        [[1, 0], [1, 3], [2, 0], [2, 3]],
+        [[1, 1], [1, 2], [2, 1], [2, 2]],
+    ];
     let mut sbi = 0;
     let mut yfrag = frag0;
     let mut y = 0;
@@ -169,7 +184,8 @@ fn sb_create_plane_mapping(sb_maps: &mut [[[isize; 4]; 4]], sb_flags: &mut [SbFl
             // Hilbert curve ordering, the upper-left block in each macro block is at index 0,
             // except in macro block 3, where it is at index 2.)
             for quadi in 0..4 {
-                sb_flags[sbi].quad_valid |= u8::from(sb_maps[sbi][quadi][quadi & (quadi << 1)] >= 0) << quadi;
+                sb_flags[sbi].quad_valid |=
+                    u8::from(sb_maps[sbi][quadi][quadi & (quadi << 1)] >= 0) << quadi;
             }
             x += 4;
             sbi += 1;
@@ -181,7 +197,12 @@ fn sb_create_plane_mapping(sb_maps: &mut [[[isize; 4]; 4]], sb_flags: &mut [SbFl
 
 /// Fills in the mapping from macro blocks to their corresponding fragment numbers in each
 /// plane; macro blocks completely outside the coded region are marked invalid.
-fn mb_create_mapping(mb_maps: &mut [[[isize; 4]; 3]], mb_modes: &mut [i8], fplanes: &[FragmentPlane; 3], pixel_fmt: usize) {
+fn mb_create_mapping(
+    mb_maps: &mut [[[isize; 4]; 3]],
+    mb_modes: &mut [i8],
+    fplanes: &[FragmentPlane; 3],
+    pixel_fmt: usize,
+) {
     let mut sbi = 0usize;
     let mut y = 0;
     // Loop through the luma plane super blocks.
@@ -205,7 +226,10 @@ fn mb_create_mapping(mb_maps: &mut [[[isize; 4]; 3]], mb_modes: &mut [i8], fplan
                     // Fill in the fragment indices for the luma plane.
                     for i in 0..2 {
                         for j in 0..2 {
-                            map[0][i << 1 | j] = (mby as isize + i as isize) * fplanes[0].nhfrags as isize + mbx as isize + j as isize;
+                            map[0][i << 1 | j] = (mby as isize + i as isize)
+                                * fplanes[0].nhfrags as isize
+                                + mbx as isize
+                                + j as isize;
                         }
                     }
                     // Fill in the fragment indices for the chroma planes.
@@ -271,14 +295,21 @@ impl State {
             || info.pic_x.wrapping_add(info.pic_width) > info.frame_width
             || info.pic_y.wrapping_add(info.pic_height) > info.frame_height
             || info.pic_x > 255
-            || info.frame_height.wrapping_sub(info.pic_height).wrapping_sub(info.pic_y) > 255
+            || info
+                .frame_height
+                .wrapping_sub(info.pic_height)
+                .wrapping_sub(info.pic_y)
+                > 255
             || info.colorspace >= TH_CS_NSPACES
         {
             return Err(TH_EINVAL);
         }
         let mut info = info.clone();
         // Invert the sense of pic_y to match Theora's right-handed coordinate system.
-        info.pic_y = info.frame_height.wrapping_sub(info.pic_height).wrapping_sub(info.pic_y);
+        info.pic_y = info
+            .frame_height
+            .wrapping_sub(info.pic_height)
+            .wrapping_sub(info.pic_y);
         let pixel_fmt = info.pixel_fmt as usize;
 
         // Figure out the number of fragments in each plane. (These parameters have already
@@ -307,9 +338,27 @@ impl State {
 
         // Initialize the fragment array.
         let fplanes = [
-            FragmentPlane { nhfrags: yhfrags, nvfrags: yvfrags, froffset: 0, nfrags: yfrags, nsbs: ysbs },
-            FragmentPlane { nhfrags: chfrags, nvfrags: cvfrags, froffset: yfrags, nfrags: cfrags, nsbs: csbs },
-            FragmentPlane { nhfrags: chfrags, nvfrags: cvfrags, froffset: yfrags + cfrags, nfrags: cfrags, nsbs: csbs },
+            FragmentPlane {
+                nhfrags: yhfrags,
+                nvfrags: yvfrags,
+                froffset: 0,
+                nfrags: yfrags,
+                nsbs: ysbs,
+            },
+            FragmentPlane {
+                nhfrags: chfrags,
+                nvfrags: cvfrags,
+                froffset: yfrags,
+                nfrags: cfrags,
+                nsbs: csbs,
+            },
+            FragmentPlane {
+                nhfrags: chfrags,
+                nvfrags: cvfrags,
+                froffset: yfrags + cfrags,
+                nfrags: cfrags,
+                nsbs: csbs,
+            },
         ];
         let sboffsets = [0, ysbs as usize, (ysbs + csbs) as usize];
         let frags = try_vec(nfrags as usize, Fragment::default())?;
@@ -322,7 +371,13 @@ impl State {
         // Create the mapping from super blocks to fragments.
         for pli in 0..3 {
             let fplane = &fplanes[pli];
-            sb_create_plane_mapping(&mut sb_maps[sboffsets[pli]..], &mut sb_flags[sboffsets[pli]..], fplane.froffset, fplane.nhfrags, fplane.nvfrags);
+            sb_create_plane_mapping(
+                &mut sb_maps[sboffsets[pli]..],
+                &mut sb_flags[sboffsets[pli]..],
+                fplane.froffset,
+                fplane.nhfrags,
+                fplane.nvfrags,
+            );
         }
         // Create the mapping from macro blocks to fragments.
         mb_create_mapping(&mut mb_maps, &mut mb_modes, &fplanes, pixel_fmt);
@@ -340,7 +395,8 @@ impl State {
         let yplane_sz = yhstride as usize * yheight as usize;
         let cplane_sz = chstride as usize * cheight as usize;
         let yoffset = OC_UMV_PADDING as isize + OC_UMV_PADDING as isize * yhstride as isize;
-        let coffset = (OC_UMV_PADDING >> hdec) as isize + (OC_UMV_PADDING >> vdec) as isize * chstride as isize;
+        let coffset = (OC_UMV_PADDING >> hdec) as isize
+            + (OC_UMV_PADDING >> vdec) as isize * chstride as isize;
         let ref_frame_sz = yplane_sz + 2 * cplane_sz;
         let mut ref_frame_data = Vec::with_capacity(NREFS);
         for _ in 0..NREFS {
@@ -354,9 +410,27 @@ impl State {
         let cwidth = (info.frame_width >> hdec) as i32;
         let cheight_frame = (info.frame_height >> vdec) as i32;
         let ref_frame_bufs = [
-            ImgGeom { width: info.frame_width as i32, height: info.frame_height as i32, stride: yhstride, data: yoffset }.flip(),
-            ImgGeom { width: cwidth, height: cheight_frame, stride: chstride, data: yplane_sz as isize + coffset }.flip(),
-            ImgGeom { width: cwidth, height: cheight_frame, stride: chstride, data: (yplane_sz + cplane_sz) as isize + coffset }.flip(),
+            ImgGeom {
+                width: info.frame_width as i32,
+                height: info.frame_height as i32,
+                stride: yhstride,
+                data: yoffset,
+            }
+            .flip(),
+            ImgGeom {
+                width: cwidth,
+                height: cheight_frame,
+                stride: chstride,
+                data: yplane_sz as isize + coffset,
+            }
+            .flip(),
+            ImgGeom {
+                width: cwidth,
+                height: cheight_frame,
+                stride: chstride,
+                data: (yplane_sz + cplane_sz) as isize + coffset,
+            }
+            .flip(),
         ];
         let ref_ystride = [-yhstride, -chstride, -chstride];
         // Initialize the fragment buffer offsets.
@@ -456,8 +530,14 @@ impl State {
         let mut bpix = iplane.data + (iplane.height - 1) as isize * stride - hpadding as isize;
         let epix = apix - stride * vpadding as isize;
         while apix != epix {
-            frame.copy_within(apix as usize..apix as usize + fullw, (apix - stride) as usize);
-            frame.copy_within(bpix as usize..bpix as usize + fullw, (bpix + stride) as usize);
+            frame.copy_within(
+                apix as usize..apix as usize + fullw,
+                (apix - stride) as usize,
+            );
+            frame.copy_within(
+                bpix as usize..bpix as usize + fullw,
+                (bpix + stride) as usize,
+            );
             apix -= stride;
             bpix += stride;
         }
@@ -476,22 +556,26 @@ impl State {
     pub(crate) fn get_mv_offsets(&self, pli: usize, dx: i32, dy: i32) -> (isize, Option<isize>) {
         const OC_MVMAP: [[i8; 64]; 2] = [
             [
-                -15, -15, -14, -14, -13, -13, -12, -12, -11, -11, -10, -10, -9, -9, -8, -8, -7, -7, -6, -6, -5, -5, -4, -4, -3, -3, -2, -2, -1,
-                -1, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 0,
+                -15, -15, -14, -14, -13, -13, -12, -12, -11, -11, -10, -10, -9, -9, -8, -8, -7, -7,
+                -6, -6, -5, -5, -4, -4, -3, -3, -2, -2, -1, -1, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5,
+                5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13, 14, 14, 15, 15, 0,
             ],
             [
-                -7, -7, -7, -7, -6, -6, -6, -6, -5, -5, -5, -5, -4, -4, -4, -4, -3, -3, -3, -3, -2, -2, -2, -2, -1, -1, -1, -1, 0, 0, 0, 0, 0,
-                0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 0,
+                -7, -7, -7, -7, -6, -6, -6, -6, -5, -5, -5, -5, -4, -4, -4, -4, -3, -3, -3, -3, -2,
+                -2, -2, -2, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3,
+                3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 6, 6, 7, 7, 7, 7, 0,
             ],
         ];
         const OC_MVMAP2: [[i8; 64]; 2] = [
             [
-                -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, 1, 0, 1, 0, 1,
-                0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
+                -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0, -1, 0,
+                -1, 0, -1, 0, -1, 0, -1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
+                1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0,
             ],
             [
-                -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, 1, 1,
-                1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0,
+                -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, -1, -1,
+                -1, 0, -1, -1, -1, 0, -1, -1, -1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1,
+                0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0,
             ],
         ];
         let ystride = self.ref_ystride[pli] as isize;
@@ -511,7 +595,15 @@ impl State {
 
     /// `oc_state_frag_recon_c`: the pixels of one coded fragment, from its coefficients and
     /// what its mode predicts it from, into the frame being decoded.
-    pub(crate) fn frag_recon(&self, frame: &mut [u8], fragi: usize, pli: usize, dct_coeffs: &mut [i16; 64], last_zzi: i32, dc_quant: u16) {
+    pub(crate) fn frag_recon(
+        &self,
+        frame: &mut [u8],
+        fragi: usize,
+        pli: usize,
+        dct_coeffs: &mut [i16; 64],
+        last_zzi: i32,
+        dc_quant: u16,
+    ) {
         // Apply the inverse transform.
         if last_zzi < 2 {
             // Special case only having a DC component. We round this dequant product (and not
@@ -538,7 +630,8 @@ impl State {
                 dst += ystride;
             }
         } else {
-            let reference = &self.ref_frame_data[self.ref_frame_idx[OC_FRAME_FOR_MODE[mb_mode as usize]] as usize];
+            let reference = &self.ref_frame_data
+                [self.ref_frame_idx[OC_FRAME_FOR_MODE[mb_mode as usize]] as usize];
             let mv = self.frag_mvs[fragi];
             let (offset0, offset1) = self.get_mv_offsets(pli, i32::from(mv[0]), i32::from(mv[1]));
             let mut src1 = frag_buf_off + offset0;
@@ -550,7 +643,9 @@ impl State {
                     let a = &reference[src1 as usize..src1 as usize + 8];
                     let b = &reference[src2 as usize..src2 as usize + 8];
                     for j in 0..8 {
-                        out[j] = clamp255(i32::from(row[j]) + ((i32::from(a[j]) + i32::from(b[j])) >> 1));
+                        out[j] = clamp255(
+                            i32::from(row[j]) + ((i32::from(a[j]) + i32::from(b[j])) >> 1),
+                        );
                     }
                     dst += ystride;
                     src1 += ystride;
@@ -573,7 +668,13 @@ impl State {
 
     /// `oc_state_frag_copy_list_c`: copies the fragments in a list of fragment indices from
     /// one frame to another.
-    pub(crate) fn frag_copy_list(&self, dst_frame: &mut [u8], fragis: &[isize], src_frame: usize, pli: usize) {
+    pub(crate) fn frag_copy_list(
+        &self,
+        dst_frame: &mut [u8],
+        fragis: &[isize],
+        src_frame: usize,
+        pli: usize,
+    ) {
         // (A key frame has no uncoded fragments, and the first one no frame to copy from.)
         if fragis.is_empty() {
             return;
@@ -615,7 +716,14 @@ impl State {
     /// `oc_state_loop_filter_frag_rows_c`: applies the loop filter to a given set of fragment
     /// rows in the given plane. The filter may be run on the bottom edge, affecting pixels in
     /// the next row of fragments, so this row also needs to be available.
-    pub(crate) fn loop_filter_frag_rows(&self, frame: &mut [u8], bv: &[i32; 256], pli: usize, fragy0: i32, fragy_end: i32) {
+    pub(crate) fn loop_filter_frag_rows(
+        &self,
+        frame: &mut [u8],
+        bv: &[i32; 256],
+        pli: usize,
+        fragy0: i32,
+        fragy_end: i32,
+    ) {
         let fplane = &self.fplanes[pli];
         let nhfrags = fplane.nhfrags as isize;
         let fragi_top = fplane.froffset;
@@ -669,7 +777,8 @@ impl State {
     /// `th_granule_time`.
     pub(crate) fn granule_time(&self, granpos: i64) -> f64 {
         if granpos >= 0 {
-            return (self.granule_frame(granpos) + 1) as f64 * (f64::from(self.info.fps_denominator) / f64::from(self.info.fps_numerator));
+            return (self.granule_frame(granpos) + 1) as f64
+                * (f64::from(self.info.fps_denominator) / f64::from(self.info.fps_numerator));
         }
         -1.0
     }
@@ -699,7 +808,8 @@ fn loop_filter_v(frame: &mut [u8], pix: isize, ystride: isize, bv: &[i32; 256]) 
     let pix = pix - ystride * 2;
     for x in 0..8 {
         let at = |row: isize| (pix + ystride * row + x) as usize;
-        let f = i32::from(frame[at(0)]) - i32::from(frame[at(3)]) + 3 * (i32::from(frame[at(2)]) - i32::from(frame[at(1)]));
+        let f = i32::from(frame[at(0)]) - i32::from(frame[at(3)])
+            + 3 * (i32::from(frame[at(2)]) - i32::from(frame[at(1)]));
         let f = bound(bv, f);
         frame[at(1)] = clamp255(i32::from(frame[at(1)]) + f);
         frame[at(2)] = clamp255(i32::from(frame[at(2)]) - f);
@@ -711,7 +821,14 @@ mod tests {
     use super::*;
 
     fn state(pixel_fmt: crate::PixelFmt) -> State {
-        let info = Info { frame_width: 64, frame_height: 48, pic_width: 64, pic_height: 48, pixel_fmt, ..Info::new() };
+        let info = Info {
+            frame_width: 64,
+            frame_height: 48,
+            pic_width: 64,
+            pic_height: 48,
+            pixel_fmt,
+            ..Info::new()
+        };
         State::new(&info).unwrap()
     }
 
@@ -719,10 +836,18 @@ mod tests {
     /// motion vector's whole part, towards zero, and whether it has a fraction.
     #[test]
     fn mv_offsets() {
-        for (fmt, xprec, yprec) in [(crate::PixelFmt::Pf420, 2, 2), (crate::PixelFmt::Pf422, 2, 1), (crate::PixelFmt::Pf444, 1, 1)] {
+        for (fmt, xprec, yprec) in [
+            (crate::PixelFmt::Pf420, 2, 2),
+            (crate::PixelFmt::Pf422, 2, 1),
+            (crate::PixelFmt::Pf444, 1, 1),
+        ] {
             let state = state(fmt);
             for pli in 0..3 {
-                let (xdiv, ydiv) = if pli == 0 { (2, 2) } else { (2 * xprec, 2 * yprec) };
+                let (xdiv, ydiv) = if pli == 0 {
+                    (2, 2)
+                } else {
+                    (2 * xprec, 2 * yprec)
+                };
                 let ystride = state.ref_ystride[pli] as isize;
                 for dy in -31..=31i32 {
                     for dx in -31..=31i32 {
@@ -734,7 +859,11 @@ mod tests {
                         } else {
                             None
                         };
-                        assert_eq!(state.get_mv_offsets(pli, dx, dy), (offs, second), "{fmt:?} plane {pli} ({dx}, {dy})");
+                        assert_eq!(
+                            state.get_mv_offsets(pli, dx, dy),
+                            (offs, second),
+                            "{fmt:?} plane {pli} ({dx}, {dy})"
+                        );
                     }
                 }
             }
@@ -743,10 +872,19 @@ mod tests {
 
     #[test]
     fn frames_of_every_format() {
-        for (fmt, cw, ch) in [(crate::PixelFmt::Pf420, 4, 3), (crate::PixelFmt::Rsvd, 8, 3), (crate::PixelFmt::Pf422, 4, 6), (crate::PixelFmt::Pf444, 8, 6)] {
+        for (fmt, cw, ch) in [
+            (crate::PixelFmt::Pf420, 4, 3),
+            (crate::PixelFmt::Rsvd, 8, 3),
+            (crate::PixelFmt::Pf422, 4, 6),
+            (crate::PixelFmt::Pf444, 8, 6),
+        ] {
             let state = state(fmt);
             assert_eq!((state.fplanes[0].nhfrags, state.fplanes[0].nvfrags), (8, 6));
-            assert_eq!((state.fplanes[1].nhfrags, state.fplanes[1].nvfrags), (cw, ch), "{fmt:?}");
+            assert_eq!(
+                (state.fplanes[1].nhfrags, state.fplanes[1].nvfrags),
+                (cw, ch),
+                "{fmt:?}"
+            );
             assert_eq!(state.nfrags, 48 + 2 * (cw * ch) as isize);
             // Every fragment is in exactly one macro block.
             let mut seen = vec![0; state.nfrags as usize];
@@ -764,20 +902,48 @@ mod tests {
 
     #[test]
     fn frames_that_cannot_be() {
-        let good = Info { frame_width: 64, frame_height: 48, pic_width: 64, pic_height: 48, ..Info::new() };
+        let good = Info {
+            frame_width: 64,
+            frame_height: 48,
+            pic_width: 64,
+            pic_height: 48,
+            ..Info::new()
+        };
         assert!(State::new(&good).is_ok());
         for bad in [
-            Info { frame_width: 60, ..good.clone() },
-            Info { frame_height: 0, ..good.clone() },
-            Info { frame_width: 0x100000, ..good.clone() },
-            Info { pic_width: 65, ..good.clone() },
-            Info { pic_y: 1, ..good.clone() },
-            Info { colorspace: 3, ..good.clone() },
+            Info {
+                frame_width: 60,
+                ..good.clone()
+            },
+            Info {
+                frame_height: 0,
+                ..good.clone()
+            },
+            Info {
+                frame_width: 0x100000,
+                ..good.clone()
+            },
+            Info {
+                pic_width: 65,
+                ..good.clone()
+            },
+            Info {
+                pic_y: 1,
+                ..good.clone()
+            },
+            Info {
+                colorspace: 3,
+                ..good.clone()
+            },
         ] {
             assert_eq!(State::new(&bad).err(), Some(TH_EINVAL));
         }
         // A granule shift that cannot be is set to the greatest that can.
-        let odd = State::new(&Info { keyframe_granule_shift: 40, ..good.clone() }).unwrap();
+        let odd = State::new(&Info {
+            keyframe_granule_shift: 40,
+            ..good.clone()
+        })
+        .unwrap();
         assert_eq!(odd.info.keyframe_granule_shift, 31);
     }
 }
