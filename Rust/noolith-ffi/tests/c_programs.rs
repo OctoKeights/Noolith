@@ -88,7 +88,7 @@ fn build_with(name: &str, extra: &[PathBuf]) -> Option<Built> {
     let cpp = here.join("tests/c").join(format!("{name}.cpp"));
     let (compiler, standard, source) = if cpp.exists() { ("c++", "-std=c++17", cpp) } else { ("cc", "-std=c99", here.join("tests/c").join(format!("{name}.c"))) };
     let made = Command::new(compiler)
-        .args([standard, "-Wall", "-Wextra", "-Werror", "-I"])
+        .args([standard, "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-I"])
         .arg(here.join("include"))
         .arg(source)
         .arg(&lib)
