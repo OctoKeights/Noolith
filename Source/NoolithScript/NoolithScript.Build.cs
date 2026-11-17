@@ -18,9 +18,13 @@ public class NoolithScript : ModuleRules
 		bUseRTTI = true;
 
 		PublicDependencyModuleNames.Add("Core");
-		// The shared plain-C++ library: X-Ray's ini reader (NoolithData/Ini.h) among others. Public:
-		// the engine's header hands out the library's shots and hits.
-		PublicDependencyModuleNames.Add("NoolithData");
+		// The game core in Rust through its C interface (noolith.h): FNoolithScriptEngine runs the
+		// scripts and the player's game on it. Public: its header hands out the interface's shots,
+		// hits and hands.
+		PublicDependencyModuleNames.Add("NoolithFfi");
+		// The C++ core (Private/Core, on NoolithData) is still compiled here until it is removed;
+		// nothing calls it any more.
+		PrivateDependencyModuleNames.Add("NoolithData");
 
 		string ThirdParty = Path.GetFullPath(Path.Combine(ModuleDirectory, "..", "ThirdParty"));
 		string LuaJit = Path.Combine(ThirdParty, "LuaJIT");

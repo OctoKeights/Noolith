@@ -1,73 +1,60 @@
 #include "NoolithScriptEngine.h"
 
 #include "CoreGlobals.h"
-#include "HAL/FileManager.h"
-#include "Misc/ScopeLock.h"
 #include "Math/RotationMatrix.h"
-#include "Misc/FileHelper.h"
 #include "Misc/OutputDeviceRedirector.h"
 #include "Misc/Paths.h"
 
-#include "NoolithData/AiGraph.h"
-#include "NoolithData/Game/Actor.h"
-#include "NoolithData/Game/Dialog.h"
-#include "NoolithData/Game/PlayerHud.h"
-#include "NoolithData/Game/PostProcess.h"
-#include "NoolithData/Game/World.h"
-#include "NoolithData/Ini.h"
-#include "NoolithData/Ui/UiGame.h"
-#include "NoolithData/Ui/UiHud.h"
-#include "NoolithData/Ui/UiInput.h"
-#include "NoolithData/Ui/UiMainMenu.h"
-#include "NoolithData/Video.h"
-#include "Core/ScriptCore.h"
-
-#include <cmath>
-#include <cstdlib>
-#include <memory>
-#include <optional>
 #include <string>
-#include <unordered_map>
-#include <vector>
 
 DEFINE_LOG_CATEGORY(LogNoolithScript);
 
 namespace NoolithScriptEngineDetail
 {
-	std::string ToStd(const FString& Text)
+	/** Text for the core: UTF-8 bytes, kept while the call that takes them runs. */
+	struct FText
 	{
-		const FTCHARToUTF8 Utf8(*Text);
-		return std::string(Utf8.Get(), Utf8.Length());
-	}
-
-	bool IsUtf8(const std::string& Text)
-	{
-		for (size_t i = 0; i < Text.size();)
+		explicit FText(const FString& Text)
 		{
-			const uint8 C = static_cast<uint8>(Text[i]);
+			const FTCHARToUTF8 Utf8(*Text);
+			Bytes.assign(Utf8.Get(), static_cast<size_t>(Utf8.Length()));
+		}
+		NoolithStr Str() const { return NoolithStr{Bytes.data(), Bytes.size()}; }
+		std::string Bytes;
+	};
+
+	bool IsUtf8(const char* Data, size_t Size)
+	{
+		for (size_t i = 0; i < Size;)
+		{
+			const uint8 C = static_cast<uint8>(Data[i]);
 			const int32 Extra = C < 0x80 ? 0 : (C & 0xE0) == 0xC0 ? 1 : (C & 0xF0) == 0xE0 ? 2 : (C & 0xF8) == 0xF0 ? 3 : -1;
-			if (Extra < 0 || i + Extra >= Text.size())
+			if (Extra < 0 || i + static_cast<size_t>(Extra) >= Size)
 			{
 				return false;
 			}
 			for (int32 k = 1; k <= Extra; ++k)
 			{
-				if ((static_cast<uint8>(Text[i + k]) & 0xC0) != 0x80)
+				if ((static_cast<uint8>(Data[i + static_cast<size_t>(k)]) & 0xC0) != 0x80)
 				{
 					return false;
 				}
 			}
-			i += Extra + 1;
+			i += static_cast<size_t>(Extra) + 1;
 		}
 		return true;
 	}
 
-	/** The scripts' text: UTF-8, or the games' own Windows-1251 (Russian) when it isn't. */
-	FString ToF(const std::string& Text)
+	/** The core's text: UTF-8, or the games' own Windows-1251 (Russian) when it isn't. */
+	FString ToF(NoolithStr Text)
 	{
-		if (IsUtf8(Text))
+		if (Text.data == nullptr || Text.size == 0)
 		{
-			const FUTF8ToTCHAR Converted(Text.data(), static_cast<int32>(Text.size()));
+			return FString();
+		}
+		if (IsUtf8(Text.data, Text.size))
+		{
+			const FUTF8ToTCHAR Converted(Text.data, static_cast<int32>(Text.size));
 			return FString(Converted.Length(), Converted.Get());
 		}
 		static const uint16 High[64] = {
@@ -76,54 +63,80 @@ namespace NoolithScriptEngineDetail
 			0x00A0, 0x040E, 0x045E, 0x0408, 0x00A4, 0x0490, 0x00A6, 0x00A7, 0x0401, 0x00A9, 0x0404, 0x00AB, 0x00AC, 0x00AD, 0x00AE, 0x0407,
 			0x00B0, 0x00B1, 0x0406, 0x0456, 0x0491, 0x00B5, 0x00B6, 0x00B7, 0x0451, 0x2116, 0x0454, 0x00BB, 0x0458, 0x0405, 0x0455, 0x0457};
 		FString Out;
-		Out.Reserve(static_cast<int32>(Text.size()));
-		for (const char Ch : Text)
+		Out.Reserve(static_cast<int32>(Text.size));
+		for (size_t i = 0; i < Text.size; ++i)
 		{
-			const uint8 C = static_cast<uint8>(Ch);
+			const uint8 C = static_cast<uint8>(Text.data[i]);
 			Out.AppendChar(static_cast<TCHAR>(C < 0x80 ? C : C >= 0xC0 ? 0x0410 + (C - 0xC0) : High[C - 0x80]));
 		}
 		return Out;
 	}
-}
 
-namespace NoolithScriptEngineDetail
-{
-	/** The game's AI graphs, read once and kept with the persistent game (below). */
-	std::shared_ptr<noolith::ai::AiGraphs> PersistentGraphs(const FString& GameDataDir);
-}
-
-/** The engine's view of Unreal: files, the log, time and the camera. */
-class FNoolithScriptHost : public noolith::script::Host
-{
-public:
-	explicit FNoolithScriptHost(FNoolithScriptEngine& InOwner) : Owner(InOwner) {}
-
-	/** CRenderDevice's frame timing: the delta in whole milliseconds, time_global() their sum. */
-	void Advance(float DeltaSeconds)
+	/** The last failure of the core, as text. */
+	FString LastError()
 	{
-		DeltaSecondsNow = FMath::Max(0.0f, DeltaSeconds);
-		DeltaMs = static_cast<uint32>(FMath::RoundToInt(DeltaSecondsNow * 1000.0f));
-		TimeMs += DeltaMs;
+		return ToF(noolith_last_error());
 	}
-	uint32 GetDeltaMs() const { return DeltaMs; }
 
-	virtual void Log(noolith::script::LogLevel Level, const std::string& Text) override
+	/** A list of text from the core, gathered. */
+	void AddText(void* User, NoolithStr Text)
 	{
-		using namespace NoolithScriptEngineDetail;
-		const FString Line = ToF(Text);
+		static_cast<TArray<FString>*>(User)->Add(ToF(Text));
+	}
+
+	FString ScriptSavesDir(const FString& DataDir)
+	{
+		FString Dir = DataDir;
+		while (Dir.EndsWith(TEXT("/")) || Dir.EndsWith(TEXT("\\")))
+		{
+			Dir.LeftChopInline(1);
+		}
+		FString Name = FPaths::GetCleanFilename(Dir);
+		if (Name.IsEmpty())
+		{
+			Name = TEXT("game");
+		}
+		return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Noolith"), TEXT("Saves"), Name));
+	}
+
+	/**
+	 * The player of the game being played, kept outside the script engine (which starts over with
+	 * every level built): the actor, the item catalogue, the hands, the levels' items.
+	 */
+	struct FPersistentGame
+	{
+		FString DataDir;
+		NoolithGame* Game = nullptr;
+	};
+
+	FPersistentGame& GameStore()
+	{
+		static FPersistentGame Store;
+		return Store;
+	}
+}
+
+/** What the engine asks of Unreal: the host table's functions, each with the engine as its user. */
+struct FNoolithScriptHostCalls
+{
+	static FNoolithScriptEngine& Owner(void* User) { return *static_cast<FNoolithScriptEngine*>(User); }
+
+	static void Log(void* User, int32_t Level, NoolithStr Text)
+	{
+		const FString Line = NoolithScriptEngineDetail::ToF(Text);
 		switch (Level)
 		{
-		case noolith::script::LogLevel::Error:
+		case NOOLITH_LOG_ERROR:
 			UE_LOG(LogNoolithScript, Error, TEXT("%s"), *Line);
 			// A Lua panic ends the process right after its log line: make sure the line is written.
 			GLog->Flush();
 			break;
-		case noolith::script::LogLevel::Warning: UE_LOG(LogNoolithScript, Warning, TEXT("%s"), *Line); break;
-		case noolith::script::LogLevel::Detail: UE_LOG(LogNoolithScript, Verbose, TEXT("%s"), *Line); break;
+		case NOOLITH_LOG_WARNING: UE_LOG(LogNoolithScript, Warning, TEXT("%s"), *Line); break;
+		case NOOLITH_LOG_DETAIL: UE_LOG(LogNoolithScript, Verbose, TEXT("%s"), *Line); break;
 		default:
-			if (Owner.PrintHandler)
+			if (Owner(User).PrintHandler)
 			{
-				Owner.PrintHandler(Line);
+				Owner(User).PrintHandler(Line);
 			}
 			else
 			{
@@ -133,157 +146,102 @@ public:
 		}
 	}
 
-	virtual bool ReadFile(const std::string& Path, std::string& Text) override
+	static float TimeOfDay(void* User)
 	{
-		// Configs (.ltx) are read again and again: every ini_file() the scripts make, and the files
-		// they #include. A new game alone reads them about 4000 times (Call of Pripyat), so they're
-		// kept once read, missing ones too. Converted data doesn't change while the scripts run
-		// (noolith.ResetScripts starts a new host).
-		const bool bConfig = Path.size() > 4 && FCStringAnsi::Stricmp(Path.c_str() + Path.size() - 4, ".ltx") == 0;
-		if (bConfig)
-		{
-			FScopeLock Lock(&ConfigLock);
-			const auto Kept = ConfigTexts.find(Path);
-			if (Kept != ConfigTexts.end())
-			{
-				if (!Kept->second)
-				{
-					return false;
-				}
-				Text = *Kept->second;
-				return true;
-			}
-		}
-		TArray<uint8> Bytes;
-		const bool bRead = FFileHelper::LoadFileToArray(Bytes, *NoolithScriptEngineDetail::ToF(Path), FILEREAD_Silent);
-		if (bRead)
-		{
-			Text.assign(reinterpret_cast<const char*>(Bytes.GetData()), Bytes.Num());
-		}
-		if (bConfig)
-		{
-			FScopeLock Lock(&ConfigLock);
-			ConfigTexts[Path] = bRead ? std::optional<std::string>(Text) : std::nullopt;
-		}
-		return bRead;
+		const FNoolithScriptEngine& Engine = Owner(User);
+		return FMath::Max(0.0f, Engine.TimeOfDay ? Engine.TimeOfDay() : 9.0f * 3600.0f);
 	}
 
-	virtual bool FileExists(const std::string& Path) override
+	static bool Camera(void* User, NoolithCamera* Out)
 	{
-		return IFileManager::Get().FileExists(*NoolithScriptEngineDetail::ToF(Path));
-	}
-
-	virtual std::vector<std::string> ListFiles(const std::string& Folder, const std::string& Mask) override
-	{
-		using namespace NoolithScriptEngineDetail;
-		TArray<FString> Files;
-		IFileManager::Get().FindFiles(Files, *FPaths::Combine(ToF(Folder), ToF(Mask)), true, false);
-		Files.Sort();
-		std::vector<std::string> Out;
-		for (const FString& File : Files)
+		FNoolithScriptView View;
+		if (!Owner(User).Camera || !Owner(User).Camera(View))
 		{
-			Out.push_back(ToStd(File));
+			return false;
 		}
-		return Out;
+		const FRotationMatrix Axes(View.Rotation);
+		FNoolithScriptEngine::ToXray(View.Position, Out->position);
+		FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::X), Out->direction, 1.0f);
+		FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::Z), Out->top, 1.0f);
+		FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::Y), Out->right, 1.0f);
+		Out->width = View.ViewportSize.X > 0 ? static_cast<uint32_t>(View.ViewportSize.X) : 1920u;
+		Out->height = View.ViewportSize.Y > 0 ? static_cast<uint32_t>(View.ViewportSize.Y) : 1080u;
+		// X-Ray's fFOV is the vertical angle (its projection's height scale is cot(fFOV / 2)).
+		const float HalfHorizontal = FMath::DegreesToRadians(FMath::Clamp(View.Fov, 1.0f, 179.0f) * 0.5f);
+		Out->fov = FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(HalfHorizontal) * static_cast<float>(Out->height) / static_cast<float>(Out->width)));
+		return true;
 	}
 
-	virtual uint32_t TimeGlobal() override
+	static bool ExecuteConsole(void* User, NoolithStr Command)
 	{
-		return TimeMs;
+		const FNoolithScriptEngine& Engine = Owner(User);
+		return Engine.ConsoleHandler && Engine.ConsoleHandler(NoolithScriptEngineDetail::ToF(Command));
 	}
 
-	virtual uint64_t GameTime() override
+	static bool SavesDir(void* User, NoolithBuffer* Out)
 	{
-		// alife.ltx start_date (dd.mm.yyyy), the days gone by since, and the game's time of day.
-		if (StartDate == 0 && Owner.Engine)
+		const NoolithScriptEngineDetail::FText Dir(Owner(User).GetSavesDir());
+		noolith_buffer_set(Out, Dir.Str());
+		return true;
+	}
+
+	static void PlayUiSound(void* User, NoolithStr Sound)
+	{
+		if (Owner(User).UiSoundHandler)
 		{
-			int32 Day = 1, Month = 1, Year = 2012;
-			std::unique_ptr<noolith::Ini> Alife = Owner.Engine->OpenConfig("alife.ltx");
-			if (const std::string* Date = Alife->ReadString("alife", "start_date"))
-			{
-				TArray<FString> Parts;
-				NoolithScriptEngineDetail::ToF(*Date).ParseIntoArray(Parts, TEXT("."));
-				if (Parts.Num() == 3)
-				{
-					Day = FCString::Atoi(*Parts[0]);
-					Month = FCString::Atoi(*Parts[1]);
-					Year = FCString::Atoi(*Parts[2]);
-				}
-			}
-			StartDate = noolith::script::XrayGenerateTime(static_cast<uint32_t>(Year), static_cast<uint32_t>(Month), static_cast<uint32_t>(Day), 0, 0, 0);
-		}
-		const float Seconds = FMath::Max(0.0f, Owner.TimeOfDay ? Owner.TimeOfDay() : 9.0f * 3600.0f);
-		if (Seconds + 12.0f * 3600.0f < LastSeconds)
-		{
-			++Days; // past midnight
-		}
-		LastSeconds = Seconds;
-		return StartDate + static_cast<uint64_t>(Days) * 86400000ull + static_cast<uint64_t>(Seconds * 1000.0);
-	}
-
-	virtual bool ExecuteConsole(const std::string& Command) override
-	{
-		return Owner.ConsoleHandler && Owner.ConsoleHandler(NoolithScriptEngineDetail::ToF(Command));
-	}
-
-	virtual void PlayUiSound(const std::string& Sound) override
-	{
-		if (Owner.UiSoundHandler)
-		{
-			Owner.UiSoundHandler(NoolithScriptEngineDetail::ToF(Sound));
+			Owner(User).UiSoundHandler(NoolithScriptEngineDetail::ToF(Sound));
 		}
 	}
 
-	virtual std::shared_ptr<noolith::ai::AiGraphs> Graphs() override
+	static bool TextureSize(void* User, NoolithStr Texture, float* Width, float* Height)
 	{
-		return NoolithScriptEngineDetail::PersistentGraphs(Owner.GetDataDir());
+		*Width = *Height = 0.0f;
+		const FNoolithScriptEngine& Engine = Owner(User);
+		return Engine.UiTextureSize && Engine.UiTextureSize(NoolithScriptEngineDetail::ToF(Texture), *Width, *Height);
 	}
 
-	virtual std::string SavesDir() override
+	static bool SetWeather(void* User, NoolithStr Name, bool bNow)
 	{
-		return NoolithScriptEngineDetail::ToStd(Owner.GetSavesDir());
+		const FNoolithScriptEngine& Engine = Owner(User);
+		return Engine.WeatherHandler && Engine.WeatherHandler(NoolithScriptEngineDetail::ToF(Name), bNow);
 	}
 
-	virtual bool TextureSize(const std::string& Texture, float& Width, float& Height) override
+	static bool WeatherName(void* User, NoolithBuffer* Out)
 	{
-		Width = Height = 0.0f;
-		return Owner.UiTextureSize && Owner.UiTextureSize(NoolithScriptEngineDetail::ToF(Texture), Width, Height);
-	}
-
-	virtual bool SetWeather(const std::string& Name, bool bNow) override
-	{
-		return Owner.WeatherHandler && Owner.WeatherHandler(NoolithScriptEngineDetail::ToF(Name), bNow);
-	}
-
-	virtual std::string WeatherName() override
-	{
-		return Owner.WeatherNameGetter ? NoolithScriptEngineDetail::ToStd(Owner.WeatherNameGetter()) : std::string();
-	}
-
-	virtual void SetInputEnabled(bool bEnabled) override
-	{
-		if (Owner.InputHandler)
+		const FNoolithScriptEngine& Engine = Owner(User);
+		if (!Engine.WeatherNameGetter)
 		{
-			Owner.InputHandler(bEnabled);
+			return false;
+		}
+		const NoolithScriptEngineDetail::FText Name(Engine.WeatherNameGetter());
+		noolith_buffer_set(Out, Name.Str());
+		return true;
+	}
+
+	static void SetInputEnabled(void* User, bool bEnabled)
+	{
+		if (Owner(User).InputHandler)
+		{
+			Owner(User).InputHandler(bEnabled);
 		}
 	}
 
-	virtual void PostProcessEffector(int Id, const std::string& File, bool bLoop) override
+	static void PostProcessEffector(void* User, int32_t Id, NoolithStr File, bool bCyclic)
 	{
-		if (Owner.PostEffectHandler)
+		if (Owner(User).PostEffectHandler)
 		{
-			Owner.PostEffectHandler(Id, NoolithScriptEngineDetail::ToF(File), bLoop);
+			Owner(User).PostEffectHandler(Id, NoolithScriptEngineDetail::ToF(File), bCyclic);
 		}
 	}
 
 	// sound_object and particles_object, through the game's effects.
-	static FNoolithScriptSound ToSound(const noolith::script::SoundPlay& Play)
+	static FNoolithScriptSound ToSound(const NoolithSound& Play)
 	{
 		FNoolithScriptSound Sound;
 		Sound.Name = NoolithScriptEngineDetail::ToF(Play.name);
-		for (const std::string& Tail : Play.tails)
+		for (size_t i = 0; i < Play.tail_count; ++i)
 		{
-			Sound.Tails.Add(NoolithScriptEngineDetail::ToF(Tail));
+			Sound.Tails.Add(NoolithScriptEngineDetail::ToF(Play.tails[i]));
 		}
 		Sound.bPositioned = Play.positioned;
 		Sound.Position = FNoolithScriptEngine::FromXray(Play.position);
@@ -291,147 +249,158 @@ public:
 		Sound.Delay = Play.delay;
 		Sound.Volume = Play.volume;
 		Sound.Frequency = Play.frequency;
-		Sound.MinDistance = Play.minDistance;
-		Sound.MaxDistance = Play.maxDistance;
+		Sound.MinDistance = Play.min_distance;
+		Sound.MaxDistance = Play.max_distance;
 		return Sound;
 	}
 
-	virtual uint32_t StartSound(const noolith::script::SoundPlay& Play) override
+	static uint32_t StartSound(void* User, const NoolithSound* Sound)
 	{
-		return Owner.Effects ? Owner.Effects->StartSound(ToSound(Play)) : 0;
+		const FNoolithScriptEngine& Engine = Owner(User);
+		return Engine.Effects ? Engine.Effects->StartSound(ToSound(*Sound)) : 0u;
 	}
 
-	virtual void UpdateSound(uint32_t Handle, const noolith::script::SoundPlay& Now) override
+	static void UpdateSound(void* User, uint32_t Handle, const NoolithSound* Sound)
 	{
-		if (Owner.Effects)
+		if (Owner(User).Effects)
 		{
-			Owner.Effects->UpdateSound(Handle, ToSound(Now));
+			Owner(User).Effects->UpdateSound(Handle, ToSound(*Sound));
 		}
 	}
 
-	virtual void StopSound(uint32_t Handle, bool bDeferred) override
+	static void StopSound(void* User, uint32_t Handle, bool bDeferred)
 	{
-		if (Owner.Effects)
+		if (Owner(User).Effects)
 		{
-			Owner.Effects->StopSound(Handle, bDeferred);
+			Owner(User).Effects->StopSound(Handle, bDeferred);
 		}
 	}
 
-	virtual bool SoundPlaying(uint32_t Handle) override
+	static bool SoundPlaying(void* User, uint32_t Handle)
 	{
-		return Owner.Effects && Owner.Effects->IsSoundPlaying(Handle);
+		return Owner(User).Effects && Owner(User).Effects->IsSoundPlaying(Handle);
 	}
 
-	virtual uint32_t SoundLength(const std::string& Name) override
+	static uint32_t SoundLength(void* User, NoolithStr Name)
 	{
-		return Owner.Effects ? Owner.Effects->GetSoundLengthMs(NoolithScriptEngineDetail::ToF(Name)) : 0;
+		const FNoolithScriptEngine& Engine = Owner(User);
+		return Engine.Effects ? Engine.Effects->GetSoundLengthMs(NoolithScriptEngineDetail::ToF(Name)) : 0u;
 	}
 
-	virtual float VideoLength(const std::string& Texture) override
+	static uint32_t StartParticles(void* User, NoolithStr Name, const float Position[3])
 	{
-		// The film next to the textures ("textures/<name>.ogm"), by its own length.
-		const FString File = FPaths::Combine(Owner.GetDataDir(), TEXT("textures"), NoolithScriptEngineDetail::ToF(Texture).Replace(TEXT("\\"), TEXT("/")).ToLower()) + TEXT(".ogm");
-		TArray<uint8> Bytes;
-		noolith::TheoraVideo Video;
-		if (!noolith::TheoraVideo::Supported() || !FFileHelper::LoadFileToArray(Bytes, *File, FILEREAD_Silent)
-			|| !Video.Open(std::vector<std::uint8_t>(Bytes.GetData(), Bytes.GetData() + Bytes.Num())))
+		const FNoolithScriptEngine& Engine = Owner(User);
+		return Engine.Effects ? Engine.Effects->StartParticles(NoolithScriptEngineDetail::ToF(Name), FNoolithScriptEngine::FromXray(Position)) : 0u;
+	}
+
+	static void MoveParticles(void* User, uint32_t Handle, const float Position[3])
+	{
+		if (Owner(User).Effects)
 		{
-			return 0.0f;
-		}
-		return static_cast<float>(Video.DurationMs()) / 1000.0f;
-	}
-
-	virtual uint32_t StartParticles(const std::string& Name, const float Position[3]) override
-	{
-		return Owner.Effects ? Owner.Effects->StartParticles(NoolithScriptEngineDetail::ToF(Name), FNoolithScriptEngine::FromXray(Position)) : 0;
-	}
-
-	virtual void MoveParticles(uint32_t Handle, const float Position[3]) override
-	{
-		if (Owner.Effects)
-		{
-			Owner.Effects->MoveParticles(Handle, FNoolithScriptEngine::FromXray(Position));
+			Owner(User).Effects->MoveParticles(Handle, FNoolithScriptEngine::FromXray(Position));
 		}
 	}
 
-	virtual void StopParticles(uint32_t Handle, bool bDeferred) override
+	static void StopParticles(void* User, uint32_t Handle, bool bDeferred)
 	{
-		if (Owner.Effects)
+		if (Owner(User).Effects)
 		{
-			Owner.Effects->StopParticles(Handle, bDeferred);
+			Owner(User).Effects->StopParticles(Handle, bDeferred);
 		}
 	}
 
-	virtual void RemoveParticles(uint32_t Handle) override
+	static void RemoveParticles(void* User, uint32_t Handle)
 	{
-		if (Owner.Effects)
+		if (Owner(User).Effects)
 		{
-			Owner.Effects->RemoveParticles(Handle);
+			Owner(User).Effects->RemoveParticles(Handle);
 		}
 	}
 
-	virtual bool ParticlesPlaying(uint32_t Handle) override
+	static bool ParticlesPlaying(void* User, uint32_t Handle)
 	{
-		return Owner.Effects && Owner.Effects->AreParticlesPlaying(Handle);
+		return Owner(User).Effects && Owner(User).Effects->AreParticlesPlaying(Handle);
 	}
 
-	virtual bool ParticlesLooped(const std::string& Name) override
+	static bool ParticlesLooped(void* User, NoolithStr Name)
 	{
-		return Owner.Effects && Owner.Effects->AreParticlesLooped(NoolithScriptEngineDetail::ToF(Name));
+		return Owner(User).Effects && Owner(User).Effects->AreParticlesLooped(NoolithScriptEngineDetail::ToF(Name));
 	}
 
-	virtual noolith::script::FrameInfo Frame() override
+	/** The table, the engine as its user. The clock, the game time, the files and the films'
+	 *  lengths are the core's own (null here). */
+	static NoolithScriptHost Table(FNoolithScriptEngine& Engine)
 	{
-		noolith::script::FrameInfo Info;
-		Info.frame = static_cast<uint32_t>(GFrameCounter);
-		Info.deltaSeconds = DeltaSecondsNow;
-		Info.deltaMs = DeltaMs;
-		FNoolithScriptView View;
-		if (Owner.Camera && Owner.Camera(View))
-		{
-			const FRotationMatrix Axes(View.Rotation);
-			FNoolithScriptEngine::ToXray(View.Position, Info.cameraPosition);
-			FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::X), Info.cameraDirection, 1.0f);
-			FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::Z), Info.cameraTop, 1.0f);
-			FNoolithScriptEngine::ToXray(Axes.GetUnitAxis(EAxis::Y), Info.cameraRight, 1.0f);
-			if (View.ViewportSize.X > 0 && View.ViewportSize.Y > 0)
-			{
-				Info.width = static_cast<uint32_t>(View.ViewportSize.X);
-				Info.height = static_cast<uint32_t>(View.ViewportSize.Y);
-			}
-			// X-Ray's fFOV is the vertical angle (its projection's height scale is cot(fFOV / 2)).
-			const float HalfHorizontal = FMath::DegreesToRadians(FMath::Clamp(View.Fov, 1.0f, 179.0f) * 0.5f);
-			Info.fov = FMath::RadiansToDegrees(2.0f * FMath::Atan(FMath::Tan(HalfHorizontal) * static_cast<float>(Info.height) / static_cast<float>(Info.width)));
-		}
-		return Info;
+		NoolithScriptHost Host = {};
+		Host.user = &Engine;
+		Host.log = &Log;
+		Host.time_of_day = &TimeOfDay;
+		Host.camera = &Camera;
+		Host.execute_console = &ExecuteConsole;
+		Host.saves_dir = &SavesDir;
+		Host.play_ui_sound = &PlayUiSound;
+		Host.texture_size = &TextureSize;
+		Host.set_weather = &SetWeather;
+		Host.weather_name = &WeatherName;
+		Host.set_input_enabled = &SetInputEnabled;
+		Host.post_process_effector = &PostProcessEffector;
+		Host.start_sound = &StartSound;
+		Host.update_sound = &UpdateSound;
+		Host.stop_sound = &StopSound;
+		Host.sound_playing = &SoundPlaying;
+		Host.sound_length = &SoundLength;
+		Host.start_particles = &StartParticles;
+		Host.move_particles = &MoveParticles;
+		Host.stop_particles = &StopParticles;
+		Host.remove_particles = &RemoveParticles;
+		Host.particles_playing = &ParticlesPlaying;
+		Host.particles_looped = &ParticlesLooped;
+		return Host;
 	}
-
-private:
-	FNoolithScriptEngine& Owner;
-	/** The configs read so far, by path (unset: missing). See ReadFile. */
-	std::unordered_map<std::string, std::optional<std::string>> ConfigTexts;
-	FCriticalSection ConfigLock;
-	uint32 TimeMs = 0;
-	uint32 DeltaMs = 0;
-	float DeltaSecondsNow = 0.0f;
-	uint64_t StartDate = 0;
-	uint32 Days = 0;
-	float LastSeconds = 0.0f;
 };
 
 FNoolithScriptEngine::FNoolithScriptEngine(const FString& GameDataDir)
 	: DataDir(GameDataDir)
 {
-	Host = MakeUnique<FNoolithScriptHost>(*this);
-	Engine = MakeUnique<noolith::script::Engine>(*Host, NoolithScriptEngineDetail::ToStd(GameDataDir));
+	const NoolithScriptHost Host = FNoolithScriptHostCalls::Table(*this);
+	const NoolithScriptEngineDetail::FText Dir(GameDataDir);
+	Engine = noolith_engine_new(Dir.Str(), &Host, 0u);
+	if (!Engine)
+	{
+		UE_LOG(LogNoolithScript, Error, TEXT("The script engine couldn't be made: %s"), *NoolithScriptEngineDetail::LastError());
+	}
 }
 
 FNoolithScriptEngine::~FNoolithScriptEngine()
 {
-	// The scripts' net_destroy runs while the engine goes: the hooks must still be callable, so
-	// they're taken off only after it.
-	Engine.Reset();
-	Host.Reset();
+	// The scripts' net_destroy runs while the engine goes: the host's functions are still called.
+	noolith_engine_free(Engine);
+	Engine = nullptr;
+	noolith_ini_free(SystemIni);
+	SystemIni = nullptr;
+}
+
+NoolithGame* FNoolithScriptEngine::Game() const
+{
+	using namespace NoolithScriptEngineDetail;
+	FPersistentGame& Store = GameStore();
+	FString Dir = DataDir;
+	while (Dir.EndsWith(TEXT("/")) || Dir.EndsWith(TEXT("\\")))
+	{
+		Dir.LeftChopInline(1);
+	}
+	if (!Store.Game || Store.DataDir != Dir)
+	{
+		noolith_game_free(Store.Game);
+		const FText Text(Dir);
+		Store.Game = noolith_game_open(Text.Str());
+		Store.DataDir = Dir;
+		if (!Store.Game)
+		{
+			UE_LOG(LogNoolithScript, Error, TEXT("The player's game couldn't be made for %s: %s"), *Dir, *LastError());
+		}
+	}
+	return Store.Game;
 }
 
 void FNoolithScriptEngine::ToXray(const FVector& V, float Out[3], float Scale)
@@ -446,105 +415,110 @@ FVector FNoolithScriptEngine::FromXray(const float In[3], float Scale)
 	return FVector(In[2], In[0], In[1]) * Scale;
 }
 
-lua_State* FNoolithScriptEngine::GetState() const { return Engine && Engine->IsValid() ? Engine->State() : nullptr; }
-bool FNoolithScriptEngine::Start() { return Engine && Engine->IsValid() && Engine->Start(); }
-bool FNoolithScriptEngine::IsStarted() const { return Engine && Engine->IsStarted(); }
-bool FNoolithScriptEngine::LoadGlobalNamespace() { return Engine && Engine->LoadGlobalNamespace(); }
+bool FNoolithScriptEngine::Start()
+{
+	return Engine && noolith_engine_start(Engine);
+}
+
+bool FNoolithScriptEngine::IsStarted() const
+{
+	return Engine && noolith_engine_is_started(Engine);
+}
 
 bool FNoolithScriptEngine::StartGame(FString& OutError)
 {
-	if (!Engine || !Engine->IsValid())
+	if (!Engine)
 	{
 		OutError = TEXT("no script engine");
 		return false;
 	}
 	bGameStarted = true;
-	std::string Error;
-	const bool bOk = Engine->StartGame(Error);
-	OutError = NoolithScriptEngineDetail::ToF(Error);
+	const bool bOk = noolith_engine_start_game(Engine);
+	OutError = bOk ? FString() : NoolithScriptEngineDetail::LastError();
 	if (bOk)
 	{
 		// CGamePersistent::start_game_intro: a new game opens with the game's intro.
-		Engine->StartTutorial("intro_game");
+		noolith_engine_start_tutorial(Engine, noolith_str("intro_game"));
 	}
 	return bOk;
 }
 
 void FNoolithScriptEngine::StartProfile(int32 IntervalMs)
 {
-	if (Engine && Engine->IsValid())
+	if (Engine)
 	{
-		Engine->StartProfile(IntervalMs);
+		noolith_engine_start_profile(Engine, IntervalMs);
 	}
 }
 
 bool FNoolithScriptEngine::IsProfiling() const
 {
-	return Engine && Engine->IsProfiling();
+	return Engine && noolith_engine_is_profiling(Engine);
 }
 
 void FNoolithScriptEngine::DropProfileGap()
 {
-	if (Engine && Engine->IsProfiling())
+	if (IsProfiling())
 	{
-		Engine->DropProfileGap();
+		noolith_engine_drop_profile_gap(Engine);
 	}
 }
 
 int32 FNoolithScriptEngine::StopProfile(FString& OutSummary, FString& OutFolded)
 {
-	if (!Engine || !Engine->IsProfiling())
+	if (!IsProfiling())
 	{
 		return 0;
 	}
-	const noolith::script::Engine::ProfileReport Report = Engine->StopProfile();
-	OutSummary = NoolithScriptEngineDetail::ToF(Report.summary);
-	OutFolded = NoolithScriptEngineDetail::ToF(Report.folded);
-	return Report.samples;
+	NoolithStr Summary = {nullptr, 0};
+	NoolithStr Folded = {nullptr, 0};
+	const int32 Samples = noolith_engine_stop_profile(Engine, 25, &Summary, &Folded);
+	OutSummary = NoolithScriptEngineDetail::ToF(Summary);
+	OutFolded = NoolithScriptEngineDetail::ToF(Folded);
+	return Samples;
 }
 
 bool FNoolithScriptEngine::HasALife() const
 {
-	return Engine && Engine->HasALife();
+	return Engine && noolith_engine_has_alife(Engine);
 }
 
 void FNoolithScriptEngine::UpdateALife()
 {
-	if (Engine && Engine->IsValid())
+	if (Engine)
 	{
-		Engine->UpdateALife(Host->GetDeltaMs());
+		noolith_engine_update_alife(Engine, DeltaMs);
 	}
 }
 
 TArray<FNoolithALifeSwitch> FNoolithScriptEngine::TakeALifeSwitches()
 {
-	using namespace NoolithScriptEngineDetail;
 	TArray<FNoolithALifeSwitch> Out;
 	if (!Engine)
 	{
 		return Out;
 	}
-	for (const noolith::script::ALifeSwitch& S : Engine->TakeALifeSwitches())
-	{
-		FNoolithALifeSwitch& Switch = Out.AddDefaulted_GetRef();
-		Switch.Id = S.id;
-		Switch.bOnline = S.online;
-		Switch.Name = ToF(S.name);
-		Switch.Section = ToF(S.section);
+	noolith_engine_take_alife_switches(Engine, [](void* User, const NoolithALifeSwitch* S) {
+		using namespace NoolithScriptEngineDetail;
+		FNoolithALifeSwitch& Switch = static_cast<TArray<FNoolithALifeSwitch>*>(User)->AddDefaulted_GetRef();
+		Switch.Id = S->id;
+		Switch.bOnline = S->online;
+		Switch.Name = ToF(S->name);
+		Switch.Section = ToF(S->section);
 		// The models are found by their path with backslashes, without the extension.
-		Switch.Visual = ToF(S.visual).TrimStartAndEnd().Replace(TEXT("/"), TEXT("\\"));
+		Switch.Visual = ToF(S->visual).TrimStartAndEnd().Replace(TEXT("/"), TEXT("\\"));
 		if (Switch.Visual.EndsWith(TEXT(".ogf"), ESearchCase::IgnoreCase))
 		{
 			Switch.Visual.LeftChopInline(4);
 		}
-		Switch.Position = FVector(S.position[2], S.position[0], S.position[1]) * 100.0;
+		Switch.Position = FVector(S->position[2], S->position[0], S->position[1]) * 100.0;
 		// X-Ray's heading turns the other way round from Unreal's yaw.
-		Switch.Yaw = -FMath::RadiansToDegrees(S.heading);
-		Switch.bAlive = S.alive;
-		Switch.bStalker = S.stalker;
-		Switch.Squad = S.squad;
-		Switch.SquadIndex = S.squadIndex;
-	}
+		Switch.Yaw = -FMath::RadiansToDegrees(S->heading);
+		Switch.bAlive = S->alive;
+		Switch.bStalker = S->stalker;
+		Switch.Squad = S->squad;
+		Switch.SquadIndex = S->squad_index;
+	}, &Out);
 	return Out;
 }
 
@@ -555,43 +529,27 @@ TArray<FNoolithCreaturePose> FNoolithScriptEngine::GetCreaturePoses() const
 	{
 		return Out;
 	}
-	for (const noolith::script::CreaturePose& P : Engine->CreaturePoses())
-	{
-		FNoolithCreaturePose& Pose = Out.AddDefaulted_GetRef();
-		Pose.Id = P.id;
-		Pose.Position = FVector(P.position[2], P.position[0], P.position[1]) * 100.0;
-		Pose.Yaw = -FMath::RadiansToDegrees(P.heading);
-		Pose.Movement = P.movement;
-	}
+	noolith_engine_each_creature_pose(Engine, [](void* User, const NoolithCreaturePose* P) {
+		FNoolithCreaturePose& Pose = static_cast<TArray<FNoolithCreaturePose>*>(User)->AddDefaulted_GetRef();
+		Pose.Id = P->id;
+		Pose.Position = FVector(P->position[2], P->position[0], P->position[1]) * 100.0;
+		Pose.Yaw = -FMath::RadiansToDegrees(P->heading);
+		Pose.Movement = P->movement;
+	}, &Out);
 	return Out;
 }
 
 FString FNoolithScriptEngine::DescribeALife() const
 {
-	return Engine ? NoolithScriptEngineDetail::ToF(Engine->DescribeALife()) : FString(TEXT("no script engine"));
+	return Engine ? NoolithScriptEngineDetail::ToF(noolith_engine_describe_alife(Engine)) : FString(TEXT("no script engine"));
 }
 
 void FNoolithScriptEngine::ALifeObjectDied(uint16 Id, uint16 KillerId)
 {
-	if (Engine && Engine->IsValid())
+	if (Engine)
 	{
-		Engine->ALifeDied(Id, KillerId);
+		noolith_engine_alife_died(Engine, Id, KillerId);
 	}
-}
-
-bool FNoolithScriptEngine::ProcessFile(const FString& Name, bool bWarnIfMissing)
-{
-	return Engine && Engine->ProcessFile(NoolithScriptEngineDetail::ToStd(Name), bWarnIfMissing);
-}
-
-bool FNoolithScriptEngine::NamespaceLoaded(const FString& Name)
-{
-	return Engine && Engine->NamespaceLoaded(NoolithScriptEngineDetail::ToStd(Name));
-}
-
-bool FNoolithScriptEngine::ScriptExists(const FString& Name) const
-{
-	return Engine && Engine->ScriptExists(NoolithScriptEngineDetail::ToStd(Name));
 }
 
 TArray<FString> FNoolithScriptEngine::GetScriptNames() const
@@ -599,27 +557,24 @@ TArray<FString> FNoolithScriptEngine::GetScriptNames() const
 	TArray<FString> Names;
 	if (Engine)
 	{
-		for (const std::string& Name : Engine->ScriptNames())
-		{
-			Names.Add(NoolithScriptEngineDetail::ToF(Name));
-		}
+		noolith_engine_each_script_name(Engine, &NoolithScriptEngineDetail::AddText, &Names);
 	}
 	return Names;
 }
 
 bool FNoolithScriptEngine::CompileScript(const FString& Name, FString& OutError)
 {
-	std::string Error;
-	const bool bOk = Engine && Engine->CompileScript(NoolithScriptEngineDetail::ToStd(Name), Error);
-	OutError = NoolithScriptEngineDetail::ToF(Error);
+	const NoolithScriptEngineDetail::FText Text(Name);
+	const bool bOk = Engine && noolith_engine_compile_script(Engine, Text.Str());
+	OutError = bOk ? FString() : Engine ? NoolithScriptEngineDetail::LastError() : FString(TEXT("no script engine"));
 	return bOk;
 }
 
 bool FNoolithScriptEngine::RunScript(const FString& Name, FString& OutError)
 {
-	std::string Error;
-	const bool bOk = Engine && Engine->RunScript(NoolithScriptEngineDetail::ToStd(Name), Error);
-	OutError = NoolithScriptEngineDetail::ToF(Error);
+	const NoolithScriptEngineDetail::FText Text(Name);
+	const bool bOk = Engine && noolith_engine_run_script(Engine, Text.Str());
+	OutError = bOk ? FString() : Engine ? NoolithScriptEngineDetail::LastError() : FString(TEXT("no script engine"));
 	return bOk;
 }
 
@@ -630,25 +585,22 @@ bool FNoolithScriptEngine::RunString(const FString& Code, FString& OutError, TAr
 		OutError = TEXT("no script engine");
 		return false;
 	}
-	std::string Error;
-	std::vector<std::string> Results;
-	const bool bOk = Engine->RunString(NoolithScriptEngineDetail::ToStd(Code), Error, OutResults ? &Results : nullptr);
-	OutError = NoolithScriptEngineDetail::ToF(Error);
+	const NoolithScriptEngineDetail::FText Text(Code);
+	TArray<FString> Results;
+	const bool bOk = noolith_engine_run_string(Engine, Text.Str(), &NoolithScriptEngineDetail::AddText, &Results);
+	OutError = bOk ? FString() : NoolithScriptEngineDetail::LastError();
 	if (OutResults)
 	{
-		for (const std::string& R : Results)
-		{
-			OutResults->Add(NoolithScriptEngineDetail::ToF(R));
-		}
+		OutResults->Append(Results);
 	}
 	return bOk;
 }
 
 bool FNoolithScriptEngine::CallFunction(const FString& Name, FString& OutError)
 {
-	std::string Error;
-	const bool bOk = Engine && Engine->CallFunction(NoolithScriptEngineDetail::ToStd(Name), Error);
-	OutError = NoolithScriptEngineDetail::ToF(Error);
+	const NoolithScriptEngineDetail::FText Text(Name);
+	const bool bOk = Engine && noolith_engine_call_function(Engine, Text.Str());
+	OutError = bOk ? FString() : Engine ? NoolithScriptEngineDetail::LastError() : FString(TEXT("no script engine"));
 	return bOk;
 }
 
@@ -657,800 +609,550 @@ TArray<FString> FNoolithScriptEngine::GetMissingApi() const
 	TArray<FString> Names;
 	if (Engine)
 	{
-		for (const std::string& Name : Engine->MissingApi())
-		{
-			Names.Add(NoolithScriptEngineDetail::ToF(Name));
-		}
+		noolith_engine_each_missing_api(Engine, &NoolithScriptEngineDetail::AddText, &Names);
 	}
 	return Names;
 }
 
 bool FNoolithScriptEngine::ShowMainMenu(bool bShow)
 {
-	return Engine && Engine->IsValid() && Engine->ActivateMainMenu(bShow);
+	return Engine && noolith_engine_show_main_menu(Engine, bShow);
 }
 
 bool FNoolithScriptEngine::IsMainMenuActive() const
 {
-	return Engine && Engine->IsMainMenuActive();
+	return Engine && noolith_engine_is_main_menu_active(Engine);
 }
 
 void FNoolithScriptEngine::ExecuteConsole(const FString& Command)
 {
-	if (Engine && Engine->IsValid())
+	if (Engine)
 	{
-		Engine->ExecuteConsole(NoolithScriptEngineDetail::ToStd(Command));
+		const NoolithScriptEngineDetail::FText Text(Command);
+		noolith_engine_execute_console(Engine, Text.Str());
 	}
 }
 
 void FNoolithScriptEngine::UiFrame(uint32 TimeMs)
 {
-	if (Engine && Engine->IsValid())
+	if (Engine)
 	{
-		Engine->UiFrame(TimeMs);
+		noolith_engine_ui_frame(Engine, TimeMs);
 	}
 }
 
-const noolith::ui::DrawList* FNoolithScriptEngine::GetUiDrawList() const
+TConstArrayView<NoolithDrawQuad> FNoolithScriptEngine::GetUiDrawList() const
 {
-	return Engine && Engine->HasUiContext() ? &Engine->UiContext().draw : nullptr;
+	if (!Engine)
+	{
+		return TConstArrayView<NoolithDrawQuad>();
+	}
+	size_t Count = 0;
+	const NoolithDrawQuad* Quads = noolith_engine_draw_list(Engine, &Count);
+	return Quads ? TConstArrayView<NoolithDrawQuad>(Quads, static_cast<int32>(Count)) : TConstArrayView<NoolithDrawQuad>();
 }
 
 bool FNoolithScriptEngine::UiNeedsCursor() const
 {
-	if (!Engine)
-	{
-		return false;
-	}
-	if (Engine->IsMainMenuActive())
-	{
-		return Engine->MainMenu().NeedCursor();
-	}
-	return IsGameDialogOpen();
+	return Engine && noolith_engine_ui_needs_cursor(Engine);
 }
 
 TArray<FString> FNoolithScriptEngine::GetMenuMusic(bool& bOutRandom) const
 {
 	TArray<FString> Tracks;
 	bOutRandom = false;
-	if (Engine && Engine->HasUiContext())
+	if (Engine)
 	{
-		const noolith::ui::Context& Context = Engine->UiContext();
-		bOutRandom = Context.menuMusicRandom;
-		for (const std::string& Track : Context.menuMusic)
-		{
-			Tracks.Add(NoolithScriptEngineDetail::ToF(Track));
-		}
+		noolith_engine_menu_music(Engine, &NoolithScriptEngineDetail::AddText, &Tracks, &bOutRandom);
 	}
 	return Tracks;
 }
 
-namespace NoolithScriptEngineDetail
-{
-	/**
-	 * The player of the game being played, kept outside the script engine (which starts over with
-	 * every level built): the item catalogue on the game's system.ltx, the actor, and what they threw away.
-	 */
-	struct FPersistentGame
-	{
-		std::string DataDir;
-		std::unique_ptr<noolith::Ini> SystemIni;
-		std::unique_ptr<noolith::game::ItemCatalogue> Catalogue;
-		std::unique_ptr<noolith::game::Actor> Actor;
-		std::unique_ptr<noolith::game::PlayerHud> Hud; // the hands and the item in them
-		std::shared_ptr<noolith::ai::AiGraphs> Graphs;
-		noolith::game::BallisticsConfig Ballistics;
-		noolith::game::Difficulty Difficulty = noolith::game::Difficulty::Stalker;
-		float WeaponTime = 0.0f; // seconds the weapon has been updated (aim bullets)
-		bool bLastMoving = false, bLastSprinting = false;
-		int LastHudState = 0;
-		float TimeFactor = 10.0f;
-		std::vector<uint32_t> Dropped; // world items thrown out of the inventory, for the front end to place
-		noolith::game::World World;    // the items lying in the levels
-		bool bUseRequested = false;    // the use key since the last look
-		uint32_t PickupCandidate = 0;
-	};
-
-	FPersistentGame& GameStore()
-	{
-		static FPersistentGame Game;
-		return Game;
-	}
-
-	std::vector<uint32_t>& PersistentGameDropped() { return GameStore().Dropped; }
-
-	FPersistentGame& PersistentGame(const FString& GameDataDir)
-	{
-		FPersistentGame& Game = GameStore();
-		FString Dir = GameDataDir;
-		while (Dir.EndsWith(TEXT("/")) || Dir.EndsWith(TEXT("\\")))
-		{
-			Dir.LeftChopInline(1);
-		}
-		const std::string Key = ToStd(Dir);
-		if (Game.DataDir != Key)
-		{
-			Game.Actor.reset();
-			Game.Hud.reset();
-			Game.Catalogue.reset();
-			Game.SystemIni.reset();
-			Game.Graphs.reset();
-			Game.Dropped.clear();
-			Game.World.Clear();
-			Game.PickupCandidate = 0;
-			Game.DataDir = Key;
-			Game.SystemIni = std::make_unique<noolith::Ini>(noolith::LoadIniFile(Key + "/configs/system.ltx"));
-			Game.Catalogue = std::make_unique<noolith::game::ItemCatalogue>(Game.SystemIni.get());
-			Game.Hud = std::make_unique<noolith::game::PlayerHud>(Game.SystemIni.get());
-			Game.Ballistics = noolith::game::BallisticsConfig();
-			Game.Ballistics.Load(*Game.SystemIni);
-			// Shadow of Chernobyl's materials and ammo shoot by its own rule (manifest.json: "game": "soc").
-			FString Manifest;
-			if (FFileHelper::LoadFileToString(Manifest, *FPaths::Combine(Dir, TEXT("manifest.json"))))
-			{
-				Game.Ballistics.shadowOfChernobyl = Manifest.Contains(TEXT("\"game\": \"soc\""));
-			}
-			const noolith::Ini Alife = noolith::LoadIniFile(Key + "/configs/alife.ltx");
-			if (const std::string* Factor = Alife.ReadString("alife", "time_factor"))
-			{
-				Game.TimeFactor = FMath::Max(0.0f, static_cast<float>(std::atof(Factor->c_str())));
-			}
-		}
-		return Game;
-	}
-
-	std::shared_ptr<noolith::ai::AiGraphs> PersistentGraphs(const FString& GameDataDir)
-	{
-		FPersistentGame& Game = PersistentGame(GameDataDir);
-		if (!Game.Graphs)
-		{
-			Game.Graphs = std::make_shared<noolith::ai::AiGraphs>(Game.DataDir);
-		}
-		return Game.Graphs;
-	}
-
-	void MakeNewActor(FPersistentGame& Game)
-	{
-		Game.Actor = std::make_unique<noolith::game::Actor>();
-		const std::string Configs = Game.DataDir + "/configs/";
-		Game.Actor->NewGame(*Game.Catalogue, [Configs](const std::string& Path, std::string& Text) { return noolith::IniReadDiskFile(Configs + Path, Text); });
-		Game.Actor->SetDifficulty(Game.Difficulty);
-		// (The hands follow the actor's reload themselves: PlayerHud::Follow.)
-	}
-}
-
-/** The persistent actor, made for a new game when there's none; handed to the engine's game UI. */
-static noolith::game::Actor* NoolithActor(const FString& DataDir, noolith::script::Engine* Engine)
-{
-	using namespace NoolithScriptEngineDetail;
-	FPersistentGame& Game = PersistentGame(DataDir);
-	if (!Game.Actor)
-	{
-		MakeNewActor(Game);
-	}
-	if (Engine && Engine->GameActor() != Game.Actor.get())
-	{
-		Engine->SetGameActor(Game.Actor.get());
-		// Thrown out of the inventory: in front of the actor, a little off the ground (it falls from there).
-		Engine->GameUi().onDropItem = [](const noolith::game::Item& Item)
-		{
-			FPersistentGame& G = GameStore();
-			if (!G.Actor)
-			{
-				return;
-			}
-			const float H = G.Actor->heading;
-			const float At[3] = {G.Actor->position[0] + std::sin(H) * 0.7f, G.Actor->position[1] + 1.0f, G.Actor->position[2] + std::cos(H) * 0.7f};
-			G.Dropped.push_back(G.World.AddDropped(Item, At));
-		};
-		Engine->GameUi().onUse = [] { GameStore().bUseRequested = true; };
-	}
-	return Game.Actor.get();
-}
-
 bool FNoolithScriptEngine::HasActor() const
 {
-	return NoolithScriptEngineDetail::PersistentGame(DataDir).Actor != nullptr;
+	return Game() && noolith_game_has_actor(Game());
 }
 
 void FNoolithScriptEngine::NewGameActor()
 {
-	using namespace NoolithScriptEngineDetail;
-	FPersistentGame& Game = PersistentGame(DataDir);
-	MakeNewActor(Game);
-	Game.Dropped.clear();
-	Game.World.Clear();
-	Game.PickupCandidate = 0;
-	if (Engine)
+	if (Game())
 	{
-		Engine->SetGameActor(nullptr);
+		noolith_game_new_actor(Game(), Engine);
 	}
-	NoolithActor(DataDir, Engine.Get());
 }
 
 bool FNoolithScriptEngine::SetActorJson(const FString& Json)
 {
-	using namespace NoolithScriptEngineDetail;
-	FPersistentGame& Game = PersistentGame(DataDir);
-	MakeNewActor(Game); // the profile and the condition's rates; the saved parts over them
-	const bool bRead = Game.Actor->FromJson(ToStd(Json), *Game.Catalogue);
-	Game.Dropped.clear();
-	if (Engine)
-	{
-		Engine->SetGameActor(nullptr);
-	}
-	NoolithActor(DataDir, Engine.Get());
-	return bRead;
+	const NoolithScriptEngineDetail::FText Text(Json);
+	return Game() && noolith_game_set_actor_json(Game(), Engine, Text.Str());
 }
 
 FString FNoolithScriptEngine::GetActorJson() const
 {
-	const auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	return Game.Actor ? NoolithScriptEngineDetail::ToF(Game.Actor->ToJson()) : FString();
+	return Game() ? NoolithScriptEngineDetail::ToF(noolith_game_actor_json(Game())) : FString();
 }
 
 void FNoolithScriptEngine::UpdateActor(float DeltaSeconds, const FVector& Position, float YawDegrees, const FNoolithActorMotion& Motion)
 {
-	noolith::game::Actor* Actor = NoolithActor(DataDir, Engine.Get());
-	if (!Actor)
+	if (!Game())
 	{
 		return;
 	}
-	ToXray(Position, Actor->position);
-	const FVector Forward = FRotator(0.0f, YawDegrees, 0.0f).Vector();
-	float Dir[3];
-	ToXray(Forward, Dir, 1.0f);
-	Actor->heading = FMath::Atan2(Dir[0], Dir[2]);
-	if (Engine)
-	{
-		Actor->level = Engine->LevelName();
-	}
-	noolith::game::Motion M;
+	float At[3], Dir[3];
+	ToXray(Position, At);
+	ToXray(FRotator(0.0f, YawDegrees, 0.0f).Vector(), Dir, 1.0f);
+	NoolithActorMotion M;
 	M.moving = Motion.bMoving;
-	M.accelerated = Motion.bRunning || Motion.bSprinting;
+	M.running = Motion.bRunning;
 	M.sprinting = Motion.bSprinting;
 	M.jumped = Motion.bJumped;
-	NoolithScriptEngineDetail::FPersistentGame& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	Actor->Update(DeltaSeconds * Game.TimeFactor, DeltaSeconds, M);
-	// (The weapon and the hands follow in UpdateWeapon.)
-	if (Engine && Engine->HasGameUi())
-	{
-		// "You're too tired / overloaded to move" on the HUD.
-		Engine->GameUi().ShowMoveAttempt(Motion.bMoving);
-	}
-	Game.bLastMoving = Motion.bMoving;
-	Game.bLastSprinting = Motion.bSprinting;
+	noolith_game_update_actor(Game(), Engine, DeltaSeconds, At, FMath::Atan2(Dir[0], Dir[2]), &M);
 }
 
 FNoolithPostProcess FNoolithScriptEngine::UpdatePostEffectors(float DeltaSeconds)
 {
 	FNoolithPostProcess Out;
-	if (!Engine)
+	NoolithPostProcess Info = {};
+	if (!Engine || !noolith_engine_update_post_effectors(Engine, DeltaSeconds, &Info))
 	{
 		return Out;
 	}
-	const noolith::game::PostProcessInfo& Info = Engine->UpdatePostEffectors(DeltaSeconds);
-	Out.bActive = !Info.IsIdentity();
-	Out.Base = FLinearColor(Info.colorBase[0], Info.colorBase[1], Info.colorBase[2]);
-	Out.GrayColor = FLinearColor(Info.colorGray[0], Info.colorGray[1], Info.colorGray[2]);
-	Out.Add = FLinearColor(Info.colorAdd[0], Info.colorAdd[1], Info.colorAdd[2]);
+	Out.bActive = !Info.identity;
+	Out.Base = FLinearColor(Info.color_base[0], Info.color_base[1], Info.color_base[2]);
+	Out.GrayColor = FLinearColor(Info.color_gray[0], Info.color_gray[1], Info.color_gray[2]);
+	Out.Add = FLinearColor(Info.color_add[0], Info.color_add[1], Info.color_add[2]);
 	Out.Gray = Info.gray;
 	Out.Blur = Info.blur;
-	Out.DualityH = Info.dualityH;
-	Out.DualityV = Info.dualityV;
-	Out.NoiseIntensity = Info.noiseIntensity;
-	Out.NoiseGrain = Info.noiseGrain;
-	Out.NoiseFps = Info.noiseFps;
+	Out.DualityH = Info.duality_h;
+	Out.DualityV = Info.duality_v;
+	Out.NoiseIntensity = Info.noise_intensity;
+	Out.NoiseGrain = Info.noise_grain;
+	Out.NoiseFps = Info.noise_fps;
 	return Out;
 }
 
 FNoolithWeaponFrame FNoolithScriptEngine::UpdateWeapon(float DeltaSeconds, const FVector& Eye, const FVector& Direction, const FNoolithShooterState& State)
 {
-	using namespace noolith::game;
+	using namespace NoolithScriptEngineDetail;
 	FNoolithWeaponFrame Out;
-	noolith::game::Actor* Actor = NoolithActor(DataDir, Engine.Get());
-	if (!Actor)
+	if (!Game())
 	{
 		return Out;
-	}
-	NoolithScriptEngineDetail::FPersistentGame& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	// g_game_difficulty (the options): the actor's immunities and its weapons' hit power.
-	if (Engine)
-	{
-		const Difficulty D = static_cast<Difficulty>(FMath::Clamp(Engine->GameDifficulty(), 0, 3));
-		if (D != Game.Difficulty || Actor->GetDifficulty() != D)
-		{
-			Game.Difficulty = D;
-			Actor->SetDifficulty(D);
-		}
 	}
 	float EyeX[3], DirX[3];
 	ToXray(Eye, EyeX);
 	ToXray(Direction.GetSafeNormal(), DirX, 1.0f);
-	ShooterState S;
-	S.velocity = State.Velocity * 0.01f;
-	S.angularVelocity = FMath::DegreesToRadians(State.AngularVelocity);
-	S.crouch = State.bCrouch;
-	S.accelerated = State.bAccelerated;
-	S.aiming = Actor->weapon.Zoomed();
-	Game.WeaponTime += DeltaSeconds;
-	const bool bReady = !Game.Hud || Game.Hud->Ready();
-	const Weapon::Frame F = Actor->UpdateWeapon(DeltaSeconds, EyeX, DirX, S, bReady, Game.WeaponTime);
-	const WeaponParams* P = Actor->weapon.Params();
-	auto AddSound = [&](const char* Name, int Count = 1) {
-		const WeaponSound* Snd = P ? P->Sound(Name) : nullptr;
-		for (int32 I = 0; Snd && I < Count; ++I)
-		{
-			Out.Sounds.Add({NoolithScriptEngineDetail::ToF(Snd->file), Snd->volume, Snd->delay});
-		}
-		return Snd != nullptr;
-	};
-	if (F.shotCount > 0 && !(P && P->knife))
-	{
-		AddSound("snd_shoot", F.shotCount);
-	}
-	if (F.swing)
-	{
-		AddSound("snd_shoot");
-	}
-	if (F.emptyClick || F.misfire)
-	{
-		AddSound("snd_empty");
-	}
-	if (Engine && Engine->HasGameUi())
-	{
-		// "Your weapon has jammed" on the HUD.
-		Engine->GameUi().ShowWeaponFrame(F.misfire, F.emptyClick);
-	}
-	if (Game.Hud)
-	{
-		Game.Hud->Follow(*Actor, F);
-		Game.Hud->Update(DeltaSeconds, Game.bLastMoving, Game.bLastSprinting);
-		// The hands' changes of state sound as the weapon's (snd_draw, snd_holster, snd_reload).
-		const int HudState = static_cast<int>(Game.Hud->GetState());
-		if (HudState != Game.LastHudState && Game.Hud->Current())
-		{
-			const WeaponParams* Shown = Actor->ActiveItem() && Game.Catalogue && Game.Catalogue->GetIni()
-				? WeaponParams::Get(*Game.Catalogue->GetIni(), Actor->ActiveItem()->section) : nullptr;
-			const WeaponParams* Was = P;
-			P = Shown ? Shown : P;
-			switch (static_cast<PlayerHud::State>(HudState))
-			{
-			case PlayerHud::State::Showing: AddSound("snd_draw"); break;
-			case PlayerHud::State::Hiding: AddSound("snd_holster"); break;
-			case PlayerHud::State::Reloading:
-				if (!(Actor->ActiveItem() && Actor->ActiveItem()->ammo == 0 && AddSound("snd_reload_empty")))
-				{
-					AddSound("snd_reload");
-				}
-				break;
-			default: break;
-			}
-			P = Was;
-		}
-		Game.LastHudState = HudState;
-	}
-	Out.Shots.Append(F.shots.data(), static_cast<int32>(F.shots.size()));
-	if (P && F.shotCount > 0 && !P->knife)
-	{
-		Out.bShot = true;
-		Out.FlameParticles = NoolithScriptEngineDetail::ToF(P->flameParticles);
-		Out.SmokeParticles = NoolithScriptEngineDetail::ToF(P->smokeParticles);
-		Out.ShellParticles = NoolithScriptEngineDetail::ToF(P->shellParticles);
-		Out.bLight = P->lightEnabled;
-		Out.LightColor = FLinearColor(P->lightColor[0], P->lightColor[1], P->lightColor[2]);
-		Out.LightRange = P->lightRange;
-		Out.LightTime = P->lightTime;
-	}
-	// The recoil this frame: X-Ray turns the view up by the climb (CWeaponShotEffector::ChangeHP).
-	Out.RecoilPitch = FMath::RadiansToDegrees(Actor->weapon.Recoil().DeltaPitch());
-	Out.RecoilYaw = FMath::RadiansToDegrees(Actor->weapon.Recoil().DeltaYaw());
-	Out.bZoomed = Actor->weapon.Zoomed();
-	const noolith::game::Item* Aimed = Actor->ActiveItem();
-	Out.ZoomFov = P && Out.bZoomed ? P->ZoomFov(Aimed ? Aimed->addons : static_cast<uint8_t>(0)) : 0.0f;
-	// The scope's picture is over the screen: the hands and the weapon aren't drawn (CWeapon::need_renderable).
-	Out.bScopeShown = Engine && Engine->HasGameUi() && Engine->GameUi().IsScopeShown();
+	NoolithShooter Shooter;
+	Shooter.velocity = State.Velocity * 0.01f;
+	Shooter.angular_velocity = FMath::DegreesToRadians(State.AngularVelocity);
+	Shooter.crouch = State.bCrouch;
+	Shooter.accelerated = State.bAccelerated;
 	// The crosshair spreads by the view's field of view.
 	FNoolithScriptView View;
-	if (Engine && Engine->HasUiContext() && Camera && Camera(View))
+	const float ViewFov = Camera && Camera(View) ? View.Fov : 0.0f;
+	NoolithWeaponFrame F = {};
+	if (!noolith_game_update_weapon(Game(), Engine, DeltaSeconds, EyeX, DirX, &Shooter, ViewFov, &F))
 	{
-		Engine->UiContext().viewFov = View.Fov;
+		return Out;
 	}
+	for (size_t i = 0; i < F.sound_count; ++i)
+	{
+		Out.Sounds.Add({ToF(F.sounds[i].file), F.sounds[i].volume, F.sounds[i].delay});
+	}
+	if (F.shot_count > 0)
+	{
+		Out.Shots.Append(F.shots, static_cast<int32>(F.shot_count));
+	}
+	Out.bShot = F.shot;
+	Out.FlameParticles = ToF(F.flame_particles);
+	Out.SmokeParticles = ToF(F.smoke_particles);
+	Out.ShellParticles = ToF(F.shell_particles);
+	Out.bLight = F.light;
+	Out.LightColor = FLinearColor(F.light_color[0], F.light_color[1], F.light_color[2]);
+	Out.LightRange = F.light_range;
+	Out.LightTime = F.light_time;
+	// The recoil this frame: X-Ray turns the view up by the climb (CWeaponShotEffector::ChangeHP).
+	Out.RecoilPitch = FMath::RadiansToDegrees(F.recoil_pitch);
+	Out.RecoilYaw = FMath::RadiansToDegrees(F.recoil_yaw);
+	Out.bZoomed = F.zoomed;
+	Out.ZoomFov = F.zoom_fov;
+	Out.bScopeShown = F.scope_shown;
 	return Out;
 }
 
 void FNoolithScriptEngine::ReleaseWeapon()
 {
-	if (Engine && Engine->GameActor())
+	if (Game())
 	{
-		Engine->GameUi().ReleaseWeapon();
+		noolith_game_release_weapon(Game(), Engine);
 	}
 }
 
-FNoolithActorStatus FNoolithScriptEngine::HitActor(const noolith::game::Hit& Hit)
+namespace NoolithScriptEngineDetail
 {
-	if (noolith::game::Actor* Actor = NoolithActor(DataDir, Engine.Get()))
+	FNoolithActorStatus ToStatus(const NoolithActorStatus& S)
 	{
-		Actor->TakeHit(Hit);
+		FNoolithActorStatus Status;
+		Status.Health = S.health;
+		Status.Power = S.power;
+		Status.Radiation = S.radiation;
+		Status.Weight = S.weight;
+		Status.MaxWeight = S.max_weight;
+		Status.bCantWalk = S.cant_walk;
+		Status.bCantSprint = S.cant_sprint;
+		Status.bDead = S.dead;
+		return Status;
+	}
+}
+
+FNoolithActorStatus FNoolithScriptEngine::HitActor(const NoolithHit& Hit)
+{
+	NoolithActorStatus Status = {};
+	if (Game() && noolith_game_hit_actor(Game(), Engine, &Hit, &Status))
+	{
+		return NoolithScriptEngineDetail::ToStatus(Status);
 	}
 	return GetActorStatus();
 }
 
 float FNoolithScriptEngine::GetActorHitProbability() const
 {
-	const auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	return Game.Actor ? Game.Actor->HitProbability() : 1.0f;
+	return Game() ? noolith_game_hit_probability(Game()) : 1.0f;
 }
 
-const noolith::game::BallisticsConfig& FNoolithScriptEngine::GetBallistics() const
+const NoolithBallistics& FNoolithScriptEngine::GetBallistics() const
 {
-	return NoolithScriptEngineDetail::PersistentGame(DataDir).Ballistics;
-}
-
-const noolith::Ini* FNoolithScriptEngine::GetSystemIni() const
-{
-	return NoolithScriptEngineDetail::PersistentGame(DataDir).SystemIni.get();
-}
-
-void FNoolithScriptEngine::SetDifficulty(noolith::game::Difficulty Difficulty)
-{
-	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	Game.Difficulty = Difficulty;
-	if (Game.Actor)
+	if (Game())
 	{
-		Game.Actor->SetDifficulty(Difficulty);
+		noolith_game_ballistics(Game(), &Ballistics);
+	}
+	return Ballistics;
+}
+
+const NoolithIni* FNoolithScriptEngine::GetSystemIni() const
+{
+	if (!SystemIni && Game())
+	{
+		SystemIni = noolith_game_system_ini(Game());
+	}
+	return SystemIni;
+}
+
+void FNoolithScriptEngine::SetDifficulty(int32 Difficulty)
+{
+	if (Game())
+	{
+		noolith_game_set_difficulty(Game(), FMath::Clamp(Difficulty, 0, 3));
 	}
 }
 
-noolith::game::PlayerHud* FNoolithScriptEngine::GetPlayerHud() const
+bool FNoolithScriptEngine::GetHands(NoolithHands& Out) const
 {
-	NoolithActor(DataDir, Engine.Get());
-	return NoolithScriptEngineDetail::PersistentGame(DataDir).Hud.get();
+	return Game() && noolith_game_hands(Game(), &Out);
+}
+
+void FNoolithScriptEngine::SetHandsMotionLength(float Seconds)
+{
+	if (Game())
+	{
+		noolith_game_hands_motion_length(Game(), Seconds);
+	}
 }
 
 bool FNoolithScriptEngine::IsWeaponShown() const
 {
-	return !Engine || (Engine->WeaponShown() && !Engine->WeaponBlocked());
+	return !Engine || noolith_engine_weapon_shown(Engine);
 }
 
 FNoolithActorStatus FNoolithScriptEngine::GetActorStatus() const
 {
-	FNoolithActorStatus Status;
-	const auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	if (const noolith::game::Actor* Actor = Game.Actor.get())
+	NoolithActorStatus Status = {};
+	if (Game() && noolith_game_actor_status(Game(), &Status))
 	{
-		const noolith::game::ActorCondition& C = Actor->condition;
-		Status.Health = C.health;
-		Status.Power = C.power;
-		Status.Radiation = C.radiation;
-		Status.Weight = Actor->inventory.TotalWeight();
-		Status.MaxWeight = Actor->MaxCarryWeight();
-		// CActor::CanWalk: out of breath, or more than half again too heavy.
-		Status.bCantWalk = C.IsCantWalk() || Status.Weight > Status.MaxWeight + 10.0f;
-		Status.bCantSprint = C.IsCantSprint() || Status.Weight > Status.MaxWeight;
-		Status.bDead = C.IsDead();
+		return NoolithScriptEngineDetail::ToStatus(Status);
 	}
-	return Status;
+	return FNoolithActorStatus();
 }
 
 void FNoolithScriptEngine::SetGameUiActive(bool bActive)
 {
-	if (!Engine)
+	if (Engine && Game())
 	{
-		return;
+		noolith_game_set_ui_active(Game(), Engine, bActive);
 	}
-	if (bActive)
-	{
-		NoolithActor(DataDir, Engine.Get());
-	}
-	else if (Engine->HasGameUi())
-	{
-		CloseGameDialogs();
-	}
-	Engine->SetGameUiActive(bActive);
 }
 
 bool FNoolithScriptEngine::IsGameUiActive() const
 {
-	return Engine && Engine->IsGameUiActive();
+	return Engine && noolith_engine_game_ui_active(Engine);
 }
 
 bool FNoolithScriptEngine::GameUiKey(int32 Dik, bool bDown)
 {
-	if (!Engine || !Engine->IsGameUiActive() || Engine->IsMainMenuActive())
-	{
-		return false;
-	}
-	NoolithActor(DataDir, Engine.Get());
-	return Engine->GameUi().OnGameKey(Dik, bDown);
+	return Engine && Game() && noolith_game_key(Game(), Engine, Dik, bDown);
 }
 
 bool FNoolithScriptEngine::IsGameDialogOpen() const
 {
-	return Engine && Engine->IsGameUiActive() && Engine->HasGameUi() && Engine->GameUi().AnyDialog();
+	return Engine && noolith_engine_game_dialog_open(Engine);
 }
 
 void FNoolithScriptEngine::CloseGameDialogs()
 {
-	if (Engine && Engine->HasGameUi())
+	if (Engine)
 	{
-		Engine->GameUi().ShowInventory(false);
-		Engine->GameUi().ShowPda(false);
+		noolith_engine_close_game_dialogs(Engine);
 	}
 }
 
 TArray<uint32> FNoolithScriptEngine::TakeDroppedItems()
 {
 	TArray<uint32> Out;
-	for (const uint32_t Id : NoolithScriptEngineDetail::PersistentGameDropped())
+	if (Game())
 	{
-		Out.Add(Id);
+		noolith_game_take_dropped(Game(), [](void* User, uint32_t Id) { static_cast<TArray<uint32>*>(User)->Add(Id); }, &Out);
 	}
-	NoolithScriptEngineDetail::PersistentGameDropped().clear();
 	return Out;
 }
 
-noolith::game::World& FNoolithScriptEngine::GetGameWorld() const
+namespace NoolithScriptEngineDetail
 {
-	return NoolithScriptEngineDetail::PersistentGame(DataDir).World;
+	void AddWorldItem(void* User, const NoolithWorldItem* Item)
+	{
+		FNoolithWorldItem& W = static_cast<TArray<FNoolithWorldItem>*>(User)->AddDefaulted_GetRef();
+		W.Id = Item->id;
+		W.Section = ToF(Item->section);
+		W.Position[0] = Item->position[0];
+		W.Position[1] = Item->position[1];
+		W.Position[2] = Item->position[2];
+	}
+}
+
+TArray<FNoolithWorldItem> FNoolithScriptEngine::GetWorldItems() const
+{
+	TArray<FNoolithWorldItem> Out;
+	if (Game())
+	{
+		noolith_game_world_items(Game(), &NoolithScriptEngineDetail::AddWorldItem, &Out);
+	}
+	return Out;
+}
+
+bool FNoolithScriptEngine::FindWorldItem(uint32 Id, FNoolithWorldItem& Out) const
+{
+	TArray<FNoolithWorldItem> Found;
+	if (!Game() || !noolith_game_world_item(Game(), Id, &NoolithScriptEngineDetail::AddWorldItem, &Found) || Found.Num() == 0)
+	{
+		return false;
+	}
+	Out = Found[0];
+	return true;
+}
+
+uint32 FNoolithScriptEngine::AddSpawnedWorldItem(const FString& Section, const FString& SpawnKey, const float Position[3])
+{
+	const NoolithScriptEngineDetail::FText SectionText(Section), KeyText(SpawnKey);
+	return Game() ? noolith_game_world_add_spawned(Game(), SectionText.Str(), KeyText.Str(), Position) : 0u;
+}
+
+uint32 FNoolithScriptEngine::AddNewWorldItem(const FString& Section, const float Position[3])
+{
+	const NoolithScriptEngineDetail::FText SectionText(Section);
+	return Game() ? noolith_game_world_add_new(Game(), SectionText.Str(), Position) : 0u;
+}
+
+void FNoolithScriptEngine::TakeWorldItem(uint32 Id)
+{
+	if (Game())
+	{
+		noolith_game_world_take(Game(), Id);
+	}
+}
+
+void FNoolithScriptEngine::MoveWorldItem(uint32 Id, const float Position[3])
+{
+	if (Game())
+	{
+		noolith_game_world_move(Game(), Id, Position);
+	}
 }
 
 void FNoolithScriptEngine::SetWorldLevel(const FString& Level)
 {
-	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	Game.World.SetLevel(NoolithScriptEngineDetail::ToStd(Level.ToLower()));
-	Game.Dropped.clear();
-	Game.PickupCandidate = 0;
+	if (Game())
+	{
+		const NoolithScriptEngineDetail::FText Text(Level.ToLower());
+		noolith_game_set_world_level(Game(), Text.Str());
+	}
 }
 
 uint32 FNoolithScriptEngine::UpdatePickup(const FVector& Feet, const FVector& Eye, const FVector& Direction, TFunctionRef<bool(uint32 Id)> Visible)
 {
-	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
+	if (!Game())
+	{
+		return 0;
+	}
 	float A[3], E[3], D[3];
 	ToXray(Feet, A);
 	ToXray(Eye, E);
 	ToXray(Direction.GetSafeNormal(), D, 1.0f);
-	const bool bAlive = Game.Actor && !Game.Actor->condition.IsDead();
-	Game.PickupCandidate = bAlive ? Game.World.PickupCandidate(A, E, D, [&](const noolith::game::WorldItem& W) { return Visible(W.id); }) : 0;
-	// The HUD's pick-up icon.
-	if (Engine && Engine->GameActor())
-	{
-		if (noolith::ui::Hud* Hud = Engine->GameUi().GetHud())
-		{
-			const noolith::game::WorldItem* W = Game.World.Find(Game.PickupCandidate);
-			Hud->SetPickupItem(W && Game.Catalogue ? Game.Catalogue->Get(W->section) : nullptr);
-		}
-	}
-	return Game.PickupCandidate;
+	return noolith_game_update_pickup(Game(), Engine, A, E, D, [](void* User, uint32_t Id) { return (*static_cast<TFunctionRef<bool(uint32 Id)>*>(User))(Id); }, &Visible);
 }
 
 bool FNoolithScriptEngine::PeekUseRequest() const
 {
-	return NoolithScriptEngineDetail::PersistentGame(DataDir).bUseRequested;
-}
-
-bool FNoolithScriptEngine::TryTalk(uint16 Id)
-{
-	return Engine && Engine->StartTalk(Id);
-}
-
-bool FNoolithScriptEngine::TrySearch(uint16 Id)
-{
-	return Engine && Engine->StartSearch(Id);
-}
-
-void FNoolithScriptEngine::ShowUseTip(uint16 LookedAt)
-{
-	if (!Engine || !Engine->HasGameUi())
-	{
-		return;
-	}
-	noolith::ui::Hud* Hud = Engine->GameUi().GetHud();
-	if (!Hud)
-	{
-		return;
-	}
-	std::string Tip = LookedAt != 0xFFFF ? Engine->UseTipOf(LookedAt) : std::string();
-	if (Tip.empty() && NoolithScriptEngineDetail::PersistentGame(DataDir).PickupCandidate != 0)
-	{
-		Tip = "inventory_item_use";
-	}
-	Hud->SetUseTip(Tip);
-}
-
-bool FNoolithScriptEngine::IsTalking() const
-{
-	return Engine && Engine->Talk().Active();
+	return Game() && noolith_game_peek_use_request(Game());
 }
 
 bool FNoolithScriptEngine::TakeUseRequest()
 {
-	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	const bool bUse = Game.bUseRequested;
-	Game.bUseRequested = false;
-	return bUse;
+	return Game() && noolith_game_take_use_request(Game());
+}
+
+bool FNoolithScriptEngine::TryTalk(uint16 Id)
+{
+	return Engine && noolith_engine_start_talk(Engine, Id);
+}
+
+bool FNoolithScriptEngine::TrySearch(uint16 Id)
+{
+	return Engine && noolith_engine_start_search(Engine, Id);
+}
+
+void FNoolithScriptEngine::ShowUseTip(uint16 LookedAt)
+{
+	if (Engine && Game())
+	{
+		noolith_game_show_use_tip(Game(), Engine, LookedAt);
+	}
+}
+
+bool FNoolithScriptEngine::IsTalking() const
+{
+	return Engine && noolith_engine_is_talking(Engine);
 }
 
 bool FNoolithScriptEngine::PickUp(uint32 Id)
 {
-	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	noolith::game::Actor* Actor = NoolithActor(DataDir, Engine.Get());
-	const noolith::game::WorldItem* W = Game.World.Find(Id);
-	if (!Actor || !W || !Actor->TakeWorldItem(*W))
-	{
-		return false;
-	}
-	Game.World.Take(Id);
-	if (Game.PickupCandidate == Id)
-	{
-		Game.PickupCandidate = 0;
-	}
-	return true;
+	return Game() && noolith_game_pick_up(Game(), Engine, Id);
 }
 
 FString FNoolithScriptEngine::GetWorldJson() const
 {
-	return NoolithScriptEngineDetail::ToF(NoolithScriptEngineDetail::PersistentGame(DataDir).World.ToJson());
+	return Game() ? NoolithScriptEngineDetail::ToF(noolith_game_world_json(Game())) : FString();
 }
 
 bool FNoolithScriptEngine::SetWorldJson(const FString& Json)
 {
-	auto& Game = NoolithScriptEngineDetail::PersistentGame(DataDir);
-	Game.Dropped.clear();
-	Game.PickupCandidate = 0;
-	if (Json.IsEmpty())
-	{
-		Game.World.Clear();
-		return true;
-	}
-	return Game.World.FromJson(NoolithScriptEngineDetail::ToStd(Json));
-}
-
-/** The game's dialogs while a level is played and the main menu isn't up. */
-static noolith::ui::GameUi* NoolithGameDialogs(noolith::script::Engine* Engine)
-{
-	return Engine && !Engine->IsMainMenuActive() && Engine->IsGameUiActive() && Engine->GameActor() ? &Engine->GameUi() : nullptr;
+	const NoolithScriptEngineDetail::FText Text(Json);
+	return Game() && noolith_game_set_world_json(Game(), Text.Str());
 }
 
 bool FNoolithScriptEngine::UiMouseMove(float X, float Y)
 {
-	if (Engine && Engine->IsMainMenuActive())
-	{
-		return Engine->MainMenu().OnMouseMove(X, Y);
-	}
-	noolith::ui::GameUi* Game = NoolithGameDialogs(Engine.Get());
-	return Game && Game->AnyDialog() && Game->OnMouseMove(X, Y);
+	return Engine && noolith_engine_ui_mouse_move(Engine, X, Y);
 }
 
 bool FNoolithScriptEngine::UiMouseButton(int32 Button, bool bDown)
 {
-	if (Engine && Engine->IsMainMenuActive())
-	{
-		return Engine->MainMenu().OnMouseButton(Button, bDown);
-	}
-	noolith::ui::GameUi* Game = NoolithGameDialogs(Engine.Get());
-	return Game && Game->AnyDialog() && Game->OnMouseButton(Button, bDown);
+	return Engine && noolith_engine_ui_mouse_button(Engine, Button, bDown);
 }
 
 bool FNoolithScriptEngine::UiMouseWheel(float Delta)
 {
-	if (Engine && Engine->IsMainMenuActive())
-	{
-		return Engine->MainMenu().OnMouseWheel(Delta);
-	}
-	noolith::ui::GameUi* Game = NoolithGameDialogs(Engine.Get());
-	return Game && Game->AnyDialog() && Game->OnMouseWheel(Delta);
+	return Engine && noolith_engine_ui_mouse_wheel(Engine, Delta);
 }
 
 bool FNoolithScriptEngine::UiKey(int32 Dik, bool bDown)
 {
-	// A sequence playing (a film, slides, tips) sees the key first.
-	if (bDown && Engine && Engine->TutorialKey(Dik))
-	{
-		return true;
-	}
-	if (Engine && Engine->IsMainMenuActive())
-	{
-		return Engine->MainMenu().OnKey(Dik, bDown);
-	}
-	noolith::ui::GameUi* Game = NoolithGameDialogs(Engine.Get());
-	return Game && Game->OnGameKey(Dik, bDown);
+	return Engine && noolith_engine_ui_key(Engine, Dik, bDown);
 }
 
 bool FNoolithScriptEngine::UiKeyHold(int32 Dik)
 {
-	if (Engine && Engine->IsMainMenuActive())
-	{
-		return Engine->MainMenu().OnKeyHold(Dik);
-	}
-	noolith::ui::GameUi* Game = NoolithGameDialogs(Engine.Get());
-	return Game && Game->AnyDialog() && Game->OnKeyHold(Dik);
+	return Engine && noolith_engine_ui_key_hold(Engine, Dik);
 }
 
 bool FNoolithScriptEngine::UiTextInput(const FString& Text)
 {
-	if (Engine && Engine->IsMainMenuActive())
-	{
-		return Engine->MainMenu().OnTextInput(NoolithScriptEngineDetail::ToStd(Text));
-	}
-	noolith::ui::GameUi* Game = NoolithGameDialogs(Engine.Get());
-	return Game && Game->AnyDialog() && Game->OnTextInput(NoolithScriptEngineDetail::ToStd(Text));
+	const NoolithScriptEngineDetail::FText Utf8(Text);
+	return Engine && noolith_engine_ui_text_input(Engine, Utf8.Str());
 }
 
 FString FNoolithScriptEngine::GetSavesDir() const
 {
-	FString Dir = DataDir;
-	while (Dir.EndsWith(TEXT("/")) || Dir.EndsWith(TEXT("\\")))
-	{
-		Dir.LeftChopInline(1);
-	}
-	FString Game = FPaths::GetCleanFilename(Dir);
-	if (Game.IsEmpty())
-	{
-		Game = TEXT("game");
-	}
-	return FPaths::ConvertRelativePathToFull(FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("Noolith"), TEXT("Saves"), Game));
+	return NoolithScriptEngineDetail::ScriptSavesDir(DataDir);
 }
 
 uint64 FNoolithScriptEngine::GetGameTime() const
 {
-	return Host ? static_cast<uint64>(Host->GameTime()) : 0;
+	return Engine ? noolith_engine_game_time(Engine) : 0u;
 }
 
 int32 FNoolithScriptEngine::DikFromKeyName(const FString& Name)
 {
-	return noolith::ui::KeyCodeFromName(NoolithScriptEngineDetail::ToStd(Name));
+	const NoolithScriptEngineDetail::FText Text(Name);
+	return noolith_key_from_name(Text.Str());
 }
 
 void FNoolithScriptEngine::SetLevelName(const FString& Level)
 {
 	if (Engine)
 	{
-		Engine->SetLevelName(NoolithScriptEngineDetail::ToStd(Level.ToLower()));
+		const NoolithScriptEngineDetail::FText Text(Level.ToLower());
+		noolith_engine_set_level_name(Engine, Text.Str());
 	}
-}
-
-FNoolithScriptObject* FNoolithScriptEngine::SpawnObject(uint16 Id, const FString& Name, const FString& Section, const FVector& Position, const FVector& Direction)
-{
-	if (!Engine || !Engine->IsValid())
-	{
-		return nullptr;
-	}
-	noolith::script::ObjectSpawn Spawn;
-	Spawn.id = Id;
-	Spawn.name = NoolithScriptEngineDetail::ToStd(Name);
-	Spawn.section = NoolithScriptEngineDetail::ToStd(Section);
-	ToXray(Position, Spawn.position);
-	ToXray(Direction, Spawn.direction, 1.0f);
-	return Engine->SpawnObject(Spawn);
 }
 
 void FNoolithScriptEngine::Advance(float DeltaSeconds)
 {
-	Host->Advance(DeltaSeconds);
+	// CRenderDevice's frame timing: the delta in whole milliseconds, time_global() their sum.
+	const float Seconds = FMath::Max(0.0f, DeltaSeconds);
+	DeltaMs = static_cast<uint32>(FMath::RoundToInt(Seconds * 1000.0f));
+	if (Engine)
+	{
+		noolith_engine_advance(Engine, Seconds);
+	}
 }
 
-void FNoolithScriptEngine::UpdateObject(FNoolithScriptObject* Object, const FVector& Position, const FVector& Direction)
+bool FNoolithScriptEngine::SpawnObject(uint16 Id, const FString& Name, const FString& Section, const FVector& Position, const FVector& Direction)
 {
-	if (!Engine || !Object)
+	if (!Engine)
+	{
+		return false;
+	}
+	const NoolithScriptEngineDetail::FText NameText(Name), SectionText(Section);
+	NoolithObjectSpawn Spawn = {};
+	Spawn.id = Id;
+	Spawn.name = NameText.Str();
+	Spawn.section = SectionText.Str();
+	Spawn.clsid = -1;
+	ToXray(Position, Spawn.position);
+	ToXray(Direction, Spawn.direction, 1.0f);
+	return noolith_engine_spawn_object(Engine, &Spawn);
+}
+
+void FNoolithScriptEngine::UpdateObject(uint16 Id, const FVector& Position, const FVector& Direction)
+{
+	if (!Engine)
 	{
 		return;
 	}
 	float P[3], D[3];
 	ToXray(Position, P);
 	ToXray(Direction, D, 1.0f);
-	Engine->UpdateObject(Object, Host->GetDeltaMs(), P, D);
+	noolith_engine_update_object(Engine, Id, DeltaMs, P, D);
 }
 
-void FNoolithScriptEngine::DestroyObject(FNoolithScriptObject* Object)
+void FNoolithScriptEngine::DestroyObject(uint16 Id)
 {
-	if (Engine && Object)
+	if (Engine)
 	{
-		Engine->DestroyObject(Object);
+		noolith_engine_destroy_object(Engine, Id);
 	}
 }
 
-bool FNoolithScriptEngine::IsObjectRunning(const FNoolithScriptObject* Object) const
+bool FNoolithScriptEngine::IsObjectRunning(uint16 Id) const
 {
-	return Engine && Engine->ObjectRunning(Object);
+	return Engine && noolith_engine_object_running(Engine, Id);
 }

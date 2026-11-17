@@ -2,34 +2,10 @@
 
 #include "CoreMinimal.h"
 
-struct lua_State;
-
 NOOLITHSCRIPT_API DECLARE_LOG_CATEGORY_EXTERN(LogNoolithScript, Log, All);
 
-namespace noolith::script
-{
-class Engine;
-class GameObject;
-} // namespace noolith::script
-
-namespace noolith::ui
-{
-struct DrawList;
-} // namespace noolith::ui
-
-#include "NoolithData/Game/Combat.h"
-#include "NoolithData/Game/Weapon.h"
-#include "NoolithData/Game/World.h"
-
-namespace noolith
-{
-class Ini;
-} // namespace noolith
-
-namespace noolith::game
-{
-class PlayerHud;
-} // namespace noolith::game
+// The game core in Rust, through its C interface (Rust/noolith-ffi/include/noolith.h).
+#include "noolith.h"
 
 /** What the shooter is doing this frame (the actor's accuracy). */
 struct FNoolithShooterState
@@ -52,7 +28,7 @@ struct FNoolithWeaponSound
 struct FNoolithWeaponFrame
 {
 	/** Bullets that left the barrel (X-Ray space; the bullets subsystem flies them). */
-	TArray<noolith::game::Shot> Shots;
+	TArray<NoolithShot> Shots;
 	TArray<FNoolithWeaponSound> Sounds;
 	/** A shot this frame: the muzzle's flame, smoke, shells and light. */
 	bool bShot = false;
@@ -111,8 +87,13 @@ struct FNoolithActorStatus
 	bool bDead = false;
 };
 
-/** A level object as the scripts see it (game_object); made by FNoolithScriptEngine::SpawnObject. */
-using FNoolithScriptObject = noolith::script::GameObject;
+/** An item lying in the levels (the game's world), X-Ray space. */
+struct FNoolithWorldItem
+{
+	uint32 Id = 0;
+	FString Section;
+	float Position[3] = {0.0f, 0.0f, 0.0f};
+};
 
 /** The player's view, for device() (Unreal space). */
 struct FNoolithScriptView
@@ -193,8 +174,10 @@ struct FNoolithCreaturePose
 };
 
 /**
- * The game's scripts running as in X-Ray (Private/Core: the port of OpenXRay's xrScriptEngine and
- * of the engine's script exports, on LuaJIT and luabind):
+ * The game's scripts running as in X-Ray, in the game core (Rust/noolith-script, through
+ * noolith.h's noolith_engine_*), with the player's game around them (noolith_game_*). Every call
+ * into the engine and the player's game goes through here, in this module: the core keeps some
+ * of its state per copy of the library, and each module DLL has its own copy.
  *  - every gamedata\scripts\<name>.script is a namespace, loaded the first time anything uses it;
  *  - Start() runs X-Ray's script start: _g.script, the class registrators (class_registrator,
  *    game_registrator), the clsid table, the common scripts;
@@ -215,7 +198,8 @@ public:
 	FNoolithScriptEngine(const FNoolithScriptEngine&) = delete;
 	FNoolithScriptEngine& operator=(const FNoolithScriptEngine&) = delete;
 
-	lua_State* GetState() const;
+	/** The engine was made (its Lua state opened). */
+	bool IsValid() const { return Engine != nullptr; }
 	const FString& GetDataDir() const { return DataDir; }
 
 	/** X-Ray's start of the scripts (CAI_Space::SetupScriptEngine). False if a part failed (see the log). */
@@ -229,7 +213,7 @@ public:
 	bool StartGame(FString& OutError);
 	bool HasStartedGame() const { return bGameStarted; }
 
-	// --- The A-Life simulation (Private/Core/ALife.h) --------------------------------------------
+	// --- The A-Life simulation --------------------------------------------------------------------
 
 	/** The game runs the simulation of its all.spawn: the people and monsters come from it. */
 	bool HasALife() const;
@@ -258,10 +242,6 @@ public:
 	/** The online people and monsters where they've walked to this frame (on the level graph, to their smart terrains' jobs). */
 	TArray<FNoolithCreaturePose> GetCreaturePoses() const;
 
-	bool LoadGlobalNamespace();
-	bool ProcessFile(const FString& Name, bool bWarnIfMissing = true);
-	bool NamespaceLoaded(const FString& Name);
-	bool ScriptExists(const FString& Name) const;
 	TArray<FString> GetScriptNames() const;
 
 	/** Compiles a script inside its namespace without running it. */
@@ -276,7 +256,7 @@ public:
 	/** The engine functions the scripts used that aren't ported yet, in the order first used. */
 	TArray<FString> GetMissingApi() const;
 
-	// --- The game's UI (NoolithData/Ui, drawn by the Noolith module) ---------------------------
+	// --- The game's UI (drawn by the Noolith module) --------------------------------------------
 
 	/**
 	 * "main_menu on" / "main_menu off": shows the game's own main menu (the scripts' main_menu
@@ -292,7 +272,8 @@ public:
 	 * paused). The frame's draw list is GetUiDrawList, in the games' 1024x768 space.
 	 */
 	void UiFrame(uint32 TimeMs);
-	const noolith::ui::DrawList* GetUiDrawList() const;
+	/** What the UI's last frame draws, back to front (it lives until the next call); none before the UI is made. */
+	TConstArrayView<NoolithDrawQuad> GetUiDrawList() const;
 	/** True when an open dialog wants the mouse cursor. */
 	bool UiNeedsCursor() const;
 	/** The main menu's music tracks (sound paths without extension), in the order to play them; empty for none. */
@@ -309,7 +290,7 @@ public:
 	/** The DIK code of a key name ("ESCAPE", "DIK_ESCAPE", "kESCAPE"), or 0. */
 	static int32 DikFromKeyName(const FString& Name);
 
-	// --- The player and the game's own HUD, inventory and PDA (NoolithData/Game, Ui/UiGame) ------
+	// --- The player and the game's own HUD, inventory and PDA -------------------------------------
 
 	/**
 	 * The player (inventory, condition, money), kept for this game across levels and script
@@ -324,8 +305,10 @@ public:
 	/** A frame of the player: where they are (Unreal space, yaw in degrees) and what they do. */
 	void UpdateActor(float DeltaSeconds, const FVector& Position, float YawDegrees, const FNoolithActorMotion& Motion);
 	FNoolithActorStatus GetActorStatus() const;
-	/** The first-person hands and the item in them (X-Ray's player_hud), kept with the actor; the front end shows them. */
-	noolith::game::PlayerHud* GetPlayerHud() const;
+	/** The first-person hands and the item in them (X-Ray's player_hud), kept with the actor; the front end shows them. Text lives until the next call. */
+	bool GetHands(NoolithHands& Out) const;
+	/** The hands' motion started: how long it runs (seconds; 0: the model has none). Only then does it run down. */
+	void SetHandsMotionLength(float Seconds);
 	/** Whether the scripts let the hands and their item be drawn: level.show_weapon, and no hide_weapon in force (a no-weapon zone, a cutscene). */
 	bool IsWeaponShown() const;
 	/**
@@ -340,15 +323,15 @@ public:
 	FNoolithPostProcess UpdatePostEffectors(float DeltaSeconds);
 	FNoolithWeaponFrame UpdateWeapon(float DeltaSeconds, const FVector& Eye, const FVector& Direction, const FNoolithShooterState& State);
 	/** A hit on the player (a bullet, an anomaly, a fall): the belt's artefacts, the outfit, the immunities. */
-	FNoolithActorStatus HitActor(const noolith::game::Hit& Hit);
+	FNoolithActorStatus HitActor(const NoolithHit& Hit);
 	/** The chance a bullet at the player really hits (hit_probability for the difficulty). */
 	float GetActorHitProbability() const;
 	/** The world's ballistics ([bullet_manager]; Shadow of Chernobyl's shooting rules for its data). */
-	const noolith::game::BallisticsConfig& GetBallistics() const;
-	/** The game's system.ltx (nullptr before it's read). */
-	const noolith::Ini* GetSystemIni() const;
-	/** g_game_difficulty: the actor's immunities and the hit power of its weapons. */
-	void SetDifficulty(noolith::game::Difficulty Difficulty);
+	const NoolithBallistics& GetBallistics() const;
+	/** The game's system.ltx with the item configs (nullptr before it's read); owned here. */
+	const NoolithIni* GetSystemIni() const;
+	/** g_game_difficulty (0 novice .. 3 master): the actor's immunities and the hit power of its weapons. */
+	void SetDifficulty(int32 Difficulty);
 
 	/** The HUD over the level (with the inventory and PDA its keys open): on while a level is played. */
 	void SetGameUiActive(bool bActive);
@@ -364,10 +347,18 @@ public:
 	/** Items the player threw out (ids in the game's world), for the front end to place; emptied by the call. */
 	TArray<uint32> TakeDroppedItems();
 
-	// --- Items lying in the world (NoolithData/Game/World.h) --------------------------------------
+	// --- Items lying in the world -------------------------------------------------------------------
 
-	/** The items lying in the levels, and what the player took of the levels' own. */
-	noolith::game::World& GetGameWorld() const;
+	/** The items lying in the world's level now. */
+	TArray<FNoolithWorldItem> GetWorldItems() const;
+	bool FindWorldItem(uint32 Id, FNoolithWorldItem& Out) const;
+	/** One of the level's own items (SpawnKey "zaton:1234"): its id, or 0 if the player took it before. */
+	uint32 AddSpawnedWorldItem(const FString& Section, const FString& SpawnKey, const float Position[3]);
+	/** A new item put into the level: its id. */
+	uint32 AddNewWorldItem(const FString& Section, const float Position[3]);
+	void TakeWorldItem(uint32 Id);
+	/** Where an item lies now (it fell, rolled, was pushed). */
+	void MoveWorldItem(uint32 Id, const float Position[3]);
 	/** The level being played: its dropped items come back, its taken ones stay taken. */
 	void SetWorldLevel(const FString& Level);
 	/**
@@ -430,17 +421,18 @@ public:
 	void Advance(float DeltaSeconds);
 
 	/**
-	 * A level object comes in: bound to its section's script_binding (CScriptBinder), its binder's
-	 * reload, reinit and net_spawn run. Position and direction in Unreal space (cm). Null if the id
-	 * is taken, or if the script refused to spawn it (it's destroyed then, as in X-Ray).
+	 * A level object comes in, named by its id: bound to its section's script_binding
+	 * (CScriptBinder), its binder's reload, reinit and net_spawn run. Position and direction in
+	 * Unreal space (cm). False if the id is taken, or if the script refused to spawn it (it's
+	 * destroyed then, as in X-Ray).
 	 */
-	FNoolithScriptObject* SpawnObject(uint16 Id, const FString& Name, const FString& Section, const FVector& Position, const FVector& Direction);
+	bool SpawnObject(uint16 Id, const FString& Name, const FString& Section, const FVector& Position, const FVector& Direction);
 	/** A frame of the object: its binder's update, by the time of the last Advance. */
-	void UpdateObject(FNoolithScriptObject* Object, const FVector& Position, const FVector& Direction);
-	/** The object goes (its binder's net_destroy first); the pointer is gone after this. */
-	void DestroyObject(FNoolithScriptObject* Object);
+	void UpdateObject(uint16 Id, const FVector& Position, const FVector& Direction);
+	/** The object goes (its binder's net_destroy first). */
+	void DestroyObject(uint16 Id);
 	/** The object's script is running (it has one, and no error stopped it). */
-	bool IsObjectRunning(const FNoolithScriptObject* Object) const;
+	bool IsObjectRunning(uint16 Id) const;
 
 	/** Where print() and log() go; the log when unset. */
 	TFunction<void(const FString&)> PrintHandler;
@@ -464,9 +456,15 @@ public:
 	static FVector FromXray(const float In[3], float Scale = 100.0f);
 
 private:
-	friend class FNoolithScriptHost;
+	friend struct FNoolithScriptHostCalls;
+	/** The player's game for this engine's data, kept across engines (levels, script restarts). */
+	NoolithGame* Game() const;
+
 	FString DataDir;
-	TUniquePtr<class FNoolithScriptHost> Host;
-	TUniquePtr<noolith::script::Engine> Engine;
+	NoolithEngine* Engine = nullptr;
 	bool bGameStarted = false;
+	/** The frame's delta in whole milliseconds (X-Ray's Device.dwTimeDelta), for the objects and the simulation. */
+	uint32 DeltaMs = 0;
+	mutable NoolithBallistics Ballistics = {};
+	mutable NoolithIni* SystemIni = nullptr;
 };
