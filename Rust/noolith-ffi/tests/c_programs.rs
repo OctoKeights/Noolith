@@ -263,7 +263,10 @@ fn the_header_from_cpp_as_unreal_uses_it() {
     )]);
     let text = "#include \"models\\light.ltx\"\n[torch_definition]:light_base\ncolor_r2 = 0.9, 0.8, 0.7\nspot_texture = internal\\internal_light_attclip\n";
     let printed = String::from_utf8(run(&program, &[text, &dir.to_string_lossy()])).unwrap();
-    assert_eq!(printed, "color_r2 = 0.9,0.8,0.7\ncolor = 1,0.5,0.25\nrange = 30\nspot_texture = internal\\internal_light_attclip\nmissing: none\n");
+    assert_eq!(
+        printed,
+        "color_r2 = 0.9,0.8,0.7\ncolor = 1,0.5,0.25\nrange = 30\nspot_texture = internal\\internal_light_attclip\nmissing: none\n"
+    );
 }
 
 /// Makes a small made-up game: a binder, a section using it and alife.ltx's
@@ -323,7 +326,9 @@ fn the_harness_over_the_interface_is_the_rust_one() {
         .unwrap()
         .join("noolith-script-harness");
     if !rust.exists() {
-        eprintln!("skipped: no noolith-script-harness beside the tests (cargo build --release -p noolith-script)");
+        eprintln!(
+            "skipped: no noolith-script-harness beside the tests (cargo build --release -p noolith-script)"
+        );
         return;
     }
     let Some(program) = build("harness") else {
@@ -415,7 +420,7 @@ fn the_players_game_through_the_interface() {
 /// Returns what tests/c/combat.c prints, done with the data crate directly.
 fn combat_direct(system: &str, gamemtl: &str) -> String {
     use noolith_data::game::combat::{
-        random_int, seed_game_random, ArmorFormula, BoneProtections, EntityCondition, HitType,
+        ArmorFormula, BoneProtections, EntityCondition, HitType, random_int, seed_game_random,
     };
     use noolith_data::game::weapon::{BallisticsConfig, Bullet, Impact, Shot};
     use noolith_data::game_materials::GameMaterialLibrary;
@@ -856,8 +861,8 @@ fn saved_games_through_the_interface() {
 fn weather_direct(config_dir: &str) -> String {
     use noolith_data::text::format_g;
     use noolith_data::weather::{
-        parse_game_time, pick_dynamic_weather, weather_hour_changed, WeatherConfigs, WeatherCycle,
-        WeatherMix, WeatherVec3, WEATHER_DAY_LENGTH,
+        WEATHER_DAY_LENGTH, WeatherConfigs, WeatherCycle, WeatherMix, WeatherVec3, parse_game_time,
+        pick_dynamic_weather, weather_hour_changed,
     };
     use std::fmt::Write;
     let g = |v: f32| format_g(f64::from(v), 9);
@@ -1054,7 +1059,15 @@ fn the_weather_through_the_interface_is_the_rusts() {
         let direct = weather_direct(&dir);
         assert_eq!(through, direct, "{dir}");
         if i == 0 {
-            for wanted in ["weathers 2: default_clear default_rain\n", "clock 1: x6 from 19800\n", "dynamic 1: default_clear default_clear", " default_rain default_rain\n", "channel 2 sounds, 5..40 m, 1000000 2000000 3000000 4000000: ambient\\bird1 ambient\\bird2\n", "  channel 1 sounds", " turning to default_rain 1\n"] {
+            for wanted in [
+                "weathers 2: default_clear default_rain\n",
+                "clock 1: x6 from 19800\n",
+                "dynamic 1: default_clear default_clear",
+                " default_rain default_rain\n",
+                "channel 2 sounds, 5..40 m, 1000000 2000000 3000000 4000000: ambient\\bird1 ambient\\bird2\n",
+                "  channel 1 sounds",
+                " turning to default_rain 1\n",
+            ] {
                 assert!(through.contains(wanted), "no \"{wanted}\" in:\n{through}");
             }
         }
@@ -1097,7 +1110,7 @@ fn sounds_direct(files: &[PathBuf]) -> String {
 fn environments_direct(library_file: &Path, geometry_file: Option<&Path>) -> String {
     use noolith_data::mesh::to_unreal;
     use noolith_data::sound_environment::{
-        to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary,
+        SoundEnvironmentGeometry, SoundEnvironmentLibrary, to_reverb,
     };
     use noolith_data::text::format_g;
     use std::fmt::Write;
@@ -1752,7 +1765,7 @@ fn light_animations_through_the_interface_are_the_rusts() {
 /// decode whatever their bits say), each role, and files that don't decode.
 #[test]
 fn textures_through_the_interface_are_the_rusts() {
-    use noolith_data::texture::{write_ntex, NtexMip, PixelFormat, TextureImage, TextureRole};
+    use noolith_data::texture::{NtexMip, PixelFormat, TextureImage, TextureRole, write_ntex};
     use noolith_data::texture_enhance::decode_ntex;
     let Some(program) = build("texture") else {
         return;
@@ -2171,7 +2184,7 @@ fn the_headers_types_have_names_of_their_own() {
     }
     let twice: Vec<_> = seen
         .iter()
-        .filter(|(_, &n)| n > 1)
+        .filter(|&(_, &n)| n > 1)
         .map(|(name, _)| name.clone())
         .collect();
     assert!(twice.is_empty(), "declared twice: {twice:?}");
@@ -2181,9 +2194,9 @@ fn the_headers_types_have_names_of_their_own() {
 /// Returns what tests/c/zone.c prints of a level's zones, done with the data
 /// crate directly.
 fn zones_direct(system: &str, level_spawn: &Path) -> String {
-    use noolith_data::game::anomaly::{zone_kind_of, Zone, ZoneFrame, ZoneLiftKind, ZoneObject};
+    use noolith_data::game::anomaly::{Zone, ZoneFrame, ZoneLiftKind, ZoneObject, zone_kind_of};
     use noolith_data::game::combat::seed_game_random;
-    use noolith_data::game::server_entities::{read_zone_spawn_state, ZoneSpawnState};
+    use noolith_data::game::server_entities::{ZoneSpawnState, read_zone_spawn_state};
     use noolith_data::level_spawn::read_level_spawn;
     use noolith_data::text::{format_g, lower};
     use std::fmt::Write;
@@ -2503,7 +2516,7 @@ fn particles_direct(file: &Path) -> String {
     use noolith_data::particles::{
         PVec, ParticleEffectDef, ParticleLibrary, ParticlePlayer, ParticleRayPick,
     };
-    use noolith_data::particles_gpu::{region_ray_pick, ParticleCollisionRegion};
+    use noolith_data::particles_gpu::{ParticleCollisionRegion, region_ray_pick};
     use noolith_data::text::format_g;
     use std::fmt::Write;
     use std::sync::Arc;
@@ -3091,10 +3104,10 @@ fn the_headers_gpu_numbers_are_the_data_crates() {
 /// Returns what tests/c/convert.c prints, done with the data crate directly.
 fn convert_direct(args: &[&str]) -> String {
     use noolith_data::conversion::{
-        convert_install, converted_from, read_data_status, step_from_name, step_name,
-        ConversionOptions, DataState, CONVERTER_VERSION, PHYSICS_VERSION,
+        CONVERTER_VERSION, ConversionOptions, DataState, PHYSICS_VERSION, convert_install,
+        converted_from, read_data_status, step_from_name, step_name,
     };
-    use noolith_data::game_install::{identify_install, GameInstall};
+    use noolith_data::game_install::{GameInstall, identify_install};
     use noolith_data::vfs::Vfs;
     use std::fmt::Write;
     let install = |i: &GameInstall| {

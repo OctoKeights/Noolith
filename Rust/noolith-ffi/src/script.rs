@@ -12,7 +12,7 @@
 //! The engine belongs to the thread that made it. The host's functions are
 //! called while the engine works and must not call the engine back.
 
-use crate::{each_text, guard, Kept, NoolithBuffer, NoolithEachStr, NoolithStr};
+use crate::{Kept, NoolithBuffer, NoolithEachStr, NoolithStr, each_text, guard};
 use noolith_data::text::{from_game_bytes, to_game_bytes};
 use noolith_script::engine::{DiskHost, Engine, FrameInfo, Host, LogLevel, SoundPlay};
 use noolith_script::game_object::ObjectSpawn;
@@ -281,10 +281,8 @@ impl Host for FfiHost {
         let config = path.len() > 4
             && path.is_char_boundary(path.len() - 4)
             && path[path.len() - 4..].eq_ignore_ascii_case(".ltx");
-        if config {
-            if let Some(kept) = self.state.configs.borrow().get(path) {
-                return kept.clone();
-            }
+        if config && let Some(kept) = self.state.configs.borrow().get(path) {
+            return kept.clone();
         }
         let read = self.disk.read_file(path);
         if config {
@@ -619,7 +617,8 @@ pub struct NoolithEngine {
 }
 
 unsafe fn engine<'a>(handle: *const NoolithEngine) -> Result<&'a NoolithEngine, String> {
-    handle.as_ref().ok_or_else(|| "no engine".to_string())
+    // SAFETY: the callers pass null or a live handle, as noolith.h asks.
+    unsafe { handle.as_ref().ok_or_else(|| "no engine".to_string()) }
 }
 
 /// Runs `f` on the engine. The engine is shared, as it changes itself through
@@ -629,14 +628,17 @@ unsafe fn with<T>(
     failed: T,
     f: impl FnOnce(&NoolithEngine, &Engine) -> Result<T, String>,
 ) -> T {
-    guard(failed, || {
-        let handle = engine(handle)?;
-        let engine = handle
-            .engine
-            .try_borrow()
-            .map_err(|_| "the engine was called from inside itself".to_string())?;
-        f(handle, &engine)
-    })
+    // SAFETY: the callers pass null or a live handle, as noolith.h asks.
+    unsafe {
+        guard(failed, || {
+            let handle = engine(handle)?;
+            let engine = handle
+                .engine
+                .try_borrow()
+                .map_err(|_| "the engine was called from inside itself".to_string())?;
+            f(handle, &engine)
+        })
+    }
 }
 
 /// Makes a script engine over a converted game's data folder (UTF-8). `flags`
@@ -645,69 +647,72 @@ unsafe fn with<T>(
 ///
 /// # Safety
 /// Every pointer of the interface is null or valid, as the header says.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_new(
     data_dir: NoolithStr,
     host: *const NoolithScriptHost,
     flags: u32,
 ) -> *mut NoolithEngine {
-    guard(std::ptr::null_mut(), || {
-        let table = host.as_ref().copied().unwrap_or(NoolithScriptHost {
-            user: std::ptr::null_mut(),
-            log: None,
-            time_global: None,
-            game_time: None,
-            time_of_day: None,
-            camera: None,
-            execute_console: None,
-            console_variable_changed: None,
-            read_user_config: None,
-            write_user_config: None,
-            saves_dir: None,
-            play_ui_sound: None,
-            texture_size: None,
-            set_weather: None,
-            weather_name: None,
-            set_input_enabled: None,
-            post_process_effector: None,
-            set_paused: None,
-            is_paused: None,
-            start_sound: None,
-            update_sound: None,
-            stop_sound: None,
-            sound_playing: None,
-            sound_length: None,
-            start_particles: None,
-            move_particles: None,
-            stop_particles: None,
-            remove_particles: None,
-            particles_playing: None,
-            particles_looped: None,
-        });
-        let data_dir = data_dir.path();
-        let state = Rc::new(HostState {
-            data_dir: data_dir.clone(),
-            ..HostState::default()
-        });
-        let disk = DiskHost::default();
-        disk.assume_sounds
-            .set(flags & NOOLITH_ENGINE_ASSUME_SOUNDS != 0);
-        let assumed = disk.assumed.clone();
-        let host = FfiHost {
-            table,
-            disk,
-            state: state.clone(),
-        };
-        let engine = Engine::new(Box::new(host), &data_dir);
-        *state.config_dir.borrow_mut() = engine.config_dir().to_string();
-        Ok(Box::into_raw(Box::new(NoolithEngine {
-            engine: RefCell::new(engine),
-            state,
-            assumed,
-            kept: Kept::default(),
-            draw: RefCell::default(),
-        })))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            let table = host.as_ref().copied().unwrap_or(NoolithScriptHost {
+                user: std::ptr::null_mut(),
+                log: None,
+                time_global: None,
+                game_time: None,
+                time_of_day: None,
+                camera: None,
+                execute_console: None,
+                console_variable_changed: None,
+                read_user_config: None,
+                write_user_config: None,
+                saves_dir: None,
+                play_ui_sound: None,
+                texture_size: None,
+                set_weather: None,
+                weather_name: None,
+                set_input_enabled: None,
+                post_process_effector: None,
+                set_paused: None,
+                is_paused: None,
+                start_sound: None,
+                update_sound: None,
+                stop_sound: None,
+                sound_playing: None,
+                sound_length: None,
+                start_particles: None,
+                move_particles: None,
+                stop_particles: None,
+                remove_particles: None,
+                particles_playing: None,
+                particles_looped: None,
+            });
+            let data_dir = data_dir.path();
+            let state = Rc::new(HostState {
+                data_dir: data_dir.clone(),
+                ..HostState::default()
+            });
+            let disk = DiskHost::default();
+            disk.assume_sounds
+                .set(flags & NOOLITH_ENGINE_ASSUME_SOUNDS != 0);
+            let assumed = disk.assumed.clone();
+            let host = FfiHost {
+                table,
+                disk,
+                state: state.clone(),
+            };
+            let engine = Engine::new(Box::new(host), &data_dir);
+            *state.config_dir.borrow_mut() = engine.config_dir().to_string();
+            Ok(Box::into_raw(Box::new(NoolithEngine {
+                engine: RefCell::new(engine),
+                state,
+                assumed,
+                kept: Kept::default(),
+                draw: RefCell::default(),
+            })))
+        })
+    }
 }
 
 /// Closes the engine. The scripts' objects are destroyed first (their
@@ -716,13 +721,16 @@ pub unsafe extern "C" fn noolith_engine_new(
 ///
 /// # Safety
 /// `engine` is null or a handle not yet freed, and not in use.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_free(engine: *mut NoolithEngine) {
-    if !engine.is_null() {
-        guard((), || {
-            drop(Box::from_raw(engine));
-            Ok(())
-        });
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if !engine.is_null() {
+            guard((), || {
+                drop(Box::from_raw(engine));
+                Ok(())
+            });
+        }
     }
 }
 
@@ -732,23 +740,27 @@ pub unsafe extern "C" fn noolith_engine_free(engine: *mut NoolithEngine) {
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_start(handle: *mut NoolithEngine) -> bool {
-    guard(false, || {
-        let handle = engine(handle)?;
-        let mut engine = handle
-            .engine
-            .try_borrow_mut()
-            .map_err(|_| "the engine was called from inside itself".to_string())?;
-        Ok(engine.start())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let handle = engine(handle)?;
+            let mut engine = handle
+                .engine
+                .try_borrow_mut()
+                .map_err(|_| "the engine was called from inside itself".to_string())?;
+            Ok(engine.start())
+        })
+    }
 }
 
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_is_started(handle: *const NoolithEngine) -> bool {
-    with(handle, false, |_, e| Ok(e.is_started()))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, false, |_, e| Ok(e.is_started())) }
 }
 
 /// Moves the engine's own clock (`time_global`, when the host has none) on by
@@ -756,17 +768,20 @@ pub unsafe extern "C" fn noolith_engine_is_started(handle: *const NoolithEngine)
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_advance(handle: *const NoolithEngine, delta_seconds: f32) {
-    with(handle, (), |h, _| {
-        let delta = delta_seconds.max(0.0);
-        let ms = (delta * 1000.0).round() as u32;
-        h.state.delta_seconds.set(delta);
-        h.state.delta_ms.set(ms);
-        h.state.clock.set(h.state.clock.get().wrapping_add(ms));
-        h.state.frame.set(h.state.frame.get().wrapping_add(1));
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |h, _| {
+            let delta = delta_seconds.max(0.0);
+            let ms = (delta * 1000.0).round() as u32;
+            h.state.delta_seconds.set(delta);
+            h.state.delta_ms.set(ms);
+            h.state.clock.set(h.state.clock.get().wrapping_add(ms));
+            h.state.frame.set(h.state.frame.get().wrapping_add(1));
+            Ok(())
+        })
+    }
 }
 
 /// Returns how many sounds were taken as present
@@ -774,9 +789,10 @@ pub unsafe extern "C" fn noolith_engine_advance(handle: *const NoolithEngine, de
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_sounds_assumed(handle: *const NoolithEngine) -> u32 {
-    with(handle, 0, |h, _| Ok(h.assumed.get()))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, 0, |h, _| Ok(h.assumed.get())) }
 }
 
 /// Sets the level being played, such as "zaton": `level.name()`, and where a
@@ -784,15 +800,18 @@ pub unsafe extern "C" fn noolith_engine_sounds_assumed(handle: *const NoolithEng
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_set_level_name(
     handle: *const NoolithEngine,
     level: NoolithStr,
 ) {
-    with(handle, (), |_, e| {
-        e.set_level_name(&level.game());
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |_, e| {
+            e.set_level_name(&level.game());
+            Ok(())
+        })
+    }
 }
 
 /// Starts a new game: the simulation made from all.spawn. Returns false, with
@@ -800,16 +819,18 @@ pub unsafe extern "C" fn noolith_engine_set_level_name(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_start_game(handle: *const NoolithEngine) -> bool {
-    with(handle, false, |_, e| e.start_game().map(|()| true))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, false, |_, e| e.start_game().map(|()| true)) }
 }
 
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_has_alife(handle: *const NoolithEngine) -> bool {
-    with(handle, false, |_, e| Ok(e.alife().is_some()))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, false, |_, e| Ok(e.alife().is_some())) }
 }
 
 /// Makes the player as a new game makes them (the actor's things, money and
@@ -817,23 +838,26 @@ pub unsafe extern "C" fn noolith_engine_has_alife(handle: *const NoolithEngine) 
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_new_game_actor(handle: *const NoolithEngine) -> bool {
-    with(handle, false, |_, e| {
-        let system = Rc::new(e.system_ini().borrow().clone());
-        let catalogue = Rc::new(noolith_data::game::items::ItemCatalogue::new(Some(system)));
-        let actor = Rc::new(RefCell::new(noolith_data::game::actor::Actor::default()));
-        {
-            let read = |path: &str| {
-                e.host()
-                    .read_file(&format!("{}/{}", e.config_dir(), path.replace('\\', "/")))
-                    .map(|bytes| from_game_bytes(&bytes))
-            };
-            actor.borrow_mut().new_game(&catalogue, Some(&read));
-        }
-        e.set_game_actor(Some(actor));
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            let system = Rc::new(e.system_ini().borrow().clone());
+            let catalogue = Rc::new(noolith_data::game::items::ItemCatalogue::new(Some(system)));
+            let actor = Rc::new(RefCell::new(noolith_data::game::actor::Actor::default()));
+            {
+                let read = |path: &str| {
+                    e.host()
+                        .read_file(&format!("{}/{}", e.config_dir(), path.replace('\\', "/")))
+                        .map(|bytes| from_game_bytes(&bytes))
+                };
+                actor.borrow_mut().new_game(&catalogue, Some(&read));
+            }
+            e.set_game_actor(Some(actor));
+            Ok(true)
+        })
+    }
 }
 
 /// Runs Lua as a chunk of the global namespace, and gives what it returns to
@@ -841,20 +865,23 @@ pub unsafe extern "C" fn noolith_engine_new_game_actor(handle: *const NoolithEng
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_run_string(
     handle: *const NoolithEngine,
     code: NoolithStr,
     each: NoolithEachStr,
     user: *mut c_void,
 ) -> bool {
-    with(handle, false, |_, e| {
-        let results = e.run_string(&code.game())?;
-        for r in &results {
-            each_text(each, user, r);
-        }
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            let results = e.run_string(&code.game())?;
+            for r in &results {
+                each_text(each, user, r);
+            }
+            Ok(true)
+        })
+    }
 }
 
 /// Gives the game's scripts to `each` by name (lower case, sorted), as the
@@ -862,18 +889,21 @@ pub unsafe extern "C" fn noolith_engine_run_string(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_each_script_name(
     handle: *const NoolithEngine,
     each: NoolithEachStr,
     user: *mut c_void,
 ) {
-    with(handle, (), |_, e| {
-        for name in e.script_names() {
-            each_text(each, user, &name);
-        }
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |_, e| {
+            for name in e.script_names() {
+                each_text(each, user, &name);
+            }
+            Ok(())
+        })
+    }
 }
 
 /// Compiles a script in its namespace without running it. Returns false, with
@@ -881,14 +911,17 @@ pub unsafe extern "C" fn noolith_engine_each_script_name(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_compile_script(
     handle: *const NoolithEngine,
     name: NoolithStr,
 ) -> bool {
-    with(handle, false, |_, e| {
-        e.compile_script(&name.game()).map(|()| true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            e.compile_script(&name.game()).map(|()| true)
+        })
+    }
 }
 
 /// Runs a script's top level in its namespace, even if it ran already. Returns
@@ -896,14 +929,17 @@ pub unsafe extern "C" fn noolith_engine_compile_script(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_run_script(
     handle: *const NoolithEngine,
     name: NoolithStr,
 ) -> bool {
-    with(handle, false, |_, e| {
-        e.run_script(&name.game()).map(|()| true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            e.run_script(&name.game()).map(|()| true)
+        })
+    }
 }
 
 /// Calls a function by its full name, such as "xr_logic.foo", without
@@ -911,14 +947,17 @@ pub unsafe extern "C" fn noolith_engine_run_script(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_call_function(
     handle: *const NoolithEngine,
     name: NoolithStr,
 ) -> bool {
-    with(handle, false, |_, e| {
-        e.call_function(&name.game()).map(|()| true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            e.call_function(&name.game()).map(|()| true)
+        })
+    }
 }
 
 /// Starts one of the UI's tutorials from game_tutorials.xml, such as
@@ -928,12 +967,13 @@ pub unsafe extern "C" fn noolith_engine_call_function(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_start_tutorial(
     handle: *const NoolithEngine,
     name: NoolithStr,
 ) -> bool {
-    with(handle, false, |_, e| Ok(e.start_tutorial(&name.game())))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, false, |_, e| Ok(e.start_tutorial(&name.game()))) }
 }
 
 /// Runs a console command: the engine's own, the key bindings, or else the
@@ -941,15 +981,18 @@ pub unsafe extern "C" fn noolith_engine_start_tutorial(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_execute_console(
     handle: *const NoolithEngine,
     command: NoolithStr,
 ) {
-    with(handle, (), |_, e| {
-        e.execute_console(&command.game());
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |_, e| {
+            e.execute_console(&command.game());
+            Ok(())
+        })
+    }
 }
 
 /// An object on the level (the actor, a person or an item) as the engine knows
@@ -972,23 +1015,26 @@ pub struct NoolithObjectSpawn {
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_spawn_object(
     handle: *const NoolithEngine,
     spawn: *const NoolithObjectSpawn,
 ) -> bool {
-    with(handle, false, |_, e| {
-        let spawn = spawn.as_ref().ok_or("no spawn")?;
-        let made = e.spawn_object(ObjectSpawn {
-            id: spawn.id,
-            name: spawn.name.game(),
-            section: spawn.section.game(),
-            clsid: spawn.clsid,
-            position: spawn.position,
-            direction: spawn.direction,
-        });
-        Ok(made.is_some())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            let spawn = spawn.as_ref().ok_or("no spawn")?;
+            let made = e.spawn_object(ObjectSpawn {
+                id: spawn.id,
+                name: spawn.name.game(),
+                section: spawn.section.game(),
+                clsid: spawn.clsid,
+                position: spawn.position,
+                direction: spawn.direction,
+            });
+            Ok(made.is_some())
+        })
+    }
 }
 
 /// Sets where an object on the level is now. Its binder's update runs when it
@@ -996,7 +1042,7 @@ pub unsafe extern "C" fn noolith_engine_spawn_object(
 ///
 /// # Safety
 /// As [`noolith_engine_new`]; `position` and `direction` point at three floats.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_update_object(
     handle: *const NoolithEngine,
     id: u16,
@@ -1004,44 +1050,51 @@ pub unsafe extern "C" fn noolith_engine_update_object(
     position: *const f32,
     direction: *const f32,
 ) -> bool {
-    with(handle, false, |_, e| {
-        let (Some(position), Some(direction)) = (
-            position.cast::<[f32; 3]>().as_ref(),
-            direction.cast::<[f32; 3]>().as_ref(),
-        ) else {
-            return Err("no position".to_string());
-        };
-        let Some(object) = e.find_object(id) else {
-            return Ok(false);
-        };
-        e.update_object(&object, delta_ms, *position, *direction);
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            let (Some(position), Some(direction)) = (
+                position.cast::<[f32; 3]>().as_ref(),
+                direction.cast::<[f32; 3]>().as_ref(),
+            ) else {
+                return Err("no position".to_string());
+            };
+            let Some(object) = e.find_object(id) else {
+                return Ok(false);
+            };
+            e.update_object(&object, delta_ms, *position, *direction);
+            Ok(true)
+        })
+    }
 }
 
 /// Takes an object off the level (`net_destroy` runs).
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_destroy_object(
     handle: *const NoolithEngine,
     id: u16,
 ) -> bool {
-    with(handle, false, |_, e| {
-        let Some(object) = e.find_object(id) else {
-            return Ok(false);
-        };
-        e.destroy_object(&object);
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            let Some(object) = e.find_object(id) else {
+                return Ok(false);
+            };
+            e.destroy_object(&object);
+            Ok(true)
+        })
+    }
 }
 
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_has_object(handle: *const NoolithEngine, id: u16) -> bool {
-    with(handle, false, |_, e| Ok(e.find_object(id).is_some()))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, false, |_, e| Ok(e.find_object(id).is_some())) }
 }
 
 /// Returns whether an object's scripts are running: it is on the level and its
@@ -1049,27 +1102,33 @@ pub unsafe extern "C" fn noolith_engine_has_object(handle: *const NoolithEngine,
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_object_running(
     handle: *const NoolithEngine,
     id: u16,
 ) -> bool {
-    with(handle, false, |_, e| {
-        Ok(e.find_object(id)
-            .is_some_and(|object| e.object_running(&object.borrow())))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |_, e| {
+            Ok(e.find_object(id)
+                .is_some_and(|object| e.object_running(&object.borrow())))
+        })
+    }
 }
 
 /// Runs the simulation's frame, and the level's objects'.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_update_alife(handle: *const NoolithEngine, delta_ms: u32) {
-    with(handle, (), |_, e| {
-        e.update_alife(delta_ms);
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |_, e| {
+            e.update_alife(delta_ms);
+            Ok(())
+        })
+    }
 }
 
 /// Where an online person or monster is this frame, walking the level. X-Ray
@@ -1093,28 +1152,31 @@ pub type NoolithEachPose =
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_each_creature_pose(
     handle: *const NoolithEngine,
     each: NoolithEachPose,
     user: *mut c_void,
 ) -> usize {
-    with(handle, 0, |_, e| {
-        let Some(alife) = e.alife() else { return Ok(0) };
-        let poses = alife.online_poses();
-        if let Some(each) = each {
-            for p in &poses {
-                let pose = NoolithCreaturePose {
-                    id: p.id,
-                    position: [p.position.x, p.position.y, p.position.z],
-                    heading: p.heading,
-                    movement: p.movement,
-                };
-                each(user, &pose);
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, 0, |_, e| {
+            let Some(alife) = e.alife() else { return Ok(0) };
+            let poses = alife.online_poses();
+            if let Some(each) = each {
+                for p in &poses {
+                    let pose = NoolithCreaturePose {
+                        id: p.id,
+                        position: [p.position.x, p.position.y, p.position.z],
+                        heading: p.heading,
+                        movement: p.movement,
+                    };
+                    each(user, &pose);
+                }
             }
-        }
-        Ok(poses.len())
-    })
+            Ok(poses.len())
+        })
+    }
 }
 
 /// A person or monster of the simulation coming onto the level or leaving it.
@@ -1146,51 +1208,58 @@ pub type NoolithEachSwitch =
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_take_alife_switches(
     handle: *const NoolithEngine,
     each: NoolithEachSwitch,
     user: *mut c_void,
 ) -> usize {
-    with(handle, 0, |_, e| {
-        let switches: Vec<_> = e.alife_switches.borrow_mut().drain(..).collect();
-        if let Some(each) = each {
-            for s in &switches {
-                let (name, section, visual) = (game(&s.name), game(&s.section), game(&s.visual));
-                let c = NoolithALifeSwitch {
-                    id: s.id,
-                    online: s.online,
-                    name: NoolithStr::of(&name),
-                    section: NoolithStr::of(&section),
-                    visual: NoolithStr::of(&visual),
-                    position: s.position,
-                    heading: s.heading,
-                    alive: s.alive,
-                    stalker: s.stalker,
-                    squad: s.squad,
-                    squad_index: s.squad_index,
-                };
-                each(user, &c);
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, 0, |_, e| {
+            let switches: Vec<_> = e.alife_switches.borrow_mut().drain(..).collect();
+            if let Some(each) = each {
+                for s in &switches {
+                    let (name, section, visual) =
+                        (game(&s.name), game(&s.section), game(&s.visual));
+                    let c = NoolithALifeSwitch {
+                        id: s.id,
+                        online: s.online,
+                        name: NoolithStr::of(&name),
+                        section: NoolithStr::of(&section),
+                        visual: NoolithStr::of(&visual),
+                        position: s.position,
+                        heading: s.heading,
+                        alive: s.alive,
+                        stalker: s.stalker,
+                        squad: s.squad,
+                        squad_index: s.squad_index,
+                    };
+                    each(user, &c);
+                }
             }
-        }
-        Ok(switches.len())
-    })
+            Ok(switches.len())
+        })
+    }
 }
 
 /// Tells the simulation an object died. `killer` is 65535 for none.
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_alife_died(
     handle: *const NoolithEngine,
     id: u16,
     killer: u16,
 ) {
-    with(handle, (), |_, e| {
-        e.alife_died(id, killer);
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |_, e| {
+            e.alife_died(id, killer);
+            Ok(())
+        })
+    }
 }
 
 /// Returns one line on the simulation: its objects, those online and those on
@@ -1198,11 +1267,14 @@ pub unsafe extern "C" fn noolith_engine_alife_died(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_describe_alife(handle: *const NoolithEngine) -> NoolithStr {
-    with(handle, NoolithStr::EMPTY, |h, e| {
-        Ok(h.kept.keep([&e.describe_alife()])[0])
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, NoolithStr::EMPTY, |h, e| {
+            Ok(h.kept.keep([&e.describe_alife()])[0])
+        })
+    }
 }
 
 /// What the post-process effectors make of the picture this frame (`SPPInfo`).
@@ -1233,45 +1305,49 @@ pub struct NoolithPostProcess {
 ///
 /// # Safety
 /// As [`noolith_engine_new`]; `out` may be null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_update_post_effectors(
     handle: *const NoolithEngine,
     delta_seconds: f32,
     out: *mut NoolithPostProcess,
 ) -> bool {
-    with(handle, false, |h, e| {
-        let now = e.update_post_effectors(delta_seconds);
-        if let Some(out) = out.as_mut() {
-            let [map1, map2] = h.kept.keep([&now.color_map1, &now.color_map2]);
-            *out = NoolithPostProcess {
-                blur: now.blur,
-                gray: now.gray,
-                duality_h: now.duality_h,
-                duality_v: now.duality_v,
-                noise_intensity: now.noise_intensity,
-                noise_grain: now.noise_grain,
-                noise_fps: now.noise_fps,
-                color_base: now.color_base,
-                color_gray: now.color_gray,
-                color_add: now.color_add,
-                color_map1: map1,
-                color_map2: map2,
-                color_map_influence: now.color_map_influence,
-                color_map_interpolate: now.color_map_interpolate,
-                identity: now.is_identity(1e-4),
-            };
-        }
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, false, |h, e| {
+            let now = e.update_post_effectors(delta_seconds);
+            if let Some(out) = out.as_mut() {
+                let [map1, map2] = h.kept.keep([&now.color_map1, &now.color_map2]);
+                *out = NoolithPostProcess {
+                    blur: now.blur,
+                    gray: now.gray,
+                    duality_h: now.duality_h,
+                    duality_v: now.duality_v,
+                    noise_intensity: now.noise_intensity,
+                    noise_grain: now.noise_grain,
+                    noise_fps: now.noise_fps,
+                    color_base: now.color_base,
+                    color_gray: now.color_gray,
+                    color_add: now.color_add,
+                    color_map1: map1,
+                    color_map2: map2,
+                    color_map_influence: now.color_map_influence,
+                    color_map_interpolate: now.color_map_interpolate,
+                    identity: now.is_identity(1e-4),
+                };
+            }
+            Ok(true)
+        })
+    }
 }
 
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_post_effectors_playing(
     handle: *const NoolithEngine,
 ) -> usize {
-    with(handle, 0, |_, e| Ok(e.post_effectors_playing()))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, 0, |_, e| Ok(e.post_effectors_playing())) }
 }
 
 pub type NoolithEachTask =
@@ -1282,23 +1358,26 @@ pub type NoolithEachTask =
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_each_task(
     handle: *const NoolithEngine,
     each: NoolithEachTask,
     user: *mut c_void,
 ) -> usize {
-    with(handle, 0, |_, e| {
-        let tasks = e.tasks().tasks();
-        if let Some(each) = each {
-            for task in &tasks {
-                let t = task.borrow();
-                let id = game(&t.id);
-                each(user, NoolithStr::of(&id), t.root.state.0 as i32);
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, 0, |_, e| {
+            let tasks = e.tasks().tasks();
+            if let Some(each) = each {
+                for task in &tasks {
+                    let t = task.borrow();
+                    let id = game(&t.id);
+                    each(user, NoolithStr::of(&id), t.root.state.0 as i32);
+                }
             }
-        }
-        Ok(tasks.len())
-    })
+            Ok(tasks.len())
+        })
+    }
 }
 
 pub type NoolithEachNews =
@@ -1308,22 +1387,25 @@ pub type NoolithEachNews =
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_each_news(
     handle: *const NoolithEngine,
     each: NoolithEachNews,
     user: *mut c_void,
 ) -> usize {
-    with(handle, 0, |_, e| {
-        let news = e.news().borrow().all().to_vec();
-        if let Some(each) = each {
-            for n in &news {
-                let (caption, text) = (game(&n.caption), game(&n.text));
-                each(user, NoolithStr::of(&caption), NoolithStr::of(&text));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, 0, |_, e| {
+            let news = e.news().borrow().all().to_vec();
+            if let Some(each) = each {
+                for n in &news {
+                    let (caption, text) = (game(&n.caption), game(&n.text));
+                    each(user, NoolithStr::of(&caption), NoolithStr::of(&text));
+                }
             }
-        }
-        Ok(news.len())
-    })
+            Ok(news.len())
+        })
+    }
 }
 
 /// Gives the engine functions the scripts asked for that aren't ported, in
@@ -1331,19 +1413,22 @@ pub unsafe extern "C" fn noolith_engine_each_news(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_each_missing_api(
     handle: *const NoolithEngine,
     each: NoolithEachStr,
     user: *mut c_void,
 ) -> usize {
-    with(handle, 0, |_, e| {
-        let missing = e.missing_api();
-        for m in &missing {
-            each_text(each, user, m);
-        }
-        Ok(missing.len())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, 0, |_, e| {
+            let missing = e.missing_api();
+            for m in &missing {
+                each_text(each, user, m);
+            }
+            Ok(missing.len())
+        })
+    }
 }
 
 /// Starts the scripts' sampling profiler, which takes the call stack every
@@ -1351,22 +1436,26 @@ pub unsafe extern "C" fn noolith_engine_each_missing_api(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_start_profile(
     handle: *const NoolithEngine,
     interval_ms: i32,
 ) {
-    with(handle, (), |_, e| {
-        e.start_profile(interval_ms);
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |_, e| {
+            e.start_profile(interval_ms);
+            Ok(())
+        })
+    }
 }
 
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_is_profiling(handle: *const NoolithEngine) -> bool {
-    with(handle, false, |_, e| Ok(e.is_profiling()))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, false, |_, e| Ok(e.is_profiling())) }
 }
 
 /// Drops the ticks gathered while no script ran. Please call it before the
@@ -1374,12 +1463,15 @@ pub unsafe extern "C" fn noolith_engine_is_profiling(handle: *const NoolithEngin
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_drop_profile_gap(handle: *const NoolithEngine) {
-    with(handle, (), |_, e| {
-        e.drop_profile_gap();
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |_, e| {
+            e.drop_profile_gap();
+            Ok(())
+        })
+    }
 }
 
 /// Stops the profiler, and gives the samples taken, the summary (the busiest
@@ -1387,28 +1479,31 @@ pub unsafe extern "C" fn noolith_engine_drop_profile_gap(handle: *const NoolithE
 ///
 /// # Safety
 /// As [`noolith_engine_new`]; `summary` and `folded` may be null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_stop_profile(
     handle: *const NoolithEngine,
     top: usize,
     summary: *mut NoolithStr,
     folded: *mut NoolithStr,
 ) -> i32 {
-    with(handle, 0, |h, e| {
-        let report = e.stop_profile(top);
-        let [s, f] = h.kept.keep([&report.summary, &report.folded]);
-        if let Some(summary) = summary.as_mut() {
-            *summary = s;
-        }
-        if let Some(folded) = folded.as_mut() {
-            *folded = f;
-        }
-        Ok(report.samples)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, 0, |h, e| {
+            let report = e.stop_profile(top);
+            let [s, f] = h.kept.keep([&report.summary, &report.folded]);
+            if let Some(summary) = summary.as_mut() {
+                *summary = s;
+            }
+            if let Some(folded) = folded.as_mut() {
+                *folded = f;
+            }
+            Ok(report.samples)
+        })
+    }
 }
 
 /// Returns X-Ray's time of a date in ms (`generate_time`).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn noolith_xray_generate_time(
     year: u32,
     month: u32,
@@ -1430,24 +1525,28 @@ pub extern "C" fn noolith_xray_generate_time(
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_set_game_ui_active(
     handle: *const NoolithEngine,
     active: bool,
 ) {
-    with(handle, (), |_, e| {
-        e.set_game_ui_active(active);
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, (), |_, e| {
+            e.set_game_ui_active(active);
+            Ok(())
+        })
+    }
 }
 
 /// Returns whether the game's UI is on (a level is being played).
 ///
 /// # Safety
 /// As [`noolith_engine_new`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_game_ui_active(handle: *const NoolithEngine) -> bool {
-    with(handle, false, |_, e| Ok(e.is_game_ui_active()))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { with(handle, false, |_, e| Ok(e.is_game_ui_active())) }
 }
 
 /// A rectangle: x1, y1 the top left and x2, y2 the bottom right.
@@ -1499,26 +1598,24 @@ fn rect(r: &noolith_data::ui::core::Rect) -> NoolithRect {
 ///
 /// # Safety
 /// As [`noolith_engine_new`]; `count` may be null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_engine_draw_list(
     handle: *const NoolithEngine,
     count: *mut usize,
 ) -> *const NoolithDrawQuad {
-    with(handle, std::ptr::null(), |h, e| {
-        let mut kept = h.draw.borrow_mut();
-        let (names, quads) = &mut *kept;
-        names.clear();
-        quads.clear();
-        if e.has_ui_context() {
-            let context = e.ui_context();
-            let c = context.borrow();
-            names.extend(c.draw.quads.iter().map(|q| game(&q.texture)));
-            quads.extend(
-                c.draw
-                    .quads
-                    .iter()
-                    .zip(names.iter())
-                    .map(|(q, name)| NoolithDrawQuad {
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        with(handle, std::ptr::null(), |h, e| {
+            let mut kept = h.draw.borrow_mut();
+            let (names, quads) = &mut *kept;
+            names.clear();
+            quads.clear();
+            if e.has_ui_context() {
+                let context = e.ui_context();
+                let c = context.borrow();
+                names.extend(c.draw.quads.iter().map(|q| game(&q.texture)));
+                quads.extend(c.draw.quads.iter().zip(names.iter()).map(|(q, name)| {
+                    NoolithDrawQuad {
                         texture: NoolithStr::of(name),
                         screen: rect(&q.screen),
                         texels: rect(&q.texels),
@@ -1528,12 +1625,13 @@ pub unsafe extern "C" fn noolith_engine_draw_list(
                         clipped: q.clipped,
                         turn: q.turn,
                         angle: q.angle,
-                    }),
-            );
-        }
-        if let Some(count) = count.as_mut() {
-            *count = quads.len();
-        }
-        Ok(quads.as_ptr())
-    })
+                    }
+                }));
+            }
+            if let Some(count) = count.as_mut() {
+                *count = quads.len();
+            }
+            Ok(quads.as_ptr())
+        })
+    }
 }

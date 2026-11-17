@@ -8,11 +8,11 @@
 //!
 //! Unreal's NoolithSound.cpp plays these and turns them into reverb.
 
-use crate::{guard, Kept, NoolithStr};
+use crate::{Kept, NoolithStr, guard};
 use noolith_data::mesh::to_unreal;
-use noolith_data::sound::{decode_ogg, DecodedSound, SoundParams};
+use noolith_data::sound::{DecodedSound, SoundParams, decode_ogg};
 use noolith_data::sound_environment::{
-    to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary,
+    SoundEnvironmentGeometry, SoundEnvironmentLibrary, to_reverb,
 };
 
 /// A sound decoded.
@@ -61,42 +61,51 @@ fn params(p: &SoundParams) -> NoolithSoundParams {
 ///
 /// # Safety
 /// `ogg` as [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_decode(ogg: NoolithStr) -> *mut NoolithDecodedSound {
-    guard(std::ptr::null_mut(), || {
-        Ok(Box::into_raw(Box::new(NoolithDecodedSound {
-            sound: decode_ogg(ogg.bytes())?,
-        })))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            Ok(Box::into_raw(Box::new(NoolithDecodedSound {
+                sound: decode_ogg(ogg.bytes())?,
+            })))
+        })
+    }
 }
 
 /// # Safety
 /// `sound` is null or a handle from `noolith_sound_decode`, not used again.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_free(sound: *mut NoolithDecodedSound) {
-    if !sound.is_null() {
-        drop(Box::from_raw(sound));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if !sound.is_null() {
+            drop(Box::from_raw(sound));
+        }
     }
 }
 
 /// # Safety
 /// `sound` is a live handle; `out` is writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_info(
     sound: *const NoolithDecodedSound,
     out: *mut NoolithSoundInfo,
 ) -> bool {
-    guard(false, || {
-        let s = &sound.as_ref().ok_or("no sound")?.sound;
-        let out = out.as_mut().ok_or("nowhere to put the sound's format")?;
-        *out = NoolithSoundInfo {
-            channels: s.channels,
-            sample_rate: s.sample_rate,
-            sample_count: s.samples.len(),
-            params: params(&s.params),
-        };
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let s = &sound.as_ref().ok_or("no sound")?.sound;
+            let out = out.as_mut().ok_or("nowhere to put the sound's format")?;
+            *out = NoolithSoundInfo {
+                channels: s.channels,
+                sample_rate: s.sample_rate,
+                sample_count: s.samples.len(),
+                params: params(&s.params),
+            };
+            Ok(true)
+        })
+    }
 }
 
 /// Returns the samples, with the channels interleaved. They live as long as the
@@ -104,21 +113,24 @@ pub unsafe extern "C" fn noolith_sound_info(
 ///
 /// # Safety
 /// `sound` is a live handle; `count` is null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_samples(
     sound: *const NoolithDecodedSound,
     count: *mut usize,
 ) -> *const i16 {
-    let samples = guard(&[][..], || {
-        Ok(sound.as_ref().map_or(&[][..], |s| &s.sound.samples[..]))
-    });
-    if let Some(count) = count.as_mut() {
-        *count = samples.len();
-    }
-    if samples.is_empty() {
-        std::ptr::null()
-    } else {
-        samples.as_ptr()
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        let samples = guard(&[][..], || {
+            Ok(sound.as_ref().map_or(&[][..], |s| &s.sound.samples[..]))
+        });
+        if let Some(count) = count.as_mut() {
+            *count = samples.len();
+        }
+        if samples.is_empty() {
+            std::ptr::null()
+        } else {
+            samples.as_ptr()
+        }
     }
 }
 
@@ -174,60 +186,72 @@ pub struct NoolithReverb {
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environments_load(
     bytes: NoolithStr,
 ) -> *mut NoolithSoundEnvironments {
-    guard(std::ptr::null_mut(), || {
-        let mut library = SoundEnvironmentLibrary::default();
-        library.load(bytes.bytes())?;
-        Ok(Box::into_raw(Box::new(NoolithSoundEnvironments {
-            library,
-            kept: Kept::default(),
-        })))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            let mut library = SoundEnvironmentLibrary::default();
+            library.load(bytes.bytes())?;
+            Ok(Box::into_raw(Box::new(NoolithSoundEnvironments {
+                library,
+                kept: Kept::default(),
+            })))
+        })
+    }
 }
 
 /// # Safety
 /// `environments` is null or a handle from `noolith_sound_environments_load`,
 /// not used again.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environments_free(
     environments: *mut NoolithSoundEnvironments,
 ) {
-    if !environments.is_null() {
-        drop(Box::from_raw(environments));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if !environments.is_null() {
+            drop(Box::from_raw(environments));
+        }
     }
 }
 
 /// # Safety
 /// `environments` is a live handle or null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environments_count(
     environments: *const NoolithSoundEnvironments,
 ) -> usize {
-    guard(0, || {
-        Ok(environments
-            .as_ref()
-            .map_or(0, |e| e.library.environments().len()))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0, || {
+            Ok(environments
+                .as_ref()
+                .map_or(0, |e| e.library.environments().len()))
+        })
+    }
 }
 
 /// Returns a preset by name, in any case, or -1 if there is none.
 ///
 /// # Safety
 /// `environments` is a live handle or null; `name` as [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environments_index_of(
     environments: *const NoolithSoundEnvironments,
     name: NoolithStr,
 ) -> i32 {
-    guard(-1, || {
-        Ok(environments
-            .as_ref()
-            .and_then(|e| e.library.index_of(&name.game()))
-            .map_or(-1, |i| i as i32))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(-1, || {
+            Ok(environments
+                .as_ref()
+                .and_then(|e| e.library.index_of(&name.game()))
+                .map_or(-1, |i| i as i32))
+        })
+    }
 }
 
 /// Writes a preset as X-Ray has it. Its name lives in the handle until its next
@@ -235,72 +259,78 @@ pub unsafe extern "C" fn noolith_sound_environments_index_of(
 ///
 /// # Safety
 /// `environments` is a live handle; `out` is writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environments_get(
     environments: *const NoolithSoundEnvironments,
     index: usize,
     out: *mut NoolithSoundEnvironment,
 ) -> bool {
-    guard(false, || {
-        let environments = environments.as_ref().ok_or("no sound environments")?;
-        let out = out.as_mut().ok_or("nowhere to put the preset")?;
-        let Some(e) = environments.library.environments().get(index) else {
-            return Ok(false);
-        };
-        let [name] = environments.kept.keep([&e.name]);
-        *out = NoolithSoundEnvironment {
-            name,
-            room: e.room,
-            room_hf: e.room_hf,
-            room_rolloff_factor: e.room_rolloff_factor,
-            decay_time: e.decay_time,
-            decay_hf_ratio: e.decay_hf_ratio,
-            reflections: e.reflections,
-            reflections_delay: e.reflections_delay,
-            reverb: e.reverb,
-            reverb_delay: e.reverb_delay,
-            environment_size: e.environment_size,
-            environment_diffusion: e.environment_diffusion,
-            air_absorption_hf: e.air_absorption_hf,
-        };
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let environments = environments.as_ref().ok_or("no sound environments")?;
+            let out = out.as_mut().ok_or("nowhere to put the preset")?;
+            let Some(e) = environments.library.environments().get(index) else {
+                return Ok(false);
+            };
+            let [name] = environments.kept.keep([&e.name]);
+            *out = NoolithSoundEnvironment {
+                name,
+                room: e.room,
+                room_hf: e.room_hf,
+                room_rolloff_factor: e.room_rolloff_factor,
+                decay_time: e.decay_time,
+                decay_hf_ratio: e.decay_hf_ratio,
+                reflections: e.reflections,
+                reflections_delay: e.reflections_delay,
+                reverb: e.reverb,
+                reverb_delay: e.reverb_delay,
+                environment_size: e.environment_size,
+                environment_diffusion: e.environment_diffusion,
+                air_absorption_hf: e.air_absorption_hf,
+            };
+            Ok(true)
+        })
+    }
 }
 
 /// Writes a preset as EFX reverb. Returns false if there is no such index.
 ///
 /// # Safety
 /// `environments` is a live handle; `out` is writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environments_reverb(
     environments: *const NoolithSoundEnvironments,
     index: usize,
     out: *mut NoolithReverb,
 ) -> bool {
-    guard(false, || {
-        let environments = environments.as_ref().ok_or("no sound environments")?;
-        let out = out.as_mut().ok_or("nowhere to put the reverb")?;
-        let Some(e) = environments.library.environments().get(index) else {
-            return Ok(false);
-        };
-        let r = to_reverb(e);
-        *out = NoolithReverb {
-            density: r.density,
-            diffusion: r.diffusion,
-            gain: r.gain,
-            gain_hf: r.gain_hf,
-            decay_time: r.decay_time,
-            decay_hf_ratio: r.decay_hf_ratio,
-            reflections_gain: r.reflections_gain,
-            reflections_delay: r.reflections_delay,
-            late_gain: r.late_gain,
-            late_delay: r.late_delay,
-            air_absorption_gain_hf: r.air_absorption_gain_hf,
-            room_rolloff_factor: r.room_rolloff_factor,
-            silent: r.silent,
-        };
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let environments = environments.as_ref().ok_or("no sound environments")?;
+            let out = out.as_mut().ok_or("nowhere to put the reverb")?;
+            let Some(e) = environments.library.environments().get(index) else {
+                return Ok(false);
+            };
+            let r = to_reverb(e);
+            *out = NoolithReverb {
+                density: r.density,
+                diffusion: r.diffusion,
+                gain: r.gain,
+                gain_hf: r.gain_hf,
+                decay_time: r.decay_time,
+                decay_hf_ratio: r.decay_hf_ratio,
+                reflections_gain: r.reflections_gain,
+                reflections_delay: r.reflections_delay,
+                late_gain: r.late_gain,
+                late_delay: r.late_delay,
+                air_absorption_gain_hf: r.air_absorption_gain_hf,
+                room_rolloff_factor: r.room_rolloff_factor,
+                silent: r.silent,
+            };
+            Ok(true)
+        })
+    }
 }
 
 /// A level's level.snd_env: triangles, each naming the preset on either side.
@@ -314,42 +344,51 @@ pub struct NoolithSoundEnvironmentGeometry {
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`]; `environments` is a live handle.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environment_geometry_load(
     bytes: NoolithStr,
     environments: *const NoolithSoundEnvironments,
 ) -> *mut NoolithSoundEnvironmentGeometry {
-    guard(std::ptr::null_mut(), || {
-        let environments = environments.as_ref().ok_or("no sound environments")?;
-        let mut geometry = SoundEnvironmentGeometry::default();
-        geometry.load(bytes.bytes(), &environments.library)?;
-        Ok(Box::into_raw(Box::new(NoolithSoundEnvironmentGeometry {
-            geometry,
-        })))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            let environments = environments.as_ref().ok_or("no sound environments")?;
+            let mut geometry = SoundEnvironmentGeometry::default();
+            geometry.load(bytes.bytes(), &environments.library)?;
+            Ok(Box::into_raw(Box::new(NoolithSoundEnvironmentGeometry {
+                geometry,
+            })))
+        })
+    }
 }
 
 /// # Safety
 /// `geometry` is null or a handle from
 /// `noolith_sound_environment_geometry_load`, not used again.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environment_geometry_free(
     geometry: *mut NoolithSoundEnvironmentGeometry,
 ) {
-    if !geometry.is_null() {
-        drop(Box::from_raw(geometry));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if !geometry.is_null() {
+            drop(Box::from_raw(geometry));
+        }
     }
 }
 
 /// # Safety
 /// `geometry` is a live handle or null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environment_geometry_triangle_count(
     geometry: *const NoolithSoundEnvironmentGeometry,
 ) -> usize {
-    guard(0, || {
-        Ok(geometry.as_ref().map_or(0, |g| g.geometry.triangle_count()))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0, || {
+            Ok(geometry.as_ref().map_or(0, |g| g.geometry.triangle_count()))
+        })
+    }
 }
 
 /// Returns the preset under a listener at a position in X-Ray space, by X-Ray's
@@ -359,20 +398,23 @@ pub unsafe extern "C" fn noolith_sound_environment_geometry_triangle_count(
 ///
 /// # Safety
 /// `geometry` is a live handle or null; `position` is three readable floats.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_sound_environment_geometry_query(
     geometry: *const NoolithSoundEnvironmentGeometry,
     position: *const f32,
 ) -> i32 {
-    guard(-1, || {
-        let (Some(geometry), false) = (geometry.as_ref(), position.is_null()) else {
-            return Ok(-1);
-        };
-        let p = std::slice::from_raw_parts(position, 3);
-        let at = to_unreal(p[0], p[1], p[2]);
-        Ok(geometry
-            .geometry
-            .query([at.x, at.y, at.z])
-            .map_or(-1, |i| i as i32))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(-1, || {
+            let (Some(geometry), false) = (geometry.as_ref(), position.is_null()) else {
+                return Ok(-1);
+            };
+            let p = std::slice::from_raw_parts(position, 3);
+            let at = to_unreal(p[0], p[1], p[2]);
+            Ok(geometry
+                .geometry
+                .query([at.x, at.y, at.z])
+                .map_or(-1, |i| i as i32))
+        })
+    }
 }

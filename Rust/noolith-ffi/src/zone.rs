@@ -5,9 +5,9 @@
 
 use crate::combat::NoolithHit;
 use crate::ini::NoolithIni;
-use crate::{guard, Kept, NoolithStr};
-use noolith_data::game::anomaly::{zone_kind_of, Zone, ZoneFrame, ZoneLiftKind, ZoneObject};
-use noolith_data::game::server_entities::{read_zone_spawn_state, ZoneSpawnState};
+use crate::{Kept, NoolithStr, guard};
+use noolith_data::game::anomaly::{Zone, ZoneFrame, ZoneLiftKind, ZoneObject, zone_kind_of};
+use noolith_data::game::server_entities::{ZoneSpawnState, read_zone_spawn_state};
 use noolith_data::text::{lower, to_game_bytes};
 use std::cell::RefCell;
 
@@ -343,7 +343,8 @@ impl FrameStore {
 }
 
 unsafe fn zone<'a>(handle: *const NoolithZone) -> Result<&'a NoolithZone, String> {
-    handle.as_ref().ok_or_else(|| "no zone".to_string())
+    // SAFETY: the callers pass null or a live handle, as noolith.h asks.
+    unsafe { handle.as_ref().ok_or_else(|| "no zone".to_string()) }
 }
 
 /// Runs something that makes a frame, and hands the frame out.
@@ -352,13 +353,16 @@ unsafe fn with_frame(
     out: *mut NoolithZoneFrame,
     f: impl FnOnce(&mut Zone, &mut ZoneFrame),
 ) -> Result<bool, String> {
-    let handle = zone(handle)?;
-    let mut frame = ZoneFrame::default();
-    f(&mut handle.zone.borrow_mut(), &mut frame);
-    if let Some(out) = out.as_mut() {
-        handle.frame.borrow_mut().fill(&frame, out);
+    // SAFETY: the callers pass null or live handles and frames, as noolith.h asks.
+    unsafe {
+        let handle = zone(handle)?;
+        let mut frame = ZoneFrame::default();
+        f(&mut handle.zone.borrow_mut(), &mut frame);
+        if let Some(out) = out.as_mut() {
+            handle.frame.borrow_mut().fill(&frame, out);
+        }
+        Ok(true)
     }
-    Ok(true)
 }
 
 /// Makes a zone from a level.spawn object. It takes the object's section in the
@@ -372,7 +376,7 @@ unsafe fn with_frame(
 /// # Safety
 /// `system_ini` is a live handle; the strings as [`NoolithStr::bytes`];
 /// `position` and `angles` are three readable floats each.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_new(
     system_ini: *const NoolithIni,
     section: NoolithStr,
@@ -381,38 +385,41 @@ pub unsafe extern "C" fn noolith_zone_new(
     position: *const f32,
     angles: *const f32,
 ) -> *mut NoolithZone {
-    guard(std::ptr::null_mut(), || {
-        let ini = &system_ini.as_ref().ok_or("no system.ltx")?.ini;
-        if position.is_null() || angles.is_null() {
-            return Err("no position".to_string());
-        }
-        let section = lower(&section.game());
-        let class = ini.read_string(&section, "class").unwrap_or("");
-        let (kind, entity) =
-            zone_kind_of(class).ok_or_else(|| format!("{section} isn't a zone (class {class})"))?;
-        let mut spawn = ZoneSpawnState::default();
-        if !read_zone_spawn_state(spawn_state.bytes(), version, entity, &mut spawn) {
-            return Err(format!("{section}: its spawn state doesn't decode"));
-        }
-        let p: [f32; 3] = std::slice::from_raw_parts(position, 3)
-            .try_into()
-            .expect("three");
-        let a: [f32; 3] = std::slice::from_raw_parts(angles, 3)
-            .try_into()
-            .expect("three");
-        let mut zone = Zone::default();
-        if !zone.setup(ini, &section, kind, &spawn, &p, &a) {
-            return Err(format!(
-                "{section} isn't a zone the game can use (or it has no shapes)"
-            ));
-        }
-        Ok(Box::into_raw(Box::new(NoolithZone {
-            zone: RefCell::new(zone),
-            spawn,
-            kept: Kept::default(),
-            frame: RefCell::default(),
-        })))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            let ini = &system_ini.as_ref().ok_or("no system.ltx")?.ini;
+            if position.is_null() || angles.is_null() {
+                return Err("no position".to_string());
+            }
+            let section = lower(&section.game());
+            let class = ini.read_string(&section, "class").unwrap_or("");
+            let (kind, entity) = zone_kind_of(class)
+                .ok_or_else(|| format!("{section} isn't a zone (class {class})"))?;
+            let mut spawn = ZoneSpawnState::default();
+            if !read_zone_spawn_state(spawn_state.bytes(), version, entity, &mut spawn) {
+                return Err(format!("{section}: its spawn state doesn't decode"));
+            }
+            let p: [f32; 3] = std::slice::from_raw_parts(position, 3)
+                .try_into()
+                .expect("three");
+            let a: [f32; 3] = std::slice::from_raw_parts(angles, 3)
+                .try_into()
+                .expect("three");
+            let mut zone = Zone::default();
+            if !zone.setup(ini, &section, kind, &spawn, &p, &a) {
+                return Err(format!(
+                    "{section} isn't a zone the game can use (or it has no shapes)"
+                ));
+            }
+            Ok(Box::into_raw(Box::new(NoolithZone {
+                zone: RefCell::new(zone),
+                spawn,
+                kept: Kept::default(),
+                frame: RefCell::default(),
+            })))
+        })
+    }
 }
 
 /// Returns the zone kind of a section's class, as `noolith_zone_new` reads it:
@@ -421,19 +428,25 @@ pub unsafe extern "C" fn noolith_zone_new(
 ///
 /// # Safety
 /// `class_name` as [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_kind_of_class(class_name: NoolithStr) -> i32 {
-    guard(-1, || {
-        Ok(zone_kind_of(&class_name.game()).map_or(-1, |(kind, _)| kind as i32))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(-1, || {
+            Ok(zone_kind_of(&class_name.game()).map_or(-1, |(kind, _)| kind as i32))
+        })
+    }
 }
 
 /// # Safety
 /// `zone` is null or a handle from `noolith_zone_new`, not used again.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_free(zone: *mut NoolithZone) {
-    if !zone.is_null() {
-        drop(Box::from_raw(zone));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if !zone.is_null() {
+            drop(Box::from_raw(zone));
+        }
     }
 }
 
@@ -442,18 +455,28 @@ pub unsafe extern "C" fn noolith_zone_free(zone: *mut NoolithZone) {
 ///
 /// # Safety
 /// `zone` is a live handle; `out` is writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_info(
     handle: *const NoolithZone,
     out: *mut NoolithZoneInfo,
 ) -> bool {
-    guard(false, || {
-        let handle = zone(handle)?;
-        let out = out.as_mut().ok_or("nowhere to put the zone")?;
-        let z = handle.zone.borrow();
-        let s = z.settings();
-        let [visual, startup_animation, attack_animation, idle_particles, idle_sound, disabled_particles, disabled_sound, idle_light_animation] =
-            handle.kept.keep([
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let handle = zone(handle)?;
+            let out = out.as_mut().ok_or("nowhere to put the zone")?;
+            let z = handle.zone.borrow();
+            let s = z.settings();
+            let [
+                visual,
+                startup_animation,
+                attack_animation,
+                idle_particles,
+                idle_sound,
+                disabled_particles,
+                disabled_sound,
+                idle_light_animation,
+            ] = handle.kept.keep([
                 &handle.spawn.visual,
                 z.startup_animation(),
                 z.attack_animation(),
@@ -463,28 +486,29 @@ pub unsafe extern "C" fn noolith_zone_info(
                 &s.disabled_sound,
                 &s.idle_light_animation,
             ]);
-        *out = NoolithZoneInfo {
-            kind: s.kind as i32,
-            state: z.state() as i32,
-            enabled: z.enabled(),
-            is_on: z.is_on(),
-            position: z.position(),
-            centre: z.centre(),
-            radius: z.radius(),
-            max_power: z.max_power(),
-            time: z.time(),
-            visual,
-            startup_animation,
-            attack_animation,
-            idle_particles,
-            idle_sound,
-            disabled_particles,
-            disabled_sound,
-            idle_light_animation,
-            light_height: s.light_height,
-        };
-        Ok(true)
-    })
+            *out = NoolithZoneInfo {
+                kind: s.kind as i32,
+                state: z.state() as i32,
+                enabled: z.enabled(),
+                is_on: z.is_on(),
+                position: z.position(),
+                centre: z.centre(),
+                radius: z.radius(),
+                max_power: z.max_power(),
+                time: z.time(),
+                visual,
+                startup_animation,
+                attack_animation,
+                idle_particles,
+                idle_sound,
+                disabled_particles,
+                disabled_sound,
+                idle_light_animation,
+                light_height: s.light_height,
+            };
+            Ok(true)
+        })
+    }
 }
 
 /// Runs a frame of the zone: `dt` seconds, the objects near it (those touching
@@ -494,7 +518,7 @@ pub unsafe extern "C" fn noolith_zone_info(
 /// # Safety
 /// `zone` is a live handle; `nearby` is `nearby_count` readable objects, or
 /// null for none; `camera` is three readable floats; `out` is null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_update(
     handle: *const NoolithZone,
     delta_seconds: f32,
@@ -503,39 +527,42 @@ pub unsafe extern "C" fn noolith_zone_update(
     camera: *const f32,
     out: *mut NoolithZoneFrame,
 ) -> bool {
-    guard(false, || {
-        let objects: Vec<ZoneObject> = if nearby.is_null() {
-            &[]
-        } else {
-            std::slice::from_raw_parts(nearby, nearby_count)
-        }
-        .iter()
-        .map(|o| ZoneObject {
-            id: o.id,
-            position: o.position,
-            centre: o.centre,
-            radius: o.radius,
-            mass: o.mass,
-            speed: o.speed,
-            creature: o.creature,
-            alive: o.alive,
-            actor: o.actor,
-            artefact: o.artefact,
-            bolt: o.bolt,
-            physics: o.physics,
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let objects: Vec<ZoneObject> = if nearby.is_null() {
+                &[]
+            } else {
+                std::slice::from_raw_parts(nearby, nearby_count)
+            }
+            .iter()
+            .map(|o| ZoneObject {
+                id: o.id,
+                position: o.position,
+                centre: o.centre,
+                radius: o.radius,
+                mass: o.mass,
+                speed: o.speed,
+                creature: o.creature,
+                alive: o.alive,
+                actor: o.actor,
+                artefact: o.artefact,
+                bolt: o.bolt,
+                physics: o.physics,
+            })
+            .collect();
+            let camera: [f32; 3] = if camera.is_null() {
+                [0.0; 3]
+            } else {
+                std::slice::from_raw_parts(camera, 3)
+                    .try_into()
+                    .expect("three")
+            };
+            with_frame(handle, out, |z, frame| {
+                z.update(delta_seconds, &objects, &camera, frame)
+            })
         })
-        .collect();
-        let camera: [f32; 3] = if camera.is_null() {
-            [0.0; 3]
-        } else {
-            std::slice::from_raw_parts(camera, 3)
-                .try_into()
-                .expect("three")
-        };
-        with_frame(handle, out, |z, frame| {
-            z.update(delta_seconds, &objects, &camera, frame)
-        })
-    })
+    }
 }
 
 /// A bullet went through it at a point. Its entrance particles and sound there
@@ -544,42 +571,48 @@ pub unsafe extern "C" fn noolith_zone_update(
 /// # Safety
 /// `zone` is a live handle; `point` is three readable floats; `out` is null or
 /// writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_bullet_hit(
     handle: *const NoolithZone,
     point: *const f32,
     out: *mut NoolithZoneFrame,
 ) -> bool {
-    guard(false, || {
-        if point.is_null() {
-            return Err("no point".to_string());
-        }
-        let p: [f32; 3] = std::slice::from_raw_parts(point, 3)
-            .try_into()
-            .expect("three");
-        with_frame(handle, out, |z, frame| z.bullet_hit(&p, frame))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            if point.is_null() {
+                return Err("no point".to_string());
+            }
+            let p: [f32; 3] = std::slice::from_raw_parts(point, 3)
+                .try_into()
+                .expect("three");
+            with_frame(handle, out, |z, frame| z.bullet_hit(&p, frame))
+        })
+    }
 }
 
 /// Switches it on or off (as the scripts do). What that does goes into `out`.
 ///
 /// # Safety
 /// `zone` is a live handle; `out` is null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_turn(
     handle: *const NoolithZone,
     on: bool,
     out: *mut NoolithZoneFrame,
 ) -> bool {
-    guard(false, || {
-        with_frame(handle, out, |z, frame| {
-            if on {
-                z.turn_on(frame)
-            } else {
-                z.turn_off(frame)
-            }
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            with_frame(handle, out, |z, frame| {
+                if on {
+                    z.turn_on(frame)
+                } else {
+                    z.turn_off(frame)
+                }
+            })
         })
-    })
+    }
 }
 
 /// Writes the flash at a blowout: its colour (already faded) and range in
@@ -588,27 +621,30 @@ pub unsafe extern "C" fn noolith_zone_turn(
 /// # Safety
 /// `zone` is a live handle or null; `color` is three writable floats or null;
 /// `range` is null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_blowout_light(
     handle: *const NoolithZone,
     color: *mut f32,
     range: *mut f32,
 ) -> bool {
-    guard(false, || {
-        let Some(handle) = handle.as_ref() else {
-            return Ok(false);
-        };
-        let Some((c, r)) = handle.zone.borrow().blowout_light() else {
-            return Ok(false);
-        };
-        if !color.is_null() {
-            std::slice::from_raw_parts_mut(color, 3).copy_from_slice(&c);
-        }
-        if let Some(range) = range.as_mut() {
-            *range = r;
-        }
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let Some(handle) = handle.as_ref() else {
+                return Ok(false);
+            };
+            let Some((c, r)) = handle.zone.borrow().blowout_light() else {
+                return Ok(false);
+            };
+            if !color.is_null() {
+                std::slice::from_raw_parts_mut(color, 3).copy_from_slice(&c);
+            }
+            if let Some(range) = range.as_mut() {
+                *range = r;
+            }
+            Ok(true)
+        })
+    }
 }
 
 /// Writes the idle light's range this frame in metres (a new one is drawn each
@@ -617,27 +653,30 @@ pub unsafe extern "C" fn noolith_zone_blowout_light(
 ///
 /// # Safety
 /// `zone` is a live handle or null; `range` and `height` are null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_idle_light(
     handle: *const NoolithZone,
     range: *mut f32,
     height: *mut f32,
 ) -> bool {
-    guard(false, || {
-        let Some(handle) = handle.as_ref() else {
-            return Ok(false);
-        };
-        let Some((r, h)) = handle.zone.borrow().idle_light() else {
-            return Ok(false);
-        };
-        if let Some(range) = range.as_mut() {
-            *range = r;
-        }
-        if let Some(height) = height.as_mut() {
-            *height = h;
-        }
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let Some(handle) = handle.as_ref() else {
+                return Ok(false);
+            };
+            let Some((r, h)) = handle.zone.borrow().idle_light() else {
+                return Ok(false);
+            };
+            if let Some(range) = range.as_mut() {
+                *range = r;
+            }
+            if let Some(height) = height.as_mut() {
+                *height = h;
+            }
+            Ok(true)
+        })
+    }
 }
 
 /// Returns how much the camera's effector shows, from 0 (off) to 1, less the
@@ -645,21 +684,24 @@ pub unsafe extern "C" fn noolith_zone_idle_light(
 ///
 /// # Safety
 /// `zone` is a live handle or null; `camera` is three readable floats.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_effector_factor(
     handle: *const NoolithZone,
     camera: *const f32,
     protection: f32,
 ) -> f32 {
-    guard(0.0, || {
-        let (Some(handle), false) = (handle.as_ref(), camera.is_null()) else {
-            return Ok(0.0);
-        };
-        let c: [f32; 3] = std::slice::from_raw_parts(camera, 3)
-            .try_into()
-            .expect("three");
-        Ok(handle.zone.borrow().effector_factor(&c, protection))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0.0, || {
+            let (Some(handle), false) = (handle.as_ref(), camera.is_null()) else {
+                return Ok(0.0);
+            };
+            let c: [f32; 3] = std::slice::from_raw_parts(camera, 3)
+                .try_into()
+                .expect("three");
+            Ok(handle.zone.borrow().effector_factor(&c, protection))
+        })
+    }
 }
 
 /// Returns a campfire's fire, from 0 to 1, fading in over three seconds once it
@@ -667,11 +709,14 @@ pub unsafe extern "C" fn noolith_zone_effector_factor(
 ///
 /// # Safety
 /// `zone` is a live handle or null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_zone_campfire_fade(handle: *const NoolithZone) -> f32 {
-    guard(0.0, || {
-        Ok(handle
-            .as_ref()
-            .map_or(0.0, |h| h.zone.borrow().campfire_fade()))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0.0, || {
+            Ok(handle
+                .as_ref()
+                .map_or(0.0, |h| h.zone.borrow().campfire_fade()))
+        })
+    }
 }

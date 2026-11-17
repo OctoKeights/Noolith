@@ -2,7 +2,7 @@
 //! game: what Unreal's NoolithPlayerHud.cpp asks besides the hands
 //! (`noolith_game_hands`).
 
-use crate::{each_text, guard, NoolithEachStr, NoolithStr};
+use crate::{NoolithEachStr, NoolithStr, each_text, guard};
 use noolith_data::game::player_hud::PlayerHud;
 use std::ffi::c_void;
 
@@ -13,16 +13,19 @@ use std::ffi::c_void;
 ///
 /// # Safety
 /// `motion` as [`NoolithStr::bytes`]; `each` is null or callable with `user`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_hud_each_motion_variant(
     motion: NoolithStr,
     each: NoolithEachStr,
     user: *mut c_void,
 ) {
-    guard((), || {
-        for name in PlayerHud::motion_variants(&motion.game()) {
-            each_text(each, user, &name);
-        }
-        Ok(())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard((), || {
+            for name in PlayerHud::motion_variants(&motion.game()) {
+                each_text(each, user, &name);
+            }
+            Ok(())
+        })
+    }
 }
