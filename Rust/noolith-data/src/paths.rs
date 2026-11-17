@@ -3,6 +3,8 @@
 //! the paths of the player's disk.
 
 use crate::text::lower;
+use std::cmp::Ordering;
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 /// Returns a disk path as text (`PathToUtf8`). A name that isn't Unicode loses
@@ -27,23 +29,27 @@ pub fn path_from_utf8(text: &str) -> PathBuf {
     }
 }
 
+/// Returns a path's drive (its Windows prefix), or empty if it has none.
+fn drive(path: &Path) -> &OsStr {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => prefix.as_os_str(),
+        _ => OsStr::new(""),
+    }
+}
+
 /// Orders two disk paths as `std::filesystem::path` compares them: by their
 /// drive, then a rooted path after an unrooted one, then name by name as text
 /// ("." and ".." are names too).
-pub fn compare_paths(a: &Path, b: &Path) -> std::cmp::Ordering {
-    let split = |p: &Path| {
-        let mut prefix = std::ffi::OsString::new();
-        let mut names = Vec::new();
-        for part in p.components() {
-            match part {
-                Component::Prefix(drive) => prefix = drive.as_os_str().to_os_string(),
-                Component::RootDir => {}
-                other => names.push(other.as_os_str().to_os_string()),
-            }
-        }
-        (prefix, p.has_root(), names)
-    };
-    split(a).cmp(&split(b))
+pub fn compare_paths(a: &Path, b: &Path) -> Ordering {
+    fn names(path: &Path) -> impl Iterator<Item = &OsStr> {
+        path.components()
+            .filter(|part| !matches!(part, Component::Prefix(_) | Component::RootDir))
+            .map(Component::as_os_str)
+    }
+    drive(a)
+        .cmp(drive(b))
+        .then(a.has_root().cmp(&b.has_root()))
+        .then_with(|| names(a).cmp(names(b)))
 }
 
 /// `std::filesystem::path::lexically_normal`: the path without "." and with
@@ -51,15 +57,12 @@ pub fn compare_paths(a: &Path, b: &Path) -> std::cmp::Ordering {
 pub fn lexically_normal(path: &Path) -> PathBuf {
     let mut out: Vec<Component> = Vec::new();
     for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => match out.last() {
-                Some(Component::Normal(_)) => {
-                    out.pop();
-                }
-                Some(Component::RootDir) => {} // "/.." is "/"
-                _ => out.push(part),
-            },
+        match (part, out.last()) {
+            (Component::CurDir, _) => {}
+            (Component::ParentDir, Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            (Component::ParentDir, Some(Component::RootDir)) => {} // "/.." is "/"
             _ => out.push(part),
         }
     }
@@ -73,11 +76,7 @@ pub fn lexically_normal(path: &Path) -> PathBuf {
 /// their text alone. Empty when there is no such path (one is absolute and the
 /// other isn't, different drives, or a base that climbs out with "..").
 pub fn lexically_relative(path: &Path, base: &Path) -> PathBuf {
-    let prefix = |p: &Path| match p.components().next() {
-        Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_os_string()),
-        _ => None,
-    };
-    if prefix(path) != prefix(base)
+    if drive(path) != drive(base)
         || path.is_absolute() != base.is_absolute()
         || (!path.has_root() && base.has_root())
     {
@@ -85,34 +84,29 @@ pub fn lexically_relative(path: &Path, base: &Path) -> PathBuf {
     }
     let ours: Vec<Component> = path.components().collect();
     let theirs: Vec<Component> = base.components().collect();
-    let mut same = 0;
-    while same < ours.len() && same < theirs.len() && ours[same] == theirs[same] {
-        same += 1;
-    }
+    let same = ours
+        .iter()
+        .zip(&theirs)
+        .take_while(|(our, their)| our == their)
+        .count();
     if same == ours.len() && same == theirs.len() {
         return PathBuf::from(".");
     }
-    let mut up = 0i64;
-    for part in &theirs[same..] {
-        match part {
-            Component::ParentDir => up -= 1,
-            Component::CurDir => {}
-            _ => up += 1,
-        }
-    }
-    if up < 0 {
+    // How many folders the rest of the base goes down, which is how many ".." it
+    // takes to come back.
+    let depth = theirs[same..].iter().fold(0i64, |depth, part| match part {
+        Component::ParentDir => depth - 1,
+        Component::CurDir => depth,
+        _ => depth + 1,
+    });
+    let Ok(up) = usize::try_from(depth) else {
         return PathBuf::new();
-    }
+    };
     if up == 0 && same == ours.len() {
         return PathBuf::from(".");
     }
-    let mut out = PathBuf::new();
-    for _ in 0..up {
-        out.push("..");
-    }
-    for part in &ours[same..] {
-        out.push(part);
-    }
+    let mut out: PathBuf = std::iter::repeat_n(Component::ParentDir, up).collect();
+    out.extend(&ours[same..]);
     out
 }
 
@@ -125,29 +119,31 @@ pub fn normalize_game_path(path: &str) -> String {
 pub fn wildcard_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = normalize_game_path(pattern).chars().collect();
     let text: Vec<char> = normalize_game_path(text).chars().collect();
+    // Where the pattern and the text are, and the last '*' with where it began
+    // to match: on a mismatch the '*' takes one more character.
     let (mut p, mut t) = (0usize, 0usize);
-    let mut star: Option<usize> = None;
-    let mut mark = 0usize;
-    while t < text.len() {
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == text[t]) {
-            p += 1;
-            t += 1;
-        } else if p < pattern.len() && pattern[p] == '*' {
-            star = Some(p);
-            p += 1;
-            mark = t;
-        } else if let Some(s) = star {
-            p = s + 1;
-            mark += 1;
-            t = mark;
-        } else {
-            return false;
+    let mut star: Option<(usize, usize)> = None;
+    while let Some(&character) = text.get(t) {
+        match pattern.get(p) {
+            Some(&wanted) if wanted == '?' || wanted == character => {
+                p += 1;
+                t += 1;
+            }
+            Some('*') => {
+                star = Some((p, t));
+                p += 1;
+            }
+            _ => {
+                let Some((star_at, matched_from)) = star else {
+                    return false;
+                };
+                star = Some((star_at, matched_from + 1));
+                p = star_at + 1;
+                t = matched_from + 1;
+            }
         }
     }
-    while p < pattern.len() && pattern[p] == '*' {
-        p += 1;
-    }
-    p == pattern.len()
+    pattern[p..].iter().all(|&wanted| wanted == '*')
 }
 
 #[cfg(test)]
