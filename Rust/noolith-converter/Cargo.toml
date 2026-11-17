@@ -2,6 +2,7 @@
 name = "noolith-converter"
 description = "The converter's command line: finds the games, lists, checks and unpacks their files, and converts an install (the port of Converter/NoolithConverter)."
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
 
