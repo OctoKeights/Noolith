@@ -6,7 +6,7 @@
 
 use crate::cpp::{max_f32, to_u32};
 use crate::ui::controls::*;
-use crate::ui::core::{with_ui, Vec2};
+use crate::ui::core::{Vec2, with_ui};
 use crate::ui::dialog::*;
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
@@ -269,11 +269,7 @@ fn pos(d: &ShniagaData, x1: f32, x2: f32, t: u32) -> f32 {
         x = (1.0 + (t as f32 * 10.0) / run_time as f32).ln() / 11.0f32.ln();
     }
     x *= (x2 - x1).abs();
-    if x2 - x1 < 0.0 {
-        x1 - x
-    } else {
-        x1 + x
-    }
+    if x2 - x1 < 0.0 { x1 - x } else { x1 + x }
 }
 
 fn on_btn_click(this: &dyn Window) {
@@ -485,10 +481,11 @@ pub fn shniaga_send_message(
     data_of: Option<&dyn Any>,
 ) {
     window_send_message(this, sender, message, data_of);
-    if let Some(sender) = sender {
-        if message == msg::WINDOW_FOCUS_RECEIVED && is_button(data::<ShniagaData>(this), sender) {
-            select_button(this, sender);
-        }
+    if let Some(sender) = sender
+        && message == msg::WINDOW_FOCUS_RECEIVED
+        && is_button(data::<ShniagaData>(this), sender)
+    {
+        select_button(this, sender);
     }
 }
 
@@ -528,12 +525,11 @@ pub fn shniaga_update(this: &dyn Window) {
 
 pub fn shniaga_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i32) -> bool {
     let d = data::<ShniagaData>(this);
-    if mouse_action == msg::WINDOW_LBUTTON_DOWN {
-        if let Some(cursor) = with_ui(|ui| ui.cursor) {
-            if d.magnifier.get_absolute_rect().contains_point(&cursor) {
-                on_btn_click(this);
-            }
-        }
+    if mouse_action == msg::WINDOW_LBUTTON_DOWN
+        && let Some(cursor) = with_ui(|ui| ui.cursor)
+        && d.magnifier.get_absolute_rect().contains_point(&cursor)
+    {
+        on_btn_click(this);
     }
     window_on_mouse_action(this, x, y, mouse_action)
 }
@@ -736,7 +732,7 @@ impl Drop for MainMenu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::{load_ui, Context, FileSystem, Rect};
+    use crate::ui::core::{Context, FileSystem, Rect, load_ui};
 
     /// The main menu from its XML, as the scripts build it (`TestUi`'s main menu
     /// part).

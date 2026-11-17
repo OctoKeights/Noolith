@@ -591,11 +591,11 @@ impl TaskManager {
         }
         if let Some(root) = definitions.root() {
             for (index, node) in root.children.iter().enumerate() {
-                if node.name == "game_task" {
-                    if let Some(id) = node.attribute("id") {
-                        // The first with an id.
-                        nodes.entry(id.to_string()).or_insert(index);
-                    }
+                if node.name == "game_task"
+                    && let Some(id) = node.attribute("id")
+                {
+                    // The first with an id.
+                    nodes.entry(id.to_string()).or_insert(index);
                 }
             }
         }
@@ -1062,7 +1062,9 @@ mod tests {
                 "an objective's map location is put on the map, on the object its story id names"
             );
             assert!(
-                same_task(&manager.active_task(TaskType::STORYLINE), &task) && t.active_objective() == 1 && host.log.last().unwrap() == "state find_thing 0 1",
+                same_task(&manager.active_task(TaskType::STORYLINE), &task)
+                    && t.active_objective() == 1
+                    && host.log.last().unwrap() == "state find_thing 0 1",
                 "the new task is the active one, on its first objective, and the actor's task callback hears of it"
             );
         }
@@ -1078,14 +1080,19 @@ mod tests {
         {
             let t = task.borrow();
             assert!(
-                t.objective(1).state == TaskState::COMPLETED && host.locations.is_empty() && t.active_objective() == 2 && host.log.last().unwrap() == "state find_thing 1 2",
+                t.objective(1).state == TaskState::COMPLETED
+                    && host.locations.is_empty()
+                    && t.active_objective() == 2
+                    && host.log.last().unwrap() == "state find_thing 1 2",
                 "an objective completes by its info portion, leaves the map, and the next becomes the active one"
             );
         }
         host.holding.insert("scripts.has_it".to_string());
         manager.update(&mut host);
         assert!(
-            task.borrow().objective(2).state == TaskState::COMPLETED && task.borrow().root.state == TaskState::IN_PROGRESS && same_task(&manager.active_task(TaskType::STORYLINE), &task),
+            task.borrow().objective(2).state == TaskState::COMPLETED
+                && task.borrow().root.state == TaskState::IN_PROGRESS
+                && same_task(&manager.active_task(TaskType::STORYLINE), &task),
             "an objective completes by its function; the task goes on until its own condition holds"
         );
         host.known.insert("thing_done".to_string());
@@ -1114,7 +1121,10 @@ mod tests {
         }
         let given = manager.give(&mut host, timed.clone(), 10, 0);
         assert!(
-            same_task(&given, &timed) && host.located("green_location 7") == 1 && host.log.last().unwrap() == "state timed - 1" && same_task(&manager.active_task(TaskType::STORYLINE), &timed),
+            same_task(&given, &timed)
+                && host.located("green_location 7") == 1
+                && host.log.last().unwrap() == "state timed - 1"
+                && same_task(&manager.active_task(TaskType::STORYLINE), &timed),
             "a task the scripts built is given as it is, and one without objectives reports itself alone"
         );
         let twin = GameTask::new_ref();

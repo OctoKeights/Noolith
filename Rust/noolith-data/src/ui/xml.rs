@@ -485,10 +485,10 @@ impl XmlReader {
     /// (as is a node that is not this file's).
     pub fn set_local_root(&self, node: Option<&XmlNode>) {
         let mut way = Vec::new();
-        if let (Some(root), Some(node)) = (self.root.as_ref(), node) {
-            if !way_to(root, node, &mut way) {
-                way.clear();
-            }
+        if let (Some(root), Some(node)) = (self.root.as_ref(), node)
+            && !way_to(root, node, &mut way)
+        {
+            way.clear();
         }
         *self.local_root.borrow_mut() = way;
     }

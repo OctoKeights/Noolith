@@ -11,7 +11,7 @@
 //! about, and plays the beeps, the lamp, the arrow and the screen's dots.
 
 use crate::cpp::{max_f32, to_int};
-use crate::ini::{get_item, item_count, Ini};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::{atof, clamp_f32};
 use std::collections::BTreeMap;
 

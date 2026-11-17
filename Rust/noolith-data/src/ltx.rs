@@ -62,7 +62,9 @@ mod tests {
 
     #[test]
     fn ltx_parsing() {
-        let ltx = Ltx::new("[specification]\nwood\\wood_board1 = bump_mode[use:wood\\wood_board1_bump], material[2.00] ; comment\n");
+        let ltx = Ltx::new(
+            "[specification]\nwood\\wood_board1 = bump_mode[use:wood\\wood_board1_bump], material[2.00] ; comment\n",
+        );
         let spec = ltx.find("Specification").unwrap();
         assert_eq!(spec.len(), 1);
         assert_eq!(
@@ -73,7 +75,9 @@ mod tests {
             )
         );
 
-        let ltx = Ltx::new("before = lost\r\n[ A ]:parent\r\nKey = Value = more\r\n#include \"x\"\r\nBare\r\n[b\n[a]\nk2=\n");
+        let ltx = Ltx::new(
+            "before = lost\r\n[ A ]:parent\r\nKey = Value = more\r\n#include \"x\"\r\nBare\r\n[b\n[a]\nk2=\n",
+        );
         assert_eq!(
             ltx.find("a").unwrap(),
             &[

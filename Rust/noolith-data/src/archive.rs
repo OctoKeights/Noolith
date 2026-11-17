@@ -12,7 +12,7 @@
 //!
 //! Files inside are stored raw or LZO1X-compressed.
 
-use crate::compression::{crc32, lzhuf_decompress, lzo1x_decompress, trivial_decrypt, XrKey};
+use crate::compression::{XrKey, crc32, lzhuf_decompress, lzo1x_decompress, trivial_decrypt};
 use crate::text::{from_game_bytes, lower};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -243,10 +243,10 @@ impl Archive {
 
     fn header_value(&self, key: &str) -> String {
         for line in self.header.split('\n') {
-            if let Some(eq) = line.find('=') {
-                if lower(trim_value(&line[..eq])) == key {
-                    return trim_value(&line[eq + 1..]).to_string();
-                }
+            if let Some(eq) = line.find('=')
+                && lower(trim_value(&line[..eq])) == key
+            {
+                return trim_value(&line[eq + 1..]).to_string();
             }
         }
         String::new()

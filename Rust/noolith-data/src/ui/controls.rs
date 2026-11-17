@@ -13,7 +13,7 @@
 
 use crate::cpp::{max_f32, min_f32};
 use crate::text::{clamp_f32, from_game_bytes, to_game_bytes};
-use crate::ui::core::{color_argb, with_ui, Color, Font, Vec2, WHITE};
+use crate::ui::core::{Color, Font, Vec2, WHITE, color_argb, with_ui};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
 use crate::ui::xml_init;
@@ -388,10 +388,10 @@ pub fn scroll_bar_draw(this: &dyn Window) {
             w.draw();
         }
     }
-    if let Some(box_) = part(&sb.box_) {
-        if sb.max_range.get().wrapping_sub(sb.min_range.get()) > sb.page_size.get() {
-            box_.draw();
-        }
+    if let Some(box_) = part(&sb.box_)
+        && sb.max_range.get().wrapping_sub(sb.min_range.get()) > sb.page_size.get()
+    {
+        box_.draw();
     }
 }
 
@@ -713,13 +713,13 @@ pub trait ScrollViewExt: Window {
 
     fn get_desired_child_width(&self) -> f32 {
         let sv = self.sv();
-        if scroll_view_need_show_scroll_bar(self.as_window()) {
-            if let Some(scroll_bar) = part(&sv.scroll_bar) {
-                return self.get_width()
-                    - scroll_bar.get_width()
-                    - sv.right_indent.get()
-                    - sv.left_indent.get();
-            }
+        if scroll_view_need_show_scroll_bar(self.as_window())
+            && let Some(scroll_bar) = part(&sv.scroll_bar)
+        {
+            return self.get_width()
+                - scroll_bar.get_width()
+                - sv.right_indent.get()
+                - sv.left_indent.get();
         }
         self.get_width() - sv.right_indent.get() - sv.left_indent.get()
     }
@@ -873,10 +873,10 @@ pub fn scroll_view_draw(this: &dyn Window) {
         }
     }
     with_ui(|ui| ui.pop_scissor());
-    if scroll_view_need_show_scroll_bar(this) {
-        if let Some(scroll_bar) = part(&sv.scroll_bar) {
-            scroll_bar.draw();
-        }
+    if scroll_view_need_show_scroll_bar(this)
+        && let Some(scroll_bar) = part(&sv.scroll_bar)
+    {
+        scroll_bar.draw();
     }
 }
 
@@ -2070,14 +2070,12 @@ pub fn edit_box_update(this: &dyn Window) {
     let password = eb.password.get();
     with_text_of(&*text, |t| t.set_password_mode(password));
     // A click anywhere else drops the focus.
-    if eb.focused.get() {
-        if let Some(cursor) =
+    if eb.focused.get()
+        && let Some(cursor) =
             with_ui(|ui| ui.mouse_down[MOUSE_1 as usize].then_some(ui.cursor)).flatten()
-        {
-            if !this.get_absolute_rect().contains_point(&cursor) {
-                this.capture_focus(false);
-            }
-        }
+        && !this.get_absolute_rect().contains_point(&cursor)
+    {
+        this.capture_focus(false);
     }
 }
 
@@ -2462,8 +2460,8 @@ pub fn combo_box_draw(this: &dyn Window) {
 
 fn option_tokens(entry: &str) -> Option<Vec<crate::console::ConsoleToken>> {
     let console = with_ui(|ui| ui.console.clone()).flatten()?;
-    let tokens = console.borrow().get_tokens(entry).map(<[_]>::to_vec);
-    tokens
+
+    console.borrow().get_tokens(entry).map(<[_]>::to_vec)
 }
 
 /// `CUIComboBox::SetCurrentOptValue`: the variable's tokens, translated, with
@@ -2916,7 +2914,7 @@ impl TrackBar {
 mod tests {
     use super::*;
     use crate::console::{Console, ConsoleToken};
-    use crate::ui::core::{load_ui, Context, FileSystem, Rect, UiRef};
+    use crate::ui::core::{Context, FileSystem, Rect, UiRef, load_ui};
     use crate::ui::xml::XmlReader;
     use crate::ui::xml_init;
 

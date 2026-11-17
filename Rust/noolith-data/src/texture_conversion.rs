@@ -21,15 +21,15 @@ use crate::parallel::parallel_for;
 use crate::paths::{normalize_game_path, path_from_utf8, wildcard_match};
 use crate::text::{format_g, from_game_bytes, strtof, to_game_bytes, to_utf8};
 use crate::texture::{
-    guess_texture_role, is_srgb_role, read_dds, read_thm, write_ntex, TextureImage, TextureKind,
-    TextureParams, TextureRole, NTEX_VERSION,
+    NTEX_VERSION, TextureImage, TextureKind, TextureParams, TextureRole, guess_texture_role,
+    is_srgb_role, read_dds, read_thm, write_ntex,
 };
-use crate::texture_enhance::{enhance_texture, TextureEnhanceOptions};
+use crate::texture_enhance::{TextureEnhanceOptions, enhance_texture};
 use crate::vfs::{Vfs, VfsFile};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// What `progress` is called with: how many textures are done, and how many
 /// there are.
@@ -396,7 +396,11 @@ pub fn convert_textures(
     let mut json = format!(
         "{{\n  \"format\": \"noolith-textures\",\n  \"version\": {NTEX_VERSION},\n  \"game\": \"{}\",\n  \"edition\": \"{}\",\n  \"textures\": {{",
         g.game.short(),
-        if g.edition == Edition::Enhanced { "enhanced" } else { "original" }
+        if g.edition == Edition::Enhanced {
+            "enhanced"
+        } else {
+            "original"
+        }
     );
     let mut first = true;
     for (key, entry) in &entries {

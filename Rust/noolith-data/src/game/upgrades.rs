@@ -7,7 +7,7 @@
 //! add to its settings. The scripts' functors (the precondition, the effect,
 //! the text of what's needed) go through the host.
 
-use crate::ini::{get_item, item_count, Ini};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::{atof, strtol};
 use std::collections::BTreeMap;
 use std::rc::Rc;

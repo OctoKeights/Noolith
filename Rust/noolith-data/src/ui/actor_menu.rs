@@ -18,12 +18,12 @@
 use crate::cpp::{max_f32, to_int, to_u32};
 use crate::game::actor::{ActorRef, Item, ItemRef, Place};
 use crate::game::items::{
-    ItemKind, DETECTOR_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, NO_SLOT, OUTFIT_SLOT,
+    DETECTOR_SLOT, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemKind, NO_SLOT, OUTFIT_SLOT,
 };
 use crate::ini::Ini;
 use crate::text::clamp_f32;
 use crate::ui::controls::*;
-use crate::ui::core::{color_argb, with_ui, Color, Font, Rect, Vec2, BASE_HEIGHT, BASE_WIDTH};
+use crate::ui::core::{BASE_HEIGHT, BASE_WIDTH, Color, Font, Rect, Vec2, color_argb, with_ui};
 use crate::ui::dialog::*;
 use crate::ui::drag_drop::*;
 use crate::ui::input::key_code_from_name;
@@ -1237,10 +1237,10 @@ fn apply_mode(this: &dyn Window) {
         }
         let m = &d.soc_modes[mode];
         let (old, new) = (list(d, BAG_LIST), part(&m.bag));
-        if let Some(old) = old {
-            if !new.as_ref().is_some_and(|new| new.is(&*old)) {
-                old.clear_all(true);
-            }
+        if let Some(old) = old
+            && !new.as_ref().is_some_and(|new| new.is(&*old))
+        {
+            old.clear_all(true);
         }
         *d.lists[BAG_LIST].borrow_mut() = new;
         for (to, from) in [
@@ -1686,11 +1686,7 @@ fn quick_slot_at(d: &ActorMenuData, abs_pos: Vec2) -> i32 {
     let r = quick.get_absolute_rect();
     let step = quick.cell_size().x.wrapping_add(quick.cells_spacing().x) as f32;
     let index = to_int(((abs_pos.x - r.x1) / max_f32(1.0, step)).floor());
-    if (0..4).contains(&index) {
-        index
-    } else {
-        -1
-    }
+    if (0..4).contains(&index) { index } else { -1 }
 }
 
 fn clear_quick_slots(actor: &ActorRef, section: &str) {
@@ -1782,10 +1778,10 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
         BAG_LIST => {
             if from == BAG_LIST {
                 // Moved inside the backpack: to where it was dropped.
-                if let Some(bag) = list(d, BAG_LIST) {
-                    if let Some(moved) = bag.remove_cell_item(&**cell, false) {
-                        bag.set_cell_item_at(&moved, cursor);
-                    }
+                if let Some(bag) = list(d, BAG_LIST)
+                    && let Some(moved) = bag.remove_cell_item(&**cell, false)
+                {
+                    bag.set_cell_item_at(&moved, cursor);
                 }
                 return;
             }
@@ -2029,11 +2025,12 @@ fn update_info(this: &dyn Window) {
         }
     };
     let portrait = |p: &Part, icon: &str| {
-        if let Some(w) = part(p) {
-            if !icon.is_empty() && w.st().item.borrow().texture() != icon {
-                w.init_texture(icon);
-                w.set_stretch_texture(true);
-            }
+        if let Some(w) = part(p)
+            && !icon.is_empty()
+            && w.st().item.borrow().texture() != icon
+        {
+            w.init_texture(icon);
+            w.set_stretch_texture(true);
         }
     };
     {
@@ -2909,7 +2906,7 @@ mod tests {
     use crate::game::actor::Actor;
     use crate::game::items::ItemCatalogue;
     use crate::ini::NoFiles;
-    use crate::ui::core::{load_ui, Context, FileSystem, UiRef};
+    use crate::ui::core::{Context, FileSystem, UiRef, load_ui};
 
     /// What a body or a trader holds, moved as a game's host would move it.
     struct Held {
@@ -3325,7 +3322,10 @@ mod tests {
              <dragdrop_bag x=\"702\" y=\"119\" width=\"306\" height=\"574\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"14\" unlimited=\"1\" group_similar=\"1\"/>\
              <dragdrop_trash x=\"0\" y=\"0\" width=\"340\" height=\"768\" cell_width=\"340\" cell_height=\"768\" rows_num=\"1\" cols_num=\"1\"/>\
              <action_sounds><snd_item_to_slot>interface\\inv_slot</snd_item_to_slot><snd_drop_item>interface\\inv_drop</snd_drop_item></action_sounds></w>";
-        let (ctx, _catalogue, actor) = set_up(layout, "[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n[gun]\nclass = WP_PM\ninv_grid_x = 6\ninv_grid_width = 2\nslot = 1\nammo_mag_size = 8\n");
+        let (ctx, _catalogue, actor) = set_up(
+            layout,
+            "[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n[gun]\nclass = WP_PM\ninv_grid_x = 6\ninv_grid_width = 2\nslot = 1\nammo_mag_size = 8\n",
+        );
         let gun = actor.borrow_mut().inventory.add("gun", false).unwrap();
         gun.borrow_mut().ammo = 0;
         let holder = Rc::new(DialogHolder::default());

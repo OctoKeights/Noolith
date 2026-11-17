@@ -11,12 +11,11 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// neither a reader nor an interrupted run is left with a half-written file.
 pub fn write_file_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|error| {
-                format!("cannot write {}: {}", path_to_utf8(path), message(&error))
-            })?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("cannot write {}: {}", path_to_utf8(path), message(&error)))?;
     }
     let mut temp = path.as_os_str().to_os_string();
     temp.push(format!(".tmp{}", COUNTER.fetch_add(1, Ordering::Relaxed)));

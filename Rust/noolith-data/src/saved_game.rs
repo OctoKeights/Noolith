@@ -10,7 +10,7 @@
 //! packets) come later.
 
 use crate::file_io::write_file_atomic;
-use crate::json::{json_escape, parse_json, Json};
+use crate::json::{Json, json_escape, parse_json};
 use crate::paths::wildcard_match;
 use crate::text::{format_g, from_game_bytes};
 use std::path::Path;
@@ -296,13 +296,15 @@ mod tests {
         let expected = "{\n  \"noolithSave\": 1,\n  \"game\": \"cop_original\",\n  \"level\": \"jupiter\",\n  \"position\": [1.5, 0, -300.25],\n  \"yaw\": 90,\n  \"pitch\": 0,\n  \"gameTime\": 63478627200123,\n  \"timeOfDay\": 77400,\n  \"weather\": \"default_rain\",\n  \"difficulty\": 1,\n  \"actorHealth\": 1,\n  \"realTime\": \"\",\n  \"actor\": {\"money\": 2500, \"items\": [{\"section\": \"medkit\"}]}\n}\n";
         assert_eq!(save.to_json(), expected);
         save.world = "{\"items\": []}".into();
-        assert!(save
-            .to_json()
-            .ends_with("\"medkit\"}]},\n  \"world\": {\"items\": []}\n}\n"));
+        assert!(
+            save.to_json()
+                .ends_with("\"medkit\"}]},\n  \"world\": {\"items\": []}\n}\n")
+        );
         save.actor.clear();
-        assert!(save
-            .to_json()
-            .ends_with("\"realTime\": \"\",\n  \"world\": {\"items\": []}\n}\n"));
+        assert!(
+            save.to_json()
+                .ends_with("\"realTime\": \"\",\n  \"world\": {\"items\": []}\n}\n")
+        );
         save.world.clear();
         assert!(save.to_json().ends_with("\"realTime\": \"\"\n}\n"));
 

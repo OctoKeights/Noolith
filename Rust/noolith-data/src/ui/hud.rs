@@ -12,12 +12,12 @@
 
 use crate::cpp::{max_f32, min_f32, to_u32};
 use crate::game::actor::{ActorRef, ItemRef};
-use crate::game::items::{ItemInfo, ItemKind, HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, OUTFIT_SLOT};
+use crate::game::items::{HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemInfo, ItemKind, OUTFIT_SLOT};
 use crate::ini::get_item;
 use crate::text::{atof, clamp_f32, strtol};
 use crate::ui::controls::*;
 use crate::ui::core::{
-    color_argb, has_ui, with_ui, Color, DrawQuad, Rect, BASE_HEIGHT, BASE_WIDTH, WHITE,
+    BASE_HEIGHT, BASE_WIDTH, Color, DrawQuad, Rect, WHITE, color_argb, has_ui, with_ui,
 };
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
@@ -213,11 +213,7 @@ fn update_indicators(d: &HudData, actor: &ActorRef) {
         &d.overweight,
         "ui_inGame2_circle_Overweight",
         if weight >= max_weight - 10.0 {
-            if weight > max_weight {
-                3
-            } else {
-                2
-            }
+            if weight > max_weight { 3 } else { 2 }
         } else {
             0
         },
@@ -757,7 +753,7 @@ mod tests {
     use crate::game::actor::Actor;
     use crate::game::items::ItemCatalogue;
     use crate::ini::{Ini, NoFiles};
-    use crate::ui::core::{load_ui, Context, FileSystem};
+    use crate::ui::core::{Context, FileSystem, load_ui};
     use std::cell::RefCell;
 
     #[test]

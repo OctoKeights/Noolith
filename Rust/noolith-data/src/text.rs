@@ -381,11 +381,7 @@ pub fn strtol(text: &str) -> (i32, usize) {
 /// wrong way round (which C++ leaves open), the upper end.
 pub fn clamp_f32(value: f32, low: f32, high: f32) -> f32 {
     let raised = if value < low { low } else { value };
-    if high < raised {
-        high
-    } else {
-        raised
-    }
+    if high < raised { high } else { raised }
 }
 
 /// C's `printf("%.<precision>g")`: the shortest of fixed and exponent form at

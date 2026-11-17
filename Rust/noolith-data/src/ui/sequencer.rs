@@ -14,7 +14,7 @@
 //! they must not call back into it.
 
 use crate::cpp::max_f32;
-use crate::ui::core::{with_ui, Vec2};
+use crate::ui::core::{Vec2, with_ui};
 use crate::ui::key_binding::SharedBindings;
 use crate::ui::window::*;
 use crate::ui::xml::{XmlNode, XmlReader};
@@ -367,11 +367,11 @@ impl Item {
                 if let Some(main_wnd) = env.main_wnd {
                     main_wnd.attach_child(&s.wnd);
                 }
-                if !s.sound.is_empty() {
-                    if let Some(play_sound) = &env.host.play_sound {
-                        play_sound(&s.sound);
-                        s.sound_playing = true;
-                    }
+                if !s.sound.is_empty()
+                    && let Some(play_sound) = &env.host.play_sound
+                {
+                    play_sound(&s.sound);
+                    s.sound_playing = true;
                 }
                 if let Some(show_pda) = &env.host.show_pda {
                     show_pda(&s.pda_section);
@@ -382,10 +382,10 @@ impl Item {
                 v.playing = true;
                 v.started = false;
                 v.time_start = env.time + v.delay;
-                if v.back_visible {
-                    if let Some(back) = env.main_wnd.and_then(|w| w.find_child("back")) {
-                        back.show(true);
-                    }
+                if v.back_visible
+                    && let Some(back) = env.main_wnd.and_then(|w| w.find_child("back"))
+                {
+                    back.show(true);
                 }
             }
         }
@@ -417,10 +417,10 @@ impl Item {
                     env.host.stop_sound(&s.sound);
                 }
                 s.sound_playing = false;
-                if s.pda_opened {
-                    if let Some(show_pda) = &env.host.show_pda {
-                        show_pda("");
-                    }
+                if s.pda_opened
+                    && let Some(show_pda) = &env.host.show_pda
+                {
+                    show_pda("");
                 }
                 s.pda_opened = false;
             }
@@ -454,19 +454,19 @@ impl Item {
     }
 
     fn base_update(&self, env: &Env) {
-        if !self.frame_function.is_empty() {
-            if let Some(frame) = &env.host.frame {
-                frame(&self.frame_function, self.factor(env));
-            }
+        if !self.frame_function.is_empty()
+            && let Some(frame) = &env.host.frame
+        {
+            frame(&self.frame_function, self.factor(env));
         }
     }
 
     fn update(&mut self, env: &Env) {
         // X-Ray starts a simple item's clock at its first frame drawn.
-        if let Kind::Simple(s) = &mut self.kind {
-            if s.time_start < 0.0 {
-                s.time_start = env.time;
-            }
+        if let Kind::Simple(s) = &mut self.kind
+            && s.time_start < 0.0
+        {
+            s.time_start = env.time;
         }
         self.base_update(env);
         match &mut self.kind {
@@ -480,10 +480,10 @@ impl Item {
                         sub.visible = playing;
                     }
                 }
-                if s.pda_section.is_empty() {
-                    if let Some(shown) = &env.host.game_window_shown {
-                        s.wnd.show(!shown());
-                    }
+                if s.pda_section.is_empty()
+                    && let Some(shown) = &env.host.game_window_shown
+                {
+                    s.wnd.show(!shown());
                 }
             }
             Kind::Video(v) => {
@@ -504,20 +504,20 @@ impl Item {
                     // The sound, as one or as "_l" and "_r". The film runs with it, or for its own
                     // length.
                     let mut sound_length = 0.0f32;
-                    if !v.sound.is_empty() {
-                        if let Some(play_sound) = &env.host.play_sound {
-                            sound_length = play_sound(&v.sound);
-                            if sound_length > 0.0 {
-                                v.sounds.push(v.sound.clone());
-                            } else {
-                                for side in ["_l", "_r"] {
-                                    let name = format!("{}{}", v.sound, side);
-                                    let l = play_sound(&name);
-                                    if l > 0.0 {
-                                        v.sounds.push(name);
-                                    }
-                                    sound_length = max_f32(sound_length, l);
+                    if !v.sound.is_empty()
+                        && let Some(play_sound) = &env.host.play_sound
+                    {
+                        sound_length = play_sound(&v.sound);
+                        if sound_length > 0.0 {
+                            v.sounds.push(v.sound.clone());
+                        } else {
+                            for side in ["_l", "_r"] {
+                                let name = format!("{}{}", v.sound, side);
+                                let l = play_sound(&name);
+                                if l > 0.0 {
+                                    v.sounds.push(name);
                                 }
+                                sound_length = max_f32(sound_length, l);
                             }
                         }
                     }
@@ -747,10 +747,10 @@ impl Sequencer {
         if self.next_item() {
             self.start_front();
         }
-        if !self.global_sound.is_empty() {
-            if let Some(play_sound) = &self.host.play_sound {
-                play_sound(&self.global_sound);
-            }
+        if !self.global_sound.is_empty()
+            && let Some(play_sound) = &self.host.play_sound
+        {
+            play_sound(&self.global_sound);
         }
         if !self.start_function.is_empty() {
             self.host.call(&self.start_function);
@@ -943,7 +943,7 @@ impl Drop for Sequencer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::{load_ui, Context, FileSystem};
+    use crate::ui::core::{Context, FileSystem, load_ui};
     use crate::ui::input::KeyBindings;
     use std::cell::RefCell;
 
@@ -981,11 +981,7 @@ mod tests {
         let l = log.clone();
         seq.host.play_sound = Some(Rc::new(move |s: &str| {
             l.borrow_mut().push(format!("play {}", s));
-            if s == "film_snd_l" {
-                4.0
-            } else {
-                0.0
-            }
+            if s == "film_snd_l" { 4.0 } else { 0.0 }
         }));
         let l = log.clone();
         seq.host.stop_sound = Some(Rc::new(move |s: &str| {

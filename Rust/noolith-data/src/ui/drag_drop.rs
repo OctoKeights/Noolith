@@ -20,7 +20,7 @@
 
 use crate::cpp::{max_f32, to_int};
 use crate::ui::controls::*;
-use crate::ui::core::{current_ui, has_ui, with_ui, Color, DrawQuad, Rect, UiRef, Vec2, WHITE};
+use crate::ui::core::{Color, DrawQuad, Rect, UiRef, Vec2, WHITE, current_ui, has_ui, with_ui};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
 use crate::ui::xml_init;
@@ -271,11 +271,10 @@ pub fn cell_item_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action
             if held(&DRAG_ITEM).is_none()
                 && holds(&MOUSE_SELECTED, this)
                 && with_ui(|ui| ui.mouse_down[0]).unwrap_or(false)
+                && let Some(target) = &target
             {
-                if let Some(target) = &target {
-                    target.send_message(Some(this), msg::DRAG_DROP_ITEM_DRAG, None);
-                    return true;
-                }
+                target.send_message(Some(this), msg::DRAG_DROP_ITEM_DRAG, None);
+                return true;
             }
         }
         msg::WINDOW_LBUTTON_DB_CLICK => {
@@ -306,10 +305,10 @@ pub fn cell_item_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action
 pub fn cell_item_update(this: &dyn Window) {
     window_update(this);
     let owner = this.owner_list();
-    if this.cursor_over_window() {
-        if let Some(owner) = &owner {
-            owner.send_message(Some(this), msg::DRAG_DROP_ITEM_FOCUSED_UPDATE, None);
-        }
+    if this.cursor_over_window()
+        && let Some(owner) = &owner
+    {
+        owner.send_message(Some(this), msg::DRAG_DROP_ITEM_FOCUSED_UPDATE, None);
     }
     // The message's handler may have moved the item.
     let owner = this.owner_list();
@@ -733,12 +732,13 @@ pub trait DragDropListExt: Window {
     fn set_cell_item(&self, item: &Wnd) {
         let this = self.as_window();
         let d = self.ddl();
-        if d.grouping.get() && item.childs_count() == 0 {
-            if let Some(similar) = find_similar(d, &**item) {
-                similar.push_child(item);
-                item.set_owner_list(Some(this));
-                return;
-            }
+        if d.grouping.get()
+            && item.childs_count() == 0
+            && let Some(similar) = find_similar(d, &**item)
+        {
+            similar.push_child(item);
+            item.set_owner_list(Some(this));
+            return;
         }
         // With no room, it goes on top of the first cell rather than nowhere.
         let pos = find_free_cell(this, item_cells(d, &**item)).unwrap_or_default();
@@ -1262,7 +1262,7 @@ pub fn init_drag_drop_list(xml: &XmlReader, path: &str, index: i32, w: &dyn Wind
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::{load_ui, Context, FileSystem};
+    use crate::ui::core::{Context, FileSystem, load_ui};
 
     #[test]
     fn items_are_placed_grouped_and_dragged() {

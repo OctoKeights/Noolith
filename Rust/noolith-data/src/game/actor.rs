@@ -11,19 +11,19 @@
 
 use crate::cpp::{f64_to_int, max_f32, min_f32, to_int};
 use crate::game::combat::{
-    compute_hit, difficulty_name, Armor, BoneDamage, ConditionRules, Difficulty, Hit, HitEffect,
-    HitType, Immunities, Wound, Wounds, HIT_TYPE_COUNT,
+    Armor, BoneDamage, ConditionRules, Difficulty, HIT_TYPE_COUNT, Hit, HitEffect, HitType,
+    Immunities, Wound, Wounds, compute_hit, difficulty_name,
 };
 use crate::game::items::{
-    ItemCatalogue, ItemInfo, ItemKind, HELMET_SLOT, NO_SLOT, OUTFIT_SLOT, SLOT_COUNT,
+    HELMET_SLOT, ItemCatalogue, ItemInfo, ItemKind, NO_SLOT, OUTFIT_SLOT, SLOT_COUNT,
 };
 use crate::game::weapon::{
-    actor_accuracy, ActorAccuracyParams, FireContext, ShooterState, Weapon, WeaponFrame,
-    WeaponParams,
+    ActorAccuracyParams, FireContext, ShooterState, Weapon, WeaponFrame, WeaponParams,
+    actor_accuracy,
 };
 use crate::game::world::WorldItem;
-use crate::ini::{get_item, item_count, Ini};
-use crate::json::{json_escape, parse_json, Json, JsonValue};
+use crate::ini::{Ini, get_item, item_count};
+use crate::json::{Json, JsonValue, json_escape, parse_json};
 use crate::text::{atof, clamp_f32, format_g, strtol};
 use crate::ui::xml::parse_xml;
 use std::cell::RefCell;
@@ -296,14 +296,12 @@ impl Inventory {
         }
         // A helmet doesn't go with an outfit that has its own
         // (`CInventory::CanPutInSlot`).
-        if slot == HELMET_SLOT {
-            if let (Some(catalogue), Some(outfit)) =
+        if slot == HELMET_SLOT
+            && let (Some(catalogue), Some(outfit)) =
                 (&self.catalogue, self.item_from_slot(OUTFIT_SLOT))
-            {
-                if !self.helmet_available(catalogue, &outfit.borrow().section) {
-                    return false;
-                }
-            }
+            && !self.helmet_available(catalogue, &outfit.borrow().section)
+        {
+            return false;
         }
         match self.item_from_slot(slot) {
             None => true,
@@ -324,10 +322,10 @@ impl Inventory {
         {
             return false;
         }
-        if let Some(there) = self.item_from_slot(slot) {
-            if !Rc::ptr_eq(&there, item) {
-                self.to_ruck(Some(&there));
-            }
+        if let Some(there) = self.item_from_slot(slot)
+            && !Rc::ptr_eq(&there, item)
+        {
+            self.to_ruck(Some(&there));
         }
         if !self.can_put_in_slot(Some(item), slot) {
             return false;
@@ -335,14 +333,12 @@ impl Inventory {
         item.borrow_mut().place = Place::Slot;
         item.borrow_mut().slot = slot;
         // An outfit with its own helmet takes the helmet off.
-        if slot == OUTFIT_SLOT {
-            if let Some(catalogue) = &self.catalogue {
-                if !self.helmet_available(catalogue, &item.borrow().section) {
-                    if let Some(helmet) = self.item_from_slot(HELMET_SLOT) {
-                        self.to_ruck(Some(&helmet));
-                    }
-                }
-            }
+        if slot == OUTFIT_SLOT
+            && let Some(catalogue) = &self.catalogue
+            && !self.helmet_available(catalogue, &item.borrow().section)
+            && let Some(helmet) = self.item_from_slot(HELMET_SLOT)
+        {
+            self.to_ruck(Some(&helmet));
         }
         // A smaller belt (another outfit) puts what doesn't fit into the ruck.
         let belt = self.belt();
@@ -1290,15 +1286,11 @@ impl Actor {
             .condition
             .apply_hit(&hit, Some(&self.damage), outfit, helmet);
         // The armour wore, so back into the items.
-        if has_outfit {
-            if let Some(o) = self.inventory.item_from_slot(OUTFIT_SLOT) {
-                o.borrow_mut().condition = self.outfit_armor.armor.condition;
-            }
+        if has_outfit && let Some(o) = self.inventory.item_from_slot(OUTFIT_SLOT) {
+            o.borrow_mut().condition = self.outfit_armor.armor.condition;
         }
-        if has_helmet {
-            if let Some(h) = self.inventory.item_from_slot(HELMET_SLOT) {
-                h.borrow_mut().condition = self.helmet_armor.armor.condition;
-            }
+        if has_helmet && let Some(h) = self.inventory.item_from_slot(HELMET_SLOT) {
+            h.borrow_mut().condition = self.helmet_armor.armor.condition;
         }
         if !was_dead && self.condition.is_dead() {
             self.just_died = true;

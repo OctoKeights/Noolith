@@ -27,11 +27,11 @@ use crate::cpp::to_int;
 use crate::file_io::{message, write_file_atomic};
 use crate::json::json_escape;
 use crate::mesh::{
-    compute_bounds, to_unreal, to_unreal_dir, write_glb, write_nmesh, Mesh, MeshMaterial,
-    NmeshSection, NmeshVertex, Vec3, NMESH_FLAG_COLLISION_ONLY, NMESH_FLAG_LIGHTMAP_UV,
-    NMESH_FLAG_VERTEX_COLOR,
+    Mesh, MeshMaterial, NMESH_FLAG_COLLISION_ONLY, NMESH_FLAG_LIGHTMAP_UV, NMESH_FLAG_VERTEX_COLOR,
+    NmeshSection, NmeshVertex, Vec3, compute_bounds, to_unreal, to_unreal_dir, write_glb,
+    write_nmesh,
 };
-use crate::ogf::{make_material, OgfType};
+use crate::ogf::{OgfType, make_material};
 use crate::parallel::parallel_for;
 use crate::paths::{normalize_game_path, path_from_utf8, path_to_utf8, wildcard_match};
 use crate::text::{format_g, to_game_bytes};
@@ -205,19 +205,11 @@ fn half(h: u16) -> f32 {
     let v = if e == 0 {
         f32::from(m) * 2f32.powi(-24)
     } else if e == 31 {
-        if m != 0 {
-            f32::NAN
-        } else {
-            f32::INFINITY
-        }
+        if m != 0 { f32::NAN } else { f32::INFINITY }
     } else {
         f32::from(m | 1024) * 2f32.powi(e - 25)
     };
-    if s != 0 {
-        -v
-    } else {
-        v
-    }
+    if s != 0 { -v } else { v }
 }
 
 /// Reads one element as D3D would hand it to a vertex shader.
@@ -755,13 +747,13 @@ pub fn read_level(
                         tris = u32::from(swi.u16()?);
                     }
                 }
-            } else if kind == OgfType::TREE_PM {
-                if let Some(mut sc) = v.chunk(OGF_SWICONTAINER) {
-                    let swi_id = sc.u32()? as usize;
-                    if let Some(first) = geom.swis.get(swi_id).and_then(|swi| swi.first()) {
-                        i_start = i_base.wrapping_add(first.offset);
-                        tris = u32::from(first.tris);
-                    }
+            } else if kind == OgfType::TREE_PM
+                && let Some(mut sc) = v.chunk(OGF_SWICONTAINER)
+            {
+                let swi_id = sc.u32()? as usize;
+                if let Some(first) = geom.swis.get(swi_id).and_then(|swi| swi.first()) {
+                    i_start = i_base.wrapping_add(first.offset);
+                    tris = u32::from(first.tris);
                 }
             }
 
@@ -1025,7 +1017,11 @@ pub fn write_level(
 
     // The level's name is a game string, so the text is one too, and is written as
     // its bytes.
-    let mut json = format!("{{\n  \"format\": \"noolith-level\",\n  \"version\": 1,\n  \"name\": \"{}\",\n  \"xrlcVersion\": {},\n  \"cells\": [", json_escape(&level.name), level.xrlc_version);
+    let mut json = format!(
+        "{{\n  \"format\": \"noolith-level\",\n  \"version\": 1,\n  \"name\": \"{}\",\n  \"xrlcVersion\": {},\n  \"cells\": [",
+        json_escape(&level.name),
+        level.xrlc_version
+    );
     let mut first = true;
     for (ci, c) in level.cells.iter().enumerate() {
         let name = format!("cell_{}_{}", c.x, c.y);

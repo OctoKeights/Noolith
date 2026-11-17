@@ -5,8 +5,8 @@
 
 use crate::chunks::ByteReader;
 use crate::mesh::{
-    compute_tangents, shader_blend_from_shader, to_unreal, to_unreal_dir, BlendMode, Mesh,
-    MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex, MATERIAL_TWO_SIDED,
+    BlendMode, MATERIAL_TWO_SIDED, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin,
+    NmeshVertex, compute_tangents, shader_blend_from_shader, to_unreal, to_unreal_dir,
 };
 use crate::paths::normalize_game_path;
 use crate::text::{from_game_bytes, lower};

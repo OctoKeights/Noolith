@@ -656,10 +656,10 @@ impl ActionPlanner {
             return Ok(());
         }
         if !self.initialized || self.current_action != first {
-            if self.initialized {
-                if let Some(before) = self.actions.get_mut(&self.current_action) {
-                    before.behaviour.finalize()?;
-                }
+            if self.initialized
+                && let Some(before) = self.actions.get_mut(&self.current_action)
+            {
+                before.behaviour.finalize()?;
             }
             self.initialized = true;
             self.current_action = first;
@@ -676,10 +676,10 @@ impl ActionPlanner {
     /// Runs the current action's `finalize`. The planner starts again on its next
     /// update.
     pub fn finalize(&mut self) -> Result<(), String> {
-        if self.initialized {
-            if let Some(action) = self.actions.get_mut(&self.current_action) {
-                action.behaviour.finalize()?;
-            }
+        if self.initialized
+            && let Some(action) = self.actions.get_mut(&self.current_action)
+        {
+            action.behaviour.finalize()?;
         }
         self.initialized = false;
         Ok(())
@@ -758,42 +758,50 @@ mod tests {
             (LOADED, &loaded),
             (ENEMY_DEAD, &enemy_dead),
         ] {
-            assert!(planner
-                .add_evaluator(
-                    id,
-                    Box::new(Flag {
-                        value: value.clone(),
-                        calls: calls.clone()
-                    })
-                )
-                .is_ok());
+            assert!(
+                planner
+                    .add_evaluator(
+                        id,
+                        Box::new(Flag {
+                            value: value.clone(),
+                            calls: calls.clone()
+                        })
+                    )
+                    .is_ok()
+            );
         }
-        assert!(planner
-            .add_action(
-                'p' as u32,
-                make('p', &[(HAS_WEAPON, false)], &[(HAS_WEAPON, true)])
-            )
-            .is_ok());
-        assert!(planner
-            .add_action(
-                'r' as u32,
-                make(
-                    'r',
-                    &[(HAS_WEAPON, true), (LOADED, false)],
-                    &[(LOADED, true)]
+        assert!(
+            planner
+                .add_action(
+                    'p' as u32,
+                    make('p', &[(HAS_WEAPON, false)], &[(HAS_WEAPON, true)])
                 )
-            )
-            .is_ok());
-        assert!(planner
-            .add_action(
-                's' as u32,
-                make(
-                    's',
-                    &[(HAS_WEAPON, true), (LOADED, true)],
-                    &[(ENEMY_DEAD, true)]
+                .is_ok()
+        );
+        assert!(
+            planner
+                .add_action(
+                    'r' as u32,
+                    make(
+                        'r',
+                        &[(HAS_WEAPON, true), (LOADED, false)],
+                        &[(LOADED, true)]
+                    )
                 )
-            )
-            .is_ok());
+                .is_ok()
+        );
+        assert!(
+            planner
+                .add_action(
+                    's' as u32,
+                    make(
+                        's',
+                        &[(HAS_WEAPON, true), (LOADED, true)],
+                        &[(ENEMY_DEAD, true)]
+                    )
+                )
+                .is_ok()
+        );
         // An action's id is taken once.
         assert!(planner.add_action('s' as u32, make('x', &[], &[])).is_err());
         let mut goal = WorldState::default();

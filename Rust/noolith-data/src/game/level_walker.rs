@@ -7,7 +7,7 @@
 //! walked at a speed, with the ground's height from the cells' planes, turning
 //! towards where it goes. X-Ray space.
 
-use crate::ai_graph::{LevelGraph, INVALID_VERTEX};
+use crate::ai_graph::{INVALID_VERTEX, LevelGraph};
 use crate::cpp::{max_f32, to_int};
 use crate::text::clamp_f32;
 use std::f32::consts::PI;

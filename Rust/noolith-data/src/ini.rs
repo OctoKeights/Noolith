@@ -88,10 +88,10 @@ impl IniFiles for DiskFiles {
                 if !entry.path().is_file() {
                     continue;
                 }
-                if let Some(name) = entry.file_name().to_str() {
-                    if wildcard_match(&lower(mask), &lower(name)) {
-                        names.push(name.to_string());
-                    }
+                if let Some(name) = entry.file_name().to_str()
+                    && wildcard_match(&lower(mask), &lower(name))
+                {
+                    names.push(name.to_string());
                 }
             }
         }
@@ -309,21 +309,19 @@ impl Ini {
 
             // Comments start with ';' or "//", unless inside a quoted value.
             let mut comment = line.find(';');
-            if let Some(slashes) = line.find("//") {
-                if comment.is_none_or(|c| slashes < c) {
-                    comment = Some(slashes);
-                }
+            if let Some(slashes) = line.find("//")
+                && comment.is_none_or(|c| slashes < c)
+            {
+                comment = Some(slashes);
             }
             if let Some(comm) = comment {
                 let mut in_quote = false;
-                if let Some(q1) = line.find('"') {
-                    if q1 < comm {
-                        if let Some(q2) = line[q1 + 1..].find('"').map(|i| i + q1 + 1) {
-                            if q2 > comm {
-                                in_quote = true;
-                            }
-                        }
-                    }
+                if let Some(q1) = line.find('"')
+                    && q1 < comm
+                    && let Some(q2) = line[q1 + 1..].find('"').map(|i| i + q1 + 1)
+                    && q2 > comm
+                {
+                    in_quote = true;
                 }
                 if !in_quote {
                     line = &line[..comm];
@@ -396,11 +394,11 @@ impl Ini {
                                 bad = true;
                                 break;
                             };
-                            if let Some(open) = add.find('[') {
-                                if add[open..].contains(']') {
-                                    bad = true;
-                                    break;
-                                }
+                            if let Some(open) = add.find('[')
+                                && add[open..].contains(']')
+                            {
+                                bad = true;
+                                break;
                             }
                             value_raw.push_str(add);
                             inside = parse(&mut value, &value_raw);

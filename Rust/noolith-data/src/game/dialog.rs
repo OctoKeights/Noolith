@@ -14,7 +14,7 @@
 //! (the C++ host calls the talk right there) leaves a signal for the talk
 //! (`Talk::signals`), which takes it up as soon as the host's function is back.
 
-use crate::ini::{get_item, item_count, Ini};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::{strtol, trim};
 use crate::ui::xml::{XmlNode, XmlReader};
 use std::cell::RefCell;
@@ -269,12 +269,11 @@ impl DialogData {
                 ..Phrase::default()
             });
         }
-        if !previous_id.is_empty() {
-            if let Some(previous) = self.find_mut(previous_id) {
-                if !previous.next.iter().any(|next| next == phrase_id) {
-                    previous.next.push(phrase_id.to_string());
-                }
-            }
+        if !previous_id.is_empty()
+            && let Some(previous) = self.find_mut(previous_id)
+            && !previous.next.iter().any(|next| next == phrase_id)
+        {
+            previous.next.push(phrase_id.to_string());
         }
         added.map(|index| &mut self.phrases[index])
     }
@@ -548,11 +547,11 @@ impl DialogLibrary {
         };
         let mut nodes: BTreeMap<&str, &XmlNode> = BTreeMap::new();
         for child in &list.children {
-            if child.name == "phrase" {
-                if let Some(phrase_id) = child.attribute("id") {
-                    // The first with an id, as `NavigateToNodeWithAttribute` finds it.
-                    nodes.entry(phrase_id).or_insert(child);
-                }
+            if child.name == "phrase"
+                && let Some(phrase_id) = child.attribute("id")
+            {
+                // The first with an id, as `NavigateToNodeWithAttribute` finds it.
+                nodes.entry(phrase_id).or_insert(child);
             }
         }
         let Some(start) = nodes.get("0") else {
@@ -678,12 +677,12 @@ impl PhraseDialog {
                     )
                 })
             };
-            if let Some((index, script, goodwill)) = next {
-                if holds(
+            if let Some((index, script, goodwill)) = next
+                && holds(
                     &script, host, listener, speaker, &dialog, phrase_id, next_id,
-                ) {
-                    answers.push((index, goodwill));
-                }
+                )
+            {
+                answers.push((index, goodwill));
             }
         }
         if answers.is_empty() {
@@ -1520,7 +1519,12 @@ mod tests {
             vec!["chat".to_string(), "job_dialog".to_string()],
         );
         assert!(
-            talk.active() && talk.topic_mode() && talk.answers().len() == 1 && talk.answers()[0].text == "hello_0" && talk.answers()[0].speaker == person && !talk.answers()[0].actor,
+            talk.active()
+                && talk.topic_mode()
+                && talk.answers().len() == 1
+                && talk.answers()[0].text == "hello_0"
+                && talk.answers()[0].speaker == person
+                && !talk.answers()[0].actor,
             "the person opens with hello_dialog when their start dialog's condition fails, and an empty reply is said by itself"
         );
         assert!(
@@ -1550,7 +1554,12 @@ mod tests {
         );
         talk.update(&mut library, &mut host);
         assert!(
-            host.known.contains("job_offered") && talk.questions().len() == 2 && talk.questions()[0].id == "2" && !talk.questions()[0].finalizer && talk.questions()[1].id == "3" && talk.questions()[1].finalizer,
+            host.known.contains("job_offered")
+                && talk.questions().len() == 2
+                && talk.questions()[0].id == "2"
+                && !talk.questions()[0].finalizer
+                && talk.questions()[1].id == "3"
+                && talk.questions()[1].finalizer,
             "the person answers by themselves, their phrase gives its info portion, and the actor's phrases are those whose conditions hold"
         );
         assert!(
@@ -1565,7 +1574,11 @@ mod tests {
             "a phrase's action gets the speaker, the listener, the dialog and the phrase"
         );
         assert!(
-            talk.topic_mode() && talk.answers().len() == 5 && talk.answers()[3].text == "job_2_yes" && talk.answers()[3].actor && talk.answers()[4].text == "scripts.thanks:7:5",
+            talk.topic_mode()
+                && talk.answers().len() == 5
+                && talk.answers()[3].text == "job_2_yes"
+                && talk.answers()[3].actor
+                && talk.answers()[4].text == "scripts.thanks:7:5",
             "a phrase's text function is asked for the person's words, and the dialog's end goes back to the topics"
         );
 

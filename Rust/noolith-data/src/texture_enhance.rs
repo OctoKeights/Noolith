@@ -13,8 +13,8 @@
 
 use crate::text::clamp_f32;
 use crate::texture::{
-    mip_data_size, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole,
     NTEX_FLAG_HAS_ALPHA, NTEX_FLAG_SRGB, NTEX_HEADER_SIZE, NTEX_MAGIC, NTEX_MIP_SIZE, NTEX_VERSION,
+    NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, mip_data_size,
 };
 use rustbcx::bc7decomp;
 use rustbcx::bc7enc::{Bc7Enc, CompressBlockParams};
@@ -556,33 +556,33 @@ pub fn enhance_texture(
 
     // On the graphics card when there is one: the upscale, sharpening, mips and
     // block compression.
-    if let Some(gpu) = &options.gpu {
-        if matches!(
+    if let Some(gpu) = &options.gpu
+        && matches!(
             format,
             PixelFormat::Bc1 | PixelFormat::Bc3 | PixelFormat::Bc4 | PixelFormat::Bc5
-        ) {
-            let job = GpuTextureJob {
-                width: image.width,
-                height: image.height,
-                rgba: top.px.iter().map(|&v| to_byte(v)).collect(),
-                scale,
-                colour: is_colour_role(role),
-                sharpen: options.sharpen,
-                contrast: options.contrast,
-                format,
-                mip_count: mip_count as u32,
-            };
-            if let Some(result) = gpu(&job).filter(|result| !result.mips.is_empty()) {
-                image.format = format;
-                image.width = result.width;
-                image.height = result.height;
-                image.mips = result.mips;
-                image.data = result.data;
-                image.has_alpha = image.has_alpha || (format == PixelFormat::Bc3 && transparent);
-                return Ok(true);
-            }
-            // The graphics card is unavailable or failed, so this carries on on the CPU.
+        )
+    {
+        let job = GpuTextureJob {
+            width: image.width,
+            height: image.height,
+            rgba: top.px.iter().map(|&v| to_byte(v)).collect(),
+            scale,
+            colour: is_colour_role(role),
+            sharpen: options.sharpen,
+            contrast: options.contrast,
+            format,
+            mip_count: mip_count as u32,
+        };
+        if let Some(result) = gpu(&job).filter(|result| !result.mips.is_empty()) {
+            image.format = format;
+            image.width = result.width;
+            image.height = result.height;
+            image.mips = result.mips;
+            image.data = result.data;
+            image.has_alpha = image.has_alpha || (format == PixelFormat::Bc3 && transparent);
+            return Ok(true);
         }
+        // The graphics card is unavailable or failed, so this carries on on the CPU.
     }
     if scale > 1 {
         top = upscale(&top, scale);
@@ -805,12 +805,14 @@ mod tests {
             .map(|mip| (mip.width, mip.height, mip.data_size))
             .collect();
         assert_eq!(sizes, [(8, 16, 8 * 16 * 4), (4, 8, 4 * 8 * 4)]);
-        assert!(image
-            .data
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .all(|pixel| *pixel == [30, 20, 10, 200]));
+        assert!(
+            image
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| *pixel == [30, 20, 10, 200])
+        );
         assert!(!image.has_alpha);
     }
 

@@ -11,8 +11,8 @@
 //! `Rc<RefCell<KeyBindings>>` where the C++ keeps a pointer to them.
 
 use crate::ui::controls::*;
-use crate::ui::core::{has_ui, with_ui, Color, Vec2, WHITE};
-use crate::ui::input::{key_display_name, key_name_from_code, KeyBindings};
+use crate::ui::core::{Color, Vec2, WHITE, has_ui, with_ui};
+use crate::ui::input::{KeyBindings, key_display_name, key_name_from_code};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
 use crate::ui::xml_init;
@@ -52,11 +52,7 @@ impl EditKeyBindData {
     }
 
     fn slot(&self) -> i32 {
-        if self.primary.get() {
-            0
-        } else {
-            1
-        }
+        if self.primary.get() { 0 } else { 1 }
     }
 }
 
@@ -187,16 +183,16 @@ pub fn edit_key_bind_on_focus_lost(this: &dyn Window) {
 pub fn edit_key_bind_update(this: &dyn Window) {
     window_update(this);
     let kb = data::<EditKeyBindData>(this);
-    if kb.edit_mode.get() {
-        if let Some(time) = with_ui(|ui| ui.time_ms) {
-            // Blinking text while a key is awaited (X-Ray's `ui_map_area_anim` on the
-            // text's alpha).
-            let phase = (time / 250) % 2;
-            this.set_text_color(
-                (kb.normal_color.get() & 0x00FF_FFFF)
-                    | if phase != 0 { 0xFF00_0000 } else { 0x6000_0000 },
-            );
-        }
+    if kb.edit_mode.get()
+        && let Some(time) = with_ui(|ui| ui.time_ms)
+    {
+        // Blinking text while a key is awaited (X-Ray's `ui_map_area_anim` on the
+        // text's alpha).
+        let phase = (time / 250) % 2;
+        this.set_text_color(
+            (kb.normal_color.get() & 0x00FF_FFFF)
+                | if phase != 0 { 0xFF00_0000 } else { 0x6000_0000 },
+        );
     }
 }
 
@@ -447,7 +443,7 @@ impl KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::{load_ui, Context, FileSystem, Rect};
+    use crate::ui::core::{Context, FileSystem, Rect, load_ui};
 
     #[test]
     fn keys_are_rebound_in_the_list() {

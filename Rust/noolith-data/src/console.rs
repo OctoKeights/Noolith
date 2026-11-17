@@ -280,10 +280,10 @@ impl Console {
                 v.value = token.name.clone();
             }
         }
-        if v.value.is_empty() {
-            if let Some(first) = tokens.first() {
-                v.value = first.name.clone();
-            }
+        if v.value.is_empty()
+            && let Some(first) = tokens.first()
+        {
+            v.value = first.name.clone();
         }
     }
 

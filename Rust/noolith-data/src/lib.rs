@@ -48,6 +48,6 @@ pub mod vfs;
 pub mod video;
 pub mod weather;
 
-pub use game_install::{find_installs, identify_install, Edition, Game, GameInstall, Store};
-pub use ini::{get_item, item_count, Ini, IniFiles, Item, Section};
+pub use game_install::{Edition, Game, GameInstall, Store, find_installs, identify_install};
+pub use ini::{Ini, IniFiles, Item, Section, get_item, item_count};
 pub use vfs::{Vfs, VfsFile, VfsSource};

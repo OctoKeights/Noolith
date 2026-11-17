@@ -1,8 +1,8 @@
 //! The converter's one way of spreading work over cores. The port of
 //! `Converter/NoolithData/include/NoolithData/Parallel.h`.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Returns the threads to use for `requested` (0 for one per core), never fewer
 /// than 1.
