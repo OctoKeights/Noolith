@@ -2,6 +2,9 @@
 //! `Source/NoolithScript/Private/Core/ScriptMath.h` (xrCore `_vector3d.h`).
 //! Single precision, as the engine's is.
 
+use std::f32::consts::FRAC_PI_2;
+use std::ops::{Add, Div, Mul, Sub};
+
 /// `Fvector`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fvector {
@@ -10,35 +13,57 @@ pub struct Fvector {
     pub z: f32,
 }
 
+// Component by component, as `Fvector`'s `add`, `sub`, `mul` and `div` are.
+
+impl Add for Fvector {
+    type Output = Fvector;
+
+    fn add(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x + o.x, self.y + o.y, self.z + o.z)
+    }
+}
+
+impl Sub for Fvector {
+    type Output = Fvector;
+
+    fn sub(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x - o.x, self.y - o.y, self.z - o.z)
+    }
+}
+
+impl Mul for Fvector {
+    type Output = Fvector;
+
+    fn mul(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x * o.x, self.y * o.y, self.z * o.z)
+    }
+}
+
+impl Div for Fvector {
+    type Output = Fvector;
+
+    fn div(self, o: Fvector) -> Fvector {
+        Fvector::new(self.x / o.x, self.y / o.y, self.z / o.z)
+    }
+}
+
 /// C's `FLT_EPSILON`: X-Ray's `EPS_S`-like floor for a length worth dividing
 /// by.
-const FLT_EPSILON: f32 = 1.192_092_896e-07;
+const FLT_EPSILON: f32 = f32::EPSILON;
 
 impl Fvector {
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Fvector { x, y, z }
     }
 
-    pub fn add(self, o: Fvector) -> Fvector {
-        Fvector::new(self.x + o.x, self.y + o.y, self.z + o.z)
-    }
     pub fn add_scalar(self, s: f32) -> Fvector {
         Fvector::new(self.x + s, self.y + s, self.z + s)
-    }
-    pub fn sub(self, o: Fvector) -> Fvector {
-        Fvector::new(self.x - o.x, self.y - o.y, self.z - o.z)
     }
     pub fn sub_scalar(self, s: f32) -> Fvector {
         Fvector::new(self.x - s, self.y - s, self.z - s)
     }
-    pub fn mul(self, o: Fvector) -> Fvector {
-        Fvector::new(self.x * o.x, self.y * o.y, self.z * o.z)
-    }
     pub fn mul_scalar(self, s: f32) -> Fvector {
         Fvector::new(self.x * s, self.y * s, self.z * s)
-    }
-    pub fn div(self, o: Fvector) -> Fvector {
-        Fvector::new(self.x / o.x, self.y / o.y, self.z / o.z)
     }
     pub fn div_scalar(self, s: f32) -> Fvector {
         Fvector::new(self.x / s, self.y / s, self.z / s)
@@ -205,16 +230,12 @@ impl Fvector {
         if self.x.abs() < 1e-7 && self.z.abs() < 1e-7 {
             return 0.0;
         }
-        (-self.x).atan2(self.z) * -1.0
+        -(-self.x).atan2(self.z)
     }
     /// Returns the pitch of the direction.
     pub fn get_p(self) -> f32 {
         if self.x.abs() < 1e-7 && self.z.abs() < 1e-7 {
-            return if self.y > 0.0 {
-                1.570_796_3
-            } else {
-                -1.570_796_3
-            };
+            return if self.y > 0.0 { FRAC_PI_2 } else { -FRAC_PI_2 };
         }
         let hyp = (self.x * self.x + self.z * self.z).sqrt();
         self.y.atan2(hyp)
@@ -248,9 +269,9 @@ mod tests {
         // What GCC's build of the C++ draws first (seed 0x5eed, the last argument
         // first).
         let want = [
-            [0.630119801f32, 0.529392719, -0.56806016],
-            [-0.954360545, -0.2866126, 0.0839588046],
-            [-0.790191174, 0.461983591, 0.402702332],
+            [0.630_119_8_f32, 0.529_392_7, -0.56806016],
+            [-0.954_360_54, -0.2866126, 0.083_958_805],
+            [-0.790_191_2, 0.461_983_6, 0.402_702_33],
         ];
         for w in want {
             let v = super::Fvector::random_dir();
@@ -285,7 +306,7 @@ mod tests {
         assert_eq!(n.normalize_magnitude(), 2.0);
         assert_eq!(n, Fvector::new(0.0, 1.0, 0.0));
         assert_eq!(Fvector::new(0.0, 0.0, 1.0).get_h(), 0.0);
-        assert_eq!(Fvector::new(0.0, 1.0, 0.0).get_p(), 1.570_796_3);
+        assert_eq!(Fvector::new(0.0, 1.0, 0.0).get_p(), FRAC_PI_2);
     }
 }
 

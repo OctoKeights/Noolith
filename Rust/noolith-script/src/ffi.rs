@@ -157,26 +157,65 @@ pub struct lua_Debug {
     pub i_ci: c_int,
 }
 
-// lua.h's macros.
+// lua.h's macros. Each has the same `# Safety` contract: `l` is a live Lua
+// state, `index` (where there is one) is an acceptable index of its stack, and
+// `name` (where there is one) is a NUL-terminated string.
 
+/// Pops `n` values.
+///
+/// # Safety
+///
+/// `l` is a live Lua state with at least `n` values on its stack.
 pub unsafe fn lua_pop(l: *mut lua_State, n: c_int) {
     lua_settop(l, -n - 1)
 }
+/// Pushes a new, empty table.
+///
+/// # Safety
+///
+/// `l` is a live Lua state with room on its stack.
 pub unsafe fn lua_newtable(l: *mut lua_State) {
     lua_createtable(l, 0, 0)
 }
+/// True if the value at `index` is nil.
+///
+/// # Safety
+///
+/// `l` is a live Lua state, and `index` an acceptable index of its stack.
 pub unsafe fn lua_isnil(l: *mut lua_State, index: c_int) -> bool {
     lua_type(l, index) == LUA_TNIL
 }
+/// True if the value at `index` is a table.
+///
+/// # Safety
+///
+/// `l` is a live Lua state, and `index` an acceptable index of its stack.
 pub unsafe fn lua_istable(l: *mut lua_State, index: c_int) -> bool {
     lua_type(l, index) == LUA_TTABLE
 }
+/// True if the value at `index` is a function.
+///
+/// # Safety
+///
+/// `l` is a live Lua state, and `index` an acceptable index of its stack.
 pub unsafe fn lua_isfunction(l: *mut lua_State, index: c_int) -> bool {
     lua_type(l, index) == LUA_TFUNCTION
 }
+/// Pops a value and sets it as the global `name`.
+///
+/// # Safety
+///
+/// `l` is a live Lua state with a value on its stack, and `name` a
+/// NUL-terminated string.
 pub unsafe fn lua_setglobal(l: *mut lua_State, name: *const c_char) {
     lua_setfield(l, LUA_GLOBALSINDEX, name)
 }
+/// Pushes the global `name`.
+///
+/// # Safety
+///
+/// `l` is a live Lua state with room on its stack, and `name` a
+/// NUL-terminated string.
 pub unsafe fn lua_getglobal(l: *mut lua_State, name: *const c_char) {
     lua_getfield(l, LUA_GLOBALSINDEX, name)
 }

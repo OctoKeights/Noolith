@@ -2,7 +2,7 @@
 //! (OpenXRay xrGame/alife_simulator_script.cpp): `alife()` and its
 //! `alife_simulator`, and `relation_registry`.
 
-use crate::alife::{ALife, Arg};
+use crate::alife::{ALife, Arg, SpawnPlace};
 use crate::engine::Core;
 use crate::engine_class::ScriptClass;
 use crate::exports::QUIET;
@@ -49,6 +49,7 @@ fn id_arg(stack: &Stack, index: i32) -> u16 {
 fn push_object(core: &Core, object: Option<&ServerRef>) -> Result<i32, String> {
     match object {
         Some(object) => core.push_server_object(object),
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         None => unsafe { lua_pushnil(core.state()) },
     }
     Ok(1)
@@ -88,9 +89,11 @@ fn create(stack: &mut Stack) -> Result<i32, String> {
         5 => alife.spawn_item(
             core,
             &section,
-            position,
-            level_vertex,
-            game_vertex,
+            SpawnPlace {
+                position,
+                level_vertex,
+                game_vertex,
+            },
             0xFFFF,
             true,
         ),
@@ -103,9 +106,11 @@ fn create(stack: &mut Stack) -> Result<i32, String> {
                 alife.spawn_item(
                     core,
                     &section,
-                    position,
-                    level_vertex,
-                    game_vertex,
+                    SpawnPlace {
+                        position,
+                        level_vertex,
+                        game_vertex,
+                    },
                     parent,
                     registration,
                 )
@@ -134,9 +139,11 @@ fn create_ammo(stack: &mut Stack) -> Result<i32, String> {
         alife.spawn_item(
             core,
             &section,
-            position,
-            level_vertex,
-            game_vertex,
+            SpawnPlace {
+                position,
+                level_vertex,
+                game_vertex,
+            },
             parent,
             true,
         )
@@ -211,6 +218,7 @@ fn iterate_objects(stack: &mut Stack) -> Result<i32, String> {
         if alife.object(id).is_none() {
             continue;
         }
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);

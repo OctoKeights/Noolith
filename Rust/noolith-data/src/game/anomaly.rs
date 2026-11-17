@@ -1125,12 +1125,11 @@ impl Zone {
             let mut outside = false;
             let mut a = 0;
             while a < 3 && !outside {
-                let mut axis = [0.0f32; 3];
-                for i in 0..3 {
-                    axis[i] = self.xform[i] * m[a * 3]
+                let axis: [f32; 3] = std::array::from_fn(|i| {
+                    self.xform[i] * m[a * 3]
                         + self.xform[3 + i] * m[a * 3 + 1]
-                        + self.xform[6 + i] * m[a * 3 + 2];
-                }
+                        + self.xform[6 + i] * m[a * 3 + 2]
+                });
                 let len = length(&axis);
                 if len <= 0.0 {
                     outside = true;

@@ -59,6 +59,9 @@ struct ShownQuestion {
 
 type Part = RefCell<Option<Wnd>>;
 
+/// Is given a phrase's text id, and whether the player said it.
+pub type PhraseFn = Rc<dyn Fn(&str, bool)>;
+
 /// `CUITalkWnd`'s data.
 #[derive(Default)]
 pub struct TalkWndData {
@@ -81,7 +84,7 @@ pub struct TalkWndData {
     pub on_trade: RefCell<Option<Rc<dyn Fn()>>>,
     /// Something was said: the phrase's text id (its voice file is named after it),
     /// and whether the player said it.
-    pub on_phrase: RefCell<Option<Rc<dyn Fn(&str, bool)>>>,
+    pub on_phrase: RefCell<Option<PhraseFn>>,
 }
 
 fn part(p: &Part) -> Option<Wnd> {

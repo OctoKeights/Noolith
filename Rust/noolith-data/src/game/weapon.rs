@@ -23,6 +23,7 @@ use crate::game_materials::GameMaterial;
 use crate::ini::{get_item, item_count, Ini};
 use crate::text::{atof, clamp_f32, strtol};
 use std::cell::RefCell;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::f32::consts::PI;
 use std::rc::{Rc, Weak};
@@ -124,7 +125,10 @@ fn normal_random(sigma: f32) -> f32 {
     let mut y;
     loop {
         y = -max_f32(random_float(0.0, 1.0), 1e-12).ln();
-        if !(random_float(0.0, 1.0) > (-(y - 1.0) * (y - 1.0) * 0.5).exp()) {
+        if random_float(0.0, 1.0)
+            .partial_cmp(&(-(y - 1.0) * (y - 1.0) * 0.5).exp())
+            .is_none_or(Ordering::is_le)
+        {
             break;
         }
     }
@@ -1916,8 +1920,8 @@ impl Bullet {
             // The rest of the range only (`try_update_bullet` stops at `max_dist`).
             let left = max_f32(0.0, max_dist - self.fly_distance);
             if step > EPS {
-                for i in 0..3 {
-                    next[i] = self.position[i] + (next[i] - self.position[i]) * (left / step);
+                for (n, &p) in next.iter_mut().zip(&self.position) {
+                    *n = p + (*n - p) * (left / step);
                 }
             }
             step = left;
@@ -1957,11 +1961,9 @@ impl Bullet {
     }
 
     fn restart(&mut self, from: &[f32; 3]) {
-        for i in 0..3 {
-            self.start_position[i] = from[i];
-            self.position[i] = from[i];
-            self.start_velocity[i] = self.direction[i] * self.speed;
-        }
+        self.start_position = *from;
+        self.position = *from;
+        self.start_velocity = self.direction.map(|d| d * self.speed);
         self.time = 0.0;
     }
 
@@ -2062,9 +2064,9 @@ impl Bullet {
             // Through it, a little off course.
             speed_scale = shoot_factor;
             let off = random_direction(&self.direction, 2.0 * PI / 180.0);
-            for i in 0..3 {
-                self.direction[i] = off[i];
-                self.position[i] += self.direction[i] * 1e-3;
+            self.direction = off;
+            for (p, d) in self.position.iter_mut().zip(&self.direction) {
+                *p += d * 1e-3;
             }
             r.pierced = true;
         }
@@ -2164,9 +2166,9 @@ mod tests {
             "hit power by difficulty (master first)"
         );
         assert!(
-            (ak.recoil.dispersion - 1.0 * 3.141_592_7 / 180.0).abs() < 1e-5
+            (ak.recoil.dispersion - std::f32::consts::PI / 180.0).abs() < 1e-5
                 && !ak.recoil.return_mode
-                && (ak.zoom_recoil.dispersion - 0.9 * 3.141_592_7 / 180.0).abs() < 1e-5,
+                && (ak.zoom_recoil.dispersion - 0.9 * std::f32::consts::PI / 180.0).abs() < 1e-5,
             "camera recoil and its zoom variant"
         );
         assert!(

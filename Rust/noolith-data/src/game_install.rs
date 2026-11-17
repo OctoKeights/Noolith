@@ -377,91 +377,141 @@ pub(crate) fn epic_install_location(manifest: &[u8]) -> Option<PathBuf> {
     quoted_value(manifest, "InstallLocation", true, 0).map(|(path, _)| launcher_path(&path))
 }
 
+/// A registry key as `reg export` writes it: its full name and its text values.
+#[cfg(any(windows, noolith_check_windows, test))]
+#[derive(Debug, Default, PartialEq)]
+struct RegistryKey {
+    name: String,
+    values: Vec<(String, String)>,
+}
+
+#[cfg(any(windows, noolith_check_windows, test))]
+impl RegistryKey {
+    /// Returns a text value by its name, whatever its case.
+    fn value(&self, name: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Returns the name of a key directly under `root`, if this is one.
+    fn child_of(&self, root: &str) -> Option<&str> {
+        let head = self.name.get(..root.len())?;
+        let rest = self.name[root.len()..].strip_prefix('\\')?;
+        (head.eq_ignore_ascii_case(root) && !rest.is_empty() && !rest.contains('\\'))
+            .then_some(rest)
+    }
+}
+
+/// Reads a `.reg` file as `reg export` writes it (UTF-16 with a byte order
+/// mark): its keys in order, each with its text (`REG_SZ`) values. Values of
+/// other kinds are left out.
+#[cfg(any(windows, noolith_check_windows, test))]
+fn parse_reg_export(bytes: &[u8]) -> Vec<RegistryKey> {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&pair| u16::from_le_bytes(pair))
+        .collect();
+    let text = String::from_utf16_lossy(units.strip_prefix(&[0xFEFF]).unwrap_or(&units));
+    let mut keys: Vec<RegistryKey> = Vec::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            keys.push(RegistryKey {
+                name: name.to_string(),
+                values: Vec::new(),
+            });
+        } else if let (Some(key), Some(value)) = (keys.last_mut(), reg_string_value(line)) {
+            key.values.push(value);
+        }
+    }
+    keys
+}
+
+/// A `"name"="text"` line of a `.reg` file, unescaped. `@` names a key's
+/// default value, which is given here with an empty name.
+#[cfg(any(windows, noolith_check_windows, test))]
+fn reg_string_value(line: &str) -> Option<(String, String)> {
+    let (name, rest) = match line.strip_prefix('@') {
+        Some(rest) => (String::new(), rest),
+        None => reg_quoted(line)?,
+    };
+    let (value, rest) = reg_quoted(rest.strip_prefix('=')?)?;
+    rest.trim().is_empty().then_some((name, value))
+}
+
+/// The quoted string at the start of `text`, unescaped, and what follows it.
+#[cfg(any(windows, noolith_check_windows, test))]
+fn reg_quoted(text: &str) -> Option<(String, &str)> {
+    let inner = text.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &inner[i + 1..])),
+            '\\' => out.push(chars.next()?.1),
+            c => out.push(c),
+        }
+    }
+    None
+}
+
 /// Where the stores keep their games, from Windows' registry and the launchers'
 /// own files.
 #[cfg(any(windows, noolith_check_windows))]
 mod stores {
     use super::*;
-    use std::ffi::c_void;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
-    type Hkey = isize;
-    const HKEY_CURRENT_USER: Hkey = 0x8000_0001u32 as i32 as isize;
-    const HKEY_LOCAL_MACHINE: Hkey = 0x8000_0002u32 as i32 as isize;
-    const KEY_READ: u32 = 0x0002_0019;
-    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
-    const ERROR_SUCCESS: i32 = 0;
-
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegOpenKeyExW(
-            key: Hkey,
-            sub_key: *const u16,
-            options: u32,
-            access: u32,
-            result: *mut Hkey,
-        ) -> i32;
-        fn RegEnumKeyExW(
-            key: Hkey,
-            index: u32,
-            name: *mut u16,
-            name_length: *mut u32,
-            reserved: *mut u32,
-            class: *mut u16,
-            class_length: *mut u32,
-            last_write: *mut c_void,
-        ) -> i32;
-        fn RegGetValueW(
-            key: Hkey,
-            sub_key: *const u16,
-            value: *const u16,
-            flags: u32,
-            kind: *mut u32,
-            data: *mut c_void,
-            data_size: *mut u32,
-        ) -> i32;
-        fn RegCloseKey(key: Hkey) -> i32;
-    }
-
-    fn wide(text: &str) -> Vec<u16> {
-        text.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    /// Returns a text value of the registry, or empty if it isn't there.
-    fn reg_string(key: Hkey, sub_key: &[u16], value: &str) -> String {
-        let value = wide(value);
-        let mut size = 0u32;
-        // SAFETY: the names are NUL-terminated and outlive the calls. The first call
-        // only asks for the size, and the second is given a buffer of that many bytes.
-        unsafe {
-            if RegGetValueW(
-                key,
-                sub_key.as_ptr(),
-                value.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut size,
-            ) != ERROR_SUCCESS
-                || size == 0
-            {
-                return String::new();
-            }
-            let mut text = vec![0u16; (size as usize).div_ceil(2)];
-            if RegGetValueW(
-                key,
-                sub_key.as_ptr(),
-                value.as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                text.as_mut_ptr().cast(),
-                &mut size,
-            ) != ERROR_SUCCESS
-            {
-                return String::new();
-            }
-            let length = text.iter().position(|&c| c == 0).unwrap_or(text.len());
-            String::from_utf16_lossy(&text[..length])
+    /// Returns a registry key and every key under it, or nothing when the key
+    /// isn't there. They are read with `reg export`, whose file is UTF-16, so
+    /// that a path in any alphabet comes through.
+    fn export(key: &str) -> Vec<RegistryKey> {
+        static RUNS: AtomicU32 = AtomicU32::new(0);
+        let file = std::env::temp_dir().join(format!(
+            "noolith-registry-{}-{}.reg",
+            std::process::id(),
+            RUNS.fetch_add(1, Ordering::Relaxed)
+        ));
+        let reg = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("System32").join("reg.exe"))
+            .unwrap_or_else(|| PathBuf::from("reg.exe"));
+        let mut command = Command::new(reg);
+        command
+            .arg("export")
+            .arg(key)
+            .arg(&file)
+            .arg("/y")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // CREATE_NO_WINDOW, so that no console flashes up over the game.
+            command.creation_flags(0x0800_0000);
         }
+        let exported = command.status().is_ok_and(|status| status.success());
+        let bytes = if exported {
+            std::fs::read(&file).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let _ = std::fs::remove_file(&file);
+        parse_reg_export(&bytes)
+    }
+
+    /// Returns a text value of a registry key, or empty if it isn't there.
+    fn reg_string(key: &str, value: &str) -> String {
+        export(key)
+            .iter()
+            .find(|k| k.name.eq_ignore_ascii_case(key))
+            .and_then(|k| k.value(value))
+            .unwrap_or_default()
+            .to_string()
     }
 
     fn add_candidate(out: &mut Vec<PathBuf>, path: PathBuf) {
@@ -473,58 +523,24 @@ mod stores {
     /// GOG Galaxy: HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>\path.
     pub fn find_gog(out: &mut Vec<PathBuf>) {
         for root in [
-            "SOFTWARE\\WOW6432Node\\GOG.com\\Games",
-            "SOFTWARE\\GOG.com\\Games",
+            "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\GOG.com\\Games",
+            "HKEY_LOCAL_MACHINE\\SOFTWARE\\GOG.com\\Games",
         ] {
-            let root = wide(root);
-            let mut games: Hkey = 0;
-            // SAFETY: the key name is NUL-terminated, and `games` is closed below once
-            // opened.
-            if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, root.as_ptr(), 0, KEY_READ, &mut games) }
-                != ERROR_SUCCESS
-            {
-                continue;
-            }
-            let mut name = [0u16; 256];
-            for index in 0u32.. {
-                let mut length = 256u32;
-                // SAFETY: `name` has room for the 256 characters `length` says it has.
-                let result = unsafe {
-                    RegEnumKeyExW(
-                        games,
-                        index,
-                        name.as_mut_ptr(),
-                        &mut length,
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                        std::ptr::null_mut(),
-                    )
-                };
-                if result != ERROR_SUCCESS {
-                    break;
+            for key in export(root) {
+                if key.child_of(root).is_some() {
+                    add_candidate(out, PathBuf::from(key.value("path").unwrap_or_default()));
                 }
-                let mut sub_key = name[..(length as usize).min(255)].to_vec();
-                sub_key.push(0);
-                add_candidate(out, PathBuf::from(reg_string(games, &sub_key, "path")));
             }
-            // SAFETY: opened above.
-            unsafe { RegCloseKey(games) };
         }
     }
 
     /// Steam: every library in libraryfolders.vdf, and every folder under
     /// steamapps\common.
     pub fn find_steam(out: &mut Vec<PathBuf>) {
-        let mut steam = reg_string(
-            HKEY_CURRENT_USER,
-            &wide("Software\\Valve\\Steam"),
-            "SteamPath",
-        );
+        let mut steam = reg_string("HKEY_CURRENT_USER\\Software\\Valve\\Steam", "SteamPath");
         if steam.is_empty() {
             steam = reg_string(
-                HKEY_LOCAL_MACHINE,
-                &wide("SOFTWARE\\WOW6432Node\\Valve\\Steam"),
+                "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Valve\\Steam",
                 "InstallPath",
             );
         }
@@ -581,9 +597,11 @@ mod stores {
 pub fn find_installs() -> Vec<GameInstall> {
     #[allow(unused_mut)]
     let mut result = Vec::new();
-    #[cfg(windows)]
+    #[cfg(any(windows, noolith_check_windows))]
     {
-        let sources: [(Store, fn(&mut Vec<PathBuf>)); 3] = [
+        /// Adds the folders a store keeps its games in.
+        type Finder = fn(&mut Vec<PathBuf>);
+        let sources: [(Store, Finder); 3] = [
             (Store::Gog, stores::find_gog),
             (Store::Steam, stores::find_steam),
             (Store::Epic, stores::find_epic),
@@ -610,6 +628,36 @@ pub fn find_installs() -> Vec<GameInstall> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_registry_export_gives_its_keys_and_text_values() {
+        let text = "Windows Registry Editor Version 5.00\r\n\r\n\
+            [HKEY_LOCAL_MACHINE\\SOFTWARE\\GOG.com\\Games]\r\n\r\n\
+            [HKEY_LOCAL_MACHINE\\SOFTWARE\\GOG.com\\Games\\1207660413]\r\n\
+            \"gameName\"=\"A game\"\r\n\
+            \"PATH\"=\"C:\\\\Games\\\\Сталкер \\\"ТЧ\\\"\"\r\n\
+            \"dependsOn\"=hex(7):00,00\r\n\
+            \"count\"=dword:00000001\r\n\
+            @=\"default\"\r\n\r\n\
+            [HKEY_LOCAL_MACHINE\\SOFTWARE\\GOG.com\\Games\\1207660413\\deeper]\r\n\
+            \"path\"=\"D:\\\\elsewhere\"\r\n";
+        let mut bytes = vec![0xFF, 0xFE];
+        for unit in text.encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let keys = parse_reg_export(&bytes);
+        assert_eq!(keys.len(), 3);
+        let root = "hkey_local_machine\\software\\gog.com\\games";
+        let children: Vec<&str> = keys.iter().filter_map(|k| k.child_of(root)).collect();
+        assert_eq!(children, ["1207660413"]);
+        let game = &keys[1];
+        assert_eq!(game.value("path"), Some("C:\\Games\\Сталкер \"ТЧ\""));
+        assert_eq!(game.value(""), Some("default"));
+        assert_eq!(game.value("count"), None);
+        assert_eq!(game.values.len(), 3);
+        assert_eq!(keys[2].value("path"), Some("D:\\elsewhere"));
+        assert!(parse_reg_export(&[]).is_empty());
+    }
     use crate::file_io::{test_folder, write_file_atomic};
 
     #[test]

@@ -276,6 +276,7 @@ impl Core {
             .push_object(crate::exports_objects::ObjectHandle(object.clone()))
             .is_err()
         {
+            // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe { lua_pushnil(self.state()) };
         }
     }
@@ -327,11 +328,14 @@ impl Core {
     /// object's from now on.
     pub(crate) fn bind_object(&self, object: &ObjectRef, index: c_int) {
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         let binder = unsafe {
             lua_pushvalue(l, index);
             luaL_ref(l, LUA_REGISTRYINDEX)
         };
         if let Some(old) = object.borrow_mut().binder.replace(binder) {
+            // SAFETY: the engine's own state, and a reference it took in that state's
+            // registry.
             unsafe { luaL_unref(l, LUA_REGISTRYINDEX, old) };
         }
     }
@@ -343,6 +347,7 @@ impl Core {
             (o.binder.take(), std::mem::take(&mut o.callbacks))
         };
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             if let Some(binder) = binder {
                 luaL_unref(l, LUA_REGISTRYINDEX, binder);
@@ -361,6 +366,7 @@ impl Core {
     /// `this` (0 or nil for none).
     pub(crate) fn set_callback(&self, object: &ObjectRef, kind: i32, function: c_int, this: c_int) {
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         let new = unsafe {
             if function != 0 && lua_isfunction(l, function) {
                 lua_pushvalue(l, function);
@@ -384,6 +390,8 @@ impl Core {
             }
         };
         if let Some(old) = old {
+            // SAFETY: the engine's own state, and a reference it took in that state's
+            // registry.
             unsafe {
                 luaL_unref(l, LUA_REGISTRYINDEX, old.function);
                 if let Some(object) = old.object {
@@ -401,6 +409,7 @@ impl Core {
             return;
         };
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         let failed = unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);
@@ -436,6 +445,7 @@ impl Core {
     /// game's own numbering, or -1 if there is none.
     pub fn script_callback_id(&self, name: &str) -> i32 {
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_getglobal(l, c"callback".as_ptr());
@@ -469,6 +479,8 @@ impl Core {
             return Ok(Given::Nothing);
         };
         self.call_member(
+            // SAFETY: the engine's own state, and a reference kept in that state's
+            // registry.
             &|| unsafe { lua_rawgeti(self.state(), LUA_REGISTRYINDEX, binder) },
             name,
             arguments,
@@ -529,6 +541,7 @@ impl Core {
             return Some(object);
         };
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);

@@ -26,6 +26,8 @@
 //! It prints what the C++ program prints, byte for byte (apart from the seconds
 //! a run took), and ends with the same exit code.
 
+#![forbid(unsafe_code)]
+
 use noolith_data::archive::Archive;
 use noolith_data::conversion::{
     convert_install, ConversionOptions, STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS,
@@ -585,26 +587,9 @@ fn arguments() -> Vec<String> {
     }
 }
 
-/// Tells the console that what is printed is UTF-8.
-#[cfg(windows)]
-fn utf8_console() {
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn SetConsoleOutputCP(code_page: u32) -> i32;
-    }
-    const CP_UTF8: u32 = 65001;
-    // SAFETY: a call of the Windows API that takes a number and changes only the
-    // console.
-    unsafe {
-        SetConsoleOutputCP(CP_UTF8);
-    }
-}
-
-#[cfg(not(windows))]
-fn utf8_console() {}
-
 fn main() {
-    utf8_console();
+    // What is printed needs no code page set first: on a console, Rust writes
+    // its text as UTF-16, and elsewhere as the bytes it was given.
     let code = match run(&arguments()) {
         Ok(code) => code,
         Err(error) => {

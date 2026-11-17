@@ -123,6 +123,8 @@ impl Core {
         profile.states.borrow_mut().clear();
         // Line-level, every `interval_ms`.
         let mode = std::ffi::CString::new(format!("li{}", interval_ms.max(1))).unwrap_or_default();
+        // SAFETY: the engine's own state; `sample` is given this core as its data, and
+        // the profiler is stopped before the core goes.
         unsafe {
             luaJIT_profile_start(
                 self.state(),
@@ -148,6 +150,7 @@ impl Core {
         // Any Lua instruction delivers the pending samples to the sampler, which drops
         // them now.
         self.profile.dropping.set(true);
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.state();
             let code = c"return";
@@ -166,6 +169,7 @@ impl Core {
         if !profile.profiling.get() {
             return report;
         }
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe { luaJIT_profile_stop(self.state()) };
         profile.profiling.set(false);
 

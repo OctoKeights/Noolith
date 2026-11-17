@@ -18,6 +18,7 @@ use crate::ini::{get_item, item_count, Ini};
 use crate::text::{strtol, trim};
 use crate::ui::xml::{XmlNode, XmlReader};
 use std::cell::RefCell;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -694,7 +695,7 @@ impl PhraseDialog {
             self.finished = true;
             return false;
         }
-        answers.sort_by(|a, b| b.1.cmp(&a.1));
+        answers.sort_by_key(|answer| Reverse(answer.1));
         self.phrase_list = answers.into_iter().map(|(index, _)| index).collect();
         self.finished = false;
         true
@@ -1078,7 +1079,7 @@ impl Talk {
                 self.actor,
             );
         }
-        list.sort_by(|a, b| b.borrow().priority().cmp(&a.borrow().priority()));
+        list.sort_by_key(|dialog| Reverse(dialog.borrow().priority()));
         self.take_signals();
         // A talk the host ended meanwhile has its lists emptied, and gets these all the
         // same.
@@ -1253,8 +1254,7 @@ impl Talk {
                 if !self.active {
                     return;
                 }
-                let mut number = 0;
-                for dialog in self.actor_available.clone() {
+                for (number, dialog) in (0..).zip(self.actor_available.clone()) {
                     let finalizer = dialog
                         .borrow()
                         .data()
@@ -1272,7 +1272,6 @@ impl Talk {
                             finalizer,
                         });
                     }
-                    number += 1;
                 }
             }
             Some(current) if current.borrow().current_speaker() == self.actor => {
@@ -1291,8 +1290,7 @@ impl Talk {
                 }
                 match self.current.clone() {
                     Some(current) if !current.borrow().all_is_dummy() => {
-                        let mut number = 0;
-                        for phrase in current.borrow().phrase_list() {
+                        for (number, phrase) in (0..).zip(current.borrow().phrase_list()) {
                             let text = current.borrow().phrase_text(host, &phrase.id, self.actor);
                             self.take_signals();
                             if !text.is_empty() {
@@ -1303,7 +1301,6 @@ impl Talk {
                                     finalizer: phrase.finalizer,
                                 });
                             }
-                            number += 1;
                         }
                     }
                     current => {

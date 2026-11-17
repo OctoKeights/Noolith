@@ -29,6 +29,8 @@
 //!   print what it returns.
 //! - `--lua <code>`: run Lua at the end, and print what it returns.
 
+#![forbid(unsafe_code)]
+
 #[cfg(has_luajit)]
 mod harness {
     use noolith_data::ui::hud::HudExt;
@@ -495,8 +497,7 @@ mod harness {
                         .inventory
                         .all()
                         .into_iter()
-                        .filter(|i| i.borrow().section == section)
-                        .last();
+                        .rfind(|i| i.borrow().section == section);
                     let gave = mine.is_some_and(|mine| body.give(&mine));
                     println!(
                         "    took {section}: the actor {had} -> {after_take}, the body {} -> {left}; gave it back: {}, the actor {}, the body {}",

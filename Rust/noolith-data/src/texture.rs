@@ -209,7 +209,7 @@ fn expand(v: u32, bits: u32) -> u8 {
 /// Converts one level of a legacy layout into BGRA8 (`dst` has four bytes for
 /// each pixel).
 fn expand_to_bgra(legacy: Legacy, src: &[u8], dst: &mut [u8]) {
-    for (i, out) in dst.chunks_exact_mut(4).enumerate() {
+    for (i, out) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let (mut b, mut g, mut r, mut a) = (0u8, 0u8, 0u8, 255u8);
         match legacy {
             Legacy::Bgrx8 => {
@@ -579,12 +579,11 @@ pub fn read_thm(file: &[u8]) -> Option<TextureParams> {
                     params.material = Some(u32_at(p, 0) as f32 + f32::from_bits(u32_at(p, 4)));
                 }
             }
-            BUMP => {
+            BUMP
                 // float virtual height, u32 mode (2 = use, 3 = use parallax) and name.
-                if size >= 8 && (u32_at(p, 4) == 2 || u32_at(p, 4) == 3) {
+                if size >= 8 && (u32_at(p, 4) == 2 || u32_at(p, 4) == 3) => {
                     params.bump_name = read_string(&p[8..], size - 8).0;
                 }
-            }
             _ => {}
         }
         o += 8 + size;

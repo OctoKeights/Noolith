@@ -194,6 +194,7 @@ impl ScriptHost<'_> {
     ) -> Option<R> {
         let core = self.core;
         let l = core.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);
@@ -239,6 +240,7 @@ impl TaskHost for ScriptHost<'_> {
 
     fn check(&mut self, function: &str, task_id: &str) -> bool {
         // Nothing is no, and anything but a boolean is yes.
+        // SAFETY: `l` is the engine's state, with the function's result on top.
         self.call_function(function, task_id, |l| unsafe {
             match lua_type(l, -1) {
                 LUA_TNIL => false,
@@ -323,6 +325,7 @@ impl TaskHost for ScriptHost<'_> {
             return NO_TASK_OBJECT;
         };
         let l = self.core.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         let number = unsafe {
             let top = lua_gettop(l);
             lua_getglobal(l, c"story_ids".as_ptr());
@@ -358,6 +361,7 @@ unsafe extern "C-unwind" fn field_of(l: *mut lua_State) -> std::ffi::c_int {
 fn push_or_nil<T: ScriptClass>(core: &Core, value: T) {
     let mut stack = Stack { l: core.state() };
     if stack.push_object(value).is_err() {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe { lua_pushnil(core.state()) };
     }
 }

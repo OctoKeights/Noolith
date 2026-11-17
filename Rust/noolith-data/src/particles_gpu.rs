@@ -15,6 +15,7 @@ use crate::particles::{
     particle_item_seed, particle_noise_gradients, particle_noise_permutation, PAction, PDomain,
     PVec, ParticleEffectDef, ParticleGroupItem, ParticleLibrary, PA_EXPLOSION, PA_RESTORE,
 };
+use std::cmp::Ordering;
 
 pub const MAX_ACTIONS: u32 = 16;
 pub const ACTION_VECS: u32 = 31;
@@ -371,8 +372,8 @@ pub fn particle_pool_size(parent_max: u32, child_max: u32) -> u32 {
     // holds several per particle. The games' groups peak at about 4 per particle
     // (measured over every group).
     let mut n = parent_max.wrapping_mul(4).wrapping_add(16).clamp(16, 512);
-    if child_max > 0 {
-        n = n.min((65536 / child_max).max(1));
+    if let Some(per_child) = 65536u32.checked_div(child_max) {
+        n = n.min(per_child.max(1));
     }
     n
 }
@@ -770,7 +771,10 @@ pub fn region_ray_pick(
             continue;
         }
         let r = dot(e2, qv) * (1.0 / det);
-        if r <= 0.0 || r > hit || (found.is_some() && !(r < hit)) {
+        if r <= 0.0
+            || r > hit
+            || (found.is_some() && r.partial_cmp(&hit).is_none_or(Ordering::is_ge))
+        {
             continue;
         }
         hit = r;
@@ -779,7 +783,7 @@ pub fn region_ray_pick(
     let [h0, h1, h2] = found?;
     let mut c = cross(sub(h1, h0), sub(h2, h1)); // mknormal
     let m = dot(c, c);
-    if m > 1.175_494_351e-38 {
+    if m > 1.175_494_4e-38 {
         let k = (1.0 / m).sqrt();
         c = PVec::new(c.x * k, c.y * k, c.z * k);
     }

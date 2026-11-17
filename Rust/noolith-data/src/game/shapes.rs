@@ -164,7 +164,10 @@ mod tests {
         let mut shapes = RestrictorShapes::default();
         assert!(shapes.is_empty() && !shapes.inside(&[0.0; 3], 0.001));
         // A quarter turn about the vertical.
-        shapes.set_transform(&[100.0, 0.0, 50.0], &[0.0, 1.570_796_3, 0.0]);
+        shapes.set_transform(
+            &[100.0, 0.0, 50.0],
+            &[0.0, std::f32::consts::FRAC_PI_2, 0.0],
+        );
         shapes.add_sphere(&[0.0, 10.0, 0.0], 2.0);
         // A box 10 long (its own x), 2 high and 4 deep, 20 along the object's x from
         // it.

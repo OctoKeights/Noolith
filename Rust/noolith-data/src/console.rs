@@ -51,10 +51,13 @@ impl Default for Variable {
     }
 }
 
+/// Called with a variable's name after it changes.
+pub type ChangedFn = Box<dyn FnMut(&str)>;
+
 pub struct Console {
     variables: BTreeMap<String, Variable>,
     /// Called with the name after a variable changes, for the host to apply it.
-    pub on_changed: Option<Box<dyn FnMut(&str)>>,
+    pub on_changed: Option<ChangedFn>,
 }
 
 fn trim(text: &str) -> &str {

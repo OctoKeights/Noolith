@@ -448,8 +448,8 @@ mod tests {
         let arm = &idle.tracks[1];
         assert!(arm.rotations.len() == 2 && arm.translations.len() == 2);
         assert!(
-            (arm.rotations[1][2].abs() - 0.707_106_8).abs() < 1e-4
-                && (arm.rotations[1][3].abs() - 0.707_106_8).abs() < 1e-4
+            (arm.rotations[1][2].abs() - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4
+                && (arm.rotations[1][3].abs() - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4
         );
         assert!(
             (arm.translations[0][1] - 50.0).abs() < 1e-4

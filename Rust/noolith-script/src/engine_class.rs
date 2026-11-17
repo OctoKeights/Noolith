@@ -83,6 +83,7 @@ unsafe fn shared<'a>(l: *mut lua_State) -> &'a mut Shared {
 }
 
 fn class_name<T: 'static>(l: *mut lua_State) -> String {
+    // SAFETY: callers pass a live state that has had `install_shared`.
     unsafe {
         shared(l)
             .classes
@@ -186,6 +187,7 @@ impl Stack {
     /// Returns whether the value at `index` is an object of engine class `T` (or of
     /// a class built on it).
     pub fn is<T: ScriptClass>(&self, index: i32) -> bool {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { with_ref::<T, ()>(self.l, index, |_| ()).is_ok() }
     }
 
@@ -195,6 +197,7 @@ impl Stack {
         index: i32,
         f: impl FnOnce(&T) -> R,
     ) -> Result<R, String> {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { with_ref(self.l, index, f) }
     }
 
@@ -204,6 +207,7 @@ impl Stack {
         index: i32,
         f: impl FnOnce(&mut T) -> R,
     ) -> Result<R, String> {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { with_mut(self.l, index, f) }
     }
 
@@ -215,6 +219,7 @@ impl Stack {
 
     /// Pushes a new object of engine class `T` holding `value`.
     pub fn push_object<T: ScriptClass>(&mut self, value: T) -> Result<(), String> {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe {
             let Some(class) = shared(self.l)
                 .classes
@@ -244,6 +249,7 @@ impl Stack {
         &mut self,
         value: T,
     ) -> Result<(), String> {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe {
             let Some(class) = shared(self.l)
                 .classes
@@ -274,6 +280,7 @@ impl Stack {
     /// Pushes the value at `index` again. A method returning its own object pushes
     /// 1.
     pub fn push_copy(&mut self, index: i32) {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_pushvalue(self.l, index) }
     }
 }
@@ -344,6 +351,7 @@ impl Lua {
         object: &crate::state::LuaRef,
         f: impl FnOnce(&T) -> R,
     ) -> Result<R, String> {
+        // SAFETY: `self.l` is this value's own state, open until it is dropped.
         unsafe {
             self.push_ref(object);
             let l = self.raw();
@@ -488,6 +496,8 @@ impl<T: ScriptClass> ClassBuilder<'_, T> {
             CString::new(name)
                 .map_err(|_| format!("{}: a member's name has no NUL in it", self.name))
         };
+        // SAFETY: the state this builder registers into, live while the builder borrows
+        // it.
         unsafe {
             let base = match self.base {
                 None => None,

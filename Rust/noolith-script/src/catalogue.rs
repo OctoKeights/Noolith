@@ -166,6 +166,7 @@ const SUPPLEMENT: [[&str; 2]; 13] = [
 /// `__noolith_has_member(class, name)`: whether a class has the member (an
 /// engine method or a script one).
 fn has_member(stack: &mut Stack) -> Result<i32, String> {
+    // SAFETY: the state that called this function, live while the function runs.
     let has = unsafe { crate::class::has_member(stack.l) };
     stack.push_bool(has);
     Ok(1)
@@ -174,6 +175,7 @@ fn has_member(stack: &mut Stack) -> Result<i32, String> {
 /// `__noolith_add_constant(class, name, value)`: gives a ported class one of
 /// the game's constants (`game_object.enemy`) it doesn't have yet.
 fn add_constant(stack: &mut Stack) -> Result<i32, String> {
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe { crate::class::add_constant(stack.l) };
     Ok(0)
 }

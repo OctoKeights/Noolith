@@ -107,6 +107,7 @@ impl Core {
     /// keeps it. Returns `None`, with an error in the log, if there is no such
     /// class.
     fn class_object(&self, name: &str) -> Option<Rc<LuaRef>> {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.state();
             let top = lua_gettop(l);

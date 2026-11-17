@@ -10,8 +10,8 @@
 use crate::ai_graph::{LevelGraph, INVALID_VERTEX};
 use crate::cpp::{max_f32, to_int};
 use crate::text::clamp_f32;
+use std::f32::consts::PI;
 
-const PI: f32 = 3.141_592_7;
 /// The metres of height between neighbouring samples of a straight line.
 const MAX_STEP: f32 = 1.0;
 
@@ -160,8 +160,8 @@ impl LevelWalker {
         let mut i = 0;
         while i < centres.len() {
             let mut far = i;
-            for j in i + 1..centres.len() {
-                if !LevelWalker::straight(graph, from_vertex, &from, &centres[j]) {
+            for (j, centre) in centres.iter().enumerate().skip(i + 1) {
+                if !LevelWalker::straight(graph, from_vertex, &from, centre) {
                     break;
                 }
                 far = j;
@@ -283,7 +283,7 @@ mod tests {
                 && (at[2] - 2.0).abs() < 1e-3
                 && walker.vertex() == 5
         );
-        assert!((walker.heading().abs() - 1.570_796_3).abs() < 0.05);
+        assert!((walker.heading().abs() - std::f32::consts::FRAC_PI_2).abs() < 0.05);
         // A target where it stands.
         assert!(walker.go_to(&level, 5, &[1.0, 0.0, 2.0], 60000) && walker.corners_left() == 1);
         walker.stop();

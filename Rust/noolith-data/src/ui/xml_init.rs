@@ -13,12 +13,11 @@ use crate::ui::core::{
 use crate::ui::input::key_code_from_name;
 use crate::ui::window::*;
 use crate::ui::xml::{XmlNode, XmlReader};
+use std::f32::consts::PI;
 use std::rc::Rc;
 
 pub use crate::ui::drag_drop::init_drag_drop_list;
 pub use crate::ui::helper::*;
-
-const PI: f32 = 3.14159265;
 
 /// Reads a node's children as `CUIXmlInit` does: with the node as the local
 /// root while it lives, so that "text" means this node's <text> (not the first

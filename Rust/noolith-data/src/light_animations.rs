@@ -40,13 +40,7 @@ fn lerp(a: u32, b: u32, t: f32) -> u32 {
         let ca = ((a >> shift) & 0xFF) as f32 / 255.0;
         let cb = ((b >> shift) & 0xFF) as f32 / 255.0;
         let mixed = ca + (cb - ca) * t;
-        let c = if mixed < 0.0 {
-            0.0
-        } else if 1.0 < mixed {
-            1.0
-        } else {
-            mixed
-        };
+        let c = mixed.clamp(0.0, 1.0);
         out |= (((c * 255.0).round() as i64 & 0xFF) as u32) << shift;
     }
     out

@@ -452,12 +452,11 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
         }
     } else if mouse_action == msg::WINDOW_LBUTTON_UP {
         sb.dragging.set(false);
-    } else if mouse_action == msg::WINDOW_MOUSE_MOVE
-        && sb.dragging.get()
-        && box_.is_some()
-        && back.is_some()
+    } else if let Some((box_, back)) = box_
+        .as_ref()
+        .zip(back.as_ref())
+        .filter(|_| mouse_action == msg::WINDOW_MOUSE_MOVE && sb.dragging.get())
     {
-        let (box_, back) = (box_.unwrap(), back.unwrap());
         let track = if horizontal {
             back.get_width()
         } else {

@@ -174,11 +174,15 @@ pub fn read_ogg_params(ogg: &[u8]) -> SoundParams {
         params.max_ai_dist = f32_at(c, 20);
         params.from_file = true;
     }
-    if !(params.min_dist > 0.0) || !(params.max_dist > params.min_dist) {
+    if params.min_dist.is_nan()
+        || params.min_dist <= 0.0
+        || params.max_dist.is_nan()
+        || params.max_dist <= params.min_dist
+    {
         params.min_dist = 1.0;
         params.max_dist = 300.0;
     }
-    if !(params.base_volume > 0.0) {
+    if params.base_volume.is_nan() || params.base_volume <= 0.0 {
         params.base_volume = 1.0;
     }
     params

@@ -655,7 +655,7 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
             t += 3;
         }
     }
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
 
@@ -735,7 +735,7 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
     }
     json += "]}]}";
     let mut json = to_game_bytes(&json);
-    while json.len() % 4 != 0 {
+    while !json.len().is_multiple_of(4) {
         json.push(b' ');
     }
 
@@ -949,7 +949,7 @@ mod tests {
     #[test]
     fn glb() {
         let glb = write_glb(&triangle("def_shaders\\def_aref"));
-        assert!(&glb[..4] == b"glTF" && glb.len() % 4 == 0);
+        assert!(&glb[..4] == b"glTF" && glb.len().is_multiple_of(4));
         assert_eq!(
             u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize,
             glb.len()

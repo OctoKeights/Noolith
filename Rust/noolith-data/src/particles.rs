@@ -35,6 +35,7 @@
 use crate::chunks::ByteReader;
 use crate::cpp::to_int;
 use crate::text::lower;
+use std::cmp::Ordering;
 use std::ops::{Add, Div, Mul, Sub};
 use std::sync::{Arc, OnceLock};
 
@@ -42,7 +43,7 @@ const P_MAXFLOAT: f32 = 1.0e16;
 const EPS_S: f32 = 0.000_000_1;
 const EPS: f32 = 0.000_010_0;
 /// 1 / sqrt(2 pi).
-const ONEOVERSQRT2PI: f32 = 0.398_942_280_401;
+const ONEOVERSQRT2PI: f32 = 0.398_942_3;
 const DT_STEP_MS: u32 = 33;
 const DT_STEP: f32 = DT_STEP_MS as f32 / 1000.0;
 const PI: f32 = std::f32::consts::PI;
@@ -460,7 +461,10 @@ fn n_rand(sigma: f32, r: &mut ParticleRandom) -> f32 {
     let mut guard = 0; // (not in the game; reaching it is about as likely as 0.25^64)
     loop {
         y = -r.f().ln();
-        if !(r.f() > (-((y - 1.0) * (y - 1.0)) * 0.5).exp()) {
+        if r.f()
+            .partial_cmp(&(-((y - 1.0) * (y - 1.0)) * 0.5).exp())
+            .is_none_or(Ordering::is_le)
+        {
             break;
         }
         guard += 1;
@@ -563,7 +567,7 @@ fn within(d: &PDomain, pos: PVec, r: &mut ParticleRandom) -> bool {
         PD_CYLINDER | PD_CONE => {
             let x = pos - d.p1;
             let dist = dot(d.p2, x) * d.radius2_sqr;
-            if dist < 0.0 || dist > 1.0 {
+            if !(dist.is_nan() || (0.0..=1.0).contains(&dist)) {
                 return false;
             }
             let xrad = x - d.p2 * dist;
@@ -781,14 +785,12 @@ impl NoiseTables {
                     *value = ((rnd() % (B + B) as i32) - B as i32) as f32 / B as f32;
                 }
                 s = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-                if !(s > 1.0) {
+                if s.is_nan() || s <= 1.0 {
                     break;
                 }
             }
             let s = s.sqrt();
-            for j in 0..3 {
-                t.g[i][j] = v[j] / s;
-            }
+            t.g[i] = v.map(|x| x / s);
         }
         for i in 0..B {
             t.p[i] = i as i32;
@@ -1502,7 +1504,7 @@ impl ParticleEffect {
                     PD_PLANE => {
                         for m in &mut self.particles {
                             let dist = dot(m.pos, position.p2) + position.radius1;
-                            if look_ahead < P_MAXFLOAT && !(dist < look_ahead) {
+                            if look_ahead < P_MAXFLOAT && (dist.is_nan() || dist >= look_ahead) {
                                 continue;
                             }
                             let vm = length(m.vel);
@@ -1695,7 +1697,8 @@ impl ParticleEffect {
                             let outside = if position.kind == PD_TRIANGLE {
                                 upos < 0.0 || vpos < 0.0 || (upos + vpos) > 1.0
                             } else {
-                                upos < 0.0 || upos > 1.0 || vpos < 0.0 || vpos > 1.0
+                                !(upos.is_nan() || (0.0..=1.0).contains(&upos))
+                                    || !(vpos.is_nan() || (0.0..=1.0).contains(&vpos))
                             };
                             if outside {
                                 continue;
@@ -1812,7 +1815,9 @@ impl ParticleEffect {
                 for i in 0..count.saturating_sub(1) as usize {
                     let tohim = self.particles[i + 1].pos - self.particles[i].pos;
                     let tohimlen_sqr = length2(tohim);
-                    if max_radius_sqr < P_MAXFLOAT && !(tohimlen_sqr < max_radius_sqr) {
+                    if max_radius_sqr < P_MAXFLOAT
+                        && (tohimlen_sqr.is_nan() || tohimlen_sqr >= max_radius_sqr)
+                    {
                         continue;
                     }
                     let m = &mut self.particles[i];
@@ -1829,7 +1834,9 @@ impl ParticleEffect {
                         if a.kind == PA_GRAVITATE {
                             tohimlen_sqr += EPS_S;
                         }
-                        if max_radius_sqr < P_MAXFLOAT && !(tohimlen_sqr < max_radius_sqr) {
+                        if max_radius_sqr < P_MAXFLOAT
+                            && (tohimlen_sqr.is_nan() || tohimlen_sqr >= max_radius_sqr)
+                        {
                             continue;
                         }
                         let acc = if a.kind == PA_GRAVITATE {
@@ -1854,7 +1861,7 @@ impl ParticleEffect {
                     let m = &mut self.particles[i as usize];
                     let dir = m.pos - a.vec[0];
                     let r_sqr = length2(dir);
-                    if max_radius_sqr < P_MAXFLOAT && !(r_sqr < max_radius_sqr) {
+                    if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
                         continue;
                     }
                     let mut r = rnd(i);
@@ -1886,7 +1893,7 @@ impl ParticleEffect {
                     let w = a.vec[1] * dot(f, a.vec[1]);
                     let into = w - f;
                     let r_sqr = length2(into);
-                    if max_radius_sqr < P_MAXFLOAT && !(r_sqr < max_radius_sqr) {
+                    if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
                         continue;
                     }
                     m.vel = m.vel + into * (magdt / (r_sqr.sqrt() + (r_sqr + epsilon)));
@@ -1897,7 +1904,7 @@ impl ParticleEffect {
                 for m in &mut self.particles {
                     let dir = a.vec[0] - m.pos;
                     let r_sqr = length2(dir);
-                    if max_radius_sqr < P_MAXFLOAT && !(r_sqr < max_radius_sqr) {
+                    if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
                         continue;
                     }
                     m.vel = m.vel + dir * (magdt / (r_sqr.sqrt() + (r_sqr + epsilon)));
@@ -1908,7 +1915,7 @@ impl ParticleEffect {
                 for m in &mut self.particles {
                     let dir = m.pos - a.vec[0];
                     let r_sqr = length2(dir);
-                    if max_radius_sqr < P_MAXFLOAT && !(r_sqr < max_radius_sqr) {
+                    if max_radius_sqr < P_MAXFLOAT && (r_sqr.is_nan() || r_sqr >= max_radius_sqr) {
                         continue;
                     }
                     let accel = dir / r_sqr.sqrt();

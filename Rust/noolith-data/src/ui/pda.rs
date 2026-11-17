@@ -597,18 +597,16 @@ pub fn map_wnd_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: 
             }
             d.dragging.set(false);
         }
-        msg::WINDOW_MOUSE_WHEEL_UP | msg::WINDOW_MOUSE_WHEEL_DOWN => {
-            if f.contains_point(&cursor) {
-                this.zoom_map(
-                    if mouse_action == msg::WINDOW_MOUSE_WHEEL_UP {
-                        1.25
-                    } else {
-                        0.8
-                    },
-                    cursor,
-                );
-                return true;
-            }
+        msg::WINDOW_MOUSE_WHEEL_UP | msg::WINDOW_MOUSE_WHEEL_DOWN if f.contains_point(&cursor) => {
+            this.zoom_map(
+                if mouse_action == msg::WINDOW_MOUSE_WHEEL_UP {
+                    1.25
+                } else {
+                    0.8
+                },
+                cursor,
+            );
+            return true;
         }
         _ => {}
     }

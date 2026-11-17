@@ -6,6 +6,7 @@ use crate::engine_class::ScriptClass;
 use crate::math::Fvector;
 use crate::state::{Lua, Stack, Value};
 use noolith_data::cpp::f64_to_int;
+use std::ops::{Add, Div, Mul, Sub};
 
 impl ScriptClass for Fvector {}
 
@@ -317,19 +318,19 @@ pub fn register_vector(lua: &mut Lua) -> Result<(), String> {
         )
         .function(
             "add",
-            method!(|s| arithmetic(s, "add", Fvector::add, Fvector::add_scalar)),
+            method!(|s| arithmetic(s, "add", <Fvector as Add>::add, Fvector::add_scalar)),
         )
         .function(
             "sub",
-            method!(|s| arithmetic(s, "sub", Fvector::sub, Fvector::sub_scalar)),
+            method!(|s| arithmetic(s, "sub", <Fvector as Sub>::sub, Fvector::sub_scalar)),
         )
         .function(
             "mul",
-            method!(|s| arithmetic(s, "mul", Fvector::mul, Fvector::mul_scalar)),
+            method!(|s| arithmetic(s, "mul", <Fvector as Mul>::mul, Fvector::mul_scalar)),
         )
         .function(
             "div",
-            method!(|s| arithmetic(s, "div", Fvector::div, Fvector::div_scalar)),
+            method!(|s| arithmetic(s, "div", <Fvector as Div>::div, Fvector::div_scalar)),
         )
         .function("invert", method!(|s| unary(s, "invert", Fvector::invert)))
         .function("min", method!(|s| pairwise(s, "min", Fvector::min)))

@@ -2,7 +2,7 @@
 //! `GenerateTime` and `SplitTime`): milliseconds since 1 January of year 1.
 
 fn leap(years: u32) -> u64 {
-    u64::from((years % 400 == 0) || ((years % 4 == 0) && (years % 100 != 0)))
+    u64::from(years.is_multiple_of(400) || (years.is_multiple_of(4) && !years.is_multiple_of(100)))
 }
 
 /// date_time.cpp's `generate_time`. The arithmetic is the C++'s, in unsigned 64

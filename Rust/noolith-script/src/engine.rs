@@ -383,6 +383,10 @@ impl IniFiles for HostFiles<'_> {
 /// A config the scripts and the engine share. X-Ray hands out pointers to its
 /// `CInifile`.
 pub type SharedIni = Rc<RefCell<Ini>>;
+/// Where `print()` and `log()` go.
+pub type PrintFn = Rc<dyn Fn(&str)>;
+/// The actor's statistics: the count and the points, per section and detail.
+pub type ActorStatistics = BTreeMap<String, BTreeMap<String, (i32, i32)>>;
 
 const ENGINE_KEY: &CStr = c"noolith.engine";
 const AUTO_LOAD_TABLE: &CStr = c"XRAY_AutoLoadMetaTable";
@@ -401,7 +405,7 @@ pub struct Core {
     missing: RefCell<Vec<String>>,
     unknown_globals: RefCell<BTreeSet<String>>,
     /// Where `print()` and `log()` go (the host's log when unset).
-    pub print_handler: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    pub print_handler: RefCell<Option<PrintFn>>,
     system_ini: RefCell<Option<SharedIni>>,
     game_ini: RefCell<Option<SharedIni>>,
     /// Shared with the UI's option controls.
@@ -411,7 +415,7 @@ pub struct Core {
     started: Cell<bool>,
     /// The actor's statistics (`CActorStatisticMgr`, Shadow of Chernobyl's
     /// `actor_stats`): the count and the points, per section and detail.
-    pub actor_statistics: RefCell<BTreeMap<String, BTreeMap<String, (i32, i32)>>>,
+    pub actor_statistics: RefCell<ActorStatistics>,
     /// The people in the PDA's ranking (`add_human_to_top_list`).
     pub ranking: RefCell<BTreeSet<u16>>,
     graphs: RefCell<noolith_data::ai_graph::AiGraphs>,
@@ -529,11 +533,13 @@ impl Stack {
     /// Returns the engine this function was called from, or `None` for a Lua state
     /// without one.
     pub fn core(&self) -> Option<&Core> {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { core_of(self.l) }
     }
 
     /// Returns the argument as `print` shows it.
     pub fn describe(&mut self, index: i32) -> String {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { describe(self.l, index) }
     }
 }
@@ -794,6 +800,7 @@ impl Core {
             }
             None => (GLOBAL_NAMESPACE, name),
         };
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.l;
             // `CScriptEngine::object`: the namespace's own fields only (raw), so that
@@ -829,6 +836,7 @@ impl Core {
     /// Calls a function by its full name, such as "_G.start_game_callback" or
     /// "xr_logic.foo", without arguments.
     pub fn call_function(&self, name: &str) -> Result<(), String> {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(self.l);
             if !self.function_object(name, LUA_TFUNCTION) {
@@ -855,6 +863,7 @@ impl Core {
                 .to_string();
             for i in 0..item_count(&list, ',') {
                 let name = get_item(&list, i, ',');
+                // SAFETY: the engine's own Lua state, which lives as long as the engine does.
                 unsafe {
                     let top = lua_gettop(l);
                     if !self.function_object(&name, LUA_TFUNCTION) {
@@ -894,6 +903,7 @@ impl Core {
                 ok = false;
                 continue;
             }
+            // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe {
                 let top = lua_gettop(self.l);
                 if self.function_object(&format!("{name}_initialize"), LUA_TFUNCTION) {
@@ -915,6 +925,7 @@ impl Core {
     /// Returns whether the globals have something under the name, without looking
     /// for a script of it.
     pub fn global_defined(&self, name: &str) -> bool {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             push_text(self.l, name);
             lua_rawget(self.l, LUA_GLOBALSINDEX);
@@ -927,6 +938,7 @@ impl Core {
     /// Runs Lua the engine wrote itself (as plain globals), and leaves the stack as
     /// it was.
     pub(crate) fn run_chunk(&self, code: &[u8], chunk: &str) -> Result<(), String> {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(self.l);
             let outcome = self
@@ -1002,6 +1014,7 @@ impl Core {
     }
 
     fn do_file(&self, file: &str, namespace: &str) -> bool {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(self.l);
             let Some(text) = self.host.read_file(file) else {
@@ -1063,6 +1076,7 @@ impl Core {
     }
 
     pub fn namespace_loaded(&self, name: &str) -> bool {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.l;
             let top = lua_gettop(l);
@@ -1112,6 +1126,7 @@ impl Core {
         } else {
             name
         };
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             self.load_buffer(&text, &Self::chunk_name(file), namespace)?;
             lua_settop(self.l, -2);
@@ -1127,6 +1142,7 @@ impl Core {
         } else {
             name
         };
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(self.l);
             let outcome = self
@@ -1140,6 +1156,7 @@ impl Core {
     /// Runs a piece of Lua, and returns an expression's values as `print` shows
     /// them, or runs statements.
     pub fn run_string(&self, code: &str) -> Result<Vec<String>, String> {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.l;
             let top = lua_gettop(l);
@@ -1175,6 +1192,7 @@ impl Core {
 }
 
 fn auto_load(stack: &mut Stack) -> Result<i32, String> {
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         let l = stack.l;
         if lua_gettop(l) < 2
@@ -1238,6 +1256,7 @@ fn require_loader(stack: &mut Stack) -> Result<i32, String> {
                     text
                 }
                 None => {
+                    // SAFETY: the state that called this function, live while the function runs.
                     unsafe {
                         push_text(
                             stack.l,
@@ -1251,6 +1270,7 @@ fn require_loader(stack: &mut Stack) -> Result<i32, String> {
     };
     let chunk = CString::new(to_game_bytes(&format!("@{path}")))
         .map_err(|_| "a module's path has a NUL in it".to_string())?;
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         if luaL_loadbuffer(stack.l, text.as_ptr().cast(), text.len(), chunk.as_ptr()) != 0 {
             return Err(pop_string(stack.l));
@@ -1278,6 +1298,7 @@ impl Drop for Engine {
             old.forget(&self.core);
         }
         if self.core.is_profiling() {
+            // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe { luaJIT_profile_stop(self.core.state()) };
         }
     }
@@ -1361,6 +1382,8 @@ impl Engine {
             planner_missing: RefCell::default(),
             stalker_ids: Cell::new(None),
         });
+        // SAFETY: the new engine's own state, which keeps a pointer to its core: the
+        // core is boxed, and outlives the state.
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());
             lua_setfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
@@ -1394,6 +1417,7 @@ impl Engine {
             .lua
             .run_str("table.insert(package.loaders, 2, __noolith_loader) __noolith_loader = nil");
         self.lua.register("__noolith_auto_load", auto_load);
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.core.l;
             luaL_newmetatable(l, AUTO_LOAD_TABLE.as_ptr());
@@ -1450,6 +1474,9 @@ impl std::ops::Deref for Engine {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// Lines a test engine wrote, shared with the test.
+    pub(crate) type Lines = Rc<RefCell<Vec<String>>>;
 
     #[test]
     fn the_disk_host_finds_a_file_whatever_the_case_of_its_name() {
@@ -1590,9 +1617,7 @@ pub(crate) mod tests {
 
     /// The same, with what the scripts' sounds and particle effects ask of the
     /// host.
-    pub(crate) fn engine_with_effects(
-        files: &[(&str, &str)],
-    ) -> (Engine, Rc<RefCell<Vec<String>>>, Rc<RefCell<Vec<String>>>) {
+    pub(crate) fn engine_with_effects(files: &[(&str, &str)]) -> (Engine, Lines, Lines) {
         let (log, effects) = (
             Rc::new(RefCell::new(Vec::new())),
             Rc::new(RefCell::new(Vec::new())),

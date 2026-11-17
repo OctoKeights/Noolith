@@ -6,7 +6,7 @@
 /// (or is not a number) becomes. The C++ build (x86) gives the lowest int there
 /// is, and so does this.
 pub fn to_int(v: f32) -> i32 {
-    if v >= -2_147_483_648.0 && v < 2_147_483_648.0 {
+    if (-2_147_483_648.0..2_147_483_648.0).contains(&v) {
         v as i32
     } else {
         i32::MIN
@@ -198,7 +198,7 @@ pub fn pop_heap<T: Copy>(heap: &mut Vec<T>, less: impl Fn(&T, &T) -> bool) -> Op
         heap[hole] = heap[child];
         hole = child;
     }
-    if child == last_parent && length % 2 == 0 {
+    if child == last_parent && length.is_multiple_of(2) {
         heap[hole] = heap[length - 1];
         hole = length - 1;
     }
@@ -297,7 +297,7 @@ mod tests {
             push_heap(&mut heap, greater);
         }
         let mut last = 0;
-        let mut seen = vec![false; 200];
+        let mut seen = [false; 200];
         while let Some((key, id)) = pop_heap(&mut heap, greater) {
             assert!(key >= last);
             last = key;

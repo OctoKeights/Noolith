@@ -160,7 +160,7 @@ impl ObjectScheduler {
             self.items[hole] = self.items[child];
             hole = child;
         }
-        if child == last_parent && length % 2 == 0 {
+        if child == last_parent && length.is_multiple_of(2) {
             self.items[hole] = self.items[length - 1];
             hole = length - 1;
         }
@@ -230,7 +230,7 @@ impl ObjectScheduler {
         let mut interval = f64::from(low) + span.floor();
         // `clamp(dwUpdate, max(dwMin, 20), dwMax)`, as X-Ray's clamp does it (the lower
         // bound first).
-        if !(interval >= f64::from(low)) {
+        if interval.is_nan() || interval < f64::from(low) {
             interval = f64::from(low);
         } else if interval > f64::from(high) {
             interval = f64::from(high);
