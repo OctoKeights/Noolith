@@ -1284,6 +1284,184 @@ fn the_headers_types_have_names_of_their_own() {
     assert!(seen.len() > 40);
 }
 
+/// What tests/c/zone.c prints of a level's zones, done with the data crate directly.
+fn zones_direct(system: &str, level_spawn: &Path) -> String {
+    use noolith_data::game::anomaly::{zone_kind_of, Zone, ZoneFrame, ZoneLiftKind, ZoneObject};
+    use noolith_data::game::combat::seed_game_random;
+    use noolith_data::game::server_entities::{read_zone_spawn_state, ZoneSpawnState};
+    use noolith_data::level_spawn::read_level_spawn;
+    use noolith_data::text::{format_g, lower};
+    use std::fmt::Write;
+    let g = |v: f32| format_g(f64::from(v), 9);
+    let v3 = |v: &[f32; 3]| format!(" {} {} {}", g(v[0]), g(v[1]), g(v[2]));
+    let frame = |f: &ZoneFrame| {
+        let mut o = String::new();
+        for h in &f.hits {
+            writeln!(o, "  hit {}: kind {} power {} impulse {} ap {} bone [{}] who {}{}", h.id, h.hit.kind as i32, g(h.hit.power), g(h.hit.impulse), g(h.hit.armor_piercing), h.hit.bone, h.hit.who, v3(&h.hit.direction)).unwrap();
+        }
+        for p in &f.pulls {
+            writeln!(o, "  pull {}: {} {}{}", p.id, g(p.velocity), g(p.impulse), v3(&p.direction)).unwrap();
+        }
+        for l in &f.lifts {
+            let kind = match l.kind {
+                ZoneLiftKind::Raise => 0,
+                ZoneLiftKind::Release => 1,
+                ZoneLiftKind::Throw => 2,
+            };
+            writeln!(o, "  lift {kind} {}: {} {} {}{}{}", l.id, g(l.strength), l.time, g(l.impulse), v3(&l.target), v3(&l.direction)).unwrap();
+        }
+        for e in &f.effects {
+            writeln!(o, "  effect [{}] [{}] on {} at{}", e.particles, e.sound, e.object, v3(&e.position)).unwrap();
+        }
+        for p in &f.object_particles {
+            writeln!(o, "  object particles {} [{}] {}", p.id, p.particles, p.start as i32).unwrap();
+        }
+        for a in &f.artefacts {
+            writeln!(o, "  artefact [{}] {} [{}] [{}]{}{}", a.section, g(a.impulse), a.particles, a.sound, v3(&a.position), v3(&a.direction)).unwrap();
+        }
+        for x in &f.gravity {
+            writeln!(o, "  gravity {} {}", x.id, x.on as i32).unwrap();
+        }
+        for x in &f.speed_limits {
+            writeln!(o, "  speed limit {} {}", x.id, g(x.speed)).unwrap();
+        }
+        for id in &f.entered {
+            writeln!(o, "  entered {id}").unwrap();
+        }
+        for id in &f.left {
+            writeln!(o, "  left {id}").unwrap();
+        }
+        writeln!(o, "  animation [{}] idle changed {} wind {} stopped {} light {} state {}", f.animation, f.idle_changed as i32, g(f.wind), f.wind_stopped as i32, f.blowout_light_started as i32, f.state_changed as i32).unwrap();
+        o
+    };
+    let info = |z: &Zone, spawn: &ZoneSpawnState| {
+        let s = z.settings();
+        format!(
+            " kind {} state {} enabled {} on {} radius {} power {} time {} at{}{} visual [{}] [{}] [{}] idle [{}] [{}] off [{}] [{}] light [{}] {}\n",
+            s.kind as i32,
+            z.state() as i32,
+            z.enabled() as i32,
+            z.is_on() as i32,
+            g(z.radius()),
+            g(z.max_power()),
+            g(z.time()),
+            v3(&z.position()),
+            v3(&z.centre()),
+            spawn.visual,
+            z.startup_animation(),
+            z.attack_animation(),
+            s.idle_particles,
+            s.idle_sound,
+            s.disabled_particles,
+            s.disabled_sound,
+            s.idle_light_animation,
+            g(s.light_height)
+        )
+    };
+    seed_game_random(7);
+    let ini = Ini::load_file(system);
+    let mut out = String::new();
+    let (mut zones, mut of_kind) = (0, [0; 9]);
+    for o in read_level_spawn(&std::fs::read(level_spawn).unwrap()) {
+        if zones >= 12 {
+            break;
+        }
+        let position = [o.position[1] / 100.0, o.position[2] / 100.0, o.position[0] / 100.0];
+        let section = lower(&o.section);
+        let Some((kind, entity)) = zone_kind_of(ini.read_string(&section, "class").unwrap_or("")) else { continue };
+        let mut spawn = ZoneSpawnState::default();
+        if !read_zone_spawn_state(&o.state, o.version, entity, &mut spawn) {
+            continue;
+        }
+        let mut z = Zone::default();
+        if !z.setup(&ini, &section, kind, &spawn, &position, &o.angles) {
+            continue;
+        }
+        let k = z.settings().kind as usize;
+        of_kind[k] += 1;
+        if of_kind[k] > 2 {
+            continue;
+        }
+        zones += 1;
+        write!(out, "zone {}:{}", o.section, info(&z, &spawn)).unwrap();
+        let c = z.centre();
+        let camera = [c[0] + 4.0, c[1] + 1.5, c[2]];
+        let mut f = ZoneFrame::default();
+        for n in 0..40 {
+            let p = [c[0] + 3.0 - 0.1 * n as f32, c[1], c[2]];
+            let mut objects = vec![ZoneObject { id: 0, position: p, centre: p, radius: 0.9, mass: 80.0, speed: 1.0, creature: true, alive: true, actor: true, artefact: false, bolt: false, physics: false }];
+            let b = [c[0] + 0.5, c[1], c[2] + 0.5];
+            objects.push(ZoneObject { id: 77, position: b, centre: b, radius: 0.4, mass: 20.0, speed: 0.0, creature: false, alive: false, actor: false, artefact: false, bolt: false, physics: true });
+            if (10..15).contains(&n) {
+                objects.push(ZoneObject { id: 50, position: c, centre: c, radius: 0.05, mass: 0.1, speed: 4.0, creature: false, alive: false, actor: false, artefact: false, bolt: true, physics: true });
+            }
+            f = ZoneFrame::default();
+            z.update(0.1, &objects, &camera, &mut f);
+            writeln!(out, " frame {n}:").unwrap();
+            out += &frame(&f);
+            if n % 10 == 9 {
+                let (blowout, color, range) = match z.blowout_light() {
+                    Some((color, range)) => (1, color, range),
+                    None => (0, [0.0; 3], 0.0),
+                };
+                write!(out, "  blowout light {blowout} {}{}", g(range), v3(&color)).unwrap();
+                let (idle, range, height) = match z.idle_light() {
+                    Some((r, h)) => (1, r, h),
+                    None => (0, range, 0.0),
+                };
+                writeln!(out, " idle light {idle} {} {} effector {} fade {}", g(range), g(height), g(z.effector_factor(&camera, 0.25)), g(z.campfire_fade())).unwrap();
+            }
+        }
+        let _ = f;
+        let mut f = ZoneFrame::default();
+        z.bullet_hit(&c, &mut f);
+        out += " bullet:\n";
+        out += &frame(&f);
+        let mut f = ZoneFrame::default();
+        z.turn_off(&mut f);
+        out += " off:\n";
+        out += &frame(&f);
+        let mut f = ZoneFrame::default();
+        z.turn_on(&mut f);
+        out += " on:\n";
+        out += &frame(&f);
+        write!(out, " after:{}", info(&z, &spawn)).unwrap();
+    }
+    writeln!(out, "zones {zones}").unwrap();
+    out + "done\n"
+}
+
+/// The zones of the levels through the interface are the data crate's: placed from level.spawn
+/// with the game's system.ltx, run forty frames with made-up objects coming near, hit by a
+/// bullet, switched off and on, on the games' levels under NOOLITH_FFI_GAMES.
+#[test]
+fn zones_through_the_interface_are_the_rusts() {
+    let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") else {
+        eprintln!("skipped: NOOLITH_FFI_GAMES names no games");
+        return;
+    };
+    let Some(program) = build("zone") else { return };
+    let latin1 = |bytes: Vec<u8>| bytes.iter().map(|&b| b as char).collect::<String>();
+    let (mut levels, mut zones) = (0, 0);
+    for root in games.split(':').filter(|g| !g.is_empty()) {
+        let mut folders: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        folders.sort();
+        for game in folders {
+            let Some(system) = ["configs", "config"].iter().map(|c| game.join(c).join("system.ltx")).find(|p| p.exists()) else { continue };
+            let mut spawns: Vec<PathBuf> = std::fs::read_dir(game.join("levels")).into_iter().flatten().flatten().map(|e| e.path().join("level.spawn")).filter(|p| p.exists()).collect();
+            spawns.sort();
+            for spawn in spawns {
+                let system = system.to_string_lossy().into_owned();
+                let through = latin1(run(&program, &[&system, &spawn.to_string_lossy()]));
+                assert_eq!(through, zones_direct(&system, &spawn), "{}", spawn.display());
+                levels += 1;
+                zones += through.lines().filter(|l| l.starts_with("zone ")).count();
+            }
+        }
+    }
+    eprintln!("{levels} levels, {zones} zones the same through the interface");
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

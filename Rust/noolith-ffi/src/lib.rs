@@ -22,6 +22,7 @@ pub mod sound;
 pub mod texture;
 pub mod video;
 pub mod weather;
+pub mod zone;
 #[cfg(has_luajit)]
 pub mod game;
 #[cfg(has_luajit)]

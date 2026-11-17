@@ -1145,6 +1145,156 @@ NoolithStr noolith_weather_cycle_name(const NoolithWeatherCycle* cycle);
    text. False if it has no weather. */
 bool noolith_weather_cycle_evaluate(const NoolithWeatherCycle* cycle, float time_of_day, NoolithWeatherMix* out);
 
+/* ---- anomalies and other zones ---------------------------------------------------------- */
+
+#define NOOLITH_ZONE_KIND_CUSTOM 0
+#define NOOLITH_ZONE_KIND_MOSQUITO_BALD 1   /* springboard, acid fog, ... */
+#define NOOLITH_ZONE_KIND_MINCER 2          /* whirligig, vortex */
+#define NOOLITH_ZONE_KIND_RADIOACTIVE 3
+#define NOOLITH_ZONE_KIND_HAIRS 4           /* burning fuzz, rusty hair */
+#define NOOLITH_ZONE_KIND_AMEBA 5
+#define NOOLITH_ZONE_KIND_TORRID 6
+#define NOOLITH_ZONE_KIND_NO_GRAVITY 7
+#define NOOLITH_ZONE_KIND_CAMPFIRE 8
+
+#define NOOLITH_ZONE_STATE_IDLE 0
+#define NOOLITH_ZONE_STATE_AWAKING 1
+#define NOOLITH_ZONE_STATE_BLOWOUT 2
+#define NOOLITH_ZONE_STATE_ACCUMULATE 3
+#define NOOLITH_ZONE_STATE_DISABLED 4
+
+#define NOOLITH_ZONE_LIFT_RAISE 0
+#define NOOLITH_ZONE_LIFT_RELEASE 1
+#define NOOLITH_ZONE_LIFT_THROW 2
+
+/* A zone placed on the level (X-Ray's CCustomZone and its kinds). X-Ray space. */
+typedef struct NoolithZone NoolithZone;
+typedef struct NoolithZoneInfo
+{
+    int32_t kind;               /* NOOLITH_ZONE_KIND_* */
+    int32_t state;              /* NOOLITH_ZONE_STATE_* */
+    bool enabled;
+    bool is_on;
+    float position[3];
+    float centre[3];            /* its shapes' bounding sphere */
+    float radius;
+    float max_power;
+    float time;                 /* s since it was placed */
+    NoolithStr visual;          /* a visual zone's model, its idle and its blowout cycles */
+    NoolithStr startup_animation;
+    NoolithStr attack_animation;
+    NoolithStr idle_particles;  /* what plays while it's on */
+    NoolithStr idle_sound;
+    NoolithStr disabled_particles;  /* and while it's off */
+    NoolithStr disabled_sound;
+    NoolithStr idle_light_animation;    /* lanims.xr's */
+    float light_height;         /* the lights' height above its position */
+} NoolithZoneInfo;
+/* An object near the zone this frame, as the front end sees it. */
+typedef struct NoolithZoneObject
+{
+    uint32_t id;
+    float position[3];
+    float centre[3];
+    float radius, mass, speed;
+    bool creature, alive, actor, artefact, bolt;
+    bool physics;               /* a body the physics moves */
+} NoolithZoneObject;
+typedef struct NoolithZoneHit
+{
+    uint32_t id;
+    NoolithHit hit;
+} NoolithZoneHit;
+typedef struct NoolithZonePull
+{
+    uint32_t id;
+    float direction[3];
+    float velocity;             /* m/s added to a living creature's own this frame */
+    float impulse;              /* a body's push */
+} NoolithZonePull;
+typedef struct NoolithZoneLift
+{
+    int32_t kind;               /* NOOLITH_ZONE_LIFT_* */
+    uint32_t id;
+    float target[3];
+    float strength;
+    uint32_t time;              /* ms */
+    float direction[3];
+    float impulse;
+} NoolithZoneLift;
+typedef struct NoolithZoneEffect
+{
+    NoolithStr particles, sound;
+    float position[3];
+    uint32_t object;            /* 0: at the place, else on that object */
+} NoolithZoneEffect;
+typedef struct NoolithZoneObjectParticles
+{
+    uint32_t id;
+    NoolithStr particles;
+    bool start;                 /* false: stop them */
+} NoolithZoneObjectParticles;
+typedef struct NoolithZoneArtefact
+{
+    NoolithStr section;
+    float position[3], direction[3];
+    float impulse;
+    NoolithStr particles, sound;
+} NoolithZoneArtefact;
+typedef struct NoolithZoneGravity
+{
+    uint32_t id;
+    bool on;
+} NoolithZoneGravity;
+typedef struct NoolithZoneSpeedLimit
+{
+    uint32_t id;
+    float speed;                /* m/s */
+} NoolithZoneSpeedLimit;
+/* What a zone did; the lists live in the zone until its next call that gives a frame. */
+typedef struct NoolithZoneFrame
+{
+    const NoolithZoneHit* hits; size_t hit_count;
+    const NoolithZonePull* pulls; size_t pull_count;
+    const NoolithZoneLift* lifts; size_t lift_count;
+    const NoolithZoneEffect* effects; size_t effect_count;
+    const NoolithZoneObjectParticles* object_particles; size_t object_particle_count;
+    const NoolithZoneArtefact* artefacts; size_t artefact_count;
+    const NoolithZoneGravity* gravity; size_t gravity_count;
+    const NoolithZoneSpeedLimit* speed_limits; size_t speed_limit_count;
+    const uint32_t* entered; size_t entered_count;
+    const uint32_t* left; size_t left_count;
+    NoolithStr animation;       /* a visual zone's cycle to play now (empty: as it is) */
+    bool idle_changed;          /* switched on or off: its idle effects follow enabled */
+    float wind;                 /* the wind while its blowout wind blows (-1: no change) */
+    bool wind_stopped;          /* the wind goes back to what it was */
+    bool blowout_light_started;
+    bool state_changed;
+} NoolithZoneFrame;
+/* A zone from a level.spawn object: its section of system.ltx (whose class says whether it is
+   a zone), its spawn state and version (NoolithSpawnObject's) and where it is (X-Ray position
+   and o_Angle). Null, and why, when it isn't a zone the game can use. */
+NoolithZone* noolith_zone_new(const NoolithIni* system_ini, NoolithStr section, NoolithStr spawn_state, uint16_t version, const float position[3], const float angles[3]);
+void noolith_zone_free(NoolithZone* zone);
+/* Its text lives in the zone until its next call that gives text. */
+bool noolith_zone_info(const NoolithZone* zone, NoolithZoneInfo* out);
+/* A frame: dt seconds, the objects near it (those touching it count) and the camera. */
+bool noolith_zone_update(const NoolithZone* zone, float delta_seconds, const NoolithZoneObject* nearby, size_t nearby_count, const float camera[3], NoolithZoneFrame* out);
+/* A bullet went through it at a point: its entrance particles and sound there. */
+bool noolith_zone_bullet_hit(const NoolithZone* zone, const float point[3], NoolithZoneFrame* out);
+/* Switched on or off (by the scripts). */
+bool noolith_zone_turn(const NoolithZone* zone, bool on, NoolithZoneFrame* out);
+/* The blowout's flash: colour (faded) and range (m) at the position plus the light's height;
+   false if it's out. */
+bool noolith_zone_blowout_light(const NoolithZone* zone, float color[3], float* range);
+/* The idle light's range this frame (a new one each time it is asked for) and height; false
+   if it has none or it's off. Its colour is its light animation's. */
+bool noolith_zone_idle_light(const NoolithZone* zone, float* range, float* height);
+/* How much the camera's effector shows (0..1), less the outfit's protection from its hit. */
+float noolith_zone_effector_factor(const NoolithZone* zone, const float camera[3], float protection);
+/* A campfire's fire, fading in over three seconds once lit (0..1). */
+float noolith_zone_campfire_fade(const NoolithZone* zone);
+
 /* X-Ray's time of a date (generate_time), ms. */
 uint64_t noolith_xray_generate_time(uint32_t year, uint32_t month, uint32_t day, uint32_t hour, uint32_t minute, uint32_t second, uint32_t ms);
 
