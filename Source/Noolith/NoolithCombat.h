@@ -4,8 +4,7 @@
 #include "Components/ActorComponent.h"
 #include "Subsystems/WorldSubsystem.h"
 
-#include "NoolithData/Game/Combat.h"
-#include "NoolithData/Game/Weapon.h"
+#include "noolith.h"
 
 #include <memory>
 
@@ -15,15 +14,9 @@ class ANoolithAnimatedModel;
 class UCapsuleComponent;
 class USkeletalMeshComponent;
 
-namespace noolith
-{
-class Ini;
-struct GameMaterial;
-} // namespace noolith
-
 /**
  * The health of something alive that isn't the player (a stalker, a monster): X-Ray's
- * CEntityCondition (NoolithData/Game/Combat.h) from its spawn section's condition, immunities and
+ * CEntityCondition (the core's NoolithCreature) from its spawn section's condition, immunities and
  * damage (the bones' hit scales). Hits come from the bullets subsystem; when it dies its model plays
  * its death and stops standing in the way.
  */
@@ -39,12 +32,12 @@ public:
 	 * Gives a person's or monster's model its condition (from its spawn section in the game's
 	 * system.ltx) and a body that bullets hit. Returns the component, or nullptr without a section.
 	 */
-	static UNoolithHealthComponent* AddTo(ANoolithAnimatedModel* Model, const FString& Section, const noolith::Ini* Ini);
+	static UNoolithHealthComponent* AddTo(ANoolithAnimatedModel* Model, const FString& Section, const NoolithIni* Ini);
 
 	/** A hit on the bone (X-Ray's name, "" for none). True if it died of it. */
-	bool ApplyHit(const noolith::game::Hit& Hit);
+	bool ApplyHit(const NoolithHit& Hit);
 	bool IsDead() const { return bDead; }
-	float GetHealth() const { return Condition.health; }
+	float GetHealth() const { return Creature ? noolith_creature_health(Creature.get()) : 0.0f; }
 	const FString& GetSection() const { return Section; }
 	/** The game material its body is made of, for bullets and impacts ("creatures\\human", "creatures\\medium"). */
 	const FString& GetBodyMaterial() const { return BodyMaterial; }
@@ -62,9 +55,7 @@ public:
 private:
 	void Die(bool bNotify = true);
 
-	noolith::game::EntityCondition Condition;
-	noolith::game::BoneProtections BoneArmor;
-	bool bHasBoneArmor = false;
+	std::unique_ptr<NoolithCreature, decltype(&noolith_creature_free)> Creature{nullptr, &noolith_creature_free};
 	FString Section;
 	FString BodyMaterial;
 	float TimeFactor = 10.0f;
@@ -72,7 +63,7 @@ private:
 };
 
 /**
- * Bullets in flight (X-Ray's CBulletManager, the flight and the hits from NoolithData/Game/Weapon.h):
+ * Bullets in flight (X-Ray's CBulletManager, the flight and the hits from the core's NoolithBullet):
  * each frame every bullet flies its stretch, traced against the world. A hit on the level finds its
  * game material (going through or bouncing off as the material lets it), plays the material pair's
  * impact particles and sound, pushes what's loose, hurts what's alive (the bone nearest the hit), and
@@ -92,13 +83,13 @@ public:
 	virtual void Deinitialize() override;
 
 	/** Shots leaving a weapon (X-Ray space); Shooter isn't hit by its own bullets. */
-	void Fire(const TArray<noolith::game::Shot>& Shots, AActor* Shooter, const noolith::game::BallisticsConfig& Config);
+	void Fire(const TArray<NoolithShot>& Shots, AActor* Shooter, const NoolithBallistics& Ballistics);
 	int32 NumBullets() const { return Flights.Num(); }
 
 private:
 	struct FFlight
 	{
-		std::shared_ptr<noolith::game::Bullet> Bullet;
+		std::shared_ptr<NoolithBullet> Bullet;
 		TWeakObjectPtr<AActor> Shooter;
 		TArray<TWeakObjectPtr<AActor>> Ignored; // the player when the hit probability let a bullet pass
 	};

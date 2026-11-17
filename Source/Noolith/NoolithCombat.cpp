@@ -8,9 +8,7 @@
 #include "NoolithSkeletal.h"
 #include "NoolithSound.h"
 #include "NoolithSurfaces.h"
-
-#include "NoolithData/GameMaterials.h"
-#include "NoolithData/Ini.h"
+#include "NoolithText.h"
 
 #include "Components/CapsuleComponent.h"
 #include "GameFramework/Character.h"
@@ -66,10 +64,10 @@ namespace
 		return true;
 	}
 
-	/** A random entry of a list (X-Ray picks impact sounds and particles at random). */
-	const std::string* Pick(const std::vector<std::string>& List)
+	/** A random entry of a list (X-Ray picks impact sounds and particles at random, from the game's generator). */
+	const FString* PickImpactName(const TArray<FString>& List)
 	{
-		return List.empty() ? nullptr : &List[static_cast<size_t>(noolith::game::RandomInt(static_cast<int>(List.size())))];
+		return List.Num() == 0 ? nullptr : &List[noolith_random_int(List.Num())];
 	}
 }
 
@@ -81,44 +79,37 @@ UNoolithHealthComponent::UNoolithHealthComponent()
 	PrimaryComponentTick.TickInterval = 0.25f; // bleeding and healing are slow
 }
 
-UNoolithHealthComponent* UNoolithHealthComponent::AddTo(ANoolithAnimatedModel* Model, const FString& InSection, const noolith::Ini* Ini)
+UNoolithHealthComponent* UNoolithHealthComponent::AddTo(ANoolithAnimatedModel* Model, const FString& InSection, const NoolithIni* Ini)
 {
 	if (!Model || InSection.IsEmpty() || !Ini)
 	{
 		return nullptr;
 	}
-	const std::string S = TCHAR_TO_UTF8(*InSection.ToLower());
-	if (!Ini->SectionExist(S))
+	// Its condition, immunities and bones' armour; what its body is to a bullet (stalkers are
+	// human, monsters by their build). Null without such a section.
+	const FNoolithUtf8 SectionText(InSection);
+	NoolithCreature* Handle = noolith_creature_new(Ini, SectionText.Str());
+	if (!Handle)
 	{
 		return nullptr;
 	}
 	UNoolithHealthComponent* Health = NewObject<UNoolithHealthComponent>(Model, TEXT("Health"));
+	Health->Creature.reset(Handle);
 	Health->Section = InSection;
-	Health->Condition.Load(*Ini, S);
-	// What its body is to a bullet: stalkers are human; monsters by their build (X-Ray's bones' materials).
-	const std::string* Class = Ini->ReadString(S, "class");
-	const bool bStalker = Class && (*Class == "AI_STL_S" || *Class == "AI_STL");
-	Health->BodyMaterial = bStalker ? TEXT("creatures\\human") : TEXT("creatures\\medium");
-	if (const std::string* Bones = Ini->ReadString(S, "bones_protection_sect"))
-	{
-		Health->BoneArmor.formula = noolith::game::BoneProtections::Formula::Npc;
-		Health->BoneArmor.Load(*Ini, *Bones);
-		Health->bHasBoneArmor = true;
-		Health->Condition.boneArmor = &Health->BoneArmor;
-	}
+	Health->BodyMaterial = NoolithToString(noolith_creature_body_material(Handle));
 	Health->RegisterComponent();
 	Model->EnableHitBody(true);
 	return Health;
 }
 
-bool UNoolithHealthComponent::ApplyHit(const noolith::game::Hit& Hit)
+bool UNoolithHealthComponent::ApplyHit(const NoolithHit& Hit)
 {
-	if (bDead)
+	if (bDead || !Creature)
 	{
 		return false;
 	}
-	Condition.ApplyHit(Hit);
-	if (!Condition.Alive())
+	noolith_creature_hit(Creature.get(), &Hit);
+	if (!noolith_creature_alive(Creature.get()))
 	{
 		Die();
 		return true;
@@ -142,13 +133,13 @@ FString UNoolithHealthComponent::BoneAt(const FVector& Point) const
 void UNoolithHealthComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
-	if (bDead)
+	if (bDead || !Creature)
 	{
 		return;
 	}
 	// The game's clock: wounds bleed, health comes back.
-	Condition.Update(DeltaTime * TimeFactor);
-	if (!Condition.Alive())
+	noolith_creature_update(Creature.get(), DeltaTime * TimeFactor);
+	if (!noolith_creature_alive(Creature.get()))
 	{
 		Die();
 	}
@@ -169,13 +160,16 @@ void UNoolithHealthComponent::Die(bool bNotify)
 	}
 	if (bNotify && OnDied)
 	{
-		OnDied(Condition.lastHitter);
+		OnDied(Creature ? noolith_creature_last_hitter(Creature.get()) : 0xFFFFu);
 	}
 }
 
 void UNoolithHealthComponent::SetDead()
 {
-	Condition.health = 0.0f;
+	if (Creature)
+	{
+		noolith_creature_set_dead(Creature.get());
+	}
 	Die(false);
 }
 
@@ -202,12 +196,17 @@ void UNoolithBulletSubsystem::Deinitialize()
 	Super::Deinitialize();
 }
 
-void UNoolithBulletSubsystem::Fire(const TArray<noolith::game::Shot>& Shots, AActor* Shooter, const noolith::game::BallisticsConfig& Config)
+void UNoolithBulletSubsystem::Fire(const TArray<NoolithShot>& Shots, AActor* Shooter, const NoolithBallistics& Ballistics)
 {
-	for (const noolith::game::Shot& Shot : Shots)
+	for (const NoolithShot& Shot : Shots)
 	{
+		NoolithBullet* Bullet = noolith_bullet_new(&Shot, &Ballistics);
+		if (!Bullet)
+		{
+			continue;
+		}
 		FFlight& Flight = Flights.AddDefaulted_GetRef();
-		Flight.Bullet = std::make_shared<noolith::game::Bullet>(Shot, Config);
+		Flight.Bullet = std::shared_ptr<NoolithBullet>(Bullet, &noolith_bullet_free);
 		Flight.Shooter = Shooter;
 	}
 }
@@ -243,40 +242,40 @@ void UNoolithBulletSubsystem::PlayImpact(const FVector& Point, const FVector& No
 {
 	UWorld* World = GetWorld();
 	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(World);
-	const noolith::GameMaterialLibrary* Library = Surfaces ? Surfaces->GetMaterials() : nullptr;
-	if (!World || !Library || MaterialIndex == INDEX_NONE)
+	if (!World || !Surfaces || !Surfaces->GetMaterials() || MaterialIndex == INDEX_NONE)
 	{
 		return;
 	}
 	if (!bBulletMaterialLooked)
 	{
 		bBulletMaterialLooked = true;
-		BulletMaterial = Library->IndexOf("objects\\bullet");
+		BulletMaterial = Surfaces->FindMaterial(TEXT("objects\\bullet"));
 	}
 	// The material pair (the bullet's and the surface's): its particles and sound (CBulletManager::DynamicObjectHit / StaticObjectHit).
-	const noolith::GameMaterialPair* Pair = BulletMaterial >= 0 ? Library->Pair(BulletMaterial, MaterialIndex) : nullptr;
-	if (!Pair)
+	TArray<FString> PairParticles, PairSounds;
+	if (BulletMaterial < 0 || !Surfaces->GetPairList(BulletMaterial, MaterialIndex, NOOLITH_PAIR_COLLIDE_PARTICLES, PairParticles))
 	{
 		return;
 	}
-	if (const std::string* Particles = Pick(Pair->collideParticles))
+	Surfaces->GetPairList(BulletMaterial, MaterialIndex, NOOLITH_PAIR_COLLIDE_SOUNDS, PairSounds);
+	if (const FString* Particles = PickImpactName(PairParticles))
 	{
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		const FTransform Where(FRotationMatrix::MakeFromX(Normal).Rotator(), Point);
 		if (ANoolithParticles* Effect = World->SpawnActor<ANoolithParticles>(ANoolithParticles::StaticClass(), Where, Params))
 		{
-			if (!Effect->Play(UTF8_TO_TCHAR(Particles->c_str()), false))
+			if (!Effect->Play(*Particles, false))
 			{
 				Effect->Destroy();
 			}
 		}
 	}
-	if (const std::string* Sound = Pick(Pair->collideSounds))
+	if (const FString* Sound = PickImpactName(PairSounds))
 	{
 		if (UNoolithSoundSubsystem* Sounds = UNoolithSoundSubsystem::Get(World))
 		{
-			Sounds->Play(UTF8_TO_TCHAR(Sound->c_str()), &Point);
+			Sounds->Play(*Sound, &Point);
 		}
 	}
 }
@@ -284,16 +283,16 @@ void UNoolithBulletSubsystem::PlayImpact(const FVector& Point, const FVector& No
 bool UNoolithBulletSubsystem::Step(FFlight& Flight, float DeltaTime)
 {
 	UWorld* World = GetWorld();
-	noolith::game::Bullet& Bullet = *Flight.Bullet;
+	const NoolithBullet* Bullet = Flight.Bullet.get();
 	float FromX[3], ToX[3];
-	const bool bFlying = Bullet.Advance(DeltaTime, FromX, ToX);
+	const bool bFlying = noolith_bullet_advance(Bullet, DeltaTime, FromX, ToX);
 	const FVector From = FromXray(FromX), To = FromXray(ToX);
 	if (!World || (!bFlying && From.Equals(To)))
 	{
 		return false;
 	}
 	UNoolithSurfaceSubsystem* Surfaces = UNoolithSurfaceSubsystem::Get(World);
-	const noolith::GameMaterialLibrary* Library = Surfaces ? Surfaces->GetMaterials() : nullptr;
+	const NoolithMaterials* Library = Surfaces ? Surfaces->GetMaterials() : nullptr;
 
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(NoolithBullet), true);
 	if (AActor* Shooter = Flight.Shooter.Get())
@@ -327,7 +326,7 @@ bool UNoolithBulletSubsystem::Step(FFlight& Flight, float DeltaTime)
 		}
 		if (!bHit)
 		{
-			return !Bullet.Done();
+			return !noolith_bullet_done(Bullet);
 		}
 		AActor* HitActor = Hit.GetActor();
 		float PointX[3], NormalX[3];
@@ -341,22 +340,23 @@ bool UNoolithBulletSubsystem::Step(FFlight& Flight, float DeltaTime)
 			FNoolithScriptEngine* Engine = ScriptEngineOf(World);
 			const float Probability = Engine ? Engine->GetActorHitProbability() : 1.0f;
 			const float Distance = static_cast<float>(FVector::Dist(From, Hit.ImpactPoint)) * 0.01f;
-			if (!Bullet.HitsActor(Probability, Probability, 1.0f, Distance))
+			if (!noolith_bullet_hits_actor(Bullet, Probability, Probability, 1.0f, Distance))
 			{
 				Flight.Ignored.Add(HitPlayer);
 				Params.AddIgnoredActor(HitPlayer);
 				continue;
 			}
-			const int32 Body = Library ? Library->IndexOf("creatures\\actor") : INDEX_NONE;
-			const noolith::GameMaterial* Material = Surfaces ? Surfaces->GetMaterial(Body) : nullptr;
-			const noolith::game::Bullet::Impact Impact = Bullet.HitSurface(PointX, NormalX, Material);
-			if (Engine)
+			const int32 Body = Library ? Surfaces->FindMaterial(TEXT("creatures\\actor")) : INDEX_NONE;
+			NoolithImpact Impact = {};
+			noolith_bullet_hit_surface(Bullet, PointX, NormalX, Library, Body, &Impact);
+			NoolithHit ActorHit = {};
+			if (Engine && noolith_bullet_make_hit(Bullet, &Impact, noolith_str("bip01_spine"), &ActorHit))
 			{
-				Engine->HitActor(Bullet.MakeHit(Impact, std::string("bip01_spine")));
+				Engine->HitActor(ActorHit);
 			}
 			PlayImpact(Hit.ImpactPoint, Hit.ImpactNormal, Body);
 			Flight.Ignored.Add(HitPlayer);
-			return !Bullet.Done();
+			return !noolith_bullet_done(Bullet);
 		}
 
 		// Something alive: the bone nearest the hit takes it.
@@ -364,17 +364,22 @@ bool UNoolithBulletSubsystem::Step(FFlight& Flight, float DeltaTime)
 		int32 MaterialIndex = INDEX_NONE;
 		if (Health && Library)
 		{
-			MaterialIndex = Library->IndexOf(TCHAR_TO_UTF8(*Health->GetBodyMaterial()));
+			MaterialIndex = Surfaces->FindMaterial(Health->GetBodyMaterial());
 		}
 		else
 		{
 			MaterialIndex = MaterialOf(Hit);
 		}
-		const noolith::GameMaterial* Material = Surfaces ? Surfaces->GetMaterial(MaterialIndex) : nullptr;
-		const noolith::game::Bullet::Impact Impact = Bullet.HitSurface(PointX, NormalX, Material);
+		NoolithImpact Impact = {};
+		noolith_bullet_hit_surface(Bullet, PointX, NormalX, Library, MaterialIndex, &Impact);
 		if (Health)
 		{
-			Health->ApplyHit(Bullet.MakeHit(Impact, TCHAR_TO_UTF8(*Health->BoneAt(Hit.ImpactPoint))));
+			const FNoolithUtf8 Bone(Health->BoneAt(Hit.ImpactPoint));
+			NoolithHit BoneHit = {};
+			if (noolith_bullet_make_hit(Bullet, &Impact, Bone.Str(), &BoneHit))
+			{
+				Health->ApplyHit(BoneHit);
+			}
 			Flight.Ignored.Add(HitActor); // through a body once
 		}
 		// Loose things are pushed by the energy the bullet left in them.
@@ -392,7 +397,7 @@ bool UNoolithBulletSubsystem::Step(FFlight& Flight, float DeltaTime)
 			Start = Hit.ImpactPoint + Direction * 2.0f;
 			continue;
 		}
-		return !Bullet.Done();
+		return !noolith_bullet_done(Bullet);
 	}
-	return !Bullet.Done();
+	return !noolith_bullet_done(Bullet);
 }
