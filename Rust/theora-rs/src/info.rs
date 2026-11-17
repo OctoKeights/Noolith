@@ -1,5 +1,5 @@
-//! The stream's description and comments, and unpacking the three header packets: the port of
-//! libtheora's `info.c` and `decinfo.c`.
+//! The stream's description and comments, and unpacking the three header
+//! packets: the port of libtheora's `info.c` and `decinfo.c`.
 
 use crate::bitpack::PackBuf;
 use crate::huffdec::{huff_trees_unpack, HuffTree};
@@ -11,8 +11,9 @@ pub(crate) const TH_VERSION_MAJOR: u8 = 3;
 pub(crate) const TH_VERSION_MINOR: u8 = 2;
 pub(crate) const TH_VERSION_SUB: u8 = 1;
 
-/// The currently defined color spaces (`th_colorspace`), as [`Info::colorspace`] holds them.
-/// The color space was not specified at the encoder. It may be conveyed by an external means.
+/// The currently defined color spaces (`th_colorspace`), as
+/// [`Info::colorspace`] holds them. The color space was not specified at the
+/// encoder. It may be conveyed by an external means.
 pub const TH_CS_UNSPECIFIED: u32 = 0;
 /// A color space designed for NTSC content.
 pub const TH_CS_ITU_REC_470M: u32 = 1;
@@ -21,21 +22,21 @@ pub const TH_CS_ITU_REC_470BG: u32 = 2;
 /// The total number of currently defined color spaces.
 pub const TH_CS_NSPACES: u32 = 3;
 
-/// The currently defined pixel formats (`th_pixel_fmt`): how the two chroma planes are
-/// decimated.
+/// The currently defined pixel formats (`th_pixel_fmt`): how the two chroma
+/// planes are decimated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PixelFmt {
-    /// Chroma decimation by 2 in both the X and Y directions (4:2:0). The Cb and Cr chroma
-    /// planes are half the width and half the height of the luma plane.
+    /// Chroma decimation by 2 in both the X and Y directions (4:2:0). The Cb and Cr
+    /// chroma planes are half the width and half the height of the luma plane.
     #[default]
     Pf420 = 0,
     /// Currently reserved.
     Rsvd = 1,
-    /// Chroma decimation by 2 in the X direction (4:2:2). The Cb and Cr chroma planes are half
-    /// the width of the luma plane, but full height.
+    /// Chroma decimation by 2 in the X direction (4:2:2). The Cb and Cr chroma
+    /// planes are half the width of the luma plane, but full height.
     Pf422 = 2,
-    /// No chroma decimation (4:4:4). The Cb and Cr chroma planes are full width and full
-    /// height.
+    /// No chroma decimation (4:4:4). The Cb and Cr chroma planes are full width and
+    /// full height.
     Pf444 = 3,
 }
 
@@ -50,20 +51,22 @@ impl PixelFmt {
     }
 }
 
-/// Theora bitstream information (`th_info`): the basic parameters of a video stream, as its
-/// first header packet gives them.
+/// Theora bitstream information (`th_info`): the basic parameters of a video
+/// stream, as its first header packet gives them.
 ///
-/// The picture (`pic_width` by `pic_height` at `pic_x`, `pic_y`) is the part of the encoded
-/// frame (`frame_width` by `frame_height`, multiples of 16) that is meant to be shown;
-/// `pic_y` counts from the top.
+/// The picture (`pic_width` by `pic_height` at `pic_x`, `pic_y`) is the part of
+/// the encoded frame (`frame_width` by `frame_height`, multiples of 16) that is
+/// meant to be shown; `pic_y` counts from the top.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
     pub version_major: u8,
     pub version_minor: u8,
     pub version_subminor: u8,
-    /// The encoded frame width. This must be a multiple of 16, and less than 1048576.
+    /// The encoded frame width. This must be a multiple of 16, and less than
+    /// 1048576.
     pub frame_width: u32,
-    /// The encoded frame height. This must be a multiple of 16, and less than 1048576.
+    /// The encoded frame height. This must be a multiple of 16, and less than
+    /// 1048576.
     pub frame_height: u32,
     /// The displayed picture width. This must be no larger than the frame width.
     pub pic_width: u32,
@@ -72,18 +75,19 @@ pub struct Info {
     /// The X offset of the displayed picture. This must be no larger than
     /// `frame_width - pic_width` or 255, whichever is smaller.
     pub pic_x: u32,
-    /// The Y offset of the displayed picture, from the top. This must be no larger than
-    /// `frame_height - pic_height`, and `frame_height - pic_height - pic_y` must be no larger
-    /// than 255.
+    /// The Y offset of the displayed picture, from the top. This must be no larger
+    /// than `frame_height - pic_height`, and `frame_height - pic_height - pic_y`
+    /// must be no larger than 255.
     pub pic_y: u32,
     /// The frame rate, as a fraction. If either is 0, the frame rate is undefined.
     pub fps_numerator: u32,
     pub fps_denominator: u32,
-    /// The aspect ratio of the pixels, as a fraction. If either value is zero, the aspect
-    /// ratio is undefined.
+    /// The aspect ratio of the pixels, as a fraction. If either value is zero, the
+    /// aspect ratio is undefined.
     pub aspect_numerator: u32,
     pub aspect_denominator: u32,
-    /// The color space: one of the `TH_CS_*` values, or whatever else the stream says.
+    /// The color space: one of the `TH_CS_*` values, or whatever else the stream
+    /// says.
     pub colorspace: u32,
     /// The pixel format.
     pub pixel_fmt: PixelFmt,
@@ -91,7 +95,8 @@ pub struct Info {
     pub target_bitrate: i32,
     /// The target quality level, 0 to 63.
     pub quality: i32,
-    /// The amount to shift to extract the last keyframe number from the granule position.
+    /// The amount to shift to extract the last keyframe number from the granule
+    /// position.
     pub keyframe_granule_shift: i32,
 }
 
@@ -151,20 +156,21 @@ impl Info {
     }
 }
 
-/// The comment information (`th_comment`): the second header packet, a vendor string and a
-/// list of comments, by convention of the form `TAG=value`. They are bytes: the specification
-/// asks for UTF-8, and nothing holds a stream to it.
+/// The comment information (`th_comment`): the second header packet, a vendor
+/// string and a list of comments, by convention of the form `TAG=value`. They
+/// are bytes: the specification asks for UTF-8, and nothing holds a stream to
+/// it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Comment {
     /// The comment strings.
     pub user_comments: Vec<Vec<u8>>,
-    /// The vendor string, which identifies the software used to encode the stream. `None`
-    /// until a comment header has been read.
+    /// The vendor string, which identifies the software used to encode the stream.
+    /// `None` until a comment header has been read.
     pub vendor: Option<Vec<u8>>,
 }
 
-/// More or less the same as `strncasecmp`: false when the comment begins with the tag and an
-/// equals sign.
+/// More or less the same as `strncasecmp`: false when the comment begins with
+/// the tag and an equals sign.
 fn tagcompare(s1: &[u8], s2: &[u8]) -> bool {
     for c in 0..s2.len() {
         // (Past its end a C string has a zero, which no tag holds.)
@@ -199,8 +205,8 @@ impl Comment {
         self.user_comments.push(comment);
     }
 
-    /// `th_comment_query`: the value of the `count`-th comment (from 0) with this tag,
-    /// whatever its case. Several comments may have one tag.
+    /// `th_comment_query`: the value of the `count`-th comment (from 0) with this
+    /// tag, whatever its case. Several comments may have one tag.
     pub fn query(&self, tag: &[u8], count: i32) -> Option<&[u8]> {
         let tag = c_str(tag);
         let mut found = 0;
@@ -230,8 +236,8 @@ impl Comment {
     }
 }
 
-/// What the third header packet holds (`th_setup_info`): the Huffman trees and the
-/// quantisation parameters a decoder is made from.
+/// What the third header packet holds (`th_setup_info`): the Huffman trees and
+/// the quantisation parameters a decoder is made from.
 #[derive(Clone)]
 pub struct SetupInfo {
     pub(crate) huff_tables: Vec<HuffTree>,
@@ -289,9 +295,10 @@ fn info_unpack(opb: &mut PackBuf, info: &mut Info) -> i32 {
     {
         return TH_EBADHEADER;
     }
-    // Note: the sense of pic_y is inverted in what we pass back to the application compared
-    // to how it is stored in the bitstream. This is because the bitstream uses a
-    // right-handed coordinate system, while applications expect a left-handed one.
+    // Note: the sense of pic_y is inverted in what we pass back to the application
+    // compared to how it is stored in the bitstream. This is because the bitstream
+    // uses a right-handed coordinate system, while applications expect a
+    // left-handed one.
     info.pic_y = info.frame_height - info.pic_height - info.pic_y;
     info.aspect_numerator = opb.read(24) as u32;
     info.aspect_denominator = opb.read(24) as u32;
@@ -345,15 +352,17 @@ fn setup_unpack(opb: &mut PackBuf) -> Result<SetupInfo, i32> {
     Ok(SetupInfo { huff_tables, qinfo })
 }
 
-/// `th_decode_headerin`: decodes one header packet. Call it with the packets at the beginning
-/// of the stream, in order, until it returns 0.
+/// `th_decode_headerin`: decodes one header packet. Call it with the packets at
+/// the beginning of the stream, in order, until it returns 0.
 ///
-/// Returns a positive value when a header was read (3 for the info header, 2 for the comment
-/// header, 1 for the setup header); 0 when the packet is the first video data packet, with
-/// all three headers read (then make a decoder and give it this packet); and a negative value
-/// on error: [`TH_EBADHEADER`](crate::TH_EBADHEADER) for a bad header or one out of order,
-/// [`TH_EVERSION`](crate::TH_EVERSION) for a stream of a later version,
-/// [`TH_ENOTFORMAT`](crate::TH_ENOTFORMAT) for a packet that is not a Theora header.
+/// Returns a positive value when a header was read (3 for the info header, 2
+/// for the comment header, 1 for the setup header); 0 when the packet is the
+/// first video data packet, with all three headers read (then make a decoder
+/// and give it this packet); and a negative value on error:
+/// [`TH_EBADHEADER`](crate::TH_EBADHEADER) for a bad header or one out of
+/// order, [`TH_EVERSION`](crate::TH_EVERSION) for a stream of a later version,
+/// [`TH_ENOTFORMAT`](crate::TH_ENOTFORMAT) for a packet that is not a Theora
+/// header.
 pub fn decode_headerin(
     info: &mut Info,
     tc: &mut Comment,
@@ -434,8 +443,8 @@ pub fn version_number() -> u32 {
         + u32::from(TH_VERSION_SUB)
 }
 
-/// `th_packet_isheader`: 1 for a header packet, 0 for a data packet (an empty packet is a
-/// data packet).
+/// `th_packet_isheader`: 1 for a header packet, 0 for a data packet (an empty
+/// packet is a data packet).
 pub fn packet_isheader(op: &Packet) -> i32 {
     match op.packet.first() {
         Some(&first) => i32::from(first >> 7),
@@ -443,8 +452,8 @@ pub fn packet_isheader(op: &Packet) -> i32 {
     }
 }
 
-/// `th_packet_iskeyframe`: 1 for a key frame, 0 for a delta frame (an empty packet is one),
-/// and -1 for a header packet.
+/// `th_packet_iskeyframe`: 1 for a key frame, 0 for a delta frame (an empty
+/// packet is one), and -1 for a header packet.
 pub fn packet_iskeyframe(op: &Packet) -> i32 {
     match op.packet.first() {
         None => 0,

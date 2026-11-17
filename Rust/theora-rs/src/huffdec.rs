@@ -1,5 +1,5 @@
-//! The Huffman trees of the setup header and decoding a token with one: the port of
-//! libtheora's `huffdec.c`.
+//! The Huffman trees of the setup header and decoding a token with one: the
+//! port of libtheora's `huffdec.c`.
 
 use crate::bitpack::PackBuf;
 use crate::{TH_EBADHEADER, TH_NDCT_TOKENS, TH_NHUFFMAN_TABLES};
@@ -11,10 +11,11 @@ const OC_DCT_TOKEN_MAP_ENTRIES: [u8; TH_NDCT_TOKENS] = [
     1, 1, 1, 4, 8, 1, 1, 8, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 8, 2, 2, 2, 4, 2, 2, 2, 2, 2, 8, 2, 4, 8,
 ];
 
-/// The map from external spec-defined tokens to internal tokens. It is constructed so that
-/// any extra bits read with the original token value can be masked off the least significant
-/// bits of its internal token index, and all of the tokens which require additional extra
-/// bits are placed at the start of the list, grouped by type.
+/// The map from external spec-defined tokens to internal tokens. It is
+/// constructed so that any extra bits read with the original token value can be
+/// masked off the least significant bits of its internal token index, and all
+/// of the tokens which require additional extra bits are placed at the start of
+/// the list, grouped by type.
 const OC_DCT_TOKEN_MAP: [u8; TH_NDCT_TOKENS] = [
     15, // OC_DCT_EOB1_TOKEN (0 extra bits)
     16, // OC_DCT_EOB2_TOKEN (0 extra bits)
@@ -43,8 +44,8 @@ const OC_DCT_TOKEN_MAP: [u8; TH_NDCT_TOKENS] = [
     40, // OC_DCT_RUN_CAT2B (3 extra bits)
 ];
 
-/// The log_2 of the size a lookup table is allowed to grow to relative to the number of
-/// unique nodes it contains.
+/// The log_2 of the size a lookup table is allowed to grow to relative to the
+/// number of unique nodes it contains.
 const OC_HUFF_SLUSH: i32 = 1;
 
 /// A node of the tree as it is unpacked: binary.
@@ -57,15 +58,17 @@ struct BiNode {
     nodes: [usize; 2],
 }
 
-/// A node in the Huffman tree. Instead of storing every branching in the tree, subtrees are
-/// collapsed into one node, with a table of size `1<<nbits` pointing directly to its
-/// descendants `nbits` levels down, so that more than one bit can be read at a time. A subtree
-/// need not be complete to be collapsed: the table then holds a node several times, and the
-/// node records its actual depth below its parent, which is the number of bits to advance the
-/// stream by after reaching it.
+/// A node in the Huffman tree. Instead of storing every branching in the tree,
+/// subtrees are collapsed into one node, with a table of size `1<<nbits`
+/// pointing directly to its descendants `nbits` levels down, so that more than
+/// one bit can be read at a time. A subtree need not be complete to be
+/// collapsed: the table then holds a node several times, and the node records
+/// its actual depth below its parent, which is the number of bits to advance
+/// the stream by after reaching it.
 #[derive(Clone, Copy)]
 struct HuffNode {
-    /// The number of bits of the code needed to descend through this node. 0 is a leaf.
+    /// The number of bits of the code needed to descend through this node. 0 is a
+    /// leaf.
     nbits: u8,
     /// The value of a token stored in a leaf node.
     token: u8,
@@ -82,8 +85,8 @@ pub(crate) struct HuffTree {
     table: Vec<u32>,
 }
 
-/// Unpacks a sub-tree from the given buffer into `binodes[base..base + nbinodes]`. Returns the
-/// number of nodes used, or a negative value on error.
+/// Unpacks a sub-tree from the given buffer into `binodes[base..base +
+/// nbinodes]`. Returns the number of nodes used, or a negative value on error.
 fn tree_unpack(opb: &mut PackBuf, binodes: &mut [BiNode], base: usize, nbinodes: i32) -> i32 {
     if nbinodes < 1 {
         return TH_EBADHEADER;
@@ -156,8 +159,9 @@ fn tree_mindepth(binodes: &[BiNode], binode: usize) -> i32 {
     depth0.min(depth1) + 1
 }
 
-/// The number of internal nodes at a given depth, plus the number of leaves at that depth or
-/// shallower: the entries a jump table of the given depth would hold.
+/// The number of internal nodes at a given depth, plus the number of leaves at
+/// that depth or shallower: the entries a jump table of the given depth would
+/// hold.
 fn tree_occupancy(binodes: &[BiNode], binode: usize, depth: i32) -> i32 {
     if binodes[binode].nbits == 0 || depth <= 0 {
         1
@@ -207,9 +211,9 @@ impl HuffTree {
         ret
     }
 
-    /// Fills the table at `table` with all the children in the sub-tree at the given depth.
-    /// `level` is the current level in the table: at 0 the current node is stored, whether it
-    /// is a leaf or not.
+    /// Fills the table at `table` with all the children in the sub-tree at the
+    /// given depth. `level` is the current level in the table: at 0 the current
+    /// node is stored, whether it is a leaf or not.
     fn node_fill(
         &mut self,
         table: usize,
@@ -238,8 +242,9 @@ impl HuffTree {
         }
     }
 
-    /// Finds the largest complete sub-tree rooted at the current node and collapses it into a
-    /// single node, then does the same with all the children of that node.
+    /// Finds the largest complete sub-tree rooted at the current node and collapses
+    /// it into a single node, then does the same with all the children of that
+    /// node.
     fn tree_collapse(&mut self, binodes: &mut [BiNode], binode: usize) -> usize {
         let mindepth = tree_mindepth(binodes, binode);
         let mut depth = mindepth;
@@ -276,8 +281,8 @@ impl HuffTree {
     }
 }
 
-/// `oc_huff_trees_unpack`: unpacks a set of Huffman trees, and reduces them to a collapsed
-/// representation.
+/// `oc_huff_trees_unpack`: unpacks a set of Huffman trees, and reduces them to
+/// a collapsed representation.
 pub(crate) fn huff_trees_unpack(opb: &mut PackBuf) -> Result<Vec<HuffTree>, i32> {
     let mut trees = Vec::with_capacity(TH_NHUFFMAN_TABLES);
     for _ in 0..TH_NHUFFMAN_TABLES {

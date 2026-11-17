@@ -1,5 +1,6 @@
-//! Decoding a frame: the port of libtheora's `decode.c` (without its telemetry, which draws
-//! on the picture with the Cairo library and is not in a build of libtheora unless asked for).
+//! Decoding a frame: the port of libtheora's `decode.c` (without its telemetry,
+//! which draws on the picture with the Cairo library and is not in a build of
+//! libtheora unless asked for).
 
 use crate::bitpack::PackBuf;
 use crate::huffdec::HuffTree;
@@ -39,8 +40,8 @@ const GOLDEN: u8 = OC_MODE_GOLDEN_NOMV as u8;
 const GOLDEN_MV: u8 = OC_MODE_GOLDEN_MV as u8;
 const FOUR: u8 = OC_MODE_INTER_MV_FOUR as u8;
 
-/// The mode alphabets for the various mode coding schemes. Scheme 0 uses a custom alphabet,
-/// which is not stored in this table.
+/// The mode alphabets for the various mode coding schemes. Scheme 0 uses a
+/// custom alphabet, which is not stored in this table.
 const OC_MODE_ALPHABETS: [[u8; OC_NMODES]; 7] = [
     // Last MV dominates.
     [LAST, LAST2, MV, NOMV, INTRA, GOLDEN, GOLDEN_MV, FOUR],
@@ -54,18 +55,21 @@ const OC_MODE_ALPHABETS: [[u8; OC_NMODES]; 7] = [
     [NOMV, INTRA, MV, LAST, LAST2, GOLDEN, GOLDEN_MV, FOUR],
 ];
 
-// The original DCT tokens are extended and reordered during the construction of the Huffman
-// tables. The extension means more bits can be read with fewer calls to the bitpacker during
-// the Huffman decoding process, and fewer tokens require additional extra bits. The revised
-// ordering reveals essential information in the token value itself: whether or not there are
-// additional extra bits to read and the parameter to which those extra bits are applied. The
-// token is used to fetch a code word from the OC_DCT_CODE_WORD table below. The extra bits
-// are added into the code word at the bit position inferred from the token value, giving the
-// final code word from which all required parameters are derived. The number of EOBs and the
-// leading zero run length can be extracted directly. The coefficient magnitude is optionally
-// negated before extraction, according to a 'flip' bit.
+// The original DCT tokens are extended and reordered during the construction of
+// the Huffman tables. The extension means more bits can be read with fewer
+// calls to the bitpacker during the Huffman decoding process, and fewer tokens
+// require additional extra bits. The revised ordering reveals essential
+// information in the token value itself: whether or not there are additional
+// extra bits to read and the parameter to which those extra bits are applied.
+// The token is used to fetch a code word from the OC_DCT_CODE_WORD table below.
+// The extra bits are added into the code word at the bit position inferred from
+// the token value, giving the final code word from which all required
+// parameters are derived. The number of EOBs and the leading zero run length
+// can be extracted directly. The coefficient magnitude is optionally negated
+// before extraction, according to a 'flip' bit.
 
-/// The number of additional extra bits that are decoded with each of the internal DCT tokens.
+/// The number of additional extra bits that are decoded with each of the
+/// internal DCT tokens.
 const OC_INTERNAL_DCT_TOKEN_EXTRA_BITS: [u8; 15] = [12, 4, 3, 3, 4, 4, 5, 5, 8, 8, 8, 8, 3, 3, 6];
 
 /// Whether or not an internal token needs any additional extra bits.
@@ -84,11 +88,11 @@ const OC_DCT_EOB_FINISH: isize = isize::MAX;
 const OC_DCT_CW_RLEN_SHIFT: i32 = 0;
 /// The location of the (12) EOB bits in the code word.
 const OC_DCT_CW_EOB_SHIFT: i32 = 8;
-/// The location of the (1) flip bit in the code word. This must be right under the magnitude
-/// bits.
+/// The location of the (1) flip bit in the code word. This must be right under
+/// the magnitude bits.
 const OC_DCT_CW_FLIP_BIT: i32 = 20;
-/// The location of the (11) token magnitude bits in the code word. These must be last, and
-/// rely on a sign-extending right shift.
+/// The location of the (11) token magnitude bits in the code word. These must
+/// be last, and rely on a sign-extending right shift.
 const OC_DCT_CW_MAG_SHIFT: i32 = 21;
 
 /// Pack the given fields into a code word.
@@ -99,7 +103,8 @@ const fn cw(eobs: i32, rlen: i32, mag: i32, flip: i32) -> i32 {
         | (mag - flip) << OC_DCT_CW_MAG_SHIFT
 }
 
-/// A special code word value that signals the end of the frame (a long EOB run of zero).
+/// A special code word value that signals the end of the frame (a long EOB run
+/// of zero).
 const OC_DCT_CW_FINISH: i32 = 0;
 
 /// The position at which to insert the extra bits in the code word.
@@ -114,8 +119,8 @@ fn token_eb_pos(token: usize) -> i32 {
     }
 }
 
-/// The code words for each internal token. See the notes at OC_DCT_TOKEN_MAP for the reasons
-/// why things are out of order.
+/// The code words for each internal token. See the notes at OC_DCT_TOKEN_MAP
+/// for the reasons why things are out of order.
 const OC_DCT_CODE_WORD: [i32; 92] = [
     // These tokens require additional extra bits for the EOB count.
     // OC_DCT_REPEAT_RUN3_TOKEN (12 extra bits)
@@ -185,8 +190,8 @@ const OC_DCT_CODE_WORD: [i32; 92] = [
     cw(0, 3, -2, 0),
     cw(0, 2, -3, 0),
     cw(0, 3, -3, 0),
-    // OC_DCT_SHORT_ZRL_TOKEN (3 extra bits-3 already read). Flip is set on the first one to
-    // distinguish it from OC_DCT_CW_FINISH.
+    // OC_DCT_SHORT_ZRL_TOKEN (3 extra bits-3 already read). Flip is set on the
+    // first one to distinguish it from OC_DCT_CW_FINISH.
     cw(0, 0, 0, 1),
     cw(0, 1, 0, 0),
     cw(0, 2, 0, 0),
@@ -357,16 +362,16 @@ fn clc_mv_comp_unpack(opb: &mut PackBuf) -> i32 {
     (mv + mask) ^ mask
 }
 
-/// Where a plane of the frame handed out lies: in the buffer of a reference frame, or in the
-/// post-processing buffer.
+/// Where a plane of the frame handed out lies: in the buffer of a reference
+/// frame, or in the post-processing buffer.
 #[derive(Clone, Copy)]
 enum PlaneBuf {
     Ref(usize),
     Pp,
 }
 
-/// Called with rows of a frame as they become ready, and with the first and the row past the
-/// last of them, counted from the top in rows of the luma plane.
+/// Called with rows of a frame as they become ready, and with the first and the
+/// row past the last of them, counted from the top in rows of the luma plane.
 pub type StripeCallback = Box<dyn FnMut(&YCbCrBuffer<'_>, i32, i32) + Send>;
 
 /// A Theora decoder (`th_dec_ctx`).
@@ -375,7 +380,8 @@ pub struct DecCtx {
     huff_tables: Vec<HuffTree>,
     /// The index of the first token in each plane for each coefficient.
     ti0: [[isize; 64]; 3],
-    /// The number of outstanding EOB runs at the start of each coefficient in each plane.
+    /// The number of outstanding EOB runs at the start of each coefficient in each
+    /// plane.
     eob_runs: [[isize; 64]; 3],
     /// The DCT token lists.
     dct_tokens: Vec<u8>,
@@ -394,8 +400,9 @@ pub struct DecCtx {
     pp_frame_data: Option<Vec<u8>>,
     /// Whether or not the post-processed frame buffer is valid.
     pp_frame_state: i32,
-    /// The buffer used for the post-processed frame. Note that this is not guaranteed to have
-    /// the same strides and offsets as the reference frame buffers.
+    /// The buffer used for the post-processed frame. Note that this is not
+    /// guaranteed to have the same strides and offsets as the reference frame
+    /// buffers.
     pp_frame_buf: [ImgGeom; 3],
     pp_frame_src: [PlaneBuf; 3],
     /// The striped decode callback function.
@@ -411,7 +418,8 @@ struct Pipeline {
     uncoded_fragis: [isize; 3],
     ncoded_fragis: [isize; 3],
     nuncoded_fragis: [isize; 3],
-    /// The tables of the frame's quality indices, as indices into the dequantisation tables.
+    /// The tables of the frame's quality indices, as indices into the
+    /// dequantisation tables.
     dequant: [[[usize; 2]; 3]; 3],
     fragy0: [i32; 3],
     fragy_end: [i32; 3],
@@ -422,15 +430,15 @@ struct Pipeline {
 }
 
 impl DecCtx {
-    /// `th_decode_alloc`: a decoder for the stream the headers describe. `None` when the
-    /// description is not one a decoder can be made for (see [`Info`]), or there is not the
-    /// memory for its frames.
+    /// `th_decode_alloc`: a decoder for the stream the headers describe. `None`
+    /// when the description is not one a decoder can be made for (see [`Info`]), or
+    /// there is not the memory for its frames.
     pub fn alloc(info: &Info, setup: &SetupInfo) -> Option<DecCtx> {
         let mut state = State::new(info).ok()?;
         let huff_tables = setup.huff_tables.clone();
-        // For each fragment, allocate one byte for every DCT coefficient token, plus one byte
-        // for extra-bits for each token, plus one more byte for the long EOB run, just in
-        // case it's the very last token and has a run length of one.
+        // For each fragment, allocate one byte for every DCT coefficient token, plus
+        // one byte for extra-bits for each token, plus one more byte for the long EOB
+        // run, just in case it's the very last token and has a run length of one.
         let dct_tokens = try_vec((64 + 64 + 1) * state.nfrags as usize, 0u8).ok()?;
         state.dequant_tables = vec![[0u16; 64]; 64 * 3 * 2];
         let mut pp_dc_scale = [0i32; 64];
@@ -484,16 +492,18 @@ impl DecCtx {
         info
     }
 
-    /// `th_decode_ctl` with `TH_DECCTL_GET_PPLEVEL_MAX`: the maximum post-processing level.
+    /// `th_decode_ctl` with `TH_DECCTL_GET_PPLEVEL_MAX`: the maximum
+    /// post-processing level.
     pub fn pplevel_max(&self) -> i32 {
         OC_PP_LEVEL_MAX
     }
 
-    /// `th_decode_ctl` with `TH_DECCTL_SET_PPLEVEL`: sets the post-processing level, from 0
-    /// (none, as a decoder starts) to [`pplevel_max`](Self::pplevel_max): deblocking, then
-    /// deringing, of the luma plane and then of the chroma planes as well. It takes effect
-    /// from the next key frame. Returns 0, or [`TH_EINVAL`](crate::TH_EINVAL) for a level out
-    /// of range.
+    /// `th_decode_ctl` with `TH_DECCTL_SET_PPLEVEL`: sets the post-processing
+    /// level, from 0 (none, as a decoder starts) to
+    /// [`pplevel_max`](Self::pplevel_max): deblocking, then deringing, of the luma
+    /// plane and then of the chroma planes as well. It takes effect from the next
+    /// key frame. Returns 0, or [`TH_EINVAL`](crate::TH_EINVAL) for a level out of
+    /// range.
     pub fn set_pplevel(&mut self, pp_level: i32) -> i32 {
         if !(0..=OC_PP_LEVEL_MAX).contains(&pp_level) {
             return TH_EINVAL;
@@ -502,9 +512,9 @@ impl DecCtx {
         0
     }
 
-    /// `th_decode_ctl` with `TH_DECCTL_SET_GRANPOS`: sets the granule position, after a seek:
-    /// the position of the frame before the next one to be given. Returns 0, or
-    /// [`TH_EINVAL`](crate::TH_EINVAL) for a negative position.
+    /// `th_decode_ctl` with `TH_DECCTL_SET_GRANPOS`: sets the granule position,
+    /// after a seek: the position of the frame before the next one to be given.
+    /// Returns 0, or [`TH_EINVAL`](crate::TH_EINVAL) for a negative position.
     pub fn set_granpos(&mut self, granpos: i64) -> i32 {
         if granpos < 0 {
             return TH_EINVAL;
@@ -516,21 +526,22 @@ impl DecCtx {
         0
     }
 
-    /// `th_decode_ctl` with `TH_DECCTL_SET_STRIPE_CB`: sets (or with `None` removes) a
-    /// function called with each part of a frame as soon as it is decoded, so that the data
-    /// can be used while it is still in the processor's cache.
+    /// `th_decode_ctl` with `TH_DECCTL_SET_STRIPE_CB`: sets (or with `None`
+    /// removes) a function called with each part of a frame as soon as it is
+    /// decoded, so that the data can be used while it is still in the processor's
+    /// cache.
     pub fn set_stripe_cb(&mut self, callback: Option<StripeCallback>) {
         self.stripe_cb = callback;
     }
 
-    /// `th_granule_frame`: the index of the frame a granule position is of, from 0; -1 for a
-    /// negative position.
+    /// `th_granule_frame`: the index of the frame a granule position is of, from 0;
+    /// -1 for a negative position.
     pub fn granule_frame(&self, granpos: i64) -> i64 {
         self.state.granule_frame(granpos)
     }
 
-    /// `th_granule_time`: the time in seconds a granule position's frame ends at; -1 for a
-    /// negative position.
+    /// `th_granule_time`: the time in seconds a granule position's frame ends at;
+    /// -1 for a negative position.
     pub fn granule_time(&self, granpos: i64) -> f64 {
         self.state.granule_time(granpos)
     }
@@ -566,8 +577,8 @@ impl DecCtx {
         0
     }
 
-    /// Mark all fragments as coded and in OC_MODE_INTRA. This also builds up the coded
-    /// fragment list (in coded order), and clears the uncoded fragment list.
+    /// Mark all fragments as coded and in OC_MODE_INTRA. This also builds up the
+    /// coded fragment list (in coded order), and clears the uncoded fragment list.
     fn mark_all_intra(&mut self) {
         let state = &mut self.state;
         let mut ncoded_fragis = 0isize;
@@ -598,8 +609,8 @@ impl DecCtx {
         state.ntotal_coded_fragis = ncoded_fragis;
     }
 
-    /// Decodes the bit flags indicating whether each super block is partially coded or not.
-    /// Returns the number of partially coded super blocks.
+    /// Decodes the bit flags indicating whether each super block is partially coded
+    /// or not. Returns the number of partially coded super blocks.
     fn partial_sb_flags_unpack(&mut self, opb: &mut PackBuf) -> u32 {
         let mut flag = opb.read1() != 0;
         let nsbs = self.state.nsbs as usize;
@@ -628,9 +639,9 @@ impl DecCtx {
         npartial
     }
 
-    /// Decodes the bit flags for whether or not each non-partially-coded super block is fully
-    /// coded or not. This should only be called if there is at least one
-    /// non-partially-coded super block.
+    /// Decodes the bit flags for whether or not each non-partially-coded super
+    /// block is fully coded or not. This should only be called if there is at least
+    /// one non-partially-coded super block.
     fn coded_sb_flags_unpack(&mut self, opb: &mut PackBuf) {
         let nsbs = self.state.nsbs as usize;
         let sb_flags = &mut self.state.sb_flags;
@@ -730,9 +741,10 @@ impl DecCtx {
         let mode_scheme = opb.read(3) as usize;
         let mut scheme0_alphabet = [NOMV; 8];
         let alphabet: &[u8; 8] = if mode_scheme == 0 {
-            // Just in case, the modes were initialized to something. If the bitstream doesn't
-            // contain each index exactly once, it's likely corrupt and the rest of the packet
-            // is garbage anyway, but this way we won't crash, and we'll decode SOMETHING.
+            // Just in case, the modes were initialized to something. If the bitstream
+            // doesn't contain each index exactly once, it's likely corrupt and the rest of
+            // the packet is garbage anyway, but this way we won't crash, and we'll decode
+            // SOMETHING.
             for mi in 0..OC_NMODES {
                 let val = opb.read(3) as usize;
                 scheme0_alphabet[val] = OC_MODE_ALPHABETS[6][mi];
@@ -762,8 +774,8 @@ impl DecCtx {
         }
     }
 
-    /// Unpacks the list of motion vectors for INTER frames, and propagates the macro block
-    /// modes and motion vectors to the individual fragments.
+    /// Unpacks the list of motion vectors for INTER frames, and propagates the
+    /// macro block modes and motion vectors to the individual fragments.
     fn mv_unpack_and_frag_modes_fill(&mut self, opb: &mut PackBuf) {
         let state = &mut self.state;
         let pixel_fmt = state.pixel_fmt;
@@ -878,9 +890,9 @@ impl DecCtx {
                 state.frags[state.coded_fragis[fragii] as usize].qii = 0;
             }
         } else {
-            // Otherwise, we decode a qi index for each fragment, using two passes of the same
-            // binary RLE scheme used for super-block coded bits. The first pass marks each
-            // fragment as having a qii of 0 or greater than 0, and the second pass (if
+            // Otherwise, we decode a qi index for each fragment, using two passes of the
+            // same binary RLE scheme used for super-block coded bits. The first pass marks
+            // each fragment as having a qii of 0 or greater than 0, and the second pass (if
             // necessary), distinguishes between a qii of 1 and 2.
             let mut flag = opb.read1() != 0;
             let mut nqi1 = 0;
@@ -903,8 +915,8 @@ impl DecCtx {
                     flag = !flag;
                 }
             }
-            // If we have 3 different qi's for this frame, and there was at least one fragment
-            // with a non-zero qi, make the second pass.
+            // If we have 3 different qi's for this frame, and there was at least one
+            // fragment with a non-zero qi, make the second pass.
             if state.nqis == 3 && nqi1 > 0 {
                 // Skip qii==0 fragments.
                 fragii = 0;
@@ -940,7 +952,8 @@ impl DecCtx {
         }
     }
 
-    /// Reads one token and its extra bits into the token list, and gives its code word.
+    /// Reads one token and its extra bits into the token list, and gives its code
+    /// word.
     #[inline(always)]
     fn token_unpack(&mut self, opb: &mut PackBuf, huff_idx: usize, ti: &mut isize) -> i32 {
         let token = self.huff_tables[huff_idx].token_decode(opb);
@@ -960,11 +973,11 @@ impl DecCtx {
         OC_DCT_CODE_WORD[token] + eb
     }
 
-    /// Unpacks the DC coefficient tokens. Unlike when unpacking the AC coefficient tokens, we
-    /// actually need to decode the DC coefficient values now so that we can do DC prediction.
-    /// `ntoks_left` is the number of tokens left to be decoded in each color plane for each
-    /// coefficient, updated as EOB tokens and zero run tokens are decoded. Returns the length
-    /// of any outstanding EOB run.
+    /// Unpacks the DC coefficient tokens. Unlike when unpacking the AC coefficient
+    /// tokens, we actually need to decode the DC coefficient values now so that we
+    /// can do DC prediction. `ntoks_left` is the number of tokens left to be
+    /// decoded in each color plane for each coefficient, updated as EOB tokens and
+    /// zero run tokens are decoded. Returns the length of any outstanding EOB run.
     fn dc_coeff_unpack(
         &mut self,
         opb: &mut PackBuf,
@@ -1038,10 +1051,10 @@ impl DecCtx {
         eobs
     }
 
-    /// Unpacks the AC coefficient tokens. This can completely discard coefficient values
-    /// while unpacking, and so is somewhat simpler than unpacking the DC coefficient tokens.
-    /// `eobs` is the length of any outstanding EOB run from previous coefficients; returns
-    /// the length of any outstanding EOB run.
+    /// Unpacks the AC coefficient tokens. This can completely discard coefficient
+    /// values while unpacking, and so is somewhat simpler than unpacking the DC
+    /// coefficient tokens. `eobs` is the length of any outstanding EOB run from
+    /// previous coefficients; returns the length of any outstanding EOB run.
     fn ac_coeff_unpack(
         &mut self,
         opb: &mut PackBuf,
@@ -1096,11 +1109,12 @@ impl DecCtx {
         eobs
     }
 
-    /// Tokens describing the DCT coefficients that belong to each fragment are stored in the
-    /// bitstream grouped by coefficient, not by fragment. Here separate lists of tokens are
-    /// made for each coefficient, so that the next token required can be pulled off the head
-    /// of the appropriate list when decoding a specific fragment: one to three bytes per
-    /// token, and a counter for each of the 64 coefficients in each color plane.
+    /// Tokens describing the DCT coefficients that belong to each fragment are
+    /// stored in the bitstream grouped by coefficient, not by fragment. Here
+    /// separate lists of tokens are made for each coefficient, so that the next
+    /// token required can be pulled off the head of the appropriate list when
+    /// decoding a specific fragment: one to three bytes per token, and a counter
+    /// for each of the 64 coefficients in each color plane.
     fn residual_tokens_unpack(&mut self, opb: &mut PackBuf) {
         const OC_HUFF_LIST_MAX: [usize; 5] = [1, 6, 15, 28, 64];
         let mut ntoks_left = [[0isize; 64]; 3];
@@ -1175,8 +1189,8 @@ impl DecCtx {
         let c_h = frame_height >> i32::from(state.pixel_fmt & 2 == 0);
         let c_sz = c_w as usize * c_h as usize;
         if self.variances.is_none() {
-            // Allocate space for the chroma planes, even if we're not going to use them; this
-            // simplifies allocation state management.
+            // Allocate space for the chroma planes, even if we're not going to use them;
+            // this simplifies allocation state management.
             let frame_sz = y_sz + (c_sz << 1);
             match (try_vec(frame_sz, 0u8), try_vec(state.nfrags as usize, 0i32)) {
                 (Ok(pp_frame_data), Ok(variances)) => {
@@ -1257,8 +1271,8 @@ impl DecCtx {
             fragy_end: [0; 3],
             // Set the previous DC predictor to 0 for all color planes and frame types.
             pred_last: [[0; 3]; 3],
-            // If chroma is sub-sampled in the vertical direction, we have to decode two super
-            // block rows of Y' for each super block row of Cb and Cr.
+            // If chroma is sub-sampled in the vertical direction, we have to decode two
+            // super block rows of Y' for each super block row of Cb and Cr.
             mcu_nvfrags: 4 << i32::from(self.state.pixel_fmt & 2 == 0),
             loop_filter: false,
             pp_level: OC_PP_LEVEL_DISABLED,
@@ -1289,8 +1303,8 @@ impl DecCtx {
         if !self.postprocess_init() {
             pipe.pp_level = self.pp_level;
         } else {
-            // If we don't have enough information to post-process, disable it, regardless of
-            // the user-requested level.
+            // If we don't have enough information to post-process, disable it, regardless
+            // of the user-requested level.
             pipe.pp_level = OC_PP_LEVEL_DISABLED;
             self.pp_frame_buf = self.state.ref_frame_bufs;
             self.pp_frame_src =
@@ -1299,9 +1313,9 @@ impl DecCtx {
         pipe
     }
 
-    /// Undo the DC prediction in a single plane of an MCU (one or two super block rows). As a
-    /// side effect, the number of coded and uncoded fragments in this plane of the MCU is
-    /// also computed.
+    /// Undo the DC prediction in a single plane of an MCU (one or two super block
+    /// rows). As a side effect, the number of coded and uncoded fragments in this
+    /// plane of the MCU is also computed.
     fn dc_unpredict_mcu_plane(&mut self, pipe: &mut Pipeline, pli: usize) {
         // Compute the first and last fragment row of the current MCU for this plane.
         let fplane = self.state.fplanes[pli];
@@ -1403,12 +1417,13 @@ impl DecCtx {
             (fragy_end - fragy0) as isize * nhfrags as isize - ncoded_fragis;
     }
 
-    /// Reconstructs all coded fragments in a single MCU (one or two super block rows). This
-    /// requires that each coded fragment have a proper macro block mode and motion vector (if
-    /// not in INTRA mode), and have its DC value decoded, with the DC prediction process
-    /// reversed, and the number of coded and uncoded fragments in this plane of the MCU be
-    /// counted. The token lists for each color plane and coefficient should also be filled
-    /// in, along with initial token offsets, extra bits offsets, and EOB run counts.
+    /// Reconstructs all coded fragments in a single MCU (one or two super block
+    /// rows). This requires that each coded fragment have a proper macro block mode
+    /// and motion vector (if not in INTRA mode), and have its DC value decoded,
+    /// with the DC prediction process reversed, and the number of coded and uncoded
+    /// fragments in this plane of the MCU be counted. The token lists for each
+    /// color plane and coefficient should also be filled in, along with initial
+    /// token offsets, extra bits offsets, and EOB run counts.
     fn frags_recon_mcu_plane(&mut self, frame: &mut [u8], pipe: &mut Pipeline, pli: usize) {
         let state = &self.state;
         let dct_tokens = &self.dct_tokens;
@@ -1478,8 +1493,8 @@ impl DecCtx {
             );
         }
         pipe.coded_fragis[pli] += ncoded_fragis as isize;
-        // Right now the reconstructed MCU has only the coded blocks in it. Copy the uncoded
-        // blocks from the previous reference frame.
+        // Right now the reconstructed MCU has only the coded blocks in it. Copy the
+        // uncoded blocks from the previous reference frame.
         pipe.uncoded_fragis[pli] -= pipe.nuncoded_fragis[pli];
         let from = pipe.uncoded_fragis[pli] as usize;
         state.frag_copy_list(
@@ -1613,8 +1628,8 @@ impl DecCtx {
         }
     }
 
-    /// The out-of-loop deringing filter, on the fragment rows from `fragy0` up to `fragy_end`
-    /// of a plane of the post-processing buffer.
+    /// The out-of-loop deringing filter, on the fragment rows from `fragy0` up to
+    /// `fragy_end` of a plane of the post-processing buffer.
     fn dering_frag_rows(&mut self, pli: usize, fragy0: i32, fragy_end: i32) {
         let iplane = self.pp_frame_buf[pli];
         let fplane = self.state.fplanes[pli];
@@ -1680,8 +1695,9 @@ impl DecCtx {
         }
     }
 
-    /// We're decoding an INTER frame, but have no initialized reference buffers (i.e.,
-    /// decoding did not start on a key frame). We initialize them to a solid gray here.
+    /// We're decoding an INTER frame, but have no initialized reference buffers
+    /// (i.e., decoding did not start on a key frame). We initialize them to a solid
+    /// gray here.
     fn init_dummy_frame(&mut self) {
         self.state.ref_frame_idx[OC_FRAME_GOLD] = 0;
         self.state.ref_frame_idx[OC_FRAME_PREV] = 0;
@@ -1700,21 +1716,23 @@ impl DecCtx {
         }
     }
 
-    /// `th_decode_packetin`: gives the decoder the next video data packet. The packets must be
-    /// given in order, without the three header packets.
+    /// `th_decode_packetin`: gives the decoder the next video data packet. The
+    /// packets must be given in order, without the three header packets.
     ///
     /// Returns 0 when the packet decoded to a new picture, which
-    /// [`ycbcr_out`](Self::ycbcr_out) then has; [`TH_DUPFRAME`](crate::TH_DUPFRAME) for a
-    /// packet with no bytes, a dropped frame: the picture is the one before again; and a
-    /// negative value for a packet that is not a video data packet
-    /// ([`TH_EBADPACKET`](crate::TH_EBADPACKET)) or that asks for something of a later
-    /// version of the format ([`TH_EIMPL`](crate::TH_EIMPL)).
+    /// [`ycbcr_out`](Self::ycbcr_out) then has; [`TH_DUPFRAME`](crate::TH_DUPFRAME)
+    /// for a packet with no bytes, a dropped frame: the picture is the one before
+    /// again; and a negative value for a packet that is not a video data packet
+    /// ([`TH_EBADPACKET`](crate::TH_EBADPACKET)) or that asks for something of a
+    /// later version of the format ([`TH_EIMPL`](crate::TH_EIMPL)).
     ///
     /// `granpos` is given the granule position of the frame: see
-    /// [`granule_frame`](Self::granule_frame) and [`granule_time`](Self::granule_time).
+    /// [`granule_frame`](Self::granule_frame) and
+    /// [`granule_time`](Self::granule_time).
     pub fn packetin(&mut self, op: &Packet, granpos: Option<&mut i64>) -> i32 {
-        // A completely empty packet indicates a dropped frame and is treated exactly like an
-        // inter frame with no coded blocks. Only proceed if we have a non-empty packet.
+        // A completely empty packet indicates a dropped frame and is treated exactly
+        // like an inter frame with no coded blocks. Only proceed if we have a non-empty
+        // packet.
         if op.packet.is_empty() {
             if self.state.ref_frame_idx[OC_FRAME_GOLD] < 0
                 || self.state.ref_frame_idx[OC_FRAME_PREV] < 0
@@ -1764,25 +1782,26 @@ impl DecCtx {
         }
         self.block_qis_unpack(&mut opb);
         self.residual_tokens_unpack(&mut opb);
-        // Update granule position. This must be done before the striped decode callbacks so
-        // that the application knows what to do with the frame data.
+        // Update granule position. This must be done before the striped decode
+        // callbacks so that the application knows what to do with the frame data.
         self.granpos_update(granpos);
-        // All of the rest of the operations -- DC prediction reversal, reconstructing coded
-        // fragments, copying uncoded fragments, loop filtering, extending borders, and
-        // out-of-loop post-processing -- are pipelined. I.e., DC prediction reversal,
-        // reconstruction, and uncoded fragment copying are done for one or two super block
-        // rows, then loop filtering is run as far as it can, then bordering copying, then
-        // post-processing. For 4:2:0 video a Minimum Codable Unit or MCU contains two luma
-        // super block rows, and one chroma. Otherwise, an MCU consists of one super block row
-        // from each plane. Inside each MCU, we perform all of the steps on one color plane
-        // before moving on to the next. After reconstruction, the additional filtering stages
-        // introduce a delay since they need some pixels from the next fragment row. Thus the
-        // actual number of decoded rows available is slightly smaller for the first MCU, and
+        // All of the rest of the operations -- DC prediction reversal, reconstructing
+        // coded fragments, copying uncoded fragments, loop filtering, extending
+        // borders, and out-of-loop post-processing -- are pipelined. I.e., DC
+        // prediction reversal, reconstruction, and uncoded fragment copying are done
+        // for one or two super block rows, then loop filtering is run as far as it can,
+        // then bordering copying, then post-processing. For 4:2:0 video a Minimum
+        // Codable Unit or MCU contains two luma super block rows, and one chroma.
+        // Otherwise, an MCU consists of one super block row from each plane. Inside
+        // each MCU, we perform all of the steps on one color plane before moving on to
+        // the next. After reconstruction, the additional filtering stages introduce a
+        // delay since they need some pixels from the next fragment row. Thus the actual
+        // number of decoded rows available is slightly smaller for the first MCU, and
         // slightly larger for the last.
         let mut pipe = self.pipeline_init();
         let refi = refi as usize;
-        // The frame being decoded is taken out of the state while it is written, so that the
-        // frames it is predicted from can be read beside it.
+        // The frame being decoded is taken out of the state while it is written, so
+        // that the frames it is predicted from can be read beside it.
         let mut frame = std::mem::take(&mut self.state.ref_frame_data[refi]);
         let mut notstart = 0;
         let mut notdone = true;
@@ -1891,9 +1910,10 @@ impl DecCtx {
         0
     }
 
-    /// `th_decode_ycbcr_out`: the picture of the last packet given: three planes, Y', Cb and
-    /// Cr, each with its rows top to bottom. It is the whole encoded frame; the part meant to
-    /// be shown is the one [`Info`] describes. Before any packet has been given, it is zeros.
+    /// `th_decode_ycbcr_out`: the picture of the last packet given: three planes,
+    /// Y', Cb and Cr, each with its rows top to bottom. It is the whole encoded
+    /// frame; the part meant to be shown is the one [`Info`] describes. Before any
+    /// packet has been given, it is zeros.
     ///
     /// The picture is good until the next packet is given.
     pub fn ycbcr_out(&self) -> YCbCrBuffer<'_> {
@@ -2039,8 +2059,9 @@ const OC_DERING_THRESH2: i32 = 4 * OC_DERING_THRESH1;
 const OC_DERING_THRESH3: i32 = 5 * OC_DERING_THRESH1;
 const OC_DERING_THRESH4: i32 = 10 * OC_DERING_THRESH1;
 
-/// Dering one block in place. `b` says which of its sides are at the picture's edge (1 left,
-/// 2 right, 4 top, 8 bottom), where there is no neighbour to weigh.
+/// Dering one block in place. `b` says which of its sides are at the picture's
+/// edge (1 left, 2 right, 4 top, 8 bottom), where there is no neighbour to
+/// weigh.
 fn dering_block(
     buf: &mut [u8],
     idata: isize,

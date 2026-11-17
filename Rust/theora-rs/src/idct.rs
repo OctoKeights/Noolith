@@ -9,8 +9,8 @@ const OC_C5S3: i32 = 36410;
 const OC_C6S2: i32 = 25080;
 const OC_C7S1: i32 = 12785;
 
-/// Stage 4 of every variant: the butterflies that place the eight outputs, one in every 8th
-/// entry of `y` (a column of an 8x8 block).
+/// Stage 4 of every variant: the butterflies that place the eight outputs, one
+/// in every 8th entry of `y` (a column of an 8x8 block).
 #[inline(always)]
 fn place(y: &mut [i16; 64], at: usize, t: &[i32; 8]) {
     y[at] = (t[0] + t[7]) as i16;
@@ -23,9 +23,9 @@ fn place(y: &mut [i16; 64], at: usize, t: &[i32; 8]) {
     y[at + 56] = (t[0] - t[7]) as i16;
 }
 
-/// Performs an inverse 8 point Type-II DCT transform. The output is scaled by a factor of 2
-/// relative to the orthonormal version of the transform. `x` is a row of 8 coefficients; the
-/// result goes into column `at` of `y`.
+/// Performs an inverse 8 point Type-II DCT transform. The output is scaled by a
+/// factor of 2 relative to the orthonormal version of the transform. `x` is a
+/// row of 8 coefficients; the result goes into column `at` of `y`.
 #[inline(always)]
 fn idct8(y: &mut [i16; 64], at: usize, x: &[i16]) {
     let x = |i: usize| i32::from(x[i]);
@@ -69,7 +69,8 @@ fn idct8(y: &mut [i16; 64], at: usize, x: &[i16]) {
     place(y, at, &t);
 }
 
-/// [`idct8`] where only the first 4 entries of `x` are used; the other 4 are assumed to be 0.
+/// [`idct8`] where only the first 4 entries of `x` are used; the other 4 are
+/// assumed to be 0.
 #[inline(always)]
 fn idct8_4(y: &mut [i16; 64], at: usize, x: &[i16]) {
     let x = |i: usize| i32::from(x[i]);
@@ -102,7 +103,8 @@ fn idct8_4(y: &mut [i16; 64], at: usize, x: &[i16]) {
     place(y, at, &t);
 }
 
-/// [`idct8`] where only the first 3 entries of `x` are used; the other 5 are assumed to be 0.
+/// [`idct8`] where only the first 3 entries of `x` are used; the other 5 are
+/// assumed to be 0.
 #[inline(always)]
 fn idct8_3(y: &mut [i16; 64], at: usize, x: &[i16]) {
     let x = |i: usize| i32::from(x[i]);
@@ -129,7 +131,8 @@ fn idct8_3(y: &mut [i16; 64], at: usize, x: &[i16]) {
     place(y, at, &t);
 }
 
-/// [`idct8`] where only the first 2 entries of `x` are used; the other 6 are assumed to be 0.
+/// [`idct8`] where only the first 2 entries of `x` are used; the other 6 are
+/// assumed to be 0.
 #[inline(always)]
 fn idct8_2(y: &mut [i16; 64], at: usize, x: &[i16]) {
     let x = |i: usize| i32::from(x[i]);
@@ -152,7 +155,8 @@ fn idct8_2(y: &mut [i16; 64], at: usize, x: &[i16]) {
     place(y, at, &t);
 }
 
-/// [`idct8`] where only the first entry of `x` is used; the other 7 are assumed to be 0.
+/// [`idct8`] where only the first entry of `x` is used; the other 7 are assumed
+/// to be 0.
 #[inline(always)]
 fn idct8_1(y: &mut [i16; 64], at: usize, x: &[i16]) {
     let v = ((OC_C4S4 * i32::from(x[0])) >> 16) as i16;
@@ -169,8 +173,8 @@ fn scale(y: &mut [i16; 64]) {
     }
 }
 
-/// Performs an inverse 8x8 Type-II DCT transform, where all coefficients but the first 3 in
-/// zig-zag scan order are assumed to be 0.
+/// Performs an inverse 8x8 Type-II DCT transform, where all coefficients but
+/// the first 3 in zig-zag scan order are assumed to be 0.
 fn idct8x8_3(y: &mut [i16; 64]) {
     let mut w = [0i16; 64];
     // Transform rows of x into columns of w.
@@ -183,8 +187,8 @@ fn idct8x8_3(y: &mut [i16; 64]) {
     scale(y);
 }
 
-/// Performs an inverse 8x8 Type-II DCT transform, where all coefficients but the first 10 in
-/// zig-zag scan order are assumed to be 0.
+/// Performs an inverse 8x8 Type-II DCT transform, where all coefficients but
+/// the first 10 in zig-zag scan order are assumed to be 0.
 fn idct8x8_10(y: &mut [i16; 64]) {
     let mut w = [0i16; 64];
     // Transform rows of x into columns of w.
@@ -213,13 +217,15 @@ fn idct8x8_slow(y: &mut [i16; 64]) {
     scale(y);
 }
 
-/// `oc_idct8x8_c`: performs an inverse 8x8 Type-II DCT transform in place. The input is
-/// assumed to be scaled by a factor of 4 relative to the orthonormal version of the transform.
+/// `oc_idct8x8_c`: performs an inverse 8x8 Type-II DCT transform in place. The
+/// input is assumed to be scaled by a factor of 4 relative to the orthonormal
+/// version of the transform.
 ///
-/// `last_zzi` is subtly different from an actual count of the number of coefficients decoded
-/// for this block: it holds the zig-zag index before the final token in the block was decoded.
-/// In most cases this is an EOB token, and so this is the same as the coefficient count; where
-/// the block ends with a long zero run instead, it lets a smaller transform be used.
+/// `last_zzi` is subtly different from an actual count of the number of
+/// coefficients decoded for this block: it holds the zig-zag index before the
+/// final token in the block was decoded. In most cases this is an EOB token,
+/// and so this is the same as the coefficient count; where the block ends with
+/// a long zero run instead, it lets a smaller transform be used.
 pub(crate) fn idct8x8(y: &mut [i16; 64], last_zzi: i32) {
     if last_zzi < 3 {
         idct8x8_3(y);

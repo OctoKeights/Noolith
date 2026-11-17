@@ -1,26 +1,29 @@
-//! Makes the made-up test videos in tests/data out of a real one, for the parts of the format
-//! no encoder at hand writes.
+//! Makes the made-up test videos in tests/data out of a real one, for the parts
+//! of the format no encoder at hand writes.
 //!
-//!   craft <640x480 4:2:0 video> <out: crafted.ogv> <out: dropped.ogv> <out: nokey.ogv>
-//!         <out: toolong.ogv> <out: nomatrix.ogv>
+//!     craft <640x480 4:2:0 video> <out: crafted.ogv> <out: dropped.ogv>
+//!           <out: nokey.ogv> <out: toolong.ogv> <out: nomatrix.ogv>
 //!
-//! The first argument is a short Theora video of 640 by 480 in 4:2:0 (the sizes below are
-//! worked out for that; tests/data/make.sh makes one with ffmpeg). The outputs keep its frames.
+//! The first argument is a short Theora video of 640 by 480 in 4:2:0 (the sizes
+//! below are worked out for that; tests/data/make.sh makes one with ffmpeg).
+//! The outputs keep its frames.
 //!
-//! - crafted: the setup header is written again so that the quantisation matrices of inter
-//!   blocks are said to be those of intra blocks (one of the three ways the header has of
-//!   saying where a set of matrices comes from, and the one encoders do not use). After the
-//!   first key frame come two frames written here bit by bit: a key frame with three quality
-//!   indices, and an inter frame with two, each with a run of block quality flags as long as
-//!   the format has them (4129, which is followed by a flag of its own). Past what is written
-//!   the packets end, and the decoder reads zeros for the rest.
-//! - dropped: the stream without its first key frame, and with an empty packet in its place,
-//!   so that decoding begins with a dropped frame.
-//! - nokey: the stream without its first key frame, so that decoding begins with inter frames
-//!   that have nothing to refer to.
-//! - toolong and nomatrix: the headers and one frame, with a setup header no decoder may take:
-//!   its first set of quantisation matrices has ranges that add up to too much, or asks for a
-//!   base matrix that is not there.
+//! - crafted: the setup header is written again so that the quantisation
+//!   matrices of inter blocks are said to be those of intra blocks (one of the
+//!   three ways the header has of saying where a set of matrices comes from,
+//!   and the one encoders do not use). After the first key frame come two
+//!   frames written here bit by bit: a key frame with three quality indices,
+//!   and an inter frame with two, each with a run of block quality flags as
+//!   long as the format has them (4129, which is followed by a flag of its
+//!   own). Past what is written the packets end, and the decoder reads zeros
+//!   for the rest.
+//! - dropped: the stream without its first key frame, and with an empty packet
+//!   in its place, so that decoding begins with a dropped frame.
+//! - nokey: the stream without its first key frame, so that decoding begins
+//!   with inter frames that have nothing to refer to.
+//! - toolong and nomatrix: the headers and one frame, with a setup header no
+//!   decoder may take: its first set of quantisation matrices has ranges that
+//!   add up to too much, or asks for a base matrix that is not there.
 
 use ogg_rs::{PackReaderB, PackWriterB, Packet, StreamState};
 use std::io::Write as _;
@@ -28,7 +31,8 @@ use std::io::Write as _;
 #[path = "dump.rs"]
 mod dump;
 
-/// The code of a run of super blocks or of block flags of the longest kind: 34 to 4129.
+/// The code of a run of super blocks or of block flags of the longest kind: 34
+/// to 4129.
 fn long_run(w: &mut PackWriterB, run: u32) {
     assert!((34..=4129).contains(&run));
     w.write(0b111111, 6);
@@ -107,7 +111,8 @@ fn setup_with(setup: &[u8], ranges: Ranges) -> Vec<u8> {
         }
     }
     match ranges {
-        // The three inter ones: not new, and those of the intra blocks of the same plane.
+        // The three inter ones: not new, and those of the intra blocks of the same
+        // plane.
         Ranges::Copies => {
             for _ in 0..3 {
                 w.write(0, 1);
@@ -180,8 +185,8 @@ fn main() {
         packets.len() > 5,
         "the video needs its three headers and some frames"
     );
-    // 640 by 480 in 4:2:0: 80x60 luma blocks and twice 40x30 chroma blocks, in 20x15 and
-    // twice 10x8 super blocks.
+    // 640 by 480 in 4:2:0: 80x60 luma blocks and twice 40x30 chroma blocks, in
+    // 20x15 and twice 10x8 super blocks.
     const NFRAGS: u32 = 80 * 60 + 2 * 40 * 30;
     const NSBS: u32 = 20 * 15 + 2 * 10 * 8;
     const NMBS: u32 = 40 * 30;
@@ -196,7 +201,8 @@ fn main() {
     key.write(1, 1);
     key.write(40, 6);
     key.write(0, 3);
-    // Which blocks do not use the first index: all of them, in a run of 4129 and the rest.
+    // Which blocks do not use the first index: all of them, in a run of 4129 and
+    // the rest.
     key.write(1, 1);
     long_run(&mut key, 4129);
     key.write(1, 1); // the flag after a run of the full length
