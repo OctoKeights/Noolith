@@ -3,7 +3,7 @@ name = "noolith-parity"
 description = "Prints what the Rust port makes of the games' data in the same form as the C++ parity tool, to compare the two."
 version.workspace = true
 authors.workspace = true
-edition.workspace = true
+edition = "2024"
 license.workspace = true
 
 [dependencies]
