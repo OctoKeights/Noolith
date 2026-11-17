@@ -1,20 +1,23 @@
-//! The action planner for the scripts (the port of `ScriptPlanner.h`/`ScriptPlanner.cpp` and
-//! `StalkerPlanner.h`/`StalkerPlanner.cpp`; OpenXRay xrGame: action_planner*.h,
-//! action_base*.h, property_evaluator*.h, action_planner_action*.h, stalker_planner.cpp,
-//! stalker_death_planner.cpp, stalker_alife_planner.cpp, stalker_property_evaluators.cpp): the
-//! evaluators, actions and planners the scripts build their people's logic of, and a person's
-//! own motivation planner as far as the engine's is ported. What the scripts see of them is in
-//! `exports_planner`.
+//! The action planner for the scripts, the port of `ScriptPlanner.h`,
+//! `ScriptPlanner.cpp`, `StalkerPlanner.h` and `StalkerPlanner.cpp` (OpenXRay
+//! xrGame: action_planner*.h, action_base*.h, property_evaluator*.h,
+//! action_planner_action*.h, stalker_planner.cpp, stalker_death_planner.cpp,
+//! stalker_alife_planner.cpp and stalker_property_evaluators.cpp). It has the
+//! evaluators, actions and planners the scripts build their people's logic of,
+//! and a person's own motivation planner as far as the engine's is ported. What
+//! the scripts see of them is in `exports_planner`.
 //!
-//! A script's evaluator or action runs inside its planner's update and calls back into that
-//! planner (its current action, another evaluator, the storage), so the planner here keeps its
-//! state behind cells and holds none of it while a script runs; the search itself is the data
-//! crate's (`action_planner::find_plan`), given the actions as they were when it began.
+//! A script's evaluator or action runs inside its planner's update and calls
+//! back into that planner (its current action, another evaluator, the storage),
+//! so the planner here keeps its state behind cells and holds none of it while
+//! a script runs. The search itself is the data crate's
+//! (`action_planner::find_plan`), given the actions as they were when it began.
 //!
-//! An evaluator or action is the engine's own or a script's: one a script made and a planner
-//! adopted has its script object, and what X-Ray's wrappers call through luabind (`evaluate`,
-//! `setup`, `initialize`, `execute`, `finalize`, `weight`) is called on that object by name,
-//! which finds the script's version or the engine's.
+//! An evaluator or action is the engine's own or a script's. One a script made
+//! and a planner adopted has its script object, and what X-Ray's wrappers call
+//! through luabind (`evaluate`, `setup`, `initialize`, `execute`, `finalize`,
+//! `weight`) is called on that object by name, which finds the script's version
+//! or the engine's.
 
 use crate::alife::{Arg, Given, Wanted};
 use crate::engine::{Core, LogLevel};
@@ -30,73 +33,77 @@ use std::collections::BTreeMap;
 use std::ffi::c_int;
 use std::rc::{Rc, Weak};
 
-/// A planner's storage as its actions and evaluators share it (CPropertyStorage).
+/// A planner's storage as its actions and evaluators share it
+/// (`CPropertyStorage`).
 pub type StorageRef = Rc<RefCell<PropertyStorage>>;
 
-/// The object a planner, action or evaluator works for: not held (the C++ has a pointer), so a
-/// script that keeps one of them doesn't keep the object.
+/// The object a planner, action or evaluator works for. It is not held (the C++
+/// has a pointer), so a script that keeps one of them doesn't keep the object.
 type ObjectWeak = Weak<RefCell<GameObject>>;
 
 fn weak(object: Option<&ObjectRef>) -> ObjectWeak {
     object.map(Rc::downgrade).unwrap_or_default()
 }
 
-/// CActionPlanner's "no action".
+/// `CActionPlanner`'s "no action".
 pub const NO_ACTION: u32 = 0xFFFF_FFFF;
 
 /// What an evaluator of the engine's own gives.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum EvaluatorKind {
-    /// CPropertyEvaluator itself (and what a script's class is built on): false.
+    /// `CPropertyEvaluator` itself (and what a script's class is built on): false.
     Base,
-    /// CPropertyEvaluatorConst
+    /// `CPropertyEvaluatorConst`.
     Const(bool),
-    /// CStalkerPropertyEvaluatorAlive
+    /// `CStalkerPropertyEvaluatorAlive`.
     Alive,
-    /// CStalkerPropertyEvaluatorALife: the simulator runs.
+    /// `CStalkerPropertyEvaluatorALife`: the simulator runs.
     ALife,
-    /// CStalkerPropertyEvaluatorSmartTerrainTask: its server object has a smart terrain.
+    /// `CStalkerPropertyEvaluatorSmartTerrainTask`: its server object has a smart
+    /// terrain.
     SmartTerrainTask,
-    /// CStalkerPropertyEvaluatorMember: a value in the planner's storage.
+    /// `CStalkerPropertyEvaluatorMember`: a value in the planner's storage.
     Storage(u32),
 }
 
-/// CScriptPropertyEvaluator.
+/// `CScriptPropertyEvaluator`.
 pub struct ScriptEvaluator {
     object: RefCell<ObjectWeak>,
     pub storage: RefCell<Option<StorageRef>>,
     pub name: String,
     kind: EvaluatorKind,
-    /// The script object, once a planner has adopted it (held in the state's registry).
+    /// The script object, once a planner has adopted it (held in the state's
+    /// registry).
     script: Cell<Option<c_int>>,
 }
 
-/// What an action of the engine's own does besides CScriptActionBase.
+/// What an action of the engine's own does besides `CScriptActionBase`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ActionKind {
     Base,
-    /// CStalkerActionDead's part that's ported: once it's run, the person is dead to the
-    /// planner (the property set in the storage).
+    /// `CStalkerActionDead`'s part that's ported: once it's run, the person is dead
+    /// to the planner (the property is set in the storage).
     Dying(u32),
-    /// CStalkerDeathPlanner
+    /// `CStalkerDeathPlanner`.
     Death,
-    /// CStalkerALifePlanner
+    /// `CStalkerALifePlanner`.
     ALife,
 }
 
-/// The class a function of an action is asked of: the scripts reach a class's own version by
-/// name (`action_base.execute(self)`).
+/// The class a function of an action is asked of. The scripts reach a class's
+/// own version by name (`action_base.execute(self)`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Level {
-    /// CScriptActionBase
+    /// `CScriptActionBase`.
     Action,
-    /// CScriptActionPlannerAction
+    /// `CScriptActionPlannerAction`.
     PlannerAction,
     /// The object's own class.
     Own,
 }
 
-/// CScriptActionBase; with a planner of its own, CScriptActionPlannerAction (planner_action).
+/// `CScriptActionBase`, and with a planner of its own,
+/// `CScriptActionPlannerAction` (`planner_action`).
 pub struct ScriptAction {
     object: RefCell<ObjectWeak>,
     pub storage: RefCell<Option<StorageRef>>,
@@ -104,18 +111,19 @@ pub struct ScriptAction {
     pub conditions: RefCell<WorldState>,
     pub effects: RefCell<WorldState>,
     weight: Cell<u16>,
-    /// CActionBase::first_time: initialized, not executed yet.
+    /// `CActionBase::first_time`: initialized, and not executed yet.
     first_time: Cell<bool>,
     kind: ActionKind,
-    /// A script made it (the C++'s wrapper classes): its functions asked of a class are that
-    /// class's own; the engine's own actions answer with what they are.
+    /// True if a script made it (the C++'s wrapper classes): its functions asked of
+    /// a class are that class's own. The engine's own actions answer with what they
+    /// are.
     wrapped: bool,
-    /// planner_action: the planner it also is.
+    /// `planner_action`: the planner it also is.
     pub planner: Option<Rc<ScriptPlanner>>,
     script: Cell<Option<c_int>>,
 }
 
-/// CScriptActionPlanner (over CActionPlanner and CProblemSolver).
+/// `CScriptActionPlanner` (over `CActionPlanner` and `CProblemSolver`).
 pub struct ScriptPlanner {
     object: RefCell<ObjectWeak>,
     pub storage: StorageRef,
@@ -129,13 +137,13 @@ pub struct ScriptPlanner {
     actuality: Cell<bool>,
     solution_changed: Cell<bool>,
     failed: Cell<bool>,
-    /// The state the script objects are held in (set with the first one adopted).
+    /// The state the script objects are held in, set with the first one adopted.
     state: Cell<*mut lua_State>,
 }
 
 impl Drop for ScriptPlanner {
     fn drop(&mut self) {
-        // The script objects it adopted are let go of (luabind_delete in the C++).
+        // The script objects it adopted are let go of (`luabind_delete` in the C++).
         let l = self.state.get();
         if l.is_null() {
             return;
@@ -168,23 +176,24 @@ impl ScriptEvaluator {
         self.object.borrow().upgrade()
     }
 
-    /// The script object, if a script made the evaluator and a planner holds it.
+    /// Returns the script object, if a script made the evaluator and a planner
+    /// holds it.
     pub fn script(&self) -> Option<c_int> {
         self.script.get()
     }
 
-    /// A property_evaluator_const.
+    /// Returns the value of a `property_evaluator_const`.
     pub fn constant(&self) -> bool {
         matches!(self.kind, EvaluatorKind::Const(_))
     }
 
-    /// CPropertyEvaluator::setup, the engine's.
+    /// `CPropertyEvaluator::setup`, the engine's.
     pub fn setup_own(&self, object: Option<ObjectRef>, storage: Option<StorageRef>) {
         *self.object.borrow_mut() = weak(object.as_ref());
         *self.storage.borrow_mut() = storage;
     }
 
-    /// evaluate, the engine's (a class's own).
+    /// `evaluate`, the engine's (a class's own).
     pub fn evaluate_own(&self, core: &Core) -> bool {
         match self.kind {
             EvaluatorKind::Base => false,
@@ -209,7 +218,8 @@ impl ScriptEvaluator {
         }
     }
 
-    /// setup as the planner calls it: the script's, if a script made the evaluator.
+    /// `setup` as the planner calls it: the script's, if a script made the
+    /// evaluator.
     fn setup(
         &self,
         core: &Core,
@@ -235,7 +245,7 @@ impl ScriptEvaluator {
         }
     }
 
-    /// evaluate as the planner calls it.
+    /// `evaluate` as the planner calls it.
     pub fn evaluate(&self, core: &Core) -> Result<bool, String> {
         match self.script.get() {
             Some(script) => match core.call_member(
@@ -274,7 +284,8 @@ impl ScriptAction {
         })
     }
 
-    /// An action a script makes (action_base's constructors; with a planner, planner_action's).
+    /// Makes an action for a script (`action_base`'s constructors, and with a
+    /// planner, `planner_action`'s).
     pub fn scripted(
         object: Option<ObjectRef>,
         name: &str,
@@ -291,8 +302,8 @@ impl ScriptAction {
         self.object.borrow().upgrade()
     }
 
-    /// The class a function asked of the class `level` is answered as: a script's object as
-    /// that class, the engine's own as what it is.
+    /// Returns the class that a function asked of the class `level` is answered as:
+    /// a script's object as that class, and the engine's own as what it is.
     pub fn asked(&self, level: Level) -> Level {
         if self.wrapped {
             level
@@ -305,7 +316,8 @@ impl ScriptAction {
         self.script.get()
     }
 
-    /// Nothing but the class it is of (an engine's planner_action the scripts fill).
+    /// Returns whether it is nothing but the class it is of (an engine's
+    /// `planner_action` the scripts fill).
     pub fn plain(&self) -> bool {
         self.kind == ActionKind::Base
     }
@@ -330,7 +342,8 @@ impl ScriptAction {
             .add(WorldProperty::new(property, value));
     }
 
-    /// The class the object's own functions are: a planner_action's, else an action's.
+    /// Returns the class the object's own functions are: a `planner_action`'s, or
+    /// else an action's.
     fn own(&self, level: Level) -> Level {
         match level {
             Level::Own if self.planner.is_some() => Level::PlannerAction,
@@ -339,7 +352,7 @@ impl ScriptAction {
         }
     }
 
-    /// setup, the engine's, as the class `level` has it.
+    /// `setup`, the engine's, as the class `level` has it.
     pub fn setup_at(
         &self,
         core: &Core,
@@ -349,8 +362,8 @@ impl ScriptAction {
     ) -> Result<(), String> {
         let own = level == Level::Own;
         if let (Level::PlannerAction, Some(planner)) = (self.own(level), &self.planner) {
-            // CScriptActionPlannerAction::setup: the planner's, the action's, and the goal is
-            // what the action brings about.
+            // `CScriptActionPlannerAction::setup`: the planner's, then the action's, and
+            // the goal is what the action brings about.
             planner.setup(object.clone());
             *self.object.borrow_mut() = weak(object.as_ref());
             *self.storage.borrow_mut() = storage;
@@ -393,7 +406,7 @@ impl ScriptAction {
         Ok(())
     }
 
-    /// CActionBase::weight: the weight set for it.
+    /// `CActionBase::weight`: the weight set for it.
     pub fn weight_own(&self) -> u16 {
         self.weight.get()
     }
@@ -512,8 +525,8 @@ impl ScriptPlanner {
         Rc::new(ScriptPlanner::default())
     }
 
-    /// CActionPlanner::setup: no plan, no current action, the storage empty (the actions and
-    /// evaluators stay), for this object.
+    /// `CActionPlanner::setup`: no plan, no current action and the storage empty
+    /// (the actions and evaluators stay), for this object.
     pub fn setup(&self, object: Option<ObjectRef>) {
         self.target.borrow_mut().clear();
         self.current.borrow_mut().clear();
@@ -551,7 +564,7 @@ impl ScriptPlanner {
         self.solution.borrow().clone()
     }
 
-    /// set_goal_world_state: the plan is made again when the goal changes.
+    /// `set_goal_world_state`: the plan is made again when the goal changes.
     pub fn set_target(&self, state: &WorldState) {
         let same = *self.target.borrow() == *state;
         self.actuality.set(self.actuality.get() && same);
@@ -564,8 +577,9 @@ impl ScriptPlanner {
         }
     }
 
-    /// add_action: adopted (`script`: its script object, for a script's), then set up with the
-    /// planner's object and storage. An id that is taken is refused.
+    /// `add_action`: adopted (`script` is its script object, for a script's), then
+    /// set up with the planner's object and storage. An id that is taken is
+    /// refused.
     pub fn add_action(
         &self,
         core: &Core,
@@ -633,7 +647,8 @@ impl ScriptPlanner {
         }
     }
 
-    /// Every action and evaluator removed (CProblemSolver::clear: the last ones first).
+    /// Removes every action and evaluator (`CProblemSolver::clear`: the last ones
+    /// first).
     pub fn clear(&self, core: &Core) {
         loop {
             let Some(id) = self.actions.borrow().keys().next_back().copied() else {
@@ -649,8 +664,9 @@ impl ScriptPlanner {
         }
     }
 
-    /// The world's value of a property, evaluated the first time a search asks for it. A
-    /// property no evaluator gives counts as false, said once per property.
+    /// Returns the world's value of a property, evaluated the first time a search
+    /// asks for it. A property no evaluator gives counts as false, and is reported
+    /// once per property.
     fn world_value(&self, core: &Core, condition: u32) -> Result<bool, String> {
         if let Some(known) = self.current.borrow().property(condition) {
             return Ok(known.value);
@@ -658,7 +674,7 @@ impl ScriptPlanner {
         let value = match self.evaluator(condition) {
             Some(evaluator) => evaluator.evaluate(core)?,
             None => {
-                // X-Ray stops at a property no evaluator gives (a script's mistake); here it
+                // X-Ray stops at a property no evaluator gives (a script's mistake). Here it
                 // counts as false.
                 if core.planner_missing.borrow_mut().insert(condition) {
                     core.log(
@@ -675,8 +691,8 @@ impl ScriptPlanner {
         Ok(value)
     }
 
-    /// The plan still holds: nothing changed and every property it was made from evaluates the
-    /// same.
+    /// Returns whether the plan still holds: nothing changed, and every property it
+    /// was made from evaluates the same.
     pub fn actual(&self, core: &Core) -> Result<bool, String> {
         if !self.actuality.get() {
             return Ok(false);
@@ -693,7 +709,8 @@ impl ScriptPlanner {
         Ok(true)
     }
 
-    /// CProblemSolver::solve: a new plan only when the old one doesn't hold any more.
+    /// `CProblemSolver::solve`: a new plan, only when the old one doesn't hold any
+    /// more.
     fn solve(&self, core: &Core) -> Result<(), String> {
         self.solution_changed.set(false);
         if self.actual(core)? {
@@ -702,7 +719,8 @@ impl ScriptPlanner {
         self.actuality.set(true);
         self.solution_changed.set(true);
         self.current.borrow_mut().clear();
-        // The actions as they are now: a script may change the planner while it is asked.
+        // The actions as they are now, as a script may change the planner while it is
+        // asked.
         let actions: Vec<(u32, Rc<ScriptAction>, WorldState, WorldState)> = self
             .actions
             .borrow()
@@ -750,9 +768,9 @@ impl ScriptPlanner {
         }
     }
 
-    /// CActionPlanner::update: plans again unless the plan is still good, then runs the plan's
-    /// first action: the one before it finalized and this one initialized when it changed, then
-    /// executed.
+    /// `CActionPlanner::update`: plans again unless the plan is still good, then
+    /// runs the plan's first action. When the action changed, the one before it is
+    /// finalized and this one initialized, then it is executed.
     pub fn update(&self, core: &Core) -> Result<(), String> {
         self.solve(core)?;
         let Some(first) = self.solution.borrow().first().copied() else {
@@ -774,7 +792,8 @@ impl ScriptPlanner {
         action.execute(core)
     }
 
-    /// The current action's finalize; the planner starts again on its next update.
+    /// Runs the current action's `finalize`. The planner starts again on its next
+    /// update.
     pub fn finalize(&self, core: &Core) -> Result<(), String> {
         if self.initialized.get() {
             if let Some(action) = self.action(self.current_action.get()) {
@@ -786,7 +805,8 @@ impl ScriptPlanner {
     }
 }
 
-/// The game's stalker_ids (Call of Pripyat's numbers when a game's scripts have none).
+/// The game's `stalker_ids` (Call of Pripyat's numbers when a game's scripts
+/// have none).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StalkerIds {
     pub property_alive: u32,
@@ -847,7 +867,8 @@ unsafe extern "C-unwind" fn protected_field(l: *mut lua_State) -> c_int {
 }
 
 impl Core {
-    /// A number of the scripts' stalker_ids table; `fallback` if it has none.
+    /// Returns a number of the scripts' `stalker_ids` table, or `fallback` if it
+    /// has none.
     fn stalker_id(&self, name: &str, fallback: u32) -> u32 {
         let l = self.state();
         unsafe {
@@ -869,7 +890,7 @@ impl Core {
         }
     }
 
-    /// The game's stalker_ids, read once.
+    /// Returns the game's `stalker_ids`, read once.
     pub fn stalker_ids(&self) -> StalkerIds {
         if let Some(ids) = self.stalker_ids.get() {
             return ids;
@@ -910,20 +931,22 @@ impl Core {
         ids
     }
 
-    /// A section the engine makes a person of (CAI_Stalker: class AI_STL_S).
+    /// Returns whether the engine makes a person of a section (`CAI_Stalker`: class
+    /// `AI_STL_S`).
     pub fn is_stalker_section(&self, section: &str) -> bool {
         self.system_ini().borrow().read_string(section, "class") == Some("AI_STL_S")
     }
 
-    /// A person's motivation planner (CStalkerPlanner::setup): its evaluators and actions as
-    /// X-Ray adds them; the goal: the zone's puzzle solved.
+    /// Makes a person's motivation planner (`CStalkerPlanner::setup`): its
+    /// evaluators and actions as X-Ray adds them, with the zone's puzzle solved as
+    /// the goal.
     pub fn stalker_planner(&self, object: &ObjectRef) -> Result<Rc<ScriptPlanner>, String> {
         let planner = ScriptPlanner::new();
         let who = Some(object.clone());
         planner.setup(who.clone());
         planner.clear(self);
         let ids = self.stalker_ids();
-        // add_evaluators
+        // `add_evaluators`.
         let constant = |value: bool| ScriptEvaluator::new(None, "", EvaluatorKind::Const(value));
         planner.add_evaluator(self, ids.property_already_dead, constant(false), None)?;
         planner.add_evaluator(self, ids.property_puzzle_solved, constant(false), None)?;
@@ -933,11 +956,12 @@ impl Core {
             ScriptEvaluator::new(who.clone(), "is_alive", EvaluatorKind::Alive),
             None,
         )?;
-        planner.add_evaluator(self, ids.property_enemy, constant(false), None)?; // no memory of enemies yet
-        planner.add_evaluator(self, ids.property_danger, constant(false), None)?; // nor of dangers
-        planner.add_evaluator(self, ids.property_anomaly, constant(false), None)?; // nor anomalies near
-        planner.add_evaluator(self, ids.property_items, constant(false), None)?; // nor items to pick up
-                                                                                 // add_actions
+        // No memory of enemies, dangers, anomalies near or items to pick up yet.
+        planner.add_evaluator(self, ids.property_enemy, constant(false), None)?;
+        planner.add_evaluator(self, ids.property_danger, constant(false), None)?;
+        planner.add_evaluator(self, ids.property_anomaly, constant(false), None)?;
+        planner.add_evaluator(self, ids.property_items, constant(false), None)?;
+        // `add_actions`.
         let action = ScriptAction::new(
             who.clone(),
             "death_planner",
@@ -962,8 +986,8 @@ impl Core {
         action.condition(ids.property_puzzle_solved, false);
         action.effect(ids.property_puzzle_solved, true);
         planner.add_action(self, ids.action_alife_planner, action, None)?;
-        // The combat, danger and anomaly planners: the scripts add their actions and evaluators
-        // to them; the engine's own aren't ported.
+        // The combat, danger and anomaly planners: the scripts add their actions and
+        // evaluators to them, and the engine's own aren't ported.
         let action = ScriptAction::new(
             who.clone(),
             "combat_planner",
@@ -1012,7 +1036,7 @@ impl Core {
     }
 }
 
-/// CStalkerDeathPlanner's own setup.
+/// `CStalkerDeathPlanner`'s own setup.
 fn death_planner(
     core: &Core,
     planner: &Rc<ScriptPlanner>,
@@ -1047,8 +1071,9 @@ fn death_planner(
     planner.add_action(core, ids.action_dead, dead, None)
 }
 
-/// CStalkerALifePlanner's own setup. Its actions don't move the person yet: the simulator walks
-/// it to its smart terrain's job until the scripts' logic takes it over.
+/// `CStalkerALifePlanner`'s own setup. Its actions don't move the person yet:
+/// the simulator walks it to its smart terrain's job until the scripts' logic
+/// takes it over.
 fn alife_planner(
     core: &Core,
     planner: &Rc<ScriptPlanner>,
@@ -1113,7 +1138,8 @@ impl Core {
         }
     }
 
-    /// Pushes a world state for the scripts (a copy, as luabind's of a reference).
+    /// Pushes a world state for the scripts: a copy, as luabind's is of a
+    /// reference.
     pub(crate) fn push_world_state(&self, state: &WorldState) {
         let mut stack = Stack { l: self.state() };
         if stack.push_object(state.clone()).is_err() {
@@ -1131,8 +1157,9 @@ mod tests {
     use std::rc::Rc;
 
     const SYSTEM: &str = "[actor]\nclass = O_ACTOR\n[stalker]\nclass = AI_STL_S\nscript_binding = logic.bind\n[dog]\nclass = AI_DOG_R\nscript_binding = logic.bind\n";
-    // The game's own number for the ALife planner; the rest are the engine's.
-    // (A person's class is the scripts' own, as in the games: AI_STL_S isn't an engine class.)
+    // The game's own number for the ALife planner, and the rest are the engine's. A
+    // person's class is the scripts' own, as in the games: `AI_STL_S` isn't an
+    // engine class.
     const GLOBALS: &str = "stalker_ids = { action_alife_planner = 60 } function start_game_callback() end
         class 'se_stalker' (cse_alife_human_stalker) function se_stalker:__init(section) super(section) end";
     const LOGIC: &str = "trace = {}
@@ -1234,7 +1261,8 @@ mod tests {
     #[test]
     fn a_person_comes_in_with_the_engines_planner() {
         let (mut engine, _) = game();
-        // A person has one, set up for it and not run yet; a monster and the actor have none.
+        // A person has one, set up for it and not run yet. A monster and the actor have
+        // none.
         let seen = run(&mut engine, "return manager.object:id(), manager:initialized(), manager:current_action_id(), level.object_by_id(2):motivation_action_manager(), level.object_by_id(0):motivation_action_manager()");
         assert_eq!(
             seen,
@@ -1246,9 +1274,9 @@ mod tests {
                 Value::Nil
             ]
         );
-        // The engine's actions by the game's numbers, each the class luabind finds for it: the
-        // death and ALife planners are action_base to the scripts and planners when cast, the
-        // combat planner a planner_action.
+        // The engine's actions by the game's numbers, each the class luabind finds for
+        // it. The death and ALife planners are `action_base` to the scripts and
+        // planners when cast, and the combat planner is a `planner_action`.
         let seen = run(
             &mut engine,
             "local death, alife, combat, items = manager:action(87), manager:action(60), manager:action(89), manager:action(2)
@@ -1277,12 +1305,12 @@ mod tests {
     #[test]
     fn the_engine_runs_a_persons_planner_after_its_binder() {
         let (mut engine, log) = game();
-        // Alive and nothing else to do: the ALife planner, in it the zone's puzzle (the person
-        // is in no smart terrain).
+        // Alive and with nothing else to do: the ALife planner, and in it the zone's
+        // puzzle (the person is in no smart terrain).
         engine.core().scheduled_update(1, 100);
         assert_eq!(numbers(run(&mut engine, "return manager:current_action_id(), cast_planner(manager:action(60)):current_action_id()")), vec![60.0, 5.0]);
         assert_eq!(took(&mut engine), "");
-        // The scripts' property comes true: their action, as long as it is.
+        // The scripts' property comes true: their action runs, as long as it is.
         engine.lua().run_str("logic.wanted = true").unwrap();
         engine.core().scheduled_update(1, 100);
         engine.core().scheduled_update(1, 100);
@@ -1316,8 +1344,8 @@ mod tests {
         engine.lua().run_str("logic.wanted = true").unwrap();
         engine.core().scheduled_update(1, 100);
         assert_eq!(took(&mut engine), "");
-        // The person goes: what the scripts keep of its planner is empty, and the scripts'
-        // evaluator and action are let go of.
+        // The person goes: what the scripts keep of its planner is empty, and the
+        // scripts' evaluator and action are let go of.
         engine.lua().run_str("kept = level.object_by_id(1):motivation_action_manager() weak = setmetatable({ kept:action(200), kept:evaluator(100) }, { __mode = 'v' })").unwrap();
         engine.core().destroy_object(&npc);
         drop(npc);

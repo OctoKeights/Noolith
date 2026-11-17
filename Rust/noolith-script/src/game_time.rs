@@ -1,11 +1,12 @@
-//! X-Ray's game time (OpenXRay xrGame/date_time.cpp; `ScriptExportsGame.cpp`'s GenerateTime and
-//! SplitTime): milliseconds since 1 January of year 1.
+//! X-Ray's game time (OpenXRay xrGame/date_time.cpp; `ScriptExportsGame.cpp`'s
+//! `GenerateTime` and `SplitTime`): milliseconds since 1 January of year 1.
 
 fn leap(years: u32) -> u64 {
     u64::from((years % 400 == 0) || ((years % 4 == 0) && (years % 100 != 0)))
 }
 
-/// date_time.cpp's generate_time. The arithmetic is the C++'s, in unsigned 64 bits.
+/// date_time.cpp's `generate_time`. The arithmetic is the C++'s, in unsigned 64
+/// bits.
 pub fn generate_time(
     years: u32,
     months: u32,
@@ -35,7 +36,8 @@ pub fn generate_time(
     r.wrapping_mul(1000).wrapping_add(u64::from(ms))
 }
 
-/// date_time.cpp's split_time: (years, months, days, hours, minutes, seconds, ms).
+/// date_time.cpp's `split_time`: (years, months, days, hours, minutes, seconds,
+/// ms).
 pub fn split_time(mut time: u64) -> (u32, u32, u32, u32, u32, u32, u32) {
     let ms = (time % 1000) as u32;
     time /= 1000;

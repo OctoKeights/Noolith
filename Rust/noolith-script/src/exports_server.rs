@@ -1,13 +1,16 @@
-//! The server entities as the scripts see them (the port of `ScriptServerObjects.cpp`; OpenXRay
-//! xrServerEntities/*_script*.cpp and xrServer_script_macroses.h): `CALifeSmartTerrainTask`,
-//! the brains and the `cse_*` classes, each with the virtual functions X-Ray lets a script class
-//! override (a script class derives from them, as se_stalker from cse_alife_human_stalker, and
-//! the engine's calls reach its overrides). `net_packet` is in `net_packet`.
+//! The server entities as the scripts see them, the port of
+//! `ScriptServerObjects.cpp` (OpenXRay xrServerEntities/*_script*.cpp and
+//! xrServer_script_macroses.h): `CALifeSmartTerrainTask`, the brains and the
+//! `cse_*` classes, each with the virtual functions X-Ray lets a script class
+//! override. A script class derives from them (as `se_stalker` from
+//! `cse_alife_human_stalker`), and the engine's calls reach its overrides.
+//! `net_packet` is in `net_packet`.
 //!
-//! A script's object and the simulator share one `ServerObject`. Every class has its own Rust
-//! type (`Cse<K>`) so that each is registered as itself, and all of them hand out the same
-//! `ServerHandle`; the functions are plain functions that take the object for as long as they
-//! need it, since the engine's calls to a script's override come back here.
+//! A script's object and the simulator share one `ServerObject`. Every class
+//! has its own Rust type (`Cse<K>`) so that each is registered as itself, and
+//! all of them hand out the same `ServerHandle`. The functions are plain
+//! functions that take the object for as long as they need it, since the
+//! engine's calls to a script's override come back here.
 
 use crate::engine::Core;
 use crate::engine_class::{ClassBuilder, ScriptClass};
@@ -43,12 +46,13 @@ impl<const K: u16> ScriptClass for Cse<K> {
     }
 }
 
-/// cse_alife_trader_abstract itself: a class the scripts see but make no objects of.
+/// `cse_alife_trader_abstract` itself: a class the scripts see but make no
+/// objects of.
 pub struct TraderAbstractClass;
 
 impl ScriptClass for TraderAbstractClass {}
 
-/// CALifeMonsterBrain: a monster's (or, as a human's, a person's) brain.
+/// `CALifeMonsterBrain`: a monster's (or, as a human's, a person's) brain.
 pub struct BrainRef {
     object: ServerRef,
     human: bool,
@@ -56,7 +60,7 @@ pub struct BrainRef {
 
 impl ScriptClass for BrainRef {}
 
-/// CALifeHumanBrain.
+/// `CALifeHumanBrain`.
 pub struct HumanBrainRef(BrainRef);
 
 impl ScriptClass for HumanBrainRef {
@@ -77,8 +81,8 @@ enum VectorField {
     Torso,
 }
 
-/// A server object's vector as the scripts hold it: luabind hands out a reference, so
-/// `object.position.x = 1` moves the object.
+/// A server object's vector as the scripts hold it. luabind hands out a
+/// reference, so `object.position.x = 1` moves the object.
 struct VectorRef {
     object: ServerRef,
     field: VectorField,
@@ -89,9 +93,9 @@ impl ScriptClass for VectorRef {
         if wanted != TypeId::of::<Fvector>() {
             return None;
         }
-        // SAFETY: the reference is used only inside one `Stack::with` (the vector's functions
-        // copy the vector out and put it back), during which nothing else runs; an object that
-        // is being changed right now is refused instead.
+        // SAFETY: the reference is used only inside one `Stack::with` (the vector's
+        // functions copy the vector out and put it back), during which nothing else
+        // runs. An object that is being changed right now is refused instead.
         let object = unsafe { self.object.try_borrow_unguarded() }.ok()?;
         Some(match self.field {
             VectorField::Position => &object.position,
@@ -103,8 +107,8 @@ impl ScriptClass for VectorRef {
         if wanted != TypeId::of::<Fvector>() || self.object.try_borrow_mut().is_err() {
             return None;
         }
-        // SAFETY: as above: the object isn't borrowed, and nothing else runs while the one
-        // `Stack::with_mut` this is used in writes the vector.
+        // SAFETY: as above. The object isn't borrowed, and nothing else runs while the
+        // one `Stack::with_mut` this is used in writes the vector.
         let object = unsafe { &mut *self.object.as_ptr() };
         Some(match self.field {
             VectorField::Position => &mut object.position,
@@ -138,7 +142,8 @@ fn key(object: &ServerRef) -> *mut c_void {
 }
 
 impl Core {
-    /// system.ltx and the config files, once the simulator has been made (`ServerConfig`).
+    /// Makes a server object from system.ltx and the config files, once the
+    /// simulator has been made (`ServerConfig`).
     pub fn new_server_object(&self, kind: Kind, section: &str) -> ServerObject {
         if !self.server_config.borrow().ready {
             return ServerObject::new(kind, section, None, &|_| None);
@@ -157,8 +162,9 @@ impl Core {
         ServerObject::new(kind, section, Some(&system), &read)
     }
 
-    /// A game vertex's place: on the level the objects are on its level vertex's, else the
-    /// game vertex's own (`ServerConfig::vertexPosition`).
+    /// Returns a game vertex's place: on the level the objects are on, its level
+    /// vertex's, and otherwise the game vertex's own
+    /// (`ServerConfig::vertexPosition`).
     pub fn vertex_position(&self, game_vertex: u16, level_vertex: u32) -> Fvector {
         let level_name = self.level_name();
         let mut graphs = self.graphs().borrow_mut();
@@ -192,7 +198,8 @@ impl Core {
         Fvector::new(point[0], point[1], point[2])
     }
 
-    /// Pushes the script object of a server object (nil if the scripts no longer hold it).
+    /// Pushes the script object of a server object, or nil if the scripts no longer
+    /// hold it.
     pub fn push_server_object(&self, object: &ServerRef) {
         unsafe {
             let l = self.state();
@@ -204,14 +211,14 @@ impl Core {
     }
 }
 
-/// The server object at `index`; anything else makes the call quiet.
+/// Returns the server object at `index`. Anything else makes the call quiet.
 fn object(stack: &Stack, index: i32) -> Result<ServerRef, String> {
     stack
         .with(index, |h: &ServerHandle| h.0.clone())
         .map_err(|_| QUIET.to_string())
 }
 
-/// The server object at `index` if its class is `kind` or built on it.
+/// Returns the server object at `index` if its class is `kind` or built on it.
 fn object_of(stack: &Stack, index: i32, kind: Kind) -> Result<ServerRef, String> {
     let o = object(stack, index)?;
     let fits = o.try_borrow().is_ok_and(|o| o.kind.is(kind));
@@ -257,7 +264,8 @@ fn text(stack: &mut Stack, value: &str) -> Result<i32, String> {
     Ok(1)
 }
 
-/// A function's failure that is only a wrong call does nothing (see `exports::QUIET`).
+/// A function's failure that is only a wrong call does nothing (see
+/// `exports::QUIET`).
 fn quietly(result: Result<i32, String>) -> Result<i32, String> {
     crate::exports::quiet(result)
 }
@@ -271,7 +279,8 @@ macro_rules! f {
     };
 }
 
-// ---- the virtual functions: each class's own version (`K` is the class asked) -------------------
+// ---- The virtual functions: each class's own version (`K` is the class asked)
+// ----
 
 fn construct<const K: u16>(stack: &mut Stack) -> Result<Cse<K>, String> {
     let kind = Kind::from_number(K);
@@ -281,7 +290,8 @@ fn construct<const K: u16>(stack: &mut Stack) -> Result<Cse<K>, String> {
         None => ServerObject::new(kind, &section, None, &|_| None),
     };
     let made = Rc::new(RefCell::new(made));
-    // The script object being made is the one the engine finds the server object's by.
+    // The script object being made is the one the engine finds the server object's
+    // by.
     unsafe {
         let l = stack.l;
         weak_table(l, OBJECTS_TABLE, c"v");
@@ -340,7 +350,8 @@ macro_rules! asks {
     };
 }
 
-/// can_switch_online and can_switch_offline: with a boolean, the flag is set instead.
+/// `can_switch_online` and `can_switch_offline`. With a boolean, the flag is
+/// set instead.
 macro_rules! switch {
     ($name:ident, $flag:ident, $ask:ident) => {
         fn $name<const K: u16>(s: &mut Stack) -> Result<i32, String> {
@@ -395,7 +406,7 @@ fn answers_nil(s: &mut Stack) -> Result<i32, String> {
 
 fn on_death<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     let Ok(o) = object(s, 1) else { return Ok(0) };
-    // (The simulator's clock, for an object of the simulator's.)
+    // The simulator's clock, for an object of the simulator's.
     let in_simulator = o.borrow().in_simulator;
     let time = s
         .core()
@@ -406,7 +417,8 @@ fn on_death<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// update: a monster's and a squad's are the simulator's (the zones' do nothing).
+/// `update`: a monster's and a squad's are the simulator's, and the zones' do
+/// nothing.
 fn update<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     let Ok(o) = object(s, 1) else { return Ok(0) };
     let Some(core) = s.core() else { return Ok(0) };
@@ -414,7 +426,7 @@ fn update<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     let done = if level.is(Kind::Monster) {
         match core.alife() {
             Some(alife) => alife.monster_update(core, &o),
-            // (No simulator: only the question it asks first.)
+            // No simulator: only the question it asks first.
             None => core.virtual_bool(&o, "interactive").map(|_| ()),
         }
     } else if level.is(Kind::Group) {
@@ -427,7 +439,7 @@ fn update<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// on_unregister: a monster leaves its squad.
+/// `on_unregister`: a monster leaves its squad.
 fn on_unregister<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     let Ok(o) = object(s, 1) else { return Ok(0) };
     if !Kind::from_number(K).is(Kind::Monster) {
@@ -450,8 +462,9 @@ fn on_unregister<const K: u16>(s: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// cse_alife_monster_abstract:force_set_goodwill(goodwill, to): RELATION_REGISTRY::ForceSetGoodwill,
-/// the personal goodwill set so the general one comes to goodwill.
+/// `cse_alife_monster_abstract:force_set_goodwill(goodwill, to)`:
+/// `RELATION_REGISTRY::ForceSetGoodwill`, the personal goodwill set so that the
+/// general one comes to `goodwill`.
 fn force_set_goodwill(s: &mut Stack) -> Result<i32, String> {
     let o = object_of(s, 1, Kind::Monster)?;
     let (goodwill, to) = (int(s, 2), int(s, 3) as u16);
@@ -475,7 +488,7 @@ fn force_set_goodwill(s: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-// ---- the classes' own functions ------------------------------------------------------------
+// ---- The classes' own functions ----
 
 fn vector_property(stack: &mut Stack, kind: Kind, field: VectorField) -> Result<i32, String> {
     let o = object_of(stack, 1, kind)?;
@@ -495,7 +508,8 @@ fn set_vector_property(stack: &mut Stack, kind: Kind, field: VectorField) -> Res
     Ok(0)
 }
 
-/// cse_abstract's spawn_ini(): the object's custom data as an ini_file, kept with the object.
+/// `cse_abstract`'s `spawn_ini()`: the object's custom data as an `ini_file`,
+/// kept with the object.
 fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
     let o = object(stack, 1)?;
     let (stale, data) = {
@@ -516,7 +530,7 @@ fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
         }
         lua_getglobal(l, c"create_ini_file".as_ptr());
         let bytes = to_game_bytes(&data);
-        // (As C's string: up to the first zero.)
+        // As C's string: up to the first zero.
         let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
         lua_pushlstring(l, bytes.as_ptr().cast(), end);
         if lua_pcall(l, 1, 1, 0) != 0 {
@@ -547,8 +561,8 @@ unsafe extern "C-unwind" fn squad_members_iterator(l: *mut lua_State) -> c_int {
     1
 }
 
-/// sim_squad_scripted:squad_members(): an iterator over {id = member id, object = its server
-/// object}.
+/// `sim_squad_scripted:squad_members()`: an iterator over {id = member id,
+/// object = its server object}.
 fn squad_members(stack: &mut Stack) -> Result<i32, String> {
     let o = object_of(stack, 1, Kind::Group)?;
     let members = o.borrow().members.clone();
@@ -574,7 +588,8 @@ fn squad_members(stack: &mut Stack) -> Result<i32, String> {
     Ok(1)
 }
 
-/// CSE_SmartCover::set_available_loopholes: the table of loophole names to whether they're open.
+/// `CSE_SmartCover::set_available_loopholes`: the table of loophole names to
+/// whether they're open.
 fn set_available_loopholes(stack: &mut Stack) -> Result<i32, String> {
     let o = object_of(stack, 1, Kind::SmartCover)?;
     let mut loopholes = Vec::new();
@@ -671,7 +686,7 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
                     }),
                 )
                 .function("spawn_ini", f!(spawn_ini))
-                // (The member is virtual: the object's own class reads.)
+                // The member is virtual, so the object's own class reads.
                 .function(
                     "UPDATE_Read",
                     f!(|s| {
@@ -1099,8 +1114,8 @@ fn own_members<const K: u16>(mut b: ClassBuilder<'_, Cse<K>>) -> ClassBuilder<'_
         _ => {}
     }
     if matches!(kind, Kind::Human | Kind::Trader | Kind::Actor) {
-        // CSE_ALifeTraderAbstract is the other base of these: its functions are theirs. (A
-        // person's rank is the trader's, not the monster's.)
+        // `CSE_ALifeTraderAbstract` is the other base of these, so its functions are
+        // theirs. A person's rank is the trader's, not the monster's.
         for (name, function) in TRADER_FUNCTIONS {
             b = b.function(name, *function);
         }
@@ -1204,7 +1219,7 @@ fn set_of(kind: Kind) -> Set {
     }
 }
 
-/// Registers class `K`, built on class `P` (`P` = `K`: on nothing).
+/// Registers class `K`, built on class `P` (`P` = `K` for on nothing).
 fn register_kind<const K: u16, const P: u16>(lua: &mut Lua) -> Result<(), String> {
     let kind = Kind::from_number(K);
     debug_assert_eq!(kind.parent().map_or(K, |p| p as u16), P);
@@ -1362,7 +1377,8 @@ pub fn register_server(lua: &mut Lua) -> Result<(), String> {
                 let task = s
                     .get::<SmartTerrainTask>(1)
                     .map_err(|_| QUIET.to_string())?;
-                // A patrol point's own place; else the vertex's, once the simulator is there to say.
+                // A patrol point's own place, or else the vertex's, once the simulator is there
+                // to say.
                 let position = match s
                     .core()
                     .filter(|core| task.patrol.is_empty() && core.server_config.borrow().ready)

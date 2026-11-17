@@ -1,5 +1,5 @@
-//! The game's exports (`ScriptExportsGame.cpp`, begun): `game.CTime` (xrTime), `game.time` and
-//! `game.get_game_time`.
+//! The game's exports (`ScriptExportsGame.cpp`, begun): `game.CTime`
+//! (`xrTime`), `game.time` and `game.get_game_time`.
 
 use crate::engine_class::ScriptClass;
 use crate::exports::{quiet, QUIET};
@@ -7,14 +7,14 @@ use crate::game_time::{generate_time, split_time};
 use crate::state::{Lua, RustFunction, Stack, Value};
 use noolith_data::cpp::f64_to_int;
 
-/// xrTime (game.CTime): a game time, ms.
+/// `xrTime` (`game.CTime`): a game time in ms.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct XrTime(pub u64);
 
 impl ScriptClass for XrTime {}
 
 impl XrTime {
-    /// InventoryUtilities::GetTimeAsString (the formats the PDA shows).
+    /// `InventoryUtilities::GetTimeAsString`, in the formats the PDA shows.
     pub fn time_to_string(self, mode: i32) -> String {
         let (_, _, _, h, mi, s, ms) = split_time(self.0);
         match mode {
@@ -25,7 +25,7 @@ impl XrTime {
         }
     }
 
-    /// InventoryUtilities::GetDateAsString.
+    /// `InventoryUtilities::GetDateAsString`.
     pub fn date_to_string(self, mode: i32) -> String {
         let (y, mo, d, ..) = split_time(self.0);
         match mode {
@@ -44,8 +44,8 @@ impl XrTime {
     }
 }
 
-/// An int argument as luabind hands it to a function taking one, then as the unsigned number
-/// the time's arithmetic makes of it.
+/// Returns an int argument as luabind hands it to a function taking one, then
+/// as the unsigned number the time's arithmetic makes of it.
 fn part(stack: &Stack, index: i32) -> u32 {
     f64_to_int(stack.number_lenient(index)) as u32
 }
@@ -63,8 +63,8 @@ fn set(stack: &mut Stack, value: XrTime) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Makes a function a member of a table of the globals (luabind's `module(L, "game")`), the
-/// table made if it isn't there.
+/// Makes a function a member of a table of the globals (luabind's `module(L,
+/// "game")`), making the table if it isn't there.
 pub(crate) fn namespace_function(
     lua: &mut Lua,
     namespace: &str,
@@ -90,7 +90,7 @@ pub fn register_game(lua: &mut Lua) -> Result<(), String> {
         .constant("TimeToMinutes", 1.0)
         .constant("TimeToSeconds", 2.0)
         .constant("TimeToMilisecs", 3.0)
-        // CTime() and CTime(another)
+        // `CTime()` and `CTime(another)`.
         .constructor(|s| Ok(s.get::<XrTime>(2).unwrap_or_default()))
         .function("__lt", |s| {
             quiet((|s: &mut Stack| {
@@ -175,7 +175,8 @@ pub fn register_game(lua: &mut Lua) -> Result<(), String> {
         })
         .function("get", |s| {
             quiet((|s: &mut Stack| {
-                // (year, month, day, hours, minutes, seconds, ms) come back, whatever was passed
+                // (year, month, day, hours, minutes, seconds, ms) come back, whatever was
+                // passed.
                 let (y, mo, d, h, mi, sec, ms) = split_time(this(s)?.0);
                 for value in [y, mo, d, h, mi, sec, ms] {
                     s.push_number(f64::from(value));
@@ -211,7 +212,8 @@ pub fn register_game(lua: &mut Lua) -> Result<(), String> {
     register_game_rest(lua)
 }
 
-// --- actor_stats, xr_sound_impl, the console, the file system, saved games ----------------------
+// ---- actor_stats, xr_sound_impl, the console, the file system and saved games
+// ----
 
 use crate::engine::Core;
 use noolith_data::ini::Ini;
@@ -224,13 +226,13 @@ use std::path::Path;
 /// What these exports keep in the engine between calls.
 #[derive(Default)]
 pub struct Kept {
-    /// xr_sound_impl: people asked to say something since their last update
+    /// `xr_sound_impl`: people asked to say something since their last update.
     sound_asked: RefCell<BTreeSet<u16>>,
-    /// xr_sound_impl: script_sound.ltx, once looked for
+    /// `xr_sound_impl`: script_sound.ltx, once looked for.
     sound_themes: RefCell<Option<Ini>>,
     sound_themes_read: Cell<bool>,
-    /// The files the file system found, by path (the converted name): a file found is described
-    /// once (CLocatorAPI keeps one description per file).
+    /// The files the file system found, by path (the converted name). A file found
+    /// is described once, as `CLocatorAPI` keeps one description per file.
     fs_files: RefCell<BTreeMap<String, FsFile>>,
 }
 
@@ -254,10 +256,11 @@ fn push_text(stack: &mut Stack, value: &str) -> Result<i32, String> {
     Ok(1)
 }
 
-/// A table of plain functions as a global (the C++ makes xr_sound_impl with lua_newtable).
+/// Registers a table of plain functions as a global (the C++ makes
+/// `xr_sound_impl` with `lua_newtable`).
 fn register_actor_stats(lua: &mut Lua) {
-    // Shadow of Chernobyl's actor_stats (CActorStatisticMgr; add_human_to_top_list for the
-    // ranking).
+    // Shadow of Chernobyl's `actor_stats` (`CActorStatisticMgr`, and
+    // `add_human_to_top_list` for the ranking).
     namespace_function(lua, "actor_stats", "add_points", |s| {
         let (section, detail, count, points) = (
             text(s, 1).unwrap_or_default(),
@@ -266,7 +269,7 @@ fn register_actor_stats(lua: &mut Lua) {
             int(s, 4),
         );
         if let Some(core) = s.core() {
-            // SStatSectionData::AddData: the count, and its points at the price given.
+            // `SStatSectionData::AddData`: the count, and its points at the price given.
             let mut statistics = core.actor_statistics.borrow_mut();
             let d = statistics
                 .entry(section)
@@ -279,7 +282,7 @@ fn register_actor_stats(lua: &mut Lua) {
         Ok(0)
     });
     namespace_function(lua, "actor_stats", "get_points", |s| {
-        // GetSectionPoints: "totals" adds up every section.
+        // `GetSectionPoints`: "totals" adds up every section.
         let key = text(s, 1).unwrap_or_default();
         let mut total = 0i32;
         if let Some(core) = s.core() {
@@ -310,7 +313,7 @@ fn register_actor_stats(lua: &mut Lua) {
     });
 }
 
-/// lua_isnumber and lua_tointeger of a person's id.
+/// `lua_isnumber` and `lua_tointeger` of a person's id.
 fn person(stack: &Stack, index: i32) -> Option<u16> {
     match stack.value(index) {
         Value::Number(n) => Some(f64_to_int(n) as u16),
@@ -322,14 +325,17 @@ fn person(stack: &Stack, index: i32) -> Option<u16> {
     }
 }
 
-// Clear Sky Enhanced Edition's xr_sound_impl: its engine took over xr_sound.script's work (the
-// themes of script_sound.ltx, who says what, the looped sounds), and its scripts call it.
-// People's sounds aren't played yet, so a sound asked for ends at the person's next update (the
-// scripts waiting on sound_end and theme_end go on), nothing counts as playing, the looped
-// sounds do nothing, and the saves hold nothing of it.
+// Clear Sky Enhanced Edition's `xr_sound_impl`: its engine took over
+// xr_sound.script's work (the themes of script_sound.ltx, who says what, the
+// looped sounds), and its scripts call it.
+//
+// People's sounds aren't played yet, so a sound asked for ends at the person's
+// next update (the scripts waiting on `sound_end` and `theme_end` go on),
+// nothing counts as playing, the looped sounds do nothing, and the saves hold
+// nothing of it.
 fn register_sound_impl(lua: &mut Lua) {
-    // set_sound_play_impl(npc, npc_id, actor, sound, faction, point): the sound object it plays
-    // (none yet).
+    // `set_sound_play_impl(npc, npc_id, actor, sound, faction, point)`: the sound
+    // object it plays (none yet).
     namespace_function(lua, "xr_sound_impl", "set_sound_play_impl", |s| {
         let sound = match s.value(4) {
             Value::Str(sound) => Some(sound),
@@ -344,8 +350,8 @@ fn register_sound_impl(lua: &mut Lua) {
         s.push(&Value::Nil);
         Ok(1)
     });
-    // update_impl(npc, npc_id): -1 nothing to tell, 0 the theme ended (and its sound), 1 a sound
-    // ended.
+    // `update_impl(npc, npc_id)`: -1 for nothing to tell, 0 when the theme ended
+    // (and its sound), and 1 when a sound ended.
     namespace_function(lua, "xr_sound_impl", "update_impl", |s| {
         let ended = match (s.core(), person(s, 2)) {
             (Some(core), Some(id)) => core.kept.sound_asked.borrow_mut().remove(&id),
@@ -354,21 +360,21 @@ fn register_sound_impl(lua: &mut Lua) {
         s.push_number(if ended { 0.0 } else { -1.0 });
         Ok(1)
     });
-    // destroy_npc_sound_impl(npc_id): the person is gone.
+    // `destroy_npc_sound_impl(npc_id)`: the person is gone.
     namespace_function(lua, "xr_sound_impl", "destroy_npc_sound_impl", |s| {
         if let (Some(core), Some(id)) = (s.core(), person(s, 1)) {
             core.kept.sound_asked.borrow_mut().remove(&id);
         }
         Ok(0)
     });
-    // start_game_callback_impl: a new game.
+    // `start_game_callback_impl`: a new game.
     namespace_function(lua, "xr_sound_impl", "start_game_callback_impl", |s| {
         if let Some(core) = s.core() {
             core.kept.sound_asked.borrow_mut().clear();
         }
         Ok(0)
     });
-    // theme_exists(name): a theme of script_sound.ltx (its sections).
+    // `theme_exists(name)`: a theme of script_sound.ltx (its sections).
     namespace_function(lua, "xr_sound_impl", "theme_exists", |s| {
         let name = match s.value(1) {
             Value::Str(name) => Some(name),
@@ -386,7 +392,7 @@ fn register_sound_impl(lua: &mut Lua) {
         s.push_bool(exists);
         Ok(1)
     });
-    // sound_exists(npc or npc_id): whether it is saying something.
+    // `sound_exists(npc or npc_id)`: whether it is saying something.
     namespace_function(lua, "xr_sound_impl", "sound_exists", |s| {
         s.push_bool(false);
         Ok(1)
@@ -410,12 +416,13 @@ fn register_sound_impl(lua: &mut Lua) {
     }
 }
 
-/// CConsole as the scripts see it: there is one, the engine's.
+/// `CConsole` as the scripts see it: there is one, the engine's.
 pub struct ConsoleHandle;
 
 impl ScriptClass for ConsoleHandle {}
 
-/// A console variable the scripts ask for by name; one the console doesn't have is reported.
+/// Returns whether the console has a variable the scripts ask for by name. One
+/// it doesn't have is reported.
 fn known(core: &Core, name: Option<&str>) -> bool {
     if name.is_some_and(|name| core.with_console(|console| console.has(name))) {
         return true;
@@ -492,7 +499,8 @@ fn register_console(lua: &mut Lua) -> Result<(), String> {
             push_text(s, &value)
         })
         .register()?;
-    // IsDynamicMusic: the g_dynamic_music option (psActorFlags' AF_DYNAMIC_MUSIC).
+    // `IsDynamicMusic`: the `g_dynamic_music` option (`psActorFlags`'
+    // `AF_DYNAMIC_MUSIC`).
     lua.register("IsDynamicMusic", |s| {
         let on = s
             .core()
@@ -504,12 +512,15 @@ fn register_console(lua: &mut Lua) -> Result<(), String> {
     Ok(())
 }
 
-// The file system (CLocatorAPI): the game's path aliases over the converted data folder. The
-// converter keeps the game's folders: sounds (.ogg) and anims (.anm, .ppe) are copied as they
-// are, textures (.dds) become .ntex files and models (.ogf) .nmesh, their motions (.omf) .nanim,
-// next to where they were. A file asked for by its game name is found by the name it has now.
+// The file system (`CLocatorAPI`): the game's path aliases over the converted
+// data folder.
+//
+// The converter keeps the game's folders. Sounds (.ogg) and anims (.anm, .ppe)
+// are copied as they are, textures (.dds) become .ntex files and models (.ogf)
+// .nmesh, and their motions (.omf) .nanim, next to where they were. A file
+// asked for by its game name is found by the name it has now.
 
-/// fs_file: a file's description.
+/// `fs_file`: a file's description.
 #[derive(Clone, Default)]
 pub struct FsFile {
     pub name: String,
@@ -520,7 +531,7 @@ pub struct FsFile {
 
 impl ScriptClass for FsFile {}
 
-/// FS_item (xrGame/fs_registrator_script.cpp).
+/// `FS_item` (xrGame/fs_registrator_script.cpp).
 #[derive(Clone, Default)]
 pub struct FsItem {
     pub name: String,
@@ -549,7 +560,8 @@ pub struct FsHandle;
 
 impl ScriptClass for FsHandle {}
 
-/// C's `struct tm`, as far as its first nine fields, which every C library has in this order.
+/// C's `struct tm`, as far as its first nine fields, which every C library has
+/// in this order.
 #[repr(C)]
 struct Tm {
     sec: i32,
@@ -569,8 +581,8 @@ extern "C" {
     fn localtime(time: *const i64) -> *const Tm;
 }
 
-/// std::localtime of a file's time: (seconds, minutes, hours, day, month from 0, years since
-/// 1900, weekday).
+/// `std::localtime` of a file's time: (seconds, minutes, hours, day, month from
+/// 0, years since 1900, weekday).
 fn local_time(time: u32) -> Option<(i32, i32, i32, i32, i32, i32, i32)> {
     let t = i64::from(time);
     let tm = unsafe { localtime(&t).as_ref() }?;
@@ -578,7 +590,7 @@ fn local_time(time: u32) -> Option<(i32, i32, i32, i32, i32, i32, i32)> {
 }
 
 impl FsItem {
-    /// std::asctime's text.
+    /// `std::asctime`'s text.
     fn modif_text(&self) -> String {
         const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
         const MONTHS: [&str; 12] = [
@@ -616,7 +628,8 @@ impl FsItem {
 }
 
 impl Core {
-    /// The folder a path alias of the game stands for ("" for one that isn't known).
+    /// Returns the folder a path alias of the game stands for ("" for one that
+    /// isn't known).
     pub fn fs_root(&self, alias: Option<&str>) -> String {
         let d = self.data_dir();
         match alias.unwrap_or("") {
@@ -646,7 +659,8 @@ impl Core {
         dir
     }
 
-    /// A file found is described once; one that isn't there is looked for again next time.
+    /// Finds a file. A file found is described once, and one that isn't there is
+    /// looked for again next time.
     fn fs_find(&self, path: &str, name: Option<&str>) -> Option<FsFile> {
         let converted = converted_name(path);
         if let Some(file) = self.kept.fs_files.borrow().get(&converted) {
@@ -666,7 +680,8 @@ impl Core {
         Some(file)
     }
 
-    /// The file of a saved game by its name (no extension); `None` if it isn't one.
+    /// Reads the file of a saved game by its name (without an extension). Returns
+    /// `None` if it isn't one.
     pub fn read_saved_game(&self, name: &str) -> Option<SavedGame> {
         if name.is_empty() {
             return None;
@@ -691,8 +706,8 @@ fn join(root: &str, file: Option<&str>) -> String {
     format!("{}{}", root, file.unwrap_or("").replace('\\', "/"))
 }
 
-/// The name the converter gave a file of the game (".../textures/act/act_body.dds" ->
-/// ".../textures/act/act_body.ntex").
+/// Returns the name the converter gave a file of the game
+/// (".../textures/act/act_body.dds" becomes ".../textures/act/act_body.ntex").
 pub fn converted_name(path: &str) -> String {
     const RENAMED: [(&str, &str); 3] = [(".dds", ".ntex"), (".ogf", ".nmesh"), (".omf", ".nanim")];
     let Some(dot) = path.rfind('.') else {
@@ -762,7 +777,7 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
         .constant("FS_ClampExt", 4.0)
         .constant("FS_RootOnly", 8.0)
         .function("exist", |s| {
-            // exist(alias, file) or exist(path): the file's description, or nil
+            // `exist(alias, file)` or `exist(path)`: the file's description, or nil.
             let Some(core) = s.core() else { return Ok(0) };
             let found = if s.top() >= 3 {
                 let (alias, file) = (text(s, 2), text(s, 3));
@@ -792,16 +807,17 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
             }
         })
         .function("update_path", |s| {
-            // update_path(alias, file): where the file is, by the name the converter gave it
+            // `update_path(alias, file)`: where the file is, by the name the converter gave
+            // it.
             let Some(core) = s.core() else { return Ok(0) };
             let (alias, file) = (text(s, 2), text(s, 3));
             let path = converted_name(&join(&core.fs_root(alias.as_deref()), file.as_deref()));
             push_text(s, &path)
         })
         .function("file_list_open_ex", |s| {
-            // file_list_open_ex(alias, flags, mask): the files of a folder (FS_ListFiles;
-            // FS_ClampExt drops the extensions), with their sizes and times, for the load and
-            // save dialogs.
+            // `file_list_open_ex(alias, flags, mask)`: the files of a folder
+            // (`FS_ListFiles`; `FS_ClampExt` drops the extensions), with their sizes and
+            // times, for the load and save dialogs.
             let Some(core) = s.core() else { return Ok(0) };
             let (alias, flags, mask) = (text(s, 2), unsigned(s, 3), text(s, 4));
             let mut list = FsFileListEx::default();
@@ -822,7 +838,7 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
             s.push_object(list).map(|()| 1)
         })
         .function("file_list_open", |s| {
-            // file_list_open(alias, flags) or file_list_open(alias, folder, flags)
+            // `file_list_open(alias, flags)` or `file_list_open(alias, folder, flags)`.
             let Some(core) = s.core() else { return Ok(0) };
             let alias = text(s, 2);
             let (folder, flags) = if s.top() >= 4 {
@@ -847,8 +863,8 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
             s.push_object(list).map(|()| 1)
         })
         .function("file_delete", |s| {
-            // file_delete(alias, file) or file_delete(path): only in the saves folder (the
-            // converted data stays as converted).
+            // `file_delete(alias, file)` or `file_delete(path)`: only in the saves folder,
+            // as the converted data stays as converted.
             let Some(core) = s.core() else { return Ok(0) };
             let saves = core.saves_root();
             let path = if s.top() >= 3 {
@@ -932,7 +948,7 @@ fn register_file_system(lua: &mut Lua) -> Result<(), String> {
     Ok(())
 }
 
-/// A saved game as the load dialog shows it (CSavedGameWrapper).
+/// A saved game as the load dialog shows it (`CSavedGameWrapper`).
 #[derive(Default)]
 pub struct SavedGameWrapper {
     save: SavedGame,
@@ -975,9 +991,10 @@ fn register_saved_games(lua: &mut Lua) -> Result<(), String> {
     Ok(())
 }
 
-/// The rest of `ExportGame` that needs no UI.
+/// Registers the rest of `ExportGame`, which needs no UI.
 pub(crate) fn register_game_rest(lua: &mut Lua) -> Result<(), String> {
-    // game.translate_string: the string table's text of an id (the id itself if it has none).
+    // `game.translate_string`: the string table's text of an id (the id itself if
+    // it has none).
     namespace_function(lua, "game", "translate_string", |s| {
         let id = s.string_lenient(1);
         let text = match s.core() {

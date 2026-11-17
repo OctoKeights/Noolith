@@ -1,7 +1,7 @@
-//! The scripts' profiler (the port of `ScriptProfile.cpp`): LuaJIT's sampling profiler
-//! (`luaJIT_profile_start`, as `luajit -jp` uses it). Each sample's call stack is counted as it
-//! comes (in the VM, between instructions), then summed per function and per line when the
-//! profile stops.
+//! The scripts' profiler, the port of `ScriptProfile.cpp`: LuaJIT's sampling
+//! profiler (`luaJIT_profile_start`, as `luajit -jp` uses it). Each sample's
+//! call stack is counted as it comes (in the VM, between instructions), then
+//! summed per function and per line when the profile stops.
 
 use crate::engine::Core;
 use crate::ffi::*;
@@ -14,23 +14,23 @@ use std::ffi::{c_int, c_void};
 pub struct Profile {
     profiling: Cell<bool>,
     dropping: Cell<bool>,
-    /// root first, ';' between: samples
+    /// Root first, with ';' between: samples.
     stacks: RefCell<BTreeMap<String, i32>>,
-    /// the leaf's module:line: samples
+    /// The leaf's module:line: samples.
     lines: RefCell<BTreeMap<String, i32>>,
-    /// LuaJIT's VM state of each sample
+    /// LuaJIT's VM state of each sample.
     states: RefCell<BTreeMap<u8, i32>>,
 }
 
-/// A profile (Engine::ProfileReport).
+/// A profile (`Engine::ProfileReport`).
 #[derive(Clone, Debug, Default)]
 pub struct ProfileReport {
     pub samples: i32,
-    /// The VM's states, then the functions with the most samples (their own, and with what they
-    /// call), then the lines with the most.
+    /// The VM's states, then the functions with the most samples (their own, and
+    /// with what they call), then the lines with the most.
     pub summary: String,
-    /// One line per call stack, root first, with its samples ("a;b;c 12"): flame graph tools
-    /// (speedscope, flamegraph.pl) read it.
+    /// One line per call stack, root first, with its samples ("a;b;c 12"), which
+    /// flame graph tools (speedscope, flamegraph.pl) read.
     pub folded: String,
 }
 
@@ -45,7 +45,7 @@ fn percent(part: i32, whole: i32) -> String {
     )
 }
 
-/// The entries with the most samples, as lines "  12.3%   456  name".
+/// Returns the entries with the most samples, as lines " 12.3% 456 name".
 fn top(counts: &BTreeMap<String, i32>, total: i32, top: usize) -> String {
     let mut sorted: Vec<(&String, &i32)> = counts.iter().collect();
     sorted.sort_by(|a, b| b.1.cmp(a.1));
@@ -56,7 +56,7 @@ fn top(counts: &BTreeMap<String, i32>, total: i32, top: usize) -> String {
         .collect()
 }
 
-/// A dumped stack's text.
+/// Returns a dumped stack's text.
 unsafe fn dump(l: *mut lua_State, format: &std::ffi::CStr, depth: c_int) -> String {
     let mut length = 0usize;
     let text = luaJIT_profile_dumpstack(l, format.as_ptr(), depth, &mut length);
@@ -73,13 +73,14 @@ unsafe extern "C" fn sample(data: *mut c_void, l: *mut lua_State, samples: c_int
     if profile.dropping.get() {
         return;
     }
-    // The Lua functions, root first ('F': module:name, or module:line when it has no name).
+    // The Lua functions, root first ('F': module:name, or module:line when it has
+    // no name).
     let mut stack = dump(l, c"F;", -64);
     while stack.ends_with(';') {
         stack.pop();
     }
-    // Time spent beyond the Lua function itself: in C (the engine's functions, luabind), the
-    // garbage collector or the JIT compiler.
+    // Time spent beyond the Lua function itself: in C (the engine's functions,
+    // luabind), the garbage collector or the JIT compiler.
     let beyond = match vmstate as u8 {
         b'C' => Some("[C]"),
         b'G' => Some("[GC]"),
@@ -109,9 +110,9 @@ unsafe extern "C" fn sample(data: *mut c_void, l: *mut lua_State, samples: c_int
 }
 
 impl Core {
-    /// The scripts' sampling profiler (the call stack every interval_ms, JIT-compiled code
-    /// included): where the scripts' time goes between start_profile and stop_profile. One
-    /// profile at a time.
+    /// Starts the scripts' sampling profiler, which takes the call stack every
+    /// `interval_ms` (JIT-compiled code included): where the scripts' time goes
+    /// between `start_profile` and `stop_profile`. One profile at a time.
     pub fn start_profile(&self, interval_ms: i32) {
         let profile = &self.profile;
         if profile.profiling.get() {
@@ -120,7 +121,7 @@ impl Core {
         profile.stacks.borrow_mut().clear();
         profile.lines.borrow_mut().clear();
         profile.states.borrow_mut().clear();
-        // line-level, every interval_ms
+        // Line-level, every `interval_ms`.
         let mode = std::ffi::CString::new(format!("li{}", interval_ms.max(1))).unwrap_or_default();
         unsafe {
             luaJIT_profile_start(
@@ -137,14 +138,15 @@ impl Core {
         self.profile.profiling.get()
     }
 
-    /// LuaJIT's profiler counts timer ticks while no script runs too, and charges them to the
-    /// next line that runs: called before the scripts' frame (between frames nothing of theirs
-    /// runs), it drops the ticks gathered since.
+    /// LuaJIT's profiler counts timer ticks while no script runs too, and charges
+    /// them to the next line that runs. Called before the scripts' frame (between
+    /// frames nothing of theirs runs), this drops the ticks gathered since.
     pub fn drop_profile_gap(&self) {
         if !self.profile.profiling.get() {
             return;
         }
-        // Any Lua instruction delivers the pending samples to the sampler, which drops them now.
+        // Any Lua instruction delivers the pending samples to the sampler, which drops
+        // them now.
         self.profile.dropping.set(true);
         unsafe {
             let l = self.state();

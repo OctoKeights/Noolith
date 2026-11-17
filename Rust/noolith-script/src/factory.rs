@@ -1,7 +1,8 @@
-//! X-Ray's CObjectFactory as far as the scripts see it (the port of
-//! `Source/NoolithScript/Private/Core/ObjectFactory.cpp`; OpenXRay
-//! xrServerEntities/object_factory*.cpp): the engine's classes, the script classes the class
-//! registrators add, and the clsid table (each class's index in clsid order).
+//! X-Ray's `CObjectFactory` as far as the scripts see it, the port of
+//! `Source/NoolithScript/Private/Core/ObjectFactory.cpp` (OpenXRay
+//! xrServerEntities/object_factory*.cpp): the engine's classes, the script
+//! classes the class registrators add, and the clsid table (each class's index
+//! in clsid order).
 
 use crate::clsid_table::ENGINE_CLASSES;
 use crate::engine::{Core, LogLevel};
@@ -12,7 +13,7 @@ use noolith_data::text::to_game_bytes;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// TEXT2CLSID: 8 characters, padded with spaces.
+/// `TEXT2CLSID`: 8 characters, padded with spaces.
 pub fn make_clsid(text: &str) -> u64 {
     let bytes = to_game_bytes(text);
     (0..8).fold(0u64, |id, i| {
@@ -30,12 +31,12 @@ pub fn clsid_text(clsid: u64) -> String {
 #[derive(Clone, Default)]
 pub struct FactoryItem {
     pub clsid: u64,
-    /// "stalker", "script_stalker"
+    /// Such as "stalker" or "script_stalker".
     pub script_clsid: String,
-    /// script classes only ("se_stalker.se_stalker")
+    /// Script classes only, such as "se_stalker.se_stalker".
     pub client_class: String,
     pub server_class: String,
-    /// script classes only: the classes themselves, kept in the state's registry
+    /// Script classes only: the classes themselves, kept in the state's registry.
     pub client: Option<Rc<LuaRef>>,
     pub server: Option<Rc<LuaRef>>,
     pub script: bool,
@@ -48,7 +49,7 @@ pub struct ObjectFactory {
 
 impl Default for ObjectFactory {
     fn default() -> ObjectFactory {
-        // CObjectFactory::register_classes
+        // `CObjectFactory::register_classes`.
         let items = ENGINE_CLASSES
             .iter()
             .map(|(clsid, script)| FactoryItem {
@@ -76,7 +77,8 @@ impl ObjectFactory {
         self.actual.set(false);
     }
 
-    /// The script clsid (index in clsid order) of a class id; -1 if unknown.
+    /// Returns the script clsid (index in clsid order) of a class id, or -1 if it
+    /// is unknown.
     pub fn script_clsid(&self, clsid: u64) -> i32 {
         self.actualize();
         let items = self.items.borrow();
@@ -93,7 +95,7 @@ impl ObjectFactory {
         (index >= 0).then(|| self.items.borrow()[index as usize].clone())
     }
 
-    /// The classes in clsid order.
+    /// Returns the classes in clsid order.
     pub fn items(&self) -> Vec<FactoryItem> {
         self.actualize();
         self.items.borrow().clone()
@@ -101,8 +103,9 @@ impl ObjectFactory {
 }
 
 impl Core {
-    /// The class a registrator names ("se_stalker.se_stalker"), kept; `None` (and an error in
-    /// the log) if there is no such class.
+    /// Returns the class a registrator names, such as "se_stalker.se_stalker", and
+    /// keeps it. Returns `None`, with an error in the log, if there is no such
+    /// class.
     fn class_object(&self, name: &str) -> Option<Rc<LuaRef>> {
         unsafe {
             let l = self.state();
@@ -124,7 +127,7 @@ impl Core {
         }
     }
 
-    /// object_factory:register(client class, server class, clsid, script clsid).
+    /// `object_factory:register(client class, server class, clsid, script clsid)`.
     pub fn register_script_class(
         &self,
         client_class: &str,
@@ -149,7 +152,8 @@ impl Core {
         });
     }
 
-    /// object_factory:register(class, clsid, script clsid): one class for both sides.
+    /// `object_factory:register(class, clsid, script clsid)`: one class for both
+    /// sides.
     pub fn register_unknown_class(&self, unknown_class: &str, clsid: &str, script_clsid: &str) {
         let Some(class) = self.class_object(unknown_class) else {
             return;
@@ -166,7 +170,8 @@ impl Core {
     }
 }
 
-/// The scripts' `object_factory`: there is one, the engine's, handed to the class registrators.
+/// The scripts' `object_factory`: there is one, the engine's, handed to the
+/// class registrators.
 pub struct FactoryHandle;
 
 impl ScriptClass for FactoryHandle {}
@@ -198,7 +203,8 @@ pub fn register_factory(lua: &mut Lua) -> Result<(), String> {
         .register()
 }
 
-/// CObjectFactory::register_script: class "clsid" with each class's index in clsid order.
+/// `CObjectFactory::register_script`: class "clsid", with each class's index in
+/// clsid order.
 pub fn export_clsid(lua: &mut Lua, factory: &ObjectFactory) -> Result<(), String> {
     let mut class = lua.class::<ClsidTable>("clsid");
     for (i, item) in factory.items().iter().enumerate() {

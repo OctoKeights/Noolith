@@ -1,15 +1,20 @@
-//! The UI as the scripts see it (the exports of `ScriptUi.cpp`; OpenXRay xrUICore/
-//! ui_export_script.cpp, xrGame/ui_export_script.cpp, xrGame/ui/UIScriptWnd_script.cpp,
-//! xrGame/ScriptXMLInit.cpp): CUIWindow and the controls, CScriptXmlInit, CUIScriptWnd (the
-//! dialogs the scripts derive from), the HUD's messages and get_hud, ui_events, the keys, the
-//! main menu's classes and the options, on the data crate's UI (`noolith_data::ui`).
+//! The UI as the scripts see it, the exports of `ScriptUi.cpp` (OpenXRay
+//! xrUICore/ui_export_script.cpp, xrGame/ui_export_script.cpp,
+//! xrGame/ui/UIScriptWnd_script.cpp and xrGame/ScriptXMLInit.cpp): `CUIWindow`
+//! and the controls, `CScriptXmlInit`, `CUIScriptWnd` (the dialogs the scripts
+//! derive from), the HUD's messages and `get_hud`, `ui_events`, the keys, the
+//! main menu's classes and the options, on the data crate's UI
+//! (`noolith_data::ui`).
 //!
-//! A window is the data crate's `Wnd`, shared: the scripts' object of it is a `WndHandle` under
-//! the class the engine gives it. Each class is its own Rust type handing out the same handle,
-//! and what a class can do is asked of the window's class data, as the C++'s dynamic_cast.
-//! A window a script makes from CUIWindow, CUIScriptWnd or CUIListBoxItem (the classes luabind
-//! wraps for the scripts to derive from) is found again as the script's own object when the
-//! engine hands it back; a CUIScriptWnd's OnKeyboard, Update and Dispatch are the script's.
+//! A window is the data crate's `Wnd`, shared, and the scripts' object of it is
+//! a `WndHandle` under the class the engine gives it. Each class is its own
+//! Rust type handing out the same handle, and what a class can do is asked of
+//! the window's class data, as the C++'s `dynamic_cast` does.
+//!
+//! A window a script makes from `CUIWindow`, `CUIScriptWnd` or `CUIListBoxItem`
+//! (the classes luabind wraps for the scripts to derive from) is found again as
+//! the script's own object when the engine hands it back. A `CUIScriptWnd`'s
+//! `OnKeyboard`, `Update` and `Dispatch` are the script's.
 
 use crate::alife::{Arg, Given, Wanted};
 use crate::engine::{core_of, Core, LogLevel};
@@ -76,17 +81,17 @@ impl<const K: u16> ScriptClass for Ui<K> {
     }
 }
 
-/// CUILines: a static's text.
+/// `CUILines`: a static's text.
 pub struct LinesHandle(Wnd);
 
 impl ScriptClass for LinesHandle {}
 
-/// CGameFont
+/// `CGameFont`.
 pub struct FontHandle(Rc<Font>);
 
 impl ScriptClass for FontHandle {}
 
-/// TEX_INFO
+/// `TEX_INFO`.
 #[derive(Clone, Default)]
 pub struct TexInfo {
     file: String,
@@ -95,12 +100,12 @@ pub struct TexInfo {
 
 impl ScriptClass for TexInfo {}
 
-/// CDialogHolder
+/// `CDialogHolder`.
 pub struct HolderHandle(Rc<DialogHolder>);
 
 impl ScriptClass for HolderHandle {}
 
-/// CUIGameCustom (a CDialogHolder).
+/// `CUIGameCustom` (a `CDialogHolder`).
 pub struct GameUiHandle {
     game: Rc<GameUi>,
     holder: HolderHandle,
@@ -115,12 +120,12 @@ impl ScriptClass for GameUiHandle {
     }
 }
 
-/// SDrawStaticStruct
+/// `SDrawStaticStruct`.
 pub struct CustomStaticHandle(Rc<CustomStatic>);
 
 impl ScriptClass for CustomStaticHandle {}
 
-/// CScriptXmlInit
+/// `CScriptXmlInit`.
 #[derive(Default)]
 pub struct XmlInitHandle {
     xml: Rc<RefCell<XmlReader>>,
@@ -128,8 +133,8 @@ pub struct XmlInitHandle {
 
 impl ScriptClass for XmlInitHandle {}
 
-/// The main menu's classes: CMainMenu and what it hands out, which do nothing in a single
-/// player game.
+/// The main menu's classes: `CMainMenu` and what it hands out, which do nothing
+/// in a single player game.
 pub struct MainMenuHandle;
 impl ScriptClass for MainMenuHandle {}
 pub struct LoginManager;
@@ -140,10 +145,10 @@ pub struct ProfileStore;
 impl ScriptClass for ProfileStore {}
 pub struct PatchProgress;
 impl ScriptClass for PatchProgress {}
-/// COptionsManager
+/// `COptionsManager`.
 pub struct OptionsHandle;
 impl ScriptClass for OptionsHandle {}
-/// ui_events, DIK_keys, key_bindings: constants only.
+/// `ui_events`, `DIK_keys` and `key_bindings`: constants only.
 pub struct UiEvents;
 impl ScriptClass for UiEvents {}
 pub struct DikKeys;
@@ -183,7 +188,8 @@ fn remember(stack: &Stack, window: &dyn Window) {
     }
 }
 
-/// Pushes the script's own object of a window it made; false (nothing pushed) for any other.
+/// Pushes the script's own object of a window it made. Returns false, with
+/// nothing pushed, for any other.
 unsafe fn push_own(l: *mut lua_State, window: &dyn Window) -> bool {
     windows_table(l);
     lua_pushnumber(l, window.base().id() as f64);
@@ -221,8 +227,8 @@ fn push_class(stack: &mut Stack, window: Wnd, kind: u16) -> Result<(), String> {
     }
 }
 
-/// Pushes a window as the class a C++ function returns it as (nil for none): the script's own
-/// object if a script made it.
+/// Pushes a window as the class a C++ function returns it as (nil for none):
+/// the script's own object if a script made it.
 pub(crate) fn push_window(
     stack: &mut Stack,
     window: Option<Wnd>,
@@ -247,7 +253,7 @@ fn core<'a>(stack: &Stack) -> Result<&'a Core, String> {
     unsafe { core_of(stack.l) }.ok_or_else(|| QUIET.to_string())
 }
 
-/// The window at `index`.
+/// Returns the window at `index`.
 fn window_at(stack: &Stack, index: i32) -> Result<Wnd, String> {
     stack.with(index, |h: &WndHandle| h.0.clone()).map_err(q)
 }
@@ -256,7 +262,7 @@ fn this(stack: &Stack) -> Result<Wnd, String> {
     window_at(stack, 1)
 }
 
-/// The window at 1 if it is of the class whose data is `D`.
+/// Returns the window at 1 if it is of the class whose data is `D`.
 fn this_of<D: 'static>(stack: &Stack) -> Result<Wnd, String> {
     let window = this(stack)?;
     if try_data::<D>(&*window).is_some() {
@@ -266,8 +272,9 @@ fn this_of<D: 'static>(stack: &Stack) -> Result<Wnd, String> {
     }
 }
 
-/// A window handed to the engine's (AttachChild, AddWindow, ...): a script's own keeps its
-/// script object while the window has a parent (luabind's adopt). None if it isn't one.
+/// A window handed to the engine's functions (`AttachChild`, `AddWindow`, ...).
+/// A script's own keeps its script object while the window has a parent
+/// (luabind's `adopt`). Returns None if it isn't a window.
 fn adopt(stack: &Stack, index: i32) -> Option<Wnd> {
     let window = window_at(stack, index).ok()?;
     unsafe {
@@ -397,7 +404,8 @@ macro_rules! f {
     };
 }
 
-/// A member of a class whose data is `$data`: `$body` given the stack and the window.
+/// A member of a class whose data is `$data`: `$body` is given the stack and
+/// the window.
 macro_rules! of {
     ($data:ty, |$s:ident, $w:ident| $body:expr) => {
         f!(|$s| {
@@ -407,11 +415,12 @@ macro_rules! of {
     };
 }
 
-// ---- the script windows' hooks ---------------------------------------------------------------
+// ---- The script windows' hooks ----
 
 impl Core {
-    /// A member of the script's own object of a window, by name; `None` if the script no longer
-    /// holds it (the window then does what its class does) or the member failed (told).
+    /// Calls a member of the script's own object of a window, by name. Returns
+    /// `None` if the script no longer holds it (the window then does what its class
+    /// does) or the member failed (which is told).
     fn call_window_member(
         &self,
         window: &dyn Window,
@@ -443,7 +452,8 @@ impl Core {
     }
 }
 
-/// A CUIScriptWnd a script made: OnKeyboard, Update and Dispatch are asked of its object.
+/// A `CUIScriptWnd` a script made: `OnKeyboard`, `Update` and `Dispatch` are
+/// asked of its object.
 fn hook_script_wnd(core: &Core, window: &Rc<ScriptWnd>) {
     let core = CorePtr::new(core);
     let weak = Rc::downgrade(window);
@@ -493,8 +503,8 @@ fn hook_script_wnd(core: &Core, window: &Rc<ScriptWnd>) {
     }));
 }
 
-/// AddCallback(name, event, function[, object]): the function (with the object, if one) when
-/// the named control sends the event.
+/// `AddCallback(name, event, function[, object])`: the function (with the
+/// object, if one) is called when the named control sends the event.
 fn add_callback(s: &mut Stack) -> Result<i32, String> {
     let window = this_of::<ScriptWndData>(s)?;
     let core = CorePtr::new(core(s)?);
@@ -542,13 +552,13 @@ fn add_callback(s: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-// ---- CScriptXmlInit ---------------------------------------------------------------------------
+// ---- CScriptXmlInit ----
 
 fn xml_of(stack: &Stack) -> Result<Rc<RefCell<XmlReader>>, String> {
     stack.with(1, |h: &XmlInitHandle| h.xml.clone()).map_err(q)
 }
 
-/// A control made from the XML and put on its parent (for a scroll view, into it).
+/// Puts a control made from the XML on its parent (for a scroll view, into it).
 fn attach(control: Wnd, parent: Option<Wnd>) -> Wnd {
     control.set_auto_delete(true);
     if let Some(parent) = parent {
@@ -561,8 +571,8 @@ fn attach(control: Wnd, parent: Option<Wnd>) -> Wnd {
     control
 }
 
-/// CScriptXmlInit::Init<control>(path, parent): `make` makes the control named after the path,
-/// `init` reads it.
+/// `CScriptXmlInit::Init<control>(path, parent)`: `make` makes the control
+/// named after the path, and `init` reads it.
 fn xml_control(
     s: &mut Stack,
     default_name: &str,
@@ -582,9 +592,10 @@ fn xml_control(
     push_window(s, Some(control), kind)
 }
 
-// ---- the main menu, the keys -----------------------------------------------------------------
+// ---- The main menu and the keys ----
 
-/// GetTextureInfo's texture description: the id's, else the default's.
+/// Returns `GetTextureInfo`'s texture description: the id's, or else the
+/// default's.
 fn texture_info(core: &Core, name: &str) -> Option<(String, Rect)> {
     core.ui_context()
         .borrow()
@@ -618,8 +629,8 @@ pub fn register_ui(lua: &mut Lua) -> Result<(), String> {
             }),
         )
         .register()?;
-    // CUITextureMaster::FindItem: the id's entry, else the default's (X-Ray asserts when
-    // neither is there).
+    // `CUITextureMaster::FindItem`: the id's entry, or else the default's (X-Ray
+    // asserts when neither is there).
     lua.register(
         "GetTextureInfo",
         f!(|s| {
@@ -735,7 +746,7 @@ pub fn register_ui(lua: &mut Lua) -> Result<(), String> {
 
 fn register_windows(lua: &mut Lua) -> Result<(), String> {
     lua.class::<WndHandle>("noolith_window").register()?;
-    // CUIWindow
+    // `CUIWindow`.
     lua.class::<Ui<{ class::WINDOW }>>("CUIWindow")
         .constructor(|s| {
             let window: Wnd = PlainWindow::new("CUIWindow");
@@ -970,7 +981,7 @@ fn register_windows(lua: &mut Lua) -> Result<(), String> {
         )
         .register()?;
 
-    // CUILines
+    // `CUILines`.
     lua.class::<LinesHandle>("CUILines")
         .function(
             "SetFont",
@@ -1037,7 +1048,7 @@ fn register_windows(lua: &mut Lua) -> Result<(), String> {
         )
         .register()?;
 
-    // CUIStatic
+    // `CUIStatic`.
     lua.class::<Ui<{ class::STATIC }>>("CUIStatic")
         .base::<Ui<{ class::WINDOW }>>()
         .constructor(|_| Ok(Ui(WndHandle(Static::new("CUIStatic")))))
@@ -2187,7 +2198,7 @@ fn register_windows(lua: &mut Lua) -> Result<(), String> {
     Ok(())
 }
 
-/// The child of that name if it is of the class whose data is `D`.
+/// Pushes the child of that name if it is of the class whose data is `D`.
 fn get_child<D: 'static>(s: &mut Stack, w: &Wnd, kind: u16) -> Result<i32, String> {
     let child = match s.value(2) {
         Value::Str(name) => w
@@ -2204,7 +2215,8 @@ fn message_box<R>(w: &Wnd, f: impl FnOnce(&MessageBoxEx) -> R) -> Option<R> {
 
 fn register_holders(lua: &mut Lua) -> Result<(), String> {
     lua.class::<HolderHandle>("CDialogHolder")
-        // CDialogHolder::StartStopMenu, the older games' name for showing and hiding a dialog.
+        // `CDialogHolder::StartStopMenu`, the older games' name for showing and hiding
+        // a dialog.
         .function(
             "start_stop_menu",
             f!(|s| {
@@ -2254,7 +2266,7 @@ fn register_holders(lua: &mut Lua) -> Result<(), String> {
     let _ = game_of;
     lua.class::<GameUiHandle>("CUIGameCustom")
         .base::<HolderHandle>()
-        // (A script passing nil for the id gets nothing.)
+        // A script passing nil for the id gets nothing.
         .function(
             "AddCustomStatic",
             f!(|s| {
@@ -2322,9 +2334,9 @@ fn register_holders(lua: &mut Lua) -> Result<(), String> {
             Ok(1)
         }),
     );
-    // level.start_stop_menu(dialog, hide the indicators): the older games' way to put a script
-    // dialog over the game or take it off (CUIGame's StartStopMenu): a door's code pad, a sleep
-    // box.
+    // `level.start_stop_menu(dialog, hide the indicators)`: the older games' way to
+    // put a script dialog over the game or take it off (`CUIGame`'s
+    // `StartStopMenu`), such as a door's code pad or a sleep box.
     namespace_function(
         lua,
         "level",
@@ -2731,7 +2743,8 @@ fn register_menu(lua: &mut Lua) -> Result<(), String> {
         .function("GetStatus", f!(|s| text(s, String::new())))
         .function("GetFlieName", f!(|s| text(s, String::new())))
         .register()?;
-    // COptionsManager: the option controls by group, on the engine's console variables.
+    // `COptionsManager`: the option controls by group, on the engine's console
+    // variables.
     lua.class::<OptionsHandle>("COptionsManager")
         .constructor(|_| Ok(OptionsHandle))
         .function(
@@ -2849,12 +2862,12 @@ fn register_menu(lua: &mut Lua) -> Result<(), String> {
         }),
     );
 
-    // DIK_keys and key_bindings: every key and action by name.
+    // `DIK_keys` and `key_bindings`: every key and action by name.
     let mut dik = lua.class::<DikKeys>("DIK_keys");
     for (name, code) in all_keys() {
         dik = dik.constant(&name, f64::from(code));
     }
-    // The mouse buttons as the scripts' MOUSE_1 .. MOUSE_3.
+    // The mouse buttons as the scripts' `MOUSE_1` .. `MOUSE_3`.
     dik = dik
         .constant("MOUSE_1", f64::from(0x100))
         .constant("MOUSE_2", f64::from(0x101))
@@ -2870,7 +2883,7 @@ fn register_menu(lua: &mut Lua) -> Result<(), String> {
     }
     keys.register()?;
 
-    // The sequences of game_tutorials.xml (CUISequencer).
+    // The sequences of game_tutorials.xml (`CUISequencer`).
     namespace_function(
         lua,
         "game",

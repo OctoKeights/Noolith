@@ -1,6 +1,7 @@
-//! The engine's classes (`Source/NoolithScript/Private/Core/ClsidTable.inc`; OpenXRay
+//! The engine's classes as clsid and script name, from
+//! `Source/NoolithScript/Private/Core/ClsidTable.inc` (OpenXRay
 //! xrServerEntities/object_factory_register.cpp, the Call of Pripyat set: what
-//! CObjectFactory::register_classes adds outside a dedicated server): clsid, script name.
+//! `CObjectFactory::register_classes` adds outside a dedicated server).
 
 pub const ENGINE_CLASSES: [(&str, &str); 144] = [
     ("SV_SINGL", "game_sv_single"),

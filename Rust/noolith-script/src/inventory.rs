@@ -1,12 +1,14 @@
-//! People's inventories for the scripts (the port of `ScriptInventory.cpp`; OpenXRay xrGame:
-//! script_game_object_inventory_owner.cpp, CInventoryOwner, the GE_TRADE and GE_OWNERSHIP
-//! events): what someone carries is the simulation's item objects held by them (their
-//! children), each a level object for the scripts when one asks for it. The player's own
-//! inventory (`noolith_data::game::actor`) and the actor's children are kept as one set, so
-//! what the scripts give or take the player has or loses, and the other way round.
+//! People's inventories for the scripts, the port of `ScriptInventory.cpp`
+//! (OpenXRay xrGame: script_game_object_inventory_owner.cpp, `CInventoryOwner`,
+//! and the `GE_TRADE` and `GE_OWNERSHIP` events). What someone carries is the
+//! simulation's item objects held by them (their children), each a level object
+//! for the scripts when one asks for it. The player's own inventory
+//! (`noolith_data::game::actor`) and the actor's children are kept as one set,
+//! so that what the scripts give or take the player has or loses, and the other
+//! way round.
 //!
-//! The search and trade windows are over these too (the C++ file's HeldThings and
-//! TraderThings), with the tip under the crosshair.
+//! The search and trade windows are over these too (the C++ file's `HeldThings`
+//! and `TraderThings`), with the tip under the crosshair.
 
 use crate::alife::Arg;
 use crate::engine::{Core, LogLevel};
@@ -41,22 +43,25 @@ const NO_OWNER: u16 = 0xFFFF;
 /// The player's items and the actor's item objects, paired.
 #[derive(Default)]
 pub struct ActorItems {
-    /// the player's item -> the simulation's object
+    /// The player's item to the simulation's object.
     server_of: BTreeMap<u32, u16>,
-    /// and back
+    /// And back.
     item_of: BTreeMap<u16, u32>,
-    /// the actor's objects the player's inventory can't hold (no such item section)
+    /// The actor's objects that the player's inventory can't hold (no such item
+    /// section).
     unknown: BTreeSet<u16>,
     syncing: bool,
-    /// Marks the scripts put on items: to be dropped by hand (mark_item_dropped), shown in the
-    /// hands or on the body (enable_attachable_item: a guitar, a harmonica).
+    /// Marks the scripts put on items: to be dropped by hand (`mark_item_dropped`),
+    /// or shown in the hands or on the body (`enable_attachable_item`: a guitar, a
+    /// harmonica).
     marked_dropped: BTreeSet<u16>,
     attached: BTreeSet<u16>,
 }
 
 impl Core {
-    /// The level object of an item someone carries, made when first asked for (X-Ray's are
-    /// there while their owner is online); none if the simulation has no such object.
+    /// Returns the level object of an item someone carries, made when first asked
+    /// for (X-Ray's are there while their owner is online), or none if the
+    /// simulation has no such object.
     pub fn carried_object(&self, id: u16) -> Option<ObjectRef> {
         if let Some(existing) = self.find_object(id) {
             return Some(existing);
@@ -89,7 +94,7 @@ impl Core {
         }
     }
 
-    /// The items someone carries, in the order they came.
+    /// Returns the items someone carries, in the order they came.
     pub fn carried_items(&self, owner: u16) -> Vec<u16> {
         if owner == ACTOR {
             self.sync_actor_inventory();
@@ -111,7 +116,8 @@ impl Core {
             .collect()
     }
 
-    /// The player's item an object of the actor's stands for; none for anyone else's.
+    /// Returns the player's item that an object of the actor's stands for, or none
+    /// for anyone else's.
     fn player_item(&self, item: u16) -> Option<ItemRef> {
         let player = self.game_actor()?;
         let id = *self.actor_items.borrow().item_of.get(&item)?;
@@ -125,9 +131,10 @@ impl Core {
         self.carried_object(object)
     }
 
-    /// The player's inventory and the actor's item objects made to agree: what the player has
-    /// that the simulation doesn't know becomes an object, what either lost the other loses,
-    /// what the scripts gave the actor the player gets. Then the actor's item callbacks.
+    /// Makes the player's inventory and the actor's item objects agree. What the
+    /// player has that the simulation doesn't know becomes an object, what either
+    /// lost the other loses, and what the scripts gave the actor the player gets.
+    /// Then the actor's item callbacks run.
     pub fn sync_actor_inventory(&self) {
         let (Some(simulator), Some(player)) = (self.alife(), self.game_actor()) else {
             return;
@@ -141,8 +148,8 @@ impl Core {
         self.actor_items.borrow_mut().syncing = true;
         let (mut taken, mut lost) = (Vec::new(), Vec::new());
 
-        // What the player has that the simulation doesn't know yet (the new game's supplies,
-        // something picked up).
+        // What the player has that the simulation doesn't know yet (the new game's
+        // supplies, something picked up).
         let all = player.borrow().inventory.all();
         for item in all {
             let (item_id, section, condition, rounds) = {
@@ -208,7 +215,8 @@ impl Core {
                 continue;
             }
             if let Some(item) = &item {
-                // The scripts took it away: released it, or gave it to someone (who has it now).
+                // The scripts took it away: released it, or gave it to someone (who has it
+                // now).
                 player.borrow_mut().inventory.remove(item);
                 if object.is_some() {
                     lost.push(object_id);
@@ -266,7 +274,8 @@ impl Core {
             items.syncing = false;
         }
 
-        // The actor's item callbacks (CActor's on_item_take and on_item_drop), once the two agree.
+        // The actor's item callbacks (`CActor`'s `on_item_take` and `on_item_drop`),
+        // once the two agree.
         for id in taken {
             self.fire_item_callback("on_item_take", id);
         }
@@ -275,7 +284,7 @@ impl Core {
         }
     }
 
-    /// Someone goes offline: the level objects of what they carry go with them.
+    /// Someone goes offline, and the level objects of what they carry go with them.
     pub fn destroy_item_objects_of(&self, owner: u16) {
         let Some(holder) = self.alife().and_then(|alife| alife.object(owner)) else {
             return;
@@ -315,8 +324,9 @@ fn boolean(stack: &mut Stack, value: bool) -> Result<i32, String> {
     Ok(1)
 }
 
-/// The function at `function` called with `arguments` values pushed by `push_arguments`; its
-/// one result is left on the stack above `top`. The error is the Lua error with its traceback.
+/// Calls the function at `function` with `arguments` values pushed by
+/// `push_arguments`, and leaves its one result on the stack above `top`. The
+/// error is the Lua error with its traceback.
 unsafe fn call_function(
     l: *mut lua_State,
     function: i32,
@@ -336,8 +346,8 @@ unsafe fn call_function(
     Ok(())
 }
 
-/// iterate_inventory(function, object): function(object, item) for each item until one returns
-/// true.
+/// `iterate_inventory(function, object)`: `function(object, item)` for each
+/// item, until one returns true.
 fn iterate_inventory(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let (id, name) = (id_of(&this)?, this.borrow().desc.name.clone());
@@ -369,7 +379,7 @@ fn iterate_inventory(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// inventory_for_each(function): function(item) for each item.
+/// `inventory_for_each(function)`: `function(item)` for each item.
 fn inventory_for_each(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let (id, name) = (id_of(&this)?, this.borrow().desc.name.clone());
@@ -394,7 +404,8 @@ fn inventory_for_each(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// object(section): the first item of that section; object(index): the item at that place.
+/// `object(section)`: the first item of that section. `object(index)`: the item
+/// at that place.
 fn carried(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let id = id_of(&this)?;
@@ -424,7 +435,8 @@ fn carried(stack: &mut Stack) -> Result<i32, String> {
     push(stack, object)
 }
 
-/// transfer_item(item, who): it leaves whoever holds it and is who's from then on.
+/// `transfer_item(item, who)`: it leaves whoever holds it and is `who`'s from
+/// then on.
 fn transfer_item(stack: &mut Stack) -> Result<i32, String> {
     let core = core(stack)?;
     this(stack)?;
@@ -448,7 +460,8 @@ fn transfer_item(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// The item object an item of the level is, if it is one; else the log is told.
+/// Returns the item object an item of the level is, if it is one. Otherwise the
+/// log is told.
 fn item_to_drop(
     core: &Core,
     item: Option<&ObjectRef>,
@@ -473,7 +486,7 @@ fn item_to_drop(
     found
 }
 
-/// drop_item(item): it leaves the inventory and lies where its owner stands.
+/// `drop_item(item)`: it leaves the inventory and lies where its owner stands.
 fn drop_item(stack: &mut Stack) -> Result<i32, String> {
     let core = core(stack)?;
     this(stack)?;
@@ -506,7 +519,8 @@ fn drop_item_and_teleport(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Whose money it is: the player's own, or a person's or trader's in the simulation.
+/// Whose money it is: the player's own, or a person's or trader's in the
+/// simulation.
 enum Wallet {
     Player(noolith_data::game::actor::ActorRef),
     Trader(crate::server_objects::ServerRef),
@@ -524,7 +538,7 @@ fn wallet(core: &Core, who: u16) -> Option<Wallet> {
         .map(Wallet::Trader)
 }
 
-/// transfer_money(amount, who): from the one it's called on to who.
+/// `transfer_money(amount, who)`: from the one it's called on to `who`.
 fn transfer_money(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let amount = f64_to_int(stack.number_lenient(2));
@@ -575,7 +589,7 @@ fn transfer_money(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// The player, if the object is the actor and the game has one.
+/// Returns the player, if the object is the actor and the game has one.
 fn player_of(
     core: &Core,
     object: &ObjectRef,
@@ -585,8 +599,9 @@ fn player_of(
         .filter(|_| object.try_borrow().is_ok_and(|o| o.desc.id == ACTOR)))
 }
 
-// item_in_slot, active_item, active_slot, activate_slot: the actor's, from the player's
-// inventory. (People's slots and the weapon in their hands come with their combat.)
+// `item_in_slot`, `active_item`, `active_slot` and `activate_slot`: the
+// actor's, from the player's inventory. People's slots and the weapon in their
+// hands come with their combat.
 fn item_in_slot(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let Some(player) = player_of(core, &this)? else {
@@ -615,7 +630,7 @@ fn active_item(stack: &mut Stack) -> Result<i32, String> {
 fn active_slot(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let slot = match player_of(core, &this)? {
-        // a person's, as their scripts set it
+        // A person's, as their scripts set it.
         None => this.try_borrow().map_err(q)?.person.active_slot,
         Some(player) => {
             let slot = player.borrow().active_slot;
@@ -708,7 +723,7 @@ fn eat(stack: &mut Stack) -> Result<i32, String> {
         core.sync_actor_inventory();
         return Ok(0);
     }
-    // Someone else's is simply gone (its effect on them comes with their condition).
+    // Someone else's is simply gone. Its effect on them comes with their condition.
     if let Some(object) = alife
         .object(item)
         .filter(|object| object.borrow().parent_id == id)
@@ -756,9 +771,9 @@ pub(crate) fn add_inventory(
         .function("condition", f!(condition))
         .function("set_condition", f!(set_condition))
         .function("eat", f!(eat))
-        // mark_item_dropped / marked_dropped (CInventoryItem's drop-by-hand flag), and an item's
-        // enable_attachable_item / attachable_item_enabled (shown attached to its owner; drawing
-        // it comes with the people's animations).
+        // `mark_item_dropped` and `marked_dropped` (`CInventoryItem`'s drop-by-hand
+        // flag), and an item's `enable_attachable_item` and `attachable_item_enabled`
+        // (shown attached to its owner; drawing it comes with the people's animations).
         .function(
             "mark_item_dropped",
             f!(|s| {
@@ -826,12 +841,13 @@ mod tests {
         [bread]:item\nclass = II_FOOD\neat_health = 0.1\n\
         [ammo_9x18]:item\nclass = AMMO\nbox_size = 20\n\
         [wpn_pm]:item\nclass = WP_PM\nslot = 1\nammo_mag_size = 8\nammo_class = ammo_9x18\n";
-    // (A person's class is the scripts' own, as in the games: AI_STL_S isn't an engine class.)
+    // A person's class is the scripts' own, as in the games: `AI_STL_S` isn't an
+    // engine class.
     const GLOBALS: &str = "callback = { on_item_take = 5, on_item_drop = 6 } function start_game_callback() end
         class 'se_stalker' (cse_alife_human_stalker) function se_stalker:__init(section) super(section) end
         function make(section, owner) return alife():create(section, vector():set(1, 2, 3), 0, 0, owner).id end";
 
-    /// The actor (0) and two people (1 and 2) on the level.
+    /// Makes the actor (0) and two people (1 and 2) on the level.
     fn game() -> (crate::Engine, Rc<RefCell<Vec<String>>>) {
         let (mut engine, log) = engine(&[
             ("configs/system.ltx", SYSTEM),
@@ -903,7 +919,8 @@ mod tests {
                 Value::Nil
             ]
         );
-        // Each item to a function, until one says stop; a function that fails ends it and is told.
+        // Each item goes to a function until one says stop. A function that fails ends
+        // it, and is told.
         let seen = run(
             &mut engine,
             "local all, some, with = {}, {}, nil
@@ -928,7 +945,7 @@ mod tests {
             "{:?}",
             log.borrow()
         );
-        // An item changes hands, is dropped where its owner stands, is eaten.
+        // An item changes hands, is dropped where its owner stands, and is eaten.
         let seen = run(
             &mut engine,
             "wolf:transfer_item(wolf:object('bread'), fox)
@@ -1007,7 +1024,8 @@ mod tests {
                 n(4294967295.0)
             ]
         );
-        // Money from one to the other; never more than there is; only between those who have any.
+        // Money goes from one to the other: never more than there is, and only between
+        // those who have any.
         let seen = run(&mut engine, "wolf:give_money(500) wolf:transfer_money(200, fox) fox:transfer_money(900, wolf) wolf:transfer_money(1, nil) return wolf:money(), fox:money()");
         assert_eq!(seen, vec![n(300.0), n(200.0)]);
         for told in [
@@ -1038,7 +1056,8 @@ mod tests {
         engine.set_game_actor(Some(player.clone()));
         run(&mut engine, "taken, dropped = {}, {} actor:set_callback(callback.on_item_take, function(item) taken[#taken + 1] = item:section() end) actor:set_callback(callback.on_item_drop, function(item) dropped[#dropped + 1] = item:section() end)");
 
-        // What the player has becomes the actor's item objects, with their wear and rounds.
+        // What the player has becomes the actor's item objects, with their wear and
+        // rounds.
         let seen = run(
             &mut engine,
             "local gun = actor:object('wpn_pm')
@@ -1074,11 +1093,12 @@ mod tests {
                 .ammo_elapsed,
             6
         );
-        // The slot in the hands: one with something in it, else none.
+        // The slot in the hands: one with something in it, or else none.
         let seen = run(&mut engine, "actor:activate_slot(2) local held = { actor:active_slot(), actor:active_item():section() } actor:activate_slot(5) return held[1], held[2], actor:active_slot()");
         assert_eq!(seen, vec![n(2.0), text("wpn_pm"), n(4294967295.0)]);
 
-        // What the scripts give the actor the player has; what they take away the player loses.
+        // What the scripts give the actor the player has, and what they take away the
+        // player loses.
         let seen = run(
             &mut engine,
             "taken = {} local loaf = make('bread', 0) local got = actor:object('bread'):id() == loaf
@@ -1125,10 +1145,11 @@ mod tests {
     }
 }
 
-// ---- the search and trade windows ------------------------------------------------------------
+// ---- The search and trade windows ----
 
-/// The items someone holds as the library's items for a window (the C++'s shown maps): an
-/// object's item kept the same while it is shown, with its condition and rounds as they are.
+/// Returns an item someone holds as the library's item for a window (the C++'s
+/// shown maps): an object's item, kept the same while it is shown, with its
+/// condition and rounds as they are.
 fn item_for(object: &ServerObject, kept: Option<ItemRef>, info: &Rc<ItemInfo>, id: u16) -> ItemRef {
     let item = kept.unwrap_or_else(|| {
         Rc::new(RefCell::new(Item {
@@ -1152,19 +1173,19 @@ fn item_for(object: &ServerObject, kept: Option<ItemRef>, info: &Rc<ItemInfo>, i
     item
 }
 
-/// A body's or a box's things for the search window (the C++'s HeldThings): the simulation's
-/// item objects they hold, shown as items of the library, and moved between them and the actor
-/// as move_item_from_to does.
+/// A body's or a box's things for the search window (the C++'s `HeldThings`):
+/// the simulation's item objects they hold, shown as items of the library, and
+/// moved between them and the actor as `move_item_from_to` does.
 pub(crate) struct HeldThings {
     core: CorePtr,
     owner: u16,
-    /// deadbody_can_take_status, a box's can_take
+    /// `deadbody_can_take_status`, or a box's `can_take`.
     can_take: bool,
     person: bool,
     name: String,
     community: String,
     icon: String,
-    /// by the item object's id
+    /// By the item object's id.
     shown: RefCell<BTreeMap<u16, ItemRef>>,
 }
 
@@ -1183,7 +1204,7 @@ impl SearchPartner for HeldThings {
     }
 
     fn items(&self) -> Vec<ItemRef> {
-        // The items they hold now; the ones shown before stay the same items.
+        // The items they hold now. The ones shown before stay the same items.
         let core = self.core.get();
         let catalogue = core
             .game_actor()
@@ -1200,8 +1221,8 @@ impl SearchPartner for HeldThings {
                 continue;
             };
             let object = object.borrow();
-            // What has no place in an inventory's grid isn't shown (CInventory::AddAvailableItems
-            // leaves out what can't be taken).
+            // What has no place in an inventory's grid isn't shown
+            // (`CInventory::AddAvailableItems` leaves out what can't be taken).
             let Some(info) = catalogue.get(&object.section_name) else {
                 continue;
             };
@@ -1254,10 +1275,11 @@ impl SearchPartner for HeldThings {
     }
 }
 
-/// A trader for the trade window (the C++'s TraderThings): the item objects they hold and sell,
-/// shown as the library's items; their money; prices as CTrade::GetItemPrice works them out from
-/// their trading terms, the attitude to the actor and the scripts' discounts; the deal as
-/// CTrade::TransferItem makes it.
+/// A trader for the trade window (the C++'s `TraderThings`): the item objects
+/// they hold and sell, shown as the library's items, and their money. Prices
+/// are as `CTrade::GetItemPrice` works them out from their trading terms, the
+/// attitude to the actor and the scripts' discounts, and the deal is as
+/// `CTrade::TransferItem` makes it.
 pub(crate) struct TraderThings {
     core: CorePtr,
     owner: u16,
@@ -1266,7 +1288,7 @@ pub(crate) struct TraderThings {
     icon: String,
     infinite_money: bool,
     max_weight: f32,
-    /// by the item object's id: offered, and held but not offered
+    /// By the item object's id: offered, and held but not offered.
     shown: RefCell<BTreeMap<u16, ItemRef>>,
     hidden: RefCell<BTreeMap<u16, ItemRef>>,
     carried: Cell<f32>,
@@ -1275,7 +1297,7 @@ pub(crate) struct TraderThings {
 }
 
 impl TraderThings {
-    /// can_trade of the item's section (FCanTrade), and not a quest item.
+    /// `can_trade` of the item's section (`FCanTrade`), and not a quest item.
     fn can_trade(&self, info: &ItemInfo) -> bool {
         if info.quest_item {
             return false;
@@ -1287,8 +1309,8 @@ impl TraderThings {
             .is_none_or(Ini::is_bool)
     }
 
-    /// trade_manager.get_buy_discount / get_sell_discount (the games' scripts; 1 where there's
-    /// none).
+    /// `trade_manager.get_buy_discount` and `get_sell_discount` (the games'
+    /// scripts; 1 where there's none).
     fn read_discounts(&self) {
         let read = |function: &str| {
             let code = format!("if trade_manager and trade_manager.{function} then return trade_manager.{function}({}) end return 1", self.owner);
@@ -1335,9 +1357,9 @@ impl TradePartner for TraderThings {
                 let kept = shown.remove(&id).or_else(|| hidden.remove(&id));
                 let item = item_for(&object, kept, &info, id);
                 carried += item.borrow().weight();
-                // CInventoryItem::CanTrade for theirs: they sell its kind (AllowItemToTrade), it
-                // can be traded and isn't a quest item; show_condition hides the rest of what they
-                // hold.
+                // `CInventoryItem::CanTrade` for theirs: they sell its kind
+                // (`AllowItemToTrade`), and it can be traded and isn't a quest item.
+                // `show_condition` hides the rest of what they hold.
                 let offered = core.with_trade_terms(self.owner, |terms| {
                     terms.enabled(TradeDeal::Sell, &info.section) && terms.shown(&info.section)
                 }) && self.can_trade(&info);
@@ -1437,8 +1459,8 @@ impl TradePartner for TraderThings {
             return;
         };
         core.sync_actor_inventory();
-        // What each thing goes for, and the objects, before anything moves: (object, price, to
-        // the trader).
+        // What each thing goes for, and the objects, before anything moves: (object,
+        // price, to the trader).
         let mut moves: Vec<(u16, i32, bool)> = Vec::new();
         for item in from_actor {
             let paired = core
@@ -1469,8 +1491,8 @@ impl TradePartner for TraderThings {
                 alife.move_item(&object, if to_trader { self.owner } else { ACTOR });
             }
         }
-        // CTrade::TransferItem's money; someone with money without end never has less
-        // (set_money).
+        // `CTrade::TransferItem`'s money. Someone with money without end never has less
+        // (`set_money`).
         player.borrow_mut().money += actor_gets - actor_pays;
         {
             let mut t = trader.borrow_mut();
@@ -1480,8 +1502,8 @@ impl TradePartner for TraderThings {
             }
         }
         core.sync_actor_inventory();
-        // The actor's trade callback for each thing (eTradeSellBuyItem: the item, whether the
-        // actor sold it, the money, the trader).
+        // The actor's trade callback for each thing (`eTradeSellBuyItem`: the item,
+        // whether the actor sold it, the money and the trader).
         if let Some(actor) = core.find_object(ACTOR) {
             let callback = core.script_callback_id("trade_sell_buy_item");
             if callback >= 0 && actor.borrow().has_callback(callback) {
@@ -1507,7 +1529,8 @@ impl TradePartner for TraderThings {
 }
 
 impl Core {
-    /// A person's name, community and portrait for a window (translated, if the UI is up).
+    /// Returns a person's name, community and portrait for a window, translated if
+    /// the UI is up.
     fn character_of(&self, id: u16) -> (String, String, String, Option<SpecificCharacter>) {
         let Some(alife) = self.alife() else {
             return Default::default();
@@ -1549,8 +1572,8 @@ impl Core {
         (name, community, icon, character)
     }
 
-    /// Trading with a person, as the talk window's Trade button does (CUIGameSP::StartTrade):
-    /// false if they don't trade.
+    /// Starts trading with a person, as the talk window's Trade button does
+    /// (`CUIGameSP::StartTrade`). Returns false if they don't trade.
     pub fn start_trade(&self, partner_id: u16) -> bool {
         let Some(alife) = self.alife() else {
             return false;
@@ -1567,7 +1590,7 @@ impl Core {
                 o.kind == Kind::Trader,
             )
         };
-        // CInventoryOwner::IsTradeEnabled (the scripts' enable_trade), and alive.
+        // `CInventoryOwner::IsTradeEnabled` (the scripts' `enable_trade`), and alive.
         let disabled = self
             .find_object(partner_id)
             .is_some_and(|level| !level.borrow().trade_enabled);
@@ -1577,8 +1600,9 @@ impl Core {
         self.stop_trade();
         self.stop_search();
         let (name, community, icon, character) = self.character_of(partner_id);
-        // CInventoryOwner::Load: the section's inv_max_weight, else the inventory's (a trader's
-        // max_item_mass counts in tonnes, CAI_Trader::Load).
+        // `CInventoryOwner::Load`: the section's `inv_max_weight`, or else the
+        // inventory's. A trader's `max_item_mass` counts in tonnes
+        // (`CAI_Trader::Load`).
         let max_weight = {
             let system = self.system_ini();
             let system = system.borrow();
@@ -1612,8 +1636,8 @@ impl Core {
         *self.ui_state.trade.borrow_mut() = Some(trader.clone());
         if self.is_game_ui_active() {
             let game = self.game_ui();
-            // DeInitTradeMode: the talk under it looks at its questions again (what was traded
-            // may open some).
+            // `DeInitTradeMode`: the talk under it looks at its questions again, as what
+            // was traded may open some.
             let core = CorePtr::new(self);
             *game.on_trade_closed.borrow_mut() = Some(Rc::new(move || {
                 let core = core.get();
@@ -1643,7 +1667,7 @@ impl Core {
         self.ui_state.trade.borrow_mut().take();
     }
 
-    /// The trader of the trade on, if one is.
+    /// Returns the trader of the trade on, if one is.
     pub fn trade(&self) -> Option<Rc<dyn TradePartner>> {
         self.ui_state
             .trade
@@ -1652,8 +1676,9 @@ impl Core {
             .map(|t| t as Rc<dyn TradePartner>)
     }
 
-    /// What the HUD says under the crosshair for an object (CActor::shedule_Update): the usable
-    /// object's tip text first, then by what it is.
+    /// Returns what the HUD says under the crosshair for an object
+    /// (`CActor::shedule_Update`): the usable object's tip text first, then by what
+    /// it is.
     pub fn use_tip_of(&self, id: u16) -> String {
         let Some(object) = self
             .alife()
@@ -1687,7 +1712,7 @@ impl Core {
             };
         }
         if person {
-            // (a closed body's "dont_use" has no string)
+            // A closed body's "dont_use" has no string.
             return if o.trader.dead_body_closed {
                 String::new()
             } else {
@@ -1697,8 +1722,8 @@ impl Core {
         String::new()
     }
 
-    /// Searching a body or a box, as the use key does (CActor::ActorUse, CUIGameSP::StartCarBody):
-    /// false if there's nothing to search.
+    /// Searches a body or a box, as the use key does (`CActor::ActorUse`,
+    /// `CUIGameSP::StartCarBody`). Returns false if there's nothing to search.
     pub fn start_search(&self, partner_id: u16) -> bool {
         let Some(alife) = self.alife() else {
             return false;
@@ -1719,7 +1744,7 @@ impl Core {
                 o.trader.dead_body_can_take,
             )
         };
-        // A box; or someone dead whose body isn't closed (deadbody_closed_status).
+        // A box, or someone dead whose body isn't closed (`deadbody_closed_status`).
         if !is_box && !dead {
             return false;
         }
@@ -1729,8 +1754,8 @@ impl Core {
         self.stop_search();
         let (name, community, icon) = if person {
             let (name, community, icon, _) = self.character_of(partner_id);
-            // CUIActorMenu::InitDeadBodySearchMode: what a dead person knew, the actor knows now
-            // (not a monster's).
+            // `CUIActorMenu::InitDeadBodySearchMode`: what a dead person knew, the actor
+            // knows now (not a monster's).
             if let Some(known) = alife.known_infos(partner_id) {
                 for info in known {
                     self.transfer_info_portion(ACTOR, &info, true);
@@ -1779,7 +1804,7 @@ impl Core {
         self.ui_state.search.borrow_mut().take();
     }
 
-    /// What is being searched, if anything is.
+    /// Returns what is being searched, if anything is.
     pub fn search(&self) -> Option<Rc<dyn SearchPartner>> {
         self.ui_state
             .search

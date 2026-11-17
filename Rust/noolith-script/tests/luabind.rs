@@ -1,6 +1,7 @@
-//! The Rust engine against luabind itself: each `tests/*.lua` report was run through the C++
-//! engine (real luabind) to make its `.expected` file (`Rust/parity-lua.sh` does that and
-//! compares); here the Rust engine has to produce the same report.
+//! The Rust engine against luabind itself. Each `tests/*.lua` report was run
+//! through the C++ engine (real luabind) to make its `.expected` file
+//! (`Rust/parity-lua.sh` does that and compares). Here the Rust engine has to
+//! produce the same report.
 
 #![cfg(has_luajit)]
 
@@ -11,7 +12,7 @@ fn report(name: &str) -> (String, String) {
     let code = std::fs::read(format!("{folder}{name}.lua")).expect("the report's Lua file");
     let expected = std::fs::read_to_string(format!("{folder}{name}.expected"))
         .expect("the report's expected file");
-    // The engine with no game under it: the reports use no game data.
+    // The engine with no game under it, as the reports use no game data.
     let mut engine = noolith_script::Engine::new(
         Box::new(noolith_script::engine::DiskHost::default()),
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no game"),

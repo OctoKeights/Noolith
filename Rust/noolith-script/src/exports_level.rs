@@ -1,7 +1,8 @@
-//! The `level` namespace's own functions (from `ScriptObjects.cpp`'s `ExportObjects`; OpenXRay
-//! xrGame/level_script.cpp), the ones ported so far: the level's name, the game's clock and
-//! difficulty, the map's object spots. The level graph's are in `exports_ai`, the patrol paths'
-//! in `exports_patrol`.
+//! The `level` namespace's own functions ported so far, from
+//! `ScriptObjects.cpp`'s `ExportObjects` (OpenXRay xrGame/level_script.cpp):
+//! the level's name, the game's clock and difficulty, and the map's object
+//! spots. The level graph's are in `exports_ai`, and the patrol paths' in
+//! `exports_patrol`.
 
 use crate::engine::Core;
 use crate::exports_game::namespace_function;
@@ -11,8 +12,8 @@ use noolith_data::cpp::f64_to_int;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-/// A spot on the map (CMapManager's location): its hint and how many times it was added
-/// (map_has_object_spot's count).
+/// A spot on the map (`CMapManager`'s location): its hint, and how many times
+/// it was added (`map_has_object_spot`'s count).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MapSpot {
     pub hint: String,
@@ -24,7 +25,7 @@ pub struct MapSpot {
 pub type MapSpots = BTreeMap<u16, BTreeMap<String, MapSpot>>;
 
 impl Core {
-    /// The map's object spots (level.map_add_object_spot and the rest).
+    /// Returns the map's object spots (`level.map_add_object_spot` and the rest).
     pub fn map_spots(&self) -> &RefCell<MapSpots> {
         &self.map_spots
     }
@@ -38,7 +39,8 @@ fn id_arg(stack: &Stack, index: i32) -> u16 {
     f64_to_int(stack.number_lenient(index)) as u16
 }
 
-/// A `const char*` argument: nothing where no string was given (a null pointer).
+/// Returns a `const char*` argument: nothing where no string was given (a null
+/// pointer).
 fn text(stack: &Stack, index: i32) -> Option<String> {
     matches!(stack.value(index), Value::Str(_) | Value::Number(_))
         .then(|| stack.string_lenient(index))
@@ -73,7 +75,7 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
         s.push_bool(present);
         Ok(1)
     });
-    // the day of the month (level_script.cpp: split_time)
+    // The day of the month (level_script.cpp's `split_time`).
     namespace_function(lua, "level", "get_time_days", |s| {
         let day = split_time(game_time(s)).2;
         push_number(s, f64::from(day))
@@ -90,8 +92,9 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
         let difficulty = s.core().map_or(1, Core::game_difficulty);
         push_number(s, f64::from(difficulty))
     });
-    // The map's object spots (CMapManager: AddMapLocation adds a reference to a spot already
-    // there, RemoveMapLocation takes one away, HasMapLocation is the count).
+    // The map's object spots (`CMapManager`): `AddMapLocation` adds a reference to
+    // a spot already there, `RemoveMapLocation` takes one away, and
+    // `HasMapLocation` is the count.
     namespace_function(lua, "level", "map_add_object_spot", |s| {
         add_map_spot(s, false)
     });

@@ -1,30 +1,34 @@
-//! A Lua state and the two ways across its border: running Lua from Rust, and calling Rust
-//! from Lua.
+//! A Lua state and the two ways across its border: running Lua from Rust, and
+//! calling Rust from Lua.
 //!
-//! The rule that keeps the border safe: **Lua errors never cross live Rust values.** Lua code
-//! is run through protected calls only, so its errors come back as `Err`. A Rust function given
-//! to Lua returns `Result`; the trampoline turns an `Err` (or a panic) into a Lua error itself,
-//! after everything the function owned has been dropped. Exports are written as ordinary Rust
-//! and never call `lua_error`.
+//! The rule that keeps the border safe: **Lua errors never cross live Rust
+//! values.** Lua code is run through protected calls only, so its errors come
+//! back as `Err`. A Rust function given to Lua returns `Result`, and the
+//! trampoline turns an `Err` (or a panic) into a Lua error itself, after
+//! everything the function owned has been dropped. Please write exports as
+//! ordinary Rust that never calls `lua_error`.
 
 use crate::ffi::*;
 use noolith_data::text::{from_game_bytes, to_game_bytes};
 use std::ffi::{c_int, c_void, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// A Lua value brought across to Rust. Text is a game string (`noolith_data::text`).
+/// A Lua value brought across to Rust. Text is a game string
+/// (`noolith_data::text`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Value {
     Nil,
     Bool(bool),
     Number(f64),
     Str(String),
-    /// A table, function, userdata or thread: left in Lua, named by its type here.
+    /// A table, function, userdata or thread: left in Lua, and named by its type
+    /// here.
     Other(&'static str),
 }
 
-/// A Rust function Lua can call: its arguments are on the stack, it pushes its results and
-/// says how many. An `Err` becomes a Lua error with that message.
+/// A Rust function Lua can call. Its arguments are on the stack, and it pushes
+/// its results and says how many. An `Err` becomes a Lua error with that
+/// message.
 pub type RustFunction = fn(stack: &mut Stack) -> Result<i32, String>;
 
 /// The Lua stack as a called Rust function sees it.
@@ -33,17 +37,18 @@ pub struct Stack {
 }
 
 impl Stack {
-    /// How many arguments were passed (or values are on the stack).
+    /// Returns how many arguments were passed (or values are on the stack).
     pub fn top(&self) -> i32 {
         unsafe { lua_gettop(self.l) }
     }
 
-    /// The value at `index` (1 is the first argument).
+    /// Returns the value at `index` (1 is the first argument).
     pub fn value(&self, index: i32) -> Value {
         unsafe { value_at(self.l, index) }
     }
 
-    /// The number at `index`; an error naming the argument if it isn't one.
+    /// Returns the number at `index`, or an error naming the argument if it isn't
+    /// one.
     pub fn number(&self, index: i32) -> Result<f64, String> {
         match self.value(index) {
             Value::Number(n) => Ok(n),
@@ -54,7 +59,8 @@ impl Stack {
         }
     }
 
-    /// The string at `index`; an error naming the argument if it isn't one.
+    /// Returns the string at `index`, or an error naming the argument if it isn't
+    /// one.
     pub fn string(&self, index: i32) -> Result<String, String> {
         match self.value(index) {
             Value::Str(s) => Ok(s),
@@ -65,8 +71,8 @@ impl Stack {
         }
     }
 
-    /// The string at `index` as luabind takes a `const char*` (`lua_tostring`): a number is its
-    /// text, anything else is no string.
+    /// Returns the string at `index` as luabind takes a `const char*`
+    /// (`lua_tostring`): a number is its text, and anything else is no string.
     pub fn string_lenient(&self, index: i32) -> String {
         unsafe {
             if lua_type(self.l, index) != LUA_TSTRING && lua_type(self.l, index) != LUA_TNUMBER {
@@ -88,7 +94,8 @@ impl Stack {
         }
     }
 
-    /// The number at `index`, or `fallback` if nothing (or nil) was passed there.
+    /// Returns the number at `index`, or `fallback` if nothing (or nil) was passed
+    /// there.
     pub fn number_or(&self, index: i32, fallback: f64) -> Result<f64, String> {
         match self.value(index) {
             Value::Nil => Ok(fallback),
@@ -96,13 +103,13 @@ impl Stack {
         }
     }
 
-    /// The number at `index` as luabind's X-Ray build read one: whatever is there turned into a
-    /// number (a numeric string counts), 0 if it can't be.
+    /// Returns the number at `index` as luabind's X-Ray build read one: whatever is
+    /// there turned into a number (a numeric string counts), or 0 if it can't be.
     pub fn number_lenient(&self, index: i32) -> f64 {
         unsafe { lua_tonumber(self.l, index) }
     }
 
-    /// Lua's truth of the value at `index`.
+    /// Returns Lua's truth of the value at `index`.
     pub fn boolean(&self, index: i32) -> bool {
         unsafe { lua_toboolean(self.l, index) != 0 }
     }
@@ -163,25 +170,30 @@ unsafe fn push_value(l: *mut lua_State, value: &Value) {
     }
 }
 
-/// The error of an export in which a script the engine called failed (an evaluator inside
-/// `action_planner:update()`). luabind's call of the script has let go of the script's message
-/// by the time the export's caller is given the error, so what the caller gets as the error is
-/// whatever is on top of the stack: the export's last argument. Whoever catches it with the
-/// engine's traceback handler reads "(error object is not a string)".
+/// The error of an export in which a script the engine called failed (an
+/// evaluator inside `action_planner:update()`).
+///
+/// luabind's call of the script has let go of the script's message by the time
+/// the export's caller is given the error, so what the caller gets as the error
+/// is whatever is on top of the stack: the export's last argument. Whoever
+/// catches it with the engine's traceback handler reads "(error object is not a
+/// string)".
 pub(crate) const SCRIPT_ERROR: &str = "\u{1}script error";
 
-/// Every Rust function goes to Lua as this C function with the Rust function as its upvalue.
+/// Every Rust function goes to Lua as this C function, with the Rust function
+/// as its upvalue.
 unsafe extern "C-unwind" fn trampoline(l: *mut lua_State) -> c_int {
     let pointer = lua_touserdata(l, lua_upvalueindex(1));
     let function: RustFunction = std::mem::transmute::<*mut c_void, RustFunction>(pointer);
     let arguments = lua_gettop(l);
-    // Everything the function owns lives and dies inside this block; only plain bytes come out.
+    // Everything the function owns lives and dies inside this block, and only plain
+    // bytes come out.
     let outcome: Result<c_int, Vec<u8>> = {
         let mut stack = Stack { l };
         match catch_unwind(AssertUnwindSafe(|| function(&mut stack))) {
             Ok(Ok(results)) => Ok(results),
             Ok(Err(message)) if message == SCRIPT_ERROR => {
-                // What luabind raises then: its last argument (see SCRIPT_ERROR).
+                // What luabind raises then: its last argument (see `SCRIPT_ERROR`).
                 drop(message);
                 lua_settop(l, arguments);
                 if arguments == 0 {
@@ -196,8 +208,8 @@ unsafe extern "C-unwind" fn trampoline(l: *mut lua_State) -> c_int {
     finish(l, outcome)
 }
 
-/// How every trampoline ends: the results' count, or a Lua error raised with nothing but plain
-/// bytes having been alive.
+/// How every trampoline ends: the results' count, or a Lua error raised with
+/// nothing but plain bytes having been alive.
 pub(crate) unsafe fn finish(l: *mut lua_State, outcome: Result<c_int, Vec<u8>>) -> c_int {
     match outcome {
         Ok(results) => results,
@@ -222,10 +234,12 @@ pub struct LuaRef(pub(crate) c_int);
 /// X-Ray's name for the globals as a namespace.
 pub const GLOBAL_NAMESPACE: &str = "_G";
 
-/// A Lua state with the standard libraries and the class system open. Closed when dropped.
+/// A Lua state with the standard libraries and the class system open. It is
+/// closed when dropped.
 pub struct Lua {
     l: *mut lua_State,
-    /// What the state knows of its engine classes (reached from Lua's side through the registry).
+    /// What the state knows of its engine classes, reached from Lua's side through
+    /// the registry.
     _shared: Box<crate::engine_class::Shared>,
 }
 
@@ -237,8 +251,8 @@ impl Lua {
                 !l.is_null(),
                 "LuaJIT could not make a state (out of memory)"
             );
-            // openxray.ltx [lua_scripting] allow_escape_sequences = false: the games' scripts are
-            // written for that (CScriptEngine::init).
+            // openxray.ltx's [lua_scripting] `allow_escape_sequences = false`: the games'
+            // scripts are written for that (`CScriptEngine::init`).
             lj_allow_escape_sequences(0);
             luaL_openlibs(l);
             crate::class::open(l);
@@ -248,8 +262,8 @@ impl Lua {
         }
     }
 
-    /// Compiles a chunk without running it: `Err` with LuaJIT's message if it doesn't parse.
-    /// `name` is what errors call the chunk.
+    /// Compiles a chunk without running it. Returns `Err` with LuaJIT's message if
+    /// it doesn't parse. `name` is what errors call the chunk.
     pub fn check(&mut self, code: &[u8], name: &str) -> Result<(), String> {
         unsafe {
             let result = self.load(code, name);
@@ -258,7 +272,7 @@ impl Lua {
         }
     }
 
-    /// Runs a chunk and brings back what it returned.
+    /// Runs a chunk, and brings back what it returned.
     pub fn run(&mut self, code: &[u8], name: &str) -> Result<Vec<Value>, String> {
         unsafe {
             lua_settop(self.l, 0);
@@ -284,13 +298,15 @@ impl Lua {
         self.run(&to_game_bytes(code), "=code")
     }
 
-    /// Runs a script as X-Ray does: a script file is a namespace. Its globals go into a table
-    /// called `this`, stored under the namespace's name (`xr_motivator`, or `a.b` for a nested
-    /// one), with the real globals behind it. `chunk` is what errors call it
-    /// (`@scripts\\xr_motivator.script`). An empty namespace, or `_G`, runs it as plain globals.
+    /// Runs a script as X-Ray does: a script file is a namespace. Its globals go
+    /// into a table called `this`, stored under the namespace's name
+    /// (`xr_motivator`, or `a.b` for a nested one), with the real globals behind
+    /// it. `chunk` is what errors call it (`@scripts\\xr_motivator.script`). An
+    /// empty namespace, or `_G`, runs it as plain globals.
     ///
-    /// (Engine::LoadBuffer and DoFile; X-Ray's file_header_old in script_engine.cpp. The header
-    /// goes on the script's first line so its line numbers stay.)
+    /// This is `Engine::LoadBuffer` and `DoFile` (X-Ray's `file_header_old` in
+    /// script_engine.cpp). The header goes on the script's first line so that its
+    /// line numbers stay.
     pub fn run_script(&mut self, code: &[u8], chunk: &str, namespace: &str) -> Result<(), String> {
         let mut buffer: Vec<u8> = Vec::with_capacity(code.len() + 160);
         if !namespace.is_empty() && namespace != GLOBAL_NAMESPACE {
@@ -328,8 +344,9 @@ impl Lua {
         self.l
     }
 
-    /// Runs a chunk and keeps hold of the first value it returns (an object, a function, a
-    /// table), for the engine to use later. The value lives until `release`.
+    /// Runs a chunk and keeps hold of the first value it returns (an object, a
+    /// function, a table), for the engine to use later. The value lives until
+    /// `release`.
     pub fn run_ref(&mut self, code: &str) -> Result<LuaRef, String> {
         unsafe {
             lua_settop(self.l, 0);
@@ -352,9 +369,10 @@ impl Lua {
         unsafe { luaL_unref(self.l, LUA_REGISTRYINDEX, reference.0) }
     }
 
-    /// Calls an object's member by name, `object:name(arguments)`: how the engine reaches a
-    /// method a script class may have overridden (luabind's `call_member`). The script's version
-    /// is found if there is one, the engine's own if not.
+    /// Calls an object's member by name, `object:name(arguments)`: how the engine
+    /// reaches a method a script class may have overridden (luabind's
+    /// `call_member`). The script's version is found if there is one, and the
+    /// engine's own if not.
     pub fn call_member(
         &mut self,
         object: &LuaRef,
@@ -386,13 +404,13 @@ impl Lua {
         }
     }
 
-    /// Pushes a kept value; for the crate's own use.
+    /// Pushes a kept value, for the crate's own use.
     pub(crate) unsafe fn push_ref(&mut self, reference: &LuaRef) {
         lua_rawgeti(self.l, LUA_REGISTRYINDEX, reference.0);
     }
 
-    /// Leaves the compiled chunk on the stack, or the error's text in `Err` (the stack as it was
-    /// plus the message, which the caller clears).
+    /// Leaves the compiled chunk on the stack, or returns the error's text in `Err`
+    /// (the stack as it was plus the message, which the caller clears).
     unsafe fn load(&mut self, code: &[u8], name: &str) -> Result<(), String> {
         let name = CString::new(name).unwrap_or_else(|_| CString::new("?").expect("no NUL"));
         if luaL_loadbuffer(self.l, code.as_ptr().cast(), code.len(), name.as_ptr()) != 0 {
@@ -440,7 +458,7 @@ mod tests {
                 Value::Other("table")
             ]
         );
-        // It is LuaJIT: the jit and bit libraries are there.
+        // It is LuaJIT, so the jit and bit libraries are there.
         assert_eq!(
             lua.run_str("return type(jit), bit.band(12, 10)").unwrap(),
             vec![Value::Str("table".into()), Value::Number(8.0)]
@@ -476,7 +494,8 @@ mod tests {
     }
 
     fn shout(stack: &mut Stack) -> Result<i32, String> {
-        // Owns a String while it fails: the trampoline must drop it before raising the error.
+        // Owns a String while it fails, so the trampoline must drop it before raising
+        // the error.
         let text = stack.string(1)?;
         if text.is_empty() {
             return Err(format!("nothing to shout ({} arguments)", stack.top()));
@@ -550,7 +569,7 @@ mod tests {
         let mut lua = Lua::new();
         lua.run_script(b"value = 5\nfunction double(x) return x * 2 end\nclass \"thing\"\nfunction thing:__init() self.name = script_name() end\n", "@scripts\\first.script", "first")
             .unwrap();
-        // Its globals are in its table, not the real globals; its classes too.
+        // Its globals are in its table, not the real globals, and so are its classes.
         assert_eq!(
             lua.run_str("return first.value, first.double(4), value, type(first.thing), type(thing), first.thing().name").unwrap(),
             vec![Value::Number(5.0), Value::Number(8.0), Value::Nil, Value::Str("userdata".into()), Value::Str("nil".into()), Value::Str("first".into())]
@@ -593,7 +612,7 @@ mod tests {
     #[test]
     fn game_text_keeps_its_bytes() {
         let mut lua = Lua::new();
-        // A Windows-1251 word as the games' files have it: not UTF-8.
+        // A Windows-1251 word as the games' files have it, which is not UTF-8.
         let code: Vec<u8> = [
             b"return '".as_slice(),
             &[0xC7, 0xEE, 0xED, 0xE0],

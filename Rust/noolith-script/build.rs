@@ -1,12 +1,14 @@
-// Links LuaJIT. NOOLITH_LUAJIT_LIB_DIR names the folder with the static library (libluajit.a,
-// or luajit.lib / lua51.lib on Windows): it is linked into the programs built here, but not
-// bundled into a static library built on this crate (noolith-ffi), so a program linking that
-// library links LuaJIT once, its own.
+// Links LuaJIT. `NOOLITH_LUAJIT_LIB_DIR` names the folder with the static
+// library (libluajit.a, or luajit.lib or lua51.lib on Windows). It is linked
+// into the programs built here, but not bundled into a static library built on
+// this crate (noolith-ffi), so a program linking that library links LuaJIT
+// once, its own.
 //
-// With NOOLITH_LUAJIT_EXTERNAL=1 and no NOOLITH_LUAJIT_LIB_DIR, the engine is built and no
-// LuaJIT is linked: the program linking it has one (Unreal's build sets it: its NoolithScript
-// module compiles LuaJIT and exports its API). Without either the crate builds with nothing in
-// it, so the rest of the workspace still builds and tests where LuaJIT isn't to hand.
+// With `NOOLITH_LUAJIT_EXTERNAL=1` and no `NOOLITH_LUAJIT_LIB_DIR`, the engine
+// is built and no LuaJIT is linked: the program linking it has one. Unreal's
+// build sets it, as its NoolithScript module compiles LuaJIT and exports its
+// API. Without either, the crate builds with nothing in it, so the rest of the
+// workspace still builds and tests where LuaJIT isn't to hand.
 use std::path::Path;
 
 fn main() {

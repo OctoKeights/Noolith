@@ -1,7 +1,7 @@
-//! `ini_file` as the scripts see it (`ScriptIni.h` and `ExportIni` in ScriptExports.cpp;
-//! OpenXRay xrServerEntities/script_ini_file.cpp): an ini the engine opened from the configs
-//! folder, one it was given (`system_ini`, a server object's `spawn_ini`) or one made from text
-//! (`create_ini_file`).
+//! `ini_file` as the scripts see it (`ScriptIni.h` and `ExportIni` in
+//! ScriptExports.cpp; OpenXRay xrServerEntities/script_ini_file.cpp): an ini
+//! the engine opened from the configs folder, one it was given (`system_ini`, a
+//! server object's `spawn_ini`), or one made from text (`create_ini_file`).
 
 use crate::engine::SharedIni;
 use crate::engine_class::ScriptClass;
@@ -12,7 +12,7 @@ use noolith_data::text::{atof, strtol};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// CScriptIniFile.
+/// `CScriptIniFile`.
 #[derive(Clone)]
 pub struct ScriptIni {
     pub ini: SharedIni,
@@ -27,7 +27,7 @@ impl ScriptIni {
         }
     }
 
-    /// The value of a line that has to be there.
+    /// Returns the value of a line that has to be there.
     fn value(&self, section: Option<&str>, line: Option<&str>) -> Result<Option<String>, String> {
         let ini = self.ini.borrow();
         let Some(section) = section.filter(|s| ini.section_exist(s)) else {
@@ -47,7 +47,7 @@ impl ScriptIni {
     }
 }
 
-/// A text argument as luabind gives a `const char*`: nil is no text.
+/// Returns a text argument as luabind gives a `const char*`: nil is no text.
 fn text(stack: &mut Stack, index: i32) -> Option<String> {
     match stack.value(index) {
         Value::Str(s) => Some(s),
@@ -61,15 +61,16 @@ fn push_text(stack: &mut Stack, value: Option<String>) -> Result<i32, String> {
     Ok(1)
 }
 
-/// The section and the line a reader was called with, and the value there.
+/// Returns the section and the line a reader was called with, and the value
+/// there.
 fn read(this: &mut ScriptIni, stack: &mut Stack) -> Result<Option<String>, String> {
     let (section, line) = (text(stack, 2), text(stack, 3));
     this.value(section.as_deref(), line.as_deref())
 }
 
 fn open(stack: &mut Stack) -> Result<ScriptIni, String> {
-    // ini_file("misc\\file.ltx"): from the configs folder ($game_config$);
-    // ini_file("$game_config$", "misc\\file.ltx") the same.
+    // `ini_file("misc\\file.ltx")` is from the configs folder ($game_config$), and
+    // `ini_file("$game_config$", "misc\\file.ltx")` is the same.
     let file = if stack.top() >= 3 {
         text(stack, 3)
     } else {
@@ -96,7 +97,7 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
             Ok(1)
         })
         .method("line_count", |this, s| {
-            // R_ASSERT3_CURE: a missing section counts as empty
+            // `R_ASSERT3_CURE`: a missing section counts as empty.
             let section = text(s, 2);
             let ini = this.ini.borrow();
             let count = section.filter(|section| ini.section_exist(section)).map_or(0, |section| ini.line_count(&section));
@@ -121,7 +122,8 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
             Ok(1)
         })
         .method("r_line", |this, s| {
-            // (section, line number) -> whether there is such a line, its name, its value
+            // (section, line number) gives whether there is such a line, its name and its
+            // value.
             let section = text(s, 2);
             let index = s.number_lenient(3);
             let ini = this.ini.borrow();
@@ -168,7 +170,7 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
     Ok(())
 }
 
-/// r_string_wq / r_string_wb: the value without the quotes round it.
+/// `r_string_wq` and `r_string_wb`: the value without the quotes round it.
 fn string_without_quotes(this: &mut ScriptIni, stack: &mut Stack) -> Result<i32, String> {
     let mut out = read(this, stack)?.unwrap_or_default();
     if out.ends_with('"') {

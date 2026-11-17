@@ -1,12 +1,13 @@
-//! Compiles every `.script` file under the given folders with LuaJIT through the Rust engine
-//! and says how many don't parse. A first check of the games' scripts against the new engine.
+//! Compiles every `.script` file under the given folders with LuaJIT through
+//! the Rust engine, and says how many don't parse. A first check of the games'
+//! scripts against the new engine.
 //!
-//!   noolith-lua-check <scripts folder>...
-//!   noolith-lua-check --run <scripts folder>...
+//!     noolith-lua-check <scripts folder>...
+//!     noolith-lua-check --run <scripts folder>...
 //!
-//! With `--run` each folder's scripts are also run as namespaces in one state (in name order,
-//! `_g.script` first), to see how many get through their top level with what the engine has so
-//! far, and what the others miss most.
+//! With `--run`, each folder's scripts are also run as namespaces in one state
+//! (in name order, `_g.script` first), to see how many get through their top
+//! level with what the engine has so far, and what the others miss most.
 
 #[cfg(has_luajit)]
 fn main() {
@@ -64,9 +65,9 @@ fn main() {
         println!("{folder}: {} scripts, {failed} don't compile", files.len());
         failed_any |= failed > 0;
         if run {
-            // One engine per game over the folder the scripts are in: the placeholders for what
-            // isn't ported, _g first as the engine loads it before anything else, then every
-            // script's top level.
+            // One engine per game, over the folder the scripts are in: the placeholders for
+            // what isn't ported, then `_g` first, as the engine loads it before anything
+            // else, then every script's top level.
             let host = noolith_script::engine::DiskHost::default();
             let lines = host.lines.clone();
             let data_dir = Path::new(folder)

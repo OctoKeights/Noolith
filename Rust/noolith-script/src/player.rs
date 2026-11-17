@@ -1,14 +1,17 @@
 //! The player's game around the script engine: the port of what
-//! `Source/NoolithScript/Private/NoolithScriptEngine.cpp` (FNoolithScriptEngine and its
-//! FPersistentGame) did in plain C++ for Unreal. The actor, the item catalogue, the hands, the
-//! items lying in the levels and the ballistics outlive the script engine, which starts over
-//! with every level built, so they are a [`PlayerGame`] of their own that each level's engine is
-//! attached to. Here too: the actor's frame, the weapon's frame with its sounds, hits, the
-//! player's status, picking things up, the use key and its tip, and the UI's input sent to the
-//! main menu or to the game's dialogs.
+//! `Source/NoolithScript/Private/NoolithScriptEngine.cpp`
+//! (`FNoolithScriptEngine` and its `FPersistentGame`) did in plain C++ for
+//! Unreal.
 //!
-//! Positions and directions are X-Ray's (metres, left-handed, Y up), speeds m/s, angles radians:
-//! the front end converts.
+//! The actor, the item catalogue, the hands, the items lying in the levels and
+//! the ballistics outlive the script engine, which starts over with every level
+//! built, so they are a [`PlayerGame`] of their own that each level's engine is
+//! attached to. Here too are the actor's frame, the weapon's frame with its
+//! sounds, hits, the player's status, picking things up, the use key and its
+//! tip, and the UI's input sent to the main menu or to the game's dialogs.
+//!
+//! Positions and directions are X-Ray's (metres, left-handed, Y up), speeds are
+//! m/s and angles radians. The front end converts them.
 
 use crate::engine::Core;
 use noolith_data::game::actor::{Actor, ActorCondition, Item, Motion};
@@ -24,33 +27,35 @@ use std::rc::{Rc, Weak};
 
 pub type ActorRef = Rc<RefCell<Actor>>;
 
-/// The player of the game being played (FPersistentGame).
+/// The player of the game being played (`FPersistentGame`).
 pub struct PlayerGame {
     data_dir: String,
-    /// <data>/configs, or <data>/config where that is what the data has (as the engine's)
+    /// <data>/configs, or <data>/config where that is what the data has (as the
+    /// engine's).
     config_dir: String,
     system_ini: Rc<Ini>,
     catalogue: Rc<ItemCatalogue>,
     actor: RefCell<Option<ActorRef>>,
-    /// the hands and the item in them
+    /// The hands, and the item in them.
     hud: RefCell<PlayerHud>,
     ballistics: BallisticsConfig,
     difficulty: Cell<Difficulty>,
-    /// seconds the weapon has been updated (aim bullets)
+    /// The seconds the weapon has been updated (aim bullets).
     weapon_time: Cell<f32>,
     last_moving: Cell<bool>,
     last_sprinting: Cell<bool>,
     last_hud_state: Cell<HudState>,
-    /// alife.ltx's time_factor: game seconds a real second
+    /// alife.ltx's `time_factor`: game seconds a real second.
     time_factor: f32,
-    /// world items thrown out of the inventory, for the front end to place
+    /// World items thrown out of the inventory, for the front end to place.
     dropped: RefCell<Vec<u32>>,
-    /// the items lying in the levels
+    /// The items lying in the levels.
     world: RefCell<World>,
-    /// the use key since the last look
+    /// The use key since the last look.
     use_requested: Cell<bool>,
     pickup_candidate: Cell<u32>,
-    /// the engine's game UI the drop and use callbacks are on (to know when to set them again)
+    /// The engine's game UI the drop and use callbacks are on, to know when to set
+    /// them again.
     attached_to: RefCell<Weak<noolith_data::ui::game::GameUi>>,
 }
 
@@ -63,12 +68,12 @@ pub struct ActorMotion {
     pub jumped: bool,
 }
 
-/// The shooter as the weapon's dispersion sees it (X-Ray's units).
+/// The shooter as the weapon's dispersion sees it, in X-Ray's units.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShooterMotion {
-    /// m/s
+    /// In m/s.
     pub velocity: f32,
-    /// rad/s
+    /// In rad/s.
     pub angular_velocity: f32,
     pub crouch: bool,
     pub accelerated: bool,
@@ -82,12 +87,14 @@ pub struct WeaponSoundPlay {
     pub delay: f32,
 }
 
-/// What the weapon did this frame (FNoolithWeaponFrame), for the front end to show and play.
+/// What the weapon did this frame (`FNoolithWeaponFrame`), for the front end to
+/// show and play.
 #[derive(Clone, Debug, Default)]
 pub struct WeaponFrameOut {
     pub sounds: Vec<WeaponSoundPlay>,
     pub shots: Vec<Shot>,
-    /// a shot was fired (not a knife's blow): the flash, smoke and shell below
+    /// True when a shot was fired (not a knife's blow): the flash, smoke and shell
+    /// below.
     pub shot: bool,
     pub flame_particles: String,
     pub smoke_particles: String,
@@ -96,17 +103,18 @@ pub struct WeaponFrameOut {
     pub light_color: [f32; 3],
     pub light_range: f32,
     pub light_time: f32,
-    /// the view turned by the recoil this frame, radians
+    /// The view turned by the recoil this frame, in radians.
     pub recoil_pitch: f32,
     pub recoil_yaw: f32,
     pub zoomed: bool,
-    /// the scope's field of view when zoomed, degrees (0: none)
+    /// The scope's field of view when zoomed, in degrees (0 for none).
     pub zoom_fov: f32,
-    /// the scope's picture is over the screen: the hands and the weapon aren't drawn
+    /// True when the scope's picture is over the screen, and the hands and the
+    /// weapon aren't drawn.
     pub scope_shown: bool,
 }
 
-/// The player's condition (FNoolithActorStatus).
+/// The player's condition (`FNoolithActorStatus`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ActorStatus {
     pub health: f32,
@@ -124,13 +132,14 @@ fn atof(text: &str) -> f32 {
 }
 
 impl PlayerGame {
-    /// The player of a converted game's data folder: its system.ltx with the item configs, the
-    /// catalogue on it, the hands (actor_hud), the ballistics (bullet_manager; Shadow of
-    /// Chernobyl's rule when manifest.json says so), alife.ltx's time factor. No actor yet.
+    /// Opens the player of a converted game's data folder: its system.ltx with the
+    /// item configs, the catalogue on it, the hands (`actor_hud`), the ballistics
+    /// (`bullet_manager`, with Shadow of Chernobyl's rule when manifest.json says
+    /// so) and alife.ltx's time factor. There is no actor yet.
     pub fn open(data_dir: &str) -> Rc<PlayerGame> {
         let dir = data_dir.trim_end_matches(['/', '\\']).replace('\\', "/");
-        // (The C++ read <data>/configs only; the engine takes <data>/config when there's no
-        // configs/system.ltx, and so does this.)
+        // The C++ read <data>/configs only. The engine takes <data>/config when there's
+        // no configs/system.ltx, and so does this.
         let mut config_dir = format!("{dir}/configs");
         if !std::path::Path::new(&format!("{config_dir}/system.ltx")).exists()
             && std::path::Path::new(&format!("{dir}/config/system.ltx")).exists()
@@ -203,7 +212,7 @@ impl PlayerGame {
         self.actor.borrow().is_some()
     }
 
-    /// MakeNewActor: a new game's actor, at the difficulty set.
+    /// `MakeNewActor`: makes a new game's actor, at the difficulty set.
     fn make_new_actor(&self) -> ActorRef {
         let actor = Rc::new(RefCell::new(Actor::default()));
         let configs = format!("{}/", self.config_dir);
@@ -217,8 +226,8 @@ impl PlayerGame {
         actor
     }
 
-    /// NoolithActor: the actor, made for a new game when there's none, and handed to the
-    /// engine's game UI (with what dropping and the use key do).
+    /// `NoolithActor`: returns the actor, made for a new game when there's none,
+    /// and handed to the engine's game UI with what dropping and the use key do.
     pub fn actor_for(self: &Rc<Self>, core: Option<&Core>) -> ActorRef {
         let actor = match self.actor() {
             Some(actor) => actor,
@@ -238,8 +247,8 @@ impl PlayerGame {
             .upgrade()
             .is_some_and(|ui| Rc::ptr_eq(&ui, &game_ui));
         if !same || !attached {
-            // Thrown out of the inventory: in front of the actor, a little off the ground (it
-            // falls from there).
+            // Thrown out of the inventory: in front of the actor, a little off the ground
+            // (it falls from there).
             let game = Rc::downgrade(self);
             *game_ui.on_drop_item.borrow_mut() = Some(Rc::new(move |item: &Item| {
                 let Some(game) = game.upgrade() else { return };
@@ -267,7 +276,7 @@ impl PlayerGame {
         actor
     }
 
-    /// NewGameActor: a new game's actor, the levels' items cleared.
+    /// `NewGameActor`: a new game's actor, with the levels' items cleared.
     pub fn new_game_actor(self: &Rc<Self>, core: Option<&Core>) {
         self.make_new_actor();
         self.dropped.borrow_mut().clear();
@@ -279,7 +288,8 @@ impl PlayerGame {
         self.actor_for(core);
     }
 
-    /// SetActorJson: a saved actor over a new game's (its profile and the condition's rates).
+    /// `SetActorJson`: a saved actor over a new game's (its profile and the
+    /// condition's rates).
     pub fn set_actor_json(self: &Rc<Self>, core: Option<&Core>, json: &str) -> bool {
         let actor = self.make_new_actor();
         let read = actor.borrow_mut().from_json(json, &self.catalogue);
@@ -297,8 +307,8 @@ impl PlayerGame {
             .unwrap_or_default()
     }
 
-    /// UpdateActor: where the player is, which way they face (X-Ray's heading), how they move;
-    /// the actor's condition runs at the game's time factor.
+    /// `UpdateActor`: where the player is, which way they face (X-Ray's heading)
+    /// and how they move. The actor's condition runs at the game's time factor.
     pub fn update_actor(
         self: &Rc<Self>,
         core: Option<&Core>,
@@ -323,7 +333,7 @@ impl PlayerGame {
             };
             a.update(delta_seconds * self.time_factor, delta_seconds, &m);
         }
-        // (The weapon and the hands follow in update_weapon.)
+        // The weapon and the hands follow in `update_weapon`.
         if let Some(core) = core.filter(|core| core.has_game_ui()) {
             // "You're too tired / overloaded to move" on the HUD.
             core.game_ui().show_move_attempt(motion.moving);
@@ -332,8 +342,9 @@ impl PlayerGame {
         self.last_sprinting.set(motion.sprinting);
     }
 
-    /// UpdateWeapon: the weapon's frame (fire, reload, the hands), its sounds and what to show.
-    /// `view_fov` is the view's field of view in degrees, for the crosshair (0: unknown).
+    /// `UpdateWeapon`: runs the weapon's frame (fire, reload, the hands), and
+    /// returns its sounds and what to show. `view_fov` is the view's field of view
+    /// in degrees, for the crosshair (0 for unknown).
     pub fn update_weapon(
         self: &Rc<Self>,
         core: Option<&Core>,
@@ -345,7 +356,8 @@ impl PlayerGame {
     ) -> WeaponFrameOut {
         let mut out = WeaponFrameOut::default();
         let actor = self.actor_for(core);
-        // g_game_difficulty (the options): the actor's immunities and its weapons' hit power.
+        // `g_game_difficulty` (the options): the actor's immunities and its weapons'
+        // hit power.
         if let Some(core) = core {
             let d = match core.game_difficulty().clamp(0, 3) {
                 0 => Difficulty::Novice,
@@ -416,8 +428,8 @@ impl PlayerGame {
                 self.last_moving.get(),
                 self.last_sprinting.get(),
             );
-            // The hands' changes of state sound as the weapon's (snd_draw, snd_holster,
-            // snd_reload).
+            // The hands' changes of state sound as the weapon's (`snd_draw`, `snd_holster`,
+            // `snd_reload`).
             let hud_state = hud.state();
             if hud_state != self.last_hud_state.get() && hud.current().is_some() {
                 let active = actor.borrow().active_item();
@@ -458,7 +470,8 @@ impl PlayerGame {
             out.light_range = p.light_range;
             out.light_time = p.light_time;
         }
-        // The recoil this frame: X-Ray turns the view up by the climb (CWeaponShotEffector::ChangeHP).
+        // The recoil this frame: X-Ray turns the view up by the climb
+        // (`CWeaponShotEffector::ChangeHP`).
         {
             let mut a = actor.borrow_mut();
             let recoil = a.weapon.recoil();
@@ -472,8 +485,8 @@ impl PlayerGame {
             Some(p) if out.zoomed => p.zoom_fov(addons),
             _ => 0.0,
         };
-        // The scope's picture is over the screen: the hands and the weapon aren't drawn
-        // (CWeapon::need_renderable).
+        // The scope's picture is over the screen, so the hands and the weapon aren't
+        // drawn (`CWeapon::need_renderable`).
         out.scope_shown =
             core.is_some_and(|core| core.has_game_ui() && core.game_ui().is_scope_shown());
         // The crosshair spreads by the view's field of view.
@@ -483,21 +496,23 @@ impl PlayerGame {
         out
     }
 
-    /// ReleaseWeapon: the fire key let go (through the game's UI, which holds the keys).
+    /// `ReleaseWeapon`: the fire key is let go (through the game's UI, which holds
+    /// the keys).
     pub fn release_weapon(&self, core: Option<&Core>) {
         if let Some(core) = core.filter(|core| core.game_actor().is_some()) {
             core.game_ui().release_weapon();
         }
     }
 
-    /// HitActor: the player hit; their condition after it.
+    /// `HitActor`: the player is hit. Returns their condition after it.
     pub fn hit_actor(self: &Rc<Self>, core: Option<&Core>, hit: &Hit) -> ActorStatus {
         let actor = self.actor_for(core);
         actor.borrow_mut().take_hit(hit);
         self.actor_status()
     }
 
-    /// GetActorHitProbability: how likely a shot at the player is to hit (1 with no actor).
+    /// `GetActorHitProbability`: returns how likely a shot at the player is to hit
+    /// (1 with no actor).
     pub fn hit_probability(&self) -> f32 {
         self.actor()
             .map_or(1.0, |actor| actor.borrow().hit_probability())
@@ -510,7 +525,7 @@ impl PlayerGame {
         }
     }
 
-    /// GetActorStatus
+    /// `GetActorStatus`.
     pub fn actor_status(&self) -> ActorStatus {
         let Some(actor) = self.actor() else {
             return ActorStatus::default();
@@ -525,14 +540,15 @@ impl PlayerGame {
             radiation: c.radiation,
             weight,
             max_weight,
-            // CActor::CanWalk: out of breath, or more than half again too heavy.
+            // `CActor::CanWalk`: out of breath, or more than half again too heavy.
             cant_walk: c.is_cant_walk() || weight > max_weight + 10.0,
             cant_sprint: c.is_cant_sprint() || weight > max_weight,
             dead: c.is_dead(),
         }
     }
 
-    /// SetGameUiActive: the game's UI on (the actor handed to it) or off (its dialogs closed).
+    /// `SetGameUiActive`: turns the game's UI on (the actor handed to it) or off
+    /// (its dialogs closed).
     pub fn set_game_ui_active(self: &Rc<Self>, core: &Core, active: bool) {
         if active {
             self.actor_for(Some(core));
@@ -542,7 +558,8 @@ impl PlayerGame {
         core.set_game_ui_active(active);
     }
 
-    /// GameUiKey: a game key (inventory, PDA, the weapon's keys) while a level is played.
+    /// `GameUiKey`: a game key (inventory, PDA, the weapon's keys) while a level is
+    /// played.
     pub fn game_ui_key(self: &Rc<Self>, core: &Core, dik: i32, down: bool) -> bool {
         if !core.is_game_ui_active() || core.is_main_menu_active() {
             return false;
@@ -563,12 +580,12 @@ impl PlayerGame {
         }
     }
 
-    /// TakeDroppedItems: the world items thrown out since the last call.
+    /// `TakeDroppedItems`: returns the world items thrown out since the last call.
     pub fn take_dropped(&self) -> Vec<u32> {
         std::mem::take(&mut *self.dropped.borrow_mut())
     }
 
-    /// SetWorldLevel: the level whose items are lying about.
+    /// `SetWorldLevel`: sets the level whose items are lying about.
     pub fn set_world_level(&self, level: &str) {
         self.world
             .borrow_mut()
@@ -577,8 +594,8 @@ impl PlayerGame {
         self.pickup_candidate.set(0);
     }
 
-    /// UpdatePickup: the item the player could pick up now (0: none), among those `visible`
-    /// says can be seen; the HUD's pick-up icon follows it.
+    /// `UpdatePickup`: returns the item the player could pick up now (0 for none),
+    /// among those `visible` says can be seen. The HUD's pick-up icon follows it.
     pub fn update_pickup(
         &self,
         core: Option<&Core>,
@@ -622,8 +639,8 @@ impl PlayerGame {
         self.use_requested.replace(false)
     }
 
-    /// ShowUseTip: the HUD's tip for what the player looks at (65535: nothing), else the
-    /// pick-up's.
+    /// `ShowUseTip`: the HUD's tip for what the player looks at (65535 for
+    /// nothing), or else the pick-up's.
     pub fn show_use_tip(&self, core: &Core, looked_at: u16) {
         if !core.has_game_ui() {
             return;
@@ -642,7 +659,8 @@ impl PlayerGame {
         hud.set_use_tip(&tip);
     }
 
-    /// PickUp: a world item into the player's things; false if it can't be taken.
+    /// `PickUp`: puts a world item into the player's things. Returns false if it
+    /// can't be taken.
     pub fn pick_up(self: &Rc<Self>, core: Option<&Core>, id: u32) -> bool {
         let actor = self.actor_for(core);
         let Some(item) = self.world.borrow().find(id).cloned() else {
@@ -662,7 +680,7 @@ impl PlayerGame {
         self.world.borrow().to_json()
     }
 
-    /// SetWorldJson: the levels' items as saved (empty: none).
+    /// `SetWorldJson`: sets the levels' items as saved (empty for none).
     pub fn set_world_json(&self, json: &str) -> bool {
         self.dropped.borrow_mut().clear();
         self.pickup_candidate.set(0);
@@ -673,16 +691,19 @@ impl PlayerGame {
         self.world.borrow_mut().from_json(json)
     }
 
-    /// IsWeaponShown: the hands may show the weapon (the scripts haven't hidden or blocked it).
+    /// `IsWeaponShown`: whether the hands may show the weapon (the scripts haven't
+    /// hidden or blocked it).
     pub fn weapon_shown(core: Option<&Core>) -> bool {
         core.is_none_or(|core| core.weapon_shown() && !core.weapon_blocked())
     }
 }
 
-/// The UI's input (FNoolithScriptEngine::Ui*): the main menu when it is up, else the game's
-/// dialogs while a level is played. Each returns true if the UI took it.
+/// The UI's input (`FNoolithScriptEngine::Ui*`): the main menu when it is up,
+/// or else the game's dialogs while a level is played. Each returns true if the
+/// UI took it.
 impl Core {
-    /// The game's dialogs while a level is played and the main menu isn't up.
+    /// Returns the game's dialogs while a level is played and the main menu isn't
+    /// up.
     fn game_dialogs(&self) -> Option<Rc<noolith_data::ui::game::GameUi>> {
         (!self.is_main_menu_active() && self.is_game_ui_active() && self.game_actor().is_some())
             .then(|| self.game_ui())
@@ -740,7 +761,7 @@ impl Core {
             .is_some_and(|game| game.any_dialog() && game.holder.on_text_input(text))
     }
 
-    /// UiNeedsCursor: the main menu's dialogs, or a game dialog open.
+    /// `UiNeedsCursor`: the main menu's dialogs, or a game dialog open.
     pub fn ui_needs_cursor(&self) -> bool {
         if self.is_main_menu_active() {
             return self.main_menu().holder.need_cursor();
@@ -748,7 +769,8 @@ impl Core {
         PlayerGame::is_game_dialog_open(self)
     }
 
-    /// GetMenuMusic: the main menu's tracks, and whether they play in a random order.
+    /// `GetMenuMusic`: returns the main menu's tracks, and whether they play in a
+    /// random order.
     pub fn menu_music(&self) -> (Vec<String>, bool) {
         if self.ui.borrow().is_none() {
             return (Vec::new(), false);

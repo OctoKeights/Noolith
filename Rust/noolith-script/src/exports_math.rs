@@ -1,7 +1,7 @@
-//! The maths classes besides `vector` (`ExportMath` in ScriptExports.cpp; OpenXRay
-//! xrServerEntities/script_fvector_script.cpp, script_fcolor_script.cpp,
-//! script_flags_script.cpp): `vector2`, `Fbox`, `Frect`, `fcolor`, `flags8`, `flags16`,
-//! `flags32`.
+//! The maths classes besides `vector` (`ExportMath` in ScriptExports.cpp;
+//! OpenXRay xrServerEntities/script_fvector_script.cpp,
+//! script_fcolor_script.cpp and script_flags_script.cpp): `vector2`, `Fbox`,
+//! `Frect`, `fcolor`, `flags8`, `flags16` and `flags32`.
 
 use crate::engine_class::ScriptClass;
 use crate::exports::{quiet, QUIET};
@@ -28,12 +28,13 @@ fn float(stack: &Stack, index: i32) -> f32 {
     stack.number_lenient(index) as f32
 }
 
-/// The object a method was called on; a wrong one makes the call quiet.
+/// Returns the object a method was called on. A wrong one makes the call quiet.
 fn this<T: ScriptClass + Clone>(stack: &Stack) -> Result<T, String> {
     stack.get::<T>(1).map_err(|_| QUIET.to_string())
 }
 
-/// A method that changes its object and returns it (luabind's `return_reference_to<1>`).
+/// A method that changes its object and returns it (luabind's
+/// `return_reference_to<1>`).
 fn changed<T: ScriptClass>(stack: &mut Stack, value: T) -> Result<i32, String> {
     stack.put(1, value).map_err(|_| QUIET.to_string())?;
     stack.push_copy(1);
@@ -64,7 +65,7 @@ macro_rules! field {
 /// A flags class of one width.
 macro_rules! flags_class {
     ($lua:expr, $ty:ident, $int:ty, $name:literal) => {{
-        // A number as luabind hands it to a method taking the width's integer.
+        // Returns a number as luabind hands it to a method taking the width's integer.
         fn mask(stack: &Stack, index: i32) -> $int {
             (stack.number_lenient(index) as i64) as $int
         }

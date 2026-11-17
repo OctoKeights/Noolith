@@ -1,6 +1,6 @@
-//! X-Ray's vector as the scripts use it (the port of `Fvector` in
-//! `Source/NoolithScript/Private/Core/ScriptMath.h`; xrCore `_vector3d.h`). Single precision, as
-//! the engine's.
+//! X-Ray's vector as the scripts use it, the port of `Fvector` in
+//! `Source/NoolithScript/Private/Core/ScriptMath.h` (xrCore `_vector3d.h`).
+//! Single precision, as the engine's is.
 
 /// `Fvector`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -10,7 +10,8 @@ pub struct Fvector {
     pub z: f32,
 }
 
-/// C's `FLT_EPSILON`, X-Ray's `EPS_S`-like floor for a length worth dividing by.
+/// C's `FLT_EPSILON`: X-Ray's `EPS_S`-like floor for a length worth dividing
+/// by.
 const FLT_EPSILON: f32 = 1.192_092_896e-07;
 
 impl Fvector {
@@ -82,9 +83,9 @@ impl Fvector {
             self
         }
     }
-    /// A random direction (Fvector::random_dir): drawn from one generator for the whole program,
-    /// seeded as the C++'s, the three numbers in the order its compilers draw a call's
-    /// arguments (the last first).
+    /// Returns a random direction (`Fvector::random_dir`), drawn from one generator
+    /// for the whole program and seeded as the C++'s is. The three numbers are
+    /// drawn in the order its compilers draw a call's arguments (the last first).
     pub fn random_dir() -> Fvector {
         RANDOM_DIR.with(|random| {
             let mut random = random.borrow_mut();
@@ -107,7 +108,7 @@ impl Fvector {
             self
         }
     }
-    /// Normalizes in place and gives the length it had.
+    /// Normalizes in place, and returns the length it had.
     pub fn normalize_magnitude(&mut self) -> f32 {
         let m = self.magnitude();
         if m > FLT_EPSILON {
@@ -115,7 +116,7 @@ impl Fvector {
         }
         m
     }
-    /// `_vector3d.h`'s align: the main axis kept, the others zeroed.
+    /// `_vector3d.h`'s `align`: the main axis kept, and the others zeroed.
     pub fn align(self) -> Fvector {
         let (ax, ay, az) = (self.x.abs(), self.y.abs(), self.z.abs());
         if ax >= ay && ax >= az {
@@ -126,7 +127,7 @@ impl Fvector {
             Fvector::new(0.0, 0.0, if self.z > 0.0 { 1.0 } else { -1.0 })
         }
     }
-    /// Each component held within plus and minus `limit`'s.
+    /// Returns each component held within plus and minus `limit`'s.
     pub fn clamp(self, limit: Fvector) -> Fvector {
         Fvector::new(
             (-limit.x).max(limit.x.min(self.x)),
@@ -199,14 +200,14 @@ impl Fvector {
     pub fn distance_to(self, o: Fvector) -> f32 {
         self.distance_to_sqr(o).sqrt()
     }
-    /// The heading of the direction.
+    /// Returns the heading of the direction.
     pub fn get_h(self) -> f32 {
         if self.x.abs() < 1e-7 && self.z.abs() < 1e-7 {
             return 0.0;
         }
         (-self.x).atan2(self.z) * -1.0
     }
-    /// The pitch of the direction.
+    /// Returns the pitch of the direction.
     pub fn get_p(self) -> f32 {
         if self.x.abs() < 1e-7 && self.z.abs() < 1e-7 {
             return if self.y > 0.0 {
@@ -244,7 +245,8 @@ impl Fvector {
 mod tests {
     #[test]
     fn random_directions_are_the_cpp_ones() {
-        // What GCC's build of the C++ draws first (seed 0x5eed, the last argument first).
+        // What GCC's build of the C++ draws first (seed 0x5eed, the last argument
+        // first).
         let want = [
             [0.630119801f32, 0.529392719, -0.56806016],
             [-0.954360545, -0.2866126, 0.0839588046],
@@ -287,21 +289,21 @@ mod tests {
     }
 }
 
-/// Fvector2 (xrCore/_vector2.h), the scripts' `vector2`.
+/// `Fvector2` (xrCore/_vector2.h), the scripts' `vector2`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fvector2 {
     pub x: f32,
     pub y: f32,
 }
 
-/// Fbox, the scripts' `Fbox`.
+/// `Fbox`, the scripts' `Fbox`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fbox {
     pub min: Fvector,
     pub max: Fvector,
 }
 
-/// Frect, the scripts' `Frect`.
+/// `Frect`, the scripts' `Frect`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Frect {
     pub x1: f32,
@@ -310,7 +312,7 @@ pub struct Frect {
     pub y2: f32,
 }
 
-/// Fcolor, the scripts' `fcolor`.
+/// `Fcolor`, the scripts' `fcolor`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fcolor {
     pub r: f32,
@@ -330,8 +332,8 @@ impl Fcolor {
     }
 }
 
-/// Flags<T> (xrCore/_flags.h), the scripts' `flags8`, `flags16` and `flags32`: the bits, kept
-/// in the width of the class.
+/// `Flags<T>` (xrCore/_flags.h), the scripts' `flags8`, `flags16` and
+/// `flags32`: the bits, kept in the width of the class.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags8(pub u8);
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

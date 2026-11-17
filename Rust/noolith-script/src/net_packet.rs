@@ -1,6 +1,7 @@
-//! NET_Packet (the port of `NetPacket` in `ServerObjects.h`/`ServerObjects.cpp`; OpenXRay
-//! xrCore/NET_utils.cpp) and its export as `net_packet` (from `ScriptServerObjects.cpp`): the
-//! bytes a server object's state is read from and written to.
+//! `NET_Packet`, the port of `NetPacket` in `ServerObjects.h` and
+//! `ServerObjects.cpp` (OpenXRay xrCore/NET_utils.cpp), and its export as
+//! `net_packet` (from `ScriptServerObjects.cpp`): the bytes a server object's
+//! state is read from and written to.
 
 use crate::engine_class::ScriptClass;
 use crate::math::Fvector;
@@ -12,8 +13,8 @@ use std::rc::Rc;
 
 const PI2: f32 = 6.283_185_307_18;
 
-/// A packet: bytes written at the end and read from a position. A read past the end gives
-/// zeros and marks the packet failed.
+/// A packet: bytes written at the end and read from a position. A read past the
+/// end gives zeros and marks the packet failed.
 #[derive(Default, Clone)]
 pub struct NetPacket {
     pub data: Vec<u8>,
@@ -80,7 +81,7 @@ impl NetPacket {
         Fvector::new(x, y, z)
     }
 
-    /// The bytes up to a zero (the game's own encoding).
+    /// Reads the bytes up to a zero (the game's own encoding).
     pub fn r_string_bytes(&mut self) -> Vec<u8> {
         let mut s = Vec::new();
         while self.read_pos < self.data.len() && self.data[self.read_pos] != 0 {
@@ -117,7 +118,7 @@ impl NetPacket {
         self.r_float_q8(0.0, PI2)
     }
 
-    /// pvDecompress: a direction packed in 16 bits; kept as an up vector.
+    /// `pvDecompress`: a direction packed in 16 bits, kept as an up vector.
     pub fn r_dir(&mut self) -> Fvector {
         self.r_u16();
         Fvector::new(0.0, 1.0, 0.0)
@@ -200,7 +201,7 @@ impl NetPacket {
     }
 
     pub fn w_string_bytes(&mut self, text: &[u8]) {
-        // (As C's strlen: up to the first zero.)
+        // As C's `strlen`: up to the first zero.
         let end = text.iter().position(|&b| b == 0).unwrap_or(text.len());
         self.data.extend_from_slice(&text[..end]);
         self.data.push(0);
@@ -241,7 +242,7 @@ impl NetPacket {
         self.data.len() as u32
     }
 
-    /// Leaves room for a chunk's size (a byte) and says where.
+    /// Leaves room for a chunk's size (a byte), and returns where.
     pub fn w_chunk_open8(&mut self) -> u32 {
         let position = self.w_tell();
         self.w_u8(0);
@@ -270,7 +271,7 @@ impl NetPacket {
     }
 }
 
-/// std::clamp(k, 0, 1): a NaN stays one.
+/// `std::clamp(k, 0, 1)`: a NaN stays one.
 fn clamp01(k: f32) -> f32 {
     if k < 0.0 {
         0.0
@@ -281,13 +282,14 @@ fn clamp01(k: f32) -> f32 {
     }
 }
 
-/// C's lround (halves away from zero); a NaN is 0 here.
+/// C's `lround` (halves away from zero). A NaN is 0 here.
 fn lround(v: f32) -> i64 {
     v.round() as i64
 }
 
-/// The packet a script holds: shared with the engine, which reads what a script's STATE_Write
-/// wrote and hands a script's STATE_Read what it read from.
+/// The packet a script holds. It is shared with the engine, which reads what a
+/// script's `STATE_Write` wrote and hands a script's `STATE_Read` what it read
+/// from.
 #[derive(Clone, Default)]
 pub struct ScriptPacket(pub Rc<RefCell<NetPacket>>);
 
@@ -373,7 +375,7 @@ pub fn register_net_packet(lua: &mut Lua) -> Result<(), String> {
         this.0.borrow_mut().w_string_z(&text);
         Ok(0)
     });
-    // (out_value: the position comes back.)
+    // `out_value`: the position comes back.
     reader!(b, "w_chunk_open8", w_chunk_open8);
     writer!(b, "w_chunk_close8", w_chunk_close8, |s| {
         noolith_data::cpp::f64_to_u32(s.number_lenient(2))
