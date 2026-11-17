@@ -20,7 +20,7 @@ modules move onto them; the order is in [docs/RUST_REWRITE.md](../../docs/RUST_R
 (`NoolithEngine`, with the host table it asks the front end through); the player's game
 (`NoolithGame`: the actor, the weapon and its hands, the UI's input and draw list, the items
 lying in the levels); the game materials, bullets and the conditions of people and monsters;
-videos and saved games; sounds and their reverb; a level's details (grass and the like); and the weather (a game's weathers, ambient sounds and clock, and the
+videos and saved games; sounds and their reverb; a level's details (grass and the like); light animations; and the weather (a game's weathers, ambient sounds and clock, and the
 weather blended through the day).
 
 ## Building

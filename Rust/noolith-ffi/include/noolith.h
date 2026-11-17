@@ -706,6 +706,34 @@ float noolith_creature_health(const NoolithCreature* creature);
 uint32_t noolith_creature_last_hitter(const NoolithCreature* creature);
 void noolith_creature_set_dead(const NoolithCreature* creature);
 
+/* ---- light animations ------------------------------------------------------------------ */
+
+/* lanims.xr: named colour key frames that lamps, campfires and anomalies cycle through. */
+typedef struct NoolithLightAnimations NoolithLightAnimations;
+typedef struct NoolithLightAnimation
+{
+    NoolithStr name;    /* lower case */
+    float fps;
+    int32_t frame_count;
+    size_t key_count;
+} NoolithLightAnimation;
+/* A key: its frame and colour, 0xAARRGGBB. */
+typedef void (*NoolithEachLightKey)(void* user, int32_t frame, uint32_t color);
+/* Null (and why) if it doesn't decode. */
+NoolithLightAnimations* noolith_light_animations_load(NoolithStr bytes);
+void noolith_light_animations_free(NoolithLightAnimations* animations);
+size_t noolith_light_animations_count(const NoolithLightAnimations* animations);
+/* By name, any case; -1 if there is none. */
+int32_t noolith_light_animations_index_of(const NoolithLightAnimations* animations, NoolithStr name);
+/* Its name lives in the handle until its next call that gives text. False: no such index. */
+bool noolith_light_animations_get(const NoolithLightAnimations* animations, size_t index, NoolithLightAnimation* out);
+/* Its keys in frame order. */
+void noolith_light_animations_each_key(const NoolithLightAnimations* animations, size_t index, NoolithEachLightKey each, void* user);
+/* The colour at time t (s), looping: 0xAARRGGBB; white if there is no such index. */
+uint32_t noolith_light_animations_calculate(const NoolithLightAnimations* animations, size_t index, float t);
+/* The same as 0..1 red, green, blue, alpha; false (and white) if there is no such index. */
+bool noolith_light_animations_color(const NoolithLightAnimations* animations, size_t index, float t, float rgba[4]);
+
 /* ---- the details: grass, flowers, small stones ------------------------------------------ */
 
 /* A level's level.details. Unlike the rest of the interface these are in Unreal space (cm, X

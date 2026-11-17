@@ -967,6 +967,75 @@ fn details_through_the_interface_are_the_rusts() {
     }
 }
 
+/// What tests/c/lanims.c prints: noolith-parity's lanims dump, and the checks after it.
+fn lanims_direct(file: &Path) -> String {
+    use noolith_data::light_animations::LightAnimationLibrary;
+    use std::fmt::Write;
+    let bits = |v: f32| format!("{:08x}", v.to_bits());
+    let mut library = LightAnimationLibrary::default();
+    if !library.load(&std::fs::read(file).unwrap_or_default()) {
+        return "not light animations\n".to_string();
+    }
+    let mut out = format!("items {}\n", library.items().len());
+    for item in library.items() {
+        writeln!(out, "{} {} {} {}", item.name, bits(item.fps), item.frame_count, item.keys.len()).unwrap();
+        for (frame, color) in &item.keys {
+            writeln!(out, " {frame} {color:08x}").unwrap();
+        }
+        out += " at";
+        for step in -2..40 {
+            write!(out, " {:08x}", item.calculate(step as f32 * 0.37)).unwrap();
+        }
+        let rgba = item.color(1.5);
+        writeln!(out, "\n color {} {} {} {}", bits(rgba[0]), bits(rgba[1]), bits(rgba[2]), bits(rgba[3])).unwrap();
+    }
+    // Every name is found again, at its own index or an earlier one with the same name.
+    out + "none -1, out of range ffffffff 0 1\n"
+}
+
+/// Light animations through the interface are the data crate's: a made-up lanims.xr (an old
+/// one, whose colours are kept blue first, and a new one), a file that isn't one, and the
+/// games' under NOOLITH_FFI_GAMES.
+#[test]
+fn light_animations_through_the_interface_are_the_rusts() {
+    let Some(program) = build("lanims") else { return };
+    fn chunk(id: u32, data: &[u8]) -> Vec<u8> {
+        let mut out = id.to_le_bytes().to_vec();
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+    fn item(name: &str, fps: f32, frames: u32, keys: &[(u32, u32)]) -> Vec<u8> {
+        let mut common = name.as_bytes().to_vec();
+        common.push(0);
+        common.extend_from_slice(&fps.to_le_bytes());
+        common.extend_from_slice(&frames.to_le_bytes());
+        let mut k = (keys.len() as u32).to_le_bytes().to_vec();
+        for (frame, color) in keys {
+            k.extend_from_slice(&frame.to_le_bytes());
+            k.extend_from_slice(&color.to_le_bytes());
+        }
+        [chunk(1, &common), chunk(2, &k)].concat()
+    }
+    let items = [chunk(0, &item("Flicker", 10.0, 20, &[(0, 0xFF102030), (5, 0x80FFFFFF), (19, 0x00000000)])), chunk(1, &item("steady", 0.0, 0, &[])), chunk(2, &item("one", 30.0, 60, &[(30, 0xFFAA5500)])), chunk(3, &item("flicker", 5.0, 3, &[(1, 0x12345678)]))].concat();
+    let new = [chunk(0, &1u16.to_le_bytes()), chunk(1, &items)].concat();
+    let old = [chunk(0, &0u16.to_le_bytes()), chunk(1, &items)].concat();
+    let dir = folder(&[("new.xr", &new), ("old.xr", &old), ("none.xr", &chunk(0, &1u16.to_le_bytes()))]);
+    let mut files = vec![dir.join("new.xr"), dir.join("old.xr"), dir.join("none.xr")];
+    if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
+        for root in games.split(':').filter(|g| !g.is_empty()) {
+            let mut folders: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            folders.sort();
+            files.extend(folders.iter().map(|f| f.join("lanims.xr")).filter(|f| f.exists()));
+        }
+    }
+    for file in &files {
+        let through = String::from_utf8_lossy(&run(&program, &[&file.to_string_lossy()])).into_owned();
+        assert_eq!(through, lanims_direct(file), "{}", file.display());
+    }
+    eprintln!("{} light animation files the same through the interface", files.len());
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

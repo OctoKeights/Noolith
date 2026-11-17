@@ -13,6 +13,7 @@
 pub mod combat;
 pub mod details;
 pub mod ini;
+pub mod light_animations;
 pub mod saved_game;
 pub mod sound;
 pub mod video;
