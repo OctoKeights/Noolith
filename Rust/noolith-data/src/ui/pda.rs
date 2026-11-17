@@ -1,10 +1,13 @@
-//! The PDA (the port of `Converter/NoolithData/src/Ui/UiPda.cpp`; OpenXRay
-//! xrGame/ui/UIPdaWnd, UITaskWnd, UIMapWnd with UIGlobalMap and UILevelMap, UIRankingWnd,
-//! UILogsWnd; Call of Pripyat's pda*.xml): its frame, clock and three tabs. The tasks tab is
-//! the map: the Zone's global map with each level's own map on it (game_maps_single.ltx, the
-//! levels' level.ltx), where the actor is, panned by dragging and zoomed with the wheel and
-//! the navigation buttons. The ranking tab shows the actor (name, portrait, money), the logs
-//! tab the news (none yet).
+//! The PDA. The port of `Converter/NoolithData/src/Ui/UiPda.cpp` (OpenXRay
+//! xrGame/ui/UIPdaWnd, UITaskWnd, UIMapWnd with UIGlobalMap and UILevelMap,
+//! UIRankingWnd and UILogsWnd, and Call of Pripyat's pda*.xml): its frame,
+//! clock and three tabs.
+//!
+//! The tasks tab is the map: the Zone's global map with each level's own map on
+//! it (game_maps_single.ltx, the levels' level.ltx) and where the actor is,
+//! panned by dragging and zoomed with the wheel and the navigation buttons. The
+//! ranking tab shows the actor (name, portrait, money), and the logs tab the
+//! news (none yet).
 
 use crate::cpp::max_f32;
 use crate::game::actor::ActorRef;
@@ -27,8 +30,8 @@ fn translate(id: &str) -> String {
     with_ui(|ui| ui.strings.translate(id)).unwrap_or_else(|| id.to_string())
 }
 
-/// A page's background: a frame (CUIFrameWindow) when its texture has the nine pieces, else a
-/// static.
+/// Makes a page's background: a frame (`CUIFrameWindow`) when its texture has
+/// the nine pieces, or else a static.
 fn create_background(xml: &XmlReader, path: &str, parent: &dyn Window) -> Option<Wnd> {
     let texture = xml.read(&format!("{}:texture", path), 0, "");
     if !texture.is_empty()
@@ -39,7 +42,8 @@ fn create_background(xml: &XmlReader, path: &str, parent: &dyn Window) -> Option
     xml_init::create_static(xml, path, Some(parent), 0)
 }
 
-/// Four numbers with anything that isn't part of a number between them ("0, 0, 1024, 768").
+/// Reads four numbers with anything that isn't part of a number between them
+/// ("0, 0, 1024, 768").
 fn parse_rect(s: &str, def: Rect) -> Rect {
     let mut v = [0.0f32; 4];
     let mut p = s;
@@ -61,8 +65,8 @@ fn parse_rect(s: &str, def: Rect) -> Rect {
     Rect::new(v[0], v[1], v[2], v[3])
 }
 
-/// date_time.cpp's split_time: the game's clock in ms since 1 January of year 1, as
-/// (year, month, day, hour, minute).
+/// date_time.cpp's `split_time`: the game's clock in ms since 1 January of year
+/// 1, as (year, month, day, hour, minute).
 fn split_time(t: u64) -> (i32, i32, i32, i32, i32) {
     const MS_PER_DAY: u64 = 24 * 3600 * 1000;
     let mut days = t / MS_PER_DAY;
@@ -93,15 +97,15 @@ fn split_time(t: u64) -> (i32, i32, i32, i32, i32) {
     (year, month, days as i32 + 1, hour, minute)
 }
 
-// --- MapWnd ------------------------------------------------------------------------------------
+// ---- MapWnd ----
 
-/// A location on the map (CMapLocation): an object's place on its level, shown by its type's
-/// level-map spot.
+/// A location on the map (`CMapLocation`): an object's place on its level,
+/// shown by its type's level-map spot.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MapSpot {
-    /// "storyline_task_location": map_spots.xml tells how it looks
+    /// Such as "storyline_task_location". map_spots.xml tells how it looks.
     pub kind: String,
-    /// "zaton"
+    /// Such as "zaton".
     pub level: String,
     pub x: f32,
     pub z: f32,
@@ -110,18 +114,18 @@ pub struct MapSpot {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LevelMap {
-    /// "zaton"
+    /// Such as "zaton".
     pub name: String,
-    /// "map\map_zaton"
+    /// Such as "map\map_zaton".
     pub texture: String,
-    /// the level's x/z (metres) the texture covers
+    /// The level's x and z (metres) the texture covers.
     pub bound: Rect,
-    /// where it sits on the global map (global map units)
+    /// Where it sits on the global map (global map units).
     pub global: Rect,
 }
 
-/// A location type's look on the level map (map_spots.xml: <type><level_map spot="..."/>, then
-/// that spot).
+/// A location type's look on the level map (map_spots.xml: <type><level_map
+/// spot="..."/>, then that spot).
 #[derive(Clone)]
 struct SpotLook {
     texture: String,
@@ -130,17 +134,17 @@ struct SpotLook {
     known: bool,
 }
 
-/// CUIMapWnd's data.
+/// `CUIMapWnd`'s data.
 pub struct MapWndData {
     actor: RefCell<Option<ActorRef>>,
-    /// level_frame: where the map shows
+    /// `level_frame`: where the map shows.
     frame: RefCell<Option<Wnd>>,
     global_texture: RefCell<String>,
     global_bound: Cell<Rect>,
     max_zoom: Cell<f32>,
-    /// screen units per global map unit
+    /// Screen units per global map unit.
     zoom: Cell<f32>,
-    /// the global map point at the frame's top left
+    /// The global map point at the frame's top left.
     origin: Cell<Vec2>,
     levels: RefCell<Vec<LevelMap>>,
     actor_texture: RefCell<String>,
@@ -152,7 +156,7 @@ pub struct MapWndData {
     drag_from: Cell<Vec2>,
     spots: RefCell<Vec<MapSpot>>,
     looks: RefCell<BTreeMap<String, SpotLook>>,
-    /// map_spots.xml, kept for the looks
+    /// map_spots.xml, kept for the looks.
     spots_xml: RefCell<Option<Rc<XmlReader>>>,
 }
 
@@ -189,7 +193,7 @@ fn frame_abs(this: &dyn Window) -> Rect {
     )
 }
 
-/// A global map point to the screen (UI units).
+/// Turns a global map point into the screen's (UI units).
 fn to_screen(d: &MapWndData, f: &Rect, gx: f32, gy: f32) -> Vec2 {
     let (origin, zoom) = (d.origin.get(), d.zoom.get());
     Vec2::new(f.x1 + (gx - origin.x) * zoom, f.y1 + (gy - origin.y) * zoom)
@@ -199,7 +203,7 @@ fn clamp(this: &dyn Window) {
     let d = data::<MapWndData>(this);
     let f = frame_abs(this);
     let bound = d.global_bound.get();
-    // CUIGlobalMap: never smaller than the frame.
+    // `CUIGlobalMap`: never smaller than the frame.
     let min_zoom = max_f32(
         f.width() / max_f32(1.0, bound.width()),
         f.height() / max_f32(1.0, bound.height()),
@@ -228,7 +232,7 @@ fn look_of(d: &MapWndData, kind: &str) -> SpotLook {
     };
     let xml = d.spots_xml.borrow().clone();
     if let Some(xml) = xml.filter(|_| !kind.is_empty()) {
-        // CMapLocation::LoadSpot: the type's level_map names the spot to draw.
+        // `CMapLocation::LoadSpot`: the type's `level_map` names the spot to draw.
         let spot_name = xml.read_attrib(&format!("{}:level_map", kind), 0, "spot", "");
         let spot = if spot_name.is_empty() {
             None
@@ -253,14 +257,14 @@ fn look_of(d: &MapWndData, kind: &str) -> SpotLook {
     look
 }
 
-/// CUIMapWnd's methods that are not virtual.
+/// `CUIMapWnd`'s methods that are not virtual.
 pub trait MapWndExt: Window {
     fn map(&self) -> &MapWndData {
         data::<MapWndData>(self.as_window())
     }
 
-    /// From pda_tasks.xml's map_wnd; the maps from game.ltx's [global_map],
-    /// [level_maps_single] and the levels' level.ltx.
+    /// Builds it from pda_tasks.xml's `map_wnd`, with the maps from game.ltx's
+    /// [global_map] and [level_maps_single], and the levels' level.ltx.
     fn init_map(&self, xml: &XmlReader, path: &str) -> bool {
         let this = self.as_window();
         let d = self.map();
@@ -278,13 +282,13 @@ pub trait MapWndExt: Window {
             // The frame's background (main_wnd's own auto statics) draws under the map.
             *d.frame.borrow_mut() = xml_init::create_window(xml, "level_frame", Some(this));
             if let Some(map_frame) = xml_init::create_window(xml, "main_map_frame", Some(this)) {
-                // over the map
+                // Over the map.
                 map_frame.set_custom_draw(true);
             }
         }
 
-        // The maps: game.ltx's [global_map] and [level_maps_single], each level's level.ltx
-        // [level_map].
+        // The maps: game.ltx's [global_map] and [level_maps_single], and each level's
+        // level.ltx [level_map].
         let game = Ini::load("configs/game.ltx", &fs);
         if let Some(t) = game.read_string("global_map", "texture") {
             *d.global_texture.borrow_mut() = t.to_string();
@@ -317,8 +321,8 @@ pub trait MapWndExt: Window {
             }
         }
 
-        // map_spots.xml: the actor's spots (the other locations' looks are read from it as they
-        // come).
+        // map_spots.xml: the actor's spots. The other locations' looks are read from it
+        // as they come.
         let mut spots = XmlReader::new();
         if !with_ui(|ui| ui.load_xml(&mut spots, "map_spots.xml", "ui")).unwrap_or(false) {
             *d.spots_xml.borrow_mut() = None;
@@ -352,7 +356,8 @@ pub trait MapWndExt: Window {
         *self.map().actor.borrow_mut() = actor;
     }
 
-    /// Centres the view on the actor at a zoom showing their level (as the PDA opens).
+    /// Centres the view on the actor, at a zoom showing their level (as the PDA
+    /// opens).
     fn view_actor(&self) {
         let this = self.as_window();
         let d = self.map();
@@ -374,7 +379,7 @@ pub trait MapWndExt: Window {
             self.reset_zoom();
             return;
         };
-        // The level's map fills the frame's height; the actor in the middle.
+        // The level's map fills the frame's height, with the actor in the middle.
         d.zoom.set(f.height() / max_f32(1.0, level.global.height()));
         let u = (position[0] - level.bound.x1) / max_f32(0.001, level.bound.width());
         let v = (level.bound.y2 - position[2]) / max_f32(0.001, level.bound.height());
@@ -417,15 +422,15 @@ pub trait MapWndExt: Window {
 
     fn reset_zoom(&self) {
         let d = self.map();
-        // the smallest
+        // The smallest.
         d.zoom.set(0.0);
         let bound = d.global_bound.get();
         d.origin.set(Vec2::new(bound.x1, bound.y1));
         clamp(self.as_window());
     }
 
-    /// The locations to show (those whose level has a map and whose type has a level-map
-    /// spot).
+    /// Sets the locations to show (those whose level has a map and whose type has a
+    /// level-map spot).
     fn set_spots(&self, list: Vec<MapSpot>) {
         *self.map().spots.borrow_mut() = list;
     }
@@ -446,7 +451,8 @@ pub fn map_wnd_draw(this: &dyn Window) {
     if !crate::ui::core::has_ui() {
         return;
     }
-    // main_wnd's background, the map clipped to the level frame, then the frame over it.
+    // main_wnd's background, then the map clipped to the level frame, then the
+    // frame over it.
     let frame = d.frame.borrow().clone();
     for c in this.children() {
         if c.is_shown()
@@ -511,7 +517,8 @@ pub fn map_wnd_draw(this: &dyn Window) {
             p.y + size.y / 2.0,
         )
     };
-    // The map's locations (CMapLocation::UpdateSpot on the level map), each by its type's spot.
+    // The map's locations (`CMapLocation::UpdateSpot` on the level map), each by
+    // its type's spot.
     let spots = d.spots.borrow().clone();
     for spot in &spots {
         let look = look_of(d, &spot.kind);
@@ -527,8 +534,8 @@ pub fn map_wnd_draw(this: &dyn Window) {
             );
         }
     }
-    // The actor where they are on their level (CUICustomMap::ConvertRealToLocal: x right, z
-    // up).
+    // The actor where they are on their level (`CUICustomMap::ConvertRealToLocal`:
+    // x right, z up).
     let actor = d.actor.borrow().clone();
     if let Some(actor) = actor {
         let (level, position, heading) = {
@@ -566,7 +573,7 @@ pub fn map_wnd_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: 
     match mouse_action {
         msg::WINDOW_LBUTTON_DOWN | msg::WINDOW_LBUTTON_DB_CLICK => {
             if window_on_mouse_action(this, x, y, mouse_action) {
-                // a button
+                // A button.
                 return true;
             }
             if f.contains_point(&cursor) {
@@ -637,7 +644,7 @@ pub fn map_wnd_send_message(
 }
 
 window_type! {
-    /// CUIMapWnd: the global map and the level maps on it, with the actor's spot.
+    /// `CUIMapWnd`: the global map and the level maps on it, with the actor's spot.
     pub struct MapWnd { map: MapWndData }
     draw => map_wnd_draw,
     on_mouse_action => map_wnd_on_mouse_action,
@@ -653,23 +660,25 @@ impl MapWnd {
     }
 }
 
-// --- PdaWnd ------------------------------------------------------------------------------------
+// ---- PdaWnd ----
 
-/// An active task as the task page shows it (CUITaskItem): its title and icon.
+/// An active task as the task page shows it (`CUITaskItem`): its title and
+/// icon.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TaskView {
     pub has: bool,
-    /// a string table id or the text
+    /// A string table id, or the text.
     pub title: String,
     pub icon: String,
 }
 
 type Part = RefCell<Option<Wnd>>;
 
-/// CUIPdaWnd's data.
+/// `CUIPdaWnd`'s data.
 #[derive(Default)]
 pub struct PdaWndData {
-    /// The game's clock (X-Ray's game time, ms since year 1), for the clock and the logs' date.
+    /// The game's clock (X-Ray's game time, ms since year 1), for the clock and the
+    /// logs' date.
     pub game_time: Cell<u64>,
     /// The keys that close it too (the one that opened it).
     pub close_keys: RefCell<Vec<i32>>,
@@ -682,16 +691,16 @@ pub struct PdaWndData {
     ranking_wnd: Part,
     logs_wnd: Part,
     map: Part,
-    // Tasks
+    // Tasks.
     story_icon: Part,
     story_caption: Part,
     second_icon: Part,
     second_caption: Part,
-    // Ranking
+    // Ranking.
     rank_name: Part,
     rank_icon: Part,
     money_value: Part,
-    // Logs
+    // Logs.
     period: Part,
     active_tab: RefCell<String>,
 }
@@ -700,7 +709,7 @@ fn part(p: &Part) -> Option<Wnd> {
     p.borrow().clone()
 }
 
-/// CUIPdaWnd's methods that are not virtual.
+/// `CUIPdaWnd`'s methods that are not virtual.
 pub trait PdaWndExt: Window {
     fn pda(&self) -> &PdaWndData {
         data::<PdaWndData>(self.as_window())
@@ -849,8 +858,8 @@ pub trait PdaWndExt: Window {
         let tabs: Wnd = TabControl::new("CUITabControl");
         tabs.set_auto_delete(true);
         this.attach_child(&tabs);
-        // (Known as the tabs before they are set up: setting them up picks the first tab, which
-        // the PDA hears of.)
+        // Known as the tabs before they are set up, as setting them up picks the first
+        // tab, which the PDA hears of.
         *d.tabs.borrow_mut() = Some(tabs.clone());
         xml_init::init_tab_control(&xml, "tab", 0, &*tabs);
         tabs.set_message_target(Some(this));
@@ -866,7 +875,7 @@ pub trait PdaWndExt: Window {
         *d.actor.borrow_mut() = actor;
     }
 
-    /// "eptTasks", "eptRanking", "eptLogs".
+    /// Sets the active tab: "eptTasks", "eptRanking" or "eptLogs".
     fn set_active_pda_tab(&self, id: &str) {
         let d = self.pda();
         *d.active_tab.borrow_mut() = id.to_string();
@@ -893,9 +902,11 @@ pub trait PdaWndExt: Window {
         }
     }
 
-    /// The storyline task and, where the layout has a second item, the additional one.
+    /// Shows the storyline task and, where the layout has a second item, the
+    /// additional one.
     fn set_active_tasks(&self, storyline: &TaskView, secondary: &TaskView) {
-        // CUITaskItem::InitTask: the task's title and icon, or the "no active task" line.
+        // `CUITaskItem::InitTask`: the task's title and icon, or the "no active task"
+        // line.
         let show = |caption: &Part, icon: &Part, task: &TaskView| {
             if let Some(caption) = part(caption) {
                 caption.set_text(&translate(if task.has {
@@ -909,7 +920,7 @@ pub trait PdaWndExt: Window {
                 icon.show(has_icon);
                 if has_icon {
                     icon.init_texture(&task.icon);
-                    // CUITaskItem::InitTask
+                    // `CUITaskItem::InitTask`.
                     icon.set_stretch_texture(true);
                 }
             }
@@ -919,8 +930,8 @@ pub trait PdaWndExt: Window {
         show(&d.second_caption, &d.second_icon, secondary);
     }
 
-    /// The layout shows a second task beside the storyline one (the game then keeps two
-    /// active).
+    /// Returns whether the layout shows a second task beside the storyline one (the
+    /// game then keeps two active).
     fn has_secondary_task_item(&self) -> bool {
         self.pda().second_caption.borrow().is_some()
     }
@@ -1010,7 +1021,8 @@ pub fn pda_wnd_send_message(
     data_of: Option<&dyn Any>,
 ) {
     let d = data::<PdaWndData>(this);
-    // (As the C++ compares pointers: nobody is the close button, or the tabs, that isn't there.)
+    // As the C++ compares pointers: nobody is the close button, or the tabs, that
+    // isn't there.
     let is = |p: &Part| match (sender, part(p)) {
         (Some(sender), Some(w)) => w.is(sender),
         (None, None) => true,
@@ -1034,7 +1046,7 @@ pub fn pda_wnd_send_message(
 }
 
 window_type! {
-    /// CUIPdaWnd with its tabs.
+    /// `CUIPdaWnd`, with its tabs.
     pub struct PdaWnd { dlg: DialogWndData, pda: PdaWndData }
     show => pda_wnd_show,
     on_destroy => dialog_on_destroy,
@@ -1130,8 +1142,8 @@ mod tests {
         pda.update();
         assert_eq!(pda.find_child("clock_wnd").unwrap().get_text(), "13:07");
         assert_eq!(pda.find_child("money_value").unwrap().get_text(), "1500 RU");
-        // Opened on the actor: the level fills the frame's height (500 over 200 map units), the
-        // actor (the middle of the level) in the middle of the frame.
+        // Opened on the actor: the level fills the frame's height (500 over 200 map
+        // units), with the actor (the middle of the level) in the middle of the frame.
         let d = map.map();
         assert_eq!(
             (d.zoom.get(), d.origin.get()),
@@ -1148,7 +1160,7 @@ mod tests {
             level.clipped && level.screen == Rect::new(350.0, 80.0, 850.0, 580.0),
             "the level's map where the global map has it, clipped to the frame"
         );
-        // The other tab hides the map's page; Escape closes the PDA.
+        // The other tab hides the map's page, and Escape closes the PDA.
         pda.find_child("CUITabControl")
             .unwrap()
             .set_active_tab("eptRanking");

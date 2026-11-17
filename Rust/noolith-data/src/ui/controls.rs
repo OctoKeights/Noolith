@@ -1,12 +1,14 @@
-//! The rest of X-Ray's controls (the port of `Converter/NoolithData/src/Ui/UiControls.cpp`;
-//! OpenXRay xrUICore): scroll bar and scroll view, frame windows and lines, progress bar, tabs,
-//! list box, edit box, combo box and track bar. Enough of each for the main menu and its
-//! dialogs; the parts the games' other screens need come with them.
+//! The rest of X-Ray's controls. The port of
+//! `Converter/NoolithData/src/Ui/UiControls.cpp` (OpenXRay xrUICore): scroll
+//! bar and scroll view, frame windows and lines, progress bar, tabs, list box,
+//! edit box, combo box and track bar. There is enough of each for the main menu
+//! and its dialogs, and the parts the games' other screens need come with them.
 //!
-//! Built as [`crate::ui::window`] says. Every window has every class's extension trait, so
-//! where two C++ classes have a method of one name the Rust names say whose it is
-//! (`set_scroll_range` and `set_progress_range`, `init_frame_texture` and `init_line_texture`,
-//! `add_tab` and `add_combo_item`). The windows a control makes for itself are kept as
+//! They are built as [`crate::ui::window`] says. Every window has every class's
+//! extension trait, so where two C++ classes have a method of one name, the
+//! Rust names say whose it is (`set_scroll_range` and `set_progress_range`,
+//! `init_frame_texture` and `init_line_texture`, `add_tab` and
+//! `add_combo_item`). The windows a control makes for itself are kept as
 //! `Wnd`s.
 
 use crate::cpp::{max_f32, min_f32};
@@ -48,20 +50,20 @@ fn mouse_1_down() -> Option<bool> {
     with_ui(|ui| ui.mouse_down[MOUSE_1 as usize])
 }
 
-/// A child of the control's own, deleted with it.
+/// Makes a child of the control's own, deleted with it.
 fn own_child(this: &dyn Window, child: &Wnd) {
     child.set_auto_delete(true);
     this.attach_child(child);
 }
 
-// --- ScrollBar ---------------------------------------------------------------------------------
+// ---- ScrollBar ----
 
-/// CUIScrollBar's data.
+/// `CUIScrollBar`'s data.
 pub struct ScrollBarData {
     dec_button: Part,
     inc_button: Part,
     box_: Part,
-    /// CUIFrameLineWnd: the track, a _b, _back, _e line
+    /// `CUIFrameLineWnd`: the track, a _b, _back and _e line.
     back: Part,
     min_range: Cell<i32>,
     max_range: Cell<i32>,
@@ -144,13 +146,14 @@ fn scroll_bar_scroll_by(this: &dyn Window, delta: i32) {
     }
 }
 
-/// CUIScrollBar's methods that are not virtual.
+/// `CUIScrollBar`'s methods that are not virtual.
 pub trait ScrollBarExt: Window {
     fn sb(&self) -> &ScrollBarData {
         data::<ScrollBarData>(self.as_window())
     }
 
-    /// From a scroll_bar.xml profile ("default" when empty), at pos, length long.
+    /// Reads it from a scroll_bar.xml profile ("default" when empty), at `pos`,
+    /// `length` long.
     fn init_scroll_bar(&self, pos: Vec2, length: f32, horizontal: bool, profile: &str) {
         let this = self.as_window();
         let sb = self.sb();
@@ -431,7 +434,8 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
             .as_ref()
             .is_some_and(|w| w.get_wnd_rect().contains(x, y))
         {
-            // (The C++ reads the box here without asking whether there is one: there always is.)
+            // The C++ reads the box here without asking whether there is one, as there
+            // always is.
             let box_start = box_.as_ref().map_or(0.0, |b| {
                 if horizontal {
                     b.get_wnd_pos().x
@@ -503,8 +507,8 @@ pub fn scroll_bar_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_actio
 }
 
 window_type! {
-    /// CUIScrollBar: a vertical (or horizontal) bar with arrows and a box; SCROLLBAR_VSCROLL
-    /// when moved.
+    /// `CUIScrollBar`: a vertical (or horizontal) bar with arrows and a box, which
+    /// sends `SCROLLBAR_VSCROLL` when moved.
     pub struct ScrollBar { sb: ScrollBarData }
     set_height => scroll_bar_set_height,
     draw => scroll_bar_draw,
@@ -521,20 +525,20 @@ impl ScrollBar {
     }
 }
 
-// --- ScrollView --------------------------------------------------------------------------------
+// ---- ScrollView ----
 
-/// CUIScrollView's data.
+/// `CUIScrollView`'s data.
 pub struct ScrollViewData {
     pub left_indent: Cell<f32>,
     pub right_indent: Cell<f32>,
     pub up_indent: Cell<f32>,
     pub down_indent: Cell<f32>,
     pub vert_interval: Cell<f32>,
-    /// always_show_scroll
+    /// `always_show_scroll`.
     pub fixed_scroll_bar: Cell<bool>,
     pub inverse_dir: Cell<bool>,
     pub vert_flip: Cell<bool>,
-    /// can_select
+    /// `can_select`.
     pub items_selectable: Cell<bool>,
     pub scroll_bar_profile: RefCell<String>,
     pad: Part,
@@ -625,7 +629,7 @@ fn scroll_view_on_scroll_v(this: &dyn Window) {
     ));
 }
 
-/// CUIScrollView's methods that are not virtual (a list box has them too).
+/// `CUIScrollView`'s methods that are not virtual (a list box has them too).
 pub trait ScrollViewExt: Window {
     fn sv(&self) -> &ScrollViewData {
         data::<ScrollViewData>(self.as_window())
@@ -666,7 +670,7 @@ pub trait ScrollViewExt: Window {
         sv.need_recalc.set(true);
     }
 
-    /// Adds a window to the pad; `auto_delete`: deleted with the view.
+    /// Adds a window to the pad. With `auto_delete`, it is deleted with the view.
     fn add_window(&self, w: &Wnd, auto_delete: bool) {
         let sv = self.sv();
         if part(&sv.pad).is_none() {
@@ -683,7 +687,7 @@ pub trait ScrollViewExt: Window {
 
     fn remove_window(&self, w: &dyn Window) {
         let sv = self.sv();
-        // (A removed window may be deleted here: it can't stay the selected one.)
+        // A removed window may be deleted here, so it can't stay the selected one.
         if self.get_selected().is_some_and(|selected| selected.is(w)) {
             *sv.selected.borrow_mut() = None;
         }
@@ -693,7 +697,7 @@ pub trait ScrollViewExt: Window {
         sv.need_recalc.set(true);
     }
 
-    /// CUIScrollView::Clear.
+    /// `CUIScrollView::Clear`.
     fn clear_view(&self) {
         let sv = self.sv();
         if let Some(pad) = part(&sv.pad) {
@@ -788,12 +792,12 @@ pub trait ScrollViewExt: Window {
         }
     }
 
-    /// CUIScrollView::Empty.
+    /// `CUIScrollView::Empty`.
     fn view_is_empty(&self) -> bool {
         part(&self.sv().pad).is_none_or(|pad| pad.children().is_empty())
     }
 
-    /// The number of windows in the view.
+    /// Returns the number of windows in the view.
     fn get_size(&self) -> usize {
         part(&self.sv().pad).map_or(0, |pad| pad.children().len())
     }
@@ -898,7 +902,7 @@ pub fn scroll_view_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_acti
 }
 
 window_type! {
-    /// CUIScrollView: children stacked vertically in a scrolling pad.
+    /// `CUIScrollView`: children stacked vertically in a scrolling pad.
     pub struct ScrollView { sv: ScrollViewData }
     update => scroll_view_update,
     draw => scroll_view_draw,
@@ -915,9 +919,9 @@ impl ScrollView {
     }
 }
 
-// --- FrameWindow -------------------------------------------------------------------------------
+// ---- FrameWindow ----
 
-/// CUIFrameWindow's data.
+/// `CUIFrameWindow`'s data.
 pub struct FrameWindowData {
     pieces: RefCell<[StaticItem; 9]>,
     has_pieces: Cell<bool>,
@@ -938,9 +942,9 @@ fn has_texture(id: &str) -> bool {
     with_ui(|ui| ui.textures.find(id).is_some()).unwrap_or(false)
 }
 
-/// CUIFrameWindow's methods that are not virtual.
+/// `CUIFrameWindow`'s methods that are not virtual.
 pub trait FrameWindowExt: Window {
-    /// CUIFrameWindow::InitTexture: the nine pieces of a base name.
+    /// `CUIFrameWindow::InitTexture`: the nine pieces of a base name.
     fn init_frame_texture(&self, base_name: &str) {
         const SUFFIXES: [&str; 9] = ["_lt", "_t", "_rt", "_l", "_back", "_r", "_lb", "_b", "_rb"];
         let fw = data::<FrameWindowData>(self.as_window());
@@ -959,7 +963,7 @@ pub trait FrameWindowExt: Window {
         }
     }
 
-    /// CUIFrameWindow::SetTextureColor.
+    /// `CUIFrameWindow::SetTextureColor`.
     fn set_frame_color(&self, c: Color) {
         data::<FrameWindowData>(self.as_window()).color.set(c);
     }
@@ -981,7 +985,7 @@ pub fn frame_window_draw(this: &dyn Window) {
             let (left, top, right, bottom) = (lt.x, lt.y, rb.x, rb.y);
             let inner_w = max_f32(0.0, wnd_size.x - left - right);
             let inner_h = max_f32(0.0, wnd_size.y - top - bottom);
-            // corners
+            // Corners.
             pieces[0].render(Vec2::new(r.x1, r.y1), lt, color);
             pieces[2].render(Vec2::new(r.x2 - right, r.y1), Vec2::new(right, top), color);
             pieces[6].render(
@@ -990,8 +994,8 @@ pub fn frame_window_draw(this: &dyn Window) {
                 color,
             );
             pieces[8].render(Vec2::new(r.x2 - right, r.y2 - bottom), rb, color);
-            // edges and the middle, stretched (the originals tile; stretching the thin pieces
-            // looks the same)
+            // Edges and the middle, stretched. The originals tile, and stretching the thin
+            // pieces looks the same.
             pieces[1].render(Vec2::new(r.x1 + left, r.y1), Vec2::new(inner_w, top), color);
             pieces[7].render(
                 Vec2::new(r.x1 + left, r.y2 - bottom),
@@ -1015,8 +1019,8 @@ pub fn frame_window_draw(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIFrameWindow: a 9-piece frame (_lt _t _rt _l _back _r _lb _b _rb) stretched to the
-    /// window.
+    /// `CUIFrameWindow`: a 9-piece frame (_lt _t _rt _l _back _r _lb _b _rb)
+    /// stretched to the window.
     pub struct FrameWindow { fw: FrameWindowData }
     draw => frame_window_draw,
 }
@@ -1030,9 +1034,9 @@ impl FrameWindow {
     }
 }
 
-// --- FrameLine ---------------------------------------------------------------------------------
+// ---- FrameLine ----
 
-/// CUIFrameLineWnd's data.
+/// `CUIFrameLineWnd`'s data.
 pub struct FrameLineData {
     begin: RefCell<StaticItem>,
     back: RefCell<StaticItem>,
@@ -1059,13 +1063,14 @@ impl Default for FrameLineData {
     }
 }
 
-/// CUIFrameLineWnd's methods that are not virtual (an edit box and a track bar have them too).
+/// `CUIFrameLineWnd`'s methods that are not virtual (an edit box and a track
+/// bar have them too).
 pub trait FrameLineExt: Window {
     fn fl(&self) -> &FrameLineData {
         data::<FrameLineData>(self.as_window())
     }
 
-    /// CUIFrameLineWnd::InitTexture: the _b, _back and _e pieces of a base name.
+    /// `CUIFrameLineWnd::InitTexture`: the _b, _back and _e pieces of a base name.
     fn init_line_texture(&self, base_name: &str) {
         let fl = self.fl();
         if has_texture(&format!("{base_name}_back")) {
@@ -1094,12 +1099,12 @@ pub trait FrameLineExt: Window {
         self.fl().stretch.set(s);
     }
 
-    /// CUIFrameLineWnd::SetTextureColor.
+    /// `CUIFrameLineWnd::SetTextureColor`.
     fn set_line_color(&self, c: Color) {
         self.fl().color.set(c);
     }
 
-    /// The line's title, made when first asked for.
+    /// Returns the line's title, made when first asked for.
     fn title(&self) -> Wnd {
         let fl = self.fl();
         if let Some(title) = part(&fl.title) {
@@ -1174,8 +1179,8 @@ pub fn frame_line_draw(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIFrameLineWnd: a line of _b, tiled _back, _e pieces (horizontal or vertical), with a
-    /// title.
+    /// `CUIFrameLineWnd`: a line of _b, tiled _back and _e pieces (horizontal or
+    /// vertical), with a title.
     pub struct FrameLine { fl: FrameLineData }
     draw => frame_line_draw,
 }
@@ -1189,7 +1194,7 @@ impl FrameLine {
     }
 }
 
-// --- ProgressBar -------------------------------------------------------------------------------
+// ---- ProgressBar ----
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ProgressMode {
@@ -1202,7 +1207,7 @@ pub enum ProgressMode {
     VertFromCenter,
 }
 
-/// CUIProgressBar's data.
+/// `CUIProgressBar`'s data.
 pub struct ProgressBarData {
     pub mode: Cell<ProgressMode>,
     pub inertion: Cell<f32>,
@@ -1239,7 +1244,7 @@ impl Default for ProgressBarData {
     }
 }
 
-/// CUIProgressBar's methods that are not virtual.
+/// `CUIProgressBar`'s methods that are not virtual.
 pub trait ProgressBarExt: Window {
     fn pb(&self) -> &ProgressBarData {
         data::<ProgressBarData>(self.as_window())
@@ -1269,7 +1274,7 @@ pub trait ProgressBarExt: Window {
         (self.pb().min_pos.get(), self.pb().max_pos.get())
     }
 
-    /// The static that is the bar.
+    /// Returns the static that is the bar.
     fn progress(&self) -> Wnd {
         part(&self.pb().progress).expect("a progress bar's bar")
     }
@@ -1281,7 +1286,7 @@ pub trait ProgressBarExt: Window {
 
 impl<T: Window + ?Sized> ProgressBarExt for T {}
 
-/// What CUIProgressBar's constructor does.
+/// Does what `CUIProgressBar`'s constructor does.
 pub fn progress_bar_construct(this: &dyn Window) {
     let pb = data::<ProgressBarData>(this);
     let progress: Wnd = Static::new("progress");
@@ -1396,7 +1401,7 @@ pub fn progress_bar_draw(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIProgressBar: a bar filling with its position between min and max.
+    /// `CUIProgressBar`: a bar filling with its position between min and max.
     pub struct ProgressBar { pb: ProgressBarData }
     draw => progress_bar_draw,
     update => progress_bar_update,
@@ -1413,9 +1418,9 @@ impl ProgressBar {
     }
 }
 
-// --- TabControl --------------------------------------------------------------------------------
+// ---- TabControl ----
 
-/// CUITabControl's data.
+/// `CUITabControl`'s data.
 pub struct TabControlData {
     pub radio: Cell<bool>,
     tabs: RefCell<Vec<(Wnd, String)>>,
@@ -1434,13 +1439,13 @@ impl Default for TabControlData {
     }
 }
 
-/// CUITabControl's methods that are not virtual.
+/// `CUITabControl`'s methods that are not virtual.
 pub trait TabControlExt: Window {
     fn tab(&self) -> &TabControlData {
         data::<TabControlData>(self.as_window())
     }
 
-    /// CUITabControl::AddItem: a three-state button as the next tab.
+    /// `CUITabControl::AddItem`: a three-state button as the next tab.
     fn add_tab(&self, button: &Wnd, id: &str) {
         let this = self.as_window();
         button.set_auto_delete(true);
@@ -1549,7 +1554,7 @@ pub fn tab_control_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_acti
     false
 }
 
-/// CUITabControl::SetCurrentOptValue: the token's name is the tab's id.
+/// `CUITabControl::SetCurrentOptValue`: the token's name is the tab's id.
 pub fn tab_control_set_current_opt_value(this: &dyn Window) {
     this.set_active_tab(&this.get_opt_token_value());
 }
@@ -1572,8 +1577,8 @@ pub fn tab_control_is_changed_opt_value(this: &dyn Window) -> bool {
 }
 
 window_type! {
-    /// CUITabControl: a row of 3t buttons, one active (TAB_CHANGED). A radio tab control on a
-    /// token option: the tab ids are the token names.
+    /// `CUITabControl`: a row of 3t buttons, one active (`TAB_CHANGED`). On a radio
+    /// tab control on a token option, the tab ids are the token names.
     pub struct TabControl { tab: TabControlData }
     send_message => tab_control_send_message,
     on_keyboard_action => tab_control_on_keyboard_action,
@@ -1593,11 +1598,11 @@ impl TabControl {
     }
 }
 
-// --- ListBoxItem -------------------------------------------------------------------------------
+// ---- ListBoxItem ----
 
-/// CUIListBoxItem's data.
+/// `CUIListBoxItem`'s data.
 pub struct ListBoxItemData {
-    /// The script side keeps its own object here; a combo box its entry's tag.
+    /// The script side keeps its own object here, and a combo box its entry's tag.
     pub tag: Cell<isize>,
     text_item: Part,
     fields: RefCell<Vec<Wnd>>,
@@ -1619,7 +1624,7 @@ impl Default for ListBoxItemData {
     }
 }
 
-/// CUIListBoxItem's methods that are not virtual.
+/// `CUIListBoxItem`'s methods that are not virtual.
 pub trait ListBoxItemExt: Window {
     fn li(&self) -> &ListBoxItemData {
         data::<ListBoxItemData>(self.as_window())
@@ -1649,7 +1654,7 @@ pub trait ListBoxItemExt: Window {
         field
     }
 
-    /// CUIListBoxItem::SetSelected.
+    /// `CUIListBoxItem::SetSelected`.
     fn set_item_selected(&self, selected: bool) {
         self.li().selected.set(selected);
     }
@@ -1658,7 +1663,7 @@ pub trait ListBoxItemExt: Window {
         self.li().selected.get()
     }
 
-    /// CUIListBoxItem::SetTextColor: the text's and every field's.
+    /// `CUIListBoxItem::SetTextColor`: the text's and every field's.
     fn set_item_text_color(&self, c: Color) {
         let li = self.li();
         li.text_color.set(c);
@@ -1708,7 +1713,7 @@ pub fn list_box_item_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_ac
 }
 
 window_type! {
-    /// CUIListBoxItem: a row of a list box with text fields.
+    /// `CUIListBoxItem`: a row of a list box with text fields.
     pub struct ListBoxItem { st: StaticData, btn: ButtonData, b3: Button3tData, li: ListBoxItemData }
     on_keyboard_action => button_on_keyboard_action,
     on_focus_lost => button_on_focus_lost,
@@ -1739,16 +1744,16 @@ impl ListBoxItem {
         text_item.set_v_text_alignment(VTextAlign::Center);
         text_item.set_text_alignment(TextAlign::Left);
         text_item.set_text_complex_mode(false);
-        // text fields take no mouse input
+        // Text fields take no mouse input.
         text_item.enable(false);
         *item.li.text_item.borrow_mut() = Some(text_item);
         item
     }
 }
 
-// --- ListBox -----------------------------------------------------------------------------------
+// ---- ListBox ----
 
-/// CUIListBox's data.
+/// `CUIListBox`'s data.
 pub struct ListBoxData {
     pub item_height: Cell<f32>,
     pub font: RefCell<Option<Rc<Font>>>,
@@ -1769,7 +1774,7 @@ impl Default for ListBoxData {
     }
 }
 
-/// CUIListBox's methods that are not virtual.
+/// `CUIListBox`'s methods that are not virtual.
 pub trait ListBoxExt: Window {
     fn lb(&self) -> &ListBoxData {
         data::<ListBoxData>(self.as_window())
@@ -1822,8 +1827,8 @@ pub trait ListBoxExt: Window {
         self.clear_view();
     }
 
-    /// The selected item. (The C++ takes whatever is selected for an item; a window in the
-    /// list that isn't one is not given here.)
+    /// Returns the selected item. The C++ takes whatever is selected for an item,
+    /// and a window in the list that isn't one is not given here.
     fn get_selected_item(&self) -> Option<Wnd> {
         self.get_selected()
             .filter(|w| try_data::<ListBoxItemData>(&**w).is_some())
@@ -1896,7 +1901,8 @@ pub fn list_box_send_message(
 }
 
 window_type! {
-    /// CUIListBox: a scroll view of selectable items (LIST_ITEM_SELECT, LIST_ITEM_CLICKED).
+    /// `CUIListBox`: a scroll view of selectable items (`LIST_ITEM_SELECT`,
+    /// `LIST_ITEM_CLICKED`).
     pub struct ListBox { sv: ScrollViewData, lb: ListBoxData }
     update => scroll_view_update,
     draw => scroll_view_draw,
@@ -1917,9 +1923,9 @@ impl ListBox {
     }
 }
 
-// --- EditBox -----------------------------------------------------------------------------------
+// ---- EditBox ----
 
-/// CUIEditBox's data.
+/// `CUIEditBox`'s data.
 #[derive(Default)]
 pub struct EditBoxData {
     pub max_symbols: Cell<i32>,
@@ -1932,33 +1938,33 @@ pub struct EditBoxData {
     cursor_blink_start: Cell<u32>,
 }
 
-/// CUIEditBox's methods that are not virtual.
+/// `CUIEditBox`'s methods that are not virtual.
 pub trait EditBoxExt: Window {
     fn eb(&self) -> &EditBoxData {
         data::<EditBoxData>(self.as_window())
     }
 
-    /// The static that shows the text.
+    /// Returns the static that shows the text.
     fn text_static(&self) -> Wnd {
         part(&self.eb().text).expect("an edit box's text")
     }
 
-    /// CUIEditBox::SetText.
+    /// `CUIEditBox::SetText`.
     fn set_edit_text(&self, utf8: &str) {
         self.text_static().set_text(utf8);
     }
 
-    /// CUIEditBox::GetText.
+    /// `CUIEditBox::GetText`.
     fn get_edit_text(&self) -> String {
         self.text_static().get_text()
     }
 
-    /// CUIEditBox::SetFont.
+    /// `CUIEditBox::SetFont`.
     fn set_edit_font(&self, f: Option<Rc<Font>>) {
         self.text_static().set_font(f);
     }
 
-    /// CUIEditBox::SetTextColor.
+    /// `CUIEditBox::SetTextColor`.
     fn set_edit_text_color(&self, c: Color) {
         self.text_static().set_text_color(c);
     }
@@ -1980,7 +1986,7 @@ pub trait EditBoxExt: Window {
 
 impl<T: Window + ?Sized> EditBoxExt for T {}
 
-/// What CUIEditBox's constructor does.
+/// Does what `CUIEditBox`'s constructor does.
 pub fn edit_box_construct(this: &dyn Window) {
     let text: Wnd = Static::new("edit_text");
     own_child(this, &text);
@@ -2104,7 +2110,7 @@ pub fn edit_box_draw(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIEditBox: a line of typed text (EDIT_TEXT_COMMIT on Enter).
+    /// `CUIEditBox`: a line of typed text (`EDIT_TEXT_COMMIT` on Enter).
     pub struct EditBox { fl: FrameLineData, eb: EditBoxData }
     on_mouse_down => edit_box_on_mouse_down,
     on_keyboard_action => edit_box_on_keyboard_action,
@@ -2125,7 +2131,7 @@ impl EditBox {
     }
 }
 
-// --- ComboBox ----------------------------------------------------------------------------------
+// ---- ComboBox ----
 
 #[derive(Clone, Debug)]
 struct ComboEntry {
@@ -2134,15 +2140,15 @@ struct ComboEntry {
     enabled: bool,
 }
 
-/// CUIComboBox's data.
+/// `CUIComboBox`'s data.
 pub struct ComboBoxData {
     pub list_length: Cell<i32>,
     pub list_font: RefCell<Option<Rc<Font>>>,
     pub list_font_color: Cell<Color>,
     entries: RefCell<Vec<ComboEntry>>,
-    /// the box behind the text (ui_inGame2_combobox_linetext: _b, _back, _e)
+    /// The box behind the text (`ui_inGame2_combobox_linetext`: _b, _back and _e).
     line_frame: Part,
-    /// the current entry's text
+    /// The current entry's text.
     line: Part,
     frame: Part,
     list: Part,
@@ -2173,7 +2179,7 @@ impl Default for ComboBoxData {
     }
 }
 
-/// CUIComboBox's methods that are not virtual.
+/// `CUIComboBox`'s methods that are not virtual.
 pub trait ComboBoxExt: Window {
     fn cb(&self) -> &ComboBoxData {
         data::<ComboBoxData>(self.as_window())
@@ -2208,10 +2214,9 @@ pub trait ComboBoxExt: Window {
             part(&cb.frame).unwrap(),
             part(&cb.list).unwrap(),
         );
-        // CUIComboBox::InitComboBox: the line is a frame line (Call of Pripyat's names first,
-        // then Shadow of Chernobyl's and Clear Sky's); the list's rows are as high as its line
-        // texture.
-        // CB_HEIGHT
+        // `CUIComboBox::InitComboBox`: the line is a frame line (Call of Pripyat's
+        // names first, then Shadow of Chernobyl's and Clear Sky's), and the list's rows
+        // are as high as its line texture. The line is `CB_HEIGHT` high.
         let line_size = Vec2::new(width, 20.0);
         this.set_wnd_size(line_size);
         let in_game2 = has_texture("ui_inGame2_combobox_linetext_back");
@@ -2261,7 +2266,7 @@ pub trait ComboBoxExt: Window {
         self.show_list(false);
     }
 
-    /// CUIComboBox::AddItem.
+    /// `CUIComboBox::AddItem`.
     fn add_combo_item(&self, text: &str, tag: i32) -> Wnd {
         let cb = self.cb();
         cb.entries.borrow_mut().push(ComboEntry {
@@ -2329,7 +2334,7 @@ pub trait ComboBoxExt: Window {
             .unwrap_or(-1)
     }
 
-    /// CUIComboBox::GetText.
+    /// `CUIComboBox::GetText`.
     fn get_combo_text(&self) -> String {
         let cb = self.cb();
         usize::try_from(cb.current.get())
@@ -2385,7 +2390,7 @@ pub trait ComboBoxExt: Window {
         }
     }
 
-    /// CUIComboBox::SetTextColor.
+    /// `CUIComboBox::SetTextColor`.
     fn set_combo_text_color(&self, enabled: Color, disabled: Color) {
         let cb = self.cb();
         cb.text_enabled.set(enabled);
@@ -2462,8 +2467,8 @@ fn option_tokens(entry: &str) -> Option<Vec<crate::console::ConsoleToken>> {
     tokens
 }
 
-/// CUIComboBox::SetCurrentOptValue: the variable's tokens, translated, the current one
-/// selected.
+/// `CUIComboBox::SetCurrentOptValue`: the variable's tokens, translated, with
+/// the current one selected.
 pub fn combo_box_set_current_opt_value(this: &dyn Window) {
     this.clear_list();
     let entry = this.option_entry();
@@ -2504,8 +2509,9 @@ pub fn combo_box_is_changed_opt_value(this: &dyn Window) -> bool {
 }
 
 window_type! {
-    /// CUIComboBox: a line showing the chosen item, a list dropping down (LIST_ITEM_SELECT).
-    /// The option: the console variable's tokens as the entries, the current one selected.
+    /// `CUIComboBox`: a line showing the chosen item, with a list dropping down
+    /// (`LIST_ITEM_SELECT`). On an option, the console variable's tokens are the
+    /// entries, with the current one selected.
     pub struct ComboBox { cb: ComboBoxData }
     on_mouse_down => combo_box_on_mouse_down,
     send_message => combo_box_send_message,
@@ -2526,16 +2532,16 @@ impl ComboBox {
     }
 }
 
-// --- TrackBar ----------------------------------------------------------------------------------
+// ---- TrackBar ----
 
-/// CUITrackBar's data.
+/// `CUITrackBar`'s data.
 pub struct TrackBarData {
     pub is_integer: Cell<bool>,
     pub invert: Cell<bool>,
     pub step: Cell<f32>,
-    /// the XML gave min/max: the console's range isn't used
+    /// True when the XML gave min and max, so the console's range isn't used.
     pub bounds_set: Cell<bool>,
-    /// the value shown beside, when the XML has one
+    /// The value shown beside, when the XML has one.
     pub output_window: Part,
     pub output_format: RefCell<String>,
     slider: Part,
@@ -2583,9 +2589,9 @@ fn fixed(value: f64, precision: usize) -> String {
     format!("{value:.precision$}")
 }
 
-/// `snprintf(buffer, 64, format, value)` for the formats a track bar's layout gives: text
-/// around one `%[flags][width][.precision]f` (any other conversion letter is read as `f`), with
-/// `%%` for a percent sign.
+/// `snprintf(buffer, 64, format, value)` for the formats a track bar's layout
+/// gives: text around one `%[flags][width][.precision]f` (any other conversion
+/// letter is read as `f`), with `%%` for a percent sign.
 pub fn format_float(format: &str, value: f32) -> String {
     let bytes = to_game_bytes(format);
     let mut out: Vec<u8> = Vec::new();
@@ -2635,7 +2641,7 @@ pub fn format_float(format: &str, value: f32) -> String {
         if i < bytes.len() {
             i += 1;
         }
-        // One number is given: a second conversion has nothing to print.
+        // One number is given, so a second conversion has nothing to print.
         let v = if used { 0.0 } else { f64::from(value) };
         used = true;
         let mut digits = fixed(v.abs(), precision.min(60));
@@ -2721,12 +2727,12 @@ fn track_bar_value_from_cursor(this: &dyn Window, local_x: f32) {
     }
 }
 
-/// C's lround, kept within what an int holds.
+/// C's `lround`, kept within what an int holds.
 fn lround(v: f32) -> i64 {
     v.round() as i64
 }
 
-/// CUITrackBar's methods that are not virtual.
+/// `CUITrackBar`'s methods that are not virtual.
 pub trait TrackBarExt: Window {
     fn tb(&self) -> &TrackBarData {
         data::<TrackBarData>(self.as_window())
@@ -2843,8 +2849,8 @@ pub fn track_bar_update(this: &dyn Window) {
     }
 }
 
-/// CUITrackBar::SetCurrentOptValue: the value, and the console's range unless the XML gave
-/// one.
+/// `CUITrackBar::SetCurrentOptValue`: the value, and the console's range unless
+/// the XML gave one.
 pub fn track_bar_set_current_opt_value(this: &dyn Window) {
     let tb = data::<TrackBarData>(this);
     let (v, min, max) = this.get_opt_float_value();
@@ -2884,7 +2890,8 @@ pub fn track_bar_is_changed_opt_value(this: &dyn Window) -> bool {
 }
 
 window_type! {
-    /// CUITrackBar: a slider for a value between min and max (BUTTON_CLICKED when it moves).
+    /// `CUITrackBar`: a slider for a value between min and max (`BUTTON_CLICKED`
+    /// when it moves).
     pub struct TrackBar { fl: FrameLineData, tb: TrackBarData }
     draw => frame_line_draw,
     on_mouse_action => track_bar_on_mouse_action,
@@ -3169,13 +3176,14 @@ mod tests {
                 && track.get_f_value() == 1.0,
             "the controls show the console's values"
         );
-        // The combo's line, then the first row of its list (20 below, rows 20 high).
+        // The combo's line, then the first row of its list (20 below, with rows 20
+        // high).
         root.on_mouse_action(310.0, 15.0, msg::WINDOW_LBUTTON_DOWN);
         assert!(
             combo.list_is_shown() && root.mouse_capturer().is_some_and(|w| w.is(&*combo)),
             "a click on the line drops the list, which captures the mouse"
         );
-        // (The list lays its rows out at the next update.)
+        // The list lays its rows out at the next update.
         root.update();
         root.on_mouse_action(320.0, 35.0, msg::WINDOW_LBUTTON_DOWN);
         assert!(

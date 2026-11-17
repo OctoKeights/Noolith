@@ -1,4 +1,4 @@
-//! X-Ray's UI (the port of `Converter/NoolithData/src/Ui`).
+//! X-Ray's UI. The port of `Converter/NoolithData/src/Ui`.
 
 pub mod actor_menu;
 pub mod controls;

@@ -1,16 +1,17 @@
-//! X-Ray's UI XML files as CUIXml reads them (the port of
-//! `Converter/NoolithData/src/Ui/UiXml.cpp`; OpenXRay xrCore/XML/XMLDocument + xrUICore's
-//! CUIXml): a small XML reader, "a:b:c" node paths with an index on the last name, attributes
-//! with defaults, #include lines, and the widescreen "_16.xml" variant.
+//! X-Ray's UI XML files as `CUIXml` reads them. The port of
+//! `Converter/NoolithData/src/Ui/UiXml.cpp` (OpenXRay xrCore/XML/XMLDocument
+//! and xrUICore's `CUIXml`): a small XML reader, "a:b:c" node paths with an
+//! index on the last name, attributes with defaults, #include lines, and the
+//! widescreen "_16.xml" variant.
 //!
-//! Text is a game string (see [`crate::text`]): what a character reference (`&#1055;`) stands
-//! for is added as the bytes of its UTF-8.
+//! Text is a game string (see [`crate::text`]): what a character reference
+//! (`&#1055;`) stands for is added as the bytes of its UTF-8.
 
 use crate::text::{atof, from_game_bytes, is_space, strtol, to_game_bytes};
 use std::cell::RefCell;
 
-/// One element: its name, attributes in file order, text (the element's own character data,
-/// trimmed) and child elements in file order.
+/// One element: its name, its attributes in file order, its text (the element's
+/// own character data, trimmed) and its child elements in file order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct XmlNode {
     pub name: String,
@@ -27,7 +28,7 @@ impl XmlNode {
             .map(|(_, value)| value.as_str())
     }
 
-    /// The child of that name, the `index`th of them.
+    /// Returns the child of that name, the `index`th of them.
     pub fn child(&self, child_name: &str, index: i32) -> Option<&XmlNode> {
         usize::try_from(index).ok().and_then(|index| {
             self.children
@@ -85,8 +86,8 @@ fn append_utf8(out: &mut Vec<u8>, cp: u64) {
     }
 }
 
-/// C's `strtoul` in a base of 10 or 16: white space, a sign, "0x" before hexadecimal digits,
-/// then the digits there are (none: 0).
+/// C's `strtoul` in a base of 10 or 16: white space, a sign, "0x" before
+/// hexadecimal digits, then the digits there are (none for 0).
 fn strtoul(text: &[u8], base: u64) -> u64 {
     let mut pos = 0;
     while pos < text.len() && is_space(text[pos] as char) {
@@ -194,12 +195,13 @@ impl Parser<'_> {
         self.text[self.pos.min(self.text.len())..].starts_with(s)
     }
 
-    /// To after the next `what` from `from` on, or to the end.
+    /// Moves to after the next `what` from `from` on, or to the end.
     fn past(&mut self, what: &[u8], from: usize) {
         self.pos = find(self.text, what, from).map_or(self.text.len(), |end| end + what.len());
     }
 
-    /// Skips whitespace, comments, declarations and doctype; false at the end.
+    /// Skips whitespace, comments, declarations and doctype. Returns false at the
+    /// end.
     fn skip_misc(&mut self) -> bool {
         while self.pos < self.text.len() {
             if is_space(self.text[self.pos] as char) {
@@ -243,7 +245,7 @@ impl Parser<'_> {
             self.pos = self.text.len();
             return None;
         }
-        // attributes
+        // Attributes.
         loop {
             self.skip_space();
             if self.pos >= self.text.len() {
@@ -283,7 +285,7 @@ impl Parser<'_> {
             node.attributes
                 .push((attribute, from_game_bytes(&decode_entities(value))));
         }
-        // content
+        // Content.
         let mut content = Vec::new();
         while self.pos < self.text.len() {
             if self.at(b"</") {
@@ -311,9 +313,9 @@ impl Parser<'_> {
     }
 }
 
-/// Parses XML text into a tree (the root element). Comments, declarations and entities are
-/// handled; errors give the part parsed so far. #include "file" lines are not resolved here (see
-/// [`XmlReader`]).
+/// Parses XML text into a tree (the root element). Comments, declarations and
+/// entities are handled, and errors give the part parsed so far. #include
+/// "file" lines are not resolved here (see [`XmlReader`]).
 pub fn parse_xml(text: &str) -> Option<XmlNode> {
     let bytes = to_game_bytes(text);
     // Skip a UTF-8 BOM.
@@ -321,8 +323,8 @@ pub fn parse_xml(text: &str) -> Option<XmlNode> {
     Parser { text, pos: 0 }.document()
 }
 
-/// Reads a file's text; `None` if there is none. Paths are relative to the game data root, with
-/// '/' ("configs/ui/ui_mm_main.xml").
+/// Reads a file's text, or `None` if there is none. Paths are relative to the
+/// game data root, with '/' ("configs/ui/ui_mm_main.xml").
 pub type XmlReadFile<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 fn slashes(path: &str) -> String {
@@ -337,8 +339,8 @@ fn has_extension(file: &str) -> bool {
     }
 }
 
-/// The file name CUIXml would load: "name.xml", or "name_16.xml" on a widescreen display when
-/// that file exists (`exists` tells).
+/// Returns the file name `CUIXml` would load: "name.xml", or "name_16.xml" on a
+/// widescreen display when that file exists (`exists` tells).
 pub fn correct_xml_name(file: &str, widescreen: bool, exists: &dyn Fn(&str) -> bool) -> String {
     let mut name = file.to_string();
     if !has_extension(&name) {
@@ -354,8 +356,9 @@ pub fn correct_xml_name(file: &str, widescreen: bool, exists: &dyn Fn(&str) -> b
     name
 }
 
-/// Replaces `#include "path"` lines with that file's text (paths relative to configs), as
-/// XMLDocument::Load does, the included file's own includes too.
+/// Replaces `#include "path"` lines with that file's text (paths relative to
+/// configs), as `XMLDocument::Load` does, and the included file's own includes
+/// too.
 fn resolve_includes(text: &str, read: &XmlReadFile, widescreen: bool, depth: i32) -> String {
     if !text.contains("#include") || depth > 8 {
         return text.to_string();
@@ -372,7 +375,7 @@ fn resolve_includes(text: &str, read: &XmlReadFile, widescreen: bool, depth: i32
             let q2 = q1.and_then(|q1| trimmed[q1 + 1..].find('"').map(|at| q1 + 1 + at));
             if let (Some(q1), Some(q2)) = (q1, q2) {
                 let file = slashes(&trimmed[q1 + 1..q2]);
-                // The folder/name split: the "_16" rule applies to the UI folder's files.
+                // The folder and name split: the "_16" rule applies to the UI folder's files.
                 let (folder, name) = match file.rfind('/') {
                     Some(slash) => (&file[..slash], &file[slash + 1..]),
                     None => ("", file.as_str()),
@@ -401,20 +404,23 @@ fn resolve_includes(text: &str, read: &XmlReadFile, widescreen: bool, depth: i32
     out
 }
 
-/// CUIXml: a loaded UI XML file. Paths name nodes from the local root, "a:b:c" meaning child a
-/// of the root, its child b, its child c; the index picks among same-named children at the last
-/// step. Attributes come back as text, numbers or defaults when missing, as ReadAttrib /
-/// ReadAttribFlt do.
+/// `CUIXml`: a loaded UI XML file. Paths name nodes from the local root,
+/// "a:b:c" meaning child a of the root, its child b, and its child c, and the
+/// index picks among same-named children at the last step. Attributes come back
+/// as text, numbers or defaults when missing, as `ReadAttrib` and
+/// `ReadAttribFlt` do.
 #[derive(Clone, Debug, Default)]
 pub struct XmlReader {
     root: Option<XmlNode>,
-    /// The local root: which child to take at each step down from the root. (In a cell, so that
-    /// a node borrowed from the reader can be made its local root.)
+    /// The local root: which child to take at each step down from the root. It is
+    /// in a cell, so that a node borrowed from the reader can be made its local
+    /// root.
     local_root: RefCell<Vec<usize>>,
     file_name: String,
 }
 
-/// The way down from `from` to `node` (the same node, not one like it), if it is under it.
+/// Finds the way down from `from` to `node` (the same node, not one like it),
+/// if it is under it.
 fn way_to(from: &XmlNode, node: &XmlNode, way: &mut Vec<usize>) -> bool {
     if std::ptr::eq(from, node) {
         return true;
@@ -434,10 +440,11 @@ impl XmlReader {
         XmlReader::default()
     }
 
-    /// Loads "configs/<folder>/<file>" (folder "ui" for the UI files), as CUIXml::Load: ".xml"
-    /// is added when missing, and on a widescreen display "<file>_16.xml" is used when it
-    /// exists. #include "ui\\file.xml" lines bring in that file (relative to configs). False if
-    /// not found.
+    /// Loads "configs/<folder>/<file>" (folder "ui" for the UI files), as
+    /// `CUIXml::Load` does: ".xml" is added when missing, and on a widescreen
+    /// display "<file>_16.xml" is used when it exists. #include "ui\\file.xml"
+    /// lines bring in that file (relative to configs). Returns false if it is not
+    /// found.
     pub fn load(&mut self, read: &XmlReadFile, folder: &str, file: &str, widescreen: bool) -> bool {
         let dir = format!("configs/{}/", slashes(folder));
         let name = correct_xml_name(&slashes(file), widescreen, &|n| {
@@ -452,7 +459,7 @@ impl XmlReader {
         self.root.is_some()
     }
 
-    /// Parses text directly (tests).
+    /// Parses text directly (for tests).
     pub fn load_text(&mut self, text: &str) -> bool {
         self.root = parse_xml(text);
         self.local_root.borrow_mut().clear();
@@ -474,8 +481,8 @@ impl XmlReader {
             .try_fold(self.root.as_ref()?, |node, &index| node.children.get(index))
     }
 
-    /// The node paths start from: a node of this file, or `None` for its root (as is a node
-    /// that is not this file's).
+    /// Sets the node paths start from: a node of this file, or `None` for its root
+    /// (as is a node that is not this file's).
     pub fn set_local_root(&self, node: Option<&XmlNode>) {
         let mut way = Vec::new();
         if let (Some(root), Some(node)) = (self.root.as_ref(), node) {
@@ -486,7 +493,8 @@ impl XmlReader {
         *self.local_root.borrow_mut() = way;
     }
 
-    /// The node at `path` from `from`, or `None`. An empty path is `from` itself.
+    /// Returns the node at `path` from `from`, or `None`. An empty path is `from`
+    /// itself.
     pub fn navigate_from<'a>(
         &self,
         from: Option<&'a XmlNode>,
@@ -504,7 +512,8 @@ impl XmlReader {
         Some(node)
     }
 
-    /// The node at `path` (from the local root), or `None`. An empty path is the local root.
+    /// Returns the node at `path` (from the local root), or `None`. An empty path
+    /// is the local root.
     pub fn navigate_to_node(&self, path: &str, index: i32) -> Option<&XmlNode> {
         self.navigate_from(self.local_root(), path, index)
     }
@@ -614,13 +623,13 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    /// The XML reader's part of `TestUi` of the C++ tests.
+    /// The XML reader's part of the C++ tests' `TestUi`.
     #[test]
     fn reading() {
         let mut xml = XmlReader::new();
         assert!(xml.load_text("<a x=\"1\"><b>t1</b><b y=\"2.5\">t2</b><c><d>deep</d></c></a>"));
-        // The root's attribute; an indexed node and a float attribute; a path and a node count;
-        // a missing node gives the default.
+        // The root's attribute, an indexed node and a float attribute, a path and a
+        // node count, and a missing node giving the default.
         assert_eq!(xml.read_attrib_int("", 0, "x", 0), 1);
         assert!(xml.read("b", 1, "") == "t2" && xml.read_attrib_flt("b", 1, "y", 0.0) == 2.5);
         assert!(xml.read("c:d", 0, "") == "deep" && xml.get_nodes_num("", 0, "b") == 2);
@@ -637,7 +646,7 @@ mod tests {
                 && xml.read_flt("b", 5, 1.5) == 1.5
         );
 
-        // A local root: paths start from it; a node of another file is the root.
+        // A local root: paths start from it, and a node of another file is the root.
         let copy = xml.navigate_to_node("c", 0).cloned();
         xml.set_local_root(xml.navigate_to_node("c", 0));
         assert!(
@@ -678,7 +687,7 @@ mod tests {
                 && root.child("e", 1).unwrap().attribute("k") == Some("v")
                 && root.child("e", 2).is_none()
         );
-        // What is cut short gives the part parsed so far; nothing gives nothing.
+        // What is cut short gives the part parsed so far, and nothing gives nothing.
         assert_eq!(
             parse_xml("<a><b x=\"1").unwrap().children[0].attributes,
             [("x".to_string(), "1".to_string())]
@@ -712,11 +721,13 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        // ".xml" is added; includes come from configs; a line that names no file is dropped.
+        // ".xml" is added, includes come from configs, and a line that names no file is
+        // dropped.
         let mut xml = XmlReader::new();
         assert!(xml.load(&read, "ui", "menu", false) && xml.file_name() == "menu.xml");
         assert_eq!(names(&xml), ["part", "other", "end"]);
-        // Widescreen: the "_16" file when there is one, and for the UI folder's includes only.
+        // Widescreen: the "_16" file when there is one, and for the UI folder's
+        // includes only.
         assert!(
             xml.load(&read, "ui", "menu.xml", true)
                 && xml.file_name() == "menu_16.xml"

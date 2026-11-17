@@ -1,9 +1,11 @@
-//! The Controls tab's list of actions and their keys (the port of
-//! `Converter/NoolithData/src/Ui/UiKeyBinding.cpp`; OpenXRay xrGame/ui/UIKeyBinding,
-//! UIEditKeyBind): every action of ui_keybinding.xml in its group, with its primary and
-//! secondary key; clicking a key and pressing another rebinds it (a key taken from another
-//! action's slot where the two would clash). Apply writes the bindings with "bind" /
-//! "bind_sec" console lines.
+//! The Controls tab's list of actions and their keys. The port of
+//! `Converter/NoolithData/src/Ui/UiKeyBinding.cpp` (OpenXRay
+//! xrGame/ui/UIKeyBinding and UIEditKeyBind).
+//!
+//! It has every action of ui_keybinding.xml in its group, with its primary and
+//! secondary key. Clicking a key and pressing another rebinds it (a key is
+//! taken from another action's slot where the two would clash). Apply writes
+//! the bindings with "bind" and "bind_sec" console lines.
 //!
 //! The bindings the controls read and edit are the engine's, shared as an
 //! `Rc<RefCell<KeyBindings>>` where the C++ keeps a pointer to them.
@@ -21,13 +23,13 @@ use std::rc::Rc;
 /// The engine's key bindings, shared with the controls that edit them.
 pub type SharedBindings = Rc<RefCell<KeyBindings>>;
 
-// --- EditKeyBind -------------------------------------------------------------------------------
+// ---- EditKeyBind ----
 
-/// CUIEditKeyBind's data.
+/// `CUIEditKeyBind`'s data.
 pub struct EditKeyBindData {
     /// The bindings the control reads and edits (the engine's).
     pub bindings: RefCell<Option<SharedBindings>>,
-    /// the bind name ("forward")
+    /// The bind name, such as "forward".
     action: RefCell<String>,
     primary: Cell<bool>,
     edit_mode: Cell<bool>,
@@ -84,8 +86,8 @@ fn edit_key_bind_take(this: &dyn Window, dik: i32) {
     kb.key.set(dik);
     edit_key_bind_set_value(this);
     this.on_focus_lost();
-    // Tell the other controls of the group: whichever shows this key for a clashing action
-    // drops it.
+    // Tell the other controls of the group, so that whichever shows this key for a
+    // clashing action drops it.
     let group = this.option_group();
     if has_ui() && !group.is_empty() {
         options_send_message_to_group(
@@ -95,7 +97,7 @@ fn edit_key_bind_take(this: &dyn Window, dik: i32) {
     }
 }
 
-/// CUIEditKeyBind's methods that are not virtual.
+/// `CUIEditKeyBind`'s methods that are not virtual.
 pub trait EditKeyBindExt: Window {
     fn kb(&self) -> &EditKeyBindData {
         data::<EditKeyBindData>(self.as_window())
@@ -105,7 +107,8 @@ pub trait EditKeyBindExt: Window {
         let this = self.as_window();
         this.set_wnd_pos(pos);
         this.set_wnd_size(size);
-        // The line's texture: Call of Pripyat's, then Shadow of Chernobyl's, then Clear Sky's.
+        // The line's texture: Call of Pripyat's, then Shadow of Chernobyl's, then Clear
+        // Sky's.
         if has_ui() {
             for name in [
                 "ui_listline2",
@@ -127,7 +130,8 @@ pub trait EditKeyBindExt: Window {
         edit_key_bind_set_edit_mode(this, false);
     }
 
-    /// CUIEditKeyBind::AssignProps: the action the control shows a key of, in an options group.
+    /// `CUIEditKeyBind::AssignProps`: the action the control shows a key of, in an
+    /// options group.
     fn assign_key_props(&self, action: &str, group: &str) {
         *self.kb().action.borrow_mut() = action.to_string();
         self.assign_option_props(action, group);
@@ -150,7 +154,7 @@ impl<T: Window + ?Sized> EditKeyBindExt for T {}
 
 pub fn edit_key_bind_on_mouse_down(this: &dyn Window, mouse_button: i32) -> bool {
     if data::<EditKeyBindData>(this).edit_mode.get() {
-        // MOUSE1..3
+        // MOUSE1..3.
         edit_key_bind_take(this, 0x100i32.wrapping_add(mouse_button));
         return true;
     }
@@ -185,8 +189,8 @@ pub fn edit_key_bind_update(this: &dyn Window) {
     let kb = data::<EditKeyBindData>(this);
     if kb.edit_mode.get() {
         if let Some(time) = with_ui(|ui| ui.time_ms) {
-            // Blinking text while a key is awaited (X-Ray's ui_map_area_anim on the text's
-            // alpha).
+            // Blinking text while a key is awaited (X-Ray's `ui_map_area_anim` on the
+            // text's alpha).
             let phase = (time / 250) % 2;
             this.set_text_color(
                 (kb.normal_color.get() & 0x00FF_FFFF)
@@ -210,7 +214,8 @@ pub fn edit_key_bind_save_back_up_opt_value(this: &dyn Window) {
     kb.backup_key.set(kb.key.get());
 }
 
-/// "bind <action> <key>" / "bind_sec ...", as CUIEditKeyBind::BindAction2Key runs them.
+/// Runs "bind <action> <key>" or "bind_sec ...", as
+/// `CUIEditKeyBind::BindAction2Key` runs them.
 pub fn edit_key_bind_save_opt_value(this: &dyn Window) {
     let kb = data::<EditKeyBindData>(this);
     let Some(bindings) = kb.bindings.borrow().clone() else {
@@ -245,15 +250,16 @@ pub fn edit_key_bind_on_options_message(this: &dyn Window, message: &str) {
     {
         return;
     }
-    // X-Ray keeps a key shared between actions of different groups (e.g. a weapon slot and a
-    // menu action); Noolith's actions are all one group, so the key moves.
+    // X-Ray keeps a key shared between actions of different groups (such as a
+    // weapon slot and a menu action). Noolith's actions are all one group, so the
+    // key moves.
     kb.key.set(0);
     edit_key_bind_set_value(this);
 }
 
 window_type! {
-    /// CUIEditKeyBind: one key of one action, showing its name; click, then press a key to
-    /// change it.
+    /// `CUIEditKeyBind`: one key of one action, showing its name. Click it, then
+    /// press a key to change it.
     pub struct EditKeyBind { st: StaticData, kb: EditKeyBindData }
     draw => static_draw,
     on_mouse_down => edit_key_bind_on_mouse_down,
@@ -280,9 +286,9 @@ impl EditKeyBind {
     }
 }
 
-// --- KeyBinding --------------------------------------------------------------------------------
+// ---- KeyBinding ----
 
-/// CUIKeyBinding's data.
+/// `CUIKeyBinding`'s data.
 #[derive(Default)]
 pub struct KeyBindingData {
     scroll: RefCell<Option<Wnd>>,
@@ -361,9 +367,10 @@ fn key_binding_fill_up_list(
     }
 }
 
-/// CUIKeyBinding's methods that are not virtual.
+/// `CUIKeyBinding`'s methods that are not virtual.
 pub trait KeyBindingExt: Window {
-    /// From the dialog's XML (ui_mm_opt.xml's key_binding node) and ui_keybinding.xml.
+    /// Builds it from the dialog's XML (ui_mm_opt.xml's `key_binding` node) and
+    /// ui_keybinding.xml.
     fn init_key_binding_from_xml(
         &self,
         xml: &XmlReader,
@@ -388,14 +395,15 @@ pub trait KeyBindingExt: Window {
         key_binding_fill_up_list(this, xml, path, bindings);
     }
 
-    /// Every control's text from the bindings again (after a reset to defaults).
+    /// Sets every control's text from the bindings again (after a reset to
+    /// defaults).
     fn on_key_map_changed(&self) {
         for edit in self.key_edits() {
             edit.set_current_opt_value();
         }
     }
 
-    /// The controls, two an action.
+    /// Returns the controls, two an action.
     fn key_edits(&self) -> Vec<Wnd> {
         data::<KeyBindingData>(self.as_window())
             .edits
@@ -407,7 +415,8 @@ pub trait KeyBindingExt: Window {
 impl<T: Window + ?Sized> KeyBindingExt for T {}
 
 window_type! {
-    /// CUIKeyBinding: the headers, the frame and the scrolling list of groups and actions.
+    /// `CUIKeyBinding`: the headers, the frame, and the scrolling list of groups
+    /// and actions.
     pub struct KeyBinding { kbd: KeyBindingData }
 }
 

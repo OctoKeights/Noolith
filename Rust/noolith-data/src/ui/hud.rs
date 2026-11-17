@@ -1,11 +1,14 @@
-//! The game's HUD (the port of `Converter/NoolithData/src/Ui/UiHud.cpp`; OpenXRay
-//! xrGame/ui/UIMainIngameWnd, UIHudStatesWnd) from maingame.xml: the health and stamina bars,
-//! the active weapon's ammo, the warning indicators (hunger, radiation, bleeding, overweight,
-//! a worn outfit, helmet or weapon), the boosters working, and the four quick slots with their
+//! The game's HUD from maingame.xml. The port of
+//! `Converter/NoolithData/src/Ui/UiHud.cpp` (OpenXRay xrGame/ui/UIMainIngameWnd
+//! and UIHudStatesWnd).
+//!
+//! It has the health and stamina bars, the active weapon's ammo, the warning
+//! indicators (hunger, radiation, bleeding, overweight, a worn outfit, helmet
+//! or weapon), the boosters working, and the four quick slots with their
 //! counts.
 //!
-//! The actor the HUD shows is the game's, shared as an [`ActorRef`] where the C++ keeps a
-//! pointer to it.
+//! The actor the HUD shows is the game's, shared as an [`ActorRef`] where the
+//! C++ keeps a pointer to it.
 
 use crate::cpp::{max_f32, min_f32, to_u32};
 use crate::game::actor::{ActorRef, ItemRef};
@@ -23,7 +26,7 @@ use crate::window_type;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// INV_GRID_WIDTH: the equipment icons' cell, in texels.
+/// `INV_GRID_WIDTH`: the equipment icons' cell, in texels.
 const ICON_CELL: f32 = 50.0;
 
 fn icon_rect(info: &ItemInfo) -> Rect {
@@ -37,20 +40,20 @@ fn icon_rect(info: &ItemInfo) -> Rect {
 
 type Part = RefCell<Option<Wnd>>;
 
-/// CUIMainIngameWnd's data.
+/// `CUIMainIngameWnd`'s data.
 pub struct HudData {
     pickup_icon: Part,
     pickup_rect: Cell<Rect>,
     quick_info: Part,
     use_tip: RefCell<String>,
     actor: RefCell<Option<ActorRef>>,
-    // [hud_cursor]
+    // [hud_cursor].
     crosshair_loaded: Cell<bool>,
     cross_length: Cell<f32>,
     min_radius: Cell<f32>,
     max_radius: Cell<f32>,
     cross_color: Cell<Color>,
-    // hud_states
+    // `hud_states`.
     health: Part,
     stamina: Part,
     cur_ammo: Part,
@@ -113,7 +116,7 @@ fn get(part: &Part) -> Option<Wnd> {
     part.borrow().clone()
 }
 
-/// 0 hidden, 1 green, 2 yellow, 3 red
+/// Sets an indicator's level: 0 hidden, 1 green, 2 yellow and 3 red.
 fn set_level(indicator: &Part, base: &str, level: i32) {
     let Some(indicator) = get(indicator) else {
         return;
@@ -131,7 +134,7 @@ fn set_level(indicator: &Part, base: &str, level: i32) {
 fn update_indicators(d: &HudData, actor: &ActorRef) {
     let actor = actor.borrow();
     let c = &actor.condition;
-    // CUIMainIngameWnd::UpdateMainIndicators.
+    // `CUIMainIngameWnd::UpdateMainIndicators`.
     let level3 = |v: f32| {
         if v <= 0.0001 {
             0
@@ -222,7 +225,7 @@ fn update_indicators(d: &HudData, actor: &ActorRef) {
 }
 
 fn update_boosters(d: &HudData, actor: &ActorRef) {
-    // CUIMainIngameWnd::UpdateBoosterIndicators, in the order of maingame.xml.
+    // `CUIMainIngameWnd::UpdateBoosterIndicators`, in the order of maingame.xml.
     const TYPES: [&str; 8] = [
         "telepat_protection",
         "radiation_protection",
@@ -242,7 +245,7 @@ fn update_boosters(d: &HudData, actor: &ActorRef) {
 }
 
 fn update_active_item(d: &HudData, actor: &ActorRef) {
-    // CUIHudStatesWnd::UpdateActiveItemInfo with CWeapon::GetBriefInfo.
+    // `CUIHudStatesWnd::UpdateActiveItemInfo` with `CWeapon::GetBriefInfo`.
     let actor = actor.borrow();
     let item = actor.active_item();
     let info = item.as_ref().and_then(|item| item.borrow().info.clone());
@@ -322,8 +325,8 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
         });
     }
     if let Some(fire_mode) = &fire_mode {
-        // The weapon's current queue size; -1 is automatic ("A"). Before it's in hand: its
-        // first mode.
+        // The weapon's current queue size, with -1 for automatic ("A"). Before it's in
+        // hand, its first mode.
         let mut mode = strtol(&get_item(&info.fire_modes, 0, ',')).0;
         if info.fire_modes.is_empty() {
             mode = -1;
@@ -354,7 +357,8 @@ fn update_active_item(d: &HudData, actor: &ActorRef) {
 }
 
 fn draw_crosshair(d: &HudData) {
-    // CHUDCrosshair: four lines around the screen's centre, apart by the weapon's spread.
+    // `CHUDCrosshair`: four lines around the screen's centre, apart by the weapon's
+    // spread.
     let Some(actor) = d.actor.borrow().clone() else {
         return;
     };
@@ -401,8 +405,8 @@ fn draw_crosshair(d: &HudData) {
     };
     let (width, height) = (BASE_WIDTH, BASE_HEIGHT);
     let (cx, cy) = (width * 0.5, height * 0.5);
-    // SetDispersion: the spread at the near plane (0.2 m) through the projection, in screen
-    // widths.
+    // `SetDispersion`: the spread at the near plane (0.2 m) through the projection,
+    // in screen widths.
     let tan_half = (clamp_f32(view_fov, 10.0, 170.0) * 3.14159265 / 360.0).tan();
     let radius_pixels =
         (0.2 * actor.weapon.current_dispersion().sin() / tan_half).abs() * width * 0.5;
@@ -433,13 +437,13 @@ fn draw_crosshair(d: &HudData) {
     line(cx - 0.5, cy, cx + 0.5, cy);
 }
 
-/// CUIMainIngameWnd's methods that are not virtual.
+/// `CUIMainIngameWnd`'s methods that are not virtual.
 pub trait HudExt: Window {
     fn hud(&self) -> &HudData {
         data::<HudData>(self.as_window())
     }
 
-    /// Builds the HUD from maingame.xml. False if the file isn't there.
+    /// Builds the HUD from maingame.xml. Returns false if the file isn't there.
     fn init_hud(&self) -> bool {
         let this = self.as_window();
         let d = self.hud();
@@ -449,7 +453,8 @@ pub trait HudExt: Window {
         }
         xml_init::init_window(&xml, "main", 0, this, true);
 
-        // The warning circles (CUIMainIngameWnd::Init): their textures come with the level.
+        // The warning circles (`CUIMainIngameWnd::Init`): their textures come with the
+        // level.
         *d.starvation.borrow_mut() =
             xml_init::create_static(&xml, "indicator_starvation", Some(this), 0);
         *d.helmet_broken.borrow_mut() =
@@ -510,7 +515,7 @@ pub trait HudExt: Window {
                 xml_init::create_static(&xml, &format!("{}_text", slot), Some(this), 0);
         }
 
-        // CUIHudStatesWnd: the panel in the bottom right.
+        // `CUIHudStatesWnd`: the panel in the bottom right.
         if let Some(states) = xml_init::create_window(&xml, "hud_states", Some(this)) {
             let _scope = XmlScope::new(&xml, xml.navigate_to_node("hud_states", 0));
             let states = Some(&*states);
@@ -531,14 +536,15 @@ pub trait HudExt: Window {
                 weapon_icon.set_stretch_texture(true);
             }
         }
-        // CUIMainIngameWnd's pick-up icon: the item the player looks at, near the crosshair.
+        // `CUIMainIngameWnd`'s pick-up icon: the item the player looks at, near the
+        // crosshair.
         let pickup = xml_init::create_static(&xml, "pick_up_item", Some(this), 0);
         if let Some(pickup) = &pickup {
             d.pickup_rect.set(pickup.get_wnd_rect());
             pickup.show(false);
         }
         *d.pickup_icon.borrow_mut() = pickup;
-        // The tip for what the use key would do (UIStaticQuickHelp).
+        // The tip for what the use key would do (`UIStaticQuickHelp`).
         let quick_info = xml_init::create_static(&xml, "quick_info", Some(this), 0);
         if let Some(quick_info) = &quick_info {
             quick_info.show(false);
@@ -553,10 +559,11 @@ pub trait HudExt: Window {
         *self.hud().actor.borrow_mut() = actor;
     }
 
-    /// The item the player can pick up (its icon near the crosshair), `None` for none.
+    /// Shows the item the player can pick up (its icon near the crosshair), or
+    /// `None` for none.
     fn set_pickup_item(&self, info: Option<&ItemInfo>) {
-        // UpdatePickUpItem: the icon scaled down (never up) to fit the static's size, centred
-        // in it, a little faded.
+        // `UpdatePickUpItem`: the icon scaled down (never up) to fit the static's size,
+        // centred in it, and a little faded.
         let d = self.hud();
         let Some(icon) = get(&d.pickup_icon) else {
             return;
@@ -574,7 +581,7 @@ pub trait HudExt: Window {
             min_f32(rect.width() / w, 1.0),
             min_f32(rect.height() / h, 1.0),
         );
-        // get_current_kx: 4:3 widths on a 16:9 screen
+        // `get_current_kx`: 4:3 widths on a 16:9 screen.
         let kx = if with_ui(|ui| ui.widescreen).unwrap_or(false) {
             0.8
         } else {
@@ -593,10 +600,11 @@ pub trait HudExt: Window {
         icon.show(true);
     }
 
-    /// What the use key would do with what the player looks at, as a string table id
-    /// ("character_use": Speak (F); "dead_character_use"; "inventory_item_use"; a box's or a
-    /// script's own tip), written at maingame.xml's quick_info; empty for nothing
-    /// (CUIMainIngameWnd's UIStaticQuickHelp, CActor::GetDefaultActionForObject).
+    /// Shows what the use key would do with what the player looks at, as a string
+    /// table id ("character_use": Speak (F), "dead_character_use",
+    /// "inventory_item_use", or a box's or a script's own tip), written at
+    /// maingame.xml's `quick_info`. Empty for nothing (`CUIMainIngameWnd`'s
+    /// `UIStaticQuickHelp`, `CActor::GetDefaultActionForObject`).
     fn set_use_tip(&self, string_id: &str) {
         let d = self.hud();
         if string_id == *d.use_tip.borrow() {
@@ -619,7 +627,7 @@ pub trait HudExt: Window {
         self.hud().use_tip.borrow().clone()
     }
 
-    /// The quick slots' icons and counts (also drawn by the inventory).
+    /// Updates the quick slots' icons and counts (also drawn by the inventory).
     fn update_quick_slots(&self) {
         let d = self.hud();
         for (i, text) in d.quick_texts.iter().enumerate() {
@@ -698,7 +706,8 @@ pub trait HudExt: Window {
 
 impl<T: Window + ?Sized> HudExt for T {}
 
-/// The windows, then the crosshair (CHUDCrosshair) while a weapon is in hand and not zoomed.
+/// Draws the windows, then the crosshair (`CHUDCrosshair`) while a weapon is in
+/// hand and not zoomed.
 pub fn hud_draw(this: &dyn Window) {
     window_draw(this);
     draw_crosshair(data::<HudData>(this));
@@ -727,7 +736,7 @@ pub fn hud_update(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIMainIngameWnd
+    /// `CUIMainIngameWnd`.
     pub struct Hud { hud: HudData }
     update => hud_update,
     draw => hud_draw,
@@ -848,7 +857,8 @@ mod tests {
         hud.set_use_tip("");
         assert!(!part(&d.quick_info).is_shown());
 
-        // The icon of what can be picked up: 100 x 50 texels, fitted into 150 x 100 unscaled.
+        // The icon of what can be picked up: 100 x 50 texels, fitted into 150 x 100
+        // unscaled.
         let info = catalogue.get("gun").unwrap();
         hud.set_pickup_item(Some(&info));
         assert_eq!(

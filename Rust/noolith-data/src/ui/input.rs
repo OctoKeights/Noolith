@@ -1,14 +1,15 @@
-//! Keys as the games' scripts and configs name them (the port of
-//! `Converter/NoolithData/src/Ui/UiInput.cpp`): DirectInput key codes (DIK_ESCAPE = 1, ...),
-//! X-Ray's key names (kESCAPE) and the actions bound to them (kQUIT, kUI_ACCEPT, ...) from
-//! default_controls.ltx and the user's bindings.
+//! Keys as the games' scripts and configs name them. The port of
+//! `Converter/NoolithData/src/Ui/UiInput.cpp`: DirectInput key codes
+//! (DIK_ESCAPE = 1, ...), X-Ray's key names (kESCAPE), and the actions bound to
+//! them (kQUIT, kUI_ACCEPT, ...) from default_controls.ltx and the user's
+//! bindings.
 
 use crate::ui::core::FileSystem;
 use std::collections::BTreeMap;
 
-/// DirectInput key codes (dinput.h), as the games' DIK_keys table and key names use them: the
-/// name without the "DIK_" / "k" prefix, and the code. The last five are the mouse buttons as
-/// X-Ray's bindings name them.
+/// DirectInput key codes (dinput.h), as the games' `DIK_keys` table and key
+/// names use them: the name without the "DIK_" or "k" prefix, and the code. The
+/// last five are the mouse buttons as X-Ray's bindings name them.
 #[rustfmt::skip]
 const KEYS: [(&str, i32); 126] = [
     ("ESCAPE", 0x01), ("1", 0x02), ("2", 0x03), ("3", 0x04), ("4", 0x05), ("5", 0x06), ("6", 0x07),
@@ -37,8 +38,8 @@ const KEYS: [(&str, i32); 126] = [
     ("MOUSE5", 0x104),
 ];
 
-/// The actions in X-Ray's table order (xr_level_controller.cpp): the bind name of
-/// default_controls.ltx and the EGameActions name the scripts use.
+/// The actions in X-Ray's table order (xr_level_controller.cpp): the bind name
+/// of default_controls.ltx, and the `EGameActions` name the scripts use.
 const ACTIONS: [(&str, &str); 120] = [
     ("look_around", "kLOOK_AROUND"),
     ("left", "kLEFT"),
@@ -162,7 +163,8 @@ const ACTIONS: [(&str, &str); 120] = [
     ("ui_action_2", "kUI_ACTION_2"),
 ];
 
-/// What the Controls tab calls the keys whose DIK name isn't what a player would read.
+/// What the Controls tab calls the keys whose DIK name isn't what a player
+/// would read.
 #[rustfmt::skip]
 const PRETTY: [(&str, &str); 39] = [
     ("RETURN", "Enter"), ("SPACE", "Space"), ("ESCAPE", "Esc"), ("BACK", "Backspace"),
@@ -181,7 +183,7 @@ fn upper(s: &str) -> String {
     s.to_ascii_uppercase()
 }
 
-/// C's isspace.
+/// C's `isspace`.
 fn is_blank(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r')
 }
@@ -192,7 +194,7 @@ fn words_of(line: &str) -> Vec<&str> {
         .collect()
 }
 
-/// "kQUIT" / "quit" to the bind name "quit".
+/// Turns "kQUIT" or "quit" into the bind name "quit".
 fn action_bind_name(action: &str) -> String {
     if let Some((bind, _)) = ACTIONS
         .iter()
@@ -209,7 +211,7 @@ fn action_bind_name(action: &str) -> String {
     lower.to_ascii_lowercase()
 }
 
-/// "quit" to "kQUIT".
+/// Turns "quit" into "kQUIT".
 fn action_enum_name(bind: &str) -> String {
     match ACTIONS.iter().find(|(b, _)| bind == *b) {
         Some((_, name)) => name.to_string(),
@@ -217,7 +219,8 @@ fn action_enum_name(bind: &str) -> String {
     }
 }
 
-/// The DIK code of a key name ("kESCAPE", "DIK_ESCAPE" or "ESCAPE"); 0 if unknown.
+/// Returns the DIK code of a key name ("kESCAPE", "DIK_ESCAPE" or "ESCAPE"), or
+/// 0 if it is unknown.
 pub fn key_code_from_name(name: &str) -> i32 {
     let upper = upper(name);
     let n = if let Some(rest) = upper.strip_prefix("DIK_") {
@@ -232,21 +235,21 @@ pub fn key_code_from_name(name: &str) -> i32 {
         .map_or(0, |(_, code)| *code)
 }
 
-/// The "DIK_..." name of a code, or "" if unknown.
+/// Returns the "DIK_..." name of a code, or "" if it is unknown.
 pub fn key_name_from_code(dik: i32) -> String {
     KEYS.iter()
         .find(|(_, code)| *code == dik)
         .map_or_else(String::new, |(key, _)| format!("DIK_{key}"))
 }
 
-/// Every known key: name ("DIK_ESCAPE") and code.
+/// Returns every known key: name ("DIK_ESCAPE") and code.
 pub fn all_keys() -> Vec<(String, i32)> {
     KEYS.iter()
         .map(|(key, code)| (format!("DIK_{key}"), *code))
         .collect()
 }
 
-/// The name a key shows in the Controls tab ("W", "Space", "Mouse 1").
+/// Returns the name a key shows in the Controls tab ("W", "Space", "Mouse 1").
 pub fn key_display_name(dik: i32) -> String {
     let full = key_name_from_code(dik);
     let name = full.strip_prefix("DIK_").unwrap_or(&full);
@@ -262,11 +265,12 @@ pub fn key_display_name(dik: i32) -> String {
     name.to_string()
 }
 
-/// Key bindings: action name ("kQUIT" or "quit") to its primary and secondary keys (bind,
-/// bind_sec), from configs/default_controls.ltx and the player's user.ltx.
+/// Key bindings: an action name ("kQUIT" or "quit") to its primary and
+/// secondary keys (`bind`, `bind_sec`), from configs/default_controls.ltx and
+/// the player's user.ltx.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct KeyBindings {
-    /// bind name -> [primary, secondary] (0 = none)
+    /// Bind name to [primary, secondary] (0 for none).
     bindings: BTreeMap<String, Vec<i32>>,
 }
 
@@ -278,7 +282,7 @@ impl KeyBindings {
         };
         for line in text.split('\n') {
             let line = line.split(';').next().unwrap_or("");
-            // "bind <action> <key>"
+            // "bind <action> <key>".
             let words = words_of(line);
             if words.len() >= 3 && (words[0] == "bind" || words[0] == "bind_sec") {
                 self.bind(
@@ -290,13 +294,14 @@ impl KeyBindings {
         }
     }
 
-    /// Binds a key to an action's slot (0 primary, 1 secondary), taking it from any other
-    /// action.
+    /// Binds a key to an action's slot (0 primary, 1 secondary), taking it from any
+    /// other action.
     pub fn bind(&mut self, action: &str, dik: i32, slot: i32) {
         if dik == 0 || !(0..=1).contains(&slot) {
             return;
         }
-        // A key serves one action (the conflict groups aren't ported: all actions conflict).
+        // A key serves one action. The conflict groups aren't ported, so all actions
+        // conflict.
         for keys in self.bindings.values_mut() {
             for k in keys.iter_mut().filter(|k| **k == dik) {
                 *k = 0;
@@ -307,7 +312,7 @@ impl KeyBindings {
         keys[slot as usize] = dik;
     }
 
-    /// Takes the key out of an action's slot; of both for a slot below 0.
+    /// Takes the key out of an action's slot, or of both for a slot below 0.
     pub fn unbind(&mut self, action: &str, slot: i32) {
         let Some(keys) = self.bindings.get_mut(&action_bind_name(action)) else {
             return;
@@ -325,8 +330,8 @@ impl KeyBindings {
         self.bindings.clear();
     }
 
-    /// A console line: "bind <action> <key>", "bind_sec ...", "unbind <action>", "unbindall";
-    /// false if it's not one.
+    /// Runs a console line: "bind <action> <key>", "bind_sec ...", "unbind
+    /// <action>" or "unbindall". Returns false if it's not one.
     pub fn execute(&mut self, command: &str) -> bool {
         let words = words_of(command);
         let Some(&first) = words.first() else {
@@ -353,7 +358,7 @@ impl KeyBindings {
         true
     }
 
-    /// The bindings as "bind" lines for user.ltx.
+    /// Returns the bindings as "bind" lines for user.ltx.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
         for (name, keys) in &self.bindings {
@@ -375,7 +380,7 @@ impl KeyBindings {
         out
     }
 
-    /// The key in an action's slot, or 0.
+    /// Returns the key in an action's slot, or 0.
     pub fn key(&self, action: &str, slot: i32) -> i32 {
         let keys = self.bindings.get(&action_bind_name(action));
         usize::try_from(slot)
@@ -393,7 +398,8 @@ impl KeyBindings {
                 .is_some_and(|keys| keys.contains(&dik))
     }
 
-    /// The action a key is bound to by its bind name ("inventory"), or empty.
+    /// Returns the action a key is bound to by its bind name ("inventory"), or
+    /// empty.
     pub fn bind_of_key(&self, dik: i32) -> String {
         if dik == 0 {
             return String::new();
@@ -404,7 +410,7 @@ impl KeyBindings {
             .map_or_else(String::new, |(action, _)| action.clone())
     }
 
-    /// The action bound to a key ("kQUIT"), or "" if none.
+    /// Returns the action bound to a key ("kQUIT"), or "" if there is none.
     pub fn action_of_key(&self, dik: i32) -> String {
         if dik == 0 {
             return String::new();
@@ -415,7 +421,7 @@ impl KeyBindings {
             .map_or_else(String::new, |(action, _)| action_enum_name(action))
     }
 
-    /// The first key bound to an action, or 0.
+    /// Returns the first key bound to an action, or 0.
     pub fn key_of_action(&self, action: &str) -> i32 {
         self.bindings
             .get(&action_bind_name(action))
@@ -423,8 +429,8 @@ impl KeyBindings {
             .unwrap_or(0)
     }
 
-    /// The action's number as dik_to_bind returns it (the index in X-Ray's action table), or
-    /// -1.
+    /// Returns the action's number as `dik_to_bind` returns it (the index in
+    /// X-Ray's action table), or -1.
     pub fn action_id(action: &str) -> i32 {
         let name = action_bind_name(action);
         ACTIONS
@@ -440,7 +446,8 @@ impl KeyBindings {
             .map_or_else(String::new, |(_, name)| name.to_string())
     }
 
-    /// Every action's bind name ("left", "forward", ...) in X-Ray's table order.
+    /// Returns every action's bind name ("left", "forward", ...), in X-Ray's table
+    /// order.
     pub fn action_bind_names() -> Vec<String> {
         ACTIONS.iter().map(|(bind, _)| bind.to_string()).collect()
     }
@@ -451,7 +458,7 @@ mod tests {
     use super::*;
     use std::rc::Rc;
 
-    /// The key bindings' part of TestUi.
+    /// The key bindings' part of `TestUi`.
     #[test]
     fn key_bindings() {
         let fs = FileSystem {

@@ -1,13 +1,17 @@
-//! The game's sequences (the port of `Converter/NoolithData/src/Ui/UiSequencer.cpp`; OpenXRay
-//! xrGame/ui/UIGameTutorial: CUISequencer with its simple and video items;
-//! game_tutorials.xml): the intro and ending films and slides, the credits, the first tips on
-//! the screen. A sequence is a list of items played one after another; a simple item shows
-//! statics for their times with a sound and can wait for a key, a video item plays a film with
-//! its sound. The host plays the sounds and the films' pictures, runs the script functions the
-//! items name, and pauses the game when asked.
+//! The game's sequences. The port of
+//! `Converter/NoolithData/src/Ui/UiSequencer.cpp` (OpenXRay
+//! xrGame/ui/UIGameTutorial: `CUISequencer` with its simple and video items,
+//! and game_tutorials.xml): the intro and ending films and slides, the credits,
+//! and the first tips on the screen.
 //!
-//! The host's functions are called while the sequencer is at work on itself: they must not
-//! call back into it.
+//! A sequence is a list of items played one after another. A simple item shows
+//! statics for their times with a sound, and can wait for a key, and a video
+//! item plays a film with its sound. The host plays the sounds and the films'
+//! pictures, runs the script functions the items name, and pauses the game when
+//! asked.
+//!
+//! The host's functions are called while the sequencer is at work on itself, so
+//! they must not call back into it.
 
 use crate::cpp::max_f32;
 use crate::ui::core::{with_ui, Vec2};
@@ -41,25 +45,27 @@ fn read_child(
 /// What the sequencer asks of whoever runs it.
 #[derive(Default)]
 pub struct SequencerHost {
-    /// A script function an item names ("xr_effects.something"): run it.
+    /// Runs a script function an item names, such as "xr_effects.something".
     pub call: Option<Rc<dyn Fn(&str)>>,
-    /// function_check_start: false skips the item.
+    /// `function_check_start`: false skips the item.
     pub check: Option<Rc<dyn Fn(&str) -> bool>>,
-    /// function_on_frame, with how far the item is (0..1).
+    /// `function_on_frame`, with how far the item is (0..1).
     pub frame: Option<Rc<dyn Fn(&str, f32)>>,
-    /// Plays a 2D sound (a film's may be "<name>_l" and "<name>_r"); its length in seconds, 0
-    /// if it isn't there.
+    /// Plays a 2D sound (a film's may be "<name>_l" and "<name>_r"), and returns
+    /// its length in seconds, or 0 if it isn't there.
     pub play_sound: Option<Rc<dyn Fn(&str) -> f32>>,
     pub stop_sound: Option<Rc<dyn Fn(&str)>>,
-    /// A film's length in seconds by its texture's name, 0 if it can't be played.
+    /// Returns a film's length in seconds by its texture's name, or 0 if it can't
+    /// be played.
     pub video_length: Option<Rc<dyn Fn(&str) -> f32>>,
-    /// The game's pause, on or off, while an item asks for it.
+    /// Pauses the game, or not, while an item asks for it.
     pub pause: Option<Rc<dyn Fn(bool)>>,
     pub paused: Option<Rc<dyn Fn() -> bool>>,
-    /// A simple item's pda_section ("pda_map", "pda_tasks", ...): the PDA opens there; empty
-    /// closes it.
+    /// A simple item's `pda_section` ("pda_map", "pda_tasks", ...): the PDA opens
+    /// there, and empty closes it.
     pub show_pda: Option<Rc<dyn Fn(&str)>>,
-    /// The game's windows are over the screen (the item's own window hides under them).
+    /// Returns whether the game's windows are over the screen (the item's own
+    /// window hides under them).
     pub game_window_shown: Option<Rc<dyn Fn() -> bool>>,
 }
 
@@ -108,7 +114,7 @@ struct Action {
     finalize: bool,
 }
 
-/// CUISequenceSimpleItem
+/// `CUISequenceSimpleItem`.
 struct SimpleItem {
     wnd: Wnd,
     sub_items: Vec<SubItem>,
@@ -123,7 +129,7 @@ struct SimpleItem {
     finalized: bool,
 }
 
-/// CUISequenceVideoItem
+/// `CUISequenceVideoItem`.
 struct VideoItem {
     wnd: Wnd,
     background: Option<Wnd>,
@@ -144,7 +150,7 @@ enum Kind {
     Video(VideoItem),
 }
 
-/// CUISequenceItem
+/// `CUISequenceItem`.
 struct Item {
     grab_input: bool,
     check_function: String,
@@ -208,7 +214,8 @@ impl Item {
         }
     }
 
-    /// A simple item's own part, whether it can be stopped and whether it grabs the input.
+    /// Reads a simple item's own part, and returns whether it can be stopped and
+    /// whether it grabs the input.
     fn load_simple(xml: &XmlReader, node: &XmlNode) -> (Kind, bool, bool) {
         let n = Some(node);
         let sound = read_child(xml, n, "sound", 0, "");
@@ -216,7 +223,7 @@ impl Item {
             .child("length_sec", 0)
             .map_or(0.0, |length| xml.read_flt_of(Some(length), 0.0));
         let pda_section = read_child(xml, n, "pda_section", 0, "");
-        // guard_key: the item waits for that action's key ("any": for any key).
+        // `guard_key`: the item waits for that action's key ("any" for any key).
         let guard = read_child(xml, n, "guard_key", 0, "");
         let can_be_stopped = guard.is_empty();
         let grab = read_child(xml, n, "grab_input", 0, "on");
@@ -278,7 +285,8 @@ impl Item {
         )
     }
 
-    /// A video item's own part, whether it can be stopped and whether it grabs the input.
+    /// Reads a video item's own part, and returns whether it can be stopped and
+    /// whether it grabs the input.
     fn load_video(xml: &XmlReader, node: &XmlNode) -> (Kind, bool, bool) {
         let n = Some(node);
         let can_be_stopped = is_on(&read_child(xml, n, "can_be_stopped", 0, "on"), "on");
@@ -309,7 +317,8 @@ impl Item {
         let video = node.child("video_wnd", 0);
         v.texture = read_child(xml, video, "texture", 0, "");
         if video.is_some() && xml.read_attrib_int_of(video, "fullscreen", 0) != 1 {
-            // Not full screen: across the screen's width at the film's own shape, in the middle.
+            // Not full screen: across the screen's width at the film's own shape, in the
+            // middle.
             let coords = v.wnd.get_texture_rect();
             let (w, h) = if coords.width() > 0.0 {
                 (coords.width(), coords.height())
@@ -387,7 +396,7 @@ impl Item {
         }
     }
 
-    /// False if the item can't be left yet.
+    /// Stops the item. Returns false if the item can't be left yet.
     fn stop(&mut self, env: &Env, force: bool) -> bool {
         match &mut self.kind {
             Kind::Simple(s) => {
@@ -444,7 +453,7 @@ impl Item {
     }
 
     fn update(&mut self, env: &Env) {
-        // (X-Ray starts a simple item's clock at its first frame drawn.)
+        // X-Ray starts a simple item's clock at its first frame drawn.
         if let Kind::Simple(s) = &mut self.kind {
             if s.time_start < 0.0 {
                 s.time_start = env.time;
@@ -483,8 +492,8 @@ impl Item {
                             back.show(v.back_visible);
                         }
                     }
-                    // The sound, as one or as "_l" and "_r"; the film runs with it, or for its
-                    // own length.
+                    // The sound, as one or as "_l" and "_r". The film runs with it, or for its own
+                    // length.
                     let mut sound_length = 0.0f32;
                     if !v.sound.is_empty() {
                         if let Some(play_sound) = &env.host.play_sound {
@@ -570,7 +579,7 @@ impl Item {
         !self.disabled_actions.contains(&action)
     }
 
-    /// What the item's destructor does.
+    /// Does what the item's destructor does.
     fn destroy(&mut self, env: &Env) {
         match &mut self.kind {
             Kind::Simple(s) => {
@@ -590,7 +599,7 @@ impl Item {
     }
 }
 
-/// CUISequencer
+/// `CUISequencer`.
 #[derive(Default)]
 pub struct Sequencer {
     pub host: SequencerHost,
@@ -639,8 +648,8 @@ impl Sequencer {
         }
     }
 
-    /// CUISequencer::GetNextItem: the items whose check function says no are skipped. True if
-    /// there is an item to play at the front.
+    /// `CUISequencer::GetNextItem`: the items whose check function says no are
+    /// skipped. Returns true if there is an item to play at the front.
     fn next_item(&mut self) -> bool {
         while let Some(item) = self.items.front() {
             let passes = item.check_function.is_empty()
@@ -664,7 +673,8 @@ impl Sequencer {
         }
     }
 
-    /// CUISequencer::Start: false if game_tutorials.xml has no such sequence.
+    /// `CUISequencer::Start`. Returns false if game_tutorials.xml has no such
+    /// sequence.
     pub fn start(&mut self, sequence_name: &str, now: f32) -> bool {
         if self.active {
             self.destroy();
@@ -756,7 +766,8 @@ impl Sequencer {
         }
     }
 
-    /// CUISequencer::Stop: the item stops (or, with play_each_item, the next starts).
+    /// `CUISequencer::Stop`: the item stops (or, with `play_each_item`, the next
+    /// starts).
     pub fn stop(&mut self) {
         if !self.active {
             return;
@@ -829,8 +840,8 @@ impl Sequencer {
         }
     }
 
-    /// A key or mouse button pressed. True if the sequence takes it (it grabs the input, or
-    /// the key stopped it); false if the game gets it too.
+    /// A key or mouse button is pressed. Returns true if the sequence takes it (it
+    /// grabs the input, or the key stopped it), or false if the game gets it too.
     pub fn on_key_press(&mut self, dik: i32) -> bool {
         if !self.active {
             return false;
@@ -854,7 +865,8 @@ impl Sequencer {
         !allowed || self.grabs_input()
     }
 
-    /// Other input (releases, the mouse): true while the item grabs the input.
+    /// Returns, for other input (releases, the mouse), true while the item grabs
+    /// the input.
     pub fn grabs_input(&self) -> bool {
         self.active && self.items.front().is_some_and(|item| item.grab_input)
     }
@@ -879,7 +891,7 @@ impl Sequencer {
         self.window.clone()
     }
 
-    /// The film playing now (its texture), empty for none.
+    /// Returns the film playing now (its texture), or empty for none.
     pub fn playing_video(&self) -> String {
         match self
             .items
@@ -892,7 +904,7 @@ impl Sequencer {
         }
     }
 
-    /// How long the film has played.
+    /// Returns how long the film has played.
     pub fn playing_video_time(&self) -> f32 {
         match self
             .items
@@ -999,7 +1011,8 @@ mod tests {
                 && log.borrow().contains(&"stop film_snd_l".to_string())
                 && log.borrow().last().unwrap() == "call fx.tip"
         );
-        // The tip shows its static from one second in, and waits for the use key past its two.
+        // The tip shows its static from one second in, and waits for the use key past
+        // its two.
         let tip = seq.main_wnd().unwrap().find_child("auto_static_0").unwrap();
         assert!(!tip.is_shown());
         seq.on_frame(15.5);

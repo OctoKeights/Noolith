@@ -1,11 +1,13 @@
-//! The talk window (the port of `Converter/NoolithData/src/Ui/UiTalk.cpp`; OpenXRay
-//! xrGame/ui/UITalkWnd, UITalkDialogWnd; talk.xml): what was said so far above, the phrases
-//! the player can say below (clicked, or picked with 1..9 and 0), a trade button and an exit.
+//! The talk window. The port of `Converter/NoolithData/src/Ui/UiTalk.cpp`
+//! (OpenXRay xrGame/ui/UITalkWnd and UITalkDialogWnd, and talk.xml): what was
+//! said so far above, the phrases the player can say below (clicked, or picked
+//! with 1..9 and 0), a trade button and an exit.
 //!
-//! The C++ talk keeps pointers to its dialog library and host, so its window calls
-//! `talk->Update()` and `talk->Ask(id)` bare. The Rust [`crate::game::dialog::Talk`] is handed
-//! both each time, so the window is given a [`TalkSession`] instead: the talk together with
-//! what it runs on, by whoever owns them.
+//! The C++ talk keeps pointers to its dialog library and host, so its window
+//! calls `talk->Update()` and `talk->Ask(id)` bare. The Rust
+//! [`crate::game::dialog::Talk`] is handed both each time, so the window is
+//! given a [`TalkSession`] instead: the talk together with what it runs on, by
+//! whoever owns them.
 
 use crate::cpp::max_f32;
 use crate::game::dialog::{Answer, Question};
@@ -20,12 +22,12 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// DIK_ESCAPE
+/// `DIK_ESCAPE`.
 const DIK_ESCAPE: i32 = 1;
-/// DIK_1 ... DIK_0 = 11
+/// `DIK_1` ... `DIK_0` = 11.
 const DIK_1: i32 = 2;
 
-/// A talk the window shows and drives: `game::Talk` with its library and host.
+/// A talk the window shows and drives: `game::Talk`, with its library and host.
 pub trait TalkSession {
     fn active(&self) -> bool;
     /// `Talk::update`.
@@ -57,14 +59,14 @@ struct ShownQuestion {
 
 type Part = RefCell<Option<Wnd>>;
 
-/// CUITalkWnd's data.
+/// `CUITalkWnd`'s data.
 #[derive(Default)]
 pub struct TalkWndData {
     talk: RefCell<Option<TalkRef>>,
     our_name: RefCell<String>,
     others_name: RefCell<String>,
     break_disabled: Cell<bool>,
-    /// the layout, kept for the items made from its templates
+    /// The layout, kept for the items made from its templates.
     xml: RefCell<Option<Rc<XmlReader>>>,
     answers: Part,
     questions: Part,
@@ -72,13 +74,13 @@ pub struct TalkWndData {
     exit_button: Part,
     shown_questions: RefCell<Vec<ShownQuestion>>,
     shown_answers: Cell<usize>,
-    /// The player leaves the talk (the exit button, Escape, a phrase that ends it): the host
-    /// stops it.
+    /// The player leaves the talk (the exit button, Escape, a phrase that ends it),
+    /// and the host stops it.
     pub on_stop: RefCell<Option<Rc<dyn Fn()>>>,
     /// The trade button.
     pub on_trade: RefCell<Option<Rc<dyn Fn()>>>,
-    /// Something was said: the phrase's text id (its voice file is named after it), and
-    /// whether the player said it.
+    /// Something was said: the phrase's text id (its voice file is named after it),
+    /// and whether the player said it.
     pub on_phrase: RefCell<Option<Rc<dyn Fn(&str, bool)>>>,
 }
 
@@ -94,7 +96,7 @@ fn call(f: &RefCell<Option<Rc<dyn Fn()>>>) {
 }
 
 fn add_new_answers(this: &dyn Window) {
-    // CUITalkDialogWnd::AddAnswer / AddIconedAnswer
+    // `CUITalkDialogWnd::AddAnswer` and `AddIconedAnswer`.
     let d = data::<TalkWndData>(this);
     let (Some(talk), Some(answers), Some(xml)) = (
         d.talk.borrow().clone(),
@@ -105,7 +107,7 @@ fn add_new_answers(this: &dyn Window) {
     };
     let said = talk.answers();
     if said.len() < d.shown_answers.get() {
-        // another talk began
+        // Another talk began.
         d.shown_answers.set(0);
     }
     let mut added = false;
@@ -138,7 +140,7 @@ fn add_new_answers(this: &dyn Window) {
         let name =
             xml_init::create_static(&xml, &format!("{}:name_caption", path), Some(&*item), 0);
         if answer.iconed {
-            // The caption above the text, the item's or the money's icon beside it.
+            // The caption above the text, and the item's or the money's icon beside it.
             let words = if answer.caption.is_empty() {
                 talk_translate(&answer.text)
             } else {
@@ -196,7 +198,7 @@ fn add_new_answers(this: &dyn Window) {
 }
 
 fn rebuild_questions(this: &dyn Window) {
-    // CUITalkWnd::UpdateQuestions' listing, CUITalkDialogWnd::AddQuestion
+    // `CUITalkWnd::UpdateQuestions`' listing, and `CUITalkDialogWnd::AddQuestion`.
     let d = data::<TalkWndData>(this);
     let (Some(talk), Some(questions), Some(xml)) = (
         d.talk.borrow().clone(),
@@ -257,20 +259,20 @@ fn ask(this: &dyn Window, index: usize) {
     let Some(talk) = d.talk.borrow().clone() else {
         return;
     };
-    // a copy: asking rebuilds the list
+    // A copy, as asking builds the list again.
     let Some(id) = d.shown_questions.borrow().get(index).map(|q| q.id.clone()) else {
         return;
     };
     talk.ask(&id);
 }
 
-/// CUITalkWnd's methods that are not virtual.
+/// `CUITalkWnd`'s methods that are not virtual.
 pub trait TalkWndExt: Window {
     fn tw(&self) -> &TalkWndData {
         data::<TalkWndData>(self.as_window())
     }
 
-    /// Builds it from talk.xml. False if the game has none.
+    /// Builds it from talk.xml. Returns false if the game has none.
     fn init_talk(&self) -> bool {
         let this = self.as_window();
         let d = self.tw();
@@ -291,8 +293,9 @@ pub trait TalkWndExt: Window {
             xml_init::create_static(&xml, background, Some(this), 0);
         }
 
-        // Call of Pripyat and Clear Sky: frame_bottom (the player's phrases) and frame_top (the
-        // talk); Shadow of Chernobyl: two frame lines, the talk's first.
+        // Call of Pripyat and Clear Sky have `frame_bottom` (the player's phrases) and
+        // `frame_top` (the talk). Shadow of Chernobyl has two frame lines, with the
+        // talk's first.
         let mut top = xml_init::create_static(&xml, "frame_top", Some(this), 0);
         let mut bottom = xml_init::create_static(&xml, "frame_bottom", Some(this), 0);
         for (frame, index) in [(&mut top, 0), (&mut bottom, 1)] {
@@ -325,9 +328,9 @@ pub trait TalkWndExt: Window {
         d.answers.borrow().is_some() && d.questions.borrow().is_some()
     }
 
-    /// The talk to show, with the two names for what is said. break_disabled: the person's
-    /// scripts don't let the player leave (no exit by key). trade: the person trades (the
-    /// trade button shows).
+    /// Sets the talk to show, with the two names for what is said.
+    /// `break_disabled`: the person's scripts don't let the player leave (no exit
+    /// by key). `trade`: the person trades (the trade button shows).
     fn set_talk(
         &self,
         talk: Option<TalkRef>,
@@ -341,7 +344,8 @@ pub trait TalkWndExt: Window {
         let none = talk.is_none();
         *d.talk.borrow_mut() = talk;
         if none {
-            // what's listed stays until the next talk: a click on it may be what ended this one
+            // What's listed stays until the next talk, as a click on it may be what ended
+            // this one.
             return;
         }
         *d.our_name.borrow_mut() = our_name.to_string();
@@ -369,7 +373,7 @@ pub trait TalkWndExt: Window {
         self.tw().talk.borrow().clone()
     }
 
-    /// The questions listed now (the talk's, those with a text).
+    /// Returns the questions listed now (the talk's, those with a text).
     fn question_count(&self) -> usize {
         self.tw().shown_questions.borrow().len()
     }
@@ -388,7 +392,7 @@ pub fn talk_wnd_update(this: &dyn Window) {
         return;
     };
     if !talk.active() {
-        // A phrase's action ended it (or the scripts did): the window goes with it.
+        // A phrase's action ended it (or the scripts did), so the window goes with it.
         call(&d.on_stop);
         return;
     }
@@ -414,7 +418,7 @@ pub fn talk_wnd_send_message(
             call(&d.on_trade);
             return;
         }
-        // (A question with no button is the one a click from nobody would match.)
+        // A question with no button is the one a click from nobody would match.
         let found = d
             .shown_questions
             .borrow()
@@ -451,7 +455,7 @@ pub fn talk_wnd_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_action:
 }
 
 window_type! {
-    /// CUITalkWnd
+    /// `CUITalkWnd`.
     pub struct TalkWnd { dlg: DialogWndData, talk: TalkWndData }
     show => dialog_show,
     on_destroy => dialog_on_destroy,
@@ -477,8 +481,8 @@ mod tests {
     use super::*;
     use crate::ui::core::{load_ui, Context, FileSystem};
 
-    /// A talk of two questions: asking the first is answered and leaves the second; asking the
-    /// second ends the talk.
+    /// A talk of two questions: asking the first is answered and leaves the second,
+    /// and asking the second ends the talk.
     #[derive(Default)]
     struct TwoQuestions {
         asked: RefCell<Vec<String>>,
@@ -584,7 +588,8 @@ mod tests {
         let line = questions.get_item(1).unwrap().children();
         assert!(line[0].get_text() == "Bye." && line[1].get_text() == "2.");
 
-        // The first question's button clicked: it is asked, and the next update lists what came of it.
+        // The first question's button clicked: it is asked, and the next update lists
+        // what came of it.
         let button = questions.get_item(0).unwrap().children()[0].clone();
         wnd.send_message(Some(&*button), msg::BUTTON_CLICKED, None);
         assert_eq!(*talk.asked.borrow(), ["work"]);
@@ -598,7 +603,8 @@ mod tests {
         );
         assert_eq!(answers.get_item(1).unwrap().children()[1].get_text(), "Me");
 
-        // 2 is nobody's number now; 1 says goodbye, and the talk being over stops the window.
+        // 2 is nobody's number now, and 1 says goodbye, and the talk being over stops
+        // the window.
         assert!(
             wnd.on_keyboard_action(DIK_1 + 1, msg::WINDOW_KEY_PRESSED)
                 && talk.asked.borrow().len() == 1
@@ -610,7 +616,8 @@ mod tests {
         );
         wnd.update();
         assert!(stops.get() == 1 && talk.updates.get() == 1);
-        // Escape and the exit button stop it too, unless the person's scripts hold the player.
+        // Escape and the exit button stop it too, unless the person's scripts hold the
+        // player.
         assert!(wnd.on_keyboard_action(DIK_ESCAPE, msg::WINDOW_KEY_PRESSED) && stops.get() == 2);
         let exit = wnd.find_child("button_exit").unwrap();
         wnd.send_message(Some(&*exit), msg::BUTTON_CLICKED, None);

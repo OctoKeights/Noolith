@@ -1,11 +1,14 @@
-//! The in-game UI (the port of `Converter/NoolithData/src/Ui/UiGame.cpp`; OpenXRay
-//! xrGame/UIGameCustom, UIGameSP): the HUD over the level, and the dialogs the game's keys open
-//! (the inventory, the PDA), over one dialog holder. Keys go through the player's bindings
-//! (inventory, active_jobs, quick_use_1..4, wpn_1..6, wpn_reload). The host draws its draw list
-//! and feeds it input.
+//! The in-game UI. The port of `Converter/NoolithData/src/Ui/UiGame.cpp`
+//! (OpenXRay xrGame/UIGameCustom and UIGameSP).
 //!
-//! The C++ class is a dialog holder; here it has one (`holder`), as the main menu does. Its
-//! callbacks are called with nothing of it or of the actor borrowed.
+//! It has the HUD over the level, and the dialogs the game's keys open (the
+//! inventory, the PDA), over one dialog holder. Keys go through the player's
+//! bindings (inventory, active_jobs, quick_use_1..4, wpn_1..6, wpn_reload). The
+//! host draws its draw list, and feeds it input.
+//!
+//! The C++ class is a dialog holder, and here it has one (`holder`), as the
+//! main menu does. Its callbacks are called with nothing of it or of the actor
+//! borrowed.
 
 use crate::game::actor::{ActorRef, Item};
 use crate::game::news::GameNews;
@@ -24,9 +27,10 @@ use crate::ui::xml_init;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-/// A message on the HUD (SDrawStaticStruct): a static from ui_custom_msgs.xml, shown until
-/// `end_time` (seconds of the scripts' time_global; below 0 for good). The scripts reach it as
-/// m_endTime and wnd().
+/// A message on the HUD (`SDrawStaticStruct`): a static from
+/// ui_custom_msgs.xml, shown until `end_time` (seconds of the scripts'
+/// `time_global`, or below 0 for good). The scripts reach it as `m_endTime` and
+/// `wnd()`.
 pub struct CustomStatic {
     pub id: String,
     pub wnd: Wnd,
@@ -52,18 +56,19 @@ fn translate(id: &str) -> String {
     with_ui(|ui| ui.strings.translate(id)).unwrap_or_else(|| id.to_string())
 }
 
-/// CUIGameSP.
+/// `CUIGameSP`.
 pub struct GameUi {
-    /// CDialogHolder, which the C++ class is.
+    /// `CDialogHolder`, which the C++ class is.
     pub holder: Rc<DialogHolder>,
-    /// The HUD off (the hide_hud console command / cinematics).
+    /// False with the HUD off (the hide_hud console command, cinematics).
     pub hud_visible: Cell<bool>,
     /// An item thrown out of the inventory, for the world (its section).
     pub on_drop_item: RefCell<Option<Rc<dyn Fn(&Item)>>>,
-    /// kUSE (the use key): pick up what the player looks at, open a box, talk (the host
-    /// decides).
+    /// kUSE (the use key): pick up what the player looks at, open a box, or talk
+    /// (the host decides).
     pub on_use: Callback,
-    /// kNIGHT_VISION: the night vision key (the host switches it if what's worn has one).
+    /// kNIGHT_VISION: the night vision key (the host switches it if what's worn has
+    /// one).
     pub on_night_vision: Callback,
     /// Called once when the search window has closed, however it did.
     pub on_search_closed: Callback,
@@ -71,12 +76,13 @@ pub struct GameUi {
     pub on_trade_closed: Callback,
     this: Weak<GameUi>,
     custom_statics: RefCell<Vec<Rc<CustomStatic>>>,
-    /// ui_custom_msgs.xml, read on first use
+    /// ui_custom_msgs.xml, read on first use.
     messages_xml: RefCell<Option<XmlReader>>,
     messages_xml_tried: Cell<bool>,
     time_global: Cell<u32>,
-    // The scope (CWeapon::m_UIScope): the window of scopes.xml named by the texture, or, where
-    // the game has no scopes.xml (Shadow of Chernobyl), the texture over the whole screen.
+    // The scope (`CWeapon::m_UIScope`): the window of scopes.xml named by the
+    // texture, or, where the game has no scopes.xml (Shadow of Chernobyl), the
+    // texture over the whole screen.
     scope_wnd: RefCell<Option<Wnd>>,
     scope_texture: RefCell<String>,
     scopes_xml: RefCell<Option<XmlReader>>,
@@ -131,7 +137,7 @@ impl GameUi {
 
     /// Builds the HUD and the dialogs (from the current UI context).
     pub fn init(&self) -> bool {
-        // (What was built before goes, as the C++ pointers' old windows do.)
+        // What was built before goes, as the C++ pointers' old windows do.
         let replace = |slot: &RefCell<Option<Wnd>>, new: Option<Wnd>| {
             let old = slot.replace(new);
             if let Some(old) = old {
@@ -218,14 +224,15 @@ impl GameUi {
         self.messages.borrow().clone()
     }
 
-    /// The game's clock (X-Ray's game time) for the PDA.
+    /// Sets the game's clock (X-Ray's game time) for the PDA.
     pub fn set_game_time(&self, time: u64) {
         if let Some(pda) = self.get_pda() {
             pda.pda().game_time.set(time);
         }
     }
 
-    /// Any dialog open (the game's input stops, the cursor shows).
+    /// Returns whether any dialog is open (the game's input stops, and the cursor
+    /// shows).
     pub fn any_dialog(&self) -> bool {
         self.holder.open_count() > 0
     }
@@ -256,8 +263,9 @@ impl GameUi {
         }
     }
 
-    /// The talk window over a talk the game runs (CUIGameSP::StartTalk): the other dialogs
-    /// close, the weapon lets go. False if the game has no talk window. `hide_talk` closes it.
+    /// Shows the talk window over a talk the game runs (`CUIGameSP::StartTalk`):
+    /// the other dialogs close, and the weapon lets go. Returns false if the game
+    /// has no talk window. `hide_talk` closes it.
     pub fn show_talk(
         &self,
         talk: Option<TalkRef>,
@@ -283,8 +291,8 @@ impl GameUi {
         true
     }
 
-    /// News the actor received (CUIMainIngameWnd::ReceiveNews): onto the HUD's message list for
-    /// its show time.
+    /// News the actor received (`CUIMainIngameWnd::ReceiveNews`) goes onto the
+    /// HUD's message list for its show time.
     pub fn add_news(&self, news: &GameNews) {
         if let Some(messages) = self.get_messages() {
             messages.add_news(news);
@@ -301,10 +309,11 @@ impl GameUi {
         talk_wnd.set_talk(None, "", "", false, false);
     }
 
-    /// Lets go of the weapon's trigger and zoom (a dialog or the menu takes the keys).
+    /// Lets go of the weapon's trigger and zoom (a dialog or the menu takes the
+    /// keys).
     pub fn release_weapon(&self) {
-        // A dialog over the game takes the keys: the trigger and the zoom let go (X-Ray's
-        // IR_OnDeactivate).
+        // A dialog over the game takes the keys, so the trigger and the zoom let go
+        // (X-Ray's `IR_OnDeactivate`).
         let Some(actor) = self.get_actor() else {
             return;
         };
@@ -333,8 +342,9 @@ impl GameUi {
         bindings.map(|b| b.borrow().key("inventory", 0))
     }
 
-    /// The trade window with a trader (CUIGameSP::StartTrade, the talk window's Trade button):
-    /// over the talk when one is on, which is there again when the trade closes.
+    /// Shows the trade window with a trader (`CUIGameSP::StartTrade`, the talk
+    /// window's Trade button), over the talk when one is on, which is there again
+    /// when the trade closes.
     pub fn show_trade(&self, partner: Option<Rc<dyn TradePartner>>) {
         let (Some(actor_menu), Some(partner)) = (self.get_actor_menu(), partner) else {
             return;
@@ -352,7 +362,7 @@ impl GameUi {
         }
         actor_menu.set_trade(Some(partner));
         // A deal that can't be made says so on the HUD for two seconds
-        // (CUIActorMenu::ShowMessage).
+        // (`CUIActorMenu::ShowMessage`).
         let this = self.this.clone();
         *actor_menu.am().show_message.borrow_mut() =
             Some(Rc::new(move |_: &str, custom_static: &str| {
@@ -367,7 +377,7 @@ impl GameUi {
         self.holder.start_dialog(&actor_menu, true);
     }
 
-    /// The search window on a body or a box (CUIGameSP::StartCarBody).
+    /// Shows the search window on a body or a box (`CUIGameSP::StartCarBody`).
     pub fn show_search(&self, partner: Option<Rc<dyn SearchPartner>>) {
         let (Some(actor_menu), Some(partner)) = (self.get_actor_menu(), partner) else {
             return;
@@ -437,8 +447,9 @@ impl GameUi {
         }
     }
 
-    /// A key pressed in the game (no dialog open, or one is: it gets it first). Opens and closes
-    /// the dialogs, uses the quick slots, picks the slot in hand. True if the UI took it.
+    /// A key pressed in the game (with no dialog open, or with one, which gets it
+    /// first). Opens and closes the dialogs, uses the quick slots, and picks the
+    /// slot in hand. Returns true if the UI took it.
     pub fn on_game_key(&self, dik: i32, down: bool) -> bool {
         // An open dialog takes the key first (Escape and its own key close it).
         if self.any_dialog() {
@@ -450,8 +461,8 @@ impl GameUi {
         };
         let action = bindings.borrow().bind_of_key(dik);
         let actor = self.get_actor();
-        // The weapon's keys work held (CActor::IR_OnKeyboardPress / Release: kWPN_FIRE,
-        // kWPN_ZOOM).
+        // The weapon's keys work held (`CActor::IR_OnKeyboardPress` and `Release`:
+        // kWPN_FIRE, kWPN_ZOOM).
         if let (Some(actor), true) = (&actor, action == "wpn_fire" || action == "wpn_zoom") {
             let mut actor = actor.borrow_mut();
             let w = &mut actor.weapon;
@@ -488,7 +499,7 @@ impl GameUi {
         if let Some(number) = action.strip_prefix("quick_use_") {
             let index = strtol(number).0.wrapping_sub(1);
             if (0..4).contains(&index) {
-                // CActor::IR_OnKeyboardPress: what was used, on the HUD ("Item used: ...").
+                // `CActor::IR_OnKeyboardPress`: what was used, on the HUD ("Item used: ...").
                 let item = actor.borrow().quick_slot_item(index);
                 let name = item
                     .and_then(|item| item.borrow().info.as_ref().map(|info| info.name.clone()))
@@ -508,7 +519,7 @@ impl GameUi {
                         .wnd
                         .set_text(&format!("{}: {}", text("st_item_used"), text(&name)));
                     if message.end_time.get() < 0.0 {
-                        // (the older games' layout gives it no ttl)
+                        // The older games' layout gives it no ttl.
                         message.end_time.set(self.time_global_seconds() + 3.0);
                     }
                 }
@@ -517,7 +528,7 @@ impl GameUi {
         }
         let bytes = action.as_bytes();
         if action.starts_with("wpn_") && bytes.len() == 5 && (b'1'..=b'6').contains(&bytes[4]) {
-            // kWPN_1..6: knife, pistol, rifle, grenade, binoculars, bolt.
+            // kWPN_1..6: knife, pistol, rifle, grenade, binoculars and bolt.
             actor.borrow_mut().select_slot(i32::from(bytes[4] - b'0'));
             return true;
         }
@@ -544,10 +555,11 @@ impl GameUi {
         false
     }
 
-    /// A frame: the HUD (unless a dialog covers it) and the open dialogs.
+    /// Runs a frame: the HUD (unless a dialog covers it) and the open dialogs.
     pub fn on_frame(&self) {
-        // A search that has closed (its Back button, Escape, a talk or the PDA over it): the
-        // window is the inventory again the next time, and the host hears of it once.
+        // A search that has closed (its Back button, Escape, a talk or the PDA over
+        // it): the window is the inventory again the next time, and the host hears of
+        // it once.
         if let Some(actor_menu) = self.get_actor_menu() {
             if actor_menu.search_partner().is_some() && !self.holder.is_dialog_open(&*actor_menu) {
                 actor_menu.set_search(None);
@@ -568,7 +580,7 @@ impl GameUi {
         if let Some(messages) = self.get_messages() {
             messages.update();
         }
-        // CUIGameCustom::OnFrame: the custom statics past their end time go.
+        // `CUIGameCustom::OnFrame`: the custom statics past their end time go.
         let now = self.time_global_seconds();
         let statics = self.custom_statics.borrow().clone();
         for s in statics {
@@ -583,17 +595,17 @@ impl GameUi {
         }
     }
 
-    /// The frame into the draw list.
+    /// Renders the frame into the draw list.
     pub fn render(&self) {
-        // CUIGameCustom::Render: the custom statics, then the HUD and the dialogs.
+        // `CUIGameCustom::Render`: the custom statics, then the HUD and the dialogs.
         if self.hud_visible.get() {
             let statics = self.custom_statics.borrow().clone();
             for s in statics {
                 s.wnd.draw();
             }
         }
-        // CUIGameCustom::Render: the item in hand's UI (the scope), under the indicators, which
-        // a scope hides.
+        // `CUIGameCustom::Render`: the item in hand's UI (the scope), under the
+        // indicators, which a scope hides.
         let scope_wnd = self.scope_wnd.borrow().clone();
         if let (true, Some(scope_wnd), false) =
             (self.scope_shown.get(), scope_wnd, self.any_dialog())
@@ -613,8 +625,8 @@ impl GameUi {
         self.holder.do_render_dialogs();
     }
 
-    /// The scripts' clock (time_global, ms): the custom statics' m_endTime counts in its
-    /// seconds.
+    /// Sets the scripts' clock (`time_global`, ms). The custom statics' `m_endTime`
+    /// counts in its seconds.
     pub fn set_time_global(&self, ms: u32) {
         self.time_global.set(ms);
     }
@@ -623,10 +635,11 @@ impl GameUi {
         self.time_global.get() as f32 / 1000.0
     }
 
-    /// The active tasks for the key that shows them (kSCORES held:
-    /// CUIGameSP::IR_UIOnKeyboardPress): the storyline task's title as "main_task" and the
-    /// additional one's as "secondary_task"; with only one, its description is the second line.
-    /// String table ids or texts; empty for none.
+    /// Sets the active tasks for the key that shows them (kSCORES held:
+    /// `CUIGameSP::IR_UIOnKeyboardPress`): the storyline task's title as
+    /// "main_task" and the additional one's as "secondary_task", and with only one,
+    /// its description is the second line. String table ids or texts, or empty for
+    /// none.
     pub fn set_active_task_texts(
         &self,
         storyline_title: &str,
@@ -649,8 +662,8 @@ impl GameUi {
     }
 
     fn show_task(&self, show: bool) {
-        // CUIGameSP: kSCORES down shows the tasks, the key let go takes them off (as a talk
-        // starting does).
+        // `CUIGameSP`: kSCORES down shows the tasks, and the key let go takes them off
+        // (as a talk starting does).
         self.remove_custom_static("main_task");
         self.remove_custom_static("secondary_task");
         self.task_shown.set(show);
@@ -684,8 +697,8 @@ impl GameUi {
         }));
     }
 
-    /// The actor tries to move this frame: when exhausted or carrying too much to walk, the HUD
-    /// says so ("cant_walk", "cant_walk_weight"; CActor::CanMove).
+    /// The actor tries to move this frame. When exhausted or carrying too much to
+    /// walk, the HUD says so ("cant_walk", "cant_walk_weight"; `CActor::CanMove`).
     pub fn show_move_attempt(&self, wants_to_move: bool) {
         let Some(actor) = self.get_actor() else {
             return;
@@ -707,10 +720,10 @@ impl GameUi {
         }
     }
 
-    /// The scope's picture is over the screen: the actor aims a weapon whose scope has a
-    /// texture and the weapon has finished coming up to the eye (CWeapon::ZoomTexture,
-    /// IsRotatingToZoom). The HUD's indicators and the hands aren't drawn then
-    /// (CWeapon::show_indicators).
+    /// Returns whether the scope's picture is over the screen: the actor aims a
+    /// weapon whose scope has a texture, and the weapon has finished coming up to
+    /// the eye (`CWeapon::ZoomTexture`, `IsRotatingToZoom`). The HUD's indicators
+    /// and the hands aren't drawn then (`CWeapon::show_indicators`).
     pub fn is_scope_shown(&self) -> bool {
         self.scope_shown.get()
     }
@@ -720,8 +733,8 @@ impl GameUi {
     }
 
     fn update_scope(&self) {
-        // CWeapon::render_item_ui_query: zoomed, with a scope picture, and done turning to the
-        // eye.
+        // `CWeapon::render_item_ui_query`: zoomed, with a scope picture, and done
+        // turning to the eye.
         let scope = self.get_actor().and_then(|actor| {
             let actor = actor.borrow();
             if actor.condition.is_dead() {
@@ -772,13 +785,12 @@ impl GameUi {
                 .filter(|xml| xml.navigate_to_node(&texture, 0).is_some())
             {
                 Some(xml) => {
-                    // CWeapon::LoadScope: the window and its statics as scopes.xml lays them
-                    // out.
+                    // `CWeapon::LoadScope`: the window and its statics as scopes.xml lays them out.
                     xml_init::init_window(xml, &texture, 0, &*scope_wnd, false);
                     xml_init::init_auto_static_group(xml, &texture, 0, &*scope_wnd);
                 }
                 None => {
-                    // Shadow of Chernobyl's CUIStaticItem: the texture file stretched over the
+                    // Shadow of Chernobyl's `CUIStaticItem`: the texture file stretched over the
                     // screen.
                     scope_wnd.set_wnd_rect(Rect::new(0.0, 0.0, 1024.0, 768.0));
                     let picture: Wnd = Static::new("CUIStatic");
@@ -800,9 +812,9 @@ impl GameUi {
         }
     }
 
-    /// What the actor's weapon did this frame, for the HUD: a jam, or the trigger pulled on a
-    /// jammed weapon, shows ui_custom_msgs.xml's "gun_jammed" for its ttl, once at a time
-    /// (CWeaponMagazined::FireStart and FireEnd).
+    /// Shows what the actor's weapon did this frame on the HUD. A jam, or the
+    /// trigger pulled on a jammed weapon, shows ui_custom_msgs.xml's "gun_jammed"
+    /// for its ttl, once at a time (`CWeaponMagazined::FireStart` and `FireEnd`).
     pub fn show_weapon_frame(&self, misfire: bool, empty_click: bool) {
         if misfire
             || (empty_click
@@ -814,9 +826,9 @@ impl GameUi {
         }
     }
 
-    /// CUIGameCustom::AddCustomStatic: a new static laid out by ui_custom_msgs.xml's `id` (its
-    /// ttl sets the end time). With `single_instance`, the one already shown is given back
-    /// instead.
+    /// `CUIGameCustom::AddCustomStatic`: a new static laid out by
+    /// ui_custom_msgs.xml's `id` (its ttl sets the end time). With
+    /// `single_instance`, the one already shown is given back instead.
     pub fn add_custom_static(&self, id: &str, single_instance: bool) -> Rc<CustomStatic> {
         if single_instance {
             if let Some(shown) = self.get_custom_static(id) {
@@ -853,7 +865,7 @@ impl GameUi {
         s
     }
 
-    /// The first static shown under the id.
+    /// Returns the first static shown under the id.
     pub fn get_custom_static(&self, id: &str) -> Option<Rc<CustomStatic>> {
         self.custom_statics
             .borrow()
@@ -934,8 +946,8 @@ mod tests {
 
     #[test]
     fn the_huds_messages_come_and_go() {
-        // The HUD's messages (get_hud():AddCustomStatic): laid out by ui_custom_msgs.xml, gone
-        // at their ttl.
+        // The HUD's messages (`get_hud():AddCustomStatic`): laid out by
+        // ui_custom_msgs.xml, and gone at their ttl.
         let _ctx = ui_with(&[(
             "configs/ui/ui_custom_msgs.xml",
             "<w><cs_radiation_danger x=\"10\" y=\"20\" width=\"100\" height=\"20\" ttl=\"3\"><text font=\"letterica18\"/></cs_radiation_danger>\
@@ -1024,7 +1036,8 @@ mod tests {
         game.set_bindings(None);
         assert!(!game.on_game_key(0x0F, true), "without bindings no key is");
 
-        // The actor's weapon jamming says so for the message's ttl; a plain empty click doesn't.
+        // The actor's weapon jamming says so for the message's ttl, and a plain empty
+        // click doesn't.
         game.show_weapon_frame(false, true);
         assert_eq!(
             game.custom_static_count(),
@@ -1050,7 +1063,8 @@ mod tests {
 
     #[test]
     fn the_scope_is_over_the_screen_while_aiming() {
-        // The scope's picture over the screen while aiming (CWeapon::m_UIScope, scopes.xml).
+        // The scope's picture over the screen while aiming (`CWeapon::m_UIScope`,
+        // scopes.xml).
         let ctx = ui_with(&[(
             "configs/ui/scopes.xml",
             "<w><wpn_crosshair x=\"0\" y=\"0\" width=\"1024\" height=\"768\"><auto_static x=\"0\" y=\"0\" width=\"1024\" height=\"768\" stretch=\"1\"><texture>wpn_crosshair</texture></auto_static></wpn_crosshair></w>",
@@ -1260,7 +1274,8 @@ mod tests {
             "the zoom key works held"
         );
 
-        // The inventory's key opens it; open, it takes every key, and its own closes it.
+        // The inventory's key opens it. Once open, it takes every key, and its own
+        // closes it.
         actor.borrow_mut().weapon.set_zoomed(true);
         assert!(
             game.on_game_key(0x17, true)
@@ -1298,7 +1313,7 @@ mod tests {
             "the PDA's key closes it"
         );
 
-        // A search closes however, and the host hears of it once.
+        // A search closes however it does, and the host hears of it once.
         let nobody = Rc::new(Nobody);
         game.show_search(Some(nobody.clone()));
         game.on_frame();
