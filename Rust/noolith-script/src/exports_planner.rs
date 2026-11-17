@@ -9,9 +9,9 @@
 //! `action_planner`, `planner_action` and `cast_planner`, so that the scripts'
 //! classes override what X-Ray lets them. The planner itself is in `planner`.
 
-use crate::engine::{core_of, Core};
+use crate::engine::{Core, core_of};
 use crate::engine_class::{ClassBuilder, ScriptClass};
-use crate::exports::{quiet, QUIET};
+use crate::exports::{QUIET, quiet};
 use crate::exports_alife::script_error;
 use crate::exports_objects::ObjectHandle;
 use crate::ffi::*;
@@ -207,7 +207,7 @@ fn keep(stack: &Stack, index: i32) -> i32 {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))

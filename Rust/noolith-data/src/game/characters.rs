@@ -7,7 +7,7 @@
 //! configs/gameplay, the choice of a character for a profile, and the
 //! communities with how each stands toward the others.
 
-use crate::ini::{get_item, item_count, Ini};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::{lower, strtol, trim};
 use crate::ui::xml::{XmlNode, XmlReader};
 use std::collections::BTreeMap;

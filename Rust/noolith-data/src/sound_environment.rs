@@ -96,11 +96,7 @@ fn mb_to_gain(millibels: f32) -> f32 {
 /// `std::min(hi, std::max(lo, v))`: a value that is not a number becomes `lo`.
 fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
     let raised = if lo < v { v } else { lo };
-    if raised < hi {
-        raised
-    } else {
-        hi
-    }
+    if raised < hi { raised } else { hi }
 }
 
 pub fn to_reverb(e: &SoundEnvironment) -> ReverbSettings {
@@ -188,20 +184,12 @@ const CELL: f32 = 1000.0;
 /// `std::min` and `std::max` over three values.
 fn min3(a: f32, b: f32, c: f32) -> f32 {
     let m = if b < a { b } else { a };
-    if c < m {
-        c
-    } else {
-        m
-    }
+    if c < m { c } else { m }
 }
 
 fn max3(a: f32, b: f32, c: f32) -> f32 {
     let m = if a < b { b } else { a };
-    if m < c {
-        c
-    } else {
-        m
-    }
+    if m < c { c } else { m }
 }
 
 /// level.snd_env: triangles (Unreal space, cm), tagged with the presets on each
@@ -431,9 +419,11 @@ mod tests {
         assert_eq!(clamp(f32::NAN, 0.25, 1.0), 0.25);
         // A preset cut short is an error.
         let mut broken = SoundEnvironmentLibrary::default();
-        assert!(broken
-            .load(&chunk(0, &preset(4, "cut", 0.0, 1.0)[..20]))
-            .is_err());
+        assert!(
+            broken
+                .load(&chunk(0, &preset(4, "cut", 0.0, 1.0)[..20]))
+                .is_err()
+        );
     }
 
     #[test]
@@ -483,8 +473,10 @@ mod tests {
         assert_eq!(level.query([-10.0, 1000.0, 300.0]), None);
 
         assert!(level.load(&chunk(0, &names), &library).is_err()); // no geometry chunk
-        assert!(SoundEnvironmentGeometry::default()
-            .query([0.0, 0.0, 0.0])
-            .is_none());
+        assert!(
+            SoundEnvironmentGeometry::default()
+                .query([0.0, 0.0, 0.0])
+                .is_none()
+        );
     }
 }

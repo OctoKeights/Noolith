@@ -37,20 +37,12 @@ pub fn f64_to_u32(v: f64) -> u32 {
 /// `std::min` for floats: the first unless the second is less, so the first
 /// when either is not a number.
 pub fn min_f32(a: f32, b: f32) -> f32 {
-    if b < a {
-        b
-    } else {
-        a
-    }
+    if b < a { b } else { a }
 }
 
 /// `std::max` for floats: the first unless it is less than the second.
 pub fn max_f32(a: f32, b: f32) -> f32 {
-    if a < b {
-        b
-    } else {
-        a
-    }
+    if a < b { b } else { a }
 }
 
 /// `std::mt19937`: the Mersenne Twister, which gives the same numbers from
@@ -252,9 +244,11 @@ mod tests {
         let mut random = Mt19937::new(1);
         let drawn: Vec<u32> = (0..2000).map(|_| random.uniform_below(6)).collect();
         assert!(drawn.iter().all(|&n| n < 6) && (0..6).all(|n| drawn.contains(&n)));
-        assert!((0..2000)
-            .map(|_| random.uniform_f32(0.5, 1.5))
-            .all(|v| (0.5..1.5).contains(&v)));
+        assert!(
+            (0..2000)
+                .map(|_| random.uniform_f32(0.5, 1.5))
+                .all(|v| (0.5..1.5).contains(&v))
+        );
         assert!(
             min_f32(1.0, 2.0) == 1.0
                 && min_f32(f32::NAN, 2.0).is_nan()

@@ -59,11 +59,7 @@ impl<const MSB: bool> PackWriterOf<MSB> {
     /// `oggpack_writecheck`: 0 while the writer is good, and -1 once it has been
     /// cleared.
     pub fn writecheck(&self) -> i32 {
-        if self.buffer.is_empty() {
-            -1
-        } else {
-            0
-        }
+        if self.buffer.is_empty() { -1 } else { 0 }
     }
 
     /// `oggpack_writetrunc`: cuts what was written back to `bits` bits.

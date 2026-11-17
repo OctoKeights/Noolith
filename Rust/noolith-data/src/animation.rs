@@ -252,10 +252,10 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
             track.rotations.reserve(rotation_keys);
             for _ in 0..rotation_keys {
                 let q = [
-                    f32::from(r.s16()?) * KEY_QUANT_I,
-                    f32::from(r.s16()?) * KEY_QUANT_I,
-                    f32::from(r.s16()?) * KEY_QUANT_I,
-                    f32::from(r.s16()?) * KEY_QUANT_I,
+                    f32::from(r.i16()?) * KEY_QUANT_I,
+                    f32::from(r.i16()?) * KEY_QUANT_I,
+                    f32::from(r.i16()?) * KEY_QUANT_I,
+                    f32::from(r.i16()?) * KEY_QUANT_I,
                 ];
                 track.rotations.push(xray_quat_to_unreal(&q));
             }
@@ -267,9 +267,9 @@ pub fn read_motions(file: &[u8]) -> Result<AnimationSet, String> {
                 for _ in 0..frames {
                     if wide {
                         raw.push([
-                            f32::from(r.s16()?),
-                            f32::from(r.s16()?),
-                            f32::from(r.s16()?),
+                            f32::from(r.i16()?),
+                            f32::from(r.i16()?),
+                            f32::from(r.i16()?),
                         ]);
                     } else {
                         raw.push([

@@ -13,14 +13,14 @@
 use crate::alife::{Given, Wanted};
 use crate::engine::{Core, SoundPlay};
 use crate::engine_class::{ClassBuilder, ScriptClass};
-use crate::exports::{quiet, QUIET};
-use crate::exports_objects::{this, this_core, ObjectHandle};
+use crate::exports::{QUIET, quiet};
+use crate::exports_objects::{ObjectHandle, this, this_core};
 use crate::ffi::*;
 use crate::game_object::{GameObject, ObjectRef, PlayingSound, ScriptAnimation};
 use crate::math::Fvector;
-use crate::server_objects::{atoi, Kind, ServerRef};
+use crate::server_objects::{Kind, ServerRef, atoi};
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::{f64_to_int, f64_to_u32, Mt19937};
+use noolith_data::cpp::{Mt19937, f64_to_int, f64_to_u32};
 use noolith_data::text::lower;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,7 +120,7 @@ fn write(stack: &Stack, f: impl FnOnce(&mut GameObject)) -> Result<i32, String> 
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -561,10 +561,10 @@ impl Core {
         }
         // `CAI_Stalker`'s sounds: the voice of its specific character (`snd_config`,
         // "characters_voice\human_01\stalker\"), which the sound themes' files follow.
-        if !character.is_empty() {
-            if let Some(found) = alife.characters(self).find(&character) {
-                object.borrow_mut().sound_prefix = found.sound_config.clone();
-            }
+        if !character.is_empty()
+            && let Some(found) = alife.characters(self).find(&character)
+        {
+            object.borrow_mut().sound_prefix = found.sound_config.clone();
         }
     }
 }
@@ -1467,14 +1467,26 @@ mod tests {
         let mut engine = game();
         // A monster's health is its server object's, and the rest are the level
         // object's own.
-        assert_eq!(numbers(run(&mut engine, "dog.health = -0.25 dog.psy_health = -0.5 dog.radiation = 0.3 dog.morale = -2 dog.power = 5 return dog.health, dog.psy_health, dog.radiation, dog.morale, dog.power, dog.bleeding")), vec![0.75, 0.5, 0.3, 0.0, 1.0, 0.0]);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "dog.health = -0.25 dog.psy_health = -0.5 dog.radiation = 0.3 dog.morale = -2 dog.power = 5 return dog.health, dog.psy_health, dog.radiation, dog.morale, dog.power, dog.bleeding"
+            )),
+            vec![0.75, 0.5, 0.3, 0.0, 1.0, 0.0]
+        );
         assert_eq!(
             engine.alife().unwrap().object(1).unwrap().borrow().health,
             0.75
         );
         // Without a player, the actor's are its object's too, and its health is its
         // server object's.
-        assert_eq!(numbers(run(&mut engine, "actor.health = -0.5 return actor.health, dog:team(), dog:squad(), dog:group(), actor:money(), dog:rank()")), vec![0.5, 5.0, 6.0, 7.0, 0.0, 0.0]);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "actor.health = -0.5 return actor.health, dog:team(), dog:squad(), dog:group(), actor:money(), dog:rank()"
+            )),
+            vec![0.5, 5.0, 6.0, 7.0, 0.0, 0.0]
+        );
         run(&mut engine, "dog:change_team(1, 2, 3)");
         let dog = engine.alife().unwrap().object(1).unwrap();
         assert_eq!(
@@ -1520,7 +1532,10 @@ mod tests {
             ]
         );
         // Looking at an object, back to the base restrictions, and no memories to walk.
-        let seen = run(&mut engine, "dog:set_sight(actor, true, true) dog:remove_all_restrictions() local n = 0 for _ in dog:memory_visible_objects() do n = n + 1 end local s = dog:sight_params() return s.m_sight_type, s.m_object:id(), dog:out_restrictions(), n");
+        let seen = run(
+            &mut engine,
+            "dog:set_sight(actor, true, true) dog:remove_all_restrictions() local n = 0 for _ in dog:memory_visible_objects() do n = n + 1 end local s = dog:sight_params() return s.m_sight_type, s.m_object:id(), dog:out_restrictions(), n",
+        );
         assert_eq!(
             seen,
             vec![
@@ -1541,9 +1556,21 @@ mod tests {
     #[test]
     fn goodwill_is_between_two_and_a_sound_set_is_its_files() {
         let mut engine = game();
-        assert_eq!(numbers(run(&mut engine, "dog:set_goodwill(300, actor) dog:change_goodwill(-50, actor) return dog:goodwill(actor), actor:goodwill(dog), dog:general_goodwill(actor), dog:community_goodwill('stalker')")), vec![250.0, 0.0, 0.0, 0.0]);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "dog:set_goodwill(300, actor) dog:change_goodwill(-50, actor) return dog:goodwill(actor), actor:goodwill(dog), dog:general_goodwill(actor), dog:community_goodwill('stalker')"
+            )),
+            vec![250.0, 0.0, 0.0, 0.0]
+        );
         // There are no sound files in this game, so the collection is empty, and added
         // once.
-        assert_eq!(numbers(run(&mut engine, "dog:sound_prefix('monsters\\\\dog\\\\') local n = dog:add_sound('bark_', 4, 0, 1, 1, 7) dog:play_sound(7) return n, dog:add_sound('bark_', 4, 0, 1, 1, 7), dog:active_sound_count(), #dog:sound_prefix()")), vec![0.0, 0.0, 0.0, 13.0]);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "dog:sound_prefix('monsters\\\\dog\\\\') local n = dog:add_sound('bark_', 4, 0, 1, 1, 7) dog:play_sound(7) return n, dog:add_sound('bark_', 4, 0, 1, 1, 7), dog:active_sound_count(), #dog:sound_prefix()"
+            )),
+            vec![0.0, 0.0, 0.0, 13.0]
+        );
     }
 }

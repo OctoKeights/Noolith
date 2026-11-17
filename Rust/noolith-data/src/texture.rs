@@ -599,10 +599,10 @@ pub fn guess_texture_role(
     kind: TextureKind,
 ) -> TextureRole {
     let mut p = lower(game_path).replace('/', "\\");
-    if let Some(dot) = p.rfind('.') {
-        if !p[dot..].contains('\\') {
-            p.truncate(dot);
-        }
+    if let Some(dot) = p.rfind('.')
+        && !p[dot..].contains('\\')
+    {
+        p.truncate(dot);
     }
     let file = &p[p.rfind('\\').map_or(0, |slash| slash + 1)..];
     let thm_type = params.and_then(|params| params.thm_type);
@@ -865,7 +865,9 @@ mod tests {
         // The second mip's entry: 4x4, depth 1, 8 bytes.
         assert_eq!(
             &ntex[NTEX_HEADER_SIZE + NTEX_MIP_SIZE..NTEX_HEADER_SIZE + 2 * NTEX_MIP_SIZE],
-            &[4, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0]
+            &[
+                4, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0
+            ]
         );
 
         assert!(

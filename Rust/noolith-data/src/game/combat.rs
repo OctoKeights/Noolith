@@ -10,8 +10,8 @@
 //! the same rules). The front end finds what was hit and which bone, and the
 //! library works out the rest.
 
-use crate::cpp::{max_f32, Mt19937};
-use crate::ini::{get_item, item_count, Ini};
+use crate::cpp::{Mt19937, max_f32};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::{atof, clamp_f32, lower, strtol};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

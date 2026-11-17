@@ -669,7 +669,9 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
         }
         out
     };
-    let mut json = String::from("{\"asset\":{\"version\":\"2.0\",\"generator\":\"NoolithConverter\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],");
+    let mut json = String::from(
+        "{\"asset\":{\"version\":\"2.0\",\"generator\":\"NoolithConverter\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}],\"nodes\":[{\"mesh\":0}],",
+    );
     json += &format!("\"buffers\":[{{\"byteLength\":{}}}],", bin.len());
     json += &format!(
         "\"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":{},\"target\":34962}},{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34962}},{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":34962}}",
@@ -731,7 +733,16 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
     }
     json += "],\"meshes\":[{\"primitives\":[";
     for (i, s) in mesh.sections.iter().enumerate() {
-        json += &format!("{}{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":{},\"material\":{}}}", if i != 0 { "," } else { "" }, 3 + i, if mesh.materials.is_empty() { 0 } else { s.material_index });
+        json += &format!(
+            "{}{{\"attributes\":{{\"POSITION\":0,\"NORMAL\":1,\"TEXCOORD_0\":2}},\"indices\":{},\"material\":{}}}",
+            if i != 0 { "," } else { "" },
+            3 + i,
+            if mesh.materials.is_empty() {
+                0
+            } else {
+                s.material_index
+            }
+        );
     }
     json += "]}]}";
     let mut json = to_game_bytes(&json);

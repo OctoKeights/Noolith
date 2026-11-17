@@ -8,7 +8,7 @@
 //! sections), and the price of an item between a trader and the player.
 
 use crate::cpp::{max_f32, min_f32, to_int};
-use crate::ini::{get_item, item_count, Ini};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::{atof, clamp_f32};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -256,7 +256,11 @@ mod tests {
             "",
             &NoFiles,
         );
-        let lists = Ini::parse("[buy]\nmedkit = 0.5, 0.3\nvodka\nwpn_pm = 0.6\nno_such_item = 1, 1\n[sell]\nmedkit = 1.2, 2\n[show]\nvodka\nmedkit = 1\n", "", &NoFiles);
+        let lists = Ini::parse(
+            "[buy]\nmedkit = 0.5, 0.3\nvodka\nwpn_pm = 0.6\nno_such_item = 1, 1\n[sell]\nmedkit = 1.2, 2\n[show]\nvodka\nmedkit = 1\n",
+            "",
+            &NoFiles,
+        );
 
         let mut trader = TradeParameters::default();
         trader.load_defaults(&system);

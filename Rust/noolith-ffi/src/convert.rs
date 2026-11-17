@@ -4,13 +4,13 @@
 //! converted data (manifest.json). This is what Unreal's NoolithConversion.cpp
 //! and NoolithAssetSubsystem.cpp ask of the converter. Paths are UTF-8.
 
-use crate::{guard, NoolithStr};
+use crate::{NoolithStr, guard};
 use noolith_data::conversion::{
+    CONVERTER_VERSION, ConversionOptions, ConversionReport, DataState, PHYSICS_VERSION,
     convert_install, converted_from, read_data_status, step_from_name, step_name,
-    ConversionOptions, ConversionReport, DataState, CONVERTER_VERSION, PHYSICS_VERSION,
 };
 use noolith_data::game_install::{
-    find_installs, identify_install, Edition, Game, GameInstall, Store,
+    Edition, Game, GameInstall, Store, find_installs, identify_install,
 };
 use noolith_data::texture::NtexMip;
 use noolith_data::texture_enhance::{GpuTextureFn, GpuTextureJob, GpuTextureResult};
@@ -48,36 +48,39 @@ pub type NoolithEachInstall =
     Option<unsafe extern "C" fn(user: *mut c_void, install: *const NoolithGameInstall)>;
 
 unsafe fn hand_install(install: &GameInstall, each: NoolithEachInstall, user: *mut c_void) {
-    let Some(each) = each else { return };
-    let root = install.root.to_string_lossy().into_owned();
-    let name = install.name();
-    let fsgame = install.fsgame.to_string_lossy().into_owned();
-    let out = NoolithGameInstall {
-        root: NoolithStr::of(root.as_bytes()),
-        name: NoolithStr::of(name.as_bytes()),
-        game: match install.game {
-            Game::ShadowOfChernobyl => 0,
-            Game::ClearSky => 1,
-            Game::CallOfPripyat => 2,
-            Game::Anomaly => 3,
-        },
-        edition: match install.edition {
-            Edition::Original => 0,
-            Edition::Enhanced => 1,
-        },
-        store: match install.store {
-            Store::Unknown => 0,
-            Store::Gog => 1,
-            Store::Steam => 2,
-            Store::Epic => 3,
-        },
-        game_name: NoolithStr::of(install.game.as_str().as_bytes()),
-        edition_name: NoolithStr::of(install.edition.as_str().as_bytes()),
-        store_name: NoolithStr::of(install.store.as_str().as_bytes()),
-        patch: NoolithStr::of(install.patch.as_bytes()),
-        fsgame: NoolithStr::of(fsgame.as_bytes()),
-    };
-    each(user, &out);
+    // SAFETY: the callers pass the host's own function and its `user`.
+    unsafe {
+        let Some(each) = each else { return };
+        let root = install.root.to_string_lossy().into_owned();
+        let name = install.name();
+        let fsgame = install.fsgame.to_string_lossy().into_owned();
+        let out = NoolithGameInstall {
+            root: NoolithStr::of(root.as_bytes()),
+            name: NoolithStr::of(name.as_bytes()),
+            game: match install.game {
+                Game::ShadowOfChernobyl => 0,
+                Game::ClearSky => 1,
+                Game::CallOfPripyat => 2,
+                Game::Anomaly => 3,
+            },
+            edition: match install.edition {
+                Edition::Original => 0,
+                Edition::Enhanced => 1,
+            },
+            store: match install.store {
+                Store::Unknown => 0,
+                Store::Gog => 1,
+                Store::Steam => 2,
+                Store::Epic => 3,
+            },
+            game_name: NoolithStr::of(install.game.as_str().as_bytes()),
+            edition_name: NoolithStr::of(install.edition.as_str().as_bytes()),
+            store_name: NoolithStr::of(install.store.as_str().as_bytes()),
+            patch: NoolithStr::of(install.patch.as_bytes()),
+            fsgame: NoolithStr::of(fsgame.as_bytes()),
+        };
+        each(user, &out);
+    }
 }
 
 /// Gives each install that GOG, Steam and Epic know of to `each`
@@ -85,18 +88,21 @@ unsafe fn hand_install(install: &GameInstall, each: NoolithEachInstall, user: *m
 ///
 /// # Safety
 /// `each` is null or callable with `user`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_find_installs(
     each: NoolithEachInstall,
     user: *mut c_void,
 ) -> usize {
-    guard(0, || {
-        let installs = find_installs();
-        for install in &installs {
-            hand_install(install, each, user);
-        }
-        Ok(installs.len())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0, || {
+            let installs = find_installs();
+            for install in &installs {
+                hand_install(install, each, user);
+            }
+            Ok(installs.len())
+        })
+    }
 }
 
 /// Gives the game in a folder to `each`. Returns false if it isn't one Noolith
@@ -104,19 +110,22 @@ pub unsafe extern "C" fn noolith_find_installs(
 ///
 /// # Safety
 /// `folder` as [`NoolithStr::bytes`]; `each` is null or callable with `user`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_identify_install(
     folder: NoolithStr,
     each: NoolithEachInstall,
     user: *mut c_void,
 ) -> bool {
-    guard(false, || {
-        let Some(install) = identify_install(Path::new(&folder.path())) else {
-            return Ok(false);
-        };
-        hand_install(&install, each, user);
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let Some(install) = identify_install(Path::new(&folder.path())) else {
+                return Ok(false);
+            };
+            hand_install(&install, each, user);
+            Ok(true)
+        })
+    }
 }
 
 /// Gives the install that converted data was made from, as manifest.json names
@@ -124,19 +133,22 @@ pub unsafe extern "C" fn noolith_identify_install(
 ///
 /// # Safety
 /// `data_dir` as [`NoolithStr::bytes`]; `each` is null or callable with `user`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_converted_from(
     data_dir: NoolithStr,
     each: NoolithEachInstall,
     user: *mut c_void,
 ) -> bool {
-    guard(false, || {
-        let Some(install) = converted_from(Path::new(&data_dir.path())) else {
-            return Ok(false);
-        };
-        hand_install(&install, each, user);
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let Some(install) = converted_from(Path::new(&data_dir.path())) else {
+                return Ok(false);
+            };
+            hand_install(&install, each, user);
+            Ok(true)
+        })
+    }
 }
 
 /// The state of converted data.
@@ -162,44 +174,47 @@ pub type NoolithEachDataStatus =
 ///
 /// # Safety
 /// `data_dir` as [`NoolithStr::bytes`]; `each` is null or callable with `user`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_data_status(
     data_dir: NoolithStr,
     check_source: bool,
     each: NoolithEachDataStatus,
     user: *mut c_void,
 ) {
-    guard((), || {
-        let dir = data_dir.path();
-        let dir = Path::new(&dir);
-        let fingerprint = if check_source {
-            converted_from(dir)
-                .map(|install| Vfs::source_fingerprint(&install))
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let status = read_data_status(dir, &fingerprint);
-        if let Some(each) = each {
-            let out = NoolithDataStatus {
-                state: match status.state {
-                    DataState::Missing => 0,
-                    DataState::Outdated => 1,
-                    DataState::Current => 2,
-                },
-                outdated_steps: status.outdated_steps,
-                converter: NoolithStr::of(status.converter.as_bytes()),
-                source_changed: status.source_changed,
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard((), || {
+            let dir = data_dir.path();
+            let dir = Path::new(&dir);
+            let fingerprint = if check_source {
+                converted_from(dir)
+                    .map(|install| Vfs::source_fingerprint(&install))
+                    .unwrap_or_default()
+            } else {
+                String::new()
             };
-            each(user, &out);
-        }
-        Ok(())
-    })
+            let status = read_data_status(dir, &fingerprint);
+            if let Some(each) = each {
+                let out = NoolithDataStatus {
+                    state: match status.state {
+                        DataState::Missing => 0,
+                        DataState::Outdated => 1,
+                        DataState::Current => 2,
+                    },
+                    outdated_steps: status.outdated_steps,
+                    converter: NoolithStr::of(status.converter.as_bytes()),
+                    source_changed: status.source_changed,
+                };
+                each(user, &out);
+            }
+            Ok(())
+        })
+    }
 }
 
 /// Returns a step's name ("textures", "models" and so on) for its bit, or an
 /// empty name. The text lives for ever.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn noolith_step_name(step: u32) -> NoolithStr {
     step_name(step).map_or(NoolithStr::EMPTY, |name| NoolithStr::of(name.as_bytes()))
 }
@@ -208,21 +223,22 @@ pub extern "C" fn noolith_step_name(step: u32) -> NoolithStr {
 ///
 /// # Safety
 /// `name` as [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_step_from_name(name: NoolithStr) -> u32 {
-    guard(0, || Ok(step_from_name(&name.game())))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { guard(0, || Ok(step_from_name(&name.game()))) }
 }
 
 /// Returns the converter's version ("0.4.3"), which converted data records. The
 /// text lives for ever.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn noolith_converter_version() -> NoolithStr {
     NoolithStr::of(CONVERTER_VERSION.as_bytes())
 }
 
 /// Returns the version of physics.json this build writes. Older files need
 /// converting again.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn noolith_physics_version() -> i32 {
     PHYSICS_VERSION
 }
@@ -270,7 +286,7 @@ pub struct NoolithGpuTextureResult {
 /// # Safety
 /// `result` is the one the callback was given; `mips` has `mip_count` readable
 /// entries; `data` as [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_gpu_texture_result_set(
     result: *mut NoolithGpuTextureResult,
     width: u32,
@@ -279,27 +295,30 @@ pub unsafe extern "C" fn noolith_gpu_texture_result_set(
     mip_count: usize,
     data: NoolithStr,
 ) {
-    if let Some(r) = result.as_mut() {
-        let mips = if mips.is_null() {
-            &[][..]
-        } else {
-            std::slice::from_raw_parts(mips, mip_count)
-        };
-        r.result = GpuTextureResult {
-            width,
-            height,
-            mips: mips
-                .iter()
-                .map(|m| NtexMip {
-                    width: m.width,
-                    height: m.height,
-                    depth: m.depth,
-                    reserved: m.reserved,
-                    data_size: m.data_size,
-                })
-                .collect(),
-            data: data.bytes().to_vec(),
-        };
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if let Some(r) = result.as_mut() {
+            let mips = if mips.is_null() {
+                &[][..]
+            } else {
+                std::slice::from_raw_parts(mips, mip_count)
+            };
+            r.result = GpuTextureResult {
+                width,
+                height,
+                mips: mips
+                    .iter()
+                    .map(|m| NtexMip {
+                        width: m.width,
+                        height: m.height,
+                        depth: m.depth,
+                        reserved: m.reserved,
+                        data_size: m.data_size,
+                    })
+                    .collect(),
+                data: data.bytes().to_vec(),
+            };
+        }
     }
 }
 
@@ -359,19 +378,22 @@ pub struct NoolithConversionOptions {
 ///
 /// # Safety
 /// `options` is null or writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_conversion_options_init(options: *mut NoolithConversionOptions) {
-    if let Some(o) = options.as_mut() {
-        let d = ConversionOptions::default();
-        *o = NoolithConversionOptions {
-            steps: d.steps,
-            pattern: NoolithStr::of(b"*"),
-            levels: std::ptr::null(),
-            level_count: 0,
-            write_glb: d.write_glb,
-            enhance_textures: d.enhance_textures,
-            threads: 0,
-        };
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if let Some(o) = options.as_mut() {
+            let d = ConversionOptions::default();
+            *o = NoolithConversionOptions {
+                steps: d.steps,
+                pattern: NoolithStr::of(b"*"),
+                levels: std::ptr::null(),
+                level_count: 0,
+                write_glb: d.write_glb,
+                enhance_textures: d.enhance_textures,
+                threads: 0,
+            };
+        }
     }
 }
 
@@ -405,7 +427,7 @@ pub type NoolithEachStepReport =
 /// `install_root` and `out_dir` as [`NoolithStr::bytes`]; `options` is null
 /// (the defaults) or readable; `host` is null or readable, with functions
 /// callable from other threads.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_convert(
     install_root: NoolithStr,
     out_dir: NoolithStr,
@@ -413,36 +435,43 @@ pub unsafe extern "C" fn noolith_convert(
     host: *const NoolithConversionHost,
 ) -> *mut NoolithConversionReport {
     guard(std::ptr::null_mut(), || {
-        let root = install_root.path();
+        // SAFETY: the callers keep to the `# Safety` section above: the two
+        // paths are readable, and `options` and `host` are null or readable.
+        let (root, out_dir, mut o, host) = unsafe {
+            let mut o = ConversionOptions::default();
+            if let Some(given) = options.as_ref() {
+                o.steps = given.steps;
+                let pattern = given.pattern.game();
+                o.pattern = if pattern.is_empty() {
+                    "*".to_string()
+                } else {
+                    pattern
+                };
+                if !given.levels.is_null() {
+                    o.levels = std::slice::from_raw_parts(given.levels, given.level_count)
+                        .iter()
+                        .map(|l| l.game())
+                        .collect();
+                }
+                o.write_glb = given.write_glb;
+                o.enhance_textures = given.enhance_textures;
+                o.threads = given.threads as usize;
+            }
+            (
+                install_root.path(),
+                out_dir.path(),
+                o,
+                host.as_ref().copied(),
+            )
+        };
         let install = identify_install(Path::new(&root))
             .ok_or_else(|| format!("{root} isn't a S.T.A.L.K.E.R. game Noolith knows"))?;
         let vfs = Vfs::new(&install)?;
-        let mut o = ConversionOptions::default();
-        if let Some(given) = options.as_ref() {
-            o.steps = given.steps;
-            let pattern = given.pattern.game();
-            o.pattern = if pattern.is_empty() {
-                "*".to_string()
-            } else {
-                pattern
-            };
-            if !given.levels.is_null() {
-                o.levels = std::slice::from_raw_parts(given.levels, given.level_count)
-                    .iter()
-                    .map(|l| l.game())
-                    .collect();
-            }
-            o.write_glb = given.write_glb;
-            o.enhance_textures = given.enhance_textures;
-            o.threads = given.threads as usize;
-        }
-        let host = Arc::new(ThreadHost(host.as_ref().copied().unwrap_or(
-            NoolithConversionHost {
-                user: std::ptr::null_mut(),
-                progress: None,
-                gpu_texture: None,
-            },
-        )));
+        let host = Arc::new(ThreadHost(host.unwrap_or(NoolithConversionHost {
+            user: std::ptr::null_mut(),
+            progress: None,
+            gpu_texture: None,
+        })));
         let progress_host = Arc::clone(&host);
         let progress = move |step: &str, done: usize, total: usize| {
             if let Some(progress) = progress_host.0.progress {
@@ -486,7 +515,7 @@ pub unsafe extern "C" fn noolith_convert(
             });
             o.gpu_textures = Some(gpu);
         }
-        let report = convert_install(&vfs, Path::new(&out_dir.path()), &o)?;
+        let report = convert_install(&vfs, Path::new(&out_dir), &o)?;
         Ok(Box::into_raw(Box::new(NoolithConversionReport {
             report,
             vfs_warnings: vfs.warnings().to_vec(),
@@ -496,10 +525,13 @@ pub unsafe extern "C" fn noolith_convert(
 
 /// # Safety
 /// `report` null or a handle from `noolith_convert`, not used again.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_conversion_report_free(report: *mut NoolithConversionReport) {
-    if !report.is_null() {
-        drop(Box::from_raw(report));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if !report.is_null() {
+            drop(Box::from_raw(report));
+        }
     }
 }
 
@@ -507,13 +539,16 @@ pub unsafe extern "C" fn noolith_conversion_report_free(report: *mut NoolithConv
 ///
 /// # Safety
 /// `report` is a live handle or null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_conversion_report_seconds(
     report: *const NoolithConversionReport,
 ) -> f64 {
-    guard(0.0, || {
-        Ok(report.as_ref().map_or(0.0, |r| r.report.seconds))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0.0, || {
+            Ok(report.as_ref().map_or(0.0, |r| r.report.seconds))
+        })
+    }
 }
 
 /// Gives each step that ran to `each`, by name. Returns how many items failed
@@ -521,42 +556,45 @@ pub unsafe extern "C" fn noolith_conversion_report_seconds(
 ///
 /// # Safety
 /// `report` is a live handle or null; `each` is null or callable with `user`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_conversion_report_each_step(
     report: *const NoolithConversionReport,
     each: NoolithEachStepReport,
     user: *mut c_void,
 ) -> usize {
-    guard(0, || {
-        let Some(r) = report.as_ref() else {
-            return Ok(0);
-        };
-        let mut failed = 0;
-        for (name, step) in &r.report.steps {
-            failed += step.failed;
-            if let Some(each) = each {
-                let errors: Vec<NoolithStr> = step
-                    .errors
-                    .iter()
-                    .map(|e| NoolithStr::of(e.as_bytes()))
-                    .collect();
-                let out = NoolithStepReport {
-                    name: NoolithStr::of(name.as_bytes()),
-                    converted: step.converted,
-                    failed: step.failed,
-                    bytes_out: step.bytes_out,
-                    errors: if errors.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        errors.as_ptr()
-                    },
-                    error_count: errors.len(),
-                };
-                each(user, &out);
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0, || {
+            let Some(r) = report.as_ref() else {
+                return Ok(0);
+            };
+            let mut failed = 0;
+            for (name, step) in &r.report.steps {
+                failed += step.failed;
+                if let Some(each) = each {
+                    let errors: Vec<NoolithStr> = step
+                        .errors
+                        .iter()
+                        .map(|e| NoolithStr::of(e.as_bytes()))
+                        .collect();
+                    let out = NoolithStepReport {
+                        name: NoolithStr::of(name.as_bytes()),
+                        converted: step.converted,
+                        failed: step.failed,
+                        bytes_out: step.bytes_out,
+                        errors: if errors.is_empty() {
+                            std::ptr::null()
+                        } else {
+                            errors.as_ptr()
+                        },
+                        error_count: errors.len(),
+                    };
+                    each(user, &out);
+                }
             }
-        }
-        Ok(failed)
-    })
+            Ok(failed)
+        })
+    }
 }
 
 /// Gives the run's warnings to `each`: first the file system's own (what it
@@ -565,22 +603,25 @@ pub unsafe extern "C" fn noolith_conversion_report_each_step(
 ///
 /// # Safety
 /// `report` is a live handle or null; `each` is null or callable with `user`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_conversion_report_each_warning(
     report: *const NoolithConversionReport,
     each: crate::NoolithEachStr,
     user: *mut c_void,
 ) -> usize {
-    guard(0, || {
-        let Some(r) = report.as_ref() else {
-            return Ok(0);
-        };
-        let all: Vec<&String> = r.vfs_warnings.iter().chain(&r.report.warnings).collect();
-        if let Some(each) = each {
-            for w in &all {
-                each(user, NoolithStr::of(w.as_bytes()));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0, || {
+            let Some(r) = report.as_ref() else {
+                return Ok(0);
+            };
+            let all: Vec<&String> = r.vfs_warnings.iter().chain(&r.report.warnings).collect();
+            if let Some(each) = each {
+                for w in &all {
+                    each(user, NoolithStr::of(w.as_bytes()));
+                }
             }
-        }
-        Ok(all.len())
-    })
+            Ok(all.len())
+        })
+    }
 }

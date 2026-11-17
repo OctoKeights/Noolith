@@ -56,4 +56,4 @@ pub mod bitwise;
 pub mod framing;
 
 pub use bitwise::{PackReader, PackReaderB, PackWriter, PackWriterB};
-pub use framing::{page_checksum_set, Packet, Page, StreamState, SyncState};
+pub use framing::{Packet, Page, StreamState, SyncState, page_checksum_set};

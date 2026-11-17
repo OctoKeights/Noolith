@@ -7,8 +7,8 @@ use crate::huffdec::HuffTree;
 use crate::info::{Info, SetupInfo};
 use crate::internal::*;
 use crate::quant::{dequant_index, dequant_tables_init};
-use crate::state::{try_vec, ImgGeom, State};
-use crate::{ImgPlane, YCbCrBuffer, TH_DUPFRAME, TH_EBADPACKET, TH_EIMPL, TH_EINVAL};
+use crate::state::{ImgGeom, State, try_vec};
+use crate::{ImgPlane, TH_DUPFRAME, TH_EBADPACKET, TH_EIMPL, TH_EINVAL, YCbCrBuffer};
 use ogg_rs::Packet;
 
 /// No post-processing.

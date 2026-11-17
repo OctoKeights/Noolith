@@ -13,7 +13,7 @@
 use crate::game::actor::Actor;
 use crate::game::items::ItemInfo;
 use crate::game::weapon::WeaponFrame;
-use crate::ini::{get_item, Ini};
+use crate::ini::{Ini, get_item};
 use crate::text::{atof, strtol};
 use std::collections::BTreeMap;
 use std::rc::Rc;

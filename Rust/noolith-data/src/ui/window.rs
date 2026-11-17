@@ -29,7 +29,7 @@
 use crate::cpp::max_f32;
 use crate::text::{from_game_bytes, strtol, to_game_bytes};
 use crate::ui::core::{
-    color_argb, has_ui, with_ui, Color, DrawQuad, Font, Rect, Vec2, BASE_HEIGHT, BASE_WIDTH, WHITE,
+    BASE_HEIGHT, BASE_WIDTH, Color, DrawQuad, Font, Rect, Vec2, WHITE, color_argb, has_ui, with_ui,
 };
 use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
@@ -1005,10 +1005,10 @@ pub trait WindowExt: Window {
         }
         let b = self.base();
         if capture {
-            if let Some(old) = upgrade(&b.mouse_capturer) {
-                if !child.is_some_and(|c| c.base().id == old.base().id) {
-                    old.send_message(Some(&*old), msg::WINDOW_MOUSE_CAPTURE_LOST, None);
-                }
+            if let Some(old) = upgrade(&b.mouse_capturer)
+                && !child.is_some_and(|c| c.base().id == old.base().id)
+            {
+                old.send_message(Some(&*old), msg::WINDOW_MOUSE_CAPTURE_LOST, None);
             }
             *b.mouse_capturer.borrow_mut() = child.map(|c| Rc::downgrade(&c.rc()));
         } else {
@@ -1022,10 +1022,10 @@ pub trait WindowExt: Window {
         }
         let b = self.base();
         if capture {
-            if let Some(old) = upgrade(&b.keyboard_capturer) {
-                if !child.is_some_and(|c| c.base().id == old.base().id) {
-                    old.send_message(Some(&*old), msg::WINDOW_KEYBOARD_CAPTURE_LOST, None);
-                }
+            if let Some(old) = upgrade(&b.keyboard_capturer)
+                && !child.is_some_and(|c| c.base().id == old.base().id)
+            {
+                old.send_message(Some(&*old), msg::WINDOW_KEYBOARD_CAPTURE_LOST, None);
             }
             *b.keyboard_capturer.borrow_mut() = child.map(|c| Rc::downgrade(&c.rc()));
         } else {
@@ -1111,10 +1111,10 @@ pub fn window_destroy(this: &dyn Window) {
     if !b.option_group.borrow().is_empty() {
         with_ui(|ui| ui.options.unregister_item(b.id));
     }
-    if !b.auto_delete.get() {
-        if let Some(parent) = this.get_parent() {
-            parent.detach_child(this);
-        }
+    if !b.auto_delete.get()
+        && let Some(parent) = this.get_parent()
+    {
+        parent.detach_child(this);
     }
     this.detach_all();
 }
@@ -1180,15 +1180,15 @@ pub fn window_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i
     let b = this.base();
     b.cursor_pos.set(Vec2::new(x, y));
     let mut action = mouse_action;
-    if action == msg::WINDOW_LBUTTON_DOWN {
-        if let Some(now) = with_ui(|ui| ui.time_ms) {
-            let last = b.last_click_time.get();
-            if last != 0 && now.wrapping_sub(last) < DOUBLE_CLICK_MS {
-                action = msg::WINDOW_LBUTTON_DB_CLICK;
-                b.last_click_time.set(0);
-            } else {
-                b.last_click_time.set(now);
-            }
+    if action == msg::WINDOW_LBUTTON_DOWN
+        && let Some(now) = with_ui(|ui| ui.time_ms)
+    {
+        let last = b.last_click_time.get();
+        if last != 0 && now.wrapping_sub(last) < DOUBLE_CLICK_MS {
+            action = msg::WINDOW_LBUTTON_DB_CLICK;
+            b.last_click_time.set(0);
+        } else {
+            b.last_click_time.set(now);
         }
     }
     if this.get_parent().is_none() {
@@ -1672,31 +1672,30 @@ impl TextLines {
         }
         let mut i = 0;
         while i < s.len() {
-            if s[i..].starts_with(b"%c[") {
-                if let Some(end) = s[i + 3..]
+            if s[i..].starts_with(b"%c[")
+                && let Some(end) = s[i + 3..]
                     .iter()
                     .position(|&c| c == b']')
                     .map(|p| p + i + 3)
-                {
-                    flush(&mut out, &mut current, color);
-                    let spec = from_game_bytes(&s[i + 3..end]);
-                    if spec == "default" {
-                        color = self.text_color;
-                    } else if let Some(named) = with_ui(|ui| ui.colors.find(&spec)).flatten() {
-                        color = named;
-                    } else {
-                        let pieces: Vec<&str> = spec.split(',').collect();
-                        if pieces.len() >= 4 {
-                            let v: Vec<u32> = pieces[..4]
-                                .iter()
-                                .map(|piece| strtol(piece).0 as u32 & 0xFF)
-                                .collect();
-                            color = color_argb(v[0], v[1], v[2], v[3]);
-                        }
+            {
+                flush(&mut out, &mut current, color);
+                let spec = from_game_bytes(&s[i + 3..end]);
+                if spec == "default" {
+                    color = self.text_color;
+                } else if let Some(named) = with_ui(|ui| ui.colors.find(&spec)).flatten() {
+                    color = named;
+                } else {
+                    let pieces: Vec<&str> = spec.split(',').collect();
+                    if pieces.len() >= 4 {
+                        let v: Vec<u32> = pieces[..4]
+                            .iter()
+                            .map(|piece| strtol(piece).0 as u32 & 0xFF)
+                            .collect();
+                        color = color_argb(v[0], v[1], v[2], v[3]);
                     }
-                    i = end + 1;
-                    continue;
                 }
+                i = end + 1;
+                continue;
             }
             if s[i..].starts_with(b"\\n") {
                 flush(&mut out, &mut current, color);
@@ -2682,7 +2681,7 @@ impl CheckButton {
 mod tests {
     use super::*;
     use crate::console::Console;
-    use crate::ui::core::{load_ui, Context, FileSystem, UiRef};
+    use crate::ui::core::{Context, FileSystem, UiRef, load_ui};
 
     pub struct LogData {
         log: RefCell<Vec<String>>,

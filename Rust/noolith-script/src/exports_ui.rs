@@ -17,9 +17,9 @@
 //! `OnKeyboard`, `Update` and `Dispatch` are the script's.
 
 use crate::alife::{Arg, Given, Wanted};
-use crate::engine::{core_of, Core, LogLevel};
+use crate::engine::{Core, LogLevel, core_of};
 use crate::engine_class::ScriptClass;
-use crate::exports::{quiet, QUIET};
+use crate::exports::{QUIET, quiet};
 use crate::exports_game::namespace_function;
 use crate::ffi::*;
 use crate::math::{Frect, Fvector2};
@@ -27,10 +27,10 @@ use crate::state::{Lua, Stack, Value};
 use crate::ui::CorePtr;
 use noolith_data::cpp::{f64_to_int, f64_to_u32};
 use noolith_data::ui::controls::*;
-use noolith_data::ui::core::{color_argb, with_ui, Font, Rect, Vec2};
+use noolith_data::ui::core::{Font, Rect, Vec2, color_argb, with_ui};
 use noolith_data::ui::dialog::*;
 use noolith_data::ui::game::{CustomStatic, GameUi};
-use noolith_data::ui::input::{all_keys, KeyBindings};
+use noolith_data::ui::input::{KeyBindings, all_keys};
 use noolith_data::ui::key_binding::{KeyBinding, KeyBindingExt};
 use noolith_data::ui::main_menu::{MMShniaga, MenuGameState, PageId, ShniagaData, ShniagaExt};
 use noolith_data::ui::window::*;
@@ -38,7 +38,7 @@ use noolith_data::ui::xml::XmlReader;
 use noolith_data::ui::xml_init;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::ffi::{c_int, CStr};
+use std::ffi::{CStr, c_int};
 use std::rc::Rc;
 
 /// A window for the scripts, whatever its class.
@@ -162,18 +162,22 @@ const WINDOWS_TABLE: &CStr = c"noolith.ui_windows";
 
 /// Pushes the registry's table of the scripts' own windows (weak values).
 unsafe fn windows_table(l: *mut lua_State) {
-    lua_getfield(l, LUA_REGISTRYINDEX, WINDOWS_TABLE.as_ptr());
-    if lua_istable(l, -1) {
-        return;
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        lua_getfield(l, LUA_REGISTRYINDEX, WINDOWS_TABLE.as_ptr());
+        if lua_istable(l, -1) {
+            return;
+        }
+        lua_pop(l, 1);
+        lua_newtable(l);
+        lua_newtable(l);
+        lua_pushstring(l, c"v".as_ptr());
+        lua_setfield(l, -2, c"__mode".as_ptr());
+        lua_setmetatable(l, -2);
+        lua_pushvalue(l, -1);
+        lua_setfield(l, LUA_REGISTRYINDEX, WINDOWS_TABLE.as_ptr());
     }
-    lua_pop(l, 1);
-    lua_newtable(l);
-    lua_newtable(l);
-    lua_pushstring(l, c"v".as_ptr());
-    lua_setfield(l, -2, c"__mode".as_ptr());
-    lua_setmetatable(l, -2);
-    lua_pushvalue(l, -1);
-    lua_setfield(l, LUA_REGISTRYINDEX, WINDOWS_TABLE.as_ptr());
 }
 
 /// The script object being made (at 1) is the window's from now on.
@@ -192,15 +196,19 @@ fn remember(stack: &Stack, window: &dyn Window) {
 /// Pushes the script's own object of a window it made. Returns false, with
 /// nothing pushed, for any other.
 unsafe fn push_own(l: *mut lua_State, window: &dyn Window) -> bool {
-    windows_table(l);
-    lua_pushnumber(l, window.base().id() as f64);
-    lua_rawget(l, -2);
-    lua_remove(l, -2);
-    if lua_isnil(l, -1) {
-        lua_pop(l, 1);
-        return false;
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        windows_table(l);
+        lua_pushnumber(l, window.base().id() as f64);
+        lua_rawget(l, -2);
+        lua_remove(l, -2);
+        if lua_isnil(l, -1) {
+            lua_pop(l, 1);
+            return false;
+        }
+        true
     }
-    true
 }
 
 fn push_class(stack: &mut Stack, window: Wnd, kind: u16) -> Result<(), String> {
@@ -286,16 +294,14 @@ fn adopt(stack: &Stack, index: i32) -> Option<Wnd> {
         if push_own(l, &*window) {
             let own = lua_rawequal(l, -1, index) != 0;
             lua_pop(l, 1);
-            if own {
-                if let Some(core) = core_of(l) {
-                    let mut adopted = core.ui_state.adopted.borrow_mut();
-                    if !adopted.iter().any(|(w, _)| {
-                        w.upgrade()
-                            .is_some_and(|w| w.base().id() == window.base().id())
-                    }) {
-                        lua_pushvalue(l, index);
-                        adopted.push((Rc::downgrade(&window), luaL_ref(l, LUA_REGISTRYINDEX)));
-                    }
+            if own && let Some(core) = core_of(l) {
+                let mut adopted = core.ui_state.adopted.borrow_mut();
+                if !adopted.iter().any(|(w, _)| {
+                    w.upgrade()
+                        .is_some_and(|w| w.base().id() == window.base().id())
+                }) {
+                    lua_pushvalue(l, index);
+                    adopted.push((Rc::downgrade(&window), luaL_ref(l, LUA_REGISTRYINDEX)));
                 }
             }
         }
@@ -400,7 +406,7 @@ fn page_of(page: i32) -> PageId {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -411,7 +417,7 @@ macro_rules! f {
 /// A member of a class whose data is `$data`: `$body` is given the stack and
 /// the window.
 macro_rules! of {
-    ($data:ty, |$s:ident, $w:ident| $body:expr) => {
+    ($data:ty, |$s:ident, $w:ident| $body:expr_2021) => {
         f!(|$s| {
             let $w = this_of::<$data>($s)?;
             $body

@@ -55,38 +55,35 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
     }
 
     impl Decoder<'_> {
-        fn need(&self, n: usize) -> bool {
-            self.ip + n <= self.input.len()
+        /// Fails unless `n` more bytes of input are left.
+        fn need(&self, n: usize) -> Option<()> {
+            (self.ip + n <= self.input.len()).then_some(())
         }
-        fn copy_literals(&mut self, n: usize) -> bool {
-            if !self.need(n) || self.out.len() + n > self.expected {
-                return false;
-            }
+        fn copy_literals(&mut self, n: usize) -> Option<()> {
+            self.need(n)?;
+            (self.out.len() + n <= self.expected).then_some(())?;
             self.out
                 .extend_from_slice(&self.input[self.ip..self.ip + n]);
             self.ip += n;
-            true
+            Some(())
         }
-        fn copy_match(&mut self, from: usize, n: usize) -> bool {
-            if from >= self.out.len() || self.out.len() + n > self.expected {
-                return false;
-            }
+        fn copy_match(&mut self, from: usize, n: usize) -> Option<()> {
+            (from < self.out.len() && self.out.len() + n <= self.expected).then_some(())?;
             // Byte by byte: the source may overlap the destination.
             for i in 0..n {
                 let byte = self.out[from + i];
                 self.out.push(byte);
             }
-            true
+            Some(())
         }
         /// Returns `out.len() - distance`, failing on a look-behind past the start.
         fn behind(&self, distance: usize) -> Option<usize> {
             self.out.len().checked_sub(distance)
         }
-        fn read_long_length(&mut self, base: usize) -> bool {
+        /// Adds a length written as zero bytes (255 each) and a last one.
+        fn read_long_length(&mut self, base: usize) -> Option<()> {
             loop {
-                if !self.need(1) {
-                    return false;
-                }
+                self.need(1)?;
                 if self.input[self.ip] != 0 {
                     break;
                 }
@@ -95,7 +92,7 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
             }
             self.t += base + self.input[self.ip] as usize;
             self.ip += 1;
-            true
+            Some(())
         }
         fn byte(&self, at: usize) -> usize {
             self.input[at] as usize
@@ -109,9 +106,7 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
         out: Vec::with_capacity(expected_size),
         expected: expected_size,
     };
-    if !d.need(1) {
-        return None;
-    }
+    d.need(1)?;
     let mut state = State::Loop;
     if d.input[d.ip] > 17 {
         d.t = d.input[d.ip] as usize - 17;
@@ -119,9 +114,7 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
         if d.t < 4 {
             state = State::MatchNext;
         } else {
-            if !d.copy_literals(d.t) {
-                return None;
-            }
+            d.copy_literals(d.t)?;
             state = State::FirstLiteralRun;
         }
     }
@@ -129,71 +122,55 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
     loop {
         match state {
             State::Loop => {
-                if !d.need(1) {
-                    return None;
-                }
+                d.need(1)?;
                 d.t = d.byte(d.ip);
                 d.ip += 1;
                 if d.t >= 16 {
                     state = State::Match;
                     continue;
                 }
-                if d.t == 0 && !d.read_long_length(15) {
-                    return None;
+                if d.t == 0 {
+                    d.read_long_length(15)?;
                 }
-                if !d.copy_literals(d.t + 3) {
-                    return None;
-                }
+                d.copy_literals(d.t + 3)?;
                 state = State::FirstLiteralRun;
             }
             State::FirstLiteralRun => {
-                if !d.need(1) {
-                    return None;
-                }
+                d.need(1)?;
                 d.t = d.byte(d.ip);
                 d.ip += 1;
                 if d.t >= 16 {
                     state = State::Match;
                     continue;
                 }
-                if !d.need(1) {
-                    return None;
-                }
+                d.need(1)?;
                 let position = d.behind(1 + 0x0800 + (d.t >> 2) + (d.byte(d.ip) << 2))?;
                 d.ip += 1;
-                if !d.copy_match(position, 3) {
-                    return None;
-                }
+                d.copy_match(position, 3)?;
                 state = State::MatchDone;
             }
             State::Match => {
                 let position;
                 if d.t >= 64 {
-                    if !d.need(1) {
-                        return None;
-                    }
+                    d.need(1)?;
                     position = d.behind(1 + ((d.t >> 2) & 7) + (d.byte(d.ip) << 3))?;
                     d.ip += 1;
                     d.t = (d.t >> 5) - 1;
                 } else if d.t >= 32 {
                     d.t &= 31;
-                    if d.t == 0 && !d.read_long_length(31) {
-                        return None;
+                    if d.t == 0 {
+                        d.read_long_length(31)?;
                     }
-                    if !d.need(2) {
-                        return None;
-                    }
+                    d.need(2)?;
                     position = d.behind(1 + ((d.byte(d.ip) >> 2) + (d.byte(d.ip + 1) << 6)))?;
                     d.ip += 2;
                 } else if d.t >= 16 {
                     let mut distance = (d.t & 8) << 11;
                     d.t &= 7;
-                    if d.t == 0 && !d.read_long_length(7) {
-                        return None;
+                    if d.t == 0 {
+                        d.read_long_length(7)?;
                     }
-                    if !d.need(2) {
-                        return None;
-                    }
+                    d.need(2)?;
                     distance += (d.byte(d.ip) >> 2) + (d.byte(d.ip + 1) << 6);
                     d.ip += 2;
                     if distance == 0 {
@@ -202,20 +179,14 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
                     }
                     position = d.behind(distance + 0x4000)?;
                 } else {
-                    if !d.need(1) {
-                        return None;
-                    }
+                    d.need(1)?;
                     let position = d.behind(1 + (d.t >> 2) + (d.byte(d.ip) << 2))?;
                     d.ip += 1;
-                    if !d.copy_match(position, 2) {
-                        return None;
-                    }
+                    d.copy_match(position, 2)?;
                     state = State::MatchDone;
                     continue;
                 }
-                if !d.copy_match(position, d.t + 2) {
-                    return None;
-                }
+                d.copy_match(position, d.t + 2)?;
                 state = State::MatchDone;
             }
             State::MatchDone => {
@@ -227,9 +198,8 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
                 };
             }
             State::MatchNext => {
-                if !d.copy_literals(d.t) || !d.need(1) {
-                    return None;
-                }
+                d.copy_literals(d.t)?;
+                d.need(1)?;
                 d.t = d.byte(d.ip);
                 d.ip += 1;
                 state = State::Match;
@@ -509,6 +479,15 @@ pub enum XrKey {
     Russian,
 }
 
+impl XrKey {
+    fn params(self) -> &'static KeyParams {
+        match self {
+            XrKey::Worldwide => &WORLDWIDE,
+            XrKey::Russian => &RUSSIAN,
+        }
+    }
+}
+
 /// OpenXRay's `Random32`.
 struct Random32 {
     seed: u32,
@@ -539,10 +518,7 @@ const RUSSIAN: KeyParams = KeyParams {
 };
 
 fn reverse_alphabet(key: &KeyParams) -> [u8; 256] {
-    let mut alphabet = [0u8; 256];
-    for (i, slot) in alphabet.iter_mut().enumerate() {
-        *slot = i as u8;
-    }
+    let mut alphabet: [u8; 256] = std::array::from_fn(|i| i as u8);
     let mut rng = Random32 {
         seed: key.table_seed,
     };
@@ -564,11 +540,7 @@ fn reverse_alphabet(key: &KeyParams) -> [u8; 256] {
 /// Undoes, in place, the byte-substitution cipher protecting Shadow of
 /// Chernobyl's archive file tables.
 pub fn trivial_decrypt(data: &mut [u8], key: XrKey) {
-    let params = if key == XrKey::Russian {
-        &RUSSIAN
-    } else {
-        &WORLDWIDE
-    };
+    let params = key.params();
     let back = reverse_alphabet(params);
     let mut rng = Random32 {
         seed: params.encrypt_seed,

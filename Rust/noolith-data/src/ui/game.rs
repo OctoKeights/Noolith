@@ -14,7 +14,7 @@ use crate::game::actor::{ActorRef, Item};
 use crate::game::news::GameNews;
 use crate::text::strtol;
 use crate::ui::actor_menu::{ActorMenu, ActorMenuExt, SearchPartner, TradePartner};
-use crate::ui::core::{has_ui, with_ui, Rect};
+use crate::ui::core::{Rect, has_ui, with_ui};
 use crate::ui::dialog::DialogHolder;
 use crate::ui::hud::{Hud, HudExt};
 use crate::ui::key_binding::SharedBindings;
@@ -571,10 +571,11 @@ impl GameUi {
             }
         }
         self.update_scope();
-        if let Some(hud) = self.get_hud() {
-            if self.hud_visible.get() && !self.any_dialog() {
-                hud.update();
-            }
+        if let Some(hud) = self.get_hud()
+            && self.hud_visible.get()
+            && !self.any_dialog()
+        {
+            hud.update();
         }
         self.holder.on_frame();
         if let Some(messages) = self.get_messages() {
@@ -612,15 +613,18 @@ impl GameUi {
         {
             scope_wnd.draw();
         }
-        if let Some(hud) = self.get_hud() {
-            if self.hud_visible.get() && !self.any_dialog() && !self.scope_shown.get() {
-                hud.draw();
-            }
+        if let Some(hud) = self.get_hud()
+            && self.hud_visible.get()
+            && !self.any_dialog()
+            && !self.scope_shown.get()
+        {
+            hud.draw();
         }
-        if let Some(messages) = self.get_messages() {
-            if self.hud_visible.get() && !self.any_dialog() {
-                messages.draw();
-            }
+        if let Some(messages) = self.get_messages()
+            && self.hud_visible.get()
+            && !self.any_dialog()
+        {
+            messages.draw();
         }
         self.holder.do_render_dialogs();
     }
@@ -830,10 +834,8 @@ impl GameUi {
     /// ui_custom_msgs.xml's `id` (its ttl sets the end time). With
     /// `single_instance`, the one already shown is given back instead.
     pub fn add_custom_static(&self, id: &str, single_instance: bool) -> Rc<CustomStatic> {
-        if single_instance {
-            if let Some(shown) = self.get_custom_static(id) {
-                return shown;
-            }
+        if single_instance && let Some(shown) = self.get_custom_static(id) {
+            return shown;
         }
         if !self.messages_xml_tried.get() {
             self.messages_xml_tried.set(true);
@@ -920,7 +922,7 @@ mod tests {
     use crate::game::items::ItemCatalogue;
     use crate::game::weapon::ShooterState;
     use crate::ini::{Ini, NoFiles};
-    use crate::ui::core::{load_ui, Context, FileSystem, UiRef};
+    use crate::ui::core::{Context, FileSystem, UiRef, load_ui};
     use crate::ui::input::KeyBindings;
 
     fn ui_with(files: &'static [(&'static str, &'static str)]) -> UiRef {
@@ -1190,11 +1192,22 @@ mod tests {
     #[test]
     fn the_games_keys_open_and_close_its_windows() {
         let _ctx = ui_with(&[
-            ("configs/ui/actor_menu.xml", "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><dragdrop_bag x=\"702\" y=\"119\" width=\"306\" height=\"574\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"14\"/></w>"),
-            ("configs/ui/pda.xml", "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/></w>"),
-            ("configs/ui/ui_custom_msgs.xml", "<w><item_used x=\"0\" y=\"0\" width=\"300\" height=\"20\"/></w>"),
+            (
+                "configs/ui/actor_menu.xml",
+                "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><dragdrop_bag x=\"702\" y=\"119\" width=\"306\" height=\"574\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"14\"/></w>",
+            ),
+            (
+                "configs/ui/pda.xml",
+                "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/></w>",
+            ),
+            (
+                "configs/ui/ui_custom_msgs.xml",
+                "<w><item_used x=\"0\" y=\"0\" width=\"300\" height=\"20\"/></w>",
+            ),
         ]);
-        let actor = actor_of("[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n[bread]\nclass = S_FOOD\ninv_grid_x = 4\neat_satiety = 0.2\n[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 0\nbox_size = 30\n[wpn_pm]\nclass = WP_PM\ninv_grid_x = 6\nslot = 1\nrpm = 300\nammo_mag_size = 8\nammo_class = ammo_9x18\nzoom_enabled = true\n");
+        let actor = actor_of(
+            "[inventory]\nmax_belt = 5\n[actor]\nmoney = 0\n[bread]\nclass = S_FOOD\ninv_grid_x = 4\neat_satiety = 0.2\n[ammo_9x18]\nclass = AMMO_S\ninv_grid_x = 0\nbox_size = 30\n[wpn_pm]\nclass = WP_PM\ninv_grid_x = 6\nslot = 1\nrpm = 300\nammo_mag_size = 8\nammo_class = ammo_9x18\nzoom_enabled = true\n",
+        );
         actor.borrow_mut().inventory.add("bread", false);
         actor.borrow_mut().quick_slots[1] = "bread".to_string();
         let keys: SharedBindings = Rc::new(RefCell::new(KeyBindings::default()));

@@ -8,7 +8,7 @@
 use crate::cpp::max_f32;
 use crate::game::news::GameNews;
 use crate::ui::controls::*;
-use crate::ui::core::{has_ui, with_ui, Rect, Vec2};
+use crate::ui::core::{Rect, Vec2, has_ui, with_ui};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
 use crate::ui::xml_init;
@@ -175,7 +175,7 @@ impl MessagesWnd {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::{load_ui, Context, FileSystem};
+    use crate::ui::core::{Context, FileSystem, load_ui};
 
     #[test]
     fn news_is_shown_for_its_time() {

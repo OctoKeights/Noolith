@@ -12,8 +12,8 @@
 
 use crate::cpp::to_int;
 use crate::particles::{
-    particle_item_seed, particle_noise_gradients, particle_noise_permutation, PAction, PDomain,
-    PVec, ParticleEffectDef, ParticleGroupItem, ParticleLibrary, PA_EXPLOSION, PA_RESTORE,
+    PA_EXPLOSION, PA_RESTORE, PAction, PDomain, PVec, ParticleEffectDef, ParticleGroupItem,
+    ParticleLibrary, particle_item_seed, particle_noise_gradients, particle_noise_permutation,
 };
 use std::cmp::Ordering;
 

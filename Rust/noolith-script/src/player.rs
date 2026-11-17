@@ -618,15 +618,15 @@ impl PlayerGame {
             0
         };
         self.pickup_candidate.set(candidate);
-        if let Some(core) = core.filter(|core| core.game_actor().is_some()) {
-            if let Some(hud) = core.game_ui().get_hud() {
-                let info = self
-                    .world
-                    .borrow()
-                    .find(candidate)
-                    .and_then(|w| self.catalogue.get(&w.section));
-                hud.set_pickup_item(info.as_deref());
-            }
+        if let Some(core) = core.filter(|core| core.game_actor().is_some())
+            && let Some(hud) = core.game_ui().get_hud()
+        {
+            let info = self
+                .world
+                .borrow()
+                .find(candidate)
+                .and_then(|w| self.catalogue.get(&w.section));
+            hud.set_pickup_item(info.as_deref());
         }
         candidate
     }

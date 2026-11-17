@@ -2,7 +2,7 @@
 //! (`xrTime`), `game.time` and `game.get_game_time`.
 
 use crate::engine_class::ScriptClass;
-use crate::exports::{quiet, QUIET};
+use crate::exports::{QUIET, quiet};
 use crate::game_time::{generate_time, split_time};
 use crate::state::{Lua, RustFunction, Stack, Value};
 use noolith_data::cpp::f64_to_int;
@@ -217,7 +217,7 @@ pub fn register_game(lua: &mut Lua) -> Result<(), String> {
 
 use crate::engine::Core;
 use noolith_data::ini::Ini;
-use noolith_data::saved_game::{list_saved_games, saved_game_extension, SavedGame};
+use noolith_data::saved_game::{SavedGame, list_saved_games, saved_game_extension};
 use noolith_data::text::lower;
 use std::cell::{Cell, RefCell};
 use std::cmp::Reverse;
@@ -343,10 +343,10 @@ fn register_sound_impl(lua: &mut Lua) {
             Value::Number(_) => Some(s.describe(4)),
             _ => None,
         };
-        if let (Some(core), Some(id), Some(sound)) = (s.core(), person(s, 2), sound) {
-            if sound != "nil" {
-                core.kept.sound_asked.borrow_mut().insert(id);
-            }
+        if let (Some(core), Some(id), Some(sound)) = (s.core(), person(s, 2), sound)
+            && sound != "nil"
+        {
+            core.kept.sound_asked.borrow_mut().insert(id);
         }
         s.push(&Value::Nil);
         Ok(1)
@@ -577,7 +577,7 @@ struct Tm {
     rest: [u64; 4],
 }
 
-extern "C" {
+unsafe extern "C" {
     #[cfg_attr(windows, link_name = "_localtime64")]
     fn localtime(time: *const i64) -> *const Tm;
 }

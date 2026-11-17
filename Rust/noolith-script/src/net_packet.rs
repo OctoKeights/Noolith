@@ -308,7 +308,7 @@ macro_rules! reader {
 }
 
 macro_rules! writer {
-    ($builder:ident, $name:literal, $write:ident, $convert:expr) => {
+    ($builder:ident, $name:literal, $write:ident, $convert:expr_2021) => {
         $builder = $builder.method($name, |this, stack| {
             let convert: fn(&Stack) -> _ = $convert;
             this.0.borrow_mut().$write(convert(stack));

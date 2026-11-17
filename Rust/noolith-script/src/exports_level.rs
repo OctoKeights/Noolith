@@ -134,15 +134,14 @@ pub fn register_level(lua: &mut Lua) -> Result<(), String> {
     });
     namespace_function(lua, "level", "map_change_spot_hint", |s| {
         let (id, kind, hint) = (id_arg(s, 1), text(s, 2), text(s, 3));
-        if let (Some(core), Some(kind)) = (s.core(), kind) {
-            if let Some(spot) = core
+        if let (Some(core), Some(kind)) = (s.core(), kind)
+            && let Some(spot) = core
                 .map_spots()
                 .borrow_mut()
                 .get_mut(&id)
                 .and_then(|object| object.get_mut(&kind))
-            {
-                spot.hint = hint.unwrap_or_default();
-            }
+        {
+            spot.hint = hint.unwrap_or_default();
         }
         Ok(0)
     });

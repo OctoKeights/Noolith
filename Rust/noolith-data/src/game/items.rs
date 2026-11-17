@@ -8,7 +8,7 @@
 //! medicine with its boosters, an outfit's protections, an artefact's effects).
 
 use crate::cpp::to_int;
-use crate::ini::{get_item, item_count, Ini};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::strtof;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -182,11 +182,7 @@ impl ItemInfo {
 /// none.
 fn to_float(s: &str, default_value: f32) -> f32 {
     let (v, used) = strtof(s);
-    if used == 0 {
-        default_value
-    } else {
-        v
-    }
+    if used == 0 { default_value } else { v }
 }
 
 fn split_list(list: &str) -> Vec<String> {

@@ -11,13 +11,13 @@
 
 use crate::factory::{FactoryHandle, ObjectFactory};
 use crate::ffi::*;
-use crate::state::{Lua, Stack, GLOBAL_NAMESPACE};
+use crate::state::{GLOBAL_NAMESPACE, Lua, Stack};
 use noolith_data::console::Console;
-use noolith_data::ini::{get_item, item_count, Ini, IniFiles};
+use noolith_data::ini::{Ini, IniFiles, get_item, item_count};
 use noolith_data::text::{from_game_bytes, lower, to_game_bytes};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{c_int, c_void, CStr, CString};
+use std::ffi::{CStr, CString, c_int, c_void};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,10 +284,10 @@ impl Host for DiskHost {
         // Only in folders the harness doesn't have at all: a folder that is here
         // answers for itself.
         let p = path.replace('\\', "/");
-        if let Some(slash) = p.rfind('/') {
-            if on_disk(&p[..slash]).is_some_and(|folder| folder.is_dir()) {
-                return false;
-            }
+        if let Some(slash) = p.rfind('/')
+            && on_disk(&p[..slash]).is_some_and(|folder| folder.is_dir())
+        {
+            return false;
         }
         // A numbered set (name1, name2, ...) is asked for one after the other: its
         // first file exists, and the rest don't. Any other name asked for on its own
@@ -467,66 +467,86 @@ pub struct Core {
 }
 
 unsafe fn pop_string(l: *mut lua_State) -> String {
-    let mut length = 0usize;
-    let text = lua_tolstring(l, -1, &mut length);
-    let result = if text.is_null() {
-        "(error object is not a string)".to_string()
-    } else {
-        from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length))
-    };
-    lua_settop(l, -2);
-    result
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let mut length = 0usize;
+        let text = lua_tolstring(l, -1, &mut length);
+        let result = if text.is_null() {
+            "(error object is not a string)".to_string()
+        } else {
+            from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length))
+        };
+        lua_settop(l, -2);
+        result
+    }
 }
 
 unsafe fn push_text(l: *mut lua_State, text: &str) {
-    let bytes = to_game_bytes(text);
-    lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let bytes = to_game_bytes(text);
+        lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
+    }
 }
 
 /// Returns a value as `tostring` gives it. Where that fails (an object without
 /// `__tostring`), the type and the address, as Lua's own.
 unsafe fn describe(l: *mut lua_State, index: c_int) -> String {
-    let index = if index < 0 {
-        lua_gettop(l) + index + 1
-    } else {
-        index
-    };
-    lua_getfield(l, LUA_GLOBALSINDEX, c"tostring".as_ptr());
-    lua_pushvalue(l, index);
-    if lua_pcall(l, 1, 1, 0) == 0 {
-        let mut length = 0usize;
-        let text = lua_tolstring(l, -1, &mut length);
-        if !text.is_null() {
-            let result = from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length));
-            lua_settop(l, -2);
-            return result;
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let index = if index < 0 {
+            lua_gettop(l) + index + 1
+        } else {
+            index
+        };
+        lua_getfield(l, LUA_GLOBALSINDEX, c"tostring".as_ptr());
+        lua_pushvalue(l, index);
+        if lua_pcall(l, 1, 1, 0) == 0 {
+            let mut length = 0usize;
+            let text = lua_tolstring(l, -1, &mut length);
+            if !text.is_null() {
+                let result = from_game_bytes(std::slice::from_raw_parts(text.cast::<u8>(), length));
+                lua_settop(l, -2);
+                return result;
+            }
         }
+        lua_settop(l, -2);
+        let kind = CStr::from_ptr(lua_typename(l, lua_type(l, index)))
+            .to_string_lossy()
+            .into_owned();
+        format!("{}: {:p}", kind, lua_topointer(l, index))
     }
-    lua_settop(l, -2);
-    let kind = CStr::from_ptr(lua_typename(l, lua_type(l, index)))
-        .to_string_lossy()
-        .into_owned();
-    format!("{}: {:p}", kind, lua_topointer(l, index))
 }
 
 /// Error text with a traceback for the value on top of the stack (`pcall`'s
 /// message handler).
 pub(crate) unsafe extern "C-unwind" fn traceback(l: *mut lua_State) -> c_int {
-    let mut message = lua_tolstring(l, 1, std::ptr::null_mut());
-    if message.is_null() {
-        lua_pushstring(l, c"(error object is not a string)".as_ptr());
-        message = lua_tolstring(l, -1, std::ptr::null_mut());
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let mut message = lua_tolstring(l, 1, std::ptr::null_mut());
+        if message.is_null() {
+            lua_pushstring(l, c"(error object is not a string)".as_ptr());
+            message = lua_tolstring(l, -1, std::ptr::null_mut());
+        }
+        luaL_traceback(l, l, message, 1);
+        1
     }
-    luaL_traceback(l, l, message, 1);
-    1
 }
 
 /// Returns the core the state belongs to.
 pub(crate) unsafe fn core_of<'a>(l: *mut lua_State) -> Option<&'a Core> {
-    lua_getfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
-    let core = lua_touserdata(l, -1).cast::<Core>();
-    lua_settop(l, -2);
-    core.as_ref()
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        lua_getfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
+        let core = lua_touserdata(l, -1).cast::<Core>();
+        lua_settop(l, -2);
+        core.as_ref()
+    }
 }
 
 impl Stack {
@@ -906,11 +926,11 @@ impl Core {
             // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe {
                 let top = lua_gettop(self.l);
-                if self.function_object(&format!("{name}_initialize"), LUA_TFUNCTION) {
-                    if let Err(error) = self.call(0, 0) {
-                        self.host.log(LogLevel::Error, &error);
-                        ok = false;
-                    }
+                if self.function_object(&format!("{name}_initialize"), LUA_TFUNCTION)
+                    && let Err(error) = self.call(0, 0)
+                {
+                    self.host.log(LogLevel::Error, &error);
+                    ok = false;
                 }
                 lua_settop(self.l, top);
             }
@@ -960,50 +980,58 @@ impl Core {
     /// Runs the function under the arguments on the stack, with a traceback for its
     /// errors.
     unsafe fn call(&self, args: c_int, results: c_int) -> Result<(), String> {
-        let l = self.l;
-        let function = lua_gettop(l) - args;
-        lua_pushcclosure(l, traceback, 0);
-        lua_insert(l, function);
-        let result = lua_pcall(l, args, results, function);
-        let outcome = if result != 0 {
-            Err(pop_string(l))
-        } else {
-            Ok(())
-        };
-        lua_remove(l, function);
-        outcome
+        // SAFETY: the engine's own state, with the function and its arguments on top.
+        unsafe {
+            let l = self.l;
+            let function = lua_gettop(l) - args;
+            lua_pushcclosure(l, traceback, 0);
+            lua_insert(l, function);
+            let result = lua_pcall(l, args, results, function);
+            let outcome = if result != 0 {
+                Err(pop_string(l))
+            } else {
+                Ok(())
+            };
+            lua_remove(l, function);
+            outcome
+        }
     }
 
     /// Compiles a script's text under its namespace's header, and leaves the chunk
     /// on the stack.
     unsafe fn load_buffer(&self, text: &[u8], chunk: &str, namespace: &str) -> Result<(), String> {
-        let mut buffer: Vec<u8> = Vec::with_capacity(text.len() + 160);
-        if !namespace.is_empty() && namespace != GLOBAL_NAMESPACE {
-            // X-Ray's `file_header_old` (script_engine.cpp), on the script's first line so
-            // that its line numbers stay: the namespace table "this", stored as
-            // <namespace>, is the script's environment.
-            let (mut open, mut close) = (String::new(), String::new());
-            for (i, part) in namespace.split('.').enumerate() {
-                if part.is_empty() {
-                    return Err(format!("the namespace name {namespace} is incorrect"));
+        // SAFETY: the engine's own state, which lives as long as the engine does.
+        unsafe {
+            let mut buffer: Vec<u8> = Vec::with_capacity(text.len() + 160);
+            if !namespace.is_empty() && namespace != GLOBAL_NAMESPACE {
+                // X-Ray's `file_header_old` (script_engine.cpp), on the script's first line so
+                // that its line numbers stay: the namespace table "this", stored as
+                // <namespace>, is the script's environment.
+                let (mut open, mut close) = (String::new(), String::new());
+                for (i, part) in namespace.split('.').enumerate() {
+                    if part.is_empty() {
+                        return Err(format!("the namespace name {namespace} is incorrect"));
+                    }
+                    if i > 0 {
+                        open.push('{');
+                        close.push('}');
+                    }
+                    open.push_str(part);
+                    open.push('=');
                 }
-                if i > 0 {
-                    open.push('{');
-                    close.push('}');
-                }
-                open.push_str(part);
-                open.push('=');
+                let header = format!(
+                    "local function script_name() return \"{namespace}\" end local this = {{}} {open} this {close} setmetatable(this, {{__index = _G}}) setfenv(1, this) "
+                );
+                buffer.extend_from_slice(&to_game_bytes(&header));
             }
-            let header = format!("local function script_name() return \"{namespace}\" end local this = {{}} {open} this {close} setmetatable(this, {{__index = _G}}) setfenv(1, this) ");
-            buffer.extend_from_slice(&to_game_bytes(&header));
+            buffer.extend_from_slice(text);
+            let name = CString::new(to_game_bytes(chunk))
+                .map_err(|_| "a chunk's name has a NUL in it".to_string())?;
+            if luaL_loadbuffer(self.l, buffer.as_ptr().cast(), buffer.len(), name.as_ptr()) != 0 {
+                return Err(pop_string(self.l));
+            }
+            Ok(())
         }
-        buffer.extend_from_slice(text);
-        let name = CString::new(to_game_bytes(chunk))
-            .map_err(|_| "a chunk's name has a NUL in it".to_string())?;
-        if luaL_loadbuffer(self.l, buffer.as_ptr().cast(), buffer.len(), name.as_ptr()) != 0 {
-            return Err(pop_string(self.l));
-        }
-        Ok(())
     }
 
     fn chunk_name(file: &str) -> String {
@@ -1639,9 +1667,18 @@ pub(crate) mod tests {
     fn a_script_is_a_namespace_loaded_when_first_read() {
         let (engine, log) = engine(&[
             ("configs/system.ltx", "[actor]\nmoney = 5\n"),
-            ("scripts/_g.script", "loaded = {} function note(name) loaded[#loaded + 1] = name end"),
-            ("scripts/Alpha.script", "note(script_name()) value = 7 function double(x) return x * 2 end local path = \"a\\b\""),
-            ("scripts/beta.script", "note(\"beta\") function total() return alpha.value + alpha.double(4) end"),
+            (
+                "scripts/_g.script",
+                "loaded = {} function note(name) loaded[#loaded + 1] = name end",
+            ),
+            (
+                "scripts/Alpha.script",
+                "note(script_name()) value = 7 function double(x) return x * 2 end local path = \"a\\b\"",
+            ),
+            (
+                "scripts/beta.script",
+                "note(\"beta\") function total() return alpha.value + alpha.double(4) end",
+            ),
             ("scripts/broken.script", "this is not Lua"),
             ("scripts/lib/tools.script", "return { answer = 42 }"),
         ]);
@@ -1703,9 +1740,10 @@ pub(crate) mod tests {
         engine
             .run_string("print(1, \"two\", nil) log(\"three\")")
             .unwrap();
-        assert!(log
-            .borrow()
-            .ends_with(&["Info: 1\ttwo\tnil".to_string(), "Info: three".to_string()]));
+        assert!(
+            log.borrow()
+                .ends_with(&["Info: 1\ttwo\tnil".to_string(), "Info: three".to_string()])
+        );
         let printed = Rc::new(RefCell::new(Vec::new()));
         let lines = printed.clone();
         *engine.print_handler.borrow_mut() = Some(Rc::new(move |text: &str| {

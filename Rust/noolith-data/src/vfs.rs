@@ -8,7 +8,7 @@
 //! folders (within a folder, in plain suffix order), then loose files. Later
 //! mounts override earlier ones.
 
-use crate::archive::{is_archive_file_name, Archive, ArchiveEntry};
+use crate::archive::{Archive, ArchiveEntry, is_archive_file_name};
 use crate::file_io::{for_each_directory_entry, is_directory, is_regular_file, message};
 use crate::game_install::GameInstall;
 use crate::paths::{
@@ -510,7 +510,7 @@ mod tests {
     use super::*;
     use crate::compression::crc32;
     use crate::file_io::{test_folder, write_file_atomic};
-    use crate::game_install::{identify_install, Game};
+    use crate::game_install::{Game, identify_install};
 
     /// Makes an archive holding one file (`CLocatorAPI`'s layout: data, file table,
     /// header), with the header first or after the table.
@@ -697,10 +697,12 @@ mod tests {
             root: root.clone(),
             ..GameInstall::default()
         };
-        assert!(Vfs::new(&install)
-            .err()
-            .unwrap()
-            .starts_with("no game data found in "));
+        assert!(
+            Vfs::new(&install)
+                .err()
+                .unwrap()
+                .starts_with("no game data found in ")
+        );
         // Without an fsgame.ltx, the games' own folders. An archive that can't be read
         // is a warning, and the rest are mounted.
         write_file_atomic(&root.join("resources").join("broken.db"), b"not an archive").unwrap();

@@ -221,11 +221,7 @@ impl StreamState {
     /// `ogg_stream_check`: 0 while the stream is usable, and -1 once it has been
     /// cleared.
     pub fn check(&self) -> i32 {
-        if self.cleared {
-            -1
-        } else {
-            0
-        }
+        if self.cleared { -1 } else { 0 }
     }
 
     /// `ogg_stream_clear`: frees the storage. Every later call fails, as in the C

@@ -1,7 +1,7 @@
 //! `Ini` (X-Ray's `CInifile`, `noolith_data::ini`) through the C interface:
 //! `NoolithIni`.
 
-use crate::{each_text, guard, Kept, NoolithBuffer, NoolithEachStr, NoolithStr};
+use crate::{Kept, NoolithBuffer, NoolithEachStr, NoolithStr, each_text, guard};
 use noolith_data::ini::{DiskFiles, Ini, IniFiles};
 use noolith_data::text::from_game_bytes;
 use std::ffi::c_void;
@@ -46,8 +46,11 @@ pub struct NoolithFiles {
 pub(crate) struct HostFiles<'a>(pub(crate) &'a NoolithFiles);
 
 unsafe extern "C" fn push_name(user: *mut c_void, text: NoolithStr) {
-    let names = &mut *(user as *mut Vec<String>);
-    names.push(text.game());
+    // SAFETY: the callers pass the host's own function and its `user`.
+    unsafe {
+        let names = &mut *(user as *mut Vec<String>);
+        names.push(text.game());
+    }
 }
 
 impl IniFiles for HostFiles<'_> {
@@ -88,11 +91,13 @@ impl IniFiles for HostFiles<'_> {
 }
 
 unsafe fn ini<'a>(ini: *const NoolithIni) -> Result<&'a NoolithIni, String> {
-    ini.as_ref().ok_or_else(|| "no ini".to_string())
+    // SAFETY: the callers pass null or a live handle, as noolith.h asks.
+    unsafe { ini.as_ref().ok_or_else(|| "no ini".to_string()) }
 }
 
 unsafe fn ini_mut<'a>(ini: *mut NoolithIni) -> Result<&'a mut NoolithIni, String> {
-    ini.as_mut().ok_or_else(|| "no ini".to_string())
+    // SAFETY: the callers pass null or a live handle, as noolith.h asks.
+    unsafe { ini.as_mut().ok_or_else(|| "no ini".to_string()) }
 }
 
 /// Opens a config file on disk. As in X-Ray, a missing file gives an empty
@@ -100,11 +105,14 @@ unsafe fn ini_mut<'a>(ini: *mut NoolithIni) -> Result<&'a mut NoolithIni, String
 ///
 /// # Safety
 /// Every pointer of the interface is either null or valid, as the header says.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_open_disk(path: NoolithStr) -> *mut NoolithIni {
-    guard(std::ptr::null_mut(), || {
-        Ok(NoolithIni::new(Ini::load(&path.path(), &DiskFiles)))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            Ok(NoolithIni::new(Ini::load(&path.path(), &DiskFiles)))
+        })
+    }
 }
 
 /// Opens a config file through the host's files. With a null `files` there are
@@ -112,18 +120,21 @@ pub unsafe extern "C" fn noolith_ini_open_disk(path: NoolithStr) -> *mut Noolith
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_open(
     path: NoolithStr,
     files: *const NoolithFiles,
 ) -> *mut NoolithIni {
-    guard(std::ptr::null_mut(), || {
-        let ini = match files.as_ref() {
-            Some(files) => Ini::load(&path.game(), &HostFiles(files)),
-            None => Ini::load(&path.game(), &noolith_data::ini::NoFiles),
-        };
-        Ok(NoolithIni::new(ini))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            let ini = match files.as_ref() {
+                Some(files) => Ini::load(&path.game(), &HostFiles(files)),
+                None => Ini::load(&path.game(), &noolith_data::ini::NoFiles),
+            };
+            Ok(NoolithIni::new(ini))
+        })
+    }
 }
 
 /// Parses a config from text, with its `#include`s relative to `folder`, read
@@ -131,23 +142,26 @@ pub unsafe extern "C" fn noolith_ini_open(
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_parse(
     text: NoolithStr,
     folder: NoolithStr,
     files: *const NoolithFiles,
 ) -> *mut NoolithIni {
-    guard(std::ptr::null_mut(), || {
-        let ini = match files.as_ref() {
-            Some(files) => Ini::parse(&text.game(), &folder.game(), &HostFiles(files)),
-            None => Ini::parse(&text.game(), &folder.path(), &DiskFiles),
-        };
-        Ok(NoolithIni::new(ini))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            let ini = match files.as_ref() {
+                Some(files) => Ini::parse(&text.game(), &folder.game(), &HostFiles(files)),
+                None => Ini::parse(&text.game(), &folder.path(), &DiskFiles),
+            };
+            Ok(NoolithIni::new(ini))
+        })
+    }
 }
 
 /// Makes an empty config.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn noolith_ini_new() -> *mut NoolithIni {
     guard(std::ptr::null_mut(), || Ok(NoolithIni::new(Ini::new())))
 }
@@ -156,92 +170,112 @@ pub extern "C" fn noolith_ini_new() -> *mut NoolithIni {
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_copy(source: *const NoolithIni) -> *mut NoolithIni {
-    guard(std::ptr::null_mut(), || {
-        Ok(NoolithIni::new(ini(source)?.ini.clone()))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            Ok(NoolithIni::new(ini(source)?.ini.clone()))
+        })
+    }
 }
 
 /// # Safety
 /// `ini` is null or a handle not yet freed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_free(ini: *mut NoolithIni) {
-    if !ini.is_null() {
-        drop(Box::from_raw(ini));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if !ini.is_null() {
+            drop(Box::from_raw(ini));
+        }
     }
 }
 
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_file_name(handle: *const NoolithIni) -> NoolithStr {
-    guard(NoolithStr::EMPTY, || {
-        let handle = ini(handle)?;
-        Ok(handle.kept.keep([handle.ini.file_name()])[0])
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(NoolithStr::EMPTY, || {
+            let handle = ini(handle)?;
+            Ok(handle.kept.keep([handle.ini.file_name()])[0])
+        })
+    }
 }
 
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_section_exist(
     handle: *const NoolithIni,
     section: NoolithStr,
 ) -> bool {
-    guard(false, || {
-        Ok(ini(handle)?.ini.section_exist(&section.game()))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            Ok(ini(handle)?.ini.section_exist(&section.game()))
+        })
+    }
 }
 
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_line_exist(
     handle: *const NoolithIni,
     section: NoolithStr,
     line: NoolithStr,
 ) -> bool {
-    guard(false, || {
-        Ok(ini(handle)?.ini.line_exist(&section.game(), &line.game()))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            Ok(ini(handle)?.ini.line_exist(&section.game(), &line.game()))
+        })
+    }
 }
 
 /// Returns how many lines a section has (0 if there is no such section).
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_line_count(
     handle: *const NoolithIni,
     section: NoolithStr,
 ) -> u32 {
-    guard(0, || Ok(ini(handle)?.ini.line_count(&section.game())))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { guard(0, || Ok(ini(handle)?.ini.line_count(&section.game()))) }
 }
 
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_section_count(handle: *const NoolithIni) -> u32 {
-    guard(0, || Ok(ini(handle)?.ini.sections().len() as u32))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { guard(0, || Ok(ini(handle)?.ini.sections().len() as u32)) }
 }
 
 /// Gives the sections' names to `each`, sorted and in lower case.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_each_section(
     handle: *const NoolithIni,
     each: NoolithEachStr,
     user: *mut c_void,
 ) -> bool {
-    guard(false, || {
-        for section in ini(handle)?.ini.sections() {
-            each_text(each, user, &section.name);
-        }
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            for section in ini(handle)?.ini.sections() {
+                each_text(each, user, &section.name);
+            }
+            Ok(true)
+        })
+    }
 }
 
 /// A line handed out: its name and value. A line without one has an empty value
@@ -255,33 +289,36 @@ pub type NoolithEachLine = Option<
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_each_line(
     handle: *const NoolithIni,
     section: NoolithStr,
     each: NoolithEachLine,
     user: *mut c_void,
 ) -> bool {
-    guard(false, || {
-        let Some(found) = ini(handle)?.ini.find_section(&section.game()) else {
-            return Ok(false);
-        };
-        if let Some(each) = each {
-            for item in &found.data {
-                let (name, value) = (
-                    noolith_data::text::to_game_bytes(&item.name),
-                    noolith_data::text::to_game_bytes(&item.value),
-                );
-                each(
-                    user,
-                    NoolithStr::of(&name),
-                    NoolithStr::of(&value),
-                    item.has_value,
-                );
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let Some(found) = ini(handle)?.ini.find_section(&section.game()) else {
+                return Ok(false);
+            };
+            if let Some(each) = each {
+                for item in &found.data {
+                    let (name, value) = (
+                        noolith_data::text::to_game_bytes(&item.name),
+                        noolith_data::text::to_game_bytes(&item.value),
+                    );
+                    each(
+                        user,
+                        NoolithStr::of(&name),
+                        NoolithStr::of(&value),
+                        item.has_value,
+                    );
+                }
             }
-        }
-        Ok(true)
-    })
+            Ok(true)
+        })
+    }
 }
 
 /// Writes a line's value into `value`. Returns false if the section or line
@@ -289,24 +326,27 @@ pub unsafe extern "C" fn noolith_ini_each_line(
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`]; `value` may be null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_read_string(
     handle: *const NoolithIni,
     section: NoolithStr,
     line: NoolithStr,
     value: *mut NoolithStr,
 ) -> bool {
-    guard(false, || {
-        let handle = ini(handle)?;
-        let Some(text) = handle.ini.read_string(&section.game(), &line.game()) else {
-            return Ok(false);
-        };
-        let [kept] = handle.kept.keep([text]);
-        if let Some(value) = value.as_mut() {
-            *value = kept;
-        }
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let handle = ini(handle)?;
+            let Some(text) = handle.ini.read_string(&section.game(), &line.game()) else {
+                return Ok(false);
+            };
+            let [kept] = handle.kept.keep([text]);
+            if let Some(value) = value.as_mut() {
+                *value = kept;
+            }
+            Ok(true)
+        })
+    }
 }
 
 /// Gives the line at `index` of a section, in order: its name, its value and
@@ -314,7 +354,7 @@ pub unsafe extern "C" fn noolith_ini_read_string(
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`]; the out pointers may be null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_read_line(
     handle: *const NoolithIni,
     section: NoolithStr,
@@ -323,65 +363,75 @@ pub unsafe extern "C" fn noolith_ini_read_line(
     value: *mut NoolithStr,
     has_value: *mut bool,
 ) -> bool {
-    guard(false, || {
-        let handle = ini(handle)?;
-        let Some(item) = handle.ini.read_line(&section.game(), index) else {
-            return Ok(false);
-        };
-        let [n, v] = handle.kept.keep([&item.name, &item.value]);
-        if let Some(name) = name.as_mut() {
-            *name = n;
-        }
-        if let Some(value) = value.as_mut() {
-            *value = v;
-        }
-        if let Some(has_value) = has_value.as_mut() {
-            *has_value = item.has_value;
-        }
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let handle = ini(handle)?;
+            let Some(item) = handle.ini.read_line(&section.game(), index) else {
+                return Ok(false);
+            };
+            let [n, v] = handle.kept.keep([&item.name, &item.value]);
+            if let Some(name) = name.as_mut() {
+                *name = n;
+            }
+            if let Some(value) = value.as_mut() {
+                *value = v;
+            }
+            if let Some(has_value) = has_value.as_mut() {
+                *has_value = item.has_value;
+            }
+            Ok(true)
+        })
+    }
 }
 
 /// Sets a line, making the section if need be.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_write_string(
     handle: *mut NoolithIni,
     section: NoolithStr,
     line: NoolithStr,
     value: NoolithStr,
 ) -> bool {
-    guard(false, || {
-        ini_mut(handle)?
-            .ini
-            .write_string(&section.game(), &line.game(), &value.game());
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            ini_mut(handle)?
+                .ini
+                .write_string(&section.game(), &line.game(), &value.game());
+            Ok(true)
+        })
+    }
 }
 
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_remove_line(
     handle: *mut NoolithIni,
     section: NoolithStr,
     line: NoolithStr,
 ) -> bool {
-    guard(false, || {
-        ini_mut(handle)?
-            .ini
-            .remove_line(&section.game(), &line.game());
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            ini_mut(handle)?
+                .ini
+                .remove_line(&section.game(), &line.game());
+            Ok(true)
+        })
+    }
 }
 
 /// X-Ray's test for a true value: "on", "yes", "true" or "1", in any case.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_ini_is_bool(value: NoolithStr) -> bool {
-    guard(false, || Ok(Ini::is_bool(&value.game())))
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe { guard(false, || Ok(Ini::is_bool(&value.game()))) }
 }

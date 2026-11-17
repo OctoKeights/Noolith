@@ -1036,17 +1036,17 @@ impl AiGraphs {
         self.game_tried = true;
         // Call of Pripyat has chunk 4 of all.spawn, and Shadow of Chernobyl and Clear
         // Sky have game.graph.
-        if let Some(bytes) = read_whole_file(&format!("{}/spawns/all.spawn", self.data_dir)) {
-            if let Some(chunk) = ByteReader::new(&bytes).chunk(4) {
-                match GameGraph::read(chunk.data()) {
-                    Ok(graph) => {
-                        self.game = Some(graph);
-                        return;
-                    }
-                    Err(error) => self
-                        .warnings
-                        .push(format!("all.spawn's game graph: {error}")),
+        if let Some(bytes) = read_whole_file(&format!("{}/spawns/all.spawn", self.data_dir))
+            && let Some(chunk) = ByteReader::new(&bytes).chunk(4)
+        {
+            match GameGraph::read(chunk.data()) {
+                Ok(graph) => {
+                    self.game = Some(graph);
+                    return;
                 }
+                Err(error) => self
+                    .warnings
+                    .push(format!("all.spawn's game graph: {error}")),
             }
         }
         for file in ["/game.graph", "/ai/game.graph"] {
@@ -1379,9 +1379,11 @@ pub(crate) mod tests {
             );
             assert!(graph.edge_distance(1, 0) == 2.5 && graph.edge_distance(0, 0) < 0.0);
             assert_eq!(graph.find_path(0, 1), [0, 1]);
-            assert!(graph
-                .find_path_through(0, 1, Some(&|vertex| vertex != 1))
-                .is_empty());
+            assert!(
+                graph
+                    .find_path_through(0, 1, Some(&|vertex| vertex != 1))
+                    .is_empty()
+            );
             assert_eq!(
                 (graph.some_vertex_of_level(7), graph.some_vertex_of_level(3)),
                 (0, INVALID_VERTEX)

@@ -21,20 +21,20 @@
 //!                             per-level gameplay data, copied unchanged
 //! ```
 
-use crate::animation::{read_motions, write_nanim, XRAY_ANIMATION_FPS};
+use crate::animation::{XRAY_ANIMATION_FPS, read_motions, write_nanim};
 use crate::cpp::f64_to_u64;
 use crate::file_io::write_file_atomic;
-use crate::game_install::{identify_install, Edition, GameInstall};
+use crate::game_install::{Edition, GameInstall, identify_install};
 use crate::json::{json_escape, merge_index_entries, parse_json, read_text_file};
 use crate::level::{list_levels, read_level, write_level};
 use crate::mesh::{
-    write_glb, write_nmesh, BlendMode, MeshMaterial, MATERIAL_ADDITIVE, MATERIAL_MODULATE,
+    BlendMode, MATERIAL_ADDITIVE, MATERIAL_MODULATE, MeshMaterial, write_glb, write_nmesh,
 };
 use crate::ogf::{read_ogf, read_ogf_physics};
 use crate::parallel::{parallel_for, thread_count};
 use crate::paths::{path_from_utf8, path_to_utf8, wildcard_match};
 use crate::text::{format_g, to_game_bytes, to_utf8};
-use crate::texture_conversion::{convert_textures, TextureConversionOptions};
+use crate::texture_conversion::{TextureConversionOptions, convert_textures};
 use crate::texture_enhance::GpuTextureFn;
 use crate::vfs::{Vfs, VfsFile};
 use std::collections::BTreeMap;
@@ -500,7 +500,9 @@ fn write_manifest(
 ) -> Result<(), String> {
     let g = vfs.install();
     let current = !in_progress && outdated_steps(steps, source_fingerprint).0 == 0;
-    let mut json = format!("{{\n  \"format\": \"noolith-converted-data\",\n  \"manifestVersion\": {MANIFEST_VERSION},\n");
+    let mut json = format!(
+        "{{\n  \"format\": \"noolith-converted-data\",\n  \"manifestVersion\": {MANIFEST_VERSION},\n"
+    );
     // Only complete, current data names a converter (older builds compare just
     // this).
     if current {
@@ -509,7 +511,11 @@ fn write_manifest(
     json += &format!(
         "  \"inProgress\": {in_progress},\n  \"game\": \"{}\",\n  \"edition\": \"{}\",\n  \"patch\": \"{}\",\n  \"store\": \"{}\",\n  \"source\": \"{}\",\n  \"seconds\": {},\n  \"steps\": {{",
         g.game.short(),
-        if g.edition == Edition::Enhanced { "enhanced" } else { "original" },
+        if g.edition == Edition::Enhanced {
+            "enhanced"
+        } else {
+            "original"
+        },
         json_escape(&g.patch),
         g.store.as_str(),
         json_escape(&path_to_utf8(&g.root)),
@@ -593,10 +599,9 @@ fn index_of(entries: Vec<Mutex<Option<(String, String)>>>) -> BTreeMap<String, S
         if let Some((key, json)) = slot
             .into_inner()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+            && !key.is_empty()
         {
-            if !key.is_empty() {
-                index.insert(key, json);
-            }
+            index.insert(key, json);
         }
     }
     index
@@ -642,14 +647,14 @@ pub fn convert_models(
                 }
 
                 let mut j = format!(
-                "{{\"file\": \"{}.nmesh\", \"type\": {}, \"vertices\": {}, \"triangles\": {}, \"bones\": {}, \"skinned\": {}",
-                json_escape(&game_to_utf8(&rel)),
-                info.kind.0,
-                mesh.vertices.len(),
-                mesh.triangle_count(),
-                mesh.bones.len(),
-                !mesh.skin.is_empty()
-            );
+                    "{{\"file\": \"{}.nmesh\", \"type\": {}, \"vertices\": {}, \"triangles\": {}, \"bones\": {}, \"skinned\": {}",
+                    json_escape(&game_to_utf8(&rel)),
+                    info.kind.0,
+                    mesh.vertices.len(),
+                    mesh.triangle_count(),
+                    mesh.bones.len(),
+                    !mesh.skin.is_empty()
+                );
                 if !info.motion_refs.is_empty() {
                     j += &format!(
                         ", \"motions\": \"{}\"",
@@ -794,14 +799,14 @@ pub fn convert_physics(
                 let mut j = "[".to_string();
                 for (b, p) in bones.iter().enumerate() {
                     j += &format!(
-                    "{}{{\"name\": \"{}\", \"parent\": \"{}\", \"material\": \"{}\", \"shape\": {}, \"shapeFlags\": {}",
-                    if b != 0 { ",\n      " } else { "\n      " },
-                    json_escape(&game_to_utf8(&p.name)),
-                    json_escape(&game_to_utf8(&p.parent)),
-                    json_escape(&game_to_utf8(&slashes(&p.material))),
-                    p.shape_type,
-                    p.shape_flags
-                );
+                        "{}{{\"name\": \"{}\", \"parent\": \"{}\", \"material\": \"{}\", \"shape\": {}, \"shapeFlags\": {}",
+                        if b != 0 { ",\n      " } else { "\n      " },
+                        json_escape(&game_to_utf8(&p.name)),
+                        json_escape(&game_to_utf8(&p.parent)),
+                        json_escape(&game_to_utf8(&slashes(&p.material))),
+                        p.shape_type,
+                        p.shape_flags
+                    );
                     if p.shape_type == 1 {
                         j += &format!(
                             ", \"box\": {{\"rotation\": {}, \"center\": {}, \"half\": {}}}",
@@ -817,12 +822,12 @@ pub fn convert_physics(
                         );
                     } else if p.shape_type == 3 {
                         j += &format!(
-                        ", \"cylinder\": {{\"center\": {}, \"direction\": {}, \"height\": {}, \"radius\": {}}}",
-                        vec(&p.cylinder_center),
-                        vec(&p.cylinder_direction),
-                        fin(p.cylinder_height),
-                        fin(p.cylinder_radius)
-                    );
+                            ", \"cylinder\": {{\"center\": {}, \"direction\": {}, \"height\": {}, \"radius\": {}}}",
+                            vec(&p.cylinder_center),
+                            vec(&p.cylinder_direction),
+                            fin(p.cylinder_height),
+                            fin(p.cylinder_radius)
+                        );
                     }
                     j += &format!(
                         ", \"joint\": {}, \"limits\": [{}]",
@@ -834,16 +839,16 @@ pub fn convert_physics(
                             .join(", ")
                     );
                     j += &format!(
-                    ", \"spring\": {}, \"damping\": {}, \"ikFlags\": {}, \"breakForce\": {}, \"breakTorque\": {}, \"friction\": {}, \"mass\": {}, \"centerOfMass\": {}}}",
-                    fin(p.spring),
-                    fin(p.damping),
-                    p.ik_flags,
-                    fin(p.break_force),
-                    fin(p.break_torque),
-                    fin(p.friction),
-                    fin(p.mass),
-                    vec(&p.center_of_mass)
-                );
+                        ", \"spring\": {}, \"damping\": {}, \"ikFlags\": {}, \"breakForce\": {}, \"breakTorque\": {}, \"friction\": {}, \"mass\": {}, \"centerOfMass\": {}}}",
+                        fin(p.spring),
+                        fin(p.damping),
+                        p.ik_flags,
+                        fin(p.break_force),
+                        fin(p.break_torque),
+                        fin(p.friction),
+                        fin(p.mass),
+                        vec(&p.center_of_mass)
+                    );
                 }
                 j += "]";
                 *lock(&entries[i]) =
@@ -1285,7 +1290,9 @@ mod tests {
         assert!(converted_from(&out).is_none());
 
         // An interrupted run: the steps it was redoing are out until they finish.
-        let in_progress = format!("{{\"format\": \"noolith-converted-data\", \"manifestVersion\": 2, \"inProgress\": true, \"steps\": {{\"text\": {{\"converter\": \"{CONVERTER_VERSION}\", \"complete\": true}}}}}}");
+        let in_progress = format!(
+            "{{\"format\": \"noolith-converted-data\", \"manifestVersion\": 2, \"inProgress\": true, \"steps\": {{\"text\": {{\"converter\": \"{CONVERTER_VERSION}\", \"complete\": true}}}}}}"
+        );
         write_file_atomic(&out.join("manifest.json"), in_progress.as_bytes()).unwrap();
         assert_eq!(status("").state, DataState::Outdated);
 
@@ -1307,7 +1314,10 @@ mod tests {
                     format!("\"{name}\": {{\"converted\": 1, \"failed\": 0, \"bytes\": 1}}")
                 })
                 .collect();
-            let text = format!("{{\"format\": \"noolith-converted-data\", \"converter\": \"{version}\", \"steps\": {{{}}}}}", steps.join(", "));
+            let text = format!(
+                "{{\"format\": \"noolith-converted-data\", \"converter\": \"{version}\", \"steps\": {{{}}}}}",
+                steps.join(", ")
+            );
             write_file_atomic(&out.join("manifest.json"), text.as_bytes()).unwrap();
             read_data_status(&out, "")
         };

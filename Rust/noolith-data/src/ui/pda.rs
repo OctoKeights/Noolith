@@ -14,7 +14,7 @@ use crate::game::actor::ActorRef;
 use crate::ini::Ini;
 use crate::text::{atof, clamp_f32, strtof};
 use crate::ui::controls::*;
-use crate::ui::core::{with_ui, Color, DrawQuad, Rect, Vec2, WHITE};
+use crate::ui::core::{Color, DrawQuad, Rect, Vec2, WHITE, with_ui};
 use crate::ui::dialog::*;
 use crate::ui::input::key_code_from_name;
 use crate::ui::window::*;
@@ -877,10 +877,10 @@ pub trait PdaWndExt: Window {
     fn set_active_pda_tab(&self, id: &str) {
         let d = self.pda();
         *d.active_tab.borrow_mut() = id.to_string();
-        if let Some(tabs) = part(&d.tabs) {
-            if tabs.get_active_id() != id {
-                tabs.set_active_tab(id);
-            }
+        if let Some(tabs) = part(&d.tabs)
+            && tabs.get_active_id() != id
+        {
+            tabs.set_active_tab(id);
         }
         for (page, name) in [
             (&d.task_wnd, "eptTasks"),
@@ -951,13 +951,15 @@ fn play(sound: &str) {
 
 pub fn pda_wnd_show(this: &dyn Window, show: bool) {
     let d = data::<PdaWndData>(this);
-    if show && !this.is_shown() && *d.active_tab.borrow() == "eptTasks" {
-        if let Some(map) = part(&d.map) {
-            dialog_show(this, show);
-            map.view_actor();
-            play("interface\\pda\\pda_on");
-            return;
-        }
+    if show
+        && !this.is_shown()
+        && *d.active_tab.borrow() == "eptTasks"
+        && let Some(map) = part(&d.map)
+    {
+        dialog_show(this, show);
+        map.view_actor();
+        play("interface\\pda\\pda_on");
+        return;
     }
     if !show && this.is_shown() {
         play("interface\\pda\\pda_off");
@@ -983,11 +985,12 @@ pub fn pda_wnd_update(this: &dyn Window) {
         if let Some(rank_name) = part(&d.rank_name) {
             rank_name.set_text(&translate(&name));
         }
-        if let Some(rank_icon) = part(&d.rank_icon) {
-            if rank_icon.st().item.borrow().texture() != icon && !icon.is_empty() {
-                rank_icon.init_texture(&icon);
-                rank_icon.set_stretch_texture(true);
-            }
+        if let Some(rank_icon) = part(&d.rank_icon)
+            && rank_icon.st().item.borrow().texture() != icon
+            && !icon.is_empty()
+        {
+            rank_icon.init_texture(&icon);
+            rank_icon.set_stretch_texture(true);
         }
         if let Some(money_value) = part(&d.money_value) {
             let currency = if with_ui(|ui| ui.strings.has("st_currency")).unwrap_or(false) {
@@ -1033,10 +1036,10 @@ pub fn pda_wnd_send_message(
     if is(&d.tabs) && message == msg::TAB_CHANGED {
         let Some(tabs) = part(&d.tabs) else { return };
         this.set_active_pda_tab(&tabs.get_active_id());
-        if *d.active_tab.borrow() == "eptTasks" {
-            if let Some(map) = part(&d.map) {
-                map.view_actor();
-            }
+        if *d.active_tab.borrow() == "eptTasks"
+            && let Some(map) = part(&d.map)
+        {
+            map.view_actor();
         }
         return;
     }
@@ -1069,7 +1072,7 @@ impl PdaWnd {
 mod tests {
     use super::*;
     use crate::game::actor::Actor;
-    use crate::ui::core::{load_ui, Context, FileSystem};
+    use crate::ui::core::{Context, FileSystem, load_ui};
 
     #[test]
     fn rectangles_and_dates() {

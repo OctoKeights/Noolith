@@ -28,7 +28,7 @@
 //! Names and values out of the configs are game strings, as the ini has them.
 
 use crate::cpp::to_int;
-use crate::ini::{get_item, item_count, DiskFiles, Ini, IniFiles, Section};
+use crate::ini::{DiskFiles, Ini, IniFiles, Section, get_item, item_count};
 use crate::text::{atof, clamp_f32, from_game_bytes, lower, strtof, strtol};
 
 /// X-Ray's `DAY_LENGTH` (Environment.h).
@@ -836,37 +836,34 @@ impl WeatherConfigs {
 
         // Shadow of Chernobyl style: [weathers] name = cycle section, whose lines are
         // hh:mm:ss = hour section.
-        if let Some(list) = self.old_style.find_section("weathers") {
-            if let Some(item) = list
+        if let Some(list) = self.old_style.find_section("weathers")
+            && let Some(item) = list
                 .data
                 .iter()
                 .find(|item| lower(&item.name) == wanted && item.has_value)
-            {
-                if let Some(cycle) = self.old_style.find_section(&item.value) {
-                    for hour in &cycle.data {
-                        let section = if hour.has_value {
-                            self.old_style.find_section(&hour.value)
-                        } else {
-                            None
-                        };
-                        if let (Some(section), Some(time)) = (section, parse_game_time(&hour.name))
-                        {
-                            keys.push(make_key(time, section, true));
-                        }
-                    }
+            && let Some(cycle) = self.old_style.find_section(&item.value)
+        {
+            for hour in &cycle.data {
+                let section = if hour.has_value {
+                    self.old_style.find_section(&hour.value)
+                } else {
+                    None
+                };
+                if let (Some(section), Some(time)) = (section, parse_game_time(&hour.name)) {
+                    keys.push(make_key(time, section, true));
                 }
             }
         }
 
         // Call of Pripyat style: one file per weather, with one [hh:mm:ss] section per
         // hour.
-        if keys.is_empty() {
-            if let Some(file) = self.new_style_file(weather) {
-                let config = Ini::load_file(&file);
-                for section in config.sections() {
-                    if let Some(time) = parse_game_time(&section.name) {
-                        keys.push(make_key(time, section, false));
-                    }
+        if keys.is_empty()
+            && let Some(file) = self.new_style_file(weather)
+        {
+            let config = Ini::load_file(&file);
+            for section in config.sections() {
+                if let Some(time) = parse_game_time(&section.name) {
+                    keys.push(make_key(time, section, false));
                 }
             }
         }

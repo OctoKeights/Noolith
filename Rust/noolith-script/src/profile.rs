@@ -58,55 +58,63 @@ fn top(counts: &BTreeMap<String, i32>, total: i32, top: usize) -> String {
 
 /// Returns a dumped stack's text.
 unsafe fn dump(l: *mut lua_State, format: &std::ffi::CStr, depth: c_int) -> String {
-    let mut length = 0usize;
-    let text = luaJIT_profile_dumpstack(l, format.as_ptr(), depth, &mut length);
-    if text.is_null() {
-        return String::new();
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let mut length = 0usize;
+        let text = luaJIT_profile_dumpstack(l, format.as_ptr(), depth, &mut length);
+        if text.is_null() {
+            return String::new();
+        }
+        let bytes = std::slice::from_raw_parts(text.cast::<u8>(), length);
+        noolith_data::text::from_game_bytes(bytes)
     }
-    let bytes = std::slice::from_raw_parts(text.cast::<u8>(), length);
-    noolith_data::text::from_game_bytes(bytes)
 }
 
 unsafe extern "C" fn sample(data: *mut c_void, l: *mut lua_State, samples: c_int, vmstate: c_int) {
-    let core = &*(data as *const Core);
-    let profile = &core.profile;
-    if profile.dropping.get() {
-        return;
-    }
-    // The Lua functions, root first ('F': module:name, or module:line when it has
-    // no name).
-    let mut stack = dump(l, c"F;", -64);
-    while stack.ends_with(';') {
-        stack.pop();
-    }
-    // Time spent beyond the Lua function itself: in C (the engine's functions,
-    // luabind), the garbage collector or the JIT compiler.
-    let beyond = match vmstate as u8 {
-        b'C' => Some("[C]"),
-        b'G' => Some("[GC]"),
-        b'J' => Some("[JIT compiler]"),
-        _ => None,
-    };
-    if let Some(beyond) = beyond {
-        if !stack.is_empty() {
-            stack.push(';');
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let core = &*(data as *const Core);
+        let profile = &core.profile;
+        if profile.dropping.get() {
+            return;
         }
-        stack += beyond;
+        // The Lua functions, root first ('F': module:name, or module:line when it has
+        // no name).
+        let mut stack = dump(l, c"F;", -64);
+        while stack.ends_with(';') {
+            stack.pop();
+        }
+        // Time spent beyond the Lua function itself: in C (the engine's functions,
+        // luabind), the garbage collector or the JIT compiler.
+        let beyond = match vmstate as u8 {
+            b'C' => Some("[C]"),
+            b'G' => Some("[GC]"),
+            b'J' => Some("[JIT compiler]"),
+            _ => None,
+        };
+        if let Some(beyond) = beyond {
+            if !stack.is_empty() {
+                stack.push(';');
+            }
+            stack += beyond;
+        }
+        if stack.is_empty() {
+            stack = "[no Lua]".to_string();
+        }
+        *profile.stacks.borrow_mut().entry(stack).or_insert(0) += samples;
+        let mut line = dump(l, c"l", 1);
+        if line.is_empty() {
+            line = "[no Lua]".to_string();
+        }
+        *profile.lines.borrow_mut().entry(line).or_insert(0) += samples;
+        *profile
+            .states
+            .borrow_mut()
+            .entry(vmstate as u8)
+            .or_insert(0) += samples;
     }
-    if stack.is_empty() {
-        stack = "[no Lua]".to_string();
-    }
-    *profile.stacks.borrow_mut().entry(stack).or_insert(0) += samples;
-    let mut line = dump(l, c"l", 1);
-    if line.is_empty() {
-        line = "[no Lua]".to_string();
-    }
-    *profile.lines.borrow_mut().entry(line).or_insert(0) += samples;
-    *profile
-        .states
-        .borrow_mut()
-        .entry(vmstate as u8)
-        .or_insert(0) += samples;
 }
 
 impl Core {

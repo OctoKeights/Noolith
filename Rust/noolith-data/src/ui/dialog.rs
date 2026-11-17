@@ -12,7 +12,7 @@
 //! from inside its own functions.
 
 use crate::ui::controls::*;
-use crate::ui::core::{with_ui, Vec2, BASE_HEIGHT, BASE_WIDTH};
+use crate::ui::core::{BASE_HEIGHT, BASE_WIDTH, Vec2, with_ui};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
 use crate::ui::xml_init;
@@ -964,7 +964,7 @@ impl ScriptWnd {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::{load_ui, Context, FileSystem, Rect, UiRef};
+    use crate::ui::core::{Context, FileSystem, Rect, UiRef, load_ui};
 
     fn test_ui() -> UiRef {
         let mut table = String::from("[symbol_coords]\nheight = 16\n");

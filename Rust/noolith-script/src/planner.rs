@@ -26,7 +26,7 @@ use crate::game_object::{GameObject, ObjectRef};
 use crate::server_objects::Kind;
 use crate::state::Stack;
 use noolith_data::action_planner::{
-    find_plan, PropertyStorage, SearchAction, WorldProperty, WorldState,
+    PropertyStorage, SearchAction, WorldProperty, WorldState, find_plan,
 };
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -313,11 +313,7 @@ impl ScriptAction {
     /// Returns the class that a function asked of the class `level` is answered as:
     /// a script's object as that class, and the engine's own as what it is.
     pub fn asked(&self, level: Level) -> Level {
-        if self.wrapped {
-            level
-        } else {
-            Level::Own
-        }
+        if self.wrapped { level } else { Level::Own }
     }
 
     pub fn script(&self) -> Option<c_int> {
@@ -399,10 +395,10 @@ impl ScriptAction {
         if let (Level::PlannerAction, Some(planner)) = (self.own(level), &self.planner) {
             return planner.update(core);
         }
-        if let (Level::Own, ActionKind::Dying(dead)) = (level, self.kind) {
-            if let Some(storage) = self.storage.borrow().as_ref() {
-                storage.borrow_mut().set(dead, true);
-            }
+        if let (Level::Own, ActionKind::Dying(dead)) = (level, self.kind)
+            && let Some(storage) = self.storage.borrow().as_ref()
+        {
+            storage.borrow_mut().set(dead, true);
         }
         Ok(())
     }
@@ -792,10 +788,10 @@ impl ScriptPlanner {
             return Ok(());
         };
         if !self.initialized.get() || self.current_action.get() != first {
-            if self.initialized.get() {
-                if let Some(before) = self.action(self.current_action.get()) {
-                    before.finalize(core)?;
-                }
+            if self.initialized.get()
+                && let Some(before) = self.action(self.current_action.get())
+            {
+                before.finalize(core)?;
             }
             self.initialized.set(true);
             self.current_action.set(first);
@@ -807,10 +803,10 @@ impl ScriptPlanner {
     /// Runs the current action's `finalize`. The planner starts again on its next
     /// update.
     pub fn finalize(&self, core: &Core) -> Result<(), String> {
-        if self.initialized.get() {
-            if let Some(action) = self.action(self.current_action.get()) {
-                action.finalize(core)?;
-            }
+        if self.initialized.get()
+            && let Some(action) = self.action(self.current_action.get())
+        {
+            action.finalize(core)?;
         }
         self.initialized.set(false);
         Ok(())
@@ -874,8 +870,12 @@ impl Default for StalkerIds {
 
 /// `table[name]` for a protected call.
 unsafe extern "C-unwind" fn protected_field(l: *mut lua_State) -> c_int {
-    lua_gettable(l, 1);
-    1
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        lua_gettable(l, 1);
+        1
+    }
 }
 
 impl Core {
@@ -1209,9 +1209,15 @@ mod tests {
         let (mut engine, log) = engine(&[
             ("configs/system.ltx", SYSTEM),
             ("configs/alife.ltx", "[alife]\n"),
-            ("configs/script.ltx", "[common]\nclass_registrators = registrator.register\n"),
+            (
+                "configs/script.ltx",
+                "[common]\nclass_registrators = registrator.register\n",
+            ),
             ("scripts/_g.script", GLOBALS),
-            ("scripts/registrator.script", "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end"),
+            (
+                "scripts/registrator.script",
+                "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end",
+            ),
             ("scripts/logic.script", LOGIC),
         ]);
         engine.start();
@@ -1278,7 +1284,10 @@ mod tests {
         let (mut engine, _) = game();
         // A person has one, set up for it and not run yet. A monster and the actor have
         // none.
-        let seen = run(&mut engine, "return manager.object:id(), manager:initialized(), manager:current_action_id(), level.object_by_id(2):motivation_action_manager(), level.object_by_id(0):motivation_action_manager()");
+        let seen = run(
+            &mut engine,
+            "return manager.object:id(), manager:initialized(), manager:current_action_id(), level.object_by_id(2):motivation_action_manager(), level.object_by_id(0):motivation_action_manager()",
+        );
         assert_eq!(
             seen,
             vec![
@@ -1323,23 +1332,47 @@ mod tests {
         // Alive and with nothing else to do: the ALife planner, and in it the zone's
         // puzzle (the person is in no smart terrain).
         engine.core().scheduled_update(1, 100);
-        assert_eq!(numbers(run(&mut engine, "return manager:current_action_id(), cast_planner(manager:action(60)):current_action_id()")), vec![60.0, 5.0]);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "return manager:current_action_id(), cast_planner(manager:action(60)):current_action_id()"
+            )),
+            vec![60.0, 5.0]
+        );
         assert_eq!(took(&mut engine), "");
         // The scripts' property comes true: their action runs, as long as it is.
         engine.lua().run_str("logic.wanted = true").unwrap();
         engine.core().scheduled_update(1, 100);
         engine.core().scheduled_update(1, 100);
         assert_eq!(took(&mut engine), "begin wolf; answer; answer");
-        assert_eq!(numbers(run(&mut engine, "return manager:current_action_id(), cast_planner(manager:action(60)):current_action_id()")), vec![200.0, 5.0]);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "return manager:current_action_id(), cast_planner(manager:action(60)):current_action_id()"
+            )),
+            vec![200.0, 5.0]
+        );
         engine.lua().run_str("logic.wanted = false").unwrap();
         engine.core().scheduled_update(1, 100);
         assert_eq!(took(&mut engine), "end");
         // Dead: the death planner, dying and then dead.
         engine.core().level_object_died(1, 0xFFFF);
         engine.core().scheduled_update(1, 100);
-        assert_eq!(numbers(run(&mut engine, "return manager:current_action_id(), cast_planner(manager:action(87)):current_action_id()")), vec![87.0, 1.0]);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "return manager:current_action_id(), cast_planner(manager:action(87)):current_action_id()"
+            )),
+            vec![87.0, 1.0]
+        );
         engine.core().scheduled_update(1, 100);
-        assert_eq!(numbers(run(&mut engine, "return manager:current_action_id(), cast_planner(manager:action(87)):current_action_id()")), vec![87.0, 0.0]);
+        assert_eq!(
+            numbers(run(
+                &mut engine,
+                "return manager:current_action_id(), cast_planner(manager:action(87)):current_action_id()"
+            )),
+            vec![87.0, 0.0]
+        );
         assert!(
             log.borrow().iter().all(|line| !line.contains("stopped")),
             "{:?}",

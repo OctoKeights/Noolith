@@ -12,9 +12,9 @@
 //! throughout.
 
 use crate::cpp::{max_f32, min_f32, to_u32};
-use crate::game::combat::{hit_type_from_name, random_float, Hit, HitType};
+use crate::game::combat::{Hit, HitType, hit_type_from_name, random_float};
 use crate::game::server_entities::{SpawnShape, SpawnShapeType, ZoneEntity, ZoneSpawnState};
-use crate::ini::{get_item, item_count, Ini};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::{atof, clamp_f32, strtol, strtoul};
 
 /// `SMALL_OBJECT_RADIUS`.
@@ -1161,11 +1161,7 @@ impl Zone {
         } else {
             1.0 - self.settings.attenuation * k * k
         };
-        if power < 0.0 {
-            0.0
-        } else {
-            power
-        }
+        if power < 0.0 { 0.0 } else { power }
     }
 
     pub fn power(&self, distance: f32, nearest_shape_radius: f32) -> f32 {
@@ -2230,11 +2226,7 @@ impl Zone {
             let k = (self.turn_time - self.time_global) as f32 / CAMPFIRE_FADE as f32;
             return if self.turned_on { 1.0 - k } else { k };
         }
-        if self.turned_on {
-            1.0
-        } else {
-            0.0
-        }
+        if self.turned_on { 1.0 } else { 0.0 }
     }
 }
 

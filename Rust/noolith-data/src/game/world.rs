@@ -10,7 +10,7 @@
 
 use crate::cpp::f64_to_int;
 use crate::game::actor::Item;
-use crate::json::{json_escape, parse_json, Json, JsonValue};
+use crate::json::{Json, JsonValue, json_escape, parse_json};
 use crate::text::format_g;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -160,10 +160,10 @@ impl World {
             return 0;
         }
         // The same level item twice (the level built again): the one there is kept.
-        if !item.spawn_key.is_empty() {
-            if let Some(w) = self.items.iter().find(|w| w.spawn_key == item.spawn_key) {
-                return w.id;
-            }
+        if !item.spawn_key.is_empty()
+            && let Some(w) = self.items.iter().find(|w| w.spawn_key == item.spawn_key)
+        {
+            return w.id;
         }
         let mut w = item.clone();
         w.id = self.new_id();

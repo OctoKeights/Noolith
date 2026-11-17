@@ -39,7 +39,7 @@ pub mod zone;
 
 use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Bytes: text as the games have it, or a file's contents. `data` may be null
 /// when `size` is 0.
@@ -68,10 +68,13 @@ impl NoolithStr {
     /// # Safety
     /// `data` must point at `size` readable bytes that outlive the slice.
     pub unsafe fn bytes<'a>(self) -> &'a [u8] {
-        if self.data.is_null() || self.size == 0 {
-            &[]
-        } else {
-            std::slice::from_raw_parts(self.data.cast(), self.size)
+        // SAFETY: the callers keep to the `# Safety` section above.
+        unsafe {
+            if self.data.is_null() || self.size == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(self.data.cast(), self.size)
+            }
         }
     }
 
@@ -80,7 +83,8 @@ impl NoolithStr {
     /// # Safety
     /// As [`NoolithStr::bytes`].
     pub unsafe fn game(self) -> String {
-        noolith_data::text::from_game_bytes(self.bytes())
+        // SAFETY: the callers keep to the `# Safety` section above.
+        unsafe { noolith_data::text::from_game_bytes(self.bytes()) }
     }
 
     /// Returns the bytes as a path on disk: UTF-8 (Unreal's paths), or else a game
@@ -89,10 +93,13 @@ impl NoolithStr {
     /// # Safety
     /// As [`NoolithStr::bytes`].
     pub unsafe fn path(self) -> String {
-        let bytes = self.bytes();
-        match std::str::from_utf8(bytes) {
-            Ok(text) => text.to_string(),
-            Err(_) => noolith_data::text::from_game_bytes(bytes),
+        // SAFETY: the callers keep to the `# Safety` section above.
+        unsafe {
+            let bytes = self.bytes();
+            match std::str::from_utf8(bytes) {
+                Ok(text) => text.to_string(),
+                Err(_) => noolith_data::text::from_game_bytes(bytes),
+            }
         }
     }
 }
@@ -110,12 +117,15 @@ pub struct NoolithBuffer {
 /// # Safety
 /// `buffer` must be the buffer the core passed; `bytes` as
 /// [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_buffer_set(buffer: *mut NoolithBuffer, bytes: NoolithStr) {
-    if let Some(buffer) = buffer.as_mut() {
-        buffer.bytes.clear();
-        buffer.bytes.extend_from_slice(bytes.bytes());
-        buffer.set = true;
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if let Some(buffer) = buffer.as_mut() {
+            buffer.bytes.clear();
+            buffer.bytes.extend_from_slice(bytes.bytes());
+            buffer.set = true;
+        }
     }
 }
 
@@ -132,14 +142,14 @@ pub(crate) fn set_error(text: &str) {
 
 /// Returns why the last call on this thread that failed did so (empty if none
 /// has). The text lives until the next failure on this thread.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn noolith_last_error() -> NoolithStr {
     LAST_ERROR.with(|e| NoolithStr::of(&e.borrow()))
 }
 
 /// Returns the interface's version, which changes when a function or struct of
 /// the header changes.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn noolith_version() -> u32 {
     VERSION
 }
@@ -200,8 +210,11 @@ impl Kept {
 
 /// Hands a game string to a callback.
 pub(crate) unsafe fn each_text(each: NoolithEachStr, user: *mut c_void, text: &str) {
-    if let Some(each) = each {
-        let bytes = noolith_data::text::to_game_bytes(text);
-        each(user, NoolithStr::of(&bytes));
+    // SAFETY: the callers pass the host's own function and its `user`.
+    unsafe {
+        if let Some(each) = each {
+            let bytes = noolith_data::text::to_game_bytes(text);
+            each(user, NoolithStr::of(&bytes));
+        }
     }
 }

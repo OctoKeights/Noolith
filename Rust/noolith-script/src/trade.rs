@@ -7,11 +7,11 @@
 use crate::alife::SpawnPlace;
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ClassBuilder;
-use crate::exports::{quiet, QUIET};
+use crate::exports::{QUIET, quiet};
 use crate::exports_ini::ScriptIni;
-use crate::exports_objects::{this, ObjectHandle};
+use crate::exports_objects::{ObjectHandle, this};
 use crate::exports_planner::core;
-use crate::server_objects::{atoi, Kind};
+use crate::server_objects::{Kind, atoi};
 use crate::state::{Stack, Value};
 use noolith_data::game::trade::{TradeDeal, TradeParameters};
 use noolith_data::ini::{get_item, item_count};
@@ -191,7 +191,7 @@ fn buy_supplies(stack: &mut Stack) -> Result<i32, String> {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -252,9 +252,15 @@ mod tests {
         let (mut engine, log) = engine(&[
             ("configs/system.ltx", SYSTEM),
             ("configs/alife.ltx", "[alife]\n"),
-            ("configs/script.ltx", "[common]\nclass_registrators = registrator.register\n"),
+            (
+                "configs/script.ltx",
+                "[common]\nclass_registrators = registrator.register\n",
+            ),
             ("scripts/_g.script", GLOBALS),
-            ("scripts/registrator.script", "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end"),
+            (
+                "scripts/registrator.script",
+                "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end",
+            ),
         ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
@@ -290,7 +296,10 @@ mod tests {
             (0.3, 0.6)
         );
         assert_eq!(core.trader_buy_condition_factor(1), 0.0);
-        run(&mut engine, "sid:buy_condition(terms, 'buy') sid:sell_condition(terms, 'sell') sid:show_condition(terms, 'show') sid:sell_condition(1.5, 2.5) sid:buy_item_condition_factor(0.4) sid:buy_condition(terms, 'nowhere')");
+        run(
+            &mut engine,
+            "sid:buy_condition(terms, 'buy') sid:sell_condition(terms, 'sell') sid:show_condition(terms, 'show') sid:sell_condition(1.5, 2.5) sid:buy_item_condition_factor(0.4) sid:buy_condition(terms, 'nowhere')",
+        );
         let core = engine.core();
         let seen = core.with_trade_terms(1, |terms| {
             (

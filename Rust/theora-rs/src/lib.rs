@@ -76,9 +76,9 @@ mod state;
 
 pub use decode::{DecCtx, StripeCallback};
 pub use info::{
-    decode_headerin, packet_isheader, packet_iskeyframe, version_number, version_string, Comment,
-    Info, PixelFmt, SetupInfo, TH_CS_ITU_REC_470BG, TH_CS_ITU_REC_470M, TH_CS_NSPACES,
-    TH_CS_UNSPECIFIED,
+    Comment, Info, PixelFmt, SetupInfo, TH_CS_ITU_REC_470BG, TH_CS_ITU_REC_470M, TH_CS_NSPACES,
+    TH_CS_UNSPECIFIED, decode_headerin, packet_isheader, packet_iskeyframe, version_number,
+    version_string,
 };
 pub use ogg_rs::Packet;
 pub use quant::{QuantInfo, QuantRanges};

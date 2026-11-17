@@ -7,7 +7,7 @@
 
 use crate::engine::{Host, SoundPlay};
 use crate::engine_class::ScriptClass;
-use crate::exports::{quiet, QUIET};
+use crate::exports::{QUIET, quiet};
 use crate::exports_objects::ObjectHandle;
 use crate::math::Fvector;
 use crate::state::{Lua, Stack};
@@ -137,7 +137,7 @@ fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -147,7 +147,7 @@ macro_rules! f {
 
 /// A property of the sound's that the host is told of when it changes.
 macro_rules! sound_property {
-    ($class:expr, $name:literal, $field:ident) => {
+    ($class:expr_2021, $name:literal, $field:ident) => {
         $class.property(
             $name,
             f!(|s| {
@@ -550,7 +550,10 @@ mod tests {
                 Value::Bool(false)
             ]
         );
-        assert_eq!(took(&asked), "particles anomaly\\fire_loop at [1.0, 2.0, 3.0]; particles 6 to [4.0, 5.0, 6.0]; particles 6 stop softly; particles anomaly\\fire_loop at [4.0, 5.0, 6.0]; particles 7 stop");
+        assert_eq!(
+            took(&asked),
+            "particles anomaly\\fire_loop at [1.0, 2.0, 3.0]; particles 6 to [4.0, 5.0, 6.0]; particles 6 stop softly; particles anomaly\\fire_loop at [4.0, 5.0, 6.0]; particles 7 stop"
+        );
         // An effect that is playing is taken away with its object.
         engine
             .lua()

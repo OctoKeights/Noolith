@@ -335,7 +335,7 @@
 use noolith_data::action_planner::{
     ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState,
 };
-use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, LevelGraph, INVALID_VERTEX};
+use noolith_data::ai_graph::{AiGraphs, CrossTable, GameGraph, INVALID_VERTEX, LevelGraph};
 use noolith_data::animation::{read_motions, write_nanim};
 use noolith_data::archive::Archive;
 use noolith_data::chunks::ByteReader;
@@ -343,32 +343,33 @@ use noolith_data::compression::crc32;
 use noolith_data::console::Console;
 use noolith_data::console::ConsoleToken;
 use noolith_data::conversion::{
-    convert_install, converted_from, read_data_status, ConversionOptions, DataState, STEP_ALL,
-    STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS, STEP_PHYSICS, STEP_TEXT, STEP_TEXTURES,
+    ConversionOptions, DataState, STEP_ALL, STEP_ANIMATIONS, STEP_COPY, STEP_LEVELS, STEP_MODELS,
+    STEP_PHYSICS, STEP_TEXT, STEP_TEXTURES, convert_install, converted_from, read_data_status,
 };
 use noolith_data::details::DetailData;
 use noolith_data::game::actor::ActorRef;
 use noolith_data::game::actor::{Actor, Item, ItemRef, Motion};
 use noolith_data::game::all_spawn::AllSpawn;
 use noolith_data::game::anomaly::{
-    zone_kind_of, Zone, ZoneFrame, ZoneKind, ZoneObject, ZoneSettings,
+    Zone, ZoneFrame, ZoneKind, ZoneObject, ZoneSettings, zone_kind_of,
 };
 use noolith_data::game::characters::{CharacterLibrary, Communities};
 use noolith_data::game::combat::{
-    bone_armor_hit, difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name,
-    random_float, random_int, seed_game_random, Armor, ArmorFormula, BoneDamage, BoneProtections,
-    Difficulty, EntityCondition, Hit, HitType, Immunities, DIFFICULTY_COUNT, HIT_TYPE_COUNT,
+    Armor, ArmorFormula, BoneDamage, BoneProtections, DIFFICULTY_COUNT, Difficulty,
+    EntityCondition, HIT_TYPE_COUNT, Hit, HitType, Immunities, bone_armor_hit,
+    difficulty_from_name, difficulty_name, hit_type_from_name, hit_type_name, random_float,
+    random_int, seed_game_random,
 };
 use noolith_data::game::detector::{
-    read_artefact_detection, ArtefactVisibility, DetectedArtefact, Detector, DetectorParams,
+    ArtefactVisibility, DetectedArtefact, Detector, DetectorParams, read_artefact_detection,
 };
 use noolith_data::game::dialog::{Answer as TalkAnswer, Question as TalkQuestion};
 use noolith_data::game::dialog::{
-    DialogData, DialogHost, DialogLibrary, DialogScript, InfoPortionLibrary, Talk, TalkSignal,
-    TalkSignals, NO_GOODWILL,
+    DialogData, DialogHost, DialogLibrary, DialogScript, InfoPortionLibrary, NO_GOODWILL, Talk,
+    TalkSignal, TalkSignals,
 };
 use noolith_data::game::grenade::{
-    grenade_blast, grenade_fragments, grenade_velocity, GrenadeParams, GrenadeThrow,
+    GrenadeParams, GrenadeThrow, grenade_blast, grenade_fragments, grenade_velocity,
 };
 use noolith_data::game::items::NO_SLOT;
 use noolith_data::game::items::{ItemCatalogue, ItemKind};
@@ -379,85 +380,85 @@ use noolith_data::game::post_process::{
     Envelope, PostProcessAnimation, PostProcessEffectors, PostProcessInfo,
 };
 use noolith_data::game::server_entities::{
-    read_alife_object_state, read_shapes, read_zone_spawn_state, AlifeObjectState, SpawnShape,
-    SpawnShapeType, ZoneEntity, ZoneSpawnState,
+    AlifeObjectState, SpawnShape, SpawnShapeType, ZoneEntity, ZoneSpawnState,
+    read_alife_object_state, read_shapes, read_zone_spawn_state,
 };
 use noolith_data::game::shapes::RestrictorShapes;
 use noolith_data::game::tasks::{
-    GameTask, TaskHost, TaskManager, TaskObjective, TaskRef, TaskState, TaskType, NO_TASK_OBJECT,
+    GameTask, NO_TASK_OBJECT, TaskHost, TaskManager, TaskObjective, TaskRef, TaskState, TaskType,
 };
-use noolith_data::game::trade::{trade_price, TradeDeal, TradeParameters, NO_TRADE_GOODWILL};
+use noolith_data::game::trade::{NO_TRADE_GOODWILL, TradeDeal, TradeParameters, trade_price};
 use noolith_data::game::upgrades::{Upgrade, UpgradeManager};
 use noolith_data::game::weapon::{
-    actor_accuracy, ActorAccuracyParams, BallisticsConfig, Bullet, CameraRecoil, CartridgeParams,
-    FireContext, ShooterState, Shot, Weapon, WeaponFrame, WeaponParams,
+    ActorAccuracyParams, BallisticsConfig, Bullet, CameraRecoil, CartridgeParams, FireContext,
+    ShooterState, Shot, Weapon, WeaponFrame, WeaponParams, actor_accuracy,
 };
 use noolith_data::game::world::{World, WorldItem};
 use noolith_data::game_materials::{GameMaterial, GameMaterialLibrary};
-use noolith_data::ini::{get_item, item_count, NoFiles};
-use noolith_data::json::{json_escape, parse_json, read_text_file, Json, JsonValue};
+use noolith_data::ini::{NoFiles, get_item, item_count};
+use noolith_data::json::{Json, JsonValue, json_escape, parse_json, read_text_file};
 use noolith_data::level::{list_levels, read_level, write_level};
 use noolith_data::level_spawn::{read_level_spawn, read_static_particles};
 use noolith_data::light_animations::LightAnimationLibrary;
 use noolith_data::ltx::Ltx;
 use noolith_data::mesh::{
+    Mesh, MeshBone, MeshMaterial, NMESH_FLAG_VERTEX_COLOR, NmeshSection, NmeshSkin, NmeshVertex,
     blend_mode_from_shader, compute_bounds, compute_tangents, shader_blend_from_shader, write_glb,
-    write_nmesh, Mesh, MeshBone, MeshMaterial, NmeshSection, NmeshSkin, NmeshVertex,
-    NMESH_FLAG_VERTEX_COLOR,
+    write_nmesh,
 };
 use noolith_data::ogf::{read_ogf, read_ogf_physics};
 use noolith_data::particles::{
-    particle_child_seed, particle_color, particle_fractal_sum3, particle_hash, particle_item_seed,
-    particle_noise3, particle_noise_gradients, particle_noise_permutation, PAction, PVec,
-    ParticleLibrary, ParticlePlayer, ParticleRandom,
+    PAction, PVec, ParticleLibrary, ParticlePlayer, ParticleRandom, particle_child_seed,
+    particle_color, particle_fractal_sum3, particle_hash, particle_item_seed,
+    particle_noise_gradients, particle_noise_permutation, particle_noise3,
 };
 use noolith_data::particles_gpu::{
-    append_collision_region, build_particle_player, build_particle_tables, free_particle_player,
-    pack_particle_command, particle_pool_size, region_ray_pick, ParticleAllocators,
-    ParticleCollisionRegion, ParticleCollisionTables, ParticlePlayerLayout, RangeAllocator,
+    ParticleAllocators, ParticleCollisionRegion, ParticleCollisionTables, ParticlePlayerLayout,
+    RangeAllocator, append_collision_region, build_particle_player, build_particle_tables,
+    free_particle_player, pack_particle_command, particle_pool_size, region_ray_pick,
 };
 use noolith_data::paths::{lexically_relative, path_from_utf8, path_to_utf8};
 use noolith_data::saved_game::SavedGame;
 use noolith_data::scheduler::{ObjectScheduler, Scheduled};
 use noolith_data::sound::{decode_ogg, read_ogg_params};
 use noolith_data::sound_environment::{
-    to_reverb, SoundEnvironmentGeometry, SoundEnvironmentLibrary,
+    SoundEnvironmentGeometry, SoundEnvironmentLibrary, to_reverb,
 };
 use noolith_data::text::{
     atof, cp1251_to_utf8, format_g, from_game_bytes, is_valid_utf8, lower, to_game_bytes, to_utf8,
     utf8_to_cp1251,
 };
 use noolith_data::texture::{
-    guess_texture_role, is_srgb_role, mip_data_size, read_dds, read_thm, write_ntex, NtexMip,
-    PixelFormat, TextureImage, TextureKind, TextureRole, NTEX_VERSION,
+    NTEX_VERSION, NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, guess_texture_role,
+    is_srgb_role, mip_data_size, read_dds, read_thm, write_ntex,
 };
-use noolith_data::texture_conversion::{convert_textures, TextureConversionOptions};
+use noolith_data::texture_conversion::{TextureConversionOptions, convert_textures};
 use noolith_data::texture_enhance::{
-    decode_ntex, enhance_texture, GpuTextureJob, GpuTextureResult, TextureEnhanceOptions,
+    GpuTextureJob, GpuTextureResult, TextureEnhanceOptions, decode_ntex, enhance_texture,
 };
 use noolith_data::ui::actor_menu::{ActorMenu, ActorMenuExt, SearchPartner, TradePartner};
 use noolith_data::ui::controls::*;
-use noolith_data::ui::core::load_ui;
 use noolith_data::ui::core::UiRef;
+use noolith_data::ui::core::load_ui;
 use noolith_data::ui::core::{
-    color_a, color_b, color_g, color_r, disk_file_system, Context as UiContext, DrawQuad,
-    FileSystem as UiFileSystem, Rect as UiRect, StringTable, Vec2 as UiVec2,
+    Context as UiContext, DrawQuad, FileSystem as UiFileSystem, Rect as UiRect, StringTable,
+    Vec2 as UiVec2, color_a, color_b, color_g, color_r, disk_file_system,
 };
 use noolith_data::ui::dialog::DialogWnd;
 use noolith_data::ui::dialog::{
+    DialogExt, DialogHolder, MessageBoxEx, MessageBoxExt, ScriptWnd, ScriptWndExt,
     current_dialog_holder, dialog_construct, dialog_on_destroy, dialog_on_keyboard_action,
-    dialog_show, set_current_dialog_holder, DialogExt, DialogHolder, MessageBoxEx, MessageBoxExt,
-    ScriptWnd, ScriptWndExt,
+    dialog_show, set_current_dialog_holder,
 };
 use noolith_data::ui::drag_drop::{
-    cell_item_construct, cell_item_draw, cell_item_on_destroy, cell_item_on_mouse_action,
-    cell_item_update, drag_item, drag_target, draw_drag_item, end_drag, update_drag, CellItemData,
-    CellItemExt, DragDropListExt, Vec2i,
+    CellItemData, CellItemExt, DragDropListExt, Vec2i, cell_item_construct, cell_item_draw,
+    cell_item_on_destroy, cell_item_on_mouse_action, cell_item_update, drag_item, drag_target,
+    draw_drag_item, end_drag, update_drag,
 };
 use noolith_data::ui::game::GameUi;
 use noolith_data::ui::hud::{Hud, HudExt};
 use noolith_data::ui::input::{
-    all_keys, key_code_from_name, key_display_name, key_name_from_code, KeyBindings,
+    KeyBindings, all_keys, key_code_from_name, key_display_name, key_name_from_code,
 };
 use noolith_data::ui::key_binding::{EditKeyBindExt, KeyBinding, KeyBindingExt, SharedBindings};
 use noolith_data::ui::main_menu::{MMShniaga, MainMenu, MenuGameState, PageId, ShniagaExt};
@@ -468,22 +469,22 @@ use noolith_data::ui::talk::TalkRef;
 use noolith_data::ui::talk::{TalkSession, TalkWnd, TalkWndExt};
 use noolith_data::ui::window::StaticData;
 use noolith_data::ui::window::{
-    data as window_data, make as make_window, msg as ui_msg, options_is_group_changed,
+    Alignment, Button, Button3t, Button3tExt, ButtonExt, CheckButton, CheckButtonExt, PlainWindow,
+    S_HIGHLIGHTED, Static, StaticExt, TextAlign, VTextAlign, Window, WindowBase, WindowExt, Wnd,
+    WndCallback, data as window_data, make as make_window, msg as ui_msg, options_is_group_changed,
     options_save_backup_values, options_save_values, options_send_message_to_group,
     options_set_current_values, options_undo_group, window_destroy, window_send_message,
-    with_text_of, Alignment, Button, Button3t, Button3tExt, ButtonExt, CheckButton, CheckButtonExt,
-    PlainWindow, Static, StaticExt, TextAlign, VTextAlign, Window, WindowBase, WindowExt, Wnd,
-    WndCallback, S_HIGHLIGHTED,
+    with_text_of,
 };
-use noolith_data::ui::xml::{correct_xml_name, parse_xml, XmlNode, XmlReader};
+use noolith_data::ui::xml::{XmlNode, XmlReader, correct_xml_name, parse_xml};
 use noolith_data::ui::xml_init;
 use noolith_data::video::TheoraVideo;
 use noolith_data::weather::{
-    direction_from_hp, dynamic_sun_direction, parse_game_time, pick_dynamic_weather,
-    weather_hour_changed, weather_time_weight, WeatherConfigs, WeatherCycle, WeatherKey,
-    WeatherMix, WeatherVec3,
+    WeatherConfigs, WeatherCycle, WeatherKey, WeatherMix, WeatherVec3, direction_from_hp,
+    dynamic_sun_direction, parse_game_time, pick_dynamic_weather, weather_hour_changed,
+    weather_time_weight,
 };
-use noolith_data::{identify_install, Ini, Vfs, VfsSource};
+use noolith_data::{Ini, Vfs, VfsSource, identify_install};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -2593,7 +2594,11 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
                 } else {
                     format!(
                         "{{\"format\": \"noolith-textures\", \"version\": {}, \"textures\": {{\"zzz/kept\": {{\"file\": \"zzz/kept.ntex\", \"n\": [1, 2]}}, \"textures/wood/wood_plank\": {{\"old\": true}}}}}}",
-                        if there == 1 { NTEX_VERSION + 1 } else { NTEX_VERSION }
+                        if there == 1 {
+                            NTEX_VERSION + 1
+                        } else {
+                            NTEX_VERSION
+                        }
                     )
                 };
                 write_made_up(&root.join("out3").join("textures.json"), before.as_bytes());
@@ -3235,10 +3240,10 @@ fn masked_manifest(out_root: &Path, masks: &[(String, String)]) -> Vec<u8> {
         }
     }
     const KEY: &[u8] = b"\"seconds\": ";
-    if let Some(seconds) = text.windows(KEY.len()).position(|window| window == KEY) {
-        if let Some(end) = text[seconds..].iter().position(|&b| b == b',') {
-            text.splice(seconds + KEY.len()..seconds + end, *b"S");
-        }
+    if let Some(seconds) = text.windows(KEY.len()).position(|window| window == KEY)
+        && let Some(end) = text[seconds..].iter().position(|&b| b == b',')
+    {
+        text.splice(seconds + KEY.len()..seconds + end, *b"S");
     }
     text
 }
@@ -4665,11 +4670,7 @@ fn dump_upgrades_of(system: Rc<Ini>, out: &mut Vec<u8>) {
     let size = |text: &str| text.chars().count();
     manager.host.precondition = Some(Box::new(move |functor, parameter, section| {
         let sum = (size(functor) + size(parameter) * 3 + size(section) * 5) % 9;
-        if sum < 5 {
-            0
-        } else {
-            sum as i32 - 5
-        }
+        if sum < 5 { 0 } else { sum as i32 - 5 }
     }));
     let log = Rc::clone(&ran);
     manager.host.effect = Some(Box::new(move |functor, parameter, section, loading| {
@@ -6637,35 +6638,35 @@ fn dump_xml(path: &str) -> Vec<u8> {
     // As the game loads it: from its folder under configs, with what it includes,
     // and the widescreen file when there is one.
     let slashed = path.replace('\\', "/");
-    if let (Some(configs), Some(name)) = (slashed.rfind("/configs/"), slashed.rfind('/')) {
-        if name > configs + 8 {
-            let game_root = &slashed[..configs];
-            let folder = &slashed[configs + 9..name];
-            let file = &slashed[name + 1..];
-            let read = |relative: &str| {
-                std::fs::read(format!("{game_root}/{relative}"))
-                    .ok()
-                    .map(|bytes| from_game_bytes(&bytes))
-            };
-            for widescreen in [false, true] {
-                let mut loaded = XmlReader::new();
-                let ok = loaded.load(&read, folder, file, widescreen);
-                let mut tree = Vec::new();
-                if let Some(root) = loaded.root() {
-                    dump_xml_node(root, 0, &mut tree);
-                }
-                out.extend_from_slice(
-                    format!(
-                        "loaded {}{}{}] {} {:08x}\n",
-                        if widescreen { "wide " } else { "" },
-                        if ok { "yes [" } else { "no [" },
-                        loaded.file_name(),
-                        tree.iter().filter(|&&b| b == b'\n').count(),
-                        crc32(&tree)
-                    )
-                    .as_bytes(),
-                );
+    if let (Some(configs), Some(name)) = (slashed.rfind("/configs/"), slashed.rfind('/'))
+        && name > configs + 8
+    {
+        let game_root = &slashed[..configs];
+        let folder = &slashed[configs + 9..name];
+        let file = &slashed[name + 1..];
+        let read = |relative: &str| {
+            std::fs::read(format!("{game_root}/{relative}"))
+                .ok()
+                .map(|bytes| from_game_bytes(&bytes))
+        };
+        for widescreen in [false, true] {
+            let mut loaded = XmlReader::new();
+            let ok = loaded.load(&read, folder, file, widescreen);
+            let mut tree = Vec::new();
+            if let Some(root) = loaded.root() {
+                dump_xml_node(root, 0, &mut tree);
             }
+            out.extend_from_slice(
+                format!(
+                    "loaded {}{}{}] {} {:08x}\n",
+                    if widescreen { "wide " } else { "" },
+                    if ok { "yes [" } else { "no [" },
+                    loaded.file_name(),
+                    tree.iter().filter(|&&b| b == b'\n').count(),
+                    crc32(&tree)
+                )
+                .as_bytes(),
+            );
         }
     }
     out
@@ -10177,7 +10178,9 @@ fn dump_actor_seed(seed_text: &str) -> Vec<u8> {
 
     // The character: the actor's among others, its supplies as the games write
     // them.
-    let mut xml = String::from("<xml>\n<specific_character id=\"stalker\"><name>other</name><supplies>[spawn] \\n knife</supplies></specific_character>\n");
+    let mut xml = String::from(
+        "<xml>\n<specific_character id=\"stalker\"><name>other</name><supplies>[spawn] \\n knife</supplies></specific_character>\n",
+    );
     let who = next() % 8;
     if who != 0 {
         xml += "<specific_character id=\"actor\" team_default=\"1\">\n";
@@ -10690,11 +10693,11 @@ fn dump_huds_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
             {
                 out.extend_from_slice(b"read twice\n");
             }
-        } else if section.name.contains("hud") {
-            if let Some(plain) = hud.describe(&section.name) {
-                out.extend_from_slice(b"hud ");
-                dump_hud_desc(&plain, out);
-            }
+        } else if section.name.contains("hud")
+            && let Some(plain) = hud.describe(&section.name)
+        {
+            out.extend_from_slice(b"hud ");
+            dump_hud_desc(&plain, out);
         }
         if catalogue.get(&section.name).is_some() && pool.len() < 400 {
             pool.push(section.name.clone());
@@ -10781,10 +10784,10 @@ fn dump_huds_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
         } else if what == 3 {
             frame.swing = true;
             frame.swing_second = n & 1 != 0;
-        } else if what == 4 {
-            if let Some(active) = actor.active_item() {
-                active.borrow_mut().ammo = (n % 5) as i32;
-            }
+        } else if what == 4
+            && let Some(active) = actor.active_item()
+        {
+            active.borrow_mut().ammo = (n % 5) as i32;
         }
         hands.follow(&mut actor, &frame);
         if what >= 5 {
@@ -12023,8 +12026,8 @@ fn dump_talk_wnds(folder: &str) -> Vec<u8> {
     load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
     let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
     dump_talk_wnd_of(&ctx, &system, next, &read, &out);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 /// The talk window over a made-up game's dialogs (dump_dialog_seed_with's) and
@@ -12075,7 +12078,10 @@ fn dump_talk_wnd_made_up(
         layout += "<iconed_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"40\" min_height=\"40\"><msg_icon x=\"0\" y=\"0\" width=\"40\" height=\"40\"/><name_caption x=\"50\" y=\"0\" width=\"100\" height=\"16\"/><content_text x=\"50\" y=\"0\" width=\"300\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></iconed_answer_item>";
     }
     if !tw.is_multiple_of(6) {
-        layout += &format!("<question_item x=\"0\" y=\"0\" width=\"700\" height=\"20\" min_height=\"16\"><num_text x=\"0\" y=\"0\" width=\"20\" height=\"16\"><text font=\"letterica16\"/></num_text><content_text x=\"25\" y=\"0\" width=\"{}\" height=\"16\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></question_item>", 60 + (tw >> 3) % 400);
+        layout += &format!(
+            "<question_item x=\"0\" y=\"0\" width=\"700\" height=\"20\" min_height=\"16\"><num_text x=\"0\" y=\"0\" width=\"20\" height=\"16\"><text font=\"letterica16\"/></num_text><content_text x=\"25\" y=\"0\" width=\"{}\" height=\"16\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></question_item>",
+            60 + (tw >> 3) % 400
+        );
     }
     layout += "</w>";
     if !next().is_multiple_of(13) {
@@ -12091,8 +12097,8 @@ fn dump_talk_wnd_made_up(
         format!("files {:08x}\n", crc32(&to_game_bytes(&layout))).into_bytes(),
     ));
     dump_talk_wnd_of(&ctx, system, next, read, &out);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 fn dump_dialog_seed(seed_text: &str) -> Vec<u8> {
@@ -12888,10 +12894,10 @@ fn rect_text(r: &UiRect) -> String {
 }
 
 fn collect_xml_ids(node: &XmlNode, tag: &str, attribute: &str, ids: &mut Vec<String>) {
-    if node.name == tag {
-        if let Some(id) = node.attribute(attribute) {
-            ids.push(id.to_string());
-        }
+    if node.name == tag
+        && let Some(id) = node.attribute(attribute)
+    {
+        ids.push(id.to_string());
     }
     for child in &node.children {
         collect_xml_ids(child, tag, attribute, ids);
@@ -14243,14 +14249,19 @@ fn dump_window_seed(seed_text: &str) -> Vec<u8> {
                 w.show(true);
             }
         } else if what == 11 {
-            if let Some(parent) = w.get_parent() {
-                if m % 2 == 0 {
-                    parent.set_capture(Some(&*w), (m >> 1) % 3 != 0);
-                } else {
-                    parent.set_keyboard_capture(Some(&*w), (m >> 1) % 3 != 0);
+            match w.get_parent() {
+                Some(parent) => {
+                    if m % 2 == 0 {
+                        parent.set_capture(Some(&*w), (m >> 1) % 3 != 0);
+                    } else {
+                        parent.set_keyboard_capture(Some(&*w), (m >> 1) % 3 != 0);
+                    }
                 }
-            } else if m % 5 == 0 {
-                root.reset_all();
+                _ => {
+                    if m % 5 == 0 {
+                        root.reset_all();
+                    }
+                }
             }
         } else if what == 12 {
             match m % 6 {
@@ -14383,8 +14394,8 @@ fn dump_window_seed(seed_text: &str) -> Vec<u8> {
         }
         report(&all);
     }
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 // ---- The controls and their XML (`Ui/UiControls`, `Ui/UiXmlInit`) ----
@@ -14560,7 +14571,11 @@ fn dump_control_seed(seed_text: &str) -> Vec<u8> {
         "odd",
     ];
     const IDS: [&str; 4] = ["st_ok", "tok_b", "tok_c", "tok_b"];
-    const TABTEX: [&str; 3] = ["<texture>btn</texture>", "<texture_e>btn_e</texture_e><texture_h>btn_h</texture_h><texture_t>nothing</texture_t><texture_d></texture_d>", ""];
+    const TABTEX: [&str; 3] = [
+        "<texture>btn</texture>",
+        "<texture_e>btn_e</texture_e><texture_h>btn_h</texture_h><texture_t>nothing</texture_t><texture_d></texture_d>",
+        "",
+    ];
     const FONTS: [&str; 4] = ["letterica16", "graffiti22", "nope", ""];
     const OPTS: [&str; 2] = ["opt_f", "opt_i"];
     const FORMATS: [&str; 6] = [
@@ -15411,8 +15426,8 @@ fn dump_control_seed(seed_text: &str) -> Vec<u8> {
     for w in ctx.borrow().warnings() {
         say(&format!("warning {w}\n"));
     }
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 // ---- The games' layouts through `Ui/UiXmlInit` ----
@@ -15744,7 +15759,11 @@ fn dump_ui_dialog_seed(seed_text: &str) -> Vec<u8> {
             TYPES[(n % 12) as usize],
             100 + (n >> 5) % 300,
             80 + (n >> 9) % 300,
-            if (n >> 14) % 4 == 0 { " alignment=\"c\"" } else { "" }
+            if (n >> 14) % 4 == 0 {
+                " alignment=\"c\""
+            } else {
+                ""
+            }
         );
         for (p, part) in PARTS.iter().enumerate() {
             let m = next();
@@ -16130,8 +16149,8 @@ fn dump_ui_dialog_seed(seed_text: &str) -> Vec<u8> {
         holder.open_count(),
         second.open_count()
     ));
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 fn dump_message_boxes(folder: &str) -> Vec<u8> {
@@ -16254,8 +16273,8 @@ fn dump_message_boxes(folder: &str) -> Vec<u8> {
     for w in ctx.borrow().warnings() {
         say(&format!("warning {w}\n"));
     }
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 // ---- The Controls tab's list of keys (`Ui/UiKeyBinding`) ----
@@ -16524,8 +16543,8 @@ fn dump_key_bindings(folder: &str) -> Vec<u8> {
     load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
     let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
     dump_key_binding_of(&ctx, &next, &out);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 fn dump_key_binding_seed(seed_text: &str) -> Vec<u8> {
@@ -16538,7 +16557,11 @@ fn dump_key_binding_seed(seed_text: &str) -> Vec<u8> {
     let keys = all_keys();
     let mut more: BTreeMap<String, String> = BTreeMap::new();
     let shape = next();
-    let mut layout = format!("<w><tab_controls x=\"100\" y=\"50\" width=\"600\" height=\"500\"><key_binding x=\"10\" y=\"{}\" width=\"451\" height=\"{}\">", 20 + shape % 60, 120 + (shape >> 6) % 200);
+    let mut layout = format!(
+        "<w><tab_controls x=\"100\" y=\"50\" width=\"600\" height=\"500\"><key_binding x=\"10\" y=\"{}\" width=\"451\" height=\"{}\">",
+        20 + shape % 60,
+        120 + (shape >> 6) % 200
+    );
     layout += &format!(
         "<header_1 x=\"0\" y=\"0\" width=\"200\" height=\"15\"><texture>ln</texture></header_1><header_2 x=\"200\" y=\"0\" width=\"{}\" height=\"15\"><texture>ln</texture></header_2>",
         80 + (shape >> 14) % 60
@@ -16548,8 +16571,16 @@ fn dump_key_binding_seed(seed_text: &str) -> Vec<u8> {
     }
     layout += "<frame x=\"0\" y=\"15\" width=\"451\" height=\"180\"><texture>frm</texture></frame>";
     let view = next();
-    layout += &format!("<scroll_view x=\"0\" y=\"17\" width=\"449\" height=\"{}\" always_show_scroll=\"{}\" vert_interval=\"{}\">", 80 + view % 180, if view % 2 == 0 { "1" } else { "0" }, (view >> 3) % 4);
-    layout += &format!("<item_group x=\"0\" y=\"0\" width=\"430\" height=\"{}\"><text font=\"graffiti22\" color=\"red\"/></item_group>", 14 + (view >> 6) % 10);
+    layout += &format!(
+        "<scroll_view x=\"0\" y=\"17\" width=\"449\" height=\"{}\" always_show_scroll=\"{}\" vert_interval=\"{}\">",
+        80 + view % 180,
+        if view % 2 == 0 { "1" } else { "0" },
+        (view >> 3) % 4
+    );
+    layout += &format!(
+        "<item_group x=\"0\" y=\"0\" width=\"430\" height=\"{}\"><text font=\"graffiti22\" color=\"red\"/></item_group>",
+        14 + (view >> 6) % 10
+    );
     if (view >> 12) % 7 != 0 {
         layout += &format!(
             "<item_key x=\"0\" y=\"0\" width=\"430\" height=\"{}\"><text x=\"10\"/></item_key>",
@@ -16623,8 +16654,8 @@ fn dump_key_binding_seed(seed_text: &str) -> Vec<u8> {
         .as_bytes(),
     );
     dump_key_binding_of(&ctx, &next, &out);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 // ---- The inventory's lists (`Ui/UiDragDrop`, `Ui/UiHelper`) ----
@@ -17287,8 +17318,8 @@ fn dump_drag_drops(folder: &str) -> Vec<u8> {
             .extend_from_slice(format!("file {} {}\n", name, paths.len()).as_bytes());
         dump_drag_drop_of(&ctx, &xml, &paths, &next, &out, 80);
     }
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
@@ -17301,7 +17332,10 @@ fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
     let deco = next();
     let mut item = String::from("<w>");
     if deco % 7 != 0 {
-        item += &format!("<cell_item_text x=\"{}\" y=\"2\" width=\"30\" height=\"16\"><text font=\"letterica16\" color=\"red\"/></cell_item_text>", (deco >> 3) % 20);
+        item += &format!(
+            "<cell_item_text x=\"{}\" y=\"2\" width=\"30\" height=\"16\"><text font=\"letterica16\" color=\"red\"/></cell_item_text>",
+            (deco >> 3) % 20
+        );
     }
     if (deco >> 8) % 5 != 0 {
         let tag = if (deco >> 11) % 3 == 0 {
@@ -17577,8 +17611,8 @@ fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
         .map(|i| ("dragdrop".to_string(), i as i32))
         .collect();
     dump_drag_drop_of(&ctx, &xml, &paths, &next, &out, 200);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 // ---- The HUD's message list (`Ui/UiMessages`) ----
@@ -17594,7 +17628,14 @@ fn dump_messages_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &mut Vec<u8>, step
         "general_pda",
         "ui_st_news",
     ];
-    let texts = ["st_long", "Come and see me.", "st_ok", "", "A message that is long enough to need more than the one line an item starts with, so the item grows", "ui_inv_weight"];
+    let texts = [
+        "st_long",
+        "Come and see me.",
+        "st_ok",
+        "",
+        "A message that is long enough to need more than the one line an item starts with, so the item grows",
+        "ui_inv_weight",
+    ];
     let textures = ["", "btn_e", "ui\\ui_icons_npc", "slider"];
     let wnd: Wnd = MessagesWnd::new();
     let ok = wnd.init_messages();
@@ -17699,13 +17740,28 @@ fn dump_messages_seed(seed_text: &str) -> Vec<u8> {
     let c = next();
     let mut item = String::from("<w>");
     if b % 5 != 0 {
-        item += &format!("<icon_static x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" stretch=\"1\">{}</icon_static>", 20 + (b >> 3) % 40, 20 + (b >> 9) % 30, if (b >> 14) % 3 != 0 { "<texture>chk_e</texture>" } else { "" });
+        item += &format!(
+            "<icon_static x=\"0\" y=\"0\" width=\"{}\" height=\"{}\" stretch=\"1\">{}</icon_static>",
+            20 + (b >> 3) % 40,
+            20 + (b >> 9) % 30,
+            if (b >> 14) % 3 != 0 {
+                "<texture>chk_e</texture>"
+            } else {
+                ""
+            }
+        );
     }
     if (b >> 16) % 5 != 0 {
-        item += &format!("<time_static x=\"{}\" y=\"0\" width=\"40\" height=\"16\"><text font=\"letterica16\" color=\"green\"/></time_static>", 50 + (b >> 19) % 20);
+        item += &format!(
+            "<time_static x=\"{}\" y=\"0\" width=\"40\" height=\"16\"><text font=\"letterica16\" color=\"green\"/></time_static>",
+            50 + (b >> 19) % 20
+        );
     }
     if c % 5 != 0 {
-        item += &format!("<caption_static x=\"100\" y=\"{}\" width=\"150\" height=\"16\"><text font=\"graffiti22\"/></caption_static>", (c >> 3) % 4);
+        item += &format!(
+            "<caption_static x=\"100\" y=\"{}\" width=\"150\" height=\"16\"><text font=\"graffiti22\"/></caption_static>",
+            (c >> 3) % 4
+        );
     }
     if (c >> 5) % 6 != 0 {
         let tag = if (c >> 8) % 3 == 0 {
@@ -17714,7 +17770,15 @@ fn dump_messages_seed(seed_text: &str) -> Vec<u8> {
             "msg_static"
         };
         let complex = if (c >> 21) % 4 == 0 { "0" } else { "1" };
-        item += &format!("<{} x=\"50\" y=\"{}\" width=\"{}\" height=\"16\" complex_mode=\"{}\"><text font=\"letterica16\" complex_mode=\"{}\"/></{}>", tag, 16 + (c >> 10) % 8, 80 + (c >> 13) % 200, complex, complex, tag);
+        item += &format!(
+            "<{} x=\"50\" y=\"{}\" width=\"{}\" height=\"16\" complex_mode=\"{}\"><text font=\"letterica16\" complex_mode=\"{}\"/></{}>",
+            tag,
+            16 + (c >> 10) % 8,
+            80 + (c >> 13) % 200,
+            complex,
+            complex,
+            tag
+        );
     }
     if (c >> 19) % 3 == 0 {
         item += "<name_static x=\"0\" y=\"40\" width=\"50\" height=\"16\"><text>st_ok</text></name_static>";
@@ -18166,9 +18230,15 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
             };
         }
     }
-    text += &format!("[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\neat_portions_num = {}\neat_satiety = 0.2\nboost_time = 3\nboost_health_restore = 0.01\n", 1 + h % 3);
+    text += &format!(
+        "[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\neat_portions_num = {}\neat_satiety = 0.2\nboost_time = 3\nboost_health_restore = 0.01\n",
+        1 + h % 3
+    );
     text += "[med1]\nclass = II_MEDKI\ninv_grid_x = 2\ninv_grid_y = 2\ninv_weight = 0.2\neat_health = 0.3\nboost_time = 2\nboost_radiation_restore = 0.02\nboost_max_weight = 10\n";
-    text += &format!("[ammo0]\nclass = AMMO_S\ninv_grid_x = 3\ninv_grid_width = 2\ninv_weight = 0.3\nbox_size = {}\n", 10 + (h >> 2) % 30);
+    text += &format!(
+        "[ammo0]\nclass = AMMO_S\ninv_grid_x = 3\ninv_grid_width = 2\ninv_weight = 0.3\nbox_size = {}\n",
+        10 + (h >> 2) % 30
+    );
     text += "[ammo1]\nclass = AMMO_S\ninv_grid_x = 5\ninv_weight = 0.3\nbox_size = 30\n";
     text += &format!(
         "[gun0]\nclass = WP_PM\ninv_grid_x = 6\ninv_grid_width = 2\ninv_weight = 1\nslot = 1\nrpm = 300\nammo_mag_size = 8\nhit_power = 0.3\nfire_dispersion_base = 0.{}\nzoom_enabled = true\nammo_class = ammo0{}\n{}",
@@ -18184,7 +18254,11 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
     );
     text += &format!(
         "[gun1]\nclass = WP_AK74\ninv_grid_x = 8\ninv_grid_width = 5\ninv_grid_height = 2\ninv_weight = 3\nslot = 2\nrpm = 600\nammo_mag_size = 30\nhit_power = 0.5\n{}",
-        if (h >> 14) % 4 == 0 { "" } else { "ammo_class = ammo1\n" }
+        if (h >> 14) % 4 == 0 {
+            ""
+        } else {
+            "ammo_class = ammo1\n"
+        }
     );
     text += "[gren]\nclass = G_F1\ninv_grid_x = 13\ninv_weight = 0.4\nslot = 3\n";
     text += "[suit]\nclass = E_STLK\ninv_grid_x = 14\ninv_grid_width = 2\ninv_grid_height = 3\ninv_weight = 4\nslot = 6\n";
@@ -18519,8 +18593,8 @@ fn dump_main_menus(folder: &str) -> Vec<u8> {
         };
         dump_main_menu_of(&ctx, &xml, "shniaga_wnd", &game, &next, &out, 60);
     }
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 fn dump_main_menu_seed(seed_text: &str) -> Vec<u8> {
@@ -18565,10 +18639,17 @@ fn dump_main_menu_seed(seed_text: &str) -> Vec<u8> {
             200 + (a >> 14) % 300
         }
     );
-    layout += &format!("<buttons_region x=\"4\" y=\"0\" width=\"275\" height=\"{}\" always_show_scroll=\"0\" vert_interval=\"{}\"/>", 100 + (a >> 19) % 300, b % 14);
+    layout += &format!(
+        "<buttons_region x=\"4\" y=\"0\" width=\"275\" height=\"{}\" always_show_scroll=\"0\" vert_interval=\"{}\"/>",
+        100 + (a >> 19) % 300,
+        b % 14
+    );
     layout += "<shniaga x=\"8\" y=\"-20\" width=\"274\" height=\"61\"><texture>box</texture>";
     if (b >> 4) % 3 != 0 {
-        layout += &format!("<left_anim x=\"0\" y=\"10\" width=\"32\" height=\"{}\"><texture>chk_e</texture></left_anim>", 16 + (b >> 6) % 32);
+        layout += &format!(
+            "<left_anim x=\"0\" y=\"10\" width=\"32\" height=\"{}\"><texture>chk_e</texture></left_anim>",
+            16 + (b >> 6) % 32
+        );
     }
     if (b >> 11) % 3 != 0 {
         layout += "<right_anim x=\"240\" y=\"10\" width=\"32\" height=\"32\"><texture>chk_e</texture></right_anim>";
@@ -18615,8 +18696,16 @@ fn dump_main_menu_seed(seed_text: &str) -> Vec<u8> {
         layout += &format!(
             "<menu_sound random=\"{}\"><menu_music>music\\menu1</menu_music><menu_music></menu_music><menu_music>music\\menu2</menu_music>{}{}</menu_sound>",
             if s % 3 == 0 { "1" } else { "0" },
-            if (s >> 3) % 3 != 0 { "<whell_sound>snd_wheel</whell_sound>" } else { "" },
-            if (s >> 5) % 3 != 0 { "<whell_click>snd_click</whell_click>" } else { "" }
+            if (s >> 3) % 3 != 0 {
+                "<whell_sound>snd_wheel</whell_sound>"
+            } else {
+                ""
+            },
+            if (s >> 5) % 3 != 0 {
+                "<whell_click>snd_click</whell_click>"
+            } else {
+                ""
+            }
         );
     }
     layout += "</w>";
@@ -18645,8 +18734,8 @@ fn dump_main_menu_seed(seed_text: &str) -> Vec<u8> {
         last_save_valid: (s >> 12) % 2 == 0,
     };
     dump_main_menu_of(&ctx, &xml, "shniaga_wnd", &game, &next, &out, 150);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 // ---- The sequences (`Ui/UiSequencer`) ----
@@ -18831,8 +18920,8 @@ fn dump_sequences(folder: &str) -> Vec<u8> {
     // Once more on a wide screen (global_wnd_16, the films' height).
     ctx.borrow_mut().widescreen = true;
     dump_sequences_of(&ctx, &names, &next, &out, 20);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 fn dump_sequence_seed(seed_text: &str) -> Vec<u8> {
@@ -18946,8 +19035,16 @@ fn dump_sequence_seed(seed_text: &str) -> Vec<u8> {
                 if (b >> 11) % 6 != 0 {
                     text += &format!(
                         "<video_wnd x=\"0\" y=\"0\" width=\"1024\" height=\"768\" stretch=\"1\"{}><texture{}>film{}</texture></video_wnd>",
-                        if (b >> 14) % 2 == 0 { " fullscreen=\"1\"" } else { "" },
-                        if (b >> 15) % 2 == 0 { " x=\"0\" y=\"0\" width=\"512\" height=\"256\"" } else { "" },
+                        if (b >> 14) % 2 == 0 {
+                            " fullscreen=\"1\""
+                        } else {
+                            ""
+                        },
+                        if (b >> 15) % 2 == 0 {
+                            " x=\"0\" y=\"0\" width=\"512\" height=\"256\""
+                        } else {
+                            ""
+                        },
                         (b >> 16) % 4
                     );
                 }
@@ -19023,8 +19120,8 @@ fn dump_sequence_seed(seed_text: &str) -> Vec<u8> {
         format!("files {:08x}\n", crc32(&to_game_bytes(&text))).into_bytes(),
     ));
     dump_sequences_of(&ctx, &names, &next, &out, 80);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 // ---- The PDA (`Ui/UiPda`) ----
@@ -19303,8 +19400,8 @@ fn dump_pdas(folder: &str) -> Vec<u8> {
     load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
     let out: Rc<RefCell<Vec<u8>>> = Rc::new(RefCell::new(Vec::new()));
     dump_pda_of(&ctx, &next, &out, 200);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
@@ -19629,8 +19726,8 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
         .into_bytes(),
     ));
     dump_pda_of(&ctx, &next, &out, 200);
-    let text = out.borrow().clone();
-    text
+
+    out.borrow().clone()
 }
 
 // ---- The inventory, search and trade windows (`ui/actor_menu`) ----
@@ -19985,7 +20082,12 @@ fn dump_actor_menu_of(
             body.h.held.borrow().len(),
             chest.h.held.borrow().len(),
             trader.h.held.borrow().len(),
-            crc32(&to_game_bytes(&format!("{}|{}|{}", body.h.text(), chest.h.text(), trader.h.text()))),
+            crc32(&to_game_bytes(&format!(
+                "{}|{}|{}",
+                body.h.text(),
+                chest.h.text(),
+                trader.h.text()
+            ))),
             actor.money,
             trader.money.get(),
             actor.quick_slots[0],
@@ -20261,8 +20363,8 @@ fn dump_actor_menus(folder: &str) -> Vec<u8> {
     load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
     let out = Rc::new(RefCell::new(Vec::new()));
     dump_actor_menu_of(&ctx, &system, &read_config, &next, &out, 300);
-    let bytes = out.borrow().clone();
-    bytes
+
+    out.borrow().clone()
 }
 
 fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
@@ -20838,7 +20940,9 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
         "configs/ui/textures_descr/ctl.xml".to_string(),
         dump_control_textures(),
     );
-    let mut strings = String::from("<string_table><string id=\"quick_use_str_1\"><text>F1, the first</text></string><string id=\"quick_use_str_2\"><text>F2</text></string><string id=\"quick_use_str_3\"><text>LongName</text></string>");
+    let mut strings = String::from(
+        "<string_table><string id=\"quick_use_str_1\"><text>F1, the first</text></string><string id=\"quick_use_str_2\"><text>F2</text></string><string id=\"quick_use_str_3\"><text>LongName</text></string>",
+    );
     if (f >> 13) % 4 != 0 {
         strings += "<string id=\"st_kg\"><text>kg</text></string>";
     }
@@ -20866,11 +20970,17 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (g >> 18) % 3 != 0 {
         text += "[actor_condition]\nradio_zone_max_power = 0.05\nfire_zone_max_power = 0\nmax_wound_protection = 0.9\n";
     }
-    text += &format!("[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\ncost = 30\neat_portions_num = {}\neat_satiety = 0.2\nboost_time = 3\nboost_health_restore = 0.01\n", 1 + h % 3);
+    text += &format!(
+        "[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\ncost = 30\neat_portions_num = {}\neat_satiety = 0.2\nboost_time = 3\nboost_health_restore = 0.01\n",
+        1 + h % 3
+    );
     text += "[med1]\nclass = II_MEDKI\ninv_grid_x = 2\ninv_grid_y = 2\ninv_weight = 0.2\ncost = 150\neat_health = 0.3\nboost_time = 2\nboost_radiation_protection = 0.02\n";
     text += "[vodka]\nclass = II_BOTTL\ninv_grid_x = 3\ninv_grid_y = 2\ninv_grid_height = 2\ninv_weight = 0.6\ncost = 80\neat_alcohol = 0.2\n";
     text += "[bread]\nclass = S_FOOD\ninv_grid_x = 4\ninv_grid_y = 2\ninv_weight = 0.3\ncost = 20\neat_satiety = 0.3\n";
-    text += &format!("[ammo0]\nclass = AMMO_S\ninv_grid_x = 3\ninv_grid_width = 2\ninv_weight = 0.3\ncost = 60\nbox_size = {}\n", 10 + (h >> 2) % 30);
+    text += &format!(
+        "[ammo0]\nclass = AMMO_S\ninv_grid_x = 3\ninv_grid_width = 2\ninv_weight = 0.3\ncost = 60\nbox_size = {}\n",
+        10 + (h >> 2) % 30
+    );
     text += "[ammo1]\nclass = AMMO_S\ninv_grid_x = 5\ninv_weight = 0.3\ncost = 90\nbox_size = 30\n";
     text += &format!(
         "[gun0]\nclass = WP_PM\ninv_grid_x = 6\ninv_grid_width = 2\ninv_weight = 1\ncost = 400\nslot = 1\nrpm = 300\nammo_mag_size = 8\nhit_power = 0.3\nammo_class = ammo0{}\n",
@@ -20881,7 +20991,11 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     text += &format!(
         "[suit]\nclass = E_STLK\ninv_grid_x = 14\ninv_grid_width = 2\ninv_grid_height = 3\ninv_weight = 4\ncost = 3000\nslot = 6\nartefact_count = {}\nburn_protection = 0.1\nradiation_protection = 0.02\n{}wound_protection = 0.4\n",
         (h >> 12) % 4,
-        if (h >> 14) % 3 == 0 { "helmet_avaliable = false\n" } else { "" }
+        if (h >> 14) % 3 == 0 {
+            "helmet_avaliable = false\n"
+        } else {
+            ""
+        }
     );
     text += "[suit1]\nclass = E_EXO\ninv_grid_x = 14\ninv_grid_y = 3\ninv_grid_width = 2\ninv_grid_height = 3\ninv_weight = 9\ncost = 9000\nslot = 6\nartefact_count = 5\nfire_wound_protection = 0.8\nshock_protection = 0.5\n";
     text += "[helm]\nclass = E_HLMET\ninv_grid_x = 16\ninv_weight = 1\ncost = 700\nslot = 11\ntelepatic_protection = 0.05\n";
@@ -20908,8 +21022,8 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
         .into_bytes(),
     ));
     dump_actor_menu_of(&ctx, &parse_made_up(&text), &read_config, &next, &out, 250);
-    let bytes = out.borrow().clone();
-    bytes
+
+    out.borrow().clone()
 }
 
 // ---- The in-game UI (`ui/game`) ----
@@ -21140,7 +21254,12 @@ fn dump_game_ui_of(
                 crc32(&to_game_bytes(&shown)),
                 actor.inventory.all().len(),
                 crc32(&to_game_bytes(&inventory)),
-                crc32(&to_game_bytes(&format!("{}|{}|{}", body.h.text(), chest.h.text(), trader.h.text()))),
+                crc32(&to_game_bytes(&format!(
+                    "{}|{}|{}",
+                    body.h.text(),
+                    chest.h.text(),
+                    trader.h.text()
+                ))),
                 actor.money,
                 trader.money.get(),
                 actor.active_slot,
@@ -21372,8 +21491,8 @@ fn dump_game_uis(folder: &str) -> Vec<u8> {
     load_ui(&ctx, &dump_game_files(folder), 1024.0, 768.0);
     let out = Rc::new(RefCell::new(Vec::new()));
     dump_game_ui_of(&ctx, &system, &read_config, &next, &out, 400);
-    let bytes = out.borrow().clone();
-    bytes
+
+    out.borrow().clone()
 }
 
 fn dump_game_ui_seed(seed_text: &str) -> Vec<u8> {
@@ -21473,12 +21592,19 @@ fn dump_game_ui_seed(seed_text: &str) -> Vec<u8> {
         "[inventory]\nmax_belt = 5\nmax_weight = {}\n[actor]\nmoney = 100\n",
         5 + h % 40
     );
-    text += &format!("[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\ncost = 30\neat_portions_num = {}\neat_satiety = 0.2\n", 1 + (h >> 6) % 3);
+    text += &format!(
+        "[med0]\nclass = S_FOOD\ninv_grid_x = 1\ninv_grid_y = 2\ninv_weight = 0.5\ncost = 30\neat_portions_num = {}\neat_satiety = 0.2\n",
+        1 + (h >> 6) % 3
+    );
     text += "[med1]\nclass = II_MEDKI\ninv_grid_x = 2\ninv_grid_y = 2\ninv_weight = 0.2\ncost = 150\neat_health = 0.3\n";
     text += "[ammo0]\nclass = AMMO_S\ninv_grid_x = 3\ninv_grid_width = 2\ninv_weight = 0.3\ncost = 60\nbox_size = 20\n";
     text += &format!(
         "[gun0]\nclass = WP_PM\ninv_grid_x = 6\ninv_grid_width = 2\ninv_weight = 1\ncost = 400\nslot = 1\nrpm = 300\nammo_mag_size = 8\nhit_power = 0.3\nammo_class = ammo0\nfire_modes = 1, -1\nzoom_enabled = true\n{}zoom_rotate_time = 0.{}\n",
-        if (h >> 8) % 4 == 0 { "" } else { "scope_status = 1\nscope_texture = scope_a\n" },
+        if (h >> 8) % 4 == 0 {
+            ""
+        } else {
+            "scope_status = 1\nscope_texture = scope_a\n"
+        },
         (h >> 10) % 10
     );
     text += &format!(
@@ -21507,8 +21633,8 @@ fn dump_game_ui_seed(seed_text: &str) -> Vec<u8> {
         .into_bytes(),
     ));
     dump_game_ui_of(&ctx, &parse_made_up(&text), &read_config, &next, &out, 300);
-    let bytes = out.borrow().clone();
-    bytes
+
+    out.borrow().clone()
 }
 
 // ---- The weather ----
@@ -22827,11 +22953,7 @@ fn made_up_particles_file(state: &Cell<u32>) -> Vec<u8> {
             action(
                 &mut list,
                 if kind == 2 || kind == 21 {
-                    if fault == 2 {
-                        2
-                    } else {
-                        12
-                    }
+                    if fault == 2 { 2 } else { 12 }
                 } else {
                     kind
                 },
@@ -23577,10 +23699,10 @@ fn main() {
         }
     };
     // A reader that stops early, like `head`, is not an error.
-    if let Err(error) = std::io::stdout().write_all(&out) {
-        if error.kind() != std::io::ErrorKind::BrokenPipe {
-            eprintln!("noolith-parity: {error}");
-            std::process::exit(1);
-        }
+    if let Err(error) = std::io::stdout().write_all(&out)
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        eprintln!("noolith-parity: {error}");
+        std::process::exit(1);
     }
 }

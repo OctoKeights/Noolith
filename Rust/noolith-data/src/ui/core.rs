@@ -27,7 +27,7 @@ use crate::ini::{Ini, IniFiles};
 use crate::paths::{path_from_utf8, path_to_utf8};
 use crate::text::{atof, from_game_bytes, strtol, strtoul, to_game_bytes, utf8_to_cp1251};
 use crate::ui::window::OptionsManager;
-use crate::ui::xml::{parse_xml, XmlNode, XmlReader};
+use crate::ui::xml::{XmlNode, XmlReader, parse_xml};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
@@ -1021,7 +1021,10 @@ mod tests {
             &root.join("configs/ui/ui_iconstotal.xml"),
             "<ui_texture>\n    <file_name>ui\\ui_iconsTotal</file_name>\n    <texture id=\"ui_iconsTotal_found_money\" x=\"0\" y=\"0\" width=\"83\" height=\"47\" />\n    <texture id=\"ui_iconsTotal_locations\" x=\"83\" y=\"47\" width=\"83\" height=\"47\" />\n</ui_texture>\n",
         );
-        write(&root.join("configs/ui/ui_common.xml"), "<ui_texture><file_name>ui\\ui_common</file_name><texture id=\"ui_iconsTotal_found_money\" x=\"5\" y=\"5\" width=\"1\" height=\"1\"/></ui_texture>\n");
+        write(
+            &root.join("configs/ui/ui_common.xml"),
+            "<ui_texture><file_name>ui\\ui_common</file_name><texture id=\"ui_iconsTotal_found_money\" x=\"5\" y=\"5\" width=\"1\" height=\"1\"/></ui_texture>\n",
+        );
         write(
             &root.join("configs/ui/inventory.xml"),
             "<w><texture id=\"not_a_description\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"/></w>\n",

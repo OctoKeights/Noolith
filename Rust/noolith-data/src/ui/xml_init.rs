@@ -8,7 +8,7 @@
 
 use crate::ui::controls::*;
 use crate::ui::core::{
-    color_a, color_argb, color_b, color_g, color_r, with_ui, Color, Font, Rect, Vec2, WHITE,
+    Color, Font, Rect, Vec2, WHITE, color_a, color_argb, color_b, color_g, color_r, with_ui,
 };
 use crate::ui::input::key_code_from_name;
 use crate::ui::window::*;
@@ -91,10 +91,10 @@ pub fn get_color_of(xml: &XmlReader, node: Option<&XmlNode>, def: Color) -> Colo
         return def;
     }
     let name = xml.read_attrib_of(node, "color", "");
-    if !name.is_empty() {
-        if let Some(named) = with_ui(|ui| ui.colors.find(&name)).flatten() {
-            return named;
-        }
+    if !name.is_empty()
+        && let Some(named) = with_ui(|ui| ui.colors.find(&name)).flatten()
+    {
+        return named;
     }
     let a = xml.read_attrib_int_of(node, "a", color_a(def) as i32);
     let r = xml.read_attrib_int_of(node, "r", color_r(def) as i32);

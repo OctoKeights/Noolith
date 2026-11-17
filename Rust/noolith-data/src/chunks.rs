@@ -4,6 +4,7 @@
 //! level files and many other X-Ray formats.
 
 use crate::text::from_game_bytes;
+use std::fmt;
 
 /// A value stored little-endian in a game file.
 pub trait LittleEndian: Sized {
@@ -32,6 +33,44 @@ impl<T: LittleEndian, const N: usize> LittleEndian for [T; N] {
         std::array::from_fn(|i| T::read_le(&bytes[i * T::SIZE..(i + 1) * T::SIZE]))
     }
 }
+
+/// Why a read of a game file's binary data failed. The messages are the C++
+/// reader's, as the parity check compares them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReadError {
+    /// A read went past the end of the data.
+    UnexpectedEnd,
+    /// A seek went past the end of the data.
+    SeekPastEnd,
+    /// A count read from the file is more than the rest of the data can hold.
+    CountTooLarge,
+    /// A chunk the format can't do without isn't there. It holds what the
+    /// chunk is.
+    MissingChunk(String),
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReadError::UnexpectedEnd => f.write_str("unexpected end of data"),
+            ReadError::SeekPastEnd => f.write_str("seek past end of data"),
+            ReadError::CountTooLarge => f.write_str("count larger than the data"),
+            ReadError::MissingChunk(what) => write!(f, "missing chunk: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {}
+
+/// For the readers that still report their errors as text.
+impl From<ReadError> for String {
+    fn from(error: ReadError) -> String {
+        error.to_string()
+    }
+}
+
+/// The bit of a chunk's id that says it is compressed.
+const COMPRESSED: u32 = 0x8000_0000;
 
 /// A bounds-checked little-endian reader over a byte range. It doesn't own the
 /// data.
@@ -71,49 +110,46 @@ impl<'a> ByteReader<'a> {
         &self.data[self.pos..]
     }
 
-    pub fn seek(&mut self, pos: usize) -> Result<(), String> {
+    pub fn seek(&mut self, pos: usize) -> Result<(), ReadError> {
         if pos > self.data.len() {
-            return Err("seek past end of data".to_string());
+            return Err(ReadError::SeekPastEnd);
         }
         self.pos = pos;
         Ok(())
     }
 
-    pub fn skip(&mut self, count: usize) -> Result<(), String> {
+    pub fn skip(&mut self, count: usize) -> Result<(), ReadError> {
         self.seek(self.pos.saturating_add(count))
     }
 
     /// Reads the next `count` bytes.
-    pub fn read(&mut self, count: usize) -> Result<&'a [u8], String> {
-        if count > self.remaining() {
-            return Err("unexpected end of data".to_string());
-        }
-        let bytes = &self.data[self.pos..self.pos + count];
+    pub fn read(&mut self, count: usize) -> Result<&'a [u8], ReadError> {
+        let bytes = self.rest().get(..count).ok_or(ReadError::UnexpectedEnd)?;
         self.pos += count;
         Ok(bytes)
     }
 
-    pub fn get<T: LittleEndian>(&mut self) -> Result<T, String> {
+    pub fn get<T: LittleEndian>(&mut self) -> Result<T, ReadError> {
         Ok(T::read_le(self.read(T::SIZE)?))
     }
 
-    pub fn u8(&mut self) -> Result<u8, String> {
+    pub fn u8(&mut self) -> Result<u8, ReadError> {
         self.get()
     }
 
-    pub fn u16(&mut self) -> Result<u16, String> {
+    pub fn u16(&mut self) -> Result<u16, ReadError> {
         self.get()
     }
 
-    pub fn u32(&mut self) -> Result<u32, String> {
+    pub fn u32(&mut self) -> Result<u32, ReadError> {
         self.get()
     }
 
-    pub fn s16(&mut self) -> Result<i16, String> {
+    pub fn i16(&mut self) -> Result<i16, ReadError> {
         self.get()
     }
 
-    pub fn f32(&mut self) -> Result<f32, String> {
+    pub fn f32(&mut self) -> Result<f32, ReadError> {
         self.get()
     }
 
@@ -125,108 +161,101 @@ impl<'a> ByteReader<'a> {
         from_game_bytes(&rest[..length])
     }
 
-    /// Reads a line-terminated string (X-Ray's "r_string"): at least one character,
-    /// ended by CR/LF, which are skipped.
+    /// Reads a line-terminated string (X-Ray's "r_string"): at least one
+    /// character, ended by CR or LF, which are skipped.
     pub fn line_string(&mut self) -> String {
-        let start = self.pos;
-        let end_of_line = |c: u8| c == 13 || c == 10;
-        while self.pos < self.data.len() {
-            self.pos += 1;
-            if self.pos < self.data.len() && end_of_line(self.data[self.pos]) {
-                break;
-            }
-        }
-        let text = from_game_bytes(&self.data[start..self.pos]);
-        while self.pos < self.data.len() && end_of_line(self.data[self.pos]) {
-            self.pos += 1;
-        }
+        let is_end_of_line = |c: &u8| matches!(c, b'\r' | b'\n');
+        let rest = self.rest();
+        // The first character is the string's whatever it is.
+        let length = rest
+            .iter()
+            .skip(1)
+            .position(is_end_of_line)
+            .map_or(rest.len(), |at| at + 1);
+        let text = from_game_bytes(&rest[..length]);
+        let ends = rest[length..]
+            .iter()
+            .take_while(|c| is_end_of_line(c))
+            .count();
+        self.pos += length + ends;
         text
     }
 
     /// Returns an error unless `count` items of `item_size` bytes each are left.
     /// Please call it with a count read from the file before allocating for that
     /// many items, so that a broken count fails instead of asking for gigabytes.
-    pub fn need_items(&self, count: usize, item_size: usize) -> Result<(), String> {
+    pub fn need_items(&self, count: usize, item_size: usize) -> Result<(), ReadError> {
         if item_size != 0 && count > self.remaining() / item_size {
-            return Err("count larger than the data".to_string());
+            return Err(ReadError::CountTooLarge);
         }
         Ok(())
     }
 
     /// Reads `count` values, checking the size before allocating.
-    pub fn array<T: LittleEndian>(&mut self, count: usize) -> Result<Vec<T>, String> {
+    pub fn array<T: LittleEndian>(&mut self, count: usize) -> Result<Vec<T>, ReadError> {
         self.need_items(count, T::SIZE)?;
         let bytes = self.read(count * T::SIZE)?;
         Ok(bytes.chunks_exact(T::SIZE.max(1)).map(T::read_le).collect())
     }
 
     /// Returns a sub-reader over the next `count` bytes, and advances past them.
-    pub fn sub(&mut self, count: usize) -> Result<ByteReader<'a>, String> {
+    pub fn sub(&mut self, count: usize) -> Result<ByteReader<'a>, ReadError> {
         Ok(ByteReader::new(self.read(count)?))
+    }
+
+    /// Returns the chunks in this reader in file order, from the start, each
+    /// with its id as stored (the compressed bit included). It stops at a chunk
+    /// that says it is longer than the data.
+    pub fn chunks(&self) -> Chunks<'a> {
+        Chunks { rest: self.data }
     }
 
     /// Finds chunk `id` among the chunks in this reader (from the start), and
     /// returns its payload. Compressed chunks are not supported here, as OGF and
     /// level data never compress chunks.
     pub fn chunk(&self, id: u32) -> Option<ByteReader<'a>> {
-        let mut p = 0usize;
-        while p + 8 <= self.data.len() {
-            let chunk_id = u32::read_le(&self.data[p..p + 4]);
-            let size = u32::read_le(&self.data[p + 4..p + 8]) as usize;
-            p += 8;
-            if size > self.data.len() - p {
-                return None;
-            }
-            if (chunk_id & 0x7FFF_FFFF) == id {
-                return Some(ByteReader::new(&self.data[p..p + size]));
-            }
-            p += size;
-        }
-        None
+        self.chunks()
+            .find(|&(chunk_id, _)| chunk_id & !COMPRESSED == id)
+            .map(|(_, chunk)| chunk)
     }
 
     /// Returns every chunk in this reader in file order, whatever its id (X-Ray's
-    /// `open_chunk_iterator`, for lists whose items are numbered 0, 1, 2, ...). It
-    /// stops at a chunk that says it is longer than the data.
-    pub fn sub_chunks(&self) -> Vec<ByteReader<'a>> {
-        let mut found = Vec::new();
-        let mut p = 0usize;
-        while p + 8 <= self.data.len() {
-            let size = u32::read_le(&self.data[p + 4..p + 8]) as usize;
-            p += 8;
-            if size > self.data.len() - p {
-                break;
-            }
-            found.push(ByteReader::new(&self.data[p..p + size]));
-            p += size;
-        }
-        found
+    /// `open_chunk_iterator`, for lists whose items are numbered 0, 1, 2, ...).
+    pub fn sub_chunks(&self) -> impl Iterator<Item = ByteReader<'a>> + use<'a> {
+        self.chunks().map(|(_, chunk)| chunk)
     }
 
     /// Returns every chunk in this reader in file order with its id, but for those
-    /// flagged compressed (which these lists never hold). It stops at a chunk that
-    /// says it is longer than the data.
-    pub fn chunks_with_ids(&self) -> Vec<(u32, ByteReader<'a>)> {
-        let mut found = Vec::new();
-        let mut p = 0usize;
-        while p + 8 <= self.data.len() {
-            let id = u32::read_le(&self.data[p..p + 4]);
-            let size = u32::read_le(&self.data[p + 4..p + 8]) as usize;
-            p += 8;
-            if size > self.data.len() - p {
-                break;
-            }
-            if id & 0x8000_0000 == 0 {
-                found.push((id, ByteReader::new(&self.data[p..p + size])));
-            }
-            p += size;
-        }
-        found
+    /// flagged compressed (which these lists never hold).
+    pub fn chunks_with_ids(&self) -> impl Iterator<Item = (u32, ByteReader<'a>)> + use<'a> {
+        self.chunks().filter(|&(id, _)| id & COMPRESSED == 0)
     }
 
-    pub fn require_chunk(&self, id: u32, what: &str) -> Result<ByteReader<'a>, String> {
+    pub fn require_chunk(&self, id: u32, what: &str) -> Result<ByteReader<'a>, ReadError> {
         self.chunk(id)
-            .ok_or_else(|| format!("missing chunk: {what}"))
+            .ok_or_else(|| ReadError::MissingChunk(what.to_string()))
+    }
+}
+
+/// The chunks of a reader, from [`ByteReader::chunks`].
+#[derive(Clone, Debug)]
+pub struct Chunks<'a> {
+    rest: &'a [u8],
+}
+
+impl<'a> Iterator for Chunks<'a> {
+    type Item = (u32, ByteReader<'a>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let mut header = ByteReader::new(self.rest);
+        let (id, size) = (header.u32().ok()?, header.u32().ok()? as usize);
+        let Some(data) = header.rest().get(..size) else {
+            // A chunk longer than the data ends the list.
+            self.rest = &[];
+            return None;
+        };
+        self.rest = &header.rest()[size..];
+        Some((id, ByteReader::new(data)))
     }
 }
 
@@ -261,11 +290,11 @@ mod tests {
         assert!(
             reader.chunk(8).is_none()
                 && reader.require_chunk(8, "eight").err()
-                    == Some("missing chunk: eight".to_string())
+                    == Some(ReadError::MissingChunk("eight".to_string()))
         );
         let mut nine = reader.require_chunk(9, "nine").unwrap();
         assert_eq!(
-            (nine.f32().unwrap(), nine.s16().unwrap(), nine.string_z()),
+            (nine.f32().unwrap(), nine.i16().unwrap(), nine.string_z()),
             (1.5, -2, "name".to_string())
         );
         assert_eq!(nine.line_string(), "x");
@@ -281,20 +310,20 @@ mod tests {
         assert_eq!(
             reader
                 .sub_chunks()
-                .iter()
                 .map(|chunk| chunk.size())
                 .collect::<Vec<_>>(),
             [3, 17]
         );
         assert_eq!(
-            ByteReader::new(&data[..data.len() - 1]).sub_chunks().len(),
+            ByteReader::new(&data[..data.len() - 1])
+                .sub_chunks()
+                .count(),
             1
         );
         assert_eq!(
             reader
                 .chunks_with_ids()
-                .iter()
-                .map(|(id, chunk)| (*id, chunk.size()))
+                .map(|(id, chunk)| (id, chunk.size()))
                 .collect::<Vec<_>>(),
             [(9, 17)]
         );

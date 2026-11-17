@@ -3,7 +3,7 @@ name = "theora-rs"
 description = "A Theora video decoder in pure Rust, ported from Xiph.Org's libtheora. Bit-identical pictures, no unsafe code, and nothing under it but the port of libogg."
 version = "0.1.0"
 authors = ["Sam Keightley <288668458+OctoKeights@users.noreply.github.com>"]
-edition = "2021"
+edition = "2024"
 license = "BSD-3-Clause"
 readme = "README.md"
 

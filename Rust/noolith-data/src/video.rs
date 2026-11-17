@@ -14,7 +14,7 @@
 
 use crate::cpp::{f64_to_int, f64_to_u32};
 use ogg_rs::{Packet, StreamState, SyncState};
-use theora_rs::{decode_headerin, Comment, DecCtx, Info, PixelFmt, SetupInfo};
+use theora_rs::{Comment, DecCtx, Info, PixelFmt, SetupInfo, decode_headerin};
 
 fn next_pow2(v: i32) -> i32 {
     let mut p = 1;

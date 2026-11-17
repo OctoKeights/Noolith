@@ -195,7 +195,6 @@ pub fn read_level_spawn(data: &[u8]) -> Vec<SpawnObject> {
     // A truncated packet is an error, and skipped.
     ByteReader::new(data)
         .chunks_with_ids()
-        .into_iter()
         .filter_map(|(_, chunk)| read_object(chunk).ok().flatten())
         .collect()
 }
@@ -273,7 +272,9 @@ mod tests {
         let t = xray_angles_to_unreal(&[0.0; 3], &[1.0, 2.0, 3.0]);
         assert_eq!(
             t,
-            [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 300.0, 100.0, 200.0]
+            [
+                1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 300.0, 100.0, 200.0
+            ]
         );
         // A yaw of 90 degrees: X-Ray's x axis (Unreal Y) turns to +z (Unreal X,
         // forward).

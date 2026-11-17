@@ -13,8 +13,8 @@
 use crate::alife::{Arg, SpawnPlace};
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ClassBuilder;
-use crate::exports::{quiet, QUIET};
-use crate::exports_objects::{this, ObjectHandle};
+use crate::exports::{QUIET, quiet};
+use crate::exports_objects::{ObjectHandle, this};
 use crate::exports_planner::core;
 use crate::ffi::*;
 use crate::game_object::{ObjectRef, ObjectSpawn};
@@ -28,7 +28,7 @@ use noolith_data::game::actor::ItemRef;
 use noolith_data::game::characters::SpecificCharacter;
 use noolith_data::game::items::ItemInfo;
 use noolith_data::game::items::{NO_SLOT, SLOT_COUNT};
-use noolith_data::game::trade::{trade_price, TradeDeal};
+use noolith_data::game::trade::{TradeDeal, trade_price};
 use noolith_data::ini::Ini;
 use noolith_data::text::atof;
 use noolith_data::text::clamp_f32;
@@ -121,8 +121,8 @@ impl Core {
     fn player_item(&self, item: u16) -> Option<ItemRef> {
         let player = self.game_actor()?;
         let id = *self.actor_items.borrow().item_of.get(&item)?;
-        let found = player.borrow().inventory.find(id);
-        found
+
+        player.borrow().inventory.find(id)
     }
 
     fn player_item_object(&self, item: Option<ItemRef>) -> Option<ObjectRef> {
@@ -335,17 +335,21 @@ unsafe fn call_function(
     arguments: i32,
     push_arguments: &dyn Fn(),
 ) -> Result<(), String> {
-    let top = lua_gettop(l);
-    lua_pushcclosure(l, crate::engine::traceback, 0);
-    lua_pushvalue(l, function);
-    push_arguments();
-    if lua_pcall(l, arguments, 1, top + 1) != 0 {
-        let message = Stack { l }.string_lenient(-1);
-        lua_settop(l, top);
-        return Err(message);
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let top = lua_gettop(l);
+        lua_pushcclosure(l, crate::engine::traceback, 0);
+        lua_pushvalue(l, function);
+        push_arguments();
+        if lua_pcall(l, arguments, 1, top + 1) != 0 {
+            let message = Stack { l }.string_lenient(-1);
+            lua_settop(l, top);
+            return Err(message);
+        }
+        lua_remove(l, top + 1);
+        Ok(())
     }
-    lua_remove(l, top + 1);
-    Ok(())
 }
 
 /// `iterate_inventory(function, object)`: `function(object, item)` for each
@@ -531,10 +535,10 @@ enum Wallet {
 }
 
 fn wallet(core: &Core, who: u16) -> Option<Wallet> {
-    if who == ACTOR {
-        if let Some(player) = core.game_actor() {
-            return Some(Wallet::Player(player));
-        }
+    if who == ACTOR
+        && let Some(player) = core.game_actor()
+    {
+        return Some(Wallet::Player(player));
     }
     core.alife()?
         .object(who)
@@ -738,7 +742,7 @@ fn eat(stack: &mut Stack) -> Result<i32, String> {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quiet(body(s))
@@ -997,7 +1001,10 @@ impl TraderThings {
     /// scripts; 1 where there's none).
     fn read_discounts(&self) {
         let read = |function: &str| {
-            let code = format!("if trade_manager and trade_manager.{function} then return trade_manager.{function}({}) end return 1", self.owner);
+            let code = format!(
+                "if trade_manager and trade_manager.{function} then return trade_manager.{function}({}) end return 1",
+                self.owner
+            );
             match self.core.get().run_string(&code) {
                 Ok(results) if !results.is_empty() => atof(&results[0]) as f32,
                 _ => 1.0,
@@ -1525,9 +1532,15 @@ mod tests {
         let (mut engine, log) = engine(&[
             ("configs/system.ltx", SYSTEM),
             ("configs/alife.ltx", "[alife]\n"),
-            ("configs/script.ltx", "[common]\nclass_registrators = registrator.register\n"),
+            (
+                "configs/script.ltx",
+                "[common]\nclass_registrators = registrator.register\n",
+            ),
             ("scripts/_g.script", GLOBALS),
-            ("scripts/registrator.script", "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end"),
+            (
+                "scripts/registrator.script",
+                "function register(factory) factory:register('vector', '_G.se_stalker', 'AI_STL_S', 'script_stalker') end",
+            ),
         ]);
         engine.start();
         assert_eq!(engine.start_game(), Ok(()), "{:?}", log.borrow());
@@ -1699,7 +1712,10 @@ mod tests {
         );
         // Money goes from one to the other: never more than there is, and only between
         // those who have any.
-        let seen = run(&mut engine, "wolf:give_money(500) wolf:transfer_money(200, fox) fox:transfer_money(900, wolf) wolf:transfer_money(1, nil) return wolf:money(), fox:money()");
+        let seen = run(
+            &mut engine,
+            "wolf:give_money(500) wolf:transfer_money(200, fox) fox:transfer_money(900, wolf) wolf:transfer_money(1, nil) return wolf:money(), fox:money()",
+        );
         assert_eq!(seen, vec![n(300.0), n(200.0)]);
         for told in [
             "Character does not have enought money: fox",
@@ -1727,7 +1743,10 @@ mod tests {
         pistol.borrow_mut().condition = 0.5;
         player.borrow_mut().inventory.add("medkit", true).unwrap();
         engine.set_game_actor(Some(player.clone()));
-        run(&mut engine, "taken, dropped = {}, {} actor:set_callback(callback.on_item_take, function(item) taken[#taken + 1] = item:section() end) actor:set_callback(callback.on_item_drop, function(item) dropped[#dropped + 1] = item:section() end)");
+        run(
+            &mut engine,
+            "taken, dropped = {}, {} actor:set_callback(callback.on_item_take, function(item) taken[#taken + 1] = item:section() end) actor:set_callback(callback.on_item_drop, function(item) dropped[#dropped + 1] = item:section() end)",
+        );
 
         // What the player has becomes the actor's item objects, with their wear and
         // rounds.
@@ -1767,7 +1786,10 @@ mod tests {
             6
         );
         // The slot in the hands: one with something in it, or else none.
-        let seen = run(&mut engine, "actor:activate_slot(2) local held = { actor:active_slot(), actor:active_item():section() } actor:activate_slot(5) return held[1], held[2], actor:active_slot()");
+        let seen = run(
+            &mut engine,
+            "actor:activate_slot(2) local held = { actor:active_slot(), actor:active_item():section() } actor:activate_slot(5) return held[1], held[2], actor:active_slot()",
+        );
         assert_eq!(seen, vec![n(2.0), text("wpn_pm"), n(4294967295.0)]);
 
         // What the scripts give the actor the player has, and what they take away the
@@ -1794,7 +1816,10 @@ mod tests {
         );
         // Eating is the player's: the bread is gone from both, and it did them good.
         player.borrow_mut().condition.health = 0.5;
-        let seen = run(&mut engine, "local loaf = actor:object('bread') local id = loaf:id() actor:eat(loaf) return actor:object('bread'), alife():object(id), actor:object_count()");
+        let seen = run(
+            &mut engine,
+            "local loaf = actor:object('bread') local id = loaf:id() actor:eat(loaf) return actor:object('bread'), alife():object(id), actor:object_count()",
+        );
         assert_eq!(seen, vec![Value::Nil, Value::Nil, n(1.0)]);
         assert!(
             player.borrow().inventory.find_section("bread").is_none()

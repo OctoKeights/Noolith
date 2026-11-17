@@ -166,7 +166,9 @@ mod harness {
     pub fn main() -> i32 {
         let args: Vec<String> = std::env::args().collect();
         if args.len() < 3 {
-            eprintln!("noolith-script-harness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--sequence name] [--upgrades item] [--seed number] [--new-game-lua code]... [--lua code]...");
+            eprintln!(
+                "noolith-script-harness <converted game folder> <level> [seconds] [--at object] [--talk] [--assume-sounds] [--stub-marshal] [--quiet] [--sequence name] [--upgrades item] [--seed number] [--new-game-lua code]... [--lua code]..."
+            );
             return 2;
         }
         let (data_dir, level) = (args[1].clone(), args[2].clone());
@@ -267,13 +269,13 @@ mod harness {
         );
         engine.set_game_actor(Some(actor.clone()));
         engine.set_level_name(&level);
-        if let Some(seed) = &seed {
-            if let Err(error) = engine.run_string(&format!(
+        if let Some(seed) = &seed
+            && let Err(error) = engine.run_string(&format!(
                 "math.randomseed({})",
                 noolith_data::text::strtoul(seed)
-            )) {
-                println!("--seed: {error}");
-            }
+            ))
+        {
+            println!("--seed: {error}");
         }
         let game = engine.start_game();
         println!(
@@ -354,7 +356,11 @@ mod harness {
                 }
             }
         }
-        println!("== {frames} frames ({} s of game), {online} came online, {offline} went offline ({} s)", g(seconds), elapsed());
+        println!(
+            "== {frames} frames ({} s of game), {online} came online, {offline} went offline ({} s)",
+            g(seconds),
+            elapsed()
+        );
         println!("== {}", engine.describe_alife());
 
         print!("== tasks:");
@@ -582,7 +588,12 @@ mod harness {
                     let (price, before) = (partner.price(&to_sell, true), actor.borrow().money);
                     let had = actor.borrow().inventory.count();
                     partner.perform(&[to_sell], &[], price, 0);
-                    println!("    sold {section} for {price}: money {before} -> {}, things {had} -> {}, theirs {}", actor.borrow().money, actor.borrow().inventory.count(), partner.money());
+                    println!(
+                        "    sold {section} for {price}: money {before} -> {}, things {had} -> {}, theirs {}",
+                        actor.borrow().money,
+                        actor.borrow().inventory.count(),
+                        partner.money()
+                    );
                 }
                 stock = partner.items();
                 let mut to_buy: Option<noolith_data::game::actor::ItemRef> = None;
@@ -602,7 +613,13 @@ mod harness {
                     let (price, before) = (partner.price(&to_buy, false), actor.borrow().money);
                     let had = actor.borrow().inventory.count();
                     partner.perform(&[], &[to_buy], 0, price);
-                    println!("    bought {section} for {price}: money {before} -> {}, things {had} -> {}, their stock {} -> {}", actor.borrow().money, actor.borrow().inventory.count(), stock.len(), partner.items().len());
+                    println!(
+                        "    bought {section} for {price}: money {before} -> {}, things {had} -> {}, their stock {} -> {}",
+                        actor.borrow().money,
+                        actor.borrow().inventory.count(),
+                        stock.len(),
+                        partner.items().len()
+                    );
                 }
                 engine.stop_trade();
             }
@@ -700,7 +717,10 @@ mod harness {
                 }
                 clock += 100;
             }
-            println!("== sequence {sequence}: {items} items in {} s, {films} films played, {keys} keys pressed for items that waited", g(f64::from((clock - 1000) as f32 / 1000.0)));
+            println!(
+                "== sequence {sequence}: {items} items in {} s, {films} films played, {keys} keys pressed for items that waited",
+                g(f64::from((clock - 1000) as f32 / 1000.0))
+            );
         }
 
         // `--lua` runs as during play: the game's UI is the one dialogs go to.

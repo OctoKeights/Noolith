@@ -14,14 +14,14 @@
 use crate::engine::{Core, LogLevel, SoundPlay};
 use crate::ffi::*;
 use crate::state::Stack;
-use noolith_data::ui::core::{with_ui, Vec2};
-use noolith_data::ui::dialog::{current_dialog_holder, set_current_dialog_holder, ScriptWndData};
+use noolith_data::ui::core::{Vec2, with_ui};
+use noolith_data::ui::dialog::{ScriptWndData, current_dialog_holder, set_current_dialog_holder};
 use noolith_data::ui::game::GameUi;
 use noolith_data::ui::input::KeyBindings;
 use noolith_data::ui::key_binding::SharedBindings;
 use noolith_data::ui::main_menu::MainMenu;
 use noolith_data::ui::sequencer::{Sequencer, SequencerHost};
-use noolith_data::ui::window::{try_data, WindowExt, Wnd};
+use noolith_data::ui::window::{WindowExt, Wnd, try_data};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_int;

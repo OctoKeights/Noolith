@@ -2,8 +2,8 @@
 //! packets: the port of libtheora's `info.c` and `decinfo.c`.
 
 use crate::bitpack::PackBuf;
-use crate::huffdec::{huff_trees_unpack, HuffTree};
-use crate::quant::{quant_params_unpack, QuantInfo};
+use crate::huffdec::{HuffTree, huff_trees_unpack};
+use crate::quant::{QuantInfo, quant_params_unpack};
 use crate::{TH_EBADHEADER, TH_ENOTFORMAT, TH_EVERSION};
 use ogg_rs::Packet;
 

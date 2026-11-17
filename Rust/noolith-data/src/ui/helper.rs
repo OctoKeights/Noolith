@@ -4,7 +4,7 @@
 //! are `xml_init::create_...` too.
 
 use crate::ui::controls::*;
-use crate::ui::drag_drop::{init_drag_drop_list, DragDropList};
+use crate::ui::drag_drop::{DragDropList, init_drag_drop_list};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
 use crate::ui::xml_init::*;

@@ -1001,10 +1001,9 @@ impl Core {
                 if let Some(vision) = ini
                     .read_string(&item.section, "nightvision_sect")
                     .filter(|vision| !vision.is_empty())
+                    && (section.is_empty() || kind == noolith_data::game::items::ItemKind::Helmet)
                 {
-                    if section.is_empty() || kind == noolith_data::game::items::ItemKind::Helmet {
-                        section = vision.to_string();
-                    }
+                    section = vision.to_string();
                 }
             }
             if section.is_empty() {
@@ -1039,8 +1038,12 @@ impl Core {
 
 /// `table[name]` for a protected call.
 unsafe extern "C-unwind" fn protected_field(l: *mut lua_State) -> c_int {
-    lua_gettable(l, 1);
-    1
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        lua_gettable(l, 1);
+        1
+    }
 }
 
 #[cfg(test)]
@@ -1134,16 +1137,20 @@ mod tests {
         // An id that is taken stays its holder's.
         assert!(engine.spawn_object(spawn(0, "again", "actor")).is_none());
         // One without a binding, and one whose binding isn't there, come in unbound.
-        assert!(!engine
-            .spawn_object(spawn(5, "plain", "plain"))
-            .unwrap()
-            .borrow()
-            .has_binder());
-        assert!(!engine
-            .spawn_object(spawn(6, "lost", "lost"))
-            .unwrap()
-            .borrow()
-            .has_binder());
+        assert!(
+            !engine
+                .spawn_object(spawn(5, "plain", "plain"))
+                .unwrap()
+                .borrow()
+                .has_binder()
+        );
+        assert!(
+            !engine
+                .spawn_object(spawn(6, "lost", "lost"))
+                .unwrap()
+                .borrow()
+                .has_binder()
+        );
         engine.destroy_all_objects();
         assert!(engine.find_object(0).is_none() && engine.objects.borrow().is_empty());
         assert_eq!(

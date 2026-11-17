@@ -924,50 +924,50 @@ fn read_effect(c: &ByteReader) -> Result<Option<ParticleEffectDef>, String> {
         Some(read) => e.actions = read,
         None => return Ok(None),
     }
-    if e.flags & ParticleEffectDef::SPRITE != 0 {
-        if let Some(mut s) = c.chunk(7) {
-            e.shader = s.string_z();
-            e.texture = s.string_z();
+    if e.flags & ParticleEffectDef::SPRITE != 0
+        && let Some(mut s) = c.chunk(7)
+    {
+        e.shader = s.string_z();
+        e.texture = s.string_z();
+    }
+    if e.flags & ParticleEffectDef::FRAMED != 0
+        && let Some(mut f) = c.chunk(6)
+    {
+        e.frame_size[0] = f.f32()?;
+        e.frame_size[1] = f.f32()?;
+        f.skip(8)?; // reserved
+        e.frame_dim_x = f.u32()? as i32;
+        e.frame_count = f.u32()? as i32;
+        e.frame_speed = f.f32()?;
+        if e.frame_dim_x <= 0 || e.frame_count <= 0 {
+            e.flags &= !(ParticleEffectDef::FRAMED
+                | ParticleEffectDef::ANIMATED
+                | ParticleEffectDef::RANDOM_FRAME);
         }
     }
-    if e.flags & ParticleEffectDef::FRAMED != 0 {
-        if let Some(mut f) = c.chunk(6) {
-            e.frame_size[0] = f.f32()?;
-            e.frame_size[1] = f.f32()?;
-            f.skip(8)?; // reserved
-            e.frame_dim_x = f.u32()? as i32;
-            e.frame_count = f.u32()? as i32;
-            e.frame_speed = f.f32()?;
-            if e.frame_dim_x <= 0 || e.frame_count <= 0 {
-                e.flags &= !(ParticleEffectDef::FRAMED
-                    | ParticleEffectDef::ANIMATED
-                    | ParticleEffectDef::RANDOM_FRAME);
-            }
-        }
+    if e.flags & ParticleEffectDef::TIME_LIMIT != 0
+        && let Some(mut t) = c.chunk(8)
+    {
+        e.time_limit = t.f32()?;
     }
-    if e.flags & ParticleEffectDef::TIME_LIMIT != 0 {
-        if let Some(mut t) = c.chunk(8) {
-            e.time_limit = t.f32()?;
-        }
+    if e.flags & ParticleEffectDef::COLLISION != 0
+        && let Some(mut t) = c.chunk(0x21)
+    {
+        e.collide_one_minus_friction = t.f32()?;
+        e.collide_resilience = t.f32()?;
+        e.collide_sqr_cutoff = t.f32()?;
     }
-    if e.flags & ParticleEffectDef::COLLISION != 0 {
-        if let Some(mut t) = c.chunk(0x21) {
-            e.collide_one_minus_friction = t.f32()?;
-            e.collide_resilience = t.f32()?;
-            e.collide_sqr_cutoff = t.f32()?;
-        }
+    if e.flags & ParticleEffectDef::VELOCITY_SCALE != 0
+        && let Some(mut v) = c.chunk(0x22)
+    {
+        let scale = read_vec(&mut v)?;
+        e.velocity_scale = [scale.x, scale.y, scale.z];
     }
-    if e.flags & ParticleEffectDef::VELOCITY_SCALE != 0 {
-        if let Some(mut v) = c.chunk(0x22) {
-            let scale = read_vec(&mut v)?;
-            e.velocity_scale = [scale.x, scale.y, scale.z];
-        }
-    }
-    if e.flags & ParticleEffectDef::ALIGN_TO_PATH != 0 {
-        if let Some(mut v) = c.chunk(0x25) {
-            let rotation = read_vec(&mut v)?;
-            e.ap_default_rotation = [rotation.x, rotation.y, rotation.z];
-        }
+    if e.flags & ParticleEffectDef::ALIGN_TO_PATH != 0
+        && let Some(mut v) = c.chunk(0x25)
+    {
+        let rotation = read_vec(&mut v)?;
+        e.ap_default_rotation = [rotation.x, rotation.y, rotation.z];
     }
     Ok(Some(e))
 }
@@ -2269,11 +2269,11 @@ struct ItemEvents<'a> {
 impl ParticleEvents for ItemEvents<'_> {
     fn birth(&mut self, seed: u32, step: u32, m: &mut Particle, index: u32) {
         let it = self.item;
-        if it.flags & ParticleGroupItem::ON_BIRTH_CHILD != 0 && !it.on_birth_child.is_empty() {
-            if let Some(c) = make_child(self.on_birth_child, self.ray_pick, seed, step, m, 0, index)
-            {
-                self.free.push(c);
-            }
+        if it.flags & ParticleGroupItem::ON_BIRTH_CHILD != 0
+            && !it.on_birth_child.is_empty()
+            && let Some(c) = make_child(self.on_birth_child, self.ray_pick, seed, step, m, 0, index)
+        {
+            self.free.push(c);
         }
         if it.flags & ParticleGroupItem::ON_PLAY_CHILD != 0 {
             let child = if it.on_play_child.is_empty() {
@@ -2296,11 +2296,11 @@ impl ParticleEvents for ItemEvents<'_> {
                 self.free.push(c);
             }
         }
-        if it.flags & ParticleGroupItem::ON_DEAD_CHILD != 0 && !it.on_dead_child.is_empty() {
-            if let Some(c) = make_child(self.on_dead_child, self.ray_pick, seed, step, m, 2, index)
-            {
-                self.free.push(c);
-            }
+        if it.flags & ParticleGroupItem::ON_DEAD_CHILD != 0
+            && !it.on_dead_child.is_empty()
+            && let Some(c) = make_child(self.on_dead_child, self.ray_pick, seed, step, m, 2, index)
+        {
+            self.free.push(c);
         }
     }
 }
@@ -2467,10 +2467,12 @@ impl ParticleGroup {
                 if ct <= item.time1 && ct + f_dt >= item.time1 {
                     item_stop(s, item.flags & ParticleGroupItem::DEFERRED_STOP != 0);
                 }
-            } else if !self.deferred_stop && ct <= item.time0 && ct + f_dt >= item.time0 {
-                if let Some(effect) = &mut s.effect {
-                    effect.play();
-                }
+            } else if !self.deferred_stop
+                && ct <= item.time0
+                && ct + f_dt >= item.time0
+                && let Some(effect) = &mut s.effect
+            {
+                effect.play();
             }
         }
         self.time += f_dt;
@@ -2717,9 +2719,11 @@ mod tests {
                 && g[256..].iter().zip(g).all(|(a, b)| a == b)
         );
         assert!(p.iter().all(|v| (0..256).contains(v)));
-        assert!(g[..256]
-            .iter()
-            .all(|v| ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() < 1e-5));
+        assert!(
+            g[..256]
+                .iter()
+                .all(|v| ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() - 1.0).abs() < 1e-5)
+        );
         assert_eq!(particle_noise3(PVec::new(3.0, -7.0, 12.0)), 0.0);
         assert!(particle_noise3(PVec::new(0.3, 0.6, 0.9)).abs() < 1.5);
     }

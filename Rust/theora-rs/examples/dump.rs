@@ -11,10 +11,10 @@
 
 use ogg_rs::{StreamState, SyncState};
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use theora_rs::{
-    decode_headerin, packet_isheader, packet_iskeyframe, Comment, DecCtx, Info, Packet, YCbCrBuffer,
+    Comment, DecCtx, Info, Packet, YCbCrBuffer, decode_headerin, packet_isheader, packet_iskeyframe,
 };
 
 struct Random(u32);

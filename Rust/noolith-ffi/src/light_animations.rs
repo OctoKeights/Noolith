@@ -3,7 +3,7 @@
 //! campfires and anomalies cycle through. Unreal's NoolithAnomalies.cpp colours
 //! a zone's light with them.
 
-use crate::{guard, Kept, NoolithStr};
+use crate::{Kept, NoolithStr, guard};
 use noolith_data::light_animations::LightAnimationLibrary;
 use std::ffi::c_void;
 
@@ -31,41 +31,50 @@ pub type NoolithEachLightKey =
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_light_animations_load(
     bytes: NoolithStr,
 ) -> *mut NoolithLightAnimations {
-    guard(std::ptr::null_mut(), || {
-        let mut library = LightAnimationLibrary::default();
-        if !library.load(bytes.bytes()) {
-            return Err("not light animations (lanims.xr)".to_string());
-        }
-        Ok(Box::into_raw(Box::new(NoolithLightAnimations {
-            library,
-            kept: Kept::default(),
-        })))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(std::ptr::null_mut(), || {
+            let mut library = LightAnimationLibrary::default();
+            if !library.load(bytes.bytes()) {
+                return Err("not light animations (lanims.xr)".to_string());
+            }
+            Ok(Box::into_raw(Box::new(NoolithLightAnimations {
+                library,
+                kept: Kept::default(),
+            })))
+        })
+    }
 }
 
 /// # Safety
 /// `animations` is null or a handle from `noolith_light_animations_load`, not
 /// used again.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_light_animations_free(animations: *mut NoolithLightAnimations) {
-    if !animations.is_null() {
-        drop(Box::from_raw(animations));
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        if !animations.is_null() {
+            drop(Box::from_raw(animations));
+        }
     }
 }
 
 /// # Safety
 /// `animations` is a live handle or null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_light_animations_count(
     animations: *const NoolithLightAnimations,
 ) -> usize {
-    guard(0, || {
-        Ok(animations.as_ref().map_or(0, |a| a.library.items().len()))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0, || {
+            Ok(animations.as_ref().map_or(0, |a| a.library.items().len()))
+        })
+    }
 }
 
 /// Returns the index of an animation by name, in any case, or -1 if there is
@@ -73,24 +82,27 @@ pub unsafe extern "C" fn noolith_light_animations_count(
 ///
 /// # Safety
 /// `animations` is a live handle or null; `name` as [`NoolithStr::bytes`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_light_animations_index_of(
     animations: *const NoolithLightAnimations,
     name: NoolithStr,
 ) -> i32 {
-    guard(-1, || {
-        let Some(a) = animations.as_ref() else {
-            return Ok(-1);
-        };
-        let Some(found) = a.library.find(&name.game()) else {
-            return Ok(-1);
-        };
-        Ok(a.library
-            .items()
-            .iter()
-            .position(|item| std::ptr::eq(item, found))
-            .map_or(-1, |i| i as i32))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(-1, || {
+            let Some(a) = animations.as_ref() else {
+                return Ok(-1);
+            };
+            let Some(found) = a.library.find(&name.game()) else {
+                return Ok(-1);
+            };
+            Ok(a.library
+                .items()
+                .iter()
+                .position(|item| std::ptr::eq(item, found))
+                .map_or(-1, |i| i as i32))
+        })
+    }
 }
 
 /// Gives an animation. Its name lives in the handle until the handle's next
@@ -98,27 +110,30 @@ pub unsafe extern "C" fn noolith_light_animations_index_of(
 ///
 /// # Safety
 /// `animations` is a live handle; `out` is writable.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_light_animations_get(
     animations: *const NoolithLightAnimations,
     index: usize,
     out: *mut NoolithLightAnimation,
 ) -> bool {
-    guard(false, || {
-        let a = animations.as_ref().ok_or("no light animations")?;
-        let out = out.as_mut().ok_or("nowhere to put the animation")?;
-        let Some(item) = a.library.items().get(index) else {
-            return Ok(false);
-        };
-        let [name] = a.kept.keep([&item.name]);
-        *out = NoolithLightAnimation {
-            name,
-            fps: item.fps,
-            frame_count: item.frame_count,
-            key_count: item.keys.len(),
-        };
-        Ok(true)
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let a = animations.as_ref().ok_or("no light animations")?;
+            let out = out.as_mut().ok_or("nowhere to put the animation")?;
+            let Some(item) = a.library.items().get(index) else {
+                return Ok(false);
+            };
+            let [name] = a.kept.keep([&item.name]);
+            *out = NoolithLightAnimation {
+                name,
+                fps: item.fps,
+                frame_count: item.frame_count,
+                key_count: item.keys.len(),
+            };
+            Ok(true)
+        })
+    }
 }
 
 /// Gives an animation's keys to `each` in frame order.
@@ -126,24 +141,27 @@ pub unsafe extern "C" fn noolith_light_animations_get(
 /// # Safety
 /// `animations` is a live handle or null; `each` is null or callable with
 /// `user`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_light_animations_each_key(
     animations: *const NoolithLightAnimations,
     index: usize,
     each: NoolithEachLightKey,
     user: *mut c_void,
 ) {
-    guard((), || {
-        let (Some(a), Some(each)) = (animations.as_ref(), each) else {
-            return Ok(());
-        };
-        if let Some(item) = a.library.items().get(index) {
-            for (&frame, &color) in &item.keys {
-                each(user, frame, color);
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard((), || {
+            let (Some(a), Some(each)) = (animations.as_ref(), each) else {
+                return Ok(());
+            };
+            if let Some(item) = a.library.items().get(index) {
+                for (&frame, &color) in &item.keys {
+                    each(user, frame, color);
+                }
             }
-        }
-        Ok(())
-    })
+            Ok(())
+        })
+    }
 }
 
 /// Returns the colour at time t in seconds, looping (`CLAItem::CalculateRGB`),
@@ -151,18 +169,21 @@ pub unsafe extern "C" fn noolith_light_animations_each_key(
 ///
 /// # Safety
 /// `animations` is a live handle or null.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_light_animations_calculate(
     animations: *const NoolithLightAnimations,
     index: usize,
     t: f32,
 ) -> u32 {
-    guard(0xFFFF_FFFF, || {
-        Ok(animations
-            .as_ref()
-            .and_then(|a| a.library.items().get(index))
-            .map_or(0xFFFF_FFFF, |item| item.calculate(t)))
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(0xFFFF_FFFF, || {
+            Ok(animations
+                .as_ref()
+                .and_then(|a| a.library.items().get(index))
+                .map_or(0xFFFF_FFFF, |item| item.calculate(t)))
+        })
+    }
 }
 
 /// Gives the same colour as red, green, blue and alpha from 0 to 1. Returns
@@ -170,21 +191,24 @@ pub unsafe extern "C" fn noolith_light_animations_calculate(
 ///
 /// # Safety
 /// `animations` is a live handle or null; `rgba` is four writable floats.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn noolith_light_animations_color(
     animations: *const NoolithLightAnimations,
     index: usize,
     t: f32,
     rgba: *mut f32,
 ) -> bool {
-    guard(false, || {
-        let item = animations
-            .as_ref()
-            .and_then(|a| a.library.items().get(index));
-        let color = item.map_or([1.0; 4], |item| item.color(t));
-        if !rgba.is_null() {
-            std::slice::from_raw_parts_mut(rgba, 4).copy_from_slice(&color);
-        }
-        Ok(item.is_some())
-    })
+    // SAFETY: the callers keep to the `# Safety` section above.
+    unsafe {
+        guard(false, || {
+            let item = animations
+                .as_ref()
+                .and_then(|a| a.library.items().get(index));
+            let color = item.map_or([1.0; 4], |item| item.color(t));
+            if !rgba.is_null() {
+                std::slice::from_raw_parts_mut(rgba, 4).copy_from_slice(&color);
+            }
+            Ok(item.is_some())
+        })
+    }
 }

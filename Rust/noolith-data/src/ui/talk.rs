@@ -12,7 +12,7 @@
 use crate::cpp::max_f32;
 use crate::game::dialog::{Answer, Question};
 use crate::ui::controls::*;
-use crate::ui::core::{with_ui, Rect};
+use crate::ui::core::{Rect, with_ui};
 use crate::ui::dialog::*;
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;
@@ -160,15 +160,16 @@ fn add_new_answers(this: &dyn Window) {
                 name.set_text("");
             }
             let icon_path = format!("{}:msg_icon", path);
-            if xml.node_exist(&icon_path, 0) && !answer.texture.is_empty() {
-                if let Some(icon) = xml_init::create_static(&xml, &icon_path, Some(&*item), 0) {
-                    icon.init_texture(&answer.texture);
-                    let r = &answer.texture_rect;
-                    if r[2] - r[0] != 0.0 || r[3] - r[1] != 0.0 {
-                        icon.set_texture_rect(Rect::new(r[0], r[1], r[2], r[3]));
-                    }
-                    icon.set_stretch_texture(true);
+            if xml.node_exist(&icon_path, 0)
+                && !answer.texture.is_empty()
+                && let Some(icon) = xml_init::create_static(&xml, &icon_path, Some(&*item), 0)
+            {
+                icon.init_texture(&answer.texture);
+                let r = &answer.texture_rect;
+                if r[2] - r[0] != 0.0 || r[3] - r[1] != 0.0 {
+                    icon.set_texture_rect(Rect::new(r[0], r[1], r[2], r[3]));
                 }
+                icon.set_stretch_texture(true);
             }
         } else {
             if let Some(name) = &name {
@@ -482,7 +483,7 @@ impl TalkWnd {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::core::{load_ui, Context, FileSystem};
+    use crate::ui::core::{Context, FileSystem, load_ui};
 
     /// A talk of two questions: asking the first is answered and leaves the second,
     /// and asking the second ends the talk.

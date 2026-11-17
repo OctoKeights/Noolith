@@ -16,11 +16,11 @@
 use crate::cpp::{max_f32, min_f32, to_int};
 use crate::game::actor::ItemRef;
 use crate::game::combat::{
-    difficulty_name, hit_type_from_name, random_float, random_int, Difficulty, Hit, HitType,
+    Difficulty, Hit, HitType, difficulty_name, hit_type_from_name, random_float, random_int,
 };
 use crate::game::items::ItemCatalogue;
 use crate::game_materials::GameMaterial;
-use crate::ini::{get_item, item_count, Ini};
+use crate::ini::{Ini, get_item, item_count};
 use crate::text::{atof, clamp_f32, strtol};
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -146,10 +146,10 @@ struct PerConfig<T> {
 impl<T: Clone> PerConfig<T> {
     fn get(&mut self, ini: &Rc<Ini>, section: &str, read: impl FnOnce() -> T) -> T {
         let key = (Rc::as_ptr(ini) as usize, section.to_string());
-        if let Some((from, known)) = self.map.get(&key) {
-            if from.upgrade().is_some_and(|from| Rc::ptr_eq(&from, ini)) {
-                return known.clone();
-            }
+        if let Some((from, known)) = self.map.get(&key)
+            && from.upgrade().is_some_and(|from| Rc::ptr_eq(&from, ini))
+        {
+            return known.clone();
         }
         let value = read();
         self.map.insert(key, (Rc::downgrade(ini), value.clone()));
@@ -674,10 +674,10 @@ impl WeaponParams {
             if let Some(list) = ini.read_string(s, "scopes_sect") {
                 for part in list.split(',') {
                     let part = part.trim_matches(|c| c == ' ' || c == '\t');
-                    if !part.is_empty() {
-                        if let Some(name) = ini.read_string(part, "scope_name") {
-                            items.push(name.to_string());
-                        }
+                    if !part.is_empty()
+                        && let Some(name) = ini.read_string(part, "scope_name")
+                    {
+                        items.push(name.to_string());
                     }
                 }
             } else if let Some(name) = ini.read_string(s, "scope_name") {
@@ -1995,12 +1995,12 @@ impl Bullet {
             );
             self.density_mode = false;
         }
-        if dot(&n, &self.direction) < 0.0 {
-            if let Some(material) = material.filter(|m| m.density_factor > 0.0) {
-                self.density_mode = true;
-                self.density = material.density_factor;
-                self.density_start = *point;
-            }
+        if dot(&n, &self.direction) < 0.0
+            && let Some(material) = material.filter(|m| m.density_factor > 0.0)
+        {
+            self.density_mode = true;
+            self.density = material.density_factor;
+            self.density_start = *point;
         }
 
         let old_speed = self.speed;

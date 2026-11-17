@@ -11,6 +11,8 @@ fn main() {
     if lib || external {
         println!("cargo:rustc-cfg=has_luajit");
     } else {
-        println!("cargo:warning=neither NOOLITH_LUAJIT_LIB_DIR nor NOOLITH_LUAJIT_EXTERNAL is set: noolith-ffi is built without the script engine");
+        println!(
+            "cargo:warning=neither NOOLITH_LUAJIT_LIB_DIR nor NOOLITH_LUAJIT_EXTERNAL is set: noolith-ffi is built without the script engine"
+        );
     }
 }

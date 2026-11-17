@@ -177,7 +177,9 @@ fn write_file(path: &str, packets: &[Vec<u8>]) {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 7 {
-        eprintln!("usage: craft <640x480 4:2:0 video> <out: crafted.ogv> <out: dropped.ogv> <out: nokey.ogv> <out: toolong.ogv> <out: nomatrix.ogv>");
+        eprintln!(
+            "usage: craft <640x480 4:2:0 video> <out: crafted.ogv> <out: dropped.ogv> <out: nokey.ogv> <out: toolong.ogv> <out: nomatrix.ogv>"
+        );
         std::process::exit(2);
     }
     let packets = dump::demux(&std::fs::read(&args[1]).unwrap());

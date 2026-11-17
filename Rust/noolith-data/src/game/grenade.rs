@@ -7,9 +7,9 @@
 //! stands in the blast's way, and flies the fragments as bullets.
 
 use crate::cpp::{max_f32, to_int, to_u32};
-use crate::game::combat::{hit_type_from_name, random_float, HitType};
+use crate::game::combat::{HitType, hit_type_from_name, random_float};
 use crate::game::weapon::Shot;
-use crate::ini::{get_item, Ini};
+use crate::ini::{Ini, get_item};
 use crate::text::{atof, clamp_f32, is_space, strtof};
 use std::f32::consts::PI;
 

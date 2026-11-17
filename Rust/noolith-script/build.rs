@@ -20,7 +20,9 @@ fn main() {
         if external {
             println!("cargo:rustc-cfg=has_luajit");
         } else {
-            println!("cargo:warning=NOOLITH_LUAJIT_LIB_DIR is not set: noolith-script is built without LuaJIT (empty)");
+            println!(
+                "cargo:warning=NOOLITH_LUAJIT_LIB_DIR is not set: noolith-script is built without LuaJIT (empty)"
+            );
         }
         return;
     };
@@ -32,7 +34,9 @@ fn main() {
         if external {
             println!("cargo:rustc-cfg=has_luajit");
         } else {
-            println!("cargo:warning=no LuaJIT library in {dir}: noolith-script is built without LuaJIT (empty)");
+            println!(
+                "cargo:warning=no LuaJIT library in {dir}: noolith-script is built without LuaJIT (empty)"
+            );
         }
         return;
     };

@@ -24,7 +24,7 @@ use noolith_data::cpp::{f64_to_int, f64_to_u32};
 use noolith_data::text::{from_game_bytes, to_game_bytes};
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::ffi::{c_int, c_void, CStr};
+use std::ffi::{CStr, c_int, c_void};
 use std::rc::Rc;
 
 /// What every server class's script object holds.
@@ -123,18 +123,22 @@ const SPAWN_INIS_TABLE: &CStr = c"noolith.spawn_inis";
 
 /// Pushes a table of the registry, made weak (`mode`) the first time.
 unsafe fn weak_table(l: *mut lua_State, name: &CStr, mode: &CStr) {
-    lua_getfield(l, LUA_REGISTRYINDEX, name.as_ptr());
-    if lua_istable(l, -1) {
-        return;
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        lua_getfield(l, LUA_REGISTRYINDEX, name.as_ptr());
+        if lua_istable(l, -1) {
+            return;
+        }
+        lua_pop(l, 1);
+        lua_newtable(l);
+        lua_newtable(l);
+        lua_pushstring(l, mode.as_ptr());
+        lua_setfield(l, -2, c"__mode".as_ptr());
+        lua_setmetatable(l, -2);
+        lua_pushvalue(l, -1);
+        lua_setfield(l, LUA_REGISTRYINDEX, name.as_ptr());
     }
-    lua_pop(l, 1);
-    lua_newtable(l);
-    lua_newtable(l);
-    lua_pushstring(l, mode.as_ptr());
-    lua_setfield(l, -2, c"__mode".as_ptr());
-    lua_setmetatable(l, -2);
-    lua_pushvalue(l, -1);
-    lua_setfield(l, LUA_REGISTRYINDEX, name.as_ptr());
 }
 
 fn key(object: &ServerRef) -> *mut c_void {
@@ -186,14 +190,13 @@ impl Core {
         else {
             return Fvector::default();
         };
-        if on_level {
-            if let Some(level) = graphs
+        if on_level
+            && let Some(level) = graphs
                 .level(&level_name)
                 .filter(|level| level.valid_vertex_id(level_vertex))
-            {
-                let p = level.position(level_vertex);
-                return Fvector::new(p[0], p[1], p[2]);
-            }
+        {
+            let p = level.position(level_vertex);
+            return Fvector::new(p[0], p[1], p[2]);
         }
         Fvector::new(point[0], point[1], point[2])
     }
@@ -223,21 +226,13 @@ fn object(stack: &Stack, index: i32) -> Result<ServerRef, String> {
 fn object_of(stack: &Stack, index: i32, kind: Kind) -> Result<ServerRef, String> {
     let o = object(stack, index)?;
     let fits = o.try_borrow().is_ok_and(|o| o.kind.is(kind));
-    if fits {
-        Ok(o)
-    } else {
-        Err(QUIET.to_string())
-    }
+    if fits { Ok(o) } else { Err(QUIET.to_string()) }
 }
 
 fn trader(stack: &Stack) -> Result<ServerRef, String> {
     let o = object(stack, 1)?;
     let fits = o.try_borrow().is_ok_and(|o| o.kind.is_trader());
-    if fits {
-        Ok(o)
-    } else {
-        Err(QUIET.to_string())
-    }
+    if fits { Ok(o) } else { Err(QUIET.to_string()) }
 }
 
 fn packet(stack: &Stack, index: i32) -> Result<ScriptPacket, String> {
@@ -272,7 +267,7 @@ fn quietly(result: Result<i32, String>) -> Result<i32, String> {
 }
 
 macro_rules! f {
-    ($body:expr) => {
+    ($body:expr_2021) => {
         |s: &mut Stack| -> Result<i32, String> {
             let body: fn(&mut Stack) -> Result<i32, String> = $body;
             quietly(body(s))
@@ -339,7 +334,7 @@ fn init<const K: u16>(s: &mut Stack) -> Result<i32, String> {
 
 /// A function that asks the object something as class `K`.
 macro_rules! asks {
-    ($name:ident, $o:ident, $level:ident, $answer:expr, $push:ident) => {
+    ($name:ident, $o:ident, $level:ident, $answer:expr_2021, $push:ident) => {
         fn $name<const K: u16>(s: &mut Stack) -> Result<i32, String> {
             let Ok(o) = object(s, 1) else { return Ok(0) };
             let answer = {
@@ -451,15 +446,14 @@ fn on_unregister<const K: u16>(s: &mut Stack) -> Result<i32, String> {
         let o = o.borrow();
         (o.id, o.group_id, o.in_simulator)
     };
-    if group_id != 0xFFFF && in_simulator {
-        if let Some(alife) = s.core().and_then(|core| core.alife()) {
-            if let Some(squad) = alife
-                .object(group_id)
-                .filter(|squad| squad.borrow().kind.is(Kind::Group))
-            {
-                alife.group_unregister_member(&squad, id);
-            }
-        }
+    if group_id != 0xFFFF
+        && in_simulator
+        && let Some(alife) = s.core().and_then(|core| core.alife())
+        && let Some(squad) = alife
+            .object(group_id)
+            .filter(|squad| squad.borrow().kind.is(Kind::Group))
+    {
+        alife.group_unregister_member(&squad, id);
     }
     Ok(0)
 }
@@ -557,11 +551,15 @@ fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
 }
 
 unsafe extern "C-unwind" fn squad_members_iterator(l: *mut lua_State) -> c_int {
-    let index = lua_tonumber(l, lua_upvalueindex(2)) as c_int;
-    lua_rawgeti(l, lua_upvalueindex(1), index);
-    lua_pushnumber(l, f64::from(index + 1));
-    lua_replace(l, lua_upvalueindex(2));
-    1
+    // SAFETY: the callers pass a live Lua state, as every function on the Lua side
+    // has.
+    unsafe {
+        let index = lua_tonumber(l, lua_upvalueindex(2)) as c_int;
+        lua_rawgeti(l, lua_upvalueindex(1), index);
+        lua_pushnumber(l, f64::from(index + 1));
+        lua_replace(l, lua_upvalueindex(2));
+        1
+    }
 }
 
 /// `sim_squad_scripted:squad_members()`: an iterator over {id = member id,

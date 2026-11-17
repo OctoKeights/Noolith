@@ -341,10 +341,10 @@ fn quoted_value(text: &[u8], key: &str, colon: bool, from: usize) -> Option<(Vec
         }
         if matched && text.get(pos) == Some(&b'"') {
             let begin = pos + 1;
-            if let Some(length) = text[begin..].iter().position(|&c| c == b'"') {
-                if length > 0 {
-                    return Some((text[begin..begin + length].to_vec(), begin + length + 1));
-                }
+            if let Some(length) = text[begin..].iter().position(|&c| c == b'"')
+                && length > 0
+            {
+                return Some((text[begin..begin + length].to_vec(), begin + length + 1));
             }
         }
         start = at + 1;
