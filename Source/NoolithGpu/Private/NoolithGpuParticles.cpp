@@ -1,8 +1,5 @@
 #include "NoolithGpu.h"
 
-#include "NoolithData/Particles.h"
-#include "NoolithData/ParticlesGpu.h"
-
 #include "DataDrivenShaderPlatformInfo.h"
 #include "GlobalShader.h"
 #include "HAL/IConsoleManager.h"
@@ -16,16 +13,13 @@
 #include "TextureResource.h"
 
 #include <array>
-#include <vector>
 
 static TAutoConsoleVariable<int32> CVarNoolithGpuParticles(
 	TEXT("noolith.GpuParticles"), 1,
 	TEXT("Simulate the games' particle effects on the graphics card (0 = on the CPU). Takes effect for effects started afterwards."));
 
-namespace NoolithGpuParticles
+namespace NoolithGpuParticlesRender
 {
-	namespace G = noolith::gpu;
-
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint>, Defs)
 		SHADER_PARAMETER_RDG_BUFFER_SRV(StructuredBuffer<uint4>, Actions)
@@ -53,7 +47,7 @@ namespace NoolithGpuParticles
 	END_SHADER_PARAMETER_STRUCT()
 
 	// Shader Model 6 only: the kernels rely on DXC (barriers in loops whose bounds live in group
-	// shared memory). On older cards the CPU simulation (NoolithData/Particles.h) is used.
+	// shared memory). On older cards the CPU simulation (the core's NoolithParticlePlayer) is used.
 	static bool ShouldCompile(const FGlobalShaderPermutationParameters& Parameters)
 	{
 		return IsFeatureLevelSupported(Parameters.Platform, ERHIFeatureLevel::SM6);
@@ -64,7 +58,7 @@ namespace NoolithGpuParticles
 	{                                                                                                          \
 	public:                                                                                                    \
 		DECLARE_GLOBAL_SHADER(Class);                                                                          \
-		using FParameters = NoolithGpuParticles::FParameters;                                                  \
+		using FParameters = NoolithGpuParticlesRender::FParameters;                                            \
 		SHADER_USE_PARAMETER_STRUCT(Class, FGlobalShader);                                                     \
 		static bool ShouldCompilePermutation(const FGlobalShaderPermutationParameters& P) { return ShouldCompile(P); } \
 	};                                                                                                         \
@@ -216,12 +210,12 @@ namespace NoolithGpuParticles
 		Base.CellTris = GraphBuilder.CreateSRV(UploadStatic(GraphBuilder, CellTris, TEXT("Noolith.ParticleCellTris"), F.CellTris.Get()));
 		Base.Tris = GraphBuilder.CreateSRV(UploadStatic(GraphBuilder, Tris, TEXT("Noolith.ParticleTris"), F.Tris.Get()));
 
-		Base.Emitters = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Emitters, 4, F.Emitters * G::EmitterDwords, TEXT("Noolith.ParticleEmitters")));
+		Base.Emitters = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Emitters, 4, F.Emitters * NOOLITH_GPU_EMITTER_DWORDS, TEXT("Noolith.ParticleEmitters")));
 		Base.ActionStates = GraphBuilder.CreateUAV(Persistent(GraphBuilder, ActionStates, 4, F.ActionStates, TEXT("Noolith.ParticleActionStates")));
-		Base.Particles = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Particles, 16, F.Slots * G::ParticleVecs, TEXT("Noolith.Particles")));
-		Base.Players = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Players, 4, F.PlayerCount * G::PlayerDwords, TEXT("Noolith.ParticlePlayers")));
-		Base.Items = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Items, 4, F.Items * G::ItemDwords, TEXT("Noolith.ParticleItems")));
-		Base.Pools = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Pools, 4, F.Pools * G::PoolDwords, TEXT("Noolith.ParticlePools")));
+		Base.Particles = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Particles, 16, F.Slots * NOOLITH_GPU_PARTICLE_VECS, TEXT("Noolith.Particles")));
+		Base.Players = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Players, 4, F.PlayerCount * NOOLITH_GPU_PLAYER_DWORDS, TEXT("Noolith.ParticlePlayers")));
+		Base.Items = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Items, 4, F.Items * NOOLITH_GPU_ITEM_DWORDS, TEXT("Noolith.ParticleItems")));
+		Base.Pools = GraphBuilder.CreateUAV(Persistent(GraphBuilder, Pools, 4, F.Pools * NOOLITH_GPU_POOL_DWORDS, TEXT("Noolith.ParticlePools")));
 		FRDGBufferRef StatusRDG = Persistent(GraphBuilder, StatusBuffer, 4, F.PlayerCount, TEXT("Noolith.ParticleStatus"));
 		Base.Status = GraphBuilder.CreateUAV(StatusRDG);
 
@@ -312,39 +306,13 @@ bool NoolithGpuParticlesAvailable()
 		return false;
 	}
 	FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIFeatureLevel);
-	return ShaderMap && TShaderMapRef<NoolithGpuParticles::FEffectCS>(ShaderMap).IsValid() &&
-		TShaderMapRef<NoolithGpuParticles::FPlayerCS>(ShaderMap).IsValid();
+	return ShaderMap && TShaderMapRef<NoolithGpuParticlesRender::FEffectCS>(ShaderMap).IsValid() &&
+		TShaderMapRef<NoolithGpuParticlesRender::FPlayerCS>(ShaderMap).IsValid();
 }
 
 struct FNoolithGpuParticles::FImpl
 {
-	std::shared_ptr<const noolith::ParticleLibrary> Library;
-	bool bLibraryDirty = false;
-	noolith::gpu::ParticleAllocators Alloc;
-	TArray<NoolithGpuParticles::FUint4> Writes;
-	struct FCommand
-	{
-		uint32 Ops = 0, MS = 0;
-		float M[16] = {};
-		FVector3f Velocity = FVector3f::ZeroVector;
-	};
-	TMap<uint32, FCommand> Commands;
-	TArray<uint32> CommandOrder;
-	TMap<uint32, noolith::gpu::ParticlePlayerLayout> Live;
-	TMap<uint32, noolith::gpu::ParticleCollisionRegion> Regions;
-	bool bRegionsDirty = false;
-	TMap<uint32, uint64> Created; // frame each live player was made
-	TSet<uint32> Fresh;           // made since the last Flush: run once so its sprites start hidden
-	uint64 Frame = 1;
-	TSharedRef<NoolithGpuParticles::FState, ESPMode::ThreadSafe> State = MakeShared<NoolithGpuParticles::FState, ESPMode::ThreadSafe>();
-
-	void AddWrites(const std::vector<noolith::gpu::ParticleWrite>& In)
-	{
-		for (const noolith::gpu::ParticleWrite& W : In)
-		{
-			Writes.Add({W.buffer, W.dword, W.value, 0u});
-		}
-	}
+	TSharedRef<NoolithGpuParticlesRender::FState, ESPMode::ThreadSafe> State = MakeShared<NoolithGpuParticlesRender::FState, ESPMode::ThreadSafe>();
 };
 
 FNoolithGpuParticles::FNoolithGpuParticles() : Impl(MakeUnique<FImpl>()) {}
@@ -355,245 +323,74 @@ FNoolithGpuParticles::~FNoolithGpuParticles()
 	ENQUEUE_RENDER_COMMAND(NoolithParticlesRelease)([State = Impl->State](FRHICommandListImmediate&) {});
 }
 
-void FNoolithGpuParticles::SetLibrary(std::shared_ptr<const noolith::ParticleLibrary> Library)
+bool FNoolithGpuParticles::IsPlaying(uint32 Player, uint64 CreatedFrame) const
 {
-	if (Library != Impl->Library)
-	{
-		Impl->Library = MoveTemp(Library);
-		Impl->bLibraryDirty = true;
-	}
-}
-
-bool FNoolithGpuParticles::CreatePlayer(const FString& Name, uint32 Seed, noolith::gpu::ParticlePlayerLayout& Out)
-{
-	if (!Impl->Library)
+	if (CreatedFrame == 0)
 	{
 		return false;
 	}
-	std::vector<noolith::gpu::ParticleWrite> W;
-	if (!noolith::gpu::BuildParticlePlayer(*Impl->Library, TCHAR_TO_UTF8(*Name), Seed, Impl->Alloc, Out, W))
-	{
-		return false;
-	}
-	Impl->AddWrites(W);
-	Impl->Live.Add(Out.player, Out);
-	Impl->Created.Add(Out.player, Impl->Frame);
-	Impl->Fresh.Add(Out.player);
-	return true;
-}
-
-void FNoolithGpuParticles::DestroyPlayer(const noolith::gpu::ParticlePlayerLayout& Layout)
-{
-	if (Layout.player == noolith::gpu::None || !Impl->Live.Contains(Layout.player))
-	{
-		return;
-	}
-	// Its ranges go back (a new player that gets them writes all of its records afresh).
-	Impl->Commands.Remove(Layout.player);
-	Impl->CommandOrder.Remove(Layout.player);
-	Impl->Fresh.Remove(Layout.player);
-	if (Impl->Regions.Remove(Layout.player) > 0)
-	{
-		Impl->bRegionsDirty = true;
-	}
-	Impl->Live.Remove(Layout.player);
-	Impl->Created.Remove(Layout.player);
-	noolith::gpu::FreeParticlePlayer(Impl->Alloc, Layout);
-}
-
-void FNoolithGpuParticles::Command(uint32 Player, uint32 Ops, uint32 MS, const float M[16], const FVector3f& Velocity)
-{
-	FImpl::FCommand* C = Impl->Commands.Find(Player);
-	if (!C)
-	{
-		C = &Impl->Commands.Add(Player);
-		Impl->CommandOrder.Add(Player);
-	}
-	C->Ops |= Ops;
-	if (Ops & noolith::gpu::CMD_ON_FRAME)
-	{
-		C->MS = MS;
-	}
-	if (Ops & noolith::gpu::CMD_UPDATE_PARENT)
-	{
-		FMemory::Memcpy(C->M, M, sizeof(C->M));
-		C->Velocity = Velocity;
-	}
-	if (Ops & noolith::gpu::CMD_STOP)
-	{
-		C->Ops = (C->Ops & ~noolith::gpu::CMD_STOP_DEFERRED) | (Ops & noolith::gpu::CMD_STOP_DEFERRED);
-	}
-}
-
-void FNoolithGpuParticles::SetRegion(const noolith::gpu::ParticlePlayerLayout& Layout, const noolith::gpu::ParticleCollisionRegion* Region)
-{
-	if (Region)
-	{
-		Impl->Regions.Add(Layout.player, *Region);
-	}
-	else
-	{
-		Impl->Regions.Remove(Layout.player);
-	}
-	Impl->bRegionsDirty = true;
-}
-
-bool FNoolithGpuParticles::IsPlaying(uint32 Player) const
-{
-	const uint64* Created = Impl->Created.Find(Player);
-	if (!Created)
-	{
-		return false;
-	}
-	NoolithGpuParticles::FState& State = *Impl->State;
+	NoolithGpuParticlesRender::FState& State = *Impl->State;
 	FScopeLock Lock(&State.Lock);
-	if (State.StatusFrame <= *Created || !State.Status.IsValidIndex(static_cast<int32>(Player)))
+	if (State.StatusFrame <= CreatedFrame || !State.Status.IsValidIndex(static_cast<int32>(Player)))
 	{
 		return true; // not reported since it was made
 	}
 	return State.Status[Player] != 0;
 }
 
-uint32 FNoolithGpuParticles::SlotCount() const
+void FNoolithGpuParticles::Poll()
 {
-	return Impl->Alloc.slots.Size();
+	ENQUEUE_RENDER_COMMAND(NoolithParticlesPoll)([State = Impl->State](FRHICommandListImmediate&) { State->Poll(); });
 }
 
-void FNoolithGpuParticles::Flush(FTextureRenderTargetResource* Target, bool bForceRender)
+namespace NoolithGpuParticlesRender
 {
-	namespace G = noolith::gpu;
-	FImpl& I = *Impl;
-	TSharedPtr<NoolithGpuParticles::FFrame, ESPMode::ThreadSafe> F = MakeShared<NoolithGpuParticles::FFrame, ESPMode::ThreadSafe>();
-	F->Frame = I.Frame++;
-	F->bForceRender = bForceRender;
+	/** One of the frame's lists: Count records the size of T (a dword, four of them, four floats...), copied. */
+	template <typename T>
+	static TArray<T> Copied(const void* Data, size_t Count)
+	{
+		TArray<T> Out;
+		if (Data && Count > 0)
+		{
+			Out.SetNumUninitialized(static_cast<int32>(Count));
+			FMemory::Memcpy(Out.GetData(), Data, Count * sizeof(T));
+		}
+		return Out;
+	}
+}
 
-	if (I.bLibraryDirty && I.Library)
+void FNoolithGpuParticles::Run(const NoolithGpuParticleFrame& In, FTextureRenderTargetResource* Target)
+{
+	using namespace NoolithGpuParticlesRender;
+	TSharedPtr<FFrame, ESPMode::ThreadSafe> F = MakeShared<FFrame, ESPMode::ThreadSafe>();
+	F->Frame = In.frame;
+	F->bForceRender = In.force_render;
+	if (In.has_tables)
 	{
-		I.bLibraryDirty = false;
-		const G::ParticleTables T = G::BuildParticleTables(*I.Library);
-		F->Defs = MakeShared<TArray<uint32>>(TArray<uint32>(T.defs.data(), static_cast<int32>(T.defs.size())));
-		F->Actions = MakeShared<TArray<NoolithGpuParticles::FUint4>>(TArray<NoolithGpuParticles::FUint4>(T.actions.data(), static_cast<int32>(T.actions.size())));
-		F->NoisePerm = MakeShared<TArray<int32>>(TArray<int32>(T.noisePerm.data(), static_cast<int32>(T.noisePerm.size())));
-		F->NoiseGrad = MakeShared<TArray<FVector4f>>();
-		for (const auto& Gr : T.noiseGrad)
-		{
-			F->NoiseGrad->Add(FVector4f(Gr[0], Gr[1], Gr[2], Gr[3]));
-		}
+		F->Defs = MakeShared<TArray<uint32>>(Copied<uint32>(In.defs, In.def_count));
+		F->Actions = MakeShared<TArray<FUint4>>(Copied<FUint4>(In.actions, In.action_count));
+		F->NoisePerm = MakeShared<TArray<int32>>(Copied<int32>(In.noise_perm, In.noise_perm_count));
+		F->NoiseGrad = MakeShared<TArray<FVector4f>>(Copied<FVector4f>(In.noise_grad, In.noise_grad_count));
 	}
-	if (I.bRegionsDirty)
+	if (In.has_regions)
 	{
-		I.bRegionsDirty = false;
-		G::ParticleCollisionTables T;
-		uint32 Index = 0;
-		for (const TPair<uint32, G::ParticleCollisionRegion>& Pair : I.Regions)
-		{
-			G::AppendCollisionRegion(Pair.Value, T);
-			if (const G::ParticlePlayerLayout* L = I.Live.Find(Pair.Key))
-			{
-				for (uint32 e = 0; e < L->mainEmitters; ++e)
-				{
-					I.Writes.Add({G::W_EMITTERS, (L->emitterFirst + e) * G::EmitterDwords + G::E_REGION, Index, 0u});
-				}
-			}
-			++Index;
-		}
-		// players that lost theirs
-		for (const TPair<uint32, G::ParticlePlayerLayout>& Pair : I.Live)
-		{
-			if (!I.Regions.Contains(Pair.Key) && Pair.Value.collides)
-			{
-				for (uint32 e = 0; e < Pair.Value.mainEmitters; ++e)
-				{
-					I.Writes.Add({G::W_EMITTERS, (Pair.Value.emitterFirst + e) * G::EmitterDwords + G::E_REGION, G::None, 0u});
-				}
-			}
-		}
-		F->Regions = MakeShared<TArray<uint32>>(TArray<uint32>(T.regions.data(), static_cast<int32>(T.regions.size())));
-		F->Cells = MakeShared<TArray<FUintVector2>>();
-		for (const auto& C : T.cells)
-		{
-			F->Cells->Add(FUintVector2(C[0], C[1]));
-		}
-		F->CellTris = MakeShared<TArray<uint32>>(TArray<uint32>(T.cellTris.data(), static_cast<int32>(T.cellTris.size())));
-		F->Tris = MakeShared<TArray<FVector4f>>();
-		for (const auto& Tr : T.tris)
-		{
-			F->Tris->Add(FVector4f(Tr[0], Tr[1], Tr[2], Tr[3]));
-		}
+		F->Regions = MakeShared<TArray<uint32>>(Copied<uint32>(In.regions, In.region_count));
+		F->Cells = MakeShared<TArray<FUintVector2>>(Copied<FUintVector2>(In.cells, In.cell_count));
+		F->CellTris = MakeShared<TArray<uint32>>(Copied<uint32>(In.cell_tris, In.cell_tri_count));
+		F->Tris = MakeShared<TArray<FVector4f>>(Copied<FVector4f>(In.tris, In.tri_count));
 	}
-
-	std::vector<std::array<uint32, 4>> Packed;
-	auto Run = [&](uint32 Player) {
-		if (const G::ParticlePlayerLayout* L = I.Live.Find(Player))
-		{
-			F->Players.Add(Player);
-			for (uint32 e = 0; e < L->emitterCount; ++e)
-			{
-				(e < L->mainEmitters ? F->Effects : F->Children).Add(L->emitterFirst + e);
-			}
-		}
-	};
-	for (uint32 Player : I.CommandOrder)
-	{
-		const FImpl::FCommand& C = I.Commands[Player];
-		G::PackParticleCommand(Player, C.Ops, C.MS, C.M, {C.Velocity.X, C.Velocity.Y, C.Velocity.Z}, Packed);
-		Run(Player);
-		I.Fresh.Remove(Player);
-	}
-	for (uint32 Player : I.Fresh)
-	{
-		Run(Player);
-	}
-	I.Fresh.Reset();
-	if (bForceRender)
-	{
-		F->Effects.Reset();
-		F->Children.Reset();
-		for (const TPair<uint32, G::ParticlePlayerLayout>& Pair : I.Live)
-		{
-			for (uint32 e = 0; e < Pair.Value.emitterCount; ++e)
-			{
-				(e < Pair.Value.mainEmitters ? F->Effects : F->Children).Add(Pair.Value.emitterFirst + e);
-			}
-		}
-	}
-	F->Commands.Reserve(static_cast<int32>(Packed.size()));
-	for (const auto& P : Packed)
-	{
-		F->Commands.Add(P);
-	}
-	// One write per dword (WriteCS runs them in parallel): the last one counts.
-	{
-		TMap<uint64, int32> Last;
-		Last.Reserve(I.Writes.Num());
-		for (int32 i = 0; i < I.Writes.Num(); ++i)
-		{
-			Last.Add((uint64(I.Writes[i][0]) << 32) | I.Writes[i][1], i);
-		}
-		F->Writes.Reserve(Last.Num());
-		for (int32 i = 0; i < I.Writes.Num(); ++i)
-		{
-			if (Last[(uint64(I.Writes[i][0]) << 32) | I.Writes[i][1]] == i)
-			{
-				F->Writes.Add(I.Writes[i]);
-			}
-		}
-	}
-	I.Writes.Reset();
-	I.Commands.Reset();
-	I.CommandOrder.Reset();
-	F->Emitters = I.Alloc.emitters.Size();
-	F->ActionStates = I.Alloc.actionStates.Size();
-	F->Slots = I.Alloc.slots.Size();
-	F->PlayerCount = I.Alloc.players.Size();
-	F->Items = I.Alloc.items.Size();
-	F->Pools = I.Alloc.pools.Size();
-	if (!F->Defs && F->Writes.Num() == 0 && F->Commands.Num() == 0 && !bForceRender)
-	{
-		ENQUEUE_RENDER_COMMAND(NoolithParticlesPoll)([State = I.State](FRHICommandListImmediate&) { State->Poll(); });
-		return;
-	}
-	ENQUEUE_RENDER_COMMAND(NoolithParticlesFrame)([State = I.State, F, Target](FRHICommandListImmediate& RHICmdList)
+	F->Players = Copied<uint32>(In.players, In.player_count);
+	F->Effects = Copied<uint32>(In.effects, In.effect_count);
+	F->Children = Copied<uint32>(In.children, In.child_count);
+	F->Commands = Copied<FUint4>(In.commands, In.command_count);
+	F->Writes = Copied<FUint4>(In.writes, In.write_count);
+	F->Emitters = In.emitters;
+	F->ActionStates = In.action_states;
+	F->Slots = In.slots;
+	F->PlayerCount = In.player_records;
+	F->Items = In.items;
+	F->Pools = In.pools;
+	ENQUEUE_RENDER_COMMAND(NoolithParticlesFrame)([State = Impl->State, F, Target](FRHICommandListImmediate& RHICmdList)
 	{
 		State->Run(RHICmdList, *F, Target);
 	});

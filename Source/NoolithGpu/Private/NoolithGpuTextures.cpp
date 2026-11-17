@@ -92,22 +92,30 @@ namespace NoolithGpuTextures
 		uint32 Width, Height, WordOffset, Words;
 	};
 
+	/** A job as the render thread keeps it: its pixels copied (the converter's go with its call). */
+	struct FJob
+	{
+		NoolithGpuTextureJob Info = {}; // Info.rgba isn't kept: use Rgba
+		TArray<uint8> Rgba;
+	};
+
 	/** Runs the whole job on the render thread; fills Result. */
-	static bool Run(FRHICommandListImmediate& RHICmdList, const noolith::GpuTextureJob& Job, noolith::GpuTextureResult& Result)
+	static bool Run(FRHICommandListImmediate& RHICmdList, const FJob& Work, FNoolithGpuTextureResult& Result)
 	{
 		FGlobalShaderMap* ShaderMap = GetGlobalShaderMap(GMaxRHIFeatureLevel);
 		if (!ShaderMap)
 		{
 			return false;
 		}
-		const uint32 Format = static_cast<uint32>(Job.format);
-		const uint32 BlockWords = (Job.format == noolith::PixelFormat::BC1 || Job.format == noolith::PixelFormat::BC4) ? 2 : 4;
+		const NoolithGpuTextureJob& Job = Work.Info;
+		const uint32 Format = Job.format; // NOOLITH_PIXEL_*, as the shader numbers them
+		const uint32 BlockWords = (Job.format == NOOLITH_PIXEL_BC1 || Job.format == NOOLITH_PIXEL_BC4) ? 2 : 4;
 		const uint32 TopW = Job.width * Job.scale, TopH = Job.height * Job.scale;
 
 		// The mip chain, as the CPU version makes it.
 		TArray<FMipInfo> Mips;
 		uint32 W = TopW, H = TopH, Words = 0;
-		for (uint32 M = 0; M < Job.mipCount; ++M)
+		for (uint32 M = 0; M < Job.mip_count; ++M)
 		{
 			const uint32 Count = ((W + 3) / 4) * ((H + 3) / 4) * BlockWords;
 			Mips.Add({W, H, Words, Count});
@@ -122,7 +130,7 @@ namespace NoolithGpuTextures
 
 		FRDGBuilder GraphBuilder(RHICmdList);
 		FRDGBufferRef Source = GraphBuilder.CreateBuffer(FRDGBufferDesc::CreateStructuredDesc(sizeof(uint32), Job.width * Job.height), TEXT("Noolith.TextureSource"));
-		GraphBuilder.QueueBufferUpload(Source, Job.rgba.data(), Job.rgba.size(), ERDGInitialDataFlags::NoCopy);
+		GraphBuilder.QueueBufferUpload(Source, Work.Rgba.GetData(), static_cast<uint64>(Work.Rgba.Num()), ERDGInitialDataFlags::NoCopy);
 
 		auto Image = [&GraphBuilder](uint32 Width, uint32 Height, const TCHAR* Name)
 		{
@@ -200,19 +208,19 @@ namespace NoolithGpuTextures
 		{
 			return false;
 		}
-		Result.width = TopW;
-		Result.height = TopH;
-		Result.data.assign(Data, Data + Words * sizeof(uint32));
+		Result.Width = TopW;
+		Result.Height = TopH;
+		Result.Data = TArray<uint8>(Data, static_cast<int32>(Words * sizeof(uint32)));
 		Readback.Unlock();
-		Result.mips.clear();
+		Result.Mips.Reset();
 		for (const FMipInfo& Mip : Mips)
 		{
-			noolith::NtexMip Out;
+			NoolithNtexMip Out = {};
 			Out.width = Mip.Width;
 			Out.height = Mip.Height;
 			Out.depth = 1;
-			Out.dataSize = static_cast<std::uint64_t>(Mip.Words) * sizeof(uint32);
-			Result.mips.push_back(Out);
+			Out.data_size = static_cast<uint64>(Mip.Words) * sizeof(uint32);
+			Result.Mips.Add(Out);
 		}
 		return true;
 	}
@@ -224,9 +232,9 @@ bool NoolithGpuTexturesAvailable()
 		GMaxRHIFeatureLevel >= ERHIFeatureLevel::SM5 && !IsRunningCommandlet();
 }
 
-bool NoolithGpuEnhanceTexture(const noolith::GpuTextureJob& Job, noolith::GpuTextureResult& Result)
+bool NoolithGpuEnhanceTexture(const NoolithGpuTextureJob& Job, FNoolithGpuTextureResult& Result)
 {
-	if (!NoolithGpuTexturesAvailable() || Job.width == 0 || Job.height == 0 || Job.rgba.size() != static_cast<size_t>(Job.width) * Job.height * 4)
+	if (!NoolithGpuTexturesAvailable() || Job.width == 0 || Job.height == 0 || !Job.rgba)
 	{
 		return false;
 	}
@@ -236,14 +244,16 @@ bool NoolithGpuEnhanceTexture(const noolith::GpuTextureJob& Job, noolith::GpuTex
 
 	struct FState
 	{
-		noolith::GpuTextureJob Job;
-		noolith::GpuTextureResult Result;
+		NoolithGpuTextures::FJob Job;
+		FNoolithGpuTextureResult Result;
 		bool bOk = false;
 		FEvent* Done = FPlatformProcess::GetSynchEventFromPool(true);
 		~FState() { FPlatformProcess::ReturnSynchEventToPool(Done); }
 	};
 	TSharedRef<FState, ESPMode::ThreadSafe> State = MakeShared<FState, ESPMode::ThreadSafe>();
-	State->Job = Job;
+	State->Job.Info = Job;
+	State->Job.Info.rgba = nullptr;
+	State->Job.Rgba = TArray<uint8>(Job.rgba, static_cast<int32>(static_cast<size_t>(Job.width) * Job.height * 4));
 
 	auto Enqueue = [State]()
 	{
