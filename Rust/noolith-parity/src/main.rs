@@ -1206,15 +1206,11 @@ fn dump_mesh(seed: &str) -> Vec<u8> {
             }
             let n = [unit(), unit(), unit()];
             let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            for k in 0..3 {
-                v.normal[k] = if length > 0.001 {
-                    n[k] / length
-                } else if k == 2 {
-                    1.0
-                } else {
-                    0.0
-                };
-            }
+            v.normal = if length > 0.001 {
+                n.map(|c| c / length)
+            } else {
+                [0.0, 0.0, 1.0]
+            };
             v.uv0 = [unit() * 4.0, unit() * 4.0];
             v.uv1 = v.uv0;
             for k in 0..4 {
@@ -1517,8 +1513,8 @@ fn dump_texture(seed: &str) -> Vec<u8> {
         } else {
             let row = legacy[layout - 15];
             put(&mut f, 80, row[0]);
-            for k in 1..6 {
-                put(&mut f, 84 + k * 4, row[k]);
+            for (k, &value) in row.iter().enumerate().skip(1) {
+                put(&mut f, 84 + k * 4, value);
             }
         }
         put(&mut f, 112, caps[(next() % 8) as usize]);
@@ -2363,8 +2359,8 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
             ];
             let row = &LEGACY[layout - 3];
             put(&mut f, 80, row[0]);
-            for k in 1..6 {
-                put(&mut f, 84 + k * 4, row[k]);
+            for (k, &value) in row.iter().enumerate().skip(1) {
+                put(&mut f, 84 + k * 4, value);
             }
         }
         let mut faces = 1u32;
@@ -4220,16 +4216,16 @@ fn made_up_sections(
     let mut text = String::new();
     for i in 0..count {
         text += &format!("[{prefix}{i}]");
-        if i > 0 && next() % 3 == 0 {
+        if i > 0 && next().is_multiple_of(3) {
             text += &format!(":{prefix}{}", next() % i);
         }
         text += "\n";
         for line in lines {
-            if next() % one_in != 0 {
+            if !next().is_multiple_of(one_in) {
                 continue;
             }
             text += line;
-            if next() % 8 != 0 {
+            if !next().is_multiple_of(8) {
                 text += &format!(" = {}", made_up_value(next));
             }
             text += "\n";
@@ -5463,20 +5459,20 @@ fn dump_combat_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
             .read_string(name, "damage")
             .map_or(Vec::new(), bones_of);
         // Some have a rank, some a body with its own armour, some boosters.
-        if next() % 3 == 0 {
+        if next().is_multiple_of(3) {
             entity.rank_immunity = (1 + next() % 8) as f32 / 4.0;
         }
-        if !protections.is_empty() && next() % 3 == 0 {
+        if !protections.is_empty() && next().is_multiple_of(3) {
             entity.bone_armor = Some(Rc::clone(
                 &protections[(next() % protections.len() as u32) as usize],
             ));
         }
-        if next() % 4 == 0 {
+        if next().is_multiple_of(4) {
             entity.rules.boost_immunity[(next() % 12) as usize] = 0.25;
             entity.rules.boost_protection[(next() % 12) as usize] = 0.125;
         }
         for _ in 0..24 {
-            if next() % 3 != 0 {
+            if !next().is_multiple_of(3) {
                 let mut hit = Hit {
                     kind: kind_of(next() % 12),
                     ..Hit::default()
@@ -5484,15 +5480,15 @@ fn dump_combat_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
                 hit.power = (next() % 120) as f32 / 400.0;
                 hit.armor_piercing = (next() % 60) as f32 / 100.0;
                 hit.bone = pick(&names);
-                hit.aim_bullet = next() % 2 == 0;
-                hit.add_wound = next() % 4 != 0;
+                hit.aim_bullet = next().is_multiple_of(2);
+                hit.add_wound = !next().is_multiple_of(4);
                 hit.who = next() % 1000;
                 let mut outfit = None;
                 let mut helmet = None;
-                if !armors.is_empty() && next() % 3 == 0 {
+                if !armors.is_empty() && next().is_multiple_of(3) {
                     outfit = Some((next() % armors.len() as u32) as usize);
                 }
-                if !armors.is_empty() && next() % 4 == 0 {
+                if !armors.is_empty() && next().is_multiple_of(4) {
                     helmet = Some((next() % armors.len() as u32) as usize);
                 }
                 // One piece of armour is not worn twice.
@@ -6032,12 +6028,12 @@ fn dump_zone_state(data: &[u8], version: u16, out: &mut Vec<u8>) {
     }
     out.extend_from_slice(
         format!(
-            " object {} {} {} {} {} {} {} shapes {} at {} [{failed}]\n",
+            " object {} {} {} {} {:08x} {} {} shapes {} at {} [{failed}]\n",
             object.graph_id,
             num(object.distance),
             object.node_id,
             object.flags,
-            format!("{:08x}", crc32(&to_game_bytes(&object.custom_data))),
+            crc32(&to_game_bytes(&object.custom_data)),
             object.story_id,
             object.spawn_story_id,
             shapes.len(),
@@ -6307,7 +6303,8 @@ fn dump_shape_seed(seed: &str) -> Vec<u8> {
             *p = exact(200);
         }
         for a in &mut angles {
-            *a = (next() % 629) as f32 / 100.0 - 3.14;
+            // Hundredths from -3.14 to 3.14, as the C++ dump makes them.
+            *a = (next() % 629) as f32 / 100.0 - 314.0 / 100.0;
         }
         shapes.set_transform(&position, &angles);
     }
@@ -6331,9 +6328,9 @@ fn dump_shape_seed(seed: &str) -> Vec<u8> {
                 matrix[axis * 4] = (1 + next() % 10) as f32;
             }
             if kind < 3 {
-                for k in 0..9 {
+                for (k, value) in matrix.iter_mut().enumerate().take(9) {
                     if k % 4 != 0 {
-                        matrix[k] = exact(4);
+                        *value = exact(4);
                     }
                 }
             }
@@ -7084,7 +7081,7 @@ fn dump_game_graph(g: &GameGraph, out: &mut Vec<u8>) {
         for id in g.find_path_through(
             v,
             w,
-            Some(&|id| g.vertices()[id as usize].vertex_types[0] % 3 != 0 || id == w),
+            Some(&|id| !g.vertices()[id as usize].vertex_types[0].is_multiple_of(3) || id == w),
         ) {
             add_u32(&mut through, id);
         }
@@ -7324,7 +7321,7 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
             for storey in 0..floors[c as usize] {
                 let (x, z) = (c / rows, c % rows);
                 let mut links = [0u32; 4];
-                for side in 0..4 {
+                for (side, link) in links.iter_mut().enumerate() {
                     let nx = if side == 0 {
                         x.wrapping_sub(1)
                     } else if side == 1 {
@@ -7340,17 +7337,17 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
                         z
                     };
                     let chance = next() % 50;
-                    links[side] = (1u32 << bits) - 1;
+                    *link = (1u32 << bits) - 1;
                     if nx < columns
                         && nz < rows
                         && floors[(nx * rows + nz) as usize] != 0
                         && chance >= 5
                     {
-                        links[side] = first[(nx * rows + nz) as usize]
+                        *link = first[(nx * rows + nz) as usize]
                             + (chance % 2) * (floors[(nx * rows + nz) as usize] - 1);
                     }
                     if chance == 0 {
-                        links[side] = count + 3;
+                        *link = count + 3;
                     }
                 }
                 let mut packed = vec![0u8; link_bytes];
@@ -7520,8 +7517,8 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
             f32(&mut f, sane(16.0));
         }
         if version >= 9 {
-            for l in 0..levels as usize {
-                let table = make_cross(level_vertices[l], count);
+            for (l, &vertices) in level_vertices.iter().enumerate().take(levels as usize) {
+                let table = make_cross(vertices, count);
                 u32(
                     &mut f,
                     table.len() as u32
@@ -7556,8 +7553,8 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
         level_vertices.push(vertices);
     }
     let mut cross_files: Vec<Vec<u8>> = Vec::new();
-    for l in 0..levels as usize {
-        let bare = make_cross(level_vertices[l], 20);
+    for &vertices in level_vertices.iter().take(levels as usize) {
+        let bare = make_cross(vertices, 20);
         let mut chunked = Vec::new();
         let shape = next() % 8;
         if shape != 0 {
@@ -7670,7 +7667,7 @@ fn dump_walk_on(graph: &LevelGraph, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
         let mut walker = LevelWalker::default();
         walker.place(graph, &at, heading);
         let mut to = from;
-        if next() % 5 == 0 {
+        if next().is_multiple_of(5) {
             to = next() % count;
         } else {
             let steps = 1 + next() % 120;
@@ -7684,7 +7681,7 @@ fn dump_walk_on(graph: &LevelGraph, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
         let mut target = graph.position(to);
         target[0] += offset();
         target[2] += offset();
-        let given = next() % 2 == 0;
+        let given = next().is_multiple_of(2);
         let straight = LevelWalker::straight(graph, walker.vertex(), walker.position(), &target);
         let found = walker.go_to(
             graph,
@@ -7724,7 +7721,7 @@ fn dump_walk_on(graph: &LevelGraph, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
                 .as_bytes(),
             );
         }
-        if next() % 4 == 0 {
+        if next().is_multiple_of(4) {
             walker.stop();
             walker.update(graph, 0.5, speed, turn);
             let p = walker.position();
@@ -8148,21 +8145,21 @@ fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut 
         // The spawn: a sphere mostly, now and then more shapes or boxes.
         let mut spawn = ZoneSpawnState::default();
         let mut shape_count = 1;
-        if next() % 6 == 0 {
+        if next().is_multiple_of(6) {
             shape_count = 2 + next() % 2;
         }
-        if made_up && next() % 25 == 0 {
+        if made_up && next().is_multiple_of(25) {
             shape_count = 0;
         }
         for i in 0..shape_count {
             let mut shape = SpawnShape::default();
             let form = next() % 4;
             let mut size = (1 + next() % 12) as f32 * 0.5;
-            if made_up && next() % 12 == 0 {
+            if made_up && next().is_multiple_of(12) {
                 size = 0.0;
             }
             let mut offset = [0.0f32; 3];
-            if i > 0 || next() % 4 == 0 {
+            if i > 0 || next().is_multiple_of(4) {
                 for v in &mut offset {
                     *v = ((next() % 9) as i32 - 4) as f32 * 0.5;
                 }
@@ -8174,7 +8171,7 @@ fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut 
                 shape.kind = SpawnShapeType::Box;
                 let height = (1 + next() % 6) as f32 * 0.5;
                 let depth = (1 + next() % 12) as f32 * 0.5;
-                let shear = if next() % 3 == 0 {
+                let shear = if next().is_multiple_of(3) {
                     (next() % 5) as f32 * 0.25
                 } else {
                     0.0
@@ -8197,7 +8194,7 @@ fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut 
             spawn.shapes.push(shape);
         }
         spawn.max_power = (next() % 300) as f32 * 0.01;
-        if next() % 5 == 0 {
+        if next().is_multiple_of(5) {
             spawn.enabled_time = 1 + next() % 3;
             spawn.disabled_time = 1 + next() % 3;
             spawn.start_time_shift = next() % 4;
@@ -8209,7 +8206,7 @@ fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut 
         for v in &mut position {
             *v = ((next() % 2001) as i32 - 1000) as f32 * 0.1;
         }
-        if next() % 3 == 0 {
+        if next().is_multiple_of(3) {
             for v in &mut angles {
                 *v = ((next() % 629) as i32 - 314) as f32 * 0.01;
             }
@@ -8237,7 +8234,7 @@ fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut 
         for (i, o) in objects.iter_mut().enumerate() {
             o.id = i as u32 + 1;
             let bits = next();
-            if i == 0 && bits % 4 != 0 {
+            if i == 0 && !bits.is_multiple_of(4) {
                 o.actor = true;
                 o.creature = true;
                 o.alive = true;
@@ -8260,7 +8257,7 @@ fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut 
             let dt = STEPS[(next() % 10) as usize];
             let mut nearby: Vec<ZoneObject> = Vec::new();
             for o in &mut objects {
-                if step == 0 || next() % 4 == 0 {
+                if step == 0 || next().is_multiple_of(4) {
                     let mut offset = [0.0f32; 3];
                     for v in &mut offset {
                         *v = ((next() % 3001) as i32 - 1500) as f32 * 0.001 * reach;
@@ -8273,14 +8270,14 @@ fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut 
                     o.centre[1] += o.radius;
                     o.speed = (next() % 500) as f32 * 0.01;
                 }
-                if o.alive && !o.actor && next() % 40 == 0 {
+                if o.alive && !o.actor && next().is_multiple_of(40) {
                     o.alive = false;
                 }
-                if next() % 8 != 0 {
+                if !next().is_multiple_of(8) {
                     nearby.push(*o);
                 }
             }
-            if step == 0 || next() % 8 == 0 {
+            if step == 0 || next().is_multiple_of(8) {
                 for k in 0..3 {
                     camera[k] =
                         position[k] + ((next() % 3001) as i32 - 1500) as f32 * 0.004 * reach;
@@ -8948,7 +8945,7 @@ fn dump_weapons_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, made_up: bool, out:
         item.borrow_mut().condition = (40 + next() % 61) as f32 * 0.01;
         if !params.ammo_classes.is_empty() {
             item.borrow_mut().ammo_type = (next() % (params.ammo_classes.len() as u32 + 1)) as i32;
-            if next() % 8 == 0 {
+            if next().is_multiple_of(8) {
                 item.borrow_mut().ammo_type -= 1;
             }
         }
@@ -9017,8 +9014,8 @@ fn dump_weapons_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, made_up: bool, out:
             );
             ctx.difficulty =
                 Difficulty::from_index((next() % 4) as i32).unwrap_or(Difficulty::Stalker);
-            ctx.actor = next() % 4 != 0;
-            ctx.ready = next() % 8 != 0;
+            ctx.actor = !next().is_multiple_of(4);
+            ctx.ready = !next().is_multiple_of(8);
             let dt = STEPS[(next() % 5) as usize];
             time += dt;
             ctx.time = time;
@@ -9072,11 +9069,11 @@ fn dump_weapons_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, made_up: bool, out:
                 out.extend_from_slice(format!(" sum {sum}").as_bytes());
             }
             out.push(b'\n');
-            if frame.shots.is_empty() || next() % 2 != 0 {
+            if frame.shots.is_empty() || !next().is_multiple_of(2) {
                 continue;
             }
             // One of its bullets flown, and stopped by something on its way.
-            ballistics.shadow_of_chernobyl = next() % 6 == 0;
+            ballistics.shadow_of_chernobyl = next().is_multiple_of(6);
             let mut bullet = Bullet::new(&frame.shots[0], &ballistics);
             let meets = 1 + next() % 3;
             for leg in 0..6u32 {
@@ -9112,13 +9109,13 @@ fn dump_weapons_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, made_up: bool, out:
                     shoot_factor: SHOOT_FACTORS[(next() % 5) as usize],
                     ..GameMaterial::default()
                 };
-                material.density_factor = if next() % 3 == 0 { 0.5 } else { 0.0 };
-                material.flags = if next() % 4 == 0 {
+                material.density_factor = if next().is_multiple_of(3) { 0.5 } else { 0.0 };
+                material.flags = if next().is_multiple_of(4) {
                     GameMaterial::NO_RICOCHET
                 } else {
                     0
                 };
-                let bare = next() % 5 == 0;
+                let bare = next().is_multiple_of(5);
                 let impact =
                     bullet.hit_surface(&point, &normal, if bare { None } else { Some(&material) });
                 let hit = bullet.make_hit(&impact, "bip01_spine");
@@ -9186,12 +9183,12 @@ fn typed_weapon_value(kind: char, n: u32) -> String {
         'f' => fixed2(n % 400),
         'p' => fixed2(n % 101),
         'n' => (n % 60).to_string(),
-        'b' => if n % 2 == 0 { "on" } else { "off" }.to_string(),
+        'b' => if n.is_multiple_of(2) { "on" } else { "off" }.to_string(),
         's' => format!("fx\\{}", n % 3),
         'h' => HITS[(n % 6) as usize].to_string(),
         '4' => {
             let mut text = format!("{}, {}", fixed2(n % 100), fixed2((n >> 4) % 100));
-            if n % 3 != 0 {
+            if !n.is_multiple_of(3) {
                 text += &format!(", {}, {}", fixed2((n >> 8) % 100), fixed2((n >> 12) % 100));
             }
             text
@@ -9210,7 +9207,7 @@ fn typed_weapon_value(kind: char, n: u32) -> String {
         'k' => (n % 3).to_string(),
         'w' => {
             let mut text = format!("snd\\{}", n % 4);
-            if n % 3 != 0 {
+            if !n.is_multiple_of(3) {
                 text += &format!(", {}", fixed2((n >> 4) % 100));
                 if n % 3 != 1 {
                     text += &format!(", {}", fixed2((n >> 8) % 50));
@@ -9625,7 +9622,7 @@ fn dump_actor_of(
         let section = &pool[(r % pool.len() as u32) as usize];
         out.extend_from_slice(format!(" op{what}").as_bytes());
         let same_as = |name: &str| all.iter().filter(|i| i.borrow().section == name).count();
-        if actor.condition.is_dead() && pick % 4 == 0 {
+        if actor.condition.is_dead() && pick.is_multiple_of(4) {
             // Back on its feet, so the rest of the run has someone to happen to.
             actor.condition.health = 0.5;
             out.extend_from_slice(b" revived");
@@ -9697,7 +9694,7 @@ fn dump_actor_of(
             );
             out.extend_from_slice(format!(" {}", actor.use_quick_slot(index) as i32).as_bytes());
         } else if what == 7 {
-            if r % 3 == 0 {
+            if r.is_multiple_of(3) {
                 out.extend_from_slice(
                     format!(" drop {}", actor.drop_item(item.as_ref()) as i32).as_bytes(),
                 );
@@ -11012,7 +11009,11 @@ fn dump_characters_of(
         escape(
             &library.pick(
                 id,
-                Some(&|who: &str| (who.chars().count() as u32).wrapping_add(salt) % 3 == 0),
+                Some(&|who: &str| {
+                    (who.chars().count() as u32)
+                        .wrapping_add(salt)
+                        .is_multiple_of(3)
+                }),
                 Some(&|_n: i32| (salt % 7) as i32 - 1),
             ),
             out,
@@ -11021,7 +11022,11 @@ fn dump_characters_of(
         escape(
             &library.pick(
                 id,
-                Some(&|who: &str| (who.chars().count() as u32).wrapping_add(salt) % 2 == 0),
+                Some(&|who: &str| {
+                    (who.chars().count() as u32)
+                        .wrapping_add(salt)
+                        .is_multiple_of(2)
+                }),
                 Some(&|n: i32| (salt % n as u32) as i32),
             ),
             out,
@@ -11318,9 +11323,9 @@ impl DialogHost for DumpDialogHost<'_> {
         phrase: &str,
         next_phrase: &str,
     ) -> bool {
-        let holds = crc_number(&format!("{function}{phrase}{next_phrase}")).wrapping_add(self.salt)
-            % 4
-            != 0;
+        let holds = !crc_number(&format!("{function}{phrase}{next_phrase}"))
+            .wrapping_add(self.salt)
+            .is_multiple_of(4);
         self.log.extend_from_slice(b" pre(");
         escape(function, &mut self.log);
         self.log
@@ -11356,12 +11361,12 @@ impl DialogHost for DumpDialogHost<'_> {
                 caption: "given".to_string(),
                 text: function.to_string(),
                 texture: "ui_icon".to_string(),
-                texture_rect: if self.salt % 2 == 0 {
+                texture_rect: if self.salt.is_multiple_of(2) {
                     Some([1.0, 2.0, 3.0, 4.0])
                 } else {
                     None
                 },
-                template_name: if self.salt % 3 == 0 {
+                template_name: if self.salt.is_multiple_of(3) {
                     ""
                 } else {
                     "own_template"
@@ -11374,7 +11379,10 @@ impl DialogHost for DumpDialogHost<'_> {
     }
 
     fn phrase_text(&mut self, function: &str, speaker: u16, dialog: &str, phrase: &str) -> String {
-        if crc_number(function).wrapping_add(self.salt) % 9 == 0 {
+        if crc_number(function)
+            .wrapping_add(self.salt)
+            .is_multiple_of(9)
+        {
             return String::new();
         }
         format!("{function}:{speaker}:{dialog}:{phrase}")
@@ -11396,15 +11404,17 @@ impl DialogHost for DumpDialogHost<'_> {
         escape(function, &mut self.log);
         self.log.push(b')');
         let shape = crc_number(function);
-        if shape % 7 == 0 {
+        if shape.is_multiple_of(7) {
             return; // A function that adds nothing.
         }
         dialog.add_phrase("init_0", "0", "", NO_GOODWILL);
         if let Some(answer) = dialog.add_phrase("", "1", "0", (shape % 5) as i32 * 10) {
             answer.script.add_give_info("init_told");
-            answer
-                .script
-                .set_script_text(if shape % 3 == 0 { "scripts.text" } else { "" });
+            answer.script.set_script_text(if shape.is_multiple_of(3) {
+                "scripts.text"
+            } else {
+                ""
+            });
         }
         if let Some(other) = dialog.add_phrase("init_2", "2", "0", 5) {
             other.script.add_dont_has_info("init_told");
@@ -11413,8 +11423,11 @@ impl DialogHost for DumpDialogHost<'_> {
         if let Some(last) = dialog.add_phrase("init_3", "3", "1", NO_GOODWILL) {
             last.finalizer = true;
             last.script.add_action("scripts.bye");
-            last.script
-                .add_precondition(if shape % 2 == 0 { "scripts.may" } else { "" });
+            last.script.add_precondition(if shape.is_multiple_of(2) {
+                "scripts.may"
+            } else {
+                ""
+            });
             last.script.add_has_info("init_told");
             last.script.add_disable_info("init_told");
         }
@@ -11686,14 +11699,14 @@ fn dump_dialogs_of(
                 break;
             }
             let pick = next();
-            let question = if pick % 11 == 0 {
+            let question = if pick.is_multiple_of(11) {
                 "not offered".to_string()
             } else {
                 talk.questions()[((pick >> 4) % talk.questions().len() as u32) as usize]
                     .id
                     .clone()
             };
-            if pick % 13 == 0 {
+            if pick.is_multiple_of(13) {
                 talk.need_update_questions();
             }
             let asked = talk.ask(&mut host, &question);
@@ -11702,7 +11715,7 @@ fn dump_dialogs_of(
             out.extend_from_slice(format!(" {} |", asked as i32).as_bytes());
             out.append(&mut host.log);
             out.push(b'\n');
-            if pick % 7 == 0 && talk.active() {
+            if pick.is_multiple_of(7) && talk.active() {
                 talk.add_iconed_message("", "money", "ui_money", Some(&[0.5, 0.0, 0.0, 9.0]), "");
             }
             talk.update(&mut library, &mut host);
@@ -11897,8 +11910,8 @@ fn dump_talk_wnd_of(
             Some(session.clone()),
             "Me",
             "Them",
-            (starts >> 8) % 4 == 0,
-            (starts >> 10) % 2 == 0,
+            (starts >> 8).is_multiple_of(4),
+            (starts >> 10).is_multiple_of(2),
         );
         report();
         let mut step = 0;
@@ -11922,10 +11935,10 @@ fn dump_talk_wnd_of(
                     .on_keyboard_action(2 + ((pick >> 4) % 10) as i32, ui_msg::WINDOW_KEY_PRESSED);
                 say(&format!("  key {}\n", handled as i32));
             } else if what == 4 {
-                if (pick >> 4) % 3 == 0 {
+                if (pick >> 4).is_multiple_of(3) {
                     let handled = wnd.on_keyboard_action(
                         1,
-                        if (pick >> 6) % 2 != 0 {
+                        if !(pick >> 6).is_multiple_of(2) {
                             ui_msg::WINDOW_KEY_PRESSED
                         } else {
                             ui_msg::WINDOW_KEY_RELEASED
@@ -11934,7 +11947,7 @@ fn dump_talk_wnd_of(
                     say(&format!("  escape {}\n", handled as i32));
                 }
             } else if what == 5 {
-                if let Some(button) = wnd.find_child(if (pick >> 4) % 2 == 0 {
+                if let Some(button) = wnd.find_child(if (pick >> 4).is_multiple_of(2) {
                     "button"
                 } else {
                     "button_exit"
@@ -11947,14 +11960,26 @@ fn dump_talk_wnd_of(
                         0.5f32,
                         0.0,
                         0.0,
-                        if (pick >> 8) % 2 == 0 { 9.0 } else { 0.0 },
+                        if (pick >> 8).is_multiple_of(2) {
+                            9.0
+                        } else {
+                            0.0
+                        },
                     ];
                     session.talk.borrow_mut().add_iconed_message(
-                        if (pick >> 4) % 2 == 0 { "" } else { "st_ok" },
+                        if (pick >> 4).is_multiple_of(2) {
+                            ""
+                        } else {
+                            "st_ok"
+                        },
                         "money",
-                        if (pick >> 7) % 2 == 0 { "ui_money" } else { "" },
+                        if (pick >> 7).is_multiple_of(2) {
+                            "ui_money"
+                        } else {
+                            ""
+                        },
                         Some(&rect),
-                        if (pick >> 5) % 3 == 0 {
+                        if (pick >> 5).is_multiple_of(3) {
                             "iconed_answer_item"
                         } else if (pick >> 5) % 3 == 1 {
                             ""
@@ -12011,47 +12036,47 @@ fn dump_talk_wnd_made_up(
     let tb = next();
     let tw = next();
     let mut layout = String::from("<w>");
-    if (tb >> 0) % 4 != 0 {
+    if !tb.is_multiple_of(4) {
         layout += "<main x=\"100\" y=\"50\" width=\"800\" height=\"650\"/>";
     }
-    if (tb >> 2) % 4 != 0 {
+    if !(tb >> 2).is_multiple_of(4) {
         layout += "<top_background x=\"0\" y=\"0\" width=\"800\" height=\"400\"><texture>box</texture></top_background>";
     }
-    if (tb >> 4) % 4 != 0 {
+    if !(tb >> 4).is_multiple_of(4) {
         layout += "<frame_top x=\"10\" y=\"10\" width=\"780\" height=\"380\"/>";
     }
-    if (tb >> 6) % 4 != 0 {
+    if !(tb >> 6).is_multiple_of(4) {
         layout += "<frame_bottom x=\"10\" y=\"400\" width=\"780\" height=\"200\"/>";
     }
-    if (tb >> 8) % 4 != 0 {
+    if !(tb >> 8).is_multiple_of(4) {
         layout += "<frame_line_window x=\"12\" y=\"12\" width=\"776\" height=\"376\" vertical=\"1\"><texture>ln</texture></frame_line_window><frame_line_window x=\"12\" y=\"402\" width=\"776\" height=\"196\" vertical=\"1\"><texture>ln</texture></frame_line_window>";
     }
-    if (tb >> 10) % 4 != 0 {
+    if !(tb >> 10).is_multiple_of(4) {
         layout += "<answers_list x=\"5\" y=\"5\" width=\"760\" height=\"360\" always_show_scroll=\"1\" vert_interval=\"2\"/>";
     }
-    if (tb >> 12) % 4 != 0 {
+    if !(tb >> 12).is_multiple_of(4) {
         layout += "<questions_list x=\"5\" y=\"5\" width=\"760\" height=\"180\" always_show_scroll=\"0\"/>";
     }
-    if (tb >> 14) % 4 != 0 {
+    if !(tb >> 14).is_multiple_of(4) {
         layout += "<button x=\"600\" y=\"610\" width=\"80\" height=\"20\"><texture>btn</texture><text>st_ok</text></button>";
     }
-    if (tb >> 16) % 4 != 0 {
+    if !(tb >> 16).is_multiple_of(4) {
         layout += "<button_exit x=\"700\" y=\"610\" width=\"80\" height=\"20\"><texture>btn</texture></button_exit>";
     }
-    if (tb >> 18) % 4 != 0 {
+    if !(tb >> 18).is_multiple_of(4) {
         layout += "<actor_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\" min_height=\"18\" bottom_footer=\"4\"><name_caption x=\"0\" y=\"0\" width=\"100\" height=\"16\"><text font=\"letterica16\" color=\"green\"/></name_caption><content_text x=\"110\" y=\"0\" width=\"300\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></actor_answer_item>";
     }
-    if (tb >> 20) % 4 != 0 {
+    if !(tb >> 20).is_multiple_of(4) {
         layout += "<other_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"20\"><content_text x=\"110\" y=\"2\" width=\"400\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></other_answer_item>";
     }
-    if (tb >> 22) % 4 != 0 {
+    if !(tb >> 22).is_multiple_of(4) {
         layout += "<iconed_answer_item x=\"0\" y=\"0\" width=\"700\" height=\"40\" min_height=\"40\"><msg_icon x=\"0\" y=\"0\" width=\"40\" height=\"40\"/><name_caption x=\"50\" y=\"0\" width=\"100\" height=\"16\"/><content_text x=\"50\" y=\"0\" width=\"300\" height=\"16\" complex_mode=\"1\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></iconed_answer_item>";
     }
-    if tw % 6 != 0 {
+    if !tw.is_multiple_of(6) {
         layout += &format!("<question_item x=\"0\" y=\"0\" width=\"700\" height=\"20\" min_height=\"16\"><num_text x=\"0\" y=\"0\" width=\"20\" height=\"16\"><text font=\"letterica16\"/></num_text><content_text x=\"25\" y=\"0\" width=\"{}\" height=\"16\"><text font=\"letterica16\" complex_mode=\"1\"/></content_text></question_item>", 60 + (tw >> 3) % 400);
     }
     layout += "</w>";
-    if next() % 13 != 0 {
+    if !next().is_multiple_of(13) {
         more.insert("configs/ui/talk.xml".to_string(), layout.clone());
     }
     more.insert(
@@ -12088,7 +12113,7 @@ fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
     let portion_count = next() % 8;
     for _ in 0..portion_count {
         let n = next();
-        if n % 9 == 0 {
+        if n.is_multiple_of(9) {
             infos += "<info_portion>";
         } else {
             infos += &format!(
@@ -12099,7 +12124,7 @@ fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
         for k in 0..(n >> 8) % 3 {
             infos += &format!("<dialog>d{}</dialog>", (n >> (10 + 3 * k)) % 7);
         }
-        if (n >> 17) % 3 == 0 {
+        if (n >> 17).is_multiple_of(3) {
             infos += "<disable>i1</disable><task>t</task><article>a</article><article_disable>b</article_disable><action>scripts.got</action>";
         }
         infos += "</info_portion>\n";
@@ -12109,7 +12134,7 @@ fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
     let dialog_count = 1 + next() % 8;
     for i in 0..dialog_count {
         let n = next();
-        let id = if n % 6 == 0 {
+        let id = if n.is_multiple_of(6) {
             "hello_dialog".to_string()
         } else {
             format!("d{}", (n >> 3) % 7)
@@ -12119,20 +12144,20 @@ fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
         } else {
             talks += &format!("<dialog id=\"{id}\"");
         }
-        if (n >> 6) % 3 == 0 {
+        if (n >> 6).is_multiple_of(3) {
             talks += &format!(" priority=\"{}\"", ((n >> 8) % 9) as i32 - 3);
         }
         talks += ">";
-        if (n >> 12) % 4 == 0 {
+        if (n >> 12).is_multiple_of(4) {
             talks += &format!("<caption>cap_{i}</caption>");
         }
-        if (n >> 14) % 4 == 0 {
+        if (n >> 14).is_multiple_of(4) {
             talks += &format!(
                 "<has_info>{}</has_info>",
                 INFO_NAMES[((n >> 16) % 6) as usize]
             );
         }
-        if (n >> 19) % 5 == 0 {
+        if (n >> 19).is_multiple_of(5) {
             talks += &format!(
                 "<precondition>{}</precondition>",
                 FUNCTIONS[((n >> 21) % 5) as usize]
@@ -12147,25 +12172,29 @@ fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
             for p in 0..phrases {
                 let a = next();
                 let b = next();
-                let pid = if p == 0 && a % 12 != 0 { 0 } else { a % 8 };
+                let pid = if p == 0 && !a.is_multiple_of(12) {
+                    0
+                } else {
+                    a % 8
+                };
                 if a % 19 == 3 {
                     talks += "<phrase>";
                 } else {
                     talks += &format!("<phrase id=\"{pid}\">");
                 }
-                if (a >> 5) % 4 != 0 {
+                if !(a >> 5).is_multiple_of(4) {
                     talks += &format!("<text>t_{i}_{p}</text>");
                 }
-                if (a >> 7) % 6 == 0 {
+                if (a >> 7).is_multiple_of(6) {
                     talks += &format!(
                         "<script_text>{}</script_text>",
                         FUNCTIONS[((a >> 9) % 5) as usize]
                     );
                 }
-                if (a >> 12) % 3 == 0 {
+                if (a >> 12).is_multiple_of(3) {
                     talks += &format!("<goodwill>{}</goodwill>", ((a >> 14) % 9) as i32 * 10 - 30);
                 }
-                if (a >> 18) % 5 == 0 {
+                if (a >> 18).is_multiple_of(5) {
                     talks += "<is_final>1</is_final>";
                 }
                 for k in 0..b % 4 {
@@ -12175,38 +12204,38 @@ fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
                         (b >> (2 + 3 * k)) % 8
                     );
                 }
-                if (b >> 12) % 4 == 0 {
+                if (b >> 12).is_multiple_of(4) {
                     talks += &format!(
                         "<has_info>{}</has_info>",
                         INFO_NAMES[((b >> 14) % 6) as usize]
                     );
                 }
-                if (b >> 17) % 5 == 0 {
+                if (b >> 17).is_multiple_of(5) {
                     talks += &format!(
                         "<dont_has_info>{}</dont_has_info>",
                         INFO_NAMES[((b >> 19) % 6) as usize]
                     );
                 }
-                if (b >> 22) % 2 == 0 {
+                if (b >> 22).is_multiple_of(2) {
                     talks += &format!(
                         "<give_info>{}</give_info>",
                         INFO_NAMES[((a >> 20) % 6) as usize]
                     );
                 }
-                if (a >> 23) % 2 == 0 {
+                if (a >> 23).is_multiple_of(2) {
                     talks += &format!(
                         "<disable_info>{}</disable_info>",
                         INFO_NAMES[((b >> 9) % 6) as usize]
                     );
                 }
                 let c = next();
-                if c % 3 == 0 {
+                if c.is_multiple_of(3) {
                     talks += &format!(
                         "<precondition>{}</precondition>",
                         FUNCTIONS[((c >> 2) % 5) as usize]
                     );
                 }
-                if (c >> 5) % 3 == 0 {
+                if (c >> 5).is_multiple_of(3) {
                     talks += &format!(
                         "<action>{}{}</action>",
                         FUNCTIONS[((c >> 7) % 5) as usize],
@@ -12221,10 +12250,10 @@ fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
     }
     files.insert("gameplay/talks.xml".to_string(), talks + "</xml>");
     let mut text = String::new();
-    if next() % 10 != 0 {
+    if !next().is_multiple_of(10) {
         text += "[dialogs]\nfiles = talks, missing\n";
     }
-    if next() % 6 != 0 {
+    if !next().is_multiple_of(6) {
         text += "[info_portions]\nfiles = infos\n";
     }
     let read = |path: &str| files.get(path).cloned();
@@ -12319,7 +12348,7 @@ impl TaskHost for DumpTaskHost {
         for b in to_game_bytes(story_name) {
             sum = sum.wrapping_mul(31).wrapping_add(u32::from(b));
         }
-        if sum % 7 == 0 {
+        if sum.is_multiple_of(7) {
             NO_TASK_OBJECT
         } else {
             (sum % 500) as u16
@@ -12468,8 +12497,11 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
     let function_at = |n: u32| function_pool[n as usize % function_pool.len()].clone();
 
     let slots = next();
-    manager.allow_multiple_tasks(slots % 2 == 0);
-    host.say(&format!("slots {}\n", if slots % 2 == 0 { 2 } else { 1 }));
+    manager.allow_multiple_tasks(slots.is_multiple_of(2));
+    host.say(&format!(
+        "slots {}\n",
+        if slots.is_multiple_of(2) { 2 } else { 1 }
+    ));
     // The tasks the scripts build.
     let mut built: Vec<TaskRef> = Vec::new();
     let built_count = next() % 5;
@@ -12479,45 +12511,47 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
         let mut task = GameTask::new();
         task.id = format!("built{}", n % 3);
         task.priority = (((n >> 2) % 7) as i32 - 1) as u32;
-        if (n >> 5) % 3 != 0 {
+        if !(n >> 5).is_multiple_of(3) {
             task.root.kind = TaskType((n >> 7) % 5);
         }
         task.root.title = format!("title{i}");
-        if (n >> 10) % 2 == 0 {
+        if (n >> 10).is_multiple_of(2) {
             task.root.complete_infos.push(info_at(n >> 11));
         }
-        if (n >> 14) % 3 == 0 {
+        if (n >> 14).is_multiple_of(3) {
             task.root.fail_infos.push(info_at(n >> 16));
         }
-        if (n >> 19) % 3 == 0 {
+        if (n >> 19).is_multiple_of(3) {
             task.root.complete_functions.push(function_at(n >> 21));
         }
-        if m % 3 == 0 {
+        if m.is_multiple_of(3) {
             task.root.fail_functions.push(function_at(m >> 2));
         }
-        if (m >> 5) % 2 == 0 {
+        if (m >> 5).is_multiple_of(2) {
             task.root.infos_on_complete.push("i1".to_string());
         }
-        if (m >> 6) % 2 == 0 {
+        if (m >> 6).is_multiple_of(2) {
             task.root.infos_on_fail.push("i2".to_string());
         }
-        if (m >> 7) % 2 == 0 {
-            task.root.functions_on_complete.push(if (m >> 8) % 4 == 0 {
-                String::new()
-            } else {
-                "scripts.done".to_string()
-            });
+        if (m >> 7).is_multiple_of(2) {
+            task.root
+                .functions_on_complete
+                .push(if (m >> 8).is_multiple_of(4) {
+                    String::new()
+                } else {
+                    "scripts.done".to_string()
+                });
         }
-        if (m >> 10) % 2 == 0 {
+        if (m >> 10).is_multiple_of(2) {
             task.root
                 .functions_on_fail
                 .push("scripts.failed".to_string());
         }
-        if (m >> 11) % 2 == 0 {
+        if (m >> 11).is_multiple_of(2) {
             task.root.map_location = "built_location".to_string();
         }
-        if (m >> 12) % 3 != 0 {
-            task.root.map_object_id = if (m >> 14) % 4 == 0 {
+        if !(m >> 12).is_multiple_of(3) {
+            task.root.map_object_id = if (m >> 14).is_multiple_of(4) {
                 0xFFFF
             } else {
                 ((m >> 16) % 90) as u16
@@ -12527,20 +12561,21 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
         let objectives = (m >> 23) % 4;
         for k in 0..objectives {
             let q = next();
-            let mut objective = TaskObjective::new(if q % 5 == 0 { q % 7 } else { k + 1 } as i32);
+            let mut objective =
+                TaskObjective::new(if q.is_multiple_of(5) { q % 7 } else { k + 1 } as i32);
             objective.description = format!("part{k}");
-            if (q >> 3) % 2 == 0 {
+            if (q >> 3).is_multiple_of(2) {
                 objective.complete_infos.push(info_at(q >> 4));
             }
-            if (q >> 8) % 4 == 0 {
+            if (q >> 8).is_multiple_of(4) {
                 objective.fail_functions.push(function_at(q >> 10));
             }
-            if (q >> 13) % 2 == 0 {
+            if (q >> 13).is_multiple_of(2) {
                 objective.map_location = "part_location".to_string();
                 objective.map_object_id = ((q >> 14) % 50) as u16;
-                objective.def_location_enabled = (q >> 20) % 3 != 0;
+                objective.def_location_enabled = !(q >> 20).is_multiple_of(3);
             }
-            if (q >> 22) % 2 == 0 {
+            if (q >> 22).is_multiple_of(2) {
                 objective.infos_on_complete.push("i0".to_string());
             }
             task.add_objective(&objective);
@@ -12592,8 +12627,12 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
             let given = manager.give_by_id(
                 &mut host,
                 id,
-                if m % 3 == 0 { (m >> 2) % 40 } else { 0 },
-                (m >> 8) % 5 != 0,
+                if m.is_multiple_of(3) {
+                    (m >> 2) % 40
+                } else {
+                    0
+                },
+                !(m >> 8).is_multiple_of(5),
                 (m >> 11) % 20,
             );
             host.say(" give ");
@@ -12608,7 +12647,11 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
             let given = manager.give(
                 &mut host,
                 task.clone(),
-                if m % 2 == 0 { (m >> 2) % 40 } else { 0 },
+                if m.is_multiple_of(2) {
+                    (m >> 2) % 40
+                } else {
+                    0
+                },
                 (m >> 11) % 20,
             );
             host.say(" give built ");
@@ -12631,7 +12674,7 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
                 &mut host,
                 &id,
                 TaskState(m % 3),
-                if (m >> 2) % 3 == 0 {
+                if (m >> 2).is_multiple_of(3) {
                     ((m >> 4) % 5) as u16
                 } else {
                     0
@@ -12639,7 +12682,7 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
             );
         } else if what == 6 && !manager.tasks().is_empty() {
             let task = manager.tasks()[(n >> 4) as usize % manager.tasks().len()].clone();
-            if m % 2 == 0 {
+            if m.is_multiple_of(2) {
                 manager.set_active_task(&task);
             } else {
                 manager.set_active_task_objective(&task, ((m >> 1) % 5) as u16);
@@ -12647,8 +12690,8 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
         } else if what == 7 && !manager.tasks().is_empty() {
             let task = manager.tasks()[(n >> 4) as usize % manager.tasks().len()].clone();
             let objective = (m % 5) as u16;
-            if (m >> 3) % 3 == 0 {
-                let location = if (m >> 5) % 4 == 0 {
+            if (m >> 3).is_multiple_of(3) {
+                let location = if (m >> 5).is_multiple_of(4) {
                     ""
                 } else {
                     "moved_location"
@@ -12658,35 +12701,45 @@ fn dump_tasks_of(next: &dyn Fn() -> u32, read: &dyn Fn(&str) -> Option<String>) 
                     objective,
                     &mut host,
                     location,
-                    if (m >> 7) % 4 == 0 {
+                    if (m >> 7).is_multiple_of(4) {
                         0xFFFF
                     } else {
                         ((m >> 9) % 60) as u16
                     },
                 );
             } else if (m >> 3) % 3 == 1 {
-                GameTask::remove_map_locations(&task, objective, &mut host, (m >> 5) % 2 == 0);
+                GameTask::remove_map_locations(
+                    &task,
+                    objective,
+                    &mut host,
+                    (m >> 5).is_multiple_of(2),
+                );
             } else {
-                GameTask::create_map_location(&task, objective, &mut host, (m >> 5) % 2 == 0);
+                GameTask::create_map_location(
+                    &task,
+                    objective,
+                    &mut host,
+                    (m >> 5).is_multiple_of(2),
+                );
             }
         } else if what == 8 && !manager.tasks().is_empty() {
             let task = manager.tasks()[(n >> 4) as usize % manager.tasks().len()].clone();
             manager.set_state(&mut host, &task, TaskState(m % 3), ((m >> 2) % 6) as u16);
         } else if what == 9 {
             let info = info_at(n >> 4);
-            if m % 4 == 0 {
+            if m.is_multiple_of(4) {
                 host.known.remove(&info);
             } else {
                 host.known.insert(info);
             }
             let function = function_at(m >> 2);
-            if (m >> 12) % 3 == 0 {
+            if (m >> 12).is_multiple_of(3) {
                 host.holding.remove(&function);
             } else {
                 host.holding.insert(function);
             }
         } else if what == 10 {
-            host.time += u64::from(if m % 4 == 0 { 30000 } else { m % 3000 });
+            host.time += u64::from(if m.is_multiple_of(4) { 30000 } else { m % 3000 });
         }
         manager.update(&mut host);
         status(&manager, &mut host);
@@ -12853,7 +12906,7 @@ fn xml_ids_of(fs: &UiFileSystem, folder: &str, tag: &str, attribute: &str) -> Ve
             collect_xml_ids(&root, tag, attribute, &mut ids);
         }
     }
-    ids.sort_by(|a, b| to_game_bytes(a).cmp(&to_game_bytes(b)));
+    ids.sort_by_key(|a| to_game_bytes(a));
     ids.dedup();
     ids
 }
@@ -12974,7 +13027,7 @@ fn dump_ui_core_of(
         out.extend_from_slice(format!(" textures {}\n", ctx.textures.count()).as_bytes());
         let mut ids = xml_ids_of(fs, "configs/ui/textures_descr", "texture", "id");
         ids.extend(xml_ids_of(fs, "configs/ui", "texture", "id"));
-        ids.sort_by(|a, b| to_game_bytes(a).cmp(&to_game_bytes(b)));
+        ids.sort_by_key(|a| to_game_bytes(a));
         ids.dedup();
         ids.push("no such texture".to_string());
         for id in &ids {
@@ -12999,7 +13052,7 @@ fn dump_ui_core_of(
         }
 
         ctx.strings.action_key = Some(Box::new(|action: &str| {
-            if action.len() % 3 == 0 {
+            if action.len().is_multiple_of(3) {
                 String::new()
             } else {
                 format!("<{action}>")
@@ -13067,9 +13120,9 @@ fn dump_ui_core_of(
         // Scissors and quads.
         let coordinate = || {
             let n = next();
-            if n % 23 == 0 {
+            if n.is_multiple_of(23) {
                 f32::NAN
-            } else if n % 29 == 0 {
+            } else if n.is_multiple_of(29) {
                 1.0e9
             } else {
                 (n % 1500) as f32 - 200.0 + ((n >> 12) % 4) as f32 * 0.25
@@ -13081,7 +13134,7 @@ fn dump_ui_core_of(
             let y1 = coordinate();
             let x2 = coordinate();
             let y2 = coordinate();
-            if n % 5 == 0 {
+            if n.is_multiple_of(5) {
                 ctx.push_scissor(&UiRect::new(x1, y1, x2, y2));
             } else if n % 5 == 1 {
                 ctx.pop_scissor();
@@ -13618,7 +13671,7 @@ fn dump_bindings_of(fs: &UiFileSystem, next: &dyn Fn() -> u32, out: &mut Vec<u8>
     for step in 0..120 {
         let n = next();
         let m = next();
-        let verb = if n % 23 == 0 {
+        let verb = if n.is_multiple_of(23) {
             4
         } else if n % 23 == 1 {
             5 + (n >> 5) % 3
@@ -13627,17 +13680,17 @@ fn dump_bindings_of(fs: &UiFileSystem, next: &dyn Fn() -> u32, out: &mut Vec<u8>
         } else {
             2 + n % 2
         };
-        let mut command = String::from(if (n >> 9) % 7 == 0 {
+        let mut command = String::from(if (n >> 9).is_multiple_of(7) {
             GAPS[((n >> 12) % 4) as usize]
         } else {
             ""
         });
         command += VERBS[verb as usize];
-        if (m >> 2) % 11 != 0 {
+        if !(m >> 2).is_multiple_of(11) {
             let a = ((m >> 6) % (binds.len() as u32 + 8)) as usize;
             command += GAPS[((m >> 14) % 4) as usize];
             if a < binds.len() {
-                command += &if (m >> 16) % 2 == 0 {
+                command += &if (m >> 16).is_multiple_of(2) {
                     binds[a].clone()
                 } else {
                     KeyBindings::action_name(a as i32)
@@ -13645,11 +13698,11 @@ fn dump_bindings_of(fs: &UiFileSystem, next: &dyn Fn() -> u32, out: &mut Vec<u8>
             } else {
                 command += ODD[a - binds.len()];
             }
-            if (m >> 17) % 9 != 0 {
+            if !(m >> 17).is_multiple_of(9) {
                 let k = ((n >> 14) % (all.len() as u32 + 6)) as usize;
                 command += GAPS[((m >> 20) % 4) as usize];
                 if k < all.len() {
-                    command += &if (m >> 22) % 3 == 0 {
+                    command += &if (m >> 22).is_multiple_of(3) {
                         all[k].0.clone()
                     } else {
                         format!("k{}", &all[k].0[4..])
@@ -13657,7 +13710,7 @@ fn dump_bindings_of(fs: &UiFileSystem, next: &dyn Fn() -> u32, out: &mut Vec<u8>
                 } else {
                     command += ODD_KEYS[k - all.len()];
                 }
-                if (m >> 24) % 5 == 0 {
+                if (m >> 24).is_multiple_of(5) {
                     command += " extra";
                 }
             }
@@ -14548,7 +14601,7 @@ fn dump_control_seed(seed_text: &str) -> Vec<u8> {
     xml += &flag("top_indent", 3);
     xml += &flag("bottom_indent", 3);
     xml += " vert_interval=\"";
-    xml += &(0 + pick(5)).to_string();
+    xml += &pick(5).to_string();
     xml += "\"";
     xml += &flag("inverse_dir", 5);
     xml += &flag("flip_vert", 4);
@@ -14600,11 +14653,11 @@ fn dump_control_seed(seed_text: &str) -> Vec<u8> {
     xml += " mode=\"";
     xml += MODES[pick(8) as usize];
     xml += "\" min=\"";
-    xml += &(0 + pick(3)).to_string();
+    xml += &pick(3).to_string();
     xml += "\" max=\"";
-    xml += &(0 + pick(12)).to_string();
+    xml += &pick(12).to_string();
     xml += "\" pos=\"";
-    xml += &(0 + pick(10)).to_string();
+    xml += &pick(10).to_string();
     xml += "\"";
     if pick(3) == 0 {
         xml += " inertion=\"0.25\"";
@@ -14712,7 +14765,7 @@ fn dump_control_seed(seed_text: &str) -> Vec<u8> {
     xml += &place(2);
     if pick(2) == 0 {
         xml += " list_length=\"";
-        xml += &(0 + pick(7)).to_string();
+        xml += &pick(7).to_string();
         xml += "\"";
     }
     xml += ">";
@@ -14737,9 +14790,9 @@ fn dump_control_seed(seed_text: &str) -> Vec<u8> {
     }
     if pick(2) == 0 {
         xml += " min=\"";
-        xml += &(0 + pick(3)).to_string();
+        xml += &pick(3).to_string();
         xml += "\" max=\"";
-        xml += &(0 + pick(6)).to_string();
+        xml += &pick(6).to_string();
         xml += "\"";
     }
     xml += ">";
@@ -16383,14 +16436,14 @@ fn dump_key_binding_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec
                 3 => ui_msg::WINDOW_LBUTTON_DOWN,
                 4 => ui_msg::WINDOW_LBUTTON_UP,
                 6 => {
-                    if m % 2 == 0 {
+                    if m.is_multiple_of(2) {
                         ui_msg::WINDOW_RBUTTON_DOWN
                     } else {
                         ui_msg::WINDOW_CBUTTON_DOWN
                     }
                 }
                 _ => {
-                    if m % 2 == 0 {
+                    if m.is_multiple_of(2) {
                         ui_msg::WINDOW_MOUSE_WHEEL_UP
                     } else {
                         ui_msg::WINDOW_MOUSE_WHEEL_DOWN
@@ -16410,7 +16463,7 @@ fn dump_key_binding_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec
             let dik = keys[m as usize % keys.len()].1;
             let handled = root.on_keyboard_action(
                 dik,
-                if (m >> 9) % 5 == 0 {
+                if (m >> 9).is_multiple_of(5) {
                     ui_msg::WINDOW_KEY_RELEASED
                 } else {
                     ui_msg::WINDOW_KEY_PRESSED
@@ -16433,11 +16486,13 @@ fn dump_key_binding_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec
                 2 => options_save_values("key_binding"),
                 3 => options_undo_group("key_binding"),
                 4 => {
-                    bindings.borrow_mut().execute(if (m >> 3) % 2 == 0 {
-                        "unbind forward"
-                    } else {
-                        "bind jump kF9"
-                    });
+                    bindings
+                        .borrow_mut()
+                        .execute(if (m >> 3).is_multiple_of(2) {
+                            "unbind forward"
+                        } else {
+                            "bind jump kF9"
+                        });
                     list.on_key_map_changed();
                 }
                 5 => e.on_options_message(&match (m >> 3) % 3 {
@@ -16690,7 +16745,7 @@ fn dump_drag_drop_of(
     let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
     // The lists' handler takes their events, or (one run in four) is a window that
     // prints them and sends them on to its children, the lists among them.
-    let passes_on = next() % 4 == 0;
+    let passes_on = next().is_multiple_of(4);
     let root: Wnd = make_window(DumpListTarget {
         base: WindowBase::new("root"),
         target: DumpListTargetData {
@@ -16714,7 +16769,7 @@ fn dump_drag_drop_of(
             (l.cell_size().y + l.cells_spacing().y) as f32,
         );
         let d = l.ddl();
-        if n % 3 == 0 {
+        if n.is_multiple_of(3) {
             let h: Wnd = Static::new("highlight");
             h.init_texture("box");
             h.set_stretch_texture(true);
@@ -16723,12 +16778,12 @@ fn dump_drag_drop_of(
                 l.get_absolute_rect().y1,
             ));
             h.set_wnd_size(cell);
-            h.show((n >> 4) % 2 == 0);
+            h.show((n >> 4).is_multiple_of(2));
             *d.highlighter.borrow_mut() = Some(h.clone());
             d.highlighter_spacing.set(apart);
             extras.push(h);
         }
-        if (n >> 6) % 3 == 0 {
+        if (n >> 6).is_multiple_of(3) {
             let b: Wnd = Static::new("blocker");
             b.init_texture("chk_t");
             b.set_stretch_texture(true);
@@ -16878,13 +16933,17 @@ fn dump_drag_drop_of(
                     item.ci
                         .grid_size
                         .set(Vec2i::new(1 + (m % 3) as i32, 1 + ((m >> 2) % 2) as i32));
-                    if (m >> 4) % 4 != 0 {
-                        item.init_texture(if (m >> 6) % 2 != 0 { "btn_e" } else { "chk_e" });
+                    if !(m >> 4).is_multiple_of(4) {
+                        item.init_texture(if !(m >> 6).is_multiple_of(2) {
+                            "btn_e"
+                        } else {
+                            "chk_e"
+                        });
                     }
-                    if (m >> 7) % 3 != 0 {
+                    if !(m >> 7).is_multiple_of(3) {
                         item.init_decorations();
                     }
-                    item.dump.cond.set(if (m >> 9) % 4 == 0 {
+                    item.dump.cond.set(if (m >> 9).is_multiple_of(4) {
                         -1.0
                     } else {
                         ((m >> 11) % 11) as f32 / 10.0
@@ -16898,7 +16957,7 @@ fn dump_drag_drop_of(
                     let at = dump_where(&lists, &pool, &**p);
                     if at == -1 {
                         say(&format!(" can {}\n", l.can_set_item(Some(&**p)) as i32));
-                        if m % 3 == 0 {
+                        if m.is_multiple_of(3) {
                             let r = l.get_absolute_rect();
                             l.set_cell_item_at(
                                 p,
@@ -16911,11 +16970,15 @@ fn dump_drag_drop_of(
                             l.set_cell_item(p);
                         }
                     } else if at >= 0 {
-                        let got = lists[at as usize].remove_cell_item(&**p, m % 2 == 0);
+                        let got = lists[at as usize].remove_cell_item(&**p, m.is_multiple_of(2));
                         freed(got.as_ref());
                         say(&format!(" removed {}\n", dump_name_of(got.as_ref())));
                     } else if let Some(r) = pool.iter().flatten().find(|r| r.has_child(&**p)) {
-                        let got = r.pop_child(if m % 2 == 0 { Some(&**p) } else { None });
+                        let got = r.pop_child(if m.is_multiple_of(2) {
+                            Some(&**p)
+                        } else {
+                            None
+                        });
                         say(&format!(
                             " popped {} from {}\n",
                             dump_name_of(got.as_ref()),
@@ -16927,7 +16990,7 @@ fn dump_drag_drop_of(
         } else if what == 3 {
             let mut x = (m % 1024) as f32;
             let mut y = ((m >> 10) % 768) as f32;
-            if (n >> 12) % 3 != 0 && l.items_count() > 0 {
+            if !(n >> 12).is_multiple_of(3) && l.items_count() > 0 {
                 let r = l
                     .get_item_idx((n >> 14) as usize % l.items_count())
                     .unwrap()
@@ -17012,8 +17075,8 @@ fn dump_drag_drop_of(
         } else if what == 8 {
             l.compact();
         } else if what == 9 {
-            if m % 3 == 0 {
-                let destroy = (m >> 2) % 2 == 0;
+            if m.is_multiple_of(3) {
+                let destroy = (m >> 2).is_multiple_of(2);
                 let inside = l.all_items();
                 if destroy {
                     for r in pool.iter_mut() {
@@ -17043,7 +17106,7 @@ fn dump_drag_drop_of(
                 ));
             }
         } else if what == 10 {
-            if (n >> 12) % 2 == 0 {
+            if (n >> 12).is_multiple_of(2) {
                 match m % 5 {
                     0 => l.set_cells_capacity(Vec2i::new(
                         ((m >> 3) % 8) as i32,
@@ -17067,7 +17130,7 @@ fn dump_drag_drop_of(
                 }
             }
         } else if what == 11 {
-            let on = (m >> 4) % 2 == 0;
+            let on = (m >> 4).is_multiple_of(2);
             match m % 11 {
                 0 => d.auto_grow.set(on),
                 1 => d.grouping.set(on),
@@ -17080,7 +17143,7 @@ fn dump_drag_drop_of(
                     d.virtual_align_x.set(((m >> 5) % 3) as i32);
                     d.virtual_align_y.set(((m >> 7) % 3) as i32);
                 }
-                8 => d.back_color.set(if (m >> 5) % 3 == 0 {
+                8 => d.back_color.set(if (m >> 5).is_multiple_of(3) {
                     0x00FF_FFFF
                 } else if (m >> 5) % 3 == 1 {
                     0xFFFF_FFFF
@@ -17093,7 +17156,7 @@ fn dump_drag_drop_of(
                         h.show(on);
                     }
                 }
-                _ => l.show(on || (m >> 5) % 2 == 0),
+                _ => l.show(on || (m >> 5).is_multiple_of(2)),
             }
         } else if what == 12 {
             if let Some(p) = &p {
@@ -17101,14 +17164,20 @@ fn dump_drag_drop_of(
                 match m % 5 {
                     0 => ci.selected.set(!ci.selected.get()),
                     1 => ci.mark.set(!ci.mark.get()),
-                    2 => window_data::<DumpCellData>(&**p)
-                        .cond
-                        .set(if (m >> 3) % 4 == 0 {
-                            -1.0
-                        } else {
-                            ((m >> 5) % 11) as f32 / 10.0
-                        }),
-                    3 => p.set_count_text(if (m >> 3) % 2 == 0 { "" } else { "7/30" }),
+                    2 => {
+                        window_data::<DumpCellData>(&**p)
+                            .cond
+                            .set(if (m >> 3).is_multiple_of(4) {
+                                -1.0
+                            } else {
+                                ((m >> 5) % 11) as f32 / 10.0
+                            })
+                    }
+                    3 => p.set_count_text(if (m >> 3).is_multiple_of(2) {
+                        ""
+                    } else {
+                        "7/30"
+                    }),
                     _ => p.update_item_text(),
                 }
             }
@@ -17322,7 +17391,7 @@ fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
         layout += "/>";
     }
     let others = next();
-    if (others >> 0) % 4 != 0 {
+    if others % 4 != 0 {
         layout += "<wnd x=\"1\" y=\"2\" width=\"30\" height=\"40\"/>";
     }
     if (others >> 2) % 4 != 0 {
@@ -17389,11 +17458,7 @@ fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
         made.push(xml_init::create_window(
             &xml,
             "wnd",
-            if (par >> 0) % 4 == 0 {
-                None
-            } else {
-                Some(&*holder)
-            },
+            if par % 4 == 0 { None } else { Some(&*holder) },
         ));
         made.push(xml_init::create_static(
             &xml,
@@ -17545,13 +17610,13 @@ fn dump_messages_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &mut Vec<u8>, step
                 texture: textures[(n >> 10) as usize % 4].to_string(),
                 ..GameNews::default()
             };
-            if (n >> 13) % 3 == 0 {
+            if (n >> 13).is_multiple_of(3) {
                 news.texture_rect[0] = (m % 100) as f32;
                 news.texture_rect[1] = ((m >> 7) % 100) as f32;
                 news.texture_rect[2] = news.texture_rect[0] + ((m >> 14) % 80) as f32;
                 news.texture_rect[3] = news.texture_rect[1] + ((m >> 19) % 30) as f32;
             }
-            news.show_time = if m % 5 == 0 {
+            news.show_time = if m.is_multiple_of(5) {
                 -5
             } else {
                 ((m >> 3) % 4000) as i32
@@ -17782,7 +17847,7 @@ fn dump_main_hud_of(
             pool[r as usize % pool.len()].clone()
         };
         out.extend_from_slice(format!("step {} {}", step, what).as_bytes());
-        if actor.borrow().condition.is_dead() && pick % 4 == 0 {
+        if actor.borrow().condition.is_dead() && pick.is_multiple_of(4) {
             actor.borrow_mut().condition.health = 0.5;
             out.extend_from_slice(b" revived");
         }
@@ -17824,12 +17889,12 @@ fn dump_main_hud_of(
             c.health = (r % 101) as f32 / 100.0;
             c.power = ((r >> 7) % 101) as f32 / 100.0;
             c.satiety = ((r >> 14) % 101) as f32 / 100.0;
-            c.bleeding = if pick % 5 == 0 {
+            c.bleeding = if pick.is_multiple_of(5) {
                 0.0
             } else {
                 ((pick >> 3) % 100) as f32 / 100.0
             };
-            c.radiation = if (pick >> 10) % 4 == 0 {
+            c.radiation = if (pick >> 10).is_multiple_of(4) {
                 0.0
             } else {
                 ((pick >> 12) % 100) as f32 / 100.0
@@ -17862,7 +17927,7 @@ fn dump_main_hud_of(
             actor.weapon.set_zoomed(pick & 96 == 96);
             out.extend_from_slice(format!(" shots {}", frame.shots.len()).as_bytes());
         } else if what == 8 {
-            let info = if pick % 4 == 0 || pool.is_empty() {
+            let info = if pick.is_multiple_of(4) || pool.is_empty() {
                 None
             } else {
                 catalogue.get(&section)
@@ -17872,11 +17937,11 @@ fn dump_main_hud_of(
             hud.set_use_tip(tips[(r % 5) as usize]);
             out.extend_from_slice(format!(" tip {}", hud.use_tip()).as_bytes());
         } else if what == 10 {
-            let quick = if r % 5 == 0 || pool.is_empty() {
+            let quick = if r.is_multiple_of(5) || pool.is_empty() {
                 String::new()
             } else {
                 match &item {
-                    Some(item) if r % 2 != 0 => item.borrow().section.clone(),
+                    Some(item) if !r.is_multiple_of(2) => item.borrow().section.clone(),
                     _ => section.clone(),
                 }
             };
@@ -17884,7 +17949,7 @@ fn dump_main_hud_of(
         } else if what == 11 {
             let mut ui = ctx.borrow_mut();
             ui.view_fov = 5.0 + (r % 180) as f32;
-            if pick % 7 == 0 {
+            if pick.is_multiple_of(7) {
                 ui.widescreen = !ui.widescreen;
             }
         } else if what == 12 {
@@ -17945,7 +18010,7 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
     let b2 = next();
     let b3 = next();
     let mut layout = String::from("<w>");
-    if (b0 >> 0) % 4 != 0 {
+    if b0 % 4 != 0 {
         layout += "<main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/>";
     }
     if (b0 >> 2) % 4 != 0 {
@@ -17975,7 +18040,7 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
     if (b0 >> 18) % 4 != 0 {
         layout += "<indicator_booster_radia x=\"50\" y=\"540\" width=\"24\" height=\"24\"><texture>chk_e</texture></indicator_booster_radia>";
     }
-    if (b1 >> 0) % 4 != 0 {
+    if b1 % 4 != 0 {
         layout += "<indicator_booster_chem x=\"80\" y=\"540\" width=\"24\" height=\"24\"><texture>chk_e</texture></indicator_booster_chem>";
     }
     if (b1 >> 2) % 4 != 0 {
@@ -18005,7 +18070,7 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
     if (b1 >> 18) % 4 != 0 {
         layout += "<quick_slot1_text x=\"360\" y=\"745\" width=\"40\" height=\"14\"><text font=\"letterica16\" align=\"c\"/></quick_slot1_text>";
     }
-    if (b2 >> 0) % 4 != 0 {
+    if b2 % 4 != 0 {
         layout += "<quick_slot2 x=\"420\" y=\"700\" width=\"40\" height=\"40\"><counter x=\"20\" y=\"25\" width=\"20\" height=\"14\"><text font=\"letterica16\"/></counter></quick_slot2>";
     }
     if (b2 >> 2) % 4 != 0 {
@@ -18035,7 +18100,7 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
         if (b2 >> 18) % 4 != 0 {
             layout += "<progress_bar_stamina x=\"10\" y=\"25\" width=\"150\" height=\"6\" horz=\"1\" min=\"0\" max=\"100\"><progress><texture>ui_slider_e</texture></progress></progress_bar_stamina>";
         }
-        if (b3 >> 0) % 4 != 0 {
+        if b3 % 4 != 0 {
             layout += "<static_cur_ammo x=\"10\" y=\"50\" width=\"40\" height=\"22\"><text font=\"graffiti22\" align=\"r\"/></static_cur_ammo>";
         }
         if (b3 >> 2) % 4 != 0 {
@@ -18248,12 +18313,16 @@ fn dump_main_menu_of(
         say(&format!("step {} {}\n", step, what));
         if what < 2 {
             let handled = sh.on_keyboard_action(
-                if (n >> 4) % 2 == 0 { 0xC8 } else { 0xD0 },
+                if (n >> 4).is_multiple_of(2) {
+                    0xC8
+                } else {
+                    0xD0
+                },
                 ui_msg::WINDOW_KEY_PRESSED,
             );
             say(&format!(" key {}\n", handled as i32));
         } else if what == 2 {
-            let dik = if (n >> 4) % 3 == 0 {
+            let dik = if (n >> 4).is_multiple_of(3) {
                 0xC8
             } else if (n >> 4) % 3 == 1 {
                 0xD0
@@ -18271,7 +18340,7 @@ fn dump_main_menu_of(
             };
             let handled = sh.on_keyboard_action(
                 dik,
-                if (n >> 7) % 5 == 0 {
+                if (n >> 7).is_multiple_of(5) {
                     ui_msg::WINDOW_KEY_RELEASED
                 } else {
                     ui_msg::WINDOW_KEY_PRESSED
@@ -18297,7 +18366,12 @@ fn dump_main_menu_of(
         } else if what == 7 {
             let r = magnifier.get_absolute_rect();
             let cursor = UiVec2::new(
-                (r.x1 + r.x2) / 2.0 + if (m >> 3) % 4 == 0 { 400.0 } else { 0.0 },
+                (r.x1 + r.x2) / 2.0
+                    + if (m >> 3).is_multiple_of(4) {
+                        400.0
+                    } else {
+                        0.0
+                    },
                 (r.y1 + r.y2) / 2.0,
             );
             ctx.borrow_mut().cursor = cursor;
@@ -18307,14 +18381,14 @@ fn dump_main_menu_of(
             say(&format!(" click {}{}\n", down as i32, up as i32));
         } else if what == 8 {
             let page = pages[((m >> 2) % 4) as usize];
-            if m % 3 == 0 {
+            if m.is_multiple_of(3) {
                 sh.show_shniaga_page(page);
             } else if m % 3 == 1 {
-                sh.set_visible_magnifier((m >> 4) % 2 == 0);
+                sh.set_visible_magnifier((m >> 4).is_multiple_of(2));
             } else {
                 sh.set_shniaga_page(
                     page,
-                    if (m >> 4) % 5 == 0 {
+                    if (m >> 4).is_multiple_of(5) {
                         "no_such_file.xml"
                     } else {
                         "ui_mm_main.xml"
@@ -18349,7 +18423,7 @@ fn dump_main_menu_of(
             menu.is_active() as i32,
             menu.start_dialog().is_some() as i32
         ));
-        let makes = next() % 4 != 0;
+        let makes = !next().is_multiple_of(4);
         let count = made.clone();
         *menu.create_start_dialog.borrow_mut() = Some(Rc::new(move || {
             count.set(count.get() + 1);
@@ -18592,10 +18666,10 @@ fn dump_sequences_of(
     let actions = ["quit", "use", "jump", "inventory", "no_such_action"];
     for name in names {
         let salt = next();
-        let paused = Rc::new(Cell::new((salt >> 3) % 3 == 0));
+        let paused = Rc::new(Cell::new((salt >> 3).is_multiple_of(3)));
         let game_window = Rc::new(Cell::new(false));
         let mut seq = Sequencer::new();
-        if (salt >> 5) % 7 != 0 {
+        if !(salt >> 5).is_multiple_of(7) {
             seq.bindings = Some(bindings.clone());
         }
         let log = |out: &Rc<RefCell<Vec<u8>>>, text: String| {
@@ -18607,7 +18681,7 @@ fn dump_sequences_of(
         }));
         let o = out.clone();
         seq.host.check = Some(Rc::new(move |function: &str| {
-            let passes = crc_number(function).wrapping_add(salt) % 4 != 0;
+            let passes = !crc_number(function).wrapping_add(salt).is_multiple_of(4);
             log(&o, format!("  check {} {}\n", function, passes as i32));
             passes
         }));
@@ -18618,7 +18692,7 @@ fn dump_sequences_of(
         let o = out.clone();
         seq.host.play_sound = Some(Rc::new(move |sound: &str| {
             let c = crc_number(sound).wrapping_add(salt);
-            let length = if c % 5 == 0 {
+            let length = if c.is_multiple_of(5) {
                 0.0
             } else {
                 1.0 + (c % 7) as f32
@@ -18633,7 +18707,7 @@ fn dump_sequences_of(
         let o = out.clone();
         seq.host.video_length = Some(Rc::new(move |texture: &str| {
             let c = crc_number(texture).wrapping_add(salt);
-            let length = if c % 3 == 0 {
+            let length = if c.is_multiple_of(3) {
                 0.0
             } else {
                 2.0 + (c % 9) as f32
@@ -18652,7 +18726,7 @@ fn dump_sequences_of(
         seq.host.show_pda = Some(Rc::new(move |section: &str| {
             log(&o, format!("  pda [{}]\n", section))
         }));
-        if (salt >> 8) % 5 != 0 {
+        if !(salt >> 8).is_multiple_of(5) {
             let g = game_window.clone();
             seq.host.game_window_shown = Some(Rc::new(move || g.get()));
         }
@@ -18705,12 +18779,12 @@ fn dump_sequences_of(
                 let taken = seq.on_key_press(dik);
                 say(&format!("  action key {} {}\n", dik, taken as i32));
             } else if what == 6 {
-                if (n >> 3) % 6 == 0 {
+                if (n >> 3).is_multiple_of(6) {
                     seq.stop();
                 } else {
                     seq.next();
                 }
-            } else if (n >> 3) % 2 == 0 {
+            } else if (n >> 3).is_multiple_of(2) {
                 game_window.set(!game_window.get());
             } else {
                 paused.set(!paused.get());
@@ -18718,7 +18792,7 @@ fn dump_sequences_of(
             report(&seq);
             step += 1;
         }
-        if (salt >> 11) % 2 == 0 {
+        if (salt >> 11).is_multiple_of(2) {
             seq.stop();
         }
         say(&format!(" end {}\n", seq.is_active() as i32));
@@ -19068,7 +19142,7 @@ fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, 
             let handled = pda.on_mouse_action(
                 cursor.x,
                 cursor.y,
-                if (n >> 4) % 2 == 0 {
+                if (n >> 4).is_multiple_of(2) {
                     ui_msg::WINDOW_MOUSE_WHEEL_UP
                 } else {
                     ui_msg::WINDOW_MOUSE_WHEEL_DOWN
@@ -19087,7 +19161,7 @@ fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, 
                 cursor.y + ((n >> 12) % 200) as f32 - 100.0,
             );
             ctx.borrow_mut().cursor = cursor;
-            if (n >> 20) % 5 == 0 {
+            if (n >> 20).is_multiple_of(5) {
                 ctx.borrow_mut().mouse_down[0] = false;
             }
             let moved = pda.on_mouse_action(cursor.x, cursor.y, ui_msg::WINDOW_MOUSE_MOVE);
@@ -19102,7 +19176,7 @@ fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, 
             if let (Some(map), Some(button)) = (&map, &button) {
                 map.send_message(
                     Some(&**button),
-                    if (m >> 4) % 6 == 0 {
+                    if (m >> 4).is_multiple_of(6) {
                         ui_msg::BUTTON_DOWN
                     } else {
                         ui_msg::BUTTON_CLICKED
@@ -19113,14 +19187,29 @@ fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, 
             say(&format!(" nav {}\n", button.is_some() as i32));
         } else if what == 7 {
             let story = TaskView {
-                has: m % 3 != 0,
-                title: if (m >> 2) % 2 == 0 { "st_ok" } else { "A task" }.to_string(),
-                icon: if (m >> 3) % 3 == 0 { "" } else { "chk_e" }.to_string(),
+                has: !m.is_multiple_of(3),
+                title: if (m >> 2).is_multiple_of(2) {
+                    "st_ok"
+                } else {
+                    "A task"
+                }
+                .to_string(),
+                icon: if (m >> 3).is_multiple_of(3) {
+                    ""
+                } else {
+                    "chk_e"
+                }
+                .to_string(),
             };
             let second = TaskView {
-                has: (m >> 5) % 2 == 0,
+                has: (m >> 5).is_multiple_of(2),
                 title: "st_long".to_string(),
-                icon: if (m >> 6) % 2 == 0 { "" } else { "btn_e" }.to_string(),
+                icon: if (m >> 6).is_multiple_of(2) {
+                    ""
+                } else {
+                    "btn_e"
+                }
+                .to_string(),
             };
             pda.set_active_tasks(&story, &second);
         } else if what == 8 {
@@ -19147,13 +19236,13 @@ fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, 
                     .wrapping_mul((n % 4000) as u64),
             );
             d.close_keys.borrow_mut().clear();
-            if (n >> 12) % 2 == 0 {
+            if (n >> 12).is_multiple_of(2) {
                 d.close_keys.borrow_mut().push(0x19);
             }
             let diks = [0x01, 0x19, 0x32];
             let handled = pda.on_keyboard_action(
                 diks[((n >> 13) % 3) as usize],
-                if (n >> 15) % 4 == 0 {
+                if (n >> 15).is_multiple_of(4) {
                     ui_msg::WINDOW_KEY_RELEASED
                 } else {
                     ui_msg::WINDOW_KEY_PRESSED
@@ -19166,7 +19255,7 @@ fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, 
                     0 => map.view_actor(),
                     1 => map.reset_zoom(),
                     2 => map.zoom_map(
-                        if (m >> 2) % 2 == 0 { 2.0 } else { 0.3 },
+                        if (m >> 2).is_multiple_of(2) { 2.0 } else { 0.3 },
                         UiVec2::new(((m >> 3) % 1024) as f32, ((m >> 13) % 768) as f32),
                     ),
                     _ => map.move_map(
@@ -19178,7 +19267,7 @@ fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, 
         } else {
             let mut actor = actor.borrow_mut();
             actor.money = (m % 100000) as i32;
-            actor.name = if (m >> 3) % 2 == 0 {
+            actor.name = if (m >> 3).is_multiple_of(2) {
                 "st_ok"
             } else {
                 "Strelok"
@@ -19231,7 +19320,7 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
     let pb5 = next();
     let pb6 = next();
     let mut xml_pda = String::from("<w>");
-    if (pb0 >> 0) % 4 != 0 {
+    if pb0 % 4 != 0 {
         xml_pda += "<main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/>";
     }
     if (pb0 >> 2) % 4 != 0 {
@@ -19263,7 +19352,7 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
     if (pb0 >> 18) % 4 != 0 {
         xml_tasks += "<center_background x=\"10\" y=\"10\" width=\"960\" height=\"640\"><texture>box</texture></center_background>";
     }
-    if (pb1 >> 0) % 4 != 0 {
+    if pb1 % 4 != 0 {
         xml_tasks += "<line_devider x=\"300\" y=\"0\" width=\"4\" height=\"660\"></line_devider>";
     }
     if (pb1 >> 2) % 4 != 0 {
@@ -19294,7 +19383,7 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
     }
     if (pb1 >> 18) % 4 != 0 {
         xml_tasks += "<storyline_task_item x=\"10\" y=\"200\" width=\"280\" height=\"60\">";
-        if (pb2 >> 0) % 4 != 0 {
+        if pb2 % 4 != 0 {
             xml_tasks += "<t_icon x=\"0\" y=\"0\" width=\"50\" height=\"50\"></t_icon>";
         }
         if (pb2 >> 2) % 4 != 0 {
@@ -19326,7 +19415,7 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
         if (pb2 >> 18) % 4 != 0 {
             xml_tasks += "<btn_nav_2 x=\"48\" y=\"0\" width=\"21\" height=\"21\"><window_name>btn_nav_zoom_in</window_name><texture>btn</texture></btn_nav_2>";
         }
-        if (pb3 >> 0) % 4 != 0 {
+        if pb3 % 4 != 0 {
             xml_tasks += "<btn_nav_3 x=\"0\" y=\"24\" width=\"21\" height=\"21\"><window_name>btn_nav_left</window_name><texture>btn</texture></btn_nav_3>";
         }
         if (pb3 >> 2) % 4 != 0 {
@@ -19359,7 +19448,7 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
     }
     if (pb3 >> 18) % 4 != 0 {
         xml_ranking += "<actor_ch_info x=\"10\" y=\"10\" width=\"300\" height=\"120\">";
-        if (pb4 >> 0) % 4 != 0 {
+        if pb4 % 4 != 0 {
             xml_ranking += "<icon x=\"0\" y=\"0\" width=\"100\" height=\"100\"></icon>";
         }
         if (pb4 >> 2) % 4 != 0 {
@@ -19393,7 +19482,7 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
     if (pb4 >> 18) % 4 != 0 {
         xml_logs += "<background x=\"0\" y=\"0\" width=\"980\" height=\"660\"><texture>frm</texture></background>";
     }
-    if (pb5 >> 0) % 4 != 0 {
+    if pb5 % 4 != 0 {
         xml_logs += "<center_background x=\"10\" y=\"10\" width=\"960\" height=\"640\"><texture>box</texture></center_background>";
     }
     if (pb5 >> 2) % 4 != 0 {
@@ -19425,7 +19514,7 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
     if (pb5 >> 18) % 4 != 0 {
         xml_spots += "<actor_level_spot_p width=\"40\" height=\"44\"><texture>btn_h</texture></actor_level_spot_p>";
     }
-    if (pb6 >> 0) % 4 != 0 {
+    if pb6 % 4 != 0 {
         xml_spots +=
             "<storyline_task_location><level_map spot=\"spot_a\"/></storyline_task_location>";
     }
@@ -19665,7 +19754,10 @@ impl TradePartner for DumpTrader {
     }
     fn buys(&self, item: &ItemRef) -> bool {
         let item = item.borrow();
-        item.id.wrapping_add(item.section.chars().count() as u32) % self.refuse.get() != 0
+        !item
+            .id
+            .wrapping_add(item.section.chars().count() as u32)
+            .is_multiple_of(self.refuse.get())
     }
     fn weight(&self) -> f32 {
         let mut total = 0.0f32;
@@ -19802,7 +19894,7 @@ fn dump_actor_menu_of(
                 actor
                     .borrow_mut()
                     .inventory
-                    .add(section, (a >> 18) % 2 != 0);
+                    .add(section, !(a >> 18).is_multiple_of(2));
             }
         }
         i += 1;
@@ -19827,7 +19919,7 @@ fn dump_actor_menu_of(
             format!("  drop {} {} {}\n", i.section, i.ammo, num(i.condition)).as_bytes(),
         )
     }));
-    if (start >> 10) % 2 != 0 {
+    if !(start >> 10).is_multiple_of(2) {
         let plays = out.clone();
         *menu.am().play_sound.borrow_mut() = Some(Rc::new(move |sound: &str| {
             plays
@@ -19928,9 +20020,9 @@ fn dump_actor_menu_of(
         let r = lists[(m >> 3) as usize % lists.len()].get_absolute_rect();
         let mut fx = ((m >> 5) % 64) as f32 / 64.0;
         let mut fy = ((m >> 11) % 64) as f32 / 64.0;
-        if (m >> 17) % 4 != 0 {
-            fx = fx * 0.25;
-            fy = fy * 0.125;
+        if !(m >> 17).is_multiple_of(4) {
+            fx *= 0.25;
+            fy *= 0.125;
         }
         let dx = fx * (r.x2 - r.x1);
         let dy = fy * (r.y2 - r.y1);
@@ -19958,7 +20050,7 @@ fn dump_actor_menu_of(
         let all = actor.borrow().inventory.all();
         say(&format!("step {} {} ", step, what));
         // Mostly open, as a closed window does little.
-        if !menu.is_shown() && (n >> 8) % 4 != 0 {
+        if !menu.is_shown() && !(n >> 8).is_multiple_of(4) {
             holder.start_dialog(&menu, true);
         }
         if what == 0 {
@@ -19973,7 +20065,7 @@ fn dump_actor_menu_of(
         } else if what == 1 {
             if !menu.is_shown() {
                 holder.start_dialog(&menu, true);
-            } else if m % 3 == 0 {
+            } else if m.is_multiple_of(3) {
                 menu.hide_dialog();
             }
         } else if what == 2 {
@@ -20027,7 +20119,7 @@ fn dump_actor_menu_of(
             menu.update();
             mouse(b, ui_msg::WINDOW_MOUSE_MOVE);
             ctx.borrow_mut().mouse_down[0] = false;
-            if (n >> 4) % 8 == 0 {
+            if (n >> 4).is_multiple_of(8) {
                 toggle();
             }
             mouse(b, ui_msg::WINDOW_LBUTTON_UP);
@@ -20036,18 +20128,18 @@ fn dump_actor_menu_of(
             let c = &mut actor.condition;
             c.health = (m % 101) as f32 / 100.0;
             c.power = ((m >> 7) % 101) as f32 / 100.0;
-            c.bleeding = if k % 5 == 0 {
+            c.bleeding = if k.is_multiple_of(5) {
                 0.0
             } else {
                 ((k >> 3) % 100) as f32 / 100.0
             };
-            c.radiation = if (k >> 10) % 4 == 0 {
+            c.radiation = if (k >> 10).is_multiple_of(4) {
                 0.0
             } else {
                 ((k >> 12) % 100) as f32 / 100.0
             };
             actor.money = ((m >> 14) % 1000) as i32;
-            actor.name = if (n >> 4) % 2 == 0 {
+            actor.name = if (n >> 4).is_multiple_of(2) {
                 "st_ok"
             } else {
                 "Strelok"
@@ -20069,10 +20161,10 @@ fn dump_actor_menu_of(
             let diks = [0x01, 0x17, 0x1C, 0x1C, 0x39, 0x1C, 0x39, 0x17];
             menu.am()
                 .inventory_key
-                .set(if (m >> 4) % 2 == 0 { 0x17 } else { 0 });
+                .set(if (m >> 4).is_multiple_of(2) { 0x17 } else { 0 });
             let handled = menu.on_keyboard_action(
                 diks[(m % 8) as usize],
-                if (m >> 6) % 4 == 0 {
+                if (m >> 6).is_multiple_of(4) {
                     ui_msg::WINDOW_KEY_RELEASED
                 } else {
                     ui_msg::WINDOW_KEY_PRESSED
@@ -20095,23 +20187,23 @@ fn dump_actor_menu_of(
                     let mut item = all[m as usize % all.len()].borrow_mut();
                     item.condition = (k % 101) as f32 / 100.0;
                     let portions = item.info.as_ref().map_or(0, |info| info.portions);
-                    if (k >> 7) % 3 == 0 && portions > 1 {
+                    if (k >> 7).is_multiple_of(3) && portions > 1 {
                         item.portions = 1 + ((k >> 9) % portions as u32) as i32;
                     }
                 }
                 menu.update_contents();
             }
         } else if what == 13 {
-            trader.money.set(if m % 3 == 0 {
+            trader.money.set(if m.is_multiple_of(3) {
                 -1
             } else {
                 ((m >> 2) % 3000) as i32
             });
             trader.max_weight.set((k % 60) as f32);
-            body.takes.set((k >> 6) % 4 != 0);
+            body.takes.set(!(k >> 6).is_multiple_of(4));
             chest.takes.set((k >> 6) % 8 != 1);
             trader.refuse.set(2 + (k >> 8) % 4);
-            if (k >> 10) % 2 == 0 && !pool.is_empty() {
+            if (k >> 10).is_multiple_of(2) && !pool.is_empty() {
                 let h = match (k >> 11) % 3 {
                     0 => &body.h,
                     1 => &chest.h,
@@ -20123,9 +20215,9 @@ fn dump_actor_menu_of(
             }
             menu.update_contents();
         } else if what == 14 {
-            let quick = if k % 5 == 0 || pool.is_empty() {
+            let quick = if k.is_multiple_of(5) || pool.is_empty() {
                 String::new()
-            } else if !all.is_empty() && k % 2 != 0 {
+            } else if !all.is_empty() && !k.is_multiple_of(2) {
                 all[(k >> 3) as usize % all.len()].borrow().section.clone()
             } else {
                 pool[(k >> 3) as usize % pool.len()].clone()
@@ -20197,7 +20289,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     let ab15 = next();
     let ab16 = next();
     let mut xml_menu = String::from("<w>");
-    if (ab0 >> 0) % 4 != 0 {
+    if ab0 % 4 != 0 {
         xml_menu += "<main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/>";
     }
     if (ab0 >> 2) % 4 != 0 {
@@ -20227,7 +20319,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
         if (ab0 >> 18) % 4 != 0 {
             xml_menu += "<community_static x=\"10\" y=\"36\" width=\"140\" height=\"14\"><text font=\"letterica16\"/></community_static>";
         }
-        if (ab1 >> 0) % 4 != 0 {
+        if ab1 % 4 != 0 {
             xml_menu += "<icon x=\"197\" y=\"1\" width=\"100\" height=\"87\"><deadbody r=\"255\" g=\"160\" b=\"160\" a=\"205\"/></icon>";
         }
         xml_menu += "</partner_ch_info>";
@@ -20259,7 +20351,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab1 >> 18) % 4 != 0 {
         xml_menu += "<quick_slot2_text x=\"406\" y=\"465\" width=\"40\" height=\"14\"><text font=\"letterica16\"/></quick_slot2_text>";
     }
-    if (ab2 >> 0) % 4 != 0 {
+    if ab2 % 4 != 0 {
         xml_menu += "<quick_slot3_text x=\"452\" y=\"465\" width=\"40\" height=\"14\"><text font=\"letterica16\"/></quick_slot3_text>";
     }
     if (ab2 >> 2) % 4 != 0 {
@@ -20289,7 +20381,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab2 >> 18) % 4 != 0 {
         xml_menu += "<belt_list_over x=\"360\" y=\"360\" width=\"41\" height=\"41\" dx=\"41\"><texture>chk_e</texture></belt_list_over>";
     }
-    if (ab3 >> 0) % 4 != 0 {
+    if ab3 % 4 != 0 {
         xml_menu += "<helmet_over x=\"460\" y=\"220\" width=\"82\" height=\"82\"><texture>box</texture></helmet_over>";
     }
     if (ab3 >> 2) % 4 != 0 {
@@ -20319,7 +20411,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab3 >> 18) % 4 != 0 {
         xml_menu += "<dragdrop_quick_slots x=\"360\" y=\"420\" width=\"168\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"4\" rows_num=\"1\" cell_sp_x=\"5\"/>";
     }
-    if (ab4 >> 0) % 4 != 0 {
+    if ab4 % 4 != 0 {
         xml_menu += "<dragdrop_deadbody_bag x=\"20\" y=\"119\" width=\"291\" height=\"578\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"14\" unlimited=\"1\" group_similar=\"1\"/>";
     }
     if (ab4 >> 2) % 4 != 0 {
@@ -20349,7 +20441,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab4 >> 18) % 4 != 0 {
         xml_menu += "<partner_money_static x=\"66\" y=\"95\" width=\"130\" height=\"20\"><text font=\"letterica16\"/></partner_money_static>";
     }
-    if (ab5 >> 0) % 4 != 0 {
+    if ab5 % 4 != 0 {
         xml_menu += "<left_delimiter x=\"0\" y=\"226\" width=\"341\" height=\"60\">";
         if (ab5 >> 2) % 4 != 0 {
             xml_menu += "<trade_caption x=\"10\" y=\"5\" width=\"100\" height=\"16\"><text font=\"letterica16\"/></trade_caption>";
@@ -20381,7 +20473,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab5 >> 18) % 4 != 0 {
         xml_menu += "<trade_sell_button x=\"697\" y=\"295\" width=\"134\" height=\"26\"><texture>btn</texture></trade_sell_button>";
     }
-    if (ab6 >> 0) % 4 != 0 {
+    if ab6 % 4 != 0 {
         xml_menu += "<actor_state_info x=\"360\" y=\"490\" width=\"320\" height=\"240\">";
         if (ab6 >> 2) % 4 != 0 {
             xml_menu += "<health_state x=\"0\" y=\"0\" width=\"300\" height=\"20\">";
@@ -20411,7 +20503,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
             if (ab6 >> 18) % 4 != 0 {
                 xml_menu += "<icon2 x=\"30\" y=\"0\" width=\"28\" height=\"28\"><texture>chk_t</texture></icon2>";
             }
-            if (ab7 >> 0) % 4 != 0 {
+            if ab7 % 4 != 0 {
                 xml_menu += "<icon3 x=\"60\" y=\"0\" width=\"28\" height=\"28\"><texture>chk_t</texture></icon3>";
             }
             xml_menu += "</radiation_state>";
@@ -20444,7 +20536,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
             }
             xml_menu += "</fire_wound_sensor>";
         }
-        if (ab8 >> 0) % 4 != 0 {
+        if ab8 % 4 != 0 {
             xml_menu += "<power_sensor x=\"150\" y=\"180\" width=\"140\" height=\"36\">";
             if (ab8 >> 2) % 4 != 0 {
                 xml_menu += "<icon x=\"0\" y=\"0\" width=\"30\" height=\"30\" magnitude=\"10\"><text font=\"letterica16\"/></icon>";
@@ -20476,7 +20568,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
         if (ab8 >> 18) % 4 != 0 {
             xml_menu += "<snd_properties>interface\\properties</snd_properties>";
         }
-        if (ab9 >> 0) % 4 != 0 {
+        if ab9 % 4 != 0 {
             xml_menu += "<snd_drop_item>interface\\drop_item</snd_drop_item>";
         }
         if (ab9 >> 2) % 4 != 0 {
@@ -20513,7 +20605,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab9 >> 18) % 4 != 0 {
         xml_item += "<main_frame x=\"0\" y=\"0\" width=\"300\" height=\"120\" delay=\"300\"/>";
     }
-    if (ab10 >> 0) % 4 != 0 {
+    if ab10 % 4 != 0 {
         xml_item += "<background_frame x=\"0\" y=\"0\" width=\"300\" height=\"120\"><texture>frm</texture></background_frame>";
     }
     if (ab10 >> 2) % 4 != 0 {
@@ -20547,7 +20639,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab10 >> 18) % 4 != 0 {
         xml_inv += "<bottom_static x=\"0\" y=\"700\" width=\"1024\" height=\"68\"></bottom_static>";
     }
-    if (ab11 >> 0) % 4 != 0 {
+    if ab11 % 4 != 0 {
         xml_inv += "<bag_static x=\"640\" y=\"100\" width=\"360\" height=\"560\"><texture>frm</texture></bag_static>";
     }
     if (ab11 >> 2) % 4 != 0 {
@@ -20578,7 +20670,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab11 >> 18) % 4 != 0 {
         xml_inv += "<dragdrop_outfit x=\"360\" y=\"220\" width=\"86\" height=\"127\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"3\"/>";
     }
-    if (ab12 >> 0) % 4 != 0 {
+    if ab12 % 4 != 0 {
         xml_inv += "<dragdrop_pistol x=\"360\" y=\"120\" width=\"86\" height=\"45\" cell_width=\"41\" cell_height=\"41\" cols_num=\"2\" rows_num=\"1\"/>";
     }
     if (ab12 >> 2) % 4 != 0 {
@@ -20609,7 +20701,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
         }
         xml_inv += "</action_sounds>";
     }
-    if (ab13 >> 0) % 4 != 0 {
+    if ab13 % 4 != 0 {
         xml_inv += "<properties_box><texture>frm</texture></properties_box>";
     }
     xml_inv += "</w>";
@@ -20642,7 +20734,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab13 >> 18) % 4 != 0 {
         xml_car += "<dragdrop_list_other x=\"10\" y=\"10\" width=\"291\" height=\"496\" cell_width=\"41\" cell_height=\"41\" cols_num=\"7\" rows_num=\"12\" unlimited=\"1\" group_similar=\"1\"/>";
     }
-    if (ab14 >> 0) % 4 != 0 {
+    if ab14 % 4 != 0 {
         xml_car += "<take_all_btn x=\"700\" y=\"700\" width=\"200\" height=\"24\"><texture>btn</texture></take_all_btn>";
     }
     xml_car += "</w>";
@@ -20676,7 +20768,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab14 >> 18) % 4 != 0 {
         xml_trade += "<our_money_static x=\"10\" y=\"370\" width=\"150\" height=\"20\"><text font=\"letterica16\"/></our_money_static>";
     }
-    if (ab15 >> 0) % 4 != 0 {
+    if ab15 % 4 != 0 {
         xml_trade += "<other_money_static x=\"10\" y=\"370\" width=\"150\" height=\"20\"><text font=\"letterica16\"/></other_money_static>";
     }
     if (ab15 >> 2) % 4 != 0 {
@@ -20708,7 +20800,7 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     if (ab15 >> 18) % 4 != 0 {
         xml_tchar += "<name_static x=\"90\" y=\"10\" width=\"200\" height=\"16\"><text font=\"letterica16\"/></name_static>";
     }
-    if (ab16 >> 0) % 4 != 0 {
+    if ab16 % 4 != 0 {
         xml_tchar += "<community_caption x=\"90\" y=\"30\" width=\"90\" height=\"14\"><text font=\"letterica16\"/></community_caption>";
     }
     if (ab16 >> 2) % 4 != 0 {
@@ -20942,7 +21034,7 @@ fn dump_game_ui_of(
                 actor
                     .borrow_mut()
                     .inventory
-                    .add(section, (a >> 18) % 2 != 0);
+                    .add(section, !(a >> 18).is_multiple_of(2));
             }
         }
         i += 1;
@@ -20952,7 +21044,7 @@ fn dump_game_ui_of(
     bindings.borrow_mut().load(&fs);
     for (i, action) in actions.iter().enumerate() {
         let b = next();
-        if b % 4 != 0 {
+        if !b.is_multiple_of(4) {
             bindings
                 .borrow_mut()
                 .bind(action, 0x10 + i as i32, ((b >> 2) % 2) as i32);
@@ -20985,7 +21077,7 @@ fn dump_game_ui_of(
         *game.on_night_vision.borrow_mut() = said("  night vision\n");
         *game.on_search_closed.borrow_mut() = said("  search closed\n");
         *game.on_trade_closed.borrow_mut() = said("  trade closed\n");
-        if (start >> 10) % 8 != 0 {
+        if !(start >> 10).is_multiple_of(8) {
             game.set_bindings(Some(bindings.clone()));
         }
         let ok = game.init();
@@ -21063,7 +21155,7 @@ fn dump_game_ui_of(
             let all = actor.borrow().inventory.all();
             say(&format!("step {} {} ", step, what));
             // Often with nothing open, when the game's keys reach the game.
-            if (n >> 8) % 2 == 0 {
+            if (n >> 8).is_multiple_of(2) {
                 game.show_inventory(false);
                 game.show_pda(false, "eptTasks");
                 game.hide_talk();
@@ -21074,40 +21166,44 @@ fn dump_game_ui_of(
                 if dik == 0 {
                     dik = 0x3B + ((m >> 5) % 4) as i32;
                 }
-                let took = game.on_game_key(dik, (m >> 8) % 4 != 0);
+                let took = game.on_game_key(dik, !(m >> 8).is_multiple_of(4));
                 say(&format!("key {} {}", action, took as i32));
             } else if what == 2 {
                 let diks = [0x01, 0x17, 0x0F, 0x1C];
-                let took = game.on_game_key(diks[(m % 4) as usize], (m >> 2) % 4 != 0);
+                let took = game.on_game_key(diks[(m % 4) as usize], !(m >> 2).is_multiple_of(4));
                 say(&format!("raw {}", took as i32));
             } else if what == 3 {
-                game.show_inventory(m % 3 != 0);
+                game.show_inventory(!m.is_multiple_of(3));
             } else if what == 4 {
-                game.show_pda(m % 3 != 0, tabs[((m >> 2) % 4) as usize]);
+                game.show_pda(!m.is_multiple_of(3), tabs[((m >> 2) % 4) as usize]);
             } else if what == 5 {
-                if m % 3 == 0 {
+                if m.is_multiple_of(3) {
                     game.hide_talk();
                 } else {
                     let shown = game.show_talk(
-                        if m % 7 == 0 { None } else { Some(talk.clone()) },
+                        if m.is_multiple_of(7) {
+                            None
+                        } else {
+                            Some(talk.clone())
+                        },
                         "Me",
                         "Them",
-                        (m >> 3) % 2 != 0,
-                        (m >> 4) % 2 != 0,
+                        !(m >> 3).is_multiple_of(2),
+                        !(m >> 4).is_multiple_of(2),
                     );
                     say(&format!("talk {}", shown as i32));
                 }
             } else if what == 6 {
-                let partner: Option<Rc<dyn SearchPartner>> = if m % 5 == 0 {
+                let partner: Option<Rc<dyn SearchPartner>> = if m.is_multiple_of(5) {
                     None
-                } else if m % 2 != 0 {
+                } else if !m.is_multiple_of(2) {
                     Some(body.clone())
                 } else {
                     Some(chest.clone())
                 };
                 game.show_search(partner);
             } else if what == 7 {
-                game.show_trade(if m % 5 == 0 {
+                game.show_trade(if m.is_multiple_of(5) {
                     None
                 } else {
                     Some(trader.clone())
@@ -21116,14 +21212,19 @@ fn dump_game_ui_of(
                 let news = GameNews {
                     caption: texts[(m % 4) as usize].to_string(),
                     text: texts[((m >> 2) % 4) as usize].to_string(),
-                    texture: if (m >> 4) % 2 == 0 { "chk_e" } else { "" }.to_string(),
+                    texture: if (m >> 4).is_multiple_of(2) {
+                        "chk_e"
+                    } else {
+                        ""
+                    }
+                    .to_string(),
                     show_time: ((m >> 5) % 4000) as i32,
                     receive_time: k as u64 * 977,
                     ..GameNews::default()
                 };
                 game.add_news(&news);
             } else if what == 9 {
-                game.show_weapon_frame(m % 4 == 0, (m >> 2) % 2 == 0);
+                game.show_weapon_frame(m.is_multiple_of(4), (m >> 2).is_multiple_of(2));
             } else if what == 10 {
                 game.set_active_task_texts(
                     texts[(m % 4) as usize],
@@ -21132,8 +21233,9 @@ fn dump_game_ui_of(
                     texts[((m >> 6) % 4) as usize],
                 );
             } else if what == 11 {
-                actor.borrow_mut().condition.power = if (m >> 2) % 3 == 0 { 0.0 } else { 1.0 };
-                game.show_move_attempt(m % 4 != 0);
+                actor.borrow_mut().condition.power =
+                    if (m >> 2).is_multiple_of(3) { 0.0 } else { 1.0 };
+                game.show_move_attempt(!m.is_multiple_of(4));
             } else if what == 12 || what == 13 {
                 time_global = time_global.wrapping_add(k % 2500);
                 game.set_time_global(time_global);
@@ -21148,14 +21250,14 @@ fn dump_game_ui_of(
                     &eye,
                     &forward,
                     &shooter,
-                    (m >> 3) % 4 != 0,
+                    !(m >> 3).is_multiple_of(4),
                     weapon_time,
                 );
                 say(&format!("shots {}", frame.shots.len()));
             } else if what == 14 {
                 let id = statics[((m >> 2) % 9) as usize];
-                if m % 3 != 0 {
-                    let s = game.add_custom_static(id, (m >> 6) % 2 != 0);
+                if !m.is_multiple_of(3) {
+                    let s = game.add_custom_static(id, !(m >> 6).is_multiple_of(2));
                     say(&format!(
                         "static {} {} {:08x}",
                         id,
@@ -21166,7 +21268,7 @@ fn dump_game_ui_of(
                     game.remove_custom_static(id);
                 }
             } else if what == 15 {
-                if m % 4 == 0 {
+                if m.is_multiple_of(4) {
                     if !pool.is_empty() && all.len() < 40 {
                         actor
                             .borrow_mut()
@@ -21179,11 +21281,14 @@ fn dump_game_ui_of(
                 } else if m % 4 == 1 {
                     actor.borrow_mut().select_slot(((m >> 2) % 14) as i32);
                 } else if m % 4 == 2 {
-                    actor.borrow_mut().weapon.set_zoomed((m >> 2) % 4 != 0);
+                    actor
+                        .borrow_mut()
+                        .weapon
+                        .set_zoomed(!(m >> 2).is_multiple_of(4));
                 } else {
-                    let quick = if k % 5 == 0 || pool.is_empty() {
+                    let quick = if k.is_multiple_of(5) || pool.is_empty() {
                         String::new()
-                    } else if !all.is_empty() && k % 2 != 0 {
+                    } else if !all.is_empty() && !k.is_multiple_of(2) {
                         all[(k >> 3) as usize % all.len()].borrow().section.clone()
                     } else {
                         pool[(k >> 3) as usize % pool.len()].clone()
@@ -21191,7 +21296,7 @@ fn dump_game_ui_of(
                     actor.borrow_mut().quick_slots[((m >> 2) % 4) as usize] = quick;
                 }
             } else if what == 16 {
-                game.hud_visible.set(m % 3 != 0);
+                game.hud_visible.set(!m.is_multiple_of(3));
             } else if what == 17 {
                 let moved = game
                     .holder
@@ -21205,17 +21310,17 @@ fn dump_game_ui_of(
             } else if what == 18 {
                 let mut actor = actor.borrow_mut();
                 let c = &mut actor.condition;
-                c.health = if m % 9 == 0 {
+                c.health = if m.is_multiple_of(9) {
                     0.0
                 } else {
                     (1 + m % 100) as f32 / 100.0
                 };
-                c.bleeding = if k % 5 == 0 {
+                c.bleeding = if k.is_multiple_of(5) {
                     0.0
                 } else {
                     ((k >> 3) % 100) as f32 / 100.0
                 };
-                c.radiation = if (k >> 10) % 4 == 0 {
+                c.radiation = if (k >> 10).is_multiple_of(4) {
                     0.0
                 } else {
                     ((k >> 12) % 100) as f32 / 100.0
@@ -21279,7 +21384,7 @@ fn dump_game_ui_seed(seed_text: &str) -> Vec<u8> {
     let mut more: BTreeMap<String, String> = BTreeMap::new();
     let gf = next();
     let gm = next();
-    if (gf >> 0) % 4 != 0 {
+    if gf % 4 != 0 {
         more.insert("configs/ui/maingame.xml".to_string(), "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><indicator_bleeding x=\"20\" y=\"500\" width=\"32\" height=\"32\"/><quick_slot0 x=\"300\" y=\"700\" width=\"40\" height=\"40\"><counter x=\"20\" y=\"25\" width=\"20\" height=\"14\"/></quick_slot0><quick_slot0_text x=\"300\" y=\"745\" width=\"40\" height=\"14\"/><hud_states x=\"800\" y=\"600\" width=\"220\" height=\"160\"><progress_bar_health x=\"10\" y=\"10\" width=\"150\" height=\"10\" horz=\"1\" min=\"0\" max=\"100\"><progress><texture>slider</texture></progress></progress_bar_health><static_cur_ammo x=\"10\" y=\"50\" width=\"40\" height=\"22\"/><static_fire_mode x=\"10\" y=\"80\" width=\"30\" height=\"16\"/></hud_states><pick_up_item x=\"437\" y=\"400\" width=\"150\" height=\"100\"/><quick_info x=\"1\" y=\"650\" width=\"1022\" height=\"40\"/></w>".to_string());
     }
     if (gf >> 2) % 4 != 0 {
@@ -21307,7 +21412,7 @@ fn dump_game_ui_seed(seed_text: &str) -> Vec<u8> {
         more.insert("configs/ui/maingame_pda_msg.xml".to_string(), "<w><icon_static x=\"0\" y=\"0\" width=\"40\" height=\"30\"/><time_static x=\"50\" y=\"0\" width=\"40\" height=\"16\"/><caption_static x=\"100\" y=\"0\" width=\"150\" height=\"16\"/><msg_static x=\"50\" y=\"16\" width=\"200\" height=\"16\"/></w>".to_string());
     }
     let mut xml_msgs = String::from("<w>");
-    if (gm >> 0) % 4 != 0 {
+    if gm % 4 != 0 {
         xml_msgs += "<main_task x=\"200\" y=\"100\" width=\"600\" height=\"30\"><text font=\"graffiti22\" align=\"c\"/></main_task>";
     }
     if (gm >> 2) % 4 != 0 {
@@ -22467,12 +22572,12 @@ fn dump_particle_library(lib: &ParticleLibrary, out: &mut Vec<u8>) {
         }
         let floor = floor_y.clone();
         player.set_ray_pick(Some(Arc::new(move |start: PVec, dir: PVec, range: f32| {
-            if !(dir.y < 0.0) {
+            if dir.y.is_nan() || dir.y >= 0.0 {
                 return None;
             }
             let t = (f32::from_bits(floor.load(std::sync::atomic::Ordering::Relaxed)) - start.y)
                 / dir.y;
-            if !(t >= 0.0) || t > range {
+            if t.is_nan() || t < 0.0 || t > range {
                 return None;
             }
             Some((t, PVec::new(0.0, 1.0, 0.0)))
