@@ -20,7 +20,7 @@ use crate::game_object::{GameObject, ObjectRef, PlayingSound, ScriptAnimation};
 use crate::math::Fvector;
 use crate::server_objects::{Kind, ServerRef, atoi};
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::{Mt19937, f64_to_int, f64_to_u32};
+use noolith_data::cpp::{Mt19937, f64_to_i32, f64_to_u32};
 use noolith_data::text::lower;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -66,7 +66,7 @@ pub struct MonsterHitInfo;
 impl ScriptClass for MonsterHitInfo {}
 
 fn int(stack: &Stack, index: i32) -> i32 {
-    f64_to_int(stack.number_lenient(index))
+    f64_to_i32(stack.number_lenient(index))
 }
 
 fn unsigned(stack: &Stack, index: i32) -> u32 {

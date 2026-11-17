@@ -8,8 +8,7 @@
 //! towards where it goes. X-Ray space.
 
 use crate::ai_graph::{INVALID_VERTEX, LevelGraph};
-use crate::cpp::{max_f32, to_int};
-use crate::text::clamp_f32;
+use crate::cpp::{clamp_f32, f32_to_i32, max_f32};
 use std::f32::consts::PI;
 
 /// The metres of height between neighbouring samples of a straight line.
@@ -80,7 +79,7 @@ impl LevelWalker {
         let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
         let length = (dx * dx + dz * dz).sqrt();
         let step = graph.cell_size() * 0.4;
-        let samples = to_int((length / step).ceil()).max(1);
+        let samples = f32_to_i32((length / step).ceil()).max(1);
         let mut current = from_vertex;
         let mut y = graph.plane_y(current, a[0], a[2]);
         for i in 1..=samples {

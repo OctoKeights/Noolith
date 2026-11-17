@@ -8,7 +8,7 @@ use crate::engine::Core;
 use crate::exports_game::namespace_function;
 use crate::game_time::split_time;
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::f64_to_int;
+use noolith_data::cpp::f64_to_i32;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -36,7 +36,7 @@ fn game_time(stack: &Stack) -> u64 {
 }
 
 fn id_arg(stack: &Stack, index: i32) -> u16 {
-    f64_to_int(stack.number_lenient(index)) as u16
+    f64_to_i32(stack.number_lenient(index)) as u16
 }
 
 /// Returns a `const char*` argument: nothing where no string was given (a null

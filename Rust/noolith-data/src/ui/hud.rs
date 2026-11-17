@@ -10,11 +10,11 @@
 //! The actor the HUD shows is the game's, shared as an [`ActorRef`] where the
 //! C++ keeps a pointer to it.
 
-use crate::cpp::{max_f32, min_f32, to_u32};
+use crate::cpp::{clamp_f32, f32_to_u32, max_f32, min_f32};
 use crate::game::actor::{ActorRef, ItemRef};
 use crate::game::items::{HELMET_SLOT, INV_SLOT_2, INV_SLOT_3, ItemInfo, ItemKind, OUTFIT_SLOT};
 use crate::ini::get_item;
-use crate::text::{atof, clamp_f32, strtol};
+use crate::text::{atof, strtol};
 use crate::ui::controls::*;
 use crate::ui::core::{
     BASE_HEIGHT, BASE_WIDTH, Color, DrawQuad, Rect, WHITE, color_argb, has_ui, with_ui,
@@ -386,7 +386,7 @@ fn draw_crosshair(d: &HudData) {
                         atof(&p) as f32
                     }
                 };
-                let b = |v: f32| to_u32(clamp_f32(v, 0.0, 1.0) * 255.0 + 0.5);
+                let b = |v: f32| f32_to_u32(clamp_f32(v, 0.0, 1.0) * 255.0 + 0.5);
                 d.cross_color.set(
                     (b(part(3, 1.0)) << 24)
                         | (b(part(0, 0.7)) << 16)

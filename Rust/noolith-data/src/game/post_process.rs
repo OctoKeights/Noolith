@@ -7,8 +7,8 @@
 //! fields, night vision, a hit's flash, fades), their curves, and the sum of
 //! the ones playing as the values a renderer applies.
 
-use crate::cpp::{max_f32, to_int};
-use crate::text::{clamp_f32, from_game_bytes};
+use crate::cpp::{clamp_f32, f32_to_i32, max_f32};
+use crate::text::from_game_bytes;
 use std::rc::Rc;
 
 // An envelope key's shape.
@@ -83,7 +83,7 @@ fn range(v: f32, lo: f32, hi: f32) -> (f32, i32) {
     let v2 = lo + v - r * (v / r).floor();
     (
         v2,
-        to_int((v2 - v) / r + if v2 > v { 0.5 } else { -0.5 }).wrapping_neg(),
+        f32_to_i32((v2 - v) / r + if v2 > v { 0.5 } else { -0.5 }).wrapping_neg(),
     )
 }
 

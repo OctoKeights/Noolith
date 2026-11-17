@@ -11,8 +11,8 @@
 //! `add_combo_item`). The windows a control makes for itself are kept as
 //! `Wnd`s.
 
-use crate::cpp::{max_f32, min_f32};
-use crate::text::{clamp_f32, from_game_bytes, to_game_bytes};
+use crate::cpp::{clamp_f32, max_f32, min_f32};
+use crate::text::{from_game_bytes, to_game_bytes};
 use crate::ui::core::{Color, Font, Vec2, WHITE, color_argb, with_ui};
 use crate::ui::window::*;
 use crate::ui::xml::XmlReader;

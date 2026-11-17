@@ -376,14 +376,6 @@ pub fn strtol(text: &str) -> (i32, usize) {
     )
 }
 
-/// `std::clamp` for floats as GCC's library makes it (`std::min(std::max(value,
-/// low), high)`): the value itself when it is not a number, and for a range the
-/// wrong way round (which C++ leaves open), the upper end.
-pub fn clamp_f32(value: f32, low: f32, high: f32) -> f32 {
-    let raised = if value < low { low } else { value };
-    if high < raised { high } else { raised }
-}
-
 /// C's `printf("%.<precision>g")`: the shortest of fixed and exponent form at
 /// that many significant digits, with trailing zeros removed. `format_g(v, 6)`
 /// is plain `%g`, and `format_g(v, 17)` is what a C++ stream at `precision(17)`
@@ -502,16 +494,6 @@ mod tests {
         assert_eq!(strtol("-"), (0, 0));
         assert_eq!(strtol("99999999999999999999"), (i32::MAX, 20));
         assert_eq!(strtol("-99999999999"), (i32::MIN, 12));
-        assert!(
-            clamp_f32(5.0, 0.0, 1.0) == 1.0
-                && clamp_f32(-5.0, 0.0, 1.0) == 0.0
-                && clamp_f32(f32::NAN, 0.0, 1.0).is_nan()
-        );
-        assert!(
-            clamp_f32(-5.0, 1.0, 0.0) == 0.0
-                && clamp_f32(0.5, 1.0, 0.0) == 0.0
-                && clamp_f32(5.0, 1.0, 0.0) == 0.0
-        );
     }
 
     #[test]

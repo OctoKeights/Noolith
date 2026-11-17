@@ -12,7 +12,7 @@ use crate::ffi::*;
 use crate::math::Fvector;
 use crate::server_objects::*;
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::{f64_to_int, f64_to_u32};
+use noolith_data::cpp::{f64_to_i32, f64_to_u32};
 use std::rc::Rc;
 
 /// `alife_simulator`: the engine's one simulator.
@@ -38,7 +38,7 @@ fn simulator(stack: &Stack) -> Result<(&Core, Rc<ALife>), String> {
 }
 
 fn int(stack: &Stack, index: i32) -> i32 {
-    f64_to_int(stack.number_lenient(index))
+    f64_to_i32(stack.number_lenient(index))
 }
 
 fn id_arg(stack: &Stack, index: i32) -> u16 {

@@ -1567,7 +1567,7 @@ impl ALife {
                             return Err(message);
                         }
                         if lua_type(l, -1) == LUA_TNUMBER {
-                            smart_id = noolith_data::cpp::f64_to_int(lua_tonumber(l, -1)) as u16;
+                            smart_id = noolith_data::cpp::f64_to_i32(lua_tonumber(l, -1)) as u16;
                         }
                     }
                     lua_settop(l, top);

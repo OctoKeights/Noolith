@@ -19849,7 +19849,7 @@ impl TradePartner for DumpTrader {
     }
     fn price(&self, item: &ItemRef, they_buy: bool) -> i32 {
         let cost = item.borrow().cost();
-        noolith_data::cpp::to_int(if they_buy { cost * 0.5 } else { cost * 2.0 })
+        noolith_data::cpp::f32_to_i32(if they_buy { cost * 0.5 } else { cost * 2.0 })
     }
     fn buys(&self, item: &ItemRef) -> bool {
         let item = item.borrow();

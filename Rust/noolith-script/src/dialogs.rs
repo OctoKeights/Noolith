@@ -25,7 +25,7 @@ use crate::game_object::ObjectRef;
 use crate::math::Frect;
 use crate::state::{Lua, Stack, Value};
 use crate::ui::CorePtr;
-use noolith_data::cpp::f64_to_int;
+use noolith_data::cpp::f64_to_i32;
 use noolith_data::game::dialog::{
     Answer, DialogData, DialogHost, DialogLibrary, InfoPortionLibrary, Question, Talk, TalkSignal,
     TalkSignals,
@@ -849,7 +849,7 @@ pub fn register_dialogs(lua: &mut Lua) -> Result<(), String> {
                     s.string_lenient(2),
                     s.string_lenient(3),
                     s.string_lenient(4),
-                    f64_to_int(s.number_lenient(5)),
+                    f64_to_i32(s.number_lenient(5)),
                 );
                 let added = dialog
                     .try_borrow_mut()

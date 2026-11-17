@@ -13,7 +13,7 @@
 //! power left when they hit). The front end traces each stretch of a bullet's
 //! flight against the world, and tells the bullet what it met.
 
-use crate::cpp::{max_f32, min_f32, to_int};
+use crate::cpp::{clamp_f32, f32_to_i32, max_f32, min_f32};
 use crate::game::actor::ItemRef;
 use crate::game::combat::{
     Difficulty, Hit, HitType, difficulty_name, hit_type_from_name, random_float, random_int,
@@ -21,7 +21,7 @@ use crate::game::combat::{
 use crate::game::items::ItemCatalogue;
 use crate::game_materials::GameMaterial;
 use crate::ini::{Ini, get_item, item_count};
-use crate::text::{atof, clamp_f32, strtol};
+use crate::text::{atof, strtol};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -240,10 +240,10 @@ impl CartridgeParams {
         // one).
         self.k_ap = read_float(ini, s, "k_ap", 0.0);
         self.k_pierce = read_float(ini, s, "k_pierce", 1.0);
-        self.tracer_color = to_int(read_float(ini, s, "tracer_color_ID", 0.0));
+        self.tracer_color = f32_to_i32(read_float(ini, s, "tracer_color_ID", 0.0));
         self.k_air_res = read_float(ini, s, "k_air_resistance", default_air_res);
         self.tracer = read_bool(ini, s, "tracer", false);
-        self.buck_shot = to_int(read_float(ini, s, "buck_shot", 1.0)).max(1);
+        self.buck_shot = f32_to_i32(read_float(ini, s, "buck_shot", 1.0)).max(1);
         self.impair = read_float(ini, s, "impair", 1.0);
         self.wallmark_size = read_float(ini, s, "wm_size", 0.05);
         self.ricochet = read_bool(ini, s, "allow_ricochet", true);
@@ -623,7 +623,7 @@ impl WeaponParams {
         self.light_time = read_float(ini, s, "light_time", self.light_time);
 
         // `CWeapon::Load`.
-        self.mag_size = to_int(read_float(ini, s, "ammo_mag_size", 0.0));
+        self.mag_size = f32_to_i32(read_float(ini, s, "ammo_mag_size", 0.0));
         if let Some(ammo) = ini.read_string(s, "ammo_class") {
             for i in 0..item_count(ammo, ',') {
                 self.ammo_classes.push(get_item(ammo, i, ','));
@@ -657,7 +657,7 @@ impl WeaponParams {
         self.zoom_rotate_time = read_float(ini, s, "zoom_rotate_time", self.zoom_rotate_time);
         self.scope_zoom_factor = read_float(ini, s, "scope_zoom_factor", 0.0);
         self.ironsight_zoom_factor = read_float(ini, s, "ironsight_zoom_factor", 50.0);
-        self.scope_status = to_int(read_float(ini, s, "scope_status", 0.0));
+        self.scope_status = f32_to_i32(read_float(ini, s, "scope_status", 0.0));
         // `CWeapon::Load` and `CWeaponMagazined::InitAddons`: a built-in scope's
         // picture is the weapon's own, and an attachable one's picture and zoom are the
         // addon item's (the scopes of `scopes_sect` in Call of Pripyat, or else the
@@ -753,13 +753,13 @@ impl WeaponParams {
 
         // `CWeaponMagazined::Load`.
         self.base_dispersioned_bullets =
-            to_int(read_float(ini, s, "base_dispersioned_bullets_count", 0.0));
+            f32_to_i32(read_float(ini, s, "base_dispersioned_bullets_count", 0.0));
         if let Some(modes) = ini.read_string(s, "fire_modes") {
             for i in 0..item_count(modes, ',') {
                 self.fire_modes.push(strtol(&get_item(modes, i, ',')).0);
             }
         }
-        self.preferred_fire_mode = to_int(read_float(ini, s, "preffered_fire_mode", -1.0));
+        self.preferred_fire_mode = f32_to_i32(read_float(ini, s, "preffered_fire_mode", -1.0));
 
         // `CWeaponKnife::Load`.
         if self.knife {

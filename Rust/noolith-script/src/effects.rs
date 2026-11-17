@@ -11,7 +11,7 @@ use crate::exports::{QUIET, quiet};
 use crate::exports_objects::ObjectHandle;
 use crate::math::Fvector;
 use crate::state::{Lua, Stack};
-use noolith_data::cpp::f64_to_int;
+use noolith_data::cpp::f64_to_i32;
 use std::rc::Rc;
 
 // `ref_sound`'s play flags (`sound_object.looped`, `s2d` and `s3d`).
@@ -198,7 +198,7 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
                 let (at, delay, flags) = (
                     position_of(s, 2),
                     s.number_lenient(3) as f32,
-                    f64_to_int(s.number_lenient(4)),
+                    f64_to_i32(s.number_lenient(4)),
                 );
                 s.with_mut(1, |o: &mut SoundObject| o.start(at, None, delay, flags))
                     .map_err(q)?;
@@ -213,7 +213,7 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
                 let (at, delay, flags) = (
                     position_of(s, 2),
                     s.number_lenient(4) as f32,
-                    f64_to_int(s.number_lenient(5)),
+                    f64_to_i32(s.number_lenient(5)),
                 );
                 s.with_mut(1, |o: &mut SoundObject| {
                     o.start(at, Some(position), delay, flags)
@@ -229,7 +229,7 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
             f!(|s| {
                 let position = s.get::<Fvector>(5).map_err(q)?;
                 let (flags, delay, volume) = (
-                    f64_to_int(s.number_lenient(3)),
+                    f64_to_i32(s.number_lenient(3)),
                     s.number_lenient(4) as f32,
                     s.number_lenient(6) as f32,
                 );

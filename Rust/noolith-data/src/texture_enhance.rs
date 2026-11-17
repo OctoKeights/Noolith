@@ -11,7 +11,7 @@
 //! The block formats are packed and unpacked by `rustbcx`, the port of the
 //! C++'s bc7enc_rdo.
 
-use crate::text::clamp_f32;
+use crate::cpp::clamp_f32;
 use crate::texture::{
     NTEX_FLAG_HAS_ALPHA, NTEX_FLAG_SRGB, NTEX_HEADER_SIZE, NTEX_MAGIC, NTEX_MIP_SIZE, NTEX_VERSION,
     NtexMip, PixelFormat, TextureImage, TextureKind, TextureRole, mip_data_size,

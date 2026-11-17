@@ -9,7 +9,7 @@
 //! name, icon, community, and the supplies a new game starts with). The front
 //! end feeds it the player's movement, and draws it through the UI.
 
-use crate::cpp::{f64_to_int, max_f32, min_f32, to_int};
+use crate::cpp::{clamp_f32, f32_to_i32, f64_to_i32, max_f32, min_f32};
 use crate::game::combat::{
     Armor, BoneDamage, ConditionRules, Difficulty, HIT_TYPE_COUNT, Hit, HitEffect, HitType,
     Immunities, Wound, Wounds, compute_hit, difficulty_name,
@@ -24,7 +24,7 @@ use crate::game::weapon::{
 use crate::game::world::WorldItem;
 use crate::ini::{Ini, get_item, item_count};
 use crate::json::{Json, JsonValue, json_escape, parse_json};
-use crate::text::{atof, clamp_f32, format_g, strtol};
+use crate::text::{atof, format_g, strtol};
 use crate::ui::xml::parse_xml;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -1032,7 +1032,7 @@ impl Actor {
         self.inventory.set_catalogue(Some(catalogue.clone()));
         self.condition = ActorCondition::default();
         self.quick_slots = Default::default();
-        self.inventory.max_belt = to_int(catalogue.float("inventory", "max_belt", 5.0));
+        self.inventory.max_belt = f32_to_i32(catalogue.float("inventory", "max_belt", 5.0));
         self.inventory.max_weight = catalogue.float("inventory", "max_weight", 50.0);
         let condition_section = catalogue.string("actor", "condition_sect", "actor_condition");
         self.condition.load(catalogue, &condition_section);
@@ -1047,7 +1047,7 @@ impl Actor {
         self.reload_pending = false;
         self.outfit_armor = WornArmor::default();
         self.helmet_armor = WornArmor::default();
-        self.money = to_int(catalogue.float("actor", "money", 0.0));
+        self.money = f32_to_i32(catalogue.float("actor", "money", 0.0));
 
         // The actor's `specific_character` (gameplay\character_desc_general.xml in all
         // three games).
@@ -1633,8 +1633,8 @@ impl Actor {
         };
         self.inventory.clear();
         self.inventory.set_catalogue(Some(catalogue.clone()));
-        self.money = f64_to_int(root.number_or("money", f64::from(self.money)));
-        self.active_slot = f64_to_int(root.number_or("activeSlot", f64::from(NO_SLOT)));
+        self.money = f64_to_i32(root.number_or("money", f64::from(self.money)));
+        self.active_slot = f64_to_i32(root.number_or("activeSlot", f64::from(NO_SLOT)));
         let c = &mut self.condition;
         c.health = root.number_or("health", 1.0) as f32;
         c.power = root.number_or("power", 1.0) as f32;
@@ -1690,14 +1690,14 @@ impl Actor {
                 {
                     let mut i = item.borrow_mut();
                     i.condition = v.number_or("condition", 1.0) as f32;
-                    i.ammo = f64_to_int(v.number_or("ammo", f64::from(i.ammo)));
-                    i.ammo_type = f64_to_int(v.number_or("ammoType", 0.0));
-                    i.portions = f64_to_int(v.number_or("portions", f64::from(i.portions)));
+                    i.ammo = f64_to_i32(v.number_or("ammo", f64::from(i.ammo)));
+                    i.ammo_type = f64_to_i32(v.number_or("ammoType", 0.0));
+                    i.portions = f64_to_i32(v.number_or("portions", f64::from(i.portions)));
                 }
                 let place = v.string_or("place", "ruck");
                 if place == "slot" {
                     self.inventory
-                        .to_slot(Some(&item), f64_to_int(v.number_or("slot", 0.0)));
+                        .to_slot(Some(&item), f64_to_i32(v.number_or("slot", 0.0)));
                 } else if place == "belt" {
                     belt.push(item);
                 }

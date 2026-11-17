@@ -128,7 +128,7 @@ pub fn register_ini(lua: &mut Lua) -> Result<(), String> {
             let index = s.number_lenient(3);
             let ini = this.ini.borrow();
             let Some(section) = section.as_deref().filter(|section| ini.section_exist(section)) else { return Err(runtime_error(&format!("Cannot find section {}", section.as_deref().unwrap_or("(nil)")))) };
-            let found = ini.read_line(section, noolith_data::cpp::f64_to_int(index)).map(|item| (item.name.clone(), if item.has_value { item.value.clone() } else { String::new() }));
+            let found = ini.read_line(section, noolith_data::cpp::f64_to_i32(index)).map(|item| (item.name.clone(), if item.has_value { item.value.clone() } else { String::new() }));
             drop(ini);
             s.push_bool(found.is_some());
             let (name, value) = found.unwrap_or_default();

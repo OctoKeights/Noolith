@@ -5,7 +5,7 @@
 use crate::engine_class::ScriptClass;
 use crate::math::Fvector;
 use crate::state::{Lua, Stack, Value};
-use noolith_data::cpp::f64_to_int;
+use noolith_data::cpp::f64_to_i32;
 use std::ops::{Add, Div, Mul, Sub};
 
 impl ScriptClass for Fvector {}
@@ -177,7 +177,7 @@ pub(crate) fn runtime_error(what: &str) -> String {
 /// Returns an integer argument as luabind converts it: a number cut to an int,
 /// and anything else 0.
 fn int_arg(stack: &Stack, index: i32) -> i32 {
-    f64_to_int(stack.number_lenient(index))
+    f64_to_i32(stack.number_lenient(index))
 }
 
 fn log(stack: &mut Stack) -> Result<i32, String> {

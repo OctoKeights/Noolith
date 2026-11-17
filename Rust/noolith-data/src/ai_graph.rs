@@ -13,7 +13,7 @@
 //! (metres: x right, y up, z forward).
 
 use crate::chunks::ByteReader;
-use crate::cpp::{pop_heap, push_heap, to_int, to_u32};
+use crate::cpp::{f32_to_i32, f32_to_u32, pop_heap, push_heap};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -191,10 +191,10 @@ impl LevelGraph {
         if count as usize > (data.len() - 56) / node_size {
             return fail("vertex count larger than the file");
         }
-        graph.row_length = to_u32(
+        graph.row_length = f32_to_u32(
             ((graph.box_max[2] - graph.box_min[2]) / graph.cell_size + 0.0001 + 1.5).floor(),
         );
-        graph.column_length = to_u32(
+        graph.column_length = f32_to_u32(
             ((graph.box_max[0] - graph.box_min[0]) / graph.cell_size + 0.0001 + 1.5).floor(),
         );
         if graph.row_length == 0 || graph.column_length == 0 {
@@ -293,8 +293,8 @@ impl LevelGraph {
     }
 
     fn pack_xz(&self, position: &[f32; 3]) -> Option<u32> {
-        let cx = to_int(((position[0] - self.box_min[0]) / self.cell_size + 0.5).floor());
-        let cz = to_int(((position[2] - self.box_min[2]) / self.cell_size + 0.5).floor());
+        let cx = f32_to_i32(((position[0] - self.box_min[0]) / self.cell_size + 0.5).floor());
+        let cz = f32_to_i32(((position[2] - self.box_min[2]) / self.cell_size + 0.5).floor());
         if cx < 0 || cz < 0 || cz >= self.row_length as i32 || cx >= self.column_length as i32 {
             return None;
         }
