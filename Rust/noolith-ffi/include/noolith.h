@@ -707,6 +707,38 @@ float noolith_creature_health(const NoolithCreature* creature);
 uint32_t noolith_creature_last_hitter(const NoolithCreature* creature);
 void noolith_creature_set_dead(const NoolithCreature* creature);
 
+/* ---- the game graph ---------------------------------------------------------------------- */
+
+/* game.graph: the Zone's levels and the A-Life's way points across them (X-Ray space). */
+typedef struct NoolithGameGraph NoolithGameGraph;
+typedef struct NoolithGameLevel
+{
+    uint8_t id;
+    NoolithStr name;        /* "zaton" */
+    NoolithStr section;     /* its section of game_levels.ltx */
+    float offset[3];        /* where the level lies on the Zone */
+} NoolithGameLevel;
+typedef struct NoolithGameVertex
+{
+    float level_point[3];   /* on its level */
+    float game_point[3];    /* on the Zone */
+    uint8_t level_id;
+    uint32_t level_vertex_id;
+    uint8_t vertex_types[4];
+    uint8_t edge_count;
+    uint8_t death_point_count;
+} NoolithGameVertex;
+typedef void (*NoolithEachGameLevel)(void* user, const NoolithGameLevel* level);
+/* Null (and why) on bad data. */
+NoolithGameGraph* noolith_game_graph_read(NoolithStr bytes);
+void noolith_game_graph_free(NoolithGameGraph* graph);
+uint32_t noolith_game_graph_version(const NoolithGameGraph* graph);
+/* The levels by id; each and its text live for the call. */
+void noolith_game_graph_each_level(const NoolithGameGraph* graph, NoolithEachGameLevel each, void* user);
+uint32_t noolith_game_graph_vertex_count(const NoolithGameGraph* graph);
+/* False: no such vertex. */
+bool noolith_game_graph_vertex(const NoolithGameGraph* graph, uint32_t index, NoolithGameVertex* out);
+
 /* ---- the level's spawn and static particles ----------------------------------------------- */
 
 /* A level's level.spawn: the objects it starts with. Like the converted data, positions and

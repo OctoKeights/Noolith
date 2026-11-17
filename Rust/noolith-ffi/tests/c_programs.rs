@@ -1198,6 +1198,50 @@ fn the_level_spawn_through_the_interface_is_the_rusts() {
     eprintln!("{} files, {objects} lines the same through the interface", runs.len());
 }
 
+/// What tests/c/game_graph.c prints, done with the data crate directly.
+fn game_graph_direct(file: &Path) -> String {
+    use noolith_data::ai_graph::GameGraph;
+    use noolith_data::text::format_g;
+    use std::fmt::Write;
+    let g = |v: f32| format_g(f64::from(v), 9);
+    let graph = match GameGraph::read(&std::fs::read(file).unwrap_or_default()) {
+        Ok(graph) => graph,
+        Err(error) => return format!("error: {error}\ndone\n"),
+    };
+    let mut out = format!("version {} vertices {}\n", graph.version(), graph.vertex_count());
+    for level in graph.levels().values() {
+        writeln!(out, "level {} {} {} at {} {} {}", level.id, level.name, level.section, g(level.offset[0]), g(level.offset[1]), g(level.offset[2])).unwrap();
+    }
+    for (i, v) in graph.vertices().iter().enumerate() {
+        let (l, p) = (v.level_point, v.game_point);
+        writeln!(out, "{i}: {} {} {} / {} {} {} level {} vertex {} types {} {} {} {} edges {} deaths {}", g(l[0]), g(l[1]), g(l[2]), g(p[0]), g(p[1]), g(p[2]), v.level_id, v.level_vertex_id, v.vertex_types[0], v.vertex_types[1], v.vertex_types[2], v.vertex_types[3], v.edge_count, v.death_point_count).unwrap();
+    }
+    writeln!(out, "{}: none", graph.vertices().len()).unwrap();
+    out + "done\n"
+}
+
+/// The game graph through the interface is the data crate's, on files that aren't one and the
+/// games' game.graph under NOOLITH_FFI_GAMES.
+#[test]
+fn the_game_graph_through_the_interface_is_the_rusts() {
+    let Some(program) = build("game_graph") else { return };
+    let dir = folder(&[("garbage.graph", b"\x08\x00\x00\x00\x02\x00\x00\x00not a graph"), ("empty.graph", b"")]);
+    let mut files = vec![dir.join("garbage.graph"), dir.join("empty.graph")];
+    if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
+        for root in games.split(':').filter(|g| !g.is_empty()) {
+            let mut folders: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            folders.sort();
+            files.extend(folders.iter().map(|f| f.join("game.graph")).filter(|f| f.exists()));
+        }
+    }
+    let latin1 = |bytes: Vec<u8>| bytes.iter().map(|&b| b as char).collect::<String>();
+    for file in &files {
+        let through = latin1(run(&program, &[&file.to_string_lossy()]));
+        assert_eq!(through, game_graph_direct(file), "{}", file.display());
+    }
+    eprintln!("{} game graphs the same through the interface", files.len());
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

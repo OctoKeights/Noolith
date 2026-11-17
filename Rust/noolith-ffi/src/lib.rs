@@ -11,6 +11,7 @@
 //!   why. No panic crosses into C.
 
 pub mod combat;
+pub mod game_graph;
 pub mod details;
 pub mod ini;
 pub mod level_spawn;
