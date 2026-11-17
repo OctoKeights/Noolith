@@ -11,8 +11,9 @@
  *   call.
  * - A function that can fail returns false or a null handle; noolith_last_error() says why
  *   (per thread).
- * - Positions are X-Ray's: left-handed, Y up, metres (the details, made for Unreal's meshes,
- *   are in Unreal space: cm).
+ * - Positions are X-Ray's: left-handed, Y up, metres. What the core makes for Unreal itself
+ *   is in Unreal space (cm), as the C++ made it: the details, the level's spawn and static
+ *   particles, the transforms of noolith_xray_*_to_unreal.
  * - The library calls LuaJIT (OpenXRay's fork) and doesn't carry it: a program linking the
  *   library links LuaJIT too, as Unreal's NoolithScript module does (it compiles LuaJIT and
  *   exports its API).
@@ -705,6 +706,51 @@ float noolith_creature_health(const NoolithCreature* creature);
 /* 0xFFFF: no one. */
 uint32_t noolith_creature_last_hitter(const NoolithCreature* creature);
 void noolith_creature_set_dead(const NoolithCreature* creature);
+
+/* ---- the level's spawn and static particles ----------------------------------------------- */
+
+/* A level's level.spawn: the objects it starts with. Like the converted data, positions and
+   transforms here are in Unreal space (cm). A transform is 12 floats: rows X, Y, Z axes,
+   translation. */
+typedef struct NoolithLevelSpawn NoolithLevelSpawn;
+typedef struct NoolithSpawnObject
+{
+    NoolithStr section;     /* "physic_object", "actor", "medkit", ... */
+    NoolithStr name;        /* "zat_physic_object_0015" */
+    float position[3];      /* Unreal space, cm */
+    float angles[3];        /* X-Ray's o_Angle (radians: pitch, yaw, roll) */
+    float transform[12];    /* Unreal space */
+    uint16_t version;       /* the spawn packet's */
+    uint16_t id;
+    uint16_t parent;        /* 0xFFFF: none; else inside that one's inventory */
+    size_t string_count;    /* the strings of its packet (noolith_level_spawn_each_string) */
+    NoolithStr state;       /* the entity's own data, for its class to read */
+} NoolithSpawnObject;
+/* Packets that don't decode are left out, so it always gives a handle. */
+NoolithLevelSpawn* noolith_level_spawn_read(NoolithStr bytes);
+void noolith_level_spawn_free(NoolithLevelSpawn* spawn);
+size_t noolith_level_spawn_count(const NoolithLevelSpawn* spawn);
+/* Its text and state live in the handle until its next call that gives text. False: no such
+   index. */
+bool noolith_level_spawn_get(const NoolithLevelSpawn* spawn, size_t index, NoolithSpawnObject* out);
+/* The strings of an object's packet in order (its name, then the printable zero-terminated
+   ones of three characters or more): its model is one of them. */
+void noolith_level_spawn_each_string(const NoolithLevelSpawn* spawn, size_t index, NoolithEachStr each, void* user);
+
+/* A level's level.ps_static: particle effects placed in it. */
+typedef struct NoolithStaticParticles NoolithStaticParticles;
+/* What doesn't decode is left out, so it always gives a handle. */
+NoolithStaticParticles* noolith_static_particles_read(NoolithStr bytes);
+void noolith_static_particles_free(NoolithStaticParticles* particles);
+size_t noolith_static_particles_count(const NoolithStaticParticles* particles);
+/* The effect ("zones\zone_thermal_idle", living in the handle until its next call that gives
+   text) and its transform (Unreal space); false: no such index. */
+bool noolith_static_particles_get(const NoolithStaticParticles* particles, size_t index, NoolithStr* effect, float transform[12]);
+
+/* X-Ray's angles (Fmatrix::setXYZ) placed at an X-Ray position, as an Unreal transform. */
+void noolith_xray_angles_to_unreal(const float angles[3], const float position[3], float out[12]);
+/* An X-Ray matrix (row-major 4 x 4: rows i, j, k, c; metres) as an Unreal transform. */
+void noolith_xray_matrix_to_unreal(const float matrix[16], float out[12]);
 
 /* ---- light animations ------------------------------------------------------------------ */
 

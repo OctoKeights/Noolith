@@ -13,6 +13,7 @@
 pub mod combat;
 pub mod details;
 pub mod ini;
+pub mod level_spawn;
 pub mod light_animations;
 pub mod saved_game;
 pub mod sound;
@@ -147,6 +148,14 @@ impl Kept {
         let mut kept = self.0.borrow_mut();
         kept.clear();
         kept.extend(texts.iter().map(|t| noolith_data::text::to_game_bytes(t)));
+        std::array::from_fn(|i| NoolithStr::of(&kept[i]))
+    }
+
+    /// Keeps these byte strings as they are (replacing what was kept) and gives them.
+    pub(crate) fn keep_all<const N: usize>(&self, all: [Vec<u8>; N]) -> [NoolithStr; N] {
+        let mut kept = self.0.borrow_mut();
+        kept.clear();
+        kept.extend(all);
         std::array::from_fn(|i| NoolithStr::of(&kept[i]))
     }
 

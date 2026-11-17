@@ -1104,6 +1104,100 @@ fn textures_through_the_interface_are_the_rusts() {
     assert_eq!(through.matches("13 x 6 role").count(), formats.len() - 1, "{through}");
 }
 
+/// What tests/c/spawn.c prints, done with the data crate directly.
+fn spawn_direct(mode: &str, file: Option<&Path>) -> String {
+    use noolith_data::level_spawn::{read_level_spawn, read_static_particles, xray_angles_to_unreal, xray_matrix_to_unreal};
+    use noolith_data::text::format_g;
+    use std::fmt::Write;
+    let floats = |name: &str, v: &[f32]| {
+        let mut o = format!(" {name}");
+        for x in v {
+            write!(o, " {}", format_g(f64::from(*x), 9)).unwrap();
+        }
+        o
+    };
+    let mut out = String::new();
+    if mode == "angles" {
+        let angles: [[f32; 3]; 5] = [[0.0, 0.0, 0.0], [0.5, 1.25, -0.75], [-1.5, 3.0, 0.1], [3.141_592_65, -2.0, 6.0], [0.0001, -0.0002, 0.0003]];
+        let positions: [[f32; 3]; 2] = [[0.0, 0.0, 0.0], [12.5, -3.25, 100.0]];
+        for a in &angles {
+            for p in &positions {
+                out += &floats("angles", &xray_angles_to_unreal(a, p));
+                out.push('\n');
+            }
+        }
+        let matrix: [f32; 16] = std::array::from_fn(|i| (i * 7 % 11) as f32 * 0.25 - 1.0);
+        out += &floats("matrix", &xray_matrix_to_unreal(&matrix));
+        return out + "\ndone\n";
+    }
+    let bytes = std::fs::read(file.unwrap()).unwrap_or_default();
+    if mode == "spawn" {
+        let objects = read_level_spawn(&bytes);
+        writeln!(out, "objects {}", objects.len()).unwrap();
+        for (i, o) in objects.iter().enumerate() {
+            let hash = o.state.iter().fold(14695981039346656037u64, |h, &b| (h ^ u64::from(b)).wrapping_mul(1099511628211));
+            write!(out, "{i}: {} {} v{} id {} parent {}", o.section, o.name, o.version, o.id, o.parent).unwrap();
+            out += &floats("at", &o.position);
+            out += &floats("angles", &o.angles);
+            out += &floats("transform", &o.transform);
+            write!(out, " state {} {hash:016x} strings {}:", o.state.len(), o.strings.len()).unwrap();
+            for text in &o.strings {
+                write!(out, " [{text}]").unwrap();
+            }
+            out.push('\n');
+        }
+        writeln!(out, "{}: none", objects.len()).unwrap();
+    } else {
+        let particles = read_static_particles(&bytes);
+        writeln!(out, "particles {}", particles.len()).unwrap();
+        for (i, p) in particles.iter().enumerate() {
+            write!(out, "{i}: {}", p.effect).unwrap();
+            out += &floats("transform", &p.transform);
+            out.push('\n');
+        }
+        writeln!(out, "{}: none", particles.len()).unwrap();
+    }
+    out + "done\n"
+}
+
+/// A level's spawn and static particles through the interface are the data crate's: X-Ray's
+/// angles as transforms, files that aren't either, and the levels under NOOLITH_FFI_GAMES.
+#[test]
+fn the_level_spawn_through_the_interface_is_the_rusts() {
+    let Some(program) = build("spawn") else { return };
+    let latin1 = |bytes: Vec<u8>| bytes.iter().map(|&b| b as char).collect::<String>();
+    assert_eq!(latin1(run(&program, &["angles"])), spawn_direct("angles", None));
+    let dir = folder(&[("garbage", b"\x01\x00\x00\x00\x40\x00\x00\x00not a level at all")]);
+    let mut runs = vec![("spawn", dir.join("garbage")), ("particles", dir.join("garbage")), ("spawn", dir.join("missing"))];
+    if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
+        let mut files = Vec::new();
+        for game in games.split(':').filter(|g| !g.is_empty()) {
+            let mut stack = vec![PathBuf::from(game)];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.file_name().is_some_and(|n| n == "level.spawn") {
+                        files.push(("spawn", path));
+                    } else if path.file_name().is_some_and(|n| n == "level.ps_static") {
+                        files.push(("particles", path));
+                    }
+                }
+            }
+        }
+        files.sort();
+        runs.extend(files);
+    }
+    let mut objects = 0;
+    for (mode, file) in &runs {
+        let through = latin1(run(&program, &[mode, &file.to_string_lossy()]));
+        assert_eq!(through, spawn_direct(mode, Some(file)), "{}", file.display());
+        objects += through.lines().count();
+    }
+    eprintln!("{} files, {objects} lines the same through the interface", runs.len());
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]
