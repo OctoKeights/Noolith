@@ -338,6 +338,16 @@ pub unsafe extern "C" fn noolith_zone_new(system_ini: *const NoolithIni, section
     })
 }
 
+/// The zone kind of a section's class ("ZS_MBALD", "Z_MINCER"; any case), as noolith_zone_new
+/// reads it: NOOLITH_ZONE_KIND_*, or -1 if the class isn't an anomaly's.
+///
+/// # Safety
+/// `class_name` as [`NoolithStr::bytes`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_zone_kind_of_class(class_name: NoolithStr) -> i32 {
+    guard(-1, || Ok(zone_kind_of(&class_name.game()).map_or(-1, |(kind, _)| kind as i32)))
+}
+
 /// # Safety
 /// `zone` null or a handle from `noolith_zone_new`, not used again.
 #[no_mangle]
