@@ -73,8 +73,11 @@ public class NoolithFfi : ModuleRules
 		{
 			throw new BuildException("cargo could not be run (" + Error.Message + "): install Rust (https://rustup.rs) to build the game core");
 		}
+		// Both streams are read at once: cargo writes its progress to the error stream, and one
+		// left unread fills its pipe and stops cargo while the other is waited on.
+		System.Threading.Tasks.Task<string> ErrorsRead = Build.StandardError.ReadToEndAsync();
 		string Output = Build.StandardOutput.ReadToEnd();
-		string Errors = Build.StandardError.ReadToEnd();
+		string Errors = ErrorsRead.Result;
 		Build.WaitForExit();
 		if (Build.ExitCode != 0)
 		{
