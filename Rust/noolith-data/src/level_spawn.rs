@@ -1,14 +1,17 @@
-//! A level's spawn data (levels\<name>\level.spawn) and static particles (level.ps_static).
-//! The port of `Converter/NoolithData/src/LevelSpawn.cpp`.
+//! A level's spawn data (levels\<name>\level.spawn) and static particles
+//! (level.ps_static). The port of `Converter/NoolithData/src/LevelSpawn.cpp`.
 //!
-//! level.spawn holds one server-entity packet per chunk (CSE_Abstract::Spawn_Write in OpenXRay
-//! xrServerEntities/xrServer_Object_Base.cpp): section, name, position, angles and then the
-//! entity's own state. Only the common header is decoded here; the state differs per entity
-//! class and game version, so instead of decoding it its strings are collected (an entity's
-//! model is one of them, e.g. "dynamics\\box\\box_1a") and the caller picks the one that names
-//! a converted model.
+//! level.spawn holds one server-entity packet per chunk
+//! (`CSE_Abstract::Spawn_Write` in OpenXRay
+//! xrServerEntities/xrServer_Object_Base.cpp): section, name, position, angles
+//! and then the entity's own state. Only the common header is decoded here. The
+//! state differs per entity class and game version, so instead of decoding it,
+//! its strings are collected (an entity's model is one of them, such as
+//! "dynamics\\box\\box_1a") and the caller picks the one that names a converted
+//! model.
 //!
-//! Positions and transforms are in Unreal space (cm), like the rest of the converted data.
+//! Positions and transforms are in Unreal space (cm), like the rest of the
+//! converted data.
 
 use crate::chunks::ByteReader;
 use crate::mesh::to_unreal;
@@ -19,24 +22,25 @@ const M_SPAWN_VERSION: u16 = 1 << 5;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnObject {
-    /// "physic_object", "actor", "medkit", ...
+    /// Such as "physic_object", "actor" or "medkit".
     pub section: String,
-    /// "zat_physic_object_0015"
+    /// Such as "zat_physic_object_0015".
     pub name: String,
-    /// Unreal space, cm.
+    /// In Unreal space, cm.
     pub position: [f32; 3],
-    /// X-Ray o_Angle (radians: pitch, yaw, roll).
+    /// X-Ray's `o_Angle` (radians: pitch, yaw, roll).
     pub angles: [f32; 3],
-    /// Rows X, Y, Z axes, translation (like level.json tree instances).
+    /// Rows: the X, Y and Z axes, then the translation (like level.json's tree
+    /// instances).
     pub transform: [f32; 12],
-    /// Spawn packet version.
+    /// The spawn packet version.
     pub version: u16,
     pub id: u16,
-    /// Set for items inside an inventory (not placed in the world).
+    /// Set for items inside an inventory, which are not placed in the world.
     pub parent: u16,
     /// Zero-terminated strings in the entity state, in order.
     pub strings: Vec<String>,
-    /// The entity's own data (CSE_Abstract::STATE_Read), for its class to read.
+    /// The entity's own data (`CSE_Abstract::STATE_Read`), for its class to read.
     pub state: Vec<u8>,
 }
 
@@ -59,13 +63,13 @@ impl Default for SpawnObject {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StaticParticle {
-    /// "zones\\zone_thermal_idle"
+    /// Such as "zones\\zone_thermal_idle".
     pub effect: String,
-    /// Rows X, Y, Z axes, translation (Unreal space).
+    /// Rows: the X, Y and Z axes, then the translation (Unreal space).
     pub transform: [f32; 12],
 }
 
-/// Printable zero-terminated strings of at least 3 characters.
+/// Returns the printable zero-terminated strings of at least 3 characters.
 fn strings(bytes: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     let mut start = 0usize;
@@ -82,9 +86,11 @@ fn strings(bytes: &[u8]) -> Vec<String> {
     out
 }
 
-/// X-Ray row-major 4x4 matrix (rows i, j, k, c) -> the 12-float Unreal transform above.
+/// Turns an X-Ray row-major 4x4 matrix (rows i, j, k, c) into the 12-float
+/// Unreal transform above.
 pub fn xray_matrix_to_unreal(m: &[f32; 16]) -> [f32; 12] {
-    // X-Ray rows i (0-2), j (4-6), k (8-10), c (12-14); Unreal rows X = perm(k), Y = perm(i), Z = perm(j)
+    // X-Ray's rows i (0-2), j (4-6), k (8-10) and c (12-14). Unreal's rows are X =
+    // perm(k), Y = perm(i) and Z = perm(j).
     let perm = |o: usize, s: f32| [m[o + 2] * s, m[o] * s, m[o + 1] * s];
     let (x, y, z, t) = (perm(8, 1.0), perm(0, 1.0), perm(4, 1.0), perm(12, 100.0));
     [
@@ -92,9 +98,10 @@ pub fn xray_matrix_to_unreal(m: &[f32; 16]) -> [f32; 12] {
     ]
 }
 
-/// X-Ray Fmatrix::setXYZ(angles) with translation (X-Ray metres) -> 12-float Unreal transform.
+/// Turns X-Ray's `Fmatrix::setXYZ(angles)` with a translation (X-Ray metres)
+/// into a 12-float Unreal transform.
 pub fn xray_angles_to_unreal(angles: &[f32; 3], position: &[f32; 3]) -> [f32; 12] {
-    // Fmatrix::setXYZ(x, y, z) = setHPB(y, x, z) (utils/xrMiscMath/matrix.cpp)
+    // `Fmatrix::setXYZ(x, y, z)` = `setHPB(y, x, z)` (utils/xrMiscMath/matrix.cpp).
     let (h, p, b) = (angles[1], angles[0], angles[2]);
     let (sh, ch, sp, cp, sb, cb) = (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
     let (cc, cs, sc, ss) = (ch * cb, ch * sb, sh * cb, sh * sb);
@@ -108,8 +115,9 @@ pub fn xray_angles_to_unreal(angles: &[f32; 3], position: &[f32; 3]) -> [f32; 12
     xray_matrix_to_unreal(&m)
 }
 
-/// CSE_Abstract::Spawn_Read past the header: game type, script version, client data, spawn id,
-/// then the entity's state with its size (which counts the size itself).
+/// `CSE_Abstract::Spawn_Read` past the header: game type, script version,
+/// client data and spawn id, then the entity's state with its size (which
+/// counts the size itself).
 fn read_state(r: &mut ByteReader, version: u16) -> Result<Vec<u8>, String> {
     if version > 120 {
         r.u16()?;
@@ -177,14 +185,14 @@ fn read_object(mut r: ByteReader) -> Result<Option<SpawnObject>, String> {
         o.strings.push(o.name.clone());
     }
     o.strings.extend(strings(r.rest()));
-    // (An older layout fails here: the strings still place it.)
+    // An older layout fails here, but the strings still place it.
     o.state = read_state(&mut r, o.version).unwrap_or_default();
     Ok(Some(o))
 }
 
 /// Parses level.spawn. Packets that don't decode are skipped.
 pub fn read_level_spawn(data: &[u8]) -> Vec<SpawnObject> {
-    // (A truncated packet is an error: skipped.)
+    // A truncated packet is an error, and skipped.
     ByteReader::new(data)
         .chunks_with_ids()
         .into_iter()
@@ -193,8 +201,9 @@ pub fn read_level_spawn(data: &[u8]) -> Vec<SpawnObject> {
 }
 
 pub fn read_static_particles(data: &[u8]) -> Vec<StaticParticle> {
-    // Level_load.cpp: optional chunk 0 holding a u32 version; then per chunk
-    // [u16 game types if version > 0] stringZ effect, Fmatrix (4x4 floats, row-major).
+    // Level_load.cpp: an optional chunk 0 holding a u32 version, then per chunk
+    // [u16 game types if version > 0], stringZ effect and Fmatrix (4x4 floats,
+    // row-major).
     let mut out = Vec::new();
     let mut version = 0u32;
     for (id, mut r) in ByteReader::new(data).chunks_with_ids() {
@@ -232,7 +241,8 @@ mod tests {
         out
     }
 
-    /// A spawn packet of version 128 (Call of Pripyat's), with an entity state.
+    /// Makes a spawn packet of version 128 (Call of Pripyat's), with an entity
+    /// state.
     fn packet(
         section: &str,
         name: &str,
@@ -259,13 +269,14 @@ mod tests {
 
     #[test]
     fn transforms() {
-        // Identity rotation at X-Ray (1, 2, 3) m.
+        // The identity rotation at X-Ray's (1, 2, 3) m.
         let t = xray_angles_to_unreal(&[0.0; 3], &[1.0, 2.0, 3.0]);
         assert_eq!(
             t,
             [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 300.0, 100.0, 200.0]
         );
-        // A yaw of 90 degrees: X-Ray's x axis (Unreal Y) turns to +z (Unreal X, forward).
+        // A yaw of 90 degrees: X-Ray's x axis (Unreal Y) turns to +z (Unreal X,
+        // forward).
         let t = xray_angles_to_unreal(&[0.0, std::f32::consts::FRAC_PI_2, 0.0], &[0.0; 3]);
         assert!(
             (t[3] - 1.0).abs() < 1e-6
@@ -331,7 +342,8 @@ mod tests {
         let bytes: Vec<u8> = matrix.iter().flat_map(|f| f.to_le_bytes()).collect();
         let old = [b"zones\\zone_thermal_idle\0".to_vec(), bytes.clone()].concat();
         let new = [vec![3u8, 0], old.clone()].concat();
-        // The old layout (no version chunk), and the new one with game types before each effect.
+        // The old layout (no version chunk), and the new one with game types before
+        // each effect.
         let particles = read_static_particles(&[chunk(0, &old), chunk(1, &old[..30])].concat());
         assert_eq!(particles.len(), 1);
         assert_eq!(particles[0].effect, "zones\\zone_thermal_idle");

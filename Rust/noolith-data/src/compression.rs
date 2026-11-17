@@ -1,6 +1,6 @@
-//! The codecs X-Ray's archives use (the port of `Crc32.cpp`, `Lzo1x.cpp`, `LzHuf.cpp` and
-//! `TrivialEncryptor.cpp`; OpenXRay `xrCore/crc32.cpp`, `LzHuf.cpp`,
-//! `Crypto/trivial_encryptor.cpp`, `Math/Random32.hpp`).
+//! The codecs X-Ray's archives use. The port of `Crc32.cpp`, `Lzo1x.cpp`,
+//! `LzHuf.cpp` and `TrivialEncryptor.cpp` (OpenXRay `xrCore/crc32.cpp`,
+//! `LzHuf.cpp`, `Crypto/trivial_encryptor.cpp` and `Math/Random32.hpp`).
 
 /// Standard CRC-32 (the same as zlib's), as stored in archive file tables.
 pub fn crc32(data: &[u8]) -> u32 {
@@ -30,10 +30,12 @@ pub fn crc32(data: &[u8]) -> u32 {
     crc ^ 0xFFFF_FFFF
 }
 
-/// LZO1X, used for the files inside archives. A bounds-checked decompressor written from the
-/// stream format (what X-Ray's `rtc_decompress` reads); no code from the LZO library.
+/// LZO1X, used for the files inside archives: a bounds-checked decompressor
+/// written from the stream format (what X-Ray's `rtc_decompress` reads), with
+/// no code from the LZO library.
 ///
-/// `None` if the stream is corrupt or doesn't produce exactly `expected_size` bytes.
+/// Returns `None` if the stream is corrupt or doesn't produce exactly
+/// `expected_size` bytes.
 pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
     /// Where the format's state machine is (the C++'s labels).
     enum State {
@@ -76,7 +78,7 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
             }
             true
         }
-        /// `out.len() - distance`, failing on a look-behind past the start.
+        /// Returns `out.len() - distance`, failing on a look-behind past the start.
         fn behind(&self, distance: usize) -> Option<usize> {
             self.out.len().checked_sub(distance)
         }
@@ -236,8 +238,8 @@ pub fn lzo1x_decompress(input: &[u8], expected_size: usize) -> Option<Vec<u8>> {
     }
 }
 
-// LZHuf (LZSS with adaptive Huffman coding; LZHUF.C by Haruyasu Yoshizaki, 1988), used for
-// archive file tables.
+// LZHuf (LZSS with adaptive Huffman coding; LZHUF.C by Haruyasu Yoshizaki,
+// 1988), used for archive file tables.
 const N: usize = 4096; // ring buffer size
 const F: usize = 60; // look-ahead size
 const THRESHOLD: usize = 2;
@@ -297,7 +299,7 @@ struct LzHufDecoder<'a> {
 }
 
 impl LzHufDecoder<'_> {
-    /// The next byte; 0 past the end, as the original reads.
+    /// Returns the next byte, or 0 past the end, as the original reads.
     fn read_byte_raw(&mut self) -> u32 {
         let byte = self.input.get(self.at).copied().unwrap_or(0);
         if self.at < self.input.len() {
@@ -349,7 +351,7 @@ impl LzHufDecoder<'_> {
     }
 
     fn reconstruct(&mut self) {
-        // Collect leaves into the first half, halving their frequencies.
+        // Collect the leaves into the first half, halving their frequencies.
         let mut j = 0;
         for i in 0..T {
             if self.son[i] >= T {
@@ -358,7 +360,7 @@ impl LzHufDecoder<'_> {
                 j += 1;
             }
         }
-        // Rebuild the tree by connecting sons.
+        // Rebuild the tree by connecting the sons.
         let mut i = 0;
         let mut j = N_CHAR;
         while j < T {
@@ -376,7 +378,7 @@ impl LzHufDecoder<'_> {
             i += 2;
             j += 1;
         }
-        // Reconnect parents.
+        // Reconnect the parents.
         for i in 0..T {
             let k = self.son[i];
             if k >= T {
@@ -452,7 +454,8 @@ impl LzHufDecoder<'_> {
     }
 }
 
-/// LZHuf. `None` if the stream is invalid or would decode to more than `max_output` bytes.
+/// LZHuf. Returns `None` if the stream is invalid or would decode to more than
+/// `max_output` bytes.
 pub fn lzhuf_decompress(data: &[u8], max_output: usize) -> Option<Vec<u8>> {
     let mut decoder = LzHufDecoder {
         input: data,
@@ -498,7 +501,8 @@ pub fn lzhuf_decompress(data: &[u8], max_output: usize) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Which of the two keys a Shadow of Chernobyl archive's file table is scrambled with.
+/// Which of the two keys a Shadow of Chernobyl archive's file table is
+/// scrambled with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum XrKey {
     Worldwide,
@@ -557,8 +561,8 @@ fn reverse_alphabet(key: &KeyParams) -> [u8; 256] {
     back
 }
 
-/// The byte-substitution cipher protecting Shadow of Chernobyl's archive file tables, undone in
-/// place.
+/// Undoes, in place, the byte-substitution cipher protecting Shadow of
+/// Chernobyl's archive file tables.
 pub fn trivial_decrypt(data: &mut [u8], key: XrKey) {
     let params = if key == XrKey::Russian {
         &RUSSIAN
@@ -602,8 +606,8 @@ mod tests {
         );
         assert_eq!(lzo1x_decompress(&[20, b'a', b'b'], 3), None);
         assert_eq!(lzo1x_decompress(&[], 0), None);
-        // "abcabcabc": the literal run, then a match of 6 at distance 3 (0x20 | (6 - 2), the
-        // distance as (3 - 1) << 2 over two bytes), then the end.
+        // "abcabcabc": the literal run, then a match of 6 at distance 3 (0x20 | (6 -
+        // 2), with the distance as (3 - 1) << 2 over two bytes), then the end.
         assert_eq!(
             lzo1x_decompress(&[20, b'a', b'b', b'c', 0x24, 0x08, 0x00, 0x11, 0, 0], 9).as_deref(),
             Some(b"abcabcabc".as_slice())

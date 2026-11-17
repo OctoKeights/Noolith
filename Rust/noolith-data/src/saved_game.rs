@@ -1,12 +1,13 @@
-//! Saved games: Noolith's own format for now (JSON), named as the games name theirs
-//! ("<name>.scop" in Call of Pripyat, "<name>.sav" in Shadow of Chernobyl and Clear Sky), in a
-//! folder per game, so the games' own Load and Save dialogs list and show them
-//! (CSavedGameWrapper: level, game time, health). The port of
-//! `Converter/NoolithData/src/SavedGame.cpp`.
+//! Saved games: Noolith's own format for now (JSON), named as the games name
+//! theirs ("<name>.scop" in Call of Pripyat, "<name>.sav" in Shadow of
+//! Chernobyl and Clear Sky), in a folder per game, so that the games' own Load
+//! and Save dialogs list and show them (`CSavedGameWrapper`: level, game time,
+//! health). The port of `Converter/NoolithData/src/SavedGame.cpp`.
 //!
-//! What's kept so far: the level, where the player stands and looks, the game's clock and
-//! difficulty, the player's inventory, money and condition. The A-Life objects and the scripts'
-//! own data (X-Ray's save packets) come later.
+//! What's kept so far is the level, where the player stands and looks, the
+//! game's clock and difficulty, and the player's inventory, money and
+//! condition. The A-Life objects and the scripts' own data (X-Ray's save
+//! packets) come later.
 
 use crate::file_io::write_file_atomic;
 use crate::json::{json_escape, parse_json, Json};
@@ -17,27 +18,30 @@ use std::path::Path;
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedGame {
     pub version: i32,
-    /// "cop_original"
+    /// Such as "cop_original".
     pub game: String,
-    /// "zaton"
+    /// Such as "zaton".
     pub level: String,
-    /// The player, in Unreal space (cm, degrees): where the feet are and where the view looks.
+    /// The player in Unreal space (cm, degrees): where the feet are and where the
+    /// view looks.
     pub position: [f64; 3],
     pub yaw: f64,
     pub pitch: f64,
-    /// The game's clock: X-Ray's game time (ms since 1 January of year 1) and the time of day (s).
+    /// The game's clock: X-Ray's game time (ms since 1 January of year 1) and the
+    /// time of day (s).
     pub game_time: u64,
     pub time_of_day: f64,
     /// The weather playing, if known.
     pub weather: String,
-    /// gd_novice .. gd_master
+    /// From `gd_novice` to `gd_master`.
     pub difficulty: i32,
     pub actor_health: f64,
-    /// When it was saved, "2026-11-08 06:35:01".
+    /// When it was saved, such as "2026-11-08 06:35:01".
     pub real_time: String,
-    /// The player's inventory and condition (game::Actor's JSON), a JSON object.
+    /// The player's inventory and condition (`game::Actor`'s JSON), as a JSON
+    /// object.
     pub actor: String,
-    /// The items in the levels (game::World's JSON), a JSON object.
+    /// The items in the levels (`game::World`'s JSON), as a JSON object.
     pub world: String,
 }
 
@@ -62,7 +66,7 @@ impl Default for SavedGame {
     }
 }
 
-/// A number as the C++ stream wrote it (17 significant digits).
+/// Writes a number as the C++ stream wrote it (17 significant digits).
 fn number(value: f64) -> String {
     format_g(value, 17)
 }
@@ -109,7 +113,8 @@ impl SavedGame {
         o
     }
 
-    /// False if the text isn't a saved game (or one from a newer Noolith).
+    /// Reads a saved game from its text. Returns false if the text isn't a saved
+    /// game (or is one from a newer Noolith).
     pub fn from_json(&mut self, text: &str) -> bool {
         let Some(root) = parse_json(text).filter(|root| root.is_object()) else {
             return false;
@@ -136,14 +141,15 @@ impl SavedGame {
         }
         self.yaw = root.number_or("yaw", 0.0);
         self.pitch = root.number_or("pitch", 0.0);
-        // Game time is a 64-bit count of ms: a double holds it exactly up to 2^53 (285,000 years).
+        // Game time is a 64-bit count of ms, which a double holds exactly up to 2^53
+        // (285,000 years).
         self.game_time = root.number_or("gameTime", 0.0) as u64;
         self.time_of_day = root.number_or("timeOfDay", 9.0 * 3600.0);
         self.weather = root.string_or("weather", "");
         self.difficulty = root.number_or("difficulty", 1.0) as i32;
         self.actor_health = root.number_or("actorHealth", 1.0);
         self.real_time = root.string_or("realTime", "");
-        // The actor's object as it was written (its text, for game::Actor's reader).
+        // The actor's object as it was written (its text, for `game::Actor`'s reader).
         let object_text = |name: &str| match root.find(name) {
             Some(value)
                 if value.is_object() && value.end > value.begin && value.end <= text.len() =>
@@ -172,14 +178,15 @@ impl SavedGame {
 /// A file in the saves folder as the load dialog lists it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SavedGameFile {
-    /// With the extension: "zaton_1.scop".
+    /// With the extension, such as "zaton_1.scop".
     pub name: String,
     pub size: u64,
     /// Seconds since 1970 (UTC).
     pub modified: i64,
 }
 
-/// The saved games' extension for a game ("cop_original" -> ".scop", others ".sav").
+/// Returns the saved games' extension for a game: ".scop" for "cop_original",
+/// and ".sav" for the others.
 pub fn saved_game_extension(game: &str) -> &'static str {
     if game.starts_with("cop") || game.starts_with("anomaly") {
         ".scop"
@@ -188,7 +195,8 @@ pub fn saved_game_extension(game: &str) -> &'static str {
     }
 }
 
-/// The files in a folder matching a mask ("*.scop", "name.dds", "*"), newest first.
+/// Returns the files in a folder matching a mask ("*.scop", "name.dds", "*"),
+/// newest first.
 pub fn list_saved_games(folder: &Path, mask: &str) -> Vec<SavedGameFile> {
     let mut files = Vec::new();
     let Ok(entries) = std::fs::read_dir(folder) else {
@@ -203,7 +211,7 @@ pub fn list_saved_games(folder: &Path, mask: &str) -> Vec<SavedGameFile> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        // (The mask is matched against the name's bytes, as the C++ had them.)
+        // The mask is matched against the name's bytes, as the C++ had them.
         if !mask.is_empty()
             && mask != "*"
             && !wildcard_match(mask, &from_game_bytes(name.as_bytes()))
@@ -232,7 +240,8 @@ pub fn list_saved_games(folder: &Path, mask: &str) -> Vec<SavedGameFile> {
     files
 }
 
-/// The newest saved game's name (no extension) for an extension, or "".
+/// Returns the newest saved game's name (without the extension) for an
+/// extension, or "".
 pub fn last_saved_game(folder: &Path, extension: &str) -> String {
     let files = list_saved_games(folder, &format!("*{extension}"));
     let Some(first) = files.first() else {
@@ -300,7 +309,8 @@ mod tests {
         std::fs::write(dir.join("notes.txt"), "x").unwrap();
         save.level = "zaton".into();
         assert!(save.write(&dir.join("second.scop")));
-        // The newest by time written (set it, so the test doesn't depend on the clock's resolution).
+        // The newest by time written. It is set, so that the test doesn't depend on the
+        // clock's resolution.
         let second = std::fs::metadata(dir.join("second.scop"))
             .unwrap()
             .modified()

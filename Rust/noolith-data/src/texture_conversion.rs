@@ -1,14 +1,16 @@
-//! Converts every texture of an install into Noolith `.ntex` files plus a `textures.json`
-//! index (the port of `Converter/NoolithData/src/TextureConversion.cpp`).
+//! Converts every texture of an install into Noolith `.ntex` files, plus a
+//! `textures.json` index. The port of
+//! `Converter/NoolithData/src/TextureConversion.cpp`.
 //!
-//! Output layout (forward slashes, lower case, extension replaced):
+//! The output layout (forward slashes, lower case, extension replaced):
 //!
 //! ```text
 //! <out>/textures/wood/wood_board1.ntex
 //! <out>/levels/zaton/lmap#1_1.ntex
-//! <out>/textures.json        one entry per texture, keyed by game path without extension
-//!                            (e.g. "textures/wood/wood_board1"), with format, role and the
-//!                            bump/detail/material parameters from .thm files and textures.ltx.
+//! <out>/textures.json   one entry per texture, keyed by game path without
+//!                       extension (such as "textures/wood/wood_board1"),
+//!                       with format, role and the bump, detail and material
+//!                       parameters from .thm files and textures.ltx
 //! ```
 
 use crate::file_io::write_file_atomic;
@@ -29,15 +31,17 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-/// What `progress` is called with: how many textures are done, and how many there are.
+/// What `progress` is called with: how many textures are done, and how many
+/// there are.
 pub type ProgressFn<'a> = dyn Fn(usize, usize) + Sync + 'a;
 
 pub struct TextureConversionOptions<'a> {
-    /// which game files to convert (wildcards)
+    /// Which game files to convert (wildcards).
     pub pattern: String,
-    /// 2x upscale + subtle sharpen/contrast (see [`crate::texture_enhance`])
+    /// A 2x upscale with a subtle sharpening and contrast (see
+    /// [`crate::texture_enhance`]).
     pub enhance: TextureEnhanceOptions,
-    /// 0 = hardware concurrency
+    /// 0 for the hardware's concurrency.
     pub threads: usize,
     pub progress: Option<&'a ProgressFn<'a>>,
 }
@@ -61,17 +65,17 @@ pub struct TextureConversionReport {
     pub bytes_out: u64,
     pub params_from_thm: usize,
     pub params_from_ltx: usize,
-    /// "DXT5" -> count
+    /// "DXT5" to its count.
     pub source_formats: BTreeMap<String, usize>,
-    /// "diffuse" -> count
+    /// "diffuse" to its count.
     pub roles: BTreeMap<String, usize>,
-    /// textures upscaled/sharpened
+    /// The textures upscaled and sharpened.
     pub enhanced: usize,
-    /// "path: reason"
+    /// "path: reason".
     pub errors: Vec<String>,
 }
 
-/// The path without its file extension.
+/// Returns the path without its file extension.
 pub fn strip_extension(path: &str) -> &str {
     let dot = path.rfind('.');
     let slash = path.rfind(['\\', '/']);
@@ -82,7 +86,7 @@ pub fn strip_extension(path: &str) -> &str {
     }
 }
 
-/// "textures\wood\wood_board1.dds" -> "textures/wood/wood_board1"
+/// Turns "textures\wood\wood_board1.dds" into "textures/wood/wood_board1".
 pub fn texture_key(game_path: &str) -> String {
     strip_extension(&normalize_game_path(game_path)).replace('\\', "/")
 }
@@ -100,24 +104,25 @@ fn format_float(v: f32) -> String {
     format_g(f64::from(v), 6)
 }
 
-/// A game string (bytes as chars) as Unicode text (`ToUtf8`).
+/// Returns a game string (bytes as chars) as Unicode text (`ToUtf8`).
 fn game_to_utf8(text: &str) -> String {
     to_utf8(&to_game_bytes(text))
 }
 
-/// Reads textures.ltx files (\[association\] = detail textures, \[specification\] = bump +
-/// material).
+/// Reads textures.ltx files (\[association\] for detail textures, and
+/// \[specification\] for bump and material).
 fn apply_textures_ltx(
     text: &[u8],
     key_prefix: &str,
     params: &mut BTreeMap<String, TextureParams>,
     count: &mut usize,
 ) {
-    // (The C++ reads the file as UTF-8 text, in bytes: here those bytes, each as a char.)
+    // The C++ reads the file as UTF-8 text, in bytes: here those bytes, each as a
+    // char.
     let ltx = Ltx::new(&from_game_bytes(to_utf8(text).as_bytes()));
     if let Some(assoc) = ltx.find("association") {
         for (name, value) in assoc {
-            // "detail\detail_grnd_grass, 5.000000 usage[diffuse_or_bump]"
+            // "detail\detail_grnd_grass, 5.000000 usage[diffuse_or_bump]".
             let p = params
                 .entry(format!("{key_prefix}{}", texture_key(name)))
                 .or_default();
@@ -137,7 +142,7 @@ fn apply_textures_ltx(
     }
     if let Some(spec) = ltx.find("specification") {
         for (name, value) in spec {
-            // "bump_mode[use:wood\wood_board1_bump], material[2.00]"
+            // "bump_mode[use:wood\wood_board1_bump], material[2.00]".
             let p = params
                 .entry(format!("{key_prefix}{}", texture_key(name)))
                 .or_default();
@@ -159,16 +164,17 @@ fn apply_textures_ltx(
 struct Converted {
     key: String,
     file: String,
-    /// pixel data released after writing
+    /// The pixel data is released after writing.
     info: TextureImage,
     role: TextureRole,
     /// The key of its parameters in the map, if it has any.
     params: Option<String>,
 }
 
-/// Converts the textures of an install that match `options.pattern` into `out_root`. A
-/// texture that cannot be converted is counted and named in the report; what stops the whole
-/// run (a parameter file that cannot be read, the index that cannot be written) is the error.
+/// Converts the textures of an install that match `options.pattern` into
+/// `out_root`. A texture that cannot be converted is counted and named in the
+/// report. What stops the whole run (a parameter file that cannot be read, or
+/// the index that cannot be written) is the error.
 pub fn convert_textures(
     vfs: &Vfs,
     out_root: &Path,
@@ -176,15 +182,16 @@ pub fn convert_textures(
 ) -> Result<TextureConversionReport, String> {
     let mut report = TextureConversionReport::default();
 
-    // 1. Texture parameters: textures.ltx first, then .thm files (more specific) on top.
+    // 1. Texture parameters: textures.ltx first, then .thm files (more specific) on
+    //    top.
     let mut params: BTreeMap<String, TextureParams> = BTreeMap::new();
     for (path, file) in vfs.files() {
         if !wildcard_match("*textures.ltx", path) {
             continue;
         }
         let data = vfs.read(file)?;
-        // Names in textures\textures.ltx are relative to textures\; in levels\x\textures.ltx to
-        // that level.
+        // Names in textures\textures.ltx are relative to textures\, and those in
+        // levels\x\textures.ltx to that level.
         let dir = &path[..path.rfind('\\').map_or(0, |slash| slash + 1)];
         apply_textures_ltx(
             &data,
@@ -456,7 +463,7 @@ mod tests {
             ),
             ("textures/detail/d2", 0.0)
         );
-        // (No closing bracket: the name runs to the end of the line.)
+        // No closing bracket: the name runs to the end of the line.
         assert_eq!(params["textures/prop/y"].bump_name, "textures/prop/y_bump");
     }
 }

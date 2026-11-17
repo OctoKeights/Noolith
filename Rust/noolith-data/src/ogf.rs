@@ -1,6 +1,7 @@
-//! X-Ray OGF models (meshes\*.ogf): static, hierarchical, progressive and skinned. The port of
-//! `Converter/NoolithData/src/Ogf.cpp` (OpenXRay xrCore/FMesh.hpp, Layers/xrRender/FVisual.cpp,
-//! FProgressive.cpp, FHierrarhyVisual.cpp, SkeletonX.cpp and SkeletonCustom.cpp).
+//! X-Ray's OGF models (meshes\*.ogf): static, hierarchical, progressive and
+//! skinned. The port of `Converter/NoolithData/src/Ogf.cpp` (OpenXRay
+//! xrCore/FMesh.hpp, Layers/xrRender/FVisual.cpp, FProgressive.cpp,
+//! FHierrarhyVisual.cpp, SkeletonX.cpp and SkeletonCustom.cpp).
 
 use crate::chunks::ByteReader;
 use crate::mesh::{
@@ -11,7 +12,7 @@ use crate::paths::normalize_game_path;
 use crate::text::{from_game_bytes, lower};
 use crate::texture_conversion::texture_key;
 
-/// Model types (OGF header "type").
+/// Model types (the OGF header's "type").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OgfType(pub u8);
 
@@ -36,9 +37,9 @@ pub struct OgfModelInfo {
     /// Geometry leaves merged into the mesh.
     pub parts: usize,
     pub skeleton: bool,
-    /// OGF_S_MOTION_REFS(2): animation files this model uses.
+    /// `OGF_S_MOTION_REFS(2)`: the animation files this model uses.
     pub motion_refs: String,
-    /// OGF_S_USERDATA ini text.
+    /// `OGF_S_USERDATA`'s ini text.
     pub user_data: String,
 }
 
@@ -99,7 +100,7 @@ fn set_vertex(
         Some((t, b)) => {
             let t = to_unreal_dir(t[0], t[1], t[2]);
             let b = to_unreal_dir(b[0], b[1], b[2]);
-            // sign: is B on the same side as cross(N, T)?
+            // The sign: is B on the same side as cross(N, T)?
             let c = [
                 normal.y * t.z - normal.z * t.y,
                 normal.z * t.x - normal.x * t.z,
@@ -151,7 +152,8 @@ fn make_skin(bones: &[u16; 4], weights: &[f32; 4], count: usize) -> NmeshSkin {
     s
 }
 
-/// Geometry leaf: vertices, indices and the first sliding window (highest detail) if present.
+/// Reads a geometry leaf: vertices, indices and the first sliding window
+/// (highest detail), if present.
 fn read_leaf(
     r: &ByteReader,
     header: Header,
@@ -176,7 +178,8 @@ fn read_leaf(
         } else {
             1
         };
-        // vertBoned1W..4W (SkeletonX.cpp): bone indices, P, N, T, B, weights, uv
+        // `vertBoned1W`..`4W` (SkeletonX.cpp): bone indices, P, N, T, B, weights and
+        // uv.
         let stride = if links == 1 {
             60
         } else {
@@ -218,7 +221,7 @@ fn read_leaf(
             part.skin.push(make_skin(&bones, &weights, links));
         }
     } else {
-        // Static D3D FVF vertex
+        // A static D3D FVF vertex.
         if format & D3DFVF_XYZ == 0 {
             return Err(format!("unsupported OGF vertex format {format}"));
         }
@@ -288,7 +291,7 @@ fn read_leaf(
     Ok(())
 }
 
-/// Fmatrix::setHPB's rotation rows.
+/// Returns `Fmatrix::setHPB`'s rotation rows.
 fn hpb_rows(h: f32, p: f32, b: f32) -> [[f32; 3]; 3] {
     let (sh, ch, sp, cp, sb, cb) = (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
     let (cc, cs, sc, ss) = (ch * cb, ch * sb, sh * cb, sh * sb);
@@ -321,20 +324,27 @@ fn read_skeleton(r: &ByteReader, out: &mut Mesh) -> Result<(), String> {
             }
         }
     }
-    // Bind pose from the IK data: XYZ rotation (inverse) + translation, relative to the parent.
+    // The bind pose from the IK data: XYZ rotation (inverse) and translation,
+    // relative to the parent.
     if let Some(mut ik) = r.chunk(OGF_S_IKDATA) {
         for bone in &mut out.bones {
             let version = ik.u32()?;
-            ik.string_z(); // game material
-            ik.skip(112)?; // SBoneShape
-            ik.skip(4 + 48 + 4 + 4 + 4 + 4 + 4)?; // joint type, limits, spring, damping, flags, break force/torque
+            // The game material.
+            ik.string_z();
+            // `SBoneShape`.
+            ik.skip(112)?;
+            // The joint type, limits, spring, damping, flags, and break force and torque.
+            ik.skip(4 + 48 + 4 + 4 + 4 + 4 + 4)?;
             if version > 0 {
-                ik.skip(4)?; // friction
+                // Friction.
+                ik.skip(4)?;
             }
             let xyz: [f32; 3] = ik.get()?;
             let position: [f32; 3] = ik.get()?;
-            ik.skip(4 + 12)?; // mass, centre of mass
-                              // setXYZi(x, y, z) == setHPB(-y, -x, -z) (OpenXRay xrCore/_matrix.h, xrMiscMath/matrix.cpp)
+            // Mass, and the centre of mass.
+            ik.skip(4 + 12)?;
+            // `setXYZi(x, y, z)` == `setHPB(-y, -x, -z)` (OpenXRay xrCore/_matrix.h,
+            // xrMiscMath/matrix.cpp).
             bone.rotation = xray_rotation_to_unreal_quat(&hpb_rows(-xyz[1], -xyz[0], -xyz[2]));
             let t = to_unreal(position[0], position[1], position[2]);
             bone.position = [t.x, t.y, t.z];
@@ -403,13 +413,14 @@ fn read_visual(
     Ok(())
 }
 
-/// Material for an X-Ray shader + texture pair (texture: X-Ray name, e.g. "wood\wood_board1").
+/// Makes a material for an X-Ray shader and texture pair (the texture is an
+/// X-Ray name, such as "wood\wood_board1").
 pub fn make_material(shader: &str, texture_list: &str) -> MeshMaterial {
     let mut m = MeshMaterial {
         shader: normalize_game_path(shader),
         ..MeshMaterial::default()
     };
-    // "tex1,tex2" -> texture keys; level textures already include the level folder.
+    // "tex1,tex2" to texture keys. Level textures already include the level folder.
     let mut keys = String::new();
     for name in texture_list.split(',') {
         let mut name = normalize_game_path(name);
@@ -434,12 +445,14 @@ pub fn make_material(shader: &str, texture_list: &str) -> MeshMaterial {
     m
 }
 
-/// Converts an X-Ray 3x3 rotation (rows i, j, k) into an Unreal-space quaternion (x, y, z, w).
+/// Converts an X-Ray 3x3 rotation (rows i, j, k) into an Unreal-space
+/// quaternion (x, y, z, w).
 pub fn xray_rotation_to_unreal_quat(r: &[[f32; 3]; 3]) -> [f32; 4] {
-    // Unreal rows: X axis = perm(row k), Y = perm(row i), Z = perm(row j); perm(v) = (v.z, v.x, v.y).
+    // Unreal's rows: X axis = perm(row k), Y = perm(row i) and Z = perm(row j),
+    // with perm(v) = (v.z, v.x, v.y).
     let perm = |v: &[f32; 3]| [v[2], v[0], v[1]];
     let m = [perm(&r[2]), perm(&r[0]), perm(&r[1])];
-    // FQuat(const FMatrix&) from Unreal (rows are axes).
+    // `FQuat(const FMatrix&)` from Unreal (rows are axes).
     let mut q = [0.0f32; 4];
     let trace = m[0][0] + m[1][1] + m[2][2];
     if trace > 0.0 {
@@ -474,9 +487,9 @@ pub fn xray_rotation_to_unreal_quat(r: &[[f32; 3]; 3]) -> [f32; 4] {
     q
 }
 
-/// Reads a standalone OGF file into a single mesh. Every geometry part becomes a section with
-/// its own material; the highest level of detail is used. Skinned models keep their bones and
-/// weights (vertices are in bind pose).
+/// Reads a standalone OGF file into a single mesh. Every geometry part becomes
+/// a section with its own material, and the highest level of detail is used.
+/// Skinned models keep their bones and weights (the vertices are in bind pose).
 pub fn read_ogf(file: &[u8]) -> Result<(Mesh, OgfModelInfo), String> {
     let mut info = OgfModelInfo::default();
     let mut mesh = Mesh::default();
@@ -485,20 +498,21 @@ pub fn read_ogf(file: &[u8]) -> Result<(Mesh, OgfModelInfo), String> {
     Ok((mesh, info))
 }
 
-/// The physics of one bone of a skeleton (OGF_S_IKDATA: X-Ray's SBoneShape, SJointIKData, mass),
-/// in Unreal space and units (cm), in the bone's own frame as the .nmesh bind pose gives it.
+/// The physics of one bone of a skeleton (`OGF_S_IKDATA`: X-Ray's `SBoneShape`,
+/// `SJointIKData` and mass), in Unreal space and units (cm), in the bone's own
+/// frame as the .nmesh bind pose gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BonePhysics {
     /// Lower case.
     pub name: String,
     pub parent: String,
-    /// Game material ("objects\\metal_box").
+    /// The game material, such as "objects\\metal_box".
     pub material: String,
-    /// SBoneShape::EShapeType: 0 none, 1 box, 2 sphere, 3 cylinder.
+    /// `SBoneShape::EShapeType`: 0 none, 1 box, 2 sphere and 3 cylinder.
     pub shape_type: u16,
-    /// 1 no pickable, 2 remove after break, 4 no physics, 8 no fog collider.
+    /// 1 not pickable, 2 removed after a break, 4 no physics and 8 no fog collider.
     pub shape_flags: u16,
-    /// Quaternion (x, y, z, w).
+    /// A quaternion (x, y, z, w).
     pub box_rotation: [f32; 4],
     pub box_center: [f32; 3],
     pub box_half: [f32; 3],
@@ -508,14 +522,15 @@ pub struct BonePhysics {
     pub cylinder_direction: [f32; 3],
     pub cylinder_height: f32,
     pub cylinder_radius: f32,
-    /// EJointType: 0 rigid, 1 cloth, 2 joint, 3 wheel, 4 none, 5 slider.
+    /// `EJointType`: 0 rigid, 1 cloth, 2 joint, 3 wheel, 4 none and 5 slider.
     pub joint_type: u32,
-    /// Per X-Ray bone axis (X, Y, Z): the limits as the editor stores them (radians; a slider's
-    /// first one in metres), then the spring and damping factors.
+    /// Per X-Ray bone axis (X, Y, Z): the limits as the editor stores them
+    /// (radians, or for a slider's first one, metres), then the spring and damping
+    /// factors.
     pub limits: [[f32; 4]; 3],
     pub spring: f32,
     pub damping: f32,
-    /// 1: breakable.
+    /// 1 for breakable.
     pub ik_flags: u32,
     pub break_force: f32,
     pub break_torque: f32,
@@ -555,8 +570,8 @@ impl Default for BonePhysics {
     }
 }
 
-/// The bones' physics of a skeleton OGF, in OGF bone order; empty for a model without a
-/// skeleton. An error on a broken file.
+/// Reads the bones' physics of a skeleton OGF, in OGF bone order, or none for a
+/// model without a skeleton. Returns an error on a broken file.
 pub fn read_ogf_physics(file: &[u8]) -> Result<Vec<BonePhysics>, String> {
     let mut out = Vec::new();
     let r = ByteReader::new(file);
@@ -583,10 +598,11 @@ pub fn read_ogf_physics(file: &[u8]) -> Result<Vec<BonePhysics>, String> {
         [p.x, p.y, p.z]
     };
     for b in &mut out {
-        // CBoneData::Load_1 (OpenXRay Layers/xrRender/SkeletonCustom.cpp)
+        // `CBoneData::Load_1` (OpenXRay Layers/xrRender/SkeletonCustom.cpp).
         let version = ik.u32()?;
         b.material = ik.string_z();
-        // SBoneShape (xrCore/Animation/Bone.hpp): type, flags, Fobb box, Fsphere, Fcylinder; bone space.
+        // `SBoneShape` (xrCore/Animation/Bone.hpp): type, flags, `Fobb` box, `Fsphere`
+        // and `Fcylinder`, in bone space.
         b.shape_type = ik.u16()?;
         b.shape_flags = ik.u16()?;
         let rotate: [[f32; 3]; 3] = ik.get()?;
@@ -604,7 +620,7 @@ pub fn read_ogf_physics(file: &[u8]) -> Result<Vec<BonePhysics>, String> {
         b.cylinder_direction = [d.x, d.y, d.z];
         b.cylinder_height = ik.f32()? * 100.0;
         b.cylinder_radius = ik.f32()? * 100.0;
-        // SJointIKData::Import
+        // `SJointIKData::Import`.
         b.joint_type = ik.u32()?;
         b.limits = ik.get()?; // per axis: Fvector2 limit, spring factor, damping factor
         b.spring = ik.f32()?;
@@ -651,8 +667,9 @@ mod tests {
                 && near(identity[2], 0.0)
                 && near(identity[3], 1.0)
         );
-        // X-Ray yaw of +90 degrees (setHPB(h)): x axis -> +z (forward). In Unreal: Y (right) -> X
-        // (forward), a rotation about Z by -90 degrees: quaternion (0, 0, -sin 45, cos 45).
+        // An X-Ray yaw of +90 degrees (`setHPB(h)`) turns the x axis to +z (forward).
+        // In Unreal, Y (right) turns to X (forward): a rotation about Z by -90 degrees,
+        // the quaternion (0, 0, -sin 45, cos 45).
         let yaw =
             xray_rotation_to_unreal_quat(&[[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]);
         assert!(
@@ -661,7 +678,7 @@ mod tests {
                 && near(yaw[2], -0.707_106_77)
                 && near(yaw[3], 0.707_106_77)
         );
-        // A half turn (trace under zero) takes the other branch.
+        // A half turn (the trace under zero) takes the other branch.
         let half =
             xray_rotation_to_unreal_quat(&[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]);
         assert!(near(half[2].abs(), 1.0) && near(half[3], 0.0));
@@ -682,8 +699,8 @@ mod tests {
         assert!(make_material("models\\model", "").textures.is_empty());
     }
 
-    /// A static leaf: a quad of two triangles with normals and one UV set, and a sliding window
-    /// that keeps only the first triangle.
+    /// Makes a static leaf: a quad of two triangles with normals and one UV set,
+    /// and a sliding window that keeps only the first triangle.
     fn leaf(with_window: bool) -> Vec<u8> {
         let header = [4u8, 0, 0, 0];
         let mut vertices = [&0x112u32.to_le_bytes()[..], &4u32.to_le_bytes()[..]].concat();
@@ -726,7 +743,8 @@ mod tests {
         assert!(
             mesh.vertices.len() == 4 && mesh.indices == [0, 1, 2, 0, 2, 3] && mesh.skin.is_empty()
         );
-        // X-Ray (1, 0, 1) m is Unreal (100, 100, 0) cm; the normal +Y is Unreal +Z.
+        // X-Ray's (1, 0, 1) m is Unreal's (100, 100, 0) cm, and the normal +Y is
+        // Unreal's +Z.
         assert_eq!(mesh.vertices[2].position, [100.0, 100.0, 0.0]);
         assert_eq!(mesh.vertices[0].normal, [0.0, 0.0, 1.0]);
         assert!(mesh.vertices[0].tangent[3].abs() == 1.0 && mesh.vertices[0].color == [255; 4]);
@@ -734,7 +752,7 @@ mod tests {
             mesh.materials[0].shader == "default"
                 && mesh.materials[0].textures == "textures/wood/board"
         );
-        // The highest detail's window only.
+        // Only the highest detail's window.
         assert_eq!(read_ogf(&leaf(true)).unwrap().0.indices, [0, 1, 2]);
 
         // A hierarchy of two leaves with the same material is drawn as one section.
@@ -772,7 +790,7 @@ mod tests {
 
     #[test]
     fn a_skinned_model_and_its_physics() {
-        // Two bones; one leaf of three vertices skinned to two bones each.
+        // Two bones, and one leaf of three vertices skinned to two bones each.
         let mut names = 2u32.to_le_bytes().to_vec();
         for (name, parent) in [("Root", ""), ("Arm", "root")] {
             names.extend_from_slice(name.as_bytes());
@@ -785,19 +803,27 @@ mod tests {
         for (x, mass) in [(0.0f32, 10.0f32), (0.5, 2.0)] {
             ik.extend_from_slice(&1u32.to_le_bytes());
             ik.extend_from_slice(b"objects\\metal\0");
-            ik.extend_from_slice(&[1, 0, 2, 0]); // box, flags 2
-            ik.extend_from_slice(&floats(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])); // box rotation
-            ik.extend_from_slice(&floats(&[0.0, 0.1, 0.0, 0.2, 0.3, 0.4])); // box centre and half size
-            ik.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 0.25])); // sphere
-            ik.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.1])); // cylinder
-            ik.extend_from_slice(&2u32.to_le_bytes()); // joint
+            // A box, with flags 2.
+            ik.extend_from_slice(&[1, 0, 2, 0]);
+            // The box's rotation.
+            ik.extend_from_slice(&floats(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]));
+            // The box's centre and half size.
+            ik.extend_from_slice(&floats(&[0.0, 0.1, 0.0, 0.2, 0.3, 0.4]));
+            // The sphere.
+            ik.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 0.25]));
+            // The cylinder.
+            ik.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.1]));
+            // The joint.
+            ik.extend_from_slice(&2u32.to_le_bytes());
             ik.extend_from_slice(&floats(&[
                 -1.0, 1.0, 0.5, 0.25, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0,
             ]));
             ik.extend_from_slice(&floats(&[3.0, 4.0]));
             ik.extend_from_slice(&1u32.to_le_bytes());
-            ik.extend_from_slice(&floats(&[100.0, 200.0, 0.7])); // break force, torque, friction
-            ik.extend_from_slice(&floats(&[0.0, 0.0, 0.0, x, 0.0, 0.0])); // bind rotation and position
+            // Break force, torque and friction.
+            ik.extend_from_slice(&floats(&[100.0, 200.0, 0.7]));
+            // The bind rotation and position.
+            ik.extend_from_slice(&floats(&[0.0, 0.0, 0.0, x, 0.0, 0.0]));
             ik.extend_from_slice(&floats(&[mass, 0.0, 0.1, 0.0]));
         }
         let mut vertices = [&2u32.to_le_bytes()[..], &3u32.to_le_bytes()[..]].concat();
@@ -806,9 +832,11 @@ mod tests {
             ([1.0, 0.0, 0.0], 0.25),
             ([0.0, 1.0, 0.0], 1.0),
         ] {
-            vertices.extend_from_slice(&[0, 0, 1, 0]); // bones 0 and 1
+            // Bones 0 and 1.
+            vertices.extend_from_slice(&[0, 0, 1, 0]);
             vertices.extend_from_slice(&floats(&p));
-            vertices.extend_from_slice(&floats(&[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0])); // N, T, B
+            // N, T and B.
+            vertices.extend_from_slice(&floats(&[0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]));
             vertices.extend_from_slice(&floats(&[weight, 0.5, 0.5]));
         }
         let mut indices = 3u32.to_le_bytes().to_vec();
@@ -862,7 +890,8 @@ mod tests {
                 (vec![0, 1], vec![0, 255])
             ]
         );
-        // The file's own tangents: T = X-Ray +x (Unreal +Y), B = +y, N = +z: left-handed, sign +.
+        // The file's own tangents: T = X-Ray +x (Unreal +Y), B = +y and N = +z, so
+        // left-handed with sign +.
         assert_eq!(mesh.vertices[0].tangent, [0.0, 1.0, 0.0, 1.0]);
 
         let physics = read_ogf_physics(&file).unwrap();
@@ -901,7 +930,7 @@ mod tests {
                 && arm.mass == 2.0
                 && arm.center_of_mass == [0.0, 0.0, 10.0]
         );
-        // Bone data cut short: an error, not a guess.
+        // Bone data cut short is an error, not a guess.
         let cut = [
             chunk(OGF_HEADER, &[4, 3, 0, 0]),
             chunk(OGF_S_BONE_NAMES, &names),

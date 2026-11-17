@@ -1,14 +1,17 @@
-//! The console's variables as the games' scripts and option dialogs see them (the port of
-//! `Converter/NoolithData/src/Console.cpp`; OpenXRay xrEngine/XR_IOConsole: get_float,
-//! get_bool, the token lists, "name value" commands): typed values with their ranges and token
-//! tables, the game's defaults for the ones the menus edit, and a user.ltx-like file to keep
-//! the player's choices. The host applies the ones it honours through the change callback.
+//! The console's variables as the games' scripts and option dialogs see them.
+//! The port of `Converter/NoolithData/src/Console.cpp` (OpenXRay
+//! xrEngine/XR_IOConsole: `get_float`, `get_bool`, the token lists and "name
+//! value" commands).
+//!
+//! It has typed values with their ranges and token tables, the game's defaults
+//! for the ones the menus edit, and a user.ltx-like file to keep the player's
+//! choices. The host applies the ones it honours through the change callback.
 
 use crate::text::{atof, clamp_f32, format_g, lower, strtof, strtol};
 use std::collections::BTreeMap;
 
-/// One entry of a token variable's table (xr_token): a name the string table may translate,
-/// and its id.
+/// One entry of a token variable's table (`xr_token`): a name the string table
+/// may translate, and its id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConsoleToken {
     pub name: String,
@@ -28,7 +31,7 @@ pub enum VariableType {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Variable {
     pub kind: VariableType,
-    /// Bools "0"/"1", ints and floats as text, tokens by name.
+    /// Bools as "0" or "1", ints and floats as text, and tokens by name.
     pub value: String,
     /// Ints and floats.
     pub min: f32,
@@ -50,7 +53,7 @@ impl Default for Variable {
 
 pub struct Console {
     variables: BTreeMap<String, Variable>,
-    /// Called after a variable changes (name), for the host to apply it.
+    /// Called with the name after a variable changes, for the host to apply it.
     pub on_changed: Option<Box<dyn FnMut(&str)>>,
 }
 
@@ -84,13 +87,15 @@ impl Default for Console {
 }
 
 impl Console {
-    /// Registers the variables the games' option dialogs edit, with X-Ray's defaults.
+    /// Registers the variables the games' option dialogs edit, with X-Ray's
+    /// defaults.
     pub fn new() -> Console {
         let mut c = Console {
             variables: BTreeMap::new(),
             on_changed: None,
         };
-        // Video (xrEngine/xr_ioc_cmd.cpp, Layers/xrRender/xrRender_console.cpp), with X-Ray's defaults.
+        // Video (xrEngine/xr_ioc_cmd.cpp, Layers/xrRender/xrRender_console.cpp), with
+        // X-Ray's defaults.
         c.register_token(
             "renderer",
             &tokens(&[
@@ -192,14 +197,15 @@ impl Console {
         c.register_bool("r2_dof_enable", true);
         c.register_bool("r2_volumetric_lights", true);
         c.register_bool("r4_enable_tessellation", false);
-        // Sound
+        // Sound.
         c.register_float("snd_volume_eff", 1.0, 0.0, 1.0);
         c.register_float("snd_volume_music", 1.0, 0.0, 1.0);
         c.register_token("snd_device", &tokens(&["OpenAL Soft"]), 0);
         c.register_bool("snd_efx", true);
         c.register_bool("g_dynamic_music", false);
-        c.register_float("snd_volume_dyn_music", 1.0, 0.0, 1.0); // Clear Sky Enhanced Edition's dynamic music volume (xrs_dyn_music)
-                                                                 // Gameplay (xrGame/console_commands.cpp)
+        // Clear Sky Enhanced Edition's dynamic music volume (`xrs_dyn_music`).
+        c.register_float("snd_volume_dyn_music", 1.0, 0.0, 1.0);
+        // Gameplay (xrGame/console_commands.cpp).
         c.register_token(
             "g_game_difficulty",
             &tokens(&["gd_novice", "gd_stalker", "gd_veteran", "gd_master"]),
@@ -215,7 +221,7 @@ impl Console {
         c.register_bool("g_important_save", true);
         c.register_bool("g_always_run", true);
         c.register_bool("g_autopickup", true);
-        // Controls
+        // Controls.
         c.register_float("mouse_sens", 0.12, 0.001, 0.6);
         c.register_bool("mouse_invert", false);
         c.register_float("cam_inert", 0.0, 0.0, 1.0);
@@ -278,8 +284,8 @@ impl Console {
         }
     }
 
-    /// Replaces a token variable's table (the host's display modes, sound devices), keeping the
-    /// value if it's still there.
+    /// Replaces a token variable's table (the host's display modes, sound devices),
+    /// keeping the value if it's still there.
     pub fn set_tokens(&mut self, name: &str, tokens: &[ConsoleToken]) {
         let v = self.variable(name);
         v.kind = VariableType::Token;
@@ -300,8 +306,8 @@ impl Console {
         self.variables.get(name)
     }
 
-    /// A variable's value as a number, with its range: `(value, min, max)`. A token variable's
-    /// value is its token's id.
+    /// Returns a variable's value as a number, with its range: `(value, min, max)`.
+    /// A token variable's value is its token's id.
     pub fn float_range(&self, name: &str) -> (f32, f32, f32) {
         let Some(v) = self.find(name) else {
             return (0.0, 0.0, 1.0);
@@ -336,7 +342,8 @@ impl Console {
         self.find(name).map(|v| v.value.clone()).unwrap_or_default()
     }
 
-    /// A token variable's current token name ("gd_stalker"), or the string value.
+    /// Returns a token variable's current token name, such as "gd_stalker", or the
+    /// string value.
     pub fn get_token(&self, name: &str) -> String {
         self.get_string(name)
     }
@@ -356,7 +363,7 @@ impl Console {
             .map(|v| v.tokens.as_slice())
     }
 
-    /// Sets a variable by name and text; false if there's no such variable.
+    /// Sets a variable by name and text. Returns false if there's no such variable.
     pub fn set(&mut self, name: &str, raw_value: &str) -> bool {
         let Some(v) = self.variables.get_mut(name) else {
             return false;
@@ -428,10 +435,10 @@ impl Console {
         true
     }
 
-    /// Sets a variable from "name value" (a bool from 1/0/on/off/true/false, a token by name or
-    /// id, numbers clamped to their range). True if the command named a variable, whether or
-    /// not the value was accepted; false for anything else (a command the engine or the host
-    /// answers).
+    /// Sets a variable from "name value": a bool from 1, 0, on, off, true or false,
+    /// a token by name or id, and numbers clamped to their range. Returns true if
+    /// the command named a variable, whether or not the value was accepted, and
+    /// false for anything else (a command the engine or the host answers).
     pub fn execute(&mut self, command: &str) -> bool {
         let text = trim(command);
         let space = text.find([' ', '\t']);
@@ -439,14 +446,15 @@ impl Console {
         if !self.has(name) {
             return false;
         }
-        // (Without a value X-Ray prints the variable; nothing to set.)
+        // Without a value, X-Ray prints the variable, so there is nothing to set.
         if let Some(at) = space {
             self.set(name, &text[at + 1..]);
         }
         true
     }
 
-    /// user.ltx: one "name value" per line, the variables that aren't at their defaults too.
+    /// Returns user.ltx: one "name value" per line, with the variables that are at
+    /// their defaults too.
     pub fn save_text(&self) -> String {
         self.variables
             .iter()
@@ -506,12 +514,13 @@ mod tests {
                 && console.get_tokens("mouse_sens").is_none()
         );
 
-        // Commands: numbers clamped, bools by word, tokens by name or id.
+        // Commands: numbers are clamped, bools taken by word, and tokens by name or id.
         assert!(console.execute("  mouse_sens 5 "));
         assert_eq!(console.get_string("mouse_sens"), "0.6");
         assert!(console.execute("r__tf_aniso\t8.9x") && console.get_int("r__tf_aniso") == 8);
         assert!(console.execute("mouse_invert ON") && console.get_bool("mouse_invert"));
-        assert!(console.execute("mouse_invert maybe") && console.get_bool("mouse_invert")); // invalid: the value stays
+        // Invalid, so the value stays.
+        assert!(console.execute("mouse_invert maybe") && console.get_bool("mouse_invert"));
         assert!(
             console.execute("g_game_difficulty gd_master")
                 && console.get_token_id("g_game_difficulty") == 3

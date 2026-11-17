@@ -1,16 +1,23 @@
-//! X-Ray compiled levels (`levels\<name>\level`, `level.geom`, `level.cform`) -> Noolith level
-//! data (the port of `Converter/NoolithData/src/Level.cpp`). Based on OpenXRay
-//! Common/LevelStructure.hpp, Layers/xrRender_R2/r2_loader.cpp, FVisual.cpp, FProgressive.cpp,
-//! FTreeVisual.cpp, Light_DB.cpp and xrCDB/xr_area.cpp (MIT, OpenXRay contributors).
+//! X-Ray's compiled levels (`levels\<name>\level`, `level.geom`, `level.cform`)
+//! to Noolith level data. The port of `Converter/NoolithData/src/Level.cpp`,
+//! based on OpenXRay Common/LevelStructure.hpp,
+//! Layers/xrRender_R2/r2_loader.cpp, FVisual.cpp, FProgressive.cpp,
+//! FTreeVisual.cpp, Light_DB.cpp and xrCDB/xr_area.cpp (MIT, OpenXRay
+//! contributors).
 //!
-//! Output (`<out>/levels/<name>/`):
+//! The output (`<out>/levels/<name>/`):
 //!
 //! ```text
-//! level.json            manifest: cells, tree groups with instance transforms, collision, lights
-//! cell_<x>_<y>.nmesh    static geometry merged per 100 m grid cell, one section per material,
-//!                       uv1 = lightmap UV, vertex colour = baked light (RGB) + sun/hemi (A)
-//! tree_<n>.nmesh        one mesh per tree type, in its own space (placed by instance transforms)
-//! collision_<x>_<y>.nmesh   collision geometry (level.cform) per cell, collision-only
+//! level.json            manifest: cells, tree groups with instance
+//!                       transforms, collision, lights
+//! cell_<x>_<y>.nmesh    static geometry merged per 100 m grid cell, one
+//!                       section per material; uv1 = lightmap UV, vertex
+//!                       colour = baked light (RGB) + sun/hemi (A)
+//! tree_<n>.nmesh        one mesh per tree type, in its own space (placed by
+//!                       instance transforms)
+//! collision_<x>_<y>.nmesh
+//!                       collision geometry (level.cform) per cell,
+//!                       collision-only
 //! ```
 //!
 //! All positions are in Unreal space (cm, X forward, Y right, Z up).
@@ -35,17 +42,17 @@ use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LevelLight {
-    /// 1 point, 2 spot, 3 directional (sun)
+    /// 1 for a point, 2 a spot and 3 directional (the sun).
     pub light_type: u32,
-    /// linear RGB (X-Ray "diffuse")
+    /// Linear RGB (X-Ray's "diffuse").
     pub color: [f32; 3],
-    /// Unreal space, cm
+    /// In Unreal space, cm.
     pub position: [f32; 3],
-    /// Unreal space
+    /// In Unreal space.
     pub direction: [f32; 3],
-    /// cm
+    /// In cm.
     pub range: f32,
-    /// X-Ray light controller (light group) id
+    /// The X-Ray light controller (light group) id.
     pub controller: u32,
 }
 
@@ -64,9 +71,10 @@ impl Default for LevelLight {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LevelTreeGroup {
-    /// tree geometry in its own space
+    /// The tree's geometry, in its own space.
     pub mesh: Mesh,
-    /// row-major 3x4 transforms (rows: X, Y, Z axes, translation), Unreal space
+    /// Row-major 3x4 transforms (rows: the X, Y and Z axes, then the translation),
+    /// in Unreal space.
     pub instances: Vec<[f32; 12]>,
 }
 
@@ -99,7 +107,7 @@ pub struct LevelWriteReport {
     pub tree_instances: usize,
 }
 
-// Level file chunks (Common/LevelStructure.hpp)
+// Level file chunks (Common/LevelStructure.hpp).
 const FSL_HEADER: u32 = 1;
 const FSL_SHADERS: u32 = 2;
 const FSL_VISUALS: u32 = 3;
@@ -108,14 +116,14 @@ const FSL_VB: u32 = 9;
 const FSL_IB: u32 = 10;
 const FSL_SWIS: u32 = 11;
 
-// OGF chunks used by level visuals
+// OGF chunks used by level visuals.
 const OGF_HEADER: u32 = 1;
 const OGF_SWIDATA: u32 = 6;
 const OGF_TREEDEF2: u32 = 12;
 const OGF_SWICONTAINER: u32 = 20;
 const OGF_GCONTAINER: u32 = 21;
 
-// D3DDECLTYPE
+// `D3DDECLTYPE`.
 const T_FLOAT1: u8 = 0;
 const T_FLOAT2: u8 = 1;
 const T_FLOAT3: u8 = 2;
@@ -133,7 +141,7 @@ const T_FLOAT16_2: u8 = 15;
 const T_FLOAT16_4: u8 = 16;
 const T_UNUSED: u8 = 17;
 
-// D3DDECLUSAGE
+// `D3DDECLUSAGE`.
 const U_POSITION: u8 = 0;
 const U_NORMAL: u8 = 3;
 const U_TEXCOORD: u8 = 5;
@@ -141,11 +149,11 @@ const U_TANGENT: u8 = 6;
 const U_BINORMAL: u8 = 7;
 const U_COLOR: u8 = 10;
 
-/// FTreeVisual_quant = 32768 / 16
+/// `FTreeVisual_quant` = 32768 / 16.
 const TREE_TC_SCALE: f32 = 1.0 / 2048.0;
-/// unpack_tc_base
+/// `unpack_tc_base`.
 const BASE_TC_SCALE: f32 = 32.0 / 32768.0;
-/// unpack_tc_lmap
+/// `unpack_tc_lmap`.
 const LMAP_TC_SCALE: f32 = 1.0 / 32768.0;
 
 #[derive(Clone, Copy)]
@@ -190,7 +198,7 @@ fn type_size(kind: u8) -> u32 {
 
 fn half(h: u16) -> f32 {
     let (s, e, m) = ((h >> 15) & 1, i32::from((h >> 10) & 31), h & 1023);
-    // (A power of two times the mantissa: exact, as ldexp is.)
+    // A power of two times the mantissa: exact, as `ldexp` is.
     let v = if e == 0 {
         f32::from(m) * 2f32.powi(-24)
     } else if e == 31 {
@@ -220,7 +228,7 @@ fn read_element(p: &[u8], kind: u8, out: &mut [f32; 4]) {
                 out[i] = f32::from_le_bytes([p[i * 4], p[i * 4 + 1], p[i * 4 + 2], p[i * 4 + 3]]);
             }
         }
-        // ARGB dword -> (R, G, B, A)
+        // An ARGB dword to (R, G, B, A).
         T_D3DCOLOR => {
             *out = [
                 f32::from(p[2]) / 255.0,
@@ -288,8 +296,9 @@ fn normalize3(v: &mut [f32; 3]) {
     }
 }
 
-/// A colour channel as a byte: `clamp(lround(f * 255), 0, 255)`. (What `lround` cannot give as
-/// a long comes out of the C++ build as the lowest long there is, so as 0.)
+/// Returns a colour channel as a byte: `clamp(lround(f * 255), 0, 255)`. What
+/// `lround` cannot give as a long comes out of the C++ build as the lowest long
+/// there is, so as 0.
 fn color_byte(f: f32) -> u8 {
     let v = f * 255.0;
     if !(v.abs() < 9_223_372_036_854_775_808.0) {
@@ -383,7 +392,8 @@ fn decode_vertex(vb: &VertexBuffer, index: u32, tree: bool) -> NmeshVertex {
         u = tc0[0] * TREE_TC_SCALE;
         v = tc0[1] * TREE_TC_SCALE;
     } else if tc0_type == T_SHORT2 || tc0_type == T_SHORT4 {
-        // (tc + (T.w, B.w)) * 32/32768: the tangent/binormal alpha hold the fractional part
+        // (tc + (T.w, B.w)) * 32/32768: the tangent and binormal alphas hold the
+        // fractional part.
         let du = if t_type == T_D3DCOLOR { tan[3] } else { 0.0 };
         let dv = if t_type == T_D3DCOLOR { bin[3] } else { 0.0 };
         u = (tc0[0] + du) * BASE_TC_SCALE;
@@ -432,7 +442,7 @@ fn decode_vertex(vb: &VertexBuffer, index: u32, tree: bool) -> NmeshVertex {
             if has_color { color_byte(col[0]) } else { 255 },
             if has_color { color_byte(col[1]) } else { 255 },
             if has_color { color_byte(col[2]) } else { 255 },
-            // hemi occlusion
+            // Hemi occlusion.
             if n_type == T_D3DCOLOR {
                 color_byte(nrm[3])
             } else {
@@ -524,8 +534,8 @@ fn index_at(ib: &IndexBuffer, i: u32) -> u16 {
     u16::from_le_bytes([ib.data[at], ib.data[at + 1]])
 }
 
-/// Extracts vertices [v_base, v_base + v_count) and triangles [i_start, i_start + tri_count * 3)
-/// as a mesh.
+/// Extracts vertices [v_base, v_base + v_count) and triangles [i_start, i_start
+/// + tri_count * 3) as a mesh.
 #[allow(clippy::too_many_arguments)]
 fn extract_mesh(
     g: &Geometry,
@@ -593,7 +603,8 @@ fn write_file(path: &Path, data: &[u8], report: &mut LevelWriteReport) -> Result
     Ok(())
 }
 
-/// Level names in an install (folders under `levels\` that have a compiled "level" file).
+/// Returns the level names in an install: folders under `levels\` that have a
+/// compiled "level" file.
 pub fn list_levels(vfs: &Vfs) -> Vec<String> {
     let mut names = BTreeSet::new();
     for path in vfs.files().keys() {
@@ -607,9 +618,9 @@ pub fn list_levels(vfs: &Vfs) -> Vec<String> {
     names.into_iter().collect()
 }
 
-/// The chunks of a list numbered 0, 1, 2, ...: what `ByteReader::chunk` finds for each id (the
-/// first chunk of that id, none after a chunk that says it is longer than the data), found in
-/// one pass.
+/// Returns the chunks of a list numbered 0, 1, 2, ...: what `ByteReader::chunk`
+/// finds for each id (the first chunk of that id, and none after a chunk that
+/// says it is longer than the data), found in one pass.
 fn numbered_chunks<'a>(list: &ByteReader<'a>) -> HashMap<u32, &'a [u8]> {
     let data = list.data();
     let mut found = HashMap::new();
@@ -628,8 +639,8 @@ fn numbered_chunks<'a>(list: &ByteReader<'a>) -> HashMap<u32, &'a [u8]> {
     found
 }
 
-/// Reads a level. `cell_size` in cm (the converter's is 100 m: 10000); `threads`: how many to
-/// use (0 = one per core).
+/// Reads a level. `cell_size` is in cm (the converter's is 100 m: 10000), and
+/// `threads` is how many to use (0 for one per core).
 pub fn read_level(
     vfs: &Vfs,
     level_name: &str,
@@ -658,7 +669,7 @@ pub fn read_level(
         level.xrlc_version = h.u16()?;
     }
 
-    // Shaders: "shader/texture1,texture2"; entry 0 is reserved.
+    // Shaders: "shader/texture1,texture2". Entry 0 is reserved.
     let mut shaders: Vec<MeshMaterial> = Vec::new();
     {
         let mut r = root.require_chunk(FSL_SHADERS, "shaders")?;
@@ -698,7 +709,7 @@ pub fn read_level(
     let geom_bytes = vfs.read(geom_file)?;
     let geom = load_geometry(&geom_bytes)?;
 
-    // Visuals
+    // Visuals.
     let mut cells: BTreeMap<(i32, i32), Mesh> = BTreeMap::new();
     let mut tree_index: HashMap<(u32, u32, u32, u32, u32, u32, u16), usize> = HashMap::new();
     let visuals = root.require_chunk(FSL_VISUALS, "visuals")?;
@@ -776,8 +787,8 @@ pub fn read_level(
                         level.trees.len() - 1
                     }
                 };
-                // X-Ray rows i (0-2), j (4-6), k (8-10), c (12-14); Unreal rows X = perm(k),
-                // Y = perm(i), Z = perm(j)
+                // X-Ray's rows i (0-2), j (4-6), k (8-10) and c (12-14). Unreal's rows are X =
+                // perm(k), Y = perm(i) and Z = perm(j).
                 let perm = |o: usize, s: f32| [m[o + 2] * s, m[o] * s, m[o + 1] * s];
                 let (x, y, z, t) = (perm(8, 1.0), perm(0, 1.0), perm(4, 1.0), perm(12, 100.0));
                 level.trees[group].instances.push([
@@ -821,8 +832,8 @@ pub fn read_level(
         })?;
     }
 
-    // Collision (level.cform): header {version, vertcount, facecount, aabb}, Fvector[],
-    // TRI{u32 v[3], u32 data}[]
+    // Collision (level.cform): a header {version, vertcount, facecount, aabb},
+    // Fvector[] and TRI{u32 v[3], u32 data}[].
     if let Some(cform_file) = vfs.find(&format!("{dir}level.cform")) {
         let cform = vfs.read(cform_file)?;
         let mut r = ByteReader::new(&cform);
@@ -840,7 +851,7 @@ pub fn read_level(
         struct CellBuild {
             mesh: Mesh,
             remap: HashMap<u32, u32>,
-            /// game material index -> indices
+            /// Game material index to indices.
             by_material: BTreeMap<u32, Vec<u32>>,
         }
         let mut collision_cells: BTreeMap<(i32, i32), CellBuild> = BTreeMap::new();
@@ -874,17 +885,17 @@ pub fn read_level(
                     });
                     next
                 });
-                // CDB::TRI: material:14 (the game material id; the game turns it into an index
-                // on load, CLevel::Load_GameSpecific_CFORM), suppress_shadows:1, suppress_wm:1,
-                // sector:16
+                // `CDB::TRI`: material:14 (the game material id, which the game turns into an
+                // index on load, `CLevel::Load_GameSpecific_CFORM`), suppress_shadows:1,
+                // suppress_wm:1 and sector:16.
                 cell.by_material
                     .entry(tri[3] & 0x3FFF)
                     .or_default()
                     .push(index);
             }
         }
-        // One section per game material ("gamemtl:<id>"), so footsteps and detail placement can
-        // tell what a triangle is made of.
+        // One section per game material ("gamemtl:<id>"), so that footsteps and detail
+        // placement can tell what a triangle is made of.
         for ((x, y), mut cell) in collision_cells {
             cell.mesh.flags = NMESH_FLAG_COLLISION_ONLY;
             for (mtl, indices) in &cell.by_material {
@@ -908,8 +919,8 @@ pub fn read_level(
         }
     }
 
-    // Static lights: u32 controller + Flight {type, diffuse, specular, ambient, position,
-    // direction, range, ...}
+    // Static lights: u32 controller + Flight {type, diffuse, specular, ambient,
+    // position, direction, range, ...}.
     if let Some(mut lights) = root.chunk(FSL_LIGHT_DYNAMIC) {
         const ELEMENT: usize = 4 + 104;
         for _ in 0..lights.size() / ELEMENT {
@@ -936,8 +947,9 @@ pub fn read_level(
     Ok(level)
 }
 
-/// Writes level.json and the .nmesh files to `<out_root>/levels/<name>/` (plus .glb copies if
-/// asked), encoding them on `threads` threads (0 = one per core). level.json is written last.
+/// Writes level.json and the .nmesh files to `<out_root>/levels/<name>/` (plus
+/// .glb copies if asked), encoding them on `threads` threads (0 for one per
+/// core). level.json is written last.
 pub fn write_level(
     level: &LevelData,
     out_root: &Path,
@@ -949,7 +961,7 @@ pub fn write_level(
     std::fs::create_dir_all(&dir)
         .map_err(|error| format!("cannot create {}: {}", path_to_utf8(&dir), message(&error)))?;
 
-    // Encode every file on all cores; the writing below stays in order.
+    // Encode every file on all cores. The writing below stays in order.
     let (n_cells, n_trees) = (level.cells.len(), level.trees.len());
     let slots = |count: usize| -> Vec<Mutex<Vec<u8>>> {
         (0..count).map(|_| Mutex::new(Vec::new())).collect()
@@ -1008,7 +1020,8 @@ pub fn write_level(
         take(collision_files),
     );
 
-    // (The level's name is a game string: the text is one too, and written as its bytes.)
+    // The level's name is a game string, so the text is one too, and is written as
+    // its bytes.
     let mut json = format!("{{\n  \"format\": \"noolith-level\",\n  \"version\": 1,\n  \"name\": \"{}\",\n  \"xrlcVersion\": {},\n  \"cells\": [", json_escape(&level.name), level.xrlc_version);
     let mut first = true;
     for (ci, c) in level.cells.iter().enumerate() {
@@ -1133,7 +1146,8 @@ mod tests {
 
     #[test]
     fn chunks_by_number() {
-        // 0, 1 (flagged compressed), 0 again, then one that says it is longer than the data.
+        // 0, 1 (flagged compressed), 0 again, then one that says it is longer than the
+        // data.
         let mut data = Vec::new();
         for (id, body) in [(0u32, &b"a"[..]), (0x8000_0001, b"bc"), (0, b"d")] {
             data.extend_from_slice(&id.to_le_bytes());

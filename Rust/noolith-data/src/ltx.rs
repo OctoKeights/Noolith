@@ -1,7 +1,7 @@
-//! A minimal .ltx reader for the converter: `[section]`, `key = value`, ';' comments (the port
-//! of `Ltx` in `Converter/NoolithData/src/Text.cpp`). Keys keep their order. Section
-//! inheritance (":parent") and #include are not resolved here; the games' configs are read by
-//! [`crate::ini`].
+//! A minimal .ltx reader for the converter: `[section]`, `key = value` and ';'
+//! comments. The port of `Ltx` in `Converter/NoolithData/src/Text.cpp`. Keys
+//! keep their order. Section inheritance (":parent") and #include are not
+//! resolved here, as the games' configs are read by [`crate::ini`].
 
 use std::collections::BTreeMap;
 

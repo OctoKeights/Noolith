@@ -1,10 +1,12 @@
-//! X-Ray game materials (gamemtl.xr): the physical surface types that level collision
-//! triangles, models and characters refer to, and the sounds and particles played when two of
-//! them meet (footsteps, impacts, breaking). The port of
-//! `Converter/NoolithData/src/GameMaterials.cpp` (OpenXRay xrMaterialSystem/GameMtlLib.cpp).
+//! X-Ray's game materials (gamemtl.xr): the physical surface types that level
+//! collision triangles, models and characters refer to, and the sounds and
+//! particles played when two of them meet (footsteps, impacts, breaking). The
+//! port of `Converter/NoolithData/src/GameMaterials.cpp` (OpenXRay
+//! xrMaterialSystem/GameMtlLib.cpp).
 //!
-//! Level collision (level.cform) stores each triangle's material id (`index_of_id` gives its
-//! index, as CLevel::Load_GameSpecific_CFORM does); material pairs refer to materials by id too.
+//! Level collision (level.cform) stores each triangle's material id
+//! (`index_of_id` gives its index, as `CLevel::Load_GameSpecific_CFORM` does),
+//! and material pairs refer to materials by id too.
 
 use crate::chunks::ByteReader;
 use crate::text::lower;
@@ -26,22 +28,23 @@ const GAMEMTLPAIR_CHUNK_COLLIDE: u32 = 0x1005;
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameMaterial {
     pub id: u32,
-    /// "materials\\earth"
+    /// Such as "materials\\earth".
     pub name: String,
     pub flags: u32,
     pub friction: f32,
     pub damping: f32,
-    /// 1 = no slow-down when walking through it.
+    /// 1 for no slow-down when walking through it.
     pub flotation: f32,
     pub sound_occlusion: f32,
-    /// fShootFactor: the armour piercing a bullet needs to go through (0: shot through freely).
+    /// `fShootFactor`: the armour piercing a bullet needs to go through (0 for shot
+    /// through freely).
     pub shoot_factor: f32,
     pub bounce_damage_factor: f32,
     /// How much sight passes through (bushes, grass).
     pub vis_transparency: f32,
-    /// Health lost per second standing in it.
+    /// The health lost per second standing in it.
     pub injurious_speed: f32,
-    /// Speed a bullet loses per metre inside it (Clear Sky on).
+    /// The speed a bullet loses per metre inside it (Clear Sky on).
     pub density_factor: f32,
 }
 
@@ -87,7 +90,7 @@ pub struct GameMaterialPair {
     /// Material ids.
     pub mtl0: u32,
     pub mtl1: u32,
-    /// "material\\actor\\step\\n_earth_1"
+    /// Such as "material\\actor\\step\\n_earth_1".
     pub step_sounds: Vec<String>,
     /// X-Ray also uses these for running steps.
     pub breaking_sounds: Vec<String>,
@@ -96,7 +99,8 @@ pub struct GameMaterialPair {
     pub collide_marks: Vec<String>,
 }
 
-/// Comma-separated list, as X-Ray's _GetItem splits it (spaces around items trimmed).
+/// Splits a comma-separated list as X-Ray's `_GetItem` does, with the spaces
+/// around items trimmed.
 fn split_list(text: &str) -> Vec<String> {
     text.split(',')
         .map(|item| item.trim_matches([' ', '\t']))
@@ -109,12 +113,12 @@ fn split_list(text: &str) -> Vec<String> {
 pub struct GameMaterialLibrary {
     materials: Vec<GameMaterial>,
     pairs: Vec<GameMaterialPair>,
-    /// index0 * count + index1 -> pair index
+    /// index0 * count + index1 to the pair index.
     pair_table: Vec<Option<usize>>,
 }
 
 impl GameMaterialLibrary {
-    /// Parses gamemtl.xr. An error on malformed data.
+    /// Parses gamemtl.xr. Returns an error on malformed data.
     pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
         self.materials.clear();
         self.pairs.clear();
@@ -156,7 +160,8 @@ impl GameMaterialLibrary {
                 let mut head = c.require_chunk(GAMEMTLPAIR_CHUNK_PAIR, "material pair")?;
                 p.mtl0 = head.u32()?;
                 p.mtl1 = head.u32()?;
-                // (pair id, parent id and own-property mask follow; the game uses the stored lists as they are)
+                // The pair id, parent id and own-property mask follow. The game uses the stored
+                // lists as they are.
                 if let Some(mut b) = c.chunk(GAMEMTLPAIR_CHUNK_BREAKING) {
                     p.breaking_sounds = split_list(&b.string_z());
                 }
@@ -194,7 +199,7 @@ impl GameMaterialLibrary {
         &self.pairs
     }
 
-    /// Index (file order) of the material with this name (case-insensitive).
+    /// Returns the index (file order) of the material with this name, in any case.
     pub fn index_of(&self, name: &str) -> Option<usize> {
         let key = lower(name);
         self.materials
@@ -202,12 +207,12 @@ impl GameMaterialLibrary {
             .position(|material| lower(&material.name) == key)
     }
 
-    /// Index of the material with this id.
+    /// Returns the index of the material with this id.
     pub fn index_of_id(&self, id: u32) -> Option<usize> {
         self.materials.iter().position(|material| material.id == id)
     }
 
-    /// The pair for two materials given by index.
+    /// Returns the pair for two materials given by index.
     pub fn pair(&self, index0: usize, index1: usize) -> Option<&GameMaterialPair> {
         let count = self.materials.len();
         if index0 >= count || index1 >= count {
@@ -302,7 +307,8 @@ mod tests {
             ),
             (0.8, 0.1, 0.9, 0.5, 0.25, 0.75, 0.4)
         );
-        assert_eq!((earth.injurious_speed, earth.density_factor), (0.0, 0.0)); // chunks the file doesn't have
+        // Chunks the file doesn't have.
+        assert_eq!((earth.injurious_speed, earth.density_factor), (0.0, 0.0));
         assert_eq!(
             (
                 library.index_of("MATERIALS\\earth"),

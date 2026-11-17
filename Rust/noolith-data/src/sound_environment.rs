@@ -1,39 +1,41 @@
-//! X-Ray sound environments (reverb): the EAX presets in senvironment.xr and, where a level has
-//! one, the level.snd_env geometry that says which preset applies where. The port of
-//! `Converter/NoolithData/src/SoundEnvironment.cpp` (OpenXRay
-//! xrSound/SoundRender_Environment.cpp and SoundRender_Scene.cpp).
+//! X-Ray's sound environments (reverb): the EAX presets in senvironment.xr and,
+//! where a level has one, the level.snd_env geometry that says which preset
+//! applies where. The port of `Converter/NoolithData/src/SoundEnvironment.cpp`
+//! (OpenXRay xrSound/SoundRender_Environment.cpp and SoundRender_Scene.cpp).
 //!
-//! X-Ray picks the environment under the listener: a ray straight down hits the snd_env
-//! geometry, and the triangle's front or back face (seen from above or below) names the preset.
+//! X-Ray picks the environment under the listener: a ray straight down hits the
+//! snd_env geometry, and the triangle's front or back face (seen from above or
+//! below) names the preset.
 
 use crate::chunks::ByteReader;
 use crate::mesh::to_unreal;
 use crate::text::lower;
 
-/// One EAX 2.0 listener preset, in X-Ray's units (levels in millibels, times in seconds).
+/// One EAX 2.0 listener preset, in X-Ray's units (levels in millibels, times in
+/// seconds).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundEnvironment {
     pub name: String,
-    /// -10000..0 mB
+    /// -10000..0 mB.
     pub room: f32,
-    /// -10000..0 mB
+    /// -10000..0 mB.
     pub room_hf: f32,
     pub room_rolloff_factor: f32,
-    /// s
+    /// Seconds.
     pub decay_time: f32,
     pub decay_hf_ratio: f32,
-    /// -10000..1000 mB
+    /// -10000..1000 mB.
     pub reflections: f32,
-    /// s
+    /// Seconds.
     pub reflections_delay: f32,
-    /// -10000..2000 mB
+    /// -10000..2000 mB.
     pub reverb: f32,
-    /// s
+    /// Seconds.
     pub reverb_delay: f32,
-    /// m
+    /// Metres.
     pub environment_size: f32,
     pub environment_diffusion: f32,
-    /// mB per m
+    /// mB per metre.
     pub air_absorption_hf: f32,
 }
 
@@ -57,29 +59,30 @@ impl Default for SoundEnvironment {
     }
 }
 
-/// The same preset as OpenAL EFX reverb parameters (linear gains), which Unreal's UReverbEffect
-/// uses too. Conversion as in the EFX "EAX reverb" mapping (Creative EFX guide).
+/// The same preset as OpenAL EFX reverb parameters (linear gains), which
+/// Unreal's `UReverbEffect` uses too. The conversion is as in the EFX "EAX
+/// reverb" mapping (Creative's EFX guide).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReverbSettings {
-    /// 0..1
+    /// 0..1.
     pub density: f32,
-    /// 0..1
+    /// 0..1.
     pub diffusion: f32,
-    /// 0..1
+    /// 0..1.
     pub gain: f32,
-    /// 0..1
+    /// 0..1.
     pub gain_hf: f32,
-    /// 0.1..20 s
+    /// 0.1..20 s.
     pub decay_time: f32,
-    /// 0.1..2
+    /// 0.1..2.
     pub decay_hf_ratio: f32,
-    /// 0..3.16
+    /// 0..3.16.
     pub reflections_gain: f32,
     pub reflections_delay: f32,
-    /// 0..10
+    /// 0..10.
     pub late_gain: f32,
     pub late_delay: f32,
-    /// 0.892..1
+    /// 0.892..1.
     pub air_absorption_gain_hf: f32,
     pub room_rolloff_factor: f32,
     /// The "identity" preset: no reverb at all.
@@ -103,7 +106,7 @@ fn clamp(v: f32, lo: f32, hi: f32) -> f32 {
 pub fn to_reverb(e: &SoundEnvironment) -> ReverbSettings {
     ReverbSettings {
         silent: e.room <= -9999.0,
-        // EAX environment size drives EFX density (size^3 / 16, capped at 1)
+        // The EAX environment size drives the EFX density (size^3 / 16, capped at 1).
         density: clamp(
             e.environment_size * e.environment_size * e.environment_size / 16.0,
             0.0,
@@ -161,7 +164,7 @@ impl SoundEnvironmentLibrary {
         &self.environments
     }
 
-    /// Case-insensitive.
+    /// Finds a preset by name, in any case.
     pub fn index_of(&self, name: &str) -> Option<usize> {
         let key = lower(name);
         self.environments.iter().position(|e| lower(&e.name) == key)
@@ -179,10 +182,10 @@ struct Tri {
     back: u16,
 }
 
-/// Coarse 2D grid over the triangles (cell = CELL cm).
+/// A coarse 2D grid over the triangles (a cell is `CELL` cm).
 const CELL: f32 = 1000.0;
 
-/// `std::min` / `std::max` over three values.
+/// `std::min` and `std::max` over three values.
 fn min3(a: f32, b: f32, c: f32) -> f32 {
     let m = if b < a { b } else { a };
     if c < m {
@@ -201,7 +204,8 @@ fn max3(a: f32, b: f32, c: f32) -> f32 {
     }
 }
 
-/// level.snd_env: triangles (Unreal space, cm) tagged with the presets on each side.
+/// level.snd_env: triangles (Unreal space, cm), tagged with the presets on each
+/// side.
 #[derive(Clone, Debug, Default)]
 pub struct SoundEnvironmentGeometry {
     tris: Vec<Tri>,
@@ -213,13 +217,14 @@ pub struct SoundEnvironmentGeometry {
 }
 
 impl SoundEnvironmentGeometry {
-    /// Parses level.snd_env and resolves its preset names against the library. An error on bad
-    /// data.
+    /// Parses level.snd_env, and resolves its preset names against the library.
+    /// Returns an error on bad data.
     pub fn load(&mut self, data: &[u8], library: &SoundEnvironmentLibrary) -> Result<(), String> {
         self.tris.clear();
         self.grid.clear();
         let root = ByteReader::new(data);
-        // Chunk 0: preset names (stringZ...), chunk 1: hdrCFORM + Fvector[] + TRI{u32 v[3], u32 dummy}[]
+        // Chunk 0: preset names (stringZ...). Chunk 1: hdrCFORM + Fvector[] + TRI{u32
+        // v[3], u32 dummy}[].
         let mut ids: Vec<u16> = Vec::new();
         let mut names = root.require_chunk(0, "snd_env names")?;
         while !names.at_end() {
@@ -315,8 +320,9 @@ impl SoundEnvironmentGeometry {
         self.tris.len()
     }
 
-    /// Preset index (into the library) for a listener at p (Unreal space, cm): X-Ray's ray
-    /// straight down. Nothing if nothing is below.
+    /// Returns the preset index (into the library) for a listener at p (Unreal
+    /// space, cm), by X-Ray's ray straight down. Returns nothing if nothing is
+    /// below.
     pub fn query(&self, p: [f32; 3]) -> Option<usize> {
         if self.tris.is_empty() {
             return None;
@@ -334,7 +340,7 @@ impl SoundEnvironmentGeometry {
             if p[0] < t.min_x || p[0] > t.max_x || p[1] < t.min_y || p[1] > t.max_y {
                 continue;
             }
-            // Barycentric test in the XY plane, then the height of the triangle at p.
+            // A barycentric test in the XY plane, then the height of the triangle at p.
             let (a, b, c) = (t.v[0], t.v[1], t.v[2]);
             let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
             if d.abs() < 1e-6 {
@@ -354,7 +360,7 @@ impl SoundEnvironmentGeometry {
             best_distance = distance;
             // The ray points down, so a face whose normal points up is seen from its front.
             // This is X-Ray's normal (v1 - v0) x (v2 - v0) up component, written with the
-            // Unreal axes (X-Ray x, y, z = Unreal y, z, x).
+            // Unreal axes (X-Ray's x, y, z = Unreal's y, z, x).
             let up = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
             best = Some(usize::from(if up > 0.0 { t.front } else { t.back }));
         }
@@ -433,8 +439,8 @@ mod tests {
     #[test]
     fn the_preset_under_the_listener() {
         let library = library();
-        // A floor of two triangles 2 m up (X-Ray y), 20 m square, cave above and field below,
-        // and a higher triangle over one corner, facing down.
+        // A floor of two triangles 2 m up (X-Ray's y), 20 m square, with a cave above
+        // and a field below, and a higher triangle over one corner, facing down.
         let names = b"cave\0field\0unknown\0".to_vec();
         let vertices: [[f32; 3]; 7] = [
             [0.0, 2.0, 0.0],
@@ -465,12 +471,13 @@ mod tests {
         let file = [chunk(0, &names), chunk(1, &geometry)].concat();
         let mut level = SoundEnvironmentGeometry::default();
         level.load(&file, &library).unwrap();
-        assert!(!level.is_empty() && level.triangle_count() == 3); // the one with a bad index is left out
+        // The one with a bad index is left out.
+        assert!(!level.is_empty() && level.triangle_count() == 3);
 
         // Unreal space: X = X-Ray z, Y = X-Ray x, Z = X-Ray y, in cm.
         assert_eq!(level.query([1000.0, 1000.0, 300.0]), Some(1)); // above the floor: cave
         assert_eq!(level.query([1000.0, 1000.0, 100.0]), None); // under it: nothing below
-        assert_eq!(level.query([100.0, 100.0, 700.0]), Some(2)); // over the high triangle, seen from its back
+        assert_eq!(level.query([100.0, 100.0, 700.0]), Some(2)); // over the high one, from its back
         assert_eq!(level.query([100.0, 100.0, 500.0]), Some(1)); // between the two: the floor
         assert_eq!(level.query([5000.0, 1000.0, 300.0]), None); // off the geometry
         assert_eq!(level.query([-10.0, 1000.0, 300.0]), None);

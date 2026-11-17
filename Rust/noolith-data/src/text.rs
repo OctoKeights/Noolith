@@ -1,28 +1,30 @@
 //! The games' text as Rust strings.
 //!
-//! The games' files are not UTF-8: configs and scripts are single-byte text (ASCII with
-//! Windows-1251 or another code page in comments and a few values). The C++ kept them as bytes
-//! in `std::string`. Here a game string is a `String` whose every char is one of the file's
-//! bytes (U+0000..U+00FF), so no byte is lost or changed, ASCII reads as itself, and comparing
-//! two strings orders them as comparing their bytes did. What the player reads is converted
+//! The games' files are not UTF-8: configs and scripts are single-byte text
+//! (ASCII, with Windows-1251 or another code page in comments and a few
+//! values). The C++ kept them as bytes in `std::string`. Here a game string is
+//! a `String` whose every char is one of the file's bytes (U+0000..U+00FF), so
+//! no byte is lost or changed, ASCII reads as itself, and comparing two strings
+//! orders them as comparing their bytes did. What the player reads is converted
 //! from its code page where it is shown, not here.
 
-/// A game file's bytes as a game string: each byte becomes the char of the same value.
+/// Returns a game file's bytes as a game string: each byte becomes the char of
+/// the same value.
 pub fn from_game_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| b as char).collect()
 }
 
-/// The bytes of a game string, as the file had them. A char past U+00FF (not from a game file)
-/// becomes '?'.
+/// Returns the bytes of a game string, as the file had them. A char past U+00FF
+/// (not from a game file) becomes '?'.
 pub fn to_game_bytes(text: &str) -> Vec<u8> {
     text.chars()
         .map(|c| if (c as u32) < 256 { c as u8 } else { b'?' })
         .collect()
 }
 
-/// C's `isspace` in the "C" locale, which X-Ray's parsing uses: space, tab, line feed,
-/// vertical tab, form feed, carriage return. (Rust's `is_ascii_whitespace` leaves out the
-/// vertical tab.)
+/// C's `isspace` in the "C" locale, which X-Ray's parsing uses: space, tab,
+/// line feed, vertical tab, form feed and carriage return. Rust's
+/// `is_ascii_whitespace` leaves out the vertical tab.
 pub fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r')
 }
@@ -37,7 +39,8 @@ pub fn lower(text: &str) -> String {
     text.to_ascii_lowercase()
 }
 
-/// Unicode code points for Windows-1251 bytes 0x80-0xBF (0xC0-0xFF map to U+0410-U+044F).
+/// The Unicode code points for Windows-1251 bytes 0x80-0xBF (0xC0-0xFF map to
+/// U+0410-U+044F).
 const CP1251_HIGH: [u16; 64] = [
     0x0402, 0x0403, 0x201A, 0x0453, 0x201E, 0x2026, 0x2020, 0x2021, 0x20AC, 0x2030, 0x0409, 0x2039,
     0x040A, 0x040C, 0x040B, 0x040F, 0x0452, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
@@ -47,8 +50,9 @@ const CP1251_HIGH: [u16; 64] = [
     0x0458, 0x0405, 0x0455, 0x0457,
 ];
 
-/// Converts Windows-1251 (the original games' encoding) to Unicode (the port of
-/// `Cp1251ToUtf8`, `Converter/NoolithData/src/Text.cpp`, as are the functions below it).
+/// Converts Windows-1251 (the original games' encoding) to Unicode. The port of
+/// `Cp1251ToUtf8` in `Converter/NoolithData/src/Text.cpp`, as are the functions
+/// below it.
 pub fn cp1251_to_utf8(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for &c in bytes {
@@ -62,9 +66,10 @@ pub fn cp1251_to_utf8(bytes: &[u8]) -> String {
     out
 }
 
-/// C's `strtoul(text, nullptr, 10)` as the games' platform has it (a 32-bit `unsigned long`):
-/// white space, a sign, the digits there are (none: 0). A number with a minus wraps round; one
-/// too large is the largest there is.
+/// C's `strtoul(text, nullptr, 10)` as the games' platform has it (a 32-bit
+/// `unsigned long`): white space, a sign, and the digits there are (none for
+/// 0). A number with a minus wraps round, and one too large is the largest
+/// there is.
 pub fn strtoul(text: &str) -> u32 {
     let bytes = text.as_bytes();
     let mut pos = 0;
@@ -96,10 +101,12 @@ pub fn strtoul(text: &str) -> u32 {
     }
 }
 
-/// Converts UTF-8 to Windows-1251 (the games' fonts index their glyphs by that code page); a
-/// character the code page lacks becomes '?'. Takes bytes because the C++ did, and reads them
-/// as loosely: a broken sequence, or a character past the three-byte range, is one unknown
-/// character (which comes out as 0x98, the byte the code page leaves empty).
+/// Converts UTF-8 to Windows-1251 (the games' fonts index their glyphs by that
+/// code page). A character the code page lacks becomes '?'.
+///
+/// It takes bytes because the C++ did, and reads them as loosely: a broken
+/// sequence, or a character past the three-byte range, is one unknown character
+/// (which comes out as 0x98, the byte the code page leaves empty).
 pub fn utf8_to_cp1251(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     let mut i = 0;
@@ -133,8 +140,9 @@ pub fn utf8_to_cp1251(text: &[u8]) -> Vec<u8> {
     out
 }
 
-/// True if the bytes are shaped like UTF-8 (Enhanced Edition files are UTF-8). The C++ test:
-/// lead bytes and continuation bytes in the right places, nothing more.
+/// Returns true if the bytes are shaped like UTF-8 (Enhanced Edition files are
+/// UTF-8). It is the C++'s test: lead bytes and continuation bytes in the right
+/// places, nothing more.
 pub fn is_valid_utf8(text: &[u8]) -> bool {
     let mut i = 0;
     while i < text.len() {
@@ -161,9 +169,10 @@ pub fn is_valid_utf8(text: &[u8]) -> bool {
     true
 }
 
-/// A game file's text as Unicode: taken as UTF-8 if it is shaped like it (a byte order mark
-/// removed), otherwise decoded from Windows-1251. (Bytes shaped like UTF-8 that still aren't
-/// it, which the C++ passed on as they were, have the wrong part replaced.)
+/// Returns a game file's text as Unicode: taken as UTF-8 if it is shaped like
+/// it (with a byte order mark removed), and otherwise decoded from
+/// Windows-1251. Bytes shaped like UTF-8 that still aren't it, which the C++
+/// passed on as they were, have the wrong part replaced.
 pub fn to_utf8(text: &[u8]) -> String {
     if text.starts_with(&[0xEF, 0xBB, 0xBF]) {
         return String::from_utf8_lossy(&text[3..]).into_owned();
@@ -175,10 +184,10 @@ pub fn to_utf8(text: &[u8]) -> String {
     }
 }
 
-/// C's `strtod` in the "C" locale: the number at the start of the text (after white space)
-/// and how many bytes of the text it took; `(0.0, 0)` if there is no number. This is what
-/// X-Ray's `atof` and the converter's readers parse numbers with, so "1.5f", "12abc" and
-/// "0x10" give what they gave there.
+/// C's `strtod` in the "C" locale: returns the number at the start of the text
+/// (after white space) and how many bytes of the text it took, or `(0.0, 0)` if
+/// there is no number. This is what X-Ray's `atof` and the converter's readers
+/// parse numbers with, so "1.5f", "12abc" and "0x10" give what they gave there.
 pub fn strtod(text: &str) -> (f64, usize) {
     let bytes = text.as_bytes();
     let mut pos = 0;
@@ -203,7 +212,7 @@ pub fn strtod(text: &str) -> (f64, usize) {
     }
     if word(pos, b"nan") {
         let mut end = pos + 3;
-        // nan(characters)
+        // nan(characters).
         if bytes.get(end) == Some(&b'(') {
             let mut close = end + 1;
             while close < bytes.len()
@@ -334,9 +343,10 @@ pub fn strtof(text: &str) -> (f32, usize) {
     }
 }
 
-/// C's `strtol(text, &end, 10)` as the games' platform has it (a 32-bit `long`): the whole
-/// number at the start of the text (after white space) and how many bytes it took; `(0, 0)` if
-/// there is none. A number too large is the largest there is.
+/// C's `strtol(text, &end, 10)` as the games' platform has it (a 32-bit
+/// `long`): returns the whole number at the start of the text (after white
+/// space) and how many bytes it took, or `(0, 0)` if there is none. A number
+/// too large is the largest there is.
 pub fn strtol(text: &str) -> (i32, usize) {
     let bytes = text.as_bytes();
     let mut pos = 0;
@@ -366,9 +376,9 @@ pub fn strtol(text: &str) -> (i32, usize) {
     )
 }
 
-/// `std::clamp` for floats as GCC's library makes it (`std::min(std::max(value, low), high)`):
-/// the value itself when it is not a number, and for a range the wrong way round (which C++
-/// leaves open) the upper end.
+/// `std::clamp` for floats as GCC's library makes it (`std::min(std::max(value,
+/// low), high)`): the value itself when it is not a number, and for a range the
+/// wrong way round (which C++ leaves open), the upper end.
 pub fn clamp_f32(value: f32, low: f32, high: f32) -> f32 {
     let raised = if value < low { low } else { value };
     if high < raised {
@@ -378,9 +388,10 @@ pub fn clamp_f32(value: f32, low: f32, high: f32) -> f32 {
     }
 }
 
-/// C's `printf("%.<precision>g")`: the shortest of fixed and exponent form at that many
-/// significant digits, trailing zeros removed. `format_g(v, 6)` is plain `%g`;
-/// `format_g(v, 17)` is what a C++ stream at `precision(17)` writes.
+/// C's `printf("%.<precision>g")`: the shortest of fixed and exponent form at
+/// that many significant digits, with trailing zeros removed. `format_g(v, 6)`
+/// is plain `%g`, and `format_g(v, 17)` is what a C++ stream at `precision(17)`
+/// writes.
 pub fn format_g(value: f64, precision: usize) -> String {
     if value.is_nan() {
         return if value.is_sign_negative() {
@@ -431,7 +442,7 @@ mod tests {
 
     #[test]
     fn code_pages() {
-        // Windows-1251 -> UTF-8 (Pripyat in Cyrillic), and back.
+        // Windows-1251 to UTF-8 (Pripyat in Cyrillic), and back.
         let pripyat = b"\xCF\xF0\xE8\xEF\xFF\xF2\xFC";
         assert_eq!(
             cp1251_to_utf8(pripyat),
@@ -442,11 +453,13 @@ mod tests {
         assert_eq!(to_utf8(pripyat), cp1251_to_utf8(pripyat));
         assert_eq!(to_utf8(b"\xEF\xBB\xBFbom"), "bom");
         assert_eq!(to_utf8("\u{44F}\u{2116}".as_bytes()), "\u{44F}\u{2116}");
-        // Every byte of the code page but the one it leaves empty survives the round trip.
+        // Every byte of the code page but the one it leaves empty survives the round
+        // trip.
         let all: Vec<u8> = (0..=255u8).filter(|&c| c != 0x98).collect();
         assert_eq!(utf8_to_cp1251(cp1251_to_utf8(&all).as_bytes()), all);
-        // A character the code page lacks is '?'; one outside the three-byte range, or a broken
-        // one, comes out as the code page's one empty byte (0x98), as it did in the C++.
+        // A character the code page lacks is '?'. One outside the three-byte range, or
+        // a broken one, comes out as the code page's one empty byte (0x98), as it did
+        // in the C++.
         assert_eq!(
             utf8_to_cp1251("a\u{4E2D}\u{1F600}\u{E9}".as_bytes()),
             b"a?\x98?"
@@ -535,7 +548,7 @@ mod tests {
         let bytes: Vec<u8> = (0..=255).collect();
         let text = from_game_bytes(&bytes);
         assert_eq!(to_game_bytes(&text), bytes);
-        // Byte order is string order (what the sorted config lines rely on).
+        // Byte order is string order, which the sorted config lines rely on.
         assert!(from_game_bytes(&[0x7F]) < from_game_bytes(&[0x80]));
         assert!(from_game_bytes(&[0xC0]) < from_game_bytes(&[0xFF]));
     }

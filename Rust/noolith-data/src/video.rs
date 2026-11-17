@@ -1,13 +1,16 @@
-//! The games' videos (.ogm: Ogg with a Theora video stream), as X-Ray plays them on its UI and
-//! level surfaces (OpenXRay xrEngine/xrTheora_Surface, xrTheora_Stream): decoded frame by frame
-//! by the time played, looping, into a BGRA picture the size X-Ray gives the surface (the next
-//! powers of two, the video in the top-left corner: the UI's texture rects count texels of it).
-//! A "<name>#alpha.ogm" next to a video carries its alpha, as brightness. The port of
-//! `Converter/NoolithData/src/Video.cpp`.
+//! The games' videos (.ogm: Ogg with a Theora video stream), as X-Ray plays
+//! them on its UI and level surfaces (OpenXRay xrEngine/xrTheora_Surface and
+//! xrTheora_Stream). The port of `Converter/NoolithData/src/Video.cpp`.
 //!
-//! The C++ decodes with libogg and libtheora, two third-party C libraries; this decodes with
-//! `ogg-rs` and `theora-rs`, the ports of those to Rust, which give the same pictures. So where
-//! the C++ has a build without them in which no video opens, the Rust always has a decoder.
+//! A video is decoded frame by frame by the time played, looping, into a BGRA
+//! picture the size X-Ray gives the surface: the next powers of two, with the
+//! video in the top-left corner (the UI's texture rects count texels of it). A
+//! "<name>#alpha.ogm" next to a video carries its alpha, as brightness.
+//!
+//! The C++ decodes with libogg and libtheora, two third-party C libraries. This
+//! decodes with `ogg-rs` and `theora-rs`, the ports of those to Rust, which
+//! give the same pictures. So where the C++ has a build without them in which
+//! no video opens, the Rust always has a decoder.
 
 use crate::cpp::{f64_to_int, f64_to_u32};
 use ogg_rs::{Packet, StreamState, SyncState};
@@ -21,9 +24,10 @@ fn next_pow2(v: i32) -> i32 {
     p
 }
 
-/// One Theora stream: its packets (the file demuxed once), the decoder, and the frame shown.
+/// One Theora stream: its packets (the file demuxed once), the decoder and the
+/// frame shown.
 struct Stream {
-    /// One packet per frame (empty: the same picture again).
+    /// One packet per frame (empty for the same picture again).
     frames: Vec<Vec<u8>>,
     info: Info,
     setup: Option<SetupInfo>,
@@ -48,7 +52,8 @@ impl Stream {
         // The three header packets.
         let mut headers: Vec<Vec<u8>> = Vec::new();
         let mut frames: Vec<Vec<u8>> = Vec::new();
-        // Demux: every page of the file, the first stream whose first packet is a Theora header.
+        // Demux every page of the file, and take the first stream whose first packet is
+        // a Theora header.
         let mut sync = SyncState::new();
         sync.write(bytes);
         let mut stream: Option<StreamState> = None;
@@ -57,7 +62,7 @@ impl Stream {
             if got == 0 {
                 break;
             }
-            // (Otherwise bytes were skipped to the next page.)
+            // Otherwise bytes were skipped to the next page.
             let Some(page) = page else { continue };
             match &mut stream {
                 None => {
@@ -121,7 +126,7 @@ impl Stream {
             current: -1,
             has_picture: false,
         };
-        // (Where no decoder can be made, the C++ fails without a reason given.)
+        // Where no decoder can be made, the C++ fails without a reason given.
         if !stream.restart() {
             return Err(String::new());
         }
@@ -141,8 +146,8 @@ impl Stream {
         f64::from(self.info.fps_numerator) / f64::from(self.info.fps_denominator)
     }
 
-    /// Decodes up to frame target (from the start again if it's behind). True if the picture
-    /// changed.
+    /// Decodes up to frame `target`, from the start again if it's behind. Returns
+    /// true if the picture changed.
     fn seek(&mut self, target: i32) -> bool {
         let target = target.clamp(0, self.frames.len() as i32 - 1);
         if target == self.current {
@@ -187,12 +192,13 @@ impl TheoraVideo {
         TheoraVideo::default()
     }
 
-    /// True when this build can decode videos at all: always, here.
+    /// Returns true when this build can decode videos at all: always, here.
     pub fn supported() -> bool {
         true
     }
 
-    /// Opens a video from the file's bytes. An error (and why) if it has no Theora stream.
+    /// Opens a video from the file's bytes. Returns an error, with the reason, if
+    /// it has no Theora stream.
     pub fn open(&mut self, bytes: &[u8]) -> Result<(), String> {
         let stream = Stream::open(bytes)?;
         self.color = Some(stream);
@@ -206,7 +212,8 @@ impl TheoraVideo {
         Ok(())
     }
 
-    /// The alpha video ("#alpha.ogm"): same size and length; its brightness becomes the alpha.
+    /// Opens the alpha video ("#alpha.ogm"), of the same size and length, whose
+    /// brightness becomes the alpha.
     pub fn open_alpha(&mut self, bytes: &[u8]) -> bool {
         let Some(color) = &self.color else {
             return false;
@@ -225,7 +232,7 @@ impl TheoraVideo {
         true
     }
 
-    /// The video's own size, and the surface's (the next powers of two).
+    /// Returns the video's own size, and the surface's (the next powers of two).
     pub fn width(&self) -> i32 {
         self.color
             .as_ref()
@@ -256,8 +263,9 @@ impl TheoraVideo {
         })
     }
 
-    /// Brings the picture to the frame playing time_ms after the start (looping when looped,
-    /// else holding the last frame). True if the picture changed.
+    /// Brings the picture to the frame playing `time_ms` after the start, looping
+    /// when looped and otherwise holding the last frame. Returns true if the
+    /// picture changed.
     pub fn update(&mut self, time_ms: u32, looped: bool) -> bool {
         let total = self.duration_ms().max(1);
         let Some(color) = self.color.as_mut() else {
@@ -279,7 +287,8 @@ impl TheoraVideo {
         changed
     }
 
-    /// The surface, surface_width x surface_height BGRA bytes (rows top to bottom).
+    /// Returns the surface: `surface_width` x `surface_height` BGRA bytes (rows top
+    /// to bottom).
     pub fn bgra(&self) -> &[u8] {
         &self.pixels
     }
@@ -292,7 +301,8 @@ impl TheoraVideo {
         let Some(decoder) = &color.decoder else {
             return;
         };
-        // YCbCr (BT.601, video range) to BGRA, the picture region only, as CTheoraSurface does it.
+        // YCbCr (BT.601, video range) to BGRA, the picture region only, as
+        // `CTheoraSurface` does it.
         let info = &color.info;
         let x_shift = if info.pixel_fmt == PixelFmt::Pf444 {
             0

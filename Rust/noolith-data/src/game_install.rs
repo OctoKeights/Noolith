@@ -1,6 +1,7 @@
-//! Finding and identifying S.T.A.L.K.E.R. installs (any store, any edition), and S.T.A.L.K.E.R.
-//! Anomaly, the standalone game built on Call of Pripyat's engine and data formats (the port of
-//! `Converter/NoolithData/src/GameInstall.cpp`).
+//! Finding and identifying S.T.A.L.K.E.R. installs (any store, any edition),
+//! and S.T.A.L.K.E.R. Anomaly, the standalone game built on Call of Pripyat's
+//! engine and data formats. The port of
+//! `Converter/NoolithData/src/GameInstall.cpp`.
 
 use crate::file_io::{for_each_directory_entry, is_directory};
 use crate::text::lower;
@@ -12,8 +13,8 @@ pub enum Game {
     ClearSky,
     #[default]
     CallOfPripyat,
-    /// S.T.A.L.K.E.R. Anomaly (X-Ray Monolith engine): Call of Pripyat's formats, all three
-    /// games' levels.
+    /// S.T.A.L.K.E.R. Anomaly (the X-Ray Monolith engine): Call of Pripyat's
+    /// formats, with all three games' levels.
     Anomaly,
 }
 
@@ -27,7 +28,7 @@ impl Game {
         }
     }
 
-    /// "soc", "cs", "cop", "anomaly".
+    /// Returns "soc", "cs", "cop" or "anomaly".
     pub fn short(self) -> &'static str {
         match self {
             Game::ShadowOfChernobyl => "soc",
@@ -43,7 +44,7 @@ pub enum Edition {
     /// The 2007-2010 releases at their final patches.
     #[default]
     Original,
-    /// The 2025 Enhanced Editions / Legends of the Zone Trilogy.
+    /// The 2025 Enhanced Editions (Legends of the Zone Trilogy).
     Enhanced,
 }
 
@@ -82,17 +83,19 @@ pub struct GameInstall {
     pub game: Game,
     pub edition: Edition,
     pub store: Store,
-    /// E.g. "1.6.02" (Anomaly: "1.5.3") when it can be determined from the files, else empty.
+    /// Such as "1.6.02" (Anomaly: "1.5.3") when it can be determined from the
+    /// files, or else empty.
     pub patch: String,
     /// The install's fsgame.ltx (fsgame_<game>.ltx in the Enhanced Editions).
     pub fsgame: PathBuf,
 }
 
 impl GameInstall {
-    /// The install's converted data folder name: "soc_original", "cop_ee", ..., "anomaly".
+    /// Returns the install's converted data folder name: "soc_original", "cop_ee",
+    /// ... or "anomaly".
     pub fn name(&self) -> String {
-        // Anomaly has one edition; the games have their 2007-2010 originals and the 2025
-        // Enhanced Editions.
+        // Anomaly has one edition. The games have their 2007-2010 originals and the
+        // 2025 Enhanced Editions.
         if self.game == Game::Anomaly {
             return self.game.short().to_string();
         }
@@ -139,7 +142,7 @@ fn detect_store(root: &Path) -> Store {
     if root.join("bin").join("steam_api.dll").exists() {
         return Store::Steam;
     }
-    // Steam installs live under ...\steamapps\common\<game>
+    // Steam installs live under ...\steamapps\common\<game>.
     let parent = root.parent();
     let grandparent = parent.and_then(Path::parent);
     if parent.map(file_name_lower).as_deref() == Some("common")
@@ -150,7 +153,8 @@ fn detect_store(root: &Path) -> Store {
     Store::Unknown
 }
 
-/// "changes152to153.txt" -> "1.5.3": the newest version Anomaly's update notes reach.
+/// Returns the newest version Anomaly's update notes reach:
+/// "changes152to153.txt" gives "1.5.3".
 fn anomaly_version(root: &Path) -> String {
     let mut best = String::new();
     let mut best_number = -1i32;
@@ -185,8 +189,8 @@ fn anomaly_version(root: &Path) -> String {
     best
 }
 
-/// `std::filesystem::weakly_canonical` for a folder that exists: its absolute path with links
-/// followed, in the form the player would write it.
+/// `std::filesystem::weakly_canonical` for a folder that exists: its absolute
+/// path with links followed, in the form the player would write it.
 fn canonical(path: &Path) -> PathBuf {
     let Ok(full) = std::fs::canonicalize(path) else {
         return path.to_path_buf();
@@ -194,8 +198,8 @@ fn canonical(path: &Path) -> PathBuf {
     plain_windows_path(full)
 }
 
-/// Windows gives canonical paths in its "\\?\" form; the rest of the program (and the C++)
-/// names them the ordinary way.
+/// Windows gives canonical paths in its "\\?\" form, and the rest of the
+/// program (and the C++) names them the ordinary way.
 #[cfg(windows)]
 fn plain_windows_path(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
@@ -215,8 +219,9 @@ fn plain_windows_path(path: PathBuf) -> PathBuf {
     path
 }
 
-/// Identifies the game and edition from the files in a folder. Nothing if it isn't a
-/// recognised S.T.A.L.K.E.R. install. The store is set from store-specific files when present.
+/// Identifies the game and edition from the files in a folder. Returns nothing
+/// if it isn't a recognised S.T.A.L.K.E.R. install. The store is set from
+/// store-specific files when present.
 pub fn identify_install(root_in: &Path) -> Option<GameInstall> {
     if !is_directory(root_in) {
         return None;
@@ -233,7 +238,8 @@ pub fn identify_install(root_in: &Path) -> Option<GameInstall> {
         ..GameInstall::default()
     };
 
-    // Enhanced Editions: 64-bit xrEngine.exe in the root, with a per-game fsgame_<id>.ltx.
+    // Enhanced Editions: a 64-bit xrEngine.exe in the root, with a per-game
+    // fsgame_<id>.ltx.
     if exists(&["xrEngine.exe"])
         || exists(&["fsgame_soc.ltx"])
         || exists(&["fsgame_cs.ltx"])
@@ -260,8 +266,9 @@ pub fn identify_install(root_in: &Path) -> Option<GameInstall> {
     install.edition = Edition::Original;
     install.fsgame = root.join("fsgame.ltx");
 
-    // Anomaly: its launcher, or its engine builds in bin\ (AnomalyDX11.exe and the others). Its
-    // version is the newest of the changes<from>to<to>.txt notes shipped in the root ("1.5.3").
+    // Anomaly: its launcher, or its engine builds in bin\ (AnomalyDX11.exe and the
+    // others). Its version is the newest of the changes<from>to<to>.txt notes
+    // shipped in the root ("1.5.3").
     if exists(&["AnomalyLauncher.exe"])
         || exists(&["bin", "AnomalyDX11.exe"])
         || exists(&["bin", "AnomalyDX11AVX.exe"])
@@ -273,14 +280,16 @@ pub fn identify_install(root_in: &Path) -> Option<GameInstall> {
         return Some(install);
     }
 
-    // SoC original: archives gamedata.db* in the root, XR_3DA.exe launcher.
+    // Shadow of Chernobyl's original: archives gamedata.db* in the root, and the
+    // XR_3DA.exe launcher.
     if exists(&["bin", "XR_3DA.exe"]) || exists(&["gamedata.db0"]) {
         install.game = Game::ShadowOfChernobyl;
         if exists(&["gamedata.dbd"]) {
             install.patch = "1.0006".to_string();
         }
     }
-    // CoP original: Stalker-COP.exe launcher or DX11 renderer; CS shipped without either.
+    // Call of Pripyat's original: the Stalker-COP.exe launcher or the DX11
+    // renderer. Clear Sky shipped without either.
     else if exists(&["Stalker-COP.exe"])
         || exists(&["bin", "xrRender_R4.dll"])
         || exists(&["patches", "xpatch_02.db"])
@@ -302,9 +311,10 @@ pub fn identify_install(root_in: &Path) -> Option<GameInstall> {
     Some(install)
 }
 
-/// The quoted text after a quoted key in a launcher's file, from `from` on: the C++'s
-/// `"key"\s*"([^"]+)"` (Steam's libraryfolders.vdf) or, with a colon, `"key"\s*:\s*"([^"]+)"`
-/// (an Epic manifest). Gives the text and where the match ended.
+/// Returns the quoted text after a quoted key in a launcher's file, from `from`
+/// on: the C++'s `"key"\s*"([^"]+)"` (Steam's libraryfolders.vdf) or, with a
+/// colon, `"key"\s*:\s*"([^"]+)"` (an Epic manifest). Gives the text and where
+/// the match ended.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn quoted_value(text: &[u8], key: &str, colon: bool, from: usize) -> Option<(Vec<u8>, usize)> {
     let quoted = format!("\"{key}\"");
@@ -342,13 +352,14 @@ fn quoted_value(text: &[u8], key: &str, colon: bool, from: usize) -> Option<(Vec
     None
 }
 
-/// A path as a launcher's file writes it (backslashes doubled) as a path.
+/// Returns a path as a launcher's file writes it (backslashes doubled) as a
+/// path.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn launcher_path(escaped: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(escaped).replace("\\\\", "\\"))
 }
 
-/// The library folders Steam's libraryfolders.vdf names.
+/// Returns the library folders Steam's libraryfolders.vdf names.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn steam_libraries(vdf: &[u8]) -> Vec<PathBuf> {
     let mut libraries = Vec::new();
@@ -360,13 +371,14 @@ pub(crate) fn steam_libraries(vdf: &[u8]) -> Vec<PathBuf> {
     libraries
 }
 
-/// The folder an Epic Games Launcher manifest (*.item) installs to.
+/// Returns the folder an Epic Games Launcher manifest (*.item) installs to.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn epic_install_location(manifest: &[u8]) -> Option<PathBuf> {
     quoted_value(manifest, "InstallLocation", true, 0).map(|(path, _)| launcher_path(&path))
 }
 
-/// Where the stores keep their games, from Windows' registry and the launchers' own files.
+/// Where the stores keep their games, from Windows' registry and the launchers'
+/// own files.
 #[cfg(any(windows, noolith_check_windows))]
 mod stores {
     use super::*;
@@ -414,12 +426,12 @@ mod stores {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// A text value of the registry; empty if it isn't there.
+    /// Returns a text value of the registry, or empty if it isn't there.
     fn reg_string(key: Hkey, sub_key: &[u16], value: &str) -> String {
         let value = wide(value);
         let mut size = 0u32;
-        // SAFETY: the names are NUL-terminated and outlive the calls; the first call only asks
-        // for the size, the second is given a buffer of that many bytes.
+        // SAFETY: the names are NUL-terminated and outlive the calls. The first call
+        // only asks for the size, and the second is given a buffer of that many bytes.
         unsafe {
             if RegGetValueW(
                 key,
@@ -458,7 +470,7 @@ mod stores {
         }
     }
 
-    /// GOG Galaxy: HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>\path
+    /// GOG Galaxy: HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\<id>\path.
     pub fn find_gog(out: &mut Vec<PathBuf>) {
         for root in [
             "SOFTWARE\\WOW6432Node\\GOG.com\\Games",
@@ -466,7 +478,8 @@ mod stores {
         ] {
             let root = wide(root);
             let mut games: Hkey = 0;
-            // SAFETY: the key name is NUL-terminated; `games` is closed below once opened.
+            // SAFETY: the key name is NUL-terminated, and `games` is closed below once
+            // opened.
             if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, root.as_ptr(), 0, KEY_READ, &mut games) }
                 != ERROR_SUCCESS
             {
@@ -500,7 +513,8 @@ mod stores {
         }
     }
 
-    /// Steam: every library in libraryfolders.vdf, every folder under steamapps\common.
+    /// Steam: every library in libraryfolders.vdf, and every folder under
+    /// steamapps\common.
     pub fn find_steam(out: &mut Vec<PathBuf>) {
         let mut steam = reg_string(
             HKEY_CURRENT_USER,
@@ -535,7 +549,8 @@ mod stores {
         }
     }
 
-    /// Epic: %ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item (JSON with InstallLocation).
+    /// Epic: %ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item (JSON with
+    /// `InstallLocation`).
     pub fn find_epic(out: &mut Vec<PathBuf>) {
         let Some(program_data) = std::env::var_os("ProgramData") else {
             return;
@@ -561,8 +576,8 @@ mod stores {
     }
 }
 
-/// Finds installs through GOG Galaxy, Steam and the Epic Games Launcher. Windows only; an
-/// empty list elsewhere. Duplicate folders are removed.
+/// Finds installs through GOG Galaxy, Steam and the Epic Games Launcher, with
+/// duplicate folders removed. Windows only: an empty list elsewhere.
 pub fn find_installs() -> Vec<GameInstall> {
     #[allow(unused_mut)]
     let mut result = Vec::new();
@@ -661,7 +676,8 @@ mod tests {
         );
         assert!(install.name() == "cs_ee" && install.fsgame.ends_with("fsgame_cs.ltx"));
 
-        // Anomaly: recognised by its launcher, its version from the update notes.
+        // Anomaly is recognised by its launcher, with its version from the update
+        // notes.
         let anomaly = root.join("anomaly");
         write_file_atomic(&anomaly.join("fsgame.ltx"), b"").unwrap();
         write_file_atomic(&anomaly.join("AnomalyLauncher.exe"), b"").unwrap();

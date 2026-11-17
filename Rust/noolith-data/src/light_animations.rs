@@ -1,6 +1,7 @@
-//! Light colour animations (lanims.xr): named colour key frames that lamps, campfires and
-//! anomalies cycle through. The port of `Converter/NoolithData/src/LightAnimations.cpp`
-//! (OpenXRay xrEngine/LightAnimLibrary.cpp, CLAItem and ELightAnimLibrary).
+//! Light colour animations (lanims.xr): named colour key frames that lamps,
+//! campfires and anomalies cycle through. The port of
+//! `Converter/NoolithData/src/LightAnimations.cpp` (OpenXRay
+//! xrEngine/LightAnimLibrary.cpp, `CLAItem` and `ELightAnimLibrary`).
 
 use crate::chunks::ByteReader;
 use crate::text::lower;
@@ -11,13 +12,13 @@ const CHUNK_ITEM_LIST: u32 = 0x0001;
 const CHUNK_ITEM_COMMON: u32 = 0x0001;
 const CHUNK_ITEM_KEYS: u32 = 0x0002;
 
-/// One animation (CLAItem): colours keyed by frame.
+/// One animation (`CLAItem`): colours keyed by frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LightAnimation {
     pub name: String,
     pub fps: f32,
     pub frame_count: i32,
-    /// frame -> 0xAARRGGBB
+    /// Frame to 0xAARRGGBB.
     pub keys: BTreeMap<i32, u32>,
 }
 
@@ -32,7 +33,7 @@ impl Default for LightAnimation {
     }
 }
 
-/// Fcolor::lerp then get(): per channel, 0..255.
+/// `Fcolor::lerp`, then `get()`: per channel, 0..255.
 fn lerp(a: u32, b: u32, t: f32) -> u32 {
     let mut out = 0u32;
     for shift in (0..32).step_by(8) {
@@ -52,7 +53,7 @@ fn lerp(a: u32, b: u32, t: f32) -> u32 {
 }
 
 impl LightAnimation {
-    /// CLAItem::InterpolateRGB
+    /// `CLAItem::InterpolateRGB`.
     pub fn interpolate(&self, frame: i32) -> u32 {
         if self.keys.is_empty() {
             return 0xFFFF_FFFF;
@@ -71,7 +72,7 @@ impl LightAnimation {
         }
     }
 
-    /// CLAItem::CalculateRGB: the colour at time t (s), looping.
+    /// `CLAItem::CalculateRGB`: returns the colour at time t (s), looping.
     pub fn calculate(&self, t: f32) -> u32 {
         let length =
             self.frame_count.max(1) as f32 / (if self.fps > 0.0 { self.fps } else { 15.0 });
@@ -80,7 +81,7 @@ impl LightAnimation {
         self.interpolate(frame.min(self.frame_count))
     }
 
-    /// The same, as 0..1 red, green, blue, alpha.
+    /// Returns the same, as 0..1 red, green, blue and alpha.
     pub fn color(&self, t: f32) -> [f32; 4] {
         let c = self.calculate(t);
         [
@@ -98,7 +99,7 @@ pub struct LightAnimationLibrary {
 }
 
 impl LightAnimationLibrary {
-    /// Parses lanims.xr; false if it doesn't decode.
+    /// Parses lanims.xr. Returns false if it doesn't decode.
     pub fn load(&mut self, data: &[u8]) -> bool {
         match LightAnimationLibrary::read(data) {
             Ok(Some(items)) => {
@@ -137,7 +138,8 @@ impl LightAnimationLibrary {
                     let frame = keys.u32()? as i32;
                     let mut color = keys.u32()?;
                     if version == 0 {
-                        // subst_alpha(bgr2rgb(c), alpha(c)): the old files kept blue in the low byte.
+                        // `subst_alpha(bgr2rgb(c), alpha(c))`: the old files kept blue in the low
+                        // byte.
                         color =
                             (color & 0xFF00_FF00) | ((color >> 16) & 0xFF) | ((color & 0xFF) << 16);
                     }
@@ -150,7 +152,7 @@ impl LightAnimationLibrary {
         Ok(Some(items))
     }
 
-    /// By name (case-insensitive).
+    /// Finds one by name, in any case.
     pub fn find(&self, name: &str) -> Option<&LightAnimation> {
         let name = lower(name);
         self.items.iter().find(|item| item.name == name)
@@ -224,7 +226,7 @@ mod tests {
         assert!(!lanims.load(b"junk") && lanims.items().is_empty());
         let whole = library(Some(1));
         let mut cut = whole[..whole.len() - 4].to_vec();
-        // (the chunk sizes still say the data is all there)
+        // The chunk sizes still say the data is all there.
         cut.extend_from_slice(&[0, 0]);
         assert!(!lanims.load(&cut));
     }

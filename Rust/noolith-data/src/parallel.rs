@@ -1,10 +1,11 @@
-//! The converter's one way of spreading work over cores (the port of
-//! `Converter/NoolithData/include/NoolithData/Parallel.h`).
+//! The converter's one way of spreading work over cores. The port of
+//! `Converter/NoolithData/include/NoolithData/Parallel.h`.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
-/// Threads to use for `requested` (0 = one per core), never fewer than 1.
+/// Returns the threads to use for `requested` (0 for one per core), never fewer
+/// than 1.
 pub fn thread_count(requested: usize) -> usize {
     let count = if requested != 0 {
         requested
@@ -16,9 +17,9 @@ pub fn thread_count(requested: usize) -> usize {
     count.max(1)
 }
 
-/// Runs `f(i)` for i in `0..count` on up to `threads` threads (0 = one per core), the calling
-/// thread among them. The first error `f` gives stops the remaining work and is returned here
-/// once every thread has finished.
+/// Runs `f(i)` for i in `0..count` on up to `threads` threads (0 for one per
+/// core), the calling thread among them. The first error `f` gives stops the
+/// remaining work, and is returned here once every thread has finished.
 pub fn parallel_for<F>(count: usize, threads: usize, f: F) -> Result<(), String>
 where
     F: Fn(usize) -> Result<(), String> + Sync,
@@ -45,7 +46,7 @@ where
     };
     std::thread::scope(|scope| {
         for _ in 1..workers {
-            // (Out of threads: the ones started and this one share the work.)
+            // Out of threads: the ones started and this one share the work.
             let _ = std::thread::Builder::new().spawn_scoped(scope, worker);
         }
         worker();
