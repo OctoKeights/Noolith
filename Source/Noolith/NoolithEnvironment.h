@@ -3,7 +3,9 @@
 #include "CoreMinimal.h"
 #include "Subsystems/WorldSubsystem.h"
 
-#include "NoolithData/Weather.h"
+#include "noolith.h"
+
+#include <memory>
 
 #include "NoolithEnvironment.generated.h"
 
@@ -24,8 +26,8 @@ struct FNoolithAmbientChannel
 /**
  * The games' day/night cycle, driving Unreal's sun, sky light and fog.
  *
- * X-Ray's CEnvironment (xrEngine/Environment*.cpp), whose reading and maths are in the NoolithData
- * library (NoolithData/Weather.h: noolith::WeatherConfigs, noolith::WeatherCycle); this subsystem
+ * X-Ray's CEnvironment (xrEngine/Environment*.cpp), whose reading and maths are in the core
+ * (NoolithWeatherConfigs, NoolithWeatherCycle); this subsystem
  * runs the clock, converts X-Ray's values to Unreal's units and space and sends them to Unreal:
  *  - game time runs at alife.ltx time_factor (10 in Call of Pripyat: a day lasts 2.4 hours),
  *    starting at alife.ltx start_time;
@@ -119,7 +121,7 @@ public:
 	FString Describe() const;
 
 private:
-	/** The weather at a moment (noolith::WeatherMix) in Unreal's units and space. */
+	/** The weather at a moment (NoolithWeatherMix) in Unreal's units and space. */
 	struct FUnrealWeather
 	{
 		FLinearColor SunColor = FLinearColor::Black;
@@ -140,7 +142,7 @@ private:
 		FString Ambient; // ambient sound set
 	};
 	/** The one X-Ray -> Unreal conversion of the weather. */
-	static FUnrealWeather ToUnreal(const noolith::WeatherMix& Mix);
+	static FUnrealWeather ToUnreal(const NoolithWeatherMix& Mix);
 
 	void LoadGameSettings();
 	void FindOrSpawnActors();
@@ -149,15 +151,15 @@ private:
 	bool ChangeWeather(const FString& Name, bool bSmooth);
 	void UpdateDynamicWeather(float PreviousTime);
 	/** The selected game's weather configs, read once per game (nullptr without a converted game). */
-	const noolith::WeatherConfigs* GetConfigs() const;
+	const NoolithWeatherConfigs* GetConfigs() const;
 
-	/** X-Ray's weather state (noolith::WeatherCycle): the weather and the two hours being blended. */
-	noolith::WeatherCycle Cycle;
-	mutable TSharedPtr<const noolith::WeatherConfigs> Configs;
+	/** X-Ray's weather state (NoolithWeatherCycle): the weather and the two hours being blended. */
+	std::unique_ptr<NoolithWeatherCycle, decltype(&noolith_weather_cycle_free)> Cycle{noolith_weather_cycle_new(), &noolith_weather_cycle_free};
+	mutable std::unique_ptr<NoolithWeatherConfigs, decltype(&noolith_weather_configs_free)> Configs{nullptr, &noolith_weather_configs_free};
 	mutable FString ConfigsDir;
 
-	/** Call of Pripyat dynamic weather: weather name -> chance. */
-	noolith::WeatherChances WeatherGraph;
+	/** Call of Pripyat's dynamic weather: the configs have its chances. */
+	bool bDynamicWeather = false;
 
 	FString LoadedGame;
 	FString WeatherName;

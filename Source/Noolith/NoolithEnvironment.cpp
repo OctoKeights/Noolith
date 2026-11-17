@@ -2,6 +2,7 @@
 #include "Noolith.h"
 #include "NoolithAssetSubsystem.h"
 #include "NoolithSettings.h"
+#include "NoolithText.h"
 
 #include "Components/DirectionalLightComponent.h"
 #include "Components/ExponentialHeightFogComponent.h"
@@ -93,7 +94,7 @@ static TAutoConsoleVariable<float> CVarNoolithFogScale(
 
 namespace
 {
-	constexpr float DayLength = noolith::kWeatherDayLength;
+	constexpr float DayLength = NOOLITH_WEATHER_DAY_LENGTH;
 
 	FString GameName()
 	{
@@ -115,14 +116,20 @@ namespace
 		return FPaths::Combine(DataDir, TEXT("configs"));
 	}
 
-	std::string Utf8(const FString& Text)
+	void AddWeatherName(void* User, NoolithStr Name)
 	{
-		return std::string(TCHAR_TO_UTF8(*Text));
+		static_cast<TArray<FString>*>(User)->Add(NoolithToString(Name));
 	}
 
-	FString FromUtf8(const std::string& Text)
+	void AddAmbientChannel(void* User, const NoolithAmbientChannel* Source)
 	{
-		return FString(UTF8_TO_TCHAR(Text.c_str()));
+		FNoolithAmbientChannel& Channel = static_cast<TArray<FNoolithAmbientChannel>*>(User)->AddDefaulted_GetRef();
+		for (const NoolithStr& Sound : MakeArrayView(Source->sounds, static_cast<int32>(Source->sound_count)))
+		{
+			Channel.Sounds.Add(NoolithToString(Sound));
+		}
+		Channel.Distance = FVector2D(Source->min_distance, Source->max_distance);
+		Channel.Period = FIntVector4(Source->period[0], Source->period[1], Source->period[2], Source->period[3]);
 	}
 
 	/** A light's brightness has moved by more than a quarter percent from what was sent (or nothing was). */
@@ -171,7 +178,7 @@ void UNoolithEnvironmentSubsystem::SetTimeOfDay(float Seconds)
 	TimeOfDay = FMath::Fmod(FMath::Fmod(Seconds, DayLength) + DayLength, DayLength);
 	// The clock jumped: the hours to blend are chosen again (as the game's forced weather change
 	// on a time change does).
-	Cycle.Invalidate();
+	noolith_weather_cycle_invalidate(Cycle.get());
 	Apply();
 }
 
@@ -182,7 +189,7 @@ FString UNoolithEnvironmentSubsystem::Describe() const
 		WeatherName.IsEmpty() ? TEXT("no weather") : *WeatherName, GetTimeFactor());
 }
 
-const noolith::WeatherConfigs* UNoolithEnvironmentSubsystem::GetConfigs() const
+const NoolithWeatherConfigs* UNoolithEnvironmentSubsystem::GetConfigs() const
 {
 	const UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(GetWorld());
 	if (!Assets)
@@ -190,36 +197,40 @@ const noolith::WeatherConfigs* UNoolithEnvironmentSubsystem::GetConfigs() const
 		return nullptr;
 	}
 	const FString Dir = ConfigDir(Assets->GetGameDataDir());
-	if (!Configs.IsValid() || ConfigsDir != Dir)
+	if (!Configs || ConfigsDir != Dir)
 	{
 		ConfigsDir = Dir;
-		Configs = MakeShared<noolith::WeatherConfigs>(Utf8(Dir));
+		const FNoolithUtf8 DirText(Dir);
+		Configs.reset(noolith_weather_configs_new(DirText.Str()));
 	}
-	return Configs.Get();
+	return Configs.get();
 }
 
 void UNoolithEnvironmentSubsystem::LoadGameSettings()
 {
 	LoadedGame = GameName();
-	Cycle = noolith::WeatherCycle();
+	Cycle.reset(noolith_weather_cycle_new());
 	WeatherName.Reset();
-	WeatherGraph.clear();
-	Configs.Reset(); // read again: the game, or its converted data, may have changed
+	bDynamicWeather = false;
+	Configs.reset(); // read again: the game, or its converted data, may have changed
 
-	const noolith::WeatherConfigs* Weathers = GetConfigs();
+	const NoolithWeatherConfigs* Weathers = GetConfigs();
 	if (!Weathers)
 	{
 		return;
 	}
 
 	// Game clock (alife.ltx): time_factor and start_time.
-	const noolith::GameClock Clock = Weathers->Clock();
-	GameTimeFactor = Clock.timeFactor;
-	TimeOfDay = Clock.startTime;
+	NoolithGameClock Clock;
+	if (noolith_weather_configs_clock(Weathers, &Clock))
+	{
+		GameTimeFactor = Clock.time_factor;
+		TimeOfDay = Clock.start_time;
+	}
 
 	// Call of Pripyat's dynamic weather: [dynamic_default] state = chance; state "clear" is the
 	// weather file default_clear.ltx, and so on.
-	WeatherGraph = Weathers->DynamicWeatherGraph();
+	bDynamicWeather = noolith_weather_configs_has_dynamic(Weathers);
 
 	// The game's default weather: "default" in Shadow of Chernobyl and Clear Sky, "default_clear"
 	// in Call of Pripyat.
@@ -240,12 +251,9 @@ void UNoolithEnvironmentSubsystem::LoadGameSettings()
 TArray<FString> UNoolithEnvironmentSubsystem::WeatherNames() const
 {
 	TArray<FString> Names;
-	if (const noolith::WeatherConfigs* Weathers = GetConfigs())
+	if (const NoolithWeatherConfigs* Weathers = GetConfigs())
 	{
-		for (const std::string& Name : Weathers->Names())
-		{
-			Names.Add(FromUtf8(Name));
-		}
+		noolith_weather_configs_each_name(Weathers, &AddWeatherName, &Names);
 	}
 	return Names;
 }
@@ -272,50 +280,50 @@ bool UNoolithEnvironmentSubsystem::SetScriptWeather(const FString& InName, bool 
 
 bool UNoolithEnvironmentSubsystem::ChangeWeather(const FString& InName, bool bSmooth)
 {
-	const noolith::WeatherConfigs* Weathers = GetConfigs();
-	if (!Weathers)
+	const NoolithWeatherConfigs* Weathers = GetConfigs();
+	if (!Weathers || !Cycle)
 	{
 		return false;
 	}
 	const FString Name = InName.ToLower();
-	std::vector<noolith::WeatherKey> NewKeys = Weathers->Load(Utf8(Name));
-	if (NewKeys.empty())
+	const FNoolithUtf8 NameText(Name);
+	// CEnvironment::SetWeather: forced (at once), or blending on from the hour being blended to
+	// into the new weather's next one. False if it has no such weather (or no hours).
+	size_t Keys = 0;
+	if (!noolith_weather_cycle_set(Cycle.get(), Weathers, NameText.Str(), !bSmooth || Name == WeatherName, &Keys))
 	{
 		return false;
 	}
-	const int32 KeyCount = static_cast<int32>(NewKeys.size());
-	// CEnvironment::SetWeather: forced (at once), or blending on from the hour being blended to
-	// into the new weather's next one.
-	Cycle.SetWeather(Utf8(Name), MoveTemp(NewKeys), !bSmooth || Name == WeatherName);
+	const int32 KeyCount = static_cast<int32>(Keys);
 	WeatherName = Name;
 	UE_LOG(LogNoolith, Display, TEXT("Noolith: weather %s (%d keys), %s"), *WeatherName, KeyCount, *Describe());
 	Apply();
 	return true;
 }
 
-UNoolithEnvironmentSubsystem::FUnrealWeather UNoolithEnvironmentSubsystem::ToUnreal(const noolith::WeatherMix& Mix)
+UNoolithEnvironmentSubsystem::FUnrealWeather UNoolithEnvironmentSubsystem::ToUnreal(const NoolithWeatherMix& Mix)
 {
 	// X-Ray space (x right, y up, z forward) -> Unreal (X forward, Y right, Z up); metres -> cm.
-	auto XrayDirection = [](const noolith::WeatherVec3& D) { return FVector(D.z, D.x, D.y).GetSafeNormal(); };
-	auto XrayColour = [](const noolith::WeatherVec3& C) { return FLinearColor(C.x, C.y, C.z); };
+	auto XrayDirection = [](const float D[3]) { return FVector(D[2], D[0], D[1]).GetSafeNormal(); };
+	auto XrayColour = [](const float C[3]) { return FLinearColor(C[0], C[1], C[2]); };
 	constexpr float CmPerMetre = 100.0f;
 
 	FUnrealWeather W;
-	W.SunColor = XrayColour(Mix.sunColor);
-	W.SunDirection = XrayDirection(Mix.sunDir);
-	W.HemiColor = XrayColour(Mix.hemiColor);
-	W.SkyColor = XrayColour(Mix.skyColor);
-	W.FogColor = XrayColour(Mix.fogColor);
-	W.FogNear = Mix.fogNear * CmPerMetre;
-	W.FogFar = Mix.fogFar * CmPerMetre;
-	W.SkyRotation = Mix.skyRotation;
-	W.CloudsColor = FLinearColor(Mix.cloudsColor.x, Mix.cloudsColor.y, Mix.cloudsColor.z, Mix.cloudsColor.w);
-	W.SkyTexture = FromUtf8(Mix.skyTexture[0]);
-	W.SkyTextureB = FromUtf8(Mix.skyTexture[1]);
-	W.CloudsTexture = FromUtf8(Mix.cloudsTexture[0]);
-	W.CloudsTextureB = FromUtf8(Mix.cloudsTexture[1]);
+	W.SunColor = XrayColour(Mix.sun_color);
+	W.SunDirection = XrayDirection(Mix.sun_dir);
+	W.HemiColor = XrayColour(Mix.hemi_color);
+	W.SkyColor = XrayColour(Mix.sky_color);
+	W.FogColor = XrayColour(Mix.fog_color);
+	W.FogNear = Mix.fog_near * CmPerMetre;
+	W.FogFar = Mix.fog_far * CmPerMetre;
+	W.SkyRotation = Mix.sky_rotation;
+	W.CloudsColor = FLinearColor(Mix.clouds_color[0], Mix.clouds_color[1], Mix.clouds_color[2], Mix.clouds_color[3]);
+	W.SkyTexture = NoolithToString(Mix.sky_texture[0]);
+	W.SkyTextureB = NoolithToString(Mix.sky_texture[1]);
+	W.CloudsTexture = NoolithToString(Mix.clouds_texture[0]);
+	W.CloudsTextureB = NoolithToString(Mix.clouds_texture[1]);
 	W.SkyBlend = Mix.blend;
-	W.Ambient = FromUtf8(Mix.ambient);
+	W.Ambient = NoolithToString(Mix.ambient);
 	return W;
 }
 
@@ -401,13 +409,15 @@ void UNoolithEnvironmentSubsystem::SetScriptPostProcess(bool bActive, const FLin
 
 void UNoolithEnvironmentSubsystem::Apply()
 {
-	if (!Cycle.HasWeather() || CVarNoolithEnvironment.GetValueOnGameThread() == 0)
+	NoolithWeatherMix Mix;
+	if (!Cycle || !noolith_weather_cycle_has_weather(Cycle.get()) || CVarNoolithEnvironment.GetValueOnGameThread() == 0 ||
+		!noolith_weather_cycle_evaluate(Cycle.get(), TimeOfDay, &Mix))
 	{
 		return;
 	}
 	FindOrSpawnActors();
 	// The weather now, as X-Ray blends it (CEnvironment::lerp), in Unreal's units and space.
-	const FUnrealWeather K = ToUnreal(Cycle.Evaluate(TimeOfDay));
+	const FUnrealWeather K = ToUnreal(Mix);
 
 	// Sun: X-Ray's dynamic sun (or the weather's fixed sun_dir), colour faded near the horizon.
 	if (Sun.IsValid())
@@ -701,13 +711,14 @@ void UNoolithEnvironmentSubsystem::Tick(float DeltaTime)
 void UNoolithEnvironmentSubsystem::UpdateDynamicWeather(float PreviousTime)
 {
 	// Call of Pripyat's weather manager picks the next weather on the hour, by the graph's chances.
-	if (WeatherGraph.empty() || bScriptedWeather || CVarNoolithDynamicWeather.GetValueOnGameThread() == 0 || !noolith::WeatherHourChanged(PreviousTime, TimeOfDay))
+	if (!bDynamicWeather || bScriptedWeather || CVarNoolithDynamicWeather.GetValueOnGameThread() == 0 || !noolith_weather_hour_changed(PreviousTime, TimeOfDay))
 	{
 		return;
 	}
-	if (const std::string* Next = noolith::PickDynamicWeather(WeatherGraph, FMath::FRand()))
+	const NoolithWeatherConfigs* Weathers = GetConfigs();
+	const FString Weather = Weathers ? NoolithToString(noolith_weather_configs_pick_dynamic(Weathers, FMath::FRand())) : FString();
+	if (!Weather.IsEmpty())
 	{
-		const FString Weather = FromUtf8(*Next);
 		if (Weather != WeatherName)
 		{
 			UE_LOG(LogNoolith, Display, TEXT("Noolith: the weather turns %s"), *Weather);
@@ -721,21 +732,13 @@ void UNoolithEnvironmentSubsystem::UpdateDynamicWeather(float PreviousTime)
 TArray<FNoolithAmbientChannel> UNoolithEnvironmentSubsystem::GetAmbientChannels(const FString& Ambient) const
 {
 	TArray<FNoolithAmbientChannel> Channels;
-	const noolith::WeatherConfigs* Weathers = GetConfigs();
+	const NoolithWeatherConfigs* Weathers = GetConfigs();
 	if (!Weathers || Ambient.IsEmpty())
 	{
 		return Channels;
 	}
-	for (const noolith::WeatherSoundChannel& Source : Weathers->AmbientChannels(Utf8(Ambient.ToLower())))
-	{
-		FNoolithAmbientChannel& Channel = Channels.AddDefaulted_GetRef();
-		for (const std::string& Sound : Source.sounds)
-		{
-			Channel.Sounds.Add(FromUtf8(Sound));
-		}
-		Channel.Distance = FVector2D(Source.minDistance, Source.maxDistance);
-		Channel.Period = FIntVector4(Source.period[0], Source.period[1], Source.period[2], Source.period[3]);
-	}
+	const FNoolithUtf8 AmbientText(Ambient.ToLower());
+	noolith_weather_configs_each_ambient_channel(Weathers, AmbientText.Str(), &AddAmbientChannel, &Channels);
 	return Channels;
 }
 
@@ -755,7 +758,8 @@ static FAutoConsoleCommandWithWorldAndArgs GNoolithTime(
 		if (Args.Num() > 0)
 		{
 			float Seconds = 0.0f;
-			if (!noolith::ParseGameTime(Utf8(Args[0].Contains(TEXT(":")) ? Args[0] : Args[0] + TEXT(":00")), Seconds))
+			const FNoolithUtf8 TimeText(Args[0].Contains(TEXT(":")) ? Args[0] : Args[0] + TEXT(":00"));
+			if (!noolith_weather_parse_time(TimeText.Str(), &Seconds))
 			{
 				UE_LOG(LogNoolith, Warning, TEXT("Usage: noolith.Time hh:mm"));
 				return;
