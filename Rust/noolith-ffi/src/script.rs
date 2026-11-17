@@ -658,6 +658,60 @@ pub unsafe extern "C" fn noolith_engine_run_string(handle: *const NoolithEngine,
     })
 }
 
+/// The game's scripts by name (lower case, sorted), as the engine found them.
+///
+/// # Safety
+/// As [`noolith_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_each_script_name(handle: *const NoolithEngine, each: NoolithEachStr, user: *mut c_void) {
+    with(handle, (), |_, e| {
+        for name in e.script_names() {
+            each_text(each, user, &name);
+        }
+        Ok(())
+    })
+}
+
+/// Compiles a script in its namespace without running it; false (and the error) if it doesn't
+/// compile.
+///
+/// # Safety
+/// As [`noolith_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_compile_script(handle: *const NoolithEngine, name: NoolithStr) -> bool {
+    with(handle, false, |_, e| e.compile_script(&name.game()).map(|()| true))
+}
+
+/// Runs a script's top level in its namespace, even if it ran already; false (and the error)
+/// if it failed.
+///
+/// # Safety
+/// As [`noolith_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_run_script(handle: *const NoolithEngine, name: NoolithStr) -> bool {
+    with(handle, false, |_, e| e.run_script(&name.game()).map(|()| true))
+}
+
+/// Calls a function by its full name ("xr_logic.foo") without arguments; false (and the error)
+/// if there is none or it failed.
+///
+/// # Safety
+/// As [`noolith_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_call_function(handle: *const NoolithEngine, name: NoolithStr) -> bool {
+    with(handle, false, |_, e| e.call_function(&name.game()).map(|()| true))
+}
+
+/// Starts one of the UI's tutorials (game_tutorials.xml: "intro_game", which a new game opens
+/// with, as CGamePersistent::start_game_intro does); false if the game has no such one.
+///
+/// # Safety
+/// As [`noolith_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_start_tutorial(handle: *const NoolithEngine, name: NoolithStr) -> bool {
+    with(handle, false, |_, e| Ok(e.start_tutorial(&name.game())))
+}
+
 /// A console command (the engine's own, the key bindings, else the host's).
 ///
 /// # Safety

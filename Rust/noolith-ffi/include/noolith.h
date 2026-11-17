@@ -201,6 +201,19 @@ bool noolith_engine_has_alife(const NoolithEngine* engine);
 bool noolith_engine_new_game_actor(const NoolithEngine* engine);
 /* Lua run in the global namespace; what it returns as text through each. False: the error. */
 bool noolith_engine_run_string(const NoolithEngine* engine, NoolithStr code, NoolithEachStr each, void* user);
+/* The game's scripts by name (lower case, sorted). */
+void noolith_engine_each_script_name(const NoolithEngine* engine, NoolithEachStr each, void* user);
+/* A script compiled in its namespace without running it; false (and the error) if it doesn't
+   compile. */
+bool noolith_engine_compile_script(const NoolithEngine* engine, NoolithStr name);
+/* A script's top level run in its namespace, even if it ran already; false (and the error) if
+   it failed. */
+bool noolith_engine_run_script(const NoolithEngine* engine, NoolithStr name);
+/* A function called by its full name ("xr_logic.foo") without arguments; false (and the
+   error) if there is none or it failed. */
+bool noolith_engine_call_function(const NoolithEngine* engine, NoolithStr name);
+/* One of the UI's tutorials ("intro_game": a new game opens with it); false if there is none. */
+bool noolith_engine_start_tutorial(const NoolithEngine* engine, NoolithStr name);
 void noolith_engine_execute_console(const NoolithEngine* engine, NoolithStr command);
 /* The game's UI on (the HUD; the dialogs the scripts open go to it) or off. */
 void noolith_engine_set_game_ui_active(const NoolithEngine* engine, bool active);

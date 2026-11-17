@@ -219,6 +219,8 @@ fn tiny_game() -> PathBuf {
         ("configs/alife.ltx", b"[alife]\nstart_date = 12.05.2012\n"),
         ("configs/system.ltx", b"[dummy]\nclass = O_DUMMY\nscript_binding = test.bind\n"),
         ("scripts/_g.script", b"function printf(fmt, ...) log(string.format(fmt, ...)) end\n"),
+        ("scripts/hello.script", b"log(\"hello's top level\")\nfunction hi() log(\"hi called\") end\nfunction fails() error(\"it failed\") end\n"),
+        ("scripts/broken.script", b"function broken( log(1) end\n"),
         (
             "scripts/test.script",
             b"class \"binder\" (object_binder)\n\
@@ -235,8 +237,12 @@ function bind(obj) obj:bind_object(binder(obj)) end\n",
 fn the_script_engine_and_its_host_table() {
     let Some(program) = build("engine") else { return };
     let printed = String::from_utf8(run(&program, &[&tiny_game().to_string_lossy()])).unwrap();
-    let expected = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/c/engine.expected")).unwrap();
-    assert_eq!(printed, expected);
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/c/engine.expected");
+    // NOOLITH_FFI_BLESS=1 writes what was printed as what's expected (read it before committing).
+    if std::env::var_os("NOOLITH_FFI_BLESS").is_some() {
+        std::fs::write(&file, &printed).unwrap();
+    }
+    assert_eq!(printed, std::fs::read_to_string(&file).unwrap());
 }
 
 /// The harness over the interface against the Rust harness, on the games of NOOLITH_FFI_HARNESS

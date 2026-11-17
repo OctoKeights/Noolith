@@ -1,5 +1,20 @@
 log warning: No lua_help.script in the game's scripts: the engine functions not ported yet are missing.
 start 1 1
+scripts: _g broken hello test
+compile hello 1
+log info: hello's top level
+run hello 1
+compile broken 0: scripts\broken.script:1: ')' expected near '('
+run broken 0: scripts\broken.script:1: ')' expected near '('
+compile no_such_script 0: there is no script no_such_script
+run no_such_script 0: there is no script no_such_script
+log info: hi called
+call hello.hi 1
+call hello.fails 0: scripts\hello.script:3: it failed
+call hello.none 0: there is no function hello.none
+call printf 0: scripts\_g.script:1: bad argument #1 to 'format' (string expected, got nil)
+log warning: sequence: game_tutorials.xml has no "no_such_tutorial"
+tutorial none 0
 run log('hello from the scripts') return 1, 'two', true, nil
 log info: hello from the scripts
   = 1

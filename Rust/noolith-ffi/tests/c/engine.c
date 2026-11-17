@@ -64,6 +64,26 @@ static void each_result(void* user, NoolithStr text)
     printf("  = %.*s\n", P(text));
 }
 
+static void each_name(void* user, NoolithStr text)
+{
+    (void)user;
+    printf(" %.*s", P(text));
+}
+
+/* The error's first line (a traceback names addresses), or the line's end. */
+static void print_first_line_of_error(bool failed)
+{
+    if (!failed)
+    {
+        printf("\n");
+        return;
+    }
+    NoolithStr error = noolith_last_error();
+    size_t line = 0;
+    while (line < error.size && error.data[line] != '\n') ++line;
+    printf(": %.*s\n", (int)line, error.data);
+}
+
 static void run(NoolithEngine* engine, const char* code)
 {
     printf("run %s\n", code);
@@ -104,6 +124,27 @@ int main(int argc, char** argv)
     /* (One call to the engine a statement: C leaves the order of a call's arguments open.) */
     bool started = noolith_engine_start(engine);
     printf("start %d %d\n", started, noolith_engine_is_started(engine));
+    printf("scripts:");
+    noolith_engine_each_script_name(engine, each_name, NULL);
+    printf("\n");
+    const char* scripts[] = {"hello", "broken", "no_such_script"};
+    for (int i = 0; i < 3; ++i)
+    {
+        bool compiled = noolith_engine_compile_script(engine, str(scripts[i]));
+        printf("compile %s %d", scripts[i], compiled);
+        print_first_line_of_error(!compiled);
+        bool ran = noolith_engine_run_script(engine, str(scripts[i]));
+        printf("run %s %d", scripts[i], ran);
+        print_first_line_of_error(!ran);
+    }
+    const char* functions[] = {"hello.hi", "hello.fails", "hello.none", "printf"};
+    for (int i = 0; i < 4; ++i)
+    {
+        bool called = noolith_engine_call_function(engine, str(functions[i]));
+        printf("call %s %d", functions[i], called);
+        print_first_line_of_error(!called);
+    }
+    printf("tutorial none %d\n", noolith_engine_start_tutorial(engine, str("no_such_tutorial")));
     run(engine, "log('hello from the scripts') return 1, 'two', true, nil");
     run(engine, "return time_global()");
     run(engine, "local t = game.get_game_time() return t:dateToString(game.CTime.DateToDay), t:timeToString(game.CTime.TimeToMinutes)");
