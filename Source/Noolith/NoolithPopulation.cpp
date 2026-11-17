@@ -1,8 +1,7 @@
 #include "NoolithPopulation.h"
 #include "Noolith.h"
 
-#include "NoolithData/AiGraph.h"
-#include "NoolithData/LevelSpawn.h"
+#include "NoolithText.h"
 
 #include "HAL/FileManager.h"
 #include "Misc/Crc.h"
@@ -322,7 +321,8 @@ namespace NoolithPopulationDetail
 		Out.Strings = Strings(Data + R.Pos, FMath::Min<int64>(StateSize, Size - R.Pos));
 		Out.Position = XrayToUnreal(Position);
 		Out.Angles = FVector(Angles[0], Angles[1], Angles[2]);
-		const std::array<float, 12> M = noolith::XrayAnglesToUnreal(Angles, Position);
+		float M[12];
+		noolith_xray_angles_to_unreal(Angles, Position, M);
 		const FVector AxisX(M[0], M[1], M[2]), AxisY(M[3], M[4], M[5]), AxisZ(M[6], M[7], M[8]), Origin(M[9], M[10], M[11]);
 		FMatrix Matrix = FMatrix::Identity;
 		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
@@ -330,22 +330,27 @@ namespace NoolithPopulationDetail
 		return true;
 	}
 
-	/** CGameGraph's levels and each vertex's level, through the library's reader (NoolithData/AiGraph.h). */
+	void AddGraphLevel(void* User, const NoolithGameLevel* Level)
+	{
+		static_cast<FNoolithAllSpawn*>(User)->Levels.Add(Level->id, NoolithToString(Level->name).ToLower());
+	}
+
+	/** CGameGraph's levels and each vertex's level, through the core's reader (NoolithGameGraph). */
 	bool ReadGameGraph(const uint8* Data, int64 Size, FNoolithAllSpawn& Out)
 	{
-		noolith::ai::GameGraph Graph;
-		if (!Graph.Read(Data, static_cast<size_t>(Size)))
+		const std::unique_ptr<NoolithGameGraph, decltype(&noolith_game_graph_free)> Graph(
+			noolith_game_graph_read(NoolithStr{reinterpret_cast<const char*>(Data), static_cast<size_t>(Size)}), &noolith_game_graph_free);
+		if (!Graph)
 		{
 			return false;
 		}
-		for (const auto& [Id, Level] : Graph.Levels())
+		noolith_game_graph_each_level(Graph.get(), &AddGraphLevel, &Out);
+		const uint32 Count = noolith_game_graph_vertex_count(Graph.get());
+		Out.VertexLevel.SetNumUninitialized(static_cast<int32>(Count));
+		for (uint32 V = 0; V < Count; ++V)
 		{
-			Out.Levels.Add(Id, FString(UTF8_TO_TCHAR(Level.name.c_str())).ToLower());
-		}
-		Out.VertexLevel.SetNumUninitialized(static_cast<int32>(Graph.VertexCount()));
-		for (uint32 V = 0; V < Graph.VertexCount(); ++V)
-		{
-			Out.VertexLevel[V] = Graph.Vertices()[V].levelId;
+			NoolithGameVertex Vertex;
+			Out.VertexLevel[V] = noolith_game_graph_vertex(Graph.get(), V, &Vertex) ? Vertex.level_id : 0xFF;
 		}
 		return true;
 	}
@@ -376,7 +381,8 @@ TSharedPtr<const FNoolithGameConfig> FNoolithGameConfig::Get(const FString& Data
 	}
 	else
 	{
-		Config->Settings = MakeShared<noolith::Ini>(noolith::LoadIniFile(TCHAR_TO_UTF8(*FPaths::Combine(Config->ConfigDir, TEXT("system.ltx")))));
+		const FNoolithUtf8 Path(FPaths::Combine(Config->ConfigDir, TEXT("system.ltx")));
+		Config->Settings.reset(noolith_ini_open_disk(Path.Str()));
 		Config->LoadCharacters();
 	}
 	Configs.Add(DataDir, Config);
@@ -450,33 +456,40 @@ void FNoolithGameConfig::LoadCharacters()
 
 bool FNoolithGameConfig::HasSection(const FString& Section) const
 {
-	return Settings && Settings->SectionExist(TCHAR_TO_UTF8(*Section));
+	const FNoolithUtf8 Name(Section);
+	return Settings && noolith_ini_section_exist(Settings.get(), Name.Str());
 }
 
 bool FNoolithGameConfig::Value(const FString& Section, const FString& Key, FString& Out) const
 {
-	const std::string* Found = Settings ? Settings->ReadString(TCHAR_TO_UTF8(*Section), TCHAR_TO_UTF8(*Key)) : nullptr;
-	if (!Found)
+	if (!Settings)
 	{
 		return false;
 	}
-	Out = UTF8_TO_TCHAR(Found->c_str());
+	const FNoolithUtf8 SectionText(Section), KeyText(Key);
+	FScopeLock Lock(&ReadLock);
+	NoolithStr Found;
+	if (!noolith_ini_read_string(Settings.get(), SectionText.Str(), KeyText.Str(), &Found))
+	{
+		return false;
+	}
+	Out = NoolithToString(Found);
 	return true;
+}
+
+namespace NoolithPopulationDetail
+{
+	void AddConfigLine(void* User, NoolithStr Name, NoolithStr Value, bool)
+	{
+		static_cast<TArray<TPair<FString, FString>>*>(User)->Emplace(NoolithToString(Name), NoolithToString(Value));
+	}
 }
 
 bool FNoolithGameConfig::Lines(const FString& Section, TArray<TPair<FString, FString>>& Out) const
 {
-	const noolith::Ini::Section* Found = Settings ? Settings->FindSection(TCHAR_TO_UTF8(*Section)) : nullptr;
-	if (!Found)
-	{
-		return false;
-	}
-	Out.Reset(static_cast<int32>(Found->data.size()));
-	for (const noolith::Ini::Item& Item : Found->data)
-	{
-		Out.Emplace(FString(UTF8_TO_TCHAR(Item.name.c_str())), FString(UTF8_TO_TCHAR(Item.value.c_str())));
-	}
-	return true;
+	Out.Reset();
+	const FNoolithUtf8 Name(Section);
+	return Settings && noolith_ini_each_line(Settings.get(), Name.Str(), &NoolithPopulationDetail::AddConfigLine, &Out);
 }
 
 FString FNoolithGameConfig::ProfileVisual(const FString& Profile, uint32 Pick) const

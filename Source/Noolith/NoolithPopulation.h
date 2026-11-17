@@ -1,12 +1,15 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "HAL/CriticalSection.h"
 
-#include "NoolithData/Ini.h"
+#include "noolith.h"
+
+#include <memory>
 
 /**
  * A game's configuration (config\system.ltx and everything it #includes, wildcards too): X-Ray's
- * pSettings, read by noolith::Ini (CInifile: sorted lines, [name]:parent1,parent2 inheritance),
+ * pSettings, read by the core's NoolithIni (CInifile: sorted lines, [name]:parent1,parent2 inheritance),
  * plus the character descriptions (gameplay\character_desc_*.xml, npc_profile.xml) that give
  * stalkers their models. Loaded once per converted game (Get).
  */
@@ -26,7 +29,7 @@ public:
 	bool Lines(const FString& Section, TArray<TPair<FString, FString>>& Out) const;
 
 	/** The game's system.ltx with everything it includes (nullptr if it couldn't be read). */
-	const noolith::Ini* GetIni() const { return Settings.Get(); }
+	const NoolithIni* GetIni() const { return Settings.get(); }
 
 	/** The model of a character profile (character_profile = ... in a stalker's section). */
 	FString ProfileVisual(const FString& Profile, uint32 Pick) const;
@@ -36,7 +39,8 @@ public:
 private:
 	void LoadCharacters();
 
-	TSharedPtr<const noolith::Ini> Settings;
+	std::unique_ptr<NoolithIni, decltype(&noolith_ini_free)> Settings{nullptr, &noolith_ini_free};
+	mutable FCriticalSection ReadLock; // Value: the handle keeps what it reads until its next read
 	TMap<FString, FString> SpecificVisual;          // specific_character id -> visual
 	TMap<FString, TArray<FString>> SpecificByClass; // class -> specific_character ids
 	TMap<FString, FString> ProfileClass;            // npc_profile character id -> class
