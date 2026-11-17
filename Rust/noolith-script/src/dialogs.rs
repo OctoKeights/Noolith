@@ -108,6 +108,7 @@ impl ScriptHost<'_> {
     ) -> Option<R> {
         let core = self.core;
         let l = core.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);
@@ -184,6 +185,7 @@ impl DialogHost for ScriptHost<'_> {
             self.core.log(LogLevel::Error, &format!("Cannot find phrase precondition [{function}] for phrase [{phrase}] of dialog [{dialog}]"));
             return true;
         }
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe { lua_pop(l, 1) };
         let arguments = [
             Arg::GameObject(first.as_ref()),
@@ -199,6 +201,7 @@ impl DialogHost for ScriptHost<'_> {
             dialog,
             phrase,
             &arguments,
+            // SAFETY: `l` is the engine's state, with the function's result on top.
             |l| unsafe {
                 match lua_type(l, -1) {
                     LUA_TNIL => false,
@@ -242,6 +245,7 @@ impl DialogHost for ScriptHost<'_> {
                 Arg::Text(dialog),
                 Arg::Text(phrase),
             ],
+            // SAFETY: `l` is the engine's state, with the function's result on top.
             |l| unsafe { text_on_top(l) },
         )
         .unwrap_or_default()
@@ -270,6 +274,7 @@ impl DialogHost for ScriptHost<'_> {
                 Arg::Text(dialog),
                 Arg::Text(phrase),
             ],
+            // SAFETY: `l` is the engine's state, with the function's result on top.
             |l| unsafe { text_on_top(l) },
         )
         .unwrap_or_default()
@@ -284,6 +289,7 @@ impl DialogHost for ScriptHost<'_> {
         let push = || {
             let mut stack = Stack { l: core.state() };
             if stack.push_object(DialogHandle(shared.clone())).is_err() {
+                // SAFETY: the engine's own Lua state, which lives as long as the engine does.
                 unsafe { lua_pushnil(core.state()) };
             }
         };
@@ -533,6 +539,7 @@ impl Core {
 
     fn info_portion_action(&self, action: &str, info: &str, object: Option<&ObjectRef>) {
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);

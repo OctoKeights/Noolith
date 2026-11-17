@@ -358,6 +358,7 @@ fn iterate_inventory(stack: &mut Stack) -> Result<i32, String> {
         let Some(item) = core.carried_object(item) else {
             continue;
         };
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe {
             let top = lua_gettop(l);
             let called = call_function(l, 2, 2, &|| {
@@ -390,6 +391,7 @@ fn inventory_for_each(stack: &mut Stack) -> Result<i32, String> {
         let Some(item) = core.carried_object(item) else {
             continue;
         };
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe {
             let top = lua_gettop(l);
             let called = call_function(l, 2, 1, &|| core.push_game_object(&item));

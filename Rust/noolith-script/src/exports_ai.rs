@@ -71,9 +71,11 @@ fn levels_list(stack: &mut Stack) -> Result<i32, String> {
             graph.map_or_else(Vec::new, |graph| graph.levels().keys().copied().collect())
         })
     });
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe { lua_createtable(stack.l, ids.len() as i32, 0) };
     for (i, id) in ids.into_iter().enumerate() {
         stack.push_object(LevelEntry(id))?;
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_rawseti(stack.l, -2, i as i32 + 1) };
     }
     Ok(1)

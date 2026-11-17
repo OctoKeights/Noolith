@@ -185,6 +185,8 @@ impl Core {
         *menu.destroy_start_dialog.borrow_mut() = Some(Rc::new(move |_: &Wnd| {
             let core = core.get();
             if let Some(kept) = core.ui_state.start_dialog.take() {
+                // SAFETY: the engine's own state, and a reference it took in that state's
+                // registry.
                 unsafe {
                     luaL_unref(core.state(), LUA_REGISTRYINDEX, kept);
                     lua_gc(core.state(), LUA_GCCOLLECT, 0);
@@ -215,6 +217,7 @@ impl Core {
             .map(|client| client.0)
             .unwrap_or(LUA_NOREF);
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);
@@ -265,6 +268,8 @@ impl Core {
             self.activate_main_menu(false);
         }
         if let Some(kept) = self.ui_state.start_dialog.take() {
+            // SAFETY: the engine's own state, and a reference it took in that state's
+            // registry.
             unsafe { luaL_unref(self.state(), LUA_REGISTRYINDEX, kept) };
         }
         drop(menu);
@@ -328,6 +333,8 @@ impl Core {
         self.ui_state.adopted.borrow_mut().retain(|(window, kept)| {
             let held = window.upgrade().is_some_and(|w| w.get_parent().is_some());
             if !held {
+                // SAFETY: the engine's own state, and a reference it took in that state's
+                // registry.
                 unsafe { luaL_unref(l, LUA_REGISTRYINDEX, *kept) };
             }
             held
@@ -378,6 +385,7 @@ impl Core {
             frame: Some(Rc::new(move |function: &str, factor: f32| {
                 let core = core.get();
                 let l = core.state();
+                // SAFETY: the engine's own Lua state, which lives as long as the engine does.
                 unsafe {
                     let top = lua_gettop(l);
                     lua_pushcclosure(l, crate::engine::traceback, 0);
@@ -456,6 +464,7 @@ impl Core {
     /// answers false (or nothing), or can't be called.
     fn check_function(&self, function: &str) -> bool {
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);

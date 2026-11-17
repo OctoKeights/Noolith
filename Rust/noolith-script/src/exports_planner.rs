@@ -95,6 +95,7 @@ fn q<T>(_: T) -> String {
 /// Returns the engine a function was called from, not tied to the stack's
 /// borrow, as the engine outlives the call.
 pub(crate) fn core<'a>(stack: &Stack) -> Result<&'a Core, String> {
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe { core_of(stack.l) }.ok_or_else(|| QUIET.to_string())
 }
 
@@ -160,6 +161,7 @@ fn push_action(
         return nil(stack);
     }
     if let Some(script) = action.script() {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_rawgeti(stack.l, LUA_REGISTRYINDEX, script) };
         return Ok(1);
     }
@@ -182,6 +184,7 @@ fn push_evaluator(
         return nil(stack);
     };
     if let Some(script) = evaluator.script() {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_rawgeti(stack.l, LUA_REGISTRYINDEX, script) };
         return Ok(1);
     }
@@ -196,6 +199,7 @@ fn push_evaluator(
 /// Holds the value at `index` in the state's registry (what luabind's `adopt`
 /// keeps).
 fn keep(stack: &Stack, index: i32) -> i32 {
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         lua_pushvalue(stack.l, index);
         luaL_ref(stack.l, LUA_REGISTRYINDEX)

@@ -581,6 +581,8 @@ fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
         .call_virtual(&server, "spawn_ini", &[], Wanted::Kept)
         .map_err(crate::exports_alife::script_error)?
     {
+        // SAFETY: the state that called this function, and a reference kept in its
+        // registry.
         Given::Kept(kept) => unsafe {
             lua_rawgeti(stack.l, LUA_REGISTRYINDEX, kept);
             luaL_unref(stack.l, LUA_REGISTRYINDEX, kept);
@@ -706,6 +708,7 @@ unsafe extern "C-unwind" fn no_more_memories(_: *mut lua_State) -> c_int {
 }
 
 fn no_memories(stack: &mut Stack) -> Result<i32, String> {
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe { lua_pushcclosure(stack.l, no_more_memories, 0) };
     Ok(1)
 }

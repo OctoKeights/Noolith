@@ -58,6 +58,8 @@ impl IniFiles for HostFiles<'_> {
             set: false,
         };
         let path = noolith_data::text::to_game_bytes(path);
+        // SAFETY: one of the host's functions, given its own `user` and arguments that
+        // outlive the call.
         let found = unsafe { read(self.0.user, NoolithStr::of(&path), &mut buffer) };
         (found).then(|| from_game_bytes(&buffer.bytes))
     }
@@ -70,6 +72,8 @@ impl IniFiles for HostFiles<'_> {
             noolith_data::text::to_game_bytes(folder),
             noolith_data::text::to_game_bytes(mask),
         );
+        // SAFETY: one of the host's functions, given its own `user` and arguments that
+        // outlive the call.
         unsafe {
             list(
                 self.0.user,

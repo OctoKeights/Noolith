@@ -586,6 +586,8 @@ extern "C" {
 /// 0, years since 1900, weekday).
 fn local_time(time: u32) -> Option<(i32, i32, i32, i32, i32, i32, i32)> {
     let t = i64::from(time);
+    // SAFETY: `localtime` reads the time it is given, and its result is copied out
+    // before anything else calls it (the engine runs on one thread).
     let tm = unsafe { localtime(&t).as_ref() }?;
     Some((tm.sec, tm.min, tm.hour, tm.mday, tm.mon, tm.year, tm.wday))
 }

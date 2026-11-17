@@ -49,6 +49,7 @@ fn id_arg(stack: &Stack, index: i32) -> u16 {
 fn push_object(core: &Core, object: Option<&ServerRef>) -> Result<i32, String> {
     match object {
         Some(object) => core.push_server_object(object),
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         None => unsafe { lua_pushnil(core.state()) },
     }
     Ok(1)
@@ -217,6 +218,7 @@ fn iterate_objects(stack: &mut Stack) -> Result<i32, String> {
         if alife.object(id).is_none() {
             continue;
         }
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);

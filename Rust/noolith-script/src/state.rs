@@ -39,11 +39,13 @@ pub struct Stack {
 impl Stack {
     /// Returns how many arguments were passed (or values are on the stack).
     pub fn top(&self) -> i32 {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_gettop(self.l) }
     }
 
     /// Returns the value at `index` (1 is the first argument).
     pub fn value(&self, index: i32) -> Value {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { value_at(self.l, index) }
     }
 
@@ -74,6 +76,7 @@ impl Stack {
     /// Returns the string at `index` as luabind takes a `const char*`
     /// (`lua_tostring`): a number is its text, and anything else is no string.
     pub fn string_lenient(&self, index: i32) -> String {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe {
             if lua_type(self.l, index) != LUA_TSTRING && lua_type(self.l, index) != LUA_TNUMBER {
                 return String::new();
@@ -106,23 +109,28 @@ impl Stack {
     /// Returns the number at `index` as luabind's X-Ray build read one: whatever is
     /// there turned into a number (a numeric string counts), or 0 if it can't be.
     pub fn number_lenient(&self, index: i32) -> f64 {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_tonumber(self.l, index) }
     }
 
     /// Returns Lua's truth of the value at `index`.
     pub fn boolean(&self, index: i32) -> bool {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_toboolean(self.l, index) != 0 }
     }
 
     pub fn push(&mut self, value: &Value) {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { push_value(self.l, value) }
     }
 
     pub fn push_number(&mut self, value: f64) {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_pushnumber(self.l, value) }
     }
 
     pub fn push_bool(&mut self, value: bool) {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { lua_pushboolean(self.l, value as c_int) }
     }
 }
@@ -245,6 +253,7 @@ pub struct Lua {
 
 impl Lua {
     pub fn new() -> Self {
+        // SAFETY: a new state, checked below before anything uses it.
         unsafe {
             let l = luaL_newstate();
             assert!(
@@ -265,6 +274,7 @@ impl Lua {
     /// Compiles a chunk without running it. Returns `Err` with LuaJIT's message if
     /// it doesn't parse. `name` is what errors call the chunk.
     pub fn check(&mut self, code: &[u8], name: &str) -> Result<(), String> {
+        // SAFETY: `self.l` is this value's own state, open until it is dropped.
         unsafe {
             let result = self.load(code, name);
             lua_settop(self.l, 0);
@@ -274,6 +284,7 @@ impl Lua {
 
     /// Runs a chunk, and brings back what it returned.
     pub fn run(&mut self, code: &[u8], name: &str) -> Result<Vec<Value>, String> {
+        // SAFETY: `self.l` is this value's own state, open until it is dropped.
         unsafe {
             lua_settop(self.l, 0);
             if let Err(error) = self.load(code, name) {
@@ -334,6 +345,7 @@ impl Lua {
     /// Makes a Rust function a global of that name.
     pub fn register(&mut self, name: &str, function: RustFunction) {
         let name = CString::new(name).expect("a global's name has no NUL in it");
+        // SAFETY: `self.l` is this value's own state, open until it is dropped.
         unsafe {
             push_function(self.l, function);
             lua_setfield(self.l, LUA_GLOBALSINDEX, name.as_ptr());
@@ -348,6 +360,7 @@ impl Lua {
     /// function, a table), for the engine to use later. The value lives until
     /// `release`.
     pub fn run_ref(&mut self, code: &str) -> Result<LuaRef, String> {
+        // SAFETY: `self.l` is this value's own state, open until it is dropped.
         unsafe {
             lua_settop(self.l, 0);
             let bytes = to_game_bytes(code);
@@ -366,6 +379,8 @@ impl Lua {
 
     /// Lets go of a value kept by `run_ref`.
     pub fn release(&mut self, reference: LuaRef) {
+        // SAFETY: the engine's own state, and a reference it took in that state's
+        // registry.
         unsafe { luaL_unref(self.l, LUA_REGISTRYINDEX, reference.0) }
     }
 
@@ -379,6 +394,7 @@ impl Lua {
         name: &str,
         arguments: &[Value],
     ) -> Result<Vec<Value>, String> {
+        // SAFETY: `self.l` is this value's own state, open until it is dropped.
         unsafe {
             lua_settop(self.l, 0);
             // The lookup can raise an error too, so it happens inside the protected call.
@@ -435,6 +451,8 @@ impl Default for Lua {
 
 impl Drop for Lua {
     fn drop(&mut self) {
+        // SAFETY: the state is this value's own, and nothing uses it after it is
+        // closed.
         unsafe { lua_close(self.l) }
     }
 }

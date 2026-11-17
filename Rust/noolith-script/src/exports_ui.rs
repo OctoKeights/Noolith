@@ -178,6 +178,7 @@ unsafe fn windows_table(l: *mut lua_State) {
 
 /// The script object being made (at 1) is the window's from now on.
 fn remember(stack: &Stack, window: &dyn Window) {
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         let l = stack.l;
         windows_table(l);
@@ -237,6 +238,7 @@ pub(crate) fn push_window(
     match window {
         None => stack.push(&Value::Nil),
         Some(window) => {
+            // SAFETY: the state that called this function, live while the function runs.
             if !unsafe { push_own(stack.l, &*window) } {
                 push_class(stack, window, kind)?;
             }
@@ -250,6 +252,7 @@ fn q<T>(_: T) -> String {
 }
 
 fn core<'a>(stack: &Stack) -> Result<&'a Core, String> {
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe { core_of(stack.l) }.ok_or_else(|| QUIET.to_string())
 }
 
@@ -277,6 +280,7 @@ fn this_of<D: 'static>(stack: &Stack) -> Result<Wnd, String> {
 /// (luabind's `adopt`). Returns None if it isn't a window.
 fn adopt(stack: &Stack, index: i32) -> Option<Wnd> {
     let window = window_at(stack, index).ok()?;
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         let l = stack.l;
         if push_own(l, &*window) {
@@ -429,6 +433,7 @@ impl Core {
         wanted: Wanted,
     ) -> Option<Given> {
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         let found = unsafe {
             let had = push_own(l, window);
             if had {
@@ -439,6 +444,7 @@ impl Core {
         if !found {
             return None;
         }
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         let push = || unsafe {
             push_own(l, window);
         };
@@ -513,6 +519,7 @@ fn add_callback(s: &mut Stack) -> Result<i32, String> {
     };
     let msg = int_at(s, 3);
     let l = s.l;
+    // SAFETY: the state that called this function, live while the function runs.
     let (function, object) = unsafe {
         lua_pushvalue(l, 4);
         let function = luaL_ref(l, LUA_REGISTRYINDEX);
@@ -530,6 +537,7 @@ fn add_callback(s: &mut Stack) -> Result<i32, String> {
         Some(Rc::new(move || {
             let core = core.get();
             let l = core.state();
+            // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe {
                 let top = lua_gettop(l);
                 lua_pushcclosure(l, crate::engine::traceback, 0);

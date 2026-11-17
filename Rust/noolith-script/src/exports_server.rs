@@ -201,6 +201,7 @@ impl Core {
     /// Pushes the script object of a server object, or nil if the scripts no longer
     /// hold it.
     pub fn push_server_object(&self, object: &ServerRef) {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.state();
             weak_table(l, OBJECTS_TABLE, c"v");
@@ -292,6 +293,7 @@ fn construct<const K: u16>(stack: &mut Stack) -> Result<Cse<K>, String> {
     let made = Rc::new(RefCell::new(made));
     // The script object being made is the one the engine finds the server object's
     // by.
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         let l = stack.l;
         weak_table(l, OBJECTS_TABLE, c"v");
@@ -516,6 +518,7 @@ fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
         let o = o.borrow();
         (o.spawn_ini_stale, o.custom_data.clone())
     };
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         let l = stack.l;
         weak_table(l, SPAWN_INIS_TABLE, c"k");
@@ -566,6 +569,7 @@ unsafe extern "C-unwind" fn squad_members_iterator(l: *mut lua_State) -> c_int {
 fn squad_members(stack: &mut Stack) -> Result<i32, String> {
     let o = object_of(stack, 1, Kind::Group)?;
     let members = o.borrow().members.clone();
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         let l = stack.l;
         lua_newtable(l);
@@ -593,6 +597,7 @@ fn squad_members(stack: &mut Stack) -> Result<i32, String> {
 fn set_available_loopholes(stack: &mut Stack) -> Result<i32, String> {
     let o = object_of(stack, 1, Kind::SmartCover)?;
     let mut loopholes = Vec::new();
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         let l = stack.l;
         if lua_istable(l, 2) {

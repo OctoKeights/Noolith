@@ -328,7 +328,11 @@ pub struct NoolithConversionHost {
 /// The host's table, which its user promises may be called from the converter's
 /// threads.
 struct ThreadHost(NoolithConversionHost);
+// SAFETY: noolith.h asks the host for functions that may be called from the
+// converter's threads, and `user` only goes back to them.
 unsafe impl Send for ThreadHost {}
+// SAFETY: as for `Send`: the host's functions may be called from several
+// threads at once.
 unsafe impl Sync for ThreadHost {}
 
 /// What to convert.
@@ -443,6 +447,8 @@ pub unsafe extern "C" fn noolith_convert(
         let progress = move |step: &str, done: usize, total: usize| {
             if let Some(progress) = progress_host.0.progress {
                 // A callback can't unwind into the converter, as it is C.
+                // SAFETY: one of the host's functions, given its own `user` and arguments that
+                // outlive the call.
                 unsafe {
                     progress(
                         progress_host.0.user,
@@ -474,6 +480,8 @@ pub unsafe extern "C" fn noolith_convert(
                 let mut result = NoolithGpuTextureResult {
                     result: GpuTextureResult::default(),
                 };
+                // SAFETY: one of the host's functions, given its own `user` and arguments that
+                // outlive the call.
                 unsafe { call(gpu_host.0.user, &j, &mut result) }.then_some(result.result)
             });
             o.gpu_textures = Some(gpu);

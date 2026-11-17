@@ -150,11 +150,15 @@ impl Drop for ScriptPlanner {
         }
         for action in self.actions.borrow().values() {
             if let Some(script) = action.script.take() {
+                // SAFETY: the engine's own state, and a reference it took in that state's
+                // registry.
                 unsafe { luaL_unref(l, LUA_REGISTRYINDEX, script) };
             }
         }
         for evaluator in self.evaluators.borrow().values() {
             if let Some(script) = evaluator.script.take() {
+                // SAFETY: the engine's own state, and a reference it took in that state's
+                // registry.
                 unsafe { luaL_unref(l, LUA_REGISTRYINDEX, script) };
             }
         }
@@ -229,6 +233,8 @@ impl ScriptEvaluator {
         match self.script.get() {
             Some(script) => core
                 .call_member(
+                    // SAFETY: the engine's own state, and a reference kept in that state's
+                    // registry.
                     &|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) },
                     "setup",
                     &[
@@ -249,6 +255,8 @@ impl ScriptEvaluator {
     pub fn evaluate(&self, core: &Core) -> Result<bool, String> {
         match self.script.get() {
             Some(script) => match core.call_member(
+                // SAFETY: the engine's own state, and a reference kept in that state's
+                // registry.
                 &|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) },
                 "evaluate",
                 &[],
@@ -420,6 +428,8 @@ impl ScriptAction {
         wanted: Wanted,
     ) -> Result<Given, String> {
         core.call_member(
+            // SAFETY: the engine's own state, and a reference kept in that state's
+            // registry.
             &|| unsafe { lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script) },
             name,
             arguments,
@@ -573,6 +583,8 @@ impl ScriptPlanner {
 
     fn release(&self, core: &Core, script: Option<c_int>) {
         if let Some(script) = script {
+            // SAFETY: the engine's own state, and a reference it took in that state's
+            // registry.
             unsafe { luaL_unref(core.state(), LUA_REGISTRYINDEX, script) };
         }
     }
@@ -871,6 +883,7 @@ impl Core {
     /// has none.
     fn stalker_id(&self, name: &str, fallback: u32) -> u32 {
         let l = self.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_getglobal(l, c"stalker_ids".as_ptr());
@@ -1134,6 +1147,7 @@ impl Core {
             .push_object(crate::exports_planner::StorageHandle(storage.clone()))
             .is_err()
         {
+            // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe { lua_pushnil(self.state()) };
         }
     }
@@ -1143,6 +1157,7 @@ impl Core {
     pub(crate) fn push_world_state(&self, state: &WorldState) {
         let mut stack = Stack { l: self.state() };
         if stack.push_object(state.clone()).is_err() {
+            // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe { lua_pushnil(self.state()) };
         }
     }

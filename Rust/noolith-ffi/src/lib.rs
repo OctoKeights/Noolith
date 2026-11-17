@@ -11,6 +11,11 @@
 //! - A function that can fail returns `false` or a null handle, and
 //!   [`noolith_last_error`] says why. No panic crosses into C.
 
+// One of the two crates (with noolith-script) where unsafe code is allowed, as
+// this is where Rust meets C. Every unsafe block says why it is sound, and
+// every unsafe function what its callers have to keep to.
+#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+
 pub mod combat;
 pub mod convert;
 pub mod details;

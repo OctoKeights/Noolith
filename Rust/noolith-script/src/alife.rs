@@ -280,6 +280,7 @@ impl Core {
 
     /// Pushes what the engine gives a script's function.
     pub(crate) fn push_argument(&self, argument: &Arg) {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.state();
             match argument {
@@ -314,6 +315,7 @@ impl Core {
         arguments: &[Arg],
         wanted: Wanted,
     ) -> Result<Given, String> {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.state();
             let top = lua_gettop(l);
@@ -564,6 +566,8 @@ impl ALife {
     pub fn forget(&self, core: &Core) {
         let objects = std::mem::take(&mut *self.objects.borrow_mut());
         for entry in objects.values() {
+            // SAFETY: the engine's own state, and a reference it took in that state's
+            // registry.
             unsafe { luaL_unref(core.state(), LUA_REGISTRYINDEX, entry.script) };
         }
         core.server_config.borrow_mut().patrols = None;
@@ -643,6 +647,7 @@ impl ALife {
     /// if there is none.
     pub fn push_script_object(&self, core: &Core, id: u16) {
         let script = self.objects.borrow().get(&id).map(|entry| entry.script);
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             match script {
                 Some(script) => lua_rawgeti(core.state(), LUA_REGISTRYINDEX, script),
@@ -696,6 +701,7 @@ impl ALife {
         };
         let clsid = make_clsid(&class_text);
         let l = core.state();
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(l);
             lua_pushcclosure(l, crate::engine::traceback, 0);
@@ -783,6 +789,8 @@ impl ALife {
                 object: object.clone(),
             },
         ) {
+            // SAFETY: the engine's own state, and a reference it took in that state's
+            // registry.
             unsafe { luaL_unref(core.state(), LUA_REGISTRYINDEX, old.script) };
         }
         if id != 0xFFFF {
@@ -1039,6 +1047,8 @@ impl ALife {
                     LogLevel::Error,
                     &format!("alife: {} ({}): {error}", e.name, e.section),
                 );
+                // SAFETY: the engine's own state, and a reference it took in that state's
+                // registry.
                 unsafe { luaL_unref(core.state(), LUA_REGISTRYINDEX, script) };
                 failed += 1;
                 continue;
@@ -1364,6 +1374,8 @@ impl ALife {
         }
         let entry = self.objects.borrow_mut().remove(&id);
         if let Some(entry) = entry {
+            // SAFETY: the engine's own state, and a reference it took in that state's
+            // registry.
             unsafe { luaL_unref(core.state(), LUA_REGISTRYINDEX, entry.script) };
         }
         self.free_id(id);
@@ -1540,6 +1552,7 @@ impl ALife {
             if smart_id == 0xFFFF {
                 // The engine's own field is a property of the class, so a script's own field of
                 // that name is found before it.
+                // SAFETY: the engine's own Lua state, which lives as long as the engine does.
                 unsafe {
                     let l = core.state();
                     let top = lua_gettop(l);

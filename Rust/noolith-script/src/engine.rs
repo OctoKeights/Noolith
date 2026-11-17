@@ -533,11 +533,13 @@ impl Stack {
     /// Returns the engine this function was called from, or `None` for a Lua state
     /// without one.
     pub fn core(&self) -> Option<&Core> {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { core_of(self.l) }
     }
 
     /// Returns the argument as `print` shows it.
     pub fn describe(&mut self, index: i32) -> String {
+        // SAFETY: the state that called this function, live while the function runs.
         unsafe { describe(self.l, index) }
     }
 }
@@ -798,6 +800,7 @@ impl Core {
             }
             None => (GLOBAL_NAMESPACE, name),
         };
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.l;
             // `CScriptEngine::object`: the namespace's own fields only (raw), so that
@@ -833,6 +836,7 @@ impl Core {
     /// Calls a function by its full name, such as "_G.start_game_callback" or
     /// "xr_logic.foo", without arguments.
     pub fn call_function(&self, name: &str) -> Result<(), String> {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(self.l);
             if !self.function_object(name, LUA_TFUNCTION) {
@@ -859,6 +863,7 @@ impl Core {
                 .to_string();
             for i in 0..item_count(&list, ',') {
                 let name = get_item(&list, i, ',');
+                // SAFETY: the engine's own Lua state, which lives as long as the engine does.
                 unsafe {
                     let top = lua_gettop(l);
                     if !self.function_object(&name, LUA_TFUNCTION) {
@@ -898,6 +903,7 @@ impl Core {
                 ok = false;
                 continue;
             }
+            // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe {
                 let top = lua_gettop(self.l);
                 if self.function_object(&format!("{name}_initialize"), LUA_TFUNCTION) {
@@ -919,6 +925,7 @@ impl Core {
     /// Returns whether the globals have something under the name, without looking
     /// for a script of it.
     pub fn global_defined(&self, name: &str) -> bool {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             push_text(self.l, name);
             lua_rawget(self.l, LUA_GLOBALSINDEX);
@@ -931,6 +938,7 @@ impl Core {
     /// Runs Lua the engine wrote itself (as plain globals), and leaves the stack as
     /// it was.
     pub(crate) fn run_chunk(&self, code: &[u8], chunk: &str) -> Result<(), String> {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(self.l);
             let outcome = self
@@ -1006,6 +1014,7 @@ impl Core {
     }
 
     fn do_file(&self, file: &str, namespace: &str) -> bool {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(self.l);
             let Some(text) = self.host.read_file(file) else {
@@ -1067,6 +1076,7 @@ impl Core {
     }
 
     pub fn namespace_loaded(&self, name: &str) -> bool {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.l;
             let top = lua_gettop(l);
@@ -1116,6 +1126,7 @@ impl Core {
         } else {
             name
         };
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             self.load_buffer(&text, &Self::chunk_name(file), namespace)?;
             lua_settop(self.l, -2);
@@ -1131,6 +1142,7 @@ impl Core {
         } else {
             name
         };
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let top = lua_gettop(self.l);
             let outcome = self
@@ -1144,6 +1156,7 @@ impl Core {
     /// Runs a piece of Lua, and returns an expression's values as `print` shows
     /// them, or runs statements.
     pub fn run_string(&self, code: &str) -> Result<Vec<String>, String> {
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.l;
             let top = lua_gettop(l);
@@ -1179,6 +1192,7 @@ impl Core {
 }
 
 fn auto_load(stack: &mut Stack) -> Result<i32, String> {
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         let l = stack.l;
         if lua_gettop(l) < 2
@@ -1242,6 +1256,7 @@ fn require_loader(stack: &mut Stack) -> Result<i32, String> {
                     text
                 }
                 None => {
+                    // SAFETY: the state that called this function, live while the function runs.
                     unsafe {
                         push_text(
                             stack.l,
@@ -1255,6 +1270,7 @@ fn require_loader(stack: &mut Stack) -> Result<i32, String> {
     };
     let chunk = CString::new(to_game_bytes(&format!("@{path}")))
         .map_err(|_| "a module's path has a NUL in it".to_string())?;
+    // SAFETY: the state that called this function, live while the function runs.
     unsafe {
         if luaL_loadbuffer(stack.l, text.as_ptr().cast(), text.len(), chunk.as_ptr()) != 0 {
             return Err(pop_string(stack.l));
@@ -1282,6 +1298,7 @@ impl Drop for Engine {
             old.forget(&self.core);
         }
         if self.core.is_profiling() {
+            // SAFETY: the engine's own Lua state, which lives as long as the engine does.
             unsafe { luaJIT_profile_stop(self.core.state()) };
         }
     }
@@ -1365,6 +1382,8 @@ impl Engine {
             planner_missing: RefCell::default(),
             stalker_ids: Cell::new(None),
         });
+        // SAFETY: the new engine's own state, which keeps a pointer to its core: the
+        // core is boxed, and outlives the state.
         unsafe {
             lua_pushlightuserdata(l, (&mut *core as *mut Core).cast::<c_void>());
             lua_setfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
@@ -1398,6 +1417,7 @@ impl Engine {
             .lua
             .run_str("table.insert(package.loaders, 2, __noolith_loader) __noolith_loader = nil");
         self.lua.register("__noolith_auto_load", auto_load);
+        // SAFETY: the engine's own Lua state, which lives as long as the engine does.
         unsafe {
             let l = self.core.l;
             luaL_newmetatable(l, AUTO_LOAD_TABLE.as_ptr());

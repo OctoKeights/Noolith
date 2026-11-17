@@ -268,6 +268,8 @@ impl Host for FfiHost {
                 LogLevel::Error => NOOLITH_LOG_ERROR,
             };
             let bytes = game(text);
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { log(self.table.user, level, NoolithStr::of(&bytes)) };
         }
     }
@@ -304,6 +306,8 @@ impl Host for FfiHost {
 
     fn time_global(&self) -> u32 {
         match self.table.time_global {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             Some(f) => unsafe { f(self.table.user) },
             None => self.state.clock.get(),
         }
@@ -311,11 +315,15 @@ impl Host for FfiHost {
 
     fn game_time(&self) -> u64 {
         if let Some(f) = self.table.game_time {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             return unsafe { f(self.table.user) };
         }
         let seconds = self
             .table
             .time_of_day
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             .map_or(9.0 * 3600.0, |f| unsafe { f(self.table.user) })
             .max(0.0);
         let start = self.start_date();
@@ -344,6 +352,8 @@ impl Host for FfiHost {
                 width: info.width,
                 height: info.height,
             };
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             if unsafe { camera(self.table.user, &mut c) } {
                 info.camera_position = c.position;
                 info.camera_direction = c.direction;
@@ -363,11 +373,15 @@ impl Host for FfiHost {
         let bytes = game(name);
         self.table
             .set_weather
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             .is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes), now) })
     }
 
     fn weather_name(&self) -> String {
         match self.table.weather_name {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             Some(f) => unsafe { buffer_from(|out| f(self.table.user, out)) }
                 .map(|b| from_game_bytes(&b))
                 .unwrap_or_default(),
@@ -377,12 +391,16 @@ impl Host for FfiHost {
 
     fn set_input_enabled(&self, enabled: bool) {
         if let Some(f) = self.table.set_input_enabled {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, enabled) };
         }
     }
 
     fn start_sound(&self, play: &SoundPlay) -> u32 {
         match self.table.start_sound {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             Some(f) => with_sound(play, |sound| unsafe { f(self.table.user, sound) }),
             None => 0,
         }
@@ -390,12 +408,16 @@ impl Host for FfiHost {
 
     fn update_sound(&self, handle: u32, now: &SoundPlay) {
         if let Some(f) = self.table.update_sound {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             with_sound(now, |sound| unsafe { f(self.table.user, handle, sound) });
         }
     }
 
     fn stop_sound(&self, handle: u32, deferred: bool) {
         if let Some(f) = self.table.stop_sound {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, handle, deferred) };
         }
     }
@@ -403,6 +425,8 @@ impl Host for FfiHost {
     fn sound_playing(&self, handle: u32) -> bool {
         self.table
             .sound_playing
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             .is_some_and(|f| unsafe { f(self.table.user, handle) })
     }
 
@@ -410,11 +434,15 @@ impl Host for FfiHost {
         let bytes = game(name);
         self.table
             .sound_length
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             .map_or(0, |f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
     }
 
     fn start_particles(&self, name: &str, position: [f32; 3]) -> u32 {
         let bytes = game(name);
+        // SAFETY: one of the host's functions, given its own `user` and arguments that
+        // outlive the call.
         self.table.start_particles.map_or(0, |f| unsafe {
             f(self.table.user, NoolithStr::of(&bytes), position.as_ptr())
         })
@@ -422,18 +450,24 @@ impl Host for FfiHost {
 
     fn move_particles(&self, handle: u32, position: [f32; 3]) {
         if let Some(f) = self.table.move_particles {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, handle, position.as_ptr()) };
         }
     }
 
     fn stop_particles(&self, handle: u32, deferred: bool) {
         if let Some(f) = self.table.stop_particles {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, handle, deferred) };
         }
     }
 
     fn remove_particles(&self, handle: u32) {
         if let Some(f) = self.table.remove_particles {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, handle) };
         }
     }
@@ -441,6 +475,8 @@ impl Host for FfiHost {
     fn particles_playing(&self, handle: u32) -> bool {
         self.table
             .particles_playing
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             .is_some_and(|f| unsafe { f(self.table.user, handle) })
     }
 
@@ -448,12 +484,16 @@ impl Host for FfiHost {
         let bytes = game(name);
         self.table
             .particles_looped
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             .is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
     }
 
     fn play_ui_sound(&self, sound: &str) {
         if let Some(f) = self.table.play_ui_sound {
             let bytes = game(sound);
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, NoolithStr::of(&bytes)) };
         }
     }
@@ -462,6 +502,8 @@ impl Host for FfiHost {
         let f = self.table.texture_size?;
         let bytes = game(texture);
         let (mut width, mut height) = (0.0f32, 0.0f32);
+        // SAFETY: one of the host's functions, given its own `user` and arguments that
+        // outlive the call.
         unsafe {
             f(
                 self.table.user,
@@ -492,6 +534,8 @@ impl Host for FfiHost {
 
     fn set_paused(&self, paused: bool) {
         if let Some(f) = self.table.set_paused {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, paused) };
         }
     }
@@ -499,12 +543,16 @@ impl Host for FfiHost {
     fn is_paused(&self) -> bool {
         self.table
             .is_paused
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             .is_some_and(|f| unsafe { f(self.table.user) })
     }
 
     fn post_process_effector(&self, id: i32, file: &str, cyclic: bool) {
         if let Some(f) = self.table.post_process_effector {
             let bytes = game(file);
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, id, NoolithStr::of(&bytes), cyclic) };
         }
     }
@@ -512,6 +560,8 @@ impl Host for FfiHost {
     fn read_user_config(&self) -> Option<String> {
         match self.table.read_user_config {
             Some(f) => {
+                // SAFETY: one of the host's functions, given its own `user` and arguments that
+                // outlive the call.
                 unsafe { buffer_from(|out| f(self.table.user, out)) }.map(|b| from_game_bytes(&b))
             }
             None => Defaults.read_user_config(),
@@ -521,6 +571,8 @@ impl Host for FfiHost {
     fn write_user_config(&self, text: &str) {
         if let Some(f) = self.table.write_user_config {
             let bytes = game(text);
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, NoolithStr::of(&bytes)) };
         }
     }
@@ -529,18 +581,24 @@ impl Host for FfiHost {
         let bytes = game(command);
         self.table
             .execute_console
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             .is_some_and(|f| unsafe { f(self.table.user, NoolithStr::of(&bytes)) })
     }
 
     fn console_variable_changed(&self, name: &str, value: &str) {
         if let Some(f) = self.table.console_variable_changed {
             let (n, v) = (game(name), game(value));
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             unsafe { f(self.table.user, NoolithStr::of(&n), NoolithStr::of(&v)) };
         }
     }
 
     fn saves_dir(&self) -> String {
         match self.table.saves_dir {
+            // SAFETY: one of the host's functions, given its own `user` and arguments that
+            // outlive the call.
             Some(f) => unsafe { buffer_from(|out| f(self.table.user, out)) }
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default(),
