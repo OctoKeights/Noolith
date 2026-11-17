@@ -25,7 +25,7 @@ class NOOLITH_API ANoolithItem : public ANoolithPhysicObject
 	GENERATED_BODY()
 
 public:
-	/** The item's id in the game's world (noolith::game::World). */
+	/** The item's id in the game's world (the levels' items, FNoolithScriptEngine::GetWorldItems). */
 	uint32 ItemId = 0;
 	FString Section;
 };

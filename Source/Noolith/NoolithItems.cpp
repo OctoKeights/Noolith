@@ -7,8 +7,6 @@
 #include "NoolithScripting.h"
 #include "NoolithSound.h"
 
-#include "NoolithData/Game/World.h"
-#include "NoolithData/Ini.h"
 
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -161,21 +159,18 @@ void UNoolithItemSubsystem::RegisterPending(FNoolithScriptEngine* Engine)
 	bPending = false;
 	ClearLevel();
 	Engine->SetWorldLevel(PendingLevel);
-	noolith::game::World& World = Engine->GetGameWorld();
 	// What was dropped here before.
-	for (const noolith::game::WorldItem& W : World.Items())
+	for (const FNoolithWorldItem& W : Engine->GetWorldItems())
 	{
-		Spawn(W.id, UTF8_TO_TCHAR(W.section.c_str()), ModelOf(UTF8_TO_TCHAR(W.section.c_str())), FTransform(ItemFromXray(W.position)), false);
+		Spawn(W.Id, W.Section, ModelOf(W.Section), FTransform(ItemFromXray(W.Position)), false);
 	}
 	// The level's own, unless taken.
 	int32 Placed = 0;
 	for (const FNoolithLevelItem& Item : PendingItems)
 	{
-		noolith::game::WorldItem W;
-		W.section = TCHAR_TO_UTF8(*Item.Section);
-		W.spawnKey = TCHAR_TO_UTF8(*Item.SpawnKey);
-		ItemToXray(Item.Where.GetLocation(), W.position);
-		const uint32 Id = World.AddSpawned(W);
+		float P[3];
+		ItemToXray(Item.Where.GetLocation(), P);
+		const uint32 Id = Engine->AddSpawnedWorldItem(Item.Section, Item.SpawnKey, P);
 		if (Id != 0 && !Actors.Contains(Id) && Spawn(Id, Item.Section, Item.Model, Item.Where, false))
 		{
 			++Placed;
@@ -188,14 +183,13 @@ void UNoolithItemSubsystem::RegisterPending(FNoolithScriptEngine* Engine)
 void UNoolithItemSubsystem::SpawnWorldItem(uint32 Id)
 {
 	FNoolithScriptEngine* Engine = ItemEngineOf(GetWorld());
-	const noolith::game::WorldItem* W = Engine ? Engine->GetGameWorld().Find(Id) : nullptr;
-	if (!W || Actors.Contains(Id))
+	FNoolithWorldItem W;
+	if (!Engine || !Engine->FindWorldItem(Id, W) || Actors.Contains(Id))
 	{
 		return;
 	}
-	const FString Section = UTF8_TO_TCHAR(W->section.c_str());
 	// Thrown: it falls from where it was let go.
-	Spawn(Id, Section, ModelOf(Section), FTransform(ItemFromXray(W->position)), true);
+	Spawn(Id, W.Section, ModelOf(W.Section), FTransform(ItemFromXray(W.Position)), true);
 }
 
 ANoolithItem* UNoolithItemSubsystem::ThrowOut(const FString& Section, const FVector& Where, const FVector& Impulse)
@@ -207,11 +201,11 @@ ANoolithItem* UNoolithItemSubsystem::ThrowOut(const FString& Section, const FVec
 	}
 	float P[3];
 	ItemToXray(Where, P);
-	const uint32 Id = Engine->GetGameWorld().AddNew(TCHAR_TO_UTF8(*Section), P);
+	const uint32 Id = Engine->AddNewWorldItem(Section, P);
 	ANoolithItem* Item = Spawn(Id, Section, ModelOf(Section), FTransform(Where), true);
 	if (!Item)
 	{
-		Engine->GetGameWorld().Take(Id); // nothing to show: not left lying unseen
+		Engine->TakeWorldItem(Id); // nothing to show: not left lying unseen
 		return nullptr;
 	}
 	if (UPrimitiveComponent* Body = BodyOf(Item); Body && Body->IsSimulatingPhysics() && !Impulse.IsNearlyZero())
@@ -246,7 +240,6 @@ void UNoolithItemSubsystem::Tick(float DeltaTime)
 		return;
 	}
 	SyncTimer = 0.5f;
-	noolith::game::World& World = Engine->GetGameWorld();
 	for (auto It = Actors.CreateIterator(); It; ++It)
 	{
 		const ANoolithItem* Item = It.Value().Get();
@@ -257,7 +250,7 @@ void UNoolithItemSubsystem::Tick(float DeltaTime)
 		}
 		float P[3];
 		ItemToXray(CentreOf(Item), P);
-		World.Move(It.Key(), P);
+		Engine->MoveWorldItem(It.Key(), P);
 	}
 }
 
@@ -269,14 +262,13 @@ void UNoolithItemSubsystem::UpdatePickup(FNoolithScriptEngine* Engine, ANoolithC
 		return;
 	}
 	// The items' places now (the ones near the player), for the choice.
-	noolith::game::World& GameWorld = Engine->GetGameWorld();
 	for (const TPair<uint32, TWeakObjectPtr<ANoolithItem>>& Pair : Actors)
 	{
 		if (const ANoolithItem* Item = Pair.Value.Get(); Item && FVector::DistSquared(CentreOf(Item), Eye) < 400.0 * 400.0)
 		{
 			float P[3];
 			ItemToXray(CentreOf(Item), P);
-			GameWorld.Move(Pair.Key, P);
+			Engine->MoveWorldItem(Pair.Key, P);
 		}
 	}
 	FVector Feet = Player->GetActorLocation();
