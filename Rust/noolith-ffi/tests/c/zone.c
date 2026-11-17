@@ -116,6 +116,11 @@ int main(int argc, char** argv)
         return 2;
     }
     noolith_seed_random(7);
+    /* A class that isn't an anomaly's has no zone kind; the zones' own are checked below. */
+    if (noolith_zone_kind_of_class(str("O_PHYS_S")) != -1 || noolith_zone_kind_of_class(str("zs_mbald")) != NOOLITH_ZONE_KIND_MOSQUITO_BALD)
+    {
+        return 3;
+    }
     NoolithIni* system = noolith_ini_open_disk(str(argv[1]));
     size_t size = 0;
     unsigned char* bytes = read_file(argv[2], &size);
@@ -147,6 +152,11 @@ int main(int argc, char** argv)
         {
             noolith_zone_free(zone);
             continue;
+        }
+        NoolithStr class_name;
+        if (!noolith_ini_read_string(system, str(section), str("class"), &class_name) || noolith_zone_kind_of_class(class_name) != kind.kind)
+        {
+            printf("zone %s: its class gives another kind\n", section);
         }
         ++zones;
         printf("zone %s:", section);

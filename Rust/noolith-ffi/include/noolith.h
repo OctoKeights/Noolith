@@ -1603,6 +1603,9 @@ typedef struct NoolithZoneFrame
    and o_Angle). Null, and why, when it isn't a zone the game can use. */
 NoolithZone* noolith_zone_new(const NoolithIni* system_ini, NoolithStr section, NoolithStr spawn_state, uint16_t version, const float position[3], const float angles[3]);
 void noolith_zone_free(NoolithZone* zone);
+/* The zone kind of a section's class ("ZS_MBALD", any case), as noolith_zone_new reads it:
+   NOOLITH_ZONE_KIND_*, or -1 if it isn't an anomaly's. */
+int32_t noolith_zone_kind_of_class(NoolithStr class_name);
 /* Its text lives in the zone until its next call that gives text. */
 bool noolith_zone_info(const NoolithZone* zone, NoolithZoneInfo* out);
 /* A frame: dt seconds, the objects near it (those touching it count) and the camera. */
