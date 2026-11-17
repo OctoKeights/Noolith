@@ -1,5 +1,8 @@
-# Runs Clippy, Rust's linter, over the workspace with its warnings as errors. If it fails,
-# please run `cargo clippy --workspace --all-targets` in Rust/ and fix what it reports.
+# Runs Clippy, Rust's linter, over the workspace, and fails if it warns. If it fails, please
+# run `cargo clippy --workspace --all-targets` in Rust/ and fix what it reports.
+#
+# Clippy's version is fixed here, so that a new release's lints don't fail an unrelated
+# commit: please move it on in a commit of its own, with what the new lints ask for.
 name: Rust lints
 
 on:
@@ -15,6 +18,9 @@ on:
 permissions:
   contents: read
 
+env:
+  RUST_VERSION: "1.99.0"
+
 jobs:
   clippy:
     name: cargo clippy
@@ -22,11 +28,17 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Install Clippy
-        run: rustup component add clippy
+        run: rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
       - name: Run Clippy
         working-directory: Rust
         # Clippy links nothing, so the script engine is checked whole without LuaJIT
-        # built (as Unreal's build compiles it, with the program bringing LuaJIT).
+        # built (as Unreal's build compiles it, with the program bringing LuaJIT). Every
+        # crate is checked and everything it reports shown, then the job fails if there
+        # was anything.
         env:
           NOOLITH_LUAJIT_EXTERNAL: "1"
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo "+$RUST_VERSION" clippy --workspace --all-targets --message-format=short 2>&1 | tee clippy.txt
+          if grep -qE "(^|: )(warning|error)(\[[A-Za-z0-9_]+\])?:" clippy.txt; then
+            exit 1
+          fi
