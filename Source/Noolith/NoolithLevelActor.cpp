@@ -19,9 +19,11 @@
 #include "NoolithScripting.h"
 #include "NoolithPhysics.h"
 #include "NoolithServerEntities.h"
+#include "NoolithText.h"
 
-#include "NoolithData/LevelSpawn.h"
-#include "NoolithData/GameMaterials.h"
+#include "noolith.h"
+
+#include <memory>
 
 #include "Components/BoxComponent.h"
 #include "Components/ModelComponent.h"
@@ -984,18 +986,19 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 	{
 		return Groups;
 	}
-	const std::vector<noolith::SpawnObject> Objects = noolith::ReadLevelSpawn(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
+	const std::unique_ptr<NoolithLevelSpawn, decltype(&noolith_level_spawn_free)> LevelSpawn(
+		noolith_level_spawn_read(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}), &noolith_level_spawn_free);
 	UNoolithAssetSubsystem* Assets = UNoolithAssetSubsystem::Get(this);
 	const FString DataDir = Assets ? Assets->GetGameDataDir() : FString();
 
 	// The entity's model is one of the strings in its state: the first that names a converted model.
 	// Level-embedded models ("meshes\\brkbl#0.ogf") live under levels/<name>/meshes.
 	TMap<FString, bool> Exists;
-	auto FindModel = [&](const std::vector<std::string>& Strings) -> FString
+	auto FindModel = [&](const TArray<FString>& Strings) -> FString
 	{
-		for (const std::string& Raw : Strings)
+		for (const FString& Raw : Strings)
 		{
-			FString S = FString(UTF8_TO_TCHAR(Raw.c_str())).ToLower().Replace(TEXT("\\"), TEXT("/"));
+			FString S = Raw.ToLower().Replace(TEXT("\\"), TEXT("/"));
 			if (S.EndsWith(TEXT(".ogf")))
 			{
 				S.LeftChopInline(4);
@@ -1045,11 +1048,18 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 	};
 
 	TMap<FString, int32> GroupOf;
-	for (const noolith::SpawnObject& O : Objects)
+	const size_t ObjectCount = LevelSpawn ? noolith_level_spawn_count(LevelSpawn.get()) : 0;
+	for (size_t ObjectIndex = 0; ObjectIndex < ObjectCount; ++ObjectIndex)
 	{
-		const FString Section = FString(UTF8_TO_TCHAR(O.section.c_str())).ToLower();
+		// Its text and state live in the spawn until the next object is got.
+		NoolithSpawnObject O;
+		if (!noolith_level_spawn_get(LevelSpawn.get(), ObjectIndex, &O))
+		{
+			continue;
+		}
+		const FString Section = NoolithToString(O.section).ToLower();
 		const FVector Location(O.position[0], O.position[1], O.position[2]);
-		const auto& M = O.transform;
+		const float* M = O.transform;
 		if (Section == TEXT("actor"))
 		{
 			PlayerStart = Location;
@@ -1063,33 +1073,32 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 		}
 		// Anomalies (by their section's class), with their shapes and power from their state.
 		FString ZoneClass;
-		noolith::game::ZoneKind KindOfZone = noolith::game::ZoneKind::Custom;
-		noolith::game::ZoneEntity EntityOfZone = noolith::game::ZoneEntity::Custom;
-		if (ItemConfig && !O.state.empty() && ItemConfig->Value(Section, TEXT("class"), ZoneClass) &&
-			noolith::game::ZoneKindOf(TCHAR_TO_UTF8(*ZoneClass), KindOfZone, EntityOfZone))
+		if (ItemConfig && O.state.size > 0 && ItemConfig->Value(Section, TEXT("class"), ZoneClass))
 		{
-			FNoolithLevelZone Zone;
-			if (noolith::game::ReadZoneSpawnState(O.state.data(), O.state.size(), O.version, EntityOfZone, Zone.State))
+			const FNoolithUtf8 ZoneClassText(ZoneClass);
+			if (noolith_zone_kind_of_class(ZoneClassText.Str()) >= 0)
 			{
 				const FVector ZoneX(M[0], M[1], M[2]), ZoneY(M[3], M[4], M[5]), ZoneZ(M[6], M[7], M[8]), ZoneOrigin(M[9], M[10], M[11]);
 				FMatrix ZoneMatrix = FMatrix::Identity;
 				ZoneMatrix.SetAxes(&ZoneX, &ZoneY, &ZoneZ, &ZoneOrigin);
-				Zone.Section = Section;
-				Zone.Kind = KindOfZone;
-				Zone.Where = FTransform(ZoneMatrix);
-				for (int32 I = 0; I < 3; ++I)
+				FNoolithLevelZone Zone;
+				if (NoolithMakeLevelZone(ItemConfig->GetIni(), Section, O.state, O.version, FTransform(ZoneMatrix), O.angles, Zone))
 				{
-					Zone.Angles[I] = O.angles[I];
+					if (!Zone.Visual.IsEmpty())
+					{
+						Zone.Model = FindModel({Zone.Visual});
+					}
+					LevelZones.Add(MoveTemp(Zone));
 				}
-				if (!Zone.State.visual.empty())
-				{
-					Zone.Model = FindModel({Zone.State.visual});
-				}
-				LevelZones.Add(MoveTemp(Zone));
+				continue;
 			}
-			continue;
 		}
-		const FString Model = FindModel(O.strings);
+		TArray<FString> Strings;
+		noolith_level_spawn_each_string(LevelSpawn.get(), ObjectIndex, [](void* User, NoolithStr Text)
+		{
+			static_cast<TArray<FString>*>(User)->Add(NoolithToString(Text));
+		}, &Strings);
+		const FString Model = FindModel(Strings);
 		// People and monsters come from all.spawn and the simulation (NoolithLevelPopulation), which
 		// hold the same ones: not twice.
 		if (Model.IsEmpty() || Model.StartsWith(TEXT("meshes/actors/")) || Model.StartsWith(TEXT("meshes/monsters/")))
@@ -1112,12 +1121,12 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 		}
 
 		FString ClassName;
-		const ENoolithEntityKind Kind = Config && !O.state.empty() && Config->Value(Section, TEXT("class"), ClassName)
+		const ENoolithEntityKind Kind = Config && O.state.size > 0 && Config->Value(Section, TEXT("class"), ClassName)
 			? NoolithEntityKind(ClassName) : ENoolithEntityKind::Other;
 		if (Kind == ENoolithEntityKind::PhysicObject)
 		{
 			FNoolithPhysicObjectState State;
-			if (NoolithReadPhysicObjectState(O.state.data(), O.state.size(), O.version, State))
+			if (NoolithReadPhysicObjectState(reinterpret_cast<const uint8*>(O.state.data), static_cast<int64>(O.state.size), O.version, State))
 			{
 				FPhysicSpawn& Spawn = PhysicSpawns.AddDefaulted_GetRef();
 				Spawn.Model = Model;
@@ -1132,7 +1141,7 @@ TArray<ANoolithLevelActor::FPropGroup> ANoolithLevelActor::ReadSpawn()
 		else if (Kind == ENoolithEntityKind::HangingLamp)
 		{
 			TSharedPtr<FNoolithHangingLampState> Lamp = MakeShared<FNoolithHangingLampState>();
-			if (NoolithReadHangingLampState(O.state.data(), O.state.size(), O.version, *Lamp))
+			if (NoolithReadHangingLampState(reinterpret_cast<const uint8*>(O.state.data), static_cast<int64>(O.state.size), O.version, *Lamp))
 			{
 				FPhysicSpawn& Spawn = PhysicSpawns.AddDefaulted_GetRef();
 				Spawn.Model = Model;
@@ -1331,9 +1340,18 @@ void ANoolithLevelActor::AddParticles()
 	{
 		return;
 	}
-	for (const noolith::StaticParticle& P : noolith::ReadStaticParticles(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num())))
+	const std::unique_ptr<NoolithStaticParticles, decltype(&noolith_static_particles_free)> Statics(
+		noolith_static_particles_read(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}), &noolith_static_particles_free);
+	const size_t Count = Statics ? noolith_static_particles_count(Statics.get()) : 0;
+	for (size_t Index = 0; Index < Count; ++Index)
 	{
-		const auto& M = P.transform;
+		NoolithStr EffectName;
+		float M[12];
+		if (!noolith_static_particles_get(Statics.get(), Index, &EffectName, M))
+		{
+			continue;
+		}
+		const FString Name = NoolithToString(EffectName);
 		const FVector AxisX(M[0], M[1], M[2]), AxisY(M[3], M[4], M[5]), AxisZ(M[6], M[7], M[8]), Origin(M[9], M[10], M[11]);
 		FMatrix Matrix = FMatrix::Identity;
 		Matrix.SetAxes(&AxisX, &AxisY, &AxisZ, &Origin);
@@ -1344,7 +1362,7 @@ void ANoolithLevelActor::AddParticles()
 		Where.AddToTranslation(FVector(0.0, 0.0, 1.0));
 		ANoolithParticles* Effect = World->SpawnActor<ANoolithParticles>(ANoolithParticles::StaticClass(), Where, Params);
 		// (X-Ray keeps static effects once they have finished: they're never played again)
-		if (Effect && Effect->Play(UTF8_TO_TCHAR(P.effect.c_str()), true))
+		if (Effect && Effect->Play(Name, true))
 		{
 			Effect->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
 			Particles.Add(Effect);
