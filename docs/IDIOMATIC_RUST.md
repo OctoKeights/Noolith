@@ -82,7 +82,7 @@ module named in it.
 | Crate | State |
 |---|---|
 | All | On the 2024 edition (Nov 2026) |
-| `noolith-data` | Begun: `chunks` (a typed `ReadError`, one iterator over chunks), `compression`, `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts, `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`, `FileData`). Next: `ini`, `ltx`, `json`, `paths`, `file_io`, `game_install` |
+| `noolith-data` | The foundations are done: `chunks` (a typed `ReadError`, one iterator over chunks), `compression`, `text` (one scanner for C's number parsing), `cpp` (one naming scheme for the casts, `clamp_f32` moved here), `archive` and `vfs` (typed `ArchiveError` and `VfsError`, `FileData`), `paths`, `file_io` (a typed `WriteError`), `json` (spans, one loop for arrays and objects), `ini` and `ltx` (`load_text` split into X-Ray's steps, `list_items`) and `game_install`. Next: the formats, starting with textures, meshes, OGF and animations |
 | `noolith-script` | |
 | `noolith-ffi` | |
 | `noolith-converter` | |

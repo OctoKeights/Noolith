@@ -601,7 +601,7 @@ fn dump_text(path: &str) -> Vec<u8> {
 
 fn dump_json_value(value: &JsonValue, depth: usize, out: &mut Vec<u8>) {
     out.extend(std::iter::repeat_n(b' ', depth));
-    out.extend_from_slice(format!("{}-{} ", value.begin, value.end).as_bytes());
+    out.extend_from_slice(format!("{}-{} ", value.span.start, value.span.end).as_bytes());
     match &value.value {
         Json::Null => out.extend_from_slice(b"null\n"),
         Json::Bool(boolean) => out.extend_from_slice(if *boolean { b"true\n" } else { b"false\n" }),

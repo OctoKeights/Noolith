@@ -29,21 +29,28 @@ pub struct Section {
 }
 
 impl Section {
-    /// Returns the line with this name. Names are case-sensitive.
-    pub fn find(&self, line: &str) -> Option<&Item> {
+    /// Where the line with this name is, or would go. Names are case-sensitive.
+    fn position(&self, line: &str) -> Result<usize, usize> {
         self.data
             .binary_search_by(|item| item.name.as_str().cmp(line))
-            .ok()
-            .map(|i| &self.data[i])
     }
 
+    /// Returns the line with this name. Names are case-sensitive.
+    pub fn find(&self, line: &str) -> Option<&Item> {
+        self.position(line).ok().map(|at| &self.data[at])
+    }
+
+    /// Adds a line, or replaces the one with its name.
     fn insert(&mut self, item: Item) {
-        match self
-            .data
-            .binary_search_by(|have| have.name.as_str().cmp(item.name.as_str()))
-        {
-            Ok(i) => self.data[i] = item,
-            Err(i) => self.data.insert(i, item),
+        match self.position(&item.name) {
+            Ok(at) => self.data[at] = item,
+            Err(at) => self.data.insert(at, item),
+        }
+    }
+
+    fn remove(&mut self, line: &str) {
+        if let Ok(at) = self.position(line) {
+            self.data.remove(at);
         }
     }
 }
@@ -81,20 +88,16 @@ impl IniFiles for DiskFiles {
             .map(|bytes| from_game_bytes(&bytes))
     }
     fn list(&self, folder: &str, mask: &str) -> Vec<String> {
-        let mut names = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(folder) {
-            for entry in entries.flatten() {
-                // A link to a file counts, as `is_regular_file` follows links.
-                if !entry.path().is_file() {
-                    continue;
-                }
-                if let Some(name) = entry.file_name().to_str()
-                    && wildcard_match(&lower(mask), &lower(name))
-                {
-                    names.push(name.to_string());
-                }
-            }
-        }
+        let mask = lower(mask);
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            // A link to a file counts, as `is_regular_file` follows links.
+            .filter(|entry| entry.path().is_file())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| wildcard_match(&mask, &lower(name)))
+            .collect();
         names.sort();
         names
     }
@@ -111,58 +114,96 @@ fn normalize(path: &str) -> String {
     path.replace('\\', "/")
 }
 
+/// Returns the folder part of a path, with its '/'.
 fn folder_of(path: &str) -> &str {
-    match path.rfind('/') {
-        Some(slash) => &path[..=slash],
-        None => "",
-    }
+    path.rfind('/').map_or("", |slash| &path[..=slash])
 }
 
-/// X-Ray's `_parse`: drops whitespace outside quotes. Returns true if a quote
-/// is left open.
-fn parse(dest: &mut String, src: &str) -> bool {
+/// X-Ray's `_parse`: drops white space outside quotes. Returns the text, and
+/// whether a quote is left open.
+fn strip_unquoted_space(text: &str) -> (String, bool) {
     let mut inside = false;
-    dest.clear();
-    for c in src.chars() {
-        if is_space(c) {
-            if inside {
-                dest.push(c);
-            }
-            continue;
-        }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
         if c == '"' {
             inside = !inside;
+        } else if is_space(c) && !inside {
+            continue;
         }
-        dest.push(c);
+        out.push(c);
     }
-    inside
+    (out, inside)
 }
 
-/// `IReader::r_string`: reads one line from `pos` and skips its line break.
-fn next_line<'a>(text: &'a str, pos: &mut usize) -> Option<&'a str> {
-    if *pos >= text.len() {
-        return None;
-    }
-    let rest = &text[*pos..];
-    match rest.find(['\r', '\n']) {
-        None => {
-            *pos = text.len();
-            Some(rest)
+/// `IReader::r_string`: the lines of a text, each without its line break ("\r",
+/// "\n" or "\r\n"). It can be copied to come back to a line.
+#[derive(Clone)]
+struct Lines<'a> {
+    rest: &'a str,
+}
+
+impl<'a> Iterator for Lines<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<&'a str> {
+        if self.rest.is_empty() {
+            return None;
         }
-        Some(end) => {
-            let line = &rest[..end];
-            let bytes = text.as_bytes();
-            let mut p = *pos + end;
-            if p < bytes.len() && bytes[p] == b'\r' {
-                p += 1;
-            }
-            if p < bytes.len() && bytes[p] == b'\n' {
-                p += 1;
-            }
-            *pos = p;
-            Some(line)
-        }
+        let end = self.rest.find(['\r', '\n']).unwrap_or(self.rest.len());
+        let (line, after) = self.rest.split_at(end);
+        let after = after.strip_prefix('\r').unwrap_or(after);
+        self.rest = after.strip_prefix('\n').unwrap_or(after);
+        Some(line)
     }
+}
+
+/// Returns a line without its comment (from ';' or "//"), unless the comment
+/// starts inside a quoted value.
+fn strip_comment(line: &str) -> &str {
+    let Some(comment) = [line.find(';'), line.find("//")]
+        .into_iter()
+        .flatten()
+        .min()
+    else {
+        return line;
+    };
+    let quoted = line.find('"').is_some_and(|open| {
+        open < comment
+            && line[open + 1..]
+                .find('"')
+                .is_some_and(|close| open + 1 + close > comment)
+    });
+    if quoted { line } else { &line[..comment] }
+}
+
+/// Returns true for a line that would start a section ("[" and then "]").
+fn names_a_section(line: &str) -> bool {
+    line.find('[')
+        .is_some_and(|open| line[open..].contains(']'))
+}
+
+/// Reads a line's value, the text after its '='. A quote left open goes on over
+/// the next lines, joined with "\r\n", until it closes. If it never does before
+/// the text ends or a section starts, X-Ray gives up: the value is the first
+/// line without its quotes, and the lines after it are read as lines again.
+fn read_value(after_equals: &str, lines: &mut Lines<'_>) -> String {
+    let (first, mut open) = strip_unquoted_space(after_equals);
+    if !open {
+        return first;
+    }
+    let start = lines.clone();
+    let mut joined = after_equals.to_string();
+    let mut value = String::new();
+    while open {
+        let Some(next) = lines.next().filter(|next| !names_a_section(next)) else {
+            *lines = start;
+            return first.replace('"', "");
+        };
+        joined.push_str("\r\n");
+        joined.push_str(next);
+        (value, open) = strip_unquoted_space(&joined);
+    }
+    value
 }
 
 impl Ini {
@@ -186,6 +227,14 @@ impl Ini {
     }
 
     /// Parses text, with `#include`s relative to `folder`.
+    ///
+    /// ```
+    /// use noolith_data::ini::{Ini, NoFiles};
+    /// let text = "[base]\nhealth = 100\n[wolf]:base\nname = wolf\n";
+    /// let ini = Ini::parse(text, "", &NoFiles);
+    /// assert_eq!(ini.read_string("WOLF", "health"), Some("100"));
+    /// assert_eq!(ini.read_string("wolf", "name"), Some("wolf"));
+    /// ```
     pub fn parse(text: &str, folder: &str, files: &dyn IniFiles) -> Self {
         let mut folder = normalize(folder);
         if !folder.is_empty() && !folder.ends_with('/') {
@@ -205,29 +254,30 @@ impl Ini {
         &self.file_name
     }
 
-    fn index_of(&self, section: &str) -> Result<usize, usize> {
+    /// Where the section with this name (in any case) is, or would go.
+    fn position(&self, section: &str) -> Result<usize, usize> {
         let key = lower(section);
         self.sections
-            .binary_search_by(|s| s.name.as_str().cmp(key.as_str()))
+            .binary_search_by(|have| have.name.as_str().cmp(key.as_str()))
     }
 
     /// Returns the section with this name, in any case, or `None`.
     pub fn find_section(&self, section: &str) -> Option<&Section> {
-        self.index_of(section).ok().map(|i| &self.sections[i])
+        self.position(section).ok().map(|at| &self.sections[at])
     }
 
     pub fn section_exist(&self, section: &str) -> bool {
-        self.index_of(section).is_ok()
+        self.position(section).is_ok()
     }
 
     pub fn line_exist(&self, section: &str, line: &str) -> bool {
         self.find_section(section)
-            .is_some_and(|s| s.find(line).is_some())
+            .is_some_and(|found| found.find(line).is_some())
     }
 
     pub fn line_count(&self, section: &str) -> u32 {
         self.find_section(section)
-            .map_or(0, |s| s.data.len() as u32)
+            .map_or(0, |found| found.data.len() as u32)
     }
 
     pub fn section_count(&self) -> u32 {
@@ -247,28 +297,20 @@ impl Ini {
     /// `r_line`: returns the line at an index in name order, or `None` past
     /// the end.
     pub fn read_line(&self, section: &str, index: i32) -> Option<&Item> {
-        let s = self.find_section(section)?;
-        if index < 0 {
-            return None;
-        }
-        s.data.get(index as usize)
+        let found = self.find_section(section)?;
+        found.data.get(usize::try_from(index).ok()?)
     }
 
     pub fn write_string(&mut self, section: &str, line: &str, value: &str) {
-        let index = match self.index_of(section) {
-            Ok(i) => i,
-            Err(i) => {
-                self.sections.insert(
-                    i,
-                    Section {
-                        name: lower(section),
-                        data: Vec::new(),
-                    },
-                );
-                i
-            }
-        };
-        self.sections[index].insert(Item {
+        let at = self.position(section).unwrap_or_else(|at| {
+            let created = Section {
+                name: lower(section),
+                data: Vec::new(),
+            };
+            self.sections.insert(at, created);
+            at
+        });
+        self.sections[at].insert(Item {
             name: line.to_string(),
             value: value.to_string(),
             has_value: !value.is_empty(),
@@ -276,11 +318,8 @@ impl Ini {
     }
 
     pub fn remove_line(&mut self, section: &str, line: &str) {
-        if let Ok(i) = self.index_of(section) {
-            let data = &mut self.sections[i].data;
-            if let Ok(at) = data.binary_search_by(|item| item.name.as_str().cmp(line)) {
-                data.remove(at);
-            }
+        if let Ok(at) = self.position(section) {
+            self.sections[at].remove(line);
         }
     }
 
@@ -293,126 +332,94 @@ impl Ini {
 
     fn insert_section(&mut self, section: Section) {
         // X-Ray stops with "Duplicate section". Here the first one is kept.
-        if let Err(i) = self
+        if let Err(at) = self
             .sections
-            .binary_search_by(|s| s.name.as_str().cmp(section.name.as_str()))
+            .binary_search_by(|have| have.name.as_str().cmp(section.name.as_str()))
         {
-            self.sections.insert(i, section);
+            self.sections.insert(at, section);
         }
+    }
+
+    /// `#include "name"`: loads the file (or, with a wildcard, every file that
+    /// matches it, in name order) relative to `folder`, whose sections join
+    /// this ini.
+    fn include(&mut self, line: &str, folder: &str, files: &dyn IniFiles) {
+        let Some(name) = line
+            .split_once('"')
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .map(|(name, _)| normalize(name))
+        else {
+            return;
+        };
+        let full = format!("{folder}{name}");
+        let include_folder = folder_of(&full);
+        if name.contains('*') {
+            let mask = name
+                .rsplit_once('/')
+                .map_or(name.as_str(), |(_, mask)| mask);
+            let mut names = files.list(include_folder, mask);
+            names.sort();
+            for found in names {
+                let path = format!("{include_folder}{found}");
+                if let Some(text) = files.read(&path) {
+                    self.load_text(&text, folder_of(&path), files);
+                }
+            }
+        } else if let Some(text) = files.read(&full) {
+            // The included file is loaded on its own and its sections join this
+            // ini. As in X-Ray, the section this file was in stays open and can't
+            // be inherited from yet.
+            self.load_text(&text, include_folder, files);
+        }
+    }
+
+    /// `[name]:parent, parent`: a new section, with the lines of the parents
+    /// that are already loaded (a later parent's line replaces an earlier one's).
+    fn start_section(&self, line: &str) -> Section {
+        let mut section = Section::default();
+        let Some(close) = line.find(']') else {
+            return section;
+        };
+        section.name = lower(&line[1..close]);
+        if let Some((_, parents)) = line.split_once("]:") {
+            for parent in list_items(parents, ',') {
+                if let Some(parent) = self.find_section(parent) {
+                    for item in &parent.data {
+                        section.insert(item.clone());
+                    }
+                }
+            }
+        }
+        section
     }
 
     fn load_text(&mut self, text: &str, folder: &str, files: &dyn IniFiles) {
         let mut current: Option<Section> = None;
-        let mut pos = 0usize;
-        while let Some(raw) = next_line(text, &mut pos) {
-            let mut line = trim(raw);
-
-            // Comments start with ';' or "//", unless inside a quoted value.
-            let mut comment = line.find(';');
-            if let Some(slashes) = line.find("//")
-                && comment.is_none_or(|c| slashes < c)
-            {
-                comment = Some(slashes);
-            }
-            if let Some(comm) = comment {
-                let mut in_quote = false;
-                if let Some(q1) = line.find('"')
-                    && q1 < comm
-                    && let Some(q2) = line[q1 + 1..].find('"').map(|i| i + q1 + 1)
-                    && q2 > comm
-                {
-                    in_quote = true;
-                }
-                if !in_quote {
-                    line = &line[..comm];
-                }
-            }
-
+        let mut lines = Lines { rest: text };
+        while let Some(raw) = lines.next() {
+            let line = strip_comment(trim(raw));
             if line.starts_with('#') && line.contains("#include") {
-                let Some(a) = line.find('"') else { continue };
-                let Some(b) = line[a + 1..].find('"').map(|i| i + a + 1) else {
-                    continue;
-                };
-                let inc_name = normalize(&line[a + 1..b]);
-                let full = format!("{folder}{inc_name}");
-                let inc_folder = folder_of(&full).to_string();
-                if inc_name.contains('*') {
-                    let mask = match inc_name.rfind('/') {
-                        Some(slash) => &inc_name[slash + 1..],
-                        None => inc_name.as_str(),
-                    };
-                    let mut names = files.list(&inc_folder, mask);
-                    names.sort();
-                    for name in names {
-                        let path = format!("{inc_folder}{name}");
-                        if let Some(inc_text) = files.read(&path) {
-                            self.load_text(&inc_text, folder_of(&path), files);
-                        }
-                    }
-                } else if let Some(inc_text) = files.read(&full) {
-                    // The included file is loaded on its own and its sections
-                    // join this ini. As in X-Ray, the section this file was in
-                    // stays open and can't be inherited from yet.
-                    self.load_text(&inc_text, &inc_folder, files);
-                }
+                self.include(line, folder, files);
             } else if line.starts_with('[') {
                 if let Some(done) = current.take() {
                     self.insert_section(done);
                 }
-                let mut section = Section::default();
-                let Some(close) = line.find(']') else {
-                    current = Some(section);
-                    continue;
-                };
-                section.name = lower(&line[1..close]);
-                if let Some(inherit) = line.find("]:") {
-                    let parents = &line[inherit + 2..];
-                    for k in 0..item_count(parents, ',') {
-                        if let Some(parent) = self.find_section(&get_item(parents, k, ',')) {
-                            for item in &parent.data {
-                                section.insert(item.clone());
-                            }
-                        }
-                    }
-                }
-                current = Some(section);
+                current = Some(self.start_section(line));
             } else if let Some(section) = current.as_mut() {
-                let mut item = Item::default();
-                let mut value = String::new();
-                if let Some(eq) = line.find('=') {
-                    item.name = trim(&line[..eq]).to_string();
-                    let mut value_raw = line[eq + 1..].to_string();
-                    let mut inside = parse(&mut value, &value_raw);
-                    if inside {
-                        // A quoted value over several lines.
-                        let first = value.clone();
-                        let start = pos;
-                        let mut bad = false;
-                        while inside {
-                            value_raw.push_str("\r\n");
-                            let Some(add) = next_line(text, &mut pos) else {
-                                bad = true;
-                                break;
-                            };
-                            if let Some(open) = add.find('[')
-                                && add[open..].contains(']')
-                            {
-                                bad = true;
-                                break;
-                            }
-                            value_raw.push_str(add);
-                            inside = parse(&mut value, &value_raw);
-                        }
-                        if bad {
-                            value = first.replace('"', "");
-                            pos = start;
+                let item = match line.split_once('=') {
+                    Some((name, value)) => {
+                        let value = read_value(value, &mut lines);
+                        Item {
+                            name: trim(name).to_string(),
+                            has_value: !value.is_empty(),
+                            value,
                         }
                     }
-                } else {
-                    item.name = trim(line).to_string();
-                }
-                item.has_value = !value.is_empty();
-                item.value = value;
+                    None => Item {
+                        name: trim(line).to_string(),
+                        ..Item::default()
+                    },
+                };
                 if !item.name.is_empty() {
                     section.insert(item);
                 }
@@ -424,43 +431,27 @@ impl Ini {
     }
 }
 
+/// The items of a list as X-Ray's `_GetItemCount` and `_GetItem` see them:
+/// split by `separator` and trimmed, with no item after a separator at the end.
+pub fn list_items(list: &str, separator: char) -> impl Iterator<Item = &str> {
+    let body = (!list.is_empty()).then(|| list.strip_suffix(separator).unwrap_or(list));
+    body.into_iter()
+        .flat_map(move |body| body.split(separator))
+        .map(trim)
+}
+
 /// X-Ray's `_GetItemCount`: counts the items of a list split by `separator`.
 pub fn item_count(list: &str, separator: char) -> u32 {
-    if list.is_empty() {
-        return 0;
-    }
-    let mut count = 0u32;
-    let mut start = 0usize;
-    loop {
-        match list[start..].find(separator) {
-            None => {
-                if start < list.len() {
-                    count += 1;
-                }
-                break;
-            }
-            Some(sep) => {
-                count += 1;
-                start += sep + separator.len_utf8();
-            }
-        }
-    }
-    count
+    list_items(list, separator).count() as u32
 }
 
 /// X-Ray's `_GetItem`: returns the item at `index`, trimmed, or an empty
 /// string past the end.
 pub fn get_item(list: &str, index: u32, separator: char) -> String {
-    let mut start = 0usize;
-    for _ in 0..index {
-        match list[start..].find(separator) {
-            None => return String::new(),
-            Some(sep) => start += sep + separator.len_utf8(),
-        }
-    }
-    let rest = &list[start..];
-    let end = rest.find(separator).unwrap_or(rest.len());
-    trim(&rest[..end]).to_string()
+    list_items(list, separator)
+        .nth(index as usize)
+        .unwrap_or_default()
+        .to_string()
 }
 
 #[cfg(test)]
