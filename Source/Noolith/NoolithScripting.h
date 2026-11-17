@@ -91,7 +91,8 @@ private:
 	/** level.enable_input / disable_input: the player's movement and look (the game's keys and the dialogs stay). */
 	void SetPlayerInput(bool bEnabled);
 
-	FNoolithScriptObject* Actor = nullptr;
+	/** The actor's object is on the level (the engine names it by its id, 0). */
+	bool bActorSpawned = false;
 	uint32 EngineGeneration = 0;
 	FString Level;
 	bool bALife = false;

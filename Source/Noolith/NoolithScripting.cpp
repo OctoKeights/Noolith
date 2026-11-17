@@ -119,7 +119,7 @@ FNoolithScriptEngine* NoolithGetScripts(const FString& GameDataDir)
 		++Generation;
 		Engine = MakeUnique<FNoolithScriptEngine>(GameDataDir);
 		Engine->PrintHandler = &ScriptPrint;
-		if (Engine->GetState())
+		if (Engine->IsValid())
 		{
 			const double StartTime = FPlatformTime::Seconds();
 			const bool bOk = Engine->Start();
@@ -127,7 +127,7 @@ FNoolithScriptEngine* NoolithGetScripts(const FString& GameDataDir)
 				bOk ? TEXT("") : TEXT(", with errors"));
 		}
 	}
-	return Engine->GetState() ? Engine.Get() : nullptr;
+	return Engine->IsValid() ? Engine.Get() : nullptr;
 }
 
 void NoolithResetScripts()
@@ -333,7 +333,7 @@ void UNoolithScriptSubsystem::LevelStarted(const FString& LevelName)
 	GetPlayer(Position, Direction);
 	{
 		const FNoolithLoadTimer Timer(TEXT("scripts: the actor's object (SpawnObject)"));
-		Actor = Scripts->SpawnObject(0, TEXT("actor"), TEXT("actor"), Position, Direction);
+		bActorSpawned = Scripts->SpawnObject(0, TEXT("actor"), TEXT("actor"), Position, Direction);
 	}
 	if (bProfile)
 	{
@@ -351,11 +351,11 @@ FString UNoolithScriptSubsystem::Describe() const
 		return TEXT("not running here (no level built since the scripts started, or noolith.Scripts 0)");
 	}
 	FString Text = Level + TEXT(": ");
-	if (!Actor)
+	if (!bActorSpawned)
 	{
 		Text += TEXT("no actor");
 	}
-	else if (Scripts->IsObjectRunning(Actor))
+	else if (Scripts->IsObjectRunning(0))
 	{
 		Text += TEXT("the actor's script is running");
 	}
@@ -386,11 +386,11 @@ void UNoolithScriptSubsystem::Tick(float DeltaTime)
 	Scripts->DropProfileGap();
 	// The game's clock: this world's DeltaTime (dilated; no ticks while paused).
 	Scripts->Advance(DeltaTime);
-	if (Actor)
+	if (bActorSpawned)
 	{
 		FVector Position, Direction;
 		GetPlayer(Position, Direction);
-		Scripts->UpdateObject(Actor, Position, Direction);
+		Scripts->UpdateObject(0, Position, Direction);
 	}
 	// The simulation around the actor (where UpdateObject just put it). Models are made a few a
 	// frame (a squad's members, or a whole camp at the start, would hold up one frame otherwise).
@@ -555,9 +555,9 @@ void UNoolithScriptSubsystem::Stop()
 	using namespace NoolithScriptingDetail;
 	if (FNoolithScriptEngine* Scripts = GetEngine())
 	{
-		if (Actor)
+		if (bActorSpawned)
 		{
-			Scripts->DestroyObject(Actor);
+			Scripts->DestroyObject(0);
 		}
 		Scripts->TimeOfDay = nullptr;
 		Scripts->Camera = nullptr;
@@ -568,7 +568,7 @@ void UNoolithScriptSubsystem::Stop()
 		Scripts->Effects.Reset();
 	}
 	SetPlayerInput(true);
-	Actor = nullptr;
+	bActorSpawned = false;
 	bALife = false;
 	// The simulation's people and monsters go with its game.
 	const UWorld* World = GetWorld();
