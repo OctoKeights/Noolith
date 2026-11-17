@@ -1,256 +1,334 @@
-//! The Rust half of the parity check: prints what the Rust port makes of a game file in the
-//! same form as the C++ tool (`Converter/Tests/NoolithParityDump.cpp`), so the two outputs can
-//! be compared byte for byte. `Rust/parity.sh` runs both over a converted game.
+//! The Rust half of the parity check: prints what the Rust port makes of a game
+//! file in the same form as the C++ tool
+//! (`Converter/Tests/NoolithParityDump.cpp`), so that the two outputs can be
+//! compared byte for byte. `Rust/parity.sh` runs both over a converted game.
 //!
-//!   noolith-parity ini <file.ltx>      every section and line of an ini loaded from that file
-//!   noolith-parity archive <file.db>   an archive's header and file table, and every file read:
-//!                                      the CRC of what came out and whether it's the table's
-//!   noolith-parity text <file>         a text file through the encodings (to UTF-8, to
-//!                                      Windows-1251 and back) and the converter's minimal ltx
-//!                                      reader
-//!   noolith-parity json <file.json>    the JSON reader's tree for the file
-//!   noolith-parity console <file>      the console after a file of commands (a user.ltx): the
-//!                                      variables that changed, in order, and every variable as
-//!                                      each of its readers gives it
-//!   noolith-parity scheduler <seed>    the object scheduler's updates over 400 frames of a
-//!                                      made-up level (objects registering, leaving, removing
-//!                                      each other, updates taking time)
-//!   noolith-parity save <file>         a saved game read and written again
-//!   noolith-parity lanims <lanims.xr>  the light animations: their keys, and colours at times
-//!   noolith-parity gamemtl <gamemtl.xr> the game materials, their pairs and the pair table
-//!   noolith-parity senv <senvironment.xr>  the sound environments and their reverb settings
-//!   noolith-parity sndenv <level.snd_env> <senvironment.xr>  a level's sound environment
-//!                                      geometry: the preset under 4000 points
-//!   noolith-parity oggs <install>      the X-Ray parameters of every .ogg of an install
-//!   noolith-parity sounds <install>    every .ogg of an install decoded: channels, sample rate,
-//!                                      how many samples and their CRC
-//!   noolith-parity levelspawn <level.spawn>  a level's spawn objects
-//!   noolith-parity psstatic <level.ps_static>  a level's static particles
-//!   noolith-parity allspawn <all.spawn>  the spawn graph's packets and the patrol paths
-//!   noolith-parity mesh <seed>         a made-up mesh through tangents, appending, merging and
-//!                                      the .nmesh and .glb writers
-//!   noolith-parity shaders <file>      how each shader named in a file (one a line) blends
-//!   noolith-parity ogf <file.ogf>      a model: what it is, its mesh as .nmesh, its bones'
-//!                                      physics
-//!   noolith-parity motions <file>      the motions of an .omf or .ogf, and their .nanim
-//!   noolith-parity details <level.details>  the detail objects, every slot and the grass the
-//!                                      game would put in it
-//!   noolith-parity dds <file.dds>      a texture: what it is, its mips, the CRC of its pixels
-//!                                      and of its .ntex, the role its path gives it
-//!   noolith-parity thm <file.thm>      a texture's parameters
-//!   noolith-parity texture <seed>      made-up DDS and THM files (every layout, cube maps,
-//!                                      volumes, cut-off and broken ones) through the same
-//!   noolith-parity enhance <file.dds>  a texture through the enhancer with the usual settings:
-//!                                      what comes out, and what its .ntex decodes to
-//!   noolith-parity enhancer <seed>     made-up images of every format through the enhancer
-//!                                      with the settings varied (and a made-up graphics
-//!                                      card), and their .ntex, whole and damaged, decoded
-//!   noolith-parity vfs <install>       what the install is, its archives in mount order, and
-//!                                      every file of its virtual file system: where it comes
-//!                                      from and the CRC of what reading it gives
-//!   noolith-parity texconv <seed>      a made-up install (loose .dds, .thm and textures.ltx
-//!                                      files) through the texture conversion: everything, some
-//!                                      of it again on top, without the enhancer, and onto an
-//!                                      index that is already there. The report, every file
-//!                                      written and the index each time
-//!   noolith-parity textures <install>  an install's textures converted: the same
-//!   noolith-parity level <seed>        a made-up install with a made-up level (vertex buffers of
-//!                                      every layout, visuals of every kind, trees, sliding
-//!                                      windows, collision, lights, and faults in each) read and
-//!                                      written: what was read, every file written, and
-//!                                      level.json
-//!   noolith-parity levels <install>    every level of an install read and written: the same,
-//!                                      without the text of level.json
-//!   noolith-parity levelai <level.ai>  a level's AI graph: its vertices, and what it answers to
-//!                                      made-up questions (the vertex at a position and near
-//!                                      it, heights, distances, ways between vertices)
-//!   noolith-parity gct <level.gct>     a level's cross table
-//!   noolith-parity gamegraph <file>    the game graph (game.graph, or chunk 4 of an all.spawn):
-//!                                      levels, vertices, edges, death points, cross tables,
-//!                                      and ways between vertices
-//!   noolith-parity aigraphs <folder>   the graphs of a converted game's folder as the game
-//!                                      asks for them: each level's graph, cross table and id,
-//!                                      and the game vertex at made-up positions
-//!   noolith-parity aigraph <seed>      made-up level graphs of every version, cross tables and
-//!                                      a game graph, whole and damaged, through all of the
-//!                                      above
-//!   noolith-parity weathers <folder>   a game folder's weathers: every weather's hours, the
-//!                                      blend through a day and a half of each, the dynamic
-//!                                      weather's chances, the ambient sets, the game clock
-//!   noolith-parity weather <seed>      times, directions and the sun at made-up moments, and a
-//!                                      made-up config folder (Call of Pripyat's style or the
-//!                                      older games') through the above
-//!   noolith-parity planner <seed>      a made-up action planner (properties, some of them
-//!                                      changing or failing, actions with their costs) through
-//!                                      thirty steps: updates, the world and the goal changing,
-//!                                      actions and evaluators added and removed. The plan, what
-//!                                      runs, and everything asked on the way
-//!   noolith-parity particles <particles.xr>  a particle library: every effect and group as
-//!                                      read, and each played for 36 frames of uneven length
-//!                                      (moved, stopped, some started again) over a floor to
-//!                                      collide with: a CRC over every particle of every frame
-//!   noolith-parity particle <seed>     hashes, colours and noise, then a made-up particles.xr
-//!                                      (actions of every kind over domains of every kind,
-//!                                      groups with children, faults) through the same
-//!   noolith-parity video <file>            a video (.ogm): its picture through a play, at
-//!                                          times out of order and with an alpha, whole and damaged
-//!   noolith-parity particlesgpu <particles.xr>  the records the graphics card simulates a
-//!                                      library from: its tables, a player built for every
-//!                                      group and effect (some freed on the way), commands, and
-//!                                      a made-up piece of level with rays into it
-//!   noolith-parity particlegpu <seed>  ranges taken and given back, pool sizes, then the same
-//!                                      for a made-up particles.xr
-//!   noolith-parity convert <seed>      a made-up install (textures, models, skeletons with
-//!                                      their physics, motions, a level, text in both
-//!                                      encodings, files to copy, and faults in each)
-//!                                      converted: everything, some steps for some files on
-//!                                      top, a level by name, into an empty folder, onto
-//!                                      manifests of every kind, and after the install changes.
-//!                                      Each time the report, every file written, the indexes,
-//!                                      the manifest and what it is taken for
-//!   noolith-parity conversion <install>  an install converted but for its textures and levels,
-//!                                      then a few textures and one level: the same
-//!   noolith-parity items <folder>      a game folder's system.ltx: every section that is an
-//!                                      item, with all it is read as
-//!   noolith-parity trades <folder>     a game folder's trade lists (trade*.ltx): every section
-//!                                      as a trader's buying, selling and showing terms, and
-//!                                      prices at made-up attitudes and wear
-//!   noolith-parity upgrades <folder>   a game folder's upgradable items: each one's tree, then
-//!                                      upgrades installed one after another under both games'
-//!                                      rules, with what they add to its settings
-//!   noolith-parity detectors <folder>  a game folder's detectors and artefacts, and each
-//!                                      detector carried for 40 frames among the artefacts
-//!   noolith-parity item|trade|upgrade|detector <seed>  the same over made-up configs
-//!   noolith-parity combats <folder>    a game folder's immunities, bone damage scales, bone
-//!                                      armour, outfits and everything alive: each as read, then
-//!                                      put through made-up hits and the game's time (with the
-//!                                      game's random numbers from a seed)
-//!   noolith-parity combat <seed>       the same over a made-up config
-//!   noolith-parity zones <spawn file>  every object of a spawn file: its state as an A-Life
-//!                                      object with its shapes, and as a zone of each of the
-//!                                      four server classes
-//!   noolith-parity zone <seed>         six made-up states, each written as its classes write it
-//!                                      for a packet version on one side of a change of the
-//!                                      format (or cut short, or noise), read the same way
-//!   noolith-parity walks <level.ai>    ten walks on a level's graph: from a vertex to one some
-//!                                      links away (or anywhere), the way found and its corners,
-//!                                      then step by step at a made-up speed
-//!   noolith-parity walk <seed>         the same on a made-up grid of cells (holes, links
-//!                                      missing, the ground at several heights)
-//!   noolith-parity shape <seed>        a made-up restrictor (placed and turned, spheres, boxes
-//!                                      scaled, sheared and flat) and 384 points with a
-//!                                      tolerance: which are inside
-//!   noolith-parity news <seed>         the actor's news through 40 made-up steps: added, added
-//!                                      later, the clock going on, taken by the HUD, cleared
-//!   noolith-parity xml <file.xml>      an XML file as the UI reads it: its tree, what a reader
-//!                                      answers about it, and (under a configs folder) loaded as
-//!                                      the game does, with its includes, narrow and wide
-//!   noolith-parity xmltext <seed>      made-up XML (attributes of every form, entities,
-//!                                      comments, CDATA, things left open) through the same
-//!   noolith-parity anomalies <folder>  a game folder's anomalies: each zone section's settings,
-//!                                      then the zone set up from a made-up spawn and run for
-//!                                      90 frames with made-up objects moving in and out of
-//!                                      it (hits, pulls, lifts, effects, artefacts), and what
-//!                                      the front end asks of it (lights, effector, power)
-//!   noolith-parity anomaly <seed>      the same over made-up zone sections (every class,
-//!                                      values of every shape, lines left out, no shapes)
-//!   noolith-parity weapons <folder>    a game folder's weapons: the ballistics, the actor's
-//!                                      accuracy, every cartridge and every weapon as read,
-//!                                      then each weapon in hand for 50 frames (the trigger,
-//!                                      fire modes, aiming, jams, the magazine) with its
-//!                                      shots, wear, spread and recoil, and some of its
-//!                                      bullets flown and stopped by made-up surfaces
-//!   noolith-parity weapon <seed>       the same over made-up cartridges, scopes and weapons
-//!   noolith-parity actors <folder>     a game folder's actor: a new game (the settings, the
-//!                                      character and its supplies), then 150 made-up doings
-//!                                      (items taken, moved, used, dropped, reloading,
-//!                                      shooting, hits, time going by, saved and read back)
-//!   noolith-parity actor <seed>        the same over a made-up game and character
-//!   noolith-parity world <seed>        a world's items through 80 made-up doings (levels,
-//!                                      items placed, dropped, taken, moved, the one to pick
-//!                                      up, saved and read back)
-//!   noolith-parity grenades <folder>   a game folder's grenades: each as read, its throw wound
-//!                                      up and let go, its blast on things around it and its
-//!                                      fragments
-//!   noolith-parity grenade <seed>      the same over made-up grenades
-//!   noolith-parity huds <folder>       a game folder's hands: their model and anchors, every
-//!                                      item's hud section, then the hands through 200
-//!                                      made-up doings and 150 more following an actor
-//!   noolith-parity hud <seed>          the same over made-up hud sections and items
-//!   noolith-parity characters <folder> a game folder's characters and profiles as read, who each
-//!                                      profile's choice falls on, the communities and their
-//!                                      relations
-//!   noolith-parity character <seed>    the same over made-up character files
-//!   noolith-parity dialogs <folder>    a game folder's info portions and dialogs as read (the
-//!                                      phrases from the file or the init function), then
-//!                                      made-up talks with scripts that answer by what they
-//!                                      are asked: who opens, what can be asked, what is said
-//!   noolith-parity dialog <seed>       the same over made-up info portion and dialog files
-//!   noolith-parity tasks <folder>      a game folder's task definitions as read (none in Call
-//!                                      of Pripyat), then tasks given, set, moved on the map
-//!                                      and updated among made-up info portions, functions
-//!                                      and times, with everything the host is asked and told
-//!   noolith-parity task <seed>         the same over a made-up task file
-//!   noolith-parity uicores <folder>    a game folder's UI resources at three screen sizes: the
-//!                                      fonts with their glyph tables and some texts' widths,
-//!                                      every texture description, every string of the
-//!                                      language translated, the colours, and made-up
-//!                                      scissors and quads
-//!   noolith-parity uicore <seed>       the same over made-up files
-//!   noolith-parity bindings <folder>   the keys and actions by every name, a game folder's
-//!                                      default_controls.ltx as bound, and 120 made-up bind
-//!                                      and unbind console lines
-//!   noolith-parity binding <seed>      the same over a made-up default_controls.ltx
-//!   noolith-parity window <seed>       a made-up tree of windows, statics, buttons and check
-//!                                      buttons through 150 made-up doings (the mouse, keys,
-//!                                      time, captures, options, windows moved): every
-//!                                      message, each frame's quads and each window's state
-//!   noolith-parity control <seed>      one of each control made from a made-up layout (scroll
-//!                                      bars and view, frames, progress bar, tabs, list, edit
-//!                                      and combo boxes, track bar, check, statics, buttons),
-//!                                      then 220 made-up doings: every message, each frame's
-//!                                      quads, the tree and each control's state
-//!   noolith-parity layouts <folder>    a game folder's UI layouts: every node under each
-//!                                      file's root and under those nodes, made into each of
-//!                                      fifteen kinds of control, with the tree it came to and
-//!                                      what it draws
-//!   noolith-parity uidialog <seed>     two holders, a dialog, a script dialog with callbacks
-//!                                      and hooks and two message boxes from made-up
-//!                                      templates, through 160 made-up doings
-//!   noolith-parity messageboxes <folder>  every template of a game folder's message_box.xml
-//!                                      as a dialog: its tree, what it draws, and Enter and
-//!                                      Escape pressed on it
-//!   noolith-parity keybindings <folder>  the Controls tab's list of a game folder (its
-//!                                      ui_mm_opt.xml, ui_keybinding.xml and default
-//!                                      bindings), then 150 made-up doings: keys clicked and
-//!                                      pressed, saved, undone
-//!   noolith-parity keybinding <seed>   the same over made-up files
-//!   noolith-parity dragdrops <folder>  the inventory lists of a game folder's layouts
-//!   noolith-parity dragdrop <seed>     the same over made-up layouts
-//!   noolith-parity messageswnds <folder>  the HUD's message list of a game folder
-//!   noolith-parity messageswnd <seed>  the same over made-up files
-//!   noolith-parity mainhuds <folder>   the HUD of a game folder over its actor
-//!   noolith-parity mainhud <seed>      the same over a made-up layout and game
-//!   noolith-parity talkwnds <folder>   the talk window of a game folder over talks of its dialogs
-//!   noolith-parity talkwnd <seed>      the same over a made-up layout and made-up dialogs
-//!   noolith-parity mainmenus <folder>  the main menu's sliding list of a game folder
-//!   noolith-parity mainmenu <seed>     the same over a made-up layout
-//!   noolith-parity sequences <folder>  every sequence of a game folder's game_tutorials.xml
-//!   noolith-parity sequence <seed>     the same over made-up sequences
-//!   noolith-parity pdas <folder>       the PDA of a game folder over a made-up actor
-//!   noolith-parity pda <seed>          the same over made-up layouts and maps
-//!   noolith-parity actormenus <folder> the inventory of a game folder over its items, with a body,
-//!                                      a box and a trader made up
-//!   noolith-parity actormenu <seed>    the same over made-up layouts and a made-up game
-//!   noolith-parity gameuis <folder>    the in-game UI of a game folder over its items, through
-//!                                      made-up doings
-//!   noolith-parity gameui <seed>       the same over made-up layouts and a made-up game
-//!   noolith-parity ppe <file.ppe>      a post-process effector: its curves at times before,
-//!                                      through and past its length, whether it loads cut short,
-//!                                      and effectors playing it for 40 frames
-//!   noolith-parity envelope <seed>     a made-up envelope (keys of every shape, every way of
-//!                                      going on before and after them) at 121 times, and a
-//!                                      made-up .ppe through the same
+//! It is run as `noolith-parity <dump> <argument>...`, with these dumps:
+//!
+//! ```text
+//! ini <file.ltx>
+//!     every section and line of an ini loaded from that file
+//! archive <file.db>
+//!     an archive's header and file table, and every file read: the CRC of what
+//!     came out and whether it's the table's
+//! text <file>
+//!     a text file through the encodings (to UTF-8, to Windows-1251 and back)
+//!     and the converter's minimal ltx reader
+//! json <file.json>
+//!     the JSON reader's tree for the file
+//! console <file>
+//!     the console after a file of commands (a user.ltx): the variables that
+//!     changed, in order, and every variable as each of its readers gives it
+//! scheduler <seed>
+//!     the object scheduler's updates over 400 frames of a made-up level
+//!     (objects registering, leaving, removing each other, updates taking time)
+//! save <file>
+//!     a saved game read and written again
+//! lanims <lanims.xr>
+//!     the light animations: their keys, and colours at times
+//! gamemtl <gamemtl.xr>
+//!     the game materials, their pairs and the pair table
+//! senv <senvironment.xr>
+//!     the sound environments and their reverb settings
+//! sndenv <level.snd_env> <senvironment.xr>
+//!     a level's sound environment geometry: the preset under 4000 points
+//! oggs <install>
+//!     the X-Ray parameters of every .ogg of an install
+//! sounds <install>
+//!     every .ogg of an install decoded: channels, sample rate, how many
+//!     samples and their CRC
+//! levelspawn <level.spawn>
+//!     a level's spawn objects
+//! psstatic <level.ps_static>
+//!     a level's static particles
+//! allspawn <all.spawn>
+//!     the spawn graph's packets and the patrol paths
+//! mesh <seed>
+//!     a made-up mesh through tangents, appending, merging and the .nmesh and
+//!     .glb writers
+//! shaders <file>
+//!     how each shader named in a file (one a line) blends
+//! ogf <file.ogf>
+//!     a model: what it is, its mesh as .nmesh, its bones' physics
+//! motions <file>
+//!     the motions of an .omf or .ogf, and their .nanim
+//! details <level.details>
+//!     the detail objects, every slot and the grass the game would put in it
+//! dds <file.dds>
+//!     a texture: what it is, its mips, the CRC of its pixels and of its .ntex,
+//!     the role its path gives it
+//! thm <file.thm>
+//!     a texture's parameters
+//! texture <seed>
+//!     made-up DDS and THM files (every layout, cube maps, volumes, cut-off and
+//!     broken ones) through the same
+//! enhance <file.dds>
+//!     a texture through the enhancer with the usual settings: what comes out,
+//!     and what its .ntex decodes to
+//! enhancer <seed>
+//!     made-up images of every format through the enhancer with the settings
+//!     varied (and a made-up graphics card), and their .ntex, whole and
+//!     damaged, decoded
+//! vfs <install>
+//!     what the install is, its archives in mount order, and every file of its
+//!     virtual file system: where it comes from and the CRC of what reading it
+//!     gives
+//! texconv <seed>
+//!     a made-up install (loose .dds, .thm and textures.ltx files) through the
+//!     texture conversion: everything, some of it again on top, without the
+//!     enhancer, and onto an index that is already there. The report, every
+//!     file written and the index each time
+//! textures <install>
+//!     an install's textures converted: the same
+//! level <seed>
+//!     a made-up install with a made-up level (vertex buffers of every layout,
+//!     visuals of every kind, trees, sliding windows, collision, lights, and
+//!     faults in each) read and written: what was read, every file written, and
+//!     level.json
+//! levels <install>
+//!     every level of an install read and written: the same, without the text
+//!     of level.json
+//! levelai <level.ai>
+//!     a level's AI graph: its vertices, and what it answers to made-up
+//!     questions (the vertex at a position and near it, heights, distances,
+//!     ways between vertices)
+//! gct <level.gct>
+//!     a level's cross table
+//! gamegraph <file>
+//!     the game graph (game.graph, or chunk 4 of an all.spawn): levels,
+//!     vertices, edges, death points, cross tables, and ways between vertices
+//! aigraphs <folder>
+//!     the graphs of a converted game's folder as the game asks for them: each
+//!     level's graph, cross table and id, and the game vertex at made-up
+//!     positions
+//! aigraph <seed>
+//!     made-up level graphs of every version, cross tables and a game graph,
+//!     whole and damaged, through all of the above
+//! weathers <folder>
+//!     a game folder's weathers: every weather's hours, the blend through a day
+//!     and a half of each, the dynamic weather's chances, the ambient sets, the
+//!     game clock
+//! weather <seed>
+//!     times, directions and the sun at made-up moments, and a made-up config
+//!     folder (Call of Pripyat's style or the older games') through the above
+//! planner <seed>
+//!     a made-up action planner (properties, some of them changing or failing,
+//!     actions with their costs) through thirty steps: updates, the world and
+//!     the goal changing, actions and evaluators added and removed. The plan,
+//!     what runs, and everything asked on the way
+//! particles <particles.xr>
+//!     a particle library: every effect and group as read, and each played for
+//!     36 frames of uneven length (moved, stopped, some started again) over a
+//!     floor to collide with: a CRC over every particle of every frame
+//! particle <seed>
+//!     hashes, colours and noise, then a made-up particles.xr (actions of every
+//!     kind over domains of every kind, groups with children, faults) through
+//!     the same
+//! video <file>
+//!     a video (.ogm): its picture through a play, at times out of order and
+//!     with an alpha, whole and damaged
+//! particlesgpu <particles.xr>
+//!     the records the graphics card simulates a library from: its tables, a
+//!     player built for every group and effect (some freed on the way),
+//!     commands, and a made-up piece of level with rays into it
+//! particlegpu <seed>
+//!     ranges taken and given back, pool sizes, then the same for a made-up
+//!     particles.xr
+//! convert <seed>
+//!     a made-up install (textures, models, skeletons with their physics,
+//!     motions, a level, text in both encodings, files to copy, and faults in
+//!     each) converted: everything, some steps for some files on top, a level
+//!     by name, into an empty folder, onto manifests of every kind, and after
+//!     the install changes. Each time the report, every file written, the
+//!     indexes, the manifest and what it is taken for
+//! conversion <install>
+//!     an install converted but for its textures and levels, then a few
+//!     textures and one level: the same
+//! items <folder>
+//!     a game folder's system.ltx: every section that is an item, with all it
+//!     is read as
+//! trades <folder>
+//!     a game folder's trade lists (trade*.ltx): every section as a trader's
+//!     buying, selling and showing terms, and prices at made-up attitudes and
+//!     wear
+//! upgrades <folder>
+//!     a game folder's upgradable items: each one's tree, then upgrades
+//!     installed one after another under both games' rules, with what they add
+//!     to its settings
+//! detectors <folder>
+//!     a game folder's detectors and artefacts, and each detector carried for
+//!     40 frames among the artefacts
+//! item|trade|upgrade|detector <seed>
+//!     the same over made-up configs
+//! combats <folder>
+//!     a game folder's immunities, bone damage scales, bone armour, outfits and
+//!     everything alive: each as read, then put through made-up hits and the
+//!     game's time (with the game's random numbers from a seed)
+//! combat <seed>
+//!     the same over a made-up config
+//! zones <spawn file>
+//!     every object of a spawn file: its state as an A-Life object with its
+//!     shapes, and as a zone of each of the four server classes
+//! zone <seed>
+//!     six made-up states, each written as its classes write it for a packet
+//!     version on one side of a change of the format (or cut short, or noise),
+//!     read the same way
+//! walks <level.ai>
+//!     ten walks on a level's graph: from a vertex to one some links away (or
+//!     anywhere), the way found and its corners, then step by step at a made-up
+//!     speed
+//! walk <seed>
+//!     the same on a made-up grid of cells (holes, links missing, the ground at
+//!     several heights)
+//! shape <seed>
+//!     a made-up restrictor (placed and turned, spheres, boxes scaled, sheared
+//!     and flat) and 384 points with a tolerance: which are inside
+//! news <seed>
+//!     the actor's news through 40 made-up steps: added, added later, the clock
+//!     going on, taken by the HUD, cleared
+//! xml <file.xml>
+//!     an XML file as the UI reads it: its tree, what a reader answers about
+//!     it, and (under a configs folder) loaded as the game does, with its
+//!     includes, narrow and wide
+//! xmltext <seed>
+//!     made-up XML (attributes of every form, entities, comments, CDATA, things
+//!     left open) through the same
+//! anomalies <folder>
+//!     a game folder's anomalies: each zone section's settings, then the zone
+//!     set up from a made-up spawn and run for 90 frames with made-up objects
+//!     moving in and out of it (hits, pulls, lifts, effects, artefacts), and
+//!     what the front end asks of it (lights, effector, power)
+//! anomaly <seed>
+//!     the same over made-up zone sections (every class, values of every shape,
+//!     lines left out, no shapes)
+//! weapons <folder>
+//!     a game folder's weapons: the ballistics, the actor's accuracy, every
+//!     cartridge and every weapon as read, then each weapon in hand for 50
+//!     frames (the trigger, fire modes, aiming, jams, the magazine) with its
+//!     shots, wear, spread and recoil, and some of its bullets flown and
+//!     stopped by made-up surfaces
+//! weapon <seed>
+//!     the same over made-up cartridges, scopes and weapons
+//! actors <folder>
+//!     a game folder's actor: a new game (the settings, the character and its
+//!     supplies), then 150 made-up doings (items taken, moved, used, dropped,
+//!     reloading, shooting, hits, time going by, saved and read back)
+//! actor <seed>
+//!     the same over a made-up game and character
+//! world <seed>
+//!     a world's items through 80 made-up doings (levels, items placed,
+//!     dropped, taken, moved, the one to pick up, saved and read back)
+//! grenades <folder>
+//!     a game folder's grenades: each as read, its throw wound up and let go,
+//!     its blast on things around it and its fragments
+//! grenade <seed>
+//!     the same over made-up grenades
+//! huds <folder>
+//!     a game folder's hands: their model and anchors, every item's hud
+//!     section, then the hands through 200 made-up doings and 150 more
+//!     following an actor
+//! hud <seed>
+//!     the same over made-up hud sections and items
+//! characters <folder>
+//!     a game folder's characters and profiles as read, who each profile's
+//!     choice falls on, the communities and their relations
+//! character <seed>
+//!     the same over made-up character files
+//! dialogs <folder>
+//!     a game folder's info portions and dialogs as read (the phrases from the
+//!     file or the init function), then made-up talks with scripts that answer
+//!     by what they are asked: who opens, what can be asked, what is said
+//! dialog <seed>
+//!     the same over made-up info portion and dialog files
+//! tasks <folder>
+//!     a game folder's task definitions as read (none in Call of Pripyat), then
+//!     tasks given, set, moved on the map and updated among made-up info
+//!     portions, functions and times, with everything the host is asked and
+//!     told
+//! task <seed>
+//!     the same over a made-up task file
+//! uicores <folder>
+//!     a game folder's UI resources at three screen sizes: the fonts with their
+//!     glyph tables and some texts' widths, every texture description, every
+//!     string of the language translated, the colours, and made-up scissors and
+//!     quads
+//! uicore <seed>
+//!     the same over made-up files
+//! bindings <folder>
+//!     the keys and actions by every name, a game folder's default_controls.ltx
+//!     as bound, and 120 made-up bind and unbind console lines
+//! binding <seed>
+//!     the same over a made-up default_controls.ltx
+//! window <seed>
+//!     a made-up tree of windows, statics, buttons and check buttons through
+//!     150 made-up doings (the mouse, keys, time, captures, options, windows
+//!     moved): every message, each frame's quads and each window's state
+//! control <seed>
+//!     one of each control made from a made-up layout (scroll bars and view,
+//!     frames, progress bar, tabs, list, edit and combo boxes, track bar,
+//!     check, statics, buttons), then 220 made-up doings: every message, each
+//!     frame's quads, the tree and each control's state
+//! layouts <folder>
+//!     a game folder's UI layouts: every node under each file's root and under
+//!     those nodes, made into each of fifteen kinds of control, with the tree
+//!     it came to and what it draws
+//! uidialog <seed>
+//!     two holders, a dialog, a script dialog with callbacks and hooks and two
+//!     message boxes from made-up templates, through 160 made-up doings
+//! messageboxes <folder>
+//!     every template of a game folder's message_box.xml as a dialog: its tree,
+//!     what it draws, and Enter and Escape pressed on it
+//! keybindings <folder>
+//!     the Controls tab's list of a game folder (its ui_mm_opt.xml,
+//!     ui_keybinding.xml and default bindings), then 150 made-up doings: keys
+//!     clicked and pressed, saved, undone
+//! keybinding <seed>
+//!     the same over made-up files
+//! dragdrops <folder>
+//!     the inventory lists of a game folder's layouts
+//! dragdrop <seed>
+//!     the same over made-up layouts
+//! messageswnds <folder>
+//!     the HUD's message list of a game folder
+//! messageswnd <seed>
+//!     the same over made-up files
+//! mainhuds <folder>
+//!     the HUD of a game folder over its actor
+//! mainhud <seed>
+//!     the same over a made-up layout and game
+//! talkwnds <folder>
+//!     the talk window of a game folder over talks of its dialogs
+//! talkwnd <seed>
+//!     the same over a made-up layout and made-up dialogs
+//! mainmenus <folder>
+//!     the main menu's sliding list of a game folder
+//! mainmenu <seed>
+//!     the same over a made-up layout
+//! sequences <folder>
+//!     every sequence of a game folder's game_tutorials.xml
+//! sequence <seed>
+//!     the same over made-up sequences
+//! pdas <folder>
+//!     the PDA of a game folder over a made-up actor
+//! pda <seed>
+//!     the same over made-up layouts and maps
+//! actormenus <folder>
+//!     the inventory of a game folder over its items, with a body, a box and a
+//!     trader made up
+//! actormenu <seed>
+//!     the same over made-up layouts and a made-up game
+//! gameuis <folder>
+//!     the in-game UI of a game folder over its items, through made-up doings
+//! gameui <seed>
+//!     the same over made-up layouts and a made-up game
+//! ppe <file.ppe>
+//!     a post-process effector: its curves at times before, through and past
+//!     its length, whether it loads cut short, and effectors playing it for 40
+//!     frames
+//! envelope <seed>
+//!     a made-up envelope (keys of every shape, every way of going on before
+//!     and after them) at 121 times, and a made-up .ppe through the same
+//! ```
 
 use noolith_data::action_planner::{
     ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState,
@@ -1231,7 +1309,8 @@ fn dump_shaders(path: &str) -> Vec<u8> {
     out
 }
 
-/// The part of a path the game would know a texture by: from its "textures" or "levels" folder.
+/// The part of a path the game would know a texture by: from its "textures" or
+/// "levels" folder.
 fn texture_game_path(path: &str) -> &str {
     match path.rfind("/textures/").or_else(|| path.rfind("/levels/")) {
         Some(at) => &path[at + 1..],
@@ -1382,7 +1461,8 @@ fn dump_texture(seed: &str) -> Vec<u8> {
     let formats = [
         71u32, 72, 74, 75, 77, 78, 80, 81, 83, 84, 98, 99, 28, 29, 87, 91, 61, 10, 2, 95,
     ];
-    // flags, bits, and the masks for red, green, blue and alpha
+    // The legacy layouts: flags, bits, and the masks for red, green, blue and
+    // alpha.
     let legacy: [[u32; 6]; 13] = [
         [0x41, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000],
         [0x40, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
@@ -1767,7 +1847,8 @@ fn dump_decoded(ntex: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-/// An image through the enhancer: what it is after, then what its .ntex decodes to.
+/// An image through the enhancer: what it is after, then what its .ntex decodes
+/// to.
 fn dump_enhanced(
     image: &mut TextureImage,
     role: TextureRole,
@@ -1876,7 +1957,8 @@ fn dump_enhancer(seed: &str) -> Vec<u8> {
         };
         image.width = sizes[(next() % 12) as usize];
         image.height = sizes[(next() % 12) as usize];
-        // 0: a cube map, 1: a volume, 2: no mips at all, the rest: a plain texture
+        // The shape: 0 is a cube map, 1 a volume, 2 a texture with no mips at all, and
+        // the rest are plain textures.
         let shape = next() % 12;
         if shape == 0 {
             image.kind = TextureKind::Cube;
@@ -1936,7 +2018,8 @@ fn dump_enhancer(seed: &str) -> Vec<u8> {
             w = (w / 2).max(1);
             h = (h / 2).max(1);
         }
-        // Now and then the first mip says it is longer or shorter than it is, or half the data is gone.
+        // Now and then the first mip says it is longer or shorter than it is, or half
+        // the data is gone.
         let damage = next() % 10;
         if damage == 0 && !image.mips.is_empty() {
             image.mips[0].data_size += u64::from(1 + next() % 64);
@@ -1955,7 +2038,8 @@ fn dump_enhancer(seed: &str) -> Vec<u8> {
         options.sharpen = sharpens[(next() % 4) as usize];
         options.contrast = contrasts[(next() % 4) as usize];
         options.max_size = max_sizes[(next() % 4) as usize];
-        // 0: a graphics card that hands the pixels back as the top mip, 1: one that fails, the rest: none
+        // The graphics card: 0 is one that hands the pixels back as the top mip, 1 one
+        // that fails, and the rest are none.
         let gpu = next() % 4;
         let said = Arc::new(Mutex::new(Vec::new()));
         if gpu < 2 {
@@ -2011,7 +2095,8 @@ fn dump_enhancer(seed: &str) -> Vec<u8> {
             )
             .as_bytes(),
         );
-        // (What the graphics card was asked comes before what came of it, as the C++ prints it.)
+        // What the graphics card was asked comes before what came of it, as the C++
+        // prints it.
         let mut after = Vec::new();
         dump_enhanced(&mut image, role, &options, &mut after);
         out.append(&mut said.lock().unwrap());
@@ -2023,13 +2108,14 @@ fn dump_enhancer(seed: &str) -> Vec<u8> {
             let mut bad = ntex.clone();
             match next() % 8 {
                 0 => bad.truncate((next() % (bad.len() as u32 + 1)) as usize),
-                1 => put(&mut bad, 12, 1 + next() % 2), // the kind
-                2 => put(&mut bad, 32, if next() % 2 == 0 { 0 } else { 1_000_000 }), // the number of mips
-                3 => put(&mut bad, 8, next() % 14),                                  // the format
-                4 => put(&mut bad, 0, 0x1234_5678),                                  // the magic
-                5 => put(&mut bad, 40, next() % 9), // the role (one there is)
-                6 => put(&mut bad, 16, 1 + next() % 100_000), // the width
-                _ => put(&mut bad, 36, next() % 4), // the flags
+                1 => put(&mut bad, 12, 1 + next() % 2), // The kind.
+                // The number of mips.
+                2 => put(&mut bad, 32, if next() % 2 == 0 { 0 } else { 1_000_000 }),
+                3 => put(&mut bad, 8, next() % 14), // The format.
+                4 => put(&mut bad, 0, 0x1234_5678), // The magic.
+                5 => put(&mut bad, 40, next() % 9), // The role (one there is).
+                6 => put(&mut bad, 16, 1 + next() % 100_000), // The width.
+                _ => put(&mut bad, 36, next() % 4), // The flags.
             }
             dump_decoded(&bad, &mut out);
         }
@@ -2104,7 +2190,8 @@ fn dump_vfs(folder: &str) -> Vec<u8> {
     out
 }
 
-/// Every file under a folder, in the order of their names: its size and the CRC of what is in it.
+/// Every file under a folder, in the order of their names: its size and the CRC
+/// of what is in it.
 fn dump_folder(root: &Path, out: &mut Vec<u8>) {
     fn walk(folder: &Path, root: &Path, files: &mut Vec<(String, PathBuf)>) {
         let Ok(entries) = std::fs::read_dir(folder) else {
@@ -2134,8 +2221,8 @@ fn dump_folder(root: &Path, out: &mut Vec<u8>) {
     }
 }
 
-/// One run of the texture conversion into a folder: its report, how its progress was told,
-/// every file in the folder afterwards, and the index.
+/// One run of the texture conversion into a folder: its report, how its
+/// progress was told, every file in the folder afterwards, and the index.
 fn dump_conversion(
     vfs: &Vfs,
     out_root: &Path,
@@ -2187,7 +2274,8 @@ fn dump_conversion(
             out.push(b'\n');
         }
     }
-    // (The threads tell their progress in any order: each count once is what has to hold.)
+    // The threads tell their progress in any order: what has to hold is that each
+    // count comes once.
     let (mut counts, last_total) = told.into_inner().unwrap();
     counts.sort_unstable();
     let each = counts.iter().enumerate().all(|(i, &done)| done == i + 1);
@@ -2236,7 +2324,8 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
         f.extend_from_slice(&v.to_le_bytes());
     }
 
-    // A DDS file that is mostly a good one: a made-up size, layout and kind, with noise for pixels.
+    // A DDS file that is mostly a good one: a made-up size, layout and kind, with
+    // noise for pixels.
     let make_dds = || {
         const SIZES: [u32; 8] = [4, 8, 16, 32, 12, 20, 24, 1];
         let w = SIZES[(next() % 8) as usize];
@@ -2264,7 +2353,8 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
             put(&mut f, 80, 0x4);
             f[84..88].copy_from_slice([b"DXT1", b"DXT3", b"DXT5"][layout]);
         } else {
-            // flags, bits, and the masks for red, green, blue and alpha
+            // The legacy layouts: flags, bits, and the masks for red, green, blue and
+            // alpha.
             const LEGACY: [[u32; 6]; 4] = [
                 [0x41, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000],
                 [0x40, 32, 0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0],
@@ -2307,7 +2397,8 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
         f
     };
 
-    const FLOATS: [u32; 4] = [0x3F80_0000, 0x40A0_0000, 0x4148_0000, 0x3EAA_AAAB]; // 1, 5, 12.5, 0.333...
+    // The floats 1, 5, 12.5 and 0.333...
+    const FLOATS: [u32; 4] = [0x3F80_0000, 0x40A0_0000, 0x4148_0000, 0x3EAA_AAAB];
     let make_thm = || {
         const DETAILS: [&str; 4] = [
             "detail\\detail_grnd_grass",
@@ -2393,7 +2484,7 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
         "levels/jupiter/wood/wood_board1",
         "thing",
     ];
-    const IN_TEXTURES: usize = 15; // how many of the names are under textures
+    const IN_TEXTURES: usize = 15; // How many of the names are under textures.
     let gamedata = install.join("gamedata");
     for name in NAMES {
         if next() % 4 != 0 {
@@ -2410,15 +2501,15 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
         b"not a texture\n",
     );
 
-    // textures.ltx: lines of every shape, and for two seeds in three a name that is not ASCII
-    // (in Windows-1251, which makes the file not UTF-8, or in UTF-8).
+    // textures.ltx: lines of every shape, and for two seeds in three a name that is
+    // not ASCII (in Windows-1251, which makes the file not UTF-8, or in UTF-8).
     let flavour = next() % 3;
     let grass: &[u8] = match flavour {
         1 => b"detail\\detail_\xf2\xf0\xe0\xe2\xe0",
         2 => b"detail\\detail_\xd1\x82\xd1\x80\xd0\xb0\xd0\xb2\xd0\xb0",
         _ => b"detail\\detail_grnd_grass",
     };
-    let in_ltx = |name: &str| name[9..].replace('/', "\\").into_bytes(); // without "textures/"
+    let in_ltx = |name: &str| name[9..].replace('/', "\\").into_bytes(); // Without "textures/".
     let mut ltx = b"; made up\n[association]\n".to_vec();
     for name in &NAMES[..IN_TEXTURES] {
         if next() % 2 != 0 {
@@ -2476,14 +2567,14 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
               [specification]\nlevel_lods = bump_mode[use:level_lods_bump], material[3]\n",
         );
     }
-    let there = next() % 3; // the index that is already in the last folder
+    let there = next() % 3; // The index that is already in the last folder.
 
     let mut out = Vec::new();
     match identify_install(&install) {
         None => out.extend_from_slice(b"not an install\n"),
         Some(found) => match Vfs::new(&found) {
             Ok(vfs) => {
-                // Everything; then some of it again on top (which keeps the rest of the index),
+                // Everything, then some of it again on top (which keeps the rest of the index),
                 // the second time without the enhancer.
                 dump_conversion(&vfs, &root.join("out1"), "*.dds", true, 2, &mut out);
                 dump_conversion(
@@ -2497,7 +2588,8 @@ fn dump_texture_conversion(seed: &str) -> Vec<u8> {
                 dump_conversion(&vfs, &root.join("out1"), "levels\\*", false, 1, &mut out);
                 // Everything without the enhancer.
                 dump_conversion(&vfs, &root.join("out2"), "*", false, 1, &mut out);
-                // Some of it onto an index that is not this run's: not JSON, another version, or good.
+                // Some of it onto an index that is not this run's: not JSON, another version,
+                // or good.
                 let before = if there == 0 {
                     "not an index".to_string()
                 } else {
@@ -2534,9 +2626,9 @@ fn dump_textures(folder: &str) -> Vec<u8> {
     out
 }
 
-/// One level read and written: what was read (the cells, the tree groups and where they stand,
-/// the collision, the lights), the report of the writing, and every file written. `full` adds
-/// the text of level.json.
+/// One level read and written: what was read (the cells, the tree groups and
+/// where they stand, the collision, the lights), the report of the writing, and
+/// every file written. `full` adds the text of level.json.
 #[allow(clippy::too_many_arguments)]
 fn dump_one_level(
     vfs: &Vfs,
@@ -2653,9 +2745,10 @@ fn dump_one_level(
     }
 }
 
-/// A made-up level's files: vertex buffers of every layout, visuals of every kind, trees,
-/// sliding windows, lights and collision, with faults in each. `state` is the caller's run of
-/// made-up numbers, which goes on from where this leaves it.
+/// A made-up level's files: vertex buffers of every layout, visuals of every
+/// kind, trees, sliding windows, lights and collision, with faults in each.
+/// `state` is the caller's run of made-up numbers, which goes on from where
+/// this leaves it.
 struct MadeUpLevel {
     level: Vec<u8>,
     geom: Vec<u8>,
@@ -2772,7 +2865,8 @@ fn made_up_level(state: &Cell<u32>) -> MadeUpLevel {
                     }
                 } else if kind == 15 || kind == 16 {
                     for _ in 0..size_of(kind) / 2 {
-                        u16(&mut vbs, next() & 0xBFFF); // (no infinities, nothing that is not a number)
+                        // No infinities, and nothing that is not a number.
+                        u16(&mut vbs, next() & 0xBFFF);
                     }
                 } else {
                     noise(&mut vbs, size_of(kind));
@@ -2811,7 +2905,7 @@ fn made_up_level(state: &Cell<u32>) -> MadeUpLevel {
         chunk(&mut geom, 11, &swis);
     }
 
-    // level: the header, the shaders, the visuals, the lights.
+    // The file called level: the header, the shaders, the visuals, the lights.
     let mut level_file = Vec::new();
     if next() % 8 != 0 {
         let mut header = Vec::new();
@@ -2964,7 +3058,8 @@ fn made_up_level(state: &Cell<u32>) -> MadeUpLevel {
         chunk(&mut level_file, 6, &lights);
     }
 
-    // level.cform: the collision's vertices and triangles, each with its game material.
+    // level.cform: the collision's vertices and triangles, each with its game
+    // material.
     let mut cform = Vec::new();
     {
         let vertices = 30 + next() % 100;
@@ -3114,9 +3209,7 @@ fn dump_levels(folder: &str) -> Vec<u8> {
     out
 }
 
-// --- the AI graphs
-
-// --- the conversion of an install
+// ---- The conversion of an install ----
 
 fn replace_all(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
@@ -3133,8 +3226,9 @@ fn replace_all(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A manifest's text with what differs from run to run taken out: the seconds, and whatever
-/// `masks` names (the install's folder, the fingerprints: they have the files' times in them).
+/// A manifest's text with what differs from run to run taken out: the seconds,
+/// and whatever `masks` names (the install's folder, the fingerprints: they
+/// have the files' times in them).
 fn masked_manifest(out_root: &Path, masks: &[(String, String)]) -> Vec<u8> {
     let mut text = std::fs::read(out_root.join("manifest.json")).unwrap_or_default();
     for (from, to) in masks {
@@ -3181,8 +3275,8 @@ fn dump_converted_from(out_root: &Path, root: &Path, out: &mut Vec<u8>) {
     }
 }
 
-/// One run of the conversion into a folder: its report, how its progress was told, every file
-/// in the folder afterwards, the indexes and the manifest.
+/// One run of the conversion into a folder: its report, how its progress was
+/// told, every file in the folder afterwards, the indexes and the manifest.
 #[allow(clippy::too_many_arguments)]
 fn dump_convert_run(
     vfs: &Vfs,
@@ -3256,7 +3350,8 @@ fn dump_convert_run(
             out.push(b'\n');
         }
     }
-    // (The threads tell their progress in any order: each count once is what has to hold.)
+    // The threads tell their progress in any order: what has to hold is that each
+    // count comes once.
     for (name, (mut counts, total)) in told.into_inner().unwrap() {
         counts.sort_unstable();
         let each = counts.iter().enumerate().all(|(i, &done)| done == i + 1);
@@ -3273,7 +3368,8 @@ fn dump_convert_run(
             .as_bytes(),
         );
     }
-    // Every file but the manifest (the times in it differ from run to run), which follows as text.
+    // Every file but the manifest (the times in it differ from run to run), which
+    // follows as text.
     let mut folder = Vec::new();
     dump_folder(out_root, &mut folder);
     const MANIFEST: &[u8] = b"\nmanifest.json\t";
@@ -3327,8 +3423,8 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
         vec![4, kind, 0, 0]
     }
 
-    // A model's texture and shader (OGF_TEXTURE): a name that is not ASCII among them, and
-    // shaders of every way of blending.
+    // A model's texture and shader (OGF_TEXTURE): a name that is not ASCII among
+    // them, and shaders of every way of blending.
     let make_texture = || -> Vec<u8> {
         const TEXTURES: [&[u8]; 5] = [
             b"wood\\wood_board1",
@@ -3351,7 +3447,8 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
         texture.push(0);
         texture
     };
-    // A static leaf: vertices with a normal and one UV set, and triangles between them.
+    // A static leaf: vertices with a normal and one UV set, and triangles between
+    // them.
     let make_leaf = || -> Vec<u8> {
         let texture = make_texture();
         let count = 4 + next() % 6;
@@ -3383,7 +3480,8 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
         ]
         .concat()
     };
-    // A static model: a leaf, two under a hierarchy, or one of three that cannot be read.
+    // A static model: a leaf, two under a hierarchy, or one of three that cannot be
+    // read.
     let make_static = || -> Vec<u8> {
         let variant = next() % 6;
         if variant < 4 {
@@ -3409,9 +3507,9 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
         leaf.truncate(leaf.len() / 2);
         leaf
     };
-    // A skeleton: up to three bones with their physics (a mass that is not a number now and
-    // then), one skinned leaf, and sometimes user data, motion references of either kind, no
-    // physics at all, or a file cut short.
+    // A skeleton: up to three bones with their physics (a mass that is not a number
+    // now and then), one skinned leaf, and sometimes user data, motion references
+    // of either kind, no physics at all, or a file cut short.
     let make_skeleton = || -> Vec<u8> {
         const BONE_NAMES: [&str; 3] = ["Root", "Arm", "Hand"];
         const PARENTS: [&str; 3] = ["", "root", "arm"];
@@ -3437,7 +3535,7 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
                 f32(&mut ik, sane(2000.0));
             }
             for _ in 0..18 {
-                // the box's centre and half size, the sphere, the cylinder
+                // The box's centre and half size, then the sphere and the cylinder.
                 f32(&mut ik, sane(100.0));
             }
             u32(&mut ik, next() % 6);
@@ -3520,8 +3618,9 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
         }
         file
     };
-    // Motions: two bones in one partition and one motion of two frames (a name that is not
-    // ASCII among them); a version that is refused, half a file or noise now and then.
+    // Motions: two bones in one partition and one motion of two frames (a name that
+    // is not ASCII among them); a version that is refused, half a file or noise now
+    // and then.
     let make_omf = || -> Vec<u8> {
         const MOTION_NAMES: [&[u8]; 3] = [b"Idle_0", b"Walk_Fwd", b"\xe1\xe5\xe3"];
         let name = MOTION_NAMES[(next() % 3) as usize];
@@ -3551,14 +3650,14 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
         let mut motion = name.to_vec();
         motion.push(0);
         u32(&mut motion, 2);
-        motion.push(2); // the root: one rotation, no translation keys
+        motion.push(2); // The root: one rotation, no translation keys.
         for _ in 0..4 {
             u16(&mut motion, next());
         }
         for _ in 0..3 {
             f32(&mut motion, sane(100.0));
         }
-        motion.push(1); // the arm: a rotation and a translation for each frame
+        motion.push(1); // The arm: a rotation and a translation for each frame.
         u32(&mut motion, 0);
         for _ in 0..8 {
             u16(&mut motion, next());
@@ -3605,7 +3704,8 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
         f
     };
 
-    // The install: what marks the game, and loose files under gamedata for every step.
+    // The install: what marks the game, and loose files under gamedata for every
+    // step.
     let root = scratch_folder(&format!("convert-{seed}"));
     let install = root.join("install");
     write_made_up(&install.join("fsgame.ltx"), b"; made up\n");
@@ -3649,10 +3749,10 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
     );
     write_made_up(&gamedata.join("levels/empty/level"), b"x");
 
-    // Text: Windows-1251 and UTF-8, and XML declarations of every kind (the encoding in other
-    // letters, said to be UTF-8 already, past the 200 bytes that are searched, and with the
-    // 200th byte in the middle of a letter).
-    const HELLO: &[u8] = b"\xcf\xf0\xe8\xe2\xe5\xf2"; // in Windows-1251
+    // Text: Windows-1251 and UTF-8, and XML declarations of every kind (the
+    // encoding in other letters, said to be UTF-8 already, past the 200 bytes that
+    // are searched, and with the 200th byte in the middle of a letter).
+    const HELLO: &[u8] = b"\xcf\xf0\xe8\xe2\xe5\xf2"; // In Windows-1251.
     write_made_up(
         &gamedata.join("configs/system.ltx"),
         &[b"[actor]\nname = ", HELLO, b" ; a comment\n"].concat(),
@@ -3842,8 +3942,8 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
                     dump_status(&out2, &fingerprint, "fresh", out);
 
                     // Onto a manifest that is already there: not one, another format, the old
-                    // layout (current and too old), the new one (whole, mixed, with odd
-                    // numbers), empty.
+                    // layout (current and too old), the new one (whole, mixed, with odd numbers),
+                    // empty.
                     const STEP_NAMES: [&str; 7] = [
                         "textures",
                         "models",
@@ -3967,7 +4067,8 @@ fn dump_convert_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-/// An install converted but for its textures and levels, then a few textures and one level.
+/// An install converted but for its textures and levels, then a few textures
+/// and one level.
 fn dump_convert_install(folder: &str) -> Vec<u8> {
     let Some(install) = identify_install(Path::new(folder)) else {
         return b"not an install\n".to_vec();
@@ -4040,10 +4141,10 @@ fn dump_convert_install(folder: &str) -> Vec<u8> {
     out
 }
 
-// --- the game's rules (game::items, trade, upgrades, detector)
+// ---- The game's rules (`game::items`, `trade`, `upgrades`, `detector`) ----
 
-/// A float as its bits; every not-a-number as one (which of them an operation gives is the
-/// processor's business).
+/// A float as its bits; every not-a-number as one (which of them an operation
+/// gives is the processor's business).
 fn num(value: f32) -> String {
     if value.is_nan() {
         "nan".to_string()
@@ -4052,7 +4153,8 @@ fn num(value: f32) -> String {
     }
 }
 
-/// A game folder's configs: its "configs" or "config" folder, or the folder itself.
+/// A game folder's configs: its "configs" or "config" folder, or the folder
+/// itself.
 fn config_folder_of(folder: &str) -> String {
     for name in ["configs", "config"] {
         if Path::new(folder).join(name).is_dir() {
@@ -4066,7 +4168,8 @@ fn parse_made_up(text: &str) -> Rc<Ini> {
     Rc::new(Ini::parse(text, "", &NoFiles))
 }
 
-/// Values as a config might have them: numbers of every shape, words, lists, nothing.
+/// Values as a config might have them: numbers of every shape, words, lists,
+/// nothing.
 const MADE_UP_VALUES: [&str; 30] = [
     "0",
     "1",
@@ -4105,8 +4208,8 @@ fn made_up_value(next: &dyn Fn() -> u32) -> &'static str {
     MADE_UP_VALUES[(next() % MADE_UP_VALUES.len() as u32) as usize]
 }
 
-/// Sections <prefix>0, <prefix>1, ...: each perhaps a child of an earlier one, with one in
-/// `one_in` of `lines`, most of them with a value.
+/// Sections `<prefix>0`, `<prefix>1` and on: each perhaps a child of an earlier
+/// one, with one in `one_in` of `lines`, most of them with a value.
 fn made_up_sections(
     next: &dyn Fn() -> u32,
     prefix: &str,
@@ -4373,8 +4476,9 @@ fn dump_item_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-/// A trader's terms after one section was read as its buying, selling and showing list: every
-/// item of the section, and what each costs at made-up conditions, attitudes and discounts.
+/// A trader's terms after one section was read as its buying, selling and
+/// showing list: every item of the section, and what each costs at made-up
+/// conditions, attitudes and discounts.
 fn dump_trade_section(
     lists: &Ini,
     section: &str,
@@ -4395,7 +4499,7 @@ fn dump_trade_section(
     const DISCOUNTS: [f32; 4] = [1.0, 0.8, 1.25, 0.0];
     let count = lists.line_count(section);
     for i in 0..=count {
-        // (And one the section does not name, which the defaults decide.)
+        // And one the section does not name, which the defaults decide.
         let name = match lists.read_line(section, i as i32) {
             Some(line) if i < count => line.name.clone(),
             _ => "no_such_thing".to_string(),
@@ -4451,8 +4555,8 @@ fn dump_trade_section(
     );
 }
 
-/// Every trade list of a game's configs (the files named trade*.ltx, wherever the game keeps
-/// them), each of its sections read as a trader's terms.
+/// Every trade list of a game's configs (the files named trade*.ltx, wherever
+/// the game keeps them), each of its sections read as a trader's terms.
 fn dump_trades(folder: &str) -> Vec<u8> {
     let configs = config_folder_of(folder);
     let system = Ini::load_file(&format!("{configs}/system.ltx"));
@@ -4516,8 +4620,8 @@ fn dump_trade_seed(seed: &str) -> Vec<u8> {
             system_text += &format!("cost = {}\n", next() % 5000);
         }
     }
-    // Lists: items with two factors, with one, named alone, with nothing after the sign, and
-    // names the game does not have.
+    // Lists: items with two factors, with one, named alone, with nothing after the
+    // sign, and names the game does not have.
     let mut list_text = String::new();
     let sections = 1 + next() % 4;
     for s in 0..sections {
@@ -4553,12 +4657,13 @@ fn dump_trade_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-/// Every item of a config that can be upgraded: its tree, then upgrades installed one after
-/// another under both games' rules, with scripts that answer by what they are asked.
+/// Every item of a config that can be upgraded: its tree, then upgrades
+/// installed one after another under both games' rules, with scripts that
+/// answer by what they are asked.
 fn dump_upgrades_of(system: Rc<Ini>, out: &mut Vec<u8>) {
     let mut manager = UpgradeManager::new(Rc::clone(&system));
     let ran: Rc<RefCell<Vec<String>>> = Rc::default();
-    // (A game string's chars are its bytes.)
+    // A game string's chars are its bytes.
     let size = |text: &str| text.chars().count();
     manager.host.precondition = Some(Box::new(move |functor, parameter, section| {
         let sum = (size(functor) + size(parameter) * 3 + size(section) * 5) % 9;
@@ -4666,7 +4771,7 @@ fn dump_upgrades_of(system: Rc<Ini>, out: &mut Vec<u8>) {
             for u in &tree {
                 let id = u.id.as_str();
                 let before = manager.can_install(item, &installed, id, false) as i32;
-                // (Known from here on: under the second rules every upgrade is.)
+                // Under the second rules, every upgrade is known from here on.
                 let was_known = manager.is_known(id);
                 let made = manager.make_known(id);
                 let after = manager.can_install(item, &installed, id, false) as i32;
@@ -4751,7 +4856,8 @@ fn dump_upgrade_seed(seed: &str) -> Vec<u8> {
     let groups = 2 + next() % 6;
     let upgrades = 3 + next() % 10;
     let settings = 1 + next() % 5;
-    // A list of up to three of <prefix>0..<prefix>(count): some of them not there.
+    // A list of up to three of `<prefix>0..<prefix>(count)`, some of them not
+    // there.
     let list = |prefix: &str, count: u32| {
         let mut text = String::new();
         let n = next() % 4;
@@ -4838,8 +4944,9 @@ fn dump_upgrade_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-/// Every detector of a config with its settings, every artefact with its rank, then each
-/// detector carried for some frames among artefacts scattered around it.
+/// Every detector of a config with its settings, every artefact with its rank,
+/// then each detector carried for some frames among artefacts scattered around
+/// it.
 fn dump_detectors_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
     let mut detectors: Vec<(String, DetectorParams)> = Vec::new();
     let mut artefacts: Vec<DetectedArtefact> = Vec::new();
@@ -5030,8 +5137,9 @@ fn dump_detector_seed(seed: &str) -> Vec<u8> {
         if next() % 2 == 0 {
             text += &format!("af_vis_radius = {}\n", next() % 12);
         }
-        // af_class_1, 2, ...: now and then one is left out (which ends the list), names an
-        // artefact the game does not have, or has its settings in the oldest form.
+        // `af_class_1`, `af_class_2` and on: now and then one is left out (which ends
+        // the list), names an artefact the game does not have, or has its settings in
+        // the oldest form.
         let kinds = next() % 6;
         for n in 1..=kinds {
             if next() % 9 == 0 {
@@ -5062,10 +5170,11 @@ fn dump_detector_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-// --- hits (game::combat)
+// ---- Hits (`game::combat`) ----
 
-/// A config's immunities, bone damage scales, bone armour, outfits and everything alive: each
-/// as read, then put through made-up hits (and, for the living, the game's time going by).
+/// A config's immunities, bone damage scales, bone armour, outfits and
+/// everything alive: each as read, then put through made-up hits (and, for the
+/// living, the game's time going by).
 fn dump_combat_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
     let kind_of = |t: u32| HitType::from_index(t as i32).unwrap_or(HitType::Wound);
     out.extend_from_slice(b"hit types");
@@ -5177,8 +5286,8 @@ fn dump_combat_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
             entity_sections.push(name.to_string());
         }
     }
-    // The names of a section's lines (a damage or protection section's bones), and one of them
-    // or another name by the made-up numbers.
+    // The names of a section's lines (a damage or protection section's bones), and
+    // one of them or another name by the made-up numbers.
     let bones_of = |section: &str| -> Vec<String> {
         system.find_section(section).map_or(Vec::new(), |s| {
             s.data.iter().map(|line| line.name.clone()).collect()
@@ -5386,7 +5495,7 @@ fn dump_combat_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
                 if !armors.is_empty() && next() % 4 == 0 {
                     helmet = Some((next() % armors.len() as u32) as usize);
                 }
-                // (One piece of armour is not worn twice.)
+                // One piece of armour is not worn twice.
                 let e = match (outfit, helmet) {
                     (Some(o), Some(h)) if o != h => {
                         let (low, high) = armors.split_at_mut(o.max(h));
@@ -5528,7 +5637,8 @@ fn dump_combat_seed(seed: &str) -> Vec<u8> {
             text += "bip01_neck\n";
         }
     }
-    // Bone armour: coefficient, armour, whether a bullet passes; the fraction that gets through.
+    // Bone armour: coefficient, armour, whether a bullet passes; the fraction that
+    // gets through.
     let armours = 1 + next() % 4;
     for i in 0..armours {
         text += &format!("[arm{i}]\n");
@@ -5631,7 +5741,7 @@ fn dump_combat_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-// --- post-process effectors (game::post_process)
+// ---- Post-process effectors (`game::post_process`) ----
 
 fn dump_post_process_info(info: &PostProcessInfo, out: &mut Vec<u8>) {
     for value in [
@@ -5678,9 +5788,10 @@ fn dump_post_process_info(info: &PostProcessInfo, out: &mut Vec<u8>) {
     );
 }
 
-/// A .ppe file's bytes: whether they load (and cut short at made-up places), the curves at
-/// times before, through and past the file's length, then effectors playing it: added, stopped,
-/// taken away and given factors over 40 frames.
+/// A .ppe file's bytes: whether they load (and cut short at made-up places),
+/// the curves at times before, through and past the file's length, then
+/// effectors playing it: added, stopped, taken away and given factors over 40
+/// frames.
 fn dump_post_process_bytes(file: &[u8], next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
     let mut animation = PostProcessAnimation::default();
     let loaded = animation.load(file);
@@ -5799,7 +5910,8 @@ fn dump_post_process_seed(seed: &str) -> Vec<u8> {
             .extend_from_slice(&(v as u16).to_le_bytes())
     };
     let f32 = |v: f32| file.borrow_mut().extend_from_slice(&v.to_le_bytes());
-    // An envelope of up to six keys of every shape, their times going up (now and then not).
+    // An envelope of up to six keys of every shape, their times going up (now and
+    // then not).
     let envelope = || {
         u8(next() % 7);
         u8(next() % 7);
@@ -5903,10 +6015,10 @@ fn dump_post_process_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-// --- server entities (game::server_entities)
+// ---- Server entities (`game::server_entities`) ----
 
-/// A spawn packet's state as an A-Life object with its shapes (as far as they read), and as a
-/// zone of each of the four server classes.
+/// A spawn packet's state as an A-Life object with its shapes (as far as they
+/// read), and as a zone of each of the four server classes.
 fn dump_zone_state(data: &[u8], version: u16, out: &mut Vec<u8>) {
     let mut object = AlifeObjectState::default();
     let mut shapes = Vec::new();
@@ -6038,8 +6150,9 @@ fn dump_server_entity_seed(seed: &str) -> Vec<u8> {
         if next() % 10 == 0 {
             noise(next() % 200);
         } else {
-            // A state as its classes write it for this version (CSE_ALifeObject, the shapes,
-            // the restrictor, the custom zone, then the class's own), every number made up.
+            // A state as its classes write it for this version (CSE_ALifeObject, the
+            // shapes, the restrictor, the custom zone, then the class's own), every number
+            // made up.
             if version >= 1 {
                 if version > 24 {
                     if version < 83 {
@@ -6162,7 +6275,7 @@ fn dump_server_entity_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-// --- restrictor shapes and the news (game::shapes, game::news)
+// ---- Restrictor shapes and the news (`game::shapes`, `game::news`) ----
 
 fn dump_shape_seed(seed: &str) -> Vec<u8> {
     let state = Cell::new(seed.parse::<u32>().unwrap_or(0));
@@ -6209,7 +6322,8 @@ fn dump_shape_seed(seed: &str) -> Vec<u8> {
     }
     let boxes = next() % 3;
     for _ in 0..boxes {
-        // The unit cube scaled along its axes, sometimes sheared or turned, sometimes flat.
+        // The unit cube scaled along its axes, sometimes sheared or turned, sometimes
+        // flat.
         let mut matrix = [0.0f32; 12];
         let kind = next() % 8;
         if kind != 0 {
@@ -6369,7 +6483,7 @@ fn dump_news_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-// --- the UI's XML reader (ui::xml)
+// ---- The UI's XML reader (`ui::xml`) ----
 
 fn dump_xml_node(node: &XmlNode, depth: usize, out: &mut Vec<u8>) {
     out.extend(std::iter::repeat_n(b' ', depth));
@@ -6389,9 +6503,10 @@ fn dump_xml_node(node: &XmlNode, depth: usize, out: &mut Vec<u8>) {
     }
 }
 
-/// What a reader answers about its file: each of the root's first children by its name and
-/// index (its text as text and as numbers, its first attribute the same ways, how many of its
-/// first child's name it has), a path two names deep, and the same from a local root.
+/// What a reader answers about its file: each of the root's first children by
+/// its name and index (its text as text and as numbers, its first attribute the
+/// same ways, how many of its first child's name it has), a path two names
+/// deep, and the same from a local root.
 fn dump_xml_queries(xml: &XmlReader, out: &mut Vec<u8>) {
     let Some(root) = xml.root() else {
         out.extend_from_slice(b"no root\n");
@@ -6520,8 +6635,8 @@ fn dump_xml(path: &str) -> Vec<u8> {
         dump_xml_node(root, 0, &mut out);
     }
     dump_xml_queries(&xml, &mut out);
-    // As the game loads it: from its folder under configs, with what it includes, and the
-    // widescreen file when there is one.
+    // As the game loads it: from its folder under configs, with what it includes,
+    // and the widescreen file when there is one.
     let slashed = path.replace('\\', "/");
     if let (Some(configs), Some(name)) = (slashed.rfind("/configs/"), slashed.rfind('/')) {
         if name > configs + 8 {
@@ -6563,8 +6678,9 @@ fn dump_xml_seed(seed: &str) -> Vec<u8> {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
         state.get() >> 8
     };
-    // XML from pieces: tags that open and close (not always in step), attributes of every
-    // form, entities, comments, CDATA, instructions, text, and now and then something broken.
+    // XML from pieces: tags that open and close (not always in step), attributes of
+    // every form, entities, comments, CDATA, instructions, text, and now and then
+    // something broken.
     const NAMES: [&[u8]; 7] = [b"w", b"text", b"auto_static", b"btn", b"string", b"a", b"b"];
     const VALUES: [&[u8]; 17] = [
         b"",
@@ -6695,6 +6811,8 @@ fn dump_xml_seed(seed: &str) -> Vec<u8> {
     out
 }
 
+// ---- The AI graphs ----
+
 fn add_u32(to: &mut Vec<u8>, v: u32) {
     to.extend_from_slice(&v.to_le_bytes());
 }
@@ -6707,8 +6825,9 @@ fn bits3(v: &[f32; 3]) -> String {
     format!("{} {} {}", bits(v[0]), bits(v[1]), bits(v[2]))
 }
 
-/// A level graph: what it holds, and what it answers to made-up questions (the vertex at a
-/// position and near it, heights, distances, ways from one vertex to another).
+/// A level graph: what it holds, and what it answers to made-up questions (the
+/// vertex at a position and near it, heights, distances, ways from one vertex
+/// to another).
 fn dump_level_graph(g: &LevelGraph, out: &mut Vec<u8>) {
     let count = g.vertex_count();
     let mut line = |text: String| {
@@ -6813,7 +6932,8 @@ fn dump_level_graph(g: &LevelGraph, out: &mut Vec<u8>) {
         let from = next() % count;
         let kind = next() % 3;
         let pick = next();
-        // A way to a vertex not far off in the file with no limit, or to any vertex with one.
+        // A way to a vertex not far off in the file with no limit, or to any vertex
+        // with one.
         line(path_line(
             from,
             if kind == 0 {
@@ -6844,9 +6964,9 @@ fn cross_line(table: &CrossTable) -> String {
     )
 }
 
-/// A game graph: its levels, vertices, edges, death points and cross tables, and what it answers
-/// to made-up questions (levels by name, edges' lengths, the nearest vertex, ways between
-/// vertices).
+/// A game graph: its levels, vertices, edges, death points and cross tables,
+/// and what it answers to made-up questions (levels by name, edges' lengths,
+/// the nearest vertex, ways between vertices).
 fn dump_game_graph(g: &GameGraph, out: &mut Vec<u8>) {
     let count = g.vertex_count();
     out.extend_from_slice(
@@ -6959,7 +7079,8 @@ fn dump_game_graph(g: &GameGraph, out: &mut Vec<u8>) {
         for id in g.find_path(v, w) {
             add_u32(&mut way, id);
         }
-        // The same, by way of only the vertices whose first location type is not a multiple of 3.
+        // The same, by way of only the vertices whose first location type is not a
+        // multiple of 3.
         for id in g.find_path_through(
             v,
             w,
@@ -7015,9 +7136,10 @@ fn dump_game_graph_file(path: &str) -> Vec<u8> {
     out
 }
 
-/// The graphs of a converted game's folder, as the game asks for them: the game graph, then
-/// each level in its levels folder (and one there is not) with its graph, cross table and id,
-/// and the game vertex at made-up positions; what was noted on the way.
+/// The graphs of a converted game's folder, as the game asks for them: the game
+/// graph, then each level in its levels folder (and one there is not) with its
+/// graph, cross table and id, and the game vertex at made-up positions; what
+/// was noted on the way.
 fn dump_ai_graphs(folder: &str) -> Vec<u8> {
     let mut graphs = AiGraphs::new(folder);
     let mut out = Vec::new();
@@ -7127,9 +7249,9 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
         to.extend_from_slice(data);
     }
 
-    // A level graph of a made-up version: a grid of cells, some of them holes, some with two
-    // floors, each linked to its neighbours (or not, or to nothing there is). With it, how
-    // many vertices it has.
+    // A level graph of a made-up version: a grid of cells, some of them holes, some
+    // with two floors, each linked to its neighbours (or not, or to nothing there
+    // is). With it, how many vertices it has.
     let make_level = || -> (Vec<u8>, u32) {
         let version = 8 + next() % 6;
         const CELLS: [f32; 3] = [0.7, 1.0, 0.35];
@@ -7172,7 +7294,8 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
             18.0,
             low[2] + (rows - 1) as f32 * cell,
         ];
-        // (Now and then a box turned inside out: by a cell, which leaves no rows, or by far more.)
+        // Now and then a box is turned inside out: by a cell, which leaves no rows, or
+        // by far more.
         for k in 0..3 {
             f32(
                 &mut f,
@@ -7281,11 +7404,11 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
         f
     };
 
-    // A game graph over some levels, with their cross tables after it from version 9 on. With
-    // it, the levels' names.
+    // A game graph over some levels, with their cross tables after it from version
+    // 9 on. With it, the levels' names.
     let make_game = |level_vertices: &[u32]| -> (Vec<u8>, Vec<&'static str>) {
         const NAMES: [&str; 4] = ["Level_A", "l02_made_up", "ZATON", "k00.marsh"];
-        let shape = next() % 4; // 8 with the long header, 8 with the short, 9, 10
+        let shape = next() % 4; // Version 8 with the long header or the short, 9 or 10.
         let version = if shape < 2 {
             8u32
         } else if shape == 2 {
@@ -7323,7 +7446,7 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
         }
         let mut ids: Vec<u32> = Vec::new();
         for l in 0..levels as usize {
-            // (Now and then two levels with one id: the later one stays.)
+            // Now and then two levels have one id, and the later one stays.
             let same = next() % 9 == 0;
             let id = if same && l > 0 {
                 ids[l - 1]
@@ -7386,7 +7509,7 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
         for _ in 0..edges {
             let to = next() % count;
             u16(&mut f, if next() % 30 == 0 { count + to } else { to });
-            // (Lengths in eighths, so that ways of one length are common.)
+            // Lengths are in eighths, so that ways of one length are common.
             f32(&mut f, (1 + next() % 40) as f32 / 8.0);
         }
         for _ in 0..points {
@@ -7469,9 +7592,9 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
         Err(error) => out.extend_from_slice(format!("not a game graph: {error}\n").as_bytes()),
     }
 
-    // The same as a converted game's folder: the game graph in all.spawn's chunk 4, in
-    // game.graph or in ai/game.graph (or a broken one before a good one, or none), and the
-    // levels' files, some of them missing.
+    // The same as a converted game's folder: the game graph in all.spawn's chunk 4,
+    // in game.graph or in ai/game.graph (or a broken one before a good one, or
+    // none), and the levels' files, some of them missing.
     let root = scratch_folder(&format!("aigraph-{seed}"));
     const PLACES: [u32; 8] = [0, 0, 1, 1, 2, 3, 4, 5];
     let place = PLACES[(next() % 8) as usize];
@@ -7525,12 +7648,11 @@ fn dump_ai_graph_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-// --- the weather
+// ---- Walking on a level (`game::level_walker`) ----
 
-// --- walking on a level (game::level_walker)
-
-/// Ten walks on a level graph: from a vertex to one some links away (or anywhere), by the way
-/// found and its corners, step by step at a made-up speed.
+/// Ten walks on a level graph: from a vertex to one some links away (or
+/// anywhere), by the way found and its corners, step by step at a made-up
+/// speed.
 fn dump_walk_on(graph: &LevelGraph, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
     let count = graph.vertex_count();
     out.extend_from_slice(format!("vertices {count}\n").as_bytes());
@@ -7647,8 +7769,8 @@ fn dump_walk_seed(seed: &str) -> Vec<u8> {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
         state.get() >> 8
     };
-    // A level graph (version 10) of a grid of cells: some of them holes, some links missing,
-    // the ground at several heights with a step too high here and there.
+    // A level graph (version 10) of a grid of cells: some of them holes, some links
+    // missing, the ground at several heights with a step too high here and there.
     let width = 4 + next() % 7;
     let depth = 4 + next() % 7;
     let cell = 0.7f32;
@@ -7707,8 +7829,8 @@ fn dump_walk_seed(seed: &str) -> Vec<u8> {
                 }
             }
             file.extend_from_slice(&packed);
-            file.extend_from_slice(&[0; 4]); // covers
-            file.extend_from_slice(&[126, 0]); // the plane's normal, straight up
+            file.extend_from_slice(&[0; 4]); // The covers.
+            file.extend_from_slice(&[126, 0]); // The plane's normal, straight up.
             let xz = x * depth + z;
             file.extend_from_slice(&[xz as u8, (xz >> 8) as u8, 0]);
             let level = next() % 8;
@@ -7731,7 +7853,7 @@ fn dump_walk_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-// --- anomalies (game::anomaly)
+// ---- Anomalies (`game::anomaly`) ----
 
 /// A number with two decimals as a config writes it.
 fn fixed2(hundredths: u32) -> String {
@@ -7742,10 +7864,11 @@ fn num3(v: &[f32; 3]) -> String {
     format!("{} {} {}", num(v[0]), num(v[1]), num(v[2]))
 }
 
-/// A time in ms. One too long to mean anything (above a thousand million: eleven days) prints
-/// as "huge": a config's whole number that fits no 32 bits is one thing in the C++ built for
-/// Windows and another built for Linux (docs/RUST_REWRITE.md, "Where C++ left it open"), and
-/// Clear Sky's minefield has one (accamulate_time 10000000000).
+/// A time in ms. One too long to mean anything (above a thousand million:
+/// eleven days) prints as "huge": a config's whole number that fits no 32 bits
+/// is one thing in the C++ built for Windows and another built for Linux
+/// (docs/RUST_REWRITE.md, "Where C++ left it open"), and Clear Sky's minefield
+/// has one (accamulate_time 10000000000).
 fn ms(value: i64) -> String {
     if value > 1_000_000_000 {
         "huge".to_string()
@@ -7995,8 +8118,9 @@ fn dump_zone_frame(f: &ZoneFrame, out: &mut Vec<u8>) {
     }
 }
 
-/// Every zone of a config: its settings, then the zone set up from a made-up spawn and run for
-/// some frames with made-up objects moving in and out of it, and what the front end asks of it.
+/// Every zone of a config: its settings, then the zone set up from a made-up
+/// spawn and run for some frames with made-up objects moving in and out of it,
+/// and what the front end asks of it.
 fn dump_zones_of(system: &Ini, next: &dyn Fn() -> u32, made_up: bool, out: &mut Vec<u8>) {
     const STEPS: [f32; 10] = [0.016, 0.016, 0.033, 0.033, 0.05, 0.1, 0.25, 0.7, 0.0, -1.0];
     for section in system.sections() {
@@ -8252,8 +8376,9 @@ fn dump_zones(folder: &str) -> Vec<u8> {
     out
 }
 
-/// Made-up zones: sections of every class with most of a zone's lines, their values mostly of
-/// the line's kind (a time, a number, a switch, a name), now and then of any shape or missing.
+/// Made-up zones: sections of every class with most of a zone's lines, their
+/// values mostly of the line's kind (a time, a number, a switch, a name), now
+/// and then of any shape or missing.
 fn dump_zone_seed(seed_text: &str) -> Vec<u8> {
     let seed = seed_text.parse::<u32>().unwrap_or(0);
     let state = Cell::new(seed);
@@ -8482,9 +8607,10 @@ fn dump_zone_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- weapons (game::weapon)
+// ---- Weapons (`game::weapon`) ----
 
-/// A running sum of floats (every not-a-number counted as one), for lists too long to print.
+/// A running sum of floats (every not-a-number counted as one), for lists too
+/// long to print.
 fn mix_float(h: u32, value: f32) -> u32 {
     let bits = if value.is_nan() {
         0x7fc0_0000
@@ -8712,10 +8838,10 @@ fn dump_shot(s: &Shot, out: &mut Vec<u8>) {
     );
 }
 
-/// The world's ballistics, the actor's accuracy, every cartridge and every weapon of a config as
-/// read; then each weapon in hand for some frames (the trigger pressed and let go, fire modes,
-/// aiming, jams cleared, the magazine filled again) and some of its bullets flown and stopped by
-/// made-up surfaces.
+/// The world's ballistics, the actor's accuracy, every cartridge and every
+/// weapon of a config as read; then each weapon in hand for some frames (the
+/// trigger pressed and let go, fire modes, aiming, jams cleared, the magazine
+/// filled again) and some of its bullets flown and stopped by made-up surfaces.
 fn dump_weapons_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, made_up: bool, out: &mut Vec<u8>) {
     const STEPS: [f32; 5] = [0.016, 0.033, 0.05, 0.1, 0.25];
     const DIRECTIONS: [[f32; 3]; 6] = [
@@ -9042,10 +9168,11 @@ fn dump_weapons(folder: &str) -> Vec<u8> {
     out
 }
 
-/// What a made-up line's value is, mostly: f a number with two decimals up to 4, p up to 1, n a
-/// whole number up to 60, b a switch, s a name, h a hit type, 4 four numbers, 3 three, m fire
-/// modes, a ammo sections, c scope sections, r a rate of fire, v a bullet's speed, k a scope
-/// status, w a sound with its volume and delay.
+/// What a made-up line's value is, mostly: f a number with two decimals up to
+/// 4, p up to 1, n a whole number up to 60, b a switch, s a name, h a hit type,
+/// 4 four numbers, 3 three, m fire modes, a ammo sections, c scope sections, r
+/// a rate of fire, v a bullet's speed, k a scope status, w a sound with its
+/// volume and delay.
 fn typed_weapon_value(kind: char, n: u32) -> String {
     const HITS: [&str; 6] = [
         "fire_wound",
@@ -9095,9 +9222,9 @@ fn typed_weapon_value(kind: char, n: u32) -> String {
     }
 }
 
-/// Made-up weapons: the ballistics, the actor, cartridges, scopes and weapons of every class
-/// with most of a weapon's lines, their values mostly of the line's kind, now and then of any
-/// shape.
+/// Made-up weapons: the ballistics, the actor, cartridges, scopes and weapons
+/// of every class with most of a weapon's lines, their values mostly of the
+/// line's kind, now and then of any shape.
 fn dump_weapon_seed(seed_text: &str) -> Vec<u8> {
     let seed = seed_text.parse::<u32>().unwrap_or(0);
     let state = Cell::new(seed);
@@ -9118,8 +9245,8 @@ fn dump_weapon_seed(seed_text: &str) -> Vec<u8> {
             }
             *text += " = ";
             if how == 2 {
-                // fire_modes is read with std::atoi: not the whole numbers that fit no 32 bits
-                // (docs/RUST_REWRITE.md, "Where C++ left it open").
+                // `fire_modes` is read with `std::atoi`, so not the whole numbers that fit no
+                // 32 bits (docs/RUST_REWRITE.md, "Where C++ left it open").
                 let mut v = (next() % MADE_UP_VALUES.len() as u32) as usize;
                 if *kind == 'm' && (v == 16 || v == 17) {
                     v = 5;
@@ -9312,7 +9439,7 @@ fn dump_weapon_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- the actor and the world's items (game::actor, game::world)
+// ---- The actor and the world's items (`game::actor`, `game::world`) ----
 
 fn dump_inventory(actor: &Actor, out: &mut Vec<u8>) {
     for i in actor.inventory.all() {
@@ -9372,8 +9499,9 @@ fn dump_actor_state(actor: &Actor, out: &mut Vec<u8>) {
     );
 }
 
-/// An actor of a config started as a new game, then put through made-up doings (items taken,
-/// moved, used and dropped, reloading, shooting, hits, time going by, saved and read back).
+/// An actor of a config started as a new game, then put through made-up doings
+/// (items taken, moved, used and dropped, reloading, shooting, hits, time going
+/// by, saved and read back).
 fn dump_actor_of(
     system: &Rc<Ini>,
     next: &dyn Fn() -> u32,
@@ -9757,9 +9885,9 @@ fn dump_actors(folder: &str) -> Vec<u8> {
     out
 }
 
-/// A made-up game for the actor: the inventory's limits, the actor's settings by difficulty,
-/// food and medicine, ammunition, guns, outfits, helmets and artefacts, and a character with
-/// supplies.
+/// A made-up game for the actor: the inventory's limits, the actor's settings
+/// by difficulty, food and medicine, ammunition, guns, outfits, helmets and
+/// artefacts, and a character with supplies.
 fn dump_actor_seed(seed_text: &str) -> Vec<u8> {
     let seed = seed_text.parse::<u32>().unwrap_or(0);
     let state = Cell::new(seed);
@@ -9767,8 +9895,8 @@ fn dump_actor_seed(seed_text: &str) -> Vec<u8> {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
         state.get() >> 8
     };
-    // A line's value, mostly: s a small rate (thousandths), f up to 4, p up to 1, n a whole
-    // number up to 60, b a switch, t one to three, m a signed part of one.
+    // A line's value, mostly: s a small rate (thousandths), f up to 4, p up to 1, n
+    // a whole number up to 60, b a switch, t one to three, m a signed part of one.
     let lines = |lines: &[(&str, char)], text: &mut String| {
         for (name, kind) in lines {
             let how = next() % 10;
@@ -9778,7 +9906,8 @@ fn dump_actor_seed(seed_text: &str) -> Vec<u8> {
             *text += name;
             *text += " = ";
             if how == 1 {
-                // Not the whole numbers that fit no 32 bits (docs/RUST_REWRITE.md, "Where C++ left it open").
+                // Not the whole numbers that fit no 32 bits (docs/RUST_REWRITE.md, "Where C++
+                // left it open").
                 let mut v = (next() % MADE_UP_VALUES.len() as u32) as usize;
                 if v == 16 || v == 17 {
                     v = 5;
@@ -9998,8 +10127,9 @@ fn dump_actor_seed(seed_text: &str) -> Vec<u8> {
             }
         );
         lines(&FOOD, &mut text);
-        // Boxes of ten rounds or more, and few boxes of a kind below: which of two boxes as
-        // full gives its rounds first is std::sort's business past sixteen of them.
+        // Boxes of ten rounds or more, and few boxes of a kind below: which of two
+        // boxes as full gives its rounds first is `std::sort`'s business past sixteen
+        // of them.
         text += &format!("[ammo{i}]\nclass = AMMO_S\ninv_grid_x = 2\n");
         text += &format!("box_size = {}\n", 10 + next() % 50);
         lines(&AMMO, &mut text);
@@ -10046,7 +10176,8 @@ fn dump_actor_seed(seed_text: &str) -> Vec<u8> {
     lines(&OUTFIT, &mut text);
     text += "[knife]\nclass = WP_KNIFE\ninv_grid_x = 7\nslot = 0\nrpm = 100\nhit_power = 1.0\nfire_distance = 2\n";
 
-    // The character: the actor's among others, its supplies as the games write them.
+    // The character: the actor's among others, its supplies as the games write
+    // them.
     let mut xml = String::from("<xml>\n<specific_character id=\"stalker\"><name>other</name><supplies>[spawn] \\n knife</supplies></specific_character>\n");
     let who = next() % 8;
     if who != 0 {
@@ -10120,8 +10251,8 @@ fn dump_actor_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-/// A world's items through made-up doings: levels entered and left, the level's own items and
-/// dropped ones, taken, moved, looked for, saved and read back.
+/// A world's items through made-up doings: levels entered and left, the level's
+/// own items and dropped ones, taken, moved, looked for, saved and read back.
 fn dump_world_seed(seed_text: &str) -> Vec<u8> {
     let state = Cell::new(seed_text.parse::<u32>().unwrap_or(0));
     let next = || {
@@ -10255,10 +10386,10 @@ fn dump_world_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- grenades (game::grenade)
+// ---- Grenades (`game::grenade`) ----
 
-/// Every grenade of a config as read, its throw wound up and let go, its blast on made-up
-/// things around it and its fragments.
+/// Every grenade of a config as read, its throw wound up and let go, its blast
+/// on made-up things around it and its fragments.
 fn dump_grenades_of(system: &Ini, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
     for section in system.sections() {
         let Some(p) = GrenadeParams::load(system, &section.name) else {
@@ -10426,7 +10557,8 @@ fn dump_grenade_seed(seed_text: &str) -> Vec<u8> {
         "light_range",
         "light_time",
     ];
-    // The light's colour as sscanf takes it: numbers and commas, cut short, spaced, or words.
+    // The light's colour as sscanf takes it: numbers and commas, cut short, spaced,
+    // or words.
     const COLOURS: [&str; 8] = [
         "1.9,1.4,0.5",
         "1, 2,3",
@@ -10466,13 +10598,13 @@ fn dump_grenade_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- the player's hands (game::player_hud)
+// ---- The player's hands (`game::player_hud`) ----
 
 fn dump_hud_desc(d: &HudItemDesc, out: &mut Vec<u8>) {
     escape(&d.section, out);
     out.push(b' ');
     escape(&d.visual, out);
-    // (An anchor's number that fits no 32 bits is the platform's business: see ms.)
+    // An anchor's number that fits no 32 bits is the platform's business: see `ms`.
     out.extend_from_slice(
         format!(
             " {} {}",
@@ -10532,9 +10664,10 @@ fn dump_hud_state(hud: &PlayerHud, out: &mut Vec<u8>) {
     out.push(b'\n');
 }
 
-/// The hands of a config: their model and anchors, every item's hud section described, then the
-/// hands through made-up doings (items taken in hand and put away, reloads, shots, the clock,
-/// the walk) on their own and following an actor.
+/// The hands of a config: their model and anchors, every item's hud section
+/// described, then the hands through made-up doings (items taken in hand and
+/// put away, reloads, shots, the clock, the walk) on their own and following an
+/// actor.
 fn dump_huds_of(system: &Rc<Ini>, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
     let catalogue = Rc::new(ItemCatalogue::new(Some(system.clone())));
     let mut hud = PlayerHud::new(Some(system.clone()), "actor_hud");
@@ -10783,10 +10916,11 @@ fn dump_hud_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- characters (game::characters)
+// ---- Characters (`game::characters`) ----
 
-/// The characters and profiles the config's [profiles] files hold, each as the library has it,
-/// who a profile's choice falls on, and the communities with their relations.
+/// The characters and profiles the config's `[profiles]` files hold, each as
+/// the library has it, who a profile's choice falls on, and the communities
+/// with their relations.
 fn dump_characters_of(
     system: &Ini,
     next: &dyn Fn() -> u32,
@@ -10957,7 +11091,8 @@ fn dump_character_seed(seed_text: &str) -> Vec<u8> {
     const NUMBERS: [&str; 8] = ["0", "5", "12", "40", "-20", "x", "", " 7 "];
     const COMMUNITIES: [&str; 5] = ["stalker", "Bandit", "dolg", "monolith", "army "];
     let mut files: BTreeMap<String, String> = BTreeMap::new();
-    // Two files of characters, one of profiles; a name in the lists that is no file.
+    // Two files of characters, one of profiles; a name in the lists that is no
+    // file.
     for f in 0..2 {
         let mut xml = String::from("<xml>\n");
         let count = next() % 9;
@@ -11118,7 +11253,7 @@ fn dump_character_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- info portions, dialogs and the talk (game::dialog)
+// ---- Info portions, dialogs and the talk (`game::dialog`) ----
 
 fn crc_number(text: &str) -> u32 {
     crc32(&to_game_bytes(text))
@@ -11148,8 +11283,8 @@ fn dump_dialog_script(s: &DialogScript, out: &mut Vec<u8>) {
     }
 }
 
-/// The game and its scripts as a dialog sees them, answering by what they are asked (and by the
-/// made-up numbers), and writing down every call.
+/// The game and its scripts as a dialog sees them, answering by what they are
+/// asked (and by the made-up numbers), and writing down every call.
 struct DumpDialogHost<'a> {
     next: &'a dyn Fn() -> u32,
     portions: &'a InfoPortionLibrary,
@@ -11262,7 +11397,7 @@ impl DialogHost for DumpDialogHost<'_> {
         self.log.push(b')');
         let shape = crc_number(function);
         if shape % 7 == 0 {
-            return; // a function that adds nothing
+            return; // A function that adds nothing.
         }
         dialog.add_phrase("init_0", "0", "", NO_GOODWILL);
         if let Some(answer) = dialog.add_phrase("", "1", "0", (shape % 5) as i32 * 10) {
@@ -11316,9 +11451,10 @@ impl DialogHost for DumpDialogHost<'_> {
     }
 }
 
-/// The info portions and dialogs the config's files hold, each as read (its phrases from the
-/// file or from its init function), then made-up talks: who opens, what the actor may ask, what
-/// is answered, what the scripts are asked on the way.
+/// The info portions and dialogs the config's files hold, each as read (its
+/// phrases from the file or from its init function), then made-up talks: who
+/// opens, what the actor may ask, what is answered, what the scripts are asked
+/// on the way.
 fn dump_dialogs_of(
     system: &Ini,
     next: &dyn Fn() -> u32,
@@ -11596,7 +11732,7 @@ fn dump_dialogs(folder: &str) -> Vec<u8> {
     out
 }
 
-// --- the talk window (Ui/UiTalk)
+// ---- The talk window (`Ui/UiTalk`) ----
 
 fn dump_collect_named(w: &Wnd, name: &str, found: &mut Vec<Wnd>) {
     if w.window_name() == name {
@@ -11636,8 +11772,9 @@ impl TalkSession for DumpTalkSession {
     }
 }
 
-/// The talk window made from the context's talk.xml, over talks of the game's dialogs: phrases
-/// clicked and picked by number, the exit and trade buttons, Escape, messages with icons.
+/// The talk window made from the context's talk.xml, over talks of the game's
+/// dialogs: phrases clicked and picked by number, the exit and trade buttons,
+/// Escape, messages with icons.
 fn dump_talk_wnd_of(
     ctx: &UiRef,
     system: &Ini,
@@ -11863,8 +12000,8 @@ fn dump_talk_wnds(folder: &str) -> Vec<u8> {
     text
 }
 
-/// The talk window over a made-up game's dialogs (dump_dialog_seed_with's) and a made-up
-/// talk.xml.
+/// The talk window over a made-up game's dialogs (dump_dialog_seed_with's) and
+/// a made-up talk.xml.
 fn dump_talk_wnd_made_up(
     system: &Ini,
     next: &'static dyn Fn() -> u32,
@@ -11936,7 +12073,8 @@ fn dump_dialog_seed(seed_text: &str) -> Vec<u8> {
 }
 
 fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
-    // (Kept for the length of the program: the talk window's host holds on to them.)
+    // Kept for the length of the program, as the talk window's host holds on to
+    // them.
     let state: &'static Cell<u32> =
         Box::leak(Box::new(Cell::new(seed_text.parse::<u32>().unwrap_or(0))));
     let next: &'static dyn Fn() -> u32 = Box::leak(Box::new(move || {
@@ -12098,7 +12236,7 @@ fn dump_dialog_seed_with(seed_text: &str, talk_window: bool) -> Vec<u8> {
     out
 }
 
-// --- tasks (Game/Tasks)
+// ---- Tasks (`Game/Tasks`) ----
 
 #[derive(Default)]
 struct DumpTaskHost {
@@ -12688,7 +12826,7 @@ fn dump_task_seed(seed_text: &str) -> Vec<u8> {
     dump_tasks_of(&next, &read)
 }
 
-// --- the UI core (Ui/UiCore)
+// ---- The UI core (`Ui/UiCore`) ----
 
 fn rect_text(r: &UiRect) -> String {
     format!("{} {} {} {}", num(r.x1), num(r.y1), num(r.x2), num(r.y2))
@@ -13362,7 +13500,7 @@ fn dump_ui_core_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- keys and their bindings (Ui/UiInput)
+// ---- Keys and their bindings (`Ui/UiInput`) ----
 
 fn dump_bindings_of(fs: &UiFileSystem, next: &dyn Fn() -> u32, out: &mut Vec<u8>) {
     let all = all_keys();
@@ -13618,7 +13756,7 @@ fn dump_binding_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- the window tree (Ui/UiWindow)
+// ---- The window tree (`Ui/UiWindow`) ----
 
 struct DumpLogData {
     out: Rc<RefCell<Vec<u8>>>,
@@ -13651,7 +13789,8 @@ noolith_data::window_type! {
     send_message => dump_log_send_message,
 }
 
-/// The files every window dump has: two fonts, some texture descriptions, strings and colours.
+/// The files every window dump has: two fonts, some texture descriptions,
+/// strings and colours.
 fn dump_window_files() -> UiFileSystem {
     dump_window_files_with(BTreeMap::new())
 }
@@ -14193,7 +14332,7 @@ fn dump_window_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
-// --- the controls and their XML (Ui/UiControls, Ui/UiXmlInit)
+// ---- The controls and their XML (`Ui/UiControls`, `Ui/UiXmlInit`) ----
 
 /// The whole tree under a window, a line a window: what a layout came to.
 fn dump_tree_of(w: &dyn Window, depth: i32, text: &mut String) {
@@ -15221,11 +15360,12 @@ fn dump_control_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
-// --- the games' layouts through the XML initialisation (Ui/UiXmlInit on real files)
+// ---- The games' layouts through `Ui/UiXmlInit` ----
 
 fn dump_layouts(folder: &str) -> Vec<u8> {
-    // The converted data of Shadow of Chernobyl keeps its configs in "config"; the workspace's
-    // converted data has no font tables, so every font gets a made-up one.
+    // The converted data of Shadow of Chernobyl keeps its configs in "config"; the
+    // workspace's converted data has no font tables, so every font gets a made-up
+    // one.
     let configs = config_folder_of(folder);
     let config_name = if configs.len() > folder.len() {
         configs[folder.len() + 1..].to_string()
@@ -15350,8 +15490,8 @@ fn dump_layouts(folder: &str) -> Vec<u8> {
                     9 => {
                         let s: Wnd = ListBox::new("CUIListBox");
                         let ok = xml_init::init_list_box(&xml, path, index, &*s);
-                        // (A node with <text> children puts statics in the list, which the C++
-                        // list box takes for its items: nothing is selected there.)
+                        // A node with `<text>` children puts statics in the list, which the C++
+                        // list box takes for its items: nothing is selected there.
                         if s.get_size() == 0 {
                             s.add_text_item("one");
                             s.add_text_item("st_two").add_text_field("field", 40.0);
@@ -15440,7 +15580,7 @@ fn dump_layouts(folder: &str) -> Vec<u8> {
     out
 }
 
-// --- dialogs, their holder, message boxes and script dialogs (Ui/UiDialog)
+// ---- Dialogs, their holders and message boxes (`Ui/UiDialog`) ----
 
 struct DumpDialogData {
     out: Rc<RefCell<Vec<u8>>>,
@@ -15921,8 +16061,8 @@ fn dump_ui_dialog_seed(seed_text: &str) -> Vec<u8> {
     for w in ctx.borrow().warnings() {
         say(&format!("warning {w}\n"));
     }
-    // (A dialog stopped on a holder that isn't its own stays on its own: off both before it
-    // goes.)
+    // A dialog stopped on a holder that is not its own stays on its own: it comes
+    // off both before it goes.
     for d in &dialogs {
         holder.stop_dialog(&**d);
         second.stop_dialog(&**d);
@@ -16063,10 +16203,11 @@ fn dump_message_boxes(folder: &str) -> Vec<u8> {
     text
 }
 
-// --- the Controls tab's list of keys (Ui/UiKeyBinding)
+// ---- The Controls tab's list of keys (`Ui/UiKeyBinding`) ----
 
-/// A game folder's converted data as the UI reads it: Shadow of Chernobyl's "config" as
-/// "configs", and a made-up character table for every font (the workspace has none).
+/// A game folder's converted data as the UI reads it: Shadow of Chernobyl's
+/// "config" as "configs", and a made-up character table for every font (the
+/// workspace has none).
 fn dump_game_files(folder: &str) -> UiFileSystem {
     let configs = config_folder_of(folder);
     let config_name = if configs.len() > folder.len() {
@@ -16106,7 +16247,8 @@ fn dump_game_files(folder: &str) -> UiFileSystem {
     }
 }
 
-/// The path to the first node of a name under a node ("a:b:name"), if there is one.
+/// The path to the first node of a name under a node ("a:b:name"), if there is
+/// one.
 fn find_node_path(node: &XmlNode, name: &str, path: &str) -> Option<String> {
     for child in &node.children {
         let here = if path.is_empty() {
@@ -16221,8 +16363,8 @@ fn dump_key_binding_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec
             let handled = root.on_mouse_action(x, y, ui_msg::WINDOW_MOUSE_MOVE);
             say(&format!(" move {} {} {}\n", num(x), num(y), handled as i32));
             if what == 0 {
-                // A key rebound: seen under the cursor, clicked (long enough after the last click
-                // to be one of its own), and another key pressed.
+                // A key rebound: seen under the cursor, clicked (long enough after the last
+                // click to be one of its own), and another key pressed.
                 let time = ctx.borrow().time_ms.wrapping_add(300);
                 ctx.borrow_mut().time_ms = time;
                 root.update();
@@ -16428,7 +16570,7 @@ fn dump_key_binding_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
-// --- the inventory's lists (Ui/UiDragDrop, Ui/UiHelper)
+// ---- The inventory's lists (`Ui/UiDragDrop`, `Ui/UiHelper`) ----
 
 struct DumpCellData {
     cond: Cell<f32>,
@@ -16473,8 +16615,8 @@ fn dump_list_target_send_message(
 }
 
 noolith_data::window_type! {
-    /// Whoever handles the lists (the actor menu): it gets their items' events, and passes none
-    /// on unless told to.
+    /// Whoever handles the lists (the actor menu): it gets their items' events, and
+    /// passes none on unless told to.
     pub struct DumpListTarget { target: DumpListTargetData }
     send_message => dump_list_target_send_message,
 }
@@ -16483,8 +16625,8 @@ fn dump_name_of(w: Option<&Wnd>) -> String {
     w.map_or_else(|| "-".to_string(), |w| w.window_name())
 }
 
-/// The list an item is in (its number), -2 for one grouped under an item that is in none, -1
-/// for one that is nowhere.
+/// The list an item is in (its number), -2 for one grouped under an item that
+/// is in none, -1 for one that is nowhere.
 fn dump_where(lists: &[Wnd], pool: &[Option<Wnd>], p: &dyn Window) -> i32 {
     for (i, l) in lists.iter().enumerate() {
         if l.is_owner(p) {
@@ -16534,8 +16676,9 @@ fn dump_item_text(c: &Wnd) -> String {
     text
 }
 
-/// Lists made from nodes of a layout, and made-up doings with a pool of items: put in, taken
-/// out, dragged from one to another, grouped, the lists cleared, compacted and resized.
+/// Lists made from nodes of a layout, and made-up doings with a pool of items:
+/// put in, taken out, dragged from one to another, grouped, the lists cleared,
+/// compacted and resized.
 fn dump_drag_drop_of(
     ctx: &UiRef,
     xml: &XmlReader,
@@ -16545,8 +16688,8 @@ fn dump_drag_drop_of(
     steps: i32,
 ) {
     let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
-    // The lists' handler takes their events, or (one run in four) is a window that prints them
-    // and sends them on to its children, the lists among them.
+    // The lists' handler takes their events, or (one run in four) is a window that
+    // prints them and sends them on to its children, the lists among them.
     let passes_on = next() % 4 == 0;
     let root: Wnd = make_window(DumpListTarget {
         base: WindowBase::new("root"),
@@ -16823,8 +16966,8 @@ fn dump_drag_drop_of(
                 drop_item();
             }
         } else if what == 6 {
-            // An item dragged: seen under the cursor, the button down on it (long enough after
-            // the last click to be one of its own), moved to a list and let go.
+            // An item dragged: seen under the cursor, the button down on it (long enough
+            // after the last click to be one of its own), moved to a list and let go.
             if l.items_count() > 0 {
                 let r = l
                     .get_item_idx((n >> 14) as usize % l.items_count())
@@ -17235,7 +17378,8 @@ fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
     let loaded = ctx.borrow().load_xml(&mut xml, "dd.xml", "ui");
     out.borrow_mut()
         .extend_from_slice(format!("loaded {}\n", loaded as i32).as_bytes());
-    // UIHelper's makers over the same layout, some attached to a window and some to none.
+    // UIHelper's makers over the same layout, some attached to a window and some to
+    // none.
     {
         let par = next();
         let holder: Wnd = PlainWindow::new("holder");
@@ -17370,9 +17514,10 @@ fn dump_drag_drop_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
-// --- the HUD's message list (Ui/UiMessages)
+// ---- The HUD's message list (`Ui/UiMessages`) ----
 
-/// The list made from the context's files, then made-up news added and time passing.
+/// The list made from the context's files, then made-up news added and time
+/// passing.
 fn dump_messages_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &mut Vec<u8>, steps: i32) {
     let captions = [
         "st_ok",
@@ -17527,11 +17672,11 @@ fn dump_messages_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- the HUD (Ui/UiHud)
+// ---- The HUD (`Ui/UiHud`) ----
 
-/// The HUD made from the context's maingame.xml over an actor of the game, then made-up doings:
-/// items taken, put in hands and used, the actor's condition changed, time passing, the weapon
-/// worked, things looked at.
+/// The HUD made from the context's maingame.xml over an actor of the game, then
+/// made-up doings: items taken, put in hands and used, the actor's condition
+/// changed, time passing, the weapon worked, things looked at.
 fn dump_main_hud_of(
     ctx: &UiRef,
     system: &Rc<Ini>,
@@ -17642,8 +17787,8 @@ fn dump_main_hud_of(
             out.extend_from_slice(b" revived");
         }
         if what == 0 {
-            // (Few boxes of a kind: which of two boxes as full gives its rounds first is
-            // std::sort's business past sixteen of them.)
+            // Few boxes of a kind: which of two boxes as full gives its rounds first is
+            // `std::sort`'s business past sixteen of them.
             let info = if pool.is_empty() {
                 None
             } else {
@@ -17925,7 +18070,8 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
          <string id=\"inventory_item_use\"><text>Take</text></string></string_table>"
             .to_string(),
     );
-    // A small game: food, ammunition, two guns, grenades, an outfit, a helmet and a knife.
+    // A small game: food, ammunition, two guns, grenades, an outfit, a helmet and a
+    // knife.
     let g = next();
     let h = next();
     let mut text = format!(
@@ -17998,10 +18144,11 @@ fn dump_main_hud_seed(seed_text: &str) -> Vec<u8> {
     out
 }
 
-// --- the main menu (Ui/UiMainMenu)
+// ---- The main menu (`Ui/UiMainMenu`) ----
 
-/// The sliding list of a layout under a state of the game, through made-up doings (keys, the
-/// mouse, pages shown and set), then the menu itself: activated, a frame, drawn, put away.
+/// The sliding list of a layout under a state of the game, through made-up
+/// doings (keys, the mouse, pages shown and set), then the menu itself:
+/// activated, a frame, drawn, put away.
 fn dump_main_menu_of(
     ctx: &UiRef,
     xml: &XmlReader,
@@ -18426,10 +18573,10 @@ fn dump_main_menu_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
-// --- the sequences (Ui/UiSequencer)
+// ---- The sequences (`Ui/UiSequencer`) ----
 
-/// Every sequence named, played over a host that prints what it is asked: time passing, keys
-/// pressed, items skipped and stopped.
+/// Every sequence named, played over a host that prints what it is asked: time
+/// passing, keys pressed, items skipped and stopped.
 fn dump_sequences_of(
     ctx: &UiRef,
     names: &[String],
@@ -18804,10 +18951,11 @@ fn dump_sequence_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
-// --- the PDA (Ui/UiPda)
+// ---- The PDA (`Ui/UiPda`) ----
 
-/// The PDA made from the context's files over a made-up actor: opened and closed, its tabs, the
-/// map moved, zoomed and dragged, tasks, spots, the clock.
+/// The PDA made from the context's files over a made-up actor: opened and
+/// closed, its tabs, the map moved, zoomed and dragged, tasks, spots, the
+/// clock.
 fn dump_pda_of(ctx: &UiRef, next: &dyn Fn() -> u32, out: &Rc<RefCell<Vec<u8>>>, steps: i32) {
     let say = |text: &str| out.borrow_mut().extend_from_slice(text.as_bytes());
     let tab_ids = ["eptTasks", "eptRanking", "eptLogs", "nonsense"];
@@ -19394,9 +19542,10 @@ fn dump_pda_seed(seed_text: &str) -> Vec<u8> {
     text
 }
 
-// --- the inventory, search and trade windows (ui/actor_menu)
+// ---- The inventory, search and trade windows (`ui/actor_menu`) ----
 
-/// What the dump's partners hold: items of their own, made as a game's host would make them.
+/// What the dump's partners hold: items of their own, made as a game's host
+/// would make them.
 struct DumpHeld {
     actor: ActorRef,
     catalogue: Rc<ItemCatalogue>,
@@ -19564,7 +19713,8 @@ impl TradePartner for DumpTrader {
     }
 }
 
-/// The drag and drop lists that can be seen (their windows are named after their nodes).
+/// The drag and drop lists that can be seen (their windows are named after
+/// their nodes).
 fn dump_shown_lists(w: &Wnd, lists: &mut Vec<Wnd>, cells: &mut Vec<Wnd>) {
     if !w.is_shown() {
         return;
@@ -19580,9 +19730,9 @@ fn dump_shown_lists(w: &Wnd, lists: &mut Vec<Wnd>, cells: &mut Vec<Wnd>) {
     }
 }
 
-/// The window over a game's items and a layout, through made-up doings: items added and
-/// changed, the three modes, double clicks, right clicks and their menu, drags, the buttons,
-/// keys, time.
+/// The window over a game's items and a layout, through made-up doings: items
+/// added and changed, the three modes, double clicks, right clicks and their
+/// menu, drags, the buttons, keys, time.
 fn dump_actor_menu_of(
     ctx: &UiRef,
     system: &Rc<Ini>,
@@ -19759,7 +19909,8 @@ fn dump_actor_menu_of(
             menu.trade_partner().is_some() as i32
         ));
     };
-    // A point in one of the lists (more often near its start, where the items lie), or anywhere.
+    // A point in one of the lists (more often near its start, where the items lie),
+    // or anywhere.
     let at = |m: u32| -> UiVec2 {
         let (mut lists, mut cells): (Vec<Wnd>, Vec<Wnd>) = (Vec::new(), Vec::new());
         dump_shown_lists(&menu, &mut lists, &mut cells);
@@ -19767,7 +19918,7 @@ fn dump_actor_menu_of(
             return UiVec2::new(((m >> 5) % 1024) as f32, ((m >> 15) % 512) as f32);
         }
         if m % 8 < 4 && !cells.is_empty() {
-            // on an item
+            // On an item.
             let c = cells[(m >> 3) as usize % cells.len()].get_absolute_rect();
             return UiVec2::new(
                 c.x1 + 1.0 + ((m >> 14) % 8) as f32,
@@ -19806,7 +19957,7 @@ fn dump_actor_menu_of(
         let what = n % 16;
         let all = actor.borrow().inventory.all();
         say(&format!("step {} {} ", step, what));
-        // (Mostly open: a closed window does little.)
+        // Mostly open, as a closed window does little.
         if !menu.is_shown() && (n >> 8) % 4 != 0 {
             holder.start_dialog(&menu, true);
         }
@@ -20608,8 +20759,8 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     }
     strings += "</string_table>";
     more.insert("configs/text/eng/q.xml".to_string(), strings);
-    // A small game: food, ammunition, two guns, grenades, outfits, a helmet, a knife, artefacts,
-    // a detector and papers that stay with the actor.
+    // A small game: food, ammunition, two guns, grenades, outfits, a helmet, a
+    // knife, artefacts, a detector and papers that stay with the actor.
     let g = next();
     let h = next();
     let mut text = format!(
@@ -20667,9 +20818,10 @@ fn dump_actor_menu_seed(seed_text: &str) -> Vec<u8> {
     bytes
 }
 
-// --- the in-game UI (ui/game)
+// ---- The in-game UI (`ui/game`) ----
 
-/// A talk that was never started, as the C++ dump's is: it says and asks nothing.
+/// A talk that was never started, as the C++ dump's is: it says and asks
+/// nothing.
 struct DumpIdleTalk;
 
 impl TalkSession for DumpIdleTalk {
@@ -20686,9 +20838,10 @@ impl TalkSession for DumpIdleTalk {
     }
 }
 
-/// The HUD and the game's dialogs over a game's items and layouts, through made-up doings: the
-/// game's keys through the bindings, the windows shown and hidden, a talk, a search, a trade,
-/// news, the tasks, the HUD's messages, the scope, time.
+/// The HUD and the game's dialogs over a game's items and layouts, through
+/// made-up doings: the game's keys through the bindings, the windows shown and
+/// hidden, a talk, a search, a trade, news, the tasks, the HUD's messages, the
+/// scope, time.
 fn dump_game_ui_of(
     ctx: &UiRef,
     system: &Rc<Ini>,
@@ -20909,7 +21062,7 @@ fn dump_game_ui_of(
             let what = n % 20;
             let all = actor.borrow().inventory.all();
             say(&format!("step {} {} ", step, what));
-            // (Often with nothing open: the game's keys reach the game then.)
+            // Often with nothing open, when the game's keys reach the game.
             if (n >> 8) % 2 == 0 {
                 game.show_inventory(false);
                 game.show_pda(false, "eptTasks");
@@ -21206,7 +21359,8 @@ fn dump_game_ui_seed(seed_text: &str) -> Vec<u8> {
          <string id=\"st_no_active_task\"><text>Nothing to do</text></string><string id=\"med0\"><text>A tin of something</text></string></string_table>"
             .to_string(),
     );
-    // A small game: food, ammunition, two guns (one with a scope), an outfit and a knife.
+    // A small game: food, ammunition, two guns (one with a scope), an outfit and a
+    // knife.
     let h = next();
     let mut text = format!(
         "[inventory]\nmax_belt = 5\nmax_weight = {}\n[actor]\nmoney = 100\n",
@@ -21249,6 +21403,8 @@ fn dump_game_ui_seed(seed_text: &str) -> Vec<u8> {
     let bytes = out.borrow().clone();
     bytes
 }
+
+// ---- The weather ----
 
 fn v3(v: &WeatherVec3) -> String {
     format!("{} {} {}", bits(v.x), bits(v.y), bits(v.z))
@@ -21330,10 +21486,10 @@ fn dump_weather_mix(m: &WeatherMix, out: &mut Vec<u8>) {
     out.push(b'\n');
 }
 
-/// A config folder's weathers as the game uses them: every weather's hours, the blend through
-/// a day and a half of each (changing over from one weather to the next, at once or as the
-/// hours pass), the dynamic weather's chances, the ambient sets the hours name, and the game
-/// clock.
+/// A config folder's weathers as the game uses them: every weather's hours, the
+/// blend through a day and a half of each (changing over from one weather to
+/// the next, at once or as the hours pass), the dynamic weather's chances, the
+/// ambient sets the hours name, and the game clock.
 fn dump_weather_folder(config_dir: &str) -> Vec<u8> {
     let configs = WeatherConfigs::new(config_dir);
     let names = configs.names();
@@ -21434,8 +21590,8 @@ fn dump_weather_folder(config_dir: &str) -> Vec<u8> {
     out
 }
 
-/// A game folder's weathers: its configs folder ("configs", or "config" in Shadow of
-/// Chernobyl), or the folder itself.
+/// A game folder's weathers: its configs folder ("configs", or "config" in
+/// Shadow of Chernobyl), or the folder itself.
 fn dump_weather_of(folder: &str) -> Vec<u8> {
     for name in ["configs", "config"] {
         if Path::new(folder).join(name).is_dir() {
@@ -21464,7 +21620,8 @@ fn dump_weather_seed(seed: &str) -> Vec<u8> {
     let sane = |scale: f32| ((next() % 4001) as i32 - 2000) as f32 / scale;
     let mut out = Vec::new();
 
-    // What needs no configs: times, directions, the sun, the weight between two hours.
+    // What needs no configs: times, directions, the sun, the weight between two
+    // hours.
     const TIMES: [&str; 20] = [
         "9:00:00",
         "21:30",
@@ -21554,13 +21711,13 @@ fn dump_weather_seed(seed: &str) -> Vec<u8> {
         let b = number((next() % 1500) as i32);
         format!("{r}, {g},{b}")
     };
-    // An hour's lines. Most are there most of the time; some come without a value, some with
-    // too few numbers or too many.
+    // An hour's lines. Most are there most of the time; some come without a value,
+    // some with too few numbers or too many.
     let hour_lines = |old: bool| {
         let mut text = String::new();
         let mut line = |name: &str, value: &str| {
             match next() % 16 {
-                0 => {} // not there
+                0 => {} // Not there.
                 1 => text += &format!("{name}\n"),
                 2 => text += &format!("{name} =\n"),
                 _ => text += &format!("{name} = {value}\n"),
@@ -21573,7 +21730,7 @@ fn dump_weather_seed(seed: &str) -> Vec<u8> {
         );
         let mut value = colour();
         line(if old { "ambient" } else { "ambient_color" }, &value);
-        // clouds_color with three numbers, four, or the five the game wants.
+        // `clouds_color` with three numbers, four, or the five the game wants.
         let clouds = next() % 4;
         value = colour();
         if clouds >= 1 {
@@ -21640,8 +21797,8 @@ fn dump_weather_seed(seed: &str) -> Vec<u8> {
         "12:00:00:00",
         "07:07",
     ];
-    // The sets the hours name (one has no channels, one names one there is not), and the
-    // channels: distances, periods and sounds in every form.
+    // The sets the hours name (one has no channels, one names one there is not),
+    // and the channels: distances, periods and sounds in every form.
     let ambient_files = |list_line: &str| -> (String, String) {
         let mut sets =
             format!("[day]\n{list_line} = ch_a, ch_b , ch_missing\n[night]\n{list_line} =\n");
@@ -21665,7 +21822,8 @@ fn dump_weather_seed(seed: &str) -> Vec<u8> {
                     number((30_000 + next() % 60_000) as i32)
                 );
             }
-            // sound_period with two numbers (Shadow of Chernobyl), four, three, or not there.
+            // `sound_period` with two numbers (Shadow of Chernobyl), four, three, or not
+            // there.
             let periods = next() % 4;
             if periods != 3 {
                 channel_text += &format!("sound_period = {}", next() % 20);
@@ -21753,7 +21911,8 @@ fn dump_weather_seed(seed: &str) -> Vec<u8> {
                 format!("[dynamic_default]\nclear = 0.4\ncloudy = {cloudy}\nfoggy = 0.2\nnothing = 0.1\nmixed_case\nx.y = {dotted}\n[dynamic_other]\nclear = 1\n").as_bytes(),
             );
         }
-        // (The older games' list, which is not read when there are weathers of the new kind.)
+        // The older games' list, which is not read when there are weathers of the new
+        // kind.
         if next() % 2 == 0 {
             write_made_up(&configs.join("weathers").join("environment.ltx"), b"[weathers]\nold_one = sect_old\n[sect_old]\n00:00:00 = old_hour\n[old_hour]\nfar_plane = 5\n");
         }
@@ -21813,10 +21972,10 @@ fn dump_weather_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-// --- the action planner
+// ---- The action planner ----
 
-/// The properties as the world has them, and what the evaluators and actions were asked to do,
-/// in order.
+/// The properties as the world has them, and what the evaluators and actions
+/// were asked to do, in order.
 #[derive(Default)]
 struct PlanWorld {
     values: RefCell<Vec<bool>>,
@@ -21844,7 +22003,7 @@ impl PlannerEvaluator for DumpEvaluator {
         }
         let mut value = self.world.values.borrow()[self.property];
         if self.kind == 2 && (self.calls / 5) % 2 == 1 {
-            value = !value; // one that changes its mind every five askings
+            value = !value; // One that changes its mind every five askings.
         }
         self.world.log.borrow_mut().push_str(&format!(
             "e{}{}",
@@ -21860,7 +22019,7 @@ struct DumpAction {
     id: u32,
     odd: bool,
     works: bool,
-    /// what it makes of the world when it works
+    /// What it makes of the world when it works.
     does: Vec<(usize, bool)>,
 }
 
@@ -21938,7 +22097,7 @@ fn dump_planner_seed(seed: &str) -> Vec<u8> {
         world.values.borrow_mut().push(value);
         let kind = next() % 16;
         if kind >= 2 {
-            // (0 and 1: a property nothing evaluates)
+            // Kinds 0 and 1 leave the property with nothing to evaluate it.
             let _ = planner.add_evaluator(property_id(k), make_evaluator(k, kind));
         }
     }
@@ -21988,7 +22147,7 @@ fn dump_planner_seed(seed: &str) -> Vec<u8> {
     let make_target = |count: u32| {
         let mut target = WorldState::default();
         for _ in 0..count {
-            // (Mostly something the world is not, so that there is something to plan.)
+            // Mostly something the world is not, so that there is something to plan.
             let k = next() % properties;
             let is = world.values.borrow()[k as usize];
             target.add(WorldProperty::new(
@@ -22126,10 +22285,10 @@ fn dump_planner_seed(seed: &str) -> Vec<u8> {
     out.into_bytes()
 }
 
-// --- particles
+// ---- Particles ----
 
-/// A float's bits for a comparison; every not-a-number as one (which of them an operation gives
-/// is the processor's business, not the simulation's).
+/// A float's bits for a comparison; every not-a-number as one (which of them an
+/// operation gives is the processor's business, not the simulation's).
 fn add_number(to: &mut Vec<u8>, v: f32) {
     if v.is_nan() {
         add_u32(to, 0x7FC0_0000);
@@ -22173,9 +22332,10 @@ fn actions_crc(actions: &[PAction]) -> String {
     crc_of(&all)
 }
 
-/// A particle library: every effect and group as read, the noise, and each of them played for
-/// 36 frames of uneven length (moved on the way, stopped, some started again) over a floor to
-/// collide with: how many particles there were and a CRC over every particle of every frame.
+/// A particle library: every effect and group as read, the noise, and each of
+/// them played for 36 frames of uneven length (moved on the way, stopped, some
+/// started again) over a floor to collide with: how many particles there were
+/// and a CRC over every particle of every frame.
 fn dump_particle_library(lib: &ParticleLibrary, out: &mut Vec<u8>) {
     out.extend_from_slice(
         format!(
@@ -22268,7 +22428,7 @@ fn dump_particle_library(lib: &ParticleLibrary, out: &mut Vec<u8>) {
             lib.effect_at(n - lib.group_count()).name.clone()
         };
         if n % 3 == 1 {
-            // (asked for in capitals and with the other slash)
+            // Asked for in capitals and with the other slash.
             name = name.replace('\\', "/").to_ascii_uppercase();
         }
         let seed = particle_hash(n as u32 + 1);
@@ -22398,8 +22558,9 @@ fn dump_particles(path: &str) -> Vec<u8> {
     out
 }
 
-/// A made-up particles.xr, drawn from the sequence `state` is at: effects with actions of every
-/// kind over domains of every kind, groups with children, and faults.
+/// A made-up particles.xr, drawn from the sequence `state` is at: effects with
+/// actions of every kind over domains of every kind, groups with children, and
+/// faults.
 fn made_up_particles_file(state: &Cell<u32>) -> Vec<u8> {
     let next = || {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
@@ -22419,7 +22580,8 @@ fn made_up_particles_file(state: &Cell<u32>) -> Vec<u8> {
         u32(to, data.len() as u32);
         to.extend_from_slice(data);
     }
-    // Numbers a float holds exactly: a place (within six metres or so), and a small amount.
+    // Numbers a float holds exactly: a place (within six metres or so), and a small
+    // amount.
     let place = || ((next() % 401) as i32 - 200) as f32 / 32.0;
     let amount = || (next() % 65) as f32 / 16.0;
     let vec = |f: &mut Vec<u8>| {
@@ -22428,7 +22590,7 @@ fn made_up_particles_file(state: &Cell<u32>) -> Vec<u8> {
         }
     };
     let domain = |f: &mut Vec<u8>| {
-        let kind = next() % 12; // (11: a kind there is not)
+        let kind = next() % 12; // 11 is a kind there is not.
         u32(f, kind);
         for _ in 0..12 {
             f32(f, place());
@@ -22445,7 +22607,8 @@ fn made_up_particles_file(state: &Cell<u32>) -> Vec<u8> {
             f32(f, amount());
         }
     };
-    // magnitude, epsilon, max_radius (often the "no limit" of the Particle System API)
+    // `magnitude`, `epsilon` and `max_radius`, the last often the "no limit" of the
+    // Particle System API.
     let reach = |f: &mut Vec<u8>| {
         f32(f, place());
         f32(f, amount() * 0.125);
@@ -22505,10 +22668,10 @@ fn made_up_particles_file(state: &Cell<u32>) -> Vec<u8> {
                 for _ in 0..5 {
                     domain(f);
                 }
-                f32(f, amount() * 0.25); // alpha
-                f32(f, amount() * 60.0); // particles a second
-                f32(f, 0.0); // age
-                f32(f, if next() % 2 == 0 { 0.0 } else { 0.25 }); // and how far off it
+                f32(f, amount() * 0.25); // Alpha.
+                f32(f, amount() * 60.0); // Particles a second.
+                f32(f, 0.0); // Age.
+                f32(f, if next() % 2 == 0 { 0.0 } else { 0.25 }); // And how far off it.
                 vec(f);
                 f32(f, amount() * 0.25);
             }
@@ -22536,7 +22699,7 @@ fn made_up_particles_file(state: &Cell<u32>) -> Vec<u8> {
                 f32(f, amount() * 0.0625 + 0.015625);
                 vec(f);
             }
-            _ => amounts(f, 2), // (2, and kinds there are not: the list does not read)
+            _ => amounts(f, 2), // 2, and kinds there are not: the list does not read.
         }
     };
     let effect_count = 4 + next() % 10;
@@ -22706,7 +22869,8 @@ fn dump_particle_seed(seed: &str) -> Vec<u8> {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
         state.get() >> 8
     };
-    // Numbers a float holds exactly: a place (within six metres or so), and a small amount.
+    // Numbers a float holds exactly: a place (within six metres or so), and a small
+    // amount.
     let place = || ((next() % 401) as i32 - 200) as f32 / 32.0;
     let amount = || (next() % 65) as f32 / 16.0;
     let mut out = Vec::new();
@@ -22771,9 +22935,10 @@ fn dump_particle_seed(seed: &str) -> Vec<u8> {
     out
 }
 
-/// The graphics card's records for a library: its tables, then a player built for every group
-/// and effect (some freed again on the way, so that ranges are used twice), commands, and a
-/// made-up piece of level to collide with and rays into it.
+/// The graphics card's records for a library: its tables, then a player built
+/// for every group and effect (some freed again on the way, so that ranges are
+/// used twice), commands, and a made-up piece of level to collide with and rays
+/// into it.
 fn dump_particle_gpu(lib: &ParticleLibrary, state: &Cell<u32>, out: &mut Vec<u8>) {
     let next = || {
         state.set(state.get().wrapping_mul(1664525).wrapping_add(1013904223));
@@ -22922,7 +23087,8 @@ fn dump_particle_gpu(lib: &ParticleLibrary, state: &Cell<u32>, out: &mut Vec<u8>
     }
     out.extend_from_slice(format!("commands {}\n", crc_of(&packed)).as_bytes());
 
-    // Two pieces of level, the second after the first in the tables; rays into the first.
+    // Two pieces of level, the second after the first in the tables; rays into the
+    // first.
     let mut collision = ParticleCollisionTables::default();
     let mut regions = [
         ParticleCollisionRegion::default(),
@@ -23001,10 +23167,11 @@ fn dump_particle_gpu(lib: &ParticleLibrary, state: &Cell<u32>, out: &mut Vec<u8>
     }
 }
 
-/// A video (.ogm, or any Ogg file with a Theora stream): what it is, the picture at each step
-/// of a play through and a little into the second, at times out of order and held at the end,
-/// then with the video as its own alpha; and the same file damaged in six ways (bits flipped,
-/// cut short, a stretch zeroed or taken out), opened and played at made-up times.
+/// A video (.ogm, or any Ogg file with a Theora stream): what it is, the
+/// picture at each step of a play through and a little into the second, at
+/// times out of order and held at the end, then with the video as its own
+/// alpha; and the same file damaged in six ways (bits flipped, cut short, a
+/// stretch zeroed or taken out), opened and played at made-up times.
 fn dump_video(path: &str) -> Vec<u8> {
     let mut out = String::new();
     let original = std::fs::read(path).unwrap_or_default();
@@ -23142,7 +23309,8 @@ fn dump_particle_gpu_seed(seed: &str) -> Vec<u8> {
         state.get() >> 8
     };
     let mut out = Vec::new();
-    // Ranges taken and given back at random, and how large a pool of children comes out.
+    // Ranges taken and given back at random, and how large a pool of children comes
+    // out.
     let mut ranges = RangeAllocator::default();
     let mut taken: Vec<(u32, u32)> = Vec::new();
     for _ in 0..80 {
@@ -23301,7 +23469,7 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // (A reader that stops early, like `head`, is not an error.)
+    // A reader that stops early, like `head`, is not an error.
     if let Err(error) = std::io::stdout().write_all(&out) {
         if error.kind() != std::io::ErrorKind::BrokenPipe {
             eprintln!("noolith-parity: {error}");
