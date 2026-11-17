@@ -8,7 +8,7 @@ class UTexture;
  * Builds Unreal textures at runtime from Noolith .ntex files written by NoolithConverter.
  * Works in the editor and in packaged builds: no editor import or cooking involved.
  *
- * The file layout is defined in Converter/NoolithData/include/NoolithData/Texture.h.
+ * The file layout is defined in Rust/noolith-data/src/texture.rs.
  * Keep the two in sync.
  */
 class NOOLITH_API FNoolithTextureLoader

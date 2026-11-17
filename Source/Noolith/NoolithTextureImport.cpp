@@ -15,8 +15,11 @@
 #include "Noolith.h"
 #include "NoolithImportedAssets.h"
 #include "NoolithProgress.h"
+#include "NoolithText.h"
 
-#include "NoolithData/TextureEnhance.h"
+#include "noolith.h"
+
+#include <memory>
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Editor.h"
@@ -62,11 +65,13 @@ namespace NoolithTextureImport
 			OutError = TEXT("no .ntex file");
 			return false;
 		}
-		noolith::DecodedTexture Decoded;
-		std::string Error;
-		if (!noolith::DecodeNtex(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()), Decoded, &Error))
+		const std::unique_ptr<NoolithTexture, decltype(&noolith_texture_free)> Decoded(
+			noolith_texture_decode_ntex(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}), &noolith_texture_free);
+		NoolithTextureInfo Info;
+		const uint8_t* Bgra = Decoded && noolith_texture_info(Decoded.get(), &Info) ? noolith_texture_bgra(Decoded.get(), nullptr) : nullptr;
+		if (!Bgra)
 		{
-			OutError = UTF8_TO_TCHAR(Error.c_str());
+			OutError = NoolithToString(noolith_last_error());
 			return false;
 		}
 
@@ -84,12 +89,12 @@ namespace NoolithTextureImport
 			Texture = NewObject<UTexture2D>(Package, *Name, RF_Public | RF_Standalone | RF_Transactional);
 		}
 		Texture->PreEditChange(nullptr);
-		Texture->Source.Init(static_cast<int32>(Decoded.width), static_cast<int32>(Decoded.height), 1, 1, TSF_BGRA8, Decoded.bgra.data());
+		Texture->Source.Init(static_cast<int32>(Info.width), static_cast<int32>(Info.height), 1, 1, TSF_BGRA8, Bgra);
 		// The same sampling as the runtime textures: colour ones sRGB, data ones (bump maps, masks,
 		// normal maps) linear and uncompressed in sRGB terms.
-		Texture->SRGB = Decoded.srgb;
-		Texture->CompressionSettings = Decoded.srgb ? TC_Default : TC_Masks;
-		Texture->CompressionNoAlpha = !Decoded.hasAlpha && Decoded.srgb;
+		Texture->SRGB = Info.srgb;
+		Texture->CompressionSettings = Info.srgb ? TC_Default : TC_Masks;
+		Texture->CompressionNoAlpha = !Info.has_alpha && Info.srgb;
 		Texture->LODGroup = Key.StartsWith(TEXT("textures/ui")) ? TEXTUREGROUP_UI : TEXTUREGROUP_World;
 		Texture->MipGenSettings = TMGS_FromTextureGroup;
 		Texture->AddressX = TA_Wrap;

@@ -8,7 +8,9 @@
 #include "Misc/Paths.h"
 #include "TextureResource.h"
 
-#include "NoolithData/TextureEnhance.h"
+#include "noolith.h"
+
+#include <memory>
 
 static TAutoConsoleVariable<int32> CVarNoolithTextureMaxSize(
 	TEXT("noolith.TextureMaxSize"),
@@ -191,11 +193,15 @@ UTexture* FNoolithTextureLoader::LoadFromMemory(const uint8* Data, int64 Size, c
 	TArray<TArray<uint8>> Generated;
 	if (!bCube && Header.MipCount == 1 && FMath::Min(Header.Width, Header.Height) >= 64)
 	{
-		noolith::DecodedTexture Decoded;
-		if (noolith::DecodeNtex(noolith::Bytes(Data, Data + Size), Decoded, nullptr))
+		const std::unique_ptr<NoolithTexture, decltype(&noolith_texture_free)> Decoded(
+			noolith_texture_decode_ntex(NoolithStr{reinterpret_cast<const char*>(Data), static_cast<size_t>(Size)}), &noolith_texture_free);
+		NoolithTextureInfo Info;
+		size_t BgraSize = 0;
+		const uint8_t* Bgra = Decoded && noolith_texture_info(Decoded.get(), &Info) ? noolith_texture_bgra(Decoded.get(), &BgraSize) : nullptr;
+		if (Bgra)
 		{
-			uint32 W = Decoded.width, H = Decoded.height;
-			Generated.Emplace(Decoded.bgra.data(), static_cast<int32>(Decoded.bgra.size()));
+			uint32 W = Info.width, H = Info.height;
+			Generated.Emplace(Bgra, static_cast<int32>(BgraSize));
 			const bool bLinearAverage = (Header.Flags & FlagSrgb) != 0;
 			float ToLinear[256];
 			for (int32 I = 0; I < 256; ++I)
