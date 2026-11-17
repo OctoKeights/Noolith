@@ -42,6 +42,12 @@ C++ core, Unreal as front end), so this is a port module by module, not a redesi
   repositories of their own. Each of the first two comes from its own repository, held to one commit (`rev` in
   `noolith-data/Cargo.toml`): cargo downloads it the first time it builds, and `Cargo.lock`
   holds it there.
+- **No unsafe code, but where Rust meets C.** `noolith-data`, the converter, the parity tool,
+  `ogg-rs` and `theora-rs` forbid it (`#![forbid(unsafe_code)]`). `noolith-ffi` (Unreal's
+  interface) and `noolith-script` (LuaJIT) can't do without it: there, every unsafe block has a
+  `SAFETY:` comment and every unsafe function a `# Safety` section, which Clippy checks.
+- **Clippy and rustfmt are clean.** Both run on every push that touches `Rust/`
+  (`.github/workflows`), Clippy with its warnings as errors.
 - **Game text is bytes.** The games' files are single-byte text, not UTF-8. A game string is a
   `String` whose every char is one of the file's bytes (`noolith_data::text`): nothing is lost,
   ASCII reads as itself, and sorting matches the C++'s byte order.
