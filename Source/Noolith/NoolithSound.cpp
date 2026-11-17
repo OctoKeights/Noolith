@@ -4,8 +4,7 @@
 #include "NoolithEnvironment.h"
 #include "NoolithSurfaces.h"
 
-#include "NoolithData/Sound.h"
-#include "NoolithData/SoundEnvironment.h"
+#include "NoolithText.h"
 
 #include "Camera/PlayerCameraManager.h"
 #include "Components/AudioComponent.h"
@@ -20,7 +19,7 @@
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundWaveProcedural.h"
 
-#include <string>
+#include <memory>
 
 static TAutoConsoleVariable<float> CVarNoolithSoundVolume(
 	TEXT("noolith.SoundVolume"), 1.0f, TEXT("Volume of the game's sounds (0..1)."));
@@ -154,22 +153,30 @@ TSharedPtr<const FNoolithSoundData> UNoolithSoundSubsystem::LoadSound(const FStr
 	}
 
 	TArray<uint8> Bytes;
-	noolith::DecodedSound Decoded;
-	std::string Error;
-	if (!FFileHelper::LoadFileToArray(Bytes, *File) ||
-		!noolith::DecodeOgg(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()), Decoded, &Error))
+	if (!FFileHelper::LoadFileToArray(Bytes, *File))
 	{
 		Missing.Add(File);
-		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: sound %s: %s"), *File, Error.empty() ? TEXT("not found") : UTF8_TO_TCHAR(Error.c_str()));
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: sound %s: not found"), *File);
+		return nullptr;
+	}
+	const std::unique_ptr<NoolithDecodedSound, decltype(&noolith_sound_free)> Decoded(
+		noolith_sound_decode(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}), &noolith_sound_free);
+	NoolithSoundInfo Info = {};
+	size_t SampleCount = 0;
+	const int16_t* Samples = Decoded ? noolith_sound_samples(Decoded.get(), &SampleCount) : nullptr;
+	if (!Decoded || !noolith_sound_info(Decoded.get(), &Info) || (!Samples && SampleCount > 0))
+	{
+		Missing.Add(File);
+		UE_LOG(LogNoolith, Verbose, TEXT("Noolith: sound %s: %s"), *File, *NoolithToString(noolith_last_error()));
 		return nullptr;
 	}
 	TSharedPtr<FNoolithSoundData> Data = MakeShared<FNoolithSoundData>();
-	Data->Samples.Append(Decoded.samples.data(), static_cast<int32>(Decoded.samples.size()));
-	Data->Channels = Decoded.channels;
-	Data->SampleRate = Decoded.sampleRate;
-	Data->MinDistance = Decoded.params.minDist;
-	Data->MaxDistance = Decoded.params.maxDist;
-	Data->BaseVolume = Decoded.params.baseVolume;
+	Data->Samples.Append(Samples, static_cast<int32>(SampleCount));
+	Data->Channels = Info.channels;
+	Data->SampleRate = Info.sample_rate;
+	Data->MinDistance = Info.params.min_distance;
+	Data->MaxDistance = Info.params.max_distance;
+	Data->BaseVolume = Info.params.base_volume;
 	TrimSoundCache();
 	GSoundCache.Add(File, FCachedSound{Data, ++GSoundCacheClock});
 	GSoundCacheBytes += SoundBytes(*Data);
@@ -287,16 +294,16 @@ void UNoolithSoundSubsystem::LoadLevelSounds(const FString& LevelDir)
 	const FString EnvFile = FPaths::Combine(LevelDir, TEXT("level.snd_env"));
 	if (Environments && IFileManager::Get().FileExists(*EnvFile) && FFileHelper::LoadFileToArray(EnvBytes, *EnvFile))
 	{
-		try
+		EnvironmentGeometry.reset(noolith_sound_environment_geometry_load(
+			NoolithStr{reinterpret_cast<const char*>(EnvBytes.GetData()), static_cast<size_t>(EnvBytes.Num())}, Environments.get()));
+		if (EnvironmentGeometry)
 		{
-			auto Geometry = std::make_shared<noolith::SoundEnvironmentGeometry>();
-			Geometry->Load(noolith::Bytes(EnvBytes.GetData(), EnvBytes.GetData() + EnvBytes.Num()), *Environments);
-			EnvironmentGeometry = Geometry;
-			UE_LOG(LogNoolith, Log, TEXT("Noolith: level.snd_env, %d triangles"), static_cast<int32>(Geometry->TriangleCount()));
+			UE_LOG(LogNoolith, Log, TEXT("Noolith: level.snd_env, %d triangles"),
+				static_cast<int32>(noolith_sound_environment_geometry_triangle_count(EnvironmentGeometry.get())));
 		}
-		catch (const std::exception& E)
+		else
 		{
-			UE_LOG(LogNoolith, Warning, TEXT("Noolith: level.snd_env: %s"), UTF8_TO_TCHAR(E.what()));
+			UE_LOG(LogNoolith, Warning, TEXT("Noolith: level.snd_env: %s"), *NoolithToString(noolith_last_error()));
 		}
 	}
 	CurrentEnv = INDEX_NONE;
@@ -500,15 +507,18 @@ void UNoolithSoundSubsystem::LoadEnvironments()
 		UE_LOG(LogNoolith, Warning, TEXT("Noolith: %s not found; no reverb."), *File);
 		return;
 	}
-	auto Library = std::make_shared<noolith::SoundEnvironmentLibrary>();
-	Library->Load(noolith::Bytes(Bytes.GetData(), Bytes.GetData() + Bytes.Num()));
-	Environments = Library;
-	UE_LOG(LogNoolith, Log, TEXT("Noolith: %d sound environments"), static_cast<int32>(Library->Environments().size()));
+	Environments.reset(noolith_sound_environments_load(NoolithStr{reinterpret_cast<const char*>(Bytes.GetData()), static_cast<size_t>(Bytes.Num())}));
+	if (!Environments)
+	{
+		UE_LOG(LogNoolith, Warning, TEXT("Noolith: senvironment.xr: %s"), *NoolithToString(noolith_last_error()));
+		return;
+	}
+	UE_LOG(LogNoolith, Log, TEXT("Noolith: %d sound environments"), static_cast<int32>(noolith_sound_environments_count(Environments.get())));
 }
 
 UReverbEffect* UNoolithSoundSubsystem::GetReverb(int32 Preset)
 {
-	if (!Environments || Preset < 0 || Preset >= static_cast<int32>(Environments->Environments().size()))
+	if (!Environments || Preset < 0 || static_cast<size_t>(Preset) >= noolith_sound_environments_count(Environments.get()))
 	{
 		return nullptr;
 	}
@@ -516,7 +526,11 @@ UReverbEffect* UNoolithSoundSubsystem::GetReverb(int32 Preset)
 	{
 		return *Found;
 	}
-	const noolith::ReverbSettings R = noolith::ToReverb(Environments->Environments()[Preset]);
+	NoolithReverb R = {};
+	if (!noolith_sound_environments_reverb(Environments.get(), static_cast<size_t>(Preset), &R))
+	{
+		return nullptr;
+	}
 	UReverbEffect* Effect = nullptr;
 	if (!R.silent)
 	{
@@ -524,14 +538,14 @@ UReverbEffect* UNoolithSoundSubsystem::GetReverb(int32 Preset)
 		Effect->Density = R.density;
 		Effect->Diffusion = R.diffusion;
 		Effect->Gain = R.gain;
-		Effect->GainHF = R.gainHF;
-		Effect->DecayTime = R.decayTime;
-		Effect->DecayHFRatio = R.decayHFRatio;
-		Effect->ReflectionsGain = R.reflectionsGain;
-		Effect->ReflectionsDelay = R.reflectionsDelay;
-		Effect->LateGain = R.lateGain;
-		Effect->LateDelay = R.lateDelay;
-		Effect->AirAbsorptionGainHF = R.airAbsorptionGainHF;
+		Effect->GainHF = R.gain_hf;
+		Effect->DecayTime = R.decay_time;
+		Effect->DecayHFRatio = R.decay_hf_ratio;
+		Effect->ReflectionsGain = R.reflections_gain;
+		Effect->ReflectionsDelay = R.reflections_delay;
+		Effect->LateGain = R.late_gain;
+		Effect->LateDelay = R.late_delay;
+		Effect->AirAbsorptionGainHF = R.air_absorption_gain_hf;
 	}
 	ReverbEffects.Add(Preset, Effect);
 	return Effect;
@@ -620,17 +634,19 @@ void UNoolithSoundSubsystem::UpdateReverb(double Now)
 	int32 Preset = INDEX_NONE;
 	if (Environments && Strength > 0.0f)
 	{
-		if (EnvironmentGeometry && !EnvironmentGeometry->Empty())
+		if (EnvironmentGeometry && noolith_sound_environment_geometry_triangle_count(EnvironmentGeometry.get()) > 0)
 		{
-			const float P[3] = {static_cast<float>(Listener.X), static_cast<float>(Listener.Y), static_cast<float>(Listener.Z)};
-			Preset = EnvironmentGeometry->Query(P);
+			// The query takes X-Ray space (metres).
+			const float P[3] = {static_cast<float>(Listener.Y) * 0.01f, static_cast<float>(Listener.Z) * 0.01f, static_cast<float>(Listener.X) * 0.01f};
+			Preset = noolith_sound_environment_geometry_query(EnvironmentGeometry.get(), P);
 		}
 		else if (FVector::DistSquared(Listener, LastReverbListener) > 100.0f * 100.0f || CurrentEnv == INDEX_NONE)
 		{
 			// The traces only need redoing once the listener has moved a metre.
 			LastReverbListener = Listener;
 			const FString Name = GuessEnvironment(Listener);
-			Preset = Name.IsEmpty() ? INDEX_NONE : Environments->IndexOf(TCHAR_TO_UTF8(*Name));
+			const FNoolithUtf8 NameText(Name);
+			Preset = Name.IsEmpty() ? INDEX_NONE : noolith_sound_environments_index_of(Environments.get(), NameText.Str());
 		}
 		else
 		{
@@ -644,7 +660,9 @@ void UNoolithSoundSubsystem::UpdateReverb(double Now)
 	}
 	CurrentEnv = Preset;
 	AppliedReverbStrength = Strength;
-	CurrentEnvName = Environments && Preset >= 0 ? FString(UTF8_TO_TCHAR(Environments->Environments()[Preset].name.c_str())) : FString();
+	NoolithSoundEnvironment Env = {};
+	CurrentEnvName = Environments && Preset >= 0 && noolith_sound_environments_get(Environments.get(), static_cast<size_t>(Preset), &Env)
+		? NoolithToString(Env.name) : FString();
 	if (UReverbEffect* Effect = Strength > 0.0f ? GetReverb(Preset) : nullptr)
 	{
 		UGameplayStatics::ActivateReverbEffect(World, Effect, Tag, 1.0f, FMath::Clamp(0.5f * Strength, 0.0f, 1.0f), 1.0f);

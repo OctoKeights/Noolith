@@ -4,6 +4,8 @@
 #include "NoolithEnvironment.h"
 #include "Subsystems/WorldSubsystem.h"
 
+#include "noolith.h"
+
 #include <memory>
 
 #include "NoolithSound.generated.h"
@@ -13,11 +15,6 @@ class UReverbEffect;
 class USoundAttenuation;
 class USoundWaveProcedural;
 
-namespace noolith
-{
-class SoundEnvironmentLibrary;
-class SoundEnvironmentGeometry;
-}
 
 /** Kinds of footstep, as the X-Ray actor makes them. */
 enum class ENoolithStep : uint8
@@ -45,7 +42,7 @@ struct FNoolithSoundData
  * Game sounds through Unreal's audio engine.
  *
  * The converter copies the games' .ogg files unchanged (sounds/...); they're decoded here when first
- * used (stb_vorbis, in NoolithData) and played as procedural sound waves, 3D with an attenuation
+ * used (the core's port of stb_vorbis, rustb-vorbis) and played as procedural sound waves, 3D with an attenuation
  * built from the distance range X-Ray stores in each file.
  *
  * Also plays, like X-Ray:
@@ -132,8 +129,9 @@ private:
 	UPROPERTY(Transient)
 	TMap<int32, TObjectPtr<UReverbEffect>> ReverbEffects;
 
-	std::shared_ptr<noolith::SoundEnvironmentLibrary> Environments;
-	std::shared_ptr<noolith::SoundEnvironmentGeometry> EnvironmentGeometry;
+	std::unique_ptr<NoolithSoundEnvironments, decltype(&noolith_sound_environments_free)> Environments{nullptr, &noolith_sound_environments_free};
+	std::unique_ptr<NoolithSoundEnvironmentGeometry, decltype(&noolith_sound_environment_geometry_free)> EnvironmentGeometry{
+		nullptr, &noolith_sound_environment_geometry_free};
 	FString EnvironmentsFile;
 	FString CurrentEnvName;
 	int32 CurrentEnv = INDEX_NONE;
