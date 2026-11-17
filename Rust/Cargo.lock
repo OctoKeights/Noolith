@@ -48,12 +48,12 @@ version = "0.1.0"
 [[package]]
 name = "rustb-vorbis"
 version = "0.1.2"
-source = "git+https://github.com/OctoKeights/rustb-vorbis?rev=389967725a5ac165f98a9112ba0b2d7a706e2e1e#389967725a5ac165f98a9112ba0b2d7a706e2e1e"
+source = "git+https://github.com/OctoKeights/rustb-vorbis?rev=9255de92212a41e810561f83828e80e047fde06a#9255de92212a41e810561f83828e80e047fde06a"
 
 [[package]]
 name = "rustbcx"
 version = "0.3.0"
-source = "git+https://github.com/OctoKeights/rustbcx?rev=bd15d3deb8d8d22a99a7147ea3e6c613edfb9b20#bd15d3deb8d8d22a99a7147ea3e6c613edfb9b20"
+source = "git+https://github.com/OctoKeights/rustbcx?rev=26b8f56df28522d552ed757bb0df24d4f11c44f7#26b8f56df28522d552ed757bb0df24d4f11c44f7"
 
 [[package]]
 name = "theora-rs"
