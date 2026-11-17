@@ -636,12 +636,11 @@ impl TaskManager {
             .attribute("prio")
             .map_or(0xFFFF_FFFF, |prio| strtol(prio).0 as u32);
 
-        let mut number = 0;
-        for o in node
-            .children
-            .iter()
-            .filter(|child| child.name == "objective")
-        {
+        for (number, o) in (0..).zip(
+            node.children
+                .iter()
+                .filter(|child| child.name == "objective"),
+        ) {
             let mut made = TaskObjective::new(number);
             let objective = if number == 0 {
                 &mut task.root
@@ -697,7 +696,6 @@ impl TaskManager {
             if number != 0 {
                 task.add_objective(&made);
             }
-            number += 1;
         }
         true
     }

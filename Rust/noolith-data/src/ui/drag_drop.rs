@@ -41,6 +41,12 @@ impl Vec2i {
     }
 }
 
+/// actor_menu_item.xml, and the context it was read for.
+type CellItemXml = (
+    Option<Rc<XmlReader>>,
+    Weak<RefCell<crate::ui::core::Context>>,
+);
+
 thread_local! {
     static DRAG_ITEM: RefCell<Option<WeakWnd>> = const { RefCell::new(None) };
     static DRAG_TARGET: RefCell<Option<WeakWnd>> = const { RefCell::new(None) };
@@ -49,7 +55,7 @@ thread_local! {
     /// The item the left button went down on.
     static MOUSE_SELECTED: RefCell<Option<WeakWnd>> = const { RefCell::new(None) };
     /// actor_menu_item.xml, read once per context.
-    static CELL_ITEM_XML: RefCell<(Option<Rc<XmlReader>>, Weak<RefCell<crate::ui::core::Context>>)> = RefCell::new((None, Weak::new()));
+    static CELL_ITEM_XML: RefCell<CellItemXml> = const { RefCell::new((None, Weak::new())) };
 }
 
 fn held(slot: &'static std::thread::LocalKey<RefCell<Option<WeakWnd>>>) -> Option<Wnd> {
@@ -285,14 +291,12 @@ pub fn cell_item_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action
             }
             return true;
         }
-        msg::WINDOW_LBUTTON_UP => {
-            if holds(&MOUSE_SELECTED, this) {
-                hold(&MOUSE_SELECTED, None);
-                if let Some(target) = &target {
-                    target.send_message(Some(this), msg::DRAG_DROP_ITEM_LBUTTON_CLICK, None);
-                }
-                return true;
+        msg::WINDOW_LBUTTON_UP if holds(&MOUSE_SELECTED, this) => {
+            hold(&MOUSE_SELECTED, None);
+            if let Some(target) = &target {
+                target.send_message(Some(this), msg::DRAG_DROP_ITEM_LBUTTON_CLICK, None);
             }
+            return true;
         }
         _ => {}
     }

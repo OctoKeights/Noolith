@@ -191,7 +191,8 @@ fn read_leaf(
         for _ in 0..count {
             let mut bones = [0u16; 4];
             let mut weights = [1.0f32, 0.0, 0.0, 0.0];
-            let (p, n, t, b, uv): ([f32; 3], [f32; 3], [f32; 3], [f32; 3], [f32; 2]);
+            let (p, n, t, b): ([f32; 3], [f32; 3], [f32; 3], [f32; 3]);
+            let uv: [f32; 2];
             if links == 1 {
                 (p, n, t, b, uv) = (vr.get()?, vr.get()?, vr.get()?, vr.get()?, vr.get()?);
                 bones[0] = vr.u32()? as u16;
@@ -317,11 +318,13 @@ fn read_skeleton(r: &ByteReader, out: &mut Mesh) -> Result<(), String> {
             ..MeshBone::default()
         });
     }
-    for i in 0..out.bones.len() {
-        for j in 0..out.bones.len() {
-            if !parents[i].is_empty() && out.bones[j].name == parents[i] {
-                out.bones[i].parent = j as i32;
-            }
+    for (i, parent) in parents.iter().enumerate() {
+        if parent.is_empty() {
+            continue;
+        }
+        // The last bone of that name, as the C++ keeps looking.
+        if let Some(j) = out.bones.iter().rposition(|bone| bone.name == *parent) {
+            out.bones[i].parent = j as i32;
         }
     }
     // The bind pose from the IK data: XYZ rotation (inverse) and translation,

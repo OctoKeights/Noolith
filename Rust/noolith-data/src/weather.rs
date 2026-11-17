@@ -1189,8 +1189,17 @@ mod tests {
     fn sun_direction() {
         // `Fvector::setHP`: a heading of 90 degrees turns forward (+z) to -x.
         assert!(
-            near_vec(direction_from_hp(1.5707963, 0.0), -1.0, 0.0, 0.0)
-                && near_vec(direction_from_hp(0.0, -1.5707963), 0.0, -1.0, 0.0)
+            near_vec(
+                direction_from_hp(std::f32::consts::FRAC_PI_2, 0.0),
+                -1.0,
+                0.0,
+                0.0
+            ) && near_vec(
+                direction_from_hp(0.0, -std::f32::consts::FRAC_PI_2),
+                0.0,
+                -1.0,
+                0.0
+            )
         );
 
         // Worked out from `calculate_dynamic_sun_dir` in double precision (latitude
@@ -1204,7 +1213,7 @@ mod tests {
         assert!(near_vec(d, 0.227169, -0.017452, 0.973699) && near(blend, 0.0));
         // `sun_azimuth` turns it.
         assert!(near_vec(
-            dynamic_sun_direction(12.0 * 3600.0, 1.5707963).0,
+            dynamic_sun_direction(12.0 * 3600.0, std::f32::consts::FRAC_PI_2).0,
             -0.352410,
             -0.805422,
             -0.476552
@@ -1261,7 +1270,7 @@ mod tests {
                 && near(k.hemi_color.y, 0.3)
         );
         assert!(
-            near(k.sky_rotation, 1.5707963)
+            near(k.sky_rotation, std::f32::consts::FRAC_PI_2)
                 && near(k.fog_distance, 400.0)
                 && k.ambient == "amb_day"
                 && keys[0].ambient == "amb_day"
@@ -1269,7 +1278,10 @@ mod tests {
         // `clouds_color` x 0.5 x multiplier.
         assert!(near(k.clouds_color.x, 1.0) && near(k.clouds_color.w, 0.5));
         // `sun_dir` = pitch, heading.
-        let (p, h) = (-30.0 * 3.14159265f32 / 180.0, 45.0 * 3.14159265f32 / 180.0);
+        let (p, h) = (
+            -30.0 * std::f32::consts::PI / 180.0,
+            45.0 * std::f32::consts::PI / 180.0,
+        );
         assert!(
             k.own_sun_dir && near_vec(k.sun_dir, -p.cos() * h.sin(), p.sin(), p.cos() * h.cos())
         );

@@ -37,6 +37,9 @@ pub enum Place {
     Slot,
 }
 
+/// Reads a game file by its path, or gives `None` when there is no such file.
+pub type ConfigReader<'a> = dyn Fn(&str) -> Option<String> + 'a;
+
 /// One item the actor carries (an ammo box with its rounds, a weapon with
 /// what's loaded).
 #[derive(Clone, Debug)]
@@ -701,7 +704,7 @@ impl ActorCondition {
     ) -> HitEffect {
         // The boosters' immunities and protections (`CActorCondition`'s `m_fBoost*`),
         // by hit type.
-        let mut r = self.rules.clone();
+        let mut r = self.rules;
         let mut boost = |t: HitType, immunity: Option<&str>, protection: Option<&str>| {
             r.boost_immunity[t.index()] = immunity.map_or(0.0, |name| self.boost_value(name));
             r.boost_protection[t.index()] = protection.map_or(0.0, |name| self.boost_value(name));
@@ -882,7 +885,7 @@ impl ActorCondition {
 
         self.boosters.retain_mut(|b| {
             b.time -= real_dt;
-            !(b.time <= 0.0)
+            b.time.is_nan() || b.time > 0.0
         });
 
         if self.power < self.cant_walk_begin {
@@ -1027,7 +1030,7 @@ impl Actor {
     pub fn new_game(
         &mut self,
         catalogue: &Rc<ItemCatalogue>,
-        read_config: Option<&dyn Fn(&str) -> Option<String>>,
+        read_config: Option<&ConfigReader<'_>>,
     ) {
         self.inventory.clear();
         self.inventory.set_catalogue(Some(catalogue.clone()));
@@ -1912,7 +1915,8 @@ mod tests {
         assert!(
             actor_accuracy(&actor.accuracy, Some(&ak), &running)
                 > actor_accuracy(&actor.accuracy, Some(&ak), &still)
-                && (actor_accuracy(&actor.accuracy, Some(&ak), &still) - 1.0 * 3.141_592_7 / 180.0)
+                && (actor_accuracy(&actor.accuracy, Some(&ak), &still)
+                    - std::f32::consts::PI / 180.0)
                     .abs()
                     < 1e-4,
             "the actor's spread (half of disp_base standing still, more running)"

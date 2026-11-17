@@ -13,6 +13,7 @@
 use crate::cpp::{max_f32, Mt19937};
 use crate::ini::{get_item, item_count, Ini};
 use crate::text::{atof, clamp_f32, lower, strtol};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -614,7 +615,11 @@ impl Armor {
                     let bone_armor = self.bones.armor(bone);
                     // A bone with armour under 0 has none. Pierced, the whole hit goes through in a
                     // single-player game (`CCustomOutfit::HitThroughArmor`).
-                    if !(bone_armor < 0.0) && !(ap > bone_armor * self.condition) {
+                    if (bone_armor.is_nan() || bone_armor >= 0.0)
+                        && ap
+                            .partial_cmp(&(bone_armor * self.condition))
+                            .is_none_or(Ordering::is_le)
+                    {
                         result *= self.bones.hit_fraction;
                         *add_wound = false;
                     }
@@ -704,7 +709,10 @@ impl Wounds {
             }
         }
         // Not "over 0": a size that is not a number stays.
-        self.list.retain(|w| !(w.total() <= 0.0));
+        self.list.retain(|w| {
+            let total = w.total();
+            total.is_nan() || total > 0.0
+        });
     }
 
     pub fn clear(&mut self) {

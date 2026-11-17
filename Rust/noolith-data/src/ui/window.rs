@@ -1224,10 +1224,8 @@ pub fn window_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i
                 return true;
             }
         }
-        msg::WINDOW_LBUTTON_DB_CLICK => {
-            if this.on_db_click() {
-                return true;
-            }
+        msg::WINDOW_LBUTTON_DB_CLICK if this.on_db_click() => {
+            return true;
         }
         _ => {}
     }

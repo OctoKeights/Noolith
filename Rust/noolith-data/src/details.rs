@@ -180,7 +180,7 @@ struct Slot {
     alpha: [[f32; 4]; 4],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DetailData {
     objects: Vec<DetailObject>,
     slots: Vec<Slot>,
@@ -189,20 +189,6 @@ pub struct DetailData {
     size_x: u32,
     size_z: u32,
     dither: [[i32; 16]; 16],
-}
-
-impl Default for DetailData {
-    fn default() -> DetailData {
-        DetailData {
-            objects: Vec::new(),
-            slots: Vec::new(),
-            offs_x: 0,
-            offs_z: 0,
-            size_x: 0,
-            size_z: 0,
-            dither: [[0; 16]; 16],
-        }
-    }
 }
 
 impl DetailData {
@@ -278,12 +264,12 @@ impl DetailData {
                 hemi: ((hi >> 16) & 0xF) as f32 / 15.0,
                 alpha: [[0.0; 4]; 4],
             };
-            for p in 0..4 {
+            for (p, &density) in palette.iter().enumerate() {
                 for k in 0..4 {
-                    s.alpha[p][k] = 255.0 * f32::from((palette[p] >> (4 * k)) & 0xF) / 15.0;
+                    s.alpha[p][k] = 255.0 * f32::from((density >> (4 * k)) & 0xF) / 15.0;
                 }
                 // `process_pallete`: an all-zero density map empties the part.
-                if palette[p] == 0 {
+                if density == 0 {
                     s.id[p] = EMPTY;
                 }
                 if s.id[p] != EMPTY && usize::from(s.id[p]) >= self.objects.len() {
@@ -446,7 +432,7 @@ impl DetailData {
                 }
                 let scale =
                     r_scale.between(object.min_scale * 0.5, object.max_scale * 0.9) * height_scale;
-                let yaw = r_yaw.between(0.0, 2.0 * 3.141_592_65_f32);
+                let yaw = r_yaw.between(0.0, std::f32::consts::TAU);
                 out.push(DetailInstance {
                     object: slot.id[part],
                     position: [pz * 100.0, px * 100.0, ground_z],

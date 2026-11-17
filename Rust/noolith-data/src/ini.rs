@@ -310,7 +310,7 @@ impl Ini {
             // Comments start with ';' or "//", unless inside a quoted value.
             let mut comment = line.find(';');
             if let Some(slashes) = line.find("//") {
-                if comment.map_or(true, |c| slashes < c) {
+                if comment.is_none_or(|c| slashes < c) {
                     comment = Some(slashes);
                 }
             }

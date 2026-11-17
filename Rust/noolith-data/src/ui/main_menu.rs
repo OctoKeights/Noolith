@@ -14,9 +14,9 @@ use crate::ui::xml_init;
 use crate::window_type;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::f32::consts::PI;
 use std::rc::Rc;
 
-const PI: f32 = 3.14159265;
 const DIK_UP: i32 = 0xC8;
 const DIK_DOWN: i32 = 0xD0;
 const DIK_RETURN: i32 = 0x1C;
@@ -56,6 +56,9 @@ pub enum PageId {
     None = 3,
 }
 
+/// Says whether an action (such as "kQUIT") is bound to a key (a DIK code).
+pub type IsBindedFn = Rc<dyn Fn(&str, i32) -> bool>;
+
 /// `CUIMMShniaga`'s data.
 pub struct ShniagaData {
     /// The menu music ("music\menu") and the wheel sounds, for the host to play.
@@ -65,7 +68,7 @@ pub struct ShniagaData {
     pub wheel_click: RefCell<String>,
     /// Keys: quit (back) and the UI move and accept actions, from the host's
     /// bindings.
-    pub is_binded: RefCell<Option<Rc<dyn Fn(&str, i32) -> bool>>>,
+    pub is_binded: RefCell<Option<IsBindedFn>>,
     view: Wnd,
     shniaga: Wnd,
     magnifier: Wnd,
@@ -596,6 +599,11 @@ impl MMShniaga {
 
 // ---- MainMenu ----
 
+/// Makes a start dialog, or gives `None` when the scripts can't.
+pub type StartDialogFn = Rc<dyn Fn() -> Option<Wnd>>;
+/// Frees a start dialog made by a [`StartDialogFn`].
+pub type FreeDialogFn = Rc<dyn Fn(&Wnd)>;
+
 /// `CMainMenu`: owns the dialogs of the menu. The start dialog comes from the
 /// host (the scripts' `main_menu` class). `activate(true)` shows it, and
 /// `activate(false)` hides it and hands the frame back to the game. The host
@@ -606,9 +614,9 @@ pub struct MainMenu {
     pub holder: Rc<DialogHolder>,
     /// Makes the start dialog (a new one each activation, as `ReloadUI` does), or
     /// `None` when the scripts can't.
-    pub create_start_dialog: RefCell<Option<Rc<dyn Fn() -> Option<Wnd>>>>,
+    pub create_start_dialog: RefCell<Option<StartDialogFn>>,
     /// Frees a start dialog made above (the script side owns it).
-    pub destroy_start_dialog: RefCell<Option<Rc<dyn Fn(&Wnd)>>>,
+    pub destroy_start_dialog: RefCell<Option<FreeDialogFn>>,
     pub version: RefCell<String>,
     start_dialog: RefCell<Option<Wnd>>,
     active: Cell<bool>,

@@ -795,6 +795,9 @@ impl DrawList {
 /// not).
 pub type TextureSize = dyn Fn(&str) -> Vec2;
 
+/// Plays a UI sound by its path, without an extension.
+pub type UiSoundFn = Box<dyn Fn(&str)>;
+
 /// The context the windows share: resources, the cursor and clock the host sets
 /// each frame, and the draw list and sounds the windows produce. One per script
 /// engine.
@@ -825,7 +828,7 @@ pub struct Context {
     pub draw: DrawList,
     /// Plays a sound, such as "ui\ui_btn_click" (a sound path without an
     /// extension).
-    pub play_sound: Option<Box<dyn Fn(&str)>>,
+    pub play_sound: Option<UiSoundFn>,
     /// The main menu's music (`menu_sound` of ui_mm_main.xml: "music\menu", sound
     /// paths without an extension), for the host to play one after another while
     /// the menu is up. `random` picks them in any order.

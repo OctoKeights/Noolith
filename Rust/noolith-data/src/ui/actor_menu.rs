@@ -717,17 +717,24 @@ struct SocMode {
     bag: Part,
 }
 
+/// Shows a HUD message: the text's id and the message's.
+pub type MessageFn = Rc<dyn Fn(&str, &str)>;
+/// Plays a sound by its path, without an extension.
+pub type SoundFn = Rc<dyn Fn(&str)>;
+/// Gives an item dropped out of the inventory to the world.
+pub type DropFn = Rc<dyn Fn(&Item)>;
+
 /// `CUIActorMenu`'s data.
 pub struct ActorMenuData {
     /// A deal that can't be made: the text's id and the HUD message's
     /// ("not_enough_money_actor", "not_enough_money_mine").
-    pub show_message: RefCell<Option<Rc<dyn Fn(&str, &str)>>>,
+    pub show_message: RefCell<Option<MessageFn>>,
     /// A sound for the host to play, such as "interface\inv_slot" (a sound path
     /// without an extension).
-    pub play_sound: RefCell<Option<Rc<dyn Fn(&str)>>>,
+    pub play_sound: RefCell<Option<SoundFn>>,
     /// An item dropped out of the inventory (as it was: its rounds, condition), for
     /// the world.
-    pub on_drop: RefCell<Option<Rc<dyn Fn(&Item)>>>,
+    pub on_drop: RefCell<Option<DropFn>>,
     /// The inventory key (a DIK code), which closes it too.
     pub inventory_key: Cell<i32>,
     actor: RefCell<Option<ActorRef>>,
@@ -1803,15 +1810,13 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
             to_belt(this, &item);
         }
         TRASH_LIST => drop_item(this, &item, false),
-        QUICK_LIST => {
-            if info.kind == ItemKind::Eatable {
-                let q = quick_slot_at(d, cursor);
-                if q >= 0 {
-                    clear_quick_slots(&actor, &section);
-                    actor.borrow_mut().quick_slots[q as usize] = section;
-                    play_action_sound(this, "slot");
-                    d.dirty.set(true);
-                }
+        QUICK_LIST if info.kind == ItemKind::Eatable => {
+            let q = quick_slot_at(d, cursor);
+            if q >= 0 {
+                clear_quick_slots(&actor, &section);
+                actor.borrow_mut().quick_slots[q as usize] = section;
+                play_action_sound(this, "slot");
+                d.dirty.set(true);
             }
         }
         _ => {}
@@ -2004,11 +2009,9 @@ fn on_property(this: &dyn Window) {
             use_item(this, &item);
         }
         msg::INVENTORY_DROP_ACTION => drop_item(this, &item, properties.clicked_data() != 0),
-        msg::INVENTORY_UNLOAD_MAGAZINE => {
-            if actor.borrow_mut().unload(Some(&item)) {
-                play_action_sound(this, "detach");
-                d.dirty.set(true);
-            }
+        msg::INVENTORY_UNLOAD_MAGAZINE if actor.borrow_mut().unload(Some(&item)) => {
+            play_action_sound(this, "detach");
+            d.dirty.set(true);
         }
         _ => {}
     }

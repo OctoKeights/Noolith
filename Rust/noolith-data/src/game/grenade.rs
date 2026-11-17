@@ -331,15 +331,11 @@ pub fn grenade_blast(
         + 2.0 * params.up_throw_factor * dir[1])
         .sqrt();
     dir[1] += params.up_throw_factor;
-    for i in 0..3 {
-        hit.direction[i] = if lifted > 1e-6 {
-            dir[i] / lifted
-        } else if i == 1 {
-            1.0
-        } else {
-            0.0
-        };
-    }
+    hit.direction = if lifted > 1e-6 {
+        dir.map(|d| d / lifted)
+    } else {
+        [0.0, 1.0, 0.0]
+    };
     hit
 }
 

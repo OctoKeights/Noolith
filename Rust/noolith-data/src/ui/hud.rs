@@ -407,7 +407,7 @@ fn draw_crosshair(d: &HudData) {
     let (cx, cy) = (width * 0.5, height * 0.5);
     // `SetDispersion`: the spread at the near plane (0.2 m) through the projection,
     // in screen widths.
-    let tan_half = (clamp_f32(view_fov, 10.0, 170.0) * 3.14159265 / 360.0).tan();
+    let tan_half = (clamp_f32(view_fov, 10.0, 170.0) * std::f32::consts::PI / 360.0).tan();
     let radius_pixels =
         (0.2 * actor.weapon.current_dispersion().sin() / tan_half).abs() * width * 0.5;
     let (min_radius, max_radius) = (d.min_radius.get(), d.max_radius.get());

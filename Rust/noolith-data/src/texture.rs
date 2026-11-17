@@ -579,12 +579,11 @@ pub fn read_thm(file: &[u8]) -> Option<TextureParams> {
                     params.material = Some(u32_at(p, 0) as f32 + f32::from_bits(u32_at(p, 4)));
                 }
             }
-            BUMP => {
+            BUMP
                 // float virtual height, u32 mode (2 = use, 3 = use parallax) and name.
-                if size >= 8 && (u32_at(p, 4) == 2 || u32_at(p, 4) == 3) {
+                if size >= 8 && (u32_at(p, 4) == 2 || u32_at(p, 4) == 3) => {
                     params.bump_name = read_string(&p[8..], size - 8).0;
                 }
-            }
             _ => {}
         }
         o += 8 + size;

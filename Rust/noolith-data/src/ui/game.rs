@@ -63,7 +63,7 @@ pub struct GameUi {
     /// False with the HUD off (the hide_hud console command, cinematics).
     pub hud_visible: Cell<bool>,
     /// An item thrown out of the inventory, for the world (its section).
-    pub on_drop_item: RefCell<Option<Rc<dyn Fn(&Item)>>>,
+    pub on_drop_item: RefCell<Option<crate::ui::actor_menu::DropFn>>,
     /// kUSE (the use key): pick up what the player looks at, open a box, or talk
     /// (the host decides).
     pub on_use: Callback,

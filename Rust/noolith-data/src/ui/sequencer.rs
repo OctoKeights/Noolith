@@ -42,28 +42,37 @@ fn read_child(
     }
 }
 
+/// Is given a name: a script function's, a sound's or a PDA section's.
+pub type NameFn = Rc<dyn Fn(&str)>;
+/// Answers a question about a name, such as a script function's.
+pub type NameTestFn = Rc<dyn Fn(&str) -> bool>;
+/// Is given a script function's name and how far the item is (0..1).
+pub type FrameFn = Rc<dyn Fn(&str, f32)>;
+/// Returns the length in seconds of a sound or a film, by its name.
+pub type LengthFn = Rc<dyn Fn(&str) -> f32>;
+
 /// What the sequencer asks of whoever runs it.
 #[derive(Default)]
 pub struct SequencerHost {
     /// Runs a script function an item names, such as "xr_effects.something".
-    pub call: Option<Rc<dyn Fn(&str)>>,
+    pub call: Option<NameFn>,
     /// `function_check_start`: false skips the item.
-    pub check: Option<Rc<dyn Fn(&str) -> bool>>,
+    pub check: Option<NameTestFn>,
     /// `function_on_frame`, with how far the item is (0..1).
-    pub frame: Option<Rc<dyn Fn(&str, f32)>>,
+    pub frame: Option<FrameFn>,
     /// Plays a 2D sound (a film's may be "<name>_l" and "<name>_r"), and returns
     /// its length in seconds, or 0 if it isn't there.
-    pub play_sound: Option<Rc<dyn Fn(&str) -> f32>>,
-    pub stop_sound: Option<Rc<dyn Fn(&str)>>,
+    pub play_sound: Option<LengthFn>,
+    pub stop_sound: Option<NameFn>,
     /// Returns a film's length in seconds by its texture's name, or 0 if it can't
     /// be played.
-    pub video_length: Option<Rc<dyn Fn(&str) -> f32>>,
+    pub video_length: Option<LengthFn>,
     /// Pauses the game, or not, while an item asks for it.
     pub pause: Option<Rc<dyn Fn(bool)>>,
     pub paused: Option<Rc<dyn Fn() -> bool>>,
     /// A simple item's `pda_section` ("pda_map", "pda_tasks", ...): the PDA opens
     /// there, and empty closes it.
-    pub show_pda: Option<Rc<dyn Fn(&str)>>,
+    pub show_pda: Option<NameFn>,
     /// Returns whether the game's windows are over the screen (the item's own
     /// window hides under them).
     pub game_window_shown: Option<Rc<dyn Fn() -> bool>>,

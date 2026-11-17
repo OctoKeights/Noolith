@@ -184,6 +184,9 @@ struct SlideWindow {
     tris: u16,
 }
 
+/// A tree visual's geometry and shader, which its instances share.
+type TreeKey = (u32, u32, u32, u32, u32, u32, u16);
+
 fn type_size(kind: u8) -> u32 {
     match kind {
         T_FLOAT1 => 4,
@@ -252,8 +255,8 @@ fn read_element(p: &[u8], kind: u8, out: &mut [f32; 4]) {
             out[1] = f32::from(s16(1));
         }
         T_SHORT4 => {
-            for i in 0..4 {
-                out[i] = f32::from(s16(i));
+            for (i, v) in out.iter_mut().enumerate().take(4) {
+                *v = f32::from(s16(i));
             }
         }
         T_SHORT2N => {
@@ -261,8 +264,8 @@ fn read_element(p: &[u8], kind: u8, out: &mut [f32; 4]) {
             out[1] = f32::from(s16(1)) / 32767.0;
         }
         T_SHORT4N => {
-            for i in 0..4 {
-                out[i] = f32::from(s16(i)) / 32767.0;
+            for (i, v) in out.iter_mut().enumerate().take(4) {
+                *v = f32::from(s16(i)) / 32767.0;
             }
         }
         T_USHORT2N => {
@@ -270,8 +273,8 @@ fn read_element(p: &[u8], kind: u8, out: &mut [f32; 4]) {
             out[1] = f32::from(u16(1)) / 65535.0;
         }
         T_USHORT4N => {
-            for i in 0..4 {
-                out[i] = f32::from(u16(i)) / 65535.0;
+            for (i, v) in out.iter_mut().enumerate().take(4) {
+                *v = f32::from(u16(i)) / 65535.0;
             }
         }
         T_FLOAT16_2 => {
@@ -279,8 +282,8 @@ fn read_element(p: &[u8], kind: u8, out: &mut [f32; 4]) {
             out[1] = half(u16(1));
         }
         T_FLOAT16_4 => {
-            for i in 0..4 {
-                out[i] = half(u16(i));
+            for (i, v) in out.iter_mut().enumerate().take(4) {
+                *v = half(u16(i));
             }
         }
         _ => {}
@@ -301,7 +304,7 @@ fn normalize3(v: &mut [f32; 3]) {
 /// there is, so as 0.
 fn color_byte(f: f32) -> u8 {
     let v = f * 255.0;
-    if !(v.abs() < 9_223_372_036_854_775_808.0) {
+    if v.is_nan() || v.abs() >= 9_223_372_036_854_775_808.0 {
         return 0;
     }
     (v.round() as i64).clamp(0, 255) as u8
@@ -342,11 +345,9 @@ fn decode_vertex(vb: &VertexBuffer, index: u32, tree: bool) -> NmeshVertex {
                     has_tc1 = true;
                 }
             }
-            U_COLOR => {
-                if e.usage_index == 0 {
-                    read_element(p, e.kind, &mut col);
-                    has_color = true;
-                }
+            U_COLOR if e.usage_index == 0 => {
+                read_element(p, e.kind, &mut col);
+                has_color = true;
             }
             _ => {}
         }
@@ -711,7 +712,9 @@ pub fn read_level(
 
     // Visuals.
     let mut cells: BTreeMap<(i32, i32), Mesh> = BTreeMap::new();
-    let mut tree_index: HashMap<(u32, u32, u32, u32, u32, u32, u16), usize> = HashMap::new();
+    // A tree's geometry (vertex buffer, base, count, index buffer, start,
+    // triangles) and shader, to the group of that tree.
+    let mut tree_index: HashMap<TreeKey, usize> = HashMap::new();
     let visuals = root.require_chunk(FSL_VISUALS, "visuals")?;
     let visual_chunks = numbered_chunks(&visuals);
     let no_material = MeshMaterial::default();
