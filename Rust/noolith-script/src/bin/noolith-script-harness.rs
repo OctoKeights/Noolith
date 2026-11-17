@@ -29,6 +29,8 @@
 //!   print what it returns.
 //! - `--lua <code>`: run Lua at the end, and print what it returns.
 
+#![forbid(unsafe_code)]
+
 #[cfg(has_luajit)]
 mod harness {
     use noolith_data::ui::hud::HudExt;

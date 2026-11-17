@@ -330,6 +330,8 @@
 //!     and after them) at 121 times, and a made-up .ppe through the same
 //! ```
 
+#![forbid(unsafe_code)]
+
 use noolith_data::action_planner::{
     ActionBehaviour, ActionPlanner, PlannerAction, PlannerEvaluator, WorldProperty, WorldState,
 };
