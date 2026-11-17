@@ -301,6 +301,7 @@ fn the_players_game_through_the_interface() {
             "main menu 1 active 1 cursor 1 mouse taken 1",
             "then active 0",
             "key kESCAPE 1, game time 1",
+            ": counted 1, by id 1, sane 1",
             "after the engine: actor 1",
             "attached to the next 1",
             "done",

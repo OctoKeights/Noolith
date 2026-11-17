@@ -251,6 +251,22 @@ int main(int argc, char** argv)
     std::printf("main menu %d active %d cursor %d mouse taken %d, music %zu tracks, then active %d\n", menu, active, cursor, moved, music, noolith_engine_is_main_menu_active(engine));
     std::printf("key kESCAPE %d, game time %d\n", noolith_key_from_name(noolith_str("kESCAPE")), noolith_engine_game_time(engine) > 0);
 
+    // The monsters walking the level, in order of their ids (none near the start of Zaton in
+    // these few seconds: what is checked is that what comes is whole).
+    struct Poses
+    {
+        size_t seen = 0;
+        int last = -1;
+        bool ordered = true, sane = true;
+    } poses;
+    const size_t poseCount = noolith_engine_each_creature_pose(engine, [](void* user, const NoolithCreaturePose* pose) {
+        Poses& p = *static_cast<Poses*>(user);
+        ++p.seen;
+        p.ordered = p.ordered && static_cast<int>(pose->id) > p.last;
+        p.last = pose->id;
+        p.sane = p.sane && pose->movement <= 2 && pose->position[0] == pose->position[0];
+    }, &poses);
+    std::printf("creature poses %zu: counted %d, by id %d, sane %d\n", poseCount, poses.seen == poseCount, poses.ordered, poses.sane);
     noolith_game_set_ui_active(game, engine, false);
     noolith_engine_free(engine);
     // The game outlives the engine: the actor is still there, and goes to the next level's.

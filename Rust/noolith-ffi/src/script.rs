@@ -752,6 +752,39 @@ pub unsafe extern "C" fn noolith_engine_update_alife(handle: *const NoolithEngin
     })
 }
 
+/// Where an online person or monster is this frame, walking the level (X-Ray space).
+#[repr(C)]
+pub struct NoolithCreaturePose {
+    pub id: u16,
+    pub position: [f32; 3],
+    /// X-Ray's yaw (radians)
+    pub heading: f32,
+    /// 0 standing, 1 walking, 2 running
+    pub movement: u8,
+}
+
+pub type NoolithEachPose = Option<unsafe extern "C" fn(user: *mut c_void, pose: *const NoolithCreaturePose)>;
+
+/// The online people and monsters where they are this frame (Engine::CreaturePoses), by id;
+/// how many. None before a game has started.
+///
+/// # Safety
+/// As [`noolith_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_each_creature_pose(handle: *const NoolithEngine, each: NoolithEachPose, user: *mut c_void) -> usize {
+    with(handle, 0, |_, e| {
+        let Some(alife) = e.alife() else { return Ok(0) };
+        let poses = alife.online_poses();
+        if let Some(each) = each {
+            for p in &poses {
+                let pose = NoolithCreaturePose { id: p.id, position: [p.position.x, p.position.y, p.position.z], heading: p.heading, movement: p.movement };
+                each(user, &pose);
+            }
+        }
+        Ok(poses.len())
+    })
+}
+
 /// A person or monster of the simulation coming onto the level or leaving it.
 #[repr(C)]
 pub struct NoolithALifeSwitch {

@@ -227,6 +227,19 @@ bool noolith_engine_object_running(const NoolithEngine* engine, uint16_t id);
 /* The simulation's frame. */
 void noolith_engine_update_alife(const NoolithEngine* engine, uint32_t delta_ms);
 
+/* Where an online person or monster is this frame, walking the level. */
+typedef struct NoolithCreaturePose
+{
+    uint16_t id;
+    float position[3];
+    float heading;      /* X-Ray's yaw (radians) */
+    uint8_t movement;   /* 0 standing, 1 walking, 2 running */
+} NoolithCreaturePose;
+typedef void (*NoolithEachPose)(void* user, const NoolithCreaturePose* pose);
+/* The online people and monsters where they are this frame, by id; how many. None before a
+   game has started. */
+size_t noolith_engine_each_creature_pose(const NoolithEngine* engine, NoolithEachPose each, void* user);
+
 /* A person or monster of the simulation coming onto the level or leaving it. */
 typedef struct NoolithALifeSwitch
 {
