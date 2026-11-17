@@ -1,9 +1,9 @@
 //! The quantisation parameters of the setup header and the tables made from
 //! them: the port of libtheora's `dequant.c` and `quant.c`.
 
-use crate::bitpack::PackBuf;
-use crate::internal::{oc_ilog, OC_FZIG_ZAG};
 use crate::TH_EBADHEADER;
+use crate::bitpack::PackBuf;
+use crate::internal::{OC_FZIG_ZAG, oc_ilog};
 
 /// A set of quantisation matrices over a range of quality indices
 /// (`th_quant_ranges`): `nranges` ranges whose sizes sum to 63, with `nranges +
