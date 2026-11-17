@@ -365,6 +365,7 @@ bool noolith_engine_start_tutorial(const NoolithEngine* engine, NoolithStr name)
 void noolith_engine_execute_console(const NoolithEngine* engine, NoolithStr command);
 /* The game's UI on (the HUD; the dialogs the scripts open go to it) or off. */
 void noolith_engine_set_game_ui_active(const NoolithEngine* engine, bool active);
+bool noolith_engine_game_ui_active(const NoolithEngine* engine);
 
 /* The level's objects, by their ids. */
 typedef struct NoolithObjectSpawn

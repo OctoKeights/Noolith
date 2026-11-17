@@ -1103,6 +1103,15 @@ pub unsafe extern "C" fn noolith_engine_set_game_ui_active(handle: *const Noolit
     })
 }
 
+/// Whether the game's UI is on (a level being played).
+///
+/// # Safety
+/// As [`noolith_engine_new`].
+#[no_mangle]
+pub unsafe extern "C" fn noolith_engine_game_ui_active(handle: *const NoolithEngine) -> bool {
+    with(handle, false, |_, e| Ok(e.is_game_ui_active()))
+}
+
 /// A rectangle (x1, y1 the top left; x2, y2 the bottom right).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
