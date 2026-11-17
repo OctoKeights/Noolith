@@ -1,18 +1,22 @@
-//! The inventory's drag and drop lists (the port of
-//! `Converter/NoolithData/src/Ui/UiDragDrop.cpp`; OpenXRay xrGame/ui/UIDragDropListEx,
-//! UICellItem, UICellContainer): a grid of cells holding cell items of their grid size (similar
-//! ones grouped with a count), placed in the first free room or where dropped, scrolling when
-//! it grows; an item dragged from one list and dropped on another or on itself.
+//! The inventory's drag and drop lists. The port of
+//! `Converter/NoolithData/src/Ui/UiDragDrop.cpp` (OpenXRay
+//! xrGame/ui/UIDragDropListEx, UICellItem and UICellContainer).
 //!
-//! A cell item's own virtual methods (`equal_to`, `update_item_text`, `condition_value`,
-//! `draw_icon`) are in the [`Window`] trait with the others. A list holds its items as its
-//! container's children; a group's root holds the grouped ones. The item being dragged, the
-//! list under it and the item the button went down on are the thread's, as they are the
-//! program's in the C++.
+//! A list is a grid of cells holding cell items of their grid size (similar
+//! ones grouped with a count), placed in the first free room or where dropped,
+//! and scrolling when it grows. An item can be dragged from one list and
+//! dropped on another, or on itself.
 //!
-//! A list passes its items' events to its message target (the actor menu). A target that
-//! doesn't take one sends it on to its children (CUIWindow's own `send_message`), the list
-//! among them: the list lets an event it is passing on stop there when it comes back.
+//! A cell item's own virtual methods (`equal_to`, `update_item_text`,
+//! `condition_value`, `draw_icon`) are in the [`Window`] trait with the others.
+//! A list holds its items as its container's children, and a group's root holds
+//! the grouped ones. The item being dragged, the list under it and the item the
+//! button went down on are the thread's, as they are the program's in the C++.
+//!
+//! A list passes its items' events to its message target (the actor menu). A
+//! target that doesn't take one sends it on to its children (`CUIWindow`'s own
+//! `send_message`), the list among them, and the list lets an event it is
+//! passing on stop there when it comes back.
 
 use crate::cpp::{max_f32, to_int};
 use crate::ui::controls::*;
@@ -40,9 +44,9 @@ impl Vec2i {
 thread_local! {
     static DRAG_ITEM: RefCell<Option<WeakWnd>> = const { RefCell::new(None) };
     static DRAG_TARGET: RefCell<Option<WeakWnd>> = const { RefCell::new(None) };
-    /// where in the item it was grabbed (UI units)
+    /// Where in the item it was grabbed (UI units).
     static DRAG_GRAB: Cell<Vec2> = const { Cell::new(Vec2 { x: 0.0, y: 0.0 }) };
-    /// the item the left button went down on
+    /// The item the left button went down on.
     static MOUSE_SELECTED: RefCell<Option<WeakWnd>> = const { RefCell::new(None) };
     /// actor_menu_item.xml, read once per context.
     static CELL_ITEM_XML: RefCell<(Option<Rc<XmlReader>>, Weak<RefCell<crate::ui::core::Context>>)> = RefCell::new((None, Weak::new()));
@@ -77,11 +81,11 @@ fn cell_item_xml() -> Option<Rc<XmlReader>> {
     })
 }
 
-// --- CellItem ----------------------------------------------------------------------------------
+// ---- CellItem ----
 
-/// CUICellItem's data.
+/// `CUICellItem`'s data.
 pub struct CellItemData {
-    /// what it stands for (a game item)
+    /// What it stands for (a game item).
     pub data: RefCell<Option<Rc<dyn Any>>>,
     pub grid_size: Cell<Vec2i>,
     pub selected: Cell<bool>,
@@ -109,7 +113,7 @@ impl Default for CellItemData {
     }
 }
 
-/// CUICellItem's methods that are not virtual.
+/// `CUICellItem`'s methods that are not virtual.
 pub trait CellItemExt: Window {
     fn ci(&self) -> &CellItemData {
         data::<CellItemData>(self.as_window())
@@ -136,11 +140,12 @@ pub trait CellItemExt: Window {
         self.update_item_text();
     }
 
-    /// Takes a grouped one out (needed, or the last); the data moves so that `needed` stays
-    /// this one's.
+    /// Takes a grouped one out (`needed`, or the last). The data moves so that
+    /// `needed` stays this one's.
     fn pop_child(&self, needed: Option<&dyn Window>) -> Option<Wnd> {
         let popped = self.ci().childs.borrow_mut().pop()?;
-        // The one popped carries the data asked for; this one keeps standing for the rest.
+        // The one popped carries the data asked for, and this one keeps standing for
+        // the rest.
         match needed {
             Some(needed) => {
                 if !popped.is(needed) {
@@ -176,7 +181,8 @@ pub trait CellItemExt: Window {
         count.show(!text.is_empty());
     }
 
-    /// The count's static (cell_item_text of actor_menu_item.xml) and the condition bar.
+    /// Makes the count's static (`cell_item_text` of actor_menu_item.xml) and the
+    /// condition bar.
     fn init_decorations(&self) {
         let Some(xml) = cell_item_xml() else { return };
         let this = self.as_window();
@@ -204,7 +210,7 @@ pub trait CellItemExt: Window {
 
 impl<T: Window + ?Sized> CellItemExt for T {}
 
-/// What CellItem's constructor does to its base.
+/// Does what `CellItem`'s constructor does to its base.
 pub fn cell_item_construct(this: &dyn Window) {
     this.set_stretch_texture(true);
 }
@@ -313,7 +319,7 @@ pub fn cell_item_update(this: &dyn Window) {
         -1.0
     };
     if c >= 0.0 {
-        // Under the item, as CUICellItem::UpdateConditionProgressBar places it.
+        // Under the item, as `CUICellItem::UpdateConditionProgressBar` places it.
         let mut cells = ci.grid_size.get();
         if owner
             .as_ref()
@@ -342,7 +348,8 @@ pub fn cell_item_draw_icon(this: &dyn Window, rect: &Rect, turned: bool, color: 
     }
     let quad = {
         let item = st.item.borrow();
-        // CUICellItem: heading 90 degrees about the bottom left: the top of the icon to the left
+        // `CUICellItem`: a heading of 90 degrees about the bottom left, so the top of
+        // the icon is to the left.
         DrawQuad {
             texture: item.texture().to_string(),
             texels: item.texture_rect(),
@@ -365,7 +372,8 @@ pub fn cell_item_draw(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUICellItem: an item's icon in a list, with the similar ones it groups (shown as "xN").
+    /// `CUICellItem`: an item's icon in a list, with the similar ones it groups
+    /// (shown as "xN").
     pub struct CellItem { st: StaticData, ci: CellItemData }
     draw => cell_item_draw,
     update => cell_item_update,
@@ -385,19 +393,19 @@ impl CellItem {
     }
 }
 
-// --- DragDropList ------------------------------------------------------------------------------
+// ---- DragDropList ----
 
 fn container_draw(_this: &dyn Window) {
-    // the list draws the cells and the items
+    // The list draws the cells and the items.
 }
 
 window_type! {
-    /// CUICellContainer: the window the items are children of (it scrolls).
+    /// `CUICellContainer`: the window the items are children of (it scrolls).
     pub struct CellContainer {}
     draw => container_draw,
 }
 
-/// CUIDragDropListEx's data.
+/// `CUIDragDropListEx`'s data.
 pub struct DragDropListData {
     pub auto_grow: Cell<bool>,
     pub grouping: Cell<bool>,
@@ -406,15 +414,16 @@ pub struct DragDropListData {
     pub always_show_scroll: Cell<bool>,
     pub condition_bar: Cell<bool>,
     pub virtual_cells: Cell<bool>,
-    /// 0 left, 1 centre, 2 right
+    /// 0 for left, 1 centre and 2 right.
     pub virtual_align_x: Cell<i32>,
     pub virtual_align_y: Cell<i32>,
     pub back_color: Cell<Color>,
-    /// Shown behind the cells while an item that fits is dragged (the slots' _highlight
-    /// statics), one per cell spacing apart.
+    /// Shown behind the cells while an item that fits is dragged (the slots'
+    /// _highlight statics), one per cell spacing apart.
     pub highlighter: RefCell<Option<Wnd>>,
     pub highlighter_spacing: Cell<Vec2>,
-    /// Drawn over the cells past the capacity up to max_capacity (the belt's locked cells).
+    /// Drawn over the cells past the capacity, up to `max_capacity` (the belt's
+    /// locked cells).
     pub blocker: RefCell<Option<Wnd>>,
     pub blocker_spacing: Cell<Vec2>,
     pub max_capacity: Cell<Vec2i>,
@@ -424,9 +433,9 @@ pub struct DragDropListData {
     cell_spacing: Cell<Vec2i>,
     capacity: Cell<Vec2i>,
     start_capacity: Cell<Vec2i>,
-    /// capacity.x * capacity.y, the item covering each
+    /// capacity.x * capacity.y, with the item covering each.
     cells: RefCell<Vec<Option<Wnd>>>,
-    /// an item's event is with the message target now
+    /// True while an item's event is with the message target.
     forwarding: Cell<bool>,
 }
 
@@ -468,7 +477,7 @@ impl Default for DragDropListData {
     }
 }
 
-/// What DragDropList's constructor does to its base.
+/// Does what `DragDropList`'s constructor does to its base.
 pub fn drag_drop_list_construct(this: &dyn Window) {
     let d = data::<DragDropListData>(this);
     d.container.set_auto_delete(true);
@@ -521,7 +530,7 @@ fn reinit_size(this: &dyn Window) {
     reinit_scroll(this);
 }
 
-/// absolute
+/// Absolute.
 fn client_area(this: &dyn Window) -> Rect {
     let d = data::<DragDropListData>(this);
     let mut r = this.get_absolute_rect();
@@ -531,7 +540,7 @@ fn client_area(this: &dyn Window) -> Rect {
     r
 }
 
-/// the grid size as placed (turned for vertical lists)
+/// The grid size as placed (turned for vertical lists).
 fn item_cells(d: &DragDropListData, item: &dyn Window) -> Vec2i {
     let mut s = item.ci().grid_size.get();
     if d.vertical_placement.get() {
@@ -649,13 +658,13 @@ fn find_similar(d: &DragDropListData, item: &dyn Window) -> Option<Wnd> {
         .find(|c| !c.is(item) && c.equal_to(Some(item)))
 }
 
-/// CUIDragDropListEx's methods that are not virtual.
+/// `CUIDragDropListEx`'s methods that are not virtual.
 pub trait DragDropListExt: Window {
     fn ddl(&self) -> &DragDropListData {
         data::<DragDropListData>(self.as_window())
     }
 
-    // Set up (CUIXmlInit::InitDragDropListEx)
+    // Set up (`CUIXmlInit::InitDragDropListEx`).
     fn init_drag_drop_list(&self, pos: Vec2, size: Vec2) {
         let d = self.ddl();
         self.set_wnd_pos(pos);
@@ -687,7 +696,7 @@ pub trait DragDropListExt: Window {
 
     fn set_cells_capacity(&self, c: Vec2i) {
         let d = self.ddl();
-        // Keep what's placed: the grid grows (rows are added at the bottom).
+        // Keep what's placed: the grid grows, and rows are added at the bottom.
         let old = std::mem::take(&mut *d.cells.borrow_mut());
         let old_cap = d.capacity.get();
         let capacity = Vec2i::new(c.x.max(0), c.y.max(0));
@@ -714,8 +723,9 @@ pub trait DragDropListExt: Window {
         self.ddl().capacity.get()
     }
 
-    // Items
-    /// Anywhere it fits (grouped with a similar one when grouping), growing if it can.
+    // Items.
+    /// Places an item anywhere it fits (grouped with a similar one when grouping),
+    /// growing if it can.
     fn set_cell_item(&self, item: &Wnd) {
         let this = self.as_window();
         let d = self.ddl();
@@ -726,12 +736,13 @@ pub trait DragDropListExt: Window {
                 return;
             }
         }
-        // No room: it goes on top of the first cell rather than nowhere.
+        // With no room, it goes on top of the first cell rather than nowhere.
         let pos = find_free_cell(this, item_cells(d, &**item)).unwrap_or_default();
         place_item_at_pos(this, item, pos);
     }
 
-    /// At the cell under a point (UI space), when custom placement allows it and there's room.
+    /// Places an item at the cell under a point (UI space), when custom placement
+    /// allows it and there's room.
     fn set_cell_item_at(&self, item: &Wnd, abs_pos: Vec2) {
         let d = self.ddl();
         if d.custom_placement.get() && !d.virtual_cells.get() {
@@ -769,11 +780,11 @@ pub trait DragDropListExt: Window {
         false
     }
 
-    /// Out of the list (a grouped one comes out of its group unless force_root). The item's
-    /// still alive.
+    /// Takes an item out of the list (a grouped one comes out of its group unless
+    /// `force_root`). The item is still alive.
     fn remove_cell_item(&self, item: &dyn Window, force_root: bool) -> Option<Wnd> {
         let d = self.ddl();
-        // One of a group: it comes out of the group.
+        // One of a group comes out of the group.
         for root in d.container.children() {
             if root.has_child(item) {
                 return root.pop_child(Some(item));
@@ -823,7 +834,7 @@ pub trait DragDropListExt: Window {
         self.ddl().container.children().get(index).cloned()
     }
 
-    /// The item or a group holding it is in this list.
+    /// Returns whether the item, or a group holding it, is in this list.
     fn is_owner(&self, item: &dyn Window) -> bool {
         self.ddl()
             .container
@@ -832,7 +843,7 @@ pub trait DragDropListExt: Window {
             .any(|c| c.is(item) || c.has_child(item))
     }
 
-    /// Every item in the list, groups opened up.
+    /// Returns every item in the list, with groups opened up.
     fn all_items(&self) -> Vec<Wnd> {
         let mut out = Vec::new();
         for c in self.ddl().container.children() {
@@ -900,7 +911,8 @@ pub fn drag_drop_list_update(this: &dyn Window) {
     }
 }
 
-/// A static drawn once (virtual cells) or once per cell, spacing apart (CUICellContainer::Draw).
+/// Draws a static once (virtual cells), or once per cell, `spacing` apart
+/// (`CUICellContainer::Draw`).
 fn draw_per_cell(d: &DragDropListData, s: &Wnd, spacing: Vec2, x1: i32, x2: i32, y1: i32, y2: i32) {
     if d.virtual_cells.get() {
         s.draw();
@@ -939,7 +951,8 @@ pub fn drag_drop_list_draw(this: &dyn Window) {
         );
     }
 
-    // The cells (ui\ui_grid: four states side by side), the selected item's lighter.
+    // The cells (ui\ui_grid: four states side by side), and the selected item's
+    // lighter.
     let back_color = d.back_color.get();
     if (back_color >> 24) > 0 && capacity.x > 0 && capacity.y > 0 {
         let cr = d.container.get_absolute_rect();
@@ -1066,13 +1079,14 @@ pub fn drag_drop_list_send_message(
         d.container.set_wnd_pos(scroll_offset(d));
         return;
     }
-    // Its items' events go to whoever handles the list (the actor menu), with the item as
-    // sender; anything else is CUIWindow's broadcast to the children.
+    // Its items' events go to whoever handles the list (the actor menu), with the
+    // item as sender. Anything else is `CUIWindow`'s broadcast to the children.
     if sender.is_some_and(|s| {
         try_data::<CellItemData>(s).is_some() && s.owner_list().is_some_and(|o| o.is(this))
     }) {
-        // Handed back while it is being passed on (a target that doesn't take it sends it on to
-        // its children, this list among them): it stops here, or it would go round without end.
+        // Handed back while it is being passed on (a target that doesn't take it sends
+        // it on to its children, this list among them): it stops here, or it would go
+        // round without end.
         if d.forwarding.get() {
             return;
         }
@@ -1087,7 +1101,7 @@ pub fn drag_drop_list_send_message(
 }
 
 window_type! {
-    /// CUIDragDropListEx with its CUICellContainer.
+    /// `CUIDragDropListEx` with its `CUICellContainer`.
     pub struct DragDropList { ddl: DragDropListData }
     draw => drag_drop_list_draw,
     update => drag_drop_list_update,
@@ -1107,7 +1121,8 @@ impl DragDropList {
     }
 }
 
-// The item being dragged (one at a time), where it was grabbed, and the list under it.
+// The item being dragged (one at a time), where it was grabbed, and the list
+// under it.
 
 pub fn drag_item() -> Option<Wnd> {
     held(&DRAG_ITEM)
@@ -1131,7 +1146,8 @@ pub fn end_drag() {
     hold(&MOUSE_SELECTED, None);
 }
 
-/// Follows the cursor: the list under it (from candidates) becomes the target.
+/// Follows the cursor, and the list under it (from `candidates`) becomes the
+/// target.
 pub fn update_drag(candidates: &[Wnd]) {
     if held(&DRAG_ITEM).is_none() {
         return;
@@ -1153,7 +1169,8 @@ pub fn draw_drag_item() {
     let Some(cursor) = with_ui(|ui| ui.cursor) else {
         return;
     };
-    // CUIDragItem: the icon at the cursor, the way it was grabbed, a little see-through.
+    // `CUIDragItem`: the icon at the cursor, the way it was grabbed, a little
+    // see-through.
     let turned = item
         .owner_list()
         .is_some_and(|from| from.ddl().vertical_placement.get());
@@ -1172,7 +1189,7 @@ pub fn draw_drag_item() {
     );
 }
 
-/// CUIXmlInit::InitDragDropListEx (`xml_init::init_drag_drop_list`).
+/// `CUIXmlInit::InitDragDropListEx` (`xml_init::init_drag_drop_list`).
 pub fn init_drag_drop_list(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
     let Some(node) = xml.navigate_to_node(path, index) else {
         return false;
@@ -1233,7 +1250,7 @@ pub fn init_drag_drop_list(xml: &XmlReader, path: &str, index: i32, w: &dyn Wind
         ));
     }
     d.back_color.set(xml_init::get_color_of(xml, node, WHITE));
-    // the scroll, now the size and flags are known
+    // The scroll, now that the size and flags are known.
     w.set_cells_capacity(w.cells_capacity());
     true
 }
@@ -1282,8 +1299,8 @@ mod tests {
                 && bag.get_parent().is_some_and(|p| p.is(&*root)),
             "a control is its parent's to delete when it has one"
         );
-        // (The lists' events go to the root, a plain window, which hands them back down: the
-        // lists stop them there.)
+        // The lists' events go to the root, a plain window, which hands them back down,
+        // and the lists stop them there.
         assert!(
             bag.ddl().auto_grow.get()
                 && bag.ddl().grouping.get()
@@ -1331,8 +1348,8 @@ mod tests {
         let count = a.children()[0].clone();
         assert!(count.is_shown() && count.get_text() == "x3");
 
-        // One of the group taken out: the one asked for comes out as the last child, with the
-        // data swapped so that it is still the one asked for.
+        // One of the group taken out: the one asked for comes out as the last child,
+        // with the data swapped so that it is still the one asked for.
         let got = bag.remove_cell_item(&*b, false).unwrap();
         assert!(
             got.is(&*c)
@@ -1345,7 +1362,8 @@ mod tests {
         let got = bag.remove_cell_item(&*a, false).unwrap();
         assert!(got.is(&*b) && number(&got) == 1 && number(&a) == 3 && !count.is_shown());
 
-        // The slot has room for four cells: the wide one doesn't fit, a small one does.
+        // The slot has room for four cells: the wide one doesn't fit, and a small one
+        // does.
         assert!(
             !slot.can_set_item(Some(&*wide))
                 && slot.can_set_item(Some(&*b))
@@ -1363,8 +1381,8 @@ mod tests {
             "placed where it was dropped"
         );
 
-        // Dragged: the button down on the item, the mouse moved with it down, and the list under
-        // the cursor is the target.
+        // Dragged: the button down on the item and the mouse moved with it down, and
+        // the list under the cursor is the target.
         root.update();
         ctx.borrow_mut().cursor = Vec2::new(350.0, 70.0);
         ctx.borrow_mut().mouse_down[0] = true;
@@ -1392,7 +1410,8 @@ mod tests {
             "dropped on the bag, it groups with the one there"
         );
 
-        // A list destroyed takes its items with it; a group's root takes its children.
+        // A list destroyed takes its items with it, and a group's root takes its
+        // children.
         bag.clear_all(true);
         assert!(bag.items_count() == 0 && bag.cells_capacity() == Vec2i::new(4, 2));
         window_destroy(&*root);

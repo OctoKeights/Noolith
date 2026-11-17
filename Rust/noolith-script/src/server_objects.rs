@@ -1,13 +1,17 @@
-//! The server entities (the port of `ServerObjects.h`/`ServerObjects.cpp`; OpenXRay
-//! xrServerEntities: xrServer_Object_Base.cpp, xrServer_Objects.cpp, xrServer_Objects_ALife.cpp,
-//! xrServer_Objects_ALife_Monsters.cpp, xrServer_Objects_ALife_Items.cpp,
-//! xrServer_Objects_Alife_Smartcovers.cpp): what the simulator keeps of every object of the
-//! game, and how each class reads its state from a spawn's packet.
+//! The server entities, the port of `ServerObjects.h` and `ServerObjects.cpp`
+//! (OpenXRay xrServerEntities: xrServer_Object_Base.cpp, xrServer_Objects.cpp,
+//! xrServer_Objects_ALife.cpp, xrServer_Objects_ALife_Monsters.cpp,
+//! xrServer_Objects_ALife_Items.cpp and
+//! xrServer_Objects_Alife_Smartcovers.cpp): what the simulator keeps of every
+//! object of the game, and how each class reads its state from a spawn's
+//! packet.
 //!
-//! The C++ has a class for each; here there is one `ServerObject` with the fields of all of
-//! them and its class as a `Kind`. What a class does differently is asked with the class it is
-//! asked of (`level`): the scripts reach a class's own version of a function by name
-//! (`cse_alife_dynamic_object.can_switch_offline(self)`), as C++ does with `Base::function()`.
+//! The C++ has a class for each. Here there is one `ServerObject` with the
+//! fields of all of them, and its class as a `Kind`. What a class does
+//! differently is asked with the class it is asked of (`level`): the scripts
+//! reach a class's own version of a function by name
+//! (`cse_alife_dynamic_object.can_switch_offline(self)`), as C++ does with
+//! `Base::function()`.
 
 use crate::factory::make_clsid;
 use crate::math::Fvector;
@@ -20,7 +24,8 @@ use std::rc::Rc;
 /// A server object as the simulator and the scripts share it.
 pub type ServerRef = Rc<RefCell<ServerObject>>;
 
-/// The classes, each with the name the scripts know it by and the class it is built on.
+/// The classes, each with the name the scripts know it by and the class it is
+/// built on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u16)]
 pub enum Kind {
@@ -71,7 +76,8 @@ pub enum Kind {
     AutoShotgun,
 }
 
-/// Every class, a base before what is built on it (the order they are registered in).
+/// Every class, with a base before what is built on it (the order they are
+/// registered in).
 pub const KINDS: [Kind; 45] = [
     Kind::Abstract,
     Kind::ALifeObject,
@@ -125,7 +131,7 @@ impl Kind {
         KINDS[number as usize]
     }
 
-    /// The class this one is built on.
+    /// Returns the class this one is built on.
     pub const fn parent(self) -> Option<Kind> {
         Some(match self {
             Kind::Abstract => return None,
@@ -176,7 +182,7 @@ impl Kind {
         })
     }
 
-    /// The scripts' name of the class.
+    /// Returns the scripts' name of the class.
     pub const fn lua_name(self) -> &'static str {
         match self {
             Kind::Abstract => "cse_abstract",
@@ -227,7 +233,7 @@ impl Kind {
         }
     }
 
-    /// Whether this class is `other` or built on it (C++'s dynamic_cast).
+    /// Returns whether this class is `other` or built on it (C++'s `dynamic_cast`).
     pub fn is(self, other: Kind) -> bool {
         let mut kind = Some(self);
         while let Some(k) = kind {
@@ -239,13 +245,14 @@ impl Kind {
         false
     }
 
-    /// CSE_ALifeTraderAbstract is one of its bases (people, traders, the actor).
+    /// Returns whether `CSE_ALifeTraderAbstract` is one of its bases (people,
+    /// traders, the actor).
     pub fn is_trader(self) -> bool {
         self.is(Kind::Human) || self.is(Kind::Trader) || self.is(Kind::Actor)
     }
 }
 
-// CSE_ALifeObject's flags
+// `CSE_ALifeObject`'s flags.
 pub const USE_SWITCHES: u32 = 1 << 0;
 pub const SWITCH_ONLINE: u32 = 1 << 1;
 pub const SWITCH_OFFLINE: u32 = 1 << 2;
@@ -260,7 +267,8 @@ pub const VISIBLE_FOR_MAP: u32 = 1 << 10;
 pub const USE_SMART_TERRAINS: u32 = 1 << 11;
 pub const CHECK_FOR_SEPARATOR: u32 = 1 << 12;
 
-/// The location types a creature or squad goes through (a game vertex's four numbers; 255: any).
+/// The location types a creature or squad goes through (a game vertex's four
+/// numbers; 255 for any).
 pub type TerrainMask = [u8; 4];
 
 /// A creature's or squad's way along the game graph while offline.
@@ -277,23 +285,23 @@ pub struct GraphMovement {
     pub last_update: u64,
 }
 
-/// CSE_Shape's shapes.
+/// `CSE_Shape`'s shapes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
-    /// 0 sphere, 1 box
+    /// 0 for a sphere, 1 for a box.
     pub kind: u8,
     pub sphere: [f32; 4],
     pub obb: [f32; 12],
 }
 
-/// CSE_ALifeTraderAbstract.
+/// `CSE_ALifeTraderAbstract`.
 #[derive(Clone, Debug)]
 pub struct TraderData {
     pub money: u32,
     pub specific_character: String,
     pub trader_flags: u32,
     pub character_profile: String,
-    /// NO_COMMUNITY_INDEX until its specific character says.
+    /// `NO_COMMUNITY_INDEX` until its specific character says.
     pub community_index: i32,
     pub rank: i32,
     pub reputation: i32,
@@ -321,7 +329,7 @@ impl Default for TraderData {
     }
 }
 
-/// CALifeSmartTerrainTask: where a smart terrain sends someone.
+/// `CALifeSmartTerrainTask`: where a smart terrain sends someone.
 #[derive(Clone, Debug)]
 pub struct SmartTerrainTask {
     pub game_vertex_id: u16,
@@ -331,24 +339,27 @@ pub struct SmartTerrainTask {
     pub patrol_point: u32,
 }
 
-/// A patrol path's points as a task needs them: game vertex, level vertex, position.
+/// A patrol path's points as a task needs them: game vertex, level vertex and
+/// position.
 pub type PatrolPoints = std::collections::BTreeMap<String, Vec<(u16, u32, [f32; 3])>>;
 
-/// What the server objects' constructors read (`ServerConfig`): set when the simulator is made.
+/// What the server objects' constructors read (`ServerConfig`), set when the
+/// simulator is made.
 #[derive(Default)]
 pub struct ServerConfig {
-    /// The simulator has been made: sections are read from system.ltx.
+    /// True once the simulator has been made, and sections are read from
+    /// system.ltx.
     pub ready: bool,
     /// The patrol paths of the game's all.spawn.
     pub patrols: Option<Rc<PatrolPoints>>,
 }
 
-/// A config's value without the spaces and quotes around it.
+/// Returns a config's value without the spaces and quotes around it.
 pub fn unquote(text: &str) -> String {
     text.trim_matches(|c| c == ' ' || c == '"').to_string()
 }
 
-/// C's atoi.
+/// C's `atoi`.
 pub fn atoi(text: &str) -> i32 {
     let text = text.trim_start_matches(|c: char| c == ' ' || ('\t'..='\r').contains(&c));
     let (negative, digits) = match text.as_bytes().first() {
@@ -364,7 +375,8 @@ pub fn atoi(text: &str) -> i32 {
     value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-/// setup_location_types_line: whole groups of four; nothing at all is a mask that takes anything.
+/// `setup_location_types_line`: whole groups of four. Nothing at all is a mask
+/// that takes anything.
 pub fn add_terrain_masks(masks: &mut Vec<TerrainMask>, line: &str) {
     let n = item_count(line, ',') / 4 * 4;
     if n == 0 {
@@ -393,16 +405,17 @@ fn read_ids(p: &mut NetPacket) -> Vec<u16> {
     out
 }
 
-/// A server object: the fields of every class (those a class doesn't have keep their defaults).
+/// A server object: the fields of every class. Those a class doesn't have keep
+/// their defaults.
 #[derive(Clone, Debug)]
 pub struct ServerObject {
     pub kind: Kind,
-    // CSE_Abstract
+    // `CSE_Abstract`.
     pub id: u16,
     pub parent_id: u16,
     pub phantom_id: u16,
     pub script_version: u16,
-    /// m_wVersion: the packet's
+    /// `m_wVersion`: the packet's.
     pub version: u16,
     pub spawn_id: u16,
     pub respawn_time: u16,
@@ -412,14 +425,14 @@ pub struct ServerObject {
     pub angle: Fvector,
     pub section_name: String,
     pub name_replace: String,
-    /// m_ini_string
+    /// `m_ini_string`.
     pub custom_data: String,
     pub client_data: Vec<u8>,
     pub script_clsid: i32,
     pub class_id: u64,
-    /// The spawn ini the scripts were given is of older custom data.
+    /// True when the spawn ini the scripts were given is of older custom data.
     pub spawn_ini_stale: bool,
-    // CSE_ALifeObject
+    // `CSE_ALifeObject`.
     pub online: bool,
     pub game_vertex_id: u16,
     pub distance: f32,
@@ -428,22 +441,23 @@ pub struct ServerObject {
     pub flags: u32,
     pub story_id: u32,
     pub spawn_story_id: u32,
-    /// The simulator made it (the C++ object's pointer to its simulator).
+    /// True when the simulator made it (the C++ object's pointer to its simulator).
     pub in_simulator: bool,
-    // CSE_ALifeDynamicObject
+    // `CSE_ALifeDynamicObject`.
     pub switch_time: u64,
     pub switch_counter: u32,
     pub children: Vec<u16>,
-    // CSE_Visual (and the visual zones' own)
+    // `CSE_Visual`, and the visual zones' own.
     pub visual_name: String,
     pub startup_animation: String,
     pub visual_flags: u8,
-    // CSE_PHSkeleton
+    // `CSE_PHSkeleton`.
     pub skeleton_flags: u8,
     pub skeleton_source_id: u16,
-    // CSE_Shape
+    // `CSE_Shape`.
     pub shapes: Vec<Shape>,
-    // CSE_ALifeCreatureAbstract (health: the lamps', cars' and breakables' too)
+    // `CSE_ALifeCreatureAbstract`. The health is the lamps', cars' and breakables'
+    // too.
     pub team: u8,
     pub squad: u8,
     pub group: u8,
@@ -452,10 +466,10 @@ pub struct ServerObject {
     pub dynamic_in_restrictions: Vec<u16>,
     pub killer_id: u16,
     pub game_death_time: u64,
-    /// o_torso: yaw, pitch, roll as x, y, z
+    /// `o_torso`: yaw, pitch and roll as x, y and z.
     pub torso: Fvector,
     pub trader: TraderData,
-    // CSE_ALifeMonsterAbstract (terrain and movement: the squads' too)
+    // `CSE_ALifeMonsterAbstract`. The terrain and movement are the squads' too.
     pub out_space_restrictors: String,
     pub in_space_restrictors: String,
     pub smart_terrain_id: u16,
@@ -476,7 +490,7 @@ pub struct ServerObject {
     pub start_dialog: String,
     pub spec_object_id: u16,
     pub holder_id: u16,
-    // CSE_ALifeSpaceRestrictor and the zones
+    // `CSE_ALifeSpaceRestrictor` and the zones.
     pub restrictor_type: u8,
     pub changer_next_graph_id: u16,
     pub changer_next_node_id: u32,
@@ -496,11 +510,11 @@ pub struct ServerObject {
     pub attack_animation: String,
     /// The torrid zones' and the helicopters'.
     pub motion_name: String,
-    // CSE_ALifeOnlineOfflineGroup
+    // `CSE_ALifeOnlineOfflineGroup`.
     pub members: Vec<u16>,
     pub going_speed: f32,
     pub level_going_speed: f32,
-    // CSE_SmartCover
+    // `CSE_SmartCover`.
     pub cover_description: String,
     pub hold_position_time: f32,
     pub enter_min_enemy_distance: f32,
@@ -508,7 +522,7 @@ pub struct ServerObject {
     pub is_combat_cover: bool,
     pub can_fire: bool,
     pub available_loopholes: Vec<(String, bool)>,
-    // The level's objects
+    // The level's objects.
     pub physic_type: u32,
     pub mass: f32,
     pub fixed_bones: String,
@@ -522,7 +536,7 @@ pub struct ServerObject {
     pub closed: bool,
     pub tip_text: String,
     pub material: String,
-    // The items
+    // The items.
     pub condition: f32,
     pub upgrades: Vec<String>,
     pub ammo_current: u16,
@@ -540,8 +554,9 @@ pub struct ServerObject {
 }
 
 impl ServerObject {
-    /// The constructors of the class and of what it is built on. `system` is system.ltx once
-    /// the simulator is made; `read_config` reads a config file's text.
+    /// The constructors of the class and of what it is built on. `system` is
+    /// system.ltx once the simulator is made, and `read_config` reads a config
+    /// file's text.
     pub fn new(
         kind: Kind,
         section: &str,
@@ -678,18 +693,19 @@ impl ServerObject {
         };
         let line = |name: &str| system.and_then(|ini| ini.read_string(section, name));
 
-        // CSE_Abstract
+        // `CSE_Abstract`.
         if let Some(class) = line("class") {
             o.class_id = make_clsid(&unquote(class));
         }
-        // The section's custom_data file is the object's own until its spawn says otherwise.
+        // The section's `custom_data` file is the object's own until its spawn says
+        // otherwise.
         if let Some(file) = line("custom_data") {
             if let Some(text) = read_config(&unquote(file)) {
                 o.custom_data = text;
             }
         }
         if !kind.is(Kind::ALifeObject) {
-            // (CSE_Abstract has no flags; the field's default is CSE_ALifeObject's.)
+            // `CSE_Abstract` has no flags, and the field's default is `CSE_ALifeObject`'s.
             return o;
         }
         if kind.is(Kind::DynamicVisual) {
@@ -698,7 +714,7 @@ impl ServerObject {
             }
         }
         if kind.is(Kind::Monster) {
-            // CSE_ALifeMonsterAbstract's constructor
+            // `CSE_ALifeMonsterAbstract`'s constructor.
             if let Some(rank) = line("rank") {
                 o.monster_rank = atoi(rank);
             }
@@ -710,14 +726,14 @@ impl ServerObject {
                 o.level_travel_speed = atof(speed) as f32;
             }
             if let Some(terrain) = line("terrain") {
-                // setup_location_types: a section of masks, else the masks themselves.
+                // `setup_location_types`: a section of masks, or else the masks themselves.
                 let name = unquote(terrain);
                 match system
                     .and_then(|ini| ini.find_section(&name))
                     .filter(|masks| !masks.data.is_empty())
                 {
                     Some(masks) => {
-                        // setup_location_types_section: the lines' names of four numbers each.
+                        // `setup_location_types_section`: the lines' names, of four numbers each.
                         for item in &masks.data {
                             if item_count(&item.name, ',') == 4 {
                                 add_terrain_masks(&mut o.terrain, &item.name);
@@ -735,7 +751,7 @@ impl ServerObject {
             o.flags &= !SWITCH_OFFLINE;
         }
         if kind.is_trader() {
-            // CSE_ALifeTraderAbstract's part of the constructor
+            // `CSE_ALifeTraderAbstract`'s part of the constructor.
             if let Some(money) = line("money") {
                 o.trader.money = strtoul(money);
             }
@@ -766,7 +782,7 @@ impl ServerObject {
         };
     }
 
-    // ---- what the classes answer differently ------------------------------------------------
+    // ---- What the classes answer differently ----
 
     pub fn used_ai_locations(&self, level: Kind) -> bool {
         if [
@@ -858,7 +874,7 @@ impl ServerObject {
         }
     }
 
-    /// CSE_ALifeCreatureAbstract::on_death (the classes below it do nothing).
+    /// `CSE_ALifeCreatureAbstract::on_death`. The classes below it do nothing.
     pub fn on_death(&mut self, level: Kind, game_time: u64) {
         if level.is(Kind::Creature) {
             self.game_death_time = game_time;
@@ -880,9 +896,9 @@ impl ServerObject {
         }
     }
 
-    // ---- reading ----------------------------------------------------------------------------
+    // ---- Reading ----
 
-    /// CSE_Visual::visual_read
+    /// `CSE_Visual::visual_read`.
     fn read_visual(&mut self, p: &mut NetPacket) {
         self.visual_name = p.r_string_z();
         if self.version > 103 {
@@ -890,13 +906,13 @@ impl ServerObject {
         }
     }
 
-    /// CSE_PHSkeleton::STATE_Read
+    /// `CSE_PHSkeleton::STATE_Read`.
     fn read_skeleton(&mut self, p: &mut NetPacket) {
         self.startup_animation = p.r_string_z();
         self.skeleton_flags = p.r_u8();
         self.skeleton_source_id = p.r_u16();
         if self.skeleton_flags & (1 << 2) != 0 {
-            // flSavedData: SPHBonesData::net_Load
+            // `flSavedData`: `SPHBonesData::net_Load`.
             p.r_u64();
             p.r_u16();
             p.r_vec3();
@@ -906,7 +922,7 @@ impl ServerObject {
         }
     }
 
-    /// CSE_Shape::cform_read
+    /// `CSE_Shape::cform_read`.
     fn read_shapes(&mut self, p: &mut NetPacket) {
         self.shapes.clear();
         let mut count = p.r_u8();
@@ -930,7 +946,7 @@ impl ServerObject {
         }
     }
 
-    /// CSE_ALifeTraderAbstract::STATE_Read
+    /// `CSE_ALifeTraderAbstract::STATE_Read`.
     fn read_trader(&mut self, p: &mut NetPacket) {
         let version = self.version;
         if version > 19 {
@@ -973,7 +989,8 @@ impl ServerObject {
         }
     }
 
-    /// STATE_Read as the class `level` has it (its own, else that of what it is built on).
+    /// `STATE_Read` as the class `level` has it: its own, or else that of what it
+    /// is built on.
     pub fn state_read(&mut self, level: Kind, p: &mut NetPacket) {
         let version = self.version;
         match level {
@@ -1073,7 +1090,7 @@ impl ServerObject {
             Kind::Human => {
                 self.read_trader(p);
                 self.state_read(Kind::Monster, p);
-                // CALifeHumanBrain::on_state_read reads nothing from version 110.
+                // `CALifeHumanBrain::on_state_read` reads nothing from version 110.
                 if (110..112).contains(&version) {
                     self.smart_terrain_id = p.r_u16();
                 }
@@ -1386,7 +1403,7 @@ impl ServerObject {
             }
             Kind::Item => {
                 self.state_read(Kind::DynamicVisual, p);
-                // CSE_ALifeInventoryItem::STATE_Read
+                // `CSE_ALifeInventoryItem::STATE_Read`.
                 if version > 52 {
                     self.condition = p.r_float();
                 }
@@ -1447,7 +1464,7 @@ impl ServerObject {
                     self.state_read(Kind::Item, p);
                 }
             }
-            // The classes without a STATE_Read of their own.
+            // The classes without a `STATE_Read` of their own.
             Kind::Dynamic
             | Kind::Crow
             | Kind::SmartZone
@@ -1469,7 +1486,7 @@ impl ServerObject {
         }
     }
 
-    /// STATE_Write: CSE_ALifeObject's (the classes built on it write no more).
+    /// `STATE_Write`: `CSE_ALifeObject`'s. The classes built on it write no more.
     pub fn state_write(&self, level: Kind, p: &mut NetPacket) {
         if !level.is(Kind::ALifeObject) {
             return;
@@ -1484,7 +1501,7 @@ impl ServerObject {
         p.w_u32(self.spawn_story_id);
     }
 
-    /// UPDATE_Read as the class `level` has it.
+    /// `UPDATE_Read` as the class `level` has it.
     pub fn update_read(&mut self, level: Kind, p: &mut NetPacket) {
         if level.is(Kind::Creature) {
             self.health = p.r_float();
@@ -1513,7 +1530,7 @@ impl ServerObject {
         if level.is(Kind::Stalker) {
             self.start_dialog = p.r_string_z();
         }
-        // (The actor's rest, its movement and physics state, is the online actor's own.)
+        // The actor's rest, its movement and physics state, is the online actor's own.
     }
 }
 
@@ -1547,7 +1564,7 @@ mod tests {
         let mut stalker = object(Kind::Stalker);
         assert!(stalker.can_switch_offline(Kind::Stalker));
         stalker.health = 0.0;
-        // A dead creature stays; asked as a plain object, its flag says it may go.
+        // A dead creature stays. Asked as a plain object, its flag says it may go.
         assert!(
             !stalker.can_switch_offline(Kind::Stalker)
                 && stalker.can_switch_offline(Kind::DynamicVisual)
@@ -1578,7 +1595,8 @@ mod tests {
         item.story_id = 77;
         let mut p = NetPacket::default();
         item.state_write(Kind::Ammo, &mut p);
-        // (CoP's version: the visual, the item's condition and upgrades and the box's count follow.)
+        // Call of Pripyat's version: the visual, the item's condition and upgrades, and
+        // the box's count follow.
         p.w_string_z("ammo.ogf");
         p.w_u8(0);
         p.w_float(0.5);

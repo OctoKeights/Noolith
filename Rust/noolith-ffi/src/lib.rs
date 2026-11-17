@@ -1,14 +1,15 @@
-//! The game core's C interface (`include/noolith.h`), which Unreal links as a static library.
-//! See docs/RUST_REWRITE.md, "Stage 7: the C interface".
+//! The game core's C interface (`include/noolith.h`), which Unreal links as a
+//! static library. See docs/RUST_REWRITE.md, "Stage 7: the C interface".
 //!
-//! The conventions, which every part keeps:
-//! - Plain C functions named `noolith_<part>_<what>` over opaque handles; a handle is given back
-//!   with its `_free`, and one handed out by another keeps what it needs alive.
-//! - Text is bytes ([`NoolithStr`]), as the games have them. Text coming out lives in the handle
-//!   it came from until the next call on that handle that gives text; text handed to a callback
-//!   lives for that call.
-//! - A function that can fail returns `false` or a null handle, and [`noolith_last_error`] says
-//!   why. No panic crosses into C.
+//! Every part keeps these conventions:
+//! - Plain C functions named `noolith_<part>_<what>` work over opaque handles.
+//!   A handle is given back with its `_free`, and a handle handed out by
+//!   another keeps what it needs alive.
+//! - Text is bytes ([`NoolithStr`]), as the games have it. Text coming out
+//!   lives in the handle it came from until that handle's next call that gives
+//!   text. Text handed to a callback lives for that call.
+//! - A function that can fail returns `false` or a null handle, and
+//!   [`noolith_last_error`] says why. No panic crosses into C.
 
 pub mod combat;
 pub mod convert;
@@ -35,7 +36,8 @@ use std::cell::RefCell;
 use std::ffi::{c_char, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// Bytes: text as the games have it, or a file's contents. `data` may be null when `size` is 0.
+/// Bytes: text as the games have it, or a file's contents. `data` may be null
+/// when `size` is 0.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NoolithStr {
@@ -56,7 +58,7 @@ impl NoolithStr {
         }
     }
 
-    /// The bytes (none for a null pointer).
+    /// Returns the bytes (none for a null pointer).
     ///
     /// # Safety
     /// `data` must point at `size` readable bytes that outlive the slice.
@@ -68,7 +70,7 @@ impl NoolithStr {
         }
     }
 
-    /// As a game string (each byte one char).
+    /// Returns the bytes as a game string, each byte one char.
     ///
     /// # Safety
     /// As [`NoolithStr::bytes`].
@@ -76,7 +78,8 @@ impl NoolithStr {
         noolith_data::text::from_game_bytes(self.bytes())
     }
 
-    /// As a path on disk: UTF-8 (Unreal's paths), else the bytes as a game string.
+    /// Returns the bytes as a path on disk: UTF-8 (Unreal's paths), or else a game
+    /// string.
     ///
     /// # Safety
     /// As [`NoolithStr::bytes`].
@@ -89,16 +92,19 @@ impl NoolithStr {
     }
 }
 
-/// Bytes the core hands the host a place for (a file's contents the host reads for it).
+/// A place the core gives the host for bytes, such as a file's contents the
+/// host reads for it.
 pub struct NoolithBuffer {
     pub(crate) bytes: Vec<u8>,
     pub(crate) set: bool,
 }
 
-/// The host puts bytes into a buffer the core gave it (copied).
+/// Lets the host put bytes into a buffer the core gave it. The bytes are
+/// copied.
 ///
 /// # Safety
-/// `buffer` must be the buffer the core passed; `bytes` as [`NoolithStr::bytes`].
+/// `buffer` must be the buffer the core passed; `bytes` as
+/// [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_buffer_set(buffer: *mut NoolithBuffer, bytes: NoolithStr) {
     if let Some(buffer) = buffer.as_mut() {
@@ -108,7 +114,7 @@ pub unsafe extern "C" fn noolith_buffer_set(buffer: *mut NoolithBuffer, bytes: N
     }
 }
 
-/// A list handed out one item at a time; the text lives for the call.
+/// A list handed out one item at a time. The text lives for the call.
 pub type NoolithEachStr = Option<unsafe extern "C" fn(user: *mut c_void, text: NoolithStr)>;
 
 thread_local! {
@@ -119,14 +125,15 @@ pub(crate) fn set_error(text: &str) {
     LAST_ERROR.with(|e| *e.borrow_mut() = noolith_data::text::to_game_bytes(text));
 }
 
-/// Why the last call on this thread that failed failed (empty if none has). Lives until the
-/// next failure on this thread.
+/// Returns why the last call on this thread that failed did so (empty if none
+/// has). The text lives until the next failure on this thread.
 #[no_mangle]
 pub extern "C" fn noolith_last_error() -> NoolithStr {
     LAST_ERROR.with(|e| NoolithStr::of(&e.borrow()))
 }
 
-/// The interface's version: changes when a function or struct of the header changes.
+/// Returns the interface's version, which changes when a function or struct of
+/// the header changes.
 #[no_mangle]
 pub extern "C" fn noolith_version() -> u32 {
     VERSION
@@ -134,7 +141,8 @@ pub extern "C" fn noolith_version() -> u32 {
 
 pub const VERSION: u32 = 2;
 
-/// Runs a call of the interface: its error and any panic become the call's failure.
+/// Runs a call of the interface, turning its error or any panic into the call's
+/// failure.
 pub(crate) fn guard<T>(failed: T, call: impl FnOnce() -> Result<T, String>) -> T {
     match catch_unwind(AssertUnwindSafe(call)) {
         Ok(Ok(value)) => value,
@@ -154,12 +162,12 @@ pub(crate) fn guard<T>(failed: T, call: impl FnOnce() -> Result<T, String>) -> T
     }
 }
 
-/// Text a handle gives out: kept until the next call on the handle that gives text.
+/// Text a handle gives out, kept until the handle's next call that gives text.
 #[derive(Default)]
 pub(crate) struct Kept(RefCell<Vec<Vec<u8>>>);
 
 impl Kept {
-    /// Keeps these game strings (replacing what was kept) and gives them as bytes.
+    /// Keeps these game strings, replacing what was kept, and gives them as bytes.
     pub(crate) fn keep<const N: usize>(&self, texts: [&str; N]) -> [NoolithStr; N] {
         let mut kept = self.0.borrow_mut();
         kept.clear();
@@ -167,7 +175,8 @@ impl Kept {
         std::array::from_fn(|i| NoolithStr::of(&kept[i]))
     }
 
-    /// Keeps these byte strings as they are (replacing what was kept) and gives them.
+    /// Keeps these byte strings as they are, replacing what was kept, and gives
+    /// them.
     pub(crate) fn keep_all<const N: usize>(&self, all: [Vec<u8>; N]) -> [NoolithStr; N] {
         let mut kept = self.0.borrow_mut();
         kept.clear();
@@ -175,7 +184,7 @@ impl Kept {
         std::array::from_fn(|i| NoolithStr::of(&kept[i]))
     }
 
-    /// Keeps these bytes as they are (replacing what was kept) and gives them.
+    /// Keeps these bytes as they are, replacing what was kept, and gives them.
     pub(crate) fn keep_bytes(&self, bytes: Vec<u8>) -> NoolithStr {
         let mut kept = self.0.borrow_mut();
         kept.clear();

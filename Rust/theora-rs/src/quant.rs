@@ -1,13 +1,13 @@
-//! The quantisation parameters of the setup header and the tables made from them: the port
-//! of libtheora's `dequant.c` and `quant.c`.
+//! The quantisation parameters of the setup header and the tables made from
+//! them: the port of libtheora's `dequant.c` and `quant.c`.
 
 use crate::bitpack::PackBuf;
 use crate::internal::{oc_ilog, OC_FZIG_ZAG};
 use crate::TH_EBADHEADER;
 
-/// A set of quantisation matrices over a range of quality indices (`th_quant_ranges`):
-/// `nranges` ranges whose sizes sum to 63, with `nranges + 1` base matrices; matrices `i` and
-/// `i + 1` are the endpoints of range `i`.
+/// A set of quantisation matrices over a range of quality indices
+/// (`th_quant_ranges`): `nranges` ranges whose sizes sum to 63, with `nranges +
+/// 1` base matrices; matrices `i` and `i + 1` are the endpoints of range `i`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QuantRanges {
     pub nranges: i32,
@@ -24,7 +24,8 @@ pub struct QuantInfo {
     pub ac_scale: [u16; 64],
     /// The loop filter limit values.
     pub loop_filter_limits: [u8; 64],
-    /// The sets of quantisation matrices: `[qti][pli]`, intra then inter, for Y', Cb, Cr.
+    /// The sets of quantisation matrices: `[qti][pli]`, intra then inter, for Y',
+    /// Cb, Cr.
     pub qi_ranges: [[QuantRanges; 3]; 2],
 }
 
@@ -128,15 +129,16 @@ const OC_AC_QUANT_MIN: [u32; 2] = [2 << 2, 4 << 2];
 /// Maximum scaled quantizer value.
 const OC_QUANT_MAX: u32 = 1024 << 2;
 
-/// Where the table for a quality index, a plane and a coding type lies in the dequantisation
-/// tables: the C library's `dequant_tables[qi][pli][qti]`.
+/// Where the table for a quality index, a plane and a coding type lies in the
+/// dequantisation tables: the C library's `dequant_tables[qi][pli][qti]`.
 #[inline]
 pub(crate) fn dequant_index(qi: usize, pli: usize, qti: usize) -> usize {
     (qi * 3 + pli) * 2 + qti
 }
 
-/// `oc_dequant_tables_init`: the dequantisation tables, stored in zig-zag order, from a set of
-/// quantizer info; and the DC scales post-processing goes by.
+/// `oc_dequant_tables_init`: the dequantisation tables, stored in zig-zag
+/// order, from a set of quantizer info; and the DC scales post-processing goes
+/// by.
 pub(crate) fn dequant_tables_init(
     dequant: &mut [[u16; 64]],
     pp_dc_scale: &mut [i32; 64],

@@ -1,5 +1,6 @@
-//! What the engine gives the scripts (the port of `Source/NoolithScript/Private/Core`'s
-//! exports, begun): so far the `vector` class.
+//! What the engine gives the scripts, the port of
+//! `Source/NoolithScript/Private/Core`'s exports, begun: so far the `vector`
+//! class.
 
 use crate::engine_class::ScriptClass;
 use crate::math::Fvector;
@@ -8,8 +9,8 @@ use noolith_data::cpp::f64_to_int;
 
 impl ScriptClass for Fvector {}
 
-/// What the argument at `index` is, for choosing among a method's forms as luabind's overloads
-/// did.
+/// What the argument at `index` is, for choosing among a method's forms as
+/// luabind's overloads did.
 enum Arg {
     None,
     Number(f32),
@@ -30,11 +31,12 @@ fn arg(stack: &Stack, index: i32) -> Arg {
 
 // A call with the wrong arguments.
 //
-// X-Ray's luabind doesn't refuse one: a method with several forms that matches none of them does
-// nothing and returns nothing, and a method with one form is called whatever it was given (a
-// number that isn't one is 0; an object that isn't one crashed the game). The scripts were
-// written against that, so here a wrong call is quiet too: it does nothing and returns nothing,
-// and a number that isn't one is 0.
+// X-Ray's luabind doesn't refuse one. A method with several forms that matches
+// none of them does nothing and returns nothing, and a method with one form is
+// called whatever it was given (a number that isn't one is 0, and an object
+// that isn't one crashed the game). The scripts were written against that, so
+// here a wrong call is quiet too: it does nothing and returns nothing, and a
+// number that isn't one is 0.
 pub(crate) const QUIET: &str = "\u{1}quiet";
 
 fn mismatch(_name: &str) -> String {
@@ -48,7 +50,7 @@ pub(crate) fn quiet(result: Result<i32, String>) -> Result<i32, String> {
     }
 }
 
-/// The vector a method was called on; a wrong one makes the call quiet.
+/// Returns the vector a method was called on. A wrong one makes the call quiet.
 fn this(stack: &Stack) -> Result<Fvector, String> {
     stack.get::<Fvector>(1).map_err(|_| QUIET.to_string())
 }
@@ -62,7 +64,8 @@ macro_rules! method {
     };
 }
 
-/// A method that changes its vector and returns it (luabind's `return_reference_to<1>`).
+/// A method that changes its vector and returns it (luabind's
+/// `return_reference_to<1>`).
 fn changed(stack: &mut Stack, value: Fvector) -> Result<i32, String> {
     stack.put(1, value).map_err(|_| QUIET.to_string())?;
     stack.push_copy(1);
@@ -75,13 +78,14 @@ fn number(stack: &mut Stack, value: f32) -> Result<i32, String> {
 }
 
 fn vector_new(stack: &mut Stack) -> Result<Fvector, String> {
-    // (The object being made is at 1. Arguments are ignored, as luabind's one constructor did.)
+    // The object being made is at 1. Arguments are ignored, as luabind's one
+    // constructor did.
     let _ = stack;
     Ok(Fvector::default())
 }
 
-/// The four forms `add`, `sub`, `mul` and `div` share: (number), (vector), (vector, vector),
-/// (vector, number).
+/// The four forms `add`, `sub`, `mul` and `div` share: (number), (vector),
+/// (vector, vector) and (vector, number).
 fn arithmetic(
     stack: &mut Stack,
     name: &str,
@@ -99,7 +103,8 @@ fn arithmetic(
     changed(stack, result)
 }
 
-/// The two forms `min`, `max`, `average` share: (vector) with this one, or (vector, vector).
+/// The two forms `min`, `max` and `average` share: (vector) with this one, or
+/// (vector, vector).
 fn pairwise(
     stack: &mut Stack,
     name: &str,
@@ -114,7 +119,8 @@ fn pairwise(
     changed(stack, result)
 }
 
-/// The two forms `invert`, `normalize`, `normalize_safe` share: of this one, or of (vector).
+/// The two forms `invert`, `normalize` and `normalize_safe` share: of this one,
+/// or of (vector).
 fn unary(stack: &mut Stack, name: &str, f: fn(Fvector) -> Fvector) -> Result<i32, String> {
     let this = this(stack)?;
     let result = match arg(stack, 2) {
@@ -161,13 +167,14 @@ pub fn register_all(lua: &mut Lua) -> Result<(), String> {
     crate::exports_objects::register_objects(lua)
 }
 
-/// The Lua error a C++ `std::runtime_error` thrown by an export becomes (luabind's exception
-/// handler words it so, and scripts and logs show it).
+/// The Lua error that a C++ `std::runtime_error` thrown by an export becomes.
+/// luabind's exception handler words it so, and scripts and logs show it.
 pub(crate) fn runtime_error(what: &str) -> String {
     format!("std::runtime_error: '{what}'")
 }
 
-/// An integer argument as luabind converts it (a number cut to an int; anything else 0).
+/// Returns an integer argument as luabind converts it: a number cut to an int,
+/// and anything else 0.
 fn int_arg(stack: &Stack, index: i32) -> i32 {
     f64_to_int(stack.number_lenient(index))
 }
@@ -180,13 +187,13 @@ fn log(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// The engine's own functions (`ExportCore` in ScriptExports.cpp; OpenXRay
-/// xrScriptEngine/ScriptEngineScript.cpp).
+/// Registers the engine's own functions (`ExportCore` in ScriptExports.cpp;
+/// OpenXRay xrScriptEngine/ScriptEngineScript.cpp).
 pub fn register_core(lua: &mut Lua) {
     lua.register("log", log);
     lua.register("log1", log);
-    // ErrorLog: X-Ray logs the message and stops on R_ASSERT2. Here the script stops with a Lua
-    // error that keeps the message.
+    // `ErrorLog`: X-Ray logs the message and stops on `R_ASSERT2`. Here the script
+    // stops with a Lua error that keeps the message.
     lua.register("error_log", |s| {
         Err(runtime_error(
             &s.string(1).unwrap_or_else(|_| "error_log".to_string()),
@@ -241,8 +248,8 @@ pub fn register_core(lua: &mut Lua) {
         s.push_bool(true);
         Ok(1)
     });
-    // The option to save at important moments (psActorFlags' AF_IMPORTANT_SAVE,
-    // g_important_save).
+    // The option to save at important moments (`psActorFlags`' `AF_IMPORTANT_SAVE`,
+    // `g_important_save`).
     lua.register("IsImportantSave", |s| {
         let on = s
             .core()

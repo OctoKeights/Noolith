@@ -1,27 +1,31 @@
-//! The game's spawn (spawns\all.spawn): every object the A-Life simulator starts a new game
-//! with, as the server entities' spawn and update packets, grouped in a spawn graph (a group
-//! spawns one of its children); the patrol paths; Call of Pripyat's game graph. The port of
-//! `Converter/NoolithData/src/Game/AllSpawn.cpp` (OpenXRay xrGame/alife_spawn_registry.cpp and
-//! server_entity_wrapper.cpp). The simulator makes its server objects from these packets as
-//! X-Ray does (CSE_Abstract::Spawn_Read, then STATE_Read and UPDATE_Read of the object's class).
+//! The game's spawn (spawns\all.spawn): every object the A-Life simulator
+//! starts a new game with, as the server entities' spawn and update packets,
+//! grouped in a spawn graph (a group spawns one of its children), the patrol
+//! paths, and Call of Pripyat's game graph. The port of
+//! `Converter/NoolithData/src/Game/AllSpawn.cpp` (OpenXRay
+//! xrGame/alife_spawn_registry.cpp and server_entity_wrapper.cpp).
+//!
+//! The simulator makes its server objects from these packets as X-Ray does
+//! (`CSE_Abstract::Spawn_Read`, then `STATE_Read` and `UPDATE_Read` of the
+//! object's class).
 
 use crate::chunks::ByteReader;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// M_SPAWN
+/// `M_SPAWN`.
 const SPAWN_MESSAGE: u16 = 1;
-/// M_UPDATE
+/// `M_UPDATE`.
 const UPDATE_MESSAGE: u16 = 0;
-/// M_SPAWN_VERSION
+/// `M_SPAWN_VERSION`.
 const SPAWN_VERSION_FLAG: u16 = 1 << 5;
 
-/// CSE_Abstract::Spawn_Read: a server entity's spawn packet, up to its own state (positions in
-/// X-Ray space).
+/// `CSE_Abstract::Spawn_Read`: a server entity's spawn packet, up to its own
+/// state (positions in X-Ray space).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpawnEntity {
-    /// s_name
+    /// `s_name`.
     pub section: String,
-    /// s_name_replace
+    /// `s_name_replace`.
     pub name: String,
     pub game_id: u8,
     pub rp: u8,
@@ -37,9 +41,9 @@ pub struct SpawnEntity {
     pub script_version: u16,
     pub spawn_id: u16,
     pub client_data: Vec<u8>,
-    /// What its class's STATE_Read reads.
+    /// What its class's `STATE_Read` reads.
     pub state: Vec<u8>,
-    /// What its class's UPDATE_Read reads (after the M_UPDATE header).
+    /// What its class's `UPDATE_Read` reads (after the `M_UPDATE` header).
     pub update: Vec<u8>,
 }
 
@@ -133,12 +137,13 @@ fn read_entity(data: &[u8]) -> Result<Option<SpawnEntity>, String> {
     Ok(Some(out))
 }
 
-/// A spawn packet (beginning with M_SPAWN). Nothing if it doesn't decode.
+/// Reads a spawn packet (beginning with `M_SPAWN`). Returns nothing if it
+/// doesn't decode.
 pub fn read_spawn_entity(data: &[u8]) -> Option<SpawnEntity> {
     read_entity(data).ok().flatten()
 }
 
-/// CPatrolPoint (X-Ray space).
+/// `CPatrolPoint` (X-Ray space).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatrolPoint {
     pub name: String,
@@ -155,7 +160,7 @@ pub struct PatrolLink {
     pub weight: f32,
 }
 
-/// CPatrolPath
+/// `CPatrolPath`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PatrolPath {
     pub name: String,
@@ -163,7 +168,7 @@ pub struct PatrolPath {
     pub links: Vec<PatrolLink>,
 }
 
-/// CALifeSpawnHeader
+/// `CALifeSpawnHeader`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Header {
     pub version: u32,
@@ -176,10 +181,10 @@ pub struct Header {
 /// A vertex of the spawn graph: an object to spawn, or a group of them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spawn {
-    /// _SPAWN_ID
+    /// `_SPAWN_ID`.
     pub id: u16,
     pub entity: SpawnEntity,
-    /// Spawn id, weight.
+    /// Spawn id and weight.
     pub children: Vec<(u16, f32)>,
 }
 
@@ -193,14 +198,14 @@ pub struct AllSpawn {
     artefact_spawns: Vec<u8>,
 }
 
-/// A packet kept in a chunk: u16 size, then the packet.
+/// Returns a packet kept in a chunk: a u16 size, then the packet.
 fn packet_in<'a>(mut chunk: ByteReader<'a>) -> Result<ByteReader<'a>, String> {
     let count = usize::from(chunk.u16()?);
     chunk.sub(count.min(chunk.remaining()))
 }
 
 impl AllSpawn {
-    /// Parses all.spawn; false if it doesn't decode.
+    /// Parses all.spawn. Returns false if it doesn't decode.
     pub fn read(&mut self, data: &[u8]) -> bool {
         self.spawns.clear();
         self.by_id.clear();
@@ -212,7 +217,7 @@ impl AllSpawn {
 
     fn read_chunks(&mut self, data: &[u8]) -> Result<bool, String> {
         let file = ByteReader::new(data);
-        // Chunk 0: CALifeSpawnHeader
+        // Chunk 0: `CALifeSpawnHeader`.
         let Some(mut h) = file.chunk(0) else {
             return Ok(false);
         };
@@ -221,7 +226,8 @@ impl AllSpawn {
         self.header.graph_guid = h.get()?;
         self.header.spawn_count = h.u32()?;
         self.header.level_count = h.u32()?;
-        // Chunk 1: the spawn graph (CGraphAbstractSerialize: 0 = count, 1 = vertices, 2 = edges).
+        // Chunk 1: the spawn graph (`CGraphAbstractSerialize`: 0 = count, 1 = vertices,
+        // 2 = edges).
         let Some(graph) = file.chunk(1) else {
             return Ok(false);
         };
@@ -231,7 +237,8 @@ impl AllSpawn {
                     continue;
                 };
                 let id = id_chunk.u16()?;
-                // CServerEntityWrapper::load: chunk 0 the spawn packet, chunk 1 the update packet.
+                // `CServerEntityWrapper::load`: chunk 0 is the spawn packet, and chunk 1 the
+                // update packet.
                 let Some(spawn_chunk) = wrapper.chunk(0) else {
                     continue;
                 };
@@ -271,8 +278,9 @@ impl AllSpawn {
         if let Some(artefacts) = file.chunk(2) {
             self.artefact_spawns = artefacts.data().to_vec();
         }
-        // Chunk 3: the patrol paths (CPatrolPathStorage): chunk 1 holds one chunk per path, each
-        // with its name (chunk 0) and its graph of points (chunk 1: 1 = vertices, 2 = links).
+        // Chunk 3: the patrol paths (`CPatrolPathStorage`). Chunk 1 holds one chunk per
+        // path, each with its name (chunk 0) and its graph of points (chunk 1: 1 =
+        // vertices, 2 = links).
         if let Some(paths) = file.chunk(3).and_then(|storage| storage.chunk(1)) {
             for path in paths.sub_chunks() {
                 let (Some(mut name_chunk), Some(points)) = (path.chunk(0), path.chunk(1)) else {
@@ -340,7 +348,8 @@ impl AllSpawn {
         self.by_id.get(&id).map(|&index| &self.spawns[index])
     }
 
-    /// CALifeSpawnRegistry::build_root_spawns: the vertices nothing leads to.
+    /// `CALifeSpawnRegistry::build_root_spawns`: returns the vertices nothing leads
+    /// to.
     pub fn roots(&self) -> Vec<u16> {
         let children: BTreeSet<u16> = self
             .spawns
@@ -354,9 +363,9 @@ impl AllSpawn {
             .collect()
     }
 
-    /// CALifeSpawnRegistry::fill_new_spawns for a new game: the spawns that come in (a group
-    /// gives one of its children, picked by weight with random(weight sum)). `random(n)`
-    /// returns 0..n.
+    /// `CALifeSpawnRegistry::fill_new_spawns` for a new game: returns the spawns
+    /// that come in (a group gives one of its children, picked by weight with
+    /// `random(weight sum)`). `random(n)` returns 0..n.
     pub fn new_game_spawns(&self, random: &mut dyn FnMut(f32) -> f32) -> Vec<u16> {
         let mut out = Vec::new();
         for root in self.roots() {
@@ -371,7 +380,7 @@ impl AllSpawn {
             out.push(s.id);
             return;
         }
-        // flSpawnSingleItemOnly (set for every spawn): one child, by weight.
+        // `flSpawnSingleItemOnly` (set for every spawn): one child, by weight.
         let mut sum = 0.0f32;
         for child in &s.children {
             sum += child.1;
@@ -391,12 +400,13 @@ impl AllSpawn {
         &self.patrols
     }
 
-    /// Call of Pripyat's game graph (chunk 4); empty for the games that keep it in game.graph.
+    /// Returns Call of Pripyat's game graph (chunk 4), or empty for the games that
+    /// keep it in game.graph.
     pub fn game_graph(&self) -> &[u8] {
         &self.game_graph
     }
 
-    /// The artefact spawn positions (chunk 2), as they are.
+    /// Returns the artefact spawn positions (chunk 2), as they are.
     pub fn artefact_spawns(&self) -> &[u8] {
         &self.artefact_spawns
     }
@@ -417,7 +427,7 @@ mod tests {
         [&(data.len() as u16).to_le_bytes()[..], data].concat()
     }
 
-    /// A spawn packet of version 128.
+    /// Makes a spawn packet of version 128.
     fn spawn_packet(section: &str, name: &str, state: &[u8]) -> Vec<u8> {
         let mut out = SPAWN_MESSAGE.to_le_bytes().to_vec();
         out.extend_from_slice(section.as_bytes());
@@ -428,7 +438,7 @@ mod tests {
         for value in [1.0f32, 2.0, 3.0, 0.0, 0.5, 0.0] {
             out.extend_from_slice(&value.to_le_bytes());
         }
-        // respawn, id, parent, phantom, flags, version, game type, script version
+        // Respawn, id, parent, phantom, flags, version, game type and script version.
         for value in [
             0u16,
             0xFFFF,
@@ -465,7 +475,7 @@ mod tests {
                 && entity.client_data == b"cd"
                 && entity.state == b"state bytes"
         );
-        // A packet that ends early doesn't read; nor does another message.
+        // A packet that ends early doesn't read, and nor does another message.
         assert!(
             read_spawn_entity(&packet[..20]).is_none()
                 && read_spawn_entity(&[0, 0, 1, 2, 3]).is_none()
@@ -575,7 +585,8 @@ mod tests {
         );
         assert_eq!(spawn.spawns().len(), 4);
         assert!(spawn.find(1).unwrap().entity.name == "one" && spawn.find(9).is_none());
-        // The update packet without its M_UPDATE header; one that isn't an update is left out.
+        // The update packet without its `M_UPDATE` header. One that isn't an update is
+        // left out.
         assert!(
             spawn.find(1).unwrap().entity.update == b"upd"
                 && spawn.find(2).unwrap().entity.update.is_empty()
@@ -583,8 +594,8 @@ mod tests {
         );
         assert_eq!(spawn.find(0).unwrap().children, [(1, 1.0), (2, 3.0)]);
         assert_eq!(spawn.roots(), [0, 3]);
-        // A new game: the group gives one child by weight (random(4) under 1: the first), and
-        // what stands alone comes in.
+        // A new game: the group gives one child by weight (`random(4)` under 1: the
+        // first), and what stands alone comes in.
         assert_eq!(spawn.new_game_spawns(&mut |sum| sum * 0.2), [1, 3]);
         assert_eq!(spawn.new_game_spawns(&mut |sum| sum * 0.5), [2, 3]);
         assert!(spawn.game_graph() == b"graph" && spawn.artefact_spawns() == b"artefacts");
@@ -600,7 +611,8 @@ mod tests {
                 && path.points[0].level_vertex == 1234
                 && path.points[0].game_vertex == 56
         );
-        // Links are between points, not the file's ids; one to an id that isn't there is dropped.
+        // Links are between points, not the file's ids, and one to an id that isn't
+        // there is dropped.
         assert_eq!(
             path.links,
             [

@@ -1,12 +1,15 @@
-//! Unpacking variable sized words from an octet stream: the port of libtheora's `bitpack.c`,
-//! and of the two functions of it that `huffdec.c` keeps its own copies of.
+//! Unpacking variable sized words from an octet stream: the port of libtheora's
+//! `bitpack.c`, and of the two functions of it that `huffdec.c` keeps its own
+//! copies of.
 //!
-//! Most significant bit first. Reading past the end gives zeros; the functions of `bitpack.c`
-//! note it (`bytes_left` then says -1), the ones of `huffdec.c` do not, as in the C library.
+//! Most significant bit first. Reading past the end gives zeros; the functions
+//! of `bitpack.c` note it (`bytes_left` then says -1), the ones of `huffdec.c`
+//! do not, as in the C library.
 
 /// The window is the C library's `unsigned long` where it has 64 bits.
 const OC_PB_WINDOW_SIZE: i32 = 64;
-/// A large, positive constant: the bits "available" once the end has been passed.
+/// A large, positive constant: the bits "available" once the end has been
+/// passed.
 const OC_LOTS_OF_BITS: i32 = 0x4000_0000;
 
 pub(crate) struct PackBuf<'a> {
@@ -85,8 +88,8 @@ impl<'a> PackBuf<'a> {
         result
     }
 
-    /// `oc_pack_bytes_left`: -1 for a read beyond the end, or the number of whole bytes
-    /// available.
+    /// `oc_pack_bytes_left`: -1 for a read beyond the end, or the number of whole
+    /// bytes available.
     pub(crate) fn bytes_left(&self) -> i64 {
         if self.eof {
             return -1;
@@ -94,8 +97,8 @@ impl<'a> PackBuf<'a> {
         (self.data.len() - self.ptr) as i64 + i64::from(self.bits >> 3)
     }
 
-    /// `huffdec.c`'s `oc_pack_refill`: it doesn't bother noting the end, because nothing
-    /// checks for it once the DCT tokens are being decoded.
+    /// `huffdec.c`'s `oc_pack_refill`: it doesn't bother noting the end, because
+    /// nothing checks for it once the DCT tokens are being decoded.
     fn refill_huff(&mut self) -> u64 {
         let mut window = self.window;
         let mut available = self.bits;
@@ -110,12 +113,14 @@ impl<'a> PackBuf<'a> {
                 available = OC_LOTS_OF_BITS;
             }
         }
-        // (With a window of 64 bits, more than the 32 a look can ask for are there now.)
+        // (With a window of 64 bits, more than the 32 a look can ask for are there
+        // now.)
         self.bits = available;
         window
     }
 
-    /// `huffdec.c`'s `oc_pack_look`: the next `bits` bits (0 to 32) without moving on.
+    /// `huffdec.c`'s `oc_pack_look`: the next `bits` bits (0 to 32) without moving
+    /// on.
     pub(crate) fn look(&mut self, bits: i32) -> usize {
         if bits == 0 {
             return 0;
@@ -126,7 +131,8 @@ impl<'a> PackBuf<'a> {
         (self.window >> (OC_PB_WINDOW_SIZE - bits)) as usize
     }
 
-    /// `huffdec.c`'s `oc_pack_adv`: moves on by `bits` bits (never 0 or 32 of them).
+    /// `huffdec.c`'s `oc_pack_adv`: moves on by `bits` bits (never 0 or 32 of
+    /// them).
     pub(crate) fn adv(&mut self, bits: i32) {
         self.window <<= bits;
         self.bits -= bits;

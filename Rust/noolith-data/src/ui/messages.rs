@@ -1,7 +1,9 @@
-//! The HUD's message list (the port of `Converter/NoolithData/src/Ui/UiMessages.cpp`; OpenXRay
-//! xrGame/ui/UIMessagesWindow's single-player game log with UIPdaMsgListItem;
-//! messages_window.xml and maingame_pda_msg.xml): the news the actor receives, each with its
-//! icon, the time it came, its caption and text, shown for its time.
+//! The HUD's message list. The port of
+//! `Converter/NoolithData/src/Ui/UiMessages.cpp` (OpenXRay
+//! xrGame/ui/UIMessagesWindow's single-player game log with `UIPdaMsgListItem`,
+//! messages_window.xml and maingame_pda_msg.xml): the news the actor receives,
+//! each with its icon, the time it came, its caption and text, shown for its
+//! time.
 
 use crate::cpp::max_f32;
 use crate::game::news::GameNews;
@@ -14,17 +16,18 @@ use crate::window_type;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// CUIMessagesWindow's data.
+/// `CUIMessagesWindow`'s data.
 #[derive(Default)]
 pub struct MessagesWndData {
     log: RefCell<Option<Wnd>>,
-    /// each item with when its time is over (the UI's clock, ms)
+    /// Each item, with when its time is over (the UI's clock, ms).
     shown: RefCell<Vec<(Wnd, u32)>>,
 }
 
-/// CUIMessagesWindow's methods that are not virtual.
+/// `CUIMessagesWindow`'s methods that are not virtual.
 pub trait MessagesWndExt: Window {
-    /// Builds the list from messages_window.xml. False if the game has none.
+    /// Builds the list from messages_window.xml. Returns false if the game has
+    /// none.
     fn init_messages(&self) -> bool {
         let this = self.as_window();
         let mut xml = XmlReader::new();
@@ -42,7 +45,8 @@ pub trait MessagesWndExt: Window {
         true
     }
 
-    /// CUIMessagesWindow::AddIconedPdaMessage: the news joins the list for its show time.
+    /// `CUIMessagesWindow::AddIconedPdaMessage`: the news joins the list for its
+    /// show time.
     fn add_news(&self, news: &GameNews) {
         let d = data::<MessagesWndData>(self.as_window());
         let Some(log) = d.log.borrow().clone() else {
@@ -51,7 +55,8 @@ pub trait MessagesWndExt: Window {
         if !has_ui() {
             return;
         }
-        // CUIPdaMsgListItem::InitPdaMsgListItem: the item's parts from maingame_pda_msg.xml.
+        // `CUIPdaMsgListItem::InitPdaMsgListItem`: the item's parts from
+        // maingame_pda_msg.xml.
         let mut xml = XmlReader::new();
         if !with_ui(|ui| ui.load_xml(&mut xml, "maingame_pda_msg.xml", "ui")).unwrap_or(false) {
             return;
@@ -66,7 +71,7 @@ pub trait MessagesWndExt: Window {
         let text = part("msg_static").or_else(|| part("text_static"));
         part("name_static");
 
-        // CUIMessagesWindow::AddIconedPdaMessage
+        // `CUIMessagesWindow::AddIconedPdaMessage`.
         if let Some(time) = &time {
             time.set_text(&format!(
                 "{:02}:{:02}",
@@ -135,9 +140,9 @@ pub fn messages_wnd_update(this: &dyn Window) {
     let Some(now) = with_ui(|ui| ui.time_ms) else {
         return;
     };
-    // CUIGameLog::Update: a message whose time has run out leaves the list. (X-Ray fades it out
-    // over that time with the ui_main_msgs_short colour animation; here it is shown, then
-    // gone.)
+    // `CUIGameLog::Update`: a message whose time has run out leaves the list. X-Ray
+    // fades it out over that time with the `ui_main_msgs_short` colour animation,
+    // and here it is shown, then gone.
     let mut at = 0;
     loop {
         let Some((item, end)) = d.shown.borrow().get(at).cloned() else {
@@ -153,7 +158,7 @@ pub fn messages_wnd_update(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIMessagesWindow
+    /// `CUIMessagesWindow`.
     pub struct MessagesWnd { messages: MessagesWndData }
     update => messages_wnd_update,
 }

@@ -1,9 +1,11 @@
-//! A space restrictor's shapes and its inside test (the port of
-//! `Converter/NoolithData/include/NoolithData/Game/Shapes.h`; OpenXRay xrGame:
-//! CSpaceRestrictor::prepare and prepared_inside): the spheres and boxes of its spawn data,
-//! placed by the object's position and angles, and whether a small sphere (a point with a
-//! tolerance) touches any of them. Trigger zones, no-weapon zones, teleports and the like are
-//! tested this way.
+//! A space restrictor's shapes and its inside test. The port of
+//! `Converter/NoolithData/include/NoolithData/Game/Shapes.h` (OpenXRay xrGame:
+//! `CSpaceRestrictor::prepare` and `prepared_inside`).
+//!
+//! They are the spheres and boxes of its spawn data, placed by the object's
+//! position and angles, and the test is whether a small sphere (a point with a
+//! tolerance) touches any of them. Trigger zones, no-weapon zones, teleports
+//! and the like are tested this way.
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Sphere {
@@ -11,7 +13,7 @@ struct Sphere {
     radius: f32,
 }
 
-/// Fmatrix::transform_tiny: v.x * i + v.y * j + v.z * k + c.
+/// `Fmatrix::transform_tiny`: v.x * i + v.y * j + v.z * k + c.
 fn transform(m: &[[f32; 3]; 4], v: &[f32; 3]) -> [f32; 3] {
     let mut out = [0.0f32; 3];
     for a in 0..3 {
@@ -24,7 +26,7 @@ fn transform(m: &[[f32; 3]; 4], v: &[f32; 3]) -> [f32; 3] {
 pub struct RestrictorShapes {
     rows: [[f32; 3]; 4],
     spheres: Vec<Sphere>,
-    /// a box's six planes, their normals pointing out
+    /// A box's six planes, with their normals pointing out.
     boxes: Vec<[[f32; 4]; 6]>,
 }
 
@@ -44,9 +46,9 @@ impl Default for RestrictorShapes {
 }
 
 impl RestrictorShapes {
-    /// The object's transform: XFORM().setXYZ(angles) at position.
+    /// Sets the object's transform: `XFORM().setXYZ(angles)` at `position`.
     pub fn set_transform(&mut self, position: &[f32; 3], angles: &[f32; 3]) {
-        // Fmatrix::setXYZ(x, y, z) is setHPB(y, x, z).
+        // `Fmatrix::setXYZ(x, y, z)` is `setHPB(y, x, z)`.
         let (h, p, b) = (angles[1], angles[0], angles[2]);
         let (sh, ch, sp, cp, sb, cb) = (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
         let (cc, cs, sc, ss) = (ch * cb, ch * sb, sh * cb, sh * sb);
@@ -61,7 +63,7 @@ impl RestrictorShapes {
         self.boxes.clear();
     }
 
-    /// A sphere of the spawn data: its centre in the object's space.
+    /// Adds a sphere of the spawn data, with its centre in the object's space.
     pub fn add_sphere(&mut self, center: &[f32; 3], radius: f32) {
         self.spheres.push(Sphere {
             center: transform(&self.rows, center),
@@ -69,8 +71,8 @@ impl RestrictorShapes {
         });
     }
 
-    /// A box of the spawn data: the matrix (rows i, j, k, c) that places the unit cube in the
-    /// object's space.
+    /// Adds a box of the spawn data: the matrix (rows i, j, k, c) that places the
+    /// unit cube in the object's space.
     pub fn add_box(&mut self, matrix: &[f32; 12]) {
         let box_rows = [
             [matrix[0], matrix[1], matrix[2]],
@@ -89,8 +91,8 @@ impl RestrictorShapes {
             [0.5, -0.5, -0.5],
         ];
         let b = CORNERS.map(|corner| transform(&self.rows, &transform(&box_rows, &corner)));
-        // The six faces, their normals pointing out (the corners each plane is built from, as
-        // X-Ray's).
+        // The six faces, with their normals pointing out (the corners each plane is
+        // built from, as X-Ray's are).
         const FACES: [[usize; 3]; 6] = [
             [0, 3, 5],
             [1, 2, 3],
@@ -125,8 +127,8 @@ impl RestrictorShapes {
         self.boxes.push(made);
     }
 
-    /// prepared_inside: the sphere at `point` touches one of the shapes. The usual `radius` is
-    /// 0.001.
+    /// `prepared_inside`: returns whether the sphere at `point` touches one of the
+    /// shapes. The usual `radius` is 0.001.
     pub fn inside(&self, point: &[f32; 3], radius: f32) -> bool {
         for s in &self.spheres {
             let (dx, dy, dz) = (
@@ -139,7 +141,7 @@ impl RestrictorShapes {
                 return true;
             }
         }
-        // (Not "at most the radius": a distance that is not a number is inside.)
+        // Not "at most the radius": a distance that is not a number is inside.
         self.boxes.iter().any(|planes| {
             !planes.iter().any(|plane| {
                 plane[0] * point[0] + plane[1] * point[1] + plane[2] * point[2] + plane[3] > radius
@@ -156,7 +158,7 @@ impl RestrictorShapes {
 mod tests {
     use super::*;
 
-    /// `TestRestrictorShapes` of the C++ tests.
+    /// The C++ tests' `TestRestrictorShapes`.
     #[test]
     fn restrictor_shapes() {
         let mut shapes = RestrictorShapes::default();
@@ -164,15 +166,17 @@ mod tests {
         // A quarter turn about the vertical.
         shapes.set_transform(&[100.0, 0.0, 50.0], &[0.0, 1.570_796_3, 0.0]);
         shapes.add_sphere(&[0.0, 10.0, 0.0], 2.0);
-        // A box 10 long (its own x), 2 high, 4 deep, 20 along the object's x from it.
+        // A box 10 long (its own x), 2 high and 4 deep, 20 along the object's x from
+        // it.
         shapes.add_box(&[10.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 4.0, 20.0, 0.0, 0.0]);
-        // A point is inside a sphere within its radius; a tolerance reaches a shape from
-        // outside.
+        // A point is inside a sphere within its radius, and a tolerance reaches a shape
+        // from outside.
         let (in_sphere, out_sphere) = ([101.0f32, 10.5, 50.0], [103.0f32, 10.0, 50.0]);
         assert!(shapes.inside(&in_sphere, 0.001) && !shapes.inside(&out_sphere, 0.001));
         assert!(shapes.inside(&out_sphere, 1.1));
-        // The quarter turn carries the object's x onto the world's z or -z: the box is 20 away
-        // along z, long along z. It turns with its object: long where it points, narrow across.
+        // The quarter turn carries the object's x onto the world's z or -z, so the box
+        // is 20 away along z, and long along z. It turns with its object: long where it
+        // points, and narrow across.
         let positive = shapes.inside(&[100.0, 0.0, 70.0], 0.001);
         let sign = if positive { 1.0 } else { -1.0 };
         let along = [100.0f32, 0.5, 50.0 + sign * 24.5];

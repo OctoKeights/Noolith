@@ -1,13 +1,15 @@
-//! The engine's side of the UI (the port of `ScriptUi.cpp`'s engine glue: `Engine::GameUi`,
-//! `Bindings`, `MainMenu`, `UiFrame`, the tutorials, `ExecuteConsole`'s UI commands): the game's
-//! UI over the level, the key bindings, the main menu made from the scripts' MAIN_MNU class, the
-//! sequences of game_tutorials.xml, and the frame that draws them into the UI context's draw
-//! list. What the scripts see of the UI is in `exports_ui`.
+//! The engine's side of the UI, the port of `ScriptUi.cpp`'s engine glue
+//! (`Engine::GameUi`, `Bindings`, `MainMenu`, `UiFrame`, the tutorials and
+//! `ExecuteConsole`'s UI commands): the game's UI over the level, the key
+//! bindings, the main menu made from the scripts' `MAIN_MNU` class, the
+//! sequences of game_tutorials.xml, and the frame that draws them into the UI
+//! context's draw list. What the scripts see of the UI is in `exports_ui`.
 //!
-//! The data crate's UI calls back into whoever runs it (the main menu makes its start dialog,
-//! a sequence's items run the scripts), and the scripts call into it again from there. Its
-//! parts are behind cells here; the sequencer, used through `&mut`, takes what the scripts ask
-//! of it while it is at work (a sequence started or stopped) once its call has returned.
+//! The data crate's UI calls back into whoever runs it (the main menu makes its
+//! start dialog, a sequence's items run the scripts), and the scripts call into
+//! it again from there. Its parts are behind cells here. The sequencer, used
+//! through `&mut`, takes what the scripts ask of it while it is at work (a
+//! sequence started or stopped) once its call has returned.
 
 use crate::engine::{Core, LogLevel, SoundPlay};
 use crate::ffi::*;
@@ -38,23 +40,25 @@ pub struct UiState {
     game_ui_active: Cell<bool>,
     bindings: RefCell<Option<SharedBindings>>,
     main_menu: RefCell<Option<Rc<MainMenu>>>,
-    /// The scripts' object of the main menu's start dialog (luabind's startDialogObject).
+    /// The scripts' object of the main menu's start dialog (luabind's
+    /// `startDialogObject`).
     start_dialog: Cell<Option<c_int>>,
     tutorial: RefCell<Option<Sequencer>>,
     /// The sequence as last seen, for a script asking while it is at work.
     tutorial_active: Cell<bool>,
     tutorial_requests: RefCell<Vec<TutorialRequest>>,
     tutorial_sounds: RefCell<BTreeMap<String, u32>>,
-    /// Windows a script made and handed to the engine's (AttachChild, AddWindow, ...): their
-    /// script objects, held as luabind's adopt holds them while the window has a parent.
+    /// Windows a script made and handed to the engine's functions (`AttachChild`,
+    /// `AddWindow`, ...): their script objects, held as luabind's `adopt` holds
+    /// them while the window has a parent.
     pub(crate) adopted: RefCell<Vec<(Weak<dyn noolith_data::ui::window::Window>, c_int)>>,
-    /// The body or box being searched, the trader traded with.
+    /// The body or box being searched, or the trader traded with.
     pub(crate) search: RefCell<Option<Rc<crate::inventory::HeldThings>>>,
     pub(crate) trade: RefCell<Option<Rc<crate::inventory::TraderThings>>>,
 }
 
-/// The engine, for what the UI keeps to call later: the UI's parts live in the engine's `Core`
-/// and go with it, so the engine is there whenever they call.
+/// The engine, for what the UI keeps to call later. The UI's parts live in the
+/// engine's `Core` and go with it, so the engine is there whenever they call.
 #[derive(Clone, Copy)]
 pub(crate) struct CorePtr(*const Core);
 
@@ -64,12 +68,12 @@ impl CorePtr {
     }
 
     pub(crate) fn get(&self) -> &Core {
-        // SAFETY: see above; the engine's `Core` is boxed and doesn't move.
+        // SAFETY: see above. The engine's `Core` is boxed and doesn't move.
         unsafe { &*self.0 }
     }
 }
 
-/// A sequence's page of the PDA by its pda_section.
+/// Returns a sequence's page of the PDA by its `pda_section`.
 fn pda_tab(section: &str) -> &'static str {
     match section {
         "pda_map" => "eptMap",
@@ -83,14 +87,15 @@ fn pda_tab(section: &str) -> &'static str {
 }
 
 impl Core {
-    /// The game's UI (CUIGameCustom), made when first asked for.
+    /// Returns the game's UI (`CUIGameCustom`), made when first asked for.
     pub fn game_ui(&self) -> Rc<GameUi> {
         if let Some(game) = self.ui_state.game_ui.borrow().clone() {
             game.set_time_global(self.host().time_global());
             return game;
         }
         self.ui_context();
-        // The main menu's holder stays the current one while it's up; the game's is made aside.
+        // The main menu's holder stays the current one while it's up, and the game's is
+        // made aside.
         let current = current_dialog_holder();
         let game = GameUi::new();
         set_current_dialog_holder(current.as_ref());
@@ -117,8 +122,8 @@ impl Core {
         self.ui_state.game_ui.borrow().is_some()
     }
 
-    /// The game's UI is the one over the screen (the level runs, no main menu): the dialogs go
-    /// to it and its windows open.
+    /// Makes the game's UI the one over the screen (the level runs, no main menu):
+    /// the dialogs go to it and its windows open.
     pub fn set_game_ui_active(&self, active: bool) {
         self.ui_state.game_ui_active.set(active);
     }
@@ -127,7 +132,7 @@ impl Core {
         self.ui_state.game_ui_active.get()
     }
 
-    /// The game's UI if it is the one over the screen.
+    /// Returns the game's UI if it is the one over the screen.
     pub(crate) fn active_game_ui(&self) -> Option<Rc<GameUi>> {
         if self.is_game_ui_active() {
             Some(self.game_ui())
@@ -136,8 +141,8 @@ impl Core {
         }
     }
 
-    /// The key bindings: the game's defaults with the player's own (user.ltx's bind lines) over
-    /// them.
+    /// Returns the key bindings: the game's defaults, with the player's own
+    /// (user.ltx's bind lines) over them.
     pub fn bindings(&self) -> SharedBindings {
         if let Some(bindings) = self.ui_state.bindings.borrow().clone() {
             return bindings;
@@ -166,7 +171,8 @@ impl Core {
         bindings
     }
 
-    /// The main menu (CMainMenu), its start dialog the scripts' MAIN_MNU class.
+    /// Returns the main menu (`CMainMenu`), whose start dialog is the scripts'
+    /// `MAIN_MNU` class.
     pub fn main_menu(&self) -> Rc<MainMenu> {
         if let Some(menu) = self.ui_state.main_menu.borrow().clone() {
             return menu;
@@ -189,7 +195,8 @@ impl Core {
         menu
     }
 
-    /// CMainMenu::ReloadUI: NEW_INSTANCE(MAIN_MNU), the scripts' main_menu class.
+    /// `CMainMenu::ReloadUI`: `NEW_INSTANCE(MAIN_MNU)`, the scripts' `main_menu`
+    /// class.
     fn make_start_dialog(&self) -> Option<Wnd> {
         let item = self
             .factory()
@@ -242,14 +249,16 @@ impl Core {
         }
     }
 
-    /// The main menu up or down ("main_menu on"); false if it didn't come up.
+    /// Brings the main menu up or down ("main_menu on"). Returns false if it didn't
+    /// come up.
     pub fn activate_main_menu(&self, activate: bool) -> bool {
         let menu = self.main_menu();
         menu.activate(activate);
         menu.is_active() == activate
     }
 
-    /// The main menu goes with its start dialog, while the state is there (~Engine).
+    /// The main menu goes with its start dialog, while the state is there
+    /// (`~Engine`).
     pub(crate) fn release_main_menu(&self) {
         let menu = self.ui_state.main_menu.borrow().clone();
         if menu.is_some() {
@@ -271,8 +280,8 @@ impl Core {
             .is_some_and(|menu| menu.is_active())
     }
 
-    /// The UI's frame: the main menu, or the game's UI over the level, then the sequence
-    /// playing; all drawn into the UI context's draw list.
+    /// Runs the UI's frame: the main menu or the game's UI over the level, then the
+    /// sequence playing, all drawn into the UI context's draw list.
     pub fn ui_frame(&self, time_ms: u32) {
         let Some(context) = self.ui.borrow().clone() else {
             return;
@@ -300,8 +309,8 @@ impl Core {
             game.render();
             set_current_dialog_holder(current.as_ref());
         }
-        // The sequence playing (a film, slides, tips) over them; under the main menu unless it
-        // says otherwise.
+        // The sequence playing (a film, slides, tips) goes over them, under the main
+        // menu unless it says otherwise.
         let now = time_ms as f32 / 1000.0;
         self.with_tutorial(|tutorial| {
             tutorial.on_frame(now);
@@ -312,7 +321,8 @@ impl Core {
         self.release_orphans();
     }
 
-    /// The script objects of adopted windows that have no parent any more are let go of.
+    /// Lets go of the script objects of adopted windows that have no parent any
+    /// more.
     pub(crate) fn release_orphans(&self) {
         let l = self.state();
         self.ui_state.adopted.borrow_mut().retain(|(window, kept)| {
@@ -324,7 +334,7 @@ impl Core {
         });
     }
 
-    /// The sequencer at work; then what the scripts asked of it meanwhile.
+    /// Runs the sequencer at work, then what the scripts asked of it meanwhile.
     fn with_tutorial(&self, work: impl FnOnce(&mut Sequencer)) {
         {
             let Ok(mut slot) = self.ui_state.tutorial.try_borrow_mut() else {
@@ -428,7 +438,8 @@ impl Core {
                 else {
                     return;
                 };
-                // pda_map, pda_tasks, ...: the PDA opens on that page; no section closes it.
+                // `pda_map`, `pda_tasks`, ...: the PDA opens on that page, and no section
+                // closes it.
                 if section.is_empty() {
                     if game.is_pda_shown() {
                         game.show_pda(false, "");
@@ -441,8 +452,8 @@ impl Core {
         tutorial
     }
 
-    /// A function the scripts name, called for a yes or no: true unless it answers false (or
-    /// nothing), or can't be called.
+    /// Calls a function the scripts name for a yes or no. Returns true unless it
+    /// answers false (or nothing), or can't be called.
     fn check_function(&self, function: &str) -> bool {
         let l = self.state();
         unsafe {
@@ -457,8 +468,8 @@ impl Core {
         }
     }
 
-    /// A sequence of game_tutorials.xml started (CUISequencer::Start); false if there is none of
-    /// that name.
+    /// Starts a sequence of game_tutorials.xml (`CUISequencer::Start`). Returns
+    /// false if there is none of that name.
     pub fn start_tutorial(&self, name: &str) -> bool {
         if name.is_empty() {
             return false;
@@ -478,7 +489,7 @@ impl Core {
         }
         let mut started = false;
         self.with_tutorial(|tutorial| {
-            // (X-Ray's start_tutorial stops the one playing first.)
+            // X-Ray's `start_tutorial` stops the one playing first.
             if tutorial.is_active() {
                 tutorial.stop();
             }
@@ -517,14 +528,15 @@ impl Core {
         }
     }
 
-    /// A key for the sequence playing; true if it took it.
+    /// Gives a key to the sequence playing. Returns true if it took it.
     pub fn tutorial_key(&self, dik: i32) -> bool {
         let mut taken = false;
         self.with_tutorial(|tutorial| taken = tutorial.is_active() && tutorial.on_key_press(dik));
         taken
     }
 
-    /// The sequence playing: how many items are left, and the film it shows.
+    /// Returns the sequence playing: how many items are left, and the film it
+    /// shows.
     pub fn tutorial_progress(&self) -> Option<(usize, String)> {
         let tutorial = self.ui_state.tutorial.try_borrow().ok()?;
         tutorial
@@ -533,8 +545,8 @@ impl Core {
             .map(|t| (t.items_left(), t.playing_video()))
     }
 
-    /// The console commands that are the UI's (the key bindings, the main menu); true if it was
-    /// one.
+    /// Runs the console commands that are the UI's (the key bindings, the main
+    /// menu). Returns true if it was one.
     pub(crate) fn ui_console(&self, text: &str) -> bool {
         if text.starts_with("bind ")
             || text.starts_with("bind_sec ")
@@ -565,7 +577,7 @@ impl Core {
         false
     }
 
-    /// The bindings as saved ("cfg_save"), if they were ever read.
+    /// Returns the bindings as saved ("cfg_save"), if they were ever read.
     pub(crate) fn bindings_save_text(&self) -> String {
         self.ui_state
             .bindings
@@ -575,7 +587,7 @@ impl Core {
             .unwrap_or_default()
     }
 
-    /// The game's UI's cursor is wanted (a dialog over the game wants it).
+    /// Returns the game's UI's cursor, which a dialog over the game wants.
     pub fn ui_cursor(&self) -> Vec2 {
         with_ui(|ui| ui.cursor).unwrap_or_default()
     }

@@ -1,7 +1,7 @@
-//! The AI graphs for the scripts (the port of `ScriptExportsAi.cpp`; OpenXRay
-//! xrGame/game_graph_script.cpp, level_script.cpp): `game_graph()` with its vertices and
-//! levels, the `gg_*` functions, and the level graph's part of `level` (`vertex_position`,
-//! `vertex_id` and their kin).
+//! The AI graphs for the scripts, the port of `ScriptExportsAi.cpp` (OpenXRay
+//! xrGame/game_graph_script.cpp and level_script.cpp): `game_graph()` with its
+//! vertices and levels, the `gg_*` functions, and the level graph's part of
+//! `level` (`vertex_position`, `vertex_id` and their kin).
 
 use crate::engine::Core;
 use crate::engine_class::ScriptClass;
@@ -11,36 +11,37 @@ use crate::math::Fvector;
 use crate::state::{Lua, Stack, Value};
 use noolith_data::ai_graph::{GameGraph, LevelGraph, INVALID_VERTEX};
 
-/// CGameGraph as a handle: the engine's graphs.
+/// `CGameGraph` as a handle: the engine's graphs.
 pub struct GameGraphRef;
 
 impl ScriptClass for GameGraphRef {}
 
-/// GameGraph__CVertex: a vertex of the game graph, by its number (`None`: no vertex).
+/// `GameGraph__CVertex`: a vertex of the game graph, by its number (`None` for
+/// no vertex).
 #[derive(Clone, Copy)]
 pub struct GameVertexRef(pub Option<u32>);
 
 impl ScriptClass for GameVertexRef {}
 
-/// GameGraph__LEVEL_MAP__value_type: {id, level}.
+/// `GameGraph__LEVEL_MAP__value_type`: {id, level}.
 #[derive(Clone, Copy)]
 pub struct LevelEntry(pub u8);
 
 impl ScriptClass for LevelEntry {}
 
-/// GameGraph__SLevel.
+/// `GameGraph__SLevel`.
 #[derive(Clone, Copy)]
 pub struct LevelRef(pub Option<u8>);
 
 impl ScriptClass for LevelRef {}
 
 impl Core {
-    /// The game graph, read on first use.
+    /// Gives the game graph to `f`, read on first use.
     pub fn with_game_graph<R>(&self, f: impl FnOnce(Option<&GameGraph>) -> R) -> R {
         f(self.graphs().borrow_mut().game())
     }
 
-    /// The graph of the level the objects are on.
+    /// Gives the graph of the level the objects are on to `f`.
     pub fn with_level_graph<R>(&self, f: impl FnOnce(Option<&LevelGraph>) -> R) -> R {
         let level = self.level_name();
         if level.is_empty() {
@@ -63,7 +64,7 @@ fn push_number(stack: &mut Stack, value: f64) -> Result<i32, String> {
     Ok(1)
 }
 
-/// The entries `levels()` walks, as a table.
+/// Pushes the entries `levels()` walks, as a table.
 fn levels_list(stack: &mut Stack) -> Result<i32, String> {
     let ids: Vec<u8> = stack.core().map_or_else(Vec::new, |core| {
         core.with_game_graph(|graph| {
@@ -78,8 +79,8 @@ fn levels_list(stack: &mut Stack) -> Result<i32, String> {
     Ok(1)
 }
 
-/// level.vertex_in_direction: the farthest vertex reachable from one, walking a direction up
-/// to a distance.
+/// `level.vertex_in_direction`: returns the farthest vertex reachable from one,
+/// walking a direction up to a distance.
 fn vertex_in_direction(g: &LevelGraph, id: u32, direction: Fvector, max_distance: f32) -> u32 {
     if !g.valid_vertex_id(id) {
         return id;
@@ -91,8 +92,8 @@ fn vertex_in_direction(g: &LevelGraph, id: u32, direction: Fvector, max_distance
     }
     let (dx, dz) = (direction.x / len, direction.z / len);
     let start = g.position(id);
-    // Step by half a cell along the direction, staying on vertices that link on from the last
-    // (farthest_vertex_in_direction).
+    // Steps by half a cell along the direction, staying on vertices that link on
+    // from the last (`farthest_vertex_in_direction`).
     let mut current = id;
     let step = g.cell_size() * 0.5;
     let mut d = step;
@@ -145,7 +146,7 @@ pub fn register_ai(lua: &mut Lua) -> Result<(), String> {
             push_number(s, f64::from(id.unwrap_or(0xFFFF_FFFF)))
         })
         .function("accessible", |s| {
-            // accessible(vertex) is true; accessible(vertex, value) sets nothing
+            // `accessible(vertex)` is true, and `accessible(vertex, value)` sets nothing.
             if s.top() >= 3 {
                 return Ok(0);
             }
@@ -270,8 +271,9 @@ pub fn register_ai(lua: &mut Lua) -> Result<(), String> {
         });
         push_number(s, f64::from(distance))
     });
-    // levels(): an iterator function over {id, level} entries (luabind's return_stl_iterator
-    // makes a closure; a closure over the entries does the same for a for-in loop).
+    // `levels()`: an iterator function over {id, level} entries. luabind's
+    // `return_stl_iterator` makes a closure, and a closure over the entries does
+    // the same for a for-in loop.
     lua.register("__noolith_levels", levels_list);
     lua.run_str("local list_of = __noolith_levels __noolith_levels = nil CGameGraph.levels = function(self) local list, i = list_of(self), 0 return function() i = i + 1 return list[i] end end")?;
 

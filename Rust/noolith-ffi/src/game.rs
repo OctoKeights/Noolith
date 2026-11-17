@@ -1,6 +1,7 @@
-//! The player's game (`noolith_script::player::PlayerGame`) through the C interface:
-//! `NoolithGame`, which outlives each level's engine, and the engine's UI input. The functions
-//! that work with a level's engine take it as an argument, which may be null (between levels).
+//! The player's game (`noolith_script::player::PlayerGame`) through the C
+//! interface: `NoolithGame`, which outlives each level's engine, and the
+//! engine's UI input. The functions that work with a level's engine take it as
+//! an argument, which may be null between levels.
 
 use crate::combat::{hit_type, NoolithBallistics, NoolithHit, NoolithShot};
 use crate::script::NoolithEngine;
@@ -17,7 +18,7 @@ use std::rc::Rc;
 pub struct NoolithGame {
     game: Rc<PlayerGame>,
     kept: Kept,
-    /// the last weapon frame's sounds and shots, as handed out
+    /// The last weapon frame's sounds and shots, as handed out.
     frame: RefCell<(Vec<Vec<u8>>, Vec<NoolithWeaponSound>, Vec<NoolithShot>)>,
 }
 
@@ -25,7 +26,7 @@ unsafe fn game<'a>(handle: *const NoolithGame) -> Result<&'a NoolithGame, String
     handle.as_ref().ok_or_else(|| "no game".to_string())
 }
 
-/// The engine, if one is given and isn't in use.
+/// Returns the engine, if one is given and isn't in use.
 unsafe fn engine_of<'a>(engine: *const NoolithEngine) -> Result<Option<Ref<'a, Engine>>, String> {
     match engine.as_ref() {
         None => Ok(None),
@@ -37,7 +38,7 @@ unsafe fn engine_of<'a>(engine: *const NoolithEngine) -> Result<Option<Ref<'a, E
     }
 }
 
-/// Runs `f` on the game and the engine (if given).
+/// Runs `f` on the game and on the engine, if one is given.
 unsafe fn with<T>(
     handle: *const NoolithGame,
     engine: *const NoolithEngine,
@@ -63,8 +64,8 @@ unsafe fn with_engine<T>(
     })
 }
 
-/// The player of a converted game's data folder (UTF-8): its configs, catalogue, hands and
-/// ballistics. No actor yet.
+/// Opens the player of a converted game's data folder (a UTF-8 path): its
+/// configs, catalogue, hands and ballistics. There is no actor yet.
 ///
 /// # Safety
 /// Every pointer of the interface is either null or valid, as the header says.
@@ -100,7 +101,8 @@ pub unsafe extern "C" fn noolith_game_has_actor(handle: *const NoolithGame) -> b
     })
 }
 
-/// The actor of a new game (the levels' items cleared), handed to the engine if one is given.
+/// Makes a new game's actor and clears the levels' items. The actor is handed
+/// to the engine if one is given.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -115,8 +117,8 @@ pub unsafe extern "C" fn noolith_game_new_actor(
     })
 }
 
-/// The actor handed to the engine (made for a new game if there's none): call it when a level's
-/// engine is made.
+/// Hands the actor to the engine, making one for a new game if there is none.
+/// Please call it when a level's engine is made.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -131,7 +133,8 @@ pub unsafe extern "C" fn noolith_game_attach(
     })
 }
 
-/// A saved actor (its JSON) over a new game's; false if it didn't read.
+/// Reads a saved actor (its JSON) over a new game's. Returns false if it didn't
+/// read.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -165,8 +168,9 @@ pub struct NoolithActorMotion {
     pub jumped: bool,
 }
 
-/// The actor's frame: where the player is and which way they face (X-Ray's heading, radians:
-/// atan2(x, z) of the forward direction), how they move.
+/// Updates the actor for a frame: where the player is, which way they face
+/// (X-Ray's heading in radians, atan2(x, z) of the forward direction) and how
+/// they move.
 ///
 /// # Safety
 /// As [`noolith_game_open`]; `position` points at three floats.
@@ -207,9 +211,9 @@ pub unsafe extern "C" fn noolith_game_update_actor(
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct NoolithShooter {
-    /// m/s
+    /// In metres a second.
     pub velocity: f32,
-    /// rad/s
+    /// In radians a second.
     pub angular_velocity: f32,
     pub crouch: bool,
     pub accelerated: bool,
@@ -223,15 +227,16 @@ pub struct NoolithWeaponSound {
     pub delay: f32,
 }
 
-/// What the weapon did this frame. The arrays and text live in the game until its next
-/// update_weapon.
+/// What the weapon did this frame. The arrays and text live in the game until
+/// its next `update_weapon`.
 #[repr(C)]
 pub struct NoolithWeaponFrame {
     pub sounds: *const NoolithWeaponSound,
     pub sound_count: usize,
     pub shots: *const NoolithShot,
     pub shot_count: usize,
-    /// a shot was fired (not a knife's blow): the flash, smoke and shell below
+    /// True if a shot was fired (not a knife's blow), for the flash, smoke and
+    /// shell below.
     pub shot: bool,
     pub flame_particles: NoolithStr,
     pub smoke_particles: NoolithStr,
@@ -240,21 +245,22 @@ pub struct NoolithWeaponFrame {
     pub light_color: [f32; 3],
     pub light_range: f32,
     pub light_time: f32,
-    /// the view turned by the recoil this frame, radians
+    /// How far the recoil turned the view this frame, in radians.
     pub recoil_pitch: f32,
     pub recoil_yaw: f32,
     pub zoomed: bool,
-    /// degrees, when zoomed (0: none)
+    /// The field of view in degrees when zoomed (0 for none).
     pub zoom_fov: f32,
-    /// the scope's picture covers the screen: don't draw the hands
+    /// True when the scope's picture covers the screen, so the hands aren't drawn.
     pub scope_shown: bool,
 }
 
-/// The weapon's frame. `view_fov`: the view's field of view in degrees, for the crosshair (0:
-/// unknown).
+/// Updates the weapon for a frame. `view_fov` is the view's field of view in
+/// degrees, for the crosshair (0 if unknown).
 ///
 /// # Safety
-/// As [`noolith_game_open`]; `eye` and `direction` point at three floats; `out` may be null.
+/// As [`noolith_game_open`]; `eye` and `direction` point at three floats; `out`
+/// may be null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_update_weapon(
     handle: *const NoolithGame,
@@ -360,7 +366,7 @@ pub unsafe extern "C" fn noolith_game_update_weapon(
     })
 }
 
-/// The fire key let go.
+/// Lets go of the fire key.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -417,7 +423,7 @@ pub unsafe extern "C" fn noolith_game_actor_status(
     })
 }
 
-/// The player hit; their condition after it into `out`.
+/// Applies a hit to the player and writes their condition after it into `out`.
 ///
 /// # Safety
 /// As [`noolith_game_open`]; `out` may be null.
@@ -450,7 +456,7 @@ pub unsafe extern "C" fn noolith_game_hit_actor(
     })
 }
 
-/// How likely a shot at the player is to hit (1 with no actor).
+/// Returns how likely a shot at the player is to hit (1 with no actor).
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -461,7 +467,7 @@ pub unsafe extern "C" fn noolith_game_hit_probability(handle: *const NoolithGame
     })
 }
 
-/// The game's difficulty: 0 novice, 1 stalker, 2 veteran, 3 master.
+/// Sets the game's difficulty: 0 novice, 1 stalker, 2 veteran, 3 master.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -506,7 +512,8 @@ pub unsafe extern "C" fn noolith_game_ballistics(
     })
 }
 
-/// The game's system.ltx with the item configs (its own handle, a copy).
+/// Returns the game's system.ltx with the item configs, as a copy in its own
+/// handle.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -519,8 +526,8 @@ pub unsafe extern "C" fn noolith_game_system_ini(
     })
 }
 
-/// The hands may show the weapon (the scripts haven't hidden or blocked it). True with no
-/// engine.
+/// Returns true if the hands may show the weapon, that is, if the scripts
+/// haven't hidden or blocked it. True with no engine.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -532,7 +539,7 @@ pub unsafe extern "C" fn noolith_engine_weapon_shown(engine: *const NoolithEngin
     })
 }
 
-/// The game's UI on (the actor handed to it) or off (its dialogs closed).
+/// Turns the game's UI on (the actor handed to it) or off (its dialogs closed).
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -549,7 +556,8 @@ pub unsafe extern "C" fn noolith_game_set_ui_active(
     })
 }
 
-/// A game key while a level is played (inventory, PDA, the weapon's keys); true if taken.
+/// Handles a game key while a level is played: the inventory, the PDA and the
+/// weapon's keys. Returns true if it was taken.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -572,7 +580,7 @@ pub unsafe extern "C" fn noolith_engine_game_dialog_open(engine: *const NoolithE
     with_engine(engine, false, |e| Ok(PlayerGame::is_game_dialog_open(e)))
 }
 
-/// The inventory and the PDA closed.
+/// Closes the inventory and the PDA.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -586,8 +594,8 @@ pub unsafe extern "C" fn noolith_engine_close_game_dialogs(engine: *const Noolit
 
 pub type NoolithEachId = Option<unsafe extern "C" fn(user: *mut c_void, id: u32)>;
 
-/// The world items thrown out of the inventory since the last call, for the front end to place;
-/// how many.
+/// Gives the world items thrown out of the inventory since the last call, for
+/// the front end to place. Returns how many.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -608,7 +616,7 @@ pub unsafe extern "C" fn noolith_game_take_dropped(
     })
 }
 
-/// The level whose items are lying about ("zaton").
+/// Sets the level whose items are lying about, such as "zaton".
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -625,11 +633,13 @@ pub unsafe extern "C" fn noolith_game_set_world_level(
 
 pub type NoolithVisible = Option<unsafe extern "C" fn(user: *mut c_void, id: u32) -> bool>;
 
-/// The item the player could pick up now (0: none), among those `visible` says can be seen
-/// (null: all); the HUD's pick-up icon follows it.
+/// Returns the item the player could pick up now (0 for none), among those
+/// `visible` says can be seen (null for all). The HUD's pick-up icon follows
+/// it.
 ///
 /// # Safety
-/// As [`noolith_game_open`]; `feet`, `eye` and `direction` point at three floats.
+/// As [`noolith_game_open`]; `feet`, `eye` and `direction` point at three
+/// floats.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_update_pickup(
     handle: *const NoolithGame,
@@ -649,7 +659,8 @@ pub unsafe extern "C" fn noolith_game_update_pickup(
     })
 }
 
-/// The use key was pressed (in the game's UI) since it was last taken.
+/// Returns true if the use key was pressed in the game's UI since it was last
+/// taken.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -669,7 +680,8 @@ pub unsafe extern "C" fn noolith_game_take_use_request(handle: *const NoolithGam
     })
 }
 
-/// The HUD's tip for what the player looks at (65535: nothing), else the pick-up's.
+/// Shows the HUD's tip for what the player looks at (65535 for nothing), or
+/// else the pick-up's.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -687,7 +699,8 @@ pub unsafe extern "C" fn noolith_game_show_use_tip(
     })
 }
 
-/// A world item into the player's things; false if it can't be taken.
+/// Moves a world item into the player's things. Returns false if it can't be
+/// taken.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -702,7 +715,7 @@ pub unsafe extern "C" fn noolith_game_pick_up(
     })
 }
 
-/// The levels' items as saved.
+/// Gives the levels' items as saved.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -713,7 +726,8 @@ pub unsafe extern "C" fn noolith_game_world_json(handle: *const NoolithGame) -> 
     })
 }
 
-/// The levels' items from a save (empty: none); false if it didn't read.
+/// Reads the levels' items from a save (empty for none). Returns false if it
+/// didn't read.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -727,9 +741,10 @@ pub unsafe extern "C" fn noolith_game_set_world_json(
     })
 }
 
-// ---- the engine's talks, the main menu, the UI's frame and input --------------------------
+// ---- The engine's talks, the main menu, and the UI's frame and input ----
 
-/// A talk with a person, as the use key starts one; false if they won't talk.
+/// Starts a talk with a person, as the use key does. Returns false if they
+/// won't talk.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -745,7 +760,8 @@ pub unsafe extern "C" fn noolith_engine_is_talking(engine: *const NoolithEngine)
     with_engine(engine, false, |e| Ok(e.talk_active()))
 }
 
-/// Searching a body or a box, as the use key does; false if there's nothing to search.
+/// Starts searching a body or a box, as the use key does. Returns false if
+/// there's nothing to search.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -757,7 +773,7 @@ pub unsafe extern "C" fn noolith_engine_start_search(
     with_engine(engine, false, |e| Ok(e.start_search(id)))
 }
 
-/// The main menu up or down; false if it can't be shown.
+/// Brings the main menu up or down. Returns false if it can't be shown.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -776,7 +792,8 @@ pub unsafe extern "C" fn noolith_engine_is_main_menu_active(engine: *const Nooli
     with_engine(engine, false, |e| Ok(e.is_main_menu_active()))
 }
 
-/// The UI's frame (the windows' update, the sequences, the HUD) at the UI's clock.
+/// Runs the UI's frame (the windows' update, the sequences and the HUD) at the
+/// UI's clock.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -788,7 +805,8 @@ pub unsafe extern "C" fn noolith_engine_ui_frame(engine: *const NoolithEngine, t
     })
 }
 
-/// The UI's input: the main menu when it is up, else the game's dialogs. True if taken.
+/// Passes on the UI's input: to the main menu when it is up, otherwise to the
+/// game's dialogs. Returns true if it was taken.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -822,7 +840,8 @@ pub unsafe extern "C" fn noolith_engine_ui_mouse_wheel(
     with_engine(engine, false, |e| Ok(e.ui_mouse_wheel(delta)))
 }
 
-/// A key (DirectInput's code) down or up: a sequence playing sees it first.
+/// Passes on a key (by its DirectInput code) going down or up. A sequence that
+/// is playing sees it first.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -845,7 +864,7 @@ pub unsafe extern "C" fn noolith_engine_ui_key_hold(
     with_engine(engine, false, |e| Ok(e.ui_key_hold(dik)))
 }
 
-/// Typed text (UTF-8).
+/// Passes on typed text (UTF-8).
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -859,7 +878,8 @@ pub unsafe extern "C" fn noolith_engine_ui_text_input(
     })
 }
 
-/// The UI wants the mouse cursor (the main menu, or a game dialog open).
+/// Returns true if the UI wants the mouse cursor: the main menu, or a game
+/// dialog, is open.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -868,8 +888,8 @@ pub unsafe extern "C" fn noolith_engine_ui_needs_cursor(engine: *const NoolithEn
     with_engine(engine, false, |e| Ok(e.ui_needs_cursor()))
 }
 
-/// The main menu's music, each track through `each`; `random` whether they play in a random
-/// order. How many.
+/// Gives each track of the main menu's music to `each`, and sets `random` if
+/// they play in a random order. Returns how many.
 ///
 /// # Safety
 /// As [`noolith_game_open`]; `random` may be null.
@@ -892,7 +912,7 @@ pub unsafe extern "C" fn noolith_engine_menu_music(
     })
 }
 
-/// X-Ray's game time now (game.get_game_time()), ms.
+/// Returns X-Ray's game time now (`game.get_game_time()`), in ms.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -901,7 +921,8 @@ pub unsafe extern "C" fn noolith_engine_game_time(engine: *const NoolithEngine) 
     with_engine(engine, 0, |e| Ok(e.host().game_time()))
 }
 
-/// A key's DirectInput code by its name ("kESCAPE", "kMOUSE1"); 0 if none.
+/// Returns a key's DirectInput code by its name ("kESCAPE", "kMOUSE1"), or 0 if
+/// there is none.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -912,10 +933,10 @@ pub unsafe extern "C" fn noolith_key_from_name(name: NoolithStr) -> i32 {
     })
 }
 
-// ---- the hands (the player's HUD: game::PlayerHud) ---------------------------------------
+// ---- The hands: the player's HUD (`game::PlayerHud`) ----
 
-/// Where the hands and the item sit for a screen shape (X-Ray metres: x right, y up, z forward;
-/// heading, pitch, bank in degrees).
+/// Where the hands and the item sit for a screen shape, in X-Ray metres (x
+/// right, y up, z forward) with heading, pitch and bank in degrees.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct NoolithHudMeasures {
@@ -928,29 +949,30 @@ pub struct NoolithHudMeasures {
 /// The hands as the front end draws them this frame.
 #[repr(C)]
 pub struct NoolithHands {
-    /// something in the hands (else nothing is drawn)
+    /// True if something is in the hands. Otherwise nothing is drawn.
     pub visible: bool,
-    /// NOOLITH_HANDS_*
+    /// One of `NOOLITH_HANDS_*`.
     pub state: i32,
-    /// the motion playing (its name in the models), and a serial that changes with each new one
+    /// The motion playing (its name in the models), and a serial that changes with
+    /// each new one.
     pub motion: NoolithStr,
     pub motion_serial: i32,
     pub motion_loops: bool,
-    /// [actor_hud]'s hands model (a game path, no extension)
+    /// The hands model of `[actor_hud]`, as a game path without an extension.
     pub hands_visual: NoolithStr,
-    /// the item shown: its hud section and model
+    /// True if an item is shown, with its hud section and model below.
     pub has_item: bool,
     pub section: NoolithStr,
     pub visual: NoolithStr,
-    /// Shadow of Chernobyl's models with the hands inside
+    /// True for Shadow of Chernobyl's models with the hands inside.
     pub monolithic: bool,
-    /// the hands' bone the item hangs on (empty: none)
+    /// The hands' bone that the item hangs on (empty for none).
     pub anchor: NoolithStr,
     pub fire_bone: NoolithStr,
     pub fire_point: [f32; 3],
     pub shell_bone: NoolithStr,
     pub shell_point: [f32; 3],
-    /// 4:3, then 16:9
+    /// For 4:3, then 16:9.
     pub measures: [NoolithHudMeasures; 2],
 }
 
@@ -963,7 +985,8 @@ fn measures(m: &noolith_data::game::player_hud::HudMeasures) -> NoolithHudMeasur
     }
 }
 
-/// The hands now; the text lives in the game until its next call that gives text.
+/// Gives the hands as they are now. The text lives in the game until its next
+/// call that gives text.
 ///
 /// # Safety
 /// As [`noolith_game_open`]; `out` may be null.
@@ -1026,8 +1049,8 @@ pub unsafe extern "C" fn noolith_game_hands(
     })
 }
 
-/// The front end started the hands' motion: how long it runs (seconds; 0 when the model has
-/// no such motion, so it's over at once).
+/// Tells the game the front end started the hands' motion, and how long it runs
+/// in seconds. 0 means the model has no such motion, so it ends at once.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -1042,22 +1065,22 @@ pub unsafe extern "C" fn noolith_game_hands_motion_length(
     })
 }
 
-// ---- the items lying in the levels (game::World) -----------------------------------------
+// ---- The items lying in the levels (`game::World`) ----
 
 /// An item lying in the level.
 #[repr(C)]
 pub struct NoolithWorldItem {
     pub id: u32,
     pub section: NoolithStr,
-    /// X-Ray space
+    /// In X-Ray space.
     pub position: [f32; 3],
     pub condition: f32,
-    /// an ammo box's rounds, a weapon's magazine (-1: as the section has it)
+    /// An ammo box's rounds or a weapon's magazine (-1 for what the section has).
     pub ammo: i32,
     pub ammo_type: i32,
-    /// food and medicine (-1: as the section has it)
+    /// The portions of food and medicine (-1 for what the section has).
     pub portions: i32,
-    /// "zaton:1234" for one of level.spawn's; empty for one thrown out
+    /// "zaton:1234" for one of level.spawn's items. Empty for one thrown out.
     pub spawn_key: NoolithStr,
 }
 
@@ -1083,7 +1106,7 @@ unsafe fn give_item(
     each(user, &item);
 }
 
-/// The items lying in the world's level now, each through `each`; how many.
+/// Gives each item now lying in the world's level to `each`. Returns how many.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -1104,7 +1127,7 @@ pub unsafe extern "C" fn noolith_game_world_items(
     })
 }
 
-/// One item by its id, through `each`; false if there is none.
+/// Gives one item by its id to `each`. Returns false if there is none.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -1127,8 +1150,8 @@ pub unsafe extern "C" fn noolith_game_world_item(
     })
 }
 
-/// One of the level's own items (from its spawn; its key "level:number"): its id, or 0 if it was
-/// taken before.
+/// Adds one of the level's own items (from its spawn, with the key
+/// "level:number"). Returns its id, or 0 if it was taken before.
 ///
 /// # Safety
 /// As [`noolith_game_open`]; `position` points at three floats.
@@ -1151,7 +1174,8 @@ pub unsafe extern "C" fn noolith_game_world_add_spawned(
     })
 }
 
-/// A new item put into the level (thrown out by something other than the inventory): its id.
+/// Puts a new item into the level, thrown out by something other than the
+/// inventory. Returns its id.
 ///
 /// # Safety
 /// As [`noolith_game_open`]; `position` points at three floats.
@@ -1170,7 +1194,8 @@ pub unsafe extern "C" fn noolith_game_world_add_new(
     })
 }
 
-/// An item gone from the level (taken, or not shown); false if there was none.
+/// Removes an item from the level (taken, or not shown). Returns false if there
+/// was none.
 ///
 /// # Safety
 /// As [`noolith_game_open`].
@@ -1181,7 +1206,7 @@ pub unsafe extern "C" fn noolith_game_world_take(handle: *const NoolithGame, id:
     })
 }
 
-/// Where an item lies now (it fell, rolled, was pushed).
+/// Moves an item to where it lies now, after it fell, rolled or was pushed.
 ///
 /// # Safety
 /// As [`noolith_game_open`]; `position` points at three floats.

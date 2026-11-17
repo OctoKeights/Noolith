@@ -1,13 +1,15 @@
-//! Detail objects (grass, flowers, small stones): levels\<name>\level.details. The port of
-//! `Converter/NoolithData/src/Details.cpp` (OpenXRay Layers/xrRender/DetailFormat.h,
-//! DetailModel.cpp and DetailManager_Decompress.cpp).
+//! Detail objects (grass, flowers, small stones): levels\<name>\level.details.
+//! The port of `Converter/NoolithData/src/Details.cpp` (OpenXRay
+//! Layers/xrRender/DetailFormat.h, DetailModel.cpp and
+//! DetailManager_Decompress.cpp).
 //!
-//! The file holds a few small meshes (the "objects") and a grid of 2 x 2 m slots. Each slot
-//! names up to four objects with a 2 x 2 density map each; the game scatters instances in a
-//! slot when the camera gets near (cache_Decompress): a jittered grid, dithered against the
-//! density, each instance dropped onto the ground with a random yaw and scale. `generate_slot`
-//! does the same, with the same random sequences, so the grass lands where it does in the
-//! original.
+//! The file holds a few small meshes (the "objects") and a grid of 2 x 2 m
+//! slots. Each slot names up to four objects with a 2 x 2 density map each. The
+//! game scatters instances in a slot when the camera gets near
+//! (`cache_Decompress`): a jittered grid, dithered against the density, with
+//! each instance dropped onto the ground with a random yaw and scale.
+//! `generate_slot` does the same, with the same random sequences, so the grass
+//! lands where it does in the original.
 //!
 //! Everything here is in Unreal space (cm, X forward, Y right, Z up).
 
@@ -19,15 +21,16 @@ use crate::mesh::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailObject {
-    /// "details\\blend"
+    /// Such as "details\\blend".
     pub shader: String,
-    /// "build_details" (looked up as levels/<name>/<texture> first, then textures/<texture>).
+    /// Such as "build_details", looked up as levels/<name>/<texture> first, then
+    /// textures/<texture>.
     pub texture: String,
-    /// 1 = doesn't sway in the wind.
+    /// 1 for one that doesn't sway in the wind.
     pub flags: u32,
     pub min_scale: f32,
     pub max_scale: f32,
-    /// x, y, z (Unreal cm), u, v.
+    /// x, y, z (Unreal cm), u and v.
     pub vertices: Vec<[f32; 5]>,
     pub indices: Vec<u16>,
 }
@@ -55,13 +58,14 @@ pub struct DetailInstance {
     /// Radians about Unreal Z.
     pub yaw: f32,
     pub scale: f32,
-    /// Baked light in the slot (0..1).
+    /// The baked light in the slot (0..1).
     pub sun: f32,
     pub hemi: f32,
 }
 
-/// A slot's raw data, for placing its instances elsewhere (on the graphics card) the same way
-/// `generate_slot` does. `xr_x`/`xr_z`: the X-Ray slot coordinates (our sy, sx).
+/// A slot's raw data, for placing its instances elsewhere (on the graphics
+/// card) the same way `generate_slot` does. `xr_x` and `xr_z` are the X-Ray
+/// slot coordinates (our sy and sx).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlotData {
     pub xr_x: i32,
@@ -69,7 +73,7 @@ pub struct SlotData {
     /// X-Ray metres.
     pub y_base: f32,
     pub y_height: f32,
-    /// Object per part, 0x3F = empty.
+    /// The object per part, 0x3F for empty.
     pub id: [u8; 4],
     /// Per part: four corner densities, 0..255.
     pub alpha: [[f32; 4]; 4],
@@ -81,7 +85,7 @@ pub struct SlotData {
 const SLOT_SIZE: f32 = 2.0;
 const EMPTY: u8 = 0x3F;
 
-/// xrCore CRandom (MSVC rand()).
+/// xrCore's `CRandom` (MSVC's `rand()`).
 struct XrRandom {
     hold: i32,
 }
@@ -113,7 +117,7 @@ impl XrRandom {
     }
 }
 
-/// DetailManager.cpp bwdithermap(2, ...)
+/// DetailManager.cpp's `bwdithermap(2, ...)`.
 fn bw_dither_map() -> [[i32; 16]; 16] {
     const MAGIC_4X4: [[i32; 4]; 4] = [[0, 14, 3, 13], [11, 5, 8, 6], [12, 2, 15, 1], [7, 9, 4, 10]];
     let n = 255.0f32 / (2 - 1) as f32;
@@ -202,7 +206,7 @@ impl Default for DetailData {
 }
 
 impl DetailData {
-    /// Parses level.details (version 3). An error on bad data.
+    /// Parses level.details (version 3). Returns an error on bad data.
     pub fn load(&mut self, data: &[u8]) -> Result<(), String> {
         self.objects.clear();
         self.slots.clear();
@@ -219,7 +223,8 @@ impl DetailData {
         self.size_z = header.u32()?;
 
         let objects = root.require_chunk(1, "details objects")?;
-        // Slots name objects with 6 bits, 0x3F meaning none, so only the first 63 can be used.
+        // Slots name objects with 6 bits, 0x3F meaning none, so only the first 63 can
+        // be used.
         for i in 0..object_count.min(u32::from(EMPTY)) {
             let Some(mut c) = objects.chunk(i) else {
                 self.objects.push(DetailObject::default());
@@ -277,7 +282,7 @@ impl DetailData {
                 for k in 0..4 {
                     s.alpha[p][k] = 255.0 * f32::from((palette[p] >> (4 * k)) & 0xF) / 15.0;
                 }
-                // process_pallete: an all-zero density map empties the part
+                // `process_pallete`: an all-zero density map empties the part.
                 if palette[p] == 0 {
                     s.id[p] = EMPTY;
                 }
@@ -295,7 +300,8 @@ impl DetailData {
         &self.objects
     }
 
-    /// Our slot (sx, sy) is X-Ray slot (x = sy, z = sx): Unreal X is X-Ray z, Unreal Y is X-Ray x.
+    /// Our slot (sx, sy) is X-Ray's slot (x = sy, z = sx): Unreal X is X-Ray z, and
+    /// Unreal Y is X-Ray x.
     fn at(&self, sx: i32, sy: i32) -> Option<&Slot> {
         let db_x = i64::from(sy) + i64::from(self.offs_x);
         let db_z = i64::from(sx) + i64::from(self.offs_z);
@@ -324,8 +330,9 @@ impl DetailData {
         })
     }
 
-    /// Slot grid: `(min_x, min_y, max_x, max_y)`. Slot (sx, sy) covers Unreal X [sx*200,
-    /// sx*200+200) cm and Y [sy*200, ...). Nothing when there are no slots.
+    /// Returns the slot grid, `(min_x, min_y, max_x, max_y)`. Slot (sx, sy) covers
+    /// Unreal X [sx*200, sx*200+200) cm and Y [sy*200, ...). Returns nothing when
+    /// there are no slots.
     pub fn slot_range(&self) -> Option<(i32, i32, i32, i32)> {
         if self.slots.is_empty() {
             return None;
@@ -346,7 +353,7 @@ impl DetailData {
         self.at(sx, sy).is_none_or(|s| s.id == [EMPTY; 4])
     }
 
-    /// Height range of a slot (cm): `(bottom, top)`.
+    /// Returns the height range of a slot in cm: `(bottom, top)`.
     pub fn slot_height(&self, sx: i32, sy: i32) -> (f32, f32) {
         match self.at(sx, sy) {
             Some(s) => (s.y_base * 100.0, (s.y_base + s.y_height) * 100.0),
@@ -354,11 +361,13 @@ impl DetailData {
         }
     }
 
-    /// Instances of one slot, as the game would place them. `density`: spacing in metres (the
-    /// game's r__detail_density, 0.3 by default; larger = fewer); `height_scale`:
-    /// r__detail_height (1). `ground(x, y, top, bottom)` gives the ground height under (x, y)
-    /// between top and bottom (cm), or nothing if there is none (or the ground there shouldn't
-    /// get grass, e.g. a passable material).
+    /// Returns the instances of one slot, as the game would place them.
+    ///
+    /// `density` is the spacing in metres (the game's `r__detail_density`, 0.3 by
+    /// default; larger for fewer), and `height_scale` is `r__detail_height` (1).
+    /// `ground(x, y, top, bottom)` gives the ground height under (x, y) between top
+    /// and bottom (cm), or nothing if there is none (or the ground there shouldn't
+    /// get grass, such as a passable material).
     pub fn generate_slot(
         &self,
         sx: i32,
@@ -372,7 +381,7 @@ impl DetailData {
         if self.slot_empty(sx, sy) || density <= 0.0 {
             return;
         }
-        // X-Ray slot coordinates and box (metres)
+        // X-Ray slot coordinates and box, in metres.
         let (xr_x, xr_z) = (sy, sx);
         let (min_x, min_z) = (xr_x as f32 * SLOT_SIZE, xr_z as f32 * SLOT_SIZE);
         let (min_y, max_y) = (slot.y_base, slot.y_base + slot.y_height);
@@ -418,11 +427,12 @@ impl DetailData {
                 let object = &self.objects[usize::from(slot.id[part])];
                 let rx = (x as f32 / d_size as f32) * SLOT_SIZE + min_x;
                 let rz = (z as f32 / d_size as f32) * SLOT_SIZE + min_z;
-                // Fvector::set(a, b, c) with the jitter calls as arguments: MSVC evaluates them right to left.
+                // `Fvector::set(a, b, c)` with the jitter calls as arguments: MSVC evaluates
+                // them right to left.
                 let jz = r_jitter.signed(jitter);
                 let jx = r_jitter.signed(jitter);
                 let (px, pz) = (rx + jx, rz + jz);
-                // Unreal: X = X-Ray z, Y = X-Ray x
+                // Unreal: X = X-Ray z, and Y = X-Ray x.
                 let Some(ground_z) = ground(
                     pz * 100.0,
                     px * 100.0,
@@ -449,13 +459,14 @@ impl DetailData {
         }
     }
 
-    /// The 16 x 16 dither matrix `generate_slot` compares densities against (`[column][row]`).
+    /// Returns the 16 x 16 dither matrix `generate_slot` compares densities against
+    /// (`[column][row]`).
     pub fn dither_matrix(&self) -> &[[i32; 16]; 16] {
         &self.dither
     }
 
-    /// An object as an .nmesh (two-sided masked material with its texture), for the Unreal
-    /// loader.
+    /// Returns an object as an .nmesh (a two-sided masked material with its
+    /// texture), for the Unreal loader.
     pub fn object_nmesh(&self, object: usize, texture_key: &str) -> Vec<u8> {
         let mut mesh = Mesh::default();
         let Some(o) = self.objects.get(object) else {
@@ -522,8 +533,8 @@ mod tests {
         out
     }
 
-    /// A slot: base height (0.2 m steps from -200 m), height (0.1 m steps), four object ids,
-    /// light, four density maps.
+    /// Makes a slot: base height (0.2 m steps from -200 m), height (0.1 m steps),
+    /// four object ids, light and four density maps.
     fn slot(base: u32, height: u32, ids: [u32; 4], palettes: [u16; 4]) -> Vec<u8> {
         let lo = base | (height << 12) | (ids[0] << 20) | (ids[1] << 26);
         let hi = ids[2] | (ids[3] << 6) | (15 << 12) | (5 << 16);
@@ -534,8 +545,9 @@ mod tests {
         out
     }
 
-    /// A 2 x 2 grid whose slot (0, 0) is X-Ray slot (1, 1) of the file: one full slot of
-    /// grass, one with two objects, one empty, one naming an object that isn't there.
+    /// Makes a 2 x 2 grid whose slot (0, 0) is X-Ray's slot (1, 1) of the file: one
+    /// full slot of grass, one with two objects, one empty, and one naming an
+    /// object that isn't there.
     fn file() -> Vec<u8> {
         let mut header = Vec::new();
         for value in [3u32, 2, 1, 1, 2, 2] {
@@ -621,7 +633,8 @@ mod tests {
         let mut flat = |_: f32, _: f32, _: f32, bottom: f32| Some(bottom + 10.0);
         let mut first = Vec::new();
         details.generate_slot(-1, -1, 0.3, 1.0, &mut flat, &mut first);
-        // A full density map: every point of the jittered grid (ceil(2 / 0.3) + 1 = 8 a side).
+        // A full density map: every point of the jittered grid (ceil(2 / 0.3) + 1 = 8 a
+        // side).
         assert_eq!(first.len(), 64);
         // The same slot gives the same grass every time.
         let mut again = Vec::new();
@@ -632,14 +645,15 @@ mod tests {
                 instance.object == 0 && instance.sun == 1.0 && (0.0..=6.3).contains(&instance.yaw)
             );
             assert!((0.25..=1.35).contains(&instance.scale)); // 0.5 * min .. 0.9 * max
-                                                              // Inside the slot (2 m square at -2 m), give or take the jitter.
+
+            // Inside the slot (2 m square at -2 m), give or take the jitter.
             assert!(
                 (-220.0..=20.0).contains(&instance.position[0])
                     && (-220.0..=20.0).contains(&instance.position[1])
                     && instance.position[2] == 5.0
             );
         }
-        // Two objects in a slot: both appear.
+        // Two objects in a slot, and both appear.
         let mut two = Vec::new();
         details.generate_slot(-1, 0, 0.3, 2.0, &mut flat, &mut two);
         assert!(
@@ -647,7 +661,7 @@ mod tests {
                 && two.iter().any(|i| i.object == 1)
                 && two.len() == 64
         );
-        // No ground, ground under the slot, an empty slot, no density: nothing.
+        // No ground, ground under the slot, an empty slot or no density: nothing.
         let mut none = Vec::new();
         details.generate_slot(-1, -1, 0.3, 1.0, &mut |_, _, _, _| None, &mut none);
         details.generate_slot(
@@ -665,7 +679,7 @@ mod tests {
 
     #[test]
     fn the_games_random_numbers() {
-        // MSVC's rand() from seed 1: 41, 18467, 6334.
+        // MSVC's `rand()` from seed 1: 41, 18467, 6334.
         let mut random = XrRandom::new(1);
         assert_eq!([random.i(), random.i(), random.i()], [41, 18467, 6334]);
     }

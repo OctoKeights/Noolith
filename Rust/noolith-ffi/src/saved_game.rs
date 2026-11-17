@@ -1,48 +1,52 @@
-//! Saved games through the C interface (noolith_data::saved_game: Noolith's own format, named
-//! as the games name theirs), what Unreal's NoolithGameUi.cpp saves and loads.
+//! Saved games through the C interface (`noolith_data::saved_game`): Noolith's
+//! own format, named as the games name theirs. Unreal's NoolithGameUi.cpp saves
+//! and loads them.
 
 use crate::{guard, Kept, NoolithEachStr, NoolithStr};
 use noolith_data::saved_game::{last_saved_game, saved_game_extension, SavedGame};
 use std::ffi::c_void;
 use std::path::Path;
 
-/// A saved game's contents (noolith_data's SavedGame).
+/// A saved game's contents (`noolith_data`'s `SavedGame`).
 #[repr(C)]
 pub struct NoolithSavedGame {
     pub version: i32,
-    /// "cop_original"
+    /// The game, such as "cop_original".
     pub game: NoolithStr,
-    /// "zaton"
+    /// The level, such as "zaton".
     pub level: NoolithStr,
-    /// The player, in Unreal space (cm, degrees): where the feet are and where the view looks.
+    /// The player in Unreal space (cm and degrees): where the feet are and where
+    /// the view looks.
     pub position: [f64; 3],
     pub yaw: f64,
     pub pitch: f64,
-    /// X-Ray's game time (ms since 1 January of year 1) and the time of day (s).
+    /// X-Ray's game time (ms since 1 January of year 1) and the time of day in
+    /// seconds.
     pub game_time: u64,
     pub time_of_day: f64,
     pub weather: NoolithStr,
-    /// gd_novice .. gd_master
+    /// From `gd_novice` to `gd_master`.
     pub difficulty: i32,
     pub actor_health: f64,
-    /// "2026-11-08 06:35:01"
+    /// When it was saved, such as "2026-11-08 06:35:01".
     pub real_time: NoolithStr,
-    /// The player (noolith_game_actor_json), empty for none.
+    /// The player (`noolith_game_actor_json`), empty for none.
     pub actor: NoolithStr,
-    /// The items in the levels (noolith_game_world_json), empty for none.
+    /// The items in the levels (`noolith_game_world_json`), empty for none.
     pub world: NoolithStr,
 }
 
-/// The text of a saved game read, which the NoolithSavedGame filled in points into.
+/// The text of a saved game read, which the `NoolithSavedGame` filled in points
+/// into.
 pub struct NoolithSavedGameText {
     kept: Kept,
 }
 
-/// A new saved game's values (version 1, 9 in the morning, the second difficulty, full health;
-/// no text).
+/// Writes a new saved game's values: version 1, nine in the morning, the second
+/// difficulty and full health, with no text.
 ///
 /// # Safety
-/// `save` null or writable.
+/// `save` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_saved_game_init(save: *mut NoolithSavedGame) {
     if let Some(save) = save.as_mut() {
@@ -66,11 +70,11 @@ pub unsafe extern "C" fn noolith_saved_game_init(save: *mut NoolithSavedGame) {
     }
 }
 
-/// Writes a saved game (through a file beside it, so a failed write leaves the old one); false
-/// (and why) if it couldn't be written.
+/// Writes a saved game through a file beside it, so a failed write leaves the
+/// old one. Returns false, with the reason, if it couldn't be written.
 ///
 /// # Safety
-/// `path` and the save's text as [`NoolithStr::bytes`]; `save` readable.
+/// `path` and the save's text as [`NoolithStr::bytes`]; `save` is readable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_saved_game_write(
     path: NoolithStr,
@@ -103,11 +107,12 @@ pub unsafe extern "C" fn noolith_saved_game_write(
     })
 }
 
-/// Reads a saved game into out, whose text then lives in the handle returned until it is freed;
-/// null (and why) if the file isn't a saved game Noolith can load.
+/// Reads a saved game into `out`, whose text then lives in the handle returned
+/// until it is freed. Returns null, with the reason, if the file isn't a saved
+/// game Noolith can load.
 ///
 /// # Safety
-/// `path` as [`NoolithStr::bytes`]; `out` writable.
+/// `path` as [`NoolithStr::bytes`]; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_saved_game_read(
     path: NoolithStr,
@@ -152,7 +157,7 @@ pub unsafe extern "C" fn noolith_saved_game_read(
 }
 
 /// # Safety
-/// `text` null or a handle from `noolith_saved_game_read`, not used again.
+/// `text` is null or a handle from `noolith_saved_game_read`, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_saved_game_text_free(text: *mut NoolithSavedGameText) {
     if !text.is_null() {
@@ -160,8 +165,8 @@ pub unsafe extern "C" fn noolith_saved_game_text_free(text: *mut NoolithSavedGam
     }
 }
 
-/// The saved games' extension for a game: ".scop" for Call of Pripyat and Anomaly, else ".sav".
-/// The text lives for ever.
+/// Returns the saved games' extension for a game: ".scop" for Call of Pripyat
+/// and Anomaly, otherwise ".sav". The text lives for ever.
 ///
 /// # Safety
 /// `game` as [`NoolithStr::bytes`].
@@ -174,11 +179,13 @@ pub unsafe extern "C" fn noolith_saved_game_extension(game: NoolithStr) -> Nooli
     })
 }
 
-/// The newest saved game in a folder with an extension: its name without the extension, as on
-/// disk (UTF-8), handed to `each`; false if there is none.
+/// Gives the newest saved game in a folder with an extension to `each`: its
+/// name without the extension, as on disk (UTF-8). Returns false if there is
+/// none.
 ///
 /// # Safety
-/// `folder` and `extension` as [`NoolithStr::bytes`]; `each` null or callable with `user`.
+/// `folder` and `extension` as [`NoolithStr::bytes`]; `each` is null or
+/// callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_saved_game_last(
     folder: NoolithStr,

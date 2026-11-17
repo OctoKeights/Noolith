@@ -1,19 +1,20 @@
-//! Textures: reading X-Ray DDS and THM data and writing Noolith texture files (`.ntex`). The
-//! port of `Converter/NoolithData/src/Texture.cpp`.
+//! Textures: reading X-Ray's DDS and THM data, and writing Noolith texture
+//! files (`.ntex`). The port of `Converter/NoolithData/src/Texture.cpp`.
 //!
-//! `.ntex` layout (little-endian). The Unreal loader (`Source/Noolith/NoolithTextureLoader.cpp`)
-//! reads the same layout; keep the two in step and raise [`NTEX_VERSION`] on any change.
+//! The `.ntex` layout is little-endian. The Unreal loader
+//! (`Source/Noolith/NoolithTextureLoader.cpp`) reads the same layout, so please
+//! keep the two in step and raise [`NTEX_VERSION`] on any change.
 //!
 //! ```text
-//! header                                         64 bytes
-//! NtexMip[mip count]                             24 bytes each
-//! pixel data, mip-major: for each mip, every face (cube) or slice (volume) back to back,
-//! rows tightly packed (BC formats: rows of 4x4 blocks).
+//! header                   64 bytes
+//! NtexMip[mip count]       24 bytes each
+//! pixel data, mip-major: for each mip, every face (cube) or slice (volume)
+//! back to back, rows tightly packed (BC formats: rows of 4x4 blocks).
 //! ```
 
 use crate::text::{from_game_bytes, lower};
 
-/// "NTEX"
+/// "NTEX".
 pub const NTEX_MAGIC: u32 = 0x5845_544E;
 pub const NTEX_VERSION: u32 = 1;
 /// The size of a `.ntex` file's header.
@@ -26,11 +27,11 @@ pub const NTEX_MIP_SIZE: usize = 24;
 pub enum PixelFormat {
     #[default]
     Unknown = 0,
-    /// DXT1
+    /// DXT1.
     Bc1 = 1,
-    /// DXT3
+    /// DXT3.
     Bc2 = 2,
-    /// DXT5
+    /// DXT5.
     Bc3 = 3,
     Bc4 = 4,
     Bc5 = 5,
@@ -50,28 +51,29 @@ pub enum TextureKind {
     Volume = 2,
 }
 
-/// How the texture is used. Decides sRGB and, later, how materials consume it.
+/// How the texture is used. It decides sRGB and, later, how materials consume
+/// it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum TextureRole {
-    /// colour (sRGB)
+    /// Colour (sRGB).
     #[default]
     Diffuse = 0,
-    /// X-Ray `*_bump`: packed normal + specular (linear)
+    /// X-Ray's `*_bump`: a packed normal and specular (linear).
     Bump = 1,
-    /// X-Ray `*_bump#`: normal error correction + height (linear)
+    /// X-Ray's `*_bump#`: normal error correction and height (linear).
     BumpError = 2,
-    /// `levels\*\lmap#N_1` / `_2` (linear)
+    /// `levels\*\lmap#N_1` and `_2` (linear).
     Lightmap = 3,
-    /// terrain masks and other data textures (linear)
+    /// Terrain masks and other data textures (linear).
     Mask = 4,
-    /// detail textures (sRGB)
+    /// Detail textures (sRGB).
     Detail = 5,
-    /// sky cube maps (sRGB)
+    /// Sky cube maps (sRGB).
     Sky = 6,
-    /// interface (sRGB)
+    /// Interface (sRGB).
     Ui = 7,
-    /// standard tangent-space normal maps, e.g. water (linear)
+    /// Standard tangent-space normal maps, such as water (linear).
     Normal = 8,
 }
 
@@ -85,7 +87,7 @@ pub struct NtexMip {
     pub height: u32,
     pub depth: u32,
     pub reserved: u32,
-    /// bytes for this mip, all faces/slices
+    /// The bytes for this mip, all faces and slices.
     pub data_size: u64,
 }
 
@@ -111,10 +113,10 @@ pub struct TextureImage {
     pub depth: u32,
     pub faces: u32,
     pub mips: Vec<NtexMip>,
-    /// mip-major, as in the file
+    /// Mip-major, as in the file.
     pub data: Vec<u8>,
     pub has_alpha: bool,
-    /// e.g. "DXT5", "A8R8G8B8", for reports
+    /// Such as "DXT5" or "A8R8G8B8", for reports.
     pub source_format: String,
 }
 
@@ -138,19 +140,19 @@ impl Default for TextureImage {
 /// Texture parameters from `.thm` files and `textures\textures.ltx`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextureParams {
-    /// STextureParams::ETType (0 image, 1 cube, 2 bump, 3 normal, 4 terrain)
+    /// `STextureParams::ETType` (0 image, 1 cube, 2 bump, 3 normal and 4 terrain).
     pub thm_type: Option<u32>,
-    /// e.g. "wood\wood_board1_bump"
+    /// Such as "wood\wood_board1_bump".
     pub bump_name: String,
     pub detail_name: String,
     pub detail_scale: f32,
-    /// "diffuse", "bump", "diffuse_or_bump"
+    /// "diffuse", "bump" or "diffuse_or_bump".
     pub detail_usage: String,
-    /// X-Ray material index + weight
+    /// The X-Ray material index and weight.
     pub material: Option<f32>,
 }
 
-// ---- DDS constants -----------------------------------------------------------------------------
+// ---- DDS constants ----
 const DDSD_MIPMAPCOUNT: u32 = 0x20000;
 const DDPF_ALPHAPIXELS: u32 = 0x1;
 const DDPF_ALPHA: u32 = 0x2;
@@ -164,21 +166,23 @@ const fn four_cc(text: &[u8; 4]) -> u32 {
     u32::from_le_bytes(*text)
 }
 
-/// The four bytes at `at` as a number. (The callers have checked that they are there.)
+/// Returns the four bytes at `at` as a number. The callers have checked that
+/// they are there.
 fn u32_at(data: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
 }
 
-/// Legacy uncompressed layouts that are expanded to BGRA8 (or passed through as G8).
+/// Legacy uncompressed layouts that are expanded to BGRA8 (or passed through as
+/// G8).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Legacy {
-    /// already a target format
+    /// Already a target format.
     None,
-    /// 32-bit, no alpha
+    /// 32-bit, with no alpha.
     Bgrx8,
-    /// 32-bit, R in low byte -> keep as RGBA8
+    /// 32-bit, with R in the low byte: kept as RGBA8.
     Rgba8Masks,
-    /// 24-bit
+    /// 24-bit.
     Rgb8,
     R5G6B5,
     A1R5G5B5,
@@ -202,7 +206,8 @@ fn expand(v: u32, bits: u32) -> u8 {
     ((v * 255 + max / 2) / max) as u8
 }
 
-/// Converts one level of a legacy layout into BGRA8 (`dst` has four bytes for each pixel).
+/// Converts one level of a legacy layout into BGRA8 (`dst` has four bytes for
+/// each pixel).
 fn expand_to_bgra(legacy: Legacy, src: &[u8], dst: &mut [u8]) {
     for (i, out) in dst.chunks_exact_mut(4).enumerate() {
         let (mut b, mut g, mut r, mut a) = (0u8, 0u8, 0u8, 255u8);
@@ -255,7 +260,7 @@ fn expand_to_bgra(legacy: Legacy, src: &[u8], dst: &mut [u8]) {
     }
 }
 
-/// Byte size of one mip level of one face/slice.
+/// Returns the byte size of one mip level of one face or slice.
 pub fn mip_data_size(format: PixelFormat, width: u32, height: u32) -> u64 {
     let w = u64::from(width.max(1));
     let h = u64::from(height.max(1));
@@ -276,14 +281,15 @@ struct Level {
     w: u32,
     h: u32,
     d: u32,
-    /// one face, in the source layout
+    /// One face, in the source layout.
     source_size: u64,
-    /// one face, in the target format
+    /// One face, in the target format.
     target_size: u64,
 }
 
-/// Parses a DDS file. Uncompressed legacy formats (24-bit, 16-bit, A8, A8L8) are expanded to
-/// BGRA8; L8 becomes G8. Truncated mip chains are cut at the last complete mip.
+/// Parses a DDS file. Uncompressed legacy formats (24-bit, 16-bit, A8, A8L8)
+/// are expanded to BGRA8, and L8 becomes G8. Truncated mip chains are cut at
+/// the last complete mip.
 pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
     if file.len() < 128 || u32_at(file, 0) != four_cc(b"DDS ") {
         return Err("not a DDS file".to_string());
@@ -359,7 +365,7 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
                 let misc_flag = u32_at(dx10, 8);
                 let array_size = u32_at(dx10, 12);
                 data_offset = 148;
-                // D3D11_RESOURCE_MISC_TEXTURECUBE
+                // `D3D11_RESOURCE_MISC_TEXTURECUBE`.
                 if misc_flag & 0x4 != 0 {
                     img.kind = TextureKind::Cube;
                     img.faces = 6;
@@ -383,7 +389,7 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
                 set(&mut img, format, &format!("DXGI_{dxgi}"), alpha);
             }
             _ => {
-                // (The four characters, up to the first that is zero, as C reads them.)
+                // The four characters, up to the first that is zero, as C reads them.
                 let name = if code < 256 {
                     code.to_string()
                 } else {
@@ -441,7 +447,8 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
         return Err(format!("unsupported uncompressed DDS layout ({bits} bpp)"));
     }
 
-    // Mip chain. Also cap at the full chain length for the largest dimension.
+    // The mip chain, also capped at the full chain length for the largest
+    // dimension.
     let mut mip_count = if flags & DDSD_MIPMAPCOUNT != 0 && header_mips > 0 {
         header_mips
     } else {
@@ -455,10 +462,11 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
     }
     mip_count = mip_count.min(full_chain);
 
-    // DDS stores cube maps face-major (all mips of face 0, then face 1, ...). Noolith stores
-    // mip-major, so gather per-mip offsets first.
+    // DDS stores cube maps face-major (all mips of face 0, then face 1, ...).
+    // Noolith stores them mip-major, so the per-mip offsets are gathered first.
     let mut levels: Vec<Level> = Vec::new();
-    // (L8 stays one byte a pixel, as G8: only the layouts that become BGRA8 are expanded.)
+    // L8 stays one byte a pixel, as G8: only the layouts that become BGRA8 are
+    // expanded.
     let expands = legacy != Legacy::None && legacy != Legacy::Rgba8Masks && legacy != Legacy::L8;
     let faces = u64::from(img.faces);
     let mut per_face = 0u64;
@@ -525,8 +533,8 @@ pub fn read_dds(file: &[u8]) -> Result<TextureImage, String> {
     Ok(img)
 }
 
-/// A string of at most `max` bytes that ends at a zero byte; with it, how many bytes it took
-/// with that zero.
+/// Reads a string of at most `max` bytes that ends at a zero byte, and returns
+/// it with how many bytes it took with that zero.
 fn read_string(p: &[u8], max: usize) -> (String, usize) {
     let max = max.min(p.len());
     let n = p[..max].iter().position(|&c| c == 0).unwrap_or(max);
@@ -535,7 +543,8 @@ fn read_string(p: &[u8], max: usize) -> (String, usize) {
 
 /// Parses a binary `.thm` file. Returns nothing if it isn't one.
 pub fn read_thm(file: &[u8]) -> Option<TextureParams> {
-    // Chunked: {u32 id, u32 size, data}. See OpenXRay Layers/xrRender/ETextureParams.cpp.
+    // Chunked: {u32 id, u32 size, data}. See OpenXRay
+    // Layers/xrRender/ETextureParams.cpp.
     const PARAMS: u32 = 0x0812;
     const TYPE: u32 = 0x0814;
     const DETAIL: u32 = 0x0815;
@@ -571,7 +580,7 @@ pub fn read_thm(file: &[u8]) -> Option<TextureParams> {
                 }
             }
             BUMP => {
-                // float virtual height, u32 mode (2 = use, 3 = use parallax), name
+                // float virtual height, u32 mode (2 = use, 3 = use parallax) and name.
                 if size >= 8 && (u32_at(p, 4) == 2 || u32_at(p, 4) == 3) {
                     params.bump_name = read_string(&p[8..], size - 8).0;
                 }
@@ -583,8 +592,8 @@ pub fn read_thm(file: &[u8]) -> Option<TextureParams> {
     saw_params.then_some(params)
 }
 
-/// Decides the role from the texture's game path (e.g. "textures\wood\wood_board1_bump") and
-/// THM type.
+/// Decides the role from the texture's game path (such as
+/// "textures\wood\wood_board1_bump") and THM type.
 pub fn guess_texture_role(
     game_path: &str,
     params: Option<&TextureParams>,
@@ -630,7 +639,7 @@ pub fn guess_texture_role(
     TextureRole::Diffuse
 }
 
-/// sRGB decoding applies to colour roles only.
+/// Returns whether sRGB decoding applies: to colour roles only.
 pub fn is_srgb_role(role: TextureRole) -> bool {
     matches!(
         role,
@@ -638,7 +647,7 @@ pub fn is_srgb_role(role: TextureRole) -> bool {
     )
 }
 
-/// The image as a `.ntex` file.
+/// Returns the image as a `.ntex` file.
 pub fn write_ntex(image: &TextureImage, role: TextureRole) -> Vec<u8> {
     let flags = if is_srgb_role(role) {
         NTEX_FLAG_SRGB
@@ -683,7 +692,7 @@ pub fn write_ntex(image: &TextureImage, role: TextureRole) -> Vec<u8> {
 }
 
 impl PixelFormat {
-    /// The format a `.ntex` file's number stands for, if it is one.
+    /// Returns the format a `.ntex` file's number stands for, if it is one.
     pub fn from_u32(value: u32) -> Option<PixelFormat> {
         use PixelFormat::*;
         [
@@ -693,7 +702,7 @@ impl PixelFormat {
         .find(|format| *format as u32 == value)
     }
 
-    /// `ToString(PixelFormat)`
+    /// `ToString(PixelFormat)`.
     pub fn name(self) -> &'static str {
         match self {
             PixelFormat::Bc1 => "BC1",
@@ -712,7 +721,7 @@ impl PixelFormat {
 }
 
 impl TextureKind {
-    /// `ToString(TextureKind)`
+    /// `ToString(TextureKind)`.
     pub fn name(self) -> &'static str {
         match self {
             TextureKind::Texture2D => "2d",
@@ -723,7 +732,7 @@ impl TextureKind {
 }
 
 impl TextureRole {
-    /// The role a `.ntex` file's number stands for, if it is one.
+    /// Returns the role a `.ntex` file's number stands for, if it is one.
     pub fn from_u32(value: u32) -> Option<TextureRole> {
         use TextureRole::*;
         [
@@ -733,7 +742,7 @@ impl TextureRole {
         .find(|role| *role as u32 == value)
     }
 
-    /// `ToString(TextureRole)`
+    /// `ToString(TextureRole)`.
     pub fn name(self) -> &'static str {
         match self {
             TextureRole::Diffuse => "diffuse",
@@ -753,8 +762,8 @@ impl TextureRole {
 mod tests {
     use super::*;
 
-    /// A DDS file with a FourCC and `payload` bytes that count up from zero (the C++ tests'
-    /// `MakeDds`).
+    /// Makes a DDS file with a FourCC and `payload` bytes that count up from zero
+    /// (the C++ tests' `MakeDds`).
     fn make_dds(w: u32, h: u32, mips: u32, code: &[u8; 4], caps2: u32, payload: usize) -> Vec<u8> {
         let mut f = vec![0u8; 128 + payload];
         let mut put = |o: usize, v: u32| f[o..o + 4].copy_from_slice(&v.to_le_bytes());
@@ -774,7 +783,8 @@ mod tests {
         f
     }
 
-    /// The same file with its pixel format said by flags, bit count and masks, not a FourCC.
+    /// Makes the same file with its pixel format said by flags, bit count and
+    /// masks, not a FourCC.
     fn make_legacy(
         w: u32,
         h: u32,
@@ -799,7 +809,7 @@ mod tests {
 
     #[test]
     fn dds() {
-        // 8x8 DXT1 with 4 mips: 32 + 8 + 8 + 8 bytes
+        // 8x8 DXT1 with 4 mips: 32 + 8 + 8 + 8 bytes.
         let a = read_dds(&make_dds(8, 8, 4, b"DXT1", 0, 56)).unwrap();
         assert!(
             a.format == PixelFormat::Bc1
@@ -810,13 +820,13 @@ mod tests {
             "DDS: DXT1 mip chain"
         );
 
-        // Truncated chain keeps complete mips only
+        // A truncated chain keeps complete mips only.
         let b = read_dds(&make_dds(8, 8, 4, b"DXT1", 0, 45)).unwrap();
         assert_eq!(b.mips.len(), 2, "DDS: truncated mip chain is cut");
 
-        // Cube map is reordered from face-major to mip-major: 4x4 DXT5, 2 mips (16 + 16 bytes
-        // per face). Mip 1 of face 0 starts at source offset 16; in the output it follows the
-        // six mip-0 faces.
+        // A cube map is reordered from face-major to mip-major: 4x4 DXT5, 2 mips (16 +
+        // 16 bytes per face). Mip 1 of face 0 starts at source offset 16, and in the
+        // output it follows the six mip-0 faces.
         let c = read_dds(&make_dds(4, 4, 2, b"DXT5", 0x200 | 0xFC00, 6 * 32)).unwrap();
         assert!(
             c.kind == TextureKind::Cube
@@ -827,7 +837,8 @@ mod tests {
             "DDS: cube map mip-major layout"
         );
 
-        // An 8-bit luminance image is kept as it is (G8): 4x4 with one more mip, 16 + 4 bytes.
+        // An 8-bit luminance image is kept as it is (G8): 4x4 with one more mip, 16 + 4
+        // bytes.
         let mut luminance = make_dds(4, 4, 2, &[0; 4], 0, 20);
         luminance[80..84].copy_from_slice(&0x20000u32.to_le_bytes());
         luminance[88..92].copy_from_slice(&8u32.to_le_bytes());
@@ -940,7 +951,8 @@ mod tests {
         assert!(image.source_format == "X8R8G8B8" && !image.has_alpha);
         assert_eq!(image.data, [0, 1, 2, 255]);
 
-        // Alpha alone is white with that alpha; luminance with alpha is grey with it.
+        // Alpha alone is white with that alpha, and luminance with alpha is grey with
+        // it.
         let image = read_dds(&make_legacy(2, 1, 0x2, 8, [0; 4], 2)).unwrap();
         assert_eq!(image.data, [255, 255, 255, 0, 255, 255, 255, 1]);
         let image = read_dds(&make_legacy(1, 1, 0x20000, 16, [0; 4], 2)).unwrap();
@@ -989,8 +1001,8 @@ mod tests {
             TextureRole::Bump
         );
 
-        // Without the parameters chunk it is not a THM; nor is a file whose chunk runs past
-        // its end.
+        // Without the parameters chunk it is not a THM, and nor is a file whose chunk
+        // runs past its end.
         assert_eq!(read_thm(&file[40..]), None);
         assert_eq!(read_thm(&file[..file.len() - 1]), None);
         assert_eq!(read_thm(&[]), None);

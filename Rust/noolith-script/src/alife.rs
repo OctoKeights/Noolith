@@ -1,15 +1,20 @@
-//! The A-Life simulator (the port of `ALife.h`/`ScriptALife.cpp`; OpenXRay xrGame:
-//! alife_simulator_script.cpp, alife_simulator_base*.cpp, alife_update_manager.cpp,
-//! alife_surge_manager.cpp, alife_switch_manager.cpp, alife_schedule_registry.cpp): the object
-//! registry, a new game's objects from all.spawn made as X-Ray makes them (each from its class's
-//! STATE_Read, a script class's own override included), registered (on_before_register,
-//! on_register), the story objects, creating and releasing, the info portions, switching online
-//! and offline around the actor and the scheduler's updates. The server entities themselves are
-//! in `server_objects`; what the scripts see of the simulator is in `exports_alife`.
+//! The A-Life simulator, the port of `ALife.h` and `ScriptALife.cpp` (OpenXRay
+//! xrGame: alife_simulator_script.cpp, alife_simulator_base*.cpp,
+//! alife_update_manager.cpp, alife_surge_manager.cpp, alife_switch_manager.cpp
+//! and alife_schedule_registry.cpp).
 //!
-//! The scripts are called from here (a server class's virtual functions) and call back in
-//! (`alife():create` from an `on_register`), so nothing here is held while a script runs: every
-//! part is behind its own cell, borrowed for a moment.
+//! It keeps the object registry and makes a new game's objects from all.spawn
+//! as X-Ray makes them: each from its class's `STATE_Read` (a script class's
+//! own override included), then registered (`on_before_register`,
+//! `on_register`). It also keeps the story objects, the info portions, creating
+//! and releasing, switching online and offline around the actor, and the
+//! scheduler's updates. The server entities themselves are in `server_objects`,
+//! and what the scripts see of the simulator is in `exports_alife`.
+//!
+//! The scripts are called from here (a server class's virtual functions) and
+//! call back in (`alife():create` from an `on_register`), so nothing here is
+//! held while a script runs: every part is behind its own cell, borrowed for a
+//! moment.
 
 use crate::engine::{Core, LogLevel};
 use crate::exports_server::ServerHandle;
@@ -32,8 +37,9 @@ use std::ffi::{c_int, CStr};
 use std::ops::Bound;
 use std::rc::Rc;
 
-/// CObjectFactory::register_classes: the engine's own server class of each class id (the ones a
-/// game's class registrator leaves to the engine), by the name the scripts know it by.
+/// `CObjectFactory::register_classes`: the engine's own server class for each
+/// class id that a game's class registrator leaves to the engine, by the name
+/// the scripts know it by.
 const ENGINE_SERVER_CLASSES: &[(&str, &str)] = &[
     ("AF_BAST", "cse_alife_item_artefact"),
     ("AF_BDROP", "cse_alife_item_artefact"),
@@ -193,10 +199,11 @@ const ENGINE_SERVER_CLASSES: &[(&str, &str)] = &[
     ("Z_ZONE", "cse_custom_zone"),
 ];
 
-/// SPAWN_VERSION of Call of Pripyat's xrServerEntities
+/// `SPAWN_VERSION` of Call of Pripyat's xrServerEntities.
 const SPAWN_VERSION: u16 = 128;
 
-/// CALifeSimulatorBase::spawn_item: the section with the id, four digits at least.
+/// `CALifeSimulatorBase::spawn_item`: returns the section with the id, four
+/// digits at least.
 fn name_with_id(section: &str, id: u16) -> String {
     format!("{section}{id:04}")
 }
@@ -208,13 +215,13 @@ fn distance(a: Fvector, b: Fvector) -> f32 {
 
 /// What a script's function is given by the engine.
 pub enum Arg<'a> {
-    /// A server object (a null pointer: nil).
+    /// A server object (a null pointer for nil).
     Object(Option<&'a ServerRef>),
     Packet(&'a ScriptPacket),
     Number(f64),
     Text(&'a str),
     Bool(bool),
-    /// An object of the level (a null pointer: nil).
+    /// An object of the level (a null pointer for nil).
     GameObject(Option<&'a crate::game_object::ObjectRef>),
     /// A value the engine holds in the state's registry.
     Ref(c_int),
@@ -230,7 +237,8 @@ pub enum Wanted {
     Bool,
     Number,
     Task,
-    /// Whatever it gives, held in the state's registry for the caller (to push, then let go).
+    /// Whatever it gives, held in the state's registry for the caller to push and
+    /// then let go.
     Kept,
 }
 
@@ -246,9 +254,10 @@ pub enum Given {
 const CALL_MEMBER: &CStr = c"noolith.call_member";
 
 impl Core {
-    /// Calls a server object's function by name on its script object, which finds the script's
-    /// own version or the engine's (luabind's `call_member`, what every virtual function of the
-    /// C++ classes goes through). The error is the Lua error with its traceback.
+    /// Calls a server object's function by name on its script object, which finds
+    /// the script's own version or the engine's. This is luabind's `call_member`,
+    /// which every virtual function of the C++ classes goes through. The error is
+    /// the Lua error with its traceback.
     pub fn call_virtual(
         &self,
         object: &ServerRef,
@@ -295,8 +304,9 @@ impl Core {
         }
     }
 
-    /// `object:name(arguments)` for the script object `push` pushes (luabind's `call_member`).
-    /// The error is the Lua error with its traceback, or empty if there is no object.
+    /// `object:name(arguments)` for the script object that `push` pushes (luabind's
+    /// `call_member`). The error is the Lua error with its traceback, or empty if
+    /// there is no object.
     pub fn call_member(
         &self,
         push: &dyn Fn(),
@@ -350,9 +360,10 @@ impl Core {
             }
             let given = match wanted {
                 Wanted::Nothing => Ok(Given::Nothing),
-                // (This luabind's call_member takes what it is given without a cast's failing:
-                // anything but false and nil is true, what is no number is 0, what is no task is
-                // none. Its cast_error is for XRAY_SCRIPTS_NO_BACKWARDS_COMPATIBILITY only.)
+                // This luabind's `call_member` takes what it is given without a cast failing:
+                // anything but false and nil is true, what is not a number is 0, and what is
+                // not a task is none. Its `cast_error` is for
+                // `XRAY_SCRIPTS_NO_BACKWARDS_COMPATIBILITY` only.
                 Wanted::Bool => Ok(Given::Bool(lua_toboolean(l, -1) != 0)),
                 Wanted::Number => Ok(Given::Number(lua_tonumber(l, -1))),
                 Wanted::Kept => Ok(Given::Kept(luaL_ref(l, LUA_REGISTRYINDEX))),
@@ -394,30 +405,31 @@ impl Core {
         }
     }
 
-    /// The simulator of the game being played.
+    /// Returns the simulator of the game being played.
     pub fn alife(&self) -> Option<Rc<ALife>> {
         self.alife.borrow().clone()
     }
 }
 
-/// A person or monster that came onto the level or left it, for the host to show.
+/// A person or monster that came onto the level or left it, for the host to
+/// show.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ALifeSwitch {
     pub id: u16,
     pub online: bool,
     pub name: String,
     pub section: String,
-    /// its model ("actors\\stalker_neutral\\stalker_neutral_2_mask")
+    /// Its model, such as "actors\\stalker_neutral\\stalker_neutral_2_mask".
     pub visual: String,
-    /// X-Ray space
+    /// X-Ray space.
     pub position: [f32; 3],
-    /// radians: its torso's yaw
+    /// Its torso's yaw in radians.
     pub heading: f32,
     pub alive: bool,
-    /// a person (a trader too), else a monster
+    /// True for a person (a trader too), false for a monster.
     pub stalker: bool,
     pub squad: u16,
-    /// its place in the squad (0: the commander)
+    /// Its place in the squad (0 for the commander).
     pub squad_index: i32,
 }
 
@@ -426,9 +438,9 @@ pub struct ALifeSwitch {
 pub struct OnlinePose {
     pub id: u16,
     pub position: Fvector,
-    /// X-Ray's yaw (radians)
+    /// X-Ray's yaw in radians.
     pub heading: f32,
-    /// 0 standing, 1 walking, 2 running
+    /// 0 standing, 1 walking and 2 running.
     pub movement: u8,
 }
 
@@ -442,7 +454,7 @@ struct OnlineCreature {
     walker: LevelWalker,
     placed: bool,
     running: bool,
-    /// online_clock
+    /// `online_clock`.
     next_think: u32,
     target_vertex: u32,
     walk_speed: f32,
@@ -463,24 +475,25 @@ impl Default for OnlineCreature {
     }
 }
 
-/// alife_simulator (CALifeSimulator).
+/// `alife_simulator` (`CALifeSimulator`).
 pub struct ALife {
     objects: RefCell<BTreeMap<u16, Entry>>,
-    /// story id -> object
+    /// Story id to object.
     stories: RefCell<BTreeMap<u32, u16>>,
-    /// spawn story id -> spawn id
+    /// Spawn story id to spawn id.
     spawn_stories: RefCell<BTreeMap<u32, u16>>,
     infos: RefCell<BTreeMap<u16, Vec<String>>>,
     used_ids: RefCell<Vec<bool>>,
     switch_distance: Cell<f32>,
     switch_factor: f32,
-    /// alife.ltx time_factor (normal_time_factor)
+    /// alife.ltx's `time_factor` (`normal_time_factor`).
     time_factor: f32,
     objects_per_update: Cell<u32>,
     schedule_cursor: Cell<u16>,
     switchables: RefCell<Vec<u16>>,
     switchables_dirty: Cell<bool>,
-    /// A section's script_binding is the trigger zones' (bind_restrictor).
+    /// Whether a section's `script_binding` is the trigger zones'
+    /// (`bind_restrictor`).
     script_zone_sections: RefCell<BTreeMap<String, bool>>,
     online_creatures: RefCell<BTreeMap<u16, OnlineCreature>>,
     online_clock: Cell<u32>,
@@ -497,8 +510,8 @@ pub struct ALife {
 }
 
 impl ALife {
-    /// The simulator with nothing in it; the server objects' constructors read the configs from
-    /// now on.
+    /// Makes the simulator with nothing in it. The server objects' constructors
+    /// read the configs from now on.
     pub fn new(core: &Core) -> ALife {
         let alife = core.open_config("alife.ltx");
         let number = |line: &str| alife.read_string("alife", line).map(atof);
@@ -538,8 +551,8 @@ impl ALife {
         }
     }
 
-    /// Lets go of the script objects (the simulator is being replaced; its objects go without
-    /// their scripts being called).
+    /// Lets go of the script objects. The simulator is being replaced, and its
+    /// objects go without their scripts being called.
     pub fn forget(&self, core: &Core) {
         let objects = std::mem::take(&mut *self.objects.borrow_mut());
         for entry in objects.values() {
@@ -568,7 +581,7 @@ impl ALife {
         }
     }
 
-    /// xrServer::PerformIDgen: the lowest free id.
+    /// `xrServer::PerformIDgen`: returns the lowest free id.
     fn new_id(&self) -> u16 {
         let mut used = self.used_ids.borrow_mut();
         for id in 0..0xFFFFusize {
@@ -618,7 +631,8 @@ impl ALife {
             .unwrap_or(0xFFFF)
     }
 
-    /// Pushes the object as the scripts hold it (its script class instance); nil if none.
+    /// Pushes the object as the scripts hold it (its script class instance), or nil
+    /// if there is none.
     pub fn push_script_object(&self, core: &Core, id: u16) {
         let script = self.objects.borrow().get(&id).map(|entry| entry.script);
         unsafe {
@@ -653,12 +667,13 @@ impl ALife {
         self.objects_per_update.set(count.max(1));
     }
 
-    /// F_entity_Create: a server object of the section's class (its script server class, else
-    /// the engine's own), not registered: its script object's reference and itself. `None` if the
-    /// section has no class the simulator knows.
+    /// `F_entity_Create`: makes a server object of the section's class (its script
+    /// server class, or else the engine's own), not registered. Returns its script
+    /// object's reference and the object, or `None` if the section has no class the
+    /// simulator knows.
     fn create_entity(&self, core: &Core, section: &str) -> Option<(c_int, ServerRef)> {
-        // CObjectFactory::server_object: the script server class registered for the section's
-        // class, else the engine's class for it.
+        // `CObjectFactory::server_object`: the script server class registered for the
+        // section's class, or else the engine's class for it.
         let Some(class_text) = core
             .system_ini()
             .borrow()
@@ -709,7 +724,7 @@ impl ALife {
                 return None;
             }
             let bytes = to_game_bytes(section);
-            // (As a C string: up to the first zero.)
+            // As a C string: up to the first zero.
             let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
             lua_pushlstring(l, bytes.as_ptr().cast(), end);
             if lua_pcall(l, 1, 1, handler) != 0 {
@@ -767,8 +782,8 @@ impl ALife {
         }
     }
 
-    /// A server object of the section's class with an id and name, in the registry (the actor's
-    /// when there's no all.spawn).
+    /// Makes a server object of the section's class with an id and name, in the
+    /// registry (the actor's when there's no all.spawn).
     pub fn create(
         &self,
         core: &Core,
@@ -787,8 +802,8 @@ impl ALife {
         Some(object)
     }
 
-    /// The object's level and game vertices from its position on the current level (when it has
-    /// none yet).
+    /// Sets the object's level and game vertices from its position on the current
+    /// level, when it has none yet.
     pub fn place_on_graphs(&self, core: &Core, object: &ServerRef) {
         let level_name = core.level_name();
         if object.borrow().game_vertex_id != INVALID_GAME_VERTEX || level_name.is_empty() {
@@ -808,8 +823,9 @@ impl ALife {
         o.game_vertex_id = game_vertex;
     }
 
-    /// CScriptGameObject::set_npc_position: an online person or monster put down at a point of
-    /// the level (on the level graph's ground), its walk starting again from there.
+    /// `CScriptGameObject::set_npc_position`: puts an online person or monster down
+    /// at a point of the level (on the level graph's ground), and starts its walk
+    /// again from there.
     pub fn teleport(&self, core: &Core, id: u16, position: Fvector) {
         let Some(object) = self.object(id) else {
             return;
@@ -854,7 +870,8 @@ impl ALife {
         object.borrow_mut().position = Fvector::new(placed[0], placed[1], placed[2]);
     }
 
-    /// CGameGraph's levels: a level's name by its id ("" if none).
+    /// `CGameGraph`'s levels: returns a level's name by its id ("" if there is
+    /// none).
     pub fn level_name(&self, core: &Core, level_id: i32) -> String {
         if !(0..256).contains(&level_id) {
             return String::new();
@@ -866,7 +883,7 @@ impl ALife {
         })
     }
 
-    /// The id of a level's name (0xFF if none).
+    /// Returns the id of a level's name (0xFF if there is none).
     pub fn level_id(&self, core: &Core, name: &str) -> i32 {
         core.with_game_graph(|graph| {
             graph
@@ -875,7 +892,7 @@ impl ALife {
         })
     }
 
-    /// The level of a game vertex (0xFF if none).
+    /// Returns the level of a game vertex (0xFF if there is none).
     pub fn level_of_vertex(&self, core: &Core, game_vertex: u16) -> i32 {
         core.with_game_graph(|graph| match graph {
             Some(graph) if u32::from(game_vertex) < graph.vertex_count() => {
@@ -885,8 +902,8 @@ impl ALife {
         })
     }
 
-    /// CALifeSimulatorBase::register_object: on_before_register, the registries, on_register
-    /// (unless a new game is being made).
+    /// `CALifeSimulatorBase::register_object`: `on_before_register`, the
+    /// registries, then `on_register` (unless a new game is being made).
     pub fn register_object(&self, core: &Core, object: &ServerRef) -> Result<(), String> {
         object.borrow_mut().in_simulator = true;
         self.switchables_dirty.set(true);
@@ -915,7 +932,7 @@ impl ALife {
         Ok(())
     }
 
-    /// register_object then on_spawn (the actor's when there's no all.spawn).
+    /// `register_object`, then `on_spawn` (the actor's when there's no all.spawn).
     pub fn register(&self, core: &Core, object: &ServerRef) -> bool {
         self.place_on_graphs(core, object);
         match self
@@ -936,11 +953,12 @@ impl ALife {
         }
     }
 
-    /// CALifeUpdateManager::new_game: the objects of all.spawn spawned, registered, then each
-    /// one's on_register. An error if no object could be made.
+    /// `CALifeUpdateManager::new_game`: the objects of all.spawn spawned and
+    /// registered, then each one's `on_register`. Returns an error if no object
+    /// could be made.
     pub fn new_game(&self, core: &Core, spawn: &AllSpawn) -> Result<(), String> {
-        // The actor's id kept for it, the spawns made and registered without on_register, then
-        // each object's on_register.
+        // The actor's id is kept for it, the spawns are made and registered without
+        // `on_register`, then each object's `on_register` runs.
         self.used_ids.borrow_mut()[0] = true;
         let mut random = Mt19937::new(0x5EED);
         let spawn_ids = spawn.new_game_spawns(&mut |n| random.uniform_f32(0.0, n));
@@ -971,7 +989,7 @@ impl ALife {
                 failed += 1;
                 continue;
             };
-            // CSE_Abstract::Spawn_Read
+            // `CSE_Abstract::Spawn_Read`.
             {
                 let mut o = object.borrow_mut();
                 o.section_name = e.section.clone();
@@ -998,7 +1016,7 @@ impl ALife {
                 ],
             );
             if read.is_ok() && !e.update.is_empty() {
-                // (UPDATE_Read isn't one of the functions the scripts override.)
+                // `UPDATE_Read` isn't one of the functions the scripts override.
                 let mut update = NetPacket::new(e.update.clone());
                 match object.try_borrow_mut() {
                     Ok(mut o) => {
@@ -1074,8 +1092,8 @@ impl ALife {
         }
     }
 
-    /// CSE_ALifeObject::spawn_supplies(ini_string): "[spawn]" lines "section = count, scope,
-    /// silencer, launcher, prob=0.5, cond=0.8".
+    /// `CSE_ALifeObject::spawn_supplies(ini_string)`: "[spawn]" lines such as
+    /// "section = count, scope, silencer, launcher, prob=0.5, cond=0.8".
     pub fn spawn_supplies_from(
         &self,
         core: &Core,
@@ -1114,7 +1132,8 @@ impl ALife {
                 if ((self.random() >> 8) & 0xFFFF) as f32 / 65536.0 >= probability {
                     continue;
                 }
-                // (The owner may be gone by now only if a script released it from an item's on_register.)
+                // The owner may be gone by now only if a script released it from an item's
+                // `on_register`.
                 let Some(holder) = self.object(owner) else {
                     return Ok(());
                 };
@@ -1133,8 +1152,9 @@ impl ALife {
                 ) {
                     let mut item = item.borrow_mut();
                     if item.kind.is(Kind::Weapon) {
-                        // eWeaponAddonScope 1, eWeaponAddonGrenadeLauncher 2, eWeaponAddonSilencer 4.
-                        // (X-Ray sets them only on weapons the addon attaches to; a fixed or missing one ignores the flag.)
+                        // `eWeaponAddonScope` 1, `eWeaponAddonGrenadeLauncher` 2 and
+                        // `eWeaponAddonSilencer` 4. X-Ray sets them only on weapons the addon
+                        // attaches to, and a fixed or missing one ignores the flag.
                         item.addon_flags =
                             u8::from(scope) | (u8::from(launcher) << 1) | (u8::from(silencer) << 2);
                     }
@@ -1147,8 +1167,9 @@ impl ALife {
         Ok(())
     }
 
-    /// An item changes hands (GE_TRADE_SELL and GE_TRADE_BUY, GE_OWNERSHIP_REJECT): out of its
-    /// owner's children into the new owner's; 0xFFFF: nobody's, lying where its owner stood.
+    /// An item changes hands (`GE_TRADE_SELL`, `GE_TRADE_BUY` and
+    /// `GE_OWNERSHIP_REJECT`): out of its owner's children and into the new
+    /// owner's. 0xFFFF is nobody's, lying where its owner stood.
     pub fn move_item(&self, item: &ServerRef, new_parent: u16) {
         let (id, old_parent) = {
             let i = item.borrow();
@@ -1178,9 +1199,10 @@ impl ALife {
         self.switchables_dirty.set(true);
     }
 
-    /// spawn_supplies: what a new object starts with, as its children: a person's or trader's PDA
-    /// and their character's supplies (unless their spawn data forbids them), then the [spawn]
-    /// items of the object's own spawn data. The actor's are the player's own.
+    /// `spawn_supplies`: what a new object starts with, as its children. A person's
+    /// or trader's PDA and their character's supplies come first (unless their
+    /// spawn data forbids them), then the [spawn] items of the object's own spawn
+    /// data. The actor's are the player's own.
     pub fn spawn_supplies(&self, core: &Core, object: &ServerRef) -> Result<(), String> {
         let (owner, is_trader, character, position, level_vertex, game_vertex, own_supplies) = {
             let o = object.borrow();
@@ -1198,7 +1220,8 @@ impl ALife {
             return Ok(());
         }
         if is_trader {
-            // CSE_ALifeTraderAbstract::spawn_supplies: their PDA, then their character's supplies.
+            // `CSE_ALifeTraderAbstract::spawn_supplies`: their PDA, then their character's
+            // supplies.
             if core.system_ini().borrow().section_exist("device_pda") {
                 if let Some(pda) = self.spawn_item(
                     core,
@@ -1233,8 +1256,8 @@ impl ALife {
         Ok(())
     }
 
-    /// CALifeSimulatorBase::spawn_item: alife():create(section, position, level vertex, game
-    /// vertex[, parent]).
+    /// `CALifeSimulatorBase::spawn_item`: `alife():create(section, position, level
+    /// vertex, game vertex[, parent])`.
     pub fn spawn_item(
         &self,
         core: &Core,
@@ -1289,7 +1312,8 @@ impl ALife {
         Some(object)
     }
 
-    /// CALifeSimulatorBase::release: on_unregister, out of the registries; its children with it.
+    /// `CALifeSimulatorBase::release`: `on_unregister`, then out of the registries,
+    /// with its children.
     pub fn release(&self, core: &Core, object: &ServerRef) {
         let (id, children) = {
             let o = object.borrow();
@@ -1331,8 +1355,8 @@ impl ALife {
         self.switchables_dirty.set(true);
     }
 
-    /// A squad's member came or went (cse_alife_online_offline_group:register_member /
-    /// unregister_member).
+    /// A squad's member came or went
+    /// (`cse_alife_online_offline_group:register_member` and `unregister_member`).
     pub fn on_group_member(&self, group_id: u16, member: u16, added: bool) {
         if let Some(monster) = self.object(member) {
             let mut monster = monster.borrow_mut();
@@ -1343,7 +1367,7 @@ impl ALife {
         self.switchables_dirty.set(true);
     }
 
-    /// CSE_ALifeOnlineOfflineGroup::register_member.
+    /// `CSE_ALifeOnlineOfflineGroup::register_member`.
     pub fn group_register_member(&self, group: &ServerRef, member: u16) {
         {
             let mut g = group.borrow_mut();
@@ -1379,7 +1403,7 @@ impl ALife {
         }
     }
 
-    /// CSE_ALifeOnlineOfflineGroup::unregister_member.
+    /// `CSE_ALifeOnlineOfflineGroup::unregister_member`.
     pub fn group_unregister_member(&self, group: &ServerRef, member: u16) {
         let (group_id, in_simulator) = {
             let mut g = group.borrow_mut();
@@ -1391,9 +1415,10 @@ impl ALife {
         }
     }
 
-    /// CALifeScheduleRegistry::add, need_update: the smart terrains always; the squads while
-    /// they're offline (an online squad is updated by its commander's binder); the creatures
-    /// while they're alive and offline (online ones run on the level).
+    /// `CALifeScheduleRegistry::add` and `need_update`: the smart terrains always,
+    /// the squads while they're offline (an online squad is updated by its
+    /// commander's binder), and the creatures while they're alive and offline
+    /// (online ones run on the level).
     fn schedulable(&self, object: &ServerObject) -> bool {
         if object.kind.is(Kind::SmartZone) {
             true
@@ -1409,7 +1434,8 @@ impl ALife {
         }
     }
 
-    /// The objects that switch by themselves: people and monsters out of squads, and the squads.
+    /// Returns the objects that switch by themselves: people and monsters out of
+    /// squads, and the squads.
     fn switchables(&self, core: &Core) -> Vec<u16> {
         if self.switchables_dirty.replace(false) {
             let candidates: Vec<(u16, ServerRef)> = self
@@ -1442,11 +1468,12 @@ impl ALife {
         self.switchables.borrow().clone()
     }
 
-    /// A trigger zone the scripts run: a plain space restrictor bound to bind_restrictor (their
-    /// logic gives tasks, teleports, plays cutscenes). They come onto the level with it, as level
-    /// objects.
+    /// Returns whether this is a trigger zone the scripts run: a plain space
+    /// restrictor bound to `bind_restrictor`, whose logic gives tasks, teleports
+    /// and plays cutscenes. They come onto the level with it, as level objects.
     pub fn is_script_zone(&self, core: &Core, object: &ServerObject) -> bool {
-        // Not the classes built on the space restrictor (smart terrains, anomalies, level changers).
+        // Not the classes built on the space restrictor (smart terrains, anomalies,
+        // level changers).
         if !object.kind.is(Kind::Restrictor)
             || object.kind.is(Kind::SmartZone)
             || object.kind.is(Kind::LevelChanger)
@@ -1468,7 +1495,8 @@ impl ALife {
         zone
     }
 
-    /// An object came onto the level or left it: the online creatures, then the host's.
+    /// An object came onto the level or left it: the online creatures hear of it,
+    /// then the host.
     fn notify(&self, core: &Core, object: &ServerRef, online: bool) {
         {
             let o = object.borrow();
@@ -1483,18 +1511,20 @@ impl ALife {
         core.on_alife_switch(self, object, online);
     }
 
-    /// Where a creature's logic sends it: its smart terrain's task for it, else its squad's.
+    /// Returns where a creature's logic sends it: its smart terrain's task for it,
+    /// or else its squad's.
     fn task_of(&self, core: &Core, monster: &ServerRef) -> Option<SmartTerrainTask> {
-        // The scripts keep a creature's smart terrain in their own field (se_stalker, se_monster:
-        // m_smart_terrain_id); the engine's own is for the creatures that choose by themselves.
+        // The scripts keep a creature's smart terrain in their own field (`se_stalker`
+        // and `se_monster`'s `m_smart_terrain_id`). The engine's own is for the
+        // creatures that choose by themselves.
         let (id, mut smart_id, group_id) = {
             let m = monster.borrow();
             (m.id, m.smart_terrain_id, m.group_id)
         };
         let found = (|| -> Result<Option<SmartTerrainTask>, String> {
             if smart_id == 0xFFFF {
-                // (The engine's own field is a property of the class: a script's own field of
-                // the name is found before it.)
+                // The engine's own field is a property of the class, so a script's own field of
+                // that name is found before it.
                 unsafe {
                     let l = core.state();
                     let top = lua_gettop(l);
@@ -1532,13 +1562,14 @@ impl ALife {
             }
             Ok(None)
         })();
-        // (An error: a creature its smart terrain doesn't know (yet): it stays.)
+        // An error means a creature its smart terrain doesn't know (yet), and it stays.
         found.unwrap_or(None)
     }
 
-    /// The online people and monsters on the level: each walks the level graph to where its
-    /// smart terrain's job is (its smart terrain's task, else its squad's), as their logic would
-    /// send them (until the level objects and their schemes are ported), and stands there.
+    /// The online people and monsters on the level. Each walks the level graph to
+    /// where its smart terrain's job is (its smart terrain's task, or else its
+    /// squad's), as their logic would send them until the level objects and their
+    /// schemes are ported, and stands there.
     fn update_online(&self, core: &Core, delta_ms: u32) {
         let level_name = core.level_name();
         if level_name.is_empty() || self.online_creatures.borrow().is_empty() {
@@ -1559,7 +1590,7 @@ impl ALife {
             }) else {
                 continue;
             };
-            // Coming onto the level; and whether it is time to think.
+            // Coming onto the level, and whether it is time to think.
             let think = {
                 let mut graphs = core.graphs().borrow_mut();
                 let Some(graph) = graphs.level(&level_name) else {
@@ -1573,7 +1604,8 @@ impl ALife {
                     c.placed = true;
                     c.next_think = clock.wrapping_add(u32::from(id % 16) * 60); // not all at once
                     let m = monster.borrow();
-                    // A squad comes in at one spot: the others around the first, a metre and a bit apart.
+                    // A squad comes in at one spot, with the others around the first, a metre and a
+                    // bit apart.
                     let mut at = m.position;
                     if let Some(group) = self.object(m.group_id).filter(|_| m.group_id != 0xFFFF) {
                         let group = group.borrow();
@@ -1603,7 +1635,8 @@ impl ALife {
                         }
                     }
                     c.walker.place(graph, &[at.x, at.y, at.z], m.torso.x);
-                    // Their walking and running speeds: a stalker's movement_speeds (free, standing), a monster's Velocity_*FwdNormal.
+                    // Their walking and running speeds: a stalker's `movement_speeds` (free,
+                    // standing), and a monster's `Velocity_*FwdNormal`.
                     let system = core.system_ini();
                     let system = system.borrow();
                     let number = |section: &str, line: &str, out: &mut f32| {
@@ -1700,7 +1733,7 @@ impl ALife {
         }
     }
 
-    /// The online people and monsters where they are this frame.
+    /// Returns the online people and monsters where they are this frame.
     pub fn online_poses(&self) -> Vec<OnlinePose> {
         self.online_creatures
             .borrow()
@@ -1726,8 +1759,8 @@ impl ALife {
             .collect()
     }
 
-    /// CSE_ALifeDynamicObject::switch_online (add_online); a squad's switch_online brings its
-    /// members.
+    /// `CSE_ALifeDynamicObject::switch_online` (`add_online`). A squad's
+    /// `switch_online` brings its members.
     fn switch_online(&self, core: &Core, object: &ServerRef) -> Result<(), String> {
         object.borrow_mut().online = true;
         core.virtual_nothing(object, "switch_online", &[])?;
@@ -1749,8 +1782,8 @@ impl ALife {
         Ok(())
     }
 
-    /// CSE_ALifeOnlineOfflineGroup::switch_offline: the squad where its first member is, its
-    /// members off the level.
+    /// `CSE_ALifeOnlineOfflineGroup::switch_offline`: the squad goes where its
+    /// first member is, and its members off the level.
     fn switch_offline(&self, core: &Core, object: &ServerRef) -> Result<(), String> {
         let members = {
             let o = object.borrow();
@@ -1783,9 +1816,10 @@ impl ALife {
         Ok(())
     }
 
-    /// CALifeSwitchManager::try_switch_online / try_switch_offline (CSE_ALifeDynamicObject's and
-    /// CSE_ALifeOnlineOfflineGroup's): online within the online distance, offline past the
-    /// offline distance (the switch factor's margin between them), a squad by the nearest of its
+    /// `CALifeSwitchManager::try_switch_online` and `try_switch_offline`
+    /// (`CSE_ALifeDynamicObject`'s and `CSE_ALifeOnlineOfflineGroup`'s): online
+    /// within the online distance and offline past the offline distance, with the
+    /// switch factor's margin between them. A squad goes by the nearest of its
     /// members.
     fn try_switch(
         &self,
@@ -1825,8 +1859,9 @@ impl ALife {
             return Ok(());
         }
         if !online {
-            // Only what's on the actor's level is in the level registry, so X-Ray asks nothing else: the
-            // level first, then the object's script (a Lua call, for every person and monster otherwise).
+            // Only what's on the actor's level is in the level registry, so X-Ray asks
+            // nothing else: the level first, then the object's script (otherwise a Lua call
+            // for every person and monster).
             if !any_near(1e30) || !core.virtual_bool(object, "can_switch_online")? {
                 return Ok(());
             }
@@ -1845,9 +1880,10 @@ impl ALife {
         }
     }
 
-    /// One frame of the simulator: objects switch online and offline around the actor (a squad
-    /// with all its members); the scheduler calls update on the next few of the smart terrains,
-    /// the offline squads and the offline creatures.
+    /// Runs one frame of the simulator. Objects switch online and offline around
+    /// the actor (a squad with all its members), and the scheduler calls `update`
+    /// on the next few of the smart terrains, the offline squads and the offline
+    /// creatures.
     pub fn update(&self, core: &Core, delta_ms: u32) {
         let Some(actor) = self.actor() else { return };
         let level_name = core.level_name();
@@ -1861,8 +1897,8 @@ impl ALife {
             }
         }
         let actor_level = self.level_of_vertex(core, actor.borrow().game_vertex_id);
-        // update_switch: the people and monsters and the squads (the rest of the level's objects
-        // are the level's own for now).
+        // `update_switch`: the people and monsters and the squads. The rest of the
+        // level's objects are the level's own for now.
         for id in self.switchables(core) {
             let Some(object) = self
                 .object(id)
@@ -1917,9 +1953,9 @@ impl ALife {
         }
     }
 
-    /// CALifeSimulatorBase::on_death: a creature died on the level (killer 0xFFFF: none). Its
-    /// on_death (the scripts' se_stalker:on_death: its smart terrain and squad hear of it), then
-    /// out of its squad.
+    /// `CALifeSimulatorBase::on_death`: a creature died on the level (`killer` is
+    /// 0xFFFF for none). Its `on_death` runs (the scripts' `se_stalker:on_death`,
+    /// so its smart terrain and squad hear of it), then it leaves its squad.
     pub fn died(&self, core: &Core, id: u16, killer: u16) {
         let Some(creature) = self.object(id).filter(|creature| {
             let c = creature.borrow();
@@ -1955,8 +1991,10 @@ impl ALife {
                 0xFFFF
             }
         };
-        self.online_creatures.borrow_mut().remove(&id); // a body stays where it fell
-                                                        // CSE_ALifeOnlineOfflineGroup::notify_on_member_death, unless the scripts took it out already.
+        // A body stays where it fell.
+        self.online_creatures.borrow_mut().remove(&id);
+        // `CSE_ALifeOnlineOfflineGroup::notify_on_member_death`, unless the scripts
+        // took it out already.
         if let Some(group) = self
             .object(group_id)
             .filter(|group| group_id != 0xFFFF && group.borrow().kind.is(Kind::Group))
@@ -1966,14 +2004,15 @@ impl ALife {
         self.switchables_dirty.set(true);
     }
 
-    /// The game's clock (ms since 1 January of year 1).
+    /// Returns the game's clock (ms since 1 January of year 1).
     pub fn game_time(&self, core: &Core) -> u64 {
         core.host().game_time()
     }
 
-    /// CALifeMonsterDetailPathManager::target and update: an offline creature or squad on its
-    /// way along the game graph to the task (none: it stays), through the vertices its terrain
-    /// masks allow, at its going speed (the current level's on the actor's level) in real time.
+    /// `CALifeMonsterDetailPathManager::target` and `update`: moves an offline
+    /// creature or squad along the game graph to the task (with none, it stays),
+    /// through the vertices its terrain masks allow, at its going speed (the
+    /// current level's on the actor's level) in real time.
     pub fn move_offline(
         &self,
         core: &Core,
@@ -1983,7 +2022,7 @@ impl ALife {
         level_going_speed: f32,
     ) {
         let Some(task) = task else { return };
-        // (A task's place is asked of the graphs before they are held here.)
+        // A task's place is asked of the graphs before they are held here.
         let task_position = if task.patrol.is_empty() {
             core.vertex_position(task.game_vertex_id, task.level_vertex_id)
         } else {
@@ -1999,11 +2038,11 @@ impl ALife {
         {
             return; // ePathTypeNoPath
         }
-        // target
+        // `target`.
         o.movement.target_game_vertex = task.game_vertex_id;
         o.movement.target_level_vertex = task.level_vertex_id;
         o.movement.target_position = task_position;
-        // update: the game time gone by since the last one (none the first time).
+        // `update`: the game time gone by since the last one (none the first time).
         if now <= o.movement.last_update {
             return;
         }
@@ -2013,13 +2052,13 @@ impl ALife {
         if first {
             return;
         }
-        // completed
+        // `completed`.
         if o.movement.target_game_vertex == o.game_vertex_id
             && o.movement.target_level_vertex == o.level_vertex_id
         {
             return;
         }
-        // actual, else actualize: the path through the vertices its masks allow.
+        // `actual`, or else `actualize`: the path through the vertices its masks allow.
         if o.movement.path.first() != Some(&o.movement.target_game_vertex) {
             o.movement.path.clear();
             let terrain = o.terrain.clone();
@@ -2042,7 +2081,7 @@ impl ALife {
                 o.movement.walked = 0.0;
             }
         }
-        // follow_path
+        // `follow_path`.
         if o.movement.path.last() != Some(&o.game_vertex_id) {
             o.movement.path.clear(); // make_inactual: it was moved
             return;
@@ -2083,7 +2122,7 @@ impl ALife {
             seconds = far * self.time_factor / speed;
             o.movement.walked = 0.0;
             o.movement.path.pop();
-            // CALifeGraphRegistry::change: at the next vertex, on its level point.
+            // `CALifeGraphRegistry::change`: at the next vertex, on its level point.
             let v = &graph.vertices()[next as usize];
             o.game_vertex_id = next;
             o.position = Fvector::new(v.level_point[0], v.level_point[1], v.level_point[2]);
@@ -2091,8 +2130,8 @@ impl ALife {
         }
     }
 
-    /// CSE_ALifeMonsterAbstract::update (CALifeMonsterBrain::update): its smart terrain's task,
-    /// else nowhere (default_behaviour).
+    /// `CSE_ALifeMonsterAbstract::update` (`CALifeMonsterBrain::update`): its smart
+    /// terrain's task, or else nowhere (`default_behaviour`).
     pub fn monster_update(&self, core: &Core, monster: &ServerRef) -> Result<(), String> {
         if !core.virtual_bool(monster, "interactive")? || !monster.borrow().in_simulator {
             return Ok(());
@@ -2117,7 +2156,7 @@ impl ALife {
         Ok(())
     }
 
-    /// CSE_ALifeOnlineOfflineGroup::update.
+    /// `CSE_ALifeOnlineOfflineGroup::update`.
     pub fn group_update(&self, core: &Core, group: &ServerRef) -> Result<(), String> {
         let (in_simulator, online, members) = {
             let g = group.borrow();
@@ -2159,9 +2198,10 @@ impl ALife {
         Ok(())
     }
 
-    // ---- info portions ----------------------------------------------------------------------
+    // ---- Info portions ----
 
-    /// Info portions an object knows (actor: what has happened in the game).
+    /// Returns whether an object knows an info portion. The actor's say what has
+    /// happened in the game.
     pub fn has_info(&self, id: u16, info: &str) -> bool {
         self.infos
             .borrow()
@@ -2185,14 +2225,14 @@ impl ALife {
         }
     }
 
-    /// The ones it knows, in the order it came to know them.
+    /// Returns the ones it knows, in the order it came to know them.
     pub fn known_infos(&self, id: u16) -> Option<Vec<String>> {
         self.infos.borrow().get(&id).cloned()
     }
 
-    // ---- characters and relations -----------------------------------------------------------
+    // ---- Characters and relations ----
 
-    /// The specific characters (read when first needed).
+    /// Returns the specific characters, read when first needed.
     pub fn characters(&self, core: &Core) -> Rc<CharacterLibrary> {
         if let Some(have) = self.characters.borrow().clone() {
             return have;
@@ -2213,7 +2253,7 @@ impl ALife {
         library
     }
 
-    /// The communities and their relations (read when first needed).
+    /// Gives the communities and their relations to `f`, read when first needed.
     pub fn with_communities<R>(&self, core: &Core, f: impl FnOnce(&mut Communities) -> R) -> R {
         let mut communities = self.communities.borrow_mut();
         let communities = communities.get_or_insert_with(|| {
@@ -2233,8 +2273,9 @@ impl ALife {
         f(communities)
     }
 
-    /// CSE_ALifeTraderAbstract::specific_character: a trader without one gets its profile's (and
-    /// with it its model, community, rank, reputation, icon and name).
+    /// `CSE_ALifeTraderAbstract::specific_character`: a trader without one gets its
+    /// profile's, and with it its model, community, rank, reputation, icon and
+    /// name.
     pub fn resolve_specific_character(&self, core: &Core, object: &ServerRef) {
         let profile = {
             let o = object.borrow();
@@ -2254,7 +2295,7 @@ impl ALife {
         }) else {
             return;
         };
-        // CSE_ALifeTraderAbstract::set_specific_character
+        // `CSE_ALifeTraderAbstract::set_specific_character`.
         *self
             .taken_characters
             .borrow_mut()
@@ -2262,8 +2303,9 @@ impl ALife {
             .or_insert(0) += 1;
         let community = self.with_communities(core, |table| table.index(&c.community));
         let mut name = c.name.clone();
-        // GENERATE_NAME_<set>: a first and a last name of the set's, picked at random from the string
-        // table's name_<set>_<n> and lname_<set>_<n> (system.ltx's [stalker_names_<set>] says how many).
+        // `GENERATE_NAME_<set>`: a first and a last name of the set's, picked at random
+        // from the string table's `name_<set>_<n>` and `lname_<set>_<n>`. system.ltx's
+        // [stalker_names_<set>] says how many there are.
         const GENERATE: &str = "GENERATE_NAME_";
         if let Some(at) = c.name.find(GENERATE) {
             let subset = &c.name[at + GENERATE.len()..];
@@ -2305,7 +2347,7 @@ impl ALife {
         o.trader.character_name = name;
     }
 
-    /// RELATION_REGISTRY: personal goodwill (from -> to).
+    /// `RELATION_REGISTRY`: returns personal goodwill, from `from` to `to`.
     pub fn goodwill(&self, from: u16, to: u16) -> i32 {
         self.personal_goodwill
             .borrow()
@@ -2322,14 +2364,15 @@ impl ALife {
             .insert((from, to), clamp(goodwill, low, high));
     }
 
-    /// RELATION_REGISTRY::ClearRelations: forgets this one's personal goodwill toward everyone.
+    /// `RELATION_REGISTRY::ClearRelations`: forgets this one's personal goodwill
+    /// toward everyone.
     pub fn clear_relations(&self, from: u16) {
         self.personal_goodwill
             .borrow_mut()
             .retain(|(f, _), _| *f != from);
     }
 
-    /// A community's goodwill toward someone.
+    /// Returns a community's goodwill toward someone.
     pub fn community_goodwill(&self, community: i32, to: u16) -> i32 {
         self.community_goodwill
             .borrow()
@@ -2357,8 +2400,8 @@ impl ALife {
         })
     }
 
-    /// g_get_general_goodwill_between: personal, plus the community's toward the other, plus
-    /// community to community.
+    /// `g_get_general_goodwill_between`: personal goodwill, plus the community's
+    /// toward the other, plus community to community.
     pub fn general_goodwill(&self, core: &Core, from: u16, to: u16) -> i32 {
         let (from_community, to_community) = (self.community_of(from), self.community_of(to));
         if from_community == -1
@@ -2374,7 +2417,7 @@ impl ALife {
     }
 }
 
-/// std::clamp (the low limit wins when the limits cross, as it does there).
+/// `std::clamp`. The low limit wins when the limits cross, as it does there.
 fn clamp(value: i32, low: i32, high: i32) -> i32 {
     if value < low {
         low
@@ -2392,13 +2435,15 @@ unsafe extern "C-unwind" fn protected_index(l: *mut lua_State) -> c_int {
 }
 
 impl Core {
-    /// What the simulator tells of an object that came onto the level or left it: its level
-    /// object to make or drop, and for the people and monsters what the host shows.
+    /// Tells what the simulator says of an object that came onto the level or left
+    /// it: its level object to make or drop, and for the people and monsters, what
+    /// the host shows.
     fn on_alife_switch(&self, simulator: &ALife, object: &ServerRef, online: bool) {
         let o = object.borrow();
         let creature = o.kind.is(Kind::Creature);
         if o.id != 0 && !creature && simulator.is_script_zone(self, &o) {
-            self.pending_level_objects.borrow_mut().push((o.id, online)); // a level object only: nothing to show
+            // A level object only, with nothing to show.
+            self.pending_level_objects.borrow_mut().push((o.id, online));
             return;
         }
         if !creature || o.id == 0 {
@@ -2434,9 +2479,10 @@ impl Core {
         self.alife_switches.borrow_mut().push(s);
     }
 
-    /// CALifeSimulator: the simulator exists before the scripts' start_game_callback, then a new
-    /// game's objects come in from all.spawn (or, without one, the actor on its own). The error
-    /// is the callback's; the game is started all the same.
+    /// `CALifeSimulator`: the simulator exists before the scripts'
+    /// `start_game_callback`, then a new game's objects come in from all.spawn (or,
+    /// without one, the actor on its own). The error is the callback's, and the
+    /// game is started all the same.
     pub fn start_game(&self) -> Result<(), String> {
         if let Some(old) = self.alife.borrow_mut().take() {
             old.forget(self);
@@ -2477,7 +2523,7 @@ impl Core {
         called
     }
 
-    /// A frame of the simulator.
+    /// Runs a frame of the simulator.
     pub fn update_alife(&self, delta_ms: u32) {
         if let Some(simulator) = self.alife() {
             simulator.update(self, delta_ms);
@@ -2492,7 +2538,7 @@ impl Core {
         self.alife().is_some_and(|simulator| simulator.has_spawn())
     }
 
-    /// The simulator in a line, for the log.
+    /// Returns the simulator in a line, for the log.
     pub fn describe_alife(&self) -> String {
         let Some(alife) = self.alife() else {
             return "no game started".to_string();
@@ -2527,7 +2573,8 @@ impl Core {
             if level.is_empty() { "no level" } else { &level }
         );
         let Some(actor) = actor else { return text };
-        // Where the actor is, and the nearest person or monster on its level: what switching online goes by.
+        // Where the actor is, and the nearest person or monster on its level, which
+        // switching online goes by.
         let (actor_position, actor_vertex) = {
             let a = actor.borrow();
             (a.position, a.game_vertex_id)
@@ -2578,9 +2625,9 @@ impl Core {
         text
     }
 
-    /// A person or monster died on the level. X-Ray always has a hit's initiator, the victim
-    /// itself when nobody else hit it (bleeding, radiation, a fall); the scripts' death callbacks
-    /// and on_death count on one.
+    /// A person or monster died on the level. X-Ray always has a hit's initiator:
+    /// the victim itself when nobody else hit it (bleeding, radiation, a fall). The
+    /// scripts' death callbacks and `on_death` count on one.
     pub fn alife_died(&self, id: u16, killer: u16) {
         let killer = if killer == 0xFFFF { id } else { killer };
         self.level_object_died(id, killer);
@@ -2595,7 +2642,8 @@ mod tests {
     use crate::engine::tests::engine;
     use crate::state::Value;
 
-    /// A game of an actor, an item class and a squad class, with a script class over the item's.
+    /// A game of an actor, an item class and a squad class, with a script class
+    /// over the item's.
     const SYSTEM: &str = "[actor]\nclass = O_ACTOR\n[bread]\nclass = II_FOOD\n[rifle]\nclass = WP_AK74\nammo_mag_size = 30\n[squad]\nclass = ON_OFF_G\n[dog]\nclass = SM_DOG_S\n[nothing]\n";
     const SCRIPTS: &str = "log = {}
         function start_game_callback() log[#log + 1] = 'callback ' .. type(alife()) end
@@ -2639,7 +2687,8 @@ mod tests {
             ),
             (0, "actor", 128)
         );
-        // The simulator was there for the scripts' callback, and the actor is the scripts' too.
+        // The simulator was there for the scripts' callback, and the actor is the
+        // scripts' too.
         assert_eq!(run(&mut engine, "return log[1], alife():actor():name(), rawequal(alife():actor(), alife():object(0)), alife():object(1)"), vec![Value::Str("callback userdata".into()), Value::Str("actor".into()), Value::Bool(true), Value::Nil]);
         assert_eq!(engine.describe_alife(), "1 objects: 0 squads, 0 people and monsters (0 online), 0 smart terrains; the actor on no level at (0.0, 0.0, 0.0), game vertex 65535; 0 people and monsters on its level");
     }
@@ -2655,7 +2704,8 @@ mod tests {
              local ammo = a:create_ammo('bread', vector(), 0, 0, rifle.id, 7)
              return rifle.id, rifle:name(), rifle:get_ammo_elapsed(), bread.id, bread.parent_id, bread.position.x, bread.m_game_vertex_id, a:create('bread', vector(), 0, 0, 500), a:create('nothing', vector(), 0, 0), a:create('no_such_section', vector(), 0, 0)",
         );
-        // The lowest free ids; a weapon comes loaded; what is carried is where its owner is.
+        // The lowest free ids are used, a weapon comes loaded, and what is carried is
+        // where its owner is.
         assert_eq!(
             made,
             vec![
@@ -2679,7 +2729,7 @@ mod tests {
             ),
             (4, vec![2, 3])
         );
-        // Released with its children; the ids are free again.
+        // Released with its children, and the ids are free again.
         assert_eq!(run(&mut engine, "local a = alife() a:release(a:object(1), true) return a:object(1), a:object(2), a:create('bread', vector(), 0, 0).id"), vec![Value::Nil, Value::Nil, Value::Number(1.0)]);
         assert_eq!(alife.object_count(), 2);
     }
@@ -2718,8 +2768,9 @@ mod tests {
                 Value::Bool(false)
             ]
         );
-        // A death is told to the object (the engine's own on_death under the script class), and
-        // takes it out of its squad; released, the script's on_unregister runs.
+        // A death is told to the object (the engine's own `on_death` under the script
+        // class) and takes it out of its squad. Once it is released, the script's
+        // `on_unregister` runs.
         engine.alife_died(2, 0xFFFF);
         let alife = engine.alife().unwrap();
         let dog = alife.object(2).unwrap();

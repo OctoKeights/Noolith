@@ -1,16 +1,18 @@
-//! The dialogues for the scripts (the port of `ScriptDialogs.cpp`; OpenXRay xrGame:
-//! PhraseDialog_script.cpp, PhraseScript.cpp's calls into the scripts, CInventoryOwner's info
-//! portions and talking, CActor::RunTalkDialog): the data crate's dialogs (`game::dialog`) with
-//! the games' functions as their conditions, actions and texts, the classes the scripts build
-//! dialogs with (CPhraseDialog, CPhrase, CPhraseScript), `game_object`'s talking functions, and
-//! what receiving an info portion does.
+//! The dialogues for the scripts, the port of `ScriptDialogs.cpp` (OpenXRay
+//! xrGame: PhraseDialog_script.cpp, PhraseScript.cpp's calls into the scripts,
+//! `CInventoryOwner`'s info portions and talking, and `CActor::RunTalkDialog`).
+//! It has the data crate's dialogs (`game::dialog`) with the games' functions
+//! as their conditions, actions and texts, the classes the scripts build
+//! dialogs with (`CPhraseDialog`, `CPhrase` and `CPhraseScript`),
+//! `game_object`'s talking functions, and what receiving an info portion does.
 //!
 //! The talk window over a talk comes with the game's UI.
 //!
-//! A talk asks the scripts (a phrase's precondition, its action), and those ask back: whether
-//! someone is talking, an info portion given, the talk stopped. While the talk is at work the
-//! engine answers such questions from what it saw of the talk as its call began and leaves what
-//! is asked of the talk as signals for it (`TalkSignal`), as the data crate's talk expects.
+//! A talk asks the scripts (a phrase's precondition, its action), and those ask
+//! back: whether someone is talking, an info portion given, the talk stopped.
+//! While the talk is at work, the engine answers such questions from what it
+//! saw of the talk as its call began, and leaves what is asked of the talk as
+//! signals for it (`TalkSignal`), as the data crate's talk expects.
 
 use crate::alife::Arg;
 use crate::engine::{Core, LogLevel};
@@ -35,14 +37,15 @@ use std::rc::Rc;
 
 const ACTOR: u16 = 0;
 
-/// The dialogs and the one talk there can be, for an engine.
+/// The dialogs, and the one talk there can be, for an engine.
 pub struct Dialogs {
     loaded: Cell<bool>,
     infos: RefCell<InfoPortionLibrary>,
     library: RefCell<DialogLibrary>,
     talk: RefCell<Talk>,
     signals: TalkSignals,
-    /// The talk as last seen (on, the actor, the partner): what is answered while it is at work.
+    /// The talk as last seen (on, the actor and the partner): what is answered
+    /// while it is at work.
     seen: Cell<(bool, u16, u16)>,
     break_disabled: Cell<bool>,
     random: Cell<u32>,
@@ -64,12 +67,12 @@ impl Default for Dialogs {
     }
 }
 
-/// CPhraseDialog: a dialog an init function is filling.
+/// `CPhraseDialog`: a dialog an init function is filling.
 pub struct DialogHandle(Rc<RefCell<DialogData>>);
 
 impl ScriptClass for DialogHandle {}
 
-/// CPhrase: a phrase of such a dialog.
+/// `CPhrase`: a phrase of such a dialog.
 pub struct PhraseHandle {
     dialog: Rc<RefCell<DialogData>>,
     id: String,
@@ -77,7 +80,7 @@ pub struct PhraseHandle {
 
 impl ScriptClass for PhraseHandle {}
 
-/// CPhraseScript: a phrase's conditions and actions.
+/// `CPhraseScript`: a phrase's conditions and actions.
 pub struct PhraseScriptHandle {
     dialog: Rc<RefCell<DialogData>>,
     id: String,
@@ -91,9 +94,9 @@ struct ScriptHost<'a> {
 }
 
 impl ScriptHost<'_> {
-    /// The function "namespace.name" (its script loaded if need be) called with the arguments;
-    /// `read` is given the stack with its one result on top. `None` if there is no such
-    /// function or it failed, both told to the log.
+    /// Calls the function "namespace.name" (its script loaded if need be) with the
+    /// arguments, and gives `read` the stack with its one result on top. Returns
+    /// `None` if there is no such function or it failed, both told to the log.
     fn call<R>(
         &self,
         name: &str,
@@ -137,7 +140,7 @@ impl ScriptHost<'_> {
     }
 }
 
-/// A function's answer as a text: a string, else nothing.
+/// Returns a function's answer as text: a string, or else nothing.
 unsafe fn text_on_top(l: *mut lua_State) -> String {
     if lua_type(l, -1) != LUA_TSTRING {
         return String::new();
@@ -177,7 +180,7 @@ impl DialogHost for ScriptHost<'_> {
         );
         let l = self.core.state();
         if !self.core.function_object(function, LUA_TFUNCTION) {
-            // as X-Ray: a condition that can't be found doesn't stand in the way
+            // As in X-Ray, a condition that can't be found doesn't stand in the way.
             self.core.log(LogLevel::Error, &format!("Cannot find phrase precondition [{function}] for phrase [{phrase}] of dialog [{dialog}]"));
             return true;
         }
@@ -189,7 +192,7 @@ impl DialogHost for ScriptHost<'_> {
             Arg::Text(phrase),
             Arg::Text(next),
         ];
-        // Nothing: no; anything but a boolean: yes.
+        // Nothing is no, and anything but a boolean is yes.
         self.call(
             function,
             "phrase precondition",
@@ -273,7 +276,8 @@ impl DialogHost for ScriptHost<'_> {
     }
 
     fn init_dialog(&mut self, function: &str, dialog: &mut DialogData) {
-        // The scripts fill it through an object of their own for the length of the call.
+        // The scripts fill it through an object of their own for the length of the
+        // call.
         let id = dialog.id.clone();
         let shared = Rc::new(RefCell::new(std::mem::take(dialog)));
         let core = self.core;
@@ -315,7 +319,8 @@ impl DialogHost for ScriptHost<'_> {
     }
 
     fn random(&mut self, n: i32) -> i32 {
-        // Park-Miller, as the simulator's own: the talk's choices repeat from one run to the next.
+        // Park-Miller, as the simulator's own, so the talk's choices repeat from one
+        // run to the next.
         let random = &self.core.dialogs.random;
         random.set(((u64::from(random.get()) * 48271) % 2_147_483_647) as u32);
         if n > 0 {
@@ -331,7 +336,8 @@ impl DialogHost for ScriptHost<'_> {
 }
 
 impl Core {
-    /// The info portions and the dialogs of the game's configs, read when first needed.
+    /// Reads the info portions and the dialogs of the game's configs, when first
+    /// needed.
     fn load_dialogs(&self) {
         let dialogs = &self.dialogs;
         if dialogs.loaded.replace(true) {
@@ -351,7 +357,8 @@ impl Core {
         dialogs.library.borrow_mut().load(&system.borrow(), &read);
     }
 
-    /// What the scripts asked of the talk while it was at work and it hasn't taken yet.
+    /// Gives the talk what the scripts asked of it while it was at work and it
+    /// hasn't taken yet.
     fn settle_talk(&self, talk: &mut Talk) {
         let signals: Vec<TalkSignal> = self.dialogs.signals.borrow_mut().drain(..).collect();
         for signal in signals {
@@ -378,8 +385,9 @@ impl Core {
             .set((talk.active(), talk.actor(), talk.partner()));
     }
 
-    /// The talk at work with the dialogs and the scripts; `None` if it is at work already (a
-    /// script asking from inside one of the talk's own questions).
+    /// Runs `f` on the talk at work with the dialogs and the scripts. Returns
+    /// `None` if it is at work already (a script asking from inside one of the
+    /// talk's own questions).
     fn with_talk<R>(
         &self,
         work: impl FnOnce(&mut Talk, &mut DialogLibrary, &mut dyn DialogHost) -> R,
@@ -397,7 +405,7 @@ impl Core {
         Some(result)
     }
 
-    /// Something asked of the talk: done at once, or left for it if it is at work.
+    /// Asks something of the talk: done at once, or left for it if it is at work.
     fn tell_talk(&self, signal: TalkSignal) {
         match self.dialogs.talk.try_borrow_mut() {
             Ok(mut talk) => {
@@ -414,7 +422,7 @@ impl Core {
         }
     }
 
-    /// The talk: on, its actor and its partner.
+    /// Returns the talk: on, its actor and its partner.
     fn talk_state(&self) -> (bool, u16, u16) {
         match self.dialogs.talk.try_borrow() {
             Ok(talk) => (talk.active(), talk.actor(), talk.partner()),
@@ -422,7 +430,7 @@ impl Core {
         }
     }
 
-    /// The talk looks at its questions again (Talk::NeedUpdateQuestions).
+    /// The talk looks at its questions again (`Talk::NeedUpdateQuestions`).
     pub fn talk_need_update_questions(&self) {
         self.tell_talk(TalkSignal::NeedUpdateQuestions);
     }
@@ -431,7 +439,7 @@ impl Core {
         self.talk_state().0
     }
 
-    /// The questions the actor may pick from (Talk::questions).
+    /// Returns the questions the actor may pick from (`Talk::questions`).
     pub fn talk_questions(&self) -> Vec<Question> {
         self.dialogs
             .talk
@@ -440,7 +448,7 @@ impl Core {
             .unwrap_or_default()
     }
 
-    /// What was said so far (Talk::answers).
+    /// Returns what was said so far (`Talk::answers`).
     pub fn talk_answers(&self) -> Vec<Answer> {
         self.dialogs
             .talk
@@ -449,24 +457,26 @@ impl Core {
             .unwrap_or_default()
     }
 
-    /// Talk::update: the questions found again if something changed.
+    /// `Talk::update`: the questions are found again if something changed.
     pub fn talk_update(&self) {
         self.with_talk(|talk, library, host| talk.update(library, host));
     }
 
-    /// Talk::ask: the actor picks a question by its id.
+    /// `Talk::ask`: the actor picks a question by its id.
     pub fn talk_ask(&self, question: &str) -> bool {
         self.with_talk(|talk, _, host| talk.ask(host, question))
             .unwrap_or(false)
     }
 
-    /// The person's scripts don't let the actor walk away from this talk.
+    /// Returns whether the person's scripts don't let the actor walk away from this
+    /// talk.
     pub fn talk_break_disabled(&self) -> bool {
         self.dialogs.break_disabled.get()
     }
 
-    /// An info portion given to or taken from someone (CInventoryOwner::OnReceiveInfo,
-    /// OnDisableInfo); false if nothing changed.
+    /// Gives an info portion to someone or takes it from them
+    /// (`CInventoryOwner::OnReceiveInfo` and `OnDisableInfo`). Returns false if
+    /// nothing changed.
     pub fn transfer_info_portion(&self, id: u16, info: &str, give: bool) -> bool {
         let Some(alife) = self.alife().filter(|_| !info.is_empty()) else {
             return false;
@@ -482,7 +492,7 @@ impl Core {
             }
             return true;
         }
-        // Known from now on; its actions run; the portions it makes stale go.
+        // Known from now on: its actions run, and the portions it makes stale go.
         if alife.has_info(id, info) {
             return false;
         }
@@ -496,7 +506,7 @@ impl Core {
             for stale in &portion.disables {
                 self.transfer_info_portion(id, stale, false);
             }
-            // CActor::AddGameTask: Shadow of Chernobyl's info portions give tasks.
+            // `CActor::AddGameTask`: Shadow of Chernobyl's info portions give tasks.
             if id == ACTOR {
                 for task in &portion.tasks {
                     self.give_task(task, 0);
@@ -504,8 +514,8 @@ impl Core {
             }
         }
         if id == ACTOR {
-            // CActor::OnReceiveInfo: the actor's info callback, and the talk's questions looked
-            // at again.
+            // `CActor::OnReceiveInfo`: the actor's info callback, and the talk's questions
+            // looked at again.
             if let Some(object) = &object {
                 let callback = self.script_callback_id("inventory_info");
                 if callback >= 0 {
@@ -544,7 +554,8 @@ impl Core {
         }
     }
 
-    /// CAI_PhraseDialogManager's start dialog: the one the scripts set, else the character's.
+    /// Returns the start dialog of `CAI_PhraseDialogManager`: the one the scripts
+    /// set, or else the character's.
     pub fn start_dialog_of(&self, id: u16) -> String {
         if let Some(set) = self
             .find_object(id)
@@ -571,9 +582,9 @@ impl Core {
             .unwrap_or_default()
     }
 
-    /// CActor::RunTalkDialog: the person is asked (CInventoryOwner::OfferTalk: talking allowed,
-    /// both alive), then the talk's start (CUITalkWnd::InitTalkDialog). False if there is no
-    /// talk.
+    /// `CActor::RunTalkDialog`: the person is asked (`CInventoryOwner::OfferTalk`:
+    /// talking allowed, both alive), then the talk starts
+    /// (`CUITalkWnd::InitTalkDialog`). Returns false if there is no talk.
     pub fn start_talk(&self, partner_id: u16) -> bool {
         let (Some(actor), Some(partner)) = (self.find_object(ACTOR), self.find_object(partner_id))
         else {
@@ -614,7 +625,7 @@ impl Core {
         });
         self.dialogs.break_disabled.set(!break_allowed);
         let start_dialog = self.start_dialog_of(partner_id);
-        // (What the scripts see of the talk while it starts.)
+        // What the scripts see of the talk while it starts.
         let before = self.dialogs.seen.replace((true, ACTOR, partner_id));
         let started = self.with_talk(|talk, library, host| {
             talk.start(
@@ -633,7 +644,7 @@ impl Core {
         if !started.unwrap_or(false) {
             return false;
         }
-        // CUIGameSP::StartTalk: the talk window over the game.
+        // `CUIGameSP::StartTalk`: the talk window over the game.
         if self.is_game_ui_active() {
             let game = self.game_ui();
             if let Some(window) = game.get_talk_wnd() {
@@ -660,7 +671,7 @@ impl Core {
         true
     }
 
-    /// The talk ends, with the trade over it and the talk window.
+    /// Ends the talk, with the trade over it and the talk window.
     pub fn stop_talk(&self) {
         self.stop_trade();
         self.tell_talk(TalkSignal::Stop);
@@ -669,8 +680,8 @@ impl Core {
         }
     }
 
-    /// A speaker's name as the talk window shows it (SpeakerName: the trader's character name,
-    /// translated).
+    /// Returns a speaker's name as the talk window shows it (`SpeakerName`: the
+    /// trader's character name, translated).
     fn speaker_name(&self, id: u16) -> String {
         let name = self
             .alife()
@@ -722,9 +733,9 @@ fn is_talking(core: &Core, object: &ObjectRef) -> Result<bool, String> {
     Ok(active && (id == actor || id == partner))
 }
 
-/// give_talk_message's forms: (text, texture, rect, template) with the icon's rectangle as x, y,
-/// width, height (Shadow of Chernobyl's) or (text, texture, template); give_talk_message2 has a
-/// caption first.
+/// `give_talk_message`'s forms: (text, texture, rect, template), with the
+/// icon's rectangle as x, y, width and height (Shadow of Chernobyl's), or
+/// (text, texture, template). `give_talk_message2` has a caption first.
 fn talk_message(
     core: &Core,
     caption: &str,
@@ -757,7 +768,7 @@ fn script_of(stack: &Stack) -> Result<(Rc<RefCell<DialogData>>, String), String>
         .map_err(q)
 }
 
-/// One of CPhraseScript's adders: the text at 2 handed to the phrase's script.
+/// One of `CPhraseScript`'s adders: hands the text at 2 to the phrase's script.
 fn add_to_script(
     stack: &mut Stack,
     add: fn(&mut noolith_data::game::dialog::DialogScript, &str),
@@ -770,7 +781,8 @@ fn add_to_script(
     Ok(0)
 }
 
-/// Registers CPhraseScript, CPhrase and CPhraseDialog (`ExportDialogs`'s classes).
+/// Registers `CPhraseScript`, `CPhrase` and `CPhraseDialog` (`ExportDialogs`'s
+/// classes).
 pub fn register_dialogs(lua: &mut Lua) -> Result<(), String> {
     use noolith_data::game::dialog::DialogScript;
     lua.class::<PhraseScriptHandle>("CPhraseScript")
@@ -816,7 +828,8 @@ pub fn register_dialogs(lua: &mut Lua) -> Result<(), String> {
         )
         .register()?;
     lua.class::<DialogHandle>("CPhraseDialog")
-        // CPhraseDialog::AddPhrase: the new phrase, nil when its id is there already.
+        // `CPhraseDialog::AddPhrase`: the new phrase, or nil when its id is there
+        // already.
         .function(
             "AddPhrase",
             f!(|s| {
@@ -843,8 +856,9 @@ pub fn register_dialogs(lua: &mut Lua) -> Result<(), String> {
         .register()
 }
 
-/// Adds the talking functions and the info portions to `game_object` (`ExportDialogs`, and
-/// ScriptObjects.cpp's give_info_portion and disable_info_portion).
+/// Adds the talking functions and the info portions to `game_object`
+/// (`ExportDialogs`, and ScriptObjects.cpp's `give_info_portion` and
+/// `disable_info_portion`).
 pub(crate) fn add_dialogs(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, ObjectHandle> {
     class
         .function(
@@ -883,8 +897,8 @@ pub(crate) fn add_dialogs(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder
                 Ok(0)
             }),
         )
-        // CScriptGameObject::RunTalkDialog: the actor starts a talk with someone, whether they
-        // offered or not.
+        // `CScriptGameObject::RunTalkDialog`: the actor starts a talk with someone,
+        // whether they offered or not.
         .function(
             "run_talk_dialog",
             f!(|s| {
@@ -904,7 +918,7 @@ pub(crate) fn add_dialogs(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder
                 Ok(0)
             }),
         )
-        // (X-Ray's does nothing either.)
+        // X-Ray's does nothing either.
         .function(
             "switch_to_talk",
             f!(|s| {
@@ -1001,7 +1015,7 @@ mod tests {
             dialog:AddPhrase('built_1', '1', '0', -10000):GetPhraseScript():AddGiveInfo('old_news')
         end";
 
-    /// The actor (0) and a person (1) on the level.
+    /// Makes the actor (0) and a person (1) on the level.
     fn game() -> (crate::Engine, Rc<RefCell<Vec<String>>>) {
         let (mut engine, log) = engine(&[
             ("configs/system.ltx", SYSTEM),
@@ -1100,7 +1114,8 @@ mod tests {
     #[test]
     fn a_talk_asks_the_scripts_and_they_ask_back() {
         let (mut engine, _) = game();
-        // Nobody talks to someone who won't; then the person opens with their start dialog.
+        // Nobody talks to someone who won't. Then the person opens with their start
+        // dialog.
         run(&mut engine, "wolf:disable_talk()");
         assert!(
             !engine.core().start_talk(1)
@@ -1129,7 +1144,8 @@ mod tests {
             .collect();
         assert_eq!(said, ["hello_0"]);
         assert!(engine.core().talk_questions().is_empty());
-        // An info portion the actor gets while talking opens its dialog at the talk's next look.
+        // An info portion the actor gets while talking opens its dialog at the talk's
+        // next look.
         run(&mut engine, "actor:give_info_portion('knows_job')");
         engine.core().talk_update();
         let topics: Vec<String> = engine
@@ -1140,7 +1156,8 @@ mod tests {
             .collect();
         assert_eq!(topics, ["job_dialog"]);
         took(&mut engine);
-        // The person's answer runs its action, which asks who is talking and adds a message.
+        // The person's answer runs its action, which asks who is talking and adds a
+        // message.
         assert!(engine.core().talk_ask("job_dialog"));
         engine.core().talk_update();
         assert_eq!(
@@ -1161,7 +1178,7 @@ mod tests {
             .map(|question| question.id.clone())
             .collect();
         assert_eq!(offers, ["2", "3"]);
-        // A phrase gives its info portion; the person's text is a function's.
+        // A phrase gives its info portion, and the person's text is a function's.
         assert!(engine.core().talk_ask("2"));
         engine.core().talk_update();
         assert_eq!(

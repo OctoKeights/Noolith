@@ -1,6 +1,6 @@
-//! The A-Life simulator as the scripts see it (the exports of `ScriptALife.cpp`; OpenXRay
-//! xrGame/alife_simulator_script.cpp): `alife()` and its `alife_simulator`, and
-//! `relation_registry`.
+//! The A-Life simulator as the scripts see it, the exports of `ScriptALife.cpp`
+//! (OpenXRay xrGame/alife_simulator_script.cpp): `alife()` and its
+//! `alife_simulator`, and `relation_registry`.
 
 use crate::alife::{ALife, Arg};
 use crate::engine::Core;
@@ -15,18 +15,19 @@ use crate::state::{Lua, Stack, Value};
 use noolith_data::cpp::{f64_to_int, f64_to_u32};
 use std::rc::Rc;
 
-/// alife_simulator: the engine's one simulator.
+/// `alife_simulator`: the engine's one simulator.
 pub struct ALifeHandle;
 
 impl ScriptClass for ALifeHandle {}
 
-/// A script the engine called from inside one of its functions failed: what the function's
-/// caller gets is not the script's message (see `SCRIPT_ERROR`).
+/// A script the engine called from inside one of its functions failed. What the
+/// function's caller gets is not the script's message (see `SCRIPT_ERROR`).
 pub(crate) fn script_error(_: String) -> String {
     crate::state::SCRIPT_ERROR.to_string()
 }
 
-/// The simulator a method was called on (the object at 1 is the `alife()` handle).
+/// Returns the simulator a method was called on (the object at 1 is the
+/// `alife()` handle).
 fn simulator(stack: &Stack) -> Result<(&Core, Rc<ALife>), String> {
     if !stack.is::<ALifeHandle>(1) {
         return Err(QUIET.to_string());
@@ -44,7 +45,7 @@ fn id_arg(stack: &Stack, index: i32) -> u16 {
     int(stack, index) as u16
 }
 
-/// A server object for the scripts: its script object, nil for none.
+/// Pushes a server object for the scripts: its script object, or nil for none.
 fn push_object(core: &Core, object: Option<&ServerRef>) -> Result<i32, String> {
     match object {
         Some(object) => core.push_server_object(object),
@@ -158,7 +159,7 @@ fn release(stack: &mut Stack) -> Result<i32, String> {
         let o = object.borrow();
         (o.id, o.kind.is(Kind::Dynamic))
     };
-    // (Only an object the simulator holds.)
+    // Only an object the simulator holds.
     if dynamic
         && alife
             .object(id)
@@ -219,7 +220,7 @@ fn iterate_objects(stack: &mut Stack) -> Result<i32, String> {
                 lua_settop(l, top);
                 return Err(script_error(String::new()));
             }
-            // (Whatever it gives is taken as a boolean: luabind's call fails no cast.)
+            // Whatever it gives is taken as a boolean, as luabind's call fails no cast.
             let stop = lua_toboolean(l, -1) != 0;
             lua_settop(l, top);
             if stop {
@@ -234,7 +235,7 @@ fn nothing(_: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// The simulator a relation_registry function works on, and a community's index by its name.
+/// Returns the simulator a `relation_registry` function works on.
 fn relations(stack: &Stack) -> Option<(&Core, Rc<ALife>)> {
     let core = stack.core()?;
     Some((core, core.alife()?))
@@ -252,7 +253,8 @@ fn number(stack: &mut Stack, value: f64) -> Result<i32, String> {
     Ok(1)
 }
 
-/// Registers `alife_simulator`, `alife()` and `relation_registry` (`ExportALife`).
+/// Registers `alife_simulator`, `alife()` and `relation_registry`
+/// (`ExportALife`).
 pub fn register_alife(lua: &mut Lua) -> Result<(), String> {
     lua.class::<ALifeHandle>("alife_simulator")
         .function(

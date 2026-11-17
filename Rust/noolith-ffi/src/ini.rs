@@ -1,4 +1,5 @@
-//! `Ini` (X-Ray's CInifile, `noolith_data::ini`) through the C interface: `NoolithIni`.
+//! `Ini` (X-Ray's `CInifile`, `noolith_data::ini`) through the C interface:
+//! `NoolithIni`.
 
 use crate::{each_text, guard, Kept, NoolithBuffer, NoolithEachStr, NoolithStr};
 use noolith_data::ini::{DiskFiles, Ini, IniFiles};
@@ -24,11 +25,13 @@ impl NoolithIni {
 #[repr(C)]
 pub struct NoolithFiles {
     pub user: *mut c_void,
-    /// A file's bytes into `out` (with `noolith_buffer_set`); false if there is none. Paths use '/'.
+    /// Puts a file's bytes into `out` with `noolith_buffer_set`. Returns false if
+    /// there is no such file. Paths use '/'.
     pub read: Option<
         unsafe extern "C" fn(user: *mut c_void, path: NoolithStr, out: *mut NoolithBuffer) -> bool,
     >,
-    /// The names of the files in a folder matching a wildcard (`*.ltx`), each through `each`.
+    /// Gives each name of the files in a folder that match a wildcard (`*.ltx`) to
+    /// `each`.
     pub list: Option<
         unsafe extern "C" fn(
             user: *mut c_void,
@@ -88,7 +91,8 @@ unsafe fn ini_mut<'a>(ini: *mut NoolithIni) -> Result<&'a mut NoolithIni, String
     ini.as_mut().ok_or_else(|| "no ini".to_string())
 }
 
-/// A config file on disk (X-Ray's: a missing file gives an empty config). `path` is UTF-8.
+/// Opens a config file on disk. As in X-Ray, a missing file gives an empty
+/// config. `path` is UTF-8.
 ///
 /// # Safety
 /// Every pointer of the interface is either null or valid, as the header says.
@@ -99,7 +103,8 @@ pub unsafe extern "C" fn noolith_ini_open_disk(path: NoolithStr) -> *mut Noolith
     })
 }
 
-/// A config file read through the host's files (null `files`: none, so includes find nothing).
+/// Opens a config file through the host's files. With a null `files` there are
+/// none, so includes find nothing.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
@@ -117,8 +122,8 @@ pub unsafe extern "C" fn noolith_ini_open(
     })
 }
 
-/// A config from text, its `#include`s relative to `folder`, read from disk (`files` null) or
-/// through the host's files.
+/// Parses a config from text, with its `#include`s relative to `folder`, read
+/// from disk (`files` null) or through the host's files.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
@@ -137,13 +142,13 @@ pub unsafe extern "C" fn noolith_ini_parse(
     })
 }
 
-/// An empty config.
+/// Makes an empty config.
 #[no_mangle]
 pub extern "C" fn noolith_ini_new() -> *mut NoolithIni {
     guard(std::ptr::null_mut(), || Ok(NoolithIni::new(Ini::new())))
 }
 
-/// A copy of a config (its own handle).
+/// Copies a config into its own handle.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
@@ -198,7 +203,7 @@ pub unsafe extern "C" fn noolith_ini_line_exist(
     })
 }
 
-/// The lines of a section (0 if there is no such section).
+/// Returns how many lines a section has (0 if there is no such section).
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
@@ -217,7 +222,7 @@ pub unsafe extern "C" fn noolith_ini_section_count(handle: *const NoolithIni) ->
     guard(0, || Ok(ini(handle)?.ini.sections().len() as u32))
 }
 
-/// The sections' names, sorted (lower case), each through `each`.
+/// Gives the sections' names to `each`, sorted and in lower case.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
@@ -235,14 +240,14 @@ pub unsafe extern "C" fn noolith_ini_each_section(
     })
 }
 
-/// A line handed out: its name and value (the value empty and `has_value` false for a line
-/// with none, which the scripts see as nil).
+/// A line handed out: its name and value. A line without one has an empty value
+/// and `has_value` false, which the scripts see as nil.
 pub type NoolithEachLine = Option<
     unsafe extern "C" fn(user: *mut c_void, name: NoolithStr, value: NoolithStr, has_value: bool),
 >;
 
-/// The lines of a section in order (sorted by name), each through `each`; false if there is no
-/// such section.
+/// Gives a section's lines to `each` in order (sorted by name). Returns false
+/// if there is no such section.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
@@ -275,8 +280,8 @@ pub unsafe extern "C" fn noolith_ini_each_line(
     })
 }
 
-/// A line's value into `value`; false if the section or line isn't there or the line has no
-/// value.
+/// Writes a line's value into `value`. Returns false if the section or line
+/// isn't there or the line has no value.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`]; `value` may be null.
@@ -300,8 +305,8 @@ pub unsafe extern "C" fn noolith_ini_read_string(
     })
 }
 
-/// The line at `index` of a section (in order): its name, value and whether it has one; false
-/// if there is none.
+/// Gives the line at `index` of a section, in order: its name, its value and
+/// whether it has one. Returns false if there is none.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`]; the out pointers may be null.
@@ -333,7 +338,7 @@ pub unsafe extern "C" fn noolith_ini_read_line(
     })
 }
 
-/// Sets a line (making the section if need be).
+/// Sets a line, making the section if need be.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].
@@ -368,7 +373,7 @@ pub unsafe extern "C" fn noolith_ini_remove_line(
     })
 }
 
-/// X-Ray's true for a value: on, yes, true or 1 (any case).
+/// X-Ray's test for a true value: "on", "yes", "true" or "1", in any case.
 ///
 /// # Safety
 /// As [`noolith_ini_open_disk`].

@@ -1,13 +1,15 @@
-//! Dialogs (the port of `Converter/NoolithData/src/Ui/UiDialog.cpp`; OpenXRay
-//! xrGame/ui/UIDialogWnd, xrGame/UIDialogHolder): windows shown on the holder's stack, the top
-//! one taking the input; the message box (xrUICore/MessageBox, xrGame/ui/UIMessageBoxEx); and
-//! the script dialog base (xrGame/ui/UIScriptWnd: CUIScriptWnd) with its named callbacks.
+//! Dialogs. The port of `Converter/NoolithData/src/Ui/UiDialog.cpp` (OpenXRay
+//! xrGame/ui/UIDialogWnd and xrGame/UIDialogHolder): windows shown on the
+//! holder's stack, with the top one taking the input; the message box
+//! (xrUICore/MessageBox, xrGame/ui/UIMessageBoxEx); and the script dialog base
+//! (xrGame/ui/UIScriptWnd: `CUIScriptWnd`) with its named callbacks.
 //!
-//! A holder is an `Rc<DialogHolder>` and keeps the dialogs that are open on it; a dialog knows
-//! its holder weakly. The C++ dialog takes itself off its holder when it is deleted: here that
-//! is its `on_destroy` (see [`crate::ui::window::window_destroy`]). The holder's lists are
-//! never borrowed across a call into a dialog, so a dialog may start or stop dialogs from
-//! inside its own functions.
+//! A holder is an `Rc<DialogHolder>`, and keeps the dialogs that are open on
+//! it, and a dialog knows its holder weakly. The C++ dialog takes itself off
+//! its holder when it is deleted, and here that is its `on_destroy` (see
+//! [`crate::ui::window::window_destroy`]). The holder's lists are never
+//! borrowed across a call into a dialog, so a dialog may start or stop dialogs
+//! from inside its own functions.
 
 use crate::ui::controls::*;
 use crate::ui::core::{with_ui, Vec2, BASE_HEIGHT, BASE_WIDTH};
@@ -27,7 +29,7 @@ thread_local! {
     static CURRENT_HOLDER: RefCell<Weak<DialogHolder>> = const { RefCell::new(Weak::new()) };
 }
 
-/// The current dialog holder (the main menu's, or the in-game one).
+/// Returns the current dialog holder (the main menu's, or the in-game one).
 pub fn current_dialog_holder() -> Option<Rc<DialogHolder>> {
     CURRENT_HOLDER.with(|current| current.borrow().upgrade())
 }
@@ -37,23 +39,24 @@ pub fn set_current_dialog_holder(holder: Option<&Rc<DialogHolder>>) {
         .with(|current| *current.borrow_mut() = holder.map_or_else(Weak::new, Rc::downgrade));
 }
 
-// --- DialogWnd ---------------------------------------------------------------------------------
+// ---- DialogWnd ----
 
-/// CUIDialogWnd's data.
+/// `CUIDialogWnd`'s data.
 #[derive(Default)]
 pub struct DialogWndData {
     pub work_in_pause: Cell<bool>,
     holder: RefCell<Weak<DialogHolder>>,
 }
 
-/// CUIDialogWnd's methods that are not virtual, for the windows that are dialogs.
+/// `CUIDialogWnd`'s methods that are not virtual, for the windows that are
+/// dialogs.
 pub trait DialogExt: Window {
     fn dlg(&self) -> &DialogWndData {
         data::<DialogWndData>(self.as_window())
     }
 
-    /// Shows the dialog through its holder, or the current one, or by itself when there is
-    /// none.
+    /// Shows the dialog through its holder, or the current one, or by itself when
+    /// there is none.
     fn show_dialog(&self, hide_indicators: bool) {
         if self.is_shown() {
             return;
@@ -85,15 +88,15 @@ pub trait DialogExt: Window {
 
 impl<T: Window + ?Sized> DialogExt for T {}
 
-/// What CUIDialogWnd's constructor does: a dialog starts hidden.
+/// Does what `CUIDialogWnd`'s constructor does: a dialog starts hidden.
 pub fn dialog_construct(this: &dyn Window) {
     this.base().show_me.set(false);
 }
 
-/// What CUIDialogWnd's destructor does: the dialog leaves its holder.
+/// Does what `CUIDialogWnd`'s destructor does: the dialog leaves its holder.
 pub fn dialog_on_destroy(this: &dyn Window) {
-    // (In the C++ destructor the dialog is a CUIDialogWnd and no more: what a type derived from
-    // it does when it is shown or enabled is not done.)
+    // In the C++ destructor, the dialog is a `CUIDialogWnd` and no more, so what a
+    // type derived from it does when it is shown or enabled is not done.
     if let Some(holder) = this.get_holder() {
         holder.stop(this, true);
     }
@@ -118,7 +121,8 @@ pub fn dialog_work_in_pause(this: &dyn Window) -> bool {
 }
 
 window_type! {
-    /// CUIDialogWnd: a window that is shown through a holder (ShowDialog / HideDialog).
+    /// `CUIDialogWnd`: a window that is shown through a holder (`ShowDialog`,
+    /// `HideDialog`).
     pub struct DialogWnd { dlg: DialogWndData }
     show => dialog_show,
     on_keyboard_action => dialog_on_keyboard_action,
@@ -136,20 +140,21 @@ impl DialogWnd {
     }
 }
 
-// --- DialogHolder ------------------------------------------------------------------------------
+// ---- DialogHolder ----
 
-/// CDialogHolder: the open dialogs; input goes to the top one, all shown ones are drawn.
+/// `CDialogHolder`: the open dialogs. Input goes to the top one, and all shown
+/// ones are drawn.
 #[derive(Default)]
 pub struct DialogHolder {
-    /// CDialogHolder::IgnorePause, for the holders that do.
+    /// `CDialogHolder::IgnorePause`, for the holders that do.
     pub ignore_pause: Cell<bool>,
     receivers: RefCell<Vec<Wnd>>,
-    /// a dialog, and whether it is to be drawn
+    /// A dialog, and whether it is to be drawn.
     to_render: RefCell<Vec<(Wnd, bool)>>,
 }
 
 impl DialogHolder {
-    /// A holder; the current one if there is none yet.
+    /// Makes a holder, which is the current one if there is none yet.
     pub fn new() -> Rc<DialogHolder> {
         let holder = Rc::new(DialogHolder::default());
         if current_dialog_holder().is_none() {
@@ -165,7 +170,7 @@ impl DialogHolder {
         if dialog.need_center_cursor() {
             with_ui(|ui| ui.cursor = Vec2::new(BASE_WIDTH / 2.0, BASE_HEIGHT / 2.0));
         }
-        // AddDialogToRender + SetMainInputReceiver
+        // `AddDialogToRender` + `SetMainInputReceiver`.
         {
             let mut to_render = self.to_render.borrow_mut();
             let mut found = false;
@@ -189,7 +194,8 @@ impl DialogHolder {
         self.stop(dialog, false);
     }
 
-    /// StopDialog; `destroyed` for a dialog in its destructor, whose methods are CUIDialogWnd's.
+    /// `StopDialog`. `destroyed` is for a dialog in its destructor, whose methods
+    /// are `CUIDialogWnd`'s.
     fn stop(&self, dialog: &dyn Window, destroyed: bool) {
         {
             let mut receivers = self.receivers.borrow_mut();
@@ -224,12 +230,12 @@ impl DialogHolder {
         self.receivers.borrow().len()
     }
 
-    /// The open dialogs, the first opened first.
+    /// Returns the open dialogs, the first opened first.
     pub fn open_dialogs(&self) -> Vec<Wnd> {
         self.receivers.borrow().clone()
     }
 
-    /// Whether the cursor should show: the top dialog wants one.
+    /// Returns whether the cursor should show: the top dialog wants one.
     pub fn need_cursor(&self) -> bool {
         self.top_input_receiver()
             .is_some_and(|top| top.need_cursor())
@@ -244,8 +250,8 @@ impl DialogHolder {
             .collect()
     }
 
-    /// Each frame: updates the dialogs. Every shown dialog is updated (the top one twice, as
-    /// CDialogHolder::OnFrame does).
+    /// Updates the dialogs each frame. Every shown dialog is updated (the top one
+    /// twice, as `CDialogHolder::OnFrame` does).
     pub fn on_frame(&self) {
         if let Some(top) = self.top_input_receiver() {
             top.update();
@@ -266,12 +272,13 @@ impl DialogHolder {
         }
     }
 
-    /// The top dialog, if it takes input now.
+    /// Returns the top dialog, if it takes input now.
     fn top_enabled(&self) -> Option<Wnd> {
         self.top_input_receiver().filter(|top| top.is_enabled())
     }
 
-    // Input from the host, in UI units / DIK codes; true if a dialog took it.
+    // Input from the host, in UI units and DIK codes. Each returns true if a dialog
+    // took it.
     pub fn on_mouse_move(&self, x: f32, y: f32) -> bool {
         with_ui(|ui| ui.cursor = Vec2::new(x, y));
         let Some(top) = self.top_enabled() else {
@@ -359,9 +366,9 @@ impl DialogHolder {
     }
 }
 
-// --- MessageBox --------------------------------------------------------------------------------
+// ---- MessageBox ----
 
-/// CUIMessageBox's styles.
+/// `CUIMessageBox`'s styles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MessageBoxStyle {
     #[default]
@@ -390,7 +397,7 @@ fn is_part(p: &Part, w: Option<&dyn Window>) -> bool {
     }
 }
 
-/// CUIMessageBox's data.
+/// `CUIMessageBox`'s data.
 #[derive(Default)]
 pub struct MessageBoxData {
     style: Cell<MessageBoxStyle>,
@@ -406,17 +413,18 @@ pub struct MessageBoxData {
     edit_login: Part,
 }
 
-/// CUIMessageBox's methods that are not virtual.
+/// `CUIMessageBox`'s methods that are not virtual.
 pub trait MessageBoxExt: Window {
     fn mb(&self) -> &MessageBoxData {
         data::<MessageBoxData>(self.as_window())
     }
 
-    /// From a template of ui/message_box.xml; false if there is no such template.
+    /// Reads it from a template of ui/message_box.xml. Returns false if there is no
+    /// such template.
     fn init_message_box(&self, template_name: &str) -> bool {
         let this = self.as_window();
         let mb = self.mb();
-        // Clear
+        // `Clear`.
         this.detach_all();
         for p in [
             &mb.picture,
@@ -543,7 +551,7 @@ pub trait MessageBoxExt: Window {
                 *mb.edit_password.borrow_mut() = make_edit("edit_password", "cap_password");
             }
         }
-        // Keys: Enter for yes/ok, Escape for no/cancel (or ok alone).
+        // Keys: Enter for yes or ok, and Escape for no or cancel (or ok alone).
         let (yes_ok, no, cancel) = (
             part(&mb.button_yes_ok),
             part(&mb.button_no),
@@ -564,14 +572,14 @@ pub trait MessageBoxExt: Window {
         true
     }
 
-    /// CUIMessageBox::SetText: the message, translated.
+    /// `CUIMessageBox::SetText`: the message, translated.
     fn set_message_text(&self, utf8: &str) {
         if let Some(text) = part(&self.mb().message_text) {
             text.set_text_st(utf8);
         }
     }
 
-    /// CUIMessageBox::GetText.
+    /// `CUIMessageBox::GetText`.
     fn get_message_text(&self) -> String {
         part(&self.mb().message_text).map_or_else(String::new, |text| text.get_text())
     }
@@ -580,7 +588,7 @@ pub trait MessageBoxExt: Window {
         self.mb().style.get()
     }
 
-    /// CUIMessageBox::GetHost: "ip:port" becomes "ip/port=port".
+    /// `CUIMessageBox::GetHost`: "ip:port" becomes "ip/port=port".
     fn get_message_host(&self) -> String {
         let Some(edit) = part(&self.mb().edit_host) else {
             return String::new();
@@ -627,7 +635,7 @@ pub fn message_box_send_message(
     if msg == msg::BUTTON_CLICKED {
         let target = this.get_message_target();
         if is_part(&mb.button_yes_ok, sender) {
-            // OnYesOk
+            // `OnYesOk`.
             let Some(target) = target else { return };
             let msg = match mb.style.get() {
                 MessageBoxStyle::Ok | MessageBoxStyle::Info => msg::MESSAGE_BOX_OK_CLICKED,
@@ -657,7 +665,8 @@ pub fn message_box_send_message(
 }
 
 window_type! {
-    /// CUIMessageBox: a template of ui/message_box.xml: text, picture and buttons by type.
+    /// `CUIMessageBox`: a template of ui/message_box.xml, with text, picture and
+    /// buttons by type.
     pub struct MessageBox { st: StaticData, mb: MessageBoxData }
     draw => static_draw,
     send_message => message_box_send_message,
@@ -673,12 +682,12 @@ impl MessageBox {
     }
 }
 
-// --- MessageBoxEx ------------------------------------------------------------------------------
+// ---- MessageBoxEx ----
 
 /// What a message box's dialog runs when it is answered.
 pub type Answer = dyn Fn();
 
-/// CUIMessageBoxEx's data.
+/// `CUIMessageBoxEx`'s data.
 #[derive(Default)]
 pub struct MessageBoxExData {
     pub on_ok: RefCell<Option<Rc<Answer>>>,
@@ -720,8 +729,8 @@ pub fn message_box_ex_send_message(
 }
 
 window_type! {
-    /// CUIMessageBoxEx: a message box as a dialog, forwarding its result to its message
-    /// target.
+    /// `CUIMessageBoxEx`: a message box as a dialog, forwarding its result to its
+    /// message target.
     pub struct MessageBoxEx { dlg: DialogWndData, mbx: MessageBoxExData }
     show => dialog_show,
     on_keyboard_action => dialog_on_keyboard_action,
@@ -747,7 +756,7 @@ impl MessageBoxEx {
         dialog
     }
 
-    /// The message box inside.
+    /// Returns the message box inside.
     pub fn message_box(&self) -> Wnd {
         part(&self.mbx.box_).expect("a message box dialog's box")
     }
@@ -755,7 +764,7 @@ impl MessageBoxEx {
     pub fn init_message_box(&self, template_name: &str) {
         let box_ = self.message_box();
         MessageBoxExt::init_message_box(&*box_, template_name);
-        // The dialog takes the box's place and size; the box sits at its origin.
+        // The dialog takes the box's place and size, and the box sits at its origin.
         self.set_wnd_pos(box_.get_wnd_pos());
         self.set_wnd_size(box_.get_wnd_size());
         self.set_alignment(box_.get_alignment());
@@ -788,13 +797,13 @@ impl MessageBoxEx {
     }
 }
 
-// --- ScriptWnd ---------------------------------------------------------------------------------
+// ---- ScriptWnd ----
 
 /// A script dialog's callback.
 pub type ScriptCallback = dyn Fn();
-/// A script dialog's OnKeyboard: (dik, action), true if handled.
+/// A script dialog's `OnKeyboard`: (dik, action), true if handled.
 pub type ScriptKeyboard = dyn Fn(i32, i32) -> bool;
-/// A script dialog's Dispatch: (cmd, param).
+/// A script dialog's `Dispatch`: (cmd, param).
 pub type ScriptDispatch = dyn Fn(i32, i32) -> bool;
 
 struct ScriptEntry {
@@ -803,10 +812,11 @@ struct ScriptEntry {
     function: Option<Rc<ScriptCallback>>,
 }
 
-/// CUIDialogWndEx's data.
+/// `CUIDialogWndEx`'s data.
 #[derive(Default)]
 pub struct ScriptWndData {
-    /// Hooks the script side overrides: a key (true if handled), the frame, Dispatch.
+    /// Hooks the script side overrides: a key (true if handled), the frame and
+    /// `Dispatch`.
     pub on_keyboard: RefCell<Option<Rc<ScriptKeyboard>>>,
     pub on_update: RefCell<Option<Rc<ScriptCallback>>>,
     pub on_dispatch: RefCell<Option<Rc<ScriptDispatch>>>,
@@ -814,24 +824,24 @@ pub struct ScriptWndData {
     last_sender: RefCell<Option<Weak<dyn Window>>>,
 }
 
-/// CUIDialogWndEx's methods that are not virtual.
+/// `CUIDialogWndEx`'s methods that are not virtual.
 pub trait ScriptWndExt: Window {
     fn sw(&self) -> &ScriptWndData {
         data::<ScriptWndData>(self.as_window())
     }
 
-    /// Register(control): the control's messages come to this dialog.
+    /// `Register(control)`: the control's messages come to this dialog.
     fn register(&self, control: &dyn Window) {
         control.set_message_target(Some(self.as_window()));
     }
 
-    /// Register(control, name).
+    /// `Register(control, name)`.
     fn register_named(&self, control: &dyn Window, name: &str) {
         control.set_window_name(name);
         control.set_message_target(Some(self.as_window()));
     }
 
-    /// AddCallback(name, event, function).
+    /// `AddCallback(name, event, function)`.
     fn add_script_callback(&self, control_name: &str, msg: i32, f: Option<Rc<ScriptCallback>>) {
         self.sw().callbacks.borrow_mut().push(ScriptEntry {
             control_name: control_name.to_string(),
@@ -840,8 +850,8 @@ pub trait ScriptWndExt: Window {
         });
     }
 
-    /// The sender of the callback being run (the scripts don't get it, but the engine side
-    /// may).
+    /// Returns the sender of the callback being run. The scripts don't get it, but
+    /// the engine side may.
     fn last_sender(&self) -> Option<Wnd> {
         self.sw()
             .last_sender
@@ -850,13 +860,13 @@ pub trait ScriptWndExt: Window {
             .and_then(Weak::upgrade)
     }
 
-    /// CUIScriptWnd::Load.
+    /// `CUIScriptWnd::Load`.
     fn load_script_wnd(&self, _xml_file: &str) -> bool {
         true
     }
 
-    /// The base behaviour, for a script override that calls CUIScriptWnd.OnKeyboard(self,
-    /// ...).
+    /// The base behaviour, for a script override that calls
+    /// `CUIScriptWnd.OnKeyboard(self, ...)`.
     fn on_keyboard_base(&self, dik: i32, keyboard_action: i32) -> bool {
         dialog_on_keyboard_action(self.as_window(), dik, keyboard_action)
     }
@@ -872,7 +882,8 @@ pub trait ScriptWndExt: Window {
 
 impl<T: Window + ?Sized> ScriptWndExt for T {}
 
-/// CUIDialogWndEx::SendMessage: the first callback for (sender's name, msg) takes it.
+/// `CUIDialogWndEx::SendMessage`: the first callback for (sender's name, msg)
+/// takes it.
 pub fn script_wnd_send_message(
     this: &dyn Window,
     sender: Option<&dyn Window>,
@@ -924,9 +935,10 @@ pub fn script_wnd_dispatch(this: &dyn Window, cmd: i32, param: i32) -> bool {
 }
 
 window_type! {
-    /// CUIDialogWndEx, the scripts' CUIScriptWnd: a dialog with Register(control, name) and
-    /// AddCallback(name, event, function). A callback that matches an event takes it; others
-    /// go on to the children. The script side derives from it (OnKeyboard, Update, Dispatch
+    /// `CUIDialogWndEx`, the scripts' `CUIScriptWnd`: a dialog with
+    /// `Register(control, name)` and `AddCallback(name, event, function)`. A
+    /// callback that matches an event takes it, and others go on to the children.
+    /// The script side derives from it (the `OnKeyboard`, `Update` and `Dispatch`
     /// hooks).
     pub struct ScriptWnd { dlg: DialogWndData, sw: ScriptWndData }
     show => dialog_show,
@@ -966,7 +978,7 @@ mod tests {
                 "textures/ui/font.ini" => Some(table.clone()),
                 "configs/ui/textures_descr/t.xml" => Some("<w><file name=\"ui\\atlas\"><texture id=\"ui_box\" x=\"0\" y=\"100\" width=\"200\" height=\"100\"/><texture id=\"ui_btn_e\" x=\"0\" y=\"0\" width=\"40\" height=\"20\"/></file></w>".to_string()),
                 "configs/text/eng/st.xml" => Some("<string_table><string id=\"ask_quit\"><text>Really quit?</text></string></string_table>".to_string()),
-                // As TestUi's message_box.xml.
+                // As `TestUi`'s message_box.xml.
                 "configs/ui/message_box.xml" => Some(
                     "<w><message_box_quit type=\"quit_windows\" x=\"173\" y=\"256\" width=\"677\" height=\"255\" stretch=\"1\"><texture>ui_box</texture>\
                      <message_text x=\"62\" y=\"28\" width=\"577\" height=\"150\" complex_mode=\"1\"><text align=\"c\" vert_align=\"c\" font=\"letterica18\">ask_quit</text></message_text>\

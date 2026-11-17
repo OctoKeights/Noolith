@@ -1,7 +1,8 @@
-//! A small JSON reader for the files the converter writes itself (manifest.json, models.json,
-//! ...), so a later run can merge into them (the port of
-//! `Converter/NoolithData/include/NoolithData/Json.h`, and `JsonEscape` of `Text.cpp`). Each
-//! value remembers where it is in the source text, which lets entries be copied over unchanged.
+//! A small JSON reader for the files the converter writes itself
+//! (manifest.json, models.json, ...), so that a later run can merge into them.
+//! The port of `Converter/NoolithData/include/NoolithData/Json.h` and
+//! `Text.cpp`'s `JsonEscape`. Each value remembers where it is in the source
+//! text, which lets entries be copied over unchanged.
 
 use crate::text::strtod;
 use std::collections::BTreeMap;
@@ -28,7 +29,7 @@ pub struct JsonValue {
 }
 
 impl JsonValue {
-    /// A member of an object, by name (the first of that name).
+    /// Returns a member of an object by name (the first of that name).
     pub fn find(&self, key: &str) -> Option<&JsonValue> {
         match &self.value {
             Json::Object(members) => members
@@ -64,7 +65,7 @@ impl JsonValue {
         matches!(self.value, Json::Object(_))
     }
 
-    /// The items of an array (none for anything else).
+    /// Returns the items of an array (none for anything else).
     pub fn array(&self) -> &[JsonValue] {
         match &self.value {
             Json::Array(items) => items,
@@ -72,7 +73,7 @@ impl JsonValue {
         }
     }
 
-    /// The members of an object, in file order (none for anything else).
+    /// Returns the members of an object, in file order (none for anything else).
     pub fn members(&self) -> &[(String, JsonValue)] {
         match &self.value {
             Json::Object(members) => members,
@@ -80,7 +81,7 @@ impl JsonValue {
         }
     }
 
-    /// The text of a string (empty for anything else).
+    /// Returns the text of a string (empty for anything else).
     pub fn text(&self) -> &str {
         match &self.value {
             Json::String(text) => text,
@@ -137,7 +138,7 @@ impl Parser<'_> {
             let c = self.bytes[self.pos];
             self.pos += 1;
             if c == b'"' {
-                // (The text was UTF-8 and only whole escapes were replaced, so this is too.)
+                // The text was UTF-8 and only whole escapes were replaced, so this is too.
                 return Some(String::from_utf8_lossy(&out).into_owned());
             }
             if c != b'\\' {
@@ -167,7 +168,7 @@ impl Parser<'_> {
                         }
                         code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
                     }
-                    // (Half of a pair alone is no character; the C++ wrote its bytes anyway.)
+                    // Half of a pair alone is no character. The C++ wrote its bytes anyway.
                     let mut buffer = [0u8; 4];
                     out.extend_from_slice(
                         char::from_u32(code)
@@ -251,7 +252,7 @@ impl Parser<'_> {
             b'f' => self.literal("false").then_some(Json::Bool(false))?,
             b'n' => self.literal("null").then_some(Json::Null)?,
             _ => {
-                // (A number never starts inside a character, so the cut is a valid one.)
+                // A number never starts inside a character, so the cut is a valid one.
                 let (number, length) = strtod(self.text.get(self.pos..)?);
                 if length == 0 {
                     return None;
@@ -268,7 +269,7 @@ impl Parser<'_> {
     }
 }
 
-/// Parses text; nothing if it isn't valid JSON.
+/// Parses text. Returns nothing if it isn't valid JSON.
 pub fn parse_json(text: &str) -> Option<JsonValue> {
     let mut parser = Parser {
         text,
@@ -280,16 +281,17 @@ pub fn parse_json(text: &str) -> Option<JsonValue> {
     (parser.pos == text.len()).then_some(value)
 }
 
-/// Reads a whole file as text; empty if it can't be read.
+/// Reads a whole file as text. Returns empty if it can't be read.
 pub fn read_text_file(path: &Path) -> String {
     std::fs::read(path)
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .unwrap_or_default()
 }
 
-/// For a run limited to some files: adds to `entries` the members of object `member` in the
-/// index file `path` that this run didn't make, as their JSON text, if that file is in the same
-/// format and version (a file in an older layout is left out, not mixed in).
+/// For a run limited to some files: adds to `entries` the members of object
+/// `member` in the index file `path` that this run didn't make, as their JSON
+/// text, if that file is in the same format and version. A file in an older
+/// layout is left out, not mixed in.
 pub fn merge_index_entries(
     path: &Path,
     format: &str,
@@ -314,7 +316,7 @@ pub fn merge_index_entries(
         return;
     };
     for (name, value) in items.members() {
-        // (Keeps this run's entries.)
+        // This keeps this run's entries.
         entries
             .entry(name.clone())
             .or_insert_with(|| text[value.begin..value.end].to_string());

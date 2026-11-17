@@ -1,9 +1,11 @@
-//! The objects of the level as the scripts see them (the exports of `ScriptObjects.cpp`;
-//! OpenXRay xrGame: script_game_object_script*.cpp, script_binder_object_script.cpp,
-//! level_script.cpp): `game_object` (its own functions; a person's, the inventory's and the
-//! rest come with their parts), `object_binder` for the scripts' binders to build on, `device()`
-//! and the level's functions that work on the objects, the HUD, the weather and the post-process
-//! effectors.
+//! The objects of the level as the scripts see them, the exports of
+//! `ScriptObjects.cpp` (OpenXRay xrGame: script_game_object_script*.cpp,
+//! script_binder_object_script.cpp and level_script.cpp).
+//!
+//! They are `game_object` (its own functions; a person's, the inventory's and
+//! the rest come with their parts), `object_binder` for the scripts' binders to
+//! build on, `device()`, and the level's functions that work on the objects,
+//! the HUD, the weather and the post-process effectors.
 
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ScriptClass;
@@ -16,31 +18,32 @@ use crate::state::{Lua, Stack, Value};
 use noolith_data::cpp::f64_to_int;
 use noolith_data::game::shapes::RestrictorShapes;
 
-/// game_object: an object of the level.
+/// `game_object`: an object of the level.
 pub struct ObjectHandle(pub ObjectRef);
 
 impl ScriptClass for ObjectHandle {}
 
-/// object_binder (CScriptBinderObject): what a script's binder is built on.
+/// `object_binder` (`CScriptBinderObject`): what a script's binder is built on.
 pub struct Binder {
     object: Option<ObjectRef>,
 }
 
 impl ScriptClass for Binder {}
 
-/// render_device (CRenderDevice as the scripts read it).
+/// `render_device` (`CRenderDevice` as the scripts read it).
 pub struct RenderDevice;
 
 impl ScriptClass for RenderDevice {}
 
-/// The object a method was called on; anything else makes the call quiet.
+/// Returns the object a method was called on. Anything else makes the call
+/// quiet.
 pub(crate) fn this(stack: &Stack) -> Result<ObjectRef, String> {
     stack
         .with(1, |h: &ObjectHandle| h.0.clone())
         .map_err(|_| QUIET.to_string())
 }
 
-/// The object a method was called on, with the engine.
+/// Returns the object a method was called on, with the engine.
 pub(crate) fn this_core(stack: &Stack) -> Result<(&Core, ObjectRef), String> {
     let object = this(stack)?;
     Ok((stack.core().ok_or_else(|| QUIET.to_string())?, object))
@@ -83,8 +86,9 @@ macro_rules! f {
     };
 }
 
-/// CScriptGameObject::inside: a space restrictor's shapes hold the point (a sphere of radius
-/// epsilon about it), as CSpaceRestrictor::inside tests it.
+/// `CScriptGameObject::inside`: whether a space restrictor's shapes hold the
+/// point (a sphere of radius epsilon about it), as `CSpaceRestrictor::inside`
+/// tests it.
 fn inside(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let point = stack.get::<Fvector>(2).map_err(|_| QUIET.to_string())?;
@@ -132,9 +136,9 @@ fn inside(stack: &mut Stack) -> Result<i32, String> {
     boolean(stack, held)
 }
 
-/// CGameObject::Center: the middle of the object's model. The models aren't known here, so a
-/// person's (and the actor's) is taken as 0.9 above their feet and a monster's as 0.5; anything
-/// else is at its position.
+/// `CGameObject::Center`: the middle of the object's model. The models aren't
+/// known here, so a person's (and the actor's) is taken as 0.9 above their feet
+/// and a monster's as 0.5. Anything else is at its position.
 fn center(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let (id, mut center) = {
@@ -164,8 +168,9 @@ fn frame(stack: &Stack) -> crate::engine::FrameInfo {
         .map_or_else(Default::default, |core| core.host().frame())
 }
 
-/// Registers `game_object`, `object_binder`, `render_device` with `device()`, and the level's
-/// functions (`ExportObjects`, without the parts of the other sources).
+/// Registers `game_object`, `object_binder`, `render_device` with `device()`,
+/// and the level's functions (`ExportObjects`, without the parts of the other
+/// sources).
 pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
     crate::exports_people::register_people(lua)?;
     let game_object = lua
@@ -247,14 +252,15 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             "bind_object",
             f!(|s| {
                 let (core, object) = this_core(s)?;
-                // (The binder is the object's from now on: luabind's adopt.)
+                // The binder is the object's from now on (luabind's `adopt`).
                 if s.is::<Binder>(2) {
                     core.bind_object(&object, 2);
                 }
                 Ok(0)
             }),
         )
-        // set_callback's three forms: (type) takes the callback off, (type, function[, object]) sets it.
+        // `set_callback`'s three forms: (type) takes the callback off, and (type,
+        // function[, object]) sets it.
         .function(
             "set_callback",
             f!(|s| {
@@ -405,7 +411,7 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             },
             None,
         )
-        // fASPECT: height over width (CCameraManager::Update)
+        // `fASPECT`: height over width (`CCameraManager::Update`).
         .property(
             "aspect_ratio",
             |s| {
@@ -452,7 +458,7 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             None,
         )
         .function("is_paused", |s| boolean(s, false))
-        // (The game pauses itself around the menu.)
+        // The game pauses itself around the menu.
         .function("pause", nothing)
         .function("time_global", |s| {
             let v = s.core().map_or(0, |core| core.host().time_global());
@@ -472,7 +478,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         }
         Ok(1)
     });
-    // The HUD's indicators (CUIGameCustom::ShowGameIndicators / HideGameIndicators).
+    // The HUD's indicators (`CUIGameCustom::ShowGameIndicators` and
+    // `HideGameIndicators`).
     namespace_function(lua, "level", "show_indicators", |s| {
         if let Some(core) = s.core() {
             core.set_hud_visible(true);
@@ -497,7 +504,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         }
         Ok(0)
     });
-    // The player's controls (level_script's enable_input / disable_input: g_bDisableAllInput).
+    // The player's controls (level_script's `enable_input` and `disable_input`:
+    // `g_bDisableAllInput`).
     namespace_function(lua, "level", "enable_input", |s| {
         if let Some(core) = s.core() {
             core.host().set_input_enabled(true);
@@ -510,7 +518,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         }
         Ok(0)
     });
-    // The weather (CEnvironment::SetWeather: by name, at once when forced, else blended on).
+    // The weather (`CEnvironment::SetWeather`: by name, at once when forced,
+    // otherwise blended on).
     namespace_function(lua, "level", "set_weather", |s| {
         let name = s.string_lenient(1);
         if let Some(core) = s.core() {
@@ -529,7 +538,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
             .map_or_else(String::new, |core| core.host().weather_name());
         text(s, &name)
     });
-    // Weather effects (level.start_weather_fx, the blowout's sky) aren't ported: none plays.
+    // Weather effects (`level.start_weather_fx`, the blowout's sky) aren't ported,
+    // so none plays.
     namespace_function(lua, "level", "is_wfx_playing", |s| boolean(s, false));
     namespace_function(lua, "level", "add_pp_effector", |s| {
         if let (Some(core), Value::Str(file)) = (s.core(), s.value(1)) {
@@ -540,7 +550,7 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         Ok(0)
     });
     namespace_function(lua, "level", "remove_pp_effector", |s| {
-        // CPostprocessAnimator::Stop(1): it fades out over a second.
+        // `CPostprocessAnimator::Stop(1)`: it fades out over a second.
         if let Some(core) = s.core() {
             let id = int(s, 1);
             let stopped = core.post_effectors.borrow_mut().playing.stop(id, 1.0);
@@ -550,7 +560,8 @@ pub fn register_objects(lua: &mut Lua) -> Result<(), String> {
         }
         Ok(0)
     });
-    // (id, factor, speed): towards the factor at a speed; (id, factor): at once.
+    // (id, factor, speed) moves towards the factor at a speed, and (id, factor)
+    // sets it at once.
     namespace_function(lua, "level", "set_pp_effector_factor", |s| {
         if let Some(core) = s.core() {
             let (id, factor) = (int(s, 1), s.number_lenient(2) as f32);

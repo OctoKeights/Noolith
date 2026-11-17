@@ -1,8 +1,9 @@
-//! LuaJIT's C interface (Lua 5.1's `lua.h`, `lauxlib.h`, `lualib.h`), as much of it as the
-//! engine uses so far.
+//! LuaJIT's C interface (Lua 5.1's `lua.h`, `lauxlib.h` and `lualib.h`), as
+//! much of it as the engine uses so far.
 //!
-//! The functions are declared `"C-unwind"`: LuaJIT raises errors by unwinding the stack, and an
-//! error raised inside one of these calls may pass back through the Rust frame that made it.
+//! The functions are declared `"C-unwind"`: LuaJIT raises errors by unwinding
+//! the stack, and an error raised inside one of these calls may pass back
+//! through the Rust frame that made it.
 
 #![allow(non_camel_case_types, non_snake_case)]
 
@@ -132,8 +133,9 @@ extern "C" {
     pub fn luaL_newmetatable(l: *mut lua_State, name: *const c_char) -> c_int;
     pub fn lua_typename(l: *mut lua_State, kind: c_int) -> *const c_char;
     pub fn lua_topointer(l: *mut lua_State, index: c_int) -> *const c_void;
-    /// OpenXRay's LuaJIT: whether a backslash in a string starts an escape sequence (the games'
-    /// scripts are written for a Lua where it doesn't: `"gamedata\scripts"` and `"a\b"` alike).
+    /// OpenXRay's LuaJIT: whether a backslash in a string starts an escape
+    /// sequence. The games' scripts are written for a Lua where it doesn't:
+    /// `"gamedata\scripts"` and `"a\b"` alike.
     pub fn lj_allow_escape_sequences(allow: c_int);
 
     pub fn lua_pushfstring(l: *mut lua_State, format: *const c_char, ...) -> *const c_char;

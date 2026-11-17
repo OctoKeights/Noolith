@@ -1,6 +1,7 @@
-//! UIHelper (the port of `Converter/NoolithData/src/Ui/UiHelper.cpp`; OpenXRay
-//! xrGame/ui/UIHelper.cpp): controls made from their XML node and attached to a parent. Each
-//! gives nothing when the node is not there. They are `xml_init::create_...` too.
+//! `UIHelper`. The port of `Converter/NoolithData/src/Ui/UiHelper.cpp`
+//! (OpenXRay xrGame/ui/UIHelper.cpp): controls made from their XML node and
+//! attached to a parent. Each gives nothing when the node is not there. They
+//! are `xml_init::create_...` too.
 
 use crate::ui::controls::*;
 use crate::ui::drag_drop::{init_drag_drop_list, DragDropList};

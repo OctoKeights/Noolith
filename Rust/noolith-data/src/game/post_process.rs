@@ -1,8 +1,11 @@
-//! Post-process effectors (the port of `Converter/NoolithData/src/Game/PostProcess.cpp`;
-//! OpenXRay xrCore/Animation/Envelope + interp.cpp, xrCore/PostProcess,
-//! xrGame/PostprocessAnimator, CCameraManager::UpdatePPEffectors): the .ppe files the games
-//! play over the picture (emissions, psi fields, night vision, a hit's flash, fades), their
-//! curves, and the sum of the ones playing as the values a renderer applies.
+//! Post-process effectors. The port of
+//! `Converter/NoolithData/src/Game/PostProcess.cpp` (OpenXRay
+//! xrCore/Animation/Envelope and interp.cpp, xrCore/PostProcess,
+//! xrGame/PostprocessAnimator and `CCameraManager::UpdatePPEffectors`).
+//!
+//! It has the .ppe files the games play over the picture (emissions, psi
+//! fields, night vision, a hit's flash, fades), their curves, and the sum of
+//! the ones playing as the values a renderer applies.
 
 use crate::cpp::{max_f32, to_int};
 use crate::text::{clamp_f32, from_game_bytes};
@@ -36,7 +39,7 @@ pub struct EnvelopeKey {
     pub param: [f32; 4],
 }
 
-/// CEnvelope: a LightWave envelope, a value over time through keys.
+/// `CEnvelope`: a LightWave envelope, a value over time through keys.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Envelope {
     pub keys: Vec<EnvelopeKey>,
@@ -62,15 +65,16 @@ fn read_f32(data: &[u8], pos: &mut usize) -> Option<f32> {
     read_bytes(data, pos).map(f32::from_le_bytes)
 }
 
-/// IReader::r_float_q16.
+/// `IReader::r_float_q16`.
 fn read_q16(data: &[u8], pos: &mut usize, lo: f32, hi: f32) -> Option<f32> {
     read_bytes(data, pos)
         .map(|bytes| f32::from(u16::from_le_bytes(bytes)) * (hi - lo) / 65535.0 + lo)
 }
 
-// interp.cpp
+// interp.cpp.
 
-/// `v` brought into lo..hi, and how many times the range it was moved by.
+/// Returns `v` brought into lo..hi, and how many times the range it was moved
+/// by.
 fn range(v: f32, lo: f32, hi: f32) -> (f32, i32) {
     let r = hi - lo;
     if r == 0.0 {
@@ -103,8 +107,8 @@ fn bezier_value(x0: f32, x1: f32, x2: f32, x3: f32, t: f32) -> f32 {
 }
 
 fn bezier2_time(x0: f32, x1: f32, x2: f32, x3: f32, time: f32, mut t0: f32, mut t1: f32) -> f32 {
-    // (X-Ray recurses until the curve's time is within 0.0001; a bound keeps a flat curve from
-    // running on.)
+    // X-Ray recurses until the curve's time is within 0.0001. A bound keeps a flat
+    // curve from running on.
     let mut t = t0 + (t1 - t0) * 0.5;
     for _ in 0..64 {
         t = t0 + (t1 - t0) * 0.5;
@@ -231,8 +235,8 @@ fn incoming(key0: &EnvelopeKey, key1: &EnvelopeKey, key1n: Option<&EnvelopeKey>)
 }
 
 impl Envelope {
-    /// CEnvelope::Load_2 from data at `pos` (moved past it). False if the data ends early
-    /// (with the keys there was room for read).
+    /// `CEnvelope::Load_2` from data at `pos`, which is moved past it. Returns
+    /// false if the data ends early, with the keys there was room for read.
     pub fn load(&mut self, data: &[u8], pos: &mut usize) -> bool {
         self.keys.clear();
         let Some([pre]) = read_bytes::<1>(data, pos) else {
@@ -247,7 +251,7 @@ impl Envelope {
         self.behavior = [i32::from(pre), i32::from(post)];
         self.keys = vec![EnvelopeKey::default(); usize::from(u16::from_le_bytes(count))];
         for k in &mut self.keys {
-            // st_Key::Load_2
+            // `st_Key::Load_2`.
             let Some(value) = read_f32(data, pos) else {
                 return false;
             };
@@ -275,7 +279,7 @@ impl Envelope {
         true
     }
 
-    /// The last key's time less the first's.
+    /// Returns the last key's time less the first's.
     pub fn length(&self) -> f32 {
         match (self.keys.first(), self.keys.last()) {
             (Some(first), Some(last)) => last.time - first.time,
@@ -283,7 +287,7 @@ impl Envelope {
         }
     }
 
-    /// evalEnvelope.
+    /// `evalEnvelope`.
     pub fn evaluate(&self, mut time: f32) -> f32 {
         let keys = &self.keys;
         if keys.is_empty() {
@@ -358,7 +362,7 @@ impl Envelope {
     }
 }
 
-/// SPPInfo: what a renderer applies to the picture.
+/// `SPPInfo`: what a renderer applies to the picture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PostProcessInfo {
     pub blur: f32,
@@ -368,14 +372,14 @@ pub struct PostProcessInfo {
     pub noise_intensity: f32,
     pub noise_grain: f32,
     pub noise_fps: f32,
-    /// the picture x this x 2
+    /// The picture times this, times 2.
     pub color_base: [f32; 3],
-    /// the grey picture's weights
+    /// The grey picture's weights.
     pub color_gray: [f32; 3],
     pub color_add: [f32; 3],
-    /// cm_tex1
+    /// `cm_tex1`.
     pub color_map1: String,
-    /// cm_tex2
+    /// `cm_tex2`.
     pub color_map2: String,
     pub color_map_influence: f32,
     pub color_map_interpolate: f32,
@@ -403,7 +407,8 @@ impl Default for PostProcessInfo {
 }
 
 impl PostProcessInfo {
-    /// Nothing changed (pp_identity). The usual `epsilon` is 1e-4.
+    /// Returns whether nothing changed (`pp_identity`). The usual `epsilon` is
+    /// 1e-4.
     pub fn is_identity(&self, epsilon: f32) -> bool {
         let identity = PostProcessInfo::default();
         let same = |a: f32, b: f32| (a - b).abs() <= epsilon;
@@ -424,7 +429,7 @@ impl PostProcessInfo {
     }
 }
 
-/// BasicPostProcessAnimator: a .ppe file's eleven curves.
+/// `BasicPostProcessAnimator`: a .ppe file's eleven curves.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PostProcessAnimation {
     base: [Envelope; 3],
@@ -443,11 +448,11 @@ pub struct PostProcessAnimation {
 }
 
 impl PostProcessAnimation {
-    /// A .ppe file's bytes. False if it isn't one.
+    /// Reads a .ppe file's bytes. Returns false if it isn't one.
     pub fn load(&mut self, data: &[u8]) -> bool {
-        // BasicPostProcessAnimator::Load: the version, then the base, add and grey colours (a
-        // float and three envelopes each), then the seven values; from version 2 the colour
-        // map's too.
+        // `BasicPostProcessAnimator::Load`: the version, then the base, add and grey
+        // colours (a float and three envelopes each), then the seven values, and from
+        // version 2 the colour map's too.
         let mut pos = 0usize;
         let Some(version) = read_bytes(data, &mut pos).map(u32::from_le_bytes) else {
             return false;
@@ -457,7 +462,8 @@ impl PostProcessAnimation {
         }
         for color in [&mut self.base, &mut self.add, &mut self.gray_color] {
             if read_f32(data, &mut pos).is_none() {
-                return false; // (the colour's base value, which nothing uses)
+                // The colour's base value, which nothing uses.
+                return false;
             }
             for envelope in color.iter_mut() {
                 if !envelope.load(data, &mut pos) {
@@ -514,13 +520,13 @@ impl PostProcessAnimation {
         self.length
     }
 
-    /// The curves at a time (BasicPostProcessAnimator::Update), with
-    /// CPostprocessAnimator::Process's defaults for the curves without keys.
+    /// Returns the curves at a time (`BasicPostProcessAnimator::Update`), with
+    /// `CPostprocessAnimator::Process`'s defaults for the curves without keys.
     pub fn evaluate(&self, time: f32) -> PostProcessInfo {
         let identity = PostProcessInfo::default();
         let mut out = PostProcessInfo::default();
         for i in 0..3 {
-            // CPostprocessAnimator::Process: the colours are stored about the identity.
+            // `CPostprocessAnimator::Process`: the colours are stored about the identity.
             out.color_base[i] = self.base[i].evaluate(time) + identity.color_base[i];
             out.color_gray[i] = self.gray_color[i].evaluate(time) + identity.color_gray[i];
             out.color_add[i] = self.add[i].evaluate(time) + identity.color_add[i];
@@ -563,8 +569,9 @@ struct Effector {
     factor_speed: f32,
 }
 
-/// The post-process effectors playing (the actor's CCameraManager), by the scripts' ids
-/// (level.add_pp_effector, remove_pp_effector, set_pp_effector_factor).
+/// The post-process effectors playing (the actor's `CCameraManager`), by the
+/// scripts' ids (`level.add_pp_effector`, `remove_pp_effector`,
+/// `set_pp_effector_factor`).
 #[derive(Clone, Debug, Default)]
 pub struct PostProcessEffectors {
     effectors: Vec<Effector>,
@@ -572,7 +579,7 @@ pub struct PostProcessEffectors {
 }
 
 impl PostProcessEffectors {
-    /// AddPPEffector: one with the id already there goes first.
+    /// `AddPPEffector`: one with the id already there goes first.
     pub fn add(&mut self, id: i32, animation: Option<Rc<PostProcessAnimation>>, cyclic: bool) {
         self.remove(id);
         let Some(animation) = animation else { return };
@@ -589,8 +596,8 @@ impl PostProcessEffectors {
         });
     }
 
-    /// level.remove_pp_effector: it fades out at the speed, a second at 1
-    /// (CPostprocessAnimator::Stop(1)). False if there's none.
+    /// `level.remove_pp_effector`: it fades out at the speed, in a second at 1
+    /// (`CPostprocessAnimator::Stop(1)`). Returns false if there's none.
     pub fn stop(&mut self, id: i32, speed: f32) -> bool {
         let Some(e) = self.find_mut(id) else {
             return false;
@@ -602,12 +609,13 @@ impl PostProcessEffectors {
         true
     }
 
-    /// RemovePPEffector: gone at once.
+    /// `RemovePPEffector`: gone at once.
     pub fn remove(&mut self, id: i32) {
         self.effectors.retain(|e| e.id != id);
     }
 
-    /// level.set_pp_effector_factor(id, f, speed): towards f at the speed (SetDesiredFactor).
+    /// `level.set_pp_effector_factor(id, f, speed)`: towards f at the speed
+    /// (`SetDesiredFactor`).
     pub fn set_desired_factor(&mut self, id: i32, factor: f32, speed: f32) -> bool {
         let Some(e) = self.find_mut(id) else {
             return false;
@@ -617,7 +625,7 @@ impl PostProcessEffectors {
         true
     }
 
-    /// level.set_pp_effector_factor(id, f): f at once (SetCurrentFactor).
+    /// `level.set_pp_effector_factor(id, f)`: f at once (`SetCurrentFactor`).
     pub fn set_current_factor(&mut self, id: i32, factor: f32) -> bool {
         let Some(e) = self.find_mut(id) else {
             return false;
@@ -643,9 +651,9 @@ impl PostProcessEffectors {
         self.effectors.iter_mut().find(|e| e.id == id)
     }
 
-    /// A frame (UpdatePPEffectors): each effector's curves at its time, weighed by its factor,
-    /// summed over the identity. Those that have ended (a one-shot's length, a fade to nothing)
-    /// go.
+    /// Runs a frame (`UpdatePPEffectors`): each effector's curves at its time,
+    /// weighed by its factor and summed over the identity. Those that have ended (a
+    /// one-shot's length, a fade to nothing) go.
     pub fn update(&mut self, time_global: f32, dt: f32) -> &PostProcessInfo {
         let identity = PostProcessInfo::default();
         let mut sum = PostProcessInfo::default();
@@ -653,7 +661,7 @@ impl PostProcessEffectors {
         let mut at = 0;
         while at < self.effectors.len() {
             let e = &mut self.effectors[at];
-            // CPostprocessAnimator::Valid / Process.
+            // `CPostprocessAnimator::Valid` and `Process`.
             if e.cyclic {
                 e.life_time = 100000.0;
             }
@@ -675,8 +683,8 @@ impl PostProcessEffectors {
                 }
                 e.factor = clamp_f32(e.factor, 0.0001, 1.0);
                 let f = e.factor;
-                // SPPInfo::lerp from the identity, summed as CCameraManager does (add, then less
-                // the identity).
+                // `SPPInfo::lerp` from the identity, summed as `CCameraManager` does (add, then
+                // less the identity).
                 sum.duality_h += to.duality_h * f;
                 sum.duality_v += to.duality_v * f;
                 sum.gray += to.gray * f;
@@ -733,8 +741,8 @@ impl PostProcessEffectors {
 mod tests {
     use super::*;
 
-    /// An envelope of line keys (shape 3; the seven packed floats are zero: 32768 of 65535 over
-    /// -32..32).
+    /// Writes an envelope of line keys (shape 3, with the seven packed floats zero:
+    /// 32768 of 65535 over -32..32).
     fn envelope(file: &mut Vec<u8>, keys: &[(f32, f32)]) {
         file.extend_from_slice(&[1, 1]);
         file.extend_from_slice(&(keys.len() as u16).to_le_bytes());
@@ -755,7 +763,8 @@ mod tests {
         }
     }
 
-    /// `TestPostProcess` of the C++ tests: a .ppe's curves and the sum of those playing.
+    /// The C++ tests' `TestPostProcess`: a .ppe's curves, and the sum of those
+    /// playing.
     #[test]
     fn post_process() {
         let mut file = 2u32.to_le_bytes().to_vec();
@@ -770,7 +779,8 @@ mod tests {
         }
         file.push(0);
 
-        // A .ppe file loads, its length is its longest curve's; a cut file doesn't load.
+        // A .ppe file loads, and its length is its longest curve's. A cut file doesn't
+        // load.
         let mut animation = PostProcessAnimation::default();
         assert!(animation.load(&file) && animation.length() == 2.0);
         assert!(
@@ -778,7 +788,7 @@ mod tests {
                 && !PostProcessAnimation::default().load(&[])
         );
         let animation = Rc::new(animation);
-        // The curves at a time, the identity for those without keys.
+        // The curves at a time, with the identity for those without keys.
         let half = animation.evaluate(1.0);
         assert!(
             (half.color_add[0] - 0.25).abs() < 1e-3
@@ -790,7 +800,8 @@ mod tests {
         // The identity changes nothing.
         assert!(PostProcessInfo::default().is_identity(1e-4) && !half.is_identity(1e-4));
 
-        // A TCB envelope curves through its keys and holds its ends; a repeating one wraps.
+        // A TCB envelope curves through its keys and holds its ends, and a repeating
+        // one wraps.
         let key = |value: f32, time: f32| EnvelopeKey {
             value,
             time,
@@ -821,12 +832,13 @@ mod tests {
         playing.set_current_factor(8, 0.5);
         let both = playing.update(11.0, 0.0);
         assert!((both.gray - 0.5).abs() < 1e-3 && (both.duality_h - 0.03).abs() < 1e-3);
-        // A one-shot lasts its length and goes at its end; a cyclic one stays.
+        // A one-shot lasts its length and goes at its end, and a cyclic one stays.
         playing.update(12.5, 1.5);
         assert_eq!(playing.count(), 2);
         playing.update(12.6, 0.1);
         assert!(playing.count() == 1 && playing.has(8));
-        // A stopped effector fades; faded out, it's gone and the picture is itself.
+        // A stopped effector fades, and once faded out, it's gone and the picture is
+        // itself.
         assert!(playing.stop(8, 1.0) && !playing.stop(99, 1.0));
         playing.update(13.0, 0.4);
         assert!(playing.has(8) && playing.current().duality_h < 0.01);

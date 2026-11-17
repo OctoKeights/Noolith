@@ -1,7 +1,8 @@
-//! The main menu (the port of `Converter/NoolithData/src/Ui/UiMainMenu.cpp`; OpenXRay
-//! xrGame/MainMenu, xrGame/ui/UIMMShniaga): the sliding list of entries with its magnifier
-//! (CUIMMShniaga), and the menu itself (CMainMenu): a dialog holder whose start dialog is the
-//! scripts' main_menu class, active until "main_menu off".
+//! The main menu. The port of `Converter/NoolithData/src/Ui/UiMainMenu.cpp`
+//! (OpenXRay xrGame/MainMenu and xrGame/ui/UIMMShniaga): the sliding list of
+//! entries with its magnifier (`CUIMMShniaga`), and the menu itself
+//! (`CMainMenu`), a dialog holder whose start dialog is the scripts'
+//! `main_menu` class, active until "main_menu off".
 
 use crate::cpp::{max_f32, to_u32};
 use crate::ui::controls::*;
@@ -25,12 +26,12 @@ const DIK_ESCAPE: i32 = 0x01;
 /// What the shniaga asks about the game's state to pick its entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuGameState {
-    /// a level is running (Return to game / Save)
+    /// True when a level is running (Return to game, Save).
     pub level_loaded: bool,
-    /// in a level: the actor lives
+    /// True when, in a level, the actor lives.
     pub actor_alive: bool,
     pub single_player: bool,
-    /// a last saved game exists (menu_main_last_save)
+    /// True when a last saved game exists (`menu_main_last_save`).
     pub last_save_valid: bool,
 }
 
@@ -45,7 +46,7 @@ impl Default for MenuGameState {
     }
 }
 
-// --- MMShniaga ---------------------------------------------------------------------------------
+// ---- MMShniaga ----
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageId {
@@ -55,14 +56,15 @@ pub enum PageId {
     None = 3,
 }
 
-/// CUIMMShniaga's data.
+/// `CUIMMShniaga`'s data.
 pub struct ShniagaData {
     /// The menu music ("music\menu") and the wheel sounds, for the host to play.
     pub music: RefCell<Vec<String>>,
     pub random_music: Cell<bool>,
     pub wheel_sound: RefCell<String>,
     pub wheel_click: RefCell<String>,
-    /// Keys: quit (back) and the UI move/accept actions, from the host's bindings.
+    /// Keys: quit (back) and the UI move and accept actions, from the host's
+    /// bindings.
     pub is_binded: RefCell<Option<Rc<dyn Fn(&str, i32) -> bool>>>,
     view: Wnd,
     shniaga: Wnd,
@@ -148,7 +150,8 @@ fn create_list(
     let d = data::<ShniagaData>(this);
     let old = std::mem::take(&mut *list.borrow_mut());
     for s in old {
-        // (The entry the slider is on may be one of these, of a page since left: it is gone.)
+        // The entry the slider is on may be one of these, of a page since left, so it
+        // is gone.
         if d.selected
             .borrow()
             .as_ref()
@@ -228,7 +231,7 @@ fn select_index(this: &dyn Window, index: i32) {
     let selected = list.borrow()[index as usize].clone();
     *d.selected.borrow_mut() = Some(selected.clone());
     d.selected_index.set(index);
-    // E_Begin: the slide starts.
+    // `E_Begin`: the slide starts.
     play(&d.wheel_sound);
     d.start_time.set(with_ui(|ui| ui.time_ms).unwrap_or(0));
     d.origin.set(d.shniaga.get_wnd_pos().y);
@@ -303,7 +306,7 @@ fn step(this: &dyn Window, up: bool) {
     }
 }
 
-/// CUIMMShniaga's methods that are not virtual.
+/// `CUIMMShniaga`'s methods that are not virtual.
 pub trait ShniagaExt: Window {
     fn sh(&self) -> &ShniagaData {
         data::<ShniagaData>(self.as_window())
@@ -322,9 +325,9 @@ pub trait ShniagaExt: Window {
             false,
         );
         d.mag_pos.set(d.magnifier.get_wnd_pos().x);
-        // The magnifier is a distortion map X-Ray draws through a post-process pass; without
-        // that pass it stays unseen (as X-Ray with the pass off) and only marks where a click
-        // selects.
+        // The magnifier is a distortion map X-Ray draws through a post-process pass.
+        // Without that pass, it stays unseen (as X-Ray's does with the pass off), and
+        // only marks where a click selects.
         d.magnifier.set_visible(false);
         xml_init::init_static(
             xml,
@@ -334,7 +337,7 @@ pub trait ShniagaExt: Window {
             true,
             false,
         );
-        // The optional wheels and gratings:
+        // The optional wheels and gratings.
         for (node, target) in [
             ("left_anim", &d.anims[0]),
             ("right_anim", &d.anims[1]),
@@ -392,7 +395,7 @@ pub trait ShniagaExt: Window {
         );
         show(this, PageId::Main);
 
-        // menu_sound
+        // `menu_sound`.
         d.music.borrow_mut().clear();
         if let Some(sound) = xml.navigate_to_node("menu_sound", 0) {
             d.random_music
@@ -448,7 +451,7 @@ pub trait ShniagaExt: Window {
 
 impl<T: Window + ?Sized> ShniagaExt for T {}
 
-/// What MMShniaga's constructor does to its base.
+/// Does what `MMShniaga`'s constructor does to its base.
 pub fn shniaga_construct(this: &dyn Window) {
     let d = data::<ShniagaData>(this);
     d.view.set_auto_delete(true);
@@ -460,8 +463,8 @@ pub fn shniaga_construct(this: &dyn Window) {
 }
 
 pub fn shniaga_on_destroy(this: &dyn Window) {
-    // The view shows the current page's entries without owning them: it lets go of them first,
-    // then every page's entries go.
+    // The view shows the current page's entries without owning them, so it lets go
+    // of them first, then every page's entries go.
     let d = data::<ShniagaData>(this);
     d.view.clear_view();
     for list in [&d.buttons, &d.buttons_new, &d.buttons_new_network] {
@@ -506,7 +509,7 @@ pub fn shniaga_update(this: &dyn Window) {
             pos_now.y = pos(d, d.origin.get(), d.destination.get(), passed);
             d.shniaga.set_wnd_pos(pos_now);
         } else {
-            // E_Stop
+            // `E_Stop`.
             let mut pos_now = d.shniaga.get_wnd_pos();
             pos_now.y = d.destination.get();
             d.shniaga.set_wnd_pos(pos_now);
@@ -558,7 +561,7 @@ pub fn shniaga_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_action: 
             return false;
         }
         if up || down {
-            // A press moves too (X-Ray gets a hold in the same frame); holds repeat.
+            // A press moves too (X-Ray gets a hold in the same frame), and holds repeat.
             step(this, up);
             return true;
         }
@@ -570,8 +573,8 @@ pub fn shniaga_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_action: 
 }
 
 window_type! {
-    /// CUIMMShniaga: the main menu's entries on a scrolling strip, the slider with its
-    /// magnifier.
+    /// `CUIMMShniaga`: the main menu's entries on a scrolling strip, and the slider
+    /// with its magnifier.
     pub struct MMShniaga { sh: ShniagaData }
     update => shniaga_update,
     on_mouse_action => shniaga_on_mouse_action,
@@ -591,17 +594,18 @@ impl MMShniaga {
     }
 }
 
-// --- MainMenu ----------------------------------------------------------------------------------
+// ---- MainMenu ----
 
-/// CMainMenu: owns the dialogs of the menu. The start dialog comes from the host (the scripts'
-/// main_menu class); `activate(true)` shows it, `activate(false)` hides it and hands the frame
-/// back to the game. The host calls `on_frame` and `on_render` each frame and feeds input
-/// through the holder.
+/// `CMainMenu`: owns the dialogs of the menu. The start dialog comes from the
+/// host (the scripts' `main_menu` class). `activate(true)` shows it, and
+/// `activate(false)` hides it and hands the frame back to the game. The host
+/// calls `on_frame` and `on_render` each frame, and feeds input through the
+/// holder.
 pub struct MainMenu {
-    /// The CDialogHolder the menu is (it ignores the pause).
+    /// The `CDialogHolder` the menu is (it ignores the pause).
     pub holder: Rc<DialogHolder>,
-    /// Makes the start dialog (a new one each activation, as ReloadUI); `None` when the
-    /// scripts can't.
+    /// Makes the start dialog (a new one each activation, as `ReloadUI` does), or
+    /// `None` when the scripts can't.
     pub create_start_dialog: RefCell<Option<Rc<dyn Fn() -> Option<Wnd>>>>,
     /// Frees a start dialog made above (the script side owns it).
     pub destroy_start_dialog: RefCell<Option<Rc<dyn Fn(&Wnd)>>>,
@@ -699,7 +703,8 @@ impl MainMenu {
         self.start_dialog.borrow().clone()
     }
 
-    /// MAIN_MENU_RELOADED to the start dialog after a reload (video restart).
+    /// Sends `MAIN_MENU_RELOADED` to the start dialog after a reload (a video
+    /// restart).
     pub fn notify_reloaded(&self) {
         let start = self.start_dialog.borrow().clone();
         if let Some(start) = start {
@@ -725,7 +730,8 @@ mod tests {
     use super::*;
     use crate::ui::core::{load_ui, Context, FileSystem, Rect};
 
-    /// The main menu from its XML, as the scripts build it (TestUi's main menu part).
+    /// The main menu from its XML, as the scripts build it (`TestUi`'s main menu
+    /// part).
     #[test]
     fn the_main_menu_from_its_xml() {
         let fs = FileSystem {
@@ -794,7 +800,7 @@ mod tests {
             }
         };
         frames(1000);
-        // Down moves the selection; Enter clicks it.
+        // Down moves the selection, and Enter clicks it.
         mm.holder.on_key(DIK_DOWN, true);
         assert_eq!(shniaga.selected_button().unwrap().window_name(), "btn_quit");
         frames(2000);
@@ -804,7 +810,7 @@ mod tests {
             "quit",
             "enter clicks the selected entry through the script callback"
         );
-        // btn_new_game shows the new game page inside the shniaga; back returns.
+        // `btn_new_game` shows the new game page inside the shniaga, and back returns.
         mm.holder.on_key(DIK_UP, true);
         mm.holder.on_key(DIK_RETURN, true);
         assert!(

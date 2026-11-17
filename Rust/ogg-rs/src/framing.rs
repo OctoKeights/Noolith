@@ -1,9 +1,10 @@
-//! Framing: the port of libogg's `framing.c`. Packets go into a [`StreamState`] and come out
-//! as pages; the bytes of a file go into a [`SyncState`] and come out as pages, which go into
-//! a [`StreamState`] and come out as packets.
+//! Framing: the port of libogg's `framing.c`. Packets go into a [`StreamState`]
+//! and come out as pages. The bytes of a file go into a [`SyncState`] and come
+//! out as pages, which go into a [`StreamState`] and come out as packets.
 
-/// The CRC tables of `crctable.h`, worked out when the crate is built: the Ethernet generator
-/// polynomial, unreflected, with a start and an end value of 0, as slices of eight.
+/// The CRC tables of `crctable.h`, worked out when the crate is built: the
+/// Ethernet generator polynomial, unreflected, with a start and an end value of
+/// 0, as slices of eight.
 const CRC_LOOKUP: [[u32; 256]; 8] = {
     let mut table = [[0u32; 256]; 8];
     let mut i = 0;
@@ -52,8 +53,8 @@ fn update_crc(mut crc: u32, mut buffer: &[u8]) -> u32 {
     crc
 }
 
-/// The checksum of a page, with the header's own checksum field (bytes 22 to 25) read as
-/// zeros whatever it holds.
+/// Returns the checksum of a page, with the header's own checksum field (bytes
+/// 22 to 25) read as zeros whatever it holds.
 fn page_crc(header: &[u8], body: &[u8]) -> u32 {
     let mut crc = 0;
     if header.len() > 22 {
@@ -69,8 +70,8 @@ fn page_crc(header: &[u8], body: &[u8]) -> u32 {
     update_crc(crc, body)
 }
 
-/// `ogg_page_checksum_set`: works out a page's checksum and writes it into its header.
-/// A header too short to hold one is left alone.
+/// `ogg_page_checksum_set`: works out a page's checksum, and writes it into its
+/// header. A header too short to hold one is left alone.
 pub fn page_checksum_set(header: &mut [u8], body: &[u8]) {
     if header.len() < 26 {
         return;
@@ -79,8 +80,8 @@ pub fn page_checksum_set(header: &mut [u8], body: &[u8]) {
     header[22..26].copy_from_slice(&crc.to_le_bytes());
 }
 
-/// One page of an Ogg stream (`ogg_page`): its header (27 bytes and the segment table) and
-/// its body, borrowed from the state that made or found it.
+/// One page of an Ogg stream (`ogg_page`): its header (27 bytes and the segment
+/// table) and its body, borrowed from the state that made or found it.
 #[derive(Clone, Copy, Debug)]
 pub struct Page<'a> {
     pub header: &'a [u8],
@@ -93,7 +94,8 @@ impl Page<'_> {
         i32::from(self.header[4])
     }
 
-    /// `ogg_page_continued`: the page begins with the rest of a packet begun before it.
+    /// `ogg_page_continued`: the page begins with the rest of a packet begun before
+    /// it.
     pub fn continued(&self) -> bool {
         self.header[5] & 0x01 != 0
     }
@@ -108,8 +110,8 @@ impl Page<'_> {
         self.header[5] & 0x04 != 0
     }
 
-    /// `ogg_page_granulepos`: the position of the last packet that ends on this page (-1
-    /// when none does).
+    /// `ogg_page_granulepos`: the position of the last packet that ends on this
+    /// page (-1 when none does).
     pub fn granulepos(&self) -> i64 {
         let mut bytes = [0u8; 8];
         bytes.copy_from_slice(&self.header[6..14]);
@@ -123,16 +125,16 @@ impl Page<'_> {
         i32::from_le_bytes(bytes)
     }
 
-    /// `ogg_page_pageno`: the page's number in its stream (never negative: the C library's
-    /// `long` where it has 64 bits).
+    /// `ogg_page_pageno`: the page's number in its stream (never negative: the C
+    /// library's `long` where it has 64 bits).
     pub fn pageno(&self) -> i64 {
         let mut bytes = [0u8; 4];
         bytes.copy_from_slice(&self.header[18..22]);
         i64::from(u32::from_le_bytes(bytes))
     }
 
-    /// `ogg_page_packets`: the packets that end on this page (one begun on an earlier page
-    /// counts; one that goes on to the next does not).
+    /// `ogg_page_packets`: the packets that end on this page (one begun on an
+    /// earlier page counts, and one that goes on to the next does not).
     pub fn packets(&self) -> i32 {
         let n = usize::from(self.header[26]);
         self.header[27..27 + n]
@@ -142,7 +144,8 @@ impl Page<'_> {
     }
 }
 
-/// One packet (`ogg_packet`): its bytes, borrowed, and what the framing knows of it.
+/// One packet (`ogg_packet`): its bytes, borrowed, and what the framing knows
+/// of it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Packet<'a> {
     /// The packet's bytes (the C library's `packet` and `bytes`).
@@ -151,10 +154,11 @@ pub struct Packet<'a> {
     pub b_o_s: i64,
     /// Not zero for the last packet of its stream.
     pub e_o_s: i64,
-    /// The position the packet ends at; -1 unless it is the last to end on its page.
+    /// The position the packet ends at, or -1 unless it is the last to end on its
+    /// page.
     pub granulepos: i64,
-    /// The packet's number in its stream: the framing knows where there is a hole in the
-    /// data, and this is how the codec gets to know it.
+    /// The packet's number in its stream. The framing knows where there is a hole
+    /// in the data, and this is how the codec gets to know it.
     pub packetno: i64,
 }
 
@@ -167,8 +171,8 @@ pub struct StreamState {
     body_fill: usize,
     /// Bytes of fill returned.
     body_returned: usize,
-    /// The values that will go to the segment table (with flags above the low byte: 0x100
-    /// begins a packet, 0x200 ends the stream, 0x400 marks a hole).
+    /// The values that will go to the segment table, with flags above the low byte:
+    /// 0x100 begins a packet, 0x200 ends the stream and 0x400 marks a hole.
     lacing_vals: Vec<i32>,
     /// A granulepos for each lacing value.
     granule_vals: Vec<i64>,
@@ -214,7 +218,8 @@ impl StreamState {
         }
     }
 
-    /// `ogg_stream_check`: 0 while the stream is usable, -1 once it has been cleared.
+    /// `ogg_stream_check`: 0 while the stream is usable, and -1 once it has been
+    /// cleared.
     pub fn check(&self) -> i32 {
         if self.cleared {
             -1
@@ -223,7 +228,8 @@ impl StreamState {
         }
     }
 
-    /// `ogg_stream_clear`: frees the storage. Every later call fails, as in the C library.
+    /// `ogg_stream_clear`: frees the storage. Every later call fails, as in the C
+    /// library.
     pub fn clear(&mut self) {
         *self = Self::new(0);
         self.body_data = Vec::new();
@@ -305,14 +311,15 @@ impl StreamState {
         0
     }
 
-    /// `ogg_stream_packetin`: one packet, to go into pages. Its `e_o_s` and `granulepos`
-    /// are used; the stream counts the packets itself.
+    /// `ogg_stream_packetin`: one packet, to go into pages. Its `e_o_s` and
+    /// `granulepos` are used, and the stream counts the packets itself.
     pub fn packetin(&mut self, op: &Packet) -> i32 {
         self.iovecin(&[op.packet], op.e_o_s != 0, op.granulepos)
     }
 
-    /// Conditionally flush a page: without `force` only pages of the nominal size are
-    /// flushed, with it a page is flushed as long as there is any data at all.
+    /// Conditionally flushes a page. Without `force`, only pages of the nominal
+    /// size are flushed, and with it, a page is flushed as long as there is any
+    /// data at all.
     fn flush_i(&mut self, mut force: bool, nfill: i32) -> Option<Page<'_>> {
         let maxvals = self.lacing_fill.min(255);
         let mut vals = 0;
@@ -395,9 +402,9 @@ impl StreamState {
         // 32 bits of stream serial number.
         self.header[14..18].copy_from_slice(&self.serialno.to_le_bytes()[..4]);
 
-        // 32 bits of page counter (we have both counter and page header because this value
-        // can roll over). It is -1 because someone called reset: a strange thing to do in a
-        // stream being written, but it has plausible uses.
+        // 32 bits of page counter (we have both counter and page header because this
+        // value can roll over). It is -1 because someone called reset: a strange thing
+        // to do in a stream being written, but it has plausible uses.
         if self.pageno == -1 {
             self.pageno = 0;
         }
@@ -439,14 +446,15 @@ impl StreamState {
         })
     }
 
-    /// `ogg_stream_flush`: a page of what is buffered, even an undersized one; `None` when
-    /// nothing is. (It flushes one page of the usual size at a time: only `None` says that
-    /// all packets have gone into pages.)
+    /// `ogg_stream_flush`: a page of what is buffered, even an undersized one, or
+    /// `None` when nothing is. It flushes one page of the usual size at a time, so
+    /// only `None` says that all packets have gone into pages.
     pub fn flush(&mut self) -> Option<Page<'_>> {
         self.flush_i(true, 4096)
     }
 
-    /// `ogg_stream_flush_fill`: [`flush`](Self::flush) with the nominal page size given.
+    /// `ogg_stream_flush_fill`: [`flush`](Self::flush), with the nominal page size
+    /// given.
     pub fn flush_fill(&mut self, nfill: i32) -> Option<Page<'_>> {
         self.flush_i(true, nfill)
     }
@@ -456,8 +464,8 @@ impl StreamState {
         (self.e_o_s && self.lacing_fill != 0) || (self.lacing_fill != 0 && !self.b_o_s)
     }
 
-    /// `ogg_stream_pageout`: a page, once enough is buffered for one. The page is good until
-    /// the next call on this stream.
+    /// `ogg_stream_pageout`: a page, once enough is buffered for one. The page is
+    /// good until the next call on this stream.
     pub fn pageout(&mut self) -> Option<Page<'_>> {
         if self.check() != 0 {
             return None;
@@ -466,8 +474,8 @@ impl StreamState {
         self.flush_i(force, 4096)
     }
 
-    /// `ogg_stream_pageout_fill`: [`pageout`](Self::pageout) with the nominal page size
-    /// given.
+    /// `ogg_stream_pageout_fill`: [`pageout`](Self::pageout), with the nominal page
+    /// size given.
     pub fn pageout_fill(&mut self, nfill: i32) -> Option<Page<'_>> {
         if self.check() != 0 {
             return None;
@@ -476,8 +484,8 @@ impl StreamState {
         self.flush_i(force, nfill)
     }
 
-    /// `ogg_stream_eos`: the stream's last packet has been written or read (also true of a
-    /// cleared stream).
+    /// `ogg_stream_eos`: whether the stream's last packet has been written or read
+    /// (also true of a cleared stream).
     pub fn eos(&self) -> bool {
         if self.check() != 0 {
             return true;
@@ -485,8 +493,8 @@ impl StreamState {
         self.e_o_s
     }
 
-    /// `ogg_stream_pagein`: adds a page read from a file to the stream, cut into packet
-    /// segments. -1 when the page is of another stream or version.
+    /// `ogg_stream_pagein`: adds a page read from a file to the stream, cut into
+    /// packet segments. Returns -1 when the page is of another stream or version.
     pub fn pagein(&mut self, og: &Page) -> i32 {
         let header = og.header;
         let mut body = og.body;
@@ -504,9 +512,9 @@ impl StreamState {
         if self.check() != 0 {
             return -1;
         }
-        // (A page from a `SyncState` or a `StreamState` is always whole. One put together
-        // by hand whose lengths disagree with its segment table is not taken; the C
-        // library reads past its end.)
+        // A page from a `SyncState` or a `StreamState` is always whole. One put
+        // together by hand whose lengths disagree with its segment table is not taken,
+        // where the C library reads past its end.
         if header.len() < 27 + segments
             || body.len()
                 != header[27..27 + segments]
@@ -634,8 +642,8 @@ impl StreamState {
         0
     }
 
-    /// `ogg_stream_reset`: back to an initial state, keeping the serial number. Good to
-    /// call before seeking, for one.
+    /// `ogg_stream_reset`: back to an initial state, keeping the serial number. It
+    /// is good to call before seeking, for one.
     pub fn reset(&mut self) -> i32 {
         if self.check() != 0 {
             return -1;
@@ -657,7 +665,8 @@ impl StreamState {
         0
     }
 
-    /// `ogg_stream_reset_serialno`: [`reset`](Self::reset), with another serial number.
+    /// `ogg_stream_reset_serialno`: [`reset`](Self::reset), with another serial
+    /// number.
     pub fn reset_serialno(&mut self, serialno: i32) -> i32 {
         if self.check() != 0 {
             return -1;
@@ -667,8 +676,8 @@ impl StreamState {
         0
     }
 
-    /// The last part of decode: the stream is broken into packet segments, which are
-    /// grouped into packets here (or the out-of-sync marker is returned).
+    /// The last part of decode: the stream is broken into packet segments, which
+    /// are grouped into packets here (or the out-of-sync marker is returned).
     fn packetout_i(&mut self, adv: bool) -> (i32, Option<Packet<'_>>) {
         let mut ptr = self.lacing_returned;
 
@@ -723,9 +732,10 @@ impl StreamState {
         )
     }
 
-    /// `ogg_stream_packetout`: the next packet. 1 with a packet; 0 when there is not a whole
-    /// one yet; -1 where data is missing before the next one (a hole: ask again). The
-    /// packet is good until the next call on this stream.
+    /// `ogg_stream_packetout`: the next packet. Returns 1 with a packet, 0 when
+    /// there is not a whole one yet, and -1 where data is missing before the next
+    /// one (a hole: ask again). The packet is good until the next call on this
+    /// stream.
     pub fn packetout(&mut self) -> (i32, Option<Packet<'_>>) {
         if self.check() != 0 {
             return (0, None);
@@ -733,8 +743,8 @@ impl StreamState {
         self.packetout_i(true)
     }
 
-    /// `ogg_stream_packetpeek`: [`packetout`](Self::packetout) without taking the packet
-    /// out (a hole is still passed over).
+    /// `ogg_stream_packetpeek`: [`packetout`](Self::packetout) without taking the
+    /// packet out (a hole is still passed over).
     pub fn packetpeek(&mut self) -> (i32, Option<Packet<'_>>) {
         if self.check() != 0 {
             return (0, None);
@@ -743,7 +753,8 @@ impl StreamState {
     }
 }
 
-/// The bytes of a physical stream on their way to becoming pages (`ogg_sync_state`).
+/// The bytes of a physical stream on their way to becoming pages
+/// (`ogg_sync_state`).
 #[derive(Clone, Debug, Default)]
 pub struct SyncState {
     /// Its length is the C library's `storage`.
@@ -753,7 +764,8 @@ pub struct SyncState {
     unsynced: bool,
     headerbytes: usize,
     bodybytes: usize,
-    /// Where the page found last lies in `data`: its start, and its header's length.
+    /// Where the page found last lies in `data`: its start, and its header's
+    /// length.
     page_at: usize,
     page_header: usize,
     page_body: usize,
@@ -770,14 +782,14 @@ impl SyncState {
         *self = Self::default();
     }
 
-    /// `ogg_sync_check`: always 0 (a `SyncState` cannot be had unready).
+    /// `ogg_sync_check`: always 0, as a `SyncState` cannot be had unready.
     pub fn check(&self) -> i32 {
         0
     }
 
-    /// `ogg_sync_buffer`: room for at least `size` more bytes, to be filled from its start
-    /// and then reported with [`wrote`](Self::wrote). `None` (and the state cleared) when
-    /// `size` is more than the C library takes.
+    /// `ogg_sync_buffer`: room for at least `size` more bytes, to be filled from
+    /// its start and then reported with [`wrote`](Self::wrote). Returns `None`, and
+    /// the state is cleared, when `size` is more than the C library takes.
     pub fn buffer(&mut self, size: usize) -> Option<&mut [u8]> {
         // First, clear out any space that has been previously returned.
         if self.returned != 0 {
@@ -803,8 +815,9 @@ impl SyncState {
         Some(&mut self.data[self.fill..])
     }
 
-    /// `ogg_sync_wrote`: `bytes` more bytes were put into [`buffer`](Self::buffer)'s room.
-    /// -1 when that is more than the room there was.
+    /// `ogg_sync_wrote`: `bytes` more bytes were put into
+    /// [`buffer`](Self::buffer)'s room. Returns -1 when that is more than the room
+    /// there was.
     pub fn wrote(&mut self, bytes: usize) -> i32 {
         if self.fill + bytes > self.data.len() {
             return -1;
@@ -813,8 +826,9 @@ impl SyncState {
         0
     }
 
-    /// [`buffer`](Self::buffer), a copy and [`wrote`](Self::wrote) in one: adds `bytes` to
-    /// what is to be cut into pages. -1 when the C library would not take as much.
+    /// [`buffer`](Self::buffer), a copy and [`wrote`](Self::wrote) in one: adds
+    /// `bytes` to what is to be cut into pages. Returns -1 when the C library would
+    /// not take as much.
     pub fn write(&mut self, bytes: &[u8]) -> i32 {
         match self.buffer(bytes.len()) {
             Some(room) => room[..bytes.len()].copy_from_slice(bytes),
@@ -867,7 +881,8 @@ impl SyncState {
             let body =
                 &self.data[page + self.headerbytes..page + self.headerbytes + self.bodybytes];
             let stored = u32::from_le_bytes([header[22], header[23], header[24], header[25]]);
-            // A mismatch: a corrupt page (or a miscapture and not a page at all). Lose sync.
+            // A mismatch is a corrupt page (or a miscapture, and not a page at all), so
+            // sync is lost.
             page_crc(header, body) == stored
         };
 
@@ -901,9 +916,10 @@ impl SyncState {
         -((next - page) as i64)
     }
 
-    /// `ogg_sync_pageseek`: syncs the stream, for finding page boundaries. A number above 0
-    /// with a page: a page of that many bytes was found at the current place. 0: more data
-    /// is needed for one. Below 0: that many bytes were skipped; ask again.
+    /// `ogg_sync_pageseek`: syncs the stream, for finding page boundaries. A number
+    /// above 0, with a page, says a page of that many bytes was found at the
+    /// current place. 0 says more data is needed for one. Below 0, that many bytes
+    /// were skipped: ask again.
     pub fn pageseek(&mut self) -> (i64, Option<Page<'_>>) {
         let ret = self.pageseek_i();
         if ret > 0 {
@@ -913,9 +929,10 @@ impl SyncState {
         }
     }
 
-    /// `ogg_sync_pageout`: the next page. 1 with a page; 0 when more data is needed; -1
-    /// where bytes had to be skipped to find the next page (a hole in the data, reported
-    /// once: ask again). The page is good until the next call on this state.
+    /// `ogg_sync_pageout`: the next page. Returns 1 with a page, 0 when more data
+    /// is needed, and -1 where bytes had to be skipped to find the next page (a
+    /// hole in the data, reported once: ask again). The page is good until the next
+    /// call on this state.
     pub fn pageout(&mut self) -> (i32, Option<Page<'_>>) {
         // All we need to do is verify a page at the head of the stream buffer. If it
         // doesn't verify, we look for the next potential frame.
@@ -940,7 +957,8 @@ impl SyncState {
         }
     }
 
-    /// `ogg_sync_reset`: forgets what is buffered. Good to call before seeking, for one.
+    /// `ogg_sync_reset`: forgets what is buffered. It is good to call before
+    /// seeking, for one.
     pub fn reset(&mut self) -> i32 {
         self.fill = 0;
         self.returned = 0;

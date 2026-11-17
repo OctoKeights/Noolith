@@ -1,12 +1,13 @@
-//! The script engine: the games' scripts found, loaded as X-Ray loads them and run (the port
-//! of `Source/NoolithScript/Private/Core/ScriptEngine.cpp`, begun; OpenXRay
-//! xrScriptEngine/script_engine.cpp). A script file is a namespace, loaded the first time
-//! something reads a global of its name.
+//! The script engine: the games' scripts found, loaded as X-Ray loads them, and
+//! run. It is the port of `Source/NoolithScript/Private/Core/ScriptEngine.cpp`,
+//! begun (OpenXRay xrScriptEngine/script_engine.cpp). A script file is a
+//! namespace, loaded the first time something reads a global of its name.
 //!
-//! The engine's state is a `Core` the Lua state knows (through the registry, as the C++ keeps
-//! its `Engine*`): a function the scripts call reaches it with `Stack::core`. Such a function
-//! runs while the engine is itself in the middle of running a script, so everything in the
-//! core is changed through `&self` and borrowed for a statement at a time.
+//! The engine's state is a `Core` the Lua state knows (through the registry, as
+//! the C++ keeps its `Engine*`), so a function the scripts call reaches it with
+//! `Stack::core`. Such a function runs while the engine is itself in the middle
+//! of running a script, so everything in the core is changed through `&self`
+//! and borrowed for a statement at a time.
 
 use crate::factory::{FactoryHandle, ObjectFactory};
 use crate::ffi::*;
@@ -21,64 +22,68 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogLevel {
-    /// only when asked for (the engine functions not ported yet, as they're met)
+    /// Only when asked for: the engine functions not ported yet, as they're met.
     Detail,
     Info,
     Warning,
     Error,
 }
 
-/// What the engine asks of whoever runs it: the files, the log, the clock. Text paths use '/'.
+/// What the engine asks of whoever runs it: the files, the log and the clock.
+/// Text paths use '/'.
 pub trait Host {
     fn log(&self, level: LogLevel, text: &str);
-    /// A file's bytes; `None` if there is none.
+    /// Returns a file's bytes, or `None` if there is none.
     fn read_file(&self, path: &str) -> Option<Vec<u8>>;
-    /// The files of a folder matching a wildcard (`*.script`), names only.
+    /// Returns the files of a folder matching a wildcard (`*.script`), names only.
     fn list_files(&self, folder: &str, mask: &str) -> Vec<String>;
-    /// The scripts' clock (`time_global()`), ms.
+    /// Returns the scripts' clock (`time_global()`) in ms.
     fn time_global(&self) -> u32 {
         0
     }
-    /// X-Ray's game time, ms (`game.get_game_time()`).
+    /// Returns X-Ray's game time in ms (`game.get_game_time()`).
     fn game_time(&self) -> u64 {
         0
     }
-    /// The frame being drawn: its number and time, the camera, the picture's size.
+    /// Returns the frame being drawn: its number and time, the camera and the
+    /// picture's size.
     fn frame(&self) -> FrameInfo {
         FrameInfo::default()
     }
-    /// level.set_weather(name, now): the game's weather by its name ("default_clear"), at once
-    /// or blended on from the current hour as CEnvironment::SetWeather does; false if there's
-    /// none.
+    /// `level.set_weather(name, now)`: sets the game's weather by its name
+    /// ("default_clear"), at once or blended on from the current hour as
+    /// `CEnvironment::SetWeather` does. Returns false if there's none.
     fn set_weather(&self, _name: &str, _now: bool) -> bool {
         false
     }
-    /// level.get_weather(): the current weather's name.
+    /// `level.get_weather()`: returns the current weather's name.
     fn weather_name(&self) -> String {
         String::new()
     }
-    /// level.enable_input() / disable_input(): the player's controls (movement, look and the
-    /// game's keys; X-Ray's g_bDisableAllInput). The dialogs' and menu's own input stays.
+    /// `level.enable_input()` and `disable_input()`: the player's controls
+    /// (movement, look and the game's keys; X-Ray's `g_bDisableAllInput`). The
+    /// dialogs' and menu's own input stays.
     fn set_input_enabled(&self, _enabled: bool) {}
-    /// The scripts' sounds (sound_object): the host plays one and answers for it by its handle
-    /// (0: none, such as a sound that isn't there). update_sound changes a playing sound's
-    /// position, volume, frequency and distances; a deferred stop lets it end softly.
+    /// The scripts' sounds (`sound_object`). The host plays one and answers for it
+    /// by its handle (0 for none, such as a sound that isn't there). `update_sound`
+    /// changes a playing sound's position, volume, frequency and distances, and a
+    /// deferred stop lets it end softly.
     fn start_sound(&self, _play: &SoundPlay) -> u32 {
         0
     }
     fn update_sound(&self, _handle: u32, _now: &SoundPlay) {}
     fn stop_sound(&self, _handle: u32, _deferred: bool) {}
-    /// Still playing, or waiting for its delay.
+    /// Returns whether it is still playing, or waiting for its delay.
     fn sound_playing(&self, _handle: u32) -> bool {
         false
     }
-    /// A sound's length in milliseconds, 0 if it isn't there.
+    /// Returns a sound's length in milliseconds, or 0 if it isn't there.
     fn sound_length(&self, _name: &str) -> u32 {
         0
     }
-    /// The scripts' particle effects (particles_object): played at a place (X-Ray space),
-    /// moved, stopped (deferred: the particles already out live on), removed when the script
-    /// object goes.
+    /// The scripts' particle effects (`particles_object`): played at a place (X-Ray
+    /// space), moved, stopped (deferred, the particles already out live on), and
+    /// removed when the script object goes.
     fn start_particles(&self, _name: &str, _position: [f32; 3]) -> u32 {
         0
     }
@@ -88,31 +93,35 @@ pub trait Host {
     fn particles_playing(&self, _handle: u32) -> bool {
         false
     }
-    /// An effect or group with no time limit, which plays until it's stopped.
+    /// Returns whether this is an effect or group with no time limit, which plays
+    /// until it's stopped.
     fn particles_looped(&self, _name: &str) -> bool {
         false
     }
-    /// A UI sound ("ui\\ui_btn_click", a sound path without extension).
+    /// Plays a UI sound, such as "ui\\ui_btn_click" (a sound path without an
+    /// extension).
     fn play_ui_sound(&self, _sound: &str) {}
-    /// The size in texels of a UI texture ("ui\\ui_common"), when known.
+    /// Returns the size in texels of a UI texture, such as "ui\\ui_common", when
+    /// known.
     fn texture_size(&self, _texture: &str) -> Option<(f32, f32)> {
         None
     }
-    /// A film's length in seconds by its texture's name ("intro\\intro_back"), 0 if the host
-    /// can't play it (the sequences' video items then pass at once, or last as long as their
-    /// sound).
+    /// Returns a film's length in seconds by its texture's name, such as
+    /// "intro\\intro_back", or 0 if the host can't play it. The sequences' video
+    /// items then pass at once, or last as long as their sound.
     fn video_length(&self, _texture: &str) -> f32 {
         0.0
     }
-    /// The game's pause as the sequences ask for it (Device.Pause).
+    /// Pauses the game as the sequences ask (`Device.Pause`).
     fn set_paused(&self, _paused: bool) {}
     fn is_paused(&self) -> bool {
         false
     }
-    /// level.add_pp_effector(file, id, loop) / remove_pp_effector(id): a post-process effector
-    /// (anims\<file>.ppe) by the scripts' id; file is empty when it's removed.
+    /// `level.add_pp_effector(file, id, loop)` and `remove_pp_effector(id)`: a
+    /// post-process effector (anims\<file>.ppe) by the scripts' id. `file` is empty
+    /// when it's removed.
     fn post_process_effector(&self, _id: i32, _file: &str, _cyclic: bool) {}
-    /// The player's saved console variables (user.ltx's lines).
+    /// Returns the player's saved console variables (user.ltx's lines).
     fn read_user_config(&self) -> Option<String> {
         None
     }
@@ -120,37 +129,41 @@ pub trait Host {
     fn file_exists(&self, path: &str) -> bool {
         self.read_file(path).is_some()
     }
-    /// A console command the engine doesn't answer itself; true if the host took it.
+    /// A console command the engine doesn't answer itself. Returns true if the host
+    /// took it.
     fn execute_console(&self, _command: &str) -> bool {
         false
     }
-    /// A console variable changed (by the scripts or the options).
+    /// A console variable changed, by the scripts or the options.
     fn console_variable_changed(&self, _name: &str, _value: &str) {}
-    /// Where the saved games are; empty for <game data>/saves.
+    /// Returns where the saved games are, or empty for the game data's saves
+    /// folder.
     fn saves_dir(&self) -> String {
         String::new()
     }
 }
 
-/// A world sound the scripts play (sound_object, X-Ray's CScriptSound and its ref_sound).
+/// A world sound the scripts play (`sound_object`, X-Ray's `CScriptSound` and
+/// its `ref_sound`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundPlay {
-    /// "anomaly\\teleport_incoming" (under sounds\, no extension)
+    /// Such as "anomaly\\teleport_incoming", under sounds\ without an extension.
     pub name: String,
-    /// attach_tail: sounds played one after another once it ends
+    /// `attach_tail`: sounds played one after another once it ends.
     pub tails: Vec<String>,
-    /// at position, else 2D (sm_2D; a stereo file is always 2D)
+    /// True if it plays at a position, false for 2D (`sm_2D`). A stereo file is
+    /// always 2D.
     pub positioned: bool,
-    /// X-Ray space
+    /// X-Ray space.
     pub position: [f32; 3],
-    /// sm_Looped
+    /// `sm_Looped`.
     pub looped: bool,
-    /// seconds before it starts
+    /// The seconds before it starts.
     pub delay: f32,
-    /// times the file's own
+    /// A factor of the file's own volume.
     pub volume: f32,
     pub frequency: f32,
-    /// metres; 0: the file's own
+    /// In metres, or 0 for the file's own.
     pub min_distance: f32,
     pub max_distance: f32,
 }
@@ -172,19 +185,20 @@ impl Default for SoundPlay {
     }
 }
 
-/// What the host knows of the frame being drawn (CRenderDevice as the scripts read it).
+/// What the host knows of the frame being drawn (`CRenderDevice` as the scripts
+/// read it).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameInfo {
     pub frame: u32,
-    /// The game's time this frame moved on by (fTimeDelta, dwTimeDelta): the same delta
-    /// time_global() adds up and the binders' update gets.
+    /// The game's time this frame moved on by (`fTimeDelta`, `dwTimeDelta`): the
+    /// same delta `time_global()` adds up and the binders' update gets.
     pub delta_seconds: f32,
     pub delta_ms: u32,
     pub camera_position: [f32; 3],
     pub camera_direction: [f32; 3],
     pub camera_top: [f32; 3],
     pub camera_right: [f32; 3],
-    /// vertical, in degrees (X-Ray's fFOV)
+    /// Vertical, in degrees (X-Ray's `fFOV`).
     pub fov: f32,
     pub width: u32,
     pub height: u32,
@@ -207,17 +221,18 @@ impl Default for FrameInfo {
     }
 }
 
-/// A host over a folder on disk, as the script harness has (`Converter/ScriptHarness`): the
-/// files as they are, the log kept (and shown by whoever made it), and a clock whoever made it
-/// moves: the scripts' time from nought, the game's from nine in the morning of 1 June 2012.
+/// A host over a folder on disk, as the script harness has
+/// (`Converter/ScriptHarness`). It has the files as they are, the log kept (and
+/// shown by whoever made it), and a clock whoever made it moves: the scripts'
+/// time from nought, and the game's from nine in the morning of 1 June 2012.
 pub struct DiskHost {
     pub lines: Rc<RefCell<Vec<(LogLevel, String)>>>,
-    /// The scripts' clock, ms.
+    /// The scripts' clock in ms.
     pub time_ms: Rc<Cell<u32>>,
-    /// The game's time of day, seconds.
+    /// The game's time of day in seconds.
     pub time_of_day: Rc<Cell<f32>>,
-    /// Take a sound set the data hasn't got as present (its first file): the harness has no
-    /// sound archives.
+    /// Takes a sound set the data hasn't got as present (its first file), as the
+    /// harness has no sound archives.
     pub assume_sounds: Cell<bool>,
     /// How many sounds were taken as present.
     pub assumed: Rc<Cell<u32>>,
@@ -266,15 +281,17 @@ impl Host for DiskHost {
         if !l.contains("/sounds/") || l.len() < 5 || !l.ends_with(".ogg") {
             return false;
         }
-        // Only in folders the harness doesn't have at all: a folder that is here answers for itself.
+        // Only in folders the harness doesn't have at all: a folder that is here
+        // answers for itself.
         let p = path.replace('\\', "/");
         if let Some(slash) = p.rfind('/') {
             if on_disk(&p[..slash]).is_some_and(|folder| folder.is_dir()) {
                 return false;
             }
         }
-        // A numbered set (name1, name2, ...) is asked for one after the other: its first file
-        // exists, the rest don't. Any other name asked for on its own exists.
+        // A numbered set (name1, name2, ...) is asked for one after the other: its
+        // first file exists, and the rest don't. Any other name asked for on its own
+        // exists.
         let end = l.len() - 4;
         let digits = l.as_bytes()[..end]
             .iter()
@@ -323,8 +340,9 @@ impl Host for DiskHost {
     }
 }
 
-/// The file a path names when the case of its letters is not minded: the games' configs name
-/// each other as Windows lets them ("M_dog.ltx" for m_dog.ltx). `None` if there is none.
+/// Returns the file a path names when the case of its letters is not minded, as
+/// the games' configs name each other as Windows lets them ("M_dog.ltx" for
+/// m_dog.ltx). `None` if there is none.
 fn ignoring_case(path: &str) -> Option<std::path::PathBuf> {
     let path = path.replace('\\', "/");
     let mut found = std::path::PathBuf::from(if path.starts_with('/') { "/" } else { "" });
@@ -362,7 +380,8 @@ impl IniFiles for HostFiles<'_> {
     }
 }
 
-/// A config the scripts and the engine share (X-Ray hands out pointers to its CInifile).
+/// A config the scripts and the engine share. X-Ray hands out pointers to its
+/// `CInifile`.
 pub type SharedIni = Rc<RefCell<Ini>>;
 
 const ENGINE_KEY: &CStr = c"noolith.engine";
@@ -375,39 +394,40 @@ pub struct Core {
     data_dir: String,
     scripts_dir: String,
     config_dir: String,
-    /// lower-case name -> file
+    /// Lower-case name to file.
     scripts: BTreeMap<String, String>,
     missing_files: RefCell<BTreeSet<String>>,
     reload_modules: Cell<bool>,
     missing: RefCell<Vec<String>>,
     unknown_globals: RefCell<BTreeSet<String>>,
-    /// Where print() and log() go (the host's log when unset).
+    /// Where `print()` and `log()` go (the host's log when unset).
     pub print_handler: RefCell<Option<Rc<dyn Fn(&str)>>>,
     system_ini: RefCell<Option<SharedIni>>,
     game_ini: RefCell<Option<SharedIni>>,
-    /// (Shared with the UI's option controls.)
+    /// Shared with the UI's option controls.
     console: Rc<RefCell<Console>>,
     game_difficulty: Cell<i32>,
     factory: ObjectFactory,
     started: Cell<bool>,
-    /// The actor's statistics (CActorStatisticMgr, Shadow of Chernobyl's actor_stats): per
-    /// section and detail, the count and the points.
+    /// The actor's statistics (`CActorStatisticMgr`, Shadow of Chernobyl's
+    /// `actor_stats`): the count and the points, per section and detail.
     pub actor_statistics: RefCell<BTreeMap<String, BTreeMap<String, (i32, i32)>>>,
-    /// The people in the PDA's ranking (add_human_to_top_list).
+    /// The people in the PDA's ranking (`add_human_to_top_list`).
     pub ranking: RefCell<BTreeSet<u16>>,
     graphs: RefCell<noolith_data::ai_graph::AiGraphs>,
     level_name: RefCell<String>,
     /// What the exports keep between calls, each its own.
     pub(crate) kept: crate::exports_game::Kept,
-    /// What the server objects' constructors read (set when the simulator is made).
+    /// What the server objects' constructors read, set when the simulator is made.
     pub server_config: RefCell<crate::server_objects::ServerConfig>,
     /// The simulator of the game being played.
     pub(crate) alife: RefCell<Option<Rc<crate::alife::ALife>>>,
     /// The game's all.spawn.
     pub(crate) all_spawn: RefCell<Option<Rc<noolith_data::game::all_spawn::AllSpawn>>>,
-    /// The people and monsters that came onto the level or left it, for the host to show.
+    /// The people and monsters that came onto the level or left it, for the host to
+    /// show.
     pub alife_switches: RefCell<Vec<crate::alife::ALifeSwitch>>,
-    /// The objects whose level objects are to be made or dropped (id, online).
+    /// The objects whose level objects are to be made or dropped: id, and online.
     pub(crate) pending_level_objects: RefCell<Vec<(u16, bool)>>,
     pub(crate) ui: RefCell<Option<Rc<RefCell<noolith_data::ui::core::Context>>>>,
     /// The game's UI, the main menu, the key bindings and the sequences (`ui`).
@@ -416,14 +436,15 @@ pub struct Core {
     pub(crate) map_spots: RefCell<crate::exports_level::MapSpots>,
     /// The objects on the level, by id.
     pub(crate) objects: RefCell<BTreeMap<u16, crate::game_object::ObjectRef>>,
-    /// Engine.Sheduler, for the people and monsters on the level (the actor's frame is its
-    /// host's).
+    /// `Engine.Sheduler`, for the people and monsters on the level. The actor's
+    /// frame is its host's.
     pub(crate) level_scheduler: RefCell<noolith_data::scheduler::ObjectScheduler>,
     pub(crate) hud_visible: Cell<bool>,
     pub(crate) weapon_shown: Cell<bool>,
     pub(crate) weapon_blocks: Cell<i32>,
     pub(crate) post_effectors: RefCell<crate::game_object::PostEffectorStore>,
-    /// The player as the game keeps them (their inventory and condition), when the host has one.
+    /// The player as the game keeps them (their inventory and condition), when the
+    /// host has one.
     game_actor: RefCell<Option<Rc<RefCell<noolith_data::game::actor::Actor>>>>,
     /// What the people's exports keep between calls.
     pub(crate) people: crate::exports_people::Kept,
@@ -458,8 +479,8 @@ unsafe fn push_text(l: *mut lua_State, text: &str) {
     lua_pushlstring(l, bytes.as_ptr().cast(), bytes.len());
 }
 
-/// A value as `tostring` gives it; where that fails (an object without `__tostring`), the type
-/// and the address, as Lua's own.
+/// Returns a value as `tostring` gives it. Where that fails (an object without
+/// `__tostring`), the type and the address, as Lua's own.
 unsafe fn describe(l: *mut lua_State, index: c_int) -> String {
     let index = if index < 0 {
         lua_gettop(l) + index + 1
@@ -484,7 +505,8 @@ unsafe fn describe(l: *mut lua_State, index: c_int) -> String {
     format!("{}: {:p}", kind, lua_topointer(l, index))
 }
 
-/// Error text with a traceback for the value on top of the stack (pcall's message handler).
+/// Error text with a traceback for the value on top of the stack (`pcall`'s
+/// message handler).
 pub(crate) unsafe extern "C-unwind" fn traceback(l: *mut lua_State) -> c_int {
     let mut message = lua_tolstring(l, 1, std::ptr::null_mut());
     if message.is_null() {
@@ -495,7 +517,7 @@ pub(crate) unsafe extern "C-unwind" fn traceback(l: *mut lua_State) -> c_int {
     1
 }
 
-/// The core the state belongs to.
+/// Returns the core the state belongs to.
 pub(crate) unsafe fn core_of<'a>(l: *mut lua_State) -> Option<&'a Core> {
     lua_getfield(l, LUA_REGISTRYINDEX, ENGINE_KEY.as_ptr());
     let core = lua_touserdata(l, -1).cast::<Core>();
@@ -504,12 +526,13 @@ pub(crate) unsafe fn core_of<'a>(l: *mut lua_State) -> Option<&'a Core> {
 }
 
 impl Stack {
-    /// The engine this function was called from; `None` for a Lua state without one.
+    /// Returns the engine this function was called from, or `None` for a Lua state
+    /// without one.
     pub fn core(&self) -> Option<&Core> {
         unsafe { core_of(self.l) }
     }
 
-    /// The argument as `print` shows it.
+    /// Returns the argument as `print` shows it.
     pub fn describe(&mut self, index: i32) -> String {
         unsafe { describe(self.l, index) }
     }
@@ -520,7 +543,8 @@ impl Core {
         &*self.host
     }
 
-    /// The host, for what outlives a call (a script's sound stops when its object goes).
+    /// Returns the host, for what outlives a call (a script's sound stops when its
+    /// object goes).
     pub(crate) fn host_shared(&self) -> Rc<dyn Host> {
         self.host.clone()
     }
@@ -545,7 +569,7 @@ impl Core {
         }
     }
 
-    /// An engine function the scripts called that isn't ported yet.
+    /// Notes an engine function the scripts called that isn't ported yet.
     pub fn report_missing(&self, name: &str) {
         if !self.missing.borrow().iter().any(|m| m == name) {
             self.missing.borrow_mut().push(name.to_string());
@@ -556,19 +580,20 @@ impl Core {
         }
     }
 
-    /// Script engine functions the scripts called that aren't ported yet, in the order first
-    /// called.
+    /// Returns the script engine functions the scripts called that aren't ported
+    /// yet, in the order they were first called.
     pub fn missing_api(&self) -> Vec<String> {
         self.missing.borrow().clone()
     }
 
-    /// Globals the scripts read that nothing defines (X-Ray's auto-load found no script for
-    /// them).
+    /// Returns the globals the scripts read that nothing defines (X-Ray's auto-load
+    /// found no script for them).
     pub fn unknown_globals(&self) -> BTreeSet<String> {
         self.unknown_globals.borrow().clone()
     }
 
-    /// level.get_game_difficulty() (game_difficulty: novice 0, stalker 1, veteran 2, master 3).
+    /// `level.get_game_difficulty()` (`game_difficulty`: novice 0, stalker 1,
+    /// veteran 2 and master 3).
     pub fn game_difficulty(&self) -> i32 {
         self.game_difficulty.get()
     }
@@ -577,25 +602,25 @@ impl Core {
         self.game_difficulty.set(difficulty);
     }
 
-    /// The console's variables (CConsole), borrowed for the call.
+    /// Gives the console's variables (`CConsole`) to `f`, borrowed for the call.
     pub fn with_console<R>(&self, f: impl FnOnce(&mut Console) -> R) -> R {
         f(&mut self.console.borrow_mut())
     }
 
-    /// The console as the scripts see it: the variables, the commands the engine answers
-    /// itself, then the host's.
+    /// Runs a command as the console the scripts see: the variables, the commands
+    /// the engine answers itself, then the host's.
     pub fn execute_console(&self, command: &str) {
         let text = command.trim_end_matches([' ', '\t', '\r', '\n']);
         if text.is_empty() {
             return;
         }
-        // The console's variables ("snd_volume_eff 0.5"), then the commands the engine answers
-        // itself.
+        // The console's variables ("snd_volume_eff 0.5"), then the commands the engine
+        // answers itself.
         let before = self.console.borrow().variables().clone();
         let done = self.console.borrow_mut().execute(text);
         if done {
-            // (What changed is told to the host, and the difficulty kept, as the C++ console's
-            // onChanged does.)
+            // What changed is told to the host and the difficulty kept, as the C++
+            // console's `onChanged` does.
             let after = self.console.borrow().variables().clone();
             for (name, value) in &after {
                 if before.get(name) != Some(value) {
@@ -624,7 +649,7 @@ impl Core {
         self.host.log(LogLevel::Detail, &format!("console: {text}"));
     }
 
-    /// X-Ray's pSettings (system.ltx).
+    /// X-Ray's `pSettings` (system.ltx).
     pub fn system_ini(&self) -> SharedIni {
         let have = self.system_ini.borrow().clone();
         have.unwrap_or_else(|| {
@@ -634,7 +659,7 @@ impl Core {
         })
     }
 
-    /// X-Ray's pGameIni (game.ltx).
+    /// X-Ray's `pGameIni` (game.ltx).
     pub fn game_ini(&self) -> SharedIni {
         let have = self.game_ini.borrow().clone();
         have.unwrap_or_else(|| {
@@ -644,7 +669,8 @@ impl Core {
         })
     }
 
-    /// The player the host keeps (it lives across levels and script restarts).
+    /// Sets the player the host keeps, which lives across levels and script
+    /// restarts.
     pub fn set_game_actor(&self, actor: Option<Rc<RefCell<noolith_data::game::actor::Actor>>>) {
         *self.game_actor.borrow_mut() = actor;
     }
@@ -653,8 +679,8 @@ impl Core {
         self.game_actor.borrow().clone()
     }
 
-    /// The UI's context (its fonts, textures and string table), loaded when first needed.
-    /// The UI's context has been loaded (Engine::HasUiContext).
+    /// Returns whether the UI's context (its fonts, textures and string table) has
+    /// been loaded (`Engine::HasUiContext`). It is loaded when first needed.
     pub fn has_ui_context(&self) -> bool {
         self.ui.borrow().is_some()
     }
@@ -663,7 +689,8 @@ impl Core {
         if let Some(have) = self.ui.borrow().clone() {
             return have;
         }
-        // The UI asks for "configs/..."; Shadow of Chernobyl's folder is "config" (config_dir knows).
+        // The UI asks for "configs/...", and Shadow of Chernobyl's folder is "config"
+        // (`config_dir` knows).
         let (root, configs) = (self.data_dir.clone(), self.config_dir.clone());
         let on_disk = move |path: &str| {
             if path == "configs" || path.starts_with("configs/") {
@@ -684,8 +711,8 @@ impl Core {
                 list_host.list_files(&list_path(folder), mask)
             }),
         };
-        // (The context the windows reach is the thread's current one, as the C++ library's
-        // single UI().)
+        // The context the windows reach is the thread's current one, as with the C++
+        // library's single `UI()`.
         let context = noolith_data::ui::core::Context::new_shared();
         let FrameInfo { width, height, .. } = self.host.frame();
         noolith_data::ui::core::load_ui(&context, &fs, width as f32, height as f32);
@@ -706,7 +733,7 @@ impl Core {
         context
     }
 
-    /// An ini file from the configs folder ("misc\\smart_names.ltx").
+    /// Opens an ini file from the configs folder, such as "misc\\smart_names.ltx".
     pub fn open_config(&self, relative: &str) -> Ini {
         Ini::load(
             &format!("{}/{}", self.config_dir, relative.replace('\\', "/")),
@@ -726,12 +753,13 @@ impl Core {
         self.l
     }
 
-    /// The AI graphs (game_graph(), level.vertex_position and the rest), read on first use.
+    /// Returns the AI graphs (`game_graph()`, `level.vertex_position` and the
+    /// rest), read on first use.
     pub fn graphs(&self) -> &RefCell<noolith_data::ai_graph::AiGraphs> {
         &self.graphs
     }
 
-    /// The level the objects are on (level.name()).
+    /// Returns the level the objects are on (`level.name()`).
     pub fn level_name(&self) -> String {
         self.level_name.borrow().clone()
     }
@@ -740,7 +768,7 @@ impl Core {
         *self.level_name.borrow_mut() = name.to_string();
     }
 
-    /// X-Ray's object factory: the engine's classes and the scripts'.
+    /// Returns X-Ray's object factory: the engine's classes and the scripts'.
     pub fn factory(&self) -> &ObjectFactory {
         &self.factory
     }
@@ -749,8 +777,9 @@ impl Core {
         self.started.get()
     }
 
-    /// CScriptEngine::function_object: "namespace.name" (loading the namespace) of the given Lua
-    /// type, left on top of the stack when found.
+    /// `CScriptEngine::function_object`: finds "namespace.name" (loading the
+    /// namespace) of the given Lua type, and leaves it on top of the stack when
+    /// found.
     pub(crate) fn function_object(&self, name: &str, lua_kind: c_int) -> bool {
         if name.is_empty() {
             return false;
@@ -767,9 +796,9 @@ impl Core {
         };
         unsafe {
             let l = self.l;
-            // CScriptEngine::object: the namespace's own fields only (raw), so neither a global
-            // of the same name (the namespace's __index is _G) nor the auto-load of a script by
-            // that name answers.
+            // `CScriptEngine::object`: the namespace's own fields only (raw), so that
+            // neither a global of the same name (the namespace's `__index` is `_G`) nor the
+            // auto-load of a script by that name answers.
             push_text(l, GLOBAL_NAMESPACE);
             lua_rawget(l, LUA_GLOBALSINDEX);
             if namespace != GLOBAL_NAMESPACE {
@@ -797,8 +826,8 @@ impl Core {
         }
     }
 
-    /// Calls a function by its full name ("_G.start_game_callback", "xr_logic.foo") without
-    /// arguments.
+    /// Calls a function by its full name, such as "_G.start_game_callback" or
+    /// "xr_logic.foo", without arguments.
     pub fn call_function(&self, name: &str) -> Result<(), String> {
         unsafe {
             let top = lua_gettop(self.l);
@@ -811,11 +840,12 @@ impl Core {
         }
     }
 
-    /// The class registrators and the common scripts of script.ltx (the middle of `Start`).
+    /// Runs the class registrators and the common scripts of script.ltx (the middle
+    /// of `Start`).
     fn run_registrators(&self) -> bool {
         let mut ok = true;
-        // CAI_Space::RegisterScriptClasses: script.ltx [common] class_registrators, each called
-        // with the factory.
+        // `CAI_Space::RegisterScriptClasses`: script.ltx's [common]
+        // `class_registrators`, each called with the factory.
         let script_ltx = self.open_config("script.ltx");
         let l = self.l;
         if script_ltx.section_exist("common") {
@@ -848,8 +878,9 @@ impl Core {
         ok
     }
 
-    /// CAI_Space::LoadCommonScripts: script.ltx [common] script, each loaded into the global
-    /// namespace with its <name>_initialize called (CScriptEngine::load_file).
+    /// `CAI_Space::LoadCommonScripts`: script.ltx's [common] `script`, each loaded
+    /// into the global namespace with its `<name>_initialize` called
+    /// (`CScriptEngine::load_file`).
     fn load_common_scripts(&self) -> bool {
         let mut ok = true;
         let script_ltx = self.open_config("script.ltx");
@@ -881,7 +912,8 @@ impl Core {
         &self.scripts_dir
     }
 
-    /// Whether the globals have something under the name (not looking for a script of it).
+    /// Returns whether the globals have something under the name, without looking
+    /// for a script of it.
     pub fn global_defined(&self, name: &str) -> bool {
         unsafe {
             push_text(self.l, name);
@@ -892,7 +924,8 @@ impl Core {
         }
     }
 
-    /// Runs Lua the engine wrote itself (as plain globals), leaving the stack as it was.
+    /// Runs Lua the engine wrote itself (as plain globals), and leaves the stack as
+    /// it was.
     pub(crate) fn run_chunk(&self, code: &[u8], chunk: &str) -> Result<(), String> {
         unsafe {
             let top = lua_gettop(self.l);
@@ -912,7 +945,8 @@ impl Core {
         self.scripts.keys().cloned().collect()
     }
 
-    /// Runs the function under the arguments on the stack with a traceback for its errors.
+    /// Runs the function under the arguments on the stack, with a traceback for its
+    /// errors.
     unsafe fn call(&self, args: c_int, results: c_int) -> Result<(), String> {
         let l = self.l;
         let function = lua_gettop(l) - args;
@@ -928,13 +962,14 @@ impl Core {
         outcome
     }
 
-    /// Compiles a script's text under its namespace's header; the chunk is left on the stack.
+    /// Compiles a script's text under its namespace's header, and leaves the chunk
+    /// on the stack.
     unsafe fn load_buffer(&self, text: &[u8], chunk: &str, namespace: &str) -> Result<(), String> {
         let mut buffer: Vec<u8> = Vec::with_capacity(text.len() + 160);
         if !namespace.is_empty() && namespace != GLOBAL_NAMESPACE {
-            // X-Ray's file_header_old (script_engine.cpp), on the script's first line so its
-            // line numbers stay: the namespace table "this", stored as <namespace>, the
-            // script's environment.
+            // X-Ray's `file_header_old` (script_engine.cpp), on the script's first line so
+            // that its line numbers stay: the namespace table "this", stored as
+            // <namespace>, is the script's environment.
             let (mut open, mut close) = (String::new(), String::new());
             for (i, part) in namespace.split('.').enumerate() {
                 if part.is_empty() {
@@ -992,7 +1027,8 @@ impl Core {
         ok
     }
 
-    /// CScriptEngine::process_file_if_exists: loads a namespace's script unless it's loaded.
+    /// `CScriptEngine::process_file_if_exists`: loads a namespace's script unless
+    /// it's loaded.
     pub fn process_file(&self, name: &str, warn_if_missing: bool) -> bool {
         let key = lower(name);
         if !warn_if_missing && self.missing_files.borrow().contains(&key) {
@@ -1101,7 +1137,8 @@ impl Core {
         }
     }
 
-    /// Runs a piece of Lua: an expression's values as `print` shows them, or statements.
+    /// Runs a piece of Lua, and returns an expression's values as `print` shows
+    /// them, or runs statements.
     pub fn run_string(&self, code: &str) -> Result<Vec<String>, String> {
         unsafe {
             let l = self.l;
@@ -1180,15 +1217,16 @@ fn missing_fn(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// require("scripts.folder.file") -> <game data>/scripts/folder/file.script
-/// (gamedata_module_loader).
+/// `require("scripts.folder.file")` loads <game
+/// data>/scripts/folder/file.script (`gamedata_module_loader`).
 fn require_loader(stack: &mut Stack) -> Result<i32, String> {
     let (Some(core), Ok(module)) = (stack.core(), stack.string(1)) else {
         return Ok(0);
     };
     let name = module.replace('.', "/");
-    // Anomaly's scripts require modules by their name alone (require("lua_extensions")), from
-    // the scripts folder: that's looked at after the game data's root.
+    // Anomaly's scripts require modules by their name alone
+    // (`require("lua_extensions")`) from the scripts folder, which is looked at
+    // after the game data's root.
     let mut path = format!("{}/{}.script", core.data_dir, name);
     let text = match core.host.read_file(&path) {
         Some(text) => text,
@@ -1221,17 +1259,18 @@ fn require_loader(stack: &mut Stack) -> Result<i32, String> {
     Ok(1)
 }
 
-/// The script engine: a Lua state with the engine's exports, over a converted game's folder.
+/// The script engine: a Lua state with the engine's exports, over a converted
+/// game's folder.
 pub struct Engine {
-    // (The state goes before the core its registry points at.)
+    // The state goes before the core its registry points at.
     lua: Lua,
     core: Box<Core>,
 }
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        // The level's objects and the simulator go while the state is there: they hold script
-        // objects in its registry (~Engine in the C++).
+        // The level's objects and the simulator go while the state is there, as they
+        // hold script objects in its registry (`~Engine` in the C++).
         self.core.destroy_all_objects();
         // The main menu's start dialog is a script object too.
         self.core.release_main_menu();
@@ -1245,7 +1284,8 @@ impl Drop for Engine {
 }
 
 impl Engine {
-    /// `data_dir`: a converted game's folder (scripts\ and configs\ inside it).
+    /// Makes the engine. `data_dir` is a converted game's folder, with scripts\ and
+    /// configs\ inside it.
     pub fn new(host: Box<dyn Host>, data_dir: &str) -> Engine {
         let mut data_dir = data_dir.replace('\\', "/");
         if data_dir.ends_with('/') {
@@ -1257,7 +1297,7 @@ impl Engine {
             .read_file(&format!("{config_dir}/system.ltx"))
             .is_none()
         {
-            // the folder's name in some installs
+            // The folder's name in some installs.
             config_dir = format!("{data_dir}/config");
         }
         let mut scripts = BTreeMap::new();
@@ -1336,18 +1376,20 @@ impl Engine {
         engine
     }
 
-    /// What the C++ engine does after its exports: print, the marker of what isn't ported, the
-    /// random seed, the loader of the game's modules and the loading of a script by its name.
+    /// Opens what the C++ engine adds after its exports: `print`, the marker of
+    /// what isn't ported, the random seed, the loader of the game's modules and the
+    /// loading of a script by its name.
     fn open_libraries(&mut self) {
         self.lua.register("print", print_fn);
         self.lua.register("__noolith_missing", missing_fn);
         crate::catalogue::register_helpers(&mut self.lua);
-        // The scripts use math.random without seeding it: X-Ray seeds it.
+        // The scripts use `math.random` without seeding it, as X-Ray seeds it.
         let _ = self
             .lua
             .run_str("math.randomseed(os.time()) math.random() math.random() math.random()");
         self.lua.register("__noolith_loader", require_loader);
-        // table.insert(package.loaders, 2, loader): after package.preload, before package.path.
+        // `table.insert(package.loaders, 2, loader)`: after `package.preload`, and
+        // before `package.path`.
         let _ = self
             .lua
             .run_str("table.insert(package.loaders, 2, __noolith_loader) __noolith_loader = nil");
@@ -1363,10 +1405,11 @@ impl Engine {
         }
     }
 
-    /// X-Ray's start of the scripts (CAI_Space::SetupScriptEngine): the placeholders, _g.script,
-    /// the class registrators of script.ltx (class_registrator.register), the clsid table, the
-    /// common scripts. False if any part failed (the rest still runs); the errors are in the
-    /// log.
+    /// X-Ray's start of the scripts (`CAI_Space::SetupScriptEngine`): the
+    /// placeholders, _g.script, the class registrators of script.ltx
+    /// (`class_registrator.register`), the clsid table and the common scripts.
+    /// Returns false if any part failed (the rest still runs), with the errors in
+    /// the log.
     pub fn start(&mut self) -> bool {
         let mut ok = true;
         self.core.register_catalogue();
@@ -1391,7 +1434,7 @@ impl Engine {
         &self.core
     }
 
-    /// The Lua state, for registering more.
+    /// Returns the Lua state, for registering more.
     pub fn lua(&mut self) -> &mut Lua {
         &mut self.lua
     }
@@ -1436,8 +1479,8 @@ pub(crate) mod tests {
     struct Files {
         files: BTreeMap<String, String>,
         log: Rc<RefCell<Vec<String>>>,
-        /// What the scripts' sounds and particle effects asked of the host; the handles count
-        /// up from 1, each playing until it is stopped.
+        /// What the scripts' sounds and particle effects asked of the host. The handles
+        /// count up from 1, each playing until it is stopped.
         effects: Rc<RefCell<Vec<String>>>,
         handles: Cell<u32>,
         stopped: RefCell<BTreeSet<u32>>,
@@ -1545,7 +1588,8 @@ pub(crate) mod tests {
         (engine, log)
     }
 
-    /// The same, with what the scripts' sounds and particle effects ask of the host.
+    /// The same, with what the scripts' sounds and particle effects ask of the
+    /// host.
     pub(crate) fn engine_with_effects(
         files: &[(&str, &str)],
     ) -> (Engine, Rc<RefCell<Vec<String>>>, Rc<RefCell<Vec<String>>>) {
@@ -1583,8 +1627,8 @@ pub(crate) mod tests {
         );
         assert!(engine.load_global_namespace());
         assert!(!engine.namespace_loaded("alpha"));
-        // Reading a global of a script's name loads the script; one script's functions reach
-        // another's the same way.
+        // Reading a global of a script's name loads the script, and one script's
+        // functions reach another's the same way.
         assert_eq!(engine.run_string("beta.total()").unwrap(), ["15"]);
         assert!(engine.namespace_loaded("alpha") && engine.namespace_loaded("beta"));
         assert_eq!(
@@ -1600,8 +1644,8 @@ pub(crate) mod tests {
                 .unwrap()
                 == ["7", "2"]
         );
-        // A name nothing defines is nil, and remembered; a script that doesn't compile is an
-        // error in the log, and its name stays nil.
+        // A name nothing defines is nil, and remembered. A script that doesn't compile
+        // is an error in the log, and its name stays nil.
         assert_eq!(
             engine.run_string("nothing_at_all, broken").unwrap(),
             ["nil", "nil"]
@@ -1629,7 +1673,8 @@ pub(crate) mod tests {
                 && error.contains("stack traceback:"),
             "{error}"
         );
-        // print and log go to the print handler when there is one, the host's log when not.
+        // `print` and `log` go to the print handler when there is one, and the host's
+        // log when not.
         engine
             .run_string("print(1, \"two\", nil) log(\"three\")")
             .unwrap();

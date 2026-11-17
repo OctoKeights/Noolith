@@ -1,8 +1,9 @@
-//! The scripts' world sounds and particle effects (the port of `ScriptEffects.cpp`; OpenXRay
-//! xrGame: script_sound.cpp, CScriptSound; script_particles.cpp, CScriptParticles):
-//! `sound_object` and `particles_object` keep what the scripts set and have the host play it,
-//! answering for it by the host's handle. As in X-Ray, a script object that goes takes its
-//! sound or effect with it.
+//! The scripts' world sounds and particle effects, the port of
+//! `ScriptEffects.cpp` (OpenXRay xrGame: script_sound.cpp's `CScriptSound` and
+//! script_particles.cpp's `CScriptParticles`). `sound_object` and
+//! `particles_object` keep what the scripts set and have the host play it,
+//! answering for it by the host's handle. As in X-Ray, a script object that
+//! goes takes its sound or effect with it.
 
 use crate::engine::{Host, SoundPlay};
 use crate::engine_class::ScriptClass;
@@ -13,11 +14,11 @@ use crate::state::{Lua, Stack};
 use noolith_data::cpp::f64_to_int;
 use std::rc::Rc;
 
-// ref_sound's play flags (sound_object.looped, s2d, s3d).
+// `ref_sound`'s play flags (`sound_object.looped`, `s2d` and `s3d`).
 const SOUND_LOOPED: i32 = 1;
 const SOUND_2D: i32 = 2;
 
-/// sound_object (CScriptSound).
+/// `sound_object` (`CScriptSound`).
 pub struct SoundObject {
     /// None in a state with no engine.
     host: Option<Rc<dyn Host>>,
@@ -28,7 +29,7 @@ pub struct SoundObject {
 impl ScriptClass for SoundObject {}
 
 impl Drop for SoundObject {
-    /// ~CScriptSound: the sound stops with its script object.
+    /// `~CScriptSound`: the sound stops with its script object.
     fn drop(&mut self) {
         self.end(false);
     }
@@ -49,7 +50,7 @@ impl SoundObject {
         let Some(host) = self.host.clone() else {
             return;
         };
-        // ref_sound::play starts it over.
+        // `ref_sound::play` starts it over.
         self.end(false);
         self.play.looped = flags & SOUND_LOOPED != 0;
         self.play.positioned = flags & SOUND_2D == 0;
@@ -76,7 +77,7 @@ impl SoundObject {
     }
 }
 
-/// particles_object (CScriptParticles).
+/// `particles_object` (`CScriptParticles`).
 pub struct ParticlesObject {
     host: Option<Rc<dyn Host>>,
     effect: String,
@@ -87,7 +88,7 @@ pub struct ParticlesObject {
 impl ScriptClass for ParticlesObject {}
 
 impl Drop for ParticlesObject {
-    /// ~CScriptParticles: the effect goes with its script object.
+    /// `~CScriptParticles`: the effect goes with its script object.
     fn drop(&mut self) {
         if let Some(host) = self.host.as_ref().filter(|_| self.handle != 0) {
             host.remove_particles(self.handle);
@@ -100,7 +101,7 @@ impl ParticlesObject {
         let Some(host) = self.host.clone() else {
             return;
         };
-        // CParticlesObject::Play starts it over; what's out already lives on.
+        // `CParticlesObject::Play` starts it over, and what's out already lives on.
         self.end(true);
         self.handle = host.start_particles(
             &self.effect,
@@ -120,7 +121,7 @@ fn q<T>(_: T) -> String {
     QUIET.to_string()
 }
 
-/// Where the object at `index` is, if it is one of the level's.
+/// Returns where the object at `index` is, if it is one of the level's.
 fn position_of(stack: &Stack, index: i32) -> Option<Fvector> {
     stack
         .with(index, |h: &ObjectHandle| {
@@ -173,8 +174,8 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
         .constant("looped", f64::from(SOUND_LOOPED))
         .constant("s2d", f64::from(SOUND_2D))
         .constant("s3d", 0.0)
-        // (name[, type]): the type (ESoundTypes: st_Effect, ...) only sorts it for the AI's
-        // hearing in X-Ray.
+        // `(name[, type])`: in X-Ray, the type (`ESoundTypes`: `st_Effect`, ...) only
+        // sorts it for the AI's hearing.
         .constructor(|s| {
             Ok(SoundObject {
                 host: s.core().map(|core| core.host_shared()),
@@ -190,7 +191,7 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
     let sound = sound_property!(sound, "min_distance", min_distance);
     let sound = sound_property!(sound, "max_distance", max_distance);
     sound
-        // play(object[, delay[, flags]]): where the object is, unless 2D.
+        // `play(object[, delay[, flags]])`: where the object is, unless 2D.
         .function(
             "play",
             f!(|s| {
@@ -204,7 +205,7 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
                 Ok(0)
             }),
         )
-        // play_at_pos(object, position[, delay[, flags]])
+        // `play_at_pos(object, position[, delay[, flags]])`.
         .function(
             "play_at_pos",
             f!(|s| {
@@ -221,7 +222,8 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
                 Ok(0)
             }),
         )
-        // play_no_feedback(object, flags, delay, position, volume): a copy that plays on by itself.
+        // `play_no_feedback(object, flags, delay, position, volume)`: a copy that plays
+        // on by itself.
         .function(
             "play_no_feedback",
             f!(|s| {
@@ -278,7 +280,7 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
                 Ok(1)
             }),
         )
-        // length(): milliseconds, the tails' included.
+        // `length()`: milliseconds, the tails' included.
         .function(
             "length",
             f!(|s| {
@@ -339,7 +341,8 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
                 handle: 0,
             })
         })
-        // play(): where it was put last (move_to, play_at_pos); play_at_pos: there.
+        // `play()`: where it was put last (`move_to`, `play_at_pos`). `play_at_pos`:
+        // there.
         .function(
             "play",
             f!(|s| {
@@ -359,7 +362,8 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
                 Ok(0)
             }),
         )
-        // move_to(position, velocity): the effect follows (its velocity comes from the move).
+        // `move_to(position, velocity)`: the effect follows, and its velocity comes
+        // from the move.
         .function(
             "move_to",
             f!(|s| {
@@ -420,8 +424,8 @@ pub fn register_effects(lua: &mut Lua) -> Result<(), String> {
                 Ok(1)
             }),
         )
-        // The effect along an animation path (anims\*.anm, CScriptParticlesCustom's motion):
-        // not ported yet, so it stays where it's put.
+        // The effect along an animation path (anims\*.anm, `CScriptParticlesCustom`'s
+        // motion) isn't ported yet, so it stays where it's put.
         .function(
             "load_path",
             f!(|s| {

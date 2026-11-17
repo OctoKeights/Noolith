@@ -1,13 +1,17 @@
-//! The tasks and the news for the scripts (the ports of `ScriptTasks.cpp` and `ScriptNews.cpp`;
-//! OpenXRay xrGame: GameTask_script.cpp, the task functions of script_game_object,
-//! CGameTaskManager's calls into the game; give_news in script_game_object_script3.cpp,
-//! CActor::AddGameNews): the data crate's tasks (`game::tasks`) with the games' functions as
-//! their conditions, the map's spots as their locations and the actor's task callback; the
-//! classes the scripts build tasks with (CGameTask, SGameTaskObjective, the task constants);
-//! `game_object`'s task functions, and its give_game_news in each game's form, kept in the data
+//! The tasks and the news for the scripts, the ports of `ScriptTasks.cpp` and
+//! `ScriptNews.cpp` (OpenXRay xrGame: GameTask_script.cpp, the task functions
+//! of `script_game_object`, `CGameTaskManager`'s calls into the game,
+//! `give_news` in script_game_object_script3.cpp, and `CActor::AddGameNews`).
+//!
+//! They are the data crate's tasks (`game::tasks`) with the games' functions as
+//! their conditions, the map's spots as their locations and the actor's task
+//! callback; the classes the scripts build tasks with (`CGameTask`,
+//! `SGameTaskObjective` and the task constants); and `game_object`'s task
+//! functions, with its `give_game_news` in each game's form, kept in the data
 //! crate's news log.
 //!
-//! The PDA's task page and the HUD's message list over these come with the game's UI.
+//! The PDA's task page and the HUD's message list over these come with the
+//! game's UI.
 
 use crate::alife::Arg;
 use crate::engine::{Core, LogLevel};
@@ -40,8 +44,9 @@ pub struct Tasks {
     news: RefCell<NewsLog>,
 }
 
-/// SGameTaskObjective: one a script made on its own (with the task it named, for its map
-/// location), or one of a task's (the task itself is its own first).
+/// `SGameTaskObjective`: one a script made on its own (with the task it named,
+/// for its map location), or one of a task's (the task itself is its own
+/// first).
 #[derive(Clone)]
 pub enum ObjectiveHandle {
     Own {
@@ -53,7 +58,7 @@ pub enum ObjectiveHandle {
 
 impl ScriptClass for ObjectiveHandle {}
 
-/// CGameTask (an SGameTaskObjective too: its own first objective).
+/// `CGameTask`, an `SGameTaskObjective` too: its own first objective.
 pub struct TaskHandle {
     task: TaskRef,
     root: ObjectiveHandle,
@@ -77,7 +82,7 @@ impl ScriptClass for TaskHandle {
     }
 }
 
-/// task: the constants' class.
+/// `task`: the constants' class.
 pub struct TaskConstants;
 
 impl ScriptClass for TaskConstants {}
@@ -105,7 +110,7 @@ impl ObjectiveHandle {
         }
     }
 
-    /// The id of the task it is of (what a map location is told).
+    /// Returns the id of the task it is of, which a map location is told.
     fn task_id(&self) -> String {
         match self {
             ObjectiveHandle::Own { parent, .. } => parent
@@ -118,7 +123,7 @@ impl ObjectiveHandle {
         }
     }
 
-    /// TaskObjective::CreateMapLocation.
+    /// `TaskObjective::CreateMapLocation`.
     fn create_map_location(&self, host: &mut dyn TaskHost, on_load: bool) {
         if let ObjectiveHandle::Of(task, idx) = self {
             return GameTask::create_map_location(task, *idx, host, on_load);
@@ -137,7 +142,7 @@ impl ObjectiveHandle {
         self.write(|o| o.on_map = true);
     }
 
-    /// TaskObjective::RemoveMapLocations.
+    /// `TaskObjective::RemoveMapLocations`.
     fn remove_map_locations(&self, host: &mut dyn TaskHost, notify: bool) {
         if let ObjectiveHandle::Of(task, idx) = self {
             return GameTask::remove_map_locations(task, *idx, host, notify);
@@ -157,7 +162,7 @@ impl ObjectiveHandle {
         });
     }
 
-    /// TaskObjective::ChangeMapLocation.
+    /// `TaskObjective::ChangeMapLocation`.
     fn change_map_location(&self, host: &mut dyn TaskHost, location: &str, object_id: u16) {
         if let ObjectiveHandle::Of(task, idx) = self {
             return GameTask::change_map_location(task, *idx, host, location, object_id);
@@ -178,8 +183,9 @@ struct ScriptHost<'a> {
 }
 
 impl ScriptHost<'_> {
-    /// The function "namespace.name"(task id); `read` is given the stack with its one result on
-    /// top. `None` if there is no such function or it failed, both told to the log.
+    /// Calls the function "namespace.name"(task id), and gives `read` the stack
+    /// with its one result on top. Returns `None` if there is no such function or
+    /// it failed, both told to the log.
     fn call_function<R>(
         &self,
         name: &str,
@@ -232,7 +238,7 @@ impl TaskHost for ScriptHost<'_> {
     }
 
     fn check(&mut self, function: &str, task_id: &str) -> bool {
-        // Nothing: no; anything but a boolean: yes.
+        // Nothing is no, and anything but a boolean is yes.
         self.call_function(function, task_id, |l| unsafe {
             match lua_type(l, -1) {
                 LUA_TNIL => false,
@@ -311,7 +317,8 @@ impl TaskHost for ScriptHost<'_> {
     }
 
     fn story_object(&mut self, story_name: &str) -> u16 {
-        // The scripts' story_ids table gives the number, the simulator the object.
+        // The scripts' `story_ids` table gives the number, and the simulator the
+        // object.
         let Some(alife) = self.core.alife() else {
             return NO_TASK_OBJECT;
         };
@@ -356,7 +363,8 @@ fn push_or_nil<T: ScriptClass>(core: &Core, value: T) {
 }
 
 impl Core {
-    /// The actor's tasks (CGameTaskManager), their definitions read when first needed.
+    /// Returns the actor's tasks (`CGameTaskManager`), with their definitions read
+    /// when first needed.
     pub fn tasks(&self) -> &TaskManager {
         if !self.tasks.loaded.replace(true) {
             let read = |file: &str| {
@@ -373,8 +381,8 @@ impl Core {
         &self.tasks.manager
     }
 
-    /// A task of the game's definitions given to the actor (CActor::AddGameTask); false if
-    /// there is none or the actor has had it.
+    /// Gives the actor a task of the game's definitions (`CActor::AddGameTask`).
+    /// Returns false if there is none or the actor has had it.
     pub fn give_task(&self, id: &str, time_to_complete_seconds: u32) -> bool {
         self.tasks()
             .give_by_id(
@@ -387,12 +395,13 @@ impl Core {
             .is_some()
     }
 
-    /// The frame of the tasks: every one in progress is checked.
+    /// Runs the frame of the tasks: every one in progress is checked.
     pub fn update_tasks(&self) {
         let manager = self.tasks();
         manager.update(&mut ScriptHost { core: self });
 
-        // The PDA's task page: the active tasks, and the map's locations where their objects are.
+        // The PDA's task page: the active tasks, and the map's locations where their
+        // objects are.
         let Some(game) = self.active_game_ui().filter(|_| self.has_game_ui()) else {
             return;
         };
@@ -458,16 +467,18 @@ impl Core {
         map.set_spots(spots);
     }
 
-    /// The news (the HUD's message list and the PDA's log).
+    /// Returns the news (the HUD's message list and the PDA's log).
     pub fn news(&self) -> &RefCell<NewsLog> {
         &self.tasks.news
     }
 
-    /// The frame of the news: what was given with a delay comes when its time has.
+    /// Runs the frame of the news: what was given with a delay comes when its time
+    /// has.
     pub fn update_news(&self) {
         let (time_global, game_time) = (self.host().time_global(), self.host().game_time());
         self.tasks.news.borrow_mut().update(time_global, game_time);
-        // CActor::AddGameNews: onto the HUD's message list, once the game's UI is up to show it.
+        // `CActor::AddGameNews`: onto the HUD's message list, once the game's UI is up
+        // to show it.
         if self.is_game_ui_active() && self.has_game_ui() {
             let fresh = self.tasks.news.borrow_mut().take_new();
             let game = self.game_ui();
@@ -511,7 +522,7 @@ macro_rules! f {
     };
 }
 
-/// A text of the objective's read, and one set.
+/// A text of the objective's, read and set.
 macro_rules! reads {
     ($field:ident) => {
         f!(|s| {
@@ -540,7 +551,7 @@ macro_rules! adds {
     };
 }
 
-/// SGameTaskObjective's members, which CGameTask has too.
+/// `SGameTaskObjective`'s members, which `CGameTask` has too.
 fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder<'_, T> {
     class
         .function(
@@ -598,7 +609,7 @@ fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder
                 Ok(0)
             }),
         )
-        // Shadow of Chernobyl's name for it
+        // Shadow of Chernobyl's name for it.
         .function(
             "set_object_id",
             f!(|s| {
@@ -663,7 +674,8 @@ fn objective_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder
         .function("add_on_fail_func", adds!(functions_on_fail))
 }
 
-/// Registers `task`, `SGameTaskObjective` and `CGameTask` (`ExportTasks`'s classes).
+/// Registers `task`, `SGameTaskObjective` and `CGameTask` (`ExportTasks`'s
+/// classes).
 pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
     lua.class::<TaskConstants>("task")
         .constant("fail", f64::from(TaskState::FAIL.0))
@@ -674,7 +686,7 @@ pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
         .constant("additional", f64::from(TaskType::ADDITIONAL.0))
         .constant("insignificant", f64::from(TaskType::INSIGNIFICANT.0))
         .register()?;
-    // SGameTaskObjective(task, idx)
+    // `SGameTaskObjective(task, idx)`.
     objective_members(
         lua.class::<ObjectiveHandle>("SGameTaskObjective")
             .constructor(|s| {
@@ -693,13 +705,13 @@ pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
             .base::<ObjectiveHandle>()
             .constructor(|_| Ok(TaskHandle::new(GameTask::new_ref()))),
     )
-    // CGameTask::Load: filled from the game's definitions.
+    // `CGameTask::Load`: filled from the game's definitions.
     .function(
         "load",
         f!(|s| {
             let (core, task) = (core(s)?, task_of(s, 1)?);
             let id = s.string_lenient(2);
-            // (A copy while it is read: the host is asked.)
+            // A copy while it is read, as the host is asked.
             let mut loaded = task.try_borrow().map_err(q)?.clone();
             core.tasks()
                 .load_task(&mut ScriptHost { core }, &mut loaded, &id);
@@ -761,7 +773,7 @@ pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
             Ok(1)
         }),
     )
-    // get_objectives_cnt([without the task itself])
+    // `get_objectives_cnt([without the task itself])`.
     .function(
         "get_objectives_cnt",
         f!(|s| {
@@ -775,9 +787,10 @@ pub fn register_tasks(lua: &mut Lua) -> Result<(), String> {
     .register()
 }
 
-/// give_game_news's forms: Shadow of Chernobyl's (text, texture, rect, delay, show time) with
-/// the icon's rectangle as x, y, width, height; Clear Sky's and Call of Pripyat's (caption,
-/// text, texture, delay, show time[, type]).
+/// `give_game_news`'s forms: Shadow of Chernobyl's (text, texture, rect, delay,
+/// show time), with the icon's rectangle as x, y, width and height, and Clear
+/// Sky's and Call of Pripyat's (caption, text, texture, delay, show time[,
+/// type]).
 fn give_game_news(stack: &mut Stack) -> Result<i32, String> {
     let core = core(stack)?;
     this(stack)?;
@@ -822,11 +835,12 @@ fn give_game_news(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Adds the task and news functions to `game_object` (`ExportTasks`, `ExportNews`).
+/// Adds the task and news functions to `game_object` (`ExportTasks`,
+/// `ExportNews`).
 pub(crate) fn add_tasks(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, ObjectHandle> {
     class
-        // give_task(task, time to complete, check existing[, timer]): the task the scripts made
-        // is the manager's from here on (they go on using it).
+        // `give_task(task, time to complete, check existing[, timer])`: the task the
+        // scripts made is the manager's from here on, and they go on using it.
         .function(
             "give_task",
             f!(|s| {
@@ -893,7 +907,7 @@ pub(crate) fn add_tasks(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
                 Ok(1)
             }),
         )
-        // get_task_state(id[, objective])
+        // `get_task_state(id[, objective])`.
         .function(
             "get_task_state",
             f!(|s| {
@@ -922,7 +936,7 @@ pub(crate) fn add_tasks(class: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'
                 number(s, f64::from(state.0 as i32))
             }),
         )
-        // set_task_state(state, id[, objective])
+        // `set_task_state(state, id[, objective])`.
         .function(
             "set_task_state",
             f!(|s| {
@@ -1069,14 +1083,14 @@ mod tests {
             "{:?}",
             log.borrow()
         );
-        // Its objective's function is asked each frame; then the objective is done.
+        // Its objective's function is asked each frame, and then the objective is done.
         engine.core().update_tasks();
         assert_eq!(took(&mut engine), "");
         engine.lua().run_str("jobs.has = true").unwrap();
         engine.core().update_tasks();
         assert_eq!(took(&mut engine), "task find_thing objective 1 2");
-        // The task's own info portion completes it; its function gives the next task from
-        // inside the manager's call.
+        // The task's own info portion completes it, and its function gives the next
+        // task from inside the manager's call.
         run(&mut engine, "actor:give_info_portion('thing_done')");
         engine.core().update_tasks();
         assert_eq!(
@@ -1142,8 +1156,8 @@ mod tests {
             ]
         );
         assert_eq!(took(&mut engine), "task built objective 0 1");
-        // The task's own place is on the map; the scripts move an objective's there and take
-        // the task's off.
+        // The task's own place is on the map. The scripts move an objective's there and
+        // take the task's off.
         let before: Vec<String> = engine
             .core()
             .map_spots()

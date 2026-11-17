@@ -1,25 +1,32 @@
-//! Meshes in Noolith's own representation, and the .nmesh file the Unreal loader reads (the
-//! port of `Converter/NoolithData/src/Mesh.cpp`).
+//! Meshes in Noolith's own representation, and the .nmesh file the Unreal
+//! loader reads. The port of `Converter/NoolithData/src/Mesh.cpp`.
 //!
-//! All geometry here is already in Unreal space: centimetres, X forward, Y right, Z up
-//! (left-handed, like X-Ray, so triangle winding is unchanged). Use `to_unreal` on X-Ray data.
+//! All geometry here is already in Unreal space: centimetres, X forward, Y
+//! right and Z up (left-handed, like X-Ray, so triangle winding is unchanged).
+//! Please use `to_unreal` on X-Ray data.
 //!
-//! .nmesh layout (little-endian). The Unreal loader (Source/Noolith/NoolithMeshLoader.cpp)
-//! reads the same layout; keep the two in sync and bump NMESH_VERSION on any change.
+//! The .nmesh layout is little-endian. The Unreal loader
+//! (Source/Noolith/NoolithMeshLoader.cpp) reads the same layout, so please keep
+//! the two in sync and bump `NMESH_VERSION` on any change.
 //!
-//!   NmeshHeader                                64 bytes
-//!   NmeshVertex[vertexCount]                   60 bytes each
-//!   NmeshSkin[vertexCount]                     12 bytes each, only if NMESH_FLAG_SKINNED
-//!   u32 indices[indexCount]                    triangle list in X-Ray (Direct3D) winding; the Unreal loader reverses it
-//!   NmeshSection[sectionCount]                 12 bytes each
-//!   materials[materialCount]                   str shader, str textures, u32 blend, u32 flags
-//!   bones[boneCount]                           str name, i32 parent, f32 pos[3], f32 rot[4] (x,y,z,w)
-//!   strings: u16 byte length + bytes
+//! ```text
+//! NmeshHeader                  64 bytes
+//! NmeshVertex[vertexCount]     60 bytes each
+//! NmeshSkin[vertexCount]       12 bytes each, only if NMESH_FLAG_SKINNED
+//! u32 indices[indexCount]      triangle list in X-Ray (Direct3D) winding;
+//!                              the Unreal loader reverses it
+//! NmeshSection[sectionCount]   12 bytes each
+//! materials[materialCount]     str shader, str textures, u32 blend,
+//!                              u32 flags
+//! bones[boneCount]             str name, i32 parent, f32 pos[3],
+//!                              f32 rot[4] (x,y,z,w)
+//! strings: u16 byte length + bytes
+//! ```
 
 use crate::text::{format_g, lower, to_game_bytes};
 use std::collections::BTreeMap;
 
-/// "NMSH"
+/// "NMSH".
 pub const NMESH_MAGIC: u32 = 0x4853_4D4E;
 pub const NMESH_VERSION: u32 = 1;
 pub const NMESH_FLAG_SKINNED: u32 = 1 << 0;
@@ -40,7 +47,8 @@ pub struct Vec3 {
     pub z: f32,
 }
 
-/// X-Ray (metres, X right, Y up, Z forward) -> Unreal (centimetres, X forward, Y right, Z up).
+/// Turns X-Ray (metres, X right, Y up, Z forward) into Unreal (centimetres, X
+/// forward, Y right, Z up).
 pub fn to_unreal(x: f32, y: f32, z: f32) -> Vec3 {
     to_unreal_scaled(x, y, z, 100.0)
 }
@@ -61,19 +69,19 @@ pub fn to_unreal_dir(x: f32, y: f32, z: f32) -> Vec3 {
 pub struct NmeshVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
-    /// xyz + binormal sign in w.
+    /// xyz, with the binormal sign in w.
     pub tangent: [f32; 4],
     pub uv0: [f32; 2],
-    /// Lightmap UV for level geometry, else copy of uv0.
+    /// The lightmap UV for level geometry, or else a copy of uv0.
     pub uv1: [f32; 2],
-    /// RGBA; level geometry: RGB light, A sun/hemi.
+    /// RGBA. For level geometry, RGB is the light and A the sun and hemi.
     pub color: [u8; 4],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NmeshSkin {
     pub bones: [u16; 4],
-    /// Sum 255.
+    /// They sum to 255.
     pub weights: [u8; 4],
 }
 
@@ -84,26 +92,30 @@ pub struct NmeshSection {
     pub material_index: u32,
 }
 
-/// The blend modes the Unreal side has base materials for (it treats every value above 2 as 2
-/// and keeps only Opaque/Masked meshes in Nanite). Additive and multiplying shaders are
-/// Translucent, with MATERIAL_ADDITIVE / MATERIAL_MODULATE saying how X-Ray really blends them.
+/// The blend modes the Unreal side has base materials for. It treats every
+/// value above 2 as 2, and keeps only Opaque and Masked meshes in Nanite.
+/// Additive and multiplying shaders are Translucent, with `MATERIAL_ADDITIVE`
+/// and `MATERIAL_MODULATE` saying how X-Ray really blends them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum BlendMode {
     #[default]
     Opaque = 0,
     /// Alpha test.
     Masked = 1,
-    /// Alpha blend (glass, water), and the additive / multiplying shaders.
+    /// Alpha blend (glass, water), and the additive and multiplying shaders.
     Translucent = 2,
 }
 
 pub const MATERIAL_TWO_SIDED: u32 = 1 << 0;
-/// X-Ray adds it to the frame (D3DBLEND_ONE / SRCALPHA, ONE): glows, light shafts.
+/// X-Ray adds it to the frame (`D3DBLEND_ONE` or `SRCALPHA`, `ONE`): glows,
+/// light shafts.
 pub const MATERIAL_ADDITIVE: u32 = 1 << 1;
-/// X-Ray multiplies the frame by it (D3DBLEND_DESTCOLOR, ...): wallmarks, shadows.
+/// X-Ray multiplies the frame by it (`D3DBLEND_DESTCOLOR`, ...): wallmarks,
+/// shadows.
 pub const MATERIAL_MODULATE: u32 = 1 << 2;
 
-/// How an X-Ray shader blends: a blend mode plus MATERIAL_ADDITIVE / MATERIAL_MODULATE.
+/// How an X-Ray shader blends: a blend mode plus `MATERIAL_ADDITIVE` or
+/// `MATERIAL_MODULATE`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShaderBlend {
     pub blend: BlendMode,
@@ -112,9 +124,10 @@ pub struct ShaderBlend {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MeshMaterial {
-    /// X-Ray shader, e.g. "models\model" or "def_shaders\def_aref".
+    /// The X-Ray shader, such as "models\model" or "def_shaders\def_aref".
     pub shader: String,
-    /// Texture keys, comma-separated, e.g. "textures/wood/wood_board1,levels/zaton/lmap#1_1".
+    /// Texture keys, comma-separated, such as
+    /// "textures/wood/wood_board1,levels/zaton/lmap#1_1".
     pub textures: String,
     pub blend: BlendMode,
     pub flags: u32,
@@ -124,9 +137,9 @@ pub struct MeshMaterial {
 pub struct MeshBone {
     pub name: String,
     pub parent: i32,
-    /// Parent-local, Unreal space.
+    /// Parent-local, in Unreal space.
     pub position: [f32; 3],
-    /// Parent-local quaternion (x, y, z, w), Unreal space.
+    /// A parent-local quaternion (x, y, z, w), in Unreal space.
     pub rotation: [f32; 4],
 }
 
@@ -154,7 +167,7 @@ pub struct Mesh {
 }
 
 impl Mesh {
-    /// Index of an existing identical material, or a new one.
+    /// Returns the index of an existing identical material, or of a new one.
     pub fn add_material(&mut self, material: &MeshMaterial) -> u32 {
         if let Some(index) = self.materials.iter().position(|m| m == material) {
             return index as u32;
@@ -198,7 +211,8 @@ impl Mesh {
         self.flags |= other.flags;
     }
 
-    /// Merges sections that share a material (after `append`) so each material is drawn once.
+    /// Merges sections that share a material (after `append`), so that each
+    /// material is drawn once.
     pub fn merge_sections(&mut self) {
         let mut by_material: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
         for s in &self.sections {
@@ -237,7 +251,8 @@ fn normalize(v: &mut [f32; 3]) {
     }
 }
 
-/// Computes per-vertex tangents from positions, normals and uv0 (for data without tangents).
+/// Computes per-vertex tangents from positions, normals and uv0, for data
+/// without tangents.
 pub fn compute_tangents(mesh: &mut Mesh) {
     let count = mesh.vertices.len();
     let mut tan = vec![0.0f32; count * 3];
@@ -287,13 +302,13 @@ pub fn compute_tangents(mesh: &mut Mesh) {
     for (v, vertex) in mesh.vertices.iter_mut().enumerate() {
         let n = vertex.normal;
         let mut t = [tan[v * 3], tan[v * 3 + 1], tan[v * 3 + 2]];
-        // Gram-Schmidt against the normal
+        // Gram-Schmidt against the normal.
         let d = n[0] * t[0] + n[1] * t[1] + n[2] * t[2];
         for k in 0..3 {
             t[k] -= n[k] * d;
         }
         if t[0] * t[0] + t[1] * t[1] + t[2] * t[2] < 1e-12 {
-            // Any vector perpendicular to the normal
+            // Any vector perpendicular to the normal.
             let flat = n[2].abs() < 0.9;
             let up = [
                 if flat { 0.0 } else { 1.0 },
@@ -319,7 +334,7 @@ pub fn compute_tangents(mesh: &mut Mesh) {
     }
 }
 
-/// Bounding box of all vertices: `(min, max)`.
+/// Returns the bounding box of all vertices: `(min, max)`.
 pub fn compute_bounds(mesh: &Mesh) -> ([f32; 3], [f32; 3]) {
     let empty = mesh.vertices.is_empty();
     let mut min = [if empty { 0.0 } else { f32::MAX }; 3];
@@ -347,7 +362,8 @@ fn put_floats(out: &mut Vec<u8>, values: &[f32]) {
     }
 }
 
-/// A string as the converter's files hold it: u16 byte length, then the bytes.
+/// Writes a string as the converter's files hold it: a u16 byte length, then
+/// the bytes.
 pub(crate) fn put_string(out: &mut Vec<u8>, text: &str) {
     let bytes = to_game_bytes(text);
     let length = bytes.len().min(65535);
@@ -427,13 +443,19 @@ const MASKED: BlendMode = BlendMode::Masked;
 const TRANSLUCENT: BlendMode = BlendMode::Translucent;
 
 /// The games' shaders (shaders.xr), by blender class and its blend setting:
-///  - CBlender_default_aref / CBlender_Vertex_aref ("Alpha-blend": off = alpha test, on = blend);
-///  - CBlender_Tree, CBlender_Detail_Still (R2 draws them alpha-tested: uber_deffer with aref);
-///  - CBlender_LmEbB / CBlender_Model_EbB ("Alpha-Blend": on = blend, off = alpha masks the reflection);
-///  - CBlender_Model ("Use alpha-channel" = alpha blend; model_aref's alpha ref 128 is a cut-out);
-///  - CBlender_Screen_SET / CBlender_Particle ("Blending": SET, BLEND, ADD, MUL, MUL_2X, ALPHA-ADD, ...);
-///  - R2 scripts (gamedata\shaders\r2\*.s) that replace a blender: the light planes are added
-///    (blend.srcalpha, blend.one), water is the reflective water shader.
+/// - `CBlender_default_aref` and `CBlender_Vertex_aref` ("Alpha-blend": off is
+///   alpha test, on is blend).
+/// - `CBlender_Tree` and `CBlender_Detail_Still` (R2 draws them alpha-tested:
+///   `uber_deffer` with aref).
+/// - `CBlender_LmEbB` and `CBlender_Model_EbB` ("Alpha-Blend": on is blend, off
+///   is alpha masking the reflection).
+/// - `CBlender_Model` ("Use alpha-channel" is alpha blend; model_aref's alpha
+///   ref 128 is a cut-out).
+/// - `CBlender_Screen_SET` and `CBlender_Particle` ("Blending": SET, BLEND,
+///   ADD, MUL, MUL_2X, ALPHA-ADD, ...).
+/// - R2 scripts (gamedata\shaders\r2\*.s) that replace a blender: the light
+///   planes are added (blend.srcalpha, blend.one), and water is the reflective
+///   water shader.
 const KNOWN_SHADERS: &[(&str, BlendMode, u32)] = &[
     ("default", OPAQUE, 0),
     ("default_hm", OPAQUE, 0),
@@ -511,14 +533,15 @@ const KNOWN_SHADERS: &[(&str, BlendMode, u32)] = &[
     ("particles\\xdistort", TRANSLUCENT, 0),
 ];
 
-/// How an X-Ray shader ("effects\wallmarkblend") blends: from a table of the games' shaders
-/// (shaders.xr and the R2 .s scripts), and for other names (mods) a guess from the name.
+/// Returns how an X-Ray shader ("effects\wallmarkblend") blends: from a table
+/// of the games' shaders (shaders.xr and the R2 .s scripts), and for other
+/// names (mods), a guess from the name.
 pub fn shader_blend_from_shader(shader: &str) -> ShaderBlend {
     let s = lower(shader).replace('/', "\\");
     if let Some(&(_, blend, flags)) = KNOWN_SHADERS.iter().find(|known| known.0 == s) {
         return ShaderBlend { blend, flags };
     }
-    // A shader the games don't have (mods): guess from the name.
+    // A shader the games don't have (mods): a guess from the name.
     if s.contains("wallmark") || s.contains("wmark") {
         return ShaderBlend {
             blend: TRANSLUCENT,
@@ -578,17 +601,19 @@ pub fn blend_mode_from_shader(shader: &str) -> BlendMode {
     shader_blend_from_shader(shader).blend
 }
 
-/// Binary glTF 2.0 (.glb) for inspection in Blender or an image viewer. Geometry, uv0 and one
-/// material per texture name; no textures embedded, no skinning. Converts Unreal space back to
-/// glTF conventions (metres, Y up, right-handed).
+/// Writes binary glTF 2.0 (.glb) for inspection in Blender or an image viewer:
+/// geometry, uv0 and one material per texture name, with no textures embedded
+/// and no skinning. Converts Unreal space back to glTF conventions (metres, Y
+/// up, right-handed).
 pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
-    // Buffer: positions, normals, uv0, then indices per section.
+    // The buffer: positions, normals and uv0, then indices per section.
     let mut bin: Vec<u8> = Vec::new();
     let count = mesh.vertices.len();
     let mut min = [f32::MAX; 3];
     let mut max = [f32::MIN; 3];
     for v in &mesh.vertices {
-        // Unreal (cm, X fwd, Y right, Z up, left-handed) -> X-Ray -> glTF (m, Y up, right-handed: z negated)
+        // Unreal (cm, X forward, Y right, Z up, left-handed) to X-Ray to glTF (m, Y up,
+        // right-handed: z negated).
         let p = [
             v.position[1] / 100.0,
             v.position[2] / 100.0,
@@ -623,7 +648,7 @@ pub fn write_glb(mesh: &Mesh) -> Vec<u8> {
         };
         let mut t = 0u32;
         while t + 2 < s.index_count {
-            // Mirroring z flips handedness, so reverse winding.
+            // Mirroring z flips handedness, so the winding is reversed.
             for corner in [index(t), index(t + 2), index(t + 1)] {
                 put_u32(&mut bin, corner);
             }
@@ -733,7 +758,8 @@ mod tests {
 
     #[test]
     fn position_xray_to_unreal() {
-        // X-Ray (x right, y up, z forward, metres) -> Unreal (X forward, Y right, Z up, cm)
+        // X-Ray (x right, y up, z forward, metres) to Unreal (X forward, Y right, Z up,
+        // cm).
         assert_eq!(
             to_unreal(1.0, 2.0, 3.0),
             Vec3 {
@@ -837,7 +863,8 @@ mod tests {
     fn nmesh_size_and_layout() {
         let mesh = triangle("");
         let data = write_nmesh(&mesh);
-        // (The C++ test's mesh: a triangle, one section, one material with empty strings.)
+        // The C++ test's mesh: a triangle, one section and one material with empty
+        // strings.
         let mut plain = mesh.clone();
         plain.materials[0].textures.clear();
         assert_eq!(
@@ -846,7 +873,8 @@ mod tests {
         );
         assert_eq!(&data[..4], b"NMSH");
         assert_eq!(u32::from_le_bytes(data[12..16].try_into().unwrap()), 3); // vertices
-                                                                             // Bounds: min (0, 0, 0), max (100, 100, 0).
+
+        // Bounds: min (0, 0, 0) and max (100, 100, 0).
         assert_eq!(f32::from_le_bytes(data[44..48].try_into().unwrap()), 100.0);
         assert_eq!(compute_bounds(&Mesh::default()), ([0.0; 3], [0.0; 3]));
         assert_eq!(mesh.triangle_count(), 1);
@@ -900,7 +928,7 @@ mod tests {
         assert!(write_nmesh(&mesh)[8] & 1 == 1); // skinned
 
         compute_tangents(&mut mesh);
-        // u runs along X, v along Y, the normal is Z: tangent +X, binormal sign +.
+        // u runs along X, v along Y and the normal is Z: tangent +X, binormal sign +.
         assert_eq!(mesh.vertices[0].tangent, [1.0, 0.0, 0.0, 1.0]);
         // A vertex no triangle uses still gets a tangent perpendicular to its normal.
         let mut lone = Mesh::default();

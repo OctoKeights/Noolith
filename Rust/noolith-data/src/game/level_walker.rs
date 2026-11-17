@@ -1,23 +1,26 @@
-//! A person or monster walking on its level (the port of
-//! `Converter/NoolithData/src/Game/LevelWalker.cpp`; X-Ray's CMovementManager with a level path
-//! and a detail path, much simplified): the way to a point found on the level graph (level.ai)
-//! with A*, its corners cut wherever the straight line stays on linked cells, then walked at a
-//! speed with the ground's height from the cells' planes, turning towards where it goes. X-Ray
-//! space.
+//! A person or monster walking on its level. The port of
+//! `Converter/NoolithData/src/Game/LevelWalker.cpp` (X-Ray's `CMovementManager`
+//! with a level path and a detail path, much simplified).
+//!
+//! The way to a point is found on the level graph (level.ai) with A*, with its
+//! corners cut wherever the straight line stays on linked cells. It is then
+//! walked at a speed, with the ground's height from the cells' planes, turning
+//! towards where it goes. X-Ray space.
 
 use crate::ai_graph::{LevelGraph, INVALID_VERTEX};
 use crate::cpp::{max_f32, to_int};
 use crate::text::clamp_f32;
 
 const PI: f32 = 3.141_592_7;
-/// metres of height between neighbouring samples of a straight line
+/// The metres of height between neighbouring samples of a straight line.
 const MAX_STEP: f32 = 1.0;
 
 fn linked(graph: &LevelGraph, a: u32, b: u32) -> bool {
     graph.vertices()[a as usize].links.contains(&b)
 }
 
-/// Neighbours, or one cell apart diagonally through a neighbour linked to both.
+/// Returns whether two cells are neighbours, or one cell apart diagonally
+/// through a neighbour linked to both.
 fn adjacent(graph: &LevelGraph, a: u32, b: u32) -> bool {
     if a == b || linked(graph, a, b) {
         return true;
@@ -28,7 +31,8 @@ fn adjacent(graph: &LevelGraph, a: u32, b: u32) -> bool {
         .any(|&link| graph.valid_vertex_id(link) && linked(graph, link, b))
 }
 
-/// The vertex under a point at about the height y (the floor below a metre over it).
+/// Returns the vertex under a point at about the height y (the floor below a
+/// metre over it).
 fn vertex_under(graph: &LevelGraph, x: f32, y: f32, z: f32) -> u32 {
     graph.vertex_id(&[x, y + 1.0, z])
 }
@@ -46,7 +50,7 @@ fn angle_difference(from: f32, to: f32) -> f32 {
 
 #[derive(Clone, Debug)]
 pub struct LevelWalker {
-    /// corners, the last one the target
+    /// The corners, with the last one the target.
     points: Vec<[f32; 3]>,
     next: usize,
     position: [f32; 3],
@@ -67,8 +71,8 @@ impl Default for LevelWalker {
 }
 
 impl LevelWalker {
-    /// True when the straight line from a to b stays on cells linked to each other, without
-    /// steps over a metre.
+    /// Returns true when the straight line from a to b stays on cells linked to
+    /// each other, without steps over a metre.
     pub fn straight(graph: &LevelGraph, from_vertex: u32, a: &[f32; 3], b: &[f32; 3]) -> bool {
         if !graph.valid_vertex_id(from_vertex) {
             return false;
@@ -96,8 +100,8 @@ impl LevelWalker {
         true
     }
 
-    /// Where it stands (X-Ray space; put on the graph's ground) and which way it faces (X-Ray's
-    /// heading, radians).
+    /// Sets where it stands (X-Ray space, put on the graph's ground) and which way
+    /// it faces (X-Ray's heading, radians).
     pub fn place(&mut self, graph: &LevelGraph, p: &[f32; 3], heading: f32) {
         self.points.clear();
         self.next = 0;
@@ -109,9 +113,10 @@ impl LevelWalker {
         }
     }
 
-    /// The way to a point (with its level vertex, `INVALID_VERTEX` to look it up). False if
-    /// there is none within `max_visited` cells (60,000 is the usual bound; it stays where it
-    /// is). A target where it stands already is reached.
+    /// Finds the way to a point (with its level vertex, or `INVALID_VERTEX` to look
+    /// it up). Returns false if there is none within `max_visited` cells (60,000 is
+    /// the usual bound), and it stays where it is. A target where it stands already
+    /// is reached.
     pub fn go_to(
         &mut self,
         graph: &LevelGraph,
@@ -135,8 +140,8 @@ impl LevelWalker {
             return false;
         }
 
-        // The cells' centres, the last one the target itself; then the corners only: from each
-        // corner as far along as a straight line goes.
+        // The cells' centres, with the last one the target itself. Then the corners
+        // only: from each corner, as far along as a straight line goes.
         let mut centres: Vec<[f32; 3]> = Vec::with_capacity(path.len());
         let mut centre_vertices: Vec<u32> = Vec::with_capacity(path.len());
         for &id in path.iter().take(path.len() - 1).skip(1) {
@@ -174,8 +179,8 @@ impl LevelWalker {
         self.next = 0;
     }
 
-    /// Walks on for `seconds` at `speed` (m/s), turning at `turn_speed` (radians/s; 4 is the
-    /// usual).
+    /// Walks on for `seconds` at `speed` (m/s), turning at `turn_speed` (radians/s;
+    /// 4 is the usual).
     pub fn update(&mut self, graph: &LevelGraph, seconds: f32, speed: f32, turn_speed: f32) {
         let mut distance = max_f32(0.0, seconds * speed);
         while distance > 0.0 && self.next < self.points.len() {
@@ -223,12 +228,12 @@ impl LevelWalker {
         self.heading
     }
 
-    /// Its level vertex (`INVALID_VERTEX` off the graph).
+    /// Returns its level vertex (`INVALID_VERTEX` off the graph).
     pub fn vertex(&self) -> u32 {
         self.vertex
     }
 
-    /// The corners of the way still to walk.
+    /// Returns the corners of the way still to walk.
     pub fn corners_left(&self) -> usize {
         self.points.len() - self.next
     }
@@ -238,8 +243,9 @@ impl LevelWalker {
 mod tests {
     use super::*;
 
-    /// The walker's part of `TestAiGraphs` of the C++ tests: 3 x 3 cells of a metre, the middle
-    /// one a hole. Straight lines only over linked cells, round the hole, to the point.
+    /// The walker's part of the C++ tests' `TestAiGraphs`: 3 x 3 cells of a metre,
+    /// with the middle one a hole. Straight lines only over linked cells, round the
+    /// hole, to the point.
     #[test]
     fn walking() {
         let level = LevelGraph::read(&crate::ai_graph::tests::level_file()).unwrap();

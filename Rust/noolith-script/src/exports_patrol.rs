@@ -1,7 +1,7 @@
-//! The patrol paths as the scripts see them (the port of `ScriptPatrol.cpp`; OpenXRay
-//! xrAICore/Navigation/PatrolPath: CPatrolPathParams, exported as "patrol"): a path of all.spawn
-//! by name, its points' positions, names, flags, level and game vertices;
-//! `level.patrol_path_exists`.
+//! The patrol paths as the scripts see them, the port of `ScriptPatrol.cpp`
+//! (OpenXRay xrAICore/Navigation/PatrolPath's `CPatrolPathParams`, exported as
+//! "patrol"): a path of all.spawn by name, with its points' positions, names,
+//! flags and level and game vertices, and `level.patrol_path_exists`.
 
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ScriptClass;
@@ -14,13 +14,14 @@ use noolith_data::game::all_spawn::{AllSpawn, PatrolPath};
 use std::rc::Rc;
 
 impl Core {
-    /// The game's all.spawn, once a game is started.
+    /// Returns the game's all.spawn, once a game is started.
     pub fn spawn(&self) -> Option<Rc<AllSpawn>> {
         self.all_spawn.borrow().clone()
     }
 }
 
-/// CPatrolPathParams: a path by its name (none: every answer is the empty one).
+/// `CPatrolPathParams`: a path by its name. With none, every answer is the
+/// empty one.
 pub struct ScriptPatrol {
     spawn: Option<Rc<AllSpawn>>,
     name: String,
@@ -34,7 +35,8 @@ impl ScriptPatrol {
     }
 }
 
-/// The path of the patrol at 1 and the point the argument at 2 names, if the path has it.
+/// Gives `f` the path of the patrol at 1 and the point the argument at 2 names,
+/// if the path has it.
 fn point<R>(stack: &Stack, f: impl FnOnce(Option<(&PatrolPath, usize)>) -> R) -> Result<R, String> {
     let index = f64_to_u32(stack.number_lenient(2)) as usize;
     stack
@@ -64,8 +66,9 @@ macro_rules! f {
 /// Registers `patrol` and `level.patrol_path_exists` (`ExportPatrol`).
 pub fn register_patrol(lua: &mut Lua) -> Result<(), String> {
     lua.class::<ScriptPatrol>("patrol")
-        // start: eStartFirst .. eStartNext; stop: eRouteStop, eRouteContinue (both enums' values
-        // are the class's, the later of a name winning as luabind's do)
+        // start: `eStartFirst` .. `eStartNext`; stop: `eRouteStop` and
+        // `eRouteContinue`. Both enums' values are the class's, and the later of a name
+        // wins, as luabind's do.
         .constant("start", 0.0)
         .constant("nearest", 2.0)
         .constant("custom", 3.0)
@@ -74,8 +77,8 @@ pub fn register_patrol(lua: &mut Lua) -> Result<(), String> {
         .constant("continue", 1.0)
         .constant("dummy", -1.0)
         .constructor(|stack| {
-            // (The start, the route, whether it is random and the point it starts at don't matter
-            // to a path's own points.)
+            // The start, the route, whether it is random and the point it starts at don't
+            // matter to a path's own points.
             let name = stack.string_lenient(2);
             let spawn = stack.core().and_then(Core::spawn);
             let patrol = ScriptPatrol { spawn, name };

@@ -1,11 +1,15 @@
-//! Anomalies (the port of `Converter/NoolithData/src/Game/Anomaly.cpp`; OpenXRay xrGame:
-//! CCustomZone and its kinds CMosquitoBald, CBaseGraviZone/CMincer, CRadioactiveZone,
-//! CVisualZone/CHairsZone, CAmebaZone, CTorridZone, CNoGravityZone, CZoneCampfire, and
-//! CZoneEffector): a zone's settings from its section, its states (idle, awaking, blowout,
-//! accumulate, disabled), the objects in it (entering, staying, leaving) and what it does to
-//! them. The front end says what is near a zone each frame and shows or applies what comes out
-//! (hits, pulls, lifts, particles, sounds, lights, artefacts thrown out). X-Ray space (metres,
-//! y up) throughout.
+//! Anomalies. The port of `Converter/NoolithData/src/Game/Anomaly.cpp`
+//! (OpenXRay xrGame: `CCustomZone` and its kinds `CMosquitoBald`,
+//! `CBaseGraviZone`/`CMincer`, `CRadioactiveZone`, `CVisualZone`/`CHairsZone`,
+//! `CAmebaZone`, `CTorridZone`, `CNoGravityZone` and `CZoneCampfire`, and
+//! `CZoneEffector`).
+//!
+//! It has a zone's settings from its section, its states (idle, awaking,
+//! blowout, accumulate, disabled), the objects in it (entering, staying,
+//! leaving) and what it does to them. The front end says what is near a zone
+//! each frame, and shows or applies what comes out (hits, pulls, lifts,
+//! particles, sounds, lights, artefacts thrown out). X-Ray space (metres, y up)
+//! throughout.
 
 use crate::cpp::{max_f32, min_f32, to_u32};
 use crate::game::combat::{hit_type_from_name, random_float, Hit, HitType};
@@ -13,38 +17,41 @@ use crate::game::server_entities::{SpawnShape, SpawnShapeType, ZoneEntity, ZoneS
 use crate::ini::{get_item, item_count, Ini};
 use crate::text::{atof, clamp_f32, strtol, strtoul};
 
-/// SMALL_OBJECT_RADIUS
+/// `SMALL_OBJECT_RADIUS`.
 const SMALL_OBJECT_RADIUS: f32 = 0.6;
-/// EPS
+/// `EPS`.
 const EPS: f32 = 0.00001;
-/// EPS_L
+/// `EPS_L`.
 const EPS_L: f32 = 0.001;
-/// OVL_TIME
+/// `OVL_TIME`.
 const CAMPFIRE_FADE: u32 = 3000;
-/// What X-Ray does each frame (secondary hits, a mincer's hits and pulls, an ameba's hits) is
-/// scaled to a frame of a 60 fps game here, so it doesn't hit harder at a higher frame rate.
+/// What X-Ray does each frame (secondary hits, a mincer's hits and pulls, an
+/// ameba's hits) is scaled to a frame of a 60 fps game here, so that it doesn't
+/// hit harder at a higher frame rate.
 const REFERENCE_FRAME_MS: f32 = 1000.0 / 60.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ZoneKind {
-    /// CCustomZone: states only
+    /// `CCustomZone`: states only.
     #[default]
     Custom,
-    /// electra, burner, acid mine, springboard...: hits at the blowout (CMosquitoBald)
+    /// Electra, burner, acid mine, springboard, ...: hits at the blowout
+    /// (`CMosquitoBald`).
     MosquitoBald,
-    /// gravitational mines: pull, lift, tear (CMincer)
+    /// Gravitational mines: pull, lift and tear (`CMincer`).
     Mincer,
-    /// radiation and psy fields: a steady dose (CRadioactiveZone)
+    /// Radiation and psy fields: a steady dose (`CRadioactiveZone`).
     Radioactive,
-    /// burning fuzz, rusty hair: a model that lashes out at movement (CHairsZone)
+    /// Burning fuzz and rusty hair: a model that lashes out at movement
+    /// (`CHairsZone`).
     Hairs,
-    /// a model that slows and hits (CAmebaZone)
+    /// A model that slows and hits (`CAmebaZone`).
     Ameba,
-    /// a fireball moving along a path (CTorridZone)
+    /// A fireball moving along a path (`CTorridZone`).
     Torrid,
-    /// no gravity inside (CNoGravityZone)
+    /// No gravity inside (`CNoGravityZone`).
     NoGravity,
-    /// a campfire, turned on and off by scripts (CZoneCampfire)
+    /// A campfire, turned on and off by scripts (`CZoneCampfire`).
     Campfire,
 }
 
@@ -72,7 +79,7 @@ const CLASSES: [(&str, ZoneKind, ZoneEntity); 21] = [
     ("Z_CFIRE", ZoneKind::Campfire, ZoneEntity::Anomalous),
 ];
 
-/// Without the spaces, tabs and quotes round it.
+/// Returns the text without the spaces, tabs and quotes round it.
 fn trim(text: &str) -> &str {
     text.trim_matches(|c| c == ' ' || c == '\t' || c == '"')
 }
@@ -143,7 +150,7 @@ fn random_hit_direction() -> [f32; 3] {
     out
 }
 
-/// Fvector::random_dir
+/// `Fvector::random_dir`.
 fn random_direction() -> [f32; 3] {
     let z = random_float(-1.0, 1.0);
     // The C++ writes 6.2831853f, which is the same float.
@@ -160,8 +167,8 @@ fn by_size<'a>(small: &'a str, big: &'a str, radius: f32) -> &'a str {
     }
 }
 
-/// A section's class ("ZS_MBALD", "Z_MINCER", ...): the zone kind and its server class. `None`
-/// if it's not an anomaly.
+/// Returns a section's class ("ZS_MBALD", "Z_MINCER", ...) as the zone kind and
+/// its server class, or `None` if it's not an anomaly.
 pub fn zone_kind_of(clsid: &str) -> Option<(ZoneKind, ZoneEntity)> {
     let c = trim(clsid).to_ascii_uppercase();
     CLASSES
@@ -180,17 +187,18 @@ pub enum ZoneState {
     Disabled,
 }
 
-/// What a zone's section says (CCustomZone::Load, net_Spawn, and the kinds' Load). Times in ms.
+/// What a zone's section says (`CCustomZone::Load`, `net_Spawn`, and the kinds'
+/// `Load`). Times are in ms.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ZoneSettings {
     pub kind: ZoneKind,
     pub section: String,
 
-    /// an object that's not alive is left alone after this long in the zone
+    /// An object that's not alive is left alone after this long in the zone.
     pub disable_hit_time: i32,
-    /// the same for small ones
+    /// The same, for small ones.
     pub disable_hit_time_small: i32,
-    /// its idle particles stop after this long
+    /// Its idle particles stop after this long.
     pub disable_idle_time: i32,
     pub hit_impulse_scale: f32,
     pub effective_radius: f32,
@@ -198,7 +206,7 @@ pub struct ZoneSettings {
     pub ignore_non_alive: bool,
     pub ignore_small: bool,
     pub ignore_artefacts: bool,
-    /// idle (none), awaking, blowout, accumulate
+    /// Idle (none), awaking, blowout and accumulate.
     pub state_time: [i32; 4],
     pub blowout_once: bool,
 
@@ -216,17 +224,17 @@ pub struct ZoneSettings {
     pub entrance_particles_big: String,
     pub hit_particles_small: String,
     pub hit_particles_big: String,
-    /// on the objects inside
+    /// On the objects inside.
     pub idle_object_particles_small: String,
     pub idle_object_particles_big: String,
     pub idle_object_particles_dont_stop: bool,
     pub bolt_entrance_particles: String,
 
-    /// the effector's section
+    /// The effector's section.
     pub postprocess: String,
-    /// its .ppe
+    /// Its .ppe.
     pub postprocess_file: String,
-    /// parts of the zone's radius
+    /// In parts of the zone's radius.
     pub postprocess_radius_min: f32,
     pub postprocess_radius_max: f32,
 
@@ -243,7 +251,7 @@ pub struct ZoneSettings {
     pub blowout_light: bool,
     pub light_color: [f32; 3],
     pub light_range: f32,
-    /// in s
+    /// In seconds.
     pub light_time: f32,
     pub light_height: f32,
 
@@ -251,7 +259,7 @@ pub struct ZoneSettings {
     pub idle_light_range: f32,
     pub idle_light_range_delta: f32,
     pub idle_light_height: f32,
-    /// lanims.xr
+    /// lanims.xr.
     pub idle_light_animation: String,
     pub idle_light_shadow: bool,
     pub idle_light_volumetric: bool,
@@ -262,16 +270,16 @@ pub struct ZoneSettings {
     pub artefact_born_sound: String,
     pub throw_out_power: f32,
     pub artefact_spawn_height: f32,
-    /// section, probability (normalised)
+    /// Section and probability (normalised).
     pub artefacts: Vec<(String, f32)>,
 
     pub secondary_hit: bool,
     pub secondary_hit_power: f32,
-    /// -1: the spawn's power
+    /// -1 for the spawn's power.
     pub max_start_power: f32,
     pub attenuation: f32,
 
-    // CBaseGraviZone
+    // `CBaseGraviZone`.
     pub throw_in_impulse: f32,
     pub throw_in_impulse_alive: f32,
     pub throw_in_atten: f32,
@@ -281,20 +289,20 @@ pub struct ZoneSettings {
     pub tele_pause: u32,
     pub tele_particles_small: String,
     pub tele_particles_big: String,
-    // CMincer
+    // `CMincer`.
     pub tearing_particles: String,
     pub torn_particles: String,
     pub tearing_sound: String,
     pub throw_out_impulse: f32,
     pub actor_blowout_radius_percent: f32,
-    // CHairsZone
+    // `CHairsZone`.
     pub min_speed_to_react: f32,
-    // CVisualZone
+    // `CVisualZone`.
     pub attack_animation_start: u32,
     pub attack_animation_end: u32,
-    // CAmebaZone
+    // `CAmebaZone`.
     pub max_velocity_in_zone: f32,
-    // CZoneCampfire
+    // `CZoneCampfire`.
     pub disabled_particles: String,
     pub enabling_particles: String,
     pub disabled_sound: String,
@@ -396,7 +404,8 @@ impl Default for ZoneSettings {
 }
 
 impl ZoneSettings {
-    /// False if there is no such section. What the section leaves out keeps the value it had.
+    /// Reads a zone's section. Returns false if there is no such section. What the
+    /// section leaves out keeps the value it had.
     pub fn load(&mut self, ini: &Ini, section: &str, kind: ZoneKind) -> bool {
         if !ini.section_exist(section) {
             return false;
@@ -590,26 +599,26 @@ impl ZoneSettings {
 /// Something near a zone, as the front end sees it this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoneObject {
-    /// the front end's own id for it
+    /// The front end's own id for it.
     pub id: u32,
-    /// Position(): a character's feet
+    /// `Position()`: a character's feet.
     pub position: [f32; 3],
-    /// Center(): the middle of its model
+    /// `Center()`: the middle of its model.
     pub centre: [f32; 3],
-    /// Radius()
+    /// `Radius()`.
     pub radius: f32,
-    /// kg
+    /// In kg.
     pub mass: f32,
-    /// m/s
+    /// In m/s.
     pub speed: f32,
-    /// a person or a monster (CEntityAlive), alive or dead
+    /// True for a person or a monster (`CEntityAlive`), alive or dead.
     pub creature: bool,
     pub alive: bool,
-    /// the player
+    /// True for the player.
     pub actor: bool,
     pub artefact: bool,
     pub bolt: bool,
-    /// has a physics body to push (a skeleton's bodies, an item's)
+    /// True if it has a physics body to push (a skeleton's bodies, an item's).
     pub physics: bool,
 }
 
@@ -632,15 +641,16 @@ impl Default for ZoneObject {
     }
 }
 
-/// A hit for an object in the zone: power, type, direction, impulse (for the body).
+/// A hit for an object in the zone: power, type, direction and impulse (for the
+/// body).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ZoneHit {
     pub id: u32,
     pub hit: Hit,
 }
 
-/// Pulled toward the zone: a living creature moves (velocity, m/s, added to its own this
-/// frame), a body is pushed (impulse).
+/// Pulled toward the zone: a living creature moves (a velocity in m/s, added to
+/// its own this frame), and a body is pushed (an impulse).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ZonePull {
     pub id: u32,
@@ -657,8 +667,8 @@ pub enum ZoneLiftKind {
     Throw,
 }
 
-/// Telekinesis: a body lifted toward a point (time: for how long, ms), released, or thrown out
-/// (impulse along direction).
+/// Telekinesis: a body lifted toward a point (`time`: for how long, in ms),
+/// released, or thrown out (an impulse along `direction`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ZoneLift {
     pub kind: ZoneLiftKind,
@@ -670,7 +680,7 @@ pub struct ZoneLift {
     pub impulse: f32,
 }
 
-/// Particles and a sound, once: at a place, or on an object (object != 0).
+/// Particles and a sound, once: at a place, or on an object (`object` != 0).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ZoneEffect {
     pub particles: String,
@@ -687,7 +697,8 @@ pub struct ZoneObjectParticles {
     pub start: bool,
 }
 
-/// An artefact thrown out at the blowout (CCustomZone::BornArtefact / ThrowOutArtefact).
+/// An artefact thrown out at the blowout (`CCustomZone::BornArtefact`,
+/// `ThrowOutArtefact`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ZoneArtefact {
     pub section: String,
@@ -698,7 +709,8 @@ pub struct ZoneArtefact {
     pub sound: String,
 }
 
-/// A no-gravity zone: gravity off for an object inside, on again once it's out.
+/// A no-gravity zone: gravity off for an object inside, and on again once it's
+/// out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ZoneGravity {
     pub id: u32,
@@ -725,13 +737,14 @@ pub struct ZoneFrame {
     pub speed_limits: Vec<ZoneSpeedLimit>,
     pub entered: Vec<u32>,
     pub left: Vec<u32>,
-    /// a visual zone's model: the cycle to play now ("" = as it is)
+    /// A visual zone's model: the cycle to play now ("" to leave it as it is).
     pub animation: String,
-    /// switched on or off: its idle particles, sound and light follow enabled()
+    /// True when it was switched on or off. Its idle particles, sound and light
+    /// follow `enabled()`.
     pub idle_changed: bool,
-    /// the weather's wind strength while its blowout wind blows (-1: no change)
+    /// The weather's wind strength while its blowout wind blows (-1 for no change).
     pub wind: f32,
-    /// the wind goes back to what it was
+    /// True when the wind goes back to what it was.
     pub wind_stopped: bool,
     pub blowout_light_started: bool,
     pub state_changed: bool,
@@ -786,12 +799,12 @@ impl ZoneFrame {
 struct Info {
     id: u32,
     object: ZoneObject,
-    /// ms
+    /// In ms.
     time_in_zone: u32,
     small: bool,
     non_alive: bool,
     ignore: bool,
-    /// s (radioactive zones)
+    /// In seconds (radioactive zones).
     time_affected: f32,
     tele: bool,
     torn: bool,
@@ -822,24 +835,24 @@ pub struct Zone {
     shapes: Vec<SpawnShape>,
     startup_animation: String,
     attack_animation: String,
-    /// this frame against a 60 fps one (what X-Ray does each frame)
+    /// This frame against a 60 fps one (what X-Ray does each frame).
     frame_scale: f32,
     frame_number: u32,
-    /// AffectObjects once a frame
+    /// `AffectObjects` once a frame.
     affect_frame: u32,
-    /// rows i, j, k, c
+    /// Rows i, j, k and c.
     xform: [f32; 12],
-    /// local
+    /// Local.
     sphere_centre: [f32; 3],
     sphere_radius: f32,
     max_power: f32,
     state: ZoneState,
     state_time: i32,
     previous_state_time: i32,
-    /// ms since setup
+    /// The ms since setup.
     time_global: u64,
     ms_remainder: f32,
-    /// something not ignored is inside
+    /// True if something not ignored is inside.
     active: bool,
     inside: Vec<Info>,
     use_on_off: bool,
@@ -847,15 +860,16 @@ pub struct Zone {
     time_to_disable: u32,
     time_shift: u32,
     last_blowout_update: bool,
-    /// ms of time_global when the blowout light is out
+    /// The ms of `time_global` when the blowout light is out.
     light_time_left: f32,
     wind_active: bool,
     distance_to_camera: f32,
     tele_time: u32,
-    /// artefacts waiting in the zone
+    /// Artefacts waiting in the zone.
     prefetched: Vec<String>,
     turned_on: bool,
-    /// campfire: when its fade ends (ms of time_global), 0 = not fading
+    /// For a campfire, when its fade ends (ms of `time_global`), or 0 for not
+    /// fading.
     turn_time: u64,
 }
 
@@ -897,11 +911,11 @@ impl Default for Zone {
 }
 
 impl Zone {
-    // ---- setup and geometry ----
+    // ---- Setup and geometry ----
 
-    /// The zone of a spawn: its section's settings, the spawn's shapes and power, placed at
-    /// position with angles (X-Ray o_Angle, radians). False if the section isn't a zone the game
-    /// can use.
+    /// Sets up the zone of a spawn: its section's settings, and the spawn's shapes
+    /// and power, placed at `position` with `angles` (X-Ray's `o_Angle`, radians).
+    /// Returns false if the section isn't a zone the game can use.
     pub fn setup(
         &mut self,
         ini: &Ini,
@@ -918,7 +932,7 @@ impl Zone {
         self.startup_animation = spawn.startup_animation.clone();
         self.attack_animation = spawn.attack_animation.clone();
 
-        // XFORM: Fmatrix::setXYZ(angles) = setHPB(y, x, z), then the position.
+        // `XFORM`: `Fmatrix::setXYZ(angles)` = `setHPB(y, x, z)`, then the position.
         let (h, p, b) = (angles[1], angles[0], angles[2]);
         let (sh, ch, sp, cp, sb, cb) = (h.sin(), h.cos(), p.sin(), p.cos(), b.sin(), b.cos());
         let (cc, cs, sc, ss) = (ch * cb, ch * sb, sh * cb, sh * sb);
@@ -937,7 +951,8 @@ impl Zone {
             position[2],
         ];
 
-        // CCF_Shape::ComputeBounds: one sphere is its own bounds, anything else the sphere around their box.
+        // `CCF_Shape::ComputeBounds`: one sphere is its own bounds, and anything else
+        // the sphere around their box.
         if self.shapes.len() == 1 && self.shapes[0].kind == SpawnShapeType::Sphere {
             self.sphere_centre
                 .copy_from_slice(&self.shapes[0].sphere[..3]);
@@ -1004,7 +1019,7 @@ impl Zone {
         self.prefetched.clear();
         self.turned_on = true;
         self.turn_time = 0;
-        // An artefact waits in the zone for its blowout (PrefetchArtefacts).
+        // An artefact waits in the zone for its blowout (`PrefetchArtefacts`).
         if self.settings.spawn_artefacts && !self.settings.artefacts.is_empty() {
             let pick = random_float(0.0, 1.0 - EPS_L);
             let mut threshold = 0.0f32;
@@ -1042,7 +1057,7 @@ impl Zone {
         [self.xform[9], self.xform[10], self.xform[11]]
     }
 
-    /// The radius of the sphere around its collision form (Radius()).
+    /// Returns the radius of the sphere around its collision form (`Radius()`).
     pub fn radius(&self) -> f32 {
         self.sphere_radius
     }
@@ -1051,12 +1066,12 @@ impl Zone {
         self.max_power
     }
 
-    /// A visual zone's model cycles (from its spawn): the one it idles in.
+    /// Returns a visual zone's model cycle (from its spawn) that it idles in.
     pub fn startup_animation(&self) -> &str {
         &self.startup_animation
     }
 
-    /// The one it lashes out with.
+    /// Returns the one it lashes out with.
     pub fn attack_animation(&self) -> &str {
         &self.attack_animation
     }
@@ -1069,7 +1084,7 @@ impl Zone {
         self.turned_on
     }
 
-    /// The time since it was set up (s).
+    /// Returns the time since it was set up, in seconds.
     pub fn time(&self) -> f32 {
         self.time_global as f32 * 0.001
     }
@@ -1083,7 +1098,8 @@ impl Zone {
         out
     }
 
-    /// The middle of its collision form (CGameObject::Center), a mincer's own position.
+    /// Returns the middle of its collision form (`CGameObject::Center`), or a
+    /// mincer's own position.
     pub fn centre(&self) -> [f32; 3] {
         if self.settings.kind == ZoneKind::Mincer {
             return self.position(); // CMincer::Center: its position
@@ -1091,7 +1107,8 @@ impl Zone {
         self.to_world(&self.sphere_centre)
     }
 
-    /// CCF_Shape::Contact: whether an object's sphere touches the zone's shapes.
+    /// `CCF_Shape::Contact`: returns whether an object's sphere touches the zone's
+    /// shapes.
     pub fn contact(&self, centre: &[f32; 3], radius: f32) -> bool {
         for s in &self.shapes {
             if s.kind == SpawnShapeType::Sphere {
@@ -1101,7 +1118,8 @@ impl Zone {
                 }
                 continue;
             }
-            // A box: the sphere's centre against each pair of faces (the planes CCF_Shape::Contact builds).
+            // A box: the sphere's centre against each pair of faces (the planes
+            // `CCF_Shape::Contact` builds).
             let m = &s.box_matrix;
             let c = self.to_world(&m[9..]);
             let mut outside = false;
@@ -1134,7 +1152,8 @@ impl Zone {
         false
     }
 
-    /// 1 at the middle, down to 0 at the effective radius (attenuation).
+    /// Returns 1 at the middle, down to 0 at the effective radius (the
+    /// attenuation).
     pub fn relative_power(&self, distance: f32, nearest_shape_radius: f32) -> f32 {
         let radius = nearest_shape_radius * self.settings.effective_radius;
         let k = distance / radius;
@@ -1154,8 +1173,8 @@ impl Zone {
         self.max_power * self.relative_power(distance, nearest_shape_radius)
     }
 
-    /// CCustomZone::CalcDistanceTo: the distance to the nearest shape's centre and that shape's
-    /// size.
+    /// `CCustomZone::CalcDistanceTo`: returns the distance to the nearest shape's
+    /// centre, and that shape's size.
     pub fn distance_to(&self, point: &[f32; 3]) -> (f32, f32) {
         if self.shapes.len() == 1 {
             return (distance(point, &self.position()), self.sphere_radius);
@@ -1175,7 +1194,7 @@ impl Zone {
             }
         }
         let Some(nearest) = nearest else {
-            // No shapes (or none at a finite distance): the zone's own sphere.
+            // No shapes, or none at a finite distance: the zone's own sphere.
             return (distance(point, &self.position()), self.sphere_radius);
         };
         let m = &nearest.box_matrix;
@@ -1191,7 +1210,7 @@ impl Zone {
     }
 
     fn nearest_shape_radius(&self) -> f32 {
-        // CRadioactiveZone::nearest_shape_radius
+        // `CRadioactiveZone::nearest_shape_radius`.
         if self.shapes.len() == 1 {
             return self.sphere_radius;
         }
@@ -1202,7 +1221,8 @@ impl Zone {
         }
     }
 
-    /// CMincer::ThrowInCenter: the whirlwind's centre (its own position raised) at its own height.
+    /// `CMincer::ThrowInCenter`: returns the whirlwind's centre (its own position
+    /// raised) at its own height.
     fn throw_in_centre(&self) -> [f32; 3] {
         self.position()
     }
@@ -1219,10 +1239,11 @@ impl Zone {
         mark >= self.previous_state_time as u32 && mark < self.state_time as u32
     }
 
-    // ---- the frame ----
+    // ---- The frame ----
 
-    /// One frame: dt seconds, the objects near the zone (the ones touching it count), and the
-    /// camera (for the wind and the effector). What happens goes into out (cleared first).
+    /// Runs one frame: `dt` seconds, the objects near the zone (the ones touching
+    /// it count) and the camera (for the wind and the effector). What happens goes
+    /// into `out`, which is cleared first.
     pub fn update(
         &mut self,
         dt: f32,
@@ -1238,11 +1259,11 @@ impl Zone {
         self.frame_scale = dt_ms as f32 / REFERENCE_FRAME_MS;
         self.frame_number = self.frame_number.wrapping_add(1);
 
-        // CCustomZone::shedule_Update
+        // `CCustomZone::shedule_Update`.
         self.active = false;
         if self.enabled() {
             let centre = self.to_world(&self.sphere_centre);
-            // feel_touch_update: what touches the zone now.
+            // `feel_touch_update`: what touches the zone now.
             let mut touching: Vec<&ZoneObject> = Vec::new();
             for o in nearby {
                 if distance(&o.centre, &centre) > self.sphere_radius + o.radius {
@@ -1274,7 +1295,7 @@ impl Zone {
                 }
             }
             for o in touching {
-                // feel_touch_new
+                // `feel_touch_new`.
                 let non_alive = !(o.creature && o.alive);
                 let small = o.radius < SMALL_OBJECT_RADIUS;
                 let mut info = Info {
@@ -1324,7 +1345,7 @@ impl Zone {
                 self.check_for_awaking(out);
             }
             if self.settings.kind != ZoneKind::NoGravity {
-                // CNoGravityZone::UpdateWorkload has no states
+                // `CNoGravityZone::UpdateWorkload` has no states.
                 self.update_workload(dt_ms, camera, out);
             }
         } else if self.settings.kind == ZoneKind::Campfire && self.turn_time != 0 {
@@ -1368,7 +1389,7 @@ impl Zone {
             }
         }
 
-        // CZoneCampfire::UpdateWorkload: the fade's end.
+        // `CZoneCampfire::UpdateWorkload`: the fade's end.
         if self.settings.kind == ZoneKind::Campfire
             && self.turn_time != 0
             && self.turn_time <= self.time_global
@@ -1394,7 +1415,7 @@ impl Zone {
 
     fn check_for_awaking(&mut self, out: &mut ZoneFrame) {
         if self.settings.kind == ZoneKind::Hairs {
-            // CHairsZone::CheckForAwaking: something alive moving fast enough.
+            // `CHairsZone::CheckForAwaking`: something alive moving fast enough.
             if self.inside.iter().any(|info| {
                 info.object.creature && info.object.speed > self.settings.min_speed_to_react
             }) {
@@ -1415,7 +1436,8 @@ impl Zone {
         }
 
         if self.settings.kind == ZoneKind::Mincer {
-            // CMincer::OnStateSwitch: everything in it is caught up at the blowout, let go after it.
+            // `CMincer::OnStateSwitch`: everything in it is caught up at the blowout, and
+            // let go after it.
             if old != ZoneState::Blowout && new_state == ZoneState::Blowout {
                 let mut target = self.centre();
                 target[1] += self.settings.tele_height;
@@ -1447,9 +1469,9 @@ impl Zone {
             }
         }
 
-        // CCustomZone::OnStateSwitch
+        // `CCustomZone::OnStateSwitch`.
         if new_state == ZoneState::Disabled && old != ZoneState::Disabled {
-            // Disable, and GoDisabledState: what's inside is let go.
+            // `Disable` and `GoDisabledState`: what's inside is let go.
             for info in &self.inside {
                 self.exit(info, out);
             }
@@ -1489,7 +1511,8 @@ impl Zone {
         if self.settings.kind != ZoneKind::Mincer {
             return false;
         }
-        // CBaseGraviZone::IdleState: now and then what lies in it floats up for a while.
+        // `CBaseGraviZone::IdleState`: now and then what lies in it floats up for a
+        // while.
         let settings = &self.settings;
         self.tele_time = self.tele_time.wrapping_add(dt);
         if self.tele_time > settings.time_to_tele {
@@ -1550,7 +1573,7 @@ impl Zone {
         false
     }
 
-    /// CCustomZone::BlowoutState
+    /// `CCustomZone::BlowoutState`.
     fn blowout_base(&mut self, out: &mut ZoneFrame) -> bool {
         if self.state_time >= self.settings.state_time[2] {
             self.switch(ZoneState::Accumulate, out);
@@ -1593,13 +1616,15 @@ impl Zone {
                     self.affect(info, out);
                 }
                 self.inside = inside;
-                // CAmebaZone::PhTune: the creatures inside its effective radius wade through it.
+                // `CAmebaZone::PhTune`: the creatures inside its effective radius wade through
+                // it.
                 if self.state == ZoneState::Blowout {
                     let p = self.to_world(&self.sphere_centre);
                     for info in &self.inside {
                         if info.object.creature {
                             let dx = p[0] - info.object.position[0];
-                            let d = (dx * dx + dx * dx).sqrt(); // (sic: CAmebaZone::distance_to_center)
+                            // Sic: `CAmebaZone::distance_to_center`.
+                            let d = (dx * dx + dx * dx).sqrt();
                             if d < self.settings.effective_radius * self.settings.effective_radius {
                                 out.speed_limits.push(ZoneSpeedLimit {
                                     id: info.id,
@@ -1612,7 +1637,8 @@ impl Zone {
                 result
             }
             ZoneKind::Mincer => {
-                // CBaseGraviZone::BlowoutState, then CMincer's: at the explosion what it holds is thrown out.
+                // `CBaseGraviZone::BlowoutState`, then `CMincer`'s: at the explosion, what it
+                // holds is thrown out.
                 let result = self.blowout_base(out);
                 self.update_blowout(out);
                 self.affect_objects(out);
@@ -1643,7 +1669,7 @@ impl Zone {
                                 ..ZoneLift::default()
                             });
                             info.tele = false;
-                            // CMincer::NotificateDestroy: the body torn apart.
+                            // `CMincer::NotificateDestroy`: the body is torn apart.
                             if info.object.creature && !info.object.alive && !info.torn {
                                 info.torn = true;
                                 let mut position = c;
@@ -1717,7 +1743,7 @@ impl Zone {
             self.affect_objects(out);
             self.born_artefact(out);
         }
-        // CVisualZone::UpdateBlowout: the model lashes out.
+        // `CVisualZone::UpdateBlowout`: the model lashes out.
         if self.settings.kind == ZoneKind::Hairs || self.settings.kind == ZoneKind::Ameba {
             if self.crossed(self.settings.attack_animation_start) {
                 out.animation = self.attack_animation.clone();
@@ -1769,7 +1795,7 @@ impl Zone {
         let s = &self.settings;
         match s.kind {
             ZoneKind::MosquitoBald | ZoneKind::Torrid | ZoneKind::Campfire => {
-                // CMosquitoBald::Affect
+                // `CMosquitoBald::Affect`.
                 if info.ignore {
                     return;
                 }
@@ -1783,7 +1809,8 @@ impl Zone {
                 }
             }
             ZoneKind::Radioactive => {
-                // CRadioactiveZone::Affect: a dose for each tenth of a second gone by (at most three).
+                // `CRadioactiveZone::Affect`: a dose for each tenth of a second gone by (at
+                // most three).
                 let one = 0.1f32;
                 let tg = self.time();
                 if info.time_affected + one > tg {
@@ -1805,7 +1832,7 @@ impl Zone {
                 }
             }
             ZoneKind::Hairs => {
-                // CHairsZone::Affect: by the distance across the ground.
+                // `CHairsZone::Affect`: by the distance across the ground.
                 if info.ignore {
                     return;
                 }
@@ -1824,7 +1851,8 @@ impl Zone {
                 }
                 let dir = random_hit_direction();
                 let dx = p[0] - info.object.position[0];
-                let d = (dx * dx + dx * dx).sqrt(); // (sic: CAmebaZone::distance_to_center)
+                // Sic: `CAmebaZone::distance_to_center`.
+                let d = (dx * dx + dx * dx).sqrt();
                 let frame = self.frame_scale;
                 let power = self.power(d, s.effective_radius) * frame;
                 let impulse = s.hit_impulse_scale * power * info.object.mass;
@@ -1838,7 +1866,7 @@ impl Zone {
         }
     }
 
-    /// CBaseGraviZone::Affect
+    /// `CBaseGraviZone::Affect`.
     fn gravi_affect(&self, info: &Info, out: &mut ZoneFrame) {
         let centre = self.throw_in_centre();
         let mut dir = [
@@ -1868,7 +1896,7 @@ impl Zone {
             );
             return;
         }
-        // AffectThrow: the explosion.
+        // `AffectThrow`: the explosion.
         let power = self.power(dist, self.radius());
         let impulse = self.settings.hit_impulse_scale * power * info.object.mass;
         if power > 0.01 {
@@ -1879,14 +1907,15 @@ impl Zone {
 
     fn gravi_pull(&self, info: &Info, direction: &[f32; 3], distance: f32, out: &mut ZoneFrame) {
         if info.object.creature && info.object.alive {
-            // CMincer::AffectPullAlife: the creatures other than the actor are hurt while pulled in.
+            // `CMincer::AffectPullAlife`: the creatures other than the actor are hurt while
+            // pulled in.
             if !info.object.actor {
                 let power = self.power(distance, self.radius()) * self.frame_scale;
                 if power > 0.0 {
                     add_hit(info, direction, power, 0.0, self.settings.hit_type, out);
                 }
             }
-            // CBaseGraviZone::AffectPullAlife
+            // `CBaseGraviZone::AffectPullAlife`.
             let rel = self.relative_power(distance, self.radius());
             out.pulls.push(ZonePull {
                 id: info.id,
@@ -1899,7 +1928,7 @@ impl Zone {
         if !info.object.physics {
             return;
         }
-        // AffectPullDead
+        // `AffectPullDead`.
         out.pulls.push(ZonePull {
             id: info.id,
             direction: *direction,
@@ -1920,7 +1949,8 @@ impl Zone {
         let p = self.to_world(&self.sphere_centre);
         for info in &self.inside {
             if info.ignore {
-                return; // (sic: CMosquitoBald::UpdateSecondaryHit stops at the first one it ignores)
+                // Sic: `CMosquitoBald::UpdateSecondaryHit` stops at the first one it ignores.
+                return;
             }
             let dir = random_hit_direction();
             let dist = distance(&info.object.position, &p) - info.object.radius;
@@ -1949,7 +1979,7 @@ impl Zone {
             return;
         }
         let section = self.prefetched.pop().unwrap_or_default();
-        // ThrowOutArtefact: from its position, raised, in a random direction.
+        // `ThrowOutArtefact`: from its position, raised, in a random direction.
         let mut position = self.position();
         position[1] += self.settings.artefact_spawn_height;
         let direction = random_direction();
@@ -1961,7 +1991,7 @@ impl Zone {
             particles: self.settings.artefact_spawn_particles.clone(),
             sound: self.settings.artefact_born_sound.clone(),
         });
-        // The next one waits (PrefetchArtefacts).
+        // The next one waits (`PrefetchArtefacts`).
         let pick = random_float(0.0, 1.0 - EPS_L);
         let mut threshold = 0.0f32;
         for candidate in &self.settings.artefacts {
@@ -2046,7 +2076,7 @@ impl Zone {
             self.play_entrance(info, out);
             self.play_object_idle(info, true, out);
         }
-        // CMincer::feel_touch_new: caught up if it comes in during the blowout.
+        // `CMincer::feel_touch_new`: caught up if it comes in during the blowout.
         if self.settings.kind == ZoneKind::Mincer
             && self.state == ZoneState::Blowout
             && self.settings.blowout_explosion_time > self.state_time as u32
@@ -2084,9 +2114,10 @@ impl Zone {
         }
     }
 
-    // ---- what the front end shows ----
+    // ---- What the front end shows ----
 
-    /// A bullet went through it (CCustomZone::Hit): its entrance particles and sound there.
+    /// A bullet went through it (`CCustomZone::Hit`): its entrance particles and
+    /// sound there.
     pub fn bullet_hit(&self, point: &[f32; 3], out: &mut ZoneFrame) {
         let s = &self.settings;
         if s.entrance_sound.is_empty() && s.entrance_particles_small.is_empty() {
@@ -2100,8 +2131,8 @@ impl Zone {
         });
     }
 
-    /// The flash at a blowout: colour (already faded) and range, at position() + its height.
-    /// `None` if it's out.
+    /// Returns the flash at a blowout: the colour (already faded) and range, at
+    /// `position()` plus its height. Returns `None` if it's out.
     pub fn blowout_light(&self) -> Option<([f32; 3], f32)> {
         let s = &self.settings;
         let now = self.time_global as f32;
@@ -2121,8 +2152,9 @@ impl Zone {
         ))
     }
 
-    /// The idle light's range this frame (its colour comes from its light animation) and its
-    /// height. `None` if it has none or it's off. (A range is drawn each time one is asked for.)
+    /// Returns the idle light's range this frame (its colour comes from its light
+    /// animation) and its height, or `None` if it has none or it's off. A range is
+    /// drawn each time one is asked for.
     pub fn idle_light(&self) -> Option<(f32, f32)> {
         let s = &self.settings;
         if !s.idle_light {
@@ -2140,8 +2172,8 @@ impl Zone {
         (range > 0.0).then_some((range, s.idle_light_height))
     }
 
-    /// How much the camera's effector shows (0..1, 0: off), less the outfit's protection from
-    /// the zone's hit type.
+    /// Returns how much the camera's effector shows, from 0 (off) to 1, less the
+    /// outfit's protection from the zone's hit type.
     pub fn effector_factor(&self, camera: &[f32; 3], protection: f32) -> f32 {
         let s = &self.settings;
         if s.postprocess_file.is_empty() || !self.enabled() {
@@ -2193,7 +2225,7 @@ impl Zone {
         out.idle_changed = true;
     }
 
-    /// While a campfire is fading in or out: 0..1 (1 = fully lit).
+    /// Returns, while a campfire is fading in or out, 0..1 (1 for fully lit).
     pub fn campfire_fade(&self) -> f32 {
         if self.turn_time > self.time_global {
             let k = (self.turn_time - self.time_global) as f32 / CAMPFIRE_FADE as f32;
@@ -2255,8 +2287,8 @@ mod tests {
         o.centre = [x, 0.9, z];
     }
 
-    /// The C++ TestAnomalies. One test: the zones draw from the game's one stream of random
-    /// numbers, seeded at the start.
+    /// The C++ `TestAnomalies`, in one test, as the zones draw from the game's one
+    /// stream of random numbers, seeded at the start.
     #[test]
     fn zones() {
         seed_game_random(7);
@@ -2309,7 +2341,8 @@ mod tests {
             ..ZoneObject::default()
         };
 
-        // An electric mine: the actor walks in, it wakes, blows out (a shock at full power) and gathers itself again.
+        // An electric mine: the actor walks in, and it wakes, blows out (a shock at
+        // full power) and gathers itself again.
         let mut electra = Zone::default();
         assert!(
             electra.setup(
@@ -2384,7 +2417,7 @@ mod tests {
                 && electra.power(3.0, electra.radius()) == 0.0,
             "power falls off to its radius"
         );
-        // Out of it: it's left alone and goes back to idle after the accumulation.
+        // Out of it, it's left alone, and goes back to idle after the accumulation.
         place(&mut actor, 10.0, 0.0);
         nearby = vec![actor];
         electra.update(0.01, &nearby, &far, &mut frame);
@@ -2485,7 +2518,8 @@ mod tests {
             "the explosion strikes the actor near its middle"
         );
 
-        // Burning fuzz: only something moving fast wakes it; then it lashes out (its attack cycle).
+        // Burning fuzz: only something moving fast wakes it, and then it lashes out
+        // (its attack cycle).
         let mut fuzz = Zone::default();
         let mut fuzz_spawn = spawn.clone();
         fuzz_spawn.startup_animation = "idle".to_string();
@@ -2558,7 +2592,7 @@ mod tests {
             "a box shape's faces"
         );
 
-        // A campfire: lit, put out (its light fading over three seconds), lit again.
+        // A campfire: lit, put out (its light fading over three seconds) and lit again.
         let mut fire = Zone::default();
         assert!(
             fire.setup(

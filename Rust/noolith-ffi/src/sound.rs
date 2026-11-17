@@ -1,8 +1,12 @@
-//! The games' sounds through the C interface: `NoolithDecodedSound` (noolith_data::sound: an .ogg
-//! decoded to 16-bit samples, with the distances and volume X-Ray keeps in its comment),
-//! `NoolithSoundEnvironments` (senvironment.xr's reverb presets) and
-//! `NoolithSoundEnvironmentGeometry` (a level's level.snd_env, which says which preset is
-//! where). What Unreal's NoolithSound.cpp plays and turns into reverb.
+//! The games' sounds through the C interface:
+//!
+//! - `NoolithDecodedSound` (`noolith_data::sound`): an .ogg decoded to 16-bit
+//!   samples, with the distances and volume X-Ray keeps in its comment.
+//! - `NoolithSoundEnvironments`: senvironment.xr's reverb presets.
+//! - `NoolithSoundEnvironmentGeometry`: a level's level.snd_env, which says
+//!   which preset is where.
+//!
+//! Unreal's NoolithSound.cpp plays these and turns them into reverb.
 
 use crate::{guard, Kept, NoolithStr};
 use noolith_data::mesh::to_unreal;
@@ -16,14 +20,15 @@ pub struct NoolithDecodedSound {
     sound: DecodedSound,
 }
 
-/// What X-Ray keeps in a sound file's first Vorbis comment (xrSound's SoundRender_Source).
+/// What X-Ray keeps in a sound file's first Vorbis comment (xrSound's
+/// `SoundRender_Source`).
 #[repr(C)]
 pub struct NoolithSoundParams {
-    /// false: the file has none, these are the defaults
+    /// False if the file has none, and these are the defaults.
     pub from_file: bool,
-    /// metres: full volume within this
+    /// Full volume within this, in metres.
     pub min_distance: f32,
-    /// metres: silent beyond this
+    /// Silent beyond this, in metres.
     pub max_distance: f32,
     pub base_volume: f32,
     pub game_type: u32,
@@ -35,7 +40,7 @@ pub struct NoolithSoundParams {
 pub struct NoolithSoundInfo {
     pub channels: i32,
     pub sample_rate: i32,
-    /// samples of all the channels together
+    /// The samples of all the channels together.
     pub sample_count: usize,
     pub params: NoolithSoundParams,
 }
@@ -51,7 +56,8 @@ fn params(p: &SoundParams) -> NoolithSoundParams {
     }
 }
 
-/// Decodes a whole .ogg file (Ogg Vorbis); null (and why) if it isn't one or has no audio.
+/// Decodes a whole .ogg file (Ogg Vorbis). Returns null, with the reason, if it
+/// isn't one or has no audio.
 ///
 /// # Safety
 /// `ogg` as [`NoolithStr::bytes`].
@@ -65,7 +71,7 @@ pub unsafe extern "C" fn noolith_sound_decode(ogg: NoolithStr) -> *mut NoolithDe
 }
 
 /// # Safety
-/// `sound` null or a handle from `noolith_sound_decode`, not used again.
+/// `sound` is null or a handle from `noolith_sound_decode`, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_free(sound: *mut NoolithDecodedSound) {
     if !sound.is_null() {
@@ -74,7 +80,7 @@ pub unsafe extern "C" fn noolith_sound_free(sound: *mut NoolithDecodedSound) {
 }
 
 /// # Safety
-/// `sound` a live handle; `out` writable.
+/// `sound` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_info(
     sound: *const NoolithDecodedSound,
@@ -93,10 +99,11 @@ pub unsafe extern "C" fn noolith_sound_info(
     })
 }
 
-/// The samples, the channels interleaved; they live as long as the sound.
+/// Returns the samples, with the channels interleaved. They live as long as the
+/// sound.
 ///
 /// # Safety
-/// `sound` a live handle; `count` null or writable.
+/// `sound` is a live handle; `count` is null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_samples(
     sound: *const NoolithDecodedSound,
@@ -121,7 +128,8 @@ pub struct NoolithSoundEnvironments {
     kept: Kept,
 }
 
-/// One preset in X-Ray's units: EAX 2.0 levels in millibels, times in seconds.
+/// One preset in X-Ray's units: EAX 2.0 levels in millibels, and times in
+/// seconds.
 #[repr(C)]
 pub struct NoolithSoundEnvironment {
     pub name: NoolithStr,
@@ -134,14 +142,15 @@ pub struct NoolithSoundEnvironment {
     pub reflections_delay: f32,
     pub reverb: f32,
     pub reverb_delay: f32,
-    /// m
+    /// Metres.
     pub environment_size: f32,
     pub environment_diffusion: f32,
-    /// mB a metre
+    /// Millibels a metre.
     pub air_absorption_hf: f32,
 }
 
-/// The same preset as OpenAL EFX reverb (linear gains), as Unreal's UReverbEffect has it.
+/// The same preset as OpenAL EFX reverb (linear gains), as Unreal's
+/// `UReverbEffect` has it.
 #[repr(C)]
 pub struct NoolithReverb {
     pub density: f32,
@@ -156,12 +165,12 @@ pub struct NoolithReverb {
     pub late_delay: f32,
     pub air_absorption_gain_hf: f32,
     pub room_rolloff_factor: f32,
-    /// the "identity" preset: no reverb at all
+    /// The "identity" preset: no reverb at all.
     pub silent: bool,
 }
 
-/// Reads senvironment.xr's presets (those older than version 3 left out); null (and why) on bad
-/// data.
+/// Reads senvironment.xr's presets, leaving out those older than version 3.
+/// Returns null, with the reason, on bad data.
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
@@ -180,7 +189,8 @@ pub unsafe extern "C" fn noolith_sound_environments_load(
 }
 
 /// # Safety
-/// `environments` null or a handle from `noolith_sound_environments_load`, not used again.
+/// `environments` is null or a handle from `noolith_sound_environments_load`,
+/// not used again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environments_free(
     environments: *mut NoolithSoundEnvironments,
@@ -191,7 +201,7 @@ pub unsafe extern "C" fn noolith_sound_environments_free(
 }
 
 /// # Safety
-/// `environments` a live handle or null.
+/// `environments` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environments_count(
     environments: *const NoolithSoundEnvironments,
@@ -203,10 +213,10 @@ pub unsafe extern "C" fn noolith_sound_environments_count(
     })
 }
 
-/// A preset by name, any case; -1 if there is none.
+/// Returns a preset by name, in any case, or -1 if there is none.
 ///
 /// # Safety
-/// `environments` a live handle or null; `name` as [`NoolithStr::bytes`].
+/// `environments` is a live handle or null; `name` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environments_index_of(
     environments: *const NoolithSoundEnvironments,
@@ -220,11 +230,11 @@ pub unsafe extern "C" fn noolith_sound_environments_index_of(
     })
 }
 
-/// A preset as X-Ray has it; its name lives in the handle until its next call that gives
-/// text. False if there is no such index.
+/// Writes a preset as X-Ray has it. Its name lives in the handle until its next
+/// call that gives text. Returns false if there is no such index.
 ///
 /// # Safety
-/// `environments` a live handle; `out` writable.
+/// `environments` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environments_get(
     environments: *const NoolithSoundEnvironments,
@@ -257,10 +267,10 @@ pub unsafe extern "C" fn noolith_sound_environments_get(
     })
 }
 
-/// A preset as EFX reverb; false if there is no such index.
+/// Writes a preset as EFX reverb. Returns false if there is no such index.
 ///
 /// # Safety
-/// `environments` a live handle; `out` writable.
+/// `environments` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environments_reverb(
     environments: *const NoolithSoundEnvironments,
@@ -298,11 +308,12 @@ pub struct NoolithSoundEnvironmentGeometry {
     geometry: SoundEnvironmentGeometry,
 }
 
-/// Reads level.snd_env, its presets' names found in the presets given (an unknown one is the
-/// first preset); null (and why) on bad data.
+/// Reads level.snd_env, finding its presets' names in the presets given (an
+/// unknown one is the first preset). Returns null, with the reason, on bad
+/// data.
 ///
 /// # Safety
-/// `bytes` as [`NoolithStr::bytes`]; `environments` a live handle.
+/// `bytes` as [`NoolithStr::bytes`]; `environments` is a live handle.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environment_geometry_load(
     bytes: NoolithStr,
@@ -319,7 +330,8 @@ pub unsafe extern "C" fn noolith_sound_environment_geometry_load(
 }
 
 /// # Safety
-/// `geometry` null or a handle from `noolith_sound_environment_geometry_load`, not used again.
+/// `geometry` is null or a handle from
+/// `noolith_sound_environment_geometry_load`, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environment_geometry_free(
     geometry: *mut NoolithSoundEnvironmentGeometry,
@@ -330,7 +342,7 @@ pub unsafe extern "C" fn noolith_sound_environment_geometry_free(
 }
 
 /// # Safety
-/// `geometry` a live handle or null.
+/// `geometry` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environment_geometry_triangle_count(
     geometry: *const NoolithSoundEnvironmentGeometry,
@@ -340,12 +352,13 @@ pub unsafe extern "C" fn noolith_sound_environment_geometry_triangle_count(
     })
 }
 
-/// The preset (an index of the presets it was read with) under a listener at a position in
-/// X-Ray space: X-Ray's ray straight down. -1 if nothing is below. (The geometry is kept in
-/// Unreal space, cm, as the C++ kept it: the position is turned into that.)
+/// Returns the preset under a listener at a position in X-Ray space, by X-Ray's
+/// ray straight down: an index of the presets it was read with, or -1 if
+/// nothing is below. The geometry is kept in Unreal space (cm), as the C++ kept
+/// it, so the position is turned into that.
 ///
 /// # Safety
-/// `geometry` a live handle or null; `position` three readable floats.
+/// `geometry` is a live handle or null; `position` is three readable floats.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_sound_environment_geometry_query(
     geometry: *const NoolithSoundEnvironmentGeometry,

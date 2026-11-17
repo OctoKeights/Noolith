@@ -1,10 +1,11 @@
-//! The dumps of examples/dump.rs for the videos in tests/data, against what libtheora 1.1.1
-//! printed for them (compare/dump.c, hashed): the port checked against the C library without
-//! it there. Each video is decoded at several post-processing levels, whole and with its
-//! packets damaged (the third number is the damage's seed; 0 is none).
+//! The dumps of examples/dump.rs for the videos in tests/data, against what
+//! libtheora 1.1.1 printed for them (compare/dump.c, hashed): the port checked
+//! against the C library without it there. Each video is decoded at several
+//! post-processing levels, whole and with its packets damaged (the third number
+//! is the damage's seed; 0 is none).
 //!
-//! compare/compare.sh does the same against the library itself, for any videos and as many
-//! seeds as wanted. The values below are what its C side prints:
+//! compare/compare.sh does the same against the library itself, for any videos
+//! and as many seeds as wanted. The values below are what its C side prints:
 //! `dump <file> <level> <seed>`, hashed as `hash_of` does.
 
 #[path = "../examples/dump.rs"]

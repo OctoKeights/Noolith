@@ -1,18 +1,24 @@
-//! The install-time pipeline: converts everything Noolith needs from one game install (the
-//! port of `Converter/NoolithData/src/Conversion.cpp`).
+//! The install-time pipeline: converts everything Noolith needs from one game
+//! install. The port of `Converter/NoolithData/src/Conversion.cpp`.
 //!
-//! Output layout under `<out>` (normally `<Noolith>/ConvertedData/<soc|cs|cop>_<original|ee>/`):
+//! The output layout under `<out>` (normally
+//! `<Noolith>/ConvertedData/<soc|cs|cop>_<original|ee>/`):
 //!
 //! ```text
-//! manifest.json                 game, edition, and per step: converter version, complete or not, counts
-//!                               (written first as "inProgress", last when the run is over)
-//! textures.json, *.ntex         textures (see texture_conversion)
-//! models.json, meshes/**.nmesh  models (see ogf / mesh)
-//! animations.json, **.nanim     skeletal animations (see animation)
-//! levels/<name>/...             levels (see level)
-//! config(s)/**, scripts/**      configs, UI layouts, text and Lua scripts, re-encoded as UTF-8
-//! sounds/**, spawns/**, ai/**   copied unchanged (sound .ogg, spawn and AI graphs)
-//! levels/<name>/level.(ai|game|spawn|...)   per-level gameplay data, copied unchanged
+//! manifest.json               game, edition, and per step: converter version,
+//!                             complete or not, counts (written first as
+//!                             "inProgress", last when the run is over)
+//! textures.json, *.ntex       textures (see texture_conversion)
+//! models.json, meshes/**.nmesh
+//!                             models (see ogf and mesh)
+//! animations.json, **.nanim   skeletal animations (see animation)
+//! levels/<name>/...           levels (see level)
+//! config(s)/**, scripts/**    configs, UI layouts, text and Lua scripts,
+//!                             re-encoded as UTF-8
+//! sounds/**, spawns/**, ai/** copied unchanged (sound .ogg, spawn and AI
+//!                             graphs)
+//! levels/<name>/level.(ai|game|spawn|...)
+//!                             per-level gameplay data, copied unchanged
 //! ```
 
 use crate::animation::{read_motions, write_nanim, XRAY_ANIMATION_FPS};
@@ -37,7 +43,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const CONVERTER_VERSION: &str = "0.4.3";
-/// physics.json layout version (the Unreal side reconverts the physics step when it is older).
+/// The physics.json layout version. The Unreal side converts the physics step
+/// again when it is older.
 pub const PHYSICS_VERSION: i32 = 1;
 
 // The conversion's steps, as bits of [`ConversionOptions::steps`].
@@ -71,7 +78,7 @@ const STEPS: [StepInfo; 7] = [
         name: "textures",
         minimum_version: "0.4.0",
     },
-    // 0.4.1: blend modes from the table of the games' shaders
+    // 0.4.1: blend modes from the table of the games' shaders.
     StepInfo {
         step: STEP_MODELS,
         name: "models",
@@ -87,7 +94,7 @@ const STEPS: [StepInfo; 7] = [
         name: "physics",
         minimum_version: "0.4.0",
     },
-    // 0.4.1: blend modes from the table of the games' shaders
+    // 0.4.1: blend modes from the table of the games' shaders.
     StepInfo {
         step: STEP_LEVELS,
         name: "levels",
@@ -98,7 +105,7 @@ const STEPS: [StepInfo; 7] = [
         name: "text",
         minimum_version: "0.4.0",
     },
-    // 0.4.2: the UI fonts' character tables (textures\ui\*.ini); 0.4.3: game.graph
+    // 0.4.2: the UI fonts' character tables (textures\ui\*.ini). 0.4.3: game.graph.
     StepInfo {
         step: STEP_COPY,
         name: "copy",
@@ -108,7 +115,8 @@ const STEPS: [StepInfo; 7] = [
 
 const MANIFEST_VERSION: i32 = 2;
 
-/// The step's name in manifest.json and on the command line ("textures", ...).
+/// Returns the step's name in manifest.json and on the command line
+/// ("textures", ...).
 pub fn step_name(step: u32) -> Option<&'static str> {
     STEPS
         .iter()
@@ -116,7 +124,7 @@ pub fn step_name(step: u32) -> Option<&'static str> {
         .map(|info| info.name)
 }
 
-/// The step for a name, or 0.
+/// Returns the step for a name, or 0.
 pub fn step_from_name(name: &str) -> u32 {
     STEPS
         .iter()
@@ -124,9 +132,9 @@ pub fn step_from_name(name: &str) -> u32 {
         .map_or(0, |info| info.step)
 }
 
-/// The oldest converter version whose output of a step this version still uses as it is. A
-/// step's entry is raised when the step's output changes, so only that step is out of date
-/// afterwards.
+/// Returns the oldest converter version whose output of a step this version
+/// still uses as it is. A step's entry is raised when the step's output
+/// changes, so that only that step is out of date afterwards.
 pub fn step_minimum_version(step: u32) -> &'static str {
     STEPS
         .iter()
@@ -134,20 +142,22 @@ pub fn step_minimum_version(step: u32) -> &'static str {
         .map_or(CONVERTER_VERSION, |info| info.minimum_version)
 }
 
-/// What `progress` is called with: the step's name, the items done, and how many there are.
+/// What `progress` is called with: the step's name, the items done, and how
+/// many there are.
 pub type ConversionProgress<'a> = dyn Fn(&str, usize, usize) + Sync + 'a;
 
 pub struct ConversionOptions<'a> {
     pub steps: u32,
-    /// limits models/animations/text/copy to matching game paths
+    /// Limits models, animations, text and copies to matching game paths.
     pub pattern: String,
-    /// empty = every level
+    /// Empty for every level.
     pub levels: Vec<String>,
-    /// also write .glb copies of models and level cells
+    /// Also writes .glb copies of models and level cells.
     pub write_glb: bool,
-    /// 2x upscale + subtle sharpen/contrast on textures (see [`crate::texture_enhance`])
+    /// A 2x upscale with a subtle sharpening and contrast on textures (see
+    /// [`crate::texture_enhance`]).
     pub enhance_textures: bool,
-    /// optional: do that on the graphics card
+    /// Optionally does that on the graphics card.
     pub gpu_textures: Option<Arc<GpuTextureFn>>,
     pub threads: usize,
     pub progress: Option<&'a ConversionProgress<'a>>,
@@ -178,21 +188,22 @@ pub struct StepReport {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConversionReport {
-    /// "textures", "models", ...
+    /// Such as "textures" or "models".
     pub steps: BTreeMap<String, StepReport>,
-    /// e.g. archive files whose CRC doesn't match (read anyway, as the game does)
+    /// Such as archive files whose CRC doesn't match (read anyway, as the game
+    /// does).
     pub warnings: Vec<String>,
     pub seconds: f64,
 }
 
-/// State of converted data (`<out>/manifest.json`).
+/// The state of converted data (`<out>/manifest.json`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DataState {
-    /// never converted (or no step finished)
+    /// Never converted, or no step finished.
     #[default]
     Missing,
-    /// a required step is missing, was limited to some files or levels, was interrupted, or
-    /// was made by a converter older than [`step_minimum_version`]
+    /// A required step is missing, was limited to some files or levels, was
+    /// interrupted, or was made by a converter older than [`step_minimum_version`].
     Outdated,
     Current,
 }
@@ -200,11 +211,11 @@ pub enum DataState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataStatus {
     pub state: DataState,
-    /// the required steps that need converting again
+    /// The required steps that need converting again.
     pub outdated_steps: u32,
-    /// version that made the data, when it is complete
+    /// The version that made the data, when it is complete.
     pub converter: String,
-    /// a step was converted from the install as it was before a change
+    /// True if a step was converted from the install as it was before a change.
     pub source_changed: bool,
 }
 
@@ -233,12 +244,12 @@ fn replace_extension(path: &str, ext: &str) -> String {
     }
 }
 
-/// A game string (bytes as chars) as Unicode text (`ToUtf8`).
+/// Returns a game string (bytes as chars) as Unicode text (`ToUtf8`).
 fn game_to_utf8(text: &str) -> String {
     to_utf8(&to_game_bytes(text))
 }
 
-/// A number as a C++ stream writes a float or a double.
+/// Writes a number as a C++ stream writes a float or a double.
 fn number(value: f64) -> String {
     format_g(value, 6)
 }
@@ -264,8 +275,8 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Runs `work(i)` for i in `0..count` on `threads` threads (0 = one per core), counting the
-/// items that fail (and why).
+/// Runs `work(i)` for i in `0..count` on `threads` threads (0 for one per
+/// core), counting the items that fail, and why.
 fn parallel<F>(
     count: usize,
     threads: usize,
@@ -278,7 +289,7 @@ fn parallel<F>(
 {
     let done = AtomicUsize::new(0);
     let shared = Mutex::new(std::mem::take(report));
-    // (Nothing a worker gives back stops the others, so this cannot fail.)
+    // Nothing a worker gives back stops the others, so this cannot fail.
     let _ = parallel_for(count, threads, |i| {
         match work(i) {
             Ok(bytes) => {
@@ -305,9 +316,9 @@ fn parallel<F>(
     report.errors.sort();
 }
 
-/// An index file: `{"format", "version", <extra members>, "<member>": {key: entry, ...}}`,
-/// entries sorted by key. A run limited to a pattern keeps the entries of the existing file it
-/// didn't redo.
+/// Writes an index file: `{"format", "version", <extra members>, "<member>":
+/// {key: entry, ...}}`, with the entries sorted by key. A run limited to a
+/// pattern keeps the entries of the existing file that it didn't redo.
 fn write_index(
     path: &Path,
     format: &str,
@@ -350,9 +361,10 @@ fn blend_name(m: &MeshMaterial) -> &'static str {
     "opaque"
 }
 
-// ---- manifest.json ---------------------------------------------------------------------------
+// ---- manifest.json ----
 
-/// -1, 0 or 1 as version a ("0.4.1") is older than, the same as or newer than b.
+/// Returns -1, 0 or 1 as version a ("0.4.1") is older than, the same as or
+/// newer than b.
 fn compare_versions(a: &str, b: &str) -> i32 {
     let a = a.as_bytes();
     let b = b.as_bytes();
@@ -385,11 +397,12 @@ fn compare_versions(a: &str, b: &str) -> i32 {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ManifestStep {
-    /// version that ran the step
+    /// The version that ran the step.
     converter: String,
-    /// every file and level, not limited to a pattern or some levels
+    /// True for every file and level, not limited to a pattern or some levels.
     complete: bool,
-    /// the install's source fingerprint it was converted from (empty: from before fingerprints)
+    /// The install's source fingerprint it was converted from (empty for from
+    /// before fingerprints).
     source: String,
     converted: u64,
     failed: u64,
@@ -398,8 +411,8 @@ struct ManifestStep {
 
 type ManifestSteps = BTreeMap<String, ManifestStep>;
 
-/// The steps recorded in `<out_root>/manifest.json`, and whether there is such a file; nothing
-/// if there is none (or it can't be read).
+/// Returns the steps recorded in `<out_root>/manifest.json`, and whether there
+/// is such a file. Returns nothing if there is none, or it can't be read.
 fn read_manifest_steps(out_root: &Path) -> (ManifestSteps, bool) {
     let mut steps = ManifestSteps::new();
     let text = read_text_file(&out_root.join("manifest.json"));
@@ -415,8 +428,8 @@ fn read_manifest_steps(out_root: &Path) -> (ManifestSteps, bool) {
     let Some(list) = root.find("steps").filter(|list| list.is_object()) else {
         return (steps, true);
     };
-    // Version 1 (no "manifestVersion"): one "converter" for the run, which converted the steps
-    // it lists.
+    // Version 1 (no "manifestVersion") has one "converter" for the run, which
+    // converted the steps it lists.
     let per_step = root.number_or("manifestVersion", 1.0) >= 2.0;
     let run_version = root.string_or("converter", "");
     for (name, entry) in list.members() {
@@ -444,15 +457,16 @@ fn read_manifest_steps(out_root: &Path) -> (ManifestSteps, bool) {
     (steps, true)
 }
 
-/// A step converted from the install as it was before a change: both fingerprints known and
-/// different.
+/// Returns whether a step was converted from the install as it was before a
+/// change: both fingerprints are known and different.
 fn source_differs(step: &ManifestStep, source_fingerprint: &str) -> bool {
     !source_fingerprint.is_empty() && !step.source.is_empty() && step.source != source_fingerprint
 }
 
-/// The required steps that aren't recorded as complete at a version this converter accepts,
-/// from the install as it is now (`source_fingerprint`; empty = not compared); and whether one
-/// was converted from the install as it was before a change.
+/// Returns the required steps that aren't recorded as complete at a version
+/// this converter accepts, from the install as it is now (`source_fingerprint`;
+/// empty for not compared), and whether one was converted from the install as
+/// it was before a change.
 fn outdated_steps(steps: &ManifestSteps, source_fingerprint: &str) -> (u32, bool) {
     let mut outdated = 0;
     let mut source_changed = false;
@@ -487,7 +501,8 @@ fn write_manifest(
     let g = vfs.install();
     let current = !in_progress && outdated_steps(steps, source_fingerprint).0 == 0;
     let mut json = format!("{{\n  \"format\": \"noolith-converted-data\",\n  \"manifestVersion\": {MANIFEST_VERSION},\n");
-    // Only complete, current data names a converter (older builds compare just this).
+    // Only complete, current data names a converter (older builds compare just
+    // this).
     if current {
         json += &format!("  \"converter\": \"{CONVERTER_VERSION}\",\n");
     }
@@ -521,13 +536,15 @@ fn write_manifest(
     write_file_atomic(&out_root.join("manifest.json"), json.as_bytes())
 }
 
-/// Reads `<out_root>/manifest.json`. Manifests from before per-step versions (no
-/// "manifestVersion") count each step they list as made by their "converter", completely.
+/// Reads `<out_root>/manifest.json`. Manifests from before per-step versions
+/// (no "manifestVersion") count each step they list as made by their
+/// "converter", completely.
 ///
-/// `source_fingerprint`: the install's [`Vfs::source_fingerprint`] now, or empty not to
-/// compare. Each step records the fingerprint it was converted from, and one that differs makes
-/// the step outdated (a patch or a mod changed the game's files). Steps recorded before
-/// fingerprints existed are taken as converted from the install as it is.
+/// `source_fingerprint` is the install's [`Vfs::source_fingerprint`] now, or
+/// empty not to compare. Each step records the fingerprint it was converted
+/// from, and one that differs makes the step outdated (a patch or a mod changed
+/// the game's files). Steps recorded before fingerprints existed are taken as
+/// converted from the install as it is.
 pub fn read_data_status(out_root: &Path, source_fingerprint: &str) -> DataStatus {
     let mut status = DataStatus::default();
     let (steps, found) = read_manifest_steps(out_root);
@@ -540,7 +557,8 @@ pub fn read_data_status(out_root: &Path, source_fingerprint: &str) -> DataStatus
         DataState::Current
     };
     if status.state == DataState::Current {
-        // The version that made it: the newest step (they are all accepted by this version).
+        // The version that made it: the newest step (they are all accepted by this
+        // version).
         for (name, s) in &steps {
             if step_from_name(name) & STEP_REQUIRED != 0
                 && (status.converter.is_empty()
@@ -553,8 +571,8 @@ pub fn read_data_status(out_root: &Path, source_fingerprint: &str) -> DataStatus
     status
 }
 
-/// The install `<out_root>/manifest.json` says the data was converted from ("source"), if that
-/// folder is still a recognised install.
+/// Returns the install that `<out_root>/manifest.json` says the data was
+/// converted from ("source"), if that folder is still a recognised install.
 pub fn converted_from(out_root: &Path) -> Option<GameInstall> {
     let root = parse_json(&read_text_file(&out_root.join("manifest.json")))?;
     if !root.is_object() || root.string_or("format", "") != "noolith-converted-data" {
@@ -567,7 +585,8 @@ pub fn converted_from(out_root: &Path) -> Option<GameInstall> {
     identify_install(Path::new(&source))
 }
 
-/// The files a step made an index entry for, each `(key, entry)`, as a map by key.
+/// Returns the files a step made an index entry for, each `(key, entry)`, as a
+/// map by key.
 fn index_of(entries: Vec<Mutex<Option<(String, String)>>>) -> BTreeMap<String, String> {
     let mut index = BTreeMap::new();
     for slot in entries {
@@ -589,7 +608,7 @@ pub fn convert_models(
     options: &ConversionOptions,
 ) -> Result<StepReport, String> {
     let mut report = StepReport::default();
-    // Level-embedded models (breakables) are converted too; they live under
+    // Level-embedded models (breakables) are converted too. They live under
     // levels\<name>\meshes.
     let files = matching(
         vfs,
@@ -733,8 +752,9 @@ pub fn convert_animations(
     Ok(report)
 }
 
-/// physics.json: for every skeleton model, its bones' shapes, joints and masses (X-Ray builds a
-/// model's physics shell from these: loose props, doors, hanging lamps, bodies).
+/// Writes physics.json: for every skeleton model, its bones' shapes, joints and
+/// masses. X-Ray builds a model's physics shell from these (loose props, doors,
+/// hanging lamps, bodies).
 pub fn convert_physics(
     vfs: &Vfs,
     out_root: &Path,
@@ -748,7 +768,7 @@ pub fn convert_physics(
     );
     let entries: Vec<Mutex<Option<(String, String)>>> =
         (0..files.len()).map(|_| Mutex::new(None)).collect();
-    // No nan/inf in the JSON.
+    // No NaN or infinity in the JSON.
     let fin = |v: f32| number(f64::from(if v.is_finite() { v } else { 0.0 }));
     let vec = |v: &[f32]| {
         format!(
@@ -857,8 +877,9 @@ pub fn convert_levels(
     } else {
         options.levels.clone()
     };
-    // Each level holds its geometry in memory while it's built (a few GB for the biggest ones),
-    // so at most two are converted at once; they share the cores for their own encoding work.
+    // Each level holds its geometry in memory while it's built (a few GB for the
+    // biggest ones), so at most two are converted at once. They share the cores for
+    // their own encoding work.
     let cores = thread_count(options.threads);
     let at_once = cores.min(2);
     let per_level = (cores / at_once).max(1);
@@ -904,8 +925,8 @@ pub fn convert_text(
         |i| {
             let f = files[i];
             let raw = vfs.read(f)?;
-            // (The extension as the system's paths have it: where a backslash is not a separator,
-            // the whole game path is one name.)
+            // The extension as the system's paths have it: where a backslash is not a
+            // separator, the whole game path is one name.
             let ext = path_from_utf8(&f.path)
                 .extension()
                 .map(|ext| format!(".{}", ext.to_string_lossy().to_ascii_lowercase()))
@@ -984,13 +1005,15 @@ pub fn copy_raw(
     Ok(report)
 }
 
-/// Runs the chosen steps. manifest.json keeps the other steps' entries from earlier runs, so
-/// data only counts as current once every required step has run completely at this version.
-/// Runs limited to a pattern or to some levels merge their entries into the existing
-/// models.json, textures.json, animations.json and physics.json.
+/// Runs the chosen steps. manifest.json keeps the other steps' entries from
+/// earlier runs, so data only counts as current once every required step has
+/// run completely at this version. Runs limited to a pattern or to some levels
+/// merge their entries into the existing models.json, textures.json,
+/// animations.json and physics.json.
 ///
-/// A file or a level that cannot be converted is counted and named in its step's report; what
-/// stops the whole run (the output folder or an index that cannot be written) is the error.
+/// A file or a level that cannot be converted is counted and named in its
+/// step's report. What stops the whole run (the output folder or an index that
+/// cannot be written) is the error.
 pub fn convert_install(
     vfs: &Vfs,
     out_root: &Path,
@@ -1005,12 +1028,13 @@ pub fn convert_install(
             crate::file_io::message(&error)
         )
     })?;
-    // What the install is made of now: each step this run converts records it
-    // (read_data_status).
+    // What the install is made of now. Each step this run converts records it
+    // (`read_data_status`).
     let fingerprint = Vfs::source_fingerprint(vfs.install());
 
-    // The steps this run redoes leave the manifest first: until a step has finished, its files
-    // are a mix of old and new, and an interrupted run must not leave the data looking current.
+    // The steps this run redoes leave the manifest first. Until a step has
+    // finished, its files are a mix of old and new, and an interrupted run must not
+    // leave the data looking current.
     let (mut manifest, _) = read_manifest_steps(out_root);
     let previous = manifest.clone();
     for info in &STEPS {
@@ -1020,8 +1044,9 @@ pub fn convert_install(
     }
     write_manifest(out_root, vfs, &manifest, &fingerprint, true, 0.0)?;
 
-    // A step limited to a pattern or to some levels completes the data only if it was complete
-    // at this version before (its other files are still there and its index was merged).
+    // A step limited to a pattern or to some levels completes the data only if it
+    // was complete at this version before (its other files are still there, and its
+    // index was merged).
     let mut record =
         |step: u32, s: StepReport, manifest: &mut ManifestSteps| -> Result<(), String> {
             let name = step_name(step).unwrap_or_default();
@@ -1171,8 +1196,8 @@ mod tests {
         assert_eq!(slashes("a\\b\\c"), "a/b/c");
     }
 
-    /// manifest.json: data is current only when every step ran completely at this version, from
-    /// the install as it is (`TestManifest` of the C++ tests).
+    /// manifest.json: data is current only when every step ran completely at this
+    /// version, from the install as it is (`TestManifest` of the C++ tests).
     #[test]
     fn manifest() {
         let root =
@@ -1194,7 +1219,8 @@ mod tests {
 
         assert_eq!(status("").state, DataState::Missing);
 
-        // One step is not all of them; all of them are; some files on top change nothing.
+        // One step is not all of them, all of them are, and some files on top change
+        // nothing.
         let mut options = ConversionOptions {
             enhance_textures: false,
             steps: STEP_TEXT,
@@ -1226,7 +1252,8 @@ mod tests {
         convert_install(&vfs, &out, &options).unwrap();
         assert_eq!(status("").state, DataState::Current);
 
-        // The install changes (a patch, a mod): every step was converted from it as it was.
+        // The install changes (a patch, a mod), and every step was converted from it as
+        // it was.
         let before = Vfs::source_fingerprint(&install);
         assert!(before.len() == 16 && before == Vfs::source_fingerprint(&install));
         assert_eq!(status(&before).state, DataState::Current);
@@ -1241,7 +1268,7 @@ mod tests {
         assert!(status("").state == DataState::Current && !status("").source_changed);
         {
             let changed = Vfs::new(&install).unwrap();
-            // Still limited to meshes\dynamics\*: the rest of the step is from before.
+            // Still limited to meshes\dynamics\*, so the rest of the step is from before.
             convert_install(&changed, &out, &options).unwrap();
             assert!(
                 status(&after).state == DataState::Outdated
@@ -1296,7 +1323,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Text is written as UTF-8, with the XML declaration saying so; everything else as it is.
+    /// Text is written as UTF-8, with the XML declaration saying so, and everything
+    /// else as it is.
     #[test]
     fn text_and_copies() {
         let root =
@@ -1363,7 +1391,8 @@ mod tests {
                 errors: Vec::new()
             }
         );
-        // A model that cannot be read is counted and named; the index is written without it.
+        // A model that cannot be read is counted and named, and the index is written
+        // without it.
         assert_eq!(
             report.steps["models"],
             StepReport {
@@ -1402,7 +1431,8 @@ mod tests {
         assert_eq!(outdated_steps(&steps, ""), (0, false));
         assert_eq!(outdated_steps(&steps, "abc"), (0, false));
         assert_eq!(outdated_steps(&steps, "other"), (STEP_REQUIRED, true));
-        // Too old for one step, good enough for another; from a newer converter; not whole.
+        // Too old for one step, good enough for another, from a newer converter, and
+        // not whole.
         steps.insert("models".to_string(), step("0.4.0", true, ""));
         steps.insert("textures".to_string(), step("0.4.0", true, ""));
         steps.insert("text".to_string(), step("9.0", true, ""));

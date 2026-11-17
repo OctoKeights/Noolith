@@ -1,10 +1,12 @@
-//! Packing variable sized words into an octet stream: the port of libogg's `bitwise.c`.
+//! Packing variable sized words into an octet stream: the port of libogg's
+//! `bitwise.c`.
 //!
-//! Two bit orders, as in the C library: `oggpack_*` fills each byte from its least
-//! significant bit ([`PackWriter`], [`PackReader`]; what Vorbis uses), `oggpackB_*` from its
-//! most significant bit ([`PackWriterB`], [`PackReaderB`]; what Theora uses). The C library
-//! has one `oggpack_buffer` for writing and for reading; here a writer owns its bytes and a
-//! reader borrows the bytes it reads.
+//! There are two bit orders, as in the C library. `oggpack_*` fills each byte
+//! from its least significant bit ([`PackWriter`], [`PackReader`]: what Vorbis
+//! uses), and `oggpackB_*` from its most significant bit ([`PackWriterB`],
+//! [`PackReaderB`]: what Theora uses). The C library has one `oggpack_buffer`
+//! for writing and for reading. Here a writer owns its bytes, and a reader
+//! borrows the bytes it reads.
 
 const BUFFER_INCREMENT: usize = 256;
 
@@ -18,12 +20,13 @@ const MASK: [u64; 33] = [
 
 const MASK8B: [u8; 9] = [0x00, 0x80, 0xc0, 0xe0, 0xf0, 0xf8, 0xfc, 0xfe, 0xff];
 
-/// A buffer bits are written to (`oggpack_buffer` after `oggpack_writeinit`). `MSB` picks the
-/// bit order: use the names [`PackWriter`] and [`PackWriterB`].
+/// A buffer bits are written to (`oggpack_buffer` after `oggpack_writeinit`).
+/// `MSB` picks the bit order: please use the names [`PackWriter`] and
+/// [`PackWriterB`].
 ///
-/// As in the C library, a write that cannot be done (more than 32 bits, fewer than none)
-/// clears the writer: it then holds nothing, takes no more writes, and
-/// [`writecheck`](Self::writecheck) says so.
+/// As in the C library, a write that cannot be done (more than 32 bits, fewer
+/// than none) clears the writer: it then holds nothing, takes no more writes,
+/// and [`writecheck`](Self::writecheck) says so.
 #[derive(Clone, Debug)]
 pub struct PackWriterOf<const MSB: bool> {
     /// The storage: its length is the C library's `storage`. Empty once cleared.
@@ -53,7 +56,8 @@ impl<const MSB: bool> PackWriterOf<MSB> {
         }
     }
 
-    /// `oggpack_writecheck`: 0 while the writer is good, -1 once it has been cleared.
+    /// `oggpack_writecheck`: 0 while the writer is good, and -1 once it has been
+    /// cleared.
     pub fn writecheck(&self) -> i32 {
         if self.buffer.is_empty() {
             -1
@@ -69,8 +73,8 @@ impl<const MSB: bool> PackWriterOf<MSB> {
             let bits = bits - bytes * 8;
             self.endbit = bits as u32;
             self.endbyte = bytes;
-            // (The C library writes through its pointer wherever it lands: past what was
-            // written, there is no byte here to trim.)
+            // The C library writes through its pointer wherever it lands. Past what was
+            // written, there is no byte here to trim.
             if let Some(byte) = self.buffer.get_mut(bytes) {
                 if MSB {
                     *byte &= MASK8B[bits];
@@ -147,8 +151,9 @@ impl<const MSB: bool> PackWriterOf<MSB> {
         }
     }
 
-    /// `oggpack_writecopy`: the first `bits` bits of `source`, in this writer's bit order.
-    /// A `source` shorter than that clears the writer, as its other errors do.
+    /// `oggpack_writecopy`: the first `bits` bits of `source`, in this writer's bit
+    /// order. A `source` shorter than that clears the writer, as its other errors
+    /// do.
     pub fn writecopy(&mut self, source: &[u8], bits: usize) {
         let bytes = bits / 8;
         let pbytes = (self.endbit as usize + bits) / 8;
@@ -221,11 +226,12 @@ impl<const MSB: bool> PackWriterOf<MSB> {
     }
 }
 
-/// Bytes that bits are read from (`oggpack_buffer` after `oggpack_readinit`). `MSB` picks the
-/// bit order: use the names [`PackReader`] and [`PackReaderB`].
+/// Bytes that bits are read from (`oggpack_buffer` after `oggpack_readinit`).
+/// `MSB` picks the bit order: please use the names [`PackReader`] and
+/// [`PackReaderB`].
 ///
-/// As in the C library, reading past the end gives -1 and leaves the reader at its end, where
-/// every later read gives -1 too.
+/// As in the C library, reading past the end gives -1 and leaves the reader at
+/// its end, where every later read gives -1 too.
 #[derive(Clone, Debug)]
 pub struct PackReaderOf<'a, const MSB: bool> {
     buffer: &'a [u8],
@@ -262,7 +268,8 @@ impl<'a, const MSB: bool> PackReaderOf<'a, MSB> {
         u64::from(self.buffer[(self.endbyte + offset) as usize])
     }
 
-    /// The next `bits` bits (already checked to be there, and `total` = bits + endbit > 0).
+    /// Returns the next `bits` bits (already checked to be there, with `total` =
+    /// bits + endbit > 0).
     fn peek(&self, bits: i64, total: i64) -> i64 {
         let endbit = self.endbit;
         if MSB {
@@ -300,8 +307,8 @@ impl<'a, const MSB: bool> PackReaderOf<'a, MSB> {
         }
     }
 
-    /// `oggpack_look`: the next `bits` bits (0 to 32) without moving on; -1 when they are not
-    /// there.
+    /// `oggpack_look`: the next `bits` bits (0 to 32) without moving on, or -1 when
+    /// they are not there.
     pub fn look(&self, bits: i32) -> i64 {
         if !(0..=32).contains(&bits) {
             return -1;
@@ -319,7 +326,7 @@ impl<'a, const MSB: bool> PackReaderOf<'a, MSB> {
         self.peek(bits, total)
     }
 
-    /// `oggpack_look1`: the next bit without moving on; -1 at the end.
+    /// `oggpack_look1`: the next bit without moving on, or -1 at the end.
     pub fn look1(&self) -> i64 {
         if self.endbyte >= self.storage() {
             return -1;
@@ -339,8 +346,8 @@ impl<'a, const MSB: bool> PackReaderOf<'a, MSB> {
         self.endbit = total & 7;
     }
 
-    /// `oggpack_adv1`: moves on by one bit (without looking where the end is, as the C
-    /// library does not).
+    /// `oggpack_adv1`: moves on by one bit, without looking where the end is, as
+    /// the C library does not.
     pub fn adv1(&mut self) {
         self.endbit += 1;
         if self.endbit > 7 {
@@ -349,7 +356,8 @@ impl<'a, const MSB: bool> PackReaderOf<'a, MSB> {
         }
     }
 
-    /// `oggpack_read`: the next `bits` bits (0 to 32); -1 when they are not there.
+    /// `oggpack_read`: the next `bits` bits (0 to 32), or -1 when they are not
+    /// there.
     pub fn read(&mut self, bits: i32) -> i64 {
         if !(0..=32).contains(&bits) {
             return self.overflow();
@@ -370,7 +378,7 @@ impl<'a, const MSB: bool> PackReaderOf<'a, MSB> {
         ret
     }
 
-    /// `oggpack_read1`: the next bit; -1 at the end.
+    /// `oggpack_read1`: the next bit, or -1 at the end.
     pub fn read1(&mut self) -> i64 {
         if self.endbyte >= self.storage() {
             return self.overflow();

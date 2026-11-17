@@ -1,22 +1,27 @@
-//! X-Ray's tasks (the port of `Converter/NoolithData/src/Game/Tasks.cpp`; OpenXRay xrGame:
-//! SGameTaskObjective, CGameTask, CGameTaskManager): a task with its title, description, icon,
-//! map location and objectives, the conditions that complete or fail it (info portions and
-//! script functions) and what its completion or failure does; the tasks the actor has, the
-//! active one of each type, and their update each frame. Tasks come from
-//! gameplay\game_tasks.xml by id (Shadow of Chernobyl, Clear Sky) or are built by the scripts
-//! (all three games). What the game and its scripts answer comes through [`TaskHost`].
+//! X-Ray's tasks. The port of `Converter/NoolithData/src/Game/Tasks.cpp`
+//! (OpenXRay xrGame: `SGameTaskObjective`, `CGameTask` and `CGameTaskManager`).
+//!
+//! It has a task with its title, description, icon, map location and
+//! objectives, the conditions that complete or fail it (info portions and
+//! script functions), and what its completion or failure does; and the tasks
+//! the actor has, the active one of each type, and their update each frame.
+//! Tasks come from gameplay\game_tasks.xml by id (Shadow of Chernobyl, Clear
+//! Sky), or are built by the scripts (all three games). What the game and its
+//! scripts answer comes through [`TaskHost`].
 //!
 //! Where the C++ differs in shape:
 //! - A task is shared as a [`TaskRef`] (`Rc<RefCell<GameTask>>`), as the C++'s
-//!   `shared_ptr<GameTask>` is between the manager and the scripts. The C++ `GameTask` is a
-//!   `TaskObjective` (the root) and its objectives point back at it; here the task has its own
-//!   objective as `root`, an objective has no way back, and what an objective does that needs
-//!   its task is a function of the task and the objective's place in it (0 the task itself,
-//!   n its nth objective, as `GameTask::objective` counts).
-//! - The manager is handed the host at each call where the C++ keeps a reference to it. No
-//!   task is borrowed while the host is called, so a host may look at or change the task it is
-//!   told about.
-//! - The states and types are numbers with names, since the scripts set any number as a type.
+//!   `shared_ptr<GameTask>` is between the manager and the scripts. The C++
+//!   `GameTask` is a `TaskObjective` (the root), and its objectives point back
+//!   at it. Here the task has its own objective as `root`, an objective has no
+//!   way back, and what an objective does that needs its task is a function of
+//!   the task and the objective's place in it (0 for the task itself, n for its
+//!   nth objective, as `GameTask::objective` counts).
+//! - The manager is handed the host at each call, where the C++ keeps a
+//!   reference to it. No task is borrowed while the host is called, so a host
+//!   may look at or change the task it is told about.
+//! - The states and types are numbers with names, since the scripts set any
+//!   number as a type.
 
 use crate::text::{atof, strtol};
 use crate::ui::xml::{XmlNode, XmlReader};
@@ -24,7 +29,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-/// ETaskState.
+/// `ETaskState`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskState(pub u32);
 
@@ -35,7 +40,7 @@ impl TaskState {
     pub const DUMMY: TaskState = TaskState(0xFFFF);
 }
 
-/// ETaskType.
+/// `ETaskType`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskType(pub u32);
 
@@ -47,40 +52,44 @@ impl TaskType {
     pub const DUMMY: TaskType = TaskType(0xFFFF);
 }
 
-/// the task itself
+/// The task itself.
 pub const ROOT_OBJECTIVE: u16 = 0;
 pub const NO_TASK_OBJECT: u16 = 0xFFFF;
 
 pub type TaskRef = Rc<RefCell<GameTask>>;
 
-/// Reads a file relative to the configs folder ("gameplay/game_tasks.xml").
+/// Reads a file relative to the configs folder, such as
+/// "gameplay/game_tasks.xml".
 pub type ReadConfig<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
 /// What the tasks ask of the game and its scripts.
 pub trait TaskHost {
-    /// Level().GetGameTime(): game time in milliseconds.
+    /// `Level().GetGameTime()`: the game time in milliseconds.
     fn game_time(&mut self) -> u64;
-    /// The actor's info portions.
+    /// Returns whether the actor has an info portion.
     fn has_info(&mut self, info: &str) -> bool;
     fn give_info(&mut self, info: &str);
-    /// A condition function(task id). One that can't be found doesn't hold.
+    /// A condition `function(task id)`. One that can't be found doesn't hold.
     fn check(&mut self, function: &str, task_id: &str) -> bool;
-    /// A function(task id) run as the task completes or fails.
+    /// A `function(task id)` run as the task completes or fails.
     fn call(&mut self, function: &str, task_id: &str);
-    /// CMapManager::AddMapLocation for a task (kept across saves), and its removal.
+    /// `CMapManager::AddMapLocation` for a task (kept across saves), and its
+    /// removal.
     fn add_map_location(&mut self, kind: &str, object_id: u16, hint: &str, task_id: &str);
     fn remove_map_location(&mut self, kind: &str, object_id: u16);
-    /// The actor's task callback: (task, objective, state) for a task with objectives of its
-    /// own (objective `Some(0)`, the task itself) or one of those objectives (its place in the
-    /// task), (task, state) with objective `None` for a task without.
+    /// The actor's task callback: (task, objective, state) for a task with
+    /// objectives of its own (objective `Some(0)`, the task itself) or one of those
+    /// objectives (its place in the task), and (task, state) with objective `None`
+    /// for a task without.
     fn state_changed(&mut self, task: &TaskRef, objective: Option<u16>, state: TaskState);
-    /// The object a story id's name stands for (the scripts' story_ids table);
-    /// `NO_TASK_OBJECT` if none.
+    /// Returns the object a story id's name stands for (the scripts' `story_ids`
+    /// table), or `NO_TASK_OBJECT` if there is none.
     fn story_object(&mut self, story_name: &str) -> u16;
     fn error(&mut self, _message: &str) {}
 }
 
-/// SGameTaskObjective: a task's objective; the task itself is its own first one (the root).
+/// `SGameTaskObjective`: a task's objective. The task itself is its own first
+/// one (the root).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskObjective {
     pub idx: u16,
@@ -91,13 +100,13 @@ pub struct TaskObjective {
     pub article_id: String,
     pub article_key: String,
     pub icon_texture: String,
-    /// x, y, width, height on the icon texture; all 0: the texture's own
+    /// x, y, width and height on the icon texture, or all 0 for the texture's own.
     pub icon_rect: [f32; 4],
     pub map_hint: String,
     pub map_location: String,
     pub map_object_id: u16,
     pub def_location_enabled: bool,
-    /// its map location is on the map (m_linked_map_location)
+    /// True when its map location is on the map (`m_linked_map_location`).
     pub on_map: bool,
     pub receive_time: u64,
     pub finish_time: u64,
@@ -119,7 +128,7 @@ impl Default for TaskObjective {
     }
 }
 
-/// CheckInfo: there are some and the actor knows them all.
+/// `CheckInfo`: there are some, and the actor knows them all.
 fn knows_all(host: &mut dyn TaskHost, infos: &[String]) -> bool {
     let mut result = false;
     for info in infos {
@@ -131,7 +140,7 @@ fn knows_all(host: &mut dyn TaskHost, infos: &[String]) -> bool {
     result
 }
 
-/// CheckFunctions: there are some and they all hold.
+/// `CheckFunctions`: there are some, and they all hold.
 fn all_hold(host: &mut dyn TaskHost, functions: &[String], task_id: &str) -> bool {
     let mut result = false;
     for function in functions {
@@ -183,8 +192,8 @@ impl TaskObjective {
         }
     }
 
-    /// What its conditions say now: failed, completed, or the state it has. `task_id` is its
-    /// task's id (empty for an objective of no task).
+    /// Returns what its conditions say now: failed, completed, or the state it has.
+    /// `task_id` is its task's id (empty for an objective of no task).
     pub fn update_state(&self, host: &mut dyn TaskHost, task_id: &str) -> TaskState {
         // A task with a time limit fails when it runs out.
         if self.idx == ROOT_OBJECTIVE
@@ -205,7 +214,7 @@ impl TaskObjective {
     }
 }
 
-/// CGameTask.
+/// `CGameTask`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GameTask {
     /// The task as its own first objective (what the C++ task is by inheritance).
@@ -235,13 +244,13 @@ impl GameTask {
         }
     }
 
-    /// A new task, shared as the manager and the scripts hold it.
+    /// Makes a new task, shared as the manager and the scripts hold it.
     pub fn new_ref() -> TaskRef {
         Rc::new(RefCell::new(GameTask::new()))
     }
 
-    /// The place `objective_idx` stands for: 0 (the task itself) for the root and for any
-    /// number past the last objective.
+    /// Returns the place `objective_idx` stands for: 0 (the task itself) for the
+    /// root, and for any number past the last objective.
     fn place(&self, objective_idx: u16) -> u16 {
         if objective_idx == ROOT_OBJECTIVE || usize::from(objective_idx) > self.objectives.len() {
             ROOT_OBJECTIVE
@@ -264,7 +273,8 @@ impl GameTask {
         }
     }
 
-    /// With the task itself counted as the first, unless `without_root`.
+    /// Returns the objectives, with the task itself counted as the first unless
+    /// `without_root`.
     pub fn objective_count(&self, without_root: bool) -> u16 {
         (self.objectives.len() + usize::from(!without_root)) as u16
     }
@@ -287,17 +297,19 @@ impl GameTask {
             .any(|objective| objective.state == TaskState::IN_PROGRESS)
     }
 
-    /// The objective whose map location the task points at: the active one's.
+    /// Returns the objective whose map location the task points at: the active
+    /// one's.
     pub fn linked_objective(&self) -> &TaskObjective {
         self.objective(self.active_objective)
     }
 
-    /// add_objective: a copy of it, as the task's next objective.
+    /// `add_objective`: a copy of it, as the task's next objective.
     pub fn add_objective(&mut self, objective: &TaskObjective) {
         self.objectives.push(objective.clone());
     }
 
-    /// TaskObjective::ChangeStateCallback: the actor's task callback for the objective.
+    /// `TaskObjective::ChangeStateCallback`: the actor's task callback for the
+    /// objective.
     pub fn change_state_callback(task: &TaskRef, objective_idx: u16, host: &mut dyn TaskHost) {
         let (place, state) = {
             let t = task.borrow();
@@ -326,8 +338,8 @@ impl GameTask {
         host.state_changed(task, objective, state);
     }
 
-    /// TaskObjective::SetTaskState: completing or failing takes its map location off, gives
-    /// its info portions and calls its functions.
+    /// `TaskObjective::SetTaskState`: completing or failing takes its map location
+    /// off, gives its info portions and calls its functions.
     pub fn set_task_state(
         task: &TaskRef,
         objective_idx: u16,
@@ -339,7 +351,7 @@ impl GameTask {
         if new_state == TaskState::FAIL || new_state == TaskState::COMPLETED {
             GameTask::remove_map_locations(task, place, host, false);
             let time = host.game_time();
-            // Copies: what they do may well change the task.
+            // Copies, as what they do may well change the task.
             let (task_id, infos, functions) = {
                 let mut t = task.borrow_mut();
                 let task_id = t.id.clone();
@@ -369,7 +381,7 @@ impl GameTask {
         GameTask::change_state_callback(task, place, host);
     }
 
-    /// TaskObjective::CreateMapLocation.
+    /// `TaskObjective::CreateMapLocation`.
     pub fn create_map_location(
         task: &TaskRef,
         objective_idx: u16,
@@ -397,7 +409,7 @@ impl GameTask {
         task.borrow_mut().objective_mut(place).on_map = true;
     }
 
-    /// TaskObjective::RemoveMapLocations.
+    /// `TaskObjective::RemoveMapLocations`.
     pub fn remove_map_locations(
         task: &TaskRef,
         objective_idx: u16,
@@ -425,7 +437,7 @@ impl GameTask {
         objective.map_object_id = NO_TASK_OBJECT;
     }
 
-    /// TaskObjective::ChangeMapLocation.
+    /// `TaskObjective::ChangeMapLocation`.
     pub fn change_map_location(
         task: &TaskRef,
         objective_idx: u16,
@@ -445,8 +457,8 @@ impl GameTask {
         GameTask::create_map_location(task, place, host, false);
     }
 
-    /// The objective's state; the task's own state also goes to its objectives still in
-    /// progress.
+    /// Sets the objective's state. The task's own state also goes to its objectives
+    /// still in progress.
     pub fn set_objective_state(
         task: &TaskRef,
         host: &mut dyn TaskHost,
@@ -455,7 +467,7 @@ impl GameTask {
     ) {
         GameTask::set_task_state(task, objective_idx, host, new_state);
         if objective_idx == ROOT_OBJECTIVE {
-            // by index: the callbacks may add objectives
+            // By index, as the callbacks may add objectives.
             let mut i = 0;
             loop {
                 let in_progress = {
@@ -473,7 +485,8 @@ impl GameTask {
         }
     }
 
-    /// The actor receives it: in progress with its objectives, its map location made.
+    /// The actor receives it: in progress with its objectives, and its map location
+    /// made.
     pub fn on_arrived(task: &TaskRef, host: &mut dyn TaskHost) {
         {
             let mut t = task.borrow_mut();
@@ -491,7 +504,8 @@ impl GameTask {
             t.read = false;
         }
         GameTask::create_map_location(task, ROOT_OBJECTIVE, host, false);
-        // Shadow of Chernobyl's objectives have map locations of their own, shown unless hidden.
+        // Shadow of Chernobyl's objectives have map locations of their own, shown
+        // unless hidden.
         let mut i = 0;
         loop {
             let enabled = match task.borrow().objectives.get(i) {
@@ -523,12 +537,12 @@ fn attribute_float(node: &XmlNode, name: &str) -> f32 {
     node.attribute(name).map_or(0.0, |a| atof(a) as f32)
 }
 
-/// CGameTaskManager: the actor's tasks.
+/// `CGameTaskManager`: the actor's tasks.
 ///
-/// What a task's functions do (the host's `check`, `call` and `state_changed`: the game's
-/// scripts) comes back to the manager that is asking them: a task completed gives the next one.
-/// So the manager is used through `&self`, with its parts behind cells that nothing holds while
-/// the host is asked.
+/// What a task's functions do (the host's `check`, `call` and `state_changed`:
+/// the game's scripts) comes back to the manager that is asking them, as a task
+/// completed gives the next one. So the manager is used through `&self`, with
+/// its parts behind cells that nothing holds while the host is asked.
 #[derive(Debug)]
 pub struct TaskManager {
     definitions: RefCell<Option<XmlReader>>,
@@ -564,8 +578,8 @@ impl TaskManager {
         }
     }
 
-    /// gameplay\game_tasks.xml (`read` reads a file relative to the configs folder); false if
-    /// the game has none.
+    /// Reads gameplay\game_tasks.xml (`read` reads a file relative to the configs
+    /// folder). Returns false if the game has none.
     pub fn load_definitions(&self, read: &ReadConfig) -> bool {
         let mut nodes = BTreeMap::new();
         let mut definitions = XmlReader::new();
@@ -579,7 +593,7 @@ impl TaskManager {
             for (index, node) in root.children.iter().enumerate() {
                 if node.name == "game_task" {
                     if let Some(id) = node.attribute("id") {
-                        // the first with an id
+                        // The first with an id.
                         nodes.entry(id.to_string()).or_insert(index);
                     }
                 }
@@ -599,10 +613,11 @@ impl TaskManager {
         self.definition_nodes.borrow().keys().cloned().collect()
     }
 
-    /// CGameTask::Load: fills the task from its definition; false if there is none.
+    /// `CGameTask::Load`: fills the task from its definition. Returns false if
+    /// there is none.
     pub fn load_task(&self, host: &mut dyn TaskHost, task: &mut GameTask, id: &str) -> bool {
         task.id = id.to_string();
-        // (A copy of its node: the host is asked while it is read.)
+        // A copy of its node, as the host is asked while it is read.
         let index = self.definition_nodes.borrow().get(id).copied();
         let node = index.and_then(|index| {
             self.definitions
@@ -643,8 +658,8 @@ impl TaskManager {
             }
             if number == 0 {
                 objective.icon_texture = child_text(o, "icon");
-                // An icon cut from the tasks' icon sheet names its rectangle; any other is a
-                // texture of its own.
+                // An icon cut from the tasks' icon sheet names its rectangle, and any other is
+                // a texture of its own.
                 if let Some(icon) = o.child("icon", 0).filter(|_| {
                     objective
                         .icon_texture
@@ -687,7 +702,8 @@ impl TaskManager {
         true
     }
 
-    /// The PDA shows a second, additional task beside the storyline one (its layout decides).
+    /// The PDA shows a second, additional task beside the storyline one (its layout
+    /// decides).
     pub fn allow_multiple_tasks(&self, allow: bool) {
         self.multiple_tasks.set(allow);
     }
@@ -698,7 +714,8 @@ impl TaskManager {
             .sort_by_key(|task| std::cmp::Reverse(task.borrow().priority));
     }
 
-    /// The first task with the id; `only_in_progress`: one still in progress.
+    /// Returns the first task with the id, or with `only_in_progress`, one still in
+    /// progress.
     pub fn has(&self, id: &str, only_in_progress: bool) -> Option<TaskRef> {
         self.tasks
             .borrow()
@@ -710,8 +727,8 @@ impl TaskManager {
             .cloned()
     }
 
-    /// GiveGameTaskToActor by id (from the definitions); `None` if the actor has had it
-    /// already (`check_existing`).
+    /// `GiveGameTaskToActor` by id (from the definitions). Returns `None` if the
+    /// actor has had it already (`check_existing`).
     pub fn give_by_id(
         &self,
         host: &mut dyn TaskHost,
@@ -735,8 +752,8 @@ impl TaskManager {
         )
     }
 
-    /// GiveGameTaskToActor: the manager keeps the task. `None` if one with its id is in
-    /// progress.
+    /// `GiveGameTaskToActor`: the manager keeps the task. Returns `None` if one
+    /// with its id is in progress.
     pub fn give(
         &self,
         host: &mut dyn TaskHost,
@@ -805,7 +822,7 @@ impl TaskManager {
         if (is_root || !in_progress) && same_task(&self.active_task(TaskType::STORYLINE), task) {
             self.active_task_id.borrow_mut()[type_index(kind)].clear();
         } else if !is_root && is_active_objective && objective_idx != last {
-            // on to the next objective
+            // On to the next objective.
             task.borrow_mut()
                 .set_active_objective(objective_idx.wrapping_add(1));
         }
@@ -838,13 +855,13 @@ impl TaskManager {
         self.set_state(host, &task, state, objective_idx);
     }
 
-    /// UpdateTasks: every task and objective in progress is checked; the active tasks are
-    /// chosen again if need be.
+    /// `UpdateTasks`: every task and objective in progress is checked, and the
+    /// active tasks are chosen again if need be.
     pub fn update(&self, host: &mut dyn TaskHost) {
         if self.tasks.borrow().is_empty() {
             return;
         }
-        // A copy: what a task's completion does may give or sort tasks.
+        // A copy, as what a task's completion does may give or sort tasks.
         let current = self.tasks.borrow().clone();
         for task in &current {
             if task.borrow().root.state != TaskState::IN_PROGRESS {
@@ -925,12 +942,12 @@ impl TaskManager {
         self.set_active_task_objective(task, objective_idx);
     }
 
-    /// The tasks, the highest priority value first.
+    /// Returns the tasks, the highest priority value first.
     pub fn tasks(&self) -> Vec<TaskRef> {
         self.tasks.borrow().clone()
     }
 
-    /// True once after anything the PDA shows changed.
+    /// Returns true once after anything the PDA shows changed.
     pub fn take_pda_changed(&self) -> bool {
         self.pda_changed.replace(false)
     }

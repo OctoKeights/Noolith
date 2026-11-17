@@ -1,9 +1,10 @@
-//! Windows from their XML nodes (the port of `Converter/NoolithData/src/Ui/UiXmlInit.cpp`;
-//! OpenXRay's CUIXmlInit): a control's place, texture, text, colours and settings read from
-//! the node at a path, as the games' layouts give them.
+//! Windows from their XML nodes. The port of
+//! `Converter/NoolithData/src/Ui/UiXmlInit.cpp` (OpenXRay's `CUIXmlInit`): a
+//! control's place, texture, text, colours and settings, read from the node at
+//! a path as the games' layouts give them.
 //!
-//! A control is handed in as `&dyn Window`; it has to be of the class the function is for
-//! (the C++ takes a pointer of that class).
+//! A control is handed in as `&dyn Window`, and it has to be of the class the
+//! function is for (the C++ takes a pointer of that class).
 
 use crate::ui::controls::*;
 use crate::ui::core::{
@@ -19,9 +20,9 @@ pub use crate::ui::helper::*;
 
 const PI: f32 = 3.14159265;
 
-/// Reads a node's children as CUIXmlInit does: with the node as the local root while it
-/// lives, so that "text" means this node's <text> (not the first same-named node's) when
-/// several nodes share a path and differ by index.
+/// Reads a node's children as `CUIXmlInit` does: with the node as the local
+/// root while it lives, so that "text" means this node's <text> (not the first
+/// same-named node's) when several nodes share a path and differ by index.
 pub struct XmlScope<'a> {
     xml: &'a XmlReader,
     saved: Option<&'a XmlNode>,
@@ -84,7 +85,8 @@ fn warn_missing(xml: &XmlReader, path: &str) {
     });
 }
 
-/// A node's colour: its `color` by name, or its a, r, g, b over the default's.
+/// Returns a node's colour: its `color` by name, or its a, r, g and b over the
+/// default's.
 pub fn get_color_of(xml: &XmlReader, node: Option<&XmlNode>, def: Color) -> Color {
     if node.is_none() {
         return def;
@@ -111,7 +113,7 @@ pub fn get_color(xml: &XmlReader, path: &str, index: i32, def: Color) -> Color {
     get_color_of(xml, xml.navigate_to_node(path, index), def)
 }
 
-/// font= and the colour of a node (InitFont); there may be no font.
+/// Returns `font=` and the colour of a node (`InitFont`). There may be no font.
 pub fn init_font(xml: &XmlReader, path: &str, index: i32) -> (Color, Option<Rc<Font>>) {
     let node = xml.navigate_to_node(path, index);
     let color = get_color_of(xml, node, WHITE);
@@ -134,7 +136,7 @@ pub fn init_alignment(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -
     true
 }
 
-/// `fatal`: a missing node is warned of.
+/// Reads a window. With `fatal`, a missing node is warned of.
 pub fn init_window(xml: &XmlReader, path: &str, index: i32, w: &dyn Window, fatal: bool) -> bool {
     let Some(node) = xml.navigate_to_node(path, index) else {
         if fatal {
@@ -164,7 +166,8 @@ pub fn init_window(xml: &XmlReader, path: &str, index: i32, w: &dyn Window, fata
     true
 }
 
-/// Every <auto_static> and <auto_frameline> child as a static or frame line of w.
+/// Makes every <auto_static> and <auto_frameline> child a static or frame line
+/// of `w`.
 pub fn init_auto_static_group(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
     let Some(node) = xml.navigate_to_node(path, index) else {
         return false;
@@ -201,8 +204,8 @@ pub fn init_text(xml: &XmlReader, path: &str, index: i32, text: &mut TextLines) 
     }
     text.set_text_color(color);
     let n = Some(node);
-    // Only given alignments change what the control set (a button's centred text stays
-    // centred).
+    // Only given alignments change what the control set (a button's centred text
+    // stays centred).
     text.set_text_alignment(parse_text_align(
         &xml.read_attrib_of(n, "align", ""),
         text.get_text_alignment(),
@@ -223,7 +226,7 @@ pub fn init_text(xml: &XmlReader, path: &str, index: i32, text: &mut TextLines) 
     true
 }
 
-/// The <text> of a control's node into the static `w`.
+/// Reads the <text> of a control's node into the static `w`.
 fn init_text_of(xml: &XmlReader, node: &XmlNode, w: &dyn Window) {
     if node.child("text", 0).is_some() {
         let _scope = XmlScope::new(xml, Some(node));
@@ -232,8 +235,8 @@ fn init_text_of(xml: &XmlReader, node: &XmlNode, w: &dyn Window) {
 }
 
 pub fn init_texture(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
-    // The stretch setting holds with or without a texture in the layout (one may be given
-    // later).
+    // The stretch setting holds with or without a texture in the layout (one may be
+    // given later).
     w.set_stretch_texture(xml.read_attrib_int(path, index, "stretch", 0) != 0);
     let Some(node) = xml.navigate_from(xml.navigate_to_node(path, index), "texture", 0) else {
         return false;
@@ -271,7 +274,7 @@ pub fn init_texture_offset(xml: &XmlReader, path: &str, index: i32, w: &dyn Wind
     true
 }
 
-/// `text_wnd`: a text window, which has no texture.
+/// Reads a static. `text_wnd` is for a text window, which has no texture.
 pub fn init_static(
     xml: &XmlReader,
     path: &str,
@@ -338,7 +341,8 @@ pub fn init_button(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> b
     true
 }
 
-/// The three button-state textures from <texture> (base + _e/_d/_t/_h) or <texture_e> etc.
+/// Reads the three button-state textures from <texture> (base + _e/_d/_t/_h) or
+/// <texture_e> and the like.
 pub fn init_multi_texture(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
     let Some(node) = xml.navigate_to_node(path, index) else {
         return false;
@@ -365,7 +369,7 @@ pub fn init_multi_texture(xml: &XmlReader, path: &str, index: i32, w: &dyn Windo
     any
 }
 
-/// The per-state text colours of a node's <text_color>.
+/// Reads the per-state text colours of a node's <text_color>.
 fn init_state_text_colors(xml: &XmlReader, node: &XmlNode, w: &dyn Window) {
     for (name, state) in [
         ("e", S_ENABLED),
@@ -413,7 +417,8 @@ pub fn init_3t_button(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -
     true
 }
 
-/// <options_item entry="r2_sun" group="mm_opt_video_adv"/>: the control's console setting.
+/// <options_item entry="r2_sun" group="mm_opt_video_adv"/>: the control's
+/// console setting.
 pub fn init_options_item(xml: &XmlReader, path: &str, index: i32, w: &dyn Window) -> bool {
     let node = xml.navigate_from(xml.navigate_to_node(path, index), "options_item", 0);
     if node.is_none() {
@@ -503,8 +508,8 @@ pub fn init_progress_bar(xml: &XmlReader, path: &str, index: i32, w: &dyn Window
     pb.inertion.set(xml.read_attrib_flt_of(n, "inertion", 0.0));
     {
         let _scope = XmlScope::new(xml, n);
-        // CUIProgressBar::InitProgressBar: the bar's pieces are the bar's size unless they say
-        // otherwise.
+        // `CUIProgressBar::InitProgressBar`: the bar's pieces are the bar's size unless
+        // they say otherwise.
         let progress = w.progress();
         init_static(xml, "progress", 0, &*progress, true, false);
         progress.set_stretch_texture(true);

@@ -1,27 +1,31 @@
-//! X-Ray's action planner, the GOAP planner its people's AI and the scripts' logic schemes run
-//! on (the port of `Converter/NoolithData/src/ActionPlanner.cpp`; OpenXRay xrAICore
-//! CProblemSolver, COperatorAbstract, CConditionState; xrGame CActionPlanner, CActionBase,
-//! CPropertyEvaluator, CPropertyStorage).
+//! X-Ray's action planner, the GOAP planner that its people's AI and the
+//! scripts' logic schemes run on. It is the port of
+//! `Converter/NoolithData/src/ActionPlanner.cpp` (OpenXRay xrAICore's
+//! `CProblemSolver`, `COperatorAbstract` and `CConditionState`, and xrGame's
+//! `CActionPlanner`, `CActionBase`, `CPropertyEvaluator` and
+//! `CPropertyStorage`).
 //!
-//! A world state is a set of properties (an id and a bool) sorted by id. The planner's
-//! evaluators give the current value of each property; its actions have preconditions and
-//! effects; A* finds the cheapest chain of actions from the world as it is to the goal. As in
-//! X-Ray, a property is evaluated only when the search asks for it, the search's states keep
-//! only what differs from the world as it is, and a plan is kept while every property it was
-//! made from evaluates the same.
+//! A world state is a set of properties (an id and a bool) sorted by id. The
+//! planner's evaluators give the current value of each property, its actions
+//! have preconditions and effects, and A* finds the cheapest chain of actions
+//! from the world as it is to the goal. As in X-Ray, a property is evaluated
+//! only when the search asks for it, the search's states keep only what differs
+//! from the world as it is, and a plan is kept while every property it was made
+//! from evaluates the same.
 //!
-//! Where the C++ has classes to derive from, this has traits: [`PlannerEvaluator`] and
-//! [`ActionBehaviour`]. Where an evaluator or an action of the C++ throws (a script's error),
-//! these give an `Err`, which comes out of the planner's call the same way.
+//! Where the C++ has classes to derive from, this has traits:
+//! [`PlannerEvaluator`] and [`ActionBehaviour`]. Where an evaluator or an
+//! action of the C++ throws (a script's error), these give an `Err`, which
+//! comes out of the planner's call the same way.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
-/// The graph engine's limit for the problem solver (CSolverBaseParameters: 8000 vertices
-/// visited).
+/// The graph engine's limit for the problem solver (`CSolverBaseParameters`:
+/// 8000 vertices visited).
 const MAX_VISITED: usize = 8000;
 
-/// GraphEngineSpace::CWorldProperty. (Ordered by id, then value.)
+/// `GraphEngineSpace::CWorldProperty`, ordered by id, then value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WorldProperty {
     pub condition: u32,
@@ -34,7 +38,8 @@ impl WorldProperty {
     }
 }
 
-/// GraphEngineSpace::CWorldState (CConditionState): properties sorted by id, one per id.
+/// `GraphEngineSpace::CWorldState` (`CConditionState`): properties sorted by
+/// id, one per id.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct WorldState {
     properties: Vec<WorldProperty>,
@@ -46,7 +51,7 @@ impl WorldState {
             .binary_search_by(|p| p.condition.cmp(&condition))
     }
 
-    /// Adds the property (or sets its value when its id is there already).
+    /// Adds the property, or sets its value when its id is there already.
     pub fn add(&mut self, property: WorldProperty) {
         match self.position(property.condition) {
             Ok(at) => self.properties[at].value = property.value,
@@ -64,12 +69,12 @@ impl WorldState {
         self.properties.clear();
     }
 
-    /// The property with this id, if there is one.
+    /// Returns the property with this id, if there is one.
     pub fn property(&self, condition: u32) -> Option<&WorldProperty> {
         self.position(condition).ok().map(|at| &self.properties[at])
     }
 
-    /// Every property of `other` is here with the same value.
+    /// Returns whether every property of `other` is here with the same value.
     pub fn includes(&self, other: &WorldState) -> bool {
         other.properties.iter().all(|p| {
             self.property(p.condition)
@@ -86,7 +91,8 @@ impl WorldState {
     }
 }
 
-/// CPropertyStorage: values the actions set for the evaluators to read (property_storage).
+/// `CPropertyStorage`: values the actions set for the evaluators to read
+/// (`property_storage`).
 #[derive(Clone, Debug, Default)]
 pub struct PropertyStorage {
     values: Vec<WorldProperty>,
@@ -100,7 +106,7 @@ impl PropertyStorage {
         }
     }
 
-    /// The value set; false if none was.
+    /// Returns the value set, or false if none was.
     pub fn get(&self, condition: u32) -> bool {
         self.values
             .iter()
@@ -117,17 +123,18 @@ impl PropertyStorage {
     }
 }
 
-/// CPropertyEvaluator: the current value of a property.
+/// `CPropertyEvaluator`: the current value of a property.
 pub trait PlannerEvaluator {
     fn evaluate(&mut self) -> Result<bool, String>;
 }
 
-/// What an action does (CActionBase's virtual half): its cost, and what happens while it is the
-/// plan's first.
+/// What an action does (`CActionBase`'s virtual half): its cost, and what
+/// happens while it is the plan's first.
 pub trait ActionBehaviour {
-    /// CActionBase::weight: the cost of the action in a plan, the weight set for it unless this
-    /// says otherwise. (X-Ray's minimum weight is worked out once, before an action has its
-    /// preconditions and effects, so it's always 0 and leaves the weight as it's set.)
+    /// `CActionBase::weight`: the cost of the action in a plan, the weight set for
+    /// it unless this says otherwise. X-Ray's minimum weight is worked out once,
+    /// before an action has its preconditions and effects, so it's always 0 and
+    /// leaves the weight as it's set.
     fn weight(&self, set: u16, _to: &WorldState, _from: &WorldState) -> u16 {
         set
     }
@@ -147,8 +154,8 @@ struct NoBehaviour;
 
 impl ActionBehaviour for NoBehaviour {}
 
-/// COperatorAbstract with CActionBase's weight: an action's preconditions and effects, and what
-/// it does while it's the plan's first.
+/// `COperatorAbstract` with `CActionBase`'s weight: an action's preconditions
+/// and effects, and what it does while it's the plan's first.
 pub struct PlannerAction {
     conditions: WorldState,
     effects: WorldState,
@@ -163,7 +170,7 @@ impl Default for PlannerAction {
 }
 
 impl PlannerAction {
-    /// An action with no preconditions or effects yet, of weight 1.
+    /// Makes an action with no preconditions or effects yet, of weight 1.
     pub fn new(behaviour: Box<dyn ActionBehaviour>) -> PlannerAction {
         PlannerAction {
             conditions: WorldState::default(),
@@ -197,19 +204,20 @@ impl PlannerAction {
         self.effects.remove(effect);
     }
 
-    /// CActionBase::weight.
+    /// `CActionBase::weight`.
     pub fn weight(&self, to: &WorldState, from: &WorldState) -> u16 {
         self.behaviour.weight(self.weight, to, from)
     }
 
-    /// CActionBase::set_weight.
+    /// `CActionBase::set_weight`.
     pub fn set_weight(&mut self, value: u16) {
         self.weight = value;
     }
 }
 
-/// The world's value of a property, evaluated the first time a search asks for it. A property no
-/// evaluator gives counts as false, and `missing` hears of it.
+/// Returns the world's value of a property, evaluated the first time a search
+/// asks for it. A property no evaluator gives counts as false, and `missing`
+/// hears of it.
 fn world_value(
     current: &mut WorldState,
     evaluators: &mut BTreeMap<u32, Box<dyn PlannerEvaluator>>,
@@ -232,8 +240,8 @@ fn world_value(
     Ok(value)
 }
 
-/// CProblemSolver::estimate_edge_weight: the goal's properties the state doesn't give as the goal
-/// wants them (one it says nothing of counts too).
+/// `CProblemSolver::estimate_edge_weight`: the goal's properties that the state
+/// doesn't give as the goal wants them (one it says nothing of counts too).
 fn estimate(target: &WorldState, state: &WorldState) -> u32 {
     target
         .properties()
@@ -253,11 +261,13 @@ pub struct SearchAction<'a> {
     pub effects: &'a WorldState,
 }
 
-/// The graph engine's A* over world states (CProblemSolver's search, forwards), from the world
-/// as it is (the empty state) to one that reaches the goal: the actions' ids in order, or `None`
-/// if there is no plan. `actions` are in the order of their ids; `world` gives the world's value
-/// of a property (asked the first time a search needs it, by whoever keeps the answers);
-/// `weight` an action's cost between two states.
+/// The graph engine's A* over world states (`CProblemSolver`'s search,
+/// forwards), from the world as it is (the empty state) to one that reaches the
+/// goal. Returns the actions' ids in order, or `None` if there is no plan.
+///
+/// `actions` are in the order of their ids. `world` gives the world's value of
+/// a property (asked the first time a search needs it, by whoever keeps the
+/// answers), and `weight` an action's cost between two states.
 pub fn find_plan(
     actions: &[SearchAction],
     target: &WorldState,
@@ -293,8 +303,8 @@ pub fn find_plan(
     }];
     let mut index: BTreeMap<WorldState, usize> = BTreeMap::new();
     index.insert(WorldState::default(), 0);
-    // (f, order, node), the lowest first. No two entries are alike, so the order they come
-    // out in does not depend on how the heap is kept.
+    // (f, order, node), the lowest first. No two entries are alike, so the order
+    // they come out in does not depend on how the heap is kept.
     let mut open: BinaryHeap<Reverse<(u32, usize, usize)>> = BinaryHeap::new();
     let mut order = 0usize;
     open.push(Reverse((estimate(target, &nodes[0].state), order, 0)));
@@ -327,8 +337,8 @@ pub fn find_plan(
             return Ok(None);
         }
         for action in actions {
-            // COperatorAbstract::applicable: every precondition holds in the state (the
-            // world where the state says nothing).
+            // `COperatorAbstract::applicable`: every precondition holds in the state (or
+            // the world, where the state says nothing).
             let mut applicable = true;
             for p in action.conditions.properties() {
                 if value(&nodes[n].state, p.condition, world)? != p.value {
@@ -339,8 +349,8 @@ pub fn find_plan(
             if !applicable {
                 continue;
             }
-            // COperatorAbstract::apply: the effects on top of the state, keeping only what
-            // differs from the world.
+            // `COperatorAbstract::apply`: the effects on top of the state, keeping only
+            // what differs from the world.
             let mut next = nodes[n].state.clone();
             for p in action.effects.properties() {
                 if world(p.condition)? == p.value {
@@ -383,13 +393,13 @@ pub fn find_plan(
     Ok(None)
 }
 
-/// CActionPlanner (searching forwards, as the scripts' and the people's planners do) over
-/// CProblemSolver. It owns its actions and evaluators; one taken out is handed back to whoever
-/// asked.
+/// `CActionPlanner` (searching forwards, as the scripts' and the people's
+/// planners do) over `CProblemSolver`. It owns its actions and evaluators, and
+/// one taken out is handed back to whoever asked.
 pub struct ActionPlanner {
     pub storage: PropertyStorage,
-    /// Told of a precondition or goal that names a property no evaluator gives (it counts as
-    /// false).
+    /// Told of a precondition or goal that names a property no evaluator gives (it
+    /// counts as false).
     pub missing_evaluator: Option<Box<dyn FnMut(u32)>>,
     actions: BTreeMap<u32, PlannerAction>,
     evaluators: BTreeMap<u32, Box<dyn PlannerEvaluator>>,
@@ -429,9 +439,9 @@ impl ActionPlanner {
         ActionPlanner::default()
     }
 
-    /// CActionPlanner::setup (without the object): no plan, no current action, the storage
-    /// empty. (CProblemSolver::setup and CActionPlanner::setup: the actions and evaluators
-    /// stay.)
+    /// `CActionPlanner::setup` (without the object): no plan, no current action,
+    /// and the storage empty. With `CProblemSolver::setup` and
+    /// `CActionPlanner::setup`, the actions and evaluators stay.
     pub fn reset(&mut self) {
         self.target.clear();
         self.current.clear();
@@ -444,7 +454,8 @@ impl ActionPlanner {
         self.initialized = false;
     }
 
-    /// Adds an action. If the id is taken nothing is added, and the action comes back.
+    /// Adds an action. If the id is taken, nothing is added and the action comes
+    /// back.
     pub fn add_action(&mut self, id: u32, action: PlannerAction) -> Result<(), PlannerAction> {
         if self.actions.contains_key(&id) {
             return Err(action);
@@ -454,7 +465,7 @@ impl ActionPlanner {
         Ok(())
     }
 
-    /// Takes an action out; it is the caller's to drop or keep.
+    /// Takes an action out. It is the caller's to drop or keep.
     pub fn remove_action(&mut self, id: u32) -> Option<PlannerAction> {
         let action = self.actions.remove(&id)?;
         self.actuality = false;
@@ -469,7 +480,8 @@ impl ActionPlanner {
         self.actions.get_mut(&id)
     }
 
-    /// Adds an evaluator. If the id is taken nothing is added, and the evaluator comes back.
+    /// Adds an evaluator. If the id is taken, nothing is added and the evaluator
+    /// comes back.
     pub fn add_evaluator(
         &mut self,
         id: u32,
@@ -498,7 +510,8 @@ impl ActionPlanner {
             .map(|evaluator| evaluator.as_mut())
     }
 
-    /// Every action and evaluator removed (CProblemSolver::clear: the last ones first).
+    /// Removes every action and evaluator (`CProblemSolver::clear`: the last ones
+    /// first).
     pub fn clear(&mut self) {
         while let Some((&id, _)) = self.actions.last_key_value() {
             self.remove_action(id);
@@ -520,7 +533,7 @@ impl ActionPlanner {
         self.initialized
     }
 
-    /// set_goal_world_state: the plan is made again when the goal changes.
+    /// `set_goal_world_state`: the plan is made again when the goal changes.
     pub fn set_target(&mut self, state: &WorldState) {
         self.actuality = self.actuality && self.target == *state;
         self.target = state.clone();
@@ -530,13 +543,13 @@ impl ActionPlanner {
         &self.target
     }
 
-    /// The properties evaluated for the last plan, as they were then.
+    /// Returns the properties evaluated for the last plan, as they were then.
     pub fn current(&self) -> &WorldState {
         &self.current
     }
 
-    /// The plan still holds: nothing changed and every property it was made from evaluates the
-    /// same.
+    /// Returns whether the plan still holds: nothing changed, and every property it
+    /// was made from evaluates the same.
     pub fn actual(&mut self) -> Result<bool, String> {
         if !self.actuality {
             return Ok(false);
@@ -552,12 +565,12 @@ impl ActionPlanner {
         Ok(true)
     }
 
-    /// The plan: action ids, the first one running.
+    /// Returns the plan: action ids, with the first one running.
     pub fn solution(&self) -> &[u32] {
         &self.solution
     }
 
-    /// The last search found no plan (the one before is kept).
+    /// Returns whether the last search found no plan (the one before is kept).
     pub fn failed(&self) -> bool {
         self.failed
     }
@@ -570,13 +583,13 @@ impl ActionPlanner {
         &self.actions
     }
 
-    /// The ids that have an evaluator.
+    /// Returns the ids that have an evaluator.
     pub fn evaluator_ids(&self) -> impl Iterator<Item = u32> + '_ {
         self.evaluators.keys().copied()
     }
 
-    /// The search for a plan from the world as it is to the goal (`find_plan`), the plan kept
-    /// when one is found.
+    /// Searches for a plan from the world as it is to the goal (`find_plan`), and
+    /// keeps the plan when one is found.
     fn search(&mut self) -> Result<bool, String> {
         let ActionPlanner {
             actions,
@@ -609,7 +622,8 @@ impl ActionPlanner {
         }
     }
 
-    /// CProblemSolver::solve: a new plan only when the old one doesn't hold any more.
+    /// `CProblemSolver::solve`: a new plan, only when the old one doesn't hold any
+    /// more.
     fn solve(&mut self) -> Result<(), String> {
         self.solution_changed = false;
         if self.actual()? {
@@ -630,9 +644,9 @@ impl ActionPlanner {
         }
     }
 
-    /// CActionPlanner::update: plans again unless the plan is still good, then runs the plan's
-    /// first action: the one before it finalized and this one initialized when it changed, then
-    /// executed.
+    /// `CActionPlanner::update`: plans again unless the plan is still good, then
+    /// runs the plan's first action. When the action changed, the one before it is
+    /// finalized and this one initialized, then it is executed.
     pub fn update(&mut self) -> Result<(), String> {
         self.solve()?;
         let Some(&first) = self.solution.first() else {
@@ -659,7 +673,8 @@ impl ActionPlanner {
         }
     }
 
-    /// The current action's finalize; the planner starts again on its next update.
+    /// Runs the current action's `finalize`. The planner starts again on its next
+    /// update.
     pub fn finalize(&mut self) -> Result<(), String> {
         if self.initialized {
             if let Some(action) = self.actions.get_mut(&self.current_action) {
@@ -785,11 +800,12 @@ mod tests {
         goal.add(WorldProperty::new(ENEMY_DEAD, true));
         planner.set_target(&goal);
 
-        // Pick up, reload, shoot; the first action initialized and executed.
+        // Pick up, reload and shoot, with the first action initialized and executed.
         planner.update().unwrap();
         assert_eq!(planner.solution(), ['p' as u32, 'r' as u32, 's' as u32]);
         assert!(*log.borrow() == "+pp" && planner.current_action_id() == 'p' as u32);
-        // The plan holds while nothing changes; only what it planned from is evaluated again.
+        // The plan holds while nothing changes, and only what it planned from is
+        // evaluated again.
         let before = calls.get();
         planner.update().unwrap();
         assert!(!planner.solution_changed() && *log.borrow() == "+ppp");
@@ -798,13 +814,15 @@ mod tests {
             planner.current().properties().len()
         );
 
-        // A property changed, a new plan: the old action finalized, the new one initialized.
+        // A property changed, so there is a new plan: the old action finalized, and the
+        // new one initialized.
         has_weapon.set(true);
         planner.update().unwrap();
         assert!(planner.solution_changed() && planner.solution() == ['r' as u32, 's' as u32]);
         assert_eq!(*log.borrow(), "+ppp-p+rr");
 
-        // A shortcut costs its weight: the cheaper way (2 against 5), then the only way left.
+        // A shortcut costs its weight: the cheaper way (2 against 5), then the only way
+        // left.
         let mut knife = make('k', &[], &[(ENEMY_DEAD, true)]);
         knife.set_weight(5);
         assert!(planner.add_action('k' as u32, knife).is_ok());

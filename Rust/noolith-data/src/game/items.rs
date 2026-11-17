@@ -1,9 +1,11 @@
-//! The games' items as X-Ray reads them from system.ltx (the port of
-//! `Converter/NoolithData/src/Game/Items.cpp`; OpenXRay xrGame/inventory_item.cpp,
-//! eatable_item.cpp, WeaponMagazined.cpp, WeaponAmmo.cpp, CustomOutfit.cpp, Artefact.cpp): an
-//! item section's inventory icon (inv_grid_*), name, weight, cost, base slot and what it does (a
-//! weapon's magazine, an ammo box, food and medicine with its boosters, an outfit's
-//! protections, an artefact's effects).
+//! The games' items as X-Ray reads them from system.ltx. The port of
+//! `Converter/NoolithData/src/Game/Items.cpp` (OpenXRay
+//! xrGame/inventory_item.cpp, eatable_item.cpp, WeaponMagazined.cpp,
+//! WeaponAmmo.cpp, CustomOutfit.cpp and Artefact.cpp).
+//!
+//! It has an item section's inventory icon (`inv_grid_*`), name, weight, cost,
+//! base slot, and what it does (a weapon's magazine, an ammo box, food and
+//! medicine with its boosters, an outfit's protections, an artefact's effects).
 
 use crate::cpp::to_int;
 use crate::ini::{get_item, item_count, Ini};
@@ -12,12 +14,13 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-// inventory_space.h: the actor's slots (Call of Pripyat's, as OpenXRay numbers them).
+// inventory_space.h: the actor's slots (Call of Pripyat's, as OpenXRay numbers
+// them).
 pub const NO_SLOT: i32 = 0;
 pub const KNIFE_SLOT: i32 = 1;
-/// pistol
+/// Pistol.
 pub const INV_SLOT_2: i32 = 2;
-/// rifle
+/// Rifle.
 pub const INV_SLOT_3: i32 = 3;
 pub const GRENADE_SLOT: i32 = 4;
 pub const BINOCULAR_SLOT: i32 = 5;
@@ -51,16 +54,17 @@ pub enum ItemKind {
     Addon,
 }
 
-/// An item section's properties (read once, inherited sections resolved by the ini).
+/// An item section's properties, read once, with inherited sections resolved by
+/// the ini.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ItemInfo {
     pub section: String,
-    /// "WP_PM", "AMMO_S", "S_FOOD", "E_STLK"
+    /// Such as "WP_PM", "AMMO_S", "S_FOOD" or "E_STLK".
     pub class_name: String,
     pub kind: ItemKind,
-    /// inv_name (a string table id)
+    /// `inv_name` (a string table id).
     pub name: String,
-    /// inv_name_short
+    /// `inv_name_short`.
     pub name_short: String,
     pub description: String,
     // The icon: a rectangle of ui\ui_icon_equipment in 50-texel cells.
@@ -70,28 +74,28 @@ pub struct ItemInfo {
     pub grid_height: i32,
     pub weight: f32,
     pub cost: f32,
-    /// the base slot ("slot" + 1, as CInventoryItem::Load)
+    /// The base slot ("slot" + 1, as `CInventoryItem::Load` has it).
     pub slot: i32,
-    /// can go on the belt
+    /// True if it can go on the belt.
     pub belt: bool,
     pub quest_item: bool,
     pub using_condition: bool,
-    /// an outfit goes on when taken unless this
+    /// An outfit goes on when taken unless this is set.
     pub default_to_ruck: bool,
 
-    // Weapons
+    // Weapons.
     pub mag_size: i32,
-    /// what a new one holds
+    /// What a new one holds.
     pub ammo_elapsed: i32,
     pub ammo_classes: Vec<String>,
     pub grenade_classes: Vec<String>,
-    /// "1, -1"
+    /// Such as "1, -1".
     pub fire_modes: String,
 
-    // Ammo
+    // Ammo.
     pub box_size: i32,
 
-    // Food and medicine (CEatableItem)
+    // Food and medicine (`CEatableItem`).
     pub portions: i32,
     pub eat_health: f32,
     pub eat_power: f32,
@@ -101,14 +105,14 @@ pub struct ItemInfo {
     pub eat_alcohol: f32,
     pub wounds_heal: f32,
     pub boost_time: f32,
-    /// boost_<name> = value (the non-zero ones)
+    /// boost_<name> = value (the non-zero ones).
     pub boosts: BTreeMap<String, f32>,
     pub use_sound: String,
 
-    /// Outfits, helmets and artefacts: their protections and restore speeds (non-zero values by
-    /// name).
+    /// Outfits, helmets and artefacts: their protections and restore speeds
+    /// (non-zero values by name).
     pub properties: BTreeMap<String, f32>,
-    /// additional_inventory_weight2 (Call of Pripyat's) or _weight
+    /// `additional_inventory_weight2` (Call of Pripyat's) or `_weight`.
     pub additional_weight: f32,
     pub artefact_count: i32,
     pub power_loss: f32,
@@ -164,7 +168,7 @@ impl ItemInfo {
         self.kind == ItemKind::Weapon || self.kind == ItemKind::Knife
     }
 
-    /// A property's value (properties or boosts), 0 when missing.
+    /// Returns a property's value (properties or boosts), or 0 when it is missing.
     pub fn property(&self, name: &str) -> f32 {
         self.properties
             .get(name)
@@ -174,7 +178,8 @@ impl ItemInfo {
     }
 }
 
-/// A number from a config's text, or the default when the text has none.
+/// Returns a number from a config's text, or the default when the text has
+/// none.
 fn to_float(s: &str, default_value: f32) -> f32 {
     let (v, used) = strtof(s);
     if used == 0 {
@@ -191,7 +196,7 @@ fn split_list(list: &str) -> Vec<String> {
         .collect()
 }
 
-/// The kind for an X-Ray class name ("WP_AK74" -> Weapon).
+/// Returns the kind for an X-Ray class name ("WP_AK74" is a weapon).
 pub fn item_kind_of_class(c: &str) -> ItemKind {
     if c == "WP_KNIFE" {
         return ItemKind::Knife;
@@ -241,7 +246,8 @@ pub fn item_kind_of_class(c: &str) -> ItemKind {
     ItemKind::Other
 }
 
-/// What an outfit, a helmet or an artefact can have: protections, restore speeds, immunities.
+/// What an outfit, a helmet or an artefact can have: protections, restore
+/// speeds and immunities.
 const PROPERTIES: [&str; 25] = [
     "burn_protection",
     "shock_protection",
@@ -274,7 +280,7 @@ const PROPERTIES: [&str; 25] = [
 #[derive(Default)]
 pub struct ItemCatalogue {
     ini: Option<Rc<Ini>>,
-    /// `None`: not an item
+    /// `None` for not an item.
     items: RefCell<BTreeMap<String, Option<Rc<ItemInfo>>>>,
 }
 
@@ -311,7 +317,8 @@ impl ItemCatalogue {
             .to_string()
     }
 
-    /// The item for a section, or `None` when the section isn't an inventory item.
+    /// Returns the item for a section, or `None` when the section isn't an
+    /// inventory item.
     pub fn get(&self, section: &str) -> Option<Rc<ItemInfo>> {
         if let Some(known) = self.items.borrow().get(section) {
             return known.clone();
@@ -344,7 +351,7 @@ impl ItemCatalogue {
         i.grid_height = int("inv_grid_height", 1.0).max(1);
         i.weight = self.float(section, "inv_weight", 0.0);
         i.cost = self.float(section, "cost", 0.0);
-        // CInventoryItem::Load: "slot" counts from 0, the slots from 1.
+        // `CInventoryItem::Load`: "slot" counts from 0, and the slots from 1.
         if ini.line_exist(section, "slot") {
             let s = int("slot", -1.0);
             i.slot = if s >= 0 && s + 1 < SLOT_COUNT {
@@ -404,7 +411,7 @@ impl ItemCatalogue {
                         i.properties.insert(p.to_string(), v);
                     }
                 }
-                // An artefact's hit immunities are in its hit_absorbation_sect.
+                // An artefact's hit immunities are in its `hit_absorbation_sect`.
                 let absorb = self.string(section, "hit_absorbation_sect", "");
                 if !absorb.is_empty() {
                     for p in PROPERTIES {

@@ -1,10 +1,12 @@
-//! What a decoder knows of its stream between frames, and the work on reconstructed frames:
-//! the port of the decoder's share of libtheora's `state.c`, and of `fragment.c`.
+//! What a decoder knows of its stream between frames, and the work on
+//! reconstructed frames: the port of the decoder's share of libtheora's
+//! `state.c`, and of `fragment.c`.
 //!
-//! A frame is 8x8 blocks of pixels in three planes. Indexed in image order (left to right,
-//! bottom to top, Y' then Cb then Cr) they are "fragments". Super blocks are 4x4 fragments of
-//! one plane, walked along a Hilbert curve; a macro block is the fragments of all planes that
-//! lie under a 2x2 square of luma fragments.
+//! A frame is 8x8 blocks of pixels in three planes. Indexed in image order
+//! (left to right, bottom to top, Y' then Cb then Cr) they are "fragments".
+//! Super blocks are 4x4 fragments of one plane, walked along a Hilbert curve; a
+//! macro block is the fragments of all planes that lie under a 2x2 square of
+//! luma fragments.
 
 use crate::idct::idct8x8;
 use crate::info::{Info, TH_CS_NSPACES};
@@ -19,8 +21,8 @@ pub(crate) struct SbFlags {
     pub quad_valid: u8,
 }
 
-/// Fragment information. (The C library's also says where a fragment meets the border of the
-/// displayed picture, which only its encoder uses.)
+/// Fragment information. (The C library's also says where a fragment meets the
+/// border of the displayed picture, which only its encoder uses.)
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Fragment {
     /// The fragment is coded in the current frame.
@@ -48,10 +50,11 @@ pub(crate) struct FragmentPlane {
     pub nsbs: u32,
 }
 
-/// Where a plane of a frame buffer lies: the C library's `th_img_plane`, with its pointer as
-/// an offset into the buffer. In reference frames the stride is negative and `data` is the
-/// first pixel of the last row in memory: Theora's frames are bottom-up, and decoding them in
-/// their natural order this way leaves a top-down picture in memory.
+/// Where a plane of a frame buffer lies: the C library's `th_img_plane`, with
+/// its pointer as an offset into the buffer. In reference frames the stride is
+/// negative and `data` is the first pixel of the last row in memory: Theora's
+/// frames are bottom-up, and decoding them in their natural order this way
+/// leaves a top-down picture in memory.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ImgGeom {
     pub width: i32,
@@ -61,7 +64,8 @@ pub(crate) struct ImgGeom {
 }
 
 impl ImgGeom {
-    /// `oc_ycbcr_buffer_flip`: the same image data with the opposite vertical orientation.
+    /// `oc_ycbcr_buffer_flip`: the same image data with the opposite vertical
+    /// orientation.
     pub(crate) fn flip(&self) -> ImgGeom {
         let stride = -self.stride;
         ImgGeom {
@@ -79,7 +83,8 @@ pub(crate) struct State {
     pub pixel_fmt: usize,
     pub fplanes: [FragmentPlane; 3],
     pub frags: Vec<Fragment>,
-    /// The offset into a reference frame buffer to the upper-left pixel of each fragment.
+    /// The offset into a reference frame buffer to the upper-left pixel of each
+    /// fragment.
     pub frag_buf_offs: Vec<isize>,
     /// The motion vector for each fragment.
     pub frag_mvs: Vec<[i8; 2]>,
@@ -88,15 +93,15 @@ pub(crate) struct State {
     pub sb_maps: Vec<[[isize; 4]; 4]>,
     pub sb_flags: Vec<SbFlags>,
     pub nsbs: u32,
-    /// The fragments from each color plane that belong to each macro block, in image order;
-    /// -1 where chroma is decimated.
+    /// The fragments from each color plane that belong to each macro block, in
+    /// image order; -1 where chroma is decimated.
     pub mb_maps: Vec<[[isize; 4]; 3]>,
-    /// The list of macro block modes. A negative number indicates the macro block lies
-    /// entirely outside the coded frame.
+    /// The list of macro block modes. A negative number indicates the macro block
+    /// lies entirely outside the coded frame.
     pub mb_modes: Vec<i8>,
     pub nmbs: usize,
-    /// The list of coded fragments, in coded order; uncoded fragments are kept in reverse
-    /// order from the end.
+    /// The list of coded fragments, in coded order; uncoded fragments are kept in
+    /// reverse order from the end.
     pub coded_fragis: Vec<isize>,
     pub ncoded_fragis: [isize; 3],
     pub ntotal_coded_fragis: isize,
@@ -118,18 +123,20 @@ pub(crate) struct State {
     pub nqis: u8,
     /// The quality indices of the current frame.
     pub qis: [u8; 3],
-    /// The dequantization tables, stored in zig-zag order, and indexed by `dequant_index`.
+    /// The dequantization tables, stored in zig-zag order, and indexed by
+    /// `dequant_index`.
     pub dequant_tables: Vec<[u16; 64]>,
     /// Loop filter strength parameters.
     pub loop_filter_limits: [u8; 64],
 }
 
-/// A vector of `n` copies of `value`, or `TH_EFAULT` where the C library's allocation fails.
+/// A vector of `n` copies of `value`, or `TH_EFAULT` where the C library's
+/// allocation fails.
 ///
-/// The memory is asked for twice: once in the way that can say no, and then, given back, in
-/// the way that hands out zeros without writing them. A header may describe a frame of
-/// hundreds of megapixels, and like the C library the decoder then only touches the memory
-/// it comes to use.
+/// The memory is asked for twice: once in the way that can say no, and then,
+/// given back, in the way that hands out zeros without writing them. A header
+/// may describe a frame of hundreds of megapixels, and like the C library the
+/// decoder then only touches the memory it comes to use.
 pub(crate) fn try_vec<T: Clone>(n: usize, value: T) -> Result<Vec<T>, i32> {
     let mut probe: Vec<T> = Vec::new();
     probe.try_reserve_exact(n).map_err(|_| TH_EFAULT)?;
@@ -137,8 +144,8 @@ pub(crate) fn try_vec<T: Clone>(n: usize, value: T) -> Result<Vec<T>, i32> {
     Ok(vec![value; n])
 }
 
-/// Fills in the mapping from block positions to fragment numbers for a single color plane,
-/// and the "valid" flag of each quadrant in the super block flags.
+/// Fills in the mapping from block positions to fragment numbers for a single
+/// color plane, and the "valid" flag of each quadrant in the super block flags.
 fn sb_create_plane_mapping(
     sb_maps: &mut [[[isize; 4]; 4]],
     sb_flags: &mut [SbFlags],
@@ -147,7 +154,8 @@ fn sb_create_plane_mapping(
     vfrags: i32,
 ) {
     // The (macro_block,block) indices for a 4x4 grid of fragments: a 4x4 Hilbert
-    // space-filling curve, so that nearby blocks in the curve are also close spatially.
+    // space-filling curve, so that nearby blocks in the curve are also close
+    // spatially.
     const SB_MAP: [[[usize; 2]; 4]; 4] = [
         [[0, 0], [0, 1], [3, 2], [3, 3]],
         [[0, 3], [0, 2], [3, 1], [3, 0]],
@@ -158,7 +166,8 @@ fn sb_create_plane_mapping(
     let mut yfrag = frag0;
     let mut y = 0;
     loop {
-        // Figure out how many columns of blocks in this super block lie within the image.
+        // Figure out how many columns of blocks in this super block lie within the
+        // image.
         let imax = (vfrags - y).min(4);
         if imax <= 0 {
             break;
@@ -181,8 +190,8 @@ fn sb_create_plane_mapping(
                 xfrag += hfrags as isize;
             }
             // Mark which quadrants of this super block lie within the image. (Under the
-            // Hilbert curve ordering, the upper-left block in each macro block is at index 0,
-            // except in macro block 3, where it is at index 2.)
+            // Hilbert curve ordering, the upper-left block in each macro block is at index
+            // 0, except in macro block 3, where it is at index 2.)
             for quadi in 0..4 {
                 sb_flags[sbi].quad_valid |=
                     u8::from(sb_maps[sbi][quadi][quadi & (quadi << 1)] >= 0) << quadi;
@@ -195,8 +204,9 @@ fn sb_create_plane_mapping(
     }
 }
 
-/// Fills in the mapping from macro blocks to their corresponding fragment numbers in each
-/// plane; macro blocks completely outside the coded region are marked invalid.
+/// Fills in the mapping from macro blocks to their corresponding fragment
+/// numbers in each plane; macro blocks completely outside the coded region are
+/// marked invalid.
 fn mb_create_mapping(
     mb_maps: &mut [[[isize; 4]; 3]],
     mb_modes: &mut [i8],
@@ -279,13 +289,13 @@ fn mb_create_mapping(
 impl State {
     /// `oc_state_init`, with the three reference buffers a decoder has.
     pub(crate) fn new(info: &Info) -> Result<State, i32> {
-        // First validate the parameters. The width and height of the encoded frame must be
-        // multiples of 16. They must also, when divided by 16, fit into a 16-bit unsigned
-        // integer. The displayable frame offset coordinates must fit into an 8-bit unsigned
-        // integer. Note that the offset Y in the API is specified on the opposite side from
-        // how it is specified in the bitstream, because the Y axis is flipped in the
-        // bitstream. The displayable frame must fit inside the encoded frame. The color space
-        // must be one known by the encoder.
+        // First validate the parameters. The width and height of the encoded frame must
+        // be multiples of 16. They must also, when divided by 16, fit into a 16-bit
+        // unsigned integer. The displayable frame offset coordinates must fit into an
+        // 8-bit unsigned integer. Note that the offset Y in the API is specified on the
+        // opposite side from how it is specified in the bitstream, because the Y axis
+        // is flipped in the bitstream. The displayable frame must fit inside the
+        // encoded frame. The color space must be one known by the encoder.
         if (info.frame_width & 0xF) != 0
             || (info.frame_height & 0xF) != 0
             || info.frame_width == 0
@@ -312,8 +322,8 @@ impl State {
             .wrapping_sub(info.pic_y);
         let pixel_fmt = info.pixel_fmt as usize;
 
-        // Figure out the number of fragments in each plane. (These parameters have already
-        // been validated to be multiples of 16.)
+        // Figure out the number of fragments in each plane. (These parameters have
+        // already been validated to be multiples of 16.)
         let yhfrags = (info.frame_width >> 3) as i32;
         let yvfrags = (info.frame_height >> 3) as i32;
         let hdec = i32::from(info.pixel_fmt as u32 & 1 == 0);
@@ -332,9 +342,9 @@ impl State {
         let csbs = chsbs * cvsbs;
         let nsbs = ysbs + 2 * csbs;
         let nmbs = (ysbs as usize) << 2;
-        // (The C library checks these for overflow where pointers have 32 bits. With 64 they
-        // hold the specification's upper limits, 1048560 by 1048560, and it is the caller's
-        // to refuse frames of a size it does not want memory taken for.)
+        // (The C library checks these for overflow where pointers have 32 bits. With 64
+        // they hold the specification's upper limits, 1048560 by 1048560, and it is the
+        // caller's to refuse frames of a size it does not want memory taken for.)
 
         // Initialize the fragment array.
         let fplanes = [
@@ -382,10 +392,10 @@ impl State {
         // Create the mapping from macro blocks to fragments.
         mb_create_mapping(&mut mb_maps, &mut mb_modes, &fplanes, pixel_fmt);
 
-        // Initialize the buffers used for reconstructed frames. These buffers are padded with
-        // 16 extra pixels on each side, to allow unrestricted motion vectors without special
-        // casing the boundary. If chroma is decimated in either direction, the padding is
-        // reduced by a factor of 2 on the appropriate sides.
+        // Initialize the buffers used for reconstructed frames. These buffers are
+        // padded with 16 extra pixels on each side, to allow unrestricted motion
+        // vectors without special casing the boundary. If chroma is decimated in either
+        // direction, the padding is reduced by a factor of 2 on the appropriate sides.
         const NREFS: usize = 3;
         // Compute the image buffer parameters for each plane.
         let yhstride = info.frame_width as i32 + 2 * OC_UMV_PADDING;
@@ -403,10 +413,10 @@ impl State {
             ref_frame_data.push(try_vec(ref_frame_sz, 0u8)?);
         }
         let mut frag_buf_offs = try_vec(nfrags as usize, 0isize)?;
-        // Set up the width, height and stride for the image buffers, and the data offsets;
-        // then flip each buffer upside down. This allows us to decode Theora's bottom-up
-        // frames in their natural order, yet return a top-down buffer with a positive stride
-        // to the user.
+        // Set up the width, height and stride for the image buffers, and the data
+        // offsets; then flip each buffer upside down. This allows us to decode Theora's
+        // bottom-up frames in their natural order, yet return a top-down buffer with a
+        // positive stride to the user.
         let cwidth = (info.frame_width >> hdec) as i32;
         let cheight_frame = (info.frame_height >> vdec) as i32;
         let ref_frame_bufs = [
@@ -453,13 +463,14 @@ impl State {
             }
         }
 
-        // If the keyframe_granule_shift is out of range, use the maximum allowable value.
+        // If the keyframe_granule_shift is out of range, use the maximum allowable
+        // value.
         if info.keyframe_granule_shift < 0 || info.keyframe_granule_shift > 31 {
             info.keyframe_granule_shift = 31;
         }
-        // 3.2.0 streams mark the frame index instead of the frame count. This was changed
-        // with stream version 3.2.1 to conform to other Ogg codecs. We add an extra bias when
-        // computing granule positions for new streams.
+        // 3.2.0 streams mark the frame index instead of the frame count. This was
+        // changed with stream version 3.2.1 to conform to other Ogg codecs. We add an
+        // extra bias when computing granule positions for new streams.
         let granpos_bias = u8::from(info.version_check(3, 2, 1));
         Ok(State {
             info,
@@ -495,9 +506,10 @@ impl State {
         })
     }
 
-    /// `oc_state_borders_fill_rows`: duplicates the pixels on the border of the image plane
-    /// out into the surrounding padding for use by unrestricted motion vectors. This only adds
-    /// the left and right borders, and only for the rows from `y0` up to `yend`.
+    /// `oc_state_borders_fill_rows`: duplicates the pixels on the border of the
+    /// image plane out into the surrounding padding for use by unrestricted motion
+    /// vectors. This only adds the left and right borders, and only for the rows
+    /// from `y0` up to `yend`.
     pub(crate) fn borders_fill_rows(&self, frame: &mut [u8], pli: usize, y0: i32, yend: i32) {
         let hpadding = (OC_UMV_PADDING >> i32::from(pli != 0 && self.pixel_fmt & 1 == 0)) as usize;
         let iplane = &self.ref_frame_bufs[pli];
@@ -518,8 +530,8 @@ impl State {
         }
     }
 
-    /// `oc_state_borders_fill_caps`: adds the top and bottom borders; it must be called after
-    /// the left and right borders are added.
+    /// `oc_state_borders_fill_caps`: adds the top and bottom borders; it must be
+    /// called after the left and right borders are added.
     pub(crate) fn borders_fill_caps(&self, frame: &mut [u8], pli: usize) {
         let hpadding = OC_UMV_PADDING >> i32::from(pli != 0 && self.pixel_fmt & 1 == 0);
         let vpadding = OC_UMV_PADDING >> i32::from(pli != 0 && self.pixel_fmt & 2 == 0);
@@ -548,11 +560,12 @@ impl State {
     /// fractional components.
     ///
     /// Motion vector components are specified to half-pixel accuracy in undecimated
-    /// directions of each plane, and quarter-pixel accuracy in decimated directions. Integer
-    /// parts are extracted by dividing (not shifting) by the appropriate amount, with
-    /// truncation towards zero. These integer values are used to calculate the first offset.
-    /// If either of the fractional parts are non-zero, then a second offset is computed, by
-    /// dividing (not shifting) by the appropriate amount, always truncating away from zero.
+    /// directions of each plane, and quarter-pixel accuracy in decimated
+    /// directions. Integer parts are extracted by dividing (not shifting) by the
+    /// appropriate amount, with truncation towards zero. These integer values are
+    /// used to calculate the first offset. If either of the fractional parts are
+    /// non-zero, then a second offset is computed, by dividing (not shifting) by
+    /// the appropriate amount, always truncating away from zero.
     pub(crate) fn get_mv_offsets(&self, pli: usize, dx: i32, dy: i32) -> (isize, Option<isize>) {
         const OC_MVMAP: [[i8; 64]; 2] = [
             [
@@ -593,8 +606,9 @@ impl State {
         }
     }
 
-    /// `oc_state_frag_recon_c`: the pixels of one coded fragment, from its coefficients and
-    /// what its mode predicts it from, into the frame being decoded.
+    /// `oc_state_frag_recon_c`: the pixels of one coded fragment, from its
+    /// coefficients and what its mode predicts it from, into the frame being
+    /// decoded.
     pub(crate) fn frag_recon(
         &self,
         frame: &mut [u8],
@@ -606,8 +620,8 @@ impl State {
     ) {
         // Apply the inverse transform.
         if last_zzi < 2 {
-            // Special case only having a DC component. We round this dequant product (and not
-            // any of the others) because there's no iDCT rounding.
+            // Special case only having a DC component. We round this dequant product (and
+            // not any of the others) because there's no iDCT rounding.
             let p = ((i32::from(dct_coeffs[0]) * i32::from(dc_quant) + 15) >> 5) as i16;
             dct_coeffs.fill(p);
         } else {
@@ -666,8 +680,8 @@ impl State {
         }
     }
 
-    /// `oc_state_frag_copy_list_c`: copies the fragments in a list of fragment indices from
-    /// one frame to another.
+    /// `oc_state_frag_copy_list_c`: copies the fragments in a list of fragment
+    /// indices from one frame to another.
     pub(crate) fn frag_copy_list(
         &self,
         dst_frame: &mut [u8],
@@ -675,7 +689,8 @@ impl State {
         src_frame: usize,
         pli: usize,
     ) {
-        // (A key frame has no uncoded fragments, and the first one no frame to copy from.)
+        // (A key frame has no uncoded fragments, and the first one no frame to copy
+        // from.)
         if fragis.is_empty() {
             return;
         }
@@ -692,8 +707,8 @@ impl State {
         }
     }
 
-    /// `oc_state_loop_filter_init`: the bounding values array used by the loop filter. False
-    /// if no filtering need be applied.
+    /// `oc_state_loop_filter_init`: the bounding values array used by the loop
+    /// filter. False if no filtering need be applied.
     pub(crate) fn loop_filter_init(&self, bv: &mut [i32; 256]) -> bool {
         let flimit = i32::from(self.loop_filter_limits[usize::from(self.qis[0])]);
         if flimit == 0 {
@@ -713,9 +728,10 @@ impl State {
         true
     }
 
-    /// `oc_state_loop_filter_frag_rows_c`: applies the loop filter to a given set of fragment
-    /// rows in the given plane. The filter may be run on the bottom edge, affecting pixels in
-    /// the next row of fragments, so this row also needs to be available.
+    /// `oc_state_loop_filter_frag_rows_c`: applies the loop filter to a given set
+    /// of fragment rows in the given plane. The filter may be run on the bottom
+    /// edge, affecting pixels in the next row of fragments, so this row also needs
+    /// to be available.
     pub(crate) fn loop_filter_frag_rows(
         &self,
         frame: &mut [u8],
@@ -732,10 +748,10 @@ impl State {
         let fragi0_end = fragi0 + (fragy_end - fragy0) as isize * nhfrags;
         let ystride = self.ref_ystride[pli] as isize;
         let frags = &self.frags;
-        // The following loops are constructed somewhat non-intuitively on purpose. The main
-        // idea is: if a block boundary has at least one coded fragment on it, the filter is
-        // applied to it. However, the order that the filters are applied in matters, and VP3
-        // chose the somewhat strange ordering used below.
+        // The following loops are constructed somewhat non-intuitively on purpose. The
+        // main idea is: if a block boundary has at least one coded fragment on it, the
+        // filter is applied to it. However, the order that the filters are applied in
+        // matters, and VP3 chose the somewhat strange ordering used below.
         while fragi0 < fragi0_end {
             let mut fragi = fragi0;
             let fragi_end = fragi + nhfrags;
@@ -785,8 +801,8 @@ impl State {
 }
 
 /// The filter's correction for a value `f`: the bounding values array computes
-/// `OC_CLAMPI(OC_MINI(-_2flimit-f,0),f,OC_MAXI(_2flimit-f,0))` where `_2flimit` is twice the
-/// loop filter limit.
+/// `OC_CLAMPI(OC_MINI(-_2flimit-f,0),f,OC_MAXI(_2flimit-f,0))` where `_2flimit`
+/// is twice the loop filter limit.
 #[inline(always)]
 fn bound(bv: &[i32; 256], f: i32) -> i32 {
     bv[(127 + ((f + 4) >> 3)) as usize]
@@ -832,8 +848,9 @@ mod tests {
         State::new(&info).unwrap()
     }
 
-    /// The tables of `oc_state_get_mv_offsets` against the arithmetic they stand for: a
-    /// motion vector's whole part, towards zero, and whether it has a fraction.
+    /// The tables of `oc_state_get_mv_offsets` against the arithmetic they stand
+    /// for: a motion vector's whole part, towards zero, and whether it has a
+    /// fraction.
     #[test]
     fn mv_offsets() {
         for (fmt, xprec, yprec) in [

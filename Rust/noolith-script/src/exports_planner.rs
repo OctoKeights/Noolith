@@ -1,10 +1,13 @@
-//! The action planner's script classes (the exports of `ScriptPlanner.cpp`; OpenXRay xrGame:
-//! action_planner_script.cpp, action_base_script.cpp, property_evaluator_script.cpp,
-//! action_planner_action_script.cpp, property_storage_script.cpp; xrAICore:
-//! script_world_property_script.cpp, script_world_state_script.cpp): `world_property`,
-//! `world_state`, `property_storage`, `property_evaluator`, `property_evaluator_const`,
-//! `action_base`, `action_planner`, `planner_action` and `cast_planner`, so the scripts' classes
-//! override what X-Ray lets them. The planner itself is in `planner`.
+//! The action planner's script classes, the exports of `ScriptPlanner.cpp`
+//! (OpenXRay xrGame: action_planner_script.cpp, action_base_script.cpp,
+//! property_evaluator_script.cpp, action_planner_action_script.cpp and
+//! property_storage_script.cpp; xrAICore: script_world_property_script.cpp and
+//! script_world_state_script.cpp).
+//!
+//! They are `world_property`, `world_state`, `property_storage`,
+//! `property_evaluator`, `property_evaluator_const`, `action_base`,
+//! `action_planner`, `planner_action` and `cast_planner`, so that the scripts'
+//! classes override what X-Ray lets them. The planner itself is in `planner`.
 
 use crate::engine::{core_of, Core};
 use crate::engine_class::{ClassBuilder, ScriptClass};
@@ -26,17 +29,17 @@ use std::rc::Rc;
 impl ScriptClass for WorldProperty {}
 impl ScriptClass for WorldState {}
 
-/// property_storage (CPropertyStorage): a planner's, or one a script made.
+/// `property_storage` (`CPropertyStorage`): a planner's, or one a script made.
 pub struct StorageHandle(pub StorageRef);
 
 impl ScriptClass for StorageHandle {}
 
-/// property_evaluator
+/// `property_evaluator`.
 pub struct EvaluatorHandle(pub Rc<ScriptEvaluator>);
 
 impl ScriptClass for EvaluatorHandle {}
 
-/// property_evaluator_const
+/// `property_evaluator_const`.
 pub struct ConstEvaluatorHandle(EvaluatorHandle);
 
 impl ScriptClass for ConstEvaluatorHandle {
@@ -48,17 +51,17 @@ impl ScriptClass for ConstEvaluatorHandle {
     }
 }
 
-/// action_base
+/// `action_base`.
 pub struct ActionHandle(pub Rc<ScriptAction>);
 
 impl ScriptClass for ActionHandle {}
 
-/// action_planner
+/// `action_planner`.
 pub struct PlannerHandle(pub Rc<ScriptPlanner>);
 
 impl ScriptClass for PlannerHandle {}
 
-/// planner_action: an action_planner and an action_base.
+/// `planner_action`: an `action_planner` and an `action_base`.
 pub struct PlannerActionHandle {
     action: ActionHandle,
     planner: PlannerHandle,
@@ -89,8 +92,8 @@ fn q<T>(_: T) -> String {
     QUIET.to_string()
 }
 
-/// The engine a function was called from (not tied to the stack's borrow: the engine outlives
-/// the call).
+/// Returns the engine a function was called from, not tied to the stack's
+/// borrow, as the engine outlives the call.
 pub(crate) fn core<'a>(stack: &Stack) -> Result<&'a Core, String> {
     unsafe { core_of(stack.l) }.ok_or_else(|| QUIET.to_string())
 }
@@ -141,9 +144,10 @@ fn planner_of(stack: &Stack) -> Result<Rc<ScriptPlanner>, String> {
     stack.with(1, |h: &PlannerHandle| h.0.clone()).map_err(q)
 }
 
-/// An action for the scripts: a script's own object if a script made it; the engine's as the
-/// class luabind finds for it (a planner_action, or an action_base; `as_planner`: the
-/// action_planner a death or ALife planner is).
+/// Pushes an action for the scripts: a script's own object if a script made it,
+/// or else the engine's as the class luabind finds for it (a `planner_action`
+/// or an `action_base`; with `as_planner`, the `action_planner` a death or
+/// ALife planner is).
 fn push_action(
     stack: &mut Stack,
     action: Option<Rc<ScriptAction>>,
@@ -189,7 +193,8 @@ fn push_evaluator(
     Ok(1)
 }
 
-/// The value at `index`, held in the state's registry (what luabind's adopt keeps).
+/// Holds the value at `index` in the state's registry (what luabind's `adopt`
+/// keeps).
 fn keep(stack: &Stack, index: i32) -> i32 {
     unsafe {
         lua_pushvalue(stack.l, index);
@@ -244,8 +249,9 @@ fn action_weight(stack: &mut Stack) -> Result<i32, String> {
     Ok(1)
 }
 
-/// action_base's members but the functions the scripts override (planner_action has them too:
-/// the classes here have one base, and its other one is action_planner).
+/// `action_base`'s members but the functions the scripts override.
+/// `planner_action` has them too: the classes here have one base, and its other
+/// one is `action_planner`.
 fn action_members<T: ScriptClass>(class: ClassBuilder<'_, T>) -> ClassBuilder<'_, T> {
     class
         .function(
@@ -558,7 +564,7 @@ pub fn register_planner(lua: &mut Lua) -> Result<(), String> {
         .function(
             "add_action",
             f!(|s| {
-                // (adopt: the planner keeps the script's object.)
+                // `adopt`: the planner keeps the script's object.
                 let planner = planner_of(s)?;
                 let action = s.with(3, |h: &ActionHandle| h.0.clone()).map_err(q)?;
                 planner
@@ -646,7 +652,7 @@ pub fn register_planner(lua: &mut Lua) -> Result<(), String> {
                 Ok(0)
             }),
         )
-        // LOG_ACTION's debug listing
+        // `LOG_ACTION`'s debug listing.
         .function(
             "show",
             f!(|s| {
@@ -684,7 +690,8 @@ pub fn register_planner(lua: &mut Lua) -> Result<(), String> {
         }),
         None,
     )
-    // setup(object) is action_planner's, setup(object, storage) the action's.
+    // `setup(object)` is `action_planner`'s, and `setup(object, storage)` the
+    // action's.
     .virtual_function(
         "setup",
         f!(|s| if s.top() < 3 {
@@ -715,7 +722,7 @@ pub fn register_planner(lua: &mut Lua) -> Result<(), String> {
     Ok(())
 }
 
-/// game_object:motivation_action_manager(): a person's planner.
+/// `game_object:motivation_action_manager()`: a person's planner.
 pub(crate) fn motivation_action_manager(stack: &mut Stack) -> Result<i32, String> {
     let object = stack.with(1, |h: &ObjectHandle| h.0.clone()).map_err(q)?;
     let planner = object.try_borrow().map_err(q)?.motivation.clone();

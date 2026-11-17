@@ -1,10 +1,16 @@
-//! X-Ray's AI graphs (the port of `Converter/NoolithData/src/AiGraph.cpp`; OpenXRay
-//! xrAICore/Navigation): the level graph (`level.ai`: the walkable nodes of a level, a grid of
-//! cells with up to four links each, a cover value and the ground plane), the game graph
-//! (`game.graph`, or chunk 4 of Call of Pripyat's `all.spawn`: the Zone's A-Life vertices with
-//! their level, position and edges), and the cross table between them (`level.gct`, or inside
-//! the game graph: each level node's nearest game vertex). Read from the files as they are;
-//! positions in X-Ray's space (metres: x right, y up, z forward).
+//! X-Ray's AI graphs, the port of `Converter/NoolithData/src/AiGraph.cpp`
+//! (OpenXRay xrAICore/Navigation):
+//!
+//! - The level graph (`level.ai`): the walkable nodes of a level, a grid of
+//!   cells with up to four links each, a cover value and the ground plane.
+//! - The game graph (`game.graph`, or chunk 4 of Call of Pripyat's
+//!   `all.spawn`): the Zone's A-Life vertices with their level, position and
+//!   edges.
+//! - The cross table between them (`level.gct`, or inside the game graph): each
+//!   level node's nearest game vertex.
+//!
+//! They are read from the files as they are, with positions in X-Ray's space
+//! (metres: x right, y up, z forward).
 
 use crate::chunks::ByteReader;
 use crate::cpp::{pop_heap, push_heap, to_int, to_u32};
@@ -31,14 +37,14 @@ fn read_f32(p: &[u8]) -> f32 {
     f32::from_bits(read_u32(p))
 }
 
-/// Lower case as C's `tolower` makes it (the letters A to Z only).
+/// Returns lower case as C's `tolower` makes it (the letters A to Z only).
 fn lower(text: &str) -> String {
     text.to_ascii_lowercase()
 }
 
-// --- Compressed normals (xrCore/_compressed_normal.cpp) ----------------------------------------
+// ---- Compressed normals (xrCore/_compressed_normal.cpp) ----
 
-/// pvDecompress: X-Ray's 16-bit compressed unit vector.
+/// `pvDecompress`: X-Ray's 16-bit compressed unit vector.
 pub fn decompress_normal(m: u16) -> [f32; 3] {
     let mut xbits = i32::from((m & 0x1f80) >> 7);
     let mut ybits = i32::from(m & 0x007f);
@@ -56,24 +62,24 @@ pub fn decompress_normal(m: u16) -> [f32; 3] {
     ]
 }
 
-// --- LevelGraph --------------------------------------------------------------------------------
+// ---- LevelGraph ----
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LevelVertex {
-    /// neighbouring vertices ([`INVALID_VERTEX`] for none)
+    /// The neighbouring vertices ([`INVALID_VERTEX`] for none).
     pub links: [u32; 4],
-    /// four 4-bit covers (Shadow of Chernobyl has only these)
+    /// Four 4-bit covers. Shadow of Chernobyl has only these.
     pub high_cover: u16,
     pub low_cover: u16,
-    /// the ground's normal, compressed (pvCompress)
+    /// The ground's normal, compressed (`pvCompress`).
     pub plane: u16,
-    /// packed cell: x * row_length + z
+    /// The packed cell: x * row_length + z.
     pub xz: u32,
-    /// 0..65535 over factor_y
+    /// 0..65535 over `factor_y`.
     pub y: u16,
 }
 
-/// CLevelGraph: level.ai.
+/// `CLevelGraph`: level.ai.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelGraph {
     version: u32,
@@ -83,7 +89,7 @@ pub struct LevelGraph {
     box_max: [f32; 3],
     row_length: u32,
     column_length: u32,
-    /// sorted by xz, as the compiler writes them
+    /// Sorted by xz, as the compiler writes them.
     vertices: Vec<LevelVertex>,
 }
 
@@ -102,10 +108,11 @@ impl Default for LevelGraph {
     }
 }
 
-/// The search's per-vertex costs and links back, kept between searches (one set a thread) and
-/// marked with the search they belong to instead of being cleared, as X-Ray's graph engine
-/// keeps its data storage: a level graph has hundreds of thousands of cells, and clearing them
-/// for each search cost more than the search.
+/// The search's per-vertex costs and links back, kept between searches (one set
+/// a thread) and marked with the search they belong to instead of being
+/// cleared, as X-Ray's graph engine keeps its data storage. A level graph has
+/// hundreds of thousands of cells, and clearing them for each search cost more
+/// than the search.
 #[derive(Default)]
 struct LevelSearchStorage {
     g: Vec<f32>,
@@ -149,10 +156,11 @@ thread_local! {
 }
 
 impl LevelGraph {
-    /// Reads level.ai (versions 8 to 13). The reason if it isn't one.
+    /// Reads level.ai (versions 8 to 13). Returns the reason if it isn't one.
     pub fn read(data: &[u8]) -> Result<LevelGraph, String> {
         let fail = |why: &str| Err(why.to_string());
-        // hdrNODES8: version, count, size, size_y, aabb, guid (56 bytes, packed 8).
+        // `hdrNODES8`: version, count, size, size_y, aabb and guid (56 bytes, packed
+        // 8).
         if data.len() < 56 {
             return fail("too short for a level graph");
         }
@@ -178,7 +186,7 @@ impl LevelGraph {
             8 | 9 => 21, // NodeCompressed7: links 12, cover 2, plane 2, position 5
             10 => 23,    // NodeCompressed10: links 12, high 2, low 2, plane 2, position 5
             11 => 24,    // NodeCompressed11: links 13 (25-bit), high, low, plane, position 5
-            _ => 25, // NodeCompressed12 and 13: links 13 (26-bit in 13), high, low, plane, position 6
+            _ => 25,     // NodeCompressed12 and 13: links 13 (26-bit), high, low, plane, position 6
         };
         if count as usize > (data.len() - 56) / node_size {
             return fail("vertex count larger than the file");
@@ -297,12 +305,14 @@ impl LevelGraph {
         )
     }
 
-    /// The first vertex of a cell and those after it (the vertices are sorted by cell).
+    /// Returns the first vertex of a cell, which those after it follow (the
+    /// vertices are sorted by cell).
     fn first_of_cell(&self, xz: u32) -> usize {
         self.vertices.partition_point(|v| v.xz < xz)
     }
 
-    /// The vertex's position (its cell's centre on its ground plane), X-Ray metres.
+    /// Returns the vertex's position (its cell's centre on its ground plane), in
+    /// X-Ray metres.
     pub fn position(&self, id: u32) -> [f32; 3] {
         let Some(v) = self.vertices.get(id as usize) else {
             return [0.0; 3];
@@ -315,7 +325,7 @@ impl LevelGraph {
         ]
     }
 
-    /// The ground plane's normal.
+    /// Returns the ground plane's normal.
     pub fn normal(&self, id: u32) -> [f32; 3] {
         match self.vertices.get(id as usize) {
             Some(v) => decompress_normal(v.plane),
@@ -323,16 +333,18 @@ impl LevelGraph {
         }
     }
 
-    /// The ground's height at (x, z) on the vertex's plane (CLevelGraph::vertex_plane_y).
+    /// Returns the ground's height at (x, z) on the vertex's plane
+    /// (`CLevelGraph::vertex_plane_y`).
     pub fn plane_y(&self, id: u32, x: f32, z: f32) -> f32 {
-        // The plane through the vertex's position with its normal, met by a vertical line at
-        // (x, z).
+        // The plane through the vertex's position with its normal, met by a vertical
+        // line at (x, z).
         let p = self.position(id);
         let n = self.normal(id);
         if n[1].abs() < 1e-6 {
             return p[1];
         }
-        // n . (q - p) = 0 with q = (x, y, z): y = p.y - (n.x (x - p.x) + n.z (z - p.z)) / n.y
+        // n . (q - p) = 0 with q = (x, y, z), so y = p.y - (n.x (x - p.x) + n.z (z -
+        // p.z)) / n.y.
         p[1] - (n[0] * (x - p[0]) + n[2] * (z - p[2])) / n[1]
     }
 
@@ -343,8 +355,8 @@ impl LevelGraph {
             && position[2] <= self.box_max[2]
     }
 
-    /// CLevelGraph::vertex_id: the vertex whose cell holds the position (the one nearest in
-    /// height), or [`INVALID_VERTEX`].
+    /// `CLevelGraph::vertex_id`: returns the vertex whose cell holds the position
+    /// (the one nearest in height), or [`INVALID_VERTEX`].
     pub fn vertex_id(&self, position: &[f32; 3]) -> u32 {
         if self.vertices.is_empty() {
             return INVALID_VERTEX;
@@ -356,8 +368,8 @@ impl LevelGraph {
         if first == self.vertices.len() || self.vertices[first].xz != xz {
             return INVALID_VERTEX;
         }
-        // Several vertices in one cell (floors): the one whose ground is nearest below the
-        // position (CLevelGraph::vertex_id).
+        // Several vertices in one cell (floors): the one whose ground is nearest below
+        // the position (`CLevelGraph::vertex_id`).
         let mut best = first as u32;
         let mut y = self.plane_y(best, position[0], position[2]);
         for id in first + 1..self.vertices.len() {
@@ -379,15 +391,15 @@ impl LevelGraph {
         best
     }
 
-    /// The straight distance between two vertices.
+    /// Returns the straight distance between two vertices.
     pub fn distance(&self, a: u32, b: u32) -> f32 {
         let (pa, pb) = (self.position(a), self.position(b));
         let (dx, dy, dz) = (pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]);
         (dx * dx + dy * dy + dz * dz).sqrt()
     }
 
-    /// CLevelGraph::vertex(position): the vertex nearest a position, looking at every one
-    /// (slow), or [`INVALID_VERTEX`] when there are none.
+    /// `CLevelGraph::vertex(position)`: returns the vertex nearest a position,
+    /// looking at every one (slow), or [`INVALID_VERTEX`] when there are none.
     pub fn nearest_vertex(&self, position: &[f32; 3]) -> u32 {
         let mut best = INVALID_VERTEX;
         let mut best_dist = f32::MAX;
@@ -403,8 +415,8 @@ impl LevelGraph {
         best
     }
 
-    /// The vertex for a position: its cell's, else the nearest in the cells around, else the
-    /// nearest of all.
+    /// Returns the vertex for a position: its cell's, or else the nearest in the
+    /// cells around, or else the nearest of all.
     pub fn vertex_near(&self, position: &[f32; 3]) -> u32 {
         if self.vertices.is_empty() {
             return INVALID_VERTEX;
@@ -413,8 +425,8 @@ impl LevelGraph {
         if id != INVALID_VERTEX {
             return id;
         }
-        // The cells around, widening up to a few metres (as CLevelGraph::vertex does with its
-        // neighbourhood).
+        // The cells around, widening up to a few metres, as `CLevelGraph::vertex` does
+        // with its neighbourhood.
         let mut best = INVALID_VERTEX;
         let mut best_dist = f32::MAX;
         let mut radius = 1i32;
@@ -456,9 +468,9 @@ impl LevelGraph {
         }
     }
 
-    /// A* over the links (CGraphEngine::search): the vertices from `from` to `to`, both
-    /// included; empty when there's no way. `max_visited`: how many vertices to look at before
-    /// giving up (0 = any number).
+    /// A* over the links (`CGraphEngine::search`): returns the vertices from `from`
+    /// to `to`, both included, or none when there's no way. `max_visited` is how
+    /// many vertices to look at before giving up (0 for any number).
     pub fn find_path(&self, from: u32, to: u32, max_visited: u32) -> Vec<u32> {
         let mut path = Vec::new();
         if !self.valid_vertex_id(from) || !self.valid_vertex_id(to) {
@@ -472,7 +484,7 @@ impl LevelGraph {
             f: f32,
             id: u32,
         }
-        // (std::priority_queue with std::greater: the lowest f on top.)
+        // `std::priority_queue` with `std::greater`: the lowest f on top.
         let greater = |a: &Node, b: &Node| a.f > b.f;
         LEVEL_SEARCH.with(|storage| {
             let mut storage = storage.borrow_mut();
@@ -525,7 +537,7 @@ impl LevelGraph {
     }
 }
 
-// --- CrossTable --------------------------------------------------------------------------------
+// ---- CrossTable ----
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrossCell {
@@ -533,7 +545,8 @@ pub struct CrossCell {
     pub distance: f32,
 }
 
-/// CGameLevelCrossTable: the game vertex each level vertex belongs to, with the distance to it.
+/// `CGameLevelCrossTable`: the game vertex each level vertex belongs to, with
+/// the distance to it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CrossTable {
     version: u32,
@@ -542,8 +555,8 @@ pub struct CrossTable {
 }
 
 impl CrossTable {
-    /// From a level.gct file (`chunked`: chunks 0: header, 1: cells) or the bare header + cells
-    /// inside a game graph.
+    /// Reads a cross table from a level.gct file (`chunked`: chunks 0, the header,
+    /// and 1, the cells), or from the bare header and cells inside a game graph.
     pub fn read(data: &[u8], chunked: bool) -> Result<CrossTable, String> {
         let fail = |why: &str| Err(why.to_string());
         let (header, cell_data): (&[u8], &[u8]);
@@ -563,8 +576,8 @@ impl CrossTable {
             header = data;
             cell_data = &data[44..];
         }
-        // CHeader (packed 2): version u32, node count u32, graph point count u32, level guid,
-        // game guid.
+        // `CHeader` (packed 2): version u32, node count u32, graph point count u32,
+        // level guid and game guid.
         let version = read_u32(header);
         let count = read_u32(&header[4..]) as usize;
         let game_vertex_count = read_u32(&header[8..]);
@@ -599,7 +612,8 @@ impl CrossTable {
         self.game_vertex_count
     }
 
-    /// The cell of a level vertex; [`INVALID_GAME_VERTEX`] and 0 past the end.
+    /// Returns the cell of a level vertex, or [`INVALID_GAME_VERTEX`] and 0 past
+    /// the end.
     pub fn vertex(&self, level_vertex: u32) -> CrossCell {
         self.cells
             .get(level_vertex as usize)
@@ -611,11 +625,11 @@ impl CrossTable {
     }
 }
 
-// --- GameGraph ---------------------------------------------------------------------------------
+// ---- GameGraph ----
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameLevel {
-    /// "zaton"
+    /// Such as "zaton".
     pub name: String,
     pub offset: [f32; 3],
     pub id: u8,
@@ -625,15 +639,15 @@ pub struct GameLevel {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GameVertex {
-    /// on its level (the level's own space)
+    /// On its level, in the level's own space.
     pub level_point: [f32; 3],
-    /// on the Zone (the level's offset added)
+    /// On the Zone, with the level's offset added.
     pub game_point: [f32; 3],
     pub level_id: u8,
     pub level_vertex_id: u32,
-    /// the terrain's location types (the simulation's masks)
+    /// The terrain's location types (the simulation's masks).
     pub vertex_types: [u8; 4],
-    /// into the edges
+    /// Into the edges.
     pub edge_offset: u32,
     pub death_point_offset: u32,
     pub edge_count: u8,
@@ -653,7 +667,7 @@ pub struct DeathPoint {
     pub distance: f32,
 }
 
-/// CGameGraph: the A-Life graph of all the levels.
+/// `CGameGraph`: the A-Life graph of all the levels.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GameGraph {
     version: u32,
@@ -666,7 +680,7 @@ pub struct GameGraph {
 }
 
 fn floats3(r: &mut ByteReader) -> Result<[f32; 3], String> {
-    // (All twelve bytes or none, as the C++ reads them.)
+    // All twelve bytes or none, as the C++ reads them.
     let bytes = r.read(12)?;
     Ok([
         read_f32(bytes),
@@ -687,11 +701,12 @@ impl GameGraph {
         let mut graph = GameGraph::default();
         let mut r = ByteReader::new(data);
         let (vertex_count, edge_count, death_point_count, level_count): (u32, u32, u32, u32);
-        // Shadow of Chernobyl's patched game.graph (version 8) already has the short header;
-        // only a version stored as a u32 (its next three bytes zero) means the long one.
+        // Shadow of Chernobyl's patched game.graph (version 8) already has the short
+        // header. Only a version stored as a u32 (its next three bytes zero) means the
+        // long one.
         if data.len() > 4 && data[0] <= 8 && data[1] == 0 && data[2] == 0 && data[3] == 0 {
             // The long header: u32 version, u32 levels, u32 vertices, u32 edges, u32 death
-            // points, guid.
+            // points and guid.
             graph.version = r.u32()?;
             level_count = r.u32()?;
             vertex_count = r.u32()?;
@@ -699,8 +714,8 @@ impl GameGraph {
             death_point_count = r.u32()?;
             graph.guid = bytes16(&mut r)?;
         } else {
-            // Clear Sky and Call of Pripyat (9, 10): u8 version, u16 vertices, u32 edges, u32
-            // death points, guid, u8 levels.
+            // Clear Sky and Call of Pripyat (9, 10): u8 version, u16 vertices, u32 edges,
+            // u32 death points, guid and u8 levels.
             graph.version = u32::from(r.u8()?);
             vertex_count = u32::from(r.u16()?);
             edge_count = r.u32()?;
@@ -728,7 +743,7 @@ impl GameGraph {
                 },
             );
         }
-        // CGameVertex (packed 1): 12 + 12 + 4 + 4 + 4 + 4 + 1 + 1 = 42 bytes.
+        // `CGameVertex` (packed 1): 12 + 12 + 4 + 4 + 4 + 4 + 1 + 1 = 42 bytes.
         r.need_items(vertex_count as usize, 42)?;
         graph.vertices.reserve(vertex_count as usize);
         for _ in 0..vertex_count {
@@ -748,8 +763,8 @@ impl GameGraph {
                 death_point_count: r.u8()?,
             });
         }
-        // The edges and death points follow the vertices; the offsets count bytes from the
-        // vertices' start.
+        // The edges and death points follow the vertices, and the offsets count bytes
+        // from the vertices' start.
         r.need_items(edge_count as usize, 6)?;
         graph.edges.reserve(edge_count as usize);
         for _ in 0..edge_count {
@@ -791,8 +806,8 @@ impl GameGraph {
                 v.death_point_count = 0;
             }
         }
-        // Versions 9 and up carry every level's cross table: {u32 size (itself included),
-        // header, cells} per level, in the levels' order.
+        // Versions 9 and up carry every level's cross table: {u32 size (itself
+        // included), header, cells} per level, in the levels' order.
         if graph.version >= 9 {
             let ids: Vec<u8> = graph.levels.keys().copied().collect();
             for id in ids {
@@ -832,7 +847,7 @@ impl GameGraph {
         (id as usize) < self.vertices.len()
     }
 
-    /// The edges out of a vertex.
+    /// Returns the edges out of a vertex.
     pub fn edges(&self, vertex: u32) -> &[GameEdge] {
         match self.vertices.get(vertex as usize) {
             Some(v) if v.edge_count != 0 => {
@@ -853,8 +868,8 @@ impl GameGraph {
         }
     }
 
-    /// CGameGraph::distance: the edge's length between neighbours, or a negative number when
-    /// they're not.
+    /// `CGameGraph::distance`: returns the edge's length between neighbours, or a
+    /// negative number when they're not.
     pub fn edge_distance(&self, from: u32, to: u32) -> f32 {
         self.edges(from)
             .iter()
@@ -862,7 +877,7 @@ impl GameGraph {
             .map_or(-1.0, |e| e.distance)
     }
 
-    /// The level with a name (lower-case compare).
+    /// Returns the level with a name (a lower-case compare).
     pub fn find_level(&self, name: &str) -> Option<&GameLevel> {
         let name = lower(name);
         self.levels
@@ -874,8 +889,8 @@ impl GameGraph {
         self.levels.get(&id)
     }
 
-    /// The first vertex on a level (CGameGraph::m_current_level_some_vertex_id), or
-    /// [`INVALID_VERTEX`].
+    /// Returns the first vertex on a level
+    /// (`CGameGraph::m_current_level_some_vertex_id`), or [`INVALID_VERTEX`].
     pub fn some_vertex_of_level(&self, level_id: u8) -> u32 {
         self.vertices
             .iter()
@@ -883,7 +898,8 @@ impl GameGraph {
             .map_or(INVALID_VERTEX, |i| i as u32)
     }
 
-    /// The vertex of a level nearest a point in the level's own space, or [`INVALID_VERTEX`].
+    /// Returns the vertex of a level nearest a point in the level's own space, or
+    /// [`INVALID_VERTEX`].
     pub fn nearest_vertex_on_level(&self, level_id: u8, p: &[f32; 3]) -> u32 {
         let mut best = INVALID_VERTEX;
         let mut best_dist = f32::MAX;
@@ -905,20 +921,20 @@ impl GameGraph {
         best
     }
 
-    /// The cross table of a level, when the graph holds them (versions 9 and up); none else
-    /// (Shadow of Chernobyl's level.gct).
+    /// Returns the cross table of a level when the graph holds them (versions 9 and
+    /// up), or none otherwise (Shadow of Chernobyl's level.gct).
     pub fn cross_table_of(&self, level_id: u8) -> Option<&CrossTable> {
         self.cross_tables.get(&level_id)
     }
 
-    /// Dijkstra over the edges (CGraphEngine::search on the game graph), vertices from `from`
-    /// to `to` inclusive.
+    /// Dijkstra over the edges (`CGraphEngine::search` on the game graph): returns
+    /// the vertices from `from` to `to`, inclusive.
     pub fn find_path(&self, from: u32, to: u32) -> Vec<u32> {
         self.find_path_through(from, to, None)
     }
 
-    /// The same through the vertices `accessible(vertex)` lets in (SGameVertex: a creature's
-    /// location types); empty if none.
+    /// The same, through the vertices `accessible(vertex)` lets in (`SGameVertex`:
+    /// a creature's location types). Returns none if there is no way.
     pub fn find_path_through(
         &self,
         from: u32,
@@ -977,11 +993,11 @@ impl GameGraph {
     }
 }
 
-// --- AiGraphs ----------------------------------------------------------------------------------
+// ---- AiGraphs ----
 
-/// The graphs of a converted game, read on first use from its data folder: the game graph
-/// (all.spawn's chunk 4, else game.graph / ai\game.graph), and per level its level.ai and
-/// cross table.
+/// The graphs of a converted game, read on first use from its data folder: the
+/// game graph (all.spawn's chunk 4, or else game.graph or ai\game.graph), and
+/// per level its level.ai and cross table.
 #[derive(Debug, Default)]
 pub struct AiGraphs {
     data_dir: String,
@@ -1008,7 +1024,7 @@ impl AiGraphs {
         &self.data_dir
     }
 
-    /// What was read and what failed (for the log).
+    /// Returns what was read and what failed, for the log.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -1018,7 +1034,8 @@ impl AiGraphs {
             return;
         }
         self.game_tried = true;
-        // Call of Pripyat: chunk 4 of all.spawn; Shadow of Chernobyl and Clear Sky: game.graph.
+        // Call of Pripyat has chunk 4 of all.spawn, and Shadow of Chernobyl and Clear
+        // Sky have game.graph.
         if let Some(bytes) = read_whole_file(&format!("{}/spawns/all.spawn", self.data_dir)) {
             if let Some(chunk) = ByteReader::new(&bytes).chunk(4) {
                 match GameGraph::read(chunk.data()) {
@@ -1067,7 +1084,8 @@ impl AiGraphs {
         self.level_graphs.insert(key.to_string(), graph);
     }
 
-    /// The id of the level whose cross table the game graph holds, if it does.
+    /// Returns the id of the level whose cross table the game graph holds, if it
+    /// does.
     fn cross_in_game(&self, key: &str) -> Option<u8> {
         let game = self.game.as_ref()?;
         let id = game.find_level(key)?.id;
@@ -1098,28 +1116,29 @@ impl AiGraphs {
         }
     }
 
-    /// The game graph, or none when the game has none readable.
+    /// Returns the game graph, or none when the game has none readable.
     pub fn game(&mut self) -> Option<&GameGraph> {
         self.load_game();
         self.game.as_ref()
     }
 
-    /// A level's graph, if it has one that reads.
+    /// Returns a level's graph, if it has one that reads.
     pub fn level(&mut self, level: &str) -> Option<&LevelGraph> {
         let key = lower(level);
         self.load_level(&key);
         self.level_graphs.get(&key)?.as_ref()
     }
 
-    /// A level's cross table: the game graph's own, else the level's level.gct; none when
-    /// neither.
+    /// Returns a level's cross table: the game graph's own, or else the level's
+    /// level.gct, or none when there is neither.
     pub fn cross(&mut self, level: &str) -> Option<&CrossTable> {
         let key = lower(level);
         self.load_cross(&key);
         self.cross_loaded(&key)
     }
 
-    /// A level's graph and its cross table together (each as `level` and `cross` give them).
+    /// Returns a level's graph and its cross table together (each as `level` and
+    /// `cross` give them).
     pub fn level_and_cross(&mut self, level: &str) -> (Option<&LevelGraph>, Option<&CrossTable>) {
         let key = lower(level);
         self.load_level(&key);
@@ -1130,15 +1149,15 @@ impl AiGraphs {
         )
     }
 
-    /// The level's id in the game graph, or 0xFF.
+    /// Returns the level's id in the game graph, or 0xFF.
     pub fn level_id(&mut self, level: &str) -> u8 {
         self.game()
             .and_then(|game| game.find_level(level))
             .map_or(0xFF, |level| level.id)
     }
 
-    /// The game vertex a level position belongs to (through the level's graph and cross
-    /// table), or [`INVALID_GAME_VERTEX`].
+    /// Returns the game vertex a level position belongs to (through the level's
+    /// graph and cross table), or [`INVALID_GAME_VERTEX`].
     pub fn game_vertex_at(&mut self, level: &str, position: &[f32; 3]) -> u16 {
         let key = lower(level);
         self.load_level(&key);
@@ -1175,8 +1194,9 @@ pub(crate) mod tests {
         b.push(0);
     }
 
-    /// A level graph (version 10): 3 x 3 cells of a metre on flat ground, the middle one not
-    /// linked (a hole to walk round), the others linked to their neighbours.
+    /// Makes a level graph (version 10): 3 x 3 cells of a metre on flat ground,
+    /// with the middle one not linked (a hole to walk round) and the others linked
+    /// to their neighbours.
     pub(crate) fn level_file() -> Vec<u8> {
         let mut b = Vec::new();
         const NONE: u32 = 0x7F_FFFF;
@@ -1219,8 +1239,8 @@ pub(crate) mod tests {
         b
     }
 
-    /// Its cross table (bare, as a game graph holds it): the left two columns on game vertex 0,
-    /// the right on 1.
+    /// Makes its cross table (bare, as a game graph holds it): the left two columns
+    /// on game vertex 0, and the right on 1.
     fn cross_file() -> Vec<u8> {
         let mut b = Vec::new();
         u32(&mut b, 10);
@@ -1234,9 +1254,9 @@ pub(crate) mod tests {
         b
     }
 
-    /// A game graph of one level with two vertices joined both ways, the cross table after it.
-    /// Shadow of Chernobyl: the long header (u32 version) or, as the patched game ships it, the
-    /// short one at version 8.
+    /// Makes a game graph of one level with two vertices joined both ways, with the
+    /// cross table after it. Shadow of Chernobyl's has the long header (u32
+    /// version) or, as the patched game ships it, the short one at version 8.
     fn game_file(shadow_of_chernobyl: bool, long_header: bool) -> Vec<u8> {
         let mut b = Vec::new();
         if long_header {
@@ -1337,7 +1357,7 @@ pub(crate) mod tests {
                 (graph.version(), graph.vertex_count(), graph.levels().len()),
                 (if soc { 8 } else { 10 }, 2, 1)
             );
-            // The level by name, lower case.
+            // The level by name, in lower case.
             let found = graph.find_level("test_level").unwrap();
             assert_eq!(
                 (found.id, found.section.as_str(), found.offset[0]),

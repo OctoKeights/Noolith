@@ -1,22 +1,33 @@
-//! The script harness in Rust (the port of `Converter/ScriptHarness/main.cpp`): runs a converted game's scripts the way the game drives the script engine:
-//! the engine's start, a new game, the actor's object, then frames of the actor and the A-Life
-//! simulation. It reports what the C++ harness reports, in its words, so the two can be compared
-//! line by line.
+//! The script harness in Rust, the port of `Converter/ScriptHarness/main.cpp`.
+//! It runs a converted game's scripts the way the game drives the script
+//! engine: the engine's start, a new game, the actor's object, then frames of
+//! the actor and the A-Life simulation. It reports what the C++ harness
+//! reports, in its words, so that the two can be compared line by line.
 //!
-//!   noolith-script-harness <converted game folder> <level> [seconds] [options]
-//!     --at <object>          start the actor where a server object is (alife():object(name))
-//!     --talk                 try a talk with every living person on the level
-//!     --tips                 the tip under the crosshair for every person, body and box on the level
-//!     --search               search every body on the level: what it holds, one thing taken and given back
-//!     --trade                trade with every living person on the level who will: stock, prices, a sale and a purchase
-//!     --sequence <name>      play a sequence of game_tutorials.xml to its end (repeatable)
-//!     --upgrades <item>      install every upgrade an item can take (repeatable)
-//!     --stub-marshal         a stand-in for Anomaly's built-in marshal library that fails when used
-//!     --assume-sounds        take a sound set the data hasn't got as present (its first file)
-//!     --quiet                only errors and the summary
-//!     --seed <number>        seed the scripts' math.random with it once the engine has started
-//!     --new-game-lua <code>  run Lua as soon as the new game is made, and print what it returns
-//!     --lua <code>           run Lua at the end and print what it returns
+//!     noolith-script-harness <game folder> <level> [seconds] [options]
+//!
+//! - `--at <object>`: start the actor where a server object is
+//!   (`alife():object(name)`).
+//! - `--talk`: try a talk with every living person on the level.
+//! - `--tips`: the tip under the crosshair for every person, body and box on
+//!   the level.
+//! - `--search`: search every body on the level: what it holds, and one thing
+//!   taken and given back.
+//! - `--trade`: trade with every living person on the level who will: stock,
+//!   prices, a sale and a purchase.
+//! - `--sequence <name>`: play a sequence of game_tutorials.xml to its end
+//!   (repeatable).
+//! - `--upgrades <item>`: install every upgrade an item can take (repeatable).
+//! - `--stub-marshal`: a stand-in for Anomaly's built-in marshal library, which
+//!   fails when used.
+//! - `--assume-sounds`: take a sound set the data hasn't got as present (its
+//!   first file).
+//! - `--quiet`: only errors and the summary.
+//! - `--seed <number>`: seed the scripts' `math.random` with it once the engine
+//!   has started.
+//! - `--new-game-lua <code>`: run Lua as soon as the new game is made, and
+//!   print what it returns.
+//! - `--lua <code>`: run Lua at the end, and print what it returns.
 
 #[cfg(has_luajit)]
 mod harness {
@@ -33,19 +44,19 @@ mod harness {
     struct Counts {
         errors: Cell<u32>,
         warnings: Cell<u32>,
-        /// each different error and warning, with how often it came
+        /// Each different error and warning, with how often it came.
         seen: RefCell<BTreeMap<String, u32>>,
     }
 
-    /// The harness's host: the disk host's files and clock, the log printed (each different
-    /// error and warning once).
+    /// The harness's host: the disk host's files and clock, with the log printed
+    /// (each different error and warning once).
     struct HarnessHost {
         disk: DiskHost,
         quiet: bool,
         counts: Rc<Counts>,
     }
 
-    /// The first 160 bytes of a text, cut at a character.
+    /// Returns the first 160 bytes of a text, cut at a character.
     fn key_of(text: &str) -> String {
         let mut end = text.len().min(160);
         while !text.is_char_boundary(end) {
@@ -103,14 +114,15 @@ mod harness {
         }
     }
 
-    /// A number as C++'s stream writes a float: six significant digits, no trailing zeros.
+    /// Writes a number as C++'s stream writes a float: six significant digits, with
+    /// no trailing zeros.
     fn g(value: f64) -> String {
         if value == 0.0 {
             return "0".to_string();
         }
         let exponent = value.abs().log10().floor() as i32;
         let scientific = format!("{value:.5e}");
-        // (The rounding may have carried into the next power of ten.)
+        // The rounding may have carried into the next power of ten.
         let exponent = scientific
             .split('e')
             .nth(1)
@@ -156,7 +168,7 @@ mod harness {
             return 2;
         }
         let (data_dir, level) = (args[1].clone(), args[2].clone());
-        // (The seconds are the third argument, unless it is an option.)
+        // The seconds are the third argument, unless it is an option.
         let seconds = args
             .get(3)
             .filter(|a| !a.starts_with('-'))
@@ -222,7 +234,7 @@ mod harness {
             counts: counts.clone(),
         };
         let mut engine = Engine::new(Box::new(host), &data_dir);
-        // The player as the persistent game makes them (MakeNewActor).
+        // The player as the persistent game makes them (`MakeNewActor`).
         let catalogue = Rc::new(noolith_data::game::items::ItemCatalogue::new(Some(
             Rc::new(engine.system_ini().borrow().clone()),
         )));
@@ -241,8 +253,8 @@ mod harness {
             actor.borrow_mut().new_game(&catalogue, Some(&read));
         }
         if stub_marshal {
-            // Anomaly's engine has marshal built in; for checking the rest, a stand-in that only
-            // fails when used.
+            // Anomaly's engine has marshal built in. For checking the rest, this is a
+            // stand-in that only fails when used.
             let _ = engine.run_string("package.preload.marshal = function() local function no() error('marshal is not ported') end return {encode = no, decode = no} end");
         }
         let started = engine.start();
@@ -390,8 +402,8 @@ mod harness {
         }
 
         if tips {
-            // What the HUD would say under the crosshair for every object of the simulation on
-            // the level.
+            // What the HUD would say under the crosshair for every object of the simulation
+            // on the level.
             let ids = engine.run_string("local t = {} for id = 1, 65534 do if level.object_by_id(id) then t[#t+1] = tostring(id) end end return table.concat(t, ',')").ok().and_then(|ids| ids.into_iter().next()).unwrap_or_default();
             engine.set_game_ui_active(true);
             let mut counts: BTreeMap<String, u32> = BTreeMap::new();
@@ -430,8 +442,9 @@ mod harness {
         }
 
         if search {
-            // Every dead person on the level, searched as the use key would (with the game's UI
-            // on, so the search window is opened from the game's own actor_menu.xml).
+            // Every dead person on the level, searched as the use key would search them.
+            // The game's UI is on, so the search window is opened from the game's own
+            // actor_menu.xml.
             let listed = engine.run_string("local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and not o:alive() then t[#t+1] = tostring(id) end end return table.concat(t, ',')");
             let ids = match listed {
                 Ok(ids) if !ids.is_empty() => ids[0].clone(),
@@ -500,9 +513,9 @@ mod harness {
         }
 
         if trade {
-            // Every living person who trades: what they offer and for how much, what they'd pay
-            // for the actor's things, then one sale and one purchase through the trade window's
-            // own deal.
+            // Every living person who trades: what they offer and for how much, and what
+            // they'd pay for the actor's things. Then one sale and one purchase through the
+            // trade window's own deal.
             let ids = engine
                 .run_string(concat!(
                     "local t = {} for id = 1, 65534 do local o = level.object_by_id(id) if o and IsStalker(o) and o:alive() then t[#t+1] = tostring(id) end end ",
@@ -609,8 +622,8 @@ mod harness {
                 manager.scheme(item),
                 all.len()
             );
-            // Install whatever can be, round after round (every one made known, the scripts'
-            // preconditions left out).
+            // Installs whatever can be, round after round. Every upgrade is made known, and
+            // the scripts' preconditions are left out.
             let mut installed = Vec::new();
             manager.init_install(item, &mut installed);
             let came = installed.len();
@@ -648,8 +661,9 @@ mod harness {
         }
 
         for sequence in &sequences {
-            // A sequence played to its end with no key pressed (items waiting for a key get
-            // Enter after a minute), a tenth of a second a frame: its items as they change.
+            // A sequence played to its end with no key pressed, a tenth of a second a
+            // frame, with its items as they change. Items waiting for a key get Enter after
+            // a minute.
             let mut clock = 1000u32;
             if !engine.start_tutorial(sequence) {
                 println!("== sequence {sequence}: not in game_tutorials.xml");
@@ -688,7 +702,7 @@ mod harness {
             println!("== sequence {sequence}: {items} items in {} s, {films} films played, {keys} keys pressed for items that waited", g(f64::from((clock - 1000) as f32 / 1000.0)));
         }
 
-        // (--lua runs as during play: the game's UI is the one dialogs go to.)
+        // `--lua` runs as during play: the game's UI is the one dialogs go to.
         if !lua.is_empty() {
             engine.set_game_ui_active(true);
         }
@@ -697,7 +711,8 @@ mod harness {
         }
 
         {
-            // The post-process effectors left playing (the scripts', or --lua's), half a second on.
+            // The post-process effectors left playing (the scripts' or `--lua`'s), half a
+            // second on.
             let mut now = Default::default();
             for _ in 0..15 {
                 now = engine.update_post_effectors(dt as f32 / 1000.0);

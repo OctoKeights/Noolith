@@ -1,11 +1,13 @@
-//! Runs a Lua file through the Rust script engine (its globals: the standard libraries, the
-//! class system and the engine's exports so far) and prints what it returns. `Rust/parity-lua.sh` uses it to compare the Rust
-//! engine with the C++ one on the same file.
+//! Runs a Lua file through the Rust script engine (its globals: the standard
+//! libraries, the class system and the engine's exports so far) and prints what
+//! it returns. `Rust/parity-lua.sh` uses it to compare the Rust engine with the
+//! C++ one on the same file.
 //!
-//!   noolith-lua-run <file.lua> [game folder [level [seed]]]
+//!     noolith-lua-run <file.lua> [game folder [level [seed]]]
 //!
-//! With a game folder the engine is started on the game and a new game made, as the C++ harness
-//! does before its `--new-game-lua`; the seed is the harness's `--seed`.
+//! With a game folder, the engine is started on the game and a new game is
+//! made, as the C++ harness does before its `--new-game-lua`. The seed is the
+//! harness's `--seed`.
 
 #[cfg(has_luajit)]
 fn main() {
@@ -22,8 +24,8 @@ fn main() {
             std::process::exit(2);
         }
     };
-    // With a game folder the file runs in an engine started on that game, as the C++ harness
-    // runs it; without one, in an engine with no game under it.
+    // With a game folder, the file runs in an engine started on that game, as the
+    // C++ harness runs it. Without one, it runs in an engine with no game under it.
     let mut engine;
     let mut bare;
     let lua: &mut Lua = match std::env::args().nth(2) {

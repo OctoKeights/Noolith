@@ -1,17 +1,19 @@
-//! Game paths (the port of the path helpers in `VirtualFileSystem.cpp`), and what the C++ used
-//! of `std::filesystem::path` and `NoolithData/Paths.h` for the paths of the player's disk.
+//! Game paths (the port of the path helpers in `VirtualFileSystem.cpp`), and
+//! what the C++ used of `std::filesystem::path` and `NoolithData/Paths.h` for
+//! the paths of the player's disk.
 
 use crate::text::lower;
 use std::path::{Component, Path, PathBuf};
 
-/// A disk path as text (`PathToUtf8`). A name that isn't Unicode loses what can't be shown.
+/// Returns a disk path as text (`PathToUtf8`). A name that isn't Unicode loses
+/// what can't be shown.
 pub fn path_to_utf8(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// A disk path from text (`PathFromUtf8`), given as a game string: the bytes of the name, each
-/// as a char. Where the system's names are bytes they are those bytes; elsewhere what isn't
-/// UTF-8 in them is replaced.
+/// Returns a disk path from text (`PathFromUtf8`), given as a game string: the
+/// bytes of the name, each as a char. Where the system's names are bytes, they
+/// are those bytes. Elsewhere, what isn't UTF-8 in them is replaced.
 pub fn path_from_utf8(text: &str) -> PathBuf {
     let bytes = crate::text::to_game_bytes(text);
     #[cfg(unix)]
@@ -25,8 +27,9 @@ pub fn path_from_utf8(text: &str) -> PathBuf {
     }
 }
 
-/// Orders two disk paths as `std::filesystem::path` compares them: by their drive, then a
-/// rooted path after an unrooted one, then name by name as text ("." and ".." are names too).
+/// Orders two disk paths as `std::filesystem::path` compares them: by their
+/// drive, then a rooted path after an unrooted one, then name by name as text
+/// ("." and ".." are names too).
 pub fn compare_paths(a: &Path, b: &Path) -> std::cmp::Ordering {
     let split = |p: &Path| {
         let mut prefix = std::ffi::OsString::new();
@@ -43,8 +46,8 @@ pub fn compare_paths(a: &Path, b: &Path) -> std::cmp::Ordering {
     split(a).cmp(&split(b))
 }
 
-/// `std::filesystem::path::lexically_normal`: the path without "." and with "name/.." taken
-/// out, by its text alone.
+/// `std::filesystem::path::lexically_normal`: the path without "." and with
+/// "name/.." taken out, by its text alone.
 pub fn lexically_normal(path: &Path) -> PathBuf {
     let mut out: Vec<Component> = Vec::new();
     for part in path.components() {
@@ -66,9 +69,9 @@ pub fn lexically_normal(path: &Path) -> PathBuf {
     out.iter().collect()
 }
 
-/// `std::filesystem::path::lexically_relative`: `path` as seen from `base`, by their text
-/// alone. Empty when there is no such path (one is absolute and the other isn't, different
-/// drives, a base that climbs out with "..").
+/// `std::filesystem::path::lexically_relative`: `path` as seen from `base`, by
+/// their text alone. Empty when there is no such path (one is absolute and the
+/// other isn't, different drives, or a base that climbs out with "..").
 pub fn lexically_relative(path: &Path, base: &Path) -> PathBuf {
     let prefix = |p: &Path| match p.components().next() {
         Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_os_string()),
@@ -118,7 +121,7 @@ pub fn normalize_game_path(path: &str) -> String {
     lower(path).replace('/', "\\")
 }
 
-/// Case-insensitive wildcard match supporting '*' and '?'. '*' also matches '\\'.
+/// A wildcard match in any case, supporting '*' and '?'. '*' also matches '\\'.
 pub fn wildcard_match(pattern: &str, text: &str) -> bool {
     let pattern: Vec<char> = normalize_game_path(pattern).chars().collect();
     let text: Vec<char> = normalize_game_path(text).chars().collect();
@@ -169,7 +172,8 @@ mod tests {
         assert_eq!(lexically_normal(Path::new("../a")), Path::new("../a"));
         assert_eq!(lexically_normal(Path::new("a/..")), Path::new("."));
         use std::cmp::Ordering::{Equal, Less};
-        assert_eq!(compare_paths(Path::new("a/b"), Path::new("a-b/c")), Less); // by name, not by character
+        // By name, not by character.
+        assert_eq!(compare_paths(Path::new("a/b"), Path::new("a-b/c")), Less);
         assert_eq!(compare_paths(Path::new("a"), Path::new("/a")), Less);
         assert_eq!(compare_paths(Path::new("x/-y"), Path::new("x/..")), Less);
         assert_eq!(compare_paths(Path::new("a//b/"), Path::new("a/b")), Equal);

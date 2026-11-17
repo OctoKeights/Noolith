@@ -1,21 +1,25 @@
-//! The UI core's shared parts (the port of `Converter/NoolithData/src/Ui/UiCore.cpp`; the
-//! counterpart of OpenXRay's UICore (xrUICore/ui_base) with its texture descriptions
-//! (CUITextureMaster), fonts (CFontManager, CGameFont), string table and colour definitions):
-//! the resources every window draws with, the cursor, the clock, and the draw list the front
-//! end renders.
+//! The UI core's shared parts. The port of
+//! `Converter/NoolithData/src/Ui/UiCore.cpp`, the counterpart of OpenXRay's
+//! UICore (xrUICore/ui_base) with its texture descriptions
+//! (`CUITextureMaster`), fonts (`CFontManager`, `CGameFont`), string table and
+//! colour definitions. It has the resources every window draws with, the
+//! cursor, the clock, and the draw list the front end renders.
 //!
-//! Coordinates: the games' UI is laid out in a 1024x768 space stretched over the whole screen
-//! (UI_BASE_WIDTH x UI_BASE_HEIGHT); the front end scales the draw list to pixels.
+//! Coordinates: the games' UI is laid out in a 1024x768 space stretched over
+//! the whole screen (`UI_BASE_WIDTH` x `UI_BASE_HEIGHT`), and the front end
+//! scales the draw list to pixels.
 //!
-//! Text is a game string (see [`crate::text`]): its chars are the bytes of the file, UTF-8 in
-//! the string tables.
+//! Text is a game string (see [`crate::text`]): its chars are the bytes of the
+//! file, UTF-8 in the string tables.
 //!
-//! The C++ windows reach the context through a global (`UI()`, set by the context's
-//! constructor). Here the context the windows use is an `Rc<RefCell<Context>>` (a [`UiRef`])
-//! that [`Context::new_shared`] makes and registers as the thread's current one; the windows
-//! borrow it for a statement at a time with [`with_ui`], never across a call into a window.
-//! What a host puts into the context to be called (`play_sound`, `texture_size`, the string
-//! table's `action_key`) is called with the context borrowed, so it must not reach for it.
+//! The C++ windows reach the context through a global (`UI()`, set by the
+//! context's constructor). Here the context the windows use is an
+//! `Rc<RefCell<Context>>` (a [`UiRef`]) that [`Context::new_shared`] makes and
+//! registers as the thread's current one. The windows borrow it for a statement
+//! at a time with [`with_ui`], never across a call into a window. What a host
+//! puts into the context to be called (`play_sound`, `texture_size`, the string
+//! table's `action_key`) is called with the context borrowed, so it must not
+//! reach for it.
 
 use crate::console::Console;
 use crate::cpp::{max_f32, min_f32};
@@ -102,12 +106,13 @@ pub const fn color_b(c: Color) -> u32 {
 
 pub const WHITE: Color = 0xFFFF_FFFF;
 
-/// A file's text; `None` if there is none.
+/// A file's text, or `None` if there is none.
 pub type ReadFile = dyn Fn(&str) -> Option<String>;
 /// The files of a folder that a mask ("*.xml") matches, names only.
 pub type ListFiles = dyn Fn(&str, &str) -> Vec<String>;
 
-/// File access rooted at a game's converted data ("configs/ui/x.xml", "textures/ui/x.ini").
+/// File access rooted at a game's converted data ("configs/ui/x.xml",
+/// "textures/ui/x.ini").
 #[derive(Clone)]
 pub struct FileSystem {
     pub read: Rc<ReadFile>,
@@ -115,7 +120,7 @@ pub struct FileSystem {
 }
 
 impl Default for FileSystem {
-    /// One with no files.
+    /// Makes one with no files.
     fn default() -> FileSystem {
         FileSystem {
             read: Rc::new(|_| None),
@@ -153,7 +158,7 @@ fn slashes(s: &str) -> String {
     s.replace('\\', "/")
 }
 
-/// '*' and '?' only, case-insensitively.
+/// A wildcard match with '*' and '?' only, in any case.
 fn wildcard_match(mask: &str, name: &str) -> bool {
     let (mask, name) = (mask.as_bytes(), name.as_bytes());
     let (mut m, mut n) = (0, 0);
@@ -185,12 +190,12 @@ fn trim_blank(s: &str) -> &str {
     s.trim_matches([' ', '\t', '\r', '\n'])
 }
 
-/// "a, b, c" at its commas, each piece trimmed.
+/// Splits "a, b, c" at its commas, with each piece trimmed.
 fn split_list(s: &str) -> Vec<&str> {
     s.split(',').map(trim_blank).collect()
 }
 
-/// A file system on disk under a root folder.
+/// Returns a file system on disk under a root folder.
 pub fn disk_file_system(root: &str) -> FileSystem {
     let base = path_from_utf8(root);
     let list_base = base.clone();
@@ -223,21 +228,21 @@ pub fn disk_file_system(root: &str) -> FileSystem {
 /// A texture description entry: a named rectangle (texels) of a texture file.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TextureInfo {
-    /// "ui\ui_common" (relative to textures, no extension)
+    /// Such as "ui\ui_common", relative to textures, without an extension.
     pub file: String,
-    /// texels
+    /// In texels.
     pub rect: Rect,
 }
 
-/// CUITextureMaster: the ids of the files in configs/ui/textures_descr.
+/// `CUITextureMaster`: the ids of the files in configs/ui/textures_descr.
 #[derive(Clone, Debug, Default)]
 pub struct TextureMaster {
     textures: BTreeMap<String, TextureInfo>,
 }
 
 impl TextureMaster {
-    /// The <texture id x y width height/> entries of one texture file; the first definition of
-    /// an id wins.
+    /// Adds the <texture id x y width height/> entries of one texture file. The
+    /// first definition of an id wins.
     fn add(&mut self, parent: &XmlNode, file_name: &str) {
         for t in parent.children.iter().filter(|t| t.name == "texture") {
             let Some(id) = t.attribute("id") else {
@@ -254,8 +259,8 @@ impl TextureMaster {
     }
 
     pub fn load(&mut self, fs: &FileSystem) {
-        // UICore::ReadTextureInfo: every configs/ui/textures_descr/*.xml, <file name="..."> with
-        // its textures.
+        // `UICore::ReadTextureInfo`: every configs/ui/textures_descr/*.xml, <file
+        // name="..."> with its textures.
         let mut any = false;
         for name in fs.list("configs/ui/textures_descr", "*.xml") {
             let Some(text) = fs.read(&format!("configs/ui/textures_descr/{name}")) else {
@@ -274,10 +279,11 @@ impl TextureMaster {
         if any {
             return;
         }
-        // Shadow of Chernobyl has no textures_descr: each description is a file of its own in
-        // configs/ui (ui_iconstotal.xml, ui_common.xml, ...), <file_name> and the textures under
-        // the root, the form CUITextureMaster::ParseShTexInfo reads there. The game parses the
-        // ones its windows name; all of them are taken here.
+        // Shadow of Chernobyl has no textures_descr. Each description is a file of its
+        // own in configs/ui (ui_iconstotal.xml, ui_common.xml, ...), with <file_name>
+        // and the textures under the root, the form `CUITextureMaster::ParseShTexInfo`
+        // reads there. The game parses the ones its windows name, and all of them are
+        // taken here.
         for name in fs.list("configs/ui", "*.xml") {
             let Some(text) = fs
                 .read(&format!("configs/ui/{name}"))
@@ -298,7 +304,8 @@ impl TextureMaster {
         }
     }
 
-    /// The entry for an id, or `None`: the name is then a texture file itself.
+    /// Returns the entry for an id, or `None` when the name is a texture file
+    /// itself.
     pub fn find(&self, id: &str) -> Option<&TextureInfo> {
         self.textures.get(id)
     }
@@ -308,7 +315,7 @@ impl TextureMaster {
     }
 }
 
-/// A glyph's place in its font's texture: texels; the height is the font's.
+/// A glyph's place in its font's texture, in texels. The height is the font's.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Glyph {
     pub x: f32,
@@ -316,21 +323,23 @@ pub struct Glyph {
     pub width: f32,
 }
 
-/// CGameFont: a bitmap font, its glyphs in a texture (textures/ui/<name>.dds with <name>.ini).
+/// `CGameFont`: a bitmap font, with its glyphs in a texture
+/// (textures/ui/<name>.dds with <name>.ini).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Font {
-    /// "graffiti22"
+    /// Such as "graffiti22".
     pub name: String,
-    /// "ui\ui_font_graff_22_1024"
+    /// Such as "ui\ui_font_graff_22_1024".
     pub texture: String,
-    /// texels
+    /// In texels.
     pub height: f32,
-    /// glyph texels to UI units (see FontManager)
+    /// Glyph texels to UI units (see `FontManager`).
     pub scale: f32,
-    /// CGameFont::vInterval.x: the step to the next glyph, as a share of its width
+    /// `CGameFont::vInterval.x`: the step to the next glyph, as a share of its
+    /// width.
     pub interval: f32,
     pub multibyte: bool,
-    /// 256 (by Windows-1251 code) or 65536
+    /// 256 (by Windows-1251 code) or 65536.
     pub glyphs: Vec<Glyph>,
 }
 
@@ -349,12 +358,13 @@ impl Default for Font {
 }
 
 impl Font {
-    /// The text's glyph codes, from UTF-8.
+    /// Returns the text's glyph codes, from UTF-8.
     pub fn codes(&self, utf8: &str) -> Vec<u32> {
         let utf8 = to_game_bytes(utf8);
         let mut codes = Vec::new();
         if self.multibyte {
-            // 16-bit codes: Unicode code points (the games' multibyte fonts are Unicode-indexed).
+            // 16-bit codes are Unicode code points (the games' multibyte fonts are
+            // Unicode-indexed).
             let mut i = 0;
             while i < utf8.len() {
                 let c = u32::from(utf8[i]);
@@ -378,12 +388,12 @@ impl Font {
         codes
     }
 
-    /// Glyph of a code (Windows-1251 or 16-bit), or `None`.
+    /// Returns the glyph of a code (Windows-1251 or 16-bit), or `None`.
     pub fn glyph(&self, code: u32) -> Option<&Glyph> {
         self.glyphs.get(code as usize)
     }
 
-    /// Width of a UTF-8 string in UI units.
+    /// Returns the width of a UTF-8 string, in UI units.
     pub fn width(&self, utf8: &str) -> f32 {
         let mut w = 0.0f32;
         for code in self.codes(utf8) {
@@ -394,20 +404,22 @@ impl Font {
         w
     }
 
-    /// The font's height in UI units.
+    /// Returns the font's height, in UI units.
     pub fn ui_height(&self) -> f32 {
         self.height * self.scale
     }
 }
 
-/// CFontManager: the fonts of configs/fonts.ltx by their XML names (arial_14, graffiti22, ...).
+/// `CFontManager`: the fonts of configs/fonts.ltx, by their XML names
+/// (arial_14, graffiti22, ...).
 #[derive(Clone, Debug, Default)]
 pub struct FontManager {
     fonts: BTreeMap<String, Rc<Font>>,
     warnings: Vec<String>,
 }
 
-/// CFontManager::InitializeFonts: the sections and their XML names (CUIXmlInitBase::InitFont).
+/// `CFontManager::InitializeFonts`: the sections and their XML names
+/// (`CUIXmlInitBase::InitFont`).
 const FONT_ENTRIES: [(&str, &str); 11] = [
     ("hud_font_medium", "medium"),
     ("hud_font_di", "di"),
@@ -422,8 +434,8 @@ const FONT_ENTRIES: [(&str, &str); 11] = [
     ("stat_font", "small"),
 ];
 
-/// A character table's section of glyph rectangles ("code = x1, y1, x2, y2"); false if the
-/// table has no such section.
+/// Reads a character table's section of glyph rectangles ("code = x1, y1, x2,
+/// y2"). Returns false if the table has no such section.
 fn read_glyph_table(
     table: &Ini,
     font: &mut Font,
@@ -464,7 +476,8 @@ fn read_glyph_table(
 }
 
 impl FontManager {
-    /// Loads the fonts for a screen height (picks texture800 / texture / texture1600 as X-Ray).
+    /// Loads the fonts for a screen height, picking texture800, texture or
+    /// texture1600 as X-Ray does.
     pub fn load(&mut self, fs: &FileSystem, screen_height: f32) {
         self.fonts.clear();
         self.warnings.clear();
@@ -479,8 +492,9 @@ impl FontManager {
             if !fonts_ltx.section_exist(section) {
                 continue;
             }
-            // The texture for the screen height: texture800 up to 600 lines, texture up to 1024,
-            // else texture1600, each falling back to the next smaller one that exists.
+            // The texture for the screen height: texture800 up to 600 lines, texture up to
+            // 1024, and otherwise texture1600, each falling back to the next smaller one
+            // that exists.
             const KEYS: [&str; 3] = ["texture800", "texture", "texture1600"];
             let index = if screen_height <= 600.0 {
                 0
@@ -523,8 +537,8 @@ impl FontManager {
                 font.multibyte = true;
                 font.glyphs[usize::from(b' ')].width = 0.0;
             } else if !read_glyph_table(&table, &mut font, "symbol_coords", 256, false) {
-                // [font_size] with a width: a grid of equal cells, cpl to a line
-                // (CGameFont::Initialize's last case; Call of Pripyat's HUD fonts).
+                // [font_size] with a width: a grid of equal cells, `cpl` to a line
+                // (`CGameFont::Initialize`'s last case, Call of Pripyat's HUD fonts).
                 let cell_width = table.read_string("font_size", "width");
                 let has_widths = table.find_section("char widths").is_some();
                 if let (false, Some(cell_width)) = (has_widths, cell_width) {
@@ -572,7 +586,7 @@ impl FontManager {
                     font.height = sz;
                 }
             }
-            // X-Ray draws glyphs at their texel size in screen pixels; in UI units that is
+            // X-Ray draws glyphs at their texel size in screen pixels. In UI units, that is
             // texels scaled by the UI height over the screen height.
             font.scale = if screen_height > 0.0 {
                 BASE_HEIGHT / screen_height
@@ -583,12 +597,12 @@ impl FontManager {
         }
     }
 
-    /// The font by its XML name ("letterica18"), or `None`.
+    /// Returns the font by its XML name (such as "letterica18"), or `None`.
     pub fn get(&self, xml_name: &str) -> Option<&Rc<Font>> {
         self.fonts.get(xml_name)
     }
 
-    /// letterica16, or any.
+    /// Returns letterica16, or any.
     pub fn default_font(&self) -> Option<&Rc<Font>> {
         self.get("letterica16")
             .or_else(|| self.fonts.values().next())
@@ -599,21 +613,23 @@ impl FontManager {
     }
 }
 
-/// The key bound to an action ("quick_use_1" -> "F1").
+/// Returns the key bound to an action ("quick_use_1" gives "F1").
 pub type ActionKey = dyn Fn(&str) -> String;
 
-/// CStringTable: the files in configs/text/<language>, the language from
+/// `CStringTable`: the files in configs/text/<language>, with the language from
 /// configs/localization.ltx.
 #[derive(Default)]
 pub struct StringTable {
     strings: BTreeMap<String, String>,
     language: String,
-    /// The key bound to an action, for the $$ACTION_<name>$$ in texts (CStringTable::ParseLine).
+    /// The key bound to an action, for the $$ACTION_<name>$$ in texts
+    /// (`CStringTable::ParseLine`).
     pub action_key: Option<Box<ActionKey>>,
 }
 
 impl StringTable {
-    /// `wanted`: the language, or "" for the one localization.ltx names.
+    /// Loads the string table. `wanted` is the language, or "" for the one
+    /// localization.ltx names.
     pub fn load(&mut self, fs: &FileSystem, wanted: &str) {
         self.strings.clear();
         self.language = wanted.to_string();
@@ -647,7 +663,8 @@ impl StringTable {
         }
     }
 
-    /// translate(id): the string for an id, or the id itself when there's none.
+    /// `translate(id)`: returns the string for an id, or the id itself when there's
+    /// none.
     pub fn translate(&self, id: &str) -> String {
         let Some(text) = self.strings.get(id) else {
             return id.to_string();
@@ -721,24 +738,28 @@ impl ColorDefs {
     }
 }
 
-/// One textured quad of the draw list, in UI units with texels for the texture.
+/// One textured quad of the draw list, in UI units, with texels for the
+/// texture.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawQuad {
-    /// "ui\ui_common" (relative to textures, no extension); fonts are textures too
+    /// Such as "ui\ui_common", relative to textures, without an extension. Fonts
+    /// are textures too.
     pub texture: String,
-    /// UI units (1024x768 space)
+    /// In UI units (the 1024x768 space).
     pub screen: Rect,
-    /// the texture rectangle in texels; the front end divides by the texture size
+    /// The texture rectangle in texels. The front end divides by the texture size.
     pub texels: Rect,
     pub color: Color,
-    /// hud\add-alpha
+    /// hud\add-alpha.
     pub additive: bool,
-    /// UI units; the whole screen when not clipped
+    /// In UI units, or the whole screen when not clipped.
     pub scissor: Rect,
     pub clipped: bool,
-    /// quarter turns clockwise of the texture in the rectangle (a vertical list's icons)
+    /// Quarter turns clockwise of the texture in the rectangle (a vertical list's
+    /// icons).
     pub turn: i32,
-    /// radians clockwise, the rectangle turned about its centre (a map's heading arrow)
+    /// Radians clockwise, with the rectangle turned about its centre (a map's
+    /// heading arrow).
     pub angle: f32,
 }
 
@@ -770,14 +791,16 @@ impl DrawList {
     }
 }
 
-/// The size of a texture in texels when the host knows it (0,0 when not).
+/// Returns the size of a texture in texels when the host knows it (0,0 when
+/// not).
 pub type TextureSize = dyn Fn(&str) -> Vec2;
 
-/// The context the windows share: resources, the cursor and clock the host sets each frame,
-/// and the draw list and sounds the windows produce. One per script engine.
+/// The context the windows share: resources, the cursor and clock the host sets
+/// each frame, and the draw list and sounds the windows produce. One per script
+/// engine.
 pub struct Context {
     pub fs: FileSystem,
-    /// the host's console variables (the options items read and write them)
+    /// The host's console variables, which the options items read and write.
     pub console: Option<Rc<RefCell<Console>>>,
     pub options: OptionsManager,
     pub textures: TextureMaster,
@@ -789,22 +812,23 @@ pub struct Context {
     pub screen_height: f32,
 
     // Set by the host each frame.
-    /// continual time (animations, double clicks)
+    /// The continual time (animations, double clicks).
     pub time_ms: u32,
-    /// UI units
+    /// In UI units.
     pub cursor: Vec2,
     pub cursor_visible: bool,
     pub mouse_down: [bool; 3],
-    /// the camera's horizontal field of view in degrees (the crosshair's spread)
+    /// The camera's horizontal field of view in degrees (the crosshair's spread).
     pub view_fov: f32,
 
     // Produced by the windows.
     pub draw: DrawList,
-    /// "ui\ui_btn_click" (sound path, no extension)
+    /// Plays a sound, such as "ui\ui_btn_click" (a sound path without an
+    /// extension).
     pub play_sound: Option<Box<dyn Fn(&str)>>,
-    /// The main menu's music (menu_sound of ui_mm_main.xml: "music\menu", sound paths without
-    /// extension), for the host to play, one after another, while the menu is up; random picks
-    /// them in any order.
+    /// The main menu's music (`menu_sound` of ui_mm_main.xml: "music\menu", sound
+    /// paths without an extension), for the host to play one after another while
+    /// the menu is up. `random` picks them in any order.
     pub menu_music: Vec<String>,
     pub menu_music_random: bool,
     /// For statics drawn at their texture's own size without a description entry.
@@ -864,7 +888,7 @@ impl Context {
         }
     }
 
-    /// Scissor stack (UI units), as UI().PushScissor / PopScissor.
+    /// The scissor stack (UI units), as `UI().PushScissor` and `PopScissor`.
     pub fn push_scissor(&mut self, r: &Rect) {
         let mut clipped = *r;
         if let Some(current) = self.current_scissor() {
@@ -900,13 +924,13 @@ impl Context {
         self.draw.quads.push(quad);
     }
 
-    /// The XML reader for a UI file ("ui_mm_main.xml"), with the widescreen variant rule;
-    /// `folder` is "ui" for the UI files.
+    /// Reads the XML for a UI file (such as "ui_mm_main.xml"), with the widescreen
+    /// variant rule. `folder` is "ui" for the UI files.
     pub fn load_xml(&self, xml: &mut XmlReader, file: &str, folder: &str) -> bool {
         xml.load(&*self.fs.read, folder, file, self.widescreen)
     }
 
-    /// The font for an XML name, with a warning (once) for an unknown one.
+    /// Returns the font for an XML name, with a warning (once) for an unknown one.
     pub fn font_by_name(&mut self, xml_name: &str) -> Option<Rc<Font>> {
         if xml_name.is_empty() {
             return None;
@@ -937,8 +961,8 @@ thread_local! {
 }
 
 impl Context {
-    /// A context the windows use: made, and made the thread's current one (as the C++
-    /// constructor does).
+    /// Makes a context the windows use, and makes it the thread's current one (as
+    /// the C++ constructor does).
     pub fn new_shared() -> UiRef {
         let ctx = Rc::new(RefCell::new(Context::new()));
         make_current(&ctx);
@@ -951,25 +975,26 @@ pub fn make_current(ctx: &UiRef) {
     CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(ctx));
 }
 
-/// Loads a shared context from a game's converted data and makes it the current one (the C++
-/// `Context::Load`).
+/// Loads a shared context from a game's converted data, and makes it the
+/// current one (the C++ `Context::Load`).
 pub fn load_ui(ctx: &UiRef, fs: &FileSystem, screen_width: f32, screen_height: f32) {
     make_current(ctx);
     ctx.borrow_mut().load(fs, screen_width, screen_height);
 }
 
-/// The current context, while it lives.
+/// Returns the current context, while it lives.
 pub fn current_ui() -> Option<UiRef> {
     CURRENT.with(|current| current.borrow().upgrade())
 }
 
-/// HasUI.
+/// `HasUI`.
 pub fn has_ui() -> bool {
     current_ui().is_some()
 }
 
-/// What `f` makes of the current context (UI()), or `None` when there is none. The context is
-/// borrowed while `f` runs: `f` must not call into a window.
+/// Returns what `f` makes of the current context (`UI()`), or `None` when there
+/// is none. The context is borrowed while `f` runs, so `f` must not call into a
+/// window.
 pub fn with_ui<R>(f: impl FnOnce(&mut Context) -> R) -> Option<R> {
     current_ui().map(|ctx| f(&mut ctx.borrow_mut()))
 }
@@ -984,7 +1009,7 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    /// TestUiSocTextures.
+    /// `TestUiSocTextures`.
     #[test]
     fn soc_textures() {
         let root = std::env::temp_dir().join("noolith_rust_ui_soc_test");
@@ -1021,7 +1046,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The core's part of TestUi.
+    /// The core's part of `TestUi`.
     #[test]
     fn core() {
         let root = std::env::temp_dir().join("noolith_rust_ui_core_test");
@@ -1034,8 +1059,8 @@ mod tests {
             &root.join("configs/fonts.ltx"),
             "[ui_font_graffiti22_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n[ui_font_letterica18_russian]\nshader = hud\\font\ntexture = ui\\ui_font_test\n[stat_font]\nshader = hud\\font\ntexture = ui\\ui_font_grid\n",
         );
-        // A grid font as Call of Pripyat's HUD fonts are: 8 by 8 cells, 16 to a line, three
-        // quarters of a cell apart.
+        // A grid font as Call of Pripyat's HUD fonts are: 8 by 8 cells, 16 to a line,
+        // three quarters of a cell apart.
         write(
             &root.join("textures/ui/ui_font_grid.ini"),
             "[font_size]\nheight = 8\nwidth = 8\ncpl = 16\ninterval = 0.75\n",
@@ -1080,7 +1105,7 @@ mod tests {
             "font table read, widths add up"
         );
         let grid = ctx.fonts.get("small").expect("the grid font");
-        // 65: row 4, column 1
+        // 65: row 4, column 1.
         assert!(
             grid.height == 8.0
                 && grid.glyph(u32::from(b'A'))

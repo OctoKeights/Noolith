@@ -1,11 +1,14 @@
-//! The records the graphics card particle simulation (Shaders/NoolithParticles.usf) works on,
-//! built from the particle library (the port of `Converter/NoolithData/src/ParticlesGpu.cpp`):
-//! effect definitions and their actions (uploaded once), and per player (an effect or a group
-//! played somewhere) its emitters, group items and pools of child effects. The layouts here and
-//! in the shader must match (the constants are repeated there).
+//! The records the graphics card's particle simulation
+//! (Shaders/NoolithParticles.usf) works on, built from the particle library.
+//! The port of `Converter/NoolithData/src/ParticlesGpu.cpp`.
 //!
-//! Used by the Unreal side (Source/NoolithGpu) and by the tests that run the shader's code on
-//! the CPU and compare it with [`crate::particles`].
+//! They are effect definitions and their actions (uploaded once), and per
+//! player (an effect or a group played somewhere) its emitters, group items and
+//! pools of child effects. The layouts here and in the shader must match, and
+//! the constants are repeated there.
+//!
+//! It is used by the Unreal side (Source/NoolithGpu), and by the tests that run
+//! the shader's code on the CPU and compare it with [`crate::particles`].
 
 use crate::cpp::to_int;
 use crate::particles::{
@@ -26,7 +29,7 @@ pub const RENDER_WIDTH: u32 = 4096;
 pub const MAX_PARTICLES_PER_EFFECT: u32 = 16384;
 pub const NONE: u32 = 0xFFFF_FFFF;
 
-// Emitter fields and flags
+// Emitter fields and flags.
 pub const E_DEF: u32 = 0;
 pub const E_FLAGS: u32 = 1;
 pub const E_COUNT: u32 = 2;
@@ -79,14 +82,14 @@ pub const PO_DEF: u32 = 2;
 pub const PO_KIND: u32 = 3;
 pub const PO_ITEM: u32 = 4;
 
-// Player commands (bits)
+// Player commands (bits).
 pub const CMD_UPDATE_PARENT: u32 = 1;
 pub const CMD_STOP: u32 = 2;
 pub const CMD_STOP_DEFERRED: u32 = 4;
 pub const CMD_PLAY: u32 = 8;
 pub const CMD_ON_FRAME: u32 = 16;
 
-// Write targets (WriteCS)
+// Write targets (`WriteCS`).
 pub const W_EMITTERS: u32 = 0;
 pub const W_ACTIONSTATES: u32 = 1;
 pub const W_PLAYERS: u32 = 2;
@@ -95,13 +98,13 @@ pub const W_POOLS: u32 = 4;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParticleTables {
-    /// DEF_DWORDS per effect (ParticleLibrary::effect_at order)
+    /// `DEF_DWORDS` per effect (in `ParticleLibrary::effect_at`'s order).
     pub defs: Vec<u32>,
-    /// ACTION_VECS per action
+    /// `ACTION_VECS` per action.
     pub actions: Vec<[u32; 4]>,
-    /// 514
+    /// 514 entries.
     pub noise_perm: Vec<i32>,
-    /// 514
+    /// 514 entries.
     pub noise_grad: Vec<[f32; 4]>,
 }
 
@@ -125,7 +128,8 @@ fn actions_of(d: &ParticleEffectDef) -> u32 {
     (d.actions.len() as u32).min(MAX_ACTIONS)
 }
 
-/// Initial action states of a new effect (CParticleEffect::Compile: the actions as loaded).
+/// Writes the initial action states of a new effect
+/// (`CParticleEffect::Compile`: the actions as loaded).
 fn init_action_states(d: &ParticleEffectDef, first: u32, w: &mut Vec<ParticleWrite>) {
     for (a, x) in d.actions.iter().take(MAX_ACTIONS as usize).enumerate() {
         let state = match x.kind {
@@ -233,7 +237,7 @@ pub fn build_particle_tables(library: &ParticleLibrary) -> ParticleTables {
 /// First-fit ranges of a growable array (emitters, particle slots, ...).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RangeAllocator {
-    /// sorted (first, count)
+    /// Sorted (first, count).
     free: Vec<(u32, u32)>,
     size: u32,
 }
@@ -266,7 +270,7 @@ impl RangeAllocator {
         }
         let mut it = self.free.partition_point(|range| *range < (first, 0));
         self.free.insert(it, (first, count));
-        // merge with the neighbours
+        // Merge with the neighbours.
         if it + 1 != self.free.len()
             && self.free[it].0.wrapping_add(self.free[it].1) == self.free[it + 1].0
         {
@@ -281,7 +285,7 @@ impl RangeAllocator {
         let _ = it;
     }
 
-    /// high-water mark
+    /// Returns the high-water mark.
     pub fn size(&self) -> u32 {
         self.size
     }
@@ -304,27 +308,27 @@ pub struct ParticleWrite {
     pub value: u32,
 }
 
-/// Something to draw: a run of particle slots with one effect's sprites (an item's effect, or a
-/// pool of its child effects, all the same effect).
+/// Something to draw: a run of particle slots with one effect's sprites (an
+/// item's effect, or a pool of its child effects, all the same effect).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ParticleDrawBatch {
-    /// effect definition
+    /// The effect definition.
     pub def: u32,
     pub slot_first: u32,
     pub slots: u32,
-    /// group item (0 for an effect)
+    /// The group item (0 for an effect).
     pub item: u32,
-    /// 0 the item's effect, 1 on-play children, 2 on-birth, 3 on-death
+    /// 0 for the item's effect, 1 on-play children, 2 on-birth and 3 on-death.
     pub kind: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParticlePlayerLayout {
     pub player: u32,
-    /// all of the player's emitters (consecutive)
+    /// All of the player's emitters (consecutive).
     pub emitter_first: u32,
     pub emitter_count: u32,
-    /// the first ones: the items' (or the effect's)
+    /// The first ones: the items' (or the effect's).
     pub main_emitters: u32,
     pub action_state_first: u32,
     pub action_state_count: u32,
@@ -334,7 +338,7 @@ pub struct ParticlePlayerLayout {
     pub pool_count: u32,
     pub slot_first: u32,
     pub slot_count: u32,
-    /// some of its effects collide with the level
+    /// True if some of its effects collide with the level.
     pub collides: bool,
     pub batches: Vec<ParticleDrawBatch>,
 }
@@ -360,11 +364,12 @@ impl Default for ParticlePlayerLayout {
     }
 }
 
-/// Child pools: how many children an item can have going at once.
+/// Returns the child pools' size: how many children an item can have going at
+/// once.
 pub fn particle_pool_size(parent_max: u32, child_max: u32) -> u32 {
-    // Children outlive their particles (on-death ones start as they die), so a pool holds
-    // several per particle: the games' groups peak at about 4 per particle (measured over every
-    // group).
+    // Children outlive their particles (on-death ones start as they die), so a pool
+    // holds several per particle. The games' groups peak at about 4 per particle
+    // (measured over every group).
     let mut n = parent_max.wrapping_mul(4).wrapping_add(16).clamp(16, 512);
     if child_max > 0 {
         n = n.min((65536 / child_max).max(1));
@@ -372,8 +377,8 @@ pub fn particle_pool_size(parent_max: u32, child_max: u32) -> u32 {
     n
 }
 
-/// Allocates a player for an effect or group (by name) and adds the writes that set up its
-/// records. Nothing if there's no such effect or group.
+/// Allocates a player for an effect or group (by name), and adds the writes
+/// that set up its records. Returns nothing if there's no such effect or group.
 pub fn build_particle_player(
     library: &ParticleLibrary,
     name: &str,
@@ -399,7 +404,8 @@ pub fn build_particle_player(
         def: u32,
         count: u32,
     }
-    let mut mains: Vec<Option<usize>> = Vec::new(); // per item (none: no effect), where the definition is
+    // Per item (none for no effect): where the definition is.
+    let mut mains: Vec<Option<usize>> = Vec::new();
     let mut pools: Vec<Pool> = Vec::new();
     if let Some(effect) = effect {
         mains.push(Some(effect));
@@ -601,7 +607,8 @@ pub fn free_particle_player(alloc: &mut ParticleAllocators, l: &ParticlePlayerLa
     alloc.pools.free(l.pool_first, l.pool_count);
 }
 
-/// A command for PlayerCS: 6 x uint4 (player, ops, ms, 0), matrix rows i j k c, velocity.
+/// Packs a command for `PlayerCS`: 6 x uint4 (player, ops, ms, 0), the matrix
+/// rows i, j, k and c, and the velocity.
 pub fn pack_particle_command(
     player: u32,
     ops: u32,
@@ -617,7 +624,8 @@ pub fn pack_particle_command(
     out.push([bits(v.x), bits(v.y), bits(v.z), 0]);
 }
 
-/// The level's static triangles around a player, for effects that collide (RayPick).
+/// The level's static triangles around a player, for effects that collide
+/// (`RayPick`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleCollisionRegion {
     pub min_x: f32,
@@ -625,7 +633,7 @@ pub struct ParticleCollisionRegion {
     pub cell_size: f32,
     pub dim_x: u32,
     pub dim_z: u32,
-    /// X-Ray metres, the level's winding
+    /// X-Ray metres, in the level's winding.
     pub triangles: Vec<[f32; 9]>,
 }
 
@@ -644,12 +652,12 @@ impl Default for ParticleCollisionRegion {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParticleCollisionTables {
-    /// 8 per region
+    /// 8 per region.
     pub regions: Vec<u32>,
-    /// first, count
+    /// First, and count.
     pub cells: Vec<[u32; 2]>,
     pub cell_tris: Vec<u32>,
-    /// 3 per triangle
+    /// 3 per triangle.
     pub tris: Vec<[f32; 4]>,
 }
 
@@ -718,8 +726,9 @@ pub fn append_collision_region(
     ]);
 }
 
-/// The shader's RayPick on the CPU (for the CPU simulation): every triangle of the region. The
-/// nearest hit's distance and the triangle's normal.
+/// The shader's `RayPick` on the CPU (for the CPU simulation), over every
+/// triangle of the region. Returns the nearest hit's distance and the
+/// triangle's normal.
 pub fn region_ray_pick(
     region: &ParticleCollisionRegion,
     s: PVec,
@@ -743,7 +752,7 @@ pub fn region_ray_pick(
             PVec::new(t[3], t[4], t[5]),
             PVec::new(t[6], t[7], t[8]),
         );
-        // CDB ray_collider::_tri with OPT_CULL
+        // CDB's `ray_collider::_tri` with `OPT_CULL`.
         let (e1, e2) = (sub(p1, p0), sub(p2, p0));
         let pv = cross(d, e2);
         let det = dot(e1, pv);
@@ -794,7 +803,7 @@ mod tests {
             (0, 4, 0, 6)
         );
         assert_eq!(ranges.size(), 9);
-        // Freed ranges are used again, first fit; neighbours join up.
+        // Freed ranges are used again, first fit, and neighbours join up.
         ranges.free(0, 4);
         assert_eq!(
             (ranges.allocate(5), ranges.allocate(3), ranges.allocate(1)),
@@ -846,7 +855,8 @@ mod tests {
 
     #[test]
     fn collision() {
-        // Two triangles facing up: one at height 0 over the first cell, one at height 1 over two.
+        // Two triangles facing up: one at height 0 over the first cell, and one at
+        // height 1 over two.
         let region = ParticleCollisionRegion {
             dim_x: 2,
             dim_z: 1,
@@ -867,7 +877,8 @@ mod tests {
             (6, &[[0, 2], [2, 1]][..], &[0, 1, 1][..])
         );
         assert_eq!(tables.regions, [0, 0, 2.0f32.to_bits(), 2, 1, 0, 0, 0]);
-        // Straight down from above both: the higher one is hit first; under it, the lower.
+        // Straight down from above both, the higher one is hit first, and under it, the
+        // lower.
         let down = PVec::new(0.0, -1.0, 0.0);
         let (distance, normal) =
             region_ray_pick(&region, PVec::new(0.25, 3.0, 0.25), down, 10.0).unwrap();
@@ -881,7 +892,8 @@ mod tests {
             region_ray_pick(&region, PVec::new(0.25, 0.5, 0.25), down, 10.0),
             Some((0.5, PVec::new(0.0, 1.0, 0.0)))
         );
-        // Out of range, off to the side, and from below (the back of a triangle is not hit).
+        // Out of range, off to the side, and from below (the back of a triangle is not
+        // hit).
         assert_eq!(
             region_ray_pick(&region, PVec::new(0.25, 3.0, 0.25), down, 1.0),
             None

@@ -1,13 +1,17 @@
-//! Weapons as X-Ray's game fires them (the port of `Converter/NoolithData/src/Game/Weapon.cpp`;
-//! OpenXRay xrGame: Weapon.cpp, WeaponMagazined.cpp, WeaponFire.cpp, WeaponDispersion.cpp,
-//! ShootingObject.cpp, WeaponAmmo.cpp CCartridge, WeaponKnife.cpp, EffectorShot.cpp
-//! CWeaponShotEffector, fire_disp_controller.cpp, Actor_Weapon.cpp, and the bullets of
-//! Level_Bullet_Manager.cpp with Level_bullet_manager_firetrace.cpp): a weapon's parameters from
-//! its section, the cartridges, the state of the weapon in someone's hands (fire modes, rate of
-//! fire, queues, misfires, wear, the dispersion of each shot, the camera's recoil), and the
-//! bullets' flight (gravity and air resistance, ricochets, going through materials, the power
-//! left when they hit). The front end traces each stretch of a bullet's flight against the
-//! world and tells the bullet what it met.
+//! Weapons as X-Ray's game fires them. The port of
+//! `Converter/NoolithData/src/Game/Weapon.cpp` (OpenXRay xrGame: Weapon.cpp,
+//! WeaponMagazined.cpp, WeaponFire.cpp, WeaponDispersion.cpp,
+//! ShootingObject.cpp, WeaponAmmo.cpp's `CCartridge`, WeaponKnife.cpp,
+//! EffectorShot.cpp's `CWeaponShotEffector`, fire_disp_controller.cpp and
+//! Actor_Weapon.cpp, and the bullets of Level_Bullet_Manager.cpp with
+//! Level_bullet_manager_firetrace.cpp).
+//!
+//! It has a weapon's parameters from its section, the cartridges, the state of
+//! the weapon in someone's hands (fire modes, rate of fire, queues, misfires,
+//! wear, the dispersion of each shot, the camera's recoil), and the bullets'
+//! flight (gravity and air resistance, ricochets, going through materials, the
+//! power left when they hit). The front end traces each stretch of a bullet's
+//! flight against the world, and tells the bullet what it met.
 
 use crate::cpp::{max_f32, min_f32, to_int};
 use crate::game::actor::ItemRef;
@@ -54,8 +58,8 @@ fn read_text(ini: &Ini, s: &str, line: &str) -> String {
     ini.read_string(s, line).unwrap_or("").to_string()
 }
 
-/// "0.31, 0.31, 0.31, 0.31": master, veteran, stalker, novice
-/// (CShootingObject::LoadFireParams); missing ones repeat master.
+/// Reads "0.31, 0.31, 0.31, 0.31" as master, veteran, stalker and novice
+/// (`CShootingObject::LoadFireParams`). Missing ones repeat master.
 fn hit_powers(list: &str) -> [f32; 4] {
     let n = item_count(list, ',');
     let master = if n > 0 {
@@ -94,7 +98,7 @@ fn distance(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     dot(&d, &d).sqrt()
 }
 
-/// Fvector::generate_orthonormal_basis: up and right.
+/// `Fvector::generate_orthonormal_basis`: up and right.
 fn orthonormal_basis(dir: &[f32; 3]) -> ([f32; 3], [f32; 3]) {
     let up = if dir[0].abs() >= dir[1].abs() {
         let inv = 1.0 / (dir[0] * dir[0] + dir[2] * dir[2]).sqrt();
@@ -111,7 +115,7 @@ fn orthonormal_basis(dir: &[f32; 3]) -> ([f32; 3], [f32; 3]) {
     (up, right)
 }
 
-/// _nrand: a normally spread number (WeaponFire.cpp).
+/// `_nrand`: a normally spread number (WeaponFire.cpp).
 fn normal_random(sigma: f32) -> f32 {
     if sigma == 0.0 {
         return 0.0;
@@ -127,9 +131,10 @@ fn normal_random(sigma: f32) -> f32 {
     (if random_int(2) != 0 { 1.0 } else { -1.0 }) * y * sigma * ONE_OVER_SIGMA_EXP
 }
 
-/// What was read from a config so far, by section. The C++ keeps these for the life of the
-/// program under the config's address; here an entry also remembers which config it was read
-/// from, so a new config at an old one's address is read afresh.
+/// What was read from a config so far, by section. The C++ keeps these for the
+/// life of the program under the config's address. Here an entry also remembers
+/// which config it was read from, so that a new config at an old one's address
+/// is read afresh.
 struct PerConfig<T> {
     map: BTreeMap<(usize, String), (Weak<Ini>, T)>,
 }
@@ -149,7 +154,8 @@ impl<T: Clone> PerConfig<T> {
 }
 
 thread_local! {
-    /// The cartridges read so far, per ini (CCartridge::Load is per item; the parameters don't change).
+    /// The cartridges read so far, per ini (`CCartridge::Load` is per item, and the
+    /// parameters don't change).
     static CARTRIDGES: RefCell<PerConfig<Rc<CartridgeParams>>> = const { RefCell::new(PerConfig { map: BTreeMap::new() }) };
     static WEAPONS: RefCell<PerConfig<Option<Rc<WeaponParams>>>> = const { RefCell::new(PerConfig { map: BTreeMap::new() }) };
 }
@@ -168,9 +174,9 @@ fn cartridge_of(ini: &Rc<Ini>, section: &str) -> Rc<CartridgeParams> {
     })
 }
 
-// --- Parameters ---
+// ---- Parameters ----
 
-/// CCartridge's parameters (an ammo section).
+/// `CCartridge`'s parameters (an ammo section).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CartridgeParams {
     pub section: String,
@@ -180,7 +186,7 @@ pub struct CartridgeParams {
     pub k_impulse: f32,
     pub k_ap: f32,
     pub k_air_res: f32,
-    /// Shadow of Chernobyl's piercing
+    /// Shadow of Chernobyl's piercing.
     pub k_pierce: f32,
     pub buck_shot: i32,
     pub impair: f32,
@@ -218,14 +224,16 @@ impl Default for CartridgeParams {
 }
 
 impl CartridgeParams {
-    /// default_air_res: [bullet_manager] air_resistance_k, for sections without k_air_resistance.
+    /// Reads an ammo section. `default_air_res` is [bullet_manager]'s
+    /// `air_resistance_k`, for sections without `k_air_resistance`.
     pub fn load(&mut self, ini: &Ini, s: &str, default_air_res: f32) {
         self.section = s.to_string();
         self.k_dist = read_float(ini, s, "k_dist", 1.0);
         self.k_disp = read_float(ini, s, "k_disp", 1.0);
         self.k_hit = read_float(ini, s, "k_hit", 1.0);
         self.k_impulse = read_float(ini, s, "k_impulse", 1.0);
-        // Clear Sky on: k_ap; Shadow of Chernobyl: k_pierce (k_ap when there is one).
+        // Clear Sky on: `k_ap`. Shadow of Chernobyl: `k_pierce` (`k_ap` when there is
+        // one).
         self.k_ap = read_float(ini, s, "k_ap", 0.0);
         self.k_pierce = read_float(ini, s, "k_pierce", 1.0);
         self.tracer_color = to_int(read_float(ini, s, "tracer_color_ID", 0.0));
@@ -253,11 +261,12 @@ pub struct BallisticsConfig {
     pub tracer_width: f32,
     pub tracer_length_max: f32,
     pub tracer_length_min: f32,
-    /// bullet_velocity_time_factor
+    /// `bullet_velocity_time_factor`.
     pub time_factor: f32,
-    /// Shadow of Chernobyl's materials: shoot factors say how much of a bullet gets through (the
-    /// bullet's pierce times it), where Clear Sky's and Call of Pripyat's are the armour
-    /// piercing needed. The front end sets it for Shadow of Chernobyl's data.
+    /// Shadow of Chernobyl's materials: shoot factors say how much of a bullet gets
+    /// through (the bullet's pierce times it), where Clear Sky's and Call of
+    /// Pripyat's are the armour piercing needed. The front end sets it for Shadow
+    /// of Chernobyl's data.
     pub shadow_of_chernobyl: bool,
 }
 
@@ -280,7 +289,7 @@ impl Default for BallisticsConfig {
 }
 
 impl BallisticsConfig {
-    /// The section is "bullet_manager" in the games.
+    /// Reads the ballistics. The section is "bullet_manager" in the games.
     pub fn load(&mut self, ini: &Ini, s: &str) {
         self.gravity = read_float(ini, s, "gravity_const", self.gravity);
         self.air_resistance_k = read_float(ini, s, "air_resistance_k", self.air_resistance_k);
@@ -302,7 +311,7 @@ impl BallisticsConfig {
     }
 }
 
-/// CameraRecoil: how the view climbs and wanders while shooting (radians).
+/// `CameraRecoil`: how the view climbs and wanders while shooting (radians).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraRecoil {
     pub dispersion: f32,
@@ -334,8 +343,8 @@ impl Default for CameraRecoil {
     }
 }
 
-/// A weapon sound line: "weapons\\ak74_draw, 0.5, 0.1" (the file, its volume, its delay in
-/// seconds).
+/// A weapon sound line, such as "weapons\\ak74_draw, 0.5, 0.1": the file, its
+/// volume and its delay in seconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeaponSound {
     pub file: String,
@@ -353,18 +362,19 @@ impl Default for WeaponSound {
     }
 }
 
-/// A scope the weapon has (scope_status 1: its own) or takes (2: an addon item).
+/// A scope the weapon has (`scope_status` 1: its own) or takes (2: an addon
+/// item).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WeaponScope {
-    /// the addon's section ("" for a built-in scope)
+    /// The addon's section ("" for a built-in scope).
     pub item: String,
-    /// scope_texture: the picture over the screen when aiming ("" for none)
+    /// `scope_texture`: the picture over the screen when aiming ("" for none).
     pub texture: String,
     pub zoom_factor: f32,
 }
 
-/// A weapon's section, read once (CWeapon::Load, CWeaponMagazined::Load,
-/// CShootingObject::Load, CWeaponKnife::Load).
+/// A weapon's section, read once (`CWeapon::Load`, `CWeaponMagazined::Load`,
+/// `CShootingObject::Load`, `CWeaponKnife::Load`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct WeaponParams {
     pub section: String,
@@ -374,16 +384,17 @@ pub struct WeaponParams {
     pub magazined: bool,
     pub shotgun: bool,
 
-    // Firing
-    /// seconds between shots (60 / rpm)
+    // Firing.
+    /// The seconds between shots (60 / rpm).
     pub one_shot_time: f32,
-    /// rpm_mode_2 (two-shot bursts)
+    /// `rpm_mode_2` (two-shot bursts).
     pub mode_shot_time: f32,
     pub cycle_down: bool,
-    /// 1 single, 3 burst, -1 automatic; empty: one mode (automatic)
+    /// 1 for single, 3 for a burst and -1 for automatic. Empty for one mode
+    /// (automatic).
     pub fire_modes: Vec<i32>,
     pub preferred_fire_mode: i32,
-    /// by Difficulty
+    /// By `Difficulty`.
     pub hit_power: [f32; 4],
     pub hit_power_critical: [f32; 4],
     pub hit_impulse: f32,
@@ -393,14 +404,14 @@ pub struct WeaponParams {
     pub air_resistance_factor: f32,
     pub use_aim_bullet: bool,
     pub time_to_aim: f32,
-    /// radians
+    /// In radians.
     pub fire_dispersion_base: f32,
     pub condition_dispersion_factor: f32,
     pub crosshair_inertion: f32,
     pub base_dispersioned_bullets: i32,
     pub hit_probability: [f32; 4],
 
-    // Wear and misfires
+    // Wear and misfires.
     pub condition_shot_dec: f32,
     pub condition_queue_shot_dec: f32,
     pub misfire_old_formula: bool,
@@ -411,7 +422,8 @@ pub struct WeaponParams {
     pub misfire_start_probability: f32,
     pub misfire_end_probability: f32,
 
-    // Recoil and how the shooter's moving spreads the shots (PDM: the actor's dispersion factors)
+    // Recoil, and how the shooter's moving spreads the shots (PDM: the actor's
+    // dispersion factors).
     pub recoil: CameraRecoil,
     pub zoom_recoil: CameraRecoil,
     pub pdm_base: f32,
@@ -420,12 +432,12 @@ pub struct WeaponParams {
     pub pdm_crouch: f32,
     pub pdm_crouch_no_acc: f32,
 
-    // Magazine
+    // Magazine.
     pub mag_size: i32,
     pub ammo_classes: Vec<String>,
     pub has_tracers: bool,
 
-    // The knife's second attack (CWeaponKnife)
+    // The knife's second attack (`CWeaponKnife`).
     pub hit_power2: [f32; 4],
     pub hit_impulse2: f32,
     pub hit_type2: HitType,
@@ -434,23 +446,23 @@ pub struct WeaponParams {
     pub splash1_radius: f32,
     pub splash2_radius: f32,
 
-    // Zoom
+    // Zoom.
     pub zoom_enabled: bool,
     pub zoom_rotate_time: f32,
     pub scope_zoom_factor: f32,
     pub ironsight_zoom_factor: f32,
-    /// 0 none, 1 permanent, 2 attachable
+    /// 0 for none, 1 permanent and 2 attachable.
     pub scope_status: i32,
     pub scopes: Vec<WeaponScope>,
 
-    // What the front end shows and plays
+    // What the front end shows and plays.
     /// "snd_shoot", "snd_empty", "snd_reload", "snd_draw", "snd_holster", ...
     pub sounds: BTreeMap<String, WeaponSound>,
     pub flame_particles: String,
     pub smoke_particles: String,
     pub shell_particles: String,
     pub shot_particles: String,
-    /// third person (the hud section has the first person ones)
+    /// Third person (the hud section has the first person ones).
     pub fire_point: [f32; 3],
     pub shell_point: [f32; 3],
     pub light_enabled: bool,
@@ -539,7 +551,8 @@ impl Default for WeaponParams {
 }
 
 impl WeaponParams {
-    /// The weapon of a section (`None` when it has no rpm: not a weapon). Read once per ini.
+    /// Returns the weapon of a section, read once per ini, or `None` when it has no
+    /// rpm (it is not a weapon).
     pub fn get(ini: &Rc<Ini>, section: &str) -> Option<Rc<WeaponParams>> {
         WEAPONS.with(|cache| {
             cache.borrow_mut().get(ini, section, || {
@@ -568,7 +581,7 @@ impl WeaponParams {
             || self.class_name == "WP_ASHTG";
         self.magazined = !self.knife;
 
-        // CShootingObject::Load
+        // `CShootingObject::Load`.
         let rpm = max_f32(read_float(ini, s, "rpm", 600.0), 1.0);
         self.one_shot_time = 60.0 / rpm;
         self.mode_shot_time = 60.0 / max_f32(read_float(ini, s, "rpm_mode_2", rpm), 1.0);
@@ -605,7 +618,7 @@ impl WeaponParams {
         self.light_var_range = read_float(ini, s, "light_var_range", 0.0);
         self.light_time = read_float(ini, s, "light_time", self.light_time);
 
-        // CWeapon::Load
+        // `CWeapon::Load`.
         self.mag_size = to_int(read_float(ini, s, "ammo_mag_size", 0.0));
         if let Some(ammo) = ini.read_string(s, "ammo_class") {
             for i in 0..item_count(ammo, ',') {
@@ -641,9 +654,10 @@ impl WeaponParams {
         self.scope_zoom_factor = read_float(ini, s, "scope_zoom_factor", 0.0);
         self.ironsight_zoom_factor = read_float(ini, s, "ironsight_zoom_factor", 50.0);
         self.scope_status = to_int(read_float(ini, s, "scope_status", 0.0));
-        // CWeapon::Load / CWeaponMagazined::InitAddons: a built-in scope's picture is the
-        // weapon's own; an attachable one's picture and zoom are the addon item's (the scopes of
-        // scopes_sect in Call of Pripyat, else the weapon's scope_name).
+        // `CWeapon::Load` and `CWeaponMagazined::InitAddons`: a built-in scope's
+        // picture is the weapon's own, and an attachable one's picture and zoom are the
+        // addon item's (the scopes of `scopes_sect` in Call of Pripyat, or else the
+        // weapon's `scope_name`).
         self.scopes.clear();
         if self.scope_status == 1 {
             self.scopes.push(WeaponScope {
@@ -688,7 +702,7 @@ impl WeaponParams {
                 read_float(ini, s, &format!("hit_probability_{name}"), 1.0);
         }
 
-        // Recoil (CWeapon::Load and LoadFireParams)
+        // Recoil (`CWeapon::Load` and `LoadFireParams`).
         let mut r = self.recoil;
         r.return_mode = read_float(ini, s, "cam_return", 1.0) == 1.0;
         r.stop_return = read_float(ini, s, "cam_return_stop", 0.0) == 1.0;
@@ -733,7 +747,7 @@ impl WeaponParams {
         zoom_deg("zoom_cam_dispersion_inc", &mut z.dispersion_inc, false);
         self.zoom_recoil = z;
 
-        // CWeaponMagazined::Load
+        // `CWeaponMagazined::Load`.
         self.base_dispersioned_bullets =
             to_int(read_float(ini, s, "base_dispersioned_bullets_count", 0.0));
         if let Some(modes) = ini.read_string(s, "fire_modes") {
@@ -743,7 +757,7 @@ impl WeaponParams {
         }
         self.preferred_fire_mode = to_int(read_float(ini, s, "preffered_fire_mode", -1.0));
 
-        // CWeaponKnife::Load
+        // `CWeaponKnife::Load`.
         if self.knife {
             self.hit_power2 = self.hit_power;
             if let Some(hp2) = ini.read_string(s, "hit_power_2") {
@@ -786,18 +800,20 @@ impl WeaponParams {
         self.sounds.get(name)
     }
 
-    /// The scope in use by the item's addon flags (CWeapon::IsScopeAttached), `None` for none.
+    /// Returns the scope in use by the item's addon flags
+    /// (`CWeapon::IsScopeAttached`), or `None` for none.
     pub fn attached_scope(&self, addons: u8) -> Option<&WeaponScope> {
         if self.scope_status == 1 || (self.scope_status == 2 && addons & 1 != 0) {
-            // (X-Ray keeps which of scopes_sect is on; the item has only the flag)
+            // X-Ray keeps which of `scopes_sect` is on, and the item has only the flag.
             return self.scopes.first();
         }
         None
     }
 
-    /// CActor::currentFOV while zoomed: the zoom factor x 0.75, X-Ray's vertical degrees. The
-    /// factor is the scope's when one is on (CWeaponMagazined::InitAddons), else the weapon's
-    /// scope_zoom_factor, else the iron sight's.
+    /// `CActor::currentFOV` while zoomed: the zoom factor x 0.75, in X-Ray's
+    /// vertical degrees. The factor is the scope's when one is on
+    /// (`CWeaponMagazined::InitAddons`), or else the weapon's `scope_zoom_factor`,
+    /// or else the iron sight's.
     pub fn zoom_fov(&self, addons: u8) -> f32 {
         let factor = match self.attached_scope(addons) {
             Some(scope) if scope.zoom_factor > 0.0 => scope.zoom_factor,
@@ -807,7 +823,7 @@ impl WeaponParams {
         factor * 0.75
     }
 
-    /// GetConditionMisfireProbability.
+    /// `GetConditionMisfireProbability`.
     pub fn misfire_probability(&self, condition: f32) -> f32 {
         let mis = if self.misfire_old_formula {
             self.misfire_probability + (1.0 - condition).powf(3.0) * self.misfire_condition_k
@@ -831,23 +847,24 @@ impl WeaponParams {
         clamp_f32(mis, 0.0, 0.99)
     }
 
-    /// GetConditionDispersionFactor.
+    /// `GetConditionDispersionFactor`.
     pub fn condition_dispersion_factor(&self, condition: f32) -> f32 {
         1.0 + self.condition_dispersion_factor * (1.0 - condition)
     }
 }
 
-/// What the shooter is doing (CEntity::SEntityState), for the actor's accuracy.
+/// What the shooter is doing (`CEntity::SEntityState`), for the actor's
+/// accuracy.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShooterState {
-    /// m/s
+    /// In m/s.
     pub velocity: f32,
-    /// rad/s
+    /// In rad/s.
     pub angular_velocity: f32,
     pub crouch: bool,
-    /// running (X-Ray's default pace)
+    /// Running (X-Ray's default pace).
     pub accelerated: bool,
-    /// zoomed
+    /// Zoomed.
     pub aiming: bool,
 }
 
@@ -863,11 +880,11 @@ impl Default for ShooterState {
     }
 }
 
-/// The actor's dispersion parameters (disp_base, disp_aim, disp_*_factor in the actor's
-/// section).
+/// The actor's dispersion parameters (`disp_base`, `disp_aim` and
+/// `disp_*_factor` in the actor's section).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ActorAccuracyParams {
-    /// radians
+    /// In radians.
     pub disp_base: f32,
     pub disp_aim: f32,
     pub disp_vel_factor: f32,
@@ -877,7 +894,7 @@ pub struct ActorAccuracyParams {
 }
 
 impl ActorAccuracyParams {
-    /// The section is "actor" in the games.
+    /// Reads the actor's dispersion. The section is "actor" in the games.
     pub fn load(&mut self, ini: &Ini, s: &str) {
         self.disp_base = deg(read_float(ini, s, "disp_base", 0.0));
         self.disp_aim = deg(read_float(ini, s, "disp_aim", 0.0));
@@ -888,7 +905,8 @@ impl ActorAccuracyParams {
     }
 }
 
-/// CActor::GetWeaponAccuracy: the spread the actor adds to the weapon's (radians).
+/// `CActor::GetWeaponAccuracy`: returns the spread the actor adds to the
+/// weapon's (radians).
 pub fn actor_accuracy(
     a: &ActorAccuracyParams,
     w: Option<&WeaponParams>,
@@ -915,8 +933,8 @@ pub fn actor_accuracy(
     max_f32(d, 0.0)
 }
 
-/// random_dir: a direction within a cone of the dispersion (radians), spread as X-Ray does (more
-/// near the middle).
+/// `random_dir`: returns a direction within a cone of the dispersion (radians),
+/// spread as X-Ray does (more near the middle).
 pub fn random_direction(src: &[f32; 3], dispersion: f32) -> [f32; 3] {
     let sigma = dispersion / 3.0;
     let alpha = clamp_f32(normal_random(sigma), -dispersion, dispersion);
@@ -933,9 +951,9 @@ pub fn random_direction(src: &[f32; 3], dispersion: f32) -> [f32; 3] {
     out
 }
 
-// --- ShotRecoil ---
+// ---- ShotRecoil ----
 
-/// CWeaponShotEffector: the camera's recoil (angles in radians).
+/// `CWeaponShotEffector`: the camera's recoil (angles in radians).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShotRecoil {
     recoil: CameraRecoil,
@@ -973,7 +991,7 @@ impl ShotRecoil {
         self.reset();
     }
 
-    /// The parameters only (zooming in or out mid-queue keeps the angles).
+    /// Sets the parameters only. Zooming in or out mid-queue keeps the angles.
     pub fn set_params(&mut self, recoil: &CameraRecoil) {
         self.recoil = *recoil;
     }
@@ -990,11 +1008,13 @@ impl ShotRecoil {
         self.shot_end = true;
     }
 
-    /// A shot: shot_number counts from 1 in a queue; single in single fire mode.
+    /// A shot: `shot_number` counts from 1 in a queue, and `single` is set in
+    /// single fire mode.
     pub fn shot(&mut self, shot_number: i32, single: bool) {
         let n = shot_number.wrapping_sub(1);
         if n <= 0 {
-            self.reset(); // a new queue climbs from here (the view keeps where earlier shots took it)
+            // A new queue climbs from here. The view keeps where earlier shots took it.
+            self.reset();
         }
         self.single_shot = single;
         let r = self.recoil;
@@ -1012,13 +1032,15 @@ impl ShotRecoil {
         self.shot_end = false;
     }
 
-    /// A frame: relaxing back (when the weapon returns the view), and this frame's change.
+    /// Runs a frame: relaxing back (when the weapon returns the view), and this
+    /// frame's change.
     pub fn update(&mut self, dt: f32, shooting: bool) {
         if !shooting {
             self.shot_end = true;
         }
         if self.active && self.recoil.return_mode {
-            // Relax: back to where the view was, horizontally in the same time as vertically.
+            // Relax: back to where the view was, horizontally in the same time as
+            // vertically.
             let time_to_relax = self.angle_vert.abs() / self.recoil.relax_speed;
             let relax_horz = if time_to_relax < EPS {
                 0.0
@@ -1049,12 +1071,12 @@ impl ShotRecoil {
         self.prev_horz = self.angle_horz;
     }
 
-    /// How far the view moved this frame (pitch up is positive).
+    /// Returns how far the view moved this frame (pitch up is positive).
     pub fn delta_pitch(&self) -> f32 {
         self.delta_vert
     }
 
-    /// How far the view moved this frame (yaw right is positive).
+    /// Returns how far the view moved this frame (yaw right is positive).
     pub fn delta_yaw(&self) -> f32 {
         self.delta_horz
     }
@@ -1072,7 +1094,8 @@ impl ShotRecoil {
     }
 }
 
-/// One bullet leaving the barrel (or a knife's blow): what the bullet flies with.
+/// One bullet leaving the barrel (or a knife's blow): what the bullet flies
+/// with.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
     pub origin: [f32; 3],
@@ -1082,7 +1105,7 @@ pub struct Shot {
     pub impulse: f32,
     pub max_distance: f32,
     pub armor_piercing: f32,
-    /// Shadow of Chernobyl's k_pierce
+    /// Shadow of Chernobyl's `k_pierce`.
     pub pierce: f32,
     pub air_resistance: f32,
     pub kind: HitType,
@@ -1125,55 +1148,58 @@ impl Default for Shot {
     }
 }
 
-// --- Weapon ---
+// ---- Weapon ----
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WeaponState {
     #[default]
     Idle,
     Fire,
-    /// the knife's second attack
+    /// The knife's second attack.
     Fire2,
-    /// jammed until reloaded
+    /// Jammed until reloaded.
     Misfire,
-    /// nothing in the magazine (an empty click)
+    /// Nothing in the magazine (an empty click).
     Empty,
 }
 
-/// What a frame did, for the front end (sounds, flashes, shells, the hands' motions).
+/// What a frame did, for the front end (sounds, flashes, shells, the hands'
+/// motions).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WeaponFrame {
     pub shots: Vec<Shot>,
-    /// snd_shoot (once per shot fired this frame: shot_count)
+    /// `snd_shoot`, once per shot fired this frame (`shot_count`).
     pub shot_sound: bool,
     pub shot_count: i32,
-    /// snd_empty
+    /// `snd_empty`.
     pub empty_click: bool,
-    /// jammed this frame
+    /// True when it jammed this frame.
     pub misfire: bool,
     pub magazine_empty: bool,
-    /// the magazine ran out with ammo to load (switch2_Empty's TryReload)
+    /// True when the magazine ran out with ammo to load (`switch2_Empty`'s
+    /// `TryReload`).
     pub want_reload: bool,
     pub fire_mode_changed: bool,
-    /// the knife started a swing (the hands play it now; the blow lands later)
+    /// True when the knife started a swing (the hands play it now, and the blow
+    /// lands later).
     pub swing: bool,
-    /// ... its second attack
+    /// ... its second attack.
     pub swing_second: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FireContext {
-    /// the shooter's eye (the actor: the camera)
+    /// The shooter's eye (for the actor, the camera).
     pub origin: [f32; 3],
     pub direction: [f32; 3],
-    /// radians (actor_accuracy, or an NPC's)
+    /// In radians (`actor_accuracy`, or an NPC's).
     pub owner_accuracy: f32,
     pub difficulty: Difficulty,
-    /// the actor's shots use the difficulty's hit power
+    /// True when the actor's shots use the difficulty's hit power.
     pub actor: bool,
-    /// the hands aren't drawing, holstering or reloading
+    /// True when the hands aren't drawing, holstering or reloading.
     pub ready: bool,
-    /// seconds since the game started (aim bullets)
+    /// The seconds since the game started (aim bullets).
     pub time: f32,
     pub who: u32,
     pub weapon_id: u32,
@@ -1195,9 +1221,10 @@ impl Default for FireContext {
     }
 }
 
-/// The weapon in someone's hands (CWeaponMagazined's states, CWeaponKnife's attacks): the
-/// trigger, fire modes, the rate of fire, queues, misfires and wear, the dispersion of each shot
-/// and the camera's recoil. The magazine is the item's (ammo, ammo_type, condition).
+/// The weapon in someone's hands (`CWeaponMagazined`'s states, `CWeaponKnife`'s
+/// attacks): the trigger, fire modes, the rate of fire, queues, misfires and
+/// wear, the dispersion of each shot, and the camera's recoil. The magazine is
+/// the item's (`ammo`, `ammo_type`, `condition`).
 pub struct Weapon {
     item: Option<ItemRef>,
     params: Option<Rc<WeaponParams>>,
@@ -1205,7 +1232,7 @@ pub struct Weapon {
     state: WeaponState,
     trigger_down: bool,
     trigger2_down: bool,
-    /// a press in single/burst mode fires even if released at once
+    /// A press in single or burst mode fires, even if released at once.
     single_shot_pending: bool,
     stopped_after_queue: bool,
     zoomed: bool,
@@ -1222,7 +1249,7 @@ pub struct Weapon {
     disp_time: f32,
     disp_duration: f32,
     current_disp: f32,
-    /// the knife's blow lands a little after the swing starts
+    /// The knife's blow lands a little after the swing starts.
     knife_strike_in: f32,
     knife_second: bool,
 }
@@ -1267,7 +1294,7 @@ fn same<T>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
 }
 
 impl Weapon {
-    /// The item taken in hand (`None`: none).
+    /// Binds the item taken in hand (`None` for none).
     pub fn bind(
         &mut self,
         item: Option<ItemRef>,
@@ -1293,7 +1320,7 @@ impl Weapon {
         self.queue_size = -1;
         if let Some(params) = &self.params {
             if !params.fire_modes.is_empty() {
-                // m_iCurFireMode = ModesCount - 1, unless a preferred mode is set.
+                // `m_iCurFireMode = ModesCount - 1`, unless a preferred mode is set.
                 self.fire_mode_index = params.fire_modes.len() as i32 - 1;
                 if params.preferred_fire_mode >= 0 {
                     for (i, mode) in params.fire_modes.iter().enumerate() {
@@ -1318,7 +1345,7 @@ impl Weapon {
         self.params.as_ref()
     }
 
-    /// The queue size: 1 single, 3 burst, -1 automatic.
+    /// Returns the queue size: 1 for single, 3 for a burst and -1 for automatic.
     pub fn fire_mode(&self) -> i32 {
         self.queue_size
     }
@@ -1350,10 +1377,10 @@ impl Weapon {
         true
     }
 
-    /// kWPN_FIRE down/up (FireStart / FireEnd).
+    /// kWPN_FIRE down or up (`FireStart`, `FireEnd`).
     pub fn set_trigger(&mut self, down: bool) {
         if down && !self.trigger_down {
-            // FireStart: a fresh queue.
+            // `FireStart`: a fresh queue.
             self.single_shot_pending = true;
             self.stopped_after_queue = false;
         }
@@ -1384,7 +1411,8 @@ impl Weapon {
         self.zoomed
     }
 
-    /// A misfire clears with a reload (the front end's reload calls this when it's done).
+    /// A misfire clears with a reload. The front end's reload calls this when it's
+    /// done.
     pub fn clear_misfire(&mut self) {
         if self.state == WeaponState::Misfire {
             self.state = WeaponState::Idle;
@@ -1399,8 +1427,8 @@ impl Weapon {
         self.state == WeaponState::Misfire
     }
 
-    /// The dispersion now (radians): the weapon's (cartridge, condition) and the owner's,
-    /// smoothed as the crosshair is.
+    /// Returns the dispersion now (radians): the weapon's (cartridge, condition)
+    /// and the owner's, smoothed as the crosshair is.
     pub fn current_dispersion(&self) -> f32 {
         self.current_disp
     }
@@ -1413,7 +1441,7 @@ impl Weapon {
         self.shot_num
     }
 
-    /// The loaded cartridge, by the item's ammo type.
+    /// Returns the loaded cartridge, by the item's ammo type.
     fn cartridge(&self, ammo_type: i32) -> Option<Rc<CartridgeParams>> {
         let params = self.params.as_ref()?;
         self.item.as_ref()?;
@@ -1434,7 +1462,7 @@ impl Weapon {
             + owner_accuracy
     }
 
-    /// GetFireDispersion: without smoothing.
+    /// `GetFireDispersion`: without smoothing.
     pub fn fire_dispersion(&self, owner_accuracy: f32) -> f32 {
         let (ammo_type, condition) = self.item.as_ref().map_or((0, 1.0), |item| {
             let item = item.borrow();
@@ -1444,7 +1472,8 @@ impl Weapon {
     }
 
     fn update_dispersion(&mut self, dt: f32, target: f32) {
-        // CFireDispertionController: the crosshair moves to the new spread at the weapon's inertia.
+        // `CFireDispertionController`: the crosshair moves to the new spread at the
+        // weapon's inertia.
         if (target - self.disp_end).abs() > 1e-5 {
             self.disp_start = if self.disp_start == 0.0 {
                 target
@@ -1487,7 +1516,8 @@ impl Weapon {
         let c = c.as_deref();
         let dispersion = if params.knife { 0.0 } else { self.current_disp };
         let pellets = c.map_or(1, |c| c.buck_shot);
-        // FireBullet: the aim bullet (the first after a pause, for weapons that have one).
+        // `FireBullet`: the aim bullet (the first after a pause, for weapons that have
+        // one).
         let aim_bullet = params.use_aim_bullet
             && (self.last_shot_time < -999.0
                 || ctx.time - self.last_shot_time >= params.time_to_aim);
@@ -1520,7 +1550,8 @@ impl Weapon {
                 weapon: ctx.weapon_id,
             });
         }
-        // ChangeCondition(-deterioration * impair): queue shots wear the weapon a little more.
+        // `ChangeCondition(-deterioration * impair)`: queue shots wear the weapon a
+        // little more.
         if !params.knife {
             let dec = if self.shot_num > 1 {
                 params.condition_queue_shot_dec
@@ -1534,7 +1565,7 @@ impl Weapon {
         frame.shot_count += 1;
     }
 
-    /// A frame (dt seconds): shots fired, sounds, the recoil.
+    /// Runs a frame (`dt` seconds): shots fired, sounds and the recoil.
     pub fn update(&mut self, dt: f32, ctx: &FireContext) -> WeaponFrame {
         let mut frame = WeaponFrame::default();
         let (Some(params), Some(item)) = (self.params.clone(), self.item.clone()) else {
@@ -1559,7 +1590,7 @@ impl Weapon {
         }
         .index();
 
-        // The knife: an attack is a swing; its blow lands a little after it starts.
+        // The knife: an attack is a swing, and its blow lands a little after it starts.
         if params.knife {
             if self.knife_strike_in >= 0.0 {
                 self.knife_strike_in -= dt;
@@ -1630,7 +1661,7 @@ impl Weapon {
 
         if !firing || !ctx.ready {
             if self.state == WeaponState::Fire && self.shot_timer <= 0.0 {
-                // StopShooting: the queue is over.
+                // `StopShooting`: the queue is over.
                 self.state = WeaponState::Idle;
                 self.shot_num = 0;
             }
@@ -1640,7 +1671,7 @@ impl Weapon {
         }
 
         if item.ammo <= 0 {
-            // OnMagazineEmpty: idle, a click; and a reload if there's ammo for it.
+            // `OnMagazineEmpty`: idle and a click, and a reload if there's ammo for it.
             if self.single_shot_pending {
                 frame.empty_click = true;
                 frame.want_reload = true;
@@ -1659,7 +1690,8 @@ impl Weapon {
             self.start_dir = ctx.direction;
         }
 
-        // state_Fire: as many shots as the rate of fire allows this frame, up to the queue's size.
+        // `state_Fire`: as many shots as the rate of fire allows this frame, up to the
+        // queue's size.
         while item.ammo > 0
             && self.shot_timer <= 0.0
             && (self.queue_size < 0 || self.shot_num < self.queue_size)
@@ -1680,7 +1712,7 @@ impl Weapon {
                 params.one_shot_time
             };
             self.shot_num = self.shot_num.wrapping_add(1);
-            // The first base_dispersioned_bullets_count shots go where the queue started.
+            // The first `base_dispersioned_bullets_count` shots go where the queue started.
             let from_start = self.shot_num <= params.base_dispersioned_bullets;
             let origin = if from_start {
                 self.start_origin
@@ -1722,29 +1754,30 @@ impl Weapon {
     }
 }
 
-// --- Bullet ---
+// ---- Bullet ----
 
-/// What a hit on a surface did (CBulletManager::ObjectHit).
+/// What a hit on a surface did (`CBulletManager::ObjectHit`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Impact {
-    /// the hit's power (for something alive or breakable)
+    /// The hit's power (for something alive or breakable).
     pub power: f32,
-    /// pushed into the object
+    /// Pushed into the object.
     pub impulse: f32,
-    /// it stays there
+    /// True when it stays there.
     pub stopped: bool,
-    /// it flew off in a new direction
+    /// True when it flew off in a new direction.
     pub ricochet: bool,
-    /// it went through
+    /// True when it went through.
     pub pierced: bool,
-    /// the material doesn't stop bullets at all (bushes)
+    /// True when the material doesn't stop bullets at all (bushes).
     pub passed: bool,
 }
 
-/// One bullet in flight (SBullet + CBulletManager): its trajectory under gravity and air
-/// resistance, and what happens when it meets something. The front end calls advance each frame
-/// and traces the stretch it gives; on a hit it calls hit_surface (anything it can go through or
-/// bounce off) and, for something alive, make_hit.
+/// One bullet in flight (`SBullet` + `CBulletManager`): its trajectory under
+/// gravity and air resistance, and what happens when it meets something. The
+/// front end calls `advance` each frame and traces the stretch it gives. On a
+/// hit it calls `hit_surface` (anything it can go through or bounce off) and,
+/// for something alive, `make_hit`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bullet {
     shot: Shot,
@@ -1759,7 +1792,7 @@ pub struct Bullet {
     impulse: f32,
     armor_piercing: f32,
     air_resistance: f32,
-    /// since the last restart
+    /// Since the last restart.
     time: f32,
     fly_distance: f32,
     done: bool,
@@ -1791,7 +1824,8 @@ impl Bullet {
             power: s.power,
             impulse: s.impulse,
             armor_piercing: s.armor_piercing,
-            // A single-player game flies every bullet with [bullet_manager]'s air resistance (CBulletManager::process_bullet).
+            // A single-player game flies every bullet with [bullet_manager]'s air
+            // resistance (`CBulletManager::process_bullet`).
             air_resistance: c.air_resistance_k,
             time: 0.0,
             fly_distance: 0.0,
@@ -1828,8 +1862,8 @@ impl Bullet {
         &self.shot
     }
 
-    /// trajectory_position: a parabola slowed by the air until the air has taken the speed,
-    /// then a fall.
+    /// `trajectory_position`: a parabola slowed by the air until the air has taken
+    /// the speed, then a fall.
     fn trajectory_position(&self, t: f32) -> [f32; 3] {
         let g = [0.0, -self.config.gravity, 0.0];
         let ar = self.air_resistance;
@@ -1867,8 +1901,8 @@ impl Bullet {
         out
     }
 
-    /// The next stretch of the flight (dt real seconds): whether there is one (false when the
-    /// bullet's done), from and to.
+    /// Returns the next stretch of the flight (`dt` real seconds): whether there is
+    /// one (false when the bullet's done), from, and to.
     pub fn advance(&mut self, dt: f32) -> (bool, [f32; 3], [f32; 3]) {
         let from = self.position;
         if self.done {
@@ -1879,7 +1913,7 @@ impl Bullet {
         let mut step = distance(&self.position, &next);
         let max_dist = self.shot.max_distance;
         if self.fly_distance + step >= max_dist {
-            // The rest of the range only (try_update_bullet stops at max_dist).
+            // The rest of the range only (`try_update_bullet` stops at `max_dist`).
             let left = max_f32(0.0, max_dist - self.fly_distance);
             if step > EPS {
                 for i in 0..3 {
@@ -1889,7 +1923,8 @@ impl Bullet {
             step = left;
             self.done = true;
         }
-        // trajectory_velocity at the end of the stretch: the speed (and the power) the air has left.
+        // `trajectory_velocity` at the end of the stretch: the speed (and the power)
+        // the air has left.
         let g = [0.0, -self.config.gravity, 0.0];
         let ar = self.air_resistance;
         let parabolic_time = if ar > 0.0 {
@@ -1930,9 +1965,10 @@ impl Bullet {
         self.time = 0.0;
     }
 
-    /// The bullet met a surface at point (the stretch's hit), with the surface's normal and its
-    /// game material (`None`: an ordinary hard surface). The bullet carries on from there
-    /// (ricochet or pierce) or stops; the next advance continues the flight.
+    /// The bullet met a surface at `point` (the stretch's hit), with the surface's
+    /// normal and its game material (`None` for an ordinary hard surface). The
+    /// bullet carries on from there (ricochet or pierce) or stops, and the next
+    /// `advance` continues the flight.
     pub fn hit_surface(
         &mut self,
         point: &[f32; 3],
@@ -1940,14 +1976,16 @@ impl Bullet {
         material: Option<&GameMaterial>,
     ) -> Impact {
         let mut r = Impact::default();
-        // The part of the stretch it didn't fly (the front end stopped it at the point).
+        // The part of the stretch it didn't fly (the front end stopped it at the
+        // point).
         let back = distance(&self.position, point);
         self.fly_distance = max_f32(0.0, self.fly_distance - back);
         self.position = *point;
 
         let mut n = *normal;
         normalize(&mut n);
-        // Inside a material with density (Clear Sky on), the bullet slowed by the metres it went through.
+        // Inside a material with density (Clear Sky on), the bullet is slowed by the
+        // metres it went through.
         if self.density_mode {
             self.speed = max_f32(
                 0.0,
@@ -1977,7 +2015,8 @@ impl Bullet {
         );
         let mut shoot_factor = 0.0f32;
         if self.config.shadow_of_chernobyl {
-            shoot_factor = mtl_ap * self.shot.pierce; // how much gets through (the original game's firetrace)
+            // How much gets through (the original game's firetrace).
+            shoot_factor = mtl_ap * self.shot.pierce;
         } else if self.armor_piercing > EPS && self.armor_piercing >= mtl_ap {
             shoot_factor = (self.armor_piercing - mtl_ap) / self.armor_piercing;
         }
@@ -2046,7 +2085,7 @@ impl Bullet {
         r
     }
 
-    /// The hit an impact makes on something alive (or breakable) at a bone.
+    /// Returns the hit an impact makes on something alive (or breakable) at a bone.
     pub fn make_hit(&self, impact: &Impact, bone: &str) -> Hit {
         Hit {
             kind: self.shot.kind,
@@ -2062,9 +2101,10 @@ impl Bullet {
         }
     }
 
-    /// Whether a bullet flying at the actor hits it (the hit probability test): the weapon's
-    /// probability for the difficulty, counting fully from hit_probability_max_dist. (The
-    /// actor's own probability is not used, as in the C++.)
+    /// Returns whether a bullet flying at the actor hits it (the hit probability
+    /// test): the weapon's probability for the difficulty, counting fully from
+    /// `hit_probability_max_dist`. The actor's own probability is not used, as in
+    /// the C++.
     pub fn hits_actor(
         &self,
         _actor_hit_probability: f32,
@@ -2072,7 +2112,8 @@ impl Bullet {
         shooter_factor: f32,
         distance_to_actor: f32,
     ) -> bool {
-        // Level_bullet_manager_firetrace: the weapon's probability counts more the farther the bullet flew.
+        // Level_bullet_manager_firetrace: the weapon's probability counts more the
+        // farther the bullet flew.
         let flown = self.fly_distance + distance_to_actor;
         let dist_factor = min_f32(
             1.0,
@@ -2105,8 +2146,8 @@ mod tests {
         "hit_type_2 = wound\nfire_distance = 1.8\nbullet_speed = 1000\nrpm = 1000\nspash1_dist = 1.2\n",
     );
 
-    /// The weapons' part of `TestCombat` of the C++ tests that needs no actor (the rest is with
-    /// the actor's).
+    /// The weapons' part of the C++ tests' `TestCombat` that needs no actor (the
+    /// rest is with the actor's).
     #[test]
     fn weapons_and_bullets() {
         let ini = Rc::new(Ini::parse(LTX, "", &NoFiles));
@@ -2155,7 +2196,7 @@ mod tests {
             "and once for another config"
         );
 
-        // The knife: a swing, the blow a moment later.
+        // The knife: a swing, with the blow a moment later.
         let mut knife = Weapon::default();
         let knife_item = Rc::new(RefCell::new(Item {
             section: "wpn_knife".to_string(),
@@ -2181,7 +2222,8 @@ mod tests {
             "the knife's second attack lands after the swing"
         );
 
-        // A rifle in hand without an actor: ten shots a second, the magazine and the wear.
+        // A rifle in hand without an actor: ten shots a second, the magazine and the
+        // wear.
         let mut rifle = Weapon::default();
         let rifle_item = Rc::new(RefCell::new(Item {
             section: "wpn_ak".to_string(),
@@ -2247,7 +2289,7 @@ mod tests {
             "empty, it clicks"
         );
 
-        // Bullets
+        // Bullets.
         let mut ballistics = BallisticsConfig::default();
         ballistics.load(&ini, "bullet_manager");
         let mut shot = Shot {

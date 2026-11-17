@@ -1,8 +1,10 @@
-//! What the C++ does that Rust's own would do differently: number conversions as the C++ build
-//! makes them, and the standard library's heap. The ports use these where the result shows.
+//! What the C++ does that Rust's own would do differently: number conversions
+//! as the C++ build makes them, and the standard library's heap. The ports use
+//! these where the result shows.
 
-/// `static_cast<int>` of a float. C++ leaves open what a float that fits no int (or is not a
-/// number) becomes; the C++ build (x86) gives the lowest int there is, and so does this.
+/// `static_cast<int>` of a float. C++ leaves open what a float that fits no int
+/// (or is not a number) becomes. The C++ build (x86) gives the lowest int there
+/// is, and so does this.
 pub fn to_int(v: f32) -> i32 {
     if v >= -2_147_483_648.0 && v < 2_147_483_648.0 {
         v as i32
@@ -11,9 +13,10 @@ pub fn to_int(v: f32) -> i32 {
     }
 }
 
-/// `static_cast<std::uint32_t>` of a float, as the C++ build (x86-64) makes it: through a
-/// 64-bit integer, of which the low half is kept, so a negative number wraps round; a float
-/// that fits no 64-bit integer (or is not a number) gives 0.
+/// `static_cast<std::uint32_t>` of a float, as the C++ build (x86-64) makes it:
+/// through a 64-bit integer, of which the low half is kept, so a negative
+/// number wraps round. A float that fits no 64-bit integer (or is not a number)
+/// gives 0.
 pub fn to_u32(v: f32) -> u32 {
     if v.abs() < 9_223_372_036_854_775_808.0 {
         v as i64 as u32
@@ -31,8 +34,8 @@ pub fn f64_to_u32(v: f64) -> u32 {
     }
 }
 
-/// `std::min` for floats: the first unless the second is less (so the first when either is not
-/// a number).
+/// `std::min` for floats: the first unless the second is less, so the first
+/// when either is not a number.
 pub fn min_f32(a: f32, b: f32) -> f32 {
     if b < a {
         b
@@ -50,7 +53,8 @@ pub fn max_f32(a: f32, b: f32) -> f32 {
     }
 }
 
-/// `std::mt19937`: the Mersenne Twister, which gives the same numbers from every C++ library.
+/// `std::mt19937`: the Mersenne Twister, which gives the same numbers from
+/// every C++ library.
 #[derive(Clone)]
 pub struct Mt19937 {
     state: [u32; 624],
@@ -91,9 +95,10 @@ impl Mt19937 {
         y ^ (y >> 18)
     }
 
-    /// `std::uniform_real_distribution<float>(from, to)` as GCC's library draws it (the C++
-    /// standard leaves the way open, and Microsoft's library takes another): one number of the
-    /// generator over 2^32 as a float, kept under 1, scaled.
+    /// `std::uniform_real_distribution<float>(from, to)` as GCC's library draws it
+    /// (the C++ standard leaves the way open, and Microsoft's library takes
+    /// another): one number of the generator over 2^32 as a float, kept under 1,
+    /// and scaled.
     pub fn uniform_f32(&mut self, from: f32, to: f32) -> f32 {
         let mut canonical = self.next_u32() as f32 / 4_294_967_296.0;
         if canonical >= 1.0 {
@@ -102,8 +107,8 @@ impl Mt19937 {
         canonical * (to - from) + from
     }
 
-    /// `std::uniform_int_distribution<int>(0, count - 1)` as GCC's library draws it (Lemire's
-    /// method over the generator's 32 bits). `count` is at least 1.
+    /// `std::uniform_int_distribution<int>(0, count - 1)` as GCC's library draws it
+    /// (Lemire's method over the generator's 32 bits). `count` is at least 1.
     pub fn uniform_below(&mut self, count: u32) -> u32 {
         let mut product = u64::from(self.next_u32()) * u64::from(count);
         let mut low = product as u32;
@@ -118,9 +123,9 @@ impl Mt19937 {
     }
 }
 
-/// `static_cast<std::uint64_t>` of a double, as the C++ build (x86-64, GCC) makes it: a
-/// negative number wraps round, as do those past the 63rd bit up to the 64th; what fits
-/// neither way gives the 63rd bit alone, or 0 from 2^64 up.
+/// `static_cast<std::uint64_t>` of a double, as the C++ build (x86-64, GCC)
+/// makes it: a negative number wraps round, as do those past the 63rd bit up to
+/// the 64th. What fits neither way gives the 63rd bit alone, or 0 from 2^64 up.
 pub fn f64_to_u64(v: f64) -> u64 {
     const TWO_63: f64 = 9_223_372_036_854_775_808.0;
     if v.is_nan() {
@@ -138,8 +143,8 @@ pub fn f64_to_u64(v: f64) -> u64 {
     }
 }
 
-/// `static_cast<int>` of a double, as the C++ build (x86-64) makes it: a double that fits no
-/// `int` (or is not a number) gives the lowest `int`.
+/// `static_cast<int>` of a double, as the C++ build (x86-64) makes it: a double
+/// that fits no `int` (or is not a number) gives the lowest `int`.
 pub fn f64_to_int(v: f64) -> i32 {
     if v > -2_147_483_649.0 && v < 2_147_483_648.0 {
         v as i32
@@ -148,10 +153,13 @@ pub fn f64_to_int(v: f64) -> i32 {
     }
 }
 
-/// `std::push_heap` over the whole of `heap`, whose last item is the new one. `less` is the
-/// heap's order (for a `std::priority_queue` with `std::greater`, "greater than"). The standard
-/// libraries the game is built with all do this the same way, and `pop_heap` too, so items
-/// that compare equal come out in the same order here as there.
+/// `std::push_heap` over the whole of `heap`, whose last item is the new one.
+/// `less` is the heap's order (for a `std::priority_queue` with `std::greater`,
+/// "greater than").
+///
+/// The standard libraries the game is built with all do this the same way, and
+/// `pop_heap` too, so items that compare equal come out in the same order here
+/// as there.
 pub fn push_heap<T: Copy>(heap: &mut [T], less: impl Fn(&T, &T) -> bool) {
     let Some(&value) = heap.last() else { return };
     sift_up(heap, heap.len() - 1, value, &less);
@@ -177,8 +185,8 @@ pub fn pop_heap<T: Copy>(heap: &mut Vec<T>, less: impl Fn(&T, &T) -> bool) -> Op
         return Some(value);
     }
     let top = heap[0];
-    // The hole left at the top goes down to a leaf along the larger children, then the last
-    // item goes up from there.
+    // The hole left at the top goes down to a leaf along the larger children, then
+    // the last item goes up from there.
     let mut hole = 0usize;
     let mut child = 0usize;
     let last_parent = (length - 1) / 2;
@@ -234,7 +242,8 @@ mod tests {
             ),
             (7, u32::MAX, 1, 0, 0)
         );
-        // The C++ standard's own check of mt19937: its 10,000th number from the default seed.
+        // The C++ standard's own check of mt19937: its 10,000th number from the default
+        // seed.
         let mut random = Mt19937::new(5489);
         assert_eq!(
             (0..10_000).map(|_| random.next_u32()).last(),
@@ -277,8 +286,8 @@ mod tests {
 
     #[test]
     fn heap_order() {
-        // A min-heap, as std::priority_queue with std::greater: every item comes out, lowest
-        // first.
+        // A min-heap, as `std::priority_queue` with `std::greater`: every item comes
+        // out, lowest first.
         let greater = |a: &(u32, u32), b: &(u32, u32)| a.0 > b.0;
         let mut heap: Vec<(u32, u32)> = Vec::new();
         let mut state = 7u32;

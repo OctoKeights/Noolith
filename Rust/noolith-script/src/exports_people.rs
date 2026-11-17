@@ -1,12 +1,14 @@
-//! `game_object`'s functions for people and monsters (the port of `ScriptPeople.cpp`; OpenXRay
-//! xrGame script_game_object*.cpp): their condition, community and relations, the sound
-//! player's bookkeeping, space restrictions, and what a person's scripts ask of its movement,
-//! sight, animations and weapon. `add_people` adds them to `game_object`'s class
+//! `game_object`'s functions for people and monsters, the port of
+//! `ScriptPeople.cpp` (OpenXRay xrGame script_game_object*.cpp): their
+//! condition, community and relations, the sound player's bookkeeping, space
+//! restrictions, and what a person's scripts ask of its movement, sight,
+//! animations and weapon. `add_people` adds them to `game_object`'s class
 //! (`exports_objects` makes it).
 //!
-//! The movement, sight and animation functions keep what the scripts ask for and answer as if
-//! it were done (the states change at once); walking the paths, turning to look, and playing
-//! the animations come with the movement and animation managers.
+//! The movement, sight and animation functions keep what the scripts ask for,
+//! and answer as if it were done (the states change at once). Walking the
+//! paths, turning to look and playing the animations come with the movement and
+//! animation managers.
 
 use crate::alife::{Given, Wanted};
 use crate::engine::{Core, SoundPlay};
@@ -27,8 +29,8 @@ use std::rc::Rc;
 
 /// What these exports keep in the engine between calls.
 pub struct Kept {
-    /// The sound collections by their names (X-Ray's sound collection storage): every person
-    /// adds the same.
+    /// The sound collections by their names (X-Ray's sound collection storage).
+    /// Every person adds the same.
     sound_collections: RefCell<BTreeMap<String, Rc<Vec<String>>>>,
     /// The .ogg files of each sound folder, lower-case, listed once.
     sound_folders: RefCell<BTreeMap<String, BTreeSet<String>>>,
@@ -46,7 +48,7 @@ impl Default for Kept {
     }
 }
 
-/// CSightParams: where it's asked to look, as sight_params gives it back.
+/// `CSightParams`: where it's asked to look, as `sight_params` gives it back.
 #[derive(Clone, Default)]
 pub struct SightParams {
     object: Option<ObjectRef>,
@@ -56,7 +58,8 @@ pub struct SightParams {
 
 impl ScriptClass for SightParams {}
 
-/// MonsterHitInfo (CBaseMonster's hit memory): who hit it last, when and from where.
+/// `MonsterHitInfo` (`CBaseMonster`'s hit memory): who hit it last, when and
+/// from where.
 #[derive(Clone, Default)]
 pub struct MonsterHitInfo;
 
@@ -98,7 +101,7 @@ fn answers_false(stack: &mut Stack) -> Result<i32, String> {
     boolean(stack, false)
 }
 
-/// The object given as an argument (nil or anything else: none).
+/// Returns the object given as an argument (none for nil or anything else).
 fn object_arg(stack: &Stack, index: i32) -> Option<ObjectRef> {
     stack.with(index, |h: &ObjectHandle| h.0.clone()).ok()
 }
@@ -155,14 +158,15 @@ macro_rules! state {
     };
 }
 
-/// The object's server object, if it is a class built on `kind`.
+/// Returns the object's server object, if it is a class built on `kind`.
 fn server_of(core: &Core, id: u16, kind: Kind) -> Option<ServerRef> {
     core.alife()?
         .object(id)
         .filter(|server| server.borrow().kind.is(kind))
 }
 
-/// The object's server object, if it has a trader's part (a person, a trader, the actor).
+/// Returns the object's server object, if it has a trader's part (a person, a
+/// trader or the actor).
 fn trader_of(core: &Core, id: u16) -> Option<ServerRef> {
     core.alife()?
         .object(id)
@@ -179,9 +183,10 @@ fn clamp(value: f32, low: f32, high: f32) -> f32 {
     }
 }
 
-/// The condition properties (CEntityAlive's conditions()): reading gives the value, setting
-/// changes it by the value given (ChangeHealth and the others), kept between 0 and 1. The
-/// actor's are the player's own; a person's or monster's health is its server object's.
+/// The condition properties (`CEntityAlive`'s `conditions()`). Reading gives
+/// the value, and setting changes it by the value given (`ChangeHealth` and the
+/// others), kept between 0 and 1. The actor's are the player's own, and a
+/// person's or monster's health is its server object's.
 #[derive(Clone, Copy)]
 enum Condition {
     Health,
@@ -239,7 +244,8 @@ fn change_condition(stack: &mut Stack, which: Condition) -> Result<i32, String> 
             let c = &mut player.borrow_mut().condition;
             c.radiation = clamp(c.radiation + change, 0.0, 1.0);
         }
-        // CEntityCondition::ChangeBleeding heals the wounds (a negative change); the player's are its own.
+        // `CEntityCondition::ChangeBleeding` heals the wounds (a negative change). The
+        // player's are its own.
         (Some(_), Condition::Bleeding) => {}
         (None, Condition::Health) => {
             if let Some(creature) = server_of(core, id, Kind::Creature) {
@@ -267,10 +273,11 @@ fn change_condition(stack: &mut Stack, which: Condition) -> Result<i32, String> 
     Ok(0)
 }
 
-/// relation (CEntityAlive::tfGetRelationType, ALife::ERelationType: friend 0, neutral 1, enemy
-/// 2): people as RELATION_REGISTRY::GetRelationType has it, from the general goodwill and
-/// game_relations' attitude thresholds; a monster against anyone else an enemy (monster
-/// communities aren't ported), and one of its own kind a friend.
+/// `relation` (`CEntityAlive::tfGetRelationType`; `ALife::ERelationType`:
+/// friend 0, neutral 1 and enemy 2). People's are as
+/// `RELATION_REGISTRY::GetRelationType` has them, from the general goodwill and
+/// game_relations' attitude thresholds. A monster is an enemy to anyone else
+/// (monster communities aren't ported), and a friend to one of its own kind.
 fn relation(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let Some(who) = object_arg(stack, 2) else {
@@ -317,9 +324,10 @@ fn relation(stack: &mut Stack) -> Result<i32, String> {
     number(stack, f64::from(relation))
 }
 
-/// The NPC sound player (CSoundPlayer): sound_prefix and add_sound. A sound collection is the
-/// files prefix.ogg and prefix0.ogg .. prefix<max_count - 1>.ogg under $game_sounds$, after the
-/// player's own prefix, for each of the comma-separated prefixes (CSoundCollection).
+/// The NPC sound player (`CSoundPlayer`): `sound_prefix` and `add_sound`. A
+/// sound collection is the files prefix.ogg and prefix0.ogg .. prefix<max_count
+/// - 1>.ogg under $game_sounds$, after the player's own prefix, for each of the
+/// comma-separated prefixes (`CSoundCollection`).
 fn sound_collection(
     core: &Core,
     player_prefix: &str,
@@ -331,9 +339,10 @@ fn sound_collection(
         return known.clone();
     }
     let root = format!("{}/sounds/", core.data_dir());
-    // A collection asks for up to max_count + 1 names, and each voice makes its own collections:
-    // the .ogg files of each folder are listed once (lower-case names) and looked up, rather than
-    // asking the disk for every name (thousands of times when people come online).
+    // A collection asks for up to max_count + 1 names, and each voice makes its own
+    // collections. So the .ogg files of each folder are listed once (lower-case
+    // names) and looked up, rather than asking the disk for every name (thousands
+    // of times when people come online).
     let exists = |name: &str| {
         let name = lower(&name.replace('\\', "/"));
         let (folder, file) = name
@@ -373,7 +382,8 @@ fn sound_collection(
     files
 }
 
-/// add_sound: how many sounds the collection has; 0 if the internal type has one already.
+/// `add_sound`: returns how many sounds the collection has, or 0 if the
+/// internal type has one already.
 fn add_sound(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let (prefix, max_count, internal_type) = (
@@ -391,10 +401,11 @@ fn add_sound(stack: &mut Stack) -> Result<i32, String> {
     number(stack, count as f64)
 }
 
-/// play_sound (CSoundPlayer::play): a sound of the collection added under the internal type
-/// (that id of it, else one at random), said after a start delay between the two times (ms); it
-/// counts as active until its length and a stop delay have gone by. The sound is said where the
-/// head is (X-Ray plays it on bip01_head) and stays there.
+/// `play_sound` (`CSoundPlayer::play`): a sound of the collection added under
+/// the internal type (that id of it, or else one at random), said after a start
+/// delay between the two times (ms). It counts as active until its length and a
+/// stop delay have gone by. The sound is said where the head is (X-Ray plays it
+/// on bip01_head), and stays there.
 fn play_sound(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let internal_type = unsigned(stack, 2);
@@ -429,7 +440,7 @@ fn play_sound(stack: &mut Stack) -> Result<i32, String> {
     let now = core.host().time_global();
     let start = between(min_start, max_start);
     let at = object.borrow().position();
-    // (About where the head is.)
+    // About where the head is.
     let play = SoundPlay {
         name: files[index].clone(),
         positioned: true,
@@ -453,8 +464,8 @@ fn play_sound(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// active_sound_count([only_playing]): the sounds it says that aren't over yet; only_playing
-/// leaves out those still waiting for their start.
+/// `active_sound_count([only_playing])`: the sounds it says that aren't over
+/// yet. `only_playing` leaves out those still waiting for their start.
 fn active_sound_count(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let only_playing = stack.top() >= 2 && stack.boolean(2);
@@ -470,9 +481,9 @@ fn active_sound_count(stack: &mut Stack) -> Result<i32, String> {
     number(stack, count as f64)
 }
 
-/// The space restrictions (CRestrictedObject, CSpaceRestrictionManager): names kept as X-Ray
-/// keeps them, comma-separated, each once. Nothing keeps people to them yet (they don't plan
-/// their own paths).
+/// The space restrictions (`CRestrictedObject`, `CSpaceRestrictionManager`):
+/// names kept as X-Ray keeps them, comma-separated, each once. Nothing keeps
+/// people to them yet, as they don't plan their own paths.
 fn restriction_names(text: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for name in text
@@ -511,22 +522,23 @@ fn restrictions(stack: &mut Stack, add: bool) -> Result<i32, String> {
 }
 
 impl Core {
-    /// What it says is stopped.
+    /// Stops what it says.
     pub(crate) fn stop_sounds(&self, object: &GameObject) {
         for sound in &object.playing_sounds {
             self.host().stop_sound(sound.handle, false);
         }
     }
 
-    /// A person or monster coming onto the level (`PreparePerson`): the restrictions its server
-    /// object came with, and the voice of its specific character.
+    /// Prepares a person or monster coming onto the level (`PreparePerson`): the
+    /// restrictions its server object came with, and the voice of its specific
+    /// character.
     pub(crate) fn prepare_person(&self, object: &ObjectRef) {
         let Some(alife) = self.alife() else { return };
         let id = object.borrow().desc.id;
         let Some(server) = alife.object(id) else {
             return;
         };
-        // CRestrictedObject: the restrictions its server object came with.
+        // `CRestrictedObject`: the restrictions its server object came with.
         let (is_monster, out, inside, character) = {
             let s = server.borrow();
             (
@@ -547,7 +559,7 @@ impl Core {
             o.base_in_restrictions = restriction_names(&inside).join(",");
             o.in_restrictions = o.base_in_restrictions.clone();
         }
-        // CAI_Stalker's sounds: the voice of its specific character (snd_config,
+        // `CAI_Stalker`'s sounds: the voice of its specific character (`snd_config`,
         // "characters_voice\human_01\stalker\"), which the sound themes' files follow.
         if !character.is_empty() {
             if let Some(found) = alife.characters(self).find(&character) {
@@ -557,7 +569,8 @@ impl Core {
     }
 }
 
-/// spawn_ini: the object's custom data as an ini_file (its server object's spawn_ini).
+/// `spawn_ini`: the object's custom data as an `ini_file` (its server object's
+/// `spawn_ini`).
 fn spawn_ini(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let id = object.borrow().desc.id;
@@ -582,7 +595,7 @@ fn goodwill(stack: &mut Stack, change: Option<bool>) -> Result<i32, String> {
     let id = object.borrow().desc.id;
     let alife = core.alife();
     match change {
-        // goodwill(who): this one's personal goodwill toward the other.
+        // `goodwill(who)`: this one's personal goodwill toward the other.
         None => {
             let value = match (&alife, object_arg(stack, 2)) {
                 (Some(alife), Some(who)) => alife.goodwill(id, who.borrow().desc.id),
@@ -590,7 +603,7 @@ fn goodwill(stack: &mut Stack, change: Option<bool>) -> Result<i32, String> {
             };
             number(stack, f64::from(value))
         }
-        // set_goodwill(goodwill, who), change_goodwill(delta, who)
+        // `set_goodwill(goodwill, who)` and `change_goodwill(delta, who)`.
         Some(relative) => {
             if let (Some(alife), Some(who)) = (&alife, object_arg(stack, 3)) {
                 let (who, value) = (who.borrow().desc.id, int(stack, 2));
@@ -644,7 +657,7 @@ fn community_goodwill(stack: &mut Stack, change: Option<bool>) -> Result<i32, St
     }
 }
 
-/// CEntity's team, squad and group (the server object's).
+/// `CEntity`'s team, squad and group (the server object's).
 fn team_number(stack: &mut Stack, which: u8) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let id = object.borrow().desc.id;
@@ -655,8 +668,8 @@ fn team_number(stack: &mut Stack, which: u8) -> Result<i32, String> {
     number(stack, f64::from(value))
 }
 
-/// Money (CInventoryOwner::get_money): the player's own for the actor, a person's from its
-/// server object; give_money adds to it.
+/// Money (`CInventoryOwner::get_money`): the player's own for the actor, and a
+/// person's from its server object. `give_money` adds to it.
 fn money(stack: &mut Stack) -> Result<i32, String> {
     let (core, object) = this_core(stack)?;
     let id = object.borrow().desc.id;
@@ -685,8 +698,9 @@ fn give_money(stack: &mut Stack) -> Result<i32, String> {
     Ok(0)
 }
 
-/// The memory's objects (memory_visible_objects, memory_sound_objects, memory_hit_objects): for
-/// loops over them find none, since nothing is seen, heard or felt yet.
+/// The memory's objects (`memory_visible_objects`, `memory_sound_objects` and
+/// `memory_hit_objects`). For loops over them find none, since nothing is seen,
+/// heard or felt yet.
 unsafe extern "C-unwind" fn no_more_memories(_: *mut lua_State) -> c_int {
     0
 }
@@ -704,8 +718,9 @@ fn level_graph_has(
     !level.is_empty() && core.graphs().borrow_mut().level(&level).is_some_and(f)
 }
 
-/// accessible (CRestrictedObject): a position or level vertex on the level graph. Nothing keeps
-/// people out of their restrictors yet, so any cell of the graph is.
+/// `accessible` (`CRestrictedObject`): a position or level vertex on the level
+/// graph. Nothing keeps people out of their restrictors yet, so any cell of the
+/// graph is.
 fn accessible(stack: &mut Stack) -> Result<i32, String> {
     let (core, _) = this_core(stack)?;
     let found = match stack.value(2) {
@@ -723,7 +738,8 @@ fn accessible(stack: &mut Stack) -> Result<i32, String> {
     boolean(stack, found)
 }
 
-/// accessible_nearest: the vertex nearest the position, and where it is (out_value).
+/// `accessible_nearest`: the vertex nearest the position, and where it is
+/// (`out_value`).
 fn accessible_nearest(stack: &mut Stack) -> Result<i32, String> {
     let (core, _) = this_core(stack)?;
     let position = stack.get::<Fvector>(2).map_err(|_| QUIET.to_string())?;
@@ -748,7 +764,7 @@ fn accessible_nearest(stack: &mut Stack) -> Result<i32, String> {
     Ok(2)
 }
 
-/// CSightManager: where it's asked to look (set_sight's forms).
+/// `CSightManager`: where it's asked to look (`set_sight`'s forms).
 fn set_sight(stack: &mut Stack) -> Result<i32, String> {
     let object = this(stack)?;
     let top = stack.top();
@@ -757,13 +773,13 @@ fn set_sight(stack: &mut Stack) -> Result<i32, String> {
         let vector = stack.get::<Fvector>(3).ok();
         let mut o = object.borrow_mut();
         match (stack.value(3), stack.value(4)) {
-            // (type, torso, path)
+            // (type, torso, path).
             (Value::Bool(torso), _) => {
                 o.person.sight_type = sight_type;
                 o.person.sight_object = 0xFFFF;
                 o.person.sight_torso = torso;
             }
-            // (type, vector, torso)
+            // (type, vector, torso).
             (_, Value::Bool(torso)) => {
                 let Some(vector) = vector else {
                     return Err(QUIET.to_string());
@@ -773,7 +789,7 @@ fn set_sight(stack: &mut Stack) -> Result<i32, String> {
                 o.person.sight_vector = vector;
                 o.person.sight_torso = torso;
             }
-            // (type, vector or nil[, delay])
+            // (type, vector or nil[, delay]).
             _ => {
                 o.person.sight_type = sight_type;
                 o.person.sight_object = 0xFFFF;
@@ -784,7 +800,7 @@ fn set_sight(stack: &mut Stack) -> Result<i32, String> {
         }
         return Ok(0);
     }
-    // (object[, torso[, fire[, pitch]]])
+    // (object[, torso[, fire[, pitch]]]).
     let target = object_arg(stack, 2).map(|target| target.borrow().desc.id);
     let mut o = object.borrow_mut();
     o.person.sight_type = 4; // eSightTypeObject
@@ -816,12 +832,13 @@ fn sight_params(stack: &mut Stack) -> Result<i32, String> {
     Ok(1)
 }
 
-/// The script animations (CStalkerAnimationManager::add_script_animation): queued for the model
-/// to play, the first one playing; none play yet, so they wait.
+/// The script animations (`CStalkerAnimationManager::add_script_animation`),
+/// queued for the model to play, with the first one playing. None play yet, so
+/// they wait.
 fn add_animation(stack: &mut Stack) -> Result<i32, String> {
     let (name, hand_usage) = (stack.string_lenient(2), stack.boolean(3));
-    // (name, hand_usage, use_movement_controller), or (name, hand_usage, position, rotation,
-    // local): at a place, without the movement controller.
+    // (name, hand_usage, use_movement_controller), or (name, hand_usage, position,
+    // rotation, local) for at a place, without the movement controller.
     let use_movement_controller = matches!(stack.value(4), Value::Bool(true));
     write(stack, |o| {
         o.person.animations.push(ScriptAnimation {
@@ -832,8 +849,8 @@ fn add_animation(stack: &mut Stack) -> Result<i32, String> {
     })
 }
 
-/// CObjectHandler: what it's asked to do with an item. People have no inventory yet: no weapon,
-/// nothing in their hands.
+/// `CObjectHandler`: what it's asked to do with an item. People have no
+/// inventory yet: no weapon, and nothing in their hands.
 fn set_item(stack: &mut Stack) -> Result<i32, String> {
     let action = int(stack, 2);
     let item = object_arg(stack, 3).map(|item| item.borrow().desc.id);
@@ -875,7 +892,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
         f!(|s| condition(s, Condition::Morale)),
         Some(f!(|s| change_condition(s, Condition::Morale))),
     )
-    // character_community (CInventoryOwner::CharacterInfo().Community()): its community's name.
+    // `character_community` (`CInventoryOwner::CharacterInfo().Community()`): its
+    // community's name.
     .function(
         "character_community",
         f!(|s| {
@@ -892,8 +910,9 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             text(s, &name)
         }),
     )
-    // character_rank and rank (CInventoryOwner::Rank, CAI_Stalker::GetRank): a person's rank,
-    // its server object's; 0 for anything else, as X-Ray gives.
+    // `character_rank` and `rank` (`CInventoryOwner::Rank`,
+    // `CAI_Stalker::GetRank`): a person's rank, its server object's, and 0 for
+    // anything else, as X-Ray gives.
     .function("character_rank", f!(character_rank))
     .function("rank", f!(character_rank))
     .function(
@@ -907,8 +926,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             Ok(0)
         }),
     )
-    // get_monster_hit_info: hits on monsters aren't kept yet, so it says nobody has (who
-    // nil, time 0), as for a monster never hit.
+    // `get_monster_hit_info`: hits on monsters aren't kept yet, so it says nobody
+    // has hit it (who nil, time 0), as for a monster never hit.
     .function(
         "get_monster_hit_info",
         f!(|s| {
@@ -920,7 +939,7 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     .function("spawn_ini", f!(spawn_ini))
     .function("relation", f!(relation))
     .function("invulnerable", flag!(invulnerable))
-    // set_npc_position: where it stands now (on the level graph's ground).
+    // `set_npc_position`: where it stands now (on the level graph's ground).
     .function(
         "set_npc_position",
         f!(|s| {
@@ -934,9 +953,9 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             Ok(0)
         }),
     )
-    // What isn't ported yet answers as X-Ray does with nothing going on: no sight (it sees
-    // nothing), no wounds, no talk; the callbacks for enemies and patrol points are kept for
-    // when they are.
+    // What isn't ported yet answers as X-Ray does with nothing going on: no sight
+    // (it sees nothing), no wounds and no talk. The callbacks for enemies and
+    // patrol points are kept for when they are.
     .function("see", answers_false)
     .function("critically_wounded", answers_false)
     .function("set_enemy_callback", nothing)
@@ -958,7 +977,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             text(s, &prefix)
         }),
     )
-    // sniper_update_rate (CAI_Stalker): the scheduler updates it at its shortest interval however far away.
+    // `sniper_update_rate` (`CAI_Stalker`): the scheduler updates it at its
+    // shortest interval, however far away it is.
     .function("sniper_update_rate", flag!(sniper_update_rate))
     .function("add_sound", f!(add_sound))
     .function("add_combat_sound", f!(add_sound))
@@ -971,7 +991,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             })
         }),
     )
-    // set_sound_mask: -1 silences everything it says (the scripts' reset of a sound theme).
+    // `set_sound_mask`: -1 silences everything it says (the scripts' reset of a
+    // sound theme).
     .function(
         "set_sound_mask",
         f!(|s| {
@@ -1019,7 +1040,7 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     )
     .function("add_restrictions", f!(|s| restrictions(s, true)))
     .function("remove_restrictions", f!(|s| restrictions(s, false)))
-    // CRestrictedObject::remove_all_restrictions: back to the base ones.
+    // `CRestrictedObject::remove_all_restrictions`: back to the base ones.
     .function(
         "remove_all_restrictions",
         f!(|s| write(s, |o| {
@@ -1027,7 +1048,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             o.in_restrictions = o.base_in_restrictions.clone();
         })),
     )
-    // general_goodwill (RELATION_REGISTRY's): this one's goodwill toward the other.
+    // `general_goodwill` (`RELATION_REGISTRY`'s): this one's goodwill toward the
+    // other.
     .function(
         "general_goodwill",
         f!(|s| {
@@ -1044,7 +1066,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     .function("goodwill", f!(|s| goodwill(s, None)))
     .function("set_goodwill", f!(|s| goodwill(s, Some(false))))
     .function("change_goodwill", f!(|s| goodwill(s, Some(true))))
-    // reset_goodwill (Clear Sky Enhanced Edition, for the dead: RELATION_REGISTRY::ClearRelations).
+    // `reset_goodwill` (Clear Sky Enhanced Edition, for the dead:
+    // `RELATION_REGISTRY::ClearRelations`).
     .function(
         "reset_goodwill",
         f!(|s| {
@@ -1055,7 +1078,7 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             Ok(0)
         }),
     )
-    // community_goodwill and its kin: the community's goodwill toward this one.
+    // `community_goodwill` and its kin: the community's goodwill toward this one.
     .function("community_goodwill", f!(|s| community_goodwill(s, None)))
     .function(
         "set_community_goodwill",
@@ -1084,12 +1107,13 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             Ok(0)
         }),
     )
-    // info_add and info_clear: the debug text over its head (shown by X-Ray's debug builds only).
+    // `info_add` and `info_clear`: the debug text over its head, shown by X-Ray's
+    // debug builds only.
     .function("info_add", nothing)
     .function("info_clear", nothing)
     .function("money", f!(money))
     .function("give_money", f!(give_money))
-    // get_visual_name: its model (the server object's).
+    // `get_visual_name`: its model (the server object's).
     .function(
         "get_visual_name",
         f!(|s| {
@@ -1101,7 +1125,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             text(s, &name)
         }),
     )
-    // Talking and trading (CInventoryOwner, CAI_Trader): the flags and dialogs the scripts set.
+    // Talking and trading (`CInventoryOwner`, `CAI_Trader`): the flags and dialogs
+    // the scripts set.
     .function(
         "is_talk_enabled",
         f!(|s| {
@@ -1155,7 +1180,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
     .function("memory_visible_objects", f!(no_memories))
     .function("memory_sound_objects", f!(no_memories))
     .function("memory_hit_objects", f!(no_memories))
-    // CStalkerMovementManager's script functions: the states asked for are the states it's in.
+    // `CStalkerMovementManager`'s script functions: the states asked for are the
+    // states it's in.
     .function("set_body_state", state!(set body_state))
     .function("set_movement_type", state!(set movement_type))
     .function("set_mental_state", state!(set mental_state))
@@ -1218,7 +1244,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             text(s, &v)
         }),
     )
-    // path_completed: no path is walked by the scripts' wishes yet, so none is ever under way.
+    // `path_completed`: no path is walked by the scripts' wishes yet, so none is
+    // ever under way.
     .function(
         "path_completed",
         f!(|s| {
@@ -1235,12 +1262,14 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
             write(s, |o| o.person.dest_game_vertex = vertex)
         }),
     )
-    // is_there_items_to_pickup: no items are seen yet (CAI_Stalker's m_item_manager has none).
+    // `is_there_items_to_pickup`: no items are seen yet (`CAI_Stalker`'s
+    // `m_item_manager` has none).
     .function("is_there_items_to_pickup", answers_false)
     .function("movement_enabled", flag!(person.movement_enabled))
     .function("is_body_turning", answers_false)
     .function("set_movement_selection_type", nothing)
-    // (special_danger_move(): false; special_danger_move(value): kept nowhere.)
+    // `special_danger_move()` is false, and `special_danger_move(value)` is kept
+    // nowhere.
     .function(
         "special_danger_move",
         f!(|s| if s.top() >= 2 {
@@ -1283,7 +1312,7 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
         }),
     )
     .function("is_weapon_going_to_be_strapped", answers_false)
-    // No memory or sight yet: no enemy, danger, or smart cover.
+    // No memory or sight yet: no enemy, danger or smart cover.
     .function(
         "best_enemy",
         f!(|s| {
@@ -1299,7 +1328,8 @@ pub(crate) fn add_people(b: ClassBuilder<'_, ObjectHandle>) -> ClassBuilder<'_, 
         }),
     )
     .function("in_smart_cover", answers_false)
-    // (use_smart_covers_only(): false; use_smart_covers_only(value): kept nowhere.)
+    // `use_smart_covers_only()` is false, and `use_smart_covers_only(value)` is
+    // kept nowhere.
     .function(
         "use_smart_covers_only",
         f!(|s| if s.top() >= 2 {
@@ -1432,13 +1462,15 @@ mod tests {
     #[test]
     fn the_conditions_change_by_what_is_given() {
         let mut engine = game();
-        // A monster's health is its server object's; the rest are the level object's own.
+        // A monster's health is its server object's, and the rest are the level
+        // object's own.
         assert_eq!(numbers(run(&mut engine, "dog.health = -0.25 dog.psy_health = -0.5 dog.radiation = 0.3 dog.morale = -2 dog.power = 5 return dog.health, dog.psy_health, dog.radiation, dog.morale, dog.power, dog.bleeding")), vec![0.75, 0.5, 0.3, 0.0, 1.0, 0.0]);
         assert_eq!(
             engine.alife().unwrap().object(1).unwrap().borrow().health,
             0.75
         );
-        // Without a player the actor's are its object's too, and its health is its server object's.
+        // Without a player, the actor's are its object's too, and its health is its
+        // server object's.
         assert_eq!(numbers(run(&mut engine, "actor.health = -0.5 return actor.health, dog:team(), dog:squad(), dog:group(), actor:money(), dog:rank()")), vec![0.5, 5.0, 6.0, 7.0, 0.0, 0.0]);
         run(&mut engine, "dog:change_team(1, 2, 3)");
         let dog = engine.alife().unwrap().object(1).unwrap();
@@ -1484,7 +1516,7 @@ mod tests {
                 Value::Number(-1.0),
             ]
         );
-        // Looking at an object; back to the base restrictions; no memories to walk.
+        // Looking at an object, back to the base restrictions, and no memories to walk.
         let seen = run(&mut engine, "dog:set_sight(actor, true, true) dog:remove_all_restrictions() local n = 0 for _ in dog:memory_visible_objects() do n = n + 1 end local s = dog:sight_params() return s.m_sight_type, s.m_object:id(), dog:out_restrictions(), n");
         assert_eq!(
             seen,
@@ -1507,7 +1539,8 @@ mod tests {
     fn goodwill_is_between_two_and_a_sound_set_is_its_files() {
         let mut engine = game();
         assert_eq!(numbers(run(&mut engine, "dog:set_goodwill(300, actor) dog:change_goodwill(-50, actor) return dog:goodwill(actor), actor:goodwill(dog), dog:general_goodwill(actor), dog:community_goodwill('stalker')")), vec![250.0, 0.0, 0.0, 0.0]);
-        // No sound files in this game: an empty collection, added once.
+        // There are no sound files in this game, so the collection is empty, and added
+        // once.
         assert_eq!(numbers(run(&mut engine, "dog:sound_prefix('monsters\\\\dog\\\\') local n = dog:add_sound('bark_', 4, 0, 1, 1, 7) dog:play_sound(7) return n, dog:add_sound('bark_', 4, 0, 1, 1, 7), dog:active_sound_count(), #dog:sound_prefix()")), vec![0.0, 0.0, 0.0, 13.0]);
     }
 }

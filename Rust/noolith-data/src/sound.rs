@@ -1,20 +1,21 @@
-//! Game sounds: X-Ray's .ogg files (Ogg Vorbis) decoded to 16-bit PCM, plus the 3D parameters
-//! X-Ray keeps in the file's first Vorbis comment (xrSound/SoundRender_Source.cpp): distance
-//! range, base volume and game type. The port of `Converter/NoolithData/src/Sound.cpp`.
+//! Game sounds: X-Ray's .ogg files (Ogg Vorbis) decoded to 16-bit PCM, plus the
+//! 3D parameters X-Ray keeps in the file's first Vorbis comment
+//! (xrSound/SoundRender_Source.cpp): the distance range, the base volume and
+//! the game type. The port of `Converter/NoolithData/src/Sound.cpp`.
 //!
-//! The C++ decodes with stb_vorbis, a third-party C file; this decodes with `rustb-vorbis`,
-//! the port of that file to Rust (https://github.com/OctoKeights/rustb-vorbis), which gives the
-//! same samples.
+//! The C++ decodes with stb_vorbis, a third-party C file. This decodes with
+//! `rustb-vorbis`, the port of that file to Rust
+//! (https://github.com/OctoKeights/rustb-vorbis), which gives the same samples.
 
 use rustb_vorbis::{Pi, Vorbis};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundParams {
-    /// False: the file has no X-Ray comment, defaults below.
+    /// False if the file has no X-Ray comment, and these are the defaults below.
     pub from_file: bool,
-    /// Metres: full volume within this distance.
+    /// Full volume within this distance, in metres.
     pub min_dist: f32,
-    /// Metres: silent beyond this distance.
+    /// Silent beyond this distance, in metres.
     pub max_dist: f32,
     pub base_volume: f32,
     pub game_type: u32,
@@ -42,7 +43,8 @@ fn f32_at(bytes: &[u8], at: usize) -> f32 {
     f32::from_bits(u32_at(bytes, at))
 }
 
-/// The second packet of the first logical stream: the Vorbis comment header.
+/// Returns the second packet of the first logical stream: the Vorbis comment
+/// header.
 fn read_comment_packet(ogg: &[u8]) -> Option<Vec<u8>> {
     let mut pos = 0usize;
     let mut packet_index = 0;
@@ -62,7 +64,7 @@ fn read_comment_packet(ogg: &[u8]) -> Option<Vec<u8>> {
             current.extend_from_slice(&ogg[data..data + length]);
             data += length;
             if length < 255 {
-                // end of packet
+                // The end of the packet.
                 if packet_index == 1 {
                     return Some(current);
                 }
@@ -100,12 +102,13 @@ pub fn decode_ogg(ogg: &[u8]) -> Result<DecodedSound, String> {
     if ogg.is_empty() || ogg.len() > 0x7FFF_FFFF {
         return Err("empty or too large".to_string());
     }
-    // (stb_vorbis with its own pi, in C++, as Sound.cpp builds it.)
+    // stb_vorbis with its own pi, in C++, as Sound.cpp builds it.
     let mut vorbis = Vorbis::open_with_pi(ogg, Pi::FloatCpp)
         .map_err(|error| format!("not a valid Ogg Vorbis file ({})", error.code()))?;
     let info = vorbis.info();
     let length = vorbis.stream_length_in_samples();
-    // (The C++ reserves the length the file claims; a broken file can claim anything.)
+    // The C++ reserves the length the file claims, and a broken file can claim
+    // anything.
     let mut samples =
         Vec::with_capacity((length as usize).saturating_mul(info.channels).min(1 << 24));
     let mut buffer = vec![0i16; 4096 * info.channels];
@@ -185,7 +188,7 @@ pub fn read_ogg_params(ogg: &[u8]) -> SoundParams {
 mod tests {
     use super::*;
 
-    /// One Ogg page holding whole packets.
+    /// Makes one Ogg page holding whole packets.
     fn page(packets: &[&[u8]]) -> Vec<u8> {
         let mut lacing = Vec::new();
         for packet in packets {
@@ -278,7 +281,8 @@ mod tests {
                 && odd.max_ai_dist == 10.0
         );
 
-        // No X-Ray comment, not a comment header, not an Ogg file, a file cut short.
+        // No X-Ray comment, not a comment header, not an Ogg file, and a file cut
+        // short.
         assert_eq!(read_ogg_params(&file(b"ab")), SoundParams::default());
         assert_eq!(
             read_ogg_params(&[page(&[&identification]), page(&[b"\x05vorbis junk here"])].concat()),
@@ -308,7 +312,7 @@ mod tests {
 
     #[test]
     fn decoding() {
-        // A hundredth of a second of a made-up chirp (ffmpeg made the file: see
+        // A hundredth of a second of a made-up chirp. ffmpeg made the file (see
         // rustb-vorbis's tests/data/README.md, mono_tiny.ogg).
         let chirp = include_bytes!("../tests/data/chirp.ogg");
         let sound = decode_ogg(chirp).unwrap();
@@ -325,7 +329,7 @@ mod tests {
             decode_ogg(b"RIFF....WAVE").err().as_deref(),
             Some("not a valid Ogg Vorbis file (30)")
         );
-        // Its headers alone: a sound, with nothing in it.
+        // Its headers alone: a sound with nothing in it.
         let mut vorbis = Vorbis::open(chirp).unwrap();
         vorbis.seek_start().unwrap();
         let headers = &chirp[..vorbis.file_offset() as usize - 30];

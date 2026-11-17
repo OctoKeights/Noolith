@@ -1,14 +1,15 @@
-//! The optional quality pass applied while converting textures (the port of
-//! `Converter/NoolithData/src/TextureEnhance.cpp`):
-//!  - 2x upscale (bicubic, wrapping, since most game textures tile),
-//!  - a subtle unsharp mask and a slight contrast lift on colour textures,
-//!  - a fresh mip chain, re-encoded to the source's block format.
+//! The optional quality pass applied while converting textures. The port of
+//! `Converter/NoolithData/src/TextureEnhance.cpp`:
+//! - A 2x upscale (bicubic, wrapping, since most game textures tile).
+//! - A subtle unsharp mask and a slight contrast lift on colour textures.
+//! - A fresh mip chain, encoded again to the source's block format.
 //!
-//! Normal/bump maps are only upscaled (sharpening or contrast would bend the normals). Cube
-//! maps, volumes, lightmaps, UI and mask textures are left as they are.
+//! Normal and bump maps are only upscaled, as sharpening or contrast would bend
+//! the normals. Cube maps, volumes, lightmaps, UI and mask textures are left as
+//! they are.
 //!
-//! The block formats are packed and unpacked by `rustbcx`, the port of the C++'s
-//! bc7enc_rdo.
+//! The block formats are packed and unpacked by `rustbcx`, the port of the
+//! C++'s bc7enc_rdo.
 
 use crate::text::clamp_f32;
 use crate::texture::{
@@ -20,53 +21,56 @@ use rustbcx::bc7enc::{Bc7Enc, CompressBlockParams};
 use rustbcx::rgbcx::{self, Bc1ApproxMode, Rgbcx};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
-/// The enhance pass on a graphics card (supplied by the engine's side; the CLI has none). The
-/// callback gets the decoded top mip and returns the finished, block-compressed mip chain.
+/// The enhance pass on a graphics card, supplied by the engine's side (the CLI
+/// has none). The callback gets the decoded top mip, and returns the finished,
+/// block-compressed mip chain.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GpuTextureJob {
-    /// source size
+    /// The source size.
     pub width: u32,
     pub height: u32,
-    /// source pixels, RGBA8 as stored (sRGB stays sRGB)
+    /// The source pixels, RGBA8 as stored (sRGB stays sRGB).
     pub rgba: Vec<u8>,
-    /// integer upscale
+    /// The integer upscale.
     pub scale: u32,
-    /// apply sharpen and contrast (colour textures only)
+    /// True to apply the sharpening and contrast (colour textures only).
     pub colour: bool,
     pub sharpen: f32,
     pub contrast: f32,
-    /// BC1, BC3, BC4 or BC5
+    /// BC1, BC3, BC4 or BC5.
     pub format: PixelFormat,
-    /// mips to produce, from the upscaled top down
+    /// The mips to produce, from the upscaled top down.
     pub mip_count: u32,
 }
 
 /// What the graphics card made of a [`GpuTextureJob`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GpuTextureResult {
-    /// top mip size
+    /// The top mip's size.
     pub width: u32,
     pub height: u32,
     pub mips: Vec<NtexMip>,
-    /// mip-major blocks, as in `.ntex`
+    /// Mip-major blocks, as in `.ntex`.
     pub data: Vec<u8>,
 }
 
-/// `None` when the graphics card can't do the job; the texture is then enhanced on the CPU.
+/// Returns `None` when the graphics card can't do the job, and the texture is
+/// then enhanced on the CPU.
 pub type GpuTextureFn = dyn Fn(&GpuTextureJob) -> Option<GpuTextureResult> + Send + Sync;
 
 #[derive(Clone)]
 pub struct TextureEnhanceOptions {
     pub enabled: bool,
-    /// integer upscale factor (1 = no upscale)
+    /// The integer upscale factor (1 for no upscale).
     pub scale: u32,
-    /// unsharp mask amount on colour textures (0 = off)
+    /// The unsharp mask amount on colour textures (0 for off).
     pub sharpen: f32,
-    /// contrast around mid grey on colour textures (1 = off)
+    /// The contrast around mid grey on colour textures (1 for off).
     pub contrast: f32,
-    /// don't upscale beyond this width/height
+    /// Don't upscale beyond this width or height.
     pub max_size: u32,
-    /// if set, used for BC1/BC3/BC4/BC5 textures (BC7 and others: CPU)
+    /// If set, used for BC1, BC3, BC4 and BC5 textures (BC7 and others are done on
+    /// the CPU).
     pub gpu: Option<Arc<GpuTextureFn>>,
 }
 
@@ -157,7 +161,7 @@ fn first16(block: &[u8]) -> &[u8; 16] {
     block[..16].try_into().expect("a block of 16 bytes")
 }
 
-/// BC2 (DXT3): explicit 4-bit alpha + BC1 colour.
+/// BC2 (DXT3): explicit 4-bit alpha and BC1 colour.
 fn unpack_bc2(block: &[u8], out: &mut [[u8; 4]; 16]) {
     rgbcx::unpack_bc1(first8(&block[8..]), out, true, Bc1ApproxMode::Ideal);
     for i in 0..16 {
@@ -168,7 +172,8 @@ fn unpack_bc2(block: &[u8], out: &mut [[u8; 4]; 16]) {
 
 /// Decodes mip 0 of a 2D texture to RGBA floats.
 fn decode(image: &TextureImage) -> Result<Rgba, String> {
-    // Checked before allocating: the size comes from the file for a decoded .ntex.
+    // Checked before allocating, as the size comes from the file for a decoded
+    // .ntex.
     let available = image.mips.first().map_or(0, |mip| mip.data_size);
     if image.width == 0
         || image.height == 0
@@ -177,7 +182,7 @@ fn decode(image: &TextureImage) -> Result<Rgba, String> {
     {
         return Err("enhance: truncated mip 0".to_string());
     }
-    // (The C++ finds this out at the first pixel.)
+    // The C++ finds this out at the first pixel.
     if !is_block(image.format)
         && !matches!(
             image.format,
@@ -251,7 +256,7 @@ fn decode(image: &TextureImage) -> Result<Rgba, String> {
                     }
                 }
                 _ => {
-                    // G8
+                    // G8.
                     let v = f32::from(src[i]) / 255.0;
                     d[0] = v;
                     d[1] = v;
@@ -313,7 +318,7 @@ fn upscale(input: &Rgba, scale: u32) -> Rgba {
     out
 }
 
-/// Unsharp mask (3x3 Gaussian) and contrast around 0.5, on RGB only.
+/// An unsharp mask (3x3 Gaussian) and contrast around 0.5, on RGB only.
 fn sharpen_and_contrast(img: &mut Rgba, amount: f32, contrast: f32) {
     if amount <= 0.0 && contrast == 1.0 {
         return;
@@ -446,8 +451,8 @@ fn encode(img: &Rgba, format: PixelFormat, out: &mut Vec<u8>) -> Result<(), Stri
     Ok(())
 }
 
-/// Large textures need a lot of memory while being processed (16 bytes per pixel, a few
-/// copies): let only a couple of them run at once.
+/// Large textures need a lot of memory while being processed (16 bytes per
+/// pixel, a few copies), so only a couple of them run at once.
 struct BigJobs {
     running: Mutex<i32>,
     changed: Condvar,
@@ -458,7 +463,7 @@ static BIG_JOBS: BigJobs = BigJobs {
     changed: Condvar::new(),
 };
 
-/// A big job's place among the two that may run; given back when it is dropped.
+/// A big job's place among the two that may run, given back when it is dropped.
 struct BigJob;
 
 impl BigJob {
@@ -504,7 +509,8 @@ fn is_upscale_role(role: TextureRole) -> bool {
         )
 }
 
-/// Returns true if the image was changed. Fails on undecodable data.
+/// Enhances a texture. Returns true if the image was changed, and fails on
+/// undecodable data.
 pub fn enhance_texture(
     image: &mut TextureImage,
     role: TextureRole,
@@ -538,7 +544,8 @@ pub fn enhance_texture(
     let mut top = decode(image)?;
     let transparent = image.has_alpha || has_transparent_texels(&top);
 
-    // BC1 can't keep punch-through alpha through this encoder; BC2 has no encoder: use BC3.
+    // BC1 can't keep punch-through alpha through this encoder, and BC2 has no
+    // encoder, so BC3 is used.
     let mut format = image.format;
     if format == PixelFormat::Bc2 || (format == PixelFormat::Bc1 && transparent) {
         format = PixelFormat::Bc3;
@@ -547,7 +554,8 @@ pub fn enhance_texture(
     // One more mip than before (the new top level), down to the same smallest size.
     let mip_count = image.mips.len() + usize::from(scale > 1);
 
-    // On the graphics card when there is one: upscale, sharpen, mips and block compression.
+    // On the graphics card when there is one: the upscale, sharpening, mips and
+    // block compression.
     if let Some(gpu) = &options.gpu {
         if matches!(
             format,
@@ -573,7 +581,7 @@ pub fn enhance_texture(
                 image.has_alpha = image.has_alpha || (format == PixelFormat::Bc3 && transparent);
                 return Ok(true);
             }
-            // GPU unavailable or failed: carry on on the CPU.
+            // The graphics card is unavailable or failed, so this carries on on the CPU.
         }
     }
     if scale > 1 {
@@ -612,23 +620,24 @@ pub fn enhance_texture(
     Ok(true)
 }
 
-/// The top mip of a 2D `.ntex` texture as 8-bit BGRA (for importing it into the editor as an
-/// asset).
+/// The top mip of a 2D `.ntex` texture as 8-bit BGRA, for importing it into the
+/// editor as an asset.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DecodedTexture {
     pub width: u32,
     pub height: u32,
-    /// width * height * 4
+    /// width * height * 4.
     pub bgra: Vec<u8>,
     pub role: TextureRole,
     pub srgb: bool,
     pub has_alpha: bool,
 }
 
-/// Fails (with the reason) for cube maps, volumes and undecodable data.
+/// Decodes a `.ntex`. Fails, with the reason, for cube maps, volumes and
+/// undecodable data.
 ///
-/// One thing is not as in the C++: a file whose role is a number this version doesn't know is
-/// refused here, where the C++ hands the number on as it is.
+/// One thing is not as in the C++: a file whose role is a number this version
+/// doesn't know is refused here, where the C++ hands the number on as it is.
 pub fn decode_ntex(ntex: &[u8]) -> Result<DecodedTexture, String> {
     if ntex.len() < NTEX_HEADER_SIZE {
         return Err("not an .ntex file".to_string());
@@ -659,7 +668,8 @@ pub fn decode_ntex(ntex: &[u8]) -> Result<DecodedTexture, String> {
     }
     let mip_table = mip_table as usize;
     let mut image = TextureImage {
-        // (A format this version doesn't know decodes like none at all: it can't be.)
+        // A format this version doesn't know decodes like none at all: it can't be
+        // decoded.
         format: PixelFormat::from_u32(format).unwrap_or(PixelFormat::Unknown),
         kind: TextureKind::Texture2D,
         width,
@@ -701,7 +711,7 @@ mod tests {
     use super::*;
     use crate::texture::write_ntex;
 
-    /// A texture of one mip, every pixel the same.
+    /// Makes a texture of one mip, with every pixel the same.
     fn solid(format: PixelFormat, width: u32, height: u32, pixel: &[u8]) -> TextureImage {
         let data: Vec<u8> = pixel
             .iter()
@@ -813,14 +823,15 @@ mod tests {
             Ok(true)
         );
         assert_eq!((image.width, image.height, image.mips.len()), (4, 4, 1));
-        // 191/255 is a quarter above mid grey; twice the contrast makes that a half: white.
+        // 191/255 is a quarter above mid grey, and twice the contrast makes that a
+        // half: white.
         assert_eq!(image.data, [255; 16]);
     }
 
     #[test]
     fn bc1_stays_bc1_unless_it_has_see_through_pixels() {
         let options = TextureEnhanceOptions::default();
-        // Colour 0 above colour 1 and every pixel colour 0: four opaque colours.
+        // Colour 0 above colour 1, and every pixel colour 0: four opaque colours.
         let mut opaque = solid(
             PixelFormat::Bc1,
             4,
@@ -837,7 +848,7 @@ mod tests {
         );
         assert_eq!(opaque.data.len(), 4 * 8 + 8);
 
-        // Colour 0 not above colour 1 and every pixel the fourth: all see-through.
+        // Colour 0 not above colour 1, and every pixel the fourth: all see-through.
         let mut clear = solid(
             PixelFormat::Bc1,
             4,
@@ -892,7 +903,7 @@ mod tests {
             ..TextureEnhanceOptions::default()
         };
 
-        // It does BC4 here: what it hands back is the texture.
+        // It does BC4 here, so what it hands back is the texture.
         let mut bc4 = solid(PixelFormat::Bc4, 8, 4, &[9; 8]);
         assert_eq!(
             enhance_texture(&mut bc4, TextureRole::Detail, &options),
@@ -902,7 +913,7 @@ mod tests {
             (bc4.width, bc4.height, bc4.data.as_slice()),
             (80, 40, &[1u8, 2, 3][..])
         );
-        // It fails BC5: the CPU does it.
+        // It fails BC5, so the CPU does it.
         let mut bc5 = solid(PixelFormat::Bc5, 4, 4, &[9; 16]);
         assert_eq!(
             enhance_texture(&mut bc5, TextureRole::Normal, &options),
@@ -954,7 +965,7 @@ mod tests {
         );
         assert_eq!(decoded.bgra, [30, 20, 10, 40].repeat(6));
 
-        // A block format: BC4's one channel is red, the rest white.
+        // A block format: BC4's one channel is red, and the rest white.
         let ntex = write_ntex(
             &solid(PixelFormat::Bc4, 4, 4, &[77, 77, 0, 0, 0, 0, 0, 0]),
             TextureRole::Mask,

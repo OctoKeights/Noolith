@@ -1,8 +1,11 @@
-//! A level's detail objects (grass, flowers, small stones: level.details) through the C
-//! interface (noolith_data::details), what Unreal's NoolithGrass.cpp scatters. Unlike the rest
-//! of the interface these are in Unreal space (cm, X forward, Y right, Z up), as the data crate
-//! makes them for Unreal's instanced meshes; a slot (sx, sy) covers Unreal X [sx * 200,
-//! sx * 200 + 200) cm and Y [sy * 200, ...).
+//! A level's detail objects (level.details: grass, flowers and small stones)
+//! through the C interface (`noolith_data::details`), which Unreal's
+//! NoolithGrass.cpp scatters.
+//!
+//! Unlike the rest of the interface, these are in Unreal space (cm, X forward,
+//! Y right, Z up), as the data crate makes them for Unreal's instanced meshes.
+//! A slot (sx, sy) covers Unreal X from sx * 200 to sx * 200 + 200 cm, and Y
+//! likewise.
 
 use crate::{guard, Kept, NoolithStr};
 use noolith_data::details::{DetailData, DetailInstance};
@@ -17,11 +20,12 @@ pub struct NoolithDetails {
 /// One of the small meshes.
 #[repr(C)]
 pub struct NoolithDetailObject {
-    /// "details\\blend"
+    /// Its shader, such as "details\\blend".
     pub shader: NoolithStr,
-    /// "build_details" (the level's own, levels/<name>/<texture>, or else textures/<texture>)
+    /// Its texture, such as "build_details": the level's own
+    /// (levels/<name>/<texture>), or else textures/<texture>.
     pub texture: NoolithStr,
-    /// 1: doesn't sway in the wind
+    /// 1 if it doesn't sway in the wind.
     pub flags: u32,
     pub min_scale: f32,
     pub max_scale: f32,
@@ -29,19 +33,19 @@ pub struct NoolithDetailObject {
     pub index_count: usize,
 }
 
-/// A slot's data, for placing its instances elsewhere (on the graphics card) the same way
-/// `noolith_details_generate_slot` does.
+/// A slot's data, for placing its instances elsewhere (on the graphics card)
+/// the same way `noolith_details_generate_slot` does.
 #[repr(C)]
 pub struct NoolithDetailSlot {
-    /// X-Ray's slot coordinates (sy, sx)
+    /// X-Ray's slot coordinates (sy, sx).
     pub xr_x: i32,
     pub xr_z: i32,
-    /// X-Ray metres
+    /// In X-Ray metres.
     pub y_base: f32,
     pub y_height: f32,
-    /// the object of each part, 0x3F: none
+    /// The object of each part. 0x3F for none.
     pub id: [u8; 4],
-    /// each part's four corner densities, 0..255
+    /// Each part's four corner densities, from 0 to 255.
     pub alpha: [[f32; 4]; 4],
     pub sun: f32,
     pub hemi: f32,
@@ -50,20 +54,20 @@ pub struct NoolithDetailSlot {
 /// An instance placed.
 #[repr(C)]
 pub struct NoolithDetailInstance {
-    /// the object's index
+    /// The object's index.
     pub object: u32,
-    /// on the ground, Unreal cm
+    /// On the ground, in Unreal cm.
     pub position: [f32; 3],
-    /// radians about Unreal Z
+    /// Radians about Unreal Z.
     pub yaw: f32,
     pub scale: f32,
-    /// the slot's baked light, 0..1
+    /// The slot's baked light, from 0 to 1.
     pub sun: f32,
     pub hemi: f32,
 }
 
-/// The ground under (x, y) between top and bottom (Unreal cm): true and its height, or false
-/// if there is none there that takes grass.
+/// Finds the ground under (x, y) between top and bottom (Unreal cm). Returns
+/// true with its height, or false if there is no ground there that takes grass.
 pub type NoolithDetailGround = Option<
     unsafe extern "C" fn(
         user: *mut c_void,
@@ -77,7 +81,7 @@ pub type NoolithDetailGround = Option<
 pub type NoolithEachDetailInstance =
     Option<unsafe extern "C" fn(user: *mut c_void, instance: *const NoolithDetailInstance)>;
 
-/// Reads level.details (version 3); null (and why) on bad data.
+/// Reads level.details (version 3). Returns null, with the reason, on bad data.
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
@@ -111,11 +115,11 @@ pub unsafe extern "C" fn noolith_details_object_count(details: *const NoolithDet
     })
 }
 
-/// An object; its text lives in the handle until its next call that gives text. False if there
-/// is no such index.
+/// Gives an object. Its text lives in the handle until the handle's next call
+/// that gives text. Returns false if there is no such index.
 ///
 /// # Safety
-/// `details` a live handle; `out` writable.
+/// `details` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_object(
     details: *const NoolithDetails,
@@ -142,12 +146,12 @@ pub unsafe extern "C" fn noolith_details_object(
     })
 }
 
-/// An object as an .nmesh (a two-sided masked material with that texture), for Unreal's mesh
-/// loader; it lives in the handle until its next call that gives text. Empty if there is no
-/// such index.
+/// Returns an object as an .nmesh (a two-sided masked material with that
+/// texture), for Unreal's mesh loader. It lives in the handle until the
+/// handle's next call that gives text. Empty if there is no such index.
 ///
 /// # Safety
-/// `details` a live handle or null; `texture_key` as [`NoolithStr::bytes`].
+/// `details` is a live handle or null; `texture_key` as [`NoolithStr::bytes`].
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_object_nmesh(
     details: *const NoolithDetails,
@@ -166,10 +170,11 @@ pub unsafe extern "C" fn noolith_details_object_nmesh(
     })
 }
 
-/// The slots' range: min x, min y, max x, max y; false if there are no slots.
+/// Gives the slots' range: min x, min y, max x and max y. Returns false if
+/// there are no slots.
 ///
 /// # Safety
-/// `details` a live handle or null; `range` four writable ints.
+/// `details` is a live handle or null; `range` is four writable ints.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_slot_range(
     details: *const NoolithDetails,
@@ -203,10 +208,10 @@ pub unsafe extern "C" fn noolith_details_slot_empty(
     })
 }
 
-/// A slot's data; false outside the slots.
+/// Gives a slot's data. Returns false outside the slots.
 ///
 /// # Safety
-/// `details` a live handle; `out` writable.
+/// `details` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_slot(
     details: *const NoolithDetails,
@@ -234,10 +239,10 @@ pub unsafe extern "C" fn noolith_details_slot(
     })
 }
 
-/// A slot's height range in cm (0, 0 outside the slots).
+/// Gives a slot's height range in cm (0 and 0 outside the slots).
 ///
 /// # Safety
-/// `details` a live handle or null; `bottom` and `top` null or writable.
+/// `details` is a live handle or null; `bottom` and `top` are null or writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_slot_height(
     details: *const NoolithDetails,
@@ -260,11 +265,11 @@ pub unsafe extern "C" fn noolith_details_slot_height(
     })
 }
 
-/// The 16 x 16 dither matrix the slots' densities are compared against, [column][row]: 256
-/// ints, living as long as the details.
+/// Returns the 16 x 16 dither matrix that the slots' densities are compared
+/// against, as [column][row]: 256 ints that live as long as the details.
 ///
 /// # Safety
-/// `details` a live handle or null.
+/// `details` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_dither(details: *const NoolithDetails) -> *const i32 {
     guard(std::ptr::null(), || {
@@ -274,13 +279,15 @@ pub unsafe extern "C" fn noolith_details_dither(details: *const NoolithDetails) 
     })
 }
 
-/// A slot's instances as the game places them (cache_Decompress, with its random sequences),
-/// each handed to `each`; their number. `density`: the spacing in metres (r__detail_density,
-/// 0.3 in the games; larger is fewer); `height_scale`: r__detail_height (1). `ground` drops each
-/// onto the ground.
+/// Gives each of a slot's instances to `each`, placed as the game places them
+/// (`cache_Decompress`, with its random sequences). Returns how many. `density`
+/// is the spacing in metres (`r__detail_density`, 0.3 in the games; larger
+/// gives fewer). `height_scale` is `r__detail_height` (1). `ground` drops each
+/// instance onto the ground.
 ///
 /// # Safety
-/// `details` a live handle or null; `ground` and `each` null or callable with their users.
+/// `details` is a live handle or null; `ground` and `each` are null or callable
+/// with their users.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_details_generate_slot(
     details: *const NoolithDetails,

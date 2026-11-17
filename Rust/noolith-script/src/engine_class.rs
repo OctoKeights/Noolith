@@ -1,15 +1,18 @@
-//! Classes the engine gives the scripts: what luabind's `class_<T>("name")` did for the C++
-//! engine. A Rust type is registered under a name with its constructor, methods, properties and
-//! constants; scripts make its objects, call them, and derive their own classes from it
-//! (`class "my_binder" (object_binder)`), and the engine reaches what a script overrode by
-//! calling the object's member by name.
+//! Classes the engine gives the scripts: what luabind's `class_<T>("name")` did
+//! for the C++ engine. A Rust type is registered under a name with its
+//! constructor, methods, properties and constants. Scripts make its objects,
+//! call them and derive their own classes from it (`class "my_binder"
+//! (object_binder)`), and the engine reaches what a script overrode by calling
+//! the object's member by name.
 //!
-//! The Lua side is luabind's (see `class`): an engine class is a class whose objects carry an
-//! engine object, a Rust value owned by the Lua object and dropped when it is collected.
+//! The Lua side is luabind's (see `class`): an engine class is a class whose
+//! objects carry an engine object, a Rust value owned by the Lua object and
+//! dropped when it is collected.
 //!
-//! Exports are ordinary Rust (see `state` for why they return `Result` and never raise Lua
-//! errors themselves). A method that takes its object as `&mut T` has it borrowed for the call;
-//! using the same object again inside the call is an error, not undefined behaviour.
+//! Please write exports as ordinary Rust (see `state` for why they return
+//! `Result` and never raise Lua errors themselves). A method that takes its
+//! object as `&mut T` has it borrowed for the call, and using the same object
+//! again inside the call is an error, not undefined behaviour.
 
 use crate::class::{self, ClassRep};
 use crate::ffi::*;
@@ -23,10 +26,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// A Rust type whose values the scripts hold as objects.
 ///
-/// X-Ray's classes inherit; Rust's types don't. A type that stands for a derived class holds
-/// its base as a field and hands it out here, so that the base's methods work on it.
+/// X-Ray's classes inherit, and Rust's types don't. A type that stands for a
+/// derived class holds its base as a field and hands it out here, so that the
+/// base's methods work on it.
 pub trait ScriptClass: Any {
-    /// This value as its base class `wanted`, if it has one.
+    /// Returns this value as its base class `wanted`, if it has one.
     fn base_ref(&self, _wanted: TypeId) -> Option<&dyn Any> {
         None
     }
@@ -38,7 +42,7 @@ pub trait ScriptClass: Any {
 /// The engine object behind a script object, and whether it is in use.
 struct Holder {
     value: UnsafeCell<Box<dyn ScriptClass>>,
-    /// 0: free; above 0: that many readers; -1: one writer.
+    /// 0 when free, above 0 for that many readers, and -1 for one writer.
     borrow: Cell<isize>,
 }
 
@@ -49,8 +53,8 @@ unsafe fn drop_holder(instance: *mut c_void) {
     }));
 }
 
-/// What a state knows of its engine classes. Owned by the `Lua`, found from a `lua_State` through
-/// the registry.
+/// What a state knows of its engine classes. It is owned by the `Lua`, and
+/// found from a `lua_State` through the registry.
 #[derive(Default)]
 pub(crate) struct Shared {
     classes: HashMap<TypeId, Registered>,
@@ -88,7 +92,7 @@ fn class_name<T: 'static>(l: *mut lua_State) -> String {
     .unwrap_or_else(|| std::any::type_name::<T>().to_string())
 }
 
-/// The holder of the object at `index`, or why there is none.
+/// Returns the holder of the object at `index`, or why there is none.
 unsafe fn holder_at<'a, T: 'static>(l: *mut lua_State, index: c_int) -> Result<&'a Holder, String> {
     let object = class::get_instance(l, index);
     if object.is_null() || (*object).instance.is_null() {
@@ -155,7 +159,8 @@ unsafe fn with_mut<T: ScriptClass, R>(
     holder.borrow.set(-1);
     let _release = Release(&holder.borrow, -1);
     let value: &mut dyn ScriptClass = (*holder.value.get()).as_mut();
-    // (Looked up twice so that the borrow of the first try has ended before the second.)
+    // Looked up twice, so that the borrow of the first try has ended before the
+    // second.
     let direct = {
         let any: &mut dyn Any = &mut *value;
         any.is::<T>()
@@ -178,7 +183,8 @@ unsafe fn with_mut<T: ScriptClass, R>(
 }
 
 impl Stack {
-    /// Whether the value at `index` is an object of engine class `T` (or of a class built on it).
+    /// Returns whether the value at `index` is an object of engine class `T` (or of
+    /// a class built on it).
     pub fn is<T: ScriptClass>(&self, index: i32) -> bool {
         unsafe { with_ref::<T, ()>(self.l, index, |_| ()).is_ok() }
     }
@@ -201,7 +207,8 @@ impl Stack {
         unsafe { with_mut(self.l, index, f) }
     }
 
-    /// A copy of the engine object at `index` (for small values like vectors, passed by value).
+    /// Returns a copy of the engine object at `index`, for small values like
+    /// vectors that are passed by value.
     pub fn get<T: ScriptClass + Clone>(&self, index: i32) -> Result<T, String> {
         self.with(index, T::clone)
     }
@@ -229,9 +236,10 @@ impl Stack {
         Ok(())
     }
 
-    /// Pushes a new object of engine class `C` that holds a `T` instead: a `T` that hands out
-    /// a `C` kept somewhere else (through `ScriptClass::base_ref`), as luabind's objects that
-    /// are references into another object (a server object's `position`).
+    /// Pushes a new object of engine class `C` that holds a `T` instead: a `T` that
+    /// hands out a `C` kept somewhere else (through `ScriptClass::base_ref`), as
+    /// luabind's objects that are references into another object (a server object's
+    /// `position`).
     pub fn push_object_as<C: ScriptClass, T: ScriptClass>(
         &mut self,
         value: T,
@@ -257,21 +265,24 @@ impl Stack {
         Ok(())
     }
 
-    /// Replaces the engine object at `index` with `value` (the other half of `get`).
+    /// Replaces the engine object at `index` with `value` (the other half of
+    /// `get`).
     pub fn put<T: ScriptClass>(&mut self, index: i32, value: T) -> Result<(), String> {
         self.with_mut(index, |slot: &mut T| *slot = value)
     }
 
-    /// Pushes the value at `index` again (a method returning its own object pushes 1).
+    /// Pushes the value at `index` again. A method returning its own object pushes
+    /// 1.
     pub fn push_copy(&mut self, index: i32) {
         unsafe { lua_pushvalue(self.l, index) }
     }
 }
 
-/// A method of an engine class: its object, then the stack with the object at 1 and the
-/// arguments from 2.
+/// A method of an engine class: its object, then the stack with the object at 1
+/// and the arguments from 2.
 pub type Method<T> = fn(this: &mut T, stack: &mut Stack) -> Result<i32, String>;
-/// A constructor: the stack has the object being made at 1 and the arguments from 2.
+/// A constructor: the stack has the object being made at 1, and the arguments
+/// from 2.
 pub type Constructor<T> = fn(stack: &mut Stack) -> Result<T, String>;
 
 unsafe extern "C-unwind" fn method_trampoline<T: ScriptClass>(l: *mut lua_State) -> c_int {
@@ -346,10 +357,10 @@ impl Lua {
 /// Where luabind keeps a member, which decides who sees it.
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
-    /// An ordinary method: the class's objects have it; `Class.name` doesn't.
+    /// An ordinary method: the class's objects have it, and `Class.name` doesn't.
     Object,
-    /// A virtual one: objects have it, and `Class.name(self, ...)` reaches the engine's own
-    /// version from a script that overrode it.
+    /// A virtual one: objects have it, and `Class.name(self, ...)` reaches the
+    /// engine's own version from a script that overrode it.
     Virtual,
     /// A static function: only `Class.name`.
     Static,
@@ -368,7 +379,7 @@ unsafe fn place_member(
     }
 }
 
-/// An engine class being described; `register` gives it to the scripts.
+/// An engine class being described. `register` gives it to the scripts.
 pub struct ClassBuilder<'lua, T: ScriptClass> {
     lua: &'lua mut Lua,
     name: String,
@@ -397,66 +408,72 @@ impl Lua {
 }
 
 impl<T: ScriptClass> ClassBuilder<'_, T> {
-    /// The engine class this one is built on (registered already). The class starts with its
-    /// base's members; `T` has to hand its base out through `ScriptClass`.
+    /// Sets the engine class this one is built on (registered already). The class
+    /// starts with its base's members, and `T` has to hand its base out through
+    /// `ScriptClass`.
     pub fn base<B: ScriptClass>(mut self) -> Self {
         self.base = Some(TypeId::of::<B>());
         self
     }
 
-    /// What `Class(...)` runs, and what a script class built on this one reaches with `super(...)`.
+    /// Sets what `Class(...)` runs, and what a script class built on this one
+    /// reaches with `super(...)`.
     pub fn constructor(mut self, function: Constructor<T>) -> Self {
         self.constructor = Some(function);
         self
     }
 
-    /// A method that works on its object.
+    /// Adds a method that works on its object.
     pub fn method(mut self, name: &str, function: Method<T>) -> Self {
         self.methods
             .push((name.to_string(), function, Place::Object));
         self
     }
 
-    /// A method scripts override in classes built on this one. The engine calls it on an object
-    /// by name, which finds the script's version if there is one and this one if not; a script's
-    /// version reaches this one as `Class.name(self, ...)`.
+    /// Adds a method that scripts override in classes built on this one. The engine
+    /// calls it on an object by name, which finds the script's version if there is
+    /// one and this one if not. A script's version reaches this one as
+    /// `Class.name(self, ...)`.
     pub fn virtual_method(mut self, name: &str, function: Method<T>) -> Self {
         self.methods
             .push((name.to_string(), function, Place::Virtual));
         self
     }
 
-    /// A method written as a plain function with its object at 1: for small values taken by
-    /// value (read with `Stack::get`, written back with `Stack::put`).
+    /// Adds a method written as a plain function with its object at 1, for small
+    /// values taken by value (read with `Stack::get` and written back with
+    /// `Stack::put`).
     pub fn function(mut self, name: &str, function: RustFunction) -> Self {
         self.functions
             .push((name.to_string(), function, Place::Object));
         self
     }
 
-    /// A virtual method written as a plain function with its object at 1 (see
-    /// `virtual_method`): for objects shared with the engine, which a call may come back to.
+    /// Adds a virtual method written as a plain function with its object at 1 (see
+    /// `virtual_method`), for objects shared with the engine, which a call may come
+    /// back to.
     pub fn virtual_function(mut self, name: &str, function: RustFunction) -> Self {
         self.functions
             .push((name.to_string(), function, Place::Virtual));
         self
     }
 
-    /// A function of the class itself, `Class.name(...)`.
+    /// Adds a function of the class itself, `Class.name(...)`.
     pub fn static_function(mut self, name: &str, function: RustFunction) -> Self {
         self.functions
             .push((name.to_string(), function, Place::Static));
         self
     }
 
-    /// A field of the object: `get` is called with the object at 1, `set` with the object at 1
-    /// and the new value at 2. Without `set` it can only be read.
+    /// Adds a field of the object. `get` is called with the object at 1, and `set`
+    /// with the object at 1 and the new value at 2. Without `set`, it can only be
+    /// read.
     pub fn property(mut self, name: &str, get: RustFunction, set: Option<RustFunction>) -> Self {
         self.properties.push((name.to_string(), get, set));
         self
     }
 
-    /// A named number of the class (an enum's value): `Class.name`.
+    /// Adds a named number of the class (an enum's value): `Class.name`.
     pub fn constant(mut self, name: &str, value: f64) -> Self {
         self.constants.push((name.to_string(), value));
         self
@@ -482,7 +499,7 @@ impl<T: ScriptClass> ClassBuilder<'_, T> {
                         .ok_or_else(|| format!("{}: its base isn't registered", self.name))?,
                 ),
             };
-            // (The names are checked before anything is made.)
+            // The names are checked before anything is made.
             let mut methods = Vec::new();
             for (name, method, place) in &self.methods {
                 methods.push((cstring(name)?, *method, *place));
@@ -502,7 +519,7 @@ impl<T: ScriptClass> ClassBuilder<'_, T> {
 
             let class = class::new_engine_class(l, &c_name);
             if let Some(constructor) = self.constructor {
-                // (luabind keeps a constructor where both objects and `Class.__init` find it.)
+                // luabind keeps a constructor where both objects and `Class.__init` find it.
                 lua_pushlightuserdata(l, constructor as *mut c_void);
                 lua_pushcclosure(l, constructor_trampoline::<T>, 1);
                 class::set_member(l, class, c"__init");
@@ -553,7 +570,8 @@ mod tests {
         static DROPPED: Cell<u32> = const { Cell::new(0) };
     }
 
-    /// Something like X-Ray's object_binder: the engine calls it, scripts build on it.
+    /// Something like X-Ray's `object_binder`: the engine calls it, and scripts
+    /// build on it.
     #[derive(Default)]
     struct Binder {
         spawns: u32,
@@ -676,7 +694,8 @@ mod tests {
     fn scripts_use_an_engine_class() {
         let mut lua = engine();
         assert_eq!(numbers(lua.run_str("local b = binder() b:update() b:update(5) return b.updates, binder.MAX, binder.make().updates").unwrap()), vec![6.0, 64.0, 100.0]);
-        // An ordinary method isn't reachable through the class, a virtual one and a static are.
+        // An ordinary method isn't reachable through the class, but a virtual one and a
+        // static one are.
         assert!(lua
             .run_str("return binder.update")
             .unwrap_err()

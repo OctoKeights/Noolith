@@ -1,15 +1,19 @@
-//! The inventory (the port of `Converter/NoolithData/src/Ui/UiActorMenu.cpp`; OpenXRay
-//! xrGame/ui/UIActorMenu*, Call of Pripyat's actor_menu.xml): the slots (pistol, rifle, outfit,
-//! helmet, detector), the belt of artefacts, the backpack, the quick slots, the side where
-//! items are dropped; items moved by dragging or double clicking, the right click's menu
-//! (CUIPropertiesBox), the item's description when the mouse rests on it (CUIItemInfo), the
-//! actor's state (ui_actor_state_wnd), weight and money. With a partner it is the search window
-//! on a body or a box, or the trade window with a trader.
+//! The inventory. The port of `Converter/NoolithData/src/Ui/UiActorMenu.cpp`
+//! (OpenXRay xrGame/ui/UIActorMenu*, and Call of Pripyat's actor_menu.xml).
 //!
-//! The game's items are `ItemRef`s where the C++ has plain pointers; two are the same item
-//! when they point at the same one. A cell item stands for its item through its `data`. The
-//! partners are traits a host implements; their methods and the menu's callbacks are called
-//! with nothing of the menu or the actor borrowed, so they may change the actor's things.
+//! It has the slots (pistol, rifle, outfit, helmet, detector), the belt of
+//! artefacts, the backpack, the quick slots, and the side where items are
+//! dropped. Items are moved by dragging or double clicking, and there is the
+//! right click's menu (`CUIPropertiesBox`), the item's description when the
+//! mouse rests on it (`CUIItemInfo`), the actor's state (`ui_actor_state_wnd`),
+//! weight and money. With a partner, it is the search window on a body or a
+//! box, or the trade window with a trader.
+//!
+//! The game's items are `ItemRef`s where the C++ has plain pointers, and two
+//! are the same item when they point at the same one. A cell item stands for
+//! its item through its `data`. The partners are traits a host implements.
+//! Their methods and the menu's callbacks are called with nothing of the menu
+//! or the actor borrowed, so they may change the actor's things.
 
 use crate::cpp::{max_f32, to_int, to_u32};
 use crate::game::actor::{ActorRef, Item, ItemRef, Place};
@@ -31,7 +35,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// INV_GRID_WIDTH
+/// `INV_GRID_WIDTH`.
 const ICON_CELL: f32 = 50.0;
 
 fn translate(id: &str) -> String {
@@ -58,8 +62,8 @@ fn part(p: &Part) -> Option<Wnd> {
     p.borrow().clone()
 }
 
-/// A window is the one a part holds (as the C++ compares pointers: nobody is a part that isn't
-/// there).
+/// Returns whether a window is the one a part holds, as the C++ compares
+/// pointers: nobody is a part that isn't there.
 fn is_part(sender: Option<&dyn Window>, p: &Part) -> bool {
     match (sender, part(p)) {
         (Some(sender), Some(w)) => w.is(sender),
@@ -68,13 +72,14 @@ fn is_part(sender: Option<&dyn Window>, p: &Part) -> bool {
     }
 }
 
-// --- InventoryCellItem -------------------------------------------------------------------------
+// ---- InventoryCellItem ----
 
 /// What makes a cell item an inventory one.
 #[derive(Default)]
 pub struct InventoryCellData;
 
-/// The game item a cell item stands for, if it is an inventory cell item.
+/// Returns the game item a cell item stands for, if it is an inventory cell
+/// item.
 pub fn cell_game_item(w: &dyn Window) -> Option<ItemRef> {
     try_data::<InventoryCellData>(w)?;
     let data = data::<CellItemData>(w).data.borrow().clone()?;
@@ -86,8 +91,8 @@ pub fn inventory_cell_equal_to(this: &dyn Window, other: Option<&dyn Window>) ->
         return false;
     };
     let (o, mine) = (o.borrow(), mine.borrow());
-    // CUIInventoryCellItem::EqualTo: the same section in about the same condition (food: the
-    // same portions).
+    // `CUIInventoryCellItem::EqualTo`: the same section in about the same condition
+    // (for food, the same portions).
     o.section == mine.section
         && (o.condition - mine.condition).abs() < 0.01
         && o.portions == mine.portions
@@ -102,7 +107,7 @@ pub fn inventory_cell_update_item_text(this: &dyn Window) {
             .as_ref()
             .is_some_and(|info| info.kind == ItemKind::Ammo)
         {
-            // CUIAmmoCellItem: the rounds in all the boxes.
+            // `CUIAmmoCellItem`: the rounds in all the boxes.
             let mut rounds = item.ammo;
             for c in this.childs() {
                 if let Some(child) = cell_game_item(&*c) {
@@ -133,7 +138,8 @@ pub fn inventory_cell_condition_value(this: &dyn Window) -> f32 {
 }
 
 window_type! {
-    /// CUIInventoryCellItem: an inventory item's icon (an ammo box shows its rounds).
+    /// `CUIInventoryCellItem`: an inventory item's icon (an ammo box shows its
+    /// rounds).
     pub struct InventoryCellItem { st: StaticData, ci: CellItemData, inv: InventoryCellData }
     draw => cell_item_draw,
     update => cell_item_update,
@@ -177,7 +183,7 @@ impl InventoryCellItem {
     }
 }
 
-// --- PropertiesBox -----------------------------------------------------------------------------
+// ---- PropertiesBox ----
 
 struct Entry {
     text: String,
@@ -185,7 +191,7 @@ struct Entry {
     data: usize,
 }
 
-/// CUIPropertiesBox's data.
+/// `CUIPropertiesBox`'s data.
 pub struct PropertiesBoxData {
     items: RefCell<Vec<Entry>>,
     font: RefCell<Option<Rc<Font>>>,
@@ -220,13 +226,14 @@ impl Default for PropertiesBoxData {
     }
 }
 
-/// CUIPropertiesBox's methods that are not virtual.
+/// `CUIPropertiesBox`'s methods that are not virtual.
 pub trait PropertiesBoxExt: Window {
     fn props(&self) -> &PropertiesBoxData {
         data::<PropertiesBoxData>(self.as_window())
     }
 
-    /// From actor_menu.xml's properties_box (texture, the list's fonts and item height).
+    /// Reads it from actor_menu.xml's `properties_box` (the texture, and the list's
+    /// fonts and item height).
     fn init_properties_box(&self, xml: &XmlReader) {
         let d = self.props();
         let texture = xml.read(
@@ -274,7 +281,7 @@ pub trait PropertiesBoxExt: Window {
             tag,
             data,
         });
-        // AutoUpdateSize: as wide as the longest text, as tall as the items.
+        // `AutoUpdateSize`: as wide as the longest text, and as tall as the items.
         let font = d.font.borrow().clone();
         let mut w = 0.0f32;
         for e in d.items.borrow().iter() {
@@ -291,7 +298,8 @@ pub trait PropertiesBoxExt: Window {
     fn show_properties_at(&self, parent_rect: &Rect, point: Vec2) {
         let this = self.as_window();
         let d = self.props();
-        // CUIPropertiesBox::Show: left of the point if there's room, above it if not below.
+        // `CUIPropertiesBox::Show`: left of the point if there's room, and above it if
+        // not below.
         let size = this.get_wnd_size();
         let mut pos = if point.x - size.x > parent_rect.x1 && point.y + size.y < parent_rect.y2 {
             Vec2::new(point.x - size.x, point.y)
@@ -302,7 +310,8 @@ pub trait PropertiesBoxExt: Window {
         } else {
             point
         };
-        // The position is the parent's: the parent is the dialog covering the screen.
+        // The position is the parent's, as the parent is the dialog covering the
+        // screen.
         let parent = this.get_parent();
         if let Some(parent) = &parent {
             let p = parent.get_absolute_rect();
@@ -425,7 +434,7 @@ pub fn properties_box_draw(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIPropertiesBox: the right click's menu of actions.
+    /// `CUIPropertiesBox`: the right click's menu of actions.
     pub struct PropertiesBox { fw: FrameWindowData, props: PropertiesBoxData }
     draw => properties_box_draw,
     on_mouse_action => properties_box_on_mouse_action,
@@ -444,9 +453,9 @@ impl PropertiesBox {
     }
 }
 
-// --- ItemInfoWnd -------------------------------------------------------------------------------
+// ---- ItemInfoWnd ----
 
-/// CUIItemInfo's data.
+/// `CUIItemInfo`'s data.
 pub struct ItemInfoData {
     pub delay_ms: Cell<f32>,
     frame: Part,
@@ -475,7 +484,7 @@ impl Default for ItemInfoData {
     }
 }
 
-/// CUIItemInfo's methods that are not virtual.
+/// `CUIItemInfo`'s methods that are not virtual.
 pub trait ItemInfoExt: Window {
     fn init_item_info(&self) -> bool {
         let this = self.as_window();
@@ -580,7 +589,8 @@ pub fn item_info_draw(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIItemInfo: what an item is (name, weight, cost, description), shown by the cursor.
+    /// `CUIItemInfo`: what an item is (name, weight, cost, description), shown by
+    /// the cursor.
     pub struct ItemInfoWnd { info: ItemInfoData }
     draw => item_info_draw,
 }
@@ -594,50 +604,54 @@ impl ItemInfoWnd {
     }
 }
 
-// --- the partners --------------------------------------------------------------------------------
+// ---- The partners ----
 
-/// Someone else's things for the search window: a body's (a CInventoryOwner) or a box's
-/// (CInventoryBox), CUIActorMenu's m_pPartnerInvOwner or m_pInvBox in its dead body search
-/// mode. The host keeps the items and moves them (move_item_from_to); the window shows what
-/// `items` gives.
+/// Someone else's things for the search window: a body's (a `CInventoryOwner`)
+/// or a box's (`CInventoryBox`), `CUIActorMenu`'s `m_pPartnerInvOwner` or
+/// `m_pInvBox` in its dead body search mode. The host keeps the items and moves
+/// them (`move_item_from_to`), and the window shows what `items` gives.
 pub trait SearchPartner {
-    /// A person's name, community and portrait (a UI texture id); a box has none and shows no
-    /// character info.
+    /// A person's name, community and portrait (a UI texture id). A box has none,
+    /// and shows no character info.
     fn name(&self) -> String;
     fn community(&self) -> String;
     fn icon(&self) -> String;
     fn person(&self) -> bool;
-    /// What can be taken, as it is now.
+    /// Returns what can be taken, as it is now.
     fn items(&self) -> Vec<ItemRef>;
-    /// One of `items` goes to the actor.
+    /// Gives one of `items` to the actor.
     fn take(&self, item: &ItemRef);
-    /// One of the actor's items goes to them; false if they take nothing
-    /// (deadbody_can_take_status, a box's can_take).
+    /// Gives one of the actor's items to them. Returns false if they take nothing
+    /// (`deadbody_can_take_status`, a box's `can_take`).
     fn give(&self, item: &ItemRef) -> bool;
 }
 
-/// A trader for the trade window (CUIActorMenu's mmTrade: m_pPartnerInvOwner with its CTrade
-/// and trade parameters). The host answers for their things, money and prices, and makes the
-/// deal.
+/// A trader for the trade window (`CUIActorMenu`'s `mmTrade`:
+/// `m_pPartnerInvOwner` with its `CTrade` and trade parameters). The host
+/// answers for their things, money and prices, and makes the deal.
 pub trait TradePartner {
     fn name(&self) -> String;
     fn community(&self) -> String;
     fn icon(&self) -> String;
-    /// What they offer, as it is now (CInventory::AddAvailableItems for trade).
+    /// Returns what they offer, as it is now (`CInventory::AddAvailableItems` for
+    /// trade).
     fn items(&self) -> Vec<ItemRef>;
-    /// Their money; negative: without end (InfinitiveMoney), shown as "---".
+    /// Returns their money, or a negative number for without end
+    /// (`InfinitiveMoney`), shown as "---".
     fn money(&self) -> i32;
-    /// CTrade::GetItemPrice: what they pay for one of the actor's items (they_buy), or ask for
-    /// one of theirs.
+    /// `CTrade::GetItemPrice`: returns what they pay for one of the actor's items
+    /// (`they_buy`), or ask for one of theirs.
     fn price(&self, item: &ItemRef, they_buy: bool) -> i32;
-    /// The first checks of CanMoveToPartner: the item can be traded, they buy its kind, in its
-    /// condition.
+    /// The first checks of `CanMoveToPartner`: the item can be traded, and they buy
+    /// its kind in its condition.
     fn buys(&self, item: &ItemRef) -> bool;
-    /// What they carry and what they can (CalcTotalWeight, MaxCarryWeight).
+    /// Returns what they carry, and what they can (`CalcTotalWeight`,
+    /// `MaxCarryWeight`).
     fn weight(&self) -> f32;
     fn max_weight(&self) -> f32;
-    /// The deal (CTrade::TransferItem for each item, OnPerformTrade): the actor's items go to
-    /// them, theirs to the actor, and the money with them (what the actor is paid and pays).
+    /// Makes the deal (`CTrade::TransferItem` for each item, `OnPerformTrade`): the
+    /// actor's items go to them, theirs to the actor, and the money with them (what
+    /// the actor is paid and pays).
     fn perform(
         &self,
         from_actor: &[ItemRef],
@@ -655,7 +669,7 @@ fn same_partner<T: ?Sized>(a: &Option<Rc<T>>, b: &Option<Rc<T>>) -> bool {
     }
 }
 
-// --- ActorMenu ---------------------------------------------------------------------------------
+// ---- ActorMenu ----
 
 pub const PISTOL_LIST: usize = 0;
 pub const AUTOMATIC_LIST: usize = 1;
@@ -703,20 +717,22 @@ struct SocMode {
     bag: Part,
 }
 
-/// CUIActorMenu's data.
+/// `CUIActorMenu`'s data.
 pub struct ActorMenuData {
     /// A deal that can't be made: the text's id and the HUD message's
     /// ("not_enough_money_actor", "not_enough_money_mine").
     pub show_message: RefCell<Option<Rc<dyn Fn(&str, &str)>>>,
-    /// A sound ("interface\inv_slot", a sound path without extension) for the host to play.
+    /// A sound for the host to play, such as "interface\inv_slot" (a sound path
+    /// without an extension).
     pub play_sound: RefCell<Option<Rc<dyn Fn(&str)>>>,
-    /// An item dropped out of the inventory (as it was: its rounds, condition), for the world.
+    /// An item dropped out of the inventory (as it was: its rounds, condition), for
+    /// the world.
     pub on_drop: RefCell<Option<Rc<dyn Fn(&Item)>>>,
-    /// The inventory key (DIK code), which closes it too.
+    /// The inventory key (a DIK code), which closes it too.
     pub inventory_key: Cell<i32>,
     actor: RefCell<Option<ActorRef>>,
     lists: [Part; LIST_COUNT],
-    /// pistol, rifle, outfit, helmet
+    /// Pistol, rifle, outfit and helmet.
     slot_conditions: [Part; 4],
     quick_texts: [Part; 4],
     name: Part,
@@ -739,7 +755,7 @@ pub struct ActorMenuData {
     take_all_button: Part,
     // The trade window's.
     trade: RefCell<Option<Rc<dyn TradePartner>>>,
-    /// what lies in the two trade lists
+    /// What lies in the two trade lists.
     actor_offer: RefCell<Vec<ItemRef>>,
     partner_offer: RefCell<Vec<ItemRef>>,
     partner_money: Part,
@@ -747,26 +763,27 @@ pub struct ActorMenuData {
     partner_bar: TradeBar,
     buy_button: Part,
     sell_button: Part,
-    // ui_actor_state_wnd
+    // `ui_actor_state_wnd`.
     health_state: Part,
     bleeding_icons: [Part; 3],
     radiation_icons: [Part; 3],
-    /// radia, acid, shock, fire, psi, wound, fire_wound, power
+    /// Radia, acid, shock, fire, psi, wound, fire_wound and power.
     sensors: [Sensor; 8],
     properties: Part,
     item_info: Part,
     focused: RefCell<Option<ItemRef>>,
     properties_item: RefCell<Option<ItemRef>>,
     focus_time: Cell<u32>,
-    /// open, close, to slot, to belt, to ruck, properties, drop, attach, detach, use
+    /// Open, close, to slot, to belt, to ruck, properties, drop, attach, detach and
+    /// use.
     sounds: RefCell<[String; 10]>,
     dirty: Cell<bool>,
-    // Shadow of Chernobyl has no actor_menu.xml: its inventory (inventory_new.xml), body
-    // search (carbody_new.xml) and trade (trade.xml) are three windows of their own
-    // (CUIInventoryWnd, CUICarBodyWnd, CUITradeWnd). Here they are three layouts of this one
-    // window, shown by mode.
+    // Shadow of Chernobyl has no actor_menu.xml. Its inventory (inventory_new.xml),
+    // body search (carbody_new.xml) and trade (trade.xml) are three windows of
+    // their own (`CUIInventoryWnd`, `CUICarBodyWnd`, `CUITradeWnd`). Here they are
+    // three layouts of this one window, shown by mode.
     soc_layout: Cell<bool>,
-    /// inventory, search, trade
+    /// Inventory, search and trade.
     soc_modes: [SocMode; 3],
 }
 
@@ -856,7 +873,8 @@ fn withdraw(offer: &RefCell<Vec<ItemRef>>, item: &ItemRef) {
     offer.borrow_mut().retain(|i| !same(i, item));
 }
 
-/// The actor's own item of that id is this one (`inventory.Find(item->id) == item`).
+/// Returns whether the actor's own item of that id is this one
+/// (`inventory.Find(item->id) == item`).
 fn actor_has(actor: &ActorRef, item: &ItemRef) -> bool {
     let id = item.borrow().id;
     actor
@@ -928,7 +946,7 @@ fn init_common(this: &dyn Window, xml: &XmlReader) {
 
     let item_info: Wnd = ItemInfoWnd::new();
     item_info.set_auto_delete(true);
-    // drawn last, over everything
+    // Drawn last, over everything.
     item_info.set_custom_draw(true);
     this.attach_child(&item_info);
     item_info.init_item_info();
@@ -964,7 +982,7 @@ fn init_soc(this: &dyn Window) -> bool {
         *d.lists[id].borrow_mut() = l.clone();
         l
     };
-    // CUICharacterInfo from trade_character.xml inside a static_icon.
+    // `CUICharacterInfo` from trade_character.xml inside a `static_icon`.
     let character =
         |xml: &XmlReader, parent: &Option<Wnd>, name: &Part, community: &Part, icon: &Part| {
             let Some(parent) = parent else { return };
@@ -981,7 +999,7 @@ fn init_soc(this: &dyn Window) -> bool {
     let under =
         |parent: &Option<Wnd>, w: &Wnd| -> Wnd { parent.clone().unwrap_or_else(|| w.clone()) };
 
-    // The inventory (CUIInventoryWnd::Init).
+    // The inventory (`CUIInventoryWnd::Init`).
     {
         let m = &d.soc_modes[0];
         let w = mode_window(0);
@@ -1031,7 +1049,8 @@ fn init_soc(this: &dyn Window) -> bool {
         );
         *m.exit.borrow_mut() = xml_init::create_3t_button(&inventory, "exit_button", wp, 0);
     }
-    // The search of a body or a box (CUICarBodyWnd::Init): our things left, theirs right.
+    // The search of a body or a box (`CUICarBodyWnd::Init`): our things left, and
+    // theirs right.
     if let Some(carbody) = load("carbody_new.xml") {
         let m = &d.soc_modes[1];
         let w = mode_window(1);
@@ -1076,8 +1095,9 @@ fn init_soc(this: &dyn Window) -> bool {
         *d.take_all_button.borrow_mut() =
             xml_init::create_3t_button(&carbody, "take_all_btn", wp, 0);
     }
-    // The trade (CUITradeWnd::Init): the two bags at the sides, the two offers in the middle,
-    // one button that makes the whole deal and one that goes back to the talk.
+    // The trade (`CUITradeWnd::Init`): the two bags at the sides, the two offers in
+    // the middle, one button that makes the whole deal, and one that goes back to
+    // the talk.
     if let Some(trade_xml) = load("trade.xml") {
         let m = &d.soc_modes[2];
         let w = mode_window(2);
@@ -1149,7 +1169,7 @@ fn init_soc(this: &dyn Window) -> bool {
                 3,
             ),
         );
-        // The prices over the two offers (price_mt_static: "your items, price: N").
+        // The prices over the two offers (`price_mt_static`: "your items, price: N").
         let price = |parent: &Option<Wnd>, bar: &TradeBar| {
             let Some(parent) = parent else { return };
             if trade_xml.navigate_to_node("price_mt_static", 0).is_none() {
@@ -1184,8 +1204,8 @@ fn init_soc(this: &dyn Window) -> bool {
     true
 }
 
-/// InitInventoryMode, InitDeadBodySearchMode, InitTradeMode and their DeInit: what each mode
-/// shows.
+/// `InitInventoryMode`, `InitDeadBodySearchMode`, `InitTradeMode` and their
+/// `DeInit`: what each mode shows.
 fn apply_mode(this: &dyn Window) {
     let d = menu(this);
     let search = d.search.borrow().clone();
@@ -1196,8 +1216,8 @@ fn apply_mode(this: &dyn Window) {
         }
     };
     if d.soc_layout.get() {
-        // One of the three windows; the parts each has of its own stand in for the shared
-        // ones.
+        // One of the three windows. The parts each has of its own stand in for the
+        // shared ones.
         let mode = if trading {
             2
         } else if searching {
@@ -1256,7 +1276,8 @@ fn apply_mode(this: &dyn Window) {
     show(&d.sell_button, trading);
 }
 
-/// CUIActorMenu::CanMoveToPartner: they buy it, and can carry it with what's already offered.
+/// `CUIActorMenu::CanMoveToPartner`: they buy it, and can carry it with what's
+/// already offered.
 fn can_move_to_partner(d: &ActorMenuData, item: Option<&ItemRef>) -> bool {
     let (Some(trade), Some(item)) = (d.trade.borrow().clone(), item) else {
         return false;
@@ -1280,8 +1301,8 @@ fn can_move_to_partner(d: &ActorMenuData, item: Option<&ItemRef>) -> bool {
     trade.weight() - asked + offered_weight + item.borrow().weight() <= trade.max_weight()
 }
 
-/// CUIActorMenu::ToActorTrade: one of the actor's things onto the table (out of its slot
-/// first).
+/// `CUIActorMenu::ToActorTrade`: one of the actor's things onto the table (out
+/// of its slot first).
 fn to_actor_trade(this: &dyn Window, item: &ItemRef) -> bool {
     let d = menu(this);
     let Some(actor) = d.actor.borrow().clone() else {
@@ -1304,7 +1325,7 @@ fn to_actor_trade(this: &dyn Window, item: &ItemRef) -> bool {
     true
 }
 
-/// CUIActorMenu::ToPartnerTrade: one of theirs onto the table.
+/// `CUIActorMenu::ToPartnerTrade`: one of theirs onto the table.
 fn to_partner_trade(this: &dyn Window, item: &ItemRef) -> bool {
     let d = menu(this);
     let Some(trade) = d.trade.borrow().clone() else {
@@ -1319,7 +1340,8 @@ fn to_partner_trade(this: &dyn Window, item: &ItemRef) -> bool {
     true
 }
 
-/// CUIActorMenu::UpdatePrices, UpdatePartnerBag and CUITradeBar::UpdateData.
+/// `CUIActorMenu::UpdatePrices`, `UpdatePartnerBag` and
+/// `CUITradeBar::UpdateData`.
 fn update_prices(d: &ActorMenuData) {
     let Some(trade) = d.trade.borrow().clone() else {
         return;
@@ -1363,8 +1385,8 @@ fn update_prices(d: &ActorMenuData) {
     }
 }
 
-/// OnBtnPerformTradeBuy / OnBtnPerformTradeSell (OnBtnPerformTrade with both): the money is
-/// there or the deal isn't made.
+/// `OnBtnPerformTradeBuy` and `OnBtnPerformTradeSell` (`OnBtnPerformTrade` with
+/// both): the money is there, or the deal isn't made.
 fn perform_trade(this: &dyn Window, buy: bool, sell: bool) {
     let d = menu(this);
     let (Some(trade), Some(actor)) = (d.trade.borrow().clone(), d.actor.borrow().clone()) else {
@@ -1417,15 +1439,17 @@ fn perform_trade(this: &dyn Window, buy: bool, sell: bool) {
     d.dirty.set(true);
 }
 
-/// A cell outlives its item until the lists are made again: one given away, used up or dropped
-/// by an earlier event of the same frame is not to be touched by a later one.
+/// A cell outlives its item until the lists are made again: one given away,
+/// used up or dropped by an earlier event of the same frame is not to be
+/// touched by a later one.
 fn known(d: &ActorMenuData, actor: &ActorRef, item: &ItemRef) -> bool {
     let mine = actor.borrow().inventory.all().iter().any(|i| same(i, item));
     mine || partner_has(d, item)
 }
 
-/// After an item may have gone (used up, dropped, given, taken, traded): nothing here points
-/// at it any more. (The cells do until the lists are made again; their events ask `known`.)
+/// After an item may have gone (used up, dropped, given, taken, traded),
+/// nothing here points at it any more. The cells do until the lists are made
+/// again, and their events ask `known`.
 fn forget(d: &ActorMenuData) {
     let Some(actor) = d.actor.borrow().clone() else {
         return;
@@ -1458,7 +1482,8 @@ fn partner_has(d: &ActorMenuData, item: &ItemRef) -> bool {
         || trade.is_some_and(|t| t.items().iter().any(|i| same(i, item)))
 }
 
-/// ToBag for an item that isn't the actor's: move_item_from_to(partner, actor).
+/// `ToBag` for an item that isn't the actor's: `move_item_from_to(partner,
+/// actor)`.
 fn take_from_partner(this: &dyn Window, item: &ItemRef) -> bool {
     let d = menu(this);
     let Some(search) = d.search.borrow().clone() else {
@@ -1474,7 +1499,8 @@ fn take_from_partner(this: &dyn Window, item: &ItemRef) -> bool {
     true
 }
 
-/// CUIActorMenu::ToDeadBodyBag: not a quest item, and only if they take things.
+/// `CUIActorMenu::ToDeadBodyBag`: not a quest item, and only if they take
+/// things.
 fn to_dead_body_bag(this: &dyn Window, item: &ItemRef) -> bool {
     let d = menu(this);
     let (Some(search), Some(actor)) = (d.search.borrow().clone(), d.actor.borrow().clone()) else {
@@ -1499,7 +1525,8 @@ fn to_dead_body_bag(this: &dyn Window, item: &ItemRef) -> bool {
     true
 }
 
-/// CUIActorMenu::TakeAllFromPartner: every cell of their list with the items stacked on it.
+/// `CUIActorMenu::TakeAllFromPartner`: every cell of their list, with the items
+/// stacked on it.
 fn take_all_from_partner(this: &dyn Window) {
     let d = menu(this);
     let Some(search) = d.search.borrow().clone() else {
@@ -1540,7 +1567,7 @@ fn add_to_list(d: &ActorMenuData, id: usize, item: Option<&ItemRef>) {
     l.set_cell_item(&cell);
 }
 
-/// The bigger items first (GreaterRoomInRuck); every item has its info.
+/// Sorts the bigger items first (`GreaterRoomInRuck`). Every item has its info.
 fn sort_by_room(items: &mut [ItemRef]) {
     items.sort_by(|a, b| {
         let (a, b) = (a.borrow(), b.borrow());
@@ -1683,8 +1710,8 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
     let from = list_of(d, cell.owner_list().as_ref());
     let to = list_of(d, Some(target));
     if d.trade.borrow().is_some() {
-        // The trade's four lists: onto the table and back; the actor's worn things as in the
-        // inventory.
+        // The trade's four lists: onto the table and back, with the actor's worn things
+        // as in the inventory.
         if from == PARTNER_BAG_LIST || from == PARTNER_TRADE_LIST {
             if to == PARTNER_TRADE_LIST && from == PARTNER_BAG_LIST {
                 to_partner_trade(this, &item);
@@ -1715,7 +1742,7 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
         }
     }
     if from == DEAD_BODY_LIST {
-        // Their things go to the backpack; inside their list they stay as they lie.
+        // Their things go to the backpack, and inside their list they stay as they lie.
         if to == BAG_LIST {
             take_from_partner(this, &item);
         }
@@ -1728,7 +1755,7 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
         return;
     }
     if from == QUICK_LIST {
-        // Out of a quick slot: the slot's emptied (the item stays where it is).
+        // Out of a quick slot: the slot is emptied, and the item stays where it is.
         if to == QUICK_LIST {
             let q = quick_slot_at(d, cursor);
             clear_quick_slots(&actor, &section);
@@ -1747,7 +1774,7 @@ fn on_item_drop(this: &dyn Window, cell: &Wnd, target: &Wnd) {
     match to {
         BAG_LIST => {
             if from == BAG_LIST {
-                // Moved inside the backpack: where it was dropped.
+                // Moved inside the backpack: to where it was dropped.
                 if let Some(bag) = list(d, BAG_LIST) {
                     if let Some(moved) = bag.remove_cell_item(&**cell, false) {
                         bag.set_cell_item_at(&moved, cursor);
@@ -1808,7 +1835,7 @@ fn on_item_db_click(this: &dyn Window, cell: &dyn Window) {
         return;
     }
     if d.trade.borrow().is_some() {
-        // CUIActorMenu::OnItemDbClick in the trade: onto the table and back.
+        // `CUIActorMenu::OnItemDbClick` in the trade: onto the table and back.
         match from {
             ACTOR_TRADE_BAG_LIST => {
                 to_actor_trade(this, &item);
@@ -1828,7 +1855,7 @@ fn on_item_db_click(this: &dyn Window, cell: &dyn Window) {
                 d.dirty.set(true);
                 return;
             }
-            // a worn thing goes to the backpack, below
+            // A worn thing goes to the backpack, below.
             _ => {}
         }
     }
@@ -1841,8 +1868,8 @@ fn on_item_db_click(this: &dyn Window, cell: &dyn Window) {
         return;
     }
     if from == BAG_LIST {
-        // CUIActorMenu::OnItemDbClick: food is eaten; what has a slot goes there; artefacts to
-        // the belt.
+        // `CUIActorMenu::OnItemDbClick`: food is eaten, what has a slot goes there, and
+        // artefacts go to the belt.
         if info.kind == ItemKind::Eatable {
             use_item(this, &item);
         } else if info.slot != NO_SLOT {
@@ -1880,7 +1907,8 @@ fn show_properties(this: &dyn Window, cell: &dyn Window) {
         item.borrow().place == Place::Slot,
         item.borrow().place == Place::Belt,
     );
-    // CUIActorMenu::ActivatePropertiesBox: the item's possible moves, use and drop.
+    // `CUIActorMenu::ActivatePropertiesBox`: the item's possible moves, use and
+    // drop.
     let to_or_from = if in_slot {
         msg::INVENTORY_TO_BAG_ACTION
     } else {
@@ -2019,7 +2047,8 @@ fn update_info(this: &dyn Window) {
     }
     let search = d.search.borrow().clone();
     if let Some(search) = search {
-        // UpdateDeadBodyBag: what their things weigh; the partner's character info.
+        // `UpdateDeadBodyBag`: what their things weigh, and the partner's character
+        // info.
         let mut total = 0.0f32;
         for i in search.items() {
             total += i.borrow().weight();
@@ -2087,7 +2116,7 @@ fn update_info(this: &dyn Window) {
         }
     }
 
-    // ui_actor_state_wnd::UpdateActorInfo.
+    // `ui_actor_state_wnd::UpdateActorInfo`.
     let c = &actor.condition;
     if let Some(health) = part(&d.health_state) {
         health.set_progress_pos((c.health * 55.0).floor() / 55.0);
@@ -2175,13 +2204,14 @@ fn update_info(this: &dyn Window) {
     }
 }
 
-/// CUIActorMenu's methods that are not virtual.
+/// `CUIActorMenu`'s methods that are not virtual.
 pub trait ActorMenuExt: Window {
     fn am(&self) -> &ActorMenuData {
         menu(self.as_window())
     }
 
-    /// Builds it from actor_menu.xml (and actor_menu_item.xml). False if the file isn't there.
+    /// Builds it from actor_menu.xml (and actor_menu_item.xml). Returns false if
+    /// the file isn't there.
     fn init_actor_menu(&self) -> bool {
         let this = self.as_window();
         let d = self.am();
@@ -2219,7 +2249,7 @@ pub trait ActorMenuExt: Window {
             if let Some(icon) = part(&d.partner_icon) {
                 icon.set_stretch_texture(true);
             }
-            // CUICharacterInfo: a dead person's portrait is tinted (icon:deadbody).
+            // `CUICharacterInfo`: a dead person's portrait is tinted (icon:deadbody).
             if xml.navigate_to_node("icon:deadbody", 0).is_some() {
                 let c = |name: &str| xml.read_attrib_int("icon:deadbody", 0, name, 255) as u32;
                 d.partner_dead_color
@@ -2227,7 +2257,7 @@ pub trait ActorMenuExt: Window {
             }
         }
 
-        // The slots' highlights (shown while an item for them is dragged).
+        // The slots' highlights, shown while an item for them is dragged.
         let mut highlights: [Option<Wnd>; LIST_COUNT] = Default::default();
         highlights[PISTOL_LIST] = xml_init::create_static(xml, "inv_slot2_highlight", me, 0);
         highlights[AUTOMATIC_LIST] = xml_init::create_static(xml, "inv_slot3_highlight", me, 0);
@@ -2241,7 +2271,7 @@ pub trait ActorMenuExt: Window {
         highlight_dx[BELT_LIST] = xml.read_attrib_flt("artefact_slot_highlight", 0, "dx", 0.0);
         for h in highlights.iter().flatten() {
             h.show(false);
-            // the list draws it, under its cells
+            // The list draws it, under its cells.
             h.set_custom_draw(true);
         }
 
@@ -2312,7 +2342,8 @@ pub trait ActorMenuExt: Window {
             xml_init::create_static(xml, "partner_weight_caption", me, 0);
         *d.partner_weight.borrow_mut() = xml_init::create_static(xml, "partner_weight", me, 0);
         *d.take_all_button.borrow_mut() = xml_init::create_3t_button(xml, "takeall_button", me, 0);
-        // The trade window: the partner's money, the two bars (CUITradeBar) and the buttons.
+        // The trade window: the partner's money, the two bars (`CUITradeBar`) and the
+        // buttons.
         *d.partner_money.borrow_mut() = xml_init::create_static(xml, "partner_money_static", me, 0);
         let bar = |node: &str, out: &TradeBar| {
             *out.wnd.borrow_mut() = xml_init::create_static(xml, node, me, 0);
@@ -2328,7 +2359,7 @@ pub trait ActorMenuExt: Window {
         *d.buy_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_buy_button", me, 0);
         *d.sell_button.borrow_mut() = xml_init::create_3t_button(xml, "trade_sell_button", me, 0);
 
-        // ui_actor_state_wnd
+        // `ui_actor_state_wnd`.
         if let Some(state) = xml_init::create_window(xml, "actor_state_info", me) {
             let _scope = XmlScope::new(xml, xml.navigate_to_node("actor_state_info", 0));
             let state = Some(&*state);
@@ -2375,7 +2406,7 @@ pub trait ActorMenuExt: Window {
             }
         }
 
-        // Sounds (InitSounds).
+        // Sounds (`InitSounds`).
         init_sounds(d, xml);
         init_common(this, xml);
         true
@@ -2386,7 +2417,7 @@ pub trait ActorMenuExt: Window {
         self.update_contents();
     }
 
-    /// The lists again from the actor's inventory (after it changed outside).
+    /// Makes the lists again from the actor's inventory, after it changed outside.
     fn update_contents(&self) {
         let this = self.as_window();
         let d = self.am();
@@ -2426,13 +2457,13 @@ pub trait ActorMenuExt: Window {
         for i in &belt {
             add_to_list(d, BELT_LIST, Some(i));
         }
-        // CUIActorMenu::InitInventoryContents: the ruck, the bigger items first
-        // (GreaterRoomInRuck).
+        // `CUIActorMenu::InitInventoryContents`: the ruck, with the bigger items first
+        // (`GreaterRoomInRuck`).
         sort_by_room(&mut ruck);
         let trade = d.trade.borrow().clone();
         if let Some(trade) = trade {
-            // InitTradeMode: the ruck in the trade's own list, what's offered on the table; what
-            // they won't take is red (ColorizeItem).
+            // `InitTradeMode`: the ruck in the trade's own list, and what's offered on the
+            // table. What they won't take is red (`ColorizeItem`).
             d.actor_offer
                 .borrow_mut()
                 .retain(|i| i.borrow().place == Place::Ruck);
@@ -2447,8 +2478,8 @@ pub trait ActorMenuExt: Window {
                     Some(i),
                 );
             }
-            // InitPartnerInventoryContents: their things, the bigger first, but for what's on
-            // the table.
+            // `InitPartnerInventoryContents`: their things, the bigger first, but for
+            // what's on the table.
             let mut theirs = trade.items();
             theirs.retain(|i| i.borrow().info.is_some());
             d.partner_offer
@@ -2493,7 +2524,7 @@ pub trait ActorMenuExt: Window {
                 add_to_list(d, BAG_LIST, Some(i));
             }
         }
-        // InitDeadBodySearchMode: their things, the bigger first too.
+        // `InitDeadBodySearchMode`: their things, the bigger first too.
         let search = d.search.borrow().clone();
         if let Some(search) = search {
             let mut theirs = search.items();
@@ -2529,7 +2560,8 @@ pub trait ActorMenuExt: Window {
                     helmet.ddl().max_capacity.get()
                 });
             }
-            // The quick slots: one cell each, the first item of the section (its count shown).
+            // The quick slots: one cell each, with the first item of the section (its count
+            // shown).
             if let Some(quick) = list(d, QUICK_LIST) {
                 for q in 0..4 {
                     let Some(item) = actor.quick_slot_item(q) else {
@@ -2562,7 +2594,8 @@ pub trait ActorMenuExt: Window {
         update_info(this);
     }
 
-    /// The search window on a body or a box (set before it's shown); `None`: the inventory.
+    /// Sets the search window on a body or a box, before it's shown (`None` for the
+    /// inventory).
     fn set_search(&self, partner: Option<Rc<dyn SearchPartner>>) {
         let this = self.as_window();
         let d = self.am();
@@ -2586,7 +2619,8 @@ pub trait ActorMenuExt: Window {
         self.am().search.borrow().clone()
     }
 
-    /// The trade window with a trader (set before it's shown); `None`: the inventory.
+    /// Sets the trade window with a trader, before it's shown (`None` for the
+    /// inventory).
     fn set_trade(&self, partner: Option<Rc<dyn TradePartner>>) {
         let this = self.as_window();
         let d = self.am();
@@ -2637,7 +2671,7 @@ pub fn actor_menu_send_message(
         is_part(sender, &d.sell_button),
     );
     if (buy || sell) && clicked {
-        // (Shadow of Chernobyl's one button makes the whole deal.)
+        // Shadow of Chernobyl's one button makes the whole deal.
         perform_trade(this, buy || d.soc_layout.get(), sell || d.soc_layout.get());
         return;
     }
@@ -2678,7 +2712,7 @@ pub fn actor_menu_send_message(
                     d.focus_time.set(with_ui(|ui| ui.time_ms).unwrap_or(0));
                 }
             }
-            // an item's other events stop here
+            // An item's other events stop here.
             _ => {}
         }
         return;
@@ -2706,7 +2740,8 @@ pub fn actor_menu_show(this: &dyn Window, show: bool) {
 
 pub fn actor_menu_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i32) -> bool {
     let d = menu(this);
-    // An item being dragged follows the mouse; let go, it lands on the list under it.
+    // An item being dragged follows the mouse, and when let go, it lands on the
+    // list under it.
     if let Some(dragged) = drag_item() {
         // The lists of this mode only (the trash and their list lie over each other).
         let candidates: Vec<Wnd> = d
@@ -2751,7 +2786,7 @@ pub fn actor_menu_on_keyboard_action(this: &dyn Window, dik: i32, keyboard_actio
     if let Some(properties) = part(&d.properties).filter(|p| p.is_shown()) {
         return properties.on_keyboard_action(dik, keyboard_action);
     }
-    // The inventory key or Escape closes it (CUIActorMenu::OnKeyboardAction).
+    // The inventory key or Escape closes it (`CUIActorMenu::OnKeyboardAction`).
     if keyboard_action == msg::WINDOW_KEY_PRESSED
         && (dik == key_code_from_name("kESCAPE")
             || (d.inventory_key.get() != 0 && dik == d.inventory_key.get()))
@@ -2816,7 +2851,7 @@ pub fn actor_menu_update(this: &dyn Window) {
         if shown && !item_info.is_shown() {
             let cursor = clock.map_or_else(Vec2::default, |c| c.1);
             item_info.set_info_item(focused.as_ref());
-            // Next to the cursor, inside the screen (fit_in_rect).
+            // Next to the cursor, inside the screen (`fit_in_rect`).
             let mut pos = Vec2::new(cursor.x + 20.0, cursor.y + 20.0);
             if pos.x + item_info.get_width() > BASE_WIDTH {
                 pos.x = cursor.x - item_info.get_width() - 10.0;
@@ -2841,8 +2876,8 @@ pub fn actor_menu_draw(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIActorMenu: the inventory window; with a partner the search window or the trade window
-    /// (mmInventory, mmDeadBodySearch and mmTrade).
+    /// `CUIActorMenu`: the inventory window, or with a partner, the search window
+    /// or the trade window (`mmInventory`, `mmDeadBodySearch` and `mmTrade`).
     pub struct ActorMenu { dlg: DialogWndData, am: ActorMenuData }
     show => actor_menu_show,
     update => actor_menu_update,
@@ -3030,8 +3065,8 @@ mod tests {
         (ctx, catalogue, actor)
     }
 
-    /// As the mouse sends it, a frame after it moved there: a click, and the second as a double
-    /// click.
+    /// Clicks as the mouse sends it, a frame after it moved there, with the second
+    /// as a double click.
     fn click(ctx: &UiRef, menu: &Wnd, x: f32, y: f32, twice: bool) {
         ctx.borrow_mut().cursor = Vec2::new(x, y);
         menu.update();
@@ -3049,7 +3084,8 @@ mod tests {
 
     #[test]
     fn a_body_is_searched() {
-        // The search window (CUIActorMenu's dead body search mode) on a layout of its own.
+        // The search window (`CUIActorMenu`'s dead body search mode), on a layout of
+        // its own.
         let layout: &'static str = format!(
             "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><left_background x=\"0\" y=\"0\" width=\"330\" height=\"768\"/>\
                  <partner_ch_info x=\"11\" y=\"10\" width=\"321\" height=\"89\"><name_static x=\"10\" y=\"18\" width=\"140\" height=\"16\"/>\
@@ -3091,8 +3127,8 @@ mod tests {
                 && part(&d.partner_icon).unwrap().get_texture_color() == 0xCDFF_A0A0,
             "a dead person's name, the portrait tinted"
         );
-        // Their list: the box of rounds first (by section), then the medkit; a double click
-        // takes one.
+        // Their list: the box of rounds first (by section), then the medkit. A double
+        // click takes one.
         click(&ctx, &menu, 40.0, 139.0, true);
         assert!(
             body.sections() == ["medkit"] && count() == before + 1 && has("ammo_9x18"),
@@ -3104,7 +3140,7 @@ mod tests {
             body.held.borrow().len() == 2 && count() == before && !has("ammo_9x18"),
             "a double click in the backpack gives it to them"
         );
-        // A quest item stays with the actor (ToDeadBodyBag).
+        // A quest item stays with the actor (`ToDeadBodyBag`).
         actor.borrow_mut().inventory.add("quest_papers", false);
         menu.update_contents();
         click(&ctx, &menu, 722.0, 139.0, true);
@@ -3126,7 +3162,8 @@ mod tests {
             body.held.borrow().is_empty() && count() == carried,
             "nothing goes to someone who takes nothing"
         );
-        // Two events of one frame on one cell: the second finds its item gone and leaves it.
+        // Two events of one frame on one cell: the second finds its item gone, and
+        // leaves it.
         body.takes.set(true);
         ctx.borrow_mut().cursor = Vec2::new(722.0, 139.0);
         menu.update();
@@ -3177,7 +3214,7 @@ mod tests {
 
     #[test]
     fn a_trader_buys_and_sells() {
-        // The trade window (CUIActorMenu's trade mode) on a layout of its own.
+        // The trade window (`CUIActorMenu`'s trade mode), on a layout of its own.
         let layout: &'static str = format!(
                 "<w><main x=\"0\" y=\"0\" width=\"1024\" height=\"768\"/><partner_money_static x=\"66\" y=\"75\" width=\"130\" height=\"22\"/>\
                  <left_delimiter x=\"0\" y=\"226\" width=\"341\" height=\"163\"><trade_price x=\"207\" y=\"74\" width=\"16\" height=\"16\"/><trade_weight_max x=\"257\" y=\"74\" width=\"50\" height=\"16\"/></left_delimiter>\
@@ -3227,7 +3264,7 @@ mod tests {
             "the trade opens"
         );
         assert_eq!(part(&d.partner_money).unwrap().get_text(), "500 RU");
-        // Their box of rounds onto the table: 120 asked, the actor has 100.
+        // Their box of rounds onto the table: 120 asked, and the actor has 100.
         click(&ctx, &menu, 41.0, 360.0, true);
         assert_eq!(part(&d.partner_bar.price).unwrap().get_text(), "120 RU");
         click(&ctx, &menu, 80.0, 308.0, false);
@@ -3237,7 +3274,7 @@ mod tests {
                 && money() == 100,
             "no deal without the money, and it says so"
         );
-        // The actor's bread isn't bought; the medkit is, for 50.
+        // The actor's bread isn't bought, and the medkit is, for 50.
         click(&ctx, &menu, 723.0, 360.0, true);
         click(&ctx, &menu, 760.0, 308.0, false);
         assert_eq!(
@@ -3255,7 +3292,7 @@ mod tests {
                 && has("bread"),
             "Sell sells what's on the actor's side of the table"
         );
-        // The rounds are still on the table: now there's the money.
+        // The rounds are still on the table, and now there's the money.
         click(&ctx, &menu, 80.0, 308.0, false);
         assert!(
             trader.deals.get() == 2

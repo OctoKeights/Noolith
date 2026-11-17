@@ -1,9 +1,12 @@
-//! The engine's script API as the game itself lists it (the port of
-//! `Source/NoolithScript/Private/Core/Catalogue.cpp`): gamedata\scripts\lua_help.script, written
-//! by the original engine, names every class, constant and function it exports to Lua. Whatever
-//! isn't ported yet becomes a placeholder: classes the scripts can derive from and create, their
-//! constants with the game's values, and functions that report themselves by name when called
-//! (`Core::missing_api`) and return nil. As the port grows, real exports replace them.
+//! The engine's script API as the game itself lists it, the port of
+//! `Source/NoolithScript/Private/Core/Catalogue.cpp`.
+//! gamedata\scripts\lua_help.script, written by the original engine, names
+//! every class, constant and function it exports to Lua.
+//!
+//! Whatever isn't ported yet becomes a placeholder: classes the scripts can
+//! derive from and create, their constants with the game's values, and
+//! functions that report themselves by name when called (`Core::missing_api`)
+//! and return nil. As the port grows, real exports replace them.
 
 use crate::engine::{Core, LogLevel};
 use crate::state::{Lua, Stack};
@@ -20,11 +23,11 @@ pub struct CatalogueClass {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Catalogue {
     pub classes: Vec<CatalogueClass>,
-    /// "" = global functions
+    /// "" for the global functions.
     pub namespaces: BTreeMap<String, Vec<String>>,
 }
 
-/// C's isspace.
+/// C's `isspace`.
 fn is_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\u{b}' | '\u{c}' | '\r')
 }
@@ -39,7 +42,7 @@ fn is_identifier(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The name of a `function name(...)` line.
+/// Returns the name of a `function name(...)` line.
 fn function_name(t: &str) -> &str {
     let rest = &t[9..];
     trim(rest.find('(').map_or(rest, |paren| &rest[..paren]))
@@ -52,8 +55,8 @@ pub fn parse(text: &str) -> Catalogue {
     let mut in_namespaces = false;
     for line in text.split('\n') {
         let t = trim(line);
-        // The original games write "C++ class x : y {" ... "};"; Anomaly's file "class x : y {"
-        // ... "}".
+        // The original games write "C++ class x : y {" ... "};", and Anomaly's file
+        // "class x : y {" ... "}".
         let cpp_class = t.starts_with("C++ class ");
         if cpp_class || (current.is_none() && t.starts_with("class ") && t.contains('{')) {
             let mut head = &t[if cpp_class { 10 } else { 6 }..];
@@ -76,8 +79,9 @@ pub fn parse(text: &str) -> Catalogue {
             }
             continue;
         }
-        // The original games: the global functions in "namespace  {" with the others nested in
-        // it. Anomaly's file: "global {" and each namespace on its own.
+        // The original games have the global functions in "namespace {", with the
+        // others nested in it. Anomaly's file has "global {", and each namespace on its
+        // own.
         let global = t.starts_with("global");
         if t.starts_with("namespace") || (current.is_none() && global && trim(&t[6..]) == "{") {
             in_namespaces = true;
@@ -139,11 +143,12 @@ fn quote(s: &str) -> String {
     format!("\"{s}\"")
 }
 
-/// Classes the engine exports that Call of Pripyat's lua_help.script (made before them) leaves
-/// out, with their bases as OpenXRay exports them.
+/// Classes the engine exports that Call of Pripyat's lua_help.script (made
+/// before them) leaves out, with their bases as OpenXRay exports them.
 const SUPPLEMENT: [[&str; 2]; 13] = [
     ["CGameObject", ""],
-    // Shadow of Chernobyl's lua_help.script leaves it out, its class registrator names it
+    // Shadow of Chernobyl's lua_help.script leaves it out, and its class
+    // registrator names it.
     ["CPhysicObject", "CGameObject"],
     ["CHelmet", "CGameObject"],
     ["CSimpleDetector", "CGameObject"],
@@ -158,22 +163,22 @@ const SUPPLEMENT: [[&str; 2]; 13] = [
     ["game_sv_Deathmatch", ""],
 ];
 
-/// `__noolith_has_member(class, name)`: a class has the member (an engine method or a script
-/// one).
+/// `__noolith_has_member(class, name)`: whether a class has the member (an
+/// engine method or a script one).
 fn has_member(stack: &mut Stack) -> Result<i32, String> {
     let has = unsafe { crate::class::has_member(stack.l) };
     stack.push_bool(has);
     Ok(1)
 }
 
-/// `__noolith_add_constant(class, name, value)`: a ported class gets one of the game's
-/// constants (game_object.enemy) it doesn't have yet.
+/// `__noolith_add_constant(class, name, value)`: gives a ported class one of
+/// the game's constants (`game_object.enemy`) it doesn't have yet.
 fn add_constant(stack: &mut Stack) -> Result<i32, String> {
     unsafe { crate::class::add_constant(stack.l) };
     Ok(0)
 }
 
-/// The two functions the placeholders' Lua uses.
+/// Registers the two functions the placeholders' Lua uses.
 pub(crate) fn register_helpers(lua: &mut Lua) {
     lua.register("__noolith_has_member", has_member);
     lua.register("__noolith_add_constant", add_constant);
@@ -187,7 +192,8 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
-    /// Classes, bases first (a script class derives from one base: the first that exists).
+    /// Defines a class, bases first. A script class derives from one base: the
+    /// first that exists.
     fn define(&mut self, c: &CatalogueClass) {
         if !self.done.insert(c.name.clone()) {
             return;
@@ -197,8 +203,8 @@ impl Writer<'_> {
         }
         let methods: BTreeSet<&String> = c.methods.iter().collect();
         if self.core.global_defined(&c.name) {
-            // A ported class: the methods it doesn't have yet become placeholders, and it gets
-            // the game's constants it doesn't have.
+            // A ported class: the methods it doesn't have yet become placeholders, and it
+            // gets the game's constants it doesn't have.
             self.lua += &format!("do local c = {}\n", c.name);
             for (name, value) in &c.constants {
                 self.lua += &format!("  __noolith_add_constant(c, {}, {})\n", quote(name), value);
@@ -223,8 +229,8 @@ impl Writer<'_> {
             self.lua += &format!(" ({base})");
         }
         self.lua += &format!("\ndo local c = {}\n", c.name);
-        // The constructor isn't ported; the base's runs (so an engine base, such as the server
-        // objects' cse_alife_dynamic_object, is made with the arguments).
+        // The constructor isn't ported, so the base's runs, and an engine base (such as
+        // the server objects' `cse_alife_dynamic_object`) is made with the arguments.
         self.lua += &format!(
             "  function c:__init(...) missing({})",
             quote(&format!("{}()", c.name))
@@ -237,7 +243,7 @@ impl Writer<'_> {
             self.lua += &format!("  c[{}] = {}\n", quote(name), value);
         }
         for m in methods {
-            // members the base has already (copied into the class) stay
+            // Members the base has already (copied into the class) stay.
             if m != "__init" {
                 self.lua += &format!("  if not __noolith_has_member(c, {}) then c[{}] = function(self, ...) missing({}) end end\n", quote(m), quote(m), quote(&format!("{}:{}", c.name, m)));
             }
@@ -247,8 +253,8 @@ impl Writer<'_> {
 }
 
 impl Core {
-    /// Engine::RegisterCatalogue: the placeholders for what the game's lua_help.script lists
-    /// and the engine doesn't have yet.
+    /// `Engine::RegisterCatalogue`: the placeholders for what the game's
+    /// lua_help.script lists and the engine doesn't have yet.
     pub fn register_catalogue(&self) {
         let Some(text) = self
             .host()

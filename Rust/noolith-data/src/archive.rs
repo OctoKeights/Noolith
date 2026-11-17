@@ -1,12 +1,14 @@
-//! Reader for X-Ray `.db` / `.xdb` archives, every S.T.A.L.K.E.R. edition (the port of
-//! `Converter/NoolithData/src/Archive.cpp`; OpenXRay `xrCore/LocatorAPI.cpp`).
+//! Reads X-Ray's `.db` and `.xdb` archives, of every S.T.A.L.K.E.R. edition.
+//! The port of `Converter/NoolithData/src/Archive.cpp` (OpenXRay
+//! `xrCore/LocatorAPI.cpp`).
 //!
-//! Layout: a sequence of chunks, each `{u32 id (bit 31 = compressed), u32 size, data}`.
-//! - chunk 666: optional ini header (`entry_point`, `auto_load`); absent in Shadow of
-//!   Chernobyl's original archives
-//! - chunk 0: file data
-//! - chunk 1: the file table, LZHuf-compressed; scrambled in Shadow of Chernobyl's original
-//!   archives
+//! The layout is a sequence of chunks, each `{u32 id (bit 31 = compressed), u32
+//! size, data}`:
+//! - Chunk 666: an optional ini header (`entry_point`, `auto_load`), absent in
+//!   Shadow of Chernobyl's original archives.
+//! - Chunk 0: the file data.
+//! - Chunk 1: the file table, LZHuf-compressed, and scrambled in Shadow of
+//!   Chernobyl's original archives.
 //!
 //! Files inside are stored raw or LZO1X-compressed.
 
@@ -20,7 +22,8 @@ use std::sync::Mutex;
 /// A file (or folder) in an archive's table.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ArchiveEntry {
-    /// Lower case, '\\' separators, relative to the archive's entry point. A game string.
+    /// Lower case, with '\\' separators, relative to the archive's entry point. A
+    /// game string.
     pub name: String,
     pub size_real: u32,
     pub size_compressed: u32,
@@ -67,8 +70,8 @@ pub struct Archive {
 const COMPRESSED_FLAG: u32 = 0x8000_0000;
 const HEADER_CHUNK: u32 = 666;
 const TABLE_CHUNK: u32 = 1;
-/// A real file table never expands more than about 15 times; the cap stops a wrong key decoding
-/// garbage.
+/// A real file table never expands more than about 15 times. The cap stops a
+/// wrong key decoding garbage.
 const MAX_TABLE_EXPANSION: u64 = 64;
 
 fn read_u16(p: &[u8]) -> u16 {
@@ -84,13 +87,14 @@ fn trim_value(text: &str) -> &str {
     text.trim_matches([' ', '\t', '\r', '\n', '"'])
 }
 
-/// Parses a decoded file table. `None` if it doesn't look like a valid table.
+/// Parses a decoded file table. Returns `None` if it doesn't look like a valid
+/// table.
 fn parse_table(table: &[u8], archive_size: u64) -> Option<Vec<ArchiveEntry>> {
     let mut entries = Vec::new();
     let mut o = 0usize;
     while o + 2 <= table.len() {
         let record_size = read_u16(&table[o..]) as usize;
-        // record: u32 size_real, u32 size_compr, u32 crc, name, u32 offset
+        // A record: u32 size_real, u32 size_compr, u32 crc, name and u32 offset.
         if record_size < 16 || o + 2 + record_size > table.len() {
             return None;
         }
@@ -132,8 +136,8 @@ impl Archive {
             .map_err(|_| format!("cannot open {shown}"))?
             .len();
 
-        // Like open_chunk (xrCore/LocatorAPI.cpp), find each chunk from the start of the file, so
-        // the header counts wherever it is.
+        // As `open_chunk` does (xrCore/LocatorAPI.cpp), each chunk is found from the
+        // start of the file, so the header counts wherever it is.
         let (mut header, mut table) = (Found::default(), Found::default());
         let mut pos = 0u64;
         while pos + 8 <= size && !(header.found && table.found) {
@@ -232,7 +236,7 @@ impl Archive {
         self.encoding
     }
 
-    /// The raw ini text of chunk 666, empty if absent.
+    /// Returns the raw ini text of chunk 666, or empty if it is absent.
     pub fn header_text(&self) -> &str {
         &self.header
     }
@@ -248,19 +252,22 @@ impl Archive {
         String::new()
     }
 
-    /// The header's `entry_point`, e.g. `$fs_root$\gamedata\`. Empty if absent.
+    /// Returns the header's `entry_point`, such as `$fs_root$\gamedata\`, or empty
+    /// if it is absent.
     pub fn entry_point(&self) -> String {
         self.header_value("entry_point")
     }
 
-    /// False when the header says `auto_load = false` (multiplayer map archives).
+    /// Returns false when the header says `auto_load = false` (multiplayer map
+    /// archives).
     pub fn auto_load(&self) -> bool {
         let value = lower(&self.header_value("auto_load"));
         value.is_empty() || value == "true" || value == "on" || value == "1"
     }
 
-    /// Reads and decompresses one file. The game never checks the CRC (`CLocatorAPI::r_open`), so
-    /// a mismatch doesn't fail: the second value says whether it matched.
+    /// Reads and decompresses one file. The game never checks the CRC
+    /// (`CLocatorAPI::r_open`), so a mismatch doesn't fail: the second value says
+    /// whether it matched.
     pub fn read(&self, entry: &ArchiveEntry) -> Result<(Vec<u8>, bool), String> {
         if entry.is_directory() {
             return Ok((Vec::new(), true));
@@ -286,8 +293,8 @@ impl Archive {
     }
 }
 
-/// True for file names X-Ray treats as archives (`*.db*`, `*.xdb*`), excluding Windows thumbnail
-/// caches.
+/// Returns true for file names X-Ray treats as archives (`*.db*`, `*.xdb*`),
+/// excluding Windows thumbnail caches.
 pub fn is_archive_file_name(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()).map(lower) else {
         return false;
@@ -365,7 +372,8 @@ mod tests {
             }
         );
         assert!(entries[1].is_directory() && !entries[0].is_directory());
-        // A file past the end of the archive, a cut record and an empty table aren't tables.
+        // A file past the end of the archive, a cut record and an empty table aren't
+        // tables.
         assert!(parse_table(&table, 40).is_none());
         assert!(parse_table(&table[..table.len() - 3], 1000).is_none());
         assert!(parse_table(&[], 1000).is_none());

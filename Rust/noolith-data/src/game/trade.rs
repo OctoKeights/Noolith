@@ -1,15 +1,19 @@
-//! X-Ray's trading terms (the port of `Converter/NoolithData/src/Game/Trade.cpp`; OpenXRay
-//! xrGame: CTradeFactors, CTradeActionParameters, CTradeParameters, CTrade::GetItemPrice): what
-//! a trader buys and sells and for how much of an item's cost, by the lists their scripts read
-//! (the trade ltx files' buy, sell and supply sections), and the price of an item between a
-//! trader and the player.
+//! X-Ray's trading terms. The port of
+//! `Converter/NoolithData/src/Game/Trade.cpp` (OpenXRay xrGame:
+//! `CTradeFactors`, `CTradeActionParameters`, `CTradeParameters` and
+//! `CTrade::GetItemPrice`).
+//!
+//! It has what a trader buys and sells, and for how much of an item's cost, by
+//! the lists their scripts read (the trade ltx files' buy, sell and supply
+//! sections), and the price of an item between a trader and the player.
 
 use crate::cpp::{max_f32, min_f32, to_int};
 use crate::ini::{get_item, item_count, Ini};
 use crate::text::{atof, clamp_f32};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// CTradeFactors: the part of an item's cost paid at the best and at the worst relation.
+/// `CTradeFactors`: the part of an item's cost paid at the best and at the
+/// worst relation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TradeFactors {
     pub friend_factor: f32,
@@ -25,8 +29,8 @@ impl Default for TradeFactors {
     }
 }
 
-/// CTradeActionParameters: the sections a trader deals in one way (buying or selling), with
-/// their factors.
+/// `CTradeActionParameters`: the sections a trader deals in one way (buying or
+/// selling), with their factors.
 #[derive(Clone, Debug, Default)]
 pub struct TradeAction {
     pub defaults: TradeFactors,
@@ -57,7 +61,7 @@ impl TradeAction {
         self.disabled.contains(section)
     }
 
-    /// The section's own factors, else the default ones.
+    /// Returns the section's own factors, or else the default ones.
     pub fn factors(&self, section: &str) -> &TradeFactors {
         self.enabled.get(section).unwrap_or(&self.defaults)
     }
@@ -66,13 +70,13 @@ impl TradeAction {
 /// Which way a trader deals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TradeDeal {
-    /// the trader buys (the player sells)
+    /// The trader buys (the player sells).
     Buy,
-    /// the trader sells (the player buys)
+    /// The trader sells (the player buys).
     Sell,
 }
 
-/// CTradeParameters: a trader's buying, selling and showing terms.
+/// `CTradeParameters`: a trader's buying, selling and showing terms.
 #[derive(Clone, Debug, Default)]
 pub struct TradeParameters {
     buy: TradeAction,
@@ -88,10 +92,12 @@ fn trade_setting(system: &Ini, line: &str, fallback: f32) -> f32 {
 }
 
 impl TradeParameters {
-    /// The game's default factors: system.ltx's [trade] *_price_factor_hostile and _friendly.
+    /// Reads the game's default factors: system.ltx's [trade]
+    /// `*_price_factor_hostile` and `_friendly`.
     pub fn load_defaults(&mut self, system: &Ini) {
-        // (sic) CTradeParameters' defaults take the hostile setting as the friend factor and the
-        // friendly one as the enemy factor; the price lies between the two either way.
+        // Sic: `CTradeParameters`' defaults take the hostile setting as the friend
+        // factor, and the friendly one as the enemy factor. The price lies between the
+        // two either way.
         self.buy.defaults = TradeFactors {
             friend_factor: trade_setting(system, "buy_price_factor_hostile", 1.0),
             enemy_factor: trade_setting(system, "buy_price_factor_friendly", 1.0),
@@ -102,9 +108,9 @@ impl TradeParameters {
         };
     }
 
-    /// buy_condition / sell_condition(ini, section): the lines "item = factor, factor" (an item
-    /// the game has; one factor counts for both) enable an item with its factors, "item" alone
-    /// forbids it.
+    /// `buy_condition` and `sell_condition(ini, section)`: the lines "item =
+    /// factor, factor" (an item the game has; one factor counts for both) enable an
+    /// item with its factors, and "item" alone forbids it.
     pub fn process(&mut self, deal: TradeDeal, ini: &Ini, section: &str, system: &Ini) {
         let terms = self.of_mut(deal);
         terms.clear();
@@ -135,7 +141,8 @@ impl TradeParameters {
         }
     }
 
-    /// show_condition(ini, section): the items named without a value aren't shown for sale.
+    /// `show_condition(ini, section)`: the items named without a value aren't shown
+    /// for sale.
     pub fn process_show(&mut self, ini: &Ini, section: &str) {
         self.hidden.clear();
         let Some(lines) = ini.find_section(section) else {
@@ -148,7 +155,8 @@ impl TradeParameters {
         }
     }
 
-    /// buy_condition / sell_condition(friend factor, enemy factor): the default factors.
+    /// `buy_condition` and `sell_condition(friend factor, enemy factor)`: the
+    /// default factors.
     pub fn set_defaults(&mut self, deal: TradeDeal, friend_factor: f32, enemy_factor: f32) {
         self.of_mut(deal).defaults = TradeFactors {
             friend_factor,
@@ -156,7 +164,7 @@ impl TradeParameters {
         };
     }
 
-    /// The trader deals in the section that way.
+    /// Returns whether the trader deals in the section that way.
     pub fn enabled(&self, deal: TradeDeal, section: &str) -> bool {
         let terms = self.of(deal);
         if terms.disabled(section) {
@@ -176,7 +184,7 @@ impl TradeParameters {
         !self.hidden.contains(section)
     }
 
-    /// The terms of one way of dealing.
+    /// Returns the terms of one way of dealing.
     pub fn of(&self, deal: TradeDeal) -> &TradeAction {
         match deal {
             TradeDeal::Buy => &self.buy,
@@ -192,13 +200,13 @@ impl TradeParameters {
     }
 }
 
-/// NO_GOODWILL: the two have no attitude to each other.
+/// `NO_GOODWILL`: the two have no attitude to each other.
 pub const NO_TRADE_GOODWILL: i32 = -2147483647;
 
-/// CTrade::GetItemPrice between a trader and the player: the item's cost by its condition, by
-/// the trader's factor for the deal (between its enemy and friend factors by the attitude,
-/// -1000..1000) and by the scripts' discount. 0 when the trader doesn't deal in the item that
-/// way.
+/// `CTrade::GetItemPrice` between a trader and the player: the item's cost by
+/// its condition, by the trader's factor for the deal (between its enemy and
+/// friend factors by the attitude, -1000..1000) and by the scripts' discount.
+/// Returns 0 when the trader doesn't deal in the item that way.
 pub fn trade_price(
     trader: &TradeParameters,
     deal: TradeDeal,
@@ -211,7 +219,8 @@ pub fn trade_price(
     if !trader.enabled(deal, section) {
         return 0;
     }
-    // A worn item is worth less; a broken one still a tenth's worth of its curve.
+    // A worn item is worth less, and a broken one still a tenth's worth of its
+    // curve.
     let condition_factor = (condition * 0.9 + 0.1).powf(0.75);
     let relation = if attitude == NO_TRADE_GOODWILL {
         0.0
@@ -238,7 +247,7 @@ mod tests {
     use super::*;
     use crate::ini::NoFiles;
 
-    /// `TestTrade` of the C++ tests.
+    /// The C++ tests' `TestTrade`.
     #[test]
     fn trade() {
         let system = Ini::parse(
@@ -259,8 +268,8 @@ mod tests {
         trader.process(TradeDeal::Buy, &lists, "buy", &system);
         trader.process(TradeDeal::Sell, &lists, "sell", &system);
         trader.process_show(&lists, "show");
-        // A list enables items with factors, forbids those named alone, and leaves the rest to
-        // the defaults.
+        // A list enables items with factors, forbids those named alone, and leaves the
+        // rest to the defaults.
         assert!(
             trader.enabled(TradeDeal::Buy, "medkit")
                 && !trader.enabled(TradeDeal::Buy, "vodka")
@@ -275,8 +284,8 @@ mod tests {
         // The items a show list names alone aren't shown.
         assert!(!trader.shown("vodka") && trader.shown("medkit") && trader.shown("bread"));
 
-        // medkit bought by the trader at 0.5 (friend) to 0.3 (enemy) of its 100: the price lies
-        // between the enemy's and the friend's factor by the attitude.
+        // A medkit bought by the trader at 0.5 (friend) to 0.3 (enemy) of its 100: the
+        // price lies between the enemy's and the friend's factor by the attitude.
         assert_eq!(
             trade_price(&trader, TradeDeal::Buy, "medkit", 100.0, 1.0, 1000, 1.0),
             50

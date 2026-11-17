@@ -1,20 +1,30 @@
-//! NoolithConverter: command-line front end for noolith-data (the port of
-//! `Converter/NoolithConverter/main.cpp`).
+//! NoolithConverter: the command-line front end for noolith-data, and the port
+//! of `Converter/NoolithConverter/main.cpp`.
 //!
 //! Commands:
-//!   detect                                 find installs (GOG, Steam, Epic)
-//!   identify <game-folder>                 show which game and edition a folder holds
-//!   archives <game-folder>                 list the archives and how each is stored
-//!   list     <game-folder> [pattern]       list the game's files after patches are applied
-//!   index    <out-dir> [game-folder...]    write a .tsv file index per install (default: all detected installs)
-//!   extract  <game-folder> <pattern> <out-dir>
-//!   verify   <game-folder> [pattern]       read every matching file and check its CRC
-//!   textures <game-folder> <out-dir> [pattern]   convert textures to .ntex + textures.json
-//!   convert  <game-folder> <out-dir> [options]   the full install-time conversion (see `usage`)
-//!   levels   <game-folder>                 list the levels in an install
 //!
-//! What it prints is what the C++ program prints, byte for byte (but for the seconds a run
-//! took), and it ends with the same exit code.
+//! ```text
+//! detect                     find installs (GOG, Steam, Epic)
+//! identify <game-folder>     show which game and edition a folder holds
+//! archives <game-folder>     list the archives and how each is stored
+//! list <game-folder> [pattern]
+//!                            list the game's files after patches are applied
+//! index <out-dir> [game-folder...]
+//!                            write a .tsv file index per install (by default,
+//!                            of every install found)
+//! extract <game-folder> <pattern> <out-dir>
+//!                            write the matching files to a folder
+//! verify <game-folder> [pattern]
+//!                            read every matching file and check its CRC
+//! textures <game-folder> <out-dir> [pattern]
+//!                            convert textures to .ntex and textures.json
+//! convert <game-folder> <out-dir> [options]
+//!                            the full install-time conversion (see `usage`)
+//! levels <game-folder>       list the levels in an install
+//! ```
+//!
+//! It prints what the C++ program prints, byte for byte (apart from the seconds
+//! a run took), and ends with the same exit code.
 
 use noolith_data::archive::Archive;
 use noolith_data::conversion::{
@@ -34,9 +44,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Instant;
 
-/// Text to print, as bytes. The C++ program writes the games' own names as their files have
-/// them (Windows-1251 or UTF-8) and the disk's names as UTF-8. Here a game string holds its
-/// bytes as chars, so each piece is added by its kind.
+/// Text to print, as bytes. The C++ program writes the games' own names as
+/// their files have them (Windows-1251 or UTF-8), and the disk's names as
+/// UTF-8. Here a game string holds its bytes as chars, so each piece is added
+/// by its kind.
 #[derive(Default)]
 struct Text(Vec<u8>);
 
@@ -45,19 +56,20 @@ impl Text {
         Text::default()
     }
 
-    /// Unicode text: this program's own words, and names from the disk.
+    /// Adds Unicode text: this program's own words, and names from the disk.
     fn s(mut self, text: &str) -> Text {
         self.0.extend_from_slice(text.as_bytes());
         self
     }
 
-    /// A game string: a game file's name, or what was typed on the command line.
+    /// Adds a game string: a game file's name, or what was typed on the command
+    /// line.
     fn g(mut self, text: &str) -> Text {
         self.0.extend_from_slice(&to_game_bytes(text));
         self
     }
 
-    /// An error's message, which is either: a game string unless it has a character no game
+    /// Adds an error's message: as a game string, unless it has a character no game
     /// string has (a name from the disk in another alphabet).
     fn m(self, text: &str) -> Text {
         if text.chars().all(|c| (c as u32) < 256) {
@@ -68,7 +80,8 @@ impl Text {
     }
 }
 
-/// The standard output, kept in a buffer (lists run to hundreds of thousands of lines).
+/// The standard output, kept in a buffer, as lists run to hundreds of thousands
+/// of lines.
 static OUT: LazyLock<Mutex<std::io::BufWriter<std::io::Stdout>>> =
     LazyLock::new(|| Mutex::new(std::io::BufWriter::new(std::io::stdout())));
 
@@ -86,7 +99,7 @@ fn flush() {
     let _ = lock(&OUT).flush();
 }
 
-/// To the standard error, after what was printed before it.
+/// Writes to the standard error, after what was printed before it.
 fn err(text: Text) {
     flush();
     let _ = std::io::stderr().write_all(&text.0);
@@ -131,7 +144,7 @@ fn describe(g: &GameInstall) -> String {
         s += &format!(" {}", g.patch);
     }
     if g.store != Store::Unknown {
-        // (a folder passed in by hand has no store to name)
+        // A folder given by hand has no store to name.
         s += &format!(" ({})", g.store.as_str());
     }
     s
@@ -142,8 +155,8 @@ fn require_install(folder: &str) -> Result<GameInstall, String> {
         .ok_or_else(|| format!("not a recognised S.T.A.L.K.E.R. install: {folder}"))
 }
 
-/// `std::filesystem::relative`: `path` as seen from `base`, both resolved first (a link is
-/// named by where it leads). Empty when either cannot be.
+/// `std::filesystem::relative`: `path` as seen from `base`, both resolved first
+/// (a link is named by where it leads). Empty when either cannot be.
 fn relative(path: &Path, base: &Path) -> PathBuf {
     match (std::fs::canonicalize(path), std::fs::canonicalize(base)) {
         (Ok(path), Ok(base)) => lexically_relative(&path, &base),
@@ -151,7 +164,8 @@ fn relative(path: &Path, base: &Path) -> PathBuf {
     }
 }
 
-/// Where a file comes from: its archive or its loose file, from the install's folder.
+/// Where a file comes from: its archive or its loose file, from the install's
+/// folder.
 fn source_of(vfs: &Vfs, f: &VfsFile) -> String {
     let path = match &f.source {
         VfsSource::Archive { archive, .. } => vfs.archives()[*archive].path(),
@@ -392,8 +406,8 @@ fn cmd_levels(folder: &str) -> Result<i32, String> {
     Ok(0)
 }
 
-/// `std::stoul` in base 10: spaces, a sign, then digits (what follows them is left alone). The
-/// error is the one the C++ build's library gives.
+/// `std::stoul` in base 10: spaces, a sign, then digits (what follows them is
+/// left alone). The error is the one the C++ build's library gives.
 fn stoul(text: &str) -> Result<u64, String> {
     let mut chars = text.chars().skip_while(|&c| is_space(c)).peekable();
     let negative = match chars.peek() {
@@ -551,8 +565,8 @@ fn run(args: &[String]) -> Result<i32, String> {
     }
 }
 
-/// The command line as game strings: its bytes where the system's text is bytes, its UTF-8
-/// elsewhere (as the C++ program takes it).
+/// The command line as game strings: its bytes where the system's text is
+/// bytes, and its UTF-8 elsewhere, as the C++ program takes it.
 fn arguments() -> Vec<String> {
     #[cfg(unix)]
     {
@@ -571,7 +585,7 @@ fn arguments() -> Vec<String> {
     }
 }
 
-/// The console is told that what is printed is UTF-8.
+/// Tells the console that what is printed is UTF-8.
 #[cfg(windows)]
 fn utf8_console() {
     #[link(name = "kernel32")]
@@ -579,7 +593,8 @@ fn utf8_console() {
         fn SetConsoleOutputCP(code_page: u32) -> i32;
     }
     const CP_UTF8: u32 = 65001;
-    // SAFETY: a call of the Windows API that takes a number and changes the console alone.
+    // SAFETY: a call of the Windows API that takes a number and changes only the
+    // console.
     unsafe {
         SetConsoleOutputCP(CP_UTF8);
     }
@@ -636,7 +651,8 @@ mod tests {
 
     #[test]
     fn text_by_its_kind() {
-        // A game string's chars are bytes; Unicode text is UTF-8; a message is told apart.
+        // A game string's chars are bytes, Unicode text is UTF-8, and a message is told
+        // apart.
         assert_eq!(Text::new().g("\u{f2}x").0, [0xf2, b'x']);
         assert_eq!(Text::new().s("\u{f2}x").0, [0xc3, 0xb2, b'x']);
         assert_eq!(Text::new().m("\u{f2}").0, [0xf2]);

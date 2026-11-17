@@ -1,8 +1,11 @@
-//! The graphics card's particle players through the C interface: the bookkeeping of
-//! FNoolithGpuParticles (Source/NoolithGpu/Private/NoolithGpuParticles.cpp, its FImpl) over
-//! noolith_data::particles_gpu's records. The front end keeps the buffers and runs the shaders;
-//! this says what goes into them each frame (tables, writes, commands, which emitters run) and
-//! how big they are. X-Ray space.
+//! The graphics card's particle players through the C interface: the
+//! bookkeeping of `FNoolithGpuParticles` (its `FImpl` in
+//! Source/NoolithGpu/Private/NoolithGpuParticles.cpp) over
+//! `noolith_data::particles_gpu`'s records.
+//!
+//! The front end keeps the buffers and runs the shaders. This part says what
+//! goes into them each frame (tables, writes, commands and which emitters run)
+//! and how big they are. X-Ray space.
 
 use crate::particles::{NoolithParticleLibrary, NoolithParticleRegion};
 use crate::{guard, NoolithStr};
@@ -25,7 +28,7 @@ struct Command {
     velocity: [f32; 3],
 }
 
-/// What a flush hands out, kept until the next.
+/// What a flush hands out, kept until the next flush.
 #[derive(Default)]
 struct FrameStore {
     defs: Vec<u32>,
@@ -51,15 +54,15 @@ struct State {
     writes: Vec<[u32; 4]>,
     commands: BTreeMap<u32, Command>,
     command_order: Vec<u32>,
-    /// in the order they were made
+    /// In the order they were made.
     live: Vec<ParticlePlayerLayout>,
-    /// in the order they were set
+    /// In the order they were set.
     regions: Vec<(u32, ParticleCollisionRegion)>,
     regions_dirty: bool,
     created: BTreeMap<u32, u64>,
     fresh: Vec<u32>,
     frame: u64,
-    /// the last player made's draw batches
+    /// The draw batches of the last player made.
     batches: Vec<NoolithGpuParticleBatch>,
     out: FrameStore,
 }
@@ -83,13 +86,14 @@ pub struct NoolithGpuParticles {
 /// A run of particle slots drawn with one effect's sprites.
 #[repr(C)]
 pub struct NoolithGpuParticleBatch {
-    /// the effect's index in the library
+    /// The effect's index in the library.
     pub def: u32,
     pub slot_first: u32,
     pub slots: u32,
-    /// its group item (0 for an effect)
+    /// Its group item (0 for an effect).
     pub item: u32,
-    /// 0 the item's effect, 1 on-play children, 2 on-birth, 3 on-death
+    /// 0 for the item's effect, 1 for on-play children, 2 for on-birth and 3 for
+    /// on-death.
     pub kind: u32,
 }
 
@@ -99,62 +103,64 @@ pub struct NoolithGpuParticlePlayer {
     pub player: u32,
     pub emitter_first: u32,
     pub emitter_count: u32,
-    /// the first ones: the items' (or the effect's)
+    /// The first emitters: the items' (or the effect's).
     pub main_emitters: u32,
     pub slot_first: u32,
     pub slot_count: u32,
-    /// some of its effects collide with the level: it wants a region
+    /// True if some of its effects collide with the level, so it wants a region.
     pub collides: bool,
-    /// they live in the handle until its next call that makes a player
+    /// They live in the handle until the handle's next call that makes a player.
     pub batches: *const NoolithGpuParticleBatch,
     pub batch_count: usize,
 }
 
-/// What to run this frame. The lists live in the handle until its next flush; a table that
-/// hasn't changed since the last flush is empty (has_tables, has_regions false).
+/// What to run this frame. The lists live in the handle until its next flush. A
+/// table that hasn't changed since the last flush is empty (`has_tables` or
+/// `has_regions` is false).
 #[repr(C)]
 pub struct NoolithGpuParticleFrame {
-    /// this frame's number (players made in it or after aren't reported yet)
+    /// This frame's number. Players made in it or after aren't reported yet.
     pub frame: u64,
     pub force_render: bool,
-    /// the library's tables, when it changed
+    /// The library's tables, when it changed.
     pub has_tables: bool,
     pub defs: *const u32,
     pub def_count: usize,
-    /// four dwords each
+    /// Four dwords each.
     pub actions: *const u32,
     pub action_count: usize,
     pub noise_perm: *const i32,
     pub noise_perm_count: usize,
-    /// four floats each
+    /// Four floats each.
     pub noise_grad: *const f32,
     pub noise_grad_count: usize,
-    /// the collision regions, when they changed
+    /// The collision regions, when they changed.
     pub has_regions: bool,
     pub regions: *const u32,
     pub region_count: usize,
-    /// two dwords each: first, count
+    /// Two dwords each: first and count.
     pub cells: *const u32,
     pub cell_count: usize,
     pub cell_tris: *const u32,
     pub cell_tri_count: usize,
-    /// four floats each (three a triangle)
+    /// Four floats each, three to a triangle.
     pub tris: *const f32,
     pub tri_count: usize,
-    /// the players to run, and their main and child emitters
+    /// The players to run, with their main and child emitters.
     pub players: *const u32,
     pub player_count: usize,
     pub effects: *const u32,
     pub effect_count: usize,
     pub children: *const u32,
     pub child_count: usize,
-    /// PlayerCS's commands: four dwords each, six a player
+    /// `PlayerCS`'s commands: four dwords each, six to a player.
     pub commands: *const u32,
     pub command_count: usize,
-    /// WriteCS's writes: buffer (NOOLITH_GPU_W_*), dword, value, 0; one a dword
+    /// `WriteCS`'s writes: buffer (`NOOLITH_GPU_W_*`), dword, value and 0, one to a
+    /// dword.
     pub writes: *const u32,
     pub write_count: usize,
-    /// how big the buffers have to be (records)
+    /// How big the buffers have to be, in records.
     pub emitters: u32,
     pub action_states: u32,
     pub slots: u32,
@@ -191,7 +197,7 @@ pub extern "C" fn noolith_gpu_particles_new() -> *mut NoolithGpuParticles {
 }
 
 /// # Safety
-/// `gpu` null or a handle from `noolith_gpu_particles_new`, not used again.
+/// `gpu` is null or a handle from `noolith_gpu_particles_new`, not used again.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_free(handle: *mut NoolithGpuParticles) {
     if !handle.is_null() {
@@ -199,10 +205,11 @@ pub unsafe extern "C" fn noolith_gpu_particles_free(handle: *mut NoolithGpuParti
     }
 }
 
-/// The library its players play (kept); its tables go up with the next flush when it changed.
+/// Sets the library its players play, and keeps it. Its tables go up with the
+/// next flush when it has changed.
 ///
 /// # Safety
-/// `gpu` a live handle; `library` a live handle or null.
+/// `gpu` is a live handle; `library` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_set_library(
     handle: *const NoolithGpuParticles,
@@ -224,12 +231,12 @@ pub unsafe extern "C" fn noolith_gpu_particles_set_library(
     })
 }
 
-/// A player for an effect or a group: its records' ranges and the writes that set them up
-/// (they go with the next flush). False (and why) if there is no library or no such effect or
-/// group.
+/// Makes a player for an effect or a group: its records' ranges and the writes
+/// that set them up, which go with the next flush. Returns false, with the
+/// reason, if there is no library or no such effect or group.
 ///
 /// # Safety
-/// `gpu` a live handle; `name` as [`NoolithStr::bytes`]; `out` writable.
+/// `gpu` is a live handle; `name` as [`NoolithStr::bytes`]; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_create_player(
     handle: *const NoolithGpuParticles,
@@ -277,11 +284,11 @@ pub unsafe extern "C" fn noolith_gpu_particles_create_player(
     })
 }
 
-/// A player done with: its ranges go back (a new player that gets them writes all its
-/// records afresh), with its commands and region.
+/// Lets go of a player, with its commands and region. Its ranges go back, and a
+/// new player that gets them writes all its records afresh.
 ///
 /// # Safety
-/// `gpu` a live handle or null.
+/// `gpu` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_destroy_player(
     handle: *const NoolithGpuParticles,
@@ -315,11 +322,13 @@ pub unsafe extern "C" fn noolith_gpu_particles_destroy_player(
     })
 }
 
-/// A command for a player this frame (NOOLITH_GPU_CMD_* bits, merged with others this frame):
-/// ms with ON_FRAME, the X-Ray matrix and velocity with UPDATE_PARENT.
+/// Queues a command for a player this frame, as `NOOLITH_GPU_CMD_*` bits merged
+/// with the frame's others: ms with `ON_FRAME`, and the X-Ray matrix and
+/// velocity with `UPDATE_PARENT`.
 ///
 /// # Safety
-/// `gpu` a live handle; `matrix` sixteen readable floats or null; `velocity` three or null.
+/// `gpu` is a live handle; `matrix` is sixteen readable floats or null;
+/// `velocity` is three or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_command(
     handle: *const NoolithGpuParticles,
@@ -358,10 +367,11 @@ pub unsafe extern "C" fn noolith_gpu_particles_command(
     })
 }
 
-/// The level around a player that collides (copied); null takes it away.
+/// Sets the level around a player that collides, copied. Null takes it away.
 ///
 /// # Safety
-/// `gpu` a live handle; `region` null or as `noolith_particle_player_set_region`'s.
+/// `gpu` is a live handle; `region` is null or as
+/// `noolith_particle_player_set_region`'s.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_set_region(
     handle: *const NoolithGpuParticles,
@@ -400,11 +410,12 @@ pub unsafe extern "C" fn noolith_gpu_particles_set_region(
     })
 }
 
-/// The frame a player was made in (0: there is no such player): the graphics card's report of
-/// whether it is playing counts only from a later frame.
+/// Returns the frame a player was made in (0 if there is no such player). The
+/// graphics card's report of whether it is playing counts only from a later
+/// frame.
 ///
 /// # Safety
-/// `gpu` a live handle or null.
+/// `gpu` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_created_frame(
     handle: *const NoolithGpuParticles,
@@ -418,10 +429,11 @@ pub unsafe extern "C" fn noolith_gpu_particles_created_frame(
     })
 }
 
-/// The particle slots in use at most so far (the size of the render target's rows).
+/// Returns the most particle slots in use so far, the size of the render
+/// target's rows.
 ///
 /// # Safety
-/// `gpu` a live handle or null.
+/// `gpu` is a live handle or null.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_slot_count(
     handle: *const NoolithGpuParticles,
@@ -433,13 +445,14 @@ pub unsafe extern "C" fn noolith_gpu_particles_slot_count(
     })
 }
 
-/// This frame's work (FNoolithGpuParticles::Flush): the tables that changed, the players to
-/// run with their emitters, the commands, the writes (the last to each dword), the buffers'
-/// sizes; force_render runs every live player's emitters. False when there is nothing to run
-/// (only the report to read back).
+/// Gives this frame's work (`FNoolithGpuParticles::Flush`): the tables that
+/// changed, the players to run with their emitters, the commands, the writes
+/// (the last to each dword) and the buffers' sizes. `force_render` runs every
+/// live player's emitters. Returns false when there is nothing to run, only the
+/// report to read back.
 ///
 /// # Safety
-/// `gpu` a live handle; `out` writable.
+/// `gpu` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_gpu_particles_flush(
     handle: *const NoolithGpuParticles,
@@ -482,7 +495,7 @@ pub unsafe extern "C" fn noolith_gpu_particles_flush(
                     }
                 }
             }
-            // players that lost theirs
+            // Players that lost theirs.
             for l in &s.live {
                 if l.collides && !s.regions.iter().any(|(p, _)| *p == l.player) {
                     for e in 0..l.main_emitters {
@@ -546,7 +559,8 @@ pub unsafe extern "C" fn noolith_gpu_particles_flush(
             }
         }
         f.commands = packed;
-        // One write a dword (WriteCS runs them in parallel): the last one counts.
+        // One write to a dword, as `WriteCS` runs them in parallel: the last one
+        // counts.
         let mut last = std::collections::HashMap::with_capacity(s.writes.len());
         for (i, w) in s.writes.iter().enumerate() {
             last.insert((u64::from(w[0]) << 32) | u64::from(w[1]), i);

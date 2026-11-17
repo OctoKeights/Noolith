@@ -1,27 +1,30 @@
-//! X-Ray's UI windows (the port of `Converter/NoolithData/src/Ui/UiWindow.cpp`; OpenXRay
-//! xrUICore): CUIWindow with its tree, mouse and keyboard routing and messages, CUIWndCallback,
-//! CUIStatic with its texture (CUIStaticItem) and text (CUILines), and the buttons (CUIButton,
-//! CUI3tButton, CUICheckButton). Behaviour as the originals; drawing goes to the context's
-//! draw list.
+//! X-Ray's UI windows. The port of `Converter/NoolithData/src/Ui/UiWindow.cpp`
+//! (OpenXRay xrUICore): `CUIWindow` with its tree, mouse and keyboard routing
+//! and messages, `CUIWndCallback`, `CUIStatic` with its texture
+//! (`CUIStaticItem`) and text (`CUILines`), and the buttons (`CUIButton`,
+//! `CUI3tButton`, `CUICheckButton`). Their behaviour is the originals', and
+//! drawing goes to the context's draw list.
 //!
 //! How the C++ class tree is kept:
-//! - A window is an `Rc<dyn Window>` ([`Wnd`]) changed through `&self`: its state is in cells,
-//!   borrowed for a statement at a time, so a child may call back into the parent that is
-//!   calling it, as the C++ does with its plain pointers. The parent, the capturers and the
-//!   message target are weak; children are held by their parent.
-//! - [`Window`] has the virtual methods of the whole tree, each with the base class's code as
-//!   its body. A class's own code is free functions named for it (`button_on_mouse_action`)
-//!   that take the window as `&dyn Window`, so an override calls its base by name and a call
-//!   to a virtual method from base code reaches the most derived type. A concrete type says
-//!   which function each method it overrides goes to ([`window_type!`]).
-//! - A class's data is a struct (`StaticData`, `ButtonData`, ...) that every type of that
-//!   class has as a field, found by its type ([`data`]).
-//! - What is not virtual is in the extension traits ([`WindowExt`], [`StaticExt`], ...), which
-//!   every window has.
-//! - Where the C++ deletes a window, [`window_destroy`] does what its destructor does. A
-//!   window still held somewhere lives on, detached.
-//! - A window made by [`make`] knows its own `Rc`. Two windows are the same when their
-//!   numbers are ([`WindowBase::id`]).
+//! - A window is an `Rc<dyn Window>` ([`Wnd`]) changed through `&self`. Its
+//!   state is in cells, borrowed for a statement at a time, so a child may call
+//!   back into the parent that is calling it, as the C++ does with its plain
+//!   pointers. The parent, the capturers and the message target are weak, and
+//!   children are held by their parent.
+//! - [`Window`] has the virtual methods of the whole tree, each with the base
+//!   class's code as its body. A class's own code is free functions named for
+//!   it (`button_on_mouse_action`) that take the window as `&dyn Window`, so an
+//!   override calls its base by name, and a call to a virtual method from base
+//!   code reaches the most derived type. A concrete type says which function
+//!   each method it overrides goes to ([`window_type!`]).
+//! - A class's data is a struct (`StaticData`, `ButtonData`, ...) that every
+//!   type of that class has as a field, found by its type ([`data`]).
+//! - What is not virtual is in the extension traits ([`WindowExt`],
+//!   [`StaticExt`], ...), which every window has.
+//! - Where the C++ deletes a window, [`window_destroy`] does what its
+//!   destructor does. A window still held somewhere lives on, detached.
+//! - A window made by [`make`] knows its own `Rc`. Two windows are the same
+//!   when their numbers are ([`WindowBase::id`]).
 
 use crate::cpp::max_f32;
 use crate::text::{from_game_bytes, strtol, to_game_bytes};
@@ -35,7 +38,7 @@ use std::rc::{Rc, Weak};
 
 const DOUBLE_CLICK_MS: u32 = 250;
 
-/// EUIMessages (xrUICore/UIMessages.h), the values as OpenXRay has them.
+/// `EUIMessages` (xrUICore/UIMessages.h), with the values as OpenXRay has them.
 pub mod msg {
     pub const WINDOW_LBUTTON_DOWN: i32 = 0;
     pub const WINDOW_RBUTTON_DOWN: i32 = 1;
@@ -167,14 +170,14 @@ pub type WeakWnd = Weak<dyn Window>;
 pub type CallbackFunction = dyn Fn(Option<&dyn Window>, Option<&dyn Any>);
 
 struct Callback {
-    /// the control's number, for one added by the control
+    /// The control's number, for one added by the control.
     control: Option<u64>,
     control_name: String,
     msg: i32,
     function: Option<Rc<CallbackFunction>>,
 }
 
-/// CUIWndCallback: named events (control + message) with a function.
+/// `CUIWndCallback`: named events (control + message) with a function.
 #[derive(Default)]
 pub struct WndCallback {
     callbacks: RefCell<Vec<Callback>>,
@@ -204,9 +207,9 @@ impl WndCallback {
         });
     }
 
-    /// True if a callback matched: the first one for the event and the control (by the
-    /// control itself, or by window name when it was added by name). The callback may add
-    /// callbacks or raise events itself.
+    /// Returns true if a callback matched: the first one for the event and the
+    /// control (by the control itself, or by window name when it was added by
+    /// name). The callback may add callbacks or raise events itself.
     pub fn on_event(&self, sender: Option<&dyn Window>, msg: i32, data: Option<&dyn Any>) -> bool {
         let found = self.callbacks.borrow().iter().find_map(|c| {
             let matches = c.msg == msg
@@ -232,8 +235,8 @@ impl WndCallback {
     }
 }
 
-/// CUIWindow's own data: a rectangle in its parent's space with children drawn in order (the
-/// last on top).
+/// `CUIWindow`'s own data: a rectangle in its parent's space, with children
+/// drawn in order (the last on top).
 pub struct WindowBase {
     id: u64,
     me: RefCell<Option<WeakWnd>>,
@@ -254,8 +257,8 @@ pub struct WindowBase {
     pub custom_draw: Cell<bool>,
     pub last_click_time: Cell<u32>,
     pub focus_receive_time: Cell<u32>,
-    /// CUIOptionsItem: the console setting a control shows (<options_item entry group>), if
-    /// any.
+    /// `CUIOptionsItem`: the console setting a control shows (<options_item entry
+    /// group>), if any.
     pub option_entry: RefCell<String>,
     pub option_group: RefCell<String>,
 }
@@ -292,7 +295,7 @@ impl WindowBase {
         }
     }
 
-    /// The window's own number: what "the same window" compares.
+    /// Returns the window's own number, which "the same window" compares.
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -306,7 +309,7 @@ fn same(a: &Option<Wnd>, b: &dyn Window) -> bool {
     a.as_ref().is_some_and(|a| a.base().id == b.base().id)
 }
 
-/// A window of a type, shared, knowing itself.
+/// Makes a window of a type, shared, and knowing itself.
 pub fn make<T: Window>(window: T) -> Rc<T> {
     let window = Rc::new(window);
     let as_window: Wnd = window.clone();
@@ -314,8 +317,8 @@ pub fn make<T: Window>(window: T) -> Rc<T> {
     window
 }
 
-/// The data a class keeps in every window of it; panics for a window that is not of the class
-/// (the C++ would not compile).
+/// Returns the data a class keeps in every window of it. It panics for a window
+/// that is not of the class (the C++ would not compile).
 pub fn data<T: 'static>(this: &dyn Window) -> &T {
     this.class_data(TypeId::of::<T>())
         .and_then(|d| d.downcast_ref())
@@ -328,23 +331,24 @@ pub fn data<T: 'static>(this: &dyn Window) -> &T {
         })
 }
 
-/// The class's data if the window is of the class.
+/// Returns the class's data, if the window is of the class.
 pub fn try_data<T: 'static>(this: &dyn Window) -> Option<&T> {
     this.class_data(TypeId::of::<T>())
         .and_then(|d| d.downcast_ref())
 }
 
-/// CUIWindow and what derives from it: the virtual methods, each doing what CUIWindow does
-/// unless the type sends it elsewhere. Mouse events go to the topmost child under the cursor,
-/// and messages go up to the message target (the parent unless set).
+/// `CUIWindow` and what derives from it: the virtual methods, each doing what
+/// `CUIWindow` does unless the type sends it elsewhere. Mouse events go to the
+/// topmost child under the cursor, and messages go up to the message target
+/// (the parent unless set).
 pub trait Window: 'static {
     fn base(&self) -> &WindowBase;
     fn as_window(&self) -> &dyn Window;
     fn as_any(&self) -> &dyn Any;
-    /// The data of one of the type's classes, by the data's type.
+    /// Returns the data of one of the type's classes, by the data's type.
     fn class_data(&self, class: TypeId) -> Option<&dyn Any>;
 
-    // Geometry (UI units, local to the parent)
+    // Geometry (UI units, local to the parent).
     fn set_wnd_pos(&self, pos: Vec2) {
         window_set_wnd_pos(self.as_window(), pos)
     }
@@ -361,7 +365,7 @@ pub trait Window: 'static {
         window_set_height(self.as_window(), height)
     }
 
-    // Visibility
+    // Visibility.
     fn show(&self, show: bool) {
         window_show(self.as_window(), show)
     }
@@ -370,20 +374,20 @@ pub trait Window: 'static {
     }
 
     // The console setting a control shows.
-    /// console -> control
+    /// Console to control.
     fn set_current_opt_value(&self) {}
-    /// control -> backup
+    /// Control to backup.
     fn save_back_up_opt_value(&self) {}
-    /// control -> console
+    /// Control to console.
     fn save_opt_value(&self) {}
-    /// backup -> control
+    /// Backup to control.
     fn undo_opt_value(&self) {}
     fn is_changed_opt_value(&self) -> bool {
         false
     }
     fn on_options_message(&self, _message: &str) {}
 
-    // Each frame
+    // Each frame.
     fn update(&self) {
         window_update(self.as_window())
     }
@@ -391,7 +395,8 @@ pub trait Window: 'static {
         window_draw(self.as_window())
     }
 
-    // Input (coordinates local to this window, except at the root where they are UI space)
+    // Input (coordinates local to this window, except at the root, where they are
+    // UI space).
     fn on_mouse_action(&self, x: f32, y: f32, mouse_action: i32) -> bool {
         window_on_mouse_action(self.as_window(), x, y, mouse_action)
     }
@@ -417,12 +422,12 @@ pub trait Window: 'static {
     }
     fn on_mouse_capture_lost(&self) {}
 
-    // Messages
+    // Messages.
     fn send_message(&self, sender: Option<&dyn Window>, msg: i32, data: Option<&dyn Any>) {
         window_send_message(self.as_window(), sender, msg, data)
     }
 
-    // CUIStatic's
+    // `CUIStatic`'s.
     fn draw_texture(&self) {
         static_draw_texture(self.as_window())
     }
@@ -430,17 +435,17 @@ pub trait Window: 'static {
         static_draw_text(self.as_window())
     }
 
-    // CUIButton's
+    // `CUIButton`'s.
     fn on_click(&self) {
         button_on_click(self.as_window())
     }
 
-    // CUIScrollView's
+    // `CUIScrollView`'s.
     fn set_selected(&self, w: Option<&dyn Window>) {
         crate::ui::controls::scroll_view_set_selected(self.as_window(), w)
     }
 
-    // CUIDialogWnd's
+    // `CUIDialogWnd`'s.
     fn stop_any_move(&self) -> bool {
         true
     }
@@ -457,29 +462,32 @@ pub trait Window: 'static {
         true
     }
 
-    // CUICellItem's
-    /// Two items group when this says so.
+    // `CUICellItem`'s.
+    /// Returns whether two items group.
     fn equal_to(&self, other: Option<&dyn Window>) -> bool {
         crate::ui::drag_drop::cell_item_equal_to(self.as_window(), other)
     }
-    /// The count text ("x3"), or a type's own.
+    /// Updates the count text ("x3"), or a type's own.
     fn update_item_text(&self) {
         crate::ui::drag_drop::cell_item_update_item_text(self.as_window())
     }
-    /// The condition bar's fill (0..1), or a negative value for none.
+    /// Returns the condition bar's fill (0..1), or a negative value for none.
     fn condition_value(&self) -> f32 {
         -1.0
     }
-    /// Draws the icon at a rectangle (UI units), turned a quarter for vertical lists.
+    /// Draws the icon at a rectangle (UI units), turned a quarter for vertical
+    /// lists.
     fn draw_icon(&self, rect: &Rect, turned: bool, color: Color) {
         crate::ui::drag_drop::cell_item_draw_icon(self.as_window(), rect, turned, color)
     }
 
-    /// What the class's destructor does before CUIWindow's (see [`window_destroy`]).
+    /// Does what the class's destructor does before `CUIWindow`'s (see
+    /// [`window_destroy`]).
     fn on_destroy(&self) {}
 }
 
-/// One overridden method of a window type: the method's name and the function it goes to.
+/// One overridden method of a window type: the method's name, and the function
+/// it goes to.
 #[macro_export]
 macro_rules! window_override {
     (set_wnd_pos, $f:path) => {
@@ -694,8 +702,9 @@ macro_rules! window_override {
     };
 }
 
-/// A window type: its classes' data as fields beside the window's own (`base`), and the
-/// function each method it overrides goes to, its base classes' overrides among them.
+/// A window type: its classes' data as fields beside the window's own (`base`),
+/// and the function each method it overrides goes to, its base classes'
+/// overrides among them.
 ///
 /// ```ignore
 /// window_type! {
@@ -736,9 +745,9 @@ macro_rules! window_type {
     };
 }
 
-/// CUIWindow's methods that are not virtual. Every window has them.
+/// `CUIWindow`'s methods that are not virtual. Every window has them.
 pub trait WindowExt: Window {
-    /// The window's own `Rc`. Panics for a window not made by [`make`].
+    /// Returns the window's own `Rc`. It panics for a window not made by [`make`].
     fn rc(&self) -> Wnd {
         upgrade(&self.base().me).expect("a window made by ui::window::make")
     }
@@ -747,7 +756,7 @@ pub trait WindowExt: Window {
         self.base().id == other.base().id
     }
 
-    // Tree
+    // Tree.
     fn attach_child(&self, child: &Wnd) {
         if self.is_child(&**child) {
             return;
@@ -756,7 +765,7 @@ pub trait WindowExt: Window {
         self.base().children.borrow_mut().push(child.clone());
     }
 
-    /// Takes the child out; one that is auto-delete is destroyed.
+    /// Takes the child out. One that is auto-delete is destroyed.
     fn detach_child(&self, child: &dyn Window) {
         let b = self.base();
         if same(&upgrade(&b.mouse_capturer), child) {
@@ -797,7 +806,7 @@ pub trait WindowExt: Window {
             .any(|c| c.base().id == child.base().id)
     }
 
-    /// This window or the first under it of that name.
+    /// Returns this window, or the first under it, of that name.
     fn find_child(&self, name: &str) -> Option<Wnd> {
         if *self.base().window_name.borrow() == name {
             return Some(self.rc());
@@ -813,7 +822,7 @@ pub trait WindowExt: Window {
         *self.base().parent.borrow_mut() = parent.map(|p| Rc::downgrade(&p.rc()));
     }
 
-    /// The children as they are now.
+    /// Returns the children, as they are now.
     fn children(&self) -> Vec<Wnd> {
         self.base().children.borrow().clone()
     }
@@ -826,7 +835,7 @@ pub trait WindowExt: Window {
         self.base().auto_delete.get()
     }
 
-    // Geometry
+    // Geometry.
     fn get_wnd_pos(&self) -> Vec2 {
         self.base().wnd_pos.get()
     }
@@ -843,7 +852,7 @@ pub trait WindowExt: Window {
         self.base().wnd_size.get().y
     }
 
-    /// With the alignment applied.
+    /// Returns the rectangle, with the alignment applied.
     fn get_wnd_rect(&self) -> Rect {
         let (pos, size) = (self.get_wnd_pos(), self.get_wnd_size());
         match self.base().alignment.get() {
@@ -885,7 +894,7 @@ pub trait WindowExt: Window {
         self.base().alignment.get()
     }
 
-    // Visibility
+    // Visibility.
     fn is_shown(&self) -> bool {
         self.base().show_me.get()
     }
@@ -928,8 +937,9 @@ pub trait WindowExt: Window {
         *self.base().window_name.borrow_mut() = name.to_string();
     }
 
-    // The console setting
-    /// Registers the control with the options manager for its group (AssignProps).
+    // The console setting.
+    /// Registers the control with the options manager for its group
+    /// (`AssignProps`).
     fn assign_option_props(&self, entry: &str, group: &str) {
         let b = self.base();
         if !b.option_group.borrow().is_empty() {
@@ -951,13 +961,14 @@ pub trait WindowExt: Window {
         self.base().option_group.borrow().clone()
     }
 
-    /// The console value of this control's entry, through the context's console.
+    /// Returns the console value of this control's entry, through the context's
+    /// console.
     fn get_opt_bool_value(&self) -> bool {
         let entry = self.option_entry();
         ui_console().is_some_and(|console| console.borrow().get_bool(&entry))
     }
 
-    /// The value with its least and greatest.
+    /// Returns the value with its least and greatest.
     fn get_opt_float_value(&self) -> (f32, f32, f32) {
         let entry = self.option_entry();
         ui_console().map_or((0.0, 0.0, 1.0), |console| {
@@ -982,12 +993,12 @@ pub trait WindowExt: Window {
         }
     }
 
-    /// local, the last seen
+    /// Local, and the last seen.
     fn get_cursor_pos(&self) -> Vec2 {
         self.base().cursor_pos.get()
     }
 
-    // Capture (routed down from the root)
+    // Capture (routed down from the root).
     fn set_capture(&self, child: Option<&dyn Window>, capture: bool) {
         if let Some(parent) = self.get_parent() {
             parent.set_capture(Some(self.as_window()), capture);
@@ -1042,12 +1053,12 @@ pub trait WindowExt: Window {
         }
     }
 
-    // Messages
+    // Messages.
     fn set_message_target(&self, target: Option<&dyn Window>) {
         *self.base().message_target.borrow_mut() = target.map(|t| Rc::downgrade(&t.rc()));
     }
 
-    /// The message target, or the parent when none is set.
+    /// Returns the message target, or the parent when none is set.
     fn get_message_target(&self) -> Option<Wnd> {
         upgrade(&self.base().message_target).or_else(|| self.get_parent())
     }
@@ -1059,7 +1070,8 @@ pub trait WindowExt: Window {
         }
     }
 
-    /// The deepest shown and enabled child under the cursor (GetChildMouseHandler), or this.
+    /// Returns the deepest shown and enabled child under the cursor
+    /// (`GetChildMouseHandler`), or this.
     fn get_current_mouse_handler(&self) -> Wnd {
         self.get_child_mouse_handler().unwrap_or_else(|| self.rc())
     }
@@ -1084,14 +1096,15 @@ pub trait WindowExt: Window {
 
 impl<T: Window + ?Sized> WindowExt for T {}
 
-/// The current context's console.
+/// Returns the current context's console.
 fn ui_console() -> Option<Rc<RefCell<crate::console::Console>>> {
     with_ui(|ui| ui.console.clone()).flatten()
 }
 
-/// What a window's destructor does: its class's own part first (`on_destroy`), then
-/// CUIWindow's: the window leaves the options manager, its parent (unless the parent is what
-/// destroys it) and its children.
+/// Does what a window's destructor does: its class's own part first
+/// (`on_destroy`), then `CUIWindow`'s, so the window leaves the options
+/// manager, its parent (unless the parent is what destroys it) and its
+/// children.
 pub fn window_destroy(this: &dyn Window) {
     this.on_destroy();
     let b = this.base();
@@ -1218,8 +1231,8 @@ pub fn window_on_mouse_action(this: &dyn Window, x: f32, y: f32, mouse_action: i
         }
         _ => {}
     }
-    // Children, topmost first; a child the cursor just left still gets the event (a pushed
-    // button released off it).
+    // Children, topmost first. A child the cursor just left still gets the event (a
+    // pushed button released off it).
     for w in this.children().iter().rev() {
         if !w.is_shown() {
             continue;
@@ -1279,7 +1292,7 @@ pub fn window_on_focus_lost(this: &dyn Window) {
     this.notify(msg::WINDOW_FOCUS_LOST);
 }
 
-/// CUIWindow::SendMessage: to every enabled child, recursively.
+/// `CUIWindow::SendMessage`: to every enabled child, recursively.
 pub fn window_send_message(
     this: &dyn Window,
     sender: Option<&dyn Window>,
@@ -1294,7 +1307,7 @@ pub fn window_send_message(
 }
 
 window_type! {
-    /// A plain CUIWindow.
+    /// A plain `CUIWindow`.
     pub struct PlainWindow {}
 }
 
@@ -1306,10 +1319,11 @@ impl PlainWindow {
     }
 }
 
-/// CUIOptionsManager: the controls that show console settings (<options_item entry group>),
-/// by group, so a dialog can read them all (SetCurrentValues), keep what they had
-/// (SaveBackupValues), write them back (SaveValues) or put them back (UndoGroup). What calls
-/// the controls is the free functions below, which take the group's controls out of the
+/// `CUIOptionsManager`: the controls that show console settings (<options_item
+/// entry group>), by group, so that a dialog can read them all
+/// (`SetCurrentValues`), keep what they had (`SaveBackupValues`), write them
+/// back (`SaveValues`) or put them back (`UndoGroup`). What calls the controls
+/// is the free functions below, which take the group's controls out of the
 /// context first.
 #[derive(Default)]
 pub struct OptionsManager {
@@ -1328,14 +1342,15 @@ impl OptionsManager {
         }
     }
 
-    /// Takes the window of that number out of every group (and windows that are no more).
+    /// Takes the window of that number out of every group (and windows that are no
+    /// more).
     pub fn unregister_item(&mut self, id: u64) {
         for items in self.groups.values_mut() {
             items.retain(|w| w.upgrade().is_some_and(|w| w.base().id != id));
         }
     }
 
-    /// The group's controls.
+    /// Returns the group's controls.
     pub fn items(&self, group: &str) -> Vec<Wnd> {
         self.groups.get(group).map_or_else(Vec::new, |items| {
             items.iter().filter_map(Weak::upgrade).collect()
@@ -1406,7 +1421,7 @@ pub enum Mirror {
     Both,
 }
 
-/// CUIStaticItem: a texture rectangle drawn at a position and size.
+/// `CUIStaticItem`: a texture rectangle drawn at a position and size.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StaticItem {
     pub additive: bool,
@@ -1417,8 +1432,9 @@ pub struct StaticItem {
 }
 
 impl StaticItem {
-    /// The texture: a description id ("ui_inGame2_slider") or a file ("ui\video_water_crop");
-    /// the shader is "hud\default" unless said. True if found.
+    /// Sets the texture: a description id ("ui_inGame2_slider") or a file
+    /// ("ui\video_water_crop"), with the shader "hud\default" unless said. Returns
+    /// true if it was found.
     pub fn init(&mut self, texture_name: &str, shader: &str) -> bool {
         self.additive = shader.contains("add");
         if let Some(info) = with_ui(|ui| ui.textures.find(texture_name).cloned()).flatten() {
@@ -1427,7 +1443,7 @@ impl StaticItem {
             self.valid_texture_rect = true;
             return true;
         }
-        // Not a description id: the name is the texture file itself, drawn whole.
+        // Not a description id, so the name is the texture file itself, drawn whole.
         self.texture = texture_name.to_string();
         self.valid_texture_rect = false;
         self.texture_rect = Rect::default();
@@ -1447,8 +1463,8 @@ impl StaticItem {
         self.valid_texture_rect = true;
     }
 
-    /// The rectangle's size (texels), or the texture's own size when the host knows it, or
-    /// 0,0.
+    /// Returns the rectangle's size (texels), or the texture's own size when the
+    /// host knows it, or 0,0.
     pub fn native_size(&self) -> Vec2 {
         if self.valid_texture_rect {
             return Vec2::new(self.texture_rect.width(), self.texture_rect.height());
@@ -1469,12 +1485,14 @@ impl StaticItem {
         !self.texture.is_empty()
     }
 
-    /// (A heading isn't drawn yet: the menu doesn't turn anything but the shniaga's wheels.)
+    /// Draws it. A heading isn't drawn yet, as the menu doesn't turn anything but
+    /// the shniaga's wheels.
     pub fn render(&self, pos: Vec2, size: Vec2, color: Color) {
         if self.texture.is_empty() || size.x <= 0.0 || size.y <= 0.0 {
             return;
         }
-        // The whole texture: the front end fills in the size (texels of 0,0,-1,-1 say "all").
+        // The whole texture: the front end fills in the size (texels of 0,0,-1,-1 say
+        // "all").
         let mut texels = if self.valid_texture_rect {
             self.texture_rect
         } else {
@@ -1519,8 +1537,8 @@ impl Line {
     }
 }
 
-/// CUILines: text in a window: alignment, colour, font, word wrap (complex mode), "\n" and %c
-/// colours.
+/// `CUILines`: text in a window, with alignment, colour, font, word wrap
+/// (complex mode), "\n" and %c colours.
 #[derive(Clone, Debug)]
 pub struct TextLines {
     text: String,
@@ -1638,8 +1656,8 @@ impl TextLines {
         self.wnd_size = s;
     }
 
-    /// "%c[a,r,g,b]" or "%c[name]" switch the colour; "%c[default]" goes back. "\n" (the two
-    /// characters) starts a new line.
+    /// "%c[a,r,g,b]" or "%c[name]" switch the colour, and "%c[default]" goes back.
+    /// "\n" (the two characters) starts a new line.
     fn parse_colors(&self, text: &str) -> Vec<Line> {
         let s = to_game_bytes(text);
         let mut out = vec![Line::default()];
@@ -1724,7 +1742,7 @@ impl TextLines {
             for part in &line.parts {
                 let mut start = 0;
                 while start < part.text.len() {
-                    // The next word with its trailing space.
+                    // The next word, with its trailing space.
                     let end = part.text[start..]
                         .find(' ')
                         .map_or(part.text.len(), |p| p + start + 1);
@@ -1809,7 +1827,7 @@ impl TextLines {
             VTextAlign::Top => {}
         }
         for line in &self.lines {
-            // The line's parts in a row, the whole line aligned around x.
+            // The line's parts in a row, with the whole line aligned around x.
             let width = line.width(&font);
             let mut px = match self.align {
                 TextAlign::Center => x - width / 2.0,
@@ -1839,7 +1857,8 @@ impl TextLines {
     }
 }
 
-/// Draws a font's text at a point in UI units (the font's own alignment around x).
+/// Draws a font's text at a point in UI units (with the font's own alignment
+/// around x).
 pub fn draw_text(font: &Font, utf8: &str, x: f32, y: f32, color: Color, align: TextAlign) {
     if !has_ui() || font.texture.is_empty() {
         return;
@@ -1877,7 +1896,7 @@ pub fn draw_text(font: &Font, utf8: &str, x: f32, y: f32, color: Color, align: T
     });
 }
 
-/// CUIStatic's data: a texture and text.
+/// `CUIStatic`'s data: a texture and text.
 pub struct StaticData {
     pub item: RefCell<StaticItem>,
     pub text_control: RefCell<Option<TextLines>>,
@@ -1908,7 +1927,8 @@ impl Default for StaticData {
     }
 }
 
-/// CUIStatic's methods that are not virtual, for the windows that are statics.
+/// `CUIStatic`'s methods that are not virtual, for the windows that are
+/// statics.
 pub trait StaticExt: Window {
     fn st(&self) -> &StaticData {
         data::<StaticData>(self.as_window())
@@ -1958,8 +1978,8 @@ pub trait StaticExt: Window {
         self.st().texture_enable.set(false);
     }
 
-    /// TextItemControl: what `f` makes of the static's text, which is made if it has none yet.
-    /// `f` must not call into a window.
+    /// `TextItemControl`: returns what `f` makes of the static's text, which is
+    /// made if it has none yet. `f` must not call into a window.
     fn with_text<R>(&self, f: impl FnOnce(&mut TextLines) -> R) -> R
     where
         Self: Sized,
@@ -1975,7 +1995,7 @@ pub trait StaticExt: Window {
         with_text_of(self.as_window(), |t| t.set_text(utf8));
     }
 
-    /// translated
+    /// Sets the text, translated.
     fn set_text_st(&self, string_id: &str) {
         let text =
             with_ui(|ui| ui.strings.translate(string_id)).unwrap_or_else(|| string_id.to_string());
@@ -2077,7 +2097,8 @@ pub trait StaticExt: Window {
 
 impl<T: Window + ?Sized> StaticExt for T {}
 
-/// TextItemControl for a window that may not be sized: see [`StaticExt::with_text`].
+/// `TextItemControl` for a window that may not be sized: see
+/// [`StaticExt::with_text`].
 pub fn with_text_of<R>(this: &dyn Window, f: impl FnOnce(&mut TextLines) -> R) -> R {
     let st = data::<StaticData>(this);
     let mut control = st.text_control.borrow_mut();
@@ -2132,7 +2153,7 @@ pub fn static_draw_text(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIStatic: a window with a texture and text.
+    /// `CUIStatic`: a window with a texture and text.
     pub struct Static { st: StaticData }
     draw => static_draw,
 }
@@ -2154,7 +2175,7 @@ pub enum ButtonState {
     Up,
 }
 
-/// CUIButton's data.
+/// `CUIButton`'s data.
 #[derive(Default)]
 pub struct ButtonData {
     pub button_state: Cell<ButtonState>,
@@ -2163,7 +2184,8 @@ pub struct ButtonData {
     pub button_hint: RefCell<String>,
 }
 
-/// CUIButton's methods that are not virtual, for the windows that are buttons.
+/// `CUIButton`'s methods that are not virtual, for the windows that are
+/// buttons.
 pub trait ButtonExt: Window {
     fn btn(&self) -> &ButtonData {
         data::<ButtonData>(self.as_window())
@@ -2181,14 +2203,14 @@ pub trait ButtonExt: Window {
         self.btn().is_switch.set(b);
     }
 
-    /// Keys (DIK codes) that click the button.
+    /// Adds a key (a DIK code) that clicks the button.
     fn add_accelerator(&self, dik: i32) {
         if dik > 0 {
             self.btn().accelerators.borrow_mut().push(dik);
         }
     }
 
-    /// The button's SetHint (which hides the static's).
+    /// The button's `SetHint` (which hides the static's).
     fn set_button_hint(&self, h: &str) {
         *self.btn().button_hint.borrow_mut() = h.to_string();
     }
@@ -2196,7 +2218,7 @@ pub trait ButtonExt: Window {
 
 impl<T: Window + ?Sized> ButtonExt for T {}
 
-/// What CUIButton's constructor does to the static it is.
+/// Does what `CUIButton`'s constructor does to the static it is.
 pub fn button_construct(this: &dyn Window) {
     this.set_text_alignment(TextAlign::Center);
     this.set_v_text_alignment(VTextAlign::Center);
@@ -2294,7 +2316,8 @@ pub fn button_draw_texture(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUIButton: a static that clicks (BUTTON_CLICKED) when pressed and released over it.
+    /// `CUIButton`: a static that clicks (`BUTTON_CLICKED`) when pressed and
+    /// released over it.
     pub struct Button { st: StaticData, btn: ButtonData }
     draw => static_draw,
     on_mouse_action => button_on_mouse_action,
@@ -2315,13 +2338,13 @@ impl Button {
     }
 }
 
-/// CUI3tButton's states: enabled, disabled, highlighted, touched.
+/// `CUI3tButton`'s states: enabled, disabled, highlighted and touched.
 pub const S_ENABLED: usize = 0;
 pub const S_DISABLED: usize = 1;
 pub const S_HIGHLIGHTED: usize = 2;
 pub const S_TOUCHED: usize = 3;
 
-/// CUI3tButton's data.
+/// `CUI3tButton`'s data.
 pub struct Button3tData {
     pub states: RefCell<[StaticItem; 4]>,
     pub has_state: Cell<[bool; 4]>,
@@ -2330,9 +2353,9 @@ pub struct Button3tData {
     pub current: Cell<usize>,
     pub frame_mode: Cell<bool>,
     pub vertical: Cell<bool>,
-    /// "sound_h"
+    /// "sound_h".
     pub sound_hover: RefCell<String>,
-    /// "sound_t"
+    /// "sound_t".
     pub sound_click: RefCell<String>,
 }
 
@@ -2352,14 +2375,15 @@ impl Default for Button3tData {
     }
 }
 
-/// CUI3tButton's methods that are not virtual, for the windows that are such buttons.
+/// `CUI3tButton`'s methods that are not virtual, for the windows that are such
+/// buttons.
 pub trait Button3tExt: Window {
     fn b3(&self) -> &Button3tData {
         data::<Button3tData>(self.as_window())
     }
 
-    /// CUI3tButton::InitTexture (which hides the static's): the four textures from a base
-    /// name ("ui_inGame2_Mp_bigbuttone" + "_e" ...).
+    /// `CUI3tButton::InitTexture` (which hides the static's): the four textures
+    /// from a base name ("ui_inGame2_Mp_bigbuttone" + "_e" ...).
     fn init_3t_texture(&self, base_name: &str) {
         self.init_state_texture(S_ENABLED, &format!("{base_name}_e"));
         self.init_state_texture(S_DISABLED, &format!("{base_name}_d"));
@@ -2367,7 +2391,8 @@ pub trait Button3tExt: Window {
         self.init_state_texture(S_HIGHLIGHTED, &format!("{base_name}_h"));
     }
 
-    /// Only description ids count: a missing state falls back to the enabled one.
+    /// Only description ids count, and a missing state falls back to the enabled
+    /// one.
     fn init_state_texture(&self, state: usize, texture_name: &str) {
         if with_ui(|ui| ui.textures.find(texture_name).is_some()).unwrap_or(false)
             || state == S_ENABLED
@@ -2432,7 +2457,8 @@ pub fn button3t_update(this: &dyn Window) {
     }
 }
 
-/// The state whose texture is drawn: the current one, or the enabled one when it has none.
+/// Returns the state whose texture is drawn: the current one, or the enabled
+/// one when it has none.
 fn button3t_drawn_state(b3: &Button3tData) -> Option<usize> {
     let has = b3.has_state.get();
     let s = if has[b3.current.get()] {
@@ -2479,8 +2505,8 @@ pub fn button3t_on_click(this: &dyn Window) {
 }
 
 window_type! {
-    /// CUI3tButton: a button with a texture per state (_e enabled, _h highlighted, _t touched,
-    /// _d disabled).
+    /// `CUI3tButton`: a button with a texture per state (_e enabled, _h
+    /// highlighted, _t touched and _d disabled).
     pub struct Button3t { st: StaticData, btn: ButtonData, b3: Button3tData }
     draw => static_draw,
     on_mouse_action => button_on_mouse_action,
@@ -2505,16 +2531,17 @@ impl Button3t {
     }
 }
 
-/// CUICheckButton's data.
+/// `CUICheckButton`'s data.
 #[derive(Default)]
 pub struct CheckButtonData {
     depend_control: RefCell<Option<WeakWnd>>,
     pub backup_check: Cell<bool>,
 }
 
-/// CUICheckButton's methods that are not virtual, for the windows that are check buttons.
+/// `CUICheckButton`'s methods that are not virtual, for the windows that are
+/// check buttons.
 pub trait CheckButtonExt: Window {
-    /// The box's texture is "ui_checker" unless said.
+    /// Sets up the box, whose texture is "ui_checker" unless said.
     fn init_check_button(&self, texture_name: &str) {
         self.init_3t_texture(texture_name);
         // The text starts after the box.
@@ -2534,7 +2561,7 @@ pub trait CheckButtonExt: Window {
         });
     }
 
-    /// The control that is enabled while the box is checked.
+    /// Sets the control that is enabled while the box is checked.
     fn set_depend_control(&self, w: Option<&dyn Window>) {
         *data::<CheckButtonData>(self.as_window())
             .depend_control
@@ -2544,7 +2571,7 @@ pub trait CheckButtonExt: Window {
 
 impl<T: Window + ?Sized> CheckButtonExt for T {}
 
-/// What CUICheckButton's constructor does to the button it is.
+/// Does what `CUICheckButton`'s constructor does to the button it is.
 pub fn check_button_construct(this: &dyn Window) {
     this.set_switch(true);
     this.set_text_alignment(TextAlign::Left);
@@ -2577,7 +2604,7 @@ pub fn check_button_update(this: &dyn Window) {
     }
 }
 
-/// The box at its own size, not stretched to the whole control.
+/// Draws the box at its own size, not stretched to the whole control.
 pub fn check_button_draw_texture(this: &dyn Window) {
     let b3 = data::<Button3tData>(this);
     let Some(s) = button3t_drawn_state(b3) else {
@@ -2619,8 +2646,9 @@ pub fn check_button_is_changed_opt_value(this: &dyn Window) -> bool {
 }
 
 window_type! {
-    /// CUICheckButton: a switch 3t button with the text beside the box (CHECK_BUTTON_SET /
-    /// RESET). Not the button's state machine: a click toggles at once.
+    /// `CUICheckButton`: a switch 3t button with the text beside the box
+    /// (`CHECK_BUTTON_SET` and `RESET`). It is not the button's state machine: a
+    /// click toggles at once.
     pub struct CheckButton { st: StaticData, btn: ButtonData, b3: Button3tData, check: CheckButtonData }
     draw => static_draw,
     on_keyboard_action => button_on_keyboard_action,
@@ -2684,7 +2712,8 @@ mod tests {
         send_message => log_send_message,
     }
 
-    /// A context with a font (every glyph 8 wide and 16 high), three textures and a colour.
+    /// Makes a context with a font (every glyph 8 wide and 16 high), three textures
+    /// and a colour.
     fn test_ui() -> UiRef {
         let mut table = String::from("[symbol_coords]\nheight = 16\n");
         for c in 32..128 {

@@ -1,10 +1,11 @@
 //! Prints what the port makes of a video, for comparing with libtheora
 //! (compare/dump.c prints the same from the C library). See compare/compare.sh.
 //!
-//!   dump <file> <post-processing level> [seed]
+//!     dump <file> <post-processing level> [seed]
 //!
-//! The file is an Ogg file; its first Theora stream is decoded. With a seed (not 0), the
-//! packets are damaged first: bits flipped, packets cut short or emptied.
+//! The file is an Ogg file; its first Theora stream is decoded. With a seed
+//! (not 0), the packets are damaged first: bits flipped, packets cut short or
+//! emptied.
 
 #![allow(dead_code, clippy::manual_is_multiple_of)]
 
@@ -33,7 +34,8 @@ fn hash_bytes(mut h: u32, data: &[u8]) -> u32 {
     h
 }
 
-/// Every page of the file, the first stream whose first packet is a Theora header.
+/// Every page of the file, the first stream whose first packet is a Theora
+/// header.
 pub fn demux(bytes: &[u8]) -> Vec<Vec<u8>> {
     let mut packets = Vec::new();
     let mut sync = SyncState::new();
@@ -75,7 +77,9 @@ pub fn demux(bytes: &[u8]) -> Vec<Vec<u8>> {
 
 fn damage(packets: &mut [Vec<u8>], random: &mut Random) {
     let headers = random.0 % 4 == 0; // Every fourth seed goes for the headers.
-    random.0 ^= (packets.len() as u32).wrapping_mul(2654435761); // And no two videos are damaged alike.
+
+    // And no two videos are damaged alike.
+    random.0 ^= (packets.len() as u32).wrapping_mul(2654435761);
     for (i, packet) in packets.iter_mut().enumerate() {
         let r = random.next() % 100;
         let mut flips = 0;
@@ -215,8 +219,9 @@ pub fn run(bytes: &[u8], pp_level: i32, seed: u32) -> String {
         out.push_str("no decoder\n");
         return out;
     };
-    // A damaged header can describe a frame of gigabytes, which both sides then decode alike,
-    // for minutes: it is the caller's to refuse those, and this caller does.
+    // A damaged header can describe a frame of gigabytes, which both sides then
+    // decode alike, for minutes: it is the caller's to refuse those, and this
+    // caller does.
     if u64::from(info.frame_width) * u64::from(info.frame_height) > 1 << 24 {
         out.push_str("too large\n");
         return out;

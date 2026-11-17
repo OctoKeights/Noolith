@@ -1,9 +1,12 @@
-//! The objects of the level (the port of `GameObject.h` and the engine's part of
-//! `ScriptObjects.cpp`; OpenXRay xrGame: script_game_object*.cpp, script_binder*.cpp,
-//! GameObject.cpp): an object and its script binder, an object coming into the level (bound to
-//! its section's script_binding, then its binder's reload, reinit and net_spawn), its frame, its
-//! going, the scripts' callbacks, and the people and monsters the simulator brings onto the
-//! level, run by X-Ray's object scheduler. What the scripts see of them is in `exports_objects`.
+//! The objects of the level, the port of `GameObject.h` and the engine's part
+//! of `ScriptObjects.cpp` (OpenXRay xrGame: script_game_object*.cpp,
+//! script_binder*.cpp and GameObject.cpp).
+//!
+//! It has an object and its script binder, an object coming into the level
+//! (bound to its section's `script_binding`, then its binder's `reload`,
+//! `reinit` and `net_spawn`), its frame, its going, the scripts' callbacks, and
+//! the people and monsters the simulator brings onto the level, run by X-Ray's
+//! object scheduler. What the scripts see of them is in `exports_objects`.
 
 use crate::alife::{Arg, Given, Wanted};
 use crate::engine::{Core, LogLevel};
@@ -22,16 +25,16 @@ use std::collections::BTreeMap;
 use std::ffi::c_int;
 use std::rc::Rc;
 
-/// What a level object is when it comes into the level (X-Ray space: metres, x right, y up, z
-/// forward).
+/// What a level object is when it comes into the level. X-Ray space: metres, x
+/// right, y up and z forward.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ObjectSpawn {
     pub id: u16,
-    /// "actor", "zat_stalker_123"
+    /// Such as "actor" or "zat_stalker_123".
     pub name: String,
-    /// its system.ltx section: "actor"
+    /// Its system.ltx section, such as "actor".
     pub section: String,
-    /// script clsid
+    /// Its script clsid.
     pub clsid: i32,
     pub position: [f32; 3],
     pub direction: [f32; 3],
@@ -50,32 +53,34 @@ impl Default for ObjectSpawn {
     }
 }
 
-/// A callback the scripts set on an object: the function and, for a method, its object (both
-/// held in the state's registry).
+/// A callback the scripts set on an object: the function and, for a method, its
+/// object (both held in the state's registry).
 #[derive(Clone, Copy)]
 struct ScriptCallback {
     function: c_int,
     object: Option<c_int>,
 }
 
-/// An object of the level as the engine keeps it (CScriptGameObject over its CGameObject).
+/// An object of the level as the engine keeps it (`CScriptGameObject` over its
+/// `CGameObject`).
 pub struct GameObject {
     pub desc: ObjectSpawn,
-    /// The script binder (object_binder), held in the state's registry.
+    /// The script binder (`object_binder`), held in the state's registry.
     binder: Option<c_int>,
     callbacks: BTreeMap<i32, ScriptCallback>,
     pub binder_failed: bool,
     /// A script's action or evaluator stopped with an error.
     pub planner_failed: bool,
-    /// motivation_action_manager: a person's planner (CStalkerPlanner, set up as it comes into
-    /// the level), what its scripts' logic is added to.
+    /// `motivation_action_manager`: a person's planner (`CStalkerPlanner`, set up
+    /// as it comes into the level), which its scripts' logic is added to.
     pub motivation: Option<Rc<crate::planner::ScriptPlanner>>,
     pub dead: bool,
-    /// CAI_Stalker's sniper update rate: the scheduler's shortest interval.
+    /// `CAI_Stalker`'s sniper update rate: the scheduler's shortest interval.
     pub sniper_update_rate: bool,
-    /// invulnerable (CCustomMonster's): hits do it no harm. Kept for the host to read.
+    /// `invulnerable` (`CCustomMonster`'s): hits do it no harm. It is kept for the
+    /// host to read.
     pub invulnerable: bool,
-    // The space restrictions (CRestrictedObject): names, comma-separated.
+    // The space restrictions (`CRestrictedObject`): names, comma-separated.
     pub base_out_restrictions: String,
     pub base_in_restrictions: String,
     pub out_restrictions: String,
@@ -95,7 +100,7 @@ pub struct GameObject {
     pub morale: f32,
     /// What a person's scripts ask of its movement, sight, animations and weapon.
     pub person: PersonState,
-    // The NPC sound player (CSoundPlayer).
+    // The NPC sound player (`CSoundPlayer`).
     pub sound_prefix: String,
     pub sounds: BTreeMap<u32, Rc<Vec<String>>>,
     pub sound_mask: u32,
@@ -103,7 +108,8 @@ pub struct GameObject {
     pub death_sound_enabled: bool,
 }
 
-/// A script animation still to play (CStalkerAnimationManager::add_script_animation).
+/// A script animation still to play
+/// (`CStalkerAnimationManager::add_script_animation`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScriptAnimation {
     pub name: String,
@@ -111,41 +117,41 @@ pub struct ScriptAnimation {
     pub use_movement_controller: bool,
 }
 
-/// CStalkerMovementManager's, CSightManager's and CObjectHandler's state as the scripts set it:
-/// the states asked for are the states it's in.
+/// `CStalkerMovementManager`'s, `CSightManager`'s and `CObjectHandler`'s state
+/// as the scripts set it: the states asked for are the states it's in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PersonState {
-    /// MonsterSpace::EBodyState: crouch 0, stand 1
+    /// `MonsterSpace::EBodyState`: crouch 0 and stand 1.
     pub body_state: i32,
-    /// EMovementType: walk 0, run 1, stand 2
+    /// `EMovementType`: walk 0, run 1 and stand 2.
     pub movement_type: i32,
-    /// EMentalState: danger 0, free 1, panic 2
+    /// `EMentalState`: danger 0, free 1 and panic 2.
     pub mental_state: i32,
-    /// MovementManager::EPathType: game 0, level 1, patrol 2, none 3
+    /// `MovementManager::EPathType`: game 0, level 1, patrol 2 and none 3.
     pub path_type: i32,
-    /// DetailPathManager::EDetailPathType
+    /// `DetailPathManager::EDetailPathType`.
     pub detail_path_type: i32,
     pub dest_level_vertex: u32,
     pub dest_game_vertex: u16,
-    /// CInventory::m_iActiveSlot (NO_ACTIVE_SLOT)
+    /// `CInventory::m_iActiveSlot` (`NO_ACTIVE_SLOT`).
     pub active_slot: u32,
     pub desired_position: Option<Fvector>,
     pub desired_direction: Option<Fvector>,
     pub patrol_path: String,
-    /// PatrolPathManager's start and route types
+    /// `PatrolPathManager`'s start and route types.
     pub patrol_start: i32,
     pub patrol_route: i32,
     pub patrol_random: bool,
     pub movement_enabled: bool,
-    /// SightManager::ESightType: the current direction
+    /// `SightManager::ESightType`: the current direction.
     pub sight_type: i32,
     pub sight_vector: Fvector,
     pub sight_object: u16,
     pub sight_torso: bool,
-    /// MonsterSpace::EObjectAction
+    /// `MonsterSpace::EObjectAction`.
     pub item_action: i32,
     pub item_object: u16,
-    /// The script animations still to play, the first playing.
+    /// The script animations still to play, with the first playing.
     pub animations: Vec<ScriptAnimation>,
 }
 
@@ -178,7 +184,7 @@ impl Default for PersonState {
     }
 }
 
-/// A sound someone is saying (or about to).
+/// A sound someone is saying, or is about to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlayingSound {
     pub handle: u32,
@@ -251,12 +257,12 @@ impl GameObject {
     }
 }
 
-/// level.add_pp_effector and the rest: the post-process effectors the scripts have on, by their
-/// ids (CActorCameraManager's pp effectors).
+/// `level.add_pp_effector` and the rest: the post-process effectors the scripts
+/// have on, by their ids (`CActorCameraManager`'s pp effectors).
 #[derive(Default)]
 pub struct PostEffectorStore {
     pub playing: PostProcessEffectors,
-    /// by lower-case name; `None`: not there
+    /// By lower-case name. `None` for not there.
     files: BTreeMap<String, Option<Rc<PostProcessAnimation>>>,
     time: f32,
     pub night_vision: bool,
@@ -278,8 +284,8 @@ impl Core {
         self.objects.borrow().get(&id).cloned()
     }
 
-    /// CScriptGameObject::alive: not dead on the level, and its server object's health above
-    /// nought.
+    /// `CScriptGameObject::alive`: not dead on the level, and its server object's
+    /// health above nought.
     pub fn object_alive(&self, object: &GameObject) -> bool {
         if object.dead {
             return false;
@@ -317,7 +323,8 @@ impl Core {
             .game_vertex_at(&level, &object.desc.position)
     }
 
-    /// game_object:bind_object: the binder at `index` of the stack is the object's from now on.
+    /// `game_object:bind_object`: the binder at `index` of the stack is the
+    /// object's from now on.
     pub(crate) fn bind_object(&self, object: &ObjectRef, index: c_int) {
         let l = self.state();
         let binder = unsafe {
@@ -329,7 +336,7 @@ impl Core {
         }
     }
 
-    /// The binder and the callbacks let go of.
+    /// Lets go of the binder and the callbacks.
     fn clear_binder(&self, object: &ObjectRef) {
         let (binder, callbacks) = {
             let mut o = object.borrow_mut();
@@ -349,8 +356,9 @@ impl Core {
         }
     }
 
-    /// game_object:set_callback: the function at `function` of the stack (anything else takes
-    /// the callback off) and, for a method, its object at `this` (0 or nil: none).
+    /// `game_object:set_callback`: the function at `function` of the stack
+    /// (anything else takes the callback off) and, for a method, its object at
+    /// `this` (0 or nil for none).
     pub(crate) fn set_callback(&self, object: &ObjectRef, kind: i32, function: c_int, this: c_int) {
         let l = self.state();
         let new = unsafe {
@@ -385,9 +393,10 @@ impl Core {
         }
     }
 
-    /// Calls an object's callback of a kind, if the scripts set one. An error is logged.
+    /// Calls an object's callback of a kind, if the scripts set one. An error is
+    /// logged.
     pub fn object_callback(&self, object: &ObjectRef, kind: i32, arguments: &[Arg]) {
-        // (Copies: the callback may well set or take off callbacks itself.)
+        // Copies, as the callback may well set or take off callbacks itself.
         let Some(callback) = object.borrow().callbacks.get(&kind).copied() else {
             return;
         };
@@ -423,8 +432,8 @@ impl Core {
         }
     }
 
-    /// A value of the scripts' callback table (callback.death): the game's own numbering; -1 if
-    /// none.
+    /// Returns a value of the scripts' callback table (`callback.death`), in the
+    /// game's own numbering, or -1 if there is none.
     pub fn script_callback_id(&self, name: &str) -> i32 {
         let l = self.state();
         unsafe {
@@ -433,7 +442,7 @@ impl Core {
             let kind = lua_type(l, -1);
             let mut id = -1;
             if kind == LUA_TTABLE || kind == LUA_TUSERDATA {
-                // (The table is the engine's class: reading a name it hasn't is an error.)
+                // The table is the engine's class, so reading a name it hasn't got is an error.
                 lua_pushcclosure(l, protected_field, 0);
                 lua_pushvalue(l, -2);
                 let bytes = noolith_data::text::to_game_bytes(name);
@@ -447,7 +456,8 @@ impl Core {
         }
     }
 
-    /// A member of the object's binder called by name (the script's version or the engine's).
+    /// Calls a member of the object's binder by name (the script's version or the
+    /// engine's).
     fn call_binder(
         &self,
         object: &ObjectRef,
@@ -466,12 +476,14 @@ impl Core {
         )
     }
 
-    /// An object comes into the level: CScriptBinder binds it to its section's script_binding
-    /// (the actor: bind_stalker.actor_init), then its binder's reload, reinit and net_spawn run.
-    /// `None` if its id is taken (the object there stays) or its script refused to spawn it
-    /// (it's destroyed then, as X-Ray does).
+    /// An object comes into the level. `CScriptBinder` binds it to its section's
+    /// `script_binding` (the actor's is `bind_stalker.actor_init`), then its
+    /// binder's `reload`, `reinit` and `net_spawn` run. Returns `None` if its id is
+    /// taken (the object there stays) or its script refused to spawn it (it's
+    /// destroyed then, as X-Ray does).
     pub fn spawn_object(&self, spawn: ObjectSpawn) -> Option<ObjectRef> {
-        // An id that's taken stops X-Ray; here the object that has it stays and this one doesn't come in.
+        // An id that's taken stops X-Ray. Here the object that has it stays, and this
+        // one doesn't come in.
         if let Some(existing) = self.find_object(spawn.id) {
             self.log(
                 LogLevel::Error,
@@ -487,14 +499,16 @@ impl Core {
         let (id, name, section) = (spawn.id, spawn.name.clone(), spawn.section.clone());
         let object = Rc::new(RefCell::new(GameObject::new(spawn)));
         self.objects.borrow_mut().insert(id, object.clone());
-        // CGameObject::net_Spawn: shedule_register (the actor's frame is its host's, every frame).
+        // `CGameObject::net_Spawn`: `shedule_register`. The actor's frame is its
+        // host's, every frame.
         if id != 0 {
             self.level_scheduler
                 .borrow_mut()
                 .register(u32::from(id), self.host().time_global());
         }
         self.prepare_person(&object);
-        // CAI_Stalker::reload: a person's brain is set up first, its binder's reinit adds to it.
+        // `CAI_Stalker::reload`: a person's brain is set up first, and its binder's
+        // `reinit` adds to it.
         if self.is_stalker_section(&section) {
             match self.stalker_planner(&object) {
                 Ok(planner) => object.borrow_mut().motivation = Some(planner),
@@ -504,7 +518,8 @@ impl Core {
                 ),
             }
         }
-        // CScriptBinder::reload: the section's script_binding function, called with the object.
+        // `CScriptBinder::reload`: the section's `script_binding` function, called with
+        // the object.
         let Some(binding) = self
             .system_ini()
             .borrow()
@@ -534,14 +549,16 @@ impl Core {
             }
             lua_settop(l, top);
         }
-        // Then reload(section), reinit(), net_spawn() as CGameObject::net_Spawn calls them.
+        // Then `reload(section)`, `reinit()` and `net_spawn()`, as
+        // `CGameObject::net_Spawn` calls them.
         if !object.borrow().has_binder() {
             return Some(object);
         }
         let spawned = (|| -> Result<bool, String> {
             self.call_binder(&object, "reload", &[Arg::Text(&section)], Wanted::Nothing)?;
             self.call_binder(&object, "reinit", &[], Wanted::Nothing)?;
-            // net_spawn gets the object's server object (the actor's se_actor), as from the simulator.
+            // `net_spawn` gets the object's server object (the actor's `se_actor`), as from
+            // the simulator.
             let server = self.alife().and_then(|alife| alife.object(id));
             match self.call_binder(
                 &object,
@@ -559,7 +576,8 @@ impl Core {
             true
         });
         if !spawned {
-            // CLevel::g_sv_Spawn: an object that refuses to spawn is destroyed (its net_destroy first).
+            // `CLevel::g_sv_Spawn`: an object that refuses to spawn is destroyed (its
+            // `net_destroy` first).
             self.log(
                 LogLevel::Warning,
                 &format!("The script of {name} refused to spawn it."),
@@ -570,7 +588,7 @@ impl Core {
         Some(object)
     }
 
-    /// The binder's update, with an error stopping the object's script for good.
+    /// Runs the binder's update. An error stops the object's script for good.
     fn binder_update(&self, object: &ObjectRef, delta_ms: u32) {
         if !object.borrow().has_binder() || object.borrow().binder_failed {
             return;
@@ -588,12 +606,14 @@ impl Core {
                     object.borrow().desc.name
                 ),
             );
-            object.borrow_mut().binder_failed = true; // X-Ray would stop here; the level goes on without it
+            // X-Ray would stop here. The level goes on without it.
+            object.borrow_mut().binder_failed = true;
         }
     }
 
-    /// A frame of the object (its binder's update, X-Ray's shedule_Update); delta_ms: the
-    /// frame's, so the scripts' timers and time_global() agree.
+    /// Runs a frame of the object (its binder's update, X-Ray's `shedule_Update`).
+    /// `delta_ms` is the frame's, so that the scripts' timers and `time_global()`
+    /// agree.
     pub fn update_object(
         &self,
         object: &ObjectRef,
@@ -613,7 +633,8 @@ impl Core {
         self.binder_update(object, delta_ms);
     }
 
-    /// The object goes: its binder's net_destroy (where the scripts forget it), then the object.
+    /// The object goes: its binder's `net_destroy` (where the scripts forget it),
+    /// then the object.
     pub fn destroy_object(&self, object: &ObjectRef) {
         let (id, has_binder, failed, name) = {
             let o = object.borrow();
@@ -625,10 +646,11 @@ impl Core {
             )
         };
         if has_binder {
-            // Even after an error stopped the script: net_destroy is where the scripts let go of
-            // the object (db.actor, db.storage), which is about to be gone.
+            // Even after an error stopped the script: `net_destroy` is where the scripts
+            // let go of the object (`db.actor`, `db.storage`), which is about to be gone.
             if let Err(error) = self.call_binder(object, "net_destroy", &[], Wanted::Nothing) {
-                // A script stopped already may well fail here too; its first error is in the log.
+                // A script stopped already may well fail here too. Its first error is in the
+                // log.
                 self.log(
                     if failed {
                         LogLevel::Detail
@@ -639,7 +661,8 @@ impl Core {
                 );
             }
         }
-        self.level_scheduler.borrow_mut().unregister(u32::from(id)); // CGameObject::net_Destroy: shedule_unregister
+        // `CGameObject::net_Destroy`: `shedule_unregister`.
+        self.level_scheduler.borrow_mut().unregister(u32::from(id));
         self.stop_sounds(&object.borrow()); // what it says goes with it
         object.borrow_mut().playing_sounds.clear();
         let held = self
@@ -651,7 +674,8 @@ impl Core {
             self.objects.borrow_mut().remove(&id);
         }
         self.clear_binder(object);
-        // Its planner goes with it, and the scripts' actions and evaluators it adopted.
+        // Its planner goes with it, and so do the scripts' actions and evaluators it
+        // adopted.
         let planner = object.borrow_mut().motivation.take();
         if let Some(planner) = planner {
             planner.clear(self);
@@ -659,7 +683,8 @@ impl Core {
     }
 
     pub fn destroy_all_objects(&self) {
-        // The actor last (id 0): the people's net_destroy still finds it (db.actor).
+        // The actor goes last (id 0), so that the people's `net_destroy` still finds it
+        // (`db.actor`).
         loop {
             let Some(last) = self.objects.borrow().values().next_back().cloned() else {
                 break;
@@ -668,26 +693,27 @@ impl Core {
         }
     }
 
-    /// The object has a script that is running (bound, and stopped by no error).
+    /// Returns whether the object has a script that is running: bound, and stopped
+    /// by no error.
     pub fn object_running(&self, object: &GameObject) -> bool {
         object.has_binder() && !object.binder_failed
     }
 
-    /// The simulation released an object: its level object, if there is one, goes at the frame's
-    /// end.
+    /// The simulation released an object. Its level object, if there is one, goes
+    /// at the frame's end.
     pub fn level_object_gone(&self, id: u16) {
         self.pending_level_objects.borrow_mut().push((id, false));
     }
 
-    /// The people's and monsters' level objects: the ones that came online or went offline this
-    /// frame, then the frame of those on the level.
+    /// Runs the people's and monsters' level objects: the ones that came online or
+    /// went offline this frame, then the frame of those on the level.
     pub(crate) fn update_level_objects(&self) {
         let Some(alife) = self.alife() else { return };
-        // X-Ray's client objects for the people and monsters the simulator switched online
-        // (CAI_Stalker and the monsters, from their server objects), bound to their scripts as
-        // any object coming into the level, and gone again as they switch offline. Made after
-        // the simulator's frame, so what their scripts do (net_spawn, net_destroy) doesn't
-        // change it while it switches.
+        // X-Ray's client objects for the people and monsters the simulator switched
+        // online (`CAI_Stalker` and the monsters, from their server objects), bound to
+        // their scripts as any object coming into the level is, and gone again as they
+        // switch offline. They are made after the simulator's frame, so that what their
+        // scripts do (`net_spawn`, `net_destroy`) doesn't change it while it switches.
         let pending = std::mem::take(&mut *self.pending_level_objects.borrow_mut());
         // X-Ray's heading: the direction (-sin h, 0, cos h) is where it faces.
         let facing = |heading: f32| [-heading.sin(), 0.0, heading.cos()];
@@ -720,7 +746,7 @@ impl Core {
                 _ => {}
             }
         }
-        // Every frame (UpdateCL): they are where the simulator walked them.
+        // Every frame (`UpdateCL`): they are where the simulator walked them.
         let objects: Vec<(u16, ObjectRef)> = self
             .objects
             .borrow()
@@ -728,7 +754,7 @@ impl Core {
             .map(|(id, object)| (*id, object.clone()))
             .collect();
         for (id, object) in &objects {
-            // (The actor's frame is its host's.)
+            // The actor's frame is its host's.
             let Some(server) = alife.object(*id).filter(|_| *id != 0) else {
                 continue;
             };
@@ -739,9 +765,10 @@ impl Core {
                 o.desc.direction = facing(s.torso.x);
             }
         }
-        // Their scripts and thinking, as X-Ray's object scheduler runs them (CSheduler::Update):
-        // not every frame but every 100 ms for a person or monster at the camera to every 625 ms
-        // from 200 m away, the longest overdue first, for as long as the frame's time allows.
+        // Their scripts and thinking, as X-Ray's object scheduler runs them
+        // (`CSheduler::Update`): not every frame, but from every 100 ms for a person or
+        // monster at the camera to every 625 ms from 200 m away, the longest overdue
+        // first, for as long as the frame's time allows.
         let frame = self.host().frame();
         let camera = Fvector::new(
             frame.camera_position[0],
@@ -749,12 +776,13 @@ impl Core {
             frame.camera_position[2],
         );
         let mut query = |id: u32, scheduled: &mut Scheduled| {
-            // CGameObject::shedule_Needed
+            // `CGameObject::shedule_Needed`.
             let Some(object) = self.find_object(id as u16) else {
                 return false;
             };
             let o = object.borrow();
-            // CCustomMonster::net_Spawn: shedule.t_min = 100, t_max = 250 (anything else keeps ScheduledBase's).
+            // `CCustomMonster::net_Spawn`: `shedule.t_min` = 100 and `t_max` = 250.
+            // Anything else keeps `ScheduledBase`'s.
             if alife
                 .object(o.desc.id)
                 .is_some_and(|server| server.borrow().kind.is(Kind::Creature))
@@ -762,8 +790,8 @@ impl Core {
                 scheduled.t_min = 100;
                 scheduled.t_max = 250;
             }
-            // CGameObject::shedule_Scale: the distance to the camera over 200 m; CAI_Stalker's: 0
-            // while its scripts ask for the sniper's update rate.
+            // `CGameObject::shedule_Scale`: the distance to the camera over 200 m.
+            // `CAI_Stalker`'s is 0 while its scripts ask for the sniper's update rate.
             scheduled.scale = if o.sniper_update_rate {
                 0.0
             } else {
@@ -782,8 +810,8 @@ impl Core {
         self.level_scheduler.borrow_mut().end_step();
     }
 
-    /// An online person's or monster's turn in the scheduler: CGameObject::shedule_Update (its
-    /// binder's update).
+    /// An online person's or monster's turn in the scheduler:
+    /// `CGameObject::shedule_Update` (its binder's update).
     pub(crate) fn scheduled_update(&self, id: u16, dt: u32) {
         let Some(object) = self.find_object(id) else {
             return;
@@ -792,7 +820,7 @@ impl Core {
             return;
         }
         self.binder_update(&object, dt);
-        // (Its own update may have taken it off the level.)
+        // Its own update may have taken it off the level.
         let planner = {
             let o = object.borrow();
             let here = self
@@ -811,12 +839,14 @@ impl Core {
                 LogLevel::Error,
                 &format!("The logic of {name} stopped: {error}"),
             );
-            object.borrow_mut().planner_failed = true; // X-Ray would stop here; the level goes on without it
+            // X-Ray would stop here. The level goes on without it.
+            object.borrow_mut().planner_failed = true;
         }
     }
 
-    /// CEntity::Die: the object's death callback (callback.death) with its killer, before the
-    /// server hears of it; from then on it's dead to the scripts.
+    /// `CEntity::Die`: the object's death callback (`callback.death`) with its
+    /// killer, before the server hears of it. From then on it's dead to the
+    /// scripts.
     pub(crate) fn level_object_died(&self, id: u16, killer: u16) {
         let Some(object) = self.find_object(id).filter(|object| !object.borrow().dead) else {
             return;
@@ -841,9 +871,9 @@ impl Core {
         );
     }
 
-    // ---- the HUD's switches -----------------------------------------------------------------
+    // ---- The HUD's switches ----
 
-    /// level.show_indicators() / hide_indicators(): the HUD's indicators.
+    /// `level.show_indicators()` and `hide_indicators()`: the HUD's indicators.
     pub fn set_hud_visible(&self, visible: bool) {
         self.hud_visible.set(visible);
     }
@@ -852,7 +882,7 @@ impl Core {
         self.hud_visible.get()
     }
 
-    /// level.show_weapon(): the weapon in the hands drawn or not.
+    /// `level.show_weapon()`: whether the weapon in the hands is drawn.
     pub fn set_weapon_shown(&self, shown: bool) {
         self.weapon_shown.set(shown);
     }
@@ -861,8 +891,8 @@ impl Core {
         self.weapon_shown.get()
     }
 
-    /// The actor's hide_weapon and restore_weapon: each hide blocks the weapon until a restore
-    /// takes it back (a no-weapon zone, a cutscene).
+    /// The actor's `hide_weapon` and `restore_weapon`: each hide blocks the weapon
+    /// until a restore takes it back (a no-weapon zone, a cutscene).
     pub fn block_weapon(&self, block: bool) {
         let blocks = self.weapon_blocks.get();
         self.weapon_blocks.set(if block {
@@ -876,10 +906,11 @@ impl Core {
         self.weapon_blocks.get() > 0
     }
 
-    // ---- the post-process effectors ---------------------------------------------------------
+    // ---- The post-process effectors ----
 
-    /// level.add_pp_effector: $game_anims$\<file> (the level's folder first in X-Ray; none of
-    /// the games has one there). False if the file can't be read.
+    /// `level.add_pp_effector`: $game_anims$\<file>. X-Ray looks in the level's
+    /// folder first, and none of the games has one there. Returns false if the file
+    /// can't be read.
     pub fn add_post_effector(&self, id: i32, file: &str, cyclic: bool) -> bool {
         let key = lower(&file.replace('\\', "/"));
         let known = self.post_effectors.borrow().files.get(&key).cloned();
@@ -913,9 +944,9 @@ impl Core {
         true
     }
 
-    /// CTorch::SwitchNightVision: the worn helmet's night vision, else the outfit's
-    /// (nightvision_sect, whose pp_eff_name is the effector); without one the key does
-    /// nothing. True if it switched.
+    /// `CTorch::SwitchNightVision`: the worn helmet's night vision, or else the
+    /// outfit's (`nightvision_sect`, whose `pp_eff_name` is the effector). Without
+    /// one, the key does nothing. Returns true if it switched.
     pub fn switch_night_vision(&self) -> bool {
         const NIGHT_VISION_EFFECTOR: i32 = 55; // effNightvision
         if self.post_effectors.borrow().night_vision {
@@ -978,12 +1009,13 @@ impl Core {
         true
     }
 
-    /// How many effectors are playing.
+    /// Returns how many effectors are playing.
     pub fn post_effectors_playing(&self) -> usize {
         self.post_effectors.borrow().playing.count()
     }
 
-    /// A frame of the effectors: what the front end applies to the picture.
+    /// Runs a frame of the effectors, and returns what the front end applies to the
+    /// picture.
     pub fn update_post_effectors(&self, delta_seconds: f32) -> PostProcessInfo {
         let mut effectors = self.post_effectors.borrow_mut();
         effectors.time += delta_seconds;
@@ -1062,7 +1094,7 @@ mod tests {
         let (mut engine, log) = game();
         let actor = engine.spawn_object(spawn(0, "actor", "actor")).unwrap();
         assert!(actor.borrow().has_binder() && engine.object_running(&actor.borrow()));
-        // The actor's server object is what its net_spawn gets.
+        // The actor's server object is what its `net_spawn` gets.
         assert_eq!(
             script_log(&mut engine),
             "reload actor; reinit actor; spawn userdata"
@@ -1121,13 +1153,13 @@ mod tests {
     #[test]
     fn a_script_may_refuse_an_object_or_stop_with_an_error() {
         let (mut engine, log) = game();
-        // Refused: destroyed at once, its net_destroy first.
+        // Refused: destroyed at once, with its `net_destroy` first.
         assert!(engine.spawn_object(spawn(3, "shy", "shy")).is_none());
         assert!(engine.find_object(3).is_none());
         let broken = engine.spawn_object(spawn(4, "breaks", "box")).unwrap();
         engine.update_object(&broken, 10, [0.0; 3], [0.0, 0.0, 1.0]);
         assert!(broken.borrow().binder_failed && !engine.object_running(&broken.borrow()));
-        // Stopped for good: no more updates; its net_destroy still runs.
+        // Stopped for good: no more updates, but its `net_destroy` still runs.
         engine.update_object(&broken, 10, [0.0; 3], [0.0, 0.0, 1.0]);
         engine.destroy_object(&broken);
         assert_eq!(
@@ -1163,14 +1195,16 @@ mod tests {
                 && engine.script_callback_id("no_such") == -1
         );
         engine.object_callback(&actor, 9, &[Arg::Number(5.0), Arg::Bool(true)]);
-        // The actor dies: its death callback, once; the simulator hears of it too.
+        // The actor dies: its death callback runs once, and the simulator hears of it
+        // too.
         engine.alife_died(0, 0xFFFF);
         engine.alife_died(0, 0xFFFF);
         let seen = engine
             .lua()
             .run_str("return seen[1], seen[2], #seen, level.object_by_id(0):alive()")
             .unwrap();
-        // (Nobody else hit it: its killer is itself, as X-Ray's hits always have an initiator.)
+        // Nobody else hit it, so its killer is itself, as X-Ray's hits always have an
+        // initiator.
         assert_eq!(
             seen,
             vec![

@@ -1,9 +1,11 @@
-//! The games' script engine in Rust: LuaJIT through its C interface, with nothing between
-//! (the port of `Source/NoolithScript/Private/Core`, begun). The games' scripts are LuaJIT's
-//! Lua 5.1 and rely on luabind's class system, which is written here, not taken from a crate
+//! The games' script engine in Rust: LuaJIT through its C interface, with
+//! nothing between, the port of `Source/NoolithScript/Private/Core`, begun. The
+//! games' scripts are LuaJIT's Lua 5.1 and rely on luabind's class system,
+//! which is written here rather than taken from a crate
 //! (`docs/RUST_REWRITE.md`, stage 2).
 //!
-//! Built only when LuaJIT is to hand (`NOOLITH_LUAJIT_LIB_DIR`, see `build.rs`).
+//! It is built only when LuaJIT is to hand (`NOOLITH_LUAJIT_LIB_DIR`, see
+//! `build.rs`).
 
 #[cfg(has_luajit)]
 pub mod alife;

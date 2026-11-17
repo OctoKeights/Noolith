@@ -1,13 +1,14 @@
-//! Reading X-Ray chunked binary data: a sequence of `{u32 id (bit 31 = compressed), u32 size,
-//! data}` (the port of `Converter/NoolithData/include/NoolithData/Chunks.h`). Used by OGF
-//! models, level files and many other X-Ray formats.
+//! Reads X-Ray's chunked binary data: a sequence of `{u32 id (bit 31 =
+//! compressed), u32 size, data}`. The port of
+//! `Converter/NoolithData/include/NoolithData/Chunks.h`, used by OGF models,
+//! level files and many other X-Ray formats.
 
 use crate::text::from_game_bytes;
 
 /// A value stored little-endian in a game file.
 pub trait LittleEndian: Sized {
     const SIZE: usize;
-    /// From exactly `SIZE` bytes.
+    /// Reads it from exactly `SIZE` bytes.
     fn read_le(bytes: &[u8]) -> Self;
 }
 
@@ -32,7 +33,8 @@ impl<T: LittleEndian, const N: usize> LittleEndian for [T; N] {
     }
 }
 
-/// A bounds-checked little-endian reader over a byte range. Doesn't own the data.
+/// A bounds-checked little-endian reader over a byte range. It doesn't own the
+/// data.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ByteReader<'a> {
     data: &'a [u8],
@@ -64,7 +66,7 @@ impl<'a> ByteReader<'a> {
         self.pos >= self.data.len()
     }
 
-    /// The data from the position on.
+    /// Returns the data from the position on.
     pub fn rest(&self) -> &'a [u8] {
         &self.data[self.pos..]
     }
@@ -81,7 +83,7 @@ impl<'a> ByteReader<'a> {
         self.seek(self.pos.saturating_add(count))
     }
 
-    /// The next `count` bytes.
+    /// Reads the next `count` bytes.
     pub fn read(&mut self, count: usize) -> Result<&'a [u8], String> {
         if count > self.remaining() {
             return Err("unexpected end of data".to_string());
@@ -115,7 +117,7 @@ impl<'a> ByteReader<'a> {
         self.get()
     }
 
-    /// Zero-terminated string (X-Ray "stringZ"), as a game string.
+    /// Reads a zero-terminated string (X-Ray's "stringZ"), as a game string.
     pub fn string_z(&mut self) -> String {
         let rest = self.rest();
         let length = rest.iter().position(|&c| c == 0).unwrap_or(rest.len());
@@ -123,8 +125,8 @@ impl<'a> ByteReader<'a> {
         from_game_bytes(&rest[..length])
     }
 
-    /// Line-terminated string (X-Ray "r_string"): at least one character, ended by CR/LF, which
-    /// are skipped.
+    /// Reads a line-terminated string (X-Ray's "r_string"): at least one character,
+    /// ended by CR/LF, which are skipped.
     pub fn line_string(&mut self) -> String {
         let start = self.pos;
         let end_of_line = |c: u8| c == 13 || c == 10;
@@ -141,9 +143,9 @@ impl<'a> ByteReader<'a> {
         text
     }
 
-    /// An error unless `count` items of `item_size` bytes each are left. Call it with a count
-    /// read from the file before allocating for that many items, so a broken count fails
-    /// instead of asking for gigabytes.
+    /// Returns an error unless `count` items of `item_size` bytes each are left.
+    /// Please call it with a count read from the file before allocating for that
+    /// many items, so that a broken count fails instead of asking for gigabytes.
     pub fn need_items(&self, count: usize, item_size: usize) -> Result<(), String> {
         if item_size != 0 && count > self.remaining() / item_size {
             return Err("count larger than the data".to_string());
@@ -158,14 +160,14 @@ impl<'a> ByteReader<'a> {
         Ok(bytes.chunks_exact(T::SIZE.max(1)).map(T::read_le).collect())
     }
 
-    /// Sub-reader over the next `count` bytes; advances past them.
+    /// Returns a sub-reader over the next `count` bytes, and advances past them.
     pub fn sub(&mut self, count: usize) -> Result<ByteReader<'a>, String> {
         Ok(ByteReader::new(self.read(count)?))
     }
 
-    /// Finds chunk `id` among the chunks in this reader (from the start) and returns its
-    /// payload. Compressed chunks are not supported here (OGF and level data never compress
-    /// chunks).
+    /// Finds chunk `id` among the chunks in this reader (from the start), and
+    /// returns its payload. Compressed chunks are not supported here, as OGF and
+    /// level data never compress chunks.
     pub fn chunk(&self, id: u32) -> Option<ByteReader<'a>> {
         let mut p = 0usize;
         while p + 8 <= self.data.len() {
@@ -183,9 +185,9 @@ impl<'a> ByteReader<'a> {
         None
     }
 
-    /// Every chunk in this reader in file order, whatever its id (X-Ray's open_chunk_iterator
-    /// for lists whose items are numbered 0, 1, 2, ...). Stops at a chunk that says it is longer
-    /// than the data.
+    /// Returns every chunk in this reader in file order, whatever its id (X-Ray's
+    /// `open_chunk_iterator`, for lists whose items are numbered 0, 1, 2, ...). It
+    /// stops at a chunk that says it is longer than the data.
     pub fn sub_chunks(&self) -> Vec<ByteReader<'a>> {
         let mut found = Vec::new();
         let mut p = 0usize;
@@ -201,8 +203,9 @@ impl<'a> ByteReader<'a> {
         found
     }
 
-    /// Every chunk in this reader in file order with its id, but for those flagged compressed
-    /// (which these lists never hold). Stops at a chunk that says it is longer than the data.
+    /// Returns every chunk in this reader in file order with its id, but for those
+    /// flagged compressed (which these lists never hold). It stops at a chunk that
+    /// says it is longer than the data.
     pub fn chunks_with_ids(&self) -> Vec<(u32, ByteReader<'a>)> {
         let mut found = Vec::new();
         let mut p = 0usize;

@@ -1,20 +1,21 @@
-//! X-Ray's server entities (the port of `Converter/NoolithData/src/Game/ServerEntities.cpp`;
-//! OpenXRay xrServerEntities: the CSE_* classes), read from the state data of a spawn packet
-//! ([`crate::game::all_spawn::SpawnEntity::state`]) as their STATE_Read does for the spawn's
-//! packet version. The simulation and the front end share them. Classes are added as the game
-//! logic needs them.
+//! X-Ray's server entities. The port of
+//! `Converter/NoolithData/src/Game/ServerEntities.cpp` (OpenXRay
+//! xrServerEntities: the `CSE_*` classes), read from the state data of a spawn
+//! packet ([`crate::game::all_spawn::SpawnEntity::state`]) as their
+//! `STATE_Read` does for the spawn's packet version. The simulation and the
+//! front end share them. Classes are added as the game logic needs them.
 
 use crate::chunks::ByteReader;
 
-/// CSE_ALifeObject: what every A-Life object has.
+/// `CSE_ALifeObject`: what every A-Life object has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AlifeObjectState {
     pub graph_id: u16,
     pub distance: f32,
-    /// level vertex
+    /// The level vertex.
     pub node_id: u32,
     pub flags: u32,
-    /// the object's own ini text ("[logic]" ...)
+    /// The object's own ini text ("[logic]" ...).
     pub custom_data: String,
     pub story_id: u32,
     pub spawn_story_id: u32,
@@ -34,8 +35,8 @@ impl Default for AlifeObjectState {
     }
 }
 
-/// CSE_ALifeObject::STATE_Read (xrServer_Objects_ALife.cpp). An error on data that ends too
-/// early (with what was read before it kept).
+/// `CSE_ALifeObject::STATE_Read` (xrServer_Objects_ALife.cpp). Returns an error
+/// on data that ends too early, with what was read before it kept.
 pub fn read_alife_object_state(
     r: &mut ByteReader,
     version: u16,
@@ -92,14 +93,14 @@ pub enum SpawnShapeType {
     Box = 1,
 }
 
-/// One shape of an object's collision form (CSE_Shape: a sphere or a box), in the object's own
-/// space (X-Ray, metres).
+/// One shape of an object's collision form (`CSE_Shape`: a sphere or a box), in
+/// the object's own space (X-Ray, metres).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpawnShape {
     pub kind: SpawnShapeType,
-    /// centre, radius
+    /// The centre and radius.
     pub sphere: [f32; 4],
-    /// rows i, j, k (the box's full axes) and c (its centre)
+    /// Rows i, j and k (the box's full axes), and c (its centre).
     pub box_matrix: [f32; 12],
 }
 
@@ -113,7 +114,8 @@ impl Default for SpawnShape {
     }
 }
 
-/// CSE_Shape::cform_read. An error on short data or a shape that is neither.
+/// `CSE_Shape::cform_read`. Returns an error on short data, or a shape that is
+/// neither.
 pub fn read_shapes(r: &mut ByteReader) -> Result<Vec<SpawnShape>, String> {
     let mut shapes = Vec::new();
     for _ in 0..r.u8()? {
@@ -137,43 +139,44 @@ pub fn read_shapes(r: &mut ByteReader) -> Result<Vec<SpawnShape>, String> {
 /// Which server class an anomaly's section spawns as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoneEntity {
-    /// CSE_ALifeCustomZone ("zone")
+    /// `CSE_ALifeCustomZone` ("zone").
     Custom,
-    /// CSE_ALifeAnomalousZone (most anomalies)
+    /// `CSE_ALifeAnomalousZone` (most anomalies).
     Anomalous,
-    /// CSE_ALifeZoneVisual (burning fuzz, rusty hair, ameba: a model with animations)
+    /// `CSE_ALifeZoneVisual` (burning fuzz, rusty hair, ameba: a model with
+    /// animations).
     Visual,
-    /// CSE_ALifeTorridZone (moving along a motion)
+    /// `CSE_ALifeTorridZone` (moving along a motion).
     Torrid,
 }
 
-/// CSE_ALifeCustomZone and the anomaly classes above it.
+/// `CSE_ALifeCustomZone`, and the anomaly classes above it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ZoneSpawnState {
     pub object: AlifeObjectState,
     pub shapes: Vec<SpawnShape>,
-    /// CSE_ALifeSpaceRestrictor (RestrictionSpace::ERestrictorTypes)
+    /// `CSE_ALifeSpaceRestrictor` (`RestrictionSpace::ERestrictorTypes`).
     pub restrictor_type: u8,
-    /// the zone's power unless its section has max_start_power
+    /// The zone's power, unless its section has `max_start_power`.
     pub max_power: f32,
     pub owner_id: u32,
-    /// s: switched on and off in turn when both are set
+    /// In seconds. It is switched on and off in turn when both are set.
     pub enabled_time: u32,
-    /// s
+    /// In seconds.
     pub disabled_time: u32,
-    /// s
+    /// In seconds.
     pub start_time_shift: u32,
-    /// CSE_ALifeAnomalousZone
+    /// `CSE_ALifeAnomalousZone`.
     pub offline_radius: f32,
     pub artefact_spawn_count: u16,
     pub artefact_position_offset: u32,
-    /// CSE_ALifeZoneVisual: the model
+    /// `CSE_ALifeZoneVisual`: the model.
     pub visual: String,
-    /// its idle cycle
+    /// Its idle cycle.
     pub startup_animation: String,
-    /// its blowout cycle
+    /// Its blowout cycle.
     pub attack_animation: String,
-    /// CSE_ALifeTorridZone: the object animation it moves along
+    /// `CSE_ALifeTorridZone`: the object animation it moves along.
     pub motion: String,
 }
 
@@ -199,8 +202,8 @@ impl Default for ZoneSpawnState {
     }
 }
 
-/// The state of a zone of the given server class. False if it doesn't decode (with what was
-/// read before the data ended kept).
+/// Reads the state of a zone of the given server class. Returns false if it
+/// doesn't decode, with what was read before the data ended kept.
 pub fn read_zone_spawn_state(
     data: &[u8],
     version: u16,
@@ -209,14 +212,14 @@ pub fn read_zone_spawn_state(
 ) -> bool {
     let mut read = || -> Result<(), String> {
         let mut r = ByteReader::new(data);
-        // CSE_ALifeSpaceRestrictor: the object, its shapes and its restrictor type.
+        // `CSE_ALifeSpaceRestrictor`: the object, its shapes and its restrictor type.
         read_alife_object_state(&mut r, version, &mut out.object)?;
         out.shapes = read_shapes(&mut r)?;
         if version > 74 {
             out.restrictor_type = r.u8()?;
         }
 
-        // CSE_ALifeCustomZone
+        // `CSE_ALifeCustomZone`.
         out.max_power = r.f32()?;
         if version < 113 {
             r.f32()?;
@@ -244,7 +247,7 @@ pub fn read_zone_spawn_state(
             return Ok(());
         }
 
-        // CSE_ALifeAnomalousZone
+        // `CSE_ALifeAnomalousZone`.
         if version > 21 {
             out.offline_radius = r.f32()?;
             if version < 113 {
@@ -279,7 +282,7 @@ pub fn read_zone_spawn_state(
         }
 
         if entity == ZoneEntity::Visual {
-            // CSE_Visual::visual_read, then the animations
+            // `CSE_Visual::visual_read`, then the animations.
             out.visual = r.string_z();
             if version > 103 {
                 r.u8()?; // flags
@@ -298,9 +301,10 @@ mod tests {
 
     #[test]
     fn a_call_of_pripyat_zone() {
-        // Version 128: graph vertex, distance, direct control, level vertex, flags, custom data,
-        // story ids; one sphere and one box; restrictor type; power, owner, times; the
-        // anomalous zone's radius and artefacts; a visual with its animations.
+        // Version 128: graph vertex, distance, direct control, level vertex, flags,
+        // custom data and story ids; one sphere and one box; restrictor type; power,
+        // owner and times; the anomalous zone's radius and artefacts; and a visual with
+        // its animations.
         let mut data = Vec::new();
         data.extend_from_slice(&7u16.to_le_bytes());
         data.extend_from_slice(&1.5f32.to_le_bytes());
@@ -377,7 +381,7 @@ mod tests {
                 && zone.attack_animation == "blowout"
         );
 
-        // The same data as the plain zone it begins with; cut short, it doesn't decode.
+        // The same data as the plain zone it begins with. Cut short, it doesn't decode.
         let mut custom = ZoneSpawnState::default();
         assert!(
             read_zone_spawn_state(&data[..custom_end], 128, ZoneEntity::Custom, &mut custom)

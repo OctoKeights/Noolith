@@ -1,7 +1,8 @@
-//! A trader's terms and stock for the scripts (the port of `ScriptTrade.cpp`; OpenXRay xrGame:
-//! CInventoryOwner's buy_condition, sell_condition, show_condition and buy_supplies,
-//! CPurchaseList): the lists the games' trade_manager reads from a trader's ltx become the data
-//! crate's trading terms (`game::trade`), and its supplies the items the trader holds.
+//! A trader's terms and stock for the scripts, the port of `ScriptTrade.cpp`
+//! (OpenXRay xrGame: `CInventoryOwner`'s `buy_condition`, `sell_condition`,
+//! `show_condition` and `buy_supplies`, and `CPurchaseList`). The lists the
+//! games' `trade_manager` reads from a trader's ltx become the data crate's
+//! trading terms (`game::trade`), and its supplies the items the trader holds.
 
 use crate::engine::{Core, LogLevel};
 use crate::engine_class::ClassBuilder;
@@ -20,7 +21,7 @@ use std::collections::BTreeMap;
 /// What the scripts set of the trade, for an engine.
 pub struct TradeTerms {
     traders: RefCell<BTreeMap<u16, TradeParameters>>,
-    /// CTradeParameters::buy_item_condition_factor (0 by default)
+    /// `CTradeParameters::buy_item_condition_factor` (0 by default).
     buy_condition_factor: RefCell<BTreeMap<u16, f32>>,
     random: Cell<u32>,
 }
@@ -36,9 +37,9 @@ impl Default for TradeTerms {
 }
 
 impl Core {
-    /// A trader's terms. Everyone who owns an inventory has them (CInventoryOwner::reinit makes
-    /// them from the game's [trade] factors); the scripts' buy_condition and sell_condition
-    /// narrow them.
+    /// Gives a trader's terms to `f`. Everyone who owns an inventory has them
+    /// (`CInventoryOwner::reinit` makes them from the game's [trade] factors), and
+    /// the scripts' `buy_condition` and `sell_condition` narrow them.
     pub fn with_trade_terms<R>(&self, id: u16, f: impl FnOnce(&mut TradeParameters) -> R) -> R {
         let mut traders = self.trade.traders.borrow_mut();
         let terms = traders.entry(id).or_insert_with(|| {
@@ -49,7 +50,8 @@ impl Core {
         f(terms)
     }
 
-    /// buy_item_condition_factor of a trader: they buy nothing in a worse condition.
+    /// Returns a trader's `buy_item_condition_factor`: they buy nothing in a worse
+    /// condition.
     pub fn trader_buy_condition_factor(&self, id: u16) -> f32 {
         self.trade
             .buy_condition_factor
@@ -64,8 +66,8 @@ fn q<T>(_: T) -> String {
     QUIET.to_string()
 }
 
-/// buy_condition and sell_condition: (ini, section) the trader's list for the deal, or (friend
-/// factor, enemy factor) its default factors.
+/// `buy_condition` and `sell_condition`: (ini, section) for the trader's list
+/// for the deal, or (friend factor, enemy factor) for its default factors.
 fn condition(stack: &mut Stack, deal: TradeDeal) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let (id, name) = {
@@ -97,9 +99,10 @@ fn condition(stack: &mut Stack, deal: TradeDeal) -> Result<i32, String> {
     Ok(0)
 }
 
-/// buy_supplies(ini, section) (CPurchaseList::process): what the trader had goes (all but their
-/// own PDA and bolts, CInventoryOwner::sell_useless_items), then each line "item = count,
-/// probability" puts up to count of the item into their hands.
+/// `buy_supplies(ini, section)` (`CPurchaseList::process`): what the trader had
+/// goes (all but their own PDA and bolts,
+/// `CInventoryOwner::sell_useless_items`), then each line "item = count,
+/// probability" puts up to `count` of the item into their hands.
 fn buy_supplies(stack: &mut Stack) -> Result<i32, String> {
     let (core, this) = (core(stack)?, this(stack)?);
     let trader = this.try_borrow().map_err(q)?.desc.id;
@@ -132,7 +135,7 @@ fn buy_supplies(stack: &mut Stack) -> Result<i32, String> {
             }
         }
     }
-    // (The lines are read first: making an item runs the scripts.)
+    // The lines are read first, as making an item runs the scripts.
     let lines: Vec<(String, String)> = {
         let list = ini.ini.borrow();
         (0..list.line_count(&section) as i32)
@@ -274,7 +277,7 @@ mod tests {
                 .unwrap()
         };
 
-        // Before the scripts say anything: the game's factors, everything dealt in.
+        // Before the scripts say anything: the game's factors, and everything dealt in.
         let core = engine.core();
         assert_eq!(
             core.with_trade_terms(1, |terms| (
@@ -307,7 +310,7 @@ mod tests {
             log.borrow()
         );
 
-        // The supplies: what they had goes but the bolt; what the list gives comes.
+        // The supplies: what they had goes but the bolt, and what the list gives comes.
         let seen = run(
             &mut engine,
             "alife():create('medkit', vector(), 0, 0, 1) alife():create('bolt', vector(), 0, 0, 1)

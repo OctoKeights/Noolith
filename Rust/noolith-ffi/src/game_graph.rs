@@ -1,6 +1,7 @@
-//! The game graph (game.graph: the Zone's levels and the A-Life's way points across them)
-//! through the C interface (noolith_data::ai_graph's GameGraph), what Unreal's
-//! NoolithPopulation.cpp reads each vertex's level from. X-Ray space.
+//! The game graph through the C interface (`noolith_data::ai_graph`'s
+//! `GameGraph`). game.graph holds the Zone's levels and the A-Life's way points
+//! across them, and Unreal's NoolithPopulation.cpp reads each vertex's level
+//! from it. X-Ray space.
 
 use crate::{guard, NoolithStr};
 use noolith_data::ai_graph::GameGraph;
@@ -16,24 +17,24 @@ pub struct NoolithGameGraph {
 #[repr(C)]
 pub struct NoolithGameLevel {
     pub id: u8,
-    /// "zaton"
+    /// Its name, such as "zaton".
     pub name: NoolithStr,
-    /// its section of game_levels.ltx
+    /// Its section of game_levels.ltx.
     pub section: NoolithStr,
-    /// where the level lies on the Zone
+    /// Where the level lies on the Zone.
     pub offset: [f32; 3],
 }
 
 /// One vertex: a way point of the A-Life.
 #[repr(C)]
 pub struct NoolithGameVertex {
-    /// on its level (the level's own space)
+    /// On its level, in the level's own space.
     pub level_point: [f32; 3],
-    /// on the Zone (the level's offset added)
+    /// On the Zone, with the level's offset added.
     pub game_point: [f32; 3],
     pub level_id: u8,
     pub level_vertex_id: u32,
-    /// the terrain's location types (the simulation's masks)
+    /// The terrain's location types (the simulation's masks).
     pub vertex_types: [u8; 4],
     pub edge_count: u8,
     pub death_point_count: u8,
@@ -42,7 +43,7 @@ pub struct NoolithGameVertex {
 pub type NoolithEachGameLevel =
     Option<unsafe extern "C" fn(user: *mut c_void, level: *const NoolithGameLevel)>;
 
-/// Reads game.graph; null (and why) on bad data.
+/// Reads game.graph. Returns null, with the reason, on bad data.
 ///
 /// # Safety
 /// `bytes` as [`NoolithStr::bytes`].
@@ -71,10 +72,11 @@ pub unsafe extern "C" fn noolith_game_graph_version(graph: *const NoolithGameGra
     guard(0, || Ok(graph.as_ref().map_or(0, |g| g.graph.version())))
 }
 
-/// The levels in the order of their ids; each and its text live for the call.
+/// Gives the levels to `each` in the order of their ids. Each one and its text
+/// live for the call.
 ///
 /// # Safety
-/// `graph` a live handle or null; `each` null or callable with `user`.
+/// `graph` is a live handle or null; `each` is null or callable with `user`.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_graph_each_level(
     graph: *const NoolithGameGraph,
@@ -108,10 +110,10 @@ pub unsafe extern "C" fn noolith_game_graph_vertex_count(graph: *const NoolithGa
     })
 }
 
-/// A vertex; false if there is no such one.
+/// Gives a vertex. Returns false if there is no such vertex.
 ///
 /// # Safety
-/// `graph` a live handle; `out` writable.
+/// `graph` is a live handle; `out` is writable.
 #[no_mangle]
 pub unsafe extern "C" fn noolith_game_graph_vertex(
     graph: *const NoolithGameGraph,
