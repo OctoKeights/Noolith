@@ -843,6 +843,99 @@ uint32_t noolith_light_animations_calculate(const NoolithLightAnimations* animat
 /* The same as 0..1 red, green, blue, alpha; false (and white) if there is no such index. */
 bool noolith_light_animations_color(const NoolithLightAnimations* animations, size_t index, float t, float rgba[4]);
 
+/* ---- particle effects on the CPU ---------------------------------------------------------- */
+
+/* An effect's flags (CPEDef). */
+#define NOOLITH_PARTICLE_SPRITE (1u << 0)
+#define NOOLITH_PARTICLE_FRAMED (1u << 10)
+#define NOOLITH_PARTICLE_ANIMATED (1u << 11)
+#define NOOLITH_PARTICLE_RANDOM_FRAME (1u << 12)
+#define NOOLITH_PARTICLE_RANDOM_PLAYBACK (1u << 13)
+#define NOOLITH_PARTICLE_TIME_LIMIT (1u << 14)
+#define NOOLITH_PARTICLE_ALIGN_TO_PATH (1u << 15)
+#define NOOLITH_PARTICLE_COLLISION (1u << 16)
+#define NOOLITH_PARTICLE_COLLISION_DEL (1u << 17)
+#define NOOLITH_PARTICLE_VELOCITY_SCALE (1u << 18)
+#define NOOLITH_PARTICLE_COLLISION_DYN (1u << 19)
+#define NOOLITH_PARTICLE_WORLD_ALIGN (1u << 20)
+#define NOOLITH_PARTICLE_FACE_ALIGN (1u << 21)
+#define NOOLITH_PARTICLE_CULLING (1u << 22)
+#define NOOLITH_PARTICLE_CULL_CCW (1u << 23)
+
+/* A game's particles.xr: effects and groups of them. X-Ray space. */
+typedef struct NoolithParticleLibrary NoolithParticleLibrary;
+typedef struct NoolithParticleEffectDef
+{
+    NoolithStr name;        /* "zones\zone_thermal_idle" */
+    NoolithStr shader;      /* "particles\add", "particles\blend", ... */
+    NoolithStr texture;     /* "pfx\pfx_smoke_01" */
+    uint32_t flags;         /* NOOLITH_PARTICLE_* */
+    uint32_t max_particles;
+    float time_limit;       /* s, with NOOLITH_PARTICLE_TIME_LIMIT */
+} NoolithParticleEffectDef;
+/* Effects whose action lists don't decode are left out, so it always gives a handle. */
+NoolithParticleLibrary* noolith_particles_load(NoolithStr bytes);
+void noolith_particles_free(NoolithParticleLibrary* library);
+size_t noolith_particles_effect_count(const NoolithParticleLibrary* library);
+size_t noolith_particles_group_count(const NoolithParticleLibrary* library);
+/* By name (any case, \ or /); -1 if there is none. */
+int32_t noolith_particles_find_effect(const NoolithParticleLibrary* library, NoolithStr name);
+/* An effect or a group of that name. */
+bool noolith_particles_exists(const NoolithParticleLibrary* library, NoolithStr name);
+/* Its text lives in the library until its next call that gives text. False: no such index. */
+bool noolith_particles_effect(const NoolithParticleLibrary* library, size_t index, NoolithParticleEffectDef* out);
+/* A group's name and time limit (s, 0: none); the name lives in the library until its next
+   call that gives text. False: no such index. */
+bool noolith_particles_group(const NoolithParticleLibrary* library, size_t index, NoolithStr* name, float* time_limit);
+/* CParticleEffect::IsLooped: an effect, or a group, with no time limit. */
+bool noolith_particles_looped(const NoolithParticleLibrary* library, NoolithStr name);
+/* An effect, or any of a group's (its items and their children), collides with the level: it
+   wants a region. */
+bool noolith_particles_collides(const NoolithParticleLibrary* library, NoolithStr name);
+
+/* An effect or a group playing. */
+typedef struct NoolithParticlePlayer NoolithParticlePlayer;
+/* A particle as CParticleEffect::ParticleRenderStream draws it: corners at position +/- the
+   two half axes. mode 0 faces the camera (t: its up, r: its right), 1 goes along its path (t:
+   its direction, r: normalize(t x the camera's direction)), 2 has fixed axes t and r. The half
+   axes: (t sina + r cosa) rx and (t cosa - r sina) ry. */
+typedef struct NoolithParticleSprite
+{
+    int32_t mode;
+    float position[3], direction[3], t[3], r[3];
+    float rx, ry, sina, cosa;
+    float uv[4];        /* left top u, v, right bottom u, v */
+    float color[4];     /* 0..1 as the game has it (gamma) */
+} NoolithParticleSprite;
+/* A sprite of the effect of that index in the library. */
+typedef void (*NoolithEachParticleSprite)(void* user, size_t effect, const NoolithParticleSprite* sprite);
+/* The level's static triangles around an effect that collides: X-Ray metres, nine floats a
+   triangle (the level's winding), on a grid from (min_x, min_z) of dim_x by dim_z cells. */
+typedef struct NoolithParticleRegion
+{
+    float min_x, min_z, cell_size;
+    uint32_t dim_x, dim_z;
+    const float* triangles;
+    size_t triangle_count;
+} NoolithParticleRegion;
+/* The effect or group of that name (a group first), its random sequences from the seed; null
+   (and why) if there is neither. */
+NoolithParticlePlayer* noolith_particle_player_new(const NoolithParticleLibrary* library, NoolithStr name, uint32_t seed);
+void noolith_particle_player_free(NoolithParticlePlayer* player);
+/* Where it is: an X-Ray matrix (rows i, j, k, c; metres) and its velocity (m/s, or null). */
+bool noolith_particle_player_update_parent(const NoolithParticlePlayer* player, const float matrix[16], const float velocity[3]);
+/* Starts it and runs its first 33 ms at once (CParticlesObject::Play). */
+void noolith_particle_player_play(const NoolithParticlePlayer* player);
+/* At once, or deferred (what is flying flies on). */
+void noolith_particle_player_stop(const NoolithParticlePlayer* player, bool deferred);
+/* A frame of whole milliseconds. */
+void noolith_particle_player_on_frame(const NoolithParticlePlayer* player, uint32_t ms);
+bool noolith_particle_player_is_playing(const NoolithParticlePlayer* player);
+/* The level around it, for its effects that collide (copied); null takes it away. */
+bool noolith_particle_player_set_region(const NoolithParticlePlayer* player, const NoolithParticleRegion* region);
+/* Every particle of every effect playing, as a sprite; how many. */
+size_t noolith_particle_player_each_sprite(const NoolithParticlePlayer* player, NoolithEachParticleSprite each, void* user);
+
 /* ---- the details: grass, flowers, small stones ------------------------------------------ */
 
 /* A level's level.details. Unlike the rest of the interface these are in Unreal space (cm, X

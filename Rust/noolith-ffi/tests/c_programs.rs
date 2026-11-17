@@ -1462,6 +1462,123 @@ fn zones_through_the_interface_are_the_rusts() {
     eprintln!("{levels} levels, {zones} zones the same through the interface");
 }
 
+/// What tests/c/particles.c prints of a particles.xr, done with the data crate directly.
+fn particles_direct(file: &Path) -> String {
+    use noolith_data::particles::{ParticleEffectDef, ParticleLibrary, ParticlePlayer, ParticleRayPick, PVec};
+    use noolith_data::particles_gpu::{region_ray_pick, ParticleCollisionRegion};
+    use noolith_data::text::format_g;
+    use std::fmt::Write;
+    use std::sync::Arc;
+    let g = |v: f32| format_g(f64::from(v), 9);
+    let mut library = ParticleLibrary::default();
+    library.load(&std::fs::read(file).unwrap_or_default());
+    let collides = |name: &str| {
+        let one = |e: &str| !e.is_empty() && library.find_effect(e).is_some_and(|d| d.flags & ParticleEffectDef::COLLISION != 0);
+        match library.find_group(name) {
+            Some(group) => group.items.iter().any(|i| [&i.effect, &i.on_play_child, &i.on_birth_child, &i.on_dead_child].iter().any(|e| one(e))),
+            None => one(name),
+        }
+    };
+    let looped = |name: &str| match library.find_effect(name) {
+        Some(e) => e.flags & ParticleEffectDef::TIME_LIMIT == 0,
+        None => library.find_group(name).is_some_and(|group| group.time_limit <= 0.0),
+    };
+    let exists = |name: &str| library.find_group(name).is_some() || library.find_effect(name).is_some();
+    let play = |name: &str, out: &mut String| {
+        write!(out, "{name}: exists {} looped {} collides {}", exists(name) as i32, looped(name) as i32, collides(name) as i32).unwrap();
+        let mut player = ParticlePlayer::new();
+        if !player.create(&library, name, 7) {
+            out.push_str(" no player\n");
+            return;
+        }
+        if collides(name) {
+            let floor: [[f32; 9]; 2] = [[-20.0, -1.0, -20.0, -20.0, -1.0, 20.0, 20.0, -1.0, 20.0], [-20.0, -1.0, -20.0, 20.0, -1.0, 20.0, 20.0, -1.0, -20.0]];
+            let region = Arc::new(ParticleCollisionRegion { min_x: -20.0, min_z: -20.0, cell_size: 2.0, dim_x: 20, dim_z: 20, triangles: floor.to_vec() });
+            let pick: ParticleRayPick = Arc::new(move |s, d, range| region_ray_pick(&region, s, d, range));
+            player.set_ray_pick(Some(pick));
+        }
+        let mut m = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        player.update_parent(&m, PVec::default());
+        player.play();
+        out.push('\n');
+        for f in 0..60 {
+            m[12] = 0.05 * f as f32;
+            player.update_parent(&m, PVec::new(1.5, 0.0, 0.0));
+            if f == 30 {
+                player.stop(true);
+            }
+            player.on_frame(33);
+            if f % 10 == 9 {
+                let (mut hash, mut count) = (14695981039346656037u64, 0usize);
+                let mut bytes = |b: &[u8]| {
+                    for &x in b {
+                        hash = (hash ^ u64::from(x)).wrapping_mul(1099511628211);
+                    }
+                };
+                player.for_each_effect(&mut |effect, _| {
+                    let index = library.index_of(effect.def()).unwrap_or(usize::MAX) as u32;
+                    for p in effect.particles() {
+                        let s = effect.sprite(p);
+                        count += 1;
+                        bytes(&index.to_le_bytes());
+                        bytes(&s.mode.to_le_bytes());
+                        for v in [s.pos, s.dir, s.t, s.r] {
+                            for x in [v.x, v.y, v.z] {
+                                bytes(&x.to_le_bytes());
+                            }
+                        }
+                        for x in [s.rx, s.ry, s.sina, s.cosa].iter().chain(&s.uv).chain(&[p.r(), p.g(), p.b(), p.a()]) {
+                            bytes(&x.to_le_bytes());
+                        }
+                    }
+                });
+                writeln!(out, "  {f}: playing {}, {count} sprites ({count}) {hash:016x}", player.is_playing() as i32).unwrap();
+            }
+        }
+    };
+    let (effects, groups) = (library.effect_count(), library.group_count());
+    let mut out = format!("effects {effects} groups {groups}\n");
+    for i in 0..effects {
+        let d = library.effect_at(i);
+        writeln!(out, "{i}: {} [{}] [{}] {:08x} {} {} found {}", d.name, d.shader, d.texture, d.flags, d.max_particles, g(d.time_limit), library.find_effect_index(&d.name).map_or(-1, |i| i as i32)).unwrap();
+    }
+    writeln!(out, "{effects}: none").unwrap();
+    for i in (0..effects).step_by(37) {
+        let name = library.effect_at(i).name.clone();
+        play(&name, &mut out);
+    }
+    for i in (0..groups).step_by(11) {
+        let group = library.group_at(i);
+        write!(out, "group {i} limit {} ", g(group.time_limit)).unwrap();
+        let name = group.name.clone();
+        play(&name, &mut out);
+    }
+    play("no such effect", &mut out);
+    out + "done\n"
+}
+
+/// Particle effects on the CPU through the interface are the data crate's: a file that isn't
+/// one, and the games' particles.xr under NOOLITH_FFI_GAMES, some of each played two seconds.
+#[test]
+fn particles_through_the_interface_are_the_rusts() {
+    let Some(program) = build("particles") else { return };
+    let dir = folder(&[("garbage.xr", b"\x03\x00\x00\x00\x10\x00\x00\x00not particles at all")]);
+    let mut files = vec![dir.join("garbage.xr")];
+    if let Ok(games) = std::env::var("NOOLITH_FFI_GAMES") {
+        for root in games.split(':').filter(|g| !g.is_empty()) {
+            let mut folders: Vec<PathBuf> = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            folders.sort();
+            files.extend(folders.iter().map(|f| f.join("particles.xr")).filter(|f| f.exists()));
+        }
+    }
+    let latin1 = |bytes: Vec<u8>| bytes.iter().map(|&b| b as char).collect::<String>();
+    for file in &files {
+        let through = latin1(run(&program, &[&file.to_string_lossy()]));
+        assert_eq!(through, particles_direct(file), "{}", file.display());
+    }
+    eprintln!("{} particle libraries the same through the interface", files.len());
+}
+
 /// Every function the library exports is declared in the header, and every one the header
 /// declares is exported.
 #[test]

@@ -17,6 +17,7 @@ pub mod details;
 pub mod ini;
 pub mod level_spawn;
 pub mod light_animations;
+pub mod particles;
 pub mod saved_game;
 pub mod sound;
 pub mod texture;
