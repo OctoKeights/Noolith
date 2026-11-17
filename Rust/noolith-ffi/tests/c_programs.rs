@@ -7,6 +7,8 @@
 //! tests build that themselves first (`cargo build -p noolith-ffi`, in the tests' profile):
 //! otherwise they would link one left from an earlier build.
 
+mod layout;
+
 use noolith_data::ini::Ini;
 use noolith_data::text::to_game_bytes;
 use std::path::{Path, PathBuf};
@@ -1965,6 +1967,22 @@ fn the_converter_through_the_interface_is_the_rusts() {
         let _ = std::fs::remove_dir_all(&a);
         let _ = std::fs::remove_dir_all(&b);
     }
+}
+
+/// The header's structs are laid out by the C++ compiler as the Rust lays them out (only the
+/// script engine's and the player's game's where those are built: with LuaJIT).
+#[test]
+fn the_headers_structs_are_laid_out_as_the_rusts() {
+    let Some(program) = build("layout") else { return };
+    let rust = layout::rust_layout();
+    let built: std::collections::BTreeSet<&str> = rust.lines().filter_map(|l| l.split(" size ").next().filter(|_| l.contains(" size "))).collect();
+    let cpp = String::from_utf8(run(&program, &[])).unwrap();
+    let header = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("include/noolith.h")).unwrap();
+    let defined = header.lines().filter(|l| l.starts_with("typedef struct ") && !l.ends_with(';')).count();
+    assert_eq!(cpp.lines().filter(|l| l.contains(" size ")).count(), defined, "a struct of the header isn't in tests/c/layout.cpp: run tests/layout/generate.py");
+    let cpp: String = cpp.lines().filter(|l| built.contains(l.split(['.', ' ']).next().unwrap())).map(|l| format!("{l}\n")).collect();
+    assert_eq!(cpp, rust);
+    eprintln!("{} structs, {} lines the same", built.len(), rust.lines().count());
 }
 
 /// Every function the library exports is declared in the header, and every one the header
